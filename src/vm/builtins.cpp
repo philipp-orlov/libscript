@@ -1095,6 +1095,28 @@ JSValue fillError(VM& vm, JSObject* o, JSValue message, JSValue options = JSValu
     return JSValue::undefined();
 }
 
+/// `Error.captureStackTrace(target, constructorOpt)`: a `stack` on `target`, as an error made here would have, without the
+/// frames from the innermost call of `constructorOpt` up.
+NATIVE(errorCaptureStackTrace)
+{
+    UNUSED();
+    const JSValue target = arg(args, argc, 0);
+    if (!isObject(target))
+        return typeError(vm, "Invalid argument");
+    JSValue header = errorToString(vm, target, nullptr, 0, nullptr);
+    if (header.isException())
+        return header;
+    std::string text = toUtf8(asString(header)->text());
+    release(header);
+    const JSValue skip = arg(args, argc, 1);
+    const JSFunction* skipTo = isFunction(skip) ? static_cast<const JSFunction*>(asObject(skip)) : nullptr;
+    text += vm.captureStack(vm.stackTraceLimit(), skipTo);
+    Key k = vm.internKey(std::string_view("stack"));
+    asObject(target)->putOwn(vm, k, makeString(vm, std::string_view(text)), attr::kWritable | attr::kConfigurable);
+    detail::decRef(k);
+    return JSValue::undefined();
+}
+
 NATIVE(aggregateErrorCtor)
 {
     UNUSED();
@@ -3494,8 +3516,24 @@ void VM::attachStack(JSObject* o)
         release(text);
     }
     Key k = internKey(std::string_view("stack"));
-    o->putOwn(*this, k, makeString(*this, std::string_view(header + captureStack())), attr::kWritable | attr::kConfigurable);
+    o->putOwn(*this, k, makeString(*this, std::string_view(header + captureStack(stackTraceLimit(), nullptr))),
+              attr::kWritable | attr::kConfigurable);
     detail::decRef(k);
+}
+
+std::size_t VM::stackTraceLimit()
+{
+    JSObject* proto = errorProtos[std::size_t(ErrorCode::Exception)];
+    const JSValue* ctor = proto ? proto->findOwn(*this, atoms.constructor) : nullptr;
+    if (!ctor || !isObject(*ctor))
+        return 10;
+    Key k = internKey(std::string_view("stackTraceLimit"));
+    const JSValue* limit = asObject(*ctor)->findOwn(*this, k);
+    detail::decRef(k);
+    if (!limit || !limit->isNumber())
+        return 0;
+    const double n = limit->asNumber();
+    return n != n || n <= 0 ? 0 : n >= 1e6 ? std::size_t(1e6) : std::size_t(n);
 }
 
 JSValue VM::makeError(ErrorCode code, std::string_view message)
@@ -3622,7 +3660,8 @@ void VM::installBuiltins()
     method(*this, errorProtoObject, "toString", errorToString, 0);
     {
         JSFunction* base = constructor(*this, "Error", errorCtor, 1, errorProtoObject);
-        (void)base;
+        method(*this, base, "captureStackTrace", errorCaptureStackTrace, 2);
+        value(*this, base, "stackTraceLimit", JSValue::int32(10));
         // `data` is the prototype the constructor makes errors of when called without `new`.
         Rare* r = base->rare();
         r->nativeData = errorProtoObject;

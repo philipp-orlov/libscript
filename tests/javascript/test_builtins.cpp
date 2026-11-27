@@ -524,3 +524,25 @@ TEST(arrayIsArrayInNativeCodeAsksAProxyTheLongWay)
         CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("truetruefalsefalsefalsefalsefalsetruefalsefalsefalsefalsefalse false true true TypeError TypeError"));
     }
 }
+
+TEST(errorCaptureStackTrace)
+{
+    js::Context ctx;
+    if (ctx.core() != script::Context::Options::Core::Vm)
+        return;
+    ctx.eval("function a() { return b(); } function b() { return c(); }"
+             "function c() { const o = {}; Error.captureStackTrace(o, b); return o.stack; }");
+    const std::string s = ctx.eval("a()").toString();
+    CHECK(s.rfind("Error\n    at a (", 0) == 0);
+    CHECK(s.find("at b") == std::string::npos);
+    CHECK_EQ(ctx.eval("const e = { name: 'MyErr', message: 'boom' }; Error.captureStackTrace(e); e.stack.split('\\n')[0]")
+                 .toString(),
+             std::string("MyErr: boom"));
+    CHECK_EQ(ctx.eval("Error.stackTraceLimit").toDouble(), 10.0);
+    CHECK_EQ(ctx.eval("Error.stackTraceLimit = 1; function d(n) { return n ? d(n - 1) : new Error('x').stack; }"
+                      "d(5).split('\\n').length")
+                 .toDouble(),
+             2.0);
+    CHECK_EQ(ctx.eval("Error.stackTraceLimit = 0; new Error('y').stack").toString(), std::string("Error: y"));
+    CHECK_EQ(ctx.eval("Error.stackTraceLimit = undefined; new Error('z').stack").toString(), std::string("Error: z"));
+}

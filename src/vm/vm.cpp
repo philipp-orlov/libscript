@@ -230,15 +230,25 @@ void VM::removeCodeRoot(CodeBlock** slot) noexcept
     codeRoots_.erase(std::remove(codeRoots_.begin(), codeRoots_.end(), slot), codeRoots_.end());
 }
 
-std::string VM::captureStack() const
+std::string VM::captureStack() const { return captureStack(16, nullptr); }
+
+std::string VM::captureStack(std::size_t limit, const JSFunction* skipTo) const
 {
     std::string out;
-    int shown = 0;
+    const std::size_t shownMax = limit;
+    std::size_t shown = 0;
     std::size_t top = frameCount();
-    // The constructors of the error classes being built are not where the error was made.
-    while (top > 1 && (frameBase[top - 1].code->flags & CodeBlock::kClassConstructor))
-        --top;
-    for (std::size_t i = top; i-- > 0 && shown < 16; ++shown) {
+    if (skipTo) {
+        std::size_t at = top;
+        while (at > 0 && frameBase[at - 1].fn != skipTo)
+            --at;
+        top = at ? at - 1 : 0;
+    } else {
+        // The constructors of the error classes being built are not where the error was made.
+        while (top > 1 && (frameBase[top - 1].code->flags & CodeBlock::kClassConstructor))
+            --top;
+    }
+    for (std::size_t i = top; i-- > 0 && shown < shownMax; ++shown) {
         const Frame& f = frameBase[i];
         const CodeBlock* c = f.code;
         std::string name = c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()) : std::string();
@@ -257,7 +267,7 @@ std::string VM::captureStack() const
                     in.push_back(&s);
             std::sort(in.begin(), in.end(), [](const InlineSite* x, const InlineSite* y) { return x->start > y->start; });
             for (const InlineSite* s : in) {
-                if (shown + 1 >= 16)
+                if (shown + 1 >= shownMax)
                     break;
                 // A function of another block run in place has its own name and file.
                 const CodeBlock* at = s->callee ? s->callee : c;

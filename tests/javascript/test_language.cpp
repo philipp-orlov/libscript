@@ -2127,10 +2127,10 @@ TEST(aUnaryOperatorBeforeExponentiationIsASyntaxError)
 
 TEST(aStackCapturedFromCompiledCodeNamesTheFunctionsInOrder)
 {
-    // The frames of compiled code are found by address among all the compiled functions: a stack keeps at most 16
-    // frames, innermost first, so 12 functions and the one that makes the Error fit in it.
+    // The frames of compiled code are found by address among all the compiled functions: with a limit of 16 frames,
+    // innermost first, 12 functions and the one that makes the Error fit in a stack.
     const char* program =
-        "var fns = [];"
+        "Error.stackTraceLimit = 16; var fns = [];"
         "for (var n = 0; n < 12; n++) fns.push(new Function('next', 'return function f' + n + '(k) { return next(k); }'));"
         "function leaf() { return new Error('x').stack; }"
         "var chain = leaf;"

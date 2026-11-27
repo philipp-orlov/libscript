@@ -238,6 +238,11 @@ struct VM : EngineRuntime
     std::uint64_t ownedBytes() const noexcept override { return ownedBytes_; }
     std::uint64_t ownedBytes_ = 0;
     std::string captureStack() const override;
+    /// At most `limit` frames, innermost first. With `skipTo`, the frames above the innermost call of that function and
+    /// the call itself are left out (none are shown when it is not on the stack).
+    std::string captureStack(std::size_t limit, const JSFunction* skipTo) const;
+    /// `Error.stackTraceLimit` as the program set it: frames an error's stack shows (0 when it is not a number).
+    std::size_t stackTraceLimit();
 
     // ---- cells ----
     /// The cells of the new family; separate from the context's heap, which holds the old family and the strings. Every

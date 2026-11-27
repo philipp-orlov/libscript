@@ -200,6 +200,8 @@ struct LazyInfo
 {
     std::vector<std::u16string> upvalNames;  ///< parallel to `CodeBlock::upvals`
     std::vector<std::uint8_t> upvalBits;     ///< 1 const, 2 the name of a function expression, 4 a read needs the hole check
+    /// Parallel to `upvalNames` when one of them is an imported binding (`Binding::importName`; empty for the rest).
+    std::vector<std::u16string> upvalImports;
     std::uint32_t line = 0;
     bool isDeclaration = false;
     bool isArrow = false;

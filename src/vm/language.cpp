@@ -63,6 +63,57 @@ std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_vi
     return unit;
 }
 
+/// `Context::compileModule` for both languages: the module made into one function (`dyn::Parser::parseModule`).
+std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view source, std::string_view name,
+                                              const std::vector<std::string>& scriptParams, ModuleInfo& info, bool typescript)
+{
+    VM& vm = ctx.vm();
+    dyn::Parser parser(source, std::string(name), typescript);
+    std::vector<String> params;
+    for (const std::string& p : scriptParams)
+        params.push_back(fromUtf8(p));
+    dyn::ModuleSyntax syntax;
+    dyn::NodePtr tree = parser.parseModule(syntax, params);
+#if SCRIPT_VM_LANG_TYPESCRIPT
+    if (typescript)
+        dyn::erase(*tree);
+#endif
+    for (const dyn::ModuleSyntax::Request& r : syntax.requests)
+        info.requests.push_back(ModuleInfo::Request{toUtf8(r.specifier), toUtf8(r.type)});
+    for (const dyn::ModuleSyntax::Import& i : syntax.imports)
+        info.imports.push_back(ModuleInfo::Import{i.request, toUtf8(i.imported)});
+    for (const dyn::ModuleSyntax::LocalExport& e : syntax.locals)
+        info.exports.push_back(ModuleInfo::Export{toUtf8(e.exported), ModuleInfo::kLocal, std::string(), e.fixed});
+    for (const dyn::ModuleSyntax::IndirectExport& e : syntax.indirect)
+        info.exports.push_back(ModuleInfo::Export{toUtf8(e.exported), e.request, toUtf8(e.imported), false});
+    info.starExports = syntax.stars;
+    info.isModule = syntax.hasModuleSyntax;
+    info.isAsync = syntax.topLevelAwait;
+    auto unit = std::make_shared<Program>();
+    unit->language = typescript ? Language::TypeScript : Language::JavaScript;
+    unit->name = std::string(name);
+    unit->context = &ctx;
+    unit->alive = ctx.alive;
+    unit->vm = &vm;
+    unit->code = compileProgram(vm, *tree, name, std::make_shared<const std::string>(source), /*lazy=*/true);
+    vm.addCodeRoot(&unit->code);
+    return unit;
+}
+
+std::shared_ptr<CompiledUnit> compileJavaScriptModule(ContextImpl& ctx, std::string_view source, std::string_view name,
+                                                      const std::vector<std::string>& scriptParams, ModuleInfo& info)
+{
+    return compileModuleIn(ctx, source, name, scriptParams, info, false);
+}
+
+#if SCRIPT_VM_LANG_TYPESCRIPT
+std::shared_ptr<CompiledUnit> compileTypeScriptModule(ContextImpl& ctx, std::string_view source, std::string_view name,
+                                                      const std::vector<std::string>& scriptParams, ModuleInfo& info)
+{
+    return compileModuleIn(ctx, source, name, scriptParams, info, true);
+}
+#endif
+
 Value runProgram(ContextImpl& ctx, CompiledUnit& unit, const std::vector<Value>&)
 {
     VM& vm = ctx.vm();
@@ -192,6 +243,7 @@ const LanguageInfo& typescriptLanguage() noexcept
         l.compile = &compileTypeScript;
         l.run = &runProgram;
         l.declare = &declareTypeScript;
+        l.compileModule = &compileTypeScriptModule;
         return l;
     }();
     return info;
@@ -209,6 +261,7 @@ const LanguageInfo& javascriptLanguage() noexcept
         l.engine = EngineKind::Vm;
         l.compile = &compileJavaScript;
         l.run = &runProgram;
+        l.compileModule = &compileJavaScriptModule;
         return l;
     }();
     return info;

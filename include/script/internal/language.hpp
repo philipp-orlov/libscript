@@ -23,6 +23,8 @@
 #include "script/value.hpp"
 
 namespace script {
+
+struct ModuleInfo;
 namespace internal {
 
 struct ContextImpl;
@@ -73,6 +75,9 @@ struct LanguageInfo
     /// Accept ambient declarations (`Context::declare`); null when the
     /// language has no such notion.
     void (*declare)(ContextImpl& rt, std::string_view declarations) = nullptr;
+    /// `Context::compileModule`; null when the language has no modules.
+    std::shared_ptr<CompiledUnit> (*compileModule)(ContextImpl& rt, std::string_view source, std::string_view name,
+                                                   const std::vector<std::string>& scriptParams, ModuleInfo& info) = nullptr;
 };
 
 /// The languages compiled into this build, in `Auto` preference order.

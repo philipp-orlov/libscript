@@ -194,6 +194,9 @@ struct Node final
     /// -1 for a node that did not come from the parser, which is answered by looking.
     std::int8_t evalInside = -1;
     bool arrowExprBody = false;  ///< ArrowExpr: the body is an expression (the block holds its `return`)
+    /// A parameter of a module's function that stands for an imported binding: a read is of the property
+    /// `extra().strs[0]` of the namespace object it holds, and a write is an error.
+    bool importBinding = false;
 
     String text;
     double number = 0;

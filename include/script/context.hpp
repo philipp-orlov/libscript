@@ -111,6 +111,46 @@ private:
     friend class Context;
 };
 
+// --------------------------------------------------------------- module ---
+
+/// What a JavaScript or TypeScript module needs from its host (`Context::compileModule`). The compiled program's value is a
+/// function. A module (`isModule`) is called as `f(module, ns0, ns1, ...)`: `module` is an object of the host's, and each
+/// `nsI` the namespace object of `requests[imports[I].request]`. The module first calls `module.export([name0, getter0,
+/// name1, getter1, ...])` once with a getter for each export in `exports` whose request is `kLocal`, in that order; `import(x)`
+/// calls `module.import(x)`, `import.meta` reads `module.meta`. An imported binding reads the property of its namespace
+/// object each time (a live binding) and cannot be assigned.
+struct ModuleInfo
+{
+    static constexpr std::uint32_t kLocal = 0xFFFFFFFFu;
+    struct Request
+    {
+        std::string specifier;
+        std::string type;  ///< `with { type: "json" }`, or empty
+    };
+    struct Import
+    {
+        std::uint32_t request = 0;
+        std::string name;  ///< what the binding reads; "*" for `import * as x` (the parameter is the namespace itself)
+    };
+    struct Export
+    {
+        std::string name;
+        std::uint32_t request = kLocal;  ///< a binding of another module (`export { x } from "y"`), or kLocal
+        std::string importName;          ///< its name there; "*" for `export * as name from`
+        /// A local binding that never changes once set (`const`, a function or class nothing assigns): its value may be
+        /// copied once the module has run.
+        bool fixed = false;
+    };
+    std::vector<Request> requests;
+    std::vector<Import> imports;
+    std::vector<Export> exports;
+    std::vector<std::uint32_t> starExports;  ///< `export * from`: requests
+    /// The source has `import`, `export` or a top-level `await`. When it has none, the function is the source as the body
+    /// of a sloppy function that takes the host's `scriptParams` and then `module`: a CommonJS wrapper.
+    bool isModule = false;
+    bool isAsync = false;  ///< the function is async: the top level awaits
+};
+
 // ------------------------------------------------------------------ jit ---
 
 /// Native code generation for the statically typed languages. The arm64 and
@@ -273,6 +313,10 @@ public:
     Assembly compile(std::string_view source, std::string_view name = "<assembly>",
                      Language language = Language::Auto);
     Assembly compileFile(const std::string& path, Language language = Language::Auto);
+    /// Compile `source` as an ES module, or as a script in a function (see `ModuleInfo`). JavaScript and TypeScript (not
+    /// checked) on the vm core. Running the assembly gives the module's function.
+    Assembly compileModule(std::string_view source, std::string_view name, ModuleInfo& info,
+                           const std::vector<std::string>& scriptParams = {}, Language language = Language::Auto);
     /// Compile without throwing on diagnostics. An empty result means the
     /// program is good and `out`, if given, holds the assembly. A syntax
     /// error still throws, because there is no program to report on.

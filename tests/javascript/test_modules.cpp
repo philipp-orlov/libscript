@@ -1,0 +1,334 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// ES modules: `Context::compileModule` and a small loader written in JavaScript, as a host would write one.
+
+#include <map>
+#include <string>
+#include <vector>
+
+#include "lang.hpp"
+#include "tests/test_util.hpp"
+
+namespace {
+
+/// A context with modules from `sources` and `load(name)`, which runs a module and gives its namespace object.
+struct Modules
+{
+    js::Context ctx;
+    std::map<std::string, std::string> sources;
+    std::vector<script::Assembly> keep;
+
+    bool usable() { return ctx.core() == script::Context::Options::Core::Vm; }
+
+    explicit Modules(std::map<std::string, std::string> s) : sources(std::move(s))
+    {
+        if (!usable())
+            return;
+        ctx.global().set("compileModule", ctx.function("compileModule", [this](js::CallInfo& ci) -> js::Value {
+            const std::string name = ci.arg(0).toString();
+            const auto it = sources.find(name);
+            if (it == sources.end())
+                ci.fail(js::ErrorCode::Exception, "no module " + name);
+            script::ModuleInfo info;
+            script::Assembly a = ctx.compileModule(it->second, name, info, {"exports", "require"},
+                                                   name.size() > 3 && name.compare(name.size() - 3, 3, ".ts") == 0
+                                                       ? script::Language::TypeScript
+                                                       : script::Language::JavaScript);
+            js::Value fn = ctx.run(a);
+            keep.push_back(std::move(a));
+            js::Value out = ctx.object();
+            out.set("fn", fn);
+            js::Value requests = ctx.array();
+            for (const auto& r : info.requests)
+                requests.push(ctx.str(r.specifier));
+            out.set("requests", requests);
+            js::Value imports = ctx.array();
+            for (const auto& i : info.imports) {
+                js::Value o = ctx.object();
+                o.set("request", js::Value(i.request));
+                o.set("name", ctx.str(i.name));
+                imports.push(o);
+            }
+            out.set("imports", imports);
+            js::Value exports = ctx.array();
+            for (const auto& e : info.exports) {
+                js::Value o = ctx.object();
+                o.set("name", ctx.str(e.name));
+                o.set("request", e.request == script::ModuleInfo::kLocal ? js::Value(-1) : js::Value(e.request));
+                o.set("importName", ctx.str(e.importName));
+                o.set("fixed", js::Value(e.fixed));
+                exports.push(o);
+            }
+            out.set("exports", exports);
+            js::Value stars = ctx.array();
+            for (std::uint32_t s : info.starExports)
+                stars.push(js::Value(s));
+            out.set("stars", stars);
+            out.set("isModule", js::Value(info.isModule));
+            out.set("isAsync", js::Value(info.isAsync));
+            return out;
+        }));
+        ctx.eval(R"(
+            var registry = new Map();
+            function link(name) {
+                let rec = registry.get(name);
+                if (rec) return rec;
+                const info = compileModule(name);
+                const ns = Object.create(null);
+                rec = { ns, info, done: null };
+                registry.set(name, rec);
+                const deps = info.requests.map(link);
+                for (const e of info.exports) {
+                    if (e.request < 0) continue;
+                    const from = deps[e.request].ns;
+                    Object.defineProperty(ns, e.name, e.importName === '*' ? { value: from, enumerable: true }
+                        : { get: () => from[e.importName], enumerable: true });
+                }
+                // `export *`: the names are known before anything runs, from what each module says it exports.
+                const names = (r, seen = new Set()) => {
+                    if (seen.has(r)) return [];
+                    seen.add(r);
+                    const out = r.info.exports.map(e => e.name);
+                    for (const s of r.info.stars) out.push(...names(r.deps[s], seen).filter(n => n !== 'default'));
+                    return out;
+                };
+                rec.deps = deps;
+                for (const s of info.stars) {
+                    const from = deps[s].ns;
+                    for (const k of names(deps[s]))
+                        if (k !== 'default' && !(k in ns))
+                            Object.defineProperty(ns, k, { get: () => from[k], enumerable: true });
+                }
+                const module = {
+                    export(list) {
+                        for (let i = 0; i < list.length; i += 2)
+                            Object.defineProperty(ns, list[i], { get: list[i + 1], enumerable: true, configurable: true });
+                    },
+                    meta: { url: 'file:///' + name },
+                    import: (s) => Promise.resolve().then(() => evaluate(s)),
+                };
+                const fn = info.fn;
+                rec.run = () => fn(module, ...info.imports.map(i => deps[i.request].ns));
+                return rec;
+            }
+            function evaluate(name) {
+                const rec = link(name);
+                if (rec.done) return rec.done;
+                rec.evaluating = true;
+                rec.done = (async () => {
+                    // A module of the cycle being evaluated is not waited for: it is further up this chain.
+                    for (const d of rec.deps) if (!d.evaluating) await evaluate([...registry].find(([k, v]) => v === d)[0]);
+                    await rec.run();
+                    return rec.ns;
+                })();
+                return rec.done;
+            }
+            var result;
+            function load(name) { evaluate(name).then(ns => { result = ns; }, e => { result = e; }); }
+        )");
+    }
+
+    /// Run module `name` to the end; its namespace object, or what it threw.
+    js::Value load(const std::string& name)
+    {
+        ctx.global().set("result", js::Value::undefined());
+        ctx.global().get("load").call({ctx.str(name)});
+        ctx.runJobs();
+        return ctx.global().get("result");
+    }
+};
+
+}  // namespace
+
+TEST(namedDefaultAndNamespaceImports)
+{
+    Modules m({
+        {"lib.js", "export const a = 1; export let b = 2; export function f() { return 'f'; } export default 42;"
+                   "export class C { get x() { return 7; } } export { b as renamed };"},
+        {"main.js", "import d, { a, b as bee, f, C, renamed } from 'lib.js'; import * as all from 'lib.js';"
+                    "export const out = [d, a, bee, f(), new C().x, renamed, all.a, Object.keys(all).sort().join()].join();"},
+    });
+    if (!m.usable())
+        return;
+    js::Value ns = m.load("main.js");
+    CHECK_EQ(ns.get("out").toString(), std::string("42,1,2,f,7,2,1,C,a,b,default,f,renamed"));
+}
+
+TEST(liveBindingsAndAssignmentToAnImport)
+{
+    Modules m({
+        {"counter.js", "export let count = 0; export function inc() { count++; }"},
+        {"main.js", "import { count, inc } from 'counter.js';"
+                    "const seen = [count]; inc(); seen.push(count); inc(); seen.push((() => count)());"
+                    "let threw = ''; try { count = 5; } catch (e) { threw = e.constructor.name; }"
+                    "export const out = seen.join() + ':' + threw;"},
+    });
+    if (!m.usable())
+        return;
+    CHECK_EQ(m.load("main.js").get("out").toString(), std::string("0,1,2:TypeError"));
+}
+
+TEST(importsAreShadowedByInnerBindings)
+{
+    Modules m({
+        {"lib.js", "export const x = 'outer';"},
+        {"main.js", "import { x } from 'lib.js';"
+                    "function f(x) { return x; } function g() { let x = 'block'; return x; }"
+                    "function h() { return typeof x; } const k = () => { { const x = 1; } return x; };"
+                    "export const out = [f('param'), g(), h(), k()].join();"},
+    });
+    if (!m.usable())
+        return;
+    CHECK_EQ(m.load("main.js").get("out").toString(), std::string("param,block,string,outer"));
+}
+
+TEST(aCycleReadsTheOthersFunctionAfterLoad)
+{
+    Modules m({
+        {"a.js", "import { b } from 'b.js'; export function a(n) { return n ? 'a' + b(n - 1) : 'a'; }"},
+        {"b.js", "import { a } from 'a.js'; export function b(n) { return n ? 'b' + a(n - 1) : 'b'; }"},
+        {"main.js", "import { a } from 'a.js'; export const out = a(4);"},
+    });
+    if (!m.usable())
+        return;
+    CHECK_EQ(m.load("main.js").get("out").toString(), std::string("ababa"));
+}
+
+TEST(reexportsAndDefaultForms)
+{
+    Modules m({
+        {"x.js", "export const one = 1, two = 2; export default function () { return 'anon'; }"},
+        {"y.js", "export default class { static k() { return 'cls'; } }"},
+        {"z.js", "const v = 3; export { v as default };"},
+        {"w.js", "export default function named() { return named.name; }"},
+        {"hub.js", "export * from 'x.js'; export * as xs from 'x.js'; export { default as Y } from 'y.js';"
+                   "export { default as zed } from 'z.js'; import w from 'w.js'; export { w };"},
+        {"main.js", "import * as hub from 'hub.js'; import anon from 'x.js';"
+                    "export const out = [hub.one, hub.two, 'default' in hub, hub.xs.one, hub.Y.k(), hub.zed, hub.w(),"
+                    "anon(), anon.name].join();"},
+    });
+    if (!m.usable())
+        return;
+    CHECK_EQ(m.load("main.js").get("out").toString(), std::string("1,2,false,1,cls,3,named,anon,default"));
+}
+
+TEST(topLevelAwait)
+{
+    Modules m({
+        {"leaf.js", "export const v = await Promise.resolve(5); export let late = 1; late = await 2;"},
+        {"p1.js", "import { v } from 'leaf.js'; export const p1 = v + 1;"},
+        {"p2.js", "import { v, late } from 'leaf.js'; export const p2 = v + late;"},
+        {"main.js", "import { p1 } from 'p1.js'; import { p2 } from 'p2.js'; export const out = p1 + ',' + p2;"},
+    });
+    if (!m.usable())
+        return;
+    script::ModuleInfo info;
+    m.ctx.compileModule("await 1;", "t.js", info);
+    CHECK(info.isModule && info.isAsync);
+    m.ctx.compileModule("async function f() { await 1; } export {};", "t.js", info);
+    CHECK(info.isModule && !info.isAsync);
+    CHECK_EQ(m.load("main.js").get("out").toString(), std::string("6,7"));
+}
+
+TEST(importMetaAndDynamicImport)
+{
+    Modules m({
+        {"dyn.js", "export const d = 'dynamic';"},
+        {"main.js", "export const url = import.meta.url; export const later = import('dyn.js').then(ns => ns.d);"
+                    "function inner() { return import.meta.url.length; } export const len = inner();"},
+    });
+    if (!m.usable())
+        return;
+    js::Value ns = m.load("main.js");
+    CHECK_EQ(ns.get("url").toString(), std::string("file:///main.js"));
+    CHECK_EQ(ns.get("len").toDouble(), 15.0);
+    m.ctx.global().set("later", ns.get("later"));
+    m.ctx.eval("var got; later.then(v => { got = v; });");
+    m.ctx.runJobs();
+    CHECK_EQ(m.ctx.eval("got").toString(), std::string("dynamic"));
+}
+
+TEST(moduleCodeIsStrictAndLocal)
+{
+    Modules m({
+        {"main.js", "var g = 1; let threw = false; try { undeclared = 1; } catch (e) { threw = e instanceof ReferenceError; }"
+                    "export const out = [typeof globalThis.g, threw, this === undefined].join();"},
+    });
+    if (!m.usable())
+        return;
+    CHECK_EQ(m.load("main.js").get("out").toString(), std::string("undefined,true,true"));
+}
+
+TEST(scriptWithoutModuleSyntaxIsAFunction)
+{
+    js::Context ctx;
+    if (ctx.core() != script::Context::Options::Core::Vm)
+        return;
+    script::ModuleInfo info;
+    script::Assembly a = ctx.compileModule("#!/usr/bin/env node\nexports.x = require + 1; if (exports.x) return 7; x = 3;",
+                                           "cjs.js", info, {"exports", "require"});
+    CHECK(!info.isModule);
+    js::Value fn = ctx.run(a);
+    js::Value exports = ctx.object();
+    CHECK_EQ(fn.call({exports, js::Value(41)}).toDouble(), 7.0);
+    CHECK_EQ(exports.get("x").toDouble(), 42.0);
+}
+
+TEST(typeScriptModulesEraseTypeImports)
+{
+    Modules m({
+        {"types.ts", "export interface P { x: number } export type Q = string; export const k: number = 3;"
+                     "export enum E { A = 1, B } export abstract class Base { abstract f(): number; }"},
+        {"main.ts", "import type { P } from 'types.ts'; import { type Q, k, E } from 'types.ts';"
+                    "const p: P = { x: k }; const q: Q = 'q'; export const out: string = [p.x, q, E.B].join();"},
+    });
+    if (!m.usable())
+        return;
+    script::ModuleInfo info;
+    m.ctx.compileModule("import type { P } from 'types.ts'; export type R = P;", "t.ts", info, {}, script::Language::TypeScript);
+    CHECK(info.requests.empty());
+    CHECK(info.exports.empty());
+    CHECK_EQ(m.load("main.ts").get("out").toString(), std::string("3,q,2"));
+}
+
+TEST(moduleSyntaxErrors)
+{
+    js::Context ctx;
+    if (ctx.core() != script::Context::Options::Core::Vm)
+        return;
+    for (const char* bad : {"import { a } from 'x'; import { a } from 'y';", "import a from;", "export { a as };",
+                            "function f() { import x from 'y'; }"}) {
+        bool threw = false;
+        try {
+            script::ModuleInfo info;
+            ctx.compileModule(bad, "bad.js", info);
+        } catch (const js::Error& e) {
+            threw = e.code() == js::ErrorCode::SyntaxError;
+        }
+        CHECK(threw);
+    }
+}
+
+TEST(modulesSoak)
+{
+    js::Context ctx;
+    if (ctx.core() != script::Context::Options::Core::Vm)
+        return;
+    js::Value mod = ctx.eval("({ export(list) { this.n = list.length; }, meta: {} })");
+    auto once = [&](int i) {
+        script::ModuleInfo info;
+        script::Assembly a = ctx.compileModule("import { x } from 'y'; export const v = x + " + std::to_string(i % 10) + ";",
+                                               "soak.js", info);
+        ctx.run(a).call({mod, ctx.eval("({ x: 1 })")});
+    };
+    for (int i = 0; i < 2000; ++i)
+        once(i);
+    ctx.collectGarbage();
+    const auto mid = ctx.stats();
+    for (int i = 0; i < 20000; ++i)
+        once(i);
+    ctx.collectGarbage();
+    const auto end = ctx.stats();
+    CHECK_EQ(end.liveObjects, mid.liveObjects);
+}

@@ -1550,6 +1550,21 @@ Assembly Context::compile(std::string_view source, std::string_view name, Langua
     return assembly;
 }
 
+Assembly Context::compileModule(std::string_view source, std::string_view name, ModuleInfo& info,
+                                const std::vector<std::string>& scriptParams, Language language)
+{
+    Lock lock(*this);
+    const LanguageInfo& front = frontEndFor(*impl_, name, language);
+    if (!front.compileModule)
+        throw Error(ErrorCode::NotSupported, std::string(front.name) + " has no modules on this core");
+    impl_->lastEngine = front.engine;
+    info = ModuleInfo{};
+    std::shared_ptr<CompiledUnit> unit = front.compileModule(*impl_, source, name, scriptParams, info);
+    unit->context = impl_.get();
+    unit->alive = impl_->alive;
+    return Assembly(unit);
+}
+
 Assembly Context::compileFile(const std::string& path, Language language)
 {
     return compile(readSource(path), path, language);

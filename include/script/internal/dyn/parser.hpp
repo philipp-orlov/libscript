@@ -23,12 +23,56 @@ namespace dyn {
 /// TypeScript-only construct -- annotations, `as`, generics, `enum`,
 /// `interface`, access modifiers -- is refused where JavaScript would refuse
 /// it, and the contextual keywords are just names.
+/// What a module's `import` and `export` declarations say (`Parser::parseModule`). Each import binding is a parameter of
+/// the module's function after `%module`, in the order of `imports`.
+struct ModuleSyntax
+{
+    struct Request
+    {
+        String specifier;
+        String type;  ///< `with { type: "json" }`; empty when not given
+    };
+    struct Import
+    {
+        std::uint32_t request = 0;
+        String local;
+        String imported;  ///< `*` for `import * as local`
+    };
+    struct LocalExport
+    {
+        String exported;
+        String local;
+        /// The binding never changes once it is set (`const`, or a function or class no code assigns to): its value may
+        /// be copied once the module has run.
+        bool fixed = false;
+    };
+    struct IndirectExport
+    {
+        String exported;
+        std::uint32_t request = 0;
+        String imported;  ///< `*` for `export * as exported from`
+    };
+    std::vector<Request> requests;
+    std::vector<Import> imports;
+    std::vector<LocalExport> locals;
+    std::vector<IndirectExport> indirect;
+    std::vector<std::uint32_t> stars;  ///< `export * from`: requests
+    bool hasModuleSyntax = false;      ///< an `import` or `export` declaration, or `await` at the top level
+    bool topLevelAwait = false;
+};
+
 class Parser
 {
 public:
     Parser(std::string_view source, std::string sourceName, bool typescript = true);
 
     NodePtr parseProgram();
+    /// A source as a module, made into a program whose value is one function. With module syntax (`out.hasModuleSyntax`)
+    /// it is strict, async when the top level awaits, and takes `(%module, <each import binding>)`; it calls
+    /// `%module.export([name, getter, ...])` first, for every local export. Without, it is the source as the body of a
+    /// sloppy function that takes `scriptParams` and then `%module` (a CommonJS wrapper). `import(x)` is
+    /// `%module.import(x)` and `import.meta` is `%module.meta` in either.
+    NodePtr parseModule(ModuleSyntax& out, const std::vector<String>& scriptParams);
     /// The function whose text starts at byte `start`, on line `line`, parsed again on its own: a plain function needs
     /// nothing of what is around it.
     NodePtr parseFunctionAt(std::uint32_t start, std::uint32_t line, bool isDeclaration);
@@ -172,6 +216,14 @@ private:
     bool inStaticBlock_ = false;
     bool inGenerator_ = false;  ///< `yield` is an operator here, not a name
     bool inAsync_ = false;      ///< `await` is an operator here, not a name
+    std::uint32_t fnDepth_ = 0;  ///< functions around the token (a module's own function not counted)
+    /// Parsing a module (`parseModule`): its declarations go here; null otherwise.
+    ModuleSyntax* module_ = nullptr;
+    std::uint32_t moduleRequest(String specifier, String type);
+    /// `with { type: "json" }` after a module specifier: the type, or empty.
+    String importAttributes();
+    NodePtr importDeclaration();
+    NodePtr exportDeclaration();
     /// The kind of function whose parameters and body are about to be parsed, which those words depend on.
     struct FunctionKind
     {
@@ -181,6 +233,7 @@ private:
         FunctionKind(Parser& p, bool isGenerator, bool isAsync, bool isArrow = false)
             : parser(p), generator(p.inGenerator_), async(p.inAsync_), parameters(p.inParameters_), staticBlock(p.inStaticBlock_)
         {
+            ++p.fnDepth_;
             p.inGenerator_ = isGenerator;
             p.inAsync_ = isAsync;
             p.inParameters_ = false;
@@ -189,6 +242,7 @@ private:
         }
         ~FunctionKind()
         {
+            --parser.fnDepth_;
             parser.inGenerator_ = generator;
             parser.inAsync_ = async;
             parser.inParameters_ = parameters;

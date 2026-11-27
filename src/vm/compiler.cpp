@@ -79,6 +79,9 @@ struct Binding
     BKind kind = BKind::Var;
     bool tdz = false;          ///< `LoadUninit` at scope entry: a read before the declaration needs a check
     bool initialized = false;  ///< the declaration has run, on the path being compiled
+    /// A binding a module imports (a parameter of the module's function, `Node::importBinding`): the variable holds the
+    /// namespace object of the module it comes from, and a read of the name is a read of this property of it.
+    String importName;
 };
 
 struct NameHash
@@ -1018,6 +1021,7 @@ private:
         bool checked = false;  ///< a read needs the hole check
         bool isConst = false;
         bool isFnName = false;  ///< a named function expression's own name: stores are ignored (an error in strict code)
+        const String* importName = nullptr;  ///< an imported binding: what to read of the namespace object it holds
     };
 
     Ref resolve(const String& name)
@@ -1034,6 +1038,8 @@ private:
             r.isConst = b->kind == BKind::Const;
             r.isFnName = b->kind == BKind::FnName;
             r.checked = b->tdz && !b->initialized;
+            if (!b->importName.empty())
+                r.importName = &b->importName;
             return r;
         }
         if (!fn.parent || (fn.isProgram))
@@ -1066,6 +1072,7 @@ private:
         r.isConst = outer.isConst;
         r.isFnName = outer.isFnName;
         r.checked = outer.checked;
+        r.importName = outer.importName;
         return r;
     }
 
@@ -1099,6 +1106,18 @@ private:
     {
         Ref r = resolve(name);
         const bool looked = std::exchange(looked_, false);
+        if (r.importName) {
+            // The property of the namespace object the binding holds: a live binding of the exporting module.
+            const String exported = *r.importName;
+            const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : temp();
+            std::uint16_t ns = d;
+            if (r.kind == Ref::Local && !r.binding->boxed)
+                ns = r.binding->reg;
+            else
+                emit(r.kind == Ref::Local ? Op::GetBox : Op::GetUpval, d, r.kind == Ref::Local ? r.binding->reg : r.upval);
+            emitCached(Op::GetProp, d, ns, atom(exported));
+            return d;
+        }
         if (r.kind == Ref::Local && !r.binding->boxed) {
             if (dst != r.binding->reg && !looked && !forTypeof && fn_->appended.count(name))
                 emit(Op::Unshare, r.binding->reg);
@@ -2591,7 +2610,7 @@ std::uint16_t Compiler::binaryStep(const Node& n, int dst, int left)
     if (op == Op::Add && dst >= 0 && left < 0 && stable && n.a->kind == NK::Identifier && fn_->appended.count(n.a->text)) {
         // `s = s + x`
         const Ref r = resolve(n.a->text);
-        if (r.kind == Ref::Local && !r.binding->boxed && !r.checked && r.binding->reg == dst) {
+        if (r.kind == Ref::Local && !r.binding->boxed && !r.checked && !r.isConst && r.binding->reg == dst) {
             const std::uint16_t v = exprAny(*n.b);
             fn_->top = mark;
             emit(Op::Append, std::uint16_t(dst), v);
@@ -4339,7 +4358,13 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
         descs.push_back(d);
         info->upvalNames.emplace_back(view);
         info->upvalBits.push_back(std::uint8_t((r.isConst ? 1 : 0) | (r.isFnName ? 2 : 0) | (r.checked ? 4 : 0)));
+        if (r.importName) {
+            info->upvalImports.resize(info->upvalNames.size());
+            info->upvalImports.back() = std::u16string(r.importName->data(), r.importName->size());
+        }
     }
+    if (!info->upvalImports.empty())
+        info->upvalImports.resize(info->upvalNames.size());
     info->line = n.line;
     info->isDeclaration = !n.namedExpr && !n.text.empty();
     info->isArrow = n.kind == NK::ArrowExpr;
@@ -4369,6 +4394,8 @@ void Compiler::resume(const Node& n, CodeBlock* stub)
         b.kind = (bits & 1) ? BKind::Const : (bits & 2) ? BKind::FnName : BKind::Var;
         b.tdz = (bits & 4) != 0;
         b.initialized = false;
+        if (i < info.upvalImports.size() && !info.upvalImports[i].empty())
+            b.importName = String(info.upvalImports[i].data(), info.upvalImports[i].size());
         outer.scopes.back().bindings.push_back(b);
     }
     fn_ = &outer;
@@ -4533,6 +4560,10 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
             Binding b;
             b.name = target->text;
             b.kind = BKind::Param;
+            if (target->importBinding) {
+                b.kind = BKind::Const;
+                b.importName = target->extra().strs.front();
+            }
             b.reg = std::uint16_t(i + 1);
             b.boxed = isCaptured(b.name);
             bool duplicate = false;

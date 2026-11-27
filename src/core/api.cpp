@@ -1965,6 +1965,8 @@ Value Context::rejectedPromise(const Value& reason)
 }
 
 void Context::enqueueMicrotask(const Value& fn) { SCRIPT_VM_ONLY("enqueueMicrotask", vm::host::enqueueMicrotask(*impl_, fn)) }
+Value Context::asyncContext() { SCRIPT_VM_ONLY("asyncContext", vm::host::asyncContext(*impl_)) }
+void Context::setAsyncContext(const Value& value) { SCRIPT_VM_ONLY("setAsyncContext", vm::host::setAsyncContext(*impl_, value)) }
 
 bool Context::hasPendingJobs() const
 {

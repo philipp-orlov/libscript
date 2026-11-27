@@ -1501,6 +1501,11 @@ void VM::releaseRoots() noexcept
         release(job.b);
         release(job.c);
     }
+    for (JSValue& v : jobContexts)
+        release(v);
+    jobContexts.clear();
+    release(asyncContext);
+    asyncContext = JSValue::undefined();
     jobs.clear();
     for (JSValue& p : rejectedUnhandled)
         release(p);

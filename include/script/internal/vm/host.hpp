@@ -92,6 +92,8 @@ void settlePromise(ContextImpl& ctx, const Value& promise, bool reject, const Va
 /// -1 not a promise, 0 pending, 1 fulfilled, 2 rejected; `*result` gets the outcome of a settled one.
 int promiseState(const Value& promise, Value* result);
 void enqueueMicrotask(ContextImpl& ctx, const Value& fn);
+Value asyncContext(ContextImpl& ctx);
+void setAsyncContext(ContextImpl& ctx, const Value& v);
 bool hasPendingJobs(ContextImpl& ctx) noexcept;
 void* nativeHandle(const Value& v, const void* typeKey) noexcept;
 

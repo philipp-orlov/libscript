@@ -268,3 +268,44 @@ TEST(proxyIsKnown)
     CHECK(ctx.eval("new Proxy({}, {})").isProxy());
     CHECK(!ctx.eval("({})").isProxy());
 }
+
+TEST(asyncContextFollowsPromiseJobs)
+{
+    // The value current when a `then` or `await` was made is current again in its job; a job queued with nothing set
+    // sees undefined; the host's value around `runJobs` comes back after each job.
+    js::Context ctx;
+    if (!vmCore(ctx))
+        return;
+    ctx.global().set("setCtx", ctx.function("setCtx", [&ctx](js::CallInfo& ci) -> js::Value {
+        ctx.setAsyncContext(ci.arg(0));
+        return js::Value::undefined();
+    }, 1));
+    ctx.global().set("getCtx", ctx.function("getCtx", [&ctx](js::CallInfo&) -> js::Value { return ctx.asyncContext(); }, 0));
+    ctx.eval(R"(
+        var seen = [];
+        var gate;
+        var pending = new Promise((r) => { gate = r; });
+        async function task(name) {
+            setCtx(name);
+            seen.push(name + ':start=' + getCtx());
+            await null;
+            seen.push(name + ':after-await=' + getCtx());
+            await pending;
+            seen.push(name + ':after-pending=' + getCtx());
+        }
+        const prev = getCtx();
+        setCtx('a'); const pa = task('a');
+        setCtx('b'); const pb = task('b');
+        setCtx('then'); Promise.resolve().then(() => seen.push('then=' + getCtx()));
+        setCtx(undefined);
+        queueMicrotask(() => seen.push('micro=' + getCtx()));
+        setCtx('gate'); gate();
+        setCtx(prev);
+    )");
+    ctx.setAsyncContext(ctx.str("host"));
+    ctx.runJobs();
+    CHECK_EQ(ctx.asyncContext().toString(), std::string("host"));
+    CHECK_EQ(ctx.eval("seen.join(' ')").toString(),
+             std::string("a:start=a b:start=b a:after-await=a b:after-await=b then=then micro=undefined "
+                         "a:after-pending=a b:after-pending=b"));
+}

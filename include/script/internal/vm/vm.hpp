@@ -811,7 +811,10 @@ struct VM : EngineRuntime
     /// Promises rejected while no reaction was on them, each counted: `runJobs` reports those still unhandled to the host
     /// once the queue is empty.
     std::vector<JSValue> rejectedUnhandled;
+    /// Queue a job; it runs in the current async context.
     void enqueueJob(int kind, JSValue a, JSValue b, JSValue c);
+    /// The same, in `context` (a reaction's, kept since its `then` or `await`).
+    void enqueueJobIn(JSValue context, int kind, JSValue a, JSValue b, JSValue c);
     /// Run queued jobs, and those they queue, until none are left; how many ran.
     std::size_t runJobs();
     /// `resumeGenerator` without the result object: `*out` is the value (owned), `*done` whether it returned.
@@ -1008,6 +1011,18 @@ private:
     void destroyFrom(CellPtr cell, Freed& total) noexcept;
     void countFreed(const Freed& f) noexcept;
     friend struct Shape;
+
+public:
+    // ---- the async context (cold: kept after the fields the interpreter and the JIT reach) ----
+    /// The host's value that follows the program through its promise jobs (`Context::setAsyncContext`), owned: a job
+    /// runs with the value that was current when it was queued, or when the `then` or `await` it continues was made.
+    JSValue asyncContext = JSValue::undefined();
+    /// Set once a host first sets a value: until then no job carries one and none is switched (no cost). From then
+    /// on `jobContexts` holds each queued job's value (owned), in the order of `jobs`.
+    bool asyncContextUsed = false;
+    Fifo<JSValue> jobContexts;
+    bool resetContextAfterJobs = false;
+    void setAsyncContext(JSValue owned);
 };
 
 // A frame register written by the runtime in either mode (`VM::deferred`: frames hold values without counts).

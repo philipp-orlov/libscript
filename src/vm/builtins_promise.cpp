@@ -14,6 +14,38 @@ void VM::enqueueJob(int kind, JSValue a, JSValue b, JSValue c)
     retain(b);
     retain(c);
     jobs.push_back(MicroJob{kind, a, b, c});
+    if (asyncContextUsed) {
+        retain(asyncContext);
+        jobContexts.push_back(asyncContext);
+    }
+}
+
+void VM::enqueueJobIn(JSValue context, int kind, JSValue a, JSValue b, JSValue c)
+{
+    retain(a);
+    retain(b);
+    retain(c);
+    jobs.push_back(MicroJob{kind, a, b, c});
+    if (asyncContextUsed) {
+        retain(context);
+        jobContexts.push_back(context);
+    }
+}
+
+void VM::setAsyncContext(JSValue owned)
+{
+    if (!asyncContextUsed && !owned.isUndefined()) {
+        // From now on every job carries its value: the ones queued already carry none.
+        asyncContextUsed = true;
+        for (std::size_t i = 0, n = jobs.size(); i < n; ++i)
+            jobContexts.push_back(JSValue::undefined());
+        // Set inside a job (one run before the switch): that job's value would outlive it, so the host's value around
+        // the jobs is restored when the queue is empty (`runJobs`).
+        if (runningJobs_)
+            resetContextAfterJobs = true;
+    }
+    release(asyncContext);
+    asyncContext = owned;
 }
 
 namespace bi {
@@ -38,6 +70,10 @@ struct PromiseData : NativeState
     JSValue result = JSValue::undefined();
     Reaction first;  ///< most promises have one; the ones after it are in `more`
     std::vector<Reaction> more;
+    /// The async context of the reaction that settles this promise (the `then` that made it, or the last `await` of
+    /// the async function it is the result of), owned; set only once a host has set a context (`asyncContextUsed`).
+    /// Here rather than in the reaction: the cell has room, and the reaction stays small.
+    JSValue reactionContext = JSValue::undefined();
 
     void add(Reaction r)
     {
@@ -53,12 +89,16 @@ struct PromiseData : NativeState
     {
         release(result);
         result = JSValue::undefined();
+        release(reactionContext);
+        reactionContext = JSValue::undefined();
         first = Reaction();
         more.clear();
     }
     void values(Vec<JSValue>& out) const override
     {
         out.push_back(result);
+        if (!reactionContext.isUndefined())
+            out.push_back(reactionContext);
         auto push = [&](const Reaction& r) {
             out.push_back(r.derived.get());
             out.push_back(r.onFulfilled.get());
@@ -79,6 +119,13 @@ PromiseData* dataOf(JSValue v)
     if (isObject(v) && asObject(v)->cls() == ObjClass::Promise)
         return static_cast<PromiseData*>(asObject(v)->embeddedState());
     return nullptr;
+}
+
+/// The async context kept on `derived` for the reaction that settles it, or undefined.
+JSValue reactionContextOf(JSValue derived)
+{
+    const PromiseData* d = dataOf(derived);
+    return d ? d->reactionContext : JSValue::undefined();
 }
 
 /// `rootShapeFor(proto, 3)`, remembered for `Promise.prototype`.
@@ -154,8 +201,8 @@ void settle(VM& vm, JSValue promise, PromiseData::State state, JSValue value)
     d->first = Reaction();
     auto run = [&](const Reaction& r) {
         const bool fulfilled = state == PromiseData::Fulfilled;
-        vm.enqueueJob(r.job + (fulfilled ? 0 : 1), (r.job || fulfilled ? r.onFulfilled : r.onRejected).get(),
-                      r.derived.get(), value);
+        vm.enqueueJobIn(vm.asyncContextUsed ? reactionContextOf(r.derived.get()) : JSValue::undefined(), r.job + (fulfilled ? 0 : 1),
+                        (r.job || fulfilled ? r.onFulfilled : r.onRejected).get(), r.derived.get(), value);
     };
     run(first);
     for (const Reaction& r : more)
@@ -287,15 +334,27 @@ void makeResolvers(VM& vm, JSValue promise, Handle* resolve, Handle* reject)
     *reject = Handle::adopt(toJSValue(closureFn(vm, resolverFn, promise, flagKeep.get(), 1)));
 }
 
+/// The current async context, kept on `derived` (a promise; anything else keeps none) for the reaction that settles it.
+void keepReactionContext(VM& vm, JSValue derived)
+{
+    if (PromiseData* d = dataOf(derived)) {
+        retain(vm.asyncContext);
+        release(d->reactionContext);
+        d->reactionContext = vm.asyncContext;
+    }
+}
+
 void performThen(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRejected, JSValue derived)
 {
     PromiseData* d = dataOf(promise);
     const JSValue f = isFunction(onFulfilled) ? onFulfilled : JSValue::undefined();
     const JSValue r = isFunction(onRejected) ? onRejected : JSValue::undefined();
     d->handled = true;
-    if (d->state == PromiseData::Pending)
+    if (d->state == PromiseData::Pending) {
         d->add(Reaction{Handle::retained(derived), Handle::retained(f), Handle::retained(r)});
-    else if (d->state == PromiseData::Fulfilled)
+        if (vm.asyncContextUsed)
+            keepReactionContext(vm, derived);
+    } else if (d->state == PromiseData::Fulfilled)
         vm.enqueueJob(0, f, derived, d->result);
     else
         vm.enqueueJob(1, r, derived, d->result);
@@ -309,6 +368,8 @@ void performAwait(VM& vm, JSValue promise, JSValue generator, JSValue result, st
     d->handled = true;
     if (d->state == PromiseData::Pending) {
         d->add(Reaction{Handle::retained(result), Handle::retained(generator), Handle(), job});
+        if (vm.asyncContextUsed)
+            keepReactionContext(vm, result);
     } else {
         vm.enqueueJob(job + (d->state == PromiseData::Fulfilled ? 0 : 1), generator, result, d->result);
     }
@@ -1301,11 +1362,29 @@ std::size_t VM::runJobs()
         while (!jobs.empty()) {
             MicroJob job = jobs.front();
             jobs.pop_front();
+            // The job runs in the context it was queued in; then the one around `runJobs` is current again. One call
+            // of runJob, so that it stays inlined here.
+            const bool switched = asyncContextUsed;
+            JSValue around = JSValue::undefined();
+            if (switched) {
+                around = asyncContext;
+                asyncContext = jobContexts.front();  // the queue's count passes to `asyncContext`
+                jobContexts.pop_front();
+            }
             bi::runJob(*this, job);
+            if (switched) {
+                release(asyncContext);
+                asyncContext = around;
+            }
             release(job.a);
             release(job.b);
             release(job.c);
             ++ran;
+        }
+        if (resetContextAfterJobs && running.outer) {
+            resetContextAfterJobs = false;
+            release(asyncContext);
+            asyncContext = JSValue::undefined();
         }
         if (rejectedUnhandled.empty() || !running.outer)
             break;

@@ -1025,6 +1025,20 @@ void enqueueMicrotask(ContextImpl& ctx, const Value& fn)
     vm.enqueueJob(3, f.get(), JSValue::undefined(), JSValue::undefined());
 }
 
+Value asyncContext(ContextImpl& ctx)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    return toValue(vm, vm.asyncContext);
+}
+
+void setAsyncContext(ContextImpl& ctx, const Value& v)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    vm.setAsyncContext(fromValue(vm, v));  // owned
+}
+
 bool hasPendingJobs(ContextImpl& ctx) noexcept
 {
     VM* vm = ctx.vmIfAny();

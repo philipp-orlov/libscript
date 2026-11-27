@@ -419,6 +419,12 @@ public:
     void enqueueMicrotask(const Value& fn);
     /// Whether `runJobs` has work: queued jobs, or rejections still to report.
     bool hasPendingJobs() const;
+    /// A value of the host's that follows the program through promise jobs, for `AsyncLocalStorage`: a promise job
+    /// (a `then` callback, the code after an `await`, a queued microtask) runs with the value that was current when it
+    /// was queued, or when the `then` or `await` it continues was made. Undefined at first. The host saves it with the
+    /// callbacks it queues itself (timers, I/O) and sets it again when it calls them.
+    Value asyncContext();
+    void setAsyncContext(const Value& value);
 
     // --------------------------------------------------------- bindings ---
 

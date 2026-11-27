@@ -387,12 +387,75 @@ bool Value::isError() const noexcept
 
 bool Value::isPromise() const noexcept
 {
+#if SCRIPT_VM
+    if (vm::host::owns(*this))
+        return vm::host::promiseState(*this, nullptr) >= 0;
+#endif
 #if SCRIPT_ENGINE_DYNAMIC
     dyn::DynObject* o = dyn::asObject(*this);
     return o && o->cls == dyn::ObjClass::Promise;
 #else
     return false;
 #endif
+}
+
+bool Value::isArrayBuffer() const noexcept
+{
+#if SCRIPT_VM
+    if (vm::host::owns(*this))
+        return vm::host::isArrayBuffer(*this);
+#endif
+    return false;
+}
+
+bool Value::isTypedArray() const noexcept
+{
+#if SCRIPT_VM
+    if (vm::host::owns(*this))
+        return vm::host::isTypedArray(*this);
+#endif
+    return false;
+}
+
+bool Value::isDataView() const noexcept
+{
+#if SCRIPT_VM
+    if (vm::host::owns(*this))
+        return vm::host::isDataView(*this);
+#endif
+    return false;
+}
+
+bool Value::isProxy() const noexcept
+{
+#if SCRIPT_VM
+    if (vm::host::owns(*this))
+        return vm::host::isProxy(*this);
+#endif
+    return false;
+}
+
+Value::Bytes Value::bytes() const
+{
+#if SCRIPT_VM
+    Bytes out;
+    if (vm::host::owns(*this) && vm::host::bytes(*this, &out.data, &out.size))
+        return out;
+#endif
+    throw Error(ErrorCode::TypeError, "not an ArrayBuffer, a typed array or a DataView");
+}
+
+Value::PromiseState Value::promiseState(Value* result) const
+{
+#if SCRIPT_VM
+    if (vm::host::owns(*this)) {
+        const int state = vm::host::promiseState(*this, result);
+        if (state >= 0)
+            return PromiseState(state);
+    }
+#endif
+    (void)result;
+    throw Error(ErrorCode::TypeError, "not a promise");
 }
 
 bool Value::isNative() const noexcept
@@ -1824,6 +1887,85 @@ Value Context::parseJson(std::string_view text)
 #endif
 }
 
+// ------------------------------------------------------- bytes, promises ---
+
+namespace {
+
+[[noreturn]] void vmOnly(const char* what)
+{
+    throw Error(ErrorCode::NotSupported, std::string(what) + " needs the vm core");
+}
+
+}  // namespace
+
+#if SCRIPT_VM
+#define SCRIPT_VM_ONLY(what, ...)                                  \
+    if (impl_->core() != Context::Options::Core::Vm)               \
+        vmOnly(what);                                              \
+    return __VA_ARGS__;
+#else
+#define SCRIPT_VM_ONLY(what, ...) vmOnly(what);
+#endif
+
+Value Context::newArrayBuffer(std::size_t size) { SCRIPT_VM_ONLY("newArrayBuffer", vm::host::newArrayBuffer(*impl_, size)) }
+
+Value Context::newArrayBuffer(void* data, std::size_t size, ReleaseBytes release, void* owner)
+{
+    SCRIPT_VM_ONLY("newArrayBuffer", vm::host::newExternalArrayBuffer(*impl_, data, size, release, owner))
+}
+
+Value Context::newUint8Array(const Value& buffer, std::size_t offset, std::size_t length)
+{
+    SCRIPT_VM_ONLY("newUint8Array", vm::host::newUint8Array(*impl_, buffer, offset, length))
+}
+
+Value Context::newUint8Array(std::size_t length) { SCRIPT_VM_ONLY("newUint8Array", vm::host::newUint8Array(*impl_, length)) }
+
+Value Context::newPromise() { SCRIPT_VM_ONLY("newPromise", vm::host::newPromise(*impl_)) }
+
+void Context::resolvePromise(const Value& promise, const Value& value)
+{
+    SCRIPT_VM_ONLY("resolvePromise", vm::host::settlePromise(*impl_, promise, false, value))
+}
+
+void Context::rejectPromise(const Value& promise, const Value& reason)
+{
+    SCRIPT_VM_ONLY("rejectPromise", vm::host::settlePromise(*impl_, promise, true, reason))
+}
+
+Value Context::resolvedPromise(const Value& value)
+{
+    if (value.isPromise())
+        return value;
+    Value p = newPromise();
+    resolvePromise(p, value);
+    return p;
+}
+
+Value Context::rejectedPromise(const Value& reason)
+{
+    Value p = newPromise();
+    rejectPromise(p, reason);
+    return p;
+}
+
+void Context::enqueueMicrotask(const Value& fn) { SCRIPT_VM_ONLY("enqueueMicrotask", vm::host::enqueueMicrotask(*impl_, fn)) }
+
+bool Context::hasPendingJobs() const
+{
+#if SCRIPT_VM
+    if (vm::host::hasPendingJobs(*impl_))
+        return true;
+#endif
+#if SCRIPT_ENGINE_DYNAMIC
+    if (dyn::Runtime* rt = impl_->dynIfAny())
+        return !rt->jobs.empty();
+#endif
+    return false;
+}
+
+#undef SCRIPT_VM_ONLY
+
 // ------------------------------------------------------------- bindings ---
 
 Context::HostClass Context::hostClass(std::string_view name)
@@ -2050,6 +2192,12 @@ void Context::setUnhandledRejectionHandler(std::function<void(const Value&)> han
 {
     Lock lock(*this);
     impl_->unhandledRejection = std::move(handler);
+}
+
+void Context::setJobErrorHandler(std::function<void(const Value&)> handler)
+{
+    Lock lock(*this);
+    impl_->jobError = std::move(handler);
 }
 
 }  // namespace script

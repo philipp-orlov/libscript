@@ -201,8 +201,7 @@ NATIVE(arrayBufferTransfer)
         return JSValue::exception();
     auto* fresh = static_cast<BufferState*>(o->rare()->ext);
     std::memcpy(fresh->data, b->data, std::min(std::size_t(length), b->size));
-    vm.freePayload(b->data, b->capacity ? b->capacity : 1);
-    b->data = nullptr;
+    b->dropBytes();
     b->size = 0;
     b->capacity = 0;
     b->detached = true;

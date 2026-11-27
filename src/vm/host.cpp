@@ -9,6 +9,7 @@
 
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/operators.hpp"
+#include "builtins_util.hpp"
 
 namespace script {
 namespace internal {
@@ -854,6 +855,180 @@ Value hostConstructor(ContextImpl& ctx, const void* typeKey)
     if (it == vm.hostBindings.end())
         throw Error(ErrorCode::TypeError, "this C++ type has no script class; bind it with Class<T> first");
     return toValue(vm, toJSValue(it->second.first));
+}
+
+// ------------------------------------------------------------------- bytes ---
+
+namespace {
+
+JSObject* objectOf(const Value& v) noexcept
+{
+    const JSValue j = JSValue::cell(detail::Access::ptr(v));
+    return isObject(j) ? asObject(j) : nullptr;
+}
+
+BufferState* bufferStateOf(JSObject* o) noexcept
+{
+    if (!o || o->cls() != ObjClass::ArrayBuffer)
+        return nullptr;
+    Rare* r = o->rare();
+    return r ? static_cast<BufferState*>(r->ext) : nullptr;
+}
+
+/// `new Uint8Array(buffer, offset, length)` with the checks the constructor makes.
+Value uint8View(VM& vm, JSObject* buffer, std::size_t offset, std::size_t length)
+{
+    BufferState* b = bufferStateOf(buffer);
+    if (!b)
+        throw Error(ErrorCode::TypeError, "newUint8Array needs an ArrayBuffer");
+    if (b->detached)
+        throw Error(ErrorCode::TypeError, "the ArrayBuffer is detached");
+    if (offset > b->size || length > b->size - offset || length > 0xFFFFFFFFu)
+        throw Error(ErrorCode::RangeError, "the view does not fit in the ArrayBuffer");
+    JSObject* proto = vm.protos.typedArrays[std::size_t(ElemKind::Uint8)];
+    return adopt(vm, toJSValue(vm.newTypedArray(proto, ElemKind::Uint8, buffer, std::uint32_t(offset), std::uint32_t(length))));
+}
+
+}  // namespace
+
+bool isArrayBuffer(const Value& v) noexcept { return bufferStateOf(objectOf(v)) != nullptr; }
+
+bool isTypedArray(const Value& v) noexcept
+{
+    const JSObject* o = objectOf(v);
+    return o && o->cls() == ObjClass::TypedArray;
+}
+
+bool isDataView(const Value& v) noexcept
+{
+    const JSObject* o = objectOf(v);
+    return o && o->cls() == ObjClass::DataView;
+}
+
+bool isProxy(const Value& v) noexcept
+{
+    JSObject* o = objectOf(v);
+    return o && proxyOf(o) != nullptr;
+}
+
+bool bytes(const Value& v, std::uint8_t** data, std::size_t* size) noexcept
+{
+    JSObject* o = objectOf(v);
+    if (!o)
+        return false;
+    if (BufferState* b = bufferStateOf(o)) {
+        *data = b->data;
+        *size = b->detached ? 0 : b->size;
+        return true;
+    }
+    if (o->cls() == ObjClass::TypedArray) {
+        auto* t = static_cast<JSTypedArray*>(o);
+        *data = t->data;
+        *size = std::size_t(t->length) * kElemSize[std::size_t(t->kind)];
+        return true;
+    }
+    if (o->cls() == ObjClass::DataView) {
+        auto* view = static_cast<ViewState*>(o->rare()->ext);
+        BufferState* b = bufferStateOf(isObject(view->buffer) ? asObject(view->buffer) : nullptr);
+        if (!b || b->detached) {
+            *data = nullptr;
+            *size = 0;
+            return true;
+        }
+        std::size_t length = view->length;
+        if (view->tracking)
+            length = view->offset <= b->size ? b->size - view->offset : 0;
+        if (std::size_t(view->offset) + length > b->size)
+            length = 0;
+        *data = b->data + view->offset;
+        *size = length;
+        return true;
+    }
+    return false;
+}
+
+Value newArrayBuffer(ContextImpl& ctx, std::size_t size)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    JSObject* o = vm.newArrayBuffer(size);
+    if (!o)
+        raisePending(vm);
+    return adopt(vm, toJSValue(o));
+}
+
+Value newExternalArrayBuffer(ContextImpl& ctx, void* data, std::size_t size, void (*release)(void*, void*), void* owner)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    return adopt(vm, toJSValue(vm.newExternalArrayBuffer(data, size, release, owner)));
+}
+
+Value newUint8Array(ContextImpl& ctx, const Value& buffer, std::size_t offset, std::size_t length)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    return uint8View(vm, objectOf(buffer), offset, length);
+}
+
+Value newUint8Array(ContextImpl& ctx, std::size_t length)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    if (length > 0xFFFFFFFFu)
+        throw Error(ErrorCode::RangeError, "Invalid typed array length: " + std::to_string(length));
+    JSObject* buffer = vm.newArrayBuffer(length);
+    if (!buffer)
+        raisePending(vm);
+    Handle keep = Handle::adopt(toJSValue(buffer));
+    return uint8View(vm, buffer, 0, length);
+}
+
+// ---------------------------------------------------------------- promises ---
+
+Value newPromise(ContextImpl& ctx)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    return adopt(vm, bi::hostNewPromise(vm));
+}
+
+void settlePromise(ContextImpl& ctx, const Value& promise, bool reject, const Value& value)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    Handle p = Handle::adopt(fromValue(vm, promise));
+    if (bi::promiseStateOf(p.get(), nullptr) < 0)
+        throw Error(ErrorCode::TypeError, "not a promise");
+    Handle v = Handle::adopt(fromValue(vm, value));
+    bi::hostSettlePromise(vm, p.get(), reject, v.get());
+}
+
+int promiseState(const Value& promise, Value* result)
+{
+    VM& vm = vmFor(promise);
+    Locked lock(vm.ctx);
+    JSValue r;
+    const int state = bi::promiseStateOf(JSValue::cell(detail::Access::ptr(promise)), &r);
+    if (state > 0 && result)
+        *result = toValue(vm, r);
+    return state;
+}
+
+void enqueueMicrotask(ContextImpl& ctx, const Value& fn)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    Handle f = Handle::adopt(fromValue(vm, fn));
+    if (!isFunction(f.get()))
+        throw Error(ErrorCode::TypeError, "enqueueMicrotask needs a function");
+    vm.enqueueJob(3, f.get(), JSValue::undefined(), JSValue::undefined());
+}
+
+bool hasPendingJobs(ContextImpl& ctx) noexcept
+{
+    VM* vm = ctx.vmIfAny();
+    return vm && (!vm->jobs.empty() || !vm->rejectedUnhandled.empty());
 }
 
 bool isNative(const Value& v) noexcept

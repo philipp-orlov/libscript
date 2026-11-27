@@ -141,8 +141,13 @@ void settle(VM& vm, JSValue promise, PromiseData::State state, JSValue value)
     retain(value);
     d->result = value;
     d->state = state;
-    if (!d->first.set)
+    if (!d->first.set) {
+        if (state == PromiseData::Rejected && !d->handled) {
+            retain(promise);
+            vm.rejectedUnhandled.push_back(promise);
+        }
         return;
+    }
     const Reaction first = std::move(d->first);
     std::vector<Reaction> more;
     more.swap(d->more);
@@ -399,10 +404,21 @@ void runJob(VM& vm, const MicroJob& job)
         }
         default: {
             JSValue r = vm.call(job.a, JSValue::undefined(), nullptr, 0);
-            if (r.isException())
-                release(takeException(vm));
-            else
+            if (r.isException()) {
+                JSValue e = takeException(vm);
+                if (vm.ctx.jobError) {
+                    const Value thrown = toValue(vm, e);
+                    release(e);
+                    try {
+                        vm.ctx.jobError(thrown);
+                    } catch (...) {
+                    }
+                } else {
+                    release(e);
+                }
+            } else {
                 release(r);
+            }
         }
     }
 }
@@ -1186,6 +1202,32 @@ JSValue asyncFromSyncIterator(VM& vm, JSValue iterator, JSValue next)
     return keep.take();
 }
 
+JSValue hostNewPromise(VM& vm) { return newPromiseObject(vm); }
+
+void hostSettlePromise(VM& vm, JSValue promise, bool reject, JSValue value)
+{
+    if (reject)
+        rejectPromise(vm, promise, value);
+    else
+        resolvePromise(vm, promise, value);
+}
+
+int promiseStateOf(JSValue promise, JSValue* result)
+{
+    const PromiseData* d = dataOf(promise);
+    if (!d)
+        return -1;
+    if (result)
+        *result = d->result;
+    return int(d->state);
+}
+
+bool promiseHandled(JSValue promise)
+{
+    const PromiseData* d = dataOf(promise);
+    return !d || d->handled;
+}
+
 void installPromise(VM& vm)
 {
     {
@@ -1255,14 +1297,33 @@ std::size_t VM::runJobs()
     };
     {
     const Running running(runningJobs_);
-    while (!jobs.empty()) {
-        MicroJob job = jobs.front();
-        jobs.pop_front();
-        bi::runJob(*this, job);
-        release(job.a);
-        release(job.b);
-        release(job.c);
-        ++ran;
+    for (;;) {
+        while (!jobs.empty()) {
+            MicroJob job = jobs.front();
+            jobs.pop_front();
+            bi::runJob(*this, job);
+            release(job.a);
+            release(job.b);
+            release(job.c);
+            ++ran;
+        }
+        if (rejectedUnhandled.empty() || !running.outer)
+            break;
+        // The queue is empty: a rejected promise that still has no reaction will not get one from a job. The host's
+        // handler may queue more, so the loop goes on.
+        std::vector<JSValue> rejected;
+        rejected.swap(rejectedUnhandled);
+        for (JSValue p : rejected) {
+            JSValue reason;
+            if (bi::promiseStateOf(p, &reason) == 2 && !bi::promiseHandled(p) && ctx.unhandledRejection) {
+                const Value r = toValue(*this, reason);
+                try {
+                    ctx.unhandledRejection(r);
+                } catch (...) {
+                }
+            }
+            release(p);
+        }
     }
     }
     if (deferred && frameTop == frameBase)

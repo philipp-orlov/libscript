@@ -250,6 +250,9 @@ struct VM : EngineRuntime
     /// Out-of-line storage: property slots, elements, tables. 16-byte aligned.
     void* allocPayload(std::size_t bytes);
     void freePayload(void* p, std::size_t bytes) noexcept;
+    /// Bytes the host owns that a value holds (an external ArrayBuffer): charged to the heap as a payload is.
+    void chargeExternal(std::size_t bytes);
+    void unchargeExternal(std::size_t bytes) noexcept;
     /// Called by `detail::destroyUnreferenced` when a count reached zero.
     void destroy(CellPtr cell) noexcept;
     /// `Options::Memory::Deferred`: frames hold their values without counts. A count that reaches zero puts the cell in
@@ -380,6 +383,8 @@ struct VM : EngineRuntime
     /// An ArrayBuffer of `bytes` zeros; owned, or null with a RangeError pending when it cannot be had.
     /// A zeroed buffer of `bytes`; a resizable one has room for `maxBytes`. Null with an exception pending.
     JSObject* newArrayBuffer(std::size_t bytes, std::size_t maxBytes = 0, bool resizable = false);
+    /// An ArrayBuffer over bytes the host owns; `release(bytes, owner)` runs when it dies or is detached. No copy.
+    JSObject* newExternalArrayBuffer(void* bytes, std::size_t size, void (*release)(void*, void*), void* owner);
     /// A typed array over `buffer` (an ArrayBuffer object, which it counts) from `byteOffset`, `length` elements.
     JSTypedArray* newTypedArray(JSObject* proto, ElemKind kind, JSObject* buffer, std::uint32_t byteOffset, std::uint32_t length);
     GetterSetter* newGetterSetter(JSValue getter, JSValue setter);
@@ -798,6 +803,9 @@ struct VM : EngineRuntime
     std::vector<Box*> boxScratch;
     // ---- promises (builtins_promise.cpp) ----
     Fifo<MicroJob> jobs;
+    /// Promises rejected while no reaction was on them, each counted: `runJobs` reports those still unhandled to the host
+    /// once the queue is empty.
+    std::vector<JSValue> rejectedUnhandled;
     void enqueueJob(int kind, JSValue a, JSValue b, JSValue c);
     /// Run queued jobs, and those they queue, until none are left; how many ran.
     std::size_t runJobs();

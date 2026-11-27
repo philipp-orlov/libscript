@@ -75,6 +75,24 @@ void attachNative(ContextImpl& ctx, const Value& object, const void* typeKey, vo
 Value hostPrototype(ContextImpl& ctx, const void* typeKey);
 Value hostConstructor(ContextImpl& ctx, const void* typeKey);
 bool isNative(const Value& v) noexcept;
+
+// Bytes and promises (`Context::newArrayBuffer`, `Context::newPromise` and their kin).
+bool isArrayBuffer(const Value& v) noexcept;
+bool isTypedArray(const Value& v) noexcept;
+bool isDataView(const Value& v) noexcept;
+bool isProxy(const Value& v) noexcept;
+/// The bytes of an ArrayBuffer or a view (its window): false for any other value.
+bool bytes(const Value& v, std::uint8_t** data, std::size_t* size) noexcept;
+Value newArrayBuffer(ContextImpl& ctx, std::size_t size);
+Value newExternalArrayBuffer(ContextImpl& ctx, void* data, std::size_t size, void (*release)(void*, void*), void* owner);
+Value newUint8Array(ContextImpl& ctx, const Value& buffer, std::size_t offset, std::size_t length);
+Value newUint8Array(ContextImpl& ctx, std::size_t length);
+Value newPromise(ContextImpl& ctx);
+void settlePromise(ContextImpl& ctx, const Value& promise, bool reject, const Value& value);
+/// -1 not a promise, 0 pending, 1 fulfilled, 2 rejected; `*result` gets the outcome of a settled one.
+int promiseState(const Value& promise, Value* result);
+void enqueueMicrotask(ContextImpl& ctx, const Value& fn);
+bool hasPendingJobs(ContextImpl& ctx) noexcept;
 void* nativeHandle(const Value& v, const void* typeKey) noexcept;
 
 }  // namespace host

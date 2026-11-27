@@ -101,6 +101,17 @@ void VM::noteLarge(std::size_t bytes) noexcept
     }
 }
 
+void VM::chargeExternal(std::size_t bytes)
+{
+    ctx.reserve(bytes);
+    ctx.heapBytes += bytes;
+    ctx.totalAllocated += bytes;
+    if (bytes >= kLargeCell) [[unlikely]]
+        noteLarge(bytes);
+}
+
+void VM::unchargeExternal(std::size_t bytes) noexcept { ctx.heapBytes -= bytes; }
+
 void VM::freePayload(void* p, std::size_t bytes) noexcept
 {
     PoolAlloc<std::uint8_t>().deallocate(static_cast<std::uint8_t*>(p), bytes);
@@ -1491,6 +1502,9 @@ void VM::releaseRoots() noexcept
         release(job.c);
     }
     jobs.clear();
+    for (JSValue& p : rejectedUnhandled)
+        release(p);
+    rejectedUnhandled.clear();
     for (auto& entry : symbolRegistry)
         detail::decRef(entry.second);
     symbolRegistry.clear();

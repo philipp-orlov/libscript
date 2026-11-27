@@ -284,6 +284,8 @@ struct ContextImpl
     std::function<void(std::string_view, bool)> print;
     std::function<bool(std::string&)> readLine;
     std::function<void(const Value&)> unhandledRejection;
+    /// What a queued plain job (`queueMicrotask`, `Context::enqueueMicrotask`) threw; unset, the exception is dropped.
+    std::function<void(const Value&)> jobError;
 
     void write(StringView text, bool isError);
     /// The live frames of every engine, innermost first.

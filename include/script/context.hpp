@@ -345,6 +345,37 @@ public:
 
     Value parseJson(std::string_view text);
 
+    // ----------------------------------------------------------- bytes ---
+    // JavaScript only (the vm core); the others throw `Error(NotSupported)`.
+
+    /// A zero-filled `ArrayBuffer` of `size` bytes, owned by the engine.
+    Value newArrayBuffer(std::size_t size);
+    /// Called with the bytes and `owner` once no buffer refers to them.
+    using ReleaseBytes = void (*)(void* data, void* owner);
+    /// An `ArrayBuffer` over `size` bytes the host owns, with no copy. The engine calls `release(data, owner)` once, when
+    /// the buffer is collected or detached (`transfer`). The bytes count toward `memoryLimit`. If this throws, the
+    /// bytes stay the caller's.
+    Value newArrayBuffer(void* data, std::size_t size, ReleaseBytes release, void* owner = nullptr);
+    /// A `Uint8Array` over `length` bytes of `buffer` from `offset`.
+    Value newUint8Array(const Value& buffer, std::size_t offset, std::size_t length);
+    /// A `Uint8Array` over a new zero-filled buffer of `length` bytes: the common case.
+    Value newUint8Array(std::size_t length);
+
+    // -------------------------------------------------------- promises ---
+
+    /// A pending promise, settled with `resolvePromise` or `rejectPromise`. No resolving functions are made.
+    Value newPromise();
+    /// Resolve as the resolve function would: a thenable is followed. A promise settled already does not change.
+    void resolvePromise(const Value& promise, const Value& value);
+    void rejectPromise(const Value& promise, const Value& reason);
+    /// `Promise.resolve(value)` for a value that is not a promise, and `Promise.reject(reason)`.
+    Value resolvedPromise(const Value& value);
+    Value rejectedPromise(const Value& reason);
+    /// `queueMicrotask(fn)`: `fn` runs with the promise jobs, in the order they were queued.
+    void enqueueMicrotask(const Value& fn);
+    /// Whether `runJobs` has work: queued jobs, or rejections still to report.
+    bool hasPendingJobs() const;
+
     // --------------------------------------------------------- bindings ---
 
     class HostClass;
@@ -410,6 +441,9 @@ public:
     void setReadLineHandler(std::function<bool(std::string&)> handler);
     /// Reports a rejected promise that nothing ever handled.
     void setUnhandledRejectionHandler(std::function<void(const Value&)> handler);
+    /// Receives what a queued plain job (`queueMicrotask`, `enqueueMicrotask`) threw. Without a handler the exception is
+    /// dropped. What the handler throws is dropped too, as is what an unhandled-rejection handler throws.
+    void setJobErrorHandler(std::function<void(const Value&)> handler);
 
     internal::ContextImpl* impl() const noexcept { return impl_.get(); }
 

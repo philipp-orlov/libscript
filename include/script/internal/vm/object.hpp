@@ -393,8 +393,14 @@ struct BufferState : NativeState
     bool detached = false;
     bool shared = false;       ///< a SharedArrayBuffer
     VM* vm = nullptr;
+    /// Bytes the host owns (`Context::newArrayBuffer` with a release function): given back through `release(data, owner)`
+    /// when the buffer dies or is detached, not to the payload pool.
+    void (*release)(void* data, void* owner) = nullptr;
+    void* owner = nullptr;
     ViewList views;  ///< the typed arrays on this buffer, to follow a resize or a detach
     ~BufferState() override;
+    /// Give the bytes back, to the pool or to their host owner; the buffer has none afterwards.
+    void dropBytes() noexcept;
     /// Give each view the length the current size leaves it (none when it no longer fits, or the buffer is detached).
     void refreshViews() noexcept;
 };

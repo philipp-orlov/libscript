@@ -261,6 +261,13 @@ JSValue callSymbolMethod(VM& vm, JSValue pattern, Key symbol, JSValue string, co
 /// without one (`generator` undefined) to its result or the pending exception, `out`. Both are owned.
 JSValue asyncStarted(VM& vm, JSValue generator, JSValue out);
 void installPromise(VM& vm);
+/// For the host: a new pending promise (owned), and its settling (a resolution that is a thenable is followed).
+JSValue hostNewPromise(VM& vm);
+void hostSettlePromise(VM& vm, JSValue promise, bool reject, JSValue value);
+/// -1 not a promise, 0 pending, 1 fulfilled, 2 rejected; `*result` is the outcome, not owned.
+int promiseStateOf(JSValue promise, JSValue* result);
+/// Whether a reaction was ever put on the promise (true for a value that is not one).
+bool promiseHandled(JSValue promise);
 /// The object an async generator function's call makes: it queues `next`, `throw` and `return` and drives the frame in
 /// `generator` (which it takes). Owned.
 JSValue asyncGeneratorStart(VM& vm, JSValue generator, JSObject* proto);

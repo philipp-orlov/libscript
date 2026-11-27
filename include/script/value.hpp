@@ -189,6 +189,32 @@ public:
     bool isPromise() const noexcept;
     /// True when the object wraps a C++ instance registered through `Class<T>`.
     bool isNative() const noexcept;
+    /// A JavaScript `ArrayBuffer` or `SharedArrayBuffer`; a typed array; a `DataView`; a `Proxy`.
+    bool isArrayBuffer() const noexcept;
+    bool isTypedArray() const noexcept;
+    bool isDataView() const noexcept;
+    bool isProxy() const noexcept;
+
+    /// The bytes of a JavaScript buffer, in place.
+    struct Bytes
+    {
+        std::uint8_t* data = nullptr;
+        std::size_t size = 0;
+    };
+    /// The bytes of an `ArrayBuffer`, or the window of a typed array or a `DataView` on its buffer. A detached buffer
+    /// has none. Good until the program runs again: a resize or a transfer moves or frees them. Throws
+    /// `Error(TypeError)` for any other value.
+    Bytes bytes() const;
+
+    enum class PromiseState : std::uint8_t
+    {
+        Pending,
+        Fulfilled,
+        Rejected,
+    };
+    /// The state of a JavaScript promise; `*result`, when given, receives the value or reason of a settled one. Throws
+    /// `Error(TypeError)` for any other value.
+    PromiseState promiseState(Value* result = nullptr) const;
 
     /// The runtime type name: "System.Int32", "Geometry.Point", "object", "function".
     std::string typeName() const;

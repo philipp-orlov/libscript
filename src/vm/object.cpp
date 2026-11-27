@@ -33,12 +33,19 @@ JSObject* VM::newObject(JSObject* proto, std::uint8_t aux)
     return newObject(rootShapeFor(proto, aux), aux);
 }
 
-BufferState::~BufferState()
+BufferState::~BufferState() { dropBytes(); }
+
+void BufferState::dropBytes() noexcept
 {
-    if (data) {
+    if (release) {
+        vm->unchargeExternal(capacity);
+        void (*fn)(void*, void*) = release;
+        release = nullptr;
+        fn(data, owner);
+    } else if (data) {
         vm->freePayload(data, capacity ? capacity : 1);
-        data = nullptr;
     }
+    data = nullptr;
 }
 
 void BufferState::refreshViews() noexcept
@@ -96,6 +103,22 @@ JSObject* VM::newArrayBuffer(std::size_t bytes, std::size_t maxBytes, bool resiz
     state->capacity = capacity;
     state->data = data;
     state->size = bytes;
+    JSObject* o = newObject(protos.arrayBuffer);
+    o->h.cls = std::uint8_t(ObjClass::ArrayBuffer);
+    o->rareOf(*this).ext = state;
+    return o;
+}
+
+JSObject* VM::newExternalArrayBuffer(void* bytes, std::size_t size, void (*releaseFn)(void*, void*), void* owner)
+{
+    chargeExternal(size);
+    auto* state = new BufferState();
+    state->vm = this;
+    state->capacity = size;
+    state->size = size;
+    state->data = static_cast<std::uint8_t*>(bytes);
+    state->release = releaseFn;
+    state->owner = owner;
     JSObject* o = newObject(protos.arrayBuffer);
     o->h.cls = std::uint8_t(ObjClass::ArrayBuffer);
     o->rareOf(*this).ext = state;

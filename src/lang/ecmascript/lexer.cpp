@@ -215,6 +215,10 @@ bool Lexer::unicodeSpace(bool& sawNewline)
 bool Lexer::skipSpace()
 {
     bool sawNewline = false;
+    // A hashbang line (`#!/usr/bin/env node`) at the very start is a comment.
+    if (pos_ == 0 && peek() == '#' && peek(1) == '!')
+        while (pos_ < src_.size() && src_[pos_] != '\n' && src_[pos_] != '\r')
+            ++pos_;
     for (;;) {
         const char c = peek();
         if (c == '\n' || c == '\r') {

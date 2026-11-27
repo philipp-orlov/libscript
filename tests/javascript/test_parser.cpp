@@ -96,3 +96,11 @@ TEST(errorMessagesCarryPositions)
         CHECK(what.find("script.js:2") != std::string::npos);
     }
 }
+
+TEST(hashbangLine)
+{
+    accepts("#!/usr/bin/env node\nlet a = 1;");
+    accepts("#!/usr/bin/env node");
+    js::Context ctx;
+    CHECK_EQ(ctx.eval("#!/usr/bin/env node\r\n40 + 2").toDouble(), 42.0);
+}

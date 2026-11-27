@@ -4,6 +4,10 @@
 // Recursive-descent parser.
 
 #include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <string>
+#include <vector>
 #include <utility>
 
 #include "script/internal/dyn/parser.hpp"
@@ -242,6 +246,7 @@ Parser::Parser(std::string_view source, std::string sourceName, bool typescript)
       typescript_(typescript)
 {
     lookaheadLimit_ = 32 * source.size() + 100000;
+    configureJsx();
     lexer_.next(cur_, false);
 }
 
@@ -374,6 +379,8 @@ NodePtr Parser::parseProgram()
     NodePtr program = makeNode(NK::Program, 1);
     while (!at(Tok::Eof))
         program->list.push_back(statement());
+    if (jsxUsed_ && jsx_.automatic)
+        fail("JSX with the automatic runtime needs a module (or the pragma @jsxRuntime classic)");
     return program;
 }
 
@@ -765,6 +772,21 @@ NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& script
     }
     if (out.topLevelAwait)
         out.hasModuleSyntax = true;
+    if (jsxUsed_ && jsx_.automatic) {
+        // JSX with the automatic runtime imports what it calls, which makes the source a module.
+        out.hasModuleSyntax = true;
+        String specifier = jsx_.importSource;
+        specifier += ascii("/jsx-runtime");
+        const std::uint32_t request = moduleRequest(std::move(specifier), String());
+        const char* const names[] = {"jsx", "jsxs", "Fragment"};
+        for (int i = 0; i < 3; ++i) {
+            if (jsxUsed_ & (1u << i)) {
+                String local = ascii("%");
+                local += ascii(names[i]);
+                out.imports.push_back(ModuleSyntax::Import{request, std::move(local), ascii(names[i])});
+            }
+        }
+    }
 
     NodePtr fn = makeNode(NK::FunctionExpr, 1);
     fn->evalInside = -1;
@@ -2396,6 +2418,15 @@ bool Parser::looksLikeGenericArrow()
 {
     if (!typescript_)
         return false;
+    if (jsx_.enabled) {
+        // In TSX `<T>` starts an element: a generic arrow is written `<T,>` or `<T extends U>`.
+        Lexer probe = lexer_;
+        if (!identifierLike(probe.next(false).type))
+            return false;
+        const Tok after = probe.next(false).type;
+        if (after != Tok::Comma && after != Tok::Extends)
+            return false;
+    }
     Lexer probe = lexer_;
     return scanPastAngles(probe) && probe.next(false).type == Tok::LParen;
 }
@@ -2854,7 +2885,9 @@ NodePtr Parser::templateLiteral()
         sub.noSourceRanges_ = true;
         sub.inGenerator_ = inGenerator_;
         sub.inAsync_ = inAsync_;
+        sub.jsx_ = jsx_;
         NodePtr e = sub.expression();
+        jsxUsed_ |= sub.jsxUsed_;
         n->list.push_back(std::move(e));
     }
     advance();
@@ -2955,6 +2988,10 @@ NodePtr Parser::primary()
             expect(Tok::RParen, "')'");
             return inner;
         }
+        case Tok::Lt:
+            if (jsx_.enabled)
+                return jsxElement();
+            break;
         default: break;
     }
     if (at(Tok::Identifier) && cur_.text == u"import") {
@@ -2991,6 +3028,502 @@ NodePtr Parser::primary()
         return n;
     }
     fail(std::string("unexpected ") + tokenName(cur_.type));
+}
+
+// ------------------------------------------------------------------- JSX ---
+
+namespace {
+
+bool endsWith(std::string_view s, std::string_view suffix)
+{
+    return s.size() >= suffix.size() && s.substr(s.size() - suffix.size()) == suffix;
+}
+
+bool jsxIdentStart(unsigned char c) { return std::isalpha(c) || c == '_' || c == '$' || c >= 0x80; }
+bool jsxIdentPart(unsigned char c) { return jsxIdentStart(c) || std::isdigit(c) || c == '-'; }
+
+void appendUtf8(std::string& out, std::uint32_t cp)
+{
+    if (cp < 0x80) {
+        out += char(cp);
+    } else if (cp < 0x800) {
+        out += char(0xC0 | (cp >> 6));
+        out += char(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        out += char(0xE0 | (cp >> 12));
+        out += char(0x80 | ((cp >> 6) & 0x3F));
+        out += char(0x80 | (cp & 0x3F));
+    } else {
+        out += char(0xF0 | (cp >> 18));
+        out += char(0x80 | ((cp >> 12) & 0x3F));
+        out += char(0x80 | ((cp >> 6) & 0x3F));
+        out += char(0x80 | (cp & 0x3F));
+    }
+}
+
+/// `&amp;`, `&#123;` and `&#x7B;` in JSX text and attribute strings, as HTML reads them; an unknown one stays as written.
+std::string decodeEntities(std::string_view in)
+{
+    static const struct
+    {
+        const char* name;
+        std::uint32_t cp;
+    } kNamed[] = {
+        {"amp", '&'}, {"lt", '<'}, {"gt", '>'}, {"quot", '"'}, {"apos", '\''}, {"nbsp", 0xA0}, {"copy", 0xA9},
+        {"reg", 0xAE}, {"trade", 0x2122}, {"hellip", 0x2026}, {"mdash", 0x2014}, {"ndash", 0x2013}, {"lsquo", 0x2018},
+        {"rsquo", 0x2019}, {"ldquo", 0x201C}, {"rdquo", 0x201D}, {"laquo", 0xAB}, {"raquo", 0xBB}, {"times", 0xD7},
+        {"divide", 0xF7}, {"middot", 0xB7}, {"bull", 0x2022}, {"larr", 0x2190}, {"rarr", 0x2192}, {"uarr", 0x2191},
+        {"darr", 0x2193}, {"euro", 0x20AC}, {"pound", 0xA3}, {"yen", 0xA5}, {"cent", 0xA2}, {"deg", 0xB0},
+        {"plusmn", 0xB1}, {"para", 0xB6}, {"sect", 0xA7}, {"shy", 0xAD}, {"ensp", 0x2002}, {"emsp", 0x2003},
+        {"thinsp", 0x2009}, {"zwj", 0x200D}, {"zwnj", 0x200C}, {"check", 0x2713}, {"hearts", 0x2665}, {"star", 0x2606},
+    };
+    std::string out;
+    out.reserve(in.size());
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        if (in[i] != '&') {
+            out += in[i];
+            continue;
+        }
+        const std::size_t semi = in.find(';', i + 1);
+        if (semi == std::string_view::npos || semi - i > 10) {
+            out += '&';
+            continue;
+        }
+        const std::string_view body = in.substr(i + 1, semi - i - 1);
+        std::uint32_t cp = 0;
+        bool ok = false;
+        if (body.size() > 1 && body[0] == '#') {
+            const bool hex = body[1] == 'x' || body[1] == 'X';
+            const std::string_view digits = body.substr(hex ? 2 : 1);
+            ok = !digits.empty();
+            for (char c : digits) {
+                const int d = std::isdigit(static_cast<unsigned char>(c)) ? c - '0'
+                              : hex && std::isxdigit(static_cast<unsigned char>(c)) ? (std::tolower(c) - 'a' + 10) : -1;
+                if (d < 0 || cp > 0x10FFFF) {
+                    ok = false;
+                    break;
+                }
+                cp = cp * (hex ? 16 : 10) + std::uint32_t(d);
+            }
+            ok = ok && cp <= 0x10FFFF;
+        } else {
+            for (const auto& e : kNamed)
+                if (body == e.name) {
+                    cp = e.cp;
+                    ok = true;
+                }
+        }
+        if (!ok) {
+            out += '&';
+            continue;
+        }
+        appendUtf8(out, cp);
+        i = semi;
+    }
+    return out;
+}
+
+/// JSX text as React sees it: each line trimmed of the spaces and tabs at its ends (but the first line's start and the
+/// last line's end), empty lines dropped, the rest joined by one space. Empty: no child.
+std::string cleanJsxText(const std::string& text)
+{
+    std::vector<std::string> lines;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i <= text.size(); ++i) {
+        if (i == text.size() || text[i] == '\n' || text[i] == '\r') {
+            lines.push_back(text.substr(start, i - start));
+            if (i + 1 < text.size() && text[i] == '\r' && text[i + 1] == '\n')
+                ++i;
+            start = i + 1;
+        }
+    }
+    std::size_t lastNonEmpty = 0;
+    for (std::size_t i = 0; i < lines.size(); ++i)
+        if (lines[i].find_first_not_of(" \t") != std::string::npos)
+            lastNonEmpty = i;
+    std::string out;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        std::string line = lines[i];
+        for (char& c : line)
+            if (c == '\t')
+                c = ' ';
+        if (i != 0)
+            line.erase(0, line.find_first_not_of(' ') == std::string::npos ? line.size() : line.find_first_not_of(' '));
+        if (i + 1 != lines.size()) {
+            const std::size_t last = line.find_last_not_of(' ');
+            line.erase(last == std::string::npos ? 0 : last + 1);
+        }
+        if (line.empty())
+            continue;
+        if (i != lastNonEmpty)
+            line += ' ';
+        out += line;
+    }
+    return out;
+}
+
+/// `a.b.c` as member reads; `this` as the receiver.
+NodePtr memberChain(const String& dotted, std::uint32_t line)
+{
+    NodePtr out;
+    std::size_t start = 0;
+    for (;;) {
+        const std::size_t dot = dotted.find(u'.', start);
+        String part = dotted.substr(start, dot == String::npos ? String::npos : dot - start);
+        if (!out) {
+            out = part == u"this" ? makeNode(NK::ThisExpr, line) : identifier(part, line);
+        } else {
+            NodePtr m = makeNode(NK::Member, line);
+            m->a = std::move(out);
+            m->text = std::move(part);
+            out = std::move(m);
+        }
+        if (dot == String::npos)
+            return out;
+        start = dot + 1;
+    }
+}
+
+/// The word after `@jsx<tag>` in a comment, or empty.
+std::string jsxPragma(std::string_view src, std::string_view tag)
+{
+    std::string key = "@jsx";
+    key += tag;
+    for (std::size_t at = src.find(key); at != std::string_view::npos; at = src.find(key, at + 1)) {
+        std::size_t i = at + key.size();
+        if (i >= src.size() || (src[i] != ' ' && src[i] != '\t'))
+            continue;  // `@jsxFrag` is no `@jsx`
+        while (i < src.size() && (src[i] == ' ' || src[i] == '\t'))
+            ++i;
+        const std::size_t start = i;
+        while (i < src.size() && (std::isalnum(static_cast<unsigned char>(src[i])) || std::strchr("_$.@/-", src[i])))
+            ++i;
+        if (i > start)
+            return std::string(src.substr(start, i - start));
+    }
+    return {};
+}
+
+}  // namespace
+
+void Parser::configureJsx()
+{
+    jsx_.enabled = endsWith(name_, ".jsx") || endsWith(name_, ".tsx");
+    if (!jsx_.enabled)
+        return;
+    jsx_.factory = ascii("React.createElement");
+    jsx_.fragment = ascii("React.Fragment");
+    jsx_.importSource = ascii("react");
+    if (source_.find("@jsx") == std::string_view::npos)
+        return;
+    const std::string runtime = jsxPragma(source_, "Runtime");
+    const std::string factory = jsxPragma(source_, "");
+    const std::string fragment = jsxPragma(source_, "Frag");
+    const std::string importSource = jsxPragma(source_, "ImportSource");
+    // A factory named without a runtime means the classic one, as in Babel and TypeScript.
+    jsx_.automatic = runtime.empty() ? factory.empty() : runtime == "automatic";
+    if (!factory.empty())
+        jsx_.factory = fromUtf8(factory);
+    if (!fragment.empty())
+        jsx_.fragment = fromUtf8(fragment);
+    if (!importSource.empty())
+        jsx_.importSource = fromUtf8(importSource);
+}
+
+void Parser::jsxFail(const std::string& message) const { Lexer::fail(name_, jsxLine_, message); }
+
+void Parser::jsxSkipSpace()
+{
+    while (jsxPos_ < source_.size()) {
+        const char c = source_[jsxPos_];
+        if (c == '\n') {
+            ++jsxLine_;
+            ++jsxPos_;
+        } else if (c == ' ' || c == '\t' || c == '\r') {
+            ++jsxPos_;
+        } else if (c == '/' && jsxPos_ + 1 < source_.size() && source_[jsxPos_ + 1] == '/') {
+            while (jsxPos_ < source_.size() && source_[jsxPos_] != '\n')
+                ++jsxPos_;
+        } else if (c == '/' && jsxPos_ + 1 < source_.size() && source_[jsxPos_ + 1] == '*') {
+            const std::size_t end = source_.find("*/", jsxPos_ + 2);
+            if (end == std::string_view::npos)
+                jsxFail("unterminated comment");
+            for (std::size_t i = jsxPos_; i < end; ++i)
+                jsxLine_ += source_[i] == '\n';
+            jsxPos_ = end + 2;
+        } else {
+            return;
+        }
+    }
+}
+
+std::string Parser::jsxName(bool tag)
+{
+    std::string out;
+    for (;;) {
+        if (jsxPos_ >= source_.size() || !jsxIdentStart(static_cast<unsigned char>(source_[jsxPos_])))
+            jsxFail(tag ? "expected an element name after '<'" : "expected an attribute name");
+        while (jsxPos_ < source_.size() && jsxIdentPart(static_cast<unsigned char>(source_[jsxPos_])))
+            out += source_[jsxPos_++];
+        if (jsxPos_ < source_.size() && source_[jsxPos_] == ':') {
+            if (tag)
+                jsxFail("JSX namespace names such as '" + out + ":...' are not supported");
+            out += source_[jsxPos_++];
+            continue;
+        }
+        if (tag && jsxPos_ < source_.size() && source_[jsxPos_] == '.') {
+            out += source_[jsxPos_++];
+            continue;
+        }
+        return out;
+    }
+}
+
+NodePtr Parser::jsxBraced(bool allowSpread, bool& spread)
+{
+    spread = false;
+    lexer_.seek(jsxPos_, jsxLine_);
+    prevEnd_ = std::uint32_t(jsxPos_);
+    lexer_.next(cur_, true);
+    NodePtr e;
+    if (!at(Tok::RBrace)) {
+        if (allowSpread && eat(Tok::Ellipsis))
+            spread = true;
+        FlagReset allowIn(noIn_);
+        e = assignment();
+        if (!at(Tok::RBrace))
+            fail("expected '}' to close the JSX expression");
+    }
+    jsxPos_ = cur_.end;
+    jsxLine_ = cur_.line;
+    return e;
+}
+
+NodePtr Parser::jsxElement()
+{
+    jsxPos_ = cur_.end;
+    jsxLine_ = cur_.line;
+    NodePtr n = jsxElementAt();
+    lexer_.seek(jsxPos_, jsxLine_);
+    prevEnd_ = std::uint32_t(jsxPos_);
+    lexer_.next(cur_, false);
+    return n;
+}
+
+NodePtr Parser::jsxElementAt()
+{
+    if (++depth_ > 1000)
+        jsxFail("JSX is nested too deeply");
+    struct Depth
+    {
+        std::size_t& d;
+        ~Depth() { --d; }
+    } depthGuard{depth_};
+    const std::uint32_t line = jsxLine_;
+    jsxSkipSpace();
+    const bool fragment = jsxPos_ < source_.size() && source_[jsxPos_] == '>';
+    std::string name;
+    struct Attr
+    {
+        String name;   ///< empty for a spread
+        NodePtr value;
+    };
+    std::vector<Attr> attrs;
+    bool selfClosing = false;
+    if (fragment) {
+        ++jsxPos_;
+    } else {
+        name = jsxName(true);
+        for (;;) {
+            jsxSkipSpace();
+            if (jsxPos_ >= source_.size())
+                jsxFail("unterminated JSX element <" + name + ">");
+            const char c = source_[jsxPos_];
+            if (c == '/') {
+                ++jsxPos_;
+                jsxSkipSpace();
+                if (jsxPos_ >= source_.size() || source_[jsxPos_] != '>')
+                    jsxFail("expected '>' after '/' in <" + name + ">");
+                ++jsxPos_;
+                selfClosing = true;
+                break;
+            }
+            if (c == '>') {
+                ++jsxPos_;
+                break;
+            }
+            if (c == '{') {
+                ++jsxPos_;
+                bool spread = false;
+                NodePtr e = jsxBraced(true, spread);
+                if (!spread || !e)
+                    jsxFail("expected '...' in a JSX attribute spread");
+                attrs.push_back(Attr{String(), std::move(e)});
+                continue;
+            }
+            const std::uint32_t attrLine = jsxLine_;
+            String attrName = fromUtf8(jsxName(false));
+            jsxSkipSpace();
+            NodePtr value;
+            if (jsxPos_ < source_.size() && source_[jsxPos_] == '=') {
+                ++jsxPos_;
+                jsxSkipSpace();
+                const char q = jsxPos_ < source_.size() ? source_[jsxPos_] : '\0';
+                if (q == '"' || q == '\'') {
+                    const std::size_t end = source_.find(q, jsxPos_ + 1);
+                    if (end == std::string_view::npos)
+                        jsxFail("unterminated JSX attribute string");
+                    const std::string_view raw = source_.substr(jsxPos_ + 1, end - jsxPos_ - 1);
+                    for (char ch : raw)
+                        jsxLine_ += ch == '\n';
+                    value = stringLiteral(fromUtf8(decodeEntities(raw)), attrLine);
+                    jsxPos_ = end + 1;
+                } else if (q == '{') {
+                    ++jsxPos_;
+                    bool spread = false;
+                    value = jsxBraced(false, spread);
+                    if (!value)
+                        jsxFail("a JSX attribute value in braces cannot be empty");
+                } else if (q == '<') {
+                    ++jsxPos_;
+                    value = jsxElementAt();
+                } else {
+                    jsxFail("expected a string, '{' or an element after '='");
+                }
+            } else {
+                value = makeNode(NK::BoolLit, attrLine);
+                value->number = 1;
+            }
+            attrs.push_back(Attr{std::move(attrName), std::move(value)});
+        }
+    }
+
+    std::vector<NodePtr> children;
+    if (!selfClosing) {
+        for (;;) {
+            const std::size_t textStart = jsxPos_;
+            const std::uint32_t textLine = jsxLine_;
+            while (jsxPos_ < source_.size() && source_[jsxPos_] != '<' && source_[jsxPos_] != '{') {
+                if (source_[jsxPos_] == '>' || source_[jsxPos_] == '}')
+                    jsxFail(std::string("unexpected '") + source_[jsxPos_] + "' in JSX text (write {'" + source_[jsxPos_] + "'})");
+                jsxLine_ += source_[jsxPos_] == '\n';
+                ++jsxPos_;
+            }
+            if (jsxPos_ > textStart) {
+                const std::string text = cleanJsxText(decodeEntities(source_.substr(textStart, jsxPos_ - textStart)));
+                if (!text.empty())
+                    children.push_back(stringLiteral(fromUtf8(text), textLine));
+            }
+            if (jsxPos_ >= source_.size())
+                jsxFail(fragment ? "unterminated JSX fragment" : "unterminated JSX element <" + name + ">");
+            if (source_[jsxPos_] == '{') {
+                ++jsxPos_;
+                const std::uint32_t exprLine = jsxLine_;
+                bool spread = false;
+                NodePtr e = jsxBraced(true, spread);
+                if (!e)
+                    continue;  // `{}` or `{/* a comment */}`
+                if (spread) {
+                    NodePtr s = makeNode(NK::Spread, exprLine);
+                    s->a = std::move(e);
+                    e = std::move(s);
+                }
+                children.push_back(std::move(e));
+                continue;
+            }
+            ++jsxPos_;  // '<'
+            std::size_t peek = jsxPos_;
+            while (peek < source_.size() && (source_[peek] == ' ' || source_[peek] == '\t' || source_[peek] == '\n' || source_[peek] == '\r'))
+                ++peek;
+            if (peek < source_.size() && source_[peek] == '/') {
+                jsxSkipSpace();
+                ++jsxPos_;
+                jsxSkipSpace();
+                std::string closing;
+                if (jsxPos_ < source_.size() && source_[jsxPos_] != '>')
+                    closing = jsxName(true);
+                if (closing != name)
+                    jsxFail(fragment ? "expected '</>' to close the fragment, not '</" + closing + ">'"
+                                     : "expected '</" + name + ">' to close <" + name + ">, not '</" + closing + ">'");
+                jsxSkipSpace();
+                if (jsxPos_ >= source_.size() || source_[jsxPos_] != '>')
+                    jsxFail("expected '>'");
+                ++jsxPos_;
+                break;
+            }
+            children.push_back(jsxElementAt());
+        }
+    }
+
+    // The type: a lower-case name (or one with a '-') is an intrinsic element's tag; else a component, read by name.
+    NodePtr type;
+    if (fragment) {
+        if (jsx_.automatic) {
+            jsxUsed_ |= 4;
+            type = identifier(ascii("%Fragment"), line);
+        } else {
+            type = memberChain(jsx_.fragment, line);
+        }
+    } else if ((std::islower(static_cast<unsigned char>(name[0])) && name.find('.') == std::string::npos) ||
+               name.find('-') != std::string::npos) {
+        type = stringLiteral(fromUtf8(name), line);
+    } else {
+        type = memberChain(fromUtf8(name), line);
+    }
+
+    NodePtr props = makeNode(NK::ObjectLit, line);
+    NodePtr key;
+    bool spreadSeen = false;
+    for (Attr& a : attrs) {
+        NodePtr p = makeNode(NK::Property, line);
+        if (a.name.empty()) {
+            spreadSeen = true;
+            p->propKind = PropKind::Spread;
+            p->a = std::move(a.value);
+        } else if (jsx_.automatic && !spreadSeen && a.name == u"key") {
+            // The key goes apart (the third argument); after a spread it stays a prop, so that the spread cannot undo it.
+            key = std::move(a.value);
+            continue;
+        } else {
+            p->text = std::move(a.name);
+            p->b = std::move(a.value);
+        }
+        props->list.push_back(std::move(p));
+    }
+
+    NodePtr call = makeNode(NK::Call, line);
+    if (jsx_.automatic) {
+        const bool many = children.size() > 1 || (children.size() == 1 && children[0]->kind == NK::Spread);
+        if (children.size() == 1 && !many) {
+            NodePtr p = makeNode(NK::Property, line);
+            p->text = ascii("children");
+            p->b = std::move(children[0]);
+            props->list.push_back(std::move(p));
+        } else if (many) {
+            NodePtr list = makeNode(NK::ArrayLit, line);
+            list->list = std::move(children);
+            NodePtr p = makeNode(NK::Property, line);
+            p->text = ascii("children");
+            p->b = std::move(list);
+            props->list.push_back(std::move(p));
+        }
+        jsxUsed_ |= many ? 2 : 1;
+        call->a = identifier(ascii(many ? "%jsxs" : "%jsx"), line);
+        call->list.push_back(std::move(type));
+        call->list.push_back(std::move(props));
+        if (key)
+            call->list.push_back(std::move(key));
+    } else {
+        call->a = memberChain(jsx_.factory, line);
+        call->list.push_back(std::move(type));
+        if (props->list.empty())
+            call->list.push_back(makeNode(NK::NullLit, line));
+        else
+            call->list.push_back(std::move(props));
+        for (NodePtr& c : children)
+            call->list.push_back(std::move(c));
+    }
+    return call;
 }
 
 }  // namespace dyn

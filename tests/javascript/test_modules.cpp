@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// ES modules: `Context::compileModule` and a small loader written in JavaScript, as a host would write one.
+// ES modules: `Context::compileModule` and a small loader written in JavaScript, as a host would write one. JSX
+// (sources named .jsx and .tsx) is here too: its automatic runtime is an import.
 
 #include <map>
 #include <string>
@@ -32,7 +33,8 @@ struct Modules
                 ci.fail(js::ErrorCode::Exception, "no module " + name);
             script::ModuleInfo info;
             script::Assembly a = ctx.compileModule(it->second, name, info, {"exports", "require"},
-                                                   name.size() > 3 && name.compare(name.size() - 3, 3, ".ts") == 0
+                                                   (name.size() > 3 && name.compare(name.size() - 3, 3, ".ts") == 0) ||
+                                                           (name.size() > 4 && name.compare(name.size() - 4, 4, ".tsx") == 0)
                                                        ? script::Language::TypeScript
                                                        : script::Language::JavaScript);
             js::Value fn = ctx.run(a);
@@ -331,4 +333,72 @@ TEST(modulesSoak)
     ctx.collectGarbage();
     const auto end = ctx.stats();
     CHECK_EQ(end.liveObjects, mid.liveObjects);
+}
+
+TEST(jsxAutomaticRuntimeImportsWhatItCalls)
+{
+    // Elements, fragments, keys (apart, unless after a spread), member tags, entities, the JSX text whitespace rules,
+    // children in braces, a spread child, lazily compiled functions with JSX, and JSX in a template.
+    Modules m({
+        {"react/jsx-runtime", "export const Fragment = 'F';"
+                              "export const jsx = (t, p, k) => ({ f: 'jsx', t: typeof t === 'string' ? t : t.name || t, p, k });"
+                              "export const jsxs = (t, p, k) => ({ f: 'jsxs', t: typeof t === 'string' ? t : t.name || t, p, k });"},
+        {"main.jsx", "const UI = { Box: function Box() {} };\n"
+                     "function later(x) { return <i key={x}>{x}</i>; }\n"
+                     "const a = <div id=\"d\" hidden {...{ s: 1 }} key=\"after\">\n"
+                     "    Hello,   &amp; &#x41;\n"
+                     "    world  <UI.Box/>\n"
+                     "  {/* empty */}{later(1)}<>x</>{...[1, 2]}</div>;\n"
+                     "const b = <my-el key=\"k\" data-x='&lt;'/>;\n"
+                     "export const out = JSON.stringify([a, b, `${<br/>}`.length]);"},
+    });
+    if (!m.usable())
+        return;
+    js::Value ns = m.load("main.jsx");
+    CHECK_EQ(ns.get("out").toString(),
+             std::string(R"([{"f":"jsxs","t":"div","p":{"id":"d","hidden":true,"s":1,"key":"after","children":)"
+                         R"(["Hello,   & A world  ",{"f":"jsx","t":"Box","p":{}},{"f":"jsx","t":"i","p":{"children":1},"k":1},)"
+                         R"({"f":"jsx","t":"F","p":{"children":"x"}},1,2]}},{"f":"jsx","t":"my-el","p":{"data-x":"<"},"k":"k"},15])"));
+}
+
+TEST(jsxClassicPragmasAndTsx)
+{
+    Modules m({
+        {"classic.jsx", "/** @jsx h */ /** @jsxFrag Frag */\n"
+                        "const Frag = 'frag';\n"
+                        "function h(t, p, ...c) { return [t, p, c]; }\n"
+                        "export const out = JSON.stringify(<a href='x' key='k'>one<>two</><b/></a>);"},
+        {"generic.tsx", "/** @jsxRuntime classic */\n"
+                        "const React = { createElement: (t: unknown, p: unknown, ...c: unknown[]) => [t, p, c] };\n"
+                        "const id = <T,>(x: T): T => x;\n"
+                        "interface P { n: number }\n"
+                        "const Show = ({ n }: P) => <b>{id<number>(n)}</b>;\n"
+                        "export const out = JSON.stringify(Show({ n: 3 }));"},
+    });
+    if (!m.usable())
+        return;
+    CHECK_EQ(m.load("classic.jsx").get("out").toString(),
+             std::string(R"(["a",{"href":"x","key":"k"},["one",["frag",null,["two"]],["b",null,[]]]])"));
+    CHECK_EQ(m.load("generic.tsx").get("out").toString(), std::string(R"(["b",null,[3]])"));
+}
+
+TEST(jsxErrors)
+{
+    Modules m({
+        {"ns.jsx", "export const x = <svg:rect/>;"},
+        {"close.jsx", "export const x = <a><b></a></b>;"},
+        {"brace.jsx", "export const x = <a>}</a>;"},
+        {"plain.js", "export const x = <a/>;"},
+    });
+    if (!m.usable())
+        return;
+    for (const char* name : {"ns.jsx", "close.jsx", "brace.jsx", "plain.js"}) {
+        bool threw = false;
+        try {
+            m.load(name);
+        } catch (const script::Error&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
 }

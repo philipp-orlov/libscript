@@ -155,6 +155,36 @@ private:
     NodePtr objectLiteral();
     NodePtr arrayLiteral();
     NodePtr templateLiteral();
+
+    // ---- JSX (sources named .jsx or .tsx) ----
+    /// How JSX is lowered. Automatic (the default): `jsx`, `jsxs` and `Fragment` from `<importSource>/jsx-runtime`,
+    /// imported by the module under hidden names. Classic: calls of `factory`, with `fragment` for `<>`. The pragmas
+    /// `@jsxRuntime`, `@jsxImportSource`, `@jsx` and `@jsxFrag` in the source set them, so a function parsed again
+    /// later is lowered the same way.
+    struct Jsx
+    {
+        bool enabled = false;
+        bool automatic = true;
+        String factory;
+        String fragment;
+        String importSource;
+    };
+    Jsx jsx_;
+    /// The automatic runtime's names the source used: 1 `jsx`, 2 `jsxs`, 4 `Fragment`.
+    unsigned jsxUsed_ = 0;
+    /// Where reading by hand is inside an element: a byte offset and its line.
+    std::size_t jsxPos_ = 0;
+    std::uint32_t jsxLine_ = 1;
+    void configureJsx();
+    /// An element or fragment; `cur_` is its `<`. Leaves `cur_` at the token after it.
+    NodePtr jsxElement();
+    /// The element whose `<` is just before `jsxPos_`; leaves `jsxPos_` after its last `>`.
+    NodePtr jsxElementAt();
+    /// An expression in braces, `jsxPos_` just after the `{`; null when empty. Leaves `jsxPos_` after the `}`.
+    NodePtr jsxBraced(bool allowSpread, bool& spread);
+    void jsxSkipSpace();
+    std::string jsxName(bool tag);
+    [[noreturn]] void jsxFail(const std::string& message) const;
     NodePtr functionExpression(bool isDeclaration);
     NodePtr classExpression(bool isDeclaration, bool isAbstract);
     /// `evalBefore` is the count of `eval` calls when the arrow's text began, its parameters included.

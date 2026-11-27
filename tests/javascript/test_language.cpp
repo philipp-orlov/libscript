@@ -5399,3 +5399,33 @@ TEST(aSwitchComparesEachCaseInOneJumpAndAGlobalDeletedInAHotLoopIsReadAgain)
         CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("one two def zero str A B def def 24000 3998"));
     }
 }
+
+TEST(withStatementLooksUpTheObjectFirst)
+{
+    js::Context ctx;
+    if (ctx.core() != script::Context::Options::Core::Vm)
+        return;
+    const char* program =
+        "var out = [];"
+        "var o = { a: 1, b: 2 }; var a = 'outer a', c = 'outer c';"
+        "with (o) { out.push(a, b, c); a = 10; c = 'set c'; var d = 4; }"
+        "out.push(o.a, a, c, d, 'd' in o);"
+        "function tmpl(obj) { var __p = ''; with (obj || {}) { __p += 'hi ' + name + (typeof missing) + '!'; } return __p; }"
+        "out.push(tmpl({ name: 'x' }), tmpl({ name: 'y', __p: 'shadow' }));"
+        "var p = Object.create({ inherited: 'inh' }); with (p) { out.push(inherited); }"
+        "var g = { get val() { return 'getter'; } }; with (g) { out.push(val); var f = function () { return val; }; }"
+        "out.push(f());"
+        "with ({ x: 1 }) { with ({ y: 2 }) { out.push(x + y); } }"
+        "var n = 0; with ({ n: 5 }) { n++; } out.push(n);"
+        "out.join('|')";
+    CHECK_EQ(ctx.eval(program).toString(),
+             std::string("1|2|outer c|10|outer a|set c|4|false|hi xundefined!||inh|getter|getter|3|0"));
+    bool threw = false;
+    try {
+        // Called: a function compiled when it is first called (SCRIPT_VM_LAZY=1) reports the error then.
+        ctx.eval("(function () { 'use strict'; with ({}) {} })()");
+    } catch (const js::Error& e) {
+        threw = e.code() == js::ErrorCode::SyntaxError;
+    }
+    CHECK(threw);
+}

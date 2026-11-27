@@ -914,7 +914,16 @@ NodePtr Parser::statement()
             if (asyncFunctionAhead())
                 return functionDeclaration();
             break;
-        case Tok::With: fail("'with' is not supported"); break;
+        case Tok::With: {
+            // Strict code may not have it; the compiler, which knows the code's strictness, says so.
+            advance();
+            NodePtr n = makeNode(NK::With, line);
+            expect(Tok::LParen, "'('");
+            n->a = expression();
+            expect(Tok::RParen, "')'");
+            n->d = bodyStatement(false);
+            return n;
+        }
         case Tok::Debugger:
             advance();
             semicolon();

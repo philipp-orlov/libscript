@@ -93,6 +93,8 @@ struct Scope
 {
     std::vector<Binding> bindings;
     std::uint16_t baseTop = 0;
+    /// The scope of a `with` statement's body: the hidden variable that holds its object.
+    String withName;
 
     /// The first binding of this name. A scope of many names (a bundle's module function) is looked up through an index
     /// that takes in the bindings added since the last lookup; bindings are only ever appended.
@@ -372,6 +374,7 @@ void collectVars(const Node& n, std::vector<String>& out)
         case NK::While:
         case NK::DoWhile:
         case NK::Labeled:
+        case NK::With:
             collectVars(*n.d, out);
             break;
         case NK::Try:
@@ -465,7 +468,8 @@ void annexBScan(const Node& s, const std::set<String>& lexical, std::set<String>
         }
         case NK::While:
         case NK::DoWhile:
-        case NK::Labeled: annexBSub(s.d, lexical, out); break;
+        case NK::Labeled:
+        case NK::With: annexBSub(s.d, lexical, out); break;
         case NK::Try:
             annexBSub(s.a, lexical, out);
             annexBSub(s.c, lexical, out);
@@ -1104,6 +1108,32 @@ private:
     /// Read `name` into `dst` (or a register of its own, when `dst` is negative and the variable lives in one).
     std::uint16_t loadVar(const String& name, int dst, const Node& at, bool forTypeof = false)
     {
+        if (openWiths_ && !inWithLookup_) {
+            std::vector<Ref> withs = withRefs(name);
+            if (!withs.empty()) {
+                // In each object first (`name in object`), then the binding the name has without them.
+                const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : temp();
+                Label done;
+                const std::uint16_t mark = fn_->top;
+                for (const Ref& w : withs) {
+                    const std::uint16_t obj = loadEnv(w), key = temp(), flag = temp();
+                    loadString(key, name);
+                    emit(Op::In, flag, key, obj);
+                    Label next;
+                    emitJump(Op::JFalse, flag, next);
+                    emitCached(Op::GetProp, d, obj, atom(name));
+                    jump(done);
+                    bind(next);
+                    fn_->top = mark;
+                }
+                inWithLookup_ = true;
+                loadVar(name, d, at, forTypeof);
+                inWithLookup_ = false;
+                bind(done);
+                looked_ = false;
+                return d;
+            }
+        }
         Ref r = resolve(name);
         const bool looked = std::exchange(looked_, false);
         if (r.importName) {
@@ -1171,6 +1201,29 @@ private:
     /// Store `src` in the variable `name`; `init` for the statement that declares it.
     void storeVar(const String& name, std::uint16_t src, bool init, const Node& at)
     {
+        if (openWiths_ && !inWithLookup_) {
+            std::vector<Ref> withs = withRefs(name);
+            if (!withs.empty()) {
+                Label done;
+                const std::uint16_t mark = fn_->top;
+                for (const Ref& w : withs) {
+                    const std::uint16_t obj = loadEnv(w), key = temp(), flag = temp();
+                    loadString(key, name);
+                    emit(Op::In, flag, key, obj);
+                    Label next;
+                    emitJump(Op::JFalse, flag, next);
+                    emitCached(Op::PutProp, obj, atom(name), src);
+                    jump(done);
+                    bind(next);
+                    fn_->top = mark;
+                }
+                inWithLookup_ = true;
+                storeVar(name, src, init, at);
+                inWithLookup_ = false;
+                bind(done);
+                return;
+            }
+        }
         Ref r = resolve(name);
         if (!init && r.isFnName) {
             if (fn_->strict)
@@ -1316,6 +1369,15 @@ private:
     void tryStatement(const Node& n);
     void switchStatement(const Node& n);
     void labeled(const Node& n);
+    void withStatement(const Node& n);
+    /// The `with` objects a name is looked up on before its own binding, innermost first: those of the `with`
+    /// statements around this code that are nearer than any scope binding the name.
+    std::vector<Ref> withRefs(const String& name);
+    /// Whether a `with` object may take this name: then the fast paths that write a local's register directly do not
+    /// apply.
+    bool viaWith(const String& name) { return openWiths_ && !inWithLookup_ && !withRefs(name).empty(); }
+    std::uint32_t openWiths_ = 0;  ///< `with` bodies being compiled (in this function or one around it)
+    bool inWithLookup_ = false;
     void loopBody(const Node& body, Label& breakL, Label& continueL, std::vector<String> labels);
     void emitFinallyFor(std::size_t fromDepth);
     void bindPattern(const Node& target, std::uint16_t value, bool init, VarKind kind);
@@ -2610,7 +2672,7 @@ std::uint16_t Compiler::binaryStep(const Node& n, int dst, int left)
     if (op == Op::Add && dst >= 0 && left < 0 && stable && n.a->kind == NK::Identifier && fn_->appended.count(n.a->text)) {
         // `s = s + x`
         const Ref r = resolve(n.a->text);
-        if (r.kind == Ref::Local && !r.binding->boxed && !r.checked && !r.isConst && r.binding->reg == dst) {
+        if (r.kind == Ref::Local && !r.binding->boxed && !r.checked && !r.isConst && r.binding->reg == dst && !viaWith(n.a->text)) {
             const std::uint16_t v = exprAny(*n.b);
             fn_->top = mark;
             emit(Op::Append, std::uint16_t(dst), v);
@@ -2811,7 +2873,7 @@ std::uint16_t Compiler::update(const Node& n, int dst, bool discard)
     const Op step = n.op == Tok::PlusPlus ? Op::Inc : Op::Dec;
     if (target.kind == NK::Identifier) {
         Ref r = resolve(target.text);
-        if (r.kind == Ref::Local && !r.binding->boxed && !r.checked && !r.isConst && !r.isFnName) {
+        if (r.kind == Ref::Local && !r.binding->boxed && !r.checked && !r.isConst && !r.isFnName && !viaWith(target.text)) {
             const std::uint16_t reg = r.binding->reg;
             if (n.prefix || discard) {
                 emit(step, reg, reg);
@@ -2913,7 +2975,7 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
     if (target.kind == NK::Identifier) {
         if (n.op == Tok::Assign) {
             Ref r = resolve(target.text);
-            if (r.kind == Ref::Local && !r.binding->boxed && !r.checked && !r.isConst && !r.isFnName &&
+            if (r.kind == Ref::Local && !r.binding->boxed && !r.checked && !r.isConst && !r.isFnName && !viaWith(target.text) &&
                 (n.b->kind == NK::NumberLit || n.b->kind == NK::StringLit || n.b->kind == NK::Binary ||
                  n.b->kind == NK::Call || n.b->kind == NK::Identifier || n.b->kind == NK::Unary ||
                  n.b->kind == NK::Member || n.b->kind == NK::FunctionExpr || n.b->kind == NK::ArrowExpr ||
@@ -2943,7 +3005,7 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
         {
             // A local no other function can see, updated in place: no copy out and back.
             Ref r = resolve(target.text);
-            if (r.kind == Ref::Local && !r.binding->boxed && !r.checked && !r.isConst && !r.isFnName && !hasAssignment(*n.b)) {
+            if (r.kind == Ref::Local && !r.binding->boxed && !r.checked && !r.isConst && !r.isFnName && !viaWith(target.text) && !hasAssignment(*n.b)) {
                 const std::uint16_t reg = r.binding->reg;
                 if ((op == Op::Add || op == Op::Sub) && smallInt(*n.b))
                     emit(op == Op::Add ? Op::AddI : Op::SubI, reg, reg, std::uint16_t(std::int16_t(n.b->number)));
@@ -3528,6 +3590,7 @@ void Compiler::statement(const Node& n)
         case NK::Try: tryStatement(n); break;
         case NK::Switch: switchStatement(n); break;
         case NK::Labeled: labeled(n); break;
+        case NK::With: withStatement(n); break;
         case NK::ClassDecl: {
             const std::uint16_t v = classExpr(*n.a, -1, n.text);
             storeVar(n.text, v, true, n);
@@ -3548,7 +3611,7 @@ void Compiler::varDecl(const Node& n)
             if (d->b) {
                 Ref r = resolve(target.text);
                 const NK k = d->b->kind;
-                if (r.kind == Ref::Local && !r.binding->boxed && !r.isFnName &&
+                if (r.kind == Ref::Local && !r.binding->boxed && !r.isFnName && !viaWith(target.text) &&
                     (k == NK::NumberLit || k == NK::StringLit || k == NK::Binary || k == NK::Call || k == NK::Identifier ||
                      k == NK::Unary || k == NK::Member || k == NK::FunctionExpr || k == NK::ArrowExpr || k == NK::BoolLit ||
                      k == NK::NullLit || k == NK::NewExpr || k == NK::ThisExpr)) {
@@ -3963,6 +4026,53 @@ void Compiler::breakContinue(const Node& n, bool isBreak)
     jump(isBreak ? *target->breakTo : *target->continueTo);
 }
 
+void Compiler::withStatement(const Node& n)
+{
+    if (fn_->strict)
+        syntaxError(n, "Strict mode code may not include a with statement");
+    const std::uint16_t mark = fn_->top;
+    const std::uint16_t obj = exprTemp(*n.a);
+    pushScope();
+    // A hidden variable holds the object; closures in the body reach it as they reach any variable.
+    const String name = u"%with#" + fromUtf8(std::to_string(++vm_.evalEnvSerial));
+    fn_->captured.insert(name);
+    Binding& b = declare(name, BKind::Var);
+    emit(Op::Mov, b.reg, obj);
+    if (b.boxed)
+        emit(Op::NewBox, b.reg);
+    b.initialized = true;
+    fn_->scopes.back().withName = name;
+    ++openWiths_;
+    try {
+        statement(*n.d);
+    } catch (...) {
+        --openWiths_;
+        throw;
+    }
+    --openWiths_;
+    popScope();
+    fn_->top = mark;
+}
+
+std::vector<Compiler::Ref> Compiler::withRefs(const String& name)
+{
+    std::vector<Ref> out;
+    for (Fn* f = fn_; f; f = f->parent) {
+        for (std::size_t i = f->scopes.size(); i-- > 0;) {
+            Scope& scope = f->scopes[i];
+            if (!scope.withName.empty()) {
+                if (f == fn_)
+                    out.push_back(resolve(scope.withName));
+                else
+                    out.push_back(resolveIn(*fn_, scope.withName));
+            }
+            if (scope.find(name))
+                return out;
+        }
+    }
+    return out;
+}
+
 void Compiler::labeled(const Node& n)
 {
     pendingLabels_.push_back(n.text);
@@ -4317,7 +4427,7 @@ bool Compiler::lazyEligible(const Node& n, const NameViews& names) const
         return false;
     if (!source_ || source_->size() < kProgramBytes || n.srcEnd > source_->size() || n.srcEnd <= n.srcStart || n.srcEnd < n.srcStart + kFunctionBytes)
         return false;
-    if (calledAtOnce_.count(&n))
+    if (calledAtOnce_.count(&n) || openWiths_)
         return false;
     for (const Fn* f = fn_; f; f = f->parent)
         if (f->isEval || f->evalOuter || f->dynamicVars || !f->evalEnvName.empty())

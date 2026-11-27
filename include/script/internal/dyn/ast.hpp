@@ -90,6 +90,7 @@ enum class NK : std::uint8_t
     FunctionDecl,   // a=FunctionExpr                         text
     ClassDecl,      // a=ClassExpr                            text
     Empty,
+    With,           // a=object d=body                         sloppy code only
 
     // ---- TypeScript expressions and declarations ---------------------------
     AsExpr,          // a=expression  type=target              op = As|Satisfies

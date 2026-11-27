@@ -108,6 +108,7 @@ struct Modules
                             Object.defineProperty(ns, list[i], { get: list[i + 1], enumerable: true, configurable: true });
                     },
                     meta: { url: 'file:///' + name },
+                    require: (s) => 'required:' + s,
                     import: (s) => Promise.resolve().then(() => evaluate(s)),
                 };
                 const fn = info.fn;
@@ -401,4 +402,23 @@ TEST(jsxErrors)
         }
         CHECK(threw);
     }
+}
+
+TEST(scriptNamesInAnEsModuleComeFromTheModuleObject)
+{
+    // An ES module may name `require` (and the other script parameters), as in Bun: it reads %module's. A module that
+    // declares the name itself keeps its own; one that awaits at the top level still works; one that names none is
+    // compiled as before.
+    Modules m({
+        {"lib.js", "export const x = 1;"},
+        {"uses.js", "import { x } from 'lib.js'; export const out = [x, require('fs'), typeof exports, `${require('t')}`].join();"},
+        {"own.js", "import { x } from 'lib.js'; const require = (s) => 'own:' + s; export function f() { return require('y'); }"
+                   "export const out = [x, require('a'), f()].join();"},
+        {"awaits.js", "import { x } from 'lib.js'; await null; export const out = x + ':' + require('after-await');"},
+    });
+    if (!m.usable())
+        return;
+    CHECK_EQ(m.load("uses.js").get("out").toString(), std::string("1,required:fs,undefined,required:t"));
+    CHECK_EQ(m.load("own.js").get("out").toString(), std::string("1,own:a,own:y"));
+    CHECK_EQ(m.load("awaits.js").get("out").toString(), std::string("1:required:after-await"));
 }

@@ -758,10 +758,16 @@ NodePtr Parser::exportDeclaration()
 NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& scriptParams)
 {
     module_ = &out;
+    scriptNames_ = &scriptParams;
+    scriptNamesUsed_ = 0;
     struct Reset
     {
         Parser& p;
-        ~Reset() { p.module_ = nullptr; }
+        ~Reset()
+        {
+            p.module_ = nullptr;
+            p.scriptNames_ = nullptr;
+        }
     } reset{*this};
     std::vector<NodePtr> body;
     {
@@ -857,6 +863,38 @@ NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& script
         }
         for (NodePtr& st : body)
             block->list.push_back(std::move(st));
+        if (scriptNamesUsed_) {
+            // const <name> = %module.<name>, for each script name the module names; then the module's own code (all
+            // but "use strict") in an inner function, called at once, whose result (a promise when the module awaits)
+            // is the module function's.
+            NodePtr inner = makeNode(NK::FunctionExpr, 1);
+            inner->isAsync = out.topLevelAwait;
+            NodePtr innerBlock = makeNode(NK::Block, 1);
+            for (std::size_t i = 1; i < block->list.size(); ++i)
+                innerBlock->list.push_back(std::move(block->list[i]));
+            block->list.resize(1);
+            inner->d = std::move(innerBlock);
+            NodePtr decl = makeNode(NK::VarDecl, 1);
+            decl->varKind = VarKind::Const;
+            for (std::size_t i = 0; i < scriptParams.size() && i < 32; ++i) {
+                if (!(scriptNamesUsed_ & (1u << i)))
+                    continue;
+                NodePtr member = makeNode(NK::Member, 1);
+                member->a = identifier(ascii("%module"), 1);
+                member->text = scriptParams[i];
+                NodePtr d = makeNode(NK::Declarator, 1);
+                d->a = identifier(scriptParams[i], 1);
+                d->b = std::move(member);
+                decl->list.push_back(std::move(d));
+            }
+            block->list.push_back(std::move(decl));
+            NodePtr call = makeNode(NK::Call, 1);
+            call->a = std::move(inner);
+            NodePtr ret = makeNode(NK::ReturnStmt, 1);
+            ret->a = std::move(call);
+            block->list.push_back(std::move(ret));
+            fn->isAsync = false;
+        }
     }
     fn->d = std::move(block);
     NodePtr program = makeNode(NK::Program, 1);
@@ -2855,6 +2893,7 @@ NodePtr Parser::objectLiteral()
                 fail("expected ':' after a property name that is no variable's");
             NodePtr id = makeNode(NK::Identifier, line);
             id->text = p->text;
+            noteName(id->text);
             if (at(Tok::Assign)) {
                 // Only meaningful once the literal is reinterpreted as a
                 // destructuring pattern; `toPattern` picks it up from here.
@@ -2886,8 +2925,10 @@ NodePtr Parser::templateLiteral()
         sub.inGenerator_ = inGenerator_;
         sub.inAsync_ = inAsync_;
         sub.jsx_ = jsx_;
+        sub.scriptNames_ = scriptNames_;
         NodePtr e = sub.expression();
         jsxUsed_ |= sub.jsxUsed_;
+        scriptNamesUsed_ |= sub.scriptNamesUsed_;
         n->list.push_back(std::move(e));
     }
     advance();
@@ -3024,6 +3065,7 @@ NodePtr Parser::primary()
         checkReference();
         NodePtr n = makeNode(NK::Identifier, line);
         n->text = std::move(cur_.text);
+        noteName(n->text);
         advance();
         return n;
     }

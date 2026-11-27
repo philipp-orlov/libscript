@@ -71,7 +71,10 @@ public:
     /// it is strict, async when the top level awaits, and takes `(%module, <each import binding>)`; it calls
     /// `%module.export([name, getter, ...])` first, for every local export. Without, it is the source as the body of a
     /// sloppy function that takes `scriptParams` and then `%module` (a CommonJS wrapper). `import(x)` is
-    /// `%module.import(x)` and `import.meta` is `%module.meta` in either.
+    /// `%module.import(x)` and `import.meta` is `%module.meta` in either. A module with module syntax that names one
+    /// of `scriptParams` (as Bun allows `require` in an ES module) reads it from `%module`: its function binds each such
+    /// name to `%module.<name>` and runs the module's own code in an inner function, where the module may declare the
+    /// same name itself.
     NodePtr parseModule(ModuleSyntax& out, const std::vector<String>& scriptParams);
     /// The function whose text starts at byte `start`, on line `line`, parsed again on its own: a plain function needs
     /// nothing of what is around it.
@@ -249,6 +252,18 @@ private:
     std::uint32_t fnDepth_ = 0;  ///< functions around the token (a module's own function not counted)
     /// Parsing a module (`parseModule`): its declarations go here; null otherwise.
     ModuleSyntax* module_ = nullptr;
+    /// A module's script parameter names (`require`, `__dirname`, ...), and which of them its code names (bit i for
+    /// name i): an ES module that names one reads it from `%module` (see `parseModule`).
+    const std::vector<String>* scriptNames_ = nullptr;
+    std::uint32_t scriptNamesUsed_ = 0;
+    void noteName(const String& name)
+    {
+        if (!scriptNames_)
+            return;
+        for (std::size_t i = 0; i < scriptNames_->size() && i < 32; ++i)
+            if ((*scriptNames_)[i] == name)
+                scriptNamesUsed_ |= 1u << i;
+    }
     std::uint32_t moduleRequest(String specifier, String type);
     /// `with { type: "json" }` after a module specifier: the type, or empty.
     String importAttributes();

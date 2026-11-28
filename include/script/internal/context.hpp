@@ -229,6 +229,8 @@ struct ContextImpl
     StringCell* newString(StringView text);
     /// The same with `head` and `tail` joined, without building the joined text first.
     StringCell* newString(StringView head, StringView tail);
+    /// A fresh string cell of `length` units, which the caller writes before anything else sees the cell.
+    StringCell* newStringUnset(std::size_t length);
     /// A string value. Short strings are interned: a program makes them by the
     /// million and they are usually names, so one lookup saves the cell.
     Value str(StringView text);

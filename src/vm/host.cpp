@@ -223,6 +223,18 @@ std::string toString(const Value& v)
     return out;
 }
 
+std::u16string_view units(const Value& v)
+{
+    VM& vm = vmFor(v);
+    Locked lock(vm.ctx);
+    JSValue s = fromValue(vm, v);
+    std::u16string_view out;
+    if (isString(s))
+        out = asString(s)->text();  // `v` holds the string, so its characters stay
+    release(s);
+    return out;
+}
+
 std::string inspect(const Value& v)
 {
     VM& vm = vmFor(v);
@@ -729,6 +741,13 @@ Value makeSymbol(ContextImpl& ctx, std::string_view description)
     VM& vm = ctx.vm();
     Locked lock(ctx);
     return adopt(vm, vm.newSymbol(fromUtf8(description), true));
+}
+
+Value makeBigUint64(ContextImpl& ctx, std::uint64_t value)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    return adopt(vm, bigintFromInt64(vm, std::int64_t(value), true));
 }
 
 Value makeObject(ContextImpl& ctx)

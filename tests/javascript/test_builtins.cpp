@@ -546,3 +546,18 @@ TEST(errorCaptureStackTrace)
     CHECK_EQ(ctx.eval("Error.stackTraceLimit = 0; new Error('y').stack").toString(), std::string("Error: y"));
     CHECK_EQ(ctx.eval("Error.stackTraceLimit = undefined; new Error('z').stack").toString(), std::string("Error: z"));
 }
+
+TEST(typedArrayFillCopiesTheFirstElementOn)
+{
+    // fill converts the value once and copies its bytes over the range: every kind, partial and relative ranges.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval("Array.from(new Uint8Array(6).fill(300, 1, -1)).join()").toString(), std::string("0,44,44,44,44,0"));
+    CHECK_EQ(ctx.eval("Array.from(new Int16Array(5).fill(-2, 2)).join()").toString(), std::string("0,0,-2,-2,-2"));
+    CHECK_EQ(ctx.eval("Array.from(new Float64Array(4).fill(1.5, -3, 3)).join()").toString(), std::string("0,1.5,1.5,0"));
+    CHECK_EQ(ctx.eval("Array.from(new Uint8ClampedArray(3).fill(300)).join()").toString(), std::string("255,255,255"));
+    CHECK_EQ(ctx.eval("new BigInt64Array(7).fill(-1n).join()").toString(), std::string("-1,-1,-1,-1,-1,-1,-1"));
+    CHECK_EQ(ctx.eval("Array.from(new Uint32Array(3).fill(1, 2, 1)).join()").toString(), std::string("0,0,0"));
+    CHECK_EQ(ctx.eval("const s = new Uint16Array(new ArrayBuffer(12), 2, 4); s.fill(0xabcd, 1);"
+                      "Array.from(new Uint8Array(s.buffer)).join()").toString(),
+             std::string("0,0,0,0,205,171,205,171,205,171,0,0"));
+}

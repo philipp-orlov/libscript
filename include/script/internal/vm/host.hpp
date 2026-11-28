@@ -36,6 +36,7 @@ bool isError(const Value& v) noexcept;
 std::string typeName(const Value& v);
 double toDouble(const Value& v);
 std::string toString(const Value& v);
+std::u16string_view units(const Value& v);
 std::string inspect(const Value& v);
 
 Value get(const Value& v, std::string_view key);
@@ -62,6 +63,7 @@ Value construct(const Value& fn, const std::vector<Value>& args);
 // What `Context` makes and hands out when it runs on the new core.
 Value global(ContextImpl& ctx);
 Value makeSymbol(ContextImpl& ctx, std::string_view description);
+Value makeBigUint64(ContextImpl& ctx, std::uint64_t value);
 Value makeObject(ContextImpl& ctx);
 Value makeArray(ContextImpl& ctx, std::size_t reserve);
 Value makeArray(ContextImpl& ctx, const std::vector<Value>& items);

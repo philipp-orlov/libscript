@@ -355,7 +355,18 @@ public:
     // ------------------------------------------------------- factories ---
 
     Value str(std::string_view utf8);
+    /// A string of `length` UTF-16 units that `fill(units, state)` writes in place: a long text the caller produces
+    /// (base64, hex, latin1) goes into the string without a copy on the way. `fill` must write every unit and must not
+    /// call back into the context.
+    Value strFill(std::size_t length, void (*fill)(char16_t* units, void* state), void* state);
+    template <class F>
+    Value strFill(std::size_t length, F&& fill)
+    {
+        return strFill(length, [](char16_t* units, void* f) { (*static_cast<F*>(f))(units); }, &fill);
+    }
     Value symbol(std::string_view description);
+    /// A JavaScript bigint of an unsigned 64-bit value (a hash, a file offset), made without arithmetic in script.
+    Value bigUint64(std::uint64_t value);
     /// A fresh JavaScript object or array.
     Value object();
     Value array(std::size_t reserve = 0);

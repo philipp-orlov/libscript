@@ -3,6 +3,7 @@
 
 // %TypedArray%.prototype and %TypedArray%.from and .of, as the language has them: a typed array over a resizable buffer may
 // shrink or grow while a callback runs, so each element is read as it is then (undefined past the end).
+#include <cstring>
 #include <algorithm>
 
 #include "script/internal/vm/typed.hpp"
@@ -235,9 +236,24 @@ NATIVE(typedFill)
     if (typedArrayOutOfBounds(t))
         return typeError(vm, "the typed array's buffer is detached or too short for it");
     to = std::min(to, double(t->length));
-    for (double k = from; k < to; ++k)
-        if (!typedSet(vm, t, k, value.get()))
+    if (from < to) {
+        // The first element through the conversion, then its bytes copied on, a block twice as large each time: a fill
+        // costs what a memset does (the converted value cannot run code, so nothing changes the array meanwhile).
+        if (!typedSet(vm, t, from, value.get()))
             return JSValue::exception();
+        const std::size_t size = kElemSize[std::size_t(t->kind)];
+        std::uint8_t* start = t->data + std::size_t(from) * size;
+        const std::size_t total = std::size_t(to - from) * size;
+        if (size == 1) {
+            std::memset(start + 1, start[0], total - 1);
+        } else {
+            for (std::size_t done = size; done < total;) {
+                const std::size_t n = std::min(done, total - done);
+                std::memcpy(start + done, start, n);
+                done += n;
+            }
+        }
+    }
     retain(self);
     return self;
 }

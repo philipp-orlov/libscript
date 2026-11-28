@@ -235,6 +235,9 @@ public:
     /// override and therefore throw. A primitive with no heap behind it prints
     /// the way JSON would: `true`, `null`, `undefined`, `1e+21`.
     std::string toString() const;
+    /// A string value's UTF-16 units, without a copy: valid while this value lives. Empty for a value that is no
+    /// string (no conversion is made).
+    std::u16string_view units() const;
     /// A short, human-readable form for logs: strings are quoted, objects
     /// show their members one level deep.
     std::string inspect() const;

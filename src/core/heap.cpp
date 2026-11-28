@@ -696,6 +696,24 @@ StringCell* ContextImpl::newString(StringView head, StringView tail)
     return cell;
 }
 
+StringCell* ContextImpl::newStringUnset(std::size_t length)
+{
+    maybeCollect();
+    const std::size_t bytes = sizeof(StringCell) + length * sizeof(Char);
+    reserve(bytes);
+    auto* cell = new (heap.allocate(bytes)) StringCell(StringView());
+    cell->length = std::uint32_t(length);
+    cell->cellBytes = std::uint32_t(bytes);
+    cell->rt = this;
+    cell->gcBytes = std::uint32_t(bytes);
+    heapBytes += bytes;
+    totalAllocated += bytes;
+    if (bytes > mem::LocalHeap::kMaxSmall) [[unlikely]]
+        noteLarge(cell);
+    ++liveStrings;
+    return cell;
+}
+
 StringCell* ContextImpl::newStringRoom(StringView head, StringView tail, std::size_t room)
 {
     room = std::max(room, head.size() + tail.size());

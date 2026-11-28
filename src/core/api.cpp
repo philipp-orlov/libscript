@@ -555,6 +555,20 @@ std::int64_t Value::toLong() const
     }
 }
 
+std::u16string_view Value::units() const
+{
+    if (tag_ != Type::String)
+        return {};
+#if SCRIPT_VM
+    if (vm::host::owns(*this))
+        return vm::host::units(*this);
+#endif
+    GCObject* cell = cellOf(*this);
+    if (!cell || cell->kind != CellKind::String)
+        return {};
+    return static_cast<StringCell*>(cell)->text();
+}
+
 std::string Value::toString() const
 {
 #if SCRIPT_VM
@@ -1701,7 +1715,38 @@ Value Context::global() const
 Value Context::str(std::string_view utf8)
 {
     Lock lock(*this);
+    // Long ASCII text (JSON, base64, hex, most file contents) widens straight into the string's cell: no UTF-16 copy on
+    // the way, which for a large text is as large as the string.
+    if (utf8.size() > ContextImpl::kInternedLength) {
+        bool ascii = true;
+        for (const char c : utf8)
+            if (static_cast<unsigned char>(c) >= 0x80) {
+                ascii = false;
+                break;
+            }
+        if (ascii) {
+            internal::StringCell* cell = impl_->newStringUnset(utf8.size());
+            char16_t* units = reinterpret_cast<char16_t*>(cell + 1);
+            for (std::size_t i = 0; i < utf8.size(); ++i)
+                units[i] = static_cast<unsigned char>(utf8[i]);
+            return detail::Access::adopt(Type::String, cell);
+        }
+    }
     return impl_->str(fromUtf8(utf8));
+}
+
+Value Context::strFill(std::size_t length, void (*fill)(char16_t* units, void* state), void* state)
+{
+    Lock lock(*this);
+    if (length <= ContextImpl::kInternedLength) {
+        // Short: interned, as every short string is.
+        char16_t buffer[ContextImpl::kInternedLength];
+        fill(buffer, state);
+        return impl_->str(internal::StringView(buffer, length));
+    }
+    internal::StringCell* cell = impl_->newStringUnset(length);
+    fill(reinterpret_cast<char16_t*>(cell + 1), state);
+    return detail::Access::adopt(Type::String, cell);
 }
 
 Value Context::symbol(std::string_view description)
@@ -1719,6 +1764,16 @@ Value Context::symbol(std::string_view description)
     (void)description;
     noEngine("symbol");
 #endif
+}
+
+Value Context::bigUint64(std::uint64_t value)
+{
+#if SCRIPT_VM
+    if (impl_->core() == Context::Options::Core::Vm)
+        return vm::host::makeBigUint64(*impl_, value);
+#endif
+    (void)value;
+    noEngine("bigint");
 }
 
 Value Context::object()

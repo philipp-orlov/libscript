@@ -5400,6 +5400,31 @@ TEST(aSwitchComparesEachCaseInOneJumpAndAGlobalDeletedInAHotLoopIsReadAgain)
     }
 }
 
+TEST(directEvalInsideWithSeesTheObject)
+{
+    // Eval code is in the `with` bodies around its call: names are looked up on their objects first (vm's sandbox).
+    script::Context::Options options;
+    options.runtimeCode = true;
+    js::Context ctx(options);
+    if (ctx.core() != script::Context::Options::Core::Vm)
+        return;
+    const char* program =
+        "var out = []; var o = { a: 1 };"
+        "with (o) { out.push(eval('a')); }"
+        "function f(s, code) { with (s) { return eval(code); } }"
+        "var sb = { a: 1, b: 2 };"
+        "out.push(f(sb, 'var c = a + b; c * 2'), sb.c, typeof c);"
+        "function g(s) { let a = 'local'; with (s) { { let a = 'inner'; out.push(eval('a')); } out.push(eval('a')); } }"
+        "g({ a: 'object' });"
+        "with ({ x: 1 }) { with ({ y: 2 }) { out.push(eval('x + y')); } }"
+        "var p = new Proxy({ k: 7 }, { has: (t, k) => k !== 'eval', get: (t, k) => (k in t ? t[k] : globalThis[k]) });"
+        "out.push(f(p, 'k + Math.max(1, 2)'));"
+        "function h(s) { with (s) { return eval('this.tag'); } }"
+        "out.push(h.call({ tag: 'this' }, new Proxy({}, { has: (t, k) => k !== 'eval', get: () => 'proxy' })));"
+        "out.join('|')";
+    CHECK_EQ(ctx.eval(program).toString(), std::string("1|6||undefined|inner|object|3||this"));
+}
+
 TEST(withStatementLooksUpTheObjectFirst)
 {
     js::Context ctx;

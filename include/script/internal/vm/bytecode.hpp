@@ -98,6 +98,9 @@ struct EvalVar
     std::uint32_t atom;
     bool local;
     std::uint16_t index;
+    /// The caller's scope that holds it, 0 the outermost: eval code makes the same nesting again, so that a `with`
+    /// object (a hidden `%with#` variable of its scope) is looked in before the names outside it.
+    std::uint16_t depth = 0;
 };
 
 /// A protected range of instructions [start, end) and where an exception in it goes: `reg` receives the thrown value.

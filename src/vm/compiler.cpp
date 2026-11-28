@@ -791,10 +791,11 @@ public:
     void resume(const Node& n, CodeBlock* stub);
 
     CodeBlock* program(const Node& program);
-    CodeBlock* evalProgram(const Node& program, const std::vector<String>& names, bool strict, bool home)
+    CodeBlock* evalProgram(const Node& program, const std::vector<String>& names, bool strict, bool home,
+                           const std::vector<std::uint16_t>& depths)
     {
         evalHome_ = home;
-        return evalOnce(program, names, strict);
+        return evalOnce(program, names, strict, depths);
     }
 
 private:
@@ -1096,9 +1097,10 @@ private:
             if (!f->evalEnvName.empty())
                 refs.push_back(resolve(f->evalEnvName));
             if (f->evalOuter)
-                for (const Binding& b : f->scopes.back().bindings)
-                    if (isEvalEnvName(b.name))
-                        refs.push_back(resolve(b.name));
+                for (std::size_t i = f->scopes.size(); i-- > 0;)  // the caller's scopes, made again: innermost first
+                    for (const Binding& b : f->scopes[i].bindings)
+                        if (isEvalEnvName(b.name))
+                            refs.push_back(resolve(b.name));
         }
         return refs;
     }
@@ -1477,7 +1479,7 @@ private:
     void checkParams(const Node& fn, std::vector<String>& names);
     void checkClassMembers(const Node& cls);
     CodeBlock* programOnce(const Node& program);
-    CodeBlock* evalOnce(const Node& program, const std::vector<String>& names, bool strict);
+    CodeBlock* evalOnce(const Node& program, const std::vector<String>& names, bool strict, const std::vector<std::uint16_t>& depths);
     void emitEvalScope();
     void functionBody(const Node& n, CodeBlock* block);
 };
@@ -4074,6 +4076,9 @@ void Compiler::withStatement(const Node& n)
 std::vector<Compiler::Ref> Compiler::withRefs(const String& name)
 {
     std::vector<Ref> out;
+    // `this` (a variable only in eval code and arrows) and the engine's hidden names are never an object's property.
+    if (name == u"this" || (!name.empty() && name[0] == u'%'))
+        return out;
     for (Fn* f = fn_; f; f = f->parent) {
         for (std::size_t i = f->scopes.size(); i-- > 0;) {
             Scope& scope = f->scopes[i];
@@ -4844,6 +4849,23 @@ void Compiler::emitEvalScope()
             for (const Binding& b : scope.bindings)
                 if (std::find(names.begin(), names.end(), b.name) == names.end())
                     names.push_back(b.name);
+    // Each scope's place, outermost first; a name's depth is that of the scope its lookup finds it in.
+    std::vector<Fn*> chain;
+    for (Fn* f = fn_; f; f = f->parent)
+        chain.insert(chain.begin(), f);
+    auto depthOf = [&](const String& name) -> std::uint16_t {
+        std::size_t base = 0;
+        std::vector<std::size_t> bases;
+        for (Fn* f : chain) {
+            bases.push_back(base);
+            base += f->scopes.size();
+        }
+        for (std::size_t k = chain.size(); k-- > 0;)
+            for (std::size_t i = chain[k]->scopes.size(); i-- > 0;)
+                if (chain[k]->scopes[i].find(name))
+                    return std::uint16_t(std::min<std::size_t>(bases[k] + i, 0xFFFF));
+        return 0;
+    };
     Vec<EvalVar> vars;
     for (const String& name : names) {
         const Ref r = resolve(name);
@@ -4853,6 +4875,7 @@ void Compiler::emitEvalScope()
         v.atom = atom(name);
         v.local = r.kind == Ref::Local;
         v.index = v.local ? r.binding->reg : r.upval;
+        v.depth = depthOf(name);
         vars.push_back(v);
     }
     fn_->block->evalScopes.push_back(std::move(vars));
@@ -4866,7 +4889,7 @@ void Compiler::emitEvalScope()
     emit(Op::SetEvalScope, std::uint16_t(fn_->block->evalScopes.size() - 1));
 }
 
-CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& names, bool strict)
+CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& names, bool strict, const std::vector<std::uint16_t>& depths)
 {
     CodeBlock* block = vm_.newCodeBlock(nullptr, 0, false);
     block->file = file_;
@@ -4876,13 +4899,22 @@ CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& na
     Fn outer;
     outer.isProgram = true;
     outer.evalOuter = true;
-    outer.scopes.emplace_back();
+    // The caller's scopes again, as deep as its variables were: a `with` scope holds its object's hidden variable.
+    std::uint16_t deepest = 0;
+    for (std::uint16_t d : depths)
+        deepest = std::max(deepest, d);
+    outer.scopes.resize(std::size_t(deepest) + 1);
     for (std::size_t i = 0; i < names.size(); ++i) {
         Binding b;
         b.name = names[i];
         b.reg = std::uint16_t(i);
         b.boxed = true;
-        outer.scopes.back().bindings.push_back(b);
+        Scope& scope = outer.scopes[i < depths.size() ? depths[i] : 0];
+        if (names[i].rfind(u"%with#", 0) == 0) {
+            scope.withName = names[i];
+            ++openWiths_;  // the eval code is inside those `with` bodies: its names are looked up on their objects
+        }
+        scope.bindings.push_back(b);
     }
     Fn top;
     top.parent = &outer;
@@ -5020,10 +5052,10 @@ CodeBlock* Compiler::programOnce(const Node& program)
 }  // namespace
 
 CodeBlock* compileEval(VM& vm, const dyn::Node& program, std::string_view file, std::shared_ptr<const std::string> source,
-                       const std::vector<String>& names, bool strict, bool home)
+                       const std::vector<String>& names, bool strict, bool home, const std::vector<std::uint16_t>& depths)
 {
     Compiler compiler(vm, file, std::move(source));
-    return compiler.evalProgram(program, names, strict, home);
+    return compiler.evalProgram(program, names, strict, home, depths);
 }
 
 CodeBlock* compileProgram(VM& vm, const dyn::Node& program, std::string_view file, std::shared_ptr<const std::string> source, bool lazy,

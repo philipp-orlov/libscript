@@ -23,8 +23,10 @@ void compileLazy(VM& vm, CodeBlock* stub);
 
 /// Compile the text of a direct `eval` as a function that reads the caller's variables `names` through upvalues: upvalue `i`
 /// is the box of `names[i]`, and it keeps the caller's `this`. Its result is the program's completion value.
+/// `depths[i]` is the caller's scope of `names[i]` (EvalVar::depth); empty: all in one scope.
 CodeBlock* compileEval(VM& vm, const dyn::Node& program, std::string_view file, std::shared_ptr<const std::string> source,
-                       const std::vector<String>& names, bool strict, bool home = false);
+                       const std::vector<String>& names, bool strict, bool home = false,
+                       const std::vector<std::uint16_t>& depths = {});
 
 }  // namespace vm
 }  // namespace internal

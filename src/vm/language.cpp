@@ -156,15 +156,19 @@ JSValue VM::evalDirect(JSValue sourceValue)
     const CodeBlock* caller = fr->code;
     const Vec<EvalVar>& vars = caller->evalScopes[evalIndex];
     std::vector<String> names;
-    for (const EvalVar& v : vars)
+    std::vector<std::uint16_t> depths;
+    for (const EvalVar& v : vars) {
         names.push_back(String(static_cast<StringCell*>(caller->atoms[v.atom])->text()));
+        depths.push_back(v.depth);
+    }
     const std::string text = toUtf8(asString(sourceValue)->text());
     CodeBlock* code = nullptr;
     try {
         dyn::Parser parser(text, "<eval>", /*typescript=*/false);
         dyn::NodePtr tree = parser.parseProgram();
         code = compileEval(*this, *tree, "<eval>", std::make_shared<const std::string>(text), names,
-                           (caller->flags & CodeBlock::kStrict) != 0, evalIndex < caller->evalHome.size() && caller->evalHome[evalIndex]);
+                           (caller->flags & CodeBlock::kStrict) != 0, evalIndex < caller->evalHome.size() && caller->evalHome[evalIndex],
+                           depths);
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
     }

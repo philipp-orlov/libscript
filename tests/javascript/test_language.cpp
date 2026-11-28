@@ -5469,3 +5469,65 @@ TEST(typeErrorsQuoteTheSourceAsJavaScriptCore)
     CHECK_EQ(message("const a = [1]; a.f.g();"), std::string("undefined is not an object (evaluating 'a.f.g')"));
     CHECK_EQ(message("const o = {p:{}}; return o.p.q.r;"), std::string("undefined is not an object (evaluating 'o.p.q.r')"));
 }
+
+// The three results below are Bun 1.3.0's for the same programs.
+TEST(aStoreByASymbolOrANameThroughTheSiteCacheKeepsEveryRule)
+{
+    // Adds and writes by a computed key, 300 rounds (so the compiled helper and its cache run): frozen, sealed and
+    // non-extensible objects, setters and read-only properties on the chain, a proxy, an array, a function, a dictionary
+    // object, a property deleted and added again, primitives. Every round gives the same line.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"js((function () {
+const out = [];
+const k = Symbol('k'), k2 = Symbol('k2');
+function put(o, key, v) { 'use strict'; try { o[key] = v; return 'ok'; } catch (e) { return e.constructor.name; } }
+for (let round = 0; round < 300; round++) {
+    const plain = {}; put(plain, k, round); put(plain, k, round + 1); put(plain, 'name', round); put(plain, k2, 7);
+    const frozen = Object.freeze({ [k]: 1 }); const sealed = Object.seal({ [k]: 1 }); const noExt = Object.preventExtensions({});
+    let hit = 0; const withSetter = { set [k](v) { hit = v; } }; const child = Object.create(withSetter);
+    const ro = Object.create(Object.defineProperty({}, k, { value: 1, writable: false }));
+    const arr = [1, 2]; const p = new Proxy({}, { set(t, key, v) { t[key] = v * 2; return true; } });
+    const fn = function () {}; class C { constructor() { this[k] = round; this[k2] = 1; } }
+    const c = new C(); const d = new C(); delete d[k]; put(d, k, 5);
+    const r = [plain[k] - round, plain.name - round, plain[k2], put(frozen, k, 9), frozen[k], put(sealed, k, 9), sealed[k], put(sealed, k2, 1), sealed[k2],
+        put(noExt, k, 1), noExt[k], put(child, k, 33), hit, Object.getOwnPropertySymbols(child).length, put(ro, k, 2), ro[k],
+        put(arr, 'length', 1), arr.length, put(arr, '5', 9), arr.length, put(arr, k, 3), arr[k], put(p, k, 4), p[k], put(fn, 'name', 1), put(fn, k, 2), fn[k],
+        c[k] - round, d[k], Object.getOwnPropertySymbols(d).map(String).join('|'), put('str', k, 1), put(5, 'x', 1), put(null, k, 1)];
+    const dict = {}; for (let i = 0; i < 40; i++) put(dict, 'p' + i, i); for (let i = 0; i < 40; i += 2) delete dict['p' + i]; put(dict, k, 1); put(dict, 'p3', 'x'); r.push(dict[k], dict.p3, Object.keys(dict).length);
+    const proto = {}; const kid = Object.create(proto); put(kid, k, 1); Object.defineProperty(proto, k2, { set(v) { hit = 'proto' + v; } }); put(kid, k2, 8); r.push(hit, Object.getOwnPropertySymbols(kid).length);
+    const line = r.join(',');
+    if (out.indexOf(line) < 0) out.push(line);
+}
+return out.join(' / ');
+})())js", "<test>").toString(),
+             std::string("1,0,7,TypeError,1,ok,9,TypeError,,TypeError,,ok,33,0,TypeError,1,ok,1,ok,6,ok,3,ok,8,TypeError,ok,2,0,5,Symbol(k2)|Symbol(k),TypeError,TypeError,TypeError,1,x,20,proto8,1"));
+}
+
+TEST(aShortStringJoinedWithAnIntegerOrAnEmptyString)
+{
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"js((function () {
+const out = [];
+function join(a, b) { return a + b; }
+for (let i = 0; i < 300; i++) { join('k', i); join(i, 'k'); join('', i); join(i, ''); }
+out.push(join('a', 0), join('a', -2147483648), join(2147483647, 'b'), join(-5, 'x'), join('é', 12), join('', 7), join(7, ''), join('', ''), join('', -0),
+    join('x'.repeat(21), 1234567890), join('x'.repeat(22), -1234567890).length, join('x'.repeat(40), 123456), join('k', 1.5), join('k', 4294967296), join('k', null), join(1, 2),
+    typeof join('', 5), join('', 'same'), join('k', 3).length);
+return out.join(',');
+})())js", "<test>").toString(),
+             std::string("a0,a-2147483648,2147483647b,-5x,é12,7,7,,0,xxxxxxxxxxxxxxxxxxxxx1234567890,33,xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx123456,k1.5,k4294967296,knull,3,string,same,2"));
+}
+
+TEST(bigIntOperatorsOnValuesOfOneLimb)
+{
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"js((function () {
+const vals = [0n, 1n, -1n, 5n, -5n, 0xffffffffffffffffn, -0xffffffffffffffffn, 0x8000000000000000n, -0x8000000000000000n, 0x7fffffffffffffffn, 123456789012345678n, -987654321n, 0x10000000000000000n, -0x10000000000000001n];
+function ops(a, b) { return [a + b, a - b, a * b, a & b, a | b, a ^ b]; }
+let sum = 0n, n = 0;
+for (let round = 0; round < 4; round++)
+    for (const a of vals) for (const b of vals) for (const v of ops(a, b)) { sum = (sum * 1000003n + v) % 0xfffffffffffffffffffffffffffffff1n; n++; }
+return [n, sum, ops(-0xffffffffffffffffn, 0xffffffffffffffffn).join(','), ops(0xffffffffffffffffn, 0xffffffffffffffffn).join(','), ops(-0xffffffffffffffffn, -1n).join(',')].join(' ');
+})())js", "<test>").toString(),
+             std::string("4704 174261206141290265817486879889724771720 0,-36893488147419103230,-340282366920938463426481119284349108225,1,-1,-2 36893488147419103230,0,340282366920938463426481119284349108225,18446744073709551615,18446744073709551615,0 -18446744073709551616,-18446744073709551614,18446744073709551615,-18446744073709551615,-1,18446744073709551614"));
+}

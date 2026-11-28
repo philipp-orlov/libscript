@@ -645,6 +645,26 @@ std::uint64_t toUint64(const BigIntCell* a) noexcept
 
 Value binary(Env& rt, BinaryOp op, const BigIntCell* a, const BigIntCell* b)
 {
+    // Both of one limb at most (a counter, a 64-bit hash): the result comes from one 128-bit operation, with no
+    // vectors of limbs. The signed forms are exact: each value is within 65 bits.
+    if (a->count <= 1 && b->count <= 1 && (op <= BinaryOp::Mul || op == BinaryOp::And || op == BinaryOp::Or || op == BinaryOp::Xor)) {
+        const Limb x = a->count ? a->digits()[0] : 0, y = b->count ? b->digits()[0] : 0;
+        Wide magnitude;
+        bool negative;
+        if (op == BinaryOp::Mul) {
+            magnitude = Wide(x) * y;
+            negative = a->negative != b->negative;
+        } else {
+            const __int128 sx = a->negative ? -static_cast<__int128>(x) : static_cast<__int128>(x);
+            const __int128 sy = b->negative ? -static_cast<__int128>(y) : static_cast<__int128>(y);
+            const __int128 r = op == BinaryOp::Add ? sx + sy : op == BinaryOp::Sub ? sx - sy : op == BinaryOp::And ? (sx & sy)
+                             : op == BinaryOp::Or ? (sx | sy) : (sx ^ sy);
+            negative = r < 0;
+            magnitude = negative ? Wide(0) - Wide(r) : Wide(r);
+        }
+        const Limb out[2] = {Limb(magnitude), Limb(magnitude >> kLimbBits)};
+        return make(rt, negative, Limbs(out, 2));
+    }
     switch (op) {
         case BinaryOp::Add: return addSigned(rt, a, b, false);
         case BinaryOp::Sub: return addSigned(rt, a, b, true);

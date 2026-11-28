@@ -619,6 +619,27 @@ JSValue add(VM& vm, JSValue a, JSValue b)
         return concatStrings(vm, a, b);
     if (isBigInt(a) && isBigInt(b))
         return bigintBinary(vm, Op::Add, a, b);
+    // A short string and an integer (`'key' + i`): the digits go from the stack into the result, with no string
+    // made for the number alone.
+    if ((isString(a) && b.isInt32()) || (a.isInt32() && isString(b))) {
+        const bool numberLast = b.isInt32();
+        StringCell* text = asString(numberLast ? a : b);
+        if (text->length && text->length <= ContextImpl::kInternedLength - 11) {
+            char16_t buffer[11];
+            char16_t* end = buffer + 11;
+            char16_t* p = end;
+            const std::int32_t i = (numberLast ? b : a).asInt32();
+            std::uint32_t n = i < 0 ? 0u - std::uint32_t(i) : std::uint32_t(i);
+            do {
+                *--p = char16_t(u'0' + n % 10);
+                n /= 10;
+            } while (n);
+            if (i < 0)
+                *--p = u'-';
+            const StringView digits(p, std::size_t(end - p));
+            return fromValue(vm, numberLast ? vm.ctx.fresh(text->text(), digits) : vm.ctx.fresh(digits, text->text()));
+        }
+    }
     JSValue pa = toPrimitiveHint(vm, a, 0);
     if (pa.isException())
         return pa;

@@ -928,6 +928,39 @@ bool learnGetter(VM& vm, InlineCache& ic, JSObject* o, Key key)
 }
 
 /// Remember where `o[key]` found its data property, for the site at instruction `at`: in the way its key maps to.
+/// `found` (what a read or a store by `key` learned; its validity count goes with it) into one of a site's ways: the
+/// way of this key and shape, else an empty one, else the one the key's address names.
+void placeElem(VM& vm, ElemCache* ways, Key key, const InlineCache& found, bool getter)
+{
+    std::uint32_t way = (reinterpret_cast<std::uintptr_t>(key) >> 4) & (ElemCache::kWays - 1);
+    bool placed = false;
+    for (std::uint32_t k = 0; k < ElemCache::kWays && !placed; ++k)
+        if (ways[k].key == key && ways[k].shape == found.shape) {
+            way = k;
+            placed = true;
+        }
+    for (std::uint32_t k = 0; k < ElemCache::kWays && !placed; ++k)
+        if (!ways[k].key) {
+            way = k;
+            placed = true;
+        }
+    ElemCache& ec = ways[way];
+    if (ec.key && ec.key != key)
+        ++ways[0].misses;  // a way taken by another key: a site that goes through many gives up
+    if (ec.validity)
+        vm.releaseValidity(ec.validity);
+    if (ec.key)
+        detail::decRef(ec.key);
+    detail::incRef(key);
+    ec.key = key;
+    ec.shape = found.shape;
+    ec.index = found.index;
+    ec.holder = found.holder;
+    ec.validity = found.validity;
+    ec.getter = getter;
+    ec.next = found.next;
+}
+
 void learnElem(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, Key key)
 {
     if (code->elemSite.size() <= at)
@@ -956,33 +989,7 @@ void learnElem(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, Key key)
         }
         getter = true;
     }
-    // The way of this key and shape, else an empty one, else the one the key's address names.
-    std::uint32_t way = (reinterpret_cast<std::uintptr_t>(key) >> 4) & (ElemCache::kWays - 1);
-    bool placed = false;
-    for (std::uint32_t k = 0; k < ElemCache::kWays && !placed; ++k)
-        if (ways[k].key == key && ways[k].shape == found.shape) {
-            way = k;
-            placed = true;
-        }
-    for (std::uint32_t k = 0; k < ElemCache::kWays && !placed; ++k)
-        if (!ways[k].key) {
-            way = k;
-            placed = true;
-        }
-    ElemCache& ec = ways[way];
-    if (ec.key && ec.key != key)
-        ++ways[0].misses;  // a way taken by another key: a site that goes through many gives up
-    if (ec.validity)
-        vm.releaseValidity(ec.validity);
-    if (ec.key)
-        detail::decRef(ec.key);
-    detail::incRef(key);
-    ec.key = key;
-    ec.shape = found.shape;
-    ec.index = found.index;
-    ec.holder = found.holder;
-    ec.validity = found.validity;
-    ec.getter = getter;
+    placeElem(vm, ways, key, found, getter);
 }
 
 /// A read of `key` on a string, for a name `String.prototype` has as an own data property (its methods): through the site's
@@ -1161,6 +1168,62 @@ void learnAdd(VM& vm, InlineCache& ic, JSObject* o, std::uint32_t before, Key ke
     ic.holder = nullptr;
 }
 
+
+/// A store by a computed key that is a symbol or a name (`this[kState] = v`), done from the site's `ElemCache` ways as
+/// `jitPutProp` does a named store from its inline cache: a write to an own data property, or an add. True when a way
+/// applied and the store is done.
+inline bool elemStore(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, CellPtr key, JSValue v)
+{
+    if (at >= code->elemSite.size() || !code->elemSite[at])
+        return false;
+    const ElemCache* ways = &code->elemCaches[code->elemSite[at] - 1];
+    for (std::uint32_t k = 0; k < ElemCache::kWays; ++k) {
+        const ElemCache& ec = ways[k];
+        if (ec.key != key || ec.shape != o->h.shape)
+            continue;
+        if (ec.next == 0) {
+            storeSlot(o, o->slotAt(ec.index), v);
+            return true;
+        }
+        if ((!ec.validity || ec.validity->valid) && !(o->h.flags & (cellflags::kIsProto | cellflags::kNotExtensible))) {
+            storeNewSlot(o, roomForAdd(vm, o, ec.index), v);
+            o->h.shape = ec.next;
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+/// After a store by `key` to `o`, whose shape was `before`: remember it for `elemStore`.
+void learnElemStore(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, std::uint32_t before, Key key)
+{
+    if (code->elemSite.size() <= at)
+        code->elemSite.assign(code->code.size(), 0);
+    std::uint32_t& site = code->elemSite[at];
+    if (!site) {
+        site = std::uint32_t(code->elemCaches.size()) + 1;
+        for (std::uint32_t k = 0; k < ElemCache::kWays; ++k)
+            code->elemCaches.emplace_back();
+    }
+    ElemCache* ways = &code->elemCaches[site - 1];
+    if (ways[0].misses >= 24)
+        return;
+    double numeric;
+    InlineCache found;
+    if (o->cls() != ObjClass::TypedArray && o->cls() != ObjClass::String && !hasElems(o) && !canonicalNumericIndex(key, &numeric) &&
+        cacheable(vm, o)) {
+        if (o->h.shape == before)
+            learnOwnWrite(vm, found, o, key);
+        else
+            learnAdd(vm, found, o, before, key, true);
+    }
+    if (!found.shape) {
+        ++ways[0].misses;
+        return;
+    }
+    placeElem(vm, ways, key, found, false);
+}
 
 /// The elements of `list` (holes as undefined) over the registers from `window` on, where the list itself is the first of them.
 void spreadOverWindow(VM& vm, JSValue* window, JSArray* list, std::uint32_t n)
@@ -5337,6 +5400,10 @@ int jitPutElem(VM& vm, std::uint32_t index)
     JSValue* R = c.R;
     const JSValue base = R[ins->a];
     JSValue k = R[ins->b];
+    // A symbol or a name as the key: the site's cache, as a named store's.
+    const bool named = isObject(base) && k.isCell() && (isSymbol(k) || (isString(k) && asString(k)->interned));
+    if (named && elemStore(vm, c.code, index, asObject(base), k.asCell(), R[ins->c]))
+        return 1;
     noteElem(c.code, index, base);
     if (k.isDouble()) {
         const double d = k.asDouble();
@@ -5395,7 +5462,11 @@ int jitPutElem(VM& vm, std::uint32_t index)
     release(prim);
     if (!key)
         return 0;
+    const std::uint32_t before = named ? asObject(base)->h.shape : 0;
     const bool ok = setProperty(vm, base, key, R[ins->c], (c.code->flags & CodeBlock::kStrict) != 0);
+    // (A setter may have let go of the object.)
+    if (ok && named && isObject(R[ins->a]) && R[ins->a] == base)
+        learnElemStore(vm, c.code, index, asObject(base), before, key);
     release(JSValue::cell(key));
     if (!ok && !vm.exception.isUndefined())
         return 0;

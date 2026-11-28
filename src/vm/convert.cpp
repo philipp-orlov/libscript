@@ -116,8 +116,14 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b)
 {
     StringCell* x = asString(a);
     StringCell* y = asString(b);
+    // An empty side (`'' + n`, the common way to write a number as text): the other side is the result.
+    if (!x->length || !y->length) {
+        const JSValue same = x->length ? a : b;
+        retain(same);
+        return same;
+    }
     const std::size_t total = std::size_t(x->length) + y->length;
-    if (total <= ContextImpl::kInternedLength && x->length && y->length) {
+    if (total <= ContextImpl::kInternedLength) {
         if (x->interned && y->interned && !vm.tearingDown) {
             // Two atoms: most often a name made the same way again and again. The join is kept as an atom too.
             VM::JoinSeen& seen =

@@ -186,6 +186,7 @@ struct ElemCache
     ValidityCell* validity = nullptr;  ///< holds a count
     std::uint8_t misses = 0;  ///< of the site, in its first entry
     std::uint8_t getter = 0;  ///< the slot holds an accessor: the read calls its getter
+    std::uint32_t next = 0;   ///< at a store site: the shape after the store when it adds the property, else 0
 };
 /// What a `super.name` read found: the slot of a data property on the chain above `home`, good while `validity` (of
 /// `home`'s chain) is valid. `home` is compared, not counted: a dead home object was a prototype, so its cell is cleared.

@@ -358,6 +358,7 @@ private:
     void exprInner(const Node& n);
     void pattern(const Node& n);
     void args(const std::vector<NodePtr>& list, std::size_t from = 0);
+    bool defined(const Node& n);
 
     // ---- scopes: which imported names an inner declaration hides ----
     void pushNames(const std::vector<const String*>& names);
@@ -381,6 +382,10 @@ private:
     NameSet tracked_;          ///< names whose hiding matters: the imports, and `require`
     NameMap<int> hidden_;
     std::vector<const String*> scopeNames_;
+    std::unordered_map<std::string, std::string> defines_;  ///< dotted name -> source text
+    NameSet defineRoots_;     ///< the first name of each define
+    NameSet moduleLocals_;    ///< names the module's own top level declares: a define of one does not apply
+    bool target_ = false;     ///< printing what is assigned to: no define applies
     std::unordered_set<std::string> requireSeen_, importSeen_;
 };
 
@@ -395,6 +400,8 @@ void Printer::name(StringView text)
 
 void Printer::reference(const Node& id)
 {
+    if (!defines_.empty() && defined(id))
+        return;
     if (!imports_.empty()) {
         auto it = imports_.find(id.text);
         if (it != imports_.end() && !hidden(id.text)) {
@@ -411,6 +418,50 @@ void Printer::reference(const Node& id)
         }
     }
     name(id.text);
+}
+
+/// When `n` (a name or a chain of property reads on one) is a define, prints its text and says so.
+bool Printer::defined(const Node& n)
+{
+    if (target_)
+        return false;
+    const Node* at = &n;
+    std::vector<const String*> parts;
+    while (at->kind == NK::Member) {
+        if (at->computed || at->optional || !at->a)
+            return false;
+        parts.push_back(&at->text);
+        at = at->a.get();
+    }
+    if (at->kind != NK::Identifier || !defineRoots_.count(at->text) || hidden(at->text) || moduleLocals_.count(at->text) ||
+        imports_.count(at->text))
+        return false;
+    std::string dotted = toUtf8(at->text);
+    for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
+        dotted += '.';
+        dotted += toUtf8(**it);
+    }
+    const auto found = defines_.find(dotted);
+    if (found == defines_.end())
+        return false;
+    const std::string& text = found->second;
+    // A literal or a name stands as it is; anything else in parentheses.
+    bool simple = !text.empty();
+    if (simple && (text[0] == '"' || text[0] == '\'')) {
+        simple = text.size() >= 2 && text.back() == text[0] && text.find(text[0], 1) == text.size() - 1;
+    } else {
+        for (char c : text)
+            if (!(identChar(static_cast<unsigned char>(c)) || c == '.'))
+                simple = false;
+    }
+    if (simple) {
+        put(text);
+    } else {
+        put("(");
+        out_ += text;
+        put(")");
+    }
+    return true;
 }
 
 void Printer::key(const Node* computedKey, bool computed, StringView text, bool isPrivate)
@@ -1253,10 +1304,15 @@ void Printer::exprInner(const Node& n)
             put(op);
             if (std::isalpha(static_cast<unsigned char>(op[0])))
                 out_ += ' ';
+            const bool saved = target_;
+            target_ = n.op == Tok::Delete;  // `delete process.env.X` keeps its operand
             expr(*n.a, kUnary);
+            target_ = saved;
             return;
         }
-        case NK::Update:
+        case NK::Update: {
+            const bool saved = target_;
+            target_ = true;
             if (n.prefix) {
                 put(opText(n.op));
                 expr(*n.a, kUnary);
@@ -1264,7 +1320,9 @@ void Printer::exprInner(const Node& n)
                 expr(*n.a, kCall);
                 put(opText(n.op));
             }
+            target_ = saved;
             return;
+        }
         case NK::Binary:
         case NK::Logical: {
             const int p = binaryPrec(n.op);
@@ -1295,16 +1353,20 @@ void Printer::exprInner(const Node& n)
             expr(*n.b, mixes(*n.b) ? kPrimary : right);
             return;
         }
-        case NK::Assign:
+        case NK::Assign: {
+            const bool saved = target_;
+            target_ = true;
             if (n.a->kind == NK::ObjectPattern || n.a->kind == NK::ArrayPattern || n.a->kind == NK::AssignPattern)
                 pattern(*n.a);
             else
                 expr(*n.a, kCall);
+            target_ = saved;
             sp();
             put(opText(n.op));
             sp();
             expr(*n.b, kAssign);
             return;
+        }
         case NK::Conditional:
             expr(*n.a, kNullish);
             sp();
@@ -1378,6 +1440,8 @@ void Printer::exprInner(const Node& n)
             args(n.list);
             return;
         case NK::Member: {
+            if (!defines_.empty() && defined(n))
+                return;
             const Node& object = *n.a;
             if (object.kind == NK::Identifier && object.text == u"%module" && moduleForm_ && !n.computed && n.text == u"meta") {
                 put("import.meta");
@@ -1399,10 +1463,12 @@ void Printer::exprInner(const Node& n)
                 if (n.optional)
                     put("?.");
                 put("[");
-                const bool saved = noIn_;
+                const bool saved = noIn_, savedTarget = target_;
                 noIn_ = false;
+                target_ = false;  // the key is a value
                 expr(*n.b, kSeq);
                 noIn_ = saved;
+                target_ = savedTarget;
                 put("]");
                 return;
             }
@@ -1494,13 +1560,17 @@ void Printer::pattern(const Node& n)
                 sp();
             put("}");
             return;
-        case NK::AssignPattern:
+        case NK::AssignPattern: {
             pattern(*n.a);
             sp();
             put("=");
             sp();
+            const bool saved = target_;
+            target_ = false;  // the default is a value
             expr(*n.b, kAssign);
+            target_ = saved;
             return;
+        }
         case NK::RestElement:
             put("...");
             pattern(*n.a);
@@ -1518,6 +1588,23 @@ void Printer::module(const Node& program, const ModuleSyntax& syntax)
     const Node& body = *fn.d;
     const bool isModule = syntax.hasModuleSyntax;
     tracked_.insert(internal::ascii("require"));
+    for (const auto& [name, text] : options_.defines) {
+        defines_[name] = text;
+        const String root = internal::fromUtf8(name.substr(0, name.find('.')));
+        defineRoots_.insert(root);
+        tracked_.insert(root);
+    }
+    if (!defines_.empty()) {
+        // What the module's own top level declares hides a define of that name, as an inner declaration does.
+        std::vector<const String*> names;
+        for (const NodePtr& p : fn.list)
+            if (p)
+                patternNames(*p, names);
+        varNames(body, names);
+        lexicalNames(body.list, names);
+        for (const String* n : names)
+            moduleLocals_.insert(*n);
+    }
 
     if (options_.form == TranspileOptions::Form::Function) {
         for (const NodePtr& p : fn.list) {

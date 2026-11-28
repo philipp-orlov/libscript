@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "script/context.hpp"
@@ -36,6 +37,9 @@ struct TranspileOptions
     bool minify = false;
     /// Function form: the names a CommonJS module gets (`exports`, `require`, `module`, `__filename`, `__dirname`).
     std::vector<std::string> scriptParams;
+    /// Reads of these names print as the given source text instead: a global name, or a dotted chain of property reads
+    /// on one (`process.env.NODE_ENV` -> `"production"`). Not where the name is a local, nor as an assignment's target.
+    std::vector<std::pair<std::string, std::string>> defines;
 };
 
 struct TranspileResult

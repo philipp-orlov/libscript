@@ -527,6 +527,26 @@ line`.length, "q\"uo'te", ' '.length, '\ud800'.length, 'é'.length, '😀'.len
                          "inner-else,3,three,d,caught,fin,function,true,123,{\"3\":4,\"#\":1,\"a-b\":2,\"if\":5},2"));
 }
 
+TEST(definesReplaceGlobalReads)
+{
+    // A define replaces a read of a global name or a chain on one; not a local, not an assignment's target.
+    script::TranspileOptions o;
+    o.defines = {{"process.env.NODE_ENV", "\"production\""}, {"DEBUG", "false"}, {"BUILD.stamp", "1 + 1"}};
+    const std::string src = "const a = process.env.NODE_ENV; let b = DEBUG && 1; const c = BUILD.stamp * 2;"
+                            "function f(process) { return process.env.NODE_ENV; }"
+                            "process.env.NODE_ENV = 'x'; const d = process.env.OTHER; export { a, b, c, d, f };";
+    const std::string out = script::transpile(src, "d.js", o).code;
+    CHECK(out.find("const a = \"production\";") != std::string::npos);
+    CHECK(out.find("let b = false && 1;") != std::string::npos);
+    CHECK(out.find("const c = (1 + 1) * 2;") != std::string::npos);
+    CHECK(out.find("return process.env.NODE_ENV;") != std::string::npos);
+    CHECK(out.find("process.env.NODE_ENV = \"x\";") != std::string::npos);
+    CHECK(out.find("const d = process.env.OTHER;") != std::string::npos);
+    // A module that declares the name itself keeps its reads.
+    const std::string own = script::transpile("const DEBUG = true; export const x = DEBUG;", "o.js", o).code;
+    CHECK(own.find("const x = DEBUG;") != std::string::npos);
+}
+
 TEST(everyTestAgainThroughThePrinter)
 {
     for (int mode : {1, 2}) {

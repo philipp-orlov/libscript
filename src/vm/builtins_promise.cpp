@@ -378,9 +378,21 @@ void performAwait(VM& vm, JSValue promise, JSValue generator, JSValue result, st
 /// `Promise.resolve(v)`: v itself when it is a promise.
 JSValue promiseResolve(VM& vm, JSValue v)
 {
+    // PromiseResolve(%Promise%, v): a promise is taken as it is only when its constructor is %Promise% (an ordinary
+    // promise: the shape check); a subclass's, whose `then` may do more, is followed as a thenable.
     if (dataOf(v)) {
-        retain(v);
-        return v;
+        bool same = promisePristine(vm, v);
+        if (!same) {
+            JSValue c = getProperty(vm, v, vm.atoms.constructor);
+            if (c.isException())
+                return c;
+            same = c.bits == vm.promiseCtor.bits;
+            release(c);
+        }
+        if (same) {
+            retain(v);
+            return v;
+        }
     }
     JSValue p = newPromiseObject(vm);
     resolvePromise(vm, p, v);

@@ -159,7 +159,11 @@ struct StringCell : GCObject
         /// One register of a deferred frame holds it, and nothing else: `Op::Append` may write past its end. Every copy of
         /// that register clears this first (`Op::Unshare`).
         kSole = 32,
-        kOutOfLine = kRope | kFlattened | kSlice,  ///< the characters are not after the cell: what native code tests
+        /// The characters are bytes in a buffer of its own, each a unit below 256: half the memory of a large text that is
+        /// only passed along (base64, hex, a file's ASCII text). The first look at its UTF-16 units widens them into a
+        /// buffer of units once (`kFlattened` from then on) and lets the bytes go.
+        kLatin1 = 64,
+        kOutOfLine = kRope | kFlattened | kSlice | kLatin1,  ///< the characters are not after the cell: what native code tests
     };
     bool interned = false;  ///< also present in the context's string table
     std::uint8_t bits = 0;  ///< `Bits`; one byte, so a string still fits the padding of its header
@@ -192,8 +196,22 @@ struct StringCell : GCObject
         buffer() = const_cast<Char*>(chars);
         halves()[1] = whole;
     }
+    /// `count` characters as bytes in `bytes`, a buffer of the payload pool that the string owns from now on.
+    struct Latin1
+    {};
+    StringCell(Latin1, std::uint8_t* bytes, std::uint32_t count) : bits(kLatin1), length(count)
+    {
+        kind = CellKind::String;
+        halves()[1] = nullptr;
+        buffer() = reinterpret_cast<Char*>(bytes);
+    }
     ~StringCell() override;
 
+    /// The characters as bytes while the string is kept so (`kLatin1`), null for any other string.
+    const std::uint8_t* latin1() const noexcept
+    {
+        return bits & kLatin1 ? *reinterpret_cast<const std::uint8_t* const*>(this + 1) : nullptr;
+    }
     StringView text() const noexcept
     {
         if (!(bits & kOutOfLine)) [[likely]]
@@ -212,6 +230,8 @@ struct StringCell : GCObject
             return cellBytes;
         if (bits & kFlattened)
             return cellBytes + length * sizeof(Char);
+        if (bits & kLatin1)
+            return cellBytes + length;
         return std::max<std::size_t>(cellBytes, sizeof(*this) + length * sizeof(Char));
     }
     /// How many characters fit in the cell as allocated: more than `length` for one made to be appended to.
@@ -235,6 +255,13 @@ struct StringCell : GCObject
         Char* chars = bits & kFlattened ? buffer() : nullptr;
         bits &= std::uint8_t(~kFlattened);
         return chars;
+    }
+    /// The same for the bytes of a string kept as bytes.
+    std::uint8_t* takeLatin1() noexcept
+    {
+        std::uint8_t* bytes = bits & kLatin1 ? reinterpret_cast<std::uint8_t*>(buffer()) : nullptr;
+        bits &= std::uint8_t(~kLatin1);
+        return bytes;
     }
 
 private:

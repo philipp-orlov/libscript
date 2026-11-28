@@ -2116,7 +2116,7 @@ private:
         a_.cmpI8(mem(v, kGcKind), std::uint8_t(detail::CellKind::String));
         a_.jcc(CNE, bad);
     }
-    /// The characters of the string in `s`, into `dst`; a rope not yet joined goes to `bad`.
+    /// The characters of the string in `s`, into `dst`; a rope not yet joined, or a string kept as bytes, goes to `bad`.
     void stringChars(Reg s, Reg dst, Label& bad)
     {
         Label outOfLine, done;
@@ -2125,7 +2125,7 @@ private:
         a_.lea(dst, mem(s, kStrChars));
         a_.jmp(done);
         a_.bind(outOfLine);
-        a_.testI8(mem(s, kStrBits), StringCell::kRope);
+        a_.testI8(mem(s, kStrBits), StringCell::kRope | StringCell::kLatin1);  // neither has its units yet
         a_.jcc(CNE, bad);
         a_.mov(dst, mem(s, kStrChars));
         a_.bind(done);

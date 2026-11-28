@@ -569,8 +569,43 @@ std::u16string_view Value::units() const
     return static_cast<StringCell*>(cell)->text();
 }
 
+std::string_view Value::latin1() const noexcept
+{
+    if (tag_ != Type::String)
+        return {};
+    GCObject* cell = cellOf(*this);
+    if (!cell || cell->kind != CellKind::String)
+        return {};
+    const auto* text = static_cast<const StringCell*>(cell);
+    const std::uint8_t* bytes = text->latin1();
+    return bytes ? std::string_view(reinterpret_cast<const char*>(bytes), text->length) : std::string_view();
+}
+
+std::size_t Value::stringLength() const noexcept
+{
+    if (tag_ != Type::String)
+        return 0;
+    GCObject* cell = cellOf(*this);
+    return cell && cell->kind == CellKind::String ? static_cast<const StringCell*>(cell)->length : 0;
+}
+
 std::string Value::toString() const
 {
+    // A string kept as bytes: straight to UTF-8, and it stays as it is.
+    if (const std::string_view bytes = latin1(); bytes.data()) {
+        std::string out;
+        out.reserve(bytes.size());
+        for (const char c : bytes) {
+            const auto u = static_cast<unsigned char>(c);
+            if (u < 0x80) {
+                out.push_back(c);
+            } else {
+                out.push_back(char(0xC0 | (u >> 6)));
+                out.push_back(char(0x80 | (u & 0x3F)));
+            }
+        }
+        return out;
+    }
 #if SCRIPT_VM
     if (vm::host::owns(*this))
         return vm::host::toString(*this);
@@ -1764,6 +1799,23 @@ Value Context::strFill(std::size_t length, void (*fill)(char16_t* units, void* s
     }
     internal::StringCell* cell = impl_->newStringUnset(length);
     fill(reinterpret_cast<char16_t*>(cell + 1), state);
+    return detail::Access::adopt(Type::String, cell);
+}
+
+Value Context::strFill8(std::size_t length, void (*fill)(std::uint8_t* bytes, void* state), void* state)
+{
+    Lock lock(*this);
+    if (length < ContextImpl::kLatin1Length) {
+        // Short: a string as any other, widened from the bytes.
+        std::uint8_t bytes[ContextImpl::kLatin1Length];
+        fill(bytes, state);
+        char16_t units[ContextImpl::kLatin1Length];
+        for (std::size_t i = 0; i < length; ++i)
+            units[i] = bytes[i];
+        return impl_->str(internal::StringView(units, length));
+    }
+    internal::StringCell* cell = impl_->newStringLatin1(length);
+    fill(const_cast<std::uint8_t*>(cell->latin1()), state);
     return detail::Access::adopt(Type::String, cell);
 }
 

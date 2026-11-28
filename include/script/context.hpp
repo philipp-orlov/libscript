@@ -368,6 +368,15 @@ public:
     /// (base64, hex, latin1) goes into the string without a copy on the way. `fill` must write every unit and must not
     /// call back into the context.
     Value strFill(std::size_t length, void (*fill)(char16_t* units, void* state), void* state);
+    /// A string of `length` characters below 256 (ASCII or Latin-1 text), which `fill` writes as one byte each. A long
+    /// one is kept as bytes, half the memory of its UTF-16 units, until a program reads its characters: for a text
+    /// that is mostly passed along (base64, hex, a file's text). `Value::latin1` reads the bytes back with no copy.
+    Value strFill8(std::size_t length, void (*fill)(std::uint8_t* bytes, void* state), void* state);
+    template <class F>
+    Value strFill8(std::size_t length, F&& fill)
+    {
+        return strFill8(length, [](std::uint8_t* bytes, void* f) { (*static_cast<F*>(f))(bytes); }, &fill);
+    }
     template <class F>
     Value strFill(std::size_t length, F&& fill)
     {

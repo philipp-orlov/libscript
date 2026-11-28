@@ -163,6 +163,25 @@ void StringCell::clearReferences()
 
 StringView StringCell::outOfLine() noexcept
 {
+    if (bits & kLatin1) {
+        // Widened once into a buffer of units, as a rope is joined once; the bytes go back to the pool.
+        auto* narrow = reinterpret_cast<std::uint8_t*>(buffer());
+        const std::size_t bytes = std::size_t(length) * sizeof(Char);
+        auto* chars = static_cast<Char*>(bytes <= payload_cache::kMaxBytes ? payload_cache::take(bytes)
+                                                                            : payload_cache::takeLarge(bytes));
+        for (std::size_t i = 0; i < length; ++i)
+            chars[i] = narrow[i];
+        if (length <= payload_cache::kMaxBytes)
+            payload_cache::give(narrow, length);
+        else
+            payload_cache::giveLarge(narrow, length);
+        buffer() = chars;
+        bits = std::uint8_t((bits & ~kLatin1) | kFlattened);
+        const std::uint32_t was = gcBytes;
+        gcBytes = std::uint32_t(heapSize());
+        rt->heapBytes += gcBytes - was;
+        return StringView(chars, length);
+    }
     if (bits & kRope) {
         // From the payload pool, not the cell heap, whose slots are all taken for cells.
         const std::size_t bytes = std::size_t(length) * sizeof(Char);
@@ -407,6 +426,12 @@ void ContextImpl::destroyCell(GCObject* cell) noexcept
                     payload_cache::give(chars, bufferBytes);
                 else
                     payload_cache::giveLarge(chars, bufferBytes);
+            }
+            if (std::uint8_t* bytes = text->takeLatin1()) {
+                if (text->length <= payload_cache::kMaxBytes)
+                    payload_cache::give(bytes, text->length);
+                else
+                    payload_cache::giveLarge(bytes, text->length);
             }
             cell->~GCObject();
             break;
@@ -712,6 +737,24 @@ StringCell* ContextImpl::newStringUnset(std::size_t length)
         noteLarge(cell);
     ++liveStrings;
     return cell;
+}
+
+StringCell* ContextImpl::newStringLatin1(std::size_t length)
+{
+    if (length > 0xFFFFFFF0u)
+        throw Error(ErrorCode::OutOfMemory, "string too long");
+    reserve(length);
+    auto* bytes = static_cast<std::uint8_t*>(length <= payload_cache::kMaxBytes ? payload_cache::take(length)
+                                                                                 : payload_cache::takeLarge(length));
+    try {
+        return newCellSized<StringCell>(StringCell::kRopeBytes, StringCell::Latin1{}, bytes, std::uint32_t(length));
+    } catch (...) {
+        if (length <= payload_cache::kMaxBytes)
+            payload_cache::give(bytes, length);
+        else
+            payload_cache::giveLarge(bytes, length);
+        throw;
+    }
 }
 
 StringCell* ContextImpl::newStringRoom(StringView head, StringView tail, std::size_t room)

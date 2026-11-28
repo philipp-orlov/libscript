@@ -566,6 +566,13 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
 
 - UTF-16 cells: flat, rope, slice or an appendable buffer. Strings of up to 32 units that `ContextImpl::str` makes are
   interned. A string used as a property name is made an atom then (`toPropertyKey`).
+- A string kept as bytes (`StringCell::kLatin1`): a host makes one with `Context::strFill8` for a text of 1,024
+  characters or more that are all below 256 (base64, hex, ASCII). It takes one byte a character. Its length, the
+  host's `Value::latin1` and `Value::toString` read the bytes. The first read of its UTF-16 units
+  (`StringCell::text`: any string operation of a program) widens it once into a buffer of units and frees the bytes;
+  it is a flattened string from then on. Compiled code that reads characters in place (`stringChars`) sends it to the
+  slow path, which widens it. No engine operation makes such a string, so a program that uses none sees no change.
+- `String.prototype.repeat` writes the result once into its own cell (the text, then what is written so far again).
 - `String(i)` of an integer in [0, 65536) gives the existing atom of that index, when one exists.
 - `s += t` on a local that only strings reach appends in place (`Append`, `Unshare`; deferred frames, rule 8).
 - An atom cannot be appended in place, so a change that interns more strings must leave out strings that will grow.

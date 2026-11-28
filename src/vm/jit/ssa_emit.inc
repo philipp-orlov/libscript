@@ -4195,9 +4195,10 @@ void Baseline::ssaCharCode(std::uint32_t i, JSFunction* f)
         ssaRestoreRegs(keep);
     } else {
     {
-        // A rope is joined here, not left for (a string built by `+` and then read through).
+        // A rope is joined here, not left for (a string built by `+` and then read through); a string kept as bytes is
+        // widened.
         Label joined;
-        a_.testI8(mem(RSI, kStrBits), StringCell::kRope);
+        a_.testI8(mem(RSI, kStrBits), StringCell::kRope | StringCell::kLatin1);
         a_.jcc(CE, joined);
         const std::vector<int> keep = ssaLiveRegs();
         ssaSaveRegs(keep);

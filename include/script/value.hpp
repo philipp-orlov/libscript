@@ -238,6 +238,12 @@ public:
     /// A string value's UTF-16 units, without a copy: valid while this value lives. Empty for a value that is no
     /// string (no conversion is made).
     std::u16string_view units() const;
+    /// The characters of a string that is kept as bytes (`Context::strFill8`), each one a character below 256; `data()`
+    /// is null for any other value, and for a string kept as UTF-16 units. Nothing is copied or converted. The view
+    /// is good while this value lives and until anything reads the string's units (`units`, a script).
+    std::string_view latin1() const noexcept;
+    /// The length of a string in UTF-16 units, with no look at its characters; 0 for any other value.
+    std::size_t stringLength() const noexcept;
     /// A short, human-readable form for logs: strings are quoted, objects
     /// show their members one level deep.
     std::string inspect() const;

@@ -231,6 +231,11 @@ struct ContextImpl
     StringCell* newString(StringView head, StringView tail);
     /// A fresh string cell of `length` units, which the caller writes before anything else sees the cell.
     StringCell* newStringUnset(std::size_t length);
+    /// A string of `length` characters kept as bytes (`StringCell::kLatin1`), which the caller writes (`latin1()`) before
+    /// anything reads the string. For a long text only: a short string is interned.
+    StringCell* newStringLatin1(std::size_t length);
+    /// From this length a text of characters below 256 is kept as bytes (`Context::strFill8`).
+    static constexpr std::size_t kLatin1Length = 1024;
     /// A string value. Short strings are interned: a program makes them by the
     /// million and they are usually names, so one lookup saves the cell.
     Value str(StringView text);

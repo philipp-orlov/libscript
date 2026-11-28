@@ -309,3 +309,124 @@ TEST(asyncContextFollowsPromiseJobs)
              std::string("a:start=a b:start=b a:after-await=a b:after-await=b then=then micro=undefined "
                          "a:after-pending=a b:after-pending=b"));
 }
+
+namespace {
+
+/// A string of `n` characters, each `32 + (i * 7) % 200` (ASCII and Latin-1 above it), kept as bytes when it is long.
+js::Value bytesString(js::Context& ctx, std::size_t n)
+{
+    return ctx.strFill8(n, [n](std::uint8_t* bytes) {
+        for (std::size_t i = 0; i < n; ++i)
+            bytes[i] = std::uint8_t(32 + (i * 7) % 200);
+    });
+}
+
+}  // namespace
+
+TEST(stringKeptAsBytesReadsAsAnyString)
+{
+    js::Context ctx;
+    if (!vmCore(ctx))
+        return;
+    const std::size_t n = 5000;
+    js::Value s = bytesString(ctx, n);
+    CHECK(s.isString());
+    // Kept as bytes: the length and the bytes are there with no conversion.
+    CHECK(s.latin1().data() != nullptr);
+    CHECK_EQ(s.latin1().size(), n);
+    CHECK_EQ(s.stringLength(), n);
+    ctx.global().set("s", s);
+    ctx.eval("var twin = ''; for (let i = 0; i < 5000; i++) twin += String.fromCharCode(32 + (i * 7) % 200);");
+    CHECK_EQ(ctx.eval("s.length").toInt(), int(n));
+    CHECK_EQ(ctx.eval("typeof s").toString(), std::string("string"));
+    CHECK(s.latin1().data() != nullptr);  // the length did not widen it
+    // UTF-8 with no look at its units: a character from 128 is two bytes.
+    const std::string utf8 = s.toString();
+    CHECK_EQ(utf8, ctx.eval("twin").toString());
+    CHECK(s.latin1().data() != nullptr);
+    // A script reads its characters: it is a string as any other, and no longer kept as bytes.
+    CHECK(ctx.eval("s === twin").toBool());
+    CHECK(s.latin1().data() == nullptr);
+    CHECK_EQ(s.units().size(), n);
+    CHECK_EQ(s.stringLength(), n);
+    CHECK_EQ(s.toString(), utf8);
+
+    // Each way a script can first meet the bytes gives what the UTF-16 twin gives.
+    const char* firstLooks[] = {
+        "x.charCodeAt(4999) === twin.charCodeAt(4999) && x.charCodeAt(0) === 32",
+        "x[1234] === twin[1234]",
+        "x.indexOf(twin.slice(3000, 3010)) === twin.indexOf(twin.slice(3000, 3010))",
+        "x.slice(100, 4900) === twin.slice(100, 4900)",
+        "(x + '!').length === 5001 && (x + '!') === twin + '!'",
+        "('<' + x + x).slice(1) === twin + twin",
+        "x.split(' ').length === twin.split(' ').length",
+        "/\\xE7+/.exec(x).index === /\\xE7+/.exec(twin).index",
+        "x.toUpperCase() === twin.toUpperCase()",
+        "x < twin + 'a' && !(x < twin) && x <= twin",
+        "new Map([[x, 1]]).get(twin) === 1",
+        "({ [x]: 7 })[twin] === 7",
+        "[...x].length === 5000",
+        "JSON.parse(JSON.stringify(x)) === twin",
+        "x.substring(4000) === twin.substring(4000)",
+        "encodeURIComponent(x) === encodeURIComponent(twin)",
+        "x.localeCompare(twin) === 0",
+        "x.at(-1) === twin.at(-1)",
+        "x.codePointAt(77) === twin.codePointAt(77)",
+        "x.startsWith(twin.slice(0, 2000)) && x.endsWith(twin.slice(2000))",
+        "x.repeat(2) === twin.repeat(2)",
+        "x.padEnd(5010, '-') === twin.padEnd(5010, '-')",
+        "x.trim().length === twin.trim().length",
+        "`${x}` === twin",
+        "String(x) === twin && x.valueOf() === twin && Object(x).length === 5000",
+        "x.replace(/a/g, 'b') === twin.replace(/a/g, 'b')",
+        "x == twin",
+        "(function (a) { let t = 0; for (let i = 0; i < a.length; i++) t += a.charCodeAt(i); return t; })(x) === "
+        "(function (a) { let t = 0; for (let i = 0; i < a.length; i++) t += a.charCodeAt(i); return t; })(twin)",
+    };
+    for (const char* look : firstLooks) {
+        js::Value x = bytesString(ctx, n);
+        CHECK(x.latin1().data() != nullptr);
+        ctx.global().set("x", x);
+        if (!ctx.eval(look).toBool())
+            tst::fail(__FILE__, __LINE__, std::string("a string kept as bytes differs in: ") + look);
+        // Whatever the look was, the string is still the same text.
+        CHECK(ctx.eval("x === twin").toBool());
+    }
+    // Compiled code: the same loop run hot over strings that arrive as bytes.
+    ctx.eval("function sum(a) { let t = 0; for (let i = 0; i < a.length; i++) t += a.charCodeAt(i); return t; }"
+             "var want = 0; for (let k = 0; k < 300; k++) want = sum(twin);");
+    for (int round = 0; round < 50; ++round) {
+        ctx.global().set("x", bytesString(ctx, n));
+        CHECK(ctx.eval("sum(x) === want").toBool());
+    }
+}
+
+TEST(stringKeptAsBytesShortAndFreed)
+{
+    js::Context ctx;
+    if (!vmCore(ctx))
+        return;
+    // A short one is a string as any other from the start.
+    js::Value small = ctx.strFill8(5, [](std::uint8_t* b) { std::memcpy(b, "h\xE9llo", 5); });
+    CHECK(small.latin1().data() == nullptr);
+    CHECK_EQ(small.toString(), std::string("h\xC3\xA9llo"));
+    CHECK_EQ(ctx.strFill8(0, [](std::uint8_t*) {}).toString(), std::string());
+    CHECK_EQ(ctx.strFill8(1023, [](std::uint8_t* b) { std::memset(b, 'a', 1023); }).units().size(), std::size_t(1023));
+
+    // The heap is the same after a million made and dropped, half of them widened before they go.
+    ctx.global().set("make", ctx.function("make", [&ctx](js::CallInfo&) -> js::Value { return bytesString(ctx, 3000); }, 0));
+    ctx.eval("var keep = 0; for (let i = 0; i < 100000; i++) { const s = make(); if (i & 1) keep += s.charCodeAt(5); else keep += s.length; }");
+    ctx.collectGarbage();
+    const auto mid = ctx.stats();
+    ctx.eval("for (let i = 0; i < 900000; i++) { const s = make(); if (i & 1) keep += s.charCodeAt(5); else keep += s.length; }");
+    ctx.collectGarbage();
+    const auto end = ctx.stats();
+    CHECK_EQ(end.liveObjects, mid.liveObjects);
+    CHECK_EQ(end.liveStrings, mid.liveStrings);
+    CHECK_EQ(end.heapBytes, mid.heapBytes);
+    // A memory limit counts the bytes, and the units when it is widened.
+    js::Context::Options options;
+    options.memoryLimit = 64 << 20;
+    js::Context small64(options);
+    CHECK_THROWS(small64.strFill8(std::size_t(80) << 20, [](std::uint8_t*) {}), script::ErrorCode::OutOfMemory);
+}

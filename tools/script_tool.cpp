@@ -20,6 +20,7 @@
 
 #include "base/status.hpp"
 #include "script/script.hpp"
+#include "script/transpile.hpp"
 #include "sys/file.hpp"
 #if SCRIPT_ENGINE_TYPED
 #include "script/internal/typed/bytecode.hpp"
@@ -52,6 +53,7 @@ void usage()
     std::puts("  --strict           TypeScript: strictNullChecks and noImplicitAny");
     std::puts("  --no-check         TypeScript: skip type checking");
     std::puts("  --no-eval          JavaScript: eval and new Function are errors, as in an embedding by default");
+    std::puts("  --transpile        JavaScript, TypeScript: print the source as plain JavaScript (--transpile-min: minified)");
     std::puts("  --interpret        C#: no native code at all");
     std::puts("  --jit              C#: compile a method to native code once it gets hot (the default)");
     std::puts("  --native           C#: compile every method it can up front");
@@ -276,6 +278,7 @@ int main(int argc, char** argv)
     bool dump = false;
     bool stats = false;
     bool haveSource = false;
+    int transpileMode = 0;  // 1: --transpile, 2: --transpile-min
 
     // Options may come in any order; everything after the program's file name
     // belongs to the program.
@@ -314,6 +317,10 @@ int main(int argc, char** argv)
         }
         if (arg == "-r" && i + 1 < argc) {
             imagePath = argv[++i];
+            continue;
+        }
+        if (arg == "--transpile" || arg == "--transpile-min") {
+            transpileMode = arg == "--transpile" ? 1 : 2;
             continue;
         }
         if (arg == "--check") {
@@ -377,6 +384,18 @@ int main(int argc, char** argv)
 
     if (language == script::Language::Auto && haveSource)
         language = script::languageOfFile(sourceName);
+    if (transpileMode && haveSource) {
+        try {
+            script::TranspileOptions o;
+            o.typescript = language == script::Language::TypeScript;
+            o.minify = transpileMode == 2;
+            std::fputs(script::transpile(source, sourceName, o).code.c_str(), stdout);
+            return 0;
+        } catch (const script::Error& e) {
+            std::fprintf(stderr, "%s\n", e.what());
+            return 1;
+        }
+    }
     if (language != script::Language::Auto && !script::supported(language)) {
         std::fprintf(stderr, "libscript: this build has no %s support\n",
                      script::toString(language));

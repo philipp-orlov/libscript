@@ -10,6 +10,10 @@
 #include "script/internal/stack_guard.hpp"
 #include "script/internal/dyn/parser.hpp"
 #include "script/internal/vm/compiler.hpp"
+#include "script/config.hpp"
+#if SCRIPT_VM_LANG_TYPESCRIPT
+#include "script/internal/dyn/erase.hpp"
+#endif
 #include "script/internal/vm/operators.hpp"
 
 #include <algorithm>
@@ -778,8 +782,8 @@ bool isPure(const Node& n) noexcept
 class Compiler
 {
 public:
-    Compiler(VM& vm, std::string_view file, std::shared_ptr<const std::string> source, bool lazy = false)
-        : vm_(vm), ctx_(vm.ctx), file_(fromUtf8(file)), source_(std::move(source)), lazy_(lazy)
+    Compiler(VM& vm, std::string_view file, std::shared_ptr<const std::string> source, bool lazy = false, bool typescript = false)
+        : vm_(vm), ctx_(vm.ctx), file_(fromUtf8(file)), source_(std::move(source)), lazy_(lazy), typescript_(typescript)
     {
     }
 
@@ -806,6 +810,7 @@ private:
     bool noFuse_ = false;
     bool looked_ = false;  ///< the variable about to be read is only looked at (`exprLooked`)
     bool lazy_ = false;                ///< functions that qualify are left as stubs (`lazyStub`)
+    bool typescript_ = false;          ///< the source is TypeScript: what a stub records for its second parse
     std::unordered_set<const Node*> calledAtOnce_;  ///< function expressions called where they stand: compiled at once
     bool discard_ = false;  ///< the expression about to be compiled has its value thrown away
     CaptureCache captures_;  ///< what each nested function captures, by node, for the whole tree being compiled
@@ -4491,6 +4496,7 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
     info->isDeclaration = !n.namedExpr && !n.text.empty();
     info->isArrow = n.kind == NK::ArrowExpr;
     info->strictOuter = fn_->strict;
+    info->typescript = typescript_;
     CodeBlock* block = functionHeader(n, name, 0);
     for (const UpvalDesc& d : descs)
         block->upvals.push_back(d);
@@ -5020,18 +5026,31 @@ CodeBlock* compileEval(VM& vm, const dyn::Node& program, std::string_view file, 
     return compiler.evalProgram(program, names, strict, home);
 }
 
-CodeBlock* compileProgram(VM& vm, const dyn::Node& program, std::string_view file, std::shared_ptr<const std::string> source, bool lazy)
+CodeBlock* compileProgram(VM& vm, const dyn::Node& program, std::string_view file, std::shared_ptr<const std::string> source, bool lazy,
+                          bool typescript)
 {
-    Compiler compiler(vm, file, std::move(source), lazy);
+    Compiler compiler(vm, file, std::move(source), lazy, typescript);
     return compiler.program(program);
 }
 
 void compileLazy(VM& vm, CodeBlock* stub)
 {
-    dyn::Parser parser(*stub->source, toUtf8(stub->file), /*typescript=*/false);
-    const dyn::NodePtr node = stub->lazy->isArrow ? parser.parseArrowAt(stub->srcStart, stub->lazy->line)
-                                                   : parser.parseFunctionAt(stub->srcStart, stub->lazy->line, stub->lazy->isDeclaration);
-    Compiler compiler(vm, toUtf8(stub->file), stub->source, /*lazy=*/true);
+    const bool typescript = stub->lazy->typescript;
+    dyn::Parser parser(*stub->source, toUtf8(stub->file), typescript);
+    dyn::NodePtr node = stub->lazy->isArrow ? parser.parseArrowAt(stub->srcStart, stub->lazy->line)
+                                             : parser.parseFunctionAt(stub->srcStart, stub->lazy->line, stub->lazy->isDeclaration);
+#if SCRIPT_VM_LANG_TYPESCRIPT
+    if (typescript) {
+        // As the whole program was: its types erased, through a program that holds just this function.
+        dyn::NodePtr holder = dyn::makeNode(NK::Program, node->line);
+        dyn::NodePtr st = dyn::makeNode(NK::ExprStatement, node->line);
+        st->a = std::move(node);
+        holder->list.push_back(std::move(st));
+        dyn::erase(*holder);
+        node = std::move(holder->list[0]->a);
+    }
+#endif
+    Compiler compiler(vm, toUtf8(stub->file), stub->source, /*lazy=*/true, typescript);
     compiler.resume(*node, stub);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("SCRIPT_VM_DUMP")) {

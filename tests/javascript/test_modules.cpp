@@ -9,9 +9,14 @@
 #include <vector>
 
 #include "lang.hpp"
+#include "script/transpile.hpp"
 #include "tests/test_util.hpp"
 
 namespace {
+
+/// How the tests compile a module: 0 the engine itself; 1 through `script::transpile` (the function form, printed and
+/// evaluated); 2 the same, minified. The last test runs all the others in modes 1 and 2.
+int g_printed = 0;
 
 /// A context with modules from `sources` and `load(name)`, which runs a module and gives its namespace object.
 struct Modules
@@ -32,13 +37,33 @@ struct Modules
             if (it == sources.end())
                 ci.fail(js::ErrorCode::Exception, "no module " + name);
             script::ModuleInfo info;
-            script::Assembly a = ctx.compileModule(it->second, name, info, {"exports", "require"},
-                                                   (name.size() > 3 && name.compare(name.size() - 3, 3, ".ts") == 0) ||
-                                                           (name.size() > 4 && name.compare(name.size() - 4, 4, ".tsx") == 0)
-                                                       ? script::Language::TypeScript
-                                                       : script::Language::JavaScript);
-            js::Value fn = ctx.run(a);
-            keep.push_back(std::move(a));
+            const bool typescript = (name.size() > 3 && name.compare(name.size() - 3, 3, ".ts") == 0) ||
+                                    (name.size() > 4 && name.compare(name.size() - 4, 4, ".tsx") == 0);
+            js::Value fn;
+            if (g_printed) {
+                script::TranspileOptions o;
+                o.form = script::TranspileOptions::Form::Function;
+                o.typescript = typescript;
+                o.minify = g_printed == 2;
+                o.scriptParams = {"exports", "require"};
+                script::TranspileResult r = script::transpile(it->second, name, o);
+                info = r.info;
+                fn = ctx.eval("(" + r.code + ")", name.substr(0, name.rfind('.')) + ".printed.js");
+                // The module form printed again from its own output is the same text.
+                script::TranspileOptions m;
+                m.typescript = typescript;
+                m.minify = o.minify;
+                const std::string once = script::transpile(it->second, name, m).code;
+                m.typescript = false;
+                const std::string twice = script::transpile(once, name.substr(0, name.rfind('.')) + ".jsx", m).code;
+                if (once != twice)
+                    ci.fail(js::ErrorCode::Exception, "printing " + name + " again changed it:\n" + once + "\n---\n" + twice);
+            } else {
+                script::Assembly a = ctx.compileModule(it->second, name, info, {"exports", "require"},
+                                                       typescript ? script::Language::TypeScript : script::Language::JavaScript);
+                fn = ctx.run(a);
+                keep.push_back(std::move(a));
+            }
             js::Value out = ctx.object();
             out.set("fn", fn);
             js::Value requests = ctx.array();
@@ -437,4 +462,87 @@ TEST(scriptNamesInAnEsModuleComeFromTheModuleObject)
     CHECK_EQ(m.load("uses.js").get("out").toString(), std::string("1,required:fs,undefined,required:t"));
     CHECK_EQ(m.load("own.js").get("out").toString(), std::string("1,own:a,own:y"));
     CHECK_EQ(m.load("awaits.js").get("out").toString(), std::string("1:required:after-await"));
+}
+
+TEST(largeTypeScriptModuleCompilesItsFunctionsLater)
+{
+    // Past 64 KiB a function is compiled when first called, from its text: as TypeScript again, its types erased.
+    std::string big = "// " + std::string(70 * 1024, 'x') + "\n";
+    big += "export function typed(a: number, b: string = 'b'): string { const list: Array<number> = [a, a * 2];"
+           " return list.map((n: number): string => `${n}${b}`).join(',') + ('padding to pass 128 bytes' as string); }";
+    Modules m({{"big.ts", big}, {"main.js", "import { typed } from 'big.ts'; export const out = typed(2);"}});
+    if (!m.usable())
+        return;
+    CHECK_EQ(m.load("main.js").get("out").toString(), std::string("2b,4bpadding to pass 128 bytes"));
+}
+
+TEST(syntaxThatThePrinterMustKeep)
+{
+    // Each line is a case where printing without care changes the meaning; the test runs again printed and minified.
+    Modules m({
+        {"lib.ts", R"(
+            export enum Color { Red, Green = 5, Blue }
+            export const enum Flag { A = 1, B = 2 }
+            export namespace Geo { export const pi = 3; export function twice(x: number) { return x * 2; } }
+            export class Point { constructor(public x: number, private y: number = 2) {} get sum(): number { return this.x + this.y; } }
+            export abstract class Shape<T> { abstract area(): number; name(): string { return 'shape'; } }
+            export default function (a: number, b?: number): number { return a + (b ?? 10); }
+        )"},
+        {"main.js", R"(
+            import add, { Color, Flag, Geo, Point, Shape } from 'lib.ts';
+            const out = [];
+            out.push(Color.Green, Color[6], Flag.B, Geo.twice(Geo.pi), new Point(1).sum, add(1), add.name);
+            out.push((-2) ** 2, 2 ** -1, (a => ({ a }))(4).a, typeof (() => {}), void 0 === undefined);
+            out.push((1, 2), [1, , 3].length, [, ].length, -(-1), +(+'3'), - -1, 1 - -1, 2 + +'2');
+            let s = ''; for (let i = ('x' in { x: 1 }) ? 0 : 5; i < 2; i++) s += i; out.push(s);
+            out.push((null ?? 1) || 2, null ?? (0 || 3), (1 && null) ?? 'n');
+            const o = { f() { return this; } }; out.push((0, o.f)() === undefined, o.f() === o);
+            out.push(new (function () { return function () { this.v = 9; }; }())().v);
+            class A { #p = 7; static s = 'st'; get p() { return this.#p; } has(o) { return #p in o; } static { A.t = A.s + '!'; } }
+            out.push(new A().p, new A().has(new A()), A.t);
+            const tag = (strs, ...v) => strs.raw.join('|') + v.join();
+            out.push(tag`a\n${1}b${2}`, `x\`y${'$'}{z}`, String.raw`\d+`);
+            out.push(/[/]\//g.source, /a/.flags + /b/gi.flags, 10n ** 3n, 0.5 + .25, 1e21, 1.5e-7, 0x10, (5).toString(2));
+            out.push(`multi
+line`.length, "q\"uo'te", ' '.length, '\ud800'.length, 'é'.length, '😀'.length);
+            out.push(((a = 1, { b } = { b: 2 }, ...r) => a + b + r.length)(undefined, undefined, 3, 4));
+            const { x = 5, ...rest } = { y: 1, z: 2 }; out.push(x, Object.keys(rest).join(''));
+            label: for (const k of [1, 2]) { for (;;) { if (k) continue label; } }
+            async function* gen() { yield* [1, 2]; yield await 3; }
+            if (true) if (false) out.push('no'); else out.push('inner-else');
+            let n = 0; do n++; while (n < 3); out.push(n);
+            switch (n) { case 3: { let k = 'three'; out.push(k); } default: out.push('d'); }
+            try { throw 1; } catch { out.push('caught'); } finally { out.push('fin'); }
+            out.push(typeof Shape, Object.getPrototypeOf(Point) === Function.prototype);
+            const gotten = []; for await (const v of gen()) gotten.push(v); out.push(gotten.join(''));
+            out.push(JSON.stringify({ '#': 1, 'a-b': 2, 3: 4, if: 5 }), Object.keys({ '\u2028': 1, é: 2 }).join('').length);
+            export const result = out.join(',');
+        )"},
+    });
+    if (!m.usable())
+        return;
+    CHECK_EQ(m.load("main.js").get("result").toString(),
+             std::string("5,Blue,2,6,3,11,default,4,0.5,4,function,true,2,3,1,1,3,1,2,4,01,1,3,n,true,true,9,7,true,st!,"
+                         "a\\n|b|1,2,x`y${z},\\d+,[/]\\/,gi,1000,0.75,1e+21,1.5e-7,16,101,10,q\"uo'te,1,1,1,2,5,5,yz,"
+                         "inner-else,3,three,d,caught,fin,function,true,123,{\"3\":4,\"#\":1,\"a-b\":2,\"if\":5},2"));
+}
+
+TEST(everyTestAgainThroughThePrinter)
+{
+    for (int mode : {1, 2}) {
+        g_printed = mode;
+        for (const tst::TestCase& test : tst::registry()) {
+            if (std::string(test.name) == "everyTestAgainThroughThePrinter")
+                continue;
+            const int before = tst::failures();
+            try {
+                test.run();
+            } catch (const std::exception& e) {
+                tst::report(test.name, 0, std::string("threw: ") + e.what());
+            }
+            if (tst::failures() != before)
+                std::fprintf(stderr, "  (printed%s: %s)\n", mode == 2 ? ", minified" : "", test.name);
+        }
+    }
+    g_printed = 0;
 }

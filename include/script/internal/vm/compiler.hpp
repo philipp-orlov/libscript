@@ -13,11 +13,12 @@ namespace vm {
 
 /// Compile a whole program. The block has one count, which the caller owns. Throws `Error(SyntaxError)` for what the
 /// language forbids and `Error(NotSupported)` for what this core does not compile yet.
+/// `typescript`: the tree came from TypeScript source (its types erased), so a stub's text is parsed again as TypeScript.
 CodeBlock* compileProgram(VM& vm, const dyn::Node& program, std::string_view file,
-                          std::shared_ptr<const std::string> source = nullptr, bool lazy = false);
+                          std::shared_ptr<const std::string> source = nullptr, bool lazy = false, bool typescript = false);
 
-/// Compile the body of a stub (`CodeBlock::kLazy`) in place: the text is parsed again from `source`, which `lazy` allows
-/// only when the tree came from it as JavaScript. Throws what `compileProgram` throws.
+/// Compile the body of a stub (`CodeBlock::kLazy`) in place: the text is parsed again from `source` (as TypeScript, its
+/// types erased, when the program was TypeScript). Throws what `compileProgram` throws.
 void compileLazy(VM& vm, CodeBlock* stub);
 
 /// Compile the text of a direct `eval` as a function that reads the caller's variables `names` through upvalues: upvalue `i`

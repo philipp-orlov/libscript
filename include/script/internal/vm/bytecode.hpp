@@ -207,6 +207,7 @@ struct LazyInfo
     bool isDeclaration = false;
     bool isArrow = false;
     bool strictOuter = false;
+    bool typescript = false;  ///< the text is TypeScript: parsed again as such, and its types erased
 };
 
 /// A source line and column (1-based; 0 unknown) in one word, as `CodeBlock::lines` holds them: no more memory than a

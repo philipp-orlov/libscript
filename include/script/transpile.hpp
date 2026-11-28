@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// JavaScript and TypeScript (with JSX) source to plain JavaScript source, for tools: a bundler, a transpiler. The
+// source is parsed as `Context::compileModule` parses it (types erased, JSX made into calls), and the tree is printed
+// again. The printed code does what the engine would do with the source.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "script/context.hpp"
+
+namespace script {
+
+struct TranspileOptions
+{
+    enum class Form : std::uint8_t
+    {
+        /// An ES module again: `import` and `export` declarations, `import()` and `import.meta`. A source without
+        /// module syntax is printed as it is.
+        Module,
+        /// The module as one function expression, as the engine runs it. With module syntax it is
+        /// `function(__$module, <one name per import binding>)`; each binding is the namespace object of its module,
+        /// and a read of an imported name reads its property (so the binding stays live). It first calls
+        /// `__$module.export([name, getter, ...])` for its local exports. `import(x)` is `__$module.import(x)` and
+        /// `import.meta` is `__$module.meta`. Without module syntax it is a sloppy function of `scriptParams` and
+        /// then `__$module`: a CommonJS wrapper. A name the engine makes (`%default`, `%jsx`) is printed `__$name`.
+        Function,
+    };
+    Form form = Form::Module;
+    bool typescript = false;
+    /// Without spaces and line breaks the code does not need.
+    bool minify = false;
+    /// Function form: the names a CommonJS module gets (`exports`, `require`, `module`, `__filename`, `__dirname`).
+    std::vector<std::string> scriptParams;
+};
+
+struct TranspileResult
+{
+    std::string code;
+    /// What `Context::compileModule` reports: requests, imports, exports.
+    ModuleInfo info;
+    /// The specifiers of `require("literal")` calls where `require` is not a local name, in source order, once each.
+    std::vector<std::string> requires;
+    /// The specifiers of `import("literal")` calls, in source order, once each.
+    std::vector<std::string> dynamicImports;
+};
+
+/// Throws `script::Error` with `ErrorCode::SyntaxError` on a source that does not parse. `name` chooses JSX (a name
+/// that ends in `.jsx` or `.tsx`) and appears in the error.
+TranspileResult transpile(std::string_view source, std::string_view name, const TranspileOptions& options);
+
+}  // namespace script

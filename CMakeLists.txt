@@ -205,6 +205,7 @@ set(SCRIPT_DYNAMIC_SOURCES
     src/dyn/unicode.cpp
     src/lang/ecmascript/lexer.cpp
     src/lang/ecmascript/parser.cpp
+    src/lang/ecmascript/printer.cpp
 )
 
 script_language(NAME csharp OPTION SCRIPT_LANG_CSHARP ENGINE TYPED

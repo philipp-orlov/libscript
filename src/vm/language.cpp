@@ -95,7 +95,7 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
     unit->context = &ctx;
     unit->alive = ctx.alive;
     unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, std::make_shared<const std::string>(source), /*lazy=*/true);
+    unit->code = compileProgram(vm, *tree, name, std::make_shared<const std::string>(source), /*lazy=*/true, typescript);
     vm.addCodeRoot(&unit->code);
     return unit;
 }

@@ -614,8 +614,9 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
 - Storage out of line (array elements, typed-array bytes, long strings) comes from the payload pool (`payloadPool`,
   libmem `SizeClassPool`). A block of 2 MiB or more asks the kernel for transparent huge pages (`hugeLargeBytes`): its
   first writes take one page fault for each 2 MiB, and it can hold up to 2 MiB resident past what was written. A freed
-  block of up to 8 MiB stays mapped for the next one of its size (64 MiB of them at most), and its pages go back after
-  250 ms; a larger block is unmapped when it is freed (`retainBlockMaxBytes`).
+  block stays mapped for the next one of its size (64 MiB of them at most), and its pages go back after 250 ms. A
+  limit on the size of a block kept so (`retainBlockMaxBytes`, 8 MiB) was tried and taken out: json-stringify-inspector
+  makes and frees larger strings in every iteration, and ran 10% slower.
 - A proxy is an object in dictionary mode whose class is `Proxy` (or a function, for a callable target): no inline cache
   can match it, so every read and write of one reaches its traps. The caches also refuse a prototype chain with a proxy in it.
 - Cells are below 2^47. The first heap of the process asks libcore (`sys::vmSetAddressCeiling`) to map below that limit

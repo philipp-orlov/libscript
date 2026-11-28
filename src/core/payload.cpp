@@ -18,8 +18,6 @@ mem::SizeClassPool& payloadPool()
         options.maxLargeBlocks = std::size_t{1} << 16;
         options.threadCacheBlocks = 32;
         options.hugeLargeBytes = std::size_t{2} << 20;  // a large string or buffer: one page fault for each 2 MiB
-        // A block this large costs more to fill than to map: it goes back to the OS when it is freed, not 250 ms later.
-        options.retainBlockMaxBytes = std::size_t{8} << 20;
         options.verifyBlocks = false;      // every caller is the allocator below; the check costs a bitmap write
         options.name = "script";
         return new mem::SizeClassPool(options);

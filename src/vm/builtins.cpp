@@ -2050,10 +2050,23 @@ NATIVE(stringRepeat)
         return makeString(vm, StringView());
     if (n * double(text.size()) > 1 << 28)
         return vm.throwError(ErrorCode::RangeError, "Invalid string length");
-    String out;
-    for (std::int64_t i = 0; i < std::int64_t(n); ++i)
-        out += text;
-    return makeString(vm, StringView(out));
+    const std::size_t total = text.size() * std::size_t(n);
+    if (total <= ContextImpl::kInternedLength) {
+        Char small[ContextImpl::kInternedLength];
+        for (std::size_t at = 0; at < total; at += text.size())
+            std::memcpy(small + at, text.data(), text.size() * sizeof(Char));
+        return makeString(vm, StringView(small, total));
+    }
+    // Written once into the string's own cell: the text, then what is written so far again until the cell is full.
+    StringCell* cell = vm.ctx.newStringUnset(total);
+    Char* out = cell->mutableChars();
+    std::memcpy(out, text.data(), text.size() * sizeof(Char));
+    for (std::size_t have = text.size(); have < total;) {
+        const std::size_t take = std::min(have, total - have);
+        std::memcpy(out + have, out, take * sizeof(Char));
+        have += take;
+    }
+    return fromValue(vm, detail::Access::adopt(Type::String, cell));
 }
 
 NATIVE(stringPad)

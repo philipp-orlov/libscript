@@ -247,13 +247,13 @@ Parser::Parser(std::string_view source, std::string sourceName, bool typescript)
 {
     lookaheadLimit_ = 32 * source.size() + 100000;
     configureJsx();
-    lexer_.next(cur_, false);
+    lexNext(false);
 }
 
 void Parser::advance()
 {
     prevEnd_ = cur_.end;
-    lexer_.next(cur_, false);
+    lexNext(false);
 }
 
 bool Parser::eat(Tok t)
@@ -782,9 +782,9 @@ NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& script
         // JSX with the automatic runtime imports what it calls, which makes the source a module.
         out.hasModuleSyntax = true;
         String specifier = jsx_.importSource;
-        specifier += ascii("/jsx-runtime");
+        specifier += ascii(jsx_.dev ? "/jsx-dev-runtime" : "/jsx-runtime");
         const std::uint32_t request = moduleRequest(std::move(specifier), String());
-        const char* const names[] = {"jsx", "jsxs", "Fragment"};
+        const char* const names[] = {jsx_.dev ? "jsxDEV" : "jsx", "jsxs", "Fragment"};
         for (int i = 0; i < 3; ++i) {
             if (jsxUsed_ & (1u << i)) {
                 String local = ascii("%");
@@ -908,7 +908,7 @@ NodePtr Parser::parseFunctionAt(std::uint32_t start, std::uint32_t line, bool is
 {
     lexer_.seek(start, line);
     prevEnd_ = start;
-    lexer_.next(cur_, false);
+    lexNext(false);
     return functionExpression(isDeclaration);
 }
 
@@ -916,7 +916,7 @@ NodePtr Parser::parseArrowAt(std::uint32_t start, std::uint32_t line)
 {
     lexer_.seek(start, line);
     prevEnd_ = start;
-    lexer_.next(cur_, false);
+    lexNext(false);
     NodePtr n = assignment();
     if (n->kind != NK::ArrowExpr)
         fail("an arrow function was expected");
@@ -2282,6 +2282,8 @@ NodePtr Parser::callOrMember(NodePtr base, bool allowCall)
         if (at(Tok::Dot)) {
             advance();
             NodePtr n = makeNode(NK::Member, base->line);
+            n->nameCol = n->col;  // the property's name; a read is reported where the object starts
+            n->col = base->col;
             n->a = std::move(base);
             if (at(Tok::PrivateName))
                 privateMember(*n);
@@ -2292,6 +2294,7 @@ NodePtr Parser::callOrMember(NodePtr base, bool allowCall)
             advance();
             if (at(Tok::LParen) && allowCall) {
                 NodePtr n = makeNode(NK::Call, base->line);
+                n->col = calleeColumn(*base);
                 n->optional = true;
                 noteCallee(*base);
                 n->a = std::move(base);
@@ -2300,6 +2303,8 @@ NodePtr Parser::callOrMember(NodePtr base, bool allowCall)
                 continue;
             }
             NodePtr n = makeNode(NK::Member, base->line);
+            n->nameCol = at(Tok::LBracket) ? 0 : n->col;
+            n->col = base->col;
             n->optional = true;
             n->a = std::move(base);
             if (at(Tok::LBracket)) {
@@ -2319,6 +2324,7 @@ NodePtr Parser::callOrMember(NodePtr base, bool allowCall)
         } else if (at(Tok::LBracket)) {
             advance();
             NodePtr n = makeNode(NK::Member, base->line);
+            n->col = base->col;
             n->computed = true;
             n->a = std::move(base);
             {
@@ -2329,6 +2335,7 @@ NodePtr Parser::callOrMember(NodePtr base, bool allowCall)
             base = std::move(n);
         } else if (at(Tok::LParen) && allowCall) {
             NodePtr n = makeNode(NK::Call, base->line);
+            n->col = calleeColumn(*base);
             noteCallee(*base);
             n->a = std::move(base);
             n->list = argumentList();
@@ -2968,9 +2975,21 @@ NodePtr Parser::primary()
             advance();
             return n;
         }
-        case Tok::Null: advance(); return makeNode(NK::NullLit, line);
-        case Tok::This: advance(); return makeNode(NK::ThisExpr, line);
-        case Tok::Super: advance(); return makeNode(NK::SuperExpr, line);
+        case Tok::Null: {
+            NodePtr n = makeNode(NK::NullLit, line);
+            advance();
+            return n;
+        }
+        case Tok::This: {
+            NodePtr n = makeNode(NK::ThisExpr, line);
+            advance();
+            return n;
+        }
+        case Tok::Super: {
+            NodePtr n = makeNode(NK::SuperExpr, line);
+            advance();
+            return n;
+        }
         case Tok::Function: return functionExpression(false);
         case Tok::Class: return classExpression(false, false);
         case Tok::LBracket: return arrayLiteral();
@@ -2979,6 +2998,7 @@ NodePtr Parser::primary()
         case Tok::SlashAssign:
             // Only a parser knows an operand is wanted here: what was read as a division is the start of a literal.
             lexer_.rescanAsRegex(cur_);
+            t_nodeColumn = cur_.col;
             if (!at(Tok::Regex))
                 fail("unterminated regular expression literal");
             [[fallthrough]];
@@ -3017,6 +3037,7 @@ NodePtr Parser::primary()
             }
             NodePtr n = makeNode(NK::NewExpr, line);
             n->a = callOrMember(primary(), false);
+            n->col = calleeColumn(*n->a);  // `new X()` is reported where X is named
             if (at(Tok::Lt) && looksLikeTypeArguments())
                 n->setTypeParams(typeArguments());
             if (at(Tok::LParen))
@@ -3264,6 +3285,11 @@ void Parser::configureJsx()
     const std::string importSource = jsxPragma(source_, "ImportSource");
     // A factory named without a runtime means the classic one, as in Babel and TypeScript.
     jsx_.automatic = runtime.empty() ? factory.empty() : runtime == "automatic";
+    for (std::size_t at = source_.find("@jsxDev"); at != std::string_view::npos; at = source_.find("@jsxDev", at + 1)) {
+        const std::size_t end = at + 7;
+        if (end >= source_.size() || !(std::isalnum(static_cast<unsigned char>(source_[end])) || source_[end] == '_'))
+            jsx_.dev = true;
+    }
     if (!factory.empty())
         jsx_.factory = fromUtf8(factory);
     if (!fragment.empty())
@@ -3326,7 +3352,7 @@ NodePtr Parser::jsxBraced(bool allowSpread, bool& spread)
     spread = false;
     lexer_.seek(jsxPos_, jsxLine_);
     prevEnd_ = std::uint32_t(jsxPos_);
-    lexer_.next(cur_, true);
+    lexNext(true);
     NodePtr e;
     if (!at(Tok::RBrace)) {
         if (allowSpread && eat(Tok::Ellipsis))
@@ -3348,7 +3374,7 @@ NodePtr Parser::jsxElement()
     NodePtr n = jsxElementAt();
     lexer_.seek(jsxPos_, jsxLine_);
     prevEnd_ = std::uint32_t(jsxPos_);
-    lexer_.next(cur_, false);
+    lexNext(false);
     return n;
 }
 
@@ -3548,6 +3574,20 @@ NodePtr Parser::jsxElementAt()
             p->text = ascii("children");
             p->b = std::move(list);
             props->list.push_back(std::move(p));
+        }
+        if (jsx_.dev) {
+            // jsxDEV(type, props, key, isStaticChildren, source, self), as Bun emits it.
+            jsxUsed_ |= 1;
+            call->a = identifier(ascii("%jsxDEV"), line);
+            call->list.push_back(std::move(type));
+            call->list.push_back(std::move(props));
+            call->list.push_back(key ? std::move(key) : identifier(ascii("undefined"), line));
+            NodePtr isStatic = makeNode(NK::BoolLit, line);
+            isStatic->number = many ? 1 : 0;
+            call->list.push_back(std::move(isStatic));
+            call->list.push_back(identifier(ascii("undefined"), line));
+            call->list.push_back(makeNode(NK::ThisExpr, line));
+            return call;
         }
         jsxUsed_ |= many ? 2 : 1;
         call->a = identifier(ascii(many ? "%jsxs" : "%jsx"), line);

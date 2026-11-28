@@ -800,6 +800,7 @@ private:
     std::shared_ptr<const std::string> source_;
     Fn* fn_ = nullptr;
     std::uint32_t line_ = 0;
+    std::uint32_t col_ = 0;  ///< the column of what is being compiled (0: not known)
     Label* chain_ = nullptr;
     bool chainUsed_ = false;
     bool noFuse_ = false;
@@ -817,7 +818,7 @@ private:
         if (a > 0xFFFF || b > 0xFFFF || c > 0xFFFF)
             throw Error(ErrorCode::NotSupported, "vm core: function too large (operand over 65535)");
         fn_->block->code.push_back(Ins::make(op, std::uint16_t(a), std::uint16_t(b), std::uint16_t(c)));
-        fn_->block->lines.push_back(line_);
+        fn_->block->lines.push_back(packPosition(line_, col_));
     }
 
     /// A property instruction and the word after it that names its cache.
@@ -1485,14 +1486,23 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
     const bool discard = discard_;
     discard_ = false;
     const std::uint32_t savedLine = line_;
-    if (n.line)
+    const std::uint32_t savedCol = col_;
+    if (n.line) {
         line_ = n.line;
+        col_ = n.col;
+    }
     struct Restore
     {
         std::uint32_t& line;
         std::uint32_t saved;
-        ~Restore() { line = saved; }
-    } restore{line_, savedLine};
+        std::uint32_t& col;
+        std::uint32_t savedCol;
+        ~Restore()
+        {
+            line = saved;
+            col = savedCol;
+        }
+    } restore{line_, savedLine, col_, savedCol};
 
     switch (n.kind) {
         case NK::NumberLit: {
@@ -3556,8 +3566,10 @@ void Compiler::blockScoped(const std::vector<dyn::NodePtr>& list, bool newScope)
 void Compiler::statement(const Node& n)
 {
     checkNativeStack();
-    if (n.line)
+    if (n.line) {
         line_ = n.line;
+        col_ = n.col;
+    }
     const std::uint16_t mark = fn_->top;
     switch (n.kind) {
         case NK::Empty: break;
@@ -4947,6 +4959,7 @@ CodeBlock* Compiler::programOnce(const Node& program)
 {
     CodeBlock* block = vm_.newCodeBlock(nullptr, 0, false);
     block->file = file_;
+    block->source = source_;  // shared with its functions; an error's message reads it (callText)
     block->flags |= CodeBlock::kProgram;
     Fn top;
     top.block = block;

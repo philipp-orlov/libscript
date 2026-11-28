@@ -220,6 +220,10 @@ struct MicroJob
     JSValue a, b, c;
 };
 
+/// The byte offset in `code->source` of instruction `at`'s position (its line and column), or npos when either is not
+/// known. For error messages that quote the source, read only when an error is made.
+std::size_t sourceOffsetAt(const CodeBlock* code, std::size_t at);
+
 struct VM : EngineRuntime
 {
     explicit VM(ContextImpl& context);

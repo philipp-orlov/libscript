@@ -163,17 +163,20 @@ private:
     /// How JSX is lowered. Automatic (the default): `jsx`, `jsxs` and `Fragment` from `<importSource>/jsx-runtime`,
     /// imported by the module under hidden names. Classic: calls of `factory`, with `fragment` for `<>`. The pragmas
     /// `@jsxRuntime`, `@jsxImportSource`, `@jsx` and `@jsxFrag` in the source set them, so a function parsed again
-    /// later is lowered the same way.
+    /// later is lowered the same way. `@jsxDev` picks the automatic runtime's development form, as Bun outside
+    /// production: `jsxDEV(type, props, key, isStaticChildren, undefined, this)` from `<importSource>/jsx-dev-runtime`.
     struct Jsx
     {
         bool enabled = false;
         bool automatic = true;
+        bool dev = false;
         String factory;
         String fragment;
         String importSource;
     };
     Jsx jsx_;
-    /// The automatic runtime's names the source used: 1 `jsx`, 2 `jsxs`, 4 `Fragment`.
+    /// The automatic runtime's names the source used: 1 `jsx` (`jsxDEV` in the development form), 2 `jsxs`,
+    /// 4 `Fragment`.
     unsigned jsxUsed_ = 0;
     /// Where reading by hand is inside an element: a byte offset and its line.
     std::size_t jsxPos_ = 0;
@@ -210,6 +213,17 @@ private:
 
     Lexer lexer_;
     Token cur_;
+    /// The next token into `cur_`; nodes made from now on take its column.
+    void lexNext(bool regexAllowed)
+    {
+        lexer_.next(cur_, regexAllowed);
+        t_nodeColumn = cur_.col;
+    }
+    /// Where a call of `callee` is reported: a method's name, else where the callee starts.
+    static std::uint32_t calleeColumn(const Node& callee)
+    {
+        return callee.kind == NK::Member && callee.nameCol ? callee.nameCol : callee.col;
+    }
     /// Where the token before `cur_` ended, in bytes: the end of whatever was parsed last.
     std::uint32_t prevEnd_ = 0;
     /// Parsing a piece of a template literal, whose offsets are not the source's.

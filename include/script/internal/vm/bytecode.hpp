@@ -15,6 +15,7 @@
 #include <memory>
 #include <string>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 
@@ -208,6 +209,21 @@ struct LazyInfo
     bool strictOuter = false;
 };
 
+/// A source line and column (1-based; 0 unknown) in one word, as `CodeBlock::lines` holds them: no more memory than a
+/// line alone. Bit 31 picks the layout: clear, the line in bits 0-18 (to 524,287) and the column in bits 19-30 (to
+/// 4,095); set, the line in bits 0-10 (to 2,047) and the column in bits 11-30 (to 1,048,575), for minified sources. What
+/// does not fit either is cut.
+inline std::uint32_t packPosition(std::uint32_t line, std::uint32_t col) noexcept
+{
+    if (line < (1u << 19) && col < (1u << 12))
+        return line | (col << 19);
+    if (line < (1u << 11))
+        return 0x80000000u | line | (std::min<std::uint32_t>(col, (1u << 20) - 1) << 11);
+    return std::min<std::uint32_t>(line, (1u << 19) - 1);
+}
+inline std::uint32_t positionLine(std::uint32_t p) noexcept { return p & 0x80000000u ? p & 0x7FFu : p & 0x7FFFFu; }
+inline std::uint32_t positionColumn(std::uint32_t p) noexcept { return p & 0x80000000u ? (p >> 11) & 0xFFFFFu : (p >> 19) & 0xFFFu; }
+
 struct CodeBlock
 {
     enum Flags : std::uint32_t
@@ -254,7 +270,7 @@ struct CodeBlock
     Vec<Vec<EvalVar>> evalScopes;  ///< what each direct `eval` call in the function sees
     Vec<std::uint8_t> evalHome;    ///< for each of them, whether it is in a method, where `super.x` is allowed
     Vec<Handler> handlers;
-    Vec<std::uint32_t> lines;  ///< the source line of each instruction
+    Vec<std::uint32_t> lines;  ///< the source position of each instruction (`packPosition`: line and column)
     Vec<InlineCache> caches;
     Vec<PolyCache> poly;
     Vec<SuperCache> superCaches;

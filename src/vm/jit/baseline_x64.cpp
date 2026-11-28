@@ -213,7 +213,7 @@ const bool stepCensus = [] {
         for (auto& e : stepSites)
             if (e.second > 100000)
                 std::fprintf(stderr, "site %s line %u %s: %llu\n", e.first.first->name ? "fn" : "anon",
-                             e.first.first->lines.size() > e.first.second ? e.first.first->lines[e.first.second] : 0,
+                             e.first.first->lines.size() > e.first.second ? positionLine(e.first.first->lines[e.first.second]) : 0,
                              opName(Op(e.first.first->code[e.first.second].op)), static_cast<unsigned long long>(e.second));
     });
     return true;
@@ -742,7 +742,7 @@ void perfMapNote(const void* rx, std::size_t bytes, const CodeBlock* code, const
         return;
     std::fprintf(map, "%llx %zx %s:%s:%u\n", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(rx)), bytes,
                  tier, code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
-                 code->lines.empty() ? 0u : code->lines[0]);
+                 code->lines.empty() ? 0u : positionLine(code->lines[0]));
     std::fflush(map);
 }
 #endif
@@ -831,7 +831,7 @@ extern "C" void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         if (std::getenv("T2TRIG"))
             std::fprintf(stderr, "tier2 trigger %s line %u n=%zu tries %d header %d\n",
                          code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
-                         code->lines.empty() ? 0u : unsigned(code->lines[0]), code->code.size(), int(code->tier2Tries), int(header));
+                         code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), code->code.size(), int(code->tier2Tries), int(header));
 #endif
         if (!code->tier1 || code->tier2Tries >= 16) {
             code->tier2Counter = 0x40000000;
@@ -7954,7 +7954,7 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code)
         if (std::getenv("SSA_REFUSED"))
             std::fprintf(stderr, "ssa refused %s line %u: %s\n",
                          code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
-                         code->lines.empty() ? 0u : unsigned(code->lines[0]), why);
+                         code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), why);
 #endif
         (void)why;
     }
@@ -7968,7 +7968,7 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code)
                 if (!opt::effectsOf(*code, i).ok)
                     why = "op " + std::to_string(int(code->code[i].opcode())) + " at " + std::to_string(i);
             std::fprintf(stderr, "tier2 refused %s line %u: n=%zu nregs=%u %s\n",
-                         code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon", code->lines.empty() ? 0u : unsigned(code->lines[0]),
+                         code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon", code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])),
                          code->code.size(), unsigned(code->nregs), why.c_str());
         }
 #endif
@@ -8125,7 +8125,7 @@ void compileTier1(VM& vm, CodeBlock* code)
             for (std::uint32_t j = 0; j < code->code.size(); j = opt::nextOf(*code, j))
                 if (t->labels[j] != ~0u)
                     std::fprintf(f, "%llx %s %u %s %u %u\n", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(t->rx)),
-                                 nm.c_str(), unsigned(code->lines.empty() ? 0 : code->lines[0]), opName(code->code[j].opcode()),
+                                 nm.c_str(), unsigned(code->lines.empty() ? 0 : positionLine(code->lines[0])), opName(code->code[j].opcode()),
                                  unsigned(t->labels[j]), unsigned(j));
             std::fclose(f);
         }

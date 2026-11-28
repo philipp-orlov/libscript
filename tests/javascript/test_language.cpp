@@ -3915,7 +3915,7 @@ TEST(selfRecursionRunsInPlace)
 
 TEST(selfRecursionRunInPlaceKeepsItsFramesInTraces)
 {
-    // A call run in place has no frame of its own: the trace shows it with its own line, then the call's.
+    // A call run in place has no frame of its own: the trace shows it with its own line and column, then the call's.
     const char* program =
         "function deep2(n) {\n"
         "  if (n == 0)\n"
@@ -3935,7 +3935,7 @@ TEST(selfRecursionRunInPlaceKeepsItsFramesInTraces)
         else
             options.jit.mode = script::JitOptions::Mode::Eager;
         js::Context ctx(options);
-        CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("Error: b\n    at deep2 (<test>:3)\n    at deep2 (<test>:4)\n    at deep2 (<test>:4)\n    at deep2 (<test>:4)\n    at deep2 (<test>:4)\n    at <program> (<test>:8)"));
+        CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("Error: b\n    at deep2 (<test>:3:15)\n    at deep2 (<test>:4:11)\n    at deep2 (<test>:4:11)\n    at deep2 (<test>:4:11)\n    at deep2 (<test>:4:11)\n    at <program> (<test>:8:40)"));
     }
 }
 
@@ -5428,4 +5428,19 @@ TEST(withStatementLooksUpTheObjectFirst)
         threw = e.code() == js::ErrorCode::SyntaxError;
     }
     CHECK(threw);
+}
+
+TEST(typeErrorsQuoteTheSourceAsJavaScriptCore)
+{
+    // A call of a non-function and a read from null or undefined name the expression as the source writes it.
+    js::Context ctx;
+    auto message = [&](const char* src) {
+        return ctx.eval(std::string("(function () { try { ") + src + " } catch (e) { return e.message; } })()", "<test>").toString();
+    };
+    CHECK_EQ(message("const o = {}; o.f(1, \"x\");"), std::string("o.f is not a function. (In 'o.f(1, \"x\")', 'o.f' is undefined)"));
+    CHECK_EQ(message("let n = null; n();"), std::string("n is not a function. (In 'n()', 'n' is null)"));
+    CHECK_EQ(message("const o = {x:{}}; o.x();"), std::string("o.x is not a function. (In 'o.x()', 'o.x' is an instance of Object)"));
+    CHECK_EQ(message("let x; x.y;"), std::string("undefined is not an object (evaluating 'x.y')"));
+    CHECK_EQ(message("const a = [1]; a.f.g();"), std::string("undefined is not an object (evaluating 'a.f.g')"));
+    CHECK_EQ(message("const o = {p:{}}; return o.p.q.r;"), std::string("undefined is not an object (evaluating 'o.p.q.r')"));
 }

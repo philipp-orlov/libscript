@@ -595,9 +595,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
     if (std::getenv("T2INL")) {
         auto nm = [](const CodeBlock* b) { return b->name ? toUtf8(static_cast<StringCell*>(b->name)->text()) : std::string("anon"); };
         std::fprintf(stderr, "merge %s line %u: %zu -> %zu instructions, sites:", nm(c).c_str(),
-                     c->lines.empty() ? 0u : unsigned(c->lines[0]), c->code.size(), d->code.size());
+                     c->lines.empty() ? 0u : unsigned(positionLine(c->lines[0])), c->code.size(), d->code.size());
         for (const Site& s : sites)
-            std::fprintf(stderr, " %s:%u@%u", nm(s.callee).c_str(), s.callee->lines.empty() ? 0u : unsigned(s.callee->lines[0]), s.at);
+            std::fprintf(stderr, " %s:%u@%u", nm(s.callee).c_str(), s.callee->lines.empty() ? 0u : unsigned(positionLine(s.callee->lines[0])), s.at);
         std::fprintf(stderr, "\n");
     }
 #endif

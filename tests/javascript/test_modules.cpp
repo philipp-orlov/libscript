@@ -362,6 +362,22 @@ TEST(jsxAutomaticRuntimeImportsWhatItCalls)
                          R"({"f":"jsx","t":"F","p":{"children":"x"}},1,2]}},{"f":"jsx","t":"my-el","p":{"data-x":"<"},"k":"k"},15])"));
 }
 
+TEST(jsxDevelopmentForm)
+{
+    // @jsxDev: jsxDEV from jsx-dev-runtime with the key (or undefined), whether the children are static, no source,
+    // and `this`; Fragment from the same module.
+    Modules m({
+        {"react/jsx-dev-runtime", "export const Fragment = 'F';"
+                                  "export const jsxDEV = (t, p, k, s, src, self) => [t, p, k === undefined ? 'nokey' : k, s, src, typeof self];"},
+        {"dev.jsx", "/* @jsxDev */\n"
+                    "export const out = JSON.stringify([<a key=\"k\">x</a>, <><b/>{1}</>]);"},
+    });
+    if (!m.usable())
+        return;
+    CHECK_EQ(m.load("dev.jsx").get("out").toString(),
+             std::string(R"([["a",{"children":"x"},"k",false,null,"undefined"],["F",{"children":[["b",{},"nokey",false,null,"undefined"],1]},"nokey",true,null,"undefined"]])"));
+}
+
 TEST(jsxClassicPragmasAndTsx)
 {
     Modules m({

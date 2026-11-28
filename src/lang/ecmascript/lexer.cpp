@@ -727,15 +727,36 @@ Token Lexer::next(bool regexAllowed)
     return t;
 }
 
+std::uint32_t Lexer::columnAt(std::size_t at)
+{
+    if (line_ != colLine_) {
+        // The line breaks: CR, LF and U+2028/U+2029 (E2 80 A8/A9), the same ones that count lines.
+        std::size_t s = at;
+        while (s > 0) {
+            const char c = src_[s - 1];
+            if (c == '\n' || c == '\r')
+                break;
+            if ((c == '\xa8' || c == '\xa9') && s >= 3 && src_[s - 2] == '\x80' && src_[s - 3] == '\xe2')
+                break;
+            --s;
+        }
+        lineStart_ = s;
+        colLine_ = line_;
+    }
+    return std::uint32_t(at - lineStart_ + 1);
+}
+
 void Lexer::next(Token& out, bool regexAllowed)
 {
     const bool newlineBefore = skipSpace();
     out.reset();
     const auto start = std::uint32_t(pos_);
+    const std::uint32_t col = columnAt(start);  // before the token: it may span lines
     readToken(out, regexAllowed);
     out.newlineBefore = newlineBefore;
     out.start = start;
     out.end = std::uint32_t(pos_);
+    out.col = col;
 }
 
 void Lexer::readToken(Token& t, bool regexAllowed)

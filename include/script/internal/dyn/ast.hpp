@@ -226,6 +226,10 @@ struct Node final
     }
 
     explicit Node(NK k, std::uint32_t ln = 0) : kind(k), line(ln) {}
+    /// The column (1-based, in bytes) of the token the parser was at when it made the node; a call's is where its
+    /// callee is named (a method's name), as JavaScriptCore reports it. 0: not known.
+    std::uint32_t col = 0;
+    std::uint32_t nameCol = 0;  ///< a member read: the column of the property's name, for a call of it
 
 private:
     std::unique_ptr<NodeExtra> extra_;
@@ -239,9 +243,14 @@ public:
     static void operator delete(void* p) noexcept;
 };
 
+/// The column the parser is at, which each node it makes takes (0 outside parsing).
+inline thread_local std::uint32_t t_nodeColumn = 0;
+
 inline NodePtr makeNode(NK k, std::uint32_t line = 0)
 {
-    return std::make_unique<Node>(k, line);
+    auto n = std::make_unique<Node>(k, line);
+    n->col = t_nodeColumn;
+    return n;
 }
 
 }  // namespace dyn

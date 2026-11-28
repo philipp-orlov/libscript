@@ -4,6 +4,7 @@
 // Tier 0: the interpreter. One loop over the register bytecode with computed-goto dispatch, calls between bytecode
 // functions made inside it (a new frame on the VM stack, no C++ recursion), and one inline cache per property
 // instruction. Registers own their values: every write releases what was there.
+#include <cctype>
 #include <algorithm>
 #include <unordered_set>
 #include <cmath>
@@ -177,6 +178,79 @@ inline void clearRegs(VM& vm, JSValue* R, std::uint32_t from, std::uint32_t to) 
 JSValue notCallable(VM& vm, JSValue callee)
 {
     return vm.throwError(ErrorCode::TypeError, describe(vm, callee) + " is not a function");
+}
+
+/// The call at instruction `at` as its source writes it: the callee ("a.b.c", from the call's position, which is a
+/// method's name or the callee's start) and the whole call up to its `)`. Empty when the source or the place is not
+/// known. Read only when the error is made: no table of names is kept.
+std::pair<std::string, std::string> callText(const CodeBlock* code, std::size_t at)
+{
+    const std::size_t start = sourceOffsetAt(code, at);
+    if (start == std::string::npos)
+        return {};
+    const std::string& s = *code->source;
+    auto ident = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '$' || c >= 0x80; };
+    if (start >= s.size() || !ident(static_cast<unsigned char>(s[start])))
+        return {};
+    std::size_t end = start;
+    while (end < s.size() && ident(static_cast<unsigned char>(s[end])))
+        ++end;
+    std::size_t begin = start;
+    while (begin > 1 && s[begin - 1] == '.') {
+        std::size_t k = begin - 1;
+        while (k > 0 && ident(static_cast<unsigned char>(s[k - 1])))
+            --k;
+        if (k == begin - 1)
+            break;
+        begin = k;
+    }
+    std::string callee = s.substr(begin, end - begin);
+    std::string call;
+    if (end < s.size() && s[end] == '(') {
+        int depth = 0;
+        char quote = 0;
+        for (std::size_t i = end; i < s.size() && i < end + 4096; ++i) {
+            const char c = s[i];
+            if (quote) {
+                if (c == '\\')
+                    ++i;
+                else if (c == quote)
+                    quote = 0;
+                continue;
+            }
+            if (c == '"' || c == '\'' || c == '`')
+                quote = c;
+            else if (c == '(')
+                ++depth;
+            else if (c == ')' && --depth == 0) {
+                call = s.substr(begin, i + 1 - begin);
+                break;
+            }
+        }
+    }
+    return {std::move(callee), std::move(call)};
+}
+
+/// "o.f is not a function. (In 'o.f(1)', 'o.f' is undefined)", as JavaScriptCore words it, when the source tells the
+/// callee; else "<value> is not a function".
+JSValue notCallableAt(VM& vm, JSValue callee, const CodeBlock* code, std::size_t at)
+{
+    const auto [name, call] = callText(code, at);
+    if (name.empty())
+        return notCallable(vm, callee);
+    std::string what;
+    if (callee.isUndefined())
+        what = "undefined";
+    else if (callee.isNull())
+        what = "null";
+    else if (isObject(callee))
+        what = "an instance of " + (describe(vm, callee) == "[object Array]" ? std::string("Array") : std::string("Object"));
+    else
+        what = describe(vm, callee);
+    std::string message = name + " is not a function";
+    if (!call.empty())
+        message += ". (In '" + call + "', '" + name + "' is " + what + ")";
+    return vm.throwError(ErrorCode::TypeError, message);
 }
 
 /// Define or replace one half of an accessor property in an object literal.
@@ -1829,6 +1903,7 @@ L_GetGlobalOrUndef: {
             ++pc;
             NEXT();
         }
+        fr->pc = pc;  // the error's stack is taken as it is made: it needs this instruction's place
         vm.throwError(ErrorCode::ReferenceError, toUtf8(static_cast<StringCell*>(key)->text()) + " is not defined");
         FAIL();
     }
@@ -1874,6 +1949,7 @@ L_PutGlobal: {
         NEXT();
     }
     if (!slot && STRICT() && !hasProperty(vm, toJSValue(g), key)) {
+        fr->pc = pc;  // the error's stack is taken as it is made: it needs this instruction's place
         vm.throwError(ErrorCode::ReferenceError, toUtf8(static_cast<StringCell*>(key)->text()) + " is not defined");
         FAIL();
     }
@@ -3423,7 +3499,7 @@ do_call: {
         if (isNew)
             vm.throwError(ErrorCode::TypeError, describe(vm, callee) + " is not a constructor");
         else
-            notCallable(vm, callee);
+            notCallableAt(vm, callee, code, std::size_t(pc - code->code.data()) - 1);  // pc is past the call, as a frame keeps it
         FAIL();
     }
     auto* f = static_cast<JSFunction*>(asObject(callee));

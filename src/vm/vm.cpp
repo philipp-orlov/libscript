@@ -254,6 +254,11 @@ std::string VM::captureStack(std::size_t limit, const JSFunction* skipTo) const
         std::string name = c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()) : std::string();
         if (name.empty())
             name = (c->flags & CodeBlock::kProgram) ? "<program>" : "<anonymous>";
+        // A position: "line" or "line:column" (packPosition).
+        auto where = [](std::uint32_t p) {
+            const std::uint32_t col = positionColumn(p);
+            return std::to_string(positionLine(p)) + (col ? ":" + std::to_string(col) : std::string());
+        };
         std::uint32_t line = 0;
         if (f.pc && c->code.size()) {
             const std::size_t at = std::size_t(f.pc - c->code.data());
@@ -274,14 +279,34 @@ std::string VM::captureStack(std::size_t limit, const JSFunction* skipTo) const
                 std::string inName = at->name ? toUtf8(static_cast<StringCell*>(at->name)->text()) : std::string();
                 if (inName.empty())
                     inName = "<anonymous>";
-                out += "\n    at " + inName + " (" + toUtf8(at->file) + ":" + std::to_string(line) + ")";
+                out += "\n    at " + inName + " (" + toUtf8(at->file) + ":" + where(line) + ")";
                 ++shown;
                 line = s->site < c->lines.size() ? c->lines[s->site] : 0;
             }
         }
-        out += "\n    at " + name + " (" + toUtf8(c->file) + ":" + std::to_string(line) + ")";
+        out += "\n    at " + name + " (" + toUtf8(c->file) + ":" + where(line) + ")";
     }
     return out;
+}
+
+std::size_t sourceOffsetAt(const CodeBlock* code, std::size_t at)
+{
+    if (!code || !code->source || at >= code->lines.size())
+        return std::string::npos;
+    const std::uint32_t p = code->lines[at];
+    const std::uint32_t line = positionLine(p), col = positionColumn(p);
+    if (!line || !col)
+        return std::string::npos;
+    const std::string& s = *code->source;
+    std::size_t off = 0;
+    for (std::uint32_t l = 1; l < line; ++l) {
+        off = s.find('\n', off);
+        if (off == std::string::npos)
+            return std::string::npos;
+        ++off;
+    }
+    off += col - 1;
+    return off < s.size() ? off : std::string::npos;
 }
 
 JSValue VM::newSymbol(StringView description, bool hasDescription)

@@ -172,6 +172,7 @@ struct Token
     /// Where it is in the source, in bytes: from its first character to just past its last.
     std::uint32_t start = 0;
     std::uint32_t end = 0;
+    std::uint32_t col = 0;  ///< the column of `start`, 1-based, in bytes
 
     /// Back to a fresh token, keeping the buffers of `text`, `parts`, `exprs` and `raws` for the next one.
     void reset() noexcept
@@ -188,6 +189,7 @@ struct Token
         legacyOctal = false;
         start = 0;
         end = 0;
+        col = 0;
     }
 };
 
@@ -241,6 +243,11 @@ private:
     std::string name_;
     std::size_t pos_ = 0;
     std::uint32_t line_ = 1;
+    /// Columns: where line `colLine_` starts. Only a token on another line than the token before looks back for the line
+    /// break before it (past the line's indentation, no further); the others reuse it. A seek works the same way.
+    std::uint32_t colLine_ = 0;
+    std::size_t lineStart_ = 0;
+    std::uint32_t columnAt(std::size_t at);
 };
 
 /// Maps an identifier to its keyword token, or `Tok::Identifier`.

@@ -4,7 +4,7 @@
 usage: js_jit_fuzz.py [--cores] <libscript tool> [count] [seed]. Prints each disagreement and keeps the program.
 --cores compares the dynamic engine's interpreter with the vm core (the tool needs SCRIPT_JIT_ENV_OVERRIDE).
 """
-import os, random, subprocess, sys, tempfile
+import os, random, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 class Gen:
@@ -368,6 +368,10 @@ def one_cores(args):
     if 'not supported' in got[1].lower() or 'is not supported' in got[1]:
         os.unlink(path)
         return None  # a feature the new core does not have yet, not a disagreement
+    # The vm core words a call of a non-function as JavaScriptCore does ("o.f is not a function. (In 'o.f()', ...)");
+    # the dyn core as "undefined is not a function". Compare the kind, not the words.
+    calls = lambda r: (r[0], re.sub(r"caught [^|]*? is not a function[^|]*", "caught <not a function>", r[1]))
+    base, got = calls(base), calls(got)
     if got != base:
         return (seed, {'SCRIPT_CORE': 'vm'}, path, base, got)
     os.unlink(path)

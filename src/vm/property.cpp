@@ -205,11 +205,59 @@ std::string nullishReadMessage(JSValue base, JSValue key)
            (what.empty() ? std::string() : " (reading '" + what + "')");
 }
 
+/// "undefined is not an object (evaluating 'a.f.g')", as JavaScriptCore words a read of `key` from null or undefined,
+/// when the source of the running instruction shows the expression (from its object's start to `.key`); else empty.
+std::string evaluatingMessage(VM& vm, JSValue base, Key key)
+{
+    if (vm.frameTop == vm.frameBase)
+        return {};
+    const Frame& f = vm.frameTop[-1];
+    if (!f.pc || !f.code || f.code->code.empty())
+        return {};
+    const std::size_t at = std::size_t(f.pc - f.code->code.data());
+    const std::size_t start = sourceOffsetAt(f.code, at ? at - 1 : 0);
+    if (start == std::string::npos || !key)
+        return {};
+    const std::string name = toUtf8(static_cast<StringCell*>(key)->text());
+    const std::string& s = *f.code->source;
+    auto ident = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '$' || c >= 0x80; };
+    // A method's read is placed at the method's name: back to where its object starts.
+    std::size_t begin = start;
+    while (begin > 1 && s[begin - 1] == '.') {
+        std::size_t k = begin - 1;
+        while (k > 0 && ident(static_cast<unsigned char>(s[k - 1])))
+            --k;
+        if (k == begin - 1)
+            break;
+        begin = k;
+    }
+    std::size_t i = begin;
+    while (i < s.size() && i < begin + 512) {
+        std::size_t j = i;
+        while (j < s.size() && ident(static_cast<unsigned char>(s[j])))
+            ++j;
+        if (j == i)
+            return {};
+        if (i > begin && s.compare(i, j - i, name) == 0 && (s[i - 1] == '.'))
+            return std::string(base.isNull() ? "null" : "undefined") + " is not an object (evaluating '" + s.substr(begin, j - begin) + "')";
+        if (j < s.size() && s[j] == '.')
+            i = j + 1;
+        else if (j + 1 < s.size() && s[j] == '?' && s[j + 1] == '.')
+            i = j + 2;
+        else
+            return {};
+    }
+    return {};
+}
+
 JSValue getProperty(VM& vm, JSValue base, Key key)
 {
     if (base.isNullish()) {
         SCRIPT_VM_CENSUS(ThrowCount);
-        return vm.throwError(ErrorCode::TypeError, nullishReadMessage(base, JSValue::cell(key)));
+        std::string message = evaluatingMessage(vm, base, key);
+        if (message.empty())
+            message = nullishReadMessage(base, JSValue::cell(key));
+        return vm.throwError(ErrorCode::TypeError, message);
     }
     JSObject* o;
     JSValue direct = JSValue::undefined();

@@ -611,6 +611,11 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
   as many when the collection found little), because the heap budget does not see the buffers of arrays and strings. A minor
   collection looks at the young cells; a whole one runs when the cells have doubled since the last. The collector's own vectors come from the payload pool, so a steady-state workload
   makes no call to the general allocator (`core.steady_state`).
+- Storage out of line (array elements, typed-array bytes, long strings) comes from the payload pool (`payloadPool`,
+  libmem `SizeClassPool`). A block of 2 MiB or more asks the kernel for transparent huge pages (`hugeLargeBytes`): its
+  first writes take one page fault for each 2 MiB, and it can hold up to 2 MiB resident past what was written. A freed
+  block of up to 8 MiB stays mapped for the next one of its size (64 MiB of them at most), and its pages go back after
+  250 ms; a larger block is unmapped when it is freed (`retainBlockMaxBytes`).
 - A proxy is an object in dictionary mode whose class is `Proxy` (or a function, for a callable target): no inline cache
   can match it, so every read and write of one reaches its traps. The caches also refuse a prototype chain with a proxy in it.
 - Cells are below 2^47. The first heap of the process asks libcore (`sys::vmSetAddressCeiling`) to map below that limit

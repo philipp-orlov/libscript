@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The image of a JavaScript program: `Assembly::serialize` in one context, `Context::loadImage` in another.
+
+#include <string>
+#include <vector>
+
+#include "lang.hpp"
+#include "tests/test_util.hpp"
+
+namespace {
+
+bool vmCore(js::Context& ctx) { return ctx.core() == script::Context::Options::Core::Vm; }
+
+/// A program with what an image holds: closures, a class, a generator, an async function, handlers, a regular
+/// expression, numbers, long and short strings, a BigInt, and (with the padding) functions left to compile.
+std::string programText()
+{
+    std::string s = R"js(
+        const pad = [];
+        function counter(start) { let n = start; return { next() { return ++n; }, get value() { return n; } }; }
+        class Shape { #sides; static made = 0; constructor(sides) { this.#sides = sides; Shape.made++; }
+            get sides() { return this.#sides; } describe() { return `shape of ${this.#sides} sides`; } }
+        class Square extends Shape { constructor() { super(4); } describe() { return 'square: ' + super.describe(); } }
+        function* evens(limit) { for (let i = 0; i < limit; i += 2) yield i; }
+        async function later(v) { return (await v) * 2; }
+        function risky(x) { try { if (x > 2) throw new RangeError('too big: ' + x); return x; } catch (e) { return e.message; } finally { pad.push(x); } }
+        const big = 12345678901234567890123n * 3n;
+        const longText = 'a long string that is not interned because it has more than thirty-two characters in it';
+        const c = counter(40); c.next(); c.next();
+        let fromPromise = 0; later(Promise.resolve(21)).then((v) => { fromPromise = v; });
+        const out = { count: c.value, square: new Square().describe(), made: Shape.made, evens: [...evens(7)].join(','),
+            risky: [risky(1), risky(5)].join('|'), pad: pad.length, big: String(big), words: 'one two  three'.split(/\s+/).length,
+            longText: longText.length, half: 0.5 + 1e21, neg: -0, get promised() { return fromPromise; } };
+    )js";
+    // Enough text that the program's functions are left to compile (`lazyEligible`), each with a variable it captures.
+    for (int i = 0; i < 60; ++i)
+        s += "function filler" + std::to_string(i) + "(a, b) { const local = a * " + std::to_string(i) +
+             " + b; pad.length; return function inner() { return local + pad.length + " + std::to_string(i) + "; }; }\n";
+    s += "out.filler = filler7(2, 3)() + filler59(1, 1)();\n";
+    return s;
+}
+
+}  // namespace
+
+TEST(imageRunsAsTheSourceDoes)
+{
+    js::Context a;
+    if (!vmCore(a))
+        return;
+    const std::string source = programText();
+    // The source run as compiled, and the image run in a context that never saw the source's syntax tree.
+    const std::string wrapper = source + "\nreturn out;";
+    script::ModuleInfo info2;
+    const script::Assembly withReturn = a.compileModule(wrapper, "image-test.js", info2, {"exports"});
+    const std::vector<std::uint8_t> image2 = withReturn.serialize();
+    js::Value expected = a.run(withReturn).call({a.object()});
+    a.runJobs();
+
+    js::Context b;
+    script::Assembly loaded = b.loadImage(image2.data(), image2.size(), wrapper, "image-test.js");
+    CHECK(bool(loaded));
+    js::Value got = b.run(loaded).call({b.object()});
+    b.runJobs();
+    CHECK_EQ(got.toJson(), expected.toJson());
+    CHECK_EQ(got.get("promised").toInt(), 42);
+    CHECK_EQ(got.get("square").toString(), std::string("square: shape of 4 sides"));
+    CHECK_EQ(got.get("big").toString(), std::string("37037036703703703670369"));
+    // pad holds the two calls of risky: (2 * 7 + 3) + 2 + 7 and (1 * 59 + 1) + 2 + 59.
+    CHECK_EQ(got.get("filler").toInt(), 26 + 121);
+
+    // An image loads many times, and each load is a program of its own.
+    script::Assembly again = b.loadImage(image2.data(), image2.size(), wrapper, "image-test.js");
+    CHECK(bool(again));
+    CHECK_EQ(b.run(again).call({b.object()}).get("count").toInt(), 42);
+}
+
+TEST(imageOfAnotherSourceOrBuildIsRefused)
+{
+    js::Context a;
+    if (!vmCore(a))
+        return;
+    const std::string source = programText() + "return out;";
+    script::ModuleInfo info;
+    std::vector<std::uint8_t> image = a.compileModule(source, "image-test.js", info, {"exports"}).serialize();
+
+    js::Context b;
+    // Not the text the image was made from.
+    CHECK(!b.loadImage(image.data(), image.size(), source + " ", "image-test.js"));
+    std::string changed = source;
+    changed[changed.size() / 2] ^= 1;
+    CHECK(!b.loadImage(image.data(), image.size(), changed, "image-test.js"));
+    // Not an image, and an image cut short at every length: refused, with nothing kept.
+    CHECK(!b.loadImage("not an image at all", 19, source, "image-test.js"));
+    CHECK(!b.loadImage(nullptr, 0, source, "image-test.js"));
+    for (std::size_t cut = 0; cut < image.size(); cut += 1 + cut / 16)
+        CHECK(!b.loadImage(image.data(), cut, source, "image-test.js"));
+    // Damaged bytes after the header never crash: the image is refused, or loads as some program that is not run.
+    for (std::size_t at = 40; at < image.size(); at += 97) {
+        std::vector<std::uint8_t> damaged = image;
+        damaged[at] ^= 0x5A;
+        (void)b.loadImage(damaged.data(), damaged.size(), source, "image-test.js");
+    }
+    // The image itself still loads after all that.
+    CHECK(bool(b.loadImage(image.data(), image.size(), source, "image-test.js")));
+}
+
+TEST(imageRefusesWhatItCannotHold)
+{
+    js::Context a;
+    if (!vmCore(a))
+        return;
+    script::ModuleInfo info;
+    // A direct eval reads the variables around it by name, a tagged template's strings are an object.
+    CHECK_THROWS(a.compileModule("let x = 1; return eval('x');", "eval.js", info, {"exports"}).serialize(), script::ErrorCode::NotSupported);
+    CHECK_THROWS(a.compileModule("const t = (s) => s.raw[0]; return t`a\\n`;", "tag.js", info, {"exports"}).serialize(),
+                 script::ErrorCode::NotSupported);
+}

@@ -73,8 +73,9 @@ using NativeFunction = std::function<Value(CallInfo&)>;
 /// wanted, without parsing or checking anything again. A C# assembly is
 /// metadata plus typed bytecode with every name resolved and every call site
 /// bound; `serialize` writes that state to bytes another process can
-/// `Context::load`. A TypeScript or JavaScript assembly is the compiled
-/// program with its closures; it runs, but has no portable image yet.
+/// `Context::load`. A JavaScript assembly is the compiled program with its
+/// closures; `serialize` writes its code for `Context::loadImage` of the
+/// same build of the library.
 ///
 /// An Assembly belongs to the Context that produced it.
 class Assembly
@@ -98,7 +99,10 @@ public:
 
     /// The portable image of a C# assembly: a header, the string and type
     /// tables, then one blob of bytecode per method. Stable across runs and
-    /// machines. Throws `Error(NotSupported)` for the other languages.
+    /// machines. A JavaScript program on the vm core gives an image for
+    /// `Context::loadImage`, good for the same build of the library; it
+    /// throws `Error(NotSupported)` when the program has a direct `eval` or
+    /// a tagged template. So do the other languages.
     std::vector<std::uint8_t> serialize() const;
     /// Bytes the compiled form occupies, excluding the heap it allocates.
     std::size_t imageSize() const noexcept;
@@ -317,6 +321,11 @@ public:
     /// checked) on the vm core. Running the assembly gives the module's function.
     Assembly compileModule(std::string_view source, std::string_view name, ModuleInfo& info,
                            const std::vector<std::string>& scriptParams = {}, Language language = Language::Auto);
+    /// Read back the image `Assembly::serialize` wrote of a JavaScript program or module function (vm core): no parse and
+    /// no compile. `source` is the text the program was compiled from; a function left to compile reads it at its first
+    /// call. An empty assembly when the bytes are not an image of this build of the library, or not of `source`: compile
+    /// the source then. A module's `ModuleInfo` is not in the image.
+    Assembly loadImage(const void* data, std::size_t bytes, std::string_view source, std::string_view name);
     /// Compile without throwing on diagnostics. An empty result means the
     /// program is good and `out`, if given, holds the assembly. A syntax
     /// error still throws, because there is no program to report on.

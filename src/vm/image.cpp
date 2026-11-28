@@ -1,0 +1,452 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+#include "script/internal/vm/image.hpp"
+
+#include <cstring>
+
+#include "base/hash.hpp"
+#include "script/internal/vm/convert.hpp"
+#include "script/internal/vm/operators.hpp"
+#include "script/internal/vm/vm.hpp"
+
+namespace script {
+namespace internal {
+namespace vm {
+
+namespace {
+
+constexpr std::uint32_t kMagic = 0x494A534Cu;  // "LSJI"
+constexpr std::uint32_t kFormat = 2;
+
+/// A number that changes when the instruction set does: an image is for the build that wrote it.
+constexpr std::uint64_t opsHash() noexcept
+{
+    constexpr const char* text =
+#define OP(name, kinds) #name ":" kinds ","
+#include "script/internal/vm/opcodes.def"
+#undef OP
+        "";
+    std::uint64_t h = 1469598103934665603ull;
+    for (const char* p = text; *p; ++p)
+        h = (h ^ static_cast<unsigned char>(*p)) * 1099511628211ull;
+    return h;
+}
+
+enum : std::uint8_t { kConstBits = 0, kConstString = 1, kConstBigInt = 2 };
+
+struct Writer
+{
+    std::vector<std::uint8_t>& out;
+
+    void raw(const void* p, std::size_t n)
+    {
+        const auto* b = static_cast<const std::uint8_t*>(p);
+        out.insert(out.end(), b, b + n);
+    }
+    void u8(std::uint8_t v) { out.push_back(v); }
+    void u32(std::uint32_t v) { raw(&v, sizeof v); }
+    void u64(std::uint64_t v) { raw(&v, sizeof v); }
+    /// A count or an operand in seven bits a byte, low bits first: most are below 128.
+    void var(std::uint32_t v)
+    {
+        for (; v >= 0x80; v >>= 7)
+            out.push_back(std::uint8_t(v | 0x80));
+        out.push_back(std::uint8_t(v));
+    }
+    /// The length and whether the units are a byte each (no unit above 255), then the units.
+    void text(StringView s)
+    {
+        bool narrow = true;
+        for (const Char c : s)
+            narrow = narrow && c < 0x100;
+        var(std::uint32_t(s.size() << 1) | (narrow ? 0u : 1u));
+        if (!narrow) {
+            raw(s.data(), s.size() * sizeof(Char));
+            return;
+        }
+        for (const Char c : s)
+            out.push_back(std::uint8_t(c));
+    }
+};
+
+bool isStringKey(Key k) noexcept { return k && k->kind == detail::CellKind::String; }
+
+bool writeBlock(Writer& w, const CodeBlock& b)
+{
+    if (!b.evalScopes.empty() || !b.evalHome.empty())
+        return false;
+    if (b.name && !isStringKey(b.name))
+        return false;
+    w.u8(b.name ? 1 : 0);
+    if (b.name)
+        w.text(static_cast<StringCell*>(b.name)->text());
+    w.var(b.length);
+    w.u8(b.constructor ? 1 : 0);
+    w.var(b.flags);
+    w.var(b.nparams);
+    w.var(b.nregs);
+    w.var(b.srcStart);
+    w.var(b.srcEnd - b.srcStart);
+    w.var(std::uint32_t(b.code.size()));
+    for (const Ins& i : b.code) {
+        w.var(i.op);
+        w.var(i.a);
+        w.var(i.b);
+        w.var(i.c);
+    }
+    w.var(std::uint32_t(b.consts.size()));
+    for (const JSValue v : b.consts) {
+        if (!v.isCell()) {
+            w.u8(kConstBits);
+            w.u64(v.bits);
+        } else if (isString(v)) {
+            w.u8(kConstString);
+            w.text(asString(v)->text());
+        } else if (isBigInt(v)) {
+            // As its decimal digits: a literal has no sign.
+            VM& vm = v.asCell()->rt->vm();
+            const JSValue digits = bigintToString(vm, v, 10);
+            if (digits.isException() || !isString(digits))
+                return false;
+            w.u8(kConstBigInt);
+            w.text(asString(digits)->text());
+            release(digits);
+        } else {
+            return false;  // the array of a tagged template
+        }
+    }
+    w.var(std::uint32_t(b.atoms.size()));
+    for (const Key k : b.atoms) {
+        if (!isStringKey(k))
+            return false;
+        w.text(static_cast<StringCell*>(k)->text());
+    }
+    w.var(std::uint32_t(b.upvals.size()));
+    for (const UpvalDesc& d : b.upvals)
+        w.var((std::uint32_t(d.index) << 1) | (d.fromParentLocal ? 1u : 0u));
+    w.var(std::uint32_t(b.handlers.size()));
+    for (const Handler& h : b.handlers) {
+        w.var(h.start);
+        w.var(h.end);
+        w.var(h.target);
+        w.var((std::uint32_t(h.reg) << 1) | (h.isCatch ? 1u : 0u));
+    }
+    // Each position as the change of its line (sign in the low bit) and its column: a byte or two where the packed
+    // word takes four.
+    w.var(std::uint32_t(b.lines.size()));
+    std::uint32_t line = 0;
+    for (const std::uint32_t at : b.lines) {
+        if (packPosition(positionLine(at), positionColumn(at)) != at)
+            return false;
+        const std::int32_t delta = std::int32_t(positionLine(at)) - std::int32_t(line);
+        w.var((std::uint32_t(delta) << 1) ^ std::uint32_t(delta >> 31));
+        w.var(positionColumn(at));
+        line = positionLine(at);
+    }
+    w.var(std::uint32_t(b.caches.size()));
+    const bool lazy = (b.flags & CodeBlock::kLazy) != 0;
+    if (lazy != (b.lazy != nullptr))
+        return false;
+    if (lazy) {
+        const LazyInfo& info = *b.lazy;
+        w.var(std::uint32_t(info.upvalNames.size()));
+        for (const std::u16string& name : info.upvalNames)
+            w.text(name);
+        w.raw(info.upvalBits.data(), info.upvalBits.size());
+        w.var(std::uint32_t(info.upvalImports.size()));
+        for (const std::u16string& name : info.upvalImports)
+            w.text(name);
+        w.var(info.line);
+        w.u8(std::uint8_t((info.isDeclaration ? 1 : 0) | (info.isArrow ? 2 : 0) | (info.strictOuter ? 4 : 0) | (info.typescript ? 8 : 0)));
+        if (info.upvalBits.size() != info.upvalNames.size())
+            return false;
+    }
+    w.var(std::uint32_t(b.children.size()));
+    for (const CodeBlock* child : b.children)
+        if (!writeBlock(w, *child))
+            return false;
+    return true;
+}
+
+struct Reader
+{
+    const std::uint8_t* p;
+    const std::uint8_t* end;
+    bool ok = true;
+
+    bool raw(void* to, std::size_t n)
+    {
+        if (!ok || std::size_t(end - p) < n) {
+            ok = false;
+            return false;
+        }
+        if (n)
+            std::memcpy(to, p, n);
+        p += n;
+        return true;
+    }
+    std::uint8_t u8()
+    {
+        std::uint8_t v = 0;
+        raw(&v, sizeof v);
+        return v;
+    }
+    std::uint32_t u32()
+    {
+        std::uint32_t v = 0;
+        raw(&v, sizeof v);
+        return v;
+    }
+    std::uint64_t u64()
+    {
+        std::uint64_t v = 0;
+        raw(&v, sizeof v);
+        return v;
+    }
+    std::uint32_t var()
+    {
+        std::uint32_t v = 0;
+        for (unsigned shift = 0; shift < 35; shift += 7) {
+            if (!ok || p == end) {
+                ok = false;
+                return 0;
+            }
+            const std::uint8_t byte = *p++;
+            v |= std::uint32_t(byte & 0x7F) << shift;
+            if (!(byte & 0x80))
+                return v;
+        }
+        ok = false;
+        return 0;
+    }
+    /// A count of things that each take at least `each` bytes of what is left: a damaged count cannot ask for the world.
+    std::uint32_t count(std::size_t each)
+    {
+        const std::uint32_t n = var();
+        if (ok && std::size_t(end - p) / each < n)
+            ok = false;
+        return ok ? n : 0;
+    }
+    bool text(String& s)
+    {
+        const std::uint32_t head = var();
+        const std::uint32_t n = head >> 1;
+        const std::size_t width = (head & 1) ? sizeof(Char) : 1;
+        if (!ok || std::size_t(end - p) / width < n) {
+            ok = false;
+            return false;
+        }
+        s.resize(n);
+        if (head & 1)
+            return raw(s.data(), std::size_t(n) * sizeof(Char));  // copied: the image need not be aligned for them
+        for (std::uint32_t i = 0; i < n; ++i)
+            s[i] = Char(p[i]);
+        p += n;
+        return true;
+    }
+};
+
+/// One block and those inside it. Null (with nothing kept) when the bytes end early or do not make sense.
+CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_ptr<const std::string>& source, unsigned depth)
+{
+    if (depth > 512) {
+        r.ok = false;
+        return nullptr;
+    }
+    String scratch;
+    Key name = nullptr;
+    if (r.u8()) {
+        if (!r.text(scratch))
+            return nullptr;
+        name = vm.internKey(StringView(scratch));
+    }
+    CodeBlock* b = vm.newCodeBlock(name, 0, false);
+    if (name)
+        detail::decRef(name);  // `newCodeBlock` took its own count
+    b->length = r.var();
+    b->constructor = r.u8() != 0;
+    b->flags = r.var();
+    b->nparams = std::uint16_t(r.var());
+    b->nregs = r.var();
+    b->srcStart = r.var();
+    b->srcEnd = b->srcStart + r.var();
+    b->file = file;
+    b->source = source;
+    const auto fail = [&]() -> CodeBlock* {
+        r.ok = false;
+        // A stub's `lazy` is owned by the block; a block marked lazy with none yet must not be read as one.
+        if (!b->lazy)
+            b->flags &= ~std::uint32_t(CodeBlock::kLazy);
+        vm.releaseCode(b);
+        return nullptr;
+    };
+    if (!r.ok || (source && (b->srcEnd > source->size() || b->srcStart > b->srcEnd)))
+        return fail();
+    b->code.resize(r.count(4));
+    for (Ins& i : b->code) {
+        const std::uint32_t op = r.var(), x = r.var(), y = r.var(), z = r.var();
+        if (!r.ok || op >= std::uint32_t(Op::Count) || (x | y | z) > 0xFFFF)
+            return fail();
+        i.op = std::uint16_t(op);
+        i.a = std::uint16_t(x);
+        i.b = std::uint16_t(y);
+        i.c = std::uint16_t(z);
+    }
+    const std::uint32_t consts = r.count(2);
+    b->consts.reserve(consts);
+    for (std::uint32_t i = 0; i < consts; ++i) {
+        const std::uint8_t tag = r.u8();
+        if (tag == kConstBits) {
+            JSValue v;
+            v.bits = r.u64();
+            if (!r.ok || v.isCell())
+                return fail();
+            b->consts.push_back(v);
+        } else if (tag == kConstString) {
+            if (!r.text(scratch))
+                return fail();
+            b->consts.push_back(fromValue(vm, vm.ctx.str(StringView(scratch))));
+        } else if (tag == kConstBigInt) {
+            bool ok = false;
+            if (!r.text(scratch))
+                return fail();
+            const JSValue v = bigintFromText(vm, StringView(scratch), &ok);
+            if (!ok)
+                return fail();
+            b->consts.push_back(v);
+        } else {
+            return fail();
+        }
+    }
+    const std::uint32_t atoms = r.count(1);
+    b->atoms.reserve(atoms);
+    for (std::uint32_t i = 0; i < atoms; ++i) {
+        if (!r.text(scratch))
+            return fail();
+        Key key = vm.internKey(StringView(scratch));  // a count the block keeps
+        static_cast<StringCell*>(key)->markInSource();
+        b->atoms.push_back(key);
+    }
+    const std::uint32_t upvals = r.count(1);
+    b->upvals.reserve(upvals);
+    for (std::uint32_t i = 0; i < upvals; ++i) {
+        const std::uint32_t v = r.var();
+        if (!r.ok || (v >> 1) > 0xFFFF)
+            return fail();
+        UpvalDesc d;
+        d.index = std::uint16_t(v >> 1);
+        d.fromParentLocal = (v & 1) != 0;
+        b->upvals.push_back(d);
+    }
+    const std::uint32_t handlers = r.count(4);
+    b->handlers.reserve(handlers);
+    for (std::uint32_t i = 0; i < handlers; ++i) {
+        Handler h;
+        h.start = r.var();
+        h.end = r.var();
+        h.target = r.var();
+        const std::uint32_t v = r.var();
+        if (!r.ok || (v >> 1) > 0xFFFF)
+            return fail();
+        h.reg = std::uint16_t(v >> 1);
+        h.isCatch = (v & 1) != 0;
+        b->handlers.push_back(h);
+    }
+    b->lines.resize(r.count(2));
+    std::uint32_t line = 0;
+    for (std::uint32_t& at : b->lines) {
+        const std::uint32_t delta = r.var();
+        line += (delta >> 1) ^ (0u - (delta & 1));
+        at = packPosition(line, r.var());
+    }
+    const std::uint32_t caches = r.var();
+    if (!r.ok || caches > kNoCache)
+        return fail();
+    b->caches.resize(caches);
+    if (b->flags & CodeBlock::kLazy) {
+        auto info = std::make_unique<LazyInfo>();
+        const std::uint32_t names = r.count(2);
+        if (names != b->upvals.size())
+            return fail();
+        info->upvalNames.resize(names);
+        for (std::u16string& n : info->upvalNames) {
+            if (!r.text(scratch))
+                return fail();
+            n.assign(scratch.data(), scratch.size());
+        }
+        info->upvalBits.resize(names);
+        if (!r.raw(info->upvalBits.data(), names))
+            return fail();
+        const std::uint32_t imports = r.count(1);
+        if (imports != 0 && imports != names)
+            return fail();
+        info->upvalImports.resize(imports);
+        for (std::u16string& n : info->upvalImports) {
+            if (!r.text(scratch))
+                return fail();
+            n.assign(scratch.data(), scratch.size());
+        }
+        info->line = r.var();
+        const std::uint8_t bits = r.u8();
+        info->isDeclaration = (bits & 1) != 0;
+        info->isArrow = (bits & 2) != 0;
+        info->strictOuter = (bits & 4) != 0;
+        info->typescript = (bits & 8) != 0;
+        if (!r.ok || !source)
+            return fail();
+        b->lazy = info.release();
+    }
+    const std::uint32_t children = r.count(8);
+    b->children.reserve(children);
+    for (std::uint32_t i = 0; i < children; ++i) {
+        CodeBlock* child = readBlock(vm, r, file, source, depth + 1);
+        if (!child)
+            return fail();
+        b->children.push_back(child);
+    }
+    if (!r.ok)
+        return fail();
+    return b;
+}
+
+}  // namespace
+
+bool writeImage(const CodeBlock& code, std::vector<std::uint8_t>& out)
+{
+    const std::size_t before = out.size();
+    Writer w{out};
+    w.u32(kMagic);
+    w.u32(kFormat);
+    w.u64(opsHash());
+    w.u32(std::uint32_t(sizeof(Ins)));
+    w.u64(code.source ? base::hashBytes64(code.source->data(), code.source->size()) : 0);
+    w.u64(code.source ? code.source->size() : 0);
+    if (!code.source || !writeBlock(w, code)) {
+        out.resize(before);
+        return false;
+    }
+    return true;
+}
+
+CodeBlock* readImage(VM& vm, const std::uint8_t* data, std::size_t size, std::string_view file,
+                     std::shared_ptr<const std::string> source)
+{
+    Reader r{data, data + size};
+    if (r.u32() != kMagic || r.u32() != kFormat || r.u64() != opsHash() || r.u32() != sizeof(Ins) || !source)
+        return nullptr;
+    const std::uint64_t hash = r.u64();
+    const std::uint64_t length = r.u64();
+    if (!r.ok || length != source->size() || hash != base::hashBytes64(source->data(), source->size()))
+        return nullptr;
+    CodeBlock* code = readBlock(vm, r, fromUtf8(file), source, 0);
+    if (code && r.p != r.end) {
+        vm.releaseCode(code);
+        return nullptr;
+    }
+    return code;
+}
+
+}  // namespace vm
+}  // namespace internal
+}  // namespace script

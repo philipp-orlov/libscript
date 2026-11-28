@@ -17,6 +17,7 @@
 #include "script/internal/vm/compiler.hpp"
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/host.hpp"
+#include "script/internal/vm/image.hpp"
 #include "script/internal/vm/operators.hpp"
 #include "script/internal/vm/vm.hpp"
 
@@ -40,7 +41,27 @@ struct Program : CompiledUnit
             vm->releaseCode(code);
     }
     std::size_t imageSize() const noexcept override { return code ? code->code.size() * sizeof(Ins) : 0; }
+    bool writeImage(std::vector<std::uint8_t>& out) const override { return code && vm::writeImage(*code, out); }
 };
+
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+/// SCRIPT_VM_IMAGE=1: every program that has an image runs from it (written and read back at once), so the test suites
+/// and the fuzzers run through `writeImage` and `readImage`.
+void throughImage(VM& vm, CodeBlock*& code, std::string_view name)
+{
+    const char* on = std::getenv("SCRIPT_VM_IMAGE");
+    if (!on || *on != '1' || !code->source)
+        return;
+    std::vector<std::uint8_t> image;
+    if (!writeImage(*code, image))
+        return;
+    CodeBlock* read = readImage(vm, image.data(), image.size(), name, code->source);
+    if (!read)
+        throw Error(ErrorCode::InvalidOperation, "SCRIPT_VM_IMAGE: an image that was just written does not read back");
+    vm.releaseCode(code);
+    code = read;
+}
+#endif
 
 std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_view source, std::string_view name,
                                                 std::vector<Diagnostic>&)
@@ -56,6 +77,7 @@ std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_vi
     unit->vm = &vm;
     unit->code = compileProgram(vm, *tree, name, std::make_shared<const std::string>(source), /*lazy=*/true);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    throughImage(vm, unit->code, name);
     if (std::getenv("SCRIPT_VM_DUMP"))
         std::fputs(dump(*unit->code).c_str(), stderr);
 #endif
@@ -96,6 +118,9 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
     unit->alive = ctx.alive;
     unit->vm = &vm;
     unit->code = compileProgram(vm, *tree, name, std::make_shared<const std::string>(source), /*lazy=*/true, typescript);
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    throughImage(vm, unit->code, name);
+#endif
     vm.addCodeRoot(&unit->code);
     return unit;
 }
@@ -113,6 +138,25 @@ std::shared_ptr<CompiledUnit> compileTypeScriptModule(ContextImpl& ctx, std::str
     return compileModuleIn(ctx, source, name, scriptParams, info, true);
 }
 #endif
+
+/// `Context::loadImage`: the program of an image `Assembly::serialize` wrote, with no parse and no compile.
+std::shared_ptr<CompiledUnit> loadJavaScriptImage(ContextImpl& ctx, const void* data, std::size_t bytes, std::string_view source,
+                                                  std::string_view name)
+{
+    VM& vm = ctx.vm();
+    CodeBlock* code = readImage(vm, static_cast<const std::uint8_t*>(data), bytes, name, std::make_shared<const std::string>(source));
+    if (!code)
+        return nullptr;
+    auto unit = std::make_shared<Program>();
+    unit->language = Language::JavaScript;
+    unit->name = std::string(name);
+    unit->context = &ctx;
+    unit->alive = ctx.alive;
+    unit->vm = &vm;
+    unit->code = code;
+    vm.addCodeRoot(&unit->code);
+    return unit;
+}
 
 Value runProgram(ContextImpl& ctx, CompiledUnit& unit, const std::vector<Value>&)
 {
@@ -266,6 +310,7 @@ const LanguageInfo& javascriptLanguage() noexcept
         l.compile = &compileJavaScript;
         l.run = &runProgram;
         l.compileModule = &compileJavaScriptModule;
+        l.loadImage = &loadJavaScriptImage;
         return l;
     }();
     return info;

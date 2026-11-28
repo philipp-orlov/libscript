@@ -131,9 +131,10 @@ the language does not say), `code` (the C# number, 0 for TypeScript) and
 `message`; `toString()` prints `prog.cs(2,5): error CS0029: ...` or
 `rules.ts(3): error: ...`.
 
-C# assemblies serialize to a portable image and load again without parsing;
-`serialize()` on a TypeScript or JavaScript assembly throws
-`Error(NotSupported)`. C# programs may be several units compiled in dependency
+C# assemblies serialize to a portable image and load again without parsing.
+A JavaScript or TypeScript assembly on the vm core serializes to an image for
+the same build of the library, which `Context::loadImage` reads with the
+source text at hand. C# programs may be several units compiled in dependency
 order. See [compilation.md](compilation.md). `compileNative` and `jitBackend`
 are the machine-code switches; see [jit.md](jit.md).
 

@@ -55,6 +55,12 @@ struct CompiledUnit
     virtual std::vector<std::string> methods() const { return {}; }
     virtual std::string entryPoint() const { return {}; }
     virtual std::size_t imageSize() const noexcept { return 0; }
+    /// Append the unit's portable image to `out`; false when it has none.
+    virtual bool writeImage(std::vector<std::uint8_t>& out) const
+    {
+        (void)out;
+        return false;
+    }
 };
 
 struct LanguageInfo
@@ -78,6 +84,10 @@ struct LanguageInfo
     /// `Context::compileModule`; null when the language has no modules.
     std::shared_ptr<CompiledUnit> (*compileModule)(ContextImpl& rt, std::string_view source, std::string_view name,
                                                    const std::vector<std::string>& scriptParams, ModuleInfo& info) = nullptr;
+    /// `Context::loadImage`; null when the language has no image. Returns null for bytes that are not an image of this
+    /// build and of `source`.
+    std::shared_ptr<CompiledUnit> (*loadImage)(ContextImpl& rt, const void* data, std::size_t bytes, std::string_view source,
+                                               std::string_view name) = nullptr;
 };
 
 /// The languages compiled into this build, in `Auto` preference order.

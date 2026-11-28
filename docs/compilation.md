@@ -37,10 +37,39 @@ $ libscript -r rules.sxa               # run one
 $ libscript --dump rules.cs            # disassemble what it compiled to
 ```
 
-`serialize()` on a TypeScript or JavaScript assembly throws
-`Error(NotSupported)`: the dynamic engine's compiled program is a tree of
-`FunctionCode` with live interned atoms in it, and no image format exists for
-it yet. Compile once and keep the `Assembly` instead.
+## JavaScript images
+
+A JavaScript or TypeScript assembly on the vm core has an image of another
+kind: its code blocks as bytes, for the same build of the library.
+
+```cpp
+script::ModuleInfo info;
+script::Assembly module = ctx.compileModule(source, "lib.js", info, {"exports", "require"});
+std::vector<std::uint8_t> image = module.serialize();            // at build time
+// ... in another process, with the same source text:
+script::Assembly loaded = other.loadImage(image.data(), image.size(), source, "lib.js");
+if (!loaded)
+    loaded = other.compileModule(source, "lib.js", info, {"exports", "require"});
+```
+
+1. `loadImage` does not parse and does not compile. A host with a library of
+   its own modules makes their images when it is built and starts without the
+   front end (pechka: a start of 8.9 ms became 4.8 ms).
+2. The image holds each function's instructions, constants, names, handlers
+   and positions. A function that the compiler left for its first call stays
+   a stub: it reads its text from `source` then. Give `loadImage` the text the
+   image was made from.
+3. An image is for the build that wrote it. `loadImage` returns an empty
+   assembly for bytes of another build (the instruction set differs), for
+   another source text (a hash of the text is in the image), and for bytes that
+   are cut short or not an image. Compile the source then.
+4. `serialize()` throws `Error(NotSupported)` for a program with a direct
+   `eval` or a tagged template, and for a program of the dynamic engine.
+5. A module's `ModuleInfo` is not in the image. Keep it with the image if the
+   module has imports or exports.
+6. `SCRIPT_VM_IMAGE=1` (builds with `SCRIPT_JIT_ENV_OVERRIDE`) runs every
+   program from an image written and read back at once: the test suites and
+   the fuzzers then run through `src/vm/image.cpp`.
 
 ## What a C# assembly is
 

@@ -1397,6 +1397,9 @@ std::vector<std::uint8_t> Assembly::serialize() const
     if (auto* image = dynamic_cast<typed::AssemblyImpl*>(impl_.get()))
         return typed::writeImage(*image);
 #endif
+    std::vector<std::uint8_t> out;
+    if (impl_->writeImage(out))
+        return out;
     throw Error(ErrorCode::NotSupported,
                 std::string("a ") + toString(impl_->language) + " assembly has no portable image");
 }
@@ -1574,6 +1577,21 @@ Assembly Context::compileModule(std::string_view source, std::string_view name, 
     impl_->lastEngine = front.engine;
     info = ModuleInfo{};
     std::shared_ptr<CompiledUnit> unit = front.compileModule(*impl_, source, name, scriptParams, info);
+    unit->context = impl_.get();
+    unit->alive = impl_->alive;
+    return Assembly(unit);
+}
+
+Assembly Context::loadImage(const void* data, std::size_t bytes, std::string_view source, std::string_view name)
+{
+    Lock lock(*this);
+    const LanguageInfo& front = frontEndFor(*impl_, name, Language::JavaScript);
+    if (!front.loadImage)
+        return Assembly();
+    std::shared_ptr<CompiledUnit> unit = front.loadImage(*impl_, data, bytes, source, name);
+    if (!unit)
+        return Assembly();
+    impl_->lastEngine = front.engine;
     unit->context = impl_.get();
     unit->alive = impl_->alive;
     return Assembly(unit);

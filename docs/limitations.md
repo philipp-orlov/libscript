@@ -33,9 +33,12 @@ program and then behaves differently from its language.
 * **The index overloads of `Value::get` and `Value::set` take `std::uint32_t`.**
   A literal `0` is ambiguous with the `const char*` and `Value` overloads;
   write `0u`.
-* **A dynamic-language `Assembly` has no image.** `serialize()` throws
-  `Error(NotSupported)` for TypeScript, JavaScript and Python; keep the
-  `Assembly` and `run` it again instead. C and C++ programs, being typed, do have one.
+* **A JavaScript image is for one build.** `serialize()` of a JavaScript or
+  TypeScript assembly on the vm core gives an image that `Context::loadImage`
+  reads in the same build of the library, with the source text at hand
+  ([compilation.md](compilation.md)). It throws `Error(NotSupported)` for a
+  program with a direct `eval` or a tagged template, on the dynamic engine,
+  and for Python. C and C++ programs, being typed, have the portable image.
 * **An engine's first use pays for its runtime.** The C# type table, or the
   JavaScript intrinsics (about 230 objects), are built by the first compile in
   that language. Warm up before measuring.

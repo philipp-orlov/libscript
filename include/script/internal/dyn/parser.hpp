@@ -81,8 +81,13 @@ public:
     NodePtr parseFunctionAt(std::uint32_t start, std::uint32_t line, bool isDeclaration);
     /// The arrow function whose text starts at byte `start`, parsed again on its own: its parameters and a body in braces.
     NodePtr parseArrowAt(std::uint32_t start, std::uint32_t line);
+    /// A regular expression literal is then taken as its text, with no check of the pattern. For a caller that only
+    /// prints the source again (the bundler): the check compiles the pattern, case tables and all, and the program
+    /// that runs the output checks it anyway. A file of 9 MB with some thousands of literals spent 5% there.
+    void skipRegExpChecks() noexcept { checkRegExps_ = false; }
 
 private:
+    bool checkRegExps_ = true;
     // ---- token plumbing ----
     void advance();
     bool at(Tok t) const noexcept { return cur_.type == t; }

@@ -1757,6 +1757,7 @@ TranspileResult transpile(std::string_view source, std::string_view name, const 
         throw Error(ErrorCode::InvalidOperation, "this build of the engine has no TypeScript");
 #endif
     Parser parser(source, std::string(name), options.typescript);
+    parser.skipRegExpChecks();
     std::vector<String> params;
     if (options.form == TranspileOptions::Form::Function)
         for (const std::string& p : options.scriptParams)

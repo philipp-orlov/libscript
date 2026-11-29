@@ -3008,7 +3008,7 @@ NodePtr Parser::primary()
             n->text = cur_.text.substr(1, close - 1);
             n->writeExtra().strs.push_back(cur_.text.substr(close + 1));
             std::string error;
-            if (regex::literalError(n->text, n->extra().strs[0], error))
+            if (checkRegExps_ && regex::literalError(n->text, n->extra().strs[0], error))
                 fail("invalid regular expression: " + error);
             advance();
             return n;

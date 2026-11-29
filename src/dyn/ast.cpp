@@ -52,20 +52,40 @@ struct Spare
 };
 thread_local Spare spare;
 
-void release(NodeBlock* block, std::uint32_t count = 1) noexcept
+/// `count` nodes of `block` are gone. The last ones free it: to the thread's spare, or (with `keep` false, for a
+/// thread that ends) to the pool.
+void release(NodeBlock* block, std::uint32_t count = 1, bool keep = true) noexcept
 {
     if (block->live.fetch_sub(count, std::memory_order_acq_rel) == count) {
         const std::size_t capacity = block->capacity;
         block->~NodeBlock();
-        Spare& s = spare;
-        if (!s.data) {
-            s.data = block;
-            s.capacity = capacity;
-            return;
+        if (keep) {
+            Spare& s = spare;
+            if (!s.data) {
+                s.data = block;
+                s.capacity = capacity;
+                return;
+            }
         }
         compilePool().release(mem::SizeClassPool::Block{block, capacity});
     }
 }
+
+/// The nodes this thread deleted of the block it deleted from last, not yet taken off the block's count. A tree goes
+/// node after node, mostly in the order its nodes were carved, so a run of deletes is one atomic operation and not
+/// one for each node (the tree of a 9 MB source has a million). What waits here is settled when a delete names
+/// another block and when the thread ends; until then the block stays (one block of 128 KiB a thread, at most).
+struct DeletedRun
+{
+    NodeBlock* block = nullptr;
+    std::uint32_t count = 0;
+    ~DeletedRun()
+    {
+        if (block)
+            release(block, count, false);  // (the thread's spare may be gone already)
+    }
+};
+thread_local DeletedRun deletedRun;
 
 /// The block this thread carves from, and where in it.
 struct Carver
@@ -130,8 +150,18 @@ void Node::operator delete(void* p) noexcept
     ::operator delete(p);
     return;
 #endif
-    if (p)
-        release(*reinterpret_cast<NodeBlock**>(static_cast<char*>(p) - kHeader));
+    if (!p)
+        return;
+    NodeBlock* block = *reinterpret_cast<NodeBlock**>(static_cast<char*>(p) - kHeader);
+    DeletedRun& run = deletedRun;
+    if (run.block == block) {
+        ++run.count;
+        return;
+    }
+    if (run.block)
+        release(run.block, run.count);
+    run.block = block;
+    run.count = 1;
 }
 
 }  // namespace dyn

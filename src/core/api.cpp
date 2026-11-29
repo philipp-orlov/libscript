@@ -1215,6 +1215,15 @@ Value Value::call(const std::vector<Value>& args) const
     return callWithThis(Value::undefined(), args);
 }
 
+Value Value::call(const Value* args, std::size_t count) const
+{
+#if SCRIPT_VM
+    if (vm::host::owns(*this))
+        return vm::host::call(*this, args, count);
+#endif
+    return callWithThis(Value::undefined(), std::vector<Value>(args, args + count));
+}
+
 Value Value::callWithThis(const Value& thisValue, const std::vector<Value>& args) const
 {
 #if SCRIPT_VM

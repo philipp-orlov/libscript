@@ -431,6 +431,27 @@ TEST(stringKeptAsBytesShortAndFreed)
     CHECK_THROWS(small64.strFill8(std::size_t(80) << 20, [](std::uint8_t*) {}), script::ErrorCode::OutOfMemory);
 }
 
+TEST(aCallWithAnArrayOfArgumentsAsWithAVector)
+{
+    js::Context ctx;
+    const js::Value f = ctx.eval("(function (...a) { return a.length + ':' + a.join(','); })", "<test>");
+    const js::Value args[3] = {js::Value(1), ctx.str("two"), js::Value(true)};
+    CHECK_EQ(f.call(args, 3).toString(), std::string("3:1,two,true"));
+    CHECK_EQ(f.call(args, 0).toString(), std::string("0:"));
+    std::vector<js::Value> many;
+    for (int i = 0; i < 12; ++i)
+        many.push_back(js::Value(i));
+    CHECK_EQ(f.call(many.data(), many.size()).toString(), f.call(many).toString());
+    const js::Value thrower = ctx.eval("(function () { throw new RangeError('no'); })", "<test>");
+    bool threw = false;
+    try {
+        thrower.call(args, 1);
+    } catch (const js::Exception&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
 TEST(dataTextRowsAndElementsInOneCall)
 {
     // What a native that makes many rows uses: text that is data (`Context::text`), an array and an object made in one

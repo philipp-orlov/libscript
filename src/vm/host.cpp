@@ -136,17 +136,18 @@ void render(VM& vm, JSValue v, int depth, std::string& out)
 class ArgList
 {
 public:
-    ArgList(VM& vm, const std::vector<Value>& args) : count_(std::uint32_t(args.size()))
+    ArgList(VM& vm, const std::vector<Value>& args) : ArgList(vm, args.data(), args.size()) {}
+    ArgList(VM& vm, const Value* args, std::size_t count) : count_(std::uint32_t(count))
     {
         JSValue* values = inlineValues_;
         Handle* held = inlineKeep_;
-        if (args.size() > kInline) {
-            heldMore_.resize(args.size());
-            valuesMore_.resize(args.size());
+        if (count > kInline) {
+            heldMore_.resize(count);
+            valuesMore_.resize(count);
             values = valuesMore_.data();
             held = heldMore_.data();
         }
-        for (std::size_t i = 0; i < args.size(); ++i) {
+        for (std::size_t i = 0; i < count; ++i) {
             held[i] = Handle::adopt(fromValue(vm, args[i]));
             values[i] = held[i].get();
         }
@@ -498,6 +499,16 @@ Value call(const Value& fn, const Value& thisValue, const std::vector<Value>& ar
     Handle self = Handle::adopt(fromValue(vm, thisValue));
     ArgList argv(vm, args);
     return finish(vm, vm.call(callee.get(), self.get(), argv.data(), argv.size()));
+}
+
+Value call(const Value& fn, const Value* args, std::size_t count)
+{
+    VM& vm = vmFor(fn);
+    Locked lock(vm.ctx);
+    ContextImpl::ActiveEngine active(vm.ctx, EngineKind::Vm);
+    Handle callee = Handle::adopt(fromValue(vm, fn));
+    ArgList argv(vm, args, count);
+    return finish(vm, vm.call(callee.get(), JSValue::undefined(), argv.data(), argv.size()));
 }
 
 Value invoke(const Value& v, std::string_view method, const std::vector<Value>& args)

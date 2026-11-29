@@ -309,6 +309,8 @@ public:
 
     /// Invoke a delegate or a function. Throws when the value is not callable.
     Value call(const std::vector<Value>& args = {}) const;
+    /// The same with `count` arguments at `args`: no vector is made (a host that calls a function for every event).
+    Value call(const Value* args, std::size_t count) const;
     Value callWithThis(const Value& thisValue, const std::vector<Value>& args) const;
     /// `this.Method(args...)`; a C# overload is picked from the arguments.
     Value invoke(std::string_view method, const std::vector<Value>& args = {}) const;

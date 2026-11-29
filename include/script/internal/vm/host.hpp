@@ -57,6 +57,7 @@ std::string toJson(const Value& v, int indent);
 Value prototype(const Value& v);
 void setPrototype(const Value& v, const Value& proto);
 Value call(const Value& fn, const Value& thisValue, const std::vector<Value>& args);
+Value call(const Value& fn, const Value* args, std::size_t count);
 Value invoke(const Value& v, std::string_view method, const std::vector<Value>& args);
 Value construct(const Value& fn, const std::vector<Value>& args);
 

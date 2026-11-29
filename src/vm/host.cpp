@@ -261,6 +261,15 @@ Value get(const Value& v, std::uint32_t index)
     VM& vm = vmFor(v);
     Locked lock(vm.ctx);
     Handle self = Handle::adopt(fromValue(vm, v));
+    // An element of an array that is there (a native that reads its arguments from one): no key is made for it.
+    if (isObject(self.get()) && asObject(self.get())->cls() == ObjClass::Array) {
+        auto* a = static_cast<JSArray*>(asObject(self.get()));
+        if (index < a->length && !a->holeAt(index)) {
+            const JSValue element = a->get(index);
+            retain(element);
+            return finish(vm, element);
+        }
+    }
     Key k = toPropertyKey(vm, JSValue::boxNumber(double(index)));
     JSValue r = getProperty(vm, self.get(), k);
     detail::decRef(k);
@@ -762,6 +771,46 @@ Value makeArray(ContextImpl& ctx, std::size_t reserve)
     VM& vm = ctx.vm();
     Locked lock(ctx);
     return adopt(vm, toJSValue(vm.newArray(vm.protos.array, 0, std::uint32_t(std::min<std::size_t>(reserve, 1u << 20)))));
+}
+
+Value makeRecord(ContextImpl& ctx, const Value* keys, const Value* values, std::size_t count)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    Handle keep = Handle::adopt(toJSValue(vm.newObject(vm.protos.object)));
+    for (std::size_t i = 0; i < count; ++i) {
+        Handle name = Handle::adopt(fromValue(vm, keys[i]));
+        Key k = toPropertyKey(vm, name.get());
+        if (!k)
+            raisePending(vm);
+        store(vm, keep.get(), k, values[i]);
+    }
+    return toValue(vm, keep.get());
+}
+
+bool elements(const Value& v, Value* out, std::uint32_t max, std::uint32_t* length)
+{
+    VM& vm = vmFor(v);
+    Locked lock(vm.ctx);
+    Handle self = Handle::adopt(fromValue(vm, v));
+    if (!isObject(self.get()) || asObject(self.get())->cls() != ObjClass::Array)
+        return false;
+    auto* a = static_cast<JSArray*>(asObject(self.get()));
+    *length = a->length;
+    for (std::uint32_t i = 0, n = std::min(max, a->length); i < n; ++i)
+        out[i] = a->holeAt(i) ? Value::undefined() : toValue(vm, a->get(i));
+    return true;
+}
+
+Value makeArray(ContextImpl& ctx, const Value* items, std::size_t count)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    JSArray* a = vm.newArray(vm.protos.array, 0, std::uint32_t(count));
+    Handle keep = Handle::adopt(toJSValue(a));
+    for (std::size_t i = 0; i < count; ++i)
+        a->append(vm, fromValue(vm, items[i]));
+    return toValue(vm, keep.get());
 }
 
 Value makeArray(ContextImpl& ctx, const std::vector<Value>& items)

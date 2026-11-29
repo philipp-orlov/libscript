@@ -364,6 +364,10 @@ public:
     // ------------------------------------------------------- factories ---
 
     Value str(std::string_view utf8);
+    /// As `str`, for text that is data (a cell of a database row, a field of a record), not a name: a short one is
+    /// not entered in the table of names, where `str` looks it up and leaves it to be swept. Use `str` for property
+    /// names and for text that repeats.
+    Value text(std::string_view utf8);
     /// A string of `length` UTF-16 units that `fill(units, state)` writes in place: a long text the caller produces
     /// (base64, hex, latin1) goes into the string without a copy on the way. `fill` must write every unit and must not
     /// call back into the context.
@@ -389,6 +393,10 @@ public:
     Value object();
     Value array(std::size_t reserve = 0);
     Value array(const std::vector<Value>& items);
+    /// An array of `count` values, and an object with the properties `keys[i]` (strings): `values[i]`, each made in
+    /// one call, for a native that makes many rows.
+    Value array(const Value* items, std::size_t count);
+    Value object(const Value* keys, const Value* values, std::size_t count);
     /// A JavaScript function that runs C++.
     Value function(std::string_view name, NativeFunction fn, int arity = 0);
     /// Wrap any C++ callable as a JavaScript function, converting arguments

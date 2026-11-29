@@ -430,3 +430,40 @@ TEST(stringKeptAsBytesShortAndFreed)
     js::Context small64(options);
     CHECK_THROWS(small64.strFill8(std::size_t(80) << 20, [](std::uint8_t*) {}), script::ErrorCode::OutOfMemory);
 }
+
+TEST(dataTextRowsAndElementsInOneCall)
+{
+    // What a native that makes many rows uses: text that is data (`Context::text`), an array and an object made in one
+    // call, and the elements of an array read in one call.
+    js::Context ctx;
+    js::Value global = ctx.global();
+    global.set("row", ctx.function("row", [&ctx](js::CallInfo& ci) -> js::Value {
+        const js::Value keys[3] = {ctx.str("id"), ctx.str("name"), ctx.str("id")};  // a name given twice: the last wins
+        const js::Value cells[3] = {js::Value(1), ctx.text(ci.arg(0).toString()), js::Value(7.5)};
+        return ctx.array({ctx.object(keys, cells, 3), ctx.array(cells, 3), ctx.object(nullptr, nullptr, 0), ctx.array(cells, 0)});
+    }, 1));
+    global.set("sum", ctx.function("sum", [](js::CallInfo& ci) -> js::Value {
+        js::Value few[4];
+        const std::uint32_t n = ci.arg(0).elements(few, 4);
+        double total = n * 1000.0;
+        for (std::uint32_t i = 0; i < n && i < 4; ++i)
+            total += few[i].isNumber() ? few[i].toDouble() : few[i].isUndefined() ? 100 : few[i].isString() ? 10 : 0;
+        return js::Value(total + (ci.arg(0).isArray() ? ci.arg(0).get(std::uint32_t(0)).isUndefined() ? 0.5 : 0 : 0.25));
+    }, 1));
+    const char* program = R"js((function () {
+        const out = [];
+        for (const text of ['', 'a', 'short text', 'héllo 世界', 'x'.repeat(40), 'x'.repeat(5000)]) {
+            const [o, a, emptyObject, emptyArray] = row(text);
+            out.push([o.id, o.name === text, typeof o.name, o.name.length, Object.keys(o).join(), a.length, a[1] === text, a[2],
+                      Object.keys(emptyObject).length, emptyArray.length, o.name + '!' === text + '!', ({ [o.name]: 1 })[text]].join(':'));
+        }
+        const holes = [1, , 3]; const long = [1, 2, 3, 4, 5, 6]; const mixed = [1.5, 'text', undefined, null];
+        out.push(sum([]), sum([1, 2, 3]), sum(holes), sum(long), sum(mixed), sum('no array'), sum({ length: 2, 0: 5 }), sum(new Uint8Array(3)));
+        return out.join(' ');
+    })())js";
+    CHECK_EQ(ctx.eval(program, "<test>").toString(),
+             std::string("7.5:true:string:0:id,name:3:true:7.5:0:0:true:1 7.5:true:string:1:id,name:3:true:7.5:0:0:true:1 "
+                         "7.5:true:string:10:id,name:3:true:7.5:0:0:true:1 7.5:true:string:8:id,name:3:true:7.5:0:0:true:1 "
+                         "7.5:true:string:40:id,name:3:true:7.5:0:0:true:1 7.5:true:string:5000:id,name:3:true:7.5:0:0:true:1 "
+                         "0.5 3006 3104 6010 4111.5 0.25 0.25 0.25"));
+}

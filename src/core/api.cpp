@@ -1025,6 +1025,21 @@ std::vector<std::string> Value::keys() const
     return names;
 }
 
+std::uint32_t Value::elements(Value* out, std::uint32_t max) const
+{
+    if (!isArray())
+        return 0;
+#if SCRIPT_VM
+    std::uint32_t count = 0;
+    if (vm::host::owns(*this) && vm::host::elements(*this, out, max, &count))
+        return count;
+#endif
+    const std::uint32_t n = length();
+    for (std::uint32_t i = 0; i < n && i < max; ++i)
+        out[i] = get(i);
+    return n;
+}
+
 std::uint32_t Value::length() const
 {
 #if SCRIPT_VM
@@ -1788,6 +1803,26 @@ Value Context::str(std::string_view utf8)
     return impl_->str(fromUtf8(utf8));
 }
 
+Value Context::text(std::string_view utf8)
+{
+    Lock lock(*this);
+    if (utf8.empty())
+        return impl_->str(internal::StringView());
+    bool ascii = true;
+    for (const char c : utf8)
+        if (static_cast<unsigned char>(c) >= 0x80) {
+            ascii = false;
+            break;
+        }
+    if (!ascii)
+        return impl_->fresh(fromUtf8(utf8));
+    internal::StringCell* cell = impl_->newStringUnset(utf8.size());
+    char16_t* units = reinterpret_cast<char16_t*>(cell + 1);
+    for (std::size_t i = 0; i < utf8.size(); ++i)
+        units[i] = static_cast<unsigned char>(utf8[i]);
+    return detail::Access::adopt(Type::String, cell);
+}
+
 Value Context::strFill(std::size_t length, void (*fill)(char16_t* units, void* state), void* state)
 {
     Lock lock(*this);
@@ -1859,6 +1894,27 @@ Value Context::object()
 #else
     noEngine("object");
 #endif
+}
+
+Value Context::array(const Value* items, std::size_t count)
+{
+#if SCRIPT_VM
+    if (impl_->core() == Context::Options::Core::Vm)
+        return vm::host::makeArray(*impl_, items, count);
+#endif
+    return array(std::vector<Value>(items, items + count));
+}
+
+Value Context::object(const Value* keys, const Value* values, std::size_t count)
+{
+#if SCRIPT_VM
+    if (impl_->core() == Context::Options::Core::Vm)
+        return vm::host::makeRecord(*impl_, keys, values, count);
+#endif
+    Value out = object();
+    for (std::size_t i = 0; i < count; ++i)
+        out.set(keys[i], values[i]);
+    return out;
 }
 
 Value Context::array(std::size_t reserve)

@@ -67,6 +67,10 @@ Value makeBigUint64(ContextImpl& ctx, std::uint64_t value);
 Value makeObject(ContextImpl& ctx);
 Value makeArray(ContextImpl& ctx, std::size_t reserve);
 Value makeArray(ContextImpl& ctx, const std::vector<Value>& items);
+Value makeArray(ContextImpl& ctx, const Value* items, std::size_t count);
+/// `Value::elements` on the vm core; false when `v` is not one of its arrays (the caller reads it by index).
+bool elements(const Value& v, Value* out, std::uint32_t max, std::uint32_t* length);
+Value makeRecord(ContextImpl& ctx, const Value* keys, const Value* values, std::size_t count);
 Value makeFunction(ContextImpl& ctx, std::string_view name, NativeFunction fn, int arity);
 Value makeException(ContextImpl& ctx, ErrorCode code, std::string_view message);
 Value parseJson(ContextImpl& ctx, std::string_view text);

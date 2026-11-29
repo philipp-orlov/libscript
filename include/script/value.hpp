@@ -288,6 +288,10 @@ public:
     std::vector<std::string> keys() const;
     /// Element count of an array, list or string; 0 otherwise.
     std::uint32_t length() const;
+    /// The first `max` elements of an array into `out`, in one call (a native that reads its arguments from an
+    /// array); a hole is undefined. Returns the array's length, which may be more than `max`. 0 for a value that is
+    /// not an array.
+    std::uint32_t elements(Value* out, std::uint32_t max) const;
     /// Append to a JavaScript array or a `List<T>`.
     void push(const Value& v);
 

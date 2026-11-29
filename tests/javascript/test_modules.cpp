@@ -547,6 +547,20 @@ TEST(definesReplaceGlobalReads)
     CHECK(own.find("const x = DEBUG;") != std::string::npos);
 }
 
+TEST(anIndentMovesThePrintersLinesNotThoseInLiterals)
+{
+    // `indent` starts each line the printer breaks two spaces further in; a line break inside a template literal is
+    // part of its value and stays as it is.
+    script::TranspileOptions o;
+    o.indent = 1;
+    const std::string src = "function f() {\n  return String.raw`a\nb` + `c\nd`;\n}\nexport { f };";
+    const std::string out = script::transpile(src, "i.js", o).code;
+    // (A cooked template's line break is printed as an escape; a raw one cannot be.)
+    CHECK(out.find("function f() {\n    return String.raw`a\nb` + `c\\nd`;\n  }") != std::string::npos);
+    const std::string flat = script::transpile(src, "i.js", script::TranspileOptions()).code;
+    CHECK(flat.find("function f() {\n  return String.raw`a\nb` + `c\\nd`;\n}") != std::string::npos);
+}
+
 TEST(everyTestAgainThroughThePrinter)
 {
     for (int mode : {1, 2}) {

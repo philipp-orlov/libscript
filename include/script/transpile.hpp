@@ -40,6 +40,9 @@ struct TranspileOptions
     /// Reads of these names print as the given source text instead: a global name, or a dotted chain of property reads
     /// on one (`process.env.NODE_ENV` -> `"production"`). Not where the name is a local, nor as an assignment's target.
     std::vector<std::pair<std::string, std::string>> defines;
+    /// The level the printer's own line breaks start at, two spaces each: for code that goes inside other code (a
+    /// bundle's list of modules). Line breaks inside literals stay as they are. Not used with `minify`.
+    int indent = 0;
 };
 
 struct TranspileResult

@@ -10,6 +10,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstring>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -292,7 +293,10 @@ bool isFunctionKind(NK k) { return k == NK::FunctionExpr || k == NK::ArrowExpr; 
 class Printer
 {
 public:
-    Printer(const TranspileOptions& options, TranspileResult& result) : options_(options), result_(result), min_(options.minify) {}
+    Printer(const TranspileOptions& options, TranspileResult& result)
+        : options_(options), result_(result), min_(options.minify), indent_(options.indent)
+    {
+    }
 
     void module(const Node& program, const ModuleSyntax& syntax);
     void statementsOf(const Node& program)
@@ -391,11 +395,30 @@ private:
 
 void Printer::name(StringView text)
 {
-    if (!text.empty() && text[0] == u'%') {
-        put("__$" + toUtf8(text.substr(1)));
-        return;
+    const bool hidden = !text.empty() && text[0] == u'%';  // a name of the engine's own: `__$` and the rest
+    if (hidden)
+        text = text.substr(1);
+    // A short ASCII name (nearly every one) goes out from the stack, with no string made for it.
+    char narrow[64];
+    std::size_t n = 0;
+    if (text.size() + 3 <= sizeof narrow) {
+        if (hidden) {
+            std::memcpy(narrow, "__$", 3);
+            n = 3;
+        }
+        for (const Char c : text) {
+            if (c >= 0x80) {
+                n = 0;
+                break;
+            }
+            narrow[n++] = char(c);
+        }
+        if (n == text.size() + (hidden ? 3 : 0)) {
+            put(std::string_view(narrow, n));
+            return;
+        }
     }
-    put(toUtf8(text));
+    put(hidden ? "__$" + toUtf8(text) : toUtf8(text));
 }
 
 void Printer::reference(const Node& id)
@@ -1750,6 +1773,9 @@ void Printer::module(const Node& program, const ModuleSyntax& syntax)
 
 }  // namespace
 
+/// From this size of source the tree is freed apart (see transpile): below it a thread costs more than it saves.
+constexpr std::size_t kFreeApartBytes = std::size_t(512) << 10;
+
 TranspileResult transpile(std::string_view source, std::string_view name, const TranspileOptions& options)
 {
 #if !SCRIPT_VM_LANG_TYPESCRIPT
@@ -1787,6 +1813,11 @@ TranspileResult transpile(std::string_view source, std::string_view name, const 
     result.code = printer.take();
     if (!options.minify && (result.code.empty() || result.code.back() != '\n'))
         result.code += '\n';
+    // The tree of a large source is freed on a thread of its own: the caller has what it asked for, and freeing a
+    // million nodes one by one takes a sixth of the time of the whole call (typescript.js: 31 ms of 180 ms). Nodes
+    // may be freed on any thread (`Node::operator delete`).
+    if (source.size() >= kFreeApartBytes)
+        std::thread([doomed = std::move(tree)]() mutable { doomed.reset(); }).detach();
     return result;
 }
 

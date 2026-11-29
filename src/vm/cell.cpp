@@ -253,7 +253,7 @@ void destroyObjectStorage(VM& vm, JSObject* o) noexcept
                 for (std::uint32_t i = a->firstCell(); i < a->length; ++i)  // no cell among the packed numbers
                     release(a->store[i]);
             if (a->ownsElems())
-                vm.freePayload(a->store, 8u * a->capacity);
+                a->freeStore(vm);
             break;
         }
         case ObjClass::TypedArray: {
@@ -352,7 +352,7 @@ void VM::destroyNow(CellPtr cell) noexcept
                 for (std::uint32_t i = a->firstCell(); i < a->length; ++i)  // no cell among the packed numbers
                     drop(a->store[i]);
                 if (a->ownsElems())
-                    freePayload(a->store, 8u * a->capacity);
+                    a->freeStore(*this);
                 bytes = sizeof(JSArray);
             } else {
                 bytes = JSObject::bytesFor(hd->aux);
@@ -484,7 +484,7 @@ inline void VM::destroyFrom(CellPtr cell, Freed& total) noexcept
                     if (a->store[i].isCell())
                         drop(a->store[i].asCell());
                 if (a->ownsElems())
-                    freePayload(a->store, 8u * a->capacity);
+                    a->freeStore(*this);
                 bytes = sizeof(JSArray);
             } else {
                 bytes = JSObject::bytesFor(hd->aux);

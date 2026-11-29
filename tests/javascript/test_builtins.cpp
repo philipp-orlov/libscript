@@ -561,3 +561,28 @@ TEST(typedArrayFillCopiesTheFirstElementOn)
                       "Array.from(new Uint8Array(s.buffer)).join()").toString(),
              std::string("0,0,0,0,205,171,205,171,205,171,0,0"));
 }
+
+TEST(arrayShiftQueue)
+{
+    // A queue of push and shift: each shift moves the start of the elements, not the elements (a quadratic shift
+    // takes minutes here).
+    CHECK_EQ(run("const q = []; let s = 0; for (let i = 0; i < 300000; i++) { q.push({ i }); q.push({ i }); s += q.shift().i; }"
+                 " while (q.length) s += q.shift().i; s"),
+             std::string("89999700000"));
+    // Elements of each kind, holes, and the methods after shifts.
+    CHECK_EQ(run("const a = [1, 2, 3, 4, 5, 6, 7, 8, 9]; a.shift(); a.shift(); a.unshift(0); a.splice(2, 1, 'x');"
+                 " a.push(1.5); a[a.length + 1] = 2; a.shift(); a.join(',') + ' ' + a.length"),
+             std::string("3,x,5,6,7,8,9,1.5,,2 10"));
+    // A long queue drained to a few elements, then grown again.
+    CHECK_EQ(run("const a = Array.from({ length: 5000 }, (_, i) => 'v' + i); while (a.length > 3) a.shift();"
+                 " for (let i = 0; i < 2000; i++) a.push(i); a.slice(0, 4).join(',') + ' ' + a.length + ' ' + a[2002]"),
+             std::string("v4997,v4998,v4999,0 2003 1999"));
+}
+
+TEST(manyViewsOnOneBuffer)
+{
+    // Typed arrays on one buffer leave its list of views in one step each (a search of the list takes minutes here).
+    CHECK_EQ(run("const b = new Uint8Array(64); let n = 0; for (let i = 0; i < 200000; i++) { const v = b.subarray(i & 31, 40);"
+                 " n += v.length; } const keep = [b.subarray(1, 2), b.subarray(2, 4)]; b[1] = 7; n + ' ' + keep[0][0] + ' ' + keep[1].length"),
+             std::string("4900000 7 2"));
+}

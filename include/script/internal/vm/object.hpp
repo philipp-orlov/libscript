@@ -250,6 +250,11 @@ struct JSArray : JSObject
     }
 
     bool ownsElems() const noexcept { return store && store != small; }
+    /// An owned buffer has one slot more, before `store`: it holds how many places `shift` has moved `store` on from
+    /// the first slot after it. They are free room that `reserve` uses again, and how the start of the buffer is found.
+    std::uint32_t front() const noexcept { return std::uint32_t(store[-1].bits); }
+    /// Give back an owned buffer.
+    void freeStore(VM& vm) noexcept;
 
     static constexpr std::uint32_t kMaxDenseGap = 1u << 24;
 
@@ -265,6 +270,10 @@ struct JSArray : JSObject
     void resize(VM& vm, std::uint32_t newLength);
     /// Remove `count` elements from `from`, closing the gap; they are released.
     void removeRange(VM& vm, std::uint32_t from, std::uint32_t count);
+    /// Free room at the front of this many slots or more, over three times the elements: `shift` moves them to a smaller buffer.
+    static constexpr std::uint32_t kFrontRefit = 1024;
+    /// Close the gap of `count` elements at `from`, which are already let go of or kept aside.
+    void closeGap(VM& vm, std::uint32_t from, std::uint32_t count) noexcept;
     /// Open a gap of `count` holes at `at`.
     void insertGap(VM& vm, std::uint32_t at, std::uint32_t count);
     /// Take the last element, with its count.
@@ -308,7 +317,9 @@ struct JSTypedArray : JSObject
     std::uint32_t byteOffset;
     std::uint32_t fixedLength;  ///< the length it was made with
     bool tracking;              ///< made without a length on a resizable buffer: it follows the buffer's size
+    std::uint32_t viewIndex;    ///< its place in the buffer's `views`, so that it leaves the list in one step
 };
+static_assert(sizeof(JSTypedArray) == 64, "a typed array's cell stays in its size class");
 
 /// What the wrapper object of a primitive (`new Number(1)`, `Object('x')`) keeps: the primitive.
 struct PrimitiveBox : NativeState

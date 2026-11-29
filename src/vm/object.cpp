@@ -71,12 +71,12 @@ void forgetView(JSTypedArray* view) noexcept
     if (!r || !r->ext)
         return;
     auto& views = static_cast<BufferState*>(r->ext)->views;
-    for (std::size_t i = 0; i < views.size(); ++i)
-        if (views[i] == view) {
-            views[i] = views.back();
-            views.pop_back();
-            return;
-        }
+    const std::uint32_t i = view->viewIndex;
+    if (i >= views.size() || views[i] != view)
+        return;
+    views[i] = views.back();
+    views[i]->viewIndex = i;
+    views.pop_back();
 }
 
 JSObject* VM::newArrayBuffer(std::size_t bytes, std::size_t maxBytes, bool resizable)
@@ -140,6 +140,7 @@ JSTypedArray* VM::newTypedArray(JSObject* proto, ElemKind kind, JSObject* buffer
     t->tracking = false;
     t->buffer = toJSValue(buffer);
     detail::incRef(reinterpret_cast<CellPtr>(buffer));
+    t->viewIndex = std::uint32_t(state->views.size());
     state->views.push_back(t);
     return t;
 }
@@ -939,20 +940,41 @@ void JSArray::reserve(VM& vm, std::uint32_t wanted)
 {
     if (wanted <= capacity)
         return;
+    // The room `shift` left at the front, when it is enough and the elements fill half of the buffer or less: they
+    // move back to its start, and nothing is allocated. (A queue of push and shift stays in one buffer.)
+    if (ownsElems()) {
+        const std::uint32_t f = front();
+        const std::uint64_t all = std::uint64_t(capacity) + f;
+        if (f && wanted <= all && length <= all / 2) {
+            std::memmove(store - f, store, 8u * length);
+            store -= f;
+            store[-1] = JSValue::raw(0);
+            capacity = std::uint32_t(all);
+            return;
+        }
+    }
     std::uint64_t grown = capacity < 4 ? 4 : std::uint64_t(capacity) * 2;
     if (grown < wanted)
         grown = wanted;
     if (grown > 0xFFFFFFFFull)
         grown = 0xFFFFFFFFull;
-    if (grown * 8 > (std::uint64_t(1) << 32))
+    if ((grown + 1) * 8 > (std::uint64_t(1) << 32))
         throw Error(ErrorCode::OutOfMemory, "array too large");
-    auto* fresh = static_cast<JSValue*>(vm.allocPayload(8u * std::size_t(grown)));
+    // The front slot that holds how far `store` has moved (`front`).
+    auto* fresh = static_cast<JSValue*>(vm.allocPayload(8u * std::size_t(grown + 1)));
+    fresh[0] = JSValue::raw(0);
     if (length)
-        std::memcpy(fresh, store, 8u * length);
+        std::memcpy(fresh + 1, store, 8u * length);
     if (ownsElems())
-        vm.freePayload(store, 8u * capacity);
-    store = fresh;
+        freeStore(vm);
+    store = fresh + 1;
     capacity = std::uint32_t(grown);
+}
+
+void JSArray::freeStore(VM& vm) noexcept
+{
+    const std::uint32_t f = front();
+    vm.freePayload(store - 1 - f, 8u * (std::size_t(capacity) + 1 + f));
 }
 
 void JSArray::toValues() noexcept
@@ -1104,9 +1126,40 @@ void JSArray::resize(VM& vm, std::uint32_t newLength)
         release(store[i]);
 }
 
+void JSArray::closeGap(VM& vm, std::uint32_t from, std::uint32_t count) noexcept
+{
+    if (from || !ownsElems()) {
+        std::memmove(store + from, store + from + count, 8u * (length - from - count));
+        length -= count;
+        return;
+    }
+    // From the front of an owned buffer (`shift`): `store` moves on, and no element moves.
+    const std::uint32_t f = front() + count;
+    store += count;
+    capacity -= count;
+    length -= count;
+    store[-1] = JSValue::raw(f);
+    // Much free room at the front and few elements: a smaller buffer, so that a long queue that empties gives its
+    // memory back. (Not when there is no memory for it.)
+    if (f >= kFrontRefit && f / 3 > length) {
+        const std::uint32_t slots = length * 2 > kSmall ? length * 2 : kSmall;
+        JSValue* fresh;
+        try {
+            fresh = static_cast<JSValue*>(vm.allocPayload(8u * (std::size_t(slots) + 1)));
+        } catch (...) {
+            return;
+        }
+        fresh[0] = JSValue::raw(0);
+        if (length)
+            std::memcpy(fresh + 1, store, 8u * length);
+        freeStore(vm);
+        store = fresh + 1;
+        capacity = slots;
+    }
+}
+
 void JSArray::removeRange(VM& vm, std::uint32_t from, std::uint32_t count)
 {
-    (void)vm;
     if (from >= length)
         return;
     if (count > length - from)
@@ -1114,8 +1167,7 @@ void JSArray::removeRange(VM& vm, std::uint32_t from, std::uint32_t count)
     if (!count)
         return;
     if (!boxed()) {
-        std::memmove(store + from, store + from + count, 8u * (length - from - count));
-        length -= count;
+        closeGap(vm, from, count);
         return;
     }
     // Keep the removed ones aside while the gap closes, so a destructor sees a consistent array.
@@ -1129,8 +1181,7 @@ void JSArray::removeRange(VM& vm, std::uint32_t from, std::uint32_t count)
         for (std::uint32_t i = 0; i < count; ++i)
             few[i] = store[from + i];
     }
-    std::memmove(store + from, store + from + count, 8u * (length - from - count));
-    length -= count;
+    closeGap(vm, from, count);
     // The numbers known below `packed` that were after the gap are now `count` places lower: the bound moves with them.
     if (packed > from)
         packed = packed >= from + count ? packed - count : from;

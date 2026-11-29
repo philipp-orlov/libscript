@@ -1555,6 +1555,17 @@ void VM::releaseRoots() noexcept
         release(entry.keys);
         entry = ForInNames{};
     }
+    for (JsonShapeKeys& entry : jsonShapes) {
+        for (Key k : entry.names)
+            release(JSValue::cell(k));
+        entry = JsonShapeKeys{};
+    }
+    if (jsonToJson)
+        release(JSValue::cell(jsonToJson));
+    jsonToJson = nullptr;
+    if (jsonProtoCell)
+        releaseValidity(jsonProtoCell);
+    jsonProtoCell = nullptr;
     for (RegExpLiteral& l : regexpLiterals) {
         if (l.pattern.bits)
             release(l.pattern);

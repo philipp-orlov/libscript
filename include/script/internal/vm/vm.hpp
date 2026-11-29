@@ -778,6 +778,25 @@ struct VM : EngineRuntime
     static constexpr std::size_t kJoinsSeen = 256;
     JoinSeen joinsSeen[kJoinsSeen];
     std::size_t jsonRoom = 0;  ///< how many characters the next JSON.stringify starts with room for
+    /// JSON.stringify's names of a plain object's shape, read off the shape once and kept from call to call (shape ids are
+    /// not used twice): each name (counted), its slot, and its text quoted with the colon. `busy` while objects of the
+    /// shape are being written, when the entry is not to be replaced.
+    struct JsonShapeKeys
+    {
+        std::uint32_t shape = 0;
+        int busy = 0;
+        Vec<Key> names;
+        Vec<std::uint32_t> slots;
+        Vec<String> quoted;
+    };
+    static constexpr std::size_t kJsonShapes = 32;
+    JsonShapeKeys jsonShapes[kJsonShapes];
+    Key jsonToJson = nullptr;  ///< "toJSON" (counted), from the first JSON.stringify on
+    /// Whether Array.prototype and Object.prototype have no `toJSON`, as of `jsonProtoCell` (held while it is valid), and
+    /// the last shape of a plain object found to have none of its own.
+    ValidityCell* jsonProtoCell = nullptr;
+    bool jsonProtosClean = false;
+    std::uint32_t jsonCleanShape = 0;
     /// A regular expression literal's compiled program, by the string constants of its pattern and flags (each entry holds
     /// a count of both): a literal in a loop makes a RegExp each time round with no parse of its flags and no lookup by text.
     struct RegExpLiteral

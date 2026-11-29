@@ -1911,9 +1911,20 @@ NATIVE(stringCase)
         return JSValue::exception();
     const StringView text = asString(s.get())->text();
     const bool upper = data != nullptr;
+    // ASCII that is already in the case asked for (a host name, a header name): the string itself.
+    std::size_t same = 0;
+    while (same < text.size()) {
+        const char16_t c = text[same];
+        if (c >= 0x80 || (upper ? c >= u'a' && c <= u'z' : c >= u'A' && c <= u'Z'))
+            break;
+        ++same;
+    }
+    if (same == text.size())
+        return s.take();
     String out;
     out.reserve(text.size());
-    for (std::size_t i = 0; i < text.size(); ++i) {
+    out.append(text.data(), same);
+    for (std::size_t i = same; i < text.size(); ++i) {
         char32_t c = text[i];
         if (c < 0x80) {
             // ASCII is the common case.
@@ -2358,11 +2369,14 @@ NATIVE(booleanToString)
 /// The text being written: room is made ahead, and characters go straight into it.
 struct JsonOut
 {
-    char16_t* data = nullptr;
-    std::size_t size = 0, cap = 0;
+    /// Short text (most of it) stays in `small`: no allocation until it outgrows it.
+    static constexpr std::size_t kSmall = 256;
+    char16_t small[kSmall];
+    char16_t* data = small;
+    std::size_t size = 0, cap = kSmall;
     ~JsonOut()
     {
-        if (data)
+        if (data != small)
             PoolAlloc<char16_t>().deallocate(data, cap);
     }
     JsonOut() = default;
@@ -2370,11 +2384,11 @@ struct JsonOut
     JsonOut& operator=(const JsonOut&) = delete;
     void grow(std::size_t more)
     {
-        const std::size_t to = std::max<std::size_t>(256, std::max(size + more, 2 * cap));
+        const std::size_t to = std::max(size + more, 2 * cap);
         auto* d = PoolAlloc<char16_t>().allocate(to);
         if (size)
             std::memcpy(d, data, size * sizeof(char16_t));
-        if (data)
+        if (data != small)
             PoolAlloc<char16_t>().deallocate(data, cap);
         data = d;
         cap = to;
@@ -2488,57 +2502,55 @@ struct JsonWriter
     String gap;
     String indent;
     JsonOut out;
-    Vec<JSObject*> stack;
-    Key toJson = nullptr;  ///< held for the length of the call
-    /// Whether Array.prototype and Object.prototype have no `toJSON`, as of `protoCell` (held while it is valid).
-    ValidityCell* protoCell = nullptr;
-    bool protosClean = false;
-    std::uint32_t cleanShape = 0;  ///< the last shape of a plain object found to have no `toJSON` of its own
-    std::uint32_t scriptRuns = 0;  ///< moved on whenever script may have run (a toJSON, a replacer, a getter, a valueOf)
-    /// The names of a plain object's shape read off it once, for its other objects while no script has run since (a
-    /// shape that script let go of could come back as another).
-    struct ShapeKeys
+    /// The objects being written, against cycles: no allocation for the first 32 levels.
+    struct Stack
     {
-        std::uint32_t shape = 0;
-        std::uint32_t runs = 0;
-        int busy = 0;  ///< objects of this shape being written: it is not to be replaced
-        Vec<Key> names;
-        Vec<std::uint32_t> slots;  ///< where each name's value is while the shape is unchanged
-        Vec<String> quoted;        ///< each name quoted, with its colon
-        void clear()
+        static constexpr std::size_t kSmall = 32;
+        JSObject* small[kSmall];
+        Vec<JSObject*> big;  ///< all of them, once there were more than kSmall
+        std::size_t n = 0;
+        JSObject** begin() noexcept { return big.empty() ? small : big.data(); }
+        JSObject** end() noexcept { return begin() + n; }
+        std::size_t size() const noexcept { return n; }
+        void push_back(JSObject* o)
         {
-            for (Key k : names)
-                detail::decRef(k);
-            names.clear();
-            slots.clear();
-            quoted.clear();
-            shape = 0;
+            if (big.empty() && n < kSmall) {
+                small[n++] = o;
+                return;
+            }
+            if (big.empty())
+                big.assign(small, small + n);
+            big.push_back(o);
+            ++n;
         }
-        ~ShapeKeys() { clear(); }
-    };
-    static constexpr std::uint32_t kShapeKeys = 32;
-    ShapeKeys shapeKeys[kShapeKeys]{};
-    ~JsonWriter()
-    {
-        if (protoCell)
-            vm.releaseValidity(protoCell);
-    }
-    /// Whether `o`, a plain object or an array with the usual prototype, has no `toJSON` anywhere: no lookup needed.
+        void pop_back() noexcept
+        {
+            --n;
+            if (!big.empty())
+                big.pop_back();
+        }
+    } stack;
+    Key toJson = nullptr;  ///< vm.jsonToJson
+    std::uint32_t scriptRuns = 0;  ///< moved on whenever script may have run (a toJSON, a replacer, a getter, a valueOf)
+    /// Whether `o`, a plain object or an array with the usual prototype, has no `toJSON` anywhere: no lookup needed. What
+    /// the prototypes were found to be is kept in the VM, from call to call, while its validity cell holds.
     bool noToJson(JSObject* o)
     {
         JSObject* ap = vm.protos.array;
         if (!ap || !vm.protos.object)
             return false;
+        ValidityCell*& protoCell = vm.jsonProtoCell;
+        std::uint32_t& cleanShape = vm.jsonCleanShape;
         if (!protoCell || !protoCell->valid) {
             if (protoCell)
                 vm.releaseValidity(protoCell);
             protoCell = vm.validityOf(ap);
             vm.retainValidity(protoCell);
-            protosClean = ap->proto(vm) == vm.protos.object && !ap->findOwn(vm, toJson) &&
-                          !vm.protos.object->findOwn(vm, toJson);
+            vm.jsonProtosClean = ap->proto(vm) == vm.protos.object && !ap->findOwn(vm, toJson) &&
+                                 !vm.protos.object->findOwn(vm, toJson);
             cleanShape = 0;
         }
-        if (!protosClean || o->isDictionary(vm))
+        if (!vm.jsonProtosClean || o->isDictionary(vm))
             return false;
         const ObjClass cls = o->cls();
         if (cls == ObjClass::Array && o->proto(vm) == ap)
@@ -2553,6 +2565,16 @@ struct JsonWriter
         return true;
     }
 };
+
+void clearShapeKeys(VM::JsonShapeKeys& k) noexcept
+{
+    for (Key name : k.names)
+        detail::decRef(name);
+    k.names.clear();
+    k.slots.clear();
+    k.quoted.clear();
+    k.shape = 0;
+}
 
 /// A value that is no object, where nothing looks at it first: 1 when it was written, 2 for nothing to write (undefined, a
 /// symbol), 0 for what is not for here.
@@ -2599,7 +2621,11 @@ int jsonLeaf(JsonWriter& j, JSValue v)
     return v.isUndefined() ? 2 : 0;
 }
 
-// 0 for an exception, 1 for text written, 2 for nothing to write (undefined, a function, a symbol).
+/// The key of the value JSON.stringify was given: "", made only when a toJSON or a replacer is called with it.
+constexpr std::int64_t kTopKey = -2;
+
+// 0 for an exception, 1 for text written, 2 for nothing to write (undefined, a function, a symbol). An array element's
+// key is `keyIndex` (`key` is made from it when needed), the top value's kTopKey.
 int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std::int64_t keyIndex = -1)
 {
     VM& vm = j.vm;
@@ -2620,6 +2646,9 @@ int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std
             if (keyIndex >= 0) {
                 made = Handle::adopt(toStringValue(vm, JSValue::boxNumber(double(keyIndex))));
                 key = made.get();
+            } else if (keyIndex == kTopKey) {
+                made = Handle::adopt(makeString(vm, std::string_view()));
+                key = made.get();
             }
             JSValue r = vm.call(fn, value.get(), &key, 1);
             if (r.isException())
@@ -2632,6 +2661,9 @@ int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std
         Handle made;
         if (keyIndex >= 0) {
             made = Handle::adopt(toStringValue(vm, JSValue::boxNumber(double(keyIndex))));
+            key = made.get();
+        } else if (keyIndex == kTopKey) {
+            made = Handle::adopt(makeString(vm, std::string_view()));
             key = made.get();
         }
         JSValue callArgs[2] = {key, value.get()};
@@ -2692,16 +2724,20 @@ int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std
     Vec<Handle> keys;
     // A plain object made of data properties with names that are not indexes: its keys are read off the shape, and each value
     // is read from its slot as long as the shape is the one the keys came from (a toJSON that changes the object gets `Get`).
-    JsonWriter::ShapeKeys* fastKeys = nullptr;
-    JsonWriter::ShapeKeys spare;
+    VM::JsonShapeKeys* fastKeys = nullptr;
+    struct Spare
+    {
+        VM::JsonShapeKeys keys;
+        ~Spare() { clearShapeKeys(keys); }
+    } spare;
     if (!array && !j.hasAllow && o->cls() == ObjClass::Plain && !proxyOf(o) && !o->isDictionary(vm)) {
-        JsonWriter::ShapeKeys& entry = j.shapeKeys[o->h.shape % JsonWriter::kShapeKeys];
-        if (entry.shape == o->h.shape && entry.runs == j.scriptRuns)
+        VM::JsonShapeKeys& entry = vm.jsonShapes[o->h.shape % VM::kJsonShapes];
+        if (entry.shape == o->h.shape)
             fastKeys = &entry;
         if (!fastKeys) {
             // Into the shape's entry if no object being written uses it, else one of its own.
-            JsonWriter::ShapeKeys* into = entry.busy ? &spare : &entry;
-            into->clear();
+            VM::JsonShapeKeys* into = entry.busy ? &spare.keys : &entry;
+            clearShapeKeys(*into);
             Shape* shape0 = o->shapeOf(vm);
             bool ok = true;
             into->names.reserve(shape0->count);
@@ -2723,18 +2759,15 @@ int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std
                         JsonOut q;
                         jsonQuote(q, static_cast<StringCell*>(e.key)->text());
                         q.push_back(u':');
-                        if (!j.gap.empty())
-                            q.push_back(u' ');
                         into->quoted.emplace_back(q.data, q.size);
                     }
                 }
             }
             if (ok) {
                 into->shape = o->h.shape;
-                into->runs = j.scriptRuns;
                 fastKeys = into;
             } else {
-                into->clear();
+                clearShapeKeys(*into);
             }
         }
     }
@@ -2815,6 +2848,8 @@ int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std
                     const bool hadAny = wroteAny;
                     separator();
                     j.out += fastKeys->quoted[n];
+                    if (!j.gap.empty())
+                        j.out.push_back(u' ');
                     if (jsonLeaf(j, pv) != 1) {
                         j.out.size = before;
                         wroteAny = hadAny;
@@ -2836,6 +2871,8 @@ int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std
             const bool hadAny = wroteAny;
             separator();
             j.out += fastKeys->quoted[n];
+            if (!j.gap.empty())
+                j.out.push_back(u' ');
             const int r = jsonSerialize(j, v, JSValue::cell(name), propKeep.get());
             if (r == 0)
                 return 0;
@@ -2888,12 +2925,9 @@ NATIVE(jsonStringify)
     // Room for as much as the last time, when that was much: no growing by copies.
     if (vm.jsonRoom)
         j.out.grow(vm.jsonRoom);
-    j.toJson = vm.internKey(std::string_view("toJSON"));
-    struct Release
-    {
-        Key k;
-        ~Release() { detail::decRef(k); }
-    } releaseKey{j.toJson};
+    if (!vm.jsonToJson)
+        vm.jsonToJson = vm.internKey(std::string_view("toJSON"));
+    j.toJson = vm.jsonToJson;
     const JSValue replacer = arg(args, argc, 1);
     if (isFunction(replacer)) {
         j.replacerFn = Handle::retained(replacer);
@@ -2919,17 +2953,18 @@ NATIVE(jsonStringify)
     } else if (isString(space)) {
         j.gap = String(asString(space)->text().substr(0, 10));
     }
-    JSObject* wrapper = vm.newObject(vm.protos.object);
-    Handle wrapperKeep = Handle::adopt(toJSValue(wrapper));
     JSValue input = arg(args, argc, 0);
-    retain(input);
-    {
+    // The holder of the value, { "": value }: only a replacer function is given it.
+    Handle wrapperKeep;
+    if (j.replacerFn.get() != JSValue::undefined()) {
+        JSObject* wrapper = vm.newObject(vm.protos.object);
+        wrapperKeep = Handle::adopt(toJSValue(wrapper));
+        retain(input);
         Key emptyKey = vm.internKey(std::string_view());
         wrapper->putOwn(vm, emptyKey, input, attr::kDefault);
         detail::decRef(emptyKey);
     }
-    Handle empty = Handle::adopt(makeString(vm, std::string_view()));
-    const int r = jsonSerialize(j, toJSValue(wrapper), empty.get(), input);
+    const int r = jsonSerialize(j, wrapperKeep.get(), JSValue::undefined(), input, kTopKey);
     if (r == 0)
         return JSValue::exception();
     if (r == 2)

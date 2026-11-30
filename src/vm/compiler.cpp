@@ -5420,8 +5420,23 @@ void compileLazy(VM& vm, CodeBlock* stub)
 {
     const bool typescript = stub->lazy->typescript;
     dyn::Parser parser(*stub->source, toUtf8(stub->file), typescript);
-    dyn::NodePtr node = stub->lazy->isArrow ? parser.parseArrowAt(stub->srcStart, stub->lazy->line)
-                                             : parser.parseFunctionAt(stub->srcStart, stub->lazy->line, stub->lazy->isDeclaration);
+    const std::uint32_t line = stub->lazy->line;
+    std::size_t lineStart = std::size_t(-1);
+    for (const VM::LazyLine& hint : vm.lazyLines)
+        if (hint.line == line && hint.source.lock() == stub->source) {
+            lineStart = hint.start;
+            break;
+        }
+    dyn::NodePtr node = stub->lazy->isArrow ? parser.parseArrowAt(stub->srcStart, line, lineStart)
+                                             : parser.parseFunctionAt(stub->srcStart, line, stub->lazy->isDeclaration, lineStart);
+    // A line the lexer had to look back for, and long enough that the look cost something: keep where it starts.
+    if (lineStart == std::size_t(-1) && parser.seekLineStart() != std::size_t(-1) &&
+        stub->srcStart - parser.seekLineStart() >= 4096) {
+        VM::LazyLine& hint = vm.lazyLines[vm.lazyLineNext++ % 8];
+        hint.source = stub->source;
+        hint.line = line;
+        hint.start = parser.seekLineStart();
+    }
 #if SCRIPT_VM_LANG_TYPESCRIPT
     if (typescript) {
         // As the whole program was: its types erased, through a program that holds just this function.

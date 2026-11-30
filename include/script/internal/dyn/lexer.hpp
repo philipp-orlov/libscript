@@ -213,11 +213,19 @@ public:
     /// The byte reading goes on at.
     std::size_t offset() const noexcept { return pos_; }
     /// Go on reading at byte `pos`, which is on line `line`: where a function's text starts, to read it again.
-    void seek(std::size_t pos, std::uint32_t line) noexcept
+    /// `lineStart`, when the caller knows it, is where that line starts: the lexer then does not look back for it
+    /// (on a minified line of megabytes, each function read again looked back to the start).
+    void seek(std::size_t pos, std::uint32_t line, std::size_t lineStart = std::size_t(-1)) noexcept
     {
         pos_ = pos;
         line_ = line;
+        if (lineStart <= pos) {
+            colLine_ = line;
+            lineStart_ = lineStart;
+        }
     }
+    /// Where line `line` starts, if the lexer has found it; `std::size_t(-1)` otherwise.
+    std::size_t knownLineStart(std::uint32_t line) const noexcept { return colLine_ == line ? lineStart_ : std::size_t(-1); }
 
     [[noreturn]] void fail(const std::string& message) const;
     [[noreturn]] static void fail(const std::string& sourceName, std::uint32_t line,

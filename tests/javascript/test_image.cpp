@@ -112,8 +112,62 @@ TEST(imageRefusesWhatItCannotHold)
     if (!vmCore(a))
         return;
     script::ModuleInfo info;
-    // A direct eval reads the variables around it by name, a tagged template's strings are an object.
+    // A direct eval reads the variables around it by name.
     CHECK_THROWS(a.compileModule("let x = 1; return eval('x');", "eval.js", info, {"exports"}).serialize(), script::ErrorCode::NotSupported);
-    CHECK_THROWS(a.compileModule("const t = (s) => s.raw[0]; return t`a\\n`;", "tag.js", info, {"exports"}).serialize(),
-                 script::ErrorCode::NotSupported);
+}
+
+TEST(imageHoldsTaggedTemplatesAndEagerCode)
+{
+    js::Context a;
+    if (!vmCore(a))
+        return;
+    // Every function compiled at once (lazy false), tagged templates among them: one frozen object for each place, with
+    // cooked pieces and raw ones.
+    const std::string source = programText() + R"js(
+        const tag = (s, ...v) => s;
+        const site = () => tag`a${1}b\n${2}c`;
+        const s1 = site(), s2 = site();
+        out.tagged = [s1 === s2, Object.isFrozen(s1), Object.isFrozen(s1.raw), s1.length, s1[0], s1[1], s1[2],
+            s1.raw.join('|'), tag`x` !== s1].join(',');
+        return out;
+    )js" + "/*" + std::string(70 * 1024, '.') + "*/";  // past the size from which functions are left to compile
+    script::ModuleInfo info;
+    const script::Assembly eager = a.compileModule(source, "eager.js", info, {"exports"}, script::Language::JavaScript, false);
+    const std::vector<std::uint8_t> image = eager.serialize();
+    const script::Assembly lazy = a.compileModule(source, "eager.js", info, {"exports"});
+    // The whole program is in the eager image: more than the lazy one holds.
+    CHECK(image.size() > lazy.serialize().size());
+    js::Value expected = a.run(lazy).call({a.object()});
+    a.runJobs();
+
+    js::Context b;
+    script::Assembly loaded = b.loadImage(image.data(), image.size(), source, "eager.js");
+    CHECK(bool(loaded));
+    js::Value got = b.run(loaded).call({b.object()});
+    b.runJobs();
+    CHECK_EQ(got.toJson(), expected.toJson());
+    CHECK_EQ(got.get("tagged").toString(), std::string("true,true,true,3,a,b\n,c,a|b\\n|c,true"));
+}
+
+TEST(lazyFunctionsOnOneLongLineKeepTheirColumns)
+{
+    js::Context a;
+    if (!vmCore(a))
+        return;
+    // A minified program: everything on one line, functions compiled at their first call. The later ones find where
+    // the line starts from the earlier ones (`VM::lazyLines`); their columns are those of a compile of the whole.
+    std::string line;
+    for (int i = 0; i < 600; ++i)
+        line += "function f" + std::to_string(i) + "(a){if(a)throw new Error('e'+a);return a+" + std::to_string(i) +
+                "+'                                                                                                    ';}";
+    line += "const at=[];for(const k of [3,200,399,5]){try{this['f'+k]?0:0;eval;}catch(e){}}";
+    line += "for(const f of [f3,f200,f399,f5]){try{f(1)}catch(e){at.push(e.stack.split('\\n')[1].trim())}}return at.join(';');";
+    script::ModuleInfo info;
+    const std::string lazyColumns = a.run(a.compileModule(line, "long.js", info, {"exports"})).call({a.object()}).toString();
+    js::Context b;
+    const std::string eagerColumns =
+        b.run(b.compileModule(line, "long.js", info, {"exports"}, script::Language::JavaScript, false)).call({b.object()}).toString();
+    CHECK_EQ(lazyColumns, eagerColumns);
+    CHECK(line.size() > 64 * 1024);  // functions are left to compile from that size (`lazyEligible`)
+    CHECK(lazyColumns.find("long.js:1:") != std::string::npos);
 }

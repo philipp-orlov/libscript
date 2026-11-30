@@ -20,9 +20,9 @@ namespace vm {
 
 struct VM;
 
-/// Append the image of `code` (a block `compileProgram` made, not yet run) to `out`. False, with `out` as it was, when
-/// the code holds what an image cannot: a direct `eval`, or the strings of a tagged template.
-bool writeImage(const CodeBlock& code, std::vector<std::uint8_t>& out);
+/// Append the image of `code` (a block `compileProgram` made in `vm`, not yet run) to `out`. False, with `out` as it
+/// was, when the code holds what an image cannot: a direct `eval`.
+bool writeImage(VM& vm, const CodeBlock& code, std::vector<std::uint8_t>& out);
 
 /// The block of an image, with one count the caller owns. Null when the bytes are not an image of this build, or not of
 /// `source` (the text `writeImage`'s program was compiled from).

@@ -77,10 +77,12 @@ public:
     /// same name itself.
     NodePtr parseModule(ModuleSyntax& out, const std::vector<String>& scriptParams);
     /// The function whose text starts at byte `start`, on line `line`, parsed again on its own: a plain function needs
-    /// nothing of what is around it.
-    NodePtr parseFunctionAt(std::uint32_t start, std::uint32_t line, bool isDeclaration);
+    /// nothing of what is around it. `lineStart`, when known, is where the line starts (`Lexer::seek`).
+    NodePtr parseFunctionAt(std::uint32_t start, std::uint32_t line, bool isDeclaration, std::size_t lineStart = std::size_t(-1));
     /// The arrow function whose text starts at byte `start`, parsed again on its own: its parameters and a body in braces.
-    NodePtr parseArrowAt(std::uint32_t start, std::uint32_t line);
+    NodePtr parseArrowAt(std::uint32_t start, std::uint32_t line, std::size_t lineStart = std::size_t(-1));
+    /// After `parseFunctionAt` or `parseArrowAt`: where the function's first line starts, for the next function on it.
+    std::size_t seekLineStart() const noexcept { return seekLineStart_; }
     /// A regular expression literal is then taken as its text, with no check of the pattern. For a caller that only
     /// prints the source again (the bundler): the check compiles the pattern, case tables and all, and the program
     /// that runs the output checks it anyway. A file of 9 MB with some thousands of literals spent 5% there.
@@ -218,6 +220,7 @@ private:
 
     Lexer lexer_;
     Token cur_;
+    std::size_t seekLineStart_ = std::size_t(-1);
     /// The next token into `cur_`; nodes made from now on take its column.
     void lexNext(bool regexAllowed)
     {

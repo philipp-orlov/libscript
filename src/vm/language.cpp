@@ -41,7 +41,7 @@ struct Program : CompiledUnit
             vm->releaseCode(code);
     }
     std::size_t imageSize() const noexcept override { return code ? code->code.size() * sizeof(Ins) : 0; }
-    bool writeImage(std::vector<std::uint8_t>& out) const override { return code && vm::writeImage(*code, out); }
+    bool writeImage(std::vector<std::uint8_t>& out) const override { return code && vm::writeImage(*vm, *code, out); }
 };
 
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -53,7 +53,7 @@ void throughImage(VM& vm, CodeBlock*& code, std::string_view name)
     if (!on || *on != '1' || !code->source)
         return;
     std::vector<std::uint8_t> image;
-    if (!writeImage(*code, image))
+    if (!writeImage(vm, *code, image))
         return;
     CodeBlock* read = readImage(vm, image.data(), image.size(), name, code->source);
     if (!read)
@@ -87,7 +87,8 @@ std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_vi
 
 /// `Context::compileModule` for both languages: the module made into one function (`dyn::Parser::parseModule`).
 std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view source, std::string_view name,
-                                              const std::vector<std::string>& scriptParams, ModuleInfo& info, bool typescript)
+                                              const std::vector<std::string>& scriptParams, ModuleInfo& info, bool typescript,
+                                              bool lazy)
 {
     VM& vm = ctx.vm();
     dyn::Parser parser(source, std::string(name), typescript);
@@ -117,7 +118,7 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
     unit->context = &ctx;
     unit->alive = ctx.alive;
     unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, std::make_shared<const std::string>(source), /*lazy=*/true, typescript);
+    unit->code = compileProgram(vm, *tree, name, std::make_shared<const std::string>(source), lazy, typescript);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     throughImage(vm, unit->code, name);
 #endif
@@ -126,16 +127,16 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
 }
 
 std::shared_ptr<CompiledUnit> compileJavaScriptModule(ContextImpl& ctx, std::string_view source, std::string_view name,
-                                                      const std::vector<std::string>& scriptParams, ModuleInfo& info)
+                                                      const std::vector<std::string>& scriptParams, ModuleInfo& info, bool lazy)
 {
-    return compileModuleIn(ctx, source, name, scriptParams, info, false);
+    return compileModuleIn(ctx, source, name, scriptParams, info, false, lazy);
 }
 
 #if SCRIPT_VM_LANG_TYPESCRIPT
 std::shared_ptr<CompiledUnit> compileTypeScriptModule(ContextImpl& ctx, std::string_view source, std::string_view name,
-                                                      const std::vector<std::string>& scriptParams, ModuleInfo& info)
+                                                      const std::vector<std::string>& scriptParams, ModuleInfo& info, bool lazy)
 {
-    return compileModuleIn(ctx, source, name, scriptParams, info, true);
+    return compileModuleIn(ctx, source, name, scriptParams, info, true, lazy);
 }
 #endif
 

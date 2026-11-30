@@ -37,7 +37,7 @@ program and then behaves differently from its language.
   TypeScript assembly on the vm core gives an image that `Context::loadImage`
   reads in the same build of the library, with the source text at hand
   ([compilation.md](compilation.md)). It throws `Error(NotSupported)` for a
-  program with a direct `eval` or a tagged template, on the dynamic engine,
+  program with a direct `eval`, on the dynamic engine,
   and for Python. C and C++ programs, being typed, have the portable image.
 * **An engine's first use pays for its runtime.** The C# type table, or the
   JavaScript intrinsics (about 230 objects), are built by the first compile in

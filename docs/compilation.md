@@ -59,15 +59,21 @@ if (!loaded)
    and positions. A function that the compiler left for its first call stays
    a stub: it reads its text from `source` then. Give `loadImage` the text the
    image was made from.
-3. An image is for the build that wrote it. `loadImage` returns an empty
+3. Pass `lazy` false to `compileModule` to compile every function at once.
+   The image then holds the whole program, and nothing is parsed when it runs
+   (pechka's `build --compile`: the TypeScript compiler, 9 MB, starts in 78 ms
+   in place of 0.74 s). It costs a larger image and the code of functions that
+   never run.
+4. An image is for the build that wrote it. `loadImage` returns an empty
    assembly for bytes of another build (the instruction set differs), for
    another source text (a hash of the text is in the image), and for bytes that
    are cut short or not an image. Compile the source then.
-4. `serialize()` throws `Error(NotSupported)` for a program with a direct
-   `eval` or a tagged template, and for a program of the dynamic engine.
-5. A module's `ModuleInfo` is not in the image. Keep it with the image if the
+5. `serialize()` throws `Error(NotSupported)` for a program with a direct
+   `eval`, and for a program of the dynamic engine. A tagged template's
+   strings are in the image.
+6. A module's `ModuleInfo` is not in the image. Keep it with the image if the
    module has imports or exports.
-6. `SCRIPT_VM_IMAGE=1` (builds with `SCRIPT_JIT_ENV_OVERRIDE`) runs every
+7. `SCRIPT_VM_IMAGE=1` (builds with `SCRIPT_JIT_ENV_OVERRIDE`) runs every
    program from an image written and read back at once: the test suites and
    the fuzzers then run through `src/vm/image.cpp`.
 

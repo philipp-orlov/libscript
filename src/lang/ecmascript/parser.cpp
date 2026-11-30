@@ -904,19 +904,21 @@ NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& script
     return program;
 }
 
-NodePtr Parser::parseFunctionAt(std::uint32_t start, std::uint32_t line, bool isDeclaration)
+NodePtr Parser::parseFunctionAt(std::uint32_t start, std::uint32_t line, bool isDeclaration, std::size_t lineStart)
 {
-    lexer_.seek(start, line);
+    lexer_.seek(start, line, lineStart);
     prevEnd_ = start;
     lexNext(false);
+    seekLineStart_ = lexer_.knownLineStart(line);
     return functionExpression(isDeclaration);
 }
 
-NodePtr Parser::parseArrowAt(std::uint32_t start, std::uint32_t line)
+NodePtr Parser::parseArrowAt(std::uint32_t start, std::uint32_t line, std::size_t lineStart)
 {
-    lexer_.seek(start, line);
+    lexer_.seek(start, line, lineStart);
     prevEnd_ = start;
     lexNext(false);
+    seekLineStart_ = lexer_.knownLineStart(line);
     NodePtr n = assignment();
     if (n->kind != NK::ArrowExpr)
         fail("an arrow function was expected");

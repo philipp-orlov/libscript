@@ -738,6 +738,16 @@ struct VM : EngineRuntime
     /// was found to have them still (`promisePristine`).
     JSValue promiseThen = JSValue::undefined(), promiseSpecies = JSValue::undefined();
     JSValue promiseResolveFn = JSValue::undefined();  ///< `Promise.resolve` as made (Promise.all's way with no functions)
+    /// `compileLazy`: the last lines that functions compiled later were on, by source, and where each line starts. A
+    /// minified source puts thousands of functions on a few lines of megabytes; each looked back to its line's start.
+    struct LazyLine
+    {
+        std::weak_ptr<const std::string> source;
+        std::uint32_t line = 0;
+        std::size_t start = 0;
+    };
+    LazyLine lazyLines[8];
+    std::uint32_t lazyLineNext = 0;  ///< the entry of `lazyLines` written next
     JSValue promiseWithResolversFn = JSValue::undefined();  ///< `Promise.withResolvers` as made (`Op::JNotBuiltin` 0)
     /// The built-in function `Op::JNotBuiltin` names by `which`.
     JSValue builtinFor(std::uint32_t which) const noexcept { return which == 0 ? promiseWithResolversFn : JSValue::undefined(); }

@@ -17,7 +17,7 @@ namespace vm {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x494A534Cu;  // "LSJI"
-constexpr std::uint32_t kFormat = 2;
+constexpr std::uint32_t kFormat = 3;
 
 /// A number that changes when the instruction set does: an image is for the build that wrote it.
 constexpr std::uint64_t opsHash() noexcept
@@ -33,11 +33,12 @@ constexpr std::uint64_t opsHash() noexcept
     return h;
 }
 
-enum : std::uint8_t { kConstBits = 0, kConstString = 1, kConstBigInt = 2 };
+enum : std::uint8_t { kConstBits = 0, kConstString = 1, kConstBigInt = 2, kConstTemplate = 3 };
 
 struct Writer
 {
     std::vector<std::uint8_t>& out;
+    VM& vm;
 
     void raw(const void* p, std::size_t n)
     {
@@ -112,8 +113,31 @@ bool writeBlock(Writer& w, const CodeBlock& b)
             w.u8(kConstBigInt);
             w.text(asString(digits)->text());
             release(digits);
+        } else if (isArray(v)) {
+            // The frozen array of a tagged template (`NK::TemplateObject`): each piece as written and cooked.
+            VM& vm = w.vm;
+            const auto* cooked = static_cast<const JSArray*>(static_cast<const void*>(v.asCell()));
+            Key rawKey = vm.internKey(std::string_view("raw"));
+            const JSValue* rawSlot = const_cast<JSArray*>(cooked)->findOwn(vm, rawKey);
+            detail::decRef(rawKey);
+            if (!rawSlot || !isArray(*rawSlot))
+                return false;
+            const auto* raw = static_cast<const JSArray*>(static_cast<const void*>(rawSlot->asCell()));
+            if (raw->length != cooked->length)
+                return false;
+            w.u8(kConstTemplate);
+            w.var(cooked->length);
+            for (std::uint32_t k = 0; k < cooked->length; ++k) {
+                const JSValue c = cooked->get(k), r = raw->get(k);
+                if (!isString(r) || !(isString(c) || c.isUndefined()))
+                    return false;
+                w.u8(isString(c) ? 1 : 0);
+                if (isString(c))
+                    w.text(asString(c)->text());
+                w.text(asString(r)->text());
+            }
         } else {
-            return false;  // the array of a tagged template
+            return false;
         }
     }
     w.var(std::uint32_t(b.atoms.size()));
@@ -307,6 +331,36 @@ CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_pt
             if (!r.text(scratch))
                 return fail();
             b->consts.push_back(fromValue(vm, vm.ctx.str(StringView(scratch))));
+        } else if (tag == kConstTemplate) {
+            // As the compiler makes it: two frozen arrays, the second the first's `raw`.
+            const std::uint32_t n = r.count(2);
+            JSArray* cooked = vm.newArray(vm.protos.array, 0, n);
+            const JSValue handle = toJSValue(cooked);
+            JSArray* raw = vm.newArray(vm.protos.array, 0, n);
+            const JSValue rawHandle = toJSValue(raw);
+            bool good = r.ok;
+            for (std::uint32_t k = 0; good && k < n; ++k) {
+                const bool hasCooked = r.u8() != 0;
+                if (hasCooked) {
+                    good = r.text(scratch);
+                    cooked->append(vm, good ? fromValue(vm, vm.ctx.str(StringView(scratch))) : JSValue::undefined());
+                } else {
+                    cooked->append(vm, JSValue::undefined());
+                }
+                good = good && r.text(scratch);
+                if (good)
+                    raw->append(vm, fromValue(vm, vm.ctx.str(StringView(scratch))));
+            }
+            for (JSArray* a : {cooked, raw}) {
+                a->h.flags |= cellflags::kFrozen | cellflags::kNotExtensible;
+                a->packed = 0;
+            }
+            Key rawKey = vm.internKey(std::string_view("raw"));
+            cooked->putOwn(vm, rawKey, rawHandle, 0);
+            detail::decRef(rawKey);
+            b->consts.push_back(handle);
+            if (!good || !r.ok)
+                return fail();
         } else if (tag == kConstBigInt) {
             bool ok = false;
             if (!r.text(scratch))
@@ -412,10 +466,10 @@ CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_pt
 
 }  // namespace
 
-bool writeImage(const CodeBlock& code, std::vector<std::uint8_t>& out)
+bool writeImage(VM& vm, const CodeBlock& code, std::vector<std::uint8_t>& out)
 {
     const std::size_t before = out.size();
-    Writer w{out};
+    Writer w{out, vm};
     w.u32(kMagic);
     w.u32(kFormat);
     w.u64(opsHash());

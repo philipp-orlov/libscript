@@ -318,9 +318,12 @@ public:
                      Language language = Language::Auto);
     Assembly compileFile(const std::string& path, Language language = Language::Auto);
     /// Compile `source` as an ES module, or as a script in a function (see `ModuleInfo`). JavaScript and TypeScript (not
-    /// checked) on the vm core. Running the assembly gives the module's function.
+    /// checked) on the vm core. Running the assembly gives the module's function. `lazy` false compiles every function
+    /// now, not at its first call: for an image of the whole program (`Assembly::serialize`), which then starts with no
+    /// parse at all.
     Assembly compileModule(std::string_view source, std::string_view name, ModuleInfo& info,
-                           const std::vector<std::string>& scriptParams = {}, Language language = Language::Auto);
+                           const std::vector<std::string>& scriptParams = {}, Language language = Language::Auto,
+                           bool lazy = true);
     /// Read back the image `Assembly::serialize` wrote of a JavaScript program or module function (vm core): no parse and
     /// no compile. `source` is the text the program was compiled from; a function left to compile reads it at its first
     /// call. An empty assembly when the bytes are not an image of this build of the library, or not of `source`: compile

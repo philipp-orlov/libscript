@@ -83,7 +83,8 @@ struct LanguageInfo
     void (*declare)(ContextImpl& rt, std::string_view declarations) = nullptr;
     /// `Context::compileModule`; null when the language has no modules.
     std::shared_ptr<CompiledUnit> (*compileModule)(ContextImpl& rt, std::string_view source, std::string_view name,
-                                                   const std::vector<std::string>& scriptParams, ModuleInfo& info) = nullptr;
+                                                   const std::vector<std::string>& scriptParams, ModuleInfo& info,
+                                                   bool lazy) = nullptr;
     /// `Context::loadImage`; null when the language has no image. Returns null for bytes that are not an image of this
     /// build and of `source`.
     std::shared_ptr<CompiledUnit> (*loadImage)(ContextImpl& rt, const void* data, std::size_t bytes, std::string_view source,

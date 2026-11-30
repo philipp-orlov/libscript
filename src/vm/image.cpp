@@ -89,7 +89,9 @@ bool writeBlock(Writer& w, const CodeBlock& b)
     w.var(b.length);
     w.u8(b.constructor ? 1 : 0);
     // A body not read yet (`readImage` with `lazy`) is still in this format: its bytes go as they are.
-    w.var(b.imageBody ? b.flags & ~std::uint32_t(CodeBlock::kLazy) : b.flags);
+    // `kNoThis` is what the baseline code found, not what the compiler wrote: an image is the same before and after a run.
+    const std::uint32_t written = b.flags & ~std::uint32_t(CodeBlock::kNoThis);
+    w.var(b.imageBody ? written & ~std::uint32_t(CodeBlock::kLazy) : written);
     w.var(b.nparams);
     w.var(b.nregs);
     w.var(b.srcStart);

@@ -586,3 +586,24 @@ TEST(manyViewsOnOneBuffer)
                  " n += v.length; } const keep = [b.subarray(1, 2), b.subarray(2, 4)]; b[1] = 7; n + ' ' + keep[0][0] + ' ' + keep[1].length"),
              std::string("4900000 7 2"));
 }
+
+TEST(promiseAllWithoutElementFunctionsWhereNothingSeesThem)
+{
+    // Promise.all and allSettled of plain promises and values take internal reactions; a `then` or `Promise.resolve`
+    // replaced, or a subclass, sees the element functions as before.
+    js::Context ctx;
+    ctx.eval("var log = [], ps = [];"
+             "for (let i = 0; i < 100000; i++) ps.push(i % 3 ? Promise.resolve(i) : i);"
+             "Promise.all(ps).then(v => log.push('big' + v.length + ':' + v[99999]));"
+             "let late; const pending = new Promise(r => { late = r; });"
+             "Promise.allSettled([pending, Promise.reject(1)]).then(v => log.push('late' + v.map(e => e.status).join()));"
+             "const odd = Promise.resolve(5); odd.then = function (f, r) { log.push('own then'); return Promise.prototype.then.call(this, f, r); };"
+             "Promise.all([odd]).then(v => log.push('odd' + v));"
+             "class Sub extends Promise {} Sub.all([1, Sub.resolve(2)]).then(v => log.push('sub' + v + (this instanceof Object)));"
+             "const keep = Promise.resolve; Promise.resolve = function (v) { log.push('resolve'); return keep.call(this, v); };"
+             "Promise.all([3]).then(v => log.push('patched' + v)); Promise.resolve = keep;"
+             "late(4);");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("log.join(' ')").toString(),
+             std::string("own then resolve big100000:99999 odd5 sub1,2true patched3 latefulfilled,rejected"));  // as JSC
+}

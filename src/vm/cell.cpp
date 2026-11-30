@@ -1586,7 +1586,8 @@ void VM::releaseRoots() noexcept
     release(arraySpecies);
     arraySpecies = JSValue::undefined();
     release(promiseSpecies);
-    promiseThen = promiseSpecies = JSValue::undefined();
+    release(promiseResolveFn);
+    promiseThen = promiseSpecies = promiseResolveFn = JSValue::undefined();
     release(arrayConstructor);
     release(legacyInput);
     legacyInput = JSValue::undefined();

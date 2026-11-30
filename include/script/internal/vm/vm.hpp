@@ -737,6 +737,7 @@ struct VM : EngineRuntime
     /// `Promise.prototype.then` and the slot of `Promise[Symbol.species]` as made, and where `globalEpoch` was when the language
     /// was found to have them still (`promisePristine`).
     JSValue promiseThen = JSValue::undefined(), promiseSpecies = JSValue::undefined();
+    JSValue promiseResolveFn = JSValue::undefined();  ///< `Promise.resolve` as made (Promise.all's way with no functions)
     std::uint32_t promiseEpoch = ~0u;
     /// The root shape of a promise of `protos.promise` (three slots), which lives as long as that prototype: found once.
     Shape* promiseRoot = nullptr;

@@ -403,6 +403,7 @@ JSValue promiseResolve(VM& vm, JSValue v)
 
 void asyncResume(VM& vm, JSValue generator, JSValue promise, int mode, JSValue sent);
 void asyncGenStep(VM& vm, JSValue outer, int mode, JSValue sent);
+void combinatorValue(VM& vm, JSValue recordValue, std::uint32_t bits, bool fulfilled, JSValue x);
 
 void runJob(VM& vm, const MicroJob& job)
 {
@@ -452,6 +453,11 @@ void runJob(VM& vm, const MicroJob& job)
         case 7:
             // a: an async generator object, c: what the promise it awaited settled with.
             asyncGenStep(vm, job.a, job.kind - 6, job.c);
+            return;
+        case 8:
+        case 9:
+            // a: the record of a Promise.all or allSettled, b: the element's bits, c: its value or reason.
+            combinatorValue(vm, job.a, std::uint32_t(job.b.asInt32()), job.kind == 8, job.c);
             return;
         case 2: {
             // a: the promise, b: the thenable, c: its `then`.
@@ -800,6 +806,48 @@ void closeAfterThrow(VM& vm, JSValue iterator)
 
 /// What a combinator shares among the functions it hands out: `[values, remaining, capability record]`, a function per
 /// element, and one flag per element (or per pair, for allSettled).
+/// What a value of Promise.all or allSettled does when it is in (`fulfilled` false: its rejection): the steps of the
+/// element function of `combinatorElement`, for an internal reaction (job 8 and 9), which runs once and needs no flag.
+/// `bits`: bit 0 unused, bits 1-2 the mode, the rest the index.
+void combinatorValue(VM& vm, JSValue recordValue, std::uint32_t bits, bool fulfilled, JSValue x)
+{
+    auto* record = static_cast<JSArray*>(asObject(recordValue));
+    auto* cap = static_cast<JSArray*>(asObject(record->at(2)));
+    const int mode = int((bits >> 1) & 3);
+    const std::uint32_t index = bits >> 3;
+    if (mode == 0 && !fulfilled) {
+        JSValue r = vm.call(cap->at(2), JSValue::undefined(), &x, 1);
+        if (r.isException())
+            release(takeException(vm));
+        else
+            release(r);
+        return;
+    }
+    auto* values = static_cast<JSArray*>(asObject(record->at(0)));
+    if (mode == 1) {
+        JSObject* o = vm.newObject(vm.protos.object);
+        Handle keep = Handle::adopt(toJSValue(o));
+        value(vm, o, "status", makeString(vm, std::string_view(fulfilled ? "fulfilled" : "rejected")), attr::kDefault);
+        retain(x);
+        value(vm, o, fulfilled ? "value" : "reason", x, attr::kDefault);
+        retain(keep.get());
+        values->setAt(vm, index, keep.get());
+    } else {
+        retain(x);
+        values->setAt(vm, index, x);
+    }
+    const double remaining = record->at(1).asNumber() - 1;
+    record->setAt(vm, 1, JSValue::boxNumber(remaining));
+    if (remaining != 0)
+        return;
+    const JSValue all = toJSValue(values);
+    JSValue r = vm.call(cap->at(1), JSValue::undefined(), &all, 1);
+    if (r.isException())
+        release(takeException(vm));
+    else
+        release(r);
+}
+
 NATIVE(combinatorElement)
 {
     UNUSED();
@@ -914,6 +962,27 @@ NATIVE(promiseCombinator)
             return cap.promise.take();
         }
         Handle element = Handle::adopt(v);
+        // Promise.all and allSettled of %Promise%, with Promise.resolve and the element's `then` as made: nothing can see
+        // the element functions, so none are made. The element's promise gets an internal reaction (jobs 8 and 9), and a
+        // value that is no object is in at once (`Promise.resolve` of it is fulfilled, and its `then` queues the job).
+        if (mode <= 1 && self.bits == vm.promiseCtor.bits && promiseResolve.get().bits == vm.promiseResolveFn.bits &&
+            (!isObject(v) || promisePristine(vm, v))) {
+            values->append(vm, JSValue::undefined());
+            record->setAt(vm, 1, JSValue::boxNumber(record->at(1).asNumber() + 1));
+            const JSValue bits = JSValue::int32(std::int32_t((index << 3) | (std::uint32_t(mode) << 1)));
+            ++index;
+            PromiseData* d = isObject(v) ? dataOf(v) : nullptr;
+            if (d && d->state == PromiseData::Pending) {
+                d->handled = true;
+                d->add(Reaction{Handle::retained(bits), Handle::retained(recordKeep.get()), Handle(), 8});
+            } else if (d) {
+                d->handled = true;
+                vm.enqueueJob(d->state == PromiseData::Fulfilled ? 8 : 9, recordKeep.get(), bits, d->result);
+            } else {
+                vm.enqueueJob(8, recordKeep.get(), bits, v);
+            }
+            continue;
+        }
         JSValue nextPromise = vm.call(promiseResolve.get(), self, &v, 1);
         if (nextPromise.isException()) {
             closeAfterThrow(vm, iterator.get());
@@ -1337,6 +1406,12 @@ void installPromise(VM& vm)
     method(vm, proto, "finally", promiseFinally, 1);
     proto->putOwn(vm, vm.atoms.symToStringTag, makeString(vm, std::string_view("Promise")), attr::kConfigurable);
     method(vm, ctor, "resolve", promiseResolveStatic, 1);
+    {
+        Key resolveKey = vm.internKey(std::string_view("resolve"));
+        vm.promiseResolveFn = *ctor->findOwn(vm, resolveKey);
+        retain(vm.promiseResolveFn);
+        detail::decRef(resolveKey);
+    }
     method(vm, ctor, "reject", promiseRejectStatic, 1);
     method(vm, ctor, "all", promiseCombinator, 1, reinterpret_cast<void*>(0));
     method(vm, ctor, "allSettled", promiseCombinator, 1, reinterpret_cast<void*>(1));

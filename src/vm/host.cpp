@@ -788,15 +788,43 @@ Value makeRecord(ContextImpl& ctx, const Value* keys, const Value* values, std::
 {
     VM& vm = ctx.vm();
     Locked lock(ctx);
-    Handle keep = Handle::adopt(toJSValue(vm.newObject(vm.protos.object)));
+    // A new plain object: each member is its own data property at once (no look up the prototypes for a setter).
+    // Its slots are in the cell (as an object literal's are): no block of slots beside it.
+    JSObject* o = vm.newObject(vm.protos.object, std::uint8_t(std::min<std::size_t>(count, 24)));
+    Handle keep = Handle::adopt(toJSValue(o));
     for (std::size_t i = 0; i < count; ++i) {
         Handle name = Handle::adopt(fromValue(vm, keys[i]));
         Key k = toPropertyKey(vm, name.get());
         if (!k)
             raisePending(vm);
-        store(vm, keep.get(), k, values[i]);
+        o->putOwn(vm, k, fromValue(vm, values[i]), attr::kWritable | attr::kEnumerable | attr::kConfigurable);
+        detail::decRef(k);
     }
     return toValue(vm, keep.get());
+}
+
+Value makeRecordLike(ContextImpl& ctx, const Value& like, const Value* values, std::size_t count)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    Handle model = Handle::adopt(fromValue(vm, like));
+    constexpr std::size_t kMost = 24;  // makeRecord's slots in the cell
+    if (!isObject(model.get()) || count == 0 || count > kMost)
+        return Value::undefined();
+    JSObject* m = asObject(model.get());
+    // makeRecord's object, as it left it: a plain object of exactly these properties, all in the cell.
+    if (m->cls() != ObjClass::Plain || m->slots || m->h.aux != count || m->isDictionary(vm) || m->shapeOf(vm)->count != count)
+        return Value::undefined();
+    // The values first: nothing is made between the new cell and its last slot.
+    JSValue held[kMost];
+    for (std::size_t i = 0; i < count; ++i)
+        held[i] = fromValue(vm, values[i]);
+    auto* o = static_cast<JSObject*>(vm.allocCell(JSObject::bytesFor(std::uint8_t(count)), Kind::Object, ObjClass::Plain, std::uint8_t(count)));
+    o->h.shape = m->h.shape;
+    o->slots = nullptr;
+    for (std::size_t i = 0; i < count; ++i)
+        o->inl()[i] = held[i];
+    return adopt(vm, toJSValue(o));
 }
 
 bool elements(const Value& v, Value* out, std::uint32_t max, std::uint32_t* length)

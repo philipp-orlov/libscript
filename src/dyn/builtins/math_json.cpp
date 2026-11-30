@@ -621,7 +621,7 @@ bool stringifyValue(Runtime& rt, const Value& v, const Value& replacer, const St
     // also what bounds the depth of a legitimate, very deep value.
     const void* const self = asArray(v) ? static_cast<const void*>(asArray(v)) : static_cast<const void*>(asObject(v));
     if (std::find(path.begin(), path.end(), self) != path.end())
-        throwError(rt, ErrorCode::TypeError, "Converting circular structure to JSON");
+        throwError(rt, ErrorCode::TypeError, "JSON.stringify cannot serialize cyclic structures.");
     if (path.size() >= kMaxJsonDepth || nativeStackLow())
         throwError(rt, ErrorCode::RangeError, "JSON value is nested too deeply");
     struct Open

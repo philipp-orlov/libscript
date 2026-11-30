@@ -2700,7 +2700,7 @@ int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std
     if (const int leaf = jsonLeaf(j, v))
         return leaf;
     if (isBigInt(v)) {
-        typeError(vm, "Do not know how to serialize a BigInt");
+        typeError(vm, "JSON.stringify cannot serialize BigInt.");
         return 0;
     }
     if (!isObject(v) || isFunction(v))
@@ -2709,7 +2709,7 @@ int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std
     JSObject* o = asObject(v);
     for (JSObject* seen : j.stack)
         if (seen == o) {
-            typeError(vm, "Converting circular structure to JSON");
+            typeError(vm, "JSON.stringify cannot serialize cyclic structures.");
             return 0;
         }
     if (j.stack.size() >= 1000) {

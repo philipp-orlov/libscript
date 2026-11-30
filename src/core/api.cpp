@@ -1927,6 +1927,15 @@ Value Context::object(const Value* keys, const Value* values, std::size_t count)
     return out;
 }
 
+Value Context::objectLike(const Value& like, const Value* values, std::size_t count)
+{
+#if SCRIPT_VM
+    if (impl_->core() == Context::Options::Core::Vm)
+        return vm::host::makeRecordLike(*impl_, like, values, count);
+#endif
+    return Value::undefined();
+}
+
 Value Context::array(std::size_t reserve)
 {
 #if SCRIPT_VM

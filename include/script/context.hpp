@@ -403,6 +403,10 @@ public:
     /// one call, for a native that makes many rows.
     Value array(const Value* items, std::size_t count);
     Value object(const Value* keys, const Value* values, std::size_t count);
+    /// A new object with the property names of `like` and these values, in the order `like` got its names: `like`
+    /// is an object from the call above with `count` names, kept by the caller (one for all rows of a result). The
+    /// names are not looked at again. Returns undefined when `like` is no such object: make the row the other way.
+    Value objectLike(const Value& like, const Value* values, std::size_t count);
     /// A JavaScript function that runs C++.
     Value function(std::string_view name, NativeFunction fn, int arity = 0);
     /// Wrap any C++ callable as a JavaScript function, converting arguments

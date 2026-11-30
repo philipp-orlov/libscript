@@ -199,6 +199,39 @@ TEST(objectsAreBuiltAndInspectedFromCpp)
     CHECK(!config.hasOwn("name"));
 }
 
+TEST(rowsTakeTheShapeOfAModelObject)
+{
+    // Context::objectLike: many rows with one object's property names, each its own object.
+    js::Context ctx;
+    const js::Value keys[3] = {ctx.str("id"), ctx.str("name"), ctx.str("score")};
+    const js::Value blank[3] = {js::Value::undefined(), js::Value::undefined(), js::Value::undefined()};
+    const js::Value like = ctx.object(keys, blank, 3);
+    js::Value rows = ctx.array();
+    for (int i = 0; i < 20000; ++i) {
+        const js::Value cells[3] = {js::Value(double(i)), ctx.text("name" + std::to_string(i)), js::Value(i * 0.5)};
+        const js::Value row = ctx.objectLike(like, cells, 3);
+        CHECK(!row.isUndefined());
+        rows.push(row);
+    }
+    ctx.global().set("rows", rows);
+    CHECK_EQ(ctx.eval("JSON.stringify(rows[7])").toString(), std::string("{\"id\":7,\"name\":\"name7\",\"score\":3.5}"));
+    CHECK_EQ(ctx.eval("let s = 0; for (const r of rows) s += r.id + r.score + r.name.length; s").toDouble(),
+             19999.0 * 20000 / 2 * 1.5 + (10 * 5 + 90 * 6 + 900 * 7 + 9000 * 8 + 10000 * 9));
+    // A row is an object of its own: a change of one, or of its shape, leaves the others and the model.
+    CHECK_EQ(ctx.eval("rows[1].extra = 1; delete rows[2].name; rows[3].id = 'x'; Object.keys(rows[4]).join() + Object.keys(rows[2]).join() + rows[5].id")
+                 .toString(),
+             std::string("id,name,scoreid,score5"));
+    CHECK_EQ(like.keys().size(), 3u);
+    // No such model: the caller makes the row by its names.
+    CHECK(ctx.objectLike(like, blank, 2).isUndefined());
+    CHECK(ctx.objectLike(ctx.object(), blank, 3).isUndefined());
+    CHECK(ctx.objectLike(js::Value(1.0), blank, 3).isUndefined());
+    like.get("id");
+    js::Value grown = ctx.object(keys, blank, 3);
+    grown.set("more", 1);
+    CHECK(ctx.objectLike(grown, blank, 3).isUndefined());
+}
+
 TEST(accessorsBridgeToCppCallbacks)
 {
     js::Context ctx;

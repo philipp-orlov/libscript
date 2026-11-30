@@ -748,6 +748,9 @@ struct VM : EngineRuntime
     };
     LazyLine lazyLines[8];
     std::uint32_t lazyLineNext = 0;  ///< the entry of `lazyLines` written next
+    /// Image bytes that stubs read at their first call (`readImage` with `lazy`) and that the VM keeps; bytes the host
+    /// keeps for as long as the VM lives are not here.
+    std::vector<std::shared_ptr<const void>> imageBytes;
     JSValue promiseWithResolversFn = JSValue::undefined();  ///< `Promise.withResolvers` as made (`Op::JNotBuiltin` 0)
     /// The built-in function `Op::JNotBuiltin` names by `which`.
     JSValue builtinFor(std::uint32_t which) const noexcept { return which == 0 ? promiseWithResolversFn : JSValue::undefined(); }

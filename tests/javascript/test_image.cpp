@@ -171,3 +171,33 @@ TEST(lazyFunctionsOnOneLongLineKeepTheirColumns)
     CHECK(line.size() > 64 * 1024);  // functions are left to compile from that size (`lazyEligible`)
     CHECK(lazyColumns.find("long.js:1:") != std::string::npos);
 }
+
+TEST(imageReadAtFirstCallRunsAsTheSourceDoes)
+{
+    js::Context a;
+    if (!vmCore(a))
+        return;
+    // Every function compiled, so each one is in the image; read with `bytesStay`, each is read at its first call.
+    const std::string source = programText() + "\nreturn out;";
+    script::ModuleInfo info;
+    const script::Assembly compiled = a.compileModule(source, "lazy-image.js", info, {"exports"}, script::Language::Auto,
+                                                      /*lazy=*/false);
+    const std::vector<std::uint8_t> image = compiled.serialize();
+    CHECK(!image.empty());
+    js::Value expected = a.run(compiled).call({a.object()});
+    a.runJobs();
+
+    js::Context b;
+    script::Assembly loaded = b.loadImage(image.data(), image.size(), source, "lazy-image.js", /*bytesStay=*/true);
+    CHECK(bool(loaded));
+    js::Value got = b.run(loaded).call({b.object()});
+    b.runJobs();
+    CHECK_EQ(got.toJson(), expected.toJson());
+    CHECK_EQ(got.get("filler").toInt(), 26 + 121);
+    // A program whose functions are not all read yet writes the same image again.
+    CHECK(loaded.serialize() == image);
+
+    // Each load reads the same bytes again, as a program of its own.
+    script::Assembly again = b.loadImage(image.data(), image.size(), source, "lazy-image.js", /*bytesStay=*/true);
+    CHECK_EQ(b.run(again).call({b.object()}).get("count").toInt(), 42);
+}

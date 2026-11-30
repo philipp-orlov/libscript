@@ -17,6 +17,7 @@
 #include "script/internal/vm/census.hpp"
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/compiler.hpp"
+#include "script/internal/vm/image.hpp"
 #include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/object.hpp"
 #include "script/internal/vm/operators.hpp"
@@ -5716,6 +5717,12 @@ bool VM::ensureCompiled(CodeBlock* c)
 {
     if (!(c->flags & CodeBlock::kLazy)) [[likely]]
         return true;
+    if (c->imageBody) {
+        if (readImageBody(*this, c))
+            return true;
+        throwError(ErrorCode::InvalidOperation, "the image of this function is damaged");
+        return false;
+    }
     try {
         compileLazy(*this, c);
     } catch (const Error& e) {

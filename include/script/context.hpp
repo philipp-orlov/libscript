@@ -327,8 +327,11 @@ public:
     /// Read back the image `Assembly::serialize` wrote of a JavaScript program or module function (vm core): no parse and
     /// no compile. `source` is the text the program was compiled from; a function left to compile reads it at its first
     /// call. An empty assembly when the bytes are not an image of this build of the library, or not of `source`: compile
-    /// the source then. A module's `ModuleInfo` is not in the image.
-    Assembly loadImage(const void* data, std::size_t bytes, std::string_view source, std::string_view name);
+    /// the source then. A module's `ModuleInfo` is not in the image. `bytesStay`: the bytes stay as they are for as long
+    /// as the context lives (static data, a file mapped for the process); each function is then read from them at its
+    /// first call, and the functions never called cost no time and no memory.
+    Assembly loadImage(const void* data, std::size_t bytes, std::string_view source, std::string_view name,
+                       bool bytesStay = false);
     /// Compile without throwing on diagnostics. An empty result means the
     /// program is good and `out`, if given, holds the assembly. A syntax
     /// error still throws, because there is no program to report on.

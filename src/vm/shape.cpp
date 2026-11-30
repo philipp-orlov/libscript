@@ -48,13 +48,27 @@ void Dictionary::rebuild()
 
 void Shape::buildTable()
 {
-    table.resize(count);
-    for (Shape* s = this; s->count; s = s->parent)
-        table[s->count - 1] = Entry{s->key, s->attrs};
-    lookup.reset(count);
-    for (std::uint32_t i = 0; i < count; ++i)
-        lookup.insert(base::hashPointer(table[i].key), i);
     flags |= kHasTable;
+    // The parent's table, when it ends at the parent: this shape's entry goes after it.
+    if (parent && parent->count + 1 == count && (parent->flags & kHasTable) && parent->table &&
+        parent->table->entries.size() == parent->count) {
+        table = parent->table;
+        table->entries.push_back(Entry{key, attrs});
+        if (table->lookup.insert(base::hashPointer(key), count - 1))
+            return;
+        // Full: larger, with every entry again (amortized, as a vector grows).
+        table->lookup.reset(table->entries.size() * 2);
+        for (std::uint32_t i = 0; i < table->entries.size(); ++i)
+            table->lookup.insert(base::hashPointer(table->entries[i].key), i);
+        return;
+    }
+    table = std::make_shared<Table>();
+    table->entries.resize(count);
+    for (Shape* s = this; s->count; s = s->parent)
+        table->entries[s->count - 1] = Entry{s->key, s->attrs};
+    table->lookup.reset(count);
+    for (std::uint32_t i = 0; i < count; ++i)
+        table->lookup.insert(base::hashPointer(table->entries[i].key), i);
 }
 
 std::int32_t Shape::indexOf(Key k, std::uint8_t* outAttrs)
@@ -73,11 +87,13 @@ std::int32_t Shape::indexOf(Key k, std::uint8_t* outAttrs)
     }
     if (!(flags & kHasTable))
         buildTable();
-    const std::uint32_t slot = lookup.find(base::hashPointer(k), [&](std::uint32_t i) { return table[i].key == k; });
+    const Table& t = *table;
+    const std::uint32_t n = count;
+    const std::uint32_t slot = t.lookup.find(base::hashPointer(k), [&](std::uint32_t i) { return i < n && t.entries[i].key == k; });
     if (!slot)
         return -1;
     if (outAttrs)
-        *outAttrs = table[slot - 1].attrs;
+        *outAttrs = t.entries[slot - 1].attrs;
     return std::int32_t(slot - 1);
 }
 
@@ -86,7 +102,7 @@ Entry Shape::entryAt(std::uint32_t index)
     if (count > kScanLimit) {
         if (!(flags & kHasTable))
             buildTable();
-        return table[index];
+        return table->entries[index];
     }
     Shape* s = this;
     while (s->count - 1 != index)

@@ -61,20 +61,29 @@ if (!loaded)
    image was made from.
 3. Pass `lazy` false to `compileModule` to compile every function at once.
    The image then holds the whole program, and nothing is parsed when it runs
-   (pechka's `build --compile`: the TypeScript compiler, 9 MB, starts in 78 ms
-   in place of 0.74 s). It costs a larger image and the code of functions that
-   never run.
-4. An image is for the build that wrote it. `loadImage` returns an empty
+   (pechka's `build --compile`: the TypeScript compiler, 9 MB, starts in 31 ms
+   in place of 0.74 s). It costs a larger image.
+4. Pass `bytesStay` true to `loadImage` when the bytes stay as they are for as
+   long as the context lives (static data, a mapped file). Each function is
+   then read from them at its first call: the functions that never run cost no
+   time and no memory (the TypeScript compiler: 77 ms and 165 MB read at once,
+   43 ms and 107 MB read at first calls, before the other changes of
+   2026-11-30). Each block of the image is its header, then its body after the
+   body's size (format 4), so the reader can leave a body where it is.
+5. An image is trusted as the program's own code is. `loadImage` checks its
+   structure, not the operands of each instruction.
+6. An image is for the build that wrote it. `loadImage` returns an empty
    assembly for bytes of another build (the instruction set differs), for
    another source text (a hash of the text is in the image), and for bytes that
    are cut short or not an image. Compile the source then.
-5. `serialize()` throws `Error(NotSupported)` for a program with a direct
+7. `serialize()` throws `Error(NotSupported)` for a program with a direct
    `eval`, and for a program of the dynamic engine. A tagged template's
    strings are in the image.
-6. A module's `ModuleInfo` is not in the image. Keep it with the image if the
+8. A module's `ModuleInfo` is not in the image. Keep it with the image if the
    module has imports or exports.
-7. `SCRIPT_VM_IMAGE=1` (builds with `SCRIPT_JIT_ENV_OVERRIDE`) runs every
-   program from an image written and read back at once: the test suites and
+9. `SCRIPT_VM_IMAGE=1` (builds with `SCRIPT_JIT_ENV_OVERRIDE`) runs every
+   program from an image written and read back at once, each function at its
+   first call: the test suites and
    the fuzzers then run through `src/vm/image.cpp`.
 
 ## What a C# assembly is

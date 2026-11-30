@@ -272,6 +272,9 @@ struct CodeBlock
     Vec<CodeBlock*> children;  ///< each holds a count
     Vec<UpvalDesc> upvals;
     LazyInfo* lazy = nullptr;  ///< owned; while `kLazy` is set
+    /// While `kLazy` is set without `lazy`: the body in an image that `readImage` left for the first call (not owned).
+    const std::uint8_t* imageBody = nullptr;
+    std::uint32_t imageBodyBytes = 0;
     Vec<Vec<EvalVar>> evalScopes;  ///< what each direct `eval` call in the function sees
     Vec<std::uint8_t> evalHome;    ///< for each of them, whether it is in a method, where `super.x` is allowed
     Vec<Handler> handlers;

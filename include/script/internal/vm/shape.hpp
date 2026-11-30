@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 
 #include "base/hash.hpp"
 #include "script/internal/common.hpp"
@@ -186,8 +187,16 @@ struct Shape
     std::uint64_t keyBits = 0;  ///< a bit per key hash: a clear bit means absent
     Vec<Transition> transitions;
     IndexTable transitionIndex;
-    Vec<Entry> table;  ///< one per property, in order, built on the first lookup of a shape past `kScanLimit`
-    IndexTable lookup;
+    /// One entry per property, in order, and their index by key: made on the first lookup of a shape past `kScanLimit`. A
+    /// shape that adds one property to a shape whose table ends at that shape takes the same table and appends its entry,
+    /// so an object that grows by many properties builds one table, not one per shape (the n-squared time and memory of
+    /// a namespace object of thousands of names). A shape reads only the entries below its `count`.
+    struct Table
+    {
+        Vec<Entry> entries;
+        IndexTable lookup;
+    };
+    std::shared_ptr<Table> table;
 
     bool isDictionary() const noexcept { return (flags & kDictionary) != 0; }
     /// The property index of `key`, or -1; `attrs` receives its attributes. Not for dictionaries (see `Dictionary`).

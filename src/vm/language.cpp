@@ -52,10 +52,12 @@ void throughImage(VM& vm, CodeBlock*& code, std::string_view name)
     const char* on = std::getenv("SCRIPT_VM_IMAGE");
     if (!on || *on != '1' || !code->source)
         return;
-    std::vector<std::uint8_t> image;
-    if (!writeImage(vm, *code, image))
+    auto image = std::make_shared<std::vector<std::uint8_t>>();
+    if (!writeImage(vm, *code, *image))
         return;
-    CodeBlock* read = readImage(vm, image.data(), image.size(), name, code->source);
+    // Read as a host that keeps its bytes would read it: each function at its first call.
+    vm.imageBytes.push_back(image);
+    CodeBlock* read = readImage(vm, image->data(), image->size(), name, code->source, /*lazy=*/true);
     if (!read)
         throw Error(ErrorCode::InvalidOperation, "SCRIPT_VM_IMAGE: an image that was just written does not read back");
     vm.releaseCode(code);
@@ -142,10 +144,11 @@ std::shared_ptr<CompiledUnit> compileTypeScriptModule(ContextImpl& ctx, std::str
 
 /// `Context::loadImage`: the program of an image `Assembly::serialize` wrote, with no parse and no compile.
 std::shared_ptr<CompiledUnit> loadJavaScriptImage(ContextImpl& ctx, const void* data, std::size_t bytes, std::string_view source,
-                                                  std::string_view name)
+                                                  std::string_view name, bool bytesStay)
 {
     VM& vm = ctx.vm();
-    CodeBlock* code = readImage(vm, static_cast<const std::uint8_t*>(data), bytes, name, std::make_shared<const std::string>(source));
+    CodeBlock* code = readImage(vm, static_cast<const std::uint8_t*>(data), bytes, name, std::make_shared<const std::string>(source),
+                                bytesStay);
     if (!code)
         return nullptr;
     auto unit = std::make_shared<Program>();

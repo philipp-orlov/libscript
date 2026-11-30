@@ -17,7 +17,7 @@ namespace vm {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x494A534Cu;  // "LSJI"
-constexpr std::uint32_t kFormat = 3;
+constexpr std::uint32_t kFormat = 4;  // 4: each block's body after its size, so a reader can skip it
 
 /// A number that changes when the instruction set does: an image is for the build that wrote it.
 constexpr std::uint64_t opsHash() noexcept
@@ -73,6 +73,10 @@ struct Writer
 
 bool isStringKey(Key k) noexcept { return k && k->kind == detail::CellKind::String; }
 
+bool writeBody(Writer& w, const CodeBlock& b);
+
+/// A block: its header (what a closure of it needs), then its body after the body's size, so that a reader can leave the
+/// body for the function's first call (`readImage` with `lazy`).
 bool writeBlock(Writer& w, const CodeBlock& b)
 {
     if (!b.evalScopes.empty() || !b.evalHome.empty())
@@ -84,11 +88,48 @@ bool writeBlock(Writer& w, const CodeBlock& b)
         w.text(static_cast<StringCell*>(b.name)->text());
     w.var(b.length);
     w.u8(b.constructor ? 1 : 0);
-    w.var(b.flags);
+    // A body not read yet (`readImage` with `lazy`) is still in this format: its bytes go as they are.
+    w.var(b.imageBody ? b.flags & ~std::uint32_t(CodeBlock::kLazy) : b.flags);
     w.var(b.nparams);
     w.var(b.nregs);
     w.var(b.srcStart);
     w.var(b.srcEnd - b.srcStart);
+    w.var(std::uint32_t(b.upvals.size()));
+    for (const UpvalDesc& d : b.upvals)
+        w.var((std::uint32_t(d.index) << 1) | (d.fromParentLocal ? 1u : 0u));
+    const bool lazy = (b.flags & CodeBlock::kLazy) != 0 && !b.imageBody;
+    if (lazy != (b.lazy != nullptr))
+        return false;
+    if (b.imageBody) {
+        w.var(b.imageBodyBytes);
+        w.raw(b.imageBody, b.imageBodyBytes);
+        return true;
+    }
+    if (lazy) {
+        const LazyInfo& info = *b.lazy;
+        w.var(std::uint32_t(info.upvalNames.size()));
+        for (const std::u16string& name : info.upvalNames)
+            w.text(name);
+        w.raw(info.upvalBits.data(), info.upvalBits.size());
+        w.var(std::uint32_t(info.upvalImports.size()));
+        for (const std::u16string& name : info.upvalImports)
+            w.text(name);
+        w.var(info.line);
+        w.u8(std::uint8_t((info.isDeclaration ? 1 : 0) | (info.isArrow ? 2 : 0) | (info.strictOuter ? 4 : 0) | (info.typescript ? 8 : 0)));
+        if (info.upvalBits.size() != info.upvalNames.size())
+            return false;
+    }
+    std::vector<std::uint8_t> body;
+    Writer bw{body, w.vm};
+    if (!writeBody(bw, b))
+        return false;
+    w.var(std::uint32_t(body.size()));
+    w.raw(body.data(), body.size());
+    return true;
+}
+
+bool writeBody(Writer& w, const CodeBlock& b)
+{
     w.var(std::uint32_t(b.code.size()));
     for (const Ins& i : b.code) {
         w.var(i.op);
@@ -146,9 +187,6 @@ bool writeBlock(Writer& w, const CodeBlock& b)
             return false;
         w.text(static_cast<StringCell*>(k)->text());
     }
-    w.var(std::uint32_t(b.upvals.size()));
-    for (const UpvalDesc& d : b.upvals)
-        w.var((std::uint32_t(d.index) << 1) | (d.fromParentLocal ? 1u : 0u));
     w.var(std::uint32_t(b.handlers.size()));
     for (const Handler& h : b.handlers) {
         w.var(h.start);
@@ -169,23 +207,6 @@ bool writeBlock(Writer& w, const CodeBlock& b)
         line = positionLine(at);
     }
     w.var(std::uint32_t(b.caches.size()));
-    const bool lazy = (b.flags & CodeBlock::kLazy) != 0;
-    if (lazy != (b.lazy != nullptr))
-        return false;
-    if (lazy) {
-        const LazyInfo& info = *b.lazy;
-        w.var(std::uint32_t(info.upvalNames.size()));
-        for (const std::u16string& name : info.upvalNames)
-            w.text(name);
-        w.raw(info.upvalBits.data(), info.upvalBits.size());
-        w.var(std::uint32_t(info.upvalImports.size()));
-        for (const std::u16string& name : info.upvalImports)
-            w.text(name);
-        w.var(info.line);
-        w.u8(std::uint8_t((info.isDeclaration ? 1 : 0) | (info.isArrow ? 2 : 0) | (info.strictOuter ? 4 : 0) | (info.typescript ? 8 : 0)));
-        if (info.upvalBits.size() != info.upvalNames.size())
-            return false;
-    }
     w.var(std::uint32_t(b.children.size()));
     for (const CodeBlock* child : b.children)
         if (!writeBlock(w, *child))
@@ -271,42 +292,19 @@ struct Reader
     }
 };
 
-/// One block and those inside it. Null (with nothing kept) when the bytes end early or do not make sense.
-CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_ptr<const std::string>& source, unsigned depth)
+CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_ptr<const std::string>& source, unsigned depth,
+                     bool lazy);
+
+/// What `readBlock` leaves for the function's first call (`readImageBody`), on success; false when the bytes do not make
+/// sense.
+bool readBody(VM& vm, Reader& r, CodeBlock* b, const String& file, const std::shared_ptr<const std::string>& source,
+              unsigned depth, bool lazy)
 {
-    if (depth > 512) {
-        r.ok = false;
-        return nullptr;
-    }
     String scratch;
-    Key name = nullptr;
-    if (r.u8()) {
-        if (!r.text(scratch))
-            return nullptr;
-        name = vm.internKey(StringView(scratch));
-    }
-    CodeBlock* b = vm.newCodeBlock(name, 0, false);
-    if (name)
-        detail::decRef(name);  // `newCodeBlock` took its own count
-    b->length = r.var();
-    b->constructor = r.u8() != 0;
-    b->flags = r.var();
-    b->nparams = std::uint16_t(r.var());
-    b->nregs = r.var();
-    b->srcStart = r.var();
-    b->srcEnd = b->srcStart + r.var();
-    b->file = file;
-    b->source = source;
-    const auto fail = [&]() -> CodeBlock* {
+    const auto fail = [&]() {
         r.ok = false;
-        // A stub's `lazy` is owned by the block; a block marked lazy with none yet must not be read as one.
-        if (!b->lazy)
-            b->flags &= ~std::uint32_t(CodeBlock::kLazy);
-        vm.releaseCode(b);
-        return nullptr;
+        return false;
     };
-    if (!r.ok || (source && (b->srcEnd > source->size() || b->srcStart > b->srcEnd)))
-        return fail();
     b->code.resize(r.count(4));
     for (Ins& i : b->code) {
         const std::uint32_t op = r.var(), x = r.var(), y = r.var(), z = r.var();
@@ -382,17 +380,6 @@ CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_pt
         static_cast<StringCell*>(key)->markInSource();
         b->atoms.push_back(key);
     }
-    const std::uint32_t upvals = r.count(1);
-    b->upvals.reserve(upvals);
-    for (std::uint32_t i = 0; i < upvals; ++i) {
-        const std::uint32_t v = r.var();
-        if (!r.ok || (v >> 1) > 0xFFFF)
-            return fail();
-        UpvalDesc d;
-        d.index = std::uint16_t(v >> 1);
-        d.fromParentLocal = (v & 1) != 0;
-        b->upvals.push_back(d);
-    }
     const std::uint32_t handlers = r.count(4);
     b->handlers.reserve(handlers);
     for (std::uint32_t i = 0; i < handlers; ++i) {
@@ -418,6 +405,67 @@ CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_pt
     if (!r.ok || caches > kNoCache)
         return fail();
     b->caches.resize(caches);
+    const std::uint32_t children = r.count(2);
+    b->children.reserve(children);
+    for (std::uint32_t i = 0; i < children; ++i) {
+        CodeBlock* child = readBlock(vm, r, file, source, depth + 1, lazy);
+        if (!child)
+            return fail();
+        b->children.push_back(child);
+    }
+    return r.ok;
+}
+
+/// One block and those inside it. Null (with nothing kept) when the bytes end early or do not make sense. With `lazy`
+/// the body of a block inside the top one is left where it is, for its first call: the block is a stub (`kLazy`) that
+/// names its body (`imageBody`), and the bytes must outlive it.
+CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_ptr<const std::string>& source, unsigned depth,
+                     bool lazy)
+{
+    if (depth > 512) {
+        r.ok = false;
+        return nullptr;
+    }
+    String scratch;
+    Key name = nullptr;
+    if (r.u8()) {
+        if (!r.text(scratch))
+            return nullptr;
+        name = vm.internKey(StringView(scratch));
+    }
+    CodeBlock* b = vm.newCodeBlock(name, 0, false);
+    if (name)
+        detail::decRef(name);  // `newCodeBlock` took its own count
+    b->length = r.var();
+    b->constructor = r.u8() != 0;
+    b->flags = r.var();
+    b->nparams = std::uint16_t(r.var());
+    b->nregs = r.var();
+    b->srcStart = r.var();
+    b->srcEnd = b->srcStart + r.var();
+    b->file = file;
+    b->source = source;
+    const auto fail = [&]() -> CodeBlock* {
+        r.ok = false;
+        // A stub's `lazy` is owned by the block; a block marked lazy with none yet must not be read as one.
+        if (!b->lazy && !b->imageBody)
+            b->flags &= ~std::uint32_t(CodeBlock::kLazy);
+        vm.releaseCode(b);
+        return nullptr;
+    };
+    if (!r.ok || (source && (b->srcEnd > source->size() || b->srcStart > b->srcEnd)))
+        return fail();
+    const std::uint32_t upvals = r.count(1);
+    b->upvals.reserve(upvals);
+    for (std::uint32_t i = 0; i < upvals; ++i) {
+        const std::uint32_t v = r.var();
+        if (!r.ok || (v >> 1) > 0xFFFF)
+            return fail();
+        UpvalDesc d;
+        d.index = std::uint16_t(v >> 1);
+        d.fromParentLocal = (v & 1) != 0;
+        b->upvals.push_back(d);
+    }
     if (b->flags & CodeBlock::kLazy) {
         auto info = std::make_unique<LazyInfo>();
         const std::uint32_t names = r.count(2);
@@ -451,15 +499,19 @@ CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_pt
             return fail();
         b->lazy = info.release();
     }
-    const std::uint32_t children = r.count(8);
-    b->children.reserve(children);
-    for (std::uint32_t i = 0; i < children; ++i) {
-        CodeBlock* child = readBlock(vm, r, file, source, depth + 1);
-        if (!child)
-            return fail();
-        b->children.push_back(child);
+    const std::uint32_t bodyBytes = r.var();
+    if (!r.ok || std::size_t(r.end - r.p) < bodyBytes)
+        return fail();
+    if (lazy && depth > 0 && !(b->flags & CodeBlock::kLazy)) {
+        b->imageBody = r.p;
+        b->imageBodyBytes = bodyBytes;
+        b->flags |= CodeBlock::kLazy;
+        r.p += bodyBytes;
+        return b;
     }
-    if (!r.ok)
+    Reader body{r.p, r.p + bodyBytes};
+    r.p += bodyBytes;
+    if (!readBody(vm, body, b, file, source, depth, lazy) || body.p != body.end)
         return fail();
     return b;
 }
@@ -484,7 +536,7 @@ bool writeImage(VM& vm, const CodeBlock& code, std::vector<std::uint8_t>& out)
 }
 
 CodeBlock* readImage(VM& vm, const std::uint8_t* data, std::size_t size, std::string_view file,
-                     std::shared_ptr<const std::string> source)
+                     std::shared_ptr<const std::string> source, bool lazy)
 {
     Reader r{data, data + size};
     if (r.u32() != kMagic || r.u32() != kFormat || r.u64() != opsHash() || r.u32() != sizeof(Ins) || !source)
@@ -493,12 +545,26 @@ CodeBlock* readImage(VM& vm, const std::uint8_t* data, std::size_t size, std::st
     const std::uint64_t length = r.u64();
     if (!r.ok || length != source->size() || hash != base::hashBytes64(source->data(), source->size()))
         return nullptr;
-    CodeBlock* code = readBlock(vm, r, fromUtf8(file), source, 0);
+    CodeBlock* code = readBlock(vm, r, fromUtf8(file), source, 0, lazy);
     if (code && r.p != r.end) {
         vm.releaseCode(code);
         return nullptr;
     }
     return code;
+}
+
+bool readImageBody(VM& vm, CodeBlock* stub)
+{
+    Reader r{stub->imageBody, stub->imageBody + stub->imageBodyBytes};
+    stub->imageBody = nullptr;
+    stub->imageBodyBytes = 0;
+    stub->flags &= ~std::uint32_t(CodeBlock::kLazy);
+    // Its children's bodies stay where they are in turn: the bytes outlive the stub.
+    if (readBody(vm, r, stub, stub->file, stub->source, 1, true) && r.p == r.end)
+        return true;
+    // Bytes that do not make sense: no code to run. What was read is kept, and freed with the block.
+    stub->code.clear();
+    return false;
 }
 
 }  // namespace vm

@@ -1641,13 +1641,14 @@ Assembly Context::compileModule(std::string_view source, std::string_view name, 
     return Assembly(unit);
 }
 
-Assembly Context::loadImage(const void* data, std::size_t bytes, std::string_view source, std::string_view name)
+Assembly Context::loadImage(const void* data, std::size_t bytes, std::string_view source, std::string_view name,
+                            bool bytesStay)
 {
     Lock lock(*this);
     const LanguageInfo& front = frontEndFor(*impl_, name, Language::JavaScript);
     if (!front.loadImage)
         return Assembly();
-    std::shared_ptr<CompiledUnit> unit = front.loadImage(*impl_, data, bytes, source, name);
+    std::shared_ptr<CompiledUnit> unit = front.loadImage(*impl_, data, bytes, source, name, bytesStay);
     if (!unit)
         return Assembly();
     impl_->lastEngine = front.engine;

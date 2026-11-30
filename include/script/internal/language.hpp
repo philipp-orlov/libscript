@@ -86,9 +86,9 @@ struct LanguageInfo
                                                    const std::vector<std::string>& scriptParams, ModuleInfo& info,
                                                    bool lazy) = nullptr;
     /// `Context::loadImage`; null when the language has no image. Returns null for bytes that are not an image of this
-    /// build and of `source`.
+    /// build and of `source`. `bytesStay` as `Context::loadImage`.
     std::shared_ptr<CompiledUnit> (*loadImage)(ContextImpl& rt, const void* data, std::size_t bytes, std::string_view source,
-                                               std::string_view name) = nullptr;
+                                               std::string_view name, bool bytesStay) = nullptr;
 };
 
 /// The languages compiled into this build, in `Auto` preference order.

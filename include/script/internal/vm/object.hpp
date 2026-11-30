@@ -97,7 +97,8 @@ struct JSObject
 
     JSValue* inl() noexcept { return reinterpret_cast<JSValue*>(reinterpret_cast<char*>(this) + kHeaderBytes); }
     JSValue* slotAt(std::uint32_t index) noexcept { return index < h.aux ? &inl()[index] : &slots[index - h.aux]; }
-    SlotsHeader* slotsHeader() noexcept { return reinterpret_cast<SlotsHeader*>(slots) - 1; }
+    // By address: the header is before the slots, outside the array the compiler takes `slots` to point into.
+    SlotsHeader* slotsHeader() noexcept { return reinterpret_cast<SlotsHeader*>(reinterpret_cast<std::uintptr_t>(slots) - sizeof(SlotsHeader)); }
     std::uint32_t slotCapacity() noexcept { return slots ? slotsHeader()->capacity : 0; }
     Rare* rare() noexcept { return (h.flags & cellflags::kHasRare) ? slotsHeader()->rare : nullptr; }
     Rare& rareOf(VM& vm);

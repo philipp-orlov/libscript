@@ -1466,9 +1466,14 @@ std::uint32_t promiseCellImage(VM& vm, std::uint64_t words[kPromiseStateWords])
 PromiseLayout promiseLayout()
 {
     static_assert(sizeof(PromiseData::State) == 1 && sizeof(PromiseData::pairsUsed) == 4 && sizeof(bool) == 1, "the sizes compiled code writes");
+    // PromiseData is not standard-layout (it has constructors), so offsetof is conditionally supported: GCC and Clang
+    // support it, and the code above reads these fields the same way.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
     return PromiseLayout{std::int32_t(offsetof(PromiseData, state)), std::int32_t(offsetof(PromiseData, pairsUsed)),
                          std::int32_t(offsetof(PromiseData, result)),
                          std::int32_t(offsetof(PromiseData, first) + offsetof(Reaction, set))};
+#pragma GCC diagnostic pop
 }
 
 bool promiseLetGo(NativeState* state, JSValue out[2]) noexcept

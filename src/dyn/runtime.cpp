@@ -873,8 +873,10 @@ std::string Runtime::captureStack() const
 {
     std::string out;
     int shown = 0;
+#if SCRIPT_ENABLE_DYN_JIT
     void* topFrame = nativeTopFrame;
     const void* topPc = nativeTopPc;
+#endif
     for (std::size_t i = frames.size(); i-- > 0 && shown < 16; ++shown) {
         const Frame* f = frames[i];
 #if SCRIPT_ENABLE_DYN_JIT

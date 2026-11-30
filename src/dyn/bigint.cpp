@@ -26,7 +26,8 @@ Env envFor(Runtime& rt)
 namespace {
 
 using Limb = BigIntCell::Limb;
-using Wide = unsigned __int128;
+__extension__ typedef unsigned __int128 Wide;  // __extension__: GCC and Clang have it, ISO C++ does not
+__extension__ typedef __int128 SignedWide;
 using Digits = Vec<Limb>;
 using Limbs = BigIntCell::Limbs;
 constexpr int kLimbBits = 64;
@@ -655,9 +656,9 @@ Value binary(Env& rt, BinaryOp op, const BigIntCell* a, const BigIntCell* b)
             magnitude = Wide(x) * y;
             negative = a->negative != b->negative;
         } else {
-            const __int128 sx = a->negative ? -static_cast<__int128>(x) : static_cast<__int128>(x);
-            const __int128 sy = b->negative ? -static_cast<__int128>(y) : static_cast<__int128>(y);
-            const __int128 r = op == BinaryOp::Add ? sx + sy : op == BinaryOp::Sub ? sx - sy : op == BinaryOp::And ? (sx & sy)
+            const SignedWide sx = a->negative ? -static_cast<SignedWide>(x) : static_cast<SignedWide>(x);
+            const SignedWide sy = b->negative ? -static_cast<SignedWide>(y) : static_cast<SignedWide>(y);
+            const SignedWide r = op == BinaryOp::Add ? sx + sy : op == BinaryOp::Sub ? sx - sy : op == BinaryOp::And ? (sx & sy)
                              : op == BinaryOp::Or ? (sx | sy) : (sx ^ sy);
             negative = r < 0;
             magnitude = negative ? Wide(0) - Wide(r) : Wide(r);

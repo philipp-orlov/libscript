@@ -945,7 +945,7 @@ NATIVE(functionApply)
         // A few arguments (`hasOwnProperty.apply(o, [k])`): counted here for the call, since the function may change
         // the list, and kept in this frame, with no vector.
         auto* a = static_cast<JSArray*>(asObject(list));
-        JSValue values[8];
+        JSValue values[8]{};
         const std::uint32_t n = a->length;
         for (std::uint32_t i = 0; i < n; ++i) {
             values[i] = a->at(i).isHole() ? JSValue::undefined() : a->at(i);
@@ -2606,7 +2606,7 @@ int jsonLeaf(JsonWriter& j, JSValue v)
             const auto text = script::internal::numberToString(d);
             j.out += text;
         } else {
-            j.out += u"null";
+            j.out.append(u"null", 4);
         }
         return 1;
     }

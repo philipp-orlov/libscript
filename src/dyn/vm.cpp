@@ -4150,7 +4150,7 @@ Value execute(Runtime& rt, Frame& entry)
     std::uint32_t ticks = 0;
     // A jump back: where to, and the end of the jump.
     std::uint32_t jumpTo = 0;
-    std::uint32_t jumpFrom = 0;
+    [[maybe_unused]] std::uint32_t jumpFrom = 0;  // read only with SCRIPT_ENABLE_DYN_JIT
 
     static const void* const kHandlers[] = {
         &&L_Nop,

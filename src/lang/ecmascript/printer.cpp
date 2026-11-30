@@ -137,7 +137,7 @@ const char* opText(Tok op)
         case Tok::CaretAssign: return "^=";
         case Tok::AndAssign: return "&&=";
         case Tok::OrAssign: return "||=";
-        case Tok::NullishAssign: return "??=";
+        case Tok::NullishAssign: return "?\?=";
         case Tok::Bang: return "!";
         case Tok::Tilde: return "~";
         case Tok::TypeOf: return "typeof";
@@ -287,8 +287,6 @@ void patternNames(const Node& n, std::vector<const String*>& out)
         default: break;
     }
 }
-
-bool isFunctionKind(NK k) { return k == NK::FunctionExpr || k == NK::ArrowExpr; }
 
 class Printer
 {
@@ -1427,7 +1425,7 @@ void Printer::exprInner(const Node& n)
                 n.list[0]->kind == NK::StringLit && !hidden(callee.text)) {
                 std::string spec = toUtf8(n.list[0]->text);
                 if (requireSeen_.insert(spec).second)
-                    result_.requires.push_back(spec);
+                    result_.requireCalls.push_back(spec);
             }
             if (!n.list.empty() && n.list[0]->kind == NK::TemplateObject) {
                 // A tagged template: the strings as written.
@@ -1758,11 +1756,11 @@ void Printer::module(const Node& program, const ModuleSyntax& syntax)
         nl();
     }
     for (const ModuleSyntax::IndirectExport& e : syntax.indirect) {
-        const std::string from = " from " + quoted(syntax.requests[e.request].specifier) + attributes(syntax.requests[e.request]) + ";";
+        const std::string tail = " from " + quoted(syntax.requests[e.request].specifier) + attributes(syntax.requests[e.request]) + ";";
         if (e.imported == u"*")
-            put("export * as " + exportName(e.exported) + from);
+            put("export * as " + exportName(e.exported) + tail);
         else
-            put("export { " + (e.imported == e.exported ? exportName(e.imported) : exportName(e.imported) + " as " + exportName(e.exported)) + " }" + from);
+            put("export { " + (e.imported == e.exported ? exportName(e.imported) : exportName(e.imported) + " as " + exportName(e.exported)) + " }" + tail);
         nl();
     }
     for (std::uint32_t s : syntax.stars) {

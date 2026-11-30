@@ -89,8 +89,8 @@ struct Modules
             }
             out.set("exports", exports);
             js::Value stars = ctx.array();
-            for (std::uint32_t s : info.starExports)
-                stars.push(js::Value(s));
+            for (std::uint32_t star : info.starExports)
+                stars.push(js::Value(star));
             out.set("stars", stars);
             out.set("isModule", js::Value(info.isModule));
             out.set("isAsync", js::Value(info.isAsync));

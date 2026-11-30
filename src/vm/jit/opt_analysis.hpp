@@ -75,7 +75,7 @@ public:
     void push_back(std::uint16_t r)
     {
         if (size_ == cap_)
-            grow(cap_ * 2);
+            grow(cap_ * 2 + 1);  // odd: never 0, so the compiler sees no empty array written
         data_[size_++] = r;
     }
     void clear() noexcept { size_ = 0; }

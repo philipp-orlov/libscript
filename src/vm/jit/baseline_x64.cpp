@@ -4117,7 +4117,6 @@ private:
     void ssaForgetShapes();
     void ssaResetFacts();
     bool known(std::uint32_t v, std::uint8_t bits) const { return (vKnown_[v] & bits) == bits; }
-    void needIntV(std::uint32_t v, Reg r, Label& bad);
     void needObjV(std::uint32_t v, Reg r, Label& bad);
     void needCellV(std::uint32_t v, Reg r, Label& bad);
     Reg valueReg(std::uint32_t v);
@@ -7082,12 +7081,12 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     // `super(...)` is such a call too, as a construction: the frame says so, and its `new.target` is this frame's.
     const bool isSuper = in.opcode() == Op::SuperCall;
     const bool fast = (in.opcode() == Op::Call || isSuper) && roomy;
-    // The sequence for a callee in `base` with `argc` arguments; a native callee goes to `isNative`. `note`: the callee is
+    // The sequence for a callee in `calleeReg` with `nargs` arguments; a native callee goes to `isNative`. `note`: the callee is
     // noted in the site's profile.
-    auto fastCall = [&](unsigned base, unsigned argc, unsigned window, bool note, Label& isNative) {
+    auto fastCall = [&](unsigned calleeReg, unsigned nargs, unsigned frameWindow, bool note, Label& isNative) {
             // A script function that is compiled, takes at least as many parameters as there are arguments and needs nothing
             // the interpreter's call sequence does on the side: its frame is pushed here.
-            a_.mov(RAX, R(base));
+            a_.mov(RAX, R(calleeReg));
             needObject(RAX, helper);
             a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
             a_.jcc(CNE, helper);
@@ -7126,7 +7125,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             // A callee with an `arguments` array or a rest parameter (in a deferred frame) goes out of the way, to the same
             // checks and then the array made (`captureArgs`): the one flags test covers it.
             const bool capture = def_ && !isSuper;
-            const std::int32_t refused = (isSuper ? 0 : CodeBlock::kClassConstructor) | CodeBlock::kGenerator | CodeBlock::kAsync |
+            const std::int32_t refused = (isSuper ? 0 : std::int32_t(CodeBlock::kClassConstructor)) | CodeBlock::kGenerator | CodeBlock::kAsync |
                                          CodeBlock::kAsyncGen;
             Label cap, back;
             a_.testI32(mem(RCX, kCbFlags), refused | CodeBlock::kNeedsArgs);
@@ -7135,11 +7134,11 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                 // (Arguments past the parameters: in a deferred frame they sit in registers the callee's code sees to.)
                 if (!def_) {
                     a_.movzx16(RSI, mem(RCX, kCbNparams));
-                    a_.aluI32(7, RSI, std::int32_t(argc));
+                    a_.aluI32(7, RSI, std::int32_t(nargs));
                     a_.jcc(CB, helper);
                 }
                 a_.mov32(RSI, mem(RCX, kCbNregs));
-                a_.lea(R9, R(base + 1));
+                a_.lea(R9, R(calleeReg + 1));
                 // The frame and one past it filled: the stack is never filled closer than 8 to its end (`VM::fillStack`).
                 a_.lea(R10, mem(R9, RSI, 8, 8));
                 a_.alu(7, R10, mem(R12, kVmStackInit));
@@ -7153,20 +7152,20 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                 a_.jcc(CB, helper);
                 // What the frame sits on: caller registers above the arguments hold stale values; the call sequence of the
                 // interpreter lets them go. Plain values are overwritten here; a cell takes the long way.
-                clearWindow(i, base, argc, window, helper);
+                clearWindow(i, calleeReg, nargs, frameWindow, helper);
                 if (!isSuper) {
                     // A sloppy function called with no `this` gets the global object.
                     Label thisOk;
                     a_.testI32(mem(RCX, kCbFlags), CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis);
                     a_.jcc(CNE, thisOk);
-                    a_.mov(RDI, R(base + 1));
+                    a_.mov(RDI, R(calleeReg + 1));
                     a_.aluI(4, RDI, -9);
                     a_.cmpI(RDI, std::int32_t(kNull));
                     a_.jcc(CNE, thisOk);
                     a_.movImm(RDI, reinterpret_cast<std::uint64_t>(vm_.global));
                     if (!def_)
                         a_.inc32(mem(RDI, kHdrRc));
-                    a_.mov(R(base + 1), RDI);
+                    a_.mov(R(calleeReg + 1), RDI);
                     a_.bind(thisOk);
                 }
             };
@@ -7182,7 +7181,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.mov(mem(R11, kFrameFn), RAX);
             a_.mov(mem(R11, kFramePc), 0);
             a_.mov(mem(R11, kFrameR), R9);
-            a_.movImm(RDI, (std::uint64_t(argc) << 32) | in.a);
+            a_.movImm(RDI, (std::uint64_t(nargs) << 32) | in.a);
             a_.mov(mem(R11, kFrameRetDst), RDI);
             a_.mov(mem(R11, kFrameEntry - 1), std::int32_t(isSuper ? 0x101 : 0x100));
             if (isSuper) {
@@ -7201,7 +7200,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                 a_.testI32(mem(RCX, kCbFlags), refused);
                 a_.jcc(CNE, helper);
                 checks();
-                captureArgs(i, base, argc, exc, back);
+                captureArgs(i, calleeReg, nargs, exc, back);
             }
     
     };
@@ -7248,7 +7247,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.test(RDX, RDX);
         a_.jcc(CE, helper);
         a_.testI32(mem(RCX, kCbFlags), CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
-                                           (def_ ? 0 : CodeBlock::kNeedsArgs));
+                                           (def_ ? 0 : std::int32_t(CodeBlock::kNeedsArgs)));
         a_.jcc(CNE, helper);
         // (Arguments past the parameters: in a deferred frame they sit in registers the callee's code sees to.)
         if (!def_) {

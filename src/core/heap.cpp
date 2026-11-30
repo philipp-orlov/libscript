@@ -427,11 +427,11 @@ void ContextImpl::destroyCell(GCObject* cell) noexcept
                 else
                     payload_cache::giveLarge(chars, bufferBytes);
             }
-            if (std::uint8_t* bytes = text->takeLatin1()) {
+            if (std::uint8_t* latin1 = text->takeLatin1()) {
                 if (text->length <= payload_cache::kMaxBytes)
-                    payload_cache::give(bytes, text->length);
+                    payload_cache::give(latin1, text->length);
                 else
-                    payload_cache::giveLarge(bytes, text->length);
+                    payload_cache::giveLarge(latin1, text->length);
             }
             cell->~GCObject();
             break;

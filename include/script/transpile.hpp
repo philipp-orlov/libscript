@@ -51,7 +51,7 @@ struct TranspileResult
     /// What `Context::compileModule` reports: requests, imports, exports.
     ModuleInfo info;
     /// The specifiers of `require("literal")` calls where `require` is not a local name, in source order, once each.
-    std::vector<std::string> requires;
+    std::vector<std::string> requireCalls;
     /// The specifiers of `import("literal")` calls, in source order, once each.
     std::vector<std::string> dynamicImports;
 };

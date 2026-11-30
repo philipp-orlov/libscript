@@ -596,7 +596,7 @@ bool assignsName(const Node& n, const String& name)
 {
     checkNativeStack();
     if (n.kind == NK::Assign || n.kind == NK::Update) {
-        if (!n.a || n.a->kind != NK::Member && n.a->kind != NK::Identifier)
+        if (!n.a || (n.a->kind != NK::Member && n.a->kind != NK::Identifier))
             return true;
         if (n.a->kind == NK::Identifier && n.a->text == name)
             return true;

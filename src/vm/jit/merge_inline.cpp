@@ -467,12 +467,12 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     }
                     if (needsSelf(op)) {
                         const bool store = op == Op::PutUpval;
-                        const std::uint32_t n = store ? ci.a : ci.b;
+                        const std::uint32_t upval = store ? ci.a : ci.b;
                         const std::uint16_t reg = std::uint16_t(inner + (store ? C->nregs : ci.a));
-                        const JSValue k = op == Op::LoadCallee ? toJSValue(C->only)
-                                                               : JSValue::cell(reinterpret_cast<CellPtr>(C->only->upvals()[n]));
-                        retain(k);
-                        d->consts.push_back(k);
+                        const JSValue kv = op == Op::LoadCallee ? toJSValue(C->only)
+                                                                : JSValue::cell(reinterpret_cast<CellPtr>(C->only->upvals()[upval]));
+                        retain(kv);
+                        d->consts.push_back(kv);
                         Ins load = Ins::make(Op::LoadK, reg);
                         load.b = std::uint16_t((d->consts.size() - 1) & 0xFFFF);
                         load.c = std::uint16_t((d->consts.size() - 1) >> 16);

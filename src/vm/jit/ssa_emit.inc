@@ -259,7 +259,7 @@ void Baseline::ssaColdCall(std::uint32_t i, HelperFn helper, const ssa::Bits& li
         return;
     const std::uint32_t def = e.wr.empty() ? ssa::kNone : ssa_->defBase[i];
     const unsigned dst = e.wr.empty() ? 0 : e.wr[0];
-    ColdPath c{i, helper, name_, frame_, set, def, dst, &entry, &join, liveAfter, std::int8_t(def == ssa::kNone ? -1 : sval_[def].reg)};
+    ColdPath c{i, helper, name_, frame_, set, def, dst, &entry, &join, liveAfter, std::int8_t(def == ssa::kNone ? -1 : sval_[def].reg), ssa::kNone, 0, -1, {}};
     if (e.wr.size() == 2) {
         c.def2 = def + 1;
         c.dst2 = e.wr[1];
@@ -1344,10 +1344,10 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     ssaGeneric(i, liveAfter[b][k]);
                 } else if (JSFunction* f = mathOf_[i]) {
                     ssaMathCall(i, f);
-                } else if (JSFunction* f = viewOf_[i]) {
-                    ssaViewCall(i, f);
-                } else if (JSFunction* f = ssaCharCodeCallee(i)) {
-                    ssaCharCode(i, f);
+                } else if (JSFunction* view = viewOf_[i]) {
+                    ssaViewCall(i, view);
+                } else if (JSFunction* charCode = ssaCharCodeCallee(i)) {
+                    ssaCharCode(i, charCode);
                 } else {
                     ssaGeneric(i, liveAfter[b][k]);
                 }
@@ -1468,7 +1468,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 release(RDX);
             }
         std::vector<std::uint8_t> done(g.values.size(), 0);
-        Label fail;
+        Label bad;
         for (unsigned r = 0; r < nregs; ++r) {
             const std::uint32_t v = bl.nameIn[r];
             if (v == ssa::kNone || done[v])
@@ -1478,13 +1478,13 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             if (hasLoc(v)) {
                 const SVal& sv = sval_[v];
                 if (sv.rep == kRepI32) {
-                    needInt(RAX, fail);
+                    needInt(RAX, bad);
                     if (sv.reg >= 0)
                         a_.mov32(Reg(sv.reg), RAX);
                     else
                         a_.mov32(slotOf(v), RAX);
                 } else if (sv.rep == kRepF64) {
-                    needNumber(RAX, fail);
+                    needNumber(RAX, bad);
                     loadNumber(0, RAX, RDX);
                     if (sv.reg >= 0)
                         a_.movaps(sv.reg, 0);
@@ -1500,29 +1500,29 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     continue;
                 const std::uint8_t bits = std::uint8_t(f.bits & ~vDef_[v]);
                 if (bits & kVInt) {
-                    needInt(RAX, fail);
+                    needInt(RAX, bad);
                 } else if (bits & kVBool) {
                     a_.mov(RDX, RAX);
                     a_.aluI(4, RDX, -2);
                     a_.cmpI(RDX, std::int32_t(kFalse));
-                    a_.jcc(CNE, fail);
+                    a_.jcc(CNE, bad);
                 } else if (bits & (kVObj | kVArray | kVTyped | kVKinds)) {
-                    needObject(RAX, fail);
+                    needObject(RAX, bad);
                     if (bits & (kVArray | kVTyped | kVKinds)) {
                         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(bits & kVArray ? ObjClass::Array : bits & kVTyped ? ObjClass::TypedArray
                                                                   : bits & kVNumArr ? ObjClass::NumArray : ObjClass::IntArray));
-                        a_.jcc(CNE, fail);
+                        a_.jcc(CNE, bad);
                     }
                     if (bits & kVTyped) {
                         a_.cmpI8(mem(RAX, kTypedKind), typedKind_[v]);
-                        a_.jcc(CNE, fail);
+                        a_.jcc(CNE, bad);
                     }
                 } else if (bits & kVNotCell) {
                     Label ok;
                     a_.test(RAX, R15);
                     a_.jcc(CNE, ok);
                     a_.test(RAX, RAX);
-                    a_.jcc(CNE, fail);
+                    a_.jcc(CNE, bad);
                     a_.bind(ok);
                 }
             }
@@ -1539,12 +1539,12 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 continue;
             for (std::uint32_t gi : loopGuards_[h].globals) {
                 const std::uint32_t v = ssa_->defBase[gi];
-                ssaGlobalRead(gi, fail);
+                ssaGlobalRead(gi, bad);
                 storeTagged(v, RAX);
                 if (std::find(loopGuards_[h].arrays.begin(), loopGuards_[h].arrays.end(), v) != loopGuards_[h].arrays.end()) {
-                    needObject(RAX, fail);
+                    needObject(RAX, bad);
                     a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
-                    a_.jcc(CNE, fail);
+                    a_.jcc(CNE, bad);
                 }
             }
         }
@@ -1553,7 +1553,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             if (!loopCache_[h].empty() && b <= loopLast_[h])
                 ssaLoadLoopCache(h);
         a_.jmp(blockLabel_[b]);
-        a_.bind(fail);
+        a_.bind(bad);
         ssaKeptRestore();
         a_.aluI(0, RSP, spill_);
         a_.mov(RDI, R12);
@@ -2008,8 +2008,8 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
                     // A store under one of several shapes: each of those slots may be the one written.
                     forget(ic.shape, ic.index);
                     if (ic.pad <= code_->poly.size())
-                        for (std::uint8_t e = 0; e < code_->poly[ic.pad - 1].n; ++e)
-                            forget(code_->poly[ic.pad - 1].e[e].shape, code_->poly[ic.pad - 1].e[e].index);
+                        for (std::uint8_t pe = 0; pe < code_->poly[ic.pad - 1].n; ++pe)
+                            forget(code_->poly[ic.pad - 1].e[pe].shape, code_->poly[ic.pad - 1].e[pe].index);
                 } else if (ic.next == 0) {
                     forget(ic.shape, ic.index);
                     k.push_back({o, ic.shape, ic.index, names[in.c]});
@@ -2099,14 +2099,6 @@ void Baseline::ssaResetFacts()
         vShape_[v] = 0;
     }
     touched_.clear();
-}
-
-void Baseline::needIntV(std::uint32_t v, Reg r, Label& bad)
-{
-    if (known(v, kVInt))
-        return;
-    needInt(r, bad);
-    ssaKnow(v, kVInt | kVNotCell);
 }
 
 /// Only that it is a cell, as before a compare of its first word with a shape's id (`needCell`).
@@ -3880,10 +3872,10 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
             return nullptr;
         // The method the read found on a prototype (its cache), or on the prototype of a DataView it ran on.
         JSValue fv = JSValue::undefined();
-        for (const ReadEntry& e : ssaReadEntries(j)) {
-            if (!e.holder || e.absent)
+        for (const ReadEntry& re : ssaReadEntries(j)) {
+            if (!re.holder || re.absent)
                 return nullptr;
-            const JSValue v = *e.holder->slotAt(e.index);
+            const JSValue v = *re.holder->slotAt(re.index);
             if (!fv.isUndefined() && v != fv)
                 return nullptr;
             fv = v;
@@ -6702,11 +6694,11 @@ void Baseline::ssaRet(std::uint32_t i)
     std::vector<std::uint64_t> dirty((nregs + 63) / 64, 0);
     ssaPlain_.assign(nregs, 0);
     for (unsigned r = 0; r < nregs; ++r) {
-        const std::uint32_t v = frame_[r];
-        const bool undef = v != ssa::kNone && sval_[v].isConst && sval_[v].bits == kUndefined;
+        const std::uint32_t fv = frame_[r];
+        const bool undef = fv != ssa::kNone && sval_[fv].isConst && sval_[fv].bits == kUndefined;
         if (!undef)
             dirty[r / 64] |= std::uint64_t(1) << (r % 64);
-        if (v != ssa::kNone && !mayBeCell(v) && r != in.a)
+        if (fv != ssa::kNone && !mayBeCell(fv) && r != in.a)
             ssaPlain_[r] = 1;
     }
     if (movedFrom >= 0)

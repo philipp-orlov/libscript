@@ -287,11 +287,11 @@ std::string VM::captureStack(std::size_t limit, const JSFunction* skipTo) const
                 if (shown + 1 >= shownMax)
                     break;
                 // A function of another block run in place has its own name and file.
-                const CodeBlock* at = s->callee ? s->callee : c;
-                std::string inName = at->name ? toUtf8(static_cast<StringCell*>(at->name)->text()) : std::string();
+                const CodeBlock* owner = s->callee ? s->callee : c;
+                std::string inName = owner->name ? toUtf8(static_cast<StringCell*>(owner->name)->text()) : std::string();
                 if (inName.empty())
                     inName = "<anonymous>";
-                out += "\n    at " + inName + " (" + toUtf8(at->file) + ":" + where(line) + ")";
+                out += "\n    at " + inName + " (" + toUtf8(owner->file) + ":" + where(line) + ")";
                 ++shown;
                 line = s->site < c->lines.size() ? c->lines[s->site] : 0;
             }

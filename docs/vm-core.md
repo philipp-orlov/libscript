@@ -81,6 +81,28 @@ includes what it calls), and an exception handler is entered by looking its labe
 - Tests: `everySnippetAgreesInCompiledCode` runs every snippet and `snippets_jit.inc` Eager and Tiered; `FUZZ_TIER1=1
   tools/vm_fuzz.py` fuzzes compiled code; the suites run with `SCRIPT_VM_TIER1=1`.
 
+## `new Promise` in place
+
+The compiler (`Compiler::promiseInPlace`) compiles `new Promise(executor)` with the executor's body in the function around
+it, when the executor is an arrow function that is not async, has at most two simple parameters, and declares nothing for
+the whole function (no `var`, no function declaration, no direct `eval`, no `"use strict"` of its own in sloppy code):
+
+1. `JNotPromise` tests that `Promise` is %Promise%. Another `Promise` (a subclass, a polyfill) takes the closure and
+   `new`, as before.
+2. `PromiseNew` makes the promise and the functions the body needs: a parameter that is only called is no function. A
+   call of it is `PromiseSettle`, which does what the constructor's resolve or reject function does.
+3. The body runs as a block. Its `return` ends the block. What it throws rejects the promise unless it was settled
+   before: a catch handler covers the body, except a body that only settles with literals and initialized variables.
+
+`Promise.withResolvers()` is compiled the same way (`withResolversInPlace`): `JNotBuiltin` tests the method, and the
+object is made as the literal `{promise, resolve, reject}` is. The baseline code makes the promise and its functions
+in line (`promiseNew`: the heap's current block, the state's words written as constants) and fulfills a promise that
+nothing waits on with a value that is not an object in line. `destroyFrom` frees a promise with no reaction and a
+resolve or reject function without the destructor and the size switch. On arm64 (Cortex-X925): `new Promise` 60 to
+17 ns, with `r(i)` in the body 89 to 15 ns, `withResolvers` 58 to 31 ns (JSC 13, 13, 11 ns). A stack trace of an error
+thrown in such a body has no frame for the executor and the constructor. A loop's fresh binding of a captured variable
+(`CopyBox`) is made in line too: a closure made in a loop 22 to 13 ns.
+
 ## arm64
 
 Both compilers are written against the interface of `asm_x64.hpp`. On arm64 the same templates are assembled by

@@ -174,6 +174,9 @@ struct Fn
     std::uint16_t resultReg = 0;
     std::vector<JumpCtx> jumps;
     std::vector<TryCtx> tries;
+    /// The executors of `new Promise` being compiled in place in this function, innermost last: where a `return` of
+    /// one goes, and how many `tries` it leaves alone (`Compiler::promiseInPlace`).
+    std::vector<std::pair<Label*, std::size_t>> executorReturns;
     std::map<String, std::uint16_t> upvalIndex;
     std::map<Key, std::uint16_t> atomIndex;
     std::map<std::uint64_t, std::uint32_t> constIndex;
@@ -779,6 +782,73 @@ bool isPure(const Node& n) noexcept
     }
 }
 
+/// Whether the body of an arrow function may be compiled as a block of the function around it: nothing in it declares a
+/// name for the whole function (`var`, a function declaration) and no direct `eval` looks at its scope.
+bool executorFits(const Node& n)
+{
+    checkNativeStack();
+    if (n.kind == NK::FunctionDecl || (n.kind == NK::VarDecl && n.varKind == VarKind::Var))
+        return false;
+    if (n.kind == NK::Call && n.a && n.a->kind == NK::Identifier && n.a->text == u"eval")
+        return false;
+    if (isFunctionNode(n) || n.kind == NK::FieldDef || n.kind == NK::StaticBlock)
+        return true;
+    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+        if (*child && !executorFits(**child))
+            return false;
+    for (const dyn::NodePtr& child : n.list)
+        if (child && !executorFits(*child))
+            return false;
+    return true;
+}
+
+/// How `name`, a parameter of an executor, is used in `n`: bit 0 as the callee of a plain call in the executor itself
+/// (`name(x)`, no spread, not optional), bit 1 read in any other way, bit 2 assigned, declared again, or bound by a
+/// pattern (a binding is a write).
+void executorUses(const Node& n, const String& name, unsigned& out, bool nested, bool binding)
+{
+    checkNativeStack();
+    if (n.kind == NK::Identifier) {
+        if (n.text == name)
+            out |= binding ? 4u : 2u;
+        return;
+    }
+    if ((n.kind == NK::ClassExpr || n.kind == NK::ClassDecl || n.kind == NK::FunctionExpr || n.kind == NK::FunctionDecl) &&
+        n.text == name)
+        out |= 4u;
+    if (n.kind == NK::Call && !nested && !n.optional && n.a && n.a->kind == NK::Identifier && n.a->text == name) {
+        bool spread = false;
+        for (const dyn::NodePtr& arg : n.list)
+            spread = spread || (arg && arg->kind == NK::Spread);
+        out |= spread ? 2u : 1u;
+        for (const dyn::NodePtr& arg : n.list)
+            if (arg)
+                executorUses(*arg, name, out, nested, false);
+        return;
+    }
+    const bool inner = nested || isFunctionNode(n) || n.kind == NK::FieldDef || n.kind == NK::StaticBlock;
+    if (isFunctionNode(n))
+        for (const dyn::NodePtr& p : n.list)
+            if (p)
+                executorUses(*p, name, out, true, true);
+    // What a declaration, an assignment, a catch clause or a loop head binds.
+    const bool bindsA = n.kind == NK::Declarator || n.kind == NK::Assign || n.kind == NK::ForIn || n.kind == NK::ForOf ||
+                        n.kind == NK::Update || n.kind == NK::AssignPattern || n.kind == NK::RestElement;
+    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d}) {
+        if (!*child)
+            continue;
+        const bool bind = (bindsA && child == &n.a) || (n.kind == NK::Try && child == &n.b) ||
+                          ((n.kind == NK::ArrayPattern || n.kind == NK::ObjectPattern) && binding) ||
+                          (n.kind == NK::Property && binding && child == &n.b);
+        executorUses(**child, name, out, inner, bind);
+    }
+    if (!isFunctionNode(n))
+        for (const dyn::NodePtr& child : n.list)
+            if (child)
+                executorUses(*child, name, out, inner,
+                             binding && (n.kind == NK::ArrayPattern || n.kind == NK::ObjectPattern));
+}
+
 class Compiler
 {
 public:
@@ -1330,6 +1400,27 @@ private:
 
     std::uint16_t member(const Node& n, int dst);
     std::uint16_t call(const Node& n, int dst, bool isNew);
+    /// `new Promise(executor)` with an arrow function as the executor, whose body runs in place when `Promise` is
+    /// %Promise%: no closure, no call, and no resolve or reject function for a parameter that is only called.
+    bool promiseInPlaceFits(const Node& n);
+    std::uint16_t promiseInPlace(const Node& n, int dst);
+    /// `Promise.withResolvers()`: while the method and its `this` are the built-ins, the promise and its functions made
+    /// in place and the object made as a literal `{promise, resolve, reject}` is.
+    std::uint16_t withResolversInPlace(const Node& n, int dst);
+    /// A parameter of such an executor that is only ever its resolve (or reject) function: a call of it settles the
+    /// promise in `promise` (`Op::PromiseSettle`).
+    struct Settler
+    {
+        String name;
+        std::uint16_t reg = 0;  ///< the parameter's register, which tells its binding from another of the name
+        std::uint16_t promise = 0;
+        bool reject = false;
+    };
+    std::vector<Settler> settlers_;
+    const Settler* settlerFor(const Node& call);
+    /// Whether the body of an executor compiled in place can throw: not when all it does is call its resolve or reject
+    /// function (as `settlerFor` finds them) with literals and initialized variables of this function.
+    bool executorMayThrow(const Node& body);
     std::uint16_t chainRoot(const Node& n, int dst, bool isNew);
     const Node* sharedLiteral_ = nullptr;  ///< the RegExp literal that is the receiver of the `test` or `exec` being compiled
     std::uint16_t unary(const Node& n, int dst);
@@ -3201,8 +3292,255 @@ std::uint16_t Compiler::member(const Node& n, int dst)
     return d;
 }
 
+bool Compiler::promiseInPlaceFits(const Node& n)
+{
+    if (n.optional || n.list.size() != 1 || !n.a || n.a->kind != NK::Identifier || n.a->text != u"Promise" || openWiths_)
+        return false;
+    const Node& f = *n.list[0];
+    if (f.kind != NK::ArrowExpr || f.isAsync || !f.d || f.list.size() > 2 || f.srcEnd - f.srcStart > 4096)
+        return false;
+    for (const dyn::NodePtr& p : f.list)
+        if (!p || p->kind != NK::Identifier || p->text == u"arguments" || p->text == u"eval")
+            return false;
+    if (f.list.size() == 2 && f.list[0]->text == f.list[1]->text)
+        return false;
+    if (!fn_->strict && (hasUseStrict(*f.d) || classDepth_ > 0))
+        return false;
+    return resolve(String(u"Promise")).kind == Ref::Global && executorFits(*f.d);
+}
+
+const Compiler::Settler* Compiler::settlerFor(const Node& n)
+{
+    if (settlers_.empty() || n.optional || !n.a || n.a->kind != NK::Identifier)
+        return nullptr;
+    for (const dyn::NodePtr& arg : n.list)
+        if (arg && arg->kind == NK::Spread)
+            return nullptr;
+    for (std::size_t k = settlers_.size(); k-- > 0;) {
+        if (settlers_[k].name != n.a->text)
+            continue;
+        const Ref r = resolve(n.a->text);
+        return r.kind == Ref::Local && r.binding->reg == settlers_[k].reg ? &settlers_[k] : nullptr;
+    }
+    return nullptr;
+}
+
+bool Compiler::executorMayThrow(const Node& body)
+{
+    auto plain = [&](const Node& a) {
+        switch (a.kind) {
+        case NK::NumberLit: case NK::StringLit: case NK::BoolLit: case NK::NullLit:
+            return true;
+        case NK::Identifier: {
+            const Ref r = resolve(a.text);
+            return r.kind == Ref::Local ? !r.checked && !r.importName : r.kind == Ref::Global && a.text == u"undefined";
+        }
+        default:
+            return false;
+        }
+    };
+    auto settles = [&](const Node& e) {
+        if (e.kind != NK::Call || !settlerFor(e))
+            return false;
+        for (const dyn::NodePtr& arg : e.list)
+            if (!arg || !plain(*arg))
+                return false;
+        return true;
+    };
+    if (body.kind != NK::Block)
+        return !settles(body);
+    for (const dyn::NodePtr& s : body.list)
+        if (!s || s->kind != NK::ExprStatement || !s->a || !settles(*s->a))
+            return true;
+    return false;
+}
+
+std::uint16_t Compiler::promiseInPlace(const Node& n, int dst)
+{
+    const Node& f = *n.list[0];
+    const std::uint16_t mark = fn_->top;
+    const std::uint16_t base = temps(2);
+    {
+        Label* savedChain = chain_;
+        chain_ = nullptr;
+        expr(*n.a, base);
+        chain_ = savedChain;
+    }
+    const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : base;
+    Label slow, done;
+    emitJump(Op::JNotPromise, base, slow);
+
+    // The functions a parameter needs made: one read other than by a call of it. A parameter never written settles the
+    // promise where it is called.
+    unsigned mask = 0;
+    bool settles[2] = {false, false};
+    std::vector<String> params;
+    for (std::size_t k = 0; k < f.list.size(); ++k) {
+        unsigned uses = 0;
+        executorUses(*f.d, f.list[k]->text, uses, false, false);
+        if (uses & 6u)
+            mask |= 1u << k;
+        settles[k] = !(uses & 4u);
+        params.push_back(f.list[k]->text);
+    }
+    const std::uint16_t promise = temps(3);
+    emit(Op::PromiseNew, promise, mask);
+
+    // The names closures inside the executor take from its own scope live in boxes too.
+    std::vector<String> added;
+    {
+        std::set<String> inner;
+        collectCaptured(*f.d, inner, captures_);
+        for (const String& name : inner)
+            if (fn_->captured.insert(name).second)
+                added.push_back(name);
+    }
+    pushScope();
+    const std::size_t settlersBefore = settlers_.size();
+    for (std::size_t k = 0; k < f.list.size(); ++k) {
+        Binding& b = declare(f.list[k]->text, BKind::Let);
+        b.initialized = true;
+        if (mask & (1u << k))
+            emit(Op::Mov, b.reg, std::uint32_t(promise + 1 + k));
+        else
+            emit(Op::LoadUndef, b.reg);
+        if (b.boxed)
+            emit(Op::NewBox, b.reg);
+        if (settles[k])
+            settlers_.push_back(Settler{f.list[k]->text, b.reg, promise, k == 1});
+    }
+    // The body, as a block whose `return` ends it; labels and loops of the function around are not its own. What it
+    // throws rejects the promise, unless it was settled before.
+    std::vector<JumpCtx> savedJumps;
+    savedJumps.swap(fn_->jumps);
+    std::vector<String> savedLabels;
+    savedLabels.swap(pendingLabels_);
+    Label* savedChain = std::exchange(chain_, nullptr);
+    const bool savedDiscard = std::exchange(discard_, false);
+    const bool mayThrow = executorMayThrow(*f.d);
+    const std::uint16_t catchReg = temp();
+    Label after;
+    if (mayThrow) {
+        TryCtx c;
+        c.start = pc();
+        fn_->tries.push_back(std::move(c));
+    }
+    fn_->executorReturns.emplace_back(&after, fn_->tries.size());
+    if (f.d->kind == NK::Block) {
+        checkDeclarations(f.d->list, true, &params);
+        blockScoped(f.d->list, true);
+    } else {
+        const std::uint16_t at = fn_->top;
+        discard_ = true;
+        expr(*f.d, -1);
+        discard_ = false;
+        fn_->top = at;
+    }
+    fn_->executorReturns.pop_back();
+    if (mayThrow) {
+        TryCtx body = std::move(fn_->tries.back());
+        fn_->tries.pop_back();
+        const std::uint32_t bodyEnd = pc();
+        jump(after);
+        const std::uint32_t catchStart = pc();
+        closeTry(body, bodyEnd, catchStart, catchReg, true);
+        emit(Op::PromiseSettle, promise, catchReg, 1);
+    }
+    bind(after);
+    discard_ = savedDiscard;
+    chain_ = savedChain;
+    pendingLabels_.swap(savedLabels);
+    fn_->jumps.swap(savedJumps);
+    settlers_.resize(settlersBefore);
+    popScope();
+    for (const String& name : added)
+        fn_->captured.erase(name);
+    emit(Op::Mov, d, promise);
+    jump(done);
+
+    // Another `Promise`: the executor made, and `new` as anywhere.
+    bind(slow);
+    fn_->top = std::uint16_t(base + 2);
+    emit(Op::LoadUndef, base + 1);
+    const std::uint16_t arg = temp();
+    expr(f, arg);
+    emit(Op::New, d, base, 1);
+    bind(done);
+    fn_->top = mark;
+    if (dst < 0) {
+        fn_->top = mark + 1;
+        if (fn_->top > fn_->block->nregs)
+            fn_->block->nregs = fn_->top;
+    }
+    return d;
+}
+
+std::uint16_t Compiler::withResolversInPlace(const Node& n, int dst)
+{
+    const std::uint16_t mark = fn_->top;
+    const std::uint16_t base = temps(2);
+    {
+        Label* savedChain = chain_;
+        chain_ = nullptr;
+        expr(*n.a->a, base + 1);
+        chain_ = savedChain;
+    }
+    emitCached(Op::GetProp, base, base + 1, atom(String(u"withResolvers")));
+    const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : base;
+    Label slow, done;
+    emitJump(Op::JNotPromise, base + 1, slow);
+    emitFusedJump(Op::JNotBuiltin, base, 0, slow);
+    const std::uint16_t made = temps(3);
+    const std::uint16_t o = temp();
+    emit(Op::PromiseNew, made, 3);
+    emit(Op::NewObject, o, 3);
+    emitCached(Op::InitProp, o, atom(String(u"promise")), made);
+    emitCached(Op::InitProp, o, atom(String(u"resolve")), made + 1u);
+    emitCached(Op::InitProp, o, atom(String(u"reject")), made + 2u);
+    emit(Op::Mov, d, o);
+    jump(done);
+    bind(slow);
+    emit(Op::Call, d, base, 0);
+    bind(done);
+    fn_->top = mark;
+    if (dst < 0) {
+        fn_->top = mark + 1;
+        if (fn_->top > fn_->block->nregs)
+            fn_->block->nregs = fn_->top;
+    }
+    return d;
+}
+
 std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
 {
+    if (isNew && promiseInPlaceFits(n))
+        return promiseInPlace(n, dst);
+    if (!isNew && !n.optional && n.list.empty() && n.a && n.a->kind == NK::Member && !n.a->computed && !n.a->optional &&
+        n.a->text == u"withResolvers" && n.a->a && n.a->a->kind == NK::Identifier && n.a->a->text == u"Promise" &&
+        !openWiths_ && resolve(String(u"Promise")).kind == Ref::Global)
+        return withResolversInPlace(n, dst);
+    if (!isNew) {
+        if (const Settler* s = settlerFor(n)) {
+            // A call of the executor's resolve or reject function: its arguments, then the promise settled.
+            const Settler settler = *s;
+            const std::uint16_t mark = fn_->top;
+            std::uint16_t value = 0;
+            for (std::size_t k = 0; k < n.list.size(); ++k) {
+                const std::uint16_t r = exprTemp(*n.list[k]);
+                if (k == 0)
+                    value = r;
+            }
+            if (n.list.empty()) {
+                value = temp();
+                emit(Op::LoadUndef, value);
+            }
+            emit(Op::PromiseSettle, settler.promise, value, settler.reject ? 1 : 0);
+            fn_->top = mark;
+            const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : temp();
+            emit(Op::LoadUndef, d);
+            return d;
+        }
+    }
     const std::uint16_t mark = fn_->top;
     const std::uint16_t base = temps(2);
     const Node& callee = *n.a;
@@ -3582,7 +3920,7 @@ void Compiler::statement(const Node& n)
         case NK::Empty: break;
         case NK::FunctionDecl: annexBCopy(n); break;
         case NK::ExprStatement:
-            if (fn_->isProgram || fn_->completion) {
+            if ((fn_->isProgram || fn_->completion) && fn_->executorReturns.empty()) {
                 expr(*n.a, fn_->resultReg);
             } else {
                 discard_ = true;
@@ -4007,6 +4345,19 @@ void Compiler::emitFinallyFor(std::size_t fromDepth)
 
 void Compiler::returnStatement(const Node& n)
 {
+    if (!fn_->executorReturns.empty()) {
+        // The end of an executor run in place (`promiseInPlace`): its value is not wanted.
+        const std::uint16_t at = fn_->top;
+        if (n.a) {
+            discard_ = true;
+            expr(*n.a, -1);
+            discard_ = false;
+        }
+        fn_->top = at;
+        emitFinallyFor(fn_->executorReturns.back().second);
+        jump(*fn_->executorReturns.back().first);
+        return;
+    }
     if (fn_->isProgram || fn_->isEval)
         syntaxError(n, "Illegal return statement");
     const std::uint16_t mark = fn_->top;

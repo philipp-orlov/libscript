@@ -12,6 +12,7 @@
 #include "script/internal/vm/census.hpp"
 #include "script/internal/vm/bytecode.hpp"
 #include "script/internal/vm/object.hpp"
+#include "builtins_util.hpp"
 
 namespace script {
 namespace internal {
@@ -512,14 +513,35 @@ inline void VM::destroyFrom(CellPtr cell, Freed& total) noexcept
             ++total.cells;
         } else if (kind == Kind::Object && o->cls() == ObjClass::Promise && !(hd->flags & cellflags::kHasRare) && !o->slots) {
             // A promise with no property out of line: its inline values, its state (which lets go of its result and its
-            // reactions) and its memory, as `destroyNow` does.
-            const std::size_t bytes = cellBytesOf(next);
-            const std::uint32_t count = shapeById(hd->shape)->count;
-            const std::uint32_t n = count < hd->aux ? count : hd->aux;
-            for (std::uint32_t i = 0; i < n; ++i)
-                if (o->inl()[i].isCell())
-                    drop(o->inl()[i].asCell());
-            o->embeddedState()->~NativeState();
+            // reactions) and its memory, as `destroyNow` does. One of Promise.prototype's root shape has no property, and
+            // a state with no reaction only its two values.
+            const std::size_t bytes = JSObject::bytesFor(hd->aux) + JSObject::kPromiseStateBytes;
+            if (!promiseRoot || hd->shape != promiseRoot->id) {
+                const std::uint32_t count = shapeById(hd->shape)->count;
+                const std::uint32_t n = count < hd->aux ? count : hd->aux;
+                for (std::uint32_t i = 0; i < n; ++i)
+                    if (o->inl()[i].isCell())
+                        drop(o->inl()[i].asCell());
+            }
+            JSValue held[2];
+            if (bi::promiseLetGo(o->embeddedState(), held)) {
+                for (const JSValue v : held)
+                    if (v.isCell())
+                        drop(v.asCell());
+            } else {
+                o->embeddedState()->~NativeState();
+            }
+            heap.deallocate(next, bytes);
+            total.bytes += bytes;
+            ++total.cells;
+        } else if (kind == Kind::Object && o->cls() == ObjClass::Function && (hd->flags & cellflags::kHasRare) &&
+                   o->slotsHeader()->pad) {
+            // A promise's resolve or reject function: no property, no code, its promise in its one variable.
+            auto* f = static_cast<JSFunction*>(o);
+            for (std::uint32_t i = 0; i < f->nUpvals; ++i)
+                if (Box* b = f->upvals()[i])
+                    drop(reinterpret_cast<CellPtr>(b));
+            const std::size_t bytes = JSFunction::bytesFor(f->nUpvals);
             heap.deallocate(next, bytes);
             total.bytes += bytes;
             ++total.cells;
@@ -1609,7 +1631,8 @@ void VM::releaseRoots() noexcept
     arraySpecies = JSValue::undefined();
     release(promiseSpecies);
     release(promiseResolveFn);
-    promiseThen = promiseSpecies = promiseResolveFn = JSValue::undefined();
+    release(promiseWithResolversFn);
+    promiseThen = promiseSpecies = promiseResolveFn = promiseWithResolversFn = JSValue::undefined();
     release(arrayConstructor);
     release(legacyInput);
     legacyInput = JSValue::undefined();

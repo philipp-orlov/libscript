@@ -627,3 +627,33 @@ TEST(promiseResolversShareTheirHeaderUntilChanged)
     ctx.runJobs();
     CHECK_EQ(ctx.eval("log.join(' ')").toString(), std::string("1::2:3:true:function p1 1 w bound kept 7 p3 thenable"));
 }
+
+TEST(promiseExecutorRunsInPlace)
+{
+    // `new Promise(arrow)` runs the arrow's body in place while `Promise` is %Promise% (`Compiler::promiseInPlace`):
+    // a throw rejects unless settled before, `return` ends the body, a parameter only called settles the promise, one
+    // that escapes, is shadowed or reassigned is a function, and another `Promise` takes the closure and `new`. The
+    // loops run long enough for compiled code. The expected text is what JSC prints.
+    js::Context ctx;
+    ctx.eval("var log = [];"
+             "const p1 = new Promise(r => r(1)); p1.then(v => log.push('p1 ' + v));"
+             "new Promise(() => { throw new Error('e2'); }).catch(e => log.push('p2 ' + e.message));"
+             "new Promise(r => { r(3); throw new Error('no'); }).then(v => log.push('p3 ' + v));"
+             "let s4; new Promise((r, j) => { s4 = [r, j]; }).then(v => log.push('p4 ' + v + s4[0].length)); s4[0](4); s4[1](0);"
+             "new Promise(r => { for (let i = 0; ; i++) { if (i === 5) { try { r(i); return; } finally { log.push('fin'); } } } r(-1); }).then(v => log.push('p5 ' + v));"
+             "new Promise(r => { { let r = v => log.push('inner ' + v); r(6); } r(60); }).then(v => log.push('p6 ' + v));"
+             "new Promise(r => { r = v => log.push('swapped ' + v); r(7); });"
+             "const o9 = { v: 9, m() { return new Promise(r => r(this.v)); } }; o9.m().then(v => log.push('p9 ' + v));"
+             "const P = Promise; Promise = class extends P { constructor(e) { log.push('sub'); super(e); } };"
+             "function f10() { return new Promise(r => r(10)); } f10().then(v => log.push('p10 ' + v)); Promise = P; f10().then(v => log.push('p10b ' + v));"
+             "log.push(3 + (new Promise(r => { 7; }) ? 1 : 0));"
+             "new Promise(r => { a: for (;;) { break a; } r(11); }).then(v => log.push('p11 ' + v));"
+             "(async () => log.push('p12 ' + await new Promise(r => r(12))))();"
+             "function* g13() { yield new Promise(r => r(13)); } g13().next().value.then(v => log.push('p13 ' + v));"
+             "new Promise(r => r(undefinedName14)).catch(e => log.push('p14 ' + e.name));"
+             "let sum = 0; for (let i = 0; i < 20000; i++) new Promise(r => r(i)).then(v => { sum += v; });"
+             "let last, bad = 0; for (let i = 0; i < 20000; i++) { last = new Promise((r, j) => { if (i % 2) j(i); else r(i); }); last.catch(() => { bad++; }); } last.catch(e => log.push('last ' + e + ' ' + bad));");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("log.join(' ') + ' sum' + sum").toString(),
+             std::string("fin inner 6 swapped 7 sub sub 4 p1 1 p2 e2 p3 3 p4 41 p5 5 p6 60 p9 9 p10 10 p10b 10 p11 11 p12 12 p13 13 p14 ReferenceError last 19999 10000 sum199990000"));
+}

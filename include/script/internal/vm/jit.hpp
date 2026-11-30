@@ -199,6 +199,8 @@ int jitStrCat(VM& vm, std::uint32_t index);
 int jitToNumber(VM& vm, std::uint32_t index);
 int jitUnary(VM& vm, std::uint32_t index);
 int jitCopyBox(VM& vm, std::uint32_t index);
+int jitPromiseNew(VM& vm, std::uint32_t index);
+int jitPromiseSettle(VM& vm, std::uint32_t index);
 int jitRestSlice(VM& vm, std::uint32_t index);
 int jitSpreadObj(VM& vm, std::uint32_t index);
 int jitKeysOf(VM& vm, std::uint32_t index);

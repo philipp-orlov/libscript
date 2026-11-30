@@ -2162,6 +2162,26 @@ L_JNotCallee:
     if (R[ins->a].bits != toJSValue(fn).bits)
         pc += ins->jump();
     NEXT();
+L_JNotPromise:
+    if (R[ins->a].bits != vm.promiseCtor.bits)
+        pc += ins->jump();
+    NEXT();
+L_JNotBuiltin:
+    if (R[ins->a].bits != vm.builtinFor(ins->b).bits)
+        pc += ins->jump16();
+    NEXT();
+L_PromiseNew: {
+    JSValue made[3];
+    bi::promiseNewInPlace(vm, made, ins->b);
+    SET(ins->a, made[0]);
+    SET(ins->a + 1, made[1]);
+    SET(ins->a + 2, made[2]);
+    NEXT();
+}
+L_PromiseSettle:
+    fr->pc = pc;  // (a thenable's `then` getter runs script)
+    bi::promiseSettleFirst(vm, R[ins->a], R[ins->b], ins->c != 0);
+    NEXT();
 L_JNotCode: {
     // The register holds a function of the code whose uid the constant names (or the constant itself, a function), and a
     // `this` it can take as it is.
@@ -4827,6 +4847,24 @@ int jitCopyBox(VM& vm, std::uint32_t index)
     retain(box->value);
     Box* fresh = vm.newBox(box->value);
     setReg(vm, c.R[c.ins->a], JSValue::cell(reinterpret_cast<CellPtr>(fresh)));
+    return 1;
+}
+
+int jitPromiseNew(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    JSValue made[3];
+    bi::promiseNewInPlace(vm, made, c.ins->b);
+    setReg(vm, c.R[c.ins->a], made[0]);
+    setReg(vm, c.R[c.ins->a + 1], made[1]);
+    setReg(vm, c.R[c.ins->a + 2], made[2]);
+    return 1;
+}
+
+int jitPromiseSettle(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    bi::promiseSettleFirst(vm, c.R[c.ins->a], c.R[c.ins->b], c.ins->c != 0);
     return 1;
 }
 

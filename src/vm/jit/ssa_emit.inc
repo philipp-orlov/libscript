@@ -2540,6 +2540,12 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         ssaCondEdges(b, CNE);
         return true;
     }
+    case Op::JNotPromise: case Op::JNotBuiltin:
+        loadValue(name_[in.a], RAX);
+        a_.movImm(RDX, op == Op::JNotPromise ? vm_.promiseCtor.bits : vm_.builtinFor(in.b).bits);
+        a_.cmp(RAX, RDX);
+        ssaCondEdges(b, CNE);
+        return true;
     case Op::JNotCode: {
         // The register holds a function of the code whose uid the constant names (or the constant itself, a function), and a
         // `this` it can take as it is.
@@ -5030,7 +5036,7 @@ bool Baseline::ssaNative(std::uint32_t i)
     case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge:
         return !failed;
     case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined: case Op::JHole:
-    case Op::JNotCode: case Op::JNotCallee:
+    case Op::JNotCode: case Op::JNotCallee: case Op::JNotPromise: case Op::JNotBuiltin:
         return true;
     case Op::GenStart: case Op::Yield:
         return true;

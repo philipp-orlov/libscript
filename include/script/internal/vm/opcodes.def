@@ -195,3 +195,12 @@ OP(ToConcat, "RR-")
 OP(StrCat, "RRN")
 OP(ArgCount, "R--")
 OP(SharedRegExp, "RKK")
+// `new Promise(executor)` with the executor's body in place (`Compiler::promiseInPlace`). JNotPromise jumps when the
+// register is not %Promise%. PromiseNew makes the promise in a, and in a + 1 and a + 2 the resolve and reject functions
+// where bits 0 and 1 of b ask for them (undefined otherwise). PromiseSettle does to promise a with value b what the
+// constructor's resolve (c 0) or reject (c 1) function does: nothing once one of the two has run.
+OP(JNotPromise, "RJ")
+OP(PromiseNew, "RN-")
+OP(PromiseSettle, "RRN")
+// JNotBuiltin jumps when the register is not the built-in function b names (0: `Promise.withResolvers`, as made).
+OP(JNotBuiltin, "RNJ")

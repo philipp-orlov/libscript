@@ -1938,6 +1938,62 @@ private:
         a_.mov(mem(RAX, kObjSlots), 0);
         return true;
     }
+    /// `Op::PromiseNew`: the promise and the functions asked for made here, as `bi::promiseNewInPlace` does, while the
+    /// heap's current blocks have room and no collection is due; else the runtime's way for the whole instruction.
+    void promiseNew(std::uint32_t i, const Ins& in)
+    {
+        const std::size_t promiseBytes = JSObject::bytesFor(3) + JSObject::kPromiseStateBytes;
+        if (!mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit || promiseBytes > mem::LocalHeap::kMaxSmall) {
+            helperOp(i, &helperThunk<jitPromiseNew>);
+            return;
+        }
+        Label& bad = slow(i, &helperThunk<jitPromiseNew>);
+        std::uint64_t words[bi::kPromiseStateWords];
+        CellHeader h{};
+        h.shape = bi::promiseCellImage(vm_, words);
+        h.cls = std::uint8_t(ObjClass::Promise);
+        h.flags = cellflags::kYoung;
+        h.aux = 3;
+        h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
+        allocCellHere(promiseBytes, h, bad, false);
+        a_.mov(mem(RAX, kObjSlots), 0);
+        const std::int32_t state = std::int32_t(JSObject::bytesFor(3));
+        for (unsigned k = 0; k < bi::kPromiseStateWords; ++k) {
+            const std::int64_t w = std::int64_t(words[k]);
+            if (w >= INT32_MIN && w <= INT32_MAX) {
+                a_.mov(mem(RAX, state + std::int32_t(8 * k)), std::int32_t(w));
+            } else {
+                a_.movImm(RCX, words[k]);
+                a_.mov(mem(RAX, state + std::int32_t(8 * k)), RCX);
+            }
+        }
+        write(in.a, RAX);
+        for (int which = 0; which < 2; ++which) {
+            if (!(in.b & (1u << which))) {
+                a_.movImm(RAX, kUndefined);
+                write(in.a + 1u + unsigned(which), RAX);
+                continue;
+            }
+            void* shared = nullptr;
+            CellHeader f{};
+            f.shape = bi::resolverCellImage(vm_, which, &shared);
+            f.cls = std::uint8_t(ObjClass::Function);
+            f.flags = cellflags::kYoung | cellflags::kHasRare;
+            f.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
+            allocCellHere(JSFunction::bytesFor(1), f, bad, false);
+            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(shared));
+            a_.mov(mem(RAX, kObjSlots), RCX);
+            a_.mov(mem(RAX, std::int32_t(offsetof(JSFunction, code))), 0);
+            static_assert(offsetof(JSFunction, nUpvals) == offsetof(JSFunction, flags) + 4, "flags and the count in one store");
+            a_.movImm(RCX, std::uint64_t(JSFunction::kLazyProps | JSFunction::kNative | (1u << JSFunction::kPairShift)) |
+                               (std::uint64_t(1) << 32));
+            a_.mov(mem(RAX, std::int32_t(offsetof(JSFunction, flags))), RCX);
+            a_.mov(RCX, R(in.a));
+            retain(RCX);
+            a_.mov(mem(RAX, std::int32_t(sizeof(JSFunction))), RCX);
+            write(in.a + 1u + unsigned(which), RAX);
+        }
+    }
     /// An empty array of `Array.prototype`, its elements in place, made as `VM::newArray` does; else `slow`. The array,
     /// owned, in rax; clobbers rcx, rdx, rsi. False when it cannot be done here at all. `cls`: its kind, and `site`:
     /// the place that makes it (`JSArray::site`).
@@ -4336,7 +4392,54 @@ void Baseline::emit(std::uint32_t i)
         write(in.a, RAX, in.a == in.b || in.a == in.c);
         return;
     }
-    case Op::CopyBox: helperOp(i, &helperThunk<jitCopyBox>); return;
+    case Op::CopyBox: {
+        // A loop's fresh binding: a box made here with the value of the one in the register, which it takes the place of.
+        if (!mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit) {
+            helperOp(i, &helperThunk<jitCopyBox>);
+            return;
+        }
+        CellHeader h{};
+        h.flags = cellflags::kYoung;
+        h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Box));
+        allocCellHere(sizeof(Box), h, slow(i, &helperThunk<jitCopyBox>), false, vm_.allocSiteFor(code_, i));
+        a_.mov(RCX, R(in.a));
+        a_.mov(RCX, mem(RCX, std::int32_t(offsetof(Box, value))));
+        retainInto(RAX, RCX);  // the box's own, unless it is young: the old box keeps its own
+        a_.mov(mem(RAX, std::int32_t(offsetof(Box, value))), RCX);
+        write(in.a, RAX);
+        return;
+    }
+    case Op::PromiseNew: promiseNew(i, in); return;
+    case Op::PromiseSettle: {
+        // Resolving a promise no function has settled and nothing waits on with what is not an object (no `then` to
+        // look for): fulfilled here. Anything else the runtime's way.
+        if (in.c != 0) {
+            helperOp(i, &helperThunk<jitPromiseSettle>);
+            return;
+        }
+        Label& bad = slow(i, &helperThunk<jitPromiseSettle>);
+        const bi::PromiseLayout l = bi::promiseLayout();
+        const std::int32_t base = std::int32_t(JSObject::bytesFor(3));
+        Label plain, done;
+        a_.mov(RAX, R(in.a));
+        a_.mov(RCX, R(in.b));
+        a_.test(RCX, R15);
+        a_.jcc(CNE, plain);
+        a_.cmpI8(mem(RCX, kHdrKind), kObjectKind);
+        a_.jcc(CE, bad);
+        a_.bind(plain);
+        a_.cmpI32(mem(RAX, base + l.pairsUsed), 0);
+        a_.jcc(CNE, done);
+        a_.cmpI8(mem(RAX, base + l.firstSet), 0);
+        a_.jcc(CNE, bad);
+        a_.movImm(RDX, 1);
+        a_.mov32(mem(RAX, base + l.pairsUsed), RDX);
+        retain(RCX);
+        a_.mov(mem(RAX, base + l.result), RCX);
+        a_.mov8(mem(RAX, base + l.state), RDX);  // fulfilled
+        a_.bind(done);
+        return;
+    }
     case Op::RestSlice: helperOp(i, &helperThunk<jitRestSlice>); return;
     case Op::SpreadObj: helperOp(i, &helperThunk<jitSpreadObj>); return;
     case Op::KeysOf: helperOp(i, &helperThunk<jitKeysOf>); return;
@@ -4567,7 +4670,7 @@ void Baseline::emit(std::uint32_t i)
         compare(i, in);
         return;
     case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
-    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode:
+    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotPromise: case Op::JNotBuiltin:
     case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
     case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe:
     case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI:
@@ -5733,6 +5836,16 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         const std::uint32_t target = i + 1 + std::uint32_t(in.jump());
         a_.mov(RAX, R(in.a));
         a_.cmp(RAX, mem(R13, kFrameFn));
+        goIf(CNE, i, target);
+        return;
+    }
+    case Op::JNotPromise:
+    case Op::JNotBuiltin: {
+        // %Promise%, or the built-in named, which live as long as the context.
+        const std::uint32_t target = i + 1 + std::uint32_t(op == Op::JNotPromise ? in.jump() : std::int32_t(in.jump16()));
+        a_.mov(RAX, R(in.a));
+        a_.movImm(RDX, op == Op::JNotPromise ? vm_.promiseCtor.bits : vm_.builtinFor(in.b).bits);
+        a_.cmp(RAX, RDX);
         goIf(CNE, i, target);
         return;
     }

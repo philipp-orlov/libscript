@@ -4,6 +4,8 @@
 // Promise, the job queue the host drains with `Context::runJobs`, and async functions (generators that a promise drives).
 #include "builtins_util.hpp"
 
+#include <cstring>
+
 namespace script {
 namespace internal {
 namespace vm {
@@ -382,6 +384,10 @@ void makeResolvers(VM& vm, JSValue promise, Handle* resolve, Handle* reject, int
     if (!vm.resolverShared[0]) [[unlikely]] {
         makeResolverShared(vm);
         vm.resolverShape = vm.rootShapeFor(vm.protos.function, 0)->id;
+    }
+    if (count == 3) {  // only the reject function (`promiseNewInPlace`)
+        *reject = Handle::adopt(toJSValue(resolverCell(vm, 1, promise, dataOf(promise)->pairsUsed + 1, vm.resolverShape)));
+        return;
     }
     const std::uint32_t pair = dataOf(promise)->pairsUsed + 1;
     if (count >= 1)
@@ -1435,6 +1441,75 @@ JSValue asyncFromSyncIterator(VM& vm, JSValue iterator, JSValue next)
 
 JSValue hostNewPromise(VM& vm) { return newPromiseObject(vm); }
 
+void promiseNewInPlace(VM& vm, JSValue out[3], unsigned mask)
+{
+    out[0] = newPromiseObject(vm);
+    out[1] = out[2] = JSValue::undefined();
+    if (!mask)
+        return;
+    Handle resolve, reject;
+    makeResolvers(vm, out[0], &resolve, &reject, mask == 1 ? 1 : mask == 2 ? 3 : 2);
+    out[1] = resolve.take();
+    out[2] = reject.take();
+}
+
+std::uint32_t promiseCellImage(VM& vm, std::uint64_t words[kPromiseStateWords])
+{
+    static_assert(JSObject::kPromiseStateBytes == 8 * kPromiseStateWords, "a promise's state in words");
+    alignas(PromiseData) unsigned char buffer[JSObject::kPromiseStateBytes] = {};
+    auto* d = ::new (static_cast<void*>(buffer)) PromiseData();
+    std::memcpy(words, buffer, sizeof buffer);
+    d->~PromiseData();
+    return promiseRootFor(vm, vm.protos.promise)->id;
+}
+
+PromiseLayout promiseLayout()
+{
+    static_assert(sizeof(PromiseData::State) == 1 && sizeof(PromiseData::pairsUsed) == 4 && sizeof(bool) == 1, "the sizes compiled code writes");
+    return PromiseLayout{std::int32_t(offsetof(PromiseData, state)), std::int32_t(offsetof(PromiseData, pairsUsed)),
+                         std::int32_t(offsetof(PromiseData, result)),
+                         std::int32_t(offsetof(PromiseData, first) + offsetof(Reaction, set))};
+}
+
+bool promiseLetGo(NativeState* state, JSValue out[2]) noexcept
+{
+    auto* d = static_cast<PromiseData*>(state);
+    if (d->first.set || d->more.capacity())
+        return false;
+    out[0] = d->result;
+    out[1] = d->reactionContext;
+    return true;
+}
+
+std::uint32_t resolverCellImage(VM& vm, int which, void** slots)
+{
+    if (!vm.resolverShared[0]) {
+        makeResolverShared(vm);
+        vm.resolverShape = vm.rootShapeFor(vm.protos.function, 0)->id;
+    }
+    *slots = static_cast<SlotsHeader*>(vm.resolverShared[which]) + 1;
+    return vm.resolverShape;
+}
+
+JSValue resolverCellOf(VM& vm, JSValue promise, int which)
+{
+    void* slots;
+    const std::uint32_t shape = resolverCellImage(vm, which, &slots);
+    return toJSValue(resolverCell(vm, which, promise, 1, shape));
+}
+
+void promiseSettleFirst(VM& vm, JSValue promise, JSValue value, bool reject)
+{
+    PromiseData* d = dataOf(promise);
+    if (!d || d->pairsUsed >= 1)
+        return;
+    d->pairsUsed = 1;
+    if (reject)
+        rejectPromise(vm, promise, value);
+    else
+        resolvePromise(vm, promise, value);
+}
+
 void hostSettlePromise(VM& vm, JSValue promise, bool reject, JSValue value)
 {
     if (reject)
@@ -1507,6 +1582,12 @@ void installPromise(VM& vm)
     method(vm, ctor, "any", promiseCombinator, 1, reinterpret_cast<void*>(2));
     method(vm, ctor, "race", promiseCombinator, 1, reinterpret_cast<void*>(3));
     method(vm, ctor, "withResolvers", promiseWithResolvers, 0);
+    {
+        Key key = vm.internKey(std::string_view("withResolvers"));
+        vm.promiseWithResolversFn = *ctor->findOwn(vm, key);
+        retain(vm.promiseWithResolversFn);
+        detail::decRef(key);
+    }
     method(vm, ctor, "try", promiseTry, 1);
     method(vm, vm.global, "queueMicrotask", [](VM& vm2, JSValue, const JSValue* args, std::uint32_t argc, void*) -> JSValue {
         if (!isFunction(arg(args, argc, 0)))

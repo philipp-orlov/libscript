@@ -264,6 +264,29 @@ void installPromise(VM& vm);
 /// For the host: a new pending promise (owned), and its settling (a resolution that is a thenable is followed).
 JSValue hostNewPromise(VM& vm);
 void hostSettlePromise(VM& vm, JSValue promise, bool reject, JSValue value);
+/// `new Promise` whose executor runs in place (`Op::PromiseNew`): a pending promise of %Promise% in `out[0]`, and its
+/// resolve and reject functions in `out[1]` and `out[2]` where `mask` asks for them (bit 0, bit 1), else undefined. Owned.
+void promiseNewInPlace(VM& vm, JSValue out[3], unsigned mask);
+/// What the constructor's resolve function (`reject` false) or reject function of `promise` does when called with
+/// `value`: nothing once one of the two has run (`Op::PromiseSettle`).
+void promiseSettleFirst(VM& vm, JSValue promise, JSValue value, bool reject);
+/// For compiled code that makes a promise itself (`Op::PromiseNew`): the words the state of a new one starts with,
+/// and its shape.
+inline constexpr unsigned kPromiseStateWords = 12;
+std::uint32_t promiseCellImage(VM& vm, std::uint64_t words[kPromiseStateWords]);
+/// The shape of a resolve (`which` 0) or reject function, and in `*slots` the slot header they share (made now).
+std::uint32_t resolverCellImage(VM& vm, int which, void** slots);
+/// Where a promise's state keeps what `Op::PromiseSettle` in compiled code looks at, from the start of the state.
+struct PromiseLayout
+{
+    std::int32_t state, pairsUsed, result, firstSet;
+};
+PromiseLayout promiseLayout();
+/// A promise's state that holds nothing but its result and its async context (no reaction, no list of them): those two
+/// into `out`, to let go of, and true; the state then needs no destructor (`VM::destroyFrom`).
+bool promiseLetGo(NativeState* state, JSValue out[2]) noexcept;
+/// The resolve or reject function of the constructor's pair of the new promise `promise`, owned.
+JSValue resolverCellOf(VM& vm, JSValue promise, int which);
 /// -1 not a promise, 0 pending, 1 fulfilled, 2 rejected; `*result` is the outcome, not owned.
 int promiseStateOf(JSValue promise, JSValue* result);
 /// Whether a reaction was ever put on the promise (true for a value that is not one).

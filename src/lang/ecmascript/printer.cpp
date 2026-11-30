@@ -389,6 +389,17 @@ private:
     NameSet moduleLocals_;    ///< names the module's own top level declares: a define of one does not apply
     bool target_ = false;     ///< printing what is assigned to: no define applies
     std::unordered_set<std::string> requireSeen_, importSeen_;
+    int tryDepth_ = 0;  ///< `try` and `catch` blocks around what is printed (not `finally`)
+    std::unordered_set<std::string> requireInTry_, requireOutsideTry_;
+
+public:
+    /// `TranspileResult::optionalRequires`, once the module is printed.
+    void finishRequires()
+    {
+        for (const std::string& spec : result_.requireCalls)
+            if (requireInTry_.count(spec) && !requireOutsideTry_.count(spec))
+                result_.optionalRequires.push_back(spec);
+    }
 };
 
 void Printer::name(StringView text)
@@ -837,7 +848,9 @@ void Printer::statement(const Node& n, bool inList)
         case NK::Try:
             put("try");
             sp();
+            ++tryDepth_;
             block(*n.a);
+            --tryDepth_;
             if (n.c) {
                 sp();
                 put("catch");
@@ -856,7 +869,9 @@ void Printer::statement(const Node& n, bool inList)
                     put(")");
                 }
                 sp();
+                ++tryDepth_;
                 block(*n.c);
+                --tryDepth_;
                 popNames(pushed);
             }
             if (n.d) {
@@ -1424,6 +1439,7 @@ void Printer::exprInner(const Node& n)
             if (callee.kind == NK::Identifier && callee.text == u"require" && n.list.size() == 1 &&
                 n.list[0]->kind == NK::StringLit && !hidden(callee.text)) {
                 std::string spec = toUtf8(n.list[0]->text);
+                (tryDepth_ ? requireInTry_ : requireOutsideTry_).insert(spec);
                 if (requireSeen_.insert(spec).second)
                     result_.requireCalls.push_back(spec);
             }
@@ -1808,6 +1824,7 @@ TranspileResult transpile(std::string_view source, std::string_view name, const 
 
     Printer printer(options, result);
     printer.module(*tree, syntax);
+    printer.finishRequires();
     result.code = printer.take();
     if (!options.minify && (result.code.empty() || result.code.back() != '\n'))
         result.code += '\n';

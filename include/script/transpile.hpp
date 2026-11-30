@@ -52,6 +52,9 @@ struct TranspileResult
     ModuleInfo info;
     /// The specifiers of `require("literal")` calls where `require` is not a local name, in source order, once each.
     std::vector<std::string> requireCalls;
+    /// Of `requireCalls`, those made only inside a `try` or a `catch` block (not `finally`): a bundler may leave one it
+    /// cannot resolve for the run, as Bun does (an optional package).
+    std::vector<std::string> optionalRequires;
     /// The specifiers of `import("literal")` calls, in source order, once each.
     std::vector<std::string> dynamicImports;
 };

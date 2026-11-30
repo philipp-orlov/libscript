@@ -213,6 +213,11 @@ VM::~VM()
     if (frameBase)
         freePayload(frameBase, sizeof(Frame) * frameCapacity);
     std::free(megaRead);
+    for (void* block : resolverShared)
+        if (block) {
+            reinterpret_cast<Rare*>(static_cast<char*>(block) + sizeof(SlotsHeader))->~Rare();
+            ::operator delete(block);
+        }
 }
 
 void VM::afterCollect() noexcept

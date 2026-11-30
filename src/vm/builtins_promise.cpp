@@ -67,6 +67,10 @@ struct PromiseData : NativeState
     enum State : std::uint8_t { Pending, Fulfilled, Rejected };
     State state = Pending;
     bool handled = false;
+    /// The last pair of resolve and reject functions that ran (each pair has the next number, from 1). A pair is made
+    /// only after the one before it ran (the constructor's, then one for each thenable it is resolved with), so a pair
+    /// whose number is this or below has run: the "already resolved" record of the specification, with no cell.
+    std::uint32_t pairsUsed = 0;
     JSValue result = JSValue::undefined();
     Reaction first;  ///< most promises have one; the ones after it are in `more`
     std::vector<Reaction> more;
@@ -83,7 +87,12 @@ struct PromiseData : NativeState
         else
             first = std::move(r);
     }
-    ~PromiseData() override { clear_(); }
+    /// (The reactions' handles let go of their values as members; `clear_` is for an object that stays.)
+    ~PromiseData() override
+    {
+        release(result);
+        release(reactionContext);
+    }
     void clear(VM&) noexcept override { clear_(); }
     void clear_() noexcept
     {
@@ -311,27 +320,88 @@ JSFunction* closureFn(VM& vm, FastNative fn, JSValue a, JSValue b, std::uint32_t
 
 Rare& carried(void* data) { return *static_cast<JSFunction*>(data)->rare(); }
 
-NATIVE(resolverFn)
+/// A resolve (`which` 0) or reject function of `promise`: one cell, with the promise in its one variable and the
+/// number of its pair in its flags (`PromiseData::pairsUsed`), and the slot header and `Rare` all of its kind share
+/// (`VM::resolverShared`).
+NATIVE(sharedResolverFn)
 {
     UNUSED();
-    Rare& r = carried(data);
-    // boundThis is a box that says whether one of the pair has run.
-    Box* flag = reinterpret_cast<Box*>(r.boundThis.asCell());
-    if (flag->value == JSValue::boolean(true))
+    JSFunction* f = vm.nativeCallee;
+    const JSValue promise = JSValue::cell(reinterpret_cast<CellPtr>(f->upvals()[0]));
+    PromiseData* d = dataOf(promise);
+    const std::uint32_t pair = f->flags >> JSFunction::kPairShift;
+    if (pair <= d->pairsUsed)
         return JSValue::undefined();
-    flag->value = JSValue::boolean(true);
-    if (r.fnState == 0)
-        resolvePromise(vm, r.boundTarget, arg(args, argc, 0));
+    d->pairsUsed = pair;
+    if (f->rare()->fnState == 0)
+        resolvePromise(vm, promise, arg(args, argc, 0));
     else
-        rejectPromise(vm, r.boundTarget, arg(args, argc, 0));
+        rejectPromise(vm, promise, arg(args, argc, 0));
     return JSValue::undefined();
 }
 
-void makeResolvers(VM& vm, JSValue promise, Handle* resolve, Handle* reject)
+JSFunction* resolverCell(VM& vm, int which, JSValue promise, std::uint32_t pair, std::uint32_t shape)
 {
-    Handle flagKeep = Handle::adopt(JSValue::cell(reinterpret_cast<CellPtr>(vm.newBox(JSValue::boolean(false)))));
-    *resolve = Handle::adopt(toJSValue(closureFn(vm, resolverFn, promise, flagKeep.get(), 0)));
-    *reject = Handle::adopt(toJSValue(closureFn(vm, resolverFn, promise, flagKeep.get(), 1)));
+    auto* f = static_cast<JSFunction*>(vm.allocCell(JSFunction::bytesFor(1), Kind::Object, ObjClass::Function, 0));
+    f->h.shape = shape;
+    f->slots = nullptr;
+    f->code = nullptr;
+    f->flags = JSFunction::kLazyProps | JSFunction::kNative | (pair << JSFunction::kPairShift);
+    f->nUpvals = 0;
+    vm.makeOldIfYoung(f);
+    f->slots = reinterpret_cast<JSValue*>(static_cast<SlotsHeader*>(vm.resolverShared[which]) + 1);
+    f->h.flags |= cellflags::kHasRare;
+    retain(promise);
+    f->upvals()[0] = reinterpret_cast<Box*>(promise.asCell());
+    f->nUpvals = 1;
+    return f;
+}
+
+/// The shared header and `Rare` of the resolve and reject functions, made once (freed in `VM::~VM`).
+void makeResolverShared(VM& vm)
+{
+    for (int which = 0; which < 2; ++which) {
+        void* block = ::operator new(sizeof(SlotsHeader) + sizeof(Rare));
+        auto* header = static_cast<SlotsHeader*>(block);
+        auto* r = ::new (static_cast<char*>(block) + sizeof(SlotsHeader)) Rare();
+        r->native = sharedResolverFn;
+        r->nativeData = nullptr;
+        r->fnLength = 1;
+        r->fnState = std::uint32_t(which);
+        header->rare = r;
+        header->capacity = 0;
+        header->pad = 1;
+        vm.resolverShared[which] = block;
+    }
+}
+
+/// The resolve and reject functions of `promise`; with `count` below 2, only those an executor of that many parameters
+/// can see (the others stay undefined).
+void makeResolvers(VM& vm, JSValue promise, Handle* resolve, Handle* reject, int count = 2)
+{
+    if (!vm.resolverShared[0]) [[unlikely]] {
+        makeResolverShared(vm);
+        vm.resolverShape = vm.rootShapeFor(vm.protos.function, 0)->id;
+    }
+    const std::uint32_t pair = dataOf(promise)->pairsUsed + 1;
+    if (count >= 1)
+        *resolve = Handle::adopt(toJSValue(resolverCell(vm, 0, promise, pair, vm.resolverShape)));
+    if (count >= 2)
+        *reject = Handle::adopt(toJSValue(resolverCell(vm, 1, promise, pair, vm.resolverShape)));
+}
+
+/// How many of the resolve and reject functions an executor can see: an executor in script of fewer than two
+/// parameters that cannot reach its arguments otherwise (no `arguments`, no rest parameter, no direct eval, which set
+/// `kNeedsArgs`; not `arguments.length` either, `kArgCount`) never sees the ones past its parameters.
+int resolversSeen(JSValue executor)
+{
+    auto* f = static_cast<JSFunction*>(asObject(executor));
+    if (f->flags & JSFunction::kNative)
+        return 2;
+    const CodeBlock* c = f->code;
+    if (!c || (c->flags & (CodeBlock::kLazy | CodeBlock::kNeedsArgs | CodeBlock::kArgCount)))
+        return 2;
+    return c->nparams < 2 ? int(c->nparams) : 2;
 }
 
 /// The current async context, kept on `derived` (a promise; anything else keeps none) for the reaction that settles it.
@@ -724,11 +794,23 @@ NATIVE(promiseWithResolvers)
     Capability cap;
     if (!newCapability(vm, self, &cap))
         return JSValue::exception();
-    JSObject* out = vm.newObject(vm.protos.object);
+    if (vm.withResolversShape) [[likely]] {
+        // The shape the three properties made before, in the cell's three inline slots.
+        auto* out = static_cast<JSObject*>(vm.allocCell(JSObject::bytesFor(3), Kind::Object, ObjClass::Plain, 3));
+        out->h.shape = vm.withResolversShape;
+        out->slots = nullptr;
+        out->inl()[0] = cap.promise.take();
+        out->inl()[1] = cap.resolve.take();
+        out->inl()[2] = cap.reject.take();
+        return toJSValue(out);
+    }
+    JSObject* out = vm.newObject(vm.rootShapeFor(vm.protos.object, 3), 3);
     Handle keep = Handle::adopt(toJSValue(out));
     value(vm, out, "promise", (retain(cap.promise.get()), cap.promise.get()), attr::kDefault);
     value(vm, out, "resolve", (retain(cap.resolve.get()), cap.resolve.get()), attr::kDefault);
     value(vm, out, "reject", (retain(cap.reject.get()), cap.reject.get()), attr::kDefault);
+    if (out->h.aux == 3 && !out->isDictionary(vm) && !out->slots)
+        vm.withResolversShape = out->h.shape;
     return keep.take();
 }
 
@@ -760,23 +842,30 @@ NATIVE(promiseTry)
 NATIVE(promiseCtor)
 {
     UNUSED();
-    if (vm.newTarget.isUndefined() || !isObject(self))
+    // `new Promise` itself passes no `this` (`callPrepare`, the interpreter's `new`): the promise inherits from
+    // Promise.prototype. Otherwise it inherits what `this` was made to (a subclass's prototype).
+    const bool plain = !isObject(self) && vm.newTarget.bits == vm.promiseCtor.bits;
+    if (vm.newTarget.isUndefined() || (!isObject(self) && !plain))
         return typeError(vm, "Promise constructor cannot be invoked without 'new'");
     const JSValue executor = arg(args, argc, 0);
     if (!isFunction(executor))
         return typeError(vm, "Promise resolver " + describe(vm, executor) + " is not a function");
-    // A promise of its own (its state in its cell), inheriting what `this` was made to (a subclass's prototype).
-    Handle made = Handle::adopt(newPromiseObject(vm, asObject(self)->proto(vm)));
+    Handle made = Handle::adopt(newPromiseObject(vm, plain ? vm.protos.promise : asObject(self)->proto(vm)));
     const JSValue promise = made.get();
     Handle resolve, reject;
-    makeResolvers(vm, promise, &resolve, &reject);
+    const std::uint32_t pair = dataOf(promise)->pairsUsed + 1;
+    makeResolvers(vm, promise, &resolve, &reject, resolversSeen(executor));
     JSValue callArgs[2] = {resolve.get(), reject.get()};
     JSValue r = vm.call(executor, JSValue::undefined(), callArgs, 2);
     if (r.isException()) {
+        // The reject function's steps, whether or not it was made.
         JSValue e = takeException(vm);
-        JSValue rr = vm.call(reject.get(), JSValue::undefined(), &e, 1);
+        PromiseData* d = dataOf(promise);
+        if (pair > d->pairsUsed) {
+            d->pairsUsed = pair;
+            rejectPromise(vm, promise, e);
+        }
         release(e);
-        release(rr);
     } else {
         release(r);
     }

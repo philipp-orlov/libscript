@@ -3581,7 +3581,10 @@ do_call: {
             FAIL();
         }
         JSObject* made;
-        if (vm.prototypeAt2(f)) [[likely]] {
+        if (callee.bits == vm.promiseCtor.bits) {
+            // `new Promise`: the constructor makes its promise itself (`this` undefined, the new target Promise).
+            made = nullptr;
+        } else if (vm.prototypeAt2(f)) [[likely]] {
             // Every ordinary function once its `prototype` is made, and every class: `length`, `name`, `prototype`, ...
             const JSValue pv = *f->slotAt(2);
             Shape* root = vm.rootShapeFor(isObject(pv) ? asObject(pv) : vm.protos.object, 3);
@@ -3594,13 +3597,14 @@ do_call: {
             made = vm.newObject(root, (f->flags & JSFunction::kNative) ? 3 : newSlotsOf(vm, f, root));
             release(protoValue);
         }
-        setReg<Def>(vm, R[base + 1], toJSValue(made));
+        setReg<Def>(vm, R[base + 1], made ? toJSValue(made) : JSValue::undefined());
     }
     if (f->flags & JSFunction::kNative) {
         Rare* r = f->rare();
         vm.stackTop = std::max(R + code->nregs, R + base + 2 + argc);
         JSValue saved = vm.newTarget;
         vm.newTarget = isNew ? callee : isSuper ? fr->newTarget : JSValue::undefined();
+        vm.nativeCallee = f;
         JSValue res = r->native(vm, R[base + 1], &R[base + 2], argc, r->nativeData);
         vm.newTarget = saved;
         vm.stackTop = R + code->nregs;
@@ -5587,6 +5591,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
         Rare* r = f->rare();
         const JSValue saved = newTarget;
         newTarget = JSValue::undefined();
+        nativeCallee = f;
         const JSValue result = r->native(*this, thisValue, args, argc, r->nativeData);
         newTarget = saved;
         return result;
@@ -5993,6 +5998,7 @@ JSValue VM::construct(JSValue callee, const JSValue* args, std::uint32_t argc, J
         Rare* r = f->rare();
         const JSValue saved = newTarget;
         newTarget = target.isUndefined() ? callee : target;
+        nativeCallee = f;
         result = r->native(*this, made.get(), args, argc, r->nativeData);
         newTarget = saved;
     } else {

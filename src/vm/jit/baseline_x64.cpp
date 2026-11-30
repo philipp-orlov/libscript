@@ -1048,7 +1048,9 @@ CallResult callPrepare(VM& vm, std::uint32_t index)
             return {handOver(vm, toJSValue(vm.newFreshArray(code, index, n)).bits), 1};
         }
         Rare* r = f->rare();
-        if (isNew) {
+        if (isNew && callee.bits == vm.promiseCtor.bits) {
+            setRegister(vm, R[base + 1], JSValue::undefined());  // `new Promise` makes its promise itself
+        } else if (isNew) {
             // As the interpreter's `new` of a native: `this` inherits from its `prototype`, and an answer that is no object
             // is that `this`.
             const JSValue pv = *f->slotAt(2);
@@ -1059,6 +1061,7 @@ CallResult callPrepare(VM& vm, std::uint32_t index)
         vm.stackTop = R + code->nregs;
         const JSValue saved = vm.newTarget;
         vm.newTarget = isNew ? callee : isSuper ? fr->newTarget : JSValue::undefined();
+        vm.nativeCallee = f;
         JSValue res = r->native(vm, R[base + 1], &R[base + 2], argc, r->nativeData);
         vm.newTarget = saved;
         if (construct && !res.isException()) {
@@ -1210,6 +1213,7 @@ extern "C" std::uint64_t scriptVmJitNative(VM* vm, JSFunction* f, JSValue* thisA
         Rare* r = f->rare();
         const JSValue saved = vm->newTarget;
         vm->newTarget = JSValue::undefined();
+        vm->nativeCallee = f;
         const JSValue res = r->native(*vm, thisAndArgs[0], thisAndArgs + 1, argc, r->nativeData);
         vm->newTarget = saved;
         return handOver(*vm, res.bits);

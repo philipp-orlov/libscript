@@ -607,3 +607,23 @@ TEST(promiseAllWithoutElementFunctionsWhereNothingSeesThem)
     CHECK_EQ(ctx.eval("log.join(' ')").toString(),
              std::string("own then resolve big100000:99999 odd5 sub1,2true patched3 latefulfilled,rejected"));  // as JSC
 }
+
+TEST(promiseResolversShareTheirHeaderUntilChanged)
+{
+    // A promise's resolve and reject functions share one slot header and Rare until a program changes one: a property
+    // added, deleted (a dictionary), defined, frozen; bound; called twice; and the pair a thenable gets after the
+    // constructor's ran. Many are kept and freed at the end.
+    js::Context ctx;
+    ctx.eval("var log = [], keep = [];"
+             "let r1, j1; const p1 = new Promise((a, b) => { r1 = a; j1 = b; });"
+             "r1.tag = 'x'; delete r1.tag; r1.other = 2; Object.defineProperty(j1, 'z', { value: 3 }); Object.freeze(j1);"
+             "log.push(r1.length + ':' + r1.name + ':' + r1.other + ':' + j1.z + ':' + Object.isFrozen(j1) + ':' + typeof r1.bind);"
+             "r1(1); r1(2); j1(3); p1.then(v => log.push('p1 ' + v));"
+             "const w = Promise.withResolvers(); const b = w.reject.bind(null, 'bound'); b(); w.resolve(9); w.promise.catch(e => log.push('w ' + e));"
+             "let r3; const p3 = new Promise(a => { r3 = a; });"
+             "r3({ then(ok) { ok('thenable'); ok('twice'); } }); r3('late'); p3.then(v => log.push('p3 ' + v));"
+             "for (let i = 0; i < 20000; i++) { let a; keep.push(new Promise(x => { a = x; })); keep.push(a); }"
+             "keep[19999](7); keep[19998].then(v => log.push('kept ' + v));");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("log.join(' ')").toString(), std::string("1::2:3:true:function p1 1 w bound kept 7 p3 thenable"));
+}

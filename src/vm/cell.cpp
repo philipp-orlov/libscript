@@ -152,6 +152,8 @@ std::size_t heapSizeOf(const detail::GCObject* cell) noexcept
     if (kindOf(cell) != Kind::Object)
         return bytes;
     auto* o = const_cast<JSObject*>(reinterpret_cast<const JSObject*>(cell));
+    if (o->slots && o->slotsHeader()->pad)
+        return bytes;  // shared (a promise's resolver)
     if (o->slots)
         bytes += sizeof(SlotsHeader) + 8u * o->slotCapacity();
     if (Rare* r = o->rare())
@@ -278,6 +280,11 @@ void destroyObjectStorage(VM& vm, JSObject* o) noexcept
         default: break;
     }
     const bool dictionary = o->rare() && o->rare()->dict;
+    if (o->slots && o->slotsHeader()->pad) {
+        // A shared header and `Rare` (a promise's resolver, with no property of its own): nothing of them is this
+        // object's to let go of.
+        return;
+    }
     if (Rare* r = o->rare()) {
         if (r->validity)
             vm.releaseValidity(r->validity);
@@ -503,8 +510,23 @@ inline void VM::destroyFrom(CellPtr cell, Freed& total) noexcept
             heap.deallocate(next, bytes);
             total.bytes += bytes;
             ++total.cells;
-        } else if (kind == Kind::Object && !(hd->flags & cellflags::kHasRare) && o->cls() == ObjClass::Function) {
-            // A closure: its properties, its variables, its code (as `destroyObjectStorage` lets go of them).
+        } else if (kind == Kind::Object && o->cls() == ObjClass::Promise && !(hd->flags & cellflags::kHasRare) && !o->slots) {
+            // A promise with no property out of line: its inline values, its state (which lets go of its result and its
+            // reactions) and its memory, as `destroyNow` does.
+            const std::size_t bytes = cellBytesOf(next);
+            const std::uint32_t count = shapeById(hd->shape)->count;
+            const std::uint32_t n = count < hd->aux ? count : hd->aux;
+            for (std::uint32_t i = 0; i < n; ++i)
+                if (o->inl()[i].isCell())
+                    drop(o->inl()[i].asCell());
+            o->embeddedState()->~NativeState();
+            heap.deallocate(next, bytes);
+            total.bytes += bytes;
+            ++total.cells;
+        } else if (kind == Kind::Object && o->cls() == ObjClass::Function &&
+                   (!(hd->flags & cellflags::kHasRare) || o->slotsHeader()->pad)) {
+            // A closure: its properties, its variables, its code (as `destroyObjectStorage` lets go of them). Also a
+            // promise's resolver with the shared header and `Rare` (`SlotsHeader::pad`): no property, nothing of them its own.
             auto* f = static_cast<JSFunction*>(o);
             const std::size_t bytes = cellBytesOf(next);
             const std::uint32_t n = usedSlots(*this, o);
@@ -519,7 +541,7 @@ inline void VM::destroyFrom(CellPtr cell, Freed& total) noexcept
                     f->code->only = nullptr;
                 releaseCode(f->code);
             }
-            if (o->slots)
+            if (o->slots && !o->slotsHeader()->pad)
                 freePayload(o->slotsHeader(), sizeof(SlotsHeader) + 8u * o->slotsHeader()->capacity);
             heap.deallocate(next, bytes);
             total.bytes += bytes;

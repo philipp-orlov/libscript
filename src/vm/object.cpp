@@ -385,8 +385,25 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
         std::memcpy(fresh, slots, 8u * old);
     for (std::uint32_t i = old; i < capacity; ++i)
         fresh[i] = JSValue::undefined();
-    if (slots)
+    if (slots && slotsHeader()->pad) {
+        // A shared header (a promise's resolver): its `Rare` is shared too, and this function takes a copy of it. What a
+        // shared one holds: the native, its data, the length and the number of the kind.
+        const Rare* from = header->rare;
+        Rare* own;
+        try {
+            own = ::new (vm.allocPayload(sizeof(Rare))) Rare();
+        } catch (...) {
+            vm.freePayload(header, sizeof(SlotsHeader) + 8u * capacity);
+            throw;
+        }
+        own->native = from->native;
+        own->nativeData = from->nativeData;
+        own->fnLength = from->fnLength;
+        own->fnState = from->fnState;
+        header->rare = own;
+    } else if (slots) {
         vm.freePayload(slotsHeader(), sizeof(SlotsHeader) + 8u * old);
+    }
     slots = fresh;
     // Compiled code finds an out-of-line slot of the global object through `slots` each time (`Baseline::globalSlot`):
     // a move of the buffer changes no index, so it does not count in `globalEpoch`.
@@ -406,8 +423,11 @@ void JSObject::reserveSlot(VM& vm, std::uint32_t index)
 Rare& JSObject::rareOf(VM& vm)
 {
     vm.makeOldIfYoung(this);
-    if (h.flags & cellflags::kHasRare)
+    if (h.flags & cellflags::kHasRare) {
+        if (slotsHeader()->pad) [[unlikely]]
+            growSlots(vm, slotCapacity());  // a shared header and `Rare` (a promise's resolver): its own from now on
         return *slotsHeader()->rare;
+    }
     if (!slots)
         growSlots(vm, 0);
     auto* r = ::new (vm.allocPayload(sizeof(Rare))) Rare();

@@ -738,6 +738,11 @@ struct VM : EngineRuntime
     /// was found to have them still (`promisePristine`).
     JSValue promiseThen = JSValue::undefined(), promiseSpecies = JSValue::undefined();
     JSValue promiseResolveFn = JSValue::undefined();  ///< `Promise.resolve` as made (Promise.all's way with no functions)
+    /// The slot header and `Rare` (one block each) that all resolve functions of promises share, and all reject functions
+    /// (`SlotsHeader::pad` 1): such a function is one cell, its promise and its flag in its two variables. Freed with the VM.
+    void* resolverShared[2] = {nullptr, nullptr};
+    /// The native function being called, set where each native is entered: the resolvers find their cell by it.
+    JSFunction* nativeCallee = nullptr;
     std::uint32_t promiseEpoch = ~0u;
     /// The root shape of a promise of `protos.promise` (three slots), which lives as long as that prototype: found once.
     Shape* promiseRoot = nullptr;
@@ -822,6 +827,9 @@ struct VM : EngineRuntime
     std::uint32_t arrayRootShape = 0;
     /// The shape a match's array starts with and the one it has with its `index`, `input` and `groups` (0: none made yet).
     std::uint32_t matchRoot = 0, matchShape = 0;
+    /// The shape of `Promise.withResolvers()`'s object (`promise`, `resolve`, `reject` in three inline slots), once made.
+    std::uint32_t withResolversShape = 0;
+    std::uint32_t resolverShape = 0;  ///< the root shape of a promise's resolve and reject functions, once made
     /// The shape of an iterator result `{value, done}` with its two slots in place (0: none made yet).
     std::uint32_t iterResultShape = 0;
     /// Set by `SetEvalScope` just before a call that may be a direct `eval`.

@@ -17,6 +17,9 @@ struct SlotsHeader
 {
     Rare* rare;
     std::uint32_t capacity;
+    /// 1: a header the functions of one kind share, with their `Rare` (a promise's resolve and reject functions, see
+    /// `VM::resolverShared`): never written or freed. The first change of such a function's properties or `Rare`
+    /// gives it a header and a `Rare` of its own (`JSObject::growSlots`, `rareOf`). 0 otherwise.
     std::uint32_t pad;
 };
 static_assert(sizeof(SlotsHeader) == 16, "slots stay 16-byte aligned behind their header");
@@ -461,6 +464,8 @@ struct JSFunction : JSObject
         kConstructor = 2,
         kNative = 4,
     };
+    /// A promise's resolve or reject function has the number of its pair in the bits from here (`PromiseData::pairsUsed`).
+    static constexpr unsigned kPairShift = 8;
     CodeBlock* code;
     std::uint32_t flags;
     std::uint32_t nUpvals;

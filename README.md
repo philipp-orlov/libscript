@@ -234,6 +234,7 @@ Or install both and use `find_package(script REQUIRED)`.
 | `SCRIPT_LANG_CPP` | ON | the C++ dialect of the C front end and the typed engine |
 | `SCRIPT_ENABLE_JIT` | ON | the arm64 and x86-64 code generators of the typed engine |
 | `SCRIPT_JS_CORE` | `vm` | what runs JavaScript, TypeScript and Python: `vm` (the vm core, with the old dynamic engine built beside it as the oracle), `both` (the same), or `dyn` (the old engine only) |
+| `SCRIPT_VM_TIERS` | 2 | the highest tier the vm core runs: 0 the interpreter only, 1 adds the baseline compiler, 2 adds the optimizing tier |
 | `SCRIPT_JIT_THREAD` | ON | the dynamic engine: a large function compiles on a thread of its own while it is interpreted |
 | `SCRIPT_UNICODE_PROPERTIES` | ON (OFF in Compact) | the 43 KB of tables behind `\p{...}` in regular expressions |
 | `SCRIPT_BUILD_TESTS` | ON | the test suites, one executable per suite |

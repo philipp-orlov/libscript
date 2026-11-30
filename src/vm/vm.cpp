@@ -68,6 +68,13 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
     if (const char* t = std::getenv("SCRIPT_VM_KINDS"))
         arrayKinds = *t == '1';
 #endif
+    // The build's cap (SCRIPT_VM_TIERS) holds over the options and the environment.
+#if SCRIPT_VM_TIERS < 1
+    tier1Threshold = 0;
+#endif
+#if SCRIPT_VM_TIERS < 2
+    tier2Threshold = 0;
+#endif
     if (tier2Threshold > 0)
         globalWatch.reset(new std::uint8_t[kWatchable]());
     selfInlining = tier2Threshold > 0 ? 2 : 0;

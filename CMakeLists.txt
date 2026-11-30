@@ -31,7 +31,12 @@ set_property(CACHE SCRIPT_JS_CORE PROPERTY STRINGS dyn vm both)
 if(NOT SCRIPT_JS_CORE MATCHES "^(dyn|vm|both)$")
     message(FATAL_ERROR "SCRIPT_JS_CORE must be dyn, vm or both, not '${SCRIPT_JS_CORE}'")
 endif()
-set(SCRIPT_VM_TIERS "0" CACHE STRING "Highest tier of the new core compiled in: 0 interpreter, 1 baseline, 2 optimizing")
+# Before, the option did nothing and its default was 0: a build directory from then has 0 in its cache, with the old text.
+get_property(script_tiers_doc CACHE SCRIPT_VM_TIERS PROPERTY HELPSTRING)
+if(script_tiers_doc MATCHES "compiled in")
+    unset(SCRIPT_VM_TIERS CACHE)
+endif()
+set(SCRIPT_VM_TIERS "2" CACHE STRING "Highest tier the new core runs: 0 interpreter, 1 baseline, 2 optimizing")
 set_property(CACHE SCRIPT_VM_TIERS PROPERTY STRINGS 0 1 2)
 if(NOT SCRIPT_VM_TIERS MATCHES "^[012]$")
     message(FATAL_ERROR "SCRIPT_VM_TIERS must be 0, 1 or 2, not '${SCRIPT_VM_TIERS}'")
@@ -392,7 +397,7 @@ set_target_properties(script PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 
-message(STATUS "libscript: languages ${SCRIPT_LANGUAGE_NAMES}; typed engine ${SCRIPT_ENGINE_TYPED}; dynamic engine ${SCRIPT_ENGINE_DYNAMIC}; profile ${SCRIPT_PROFILE}; js core ${SCRIPT_JS_CORE} (vm ${SCRIPT_VM}, tiers ${SCRIPT_VM_TIER_MAX}); jit ${SCRIPT_ENABLE_JIT}; lto ${SCRIPT_ENABLE_LTO}")
+message(STATUS "libscript: languages ${SCRIPT_LANGUAGE_NAMES}; typed engine ${SCRIPT_ENGINE_TYPED}; dynamic engine ${SCRIPT_ENGINE_DYNAMIC}; profile ${SCRIPT_PROFILE}; js core ${SCRIPT_JS_CORE} (vm ${SCRIPT_VM}, tiers ${SCRIPT_VM_TIER_MAX}); typed jit ${SCRIPT_ENABLE_JIT}; lto ${SCRIPT_ENABLE_LTO}")
 
 # ---- the rest ----------------------------------------------------------------
 include(GNUInstallDirs)

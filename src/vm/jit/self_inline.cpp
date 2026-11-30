@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Recursion run in place one level deep. A small function that calls itself by its global name (`fib(n - 1)`) gets a copy of
+// Recursion run in place one level deep. A small function that calls itself by its own name (`fib(n - 1)`) gets a copy of
 // its block in which each such `Call` jumps to a stub at the end: when the callee is the running function itself, the stub
 // runs the function's own instructions with their registers moved to where the call's frame would have put them, and its
 // `Ret` hands the value back to the call's destination; otherwise the stub makes the call as before. Constants, names,
@@ -34,7 +34,7 @@ bool inPlaceOp(Op op)
     switch (op) {
     case Op::Nop: case Op::Cache: case Op::Mov: case Op::LoadK: case Op::LoadInt: case Op::LoadUndef: case Op::LoadNull:
     case Op::LoadTrue: case Op::LoadFalse: case Op::LoadHole: case Op::LoadUninit: case Op::CheckInit: case Op::GetGlobal:
-    case Op::GetGlobalOrUndef: case Op::PutGlobal: case Op::GetUpval: case Op::PutUpval:
+    case Op::GetGlobalOrUndef: case Op::PutGlobal: case Op::GetUpval: case Op::PutUpval: case Op::LoadCallee:
     case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod: case Op::Exp: case Op::BitAnd: case Op::BitOr:
     case Op::BitXor: case Op::Shl: case Op::Shr: case Op::UShr: case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge:
     case Op::Eq: case Op::Ne: case Op::StrictEq: case Op::StrictNe: case Op::In: case Op::InstanceOf:
@@ -130,7 +130,7 @@ std::vector<std::uint16_t> entryUndefs(const CodeBlock& c)
     return out;
 }
 
-CodeBlock* selfInline(VM& vm, CodeBlock* c)
+CodeBlock* selfInline(VM& vm, CodeBlock* c, JSFunction* f)
 {
     // A very small function (`fib`) goes one level deeper: its copy stays small, and its calls are most of what it does.
     const int depth = vm.selfInlining == 2 && !vm.selfInliningSet && c->code.size() <= 20 ? 3 : vm.selfInlining;
@@ -167,8 +167,20 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c)
     if (readsThis && !(c->flags & CodeBlock::kStrict))
         return nullptr;
 
-    // The calls of the function by its own global name, the name read by the instructions just before with no way in
-    // between.
+    // The calls of the function by its own name, the name read by the instructions just before with no way in between: a
+    // global, a variable of an enclosing function (a module's or a CommonJS wrapper's) whose box holds `f` now, or the name
+    // of a function expression (`LoadCallee`, or a copy of a register only `LoadCallee` writes). The guard of each site
+    // sees that the callee is still the function when the call runs. (In a copy run in place, `LoadCallee` becomes a copy of the
+    // site's callee register, which the guard has found to hold the running function.)
+    std::vector<bool> calleeReg(c->nregs, false), otherWrite(c->nregs, false);
+    for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j)) {
+        const bool callee = c->code[j].opcode() == Op::LoadCallee;
+        for (std::uint16_t r : opt::effectsOf(*c, j).wr)
+            if (r < c->nregs)
+                (callee ? calleeReg : otherWrite)[r] = true;
+    }
+    for (unsigned r = 0; r < c->nregs; ++r)
+        calleeReg[r] = calleeReg[r] && !otherWrite[r];
     std::vector<std::uint32_t> sites;
     for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j)) {
         const Ins& in = c->code[j];
@@ -180,7 +192,9 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c)
                 continue;
             const opt::Effects e = opt::effectsOf(*c, std::uint32_t(k));
             if (std::find(e.wr.begin(), e.wr.end(), in.b) != e.wr.end()) {
-                if (d.opcode() == Op::GetGlobal && d.b < c->atoms.size() && c->atoms[d.b] == c->name)
+                if ((d.opcode() == Op::GetGlobal && d.b < c->atoms.size() && c->atoms[d.b] == c->name) ||
+                    (d.opcode() == Op::GetUpval && d.b < c->upvals.size() && f->upvals()[d.b]->value == toJSValue(f)) ||
+                    d.opcode() == Op::LoadCallee || (d.opcode() == Op::Mov && d.b < c->nregs && calleeReg[d.b]))
                     sites.push_back(j);
                 break;
             }
@@ -238,7 +252,8 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c)
     bool tooFar = false;
     // The function's instructions with registers moved up by `off`; at a level below the top a return goes to the
     // instruction after the copy with the value in `dst` (its jumps are left in `outs`).
-    auto emitCopy = [&](auto& self, int level, unsigned off, unsigned dst, std::vector<std::uint32_t>& outs) -> void {
+    // `callee`: below the top, the register that holds the function (the site's callee, checked by its guard).
+    auto emitCopy = [&](auto& self, int level, unsigned off, unsigned dst, unsigned callee, std::vector<std::uint32_t>& outs) -> void {
         std::vector<std::uint32_t> moved(n + 1, 0);
         std::vector<std::pair<std::uint32_t, std::uint32_t>> ownJumps;  // (new index, old target)
         for (std::uint32_t k = 0; k < n; ++k) {
@@ -263,7 +278,7 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c)
                         put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), line);
                 const std::uint32_t body = std::uint32_t(d->code.size());
                 std::vector<std::uint32_t> back;
-                self(self, level + 1, inner, off + in.a, back);
+                self(self, level + 1, inner, off + in.a, off + in.b, back);
                 d->inlineSites.push_back(InlineSite{body, std::uint32_t(d->code.size()), guard});
                 jumpTo(guard, std::uint32_t(d->code.size()));
                 Ins call = in;
@@ -286,6 +301,11 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c)
                 outs.push_back(put(Ins::make(Op::Jmp), c->lines[k]));
                 continue;
             }
+            if (level > 0 && op == Op::LoadCallee) {
+                // The function is in the site's callee register: a copy, not a look at the frame.
+                put(Ins::make(Op::Mov, std::uint16_t(in.a + off), std::uint16_t(callee)), c->lines[k]);
+                continue;
+            }
             if (op == Op::Cache) {
                 if (level > 0 && in.a != kNoCache) {
                     in.a = std::uint16_t(d->caches.size());
@@ -294,9 +314,9 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c)
             } else if (off) {
                 const char* kinds = opKinds(op);
                 std::uint16_t* fields[3] = {&in.a, &in.b, &in.c};
-                for (int f = 0; f < 3 && kinds[f]; ++f)
-                    if (kinds[f] == 'R')
-                        *fields[f] = std::uint16_t(*fields[f] + off);
+                for (int field = 0; field < 3 && kinds[field]; ++field)
+                    if (kinds[field] == 'R')
+                        *fields[field] = std::uint16_t(*fields[field] + off);
             }
             const std::uint32_t at = put(in, c->lines[k]);
             const std::int64_t t = op == Op::Cache ? -1 : opt::jumpTarget(*c, k);
@@ -314,7 +334,7 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c)
         }
     };
     std::vector<std::uint32_t> none;
-    emitCopy(emitCopy, 0, 0, 0, none);
+    emitCopy(emitCopy, 0, 0, 0, 0, none);
     if (tooFar || d->code.size() > kSelfInlineMaxTotal) {
         vm.releaseCode(d);
         return nullptr;
@@ -331,7 +351,7 @@ CodeBlock* tierUpBlock(VM& vm, JSFunction* f, CodeBlock* c)
 {
     if (!vm.selfInlining)
         return c;
-    CodeBlock* d = selfInline(vm, c);
+    CodeBlock* d = selfInline(vm, c, f);
     if (!d)
         return c;
     ++d->refs;

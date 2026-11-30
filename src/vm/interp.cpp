@@ -4896,13 +4896,6 @@ int jitKeysOf(VM& vm, std::uint32_t index)
     return 1;
 }
 
-int jitLoadCallee(VM& vm, std::uint32_t index)
-{
-    JitCtx c = jitCtx(vm, index, false);
-    copyReg(vm, c.R[c.ins->a], toJSValue(c.fr->fn));
-    return 1;
-}
-
 int jitNewTarget(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);

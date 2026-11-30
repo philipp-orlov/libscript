@@ -204,7 +204,6 @@ int jitPromiseSettle(VM& vm, std::uint32_t index);
 int jitRestSlice(VM& vm, std::uint32_t index);
 int jitSpreadObj(VM& vm, std::uint32_t index);
 int jitKeysOf(VM& vm, std::uint32_t index);
-int jitLoadCallee(VM& vm, std::uint32_t index);
 int jitNewTarget(VM& vm, std::uint32_t index);
 int jitGetSuperCtor(VM& vm, std::uint32_t index);
 int jitFreshThisIfBound(VM& vm, std::uint32_t index);

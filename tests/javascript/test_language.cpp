@@ -4168,6 +4168,35 @@ TEST(callsNewAndReturnsInOptimizedCode)
     }
 }
 
+TEST(recursionByClosureOrOwnNameRunsInPlace)
+{
+    // Calls of a function by a variable of an enclosing function (a module or a CommonJS wrapper) or by the name of a function
+    // expression are run in place too; each site's guard sends the call the long way when the variable holds another
+    // function, or when two closures of one code hold different ones.
+    const char* program =
+        "var out = [];"
+        "(function () { function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }"
+        "  var a = 0; for (var i = 0; i < 300; i++) a += fib(12);"
+        "  var keep = fib; fib = function (n) { return 1; }; out.push(a, keep(10)); fib = keep; out.push(fib(20)); })();"
+        "function mk(useSelf) { var g; var f = function (n) { return n < 1 ? 0 : g(n - 1) + 1; }; g = useSelf ? f : function (n) { return 100; }; return f; }"
+        "var s = mk(true), o = mk(false), t1 = 0; for (var i = 0; i < 500; i++) t1 += o(20) + s(20); out.push(t1);"
+        "var nf = function fact(n) { return n < 2 ? 1 : n * fact(n - 1); }; var nt = 0; for (var i = 0; i < 300; i++) nt += nf(10); out.push(nt);"
+        "var mkR = function () { return function r(n) { return n ? r(n - 1) + 1 : 0; }; }; var r1 = mkR(), r2 = mkR(), rt = 0;"
+        "for (var i = 0; i < 300; i++) rt += r1(30) + r2(i & 7); out.push(rt);"
+        "out.join(',');";
+    for (int mode = 0; mode < 4; ++mode) {
+        script::Context::Options options;
+        if (mode == 0)
+            options.jit.mode = script::JitOptions::Mode::Off;
+        else if (mode == 1)
+            options.jit.threshold = 1;
+        else if (mode == 2)
+            options.jit.mode = script::JitOptions::Mode::Eager;
+        js::Context ctx(options);
+        CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("43200,2,6765,60500,1088640000,10042"));
+    }
+}
+
 TEST(directCallsSetNewTargetOnlyForCalleesThatReadIt)
 {
     // A direct call leaves the frame's new.target unset for a callee that never reads it; one that does sees undefined.

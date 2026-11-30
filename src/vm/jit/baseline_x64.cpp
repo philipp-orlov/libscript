@@ -4442,7 +4442,11 @@ void Baseline::emit(std::uint32_t i)
     case Op::RestSlice: helperOp(i, &helperThunk<jitRestSlice>); return;
     case Op::SpreadObj: helperOp(i, &helperThunk<jitSpreadObj>); return;
     case Op::KeysOf: helperOp(i, &helperThunk<jitKeysOf>); return;
-    case Op::LoadCallee: helperOp(i, &helperThunk<jitLoadCallee>); return;
+    case Op::LoadCallee:
+        // The frame's function, as a register copy is written (`JNotCallee` compares the same word).
+        a_.mov(RAX, mem(R13, kFrameFn));
+        writeCounting(in.a);
+        return;
     case Op::ArgCount:
         a_.mov32(RAX, mem(R13, kFrameArgc));
         a_.or_(RAX, R14);

@@ -169,13 +169,15 @@ that instruction (an "exit"), and the next compile does not guess there. What it
 - Calls: the callee's registers come in `rdi` with its frame; a returned number is boxed in `rax` without a count; the
   caller takes a number result from `rax`; a call saves only the variables live after it. `VM::frameTop` points one past
   the top frame, so a push or a pop is one store.
-- Recursion in place (`self_inline.cpp`): a small function that calls itself by its global name gets, when it turns hot, a
+- Recursion in place (`self_inline.cpp`): a small function that calls itself by its own name gets, when it turns hot, a
   copy of its block in which each such call is a guard (`JNotCallee`: the callee is the running function), the function's
   own instructions with their registers where the call's frame would have put them, and the call the long way; two levels
   deep, three for a function of at most 20 instructions (`fib`). The copy is ordinary bytecode (the interpreter and tier 1 run it too) and starts cold so the interpreter profiles
   it; stack traces show each call run in place (`CodeBlock::inlineSites`). Tier 2 skips the global read before such a
   guard and checks the global's slot and the frame's function, leaving the code when either differs; a guard (or a direct
-  call of the same function) after one with nothing between that may run script does not look again.
+  call of the same function) after one with nothing between that may run script does not look again. The name is a
+  global, a variable of an enclosing function whose box holds the function when it turns hot (a module's or a CommonJS
+  wrapper's), or the name of a function expression (`LoadCallee`, a copy in the copied body).
 - Which frame registers may hold a cell where (`findCells`, flow-sensitive): returns and call windows store over the
   others without a look, and a `LoadUndef` over no cell that nothing reads is dropped. A returned register the frame clears
   gives its count to the result; `Mov a, b` followed by `LoadUndef b` (or the return) moves the value with its count.
@@ -300,7 +302,7 @@ stored.
 
 **It inlines nothing itself.** With the SSA tier, merge inlining (`mergeInline`) also takes a callee of up to 12 instructions at
 up to 64 sites. Tier 2 compiles a function where it uses what the SSA tier lacks (`ssa::preferTier2`): a self-inlined recursion
-(borrowed frames), a loop that calls a tiny closure that writes an upvalue or reads through a tiny getter (run in place), and a
+(borrowed frames; only with `SSA_PREFER` bit 1, off since `12977e2`), a loop that calls a tiny closure that writes an upvalue or reads through a tiny getter (run in place), and a
 small loop that reads and writes three or more properties of objects it does not change (kept in registers).
 
 **Also in place:** `Math.sqrt` and the other one-double natives, `s.charCodeAt(i)`, `String.prototype` methods of a string,

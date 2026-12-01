@@ -11,6 +11,10 @@
 #include <cmath>
 #include <cstring>
 #include <thread>
+#if defined(__linux__)
+#include <pthread.h>
+#include <sched.h>
+#endif
 #include <unordered_map>
 #include <unordered_set>
 
@@ -1882,7 +1886,14 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
     // million nodes one by one takes a sixth of the time of the whole call (typescript.js: 31 ms of 180 ms). Nodes
     // may be freed on any thread (`Node::operator delete`).
     if (large)
-        std::thread([doomed = std::move(tree)]() mutable { doomed.reset(); }).detach();
+        std::thread([doomed = std::move(tree)]() mutable {
+#if defined(__linux__)
+            // Only when no other thread wants the core: on a machine of one core the caller goes on first.
+            sched_param idle{};
+            ::pthread_setschedparam(::pthread_self(), SCHED_IDLE, &idle);
+#endif
+            doomed.reset();
+        }).detach();
     return result;
 }
 

@@ -190,7 +190,17 @@ void installMath(Runtime& rt)
     const char* inlined[] = {"sqrt", "abs", "floor", "ceil", "trunc"};
     for (int i = 0; i < 5; ++i)
         rt.intrinsics[Runtime::MathSqrt + i].reset(detail::Access::ptr(math->findOwn(rt.intern(inlined[i]))->value));
-    unary("cbrt", [](double d) { return std::cbrt(d); });
+    unary("cbrt", [](double d) {
+        // One Newton step on the C library's result, which can be one unit off (27 gave 3.0000000000000004).
+        const int scale = d != 0 && std::fabs(d) < 1e-280 ? 300 : 0;  // the error of a very small number has no room
+        d = std::ldexp(d, scale);
+        const double r = std::cbrt(d);
+        if (r == 0 || !std::isfinite(r))
+            return r;
+        const double square = r * r;
+        const double error = std::fma(square, r, -d) + std::fma(r, r, -square) * r;
+        return std::ldexp(r - error / (3 * square), -scale / 3);
+    });
     unary("exp", [](double d) { return std::exp(d); });
     unary("expm1", [](double d) { return std::expm1(d); });
     unary("log", [](double d) { return std::log(d); });

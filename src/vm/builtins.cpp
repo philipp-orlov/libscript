@@ -3454,7 +3454,19 @@ double mathExp(double d) { return std::exp(d); }
 double mathLog(double d) { return std::log(d); }
 double mathLog2(double d) { return std::log2(d); }
 double mathLog10(double d) { return std::log10(d); }
-double mathCbrt(double d) { return std::cbrt(d); }
+double mathCbrt(double d)
+{
+    // The C library's result can be one unit off (27 gives 3.0000000000000004): one Newton step, with the cube's error
+    // taken through fused multiplies, gives the nearest number.
+    if (d != 0 && std::fabs(d) < 1e-280)
+        return std::ldexp(mathCbrt(std::ldexp(d, 300)), -100);  // the error of a very small number has no room
+    const double r = std::cbrt(d);
+    if (r == 0 || !std::isfinite(r))
+        return r;
+    const double square = r * r;
+    const double error = std::fma(square, r, -d) + std::fma(r, r, -square) * r;
+    return r - error / (3 * square);
+}
 
 NATIVE(mathMinMax)
 {

@@ -7,6 +7,7 @@
 #include <limits>
 #include <random>
 
+#include "script/internal/vm/object.hpp"
 #include "script/internal/vm/value.hpp"
 #include "tests/test_util.hpp"
 
@@ -226,4 +227,27 @@ TEST(handleCountsCells)
     release(JSValue::boxDouble(1.5));
     release(JSValue::undefined());
     release(JSValue::exception());
+}
+
+TEST(aBufferListsEachViewOnce)
+{
+    // The list of an ArrayBuffer's views: two kept in place, more in a vector. A view that comes after one left takes
+    // the last place (a vector that kept the one that left put the new view behind it).
+    JSTypedArray cells[6];
+    ViewList views;
+    for (int i = 0; i < 5; ++i)
+        views.push_back(&cells[i]);
+    views.pop_back();
+    views.pop_back();
+    views.push_back(&cells[5]);
+    CHECK_EQ(views.size(), std::size_t(4));
+    CHECK(&views.back() == &views[3]);
+    CHECK(views.back() == &cells[5]);
+    CHECK(views[2] == &cells[2]);
+    views.pop_back();
+    views.pop_back();
+    CHECK_EQ(views.size(), std::size_t(2));
+    CHECK(views[0] == &cells[0] && views[1] == &cells[1]);
+    views.push_back(&cells[4]);
+    CHECK(views.back() == &cells[4] && views[1] == &cells[1]);
 }

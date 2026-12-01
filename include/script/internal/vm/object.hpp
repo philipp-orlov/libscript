@@ -384,6 +384,8 @@ public:
     }
     void pop_back() noexcept
     {
+        if (n_ > 2)
+            heap_.pop_back();
         --n_;
         if (n_ == 2) {
             inline_[0] = heap_[0];

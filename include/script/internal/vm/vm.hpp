@@ -731,6 +731,14 @@ struct VM : EngineRuntime
     JSValue typedCtors[16] = {};                 ///< the typed array constructors as made, by ElemKind
     /// `makeString`'s strings of one character below 256 (and, last, the empty one), each counted; undefined until made.
     JSValue smallStrings[257];
+    /// Short strings a match cut out of a text twice running (`bi::partOf`), each where a hash of its units puts it,
+    /// so that the same text cut again is the same cell: no cell made, and one text held once. `recentTags` has the
+    /// hash of the last part that came to each place, kept or not: a part is kept when it comes a second time, so
+    /// parts that are all different (ids) cost a compare and make no traffic here. Each kept string holds a count; let
+    /// go of with the roots.
+    static constexpr std::size_t kRecentParts = 1024;
+    JSValue recentParts[kRecentParts];
+    std::uint32_t recentTags[kRecentParts] = {};
     struct RegExpSlot
     {
         JSObject* owner;  ///< holds a count

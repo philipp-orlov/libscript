@@ -319,10 +319,11 @@ bool runExec(VM& vm, RegExpData* d, StringView s, std::size_t start, Match* out)
     return true;
 }
 
-/// `count` units from `from` of the string `whole`, whose text is `s`. Owned. All of it is `whole` itself. A short
-/// part is copied and not looked up among the interned strings: what a match cuts out of a text is seldom a text seen
-/// before, and the look costs more than the copy. A long part that is a good share of the text points into it
-/// (`makeSubstring`), so a small part never keeps a large text alive.
+/// `count` units from `from` of the string `whole`, whose text is `s`. Owned. All of it is `whole` itself. A part
+/// is copied and not looked up among the interned strings: the look costs more than the copy. A short part that was
+/// cut twice running (a method, a flag, a small number) is kept (`VM::recentParts`) and the same cell given from then
+/// on. A long part that is a good share of the text points into it (`makeSubstring`), so a small part never keeps a
+/// large text alive.
 inline JSValue partOf(VM& vm, JSValue whole, StringView s, std::size_t from, std::size_t count)
 {
     if (count == s.size()) {
@@ -331,6 +332,37 @@ inline JSValue partOf(VM& vm, JSValue whole, StringView s, std::size_t from, std
     }
     if (count <= 1)
         return makeString(vm, s.substr(from, count));
+    if (count <= ContextImpl::kInternedLength && !vm.tearingDown) {
+        // Its hash: of its length and its first and last four units (all of them, of two or three).
+        const Char* const units = s.data() + from;
+        std::uint64_t head = 0, tail = 0;
+        if (count >= 4) {
+            std::memcpy(&head, units, 8);
+            std::memcpy(&tail, units + count - 4, 8);
+        } else {
+            head = units[0] | std::uint64_t(units[1]) << 16;
+            tail = units[count - 1];
+        }
+        const std::uint64_t hash = ((head * 0x9E3779B97F4A7C15ull) ^ (tail + count)) * 0xC2B2AE3D27D4EB4Full;
+        const std::size_t at = std::size_t(hash >> 54);
+        const std::uint32_t tag = std::uint32_t(hash >> 16) | 1;
+        if (vm.recentTags[at] != tag) {
+            vm.recentTags[at] = tag;  // the first time, or another part's place: only noted
+            return JSValue::cell(vm.ctx.newString(StringView(units, count)));
+        }
+        JSValue& kept = vm.recentParts[at];
+        if (!kept.isUndefined() && asString(kept)->length == count &&
+            std::memcmp(asString(kept)->text().data(), units, count * sizeof(Char)) == 0) {
+            retain(kept);
+            return kept;
+        }
+        const JSValue made = JSValue::cell(vm.ctx.newString(StringView(units, count)));  // (its one count is the caller's)
+        const JSValue old = kept;
+        kept = made;
+        retain(made);
+        release(old);
+        return made;
+    }
     if (count < ContextImpl::kSliceLength || count * 4 < s.size())
         return JSValue::cell(vm.ctx.newString(s.substr(from, count)));  // (a new cell has the one count the value carries)
     return makeSubstring(vm, whole, from, count);

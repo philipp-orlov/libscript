@@ -1554,6 +1554,10 @@ void VM::releaseRoots() noexcept
         release(v);
         v = JSValue::undefined();
     }
+    for (JSValue& v : recentParts) {
+        release(v);
+        v = JSValue::undefined();
+    }
     for (NumberText& n : numberTexts) {
         if (n.text)
             detail::decRef(n.text);

@@ -591,6 +591,58 @@ TEST(thePrinterSaysWhatTheCodeReadsOfEachImport)
     CHECK_EQ(uses("exports.a = 1;"), std::string());
 }
 
+TEST(thePrinterGivesAnEsModuleInParts)
+{
+    using Part = script::TranspileResult::Part;
+    script::TranspileOptions o;
+    o.form = script::TranspileOptions::Form::Function;
+    const auto kinds = [](const script::TranspileResult& r) {
+        std::string out, joined;
+        for (const Part& p : r.parts) {
+            out += "FEDX"[int(p.kind)];
+            joined += r.code.substr(p.begin, p.end - p.begin);
+        }
+        CHECK_EQ(joined, r.parts.empty() ? std::string() : r.code);
+        return out;
+    };
+    for (const bool minify : {false, true}) {
+        o.minify = minify;
+        const script::TranspileResult r = script::transpile(
+            "import * as ns from 'a'; import { x } from 'b';\n"
+            "const used = 1; const unused = { a: [1, 'two'], m() {} };\n"
+            "function f() { return used + x; }\n"
+            "class C extends Error { static n = 1; }\n"
+            "class D { static { g(0); } }\n"
+            "const made = /* @__PURE__ */ g(1), cond = typeof Object.create === 'function' ? null : void 0;\n"
+            "const eff = g(2);\n"
+            "console.log(f());\n"
+            "export { f, used as u }; export default ns;\n",
+            "m.js", o);
+        // The head with the start of the exports' list, its three entries, its end, nine statements, the end.
+        CHECK_EQ(kinds(r), std::string("FXXXFDDDDEDEEDF"));
+        if (r.parts.size() != 15)
+            continue;
+        // `f` reads `used` and the import `x`; its export's entry reads `f`.
+        const Part& f = r.parts[7];
+        CHECK(f.declares == 1 && f.reads == 1);
+        CHECK(r.partNames[f.names + 1] == r.partNames[r.parts[5].names]);
+        CHECK_EQ(f.imports.size(), std::size_t(1));
+        CHECK(f.imports[0].import == 1 && f.imports[0].whole);
+        CHECK(r.parts[1].declares == 0 && r.parts[1].reads == 1 && r.partNames[r.parts[1].names] == r.partNames[f.names]);
+        CHECK_EQ(r.info.exports[r.parts[1].exported].name, std::string("f"));
+        // `export default ns` is another name for the import: its read of it is not counted.
+        CHECK_EQ(r.parts[13].alias, 0);
+        CHECK(r.parts[13].imports.empty());
+        CHECK(r.importUses[0].whole);
+    }
+    o.minify = false;
+    // Not in parts: what `eval` reads is not known; a source without module syntax; a module that names a script parameter.
+    CHECK_EQ(kinds(script::transpile("export const a = 1; const b = 2; eval('b');", "m.js", o)), std::string());
+    CHECK_EQ(kinds(script::transpile("exports.a = 1;", "m.js", o)), std::string());
+    o.scriptParams = {"exports", "require"};
+    CHECK_EQ(kinds(script::transpile("export const a = require('x');", "m.js", o)), std::string());
+}
+
 TEST(aSourceGivenAwayPrintsTheSame)
 {
     // The source is freed once it is parsed: the printed names and literals are the tree's own.

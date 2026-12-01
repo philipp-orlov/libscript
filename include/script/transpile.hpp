@@ -41,7 +41,8 @@ struct TranspileOptions
     /// on one (`process.env.NODE_ENV` -> `"production"`). Not where the name is a local, nor as an assignment's target.
     std::vector<std::pair<std::string, std::string>> defines;
     /// The level the printer's own line breaks start at, two spaces each: for code that goes inside other code (a
-    /// bundle's list of modules). Line breaks inside literals stay as they are. Not used with `minify`.
+    /// bundle's list of modules). Line breaks inside literals stay as they are. Not used with `minify`. -1: the code of
+    /// the function form starts at the left margin, as the function does.
     int indent = 0;
 };
 
@@ -66,7 +67,41 @@ struct TranspileResult
         bool whole = false;
         std::vector<std::string> names;
     };
-    std::vector<ImportUse> importUses;};
+    std::vector<ImportUse> importUses;
+    /// Function form of an ES module: its code in parts, in order, for a bundler that leaves out what nothing uses
+    /// (tree shaking by the statement). The parts together are `code`. Empty when the code cannot be taken apart: a
+    /// source without module syntax, a module that names a script parameter, a call of `eval`.
+    struct Part
+    {
+        enum class Kind : std::uint8_t
+        {
+            Fixed,        ///< stays: the function's head and its end
+            Effect,       ///< stays: a statement with an effect
+            Declaration,  ///< only declares `declares`: needed only when a part that stays reads one of them
+            Export,       ///< the entry of the local export `info.exports[exported]`: needed only when that is used
+        };
+        Kind kind = Kind::Fixed;
+        std::uint32_t begin = 0, end = 0;  ///< its text in `code`
+        std::uint32_t exported = 0;
+        /// A declaration `export default binding;` of an import binding: the binding's place in `info.imports`, or
+        /// -1. Its read of the binding is not in `imports` (it is in `importUses`): the default export is that
+        /// binding's value, and who reads only properties of the default export reads only those of the binding.
+        std::int32_t alias = -1;
+        /// The names of the module's top level that it declares, and then those that it reads, as numbers below
+        /// `topLevelNames`: `declares` and then `reads` of them in `partNames`, from `names` on.
+        std::uint32_t names = 0, declares = 0, reads = 0;
+        /// What it reads of the import bindings: as `importUses`, for this part alone.
+        struct Import
+        {
+            std::uint32_t import = 0;
+            bool whole = false;
+            std::vector<std::string> names;
+        };
+        std::vector<Import> imports;
+    };
+    std::vector<Part> parts;
+    std::vector<std::uint32_t> partNames;
+    std::uint32_t topLevelNames = 0;};
 
 /// Throws `script::Error` with `ErrorCode::SyntaxError` on a source that does not parse. `name` chooses JSX (a name
 /// that ends in `.jsx` or `.tsx`) and appears in the error.

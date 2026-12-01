@@ -241,6 +241,7 @@ bool Lexer::skipSpace()
                 ++pos_;
         } else if (c == '/' && peek(1) == '*') {
             pos_ += 2;
+            const std::size_t text = pos_;
             for (;;) {
                 if (pos_ >= src_.size())
                     fail("unterminated comment");
@@ -253,6 +254,10 @@ bool Lexer::skipSpace()
                     ++line_;
                     sawNewline = true;
                 } else if (src_[pos_] == '*' && peek(1) == '/') {
+                    // `/* @__PURE__ */` and `/* #__PURE__ */`, before a call.
+                    // (No longer than that with its spaces: a long comment is not searched.)
+                    if (pos_ - text <= 16 && src_.substr(text, pos_ - text).find("__PURE__") != std::string_view::npos)
+                        pureNext_ = true;
                     pos_ += 2;
                     break;
                 }
@@ -754,6 +759,8 @@ void Lexer::next(Token& out, bool regexAllowed)
     const std::uint32_t col = columnAt(start);  // before the token: it may span lines
     readToken(out, regexAllowed);
     out.newlineBefore = newlineBefore;
+    out.pureBefore = pureNext_;
+    pureNext_ = false;
     out.start = start;
     out.end = std::uint32_t(pos_);
     out.col = col;

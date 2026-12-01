@@ -87,9 +87,11 @@ constexpr std::size_t kRegionBytes = std::size_t(1) << 20;
 constexpr std::size_t kRegionCount = 2048;
 constexpr std::size_t kRegionBufferMax = 256;  // a larger buffer comes from the pool as always
 
-/// At the start of a region. The buffers in it that are not yet freed; the thread that carves from it counts as one.
+/// At the start of a region. While a thread carves from it, `kCarving` less the buffers freed; after, the buffers
+/// handed out and not yet freed. The carver counts what it hands out and settles once, when it moves on.
 struct Region
 {
+    static constexpr std::uint32_t kCarving = std::uint32_t(1) << 30;
     std::atomic<std::uint32_t> live;
 };
 constexpr std::size_t kRegionFirst = 16;
@@ -126,17 +128,17 @@ Region* acquireRegion() noexcept
             return nullptr;
         }
         Region* region = new (at) Region;
-        region->live.store(1, std::memory_order_relaxed);
+        region->live.store(Region::kCarving, std::memory_order_relaxed);
         return region;
     } catch (const std::exception&) {
         return nullptr;
     }
 }
 
-/// One buffer of the region is freed, or its thread moves on. The last one gives its pages back.
-void releaseRegion(Region* region) noexcept
+/// `count` buffers of the region are freed (or its thread moves on: see `Region`). The last one gives its pages back.
+void releaseRegion(Region* region, std::uint32_t count = 1) noexcept
 {
-    if (region->live.fetch_sub(1, std::memory_order_acq_rel) != 1)
+    if (region->live.fetch_sub(count, std::memory_order_acq_rel) != count)
         return;
     sys::vmDiscard(region, kRegionBytes);
     Regions& r = g_regions;
@@ -149,13 +151,15 @@ struct Carving
 {
     Region* region = nullptr;
     std::size_t used = 0;
+    std::uint32_t carved = 0;  ///< buffers handed out of `region`
     /// Buffers that the thread freed while `treeArena` was on, by size, for it to take again: a parser makes and
     /// drops many short texts on the way. They still count in their regions until `treeArena` goes off.
     void* freed[kRegionBufferMax / kGranule + 1] = {};
+    void retire() noexcept { releaseRegion(region, Region::kCarving - carved); }
     ~Carving()
     {
         if (region)
-            releaseRegion(region);
+            retire();
     }
 };
 thread_local Carving t_carving;
@@ -168,13 +172,14 @@ void* carve(std::size_t bytes) noexcept
         if (!next)
             return nullptr;
         if (c.region)
-            releaseRegion(c.region);
+            c.retire();
         c.region = next;
         c.used = kRegionFirst;
+        c.carved = 0;
     }
     void* p = reinterpret_cast<char*>(c.region) + c.used;
     c.used += bytes;
-    c.region->live.fetch_add(1, std::memory_order_relaxed);
+    ++c.carved;
     return p;
 }
 
@@ -199,9 +204,13 @@ void treeArena(bool on) noexcept
         }
         return;
     }
-    // Nothing of the trees before is left in the thread's region: this one starts it again.
-    if (c.region && c.region->live.load(std::memory_order_acquire) == 1)
+    // Nothing of the trees before is left in the thread's region (every buffer handed out is freed): this one starts
+    // it again.
+    if (c.region && c.region->live.load(std::memory_order_acquire) == Region::kCarving - c.carved) {
+        c.region->live.store(Region::kCarving, std::memory_order_release);
         c.used = kRegionFirst;
+        c.carved = 0;
+    }
 }
 
 void* take(std::size_t bytes)
@@ -231,7 +240,9 @@ void give(void* p, std::size_t bytes) noexcept
     const std::uintptr_t regions = g_regionsBase.load(std::memory_order_relaxed);
     const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(p);
     if (regions && at - regions < kRegionBytes * kRegionCount) {
-        if (t_cache.arena) {
+        if (Carving& c = t_carving; c.region == regionOf(regions, p) && !t_cache.arena) {
+            --c.carved;  // of the thread's own region: as if it had not been handed out
+        } else if (t_cache.arena) {
             void*& head = t_carving.freed[(bytes + kGranule - 1) / kGranule];
             *static_cast<void**>(p) = head;
             head = p;

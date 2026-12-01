@@ -202,6 +202,8 @@ struct Node final
     /// A parameter of a module's function that stands for an imported binding: a read is of the property
     /// `extra().strs[0]` of the namespace object it holds, and a write is an error.
     bool importBinding : 1;
+    /// Call, NewExpr: written after `/* @__PURE__ */`: the call has no effect, and what nobody reads of it may go.
+    bool pureCall : 1;
 
     String text;
     double number = 0;
@@ -234,7 +236,8 @@ struct Node final
         : kind(k), line(ln), computed(false), setsProto(false), isStatic(false), prefix(false), bindMethod(false),
           optional(false), namedExpr(false), readOnly(false), declared(false), exported(false),
           isAbstract(false), isParamProp(false), allocatesThis(false), isMethod(false), legacyOctal(false),
-          isPrivate(false), isGenerator(false), isAsync(false), arrowExprBody(false), importBinding(false)
+          isPrivate(false), isGenerator(false), isAsync(false), arrowExprBody(false), importBinding(false),
+          pureCall(false)
     {}
 
 private:

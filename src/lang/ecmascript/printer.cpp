@@ -341,7 +341,7 @@ private:
         if (min_)
             return;
         out_ += '\n';
-        out_.append(std::size_t(indent_) * 2, ' ');
+        out_.append(std::size_t(indent_ > 0 ? indent_ : 0) * 2, ' ');
     }
     void name(StringView text);
     /// `whole` false: a read of one property of it (`TranspileResult::ImportUse`).
@@ -401,7 +401,68 @@ private:
     bool moduleForm_ = false;  ///< printing an ES module: `%module` reads are `import()` and `import.meta`
     NameMap<String> imports_;  ///< Function form: an import binding's local name -> the name it reads
     NameMap<std::size_t> bindings_;  ///< Function form: an import binding's local name -> its `importUses`
-    NameSet tracked_;          ///< names whose hiding matters: the imports, and `require`
+    /// Names whose hiding matters: the imports, `require`, the roots of the defines, and what the top level of a module
+    /// in parts declares. The value is the number of such a top-level name, or -1.
+    NameMap<std::int32_t> tracked_;
+    // ---- the parts of an ES module (TranspileResult::parts) ----
+    TranspileResult::Part* part_ = nullptr;  ///< the part being printed: it takes what its code reads
+    std::vector<std::uint32_t> readBy_;      ///< per top-level name: the number + 1 of the last part that read it
+    bool evalSeen_ = false;
+    const Node* aliasInit_ = nullptr;  ///< the binding read of a part with an `alias`
+    /// A read (or a write) of the name `name` in the part being printed.
+    void noteTop(const String& name)
+    {
+        if (!part_)
+            return;
+        const auto it = tracked_.find(name);
+        if (it != tracked_.end())
+            noteTop(name, it->second);
+    }
+    void noteTop(const String& name, std::int32_t number)
+    {
+        if (!part_ || number < 0 || hidden(name))
+            return;
+        const std::uint32_t stamp = std::uint32_t(result_.parts.size()) + 1;
+        if (readBy_[std::size_t(number)] != stamp) {
+            readBy_[std::size_t(number)] = stamp;
+            result_.partNames.push_back(std::uint32_t(number));
+            ++part_->reads;
+        }
+    }
+    /// A read of the import binding `use` in the part being printed: of its value, or of the property `name`.
+    void notePartImport(const TranspileResult::ImportUse* use, const std::string* name)
+    {
+        if (!part_)
+            return;
+        const std::uint32_t index = std::uint32_t(use - result_.importUses.data());
+        TranspileResult::Part::Import* mine = nullptr;
+        for (TranspileResult::Part::Import& i : part_->imports)
+            if (i.import == index)
+                mine = &i;
+        if (!mine) {
+            part_->imports.push_back(TranspileResult::Part::Import{index, false, {}});
+            mine = &part_->imports.back();
+        }
+        if (!name)
+            mine->whole = true;
+        else if (std::find(mine->names.begin(), mine->names.end(), *name) == mine->names.end())
+            mine->names.push_back(*name);
+    }
+    bool pureExpr(const Node& n) const;
+    bool pureClass(const Node& c) const;
+    bool pureStatement(const Node& s, std::vector<std::uint32_t>& declares) const;
+    /// Whether `name` is a binding of the module in parts: of its top level, or an import.
+    bool moduleBinding(const String& name) const
+    {
+        const auto it = tracked_.find(name);
+        return it != tracked_.end() && (it->second >= 0 || bindings_.count(name)) && !hidden(name);
+    }
+    void moduleParts(const Node& body);
+
+public:
+    bool evalSeen() const noexcept { return evalSeen_; }
+
+private:
     NameMap<int> hidden_;
     std::vector<const String*> scopeNames_;
     std::unordered_map<std::string, std::string> defines_;  ///< dotted name -> source text
@@ -452,11 +513,22 @@ void Printer::name(StringView text)
 
 void Printer::reference(const Node& id, bool whole)
 {
-    if (!defines_.empty() && defined(id))
+    // Most names are locals, which no table here knows: one look says so.
+    const auto tracked = tracked_.find(id.text);
+    if (tracked == tracked_.end()) {
+        name(id.text);
         return;
-    if (whole)
-        if (TranspileResult::ImportUse* use = importUseOf(id))
+    }
+    if (!defines_.empty() && defineRoots_.count(id.text) && defined(id))
+        return;
+    noteTop(id.text, tracked->second);
+    if (TranspileResult::ImportUse* use = importUseOf(id)) {
+        if (whole) {
             use->whole = true;
+            if (&id != aliasInit_)
+                notePartImport(use, nullptr);
+        }
+    }
     if (!imports_.empty()) {
         auto it = imports_.find(id.text);
         if (it != imports_.end() && !hidden(id.text)) {
@@ -1314,6 +1386,7 @@ void Printer::exprInner(const Node& n)
                     if (!p.computed && !p.setsProto && p.b && p.b->kind == NK::Identifier && p.b->text == p.text &&
                         !(imports_.count(p.text) && !hidden(p.text)) && !importUseOf(*p.b) && isIdentifierName(p.text) &&
                         p.text[0] != u'%') {
+                        noteTop(p.text);
                         name(p.text);
                         continue;
                     }
@@ -1471,6 +1544,8 @@ void Printer::exprInner(const Node& n)
             if (callee.kind == NK::Identifier && callee.text == u"eval")
                 for (TranspileResult::ImportUse& use : result_.importUses)
                     use.whole = true;
+            if (callee.kind == NK::Identifier && callee.text == u"eval")
+                evalSeen_ = true;
             if (!n.list.empty() && n.list[0]->kind == NK::TemplateObject) {
                 // A tagged template: the strings as written.
                 expr(callee, kCall);
@@ -1519,6 +1594,7 @@ void Printer::exprInner(const Node& n)
             } else if (TranspileResult::ImportUse* use = n.computed ? nullptr : importUseOf(object)) {
                 // `binding.name`: a read of that one property.
                 std::string read = toUtf8(n.text);
+                notePartImport(use, &read);
                 if (std::find(use->names.begin(), use->names.end(), read) == use->names.end())
                     use->names.push_back(std::move(read));
                 reference(object, false);
@@ -1588,7 +1664,10 @@ void Printer::exprInner(const Node& n)
 void Printer::pattern(const Node& n)
 {
     switch (n.kind) {
-        case NK::Identifier: name(n.text); return;
+        case NK::Identifier:
+            noteTop(n.text);
+            name(n.text);
+            return;
         case NK::Member: expr(n, kCall); return;
         case NK::ArrayPattern:
             put("[");
@@ -1653,17 +1732,224 @@ void Printer::pattern(const Node& n)
 
 // ------------------------------------------------------------ modules ---
 
+/// An expression that only makes a value: it runs no code of the program and cannot throw.
+bool Printer::pureExpr(const Node& n) const
+{
+    switch (n.kind) {
+        case NK::NumberLit:
+        case NK::StringLit:
+        case NK::BoolLit:
+        case NK::NullLit:
+        case NK::BigIntLit:
+        case NK::RegExpLit:
+        case NK::FunctionExpr:
+        case NK::ArrowExpr: return true;
+        case NK::TemplateLit: return n.list.empty();
+        case NK::ClassExpr: return pureClass(n);
+        case NK::Identifier:
+            // A binding of the module, or a global that is always there.
+            if (moduleBinding(n.text))
+                return true;
+            for (const char16_t* global : {u"undefined", u"NaN", u"Infinity", u"Object", u"Function", u"Array", u"Error", u"TypeError",
+                                           u"RangeError", u"SyntaxError", u"ReferenceError", u"EvalError", u"URIError", u"Symbol",
+                                           u"Promise", u"Map", u"Set", u"WeakMap", u"WeakSet", u"RegExp", u"Date", u"Number",
+                                           u"String", u"Boolean", u"Math", u"JSON", u"Reflect", u"Proxy", u"globalThis"})
+                if (n.text == global)
+                    return true;
+            return false;
+        case NK::Unary:
+            if (n.op == Tok::TypeOf)
+                return n.a && (n.a->kind == NK::Identifier || pureExpr(*n.a));
+            return (n.op == Tok::Bang || n.op == Tok::Minus || n.op == Tok::Plus || n.op == Tok::Tilde || n.op == Tok::Void) && n.a &&
+                   (n.a->kind == NK::NumberLit || n.a->kind == NK::StringLit || n.a->kind == NK::BoolLit || n.a->kind == NK::NullLit);
+        case NK::Binary: return (n.op == Tok::EqEqEq || n.op == Tok::NotEqEq) && pureExpr(*n.a) && pureExpr(*n.b);
+        case NK::Logical: return pureExpr(*n.a) && pureExpr(*n.b);
+        case NK::Conditional: return pureExpr(*n.a) && pureExpr(*n.b) && pureExpr(*n.c);
+        case NK::Member:
+            // A property of a global of the language: `Object.create`, `Symbol.iterator`.
+            return !n.computed && !n.optional && n.a && n.a->kind == NK::Identifier && !tracked_.count(n.a->text) &&
+                   pureExpr(*n.a);
+        case NK::Call:
+        case NK::NewExpr:
+            // Written after `/* @__PURE__ */`: only its arguments can have an effect.
+            if (!n.pureCall)
+                return false;
+            for (const NodePtr& a : n.list)
+                if (!a || !pureExpr(*a))
+                    return false;
+            return true;
+        case NK::ArrayLit:
+            for (const NodePtr& e : n.list)
+                if (e && e->kind != NK::Hole && !pureExpr(*e))
+                    return false;
+            return true;
+        case NK::ObjectLit:
+            for (const NodePtr& e : n.list) {
+                if (!e || e->kind != NK::Property || e->computed || e->setsProto || e->propKind == PropKind::Spread)
+                    return false;
+                if (e->propKind == PropKind::Init && (!e->b || !pureExpr(*e->b)))
+                    return false;
+            }
+            return true;
+        default: return false;
+    }
+}
+
+/// A class whose making runs no code: no static block, no computed key, no static field with an effect.
+bool Printer::pureClass(const Node& c) const
+{
+    if (c.a && !(c.a->kind == NK::Identifier && pureExpr(*c.a)))
+        return false;
+    for (const NodePtr& m : c.list) {
+        if (!m || m->declared)
+            continue;
+        if (m->computed)
+            return false;
+        if (m->kind == NK::MethodDef)
+            continue;
+        if (m->kind != NK::FieldDef || (m->isStatic && m->b && !pureExpr(*m->b)))
+            return false;
+    }
+    return true;
+}
+
+/// A statement that only declares names: `declares` gets their numbers.
+bool Printer::pureStatement(const Node& s, std::vector<std::uint32_t>& declares) const
+{
+    const auto declare = [&](const String& name) {
+        const auto it = tracked_.find(name);
+        if (it == tracked_.end() || it->second < 0)
+            return false;
+        declares.push_back(std::uint32_t(it->second));
+        return true;
+    };
+    switch (s.kind) {
+        case NK::FunctionDecl: return s.declared || !s.a || !s.a->d || declare(s.text);
+        case NK::ClassDecl: return s.declared || (s.a && pureClass(*s.a) && declare(s.text));
+        case NK::VarDecl:
+            if (s.declared)
+                return true;
+            for (const NodePtr& d : s.list) {
+                if (!d)
+                    continue;
+                if (!d->a || d->a->kind != NK::Identifier || (d->b && !pureExpr(*d->b)) || !declare(d->a->text))
+                    return false;
+            }
+            return true;
+        default: return false;
+    }
+}
+
+/// The body of an ES module's function, with `TranspileResult::parts`.
+void Printer::moduleParts(const Node& body)
+{
+    {
+        std::vector<const String*> names;
+        varNames(body, names);
+        lexicalNames(body.list, names);
+        std::int32_t count = 0;
+        for (const String* n : names) {
+            std::int32_t& number = tracked_.emplace(*n, -1).first->second;
+            if (number < 0)
+                number = count++;
+        }
+        readBy_.assign(std::size_t(count), 0);
+        result_.topLevelNames = std::uint32_t(count);
+    }
+    using Part = TranspileResult::Part;
+    std::uint32_t at = 0;  // where the part being printed starts
+    const auto close = [&](Part&& part) {
+        part.begin = at;
+        part.end = at = std::uint32_t(out_.size());
+        part_ = nullptr;
+        result_.parts.push_back(std::move(part));
+    };
+    put("{");
+    ++indent_;
+    bool any = false;
+    for (std::size_t i = 0; i < body.list.size(); ++i) {
+        const Node* s = body.list[i].get();
+        if (!s || s->kind == NK::Empty)
+            continue;
+        any = true;
+        if (i == 0) {  // "use strict", in the head
+            nl();
+            statement(*s, true);
+            continue;
+        }
+        // `%module.export([name, () => local, ...])`: an entry is a part.
+        const Node* call = s->kind == NK::ExprStatement && s->a && s->a->kind == NK::Call ? s->a.get() : nullptr;
+        if (i == 1 && call && call->a->kind == NK::Member && call->a->a->kind == NK::Identifier && call->a->a->text == u"%module" &&
+            call->a->text == u"export" && call->list.size() == 1 && call->list[0]->kind == NK::ArrayLit) {
+            nl();
+            expr(*call->a, kCall);
+            put("([");
+            close(Part{});
+            const std::vector<NodePtr>& entries = call->list[0]->list;
+            for (std::size_t k = 0; k + 1 < entries.size(); k += 2) {
+                Part part;
+                part.kind = Part::Kind::Export;
+                part.names = std::uint32_t(result_.partNames.size());
+                const std::string exported = toUtf8(entries[k]->text);
+                for (std::size_t e = 0; e < result_.info.exports.size(); ++e)
+                    if (result_.info.exports[e].request == ModuleInfo::kLocal && result_.info.exports[e].name == exported)
+                        part.exported = std::uint32_t(e);
+                part_ = &part;
+                if (k > 0)
+                    sp();
+                stringLiteral(entries[k]->text);
+                put(",");
+                sp();
+                expr(*entries[k + 1], kAssign);
+                put(",");  // (after the last one too: the entries before it may be left out)
+                close(std::move(part));
+            }
+            put("]);");
+            close(Part{});
+            continue;
+        }
+        if (at != out_.size())
+            close(Part{});
+        Part part;
+        part.names = std::uint32_t(result_.partNames.size());
+        part.kind = pureStatement(*s, result_.partNames) ? Part::Kind::Declaration : Part::Kind::Effect;
+        if (part.kind == Part::Kind::Effect)
+            result_.partNames.resize(part.names);
+        part.declares = std::uint32_t(result_.partNames.size()) - part.names;
+        // `export default binding;` is `%default = binding`.
+        if (part.kind == Part::Kind::Declaration && s->kind == NK::VarDecl && s->list.size() == 1 && s->list[0]->b &&
+            s->list[0]->a->text == u"%default") {
+            if (const TranspileResult::ImportUse* use = importUseOf(*s->list[0]->b)) {
+                part.alias = std::int32_t(use - result_.importUses.data());
+                aliasInit_ = s->list[0]->b.get();
+            }
+        }
+        part_ = &part;
+        nl();
+        statement(*s, true);
+        // (A part that is left out takes its end with it: each one ends its own statement.)
+        if (min_ && !out_.empty() && out_.back() != ';' && out_.back() != '}')
+            out_ += ';';
+        close(std::move(part));
+    }
+    --indent_;
+    if (any)
+        nl();
+    put("}");
+    close(Part{});
+}
+
 void Printer::module(const Node& program, const ModuleSyntax& syntax)
 {
     const Node& fn = *program.list[0]->a;
     const Node& body = *fn.d;
     const bool isModule = syntax.hasModuleSyntax;
-    tracked_.insert(internal::ascii("require"));
+    tracked_.emplace(internal::ascii("require"), -1);
     for (const auto& [name, text] : options_.defines) {
         defines_[name] = text;
         const String root = internal::fromUtf8(name.substr(0, name.find('.')));
         defineRoots_.insert(root);
-        tracked_.insert(root);
+        tracked_.emplace(root, -1);
     }
     if (!defines_.empty()) {
         // What the module's own top level declares hides a define of that name, as an inner declaration does.
@@ -1681,7 +1967,7 @@ void Printer::module(const Node& program, const ModuleSyntax& syntax)
         for (const NodePtr& p : fn.list) {
             if (p->importBinding && !p->extra().strs.empty()) {
                 imports_.emplace(p->text, p->extra().strs[0]);
-                tracked_.insert(p->text);
+                tracked_.emplace(p->text, -1);
             }
         }
         // The import bindings are the parameters after `%module`, in the order of `syntax.imports`.
@@ -1689,14 +1975,19 @@ void Printer::module(const Node& program, const ModuleSyntax& syntax)
             result_.importUses.resize(syntax.imports.size());
             for (std::size_t i = 0; i < syntax.imports.size(); ++i) {
                 bindings_.emplace(fn.list[i + 1]->text, i);
-                tracked_.insert(fn.list[i + 1]->text);
+                tracked_.emplace(fn.list[i + 1]->text, -1);
             }        }
         if (fn.isAsync)
             put("async ");
         put("function");
         params(fn.list);
         sp();
-        block(body, true);
+        // (A module that names a script parameter has its code in an inner function, and ends in a `return`.)
+        if (isModule && !bindings_.empty() == !syntax.imports.empty() && !body.list.empty() && body.list.back() &&
+            body.list.back()->kind != NK::ReturnStmt)
+            moduleParts(body);
+        else
+            block(body, true);
         return;
     }
 
@@ -1888,6 +2179,10 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
     result.code = printer.take();
     if (!options.minify && (result.code.empty() || result.code.back() != '\n'))
         result.code += '\n';
+    if (printer.evalSeen())
+        result.parts.clear();  // what `eval` reads is not known
+    if (!result.parts.empty())
+        result.parts.back().end = std::uint32_t(result.code.size());
     // The tree of a large source is freed on a thread of its own: the caller has what it asked for, and freeing a
     // million nodes one by one takes a sixth of the time of the whole call (typescript.js: 31 ms of 180 ms). Nodes
     // may be freed on any thread (`Node::operator delete`).

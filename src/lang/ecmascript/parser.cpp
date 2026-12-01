@@ -2252,7 +2252,10 @@ NodePtr Parser::unary()
 
 NodePtr Parser::postfix()
 {
+    const bool pure = cur_.pureBefore;
     NodePtr base = callOrMember(primary(), true);
+    if (pure && (base->kind == NK::Call || base->kind == NK::NewExpr))
+        base->pureCall = true;
     if ((at(Tok::PlusPlus) || at(Tok::MinusMinus)) && !cur_.newlineBefore) {
         NodePtr n = makeNode(NK::Update, base->line);
         n->op = cur_.type;

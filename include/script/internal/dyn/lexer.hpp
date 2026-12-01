@@ -169,6 +169,8 @@ struct Token
     bool escapedKeyword = false;
     /// A number written with a leading zero, `017` or `09`.
     bool legacyOctal = false;
+    /// A comment with `__PURE__` stands before it: the call that starts here has no effect (`Node::pureCall`).
+    bool pureBefore = false;
     /// Where it is in the source, in bytes: from its first character to just past its last.
     std::uint32_t start = 0;
     std::uint32_t end = 0;
@@ -187,6 +189,7 @@ struct Token
         raws.clear();
         escapedKeyword = false;
         legacyOctal = false;
+        pureBefore = false;
         start = 0;
         end = 0;
         col = 0;
@@ -245,6 +248,7 @@ private:
     void readEscape(String& out);
     /// The last escape was a legacy octal one, or `\8` or `\9`: fine in sloppy code, an error in strict code or a template.
     bool sawLegacyEscape_ = false;
+    bool pureNext_ = false;  ///< a comment with `__PURE__` was skipped since the last token
 
     bool unicodeSpace(bool& sawNewline);
     std::string_view src_;

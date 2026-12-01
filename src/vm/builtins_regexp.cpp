@@ -739,18 +739,24 @@ JSValue* recordedSlot(VM& vm, VM::RegExpSlot& s)
 
 bool methodsPristine(VM& vm);
 
-/// A plain RegExp made by this engine, with nothing on it or its prototype that a match could notice.
-/// As `pristine`, for what reads only `exec` (RegExpExec, `test`): that one original checked, not all.
-bool execPristine(VM& vm, JSValue rx)
+/// A literal's RegExp as it was made (the shape says its prototype and its one property), while nothing of
+/// `RegExp.prototype` has changed since all of it was found as made: no more to look at.
+inline bool asMade(VM& vm, JSValue rx)
 {
     if (!isObject(rx))
         return false;
     JSObject* o = asObject(rx);
-    // A literal's RegExp as it was made (the shape says its prototype and its one property), while nothing of
-    // `RegExp.prototype` has changed: no more to look at.
-    if (vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id && o->cls() == ObjClass::RegExpCell &&
-        o->slotAt(0)->isNumber() && vm.regexpEpoch == vm.globalEpoch) [[likely]]
-        return true;
+    return vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id && o->cls() == ObjClass::RegExpCell &&
+           o->slotAt(0)->isNumber() && vm.regexpEpoch == vm.globalEpoch;
+}
+
+/// A plain RegExp made by this engine, with nothing on it or its prototype that a match could notice.
+/// As `pristine`, for what reads only `exec` (RegExpExec, `test`): that one original checked, not all.
+bool execPristineLong(VM& vm, JSValue rx)
+{
+    if (!isObject(rx))
+        return false;
+    JSObject* o = asObject(rx);
     RegExpData* d = dataOf(rx);
     if (!d)
         return false;
@@ -773,6 +779,11 @@ bool execPristine(VM& vm, JSValue rx)
         return now && now->bits == s.value.bits;
     }
     return false;
+}
+
+inline bool execPristine(VM& vm, JSValue rx)
+{
+    return asMade(vm, rx) || execPristineLong(vm, rx);
 }
 
 /// Whether the methods and accessors of `RegExp.prototype` and the constructor's are the ones the runtime made.
@@ -813,16 +824,11 @@ void unshareLiterals(VM& vm)
         }
 }
 
-bool pristine(VM& vm, JSValue rx)
+bool pristineLong(VM& vm, JSValue rx)
 {
     if (!isObject(rx))
         return false;
     JSObject* o = asObject(rx);
-    // As in `execPristine`: the shape it was made with, and nothing of `RegExp.prototype` changed since all was found
-    // as made.
-    if (vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id && o->cls() == ObjClass::RegExpCell &&
-        o->slotAt(0)->isNumber() && vm.regexpEpoch == vm.globalEpoch) [[likely]]
-        return true;
     RegExpData* d = dataOf(rx);
     if (!d)
         return false;
@@ -835,6 +841,11 @@ bool pristine(VM& vm, JSValue rx)
         !o->slotAt(0)->isNumber())
         return false;
     return methodsPristine(vm);
+}
+
+inline bool pristine(VM& vm, JSValue rx)
+{
+    return asMade(vm, rx) || pristineLong(vm, rx);
 }
 
 /// `ToLength(rx.lastIndex)`, read as the language does.
@@ -1656,6 +1667,16 @@ NATIVE(regexpMatch)
     }
 }
 
+/// `search` of a plain RegExp: a search from the start, with no result object. Its lastIndex ends as it was.
+JSValue plainSearch(VM& vm, RegExpData* d, JSValue text)
+{
+    regex::Matcher& matcher = scratch();
+    if (!execProgram(vm, d->program(), asString(text)->text(), 0, matcher))
+        return JSValue::int32(-1);
+    noteLegacyBounds(vm, d, text, matcher.registers.data(), d->program().groups);
+    return JSValue::int32(matcher.registers[0]);
+}
+
 NATIVE(regexpSearch)
 {
     UNUSED();
@@ -1664,15 +1685,8 @@ NATIVE(regexpSearch)
     Handle text = Handle::adopt(toStringValue(vm, arg(args, argc, 0)));
     if (text.get().isException())
         return JSValue::exception();
-    if (pristine(vm, self)) {
-        // A plain RegExp: a search from the start, with no result object. Its lastIndex ends as it was.
-        RegExpData* d = dataOf(self);
-        regex::Matcher& matcher = scratch();
-        if (!execProgram(vm, d->program(), asString(text.get())->text(), 0, matcher))
-            return JSValue::int32(-1);
-        noteLegacyBounds(vm, d, text.get(), matcher.registers.data(), d->program().groups);
-        return JSValue::int32(matcher.registers[0]);
-    }
+    if (pristine(vm, self))
+        return plainSearch(vm, dataOf(self), text.get());
     Handle previous = Handle::adopt(getProperty(vm, self, vm.atoms.lastIndex));
     if (previous.get().isException())
         return previous.get();
@@ -1962,10 +1976,16 @@ NATIVE(stringMatchOrSearch)
     const int mode = int(reinterpret_cast<std::intptr_t>(data));  // 0 match, 1 search, 2 matchAll
     const JSValue pattern = arg(args, argc, 0);
     Key symbol = mode == 0 ? vm.atoms.symMatch : mode == 1 ? vm.atoms.symSearch : vm.atoms.symMatchAll;
-    if (mode == 2 && pristine(vm, pattern)) {
-        // A plain RegExp: its `Symbol.match` and its `flags` are the originals, so its own flags say it.
-        if (!(dataOf(pattern)->flags() & regex::kGlobal))
+    if (pristine(vm, pattern)) {
+        // A plain RegExp: its `Symbol.match` and its kin and its `flags` are the originals, so its own flags say
+        // what the steps would read, and a string goes to what the method would do with it.
+        RegExpData* d = dataOf(pattern);
+        if (mode == 2 && !(d->flags() & regex::kGlobal))
             return typeError(vm, "String.prototype.matchAll called with a non-global RegExp argument");
+        if (isString(self) && mode == 0)
+            return d->flags() & regex::kGlobal ? globalMatch(vm, pattern, self) : builtinExec(vm, pattern, self);
+        if (isString(self) && mode == 1)
+            return plainSearch(vm, d, self);
     } else if (mode == 2 && isObject(pattern)) {
         bool ok = true;
         if (isRegExpArg(vm, pattern, &ok)) {

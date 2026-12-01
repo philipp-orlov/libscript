@@ -4,6 +4,7 @@
 #include "script/internal/vm/image.hpp"
 
 #include <cstring>
+#include <unordered_map>
 
 #include "base/hash.hpp"
 #include "script/internal/vm/convert.hpp"
@@ -17,7 +18,7 @@ namespace vm {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x494A534Cu;  // "LSJI"
-constexpr std::uint32_t kFormat = 4;  // 4: each block's body after its size, so a reader can skip it
+constexpr std::uint32_t kFormat = 5;  // 5: one table of the names and string constants; positions as runs
 
 /// A number that changes when the instruction set does: an image is for the build that wrote it.
 constexpr std::uint64_t opsHash() noexcept
@@ -35,10 +36,18 @@ constexpr std::uint64_t opsHash() noexcept
 
 enum : std::uint8_t { kConstBits = 0, kConstString = 1, kConstBigInt = 2, kConstTemplate = 3 };
 
+/// The names and string constants of the image being written, each once: a block names one by its number.
+struct WriterStrings
+{
+    std::unordered_map<StringView, std::uint32_t> index;
+    std::vector<StringView> list;
+};
+
 struct Writer
 {
     std::vector<std::uint8_t>& out;
     VM& vm;
+    WriterStrings& strings;
 
     void raw(const void* p, std::size_t n)
     {
@@ -69,6 +78,14 @@ struct Writer
         for (const Char c : s)
             out.push_back(std::uint8_t(c));
     }
+    /// The number of a string in the image's table. The cell outlives the writer.
+    void string(const StringCell* s)
+    {
+        const auto at = strings.index.emplace(s->text(), std::uint32_t(strings.list.size()));
+        if (at.second)
+            strings.list.push_back(s->text());
+        var(at.first->second);
+    }
 };
 
 bool isStringKey(Key k) noexcept { return k && k->kind == detail::CellKind::String; }
@@ -83,15 +100,16 @@ bool writeBlock(Writer& w, const CodeBlock& b)
         return false;
     if (b.name && !isStringKey(b.name))
         return false;
+    // A body not read yet (`readImage` with `lazy`) names strings of the image it came from: it is read first.
+    if (b.imageBody && !readImageBody(w.vm, const_cast<CodeBlock*>(&b)))
+        return false;
     w.u8(b.name ? 1 : 0);
     if (b.name)
-        w.text(static_cast<StringCell*>(b.name)->text());
+        w.string(static_cast<StringCell*>(b.name));
     w.var(b.length);
     w.u8(b.constructor ? 1 : 0);
-    // A body not read yet (`readImage` with `lazy`) is still in this format: its bytes go as they are.
     // `kNoThis` is what the baseline code found, not what the compiler wrote: an image is the same before and after a run.
-    const std::uint32_t written = b.flags & ~std::uint32_t(CodeBlock::kNoThis);
-    w.var(b.imageBody ? written & ~std::uint32_t(CodeBlock::kLazy) : written);
+    w.var(b.flags & ~std::uint32_t(CodeBlock::kNoThis));
     w.var(b.nparams);
     w.var(b.nregs);
     w.var(b.srcStart);
@@ -99,14 +117,9 @@ bool writeBlock(Writer& w, const CodeBlock& b)
     w.var(std::uint32_t(b.upvals.size()));
     for (const UpvalDesc& d : b.upvals)
         w.var((std::uint32_t(d.index) << 1) | (d.fromParentLocal ? 1u : 0u));
-    const bool lazy = (b.flags & CodeBlock::kLazy) != 0 && !b.imageBody;
+    const bool lazy = (b.flags & CodeBlock::kLazy) != 0;
     if (lazy != (b.lazy != nullptr))
         return false;
-    if (b.imageBody) {
-        w.var(b.imageBodyBytes);
-        w.raw(b.imageBody, b.imageBodyBytes);
-        return true;
-    }
     if (lazy) {
         const LazyInfo& info = *b.lazy;
         w.var(std::uint32_t(info.upvalNames.size()));
@@ -122,7 +135,7 @@ bool writeBlock(Writer& w, const CodeBlock& b)
             return false;
     }
     std::vector<std::uint8_t> body;
-    Writer bw{body, w.vm};
+    Writer bw{body, w.vm, w.strings};
     if (!writeBody(bw, b))
         return false;
     w.var(std::uint32_t(body.size()));
@@ -146,7 +159,7 @@ bool writeBody(Writer& w, const CodeBlock& b)
             w.u64(v.bits);
         } else if (isString(v)) {
             w.u8(kConstString);
-            w.text(asString(v)->text());
+            w.string(asString(v));
         } else if (isBigInt(v)) {
             // As its decimal digits: a literal has no sign.
             VM& vm = v.asCell()->rt->vm();
@@ -187,7 +200,7 @@ bool writeBody(Writer& w, const CodeBlock& b)
     for (const Key k : b.atoms) {
         if (!isStringKey(k))
             return false;
-        w.text(static_cast<StringCell*>(k)->text());
+        w.string(static_cast<StringCell*>(k));
     }
     w.var(std::uint32_t(b.handlers.size()));
     for (const Handler& h : b.handlers) {
@@ -196,17 +209,28 @@ bool writeBody(Writer& w, const CodeBlock& b)
         w.var(h.target);
         w.var((std::uint32_t(h.reg) << 1) | (h.isCatch ? 1u : 0u));
     }
-    // Each position as the change of its line (sign in the low bit) and its column: a byte or two where the packed
-    // word takes four.
+    // The positions as runs of one position: the change of the line (sign in the low bit) with a bit for a run of more
+    // than one, the column (its change, when the line is the same), and the instructions of the run after the second.
+    if (b.lines.size() > b.code.size())
+        return false;
     w.var(std::uint32_t(b.lines.size()));
-    std::uint32_t line = 0;
-    for (const std::uint32_t at : b.lines) {
+    std::uint32_t line = 0, column = 0;
+    for (std::size_t i = 0; i < b.lines.size();) {
+        const std::uint32_t at = b.lines[i];
         if (packPosition(positionLine(at), positionColumn(at)) != at)
             return false;
+        std::size_t run = 1;
+        while (i + run < b.lines.size() && b.lines[i + run] == at)
+            ++run;
         const std::int32_t delta = std::int32_t(positionLine(at)) - std::int32_t(line);
-        w.var((std::uint32_t(delta) << 1) ^ std::uint32_t(delta >> 31));
-        w.var(positionColumn(at));
+        w.var((((std::uint32_t(delta) << 1) ^ std::uint32_t(delta >> 31)) << 1) | (run > 1 ? 1u : 0u));
+        const std::int32_t across = std::int32_t(positionColumn(at)) - std::int32_t(column);
+        w.var(delta ? positionColumn(at) : (std::uint32_t(across) << 1) ^ std::uint32_t(across >> 31));
+        if (run > 1)
+            w.var(std::uint32_t(run - 2));
         line = positionLine(at);
+        column = positionColumn(at);
+        i += run;
     }
     w.var(std::uint32_t(b.caches.size()));
     w.var(std::uint32_t(b.children.size()));
@@ -220,6 +244,7 @@ struct Reader
 {
     const std::uint8_t* p;
     const std::uint8_t* end;
+    ImageStrings* strings = nullptr;
     bool ok = true;
 
     bool raw(void* to, std::size_t n)
@@ -294,12 +319,57 @@ struct Reader
     }
 };
 
-CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_ptr<const std::string>& source, unsigned depth,
+/// String `index` of the image as a key, made at its first use; no count for the caller. Null for a number the table
+/// does not have.
+Key keyAt(VM& vm, Reader& r, std::uint32_t index)
+{
+    ImageStrings& s = *r.strings;
+    if (!r.ok || index >= s.keys.size()) {
+        r.ok = false;
+        return nullptr;
+    }
+    if (!s.keys[index]) {
+        Reader at{s.table + s.at[index], s.end};
+        String text;
+        at.text(text);  // `readStrings` has read it once
+        s.keys[index] = vm.internKey(StringView(text));
+    }
+    return s.keys[index];
+}
+
+/// The table at `r`: where each string starts. False when the bytes do not make sense.
+bool readStrings(Reader& r, ImageStrings& s)
+{
+    s.table = r.p;
+    s.end = r.end;
+    const std::uint32_t count = r.count(1);
+    s.at.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        s.at.push_back(std::uint32_t(r.p - s.table));
+        const std::uint32_t head = r.var();
+        const std::size_t bytes = std::size_t(head >> 1) * ((head & 1) ? sizeof(Char) : 1);
+        if (!r.ok || std::size_t(r.end - r.p) < bytes)
+            return r.ok = false;
+        r.p += bytes;
+    }
+    s.keys.resize(count);
+    return r.ok && r.p == r.end;
+}
+
+void releaseStrings(ImageStrings& s) noexcept
+{
+    for (Key k : s.keys)
+        if (k)
+            detail::decRef(k);
+    s.keys.clear();
+}
+
+CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_ptr<const std::string_view>& source, unsigned depth,
                      bool lazy);
 
 /// What `readBlock` leaves for the function's first call (`readImageBody`), on success; false when the bytes do not make
 /// sense.
-bool readBody(VM& vm, Reader& r, CodeBlock* b, const String& file, const std::shared_ptr<const std::string>& source,
+bool readBody(VM& vm, Reader& r, CodeBlock* b, const String& file, const std::shared_ptr<const std::string_view>& source,
               unsigned depth, bool lazy)
 {
     String scratch;
@@ -328,9 +398,18 @@ bool readBody(VM& vm, Reader& r, CodeBlock* b, const String& file, const std::sh
                 return fail();
             b->consts.push_back(v);
         } else if (tag == kConstString) {
-            if (!r.text(scratch))
+            const std::uint32_t index = r.var();
+            if (!r.ok || index >= r.strings->keys.size())
                 return fail();
-            b->consts.push_back(fromValue(vm, vm.ctx.str(StringView(scratch))));
+            if (Key key = r.strings->keys[index]) {
+                // A name of the same text: the string `str` gives for a short text, and as good for a long one.
+                detail::incRef(key);
+                b->consts.push_back(JSValue::cell(key));
+            } else {
+                Reader at{r.strings->table + r.strings->at[index], r.strings->end};
+                at.text(scratch);
+                b->consts.push_back(fromValue(vm, vm.ctx.str(StringView(scratch))));
+            }
         } else if (tag == kConstTemplate) {
             // As the compiler makes it: two frozen arrays, the second the first's `raw`.
             const std::uint32_t n = r.count(2);
@@ -376,9 +455,10 @@ bool readBody(VM& vm, Reader& r, CodeBlock* b, const String& file, const std::sh
     const std::uint32_t atoms = r.count(1);
     b->atoms.reserve(atoms);
     for (std::uint32_t i = 0; i < atoms; ++i) {
-        if (!r.text(scratch))
+        Key key = keyAt(vm, r, r.var());
+        if (!key)
             return fail();
-        Key key = vm.internKey(StringView(scratch));  // a count the block keeps
+        detail::incRef(key);  // a count the block keeps
         static_cast<StringCell*>(key)->markInSource();
         b->atoms.push_back(key);
     }
@@ -396,12 +476,20 @@ bool readBody(VM& vm, Reader& r, CodeBlock* b, const String& file, const std::sh
         h.isCatch = (v & 1) != 0;
         b->handlers.push_back(h);
     }
-    b->lines.resize(r.count(2));
-    std::uint32_t line = 0;
-    for (std::uint32_t& at : b->lines) {
-        const std::uint32_t delta = r.var();
+    const std::uint32_t positions = r.var();
+    if (!r.ok || positions > b->code.size())
+        return fail();
+    b->lines.resize(positions);
+    std::uint32_t line = 0, column = 0;
+    for (std::uint32_t i = 0; i < positions;) {
+        const std::uint32_t head = r.var(), delta = head >> 1, across = r.var();
         line += (delta >> 1) ^ (0u - (delta & 1));
-        at = packPosition(line, r.var());
+        column = delta ? across : column + ((across >> 1) ^ (0u - (across & 1)));
+        const std::uint32_t run = (head & 1) ? r.var() + 2 : 1;
+        if (!r.ok || run > positions - i)
+            return fail();
+        std::fill_n(b->lines.begin() + i, run, packPosition(line, column));
+        i += run;
     }
     const std::uint32_t caches = r.var();
     if (!r.ok || caches > kNoCache)
@@ -421,7 +509,7 @@ bool readBody(VM& vm, Reader& r, CodeBlock* b, const String& file, const std::sh
 /// One block and those inside it. Null (with nothing kept) when the bytes end early or do not make sense. With `lazy`
 /// the body of a block inside the top one is left where it is, for its first call: the block is a stub (`kLazy`) that
 /// names its body (`imageBody`), and the bytes must outlive it.
-CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_ptr<const std::string>& source, unsigned depth,
+CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_ptr<const std::string_view>& source, unsigned depth,
                      bool lazy)
 {
     if (depth > 512) {
@@ -430,14 +518,9 @@ CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_pt
     }
     String scratch;
     Key name = nullptr;
-    if (r.u8()) {
-        if (!r.text(scratch))
-            return nullptr;
-        name = vm.internKey(StringView(scratch));
-    }
-    CodeBlock* b = vm.newCodeBlock(name, 0, false);
-    if (name)
-        detail::decRef(name);  // `newCodeBlock` took its own count
+    if (r.u8() && !(name = keyAt(vm, r, r.var())))
+        return nullptr;
+    CodeBlock* b = vm.newCodeBlock(name, 0, false);  // with its own count of the name
     b->length = r.var();
     b->constructor = r.u8() != 0;
     b->flags = r.var();
@@ -507,11 +590,12 @@ CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_pt
     if (lazy && depth > 0 && !(b->flags & CodeBlock::kLazy)) {
         b->imageBody = r.p;
         b->imageBodyBytes = bodyBytes;
+        b->imageStrings = r.strings;
         b->flags |= CodeBlock::kLazy;
         r.p += bodyBytes;
         return b;
     }
-    Reader body{r.p, r.p + bodyBytes};
+    Reader body{r.p, r.p + bodyBytes, r.strings};
     r.p += bodyBytes;
     if (!readBody(vm, body, b, file, source, depth, lazy) || body.p != body.end)
         return fail();
@@ -523,31 +607,56 @@ CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_pt
 bool writeImage(VM& vm, const CodeBlock& code, std::vector<std::uint8_t>& out)
 {
     const std::size_t before = out.size();
-    Writer w{out, vm};
+    WriterStrings strings;
+    Writer w{out, vm, strings};
     w.u32(kMagic);
     w.u32(kFormat);
     w.u64(opsHash());
     w.u32(std::uint32_t(sizeof(Ins)));
     w.u64(code.source ? base::hashBytes64(code.source->data(), code.source->size()) : 0);
     w.u64(code.source ? code.source->size() : 0);
-    if (!code.source || !writeBlock(w, code)) {
+    const std::size_t tableAt = out.size();
+    w.u32(0);  // where the table of strings starts, written below
+    if (!code.source || !writeBlock(w, code) || out.size() - before > 0xFFFFFFFFu) {
         out.resize(before);
         return false;
     }
+    const std::uint32_t table = std::uint32_t(out.size() - before);
+    std::memcpy(out.data() + tableAt, &table, sizeof table);
+    w.var(std::uint32_t(strings.list.size()));
+    for (const StringView s : strings.list)
+        w.text(s);
     return true;
 }
 
 CodeBlock* readImage(VM& vm, const std::uint8_t* data, std::size_t size, std::string_view file,
-                     std::shared_ptr<const std::string> source, bool lazy)
+                     std::shared_ptr<const std::string_view> source, bool lazy)
 {
     Reader r{data, data + size};
     if (r.u32() != kMagic || r.u32() != kFormat || r.u64() != opsHash() || r.u32() != sizeof(Ins) || !source)
         return nullptr;
     const std::uint64_t hash = r.u64();
     const std::uint64_t length = r.u64();
-    if (!r.ok || length != source->size() || hash != base::hashBytes64(source->data(), source->size()))
+    // A host that keeps the bytes made the image from this source: its text is not read here.
+    if (!r.ok || length != source->size() || (!lazy && hash != base::hashBytes64(source->data(), source->size())))
         return nullptr;
+    const std::uint32_t table = r.u32();
+    if (!r.ok || table < std::size_t(r.p - data) || table > size)
+        return nullptr;
+    // The strings live as long as the stubs that name them: with `lazy`, as long as `vm`.
+    auto strings = std::make_unique<ImageStrings>();
+    Reader tableReader{data + table, data + size};
+    if (!readStrings(tableReader, *strings))
+        return nullptr;
+    r.end = data + table;
+    r.strings = strings.get();
+    if (lazy)
+        vm.imageStrings.push_back(strings.get());
     CodeBlock* code = readBlock(vm, r, fromUtf8(file), source, 0, lazy);
+    if (lazy)
+        strings.release();
+    else
+        releaseStrings(*strings);
     if (code && r.p != r.end) {
         vm.releaseCode(code);
         return nullptr;
@@ -555,9 +664,18 @@ CodeBlock* readImage(VM& vm, const std::uint8_t* data, std::size_t size, std::st
     return code;
 }
 
+void releaseImageStrings(VM& vm) noexcept
+{
+    for (ImageStrings* s : vm.imageStrings) {
+        releaseStrings(*s);
+        delete s;
+    }
+    vm.imageStrings.clear();
+}
+
 bool readImageBody(VM& vm, CodeBlock* stub)
 {
-    Reader r{stub->imageBody, stub->imageBody + stub->imageBodyBytes};
+    Reader r{stub->imageBody, stub->imageBody + stub->imageBodyBytes, stub->imageStrings};
     stub->imageBody = nullptr;
     stub->imageBodyBytes = 0;
     stub->flags &= ~std::uint32_t(CodeBlock::kLazy);

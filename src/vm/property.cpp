@@ -219,7 +219,7 @@ std::string evaluatingMessage(VM& vm, JSValue base, Key key)
     if (start == std::string::npos || !key)
         return {};
     const std::string name = toUtf8(static_cast<StringCell*>(key)->text());
-    const std::string& s = *f.code->source;
+    const std::string_view s = *f.code->source;
     auto ident = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '$' || c >= 0x80; };
     // A method's read is placed at the method's name: back to where its object starts.
     std::size_t begin = start;
@@ -239,7 +239,7 @@ std::string evaluatingMessage(VM& vm, JSValue base, Key key)
         if (j == i)
             return {};
         if (i > begin && s.compare(i, j - i, name) == 0 && (s[i - 1] == '.'))
-            return std::string(base.isNull() ? "null" : "undefined") + " is not an object (evaluating '" + s.substr(begin, j - begin) + "')";
+            return std::string(base.isNull() ? "null" : "undefined") + " is not an object (evaluating '" + std::string(s.substr(begin, j - begin)) + "')";
         if (j < s.size() && s[j] == '.')
             i = j + 1;
         else if (j + 1 < s.size() && s[j] == '?' && s[j + 1] == '.')

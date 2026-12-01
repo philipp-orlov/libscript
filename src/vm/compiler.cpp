@@ -852,7 +852,7 @@ void executorUses(const Node& n, const String& name, unsigned& out, bool nested,
 class Compiler
 {
 public:
-    Compiler(VM& vm, std::string_view file, std::shared_ptr<const std::string> source, bool lazy = false, bool typescript = false)
+    Compiler(VM& vm, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy = false, bool typescript = false)
         : vm_(vm), ctx_(vm.ctx), file_(fromUtf8(file)), source_(std::move(source)), lazy_(lazy), typescript_(typescript)
     {
     }
@@ -872,7 +872,7 @@ private:
     VM& vm_;
     ContextImpl& ctx_;
     String file_;
-    std::shared_ptr<const std::string> source_;
+    std::shared_ptr<const std::string_view> source_;
     Fn* fn_ = nullptr;
     std::uint32_t line_ = 0;
     std::uint32_t col_ = 0;  ///< the column of what is being compiled (0: not known)
@@ -5402,14 +5402,14 @@ CodeBlock* Compiler::programOnce(const Node& program)
 
 }  // namespace
 
-CodeBlock* compileEval(VM& vm, const dyn::Node& program, std::string_view file, std::shared_ptr<const std::string> source,
+CodeBlock* compileEval(VM& vm, const dyn::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
                        const std::vector<String>& names, bool strict, bool home, const std::vector<std::uint16_t>& depths)
 {
     Compiler compiler(vm, file, std::move(source));
     return compiler.evalProgram(program, names, strict, home, depths);
 }
 
-CodeBlock* compileProgram(VM& vm, const dyn::Node& program, std::string_view file, std::shared_ptr<const std::string> source, bool lazy,
+CodeBlock* compileProgram(VM& vm, const dyn::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy,
                           bool typescript)
 {
     Compiler compiler(vm, file, std::move(source), lazy, typescript);

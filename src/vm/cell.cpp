@@ -11,6 +11,7 @@
 
 #include "script/internal/vm/census.hpp"
 #include "script/internal/vm/bytecode.hpp"
+#include "script/internal/vm/image.hpp"
 #include "script/internal/vm/object.hpp"
 #include "builtins_util.hpp"
 
@@ -1674,6 +1675,7 @@ void VM::releaseRoots() noexcept
             *slot = nullptr;
         }
     codeRoots_.clear();
+    releaseImageStrings(*this);
     if (global) {
         detail::decRef(reinterpret_cast<CellPtr>(global));
         global = nullptr;

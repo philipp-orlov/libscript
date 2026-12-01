@@ -229,6 +229,20 @@ inline std::uint32_t packPosition(std::uint32_t line, std::uint32_t col) noexcep
 inline std::uint32_t positionLine(std::uint32_t p) noexcept { return p & 0x80000000u ? p & 0x7FFu : p & 0x7FFFFu; }
 inline std::uint32_t positionColumn(std::uint32_t p) noexcept { return p & 0x80000000u ? (p >> 11) & 0xFFFFFu : (p >> 19) & 0xFFFu; }
 
+/// A program's text as its code blocks hold it (`CodeBlock::source`): a copy that lives while a block names it.
+inline std::shared_ptr<const std::string_view> ownSource(std::string_view text)
+{
+    struct Own
+    {
+        std::string text;
+        std::string_view view;
+    };
+    auto own = std::make_shared<Own>();
+    own->text = text;
+    own->view = own->text;
+    return std::shared_ptr<const std::string_view>(own, &own->view);
+}
+
 struct CodeBlock
 {
     enum Flags : std::uint32_t
@@ -275,6 +289,7 @@ struct CodeBlock
     /// While `kLazy` is set without `lazy`: the body in an image that `readImage` left for the first call (not owned).
     const std::uint8_t* imageBody = nullptr;
     std::uint32_t imageBodyBytes = 0;
+    struct ImageStrings* imageStrings = nullptr;  ///< the image's strings, which the body names by number (the VM's)
     Vec<Vec<EvalVar>> evalScopes;  ///< what each direct `eval` call in the function sees
     Vec<std::uint8_t> evalHome;    ///< for each of them, whether it is in a method, where `super.x` is allowed
     Vec<Handler> handlers;
@@ -345,7 +360,7 @@ struct CodeBlock
     bool tier1Failed = false;  ///< the compiler declined this function: never ask again
     String file;
     /// The program text, shared by every function of it, and where this function's own text lies in it (bytes).
-    std::shared_ptr<const std::string> source;
+    std::shared_ptr<const std::string_view> source;
     std::uint32_t srcStart = 0, srcEnd = 0;
     /// The block this one was made from by `selfInline`, which runs the function's calls of itself in place one level deep;
     /// holds a count. Null for a block the compiler made.

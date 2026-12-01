@@ -26,9 +26,23 @@ bool writeImage(VM& vm, const CodeBlock& code, std::vector<std::uint8_t>& out);
 
 /// The block of an image, with one count the caller owns. Null when the bytes are not an image of this build, or not of
 /// `source` (the text `writeImage`'s program was compiled from). With `lazy`, the functions inside are read at their
-/// first call (`readImageBody`): the bytes must stay as they are for as long as `vm` lives.
+/// first call (`readImageBody`): the bytes must stay as they are for as long as `vm` lives, and only the length of
+/// `source` is checked.
 CodeBlock* readImage(VM& vm, const std::uint8_t* data, std::size_t size, std::string_view file,
-                     std::shared_ptr<const std::string> source, bool lazy = false);
+                     std::shared_ptr<const std::string_view> source, bool lazy = false);
+
+/// The names and string constants of an image read with `lazy`: a block names one by its number, and each is made a key
+/// at its first use. The VM keeps it (`VM::imageStrings`) for the stubs.
+struct ImageStrings
+{
+    const std::uint8_t* table = nullptr;  ///< the table in the image, and where the image ends
+    const std::uint8_t* end = nullptr;
+    Vec<std::uint32_t> at;  ///< where in the table each string starts
+    Vec<Key> keys;          ///< null until asked for; each holds a count
+};
+
+/// Let go of every `ImageStrings` of `vm`, at its teardown.
+void releaseImageStrings(VM& vm) noexcept;
 
 /// The body of a stub `readImage` left (`CodeBlock::imageBody`), read in place. False when the bytes do not make sense.
 bool readImageBody(VM& vm, CodeBlock* stub);

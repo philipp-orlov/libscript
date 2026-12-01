@@ -189,7 +189,7 @@ std::pair<std::string, std::string> callText(const CodeBlock* code, std::size_t 
     const std::size_t start = sourceOffsetAt(code, at);
     if (start == std::string::npos)
         return {};
-    const std::string& s = *code->source;
+    const std::string_view s = *code->source;
     auto ident = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '$' || c >= 0x80; };
     if (start >= s.size() || !ident(static_cast<unsigned char>(s[start])))
         return {};
@@ -205,7 +205,7 @@ std::pair<std::string, std::string> callText(const CodeBlock* code, std::size_t 
             break;
         begin = k;
     }
-    std::string callee = s.substr(begin, end - begin);
+    std::string callee(s.substr(begin, end - begin));
     std::string call;
     if (end < s.size() && s[end] == '(') {
         int depth = 0;

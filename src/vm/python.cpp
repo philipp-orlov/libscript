@@ -354,7 +354,7 @@ std::shared_ptr<CompiledUnit> compilePython(ContextImpl& ctx, std::string_view s
     unit->context = &ctx;
     unit->alive = ctx.alive;
     unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, std::make_shared<const std::string>(source));
+    unit->code = compileProgram(vm, *tree, name, ownSource(source));
     vm.addCodeRoot(&unit->code);
     return unit;
 }

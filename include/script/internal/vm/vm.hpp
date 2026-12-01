@@ -754,7 +754,7 @@ struct VM : EngineRuntime
     /// minified source puts thousands of functions on a few lines of megabytes; each looked back to its line's start.
     struct LazyLine
     {
-        std::weak_ptr<const std::string> source;
+        std::weak_ptr<const std::string_view> source;
         std::uint32_t line = 0;
         std::size_t start = 0;
     };
@@ -763,6 +763,7 @@ struct VM : EngineRuntime
     /// Image bytes that stubs read at their first call (`readImage` with `lazy`) and that the VM keeps; bytes the host
     /// keeps for as long as the VM lives are not here.
     std::vector<std::shared_ptr<const void>> imageBytes;
+    std::vector<struct ImageStrings*> imageStrings;  ///< of the images read with `lazy`; freed with the VM (`releaseImageStrings`)
     JSValue promiseWithResolversFn = JSValue::undefined();  ///< `Promise.withResolvers` as made (`Op::JNotBuiltin` 0)
     /// The built-in function `Op::JNotBuiltin` names by `which`.
     JSValue builtinFor(std::uint32_t which) const noexcept { return which == 0 ? promiseWithResolversFn : JSValue::undefined(); }

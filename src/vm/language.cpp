@@ -77,7 +77,7 @@ std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_vi
     unit->context = &ctx;
     unit->alive = ctx.alive;
     unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, std::make_shared<const std::string>(source), /*lazy=*/true);
+    unit->code = compileProgram(vm, *tree, name, ownSource(source), /*lazy=*/true);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     throughImage(vm, unit->code, name);
     if (std::getenv("SCRIPT_VM_DUMP"))
@@ -120,7 +120,7 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
     unit->context = &ctx;
     unit->alive = ctx.alive;
     unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, std::make_shared<const std::string>(source), lazy, typescript);
+    unit->code = compileProgram(vm, *tree, name, ownSource(source), lazy, typescript);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     throughImage(vm, unit->code, name);
 #endif
@@ -147,8 +147,9 @@ std::shared_ptr<CompiledUnit> loadJavaScriptImage(ContextImpl& ctx, const void* 
                                                   std::string_view name, bool bytesStay)
 {
     VM& vm = ctx.vm();
-    CodeBlock* code = readImage(vm, static_cast<const std::uint8_t*>(data), bytes, name, std::make_shared<const std::string>(source),
-                                bytesStay);
+    // A host that keeps the image keeps the source with it: no copy.
+    CodeBlock* code = readImage(vm, static_cast<const std::uint8_t*>(data), bytes, name,
+                                bytesStay ? std::make_shared<const std::string_view>(source) : ownSource(source), bytesStay);
     if (!code)
         return nullptr;
     auto unit = std::make_shared<Program>();
@@ -188,7 +189,7 @@ JSValue VM::evalSource(std::string_view source, std::string_view name)
     try {
         dyn::Parser parser(source, std::string(name), /*typescript=*/false);
         dyn::NodePtr tree = parser.parseProgram();
-        code = compileProgram(*this, *tree, name, std::make_shared<const std::string>(source), /*lazy=*/true);
+        code = compileProgram(*this, *tree, name, ownSource(source), /*lazy=*/true);
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
     }
@@ -214,7 +215,7 @@ JSValue VM::evalDirect(JSValue sourceValue)
     try {
         dyn::Parser parser(text, "<eval>", /*typescript=*/false);
         dyn::NodePtr tree = parser.parseProgram();
-        code = compileEval(*this, *tree, "<eval>", std::make_shared<const std::string>(text), names,
+        code = compileEval(*this, *tree, "<eval>", ownSource(text), names,
                            (caller->flags & CodeBlock::kStrict) != 0, evalIndex < caller->evalHome.size() && caller->evalHome[evalIndex],
                            depths);
     } catch (const Error& e) {
@@ -267,7 +268,7 @@ std::shared_ptr<CompiledUnit> compileTypeScript(ContextImpl& ctx, std::string_vi
     unit->context = &ctx;
     unit->alive = ctx.alive;
     unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, std::make_shared<const std::string>(source));
+    unit->code = compileProgram(vm, *tree, name, ownSource(source));
     vm.addCodeRoot(&unit->code);
     return unit;
 }

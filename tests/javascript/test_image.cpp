@@ -201,3 +201,36 @@ TEST(imageReadAtFirstCallRunsAsTheSourceDoes)
     script::Assembly again = b.loadImage(image.data(), image.size(), source, "lazy-image.js", /*bytesStay=*/true);
     CHECK_EQ(b.run(again).call({b.object()}).get("count").toInt(), 42);
 }
+
+TEST(imageHoldsANameOnceAndThePositionsOfTheSource)
+{
+    js::Context a;
+    if (!vmCore(a))
+        return;
+    // Functions that read one name and fail on the line after, each at its own place.
+    std::string source;
+    for (int i = 0; i < 40; ++i)
+        source += "function g" + std::to_string(i) + "(o) {" + std::string(std::size_t(i), ' ') +
+                  "return o.aNameThatEveryFunctionReads\n.length + " + std::to_string(i) + "; }\n";
+    source += "const at = []; for (const f of [g0, g7, g39]) { try { f({}); } catch (e) { at.push(e.stack.split('\\n')[1].trim()); } }\n";
+    source += "return at.join(';') + '|' + g7.toString();";
+    script::ModuleInfo info;
+    const script::Assembly compiled = a.compileModule(source, "names.js", info, {"exports"}, script::Language::JavaScript, false);
+    const std::vector<std::uint8_t> image = compiled.serialize();
+    const std::string expected = a.run(compiled).call({a.object()}).toString();
+    CHECK_EQ(expected.substr(0, expected.find('|')), std::string("at g0 (names.js:1:24);at g7 (names.js:15:31);at g39 (names.js:79:64)"));
+    CHECK(expected.find("function g7(o)") != std::string::npos);
+
+    // The image has the name once, for all the functions.
+    const std::string bytes(image.begin(), image.end());
+    const std::size_t first = bytes.find("aNameThatEveryFunctionReads");
+    CHECK(first != std::string::npos);
+    CHECK(bytes.find("aNameThatEveryFunctionReads", first + 1) == std::string::npos);
+
+    // Read at once, and read at the first calls from bytes and a source that stay: the same lines, columns and text.
+    js::Context b;
+    CHECK_EQ(b.run(b.loadImage(image.data(), image.size(), source, "names.js")).call({b.object()}).toString(), expected);
+    js::Context c;
+    CHECK_EQ(c.run(c.loadImage(image.data(), image.size(), source, "names.js", /*bytesStay=*/true)).call({c.object()}).toString(),
+             expected);
+}

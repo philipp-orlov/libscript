@@ -309,7 +309,7 @@ std::size_t sourceOffsetAt(const CodeBlock* code, std::size_t at)
     const std::uint32_t line = positionLine(p), col = positionColumn(p);
     if (!line || !col)
         return std::string::npos;
-    const std::string& s = *code->source;
+    const std::string_view s = *code->source;
     std::size_t off = 0;
     for (std::uint32_t l = 1; l < line; ++l) {
         off = s.find('\n', off);

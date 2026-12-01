@@ -226,7 +226,7 @@ public:
         const std::size_t n = size();
         if (n == capacity()) {
             T v(std::forward<Args>(args)...);  // made first: an argument may be one of the elements
-            move(n ? 2 * n : 4);
+            move(n ? 2 * n : 1);
             ::new (static_cast<void*>(data_ + n)) T(std::move(v));
         } else {
             ::new (static_cast<void*>(data_ + n)) T(std::forward<Args>(args)...);

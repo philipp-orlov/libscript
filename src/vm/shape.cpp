@@ -112,13 +112,13 @@ Entry Shape::entryAt(std::uint32_t index)
 
 Shape* Shape::findTransition(Key k, std::uint8_t a) const noexcept
 {
-    if (transitions.size() <= kScanLimit) {
+    if (transitions.size() <= kScanLimit || !transitionIndex) {
         for (const Transition& t : transitions)
             if (t.key == k && t.attrs == a)
                 return t.next;
         return nullptr;
     }
-    const std::uint32_t slot = transitionIndex.find(base::hashPointer(k) ^ a, [&](std::uint32_t i) {
+    const std::uint32_t slot = transitionIndex->find(base::hashPointer(k) ^ a, [&](std::uint32_t i) {
         return transitions[i].key == k && transitions[i].attrs == a;
     });
     return slot ? transitions[slot - 1].next : nullptr;
@@ -167,10 +167,12 @@ Shape* Shape::after(VM& vm, Key k, std::uint8_t a)
     }
     if (transitions.size() > kScanLimit) {
         const std::uint32_t last = std::uint32_t(transitions.size() - 1);
-        if (transitionIndex.empty() || !transitionIndex.insert(base::hashPointer(k) ^ a, last)) {
-            transitionIndex.reset(transitions.size());
+        if (!transitionIndex)
+            transitionIndex = std::make_unique<IndexTable>();
+        if (transitionIndex->empty() || !transitionIndex->insert(base::hashPointer(k) ^ a, last)) {
+            transitionIndex->reset(transitions.size());
             for (std::uint32_t i = 0; i < transitions.size(); ++i)
-                transitionIndex.insert(base::hashPointer(transitions[i].key) ^ transitions[i].attrs, i);
+                transitionIndex->insert(base::hashPointer(transitions[i].key) ^ transitions[i].attrs, i);
         }
     }
     if (runtimeName)

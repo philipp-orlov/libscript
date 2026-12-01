@@ -185,8 +185,8 @@ struct Shape
     std::uint32_t auxIds[4] = {};
     static constexpr int auxIndex(std::uint8_t aux) noexcept { return aux == 3 ? 0 : aux == 8 ? 1 : aux == 16 ? 2 : aux == 24 ? 3 : -1; }
     std::uint64_t keyBits = 0;  ///< a bit per key hash: a clear bit means absent
-    Vec<Transition> transitions;
-    IndexTable transitionIndex;
+    LeanVec<Transition> transitions;
+    std::unique_ptr<IndexTable> transitionIndex;  ///< past `kScanLimit` transitions (few shapes have that many)
     /// One entry per property, in order, and their index by key: made on the first lookup of a shape past `kScanLimit`. A
     /// shape that adds one property to a shape whose table ends at that shape takes the same table and appends its entry,
     /// so an object that grows by many properties builds one table, not one per shape (the n-squared time and memory of

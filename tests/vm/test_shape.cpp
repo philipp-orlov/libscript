@@ -154,3 +154,27 @@ TEST(shapeIdsOfDictionariesAreReused)
     }
     CHECK(f.vm.shapesAlive() <= before + 3);
 }
+
+TEST(aShapeIsOneBlockOf128Bytes)
+{
+    // A program of thousands of functions and object literals has tens of thousands of shapes.
+    CHECK(sizeof(vm::Shape) <= 128);
+}
+
+TEST(aShapeWithManyTransitionsFindsEachOfThem)
+{
+    Fixture f;
+    // Past `kScanLimit` transitions a shape finds one through its index, made then (30: fewer than `kMaxRuntimeTransitions`).
+    Shape* root = f.vm.rootShapeFor(nullptr, 3);
+    std::vector<Shape*> made;
+    std::vector<Key> keys;
+    for (int i = 0; i < 30; ++i) {
+        keys.push_back(f.key("transition" + std::to_string(i)));
+        made.push_back(root->after(f.vm, keys.back(), attr::kDefault));
+        CHECK(made.back() != nullptr);
+    }
+    for (int i = 0; i < 30; ++i) {
+        CHECK(root->findTransition(keys[i], attr::kDefault) == made[i]);
+        CHECK(root->findTransition(keys[i], attr::kWritable) == nullptr);
+    }
+}

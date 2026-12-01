@@ -130,3 +130,19 @@ TEST(cellsStillAliveWhenTheContextEndsAreFreedWithIt)
     }
     ctx.reset();
 }
+
+TEST(aSmallPayloadTakesASixtyFourByteBlock)
+{
+    // The payload pool has classes below 256 bytes: of many blocks of 40 bytes, some two are 64 bytes apart.
+    Fixture f;
+    std::vector<std::uintptr_t> at;
+    for (int i = 0; i < 256; ++i)
+        at.push_back(reinterpret_cast<std::uintptr_t>(f.vm.allocPayload(40)));
+    std::sort(at.begin(), at.end());
+    std::uintptr_t least = ~std::uintptr_t(0);
+    for (std::size_t i = 1; i < at.size(); ++i)
+        least = std::min(least, at[i] - at[i - 1]);
+    CHECK_EQ(least, std::uintptr_t(64));
+    for (std::uintptr_t p : at)
+        f.vm.freePayload(reinterpret_cast<void*>(p), 40);
+}

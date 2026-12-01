@@ -1078,13 +1078,16 @@ Value newUint8Array(ContextImpl& ctx, const Value& buffer, std::size_t offset, s
     return uint8View(vm, objectOf(buffer), offset, length);
 }
 
-Value newUint8Array(ContextImpl& ctx, std::size_t length)
+Value newUint8Array(ContextImpl& ctx, std::size_t length, const Value* prototype)
 {
     VM& vm = ctx.vm();
     Locked lock(ctx);
     if (length > 0xFFFFFFFFu)
         throw Error(ErrorCode::RangeError, "Invalid typed array length: " + std::to_string(length));
-    JSTypedArray* t = vm.newTypedArray(vm.protos.typedArrays[std::size_t(ElemKind::Uint8)], ElemKind::Uint8, std::uint32_t(length));
+    JSObject* proto = prototype ? objectOf(*prototype) : vm.protos.typedArrays[std::size_t(ElemKind::Uint8)];
+    if (!proto)
+        throw Error(ErrorCode::TypeError, "newUint8Array needs an object for the prototype");
+    JSTypedArray* t = vm.newTypedArray(proto, ElemKind::Uint8, std::uint32_t(length));
     if (!t)
         raisePending(vm);
     return adopt(vm, toJSValue(t));

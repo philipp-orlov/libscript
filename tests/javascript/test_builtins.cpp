@@ -820,6 +820,21 @@ TEST(typedArrayMakesItsBufferWhenAsked)
              std::string("136 true 8 0 8 136 136 9 true 2 4 32 1.5 32 0 0 0 0 77 0 0 0 8 5 TypeError true 2 TypeError RangeError 3 5 0 0 2 1 RangeError RangeError 0,1 {\"0\":0,\"1\":0} true false 234 34 246810 135 54321 92345 11116 111116"));
 }
 
+TEST(newOfAClassWithNoConstructorOnceThatConstructorIsCompiled)
+{
+    // The constructor a class gets without writing one is compiled once it has run often in the interpreter. `new` in
+    // compiled code still takes the long way then: the constructor the class inherits runs, or the typed array is made.
+    CHECK_EQ(run("class A { constructor(x) { this.x = x; this.nt = new.target.name; } } class B extends A {} class C extends B { y = 2; }"
+                 "class FB extends Uint8Array {}"
+                 "function f1(K, v) { return new K(v); } function f2(K, v) { return new K(v); } function f3(K, v) { return new K(v); }"
+                 "let s = 0;"
+                 "for (let r = 0; r < 3; r++) for (const f of [f1, f2, f3]) for (let i = 0; i < 20000; i++) {"
+                 "  const b = f(B, i), c = f(C, i), t = f(FB, i & 7);"
+                 "  s += b.x + c.x + c.y + t.length + (b.nt === 'B') + (c.nt === 'C') + (t instanceof FB) + (Object.getPrototypeOf(c) === C.prototype); }"
+                 "s"),
+             std::string("3601530000"));
+}
+
 TEST(classOverATypedArrayMakesItWithoutItsImplicitConstructors)
 {
     // `new` of a class with no constructor of its own over a typed array's makes the typed array with the class's

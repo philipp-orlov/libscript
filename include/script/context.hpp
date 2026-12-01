@@ -452,6 +452,8 @@ public:
     Value newUint8Array(const Value& buffer, std::size_t offset, std::size_t length);
     /// A `Uint8Array` over a new zero-filled buffer of `length` bytes: the common case.
     Value newUint8Array(std::size_t length);
+    /// The same with `prototype`, the prototype object of a class over `Uint8Array` (Node's `Buffer`), as its prototype.
+    Value newUint8Array(std::size_t length, const Value& prototype);
 
     // -------------------------------------------------------- promises ---
 

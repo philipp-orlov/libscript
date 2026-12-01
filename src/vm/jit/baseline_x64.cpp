@@ -7301,7 +7301,9 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.mov(RDX, mem(RCX, kCbTier1));
         a_.test(RDX, RDX);
         a_.jcc(CE, helper);
-        a_.testI32(mem(RCX, kCbFlags), CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
+        // (A class with no constructor of its own takes the long way, which runs the constructor it inherits, or makes
+        // the typed array of a class over one, with none of the constructors that only pass their arguments on.)
+        a_.testI32(mem(RCX, kCbFlags), CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kImplicit |
                                            (def_ ? 0 : std::int32_t(CodeBlock::kNeedsArgs)));
         a_.jcc(CNE, helper);
         // (Arguments past the parameters: in a deferred frame they sit in registers the callee's code sees to.)

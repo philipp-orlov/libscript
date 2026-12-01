@@ -61,6 +61,31 @@ TEST(hostBufferReadInScript)
     CHECK(threw);
 }
 
+TEST(hostUint8ArrayOfAClassPrototype)
+{
+    js::Context ctx;
+    if (!vmCore(ctx))
+        return;
+    ctx.eval("class Bytes extends Uint8Array { sum() { let s = 0; for (const b of this) s += b; return s; } }", "<test>");
+    js::Value made = ctx.newUint8Array(3, ctx.eval("Bytes.prototype", "<test>"));
+    js::Value::Bytes b = made.bytes();
+    CHECK_EQ(b.size, std::size_t(3));
+    b.data[0] = 1;
+    b.data[2] = 5;
+    ctx.global().set("made", made);
+    CHECK_EQ(ctx.eval("[made instanceof Bytes, made instanceof Uint8Array, made.length, made.sum(), made.buffer.byteLength, "
+                      "made.subarray(2) instanceof Bytes, Object.getPrototypeOf(made) === Bytes.prototype].join()", "<test>")
+                 .toString(),
+             std::string("true,true,3,6,3,true,true"));
+    bool threw = false;
+    try {
+        ctx.newUint8Array(3, js::Value(1.0));
+    } catch (const js::Error& e) {
+        threw = e.code() == js::ErrorCode::TypeError;
+    }
+    CHECK(threw);
+}
+
 TEST(scriptBufferReadInCpp)
 {
     js::Context ctx;

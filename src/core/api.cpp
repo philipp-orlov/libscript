@@ -2134,7 +2134,12 @@ Value Context::newUint8Array(const Value& buffer, std::size_t offset, std::size_
     SCRIPT_VM_ONLY("newUint8Array", vm::host::newUint8Array(*impl_, buffer, offset, length))
 }
 
-Value Context::newUint8Array(std::size_t length) { SCRIPT_VM_ONLY("newUint8Array", vm::host::newUint8Array(*impl_, length)) }
+Value Context::newUint8Array(std::size_t length) { SCRIPT_VM_ONLY("newUint8Array", vm::host::newUint8Array(*impl_, length, nullptr)) }
+
+Value Context::newUint8Array(std::size_t length, const Value& prototype)
+{
+    SCRIPT_VM_ONLY("newUint8Array", vm::host::newUint8Array(*impl_, length, &prototype))
+}
 
 Value Context::newPromise() { SCRIPT_VM_ONLY("newPromise", vm::host::newPromise(*impl_)) }
 

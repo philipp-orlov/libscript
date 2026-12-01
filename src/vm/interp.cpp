@@ -1365,6 +1365,8 @@ bool copyOwnProperties(VM& vm, JSObject* target, JSValue source, JSArray* exclud
             }
             return true;
         }
+        if (!excluded && target->takeAllFrom(vm, o))
+            return true;
         if (hasElems(o)) {
             auto* a = static_cast<JSArray*>(o);
             for (std::uint32_t i = 0; i < a->length; ++i) {

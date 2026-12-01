@@ -454,6 +454,17 @@ NATIVE(arrayFrom)
     };
     if (items.isNullish())
         return typeError(vm, describe(vm, items) + " is not iterable");
+    if (mapFn.isUndefined() && !viaCtor && arrayIterationIntact(vm, items)) {
+        // An array that iterates as arrays do, and nothing to call: its elements in one step, a hole as `undefined`.
+        auto* a = static_cast<JSArray*>(asObject(items));
+        JSArray* made = vm.newArray(vm.protos.array, 0, a->length);
+        out = Handle::adopt(toJSValue(made));
+        made->appendRange(vm, a, 0, a->length);
+        for (std::uint32_t i = made->firstCell(); i < made->length; ++i)
+            if (made->store[i].isHole())
+                made->store[i] = JSValue::undefined();
+        return out.take();
+    }
     Handle method = Handle::adopt(getProperty(vm, items, vm.atoms.symIterator));
     if (method.get().isException())
         return method.get();

@@ -150,6 +150,10 @@ struct JSObject
         }
     }
 
+    /// An object with no property yet takes the shape of `from` and a count of each of its values, when both are plain
+    /// objects and every property of `from` (32 at most) is an ordinary data property that can be listed. False,
+    /// with nothing done, when not. The caller knows that `from` is no proxy.
+    bool takeAllFrom(VM& vm, JSObject* from);
     /// Make sure the buffer holds `index + 1` slots.
     void reserveSlot(VM& vm, std::uint32_t index);
     /// Function objects make `length`, `name` and `prototype` the first time a property is asked about.
@@ -272,6 +276,8 @@ struct JSArray : JSObject
     void append(VM& vm, JSValue value);
     /// Append `n` values, counting each.
     void appendAll(VM& vm, const JSValue* values, std::uint32_t n);
+    /// Append elements `start` to `start + n` of `from` (another array, of any kind), counting each. A hole stays one.
+    void appendRange(VM& vm, const JSArray* from, std::uint32_t start, std::uint32_t n);
     /// Length to `newLength`: holes when longer, elements released when shorter.
     void resize(VM& vm, std::uint32_t newLength);
     /// Remove `count` elements from `from`, closing the gap; they are released.

@@ -868,6 +868,70 @@ void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
         vm.invalidateChain(this);
 }
 
+bool JSObject::takeAllFrom(VM& vm, JSObject* from)
+{
+    Shape* const mine = shapeOf(vm);
+    Shape* const theirs = from->shapeOf(vm);
+    if (cls() != ObjClass::Plain || from->cls() != ObjClass::Plain || mine->count != 0 || theirs->isDictionary() ||
+        (mine->flags & (Shape::kDictionary | Shape::kOwnRoot)) || (h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)))
+        return false;
+    constexpr std::uint32_t kMost = 32;
+    const std::uint32_t count = theirs->count;
+    if (count > kMost)
+        return false;
+    if (count == 0)
+        return true;
+    Key keys[kMost];
+    Shape* s = theirs;
+    for (std::uint32_t k = count; k > 0; --k, s = s->parent) {
+        if (s->attrs != attr::kDefault)
+            return false;
+        keys[k - 1] = s->key;
+    }
+    Shape* last = theirs;
+    if (s != mine) {
+        // Another tree (another number of slots in place, another prototype): the shape of the same names in this one.
+        last = vm.takenFrom == theirs->id && vm.takenRoot == mine->id ? vm.shapeById(vm.takenTo) : nullptr;
+        if (last && (last->count != count || last->isDictionary()))
+            last = nullptr;
+        for (std::uint32_t k = count; last && k > 0; --k) {
+            Shape* const up = last->parent;
+            if (last->key != keys[k - 1] || last->attrs != attr::kDefault || (k == 1 && up != mine))
+                last = nullptr;
+            else if (k > 1)
+                last = up;
+        }
+        if (last) {
+            last = vm.shapeById(vm.takenTo);
+        } else {
+            last = mine;
+            for (std::uint32_t k = 0; k < count && last; ++k)
+                last = last->after(vm, keys[k], attr::kDefault);
+            if (!last)
+                return false;
+            vm.takenFrom = theirs->id;
+            vm.takenRoot = mine->id;
+            vm.takenTo = last->id;
+        }
+        if (count > h.aux && !isProto()) {
+            // Past the slots in place: `new` gives the next objects of this tree more, as `addProperty` sees to.
+            const std::uint8_t hint = count <= 8 ? 8 : count <= 16 ? 16 : 24;
+            if (mine->base && mine->base->slotHint < hint)
+                mine->base->slotHint = hint;
+        }
+    }
+    vm.makeOldIfYoung(this);
+    if (count > h.aux)
+        reserveSlot(vm, count - 1);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const JSValue v = *from->slotAt(i);
+        retain(v);
+        *slotAt(i) = v;
+    }
+    h.shape = last->id;
+    return true;
+}
+
 void JSObject::putOwn(VM& vm, Key key, JSValue value, std::uint8_t attrs)
 {
     materialize(vm);
@@ -1243,6 +1307,19 @@ void JSArray::appendAll(VM& vm, const JSValue* values, std::uint32_t n)
     }
     length += n;
     repack(length - n);
+}
+
+void JSArray::appendRange(VM& vm, const JSArray* from, std::uint32_t start, std::uint32_t n)
+{
+    if (!from->nums()) {
+        appendAll(vm, from->store + start, n);
+        return;
+    }
+    reserve(vm, length + n);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const JSValue e = from->get(start + i);
+        appendAll(vm, &e, 1);
+    }
 }
 
 bool JSArray::setAt(VM& vm, std::uint32_t index, JSValue value)

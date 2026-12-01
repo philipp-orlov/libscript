@@ -182,9 +182,10 @@ NATIVE(parseIntImpl)
         return JSValue::exception();
     }
     int radix = int(toInt32(radixD));
+    const bool prefixed = radix == 0 || radix == 16 || radixArg.isUndefined();
     if (radix == 0)
         radix = 10;
-    if ((radix == 16 || radixArg.isUndefined()) && i + 1 < text.size() && text[i] == u'0' && (text[i + 1] == u'x' || text[i + 1] == u'X')) {
+    if (prefixed && i + 1 < text.size() && text[i] == u'0' && (text[i + 1] == u'x' || text[i + 1] == u'X')) {
         radix = 16;
         i += 2;
     }
@@ -196,12 +197,21 @@ NATIVE(parseIntImpl)
         bool any = false;
         if (radix == 10) {
             // Exactly the nearest double of the digits, however many there are.
-            std::string digits;
+            // (Fifteen digits or fewer are a whole number that a double holds as it is.)
+            const std::size_t first = i;
+            std::uint64_t whole = 0;
             for (; i < text.size() && text[i] >= u'0' && text[i] <= u'9'; ++i)
-                digits.push_back(char(text[i]));
-            any = !digits.empty();
-            if (any)
+                if (i - first < 15)
+                    whole = whole * 10 + std::uint64_t(text[i] - u'0');
+            any = i != first;
+            if (i - first <= 15) {
+                n = double(whole);
+            } else {
+                std::string digits;
+                for (std::size_t k = first; k < i; ++k)
+                    digits.push_back(char(text[k]));
                 n = std::strtod(digits.c_str(), nullptr);
+            }
             i = text.size();
         }
         for (; i < text.size(); ++i) {
@@ -313,6 +323,21 @@ NATIVE(objectKeys)
     JSObject* o = asObject(obj.get());
     // EnumerableOwnProperties: the keys are listed first, and each is checked again just before its value is read.
     const bool ordinary = !proxyOf(o) && !hasElems(o) && o->cls() != ObjClass::String && o->cls() != ObjClass::TypedArray;
+    if (mode == 0 && ordinary && o->cls() == ObjClass::Plain && !(o->shapeOf(vm)->flags & (Shape::kDictionary | Shape::kIndexNames))) {
+        // The names a shape lists, none of them an index, are in the order asked for: they go to the array from the shape.
+        Shape* const shape = o->shapeOf(vm);
+        auto listed = [](const Shape* s) { return (s->attrs & attr::kEnumerable) && s->key->kind != detail::CellKind::Symbol; };
+        std::uint32_t count = 0;
+        for (Shape* s = shape; s->count != 0; s = s->parent)
+            count += listed(s);
+        JSArray* out = vm.newArray(vm.protos.array, count, count);
+        for (Shape* s = shape; s->count != 0; s = s->parent)
+            if (listed(s)) {
+                detail::incRef(s->key);
+                out->store[--count] = JSValue::cell(s->key);
+            }
+        return toJSValue(out);
+    }
     Vec<Handle> names;
     if (mode == 0 || !ordinary ? !objOwnKeysFiltered(vm, o, true, false, mode == 0, names) : !ownKeys(vm, o, true, false, false, names))
         return JSValue::exception();
@@ -791,6 +816,16 @@ NATIVE(objectAssign)
             return source;
         Handle sourceKeep = Handle::adopt(source);
         const bool viaProxy = proxyOf(asObject(source)) != nullptr;
+        // An empty object of `Object.prototype`, which has no property of its own under one of the source's names (so
+        // no setter, and nothing that cannot be written): the source's properties in one step.
+        if (JSObject* t = asObject(to.get()); !viaProxy && !proxyOf(t) && t->proto(vm) == vm.protos.object && vm.protos.object &&
+                                              !vm.protos.object->proto(vm) && !proxyOf(vm.protos.object)) {
+            bool clear = true;
+            for (Shape* s = asObject(source)->shapeOf(vm); clear && !s->isDictionary() && s->count != 0; s = s->parent)
+                clear = !vm.protos.object->findOwn(vm, s->key);
+            if (clear && t->takeAllFrom(vm, asObject(source)))
+                continue;
+        }
         Vec<Handle> keys;
         if (!ownKeys(vm, asObject(source), true, true, !viaProxy, keys))
             return JSValue::exception();
@@ -1374,12 +1409,10 @@ NATIVE(arraySlice)
     std::int64_t from, to;
     if (!relativeIndex(vm, arg(args, argc, 0), a->length, 0, &from) || !relativeIndex(vm, arg(args, argc, 1), a->length, a->length, &to))
         return JSValue::exception();
-    JSArray* out = vm.newArray(vm.protos.array);
+    const std::uint32_t count = to > from ? std::uint32_t(to - from) : 0;
+    JSArray* out = vm.newArray(vm.protos.array, 0, count);
     Handle keep = Handle::adopt(toJSValue(out));
-    for (std::int64_t i = from; i < to; ++i) {
-        const JSValue e = a->get(std::uint32_t(i));
-        out->appendAll(vm, &e, 1);
-    }
+    out->appendRange(vm, a, std::uint32_t(from), count);
     return keep.take();
 }
 
@@ -1828,6 +1861,42 @@ NATIVE(stringCharAt)
     return code ? JSValue::int32(text[std::size_t(d)]) : makeString(vm, text.substr(std::size_t(d), 1));
 }
 
+/// Where `sub` starts in `text` at or after `start` (not past the end of `text`), or `npos`. Four units at a time are
+/// looked at for the first unit of `sub`; what follows a find is compared as bytes.
+static std::size_t findUnits(StringView text, StringView sub, std::size_t start) noexcept
+{
+    if (sub.empty())
+        return start;
+    if (sub.size() > text.size() - start)
+        return StringView::npos;
+    const Char* p = text.data() + start;
+    const Char* const end = text.data() + text.size() - sub.size() + 1;
+    const Char first = sub[0];
+    const std::size_t restBytes = (sub.size() - 1) * sizeof(Char);
+    constexpr std::uint64_t kOnes = 0x0001000100010001ull, kHighs = 0x8000800080008000ull;
+    const std::uint64_t pattern = first * kOnes;
+    for (;;) {
+        for (; end - p >= 4; p += 4) {
+            std::uint64_t w;
+            std::memcpy(&w, p, sizeof w);
+            w ^= pattern;
+            if ((w - kOnes) & ~w & kHighs)
+                break;
+        }
+        const Char* const stop = end - p >= 4 ? p + 4 : end;
+        for (; p < stop; ++p)
+            if (*p == first && (restBytes == 0 || std::memcmp(p + 1, sub.data() + 1, restBytes) == 0))
+                return std::size_t(p - text.data());
+        if (p >= end)
+            return StringView::npos;
+    }
+}
+
+static bool sameUnits(StringView a, StringView b) noexcept
+{
+    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(Char)) == 0);
+}
+
 NATIVE(stringIndexOf)
 {
     UNUSED();
@@ -1862,16 +1931,16 @@ NATIVE(stringIndexOf)
     const std::size_t start = std::size_t(std::min(std::max(from, 0.0), double(text.size())));
     switch (mode) {
         case 0: {
-            const std::size_t at = text.find(sub, start);
+            const std::size_t at = findUnits(text, sub, start);
             return JSValue::int32(at == StringView::npos ? -1 : std::int32_t(at));
         }
         case 1: {
             const std::size_t at = text.rfind(sub, start);
             return JSValue::int32(at == StringView::npos ? -1 : std::int32_t(at));
         }
-        case 2: return JSValue::boolean(text.find(sub, start) != StringView::npos);
-        case 3: return JSValue::boolean(start + sub.size() <= text.size() && text.substr(start, sub.size()) == sub);
-        default: return JSValue::boolean(sub.size() <= start && text.substr(start - sub.size(), sub.size()) == sub);
+        case 2: return JSValue::boolean(findUnits(text, sub, start) != StringView::npos);
+        case 3: return JSValue::boolean(start + sub.size() <= text.size() && sameUnits(text.substr(start, sub.size()), sub));
+        default: return JSValue::boolean(sub.size() <= start && sameUnits(text.substr(start - sub.size(), sub.size()), sub));
     }
 }
 

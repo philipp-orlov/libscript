@@ -1050,6 +1050,40 @@ TEST(promiseKeepsPropertiesAndManyReactions)
                          "k1000010000 K10000 KK10000 k1500015000 K15000 KK15000 wok1 Wok late! pass!"));
 }
 
+TEST(builtinShortcutsKeepTheirResults)
+{
+    // Object.keys from the shape, spread and Object.assign by the shape, slice and Array.from in one step, toFixed by
+    // whole numbers, parseInt of a few digits, the search of indexOf and its kin. The expected text is what JSC prints.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(
+             "var o = []; var sym = Symbol('s'); var a = {b: 1, 2: 'x', a: 2, 1: 'y', [sym]: 5}; var h = {x: 1}; "
+             "Object.defineProperty(h, 'hid', {value: 2, enumerable: false}); h.y = 3; var g = {get g() { return 1; }, v: "
+             "2}; var big = {}; for (var i = 0; i < 300; i++) big['k' + i] = i; o.push(Object.keys(a).join(), "
+             "Object.keys(h).join(), Object.keys(g).join(), Object.keys(big).length, Object.keys(Object.create({inh: "
+             "1})).length); var s1 = {...a}, s2 = {...h}, s3 = {...g}, s4 = {pre: 0, ...h, y: 9}; s1.a = 100; delete s2.x; "
+             "o.push(JSON.stringify([s1, s2, s3, s4, a, h]), s1[sym], Object.getOwnPropertyDescriptor(s3, 'g').value); var "
+             "hit = 0; Object.defineProperty(Object.prototype, 'trap', {set(v) { hit += v; }, configurable: true}); var t1 = "
+             "Object.assign({}, {trap: 7, other: 1}), t2 = {...{trap: 7, other: 1}}; delete Object.prototype.trap; "
+             "o.push(Object.keys(t1).join(), hit, Object.keys(t2).join(), JSON.stringify(Object.assign({}, h, a)), "
+             "Object.isFrozen(Object.assign({}, Object.freeze({z: 1})))); var ia = [1, 2, 3, 4, 5, 6, 7, 8, 9], na = [1.5, "
+             "2.5, 3.5], ha = [1, , 3]; var sl = ia.slice(2, 5); sl.push('x'); var ns = na.slice(1); ns.push('s'); "
+             "o.push(sl.join(), ns.join(), ia.join(), na.join(), 1 in ha.slice(), ha.slice(-2).length, ia.slice(7, "
+             "100).join(), ia.slice(5, 2).length); var f1 = Array.from(ha), f2 = Array.from(na); f2.push(7); o.push(1 in f1, "
+             "f1.length, f2.join(), na.length, Array.from('ab').join(), Array.from(ia, x => x * 2)[8]); var own = [1, 2]; "
+             "own[Symbol.iterator] = function* () { yield 'own'; }; o.push(Array.from(own).join()); "
+             "o.push((1.005).toFixed(2), (2.5).toFixed(0), (1.45).toFixed(1), (-1.5).toFixed(0), (-0.0001).toFixed(2), "
+             "(1e20).toFixed(2), (0.000001).toFixed(7), (123.456).toFixed(30), (5e-324).toFixed(3), "
+             "(4503599627370496.5).toFixed(1), (0.5).toFixed(22), (0.1).toFixed(23)); o.push(parseInt('123456789012345'), "
+             "parseInt('1234567890123456'), parseInt('99999999999999999999'), parseInt('0x1f', 0), parseInt('0X1F', 16), "
+             "parseInt('-0x10'), parseInt('0x1f', 10), parseInt('000123'), parseInt('12abc'), parseInt(''), parseInt('-0') "
+             "=== 0 && 1 / parseInt('-0') < 0); var hay = 'the quick brown fox jumps over the lazy dog'; "
+             "o.push(hay.indexOf('lazy'), hay.indexOf('the', 1), hay.indexOf(''), hay.indexOf('', 99), hay.indexOf('dog!'), "
+             "hay.includes('g', 42), hay.includes('g', 43), 'aXaXaXaXb'.indexOf('aXb'), 'aaab'.indexOf('ab', -5), "
+             "hay.startsWith('quick', 4), hay.endsWith('lazy', 39), hay.startsWith(''), ''.endsWith(''), "
+             "'ab'.startsWith('abc')); o.join(' ')").toString(),
+             std::string("1,2,b,a x,y g,v 300 0 [{\"1\":\"y\",\"2\":\"x\",\"b\":1,\"a\":100},{\"y\":3},{\"g\":1,\"v\":2},{\"pre\":0,\"x\":1,\"y\":9},{\"1\":\"y\",\"2\":\"x\",\"b\":1,\"a\":2},{\"x\":1,\"y\":3}] 5 1 other 7 trap,other {\"1\":\"y\",\"2\":\"x\",\"x\":1,\"y\":3,\"b\":1,\"a\":2} false 3,4,5,x 2.5,3.5,s 1,2,3,4,5,6,7,8,9 1.5,2.5,3.5 false 2 8,9 0 true 3 1.5,2.5,3.5,7 3 a,b 18 own 1.00 3 1.4 -2 -0.00 100000000000000000000.00 0.0000010 123.456000000000003069544618483633 0.000 4503599627370496.0 0.5000000000000000000000 0.10000000000000000555112 123456789012345 1234567890123456 100000000000000000000 31 31 -16 0 123 12 NaN true 35 31 0 43 -1 true false 6 2 true true true true false"));
+}
+
 TEST(awaitGoesOnInPlaceInTheOrderOfJobs)
 {
     // An `await` in a frame a job resumed goes on in place when no other job waits and what it awaits is no object or a

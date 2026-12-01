@@ -152,9 +152,50 @@ String exponentialForm(const std::string& digits, int exp10, bool negative)
     return ascii(out.c_str());
 }
 
+/// |d| with `fraction` digits after the point, by whole numbers: |d| is m / 2^s exactly, and m * 10^fraction fits in
+/// 128 bits. False when it does not fit (a long fraction, a very large or a very small number).
+bool fixedDigitsExact(double d, int fraction, RoundTies ties, std::string& out)
+{
+    int exp = 0;
+    const double f = std::frexp(std::fabs(d), &exp);
+    if (fraction > 22 || exp > 53 || exp < -60)
+        return false;
+    const unsigned s = unsigned(53 - exp);
+    unsigned __int128 n = std::uint64_t(std::ldexp(f, 53));
+    for (int k = 0; k < fraction; ++k)
+        n *= 10;
+    unsigned __int128 q = n >> s;
+    if (s > 0) {
+        const unsigned __int128 rest = n - (q << s), half = static_cast<unsigned __int128>(1) << (s - 1);
+        if (rest > half || (rest == half && (ties == RoundTies::AwayFromZero || (q & 1))))
+            ++q;
+    }
+    char buf[48];
+    char* p = buf + sizeof buf;
+    int count = 0;
+    // (Digits by 128-bit division only while the number needs it.)
+    for (; q >> 64 != 0; ++count) {
+        if (count == fraction && fraction != 0)
+            *--p = '.';
+        *--p = char('0' + int(q % 10));
+        q /= 10;
+    }
+    for (std::uint64_t low = std::uint64_t(q); low != 0 || count <= fraction; ++count) {
+        if (count == fraction && fraction != 0)
+            *--p = '.';
+        *--p = char('0' + int(low % 10));
+        low /= 10;
+    }
+    out.assign(p, std::size_t(buf + sizeof buf - p));
+    return true;
+}
+
 /// |d| with `fraction` digits after the point.
 std::string fixedDigits(double d, int fraction, RoundTies ties)
 {
+    std::string exact;
+    if (fixedDigitsExact(d, fraction, ties, exact))
+        return exact;
     base::ClassicLocale classic;
     char buf[1500];
     std::snprintf(buf, sizeof buf, "%.1100f", std::fabs(d));

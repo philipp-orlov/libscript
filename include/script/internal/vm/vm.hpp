@@ -889,6 +889,9 @@ struct VM : EngineRuntime
     static constexpr std::size_t kNumberTexts = 32;
     std::vector<NumberText> numberTexts = std::vector<NumberText>(kNumberTexts);
     std::uint32_t arrayRootShape = 0;
+    /// The last shape `JSObject::takeAllFrom` made in another tree: the ids of the source's shape, of the empty one and
+    /// of the result. Looked at again before it is used.
+    std::uint32_t takenFrom = 0, takenRoot = 0, takenTo = 0;
     /// The shape a match's array starts with and the one it has with its `index`, `input` and `groups` (0: none made yet).
     std::uint32_t matchRoot = 0, matchShape = 0;
     /// The shape of `Promise.withResolvers()`'s object (`promise`, `resolve`, `reject` in three inline slots), once made.

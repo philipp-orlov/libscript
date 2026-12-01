@@ -280,37 +280,37 @@ struct CodeBlock
     std::uint8_t made = 0;
     bool singleAssumed = false;
 
-    Vec<Ins> code;
-    Vec<JSValue> consts;  ///< owned; strings are interned
-    Vec<Key> atoms;       ///< property and global names; each holds a count
-    Vec<CodeBlock*> children;  ///< each holds a count
-    Vec<UpvalDesc> upvals;
+    LeanVec<Ins> code;
+    LeanVec<JSValue> consts;  ///< owned; strings are interned
+    LeanVec<Key> atoms;       ///< property and global names; each holds a count
+    LeanVec<CodeBlock*> children;  ///< each holds a count
+    LeanVec<UpvalDesc> upvals;
     LazyInfo* lazy = nullptr;  ///< owned; while `kLazy` is set
     /// While `kLazy` is set without `lazy`: the body in an image that `readImage` left for the first call (not owned).
     const std::uint8_t* imageBody = nullptr;
     std::uint32_t imageBodyBytes = 0;
     struct ImageStrings* imageStrings = nullptr;  ///< the image's strings, which the body names by number (the VM's)
-    Vec<Vec<EvalVar>> evalScopes;  ///< what each direct `eval` call in the function sees
-    Vec<std::uint8_t> evalHome;    ///< for each of them, whether it is in a method, where `super.x` is allowed
-    Vec<Handler> handlers;
-    Vec<std::uint32_t> lines;  ///< the source position of each instruction (`packPosition`: line and column)
-    Vec<InlineCache> caches;
-    Vec<PolyCache> poly;
-    Vec<SuperCache> superCaches;
+    LeanVec<Vec<EvalVar>> evalScopes;  ///< what each direct `eval` call in the function sees
+    LeanVec<std::uint8_t> evalHome;    ///< for each of them, whether it is in a method, where `super.x` is allowed
+    LeanVec<Handler> handlers;
+    LeanVec<std::uint32_t> lines;  ///< the source position of each instruction (`packPosition`: line and column)
+    LeanVec<InlineCache> caches;
+    LeanVec<PolyCache> poly;
+    LeanVec<SuperCache> superCaches;
     /// Per instruction (an element site), the array shape it last met whose prototypes have no element (`VM::plainHoles`),
     /// other than a plain array's, with the validity cell that says so; compiled code reads and writes holes of such an
     /// array in place. Made on first need, never moved; each holds a count of its cell.
-    Vec<struct HoleRec*> holeRecs;
+    LeanVec<struct HoleRec*> holeRecs;
     /// Per instruction, the allocation site (`VM::allocSiteFor`) of compiled code that makes an object there; 0: none yet.
-    Vec<std::uint32_t> allocSites;
+    LeanVec<std::uint32_t> allocSites;
     /// Four entries to a site (`ElemCache::kWays`), made when a read by name first learns; `elemSite[at]` is the index of the
     /// first of the site at instruction `at` plus one, 0 for none yet.
-    Vec<ElemCache> elemCaches;
-    Vec<std::uint32_t> elemSite;
-    Vec<PrivateCache> privCaches;  ///< one per instruction, made with the baseline code of a function that names `#x`
+    LeanVec<ElemCache> elemCaches;
+    LeanVec<std::uint32_t> elemSite;
+    LeanVec<PrivateCache> privCaches;  ///< one per instruction, made with the baseline code of a function that names `#x`
     /// The `uid` of the function the baseline code last called from each `Call` (0 for none): the optimizing compiler's hint
     /// for what to inline. One per instruction once the baseline code is made.
-    Vec<std::uint64_t> callProf;
+    LeanVec<std::uint64_t> callProf;
     /// The same for the functions such a call has called, up to four, and whether there were more: where in `callTargets` an
     /// instruction's are (one more than the index; 0: none). Made with the baseline code, and not moved after.
     struct CallTargets
@@ -319,8 +319,8 @@ struct CodeBlock
         std::uint64_t more = 0;
         std::uint8_t viaCall = 0;  ///< the long way met `f.call(...)` of a script function here (`callPrepare`)
     };
-    Vec<CallTargets> callTargets;
-    Vec<std::uint32_t> callTargetAt;
+    LeanVec<CallTargets> callTargets;
+    LeanVec<std::uint32_t> callTargetAt;
     std::uint64_t mergedInto = 0;  ///< the uid of the block a function of this one runs instead (`mergeInline`)
     CodeBlock* mergedCopy = nullptr;  ///< that block while it lives (it holds a count of this one): compiled code reads it
     /// Where the baseline code of a `GetGlobal`/`PutGlobal` finds its data property of the global object: the slot's index,
@@ -331,21 +331,21 @@ struct CodeBlock
         std::uint32_t epoch = 0xFFFFFFFFu;
         std::uint32_t index = 0;
     };
-    Vec<GlobalRec> globalRecs;
+    LeanVec<GlobalRec> globalRecs;
     std::uint64_t uid = 0;  ///< never reused; `VM::codeByUid` finds the block while it lives
     /// Inline slots for the objects `new` makes for this function: 3, or 8 when it gives `this` more properties than
     /// that (0 until counted; see `thisSlotsOf`).
     std::uint8_t thisSlots = 0;  ///< one per instruction, made with the baseline code of a function that reads `super.x`
     /// What the instructions have made so far (profBit: 1 int32, 2 double, 8 anything else), one byte per instruction, then
     /// one per parameter for what calls passed: the optimizing compiler's type feedback. Empty until the code first runs.
-    Vec<std::uint8_t> prof;
+    LeanVec<std::uint8_t> prof;
     /// What `GetElem` and `PutElem` have indexed (`elemprof` bits), one byte per instruction; made with the baseline code.
-    Vec<std::uint8_t> elemProf;
+    LeanVec<std::uint8_t> elemProf;
     /// Which typed-array kinds below Float64 (`ElemKind` Int8 to Float32, which `elemprof::kOtherTyped` lumps together) each
     /// of those instructions has indexed: a bit per kind, so the optimizing compiler can take the one a site sees.
-    Vec<std::uint8_t> elemKinds;
+    LeanVec<std::uint8_t> elemKinds;
     /// The instructions that make a program's empty arrays, each with its number in `VM::arraySites_`, in their order.
-    Vec<std::pair<std::uint32_t, std::uint32_t>> arraySites;
+    LeanVec<std::pair<std::uint32_t, std::uint32_t>> arraySites;
     /// The optimizing compiler's code for this function (jit.hpp), once the baseline code has run hot; owned.
     struct Tier2Code* tier2 = nullptr;
     std::int32_t tier2Counter = 0;  ///< entries and back edges of the baseline code left before the optimizing compiler is asked
@@ -371,11 +371,11 @@ struct CodeBlock
     CodeBlock* mergedFrom = nullptr;
     bool mergeTried = false;
     bool constructed = false;  ///< a frame `new` made of it has turned hot
-    Vec<InlineSite> inlineSites;
+    LeanVec<InlineSite> inlineSites;
     /// A generator's suspensions (`planSuspends`): for the instruction it resumes at, where in `suspendRegs` its live registers
     /// are: how many, then which. `suspendMax`: the most values a suspended frame keeps; 0 until planned.
-    Vec<std::uint32_t> suspendAt;
-    Vec<std::uint16_t> suspendRegs;
+    LeanVec<std::uint32_t> suspendAt;
+    LeanVec<std::uint16_t> suspendRegs;
     std::uint32_t suspendMax = 0;
     std::uint32_t generatorShape = 0;  ///< the root shape of its generators' prototype, when last made (`VM::rootShapeIdFor`)
 

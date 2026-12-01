@@ -6,11 +6,15 @@
 // engines and every language front end.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iterator>
+#include <new>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -144,6 +148,197 @@ public:
 /// A vector whose buffer comes from `payloadPool`. The kind every cell uses.
 template <class T>
 using Vec = std::vector<T, PoolAlloc<T>>;
+
+/// A vector that is one pointer: its size and its capacity are in front of its elements, and an empty one has no buffer.
+/// For objects with many vectors that mostly stay empty (`vm::CodeBlock`). The buffer comes from `payloadPool`.
+template <class T>
+class LeanVec
+{
+public:
+    using value_type = T;
+    using size_type = std::size_t;
+    using iterator = T*;
+    using const_iterator = const T*;
+    using reference = T&;
+    using const_reference = const T&;
+
+    LeanVec() noexcept = default;
+    LeanVec(const LeanVec& o) { assign(o.begin(), o.end()); }
+    LeanVec(LeanVec&& o) noexcept : data_(o.data_) { o.data_ = nullptr; }
+    ~LeanVec() { release(); }
+    LeanVec& operator=(const LeanVec& o)
+    {
+        if (this != &o)
+            assign(o.begin(), o.end());
+        return *this;
+    }
+    LeanVec& operator=(LeanVec&& o) noexcept
+    {
+        if (this != &o) {
+            release();
+            data_ = o.data_;
+            o.data_ = nullptr;
+        }
+        return *this;
+    }
+
+    std::size_t size() const noexcept { return data_ ? head()->size : 0; }
+    std::size_t capacity() const noexcept { return data_ ? head()->capacity : 0; }
+    bool empty() const noexcept { return size() == 0; }
+    T* data() noexcept { return data_; }
+    const T* data() const noexcept { return data_; }
+    T* begin() noexcept { return data_; }
+    const T* begin() const noexcept { return data_; }
+    T* end() noexcept { return data_ + size(); }
+    const T* end() const noexcept { return data_ + size(); }
+    T& operator[](std::size_t i) noexcept { return data_[i]; }
+    const T& operator[](std::size_t i) const noexcept { return data_[i]; }
+    T& front() noexcept { return data_[0]; }
+    const T& front() const noexcept { return data_[0]; }
+    T& back() noexcept { return data_[size() - 1]; }
+    const T& back() const noexcept { return data_[size() - 1]; }
+
+    void reserve(std::size_t n)
+    {
+        if (n > capacity())
+            move(n);
+    }
+    void resize(std::size_t n)
+    {
+        truncate(n);
+        reserve(n);
+        for (std::size_t i = size(); i < n; ++i)
+            ::new (static_cast<void*>(data_ + i)) T();
+        setSize(n);
+    }
+    void resize(std::size_t n, const T& v)
+    {
+        truncate(n);
+        reserve(n);
+        for (std::size_t i = size(); i < n; ++i)
+            ::new (static_cast<void*>(data_ + i)) T(v);
+        setSize(n);
+    }
+    void clear() noexcept { truncate(0); }
+    template <class... Args>
+    T& emplace_back(Args&&... args)
+    {
+        const std::size_t n = size();
+        if (n == capacity()) {
+            T v(std::forward<Args>(args)...);  // made first: an argument may be one of the elements
+            move(n ? 2 * n : 4);
+            ::new (static_cast<void*>(data_ + n)) T(std::move(v));
+        } else {
+            ::new (static_cast<void*>(data_ + n)) T(std::forward<Args>(args)...);
+        }
+        head()->size = std::uint32_t(n + 1);
+        return data_[n];
+    }
+    void push_back(const T& v) { emplace_back(v); }
+    void push_back(T&& v) { emplace_back(std::move(v)); }
+    void pop_back() noexcept { truncate(size() - 1); }
+    void assign(std::size_t n, const T& v)
+    {
+        clear();
+        resize(n, v);
+    }
+    /// The elements of another container.
+    template <class It, class = typename std::iterator_traits<It>::iterator_category>
+    void assign(It first, It last)
+    {
+        clear();
+        reserve(std::size_t(std::distance(first, last)));
+        for (; first != last; ++first)
+            emplace_back(*first);
+    }
+    /// `first` to `last` (not elements of this vector) before `at`.
+    template <class It, class = typename std::iterator_traits<It>::iterator_category>
+    T* insert(const T* at, It first, It last)
+    {
+        const std::size_t index = std::size_t(at - data_), old = size();
+        for (; first != last; ++first)
+            emplace_back(*first);
+        std::rotate(data_ + index, data_ + old, data_ + size());
+        return data_ + index;
+    }
+    T* insert(const T* at, const T& v)
+    {
+        const std::size_t index = std::size_t(at - data_);
+        emplace_back(v);
+        std::rotate(data_ + index, data_ + size() - 1, data_ + size());
+        return data_ + index;
+    }
+    T* erase(const T* first, const T* last)
+    {
+        T* to = data_ + (first - data_);
+        truncate(std::size_t(std::move(data_ + (last - data_), end(), to) - data_));
+        return to;
+    }
+    T* erase(const T* at) { return erase(at, at + 1); }
+    void swap(LeanVec& o) noexcept { std::swap(data_, o.data_); }
+    void shrink_to_fit()
+    {
+        if (size() < capacity())
+            move(size());
+    }
+
+private:
+    struct Head
+    {
+        std::uint32_t size, capacity;
+    };
+    static_assert(alignof(T) <= alignof(std::uint64_t), "the head is eight bytes in front of the elements");
+    static std::size_t words(std::size_t n) noexcept { return 1 + (n * sizeof(T) + 7) / 8; }
+    Head* head() const noexcept { return reinterpret_cast<Head*>(data_) - 1; }
+    void setSize(std::size_t n) noexcept
+    {
+        if (data_)
+            head()->size = std::uint32_t(n);
+    }
+    void truncate(std::size_t n) noexcept
+    {
+        for (std::size_t i = size(); i > n; --i)
+            data_[i - 1].~T();
+        if (n < size())
+            head()->size = std::uint32_t(n);
+    }
+    /// Into a buffer of `n` elements (not fewer than there are); no buffer for none.
+    void move(std::size_t n)
+    {
+        if (n > 0xFFFFFFFFu)
+            throw std::bad_alloc();
+        T* to = nullptr;
+        const std::size_t count = size();
+        if (n) {
+            auto* h = reinterpret_cast<Head*>(PoolAlloc<std::uint64_t>().allocate(words(n)));
+            h->size = std::uint32_t(count);
+            h->capacity = std::uint32_t(n);
+            to = reinterpret_cast<T*>(h + 1);
+            if (std::is_trivially_copyable<T>::value) {
+                if (count)
+                    std::memcpy(static_cast<void*>(to), static_cast<const void*>(data_), count * sizeof(T));
+            } else {
+                for (std::size_t i = 0; i < count; ++i) {
+                    ::new (static_cast<void*>(to + i)) T(std::move(data_[i]));
+                    data_[i].~T();
+                }
+            }
+        }
+        if (data_)
+            PoolAlloc<std::uint64_t>().deallocate(reinterpret_cast<std::uint64_t*>(head()), words(capacity()));
+        data_ = to;
+    }
+    void release() noexcept
+    {
+        if (!data_)
+            return;
+        truncate(0);
+        PoolAlloc<std::uint64_t>().deallocate(reinterpret_cast<std::uint64_t*>(head()), words(capacity()));
+        data_ = nullptr;
+    }
+
+    T* data_ = nullptr;
+};
 
 /// Strings are UTF-16 because `string.Length`, indexing and `char` follow the
 /// languages rather than the storage. Conversion to and from UTF-8 happens

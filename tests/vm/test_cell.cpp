@@ -145,4 +145,58 @@ TEST(aSmallPayloadTakesASixtyFourByteBlock)
     CHECK_EQ(least, std::uintptr_t(64));
     for (std::uintptr_t p : at)
         f.vm.freePayload(reinterpret_cast<void*>(p), 40);
+TEST(leanVecIsAVectorInOnePointer)
+{
+    using script::internal::LeanVec;
+    CHECK_EQ(sizeof(LeanVec<std::string>), sizeof(void*));
+    LeanVec<std::string> v;
+    CHECK(v.empty());
+    CHECK(v.data() == nullptr);
+    for (int i = 0; i < 100; ++i)
+        v.push_back(std::to_string(i));
+    while (v.size() < v.capacity())
+        v.push_back("pad");
+    const std::size_t full = v.size();
+    v.push_back(v[0]);  // one of its own elements, while the buffer moves
+    CHECK_EQ(v.size(), full + 1);
+    CHECK_EQ(v.back(), std::string("0"));
+    v.insert(v.begin() + 1, std::string("x"));
+    CHECK_EQ(v[1], std::string("x"));
+    CHECK_EQ(v[2], std::string("1"));
+    v.erase(v.begin() + 1);
+    CHECK_EQ(v[1], std::string("1"));
+    v.resize(3);
+    LeanVec<std::string> copy = v;
+    LeanVec<std::string> moved = std::move(v);
+    CHECK(v.empty());
+    CHECK_EQ(moved.size(), std::size_t(3));
+    CHECK_EQ(copy[2], std::string("2"));
+    copy.resize(5, "y");
+    CHECK_EQ(copy[4], std::string("y"));
+    copy.assign(std::size_t(2), "z");
+    CHECK_EQ(copy.size(), std::size_t(2));
+    CHECK_EQ(copy[1], std::string("z"));
+    copy = moved;
+    CHECK_EQ(copy[0], std::string("0"));
+    copy.clear();
+    CHECK(copy.empty());
+    CHECK(copy.capacity() >= 3);
+    copy.shrink_to_fit();
+    CHECK(copy.data() == nullptr);
+
+    LeanVec<std::uint32_t> n;
+    n.resize(7);
+    for (const std::uint32_t x : n)
+        CHECK_EQ(x, std::uint32_t(0));
+    const std::uint32_t some[3] = {1, 2, 3};
+    n.assign(some, some + 3);
+    n.insert(n.begin(), some + 1, some + 3);
+    CHECK_EQ(n.size(), std::size_t(5));
+    CHECK_EQ(n[0], std::uint32_t(2));
+    CHECK_EQ(n[1], std::uint32_t(3));
+    CHECK_EQ(n[2], std::uint32_t(1));
+    n.erase(n.begin(), n.begin() + 2);
+    CHECK_EQ(n.front(), std::uint32_t(1));
+    n.pop_back();
+    CHECK_EQ(n.back(), std::uint32_t(2));
 }

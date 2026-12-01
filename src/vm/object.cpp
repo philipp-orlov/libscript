@@ -3,6 +3,7 @@
 
 #include <cstdlib>
 #include "script/internal/vm/bytecode.hpp"
+#include "script/internal/vm/image.hpp"
 #include "script/internal/vm/object.hpp"
 #include "script/internal/vm/jit.hpp"
 
@@ -238,7 +239,7 @@ GetterSetter* VM::newGetterSetter(JSValue getter, JSValue setter)
     return g;
 }
 
-CodeBlock* VM::newCodeBlock(Key name, std::uint32_t length, bool constructor)
+CodeBlock* VM::newCodeBlock(Key name, std::uint32_t length, bool constructor, bool listed)
 {
     auto* code = ::new (PoolAlloc<CodeBlock>().allocate(1)) CodeBlock();
     code->length = length;
@@ -247,8 +248,14 @@ CodeBlock* VM::newCodeBlock(Key name, std::uint32_t length, bool constructor)
     if (name)
         detail::incRef(name);
     code->uid = nextCodeUid_++;
-    codeByUid_.emplace(code->uid, code);
+    if (listed)
+        codeByUid_.emplace(code->uid, code);
     return code;
+}
+
+void VM::listCode(CodeBlock* code)
+{
+    codeByUid_.emplace(code->uid, code);
 }
 
 void VM::releaseCode(CodeBlock* code) noexcept
@@ -915,6 +922,7 @@ void JSObject::materialize(VM& vm)
     } else {
         length = f->code->length;
         Rare* r = rare();
+        readImageName(vm, f->code);
         name = r && r->fnName ? r->fnName : f->code->name;
     }
     constexpr std::uint8_t kReadOnlyConfigurable = attr::kConfigurable;

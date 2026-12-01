@@ -45,6 +45,7 @@ void setFunctionName(VM& vm, JSValue fnv, Key key, const char* prefix)
     auto* f = static_cast<JSFunction*>(asObject(fnv));
     if (f->flags & JSFunction::kNative)
         return;
+    readImageName(vm, f->code);
     const bool hasName = f->code->name && !static_cast<StringCell*>(f->code->name)->text().empty();
     if (hasName)
         return;

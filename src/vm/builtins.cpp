@@ -19,6 +19,7 @@
 #include "script/internal/dyn/unicode.hpp"
 #include "script/internal/dyn/object.hpp"
 #include "script/internal/vm/convert.hpp"
+#include "script/internal/vm/image.hpp"
 #include "script/internal/vm/host.hpp"
 #include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/object.hpp"
@@ -993,6 +994,7 @@ NATIVE(functionToString)
         retain(f->code->sourceText);
         return f->code->sourceText;
     }
+    readImageName(vm, f->code);
     if (f->code->name)
         name = toUtf8(static_cast<StringCell*>(f->code->name)->text());
     return str(vm, "function " + name + "() { [native code] }");

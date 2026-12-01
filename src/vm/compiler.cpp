@@ -853,7 +853,7 @@ class Compiler
 {
 public:
     Compiler(VM& vm, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy = false, bool typescript = false)
-        : vm_(vm), ctx_(vm.ctx), file_(fromUtf8(file)), source_(std::move(source)), lazy_(lazy), typescript_(typescript)
+        : vm_(vm), ctx_(vm.ctx), file_(std::make_shared<const String>(fromUtf8(file))), source_(std::move(source)), lazy_(lazy), typescript_(typescript)
     {
     }
 
@@ -871,7 +871,7 @@ public:
 private:
     VM& vm_;
     ContextImpl& ctx_;
-    String file_;
+    std::shared_ptr<const String> file_;
     std::shared_ptr<const std::string_view> source_;
     Fn* fn_ = nullptr;
     std::uint32_t line_ = 0;
@@ -5419,7 +5419,7 @@ CodeBlock* compileProgram(VM& vm, const dyn::Node& program, std::string_view fil
 void compileLazy(VM& vm, CodeBlock* stub)
 {
     const bool typescript = stub->lazy->typescript;
-    dyn::Parser parser(*stub->source, toUtf8(stub->file), typescript);
+    dyn::Parser parser(*stub->source, toUtf8(*stub->file), typescript);
     const std::uint32_t line = stub->lazy->line;
     std::size_t lineStart = std::size_t(-1);
     for (const VM::LazyLine& hint : vm.lazyLines)
@@ -5448,7 +5448,7 @@ void compileLazy(VM& vm, CodeBlock* stub)
         node = std::move(holder->list[0]->a);
     }
 #endif
-    Compiler compiler(vm, toUtf8(stub->file), stub->source, /*lazy=*/true, typescript);
+    Compiler compiler(vm, toUtf8(*stub->file), stub->source, /*lazy=*/true, typescript);
     compiler.resume(*node, stub);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("SCRIPT_VM_DUMP")) {

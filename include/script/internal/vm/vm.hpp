@@ -407,7 +407,9 @@ struct VM : EngineRuntime
     /// A closure over `n` boxes, each of which gets a count, and a count of `code`. `length`, `name` and, for a
     /// constructor, `prototype` appear as properties on first use.
     JSFunction* newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalues, std::uint32_t n);
-    CodeBlock* newCodeBlock(Key name, std::uint32_t length, bool constructor);
+    /// `listed` false: `codeByUid` does not find the block until `listCode` (a stub of an image, before it first runs).
+    CodeBlock* newCodeBlock(Key name, std::uint32_t length, bool constructor, bool listed = true);
+    void listCode(CodeBlock* code);
     /// The live code block with this `uid`, or null.
     CodeBlock* codeByUid(std::uint64_t uid) const noexcept
     {

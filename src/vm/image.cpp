@@ -18,7 +18,7 @@ namespace vm {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x494A534Cu;  // "LSJI"
-constexpr std::uint32_t kFormat = 5;  // 5: one table of the names and string constants; positions as runs
+constexpr std::uint32_t kFormat = 6;  // 6: a block's name is in its body; the heads of a block's functions, then their bodies
 
 /// A number that changes when the instruction set does: an image is for the build that wrote it.
 constexpr std::uint64_t opsHash() noexcept
@@ -92,20 +92,17 @@ bool isStringKey(Key k) noexcept { return k && k->kind == detail::CellKind::Stri
 
 bool writeBody(Writer& w, const CodeBlock& b);
 
-/// A block: its header (what a closure of it needs), then its body after the body's size, so that a reader can leave the
-/// body for the function's first call (`readImage` with `lazy`).
-bool writeBlock(Writer& w, const CodeBlock& b)
+/// The head of a block: what a closure of it needs. Its body is apart, so that a reader can leave the body for the
+/// function's first call (`readImage` with `lazy`).
+bool writeHead(Writer& w, const CodeBlock& b)
 {
     if (!b.evalScopes.empty() || !b.evalHome.empty())
-        return false;
-    if (b.name && !isStringKey(b.name))
         return false;
     // A body not read yet (`readImage` with `lazy`) names strings of the image it came from: it is read first.
     if (b.imageBody && !readImageBody(w.vm, const_cast<CodeBlock*>(&b)))
         return false;
-    w.u8(b.name ? 1 : 0);
-    if (b.name)
-        w.string(static_cast<StringCell*>(b.name));
+    if (b.name && !isStringKey(b.name))
+        return false;
     w.var(b.length);
     w.u8(b.constructor ? 1 : 0);
     // `kNoThis` is what the baseline code found, not what the compiler wrote: an image is the same before and after a run.
@@ -134,17 +131,15 @@ bool writeBlock(Writer& w, const CodeBlock& b)
         if (info.upvalBits.size() != info.upvalNames.size())
             return false;
     }
-    std::vector<std::uint8_t> body;
-    Writer bw{body, w.vm, w.strings};
-    if (!writeBody(bw, b))
-        return false;
-    w.var(std::uint32_t(body.size()));
-    w.raw(body.data(), body.size());
     return true;
 }
 
 bool writeBody(Writer& w, const CodeBlock& b)
 {
+    // The name first: a stub reads it with its body, or alone when it is asked for before (`readImageName`).
+    w.u8(b.name ? 1 : 0);
+    if (b.name)
+        w.string(static_cast<StringCell*>(b.name));
     w.var(std::uint32_t(b.code.size()));
     for (const Ins& i : b.code) {
         w.var(i.op);
@@ -233,10 +228,18 @@ bool writeBody(Writer& w, const CodeBlock& b)
         i += run;
     }
     w.var(std::uint32_t(b.caches.size()));
+    // The heads of the functions inside, each with the size of its body, then the bodies: a reader that leaves the
+    // bodies where they are reads the heads from pages next to each other.
     w.var(std::uint32_t(b.children.size()));
-    for (const CodeBlock* child : b.children)
-        if (!writeBlock(w, *child))
+    std::vector<std::vector<std::uint8_t>> bodies(b.children.size());
+    for (std::size_t i = 0; i < b.children.size(); ++i) {
+        Writer bw{bodies[i], w.vm, w.strings};
+        if (!writeHead(w, *b.children[i]) || !writeBody(bw, *b.children[i]))
             return false;
+        w.var(std::uint32_t(bodies[i].size()));
+    }
+    for (const std::vector<std::uint8_t>& body : bodies)
+        w.raw(body.data(), body.size());
     return true;
 }
 
@@ -364,12 +367,14 @@ void releaseStrings(ImageStrings& s) noexcept
     s.keys.clear();
 }
 
-CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_ptr<const std::string_view>& source, unsigned depth,
-                     bool lazy);
+CodeBlock* readHead(VM& vm, Reader& r, const std::shared_ptr<const String>& file, const std::shared_ptr<const std::string_view>& source, unsigned depth,
+                    bool lazy);
+bool placeBody(VM& vm, Reader& r, CodeBlock* b, const std::shared_ptr<const String>& file, const std::shared_ptr<const std::string_view>& source,
+               unsigned depth, bool lazy);
 
 /// What `readBlock` leaves for the function's first call (`readImageBody`), on success; false when the bytes do not make
 /// sense.
-bool readBody(VM& vm, Reader& r, CodeBlock* b, const String& file, const std::shared_ptr<const std::string_view>& source,
+bool readBody(VM& vm, Reader& r, CodeBlock* b, const std::shared_ptr<const String>& file, const std::shared_ptr<const std::string_view>& source,
               unsigned depth, bool lazy)
 {
     String scratch;
@@ -377,6 +382,15 @@ bool readBody(VM& vm, Reader& r, CodeBlock* b, const String& file, const std::sh
         r.ok = false;
         return false;
     };
+    if (r.u8()) {
+        Key name = keyAt(vm, r, r.var());
+        if (!name)
+            return fail();
+        if (!b->name) {  // (`readImageName` may have read it)
+            detail::incRef(name);
+            b->name = name;
+        }
+    }
     b->code.resize(r.count(4));
     for (Ins& i : b->code) {
         const std::uint32_t op = r.var(), x = r.var(), y = r.var(), z = r.var();
@@ -498,29 +512,35 @@ bool readBody(VM& vm, Reader& r, CodeBlock* b, const String& file, const std::sh
     const std::uint32_t children = r.count(2);
     b->children.reserve(children);
     for (std::uint32_t i = 0; i < children; ++i) {
-        CodeBlock* child = readBlock(vm, r, file, source, depth + 1, lazy);
+        CodeBlock* child = readHead(vm, r, file, source, depth + 1, lazy);
         if (!child)
             return fail();
         b->children.push_back(child);
     }
+    for (CodeBlock* child : b->children)
+        if (!placeBody(vm, r, child, file, source, depth + 1, lazy))
+            return fail();
     return r.ok;
 }
 
-/// One block and those inside it. Null (with nothing kept) when the bytes end early or do not make sense. With `lazy`
-/// the body of a block inside the top one is left where it is, for its first call: the block is a stub (`kLazy`) that
-/// names its body (`imageBody`), and the bytes must outlive it.
-CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_ptr<const std::string_view>& source, unsigned depth,
-                     bool lazy)
+/// A block marked lazy that has no `lazy` and no `imageBody` yet (its bytes did not make sense) must not be read as a stub.
+void notAStub(CodeBlock* b) noexcept
+{
+    if (!b->lazy && !b->imageBody)
+        b->flags &= ~std::uint32_t(CodeBlock::kLazy);
+}
+
+/// The head of one block, with the size of its body in `imageBodyBytes` for `placeBody`. Null (with nothing kept) when
+/// the bytes end early or do not make sense.
+CodeBlock* readHead(VM& vm, Reader& r, const std::shared_ptr<const String>& file, const std::shared_ptr<const std::string_view>& source, unsigned depth,
+                    bool lazy)
 {
     if (depth > 512) {
         r.ok = false;
         return nullptr;
     }
-    String scratch;
-    Key name = nullptr;
-    if (r.u8() && !(name = keyAt(vm, r, r.var())))
-        return nullptr;
-    CodeBlock* b = vm.newCodeBlock(name, 0, false);  // with its own count of the name
+    // A stub is not in the VM's list of blocks by number until its body is read: nothing looks for it before it runs.
+    CodeBlock* b = vm.newCodeBlock(nullptr, 0, false, /*listed=*/!(lazy && depth > 0));
     b->length = r.var();
     b->constructor = r.u8() != 0;
     b->flags = r.var();
@@ -532,9 +552,7 @@ CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_pt
     b->source = source;
     const auto fail = [&]() -> CodeBlock* {
         r.ok = false;
-        // A stub's `lazy` is owned by the block; a block marked lazy with none yet must not be read as one.
-        if (!b->lazy && !b->imageBody)
-            b->flags &= ~std::uint32_t(CodeBlock::kLazy);
+        notAStub(b);
         vm.releaseCode(b);
         return nullptr;
     };
@@ -553,6 +571,7 @@ CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_pt
     }
     if (b->flags & CodeBlock::kLazy) {
         auto info = std::make_unique<LazyInfo>();
+        String scratch;
         const std::uint32_t names = r.count(2);
         if (names != b->upvals.size())
             return fail();
@@ -584,22 +603,43 @@ CodeBlock* readBlock(VM& vm, Reader& r, const String& file, const std::shared_pt
             return fail();
         b->lazy = info.release();
     }
-    const std::uint32_t bodyBytes = r.var();
-    if (!r.ok || std::size_t(r.end - r.p) < bodyBytes)
+    b->imageBodyBytes = r.var();
+    if (!r.ok)
         return fail();
+    return b;
+}
+
+/// The body of `b`, which is at `r`. With `lazy` the body of a block inside the top one is left where it is, for its
+/// first call: the block is a stub (`kLazy`) that names its body (`imageBody`), and the bytes must outlive it. False when
+/// the bytes end early or do not make sense; the block stays its owner's.
+bool placeBody(VM& vm, Reader& r, CodeBlock* b, const std::shared_ptr<const String>& file, const std::shared_ptr<const std::string_view>& source,
+               unsigned depth, bool lazy)
+{
+    const std::uint32_t bodyBytes = b->imageBodyBytes;
+    b->imageBodyBytes = 0;
+    if (!r.ok || std::size_t(r.end - r.p) < bodyBytes) {
+        notAStub(b);
+        return r.ok = false;
+    }
     if (lazy && depth > 0 && !(b->flags & CodeBlock::kLazy)) {
         b->imageBody = r.p;
         b->imageBodyBytes = bodyBytes;
         b->imageStrings = r.strings;
         b->flags |= CodeBlock::kLazy;
         r.p += bodyBytes;
-        return b;
+        if (b->flags & CodeBlock::kClassConstructor)
+            readImageName(vm, b);  // the error of a call without `new` says it
+        return true;
     }
+    if (lazy && depth > 0)
+        vm.listCode(b);
     Reader body{r.p, r.p + bodyBytes, r.strings};
     r.p += bodyBytes;
-    if (!readBody(vm, body, b, file, source, depth, lazy) || body.p != body.end)
-        return fail();
-    return b;
+    if (!readBody(vm, body, b, file, source, depth, lazy) || body.p != body.end) {
+        notAStub(b);
+        return r.ok = false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -617,10 +657,14 @@ bool writeImage(VM& vm, const CodeBlock& code, std::vector<std::uint8_t>& out)
     w.u64(code.source ? code.source->size() : 0);
     const std::size_t tableAt = out.size();
     w.u32(0);  // where the table of strings starts, written below
-    if (!code.source || !writeBlock(w, code) || out.size() - before > 0xFFFFFFFFu) {
+    std::vector<std::uint8_t> body;
+    Writer bw{body, vm, strings};
+    if (!code.source || !writeHead(w, code) || !writeBody(bw, code) || out.size() - before + body.size() > 0xFFFFFFFFu) {
         out.resize(before);
         return false;
     }
+    w.var(std::uint32_t(body.size()));
+    w.raw(body.data(), body.size());
     const std::uint32_t table = std::uint32_t(out.size() - before);
     std::memcpy(out.data() + tableAt, &table, sizeof table);
     w.var(std::uint32_t(strings.list.size()));
@@ -652,12 +696,14 @@ CodeBlock* readImage(VM& vm, const std::uint8_t* data, std::size_t size, std::st
     r.strings = strings.get();
     if (lazy)
         vm.imageStrings.push_back(strings.get());
-    CodeBlock* code = readBlock(vm, r, fromUtf8(file), source, 0, lazy);
+    const auto name = std::make_shared<const String>(fromUtf8(file));
+    CodeBlock* code = readHead(vm, r, name, source, 0, lazy);
+    const bool whole = code && placeBody(vm, r, code, name, source, 0, lazy);
     if (lazy)
         strings.release();
     else
         releaseStrings(*strings);
-    if (code && r.p != r.end) {
+    if (code && (!whole || r.p != r.end)) {
         vm.releaseCode(code);
         return nullptr;
     }
@@ -673,8 +719,22 @@ void releaseImageStrings(VM& vm) noexcept
     vm.imageStrings.clear();
 }
 
+void readImageName(VM& vm, CodeBlock* stub)
+{
+    if (!stub->imageBody || stub->name)
+        return;
+    Reader r{stub->imageBody, stub->imageBody + stub->imageBodyBytes, stub->imageStrings};
+    if (!r.u8())
+        return;
+    if (Key name = keyAt(vm, r, r.var())) {
+        detail::incRef(name);
+        stub->name = name;
+    }
+}
+
 bool readImageBody(VM& vm, CodeBlock* stub)
 {
+    vm.listCode(stub);
     Reader r{stub->imageBody, stub->imageBody + stub->imageBodyBytes, stub->imageStrings};
     stub->imageBody = nullptr;
     stub->imageBodyBytes = 0;

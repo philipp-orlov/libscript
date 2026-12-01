@@ -44,6 +44,10 @@ struct ImageStrings
 /// Let go of every `ImageStrings` of `vm`, at its teardown.
 void releaseImageStrings(VM& vm) noexcept;
 
+/// The name of a stub `readImage` left, for what asks before the first call (the stub's body has it; a class constructor
+/// has its name from the start). Nothing for any other block.
+void readImageName(VM& vm, CodeBlock* stub);
+
 /// The body of a stub `readImage` left (`CodeBlock::imageBody`), read in place. False when the bytes do not make sense.
 bool readImageBody(VM& vm, CodeBlock* stub);
 

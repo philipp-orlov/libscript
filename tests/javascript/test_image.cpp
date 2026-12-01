@@ -234,3 +234,30 @@ TEST(imageHoldsANameOnceAndThePositionsOfTheSource)
     CHECK_EQ(c.run(c.loadImage(image.data(), image.size(), source, "names.js", /*bytesStay=*/true)).call({c.object()}).toString(),
              expected);
 }
+
+TEST(imageGivesTheNameOfAFunctionNotYetCalled)
+{
+    js::Context a;
+    if (!vmCore(a))
+        return;
+    // A stub reads its name with its body; what asks before the first call gets it all the same.
+    const std::string source = R"js(
+        function named() {}
+        const anon = function () {};
+        const obj = { m() {}, f: function inner() {}, g: () => 1 };
+        class K { constructor() { this.x = 1; } static s() {} }
+        let message = '';
+        try { K(); } catch (e) { message = e.message; }
+        const bound = named.bind(null);
+        return [named.name, anon.name, obj.m.name, obj.f.name, obj.g.name, K.name, K.s.name, bound.name, message,
+            String(named), named.length].join(',');
+    )js";
+    script::ModuleInfo info;
+    const script::Assembly compiled = a.compileModule(source, "stub-names.js", info, {"exports"}, script::Language::JavaScript, false);
+    const std::vector<std::uint8_t> image = compiled.serialize();
+    const std::string expected = a.run(compiled).call({a.object()}).toString();
+    CHECK_EQ(expected, std::string("named,anon,m,inner,g,K,s,bound named,class constructor K must be called with 'new',function named() {},0"));
+    js::Context b;
+    CHECK_EQ(b.run(b.loadImage(image.data(), image.size(), source, "stub-names.js", /*bytesStay=*/true)).call({b.object()}).toString(),
+             expected);
+}

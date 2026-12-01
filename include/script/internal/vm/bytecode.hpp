@@ -358,7 +358,7 @@ struct CodeBlock
     struct Tier1Code* tier1 = nullptr;
     std::uint32_t hotness = 0;
     bool tier1Failed = false;  ///< the compiler declined this function: never ask again
-    String file;
+    std::shared_ptr<const String> file;  ///< the name of the program's file, shared by the functions of it
     /// The program text, shared by every function of it, and where this function's own text lies in it (bytes).
     std::shared_ptr<const std::string_view> source;
     std::uint32_t srcStart = 0, srcEnd = 0;

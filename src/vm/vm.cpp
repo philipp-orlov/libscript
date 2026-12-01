@@ -291,12 +291,12 @@ std::string VM::captureStack(std::size_t limit, const JSFunction* skipTo) const
                 std::string inName = owner->name ? toUtf8(static_cast<StringCell*>(owner->name)->text()) : std::string();
                 if (inName.empty())
                     inName = "<anonymous>";
-                out += "\n    at " + inName + " (" + toUtf8(owner->file) + ":" + where(line) + ")";
+                out += "\n    at " + inName + " (" + (owner->file ? toUtf8(*owner->file) : std::string()) + ":" + where(line) + ")";
                 ++shown;
                 line = s->site < c->lines.size() ? c->lines[s->site] : 0;
             }
         }
-        out += "\n    at " + name + " (" + toUtf8(c->file) + ":" + where(line) + ")";
+        out += "\n    at " + name + " (" + (c->file ? toUtf8(*c->file) : std::string()) + ":" + where(line) + ")";
     }
     return out;
 }

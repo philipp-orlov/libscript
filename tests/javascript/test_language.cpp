@@ -5560,3 +5560,25 @@ return [n, sum, ops(-0xffffffffffffffffn, 0xffffffffffffffffn).join(','), ops(0x
 })())js", "<test>").toString(),
              std::string("4704 174261206141290265817486879889724771720 0,-36893488147419103230,-340282366920938463426481119284349108225,1,-1,-2 36893488147419103230,0,340282366920938463426481119284349108225,18446744073709551615,18446744073709551615,0 -18446744073709551616,-18446744073709551614,18446744073709551615,-18446744073709551615,-1,18446744073709551614"));
 }
+
+TEST(aClassCalledWithoutNewSaysWhatJavaScriptCoreSays)
+{
+    js::Context ctx;
+    // With the name the class itself has; none for a class that got its name from what it was assigned to.
+    CHECK_EQ(ctx.eval(R"js((function () {
+class K {}
+const A = class {};
+const anon = (() => class {})();
+class D extends K {}
+const out = [];
+for (const f of [() => K(), () => A(), () => anon(), () => D(), () => K.call({}), () => Reflect.apply(anon, null, []), () => K.bind(null)()]) {
+    try { f(); } catch (e) { out.push(e.constructor.name + ': ' + e.message); }
+}
+for (let i = 0; i < 300; i++) { try { K(); } catch (e) { if (i === 299) out.push(e.message); } }
+return out.join('; ') + '; ' + A.name;
+})())js", "<test>").toString(),
+             std::string("TypeError: Cannot call a class constructor K without |new|; TypeError: Cannot call a class constructor without |new|; "
+                         "TypeError: Cannot call a class constructor without |new|; TypeError: Cannot call a class constructor D without |new|; "
+                         "TypeError: Cannot call a class constructor K without |new|; TypeError: Cannot call a class constructor without |new|; "
+                         "TypeError: Cannot call a class constructor K without |new|; Cannot call a class constructor K without |new|; A"));
+}

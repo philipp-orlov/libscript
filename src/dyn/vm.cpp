@@ -1753,7 +1753,7 @@ Value callValue(Runtime& rt, const Value& callee, const Value& thisValue,
                                                  " is not a function");
     if (fn->isClassConstructor)
         throwError(rt, ErrorCode::TypeError,
-                   "class constructor " + toUtf8(fn->name) + " must be called with 'new'");
+                   "Cannot call a class constructor " + (fn->name.empty() ? std::string() : toUtf8(fn->name) + " ") + "without |new|");
     return callInternal(rt, fn, thisValue, args, false, nullptr);
 }
 

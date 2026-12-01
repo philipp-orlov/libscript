@@ -36,6 +36,13 @@ namespace vm {
 
 namespace {
 
+/// The error of a class called without `new`, in JavaScriptCore's words: with the name the class itself has, if any.
+std::string classCallMessage(const CodeBlock* c)
+{
+    const bool named = c->name && !(c->flags & CodeBlock::kInferredName) && !static_cast<StringCell*>(c->name)->text().empty();
+    return "Cannot call a class constructor " + (named ? toUtf8(static_cast<StringCell*>(c->name)->text()) + " " : std::string()) + "without |new|";
+}
+
 /// SetFunctionName for a function made under a computed key: the key's text, a symbol's description in brackets, an
 /// accessor's after `get ` or `set `. A function that already has a name keeps it.
 void setFunctionName(VM& vm, JSValue fnv, Key key, const char* prefix)
@@ -3671,8 +3678,7 @@ do_call: {
     }
     CodeBlock* c = f->code;
     if ((c->flags & CodeBlock::kClassConstructor) && !isNew && !isSuper) [[unlikely]] {
-        vm.throwError(ErrorCode::TypeError, "class constructor " + (c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()) : std::string()) +
-                                                " must be called with 'new'");
+        vm.throwError(ErrorCode::TypeError, classCallMessage(c));
         FAIL();
     }
     if (c->flags & CodeBlock::kGenerator) [[unlikely]] {
@@ -5690,8 +5696,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
         }
     }
     if ((c->flags & CodeBlock::kClassConstructor) && !construct)
-        return throwError(ErrorCode::TypeError, "class constructor " + (c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()) : std::string()) +
-                                                    " must be called with 'new'");
+        return throwError(ErrorCode::TypeError, classCallMessage(c));
     if (c->flags & CodeBlock::kGenerator)
         return makeGenerator(f, thisValue, args, argc);
     JSValue* R = stackTop;

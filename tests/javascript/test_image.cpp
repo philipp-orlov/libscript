@@ -256,7 +256,7 @@ TEST(imageGivesTheNameOfAFunctionNotYetCalled)
     const script::Assembly compiled = a.compileModule(source, "stub-names.js", info, {"exports"}, script::Language::JavaScript, false);
     const std::vector<std::uint8_t> image = compiled.serialize();
     const std::string expected = a.run(compiled).call({a.object()}).toString();
-    CHECK_EQ(expected, std::string("named,anon,m,inner,g,K,s,bound named,class constructor K must be called with 'new',function named() {},0"));
+    CHECK_EQ(expected, std::string("named,anon,m,inner,g,K,s,bound named,Cannot call a class constructor K without |new|,function named() {},0"));
     js::Context b;
     CHECK_EQ(b.run(b.loadImage(image.data(), image.size(), source, "stub-names.js", /*bytesStay=*/true)).call({b.object()}).toString(),
              expected);

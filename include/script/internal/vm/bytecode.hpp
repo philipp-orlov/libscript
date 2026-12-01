@@ -269,16 +269,20 @@ struct CodeBlock
     std::uint32_t length = 0;  ///< the `length` property: parameters before the first default
     Key name = nullptr;        ///< holds a count; null for an anonymous function
     JSValue sourceText = JSValue::undefined();  ///< what `Function.prototype.toString` gave, made once; holds a count
+    // (The one-byte members are next to each other in the gaps of the wider ones: a block is 48 bytes smaller.)
     bool constructor = false;
+    bool selfInlineTried = false;  ///< see `selfInlined`
+    bool mergeTried = false;       ///< see `mergedFrom`
+    bool constructed = false;      ///< a frame `new` made of it has turned hot
     std::uint32_t flags = 0;
     std::uint16_t nparams = 0;
+    std::uint8_t made = 0;       ///< see `only`
+    bool singleAssumed = false;  ///< see `only`
     std::uint32_t nregs = 1;
 
     /// The function this is the code of, while there has been one only (`made`: none, one, more), so that its variables are
     /// always the same; not counted. `singleAssumed`: optimized code relies on that.
     struct JSFunction* only = nullptr;
-    std::uint8_t made = 0;
-    bool singleAssumed = false;
 
     LeanVec<Ins> code;
     LeanVec<JSValue> consts;  ///< owned; strings are interned
@@ -289,6 +293,12 @@ struct CodeBlock
     /// While `kLazy` is set without `lazy`: the body in an image that `readImage` left for the first call (not owned).
     const std::uint8_t* imageBody = nullptr;
     std::uint32_t imageBodyBytes = 0;
+    /// Inline slots for the objects `new` makes for this function: 3, or 8 when it gives `this` more properties than
+    /// that (0 until counted; see `thisSlotsOf`).
+    std::uint8_t thisSlots = 0;
+    std::uint8_t tier2Tries = 0;
+    std::uint8_t tier2Matured = 0;  ///< optimized codes made so far that make way once sites that knew nothing have run
+    bool tier1Failed = false;  ///< the compiler declined this function: never ask again
     struct ImageStrings* imageStrings = nullptr;  ///< the image's strings, which the body names by number (the VM's)
     LeanVec<Vec<EvalVar>> evalScopes;  ///< what each direct `eval` call in the function sees
     LeanVec<std::uint8_t> evalHome;    ///< for each of them, whether it is in a method, where `super.x` is allowed
@@ -333,9 +343,6 @@ struct CodeBlock
     };
     LeanVec<GlobalRec> globalRecs;
     std::uint64_t uid = 0;  ///< never reused; `VM::codeByUid` finds the block while it lives
-    /// Inline slots for the objects `new` makes for this function: 3, or 8 when it gives `this` more properties than
-    /// that (0 until counted; see `thisSlotsOf`).
-    std::uint8_t thisSlots = 0;  ///< one per instruction, made with the baseline code of a function that reads `super.x`
     /// What the instructions have made so far (profBit: 1 int32, 2 double, 8 anything else), one byte per instruction, then
     /// one per parameter for what calls passed: the optimizing compiler's type feedback. Empty until the code first runs.
     LeanVec<std::uint8_t> prof;
@@ -350,14 +357,11 @@ struct CodeBlock
     struct Tier2Code* tier2 = nullptr;
     std::int32_t tier2Counter = 0;  ///< entries and back edges of the baseline code left before the optimizing compiler is asked
     std::uint32_t optExits = 0;     ///< guards of the optimizing code that failed
-    std::uint8_t tier2Tries = 0;
     /// Runs left of optimized-code sites that had learned nothing when it was made, before it makes way for a new compile.
     std::int32_t tier2Budget = 0;
-    std::uint8_t tier2Matured = 0;  ///< optimized codes made so far that make way once sites that knew nothing have run
+    std::uint32_t hotness = 0;
     /// Baseline machine code for this function, once it has run hot enough (jit.hpp); owned.
     struct Tier1Code* tier1 = nullptr;
-    std::uint32_t hotness = 0;
-    bool tier1Failed = false;  ///< the compiler declined this function: never ask again
     std::shared_ptr<const String> file;  ///< the name of the program's file, shared by the functions of it
     /// The program text, shared by every function of it, and where this function's own text lies in it (bytes).
     std::shared_ptr<const std::string_view> source;
@@ -366,11 +370,8 @@ struct CodeBlock
     /// holds a count. Null for a block the compiler made.
     CodeBlock* inlinedFrom = nullptr;
     CodeBlock* selfInlined = nullptr;  ///< the block `selfInline` made from this one, while it lives
-    bool selfInlineTried = false;
     /// The block `mergeInline` made this one from, taking the place of it in the function that was running it (holds a count).
     CodeBlock* mergedFrom = nullptr;
-    bool mergeTried = false;
-    bool constructed = false;  ///< a frame `new` made of it has turned hot
     LeanVec<InlineSite> inlineSites;
     /// A generator's suspensions (`planSuspends`): for the instruction it resumes at, where in `suspendRegs` its live registers
     /// are: how many, then which. `suspendMax`: the most values a suspended frame keeps; 0 until planned.

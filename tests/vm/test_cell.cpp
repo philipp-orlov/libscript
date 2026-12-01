@@ -3,6 +3,7 @@
 
 // V-3: cell header, allocation, destruction.
 #include "fixture.hpp"
+#include "script/internal/vm/bytecode.hpp"
 
 using namespace vmtest;
 
@@ -199,4 +200,10 @@ TEST(leanVecIsAVectorInOnePointer)
     CHECK_EQ(n.front(), std::uint32_t(1));
     n.pop_back();
     CHECK_EQ(n.back(), std::uint32_t(2));
+}
+
+TEST(aCodeBlockStaysSmall)
+{
+    // A program has a block for each function, called or not: one pointer for each vector, no gaps around the flags.
+    CHECK(sizeof(vm::CodeBlock) <= 432);
 }

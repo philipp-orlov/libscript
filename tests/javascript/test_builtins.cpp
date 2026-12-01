@@ -752,6 +752,55 @@ TEST(regexpSearchAndScansForTheFirstUnit)
              std::string("2 7 -1 2 4 -1 0 5 true d3 4 q exec 4 own -1 patched 2 4 2000 2007 2010 -1 2000 40 40 2013 6 60 32 -1 15 16 31 20 21 -1 xx-xx- 40"));
 }
 
+TEST(regexpResultsAndPlainRegExpPaths)
+{
+    // What a match cuts out of a text: the whole text is the same string, a part is equal to a literal and usable as a
+    // name. matchAll, replace with /g, split and test on a plain RegExp, a subclass and a replaced exec. A program that
+    // has two known units at one place after its start, on subjects that end and begin in them. The output is JSC's.
+    CHECK_EQ(run(R"JS(var log = [];
+const line = 'GET /api/users/1000/posts?limit=10&offset=7 HTTP/1.1';
+const reA = /^(\w+) (\S+) HTTP\/(\d)\.(\d)$/, reB = /\/users\/(\d+)/, reC = /[&?]offset=(\d+)/;
+let m = reA.exec(line);
+log.push(m[0] === line, m[1] === 'GET', ({ GET: 5 })[m[1]], new Map([['GET', 6]]).get(m[1]), m[2], m[3] + m[4], m.index, m.input === line, m.groups, m.length);
+switch (m[1]) { case 'GET': log.push('sw'); break; default: log.push('nosw'); }
+const o = {}; o[reB.exec(line)[1]] = 1; log.push(Object.keys(o).join(), reB.exec(line)[1] === reB.exec('x/users/1000')[1], typeof m[1], m[1].length);
+const long = 'k=' + 'v'.repeat(100) + ';';
+m = /k=(v+)/.exec(long); log.push(m[1].length, m[1] === 'v'.repeat(100), m[0].slice(0, 4), /(v{70})/.exec(long)[1].length, /(;)/.exec(long)[1], /()/.exec(long)[1] === '', /(x)?k/.exec(long)[1]);
+const named = /(?<a>\d)(?<b>x)?/d.exec('q7'); log.push(named.groups.a, named.groups.b, named.indices[1].join(), named.indices.groups.a.join(), named[0]);
+// matchAll
+const g = /\d+/g; g.lastIndex = 20;
+log.push([...line.matchAll(g)].map(x => x[0] + '@' + x.index).join(), g.lastIndex);
+g.lastIndex = 0; log.push([...line.matchAll(g)].map(x => x[0]).join(), [...'abc'.matchAll(/(?:)/g)].map(x => x.index).join(), [...'a\u{1f600}b'.matchAll(/(?:)/gu)].map(x => x.index).join(), [...'a\u{1f600}b'.matchAll(/(?:)/g)].map(x => x.index).join());
+try { 'a'.matchAll(/a/); log.push('no throw'); } catch (e) { log.push(e.constructor.name); }
+const it = 'a1b22'.matchAll(/\d+/g); log.push(Object.prototype.toString.call(it), it.next().value[0], it.next().value[0], it.next().done, it.next().done);
+g.lastIndex = 2.5; log.push([...line.matchAll(g)].length, g.lastIndex); g.lastIndex = '30'; log.push([...line.matchAll(g)].length, g.lastIndex); g.lastIndex = 1e20; log.push([...line.matchAll(g)].length); g.lastIndex = -3; log.push([...line.matchAll(g)].length); g.lastIndex = 0;
+log.push([...'x1y2'.matchAll(/(?<d>\d)/g)].map(x => x.groups.d).join(''), [...'aXbx'.matchAll(/x/gi)].length, [...'ab'.matchAll(/b/gy)].length, [...'ab'.matchAll(/a/gy)].length);
+class R2 extends RegExp { exec(t) { log.push('sub'); return super.exec(t); } }
+log.push([...'a1'.matchAll(new R2('\\d', 'g'))].length);
+const ownFlags = /\d/g; Object.defineProperty(ownFlags, 'flags', { value: 'g' }); log.push([...'a1b2'.matchAll(ownFlags)].length);
+const st = /a/g; const iter = 'aaa'.matchAll(st); st.lastIndex = 2; log.push(iter.next().value.index, st.lastIndex);
+// replace with /g and no $
+log.push(line.replace(/\d+/g, '#'), 'abc'.replace(/(?:)/g, '-'), 'a\u{1f600}b'.replace(/(?:)/gu, '-').length, 'aaa'.replace(/a/g, ''), 'aaa'.replace(/a+/g, 'b'), 'ab'.replace(/[ab]/g, '') === '', 'xax'.replace(/x/g, ''), 'abc'.replace(/z/g, 'q') === 'abc', '0123456789012345678901234567890123456789'.replace(/\d/g, 'ab').length, 'a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-p-q-r-s-t'.replace(/-/g, '+'), 'aXbX'.replace(/x/gi, 'yy'));
+const rg = /b/g; rg.lastIndex = 5; log.push('abab'.replace(rg, 'c'), rg.lastIndex, RegExp.lastMatch, RegExp['$\x60'], 'abab'.replace(/(b)/g, '[$1]'), 'abab'.replace(/b/g, () => '$1'), 'abab'.replace(/b/gy, 'c'), 'bbab'.replace(/b/gy, 'c'));
+// split
+log.push(JSON.stringify(line.split(/\s+/)), JSON.stringify('a1b2c'.split(/(\d)/)), JSON.stringify('a1b2c'.split(/(\d)|(x)/, 4)), JSON.stringify('abc'.split(/(?:)/)), JSON.stringify(''.split(/a/)), JSON.stringify(''.split(/(?:)/)), JSON.stringify('a b'.split(/ /y)), JSON.stringify('a\u{1f600}b'.split(/(?:)/u).length), 'abc'.split(/z/)[0] === 'abc', JSON.stringify('a,b,c'.split(/,/, 2)), JSON.stringify('a,b'.split(/,/, 0)), JSON.stringify('xay'.split(/a/).concat('aXb'.split(/x/i))));
+// test and search by a pair of units at a place
+const tg = /a/g; log.push(tg.test('ba'), tg.lastIndex, tg.test('ba'), tg.lastIndex); const ty = /a/y; ty.lastIndex = 1; log.push(ty.test('ba'), ty.lastIndex, ty.test('ba'), ty.lastIndex); tg.lastIndex = 9; log.push(tg.test('a'), tg.lastIndex, /a/.test(), /undefined/.test(), /1/.test(1));
+const hits = []; const pats = [/[&?]offset=(\d+)/, /.bc/, /[ab]cd/, /\wxy/, /^.bc/m, /(?:a|b)cd/, /\d\dZZ/, /[^]q9/];
+for (const p of pats) for (const s of [line, 'bc', 'xbc', 'xy', '0xy', 'a\nzbc', 'q9', 'Łq9', 'y'.repeat(37) + 'acd', 'y'.repeat(16) + '12ZZ', 'y'.repeat(15) + '12ZZ' + 'bcd', 'cd', 'ZZ12ZZ', 'x'.repeat(64) + '?offset=42', 'offset=1&offset=2']) {
+    const first = s.search(p); let same = true; for (let i = 0; i < 40; i++) same = same && s.search(p) === first && p.test(s) === (first >= 0); hits.push(same ? first : 'DIFF'); }
+log.push(hits.join());
+// for-of asks for Symbol.iterator and next each time
+const src = { n: 0, [Symbol.iterator]() { return { i: 0, next() { return this.i < 2 ? { value: this.i++, done: false } : { done: true }; } }; } };
+let sum = 0; for (let k = 0; k < 50; k++) { for (const v of src) sum += v; if (k === 30) src[Symbol.iterator] = function () { return [10, 20][Symbol.iterator](); }; } log.push(sum);
+const ip = Object.getPrototypeOf('a'.matchAll(/a/g)); const keepNext = ip.next; let calls = 0;
+for (let k = 0; k < 40; k++) { if (k === 20) ip.next = function () { calls++; return keepNext.call(this); }; for (const x of 'a1b2'.matchAll(/\d/g)) sum += +x[0]; } ip.next = keepNext; log.push(sum, calls);
+const keep = RegExp.prototype.exec; let patched = 0; RegExp.prototype.exec = function (t) { patched++; return keep.call(this, t); };
+log.push([...'a1b2'.matchAll(/\d/g)].length, 'a1'.replace(/\d/g, 'x'), /\d/.test('5'), 'a1b'.split(/\d/).length, patched); RegExp.prototype.exec = keep;
+log.join(' '))JS"),
+             std::string("true true 5 6 /api/users/1000/posts?limit=10&offset=7 11 0 true  5 sw 1000 true string 3 100 true k=vv 70 ; true  7  1,2 1,2 7 10@32,7@42,1@49,1@51 20 1000,10,7,1,1 0,1,2,3 0,1,3,4 0,1,2,3,4 TypeError [object RegExp String Iterator] 1 22 true true 5 2.5 4 30 0 5 12 2 0 1 sub sub 1 2 0 2 GET /api/users/#/posts?limit=#&offset=# HTTP/#.# -a-b-c- 8  b true a true 80 a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t ayybyy acac 0 b aba a[b]a[b] a$1a$1 abab ccab [\"GET\",\"/api/users/1000/posts?limit=10&offset=7\",\"HTTP/1.1\"] [\"a\",\"1\",\"b\",\"2\",\"c\"] [\"a\",\"1\",null,\"b\"] [\"a\",\"b\",\"c\"] [\"\"] [] [\"a\",\"b\"] 3 true [\"a\",\"b\"] [] [\"x\",\"y\",\"a\",\"b\"] true 2 false 0 true 2 false 0 false 0 false true true 34,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,64,8,-1,-1,0,-1,-1,2,-1,-1,-1,-1,18,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,37,-1,19,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,37,-1,19,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,16,15,-1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,-1,-1,-1,-1,-1 601 721 60 2 ax true 2 9"));
+}
+
 TEST(manyViewsOnOneBuffer)
 {
     // Typed arrays on one buffer leave its list of views in one step each (a search of the list takes minutes here).

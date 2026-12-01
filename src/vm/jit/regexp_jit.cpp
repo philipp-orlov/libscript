@@ -825,6 +825,17 @@ private:
             // A unit every match has at `lo` to `hi` units from its start, when none is known to begin it (that is found
             // faster below): places without it there are passed over.
             Label next, scan, found;
+            if (lo == hi && unit2 != ~0u) {
+                // At one place, with the unit after it known: the two are looked for together, as a string's are below.
+                a_.mov(RDI, R21);
+                a_.op32I(0, RSI, R12, std::int32_t(lo));
+                a_.movImm(RDX, std::uint64_t(unit | unit2 << 16));
+                a_.callAbs(reinterpret_cast<const void*>(&scriptRegexFindPair));
+                a_.alu32(7, RAX, RBP);
+                a_.jcc(CAE, none_);
+                a_.op32I(5, R12, RAX, std::int32_t(lo));
+                a_.jmp(found);
+            }
             a_.jmp(scan);
             a_.bind(next);
             a_.aluI32(0, R12, 1);

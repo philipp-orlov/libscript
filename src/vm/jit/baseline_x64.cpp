@@ -1256,6 +1256,20 @@ extern "C" std::uint64_t scriptVmJitNative(VM* vm, JSFunction* f, JSValue* thisA
     }
 }
 
+/// `new Uint8Array(n)` (or another kind's constructor `f`) from compiled code, as `callPrepare` makes it, the frame's
+/// `pc` and the stack top already set. Owned result handed over, or 0 with the exception pending.
+extern "C" std::uint64_t scriptVmJitNewTyped(VM* vm, JSFunction* f, std::uint32_t length)
+{
+    try {
+        const std::size_t kind = std::size_t(reinterpret_cast<std::intptr_t>(f->rare()->nativeData) - 1);
+        JSTypedArray* t = vm->newTypedArray(vm->protos.typedArrays[kind], ElemKind(kind), length);
+        return handOver(*vm, (t ? toJSValue(t) : JSValue::exception()).bits);
+    } catch (...) {
+        pendingException = std::current_exception();
+        return 0;
+    }
+}
+
 /// The array a callee with `kNeedsArgs` finds in the register after its parameters (its `arguments`, or its rest
 /// parameter's array), made from the arguments in its frame-to-be: compiled code calls this before it pushes that frame.
 /// 1, or 0 with the exception parked.
@@ -7430,6 +7444,38 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             { a_.bind(cap); captureArgs(i, base, argc, exc, back); }
     }
     a_.bind(helper);
+    Label nativeBody, genericCall, inPush, inChar, inFromChar, inMath;
+    if (in.opcode() == Op::Call) {
+        // The callee tested once: a native goes to its place below (one done in place, past the test of its callee) or
+        // straight to its call; anything else, a bound function and `Function.prototype.call` take the long way.
+        a_.mov(RAX, R(base));
+        needObject(RAX, genericCall);
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
+        a_.jcc(CNE, genericCall);
+        a_.testI32(mem(RAX, kFnFlags), JSFunction::kNative);
+        a_.jcc(CE, genericCall);
+        a_.testI8(mem(RAX, kHdrFlags), cellflags::kHasRare);
+        a_.jcc(CE, genericCall);
+        a_.mov(RCX, mem(RAX, kObjSlots));
+        a_.mov(RCX, mem(RCX, -16));
+        a_.cmpI(mem(RCX, kRareBoundTarget), std::int32_t(kUndefined));
+        a_.jcc(CNE, genericCall);
+        auto when = [&](FastNative native, Label& there) {
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(native));
+            a_.cmp(RDX, mem(RCX, kRareNative));
+            a_.jcc(CE, there);
+        };
+        if (argc <= 1)
+            when(argc == 1 ? arrayPushNative() : arrayPopNative(), inPush);
+        if (argc == 1) {
+            when(stringCharNative(), inChar);
+            when(stringFromCharCodeNative(), inFromChar);
+            when(mathUnaryNative(), inMath);
+        }
+        if (vm_.functionCallNative && argc > 0)
+            when(vm_.functionCallNative, genericCall);
+        a_.jmp(nativeBody);
+    }
     if (in.opcode() == Op::Call && argc <= 1) {
         // `a.push(v)` with room for it, `a.pop()` of an element that is there: done here on a plain array.
         Label generic;
@@ -7444,6 +7490,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.movImm(RDX, reinterpret_cast<std::uint64_t>(argc == 1 ? arrayPushNative() : arrayPopNative()));
         a_.cmp(RDX, mem(RCX, kRareNative));
         a_.jcc(CNE, generic);
+        a_.bind(inPush);
         a_.mov(RSI, R(base + 1));
         needObject(RSI, generic);
         Label otherKind;
@@ -7512,6 +7559,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.movImm(RDX, reinterpret_cast<std::uint64_t>(stringCharNative()));
         a_.cmp(RDX, mem(RCX, kRareNative));
         a_.jcc(CNE, generic);
+        a_.bind(inChar);
         a_.cmpI(mem(RCX, kRareData), 1);
         a_.jcc(CNE, generic);
         a_.mov(RSI, R(base + 1));
@@ -7542,6 +7590,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.movImm(RDX, reinterpret_cast<std::uint64_t>(stringFromCharCodeNative()));
         a_.cmp(RDX, mem(RCX, kRareNative));
         a_.jcc(CNE, generic);
+        a_.bind(inFromChar);
         a_.mov(RDX, R(base + 2));
         needInt(RDX, generic);
         a_.aluI32(4, RDX, 0xFFFF);
@@ -7570,6 +7619,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.movImm(RDX, reinterpret_cast<std::uint64_t>(mathUnaryNative()));
         a_.cmp(RDX, mem(RCX, kRareNative));
         a_.jcc(CNE, generic);
+        a_.bind(inMath);
         a_.mov(RSI, R(base + 2));
         needNumber(RSI, generic);
         a_.mov(RAX, mem(RCX, kRareData));
@@ -7602,6 +7652,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.cmp(RDX, mem(RCX, kRareNative));
             a_.jcc(CE, notNative);
         }
+        a_.bind(nativeBody);
         a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
         a_.mov(mem(R13, kFramePc), RDI);
         a_.lea(RDI, R(code_->nregs));
@@ -7615,6 +7666,34 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.jmp(native);
         a_.bind(notNative);
     }
+    if (in.opcode() == Op::New && argc == 1) {
+        // `new Uint8Array(n)` and its kind: the typed array, without the long way (`callPrepare` makes it the same).
+        Label generic;
+        a_.mov(RAX, R(base));
+        needObject(RAX, generic);
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
+        a_.jcc(CNE, generic);
+        a_.mov32(RCX, mem(RAX, kFnFlags));
+        a_.aluI32(4, RCX, std::int32_t(JSFunction::kNative | JSFunction::kTypedCtor));
+        a_.aluI32(7, RCX, std::int32_t(JSFunction::kNative | JSFunction::kTypedCtor));
+        a_.jcc(CNE, generic);
+        a_.mov(RDX, R(base + 2));
+        needInt(RDX, generic);
+        a_.mov32(RDX, RDX);
+        a_.aluI32(7, RDX, std::int32_t(1) << 24);
+        a_.jcc(CA, generic);  // also a negative length
+        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
+        a_.mov(mem(R13, kFramePc), RDI);
+        a_.lea(RDI, R(code_->nregs));
+        a_.mov(mem(R12, kVmStackTop), RDI);
+        a_.mov(RDI, R12);
+        a_.mov(RSI, RAX);
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitNewTyped));
+        a_.callC(RAX);
+        a_.jmp(native);
+        a_.bind(generic);
+    }
+    a_.bind(genericCall);
     a_.mov(RDI, R12);
     a_.movImm(RSI, i);
     a_.call(call_);

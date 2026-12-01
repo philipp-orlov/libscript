@@ -283,7 +283,8 @@ extern "C" double scriptVmJitMod(double x, double y) noexcept { return std::fmod
 extern "C" std::uint64_t scriptVmJitSuspend(VM* vm, std::uint32_t index)
 {
     try {
-        return handOver(*vm, jitSuspend(*vm, index).bits);
+        const std::uint64_t bits = jitSuspend(*vm, index).bits;
+        return bits == kStepFall ? bits : handOver(*vm, bits);  // (`kStepFall`: an `await` that went on in place)
     } catch (...) {
         pendingException = std::current_exception();
         return 0;
@@ -1090,7 +1091,7 @@ CallResult callPrepare(VM& vm, std::uint32_t index)
         --vm.ticks;
         fr->pc = ins + 1;
         vm.stackTop = R + code->nregs;
-        return {handOver(vm, vm.makeGenerator(f, R[base + 1], &R[base + 2], argc).bits), 1};
+        return {handOver(vm, vm.makeGenerator(f, R[base + 1], &R[base + 2], argc, awaitsResult(fr->pc, ins->a)).bits), 1};
     }
     if (!c->tier1) {
         if (c->tier1Failed || !vm.tier1Threshold || ++c->hotness < vm.tier1Threshold)
@@ -4582,6 +4583,17 @@ void Baseline::emit(std::uint32_t i)
         a_.movImm(RSI, i);
         a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitSuspend));
         a_.callC(RAX);
+        if (in.opcode() == Op::Await) {
+            // `kStepFall`: the value is in its register already, and the frame goes on.
+            Label on;
+            a_.movImm(RCX, kStepFall);
+            a_.cmp(RAX, RCX);
+            a_.jcc(CE, on);
+            a_.jmp(tail_);
+            a_.bind(on);
+            restorePool(i);
+            return;
+        }
         a_.jmp(tail_);
         return;
     case Op::Neg: case Op::BitNot: {

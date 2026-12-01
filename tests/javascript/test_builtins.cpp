@@ -657,3 +657,32 @@ TEST(promiseExecutorRunsInPlace)
     CHECK_EQ(ctx.eval("log.join(' ') + ' sum' + sum").toString(),
              std::string("fin inner 6 swapped 7 sub sub 4 p1 1 p2 e2 p3 3 p4 41 p5 5 p6 60 p9 9 p10 10 p10b 10 p11 11 p12 12 p13 13 p14 ReferenceError last 19999 10000 sum199990000"));
 }
+
+TEST(awaitGoesOnInPlaceInTheOrderOfJobs)
+{
+    // An `await` in a frame a job resumed goes on in place when no other job waits and what it awaits is no object or a
+    // fulfilled promise as made (`awaitInPlace`); a call it follows may go on the same way, and makes no promise for a
+    // result that is no object (`VM::startAsync`). The order of everything logged is the order with every job run:
+    // the expected text is what JSC prints. The last loops run long enough for compiled code.
+    js::Context ctx;
+    ctx.eval("var log = []; const L = s => log.push(s);"
+             "async function leaf(x) { L('l' + x); return x + 1; }"
+             "async function obj(x) { return { v: x }; }"
+             "async function mid(x) { L('m' + x); const v = await leaf(x); L('n' + x); return v * 2; }"
+             "async function slow(x) { await null; L('s' + x); await 1; return x; }"
+             "async function bad(x) { await null; throw new Error('e' + x); }"
+             "async function then10(x) { return { then(r) { L('t' + x); r(x * 10); } }; }"
+             "async function A(n, k) { for (let i = 0; i < k; i++) { L(n + 'a' + i); await i; L(n + 'b' + i); L(n + 'c' + await mid(i)); } return n; }"
+             "async function B() { await A('z', 2); queueMicrotask(() => L('q1')); await null; L('B1'); Promise.resolve().then(() => L('q2')); L('B2 ' + await mid(7));"
+             " const p = leaf(9); L('B3'); L('B4 ' + await p); L('B5 ' + (await obj(3)).v + await slow(4)); L('B6 ' + await then10(6));"
+             " try { await bad(1); } catch (e) { L('B7 ' + e.message); } L('B8 ' + await Promise.resolve(42));"
+             " const g = { get then() { L('get'); } }; await g; let res; const pend = new Promise(r => { res = r; }); queueMicrotask(() => { L('r'); res('late'); }); L('B9 ' + await pend);"
+             " const f = Promise.resolve(1); f.then = function (a, b) { L('own'); return Promise.prototype.then.call(this, a, b); }; L('B10 ' + await f); }"
+             "async function run() { await Promise.all([A('x', 2), A('y', 2)]); L('|'); await B(); L('|'); let s = 0; for (let i = 0; i < 20000; i++) s += await mid2(i) + await i; L('sum' + s); await Promise.all([hot('p'), hot('q')]); L(order); }"
+             "async function mid2(x) { return await leaf2(x) * 2; } async function leaf2(x) { return x + 1; }"
+             "var order = ''; async function hot(n) { for (let i = 0; i < 3000; i++) { await i; await leaf2(i); if (i > 2997) order += n + i; } }"
+             "run(); Promise.resolve().then(() => L('first'));");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("log.join(' ')").toString(),
+             std::string("xa0 ya0 xb0 m0 l0 yb0 m0 l0 first n0 n0 xc2 xa1 yc2 ya1 xb1 m1 l1 yb1 m1 l1 n1 n1 xc4 yc4 | za0 zb0 m0 l0 n0 zc2 za1 zb1 m1 l1 n1 zc4 q1 B1 m7 l7 q2 n7 B2 16 l9 B3 B4 10 s4 B5 34 t6 B6 60 B7 e1 B8 42 get r B9 late B10 1 | sum600010000 p2998q2998p2999q2999"));
+}

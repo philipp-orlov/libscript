@@ -451,6 +451,25 @@ void performAwait(VM& vm, JSValue promise, JSValue generator, JSValue result, st
     }
 }
 
+}  // namespace
+
+bool fulfillsAsItIs(VM& vm, JSValue v) { return !isObject(v) || noThen(vm, asObject(v)); }
+
+bool awaitedAtOnce(VM& vm, JSValue v, JSValue* result)
+{
+    if (fulfillsAsItIs(vm, v)) {
+        *result = v;
+        return true;
+    }
+    PromiseData* d = dataOf(v);
+    if (!d || d->state != PromiseData::Fulfilled || !promisePristine(vm, v))
+        return false;
+    *result = d->result;
+    return true;
+}
+
+namespace {
+
 /// `Promise.resolve(v)`: v itself when it is a promise.
 JSValue promiseResolve(VM& vm, JSValue v)
 {
@@ -1132,7 +1151,17 @@ void asyncStep(VM& vm, JSValue generator, JSValue promise, int mode, JSValue sen
 {
     JSValue out;
     bool done;
-    if (!vm.resumeRaw(generator, mode, sent, &out, &done)) {
+    // The frame this resumes, when no frame is under it: its next `await` may go on in place (`awaitInPlace`).
+    struct JobFrame
+    {
+        VM& vm;
+        Frame* const outer;
+        ~JobFrame() { vm.jobFrame = outer; }
+    } jobFrame{vm, vm.jobFrame};
+    vm.jobFrame = vm.frameTop == vm.frameBase ? vm.frameTop : nullptr;
+    const bool ok = vm.resumeRaw(generator, mode, sent, &out, &done);
+    vm.jobFrame = jobFrame.outer;
+    if (!ok) {
         JSValue e = takeException(vm);
         rejectPromise(vm, promise, e);
         release(e);

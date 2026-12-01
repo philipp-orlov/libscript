@@ -281,7 +281,8 @@ struct VM : EngineRuntime
             return;
         if (runningJobs_ && zctCount() < zctLimit_) {  // (the table at the end of the jobs)
             // Between jobs: the young cells only, so that what no frame holds is freed at once again.
-            collectYoungAtHost();
+            if (youngTop_ != youngBase_)
+                collectYoungAtHost();
             return;
         }
         scanZct();
@@ -662,7 +663,8 @@ struct VM : EngineRuntime
     /// What a generator function's call makes: an object holding the registers of the call. Owned.
     /// Compile the body of a stub (`CodeBlock::kLazy`) if `c` is one; false, with the exception thrown, when that fails.
     bool ensureCompiled(CodeBlock* c);
-    JSValue makeGenerator(JSFunction* fn, JSValue thisValue, const JSValue* args, std::uint32_t argc);
+    /// `awaited`: the caller's next instruction is an `await` of the result (`startAsync`).
+    JSValue makeGenerator(JSFunction* fn, JSValue thisValue, const JSValue* args, std::uint32_t argc, bool awaited = false);
     /// `next`, `throw` and `return` (mode 0, 1, 2) of a generator: an owned iterator result, or the exception sentinel.
     JSValue resumeGenerator(JSValue generator, int mode, JSValue sent);
     /// Compile `source` as a program and run it on the global object: `eval` and `new Function`. An owned result, or the
@@ -867,7 +869,7 @@ struct VM : EngineRuntime
     std::size_t runJobs();
     /// `resumeGenerator` without the result object: `*out` is the value (owned), `*done` whether it returned.
     /// `rawResult`, when given, receives the iterator result a `yield*` passes on as it is (owned), and `*out` is then unset.
-    JSValue startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, std::uint32_t argc);
+    JSValue startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, std::uint32_t argc, bool awaited = false);
     bool resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool* done, JSValue* rawResult = nullptr);
     /// What a generator'"'"'s `return(v)` throws at the `yield` it waits in, so that `finally` blocks run and `catch` blocks do
     /// not; `returnValue` is `v`. Both owned.
@@ -879,6 +881,8 @@ struct VM : EngineRuntime
     JSValue becameGenerator = JSValue::undefined();
     /// Whether the last suspension of a generator frame was an `await` rather than a `yield`.
     bool suspendedOnAwait = false;
+    /// The frame of an async function that a job resumed with no frame under it, while it runs (`awaitInPlace`).
+    Frame* jobFrame = nullptr;
 
 private:
     friend struct JSObject;

@@ -1535,6 +1535,25 @@ JSValue newGenerator(VM& vm, JSFunction* f, CodeBlock* c, JSObject* proto)
     return keep.take();
 }
 
+}  // namespace
+
+bool awaitsResult(const Ins* next, std::uint32_t dst) noexcept { return next->opcode() == Op::Await && next->b == dst; }
+
+namespace {
+
+/// An `await` that goes on at once: a job resumed this frame with no frame under it, no other job waits, and what it
+/// awaits needs nothing of the program's to be fulfilled (`awaitedAtOnce`). The job that would resume the frame would be
+/// the next to run, with nothing between that the program could see, so the value goes to its register here.
+template <bool Def>
+bool awaitInPlace(VM& vm, Frame* fr, const Ins* ins)
+{
+    JSValue v;
+    if (fr != vm.jobFrame || !vm.jobs.empty() || vm.asyncContextUsed || !bi::awaitedAtOnce(vm, fr->R[ins->b], &v))
+        return false;
+    copyReg<Def>(fr->R[ins->a], v);
+    return true;
+}
+
 /// `yield` and `await`: the frame `fr` stops after `ins`, and what it yields (owned) goes to whoever resumed it.
 template <bool Def>
 JSValue suspendFrame(VM& vm, Frame* fr, const Ins* ins)
@@ -3656,7 +3675,7 @@ do_call: {
         FAIL();
     }
     if (c->flags & CodeBlock::kGenerator) [[unlikely]] {
-        JSValue made = vm.makeGenerator(f, R[base + 1], &R[base + 2], argc);
+        JSValue made = vm.makeGenerator(f, R[base + 1], &R[base + 2], argc, awaitsResult(fr->pc, ins->a));
         if (made.isException())
             FAIL();
         SET(ins->a, made);
@@ -4069,6 +4088,8 @@ L_IterClose: {
     NEXT();
 }
 L_Await:
+    if (awaitInPlace<Def>(vm, fr, ins))
+        NEXT();
 L_YieldDelegate:
 L_Yield:
     return suspendFrame<Def>(vm, fr, ins);
@@ -4697,6 +4718,8 @@ JSValue jitSuspend(VM& vm, std::uint32_t index)
 {
     Frame* fr = vm.frameTop - 1;
     const Ins* ins = fr->code->code.data() + index;
+    if (ins->opcode() == Op::Await && (vm.deferred ? awaitInPlace<true>(vm, fr, ins) : awaitInPlace<false>(vm, fr, ins)))
+        return JSValue::raw(kStepFall);
     return vm.deferred ? suspendFrame<true>(vm, fr, ins) : suspendFrame<false>(vm, fr, ins);
 }
 
@@ -5732,11 +5755,11 @@ bool VM::ensureCompiled(CodeBlock* c)
     return true;
 }
 
-JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args, std::uint32_t argc)
+JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args, std::uint32_t argc, bool awaited)
 {
     CodeBlock* c = f->code;
     if ((c->flags & CodeBlock::kAsync) && !(c->flags & CodeBlock::kAsyncGen))
-        return startAsync(f, thisValue, args, argc);
+        return startAsync(f, thisValue, args, argc, awaited);
     // The generator's prototype is read once the parameters have been worked out, and falls back to its realm's.
     JSObject* fallback = (c->flags & CodeBlock::kAsyncGen) ? protos.asyncGenerator : protos.generator;
     JSValue self0 = thisValue;
@@ -5816,10 +5839,20 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
 }
 
 /// A call of an async function. Its body runs in an ordinary frame, which becomes a generator if it comes to an `await`.
-JSValue VM::startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, std::uint32_t argc)
+JSValue VM::startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, std::uint32_t argc, bool awaited)
 {
     CodeBlock* c = f->code;
     JSValue* R = stackTop;
+    // Called from the job's frame, which awaits the result next and does nothing else before: an `await` of this frame
+    // that goes on in place (`awaitInPlace`) is the job that frame would wait for, run at once.
+    struct JobFrame
+    {
+        VM& vm;
+        Frame* const outer;
+        ~JobFrame() { vm.jobFrame = outer; }
+    } keepJobFrame{*this, jobFrame};
+    if (awaited && jobFrame && jobFrame == frameTop - 1)
+        jobFrame = frameTop;
     if (frameTop >= frameLimit || R + c->nregs + 8 > stackEnd || nativeStackLow()) {
         throwError(ErrorCode::StackOverflow, "Maximum call stack size exceeded");
         return bi::asyncStarted(*this, JSValue::undefined(), JSValue::exception());
@@ -5844,6 +5877,10 @@ JSValue VM::startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, st
         scanAtHost();
     const JSValue generator = becameGenerator;
     becameGenerator = JSValue::undefined();
+    // Only the `await` sees the promise of a call it follows. A value that would fulfill that promise as it is goes to
+    // the `await` in its place, and no promise is made: the `await` of either takes one job.
+    if (awaited && generator.isUndefined() && !result.isException() && bi::fulfillsAsItIs(*this, result))
+        return result;
     return bi::asyncStarted(*this, generator, result);
 }
 

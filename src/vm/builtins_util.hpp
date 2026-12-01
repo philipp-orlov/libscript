@@ -287,6 +287,12 @@ PromiseLayout promiseLayout();
 bool promiseLetGo(NativeState* state, JSValue out[2]) noexcept;
 /// The resolve or reject function of the constructor's pair of the new promise `promise`, owned.
 JSValue resolverCellOf(VM& vm, JSValue promise, int which);
+/// Whether a promise resolved with `v` is fulfilled with it and nothing of the program's runs: `v` is no object, or a
+/// plain object with no `then` (`noThen`).
+bool fulfillsAsItIs(VM& vm, JSValue v);
+/// Whether an `await` of `v` is fulfilled one job later with nothing of the program's run for it: `fulfillsAsItIs`, or
+/// `v` is a fulfilled promise that `promisePristine` holds for. `*result` is what the `await` gives, not owned.
+bool awaitedAtOnce(VM& vm, JSValue v, JSValue* result);
 /// -1 not a promise, 0 pending, 1 fulfilled, 2 rejected; `*result` is the outcome, not owned.
 int promiseStateOf(JSValue promise, JSValue* result);
 /// Whether a reaction was ever put on the promise (true for a value that is not one).

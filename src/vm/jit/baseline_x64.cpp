@@ -2382,10 +2382,12 @@ private:
         bool i32 = false;  ///< an int32 in integer register `xreg` (the loop reads and stores int32 variables there)
     };
     std::vector<LoopPromo> loopPromos_;
-    /// The assembler's spare registers given to promotions so far; the last four spare integer registers are theirs
-    /// (the first ones are in the pool of the typed variables, opt_analysis.cpp).
+    /// The assembler's spare registers given to promotions so far. The integer ones are the two between the pool of the
+    /// typed variables (R16 to R18, opt_analysis.cpp) and R21, R22, which a call gives back as it got them. (Four from
+    /// R17 on, as it was, took R17 and R18 from a variable that lives across the loop.)
     int intPromos = 0, doublePromos = 0;
-    static constexpr int kIntPromoRegs = Asm::kExtraGpr >= 6 ? 4 : 0;
+    static constexpr int kIntPromoRegs = Asm::kExtraGpr >= 7 ? 2 : 0;
+    static_assert(Asm::kExtraGpr < 7 || 16 + Asm::kExtraGpr - 2 - kIntPromoRegs > 18, "a promotion in a register of the variables' pool");
     /// The promoted value into xmm`x`, and from it.
     void promoLoad(int x, const LoopPromo& lp)
     {

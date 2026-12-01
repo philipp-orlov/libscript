@@ -146,6 +146,8 @@ TEST(aSmallPayloadTakesASixtyFourByteBlock)
     CHECK_EQ(least, std::uintptr_t(64));
     for (std::uintptr_t p : at)
         f.vm.freePayload(reinterpret_cast<void*>(p), 40);
+}
+
 TEST(leanVecIsAVectorInOnePointer)
 {
     using script::internal::LeanVec;

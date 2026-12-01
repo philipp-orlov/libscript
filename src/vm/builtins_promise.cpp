@@ -75,7 +75,7 @@ struct PromiseData : NativeState
     std::uint32_t pairsUsed = 0;
     JSValue result = JSValue::undefined();
     Reaction first;  ///< most promises have one; the ones after it are in `more`
-    std::vector<Reaction> more;
+    std::vector<Reaction>* more = nullptr;  ///< made for the second reaction; gone when they run
     /// The async context of the reaction that settles this promise (the `then` that made it, or the last `await` of
     /// the async function it is the result of), owned; set only once a host has set a context (`asyncContextUsed`).
     /// Here rather than in the reaction: the cell has room, and the reaction stays small.
@@ -84,9 +84,11 @@ struct PromiseData : NativeState
     void add(Reaction r)
     {
         r.set = true;
-        if (first.set)
-            more.push_back(std::move(r));
-        else
+        if (first.set) {
+            if (!more)
+                more = new std::vector<Reaction>();
+            more->push_back(std::move(r));
+        } else
             first = std::move(r);
     }
     /// (The reactions' handles let go of their values as members; `clear_` is for an object that stays.)
@@ -94,6 +96,7 @@ struct PromiseData : NativeState
     {
         release(result);
         release(reactionContext);
+        delete more;
     }
     void clear(VM&) noexcept override { clear_(); }
     void clear_() noexcept
@@ -103,7 +106,8 @@ struct PromiseData : NativeState
         release(reactionContext);
         reactionContext = JSValue::undefined();
         first = Reaction();
-        more.clear();
+        delete more;
+        more = nullptr;
     }
     void values(Vec<JSValue>& out) const override
     {
@@ -116,8 +120,9 @@ struct PromiseData : NativeState
             out.push_back(r.onRejected.get());
         };
         push(first);
-        for (const Reaction& r : more)
-            push(r);
+        if (more)
+            for (const Reaction& r : *more)
+                push(r);
     }
 };
 
@@ -143,15 +148,15 @@ JSValue reactionContextOf(JSValue derived)
 Shape* promiseRootFor(VM& vm, JSObject* proto)
 {
     if (proto != vm.protos.promise)
-        return vm.rootShapeFor(proto, 3);
+        return vm.rootShapeFor(proto, JSObject::kPromiseSlots);
     if (!vm.promiseRoot)
-        vm.promiseRoot = vm.rootShapeFor(proto, 3);
+        vm.promiseRoot = vm.rootShapeFor(proto, JSObject::kPromiseSlots);
     return vm.promiseRoot;
 }
 
 JSValue newPromiseObject(VM& vm, JSObject* proto = nullptr)
 {
-    constexpr std::uint8_t aux = 3;
+    constexpr std::uint8_t aux = JSObject::kPromiseSlots;
     auto* o = static_cast<JSObject*>(
         vm.allocCell(JSObject::bytesFor(aux) + JSObject::kPromiseStateBytes, Kind::Object, ObjClass::Promise, aux));
     o->h.shape = promiseRootFor(vm, proto ? proto : vm.protos.promise)->id;
@@ -207,8 +212,8 @@ void settle(VM& vm, JSValue promise, PromiseData::State state, JSValue value)
         return;
     }
     const Reaction first = std::move(d->first);
-    std::vector<Reaction> more;
-    more.swap(d->more);
+    const std::unique_ptr<std::vector<Reaction>> more(d->more);
+    d->more = nullptr;
     d->first = Reaction();
     auto run = [&](const Reaction& r) {
         const bool fulfilled = state == PromiseData::Fulfilled;
@@ -216,8 +221,9 @@ void settle(VM& vm, JSValue promise, PromiseData::State state, JSValue value)
                         (r.job || fulfilled ? r.onFulfilled : r.onRejected).get(), r.derived.get(), value);
     };
     run(first);
-    for (const Reaction& r : more)
-        run(r);
+    if (more)
+        for (const Reaction& r : *more)
+            run(r);
 }
 
 /// Whether `p` is a promise with nothing on it, its prototype or its constructor that a `then` could notice: `constructor`,
@@ -1508,7 +1514,7 @@ PromiseLayout promiseLayout()
 bool promiseLetGo(NativeState* state, JSValue out[2]) noexcept
 {
     auto* d = static_cast<PromiseData*>(state);
-    if (d->first.set || d->more.capacity())
+    if (d->first.set || d->more)
         return false;
     out[0] = d->result;
     out[1] = d->reactionContext;

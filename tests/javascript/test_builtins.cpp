@@ -997,6 +997,59 @@ TEST(promiseExecutorRunsInPlace)
              std::string("fin inner 6 swapped 7 sub sub 4 p1 1 p2 e2 p3 3 p4 41 p5 5 p6 60 p9 9 p10 10 p10b 10 p11 11 p12 12 p13 13 p14 ReferenceError last 19999 10000 sum199990000"));
 }
 
+TEST(promiseKeepsPropertiesAndManyReactions)
+{
+    // A promise has no slots in its cell: its own properties go to a slot buffer. The reactions after the first are
+    // in a list made for the second. The expected text is what node and JSC print.
+    js::Context ctx;
+    ctx.eval(
+             "var log = []; "
+             "const L = s => log.push(s); "
+             "const p = new Promise(r => setR = r); "
+             "var setR; "
+             "p.a = 1; "
+             "p.b = 'two'; "
+             "p.c = [3]; "
+             "p.d = 4; "
+             "p.e = 5; "
+             "for (let i = 0; "
+             "i < 6; "
+             "i++) p.then(v => L('r' + i + v)); "
+             "p.then(null, null).then(v => L('pass' + v)); "
+             "p.finally(() => L('fin')); "
+             "L(Object.keys(p).join('') + p.a + p.b + p.c + p.d + p.e); "
+             "setR('!'); "
+             "const q = Promise.reject(new Error('no')); "
+             "q.x = 1; "
+             "for (let i = 0; "
+             "i < 4; "
+             "i++) q.catch(e => L('c' + i + e.message)); "
+             "q.then(() => L('never'), e => L('rej' + q.x)); "
+             "class MyP extends Promise {} const m = MyP.resolve(7); "
+             "m.tag = 't'; "
+             "m.then(v => L('my' + v + m.tag + (m.then(() => 0) instanceof MyP))); "
+             "let keep = []; "
+             "for (let i = 0; "
+             "i < 20000; "
+             "i++) { const z = Promise.resolve(i); "
+             "if (i % 5000 == 0) { z.k = i; "
+             "keep.push(z); "
+             "z.then(v => L('k' + v + z.k)); "
+             "z.then(v => L('K' + v)); "
+             "z.then(v => L('KK' + v)); "
+             "} else z.then(v => v); "
+             "} const w = Promise.withResolvers(); "
+             "w.promise.p1 = 1; "
+             "w.promise.then(v => L('w' + v + w.promise.p1)); "
+             "w.promise.then(v => L('W' + v)); "
+             "w.resolve('ok'); "
+             "p.then(v => L('late' + v)); ");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("log.join(' ')").toString(),
+             std::string("abcde1two345 r0! r1! r2! r3! r4! r5! fin c0no c1no c2no c3no rej1 my7ttrue k00 K0 KK0 k50005000 K5000 KK5000 "
+                         "k1000010000 K10000 KK10000 k1500015000 K15000 KK15000 wok1 Wok late! pass!"));
+}
+
 TEST(awaitGoesOnInPlaceInTheOrderOfJobs)
 {
     // An `await` in a frame a job resumed goes on in place when no other job waits and what it awaits is no object or a

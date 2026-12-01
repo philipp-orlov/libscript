@@ -272,7 +272,7 @@ void promiseNewInPlace(VM& vm, JSValue out[3], unsigned mask);
 void promiseSettleFirst(VM& vm, JSValue promise, JSValue value, bool reject);
 /// For compiled code that makes a promise itself (`Op::PromiseNew`): the words the state of a new one starts with,
 /// and its shape.
-inline constexpr unsigned kPromiseStateWords = 12;
+inline constexpr unsigned kPromiseStateWords = 9;
 std::uint32_t promiseCellImage(VM& vm, std::uint64_t words[kPromiseStateWords]);
 /// The shape of a resolve (`which` 0) or reject function, and in `*slots` the slot header they share (made now).
 std::uint32_t resolverCellImage(VM& vm, int which, void** slots);

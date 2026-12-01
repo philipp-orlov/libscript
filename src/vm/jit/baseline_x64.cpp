@@ -1978,7 +1978,7 @@ private:
     /// heap's current blocks have room and no collection is due; else the runtime's way for the whole instruction.
     void promiseNew(std::uint32_t i, const Ins& in)
     {
-        const std::size_t promiseBytes = JSObject::bytesFor(3) + JSObject::kPromiseStateBytes;
+        const std::size_t promiseBytes = JSObject::bytesFor(JSObject::kPromiseSlots) + JSObject::kPromiseStateBytes;
         if (!mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit || promiseBytes > mem::LocalHeap::kMaxSmall) {
             helperOp(i, &helperThunk<jitPromiseNew>);
             return;
@@ -1989,11 +1989,11 @@ private:
         h.shape = bi::promiseCellImage(vm_, words);
         h.cls = std::uint8_t(ObjClass::Promise);
         h.flags = cellflags::kYoung;
-        h.aux = 3;
+        h.aux = JSObject::kPromiseSlots;
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
         allocCellHere(promiseBytes, h, bad, false);
         a_.mov(mem(RAX, kObjSlots), 0);
-        const std::int32_t state = std::int32_t(JSObject::bytesFor(3));
+        const std::int32_t state = std::int32_t(JSObject::bytesFor(JSObject::kPromiseSlots));
         for (unsigned k = 0; k < bi::kPromiseStateWords; ++k) {
             const std::int64_t w = std::int64_t(words[k]);
             if (w >= INT32_MIN && w <= INT32_MAX) {
@@ -4456,7 +4456,7 @@ void Baseline::emit(std::uint32_t i)
         }
         Label& bad = slow(i, &helperThunk<jitPromiseSettle>);
         const bi::PromiseLayout l = bi::promiseLayout();
-        const std::int32_t base = std::int32_t(JSObject::bytesFor(3));
+        const std::int32_t base = std::int32_t(JSObject::bytesFor(JSObject::kPromiseSlots));
         Label plain, done;
         a_.mov(RAX, R(in.a));
         a_.mov(RCX, R(in.b));

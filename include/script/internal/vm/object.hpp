@@ -80,7 +80,9 @@ struct JSObject
     static constexpr std::size_t kHeaderBytes = 24;
     static std::size_t bytesFor(std::uint8_t inlineSlots) noexcept { return kHeaderBytes + 8u * inlineSlots; }
     /// Bytes after the slots in place of a promise, for its state (`embeddedState`).
-    static constexpr std::size_t kPromiseStateBytes = 96;
+    static constexpr std::size_t kPromiseStateBytes = 72;
+    /// A promise has no slots in place: a property of its own is rare, and goes to its slot buffer.
+    static constexpr std::uint8_t kPromiseSlots = 0;
     static constexpr std::size_t kRegExpStateBytes = 24;
     /// The native state an object keeps in its own cell, after its slots in place (a promise's, a RegExp's), or null.
     NativeState* embeddedState() noexcept

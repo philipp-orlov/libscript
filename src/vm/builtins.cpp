@@ -4008,18 +4008,38 @@ JSObject* VM::errorProto(ErrorCode code) const noexcept
 
 void VM::attachStack(JSObject* o)
 {
-    JSValue text = toStringValue(*this, toJSValue(o));
-    std::string header;
-    if (text.isException()) {
+    JSValue head = toStringValue(*this, toJSValue(o));
+    if (head.isException()) {
         clearException();
-        header = "Error";
-    } else {
-        header = toUtf8(static_cast<StringCell*>(text.asCell())->text());
-        release(text);
+        head = makeString(*this, std::string_view("Error"));
     }
+    // The frames `captureStack` shows from here: when they are those of the last error, their text is there already.
+    const std::size_t limit = stackTraceLimit();
+    std::size_t top = frameCount();
+    while (top > 1 && (frameBase[top - 1].code->flags & CodeBlock::kClassConstructor))
+        --top;
+    const std::size_t n = top < limit ? top : limit;
+    const auto place = [&](std::size_t k) {
+        const Frame& f = frameBase[top - 1 - k];
+        return f.pc ? std::uint64_t(f.pc - f.code->code.data()) + 1 : 0;
+    };
+    bool same = !stackSeenText.isUndefined() && stackSeen.size() == 1 + 2 * n && stackSeen[0] == limit;
+    for (std::size_t k = 0; same && k < n; ++k)
+        same = stackSeen[1 + 2 * k] == frameBase[top - 1 - k].code->uid && stackSeen[2 + 2 * k] == place(k);
+    if (!same) {
+        release(stackSeenText);
+        stackSeenText = JSValue::undefined();
+        stackSeen.assign(1 + 2 * n, limit);
+        for (std::size_t k = 0; k < n; ++k) {
+            stackSeen[1 + 2 * k] = frameBase[top - 1 - k].code->uid;
+            stackSeen[2 + 2 * k] = place(k);
+        }
+        stackSeenText = makeString(*this, std::string_view(captureStack(limit, nullptr)));
+    }
+    const JSValue text = fromValue(*this, ctx.concat(asString(head), asString(stackSeenText)));
+    release(head);
     Key k = internKey(std::string_view("stack"));
-    o->putOwn(*this, k, makeString(*this, std::string_view(header + captureStack(stackTraceLimit(), nullptr))),
-              attr::kWritable | attr::kConfigurable);
+    o->putOwn(*this, k, text, attr::kWritable | attr::kConfigurable);
     detail::decRef(k);
 }
 

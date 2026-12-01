@@ -733,6 +733,10 @@ struct VM : EngineRuntime
     JSValue typedCtors[16] = {};                 ///< the typed array constructors as made, by ElemKind
     /// `makeString`'s strings of one character below 256 (and, last, the empty one), each counted; undefined until made.
     JSValue smallStrings[257];
+    /// The frames `attachStack` described last (the limit, then the uid of the code and the place in it for each) and
+    /// the text for them: an error made again in the same place takes that text, joined to its own first line.
+    std::vector<std::uint64_t> stackSeen;
+    JSValue stackSeenText = JSValue::undefined();
     /// Short strings a match cut out of a text twice running (`bi::partOf`), each where a hash of its units puts it,
     /// so that the same text cut again is the same cell: no cell made, and one text held once. `recentTags` has the
     /// hash of the last part that came to each place, kept or not: a part is kept when it comes a second time, so

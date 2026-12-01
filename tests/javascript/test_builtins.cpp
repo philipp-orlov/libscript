@@ -1084,6 +1084,24 @@ TEST(builtinShortcutsKeepTheirResults)
              std::string("1,2,b,a x,y g,v 300 0 [{\"1\":\"y\",\"2\":\"x\",\"b\":1,\"a\":100},{\"y\":3},{\"g\":1,\"v\":2},{\"pre\":0,\"x\":1,\"y\":9},{\"1\":\"y\",\"2\":\"x\",\"b\":1,\"a\":2},{\"x\":1,\"y\":3}] 5 1 other 7 trap,other {\"1\":\"y\",\"2\":\"x\",\"x\":1,\"y\":3,\"b\":1,\"a\":2} false 3,4,5,x 2.5,3.5,s 1,2,3,4,5,6,7,8,9 1.5,2.5,3.5 false 2 8,9 0 true 3 1.5,2.5,3.5,7 3 a,b 18 own 1.00 3 1.4 -2 -0.00 100000000000000000000.00 0.0000010 123.456000000000003069544618483633 0.000 4503599627370496.0 0.5000000000000000000000 0.10000000000000000555112 123456789012345 1234567890123456 100000000000000000000 31 31 -16 0 123 12 NaN true 35 31 0 43 -1 true false 6 2 true true true true false"));
 }
 
+TEST(errorStackOfTheSamePlaceIsKept)
+{
+    // An error made again in the same place takes the text of the frames from the error before it. The first line, a
+    // change of Error.stackTraceLimit and another place still show.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(
+             "function mk(i) { return new Error('m' + i); } function deep(n, i) { return n ? deep(n - 1, i) : mk(i); } var "
+             "es = []; for (var i = 0; i < 4; i++) es.push(i == 2 ? deep(3, i) : mk(i)); var tail = function (s) { return "
+             "s.slice(s.indexOf('at ')); }; var lines = function (e) { return e.stack.split('at ').length; }; var r = "
+             "[es[0].stack.slice(0, 9), es[1].stack.slice(0, 9), tail(es[0].stack) === tail(es[1].stack), tail(es[0].stack) "
+             "=== tail(es[3].stack), tail(es[2].stack) !== tail(es[0].stack), lines(es[2]) - lines(es[0])]; "
+             "Error.stackTraceLimit = 1; r.push(lines(deep(5, 0))); Error.stackTraceLimit = 0; r.push(mk(9).stack); "
+             "Error.stackTraceLimit = 10; r.push(lines(mk(5)) === lines(es[0])); var own = mk(6); own.stack = 'own'; "
+             "r.push(own.stack, mk(7).stack.slice(0, 9)); class E2 extends Error { constructor(m) { super(m); } } "
+             "r.push(lines(new E2('x')) === lines(es[0]) - 1, new E2('x').stack.slice(0, 8)); r.join(' ')").toString(),
+             std::string("Error: m0 Error: m1 true true true 4 2 Error: m9 true own Error: m7 true Error: x"));
+}
+
 TEST(awaitGoesOnInPlaceInTheOrderOfJobs)
 {
     // An `await` in a frame a job resumed goes on in place when no other job waits and what it awaits is no object or a

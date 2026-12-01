@@ -1439,6 +1439,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
 
     // ---- ways in from the baseline code at loop heads: the frame is all written there ----
     std::vector<std::pair<std::uint32_t, std::uint32_t>> osr;
+    // The label each way in leaves by. They live until the epoch sites are written below: `ssaEpochSite` keeps the address.
+    std::vector<std::unique_ptr<Label>> entryBad;
     for (std::uint32_t b = 1; b < nb; ++b) {
         const ssa::Block& bl = g.blocks[b];
         if (!bl.reached || !bl.loopHeader || bl.noEntry)
@@ -1468,7 +1470,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 release(RDX);
             }
         std::vector<std::uint8_t> done(g.values.size(), 0);
-        Label bad;
+        Label& bad = *entryBad.emplace_back(std::make_unique<Label>());
         for (unsigned r = 0; r < nregs; ++r) {
             const std::uint32_t v = bl.nameIn[r];
             if (v == ssa::kNone || done[v])

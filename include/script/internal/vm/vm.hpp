@@ -733,6 +733,11 @@ struct VM : EngineRuntime
     JSValue typedCtors[16] = {};                 ///< the typed array constructors as made, by ElemKind
     /// `makeString`'s strings of one character below 256 (and, last, the empty one), each counted; undefined until made.
     JSValue smallStrings[257];
+    /// The array methods that call back, written in JavaScript (builtins_array.cpp): made at the first use, undefined
+    /// before. `callbackElements`: the elements the native loops of those methods have done, up to where the
+    /// JavaScript loops take over.
+    JSValue scriptCallbacks[10];
+    std::uint32_t callbackElements = 0;
     /// The frames `attachStack` described last (the limit, then the uid of the code and the place in it for each) and
     /// the text for them: an error made again in the same place takes that text, joined to its own first line.
     std::vector<std::uint64_t> stackSeen;

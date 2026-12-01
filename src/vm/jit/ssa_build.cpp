@@ -546,6 +546,8 @@ bool preferTier2(const CodeBlock& code, const VM& vm, const char** why)
         const char* e = std::getenv("SSA_PREFER");
         return e ? std::atoi(e) : 6;
     }();
+    if (code.flags & CodeBlock::kBuiltin)
+        return false;  // (its callee is whatever the program gives it: nothing to run in place)
     const std::uint32_t n = std::uint32_t(code.code.size());
     // The loops: header .. last back edge.
     std::vector<std::pair<std::uint32_t, std::uint32_t>> loops;

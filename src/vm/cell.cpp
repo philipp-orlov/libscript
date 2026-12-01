@@ -1585,6 +1585,10 @@ void VM::releaseRoots() noexcept
     }
     release(stackSeenText);
     stackSeenText = JSValue::undefined();
+    for (JSValue& v : scriptCallbacks) {
+        release(v);
+        v = JSValue::undefined();
+    }
     for (JSValue& v : recentParts) {
         release(v);
         v = JSValue::undefined();

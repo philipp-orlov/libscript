@@ -4,9 +4,11 @@
 // The Array.prototype methods that call back into the program, over any array-like: each element is asked for as the
 // language asks, so what a callback or a getter changes along the way is seen. Dense arrays are read directly.
 #include <algorithm>
+#include <cstdlib>
 
 #include "script/internal/stack_guard.hpp"
 #include "builtins_util.hpp"
+#include "script/internal/vm/compiler.hpp"
 
 namespace script {
 namespace internal {
@@ -180,7 +182,7 @@ JSValue arraySpeciesCreate(VM& vm, JSValue original, double length)
 namespace {
 
 /// forEach, map, filter, some, every, find, findIndex, findLast, findLastIndex: the kind is in `data`.
-NATIVE(arrayIterate)
+NATIVE(arrayIterateLoop)
 {
     UNUSED();
     if (self.isNullish())
@@ -307,7 +309,7 @@ NATIVE(arrayIterate)
     }
 }
 
-NATIVE(arrayReduce)
+NATIVE(arrayReduceLoop)
 {
     UNUSED();
     if (self.isNullish())
@@ -947,6 +949,259 @@ JSValue arraySortGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_
             return JSValue::exception();
     return o.take();
 }
+
+namespace {
+
+// What the methods written in JavaScript below call. A program cannot reach these functions.
+
+/// Whether the value is an array (no proxy, no `arguments`): a loop over its indexes reads it as the method must.
+NATIVE(scriptOwnElements)
+{
+    UNUSED();
+    return JSValue::boolean(argc > 0 && isArray(args[0]));
+}
+
+/// A new array of as many zeros as the array `args[0]` has elements, when `map` or `filter` of it makes a plain
+/// array; else undefined. Every place is there, so a store to one is a store to an own element.
+NATIVE(scriptFilledLike)
+{
+    UNUSED();
+    if (argc == 0 || !isArray(args[0]) || !arraySpeciesPristine(vm, args[0]))
+        return JSValue::undefined();
+    const std::uint32_t n = static_cast<JSArray*>(asObject(args[0]))->length;
+    JSArray* out = vm.newArray(vm.protos.array, 0, n);
+    for (std::uint32_t i = 0; i < n; ++i)
+        out->store[i] = JSValue::int32(0);
+    out->length = n;
+    out->repack();
+    return toJSValue(out);
+}
+
+/// The array `args[0]` that `scriptFilledLike` made, cut to `args[1]` elements.
+NATIVE(scriptCutTo)
+{
+    UNUSED();
+    auto* a = static_cast<JSArray*>(asObject(args[0]));
+    a->cutTo(vm, std::uint32_t(args[1].asInt32()));
+    retain(args[0]);
+    return args[0];
+}
+
+/// The method of kind `args[0]` as `arrayIterateLoop` does it, for `this` in `args[1]` and the arguments after it.
+NATIVE(scriptIterateSlow)
+{
+    UNUSED();
+    return arrayIterateLoop(vm, args[1], args + 2, argc - 2, reinterpret_cast<void*>(std::intptr_t(args[0].asInt32())));
+}
+
+/// `reduce` as `arrayReduceLoop` does it, for `this` in `args[0]` and the arguments after it.
+NATIVE(scriptReduceSlow)
+{
+    UNUSED();
+    return arrayReduceLoop(vm, args[0], args + 1, argc - 1, nullptr);
+}
+
+/// The methods that call back for each element, in JavaScript, for an array that is worth it (`takesScript`):
+/// compiled code runs the loop and the call of the callback, with no native frame between them (the native loop
+/// pays about 355 instructions for each element). A program never sees these functions: the native methods are what
+/// the array prototype has, and they hand a call on. Each does what the language says for an array and a callback
+/// without a `this` of its own; anything else goes back to the native loop. An element is read before it is asked
+/// for (`v !== void 0 || k in this`): for an object that is no proxy that is the same. `map` and `filter` write to
+/// places that are there (zeros), so no setter of a prototype is asked; a place `map` has no element for is
+/// deleted. The names `own`, `filled`, `cut`, `slow` and `slowReduce` are the natives above.
+const struct
+{
+    const char* name;
+    std::uint8_t helpers;  ///< a bit for each of own, filled, cut, slow, slowReduce that the text names
+    std::string_view text;
+} kArrayCallbacks[] = {
+    {"forEach", 9, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !own(this))
+        return slow(0, this, callback, thisArg);
+    const len = this.length;
+    for (let k = 0; k < len; k++) {
+        const v = this[k];
+        if (v !== void 0 || k in this)
+            callback(v, k, this);
+    }
+})JS"},
+    {"map", 10, R"JS(function (callback, thisArg = void 0) {
+    let out;
+    if (thisArg !== void 0 || typeof callback !== 'function' || (out = filled(this)) === void 0)
+        return slow(1, this, callback, thisArg);
+    const len = this.length;
+    for (let k = 0; k < len; k++) {
+        const v = this[k];
+        if (v !== void 0 || k in this)
+            out[k] = callback(v, k, this);
+        else
+            delete out[k];
+    }
+    return out;
+})JS"},
+    {"filter", 14, R"JS(function (callback, thisArg = void 0) {
+    let out;
+    if (thisArg !== void 0 || typeof callback !== 'function' || (out = filled(this)) === void 0)
+        return slow(2, this, callback, thisArg);
+    const len = this.length;
+    let to = 0;
+    for (let k = 0; k < len; k++) {
+        const v = this[k];
+        if ((v !== void 0 || k in this) && callback(v, k, this))
+            out[to++] = v;
+    }
+    return cut(out, to);
+})JS"},
+    {"some", 9, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !own(this))
+        return slow(3, this, callback, thisArg);
+    const len = this.length;
+    for (let k = 0; k < len; k++) {
+        const v = this[k];
+        if ((v !== void 0 || k in this) && callback(v, k, this))
+            return true;
+    }
+    return false;
+})JS"},
+    {"every", 9, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !own(this))
+        return slow(4, this, callback, thisArg);
+    const len = this.length;
+    for (let k = 0; k < len; k++) {
+        const v = this[k];
+        if ((v !== void 0 || k in this) && !callback(v, k, this))
+            return false;
+    }
+    return true;
+})JS"},
+    {"find", 9, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !own(this))
+        return slow(5, this, callback, thisArg);
+    const len = this.length;
+    for (let k = 0; k < len; k++) {
+        const v = this[k];
+        if (callback(v, k, this))
+            return v;
+    }
+})JS"},
+    {"findIndex", 9, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !own(this))
+        return slow(6, this, callback, thisArg);
+    const len = this.length;
+    for (let k = 0; k < len; k++) {
+        if (callback(this[k], k, this))
+            return k;
+    }
+    return -1;
+})JS"},
+    {"findLast", 9, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !own(this))
+        return slow(7, this, callback, thisArg);
+    for (let k = this.length - 1; k >= 0; k--) {
+        const v = this[k];
+        if (callback(v, k, this))
+            return v;
+    }
+})JS"},
+    {"findLastIndex", 9, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !own(this))
+        return slow(8, this, callback, thisArg);
+    for (let k = this.length - 1; k >= 0; k--) {
+        if (callback(this[k], k, this))
+            return k;
+    }
+    return -1;
+})JS"},
+    {"reduce", 17, R"JS(function (callback, initial = void 0) {
+    if (arguments.length < 2 || typeof callback !== 'function' || !own(this))
+        return arguments.length < 2 ? slowReduce(this, callback) : slowReduce(this, callback, initial);
+    const len = this.length;
+    let acc = initial;
+    for (let k = 0; k < len; k++) {
+        const v = this[k];
+        if (v !== void 0 || k in this)
+            acc = callback(acc, v, k, this);
+    }
+    return acc;
+})JS"},
+};
+
+/// Method `index` of `kArrayCallbacks` as a function the VM keeps. All are made at the first use of one, as stubs:
+/// nothing is parsed until a stub is called (`lazyBuiltin`).
+JSValue scriptCallback(VM& vm, std::size_t index)
+{
+    if (vm.scriptCallbacks[index].isUndefined()) {
+        static constexpr const char16_t* kNames[5] = {u"own", u"filled", u"cut", u"slow", u"slowReduce"};
+        const FastNative natives[5] = {scriptOwnElements, scriptFilledLike, scriptCutTo, scriptIterateSlow, scriptReduceSlow};
+        Box* boxes[5];
+        for (int i = 0; i < 5; ++i)
+            boxes[i] = vm.newBox(toJSValue(vm.newNativeFunction(vm.protos.function, natives[i], nullptr, nullptr, 0)));
+        const auto file = std::make_shared<const String>(u"<array>");
+        for (std::size_t m = 0; m < std::size(kArrayCallbacks); ++m) {
+            std::vector<std::u16string> names;
+            Box* given[5];
+            std::uint32_t n = 0;
+            for (int i = 0; i < 5; ++i)
+                if (kArrayCallbacks[m].helpers & (1 << i)) {
+                    names.emplace_back(kNames[i]);
+                    given[n++] = boxes[i];
+                }
+            CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, 2, names);
+            vm.scriptCallbacks[m] = toJSValue(vm.newFunction(vm.protos.function, code, given, n));
+            vm.releaseCode(code);  // the function has its own count
+        }
+        for (Box* box : boxes)
+            detail::decRef(reinterpret_cast<CellPtr>(box));
+    }
+    return vm.scriptCallbacks[index];
+}
+
+/// Whether the JavaScript loop takes a call: `self` is an array of `kScriptFrom` elements or more, `args[0]` is a
+/// function, and the native loops of this VM have done `kScriptAfter` elements before (a program that does little
+/// compiles nothing). `plainResult`: `map` and `filter`, which the JavaScript loop does when the result is a plain array.
+bool takesScript(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, bool plainResult)
+{
+    constexpr std::uint32_t kScriptFrom = 8, kScriptAfter = 4096;
+    if (argc == 0 || !isArray(self) || !isFunction(args[0]))
+        return false;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    // (For measurements and tests: SCRIPT_VM_SCRIPTCB=0 leaves every call to the native loops, 2 gives every call the
+    // JavaScript loop can do to it, whatever the length and from the first call.)
+    static const int mode = [] {
+        const char* e = std::getenv("SCRIPT_VM_SCRIPTCB");
+        return e ? e[0] - '0' : 1;
+    }();
+    if (mode == 0)
+        return false;
+    if (mode == 2)
+        return !plainResult || arraySpeciesPristine(vm, self);
+#endif
+    const std::uint32_t length = static_cast<JSArray*>(asObject(self))->length;
+    if (vm.callbackElements < kScriptAfter) {
+        vm.callbackElements += length < kScriptAfter ? length : kScriptAfter;
+        return false;
+    }
+    return length >= kScriptFrom && (!plainResult || arraySpeciesPristine(vm, self));
+}
+
+/// forEach, map, filter, some, every, find, findIndex, findLast, findLastIndex: the kind is in `data`.
+NATIVE(arrayIterate)
+{
+    const std::intptr_t kind = reinterpret_cast<std::intptr_t>(data);
+    if ((argc < 2 || args[1].isUndefined()) && takesScript(vm, self, args, argc, kind == 1 || kind == 2))
+        return vm.call(scriptCallback(vm, std::size_t(kind)), self, args, 1);
+    return arrayIterateLoop(vm, self, args, argc, data);
+}
+
+/// reduce, and with `data` reduceRight.
+NATIVE(arrayReduce)
+{
+    if (!data && argc >= 2 && takesScript(vm, self, args, argc, false))
+        return vm.call(scriptCallback(vm, 9), self, args, 2);
+    return arrayReduceLoop(vm, self, args, argc, data);
+}
+
+}  // namespace
 
 void installArrayCallbacks(VM& vm)
 {

@@ -33,6 +33,8 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
     interruptSet = &ctx.interruptSet;
     for (JSValue& v : smallStrings)
         v = JSValue::undefined();
+    for (JSValue& v : scriptCallbacks)
+        v = JSValue::undefined();
     for (JSValue& v : recentParts)
         v = JSValue::undefined();
     // 2^23 ids, eight bytes each, reserved once so that the table never moves.
@@ -262,7 +264,7 @@ std::string VM::captureStack(std::size_t limit, const JSFunction* skipTo) const
         while (top > 1 && (frameBase[top - 1].code->flags & CodeBlock::kClassConstructor))
             --top;
     }
-    for (std::size_t i = top; i-- > 0 && shown < shownMax; ++shown) {
+    for (std::size_t i = top; i-- > 0 && shown < shownMax;) {
         const Frame& f = frameBase[i];
         const CodeBlock* c = f.code;
         std::string name = c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()) : std::string();
@@ -290,15 +292,21 @@ std::string VM::captureStack(std::size_t limit, const JSFunction* skipTo) const
                     break;
                 // A function of another block run in place has its own name and file.
                 const CodeBlock* owner = s->callee ? s->callee : c;
-                std::string inName = owner->name ? toUtf8(static_cast<StringCell*>(owner->name)->text()) : std::string();
-                if (inName.empty())
-                    inName = "<anonymous>";
-                out += "\n    at " + inName + " (" + (owner->file ? toUtf8(*owner->file) : std::string()) + ":" + where(line) + ")";
-                ++shown;
+                // (A method of the engine written in JavaScript, `kBuiltin`, has no line here, as a native has none.)
+                if (!(owner->flags & CodeBlock::kBuiltin)) {
+                    std::string inName = owner->name ? toUtf8(static_cast<StringCell*>(owner->name)->text()) : std::string();
+                    if (inName.empty())
+                        inName = "<anonymous>";
+                    out += "\n    at " + inName + " (" + (owner->file ? toUtf8(*owner->file) : std::string()) + ":" + where(line) + ")";
+                    ++shown;
+                }
                 line = s->site < c->lines.size() ? c->lines[s->site] : 0;
             }
         }
+        if (c->flags & CodeBlock::kBuiltin)
+            continue;
         out += "\n    at " + name + " (" + (c->file ? toUtf8(*c->file) : std::string()) + ":" + where(line) + ")";
+        ++shown;
     }
     return out;
 }

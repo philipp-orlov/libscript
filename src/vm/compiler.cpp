@@ -5459,6 +5459,33 @@ void compileLazy(VM& vm, CodeBlock* stub)
 #endif
 }
 
+CodeBlock* lazyBuiltin(VM& vm, std::string_view text, std::shared_ptr<const String> file, std::string_view name,
+                       std::uint32_t length, std::uint16_t nparams, const std::vector<std::u16string>& upvalNames)
+{
+    Key nameKey = vm.internKey(name);
+    CodeBlock* block = vm.newCodeBlock(nameKey, length, false);
+    detail::decRef(nameKey);  // `newCodeBlock` took its own count
+    block->flags |= CodeBlock::kLazy | CodeBlock::kBuiltin | CodeBlock::kStrict;
+    block->file = std::move(file);
+    block->source = std::make_shared<const std::string_view>(text);
+    block->srcStart = 0;
+    block->srcEnd = std::uint32_t(text.size());
+    block->nparams = nparams;
+    // Baseline code at the first call: these are loops the whole program shares, and the native methods they stand in
+    // for had no time in the interpreter.
+    block->hotness = 0x40000000u;
+    auto info = std::make_unique<LazyInfo>();
+    for (std::size_t i = 0; i < upvalNames.size(); ++i) {
+        block->upvals.push_back(UpvalDesc{std::uint16_t(i), true});
+        info->upvalNames.push_back(upvalNames[i]);
+        info->upvalBits.push_back(1);
+    }
+    info->line = 1;
+    info->strictOuter = true;
+    block->lazy = info.release();
+    return block;
+}
+
 }  // namespace vm
 }  // namespace internal
 }  // namespace script

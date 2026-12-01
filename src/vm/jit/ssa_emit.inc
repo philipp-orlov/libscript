@@ -4344,7 +4344,8 @@ void Baseline::ssaCharCode(std::uint32_t i, JSFunction* f)
 CodeBlock* Baseline::ssaDirectCallee(std::uint32_t i) const
 {
     const Ins& in = code_->code[i];
-    if (ssaOn_ < 2 || in.opcode() != Op::Call || i >= code_->callProf.size() || !code_->callProf[i])
+    if (ssaOn_ < 2 || in.opcode() != Op::Call || i >= code_->callProf.size() || !code_->callProf[i] ||
+        (code_->flags & CodeBlock::kBuiltin))
         return nullptr;
     CodeBlock* C = vm_.codeByUid(code_->callProf[i]);
     if (!C || C->inlinedFrom || (!def_ && in.c > C->nparams) ||

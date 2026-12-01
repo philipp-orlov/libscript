@@ -132,6 +132,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
     if (!n || c->callProf.size() != n || c->prof.empty() || c->lines.size() != n || !c->evalScopes.empty() ||
         c->inlinedFrom || c->mergedFrom || c->inlineSites.empty() == deeper)
         return nullptr;
+    // (A method of the engine written in JavaScript calls what every program gives it: no one callee to take in.)
+    if (c->flags & CodeBlock::kBuiltin)
+        return nullptr;
     if (c->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
                     CodeBlock::kClassConstructor | CodeBlock::kProgram | CodeBlock::kDerived | CodeBlock::kLazy))
         return nullptr;

@@ -164,7 +164,7 @@ IVal Baseline::callerValue(std::uint32_t i, unsigned reg, std::size_t k, std::ui
 bool Baseline::inlineCall(std::uint32_t i, bool decideOnly)
 {
     const Ins& in = code_->code[i];
-    if (in.opcode() != Op::Call || inlineBase_ < 0)
+    if (in.opcode() != Op::Call || inlineBase_ < 0 || (code_->flags & CodeBlock::kBuiltin))
         return false;
     if (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed))
         return false;

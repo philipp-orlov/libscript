@@ -270,6 +270,9 @@ struct CodeHead
         kInferredName = 65536,  ///< a class without a name of its own: `name` is what it was assigned to, and the error of a call without `new` leaves it out
         kSmall = 131072,  ///< the memory is a `CodeHead` only (a stub of an image that has had one function at most)
         kArgCount = 32768,  ///< reads `arguments.length` and nothing else of `arguments`: the frame's count (`Op::ArgCount`)
+        /// Part of the engine, written in JavaScript (the loop of an array method that calls back): a stack shows no
+        /// frame for it, and the optimizing tiers take no one callee for its calls.
+        kBuiltin = 262144,
     };
 
     std::uint32_t refs = 1;

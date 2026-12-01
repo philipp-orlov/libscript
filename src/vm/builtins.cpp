@@ -4018,7 +4018,9 @@ void VM::attachStack(JSObject* o)
     std::size_t top = frameCount();
     while (top > 1 && (frameBase[top - 1].code->flags & CodeBlock::kClassConstructor))
         --top;
-    const std::size_t n = top < limit ? top : limit;
+    std::size_t n = 0;  // the frames looked at for `limit` shown ones (`captureStack` shows none for `kBuiltin`)
+    for (std::size_t shown = 0; n < top && shown < limit; ++n)
+        shown += !(frameBase[top - 1 - n].code->flags & CodeBlock::kBuiltin);
     const auto place = [&](std::size_t k) {
         const Frame& f = frameBase[top - 1 - k];
         return f.pc ? std::uint64_t(f.pc - f.code->code.data()) + 1 : 0;

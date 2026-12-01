@@ -1363,6 +1363,26 @@ void JSArray::resize(VM& vm, std::uint32_t newLength)
         release(store[i]);
 }
 
+void JSArray::cutTo(VM& vm, std::uint32_t newLength)
+{
+    resize(vm, newLength);
+    if (!ownsElems() || capacity / 2 < length)
+        return;
+    if (length <= kSmall) {
+        std::memcpy(small, store, 8u * length);
+        freeStore(vm);
+        store = small;
+        capacity = kSmall;
+        return;
+    }
+    auto* fresh = static_cast<JSValue*>(vm.allocPayload(8u * (std::size_t(length) + 1)));
+    fresh[0] = JSValue::raw(0);
+    std::memcpy(fresh + 1, store, 8u * length);
+    freeStore(vm);
+    store = fresh + 1;
+    capacity = length;
+}
+
 void JSArray::closeGap(VM& vm, std::uint32_t from, std::uint32_t count) noexcept
 {
     if (from || !ownsElems()) {

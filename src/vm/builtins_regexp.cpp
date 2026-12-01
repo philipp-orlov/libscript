@@ -323,7 +323,7 @@ bool runExec(VM& vm, RegExpData* d, StringView s, std::size_t start, Match* out)
 /// part is copied and not looked up among the interned strings: what a match cuts out of a text is seldom a text seen
 /// before, and the look costs more than the copy. A long part that is a good share of the text points into it
 /// (`makeSubstring`), so a small part never keeps a large text alive.
-JSValue partOf(VM& vm, JSValue whole, StringView s, std::size_t from, std::size_t count)
+inline JSValue partOf(VM& vm, JSValue whole, StringView s, std::size_t from, std::size_t count)
 {
     if (count == s.size()) {
         retain(whole);
@@ -332,7 +332,7 @@ JSValue partOf(VM& vm, JSValue whole, StringView s, std::size_t from, std::size_
     if (count <= 1)
         return makeString(vm, s.substr(from, count));
     if (count < ContextImpl::kSliceLength || count * 4 < s.size())
-        return fromValue(vm, vm.ctx.fresh(s.substr(from, count)));
+        return JSValue::cell(vm.ctx.newString(s.substr(from, count)));  // (a new cell has the one count the value carries)
     return makeSubstring(vm, whole, from, count);
 }
 
@@ -1316,8 +1316,7 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
             total = total - (me - ms) + with.size();
             at = me == ms ? advance(s, me, unicode) : me;
         }
-        if (!writeLastIndex(vm, o, 0))
-            return JSValue::exception();
+        // (`lastIndex` is 0 since the start: nothing of the program ran.)
         if (!count) {
             retain(textValue);
             return textValue;
@@ -1334,7 +1333,10 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
         for (std::size_t i = 0; i < count; ++i) {
             std::memcpy(out, s.data() + copied, (spans[i].from - copied) * sizeof(Char));
             out += spans[i].from - copied;
-            std::memcpy(out, with.data(), with.size() * sizeof(Char));
+            if (with.size() == 1)
+                *out = with[0];
+            else
+                std::memcpy(out, with.data(), with.size() * sizeof(Char));
             out += with.size();
             copied = spans[i].to;
         }

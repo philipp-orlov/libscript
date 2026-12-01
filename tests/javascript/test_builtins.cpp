@@ -756,7 +756,8 @@ TEST(regexpResultsAndPlainRegExpPaths)
 {
     // What a match cuts out of a text: the whole text is the same string, a part is equal to a literal and usable as a
     // name. matchAll, replace with /g, split and test on a plain RegExp, a subclass and a replaced exec. A program that
-    // has two known units at one place after its start, on subjects that end and begin in them. The output is JSC's.
+    // has two known units at one place after its start, on subjects that end and begin in them. Texts of digits as
+    // numbers. The output is JSC's.
     CHECK_EQ(run(R"JS(var log = [];
 const line = 'GET /api/users/1000/posts?limit=10&offset=7 HTTP/1.1';
 const reA = /^(\w+) (\S+) HTTP\/(\d)\.(\d)$/, reB = /\/users\/(\d+)/, reC = /[&?]offset=(\d+)/;
@@ -797,8 +798,10 @@ const ip = Object.getPrototypeOf('a'.matchAll(/a/g)); const keepNext = ip.next; 
 for (let k = 0; k < 40; k++) { if (k === 20) ip.next = function () { calls++; return keepNext.call(this); }; for (const x of 'a1b2'.matchAll(/\d/g)) sum += +x[0]; } ip.next = keepNext; log.push(sum, calls);
 const keep = RegExp.prototype.exec; let patched = 0; RegExp.prototype.exec = function (t) { patched++; return keep.call(this, t); };
 log.push([...'a1b2'.matchAll(/\d/g)].length, 'a1'.replace(/\d/g, 'x'), /\d/.test('5'), 'a1b'.split(/\d/).length, patched); RegExp.prototype.exec = keep;
+log.push(+'007', +'123456789012345', +'1234567890123456', +' 12 ', +'', +'12a', +'0x10', +'1e3', +'-5', +'٣', Number('000000000000000000012'));
+log.push(String.prototype.match.call(1234, /2(3)/)[1], String.prototype.search.call({ toString() { return 'xyz'; } }, /z/), 'a1b2'.match(/\d/g).join(), 'abc'.match(/z/g), 'abc'.match(/z/), 'abc'.search(/c/), 'x'.match(/(?:)/g).length);
 log.join(' '))JS"),
-             std::string("true true 5 6 /api/users/1000/posts?limit=10&offset=7 11 0 true  5 sw 1000 true string 3 100 true k=vv 70 ; true  7  1,2 1,2 7 10@32,7@42,1@49,1@51 20 1000,10,7,1,1 0,1,2,3 0,1,3,4 0,1,2,3,4 TypeError [object RegExp String Iterator] 1 22 true true 5 2.5 4 30 0 5 12 2 0 1 sub sub 1 2 0 2 GET /api/users/#/posts?limit=#&offset=# HTTP/#.# -a-b-c- 8  b true a true 80 a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t ayybyy acac 0 b aba a[b]a[b] a$1a$1 abab ccab [\"GET\",\"/api/users/1000/posts?limit=10&offset=7\",\"HTTP/1.1\"] [\"a\",\"1\",\"b\",\"2\",\"c\"] [\"a\",\"1\",null,\"b\"] [\"a\",\"b\",\"c\"] [\"\"] [] [\"a\",\"b\"] 3 true [\"a\",\"b\"] [] [\"x\",\"y\",\"a\",\"b\"] true 2 false 0 true 2 false 0 false 0 false true true 34,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,64,8,-1,-1,0,-1,-1,2,-1,-1,-1,-1,18,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,37,-1,19,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,37,-1,19,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,16,15,-1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,-1,-1,-1,-1,-1 601 721 60 2 ax true 2 9"));
+             std::string("true true 5 6 /api/users/1000/posts?limit=10&offset=7 11 0 true  5 sw 1000 true string 3 100 true k=vv 70 ; true  7  1,2 1,2 7 10@32,7@42,1@49,1@51 20 1000,10,7,1,1 0,1,2,3 0,1,3,4 0,1,2,3,4 TypeError [object RegExp String Iterator] 1 22 true true 5 2.5 4 30 0 5 12 2 0 1 sub sub 1 2 0 2 GET /api/users/#/posts?limit=#&offset=# HTTP/#.# -a-b-c- 8  b true a true 80 a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t ayybyy acac 0 b aba a[b]a[b] a$1a$1 abab ccab [\"GET\",\"/api/users/1000/posts?limit=10&offset=7\",\"HTTP/1.1\"] [\"a\",\"1\",\"b\",\"2\",\"c\"] [\"a\",\"1\",null,\"b\"] [\"a\",\"b\",\"c\"] [\"\"] [] [\"a\",\"b\"] 3 true [\"a\",\"b\"] [] [\"x\",\"y\",\"a\",\"b\"] true 2 false 0 true 2 false 0 false 0 false true true 34,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,64,8,-1,-1,0,-1,-1,2,-1,-1,-1,-1,18,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,37,-1,19,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,37,-1,19,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,16,15,-1,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,-1,-1,-1,-1,-1,-1,-1 601 721 60 2 ax true 2 9 7 123456789012345 1234567890123456 12 0 NaN 16 1000 -5 NaN 12 3 2 1,2   2 2"));
 }
 
 TEST(manyViewsOnOneBuffer)

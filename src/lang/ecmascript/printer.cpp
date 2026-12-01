@@ -11,6 +11,9 @@
 #include <cmath>
 #include <cstring>
 #include <thread>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #if defined(__linux__)
 #include <pthread.h>
 #include <sched.h>
@@ -1846,12 +1849,15 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
                 params.push_back(internal::fromUtf8(p));
         if (large)
             Node::largeTree(true);
+        internal::payload_cache::treeArena(true);
         try {
             tree = parser.parseModule(syntax, params);
         } catch (...) {
+            internal::payload_cache::treeArena(false);
             Node::largeTree(false);
             throw;
         }
+        internal::payload_cache::treeArena(false);
         Node::largeTree(false);
     }
     // The tree has its own copies of the names and the literals: the printer does not read the source.
@@ -1893,6 +1899,12 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
             ::pthread_setschedparam(::pthread_self(), SCHED_IDLE, &idle);
 #endif
             doomed.reset();
+            // What the tree held goes back to the system now, not at the next compile or collection: its blocks (the
+            // pool keeps some mapped for the next tree, without their pages) and what the allocator holds free.
+            internal::compilePool().trim();
+#if defined(__GLIBC__)
+            ::malloc_trim(0);
+#endif
         }).detach();
     return result;
 }

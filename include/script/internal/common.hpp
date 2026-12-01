@@ -94,6 +94,7 @@ struct Cache
     std::size_t bytes;
     bool registered;
     bool dead;
+    bool arena;  ///< `treeArena` is on
 };
 extern thread_local Cache t_cache;
 void* refill(std::size_t bytes);
@@ -107,6 +108,11 @@ void* takeLarge(std::size_t bytes);
 /// Hand what this thread's cache holds back to `payloadPool`, as a trim does.
 void flushThisThread() noexcept;
 void giveLarge(void* p, std::size_t bytes) noexcept;
+/// While on, this thread's small buffers come from regions of their own, carved in order; a region goes back to the
+/// system whole when the last buffer in it is freed (on any thread). For what a syntax tree owns, its names and its
+/// literals: taken from the pool, they were free again after the tree, but a slab of small blocks gives no pages back,
+/// and a process that had printed a source of 9 MB kept 30 MB of them resident. Turn it off when the tree is made.
+void treeArena(bool on) noexcept;
 }  // namespace payload_cache
 
 /// `mem::PoolAllocator` over `payloadPool`, with the thread's small cache in front.

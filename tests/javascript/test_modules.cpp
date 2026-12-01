@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "lang.hpp"
+#include "script/internal/common.hpp"
 #include "script/transpile.hpp"
 #include "tests/test_util.hpp"
 
@@ -597,6 +598,31 @@ TEST(aSourceGivenAwayPrintsTheSame)
     script::TranspileOptions o;
     o.form = script::TranspileOptions::Form::Function;
     CHECK_EQ(script::transpileOwned(source, "m.js", o).code, script::transpile(source, "m.js", o).code);
+}
+
+TEST(aTreesTextsComeFromARegionThatStartsAgain)
+{
+    using script::internal::String;
+    namespace cache = script::internal::payload_cache;
+    cache::treeArena(true);
+    auto* first = new String(u"a name of a tree, longer than what a string holds inside");
+    const void* at = first->data();
+    {
+        // What the thread frees meanwhile, it takes again.
+        const void* dropped = String(u"a text that the parser makes and drops").data();
+        CHECK(String(u"another text of the same size ........").data() == dropped);
+    }
+    cache::treeArena(false);
+    // A text made now is from the pool as always.
+    const String other(u"a text of the same length, when no tree is being made...");
+    CHECK(other.data() != at);
+    // The tree goes (on any thread, at any time): nothing is left in the region, and the next tree starts it again.
+    delete first;
+    cache::treeArena(true);
+    const auto* second = new String(u"a name of the next tree, as long as the first one was...");
+    CHECK(second->data() == at);
+    cache::treeArena(false);
+    delete second;
 }
 
 TEST(everyTestAgainThroughThePrinter)

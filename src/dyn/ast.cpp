@@ -32,6 +32,12 @@ struct NodeBlock
     std::atomic<std::uint32_t> live{kCarving};
 };
 
+/// The blocks of a large tree (`Node::largeTree`): large enough for the system's huge pages, so that a tree of
+/// hundreds of megabytes takes a page fault for each 2 MiB and not for each 4 KiB (a third of the time to parse a
+/// source of 9 MB went to those faults).
+constexpr std::size_t kLargeBytes = std::size_t(4) << 20;
+thread_local bool carveLarge = false;
+
 constexpr std::size_t kAlign = alignof(std::max_align_t) > alignof(Node) ? alignof(std::max_align_t) : alignof(Node);
 constexpr std::size_t kFirst = (sizeof(NodeBlock) + kAlign - 1) / kAlign * kAlign;
 /// A node's slot: the pointer to its block, then the node.
@@ -59,7 +65,7 @@ void release(NodeBlock* block, std::uint32_t count = 1, bool keep = true) noexce
     if (block->live.fetch_sub(count, std::memory_order_acq_rel) == count) {
         const std::size_t capacity = block->capacity;
         block->~NodeBlock();
-        if (keep) {
+        if (keep && capacity <= NodeBlock::kBytes) {
             Spare& s = spare;
             if (!s.data) {
                 s.data = block;
@@ -92,6 +98,7 @@ struct Carver
 {
     NodeBlock* block = nullptr;
     std::size_t used = 0;
+    std::size_t bytes = 0;  ///< the block's size
     std::uint32_t carved = 0;
     /// Moves on from the block: it now counts only the nodes it handed out.
     void retire() noexcept { release(block, NodeBlock::kCarving - carved); }
@@ -121,9 +128,11 @@ void* Node::operator new(std::size_t size)
     (void)size;
     // Nothing derives from Node, so every one is this size.
     Carver& c = carver;
-    if (!c.block || c.used + kSlot > NodeBlock::kBytes) {
+    if (!c.block || c.used + kSlot > c.bytes) {
         mem::SizeClassPool::Block raw;
-        if (Spare& s = spare; s.data) {
+        if (carveLarge) {
+            raw = compilePool().acquire(kLargeBytes);  // throws std::bad_alloc
+        } else if (Spare& s = spare; s.data) {
             raw = mem::SizeClassPool::Block{s.data, s.capacity};
             s.data = nullptr;
         } else {
@@ -135,6 +144,7 @@ void* Node::operator new(std::size_t size)
         c.block = new (raw.data) NodeBlock();
         c.block->capacity = raw.capacity;
         c.used = kFirst;
+        c.bytes = raw.capacity;
         c.carved = 0;
     }
     char* slot = reinterpret_cast<char*>(c.block) + c.used;
@@ -142,6 +152,17 @@ void* Node::operator new(std::size_t size)
     ++c.carved;
     *reinterpret_cast<NodeBlock**>(slot) = c.block;
     return slot + kHeader;
+}
+
+void Node::largeTree(bool on) noexcept
+{
+    carveLarge = on;
+    // The small trees that come next do not hold a large block.
+    Carver& c = carver;
+    if (!on && c.block && c.bytes > NodeBlock::kBytes) {
+        c.retire();
+        c.block = nullptr;
+    }
 }
 
 void Node::operator delete(void* p) noexcept

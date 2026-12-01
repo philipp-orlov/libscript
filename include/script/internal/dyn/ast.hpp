@@ -172,32 +172,36 @@ struct Node final
     /// A function's or class's text in the source, in bytes, for `Function.prototype.toString`; both 0 when unknown.
     std::uint32_t srcStart = 0;
     std::uint32_t srcEnd = 0;
-    bool computed = false;
+    /// The column (1-based, in bytes) of the token the parser was at when it made the node; a call's is where its
+    /// callee is named (a method's name), as JavaScriptCore reports it. 0: not known.
+    std::uint32_t col = 0;
+    std::uint32_t nameCol = 0;  ///< a member read: the column of the property's name, for a call of it
+    bool computed : 1;
     /// `__proto__: value` in an object literal, which sets the prototype rather than making a property.
-    bool setsProto = false;
-    bool isStatic = false;
-    bool prefix = false;
-    bool bindMethod = false;  ///< a Member: reading a method makes a bound method, as Python says
-    bool optional = false;  ///< `?.` member access or call, or `x?:` on a binding
-    bool namedExpr = false; ///< FunctionExpr written `function name() {}`: the name binds inside
-    bool readOnly = false;  ///< `readonly` property or `readonly T[]`
-    bool declared = false;  ///< ambient: `declare`, or a signature with no body
-    bool exported = false;  ///< `export`, which only means anything in a namespace
-    bool isAbstract = false;
-    bool isParamProp = false;  ///< a constructor parameter that declares a field
-    bool allocatesThis = false;  ///< ClassExpr: Python's way, where `self` exists before the base's `__init__` runs
-    bool isMethod = false;     ///< FunctionExpr: a method or accessor, or what runs a field: `super.x` means something
-    bool legacyOctal = false;  ///< NumberLit written as `017`: an error in strict code
-    bool isPrivate = false;    ///< a member named `#x`; an Identifier that is such a name
-    bool isGenerator = false;  ///< FunctionExpr: `function*`
-    bool isAsync = false;      ///< FunctionExpr, ArrowExpr: `async`; ForOf: `for await`
+    bool setsProto : 1;
+    bool isStatic : 1;
+    bool prefix : 1;
+    bool bindMethod : 1;  ///< a Member: reading a method makes a bound method, as Python says
+    bool optional : 1;  ///< `?.` member access or call, or `x?:` on a binding
+    bool namedExpr : 1; ///< FunctionExpr written `function name() {}`: the name binds inside
+    bool readOnly : 1;  ///< `readonly` property or `readonly T[]`
+    bool declared : 1;  ///< ambient: `declare`, or a signature with no body
+    bool exported : 1;  ///< `export`, which only means anything in a namespace
+    bool isAbstract : 1;
+    bool isParamProp : 1;  ///< a constructor parameter that declares a field
+    bool allocatesThis : 1;  ///< ClassExpr: Python's way, where `self` exists before the base's `__init__` runs
+    bool isMethod : 1;     ///< FunctionExpr: a method or accessor, or what runs a field: `super.x` means something
+    bool legacyOctal : 1;  ///< NumberLit written as `017`: an error in strict code
+    bool isPrivate : 1;    ///< a member named `#x`; an Identifier that is such a name
+    bool isGenerator : 1;  ///< FunctionExpr: `function*`
+    bool isAsync : 1;      ///< FunctionExpr, ArrowExpr: `async`; ForOf: `for await`
     /// FunctionExpr, ArrowExpr, ClassExpr: whether a call of `eval` is anywhere inside, 1 or 0 as the parser saw it;
     /// -1 for a node that did not come from the parser, which is answered by looking.
     std::int8_t evalInside = -1;
-    bool arrowExprBody = false;  ///< ArrowExpr: the body is an expression (the block holds its `return`)
+    bool arrowExprBody : 1;  ///< ArrowExpr: the body is an expression (the block holds its `return`)
     /// A parameter of a module's function that stands for an imported binding: a read is of the property
     /// `extra().strs[0]` of the namespace object it holds, and a write is an error.
-    bool importBinding = false;
+    bool importBinding : 1;
 
     String text;
     double number = 0;
@@ -225,11 +229,13 @@ struct Node final
             writeExtra().typeParams = std::move(params);
     }
 
-    explicit Node(NK k, std::uint32_t ln = 0) : kind(k), line(ln) {}
-    /// The column (1-based, in bytes) of the token the parser was at when it made the node; a call's is where its
-    /// callee is named (a method's name), as JavaScriptCore reports it. 0: not known.
-    std::uint32_t col = 0;
-    std::uint32_t nameCol = 0;  ///< a member read: the column of the property's name, for a call of it
+    /// (The flags are bit-fields, so that a node is 24 bytes smaller: a tree has a million. They get their values here.)
+    explicit Node(NK k, std::uint32_t ln = 0)
+        : kind(k), line(ln), computed(false), setsProto(false), isStatic(false), prefix(false), bindMethod(false),
+          optional(false), namedExpr(false), readOnly(false), declared(false), exported(false),
+          isAbstract(false), isParamProp(false), allocatesThis(false), isMethod(false), legacyOctal(false),
+          isPrivate(false), isGenerator(false), isAsync(false), arrowExprBody(false), importBinding(false)
+    {}
 
 private:
     std::unique_ptr<NodeExtra> extra_;
@@ -241,6 +247,9 @@ public:
     /// being a `malloc`; a block goes back when the last node in it does.
     static void* operator new(std::size_t size);
     static void operator delete(void* p) noexcept;
+    /// While on, this thread's nodes come from blocks of megabytes, which the system backs with huge pages: for the
+    /// tree of a large source. Turn it off when the tree is made.
+    static void largeTree(bool on) noexcept;
 };
 
 /// The column the parser is at, which each node it makes takes (0 outside parsing).

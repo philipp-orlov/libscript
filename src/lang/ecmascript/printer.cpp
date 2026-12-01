@@ -304,6 +304,9 @@ public:
                 statement(*s, true);
     }
     std::string take() { return std::move(out_); }
+    /// Room for the output of a source of `bytes`: about as long, and a text that grows by doubling is copied whole
+    /// each time (9 MB printed: 24 MB of pages written for the copies).
+    void reserve(std::size_t bytes) { out_.reserve(bytes); }
 
 private:
     // ---- output ----
@@ -1803,7 +1806,17 @@ TranspileResult transpile(std::string_view source, std::string_view name, const 
         for (const std::string& p : options.scriptParams)
             params.push_back(internal::fromUtf8(p));
     ModuleSyntax syntax;
-    NodePtr tree = parser.parseModule(syntax, params);
+    const bool large = source.size() >= kFreeApartBytes;
+    if (large)
+        Node::largeTree(true);
+    NodePtr tree;
+    try {
+        tree = parser.parseModule(syntax, params);
+    } catch (...) {
+        Node::largeTree(false);
+        throw;
+    }
+    Node::largeTree(false);
 #if SCRIPT_VM_LANG_TYPESCRIPT
     if (options.typescript)
         erase(*tree);
@@ -1823,6 +1836,7 @@ TranspileResult transpile(std::string_view source, std::string_view name, const 
     info.isAsync = syntax.topLevelAwait;
 
     Printer printer(options, result);
+    printer.reserve(source.size());
     printer.module(*tree, syntax);
     printer.finishRequires();
     result.code = printer.take();

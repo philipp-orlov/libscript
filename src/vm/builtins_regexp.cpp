@@ -27,8 +27,11 @@ struct RegExpText
 {
     std::uint32_t refs = 1;
     unsigned flags = 0;
+    /// Null for a literal's until it is first matched (`compile`): the parser has compiled the pattern once already, and a
+    /// program makes many literals that it never uses at its start.
     std::shared_ptr<const regex::Program> program;
     String source;
+    void compile();
     void release() noexcept
     {
         if (--refs == 0)
@@ -46,7 +49,12 @@ struct RegExpData : NativeState
     ~RegExpData() override { text->release(); }
     RegExpData(const RegExpData&) = delete;
     RegExpData& operator=(const RegExpData&) = delete;
-    const regex::Program& program() const noexcept { return *text->program; }
+    const regex::Program& program() const
+    {
+        if (!text->program) [[unlikely]]
+            text->compile();
+        return *text->program;
+    }
     const String& source() const noexcept { return text->source; }
     unsigned flags() const noexcept { return text->flags; }
 };
@@ -95,6 +103,14 @@ std::shared_ptr<const regex::Program> programFor(StringView source, unsigned fla
         r.program = program;
     }
     return program;
+}
+
+void RegExpText::compile()
+{
+    std::string error;
+    program = programFor(StringView(source), flags, error);
+    if (!program)  // (a pattern the parser took: this does not happen) one that matches nothing
+        program = programFor(StringView(u"(?!)"), 0, error);
 }
 
 std::shared_ptr<const regex::Program> programForShared(StringView source, unsigned flags, std::string& error)
@@ -1928,9 +1944,7 @@ JSValue newRegExpLiteral(VM& vm, JSValue pattern, JSValue flags)
     VM::RegExpLiteral& l = vm.regexpLiterals[((pattern.bits >> 4) ^ (flags.bits >> 6)) & 511];
     if (l.pattern.bits != pattern.bits || l.flags.bits != flags.bits) {
         unsigned bits = 0;
-        std::string error;
-        std::shared_ptr<const regex::Program> program;
-        if (!regex::parseFlags(asString(flags)->text(), bits) || !(program = programFor(asString(pattern)->text(), bits, error)))
+        if (!regex::parseFlags(asString(flags)->text(), bits))
             return newRegExp(vm, asString(pattern)->text(), asString(flags)->text());  // the error, as it would be
         retain(pattern);
         retain(flags);
@@ -1944,7 +1958,6 @@ JSValue newRegExpLiteral(VM& vm, JSValue pattern, JSValue flags)
         l.pattern = pattern;
         l.flags = flags;
         auto* made = new RegExpText();
-        made->program = std::move(program);
         made->source = String(asString(pattern)->text());
         made->flags = bits;
         l.text = std::shared_ptr<void>(made, [](void* t) { static_cast<RegExpText*>(t)->release(); });

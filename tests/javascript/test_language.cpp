@@ -5582,3 +5582,20 @@ return out.join('; ') + '; ' + A.name;
                          "TypeError: Cannot call a class constructor K without |new|; TypeError: Cannot call a class constructor without |new|; "
                          "TypeError: Cannot call a class constructor K without |new|; Cannot call a class constructor K without |new|; A"));
 }
+
+TEST(aRegExpLiteralIsCompiledWhenItIsFirstUsed)
+{
+    js::Context ctx;
+    // What does not match reads the literal as written; each way of matching compiles it then, once for all its objects.
+    CHECK_EQ(ctx.eval(R"js((function () {
+const make = () => /(?<year>\d{4})-(\d\d)/gy;
+const a = make(), b = make();
+const out = [a.source, a.flags, a.lastIndex, String(a), a.global, a.sticky, a === b, a instanceof RegExp];
+out.push(b.exec('2026-11')?.groups.year, b.lastIndex, a.test('x2026-11'), '2026-11 2025-01'.replace(/(\d+)-(\d+)/g, '$2/$1'));
+out.push('a1b22c'.split(/\d+/y).join('|'), 'aXbxc'.match(/x/gi).length, [...'k1k22'.matchAll(/k(\d+)/g)].map((m) => m[1]).join('+'), 'abc'.search(/c/));
+const copy = new RegExp(/[a-c]+/i);
+out.push(copy.exec('xxABCx')[0], /never used/.source.length);
+return out.join(',');
+})())js", "<test>").toString(),
+             std::string("(?<year>\\d{4})-(\\d\\d),gy,0,/(?<year>\\d{4})-(\\d\\d)/gy,true,true,false,true,2026,7,false,11/2026 01/2025,a|b|c,2,1+22,2,ABC,10"));
+}

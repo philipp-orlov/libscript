@@ -828,7 +828,7 @@ NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& script
         }
         std::vector<String> assigned;
         for (const NodePtr& st : body)
-            if (st)
+            if (st && findFixed_)
                 assignedNames(*st, assigned);
         NodePtr strict = makeNode(NK::ExprStatement, 1);
         strict->a = stringLiteral(ascii("use strict"), 1);
@@ -838,7 +838,7 @@ NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& script
             // bindings (a read before a `let` or `const` has run is still the error it should be).
             NodePtr list = makeNode(NK::ArrayLit, 1);
             for (ModuleSyntax::LocalExport& e : out.locals) {
-                if (e.fixed && std::find(assigned.begin(), assigned.end(), e.local) != assigned.end())
+                if (e.fixed && (!findFixed_ || std::find(assigned.begin(), assigned.end(), e.local) != assigned.end()))
                     e.fixed = false;
                 list->list.push_back(stringLiteral(e.exported, 1));
                 NodePtr getter = makeNode(NK::ArrowExpr, 1);

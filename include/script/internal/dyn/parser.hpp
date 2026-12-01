@@ -87,9 +87,13 @@ public:
     /// prints the source again (the bundler): the check compiles the pattern, case tables and all, and the program
     /// that runs the output checks it anyway. A file of 9 MB with some thousands of literals spent 5% there.
     void skipRegExpChecks() noexcept { checkRegExps_ = false; }
+    /// `parseModule` then does not look for the exports that never change (`ModuleSyntax::LocalExport::fixed`): none
+    /// is marked. For a caller that does not ask (the bundler): the look walks the whole tree once more.
+    void skipFixedExports() noexcept { findFixed_ = false; }
 
 private:
     bool checkRegExps_ = true;
+    bool findFixed_ = true;
     // ---- token plumbing ----
     void advance();
     bool at(Tok t) const noexcept { return cur_.type == t; }

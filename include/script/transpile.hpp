@@ -44,6 +44,9 @@ struct TranspileOptions
     /// bundle's list of modules). Line breaks inside literals stay as they are. Not used with `minify`. -1: the code of
     /// the function form starts at the left margin, as the function does.
     int indent = 0;
+    /// False: `info.exports` does not say which local exports never change (`fixed` is false for all). To find them
+    /// takes one more walk of the whole tree.
+    bool fixedExports = true;
 };
 
 struct TranspileResult

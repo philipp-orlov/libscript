@@ -2134,6 +2134,8 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
     {
         Parser parser(source, std::string(name), options.typescript);
         parser.skipRegExpChecks();
+        if (!options.fixedExports)
+            parser.skipFixedExports();
         std::vector<String> params;
         if (options.form == TranspileOptions::Form::Function)
             for (const std::string& p : options.scriptParams)

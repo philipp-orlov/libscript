@@ -243,6 +243,15 @@ bool Lexer::skipSpace()
             pos_ += 2;
             const std::size_t text = pos_;
             for (;;) {
+                // Most of a comment is plain text: one look at a table for each byte of it.
+                static const auto kPlain = [] {
+                    std::array<bool, 256> plain;
+                    plain.fill(true);
+                    plain[std::size_t('*')] = plain[std::size_t('\n')] = plain[std::size_t('\r')] = plain[0xE2] = false;
+                    return plain;
+                }();
+                while (pos_ < src_.size() && kPlain[static_cast<unsigned char>(src_[pos_])])
+                    ++pos_;
                 if (pos_ >= src_.size())
                     fail("unterminated comment");
                 if (src_[pos_] == '\n' || src_[pos_] == '\r') {

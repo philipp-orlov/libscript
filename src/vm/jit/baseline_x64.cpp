@@ -647,8 +647,11 @@ extern "C" CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, const std::uint6
     const bool deferred = (block[1] & 1) != 0;
     JSValue* const R = (vm->frameTop - 1)->R;
     const char* const sp = reinterpret_cast<const char*>(saved) + kSsaExitSave;
-    auto valueOf = [&](const std::uint64_t*& p) noexcept {
-        const std::uint64_t w = *p++;
+    // (The record's place is passed by value and stepped by `wordsOf`: one build read the register's number after a
+    // helper that stepped the place itself, and wrote the value to another register.)
+    auto wordsOf = [](const std::uint64_t* p) noexcept { return ((*p >> 16) & 0xFF) >= 6 ? 2u : 1u; };
+    auto valueOf = [&](const std::uint64_t* p) noexcept {
+        const std::uint64_t w = *p;
         const std::uint32_t loc = std::uint32_t(w >> 32);
         std::uint64_t bits = 0;
         switch ((w >> 16) & 0xFF) {
@@ -662,7 +665,7 @@ extern "C" CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, const std::uint6
             return JSValue::int32(std::int32_t(low));
         }
         case 5: std::memcpy(&bits, sp + loc, 8); break;
-        default: return JSValue::raw(*p++);
+        default: return JSValue::raw(p[1]);
         }
         // A double: every NaN becomes the canonical one.
         double d;
@@ -671,24 +674,18 @@ extern "C" CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, const std::uint6
     };
     const std::uint64_t* p = rec + 2;
     if (deferred) {
-        for (std::uint32_t k = 0; k < count; ++k) {
-            const std::uint32_t r = std::uint32_t(*p & 0xFFFF);
-            R[r] = valueOf(p);
-        }
+        for (std::uint32_t k = 0; k < count; ++k, p += wordsOf(p))
+            R[*p & 0xFFFF] = valueOf(p);
     } else {
-        for (std::uint32_t k = 0; k < count; ++k) {
-            const bool cell = ((*p >> 24) & 1) != 0;
-            const JSValue v = valueOf(p);
-            if (cell)
-                retain(v);
-        }
+        for (std::uint32_t k = 0; k < count; ++k, p += wordsOf(p))
+            if ((*p >> 24) & 1)
+                retain(valueOf(p));
         p = rec + 2;
-        for (std::uint32_t k = 0; k < count; ++k) {
+        for (std::uint32_t k = 0; k < count; ++k, p += wordsOf(p)) {
             const std::uint32_t r = std::uint32_t(*p & 0xFFFF);
-            const bool old = ((*p >> 24) & 2) != 0;
             const JSValue before = R[r];
             R[r] = valueOf(p);
-            if (old)
+            if ((*p >> 24) & 2)
                 release(before);
         }
     }

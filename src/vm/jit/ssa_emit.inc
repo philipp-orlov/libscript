@@ -848,6 +848,11 @@ void Baseline::ssaEdge(std::uint32_t from, std::uint32_t to, bool last)
 void Baseline::ssaStepJump(std::uint32_t b, std::uint32_t i)
 {
     const ssa::Block& bl = ssa_->blocks[b];
+    if (bl.succs.size() < 2) {
+        // A guard whose other way is not in this code: there is no edge for a taken jump, so the code leaves here.
+        a_.jmp(ssaExit(i));
+        return;
+    }
     const opt::Effects e = ssa::effects(*code_, i);
     std::vector<unsigned> reads(e.rd.begin(), e.rd.end());
     ssaAddHeld(i, reads);

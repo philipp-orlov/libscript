@@ -6,8 +6,8 @@
   <a href="https://github.com/philipp-orlov/libscript/actions/workflows/ci.yml"><img src="https://github.com/philipp-orlov/libscript/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-3b82f6" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-17-a855f7" alt="C++17">
-  <img src="https://img.shields.io/badge/first%20run-1.5%C3%97%20faster%20than%20JSC-22c55e" alt="First run: 1.5x faster than JavaScriptCore">
-  <img src="https://img.shields.io/badge/memory-4.7%C3%97%20less%20than%20JSC-14b8a6" alt="Memory: 4.7x less than JavaScriptCore">
+  <img src="https://img.shields.io/badge/first%20run-1.7%C3%97%20faster%20than%20JSC-22c55e" alt="First run: 1.7x faster than JavaScriptCore">
+  <img src="https://img.shields.io/badge/memory-5.5%C3%97%20less%20than%20JSC-14b8a6" alt="Memory: 5.5x less than JavaScriptCore">
   <img src="https://img.shields.io/badge/steady--state%20malloc-0-f472b6" alt="Steady-state malloc: 0">
   <img src="https://img.shields.io/badge/binary-5.5%20MB%2C%20all%20six%20languages-f59e0b" alt="Binary: 5.5 MB with all six languages">
 </p>
@@ -31,8 +31,8 @@ on a heap that looks the same after months of uptime. No .NET, no Node, no CPyth
 
 <table>
 <tr>
-<td align="center" width="25%"><h2>1.6× faster</h2><b>to the first result</b><br>than JavaScriptCore.<br><sub>No warm-up tax: ahead on 36 of 41 workloads.</sub></td>
-<td align="center" width="25%"><h2>4.7× less memory</h2><b>than JavaScriptCore</b>, at peak.<br><sub>Below it on 40 of 41 workloads, level on one,<br>and no growth over 1,000 iterations.</sub></td>
+<td align="center" width="25%"><h2>1.7× faster</h2><b>to the first result</b><br>than JavaScriptCore.<br><sub>No warm-up tax: ahead on 37 of 41 workloads.</sub></td>
+<td align="center" width="25%"><h2>5.5× less memory</h2><b>than JavaScriptCore</b>, at peak.<br><sub>Below it on all 41 workloads,<br>and no growth over 1,000 iterations.</sub></td>
 <td align="center" width="25%"><h2>0 mallocs</h2><b>in steady state</b>, in any language.<br><sub>Nothing to fragment.<br>A test holds it at exactly zero.</sub></td>
 <td align="center" width="25%"><h2>5.5 MB</h2><b>the whole runner</b>, six languages.<br><sub>JavaScriptCore: 31 MB,<br>plus 37 MB of ICU.</sub></td>
 </tr>
@@ -48,9 +48,9 @@ compiler, twenty years of tuning. libscript is a library you link into your appl
 
 | | libscript vs JSC | What it means |
 | --- | :-: | --- |
-| **First iteration** | **0.63×** the time | Scripts are fast from the first call. Ahead on 36 of 41 workloads. |
-| **Later iterations** | 1.22× the time | Within a quarter of JSC's top tier, and ahead on 11 of 41. The gap closes with every release. |
-| **Peak memory** | **0.21×** the size | A fifth of JSC's memory, as a geometric mean. Below JSC on 40 of 41 workloads, and level with it (within 3%) on the last. |
+| **First iteration** | **0.58×** the time | Scripts are fast from the first call. Ahead on 37 of 41 workloads. |
+| **Later iterations** | 1.12× the time | Within an eighth of JSC's top tier, and ahead on 12 of 41. The gap closes with every release. |
+| **Peak memory** | **0.18×** the size | Less than a fifth of JSC's memory, as a geometric mean. Below JSC on all 41 workloads. |
 | **Binary size** | **0.18×** the size | A 5.5 MB executable against a 30.9 MB library. With the ICU libraries that JSC loads: 0.08×. |
 
 The 5.5 MB is the complete `libscript` runner, stripped: six language front ends, the interpreter, the JIT compilers
@@ -61,19 +61,20 @@ libscript frees an object the moment it dies, so a script's footprint is what it
 
 | Workload | libscript | JavaScriptCore | |
 | --- | --: | --: | --: |
-| `raytrace` | **13 MiB** | 314 MiB | 24× less |
-| `js-tokens` | **10 MiB** | 197 MiB | 19× less |
-| `ML` | **21 MiB** | 328 MiB | 16× less |
-| `cdjs` | **20 MiB** | 239 MiB | 12× less |
-| `regexp-octane` | **27 MiB** | 181 MiB | 7× less |
-| `pdfjs` | **72 MiB** | 379 MiB | 5× less |
+| `raytrace` | **12 MiB** | 314 MiB | 26× less |
+| `js-tokens` | **9 MiB** | 200 MiB | 21× less |
+| `ML` | **18 MiB** | 329 MiB | 18× less |
+| `cdjs` | **18 MiB** | 239 MiB | 13× less |
+| `regexp-octane` | **26 MiB** | 178 MiB | 7× less |
+| `pdfjs` | **59 MiB** | 379 MiB | 6× less |
 | `pdfjs`, 1,000 iterations | **396 MiB** | 1,246 MiB | 3× less |
 
 And it stays there: over 300 and 1,000 iterations of every workload, the resident size after warm-up grows only where
 the program itself keeps data.
 
-Some workloads already run faster than in JSC at full speed: `proxy-mobx` 0.80×, `crypto` 0.81×,
-`navier-stokes` 0.83×, `gbemu` 0.87×, `stanford-crypto-aes` 0.87×, `Basic` 0.88×, `pdfjs` 0.93×.
+Some workloads already run faster than in JSC at full speed: `json-stringify-inspector` 0.62×,
+`json-parse-inspector` 0.67×, `Basic` 0.68×, `proxy-mobx` 0.76×, `crypto` 0.79×, `navier-stokes` 0.81×, `gbemu` 0.84×,
+`doxbee-promise` 0.84×, `stanford-crypto-aes` 0.87×, `pdfjs` 0.88×.
 
 <sub>Measured on one core of a 20-core arm64 Linux machine (Cortex-X925), best of two interleaved rounds. The build is Release
 with profile-guided optimization, trained only on the programs in <a href="bench/kernels">bench/kernels</a> and

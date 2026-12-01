@@ -1039,6 +1039,30 @@ CallResult callPrepare(VM& vm, std::uint32_t index)
             f = builtin;
     if (!(f->flags & JSFunction::kNative) && index < code->callProf.size() && !shifted)
         noteCallee(code, index, f->code->uid);
+    if (isNew && !(f->flags & JSFunction::kNative) && (f->code->flags & CodeBlock::kImplicit)) {
+        // `new` of a class with no constructor of its own over a typed array's (a Buffer): the typed array, with the
+        // class's prototype, without the constructors that only pass their arguments on.
+        JSFunction* typed = builtinUnderImplicit(vm, f);
+        const JSValue pv = *f->slotAt(2);
+        if (typed && (typed->flags & JSFunction::kTypedCtor) && isObject(pv)) {
+            fr->pc = ins + 1;
+            vm.stackTop = R + code->nregs;
+            Rare* r = typed->rare();
+            if (argc == 1 && R[base + 2].isInt32() && std::uint32_t(R[base + 2].asInt32()) <= (1u << 24)) {
+                const ElemKind kind = ElemKind(reinterpret_cast<std::intptr_t>(r->nativeData) - 1);
+                JSTypedArray* t = vm.newTypedArray(asObject(pv), kind, std::uint32_t(R[base + 2].asInt32()));
+                return {handOver(vm, (t ? toJSValue(t) : JSValue::exception()).bits), 1};
+            }
+            const JSValue saved = vm.newTarget;
+            vm.newTarget = callee;
+            vm.nativeCallee = typed;
+            const JSValue res = r->native(vm, JSValue::undefined(), &R[base + 2], argc, r->nativeData);
+            vm.newTarget = saved;
+            if (!res.isException())
+                asObject(res)->setProto(vm, asObject(pv));
+            return {handOver(vm, res.bits), 1};
+        }
+    }
     if (f->flags & JSFunction::kNative) {
         fr->pc = ins + 1;
         if (!isSuper && callee.bits == vm.arrayConstructor.bits &&

@@ -696,6 +696,37 @@ TEST(typedArrayMakesItsBufferWhenAsked)
              std::string("136 true 8 0 8 136 136 9 true 2 4 32 1.5 32 0 0 0 0 77 0 0 0 8 5 TypeError true 2 TypeError RangeError 3 5 0 0 2 1 RangeError RangeError 0,1 {\"0\":0,\"1\":0} true false 234 34 246810 135 54321 92345 11116 111116"));
 }
 
+TEST(classOverATypedArrayMakesItWithoutItsImplicitConstructors)
+{
+    // `new` of a class with no constructor of its own over a typed array's makes the typed array with the class's
+    // prototype; a constructor, a field, another new target and a changed parent are what they were. The output is JSC's.
+    CHECK_EQ(run(
+                 "var log = [];"
+                 "class FB extends Uint8Array { }"
+                 "class FB2 extends FB { }"
+                 "class Own extends Uint8Array { constructor(n) { super(n * 2); this.tag = 'own'; } }"
+                 "class Fld extends Float64Array { x = 5; }"
+                 "function mk(C, ...a) { return new C(...a); }"
+                 "function mk1(C, a) { return new C(a); }"
+                 "function mk3(C, a, b, c) { return new C(a, b, c); }"
+                 "const ab = new ArrayBuffer(32);"
+                 "let last;"
+                 "for (let i = 0; i < 30000; i++) { last = mk1(FB, 8); mk1(FB2, i & 7); mk3(FB, ab, 4, 8); mk1(Own, 2); mk1(Fld, 3); }"
+                 "const a = mk1(FB, 8), b = mk1(FB2, 3), c = mk3(FB, ab, 4, 8), d = mk1(Own, 2), e = mk1(Fld, 3), f = mk1(FB, [1, 2, 3]), g = mk1(FB, new Uint16Array([7, 8])), h = mk1(FB, 2.9), z = mk(FB);"
+                 "log.push(a instanceof FB, a.constructor === FB, a.length, Object.getPrototypeOf(a) === FB.prototype, a.buffer.byteLength);"
+                 "log.push(b instanceof FB2, b instanceof FB, b.length, c.buffer === ab, c.byteOffset, c.length, d.length, d.tag, e.x, e.length, e instanceof Fld);"
+                 "log.push(f.join(''), g.join(''), h.length, z.length, a.subarray(1, 3) instanceof FB, a.slice(1, 3) instanceof FB, a.map(x => x) instanceof FB);"
+                 "try { mk1(FB, -1); } catch (err) { log.push(err.constructor.name); }"
+                 "try { mk3(FB, ab, 40, 1); } catch (err) { log.push(err.constructor.name); }"
+                 "try { mk3(Uint16Array, ab, 3, 1); } catch (err) { log.push(err.constructor.name); }"
+                 "try { FB(3); } catch (err) { log.push(err.constructor.name); }"
+                 "let seen; class NT extends Uint8Array { }; const R = Reflect.construct(NT, [4], FB2); log.push(R instanceof FB2, R instanceof NT, R.length);"
+                 "Object.setPrototypeOf(FB, Uint16Array); log.push(mk1(FB, 4).byteLength, mk1(FB, 4) instanceof FB, mk1(FB2, 2).byteLength);"
+                 "Object.setPrototypeOf(FB, function () { return { made: 1 }; }); let r; try { r = mk1(FB, 4); log.push(typeof r, r.made, r instanceof FB); } catch (err) { log.push(err.constructor.name); }"
+                 "log.join(' ')"),
+             std::string("true true 8 true 8 true true 3 true 4 8 4 own 5 3 true 123 78 2 0 true true true RangeError RangeError RangeError TypeError true false 4 8 true 4 object 1 false"));
+}
+
 TEST(promiseAllWithoutElementFunctionsWhereNothingSeesThem)
 {
     // Promise.all and allSettled of plain promises and values take internal reactions; a `then` or `Promise.resolve`

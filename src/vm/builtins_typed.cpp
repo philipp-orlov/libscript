@@ -260,7 +260,8 @@ NATIVE(typedCtor)
     const std::uint32_t size = kElemSize[std::size_t(kind)];
     if (vm.newTarget.isUndefined())
         return typeError(vm, std::string("Constructor ") + kNames[std::size_t(kind)] + " requires 'new'");
-    // `new` of the constructor itself gives no `this` (`kTypedCtor`): its `prototype` cannot change.
+    // `new` of the constructor itself gives no `this` (`kTypedCtor`): its `prototype` cannot change. (Compiled code that
+    // makes a typed array for a class over this one sets the class's prototype afterwards, `callPrepare`.)
     JSObject* proto = isObject(self) ? asObject(self)->proto(vm) : vm.protos.typedArrays[std::size_t(kind)];
     const JSValue a0 = arg(args, argc, 0);
     if (!isObject(a0)) {
@@ -276,7 +277,7 @@ NATIVE(typedCtor)
         double offset, length = -1;
         if (!toIndex(vm, arg(args, argc, 1), "offset", &offset))
             return JSValue::exception();
-        if (std::fmod(offset, size) != 0)
+        if (size > 1 && std::fmod(offset, size) != 0)
             return vm.throwError(ErrorCode::RangeError, std::string("start offset of ") + kNames[std::size_t(kind)] +
                                                               " should be a multiple of " + std::to_string(size));
         if (!arg(args, argc, 2).isUndefined() && !toIndex(vm, args[2], "typed array length", &length))

@@ -2129,6 +2129,8 @@ Value Context::newArrayBuffer(void* data, std::size_t size, ReleaseBytes release
     SCRIPT_VM_ONLY("newArrayBuffer", vm::host::newExternalArrayBuffer(*impl_, data, size, release, owner))
 }
 
+bool Context::cloneData(const Value& value, Value& copy) { SCRIPT_VM_ONLY("cloneData", vm::host::cloneData(*impl_, value, copy)) }
+
 Value Context::newUint8Array(const Value& buffer, std::size_t offset, std::size_t length)
 {
     SCRIPT_VM_ONLY("newUint8Array", vm::host::newUint8Array(*impl_, buffer, offset, length))

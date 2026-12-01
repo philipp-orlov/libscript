@@ -96,6 +96,7 @@ Value newExternalArrayBuffer(ContextImpl& ctx, void* data, std::size_t size, voi
 Value newUint8Array(ContextImpl& ctx, const Value& buffer, std::size_t offset, std::size_t length);
 /// (`prototype`: null for Uint8Array's own.)
 Value newUint8Array(ContextImpl& ctx, std::size_t length, const Value* prototype);
+bool cloneData(ContextImpl& ctx, const Value& value, Value& copy);
 Value newPromise(ContextImpl& ctx);
 void settlePromise(ContextImpl& ctx, const Value& promise, bool reject, const Value& value);
 /// -1 not a promise, 0 pending, 1 fulfilled, 2 rejected; `*result` gets the outcome of a settled one.

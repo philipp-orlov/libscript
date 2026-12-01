@@ -448,6 +448,12 @@ public:
     /// the buffer is collected or detached (`transfer`). The bytes count toward `memoryLimit`. If this throws, the
     /// bytes stay the caller's.
     Value newArrayBuffer(void* data, std::size_t size, ReleaseBytes release, void* owner = nullptr);
+    /// A deep copy of the object `value` into `copy`, when it is plain data all the way down: plain objects (the usual
+    /// prototype, enumerable data properties with names that are no index and no symbol), arrays as they are made (no
+    /// hole, no property besides the elements), strings, numbers, booleans, null, undefined and BigInts. An object
+    /// reached twice is copied once. False, with nothing copied, for anything else: the host copies that its own way
+    /// (`structuredClone`).
+    bool cloneData(const Value& value, Value& copy);
     /// A `Uint8Array` over `length` bytes of `buffer` from `offset`.
     Value newUint8Array(const Value& buffer, std::size_t offset, std::size_t length);
     /// A `Uint8Array` over a new zero-filled buffer of `length` bytes: the common case.

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
+#include "script/internal/stack_guard.hpp"
 #include "script/internal/vm/host.hpp"
 
 #include <algorithm>
@@ -1091,6 +1092,119 @@ Value newUint8Array(ContextImpl& ctx, std::size_t length, const Value* prototype
     if (!t)
         raisePending(vm);
     return adopt(vm, toJSValue(t));
+}
+
+// ------------------------------------------------------------- plain data ---
+
+namespace {
+
+struct Cloned
+{
+    JSObject* from;
+    JSObject* to;
+};
+
+/// A deep copy of `v`, owned, or a hole when something in it is not plain data (`Context::cloneData`). `seen`: the
+/// objects that more than one path may lead to, with their copies.
+JSValue cloneDataOf(VM& vm, JSValue v, Vec<Cloned>& seen, bool root)
+{
+    if (!v.isCell())
+        return v;
+    if (isString(v) || isBigInt(v)) {
+        retain(v);
+        return v;
+    }
+    if (!isObject(v) || nativeStackLow())
+        return JSValue::hole();
+    JSObject* o = asObject(v);
+    // An object with one count is held by the place it was read from, and by nothing else: no other path leads to it.
+    const bool shared = root || o->h.rc != 1;
+    if (shared) {
+        for (const Cloned& c : seen)
+            if (c.from == o) {
+                retain(toJSValue(c.to));
+                return toJSValue(c.to);
+            }
+        if (seen.size() >= 64)
+            return JSValue::hole();
+    }
+    Shape* shape = o->shapeOf(vm);
+    if (shape->isDictionary())
+        return JSValue::hole();
+    if (o->cls() == ObjClass::Array) {
+        // An array as it is made, with no property besides its elements, and no hole.
+        auto* a = static_cast<JSArray*>(o);
+        if (shape->count != 0 || shape->proto != vm.protos.array)
+            return JSValue::hole();
+        JSArray* out = vm.newArray(vm.protos.array, 0, a->length);
+        Handle keep = Handle::adopt(toJSValue(out));
+        if (shared)
+            seen.push_back(Cloned{o, out});
+        if (a->ints()) {
+            // Integers only: all at once.
+            for (std::uint32_t i = 0; i < a->length; ++i)
+                if (a->store[i].isHole())
+                    return JSValue::hole();
+            out->appendAll(vm, a->store, a->length);
+            return keep.take();
+        }
+        for (std::uint32_t i = 0; i < a->length; ++i) {
+            const JSValue element = a->get(i);
+            if (element.isHole())
+                return element;
+            const JSValue copy = cloneDataOf(vm, element, seen, false);
+            if (copy.isHole())
+                return copy;
+            out->append(vm, copy);
+        }
+        return keep.take();
+    }
+    // A plain object whose properties are all ordinary data properties with names that are no index: the copy is of the
+    // same shape, a slot at a time.
+    constexpr std::uint32_t kMost = 64;
+    const std::uint32_t count = shape->count;
+    if (o->cls() != ObjClass::Plain || shape->proto != vm.protos.object || (shape->flags & Shape::kIndexNames) || count > kMost)
+        return JSValue::hole();
+    std::uint32_t ids[kMost + 1];
+    Shape* s = shape;
+    for (std::uint32_t k = count; k > 0; --k, s = s->parent) {
+        if (s->attrs != attr::kDefault || s->key->kind != detail::CellKind::String)
+            return JSValue::hole();
+        ids[k] = s->id;
+    }
+    if (s->flags & Shape::kOwnRoot)
+        return JSValue::hole();
+    JSObject* out = vm.newObject(s, o->h.aux);
+    Handle keep = Handle::adopt(toJSValue(out));
+    if (shared)
+        seen.push_back(Cloned{o, out});
+    if (count > o->h.aux)
+        out->reserveSlot(vm, count - 1);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const JSValue copy = cloneDataOf(vm, *o->slotAt(i), seen, false);
+        if (copy.isHole())
+            return copy;
+        *out->slotAt(i) = copy;
+        out->h.shape = ids[i + 1];
+    }
+    return keep.take();
+}
+
+}  // namespace
+
+bool cloneData(ContextImpl& ctx, const Value& value, Value& copy)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    JSObject* o = objectOf(value);
+    if (!o)
+        return false;
+    Vec<Cloned> seen;
+    const JSValue made = cloneDataOf(vm, toJSValue(o), seen, true);
+    if (made.isHole())
+        return false;
+    copy = adopt(vm, made);
+    return true;
 }
 
 // ---------------------------------------------------------------- promises ---

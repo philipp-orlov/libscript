@@ -86,6 +86,51 @@ TEST(hostUint8ArrayOfAClassPrototype)
     CHECK(threw);
 }
 
+TEST(hostCloneDataCopiesPlainDataAndRefusesTheRest)
+{
+    js::Context ctx;
+    if (!vmCore(ctx))
+        return;
+    const auto clone = [&](const char* source) {
+        js::Value copy;
+        ctx.global().set("src", ctx.eval(source, "<test>"));
+        if (!ctx.cloneData(ctx.global().get("src"), copy))
+            return std::string("refused");
+        ctx.global().set("copy", copy);
+        return ctx.eval("JSON.stringify(copy, (k, v) => typeof v === 'bigint' ? v + 'n' : v) + (copy !== src)", "<test>").toString();
+    };
+    CHECK_EQ(clone("({ a: 1, b: 'x', c: [1, 2.5, 'y', null, true, [3]], d: { e: { f: 10n } }, g: undefined, h: -0 })"),
+             std::string("{\"a\":1,\"b\":\"x\",\"c\":[1,2.5,\"y\",null,true,[3]],\"d\":{\"e\":{\"f\":\"10n\"}},\"h\":0}true"));
+    CHECK_EQ(clone("[1, 2, 3]"), std::string("[1,2,3]true"));
+    CHECK_EQ(clone("[1.5, 2, -0]"), std::string("[1.5,2,0]true"));
+    CHECK_EQ(clone("[]"), std::string("[]true"));
+    CHECK_EQ(clone("({})"), std::string("{}true"));
+    CHECK_EQ(clone("(() => { const o = {}; for (let i = 0; i < 40; i++) o['k' + i] = i; return o; })()").size(), std::size_t(345));
+    // The copy is of its own: a change to it leaves the source, and it has what a program gave the source since.
+    CHECK_EQ(ctx.eval("src.k0 = 'changed'; copy.k1 = 'mine'; copy.extra = 1; [src.k1, copy.k0, 'extra' in src, Object.keys(copy).length, "
+                      "'g' in ({ ...copy })].join()", "<test>").toString(),
+             std::string("1,0,false,41,false"));
+    // An object reached twice is copied once; a cycle closes on the copy.
+    ctx.eval("var s = { v: 1 }, top = { a: s, b: [s, s], n: { s } }; top.self = top; top.b.push(top.b);", "<test>");
+    js::Value copy;
+    CHECK(ctx.cloneData(ctx.global().get("top"), copy));
+    ctx.global().set("copy", copy);
+    CHECK_EQ(ctx.eval("[copy !== top, copy.self === copy, copy.a === copy.b[0], copy.b[1] === copy.a, copy.n.s === copy.a, copy.a !== s, "
+                      "copy.b[2] === copy.b, copy.b !== top.b, copy.a.v].join()", "<test>").toString(),
+             std::string("true,true,true,true,true,true,true,true,1"));
+    // 'undefined' as a value stays a property.
+    CHECK_EQ(clone("({ u: undefined })") == "{}true" && ctx.eval("'u' in copy", "<test>").toBool(), true);
+    for (const char* refused :
+         {"[1, , 3]", "(() => { const a = [1]; a.x = 1; return a; })()", "({ get g() { return 1; } })", "({ [Symbol('s')]: 1 })", "({ 0: 'a', b: 1 })",
+          "({ s: Symbol('v') })", "({ f() {} })", "({ d: new Date(0) })", "new Map()", "Object.create(null)", "Object.create({ inherited: 1 })",
+          "Object.freeze({ a: 1 })", "Object.defineProperty({}, 'h', { value: 1 })", "new (class X { constructor() { this.p = 1; } })()",
+          "new Proxy({}, {})", "(function () { return arguments; })(1)", "Math", "new Uint8Array(2)", "({ a: { b: [new Set()] } })",
+          "(() => { const o = {}; for (let i = 0; i < 700; i++) o['k' + i] = i; for (let i = 0; i < 690; i++) delete o['k' + i]; return o; })()"})
+        CHECK_EQ(clone(refused), std::string("refused"));
+    js::Value none;
+    CHECK(!ctx.cloneData(js::Value(1.0), none));
+}
+
 TEST(scriptBufferReadInCpp)
 {
     js::Context ctx;

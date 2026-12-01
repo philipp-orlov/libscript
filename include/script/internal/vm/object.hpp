@@ -312,16 +312,27 @@ int proxyDelete(VM& vm, JSObject* proxy, Key key, bool strict);
 
 /// A typed array: a window on an ArrayBuffer. `data` points into the buffer, which this holds a count of; the buffer
 /// does not move (the buffers of this core do not resize), so the pointer stays good.
+/// A typed array made with a length has no ArrayBuffer object until something asks for it (`VM::bufferOfTyped`): until
+/// then `buffer` is undefined and `data` is its own, `fixedLength` elements from the payload pool.
 struct JSTypedArray : JSObject
 {
     std::uint8_t* data;
     std::uint32_t length;  ///< elements
     ElemKind kind;
-    JSValue buffer;        ///< the ArrayBuffer object, counted
+    JSValue buffer;        ///< the ArrayBuffer object, counted; undefined while the bytes are the typed array's own
     std::uint32_t byteOffset;
     std::uint32_t fixedLength;  ///< the length it was made with
     bool tracking;              ///< made without a length on a resizable buffer: it follows the buffer's size
     std::uint32_t viewIndex;    ///< its place in the buffer's `views`, so that it leaves the list in one step
+
+    /// Whether the bytes are its own: no ArrayBuffer object was made for them yet.
+    bool ownsBytes() const noexcept { return data && buffer.isUndefined(); }
+    /// How many bytes its own store was allocated with.
+    std::size_t ownBytes() const noexcept
+    {
+        const std::size_t n = std::size_t(fixedLength) * kElemSize[std::size_t(kind)];
+        return n ? n : 1;
+    }
 };
 static_assert(sizeof(JSTypedArray) == 64, "a typed array's cell stays in its size class");
 
@@ -466,6 +477,7 @@ struct JSFunction : JSObject
         kLazyProps = 1,     ///< `length`, `name`, `prototype` not made yet
         kConstructor = 2,
         kNative = 4,
+        kTypedCtor = 8,   ///< a typed array's constructor (its kind + 1 in its native data): `new` gives it no `this`
     };
     /// A promise's resolve or reject function has the number of its pair in the bits from here (`PromiseData::pairsUsed`).
     static constexpr unsigned kPairShift = 8;

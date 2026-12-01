@@ -145,6 +145,56 @@ JSTypedArray* VM::newTypedArray(JSObject* proto, ElemKind kind, JSObject* buffer
     return t;
 }
 
+JSTypedArray* VM::newTypedArray(JSObject* proto, ElemKind kind, std::uint32_t length)
+{
+    const std::size_t bytes = std::size_t(length) * kElemSize[std::size_t(kind)];
+    std::uint8_t* data = nullptr;
+    if (bytes <= (std::size_t(1) << 31)) {
+        try {
+            data = static_cast<std::uint8_t*>(allocPayload(bytes ? bytes : 1));
+        } catch (const std::bad_alloc&) {
+        }
+    }
+    if (!data) {
+        throwError(ErrorCode::RangeError, "Array buffer allocation failed");
+        return nullptr;
+    }
+    std::memset(data, 0, bytes);
+    Shape* root = rootShapeFor(proto, 0);
+    auto* t = static_cast<JSTypedArray*>(allocCell(sizeof(JSTypedArray), Kind::Object, ObjClass::TypedArray, 0));
+    t->h.shape = root->id;
+    t->slots = nullptr;
+    t->data = data;
+    t->length = length;
+    t->kind = kind;
+    t->byteOffset = 0;
+    t->fixedLength = length;
+    t->tracking = false;
+    t->buffer = JSValue::undefined();
+    t->viewIndex = 0;
+    return t;
+}
+
+JSObject* VM::bufferOfTyped(JSTypedArray* t)
+{
+    if (isObject(t->buffer))
+        return asObject(t->buffer);
+    if (!t->data)
+        return nullptr;
+    // The buffer takes the bytes over where they are: the typed array's `data` stays good.
+    auto* state = new BufferState();
+    state->vm = this;
+    state->capacity = state->size = std::size_t(t->fixedLength) * kElemSize[std::size_t(t->kind)];
+    state->data = t->data;
+    JSObject* o = newObject(protos.arrayBuffer);
+    o->h.cls = std::uint8_t(ObjClass::ArrayBuffer);
+    o->rareOf(*this).ext = state;
+    t->buffer = toJSValue(o);
+    t->viewIndex = 0;
+    state->views.push_back(t);
+    return o;
+}
+
 JSArray* VM::newArray(JSObject* proto, std::uint32_t length, std::uint32_t capacity)
 {
     Shape* root = rootShapeFor(proto, 0);

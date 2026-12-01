@@ -397,6 +397,12 @@ struct VM : EngineRuntime
     JSObject* newExternalArrayBuffer(void* bytes, std::size_t size, void (*release)(void*, void*), void* owner);
     /// A typed array over `buffer` (an ArrayBuffer object, which it counts) from `byteOffset`, `length` elements.
     JSTypedArray* newTypedArray(JSObject* proto, ElemKind kind, JSObject* buffer, std::uint32_t byteOffset, std::uint32_t length);
+    /// A typed array of `length` zeroed elements with bytes of its own and no ArrayBuffer object yet: null with a RangeError
+    /// pending when the bytes cannot be had.
+    JSTypedArray* newTypedArray(JSObject* proto, ElemKind kind, std::uint32_t length);
+    /// The ArrayBuffer of a typed array, made now around the typed array's own bytes when it had none. Not counted for the
+    /// caller. Null for a typed array that the collector emptied.
+    JSObject* bufferOfTyped(JSTypedArray* t);
     GetterSetter* newGetterSetter(JSValue getter, JSValue setter);
     /// A closure over `n` boxes, each of which gets a count, and a count of `code`. `length`, `name` and, for a
     /// constructor, `prototype` appear as properties on first use.
@@ -736,6 +742,10 @@ struct VM : EngineRuntime
     /// The slot of `Array[Symbol.species]` as made, and where `globalEpoch` was when arrays were found to make plain arrays.
     JSValue arraySpecies = JSValue::undefined();
     std::uint32_t arraySpeciesEpoch = ~0u;
+    /// The slot of `%TypedArray%[Symbol.species]` as made, and where `globalEpoch` was when the typed arrays of a kind were
+    /// found to make typed arrays of their kind (`typedSpeciesPristine`).
+    JSValue typedSpecies = JSValue::undefined();
+    std::uint32_t typedSpeciesEpoch[12] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
     /// `Promise.prototype.then` and the slot of `Promise[Symbol.species]` as made, and where `globalEpoch` was when the language
     /// was found to have them still (`promisePristine`).
     JSValue promiseThen = JSValue::undefined(), promiseSpecies = JSValue::undefined();

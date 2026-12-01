@@ -632,6 +632,70 @@ TEST(promiseExecutorRunsInPlace)
 {
     // `new Promise(arrow)` runs the arrow's body in place while `Promise` is %Promise% (`Compiler::promiseInPlace`):
     // a throw rejects unless settled before, `return` ends the body, a parameter only called settles the promise, one
+TEST(typedArraySpeciesAsMadeUntilChanged)
+{
+    // subarray, slice and map make a typed array of the same kind without the species lookups while the constructor, its
+    // prototype and the species getter are as made; each change is seen. The output is JSC's.
+    CHECK_EQ(run(
+                 "var log = [];"
+                 "function warm(C) { const a = new C(8); for (let i = 0; i < 300; i++) { a.subarray(1, 3); a.slice(1, 3); a.map(x => x); } return a; }"
+                 "{ const a = warm(Int8Array); a.constructor = { [Symbol.species]: function (b, o, l) { log.push('own' + (typeof b)); return new Int16Array(4); } };"
+                 "  log.push(a.subarray(1, 3).constructor.name, a.slice(1, 3).constructor.name); }"
+                 "{ const a = warm(Uint16Array); Object.defineProperty(Uint16Array, Symbol.species, { value: Uint32Array, configurable: true });"
+                 "  log.push(a.subarray(2, 4).constructor.name + a.subarray(2, 4).length, a.slice(1, 3).constructor.name); delete Uint16Array[Symbol.species];"
+                 "  log.push(a.subarray(1, 3).constructor.name); }"
+                 "{ const a = warm(Int16Array); const keep = Int16Array.prototype.constructor;"
+                 "  Int16Array.prototype.constructor = { [Symbol.species]: Float32Array };"
+                 "  log.push(a.slice(0, 2).constructor.name); Int16Array.prototype.constructor = keep; log.push(a.slice(0, 2).constructor.name); }"
+                 "{ const a = warm(Int32Array); const keep = Object.getPrototypeOf(Int32Array);"
+                 "  Object.setPrototypeOf(Int32Array, { get [Symbol.species]() { log.push('asked'); return undefined; } });"
+                 "  log.push(a.subarray(0, 2).constructor.name); Object.setPrototypeOf(Int32Array, keep); }"
+                 "{ const a = warm(Uint32Array); Object.setPrototypeOf(a, Float64Array.prototype);"
+                 "  log.push(Object.getPrototypeOf(Uint32Array.prototype.subarray.call(a, 0, 1)) === Float64Array.prototype); }"
+                 "{ const a = warm(Float32Array); const TA = Object.getPrototypeOf(Float32Array);"
+                 "  const d = Object.getOwnPropertyDescriptor(TA, Symbol.species);"
+                 "  Object.defineProperty(TA, Symbol.species, { get() { log.push('getter'); return Uint8Array; }, configurable: true });"
+                 "  log.push(a.subarray(0, 2).constructor.name, a.slice(0, 2).constructor.name); Object.defineProperty(TA, Symbol.species, d);"
+                 "  log.push(a.subarray(0, 2).constructor.name); }"
+                 "{ class B extends Uint8Array { }; const b = new B(4); for (let i = 0; i < 300; i++) b.subarray(1); log.push(b.subarray(1) instanceof B, b.slice(1) instanceof B, b.subarray(1).length); }"
+                 "log.join(' ')"),
+             std::string("ownobject ownnumber Int16Array Int16Array Uint32Array2 Uint32Array Uint16Array Float32Array Int16Array asked Int32Array true getter getter Uint8Array Uint8Array Float32Array true true 3"));
+}
+
+TEST(typedArrayMakesItsBufferWhenAsked)
+{
+    // A typed array made with a length has its bytes alone; its ArrayBuffer is made around them when something asks.
+    // The output is JSC's but for two values: `length` of a typed array with another prototype (JSC: undefined), and the
+    // RangeError for 2^31 elements (JSC allocates them).
+    CHECK_EQ(run(
+                 "var log = [];"
+                 "function make(n) { return new Uint8Array(n); }"
+                 "let keep = [];"
+                 "for (let i = 0; i < 20000; i++) { const a = make(8); a[3] = i; if (i % 5000 === 0) keep.push(a); }"
+                 "const a = keep[1]; const buf = a.buffer;"
+                 "log.push(a[3], buf === a.buffer, buf.byteLength, a.byteOffset, a.byteLength, new Uint8Array(buf)[3], new DataView(buf).getUint8(3));"
+                 "const view = a.subarray(2, 6); view[0] = 9; log.push(a[2], view.buffer === buf, view.byteOffset, view.length);"
+                 "const f = new Float64Array(4); f[1] = 1.5; log.push(f.buffer.byteLength, new Float64Array(f.buffer, 8, 1)[0], f.byteLength);"
+                 "const z = new Uint8Array(0); log.push(z.length, z.buffer.byteLength, z.subarray(0).length, z.slice().length);"
+                 "let b2 = (() => { const t = new Uint8Array(16); t[5] = 77; return t.buffer; })(); log.push(new Uint8Array(b2)[5]);"
+                 "const t3 = new Uint8Array(4); t3[0] = 5; const moved = t3.buffer.transfer(8); log.push(t3.length, t3.byteLength, t3.byteOffset, moved.byteLength, new Uint8Array(moved)[0]);"
+                 "let threw = ''; try { t3.subarray(0, 1).fill(1); } catch (e) { threw = e.constructor.name; } log.push(threw);"
+                 "log.push(Object.getPrototypeOf(Reflect.construct(Uint8Array, [2], Object)) === Object.prototype, Reflect.construct(Uint8Array, [2], Object).length);"
+                 "try { Uint8Array(2); } catch (e) { log.push(e.constructor.name); }"
+                 "try { new Uint8Array(-1); } catch (e) { log.push(e.constructor.name); }"
+                 "function mk(n) { return new Int16Array(n); }"
+                 "for (let i = 0; i < 20000; i++) mk(i & 3);"
+                 "log.push(mk(3.7).length, mk('5').length, mk(undefined).length, mk(null).length, mk([1, 2]).length, mk(true).length);"
+                 "try { mk(-1); } catch (e) { log.push(e.constructor.name); }"
+                 "try { mk(2 ** 31); } catch (e) { log.push(e.constructor.name); }"
+                 "log.push(Object.keys(new Uint8Array(2)).join(), JSON.stringify(new Uint8Array(2)), ArrayBuffer.isView(make(1)), Object.isFrozen(make(0)));"
+                 "const s = new Uint8Array([1, 2, 3, 4, 5]); log.push(s.slice(1, 4).join(''), s.subarray(1, 4).slice(1).join(''), s.map(x => x * 2).join(''), s.filter(x => x & 1).join(''), s.toReversed().join(''), s.with(0, 9).join(''));"
+                 "const ov = new Uint8Array([1, 2, 3, 4, 5, 6]); class Ov extends Uint8Array { static get [Symbol.species]() { return function () { return ov.subarray(1); }; } }"
+                 "const src2 = new Ov(ov.buffer, 0, 4); log.push(src2.slice(0, 4).join(''), ov.join(''));"
+                 "log.join(' ')"),
+             std::string("136 true 8 0 8 136 136 9 true 2 4 32 1.5 32 0 0 0 0 77 0 0 0 8 5 TypeError true 2 TypeError RangeError 3 5 0 0 2 1 RangeError RangeError 0,1 {\"0\":0,\"1\":0} true false 234 34 246810 135 54321 92345 11116 111116"));
+}
+
     // that escapes, is shadowed or reassigned is a function, and another `Promise` takes the closure and `new`. The
     // loops run long enough for compiled code. The expected text is what JSC prints.
     js::Context ctx;

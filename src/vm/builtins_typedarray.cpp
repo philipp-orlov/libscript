@@ -62,11 +62,41 @@ JSValue elementAt(VM& vm, JSTypedArray* t, double i)
     return JSValue::undefined();
 }
 
+/// Whether `t` has no property of its own and the prototype of its kind, whose `constructor` is the kind's constructor,
+/// with the species as made: what it makes is a typed array of its kind.
+bool typedSpeciesPristine(VM& vm, const JSTypedArray* t)
+{
+    const std::size_t k = std::size_t(t->kind);
+    JSObject* proto = vm.protos.typedArrays[k];
+    if (!proto || t->h.shape != vm.rootShapeFor(proto, 0)->id)
+        return false;
+    if (vm.typedSpeciesEpoch[k] == vm.globalEpoch)
+        return true;
+    std::uint8_t attrs = 0;
+    const JSValue* slot = proto->findOwn(vm, vm.atoms.constructor, &attrs);
+    if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.typedCtors[k].bits)
+        return false;
+    JSObject* ctor = asObject(vm.typedCtors[k]);
+    JSObject* parent = ctor->proto(vm);
+    if (ctor->findOwn(vm, vm.atoms.symSpecies, &attrs) || !parent)
+        return false;
+    slot = parent->findOwn(vm, vm.atoms.symSpecies, &attrs);
+    if (!slot || slot->bits != vm.typedSpecies.bits)
+        return false;
+    if (vm.watchMethod(proto, proto) && vm.watchMethod(ctor, parent))
+        vm.typedSpeciesEpoch[k] = vm.globalEpoch;
+    return true;
+}
+
 /// `O.constructor[Symbol.species]` of a typed array, or its own kind's constructor, called with `args`, and checked to be a
 /// typed array of a suitable length and content type.
 JSValue speciesCreate(VM& vm, JSValue exemplar, const JSValue* args, std::uint32_t argc)
 {
     JSTypedArray* ex = typedArrayOf(exemplar);
+    if (argc == 1 && args[0].isNumber() && typedSpeciesPristine(vm, ex)) {
+        JSTypedArray* t = newTypedArrayOf(vm, ex->kind, std::uint32_t(args[0].asNumber()));
+        return t ? toJSValue(t) : JSValue::exception();
+    }
     Handle ctor = Handle::adopt(speciesConstructor(vm, exemplar, vm.typedCtors[std::size_t(ex->kind)]));
     if (ctor.get().isException())
         return ctor.get();
@@ -332,8 +362,11 @@ NATIVE(typedSlice)
             n = std::min(n, double(o->length));
             const std::uint8_t* src = t->data + std::size_t(from) * size;
             std::uint8_t* dst = o->data;
-            for (std::size_t b = 0; b < std::size_t(n) * size; ++b)
-                dst[b] = src[b];
+            if (o->ownsBytes())
+                std::memcpy(dst, src, std::size_t(n) * size);  // no other view has its bytes
+            else
+                for (std::size_t b = 0; b < std::size_t(n) * size; ++b)
+                    dst[b] = src[b];
         } else {
             double n = 0;
             for (double k = from; k < end; ++k, ++n) {
@@ -359,7 +392,8 @@ NATIVE(typedSubarray)
         return JSValue::exception();
     const std::size_t size = kElemSize[std::size_t(t->kind)];
     const double beginByteOffset = double(t->byteOffset) + begin * double(size);
-    JSValue list[3] = {t->buffer, JSValue::boxNumber(beginByteOffset), JSValue::undefined()};
+    JSObject* buffer = vm.bufferOfTyped(t);
+    JSValue list[3] = {buffer ? toJSValue(buffer) : JSValue::undefined(), JSValue::boxNumber(beginByteOffset), JSValue::undefined()};
     std::uint32_t count = 2;
     if (!(t->tracking && arg(args, argc, 1).isUndefined())) {
         double end = 0;
@@ -367,6 +401,10 @@ NATIVE(typedSubarray)
             return JSValue::exception();
         list[2] = JSValue::boxNumber(std::max(end - begin, 0.0));
         count = 3;
+        // The view its kind's constructor would make, without the lookups and the call: it fits, as `t` does.
+        if (!t->tracking && typedSpeciesPristine(vm, t) && !typedArrayOutOfBounds(t))
+            return toJSValue(vm.newTypedArray(vm.protos.typedArrays[std::size_t(t->kind)], t->kind, buffer,
+                                              std::uint32_t(beginByteOffset), std::uint32_t(list[2].asNumber())));
     }
     return speciesCreate(vm, self, list, count);
 }
@@ -829,6 +867,8 @@ void installTypedArrayMethods(VM& vm, JSObject* taProto, JSObject* taCtor)
                                                   nullptr, name, 0);
         Handle keep = Handle::adopt(toJSValue(getter));
         defineAccessor(vm, taCtor, vm.atoms.symSpecies, toJSValue(getter), JSValue::undefined(), attr::kConfigurable);
+        vm.typedSpecies = *taCtor->findOwn(vm, vm.atoms.symSpecies);
+        retain(vm.typedSpecies);
         detail::decRef(name);
     }
     method(vm, taCtor, "from", typedFrom, 1);

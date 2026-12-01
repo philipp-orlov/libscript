@@ -1084,11 +1084,10 @@ Value newUint8Array(ContextImpl& ctx, std::size_t length)
     Locked lock(ctx);
     if (length > 0xFFFFFFFFu)
         throw Error(ErrorCode::RangeError, "Invalid typed array length: " + std::to_string(length));
-    JSObject* buffer = vm.newArrayBuffer(length);
-    if (!buffer)
+    JSTypedArray* t = vm.newTypedArray(vm.protos.typedArrays[std::size_t(ElemKind::Uint8)], ElemKind::Uint8, std::uint32_t(length));
+    if (!t)
         raisePending(vm);
-    Handle keep = Handle::adopt(toJSValue(buffer));
-    return uint8View(vm, buffer, 0, length);
+    return adopt(vm, toJSValue(t));
 }
 
 // ---------------------------------------------------------------- promises ---

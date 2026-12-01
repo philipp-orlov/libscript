@@ -3621,7 +3621,7 @@ do_call: {
             FAIL();
         }
         JSObject* made;
-        if (callee.bits == vm.promiseCtor.bits) {
+        if (callee.bits == vm.promiseCtor.bits || (f->flags & JSFunction::kTypedCtor)) {
             // `new Promise`: the constructor makes its promise itself (`this` undefined, the new target Promise).
             made = nullptr;
         } else if (vm.prototypeAt2(f)) [[likely]] {

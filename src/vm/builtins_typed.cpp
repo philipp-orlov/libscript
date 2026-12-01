@@ -38,6 +38,8 @@ JSTypedArray* asTyped(JSValue v)
 /// Whether the typed array no longer fits its buffer, or the buffer is gone.
 bool outOfBounds(const JSTypedArray* t)
 {
+    if (t->ownsBytes())
+        return false;
     const BufferState* b = bufferOf(t->buffer);
     if (!b || b->detached)
         return true;
@@ -88,15 +90,10 @@ bool relativeArg(VM& vm, JSValue v, double length, double fallback, double* out)
     return true;
 }
 
-/// A new typed array of `kind` with its own buffer.
+/// A new typed array of `kind` with its own bytes.
 JSTypedArray* makeTyped(VM& vm, ElemKind kind, JSObject* proto, std::uint32_t length)
 {
-    const std::size_t bytes = std::size_t(length) * kElemSize[std::size_t(kind)];
-    JSObject* buffer = vm.newArrayBuffer(bytes);
-    if (!buffer)
-        return nullptr;
-    Handle keep = Handle::adopt(toJSValue(buffer));
-    return vm.newTypedArray(proto ? proto : vm.protos.typedArrays[std::size_t(kind)], kind, buffer, 0, length);
+    return vm.newTypedArray(proto ? proto : vm.protos.typedArrays[std::size_t(kind)], kind, length);
 }
 
 NATIVE(arrayBufferCtor)
@@ -261,9 +258,10 @@ NATIVE(typedCtor)
     UNUSED();
     const ElemKind kind = ElemKind(reinterpret_cast<std::intptr_t>(data) - 1);
     const std::uint32_t size = kElemSize[std::size_t(kind)];
-    if (vm.newTarget.isUndefined() || !isObject(self))
+    if (vm.newTarget.isUndefined())
         return typeError(vm, std::string("Constructor ") + kNames[std::size_t(kind)] + " requires 'new'");
-    JSObject* proto = asObject(self)->proto(vm);
+    // `new` of the constructor itself gives no `this` (`kTypedCtor`): its `prototype` cannot change.
+    JSObject* proto = isObject(self) ? asObject(self)->proto(vm) : vm.protos.typedArrays[std::size_t(kind)];
     const JSValue a0 = arg(args, argc, 0);
     if (!isObject(a0)) {
         double length;
@@ -374,7 +372,13 @@ NATIVE(typedGetter)
         case 0: return JSValue::boxNumber(double(t->length));
         case 1: return JSValue::boxNumber(double(t->length) * kElemSize[std::size_t(t->kind)]);
         case 2: return JSValue::boxNumber(outOfBounds(t) ? 0.0 : double(t->byteOffset));
-        default: retain(t->buffer); return t->buffer;
+        default: {
+            JSObject* b = vm.bufferOfTyped(t);
+            if (!b)
+                return JSValue::undefined();
+            retain(toJSValue(b));
+            return toJSValue(b);
+        }
     }
 }
 
@@ -973,6 +977,7 @@ void installTypedArrays(VM& vm)
         retain(toJSValue(proto));
         JSFunction* ctor = constructor(vm, kNames[k], typedCtor, 3, proto);
         ctor->rareOf(vm).nativeData = reinterpret_cast<void*>(std::intptr_t(k + 1));
+        ctor->flags |= JSFunction::kTypedCtor;
         ctor->setProto(vm, taCtor);
         vm.typedCtors[k] = toJSValue(ctor);
         retain(vm.typedCtors[k]);

@@ -260,9 +260,12 @@ void destroyObjectStorage(VM& vm, JSObject* o) noexcept
             break;
         }
         case ObjClass::TypedArray: {
-            if (!vm.tearingDown) {
-                forgetView(static_cast<JSTypedArray*>(o));
-                release(static_cast<JSTypedArray*>(o)->buffer);
+            auto* t = static_cast<JSTypedArray*>(o);
+            if (t->ownsBytes()) {
+                vm.freePayload(t->data, t->ownBytes());
+            } else if (!vm.tearingDown) {
+                forgetView(t);
+                release(t->buffer);
             }
             break;
         }
@@ -502,6 +505,19 @@ inline void VM::destroyFrom(CellPtr cell, Freed& total) noexcept
             heap.deallocate(next, bytes);
             total.bytes += bytes;
             ++total.cells;
+        } else if (kind == Kind::Object && o->cls() == ObjClass::TypedArray && !(hd->flags & cellflags::kHasRare) && !o->slots) {
+            // A typed array with no property: its own bytes, or its place in its buffer's list and its count of the buffer.
+            auto* t = static_cast<JSTypedArray*>(o);
+            if (t->ownsBytes()) {
+                freePayload(t->data, t->ownBytes());
+            } else {
+                forgetView(t);
+                if (t->buffer.isCell())
+                    drop(t->buffer.asCell());
+            }
+            heap.deallocate(next, sizeof(JSTypedArray));
+            total.bytes += sizeof(JSTypedArray);
+            ++total.cells;
         } else if (kind == Kind::Box) {
             // A variable a closure shares: its value, the one thing it holds.
             const JSValue v = reinterpret_cast<Box*>(next)->value;
@@ -619,10 +635,14 @@ void clearReferences(VM& vm, CellPtr cell) noexcept
                 st->clear(vm);
             if (o->cls() == ObjClass::TypedArray) {
                 auto* t = static_cast<JSTypedArray*>(o);
-                forgetView(t);
-                release(t->buffer);
-                t->buffer = JSValue::undefined();
-                t->length = 0;
+                if (!t->ownsBytes()) {
+                    forgetView(t);
+                    release(t->buffer);
+                    t->buffer = JSValue::undefined();
+                    t->data = nullptr;  // not its own bytes
+                    t->length = 0;
+                    t->byteOffset = 0;  // out of bounds from now on: what compiled code reads for it
+                }
             }
             if (hasElems(o)) {
                 auto* a = static_cast<JSArray*>(o);
@@ -1633,6 +1653,8 @@ void VM::releaseRoots() noexcept
     release(promiseResolveFn);
     release(promiseWithResolversFn);
     promiseThen = promiseSpecies = promiseResolveFn = promiseWithResolversFn = JSValue::undefined();
+    release(typedSpecies);
+    typedSpecies = JSValue::undefined();
     release(arrayConstructor);
     release(legacyInput);
     legacyInput = JSValue::undefined();

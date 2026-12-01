@@ -1049,7 +1049,15 @@ CallResult callPrepare(VM& vm, std::uint32_t index)
             return {handOver(vm, toJSValue(vm.newFreshArray(code, index, n)).bits), 1};
         }
         Rare* r = f->rare();
-        if (isNew && callee.bits == vm.promiseCtor.bits) {
+        if (isNew && (f->flags & JSFunction::kTypedCtor) && argc == 1 && R[base + 2].isInt32() &&
+            std::uint32_t(R[base + 2].asInt32()) <= (1u << 24)) {
+            // `new Uint8Array(n)`: the typed array, without the call of its constructor.
+            vm.stackTop = R + code->nregs;
+            const std::size_t kind = std::size_t(reinterpret_cast<std::intptr_t>(r->nativeData) - 1);
+            JSTypedArray* t = vm.newTypedArray(vm.protos.typedArrays[kind], ElemKind(kind), std::uint32_t(R[base + 2].asInt32()));
+            return {handOver(vm, (t ? toJSValue(t) : JSValue::exception()).bits), 1};
+        }
+        if (isNew && (callee.bits == vm.promiseCtor.bits || (f->flags & JSFunction::kTypedCtor))) {
             setRegister(vm, R[base + 1], JSValue::undefined());  // `new Promise` makes its promise itself
         } else if (isNew) {
             // As the interpreter's `new` of a native: `this` inherits from its `prototype`, and an answer that is no object

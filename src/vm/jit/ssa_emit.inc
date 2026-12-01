@@ -1816,7 +1816,11 @@ JSTypedArray* Baseline::ssaKnownTyped(std::uint32_t v, ElemKind kind) const
     if (!isObject(k) || asObject(k)->cls() != ObjClass::TypedArray)
         return nullptr;
     auto* t = static_cast<JSTypedArray*>(asObject(k));
-    if (t->kind != kind || !t->data || !t->length || t->tracking || !isObject(t->buffer))
+    if (t->kind != kind || !t->data || !t->length || t->tracking)
+        return nullptr;
+    if (t->ownsBytes())
+        return t;  // its own bytes: they neither move nor change size (a buffer made for them later is not resizable)
+    if (!isObject(t->buffer))
         return nullptr;
     const Rare* r = asObject(t->buffer)->rare();
     return r && r->ext && !static_cast<const BufferState*>(r->ext)->resizable ? t : nullptr;

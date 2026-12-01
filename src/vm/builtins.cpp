@@ -2803,7 +2803,11 @@ int jsonSerializeSlow(JsonWriter& j, JSValue holder, JSValue key, JSValue input,
     const String stepback = j.gap.empty() ? String() : j.indent;
     if (!j.gap.empty())
         j.indent += j.gap;
-    const bool array = isArray(v);
+    // (A Proxy for an array is an array here, as for Array.isArray.)
+    const int arrayKind = isArrayValue(vm, v);
+    if (arrayKind < 0)
+        return 0;
+    const bool array = arrayKind == 1;
     Vec<Handle> keys;
     // A plain object made of data properties with names that are not indexes: its keys are read off the shape, and each value
     // is read from its slot as long as the shape is the one the keys came from (a toJSON that changes the object gets `Get`).
@@ -3038,13 +3042,17 @@ int jsonDirect(JsonWriter& j, JSValue v)
         j.indent += j.gap;
     bool wroteAny = false;
     const auto separator = [&]() {
-        if (wroteAny)
-            j.out.push_back(u',');
+        // The comma, the line end and the indent, with one look at the room.
+        char16_t* to = j.out.room(j.indent.size() + 2);
+        *to = u',';
+        to += wroteAny;
         wroteAny = true;
         if (gap) {
-            j.out.push_back(u'\n');
-            j.out += j.indent;
+            *to++ = u'\n';
+            std::memcpy(to, j.indent.data(), j.indent.size() * sizeof(char16_t));
+            to += j.indent.size();
         }
+        j.out.size = std::size_t(to - j.out.data);
     };
     j.out.push_back(array ? u'[' : u'{');
     if (array) {
@@ -3058,6 +3066,8 @@ int jsonDirect(JsonWriter& j, JSValue v)
                 continue;
             }
             separator();
+            if (gap && jsonLeaf(j, element) == 1)
+                continue;
             int r;
             if (!element.isHole()) {
                 r = jsonDirect(j, element);

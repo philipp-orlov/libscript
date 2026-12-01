@@ -848,7 +848,7 @@ struct VM : EngineRuntime
         std::uint16_t slot = 0, length = 0;  ///< of the name
         Key key = nullptr;
     };
-    static constexpr std::size_t kJsonSteps = 64;
+    static constexpr std::size_t kJsonSteps = 128;
     JsonStep jsonSteps[kJsonSteps];
     std::uint8_t jsonObjectSlots = 3;  ///< inline slots for JSON.parse's next object: as many as the last one had properties
     Key jsonToJson = nullptr;  ///< "toJSON" (counted), from the first JSON.stringify on

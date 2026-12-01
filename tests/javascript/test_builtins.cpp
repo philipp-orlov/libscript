@@ -216,6 +216,10 @@ TEST(jsonStringifyWritesFromTheSlots)
         r.join(' ')
     )js"),
              std::string("{\"a\":1,\"b\":{\"c\":2}} [1,[2]] \"P\" \"P\" \"P\" {\"a\":1,\"b\":\"own\"} [1,[2]] TypeError"));
+    // A Proxy for an array is written as an array (IsArray), its elements read through the Proxy.
+    CHECK_EQ(run("const seen = []; const p = new Proxy([1, [2], { a: 3 }], { get(t, k, r) { seen.push(String(k)); return Reflect.get(t, k, r); } });"
+                 "[JSON.stringify(p), JSON.stringify({ q: new Proxy([], {}) }), JSON.stringify(new Proxy({ a: [1] }, {})), JSON.stringify(p, null, 1).length, seen.slice(0, 5).join()].join(' ')"),
+             std::string("[1,[2],{\"a\":3}] {\"q\":[]} {\"a\":[1]} 33 toJSON,length,0,1,2"));
     // A long text is kept as bytes when every unit is below 256, and reads the same.
     CHECK_EQ(run(R"js(
         const rows = [], wide = [];

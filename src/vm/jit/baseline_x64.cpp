@@ -4898,7 +4898,9 @@ void Baseline::emit(std::uint32_t i)
         Label& first = slow(i, &helperThunk<jitClosure>);
         // The block's copy with its calls run in place, when it has one by now (as `VM::newFunction` takes it).
         auto childOrCopy = [&] {
-            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(child));
+            // Read from the block's list: a whole block takes a stub's place there (`VM::fullCode`).
+            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&code_->children[in.b]));
+            a_.mov(RCX, mem(RCX, 0));
             a_.mov(RDX, mem(RCX, kCbMergedCopy));
             a_.test(RDX, RDX);
             a_.cmov(CNE, RCX, RDX);

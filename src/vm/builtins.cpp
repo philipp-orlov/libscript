@@ -1490,9 +1490,9 @@ int numericComparator(JSValue compare)
     if ((f->flags & JSFunction::kNative) || !f->code)
         return 0;
     const CodeBlock* c = f->code;
-    if (c->nparams != 2 || (c->flags & (CodeBlock::kNeedsArgs | CodeBlock::kGenerator | CodeBlock::kAsync |
+    if (c->nparams != 2 || (c->flags & (CodeBlock::kNeedsArgs | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kLazy |
                                         CodeBlock::kAsyncGen | CodeBlock::kClassConstructor)))
-        return 0;
+        return 0;  // (one not compiled or read yet has no code to look at)
     if (c->code.size() < 2)
         return 0;
     const Ins& sub = c->code[0];

@@ -3615,7 +3615,7 @@ do_call: {
     }
     auto* f = static_cast<JSFunction*>(asObject(callee));
     if (!(f->flags & JSFunction::kNative) && (f->code->flags & CodeBlock::kLazy)) [[unlikely]] {
-        if (!vm.ensureCompiled(f->code))
+        if (!vm.ensureCompiled(f))
             FAIL();
     }
     if (isSuper && !(f->flags & JSFunction::kNative) && (f->code->flags & CodeBlock::kImplicit))
@@ -3673,7 +3673,7 @@ do_call: {
     SCRIPT_VM_CENSUS(ScriptCalls);
     if ((isNew || isSuper) && (f->code->flags & CodeBlock::kImplicit)) {
         f = constructorToRun(vm, f);
-        if ((f->code->flags & CodeBlock::kLazy) && !vm.ensureCompiled(f->code))
+        if ((f->code->flags & CodeBlock::kLazy) && !vm.ensureCompiled(f))
             FAIL();
     }
     CodeBlock* c = f->code;
@@ -5658,9 +5658,9 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
         newTarget = saved;
         return result;
     }
-    CodeBlock* c = f->code;
-    if (!ensureCompiled(c)) [[unlikely]]
+    if (!ensureCompiled(f)) [[unlikely]]
         return JSValue::exception();
+    CodeBlock* c = f->code;
     if (!construct && c->tier1 &&
         !(c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
                       CodeBlock::kNeedsArgs))) {
@@ -5742,10 +5742,15 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
     return result;
 }
 
-bool VM::ensureCompiled(CodeBlock* c)
+bool VM::ensureCompiled(JSFunction* f)
 {
+    CodeBlock* c = f->code;
     if (!(c->flags & CodeBlock::kLazy)) [[likely]]
         return true;
+    if (c->flags & CodeBlock::kSmall) {
+        c = fullCode(c);
+        f->code = c;
+    }
     if (c->imageBody) {
         if (readImageBody(*this, c))
             return true;

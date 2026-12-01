@@ -243,7 +243,12 @@ inline std::shared_ptr<const std::string_view> ownSource(std::string_view text)
     return std::shared_ptr<const std::string_view>(own, &own->view);
 }
 
-struct CodeBlock
+struct CodeBlock;
+
+/// What a function that has not run yet needs of its code: a stub of an image (`kSmall`) is this much of a block and no
+/// more, and `VM::fullCode` puts a whole `CodeBlock` in its place at the first call. Everything read of the code of a
+/// function before `VM::ensureCompiled` is here.
+struct CodeHead
 {
     enum Flags : std::uint32_t
     {
@@ -263,6 +268,7 @@ struct CodeBlock
         kImplicit = 16384,  ///< the constructor a class with `extends` gets without writing one: it passes its arguments on
         kLazy = 8192,     ///< a stub: the header and the upvalues are made, `code` is empty until `ensureCompiled` compiles it
         kInferredName = 65536,  ///< a class without a name of its own: `name` is what it was assigned to, and the error of a call without `new` leaves it out
+        kSmall = 131072,  ///< the memory is a `CodeHead` only (a stub of an image that has had one function at most)
         kArgCount = 32768,  ///< reads `arguments.length` and nothing else of `arguments`: the frame's count (`Op::ArgCount`)
     };
 
@@ -285,10 +291,6 @@ struct CodeBlock
     /// always the same; not counted. `singleAssumed`: optimized code relies on that.
     struct JSFunction* only = nullptr;
 
-    LeanVec<Ins> code;
-    LeanVec<JSValue> consts;  ///< owned; strings are interned
-    LeanVec<Key> atoms;       ///< property and global names; each holds a count
-    LeanVec<CodeBlock*> children;  ///< each holds a count
     LeanVec<UpvalDesc> upvals;
     LazyInfo* lazy = nullptr;  ///< owned; while `kLazy` is set
     /// While `kLazy` is set without `lazy`: the body in an image that `readImage` left for the first call (not owned).
@@ -301,6 +303,30 @@ struct CodeBlock
     std::uint8_t tier2Matured = 0;  ///< optimized codes made so far that make way once sites that knew nothing have run
     bool tier1Failed = false;  ///< the compiler declined this function: never ask again
     struct ImageStrings* imageStrings = nullptr;  ///< the image's strings, which the body names by number (the VM's)
+    /// Baseline machine code for this function, once it has run hot enough (jit.hpp); owned.
+    struct Tier1Code* tier1 = nullptr;
+    std::uint64_t mergedInto = 0;  ///< the uid of the block a function of this one runs instead (`mergeInline`)
+    CodeBlock* mergedCopy = nullptr;  ///< that block while it lives (it holds a count of this one): compiled code reads it
+    /// The block `mergeInline` made this one from, taking the place of it in the function that was running it (holds a count).
+    CodeBlock* mergedFrom = nullptr;
+    std::uint64_t uid = 0;  ///< never reused; `VM::codeByUid` finds the block while it lives
+    std::shared_ptr<const String> file;  ///< the name of the program's file, shared by the functions of it
+    /// The program text, shared by every function of it, and where this function's own text lies in it (bytes).
+    std::shared_ptr<const std::string_view> source;
+    std::uint32_t srcStart = 0, srcEnd = 0;
+    /// A `kSmall` stub's: the block whose `children` has it at `stubIndex` (null once that block is gone), where the whole
+    /// block goes in its place.
+    CodeBlock* stubParent = nullptr;
+    std::uint32_t stubIndex = 0;
+};
+
+struct CodeBlock : CodeHead
+{
+
+    LeanVec<Ins> code;
+    LeanVec<JSValue> consts;  ///< owned; strings are interned
+    LeanVec<Key> atoms;       ///< property and global names; each holds a count
+    LeanVec<CodeBlock*> children;  ///< each holds a count
     LeanVec<Vec<EvalVar>> evalScopes;  ///< what each direct `eval` call in the function sees
     LeanVec<std::uint8_t> evalHome;    ///< for each of them, whether it is in a method, where `super.x` is allowed
     LeanVec<Handler> handlers;
@@ -332,8 +358,6 @@ struct CodeBlock
     };
     LeanVec<CallTargets> callTargets;
     LeanVec<std::uint32_t> callTargetAt;
-    std::uint64_t mergedInto = 0;  ///< the uid of the block a function of this one runs instead (`mergeInline`)
-    CodeBlock* mergedCopy = nullptr;  ///< that block while it lives (it holds a count of this one): compiled code reads it
     /// Where the baseline code of a `GetGlobal`/`PutGlobal` finds its data property of the global object: the slot's index,
     /// good while `epoch` is the VM's `globalEpoch`; the helper that runs when it is not writes it again. One per
     /// instruction once the baseline code is made.
@@ -343,7 +367,6 @@ struct CodeBlock
         std::uint32_t index = 0;
     };
     LeanVec<GlobalRec> globalRecs;
-    std::uint64_t uid = 0;  ///< never reused; `VM::codeByUid` finds the block while it lives
     /// What the instructions have made so far (profBit: 1 int32, 2 double, 8 anything else), one byte per instruction, then
     /// one per parameter for what calls passed: the optimizing compiler's type feedback. Empty until the code first runs.
     LeanVec<std::uint8_t> prof;
@@ -361,18 +384,10 @@ struct CodeBlock
     /// Runs left of optimized-code sites that had learned nothing when it was made, before it makes way for a new compile.
     std::int32_t tier2Budget = 0;
     std::uint32_t hotness = 0;
-    /// Baseline machine code for this function, once it has run hot enough (jit.hpp); owned.
-    struct Tier1Code* tier1 = nullptr;
-    std::shared_ptr<const String> file;  ///< the name of the program's file, shared by the functions of it
-    /// The program text, shared by every function of it, and where this function's own text lies in it (bytes).
-    std::shared_ptr<const std::string_view> source;
-    std::uint32_t srcStart = 0, srcEnd = 0;
     /// The block this one was made from by `selfInline`, which runs the function's calls of itself in place one level deep;
     /// holds a count. Null for a block the compiler made.
     CodeBlock* inlinedFrom = nullptr;
     CodeBlock* selfInlined = nullptr;  ///< the block `selfInline` made from this one, while it lives
-    /// The block `mergeInline` made this one from, taking the place of it in the function that was running it (holds a count).
-    CodeBlock* mergedFrom = nullptr;
     LeanVec<InlineSite> inlineSites;
     /// A generator's suspensions (`planSuspends`): for the instruction it resumes at, where in `suspendRegs` its live registers
     /// are: how many, then which. `suspendMax`: the most values a suspended frame keeps; 0 until planned.
@@ -393,6 +408,8 @@ std::string dump(const CodeBlock& block);
 /// How many properties the code gives `this`, as far as its text says (25: more than 24).
 inline unsigned thisStoresOf(const CodeBlock* c) noexcept
 {
+    if (c->flags & CodeBlock::kSmall)
+        return 0;  // a stub: no code yet, as any function left to compile
     Key seen[25];
     unsigned n = 0, privates = 0;
     for (std::size_t j = 0; j < c->code.size() && n + privates < 25; ++j) {

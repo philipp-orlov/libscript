@@ -211,5 +211,7 @@ TEST(leanVecIsAVectorInOnePointer)
 TEST(aCodeBlockStaysSmall)
 {
     // A program has a block for each function, called or not: one pointer for each vector, no gaps around the flags.
-    CHECK(sizeof(vm::CodeBlock) <= 432);
+    CHECK(sizeof(vm::CodeBlock) <= 448);
+    // A function of an image that has not run is a head only.
+    CHECK(sizeof(vm::CodeHead) <= 192);
 }

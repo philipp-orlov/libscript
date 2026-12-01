@@ -236,7 +236,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         detail::incRef(k);
         d->atoms.push_back(k);
     }
-    for (CodeBlock* child : c->children) {
+    for (std::size_t i = 0; i < c->children.size(); ++i) {
+        CodeBlock* child = vm.fullCode(c->children[i]);  // two blocks name it from here on: no stub, which has one place
         ++child->refs;
         d->children.push_back(child);
     }

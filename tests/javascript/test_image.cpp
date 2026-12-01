@@ -261,3 +261,46 @@ TEST(imageGivesTheNameOfAFunctionNotYetCalled)
     CHECK_EQ(b.run(b.loadImage(image.data(), image.size(), source, "stub-names.js", /*bytesStay=*/true)).call({b.object()}).toString(),
              expected);
 }
+
+TEST(aStubOfAnImageBecomesAWholeBlockInPlace)
+{
+    js::Context a;
+    if (!vmCore(a))
+        return;
+    // A function not yet called is a small stub with one function at most. A whole block takes its place when a second
+    // function is made of it (here from compiled code too, in the loop), at its first call, and after the program that
+    // made it has let go of its code.
+    const std::string source = R"js(
+        function outer(k) { function inner(a) { return a + k; } return inner; }
+        const made = [];
+        for (let i = 0; i < 600; i++) made.push(outer(i));
+        let sum = 0;
+        for (const f of made) sum += f(1);
+        class Late { constructor(v) { this.v = v; } get twice() { return this.v * 2; } static of(v) { return new Late(v); } }
+        function never() { return 'never'; }
+        function once(x) { return function deep(y) { return x + y; }; }
+        const single = once(40);
+        return { sum, late: () => Late.of(21).twice, never, single, name: never.name + '/' + single.name + '/' + inner0() };
+        function inner0() { return outer.name; }
+    )js";
+    script::ModuleInfo info;
+    const script::Assembly compiled = a.compileModule(source, "stubs.js", info, {"exports"}, script::Language::JavaScript, false);
+    const std::vector<std::uint8_t> image = compiled.serialize();
+
+    js::Context b;
+    js::Value got;
+    {
+        script::Assembly loaded = b.loadImage(image.data(), image.size(), source, "stubs.js", /*bytesStay=*/true);
+        CHECK(bool(loaded));
+        got = b.run(loaded).call({b.object()});
+        // What is not read yet is read to be written: the same image.
+        CHECK(loaded.serialize() == image);
+    }
+    // The assembly is gone; the functions it left are called for the first time now.
+    CHECK_EQ(got.get("sum").toInt(), 600 + 599 * 600 / 2);
+    CHECK_EQ(got.get("name").toString(), std::string("never/deep/outer"));
+    CHECK_EQ(got.get("late").call({}).toInt(), 42);
+    CHECK_EQ(got.get("never").call({}).toString(), std::string("never"));
+    CHECK_EQ(got.get("single").call({js::Value(2)}).toInt(), 42);
+    CHECK_EQ(got.get("never").call({}).toString(), std::string("never"));
+}

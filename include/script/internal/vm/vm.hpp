@@ -410,6 +410,12 @@ struct VM : EngineRuntime
     /// `listed` false: `codeByUid` does not find the block until `listCode` (a stub of an image, before it first runs).
     CodeBlock* newCodeBlock(Key name, std::uint32_t length, bool constructor, bool listed = true);
     void listCode(CodeBlock* code);
+    /// A stub of an image: a `CodeHead` and no more (`CodeBlock::kSmall`), not in the list of blocks by number. It has one
+    /// function at most; `fullCode` puts a whole block in its place before a second one or the first call.
+    CodeBlock* newCodeStub();
+    /// The whole block for `code`: itself, or for a `kSmall` stub a new block with what the stub had, which takes the stub's
+    /// place in its parent's `children` and in its one function. The stub is gone: no other pointer to it may be kept.
+    CodeBlock* fullCode(CodeBlock* code);
     /// The live code block with this `uid`, or null.
     CodeBlock* codeByUid(std::uint64_t uid) const noexcept
     {
@@ -670,7 +676,9 @@ struct VM : EngineRuntime
     // ---- generators (interp.cpp) ----
     /// What a generator function's call makes: an object holding the registers of the call. Owned.
     /// Compile the body of a stub (`CodeBlock::kLazy`) if `c` is one; false, with the exception thrown, when that fails.
-    bool ensureCompiled(CodeBlock* c);
+    /// The code of `f` ready to run (a stub compiled, or read from its image); `f->code` is another block after it when
+    /// it was a `kSmall` stub. False with an exception pending.
+    bool ensureCompiled(JSFunction* f);
     /// `awaited`: the caller's next instruction is an `await` of the result (`startAsync`).
     JSValue makeGenerator(JSFunction* fn, JSValue thisValue, const JSValue* args, std::uint32_t argc, bool awaited = false);
     /// `next`, `throw` and `return` (mode 0, 1, 2) of a generator: an owned iterator result, or the exception sentinel.

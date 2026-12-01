@@ -253,6 +253,72 @@ CodeBlock* VM::newCodeBlock(Key name, std::uint32_t length, bool constructor, bo
     return code;
 }
 
+namespace {
+
+/// SCRIPT_VM_STUB_GUARD=1 (test builds): each stub ends at a page that cannot be read, so that reading past a
+/// `CodeHead` of a function that has not run stops the program at once.
+bool stubGuard() noexcept
+{
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    static const bool on = [] {
+        const char* v = std::getenv("SCRIPT_VM_STUB_GUARD");
+        return v && *v == '1';
+    }();
+    return on;
+#else
+    return false;
+#endif
+}
+
+void* allocStub()
+{
+    if (!stubGuard())
+        return PoolAlloc<CodeHead>().allocate(1);
+    const std::size_t page = sys::pageSize();
+    const sys::VmRegion r = sys::vmReserve(2 * page);  // no access; the first page is given some
+    sys::vmCommit(r.base, page);
+    return static_cast<char*>(r.base) + page - sizeof(CodeHead);
+}
+
+void freeStub(CodeHead* head) noexcept
+{
+    if (!stubGuard()) {
+        PoolAlloc<CodeHead>().deallocate(head, 1);
+        return;
+    }
+    const std::size_t page = sys::pageSize();
+    sys::vmUnmap(reinterpret_cast<char*>(head) + sizeof(CodeHead) - page, 2 * page);
+}
+
+}  // namespace
+
+CodeBlock* VM::newCodeStub()
+{
+    static_assert(sizeof(CodeHead) % alignof(CodeBlock) == 0 && sizeof(CodeHead) <= 192, "a stub is one block of 192 bytes");
+    auto* head = ::new (allocStub()) CodeHead();
+    head->flags = CodeBlock::kSmall;
+    head->uid = nextCodeUid_++;
+    return static_cast<CodeBlock*>(head);
+}
+
+CodeBlock* VM::fullCode(CodeBlock* code)
+{
+    if (!(code->flags & CodeBlock::kSmall)) [[likely]]
+        return code;
+    auto* full = ::new (PoolAlloc<CodeBlock>().allocate(1)) CodeBlock();
+    CodeHead& head = *code;
+    static_cast<CodeHead&>(*full) = std::move(head);
+    full->flags &= ~std::uint32_t(CodeBlock::kSmall);
+    full->stubParent = nullptr;
+    if (head.stubParent)
+        head.stubParent->children[head.stubIndex] = full;
+    if (full->only)
+        full->only->code = full;
+    head.~CodeHead();
+    freeStub(&head);
+    return full;
+}
+
 void VM::listCode(CodeBlock* code)
 {
     codeByUid_.emplace(code->uid, code);
@@ -262,6 +328,16 @@ void VM::releaseCode(CodeBlock* code) noexcept
 {
     if (--code->refs != 0)
         return;
+    if (code->flags & CodeBlock::kSmall) {
+        // A stub: a head and no more (no code, no children, in no list).
+        if (code->name)
+            detail::decRef(code->name);
+        release(code->sourceText);
+        CodeHead* head = code;
+        head->~CodeHead();
+        freeStub(head);
+        return;
+    }
     for (std::uint32_t site : code->allocSites)
         if (site) {
             try {
@@ -298,8 +374,11 @@ void VM::releaseCode(CodeBlock* code) noexcept
             releaseValidity(h->cell);
         delete h;
     }
-    for (CodeBlock* child : code->children)
+    for (CodeBlock* child : code->children) {
+        if (child->flags & CodeBlock::kSmall)
+            child->stubParent = nullptr;  // (it may live on, in its function)
         releaseCode(child);
+    }
     for (const InlineSite& s : code->inlineSites)
         if (s.callee)
             releaseCode(s.callee);
@@ -349,6 +428,9 @@ JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalu
         if (kind)
             proto = kind;
     }
+    // A stub has one function at most: its place is known when the whole block takes it.
+    if ((code->flags & CodeBlock::kSmall) && code->made)
+        code = fullCode(code);
     // The copy of the block with its calls run in place, when a function of it has one.
     if (code->mergedInto) [[unlikely]]
         if (CodeBlock* d = codeByUid(code->mergedInto))

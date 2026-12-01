@@ -106,7 +106,7 @@ bool writeHead(Writer& w, const CodeBlock& b)
     w.var(b.length);
     w.u8(b.constructor ? 1 : 0);
     // `kNoThis` is what the baseline code found, not what the compiler wrote: an image is the same before and after a run.
-    w.var(b.flags & ~std::uint32_t(CodeBlock::kNoThis));
+    w.var(b.flags & ~std::uint32_t(CodeBlock::kNoThis | CodeBlock::kSmall));
     w.var(b.nparams);
     w.var(b.nregs);
     w.var(b.srcStart);
@@ -234,6 +234,7 @@ bool writeBody(Writer& w, const CodeBlock& b)
     std::vector<std::vector<std::uint8_t>> bodies(b.children.size());
     for (std::size_t i = 0; i < b.children.size(); ++i) {
         Writer bw{bodies[i], w.vm, w.strings};
+        w.vm.fullCode(b.children[i]);  // a stub's body is read to be written: the whole block, in its place here
         if (!writeHead(w, *b.children[i]) || !writeBody(bw, *b.children[i]))
             return false;
         w.var(std::uint32_t(bodies[i].size()));
@@ -515,6 +516,10 @@ bool readBody(VM& vm, Reader& r, CodeBlock* b, const std::shared_ptr<const Strin
         CodeBlock* child = readHead(vm, r, file, source, depth + 1, lazy);
         if (!child)
             return fail();
+        if (child->flags & CodeBlock::kSmall) {
+            child->stubParent = b;
+            child->stubIndex = i;
+        }
         b->children.push_back(child);
     }
     for (CodeBlock* child : b->children)
@@ -539,11 +544,16 @@ CodeBlock* readHead(VM& vm, Reader& r, const std::shared_ptr<const String>& file
         r.ok = false;
         return nullptr;
     }
-    // A stub is not in the VM's list of blocks by number until its body is read: nothing looks for it before it runs.
-    CodeBlock* b = vm.newCodeBlock(nullptr, 0, false, /*listed=*/!(lazy && depth > 0));
-    b->length = r.var();
-    b->constructor = r.u8() != 0;
-    b->flags = r.var();
+    const std::uint32_t length = r.var();
+    const bool constructor = r.u8() != 0;
+    const std::uint32_t flags = r.var();
+    // A block whose body stays in the image is a stub: a head and no more, and not in the VM's list of blocks by number
+    // until its body is read (nothing looks for it before it runs). One left to compile from the source is a whole block.
+    const bool stub = lazy && depth > 0 && !(flags & CodeBlock::kLazy);
+    CodeBlock* b = stub ? vm.newCodeStub() : vm.newCodeBlock(nullptr, 0, false, /*listed=*/!(lazy && depth > 0));
+    b->length = length;
+    b->constructor = constructor;
+    b->flags |= flags & ~std::uint32_t(CodeBlock::kSmall);
     b->nparams = std::uint16_t(r.var());
     b->nregs = r.var();
     b->srcStart = r.var();

@@ -36,6 +36,35 @@ namespace {
 
 void* VM::allocCell(std::size_t bytes, Kind kind, ObjClass cls, std::uint8_t aux)
 {
+    // Nothing is due (each test of `allocCellSlow` would do nothing): the cell and its counters only.
+    if (bytes - 1 < mem::LocalHeap::kMaxSmall && deferredFree_.empty() &&
+        !(deferred && ((zctCount() >= zctLimit_ && zctCount()) || (young && youngTop_ == youngEnd_))) &&
+        ctx.heapBytes < ctx.nextGcBytes && ctx.liveObjects + ctx.liveStrings < ctx.nextGcCells && !ctx.heldBackDue &&
+        !ctx.options.memoryLimit && liveCells < cellBudget_) [[likely]] {
+        void* memory = heap.allocate(bytes);
+        if (reinterpret_cast<std::uintptr_t>(memory) + bytes > kAddressLimit) [[unlikely]]
+            fatalAddress(memory);
+        auto* h = static_cast<CellHeader*>(memory);
+        h->shape = kNoShape;
+        h->cls = std::uint8_t(cls);
+        h->flags = cellflags::kYoung;
+        h->aux = aux;
+        h->kind = std::uint8_t(0x80 | std::uint8_t(kind));
+        h->rc = 1;
+        h->gc = 0;
+        ctx.heapBytes += bytes;
+        ownedBytes_ += bytes;
+        ctx.totalAllocated += bytes;
+        ++ctx.liveObjects;
+        ++liveCells;
+        SCRIPT_VM_CENSUS(OldCells);
+        return memory;
+    }
+    return allocCellSlow(bytes, kind, cls, aux);
+}
+
+void* VM::allocCellSlow(std::size_t bytes, Kind kind, ObjClass cls, std::uint8_t aux)
+{
     if (bytes > mem::LocalHeap::kMaxSmall) [[unlikely]]
         throw Error(ErrorCode::OutOfMemory, "a cell of the vm core is larger than the heap's small limit");
     // Cells left to free (`Options::freeBudget`): some of them first.

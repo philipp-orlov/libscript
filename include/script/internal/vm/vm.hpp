@@ -256,6 +256,8 @@ struct VM : EngineRuntime
     /// A zeroed header and room after it; `rc` is 1. `bytes` includes the header and is at most `kMaxSmall`. Throws
     /// `Error(OutOfMemory)` before taking anything when the context's limit would be passed.
     void* allocCell(std::size_t bytes, Kind kind, ObjClass cls, std::uint8_t aux = 0);
+    /// The same when a scan, a collection or a limit may be due.
+    [[gnu::noinline]] void* allocCellSlow(std::size_t bytes, Kind kind, ObjClass cls, std::uint8_t aux);
     /// Out-of-line storage: property slots, elements, tables. 16-byte aligned.
     void* allocPayload(std::size_t bytes);
     void freePayload(void* p, std::size_t bytes) noexcept;

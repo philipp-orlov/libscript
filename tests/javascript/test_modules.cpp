@@ -590,6 +590,15 @@ TEST(thePrinterSaysWhatTheCodeReadsOfEachImport)
     CHECK_EQ(uses("exports.a = 1;"), std::string());
 }
 
+TEST(aSourceGivenAwayPrintsTheSame)
+{
+    // The source is freed once it is parsed: the printed names and literals are the tree's own.
+    const std::string source = "import { a } from 'x'; export const longNameOfTheExport = `template ${a} text` + 'a string literal';";
+    script::TranspileOptions o;
+    o.form = script::TranspileOptions::Form::Function;
+    CHECK_EQ(script::transpileOwned(source, "m.js", o).code, script::transpile(source, "m.js", o).code);
+}
+
 TEST(everyTestAgainThroughThePrinter)
 {
     for (int mode : {1, 2}) {

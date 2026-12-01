@@ -34,8 +34,10 @@ struct NodeBlock
 
 /// The blocks of a large tree (`Node::largeTree`): large enough for the system's huge pages, so that a tree of
 /// hundreds of megabytes takes a page fault for each 2 MiB and not for each 4 KiB (a third of the time to parse a
-/// source of 9 MB went to those faults).
-constexpr std::size_t kLargeBytes = std::size_t(4) << 20;
+/// source of 9 MB went to those faults). A block does not start on a boundary of 2 MiB, and a huge page does: the nodes
+/// are carved only from the part between the block's first such boundary and its last (6 MiB or more of the 8).
+constexpr std::size_t kLargeBytes = std::size_t(8) << 20;
+constexpr std::size_t kHugePage = std::size_t(2) << 20;
 thread_local bool carveLarge = false;
 
 constexpr std::size_t kAlign = alignof(std::max_align_t) > alignof(Node) ? alignof(std::max_align_t) : alignof(Node);
@@ -98,7 +100,7 @@ struct Carver
 {
     NodeBlock* block = nullptr;
     std::size_t used = 0;
-    std::size_t bytes = 0;  ///< the block's size
+    std::size_t bytes = 0;  ///< where the block's part for nodes ends
     std::uint32_t carved = 0;
     /// Moves on from the block: it now counts only the nodes it handed out.
     void retire() noexcept { release(block, NodeBlock::kCarving - carved); }
@@ -145,6 +147,12 @@ void* Node::operator new(std::size_t size)
         c.block->capacity = raw.capacity;
         c.used = kFirst;
         c.bytes = raw.capacity;
+        if (raw.capacity > NodeBlock::kBytes) {
+            const auto base = reinterpret_cast<std::uintptr_t>(raw.data);
+            const std::size_t first = ((base + kHugePage - 1) & ~(kHugePage - 1)) - base;
+            c.used = first > kFirst ? first : kFirst;
+            c.bytes = ((base + raw.capacity) & ~(kHugePage - 1)) - base;
+        }
         c.carved = 0;
     }
     char* slot = reinterpret_cast<char*>(c.block) + c.used;

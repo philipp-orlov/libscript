@@ -71,5 +71,8 @@ struct TranspileResult
 /// Throws `script::Error` with `ErrorCode::SyntaxError` on a source that does not parse. `name` chooses JSX (a name
 /// that ends in `.jsx` or `.tsx`) and appears in the error.
 TranspileResult transpile(std::string_view source, std::string_view name, const TranspileOptions& options);
+/// The same for a source that the caller gives away: it is freed once it is parsed, so a large source and its printed
+/// code are not in memory together.
+TranspileResult transpileOwned(std::string source, std::string_view name, const TranspileOptions& options);
 
 }  // namespace script

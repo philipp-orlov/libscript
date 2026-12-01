@@ -164,11 +164,10 @@ struct NodeExtra
 struct Node final
 {
     NK kind = NK::Empty;
-    std::uint32_t line = 0;
     Tok op = Tok::Eof;
     VarKind varKind = VarKind::Var;
     PropKind propKind = PropKind::Init;
-    Visibility visibility = Visibility::Public;
+    std::uint32_t line = 0;
     /// A function's or class's text in the source, in bytes, for `Function.prototype.toString`; both 0 when unknown.
     std::uint32_t srcStart = 0;
     std::uint32_t srcEnd = 0;
@@ -176,6 +175,7 @@ struct Node final
     /// callee is named (a method's name), as JavaScriptCore reports it. 0: not known.
     std::uint32_t col = 0;
     std::uint32_t nameCol = 0;  ///< a member read: the column of the property's name, for a call of it
+    Visibility visibility = Visibility::Public;
     bool computed : 1;
     /// `__proto__: value` in an object literal, which sets the prototype rather than making a property.
     bool setsProto : 1;

@@ -1819,35 +1819,40 @@ void Printer::module(const Node& program, const ModuleSyntax& syntax)
     }
 }
 
-}  // namespace
-
 /// From this size of source the tree is freed apart (see transpile): below it a thread costs more than it saves.
 constexpr std::size_t kFreeApartBytes = std::size_t(512) << 10;
 
-TranspileResult transpile(std::string_view source, std::string_view name, const TranspileOptions& options)
+/// `owned`, when given, is the text that `source` views: it is freed once it is parsed.
+TranspileResult transpileSource(std::string_view source, std::string* owned, std::string_view name, const TranspileOptions& options)
 {
 #if !SCRIPT_VM_LANG_TYPESCRIPT
     if (options.typescript)
         throw Error(ErrorCode::InvalidOperation, "this build of the engine has no TypeScript");
 #endif
-    Parser parser(source, std::string(name), options.typescript);
-    parser.skipRegExpChecks();
-    std::vector<String> params;
-    if (options.form == TranspileOptions::Form::Function)
-        for (const std::string& p : options.scriptParams)
-            params.push_back(internal::fromUtf8(p));
+    const std::size_t bytes = source.size();
+    const bool large = bytes >= kFreeApartBytes;
     ModuleSyntax syntax;
-    const bool large = source.size() >= kFreeApartBytes;
-    if (large)
-        Node::largeTree(true);
     NodePtr tree;
-    try {
-        tree = parser.parseModule(syntax, params);
-    } catch (...) {
+    {
+        Parser parser(source, std::string(name), options.typescript);
+        parser.skipRegExpChecks();
+        std::vector<String> params;
+        if (options.form == TranspileOptions::Form::Function)
+            for (const std::string& p : options.scriptParams)
+                params.push_back(internal::fromUtf8(p));
+        if (large)
+            Node::largeTree(true);
+        try {
+            tree = parser.parseModule(syntax, params);
+        } catch (...) {
+            Node::largeTree(false);
+            throw;
+        }
         Node::largeTree(false);
-        throw;
     }
-    Node::largeTree(false);
+    // The tree has its own copies of the names and the literals: the printer does not read the source.
+    if (owned)
+        std::string().swap(*owned);
 #if SCRIPT_VM_LANG_TYPESCRIPT
     if (options.typescript)
         erase(*tree);
@@ -1867,7 +1872,7 @@ TranspileResult transpile(std::string_view source, std::string_view name, const 
     info.isAsync = syntax.topLevelAwait;
 
     Printer printer(options, result);
-    printer.reserve(source.size());
+    printer.reserve(bytes);
     printer.module(*tree, syntax);
     printer.finishRequires();
     result.code = printer.take();
@@ -1876,9 +1881,21 @@ TranspileResult transpile(std::string_view source, std::string_view name, const 
     // The tree of a large source is freed on a thread of its own: the caller has what it asked for, and freeing a
     // million nodes one by one takes a sixth of the time of the whole call (typescript.js: 31 ms of 180 ms). Nodes
     // may be freed on any thread (`Node::operator delete`).
-    if (source.size() >= kFreeApartBytes)
+    if (large)
         std::thread([doomed = std::move(tree)]() mutable { doomed.reset(); }).detach();
     return result;
+}
+
+}  // namespace
+
+TranspileResult transpile(std::string_view source, std::string_view name, const TranspileOptions& options)
+{
+    return transpileSource(source, nullptr, name, options);
+}
+
+TranspileResult transpileOwned(std::string source, std::string_view name, const TranspileOptions& options)
+{
+    return transpileSource(source, &source, name, options);
 }
 
 }  // namespace script

@@ -337,7 +337,8 @@ private:
         out_.append(std::size_t(indent_) * 2, ' ');
     }
     void name(StringView text);
-    void reference(const Node& id);
+    /// `whole` false: a read of one property of it (`TranspileResult::ImportUse`).
+    void reference(const Node& id, bool whole = true);
     void stringLiteral(StringView s)
     {
         std::string q = "\"";
@@ -375,6 +376,14 @@ private:
         auto it = hidden_.find(name);
         return it != hidden_.end() && it->second > 0;
     }
+    /// The use of the import binding that `id` reads, or null.
+    TranspileResult::ImportUse* importUseOf(const Node& id)
+    {
+        if (bindings_.empty() || id.kind != NK::Identifier)
+            return nullptr;
+        auto it = bindings_.find(id.text);
+        return it != bindings_.end() && !hidden(id.text) ? &result_.importUses[it->second] : nullptr;
+    }
 
     const TranspileOptions& options_;
     TranspileResult& result_;
@@ -384,6 +393,7 @@ private:
     bool noIn_ = false;
     bool moduleForm_ = false;  ///< printing an ES module: `%module` reads are `import()` and `import.meta`
     NameMap<String> imports_;  ///< Function form: an import binding's local name -> the name it reads
+    NameMap<std::size_t> bindings_;  ///< Function form: an import binding's local name -> its `importUses`
     NameSet tracked_;          ///< names whose hiding matters: the imports, and `require`
     NameMap<int> hidden_;
     std::vector<const String*> scopeNames_;
@@ -433,10 +443,13 @@ void Printer::name(StringView text)
     put(hidden ? "__$" + toUtf8(text) : toUtf8(text));
 }
 
-void Printer::reference(const Node& id)
+void Printer::reference(const Node& id, bool whole)
 {
     if (!defines_.empty() && defined(id))
         return;
+    if (whole)
+        if (TranspileResult::ImportUse* use = importUseOf(id))
+            use->whole = true;
     if (!imports_.empty()) {
         auto it = imports_.find(id.text);
         if (it != imports_.end() && !hidden(id.text)) {
@@ -1292,7 +1305,8 @@ void Printer::exprInner(const Node& n)
                 if (p.propKind == PropKind::Init) {
                     // `{ x }` stays short when x is a plain local read.
                     if (!p.computed && !p.setsProto && p.b && p.b->kind == NK::Identifier && p.b->text == p.text &&
-                        !(imports_.count(p.text) && !hidden(p.text)) && isIdentifierName(p.text) && p.text[0] != u'%') {
+                        !(imports_.count(p.text) && !hidden(p.text)) && !importUseOf(*p.b) && isIdentifierName(p.text) &&
+                        p.text[0] != u'%') {
                         name(p.text);
                         continue;
                     }
@@ -1446,6 +1460,10 @@ void Printer::exprInner(const Node& n)
                 if (requireSeen_.insert(spec).second)
                     result_.requireCalls.push_back(spec);
             }
+            // What `eval` reads is not known here.
+            if (callee.kind == NK::Identifier && callee.text == u"eval")
+                for (TranspileResult::ImportUse& use : result_.importUses)
+                    use.whole = true;
             if (!n.list.empty() && n.list[0]->kind == NK::TemplateObject) {
                 // A tagged template: the strings as written.
                 expr(callee, kCall);
@@ -1491,6 +1509,12 @@ void Printer::exprInner(const Node& n)
                 put("(");
                 exprInner(object);
                 put(")");
+            } else if (TranspileResult::ImportUse* use = n.computed ? nullptr : importUseOf(object)) {
+                // `binding.name`: a read of that one property.
+                std::string read = toUtf8(n.text);
+                if (std::find(use->names.begin(), use->names.end(), read) == use->names.end())
+                    use->names.push_back(std::move(read));
+                reference(object, false);
             } else {
                 expr(object, kCall);
             }
@@ -1653,6 +1677,13 @@ void Printer::module(const Node& program, const ModuleSyntax& syntax)
                 tracked_.insert(p->text);
             }
         }
+        // The import bindings are the parameters after `%module`, in the order of `syntax.imports`.
+        if (isModule && fn.list.size() == syntax.imports.size() + 1) {
+            result_.importUses.resize(syntax.imports.size());
+            for (std::size_t i = 0; i < syntax.imports.size(); ++i) {
+                bindings_.emplace(fn.list[i + 1]->text, i);
+                tracked_.insert(fn.list[i + 1]->text);
+            }        }
         if (fn.isAsync)
             put("async ");
         put("function");

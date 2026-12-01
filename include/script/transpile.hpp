@@ -57,7 +57,16 @@ struct TranspileResult
     std::vector<std::string> optionalRequires;
     /// The specifiers of `import("literal")` calls, in source order, once each.
     std::vector<std::string> dynamicImports;
-};
+    /// Function form: what the code does with each import binding, in the order of `info.imports`. `names` are the
+    /// properties it reads as `binding.name`, once each; `whole` says that it also uses the binding's value some other
+    /// way (passes it on, calls it, reads a computed property; every binding when the code calls `eval`). A binding
+    /// with neither is never read. A bundler may leave out what a namespace that is not `whole` never reads.
+    struct ImportUse
+    {
+        bool whole = false;
+        std::vector<std::string> names;
+    };
+    std::vector<ImportUse> importUses;};
 
 /// Throws `script::Error` with `ErrorCode::SyntaxError` on a source that does not parse. `name` chooses JSX (a name
 /// that ends in `.jsx` or `.tsx`) and appears in the error.

@@ -561,6 +561,35 @@ TEST(anIndentMovesThePrintersLinesNotThoseInLiterals)
     CHECK(flat.find("function f() {\n  return String.raw`a\nb` + `c\\nd`;\n}") != std::string::npos);
 }
 
+TEST(thePrinterSaysWhatTheCodeReadsOfEachImport)
+{
+    script::TranspileOptions o;
+    o.form = script::TranspileOptions::Form::Function;
+    const auto uses = [&](const std::string& source) {
+        const script::TranspileResult r = script::transpile(source, "m.js", o);
+        std::string out;
+        for (const script::TranspileResult::ImportUse& use : r.importUses) {
+            out += use.whole ? "[whole" : "[";
+            for (const std::string& n : use.names)
+                out += " " + n;
+            out += "]";
+        }
+        return out;
+    };
+    // Property reads of a namespace, once each; a binding that is never read; a read of the value.
+    CHECK_EQ(uses("import * as ns from 'a'; import { x, y } from 'b'; ns.one(ns.two, ns.one); y();"), std::string("[ one two][][whole]"));
+    // The namespace itself: passed on, a computed read, a short property, a default export.
+    CHECK_EQ(uses("import * as ns from 'a'; f(ns);"), std::string("[whole]"));
+    CHECK_EQ(uses("import * as ns from 'a'; ns[k];"), std::string("[whole]"));
+    CHECK_EQ(uses("import * as ns from 'a'; export const o = { ns };"), std::string("[whole]"));
+    CHECK_EQ(uses("import * as ns from 'a'; export default ns;"), std::string("[whole]"));
+    // A local of the same name hides the binding; eval may read anything.
+    CHECK_EQ(uses("import * as ns from 'a'; function f(ns) { return ns.inner; } ns.outer;"), std::string("[ outer]"));
+    CHECK_EQ(uses("import * as ns from 'a'; import { x } from 'b'; eval('ns');"), std::string("[whole][whole]"));
+    // A source without imports has none.
+    CHECK_EQ(uses("exports.a = 1;"), std::string());
+}
+
 TEST(everyTestAgainThroughThePrinter)
 {
     for (int mode : {1, 2}) {

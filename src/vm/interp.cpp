@@ -1655,7 +1655,7 @@ bool iteratorOf(VM& vm, JSValue src, JSValue* iterator, JSValue* next)
     }
     if (isObject(src) && bi::tableIterate(vm, src, iterator, next))
         return true;
-    JSValue method = getProperty(vm, src, vm.atoms.symIterator);
+    JSValue method = getPropertyMega(vm, src, vm.atoms.symIterator);
     if (method.isException())
         return false;
     if (!isFunction(method)) {
@@ -1672,7 +1672,7 @@ bool iteratorOf(VM& vm, JSValue src, JSValue* iterator, JSValue* next)
         vm.throwError(ErrorCode::TypeError, "Result of the Symbol.iterator method is not an object");
         return false;
     }
-    JSValue n = getProperty(vm, it, vm.atoms.next);
+    JSValue n = getPropertyMega(vm, it, vm.atoms.next);
     if (n.isException()) {
         release(it);
         return false;

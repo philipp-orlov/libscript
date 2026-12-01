@@ -8,6 +8,7 @@
 #include <arm_neon.h>
 #endif
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <chrono>
 #include <cstdlib>
@@ -2386,10 +2387,10 @@ struct JsonOut
         if (data != small)
             PoolAlloc<char16_t>().deallocate(data, cap);
     }
-    JsonOut() = default;
+    JsonOut() {}  // (`small` is left as it is)
     JsonOut(const JsonOut&) = delete;
     JsonOut& operator=(const JsonOut&) = delete;
-    void grow(std::size_t more)
+    [[gnu::noinline]] void grow(std::size_t more)
     {
         const std::size_t to = std::max(size + more, 2 * cap);
         auto* d = PoolAlloc<char16_t>().allocate(to);
@@ -2401,13 +2402,13 @@ struct JsonOut
         cap = to;
     }
     /// Room for `more` characters.
-    char16_t* room(std::size_t more)
+    [[gnu::always_inline]] char16_t* room(std::size_t more)
     {
         if (cap - size < more) [[unlikely]]
             grow(more);
         return data + size;
     }
-    void push_back(char16_t c)
+    [[gnu::always_inline]] void push_back(char16_t c)
     {
         *room(1) = c;
         ++size;
@@ -2442,6 +2443,16 @@ std::size_t jsonPlainRun(const char16_t* s, std::size_t n, char16_t* to)
         if (vmaxvq_u16(odd))
             break;
     }
+    // The last units, fewer than eight, with the ones before them: eight that end where the text ends.
+    if (i < n && i + 8 > n && n >= 8) {
+        const uint16x8_t c = vld1q_u16(reinterpret_cast<const std::uint16_t*>(s + n - 8));
+        const uint16x8_t odd = vorrq_u16(vorrq_u16(vcltq_u16(c, space), vceqq_u16(c, quote)),
+                                         vorrq_u16(vceqq_u16(c, slash), vceqq_u16(vandq_u16(c, high), surrogate)));
+        if (!vmaxvq_u16(odd)) {
+            vst1q_u16(reinterpret_cast<std::uint16_t*>(to + n - 8), c);
+            return n;
+        }
+    }
 #endif
     for (; i < n; ++i) {
         const char16_t c = s[i];
@@ -2452,10 +2463,13 @@ std::size_t jsonPlainRun(const char16_t* s, std::size_t n, char16_t* to)
     return i;
 }
 
-void jsonQuote(JsonOut& out, StringView s)
+/// `s` in quotes, after `before` when that is a character (a comma).
+void jsonQuote(JsonOut& out, StringView s, char16_t before = 0)
 {
     static const char16_t hex[] = u"0123456789abcdef";
-    char16_t* to = out.room(s.size() + 2);
+    char16_t* to = out.room(s.size() + 3);
+    *to = before;
+    to += before != 0;
     *to++ = u'"';
     for (std::size_t i = 0; i < s.size(); ++i) {
         // A run of characters that stand as they are, in one go.
@@ -2502,6 +2516,7 @@ void jsonQuote(JsonOut& out, StringView s)
 
 struct JsonWriter
 {
+    explicit JsonWriter(VM& vm) : vm(vm) {}  // (nothing is cleared that is written before it is read)
     VM& vm;
     Handle replacerFn;
     Vec<Handle> allow;
@@ -2516,6 +2531,7 @@ struct JsonWriter
         JSObject* small[kSmall];
         Vec<JSObject*> big;  ///< all of them, once there were more than kSmall
         std::size_t n = 0;
+        Stack() {}  // (`small` is left as it is)
         JSObject** begin() noexcept { return big.empty() ? small : big.data(); }
         JSObject** end() noexcept { return begin() + n; }
         std::size_t size() const noexcept { return n; }
@@ -2538,27 +2554,34 @@ struct JsonWriter
         }
     } stack;
     Key toJson = nullptr;  ///< vm.jsonToJson
+    bool direct = false;  ///< no replacer of either kind: `jsonDirect` writes what it can
     std::uint32_t scriptRuns = 0;  ///< moved on whenever script may have run (a toJSON, a replacer, a getter, a valueOf)
+    /// Whether Array.prototype and Object.prototype are the usual ones, with no `toJSON`.
+    bool protosClean()
+    {
+        ValidityCell*& protoCell = vm.jsonProtoCell;
+        if (protoCell && protoCell->valid) [[likely]]
+            return vm.jsonProtosClean;
+        JSObject* ap = vm.protos.array;
+        if (!ap || !vm.protos.object)
+            return false;
+        if (protoCell)
+            vm.releaseValidity(protoCell);
+        protoCell = vm.validityOf(ap);
+        vm.retainValidity(protoCell);
+        vm.jsonProtosClean = ap->proto(vm) == vm.protos.object && !ap->findOwn(vm, toJson) &&
+                             !vm.protos.object->findOwn(vm, toJson);
+        vm.jsonCleanShape = 0;
+        return vm.jsonProtosClean;
+    }
     /// Whether `o`, a plain object or an array with the usual prototype, has no `toJSON` anywhere: no lookup needed. What
     /// the prototypes were found to be is kept in the VM, from call to call, while its validity cell holds.
     bool noToJson(JSObject* o)
     {
-        JSObject* ap = vm.protos.array;
-        if (!ap || !vm.protos.object)
-            return false;
-        ValidityCell*& protoCell = vm.jsonProtoCell;
         std::uint32_t& cleanShape = vm.jsonCleanShape;
-        if (!protoCell || !protoCell->valid) {
-            if (protoCell)
-                vm.releaseValidity(protoCell);
-            protoCell = vm.validityOf(ap);
-            vm.retainValidity(protoCell);
-            vm.jsonProtosClean = ap->proto(vm) == vm.protos.object && !ap->findOwn(vm, toJson) &&
-                                 !vm.protos.object->findOwn(vm, toJson);
-            cleanShape = 0;
-        }
-        if (!vm.jsonProtosClean || o->isDictionary(vm))
+        if (!protosClean() || o->isDictionary(vm))
             return false;
+        JSObject* ap = vm.protos.array;
         const ObjClass cls = o->cls();
         if (cls == ObjClass::Array && o->proto(vm) == ap)
             return o->h.shape == cleanShape || o->shapeOf(vm)->indexOf(toJson) < 0;
@@ -2580,49 +2603,87 @@ void clearShapeKeys(VM::JsonShapeKeys& k) noexcept
     k.names.clear();
     k.slots.clear();
     k.quoted.clear();
+    k.ends.clear();
     k.shape = 0;
+    k.clean = false;
 }
 
-/// A value that is no object, where nothing looks at it first: 1 when it was written, 2 for nothing to write (undefined, a
-/// symbol), 0 for what is not for here.
-int jsonLeaf(JsonWriter& j, JSValue v)
+/// Name `n` of `keys`, quoted, with its colon.
+inline StringView jsonQuotedName(const VM::JsonShapeKeys& keys, std::size_t n) noexcept
+{
+    const std::size_t from = n ? keys.ends[n - 1] : 0;
+    return StringView(keys.quoted.data() + from, keys.ends[n] - from);
+}
+
+/// The names of the plain objects of `shape`, if they are kept.
+inline VM::JsonShapeKeys* jsonKeysOf(VM& vm, std::uint32_t shape) noexcept
+{
+    VM::JsonShapeKeys* const pair = &vm.jsonShapes[shape % (VM::kJsonShapes / 2) * 2];
+    return pair[0].shape == shape ? &pair[0] : pair[1].shape == shape ? &pair[1] : nullptr;
+}
+
+/// A value that is no object, where nothing looks at it first: 1 when it was written (after `before` when that is a
+/// character, a comma), 2 for nothing to write (undefined, a symbol), 0 for what is not for here.
+[[gnu::always_inline]] inline int jsonLeaf(JsonWriter& j, JSValue v, char16_t before = 0)
 {
     if (isString(v)) {
-        jsonQuote(j.out, asString(v)->text());
+        jsonQuote(j.out, asString(v)->text(), before);
         return 1;
     }
     if (v.isInt32()) {
-        char16_t digits[12];
-        std::int64_t n = v.asInt32();
-        const bool negative = n < 0;
-        if (negative)
-            n = -n;
-        int at = 12;
-        do {
-            digits[--at] = char16_t(u'0' + n % 10);
-            n /= 10;
-        } while (n);
-        if (negative)
-            digits[--at] = u'-';
-        j.out.append(digits + at, std::size_t(12 - at));
+        // Straight into the text, from the end: four digits at a time, each two from a table.
+        static constexpr char16_t kPairs[] = u"0001020304050607080910111213141516171819202122232425262728293031323334353637383940414243444546474849"
+                                             u"5051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
+        const auto two = [](char16_t* at, std::uint32_t pair) { std::memcpy(at, kPairs + pair * 2, 2 * sizeof(char16_t)); };
+        char16_t* to = j.out.room(12);
+        *to = before;
+        to += before != 0;
+        const std::int32_t n = v.asInt32();
+        std::uint32_t u = n < 0 ? 0u - std::uint32_t(n) : std::uint32_t(n);
+        *to = u'-';
+        to += n < 0;
+        const int digits = u < 10 ? 1 : u < 100 ? 2 : u < 1000 ? 3 : u < 10000 ? 4 : u < 100000 ? 5 : u < 1000000 ? 6 : u < 10000000 ? 7 : u < 100000000 ? 8 : u < 1000000000 ? 9 : 10;
+        char16_t* at = to + digits;
+        while (u >= 10000) {
+            const std::uint32_t four = u % 10000;
+            u /= 10000;
+            at -= 4;
+            two(at, four / 100);
+            two(at + 2, four % 100);
+        }
+        if (u >= 100) {
+            at -= 2;
+            two(at, u % 100);
+            u /= 100;
+        }
+        if (u >= 10)
+            two(at - 2, u);
+        else
+            at[-1] = char16_t(u'0' + u);
+        j.out.size = std::size_t(to + digits - j.out.data);
         return 1;
     }
     if (v.isNumber()) {
         const double d = v.asNumber();
+        char16_t* to = j.out.room(script::internal::kMaxNumberText + 1);
+        *to = before;
+        to += before != 0;
         if (std::isfinite(d)) {
-            const auto text = script::internal::numberToString(d);
-            j.out += text;
+            to += script::internal::formatNumber(d, to);
         } else {
-            j.out.append(u"null", 4);
+            std::memcpy(to, u"null", 4 * sizeof(char16_t));
+            to += 4;
         }
+        j.out.size = std::size_t(to - j.out.data);
         return 1;
     }
-    if (v.isNull()) {
-        j.out += u"null";
-        return 1;
-    }
-    if (v.isBool()) {
-        j.out += v == JSValue::boolean(true) ? StringView(u"true") : StringView(u"false");
+    if (v.isNull() || v.isBool()) {
+        const StringView word = v.isNull() ? StringView(u"null") : v == JSValue::boolean(true) ? StringView(u"true") : StringView(u"false");
+        char16_t* to = j.out.room(6);
+        *to = before;
+        to += before != 0;
+        std::memcpy(to, word.data(), word.size() * sizeof(char16_t));
+        j.out.size = std::size_t(to + word.size() - j.out.data);
         return 1;
     }
     return v.isUndefined() ? 2 : 0;
@@ -2633,7 +2694,22 @@ constexpr std::int64_t kTopKey = -2;
 
 // 0 for an exception, 1 for text written, 2 for nothing to write (undefined, a function, a symbol). An array element's
 // key is `keyIndex` (`key` is made from it when needed), the top value's kTopKey.
-int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std::int64_t keyIndex = -1)
+int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std::int64_t keyIndex = -1);
+
+/// Element `i` of the array `v` the long way (a hole, or past the end): owned, or the exception sentinel.
+JSValue jsonElement(VM& vm, JSValue v, std::uint32_t i)
+{
+    Handle idx = Handle::adopt(toStringValue(vm, JSValue::boxNumber(double(i))));
+    Key k = toPropertyKey(vm, idx.get());
+    if (!k)
+        return JSValue::exception();
+    JSValue element = getProperty(vm, v, k);
+    detail::decRef(k);
+    return element;
+}
+
+// `jsonSerialize` the long way: every step of the standard.
+int jsonSerializeSlow(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std::int64_t keyIndex)
 {
     VM& vm = j.vm;
     if (nativeStackLow()) {
@@ -2738,12 +2814,16 @@ int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std
         ~Spare() { clearShapeKeys(keys); }
     } spare;
     if (!array && !j.hasAllow && o->cls() == ObjClass::Plain && !proxyOf(o) && !o->isDictionary(vm)) {
-        VM::JsonShapeKeys& entry = vm.jsonShapes[o->h.shape % VM::kJsonShapes];
-        if (entry.shape == o->h.shape)
-            fastKeys = &entry;
+        fastKeys = jsonKeysOf(vm, o->h.shape);
         if (!fastKeys) {
-            // Into the shape's entry if no object being written uses it, else one of its own.
-            VM::JsonShapeKeys* into = entry.busy ? &spare.keys : &entry;
+            // Into one of the shape's two entries: an empty one, or by turns one that no object being written uses,
+            // else one of its own.
+            VM::JsonShapeKeys* const pair = &vm.jsonShapes[o->h.shape % (VM::kJsonShapes / 2) * 2];
+            VM::JsonShapeKeys* into = &pair[pair[0].shape == 0 ? 0 : pair[1].shape == 0 ? 1 : vm.jsonShapeTurn++ & 1];
+            if (into->busy)
+                into = &pair[into == pair];
+            if (into->busy)
+                into = &spare.keys;
             clearShapeKeys(*into);
             Shape* shape0 = o->shapeOf(vm);
             bool ok = true;
@@ -2766,12 +2846,15 @@ int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std
                         JsonOut q;
                         jsonQuote(q, static_cast<StringCell*>(e.key)->text());
                         q.push_back(u':');
-                        into->quoted.emplace_back(q.data, q.size);
+                        into->quoted.append(q.data, q.size);
+                        into->ends.push_back(std::uint32_t(into->quoted.size()));
                     }
                 }
             }
             if (ok) {
+                into->quoted.append(8, u' ');  // (a name is copied eight units at a time)
                 into->shape = o->h.shape;
+                into->clean = shape0->proto == vm.protos.object && shape0->indexOf(j.toJson) < 0;
                 fastKeys = into;
             } else {
                 clearShapeKeys(*into);
@@ -2820,12 +2903,7 @@ int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std
                 elementKeep = Handle::retained(arr->at(i));
             } else {
                 ++j.scriptRuns;
-                Handle idx = Handle::adopt(toStringValue(vm, JSValue::boxNumber(double(i))));
-                Key k = toPropertyKey(vm, idx.get());
-                if (!k)
-                    return 0;
-                JSValue element = getProperty(vm, v, k);
-                detail::decRef(k);
+                JSValue element = jsonElement(vm, v, i);
                 if (element.isException())
                     return 0;
                 elementKeep = Handle::adopt(element);
@@ -2854,7 +2932,7 @@ int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std
                     const std::size_t before = j.out.size;
                     const bool hadAny = wroteAny;
                     separator();
-                    j.out += fastKeys->quoted[n];
+                    j.out += jsonQuotedName(*fastKeys, n);
                     if (!j.gap.empty())
                         j.out.push_back(u' ');
                     if (jsonLeaf(j, pv) != 1) {
@@ -2877,7 +2955,7 @@ int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std
             const std::size_t before = j.out.size;
             const bool hadAny = wroteAny;
             separator();
-            j.out += fastKeys->quoted[n];
+            j.out += jsonQuotedName(*fastKeys, n);
             if (!j.gap.empty())
                 j.out.push_back(u' ');
             const int r = jsonSerialize(j, v, JSValue::cell(name), propKeep.get());
@@ -2925,10 +3003,162 @@ int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std
     return 1;
 }
 
+/// A value that no toJSON and no replacer looks at, written straight from where it is: what `jsonLeaf` writes, an
+/// array, or a plain object of a shape whose names are known (`VM::jsonShapes`). As `jsonSerialize`, and -1 for a value
+/// that is not for here, with nothing written.
+int jsonDirect(JsonWriter& j, JSValue v)
+{
+    if (const int leaf = jsonLeaf(j, v))
+        return leaf;
+    if (!isObject(v))
+        return -1;
+    VM& vm = j.vm;
+    JSObject* o = asObject(v);
+    const bool array = o->cls() == ObjClass::Array;
+    VM::JsonShapeKeys* keys = nullptr;
+    if (array) {
+        if (!j.noToJson(o))
+            return -1;
+    } else {
+        keys = jsonKeysOf(vm, o->h.shape);
+        if (!keys || !keys->clean || o->cls() != ObjClass::Plain || !j.protosClean())
+            return -1;
+    }
+    // (The long way throws for a cycle and for too many levels.)
+    if (nativeStackLow() || j.stack.size() >= 1000)
+        return -1;
+    for (JSObject* seen : j.stack)
+        if (seen == o)
+            return -1;
+    Handle keep = Handle::retained(v);
+    j.stack.push_back(o);
+    const std::size_t indent0 = j.indent.size();
+    const bool gap = !j.gap.empty();
+    if (gap)
+        j.indent += j.gap;
+    bool wroteAny = false;
+    const auto separator = [&]() {
+        if (wroteAny)
+            j.out.push_back(u',');
+        wroteAny = true;
+        if (gap) {
+            j.out.push_back(u'\n');
+            j.out += j.indent;
+        }
+    };
+    j.out.push_back(array ? u'[' : u'{');
+    if (array) {
+        auto* arr = static_cast<JSArray*>(o);
+        const std::uint32_t length = arr->length;
+        for (std::uint32_t i = 0; i < length; ++i) {
+            const JSValue element = arr->at(i);
+            // A value that is no object goes in with its comma.
+            if (!gap && jsonLeaf(j, element, i ? u',' : 0) == 1) {
+                wroteAny = true;
+                continue;
+            }
+            separator();
+            int r;
+            if (!element.isHole()) {
+                r = jsonDirect(j, element);
+                if (r < 0)
+                    r = jsonSerializeSlow(j, v, JSValue::undefined(), element, std::int64_t(i));
+            } else {
+                ++j.scriptRuns;
+                const JSValue got = jsonElement(vm, v, i);
+                if (got.isException())
+                    return 0;
+                Handle gotKeep = Handle::adopt(got);
+                r = jsonSerialize(j, v, JSValue::undefined(), got, std::int64_t(i));
+            }
+            if (r == 0)
+                return 0;
+            if (r == 2)
+                j.out += u"null";
+        }
+    } else {
+        ++keys->busy;
+        struct Done
+        {
+            int& busy;
+            ~Done() { --busy; }
+        } done{keys->busy};
+        const std::uint32_t shape0 = keys->shape;
+        const std::uint32_t runs0 = j.scriptRuns;
+        const std::size_t count = keys->names.size();
+        for (std::size_t n = 0; n < count; ++n) {
+            // From its slot while the object is as it was; a toJSON that changed it gets `Get`.
+            Handle gotKeep;
+            JSValue value;
+            if (o->h.shape == shape0 && j.scriptRuns == runs0) {
+                value = *o->slotAt(keys->slots[n]);
+            } else {
+                ++j.scriptRuns;
+                value = getProperty(vm, v, keys->names[n]);
+                if (value.isException())
+                    return 0;
+                gotKeep = Handle::adopt(value);
+            }
+            const std::size_t before = j.out.size;
+            const bool hadAny = wroteAny;
+            {
+                // The comma, the line and the name, with one look at the room.
+                const StringView name = jsonQuotedName(*keys, n);
+                char16_t* to = j.out.room(name.size() + j.indent.size() + 3 + 8);
+                *to = u',';
+                to += wroteAny;
+                wroteAny = true;
+                if (gap) {
+                    *to++ = u'\n';
+                    std::memcpy(to, j.indent.data(), j.indent.size() * sizeof(char16_t));
+                    to += j.indent.size();
+                }
+                // (Eight units at a time: the names have as many units after them, and the room is there.)
+                for (std::size_t k = 0; k < name.size(); k += 8)
+                    std::memcpy(to + k, name.data() + k, 8 * sizeof(char16_t));
+                to += name.size();
+                *to = u' ';
+                to += gap;
+                j.out.size = std::size_t(to - j.out.data);
+            }
+            int r = jsonLeaf(j, value);
+            if (r == 0) {
+                r = jsonDirect(j, value);
+                if (r < 0)
+                    r = jsonSerializeSlow(j, v, JSValue::cell(keys->names[n]), value, -1);
+            }
+            if (r == 0)
+                return 0;
+            if (r == 2) {
+                j.out.size = before;
+                wroteAny = hadAny;
+            }
+        }
+    }
+    j.indent.resize(indent0);
+    j.stack.pop_back();
+    if (wroteAny && gap) {
+        j.out.push_back(u'\n');
+        j.out += j.indent;
+    }
+    j.out.push_back(array ? u']' : u'}');
+    return 1;
+}
+
+int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std::int64_t keyIndex)
+{
+    if (j.direct) {
+        const int r = jsonDirect(j, input);
+        if (r >= 0)
+            return r;
+    }
+    return jsonSerializeSlow(j, holder, key, input, keyIndex);
+}
+
 NATIVE(jsonStringify)
 {
     UNUSED();
-    JsonWriter j{vm, {}, {}, false, {}, {}, {}, {}, nullptr};
+    JsonWriter j{vm};
     // Room for as much as the last time, when that was much: no growing by copies.
     if (vm.jsonRoom)
         j.out.grow(vm.jsonRoom);
@@ -2960,6 +3190,7 @@ NATIVE(jsonStringify)
     } else if (isString(space)) {
         j.gap = String(asString(space)->text().substr(0, 10));
     }
+    j.direct = j.replacerFn.get() == JSValue::undefined() && !j.hasAllow;
     JSValue input = arg(args, argc, 0);
     // The holder of the value, { "": value }: only a replacer function is given it.
     Handle wrapperKeep;
@@ -2977,11 +3208,48 @@ NATIVE(jsonStringify)
     if (r == 2)
         return JSValue::undefined();
     vm.jsonRoom = j.out.size >= 4096 && j.out.size <= (std::size_t(16) << 20) ? j.out.size + j.out.size / 16 : 0;
-    return makeString(vm, StringView(j.out.data, j.out.size));
+    // (Not looked up among the names, however short: a text made here is rarely one.)
+    const StringView text(j.out.data, j.out.size);
+    if (text.size() <= 1)
+        return makeString(vm, text);
+    if (text.size() >= ContextImpl::kLatin1Length && text.size() <= 0xFFFFFFF0u) {
+        // A long text of units below 256, which most are, is kept as bytes: half the memory. The units are looked at a
+        // piece at a time, so a text that is not such is found out at its first piece.
+        StringCell* cell = vm.ctx.newStringLatin1(text.size());
+        auto* bytes = const_cast<std::uint8_t*>(cell->latin1());
+        const char16_t* p = text.data();
+        std::size_t i = 0;
+        bool narrow = true;
+        while (i < text.size() && narrow) {
+            const std::size_t end = std::min(text.size(), i + 4096);
+            std::uint32_t high = 0;
+#if defined(__aarch64__)
+            uint16x8_t seen = vdupq_n_u16(0);
+            for (; i + 16 <= end; i += 16) {
+                const uint16x8_t a = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p + i));
+                const uint16x8_t b = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p + i + 8));
+                seen = vorrq_u16(seen, vorrq_u16(a, b));
+                vst1q_u8(bytes + i, vuzp1q_u8(vreinterpretq_u8_u16(a), vreinterpretq_u8_u16(b)));
+            }
+            high = vmaxvq_u16(seen);
+#endif
+            for (; i < end; ++i) {
+                high |= p[i];
+                bytes[i] = std::uint8_t(p[i]);
+            }
+            narrow = high < 256;
+        }
+        const JSValue made = fromValue(vm, detail::Access::adopt(Type::String, cell));
+        if (narrow)
+            return made;
+        release(made);
+    }
+    return fromValue(vm, vm.ctx.fresh(text));
 }
 
 struct JsonReader
 {
+    JsonReader(VM& vm, StringView s) : vm(vm), s(s) {}
     VM& vm;
     StringView s;
     std::size_t i = 0;
@@ -2998,8 +3266,12 @@ struct JsonReader
     }
     void skip()
     {
-        while (i < s.size() && (s[i] == u' ' || s[i] == u'\t' || s[i] == u'\n' || s[i] == u'\r'))
-            ++i;
+        std::size_t k = i;
+        if (k < s.size() && s[k] > u' ')
+            return;
+        while (k < s.size() && (s[k] == u' ' || s[k] == u'\t' || s[k] == u'\n' || s[k] == u'\r'))
+            ++k;
+        i = k;
     }
     bool literal(const char* word)
     {
@@ -3014,21 +3286,36 @@ struct JsonReader
         i += n;
         return true;
     }
+    /// Where the characters of a string that stand for themselves end, from `k` on: at a quote, a backslash, a control
+    /// character, or the end of the text.
+    std::size_t plainEnd(std::size_t k) const noexcept
+    {
+        const char16_t* p = s.data();
+        const std::size_t n = s.size();
+#if defined(__aarch64__)
+        const uint16x8_t space = vdupq_n_u16(0x20), quote = vdupq_n_u16(u'"'), slash = vdupq_n_u16(u'\\');
+        for (; k + 8 <= n; k += 8) {
+            const uint16x8_t c = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p + k));
+            const uint16x8_t odd = vorrq_u16(vorrq_u16(vcltq_u16(c, space), vceqq_u16(c, quote)), vceqq_u16(c, slash));
+            // Eight bits of each unit, side by side: the first set one tells which unit.
+            const std::uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(odd, 4)), 0);
+            if (mask)
+                return k + (std::size_t(__builtin_ctzll(mask)) >> 3);
+        }
+#endif
+        while (k < n && p[k] != u'"' && p[k] != u'\\' && p[k] >= 0x20)
+            ++k;
+        return k;
+    }
     /// A string's text: a piece of the source when it has no escapes, else built in `scratch`. False on a syntax error (thrown).
     bool text(StringView* view, String& scratch)
     {
         const std::size_t start = i + 1;
-        std::size_t k = start;
-        while (k < s.size()) {
-            const char16_t c = s[k];
-            if (c == u'"') {
-                *view = StringView(s.data() + start, k - start);
-                i = k + 1;
-                return true;
-            }
-            if (c == u'\\' || c < 0x20)
-                break;
-            ++k;
+        const std::size_t k = plainEnd(start);
+        if (k < s.size() && s[k] == u'"') {
+            *view = StringView(s.data() + start, k - start);
+            i = k + 1;
+            return true;
         }
         scratch.clear();
         if (string(&scratch).isException())
@@ -3036,32 +3323,58 @@ struct JsonReader
         *view = StringView(scratch);
         return true;
     }
+    /// Whether the name `key` is `name`.
+    static bool sameText(Key key, StringView name) noexcept
+    {
+        const StringView have = static_cast<StringCell*>(key)->text();
+        return have.size() == name.size() && std::memcmp(have.data(), name.data(), name.size() * sizeof(char16_t)) == 0;
+    }
+    /// Whether the text at `i`, a quote, goes on with the name of `step` (one with no quote and no escape in it) and a
+    /// closing quote: then it is passed over.
+    bool follows(const VM::JsonStep& step) noexcept
+    {
+        const std::size_t n = step.length;
+        if (s.size() - i < n + 2 || s[i + 1 + n] != u'"')
+            return false;
+        const char16_t* const at = s.data() + i + 1;
+        const char16_t* const have = static_cast<StringCell*>(step.key)->text().data();
+        for (std::size_t k = 0; k < n; ++k)
+            if (at[k] != have[k])
+                return false;
+        i += n + 2;
+        return true;
+    }
     /// The key for a property name, from a few names this parse has seen (most objects of one document share theirs).
     Key key(StringView name)
     {
         const std::size_t slot = (name.size() * 31 + (name.empty() ? 0 : name[0] + name.back() * 7)) & 31;
         Key& cached = keys[slot];
-        if (cached && cached->kind == detail::CellKind::String) {
-            const StringView have = static_cast<StringCell*>(cached)->text();
-            if (have == name) {
+        const bool used = keysUsed >> slot & 1;
+        if (used && cached->kind == detail::CellKind::String) {
+            if (sameText(cached, name)) {
                 detail::incRef(cached);
                 return cached;
             }
         }
         Key k = vm.internKey(name);
-        if (cached)
+        if (used)
             detail::decRef(cached);
+        keysUsed |= 1u << slot;
         cached = k;
         detail::incRef(k);
         return k;
     }
-    Key keys[32] = {};
-    std::uint8_t objectSlots = 3;  ///< inline slots for the next object: as many as the last one had properties
+    Key keys[32];  ///< where `keysUsed` has the bit
+    std::uint32_t keysUsed = 0;
+    static constexpr std::size_t kTexts = 32;
+    /// Short string values this parse made, where `textsUsed` has the bit. Not counted: the value being built holds each
+    /// of them, until a property is given a value a second time (then all are forgotten).
+    JSValue texts[kTexts];
+    std::uint32_t textsUsed = 0;
     ~JsonReader()
     {
-        for (Key k : keys)
-            if (k)
-                detail::decRef(k);
+        for (; keysUsed; keysUsed &= keysUsed - 1)
+            detail::decRef(keys[__builtin_ctz(keysUsed)]);
     }
     // Owned; the exception sentinel on a syntax error.
     JSValue string(String* text)
@@ -3069,6 +3382,10 @@ struct JsonReader
         ++i;  // the quote
         String out;
         for (;;) {
+            // A run of characters that stand for themselves, in one go.
+            const std::size_t run = plainEnd(i);
+            out.append(s.data() + i, run - i);
+            i = run;
             if (i >= s.size())
                 return fail("unterminated string");
             const char16_t c = s[i++];
@@ -3076,10 +3393,6 @@ struct JsonReader
                 break;
             if (c < 0x20)
                 return fail("bad control character in string");
-            if (c != u'\\') {
-                out.push_back(c);
-                continue;
-            }
             if (i >= s.size())
                 return fail("unterminated string");
             const char16_t e = s[i++];
@@ -3116,78 +3429,69 @@ struct JsonReader
             }
         }
         if (text)
-            *text = out;
+            *text = std::move(out);
         return JSValue::undefined();
     }
     JSValue number()
     {
-        const std::size_t start = i;
-        if (s[i] == u'-')
-            ++i;
-        if (i >= s.size())
+        // The cursor is a local here: one pass reads the digits and checks the form.
+        const char16_t* const p = s.data();
+        const std::size_t n = s.size(), start = i;
+        std::size_t k = start;
+        const bool negative = p[k] == u'-';
+        k += negative;
+        const auto digit = [&](std::size_t at) { return at < n && p[at] >= u'0' && p[at] <= u'9'; };
+        const auto bad = [&]() {
+            i = k;
             return fail("bad number");
-        if (s[i] == u'0') {
-            ++i;
-        } else if (s[i] >= u'1' && s[i] <= u'9') {
-            while (i < s.size() && s[i] >= u'0' && s[i] <= u'9')
-                ++i;
+        };
+        if (!digit(k))
+            return bad();
+        std::uint64_t m = 0;  // the digits as a number, right while there are 19 or fewer
+        const std::size_t whole = k;
+        if (p[k] == u'0') {
+            ++k;
         } else {
-            return fail("bad number");
+            for (; digit(k); ++k)
+                m = m * 10 + (p[k] - u'0');
         }
-        if (i < s.size() && s[i] == u'.') {
-            ++i;
-            if (i >= s.size() || s[i] < u'0' || s[i] > u'9')
-                return fail("bad number");
-            while (i < s.size() && s[i] >= u'0' && s[i] <= u'9')
-                ++i;
+        std::size_t digits = k - whole, fraction = 0;
+        bool exponent = false;
+        if (k < n && p[k] == u'.') {
+            ++k;
+            if (!digit(k))
+                return bad();
+            const std::size_t from = k;
+            for (; digit(k); ++k)
+                m = m * 10 + (p[k] - u'0');
+            fraction = k - from;
+            digits += fraction;
         }
-        if (i < s.size() && (s[i] == u'e' || s[i] == u'E')) {
-            ++i;
-            if (i < s.size() && (s[i] == u'+' || s[i] == u'-'))
-                ++i;
-            if (i >= s.size() || s[i] < u'0' || s[i] > u'9')
-                return fail("bad number");
-            while (i < s.size() && s[i] >= u'0' && s[i] <= u'9')
-                ++i;
+        if (k < n && (p[k] == u'e' || p[k] == u'E')) {
+            exponent = true;
+            ++k;
+            if (k < n && (p[k] == u'+' || p[k] == u'-'))
+                ++k;
+            if (!digit(k))
+                return bad();
+            while (digit(k))
+                ++k;
         }
-        // A short integer is read here; the rest by the library, from a copy in ASCII.
-        const std::size_t len = i - start;
-        const bool negative = s[start] == u'-';
-        if (len - negative <= 9) {
-            bool digits = true;
-            std::int32_t n = 0;
-            for (std::size_t k = start + negative; k < i && digits; ++k) {
-                digits = s[k] >= u'0' && s[k] <= u'9';
-                n = n * 10 + std::int32_t(s[k] - u'0');
-            }
-            if (digits && !(negative && n == 0))
-                return JSValue::int32(negative ? -n : n);
-        }
-        {
+        i = k;
+        if (!exponent) {
+            // A short integer, but not -0.
+            if (!fraction && digits <= 9 && !(negative && m == 0))
+                return JSValue::int32(negative ? -std::int32_t(m) : std::int32_t(m));
             // Up to 15 digits with a point and no exponent: the digits and the power of ten are both exact doubles, so
             // their quotient is the correctly rounded value.
-            std::int64_t m = 0;
-            int digits = 0, fraction = -1;
-            bool plain = true;
-            for (std::size_t k = start + negative; k < i && plain; ++k) {
-                const char16_t d = s[k];
-                if (d == u'.') {
-                    fraction = 0;
-                } else if (d >= u'0' && d <= u'9' && digits < 15) {
-                    m = m * 10 + (d - u'0');
-                    ++digits;
-                    if (fraction >= 0)
-                        ++fraction;
-                } else {
-                    plain = false;
-                }
-            }
-            if (plain) {
+            if (digits <= 15) {
                 static constexpr double kTens[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
-                const double v = double(m) / kTens[fraction < 0 ? 0 : fraction];
+                const double v = double(m) / kTens[fraction];
                 return JSValue::boxNumber(negative ? -v : v);
             }
         }
+        // The rest by the library, from a copy in ASCII.
+        const std::size_t len = k - start;
         char small[64];
         std::string big;
         char* text = small;
@@ -3195,9 +3499,13 @@ struct JsonReader
             big.resize(len + 1);
             text = big.data();
         }
-        for (std::size_t k = 0; k < len; ++k)
-            text[k] = char(s[start + k]);
+        for (std::size_t c = 0; c < len; ++c)
+            text[c] = char(p[start + c]);
         text[len] = 0;
+        // (`from_chars` leaves a number too large or too small for a double to `strtod`.)
+        double d;
+        if (std::from_chars(text, text + len, d).ec == std::errc())
+            return JSValue::boxNumber(d);
         return JSValue::boxNumber(std::strtod(text, nullptr));
     }
     JSValue value()
@@ -3211,7 +3519,19 @@ struct JsonReader
             StringView view;
             if (!text(&view, scratch))
                 return JSValue::exception();
-            return makeString(vm, view);
+            if (view.size() <= 1)
+                return makeString(vm, view);
+            if (view.size() > ContextImpl::kInternedLength)
+                return fromValue(vm, vm.ctx.fresh(view));
+            // A short text is not looked up among the names: one met again in this parse is the same string again.
+            const std::size_t slot = (view.size() * 31 + view[0] + view[view.size() / 2] * 13 + view.back() * 7) % kTexts;
+            JSValue& seen = texts[slot];
+            if ((textsUsed >> slot & 1) && sameText(seen.asCell(), view)) {
+                retain(seen);
+                return seen;
+            }
+            textsUsed |= 1u << slot;
+            return seen = fromValue(vm, vm.ctx.fresh(view));
         }
         if (c == u'-' || (c >= u'0' && c <= u'9'))
             return number();
@@ -3221,6 +3541,13 @@ struct JsonReader
             return literal("false") ? JSValue::boolean(false) : fail("unexpected token");
         if (c == u'n')
             return literal("null") ? JSValue::null() : fail("unexpected token");
+        if (c == u'[' || c == u'{')
+            return nested(c == u'[');
+        return fail("unexpected token");
+    }
+    /// An array or an object, at its bracket.
+    [[gnu::noinline]] JSValue nested(bool array)
+    {
         if (++depth > 2000)
             return fail("nesting too deep");
         struct Leave
@@ -3228,7 +3555,7 @@ struct JsonReader
             int& d;
             ~Leave() { --d; }
         } leave{depth};
-        if (c == u'[') {
+        if (array) {
             ++i;
             JSArray* a = vm.newArray(vm.protos.array);
             Handle keep = Handle::adopt(toJSValue(a));
@@ -3254,9 +3581,9 @@ struct JsonReader
                 return fail("expected ',' or ']'");
             }
         }
-        if (c == u'{') {
+        {
             ++i;
-            JSObject* o = vm.newObject(vm.protos.object, objectSlots);
+            JSObject* o = vm.newObject(vm.protos.object, vm.jsonObjectSlots);
             Handle keep = Handle::adopt(toJSValue(o));
             skip();
             if (i < s.size() && s[i] == u'}') {
@@ -3267,9 +3594,23 @@ struct JsonReader
                 skip();
                 if (i >= s.size() || s[i] != u'"')
                     return fail("expected a property name");
+                // An object of this shape took a name before: when the same name follows, written with no escape, the
+                // step to the next shape is known with no lookup.
+                // (Copies: the value may be an object. Two steps a shape, for a shape that two kinds of objects start from.)
+                const VM::JsonStep* const steps = &vm.jsonSteps[o->h.shape % (VM::kJsonSteps / 2) * 2];
+                VM::JsonStep step = steps[0];
+                const VM::JsonStep second = steps[1];
+                bool known = false;
+                if (!quiet) {
+                    known = step.from == o->h.shape && follows(step);
+                    if (!known && second.from == o->h.shape && follows(second)) {
+                        step = second;
+                        known = true;
+                    }
+                }
                 String scratch;
                 StringView name;
-                if (!text(&name, scratch))
+                if (!known && !text(&name, scratch))
                     return JSValue::exception();
                 if (quiet && name == u"__proto__")
                     return JSValue::exception();  // the prototype, in a literal
@@ -3281,24 +3622,40 @@ struct JsonReader
                 if (item.isException())
                     return item;
                 Handle itemKeep = Handle::adopt(item);
-                Key k = key(name);
-                retain(item);
-                // A shape that has a transition by this name does not have the name: the slot is the next one.
-                // (An array index starts with a digit: such a name takes the long way.)
-                Shape* shape = o->shapeOf(vm);
-                const bool digit = !name.empty() && name[0] >= u'0' && name[0] <= u'9';
-                Shape* next = !shape->isDictionary() && shape->count < kMaxFastProperties && !digit
-                                  ? shape->findTransition(k, attr::kDefault)
-                                  : nullptr;
-                if (next) {
-                    if (shape->count >= o->h.aux)
-                        o->reserveSlot(vm, shape->count);
-                    *o->slotAt(shape->count) = item;
-                    o->h.shape = next->id;
+                if (known) {
+                    if (step.slot >= o->h.aux)
+                        o->reserveSlot(vm, step.slot);
+                    *o->slotAt(step.slot) = itemKeep.take();
+                    o->h.shape = step.to;
                 } else {
-                    defineOwn(vm, o, k, item, attr::kDefault);
+                    Key k = key(name);
+                    retain(item);
+                    // A shape that has a transition by this name does not have the name: the slot is the next one.
+                    // (An array index starts with a digit: such a name takes the long way.)
+                    Shape* shape = o->shapeOf(vm);
+                    const bool digit = !name.empty() && name[0] >= u'0' && name[0] <= u'9';
+                    Shape* next = !shape->isDictionary() && shape->count < kMaxFastProperties && !digit
+                                      ? shape->findTransition(k, attr::kDefault)
+                                      : nullptr;
+                    if (next) {
+                        if (shape->count >= o->h.aux)
+                            o->reserveSlot(vm, shape->count);
+                        *o->slotAt(shape->count) = item;
+                        o->h.shape = next->id;
+                        if (name.data() != scratch.data() && name.size() <= 0xFFFF) {  // (a name with an escape may hold a quote)
+                            VM::JsonStep* made = &vm.jsonSteps[shape->id % (VM::kJsonSteps / 2) * 2];
+                            made += made->from == shape->id;
+                            if (made->key)
+                                detail::decRef(made->key);
+                            detail::incRef(k);
+                            *made = VM::JsonStep{shape->id, next->id, std::uint16_t(shape->count), std::uint16_t(name.size()), k};
+                        }
+                    } else {
+                        defineOwn(vm, o, k, item, attr::kDefault);
+                        textsUsed = 0;  // (a name met twice lets go of its first value)
+                    }
+                    detail::decRef(k);
                 }
-                detail::decRef(k);
                 skip();
                 if (i < s.size() && s[i] == u',') {
                     ++i;
@@ -3308,13 +3665,12 @@ struct JsonReader
                     ++i;
                     // The next object is likely to be like this one: room for as many properties in place.
                     const std::uint32_t count = o->shapeOf(vm)->isDictionary() ? 8 : o->shapeOf(vm)->count;
-                    objectSlots = std::uint8_t(count < 3 ? 3 : count > 8 ? 8 : count);
+                    vm.jsonObjectSlots = std::uint8_t(count < 3 ? 3 : count > 8 ? 8 : count);
                     return keep.take();
                 }
                 return fail("expected ',' or '}'");
             }
         }
-        return fail("unexpected token");
     }
 };
 

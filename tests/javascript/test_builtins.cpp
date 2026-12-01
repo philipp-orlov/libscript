@@ -174,6 +174,108 @@ TEST(jsonRoundTrips)
     CHECK_EQ(run("JSON.stringify('a\\nb')"), std::string("\"a\\nb\""));
 }
 
+// JSON.stringify writes plain objects and arrays straight from their slots; a toJSON on the way takes the long way and
+// may change what is being written.
+TEST(jsonStringifyWritesFromTheSlots)
+{
+    CHECK_EQ(run(R"js(
+        const rows = [];
+        for (let i = 0; i < 3; i++) rows.push({ id: i, name: 'n' + i, tags: ['a', i, 1.5, null, true, undefined], more: { ok: false, none: undefined, f() {} } });
+        JSON.stringify(rows) + JSON.stringify(rows[1])
+    )js"),
+             std::string("[{\"id\":0,\"name\":\"n0\",\"tags\":[\"a\",0,1.5,null,true,null],\"more\":{\"ok\":false}},"
+                         "{\"id\":1,\"name\":\"n1\",\"tags\":[\"a\",1,1.5,null,true,null],\"more\":{\"ok\":false}},"
+                         "{\"id\":2,\"name\":\"n2\",\"tags\":[\"a\",2,1.5,null,true,null],\"more\":{\"ok\":false}}]"
+                         "{\"id\":1,\"name\":\"n1\",\"tags\":[\"a\",1,1.5,null,true,null],\"more\":{\"ok\":false}}"));
+    CHECK_EQ(run("JSON.stringify([0, 9, 10, 99, 100, 12345, 123456789, 2147483647, -2147483648, -1, -10, 1e21, -0, 0.1])"),
+             std::string("[0,9,10,99,100,12345,123456789,2147483647,-2147483648,-1,-10,1e+21,0,0.1]"));
+    CHECK_EQ(run("JSON.stringify({ a: [1, { b: [] }], c: {} }, null, 2)"),
+             std::string("{\n  \"a\": [\n    1,\n    {\n      \"b\": []\n    }\n  ],\n  \"c\": {}\n}"));
+    // A toJSON that changes the array or the object it is in.
+    CHECK_EQ(run(R"js(
+        const out = [];
+        for (let round = 0; round < 3; round++) {
+            const arr = [{ a: { toJSON() { arr.length = 1; return 1; } }, b: 2 }, 3, 4];
+            const holder = { a: { toJSON() { delete holder.b; holder.z = 9; return 1; } }, b: 2, c: 3 };
+            const holes = [{ toJSON() { delete holes[1]; return 1; } }, 2, 3];
+            out.push(JSON.stringify(arr), JSON.stringify(holder), JSON.stringify(holes));
+        }
+        out.slice(6).join(' ')
+    )js"),
+             std::string("[{\"a\":1,\"b\":2},null,null] {\"a\":1,\"c\":3} [1,null,3]"));
+    CHECK_EQ(run(R"js(
+        const o = { a: 1, b: { c: 2 } }, a = [1, [2]];
+        const r = [JSON.stringify(o), JSON.stringify(a)];
+        Object.prototype.toJSON = function () { return 'P'; };
+        r.push(JSON.stringify(o), JSON.stringify(a), JSON.stringify([{ x: 1 }]));
+        delete Object.prototype.toJSON;
+        o.b.toJSON = () => 'own';
+        r.push(JSON.stringify(o), JSON.stringify(a));
+        const c = { n: 1 }; c.self = [c];
+        try { JSON.stringify(c); } catch (e) { r.push(e.name); }
+        r.join(' ')
+    )js"),
+             std::string("{\"a\":1,\"b\":{\"c\":2}} [1,[2]] \"P\" \"P\" \"P\" {\"a\":1,\"b\":\"own\"} [1,[2]] TypeError"));
+    // A long text is kept as bytes when every unit is below 256, and reads the same.
+    CHECK_EQ(run(R"js(
+        const rows = [], wide = [];
+        for (let i = 0; i < 200; i++) { rows.push({ i, s: 'row ' + i }); wide.push({ i, s: 'row ж ' + i }); }
+        const t = JSON.stringify(rows), w = JSON.stringify(wide), e = JSON.stringify('é'.repeat(2000));
+        [t.length, t.slice(0, 22), t.charCodeAt(t.length - 1), JSON.parse(t)[199].s, t === JSON.stringify(JSON.parse(t)),
+         w.length, w.charCodeAt(17), JSON.parse(w)[199].s.length, e.length, e.charCodeAt(1000), (t + w).length].join(' ')
+    )js"),
+             std::string("4581 [{\"i\":0,\"s\":\"row 0\"},{ 93 row 199 true 4981 1078 9 2002 233 9562"));
+}
+
+// JSON.parse keeps the steps from one shape to the next from call to call: objects alike, read again, come out the same.
+TEST(jsonParseObjectsAlike)
+{
+    CHECK_EQ(run(R"js(
+        const out = [];
+        const texts = ['{"a":1,"b":"x","c":[1,2]}', '{"a":1,"c":2}', '{"b":1,"a":2}', '{"a":1,"a":2,"b":3}',
+                       '[{"k":1,"n":{"k":2}},{"k":3,"n":{"k":4,"m":5}}]', '{"":1,"x":{"":2}}', '{"ab":1}', '{"a\\u0062":2}'];
+        for (let round = 0; round < 4; round++)
+            for (const t of texts) out.push(JSON.stringify(JSON.parse(t)));
+        out.slice(24).join(' ')
+    )js"),
+             std::string("{\"a\":1,\"b\":\"x\",\"c\":[1,2]} {\"a\":1,\"c\":2} {\"b\":1,\"a\":2} {\"a\":2,\"b\":3} "
+                         "[{\"k\":1,\"n\":{\"k\":2}},{\"k\":3,\"n\":{\"k\":4,\"m\":5}}] {\"\":1,\"x\":{\"\":2}} {\"ab\":1} {\"ab\":2}"));
+    // A name with a quote in it is not taken for the text that spells it without the escape.
+    CHECK_EQ(run(R"js(
+        let r = '';
+        for (let i = 0; i < 4; i++) {
+            r += Object.keys(JSON.parse('{"a\\"b":1}'))[0];
+            try { JSON.parse('{"a"b":1}'); r += '!'; } catch (e) { r += e.name; }
+        }
+        r
+    )js"),
+             std::string("a\"bSyntaxErrora\"bSyntaxErrora\"bSyntaxErrora\"bSyntaxError"));
+    // __proto__ is a property of its own.
+    CHECK_EQ(run(R"js(
+        let r = [];
+        for (let i = 0; i < 4; i++) {
+            const o = JSON.parse('{"__proto__":null,"a":1}');
+            r.push(Object.getPrototypeOf(o) === Object.prototype, Object.keys(o).join());
+        }
+        r.slice(6).join()
+    )js"),
+             std::string("true,__proto__,a"));
+    CHECK_EQ(run(R"js(
+        ['-0', '0', '1.50', '123456789', '1234567890', '-2147483648', '0.1', '1e400', '-1e400', '1e-400', '5e-324',
+         '9007199254740993', '0.30000000000000004', '1.7976931348623157e308', '123456789012345678901234567890', '1E+2']
+            .map(t => { const v = JSON.parse(t); return Object.is(v, -0) ? '-0' : String(v); }).join(' ')
+    )js"),
+             std::string("-0 0 1.5 123456789 1234567890 -2147483648 0.1 Infinity -Infinity 0 5e-324 9007199254740992 "
+                         "0.30000000000000004 1.7976931348623157e+308 1.2345678901234568e+29 100"));
+    CHECK_EQ(run(R"js(
+        ['01', '1.', '.5', '-', '+1', '1e', '1e+', '- 1', '"a\\nb', '"\\u12G4"', '"a\\tb"', '["a\tb"]']
+            .map(t => { try { JSON.parse(t); return 'ok'; } catch (e) { return e.name[0]; } }).join('')
+    )js"),
+             std::string("SSSSSSSSSSokS"));
+    CHECK_EQ(run(R"js(JSON.parse('"' + 'x'.repeat(100) + '\\n' + 'y'.repeat(100) + '\\u0041"').length + JSON.parse('"' + 'z'.repeat(77) + '"'))js"),
+             std::string("202") + std::string(77, 'z'));
+}
+
 TEST(mapAndSet)
 {
     CHECK_EQ(run("const m = new Map([['a', 1]]); m.set('b', 2); "

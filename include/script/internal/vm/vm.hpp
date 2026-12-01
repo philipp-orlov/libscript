@@ -830,12 +830,27 @@ struct VM : EngineRuntime
     {
         std::uint32_t shape = 0;
         int busy = 0;
+        bool clean = false;  ///< the prototype is Object.prototype and no name is `toJSON`
         Vec<Key> names;
         Vec<std::uint32_t> slots;
-        Vec<String> quoted;
+        String quoted;  ///< the names one after the other, each in quotes with its colon; eight units of room after them
+        Vec<std::uint32_t> ends;  ///< where each ends in `quoted`
     };
-    static constexpr std::size_t kJsonShapes = 32;
+    static constexpr std::size_t kJsonShapes = 64;  ///< two for a shape
     JsonShapeKeys jsonShapes[kJsonShapes];
+    std::uint32_t jsonShapeTurn = 0;  ///< which of two taken entries the next shape replaces
+    /// JSON.parse's steps from the shape of a plain object to the next: the name added (counted), its slot and the shape
+    /// after it, kept from call to call (shape ids are not used twice), two for a shape. An object like one read before
+    /// is built with no lookup of a name.
+    struct JsonStep
+    {
+        std::uint32_t from = 0, to = 0;
+        std::uint16_t slot = 0, length = 0;  ///< of the name
+        Key key = nullptr;
+    };
+    static constexpr std::size_t kJsonSteps = 64;
+    JsonStep jsonSteps[kJsonSteps];
+    std::uint8_t jsonObjectSlots = 3;  ///< inline slots for JSON.parse's next object: as many as the last one had properties
     Key jsonToJson = nullptr;  ///< "toJSON" (counted), from the first JSON.stringify on
     /// Whether Array.prototype and Object.prototype have no `toJSON`, as of `jsonProtoCell` (held while it is valid), and
     /// the last shape of a plain object found to have none of its own.

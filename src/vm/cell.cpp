@@ -1625,6 +1625,11 @@ void VM::releaseRoots() noexcept
             release(JSValue::cell(k));
         entry = JsonShapeKeys{};
     }
+    for (JsonStep& step : jsonSteps) {
+        if (step.key)
+            release(JSValue::cell(step.key));
+        step = JsonStep{};
+    }
     if (jsonToJson)
         release(JSValue::cell(jsonToJson));
     jsonToJson = nullptr;

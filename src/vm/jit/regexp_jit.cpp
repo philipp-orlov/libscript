@@ -111,6 +111,16 @@ extern "C" std::uint32_t scriptRegexFind(Ctx* c, std::uint32_t at, std::uint32_t
     return std::uint32_t(findUnit(c->s, std::int32_t(at), std::int32_t(c->length), char16_t(unit)));
 }
 
+extern "C" std::uint32_t scriptRegexFindPair(Ctx* c, std::uint32_t at, std::uint32_t units) noexcept
+{
+    return std::uint32_t(findPair(c->s, std::int32_t(at), std::int32_t(c->length), char16_t(units), char16_t(units >> 16)));
+}
+
+extern "C" std::uint32_t scriptRegexFindInRows(Ctx* c, std::uint32_t at, const std::uint8_t* rows) noexcept
+{
+    return std::uint32_t(findInRows(c->s, std::int32_t(at), std::int32_t(c->length), rows));
+}
+
 /// What can come first at an instruction: units below 256 by the bit, the others together.
 struct First
 {
@@ -555,6 +565,26 @@ private:
             t[c] = std::uint8_t((f.has(c) ? 1 : 0) | (g && g->has(c) ? 2 : 0));
         return t.data();
     }
+    /// The rows `findInRows` reads for a set whose units are all below 128; null for another set.
+    const std::uint8_t* rowsOf(const CodeSet& set)
+    {
+        if (!set.high.empty())
+            return nullptr;
+        std::array<std::uint8_t, 256> t{};
+        bool any = false;
+        for (std::uint32_t c = 0; c < 256; ++c) {
+            if (!(set.low[c >> 5] >> (c & 31) & 1))
+                continue;
+            if (c >= 128)
+                return nullptr;
+            t[c & 15] = std::uint8_t(t[c & 15] | (1u << (c >> 4)));
+            any = true;
+        }
+        if (!any)
+            return nullptr;
+        out_->bytes.push_back(t);
+        return out_->bytes.back().data();
+    }
     const std::uint8_t* trailsOf(const First& f, const First& g)
     {
         out_->trails.emplace_back();
@@ -826,7 +856,18 @@ private:
             a_.jmp(next);
             a_.bind(found);
         } else if (!once && p_.firstSet >= 0) {
-            if (p_.firstUnit >= 0) {
+            std::uint32_t lo0 = 0, hi0 = 0, first = 0, second = ~0u;
+            if (p_.firstUnit >= 0 && unitAhead(&lo0, &hi0, &first, &second) && hi0 == 0 && first == std::uint32_t(p_.firstUnit) &&
+                second != ~0u) {
+                // The program begins with a string: the place where its first two units are.
+                a_.mov(RDI, R21);
+                a_.mov(RSI, R12);
+                a_.movImm(RDX, std::uint64_t(first | second << 16));
+                a_.callAbs(reinterpret_cast<const void*>(&scriptRegexFindPair));
+                a_.mov32(R12, RAX);
+                a_.alu32(7, R12, RBP);
+                a_.jcc(CAE, none_);
+            } else if (p_.firstUnit >= 0) {
                 Label found;
                 needUnit(none_);
                 a_.aluI32(7, RAX, p_.firstUnit);
@@ -839,6 +880,29 @@ private:
                 a_.alu32(7, R12, RBP);
                 a_.jcc(CAE, none_);
                 a_.bind(found);
+#if defined(__ARM_NEON)
+            } else if (const std::uint8_t* rows = rowsOf(p_.sets[std::size_t(p_.firstSet)])) {
+                // A set of units below 128: the place here when it has one of them, else the next that has, found
+                // sixteen units at a time.
+                // (The first places one by one: after a match the next is often near.)
+                Label found;
+                for (int probe = 0; probe < 3; ++probe) {
+                    Label& miss = newLabel();
+                    needUnit(none_);
+                    needIn(std::uint32_t(p_.firstSet), miss);
+                    a_.jmp(found);
+                    a_.bind(miss);
+                    a_.aluI32(0, R12, 1);
+                }
+                a_.mov(RDI, R21);
+                a_.mov(RSI, R12);
+                a_.movImm(RDX, reinterpret_cast<std::uint64_t>(rows));
+                a_.callAbs(reinterpret_cast<const void*>(&scriptRegexFindInRows));
+                a_.mov32(R12, RAX);
+                a_.alu32(7, R12, RBP);
+                a_.jcc(CAE, none_);
+                a_.bind(found);
+#endif
             } else {
                 Label& next = newLabel();
                 a_.jmp(search);

@@ -148,6 +148,11 @@ struct StepState
 bool step(StepState& state, std::uint32_t pc);
 /// Where `unit` is first found in [at, length), or `length`.
 std::int32_t findUnit(const char16_t* s, std::int32_t at, std::int32_t length, char16_t unit) noexcept;
+/// Where `unit` with `unit2` after it is first found in [at, length), or `length`.
+std::int32_t findPair(const char16_t* s, std::int32_t at, std::int32_t length, char16_t unit, char16_t unit2) noexcept;
+/// Where a unit of a set of units below 128 is first found in [at, length), or `length`. `rows[u & 15]` has bit
+/// `u >> 4` for each unit `u` of the set.
+std::int32_t findInRows(const char16_t* s, std::int32_t at, std::int32_t length, const std::uint8_t* rows) noexcept;
 
 }  // namespace regex
 }  // namespace dyn

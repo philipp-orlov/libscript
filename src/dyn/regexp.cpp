@@ -1697,6 +1697,55 @@ std::int32_t findUnit(const char16_t* s, std::int32_t at, std::int32_t length, c
     return at;
 }
 
+std::int32_t findPair(const char16_t* s, std::int32_t at, std::int32_t length, char16_t unit, char16_t unit2) noexcept
+{
+#if defined(__ARM_NEON)
+    const uint16x8_t want = vdupq_n_u16(unit), want2 = vdupq_n_u16(unit2);
+    for (; at + 9 <= length; at += 8) {
+        const uint16x8_t same = vandq_u16(vceqq_u16(vld1q_u16(reinterpret_cast<const std::uint16_t*>(s + at)), want),
+                                          vceqq_u16(vld1q_u16(reinterpret_cast<const std::uint16_t*>(s + at + 1)), want2));
+        if (vmaxvq_u16(same))
+            break;  // found below
+    }
+#elif defined(__SSE2__)
+    const __m128i want = _mm_set1_epi16(static_cast<short>(unit)), want2 = _mm_set1_epi16(static_cast<short>(unit2));
+    for (; at + 9 <= length; at += 8) {
+        const __m128i same = _mm_and_si128(_mm_cmpeq_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(s + at)), want),
+                                           _mm_cmpeq_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(s + at + 1)), want2));
+        if (_mm_movemask_epi8(same))
+            break;  // found below
+    }
+#endif
+    for (; at + 1 < length; ++at)
+        if (s[at] == unit && s[at + 1] == unit2)
+            return at;
+    return length;
+}
+
+std::int32_t findInRows(const char16_t* s, std::int32_t at, std::int32_t length, const std::uint8_t* rows) noexcept
+{
+#if defined(__ARM_NEON)
+    // Sixteen units at a time, each narrowed to a byte (one past 255 becomes 255, which no set here has): the row of
+    // its low four bits has the bit of its high four.
+    static const std::uint8_t kBit[16] = {1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0};
+    const uint8x16_t table = vld1q_u8(rows), bits = vld1q_u8(kBit), low = vdupq_n_u8(15);
+    for (; at + 16 <= length; at += 16) {
+        const uint8x16_t b = vcombine_u8(vqmovn_u16(vld1q_u16(reinterpret_cast<const std::uint16_t*>(s + at))),
+                                         vqmovn_u16(vld1q_u16(reinterpret_cast<const std::uint16_t*>(s + at + 8))));
+        const uint8x16_t hit = vtstq_u8(vqtbl1q_u8(table, vandq_u8(b, low)), vqtbl1q_u8(bits, vshrq_n_u8(b, 4)));
+        // Four bits for each unit, in the order of the units.
+        if (const std::uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(hit), 4)), 0))
+            return at + (__builtin_ctzll(mask) >> 2);
+    }
+#endif
+    for (; at < length; ++at) {
+        const char16_t u = s[at];
+        if (u < 128 && (rows[u & 15] >> (u >> 4) & 1))
+            return at;
+    }
+    return length;
+}
+
 namespace {
 
 bool wordAt(const char16_t* s, std::int32_t i, std::int32_t length, bool folds) noexcept

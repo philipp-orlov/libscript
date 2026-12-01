@@ -1552,6 +1552,15 @@ NATIVE(regexpSearch)
     Handle text = Handle::adopt(toStringValue(vm, arg(args, argc, 0)));
     if (text.get().isException())
         return JSValue::exception();
+    if (pristine(vm, self)) {
+        // A plain RegExp: a search from the start, with no result object. Its lastIndex ends as it was.
+        RegExpData* d = dataOf(self);
+        regex::Matcher& matcher = scratch();
+        if (!execProgram(vm, d->program(), asString(text.get())->text(), 0, matcher))
+            return JSValue::int32(-1);
+        noteLegacyBounds(vm, d, text.get(), matcher.registers.data(), regex::groupCount(d->program()));
+        return JSValue::int32(matcher.registers[0]);
+    }
     Handle previous = Handle::adopt(getProperty(vm, self, vm.atoms.lastIndex));
     if (previous.get().isException())
         return previous.get();

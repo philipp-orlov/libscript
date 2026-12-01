@@ -624,6 +624,28 @@ TEST(builtinGettersReadInPlace)
              std::string("10/0 24/16 62/2 7/0 8/4 64/- 7/3 0/24 0/0 16/0 true true 7 5 8 12 8 16 28 8 8 32 28 6 0 0 4 10 0 0 0 0 0 0 true true TypeError TypeError TypeError TypeError 24 TypeError TypeError 0 0 1 3 30 100 10 10 9 0  TypeError 42 9 30 -1 8 99 24 62 2"));
 }
 
+TEST(regexpSearchAndScansForTheFirstUnit)
+{
+    // search on a plain RegExp runs no exec and leaves lastIndex; a subclass, an own or a replaced exec are called. A
+    // program that begins with a string or a set of ASCII units finds its start many units at a time: long subjects,
+    // units past 255, matches at the ends of the blocks. The output is JSC's.
+    CHECK_EQ(run(
+                 "var log = [];"
+                 "const s = 'ab12cd345 ef';"
+                 "const g = /\\d+/g, y = /\\d+/y, p = /cd/; g.lastIndex = 7; y.lastIndex = 2;"
+                 "log.push(s.search(g), g.lastIndex, s.search(y), y.lastIndex, s.search(p), s.search(/zz/), 'x'.search(/(?:)/), s.search('d3'), RegExp.$_ === s, RegExp.lastMatch);"
+                 "p.lastIndex = 'q'; log.push(s.search(p), p.lastIndex);"
+                 "const sub = new (class R extends RegExp { exec(t) { log.push('exec'); return super.exec(t); } })('cd'); log.push(s.search(sub));"
+                 "const own = /cd/; own.exec = function () { log.push('own'); return null; }; log.push(s.search(own));"
+                 "for (let i = 0; i < 20000; i++) s.search(g);"
+                 "const keep = RegExp.prototype.exec; RegExp.prototype.exec = function (t) { log.push('patched'); return keep.call(this, t); }; log.push(s.search(/12/)); RegExp.prototype.exec = keep;"
+                 "const fr = Object.freeze(/cd/); log.push(s.search(fr));"
+                 "const big = 'x'.repeat(2000) + 'needle Z9 4242'; const L1 = String.fromCharCode(0x141), E1 = String.fromCharCode(0xe9);"
+                 "log.push(big.search(/needle Z/), big.search(/[A-Z]\\d/), big.search(/\\d{4}/), big.search(/[!?]/), big.search(/ne+dle/), (E1.repeat(40) + 'A1').search(/[A-Z]\\d/), (L1.repeat(40) + '7').search(/\\d/), big.replace(/[A-Z]\\d/, '#').length, 'aXbXXcX1dX2'.search(/X\\d/), ('ab'.repeat(30) + 'abc').search(/abc/), ('a'.repeat(33) + 'b').search(/ab/), ('a'.repeat(17)).search(/ab/), ('q'.repeat(15) + '5').search(/[0-9]/), ('q'.repeat(16) + '5').search(/[0-9]/), ('q'.repeat(31) + '\\x7f').search(/[\\x7f\\x00]/), ('q'.repeat(20) + '\\0').search(/[\\x7f\\x00]/), (L1.repeat(20) + String.fromCharCode(0x130, 0x31)).search(/[01]/), ('ab'.repeat(20)).search(/ba$/), 'xxabxxab'.replace(/ab/g, '-'), ('z'.repeat(40) + 'ab').match(/(a)(b)/).index);"
+                 "log.join(' ')"),
+             std::string("2 7 -1 2 4 -1 0 5 true d3 4 q exec 4 own -1 patched 2 4 2000 2007 2010 -1 2000 40 40 2013 6 60 32 -1 15 16 31 20 21 -1 xx-xx- 40"));
+}
+
 TEST(manyViewsOnOneBuffer)
 {
     // Typed arrays on one buffer leave its list of views in one step each (a search of the list takes minutes here).

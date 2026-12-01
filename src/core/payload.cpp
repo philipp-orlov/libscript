@@ -15,15 +15,9 @@ mem::SizeClassPool& payloadPool()
     // Never destroyed: a `Value` in a static may outlive anything else.
     static mem::SizeClassPool* const pool = [] {
         mem::PoolOptions options;
-        // Four classes for each doubling from 256 bytes (the grid of `ClassTable::quarterSteps`, which starts there),
-        // and three below: a name of 10 characters or a vector of 4 pointers takes 64 bytes, not 256. (The tree of a
-        // source of 9 MB held 55 MB of such names.)
-        std::size_t sizes[mem::ClassTable::kMaxClasses] = {64, 128, 192};
-        std::size_t count = 3;
-        const mem::ClassTable grid = mem::ClassTable::quarterSteps(256, std::size_t{1} << 30);
-        for (std::size_t c = 0; c < grid.count(); ++c)
-            sizes[count++] = grid.bytesOf(c);
-        options.classes = mem::ClassTable::custom(sizes, count);
+        // Four classes for each doubling from 256 bytes, and 16, 32, 48, 64, 128 and 192 below: a name of 10 characters
+        // takes 32 bytes and a vector of 4 pointers 48, not 256. (The tree of a source of 9 MB held 55 MB of such names.)
+        options.classes = mem::ClassTable::quarterSteps(16, std::size_t{1} << 30);
         options.smallLimit = std::size_t{16} << 10;
         options.slabBytes = std::size_t{256} << 10;
         options.maxSlabsPerClass = std::size_t{1} << 16;

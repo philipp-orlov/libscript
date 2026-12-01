@@ -132,20 +132,24 @@ TEST(cellsStillAliveWhenTheContextEndsAreFreedWithIt)
     ctx.reset();
 }
 
-TEST(aSmallPayloadTakesASixtyFourByteBlock)
+TEST(aSmallPayloadTakesASmallBlock)
 {
-    // The payload pool has classes below 256 bytes: of many blocks of 40 bytes, some two are 64 bytes apart.
+    // The payload pool has classes from 16 bytes: of many blocks of one size, some two are that class apart.
     Fixture f;
-    std::vector<std::uintptr_t> at;
-    for (int i = 0; i < 256; ++i)
-        at.push_back(reinterpret_cast<std::uintptr_t>(f.vm.allocPayload(40)));
-    std::sort(at.begin(), at.end());
-    std::uintptr_t least = ~std::uintptr_t(0);
-    for (std::size_t i = 1; i < at.size(); ++i)
-        least = std::min(least, at[i] - at[i - 1]);
-    CHECK_EQ(least, std::uintptr_t(64));
-    for (std::uintptr_t p : at)
-        f.vm.freePayload(reinterpret_cast<void*>(p), 40);
+    for (const std::size_t* p : {(const std::size_t[]){16, 16}, (const std::size_t[]){24, 32}, (const std::size_t[]){40, 48},
+                                 (const std::size_t[]){50, 64}, (const std::size_t[]){100, 128}, (const std::size_t[]){432, 448}}) {
+        std::vector<std::uintptr_t> at;
+        for (int i = 0; i < 256; ++i)
+            at.push_back(reinterpret_cast<std::uintptr_t>(f.vm.allocPayload(p[0])));
+        std::sort(at.begin(), at.end());
+        std::uintptr_t least = ~std::uintptr_t(0);
+        for (std::size_t i = 1; i < at.size(); ++i)
+            least = std::min(least, at[i] - at[i - 1]);
+        CHECK_EQ(least, std::uintptr_t(p[1]));
+        CHECK_EQ(at[0] % 16, std::uintptr_t(0));
+        for (std::uintptr_t block : at)
+            f.vm.freePayload(reinterpret_cast<void*>(block), p[0]);
+    }
 }
 
 TEST(leanVecIsAVectorInOnePointer)

@@ -2224,11 +2224,12 @@ L_JNotCode: {
     bool same = false;
     if (isFunction(v)) {
         const CodeBlock* callee = static_cast<JSFunction*>(asObject(v))->code;
-        same = callee &&
-               (want.isInt32() ? callee->uid == std::uint64_t(want.asInt32()) ||
-                                     (callee->mergedFrom && callee->mergedFrom->uid == std::uint64_t(want.asInt32()))
-                               : v.bits == want.bits) &&
-               ((callee->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) || isObject(R[ins->a + 1]));
+        // (A native function as the constant: a loop of the engine stands for it, on a `this` that is an object.)
+        same = callee ? (want.isInt32() ? callee->uid == std::uint64_t(want.asInt32()) ||
+                                              (callee->mergedFrom && callee->mergedFrom->uid == std::uint64_t(want.asInt32()))
+                                        : v.bits == want.bits) &&
+                            ((callee->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) || isObject(R[ins->a + 1]))
+                      : v.bits == want.bits && isObject(R[ins->a + 1]);
     }
     if (!same)
         pc += ins->jump16();

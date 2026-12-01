@@ -7304,13 +7304,15 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             const Ins& r = code_->code[std::size_t(j)];
             if (r.opcode() == Op::GetGlobal && r.a == in.b) {
                 guess[0] = dataOf(vm_.global, code_->atoms[r.b]);
-            } else if (r.opcode() == Op::GetProp && r.a == in.b && r.b != in.b) {
-                const std::int64_t k = writerOf(std::uint32_t(j), r.b);
+            } else if (r.opcode() == Op::GetProp && r.a == in.b) {
+                const std::int64_t k = r.b != in.b ? writerOf(std::uint32_t(j), r.b) : -1;
                 const Ins* g = k >= 0 ? &code_->code[std::size_t(k)] : nullptr;
                 const JSValue holder = g && g->opcode() == Op::GetGlobal && g->a == r.b ? dataOf(vm_.global, code_->atoms[g->b]) : JSValue::undefined();
-                if (isObject(holder)) {
+                if (isObject(holder))
                     guess[0] = dataOf(asObject(holder), code_->atoms[r.c]);
-                } else {
+                if (!isFunction(guess[0])) {
+                    // (Not a property of that object itself, `arr.map` of a global array: a method of a prototype.)
+                    guess[0] = JSValue::undefined();
                     unsigned found = 0;
                     for (JSObject* proto : {vm_.protos.string, vm_.protos.array, vm_.protos.map, vm_.protos.set, vm_.protos.object,
                                             vm_.protos.number, vm_.protos.regexp, vm_.protos.promise, vm_.protos.function}) {
@@ -8226,7 +8228,7 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code)
         // Testing: treat these instructions as having failed a guard.
         for (const char* q = f; *q;) {
             const unsigned long v = std::strtoul(q, nullptr, 10);
-            if (v < code->code.size())
+            if (v < code->code.size() && v < code->prof.size())
                 code->prof[v] |= opt::kProfFailed;
             while (*q && *q != ',')
                 ++q;

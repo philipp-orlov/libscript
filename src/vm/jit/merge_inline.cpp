@@ -75,12 +75,16 @@ bool needsSelf(Op op)
     return op == Op::GetUpval || op == Op::PutUpval || op == Op::LoadCallee;
 }
 
-/// Whether the function `C` may be run in place of a call with `argc` arguments.
-bool mergeable(const CodeBlock* C, unsigned argc)
+/// Whether the function `C` may be run in place of a call with `argc` arguments. `extraArgs`: more arguments than `C` has
+/// parameters are let through (a callback of a loop of the engine, which gets the element, its index and the array):
+/// they lie where the callee's other registers start, and it sets each of those before it reads it (`readBeforeWritten`
+/// says which the copy must set first).
+bool mergeable(const CodeBlock* C, unsigned argc, bool extraArgs = false)
 {
     const std::uint32_t n = std::uint32_t(C->code.size());
     if (!n || n > kMergeMaxCallee || !C->handlers.empty() || !C->evalScopes.empty() || C->lines.size() != n ||
-        C->prof.empty() || argc > C->nparams || C->uid > 0x7fffffffu || C->inlinedFrom)
+        (C->prof.empty() && !(C->flags & CodeBlock::kBuiltin)) || (argc > C->nparams && !extraArgs) || C->uid > 0x7fffffffu ||
+        C->inlinedFrom)
         return false;
     if (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
                     CodeBlock::kClassConstructor | CodeBlock::kProgram | CodeBlock::kDerived | CodeBlock::kLazy))
@@ -124,6 +128,68 @@ std::vector<CodeBlock*> calleesAt(VM& vm, const CodeBlock& c, std::uint32_t at)
     return out;
 }
 
+/// The instruction before `at` that writes register `reg`, or -1.
+std::int64_t writerBefore(const CodeBlock& c, std::uint32_t at, unsigned reg)
+{
+    for (std::uint32_t q = at; q-- > 0;) {
+        if (c.code[q].opcode() == Op::Cache)
+            continue;
+        const opt::Effects e = opt::effectsOf(c, q);
+        if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end())
+            return q;
+    }
+    return -1;
+}
+
+/// A call of an array method that calls back (`a.map(f)`), where the method's read has found the native method on
+/// `Array.prototype`: the loop written in JavaScript that stands for it (builtins_array.cpp), compiled, with the native
+/// function in `native`. Null when the call is not one. The guess is tested where the copy runs: the guard is on that
+/// native function.
+CodeBlock* arrayLoopAt(VM& vm, const CodeBlock& c, std::uint32_t at, JSValue* native)
+{
+    const Ins& in = c.code[at];
+    const std::int64_t w = writerBefore(c, at, in.b);
+    if (w < 0 || !vm.protos.array)
+        return nullptr;
+    const Ins& read = c.code[std::size_t(w)];
+    if (read.opcode() != Op::GetProp || read.a != in.b || std::size_t(w) + 1 >= c.code.size() ||
+        c.code[std::size_t(w) + 1].opcode() != Op::Cache || c.code[std::size_t(w) + 1].a == kNoCache)
+        return nullptr;
+    const InlineCache& ic = c.caches[c.code[std::size_t(w) + 1].a];
+    if (ic.holder != vm.protos.array || !ic.validity || !ic.validity->valid || ic.shape == 0)
+        return nullptr;
+    const JSValue method = *const_cast<JSObject*>(ic.holder)->slotAt(ic.index);
+    JSFunction* loop = arrayScriptLoop(vm, method, in.c);
+    if (!loop || !vm.ensureCompiled(loop)) {
+        vm.clearException();
+        return nullptr;
+    }
+    *native = method;
+    return loop->code;
+}
+
+/// The code of the function the caller gives a call at `at` as its first argument, when the caller makes it right there
+/// (`a.map(function (v) { ... })`); 0 when it is not known.
+std::uint64_t callbackGiven(VM& vm, const CodeBlock& c, std::uint32_t at)
+{
+    const Ins& in = c.code[at];
+    if (in.c == 0)
+        return 0;
+    const std::int64_t w = writerBefore(c, at, in.b + 2u);
+    if (w < 0)
+        return 0;
+    const Ins* made = &c.code[std::size_t(w)];
+    if (made->opcode() == Op::Mov) {
+        const std::int64_t w2 = writerBefore(c, std::uint32_t(w), made->b);
+        if (w2 < 0)
+            return 0;
+        made = &c.code[std::size_t(w2)];
+    }
+    if (made->opcode() != Op::Closure || made->b >= c.children.size())
+        return 0;
+    return vm.fullCode(c.children[made->b])->uid;
+}
+
 /// A copy of `c` with its calls of small functions run in place; with `deeper`, the calls in what `c` itself already runs in
 /// place. Null when there are none.
 CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
@@ -144,6 +210,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
     {
         std::uint32_t at;
         CodeBlock* callee;
+        JSValue native = JSValue::undefined();  ///< a loop of the engine for this native method: the guard is on it
     };
     std::vector<Site> sites;
     std::uint32_t added = 0, addedTiny = 0;
@@ -153,10 +220,27 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
     auto tiny = [&](const CodeBlock* C) { return ssaTier && C->code.size() <= kMergeTinyCallee; };
     for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j)) {
         const Ins& in = c->code[j];
-        if (in.opcode() != Op::Call || !c->callProf[j] || in.a > in.b)
+        if (in.opcode() != Op::Call || in.a > in.b)
             continue;
+        if (!c->callProf[j]) {
+            // No script callee seen: a native array method that calls back, whose loop in JavaScript is run in place.
+            JSValue native = JSValue::undefined();
+            CodeBlock* C = ssaTier && !deeper ? arrayLoopAt(vm, *c, j, &native) : nullptr;
+            const std::uint32_t cost = C ? std::uint32_t(C->code.size()) + C->nregs + 4 : 0;
+            if (C && mergeable(C, in.c) && normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
+                added += cost;
+                ++normal;
+                sites.push_back(Site{j, C, native});
+            }
+            continue;
+        }
+        // (A call in a loop of the engine run in place here: the callback, with the three arguments every callback gets.)
+        bool inEngineLoop = false;
+        if (deeper)
+            for (const InlineSite& s : c->inlineSites)
+                inEngineLoop = inEngineLoop || (j >= s.start && j < s.end && s.callee && (s.callee->flags & CodeBlock::kBuiltin));
         for (CodeBlock* C : calleesAt(vm, *c, j)) {
-            if (C == c || !mergeable(C, in.c))
+            if (C == c || !mergeable(C, in.c, inEngineLoop))
                 continue;
             if (deeper) {
                 // In a function run in place, and none it is in is that function (whose block may be another by now).
@@ -196,7 +280,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         if (n > kMergeMaxLooping) {
             if (!ssaTier)
                 return nullptr;
-            sites.erase(std::remove_if(sites.begin(), sites.end(), [&](const Site& s) { return !tiny(s.callee); }),
+            // (A loop of the engine stays: the native call it stands for costs several times as much.)
+            sites.erase(std::remove_if(sites.begin(), sites.end(),
+                                       [&](const Site& s) { return !tiny(s.callee) && s.native.isUndefined(); }),
                         sites.end());
             if (sites.empty())
                 return nullptr;
@@ -374,6 +460,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     for (std::uint32_t m = 0; m < C->code.size(); m = opt::nextOf(*C, m))
                         if (reached[m] && needsSelf(C->code[m].opcode()))
                             what = toJSValue(C->only);
+                    if (!site->native.isUndefined())
+                        what = site->native;
                     retain(what);
                     d->consts.push_back(what);
                     d->code[guard].b = std::uint16_t(d->consts.size() - 1);
@@ -515,6 +603,16 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                             tooFar = true;
                     }
                     const std::uint32_t at = put(ci, C->lines[m], *C, m);
+                    if (op == Op::Call && !site->native.isUndefined()) {
+                        // What the shared loop has seen its callback be says nothing of this caller's: the function the
+                        // caller makes for the call, when it makes one there, else nothing (this copy learns its own).
+                        const std::int64_t w = writerBefore(*C, m, C->code[m].b);
+                        if (w >= 0 && C->code[std::size_t(w)].opcode() == Op::Mov && C->code[std::size_t(w)].b == 1) {
+                            d->callProf[at] = callbackGiven(vm, *c, k);
+                            if (d->callTargetAt[at])
+                                d->callTargets[d->callTargetAt[at] - 1] = CodeBlock::CallTargets{};
+                        }
+                    }
                     const std::int64_t t = op == Op::Cache ? -1 : opt::jumpTarget(*C, m);
                     if (t >= 0 && toRet[m])
                         knownJumps.emplace_back(at, std::make_pair(retOf[m], unsigned(toRet[m]) | unsigned(C->code[m].a) << 8));

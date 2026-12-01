@@ -47,6 +47,9 @@ struct Tier1Code
 
 /// The native behind `Math.floor`, `Math.sqrt` and the other one-argument functions of `Math`: a function whose `data` is
 /// a `double (*)(double)`, which compiled code calls directly.
+/// The loop written in JavaScript that a native array method hands a call to (`forEach`, `map` and the others that
+/// call back for each element, builtins_array.cpp), for a call with `argc` arguments; null when `method` is not one.
+JSFunction* arrayScriptLoop(VM& vm, JSValue method, unsigned argc);
 FastNative mathUnaryNative() noexcept;
 /// The functions of `Math` the SSA tier does itself (`Unary`: any other of one double).
 enum class MathOp : std::uint8_t { None, Unary, Floor, Ceil, Trunc, Round, Sqrt, Abs, Fround, Min, Max, Imul };

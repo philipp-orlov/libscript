@@ -1034,6 +1034,16 @@ FastNative dataViewGetterNative() noexcept
     return bi::dataViewGetter;
 }
 
+FastNative typedGetterNative() noexcept
+{
+    return bi::typedGetter;
+}
+
+FastNative arrayBufferGetterNative() noexcept
+{
+    return bi::arrayBufferGetter;
+}
+
 }  // namespace vm
 }  // namespace internal
 }  // namespace script

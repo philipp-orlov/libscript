@@ -2638,7 +2638,8 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
     }
 }
 
-/// A getter of `DataView.prototype` the entry found (watched then): 1 `byteLength`, 2 `byteOffset`; 0 not one.
+/// A native getter the entry found on a prototype (watched then), which compiled code reads in place: what
+/// `ReadEntry::view` says; 0 not one.
 std::uint8_t Baseline::ssaViewGetter(const PolyEntry& pe) const
 {
     const Shape* s = liveShape(pe.shape);
@@ -2651,12 +2652,24 @@ std::uint8_t Baseline::ssaViewGetter(const PolyEntry& pe) const
     if (!isFunction(g))
         return 0;
     auto* f = static_cast<JSFunction*>(asObject(g));
-    if (!(f->flags & JSFunction::kNative) || !f->rare() || f->rare()->native != dataViewGetterNative())
+    if (!(f->flags & JSFunction::kNative) || !f->rare())
         return 0;
+    const FastNative native = f->rare()->native;
     const auto which = reinterpret_cast<std::intptr_t>(f->rare()->nativeData);
-    if ((which != 1 && which != 2) || !vm_.watchMethod(s->proto, pe.holder))
+    std::uint8_t view = 0;
+    if (native == dataViewGetterNative()) {
+        view = which == 1 || which == 2 ? std::uint8_t(which) : 0;
+    } else if (native == typedGetterNative()) {
+        view = which == 1 ? 3 : which == 2 ? 4 : which == 3 ? 8 : 0;
+    } else if (native == arrayBufferGetterNative()) {
+        view = which == 0 ? 7 : 0;
+    } else if (native == tableSizeNative() && tableLayout().ok) {
+        const ObjClass cls = tableSizeClass(f->rare()->nativeData);
+        view = cls == ObjClass::Map ? 5 : cls == ObjClass::Set ? 6 : 0;
+    }
+    if (!view || !vm_.watchMethod(s->proto, pe.holder))
         return 0;
-    return std::uint8_t(which);
+    return view;
 }
 
 /// Empty when the site has found nothing, something of another kind, or has made code leave.
@@ -2901,7 +2914,86 @@ bool Baseline::ssaGetProp(std::uint32_t i)
             a_.cmpI32(mem(RCX, kValidityValid), 0);
             a_.jcc(CE, bad);
         }
-        if (e.view) {
+        if (e.view == 8) {
+            // A typed array's buffer once it has one; the runtime makes it.
+            a_.cmpI8(mem(o, kHdrCls), std::uint8_t(ObjClass::TypedArray));
+            a_.jcc(CNE, bad);
+            a_.mov(RCX, mem(o, kTypedBuffer));
+            a_.test(RCX, R15);
+            a_.jcc(CNE, bad);
+            a_.mov(d, RCX);
+        } else if (e.view == 7) {
+            // An ArrayBuffer's size (none once it is detached); not a SharedArrayBuffer, which this getter refuses.
+            a_.cmpI8(mem(o, kHdrCls), std::uint8_t(ObjClass::ArrayBuffer));
+            a_.jcc(CNE, bad);
+            a_.testI8(mem(o, kHdrFlags), cellflags::kHasRare);
+            a_.jcc(CE, bad);
+            a_.mov(RSI, mem(o, kObjSlots));
+            a_.mov(RSI, mem(RSI, -16));
+            a_.mov(RSI, mem(RSI, kRareExt));  // the BufferState
+            a_.cmpI8(mem(RSI, kBufferShared), 0);
+            a_.jcc(CNE, bad);
+            a_.mov(RCX, mem(RSI, kBufferSize));
+            a_.movImm(RDX, 0x7FFFFFFFu);
+            a_.cmp(RCX, RDX);
+            a_.jcc(CA, bad);  // past int32
+            a_.mov32(d, RCX);
+            a_.or_(d, R14);
+        } else if (e.view >= 5) {
+            // A Map's or a Set's size: the entries its state has had, less the deleted ones. The state is in the cell after
+            // the slots in place, or on the side (`Rare::ext`).
+            const TableLayout tl = tableLayout();
+            Label have;
+            a_.cmpI8(mem(o, kHdrCls), std::uint8_t(e.view == 5 ? ObjClass::Map : ObjClass::Set));
+            a_.jcc(CNE, bad);
+            a_.movzx8(RSI, mem(o, kHdrAux));
+            a_.shiftI(4, RSI, 3);
+            a_.alu(0, RSI, o);
+            a_.aluI(0, RSI, std::int32_t(JSObject::kHeaderBytes));
+            a_.testI8(mem(o, kHdrFlags), cellflags::kHasRare);
+            a_.jcc(CE, have);
+            a_.mov(RDX, mem(o, kObjSlots));
+            a_.mov(RDX, mem(RDX, -16));
+            a_.mov(RDX, mem(RDX, kRareExt));
+            a_.test(RDX, RDX);
+            a_.jcc(CE, have);
+            a_.mov(RSI, RDX);
+            a_.bind(have);
+            a_.mov(RCX, mem(RSI, tl.entries + 8));
+            a_.alu(5, RCX, mem(RSI, tl.entries));
+            a_.shiftI(5, RCX, 5);
+            a_.alu32(5, RCX, mem(RSI, tl.dead));
+            a_.test32(RCX, RCX);
+            a_.jcc(CS, bad);  // past int32
+            a_.mov32(d, RCX);
+            a_.or_(d, R14);
+        } else if (e.view >= 3) {
+            a_.cmpI8(mem(o, kHdrCls), std::uint8_t(ObjClass::TypedArray));
+            a_.jcc(CNE, bad);
+            if (e.view == 3) {
+                // The elements it has now (none when it is out of bounds), times their size.
+                a_.movzx8(RCX, mem(o, kTypedKind));
+                a_.movImm(RSI, reinterpret_cast<std::uint64_t>(&kElemSize[0]));
+                a_.mov32(RSI, mem(RSI, RCX, 4));
+                a_.mov32(RCX, mem(o, kTypedLength));
+                a_.imul32(RCX, RSI);
+            } else {
+                // In bounds when it has elements or its bytes are its own (no buffer yet); else the runtime says.
+                Label inBounds;
+                a_.mov32(RCX, mem(o, kTypedByteOffset));
+                a_.cmpI32(mem(o, kTypedLength), 0);
+                a_.jcc(CNE, inBounds);
+                a_.mov(RSI, mem(o, kTypedBuffer));
+                a_.movImm(RDX, kUndefined);
+                a_.cmp(RSI, RDX);
+                a_.jcc(CNE, bad);
+                a_.bind(inBounds);
+            }
+            a_.test32(RCX, RCX);
+            a_.jcc(CS, bad);  // past int32
+            a_.mov32(d, RCX);
+            a_.or_(d, R14);
+        } else if (e.view) {
             // A DataView that does not follow its buffer's size, on a buffer that is there and holds it.
             a_.cmpI8(mem(o, kHdrCls), std::uint8_t(ObjClass::DataView));
             a_.jcc(CNE, bad);

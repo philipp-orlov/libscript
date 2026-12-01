@@ -65,6 +65,21 @@ JSObject* newTableObject(VM& vm, JSFunction* f);
 FastNative dataViewAccessNative() noexcept;
 /// The getters of `DataView.prototype`: data 0 `buffer`, 1 `byteLength`, 2 `byteOffset`.
 FastNative dataViewGetterNative() noexcept;
+/// The getters of `%TypedArray%.prototype`: data 0 `length`, 1 `byteLength`, 2 `byteOffset`, 3 `buffer`.
+FastNative typedGetterNative() noexcept;
+/// The getters of `ArrayBuffer.prototype`: data 0 `byteLength` (16 more for SharedArrayBuffer's).
+FastNative arrayBufferGetterNative() noexcept;
+/// The getter of `size` of `Map.prototype` and `Set.prototype`, and the class its data says.
+FastNative tableSizeNative() noexcept;
+ObjClass tableSizeClass(void* data) noexcept;
+/// Where compiled code reads the size of a Map or Set in its state: the first and the last entry (`entries` and the
+/// word after it), 32 bytes each, and how many of them are deleted. Not `ok` when the entries are not kept so.
+struct TableLayout
+{
+    std::int32_t entries = 0, dead = 0;
+    bool ok = false;
+};
+TableLayout tableLayout() noexcept;
 /// `Array.prototype.push` and `pop`: compiled code does the usual case itself.
 FastNative arrayPushNative() noexcept;
 FastNative arrayPopNative() noexcept;

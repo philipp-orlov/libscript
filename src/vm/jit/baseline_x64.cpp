@@ -1383,6 +1383,8 @@ constexpr std::int32_t kArrayPacked = std::int32_t(offsetof(JSArray, packed));
 constexpr std::int32_t kTypedData = std::int32_t(offsetof(JSTypedArray, data));
 constexpr std::int32_t kTypedLength = std::int32_t(offsetof(JSTypedArray, length));
 constexpr std::int32_t kTypedKind = std::int32_t(offsetof(JSTypedArray, kind));
+constexpr std::int32_t kTypedBuffer = std::int32_t(offsetof(JSTypedArray, buffer));
+constexpr std::int32_t kTypedByteOffset = std::int32_t(offsetof(JSTypedArray, byteOffset));
 constexpr std::int32_t kRareNative = std::int32_t(offsetof(Rare, native));
 constexpr std::int32_t kRareBoundTarget = std::int32_t(offsetof(Rare, boundTarget));
 constexpr std::int32_t kRareData = std::int32_t(offsetof(Rare, nativeData));
@@ -1402,6 +1404,7 @@ constexpr std::int32_t kViewTracking = std::int32_t(offsetof(ViewState, tracking
 constexpr std::int32_t kBufferData = std::int32_t(offsetof(BufferState, data));
 constexpr std::int32_t kBufferSize = std::int32_t(offsetof(BufferState, size));
 constexpr std::int32_t kBufferDetached = std::int32_t(offsetof(BufferState, detached));
+constexpr std::int32_t kBufferShared = std::int32_t(offsetof(BufferState, shared));
 constexpr std::int32_t kShapeId = std::int32_t(offsetof(Shape, id));
 constexpr std::int32_t kShapeAuxIds = std::int32_t(offsetof(Shape, auxIds));
 constexpr std::int32_t kShapeSlotHint = std::int32_t(offsetof(Shape, slotHint));
@@ -2893,7 +2896,9 @@ private:
         ValidityCell* validity;
         bool absent;
         bool watched = false;  ///< good while the epoch stands: what a getter found on a prototype reads (`ssaGetterRead`)
-        std::uint8_t view = 0;  ///< a DataView's native getter, read here: 1 `byteLength`, 2 `byteOffset` (`ssaViewGetter`)
+        /// A native getter, read here (`ssaViewGetter`): a DataView's 1 `byteLength`, 2 `byteOffset`; a typed array's
+        /// 3 `byteLength`, 4 `byteOffset`, 8 `buffer`; 5 a Map's `size`, 6 a Set's; 7 an ArrayBuffer's `byteLength`.
+        std::uint8_t view = 0;
     };
     std::uint8_t ssaViewGetter(const PolyEntry& pe) const;
     /// Whether the accessor of `pe` is a function that only reads a data property of `this` (or a private field), which objects

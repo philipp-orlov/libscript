@@ -579,6 +579,51 @@ TEST(arrayShiftQueue)
              std::string("v4997,v4998,v4999,0 2003 1999"));
 }
 
+TEST(builtinGettersReadInPlace)
+{
+    // byteLength, byteOffset and buffer of typed arrays, byteLength of ArrayBuffers and size of Maps and Sets, read by
+    // compiled code without a call: every shape at one site, buffers resized and detached, receivers the getters refuse,
+    // and getters replaced. The output is JSC's.
+    CHECK_EQ(run(
+                 "var log = [];"
+                 "function hot(f, x) { let r = 0; for (let i = 0; i < 60000; i++) r = f(x); return r; }"
+                 "function tryHot(f, x) { try { return hot(f, x); } catch (e) { return e.constructor.name; } }"
+                 "const bl = x => x.byteLength, bo = x => x.byteOffset, sz = x => x.size, bf = x => x.buffer, len = x => x.length;"
+                 "const ab = new ArrayBuffer(64), u8 = new Uint8Array(10), f64 = new Float64Array(ab, 16, 3), i16 = new Int16Array(ab, 2);"
+                 "class Buf extends Uint8Array { }"
+                 "const sub = new Buf(7), dv = new DataView(ab, 4, 8);"
+                 "for (const x of [u8, f64, i16, sub, dv, ab, u8.subarray(3), f64.subarray(1, 1), new Uint8Array(0), new BigInt64Array(2)])"
+                 "  log.push(hot(bl, x) + '/' + (x instanceof ArrayBuffer ? '-' : hot(bo, x)));"
+                 "log.push(hot(bf, u8) === u8.buffer, hot(bf, f64) === ab, hot(bf, sub).byteLength, hot(x => x.buffer.byteLength, new Uint8Array(5)));"
+                 "const rb = new ArrayBuffer(16, { maxByteLength: 32 }), track = new Uint8Array(rb, 4), fixed = new Uint16Array(rb, 8, 4), zero = new Uint8Array(ab, 8, 0);"
+                 "log.push(hot(bo, zero), hot(bl, track), hot(bl, fixed), hot(bl, rb));"
+                 "rb.resize(32); log.push(hot(bl, track), hot(bl, fixed), hot(bo, fixed), hot(bl, rb), hot(len, track));"
+                 "rb.resize(10); log.push(hot(bl, track), hot(bl, fixed), hot(bo, fixed), hot(bo, track), hot(bl, rb));"
+                 "rb.resize(2); log.push(hot(bl, track), hot(bo, track), hot(len, track));"
+                 "const gone = new Uint8Array(8); const gb = gone.buffer; hot(bl, gone); gb.transfer();"
+                 "log.push(hot(bl, gone), hot(bo, gone), hot(bl, gb), gb.detached, hot(bf, gone) === gb);"
+                 "log.push(tryHot(bl, Object.create(Uint8Array.prototype)), tryHot(bo, Object.create(u8)), tryHot(sz, Object.create(Map.prototype)), tryHot(bl, Object.create(ArrayBuffer.prototype)));"
+                 "const sab = new SharedArrayBuffer(24); log.push(hot(bl, sab), tryHot(x => Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get.call(x), sab));"
+                 "Object.setPrototypeOf(sab, ArrayBuffer.prototype); log.push(tryHot(bl, sab));"
+                 "const m = new Map(), s = new Set(); class M2 extends Map { }"
+                 "const m2 = new M2([[1, 2]]); const m3 = new Map([[1, 1], [2, 2], [3, 3]]); m3.extra = 1; Object.freeze(m3);"
+                 "function fill() { const mm = new Map(); for (let i = 0; i < 50; i++) mm.set(i, i); for (let i = 0; i < 20; i++) mm.delete(i * 2); return mm; }"
+                 "let made; for (let i = 0; i < 20000; i++) made = fill();"
+                 "log.push(hot(sz, m), hot(sz, s), hot(sz, m2), hot(sz, m3), hot(sz, made));"
+                 "for (let i = 0; i < 100; i++) { m.set('k' + i, i); s.add(i % 10); } log.push(hot(sz, m), hot(sz, s));"
+                 "for (let i = 0; i < 90; i++) m.delete('k' + i); s.delete(3); log.push(hot(sz, m), hot(sz, s)); m.clear(); log.push(hot(sz, m));"
+                 "log.push(tryHot(sz, new WeakMap()), tryHot(x => Object.getOwnPropertyDescriptor(Map.prototype, 'size').get.call(x), s));"
+                 "const keepSize = Object.getOwnPropertyDescriptor(Map.prototype, 'size');"
+                 "Object.defineProperty(Map.prototype, 'size', { get() { return 42; }, configurable: true }); log.push(hot(sz, made), hot(sz, s));"
+                 "Object.defineProperty(Map.prototype, 'size', keepSize); log.push(hot(sz, made));"
+                 "const TA = Object.getPrototypeOf(Uint8Array.prototype), keepBl = Object.getOwnPropertyDescriptor(TA, 'byteLength');"
+                 "Object.defineProperty(TA, 'byteLength', { get() { return -1; }, configurable: true }); log.push(hot(bl, u8), hot(bl, dv));"
+                 "Object.defineProperty(TA, 'byteLength', keepBl); Object.defineProperty(u8, 'byteLength', { value: 99 }); log.push(hot(bl, u8), hot(bl, f64));"
+                 "Object.setPrototypeOf(i16, Float64Array.prototype); log.push(hot(bl, i16), hot(bo, i16));"
+                 "log.join(' ')"),
+             std::string("10/0 24/16 62/2 7/0 8/4 64/- 7/3 0/24 0/0 16/0 true true 7 5 8 12 8 16 28 8 8 32 28 6 0 0 4 10 0 0 0 0 0 0 true true TypeError TypeError TypeError TypeError 24 TypeError TypeError 0 0 1 3 30 100 10 10 9 0  TypeError 42 9 30 -1 8 99 24 62 2"));
+}
+
 TEST(manyViewsOnOneBuffer)
 {
     // Typed arrays on one buffer leave its list of views in one step each (a search of the list takes minutes here).
@@ -587,51 +632,6 @@ TEST(manyViewsOnOneBuffer)
              std::string("4900000 7 2"));
 }
 
-TEST(promiseAllWithoutElementFunctionsWhereNothingSeesThem)
-{
-    // Promise.all and allSettled of plain promises and values take internal reactions; a `then` or `Promise.resolve`
-    // replaced, or a subclass, sees the element functions as before.
-    js::Context ctx;
-    ctx.eval("var log = [], ps = [];"
-             "for (let i = 0; i < 100000; i++) ps.push(i % 3 ? Promise.resolve(i) : i);"
-             "Promise.all(ps).then(v => log.push('big' + v.length + ':' + v[99999]));"
-             "let late; const pending = new Promise(r => { late = r; });"
-             "Promise.allSettled([pending, Promise.reject(1)]).then(v => log.push('late' + v.map(e => e.status).join()));"
-             "const odd = Promise.resolve(5); odd.then = function (f, r) { log.push('own then'); return Promise.prototype.then.call(this, f, r); };"
-             "Promise.all([odd]).then(v => log.push('odd' + v));"
-             "class Sub extends Promise {} Sub.all([1, Sub.resolve(2)]).then(v => log.push('sub' + v + (this instanceof Object)));"
-             "const keep = Promise.resolve; Promise.resolve = function (v) { log.push('resolve'); return keep.call(this, v); };"
-             "Promise.all([3]).then(v => log.push('patched' + v)); Promise.resolve = keep;"
-             "late(4);");
-    ctx.runJobs();
-    CHECK_EQ(ctx.eval("log.join(' ')").toString(),
-             std::string("own then resolve big100000:99999 odd5 sub1,2true patched3 latefulfilled,rejected"));  // as JSC
-}
-
-TEST(promiseResolversShareTheirHeaderUntilChanged)
-{
-    // A promise's resolve and reject functions share one slot header and Rare until a program changes one: a property
-    // added, deleted (a dictionary), defined, frozen; bound; called twice; and the pair a thenable gets after the
-    // constructor's ran. Many are kept and freed at the end.
-    js::Context ctx;
-    ctx.eval("var log = [], keep = [];"
-             "let r1, j1; const p1 = new Promise((a, b) => { r1 = a; j1 = b; });"
-             "r1.tag = 'x'; delete r1.tag; r1.other = 2; Object.defineProperty(j1, 'z', { value: 3 }); Object.freeze(j1);"
-             "log.push(r1.length + ':' + r1.name + ':' + r1.other + ':' + j1.z + ':' + Object.isFrozen(j1) + ':' + typeof r1.bind);"
-             "r1(1); r1(2); j1(3); p1.then(v => log.push('p1 ' + v));"
-             "const w = Promise.withResolvers(); const b = w.reject.bind(null, 'bound'); b(); w.resolve(9); w.promise.catch(e => log.push('w ' + e));"
-             "let r3; const p3 = new Promise(a => { r3 = a; });"
-             "r3({ then(ok) { ok('thenable'); ok('twice'); } }); r3('late'); p3.then(v => log.push('p3 ' + v));"
-             "for (let i = 0; i < 20000; i++) { let a; keep.push(new Promise(x => { a = x; })); keep.push(a); }"
-             "keep[19999](7); keep[19998].then(v => log.push('kept ' + v));");
-    ctx.runJobs();
-    CHECK_EQ(ctx.eval("log.join(' ')").toString(), std::string("1::2:3:true:function p1 1 w bound kept 7 p3 thenable"));
-}
-
-TEST(promiseExecutorRunsInPlace)
-{
-    // `new Promise(arrow)` runs the arrow's body in place while `Promise` is %Promise% (`Compiler::promiseInPlace`):
-    // a throw rejects unless settled before, `return` ends the body, a parameter only called settles the promise, one
 TEST(typedArraySpeciesAsMadeUntilChanged)
 {
     // subarray, slice and map make a typed array of the same kind without the species lookups while the constructor, its
@@ -696,6 +696,51 @@ TEST(typedArrayMakesItsBufferWhenAsked)
              std::string("136 true 8 0 8 136 136 9 true 2 4 32 1.5 32 0 0 0 0 77 0 0 0 8 5 TypeError true 2 TypeError RangeError 3 5 0 0 2 1 RangeError RangeError 0,1 {\"0\":0,\"1\":0} true false 234 34 246810 135 54321 92345 11116 111116"));
 }
 
+TEST(promiseAllWithoutElementFunctionsWhereNothingSeesThem)
+{
+    // Promise.all and allSettled of plain promises and values take internal reactions; a `then` or `Promise.resolve`
+    // replaced, or a subclass, sees the element functions as before.
+    js::Context ctx;
+    ctx.eval("var log = [], ps = [];"
+             "for (let i = 0; i < 100000; i++) ps.push(i % 3 ? Promise.resolve(i) : i);"
+             "Promise.all(ps).then(v => log.push('big' + v.length + ':' + v[99999]));"
+             "let late; const pending = new Promise(r => { late = r; });"
+             "Promise.allSettled([pending, Promise.reject(1)]).then(v => log.push('late' + v.map(e => e.status).join()));"
+             "const odd = Promise.resolve(5); odd.then = function (f, r) { log.push('own then'); return Promise.prototype.then.call(this, f, r); };"
+             "Promise.all([odd]).then(v => log.push('odd' + v));"
+             "class Sub extends Promise {} Sub.all([1, Sub.resolve(2)]).then(v => log.push('sub' + v + (this instanceof Object)));"
+             "const keep = Promise.resolve; Promise.resolve = function (v) { log.push('resolve'); return keep.call(this, v); };"
+             "Promise.all([3]).then(v => log.push('patched' + v)); Promise.resolve = keep;"
+             "late(4);");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("log.join(' ')").toString(),
+             std::string("own then resolve big100000:99999 odd5 sub1,2true patched3 latefulfilled,rejected"));  // as JSC
+}
+
+TEST(promiseResolversShareTheirHeaderUntilChanged)
+{
+    // A promise's resolve and reject functions share one slot header and Rare until a program changes one: a property
+    // added, deleted (a dictionary), defined, frozen; bound; called twice; and the pair a thenable gets after the
+    // constructor's ran. Many are kept and freed at the end.
+    js::Context ctx;
+    ctx.eval("var log = [], keep = [];"
+             "let r1, j1; const p1 = new Promise((a, b) => { r1 = a; j1 = b; });"
+             "r1.tag = 'x'; delete r1.tag; r1.other = 2; Object.defineProperty(j1, 'z', { value: 3 }); Object.freeze(j1);"
+             "log.push(r1.length + ':' + r1.name + ':' + r1.other + ':' + j1.z + ':' + Object.isFrozen(j1) + ':' + typeof r1.bind);"
+             "r1(1); r1(2); j1(3); p1.then(v => log.push('p1 ' + v));"
+             "const w = Promise.withResolvers(); const b = w.reject.bind(null, 'bound'); b(); w.resolve(9); w.promise.catch(e => log.push('w ' + e));"
+             "let r3; const p3 = new Promise(a => { r3 = a; });"
+             "r3({ then(ok) { ok('thenable'); ok('twice'); } }); r3('late'); p3.then(v => log.push('p3 ' + v));"
+             "for (let i = 0; i < 20000; i++) { let a; keep.push(new Promise(x => { a = x; })); keep.push(a); }"
+             "keep[19999](7); keep[19998].then(v => log.push('kept ' + v));");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("log.join(' ')").toString(), std::string("1::2:3:true:function p1 1 w bound kept 7 p3 thenable"));
+}
+
+TEST(promiseExecutorRunsInPlace)
+{
+    // `new Promise(arrow)` runs the arrow's body in place while `Promise` is %Promise% (`Compiler::promiseInPlace`):
+    // a throw rejects unless settled before, `return` ends the body, a parameter only called settles the promise, one
     // that escapes, is shadowed or reassigned is a function, and another `Promise` takes the closure and `new`. The
     // loops run long enough for compiled code. The expected text is what JSC prints.
     js::Context ctx;

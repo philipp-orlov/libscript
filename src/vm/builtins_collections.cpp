@@ -10,6 +10,7 @@
 #include <unordered_map>
 
 #include "script/internal/dyn/object.hpp"
+#include "script/internal/vm/jit.hpp"
 #include "builtins_util.hpp"
 
 namespace script {
@@ -833,6 +834,35 @@ JSObject* newTableObject(VM& vm, JSFunction* f)
 FastNative tableCtorNative() noexcept
 {
     return bi::tableCtor;
+}
+
+FastNative tableSizeNative() noexcept
+{
+    return bi::tableSize;
+}
+
+ObjClass tableSizeClass(void* data) noexcept
+{
+    return bi::kindOf(data).cls;
+}
+
+TableLayout tableLayout() noexcept
+{
+    static const TableLayout layout = [] {
+        // A table with one entry shows whether the vector keeps its begin and its end in its first two words.
+        bi::TableState t(true, false);
+        t.entries.push_back(bi::Entry_{});
+        const char* base = reinterpret_cast<const char*>(static_cast<NativeState*>(&t));
+        const char* entries = reinterpret_cast<const char*>(&t.entries);
+        const bi::Entry_* words[2];
+        std::memcpy(words, entries, sizeof words);
+        TableLayout l;
+        l.entries = std::int32_t(entries - base);
+        l.dead = std::int32_t(reinterpret_cast<const char*>(&t.dead) - base);
+        l.ok = sizeof(bi::Entry_) == 32 && words[0] == t.entries.data() && words[1] == t.entries.data() + 1;
+        return l;
+    }();
+    return layout;
 }
 }  // namespace vm
 }  // namespace internal

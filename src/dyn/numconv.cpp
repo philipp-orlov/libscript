@@ -225,6 +225,15 @@ String numberToPrecision(double d, int digits, RoundTies ties)
 
 double stringToNumber(StringView s)
 {
+    // Up to fifteen decimal digits and nothing else (an id, a count): the number they spell, which a double holds exactly.
+    if (s.size() - 1 < 15) {
+        std::uint64_t n = 0;
+        std::size_t i = 0;
+        for (; i < s.size() && s[i] >= u'0' && s[i] <= u'9'; ++i)
+            n = n * 10 + std::uint64_t(s[i] - u'0');
+        if (i == s.size())
+            return double(n);
+    }
     std::size_t begin = 0;
     std::size_t end = s.size();
     while (begin < end && isSpace(s[begin]))

@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <map>
 
 #include "script/config.hpp"
 
@@ -100,13 +99,10 @@ struct CaseTables
 template <class Canon>
 CaseTables buildCase(Canon&& canon)
 {
-    // Every character some table mentions, and what those map to, is all that can have company.
-    std::map<char32_t, std::vector<char32_t>> byCanon;
-    const auto note = [&](char32_t c) {
-        std::vector<char32_t>& members = byCanon[canon(c)];
-        if (std::find(members.begin(), members.end(), c) == members.end())
-            members.push_back(c);
-    };
+    // Every character some table mentions, and what those map to, is all that can have company. Each with what it
+    // canonicalizes to, in the order of that: the characters of one group are next to each other.
+    std::vector<std::pair<char32_t, char32_t>> byCanon;
+    const auto note = [&](char32_t c) { byCanon.emplace_back(canon(c), c); };
     const auto walk = [&](const auto& runs) {
         for (const CaseRun& run : runs) {
             for (std::uint32_t i = 0; i < run.count; ++i) {
@@ -119,14 +115,20 @@ CaseTables buildCase(Canon&& canon)
     walk(kUpperRuns);
     walk(kLowerRuns);
     walk(kFoldRuns);
+    std::sort(byCanon.begin(), byCanon.end());
+    byCanon.erase(std::unique(byCanon.begin(), byCanon.end()), byCanon.end());
     CaseTables out;
-    for (auto& [key, members] : byCanon) {
-        if (members.size() < 2)
+    for (std::size_t at = 0, end = 0; at < byCanon.size(); at = end) {
+        for (end = at; end < byCanon.size() && byCanon[end].first == byCanon[at].first;)
+            ++end;
+        if (end - at < 2)
             continue;
-        std::sort(members.begin(), members.end());
         const std::uint32_t index = std::uint32_t(out.groups.size());
-        for (char32_t member : members)
-            out.groupOf.emplace_back(member, index);
+        std::vector<char32_t> members;
+        for (std::size_t i = at; i < end; ++i) {
+            members.push_back(byCanon[i].second);
+            out.groupOf.emplace_back(byCanon[i].second, index);
+        }
         out.groups.push_back(std::move(members));
     }
     std::sort(out.groupOf.begin(), out.groupOf.end());

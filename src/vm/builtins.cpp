@@ -101,6 +101,11 @@ bool relativeIndex(VM& vm, JSValue v, std::int64_t length, std::int64_t fallback
         *out = fallback;
         return true;
     }
+    if (v.isInt32()) {
+        const std::int64_t i = v.asInt32();
+        *out = i < 0 ? std::max<std::int64_t>(0, length + i) : std::min<std::int64_t>(i, length);
+        return true;
+    }
     double d;
     if (!toNumber(vm, v, &d))
         return false;

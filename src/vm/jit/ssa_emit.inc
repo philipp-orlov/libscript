@@ -2753,7 +2753,8 @@ std::vector<Baseline::ReadEntry> Baseline::ssaReadEntries(std::uint32_t i, bool 
         return es;
     // A method read on a string caches what `String.prototype` itself has (`stringMethodRead`): that is
     // `ssaStringProtoRead`'s, not a read of an object of that shape.
-    if (ic.shape != 0 && !ic.holder && !ic.pad && vm_.protos.string && ic.shape == vm_.protos.string->h.shape)
+    if (ic.shape != 0 && !ic.holder && !ic.pad &&
+        ((vm_.protos.string && ic.shape == vm_.protos.string->h.shape) || (vm_.protos.number && ic.shape == vm_.protos.number->h.shape)))
         return es;
     if (ic.shape != 0)
         es.push_back({ic.shape, ic.index, ic.holder, ic.validity, false});
@@ -4201,13 +4202,23 @@ void Baseline::ssaLength(std::uint32_t i)
     }
 }
 
+JSObject* Baseline::ssaPrimitiveProto(std::uint32_t i) const
+{
+    if (vm_.protos.number && i + 1 < n_ && code_->code[i + 1].opcode() == Op::Cache && code_->code[i + 1].a != kNoCache) {
+        const InlineCache& ic = code_->caches[code_->code[i + 1].a];
+        if (ic.shape != 0 && !ic.holder && !ic.pad && ic.next == 0 && ic.shape == vm_.protos.number->h.shape)
+            return vm_.protos.number;
+    }
+    return vm_.protos.string;
+}
+
 std::int32_t Baseline::ssaStringProtoIndex(std::uint32_t i) const
 {
     const Ins& in = code_->code[i];
     if (ssaOn_ < 2 || in.opcode() != Op::GetProp || !ssaReadEntries(i).empty() || !vm_.protos.string ||
         (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)) || code_->atoms[in.c] == vm_.atoms.length)
         return -1;
-    JSObject* sp = vm_.protos.string;
+    JSObject* sp = ssaPrimitiveProto(i);
     std::uint8_t attrs = 0;
     JSValue* slot = sp->findOwn(vm_, code_->atoms[in.c], &attrs);
     if (!slot || (attrs & attr::kAccessor) || !isFunction(*slot))
@@ -4218,15 +4229,23 @@ std::int32_t Baseline::ssaStringProtoIndex(std::uint32_t i) const
     return sp->slots && slot >= sp->slots ? std::int32_t(sp->h.aux + (slot - sp->slots)) : -1;
 }
 
-/// `ssaStringProtoIndex`: the base checked to be a string and `String.prototype` to have the shape it had, its slot read.
+/// `ssaStringProtoIndex`: the base checked to be a string (or a number, for `Number.prototype`) and the prototype to have
+/// the shape it had, its slot read.
 void Baseline::ssaStringProtoRead(std::uint32_t i, std::uint32_t index)
 {
     const Ins& in = code_->code[i];
-    JSObject* sp = vm_.protos.string;
+    JSObject* sp = ssaPrimitiveProto(i);
     holdValue(toJSValue(sp));
     Label& bad = ssaExit(i);
-    loadValue(name_[in.b], RSI);
-    needString(RSI, bad);
+    const std::uint32_t vb = name_[in.b];
+    if (sp == vm_.protos.string) {
+        loadValue(vb, RSI);
+        needString(RSI, bad);
+    } else if (!(known(vb, kVInt) || (!sval_[vb].isConst && sval_[vb].rep != kRepTagged) ||
+                 (sval_[vb].isConst && JSValue::raw(sval_[vb].bits).isNumber()))) {
+        loadValue(vb, RSI);
+        needNumber(RSI, bad);
+    }
     a_.movImm(RAX, toJSValue(sp).bits);
     a_.cmpI32(mem(RAX, 0), std::int32_t(sp->h.shape));
     a_.jcc(CNE, bad);

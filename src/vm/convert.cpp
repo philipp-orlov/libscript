@@ -168,6 +168,15 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n)
         flat = isString(v[i]) && (total += asString(v[i])->length) < kFlat;
     }
     if (flat && total > 0) {
+        // (One piece with text in it, as in `\`${x}\``: that string.)
+        std::uint32_t only = n;
+        for (std::uint32_t i = 0; i < n; ++i)
+            if (asString(v[i])->length)
+                only = only == n ? i : n + 1;
+        if (only < n) {
+            retain(v[only]);
+            return v[only];
+        }
         for (std::uint32_t i = 0; i < n; ++i)
             pieces[i] = asString(v[i])->text();  // (a rope is made flat here: it may ask for memory, before the cell below)
         StringCell* cell = vm.ctx.newStringRoom(pieces[0], pieces[1], total);

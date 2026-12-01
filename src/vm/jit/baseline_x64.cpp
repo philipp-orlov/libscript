@@ -4149,7 +4149,11 @@ private:
     JSFunction* ssaMathCallee(std::uint32_t i, std::uint32_t callee);
     /// `x.length` with an empty cache: of a string or an array, read here.
     bool ssaLengthSite(std::uint32_t i) const;
-    /// `s.name` of a string, `name` a data property of `String.prototype` (a method): its index there; -1 when not one.
+    /// The prototype a method read at `i` goes to when its base is no object: `Number.prototype` where the site's cache
+    /// has learned a number (`primitiveMethodRead`), else `String.prototype`.
+    JSObject* ssaPrimitiveProto(std::uint32_t i) const;
+    /// `s.name` of a string or a number, `name` a data property of that prototype (a method): its index there; -1 when
+    /// not one.
     std::int32_t ssaStringProtoIndex(std::uint32_t i) const;
     void ssaStringProtoRead(std::uint32_t i, std::uint32_t index);
     void ssaLength(std::uint32_t i);

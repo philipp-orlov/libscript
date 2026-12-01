@@ -7273,6 +7273,65 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             }
     
     };
+    Label nativeBody;
+    if (in.opcode() == Op::Call && (optimizing() || ssa_)) {
+        // The native function the callee most likely is (a constant, or the method of that name of a built-in
+        // prototype), when nothing is done in place for it: one compare, then its call. Any other callee goes on below.
+        // (What a register most likely holds, read back through the instructions: wrong is harmless, the callee is compared.)
+        auto writerOf = [&](std::uint32_t before, unsigned reg) -> std::int64_t {
+            for (std::uint32_t j = before; j-- > 0;) {
+                if (code_->code[j].opcode() == Op::Cache)
+                    continue;
+                const opt::Effects e = opt::effectsOf(*code_, j);
+                if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end())
+                    return j;
+            }
+            return -1;
+        };
+        auto dataOf = [&](JSObject* o, Key name) {
+            std::uint8_t attrs = 0;
+            JSValue* slot = o ? o->findOwn(vm_, name, &attrs) : nullptr;
+            return slot && !(attrs & attr::kAccessor) ? *slot : JSValue::undefined();
+        };
+        JSValue guess[2] = {JSValue::undefined(), JSValue::undefined()};
+        if (const std::int64_t j = writerOf(i, in.b); j >= 0) {
+            const Ins& r = code_->code[std::size_t(j)];
+            if (r.opcode() == Op::GetGlobal && r.a == in.b) {
+                guess[0] = dataOf(vm_.global, code_->atoms[r.b]);
+            } else if (r.opcode() == Op::GetProp && r.a == in.b && r.b != in.b) {
+                const std::int64_t k = writerOf(std::uint32_t(j), r.b);
+                const Ins* g = k >= 0 ? &code_->code[std::size_t(k)] : nullptr;
+                const JSValue holder = g && g->opcode() == Op::GetGlobal && g->a == r.b ? dataOf(vm_.global, code_->atoms[g->b]) : JSValue::undefined();
+                if (isObject(holder)) {
+                    guess[0] = dataOf(asObject(holder), code_->atoms[r.c]);
+                } else {
+                    unsigned found = 0;
+                    for (JSObject* proto : {vm_.protos.string, vm_.protos.array, vm_.protos.map, vm_.protos.set, vm_.protos.object,
+                                            vm_.protos.number, vm_.protos.regexp, vm_.protos.promise, vm_.protos.function}) {
+                        const JSValue v = found < 2 ? dataOf(proto, code_->atoms[r.c]) : JSValue::undefined();
+                        if (isFunction(v) && (found == 0 || guess[0] != v))
+                            guess[found++] = v;
+                    }
+                }
+            }
+        }
+        for (const JSValue callee : guess) {
+            if (!isFunction(callee))
+                continue;
+            auto* f = static_cast<JSFunction*>(asObject(callee));
+            if (!(f->flags & JSFunction::kNative) || !f->rare() || !f->rare()->boundTarget.isUndefined())
+                continue;
+            const FastNative nat = f->rare()->native;
+            if (nat == arrayPushNative() || nat == arrayPopNative() || nat == stringCharNative() || nat == stringFromCharCodeNative() ||
+                nat == mathUnaryNative() || nat == vm_.functionCallNative)
+                continue;
+            holdValue(callee);
+            a_.mov(RAX, R(base));
+            a_.movImm(RCX, callee.bits);
+            a_.cmp(RAX, RCX);
+            a_.jcc(CE, nativeBody);
+        }
+    }
     if (fast) {
         // `f.call(that, ...)` where the long way has met it (only known when optimized code is made): the same sequence
         // one register on, for `f` with `that` and the rest.
@@ -7444,7 +7503,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             { a_.bind(cap); captureArgs(i, base, argc, exc, back); }
     }
     a_.bind(helper);
-    Label nativeBody, genericCall, inPush, inChar, inFromChar, inMath;
+    Label genericCall, inPush, inChar, inFromChar, inMath;
     if (in.opcode() == Op::Call) {
         // The callee tested once: a native goes to its place below (one done in place, past the test of its callee) or
         // straight to its call; anything else, a bound function and `Function.prototype.call` take the long way.

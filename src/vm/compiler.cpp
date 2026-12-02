@@ -110,17 +110,23 @@ struct Scope
                     return &b;
             return nullptr;
         }
+        if (!index)
+            index = std::make_unique<std::unordered_map<String, std::uint32_t, NameHash>>();
         for (; indexed < bindings.size(); ++indexed)
-            index.emplace(bindings[indexed].name, std::uint32_t(indexed));
-        const auto it = index.find(name);
-        return it == index.end() ? nullptr : &bindings[it->second];
+            index->emplace(bindings[indexed].name, std::uint32_t(indexed));
+        const auto it = index->find(name);
+        return it == index->end() ? nullptr : &bindings[it->second];
     }
 
 private:
     static constexpr std::size_t kScan = 16;
-    std::unordered_map<String, std::uint32_t, NameHash> index;
+    // Behind a pointer: a map's move may throw with some standard libraries (Microsoft's), and then a vector of scopes
+    // copies its scopes when it grows, which frees the bindings that `Ref::binding` points into.
+    std::unique_ptr<std::unordered_map<String, std::uint32_t, NameHash>> index;
     std::size_t indexed = 0;
 };
+// `scopes_` grows while a `Binding*` of one of its scopes is held: the move keeps the bindings where they are.
+static_assert(std::is_nothrow_move_constructible_v<Scope>, "a scope's bindings must stay put when the scopes grow");
 
 struct FusionOverflow
 {

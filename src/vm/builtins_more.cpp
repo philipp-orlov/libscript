@@ -868,7 +868,7 @@ NATIVE(numberFormat)
 
 // --------------------------------------------------------------------- Math ---
 
-double clz32(double x)
+SCRIPT_JIT_ABI double clz32(double x)
 {
     const std::uint32_t v = toUint32(x);
     return v ? double(__builtin_clz(v)) : 32.0;
@@ -1112,13 +1112,13 @@ void installMore(VM& vm)
     struct Unary
     {
         const char* name;
-        double (*fn)(double);
+        double (SCRIPT_JIT_ABI* fn)(double);  // compiled code calls these too
     };
-    for (Unary u : {Unary{"asin", [](double x) { return std::asin(x); }}, Unary{"acos", [](double x) { return std::acos(x); }},
-                    Unary{"sinh", [](double x) { return std::sinh(x); }}, Unary{"cosh", [](double x) { return std::cosh(x); }},
-                    Unary{"tanh", [](double x) { return std::tanh(x); }}, Unary{"asinh", [](double x) { return std::asinh(x); }},
-                    Unary{"acosh", [](double x) { return std::acosh(x); }}, Unary{"atanh", [](double x) { return std::atanh(x); }},
-                    Unary{"expm1", [](double x) { return std::expm1(x); }}, Unary{"log1p", [](double x) { return std::log1p(x); }},
+    for (Unary u : {Unary{"asin", [](double x) SCRIPT_JIT_ABI { return std::asin(x); }}, Unary{"acos", [](double x) SCRIPT_JIT_ABI { return std::acos(x); }},
+                    Unary{"sinh", [](double x) SCRIPT_JIT_ABI { return std::sinh(x); }}, Unary{"cosh", [](double x) SCRIPT_JIT_ABI { return std::cosh(x); }},
+                    Unary{"tanh", [](double x) SCRIPT_JIT_ABI { return std::tanh(x); }}, Unary{"asinh", [](double x) SCRIPT_JIT_ABI { return std::asinh(x); }},
+                    Unary{"acosh", [](double x) SCRIPT_JIT_ABI { return std::acosh(x); }}, Unary{"atanh", [](double x) SCRIPT_JIT_ABI { return std::atanh(x); }},
+                    Unary{"expm1", [](double x) SCRIPT_JIT_ABI { return std::expm1(x); }}, Unary{"log1p", [](double x) SCRIPT_JIT_ABI { return std::log1p(x); }},
                     Unary{"fround", bi::mathFround}, Unary{"clz32", clz32}})
         method(vm, math, u.name, mathUnaryNative(), 1, reinterpret_cast<void*>(u.fn));
     value(vm, math, "LOG2E", JSValue::boxDouble(1.4426950408889634), 0);

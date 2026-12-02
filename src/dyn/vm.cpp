@@ -4610,9 +4610,11 @@ Value execute(Runtime& rt, Frame& entry)
                     goto slow;
                 ElemSite::noteTyped(code->elemSaw[LS_OPERAND(1)], int(ta->element));
                 LS_SAVE();
-                Value r = typedArrayGet(rt, ta, std::size_t(d));
-                --top;
-                moveInto(top[-1], r);
+                {
+                    Value r = typedArrayGet(rt, ta, std::size_t(d));
+                    --top;
+                    moveInto(top[-1], r);
+                }
                 LS_NEXT(5);
             }
             if (obj->cls != ObjClass::Array)
@@ -4625,9 +4627,11 @@ Value execute(Runtime& rt, Frame& entry)
             if (double(i) != d || i >= arr->size() || !arr->hasElement(i))
                 goto slow;
             code->elemSaw[LS_OPERAND(1)] |= ElemSite::of(arr);
-            Value r = arr->at(i);
-            --top;
-            moveInto(top[-1], r);
+            {
+                Value r = arr->at(i);
+                --top;
+                moveInto(top[-1], r);
+            }
             LS_NEXT(5);
         }
         L_SetElem: {
@@ -4859,14 +4863,16 @@ Value execute(Runtime& rt, Frame& entry)
 #endif
             const FunctionCode& target = *fn->code;
             if (!inlineCallable(rt, target)) {
-                Value result;
                 {
-                    DepthGuard guard(rt);
-                    result = invokeBytecode(rt, fn, args[-1], args, argc, nullptr, true);
+                    Value result;
+                    {
+                        DepthGuard guard(rt);
+                        result = invokeBytecode(rt, fn, args[-1], args, argc, nullptr, true);
+                    }
+                    while (top != args - 2)
+                        (--top)->~Value();
+                    new (top++) Value(std::move(result));
                 }
-                while (top != args - 2)
-                    (--top)->~Value();
-                new (top++) Value(std::move(result));
                 LS_NEXT(5);
             }
             if (++rt.interpTicks >= kInterruptInterval / 16) [[unlikely]] {
@@ -4922,18 +4928,22 @@ Value execute(Runtime& rt, Frame& entry)
             if (!proto)
                 proto = rt.objectProto.get();
             Shape* const root = rt.rootShapeFor(proto);
-            Value self = detail::Access::adopt(Type::Object, rt.newObjectSized(proto, root ? std::min<std::uint32_t>(root->expect, 32) : 0));
-            if (++rt.interpTicks >= kInterruptInterval / 16) [[unlikely]] {
-                rt.interpTicks = 0;
-                if (rt.ctx.interruptAsked())
-                    throwError(rt, ErrorCode::Interrupted, "execution was interrupted");
-            }
-            noteArguments(target, args, argc);
+            Frame* nextFrame;
+            {
+                Value self = detail::Access::adopt(Type::Object, rt.newObjectSized(proto, root ? std::min<std::uint32_t>(root->expect, 32) : 0));
+                if (++rt.interpTicks >= kInterruptInterval / 16) [[unlikely]] {
+                    rt.interpTicks = 0;
+                    if (rt.ctx.interruptAsked())
+                        throwError(rt, ErrorCode::Interrupted, "execution was interrupted");
+                }
+                noteArguments(target, args, argc);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-            censusInterpretedCall(target);
+                censusInterpretedCall(target);
 #endif
-            Frame& next = rt.acquireFrame(rt.frames.size());
-            next.begin(fn, &target, std::move(self), fn);
+                nextFrame = &rt.acquireFrame(rt.frames.size());
+                nextFrame->begin(fn, &target, std::move(self), fn);
+            }
+            Frame& next = *nextFrame;
             const std::size_t plain = std::min<std::size_t>(argc, target.numLocals);
             for (std::size_t i = 0; i < plain; ++i)
                 moveInto(next.locals[i], args[i]);
@@ -4956,12 +4966,17 @@ Value execute(Runtime& rt, Frame& entry)
             // iterator -> iterator value, or to the target when it is done.
             LS_ROOM(1);
             LS_SAVE();
-            Value item;
-            if (!iteratorStep(rt, top[-1], item)) {
+            bool done;
+            {
+                Value item;
+                done = !iteratorStep(rt, top[-1], item);
+                if (!done)
+                    new (top++) Value(std::move(item));
+            }
+            if (done) {
                 ip = c + LS_OPERAND(1);
                 LS_DISPATCH();
             }
-            new (top++) Value(std::move(item));
             LS_NEXT(5);
         }
         L_Yield: {
@@ -5020,8 +5035,10 @@ Value execute(Runtime& rt, Frame& entry)
         }
         L_TypeOf: {
             LS_SAVE();
-            Value name = rt.typeOfValue(top[-1]);
-            moveInto(top[-1], name);
+            {
+                Value name = rt.typeOfValue(top[-1]);
+                moveInto(top[-1], name);
+            }
             LS_NEXT(1);
         }
         L_Void:

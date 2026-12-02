@@ -381,6 +381,12 @@ endif()
 if(SCRIPT_JIT_ENV_OVERRIDE)
     target_compile_definitions(script PRIVATE SCRIPT_JIT_ENV_OVERRIDE=1)
 endif()
+# clang-cl: the 128-bit division of __int128 is in compiler-rt's builtins, which lld-link does not add by itself.
+if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" /clang:--rtlib=compiler-rt /clang:-print-libgcc-file-name
+                    OUTPUT_VARIABLE SCRIPT_CLANG_BUILTINS OUTPUT_STRIP_TRAILING_WHITESPACE)
+    target_link_libraries(script PUBLIC "${SCRIPT_CLANG_BUILTINS}")
+endif()
 if(MSVC)
     target_compile_definitions(script PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()

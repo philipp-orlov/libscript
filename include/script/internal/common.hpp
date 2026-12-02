@@ -24,6 +24,16 @@
 #include "script/context.hpp"
 #include "script/value.hpp"
 
+/// The calling convention between compiled code and the C++ it calls, or that calls it: System V's on every x86-64
+/// system. On Windows that is not the system's own, which returns a pair of words through memory and lets a function
+/// write the 32 bytes above its return address; compiled code keeps the System V layout there too, and the C++ side
+/// that meets it is declared with this. Elsewhere it is the default and this is empty.
+#if defined(_WIN32) && defined(__x86_64__) && defined(__clang__)
+#define SCRIPT_JIT_ABI __attribute__((sysv_abi))
+#else
+#define SCRIPT_JIT_ABI
+#endif
+
 namespace script {
 
 class Context;

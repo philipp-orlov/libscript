@@ -1544,7 +1544,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         if (!bl.reached || !bl.loopHeader || bl.noEntry)
             continue;
         osr.emplace_back(bl.start, std::uint32_t(a_.here()));
-        a_.aluI(5, RSP, spill_);
+        a_.reserveStack(spill_);
         ssaKeptSave();
         if (limitNeed_) {
             Label toBase, in;
@@ -8088,13 +8088,13 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
 
 }  // namespace
 
-extern "C" std::uint64_t scriptVmSsaStrictEquals(std::uint64_t a, std::uint64_t b)
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaStrictEquals(std::uint64_t a, std::uint64_t b)
 {
     return strictEquals(JSValue::raw(a), JSValue::raw(b)) ? 1 : 0;
 }
 
 /// 1 or 0 for `a == b` (neither an object), 2 with an exception pending.
-extern "C" std::uint64_t scriptVmSsaLooseEquals(VM* vm, std::uint64_t a, std::uint64_t b)
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaLooseEquals(VM* vm, std::uint64_t a, std::uint64_t b)
 {
     try {
         bool ok = true;

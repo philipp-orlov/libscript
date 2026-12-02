@@ -16,7 +16,12 @@
 #include <cstddef>
 #include <cstdio>
 #include <string>
+#if defined(_WIN32)
+#include <process.h>
+#define getpid _getpid
+#else
 #include <unistd.h>
+#endif
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -47,7 +52,7 @@
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 #endif
 
-#if defined(__x86_64__) && defined(__linux__)
+#if defined(__x86_64__) && (defined(__linux__) || defined(_WIN32))
 #include "asm_x64.hpp"
 #include "code_region.hpp"
 #define SCRIPT_VM_BASELINE 1
@@ -70,7 +75,7 @@ using namespace jit;
 
 /// run(vm, frame, label, entry): set the registers compiled code keeps fixed and call `entry` with the frame in rsi and
 /// `label` in rdx. A function's own entry (its prologue) ignores `label`; `osrEnter` jumps to it.
-using Stub = std::uint64_t (*)(VM*, Frame*, void*, void*);
+using Stub = std::uint64_t (SCRIPT_JIT_ABI*)(VM*, Frame*, void*, void*);
 
 struct Stubs
 {
@@ -83,7 +88,7 @@ struct Stubs
     void* epochMoved = nullptr;
 };
 
-extern "C" void scriptVmJitEpochMoved(VM* vm)
+extern "C" SCRIPT_JIT_ABI void scriptVmJitEpochMoved(VM* vm)
 {
     vm->epochMoved();
 }
@@ -188,7 +193,7 @@ Stub entryStub()
 }
 
 /// Where compiled code goes on after a handler or a jump the interpreter took: the top frame's pc.
-extern "C" void* scriptVmJitTarget(VM* vm)
+extern "C" SCRIPT_JIT_ABI void* scriptVmJitTarget(VM* vm)
 {
     Frame* fr = vm->frameTop - 1;
     return fr->code->tier1->addressFor(std::uint32_t(fr->pc - fr->code->code.data()));
@@ -243,7 +248,7 @@ inline std::uint64_t handOverStep(VM& vm, std::uint64_t r) noexcept
     return r == kStepFall || r == kStepJump ? r : handOver(vm, r);
 }
 
-extern "C" std::uint64_t scriptVmJitStep(VM* vm, std::uint32_t index)
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitStep(VM* vm, std::uint32_t index)
 {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (stepCensus) {
@@ -277,10 +282,10 @@ extern "C" std::uint64_t scriptVmJitStep(VM* vm, std::uint32_t index)
     }
 }
 
-extern "C" double scriptVmJitPower(double x, double y) noexcept { return power(x, y); }
-extern "C" double scriptVmJitMod(double x, double y) noexcept { return std::fmod(x, y); }
+extern "C" SCRIPT_JIT_ABI double scriptVmJitPower(double x, double y) noexcept { return power(x, y); }
+extern "C" SCRIPT_JIT_ABI double scriptVmJitMod(double x, double y) noexcept { return std::fmod(x, y); }
 
-extern "C" std::uint64_t scriptVmJitSuspend(VM* vm, std::uint32_t index)
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitSuspend(VM* vm, std::uint32_t index)
 {
     try {
         const std::uint64_t bits = jitSuspend(*vm, index).bits;
@@ -291,12 +296,12 @@ extern "C" std::uint64_t scriptVmJitSuspend(VM* vm, std::uint32_t index)
     }
 }
 
-extern "C" void* scriptVmJitGenEnter(VM* vm, std::uint32_t index) noexcept
+extern "C" SCRIPT_JIT_ABI void* scriptVmJitGenEnter(VM* vm, std::uint32_t index) noexcept
 {
     return jitGenEnter(*vm, index);
 }
 
-extern "C" std::uint64_t scriptVmJitGenLeave(VM* vm, std::uint32_t index, std::uint64_t bits)
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitGenLeave(VM* vm, std::uint32_t index, std::uint64_t bits)
 {
     try {
         return std::uint64_t(jitGenLeave(*vm, index, bits));
@@ -307,7 +312,7 @@ extern "C" std::uint64_t scriptVmJitGenLeave(VM* vm, std::uint32_t index, std::u
 }
 
 /// A call made from compiled code came back with the exception sentinel.
-extern "C" std::uint64_t scriptVmJitThrow(VM* vm, std::uint32_t index)
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitThrow(VM* vm, std::uint32_t index)
 {
     if (pendingException)
         return 0;
@@ -320,7 +325,7 @@ extern "C" std::uint64_t scriptVmJitThrow(VM* vm, std::uint32_t index)
 }
 
 /// A back edge in optimized code: the interpreter's interrupt check, without the jump. 1 when it threw.
-extern "C" int scriptVmJitTick(VM* vm)
+extern "C" SCRIPT_JIT_ABI int scriptVmJitTick(VM* vm)
 {
     vm->ticks = 4096;
     if (vm->ctx.interruptAsked()) {
@@ -334,7 +339,7 @@ extern "C" int scriptVmJitTick(VM* vm)
 /// hold in the frame `f` (when `self`) and in each frame up from it that passed it arguments so, and mark those frames:
 /// each leaves its optimized code when its call returns. Every frame on that way runs the code `info` belongs to (such a
 /// call goes the long way once the code is no longer the entry).
-extern "C" void scriptVmBorrowGate(VM* vm, Frame* f, const BorrowInfo* info, int self)
+extern "C" SCRIPT_JIT_ABI void scriptVmBorrowGate(VM* vm, Frame* f, const BorrowInfo* info, int self)
 {
     (void)vm;
     auto own = [&](Frame* fr) {
@@ -357,7 +362,7 @@ extern "C" void scriptVmBorrowGate(VM* vm, Frame* f, const BorrowInfo* info, int
 
 /// A call of optimized code that holds registers without a count needs the stack made ready up to `upTo`: done here, which
 /// runs no script. 0 when the stack has no room for it (the call goes the long way).
-extern "C" int scriptVmJitFillStack(VM* vm, JSValue* upTo)
+extern "C" SCRIPT_JIT_ABI int scriptVmJitFillStack(VM* vm, JSValue* upTo)
 {
     if (upTo + 8 > vm->stackEnd)
         return 0;
@@ -434,7 +439,7 @@ void failFullReads(CodeBlock& code, std::uint32_t index, const JSValue* R) noexc
 
 /// A guard of optimized code failed at instruction `index` (kind 0: it has not run, kind 1: it has). Records that, so that
 /// the next compile does not guess there, and (kind 0) runs it in the interpreter.
-extern "C" std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t index, int kind)
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t index, int kind)
 {
     try {
         Frame* fr = vm->frameTop - 1;
@@ -637,7 +642,7 @@ constexpr std::int32_t kSsaExitSave = 8 * 48;
 /// what the slot held may be cells, and the register's number or the slot's offset. `block[0]` is the baseline code,
 /// `block[1]` is 1 for a deferred frame (its slots hold no counts). New values are counted first and the old contents
 /// let go of last, so nothing live is freed in between. Returns the step's result and where to go on (null: the tail).
-extern "C" CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, const std::uint64_t* saved, const std::uint64_t* block)
+extern "C" SCRIPT_JIT_ABI CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, const std::uint64_t* saved, const std::uint64_t* block)
 {
     const std::uint64_t* rec = block + at;
     const std::uint32_t index = std::uint32_t(rec[0]);
@@ -696,7 +701,7 @@ extern "C" CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, const std::uint6
 /// The optimized code was entered (from a call, or into a loop) with a parameter of a kind it was not made for. The profile
 /// of the parameters is written only while there is no baseline code, so this is where it learns: with a kind new to it,
 /// the code is taken out of use to be made again (no try is used up); with nothing new, it counts as an exit.
-extern "C" void scriptVmOptEntryFail(VM* vm)
+extern "C" SCRIPT_JIT_ABI void scriptVmOptEntryFail(VM* vm)
 {
     Frame* fr = vm->frameTop - 1;
     CodeBlock* code = fr->code;
@@ -819,7 +824,7 @@ bool installTier2(VM* vm, CodeBlock* code)
 
 /// The baseline code's counter ran out at the function's entry (`header` is ~0u) or a loop's back edge: compile the
 /// optimizing tier if it is not there, and return the way into it from the loop, if there is one.
-extern "C" void* scriptVmJitTier2(VM* vm, std::uint32_t header)
+extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
 {
     SCRIPT_VM_CENSUS_TIME(Tier2Nanos);
     try {
@@ -922,11 +927,11 @@ extern "C" void* scriptVmJitTier2(VM* vm, std::uint32_t header)
     }
 }
 
-using HelperFn = int (*)(VM*, std::uint32_t);
+using HelperFn = int (SCRIPT_JIT_ABI*)(VM*, std::uint32_t);
 
 /// An interpreter helper (see jit.hpp) with C++ exceptions parked as in `scriptVmJitStep`.
 template <int (*F)(VM&, std::uint32_t)>
-int helperThunk(VM* vm, std::uint32_t index)
+SCRIPT_JIT_ABI int helperThunk(VM* vm, std::uint32_t index)
 {
     try {
         return F(*vm, index);
@@ -1177,7 +1182,7 @@ CallResult callPrepare(VM& vm, std::uint32_t index)
 
 /// `this` for `new f(...)` from compiled code: an object inheriting from `f.prototype` (an ordinary function: the property
 /// is its third slot). Owned; 0 with the exception parked.
-extern "C" std::uint64_t scriptVmJitNewThis(VM* vm, JSFunction* f, std::uint32_t site)
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNewThis(VM* vm, JSFunction* f, std::uint32_t site)
 {
     try {
         const JSValue pv = *f->slotAt(2);
@@ -1193,7 +1198,7 @@ extern "C" std::uint64_t scriptVmJitNewThis(VM* vm, JSFunction* f, std::uint32_t
 /// place. Allocates nothing, so it needs no frame state; false, with nothing done, for anything else.
 /// `a + b` of two strings at instruction `index`, the operands in registers: the result as `handOver` gives it, 0 for an
 /// exception. (What `jitBinary` does for them, without reading the instruction and the frame's registers.)
-extern "C" std::uint64_t scriptVmJitConcat(VM* vm, std::uint32_t index, std::uint64_t a, std::uint64_t b) noexcept
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitConcat(VM* vm, std::uint32_t index, std::uint64_t a, std::uint64_t b) noexcept
 {
     Frame* fr = vm->frameTop - 1;
     fr->pc = fr->code->code.data() + index + 1;
@@ -1207,7 +1212,7 @@ extern "C" std::uint64_t scriptVmJitConcat(VM* vm, std::uint32_t index, std::uin
     }
 }
 
-extern "C" bool scriptVmJitAppendInPlace(JSValue* slot, std::uint64_t yBits) noexcept
+extern "C" SCRIPT_JIT_ABI bool scriptVmJitAppendInPlace(JSValue* slot, std::uint64_t yBits) noexcept
 {
     const JSValue y{yBits};
     if (!isString(*slot) || !isString(y) || *slot == y)
@@ -1237,7 +1242,7 @@ extern "C" bool scriptVmJitAppendInPlace(JSValue* slot, std::uint64_t yBits) noe
 
 /// A native function called from compiled code, the frame's `pc` and the stack top already set. Owned result, or 0 with
 /// the exception pending (a C++ one parked).
-extern "C" std::uint64_t scriptVmJitNative(VM* vm, JSFunction* f, JSValue* thisAndArgs, std::uint32_t argc)
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNative(VM* vm, JSFunction* f, JSValue* thisAndArgs, std::uint32_t argc)
 {
     try {
         Rare* r = f->rare();
@@ -1255,7 +1260,7 @@ extern "C" std::uint64_t scriptVmJitNative(VM* vm, JSFunction* f, JSValue* thisA
 
 /// `new Uint8Array(n)` (or another kind's constructor `f`) from compiled code, as `callPrepare` makes it, the frame's
 /// `pc` and the stack top already set. Owned result handed over, or 0 with the exception pending.
-extern "C" std::uint64_t scriptVmJitNewTyped(VM* vm, JSFunction* f, std::uint32_t length)
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNewTyped(VM* vm, JSFunction* f, std::uint32_t length)
 {
     try {
         const std::size_t kind = std::size_t(reinterpret_cast<std::intptr_t>(f->rare()->nativeData) - 1);
@@ -1270,7 +1275,7 @@ extern "C" std::uint64_t scriptVmJitNewTyped(VM* vm, JSFunction* f, std::uint32_
 /// The array a callee with `kNeedsArgs` finds in the register after its parameters (its `arguments`, or its rest
 /// parameter's array), made from the arguments in its frame-to-be: compiled code calls this before it pushes that frame.
 /// 1, or 0 with the exception parked.
-extern "C" std::uint64_t scriptVmJitCaptureArgs(VM* vm, const CodeBlock* c, JSValue* newR, std::uint32_t argc)
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitCaptureArgs(VM* vm, const CodeBlock* c, JSValue* newR, std::uint32_t argc)
 {
     try {
         JSArray* a = jitCaptureArguments(*vm, c, newR + 1, argc);
@@ -1282,7 +1287,7 @@ extern "C" std::uint64_t scriptVmJitCaptureArgs(VM* vm, const CodeBlock* c, JSVa
     }
 }
 
-extern "C" CallResult scriptVmJitCall(VM* vm, std::uint32_t index)
+extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCall(VM* vm, std::uint32_t index)
 {
     try {
         return callPrepare(*vm, index);
@@ -1293,7 +1298,7 @@ extern "C" CallResult scriptVmJitCall(VM* vm, std::uint32_t index)
 }
 
 /// A cell whose count reached zero in compiled code.
-extern "C" void scriptVmJitFree(CellPtr cell)
+extern "C" SCRIPT_JIT_ABI void scriptVmJitFree(CellPtr cell)
 {
     detail::destroyUnreferenced(cell);
 }
@@ -1302,16 +1307,16 @@ extern "C" void scriptVmJitFree(CellPtr cell)
 /// `VM::newObject` makes it, with the shape the constructor gives it (its slots are filled by the caller). Null when the
 /// runtime refused.
 /// -1, 0 or 1 (as an int32 in the low half) for two strings (a rope is joined for it).
-extern "C" std::uint64_t scriptVmSsaCompareStrings(std::uint64_t a, std::uint64_t b)
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCompareStrings(std::uint64_t a, std::uint64_t b)
 {
     return std::uint32_t(compareStrings(JSValue::raw(a), JSValue::raw(b)));
 }
 
 /// A rope's characters joined into a buffer of its own (`StringCell::text`), for the SSA tier: nothing is collected.
-extern "C" void scriptVmSsaFlatten(StringCell* s) { (void)s->text(); }
+extern "C" SCRIPT_JIT_ABI void scriptVmSsaFlatten(StringCell* s) { (void)s->text(); }
 
 /// `new Array(n)` for the SSA tier: owned, or null (out of memory; the instruction runs again in the interpreter).
-extern "C" JSArray* scriptVmSsaNewArray(VM* vm, std::uint32_t n, CodeBlock* code, std::uint32_t index)
+extern "C" SCRIPT_JIT_ABI JSArray* scriptVmSsaNewArray(VM* vm, std::uint32_t n, CodeBlock* code, std::uint32_t index)
 {
     try {
         JSArray* a = vm->newFreshArray(code, index, n);
@@ -1323,7 +1328,7 @@ extern "C" JSArray* scriptVmSsaNewArray(VM* vm, std::uint32_t n, CodeBlock* code
 }
 
 /// `new Map()` (or `Set`, `WeakMap`, `WeakSet`, by the constructor `f`) for the SSA tier: owned, or null.
-extern "C" JSObject* scriptVmSsaNewTable(VM* vm, JSFunction* f)
+extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewTable(VM* vm, JSFunction* f)
 {
     try {
         JSObject* made = newTableObject(*vm, f);
@@ -1334,7 +1339,7 @@ extern "C" JSObject* scriptVmSsaNewTable(VM* vm, JSFunction* f)
     }
 }
 
-extern "C" JSObject* scriptVmSsaNewObject(VM* vm, std::uint32_t shape, std::uint32_t aux, std::uint32_t site)
+extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewObject(VM* vm, std::uint32_t shape, std::uint32_t aux, std::uint32_t site)
 {
     try {
         auto* o = static_cast<JSObject*>(vm->allocCell(JSObject::bytesFor(std::uint8_t(aux)), Kind::Object, ObjClass::Plain,
@@ -1349,14 +1354,14 @@ extern "C" JSObject* scriptVmSsaNewObject(VM* vm, std::uint32_t shape, std::uint
 }
 
 /// Undefined in `count` registers from `first`, which hold no count (a deferred frame).
-extern "C" void scriptVmJitClearPlain(JSValue* first, std::uint32_t count)
+extern "C" SCRIPT_JIT_ABI void scriptVmJitClearPlain(JSValue* first, std::uint32_t count)
 {
     for (std::uint32_t i = 0; i < count; ++i)
         first[i] = JSValue::undefined();
 }
 
 /// Let go of `count` registers from `first` and leave undefined in them.
-extern "C" void scriptVmJitClear(JSValue* first, std::uint32_t count)
+extern "C" SCRIPT_JIT_ABI void scriptVmJitClear(JSValue* first, std::uint32_t count)
 {
     for (std::uint32_t i = 0; i < count; ++i) {
         const JSValue v = first[i];

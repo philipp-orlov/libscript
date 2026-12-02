@@ -1362,6 +1362,8 @@ public:
     }
     void ret() { ins(0xD65F03C0u); }
     /// Both pushed (`a` first), and `bytes` of stack below them; and back.
+    /// `sub rsp, bytes` (asm_x64.hpp probes the pages of a large frame on Windows; Linux grows the stack on any touch).
+    void reserveStack(std::int32_t bytes) { aluI(5, RSP, bytes); }
     void enter(Reg a, Reg b, std::int32_t bytes)
     {
         addImm(31, 31, -std::int64_t(16 + bytes));

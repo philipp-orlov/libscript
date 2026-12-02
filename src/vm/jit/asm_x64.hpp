@@ -410,11 +410,21 @@ public:
     void shiftCl(int kind, Reg r) { opReg(true, 0xD3, kind, r); }
     void cdq() { b(0x99); }
     /// Both pushed (`a` first), and `bytes` of stack below them; and back.
+    /// `sub rsp, bytes`. Windows grows a thread's stack only through the guard page below what it has: the pages of a
+    /// frame larger than one page are touched in order first, as its compilers' __chkstk does.
+    void reserveStack(std::int32_t bytes)
+    {
+#if defined(_WIN32)
+        for (std::int32_t at = 4096; at < bytes; at += 4096)
+            aluI(1, mem(RSP, -at), 0);  // or qword [rsp - at], 0
+#endif
+        aluI(5, RSP, bytes);
+    }
     void enter(Reg a, Reg b, std::int32_t bytes)
     {
         push(a);
         push(b);
-        aluI(5, RSP, bytes);
+        reserveStack(bytes);
     }
     void leave(Reg a, Reg b, std::int32_t bytes)
     {

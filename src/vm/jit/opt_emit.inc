@@ -2548,7 +2548,7 @@ Tier2Code* Baseline::compileOptimized()
     for (std::uint32_t h : plan_->loopHeaders) {
         osr.emplace_back(h, std::uint32_t(a_.here()));
         Label fail;
-        a_.aluI(5, RSP, spill_);
+        a_.reserveStack(spill_);
         // The baseline code may have left a cell where this code keeps only plain values: then it goes on there.
         for (unsigned r = 1; r < plainRegs_.size(); ++r) {
             if (!plainRegs_[r])

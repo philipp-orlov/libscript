@@ -12,6 +12,9 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #define SCRIPT_VM_CODE_REGION 1
+#elif defined(_WIN32) && defined(__x86_64__)
+#include <windows.h>
+#define SCRIPT_VM_CODE_REGION 1
 #endif
 
 namespace script {
@@ -40,6 +43,26 @@ struct Region
     std::size_t filled = 0;
     std::size_t used = 0;
     std::vector<Hole> holes;  // by offset, never touching
+#if defined(_WIN32)
+    std::size_t committed = 0;  ///< bytes from the start that have memory behind them
+#endif
+
+    /// Memory behind the first `end` bytes. Windows commits a section's pages as they are wanted (64 KiB at a time);
+    /// Linux gives a page at its first touch.
+    bool commitTo(std::size_t end)
+    {
+#if defined(_WIN32)
+        if (end <= committed)
+            return true;
+        const std::size_t want = (end + 0xFFFF) & ~std::size_t(0xFFFF);
+        if (!VirtualAlloc(rw + committed, want - committed, MEM_COMMIT, PAGE_READWRITE))
+            return false;
+        committed = want;
+#else
+        (void)end;
+#endif
+        return true;
+    }
 
     bool open()
     {
@@ -48,6 +71,25 @@ struct Region
         if (failed)
             return false;
         failed = true;
+#if defined(_WIN32)
+        // One section with two views of it, as the memfd below: written through one, run through the other.
+        const HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE | SEC_RESERVE,
+                                                  DWORD(std::uint64_t(kReservation) >> 32), DWORD(kReservation), nullptr);
+        if (!section)
+            return false;
+        void* w = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, kReservation);
+        void* x = w ? MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, 0, kReservation) : nullptr;
+        CloseHandle(section);  // the views keep it
+        if (!w || !x) {
+            if (w)
+                UnmapViewOfFile(w);
+            return false;
+        }
+        rw = static_cast<std::uint8_t*>(w);
+        rx = static_cast<std::uint8_t*>(x);
+        failed = false;
+        return true;
+#else
         int fd = -1;
 #if defined(MFD_CLOEXEC)
         fd = memfd_create("script-vm-code", MFD_CLOEXEC);
@@ -70,6 +112,7 @@ struct Region
         rx = static_cast<std::uint8_t*>(x);
         failed = false;
         return true;
+#endif
     }
 };
 
@@ -103,7 +146,7 @@ CodeSpan allocateCode(std::size_t bytes) noexcept
         r.used += need;
         return {r.rw + at, r.rx + at, need};
     }
-    if (r.filled + need > kReservation)
+    if (r.filled + need > kReservation || !r.commitTo(r.filled + need))
         return {};
     const std::size_t at = r.filled;
     r.filled += need;
@@ -135,11 +178,13 @@ void releaseCode(const CodeSpan& span) noexcept
         }
         if (joined.offset + joined.bytes == r.filled) {
             r.filled = joined.offset;
+#if !defined(_WIN32)  // (Windows keeps the pages of a section's views committed: they are taken again from here)
             // Give the pages back to the system; they read as zero when taken again.
             const long page = sysconf(_SC_PAGESIZE);
             const std::size_t from = (joined.offset + std::size_t(page) - 1) & ~(std::size_t(page) - 1);
             if (from < joined.offset + joined.bytes)
                 madvise(r.rw + from, joined.offset + joined.bytes - from, MADV_REMOVE);
+#endif
             return;
         }
         r.holes.insert(at, joined);

@@ -3314,24 +3314,27 @@ L_NewClass: {
         upBoxes[i] = d.fromParentLocal ? reinterpret_cast<Box*>(R[d.index].asCell()) : fn->upvals()[d.index];
     }
     JSFunction* f = vm.newFunction(parent ? parent : vm.protos.function, ctor, upBoxes, nUp);
-    Handle fKeep = Handle::adopt(toJSValue(f));
-    f->materialize(vm);  // length and name now, so that they come before `prototype`
-    f->flags |= JSFunction::kConstructor;
     {
-        // Its own scope: NEXT() leaves by a computed goto, which does not run the destructors of the scopes it leaves,
-        // so a Handle still alive there would keep its count for good.
-        JSObject* proto = vm.newObject(parentProto);
-        Handle protoKeep = Handle::adopt(toJSValue(proto));
-        retain(toJSValue(proto));
-        f->putOwn(vm, vm.atoms.prototype, toJSValue(proto), 0);
-        retain(toJSValue(f));
-        proto->putOwn(vm, vm.atoms.constructor, toJSValue(f), attr::kWritable | attr::kConfigurable);
-        // The constructor is its own home: `super.x` in a static method looks at the class's prototype.
-        Rare& rare = f->rareOf(vm);
-        rare.home = toJSValue(proto);
-        retain(rare.home);
+        // Its own scope too: a computed goto may not leave a Handle's scope (clang-cl refuses it).
+        Handle fKeep = Handle::adopt(toJSValue(f));
+        f->materialize(vm);  // length and name now, so that they come before `prototype`
+        f->flags |= JSFunction::kConstructor;
+        {
+            // Its own scope: NEXT() leaves by a computed goto, which does not run the destructors of the scopes it leaves,
+            // so a Handle still alive there would keep its count for good.
+            JSObject* proto = vm.newObject(parentProto);
+            Handle protoKeep = Handle::adopt(toJSValue(proto));
+            retain(toJSValue(proto));
+            f->putOwn(vm, vm.atoms.prototype, toJSValue(proto), 0);
+            retain(toJSValue(f));
+            proto->putOwn(vm, vm.atoms.constructor, toJSValue(f), attr::kWritable | attr::kConfigurable);
+            // The constructor is its own home: `super.x` in a static method looks at the class's prototype.
+            Rare& rare = f->rareOf(vm);
+            rare.home = toJSValue(proto);
+            retain(rare.home);
+        }
+        SET(ins->a, fKeep.take());
     }
-    SET(ins->a, fKeep.take());
     NEXT();
 }
 L_DefMethod:

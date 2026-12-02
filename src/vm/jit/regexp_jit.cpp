@@ -28,16 +28,22 @@
 #include <mutex>
 #include <new>
 #include <string>
+#if defined(_WIN32)
+#include <process.h>
+#define getpid _getpid
+#else
 #include <unistd.h>
+#endif
 
 #include "base/utf16.hpp"
+#include "script/internal/common.hpp"
 #include "script/internal/dyn/regexp_program.hpp"
 
 #if defined(__aarch64__) && defined(__linux__)
 #include "asm_a64.hpp"
 #include "code_region.hpp"
 #define SCRIPT_VM_REGEXP_JIT 1
-#elif defined(__x86_64__) && defined(__linux__)
+#elif defined(__x86_64__) && (defined(__linux__) || defined(_WIN32))
 #include "asm_x64.hpp"
 #include "code_region.hpp"
 #define SCRIPT_VM_REGEXP_JIT 1
@@ -86,7 +92,7 @@ void setStack(Ctx* c) noexcept
 }
 
 /// Twice the room: false when there is no memory for it.
-extern "C" bool scriptRegexGrow(Ctx* c) noexcept
+extern "C" SCRIPT_JIT_ABI bool scriptRegexGrow(Ctx* c) noexcept
 {
     const std::ptrdiff_t used = c->sp - c->stack;
     try {
@@ -99,7 +105,7 @@ extern "C" bool scriptRegexGrow(Ctx* c) noexcept
     return true;
 }
 
-extern "C" bool scriptRegexStep(Ctx* c, std::uint32_t pc) noexcept
+extern "C" SCRIPT_JIT_ABI bool scriptRegexStep(Ctx* c, std::uint32_t pc) noexcept
 {
     StepState st{c->program, c->matcher, c->s, std::int32_t(c->length), std::int32_t(c->pos), c->regs, c->stack,
                  std::size_t(c->sp - c->stack)};
@@ -109,19 +115,19 @@ extern "C" bool scriptRegexStep(Ctx* c, std::uint32_t pc) noexcept
     return ok;
 }
 
-extern "C" bool scriptRegexHas(const CodeSet* set, std::uint32_t unit) noexcept { return set->has(unit); }
+extern "C" SCRIPT_JIT_ABI bool scriptRegexHas(const CodeSet* set, std::uint32_t unit) noexcept { return set->has(unit); }
 
-extern "C" std::uint32_t scriptRegexFind(Ctx* c, std::uint32_t at, std::uint32_t unit) noexcept
+extern "C" SCRIPT_JIT_ABI std::uint32_t scriptRegexFind(Ctx* c, std::uint32_t at, std::uint32_t unit) noexcept
 {
     return std::uint32_t(findUnit(c->s, std::int32_t(at), std::int32_t(c->length), char16_t(unit)));
 }
 
-extern "C" std::uint32_t scriptRegexFindPair(Ctx* c, std::uint32_t at, std::uint32_t units) noexcept
+extern "C" SCRIPT_JIT_ABI std::uint32_t scriptRegexFindPair(Ctx* c, std::uint32_t at, std::uint32_t units) noexcept
 {
     return std::uint32_t(findPair(c->s, std::int32_t(at), std::int32_t(c->length), char16_t(units), char16_t(units >> 16)));
 }
 
-extern "C" std::uint32_t scriptRegexFindInRows(Ctx* c, std::uint32_t at, const std::uint8_t* rows) noexcept
+extern "C" SCRIPT_JIT_ABI std::uint32_t scriptRegexFindInRows(Ctx* c, std::uint32_t at, const std::uint8_t* rows) noexcept
 {
     return std::uint32_t(findInRows(c->s, std::int32_t(at), std::int32_t(c->length), rows));
 }
@@ -200,7 +206,7 @@ struct First
 struct Code : NativeMatcher
 {
     CodeSpan span;
-    std::uint32_t (*run)(Ctx*) = nullptr;
+    std::uint32_t (SCRIPT_JIT_ABI* run)(Ctx*) = nullptr;
     std::vector<std::uint64_t> table;  ///< for an index: where its code is
     std::deque<std::array<std::uint8_t, 256>> bytes;
     std::deque<std::array<std::uint8_t, 1024>> trails;  ///< by the trail unit less 0xDC00, as `bytes` by the unit
@@ -267,7 +273,7 @@ public:
                 std::fclose(map);
             }
 #endif
-        out_->run = reinterpret_cast<std::uint32_t (*)(Ctx*)>(out_->span.rx);
+        out_->run = reinterpret_cast<std::uint32_t (SCRIPT_JIT_ABI*)(Ctx*)>(out_->span.rx);
         return out_.release();
     }
 

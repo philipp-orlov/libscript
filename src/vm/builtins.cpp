@@ -3910,11 +3910,11 @@ NATIVE(mathUnary)
     double d;
     if (!toNumber(vm, arg(args, argc, 0), &d))
         return JSValue::exception();
-    using F = double (*)(double);
+    using F = double (SCRIPT_JIT_ABI*)(double);  // compiled code calls these too
     return JSValue::boxNumber(reinterpret_cast<F>(data)(d));
 }
 
-double mathRound(double d)
+SCRIPT_JIT_ABI double mathRound(double d)
 {
     if (!std::isfinite(d) || d == 0)
         return d;
@@ -3923,24 +3923,24 @@ double mathRound(double d)
     const double r = d - f >= 0.5 ? f + 1 : f;
     return r == 0 && d < 0 ? -0.0 : r;
 }
-double mathSign(double d)
+SCRIPT_JIT_ABI double mathSign(double d)
 {
     return d != d ? d : d > 0 ? 1 : d < 0 ? -1 : d;
 }
-double mathFloor(double d) { return std::floor(d); }
-double mathCeil(double d) { return std::ceil(d); }
-double mathTrunc(double d) { return std::trunc(d); }
-double mathAbs(double d) { return std::fabs(d); }
-double mathSqrt(double d) { return std::sqrt(d); }
-double mathSin(double d) { return std::sin(d); }
-double mathCos(double d) { return std::cos(d); }
-double mathTan(double d) { return std::tan(d); }
-double mathAtan(double d) { return std::atan(d); }
-double mathExp(double d) { return std::exp(d); }
-double mathLog(double d) { return std::log(d); }
-double mathLog2(double d) { return std::log2(d); }
-double mathLog10(double d) { return std::log10(d); }
-double mathCbrt(double d)
+SCRIPT_JIT_ABI double mathFloor(double d) { return std::floor(d); }
+SCRIPT_JIT_ABI double mathCeil(double d) { return std::ceil(d); }
+SCRIPT_JIT_ABI double mathTrunc(double d) { return std::trunc(d); }
+SCRIPT_JIT_ABI double mathAbs(double d) { return std::fabs(d); }
+SCRIPT_JIT_ABI double mathSqrt(double d) { return std::sqrt(d); }
+SCRIPT_JIT_ABI double mathSin(double d) { return std::sin(d); }
+SCRIPT_JIT_ABI double mathCos(double d) { return std::cos(d); }
+SCRIPT_JIT_ABI double mathTan(double d) { return std::tan(d); }
+SCRIPT_JIT_ABI double mathAtan(double d) { return std::atan(d); }
+SCRIPT_JIT_ABI double mathExp(double d) { return std::exp(d); }
+SCRIPT_JIT_ABI double mathLog(double d) { return std::log(d); }
+SCRIPT_JIT_ABI double mathLog2(double d) { return std::log2(d); }
+SCRIPT_JIT_ABI double mathLog10(double d) { return std::log10(d); }
+SCRIPT_JIT_ABI double mathCbrt(double d)
 {
     // The C library's result can be one unit off (27 gives 3.0000000000000004): one Newton step, with the cube's error
     // taken through fused multiplies, gives the nearest number.
@@ -4030,7 +4030,7 @@ NATIVE(performanceNow)
 
 namespace bi {
 
-double mathFround(double x) { return double(float(x)); }
+SCRIPT_JIT_ABI double mathFround(double x) { return double(float(x)); }
 
 JSValue sortDenseArray(VM& vm, JSValue array, JSValue compare)
 {
@@ -4384,7 +4384,7 @@ void VM::installBuiltins()
     struct Unary
     {
         const char* name;
-        double (*fn)(double);
+        double (SCRIPT_JIT_ABI* fn)(double);
     };
     for (Unary u : {Unary{"floor", mathFloor}, Unary{"ceil", mathCeil}, Unary{"round", mathRound}, Unary{"trunc", mathTrunc},
                     Unary{"abs", mathAbs}, Unary{"sqrt", mathSqrt}, Unary{"sin", mathSin}, Unary{"cos", mathCos},
@@ -4477,7 +4477,7 @@ MathOp mathOp(FastNative native, const void* data) noexcept
         return MathOp::Imul;
     if (native != mathUnary)
         return MathOp::None;
-    const auto fn = reinterpret_cast<double (*)(double)>(const_cast<void*>(data));
+    const auto fn = reinterpret_cast<double (SCRIPT_JIT_ABI*)(double)>(const_cast<void*>(data));
     return fn == mathFloor         ? MathOp::Floor
            : fn == mathCeil        ? MathOp::Ceil
            : fn == mathTrunc       ? MathOp::Trunc

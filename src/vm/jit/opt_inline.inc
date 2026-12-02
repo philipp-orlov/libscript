@@ -3097,8 +3097,9 @@ void Baseline::planLoopFacts()
                     isI32(plan_->defWeb[lr.read]) == isI32(plan_->defWeb[j]))
                     same = &lr;
             if (same) {
+                const auto xreg = same->xreg;  // (`same` points into `loopReads_`, which the push may move)
                 loopReads_.push_back(LoopRead{h, std::uint32_t(end), j, same->slot, true});
-                loopReads_.back().xreg = same->xreg;
+                loopReads_.back().xreg = xreg;
             } else {
                 loopReads_.push_back(LoopRead{h, std::uint32_t(end), j, hoistBase_ + std::int32_t(8 * hoistSlots_++)});
                 if (!isI32(plan_->defWeb[j]) && keptLoopRegs_ < kKeptForLoops)

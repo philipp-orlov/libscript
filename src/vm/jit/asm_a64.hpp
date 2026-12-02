@@ -1180,7 +1180,11 @@ public:
     static constexpr int kKeptXmm = 8;
     /// Integer registers past the interface's sixteen (16 and up).
     static constexpr int kExtraGpr = 7;
+#if defined(__APPLE__)
+    static constexpr bool kSsaGpr23 = false;  ///< macOS keeps x18 for itself
+#else
     static constexpr bool kSsaGpr23 = true;  ///< `R23` exists for the SSA tier
+#endif
     /// `d = a op b` on 32 bits, with the flags of the two-operand form.
     void op32(int op, Reg d, Reg a, Reg b) { aluRRR(op, false, X(d), X(a), X(b)); }
     void op32I(int op, Reg d, Reg a, std::int32_t v) { aluRRI(op, false, X(d), X(a), v); }
@@ -1454,6 +1458,8 @@ public:
 #if defined(__linux__)
         static const bool has = (getauxval(AT_HWCAP) & (1u << 13)) != 0;  // HWCAP_JSCVT
         return has;
+#elif defined(__APPLE__)
+        return true;  // every Apple arm64 processor has it
 #else
         return false;
 #endif

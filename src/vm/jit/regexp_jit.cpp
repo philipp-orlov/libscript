@@ -39,7 +39,7 @@
 #include "script/internal/common.hpp"
 #include "script/internal/dyn/regexp_program.hpp"
 
-#if defined(__aarch64__) && defined(__linux__)
+#if defined(__aarch64__) && (defined(__linux__) || defined(__APPLE__))
 #include "asm_a64.hpp"
 #include "code_region.hpp"
 #define SCRIPT_VM_REGEXP_JIT 1

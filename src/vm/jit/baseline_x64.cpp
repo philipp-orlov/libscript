@@ -56,7 +56,7 @@
 #include "asm_x64.hpp"
 #include "code_region.hpp"
 #define SCRIPT_VM_BASELINE 1
-#elif defined(__aarch64__) && defined(__linux__)
+#elif defined(__aarch64__) && (defined(__linux__) || defined(__APPLE__))
 // The same templates, through an assembler with the same interface: see asm_a64.hpp for what the register names mean there.
 #include "asm_a64.hpp"
 #include "code_region.hpp"

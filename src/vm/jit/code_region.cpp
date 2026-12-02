@@ -15,6 +15,12 @@
 #elif defined(_WIN32) && defined(__x86_64__)
 #include <windows.h>
 #define SCRIPT_VM_CODE_REGION 1
+#elif defined(__APPLE__) && defined(__aarch64__)
+#include <libkern/OSCacheControl.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <sys/mman.h>
+#define SCRIPT_VM_CODE_REGION 1
 #endif
 
 namespace script {
@@ -87,6 +93,28 @@ struct Region
         }
         rw = static_cast<std::uint8_t*>(w);
         rx = static_cast<std::uint8_t*>(x);
+        failed = false;
+        return true;
+#elif defined(__APPLE__)
+        // Two views of the same pages, as the memfd below: the second view is a remap of the first. macOS refuses one
+        // view that is written and run (without MAP_JIT), but not two views. The hardened runtime refuses this too.
+        void* w = mmap(nullptr, kReservation, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (w == MAP_FAILED)
+            return false;
+        mach_vm_address_t x = 0;
+        vm_prot_t cur, max;
+        if (mach_vm_remap(mach_task_self(), &x, kReservation, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
+                          reinterpret_cast<mach_vm_address_t>(w), FALSE, &cur, &max, VM_INHERIT_NONE) != KERN_SUCCESS) {
+            munmap(w, kReservation);
+            return false;
+        }
+        if (mprotect(reinterpret_cast<void*>(x), kReservation, PROT_READ | PROT_EXEC) != 0) {
+            munmap(reinterpret_cast<void*>(x), kReservation);
+            munmap(w, kReservation);
+            return false;
+        }
+        rw = static_cast<std::uint8_t*>(w);
+        rx = reinterpret_cast<std::uint8_t*>(x);
         failed = false;
         return true;
 #else
@@ -178,7 +206,7 @@ void releaseCode(const CodeSpan& span) noexcept
         }
         if (joined.offset + joined.bytes == r.filled) {
             r.filled = joined.offset;
-#if !defined(_WIN32)  // (Windows keeps the pages of a section's views committed: they are taken again from here)
+#if !defined(_WIN32) && !defined(__APPLE__)  // (Windows keeps the pages of a section's views committed: they are taken again from here; macOS has no MADV_REMOVE)
             // Give the pages back to the system; they read as zero when taken again.
             const long page = sysconf(_SC_PAGESIZE);
             const std::size_t from = (joined.offset + std::size_t(page) - 1) & ~(std::size_t(page) - 1);
@@ -196,7 +224,10 @@ void releaseCode(const CodeSpan& span) noexcept
 void commitCode(const CodeSpan& span, const void* code, std::size_t bytes) noexcept
 {
     std::memcpy(span.rw, code, bytes);
-#if defined(__aarch64__)
+#if defined(__APPLE__)
+    // macOS does not let a program read CTR_EL0: the system's call does the work of the code below.
+    sys_icache_invalidate(span.rx, bytes);
+#elif defined(__aarch64__)
     // The data cache is written back through the view the bytes went in by, and the instruction cache forgets what it
     // had for the view they run from. CTR_EL0 says which of the two this processor needs (IDC, DIC) and the line sizes.
     std::uint64_t ctr;

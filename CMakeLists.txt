@@ -140,8 +140,14 @@ if(SCRIPT_ENABLE_LTO AND NOT MSVC)
     # GCC 13's modref analysis, across the whole program at -Os, concludes that `ctx.eval` cannot write through a reference
     # a host lambda captured, and a test shows the wrong value (tests/csharp/test_binding.cpp, hostState). No undefined
     # behavior has been found behind that, and turning the analysis off costs nothing measurable.
-    add_compile_options(-flto=auto -fno-fat-lto-objects -fno-ipa-modref)
-    add_link_options(-flto=auto -fno-ipa-modref)
+    # (Clang has none of these GCC options.)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        add_compile_options(-flto)
+        add_link_options(-flto)
+    else()
+        add_compile_options(-flto=auto -fno-fat-lto-objects -fno-ipa-modref)
+        add_link_options(-flto=auto -fno-ipa-modref)
+    endif()
 endif()
 if(SCRIPT_PGO STREQUAL "generate" AND NOT MSVC)
     add_compile_options(-fprofile-generate -fprofile-update=prefer-atomic "-fprofile-dir=${SCRIPT_PGO_DIR}")

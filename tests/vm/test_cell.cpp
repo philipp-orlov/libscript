@@ -136,8 +136,8 @@ TEST(aSmallPayloadTakesASmallBlock)
 {
     // The payload pool has classes from 16 bytes: of many blocks of one size, some two are that class apart.
     Fixture f;
-    for (const std::size_t* p : {(const std::size_t[]){16, 16}, (const std::size_t[]){24, 32}, (const std::size_t[]){40, 48},
-                                 (const std::size_t[]){50, 64}, (const std::size_t[]){100, 128}, (const std::size_t[]){432, 448}}) {
+    static const std::size_t sizes[][2] = {{16, 16}, {24, 32}, {40, 48}, {50, 64}, {100, 128}, {432, 448}};
+    for (const std::size_t* p : sizes) {
         std::vector<std::uintptr_t> at;
         for (int i = 0; i < 256; ++i)
             at.push_back(reinterpret_cast<std::uintptr_t>(f.vm.allocPayload(p[0])));

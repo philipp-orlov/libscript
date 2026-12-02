@@ -8,17 +8,23 @@
 
 // The stubs. `saved` in the bridge is x0-x7, then d0-d7, then the two result words. A jump back out needs x14 and x15 as
 // they came.
+// Mach-O puts an underscore before a C name and has no .type and .size.
+#if defined(__APPLE__)
+#define SCRIPT_STUB_C(name) "_" #name
+#define SCRIPT_STUB(name) ".globl _" #name "\n_" #name ":\n"
+#define SCRIPT_STUB_END(name) ""
+#else
+#define SCRIPT_STUB_C(name) #name
+#define SCRIPT_STUB(name) ".globl " #name "\n.type " #name ", %function\n" #name ":\n"
+#define SCRIPT_STUB_END(name) ".size " #name ", .-" #name "\n"
+#endif
 __asm__(R"ASM(
     .text
     .p2align 2
-    .globl scriptJitLazyStub
-    .type scriptJitLazyStub, %function
-scriptJitLazyStub:
+)ASM" SCRIPT_STUB(scriptJitLazyStub) R"ASM(
     mov x17, #0
     b 1f
-    .globl scriptJitLazyDelegateStub
-    .type scriptJitLazyDelegateStub, %function
-scriptJitLazyDelegateStub:
+)ASM" SCRIPT_STUB(scriptJitLazyDelegateStub) R"ASM(
     mov x17, x14
 1:
     stp x29, x30, [sp, #-192]!
@@ -39,7 +45,7 @@ scriptJitLazyDelegateStub:
     add x3, sp, #192
     mov x4, x17
     mov x5, x29
-    bl scriptJitBridge
+    bl )ASM" SCRIPT_STUB_C(scriptJitBridge) R"ASM(
     mov x16, x0
     ldp x0, x1, [sp, #16]
     cbnz x16, 5f
@@ -58,7 +64,7 @@ scriptJitLazyDelegateStub:
     br x16
 2:
     ret
-    .size scriptJitLazyDelegateStub, .-scriptJitLazyDelegateStub
+)ASM" SCRIPT_STUB_END(scriptJitLazyDelegateStub) R"ASM(
 
     // Everything a C call would clobber, kept: x0-x15, d0-d7 and d16-d29. Used by the next two.
     .macro SAVE_ALL
@@ -109,22 +115,18 @@ scriptJitLazyDelegateStub:
 
     // x16: the engine's poll function. Answers in x16: nonzero means stop.
     .p2align 2
-    .globl scriptJitPollStub
-    .type scriptJitPollStub, %function
-scriptJitPollStub:
+)ASM" SCRIPT_STUB(scriptJitPollStub) R"ASM(
     SAVE_ALL
     mov x0, x20
     blr x16
     sxtw x16, w0
     RESTORE_ALL
     ret
-    .size scriptJitPollStub, .-scriptJitPollStub
+)ASM" SCRIPT_STUB_END(scriptJitPollStub) R"ASM(
 
     // void scriptJitEnter(rt, entry, ints, fps, stackArgs, stackCount, delegate, intResult, fpResult)
     .p2align 2
-    .globl scriptJitEnter
-    .type scriptJitEnter, %function
-scriptJitEnter:
+)ASM" SCRIPT_STUB(scriptJitEnter) R"ASM(
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x20, x21, [sp, #16]
@@ -164,14 +166,12 @@ scriptJitEnter:
     ldr x22, [sp, #32]
     ldp x29, x30, [sp], #48
     ret
-    .size scriptJitEnter, .-scriptJitEnter
+)ASM" SCRIPT_STUB_END(scriptJitEnter) R"ASM(
 
     // NativePair scriptJitCall5(rt, entry, a0, a1, a2, a3, a4): five integer arguments and a pair back, which is all a
     // dynamic language's function takes, without the tables scriptJitEnter reads them from.
     .p2align 2
-    .globl scriptJitCall5
-    .type scriptJitCall5, %function
-scriptJitCall5:
+)ASM" SCRIPT_STUB(scriptJitCall5) R"ASM(
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     str x20, [sp, #16]
@@ -186,7 +186,7 @@ scriptJitCall5:
     ldr x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
-    .size scriptJitCall5, .-scriptJitCall5
+)ASM" SCRIPT_STUB_END(scriptJitCall5) R"ASM(
 )ASM");
 
 #endif

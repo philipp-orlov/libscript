@@ -1050,7 +1050,7 @@ private:
 
     void loadNumber(std::uint16_t dst, double d)
     {
-        if (d == double(std::int16_t(d)) && !(d == 0 && std::signbit(d)))
+        if (d >= -32768 && d <= 32767 && d == double(std::int16_t(d)) && !(d == 0 && std::signbit(d)))
             emit(Op::LoadInt, dst, std::uint16_t(std::int16_t(d)));
         else
             emitLoadK(dst, (JSValue::boxNumber(d)));
@@ -2657,7 +2657,8 @@ int constantTest(const Node& n) noexcept
 
 bool smallInt(const Node& n) noexcept
 {
-    return n.kind == NK::NumberLit && n.number == double(std::int16_t(n.number)) && !(n.number == 0 && std::signbit(n.number));
+    return n.kind == NK::NumberLit && n.number >= -32768 && n.number <= 32767 && n.number == double(std::int16_t(n.number)) &&
+           !(n.number == 0 && std::signbit(n.number));
 }
 
 }  // namespace

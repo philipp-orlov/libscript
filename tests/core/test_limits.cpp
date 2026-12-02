@@ -117,7 +117,9 @@ TEST(flatAcceptsInfinityAndRefusesAbsurdNesting)
     Context ctx;
     CHECK_EQ(int(outcome(ctx, "[1,[2,[3,[4]]]].flat(Infinity).length", "flat.js")), int(ErrorCode::Ok));
     CHECK_EQ(Context().eval("[1,[2,[3,[4]]]].flat(Infinity).length", "flat.js").toInt(), 4);
-    CHECK(outcome(ctx, "var a = []; for (var i = 0; i < 100000; i++) a = [a]; a.flat(Infinity)", "deep.js") !=
+    // On a stack of a known size: the depth that a stack takes goes with its size, and ctest gives the program's own
+    // thread 64 MB on macOS.
+    CHECK(runOnSmallStack("var a = []; for (var i = 0; i < 100000; i++) a = [a]; a.flat(Infinity)", "deep.js", 8u << 20).code !=
           ErrorCode::Ok);
 }
 #endif

@@ -2142,6 +2142,8 @@ public:
 #if defined(__linux__)
         static const bool has = (getauxval(AT_HWCAP) & HWCAP_JSCVT) != 0;
         return has;
+#elif defined(__APPLE__)
+        return true;  // every Apple arm64 processor has it
 #else
         return false;
 #endif

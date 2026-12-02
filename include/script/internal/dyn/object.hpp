@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "base/hash.hpp"
 #include "script/internal/heap.hpp"
 
 namespace script {
@@ -307,7 +308,7 @@ struct Shape
     std::uint64_t keyBits = 0;
     static std::uint64_t keyBit(const GCObject* k) noexcept
     {
-        return std::uint64_t(1) << ((reinterpret_cast<std::uintptr_t>(k) >> 4) * 0x9E3779B97F4A7C15ull >> 58);
+        return std::uint64_t(1) << ((reinterpret_cast<std::uintptr_t>(k) >> 4) * base::kGoldenRatio64 >> 58);
     }
     /// Whether an object of this shape has `k`, following the chain back to the root.
     bool has(const GCObject* k) const noexcept

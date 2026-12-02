@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "base/utf16.hpp"
 #include "script/internal/dyn/builtins.hpp"
 #include "script/internal/dyn/proxy.hpp"
 #include "script/internal/dyn/parser.hpp"
@@ -639,12 +640,12 @@ void installGlobals(Runtime& rt)
                 continue;
             }
             char32_t code = c;
-            if (c >= 0xdc00 && c <= 0xdfff)
+            if (base::isLowSurrogate(c))
                 ci.fail(ErrorCode::UriError, "URI malformed: a lone surrogate");
-            if (c >= 0xd800 && c <= 0xdbff) {
-                if (i + 1 >= s.size() || s[i + 1] < 0xdc00 || s[i + 1] > 0xdfff)
+            if (base::isHighSurrogate(c)) {
+                if (i + 1 >= s.size() || !base::isLowSurrogate(s[i + 1]))
                     ci.fail(ErrorCode::UriError, "URI malformed: a lone surrogate");
-                code = 0x10000 + ((char32_t(c) - 0xd800) << 10) + (s[++i] - 0xdc00);
+                code = base::joinSurrogates(c, s[++i]);
             }
             unsigned char bytes[4];
             int n;
@@ -726,14 +727,9 @@ void installGlobals(Runtime& rt)
                 i += 3;
             }
             const char32_t least = n == 2 ? 0x80 : n == 3 ? 0x800 : 0x10000;
-            if (code < least || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff))
+            if (code < least || code > 0x10ffff || (code >= base::kFirstSurrogate && code <= base::kLastSurrogate))
                 ci.fail(ErrorCode::UriError, "URI malformed");
-            if (code > 0xffff) {
-                out.push_back(Char(0xd800 + ((code - 0x10000) >> 10)));
-                out.push_back(Char(0xdc00 + ((code - 0x10000) & 0x3ff)));
-            } else {
-                out.push_back(Char(code));
-            }
+            base::appendCodePointUtf16(out, code);
         }
         return rt2.str(out);
     };

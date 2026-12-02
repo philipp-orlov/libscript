@@ -280,7 +280,7 @@ TEST(importMetaAndDynamicImport)
 
 TEST(moduleCodeIsStrictAndLocal)
 {
-    Modules m({
+    Modules m(std::map<std::string, std::string>{
         {"main.js", "var g = 1; let threw = false; try { undeclared = 1; } catch (e) { threw = e instanceof ReferenceError; }"
                     "export const out = [typeof globalThis.g, threw, this === undefined].join();"},
     });

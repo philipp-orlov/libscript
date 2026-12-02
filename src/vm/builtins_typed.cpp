@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "base/encoding.hpp"
+
 #include "script/internal/vm/typed.hpp"
 #include "builtins_util.hpp"
 
@@ -549,9 +551,6 @@ NATIVE(dataViewAccess)
 
 // ---- Uint8Array and text: base64 and hex
 
-const char kBase64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const char kBase64Url[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
 struct Base64Options
 {
     bool url = false;
@@ -772,7 +771,7 @@ NATIVE(bytesToBase64)
     bool omit;
     if (!base64Options(vm, arg(args, argc, 0), false, &options, &omit))
         return JSValue::exception();
-    const char* table = options.url ? kBase64Url : kBase64;
+    const char* table = options.url ? base::kBase64UrlAlphabet : base::kBase64Alphabet;
     String out;
     std::size_t i = 0;
     const std::size_t n = t->length;

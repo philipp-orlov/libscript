@@ -10,6 +10,9 @@
 #include "script/internal/dyn/regexp_program.hpp"
 #include <cstring>
 
+#include "base/hash.hpp"
+#include "base/utf16.hpp"
+
 #include "builtins_util.hpp"
 #include "jit/regexp_jit.hpp"
 
@@ -343,7 +346,7 @@ inline JSValue partOf(VM& vm, JSValue whole, StringView s, std::size_t from, std
             head = units[0] | std::uint64_t(units[1]) << 16;
             tail = units[count - 1];
         }
-        const std::uint64_t hash = ((head * 0x9E3779B97F4A7C15ull) ^ (tail + count)) * 0xC2B2AE3D27D4EB4Full;
+        const std::uint64_t hash = ((head * base::kGoldenRatio64) ^ (tail + count)) * 0xC2B2AE3D27D4EB4Full;
         const std::size_t at = std::size_t(hash >> 54);
         const std::uint32_t tag = std::uint32_t(hash >> 16) | 1;
         if (vm.recentTags[at] != tag) {
@@ -636,7 +639,7 @@ int builtinTest(VM& vm, JSValue re, JSValue input)
 
 std::size_t advance(StringView s, std::size_t i, bool unicode)
 {
-    if (unicode && i + 1 < s.size() && s[i] >= 0xd800 && s[i] <= 0xdbff && s[i + 1] >= 0xdc00 && s[i + 1] <= 0xdfff)
+    if (unicode && i + 1 < s.size() && base::isHighSurrogate(s[i]) && base::isLowSurrogate(s[i + 1]))
         return i + 2;
     return i + 1;
 }
@@ -1598,7 +1601,7 @@ int literalChar(StringView source, unsigned flags)
     if (flags & (regex::kIgnoreCase | regex::kSticky))
         return -1;
     static constexpr std::u16string_view kMeta = u"^$\\.*+?()[]{}|/";
-    if (source.size() == 1 && kMeta.find(source[0]) == std::u16string_view::npos && (source[0] < 0xD800 || source[0] > 0xDFFF))
+    if (source.size() == 1 && kMeta.find(source[0]) == std::u16string_view::npos && (source[0] < base::kFirstSurrogate || source[0] > base::kLastSurrogate))
         return source[0];
     if (source.size() != 2 || source[0] != u'\\')
         return -1;
@@ -2289,8 +2292,8 @@ NATIVE(regexpEscape)
     for (std::size_t i = 0; i < text.size();) {
         std::uint32_t cp = text[i];
         std::size_t width = 1;
-        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < text.size() && text[i + 1] >= 0xDC00 && text[i + 1] <= 0xDFFF) {
-            cp = 0x10000 + ((cp - 0xD800) << 10) + (text[i + 1] - 0xDC00);
+        if (base::isHighSurrogate(cp) && i + 1 < text.size() && base::isLowSurrogate(text[i + 1])) {
+            cp = base::joinSurrogates(cp, text[i + 1]);
             width = 2;
         }
         const bool alnum = (cp >= '0' && cp <= '9') || (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z');
@@ -2305,7 +2308,7 @@ NATIVE(regexpEscape)
             out.push_back(cp == '\t' ? u't' : cp == '\n' ? u'n' : cp == 0x0B ? u'v' : cp == '\f' ? u'f' : u'r');
         } else if ((cp < 128 && cp != 0 && std::strchr(",-=<>#&!%:;@~'`\"", int(cp))) || cp == ' ' || cp == 0xA0 || cp == 0xFEFF ||
                    cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x202F || cp == 0x205F || cp == 0x3000 ||
-                   cp == 0x2028 || cp == 0x2029 || (cp >= 0xD800 && cp <= 0xDFFF)) {
+                   cp == 0x2028 || cp == 0x2029 || (cp >= base::kFirstSurrogate && cp <= base::kLastSurrogate)) {
             if (cp <= 0xFF) {
                 out += u"\\x";
                 hex(cp, 2);

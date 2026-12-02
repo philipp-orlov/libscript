@@ -695,16 +695,11 @@ void Lexer::readIdentifier(Token& t)
                 code = code * 16 + std::uint32_t(d);
             }
         }
-        const bool fits = code >= 0x80 ? !(code >= 0xD800 && code <= 0xDFFF)
+        const bool fits = code >= 0x80 ? !(code >= base::kFirstSurrogate && code <= base::kLastSurrogate)
                           : t.text.empty() ? isIdStart(static_cast<unsigned char>(code)) : isIdPart(static_cast<unsigned char>(code));
         if (!fits || code == 0x2028 || code == 0x2029)
             fail("that escape does not name a letter of a name");
-        if (code >= 0x10000) {
-            t.text.push_back(Char(0xD800 + ((code - 0x10000) >> 10)));
-            t.text.push_back(Char(0xDC00 + ((code - 0x10000) & 0x3FF)));
-        } else {
-            t.text.push_back(Char(code));
-        }
+        base::appendCodePointUtf16(t.text, code);
         escaped = true;
         const std::size_t more = pos_;
         while (pos_ < src_.size() && isIdPart(static_cast<unsigned char>(src_[pos_])))

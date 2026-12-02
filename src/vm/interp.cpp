@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "base/utf16.hpp"
 #include "script/internal/dyn/object.hpp"
 #include "script/internal/stack_guard.hpp"
 #include "script/internal/vm/census.hpp"
@@ -3261,8 +3262,8 @@ L_IterRest: {
         const StringView text = s->text();
         while (std::uint32_t(index) < s->length) {
             std::size_t n = 1;
-            if (text[std::size_t(index)] >= 0xd800 && text[std::size_t(index)] < 0xdc00 && std::size_t(index) + 1 < text.size() &&
-                text[std::size_t(index) + 1] >= 0xdc00 && text[std::size_t(index) + 1] < 0xe000)
+            if (base::isHighSurrogate(text[std::size_t(index)]) && std::size_t(index) + 1 < text.size() &&
+                base::isLowSurrogate(text[std::size_t(index) + 1]))
                 n = 2;
             out->append(vm, makeString(vm, text.substr(std::size_t(index), n)));
             index += std::int32_t(n);
@@ -3874,8 +3875,8 @@ L_IterNext: {
             fr->pc = pc;
             const StringView text = s->text();
             std::size_t n = 1;
-            if (text[std::size_t(index)] >= 0xd800 && text[std::size_t(index)] < 0xdc00 && std::size_t(index) + 1 < text.size() &&
-                text[std::size_t(index) + 1] >= 0xdc00 && text[std::size_t(index) + 1] < 0xe000)
+            if (base::isHighSurrogate(text[std::size_t(index)]) && std::size_t(index) + 1 < text.size() &&
+                base::isLowSurrogate(text[std::size_t(index) + 1]))
                 n = 2;
             out = makeString(vm, text.substr(std::size_t(index), n));
             owned = true;
@@ -5130,8 +5131,8 @@ int jitIterNext(VM& vm, std::uint32_t index)
         if (!done) {
             const StringView text = s->text();
             std::size_t n = 1;
-            if (text[std::size_t(at)] >= 0xd800 && text[std::size_t(at)] < 0xdc00 && std::size_t(at) + 1 < text.size() &&
-                text[std::size_t(at) + 1] >= 0xdc00 && text[std::size_t(at) + 1] < 0xe000)
+            if (base::isHighSurrogate(text[std::size_t(at)]) && std::size_t(at) + 1 < text.size() &&
+                base::isLowSurrogate(text[std::size_t(at) + 1]))
                 n = 2;
             out = makeString(vm, text.substr(std::size_t(at), n));
             owned = true;

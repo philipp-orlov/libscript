@@ -30,6 +30,7 @@
 #include <string>
 #include <unistd.h>
 
+#include "base/utf16.hpp"
 #include "script/internal/dyn/regexp_program.hpp"
 
 #if defined(__aarch64__) && defined(__linux__)
@@ -153,7 +154,7 @@ struct First
             return;
         }
         for (char32_t c = lo; c <= hi && !mixed; ++c) {
-            const std::uint32_t l = 0xD800 + ((c - 0x10000) >> 10), t = (c - 0x10000) & 0x3FF;
+            const std::uint32_t l = base::kFirstSurrogate + ((c - 0x10000) >> 10), t = (c - 0x10000) & 0x3FF;
             if (lead && lead != l)
                 mixed = true;
             lead = l;
@@ -732,7 +733,7 @@ private:
         auto done = std::make_shared<Label>();
         auto single = std::make_shared<Label>();
         Later& l = later();
-        a_.op32I(5, RCX, RAX, 0xd800);
+        a_.op32I(5, RCX, RAX, std::int32_t(base::kFirstSurrogate));
         a_.aluI32(7, RCX, 0x3ff);
         a_.jcc(CBE, l.in);
         a_.bind(*single);
@@ -1493,7 +1494,7 @@ private:
             a_.aluI32(7, RCX, 0x3ff);
             a_.jcc(CA, whole);
             a_.movzx16(RCX, mem(RBX, R12, 2, -2));
-            a_.op32I(5, RCX, RCX, 0xd800);
+            a_.op32I(5, RCX, RCX, std::int32_t(base::kFirstSurrogate));
             a_.aluI32(7, RCX, 0x3ff);
             a_.jcc(CA, whole);
             a_.aluI32(5, R12, 1);
@@ -1645,8 +1646,8 @@ bool regexExecLong(const Program& program, std::u16string_view input, std::size_
         return r != 0;
     }
     // Where a match begins is a code point: the search is here, and the code tries one place.
-    const auto high = [&](std::uint32_t i) { return i < length && s[i] >= 0xd800 && s[i] <= 0xdbff; };
-    const auto low = [&](std::uint32_t i) { return i < length && s[i] >= 0xdc00 && s[i] <= 0xdfff; };
+    const auto high = [&](std::uint32_t i) { return i < length && base::isHighSurrogate(s[i]); };
+    const auto low = [&](std::uint32_t i) { return i < length && base::isLowSurrogate(s[i]); };
     std::uint32_t at = std::uint32_t(start);
     if (at > 0 && low(at) && high(at - 1))
         --at;

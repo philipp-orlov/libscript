@@ -96,19 +96,12 @@ String caseMapped(const String& s, bool toUpper)
 {
     String out;
     out.reserve(s.size());
-    const auto put = [&](char32_t c) {
-        if (c > 0xffff) {
-            out.push_back(Char(0xd800 + ((c - 0x10000) >> 10)));
-            out.push_back(Char(0xdc00 + ((c - 0x10000) & 0x3ff)));
-        } else {
-            out.push_back(Char(c));
-        }
-    };
+    const auto put = [&](char32_t c) { base::appendCodePointUtf16(out, c); };
     const auto codeAt = [&](std::size_t i, std::size_t& width) -> char32_t {
         width = 1;
-        if (base::isHighSurrogate(s[i]) && i + 1 < s.size() && s[i + 1] >= 0xdc00 && s[i + 1] <= 0xdfff) {
+        if (base::isHighSurrogate(s[i]) && i + 1 < s.size() && base::isLowSurrogate(s[i + 1])) {
             width = 2;
-            return 0x10000 + ((char32_t(s[i]) - 0xd800) << 10) + (s[i + 1] - 0xdc00);
+            return base::joinSurrogates(s[i], s[i + 1]);
         }
         return s[i];
     };
@@ -358,9 +351,9 @@ void installString(Runtime& rt)
     rt.method(proto, "isWellFormed", [](CallInfo& ci) {
         const String s = thisString(ci);
         for (std::size_t i = 0; i < s.size(); ++i) {
-            if (base::isHighSurrogate(s[i]) && i + 1 < s.size() && s[i + 1] >= 0xdc00 && s[i + 1] <= 0xdfff)
+            if (base::isHighSurrogate(s[i]) && i + 1 < s.size() && base::isLowSurrogate(s[i + 1]))
                 ++i;
-            else if (s[i] >= 0xd800 && s[i] <= 0xdfff)
+            else if (s[i] >= base::kFirstSurrogate && s[i] <= base::kLastSurrogate)
                 return Value(false);
         }
         return Value(true);
@@ -368,9 +361,9 @@ void installString(Runtime& rt)
     rt.method(proto, "toWellFormed", [](CallInfo& ci) {
         String s = thisString(ci);
         for (std::size_t i = 0; i < s.size(); ++i) {
-            if (base::isHighSurrogate(s[i]) && i + 1 < s.size() && s[i + 1] >= 0xdc00 && s[i + 1] <= 0xdfff)
+            if (base::isHighSurrogate(s[i]) && i + 1 < s.size() && base::isLowSurrogate(s[i + 1]))
                 ++i;
-            else if (s[i] >= 0xd800 && s[i] <= 0xdfff)
+            else if (s[i] >= base::kFirstSurrogate && s[i] <= base::kLastSurrogate)
                 s[i] = 0xfffd;
         }
         return rtOf(ci).str(s);

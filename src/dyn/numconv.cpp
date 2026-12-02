@@ -329,18 +329,21 @@ double parseIntOfNumber(double d) noexcept
     const double size = std::fabs(d);
     if (size >= 1e-6 && size < 9007199254740992.0)
         return std::trunc(d);
-    char text[32];
+    const base::ShortestDigits shortest = base::shortestDigits(size);
     if (size >= 1e-6 && size < 1e21) {
-        // Up to 1e21 it prints its shortest digits padded with zeros, which need not read back as the number.
-        const auto printed = std::to_chars(text, text + sizeof text, d, std::chars_format::fixed);
-        double back = d;
-        if (printed.ec == std::errc())
-            std::from_chars(text, printed.ptr, back);
-        return back;
+        // Up to 1e21 it prints its shortest digits padded with zeros (a whole number here: at least 2^53), which need not
+        // read back as the number.
+        char text[32];
+        std::size_t length = 0;
+        for (int k = 0; k < shortest.count; ++k)
+            text[length++] = shortest.digits[k];
+        for (int k = shortest.count; k < shortest.pointPosition && length < sizeof text; ++k)
+            text[length++] = '0';
+        const double back = base::parseDouble(std::string_view(text, length)).value;
+        return d < 0 ? -back : back;
     }
     // One that prints with an exponent stops at its first digit, which is the first of its shortest digits.
-    const auto printed = std::to_chars(text, text + sizeof text, size, std::chars_format::scientific);
-    const double digit = printed.ec == std::errc() ? double(text[0] - '0') : 0;
+    const double digit = double(shortest.digits[0] - '0');
     return d < 0 ? -digit : digit;
 }
 
@@ -375,11 +378,8 @@ double parseIntPrefix(StringView s, int radix)
             digits.push_back(char(s[i]));
         if (digits.empty())
             return std::nan("");
-        double value = 0;
-        // A whole number can only be too large, never too small.
-        if (std::from_chars(digits.data(), digits.data() + digits.size(), value).ec == std::errc::result_out_of_range)
-            value = std::numeric_limits<double>::infinity();
-        return sign * value;
+        // A whole number can only be too large, never too small: infinity then.
+        return sign * base::parseDouble(digits).value;
     }
     double acc = 0;
     bool any = false;

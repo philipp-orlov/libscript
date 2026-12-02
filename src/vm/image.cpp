@@ -28,9 +28,9 @@ constexpr std::uint64_t opsHash() noexcept
 #include "script/internal/vm/opcodes.def"
 #undef OP
         "";
-    std::uint64_t h = 1469598103934665603ull;
+    std::uint64_t h = 1469598103934665603ull;  // not kFnv64Offset (a digit short), but images record this hash
     for (const char* p = text; *p; ++p)
-        h = (h ^ static_cast<unsigned char>(*p)) * 1099511628211ull;
+        h = (h ^ static_cast<unsigned char>(*p)) * base::kFnv64Prime;
     return h;
 }
 

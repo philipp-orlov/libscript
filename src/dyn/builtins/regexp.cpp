@@ -7,6 +7,7 @@
 #include <cmath>
 #include <unordered_map>
 
+#include "base/utf16.hpp"
 #include "script/internal/dyn/builtins.hpp"
 #include "script/internal/dyn/regexp.hpp"
 #include "script/internal/dyn/vm.hpp"
@@ -92,7 +93,7 @@ std::size_t advanceIndex(StringView s, double index, bool pairs)
     if (index >= kMaxLength)
         return std::size_t(kMaxLength);
     const std::size_t i = std::size_t(index);
-    if (pairs && i + 1 < s.size() && s[i] >= 0xd800 && s[i] <= 0xdbff && s[i + 1] >= 0xdc00 && s[i + 1] <= 0xdfff)
+    if (pairs && i + 1 < s.size() && base::isHighSurrogate(s[i]) && base::isLowSurrogate(s[i + 1]))
         return i + 2;
     return i + 1;
 }
@@ -1131,8 +1132,8 @@ void installRegExp(Runtime& rt)
                     hex(c, 2, "\\x");
                 else
                     hex(c, 4, "\\u");
-            } else if (c >= 0xd800 && c <= 0xdfff) {
-                const bool pair = c <= 0xdbff && i + 1 < s.size() && s[i + 1] >= 0xdc00 && s[i + 1] <= 0xdfff;
+            } else if (c >= base::kFirstSurrogate && c <= base::kLastSurrogate) {
+                const bool pair = base::isHighSurrogate(c) && i + 1 < s.size() && base::isLowSurrogate(s[i + 1]);
                 if (pair) {
                     out.push_back(c);
                     out.push_back(s[++i]);

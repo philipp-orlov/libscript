@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "base/hash.hpp"
+
 #include "script/internal/dyn/numconv.hpp"
 #include "script/internal/vm/convert.hpp"
 
@@ -337,7 +339,7 @@ JSValue numberText(VM& vm, JSValue v, Make make)
 {
     if (vm.tearingDown) [[unlikely]]
         return make();
-    VM::NumberText& kept = vm.numberTexts[(v.bits * 0x9E3779B97F4A7C15ull) >> 59];
+    VM::NumberText& kept = vm.numberTexts[(v.bits * base::kGoldenRatio64) >> 59];
     static_assert(VM::kNumberTexts == 32, "the top five bits index the table");
     if (kept.text && kept.bits == v.bits) {
         detail::incRef(kept.text);

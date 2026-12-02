@@ -4,6 +4,8 @@
 // Symbol, the iterator protocol's prototypes, array and string iterators, and the generator prototype.
 #include <cmath>
 
+#include "base/utf16.hpp"
+
 #include "script/internal/dyn/object.hpp"
 #include "script/internal/vm/object.hpp"
 #include "builtins_util.hpp"
@@ -250,7 +252,7 @@ struct StringIter : IteratorState
             return 0;
         const StringView v = s->text();
         std::size_t n = 1;
-        if (v[index] >= 0xd800 && v[index] < 0xdc00 && index + 1 < s->length && v[index + 1] >= 0xdc00 && v[index + 1] < 0xe000)
+        if (base::isHighSurrogate(v[index]) && index + 1 < s->length && base::isLowSurrogate(v[index + 1]))
             n = 2;
         *out = makeString(vm, v.substr(index, n));
         index += std::uint32_t(n);

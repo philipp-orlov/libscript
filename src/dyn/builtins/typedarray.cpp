@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "base/encoding.hpp"
+
 #include "script/internal/dyn/bigint.hpp"
 #include "script/internal/dyn/builtins.hpp"
 #include "script/internal/dyn/numconv.hpp"
@@ -1392,9 +1394,6 @@ void installAtomics(Runtime& rt)
 
 // ---- Uint8Array and text
 
-const char kBase64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const char kBase64Url[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
 DynTypedArray* thisBytes(CallInfo& ci)
 {
     DynTypedArray* ta = asTypedArray(ci.thisValue());
@@ -1587,7 +1586,7 @@ void installBytesAndText(Runtime& rt)
         const Value omit = ci.arg(0).isUndefined() ? Value::undefined() : getProperty(rt2, ci.arg(0), rt2.intern("omitPadding"));
         const bool pad = !toBoolean(omit);
         validate(rt2, ci.thisValue());
-        const char* table = options.url ? kBase64Url : kBase64;
+        const char* table = options.url ? base::kBase64UrlAlphabet : base::kBase64Alphabet;
         String out;
         std::size_t i = 0;
         const std::size_t n = ta->length;

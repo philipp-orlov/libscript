@@ -6,6 +6,8 @@
 #include <cmath>
 #include <limits>
 
+#include "base/utf16.hpp"
+
 #include "script/internal/dyn/numconv.hpp"
 #include "script/internal/dyn/object.hpp"
 #include "script/internal/vm/jit.hpp"
@@ -798,8 +800,8 @@ NATIVE(stringCodePointAt)
         return JSValue::undefined();
     const std::size_t at = std::size_t(i);
     std::uint32_t c = v[at];
-    if (c >= 0xd800 && c < 0xdc00 && at + 1 < v.size() && v[at + 1] >= 0xdc00 && v[at + 1] < 0xe000)
-        c = 0x10000 + ((c - 0xd800) << 10) + (v[at + 1] - 0xdc00);
+    if (base::isHighSurrogate(c) && at + 1 < v.size() && base::isLowSurrogate(v[at + 1]))
+        c = base::joinSurrogates(c, v[at + 1]);
     return JSValue::int32(std::int32_t(c));
 }
 
@@ -814,12 +816,7 @@ NATIVE(stringFromCodePoint)
         if (d != std::trunc(d) || d < 0 || d > 0x10ffff)
             return vm.throwError(ErrorCode::RangeError, "Invalid code point " + toUtf8(StringView(script::internal::numberToString(d))));
         const std::uint32_t c = std::uint32_t(d);
-        if (c >= 0x10000) {
-            out.push_back(char16_t(0xd800 + ((c - 0x10000) >> 10)));
-            out.push_back(char16_t(0xdc00 + ((c - 0x10000) & 0x3ff)));
-        } else {
-            out.push_back(char16_t(c));
-        }
+        base::appendCodePointUtf16(out, c);
     }
     return makeString(vm, StringView(out));
 }

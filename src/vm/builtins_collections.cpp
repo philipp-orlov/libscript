@@ -9,6 +9,8 @@
 #include <cstring>
 #include <unordered_map>
 
+#include "base/hash.hpp"
+
 #include "script/internal/dyn/object.hpp"
 #include "script/internal/vm/jit.hpp"
 #include "builtins_util.hpp"
@@ -41,7 +43,7 @@ struct KeyHash
                 bits = std::uint64_t(std::int64_t(d));
             else
                 std::memcpy(&bits, &d, sizeof bits);
-            bits *= 0x9e3779b97f4a7c15ull;
+            bits *= base::kGoldenRatio64;
             return std::size_t(bits ^ (bits >> 32));
         }
         if (isString(v))
@@ -50,7 +52,7 @@ struct KeyHash
             const auto* big = static_cast<const dyn::BigIntCell*>(v.asCell());
             std::size_t h = big->negative ? 0x51ed27u : 0x2545f491u;
             for (dyn::BigIntCell::Limb digit : big->digits())
-                h = h * 1099511628211ull + digit;
+                h = h * base::kFnv64Prime + digit;
             return h;
         }
         return std::hash<std::uint64_t>()(v.bits);
@@ -77,7 +79,7 @@ struct KeyIndex
     static std::size_t spread(JSValue key) noexcept
     {
         std::uint64_t h = KeyHash()(KeyBox{key});
-        h *= 0x9e3779b97f4a7c15ull;
+        h *= base::kGoldenRatio64;
         return std::size_t(h ^ (h >> 29));
     }
     Vec<std::uint32_t> slots;

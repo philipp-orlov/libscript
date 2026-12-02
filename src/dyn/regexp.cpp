@@ -12,6 +12,7 @@
 #include <cstring>
 #include <deque>
 
+#include "base/utf16.hpp"
 #include "script/internal/dyn/unicode.hpp"
 
 namespace script {
@@ -24,10 +25,10 @@ namespace {
 constexpr std::uint32_t kInfinity = kUnbounded;
 constexpr int kMaxNesting = 400;
 
-bool isHigh(char32_t c) noexcept { return c >= 0xd800 && c <= 0xdbff; }
-bool isLow(char32_t c) noexcept { return c >= 0xdc00 && c <= 0xdfff; }
-bool isSurrogate(char32_t c) noexcept { return c >= 0xd800 && c <= 0xdfff; }
-char32_t combine(char32_t hi, char32_t lo) noexcept { return 0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00); }
+bool isHigh(char32_t c) noexcept { return base::isHighSurrogate(c); }
+bool isLow(char32_t c) noexcept { return base::isLowSurrogate(c); }
+bool isSurrogate(char32_t c) noexcept { return c >= base::kFirstSurrogate && c <= base::kLastSurrogate; }
+char32_t combine(char32_t hi, char32_t lo) noexcept { return base::joinSurrogates(hi, lo); }
 
 // ---- sets of code points -----------------------------------------------------------------------------------------
 
@@ -664,12 +665,7 @@ private:
     }
     static void appendCode(std::u16string& out, char32_t c)
     {
-        if (c > 0xffff) {
-            out.push_back(char16_t(0xd800 + ((c - 0x10000) >> 10)));
-            out.push_back(char16_t(0xdc00 + ((c - 0x10000) & 0x3ff)));
-        } else {
-            out.push_back(char16_t(c));
-        }
+        base::appendCodePointUtf16(out, c);
     }
 
     static int hexValue(std::int32_t c) noexcept
@@ -1360,8 +1356,8 @@ private:
         if (!unicode_ || (c <= 0xffff && !isSurrogate(c))) {
             emit(back ? OpLitBack : OpLit, c);
         } else if (c > 0xffff) {
-            const std::uint32_t hi = 0xd800 + ((c - 0x10000) >> 10);
-            const std::uint32_t lo = 0xdc00 + ((c - 0x10000) & 0x3ff);
+            const std::uint32_t hi = base::kFirstSurrogate + ((c - 0x10000) >> 10);
+            const std::uint32_t lo = base::kFirstLowSurrogate + ((c - 0x10000) & 0x3ff);
             emit(back ? OpLitBack : OpLit, back ? lo : hi);
             emit(back ? OpLitBack : OpLit, back ? hi : lo);
         } else {
@@ -1388,12 +1384,7 @@ private:
                     break;
                 if (unicode_ && kid.code <= 0xffff && isSurrogate(kid.code))
                     break;
-                if (kid.code > 0xffff) {
-                    run.push_back(char16_t(0xd800 + ((kid.code - 0x10000) >> 10)));
-                    run.push_back(char16_t(0xdc00 + ((kid.code - 0x10000) & 0x3ff)));
-                } else {
-                    run.push_back(char16_t(kid.code));
-                }
+                base::appendCodePointUtf16(run, kid.code);
             }
             if (run.size() >= 2) {
                 emit(OpStr, std::uint32_t(p_.literals.size()));
@@ -1644,7 +1635,7 @@ private:
                 units.emplace_back(lo, std::min<char32_t>(hi, 0xffff));
             if (hi > 0xffff) {
                 const char32_t a = std::max<char32_t>(lo, 0x10000) - 0x10000;
-                units.emplace_back(0xd800 + (a >> 10), 0xd800 + ((hi - 0x10000) >> 10));
+                units.emplace_back(base::kFirstSurrogate + (a >> 10), base::kFirstSurrogate + ((hi - 0x10000) >> 10));
             }
         }
         normalize(units);
@@ -2298,7 +2289,7 @@ bool exec(const Program& program, std::u16string_view input, std::size_t start, 
     const CodeSet* first = !once && program.firstSet >= 0 ? &program.sets[std::size_t(program.firstSet)] : nullptr;
     for (;;) {
         if (first) {
-            if (program.firstUnit >= 0 && (!pairs || !(program.firstUnit >= 0xd800 && program.firstUnit <= 0xdfff))) {
+            if (program.firstUnit >= 0 && (!pairs || !isSurrogate(char32_t(program.firstUnit)))) {
                 at = findUnit(s, at, length, char16_t(program.firstUnit));
             } else if (!pairs) {
                 while (at < length && !first->has(s[at]))

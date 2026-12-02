@@ -17,6 +17,9 @@
 #include <cstring>
 #include <limits>
 
+#include "base/hash.hpp"
+#include "base/number.hpp"
+#include "base/utf16.hpp"
 #include "script/internal/dyn/numconv.hpp"
 #include "script/internal/stack_guard.hpp"
 #include "script/internal/dyn/unicode.hpp"
@@ -2014,8 +2017,8 @@ NATIVE(stringCase)
             out.push_back(char16_t(c));
             continue;
         }
-        if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.size() && text[i + 1] >= 0xdc00 && text[i + 1] <= 0xdfff)
-            c = 0x10000 + ((c - 0xd800) << 10) + (text[++i] - 0xdc00);
+        if (base::isHighSurrogate(c) && i + 1 < text.size() && base::isLowSurrogate(text[i + 1]))
+            c = base::joinSurrogates(c, text[++i]);
         char32_t mapped[3];
         int n = 1;
         if (upper) {
@@ -2032,15 +2035,8 @@ NATIVE(stringCase)
         } else {
             mapped[0] = dyn::unicode::simpleLower(c);
         }
-        for (int k = 0; k < n; ++k) {
-            const char32_t m = mapped[k];
-            if (m >= 0x10000) {
-                out.push_back(char16_t(0xd800 + ((m - 0x10000) >> 10)));
-                out.push_back(char16_t(0xdc00 + ((m - 0x10000) & 0x3ff)));
-            } else {
-                out.push_back(char16_t(m));
-            }
-        }
+        for (int k = 0; k < n; ++k)
+            base::appendCodePointUtf16(out, mapped[k]);
     }
     return makeString(vm, StringView(out));
 }
@@ -2505,7 +2501,7 @@ std::size_t jsonPlainRun(const char16_t* s, std::size_t n, char16_t* to)
     std::size_t i = 0;
 #if defined(__aarch64__)
     const uint16x8_t space = vdupq_n_u16(0x20), quote = vdupq_n_u16(u'"'), slash = vdupq_n_u16(u'\\'), high = vdupq_n_u16(0xF800),
-                     surrogate = vdupq_n_u16(0xD800);
+                     surrogate = vdupq_n_u16(std::uint16_t(base::kFirstSurrogate));
     for (; i + 8 <= n; i += 8) {
         const uint16x8_t c = vld1q_u16(reinterpret_cast<const std::uint16_t*>(s + i));
         const uint16x8_t odd = vorrq_u16(vorrq_u16(vcltq_u16(c, space), vceqq_u16(c, quote)),
@@ -2527,7 +2523,7 @@ std::size_t jsonPlainRun(const char16_t* s, std::size_t n, char16_t* to)
 #elif defined(__x86_64__)
     // Below 0x20 is no bit above the low five; a surrogate has 11011 in its top five bits.
     const __m128i notLow = _mm_set1_epi16(std::int16_t(0xFFE0)), zero = _mm_setzero_si128(), quote = _mm_set1_epi16(u'"'),
-                  slash = _mm_set1_epi16(u'\\'), high = _mm_set1_epi16(std::int16_t(0xF800)), surrogate = _mm_set1_epi16(std::int16_t(0xD800));
+                  slash = _mm_set1_epi16(u'\\'), high = _mm_set1_epi16(std::int16_t(0xF800)), surrogate = _mm_set1_epi16(std::int16_t(base::kFirstSurrogate));
     auto odd = [&](__m128i c) {
         return _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi16(_mm_and_si128(c, notLow), zero), _mm_cmpeq_epi16(c, quote)),
                             _mm_or_si128(_mm_cmpeq_epi16(c, slash), _mm_cmpeq_epi16(_mm_and_si128(c, high), surrogate)));
@@ -2549,7 +2545,7 @@ std::size_t jsonPlainRun(const char16_t* s, std::size_t n, char16_t* to)
 #endif
     for (; i < n; ++i) {
         const char16_t c = s[i];
-        if (c < 0x20 || c == u'"' || c == u'\\' || (c & 0xF800) == 0xD800)
+        if (c < 0x20 || c == u'"' || c == u'\\' || (c & 0xF800) == base::kFirstSurrogate)
             break;
         to[i] = c;
     }
@@ -2589,9 +2585,9 @@ void jsonQuote(JsonOut& out, StringView s, char16_t before = 0)
             case u'\t': escape(u't'); break;
             default: {
                 // A lone surrogate is written as an escape; a pair stands as it is.
-                const bool high = c >= 0xd800 && c < 0xdc00, low = c >= 0xdc00 && c <= 0xdfff;
-                if ((high && i + 1 < s.size() && s[i + 1] >= 0xdc00 && s[i + 1] <= 0xdfff) ||
-                    (low && i > 0 && s[i - 1] >= 0xd800 && s[i - 1] < 0xdc00)) {
+                const bool high = base::isHighSurrogate(c), low = base::isLowSurrogate(c);
+                if ((high && i + 1 < s.size() && base::isLowSurrogate(s[i + 1])) ||
+                    (low && i > 0 && base::isHighSurrogate(s[i - 1]))) {
                     *to++ = c;
                     break;
                 }
@@ -3632,11 +3628,8 @@ struct JsonReader
         for (std::size_t c = 0; c < len; ++c)
             text[c] = char(p[start + c]);
         text[len] = 0;
-        // (`from_chars` leaves a number too large or too small for a double to `strtod`.)
-        double d;
-        if (std::from_chars(text, text + len, d).ec == std::errc())
-            return JSValue::boxNumber(d);
-        return JSValue::boxNumber(std::strtod(text, nullptr));
+        // (Out of range: infinity or zero, as strtod reads it.)
+        return JSValue::boxNumber(base::parseDouble(std::string_view(text, len)).value);
     }
     JSValue value()
     {
@@ -3997,7 +3990,7 @@ NATIVE(mathAtan2)
 NATIVE(mathRandom)
 {
     UNUSED();
-    static std::uint64_t state = 0x9E3779B97F4A7C15ull;
+    static std::uint64_t state = base::kGoldenRatio64;
     state ^= state << 13;
     state ^= state >> 7;
     state ^= state << 17;

@@ -4,6 +4,7 @@
 // The syntax tree printed as JavaScript again (script/transpile.hpp). The tree is the one the compiler gets: types
 // erased, JSX made into calls, a module made into one function. Parentheses come from the precedence of each node, not
 // from the source.
+#include "base/number.hpp"
 #include "script/transpile.hpp"
 
 #include <algorithm>
@@ -21,6 +22,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "base/utf16.hpp"
 #include "script/config.hpp"
 #include "script/internal/dyn/parser.hpp"
 #if SCRIPT_VM_LANG_TYPESCRIPT
@@ -214,12 +216,12 @@ void escapeInto(std::string& out, StringView s, char quote)
 {
     for (std::size_t i = 0; i < s.size(); ++i) {
         const Char c = s[i];
-        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.size() && s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF) {
-            appendCodePoint(out, 0x10000 + ((std::uint32_t(c) - 0xD800) << 10) + (s[i + 1] - 0xDC00));
+        if (base::isHighSurrogate(c) && i + 1 < s.size() && base::isLowSurrogate(s[i + 1])) {
+            appendCodePoint(out, base::joinSurrogates(c, s[i + 1]));
             ++i;
             continue;
         }
-        if (c >= 0xD800 && c <= 0xDFFF) {
+        if (c >= base::kFirstSurrogate && c <= base::kLastSurrogate) {
             hexEscape(out, c, true);  // a lone surrogate has no UTF-8 form
             continue;
         }
@@ -263,9 +265,8 @@ std::string numberText(double x)
         std::snprintf(buf, sizeof buf, "%.0f", x);
         return buf;
     }
-    char buf[64];
-    const auto r = std::to_chars(buf, buf + sizeof buf, x);
-    std::string s(buf, r.ptr);
+    char buf[base::kMaxShortest];
+    std::string s(buf, base::formatShortest(x, buf));
     if (s.rfind("0.", 0) == 0)
         s.erase(0, 1);  // .5 for 0.5
     return s;

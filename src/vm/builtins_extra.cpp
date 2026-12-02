@@ -8,6 +8,8 @@
 #include <cmath>
 #include <string>
 
+#include "base/utf16.hpp"
+
 #include "builtins_util.hpp"
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/operators.hpp"
@@ -113,10 +115,10 @@ NATIVE(stringWellFormed)
     bool good = true;
     for (std::size_t i = 0; i < s.size(); ++i) {
         const Char c = s[i];
-        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.size() && s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF) {
+        if (base::isHighSurrogate(c) && i + 1 < s.size() && base::isLowSurrogate(s[i + 1])) {
             out.push_back(c);
             out.push_back(s[++i]);
-        } else if (c >= 0xD800 && c <= 0xDFFF) {
+        } else if (c >= base::kFirstSurrogate && c <= base::kLastSurrogate) {
             good = false;
             out.push_back(0xFFFD);
         } else {
@@ -220,12 +222,12 @@ NATIVE(uriEncode)
             continue;
         }
         std::uint32_t cp = c;
-        if (c >= 0xDC00 && c <= 0xDFFF)
+        if (base::isLowSurrogate(c))
             return vm.throwError(ErrorCode::UriError, "URI malformed");
-        if (c >= 0xD800 && c <= 0xDBFF) {
-            if (i + 1 >= s.size() || s[i + 1] < 0xDC00 || s[i + 1] > 0xDFFF)
+        if (base::isHighSurrogate(c)) {
+            if (i + 1 >= s.size() || !base::isLowSurrogate(s[i + 1]))
                 return vm.throwError(ErrorCode::UriError, "URI malformed");
-            cp = 0x10000 + ((c - 0xD800) << 10) + (s[++i] - 0xDC00);
+            cp = base::joinSurrogates(c, s[++i]);
         }
         std::uint8_t bytes[4];
         int n = 0;
@@ -316,15 +318,9 @@ NATIVE(uriDecode)
             cp = (cp << 6) | std::uint32_t(cont & 0x3F);
         }
         const std::uint32_t minimum = extra == 1 ? 0x80 : extra == 2 ? 0x800 : 0x10000;
-        if (cp < minimum || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+        if (cp < minimum || cp > 0x10FFFF || (cp >= base::kFirstSurrogate && cp <= base::kLastSurrogate))
             return malformed();
-        if (cp < 0x10000) {
-            out.push_back(Char(cp));
-        } else {
-            cp -= 0x10000;
-            out.push_back(Char(0xD800 + (cp >> 10)));
-            out.push_back(Char(0xDC00 + (cp & 0x3FF)));
-        }
+        base::appendCodePointUtf16(out, cp);
     }
     return makeString(vm, StringView(out));
 }

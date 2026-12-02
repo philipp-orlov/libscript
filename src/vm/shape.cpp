@@ -133,7 +133,8 @@ Shape* Shape::after(VM& vm, Key k, std::uint8_t a)
     // A name the program's source spells is as many as the source has; one made at run time can be as many as the
     // program likes, and an object keyed by them is a dictionary, not a tree.
     const bool runtimeName = k->kind == detail::CellKind::String && !(static_cast<StringCell*>(k)->bits & StringCell::kInSource);
-    if (runtimeName && runtimeTransitions >= kMaxRuntimeTransitions)
+    if (runtimeName ? runtimeTransitions >= kMaxRuntimeTransitions
+                    : transitions.size() - runtimeTransitions >= kMaxSourceTransitions)
         return nullptr;
 
     Shape* n = vm.newShape();

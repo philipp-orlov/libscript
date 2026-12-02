@@ -5255,18 +5255,23 @@ CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& na
     std::uint16_t deepest = 0;
     for (std::uint16_t d : depths)
         deepest = std::max(deepest, d);
-    outer.scopes.resize(std::size_t(deepest) + 1);
-    for (std::size_t i = 0; i < names.size(); ++i) {
-        Binding b;
-        b.name = names[i];
-        b.reg = std::uint16_t(i);
-        b.boxed = true;
-        Scope& scope = outer.scopes[i < depths.size() ? depths[i] : 0];
-        if (names[i].rfind(u"%with#", 0) == 0) {
-            scope.withName = names[i];
-            ++openWiths_;  // the eval code is inside those `with` bodies: its names are looked up on their objects
+    try {
+        outer.scopes.resize(std::size_t(deepest) + 1);
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            Binding b;
+            b.name = names[i];
+            b.reg = std::uint16_t(i);
+            b.boxed = true;
+            Scope& scope = outer.scopes[i < depths.size() ? depths[i] : 0];
+            if (names[i].rfind(u"%with#", 0) == 0) {
+                scope.withName = names[i];
+                ++openWiths_;  // the eval code is inside those `with` bodies: its names are looked up on their objects
+            }
+            scope.bindings.push_back(b);
         }
-        scope.bindings.push_back(b);
+    } catch (...) {
+        vm_.releaseCode(block);  // (out of memory)
+        throw;
     }
     Fn top;
     top.parent = &outer;
@@ -5277,9 +5282,10 @@ CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& na
     top.strict = strict || hasUseStrict(program);
     if (top.strict)
         block->flags |= CodeBlock::kStrict;
-    collectCaptured(program, top.captured, captures_);
     fn_ = &top;
     try {
+        // (Inside: it throws for a tree nested too deeply, and the block is let go below.)
+        collectCaptured(program, top.captured, captures_);
         top.top = 1;
         block->nregs = 1;
         pushScope();
@@ -5357,9 +5363,10 @@ CodeBlock* Compiler::programOnce(const Node& program)
     top.strict = hasUseStrict(program);
     if (top.strict)
         block->flags |= CodeBlock::kStrict;
-    collectCaptured(program, top.captured, captures_);
     fn_ = &top;
     try {
+        // (Inside: it throws for a tree nested too deeply, and the block is let go below.)
+        collectCaptured(program, top.captured, captures_);
         top.top = 1;
         block->nregs = 1;
         pushScope();

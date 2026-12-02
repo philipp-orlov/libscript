@@ -52,6 +52,9 @@ inline constexpr std::uint32_t kScanLimit = 8;
 /// Transitions out of one shape for names made at run time (not spelled in a program's source) before the objects
 /// that would add another become dictionaries.
 inline constexpr std::uint32_t kMaxRuntimeTransitions = 32;
+/// And for names a program's source spells: as many as a program has, but a host that evaluates source after source,
+/// each with names of its own, would otherwise keep a shape for every one of them for as long as the VM lives.
+inline constexpr std::uint32_t kMaxSourceTransitions = 4096;
 
 /// An open-addressed table of 32-bit entries, where 0 is empty and anything else is an index plus one into an array the
 /// owner keeps. Storage only: the owner hashes and compares.

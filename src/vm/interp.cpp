@@ -5428,6 +5428,15 @@ int jitGetElem(VM& vm, std::uint32_t index)
         return 1;
     }
     if (isObject(base) && k.isCell() && (isSymbol(k) || (isString(k) && asString(k)->interned))) {
+        // An object of many names (a dictionary) is its own table: the name's slot at once. The site's cache and the
+        // megamorphic cache hold a few names each, and a loop over thousands of names misses both at every read.
+        if (JSObject* o = asObject(base); o->cls() == ObjClass::Plain && o->isDictionary(vm)) {
+            std::uint8_t attrs = 0;
+            if (JSValue* slot = o->findOwn(vm, k.asCell(), &attrs); slot && !(attrs & attr::kAccessor)) {
+                copyReg(vm, R[ins->a], *slot);
+                return 1;
+            }
+        }
         bool getter = false;
         if (JSValue* slot = elemCached(c.code, index, asObject(base), k.asCell(), &getter)) {
             if (!getter) {
@@ -5460,6 +5469,14 @@ int jitGetElem(VM& vm, std::uint32_t index)
     if (isObject(base) && ((prim.isCell() && (isSymbol(prim) || isString(prim))) || prim.isNullish() || prim.isBool())) {
         // (A name made just now: the caches know its atom.)
         JSValue found;
+        if (JSObject* o = asObject(base); o->cls() == ObjClass::Plain && o->isDictionary(vm)) {
+            std::uint8_t attrs = 0;  // (a dictionary: the name's slot at once, as above)
+            if (JSValue* slot = o->findOwn(vm, key, &attrs); slot && !(attrs & attr::kAccessor)) {
+                copyReg(vm, R[ins->a], *slot);
+                release(JSValue::cell(key));
+                return 1;
+            }
+        }
         if (JSValue* slot = elemCached(c.code, index, asObject(base), key)) {
             copyReg(vm, R[ins->a], *slot);
             release(JSValue::cell(key));
@@ -5494,6 +5511,17 @@ int jitPutElem(VM& vm, std::uint32_t index)
     const bool named = isObject(base) && k.isCell() && (isSymbol(k) || (isString(k) && asString(k)->interned));
     if (named && elemStore(vm, c.code, index, asObject(base), k.asCell(), R[ins->c]))
         return 1;
+    // A dictionary's own writable data property: its slot at once (as the read in `jitGetElem`). Not the global object
+    // or a prototype, whose writes the runtime watches.
+    if (named) {
+        if (JSObject* o = asObject(base); o->cls() == ObjClass::Plain && o != vm.global && !o->isProto() && o->isDictionary(vm)) {
+            std::uint8_t attrs = 0;
+            if (JSValue* slot = o->findOwn(vm, k.asCell(), &attrs); slot && (attrs & (attr::kWritable | attr::kAccessor)) == attr::kWritable) {
+                storeSlot(o, slot, R[ins->c]);
+                return 1;
+            }
+        }
+    }
     noteElem(c.code, index, base);
     if (k.isDouble()) {
         const double d = k.asDouble();

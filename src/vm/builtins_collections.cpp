@@ -78,7 +78,14 @@ struct KeyIndex
     /// Pointers and small integers differ in few bits, and the low ones are what a mask keeps: mixed first.
     static std::size_t spread(JSValue key) noexcept
     {
-        std::uint64_t h = KeyHash()(KeyBox{key});
+        // (A small integer, the usual number key: what KeyHash gives for it, without the way through a double.)
+        std::uint64_t h;
+        if (key.isInt32()) {
+            h = std::uint64_t(std::int64_t(key.asInt32())) * base::kGoldenRatio64;
+            h ^= h >> 32;
+        } else {
+            h = KeyHash()(KeyBox{key});
+        }
         h *= base::kGoldenRatio64;
         return std::size_t(h ^ (h >> 29));
     }
@@ -93,12 +100,13 @@ struct KeyIndex
         const std::size_t mask = slots.size() - 1;
         // An object, a symbol, a boolean, null or undefined is the same key only as the same value: no call to compare.
         const bool same = !(key.isNumber() || isString(key) || isBigInt(key));
+        const bool small = key.isInt32();  // two small integers with other bits are other numbers
         for (std::size_t at = spread(key) & mask;; at = (at + 1) & mask) {
             const std::uint32_t s = slots[at];
             if (!s)
                 return -1;
             const auto& e = entries[s - 1];
-            if (e.live && (e.key.bits == key.bits || (!same && sameValueZero(e.key, key))))
+            if (e.live && (e.key.bits == key.bits || (!same && !(small && e.key.isInt32()) && sameValueZero(e.key, key))))
                 return int(s - 1);
         }
     }

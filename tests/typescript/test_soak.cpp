@@ -216,7 +216,8 @@ TEST(burstsReturnTheirMemory)
     ctx.collectGarbage();
     const ts::Context::Stats quiet = ctx.stats();
 
-    ctx.eval("hold = []; for (let i = 0; i < " + std::to_string(std::max(scaled(200000), 60000)) +
+    // At least four times the idle blocks the context's two heaps keep (16 of 64 KiB each), or there is little to give back.
+    ctx.eval("hold = []; for (let i = 0; i < " + std::to_string(std::max(scaled(200000), 120000)) +
              "; i++) hold.push({ i, s: 'v' + i });");
     const ts::Context::Stats loaded = ctx.stats();
     CHECK(loaded.heapBytes > quiet.heapBytes * 4);

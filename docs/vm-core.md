@@ -10,9 +10,9 @@ with `SCRIPT_JIT_ENV_OVERRIDE`). This page says what is here and how fast it is.
 |---|---|---|---|
 | Interpreter | `interp.cpp` | always | computed-goto dispatch over register bytecode; writes the profiles (inline caches, `elemProf`, `callProf`, arithmetic) |
 | Baseline (tier 1) | `baseline_x64.cpp` | after 200 calls, or about 1,000 loop rounds | one template per instruction, on the interpreter's frame; generators and async functions too |
-| SSA tier | `ssa_build.cpp`, `ssa_emit.inc` | arm64: after 2,000 more calls or loop rounds | the default optimizing tier on arm64; a value graph with representations and a linear-scan allocator |
-| Tier 2 | `opt_analysis.cpp`, `opt_emit.inc` | x86-64; on arm64 for what the SSA tier refuses or leaves (`ssa::preferTier2`) | templates over int32 and double "webs" in registers |
-| Regexp compiler | `regexp_jit.cpp` | arm64 | native matchers for regular expressions |
+| SSA tier | `ssa_build.cpp`, `ssa_emit.inc` | after 2,000 more calls or loop rounds | the default optimizing tier; a value graph with representations and a linear-scan allocator |
+| Tier 2 | `opt_analysis.cpp`, `opt_emit.inc` | what the SSA tier refuses or leaves (`ssa::preferTier2`) | templates over int32 and double "webs" in registers |
+| Regexp compiler | `regexp_jit.cpp` | arm64 and x86-64 | native matchers for regular expressions |
 
 Two bytecode-level inliners feed the compilers: merge inlining (`merge_inline.cpp`) and recursion in place
 (`self_inline.cpp`). A function of a large program is compiled to bytecode at its first call (`CodeBlock::kLazy`, below).
@@ -264,7 +264,8 @@ On arm64 the SSA tier (`ssa.hpp`, `ssa_build.cpp`, `ssa_emit.inc`) compiles a ho
 it refuses: async functions, generators without a loop that does not yield, and `with` scopes. A generator's code is entered
 only at the head of a loop that does not yield, from the baseline code, which runs each resumption and looks again after 64
 back edges. A `yield` writes the frame and goes on in the baseline code at the `yield` (exit kind 3). `SCRIPT_VM_SSA` sets the mode: 0 off (tier 2 only), 1 every instruction through the baseline templates, 2 (the
-default on arm64) with its own fast paths. It is off on x86-64, where it is not tested.
+default) with its own fast paths. On x86-64, whose code is not patched (`Asm::kPatches`), what arm64 writes over with a
+jump is checked against the VM's epoch, which moves instead (`VM::functionMade`).
 
 **The graph.** One value per instruction and register it writes, per register at the entry, and per phi. A `Mov` is a second
 name for a value. A loop head has a phi for each register the loop writes; phis that join one value only are removed.
@@ -777,8 +778,8 @@ What this means for the design:
   it refuses and on x86-64) takes over after 2,000 more calls or loop iterations (`SCRIPT_VM_TIER1`, `SCRIPT_VM_TIER2` override in
   builds with `SCRIPT_JIT_ENV_OVERRIDE`; 0 turns a tier off). Tier 1 and tier 2 run on x86-64 and on arm64 (Linux).
 - Speed: see "Speed against JavaScriptCore" above.
-- The SSA tier and the regexp compiler run on arm64 only. x86-64 runs the baseline compiler and tier 2, with counted frames;
-  it has not been run since the SSA tier became the default.
+- x86-64 runs every tier arm64 does, with `Deferred` frames. Its code is not patched: the SSA tier checks the epoch where
+  arm64 has a place to write a jump over, and checks the host's interrupt flag on back edges and calls.
 - Calls are counted, not measured in stack: a call deeper than `Options::stackLimit` frames (512 by default) is a
   `RangeError`. Recursion run in place can take one frame for up to three levels.
 - Not compiled by tier 1: functions of more than 20,000 instructions.

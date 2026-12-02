@@ -662,8 +662,14 @@ void VM::functionMade(CodeBlock* code, JSFunction* f) noexcept
     code->only = nullptr;
     if (code->singleAssumed) {
         code->singleAssumed = false;
+#if !defined(__aarch64__)
+        // x86-64 code is not patched: its epoch sites compare the VM's epoch, so that is what moves (as when compiled
+        // code writes a watched variable, `boxWrite`). Its exits then retire every code compiled before.
+        epochMoved();
+        return;
+#endif
         // Only this block's SSA code takes its function's variables for constants (`ssaUpvalConst`), and that code checks
-        // them at epoch sites (code that cannot be patched has no SSA tier).
+        // them at epoch sites, written over with jumps here.
         for (Tier2Code* t = code->tier2; t; t = t->older) {
             if (!t->listed)
                 continue;

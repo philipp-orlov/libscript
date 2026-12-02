@@ -8234,7 +8234,6 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code)
         }
     }
 #endif
-#if defined(__aarch64__)
     // The SSA tier first; tier 2 compiles what it refuses (`ssaTierMode`).
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool noPrefer = std::getenv("SSA_NOPREFER") != nullptr;
@@ -8274,7 +8273,6 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code)
 #endif
         (void)why;
     }
-#endif
     opt::Plan plan = opt::analyse(*code);
     if (!plan.ok) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -8518,11 +8516,7 @@ int ssaTierMode() noexcept
     static const int mode = [] {
         if (const char* e = std::getenv("SCRIPT_VM_SSA"); e && *e >= '0' && *e <= '2')
             return *e - '0';
-#if defined(__aarch64__)
         return 2;
-#else
-        return 0;  // x64 is not tested
-#endif
     }();
     return mode;
 }

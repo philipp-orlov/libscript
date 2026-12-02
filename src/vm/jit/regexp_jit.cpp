@@ -36,6 +36,10 @@
 #include "asm_a64.hpp"
 #include "code_region.hpp"
 #define SCRIPT_VM_REGEXP_JIT 1
+#elif defined(__x86_64__) && defined(__linux__)
+#include "asm_x64.hpp"
+#include "code_region.hpp"
+#define SCRIPT_VM_REGEXP_JIT 1
 #endif
 
 namespace script {
@@ -205,6 +209,15 @@ struct Code : NativeMatcher
             releaseCode(span);
     }
 };
+
+/// The context (`Ctx`) and the table of entry offsets, for all of a match. On arm64 two registers that calls keep; x86-64
+/// has none left (rbx, rbp and r12 to r15 hold the state): there the context is also in the slot at the stack's top and
+/// both are written again after each call out (`callOut`).
+#if defined(__aarch64__)
+constexpr Reg kCtx = R21, kTable = R22;
+#else
+constexpr Reg kCtx = R8, kTable = R9;
+#endif
 
 class Compiler
 {
@@ -487,8 +500,18 @@ private:
         known_.push_back(Entry{undo, what});
     }
 
+    /// A call of a helper of the runtime; the registers it may change that this code keeps are as before after it.
+    void callOut(const void* fn)
+    {
+        a_.callAbs(fn);
+#if defined(__x86_64__)
+        a_.mov(kCtx, mem(RSP, 0));
+        a_.movImm(kTable, reinterpret_cast<std::uint64_t>(out_->table.data()));
+#endif
+    }
+
     // ---- pieces ----
-    static Mem ctx(std::size_t offset) { return mem(R21, std::int32_t(offset)); }
+    static Mem ctx(std::size_t offset) { return mem(kCtx, std::int32_t(offset)); }
     void room()
     {
         Later& l = later();
@@ -501,8 +524,8 @@ private:
             a_.mov(ctx(offsetof(Ctx, spill)), RSI);
             a_.mov(ctx(offsetof(Ctx, spill) + 8), RDX);
             a_.mov(ctx(offsetof(Ctx, spill) + 16), RAX);
-            a_.mov(RDI, R21);
-            a_.callAbs(reinterpret_cast<const void*>(&scriptRegexGrow));
+            a_.mov(RDI, kCtx);
+            callOut(reinterpret_cast<const void*>(&scriptRegexGrow));
             a_.aluI32(4, RAX, 0xFF);
             a_.jcc(CE, noMemory_);
             loadState();
@@ -758,7 +781,7 @@ private:
         a_.mov(ctx(offsetof(Ctx, spill) + 8), RDX);
         a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&set));
         a_.mov(RSI, RAX);
-        a_.callAbs(reinterpret_cast<const void*>(&scriptRegexHas));
+        callOut(reinterpret_cast<const void*>(&scriptRegexHas));
         a_.mov(RSI, ctx(offsetof(Ctx, spill)));
         a_.mov(RDX, ctx(offsetof(Ctx, spill) + 8));
         a_.aluI32(4, RAX, 0xFF);
@@ -768,9 +791,9 @@ private:
         room();
         Label& no = fail();
         saveState();
-        a_.mov(RDI, R21);
+        a_.mov(RDI, kCtx);
         a_.movImm(RSI, pc);
-        a_.callAbs(reinterpret_cast<const void*>(&scriptRegexStep));
+        callOut(reinterpret_cast<const void*>(&scriptRegexStep));
         loadState();
         a_.aluI32(4, RAX, 0xFF);
         a_.jcc(CE, no);
@@ -786,13 +809,16 @@ private:
         a_.push(R14);
         a_.push(R15);
         a_.aluI(5, RSP, 8);
-        a_.mov(R21, RDI);
+        a_.mov(kCtx, RDI);
+#if defined(__x86_64__)
+        a_.mov(mem(RSP, 0), RDI);
+#endif
         a_.mov(RBX, ctx(offsetof(Ctx, s)));
         a_.mov32(RBP, ctx(offsetof(Ctx, length)));
         a_.mov(R13, ctx(offsetof(Ctx, regs)));
         a_.mov(R14, ctx(offsetof(Ctx, stack)));
         a_.mov(R15, ctx(offsetof(Ctx, limit)));
-        a_.movImm(R22, reinterpret_cast<std::uint64_t>(out_->table.data()));
+        a_.movImm(kTable, reinterpret_cast<std::uint64_t>(out_->table.data()));
         // At the bottom of the stack: the next place to begin.
         a_.mov32(mem(R14, 0), 0);
         a_.movImm(RCX, n_);
@@ -827,10 +853,10 @@ private:
             Label next, scan, found;
             if (lo == hi && unit2 != ~0u) {
                 // At one place, with the unit after it known: the two are looked for together, as a string's are below.
-                a_.mov(RDI, R21);
+                a_.mov(RDI, kCtx);
                 a_.op32I(0, RSI, R12, std::int32_t(lo));
                 a_.movImm(RDX, std::uint64_t(unit | unit2 << 16));
-                a_.callAbs(reinterpret_cast<const void*>(&scriptRegexFindPair));
+                callOut(reinterpret_cast<const void*>(&scriptRegexFindPair));
                 a_.alu32(7, RAX, RBP);
                 a_.jcc(CAE, none_);
                 a_.op32I(5, R12, RAX, std::int32_t(lo));
@@ -871,10 +897,10 @@ private:
             if (p_.firstUnit >= 0 && unitAhead(&lo0, &hi0, &first, &second) && hi0 == 0 && first == std::uint32_t(p_.firstUnit) &&
                 second != ~0u) {
                 // The program begins with a string: the place where its first two units are.
-                a_.mov(RDI, R21);
+                a_.mov(RDI, kCtx);
                 a_.mov(RSI, R12);
                 a_.movImm(RDX, std::uint64_t(first | second << 16));
-                a_.callAbs(reinterpret_cast<const void*>(&scriptRegexFindPair));
+                callOut(reinterpret_cast<const void*>(&scriptRegexFindPair));
                 a_.mov32(R12, RAX);
                 a_.alu32(7, R12, RBP);
                 a_.jcc(CAE, none_);
@@ -883,10 +909,10 @@ private:
                 needUnit(none_);
                 a_.aluI32(7, RAX, p_.firstUnit);
                 a_.jcc(CE, found);
-                a_.mov(RDI, R21);
+                a_.mov(RDI, kCtx);
                 a_.mov(RSI, R12);
                 a_.movImm(RDX, std::uint64_t(p_.firstUnit));
-                a_.callAbs(reinterpret_cast<const void*>(&scriptRegexFind));
+                callOut(reinterpret_cast<const void*>(&scriptRegexFind));
                 a_.mov32(R12, RAX);
                 a_.alu32(7, R12, RBP);
                 a_.jcc(CAE, none_);
@@ -905,10 +931,10 @@ private:
                     a_.bind(miss);
                     a_.aluI32(0, R12, 1);
                 }
-                a_.mov(RDI, R21);
+                a_.mov(RDI, kCtx);
                 a_.mov(RSI, R12);
                 a_.movImm(RDX, reinterpret_cast<std::uint64_t>(rows));
-                a_.callAbs(reinterpret_cast<const void*>(&scriptRegexFindInRows));
+                callOut(reinterpret_cast<const void*>(&scriptRegexFindInRows));
                 a_.mov32(R12, RAX);
                 a_.alu32(7, R12, RBP);
                 a_.jcc(CAE, none_);
@@ -1241,9 +1267,9 @@ private:
             }
             case OpNegEnd:
                 saveState();
-                a_.mov(RDI, R21);
+                a_.mov(RDI, kCtx);
                 a_.movImm(RSI, pc);
-                a_.callAbs(reinterpret_cast<const void*>(&scriptRegexStep));
+                callOut(reinterpret_cast<const void*>(&scriptRegexStep));
                 loadState();
                 a_.jmp(fail_);
                 known_.clear();
@@ -1444,13 +1470,13 @@ private:
         a_.jcc(CNE, three);
         a_.mov32(R12, mem(R14, -8));
         a_.aluI(5, R14, 8);
-        a_.mov(RAX, mem(R22, RAX, 8));
+        a_.mov(RAX, mem(kTable, RAX, 8));
         a_.jmp(RAX);
         a_.bind(three);
         a_.testI(RAX, std::int32_t(kGreedyCodes));
         a_.jcc(CNE, codes);
         a_.aluI32(4, RAX, std::int32_t(kIndexMask));
-        a_.mov(RAX, mem(R22, RAX, 8));
+        a_.mov(RAX, mem(kTable, RAX, 8));
         a_.jmp(RAX);
         a_.bind(codes);
         {
@@ -1472,7 +1498,7 @@ private:
             a_.jcc(CA, whole);
             a_.aluI32(5, R12, 1);
             a_.bind(whole);
-            a_.mov(RAX, mem(R22, RAX, 8));
+            a_.mov(RAX, mem(kTable, RAX, 8));
             a_.alu32(7, R12, RSI);
             a_.jcc(CE, last);
             a_.mov32(mem(R14, -8), R12);
@@ -1513,7 +1539,7 @@ private:
     const Program& p_;
     const std::vector<std::uint32_t>& code_;
     const std::uint32_t n_;
-    A64 a_;
+    Asm a_;
     std::unique_ptr<Code> out_;
     std::vector<Label> at_;
     std::vector<std::uint8_t> target_;

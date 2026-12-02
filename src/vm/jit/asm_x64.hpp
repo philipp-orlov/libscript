@@ -483,8 +483,35 @@ public:
     static constexpr int kKeptXmm = 0;
     static constexpr int kExtraGpr = 0;
     static constexpr bool kSsaGpr23 = false;
-    void op32(int, Reg, Reg, Reg) {}
-    void op32I(int, Reg, Reg, std::int32_t) {}
+    /// `d = a op v` in 32 bits, as arm64's three-operand forms: the flags as they were for add and sub (lea; the 32-bit
+    /// move then zero-extends, as a write of a W register does), changed for the others.
+    void op32I(int op, Reg d, Reg a, std::int32_t v)
+    {
+        if (op == 0 || (op == 5 && v != INT32_MIN)) {
+            lea(d, mem(a, op == 0 ? v : -v));
+            mov32(d, d);
+            return;
+        }
+        if (d != a)
+            mov32(d, a);
+        aluI32(op, d, v);
+    }
+    /// `d = a op b` in 32 bits (add, or, and, sub, xor); the flags changed.
+    void op32(int op, Reg d, Reg a, Reg b)
+    {
+        if (d == b && d != a) {
+            if (op != 5) {
+                alu32(op, d, a);  // the others commute
+                return;
+            }
+            neg32(d);
+            alu32(0, d, a);
+            return;
+        }
+        if (d != a)
+            mov32(d, a);
+        alu32(op, d, b);
+    }
     void shift32I(int, Reg, Reg, int) {}
     void shift32(int, Reg, Reg, Reg) {}
     void mul32(Reg, Reg, Reg) {}
@@ -498,6 +525,8 @@ public:
     void abiLeave() {}
     /// Whether the code cannot be used; never, here.
     bool failed() const noexcept { return false; }
+    /// (A rel32 reaches all of any buffer this makes.)
+    bool outOfReach() const noexcept { return false; }
     static bool& longBranchDefault() noexcept
     {
         static thread_local bool on = false;

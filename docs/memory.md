@@ -250,7 +250,7 @@ options.cycles     = script::Context::Options::Cycles::Manual;   // or Auto (the
   `memoryLimit` is found crossed, and when a call from the host returns with no
   script running. `Deferred` runs compiled code faster. A dead cell is freed
   later, and a generator keeps what its registers held at its last suspension
-  until the next one. On x86-64, `Deferred` manages memory as `Counted` does.
+  until the next one.
   With `Deferred`, new plain objects that compiled code makes are young: they hold
   no counts and are not in `liveObjects` until a scan finds them alive. A scan
   frees the young cells that nothing holds. `stats()` adds the young cells that

@@ -142,10 +142,10 @@ compiled code makes are young: they hold no counts, and a scan frees the dead on
 
 On arm64 and x86-64 Linux, a function that keeps running is compiled by a baseline
 compiler that works on the interpreter's frame, instruction by instruction. Then an
-optimizing compiler compiles it again: on arm64 the SSA tier, on x86-64 (and on arm64
-for what the SSA tier refuses) a template tier. Both keep int32 and double values in
+optimizing compiler compiles it again: the SSA tier, and a template tier for what the
+SSA tier refuses. Both keep int32 and double values in
 machine registers and guard what they assumed, so that a failed guard goes back to the
-baseline code at that instruction. On arm64, hot regular expressions get native
+baseline code at that instruction. Hot regular expressions get native
 matchers. [vm-core.md](vm-core.md) is the full account, with the speed against
 JavaScriptCore on JetStream 3.
 

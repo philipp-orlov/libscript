@@ -5864,6 +5864,13 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
     usePos_.assign(n_, 0);
     std::vector<std::pair<std::int32_t, std::int32_t>> blockPos(nb, {-1, -1});
     std::vector<std::vector<std::int32_t>> uses(nv);
+    // A value a later read was replaced by (`ssaLoadElim`) is needed from where it is made, whether or not the register
+    // it was read into lives on: without this its interval starts at that read, and the register is free to be given to
+    // another value in between.
+    std::vector<std::uint8_t> reread(nv, 0);
+    for (std::uint32_t i = 0; i < n_; ++i)
+        if (elim_[i] && g.defBase[i] != ssa::kNone && g.defBase[i] < nv)
+            reread[g.defBase[i]] = 1;
     for (std::uint32_t b = 1; b < nb; ++b) {
         const ssa::Block& bl = g.blocks[b];
         if (!bl.reached)
@@ -5906,7 +5913,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             for (std::size_t w = 0; w < e.wr.size(); ++w) {
                 const std::uint32_t v = g.defBase[i] + std::uint32_t(w);
                 name_[e.wr[w]] = v;
-                if (ssa::bitTest(liveAfter[b][k], e.wr[w]))
+                if (ssa::bitTest(liveAfter[b][k], e.wr[w]) || reread[v])
                     touch(v, def);
             }
             const Op op = in.opcode();

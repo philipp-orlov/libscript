@@ -96,12 +96,8 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
         ctx.options.freeBudget = std::size_t(std::atoi(t));
 #endif
 
-    // Frames without counts. Compiled code for x86-64 has the paths but has not been run with them: there, `Deferred`
-    // manages memory as `Counted` does.
+    // Frames without counts.
     deferred = ctx.options.memory == Context::Options::Memory::Deferred;
-#if !defined(__aarch64__)
-    deferred = false;
-#endif
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     // Testing: the mode of every context that does not ask for `Counted`, and the zero-count table's least limit (0: every
     // allocation scans).

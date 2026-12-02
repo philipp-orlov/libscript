@@ -6,6 +6,8 @@
 // src/dyn/builtins (ls-jsc.md, 9.4) one file at a time.
 #if defined(__aarch64__)
 #include <arm_neon.h>
+#elif defined(__x86_64__)
+#include <emmintrin.h>
 #endif
 #include <algorithm>
 #include <charconv>
@@ -2522,6 +2524,28 @@ std::size_t jsonPlainRun(const char16_t* s, std::size_t n, char16_t* to)
             return n;
         }
     }
+#elif defined(__x86_64__)
+    // Below 0x20 is no bit above the low five; a surrogate has 11011 in its top five bits.
+    const __m128i notLow = _mm_set1_epi16(std::int16_t(0xFFE0)), zero = _mm_setzero_si128(), quote = _mm_set1_epi16(u'"'),
+                  slash = _mm_set1_epi16(u'\\'), high = _mm_set1_epi16(std::int16_t(0xF800)), surrogate = _mm_set1_epi16(std::int16_t(0xD800));
+    auto odd = [&](__m128i c) {
+        return _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi16(_mm_and_si128(c, notLow), zero), _mm_cmpeq_epi16(c, quote)),
+                            _mm_or_si128(_mm_cmpeq_epi16(c, slash), _mm_cmpeq_epi16(_mm_and_si128(c, high), surrogate)));
+    };
+    for (; i + 8 <= n; i += 8) {
+        const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s + i));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(to + i), c);
+        if (_mm_movemask_epi8(odd(c)))
+            break;
+    }
+    // The last units, fewer than eight, with the ones before them: eight that end where the text ends.
+    if (i < n && i + 8 > n && n >= 8) {
+        const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s + n - 8));
+        if (!_mm_movemask_epi8(odd(c))) {
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(to + n - 8), c);
+            return n;
+        }
+    }
 #endif
     for (; i < n; ++i) {
         const char16_t c = s[i];
@@ -3311,6 +3335,20 @@ NATIVE(jsonStringify)
                 vst1q_u8(bytes + i, vuzp1q_u8(vreinterpretq_u8_u16(a), vreinterpretq_u8_u16(b)));
             }
             high = vmaxvq_u16(seen);
+#elif defined(__x86_64__)
+            // The low byte of each unit, as the loop below takes it; the units' bits together tell whether that loses any.
+            const __m128i low = _mm_set1_epi16(0xFF);
+            __m128i seen = _mm_setzero_si128();
+            for (; i + 16 <= end; i += 16) {
+                const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i));
+                const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + 8));
+                seen = _mm_or_si128(seen, _mm_or_si128(a, b));
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(bytes + i), _mm_packus_epi16(_mm_and_si128(a, low), _mm_and_si128(b, low)));
+            }
+            seen = _mm_or_si128(seen, _mm_srli_si128(seen, 8));
+            seen = _mm_or_si128(seen, _mm_srli_si128(seen, 4));
+            seen = _mm_or_si128(seen, _mm_srli_si128(seen, 2));
+            high = std::uint32_t(_mm_cvtsi128_si32(seen)) & 0xFFFF;
 #endif
             for (; i < end; ++i) {
                 high |= p[i];
@@ -3380,6 +3418,19 @@ struct JsonReader
             const std::uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(odd, 4)), 0);
             if (mask)
                 return k + (std::size_t(__builtin_ctzll(mask)) >> 3);
+        }
+#elif defined(__x86_64__)
+        // Below 0x20 is no bit above the low five.
+        const __m128i notLow = _mm_set1_epi16(std::int16_t(0xFFE0)), zero = _mm_setzero_si128(), quote = _mm_set1_epi16(u'"'),
+                      slash = _mm_set1_epi16(u'\\');
+        for (; k + 8 <= n; k += 8) {
+            const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + k));
+            const __m128i odd = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi16(_mm_and_si128(c, notLow), zero), _mm_cmpeq_epi16(c, quote)),
+                                             _mm_cmpeq_epi16(c, slash));
+            // Two bits of each unit, side by side: the first set one tells which unit.
+            const unsigned mask = unsigned(_mm_movemask_epi8(odd));
+            if (mask)
+                return k + (std::size_t(__builtin_ctz(mask)) >> 1);
         }
 #endif
         while (k < n && p[k] != u'"' && p[k] != u'\\' && p[k] >= 0x20)

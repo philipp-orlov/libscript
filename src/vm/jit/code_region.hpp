@@ -29,6 +29,8 @@ void releaseCode(const CodeSpan& span) noexcept;
 /// is told).
 /// Writes the instruction at `rx`, in code committed before.
 void patchCode(std::uint8_t* rx, std::uint32_t word) noexcept;
+/// Writes over the place `at` (`Asm::patchSite`), in code committed before, a jump to `to`.
+void patchJump(std::uint8_t* at, const std::uint8_t* to) noexcept;
 void commitCode(const CodeSpan& span, const void* code, std::size_t bytes) noexcept;
 /// Bytes of code space in use.
 std::size_t codeInUse() noexcept;

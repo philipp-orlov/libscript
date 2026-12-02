@@ -675,7 +675,7 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
 {
     const LoopGuards& lg = loopGuards_[to];
     if (lg.ints.empty() && lg.arrays.empty() && lg.typed.empty() && lg.intParams.empty() && lg.globals.empty() &&
-        lg.kinds.empty())
+        lg.kinds.empty() && lg.shapes.empty())
         return;
     const ssa::Block& tb = ssa_->blocks[to];
     const ssa::Bits live = liveBefore_;
@@ -729,6 +729,18 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
             a_.jcc(CNE, *otherKind);
             ssaKnow(k.first, std::uint8_t(kVObj | k.second));
         }
+    for (const auto& [v, shape] : lg.shapes)
+        if (vShape_[v] != shape) {
+            if (!otherKind) {
+                ssaExits_.push_back(SsaExit{tb.start, name_, frame_, tb.liveIn, Label{}, 7});
+                otherKind = &ssaExits_.back().label;
+            }
+            loadValue(v, RAX);
+            needCellV(v, RAX, *otherKind);
+            a_.cmpI32(mem(RAX, 0), std::int32_t(shape));
+            a_.jcc(CNE, *otherKind);
+            ssaKnow(v, kVObj, shape);
+        }
 }
 
 /// Whether the code of block `to` comes right after that of `from`.
@@ -759,6 +771,67 @@ bool Baseline::ssaPlainEdge(std::uint32_t from, std::uint32_t to) const
             d.reg = -1;  // (its register is for where it is read: `Keep`)
         if (a.isConst || a.rep != d.rep || a.reg != d.reg || a.slot != d.slot)
             return false;
+    }
+    return true;
+}
+
+/// A way back to a loop's head that moves nothing (the phis' values are where the head has them, and the frame is as the
+/// head takes it): one jump, when the place for the interrupt jump is at the head (`Asm::kPollAtHead`).
+bool Baseline::ssaPlainBackEdge(std::uint32_t from, std::uint32_t to) const
+{
+    const ssa::Block& tb = ssa_->blocks[to];
+    if (to > from || !tb.loopHeader || !ssaPollAtHead())
+        return false;
+    for (unsigned r = 0; r < code_->nregs; ++r)
+        if (headerFrame_[to][r] != ssa::kNone && frame_[r] != headerFrame_[to][r])
+            return false;
+    std::size_t k = 0;
+    while (k < tb.preds.size() && tb.preds[k] != from)
+        ++k;
+    for (std::uint32_t p : tb.phis) {
+        const std::uint32_t src = ssa_->values[p].in[k];
+        if (src == p || !hasLoc(p))
+            continue;
+        const SVal& a = sval_[src];
+        SVal d = sval_[p];
+        if (d.slot >= 0)
+            d.reg = -1;  // (as `ssaEdgeMoves` writes it)
+        if (a.isConst || a.rep != d.rep || a.reg != d.reg || a.slot != d.slot)
+            return false;
+    }
+    return true;
+}
+
+/// Whether no instruction of the loop at `h` can change the shape of an object: all made here, and each of a kind that
+/// writes no property and runs no other code.
+bool Baseline::ssaLoopKeepsShapes(std::uint32_t h) const
+{
+    const ssa::Block& hb = ssa_->blocks[h];
+    for (std::uint32_t i = hb.start; i < hb.loopEnd && i < n_; i = opt::nextOf(*code_, i)) {
+        if (!native_[i])
+            return false;
+        switch (code_->code[i].opcode()) {
+        case Op::GetProp:
+        case Op::GetElem:
+            if (ssaColdRead(i))
+                return false;  // (it may call a getter)
+            break;
+        case Op::Nop: case Op::Cache: case Op::Mov: case Op::LoadK: case Op::LoadInt: case Op::LoadUndef: case Op::LoadNull:
+        case Op::LoadTrue: case Op::LoadFalse: case Op::LoadHole: case Op::LoadUninit: case Op::CheckInit: case Op::GetGlobal:
+        case Op::GetBox: case Op::GetUpval: case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod:
+        case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr: case Op::UShr: case Op::Lt: case Op::Le:
+        case Op::Gt: case Op::Ge: case Op::StrictEq: case Op::StrictNe: case Op::AddI: case Op::SubI: case Op::MulI:
+        case Op::ModI: case Op::BitAndI: case Op::BitOrI: case Op::BitXorI: case Op::ShlI: case Op::ShrI: case Op::UShrI:
+        case Op::Neg: case Op::ToNumber: case Op::ToNumeric: case Op::Not: case Op::BitNot: case Op::Inc: case Op::Dec:
+        case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
+        case Op::JNotUndefined: case Op::JHole: case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt:
+        case Op::JNotLe: case Op::JNotGt: case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JLtI: case Op::JLeI:
+        case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI:
+        case Op::JStrictNeI: case Op::JStrictEqI:
+            break;
+        default:
+            return false;
+        }
     }
     return true;
 }
@@ -800,7 +873,11 @@ void Baseline::ssaEdge(std::uint32_t from, std::uint32_t to, bool last)
         ssaEdgeMoves(from, to);
         a_.jmp(blockLabel_[to]);
     };
-    if (Asm::kPatches && !*vm_.interruptSet) {
+    if (ssaPollAtHead()) {
+        finish();  // (the place is at the head)
+        return;
+    }
+    if (Asm::kPatchesPoll && !*vm_.interruptSet) {
         // The host has no interrupt handler: no look at its flag. When it sets one, a jump is written over the
         // instruction that comes next (`VM::interruptArmed`): out to the baseline code at the loop's head, which counts
         // down to the handler, and this code makes way for code that looks (exit kind 7).
@@ -808,7 +885,7 @@ void Baseline::ssaEdge(std::uint32_t from, std::uint32_t to, bool last)
         ssaExits_.back().kind = 7;
         if (!epochSites_.empty() && epochSites_.back().first == a_.here())
             a_.nop();  // (that instruction is an epoch check's)
-        pollSites_.emplace_back(a_.here(), &ssaExits_.back().label);
+        pollSites_.emplace_back(a_.patchSite(), &ssaExits_.back().label);
         finish();
         return;
     }
@@ -1185,12 +1262,20 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         ssaEnterBlock(b);
         ssaResetFacts();
         {
-            // What every edge in knows (a loop's head: not the shapes, which its body may change).
+            // What every edge in knows (a loop's head: not the shapes, which its body may change, unless it changes none:
+            // then those of values made before the loop hold all through it).
+            const bool keepShapes = bl.loopHeader && ssaLoopKeepsShapes(b);
+            auto madeBefore = [&](std::uint32_t v) {
+                const ssa::Value& sv = g.values[v];
+                return sv.kind == ssa::Value::Entry ||
+                       (sv.kind == ssa::Value::Def && (sv.at < bl.start || sv.at >= bl.loopEnd)) ||
+                       (sv.kind == ssa::Value::Phi && (g.blocks[sv.at].start < bl.start || g.blocks[sv.at].start >= bl.loopEnd));
+            };
             const std::vector<EdgeState>& ins = edgeIn_[b];
             if (!ins.empty())
                 for (const Fact& f : ins[0].facts) {
                     std::uint8_t bits = f.bits;
-                    std::uint32_t shape = bl.loopHeader ? 0 : f.shape;
+                    std::uint32_t shape = !bl.loopHeader || (keepShapes && madeBefore(f.v)) ? f.shape : 0;
                     for (std::size_t e = 1; e < ins.size() && (bits || shape); ++e) {
                         auto it = std::lower_bound(ins[e].facts.begin(), ins[e].facts.end(), f.v,
                                                    [](const Fact& x, std::uint32_t v) { return x.v < v; });
@@ -1214,6 +1299,14 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 }
             if (bl.loopHeader)
                 headerFacts_[b] = ssaFacts();
+        }
+        if (bl.loopHeader && ssaPollAtHead()) {
+            // The host has no interrupt handler: no look at its flag. When it sets one, a jump is written over this place
+            // (`VM::interruptArmed`): out to the baseline code at the loop's head, which counts down to the handler, and
+            // this code makes way for code that looks (exit kind 7).
+            ssaExits_.push_back(SsaExit{bl.start, name_, frame_, bl.liveIn, Label{}});
+            ssaExits_.back().kind = 7;
+            pollSites_.emplace_back(a_.patchSite(), &ssaExits_.back().label);
         }
         std::size_t k = 0;
         bool ended = false;
@@ -2286,6 +2379,16 @@ void Baseline::ssaCondEdges(std::uint32_t b, Cond taken, bool last)
 {
     const ssa::Block& bl = ssa_->blocks[b];
     const std::uint32_t s0 = bl.succs[0], s1 = bl.succs[1];
+    if (s0 != s1 && ssaPlainBackEdge(b, s1)) {
+        a_.jcc(taken, blockLabel_[s1]);
+        ssaEdge(b, s0, last);
+        return;
+    }
+    if (s0 != s1 && ssaPlainBackEdge(b, s0)) {
+        a_.jcc(Cond(std::uint8_t(taken) ^ 1), blockLabel_[s0]);
+        ssaEdge(b, s1, last);
+        return;
+    }
     if (s0 != s1 && ssaPlainEdge(b, s1)) {
         a_.jcc(taken, blockLabel_[s1]);
         ssaTakePlainEdge(s1);
@@ -4541,7 +4644,7 @@ void Baseline::ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow)
     // (The frame record is past the top until the top moves: written early, it frees rax and rcx.)
     a_.mov(mem(RSI, kFrameCode), RCX);
     a_.mov(mem(RSI, kFrameFn), RAX);
-    if (Asm::kPatches && !*vm_.interruptSet) {
+    if (Asm::kPatchesPoll && !*vm_.interruptSet) {
         // The host has no interrupt handler: the call counts nothing down (a load and a store of one word on each
         // call). When the host sets one, a jump out is written over the instruction that comes next
         // (`VM::interruptArmed`, as at a loop's back edge): the call is made by the interpreter, and this code makes
@@ -4551,7 +4654,7 @@ void Baseline::ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow)
         if ((!epochSites_.empty() && epochSites_.back().first == a_.here()) ||
             (!pollSites_.empty() && pollSites_.back().first == a_.here()))
             a_.nop();  // (that instruction is another site's)
-        pollSites_.emplace_back(a_.here(), &ssaExits_.back().label);
+        pollSites_.emplace_back(a_.patchSite(), &ssaExits_.back().label);
     } else {
         a_.mov32(RAX, mem(R12, kVmTicks));
         a_.aluI32(5, RAX, 1);
@@ -5968,6 +6071,27 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 loopGuards_[h].kinds.push_back(k);
         if (!loopGuards_[h].kinds.empty())
             kindLoops_.push_back(h);
+        if (!ssaLoopKeepsShapes(h))
+            continue;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> shapes;
+        for (std::uint32_t i = hb.start; i < hb.loopEnd; i = opt::nextOf(*code_, i)) {
+            if (code_->code[i].opcode() != Op::GetProp || sval_[g.defBase[i]].isConst)
+                continue;
+            const unsigned r = code_->code[i].b;
+            const std::uint32_t v = hb.nameIn[r];
+            if (v == ssa::kNone || ssa::bitTest(g.loopWrites[h], r) || sval_[v].isConst)
+                continue;
+            const std::vector<ReadEntry> es = ssaReadEntries(i);
+            const std::uint32_t shape = es.size() == 1 && !es[0].absent && !es[0].view ? es[0].shape : 0;
+            auto it = std::find_if(shapes.begin(), shapes.end(), [&](const auto& s) { return s.first == v; });
+            if (it == shapes.end())
+                shapes.emplace_back(v, shape);
+            else if (it->second != shape)
+                it->second = 0;
+        }
+        for (const auto& s : shapes)
+            if (s.second)
+                loopGuards_[h].shapes.push_back(s);
     }
     for (std::uint32_t h = 1; h < nb && ssaOn_ >= 2; ++h) {
         const ssa::Block& hb = g.blocks[h];

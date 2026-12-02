@@ -3992,6 +3992,9 @@ private:
         /// Arrays of int32s or of doubles whose kind is checked on the way in. The loop's code reaches the runtime by its
         /// cold paths only, and each checks them again after its call (`emitColdPaths`).
         std::vector<KindGuard> kinds;
+        /// Objects the loop reads a property of in one shape and does not replace, in a loop that changes no shape
+        /// (`ssaLoopKeepsShapes`): the shape is checked once on the way in, and the reads in the loop check nothing.
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> shapes;
     };
     std::vector<std::uint8_t> ssaHoisted_;  ///< per instruction: a `GetGlobal` read before its loop
     /// The read of global `i` into its value's place; `bad` when the global object has changed (`ssaGetGlobal`).
@@ -4069,6 +4072,9 @@ private:
     void ssaStepJump(std::uint32_t b, std::uint32_t i);
     void ssaEdge(std::uint32_t from, std::uint32_t to, bool last = false);
     bool ssaPlainEdge(std::uint32_t from, std::uint32_t to) const;
+    bool ssaPlainBackEdge(std::uint32_t from, std::uint32_t to) const;
+    bool ssaLoopKeepsShapes(std::uint32_t h) const;
+    bool ssaPollAtHead() const noexcept { return Asm::kPollAtHead && Asm::kPatchesPoll && !*vm_.interruptSet; }
     void ssaTakePlainEdge(std::uint32_t to);
     bool ssaNextBlock(std::uint32_t from, std::uint32_t to) const;
     void ssaEdgeMoves(std::uint32_t from, std::uint32_t to);

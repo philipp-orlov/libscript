@@ -536,15 +536,33 @@ bool writesUpvalues(const CodeBlock& c)
             return true;
     return false;
 }
+
+/// Whether a function has a `throw` of its own.
+bool throws(const CodeBlock& code)
+{
+    for (std::uint32_t i = 0; i < code.code.size(); i = opt::nextOf(code, i))
+        if (code.code[i].opcode() == Op::Throw)
+            return true;
+    return false;
+}
 }  // namespace
 
 bool preferTier2(const CodeBlock& code, const VM& vm, const char** why)
 {
-    // Which rules apply (a debug mask: 1 recursion, 2 tiny callees, 4 fields). Recursion run in place by `selfInline` is
-    // the SSA tier's too: tier 2 took it with borrowed frames, earley-boyer +2.6% over the SSA code.
+    // A call the SSA code makes costs more on x86-64, which has no stubs to share its work (`Asm::kStubs`): there, every
+    // tiny callee in a loop that does not throw goes to tier 2, which runs it in place (method calls: 5.2 ns a call in the
+    // SSA code, 2.4 in tier 2; a throw is slower there, 32 ms against 77 for throw_catch), and so does recursion run in
+    // place (fib_calls: 108 ms against 74). On arm64 only a callee that keeps state does.
+#if defined(__x86_64__)
+    constexpr bool kCallsCostMore = true;
+#else
+    constexpr bool kCallsCostMore = false;
+#endif
+    // Which rules apply (a debug mask: 1 recursion, 2 tiny callees, 4 fields). On arm64, recursion run in place by
+    // `selfInline` is the SSA tier's too: tier 2 took it with borrowed frames, earley-boyer +2.6% over the SSA code.
     static const int rules = [] {
         const char* e = std::getenv("SSA_PREFER");
-        return e ? std::atoi(e) : 6;
+        return e ? std::atoi(e) : kCallsCostMore ? 7 : 6;
     }();
     if (code.flags & CodeBlock::kBuiltin)
         return false;  // (its callee is whatever the program gives it: nothing to run in place)
@@ -574,7 +592,7 @@ bool preferTier2(const CodeBlock& code, const VM& vm, const char** why)
                 if (op == Op::Call && i < code.callProf.size() && code.callProf[i])
                     if (const CodeBlock* C = vm.codeByUid(code.callProf[i]);
                         (rules & 2) && C && C != &code &&
-                        C->code.size() <= 20 && writesUpvalues(*C)) {
+                        C->code.size() <= 20 && (writesUpvalues(*C) || (kCallsCostMore && !throws(*C)))) {
                         *why = "tiny callee in a loop";
                         return true;
                     }

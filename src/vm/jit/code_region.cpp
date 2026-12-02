@@ -180,6 +180,28 @@ void patchCode(std::uint8_t* rx, std::uint32_t word) noexcept
     commitCode(CodeSpan{r.rw + (rx - r.rx), rx, 4}, &word, 4);
 }
 
+void patchJump(std::uint8_t* at, const std::uint8_t* to) noexcept
+{
+#if defined(__aarch64__)
+    patchCode(at, 0x14000000u | ((std::uint32_t(std::int32_t(to - at) >> 2)) & 0x03FFFFFFu));
+#else
+    // jmp rel32 over the five bytes of nop, in one store of the aligned word that holds them: code running elsewhere sees
+    // the nop or the jump, never part of either.
+    Region& r = region();
+    const auto word = reinterpret_cast<std::uintptr_t>(at) & ~std::uintptr_t(7);
+    const std::size_t off = reinterpret_cast<std::uintptr_t>(at) - word;
+    auto* rw = reinterpret_cast<std::uint64_t*>(r.rw + (reinterpret_cast<std::uint8_t*>(word) - r.rx));
+    std::uint8_t bytes[8];
+    std::memcpy(bytes, rw, 8);
+    const std::int32_t rel = std::int32_t(to - (at + 5));
+    bytes[off] = 0xE9;
+    std::memcpy(bytes + off + 1, &rel, 4);
+    std::uint64_t value;
+    std::memcpy(&value, bytes, 8);
+    __atomic_store_n(rw, value, __ATOMIC_RELEASE);
+#endif
+}
+
 std::size_t codeInUse() noexcept
 {
     Region& r = region();
@@ -193,6 +215,7 @@ CodeSpan allocateCode(std::size_t) noexcept { return {}; }
 void releaseCode(const CodeSpan&) noexcept {}
 void commitCode(const CodeSpan&, const void*, std::size_t) noexcept {}
 void patchCode(std::uint8_t*, std::uint32_t) noexcept {}
+void patchJump(std::uint8_t*, const std::uint8_t*) noexcept {}
 std::size_t codeInUse() noexcept { return 0; }
 
 #endif

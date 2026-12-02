@@ -1328,6 +1328,10 @@ public:
     }
     /// Whether code made before may be changed (`patchCode`): a jump over an instruction.
     static constexpr bool kPatches = true;
+    static constexpr bool kPatchesPoll = true;
+    static constexpr bool kPollAtHead = false;
+    /// The place a jump may be written over: the instruction that comes next.
+    std::int32_t patchSite() const noexcept { return here(); }
     /// An index register may hold anything in its high half (`Mem::low`).
     static constexpr bool kLowIndex = true;
     static constexpr bool kStubs = true;

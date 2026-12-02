@@ -423,7 +423,29 @@ public:
         pop(a);
     }
     void nop() {}
+    /// Whether code made before may be changed at its epoch checks: no, those compare the VM's epoch here (compiled code
+    /// has no register free to call `VM::epochMoved` through, `kStubs`).
     static constexpr bool kPatches = false;
+    /// Whether a look at the host's interrupt flag may be left out until the host sets a handler, a jump then written over
+    /// the place (`VM::interruptArmed`): yes.
+    static constexpr bool kPatchesPoll = true;
+    /// Where a loop's place for that jump is: at its head, so that a way round the loop that moves nothing is one jump
+    /// back (the nop is not a jump of its own, as arm64's place is).
+    static constexpr bool kPollAtHead = true;
+    /// The place such a jump may be written over: five bytes of nop, inside one aligned eight-byte word so that one store
+    /// writes the jump whole (`jit::patchJump`).
+    std::int32_t patchSite()
+    {
+        while ((here() & 7) > 3)
+            b(0x90);
+        const std::int32_t at = here();
+        b(0x0F);
+        b(0x1F);
+        b(0x44);
+        b(0x00);
+        b(0x00);
+        return at;
+    }
     static constexpr bool kLowIndex = false;
     void callStub(const void*) {}
     static constexpr bool kStubs = false;  ///< (no register is free to call one through)

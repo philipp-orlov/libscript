@@ -622,7 +622,7 @@ namespace {
 void patchSites(std::uint8_t* rx, const std::vector<std::pair<std::uint32_t, std::uint32_t>>& sites) noexcept
 {
     for (const auto& [at, to] : sites)
-        jit::patchCode(rx + at, 0x14000000u | ((std::uint32_t(std::int32_t(to - at) >> 2)) & 0x03FFFFFFu));
+        jit::patchJump(rx + at, rx + to);
 }
 
 void patchEpochSites(Tier2Code* t) noexcept

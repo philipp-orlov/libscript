@@ -192,8 +192,8 @@ middle third of the run, 68.8 MiB in the last, with a fitted trend that points s
 
 Two engines share one heap. C#, C and C++ compile to typed bytecode with arm64 and x86-64 back ends. TypeScript,
 JavaScript and Python run on the vm core: NaN-boxed values, shapes and inline caches, a register interpreter and two
-compilers. The optimizing tier is tuned on arm64 Linux; x86-64 runs the baseline tier and an earlier optimizer, and
-other platforms interpret. The one dependency is [libcore](https://github.com/philipp-orlov/libcore).
+compilers. The optimizing tier is tuned on arm64 Linux; x86-64 runs the baseline tier and an earlier optimizer, on Linux and
+on Windows, and other platforms interpret. The one dependency is [libcore](https://github.com/philipp-orlov/libcore).
 
 ## 🔧 Build it
 
@@ -221,6 +221,11 @@ target_link_libraries(my_app PRIVATE script::script)
 ```
 
 Or install both and use `find_package(script REQUIRED)`.
+
+On Windows, build with clang-cl (`-DCMAKE_CXX_COMPILER=clang-cl`): MSVC's own compiler has no computed goto and no
+`__int128`. The code the JIT writes keeps the System V calling convention there, so it is the code of Linux x64. The
+TypeScript and JavaScript engine has been built and run on Windows x64, in pechka; the C#, C and C++ front ends have
+not been built there.
 
 <details>
 <summary><b>All build options</b></summary>

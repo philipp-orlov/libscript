@@ -197,9 +197,11 @@ earlier optimizer, on Linux and on Windows, and other platforms interpret. The o
 
 ## 🔧 Build it
 
+libcore is a git submodule in `deps/`. To build against another checkout of it, set `SCRIPT_LIBCORE_DIR`.
+
 ```bash
-git clone https://github.com/philipp-orlov/libcore
 git clone https://github.com/philipp-orlov/libscript
+git -C libscript submodule update --init
 cmake -S libscript -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
@@ -213,7 +215,7 @@ libscript/tools/pgo-train.sh build/tools/libscript
 cmake -S libscript -B build -DSCRIPT_PGO=use && cmake --build build -j
 ```
 
-Use it from your own project, with the two checkouts side by side:
+Use it from your own project, with its submodule checked out:
 
 ```cmake
 add_subdirectory(libscript)
@@ -249,7 +251,7 @@ view to write and one to run, which the hardened runtime refuses. It leaves the 
 | `SCRIPT_BUILD_EXAMPLES` | ON | the examples |
 | `SCRIPT_BUILD_TOOLS` | ON | the `libscript` command line |
 | `SCRIPT_BUILD_BENCHMARKS` | OFF | `bench/`: cost per round, and the long soak |
-| `SCRIPT_LIBCORE_DIR` | `../libcore` | a libcore checkout; empty: `find_package(libcore)` |
+| `SCRIPT_LIBCORE_DIR` | `deps/libcore` | a libcore checkout; empty: `find_package(libcore)` |
 | `SCRIPT_BUILD_SHARED` | OFF | a shared library instead of a static one |
 | `SCRIPT_ENABLE_ASAN` | OFF | address and undefined-behaviour sanitizers |
 | `SCRIPT_WARNINGS_AS_ERRORS` | OFF | `-Werror` / `/WX` |

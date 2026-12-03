@@ -95,13 +95,16 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 # ---- libcore ------------------------------------------------------------------
-# The allocators, the Unicode and number conversions, the page protection and the build flags are libcore's: a sibling
-# checkout by default, or an installed package with -DSCRIPT_LIBCORE_DIR="".
+# The allocators, the Unicode and number conversions, the page protection and the build flags are libcore's: the git
+# submodule in deps/ by default, or an installed package with -DSCRIPT_LIBCORE_DIR="".
 if(SCRIPT_ENABLE_ASAN AND NOT MSVC)
     set(CORE_SANITIZE "address,undefined" CACHE STRING "" FORCE)
 endif()
-set(SCRIPT_LIBCORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../libcore" CACHE PATH "Path to a libcore checkout; empty: find_package(libcore)")
+set(SCRIPT_LIBCORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps/libcore" CACHE PATH "Source directory of libcore; empty: find_package(libcore)")
 if(SCRIPT_LIBCORE_DIR)
+    if(NOT EXISTS "${SCRIPT_LIBCORE_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR "${SCRIPT_LIBCORE_DIR} is empty. Run: git submodule update --init")
+    endif()
     list(APPEND CMAKE_MODULE_PATH "${SCRIPT_LIBCORE_DIR}/buildkit/cmake")
     include(CoreSanitize)   # before libcore, so that it builds with the same sanitizers
     if(NOT TARGET core::mem)

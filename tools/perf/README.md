@@ -70,6 +70,8 @@ WARNING: Do not build while a gate or a timing runs. The gate reads the binaries
   (n: in place, g: generic, e: eliminated); `t2prof.sh NAME DIR` uses them.
 - `SCRIPT_VM_CODEDUMP=DIR` writes each compiled function (`t1-*` baseline, `t2-*` optimized).
 - On arm64, `perf annotate` puts a load's miss on the next instruction.
+- `pcprof.py` reads the names from the binary as it is now. Report before you build again, or the names of the runtime's
+  functions are wrong.
 - To find how often something happens, add a temporary counter that prints at exit, and remove it before the commit.
   `SCRIPT_CENSUS=1` prints the counters that are in the tree (why code enters the runtime; collections, scans, young cells
   made and kept, cells that `allocCell` made).

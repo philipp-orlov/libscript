@@ -4013,7 +4013,12 @@ private:
     void ssaEqualEdges(std::uint32_t b, bool eqTaken, Emit emit);
     bool intConst(std::uint32_t v) const { return sval_[v].isConst && JSValue::raw(sval_[v].bits).isInt32(); }
     bool ssaTypeOf(std::uint32_t i);
-    bool ssaTypeofNumber(std::uint32_t i) const;
+    bool ssaTypeofNumber(std::uint32_t i);
+    /// Per `typeof`: whether this compile takes it for "number" (1) or not (2), decided once; 0: not asked yet.
+    std::vector<std::uint8_t> typeofTaken_;
+    /// Per block: the one way its conditional jump takes, decided before the code runs (`ssa::build`); -1: either.
+    std::vector<std::int8_t> ssaWay_;
+    bool ssaDecide(const ssa::Graph& g);
     void ssaTypeofGuard(std::uint32_t i);
     bool ssaConstStrings(std::uint32_t va, std::uint32_t vb, bool* same) const;
     bool ssaTypeofConst(std::uint32_t va, std::uint32_t vb, std::uint32_t* v, std::uint64_t* bits);

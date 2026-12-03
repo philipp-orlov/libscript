@@ -1117,7 +1117,19 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         if (g.blocks[b].reached)
             liveAfter[b] = g.liveAfter(*code_, b);
     elim_.assign(n_, 0);
+    typeofTaken_.assign(n_, 0);
+    ssaWay_.assign(nb, -1);
     initValues();
+    // Tests decided now (`ssaDecide`): the graph again without the ways they do not take, so that nothing is planned for
+    // code that never runs. One round may decide more (a join with one way in is that way's value).
+    for (int round = 0; round < 3 && ssaOn_ >= 2 && ssaDecide(g); ++round) {
+        g = ssa::build(*code_, &ssaWay_);
+        if (!g.ok || g.blocks.size() != nb)
+            return fail();
+        for (std::uint32_t b = 1; b < nb; ++b)
+            liveAfter[b] = g.blocks[b].reached ? g.liveAfter(*code_, b) : std::vector<ssa::Bits>{};
+        initValues();
+    }
     if (!ssaPlan(liveAfter))
         return fail();
     lirGone_.assign(n_, 0);
@@ -1132,7 +1144,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             for (std::uint32_t i = 0; i < n_ && ok; ++i)
                 ok = !before[i] || native_[i];
             if (!ok) {
-                g = ssa::build(*code_);
+                g = ssa::build(*code_, &ssaWay_);
                 elim_.assign(n_, 0);
                 lirGone_.assign(n_, 0);
                 lirChecked_.assign(n_, 0);
@@ -1348,7 +1360,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     ssa::bitSet(liveBefore_, r);
             }
             if (opt::jumpTarget(*code_, i) >= 0) {
-                if (op == Op::Jmp)
+                if (op == Op::Jmp || ssaWay_[b] >= 0)  // (a test decided before: its one way is the block's one way out)
                     ssaEdge(b, bl.succs[0], true);
                 else if (!native_[i])
                     ssaStepJump(b, i);
@@ -1598,6 +1610,12 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 continue;
             done[v] = 1;
             a_.mov(RAX, R(r));
+            // A `typeof` taken for "number": the code here did not pass its check, so the frame must hold that name.
+            if (const ssa::Value& sv = g.values[v]; sv.kind == ssa::Value::Def && sval_[v].isConst && code_->code[sv.at].opcode() == Op::TypeOf) {
+                a_.movImm(RDX, sval_[v].bits);
+                a_.cmp(RAX, RDX);
+                a_.jcc(CNE, bad);
+            }
             if (hasLoc(v)) {
                 const SVal& sv = sval_[v];
                 if (sv.rep == kRepI32) {
@@ -8310,12 +8328,42 @@ void Baseline::ssaEqualsCore(std::uint32_t i, bool loose, Label& bad, Label& eq,
 /// leaves.
 /// Whether `typeof` at `i` is taken for "number": the place has met numbers only (`CodeBlock::prof`, as `profBit` of its
 /// operand) and no check of that has failed.
-bool Baseline::ssaTypeofNumber(std::uint32_t i) const
+bool Baseline::ssaTypeofNumber(std::uint32_t i)
 {
-    if (ssaOn_ < 2 || !vm_.typeofNumbers || i >= code_->prof.size() || (code_->prof[i] & (opt::kProfFailed | opt::kProfNoSpec)))
-        return false;
-    const std::uint8_t p = code_->prof[i] & 11;
-    return p == 1 || p == 2 || p == 3 || vm_.typeofNumbers == 2;
+    // (Asked again when the graph is made again: the profile may have changed meanwhile, the answer must not.)
+    if (typeofTaken_.size() != n_)
+        typeofTaken_.assign(n_, 0);
+    if (!typeofTaken_[i]) {
+        bool take = false;
+        if (ssaOn_ >= 2 && vm_.typeofNumbers && i < code_->prof.size() && !(code_->prof[i] & (opt::kProfFailed | opt::kProfNoSpec))) {
+            const std::uint8_t p = code_->prof[i] & 11;
+            take = p == 1 || p == 2 || p == 3 || vm_.typeofNumbers == 2;
+        }
+        typeofTaken_[i] = take ? 1 : 2;
+    }
+    return typeofTaken_[i] == 1;
+}
+
+/// The conditional jumps whose test is known now (two constant strings): the way each takes, in `ssaWay_`. True when one
+/// is new.
+bool Baseline::ssaDecide(const ssa::Graph& g)
+{
+    bool any = false;
+    for (std::uint32_t b = 1; b < g.blocks.size(); ++b) {
+        const ssa::Block& bl = g.blocks[b];
+        if (!bl.reached || ssaWay_[b] >= 0 || bl.succs.size() != 2)
+            continue;
+        const Ins& in = code_->code[bl.last];
+        const Op op = in.opcode();
+        if (op != Op::JStrictEq && op != Op::JStrictNe && op != Op::JEq && op != Op::JNe)
+            continue;
+        bool same;
+        if (!ssaConstStrings(bl.nameOut[in.a], bl.nameOut[in.b], &same))
+            continue;
+        ssaWay_[b] = same == (op == Op::JStrictEq || op == Op::JEq) ? 1 : 0;
+        any = true;
+    }
+    return any;
 }
 
 /// The check of such a `typeof`: its operand is a number (an int32 where the place has met those only, which later uses

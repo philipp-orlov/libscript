@@ -89,7 +89,9 @@ bool constructs(const CodeBlock& code);
 /// Whether the SSA tier can take the instruction at all (its registers are modelled, it has a way to be compiled).
 bool supported(const CodeBlock& code, std::uint32_t i);
 
-Graph build(const CodeBlock& code);
+/// `known`: for each block, the one way its conditional jump takes when that is decided before the code runs (0: it falls
+/// through, 1: it jumps; -1: either). The other way is not in the graph.
+Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known = nullptr);
 
 /// Whether tier 2 should compile `code` instead: it uses there what the SSA tier does not have (a property a loop reads
 /// and writes on an object the loop does not change, which it keeps in a register, a tiny callee in a loop, which it runs

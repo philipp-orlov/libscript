@@ -135,7 +135,7 @@ std::vector<Bits> Graph::liveAfter(const CodeBlock& code, std::uint32_t b) const
     return out;
 }
 
-Graph build(const CodeBlock& code)
+Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known)
 {
     Graph g;
     const std::uint32_t n = std::uint32_t(code.code.size());
@@ -243,14 +243,16 @@ Graph build(const CodeBlock& code)
             bl.succs.push_back(to);
         };
         if (t >= 0) {
+            const std::int8_t way = known && b < known->size() ? (*known)[b] : std::int8_t(-1);
             if (opt::isConditionalJump(op)) {
                 if (bl.end >= n) {
                     g.why = "falls off";
                     return g;
                 }
-                edge(g.blockOf[bl.end]);
+                if (way != 1)
+                    edge(g.blockOf[bl.end]);
             }
-            if (!guardExits(code, i))
+            if (!guardExits(code, i) && way != 0)
                 edge(g.blockOf[std::size_t(t)]);
         } else if (!isTerminator(op)) {
             if (bl.end >= n) {

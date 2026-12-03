@@ -4013,6 +4013,9 @@ private:
     void ssaEqualEdges(std::uint32_t b, bool eqTaken, Emit emit);
     bool intConst(std::uint32_t v) const { return sval_[v].isConst && JSValue::raw(sval_[v].bits).isInt32(); }
     bool ssaTypeOf(std::uint32_t i);
+    bool ssaTypeofNumber(std::uint32_t i) const;
+    void ssaTypeofGuard(std::uint32_t i);
+    bool ssaConstStrings(std::uint32_t va, std::uint32_t vb, bool* same) const;
     bool ssaTypeofConst(std::uint32_t va, std::uint32_t vb, std::uint32_t* v, std::uint64_t* bits);
     template <typename Then>
     void ssaRelation(std::uint32_t i, std::uint32_t va, std::uint32_t vb, std::int32_t imm, bool isImm, Label& bad,
@@ -5567,8 +5570,26 @@ void Baseline::typeOf(std::uint32_t i, const Ins& in)
     a_.jmp(bad);
     const std::pair<Label*, unsigned> cases[] = {{&undef, 0}, {&object, 1}, {&boolean, 2}, {&number, 3}, {&string, 4},
                                                  {&function, 7}};
+    // What the place was asked of goes to its profile (`profBit`): the SSA tier takes one that has met numbers only for
+    // "number".
+    const bool noted = i < code_->prof.size();
     for (const auto& [l, k] : cases) {
         a_.bind(*l);
+        if (noted) {
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+            if (k == 3) {
+                Label fraction, known;
+                a_.cmp(RAX, R14);
+                a_.jcc(CB, fraction);
+                a_.orI8(mem(RDX, 0), 1);
+                a_.jmp(known);
+                a_.bind(fraction);
+                a_.orI8(mem(RDX, 0), 2);
+                a_.bind(known);
+            } else {
+                a_.orI8(mem(RDX, 0), 8);
+            }
+        }
         a_.movImm(RAX, names[k]);
         a_.jmp(done);
     }

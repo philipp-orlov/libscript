@@ -1080,6 +1080,14 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             case Op::GetProp: k = ssaMethodConst(sv.at, &bits); break;
             case Op::GetUpval: k = ssaUpvalConst(sv.at, &bits); break;
             case Op::GetBox: k = ssaUpvalConst(sv.at, &bits); break;
+            case Op::TypeOf:
+                k = ssaTypeofNumber(sv.at);
+                if (k) {
+                    const JSValue name = vm_.typeofName(3);  // kept by the VM for its life
+                    bits = name.bits;
+                    vm::release(name);
+                }
+                break;
             default: k = false; break;
             }
             sval_[v].isConst = k;
@@ -1246,6 +1254,17 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         const ssa::Block& bl = g.blocks[b];
         if (!bl.reached)
             continue;
+        if (b != 1 && !bl.loopHeader && edgeIn_[b].empty()) {
+            // No way leads here (the block before left the code, or its test was known when its code was made): no code,
+            // and nothing of it for the blocks it leads to.
+            if (b == cacheEnd_ && !cacheSaved_.empty()) {
+                for (const auto& [v, r] : cacheSaved_)
+                    sval_[v].reg = r;
+                cacheSaved_.clear();
+                cacheEnd_ = 0;
+            }
+            continue;
+        }
         // (The place of an epoch check is not this block's: other ways lead here.)
         if (!epochSites_.empty() && epochSites_.back().first == a_.here())
             a_.nop();
@@ -1367,10 +1386,14 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     a_.jmp(ssaExit(i));
                 break;
             case Op::TypeOf:
-                if (!native_[i])
+                if (sval_[g.defBase[i]].isConst) {
+                    ssaTypeofGuard(i);
+                    name_[in.a] = g.defBase[i];
+                } else if (!native_[i]) {
                     ssaGeneric(i, liveAfter[b][k]);
-                else
+                } else {
                     ssaTypeOf(i);
+                }
                 break;
             case Op::GetUpval: case Op::GetBox: case Op::PutUpval: case Op::PutBox: case Op::ToNumeric: case Op::Not:
                 if ((op == Op::GetUpval || op == Op::GetBox) && sval_[g.defBase[i]].isConst) {
@@ -2543,6 +2566,11 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
     case Op::JStrictEq: case Op::JStrictNe: case Op::JEq: case Op::JNe: {
         const std::uint32_t va = name_[in.a], vb = name_[in.b];
         const bool eqTaken = op == Op::JStrictEq || op == Op::JEq;
+        if (bool same; ssaConstStrings(va, vb, &same)) {
+            // Known now (a `typeof` taken for "number" against a name): one way out, and no test.
+            ssaEdge(b, bl.succs[same == eqTaken ? 1 : 0], true);
+            return true;
+        }
         const bool loose = op == Op::JEq || op == Op::JNe;
         const bool pa = plainConst(va), pb = plainConst(vb);
         if (loose && (pa || pb)) {
@@ -6852,6 +6880,12 @@ bool Baseline::ssaEquals(std::uint32_t i)
         a_.aluI32(1, RAX, std::int32_t(kFalse));
         ssaDef(i, kVBool | kVNotCell);
     };
+    if (bool same; ssaConstStrings(va, vb, &same)) {
+        // Known now: flags that say equal, and the condition that reads them as the answer.
+        a_.cmp(RAX, RAX);
+        finish(same == eq ? CE : CNE);
+        return true;
+    }
     if (loose && (pa || pb)) {
         const JSValue k = JSValue::raw(sval_[pa ? va : vb].bits);
         if (!k.isNullish())
@@ -8274,6 +8308,54 @@ void Baseline::ssaEqualsCore(std::uint32_t i, bool loose, Label& bad, Label& eq,
 
 /// `typeof v`: one of the names the VM keeps (for its life, so the value is held by nothing here); a bigint or a symbol
 /// leaves.
+/// Whether `typeof` at `i` is taken for "number": the place has met numbers only (`CodeBlock::prof`, as `profBit` of its
+/// operand) and no check of that has failed.
+bool Baseline::ssaTypeofNumber(std::uint32_t i) const
+{
+    if (ssaOn_ < 2 || !vm_.typeofNumbers || i >= code_->prof.size() || (code_->prof[i] & (opt::kProfFailed | opt::kProfNoSpec)))
+        return false;
+    const std::uint8_t p = code_->prof[i] & 11;
+    return p == 1 || p == 2 || p == 3 || vm_.typeofNumbers == 2;
+}
+
+/// The check of such a `typeof`: its operand is a number (an int32 where the place has met those only, which later uses
+/// then know), or the code leaves. The result is a constant and takes no code.
+void Baseline::ssaTypeofGuard(std::uint32_t i)
+{
+    const std::uint32_t v = name_[code_->code[i].b];
+    const SVal& s = sval_[v];
+    if (s.isConst) {
+        if (!JSValue::raw(s.bits).isNumber())
+            a_.jmp(ssaExit(i));
+        return;
+    }
+    if (s.rep != kRepTagged || known(v, kVInt))
+        return;
+    Label& bad = ssaExit(i);
+    const Reg x = valueReg(v);
+    if ((code_->prof[i] & 11) == 1) {
+        a_.cmp(x, R14);
+        a_.jcc(CB, bad);
+        ssaKnow(v, std::uint8_t(kVInt | kVNotCell));
+    } else {
+        a_.cmp(x, RBP);
+        a_.jcc(CB, bad);
+        ssaKnow(v, kVNotCell);
+    }
+}
+
+/// Two constant strings: whether they are the same text, which is what `===` and `==` say of them.
+bool Baseline::ssaConstStrings(std::uint32_t va, std::uint32_t vb, bool* same) const
+{
+    if (va == ssa::kNone || vb == ssa::kNone || !sval_[va].isConst || !sval_[vb].isConst)
+        return false;
+    const JSValue a = JSValue::raw(sval_[va].bits), b = JSValue::raw(sval_[vb].bits);
+    if (!isString(a) || !isString(b))
+        return false;
+    *same = a.bits == b.bits || asString(a)->text() == asString(b)->text();
+    return true;
+}
+
 bool Baseline::ssaTypeOf(std::uint32_t i)
 {
     const Ins& in = code_->code[i];

@@ -2537,6 +2537,8 @@ L_BitNot: {
     NEXT();
 }
 L_TypeOf: {
+    // (What it was asked of: the SSA tier takes a place that has met numbers only for "number".)
+    code->prof[std::size_t(ins - codeStart)] |= profBit(R[ins->b]);
     const JSValue r = typeOf(vm, R[ins->b]);
     SET(ins->a, r);
     NEXT();

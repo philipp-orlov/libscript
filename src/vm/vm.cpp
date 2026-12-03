@@ -125,6 +125,8 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (const char* t = std::getenv("SCRIPT_VM_MERGE"))
         mergeInlining = mergeInlining && std::atoi(t) != 0;
+    if (const char* t = std::getenv("SCRIPT_VM_TYPEOF"))
+        typeofNumbers = std::uint8_t(std::min(std::max(std::atoi(t), 0), 2));
 #endif
 
     atoms.length = internKey("length");

@@ -506,6 +506,9 @@ struct VM : EngineRuntime
     std::uint8_t selfInlining = 0;
     /// Whether a function turning hot takes the code of the functions its calls reached into its own block (`mergeInline`).
     bool mergeInlining = false;
+    /// Whether the SSA tier takes a `typeof` that has met numbers only for "number", with one check of its operand.
+    /// 2 (testing): every such place, whatever it has met, until its check fails.
+    std::uint8_t typeofNumbers = 1;
     bool selfInliningSet = false;  ///< set by SCRIPT_VM_SELFINLINE: no deeper copy for very small functions
     /// The lowest machine stack address compiled code may reach before a call is made the slow way (0: no limit).
     std::uintptr_t jitStackFloor = 0;

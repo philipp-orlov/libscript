@@ -261,7 +261,7 @@ std::unique_ptr<JitBackend> createHostBackend()
 
 void* jitLazyEntry() noexcept
 {
-#if (defined(SCRIPT_ARCH_ARM64) || (defined(SCRIPT_ARCH_X64) && !defined(_WIN32))) && SCRIPT_ENABLE_JIT
+#if (defined(SCRIPT_ARCH_ARM64) || defined(SCRIPT_ARCH_X64)) && SCRIPT_ENABLE_JIT
     return reinterpret_cast<void*>(&scriptJitLazyStub);
 #else
     return nullptr;
@@ -270,7 +270,7 @@ void* jitLazyEntry() noexcept
 
 void* jitLazyDelegateEntry() noexcept
 {
-#if (defined(SCRIPT_ARCH_ARM64) || (defined(SCRIPT_ARCH_X64) && !defined(_WIN32))) && SCRIPT_ENABLE_JIT
+#if (defined(SCRIPT_ARCH_ARM64) || defined(SCRIPT_ARCH_X64)) && SCRIPT_ENABLE_JIT
     return reinterpret_cast<void*>(&scriptJitLazyDelegateStub);
 #else
     return nullptr;

@@ -231,6 +231,16 @@ struct Node final
             writeExtra().typeParams = std::move(params);
     }
 
+    /// A run `a + b + c + ...` is as deep in `a` as it is long: taken apart in a loop, which needs no stack. (A refused
+    /// program's tree is destroyed on the way out, where Microsoft's exception handling has not popped the stack yet.)
+    ~Node()
+    {
+        for (NodePtr next = std::move(a); next;)
+            next = std::move(next->a);
+    }
+    Node(const Node&) = delete;
+    Node& operator=(const Node&) = delete;
+
     /// (The flags are bit-fields, so that a node is 24 bytes smaller: a tree has a million. They get their values here.)
     explicit Node(NK k, std::uint32_t ln = 0)
         : kind(k), line(ln), computed(false), setsProto(false), isStatic(false), prefix(false), bindMethod(false),

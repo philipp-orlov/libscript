@@ -3,6 +3,7 @@
 
 // The interpreter against the dynamic engine: every program in snippets.inc runs on both cores and must give the same
 // value, or the same kind of error.
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -160,10 +161,17 @@ TEST(everySnippetAgreesWhenFunctionsAreCompiledOnTheirFirstCall)
 {
     int failed = 0;
     auto run = [](const char* source, bool lazy) {
+#if defined(_WIN32)
+        if (lazy)
+            _putenv_s("SCRIPT_VM_LAZY", "1");
+        const Outcome out = runOn(script::Context::Options::Core::Vm, source);
+        _putenv_s("SCRIPT_VM_LAZY", "");  // (which removes it)
+#else
         if (lazy)
             setenv("SCRIPT_VM_LAZY", "1", 1);
         const Outcome out = runOn(script::Context::Options::Core::Vm, source);
         unsetenv("SCRIPT_VM_LAZY");
+#endif
         return out;
     };
     auto check = [&](const char* source) {

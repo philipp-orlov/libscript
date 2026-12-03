@@ -4,7 +4,12 @@
 // Hostile and pathological input. A program the host did not write -- deeply nested source, a cycle in data, a size
 // chosen to exhaust memory, a callback that changes the array it is called from -- must end in an error the host can
 // catch, never in a crash and never in an allocation the memory limit did not see.
+#if defined(_WIN32)
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <pthread.h>
+#endif
 
 #include <chrono>
 #include <string>
@@ -52,13 +57,17 @@ struct Job
     bool finished = false;
 };
 
+#if defined(_WIN32)
+DWORD WINAPI runJob(void* arg)
+#else
 void* runJob(void* arg)
+#endif
 {
     Job* job = static_cast<Job*>(arg);
     Context ctx;
     job->code = outcome(ctx, job->source, job->name.c_str());
     job->finished = true;
-    return nullptr;
+    return 0;
 }
 
 /// Run a job on a thread whose stack is only `bytes` long, the way a host with small worker threads would.
@@ -67,6 +76,13 @@ Job runOnSmallStack(std::string source, std::string name, std::size_t bytes)
     Job job;
     job.source = std::move(source);
     job.name = std::move(name);
+#if defined(_WIN32)
+    const HANDLE thread = CreateThread(nullptr, bytes, runJob, &job, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    if (!thread)
+        ::tst::fail(__FILE__, __LINE__, "could not start a thread");
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+#else
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, bytes);
@@ -77,6 +93,7 @@ Job runOnSmallStack(std::string source, std::string name, std::size_t bytes)
     }
     pthread_join(thread, nullptr);
     pthread_attr_destroy(&attr);
+#endif
     return job;
 }
 

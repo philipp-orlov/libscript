@@ -52,66 +52,66 @@ inline constexpr std::int64_t instanceSlotOffset(std::uint32_t slot) noexcept
 extern "C" {
 
 // ---- objects; each returns an owned cell, or null with the error recorded ----
-GCObject* scriptJitNewInstance(Runtime* rt, const TypeInfo* type) noexcept;
-GCObject* scriptJitNewArray(Runtime* rt, const TypeInfo* element, std::int32_t length) noexcept;
-GCObject* scriptJitNewBox(Runtime* rt, std::int64_t tag, std::uint64_t payload) noexcept;
-GCObject* scriptJitClone(Runtime* rt, GCObject* source) noexcept;
-GCObject* scriptJitNewDelegate(Runtime* rt, const TypeInfo* type, const MethodInfo* target, GCObject* receiver,
+SCRIPT_JIT_ABI GCObject* scriptJitNewInstance(Runtime* rt, const TypeInfo* type) noexcept;
+SCRIPT_JIT_ABI GCObject* scriptJitNewArray(Runtime* rt, const TypeInfo* element, std::int32_t length) noexcept;
+SCRIPT_JIT_ABI GCObject* scriptJitNewBox(Runtime* rt, std::int64_t tag, std::uint64_t payload) noexcept;
+SCRIPT_JIT_ABI GCObject* scriptJitClone(Runtime* rt, GCObject* source) noexcept;
+SCRIPT_JIT_ABI GCObject* scriptJitNewDelegate(Runtime* rt, const TypeInfo* type, const MethodInfo* target, GCObject* receiver,
                                std::int64_t captures, GCObject* box0, GCObject* box1, GCObject* box2,
                                GCObject* box3) noexcept;
 
 // ---- values ----
 /// `*slot = value`, with the count already taken.
-void scriptJitStoreTagged(Value* slot, std::int64_t tag, std::uint64_t payload) noexcept;
-std::int64_t scriptJitTagOf(GCObject* cell) noexcept;
-void scriptJitCast(Runtime* rt, std::int64_t tag, std::uint64_t payload, const TypeInfo* to) noexcept;
+SCRIPT_JIT_ABI void scriptJitStoreTagged(Value* slot, std::int64_t tag, std::uint64_t payload) noexcept;
+SCRIPT_JIT_ABI std::int64_t scriptJitTagOf(GCObject* cell) noexcept;
+SCRIPT_JIT_ABI void scriptJitCast(Runtime* rt, std::int64_t tag, std::uint64_t payload, const TypeInfo* to) noexcept;
 /// `(int)someObject`: the bits of the value as `to`.
-std::uint64_t scriptJitUnbox(Runtime* rt, std::int64_t tag, std::uint64_t payload, const TypeInfo* to) noexcept;
-std::int32_t scriptJitIsInstance(Runtime* rt, std::int64_t tag, std::uint64_t payload, const TypeInfo* to) noexcept;
-std::int32_t scriptJitValueEquals(std::int64_t tagA, std::uint64_t a, std::int64_t tagB, std::uint64_t b) noexcept;
-const MethodInfo* scriptJitResolveInterface(Runtime* rt, GCObject* receiver, const MethodInfo* declared) noexcept;
-std::int32_t scriptJitStringEquals(GCObject* a, GCObject* b) noexcept;
-double scriptJitFmod(double a, double b) noexcept;
-float scriptJitFmodf(float a, float b) noexcept;
-std::int64_t scriptJitAddOvf(Runtime* rt, std::int64_t a, std::int64_t b) noexcept;
-std::int64_t scriptJitSubOvf(Runtime* rt, std::int64_t a, std::int64_t b) noexcept;
-std::int64_t scriptJitMulOvf(Runtime* rt, std::int64_t a, std::int64_t b) noexcept;
+SCRIPT_JIT_ABI std::uint64_t scriptJitUnbox(Runtime* rt, std::int64_t tag, std::uint64_t payload, const TypeInfo* to) noexcept;
+SCRIPT_JIT_ABI std::int32_t scriptJitIsInstance(Runtime* rt, std::int64_t tag, std::uint64_t payload, const TypeInfo* to) noexcept;
+SCRIPT_JIT_ABI std::int32_t scriptJitValueEquals(std::int64_t tagA, std::uint64_t a, std::int64_t tagB, std::uint64_t b) noexcept;
+SCRIPT_JIT_ABI const MethodInfo* scriptJitResolveInterface(Runtime* rt, GCObject* receiver, const MethodInfo* declared) noexcept;
+SCRIPT_JIT_ABI std::int32_t scriptJitStringEquals(GCObject* a, GCObject* b) noexcept;
+SCRIPT_JIT_ABI double scriptJitFmod(double a, double b) noexcept;
+SCRIPT_JIT_ABI float scriptJitFmodf(float a, float b) noexcept;
+SCRIPT_JIT_ABI std::int64_t scriptJitAddOvf(Runtime* rt, std::int64_t a, std::int64_t b) noexcept;
+SCRIPT_JIT_ABI std::int64_t scriptJitSubOvf(Runtime* rt, std::int64_t a, std::int64_t b) noexcept;
+SCRIPT_JIT_ABI std::int64_t scriptJitMulOvf(Runtime* rt, std::int64_t a, std::int64_t b) noexcept;
 
 // ---- strings; `tag` is the value's tag, or -1 for "read it off the cell" ----
 /// A character of a string whose characters are not in its cell: a rope, joined here.
-std::int64_t scriptJitStringCharAt(StringCell* text, std::int64_t index) noexcept;
-GCObject* scriptJitConcat(Runtime* rt, std::int64_t count, std::int64_t tag0, std::uint64_t payload0, std::int64_t tag1,
+SCRIPT_JIT_ABI std::int64_t scriptJitStringCharAt(StringCell* text, std::int64_t index) noexcept;
+SCRIPT_JIT_ABI GCObject* scriptJitConcat(Runtime* rt, std::int64_t count, std::int64_t tag0, std::uint64_t payload0, std::int64_t tag1,
                           std::uint64_t payload1, std::int64_t tag2, std::uint64_t payload2) noexcept;
-GCObject* scriptJitToString(Runtime* rt, std::int64_t tag, std::uint64_t payload) noexcept;
-GCObject* scriptJitToStringUnsigned(Runtime* rt, std::int64_t tag, std::uint64_t payload) noexcept;
+SCRIPT_JIT_ABI GCObject* scriptJitToString(Runtime* rt, std::int64_t tag, std::uint64_t payload) noexcept;
+SCRIPT_JIT_ABI GCObject* scriptJitToStringUnsigned(Runtime* rt, std::int64_t tag, std::uint64_t payload) noexcept;
 
 // ---- the collections; a value that comes back is its payload bits, and holds a count if it has one ----
-std::int32_t scriptJitListCount(Runtime* rt, CSList* list) noexcept;
-std::uint64_t scriptJitListGet(Runtime* rt, CSList* list, std::int32_t index) noexcept;
-void scriptJitListSet(Runtime* rt, CSList* list, std::int32_t index, std::int64_t tag, std::uint64_t payload) noexcept;
-void scriptJitListAdd(Runtime* rt, CSList* list, std::int64_t tag, std::uint64_t payload) noexcept;
-std::int32_t scriptJitDictCount(Runtime* rt, CSDict* dict) noexcept;
-std::uint64_t scriptJitDictGet(Runtime* rt, CSDict* dict, std::int64_t keyTag, std::uint64_t key) noexcept;
-void scriptJitDictSet(Runtime* rt, CSDict* dict, std::int64_t keyTag, std::uint64_t key, std::int64_t valueTag,
+SCRIPT_JIT_ABI std::int32_t scriptJitListCount(Runtime* rt, CSList* list) noexcept;
+SCRIPT_JIT_ABI std::uint64_t scriptJitListGet(Runtime* rt, CSList* list, std::int32_t index) noexcept;
+SCRIPT_JIT_ABI void scriptJitListSet(Runtime* rt, CSList* list, std::int32_t index, std::int64_t tag, std::uint64_t payload) noexcept;
+SCRIPT_JIT_ABI void scriptJitListAdd(Runtime* rt, CSList* list, std::int64_t tag, std::uint64_t payload) noexcept;
+SCRIPT_JIT_ABI std::int32_t scriptJitDictCount(Runtime* rt, CSDict* dict) noexcept;
+SCRIPT_JIT_ABI std::uint64_t scriptJitDictGet(Runtime* rt, CSDict* dict, std::int64_t keyTag, std::uint64_t key) noexcept;
+SCRIPT_JIT_ABI void scriptJitDictSet(Runtime* rt, CSDict* dict, std::int64_t keyTag, std::uint64_t key, std::int64_t valueTag,
                       std::uint64_t value) noexcept;
-std::int32_t scriptJitDictContains(Runtime* rt, CSDict* dict, std::int64_t keyTag, std::uint64_t key) noexcept;
-void scriptJitBuilderAppendChar(Runtime* rt, CSBuilder* builder, std::uint64_t ch) noexcept;
-void scriptJitBuilderAppendString(Runtime* rt, CSBuilder* builder, GCObject* text) noexcept;
+SCRIPT_JIT_ABI std::int32_t scriptJitDictContains(Runtime* rt, CSDict* dict, std::int64_t keyTag, std::uint64_t key) noexcept;
+SCRIPT_JIT_ABI void scriptJitBuilderAppendChar(Runtime* rt, CSBuilder* builder, std::uint64_t ch) noexcept;
+SCRIPT_JIT_ABI void scriptJitBuilderAppendString(Runtime* rt, CSBuilder* builder, GCObject* text) noexcept;
 
 // ---- raising ----
-void scriptJitThrow(Runtime* rt, GCObject* exception) noexcept;
+SCRIPT_JIT_ABI void scriptJitThrow(Runtime* rt, GCObject* exception) noexcept;
 /// `index` is what a bounds failure was given; anything else ignores it.
-void scriptJitRaise(Runtime* rt, std::uint32_t code, std::int32_t index) noexcept;
+SCRIPT_JIT_ABI void scriptJitRaise(Runtime* rt, std::uint32_t code, std::int32_t index) noexcept;
 /// Release `count` possibly null cells: what a method held when an exception went through it.
-void scriptJitCleanup(GCObject** cells, std::uint64_t count) noexcept;
+SCRIPT_JIT_ABI void scriptJitCleanup(GCObject** cells, std::uint64_t count) noexcept;
 /// With an error pending: the exception, holding a count and no longer pending, if a handler for `type` (null for any)
 /// may take it. The engine's own limits, an interrupt above all, are no program's to catch.
-GCObject* scriptJitCatch(Runtime* rt, const TypeInfo* type) noexcept;
+SCRIPT_JIT_ABI GCObject* scriptJitCatch(Runtime* rt, const TypeInfo* type) noexcept;
 /// With an error pending, on the way into a `finally`: put it aside and return its number, or 0 if it must not stop for
 /// a `finally`.
-std::int32_t scriptJitFinallyEnter(Runtime* rt) noexcept;
+SCRIPT_JIT_ABI std::int32_t scriptJitFinallyEnter(Runtime* rt) noexcept;
 /// `continuation` is what `scriptJitFinallyEnter` gave, negated: make that error pending again.
-void scriptJitFinallyRethrow(Runtime* rt, std::int64_t continuation) noexcept;
+SCRIPT_JIT_ABI void scriptJitFinallyRethrow(Runtime* rt, std::int64_t continuation) noexcept;
 
 // ---- the boundary ----
 /// Stubs, in assembly: every method's entry starts as one.
@@ -121,14 +121,14 @@ void scriptJitLazyDelegateStub();
 /// value of the hot path.
 void scriptJitPollStub();
 /// Enter native code from C++. `delegate` is what a lambda reads its captures from.
-void scriptJitEnter(Runtime* rt, void* entry, const std::uint64_t* ints, const double* fps,
+SCRIPT_JIT_ABI void scriptJitEnter(Runtime* rt, void* entry, const std::uint64_t* ints, const double* fps,
                     const std::uint64_t* stackArgs, std::uint64_t stackCount, const void* delegate,
                     std::uint64_t* intResults, double* fpResult);
 
 /// What the lazy stubs call. `saved` holds the integer argument registers, then the eight floating point ones, then two
 /// words a result goes in; a floating point result goes in the first floating point one. Returns where to jump instead, or
 /// null when the call has been made.
-void* scriptJitBridge(Runtime* rt, MethodInfo* method, std::uint64_t* saved, std::uint64_t* stackArgs,
+SCRIPT_JIT_ABI void* scriptJitBridge(Runtime* rt, MethodInfo* method, std::uint64_t* saved, std::uint64_t* stackArgs,
                       CSDelegate* delegate, void* frame) noexcept;
 
 }  // extern "C"

@@ -615,6 +615,25 @@ namespace {
 
 Value runFrame(Runtime& rt, Frame& frame);
 
+// A script call is as deep as its recursion, and under Microsoft's exception handling a `throw;` keeps the stack of its
+// `catch` until the exception is caught for good. So a level leaves by destructor, not by `catch (...) { throw; }`.
+struct FrameInUse
+{
+    Runtime& rt;
+    Frame& frame;
+    FrameInUse(Runtime& runtime, Frame& entered) : rt(runtime), frame(entered)
+    {
+        ++rt.ctx.callDepth;
+        rt.frames.push_back(&frame);
+    }
+    ~FrameInUse()
+    {
+        rt.frames.pop_back();
+        --rt.ctx.callDepth;
+        frame.end();
+    }
+};
+
 Value invokeNative(Runtime& rt, const MethodInfo* method, Value* args, std::uint32_t argc)
 {
     const bool instance = !method->isStatic();
@@ -691,20 +710,11 @@ Value invoke(Runtime& rt, const MethodInfo* method, Value* args, std::uint32_t a
     for (std::uint32_t i = 0; i < argc && i < frame.slots.size(); ++i)
         frame.slots[i] = args[i];
 
-    ++rt.ctx.callDepth;
-    rt.frames.push_back(&frame);
     Value result;
-    try {
+    {
+        const FrameInUse inUse(rt, frame);
         result = runFrame(rt, frame);
-    } catch (...) {
-        rt.frames.pop_back();
-        --rt.ctx.callDepth;
-        frame.end();
-        throw;
     }
-    rt.frames.pop_back();
-    --rt.ctx.callDepth;
-    frame.end();
 
     // Tiering: the counter is bumped here rather than in the loop so that the
     // decision costs one compare on a path that already returned.
@@ -724,21 +734,8 @@ Value execute(Runtime& rt, const MethodInfo& method, Value* frameSlots, std::uin
     frame.begin(&method);
     for (std::uint32_t i = 0; i < argc && i < frame.slots.size(); ++i)
         frame.slots[i] = frameSlots[i];
-    ++rt.ctx.callDepth;
-    rt.frames.push_back(&frame);
-    Value result;
-    try {
-        result = runFrame(rt, frame);
-    } catch (...) {
-        rt.frames.pop_back();
-        --rt.ctx.callDepth;
-        frame.end();
-        throw;
-    }
-    rt.frames.pop_back();
-    --rt.ctx.callDepth;
-    frame.end();
-    return result;
+    const FrameInUse inUse(rt, frame);
+    return runFrame(rt, frame);
 }
 
 Value construct(Runtime& rt, const MethodInfo* ctor, Value* args, std::uint32_t argc)
@@ -901,6 +898,8 @@ Value runFrame(Runtime& rt, Frame& frame)
 #endif
     };
 
+    // What no handler here takes goes on from outside the `catch` (see `FrameInUse`).
+    std::exception_ptr unhandled;
     for (;;) {
         try {
             while (frame.pc < codeSize) {
@@ -1534,16 +1533,20 @@ Value runFrame(Runtime& rt, Frame& frame)
                 raised.code() == ErrorCode::StackOverflow ||
                 raised.code() == ErrorCode::OutOfMemory ||
                 !dispatch(rt, frame, raised.value()))
-                throw;
+                unhandled = std::current_exception();
         } catch (Error& raised) {
             // An engine-level failure the program can still catch, e.g. a
             // memory limit; give it the same treatment.
-            if (frame.handledNatively)
-                throw;
-            Value exception = rt.makeException(raised.code(), fromUtf8(raised.what()));
-            if (!dispatch(rt, frame, exception))
-                throw;
+            if (frame.handledNatively) {
+                unhandled = std::current_exception();
+            } else {
+                Value exception = rt.makeException(raised.code(), fromUtf8(raised.what()));
+                if (!dispatch(rt, frame, exception))
+                    unhandled = std::current_exception();
+            }
         }
+        if (unhandled)
+            std::rethrow_exception(unhandled);
     }
 }
 

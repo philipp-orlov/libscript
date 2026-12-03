@@ -4,20 +4,30 @@
 // The hand-written assembly at the edge of native code, for x86-64. It is alone in this file because it refers to C
 // functions by name, which link-time optimization cannot see; CMakeLists.txt compiles this one file without it.
 
-#if defined(SCRIPT_ARCH_X64) && !defined(_WIN32)
+#if defined(SCRIPT_ARCH_X64)
+
+#if defined(_WIN32)
+#define SCRIPT_STUB_TYPE(name) ""
+#define SCRIPT_STUB_END(name) ""
+#else
+#define SCRIPT_STUB_TYPE(name) ".type " #name ", @function\n"
+#define SCRIPT_STUB_END(name) ".size " #name ", .-" #name "\n"
+#endif
 
 // `saved` in the bridge is rdi, rsi, rdx, rcx, r8, r9, then xmm0-7, then the two result words. A jump back out needs r10 and
 // r11 as they came.
+// (clang-cl reads inline assembly as Intel syntax unless told.)
 __asm__(R"ASM(
+    .att_syntax
     .text
     .p2align 4
     .globl scriptJitLazyStub
-    .type scriptJitLazyStub, @function
+)ASM" SCRIPT_STUB_TYPE(scriptJitLazyStub) R"ASM(
 scriptJitLazyStub:
     xor %eax, %eax
     jmp 1f
     .globl scriptJitLazyDelegateStub
-    .type scriptJitLazyDelegateStub, @function
+)ASM" SCRIPT_STUB_TYPE(scriptJitLazyDelegateStub) R"ASM(
 scriptJitLazyDelegateStub:
     mov %r10, %rax
 1:
@@ -78,12 +88,12 @@ scriptJitLazyDelegateStub:
     movsd 48(%rsp), %xmm0
     leave
     ret
-    .size scriptJitLazyDelegateStub, .-scriptJitLazyDelegateStub
+)ASM" SCRIPT_STUB_END(scriptJitLazyDelegateStub) R"ASM(
 
     // r11: the engine's poll function. Answers in rax: nonzero means stop. Keeps every register allocation can use.
     .p2align 4
     .globl scriptJitPollStub
-    .type scriptJitPollStub, @function
+)ASM" SCRIPT_STUB_TYPE(scriptJitPollStub) R"ASM(
 scriptJitPollStub:
     push %rbp
     mov %rsp, %rbp
@@ -129,12 +139,12 @@ scriptJitPollStub:
     movsd 136(%rsp), %xmm13
     leave
     ret
-    .size scriptJitPollStub, .-scriptJitPollStub
+)ASM" SCRIPT_STUB_END(scriptJitPollStub) R"ASM(
 
     // void scriptJitEnter(rt, entry, ints, fps, stackArgs, stackCount, delegate, intResults, fpResult)
     .p2align 4
     .globl scriptJitEnter
-    .type scriptJitEnter, @function
+)ASM" SCRIPT_STUB_TYPE(scriptJitEnter) R"ASM(
 scriptJitEnter:
     push %rbp
     mov %rsp, %rbp
@@ -185,12 +195,12 @@ scriptJitEnter:
     pop %r15
     pop %rbp
     ret
-    .size scriptJitEnter, .-scriptJitEnter
+)ASM" SCRIPT_STUB_END(scriptJitEnter) R"ASM(
 
     // NativePair scriptJitCall5(rt, entry, a0, a1, a2, a3, a4): see the arm64 one.
     .p2align 4
     .globl scriptJitCall5
-    .type scriptJitCall5, @function
+)ASM" SCRIPT_STUB_TYPE(scriptJitCall5) R"ASM(
 scriptJitCall5:
     push %rbp
     mov %rsp, %rbp
@@ -209,7 +219,7 @@ scriptJitCall5:
     pop %r15
     pop %rbp
     ret
-    .size scriptJitCall5, .-scriptJitCall5
+)ASM" SCRIPT_STUB_END(scriptJitCall5) R"ASM(
 )ASM");
 
 #endif

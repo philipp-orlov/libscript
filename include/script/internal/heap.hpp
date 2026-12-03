@@ -55,6 +55,11 @@ constexpr bool isDynamicCell(CellKind k) noexcept
     return k == CellKind::Symbol || k == CellKind::Object;
 }
 
+// Microsoft's C++ ABI starts a derived class's members after the base's tail padding, not in it. Packing the header to
+// 2 leaves it none, so the cells have the layout they have under the Itanium ABI (see the asserts on the offsets).
+#if defined(_MSC_VER)
+#pragma pack(push, 2)
+#endif
 /// Header shared by every heap cell.
 struct GCObject
 {
@@ -125,6 +130,9 @@ struct GCObject
             chargeGrowth((v.capacity() - before) * sizeof(typename Vec::value_type));
     }
 };
+#if defined(_MSC_VER)
+#pragma pack(pop)
+#endif
 
 }  // namespace detail
 

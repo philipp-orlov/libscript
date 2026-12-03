@@ -223,9 +223,8 @@ target_link_libraries(my_app PRIVATE script::script)
 Or install both and use `find_package(script REQUIRED)`.
 
 On Windows, build with clang-cl (`-DCMAKE_CXX_COMPILER=clang-cl`): MSVC's own compiler has no computed goto and no
-`__int128`. The code the JIT writes keeps the System V calling convention there, so it is the code of Linux x64. The
-TypeScript and JavaScript engine has been built and run on Windows x64, in pechka; the C#, C and C++ front ends have
-not been built there.
+`__int128`. The code the JIT writes keeps the System V calling convention there, so it is the code of Linux x64. All
+six languages and both JITs run on Windows x64, and all tests pass there (2026-12-02).
 
 On macOS arm64, build with Apple clang; all tests pass there (2026-12-02). The JIT maps its code region two times, one
 view to write and one to run, which the hardened runtime refuses. It leaves the register x18 to the system.

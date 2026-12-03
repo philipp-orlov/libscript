@@ -4346,6 +4346,9 @@ Value execute(Runtime& rt, Frame& entry)
         LS_DISPATCH();                           \
     } while (false)
 
+    // What no handler here takes goes on from outside the `catch`: under Microsoft's exception handling a `throw;` keeps
+    // the stack of its `catch` until the exception is caught for good, and every level of recursion would add one.
+    std::exception_ptr unhandled;
     for (;;) {
         try {
             if (starting) {
@@ -5195,8 +5198,10 @@ Value execute(Runtime& rt, Frame& entry)
             // Whatever threw had the frame's state written back first. The frames this loop entered itself are left one
             // by one until one of them has a handler; the one called from C++ throws on.
             while (!findHandler(*frame, e.value())) {
-                if (frame == &entry)
-                    throw;
+                if (frame == &entry) {
+                    unhandled = std::current_exception();
+                    break;
+                }
                 leaveInline(rt, frame);
             }
             code = frame->code;
@@ -5204,8 +5209,10 @@ Value execute(Runtime& rt, Frame& entry)
         } catch (...) {
             while (frame != &entry)
                 leaveInline(rt, frame);
-            throw;
+            unhandled = std::current_exception();
         }
+        if (unhandled)
+            std::rethrow_exception(unhandled);
     }
 #undef LS_LOAD
 #undef LS_SAVE

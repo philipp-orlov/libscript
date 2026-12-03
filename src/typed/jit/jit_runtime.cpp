@@ -525,7 +525,7 @@ void scriptJitFinallyRethrow(Runtime* rt, std::int64_t continuation) noexcept
 
 }  // extern "C"
 
-#if !defined(SCRIPT_ARCH_ARM64) && !(defined(SCRIPT_ARCH_X64) && !defined(_WIN32))
+#if !defined(SCRIPT_ARCH_ARM64) && !defined(SCRIPT_ARCH_X64)
 // No back end on this machine, so nothing calls these.
 extern "C" {
 void scriptJitLazyStub() {}

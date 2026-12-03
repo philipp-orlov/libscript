@@ -12,7 +12,12 @@
 #include <functional>
 #include <string>
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
+#if defined(_WIN32)
+#include <process.h>
+#define getpid _getpid
+#else
 #include <unistd.h>
+#endif
 #endif
 
 #include "script/internal/dyn/builtins.hpp"
@@ -29,7 +34,7 @@ namespace script {
 namespace internal {
 namespace dyn {
 
-extern "C" NativePair scriptJitCall5(Runtime* rt, const void* entry, std::uint64_t a0, std::uint64_t a1, std::uint64_t a2,
+extern "C" SCRIPT_JIT_ABI NativePair scriptJitCall5(Runtime* rt, const void* entry, std::uint64_t a0, std::uint64_t a1, std::uint64_t a2,
                                      std::uint64_t a3, std::uint64_t a4);
 
 namespace {

@@ -130,7 +130,7 @@ ValueLayout valueLayout() noexcept;
 /// execution must stop, having recorded why in `Runtime::nativeError`.
 /// Never throws: a C++ exception crossing a generated frame would need unwind
 /// information the back ends do not emit.
-extern "C" int scriptJitPoll(Runtime* rt) noexcept;
+extern "C" SCRIPT_JIT_ABI int scriptJitPoll(Runtime* rt) noexcept;
 
 /// Pages that can hold machine code.
 ///

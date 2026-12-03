@@ -33,7 +33,13 @@ namespace typed {
 
 namespace {
 
-#if defined(SCRIPT_ARCH_X64) && !defined(_WIN32)
+#if defined(SCRIPT_ARCH_X64)
+
+/// `detail::destroyUnreferenced`, under the convention compiled code calls with.
+SCRIPT_JIT_ABI void destroyCell(GCObject* cell) noexcept
+{
+    detail::destroyUnreferenced(cell);
+}
 
 enum Reg : std::uint32_t
 {
@@ -735,6 +741,11 @@ private:
         a_.movRR(RBP, RSP);
         if (frameBytes_)
             a_.aluImm(5, RSP, std::int32_t(frameBytes_), true);
+#if defined(_WIN32)
+        // Windows grows a stack one guard page at a time, so a larger frame touches each of its pages, from the top down.
+        for (std::int32_t page = std::int32_t(frameBytes_) - 4096; page > 0; page -= 4096)
+            a_.cmpRspMem(RSP, page);
+#endif
         std::int32_t at = std::int32_t(saveBase_);
         for (Reg r : savedInt_) {
             a_.store(r, RSP, at, 8);
@@ -982,7 +993,7 @@ private:
             at += 8;
         }
         a_.movRR(RDI, RCX);
-        callAbsolute(reinterpret_cast<const void*>(&detail::destroyUnreferenced));
+        callAbsolute(reinterpret_cast<const void*>(&destroyCell));
         at = 0;
         for (std::uint32_t r : ints) {
             a_.load(Reg(r), RSP, at, 8, false);

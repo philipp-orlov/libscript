@@ -74,6 +74,22 @@ WARNING: Do not build while a gate or a timing runs. The gate reads the binaries
   `SCRIPT_CENSUS=1` prints the counters that are in the tree (why code enters the runtime; collections, scans, young cells
   made and kept, cells that `allocCell` made).
 
+## Exact instruction counts
+
+Samples gather where the processor waits (after a load that misses, at a loop's back edge). They do not tell how many
+instructions a bytecode runs. `sstep` runs a part of the program one instruction at a time and lists each pc.
+
+1. Build the tool: `cc -O2 -o /tmp/sstep tools/perf/sstep.c`.
+2. Time the workload, and take 70% of the time as the delay (the later iterations).
+3. Trace: `SCRIPT_CORE=vm T2MAP=DIR/t2map SCRIPT_VM_CODEDUMP=DIR /tmp/sstep DELAY_MS 3000000 DIR/pcs.txt taskset -c 16
+   $VMB/tools/libscript NAME.js`. Three million instructions take about 20 seconds.
+4. Rank the bytecodes: `tools/perf/sstep.py rows DIR/t2map DIR/pcs.txt`. Look for a row with many instructions for each
+   execution (a `typeof` in a `switch` ran 27, a `DataView` read runs 35).
+5. Read the code of a row with the count of each instruction: `sstep.py code`. `sstep.py mix` gives the kinds of
+   instructions that ran (checks, loads from the frame, copies).
+
+The map names code by the address it had in that run, so trace and map must come from one run.
+
 ## Memory
 
 1. Run `rss.sh` after a change to the heap, a pool, a cache or a table. Expect no workload above JSC's peak but

@@ -35,7 +35,10 @@ std::int32_t windowBase(const Ins& in)
 
 bool guardExits(const CodeBlock& code, std::uint32_t i)
 {
-    const std::int64_t t = opt::jumpTarget(code, i);
+    std::int64_t t = opt::jumpTarget(code, i);
+    // (The call may make a RegExp literal for itself first: `mergeInline`.)
+    if (t >= 0 && code.code[std::size_t(t)].opcode() == Op::NewRegExp)
+        ++t;
     return code.code[i].opcode() == Op::JNotCode && t >= 0 && code.code[std::size_t(t)].opcode() == Op::Call &&
            !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed));
 }
@@ -53,10 +56,14 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     if (op == Op::JNotCode) {
         e.rd.push_back(std::uint16_t(in.a + 1u));
         // One that leaves goes on in the baseline code at the call it guards: what that call reads is live here.
-        if (guardExits(code, i))
-            for (std::uint16_t r : opt::effectsOf(code, std::uint32_t(opt::jumpTarget(code, i))).rd)
-                if (std::find(e.rd.begin(), e.rd.end(), r) == e.rd.end())
+        if (guardExits(code, i)) {
+            std::uint32_t t = std::uint32_t(opt::jumpTarget(code, i));
+            const bool makes = code.code[t].opcode() == Op::NewRegExp;
+            const std::uint16_t made = code.code[t].a;
+            for (std::uint16_t r : opt::effectsOf(code, makes ? t + 1 : t).rd)
+                if (!(makes && r == made) && std::find(e.rd.begin(), e.rd.end(), r) == e.rd.end())
                     e.rd.push_back(r);
+        }
     }
     if (op == Op::Ret && in.a != 0 && constructs(code))
         e.rd.push_back(0);

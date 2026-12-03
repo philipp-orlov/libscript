@@ -224,6 +224,10 @@ bool mapStore(JSValue map, JSValue key, JSValue value);
 JSValue newRegExp(VM& vm, StringView pattern, StringView flags);
 /// A regular expression literal: its pattern and flags are string constants of the code.
 JSValue newRegExpLiteral(VM& vm, JSValue pattern, JSValue flags);
+/// A literal that is the first argument of a call (`regExpArgument`), with the call's callee and `this`: the site's one
+/// object (`sharedRegExpLiteral`) for the original `String.prototype.match` of a string and a literal with neither `g`
+/// nor `y`, which neither changes the object nor hands it to the program; a new object for any other call.
+JSValue argRegExpLiteral(VM& vm, JSValue callee, JSValue self, JSValue pattern, JSValue flags);
 /// The RegExp of a literal that is only the receiver of `test` or `exec` and has neither `g` nor `y` (`Op::SharedRegExp`):
 /// one object for its site, while `RegExp.prototype` is as the runtime made it. Such a call neither changes the object
 /// nor hands it to the program, so no program can tell that it is not new each time.

@@ -509,6 +509,9 @@ struct VM : EngineRuntime
     /// Whether the SSA tier takes a `typeof` that has met numbers only for "number", with one check of its operand.
     /// 2 (testing): every such place, whatever it has met, until its check fails.
     std::uint8_t typeofNumbers = 1;
+    /// Whether a RegExp literal that is the argument of the original `String.prototype.match` is the one object of its
+    /// site (`bi::argRegExpLiteral`).
+    bool shareMatchLiterals = true;
     bool selfInliningSet = false;  ///< set by SCRIPT_VM_SELFINLINE: no deeper copy for very small functions
     /// The lowest machine stack address compiled code may reach before a call is made the slow way (0: no limit).
     std::uintptr_t jitStackFloor = 0;

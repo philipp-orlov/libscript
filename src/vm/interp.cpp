@@ -3965,7 +3965,8 @@ L_SetHome: {
 }
 L_NewRegExp: {
     fr->pc = pc;
-    JSValue r = bi::newRegExpLiteral(vm, K[ins->b], K[ins->c]);
+    JSValue r = regExpArgument(ins) ? bi::argRegExpLiteral(vm, R[ins->a - 2], R[ins->a - 1], K[ins->b], K[ins->c])
+                                    : bi::newRegExpLiteral(vm, K[ins->b], K[ins->c]);
     if (r.isException())
         FAIL();
     SET(ins->a, r);
@@ -5039,7 +5040,9 @@ int jitNewRegExp(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
     const Ins* ins = c.ins;
-    JSValue r = bi::newRegExpLiteral(vm, c.code->consts[ins->b], c.code->consts[ins->c]);
+    JSValue r = regExpArgument(ins)
+                    ? bi::argRegExpLiteral(vm, c.R[ins->a - 2], c.R[ins->a - 1], c.code->consts[ins->b], c.code->consts[ins->c])
+                    : bi::newRegExpLiteral(vm, c.code->consts[ins->b], c.code->consts[ins->c]);
     if (r.isException())
         return 0;
     setReg(vm, c.R[ins->a], r);

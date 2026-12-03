@@ -2182,6 +2182,19 @@ JSValue sharedRegExpLiteral(VM& vm, JSValue pattern, JSValue flags)
     return made;
 }
 
+JSValue argRegExpLiteral(VM& vm, JSValue callee, JSValue self, JSValue pattern, JSValue flags)
+{
+    if (vm.shareMatchLiterals && isString(self) && isFunction(callee)) {
+        auto* f = static_cast<JSFunction*>(asObject(callee));
+        const Rare* r = (f->flags & JSFunction::kNative) ? f->rare() : nullptr;
+        const StringView fl = asString(flags)->text();
+        if (r && r->native == stringMatchOrSearch && !r->nativeData && r->boundTarget.isUndefined() &&
+            fl.find(u'g') == StringView::npos && fl.find(u'y') == StringView::npos)
+            return sharedRegExpLiteral(vm, pattern, flags);
+    }
+    return newRegExpLiteral(vm, pattern, flags);
+}
+
 void installRegExp(VM& vm)
 {
     JSObject* proto = vm.newObject(vm.protos.object);

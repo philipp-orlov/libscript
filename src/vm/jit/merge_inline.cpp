@@ -211,6 +211,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         std::uint32_t at;
         CodeBlock* callee;
         JSValue native = JSValue::undefined();  ///< a loop of the engine for this native method: the guard is on it
+        std::int64_t hand = -1;  ///< the callee's `Mov` that hands the call's RegExp literal on (`literals` below), or -1
     };
     std::vector<Site> sites;
     std::uint32_t added = 0, addedTiny = 0;
@@ -247,7 +248,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 auto same = [&](const CodeBlock* b) { return b == C || (b->source == C->source && b->srcStart == C->srcStart && b->srcEnd == C->srcEnd); };
                 bool within = false, again = same(c);
                 for (const InlineSite& s : c->inlineSites) {
-                    again = again || s.end == j;  // the long way of one run in place
+                    // The long way of one run in place (after the literal it makes for itself, when it does).
+                    again = again || s.end == j || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
                     if (j >= s.start && j < s.end) {
                         within = true;
                         again = again || (s.callee && same(s.callee));
@@ -425,6 +427,97 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         return atomOf[{&from, k}] = std::uint32_t(d->atoms.size() - 1);
     };
 
+    // A RegExp literal that is an argument of a call run in place, where the callee only hands it on as the first argument
+    // of a call of its own (`scan(s, /^a/)` with `return s.match(re)`): it is made right before that call, where
+    // `NewRegExp` sees the callee and gives the site's one object to the original `match` (`bi::argRegExpLiteral`). A callee
+    // of the site that does anything else with it gets it made where its code starts, and so does the call the long way.
+    struct Literal
+    {
+        std::uint32_t at;   ///< the caller's `NewRegExp`
+        std::uint16_t reg;  ///< the argument's register
+    };
+    std::map<std::uint32_t, Literal> literals;  // by the call's index
+    std::vector<bool> literalMoved(n, false);
+    if (ssaTier) {
+        std::vector<bool> target(n + 1, false);
+        std::vector<std::uint32_t> starts;
+        for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j)) {
+            starts.push_back(j);
+            if (const std::int64_t t = opt::jumpTarget(*c, j); t >= 0)
+                target[std::size_t(t)] = true;
+        }
+        for (const Handler& h : c->handlers)
+            target[h.start] = target[h.end] = target[h.target] = true;
+        // The one read of the callee's register `p`: a `Mov` to the first argument of the call that follows it.
+        auto handsOn = [&](const CodeBlock& C, unsigned p) -> std::int64_t {
+            std::vector<bool> reached;
+            readBeforeWritten(C, reached);
+            const std::uint32_t cn = std::uint32_t(C.code.size());
+            std::vector<bool> into(cn + 1, false);
+            for (std::uint32_t m = 0; m < cn; m = opt::nextOf(C, m))
+                if (const std::int64_t t = opt::jumpTarget(C, m); t >= 0)
+                    into[std::size_t(t)] = true;
+            std::int64_t at = -1;
+            for (std::uint32_t m = 0; m < cn; m = opt::nextOf(C, m)) {
+                if (!reached[m])
+                    continue;
+                const opt::Effects e = opt::effectsOf(C, m);
+                if (!e.ok || std::find(e.wr.begin(), e.wr.end(), std::uint16_t(p)) != e.wr.end())
+                    return -1;
+                if (std::find(e.rd.begin(), e.rd.end(), std::uint16_t(p)) == e.rd.end())
+                    continue;
+                const Ins& mv = C.code[m];
+                if (at >= 0 || mv.opcode() != Op::Mov || mv.b != p || m + 1 >= cn || into[m + 1])
+                    return -1;
+                const Ins& call = C.code[m + 1];
+                if (call.opcode() != Op::Call || call.b + 2u != mv.a || call.c < 1)
+                    return -1;
+                at = m;
+            }
+            return at;
+        };
+        for (std::size_t s = 0; s < sites.size(); ++s) {
+            const std::uint32_t k = sites[s].at;
+            if (literals.count(k) || !sites[s].native.isUndefined())
+                continue;
+            const Ins& call = c->code[k];
+            const std::size_t pos = std::size_t(std::lower_bound(starts.begin(), starts.end(), k) - starts.begin());
+            for (unsigned j = 0; j < call.c && !literals.count(k); ++j) {
+                const std::uint16_t reg = std::uint16_t(call.b + 2u + j);
+                // Its writer, with straight code from there to the call that does not name the register.
+                std::int64_t made = -1;
+                for (std::size_t q = pos; q-- > 0 && !target[starts[q + 1]];) {
+                    const std::uint32_t w = starts[q];
+                    const opt::Effects e = opt::effectsOf(*c, w);
+                    if (!e.ok || opt::jumpTarget(*c, w) >= 0 || std::find(e.rd.begin(), e.rd.end(), reg) != e.rd.end())
+                        break;
+                    if (std::find(e.wr.begin(), e.wr.end(), reg) != e.wr.end()) {
+                        if (c->code[w].opcode() == Op::NewRegExp)
+                            made = w;
+                        break;
+                    }
+                    const Op op = c->code[w].opcode();
+                    if (op == Op::Ret || op == Op::Throw)
+                        break;
+                }
+                if (made < 0)
+                    continue;
+                bool any = false;
+                for (std::size_t t = s; t < sites.size() && sites[t].at == k; ++t) {
+                    sites[t].hand = handsOn(*sites[t].callee, 1u + j);
+                    any = any || sites[t].hand >= 0;
+                }
+                if (any) {
+                    literals[k] = Literal{std::uint32_t(made), reg};
+                    literalMoved[std::size_t(made)] = true;
+                } else {
+                    for (std::size_t t = s; t < sites.size() && sites[t].at == k; ++t)
+                        sites[t].hand = -1;
+                }
+            }
+        }
+    }
+
     // The caller's instruction `k` (and its cache word) as it was, its registers, names and constants its own.
     std::vector<std::uint32_t> moved(n + 1, 0);
     std::vector<std::pair<std::uint32_t, std::uint32_t>> ownJumps;  // (new index, old target)
@@ -473,6 +566,11 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 for (unsigned r = 1u + C->nparams; r < C->nregs; ++r)
                     if (needInit[r])
                         put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), line, *c, k);
+                const auto literal = literals.find(k);
+                if (literal != literals.end() && site->hand < 0) {
+                    const Ins& lit = c->code[literal->second.at];
+                    put(Ins::make(Op::NewRegExp, literal->second.reg, lit.b, lit.c), line, *c, literal->second.at);
+                }
                 const std::uint32_t body = std::uint32_t(d->code.size());
                 const std::uint32_t cn = std::uint32_t(C->code.size());
                 std::vector<std::uint32_t> cmoved(cn + 1, 0);
@@ -525,6 +623,11 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     const bool live = op == Op::Cache ? m > 0 && reached[m - 1] : reached[m];
                     if (!live) {
                         put(Ins::make(Op::Nop), C->lines[m], *C, m);
+                        continue;
+                    }
+                    if (literal != literals.end() && std::int64_t(m) == site->hand) {
+                        const Ins& lit = c->code[literal->second.at];
+                        put(Ins::make(Op::NewRegExp, std::uint16_t(ci.a + inner), lit.b, lit.c), C->lines[m], *C, m);
                         continue;
                     }
                     if (op == Op::Ret) {
@@ -643,6 +746,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 else
                     jumpTo(guard, std::uint32_t(d->code.size()));
             }
+            if (const auto literal = literals.find(k); literal != literals.end()) {
+                const Ins& lit = c->code[literal->second.at];
+                put(Ins::make(Op::NewRegExp, literal->second.reg, lit.b, lit.c), c->lines[k], *c, literal->second.at);
+            }
             // The call and its cache word, as they were.
             for (std::uint32_t m = 0; m < len; ++m) {
                 Ins x = c->code[k + m];
@@ -659,6 +766,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             Ins x = c->code[k + m];
             if (x.opcode() == Op::Cache)
                 x.a = putCache(*c, x.a);
+            if (literalMoved[k + m])
+                x = Ins::make(Op::LoadUndef, x.a);
             const std::uint32_t at = put(x, c->lines[k + m], *c, k + m);
             const std::int64_t t = x.opcode() == Op::Cache ? -1 : opt::jumpTarget(*c, k + m);
             if (t >= 0)

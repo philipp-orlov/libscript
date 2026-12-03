@@ -58,6 +58,13 @@ struct Ins
         c = std::uint16_t(std::uint32_t(offset) >> 16);
     }
 };
+
+/// Whether the `NewRegExp` at `in` makes the first argument of the call that follows it (`s.match(/a/)`): the literal is
+/// then made by `bi::argRegExpLiteral`, which looks at the callee and at `this`. (No `NewRegExp` ends a function.)
+inline bool regExpArgument(const Ins* in) noexcept
+{
+    return in[1].opcode() == Op::Call && in[1].b + 2u == in->a && in[1].c >= 1;
+}
 static_assert(sizeof(Ins) == 8, "an instruction is eight bytes");
 
 const char* opName(Op op) noexcept;

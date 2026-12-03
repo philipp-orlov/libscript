@@ -61,7 +61,15 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
         break;
     case Op::LoadK: case Op::LoadInt: case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse:
     case Op::LoadHole: case Op::LoadUninit: case Op::GetGlobal: case Op::GetGlobalOrUndef: case Op::GetUpval:
-    case Op::LoadCallee: case Op::NewObject: case Op::NewArray: case Op::NewRegExp: case Op::SharedRegExp: case Op::FieldInit: case Op::ArgCount:
+    case Op::LoadCallee: case Op::NewObject: case Op::NewArray: case Op::SharedRegExp: case Op::FieldInit: case Op::ArgCount:
+        wr(in.a);
+        break;
+    case Op::NewRegExp:
+        // The first argument of the call that follows: it looks at the callee and at `this` (`regExpArgument`).
+        if (i + 1 < code.code.size() && regExpArgument(&in)) {
+            rd(std::uint16_t(in.a - 2u));
+            rd(std::uint16_t(in.a - 1u));
+        }
         wr(in.a);
         break;
     case Op::CheckInit: case Op::Unshare:

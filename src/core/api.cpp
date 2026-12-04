@@ -2016,6 +2016,35 @@ Value Context::function(std::string_view name, NativeFunction fn, int arity)
 #endif
 }
 
+Value Context::numberFunction(std::string_view name, NumberFunction fn, void* data, int arity, bool returnsValue,
+                              void (*release)(void* data))
+{
+#if SCRIPT_VM
+    if (impl_->core() == Context::Options::Core::Vm)
+        return vm::host::makeNumberFunction(*impl_, name, fn, data, arity, returnsValue, release);
+#endif
+    // The other cores: the same function through the general call.
+    struct Holder
+    {
+        void* data;
+        void (*release)(void*);
+        ~Holder()
+        {
+            if (release)
+                release(data);
+        }
+    };
+    auto holder = std::make_shared<Holder>(Holder{data, release});
+    const std::size_t least = std::size_t(arity < 0 ? 0 : arity);
+    return function(name, [fn, holder, least, returnsValue](CallInfo& ci) -> Value {
+        std::vector<double> numbers(std::max(ci.size(), least), std::numeric_limits<double>::quiet_NaN());
+        for (std::size_t i = 0; i < ci.size(); ++i)
+            numbers[i] = ci.arg(i).toDouble();
+        const double result = fn(holder->data, numbers.data(), numbers.size());
+        return returnsValue ? Value(result) : Value::undefined();
+    }, arity);
+}
+
 Value Context::newObject(const Assembly& assembly, std::string_view typeName,
                          const std::vector<Value>& args)
 {

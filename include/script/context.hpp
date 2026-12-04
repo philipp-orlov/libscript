@@ -412,6 +412,14 @@ public:
     Value objectLike(const Value& like, const Value* values, std::size_t count);
     /// A JavaScript function that runs C++.
     Value function(std::string_view name, NativeFunction fn, int arity = 0);
+    /// A JavaScript function of numbers that runs C++, for a function a program calls very often (an export of a
+    /// WebAssembly module): `fn(data, args, count)` gets every argument as a number, converted as `Number(x)` does,
+    /// and returns the result; no `Value` is made on the way. `count` is at least `arity`: a missing argument is NaN.
+    /// `fn` may throw what a `NativeFunction` may. `returnsValue` false: the function gives `undefined`.
+    /// `release(data)` is called when the function is collected.
+    using NumberFunction = double (*)(void* data, const double* args, std::size_t count);
+    Value numberFunction(std::string_view name, NumberFunction fn, void* data, int arity, bool returnsValue = true,
+                         void (*release)(void* data) = nullptr);
     /// Wrap any C++ callable as a JavaScript function, converting arguments
     /// and results automatically. Defined in binding.hpp.
     template <class F>

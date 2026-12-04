@@ -501,6 +501,67 @@ TEST(stringKeptAsBytesShortAndFreed)
     CHECK_THROWS(small64.strFill8(std::size_t(80) << 20, [](std::uint8_t*) {}), script::ErrorCode::OutOfMemory);
 }
 
+TEST(aFunctionOfNumbers)
+{
+    struct Seen
+    {
+        std::size_t count = 0;
+        int released = 0;
+    } seen;
+    {
+        js::Context ctx;
+        const auto sum = [](void* data, const double* args, std::size_t count) -> double {
+            static_cast<Seen*>(data)->count = count;
+            double total = 0;
+            for (std::size_t i = 0; i < count; ++i)
+                total += args[i] == args[i] ? args[i] : 1000;  // a missing argument is NaN
+            return total;
+        };
+        ctx.global().set("sum", ctx.numberFunction("sum", sum, &seen, 2, true,
+                                                   [](void* data) { ++static_cast<Seen*>(data)->released; }));
+        CHECK_EQ(ctx.eval("sum(1, 2.5)").toDouble(), 3.5);
+        CHECK_EQ(seen.count, std::size_t(2));
+        CHECK_EQ(ctx.eval("sum('4', { valueOf() { return 6; } }, true)").toDouble(), 11.0);
+        CHECK_EQ(seen.count, std::size_t(3));
+        CHECK_EQ(ctx.eval("sum(5)").toDouble(), 1005.0);
+        CHECK_EQ(seen.count, std::size_t(2));
+        CHECK_EQ(ctx.eval("sum.name + sum.length").toString(), std::string("sum2"));
+        const auto same = [](void*, const double* args, std::size_t) -> double { return args[0]; };
+        ctx.global().set("same", ctx.numberFunction("same", same, nullptr, 1));
+        CHECK(ctx.eval("Object.is(same(-0), -0) && Object.is(same(), NaN) && same(2 ** 40 + 0.5) === 2 ** 40 + 0.5").toBool());
+        // What the conversion of an argument throws, and what the function throws, reach the program.
+        CHECK_EQ(ctx.eval("try { sum({ valueOf() { throw new RangeError('no'); } }); } catch (e) { e.name + e.message }").toString(),
+                 std::string("RangeErrorno"));
+        const auto fails = [](void*, const double*, std::size_t) -> double { throw js::Error(js::ErrorCode::TypeError, "not this"); };
+        ctx.global().set("fails", ctx.numberFunction("fails", fails, nullptr, 0, false));
+        CHECK_EQ(ctx.eval("try { fails(); } catch (e) { e.name + ':' + e.message }").toString(), std::string("TypeError:not this"));
+        const auto nothing = [](void*, const double*, std::size_t) -> double { return 7; };
+        ctx.global().set("nothing", ctx.numberFunction("nothing", nothing, nullptr, 0, false));
+        CHECK(ctx.eval("nothing() === undefined").toBool());
+        CHECK_EQ(seen.released, 0);
+    }
+    CHECK_EQ(seen.released, 1);
+}
+
+TEST(typedArraySetBetweenIntegerKindsOfOneWidth)
+{
+    js::Context ctx;
+    if (!vmCore(ctx))
+        return;
+    CHECK_EQ(ctx.eval("const a = new Int8Array([-1, 2, -128, 127]); const b = new Uint8Array(6); b.set(a, 1); b.join()").toString(),
+             std::string("0,255,2,128,127,0"));
+    CHECK_EQ(ctx.eval("const c = new Uint32Array([0xffffffff, 7]); const d = new Int32Array(2); d.set(c); d.join()").toString(),
+             std::string("-1,7"));
+    CHECK_EQ(ctx.eval("const e = new Int8Array([-1, 5]); const f = new Uint8ClampedArray(2); f.set(e); f.join()").toString(),
+             std::string("0,5"));
+    CHECK_EQ(ctx.eval("const g = new Uint8Array([200, 5]); const h = new Uint8ClampedArray(2); h.set(g); h.join()").toString(),
+             std::string("200,5"));
+    CHECK_EQ(ctx.eval("const i = new Uint8Array([1, 2, 3, 4]); new Int8Array(i.buffer, 1).set(i.subarray(0, 3)); i.join()").toString(),
+             std::string("1,1,2,3"));
+    CHECK_EQ(ctx.eval("const j = new Float32Array([1.5, -2]); const k = new Int32Array(2); k.set(j); k.join()").toString(),
+             std::string("1,-2"));
+}
+
 TEST(aCallWithAnArrayOfArgumentsAsWithAVector)
 {
     js::Context ctx;

@@ -6,6 +6,7 @@
 #include "script/internal/vm/host.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <mutex>
 
@@ -647,6 +648,57 @@ JSValue hostCall(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, 
     return JSValue::exception();
 }
 
+/// A function of numbers the host gave (`Context::numberFunction`).
+struct NumberHost : NativeState
+{
+    Context::NumberFunction fn = nullptr;
+    void* data = nullptr;
+    void (*release)(void*) = nullptr;
+    std::uint32_t arity = 0;
+    bool returnsValue = true;
+    ~NumberHost() override
+    {
+        if (release)
+            release(data);
+    }
+};
+
+JSValue numberCall(VM& vm, JSValue, const JSValue* args, std::uint32_t argc, void* data)
+{
+    auto* state = static_cast<NumberHost*>(data);
+    double small[8];
+    std::vector<double> large;
+    double* numbers = small;
+    const std::uint32_t count = std::max(argc, state->arity);
+    if (count > 8) {
+        large.resize(count);
+        numbers = large.data();
+    }
+    for (std::uint32_t i = 0; i < argc; ++i) {
+        if (args[i].isNumber())
+            numbers[i] = args[i].asNumber();
+        else if (!toNumber(vm, args[i], &numbers[i]))
+            return JSValue::exception();
+    }
+    for (std::uint32_t i = argc; i < count; ++i)
+        numbers[i] = std::numeric_limits<double>::quiet_NaN();
+    ContextImpl& ctx = vm.ctx;
+    ContextImpl::ActiveEngine active(ctx, EngineKind::Vm);
+    try {
+        const double result = state->fn(state->data, numbers, count);
+        return state->returnsValue ? JSValue::boxNumber(result) : JSValue::undefined();
+    } catch (const Exception& e) {
+        vm.clearException();
+        vm.exception = fromValue(vm, e.value());
+        vm.exceptionCode = e.code();
+    } catch (const Error& e) {
+        vm.throwError(e.code(), e.what());
+    } catch (const std::exception& e) {
+        vm.throwError(ErrorCode::InternalError, e.what());
+    }
+    return JSValue::exception();
+}
+
 /// A function object for `fn`, with the count its creation gave.
 JSFunction* newHostFunction(VM& vm, std::string_view name, NativeFunction fn, int arity)
 {
@@ -882,6 +934,25 @@ Value makeFunction(ContextImpl& ctx, std::string_view name, NativeFunction fn, i
     VM& vm = ctx.vm();
     Locked lock(ctx);
     return adopt(vm, toJSValue(newHostFunction(vm, name, std::move(fn), arity)));
+}
+
+Value makeNumberFunction(ContextImpl& ctx, std::string_view name, Context::NumberFunction fn, void* data, int arity,
+                         bool returnsValue, void (*release)(void*))
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    auto holder = std::make_unique<NumberHost>();
+    holder->fn = fn;
+    holder->data = data;
+    holder->release = release;
+    holder->arity = std::uint32_t(arity < 0 ? 0 : arity);
+    holder->returnsValue = returnsValue;
+    NumberHost* state = holder.get();
+    Key key = vm.internKey(fromUtf8(name));
+    JSFunction* f = vm.newNativeFunction(vm.protos.function, numberCall, state, key, state->arity);
+    detail::decRef(key);
+    f->rareOf(vm).ext = holder.release();
+    return adopt(vm, toJSValue(f));
 }
 
 Value makeException(ContextImpl& ctx, ErrorCode code, std::string_view message)

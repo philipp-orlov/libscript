@@ -77,6 +77,8 @@ bool elements(const Value& v, Value* out, std::uint32_t max, std::uint32_t* leng
 Value makeRecord(ContextImpl& ctx, const Value* keys, const Value* values, std::size_t count);
 Value makeRecordLike(ContextImpl& ctx, const Value& like, const Value* values, std::size_t count);
 Value makeFunction(ContextImpl& ctx, std::string_view name, NativeFunction fn, int arity);
+Value makeNumberFunction(ContextImpl& ctx, std::string_view name, Context::NumberFunction fn, void* data, int arity,
+                         bool returnsValue, void (*release)(void*));
 Value makeException(ContextImpl& ctx, ErrorCode code, std::string_view message);
 Value parseJson(ContextImpl& ctx, std::string_view text);
 /// Make the script-side classes and members for host classes bound since the last time.

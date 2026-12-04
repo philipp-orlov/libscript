@@ -685,7 +685,10 @@ NATIVE(typedSet_)
         if (offset == HUGE_VAL || srcLength + offset > targetLength)
             return vm.throwError(ErrorCode::RangeError, "offset is out of bounds");
         const std::size_t srcSize = kElemSize[std::size_t(src->kind)], dstSize = kElemSize[std::size_t(target->kind)];
-        if (src->kind == target->kind) {
+        // The same kind, or two integer kinds of one width (Int8Array to Uint8Array): the bytes are the values.
+        const auto wraps = [](ElemKind k) { return k == ElemKind::Int8 || k == ElemKind::Uint8 || (k >= ElemKind::Int16 && k <= ElemKind::Uint32); };
+        if (src->kind == target->kind || (srcSize == dstSize && wraps(src->kind) && wraps(target->kind)) ||
+            (src->kind == ElemKind::Uint8 && target->kind == ElemKind::Uint8Clamped)) {
             std::memmove(target->data + std::size_t(offset) * dstSize, src->data, std::size_t(srcLength) * srcSize);
             return JSValue::undefined();
         }

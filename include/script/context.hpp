@@ -396,6 +396,8 @@ public:
     Value symbol(std::string_view description);
     /// A JavaScript bigint of an unsigned 64-bit value (a hash, a file offset), made without arithmetic in script.
     Value bigUint64(std::uint64_t value);
+    /// The same of a signed value (a database's integer).
+    Value bigInt64(std::int64_t value);
     /// A fresh JavaScript object or array.
     Value object();
     Value array(std::size_t reserve = 0);

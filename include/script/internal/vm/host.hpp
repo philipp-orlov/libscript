@@ -65,6 +65,9 @@ Value construct(const Value& fn, const std::vector<Value>& args);
 Value global(ContextImpl& ctx);
 Value makeSymbol(ContextImpl& ctx, std::string_view description);
 Value makeBigUint64(ContextImpl& ctx, std::uint64_t value);
+Value makeBigInt64(ContextImpl& ctx, std::int64_t value);
+/// The decimal digits of a bigint (`Value::toString`).
+std::string bigintText(const Value& v);
 Value makeObject(ContextImpl& ctx);
 Value makeArray(ContextImpl& ctx, std::size_t reserve);
 Value makeArray(ContextImpl& ctx, const std::vector<Value>& items);

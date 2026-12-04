@@ -615,6 +615,10 @@ std::string Value::toString() const
         return primitiveToString(*this);
     if (cell->kind == CellKind::String)
         return toUtf8(static_cast<StringCell*>(cell)->text());
+#if SCRIPT_VM
+    if (cell->kind == CellKind::BigInt)
+        return vm::host::bigintText(*this);
+#endif
     ContextImpl& rt = need(*this, "toString");
     Guard guard(&rt);
 #if SCRIPT_ENGINE_TYPED
@@ -1886,6 +1890,16 @@ Value Context::bigUint64(std::uint64_t value)
 #if SCRIPT_VM
     if (impl_->core() == Context::Options::Core::Vm)
         return vm::host::makeBigUint64(*impl_, value);
+#endif
+    (void)value;
+    noEngine("bigint");
+}
+
+Value Context::bigInt64(std::int64_t value)
+{
+#if SCRIPT_VM
+    if (impl_->core() == Context::Options::Core::Vm)
+        return vm::host::makeBigInt64(*impl_, value);
 #endif
     (void)value;
     noEngine("bigint");

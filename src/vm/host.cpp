@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
+#include "script/internal/dyn/bigint.hpp"
 #include "script/internal/stack_guard.hpp"
 #include "script/internal/vm/host.hpp"
 
@@ -769,6 +770,18 @@ Value makeBigUint64(ContextImpl& ctx, std::uint64_t value)
     VM& vm = ctx.vm();
     Locked lock(ctx);
     return adopt(vm, bigintFromInt64(vm, std::int64_t(value), true));
+}
+
+Value makeBigInt64(ContextImpl& ctx, std::int64_t value)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    return adopt(vm, bigintFromInt64(vm, value, false));
+}
+
+std::string bigintText(const Value& v)
+{
+    return toUtf8(dyn::bigint::toString(static_cast<const dyn::BigIntCell*>(detail::Access::ptr(v)), 10));
 }
 
 Value makeObject(ContextImpl& ctx)

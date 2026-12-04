@@ -5,6 +5,7 @@
 // Date and the vm core's share.
 #include "script/internal/dyn/datecalc.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -13,8 +14,21 @@
 #include <string>
 
 #include "script/internal/dyn/numconv.hpp"
+#include "script/zone.hpp"
 
 namespace script {
+
+namespace {
+/// The host's zone, or null for the C library's. (Each setLocalZone keeps a copy for good: a date on another thread
+/// may still read the one before.)
+std::atomic<const LocalZone*> g_zone{nullptr};
+}  // namespace
+
+void setLocalZone(const LocalZone& zone)
+{
+    g_zone.store(zone.offset ? new LocalZone(zone) : nullptr, std::memory_order_release);
+}
+
 namespace internal {
 namespace dyn {
 namespace datecalc {
@@ -134,6 +148,8 @@ double offsetAt(double utc)
 {
     if (!std::isfinite(utc))
         return 0;
+    if (const LocalZone* zone = g_zone.load(std::memory_order_acquire))
+        return zone->offset(utc, zone->data);
     // time_t covers every time value with room to spare; the C library may not, for years far from now, and then the
     // offset of the same day of a year near 1970 with the same calendar stands in.
     double probe = utc;
@@ -170,6 +186,8 @@ double utcOf(double local)
 
 std::string zoneName(double utc)
 {
+    if (const LocalZone* zone = g_zone.load(std::memory_order_acquire))
+        return zone->name && std::isfinite(utc) ? zone->name(utc, zone->data) : std::string();
 #if defined(_WIN32)
     (void)utc;
     return std::string();

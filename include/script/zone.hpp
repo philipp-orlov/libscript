@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The local time zone of Date, when the host keeps its own. By default it is the C library's (TZ and the system's
+// zone). Windows' C library knows no named zones such as America/New_York, so a host that has the zone's offsets (from
+// ICU, say) gives them here.
+#pragma once
+
+#include <string>
+
+namespace script {
+
+struct LocalZone
+{
+    /// The offset from UTC in milliseconds at the instant `utc` (milliseconds since 1970). Null: the C library's zone.
+    double (*offset)(double utc, const void* data) = nullptr;
+    /// The zone's short name at `utc` for Date's text ("EST"); null or empty for none.
+    std::string (*name)(double utc, const void* data) = nullptr;
+    /// What the two functions get. It has to stay valid for the rest of the process: dates of other threads may still
+    /// read it after a later setLocalZone.
+    const void* data = nullptr;
+};
+
+/// Every context's local zone from now on, on every thread. A LocalZone{} gives the C library's zone back.
+void setLocalZone(const LocalZone& zone);
+
+}  // namespace script

@@ -220,6 +220,10 @@ struct TableState : NativeState
             e->value = value;
             return;
         }
+        // What the collector dropped from a weak table (`dropEntries`) leaves its entry behind, as `remove` does: gone here,
+        // as there, once it is most of the table, or a table that only ever sees new keys grows for good.
+        if (dead > 32 && dead > entries.size() / 2)
+            compact();
         retain(key);
         retain(value);
         entries.push_back(Entry_{key, value, nextSeq++, true});

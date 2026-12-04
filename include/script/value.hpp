@@ -328,6 +328,27 @@ public:
     template <class T>
     T as() const;
 
+    // --------------------------------------------------------- identity ---
+
+    /// The cell of a string, object, array or function: one address for every Value of it while it lives, nullptr for
+    /// anything else. It keeps nothing alive, which is what a host table of objects it must not hold (a cache of the
+    /// wrappers it made) keeps, with the `type()`.
+    const void* identity() const noexcept { return heap() ? obj_ : nullptr; }
+    /// The value whose `type()` and `identity()` these were, as a new reference. Only while it lives: the table drops
+    /// the entry from a finalizer of that very object (`Context::native`, `Context::attachNative`, the data of a host
+    /// function), which runs before its cell goes. (A cell whose count is zero and that waits for the collector's scan
+    /// is alive: the scan frees only what is still at zero.)
+    static Value fromIdentity(Type type, const void* identity) noexcept
+    {
+        Value v;
+        if (identity) {
+            v.tag_ = type;
+            v.obj_ = static_cast<detail::GCObject*>(const_cast<void*>(identity));
+            detail::incRef(v.obj_);
+        }
+        return v;
+    }
+
 private:
     bool heap() const noexcept { return tag_ >= Type::String; }
 

@@ -21,10 +21,10 @@ namespace {
 // redzones deliberately hold on to freed memory, so resident size says nothing
 // about the engine there. The assertions are about steady state rather than
 // absolute counts, so the shape of every test holds at a smaller volume.
-#if defined(__SANITIZE_ADDRESS__)
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 constexpr bool kSanitized = true;
 #elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
 constexpr bool kSanitized = true;
 #else
 constexpr bool kSanitized = false;

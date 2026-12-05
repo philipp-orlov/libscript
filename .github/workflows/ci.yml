@@ -127,7 +127,7 @@ jobs:
         run: cmake --build build -j4
       - name: test262
         env:
-          LS: build/tools/libscript
+          LS: ${{ github.workspace }}/build/tools/libscript
           T262: test262
         run: python3 libscript/tools/run_test262.py libscript test262.jsonl
       - name: Kernels

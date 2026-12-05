@@ -12,7 +12,8 @@ namespace script {
 
 struct LocalZone
 {
-    /// The offset from UTC in milliseconds at the instant `utc` (milliseconds since 1970). Null: the C library's zone.
+    /// The offset from UTC in milliseconds at the instant `utc` (milliseconds since 1970). Null: the C library's offset
+    /// (a host that gives only the name).
     double (*offset)(double utc, const void* data) = nullptr;
     /// The zone's short name at `utc` for Date's text ("EST"); null or empty for none.
     std::string (*name)(double utc, const void* data) = nullptr;

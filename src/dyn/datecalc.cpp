@@ -26,7 +26,7 @@ std::atomic<const LocalZone*> g_zone{nullptr};
 
 void setLocalZone(const LocalZone& zone)
 {
-    g_zone.store(zone.offset ? new LocalZone(zone) : nullptr, std::memory_order_release);
+    g_zone.store(zone.offset || zone.name ? new LocalZone(zone) : nullptr, std::memory_order_release);
 }
 
 namespace internal {
@@ -148,7 +148,7 @@ double offsetAt(double utc)
 {
     if (!std::isfinite(utc))
         return 0;
-    if (const LocalZone* zone = g_zone.load(std::memory_order_acquire))
+    if (const LocalZone* zone = g_zone.load(std::memory_order_acquire); zone && zone->offset)
         return zone->offset(utc, zone->data);
     // time_t covers every time value with room to spare; the C library may not, for years far from now, and then the
     // offset of the same day of a year near 1970 with the same calendar stands in.

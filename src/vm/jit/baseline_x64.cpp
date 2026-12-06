@@ -7678,8 +7678,8 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.mov(RCX, mem(RCX, -16));
         a_.cmpI(mem(RCX, kRareBoundTarget), std::int32_t(kUndefined));
         a_.jcc(CNE, genericCall);
-        auto when = [&](FastNative native, Label& there) {
-            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(native));
+        auto when = [&](FastNative which, Label& there) {
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(which));
             a_.cmp(RDX, mem(RCX, kRareNative));
             a_.jcc(CE, there);
         };

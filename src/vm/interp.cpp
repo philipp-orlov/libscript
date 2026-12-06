@@ -4493,16 +4493,23 @@ JSFunction* constructorToRun(VM& vm, JSFunction* f)
 
 JSFunction* builtinUnderImplicit(VM& vm, JSFunction* f)
 {
-    f = constructorToRun(vm, f);
-    if ((f->flags & JSFunction::kNative) || !(f->code->flags & CodeBlock::kImplicit))
-        return nullptr;
-    if (Rare* r = f->rare(); r && isFunction(r->fieldInit))
-        return nullptr;
-    JSObject* p = f->proto(vm);
-    if (!p || !isFunction(toJSValue(p)) || proxyOf(p))
-        return nullptr;
-    auto* up = static_cast<JSFunction*>(p);
-    return (up->flags & JSFunction::kNative) && (up->flags & JSFunction::kConstructor) ? up : nullptr;
+    // (One walk, as `constructorToRun` goes and with what it stops at looked at here: this is asked at every `new` of
+    // such a class.)
+    for (;;) {
+        if ((f->flags & JSFunction::kNative) || !(f->code->flags & CodeBlock::kImplicit))
+            return nullptr;
+        if (Rare* r = f->rare(); r && isFunction(r->fieldInit))
+            return nullptr;
+        JSObject* p = f->proto(vm);
+        if (!p || !isFunction(toJSValue(p)) || proxyOf(p))
+            return nullptr;
+        auto* up = static_cast<JSFunction*>(p);
+        if (up->flags & JSFunction::kNative)
+            return (up->flags & JSFunction::kConstructor) ? up : nullptr;
+        if (!up->code->constructor)
+            return nullptr;
+        f = up;
+    }
 }
 
 JSValue getPropertyMega(VM& vm, JSValue base, Key key)

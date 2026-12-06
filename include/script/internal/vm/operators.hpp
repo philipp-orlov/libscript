@@ -26,6 +26,10 @@ bool toNumber(VM& vm, JSValue v, double* out);
 /// than once as a rule, and joined costs at most 2 MB. A longer one is read where it is (`readPieces`): joining it only
 /// to learn that it is no number, or one with a million zeros, would cost its whole length in memory.
 inline constexpr std::uint32_t kJoinedForNumber = 1u << 20;
+/// A rope past this length is not joined to be appended to (`appendInPlace`): the buffer with room that makes the
+/// next append cheap would cost twice its length, and a rope made by doubling is long for nothing. It stays a rope,
+/// and each append adds a piece.
+inline constexpr std::uint32_t kJoinedToAppend = 1u << 22;
 inline bool readInPieces(const StringCell* s) noexcept
 {
     return s->isRope() && s->length > kJoinedForNumber;

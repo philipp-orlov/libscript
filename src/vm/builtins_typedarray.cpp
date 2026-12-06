@@ -54,6 +54,21 @@ bool relativeTo(VM& vm, JSValue v, double len, double fallback, double* out)
     return true;
 }
 
+/// A relative index that is an int32 or missing, brought into [0, len]: false for any other value, which the caller
+/// reads the long way (it may run script).
+inline bool relativeInt(const JSValue* args, std::uint32_t argc, std::uint32_t at, std::int64_t len, std::int64_t missing, std::int64_t* out)
+{
+    if (at >= argc || args[at].isUndefined()) {
+        *out = missing;
+        return true;
+    }
+    if (!args[at].isInt32())
+        return false;
+    const std::int64_t v = args[at].asInt32();
+    *out = v < 0 ? std::max<std::int64_t>(len + v, 0) : std::min<std::int64_t>(v, len);
+    return true;
+}
+
 /// `O[i]` as it is now: undefined when the array no longer reaches there. Owned.
 JSValue elementAt(VM& vm, JSTypedArray* t, double i)
 {
@@ -88,6 +103,50 @@ bool typedSpeciesPristine(VM& vm, const JSTypedArray* t)
     return true;
 }
 
+/// The prototype of what the species of `t` makes, when that is a typed array of `t`'s kind made with no script run: the
+/// kind's own prototype for an array as its kind makes it, the class's for one of a class that has no constructor of its
+/// own right over the kind's (a Buffer). Null when it has to be found the long way. Reads data properties only, so the
+/// long way that follows a null sees everything as it was.
+JSObject* typedSpeciesProto(VM& vm, const JSTypedArray* t)
+{
+    const std::size_t k = std::size_t(t->kind);
+    if (typedSpeciesPristine(vm, t))
+        return vm.protos.typedArrays[k];
+    std::uint8_t attrs = 0;
+    const JSValue* slot = nullptr;
+    for (JSObject* p = const_cast<JSTypedArray*>(t); p && !slot; p = p->proto(vm)) {
+        if (proxyOf(p))
+            return nullptr;
+        slot = p->findOwn(vm, vm.atoms.constructor, &attrs);
+    }
+    if (!slot || (attrs & attr::kAccessor) || !isFunction(*slot))
+        return nullptr;
+    JSObject* const ctor = asObject(*slot);
+    slot = nullptr;
+    for (JSObject* p = ctor; p && !slot; p = p->proto(vm)) {
+        if (proxyOf(p))
+            return nullptr;
+        slot = p->findOwn(vm, vm.atoms.symSpecies, &attrs);
+    }
+    if (!slot)
+        return nullptr;
+    JSObject* species = nullptr;
+    if (slot->bits == vm.typedSpecies.bits)
+        species = ctor;  // the getter the language gives: the constructor itself
+    else if (!(attrs & attr::kAccessor) && isFunction(*slot))
+        species = asObject(*slot);
+    else
+        return nullptr;
+    if (toJSValue(species).bits == vm.typedCtors[k].bits)
+        return vm.protos.typedArrays[k];
+    auto* f = static_cast<JSFunction*>(species);
+    if ((f->flags & JSFunction::kNative) || (f->code->flags & CodeBlock::kLazy) || !(f->code->flags & CodeBlock::kImplicit) ||
+        !vm.prototypeAt2(f) || !isObject(*f->slotAt(2)))
+        return nullptr;
+    JSFunction* under = builtinUnderImplicit(vm, f);
+    return under && toJSValue(under).bits == vm.typedCtors[k].bits ? asObject(*f->slotAt(2)) : nullptr;
+}
+
 /// `O.constructor[Symbol.species]` of a typed array, or its own kind's constructor, called with `args`, and checked to be a
 /// typed array of a suitable length and content type.
 JSValue speciesCreate(VM& vm, JSValue exemplar, const JSValue* args, std::uint32_t argc)
@@ -100,7 +159,30 @@ JSValue speciesCreate(VM& vm, JSValue exemplar, const JSValue* args, std::uint32
     Handle ctor = Handle::adopt(speciesConstructor(vm, exemplar, vm.typedCtors[std::size_t(ex->kind)]));
     if (ctor.get().isException())
         return ctor.get();
-    JSValue made = vm.construct(ctor.get(), args, argc);
+    JSValue made;
+    JSFunction* under = nullptr;
+    if (isFunction(ctor.get())) {
+        // A class with no constructor of its own right over a typed array's (a Buffer's): the typed array, with the
+        // class's prototype, without the constructors that only pass their arguments on.
+        auto* f = static_cast<JSFunction*>(asObject(ctor.get()));
+        if (!(f->flags & JSFunction::kNative) && !(f->code->flags & CodeBlock::kLazy) && (f->code->flags & CodeBlock::kImplicit) &&
+            vm.prototypeAt2(f) && isObject(*f->slotAt(2)))
+            under = builtinUnderImplicit(vm, f);
+        if (under && !(under->flags & JSFunction::kTypedCtor))
+            under = nullptr;
+    }
+    if (under) {
+        Rare* r = under->rare();
+        const JSValue saved = vm.newTarget;
+        JSFunction* const callee = vm.nativeCallee;
+        vm.newTarget = ctor.get();
+        vm.nativeCallee = under;
+        made = r->native(vm, JSValue::undefined(), args, argc, r->nativeData);
+        vm.newTarget = saved;
+        vm.nativeCallee = callee;
+    } else {
+        made = vm.construct(ctor.get(), args, argc);
+    }
     if (made.isException())
         return made;
     Handle keep = Handle::adopt(made);
@@ -336,6 +418,24 @@ NATIVE(typedReverse)
 NATIVE(typedSlice)
 {
     UNUSED();
+    // The usual call first: whole places in an array that is as its kind makes it. Nothing runs script, and the bytes
+    // are copied into storage nothing else has. (A length that is not 0 says the array is within its buffer.)
+    if (isObject(self) && asObject(self)->cls() == ObjClass::TypedArray) {
+        auto* ta = static_cast<JSTypedArray*>(asObject(self));
+        std::int64_t from = 0, to = 0;
+        if (ta->length && !ta->tracking && relativeInt(args, argc, 0, ta->length, 0, &from) &&
+            relativeInt(args, argc, 1, ta->length, ta->length, &to)) {
+            if (JSObject* proto = typedSpeciesProto(vm, ta)) {
+                const std::size_t count = std::size_t(std::max<std::int64_t>(to - from, 0)), size = kElemSize[std::size_t(ta->kind)];
+                JSTypedArray* o = vm.newTypedArray(proto, ta->kind, std::uint32_t(count), false);
+                if (!o)
+                    return JSValue::exception();
+                if (count)
+                    std::memcpy(o->data, ta->data + std::size_t(from) * size, count * size);
+                return toJSValue(o);
+            }
+        }
+    }
     JSTypedArray* t = validate(vm, self);
     if (!t)
         return JSValue::exception();
@@ -382,6 +482,21 @@ NATIVE(typedSlice)
 NATIVE(typedSubarray)
 {
     UNUSED();
+    // The usual call first, as in `typedSlice`: the view its kind's constructor would make, without the lookups.
+    if (isObject(self) && asObject(self)->cls() == ObjClass::TypedArray) {
+        auto* ta = static_cast<JSTypedArray*>(asObject(self));
+        std::int64_t begin = 0, end = 0;
+        if (ta->length && !ta->tracking && relativeInt(args, argc, 0, ta->length, 0, &begin) &&
+            relativeInt(args, argc, 1, ta->length, ta->length, &end)) {
+            JSObject* const proto = typedSpeciesProto(vm, ta);
+            if (JSObject* buffer = proto ? vm.bufferOfTyped(ta) : nullptr) {
+                const std::size_t size = kElemSize[std::size_t(ta->kind)];
+                return toJSValue(vm.newTypedArray(proto, ta->kind, buffer,
+                                                  std::uint32_t(ta->byteOffset + std::size_t(begin) * size),
+                                                  std::uint32_t(std::max<std::int64_t>(end - begin, 0))));
+            }
+        }
+    }
     JSTypedArray* t = typedArrayOf(self);
     if (!t)
         return typeError(vm, "this is not a typed array");
@@ -926,6 +1041,11 @@ void installTypedArrayMethods(VM& vm, JSObject* taProto, JSObject* taCtor)
 }
 
 }  // namespace bi
+
+FastNative typedArraySetNative() noexcept
+{
+    return bi::typedSet_;
+}
 }  // namespace vm
 }  // namespace internal
 }  // namespace script

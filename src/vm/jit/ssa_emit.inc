@@ -4181,7 +4181,11 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
         if (!isFunction(fv))
             return nullptr;
         auto* f = static_cast<JSFunction*>(asObject(fv));
-        if (!(f->flags & JSFunction::kNative) || !f->rare() || f->rare()->native != dataViewAccessNative())
+        if (!(f->flags & JSFunction::kNative) || !f->rare())
+            return nullptr;
+        if (f->rare()->native == typedArraySetNative())
+            return in.c <= 2 ? f : nullptr;  // `to.set(from)`, `to.set(from, at)`: `ssaTypedSetCall`
+        if (f->rare()->native != dataViewAccessNative())
             return nullptr;
         const auto bits = reinterpret_cast<std::intptr_t>(f->rare()->nativeData);
         const ElemKind k = ElemKind(bits & 255);
@@ -4193,10 +4197,75 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
     return nullptr;
 }
 
+extern "C" SCRIPT_JIT_ABI void scriptVmSsaMoveBytes(std::uint8_t* to, const std::uint8_t* from, std::size_t count)
+{
+    std::memmove(to, from, count);
+}
+
+/// `to.set(from, at)` where both are arrays of bytes (Uint8Array, and so a Buffer) and `from` fits at `at`: the callee
+/// checked, the bytes moved here, with no call through the runtime. Anything else leaves, an empty source too (it may
+/// be one whose buffer is gone, and the runtime says which).
+void Baseline::ssaTypedSetCall(std::uint32_t i, JSFunction* f)
+{
+    const Ins& in = code_->code[i];
+    holdValue(toJSValue(f));
+    Label& bad = ssaExit(i);
+    const std::uint32_t vf = name_[in.b], vo = name_[in.b + 1u], vs = name_[in.b + 2u];
+    const std::uint32_t vi = in.c >= 2 ? name_[in.b + 3u] : ssa::kNone;
+    if (!(sval_[vf].isConst && sval_[vf].bits == toJSValue(f).bits)) {
+        loadValue(vf, RAX);
+        a_.movImm(RCX, toJSValue(f).bits);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, bad);
+    }
+    // The place in rcx: an int32 not below zero.
+    if (vi == ssa::kNone) {
+        a_.movImm(RCX, 0);
+    } else {
+        const Reg index = ssaIndex(vi, bad);
+        a_.test32(index, index);
+        a_.jcc(CS, bad);
+        a_.mov32(RCX, index);
+    }
+    auto bytes = [&](std::uint32_t v, Reg r) {
+        loadValue(v, r);
+        needObjV(v, r, bad);
+        a_.cmpI8(mem(r, kHdrCls), std::uint8_t(ObjClass::TypedArray));
+        a_.jcc(CNE, bad);
+        a_.cmpI8(mem(r, kTypedKind), std::uint8_t(ElemKind::Uint8));
+        a_.jcc(CNE, bad);
+    };
+    bytes(vs, RSI);
+    bytes(vo, RDI);
+    a_.mov32(RDX, mem(RSI, kTypedLength));
+    a_.test32(RDX, RDX);
+    a_.jcc(CE, bad);
+    // at + count <= the target's length (which is 0 once its buffer is gone or too short for it).
+    a_.alu(0, RDX, RCX);
+    a_.mov32(RAX, mem(RDI, kTypedLength));
+    a_.cmp(RDX, RAX);
+    a_.jcc(CA, bad);
+    a_.alu(5, RDX, RCX);
+    a_.mov(RSI, mem(RSI, kTypedData));
+    a_.mov(RDI, mem(RDI, kTypedData));
+    a_.alu(0, RDI, RCX);
+    const std::vector<int> keep = ssaLiveRegs();
+    ssaSaveRegs(keep);
+    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaMoveBytes));
+    a_.callC(RAX);
+    ssaRestoreRegs(keep);
+    a_.movImm(RAX, kUndefined);
+    ssaDef(i, kVNotCell);
+}
+
 /// `view.getFloat64(i, little)` and the others (`ssaViewCallee`): the callee checked, a DataView that does not follow its
 /// buffer's size, an index in it, the bytes read or written here. Anything else leaves.
 void Baseline::ssaViewCall(std::uint32_t i, JSFunction* f)
 {
+    if (f->rare()->native == typedArraySetNative()) {
+        ssaTypedSetCall(i, f);
+        return;
+    }
     const Ins& in = code_->code[i];
     holdValue(toJSValue(f));
     Label& bad = ssaExit(i);
@@ -5550,7 +5619,9 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 const std::uint8_t p = code_->prof[sv.at] & 11;
                 cls[v] = p == 1 ? 1 : 2;  // what the load has made: int32s only, or numbers
             }
-            if (JSFunction* f = viewOf_[sv.at]) {
+            if (JSFunction* f = viewOf_[sv.at]; f && f->rare()->native == typedArraySetNative()) {
+                cls[v] = 3;  // undefined
+            } else if (f) {
                 const auto bits = reinterpret_cast<std::intptr_t>(f->rare()->nativeData);
                 const ElemKind k = ElemKind(bits & 255);
                 const std::uint8_t p = sv.at < code_->prof.size() ? code_->prof[sv.at] : 0;

@@ -77,6 +77,8 @@ FastNative tableCtorNative() noexcept;
 JSObject* newTableObject(VM& vm, JSFunction* f);
 /// `DataView.prototype.getInt8` and the others: data is the element kind, and 256 for a set.
 FastNative dataViewAccessNative() noexcept;
+/// `%TypedArray%.prototype.set`, which optimized code does in place between two arrays of bytes.
+FastNative typedArraySetNative() noexcept;
 /// The getters of `DataView.prototype`: data 0 `buffer`, 1 `byteLength`, 2 `byteOffset`.
 FastNative dataViewGetterNative() noexcept;
 /// The getters of `%TypedArray%.prototype`: data 0 `length`, 1 `byteLength`, 2 `byteOffset`, 3 `buffer`.

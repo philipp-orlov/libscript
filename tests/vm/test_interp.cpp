@@ -278,6 +278,64 @@ TEST(whereTheDynamicEngineDeviatesFromTheLanguage)
          // (The same joined: a long text of one piece is read where it lies too.)
          "+('9007199254740993' + z + '1e-' + (N + 1)).trim(), +(sp + '0x1f' + sp), +('1' + z.slice(0, 2000) + '.' + z.slice(0, 2000) + 'e-2000 ')].join()",
          "42,1,1,9007199254740994,9007199254740992,255,-Infinity,NaN,0,NaN,-Infinity,Infinity,-500,1,NaN,0,-12,15,511,NaN,9007199254740994,31,1"},
+        // A rope past kJoinedToAppend stays a rope when it is appended to (joined, with room for the next append, it
+        // would cost twice its length): each append adds a piece, and the text is the same.
+        {"var m = 'ab'; for (var i = 0; i < 22; i++) m = m + m; m += 'tail'; for (var i = 0; i < 2000; i++) m += i; var x = 'x' + m; "
+         "[m.length, m.charAt(0) + m.charAt(8388607) + m.charAt(8388608) + m.slice(-9), m.indexOf('tail'), x.length, x.charAt(1)].join()",
+         "8395502,abt719981999,8388608,8395503,a"},
+        // What `slice`, `subarray`, `map` and `filter` of a typed array make: for a class with no constructor of its own
+        // over a typed array's (found with no script run, and made at once), for a species that is a property, another
+        // kind, taken away, or no constructor; with places that are whole numbers and others; a view a class makes on
+        // a buffer, with places that fit and that do not; and `set` between byte arrays in compiled code, with what
+        // leaves it. (Node's results.)
+        {"class B extends Uint8Array {} var b = new B([1,2,3,4,5,6]); var s = b.slice(1,4), u = b.subarray(2), m = b.map(function(x){return x*2}), f = "
+         "b.filter(function(x){return x&1}); [s instanceof B, s.join(), u instanceof B, u.join(), u.buffer === b.buffer, m instanceof B, m.join(), f instanceof "
+         "B, f.join(), Object.getPrototypeOf(s) === "
+         "B.prototype].join()",
+         "true,2,3,4,true,3,4,5,6,true,true,2,4,6,8,10,12,true,1,3,5,true"},
+        {"class F extends Uint8Array {} function Buf() {} Object.setPrototypeOf(Buf, Uint8Array); Buf.prototype = F.prototype; F.prototype.constructor = Buf; "
+         "Object.defineProperty(Buf, Symbol.species, {value: F, configurable: true}); var b = new F([9,8,7,6,5]); var n = 0, last; for (var i = 0; i < 30000; "
+         "i++) { last = Uint8Array.prototype.slice.call(b, i & 1, 4); n += last.length + b.subarray(i & 3).length; } [n, last.join(), last instanceof F, "
+         "last.constructor === Buf, Object.getPrototypeOf(b.subarray(1)) === "
+         "F.prototype].join()",
+         "210000,8,7,6,true,true,true"},
+        {"class O extends Uint8Array { static get [Symbol.species]() { return Uint16Array; } } var o = new O([1,2,3,4,5,6,7,8]); class W extends Uint8Array { "
+         "extra = 5; } var w = new W([1,2,3]); class T extends W {} var t = new T([4,5,6]); class C extends Uint8Array {} class D extends C {} var d = new D([7,"
+         "8,9]); var u = new Uint8Array([1,2,3,4,5,6,7,8]); u.constructor = Float32Array; [o.slice(1).constructor.name, o.subarray(2,4).constructor.name, "
+         "o.subarray(2,4).length, w.slice(1).extra, w.subarray(1).extra, t.slice(1).extra, t.slice(1) instanceof T, d.slice(1) instanceof D, d.subarray(1) "
+         "instanceof D, d.slice(1).join(), u.slice(1).constructor.name, u.subarray(4,"
+         "5).constructor.name].join()",
+         "Uint16Array,Uint16Array,2,5,5,5,true,true,true,8,9,Float32Array,Float32Array"},
+        {"class E extends Uint8Array {} var e = new E([1,2,3,4]); var r = []; r.push(e.slice(1) instanceof E); Object.defineProperty(E, Symbol.species, {value: "
+         "Int8Array, configurable: true}); r.push(e.slice(1).constructor.name); delete E[Symbol.species]; r.push(e.slice(1).constructor.name); "
+         "E.prototype.constructor = undefined; r.push(e.slice(1).constructor.name); E.prototype.constructor = {}; r.push(e.slice(1).constructor.name); "
+         "E.prototype.constructor = 5; try { e.slice(1); r.push('no'); } catch (x) { r.push(x.constructor.name); } E.prototype.constructor = {[Symbol.species]: "
+         "null}; r.push(e.subarray(1).constructor.name); "
+         "r.join()",
+         "true,Int8Array,E,Uint8Array,Uint8Array,TypeError,Uint8Array"},
+        {"var u = new Uint8Array([0,1,2,3,4,5,6,7]); var f = new Float64Array([1.5,2.5,3.5]); var r = []; var ps = [[], [2], [2,5], [-3], [-3,-1], [5,2], [0,"
+         "99], [-99,3], [1.9,4.2], ['2','4'], [undefined,3], [null,2], [NaN,2], [2,Infinity], [-0,1], [{valueOf(){return 3}}]]; for (var i = 0; i < ps.length; "
+         "i++) { r.push(u.slice(ps[i][0], ps[i][1]).join('')); r.push(u.subarray(ps[i][0], ps[i][1]).join('')); r.push(f.slice(ps[i][0], ps[i][1]).length); } "
+         "r.join()",
+         "01234567,01234567,3,234567,234567,1,234,234,1,567,567,3,56,56,2,,,0,01234567,01234567,3,012,012,3,123,123,2,23,23,1,012,012,3,01,01,2,01,01,2,234567,234567,1,0,0,1,34567,34567,0"},
+        {"class V extends Uint16Array {} var r = []; function mk(o, n) { try { var v = new V(new ArrayBuffer(8), o, n); return v.byteOffset + ':' + v.length + "
+         "':' + (v instanceof V); } catch (x) { return x.constructor.name; } } var as = [[2,3],[1,2],[4,3],[0,4],[8,0],[10,0],[-2,1],[2,-1],[2.5,1],['2','1'],[0,"
+         "5]]; for (var i = 0; i < as.length; i++) r.push(mk(as[i][0], as[i][1])); var n = 0; for (var i = 0; i < 30000; i++) n += new V(new ArrayBuffer(16), (i "
+         "& 3) * 2, 2).byteOffset; r.push(n); var g = new ArrayBuffer(8); g.transfer(); try { new V(g, 0, 0); r.push('made'); } catch (x) { "
+         "r.push(x.constructor.name); } "
+         "r.join()",
+         "2:3:true,RangeError,RangeError,0:4:true,8:0:true,RangeError,RangeError,RangeError,2:1:true,2:1:true,RangeError,90000,TypeError"},
+        {"function put(to, from, at) { to.set(from, at); return to[at] + to[at + from.length - 1]; } var a = new Uint8Array(64), d = new Uint8Array(256); for "
+         "(var i = 0; i < 64; i++) a[i] = i + 1; var s = 0; for (var i = 0; i < 60000; i++) s += put(d, a, i & 127); var o = new Uint8Array(32); for (var i = 0; "
+         "i < 32; i++) o[i] = i; for (var i = 0; i < 30000; i++) { put(o, o.subarray(0, 8), 4); put(o, o.subarray(8, 16), 2); } var r = [s, o.join('')]; "
+         "function t(f) { try { r.push(String(f())); } catch (x) { r.push(x.constructor.name); } } t(function(){return put(d, a, 200)}); t(function(){return "
+         "put(d, a, -1)}); t(function(){return put(d, a, 1.5)}); t(function(){return put(d, new Uint16Array([258, 3]), 0) + ':' + d[0]}); t(function(){d.set(new "
+         "Uint8Array(0), 256); return 'ok'}); t(function(){d.set(new Uint8Array(0), 257); return 'no'}); t(function(){return put(d, [9,8,7], 3)}); "
+         "t(function(){return put(new Int8Array(8), a.subarray(0, 4), 2)}); t(function(){return put(d, new Float32Array([1.5, 300]), 0)}); var gone = new "
+         "Uint8Array(new ArrayBuffer(8)); gone.buffer.transfer(); t(function(){d.set(gone, 0); return 'empty'}); t(function(){gone.set(a.subarray(0, 0), 0); "
+         "return 'gone'}); for (var i = 0; i < 30000; i++) s += put(d, a, 3); r.push(s); "
+         "r.join()",
+         "3900000,01121312131213141512131213141516171819202122232425262728293031,RangeError,RangeError,NaN,5:2,ok,RangeError,16,5,45,TypeError,TypeError,5850000"},
         // In a radix that is a power of two the digits past 2^53 round once, to the nearest double; in any other they
         // add up in parts (what V8 does, where the language leaves it open). Every white space of the language is skipped.
         {"[parseInt('bce856f08a77042a80b', 16), parseInt('a5443e952a97341', 16), Number('0x69c141d23acbe27823'), Number('0b1011011011001010011100001100100001101010000101110111010000000001'), "

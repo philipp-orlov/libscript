@@ -727,9 +727,13 @@ bool appendInPlace(VM& vm, JSValue& slot, JSValue y, bool owned)
     if (slot == y)
         return false;
     StringCell* s = asString(slot);
+    if (s->isRope() && s->length > kJoinedToAppend)
+        return false;
     Char digits[kMaxNumberText];
     StringView tail;
     if (isString(y)) {
+        if (asString(y)->isRope() && asString(y)->length > kJoinedToAppend)
+            return false;
         tail = asString(y)->text();
     } else if (y.isNumber()) {
         // Not made into text when nothing can be appended (`appendShared` takes a slice of a buffer that grows, or

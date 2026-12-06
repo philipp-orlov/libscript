@@ -32,6 +32,17 @@ BufferState* bufferOf(JSValue v)
     return nullptr;
 }
 
+JSTypedArray* viewOfInts(VM& vm, JSObject* proto, ElemKind kind, JSValue buffer, JSValue offset, JSValue length)
+{
+    BufferState* b = bufferOf(buffer);
+    const std::uint32_t size = kElemSize[std::size_t(kind)];
+    if (!b || b->detached || !offset.isInt32() || !length.isInt32() || offset.asInt32() < 0 || length.asInt32() < 0 ||
+        (std::uint32_t(offset.asInt32()) & (size - 1)) ||
+        std::uint64_t(offset.asInt32()) + std::uint64_t(length.asInt32()) * size > b->size)
+        return nullptr;
+    return vm.newTypedArray(proto, kind, asObject(buffer), std::uint32_t(offset.asInt32()), std::uint32_t(length.asInt32()));
+}
+
 JSTypedArray* asTyped(JSValue v)
 {
     return isObject(v) && asObject(v)->cls() == ObjClass::TypedArray ? static_cast<JSTypedArray*>(asObject(v)) : nullptr;
@@ -262,9 +273,15 @@ NATIVE(typedCtor)
     const std::uint32_t size = kElemSize[std::size_t(kind)];
     if (vm.newTarget.isUndefined())
         return typeError(vm, std::string("Constructor ") + kNames[std::size_t(kind)] + " requires 'new'");
-    // `new` of the constructor itself gives no `this` (`kTypedCtor`): its `prototype` cannot change. (Compiled code that
-    // makes a typed array for a class over this one sets the class's prototype afterwards, `callPrepare`.)
+    // `new` of the constructor itself gives no `this` (`kTypedCtor`): its `prototype` cannot change. For a class over
+    // this one that only passes its arguments on (`callPrepare`, `speciesCreate`) the new target is the class, and what
+    // is made has the class's prototype from the start: given it afterwards, each one would be moved to another shape.
     JSObject* proto = isObject(self) ? asObject(self)->proto(vm) : vm.protos.typedArrays[std::size_t(kind)];
+    if (!isObject(self) && isFunction(vm.newTarget)) {
+        auto* target = static_cast<JSFunction*>(asObject(vm.newTarget));
+        if (!(target->flags & JSFunction::kNative) && vm.prototypeAt2(target) && isObject(*target->slotAt(2)))
+            proto = asObject(*target->slotAt(2));
+    }
     const JSValue a0 = arg(args, argc, 0);
     if (!isObject(a0)) {
         double length;
@@ -276,6 +293,9 @@ NATIVE(typedCtor)
         return t ? toJSValue(t) : JSValue::exception();
     }
     if (BufferState* b = bufferOf(a0)) {
+        if (argc >= 3)
+            if (JSTypedArray* made = viewOfInts(vm, proto, kind, a0, args[1], args[2]))
+                return toJSValue(made);
         double offset, length = -1;
         if (!toIndex(vm, arg(args, argc, 1), "offset", &offset))
             return JSValue::exception();
@@ -284,6 +304,9 @@ NATIVE(typedCtor)
                                                               " should be a multiple of " + std::to_string(size));
         if (!arg(args, argc, 2).isUndefined() && !toIndex(vm, args[2], "typed array length", &length))
             return JSValue::exception();
+        // (After the places are read, as the language has it: reading one can run script that detaches the buffer.)
+        if (b->detached)
+            return typeError(vm, "Cannot perform Construct on a detached ArrayBuffer");
         double count;
         const bool follows = length < 0 && b->resizable;
         if (length < 0) {
@@ -1023,6 +1046,11 @@ void installTypedArrays(VM& vm)
 }
 
 }  // namespace bi
+
+JSTypedArray* typedViewOfInts(VM& vm, JSObject* proto, ElemKind kind, JSValue buffer, JSValue offset, JSValue length)
+{
+    return bi::viewOfInts(vm, proto, kind, buffer, offset, length);
+}
 
 FastNative dataViewAccessNative() noexcept
 {

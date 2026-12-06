@@ -1154,13 +1154,16 @@ CallResult callPrepare(VM& vm, std::uint32_t index)
                 JSTypedArray* t = vm.newTypedArray(asObject(pv), kind, std::uint32_t(R[base + 2].asInt32()));
                 return {handOver(vm, (t ? toJSValue(t) : JSValue::exception()).bits), 1};
             }
+            if (argc == 3) {
+                const ElemKind kind = ElemKind(reinterpret_cast<std::intptr_t>(r->nativeData) - 1);
+                if (JSTypedArray* t = typedViewOfInts(vm, asObject(pv), kind, R[base + 2], R[base + 3], R[base + 4]))
+                    return {handOver(vm, toJSValue(t).bits), 1};
+            }
             const JSValue saved = vm.newTarget;
             vm.newTarget = callee;
             vm.nativeCallee = typed;
             const JSValue res = r->native(vm, JSValue::undefined(), &R[base + 2], argc, r->nativeData);
-            vm.newTarget = saved;
-            if (!res.isException())
-                asObject(res)->setProto(vm, asObject(pv));
+            vm.newTarget = saved;  // (what it made has the class's prototype: the constructor takes it from the new target)
             return {handOver(vm, res.bits), 1};
         }
     }
@@ -4266,6 +4269,7 @@ private:
     std::vector<JSFunction*> viewOf_;
     JSFunction* ssaViewCallee(std::uint32_t i);
     void ssaViewCall(std::uint32_t i, JSFunction* f);
+    void ssaTypedSetCall(std::uint32_t i, JSFunction* f);
     /// The most arguments of a Math.min or Math.max that is done in place.
     static constexpr std::uint32_t kMostMinMax = 8;
     JSFunction* ssaMathCallee(std::uint32_t i, std::uint32_t callee);

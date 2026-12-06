@@ -916,11 +916,6 @@ std::vector<Value>& ContextImpl::argBufferAt(std::size_t depth)
     return *argBuffers_[depth];
 }
 
-ContextImpl::ArgBuffer::ArgBuffer(ContextImpl& rt) : args(rt.argBufferAt(rt.argDepth_)), rt_(rt)
-{
-    ++rt_.argDepth_;
-}
-
 // -------------------------------------------------------------- engines ---
 
 typed::Runtime& ContextImpl::typed()

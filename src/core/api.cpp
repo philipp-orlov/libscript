@@ -265,6 +265,9 @@ ContextImpl& need(const Value& v, const char* what)
 /// plain cast is not.
 std::int32_t toInt32(double d) noexcept
 {
+    // Nearly every number asked for as an int32 is one: no call into the math library for it. (A NaN fails both tests.)
+    if (d >= -2147483648.0 && d <= 2147483647.0)
+        return std::int32_t(d);
     if (!std::isfinite(d))
         return 0;
     d = std::trunc(d);
@@ -513,8 +516,10 @@ bool Value::toBool() const noexcept
     }
 }
 
-double Value::toDouble() const
+double Value::toDoubleSlow() const
 {
+    if (tag_ == Type::Double)
+        return detail::Access::r8(*this);
 #if SCRIPT_VM
     if (vm::host::owns(*this))
         return vm::host::toDouble(*this);
@@ -533,13 +538,14 @@ double Value::toDouble() const
     return 0;
 }
 
-std::int32_t Value::toInt() const
+std::int32_t Value::toIntSlow() const
 {
     switch (tag_) {
         case Type::Bool: return detail::Access::boolean(*this) ? 1 : 0;
         case Type::Char:
         case Type::Int: return detail::Access::i4(*this);
         case Type::Long: return std::int32_t(detail::Access::i8(*this));
+        case Type::Double: return toInt32(detail::Access::r8(*this));
         default: return toInt32(toDouble());
     }
 }
@@ -551,6 +557,7 @@ std::int64_t Value::toLong() const
         case Type::Char:
         case Type::Int: return detail::Access::i4(*this);
         case Type::Long: return detail::Access::i8(*this);
+        case Type::Double: return toInt64(detail::Access::r8(*this));
         default: return toInt64(toDouble());
     }
 }
@@ -1403,6 +1410,12 @@ Value makeExceptionFor(ContextImpl& rt, EngineKind engine, ErrorCode code,
 
 }  // namespace
 
+const Value& CallInfo::missing() noexcept
+{
+    static const Value none = Value::undefined();
+    return none;
+}
+
 void CallInfo::fail(ErrorCode code, std::string_view message) const
 {
     ContextImpl& rt = *ctx_->impl();
@@ -2209,6 +2222,11 @@ Value Context::newUint8Array(const Value& buffer, std::size_t offset, std::size_
 
 Value Context::newUint8Array(std::size_t length) { SCRIPT_VM_ONLY("newUint8Array", vm::host::newUint8Array(*impl_, length, nullptr)) }
 
+Value Context::newUint8ArrayUncleared(std::size_t length, const Value& prototype)
+{
+    SCRIPT_VM_ONLY("newUint8ArrayUncleared", vm::host::newUint8Array(*impl_, length, prototype.isObject() ? &prototype : nullptr, false))
+}
+
 Value Context::newUint8Array(std::size_t length, const Value& prototype)
 {
     SCRIPT_VM_ONLY("newUint8Array", vm::host::newUint8Array(*impl_, length, &prototype))
@@ -2319,6 +2337,28 @@ Value Context::native(const void* typeKey, void* instance, Finalizer finalizer, 
     }
 #endif
     return result;
+}
+
+void Context::hold(const Value& holder, const Value& value)
+{
+#if SCRIPT_VM
+    if (impl_->core() == Context::Options::Core::Vm) {
+        vm::host::hold(*impl_, holder, value);
+        return;
+    }
+#endif
+    vmOnly("hold");
+}
+
+void Context::unhold(const Value& holder, const Value& value) noexcept
+{
+#if SCRIPT_VM
+    if (impl_->core() == Context::Options::Core::Vm)
+        vm::host::unhold(*impl_, holder, value);
+#else
+    (void)holder;
+    (void)value;
+#endif
 }
 
 void Context::attachNative(const Value& object, const void* typeKey, void* instance,

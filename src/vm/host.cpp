@@ -597,13 +597,26 @@ void raisePending(VM& vm)
 namespace {
 
 /// A function the host gave (a `NativeFunction`), kept with the function object that calls it.
-struct HostFunction : NativeState
+/// The state of an object the host made, with the values the host gave it to hold (`Context::hold`): references the
+/// collector walks, which a value kept in the host's own data is not.
+struct HostState : NativeState
+{
+    Vec<Handle> held;
+    void clear(VM&) noexcept override { held.clear(); }
+    void values(Vec<JSValue>& out) const override
+    {
+        for (const Handle& h : held)
+            out.push_back(h.get());
+    }
+};
+
+struct HostFunction : HostState
 {
     NativeFunction fn;
 };
 
 /// The C++ instance a wrapper object stands for: what `Context::native` and `attachNative` set.
-struct HostInstance : NativeState
+struct HostInstance : HostState
 {
     const void* typeKey = nullptr;
     void* data = nullptr;
@@ -649,7 +662,7 @@ JSValue hostCall(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, 
 }
 
 /// A function of numbers the host gave (`Context::numberFunction`).
-struct NumberHost : NativeState
+struct NumberHost : HostState
 {
     Context::NumberFunction fn = nullptr;
     void* data = nullptr;
@@ -1005,6 +1018,47 @@ Value hostWrapper(ContextImpl& ctx, const void* typeKey, void* instance, Context
     return toValue(vm, keep.get());
 }
 
+namespace {
+
+HostState* hostStateOf(const Value& v) noexcept
+{
+    const JSValue cell = v.isObject() || v.isFunction() ? JSValue::cell(detail::Access::ptr(v)) : JSValue::undefined();
+    Rare* r = isObject(cell) ? asObject(cell)->rare() : nullptr;
+    return r && r->ext ? dynamic_cast<HostState*>(r->ext) : nullptr;
+}
+
+}  // namespace
+
+void hold(ContextImpl& ctx, const Value& holder, const Value& value)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    HostState* state = hostStateOf(holder);
+    if (!state)
+        throw Error(ErrorCode::TypeError, "hold needs an object the host made (function, numberFunction, native, attachNative)");
+    Handle kept = Handle::adopt(fromValue(vm, value));
+    if (kept.get().isCell())
+        state->held.push_back(std::move(kept));
+}
+
+void unhold(ContextImpl& ctx, const Value& holder, const Value& value) noexcept
+{
+    HostState* state = hostStateOf(holder);
+    const detail::GCObject* cell = detail::Access::ptr(value);
+    if (!state || !cell)
+        return;
+    Locked lock(ctx);
+    for (std::size_t i = state->held.size(); i-- > 0;) {
+        if (state->held[i].get().isCell() && state->held[i].get().asCell() == cell) {
+            Handle gone = std::move(state->held[i]);  // (let go of when the list is as it should be)
+            if (i + 1 != state->held.size())
+                state->held[i] = std::move(state->held.back());
+            state->held.pop_back();
+            return;
+        }
+    }
+}
+
 void attachNative(ContextImpl& ctx, const Value& object, const void* typeKey, void* instance, Context::Finalizer finalizer, void* owner)
 {
     VM& vm = ctx.vm();
@@ -1187,7 +1241,7 @@ Value newUint8Array(ContextImpl& ctx, const Value& buffer, std::size_t offset, s
     return uint8View(vm, objectOf(buffer), offset, length);
 }
 
-Value newUint8Array(ContextImpl& ctx, std::size_t length, const Value* prototype)
+Value newUint8Array(ContextImpl& ctx, std::size_t length, const Value* prototype, bool clear)
 {
     VM& vm = ctx.vm();
     Locked lock(ctx);
@@ -1196,7 +1250,7 @@ Value newUint8Array(ContextImpl& ctx, std::size_t length, const Value* prototype
     JSObject* proto = prototype ? objectOf(*prototype) : vm.protos.typedArrays[std::size_t(ElemKind::Uint8)];
     if (!proto)
         throw Error(ErrorCode::TypeError, "newUint8Array needs an object for the prototype");
-    JSTypedArray* t = vm.newTypedArray(proto, ElemKind::Uint8, std::uint32_t(length));
+    JSTypedArray* t = vm.newTypedArray(proto, ElemKind::Uint8, std::uint32_t(length), clear);
     if (!t)
         raisePending(vm);
     return adopt(vm, toJSValue(t));

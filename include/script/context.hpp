@@ -39,9 +39,10 @@ public:
     /// Out-of-range indices read as `undefined`, like a JavaScript call
     /// would see them. The C# compiler checks arity, so this only matters for
     /// calls made straight from C++.
-    Value arg(std::size_t i) const
+    /// (The argument itself, good for the length of the call: no count is taken for a look at it.)
+    const Value& arg(std::size_t i) const
     {
-        return i < args_->size() ? (*args_)[i] : Value::undefined();
+        return i < args_->size() ? (*args_)[i] : missing();
     }
     /// True when invoked through `new`.
     bool isConstructorCall() const noexcept { return isNew_; }
@@ -55,6 +56,7 @@ public:
 
 private:
     CallInfo() = default;
+    static const Value& missing() noexcept;  ///< undefined, for an argument that was not passed
     Context* ctx_ = nullptr;
     const Value* this_ = nullptr;
     const std::vector<Value>* args_ = nullptr;
@@ -470,6 +472,10 @@ public:
     Value newUint8Array(std::size_t length);
     /// The same with `prototype`, the prototype object of a class over `Uint8Array` (Node's `Buffer`), as its prototype.
     Value newUint8Array(std::size_t length, const Value& prototype);
+    /// A `Uint8Array` of `length` bytes that are not cleared, for a host that writes every one of them before a script
+    /// sees the array (a decoder's result, pieces joined). `prototype`: as above, or a value that is no object for
+    /// `Uint8Array`'s own.
+    Value newUint8ArrayUncleared(std::size_t length, const Value& prototype = Value());
 
     // -------------------------------------------------------- promises ---
 
@@ -522,6 +528,15 @@ public:
     /// what a `new`-called native constructor does with its `this`.
     void attachNative(const Value& object, const void* typeKey, void* instance,
                       Finalizer finalizer, void* owner = nullptr);
+    /// `holder` -- an object the host made with `function`, `numberFunction`, `native` or `attachNative` -- holds
+    /// `value` from now on, once more for each call: `value` lives while `holder` does, and the collector walks the
+    /// reference. That is the difference to a `Value` in the host's own data (a closure's capture, a member of the
+    /// C++ instance), which is a root: when what it holds reaches `holder` again, neither is ever collected. The host
+    /// keeps the `identity()` of such a value instead, and has the object that stands for its data hold it.
+    /// TypeError for any other `holder`. The VM core only.
+    void hold(const Value& holder, const Value& value);
+    /// Takes one `hold` back; nothing when `holder` does not hold `value`.
+    void unhold(const Value& holder, const Value& value) noexcept;
     /// The JavaScript prototype and constructor `Class<T>` installed for a
     /// C++ type.
     Value classPrototype(const void* typeKey);

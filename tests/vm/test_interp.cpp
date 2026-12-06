@@ -261,6 +261,11 @@ TEST(whereTheDynamicEngineDeviatesFromTheLanguage)
         // and with a `Symbol.hasInstance` that comes and goes.
         {"function t(a, F) { var n = 0; for (var i = 0; i < a.length; i++) if (a[i] instanceof F) n++; return n; } var m = []; for (var i = 0; i < 2000; i++) m.push(i % 4 === 0 ? new Uint8Array(1) : i % 4 === 1 ? [] : i % 4 === 2 ? new RangeError('r') : i); var B = function () { }.bind(null); Object.defineProperty(B, 'prototype', { value: Array.prototype }); function Tg() { } var P = new Proxy(Tg, { get: function (o, k) { return k === 'prototype' ? Error.prototype : o[k]; } }); var out = []; for (var r = 0; r < 30; r++) out = [t(m, Uint8Array), t(m, Array), t(m, Error), t(m, Object), t(m, B), t(m, Array.bind(null)), t(m, P)]; Object.setPrototypeOf(m[1], Uint8Array.prototype); out.push(t(m, Uint8Array), t(m, Array)); Object.defineProperty(Array, Symbol.hasInstance, { value: function (x) { return typeof x === 'number'; }, configurable: true }); out.push(t(m, Array), t(m, Uint8Array)); delete Array[Symbol.hasInstance]; out.push(t(m, Array)); out.join()",
          "500,500,500,1500,0,500,500,501,499,500,501,499"},
+        // A string joined with itself again and again is a RangeError before it is too long to have (the join is a rope:
+        // nothing else would stop it), in compiled code as well; the last one made stays good.
+        {"var caught = 0, total = 0; for (var r = 0; r < 300; r++) { var s = 'abcdefgh'; try { for (var i = 0; i < (r === 299 ? 40 : 10); i++) s = s + s; } catch (e) { caught += e instanceof RangeError && e.message === 'Invalid string length' ? 1 : 100; } total += s.length; } "
+         "var t = 'xy'; try { for (;;) t = 1 + t + t; } catch (e) { caught += e instanceof RangeError ? 10 : 100; } caught + ' ' + total + ' ' + (t.length <= 536870888)",
+         "11 270884864 true"},
         // A bound function can be constructed, with its bound arguments in front.
         {"function P(a, b) { this.s = a + b; } var B = P.bind(null, 1); new B(2).s", "3"},
         // A `let` read in its own initialiser is in its dead zone.

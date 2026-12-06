@@ -212,6 +212,8 @@ struct ContextImpl
     /// Strings up to this long are interned by `str`.
     static constexpr std::size_t kInternedLength = 32;
     static constexpr std::size_t kRopeLength = 64;
+    /// The most units a string made by joining two may have (V8's limit): a RangeError past it.
+    static constexpr std::size_t kMaxStringLength = (std::size_t(1) << 29) - 24;
     /// The shortest part of a string that `substring` shares instead of copying.
     static constexpr std::size_t kSliceLength = 64;
     /// The interned cell for `text`. Its initial reference is the table's own,
@@ -329,7 +331,11 @@ struct ContextImpl
     class ArgBuffer
     {
     public:
-        explicit ArgBuffer(ContextImpl& rt);
+        explicit ArgBuffer(ContextImpl& rt)
+            : args(rt.argDepth_ < rt.argBuffers_.size() ? *rt.argBuffers_[rt.argDepth_] : rt.argBufferAt(rt.argDepth_)), rt_(rt)
+        {
+            ++rt_.argDepth_;
+        }
         ~ArgBuffer()
         {
             args.clear();

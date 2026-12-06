@@ -27,7 +27,7 @@ Type typeOfCell(const detail::GCObject* cell) noexcept
     }
 }
 
-JSValue fromValue(VM&, const Value& v)
+JSValue fromValueSlow(const Value& v)
 {
     switch (v.type()) {
         case Type::Undefined: return JSValue::undefined();
@@ -47,22 +47,6 @@ JSValue fromValue(VM&, const Value& v)
             return out;
         }
     }
-}
-
-Value toValue(VM&, JSValue v)
-{
-    // A script's numbers are doubles to the host, as they are on the other core.
-    if (v.isInt32())
-        return Value(double(v.asInt32()));
-    if (v.isDouble())
-        return Value(v.asDouble());
-    if (v.isCell())
-        return detail::Access::make(typeOfCell(v.asCell()), v.asCell());
-    if (v.isBool())
-        return Value(v.asBool());
-    if (v.isNull())
-        return Value::null();
-    return Value::undefined();
 }
 
 // ------------------------------------------------------------------- strings ---
@@ -123,6 +107,10 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b)
         return same;
     }
     const std::size_t total = std::size_t(x->length) + y->length;
+    // A join is a rope, which costs nothing to make: without a limit `s = s + s` in a loop is a string of 4 G units
+    // before anything asks for its text, and then for 8 GB at once.
+    if (total > ContextImpl::kMaxStringLength)
+        return vm.throwError(ErrorCode::RangeError, "Invalid string length");
     if (total <= ContextImpl::kInternedLength) {
         if (x->interned && y->interned && !vm.tearingDown) {
             // Two atoms: most often a name made the same way again and again. The join is kept as an atom too.

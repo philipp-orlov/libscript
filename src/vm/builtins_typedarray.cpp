@@ -663,6 +663,20 @@ NATIVE(typedWith)
 NATIVE(typedSet_)
 {
     UNUSED();
+    // The usual call first: a typed array into one of its own kind at a whole place, both in bounds. The bytes are the
+    // values, nothing is converted, and no script runs in between.
+    if (argc >= 1 && (argc == 1 || args[1].isInt32()) && isObject(self) && isObject(args[0]) &&
+        asObject(self)->cls() == ObjClass::TypedArray && asObject(args[0])->cls() == ObjClass::TypedArray) {
+        auto* to = static_cast<JSTypedArray*>(asObject(self));
+        const auto* from = static_cast<const JSTypedArray*>(asObject(args[0]));
+        const std::int64_t at = argc == 1 ? 0 : args[1].asInt32();
+        if (to->kind == from->kind && at >= 0 && (to->ownsBytes() || !typedArrayOutOfBounds(to)) &&
+            (from->ownsBytes() || !typedArrayOutOfBounds(from)) && at + std::int64_t(from->length) <= std::int64_t(to->length)) {
+            const std::size_t size = kElemSize[std::size_t(to->kind)];
+            std::memmove(to->data + std::size_t(at) * size, from->data, std::size_t(from->length) * size);
+            return JSValue::undefined();
+        }
+    }
     JSTypedArray* target = typedArrayOf(self);
     if (!target)
         return typeError(vm, "this is not a typed array");

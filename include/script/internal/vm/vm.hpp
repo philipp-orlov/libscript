@@ -402,7 +402,7 @@ struct VM : EngineRuntime
     JSTypedArray* newTypedArray(JSObject* proto, ElemKind kind, JSObject* buffer, std::uint32_t byteOffset, std::uint32_t length);
     /// A typed array of `length` zeroed elements with bytes of its own and no ArrayBuffer object yet: null with a RangeError
     /// pending when the bytes cannot be had.
-    JSTypedArray* newTypedArray(JSObject* proto, ElemKind kind, std::uint32_t length);
+    JSTypedArray* newTypedArray(JSObject* proto, ElemKind kind, std::uint32_t length, bool clear = true);
     /// The ArrayBuffer of a typed array, made now around the typed array's own bytes when it had none. Not counted for the
     /// caller. Null for a typed array that the collector emptied.
     JSObject* bufferOfTyped(JSTypedArray* t);

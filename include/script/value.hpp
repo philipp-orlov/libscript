@@ -228,9 +228,15 @@ public:
     bool toBool() const noexcept;
     /// Numeric conversions. Integers truncate towards zero the way a cast
     /// does; a JavaScript object goes through its `valueOf` and may throw.
-    std::int32_t toInt() const;
+    /// (A number a script made is a double, and nearly always what is asked for: answered here, the rest out of line.)
+    std::int32_t toInt() const
+    {
+        if (tag_ == Type::Double && double_ >= -2147483648.0 && double_ <= 2147483647.0)
+            return std::int32_t(double_);
+        return tag_ == Type::Int ? int_ : toIntSlow();
+    }
     std::int64_t toLong() const;
-    double toDouble() const;
+    double toDouble() const { return tag_ == Type::Double ? double_ : toDoubleSlow(); }
     /// `ToString()`, encoded as UTF-8. May run a user `ToString`/`toString`
     /// override and therefore throw. A primitive with no heap behind it prints
     /// the way JSON would: `true`, `null`, `undefined`, `1e+21`.
@@ -356,6 +362,8 @@ public:
     }
 
 private:
+    std::int32_t toIntSlow() const;
+    double toDoubleSlow() const;
     bool heap() const noexcept { return tag_ >= Type::String; }
 
     Type tag_;

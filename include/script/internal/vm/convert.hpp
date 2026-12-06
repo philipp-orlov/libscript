@@ -13,12 +13,34 @@ namespace vm {
 
 /// An owned `JSValue` for a `Value`. `Int`, `Char` and `Float` become numbers; `Long` the nearest double (exact up to
 /// 2^53); a cell of the old family is shared as it is. A typed-engine cell is kept as a cell and keeps its kind.
-JSValue fromValue(VM& vm, const Value& v);
-/// A counted `Value` for a `JSValue` (which keeps its own count): numbers are `Int` when they are int32 and `Double`
-/// otherwise; a cell takes its tag from its kind.
-Value toValue(VM& vm, JSValue v);
+JSValue fromValueSlow(const Value& v);
 /// The API type a cell is seen as.
 Type typeOfCell(const detail::GCObject* cell) noexcept;
+/// (In line for what a native is called with and answers: a number, an object of this core, undefined.)
+[[gnu::always_inline]] inline JSValue fromValue(VM&, const Value& v)
+{
+    if (v.type() == Type::Double)
+        return JSValue::boxNumber(detail::Access::r8(v));
+    if (v.type() == Type::Undefined)
+        return JSValue::undefined();
+    return fromValueSlow(v);
+}
+/// A counted `Value` for a `JSValue` (which keeps its own count): a number is a `Double` (a script's numbers are doubles
+/// to the host, as they are on the other core); a cell takes its tag from its kind.
+[[gnu::always_inline]] inline Value toValue(VM&, JSValue v)
+{
+    if (v.isInt32())
+        return Value(double(v.asInt32()));
+    if (v.isDouble())
+        return Value(v.asDouble());
+    if (v.isCell())
+        return detail::Access::make(isVmCell(v.asCell()) ? Type::Object : typeOfCell(v.asCell()), v.asCell());
+    if (v.isBool())
+        return Value(v.asBool());
+    if (v.isNull())
+        return Value::null();
+    return Value::undefined();
+}
 
 inline bool isString(JSValue v) noexcept
 {

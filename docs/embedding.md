@@ -348,6 +348,24 @@ ctx.object(); ctx.array(); ctx.array(items); ctx.symbol("tag"); ctx.parseJson(te
 `fail(code, message)`, which raises an exception of the shape the calling
 language expects. `adapt(f)` is the wrapper `fn` and `HostClass::method` use.
 
+A `Value` that a host function's closure captures, or that the C++ instance
+behind a wrapper keeps, is a root: what it holds is never collected, and
+when that value reaches the function or the wrapper again (a callback that
+closes over the object it was given to), neither is. Give the value to the
+object instead, and keep its identity:
+
+```cpp
+script::Value wrapper = ctx.native(&key, instance, finalizer);
+ctx.hold(wrapper, callback);                 // the collector walks this reference
+instance->callback = callback.identity();    // no root; `callback.type()` goes with it
+// later, while `wrapper` lives:
+script::Value::fromIdentity(type, instance->callback).call(args, n);
+```
+
+`hold` takes any object the host made (`function`, `numberFunction`,
+`native`, `attachNative`), once more for each call; `unhold` takes one back.
+The VM core only.
+
 ### TypeScript declarations
 
 The checker cannot read a C++ signature, so the library writes the

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // What a runtime built on the engine needs from C++: bytes of buffers in place, buffers over host memory, promises
-// settled from C++, and the job queue (the vm core only).
+// settled from C++, the job queue, and values that a host object holds where the collector sees them (the vm core only).
 
 #include <cstring>
 #include <string>
@@ -618,4 +618,90 @@ TEST(dataTextRowsAndElementsInOneCall)
                          "7.5:true:string:10:id,name:3:true:7.5:0:0:true:1 7.5:true:string:8:id,name:3:true:7.5:0:0:true:1 "
                          "7.5:true:string:40:id,name:3:true:7.5:0:0:true:1 7.5:true:string:5000:id,name:3:true:7.5:0:0:true:1 "
                          "0.5 3006 3104 6010 4111.5 0.25 0.25 0.25"));
+}
+
+namespace {
+int gHeldFinalized = 0;
+const char kHeldKey = 0;
+}  // namespace
+
+TEST(aValueAHostObjectHoldsIsNoRoot)
+{
+    js::Context ctx;
+    if (!vmCore(ctx))
+        return;
+    gHeldFinalized = 0;
+    // A host object that holds a script object that holds the host object: garbage once nothing else has them. (With
+    // the script object in a Value of the host's instead, the two would stay for good.)
+    {
+        js::Value box = ctx.native(&kHeldKey, &gHeldFinalized, [](void* count) { ++*static_cast<int*>(count); });
+        js::Value o = ctx.eval("({ tag: 'held' })");
+        o.set("box", box);
+        ctx.hold(box, o);
+        ctx.global().set("box", box);
+    }
+    ctx.collectGarbage();
+    CHECK_EQ(gHeldFinalized, 0);
+    CHECK_EQ(ctx.eval("typeof box").toString(), std::string("object"));
+    ctx.eval("box = undefined");
+    ctx.collectGarbage();
+    CHECK_EQ(gHeldFinalized, 1);
+
+    // What is held lives while its holder does, and the host knows it by identity; a hold is taken back by an unhold,
+    // one for one.
+    js::Value fn = ctx.function("f", [](js::CallInfo&) -> js::Value { return js::Value(1); }, 0);
+    js::Value number = ctx.numberFunction("n", [](void*, const double*, std::size_t) { return 2.0; }, nullptr, 0);
+    const void* id = nullptr;
+    script::Type type = script::Type::Undefined;
+    {
+        js::Value o = ctx.eval("globalThis.weak = undefined; ({ n: 42 })");
+        id = o.identity();
+        type = o.type();
+        ctx.hold(fn, o);
+        ctx.hold(fn, o);
+        ctx.hold(number, o);
+        ctx.hold(fn, js::Value(7));  // (no cell: nothing to hold)
+        ctx.global().set("probe", o);
+        ctx.eval("weak = new WeakRef(probe); probe = undefined");
+    }
+    ctx.runJobs();  // (a WeakRef keeps what it was made for until the job ends)
+    ctx.collectGarbage();
+    CHECK_EQ(js::Value::fromIdentity(type, id).get("n").toDouble(), 42.0);
+    ctx.unhold(fn, js::Value::fromIdentity(type, id));
+    ctx.unhold(number, js::Value::fromIdentity(type, id));
+    ctx.unhold(number, js::Value::fromIdentity(type, id));  // (it holds none any more: nothing)
+    ctx.collectGarbage();
+    CHECK_EQ(js::Value::fromIdentity(type, id).get("n").toDouble(), 42.0);  // (the other hold of `fn`)
+    ctx.unhold(fn, js::Value::fromIdentity(type, id));
+    ctx.collectGarbage();
+    CHECK(ctx.eval("weak.deref() === undefined").toBool());
+
+    // Only an object the host made holds for it.
+    bool refused = false;
+    try {
+        ctx.hold(ctx.eval("({})"), fn);
+    } catch (const script::Error&) {
+        refused = true;
+    }
+    CHECK(refused);
+    ctx.unhold(ctx.eval("({})"), fn);
+}
+
+TEST(aUint8ArrayWhoseBytesTheHostWrites)
+{
+    js::Context ctx;
+    if (!vmCore(ctx))
+        return;
+    js::Value proto = ctx.eval("class Bytes extends Uint8Array { first() { return this[0]; } } Bytes.prototype");
+    js::Value plain = ctx.newUint8ArrayUncleared(5);
+    js::Value derived = ctx.newUint8ArrayUncleared(3, proto);
+    CHECK_EQ(plain.bytes().size, std::size_t(5));
+    std::memset(plain.bytes().data, 9, 5);
+    std::memset(derived.bytes().data, 4, 3);
+    ctx.global().set("plain", plain);
+    ctx.global().set("derived", derived);
+    CHECK_EQ(ctx.eval("[plain.join(''), plain.constructor === Uint8Array, derived.first(), derived.length, derived instanceof Bytes].join()")
+                 .toString(),
+             std::string("99999,true,4,3,true"));
+    CHECK_EQ(ctx.newUint8ArrayUncleared(0).bytes().size, std::size_t(0));
 }

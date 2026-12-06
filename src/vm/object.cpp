@@ -146,7 +146,7 @@ JSTypedArray* VM::newTypedArray(JSObject* proto, ElemKind kind, JSObject* buffer
     return t;
 }
 
-JSTypedArray* VM::newTypedArray(JSObject* proto, ElemKind kind, std::uint32_t length)
+JSTypedArray* VM::newTypedArray(JSObject* proto, ElemKind kind, std::uint32_t length, bool clear)
 {
     const std::size_t bytes = std::size_t(length) * kElemSize[std::size_t(kind)];
     std::uint8_t* data = nullptr;
@@ -160,7 +160,8 @@ JSTypedArray* VM::newTypedArray(JSObject* proto, ElemKind kind, std::uint32_t le
         throwError(ErrorCode::RangeError, "Array buffer allocation failed");
         return nullptr;
     }
-    std::memset(data, 0, bytes);
+    if (clear)
+        std::memset(data, 0, bytes);
     Shape* root = rootShapeFor(proto, 0);
     auto* t = static_cast<JSTypedArray*>(allocCell(sizeof(JSTypedArray), Kind::Object, ObjClass::TypedArray, 0));
     t->h.shape = root->id;

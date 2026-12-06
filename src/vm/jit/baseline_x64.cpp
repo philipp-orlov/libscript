@@ -1185,6 +1185,14 @@ CallResult callPrepare(VM& vm, std::uint32_t index)
             JSTypedArray* t = vm.newTypedArray(vm.protos.typedArrays[kind], ElemKind(kind), std::uint32_t(R[base + 2].asInt32()));
             return {handOver(vm, (t ? toJSValue(t) : JSValue::exception()).bits), 1};
         }
+        if (isNew && (f->flags & JSFunction::kTypedCtor) && argc == 3) {
+            // `new Uint8Array(buffer, offset, length)` with whole numbers that fit: the view, likewise.
+            const std::size_t kind = std::size_t(reinterpret_cast<std::intptr_t>(r->nativeData) - 1);
+            if (JSTypedArray* t = typedViewOfInts(vm, vm.protos.typedArrays[kind], ElemKind(kind), R[base + 2], R[base + 3], R[base + 4])) {
+                vm.stackTop = R + code->nregs;
+                return {handOver(vm, toJSValue(t).bits), 1};
+            }
+        }
         if (isNew && (callee.bits == vm.promiseCtor.bits || (f->flags & JSFunction::kTypedCtor))) {
             setRegister(vm, R[base + 1], JSValue::undefined());  // `new Promise` makes its promise itself
         } else if (isNew) {

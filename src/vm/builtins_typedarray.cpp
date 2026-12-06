@@ -107,26 +107,36 @@ bool typedSpeciesPristine(VM& vm, const JSTypedArray* t)
 /// kind's own prototype for an array as its kind makes it, the class's for one of a class that has no constructor of its
 /// own right over the kind's (a Buffer). Null when it has to be found the long way. Reads data properties only, so the
 /// long way that follows a null sees everything as it was.
-JSObject* typedSpeciesProto(VM& vm, const JSTypedArray* t)
+///
+/// `stable` says the answer holds for every array of `t`'s shape until `globalEpoch` moves: each object it was read
+/// from is watched (`VM::watchMethod`), and none of it was read from `t` itself.
+JSObject* typedSpeciesProto(VM& vm, const JSTypedArray* t, bool* stable)
 {
     const std::size_t k = std::size_t(t->kind);
-    if (typedSpeciesPristine(vm, t))
+    *stable = false;
+    if (typedSpeciesPristine(vm, t)) {
+        *stable = vm.typedSpeciesEpoch[k] == vm.globalEpoch;
         return vm.protos.typedArrays[k];
+    }
     std::uint8_t attrs = 0;
     const JSValue* slot = nullptr;
+    JSObject* holder = nullptr;
     for (JSObject* p = const_cast<JSTypedArray*>(t); p && !slot; p = p->proto(vm)) {
         if (proxyOf(p))
             return nullptr;
         slot = p->findOwn(vm, vm.atoms.constructor, &attrs);
+        holder = p;
     }
     if (!slot || (attrs & attr::kAccessor) || !isFunction(*slot))
         return nullptr;
+    JSObject* const ctorHolder = holder;
     JSObject* const ctor = asObject(*slot);
     slot = nullptr;
     for (JSObject* p = ctor; p && !slot; p = p->proto(vm)) {
         if (proxyOf(p))
             return nullptr;
         slot = p->findOwn(vm, vm.atoms.symSpecies, &attrs);
+        holder = p;
     }
     if (!slot)
         return nullptr;
@@ -137,14 +147,55 @@ JSObject* typedSpeciesProto(VM& vm, const JSTypedArray* t)
         species = asObject(*slot);
     else
         return nullptr;
-    if (toJSValue(species).bits == vm.typedCtors[k].bits)
-        return vm.protos.typedArrays[k];
-    auto* f = static_cast<JSFunction*>(species);
-    if ((f->flags & JSFunction::kNative) || (f->code->flags & CodeBlock::kLazy) || !(f->code->flags & CodeBlock::kImplicit) ||
-        !vm.prototypeAt2(f) || !isObject(*f->slotAt(2)))
-        return nullptr;
-    JSFunction* under = builtinUnderImplicit(vm, f);
-    return under && toJSValue(under).bits == vm.typedCtors[k].bits ? asObject(*f->slotAt(2)) : nullptr;
+    JSObject* made = nullptr;
+    bool direct = true;  // nothing between the species and the kind's constructor
+    if (toJSValue(species).bits == vm.typedCtors[k].bits) {
+        made = vm.protos.typedArrays[k];
+    } else {
+        auto* f = static_cast<JSFunction*>(species);
+        if ((f->flags & JSFunction::kNative) || (f->code->flags & CodeBlock::kLazy) || !(f->code->flags & CodeBlock::kImplicit) ||
+            !vm.prototypeAt2(f) || !isObject(*f->slotAt(2)))
+            return nullptr;
+        JSFunction* under = builtinUnderImplicit(vm, f);
+        if (!under || toJSValue(under).bits != vm.typedCtors[k].bits)
+            return nullptr;
+        made = asObject(*f->slotAt(2));
+        direct = f->proto(vm) == under;
+    }
+    // Watched: the prototypes up to the one with `constructor`, the constructor up to where its species is, and the
+    // species itself (what it inherits from decides which constructor runs). A class between the species and the
+    // kind's constructor could change with nothing here noticing, so that answer is for this call only.
+    JSObject* const first = t->proto(vm);
+    if (direct && ctorHolder != t && first && vm.watchMethod(first, ctorHolder) && vm.watchMethod(ctor, holder) &&
+        vm.watchMethod(species, species))
+        *stable = true;
+    return made;
+}
+
+/// The shape of what the species of `t` makes, when that is found with no script run (`typedSpeciesProto`): the id of
+/// the root shape of the prototype in `proto`. 0 when it has to be found the long way. What was found for a shape is
+/// kept while it holds (`VM::speciesHits`), so the usual call reads neither `constructor` nor the species.
+std::uint32_t typedSpeciesShape(VM& vm, const JSTypedArray* t, JSObject** proto)
+{
+    VM::SpeciesHit& hit = vm.speciesHits[(t->h.shape * 0x9E3779B1u) >> 29];
+    static_assert(VM::kSpeciesHits == 8, "the index is the top three bits");
+    if (hit.shape == t->h.shape && hit.epoch == vm.globalEpoch && hit.kind == std::uint8_t(t->kind)) {
+        // (`made` is still the root shape of `proto`: the prototype is alive, held from the shape of `t` on as the
+        // comment at `VM::SpeciesHit` has it, and a prototype keeps the root shape it gave its first object.)
+        *proto = hit.proto;
+        return hit.made;
+    }
+    bool stable = false;
+    JSObject* const made = typedSpeciesProto(vm, t, &stable);
+    if (!made)
+        return 0;
+    *proto = made;
+    const std::uint32_t shape = vm.rootShapeFor(made, 0)->id;
+    // (Not for a shape that is one object's own list of properties: it keeps its id when the object gets another
+    // prototype, so the id does not say what the object inherits from.)
+    if (stable && !t->shapeOf(vm)->isDictionary())
+        hit = VM::SpeciesHit{t->h.shape, vm.globalEpoch, shape, std::uint8_t(t->kind), made};
+    return shape;
 }
 
 /// `O.constructor[Symbol.species]` of a typed array, or its own kind's constructor, called with `args`, and checked to be a
@@ -425,9 +476,10 @@ NATIVE(typedSlice)
         std::int64_t from = 0, to = 0;
         if (ta->length && !ta->tracking && relativeInt(args, argc, 0, ta->length, 0, &from) &&
             relativeInt(args, argc, 1, ta->length, ta->length, &to)) {
-            if (JSObject* proto = typedSpeciesProto(vm, ta)) {
+            JSObject* proto = nullptr;
+            if (const std::uint32_t shape = typedSpeciesShape(vm, ta, &proto)) {
                 const std::size_t count = std::size_t(std::max<std::int64_t>(to - from, 0)), size = kElemSize[std::size_t(ta->kind)];
-                JSTypedArray* o = vm.newTypedArray(proto, ta->kind, std::uint32_t(count), false);
+                JSTypedArray* o = vm.newTypedArrayOfShape(shape, ta->kind, std::uint32_t(count), false);
                 if (!o)
                     return JSValue::exception();
                 if (count)
@@ -488,12 +540,13 @@ NATIVE(typedSubarray)
         std::int64_t begin = 0, end = 0;
         if (ta->length && !ta->tracking && relativeInt(args, argc, 0, ta->length, 0, &begin) &&
             relativeInt(args, argc, 1, ta->length, ta->length, &end)) {
-            JSObject* const proto = typedSpeciesProto(vm, ta);
-            if (JSObject* buffer = proto ? vm.bufferOfTyped(ta) : nullptr) {
-                const std::size_t size = kElemSize[std::size_t(ta->kind)];
-                return toJSValue(vm.newTypedArray(proto, ta->kind, buffer,
-                                                  std::uint32_t(ta->byteOffset + std::size_t(begin) * size),
-                                                  std::uint32_t(std::max<std::int64_t>(end - begin, 0))));
+            JSObject* proto = nullptr;
+            const std::uint32_t shape = typedSpeciesShape(vm, ta, &proto);
+            // (It has elements, so its bytes are there and it fits its buffer: the new view's first byte is one of its own.)
+            if (JSObject* buffer = !shape ? nullptr : isObject(ta->buffer) ? asObject(ta->buffer) : vm.bufferOfTyped(ta)) {
+                const std::size_t skip = std::size_t(begin) * kElemSize[std::size_t(ta->kind)];
+                return toJSValue(vm.newViewOfShape(shape, ta->kind, buffer, ta->data + skip, std::uint32_t(ta->byteOffset + skip),
+                                                   std::uint32_t(std::max<std::int64_t>(end - begin, 0))));
             }
         }
     }

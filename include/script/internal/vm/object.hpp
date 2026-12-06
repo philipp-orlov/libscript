@@ -337,7 +337,10 @@ struct JSTypedArray : JSObject
     std::uint32_t byteOffset;
     std::uint32_t fixedLength;  ///< the length it was made with
     bool tracking;              ///< made without a length on a resizable buffer: it follows the buffer's size
-    std::uint32_t viewIndex;    ///< its place in the buffer's `views`, so that it leaves the list in one step
+    /// Its place in the buffer's `views`, so that it leaves the list in one step; with `kFresh`, its place in
+    /// `VM::freshViews` instead: the buffer's list does not have it yet.
+    std::uint32_t viewIndex;
+    static constexpr std::uint32_t kFresh = 1u << 31;
 
     /// Whether the bytes are its own: no ArrayBuffer object was made for them yet.
     bool ownsBytes() const noexcept { return data && buffer.isUndefined(); }
@@ -444,6 +447,7 @@ struct BufferState : NativeState
     /// Give the bytes back, to the pool or to their host owner; the buffer has none afterwards.
     void dropBytes() noexcept;
     /// Give each view the length the current size leaves it (none when it no longer fits, or the buffer is detached).
+    /// (Those in `views`, and those made lately that are still in `VM::freshViews`.)
     void refreshViews() noexcept;
 };
 
@@ -463,8 +467,8 @@ struct ViewState : NativeState
     void values(Vec<JSValue>& out) const override { out.push_back(buffer); }
 };
 
-/// Take a typed array off its buffer's list of views.
-void forgetView(JSTypedArray* view) noexcept;
+/// Take a typed array off its buffer's list of views, or out of the VM's ring of the views made lately.
+void forgetView(VM& vm, JSTypedArray* view) noexcept;
 
 struct Box
 {

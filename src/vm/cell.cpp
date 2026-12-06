@@ -294,7 +294,7 @@ void destroyObjectStorage(VM& vm, JSObject* o) noexcept
             if (t->ownsBytes()) {
                 vm.freePayload(t->data, t->ownBytes());
             } else if (!vm.tearingDown) {
-                forgetView(t);
+                forgetView(vm, t);
                 release(t->buffer);
             }
             break;
@@ -541,7 +541,7 @@ inline void VM::destroyFrom(CellPtr cell, Freed& total) noexcept
             if (t->ownsBytes()) {
                 freePayload(t->data, t->ownBytes());
             } else {
-                forgetView(t);
+                forgetView(*this, t);
                 if (t->buffer.isCell())
                     drop(t->buffer.asCell());
             }
@@ -666,7 +666,7 @@ void clearReferences(VM& vm, CellPtr cell) noexcept
             if (o->cls() == ObjClass::TypedArray) {
                 auto* t = static_cast<JSTypedArray*>(o);
                 if (!t->ownsBytes()) {
-                    forgetView(t);
+                    forgetView(vm, t);
                     release(t->buffer);
                     t->buffer = JSValue::undefined();
                     t->data = nullptr;  // not its own bytes
@@ -1599,6 +1599,9 @@ void VM::releaseRoots() noexcept
         n = NumberText{};
     }
     tearingDown = true;
+    // (Cells go without leaving their lists from here on.)
+    std::fill(std::begin(freshViews), std::end(freshViews), nullptr);
+    freshViewLive = 0;
     dropShadow();
     for (MicroJob& job : jobs) {
         release(job.a);

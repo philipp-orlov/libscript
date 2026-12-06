@@ -403,6 +403,13 @@ struct VM : EngineRuntime
     /// A typed array of `length` zeroed elements with bytes of its own and no ArrayBuffer object yet: null with a RangeError
     /// pending when the bytes cannot be had.
     JSTypedArray* newTypedArray(JSObject* proto, ElemKind kind, std::uint32_t length, bool clear = true);
+    /// The same two for a caller that has the shape already (`shape` is the id of a prototype's root shape of no slots:
+    /// `rootShapeFor(proto, 0)`), which saves finding it.
+    JSTypedArray* newTypedArrayOfShape(std::uint32_t shape, ElemKind kind, JSObject* buffer, std::uint32_t byteOffset, std::uint32_t length);
+    /// The same, for a caller that has the address of the first byte (`data`, in the buffer's bytes at `byteOffset`).
+    JSTypedArray* newViewOfShape(std::uint32_t shape, ElemKind kind, JSObject* buffer, std::uint8_t* data, std::uint32_t byteOffset,
+                                 std::uint32_t length);
+    JSTypedArray* newTypedArrayOfShape(std::uint32_t shape, ElemKind kind, std::uint32_t length, bool clear);
     /// The ArrayBuffer of a typed array, made now around the typed array's own bytes when it had none. Not counted for the
     /// caller. Null for a typed array that the collector emptied.
     JSObject* bufferOfTyped(JSTypedArray* t);
@@ -782,6 +789,31 @@ struct VM : EngineRuntime
     /// found to make typed arrays of their kind (`typedSpeciesPristine`).
     JSValue typedSpecies = JSValue::undefined();
     std::uint32_t typedSpeciesEpoch[12] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
+    /// What the species of a typed array of shape `shape` and kind `kind` was found to make with no script run
+    /// (`typedSpeciesShape`): a typed array of that kind with the prototype `proto`, whose root shape is `made`. Good
+    /// while `globalEpoch` is `epoch`: every object it was read from is watched, so a change of any moves the epoch, and
+    /// until one does each of them is held by the one before it, from the shape on; so `proto` is alive, and its root
+    /// shape with it. (A shape's id is never given to another shape, so the id alone says which shape it is. A shape
+    /// that is one object's own list of properties is not kept here: its id outlives a change of prototype.)
+    struct SpeciesHit
+    {
+        std::uint32_t shape = 0, epoch = 0, made = 0;
+        std::uint8_t kind = 0;
+        JSObject* proto = nullptr;
+    };
+    static constexpr std::uint32_t kSpeciesHits = 8;
+    SpeciesHit speciesHits[kSpeciesHits];
+    /// The typed arrays made on a buffer most lately, not yet in their buffers' lists (`BufferState::views`): a ring,
+    /// where a place is null once its view died. A view that dies before the ring comes round to its place leaves by
+    /// clearing the place, and its buffer's list never knew of it; one still alive then goes to its buffer's list
+    /// (`settleView`). (Cells die some time after their last use, when the table of uncounted cells is scanned: the ring
+    /// is long enough for the views made in between.) A buffer that is resized or detached looks here as well as in
+    /// its list (`BufferState::refreshViews`).
+    static constexpr std::uint32_t kFreshViews = 1024;
+    JSTypedArray* freshViews[kFreshViews] = {};
+    std::uint32_t freshViewNext = 0;  ///< the place the next view takes
+    std::uint32_t freshViewLive = 0;  ///< how many places hold a view
+    void settleView(std::uint32_t place);
     /// `Promise.prototype.then` and the slot of `Promise[Symbol.species]` as made, and where `globalEpoch` was when the language
     /// was found to have them still (`promisePristine`).
     JSValue promiseThen = JSValue::undefined(), promiseSpecies = JSValue::undefined();

@@ -336,6 +336,108 @@ TEST(whereTheDynamicEngineDeviatesFromTheLanguage)
          "return 'gone'}); for (var i = 0; i < 30000; i++) s += put(d, a, 3); r.push(s); "
          "r.join()",
          "3900000,01121312131213141512131213141516171819202122232425262728293031,RangeError,RangeError,NaN,5:2,ok,RangeError,16,5,45,TypeError,TypeError,5850000"},
+        // The species answer kept for a shape, and everything that must make it be asked again: the species property
+        // given, changed, taken away; `constructor` changed, shadowed, taken away; what the class or its prototype
+        // inherits from changed; the language's own constructor and species changed and put back; an object given the
+        // prototype of another kind; a function whose species is a class; more shapes than answers kept; and an object
+        // whose shape is its own, given another prototype with no property of it read in between. (Node's results.)
+        {"function tag(v) { return Object.prototype.toString.call(v).slice(8, -1) + '/' + (v.constructor && v.constructor.name) + '/' + v.length; } function "
+         "warm(b) { var n = 0; for (var i = 0; i < 50; i++) n += b.slice(1).length + b.subarray(1).length; return n; } var R; try { R = (function () { class A "
+         "extends Uint8Array {} var b = new A([1, 2, 3, 4]); var o = [warm(b), tag(b.slice(1))]; Object.defineProperty(A, Symbol.species, { value: Int8Array, "
+         "configurable: true, writable: true }); o.push(tag(b.slice(1)), tag(b.subarray(1)), warm(b)); A[Symbol.species] = Uint8Array; o.push(tag(b.slice(1))); "
+         "A[Symbol.species] = undefined; o.push(tag(b.slice(1))); delete A[Symbol.species]; o.push(tag(b.slice(1)), tag(b.subarray(2))); return o.join(); })(); "
+         "} catch (x) { R = x.constructor.name; } "
+         "R",
+         "300,Uint8Array/A/3,Int8Array/Int8Array/3,Int8Array/Int8Array/3,300,Uint8Array/Uint8Array/3,Uint8Array/Uint8Array/3,Uint8Array/A/3,Uint8Array/A/2"},
+        {"function tag(v) { return Object.prototype.toString.call(v).slice(8, -1) + '/' + (v.constructor && v.constructor.name) + '/' + v.length; } function "
+         "warm(b) { var n = 0; for (var i = 0; i < 50; i++) n += b.slice(1).length + b.subarray(1).length; return n; } var R; try { R = (function () { class A "
+         "extends Uint8Array {} class B extends Uint8Array {} var b = new A([1, 2, 3, 4]); var o = [warm(b), tag(b.slice(1))]; A.prototype.constructor = B; "
+         "o.push(tag(b.slice(1)), b.slice(1) instanceof B, warm(b)); A.prototype.constructor = Float32Array; o.push(tag(b.slice(1))); delete "
+         "A.prototype.constructor; o.push(tag(b.slice(1)), warm(b)); var c = new A([5, 6, 7]); c.constructor = B; o.push(tag(c.slice(1)), tag(b.slice(1)), "
+         "c.slice(1) instanceof B); return o.join(); })(); } catch (x) { R = x.constructor.name; } "
+         "R",
+         "300,Uint8Array/A/3,Uint8Array/B/3,true,300,Float32Array/Float32Array/3,Uint8Array/Uint8Array/3,300,Uint8Array/B/2,Uint8Array/Uint8Array/3,true"},
+        {"function tag(v) { return Object.prototype.toString.call(v).slice(8, -1) + '/' + (v.constructor && v.constructor.name) + '/' + v.length; } function "
+         "warm(b) { var n = 0; for (var i = 0; i < 50; i++) n += b.slice(1).length + b.subarray(1).length; return n; } var R; try { R = (function () { class A "
+         "extends Uint8Array {} var b = new A([1, 2, 3, 4]); var o = [warm(b), tag(b.slice(1))]; Object.setPrototypeOf(A, Int8Array); o.push(tag(b.slice(1)), "
+         "tag(b.subarray(1)), tag(new A(3))); Object.setPrototypeOf(A, Uint8Array); o.push(tag(b.slice(1)), warm(b)); return o.join(); })(); } catch (x) { R = "
+         "x.constructor.name; } "
+         "R",
+         "300,Uint8Array/A/3,Int8Array/A/3,Int8Array/A/3,Int8Array/A/3,Uint8Array/A/3,300"},
+        {"function tag(v) { return Object.prototype.toString.call(v).slice(8, -1) + '/' + (v.constructor && v.constructor.name) + '/' + v.length; } function "
+         "warm(b) { var n = 0; for (var i = 0; i < 50; i++) n += b.slice(1).length + b.subarray(1).length; return n; } var R; try { R = (function () { class A "
+         "extends Uint8Array {} class B extends A {} var b = new B([1, 2, 3, 4]); var o = [warm(b), tag(b.slice(1))]; var mid = "
+         "Object.create(Uint8Array.prototype); mid.constructor = Uint8Array; Object.setPrototypeOf(B.prototype, mid); o.push(tag(b.slice(1)), tag(b.subarray(1)),"
+         " warm(b)); delete B.prototype.constructor; o.push(tag(b.slice(1)), b.slice(1) instanceof B, warm(b)); mid.constructor = Int16Array; "
+         "o.push(tag(b.slice(1))); return o.join(); })(); } catch (x) { R = x.constructor.name; } "
+         "R",
+         "300,Uint8Array/B/3,Uint8Array/B/3,Uint8Array/B/3,300,Uint8Array/Uint8Array/3,false,300,Int16Array/Int16Array/3"},
+        {"function tag(v) { return Object.prototype.toString.call(v).slice(8, -1) + '/' + (v.constructor && v.constructor.name) + '/' + v.length; } function "
+         "warm(b) { var n = 0; for (var i = 0; i < 50; i++) n += b.slice(1).length + b.subarray(1).length; return n; } var R; try { R = (function () { var u = "
+         "new Uint8Array([1, 2, 3, 4]); var o = [warm(u), tag(u.slice(1))]; var keep = Uint8Array.prototype.constructor; Uint8Array.prototype.constructor = "
+         "Int8Array; o.push(tag(u.slice(1)), tag(u.subarray(1))); Uint8Array.prototype.constructor = keep; o.push(tag(u.slice(1)), warm(u)); var TA = "
+         "Object.getPrototypeOf(Uint8Array), d = Object.getOwnPropertyDescriptor(TA, Symbol.species); Object.defineProperty(TA, Symbol.species, { get: function "
+         "() { return Float64Array; }, configurable: true }); o.push(tag(u.slice(1)), tag(new Int8Array(2).slice(1))); Object.defineProperty(TA, Symbol.species, "
+         "d); o.push(tag(u.slice(1)), warm(u)); Object.defineProperty(Uint8Array, Symbol.species, { value: Uint16Array, configurable: true }); "
+         "o.push(tag(u.slice(1))); delete Uint8Array[Symbol.species]; o.push(tag(u.slice(1)), warm(u)); return o.join(); })(); } catch (x) { R = "
+         "x.constructor.name; } "
+         "R",
+         "300,Uint8Array/Uint8Array/3,Int8Array/Int8Array/3,Int8Array/Int8Array/3,Uint8Array/Uint8Array/3,300,Float64Array/Float64Array/3,Float64Array/Float64Array/1,Uint8Array/Uint8Array/3,300,Uint16Array/Uint16Array/3,Uint8Array/Uint8Array/3,300"},
+        {"function tag(v) { return Object.prototype.toString.call(v).slice(8, -1) + '/' + (v.constructor && v.constructor.name) + '/' + v.length; } function "
+         "warm(b) { var n = 0; for (var i = 0; i < 50; i++) n += b.slice(1).length + b.subarray(1).length; return n; } var R; try { R = (function () { class A "
+         "extends Uint8Array {} var b = new A([1, 2, 3, 4]), i = new Int8Array([1, 2, 3]); var o = [warm(b), warm(i)]; Object.setPrototypeOf(i, A.prototype); "
+         "o.push(tag(i.slice(1)), tag(b.slice(1)), tag(i.subarray(1))); var u = new Uint8Array([7, 8, 9]); Object.setPrototypeOf(u, A.prototype); "
+         "o.push(tag(u.slice(1)), u.slice(1) instanceof A, warm(u)); Object.setPrototypeOf(b, Uint8Array.prototype); o.push(tag(b.slice(1)), b.slice(1) "
+         "instanceof A); return o.join(); })(); } catch (x) { R = x.constructor.name; } "
+         "R",
+         "300,200,Uint8Array/A/2,Uint8Array/A/3,Uint8Array/A/2,Uint8Array/A/2,true,200,Uint8Array/Uint8Array/3,false"},
+        {"function tag(v) { return Object.prototype.toString.call(v).slice(8, -1) + '/' + (v.constructor && v.constructor.name) + '/' + v.length; } function "
+         "warm(b) { var n = 0; for (var i = 0; i < 50; i++) n += b.slice(1).length + b.subarray(1).length; return n; } var R; try { R = (function () { class F "
+         "extends Uint8Array {} function Buf() {} Object.setPrototypeOf(Buf, Uint8Array); Buf.prototype = F.prototype; F.prototype.constructor = Buf; "
+         "Object.defineProperty(Buf, Symbol.species, { value: F, configurable: true, writable: true }); var b = new F([9, 8, 7, 6]); var o = [warm(b), "
+         "tag(b.slice(1)), b.slice(1) instanceof F]; class G extends F {} Buf[Symbol.species] = G; o.push(tag(b.slice(1)), b.slice(1) instanceof G, warm(b)); "
+         "Object.setPrototypeOf(F, Int8Array); o.push(tag(b.slice(1)), warm(b)); Buf[Symbol.species] = F; o.push(tag(b.slice(1)), warm(b)); "
+         "Object.setPrototypeOf(F, Uint8Array); o.push(tag(b.slice(1))); Buf[Symbol.species] = function () { return new Uint8Array(1); }; try { "
+         "o.push(tag(b.slice(1))); } catch (x) { o.push(x.constructor.name); } o.push(tag(b.slice(3))); return o.join(); })(); } catch (x) { R = "
+         "x.constructor.name; } "
+         "R",
+         "300,Uint8Array/Buf/3,true,Uint8Array/G/3,true,300,Int8Array/G/3,300,Int8Array/Buf/3,300,Uint8Array/Buf/3,TypeError,Uint8Array/Uint8Array/1"},
+        {"function tag(v) { return Object.prototype.toString.call(v).slice(8, -1) + '/' + (v.constructor && v.constructor.name) + '/' + v.length; } function "
+         "warm(b) { var n = 0; for (var i = 0; i < 50; i++) n += b.slice(1).length + b.subarray(1).length; return n; } var R; try { R = (function () { var cs = "
+         "[], bs = [], o = []; for (var k = 0; k < 20; k++) { cs.push(class extends Uint8Array {}); bs.push(new cs[k]([k, k + 1, k + 2])); } var n = 0; for (var "
+         "i = 0; i < 400; i++) { var k = (i * 7) % 20; var s = bs[k].slice(1); n += s[0] + (s instanceof cs[k] ? 1 : 100000) + bs[k].subarray(2)[0]; } o.push(n);"
+         " Object.defineProperty(cs[3], Symbol.species, { value: Int8Array }); for (var k = 0; k < 20; k++) "
+         "o.push(Object.prototype.toString.call(bs[k].slice(1)).slice(8, 12)); return o.join(); })(); } catch (x) { R = x.constructor.name; } "
+         "R",
+         "9200,Uint,Uint,Uint,Int8,Uint,Uint,Uint,Uint,Uint,Uint,Uint,Uint,Uint,Uint,Uint,Uint,Uint,Uint,Uint,Uint"},
+        {"function tag(v) { return Object.prototype.toString.call(v).slice(8, -1) + '/' + (v.constructor && v.constructor.name) + '/' + v.length; } function "
+         "warm(b) { var n = 0; for (var i = 0; i < 50; i++) n += b.slice(1).length + b.subarray(1).length; return n; } var R; try { R = (function () { class A "
+         "extends Uint8Array {} class B extends Uint8Array {} var b = new A([1, 2, 3, 4]); for (var k = 0; k < 600; k++) b['p' + k] = k; delete b.p7; var sl = "
+         "Uint8Array.prototype.slice, sub = Uint8Array.prototype.subarray, o = []; for (var i = 0; i < 50; i++) sl.call(b, 1); o.push(tag(sl.call(b, 1))); "
+         "Object.setPrototypeOf(b, B.prototype); o.push(tag(sl.call(b, 1)), sl.call(b, 1) instanceof B, tag(sub.call(b, 1))); for (var i = 0; i < 50; i++) "
+         "sub.call(b, 1); Object.setPrototypeOf(b, Int8Array.prototype); o.push(tag(sl.call(b, 1)), tag(sub.call(b, 1))); Object.setPrototypeOf(b, A.prototype); "
+         "o.push(tag(sl.call(b, 1)), sub.call(b, 1) instanceof A); return o.join(); })(); } catch (x) { R = x.constructor.name; } "
+         "R",
+         "Uint8Array/A/3,Uint8Array/B/3,true,Uint8Array/B/3,Int8Array/Int8Array/3,Int8Array/Int8Array/3,Uint8Array/A/3,true"},
+        {"class A extends Uint8Array {} class B extends Uint8Array {} var b = new A([1, 2, 3, 4]); for (var k = 0; k < 600; k++) b['p' + k] = k; delete b.p7; "
+         "var sl = Uint8Array.prototype.slice; for (var i = 0; i < 5; i++) sl.call(b, 1); Object.setPrototypeOf(b, B.prototype); var r = [sl.call(b, 1) "
+         "instanceof B]; Object.setPrototypeOf(b, Int8Array.prototype); r.push(sl.call(b, 1).constructor.name); Object.setPrototypeOf(b, A.prototype); "
+         "r.push(sl.call(b, 1) instanceof A); "
+         "r.join()",
+         "true,Int8Array,true"},
+        // Views on a buffer that die young, and those that live on while thousands more are made: all of them follow
+        // a resize, and are empty once the buffer is transferred, whether made by the constructor or by `subarray`.
+        {"var ab = new ArrayBuffer(64, {maxByteLength: 128}), keep = [], r = []; for (var i = 0; i < 3000; i++) { var v = new Uint8Array(ab, i % 32, 8); if (i "
+         "% 7 == 0) keep.push(v); } var tr = new Uint8Array(ab, 4), late = []; for (var i = 0; i < 40; i++) late.push(new Uint16Array(ab, 2 * (i % 20), 4)); "
+         "function sum(a) { var n = 0; for (var i = 0; i < a.length; i++) n += a[i].length; return n; } r.push(sum(keep), sum(late), tr.length); ab.resize(16); "
+         "r.push(sum(keep), sum(late), tr.length); ab.resize(128); r.push(sum(keep), sum(late), tr.length); keep.length = 100; var nb = ab.transfer(); "
+         "r.push(sum(keep), sum(late), tr.length, nb.byteLength, ab.byteLength); var u = new Uint8Array(256), subs = []; for (var i = 0; i < 5000; i++) { var s "
+         "= u.subarray(i & 63, 200); if (i % 9 == 0) subs.push(s); } r.push(sum(subs)); var fresh = u.subarray(1, 5), f2 = fresh.subarray(1); "
+         "u.buffer.transfer(); r.push(sum(subs), fresh.length, f2.length, u.length, fresh.byteOffset); var w = new Uint8Array(nb), n = 0; for (var i = 0; i < "
+         "4000; i++) n += w.subarray(i & 15, 64).length + new Int8Array(nb, 8, 8).length; r.push(n); subs.length = 3; subs = null; keep = null; for (var i = 0; "
+         "i < 3000; i++) n += w.subarray(1, 3).length; r.push(n, late[39].length, new Uint8Array(nb, 120).length); "
+         "r.join()",
+         "3432,160,60,968,40,12,3432,160,124,0,0,0,128,0,93662,0,0,0,0,0,258000,264000,0,8"},
         // In a radix that is a power of two the digits past 2^53 round once, to the nearest double; in any other they
         // add up in parts (what V8 does, where the language leaves it open). Every white space of the language is skipped.
         {"[parseInt('bce856f08a77042a80b', 16), parseInt('a5443e952a97341', 16), Number('0x69c141d23acbe27823'), Number('0b1011011011001010011100001100100001101010000101110111010000000001'), "

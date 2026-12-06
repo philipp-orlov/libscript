@@ -107,6 +107,8 @@ Value newUint8Array(ContextImpl& ctx, std::size_t length, const Value* prototype
 bool cloneData(ContextImpl& ctx, const Value& value, Value& copy);
 void hold(ContextImpl& ctx, const Value& holder, const Value& value);
 void unhold(ContextImpl& ctx, const Value& holder, const Value& value) noexcept;
+std::uint32_t holdAt(ContextImpl& ctx, const Value& holder, const Value& value);
+void unholdAt(ContextImpl& ctx, const Value& holder, std::uint32_t place) noexcept;
 Value newPromise(ContextImpl& ctx);
 void settlePromise(ContextImpl& ctx, const Value& promise, bool reject, const Value& value);
 /// -1 not a promise, 0 pending, 1 fulfilled, 2 rejected; `*result` gets the outcome of a settled one.

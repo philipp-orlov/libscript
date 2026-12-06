@@ -602,12 +602,23 @@ namespace {
 struct HostState : NativeState
 {
     Vec<Handle> held;
-    void clear(VM&) noexcept override { held.clear(); }
+    Vec<Handle> places;        ///< what `holdAt` gave a place each
+    Vec<std::uint32_t> spare;  ///< the places with nothing (room for every place: giving one back cannot fail)
+    void clear(VM&) noexcept override
+    {
+        held.clear();
+        places.clear();
+        spare.clear();
+    }
     void values(Vec<JSValue>& out) const override
     {
         for (const Handle& h : held)
             out.push_back(h.get());
+        for (const Handle& h : places)
+            if (h.get().isCell())
+                out.push_back(h.get());
     }
+    HostKind hostKind() const noexcept override { return kHostState; }
 };
 
 struct HostFunction : HostState
@@ -622,6 +633,7 @@ struct HostInstance : HostState
     void* data = nullptr;
     void* owner = nullptr;
     Context::Finalizer finalizer = nullptr;
+    HostKind hostKind() const noexcept override { return kHostInstance; }
     ~HostInstance() override
     {
         if (finalizer) {
@@ -639,9 +651,12 @@ JSValue hostCall(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, 
     ContextImpl& ctx = vm.ctx;
     ContextImpl::ArgBuffer buffer(ctx);
     std::vector<Value>& values = buffer.args;
-    values.reserve(argc);
+    // Each made at its place, over the undefined that is there (which holds nothing): adding them one by one waits
+    // on the vector's end each time, and assigning looks at what was there first.
+    values.resize(argc);
+    Value* const to = values.data();
     for (std::uint32_t i = 0; i < argc; ++i)
-        values.push_back(toValue(vm, args[i]));
+        new (static_cast<void*>(to + i)) Value(toValue(vm, args[i]));
     const Value thisValue = toValue(vm, self);
     const bool isNew = !vm.newTarget.isUndefined();
     CallInfo info = detail::Access::makeCallInfo(ctx.owner, &thisValue, &values, isNew);
@@ -739,7 +754,7 @@ HostInstance* instanceOf(JSValue v) noexcept
     if (!isObject(v))
         return nullptr;
     Rare* r = asObject(v)->rare();
-    return r && r->ext ? dynamic_cast<HostInstance*>(r->ext) : nullptr;
+    return r && r->ext && r->ext->hostKind() == NativeState::kHostInstance ? static_cast<HostInstance*>(r->ext) : nullptr;
 }
 
 void installMember(VM& vm, JSObject* target, JSObject* proto, const HostClassInfo::Member& member)
@@ -1024,7 +1039,7 @@ HostState* hostStateOf(const Value& v) noexcept
 {
     const JSValue cell = v.isObject() || v.isFunction() ? JSValue::cell(detail::Access::ptr(v)) : JSValue::undefined();
     Rare* r = isObject(cell) ? asObject(cell)->rare() : nullptr;
-    return r && r->ext ? dynamic_cast<HostState*>(r->ext) : nullptr;
+    return r && r->ext && r->ext->hostKind() != NativeState::kNoHost ? static_cast<HostState*>(r->ext) : nullptr;
 }
 
 }  // namespace
@@ -1057,6 +1072,38 @@ void unhold(ContextImpl& ctx, const Value& holder, const Value& value) noexcept
             return;
         }
     }
+}
+
+std::uint32_t holdAt(ContextImpl& ctx, const Value& holder, const Value& value)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    HostState* state = hostStateOf(holder);
+    if (!state)
+        throw Error(ErrorCode::TypeError, "holdAt needs an object the host made (function, numberFunction, native, attachNative)");
+    Handle kept = Handle::adopt(fromValue(vm, value));
+    if (!kept.get().isCell())
+        kept = Handle();
+    if (!state->spare.empty()) {
+        const std::uint32_t place = state->spare.back();
+        state->spare.pop_back();
+        state->places[place] = std::move(kept);
+        return place;
+    }
+    state->spare.reserve(state->places.size() + 1);
+    state->places.push_back(std::move(kept));
+    return std::uint32_t(state->places.size() - 1);
+}
+
+void unholdAt(ContextImpl& ctx, const Value& holder, std::uint32_t place) noexcept
+{
+    HostState* state = hostStateOf(holder);
+    if (!state || place >= state->places.size())
+        return;
+    Locked lock(ctx);
+    Handle gone = std::move(state->places[place]);  // (let go of when the lists are as they should be)
+    state->places[place] = Handle();
+    state->spare.push_back(place);
 }
 
 void attachNative(ContextImpl& ctx, const Value& object, const void* typeKey, void* instance, Context::Finalizer finalizer, void* owner)

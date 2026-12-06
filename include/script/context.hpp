@@ -537,6 +537,11 @@ public:
     void hold(const Value& holder, const Value& value);
     /// Takes one `hold` back; nothing when `holder` does not hold `value`.
     void unhold(const Value& holder, const Value& value) noexcept;
+    /// As `hold`, at a place of the holder's that is given back, for a holder of many values that come and go:
+    /// `unholdAt(holder, place)` lets go in constant time, where `unhold` looks through what the holder holds. A
+    /// place that was given back is given out again; one that was not given out is ignored.
+    std::uint32_t holdAt(const Value& holder, const Value& value);
+    void unholdAt(const Value& holder, std::uint32_t place) noexcept;
     /// The JavaScript prototype and constructor `Class<T>` installed for a
     /// C++ type.
     Value classPrototype(const void* typeKey);

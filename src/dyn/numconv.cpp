@@ -27,8 +27,11 @@ namespace {
 
 bool isSpace(Char c) noexcept
 {
-    return c == u' ' || c == u'\t' || c == u'\n' || c == u'\r' || c == u'\f' || c == u'\v' ||
-           c == 0x00a0 || c == 0xfeff || c == 0x2028 || c == 0x2029;
+    if (c < 0x80)
+        return c == u' ' || (c >= u'\t' && c <= u'\r');
+    // The white space and the line ends of the language: every space separator of Unicode is one.
+    return c == 0x00a0 || c == 0xfeff || c == 0x2028 || c == 0x2029 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) ||
+           c == 0x202f || c == 0x205f || c == 0x3000;
 }
 
 /// The grammar of a decimal literal has digits or a point up front; the words a
@@ -40,6 +43,11 @@ bool startsLikeANumber(std::string_view text) noexcept
 }
 
 }  // namespace
+
+bool isWhiteSpace(Char c) noexcept
+{
+    return isSpace(c);
+}
 
 String numberToStringRadix(double d, int radix)
 {
@@ -275,6 +283,12 @@ double stringToNumber(StringView s)
         if (i == s.size())
             return double(n);
     }
+    // A text of thousands of characters, seldom a number at all: read where it lies, with no copy of it made.
+    if (s.size() > 1024) {
+        NumberScanner scan(NumberScanner::Mode::Number);
+        scan.feed(s.data(), s.size());
+        return scan.finish();
+    }
     std::size_t begin = 0;
     std::size_t end = s.size();
     while (begin < end && isSpace(s[begin]))
@@ -294,14 +308,14 @@ double stringToNumber(StringView s)
         else if (body[1] == u'b' || body[1] == u'B')
             radix = 2;
         if (radix) {
-            double acc = 0;
+            RadixDigits acc(radix);
             for (std::size_t i = 2; i < body.size(); ++i) {
                 const int v = base::digitValue(body[i]);
                 if (v < 0 || v >= radix)
                     return std::nan("");
-                acc = acc * radix + v;
+                acc.digit(v);
             }
-            return acc;
+            return acc.value();
         }
     }
 
@@ -317,6 +331,262 @@ double stringToNumber(StringView s)
         return std::nan("");
     const base::ParsedDouble parsed = base::parseDouble(narrow);
     return parsed.consumed == narrow.size() ? parsed.value : std::nan("");
+}
+
+double KeptDigits::value(bool negative, std::int64_t exponent) const noexcept
+{
+    if (!count)
+        return negative ? -0.0 : 0.0;
+    // The digits kept, one more when something that is not zero was left out (it is past every digit that decides
+    // the rounding, and only says that the number is above the kept digits), and the power of ten.
+    char text[kKept + 32];
+    std::size_t length = 0;
+    if (negative)
+        text[length++] = '-';
+    std::memcpy(text + length, kept, count);
+    length += count;
+    std::int64_t power = scale + exponent;
+    if (more) {
+        text[length++] = '1';
+        --power;
+    }
+    // (Past these the number is zero or infinite whatever its digits: there are 801 of them at most.)
+    power = std::max<std::int64_t>(-4000, std::min<std::int64_t>(4000, power));
+    length += std::size_t(std::snprintf(text + length, 16, "e%d", int(power)));
+    return base::parseDouble(std::string_view(text, length)).value;
+}
+
+template <class Unit>
+bool NumberScanner::scan(const Unit* p, std::size_t count) noexcept
+{
+    static const char kWord[] = "Infinity";
+    for (std::size_t i = 0; i < count; ++i) {
+        const Char c = Char(p[i]);
+        const bool isDigit = c >= u'0' && c <= u'9';
+        const At from = at_;
+        // What ends the number: in the whole text white space may follow and nothing else; a prefix ends anywhere.
+        const auto end = [&](bool space) {
+            if (prefix_ || space)
+                body_ = from;
+            at_ = prefix_ || !space ? At::Bad : At::Trailing;
+        };
+        switch (at_) {
+            case At::Start:
+                if (isSpace(c))
+                    continue;
+                if (c == u'+' || c == u'-') {
+                    negative_ = c == u'-';
+                    at_ = At::Sign;
+                    continue;
+                }
+                if (c == u'0') {
+                    at_ = At::Zero;
+                    continue;
+                }
+                [[fallthrough]];
+            case At::Sign:
+                if (isDigit) {
+                    digits_.digit(c - u'0', false);
+                    at_ = At::Int;
+                } else if (c == u'.') {
+                    at_ = At::Dot;
+                } else if (c == u'I') {
+                    word_ = 1;
+                    at_ = At::Word;
+                } else {
+                    end(false);
+                }
+                continue;
+            case At::Zero:
+                if (!prefix_ && (c == u'x' || c == u'X' || c == u'o' || c == u'O' || c == u'b' || c == u'B')) {
+                    radixBase_ = c == u'x' || c == u'X' ? 16 : c == u'o' || c == u'O' ? 8 : 2;
+                    radix_.reset(radixBase_);
+                    at_ = At::Radix;
+                    continue;
+                }
+                at_ = At::Int;
+                [[fallthrough]];
+            case At::Int:
+                if (isDigit) {
+                    digits_.digit(c - u'0', false);
+                    i += digits_.run(p + i + 1, count - i - 1, false);
+                } else if (c == u'.')
+                    at_ = At::Frac;
+                else if (c == u'e' || c == u'E')
+                    at_ = At::ExpStart;
+                else
+                    end(isSpace(c));
+                continue;
+            case At::Dot:
+                if (isDigit) {
+                    digits_.digit(c - u'0', true);
+                    at_ = At::Frac;
+                } else {
+                    end(false);
+                }
+                continue;
+            case At::Frac:
+                if (isDigit) {
+                    digits_.digit(c - u'0', true);
+                    i += digits_.run(p + i + 1, count - i - 1, true);
+                } else if (c == u'e' || c == u'E')
+                    at_ = At::ExpStart;
+                else
+                    end(isSpace(c));
+                continue;
+            case At::ExpStart:
+                if (c == u'+' || c == u'-') {
+                    exponentNegative_ = c == u'-';
+                    at_ = At::ExpSign;
+                    continue;
+                }
+                [[fallthrough]];
+            case At::ExpSign:
+                if (!isDigit) {
+                    end(false);
+                    continue;
+                }
+                at_ = At::Exp;
+                [[fallthrough]];
+            case At::Exp:
+                if (isDigit) {
+                    if (exponent_ < 100000000000000000ll)
+                        exponent_ = exponent_ * 10 + (c - u'0');
+                } else {
+                    end(isSpace(c));
+                }
+                continue;
+            case At::Radix: {
+                const int v = base::digitValue(c);
+                if (v >= 0 && v < radixBase_) {
+                    radix_.digit(v);
+                    radixDigits_ = true;
+                } else {
+                    end(isSpace(c) && radixDigits_);
+                }
+                continue;
+            }
+            case At::Word:
+                if (c == Char(kWord[word_])) {
+                    if (++word_ == 8)
+                        at_ = At::WordEnd;
+                } else {
+                    end(false);
+                }
+                continue;
+            case At::WordEnd:
+                end(isSpace(c));
+                continue;
+            case At::Trailing:
+                if (!isSpace(c))
+                    at_ = At::Bad;
+                continue;
+            case At::Bad: return false;
+        }
+    }
+    return at_ != At::Bad;
+}
+
+bool NumberScanner::feed(const Char* units, std::size_t count) noexcept
+{
+    return scan(units, count);
+}
+
+bool NumberScanner::feed(const std::uint8_t* bytes, std::size_t count) noexcept
+{
+    return scan(bytes, count);
+}
+
+double NumberScanner::finish() const noexcept
+{
+    At last = at_ == At::Trailing || (prefix_ && at_ == At::Bad) ? body_ : at_;
+    bool exponent = true;
+    if (prefix_) {
+        if (last == At::Start)
+            return std::nan("");  // (no text is no number here, where `Number` reads it as zero)
+        if (last == At::ExpStart || last == At::ExpSign) {  // `1e`, `1e+`: the number before the `e`
+            last = At::Int;
+            exponent = false;
+        }
+    }
+    switch (last) {
+        case At::Start: return 0;
+        case At::Zero:
+        case At::Int:
+        case At::Frac:
+        case At::Exp: return digits_.value(negative_, !exponent ? 0 : exponentNegative_ ? -exponent_ : exponent_);
+        case At::Radix: return radixDigits_ ? radix_.value() : std::nan("");
+        case At::WordEnd: return negative_ ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
+        default: return std::nan("");
+    }
+}
+
+template <class Unit>
+bool IntegerScanner::scan(const Unit* p, std::size_t count) noexcept
+{
+    for (std::size_t i = 0; i < count; ++i) {
+        const Char c = Char(p[i]);
+        switch (at_) {
+            case At::Start:
+                if (isSpace(c))
+                    continue;
+                if (c == u'+' || c == u'-') {
+                    negative_ = c == u'-';
+                    at_ = At::Sign;
+                    continue;
+                }
+                [[fallthrough]];
+            case At::Sign:
+                if (prefixed_ && c == u'0') {
+                    any_ = true;
+                    at_ = At::Zero;
+                    continue;
+                }
+                at_ = At::Digits;
+                [[fallthrough]];
+            case At::Digits: break;
+            case At::Zero:
+                at_ = At::Digits;
+                if (c == u'x' || c == u'X') {
+                    radix_ = 16;
+                    other_.reset(16);
+                    any_ = false;
+                    continue;
+                }
+                break;
+            case At::Done: return false;
+        }
+        const int v = base::digitValue(c);
+        if (v < 0 || v >= radix_) {
+            at_ = At::Done;
+            return false;
+        }
+        any_ = true;
+        if (radix_ == 10)
+            digits_.digit(v, false);
+        else
+            other_.digit(v);
+    }
+    return true;
+}
+
+bool IntegerScanner::feed(const Char* units, std::size_t count) noexcept
+{
+    return scan(units, count);
+}
+
+bool IntegerScanner::feed(const std::uint8_t* bytes, std::size_t count) noexcept
+{
+    return scan(bytes, count);
+}
+
+double IntegerScanner::finish() const noexcept
+{
+    if (!any_)
+        return std::nan("");
+    if (radix_ == 10)
+        return digits_.value(negative_, 0);
+    return negative_ ? -other_.value() : other_.value();
 }
 
 double parseIntOfNumber(double d) noexcept
@@ -381,16 +651,16 @@ double parseIntPrefix(StringView s, int radix)
         // A whole number can only be too large, never too small: infinity then.
         return sign * base::parseDouble(digits).value;
     }
-    double acc = 0;
+    RadixDigits acc(radix);
     bool any = false;
     for (; i < s.size(); ++i) {
         const int v = base::digitValue(s[i]);
         if (v < 0 || v >= radix)
             break;
-        acc = acc * radix + v;
+        acc.digit(v);
         any = true;
     }
-    return any ? sign * acc : std::nan("");
+    return any ? sign * acc.value() : std::nan("");
 }
 
 double parseFloatPrefix(StringView s)

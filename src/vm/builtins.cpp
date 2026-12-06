@@ -173,13 +173,6 @@ NATIVE(parseIntImpl)
     JSValue s = toStringValue(vm, arg(args, argc, 0));
     if (s.isException())
         return s;
-    StringView text = asString(s)->text();
-    std::size_t i = 0;
-    while (i < text.size() && (text[i] == u' ' || text[i] == u'\t' || text[i] == u'\n' || text[i] == u'\r'))
-        ++i;
-    bool negative = false;
-    if (i < text.size() && (text[i] == u'-' || text[i] == u'+'))
-        negative = text[i++] == u'-';
     double radixD = 10;
     JSValue radixArg = arg(args, argc, 1);
     if (!radixArg.isUndefined() && !toNumber(vm, radixArg, &radixD)) {
@@ -190,6 +183,19 @@ NATIVE(parseIntImpl)
     const bool prefixed = radix == 0 || radix == 16 || radixArg.isUndefined();
     if (radix == 0)
         radix = 10;
+    if (readInPieces(asString(s)) && radix >= 2 && radix <= 36) {
+        dyn::IntegerScanner scanner(radix, prefixed);
+        readPieces(asString(s), scanner);
+        release(s);
+        return JSValue::boxNumber(scanner.finish());
+    }
+    StringView text = asString(s)->text();
+    std::size_t i = 0;
+    while (i < text.size() && dyn::isWhiteSpace(text[i]))
+        ++i;
+    bool negative = false;
+    if (i < text.size() && (text[i] == u'-' || text[i] == u'+'))
+        negative = text[i++] == u'-';
     if (prefixed && i + 1 < text.size() && text[i] == u'0' && (text[i + 1] == u'x' || text[i + 1] == u'X')) {
         radix = 16;
         i += 2;
@@ -212,28 +218,32 @@ NATIVE(parseIntImpl)
             if (i - first <= 15) {
                 n = double(whole);
             } else {
-                std::string digits;
+                dyn::KeptDigits digits;
                 for (std::size_t k = first; k < i; ++k)
-                    digits.push_back(char(text[k]));
-                n = std::strtod(digits.c_str(), nullptr);
+                    digits.digit(int(text[k] - u'0'), false);
+                n = digits.value(false, 0);
             }
             i = text.size();
         }
-        for (; i < text.size(); ++i) {
-            const char16_t c = text[i];
-            int digit;
-            if (c >= u'0' && c <= u'9')
-                digit = c - u'0';
-            else if (c >= u'a' && c <= u'z')
-                digit = c - u'a' + 10;
-            else if (c >= u'A' && c <= u'Z')
-                digit = c - u'A' + 10;
-            else
-                break;
-            if (digit >= radix)
-                break;
-            n = n * radix + digit;
-            any = true;
+        if (radix != 10) {
+            dyn::RadixDigits other(radix);
+            for (; i < text.size(); ++i) {
+                const char16_t c = text[i];
+                int digit;
+                if (c >= u'0' && c <= u'9')
+                    digit = c - u'0';
+                else if (c >= u'a' && c <= u'z')
+                    digit = c - u'a' + 10;
+                else if (c >= u'A' && c <= u'Z')
+                    digit = c - u'A' + 10;
+                else
+                    break;
+                if (digit >= radix)
+                    break;
+                other.digit(digit);
+                any = true;
+            }
+            n = other.value();
         }
         result = any ? JSValue::boxNumber(negative ? -n : n) : JSValue::boxDouble(std::nan(""));
     }
@@ -247,9 +257,15 @@ NATIVE(parseFloatImpl)
     JSValue s = toStringValue(vm, arg(args, argc, 0));
     if (s.isException())
         return s;
+    if (readInPieces(asString(s))) {
+        dyn::NumberScanner scanner(dyn::NumberScanner::Mode::Prefix);
+        readPieces(asString(s), scanner);
+        release(s);
+        return JSValue::boxNumber(scanner.finish());
+    }
     StringView text = asString(s)->text();
     std::size_t i = 0;
-    while (i < text.size() && (text[i] == u' ' || text[i] == u'\t' || text[i] == u'\n' || text[i] == u'\r'))
+    while (i < text.size() && dyn::isWhiteSpace(text[i]))
         ++i;
     // The longest prefix that reads as a decimal literal.
     std::size_t end = i;

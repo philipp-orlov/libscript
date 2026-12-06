@@ -282,7 +282,14 @@ bool toNumber(VM& vm, JSValue v, double* out)
         return true;
     }
     if (isString(v)) {
-        *out = dyn::stringToNumber(asString(v)->text());
+        const StringCell* s = asString(v);
+        if (readInPieces(s)) {
+            dyn::NumberScanner scanner;
+            readPieces(s, scanner);
+            *out = scanner.finish();
+            return true;
+        }
+        *out = dyn::stringToNumber(s->text());
         return true;
     }
     if (isSymbol(v)) {

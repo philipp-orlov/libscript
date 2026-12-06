@@ -364,7 +364,9 @@ script::Value::fromIdentity(type, instance->callback).call(args, n);
 
 `hold` takes any object the host made (`function`, `numberFunction`,
 `native`, `attachNative`), once more for each call; `unhold` takes one back.
-The VM core only.
+A holder of many values that come and go uses `holdAt`, which returns the
+value's place, and `unholdAt(holder, place)`, which lets go in constant
+time. The VM core only.
 
 ### TypeScript declarations
 

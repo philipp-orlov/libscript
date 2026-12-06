@@ -2670,6 +2670,13 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
             ssaEqualEdges(b, eqTaken, [&](Label& eq, Label& ne) { ssaEqualsInt(i, x, k, loose, bad, eq, ne); });
             return true;
         }
+        if (!loose && (ssaStringConst(va) || ssaStringConst(vb))) {
+            const bool second = ssaStringConst(vb);
+            loadValue(second ? va : vb, RAX);
+            const JSValue k = JSValue::raw(sval_[second ? vb : va].bits);
+            ssaEqualEdges(b, eqTaken, [&](Label& eq, Label& ne) { ssaEqualsString(i, k, eq, ne); });
+            return true;
+        }
         loadValue(va, RAX);
         loadValue(vb, RCX);
         ssaEqualEdges(b, eqTaken, [&](Label& eq, Label& ne) { ssaEqualsCore(i, loose, bad, eq, ne); });
@@ -6982,6 +6989,10 @@ bool Baseline::ssaEquals(std::uint32_t i)
     const bool ka = intConst(va), kb = intConst(vb);
     if (ka || kb) {
         ssaEqualsInt(i, valueReg(ka ? vb : va), JSValue::raw(sval_[ka ? va : vb].bits).asInt32(), loose, bad, same, differ);
+    } else if (!loose && (ssaStringConst(va) || ssaStringConst(vb))) {
+        const bool second = ssaStringConst(vb);
+        loadValue(second ? va : vb, RAX);
+        ssaEqualsString(i, JSValue::raw(sval_[second ? vb : va].bits), same, differ);
     } else {
         loadValue(va, RAX);
         loadValue(vb, RCX);
@@ -8419,6 +8430,47 @@ void Baseline::ssaTypeofGuard(std::uint32_t i)
 }
 
 /// Two constant strings: whether they are the same text, which is what `===` and `==` say of them.
+bool Baseline::ssaStringConst(std::uint32_t v) const
+{
+    return v != ssa::kNone && sval_[v].isConst && isString(JSValue::raw(sval_[v].bits));
+}
+
+/// `v === "text"` with the text a constant and `v` in rax: the same cell is equal; what is no string, or a string of
+/// another length, or one in the string table when the constant is there as well, differs. Only a string of that
+/// length that is somewhere else is compared.
+void Baseline::ssaEqualsString(std::uint32_t i, JSValue k, Label& eq, Label& ne)
+{
+    (void)i;
+    const StringCell* text = asString(k);
+    a_.movImm(RCX, k.bits);
+    a_.cmp(RAX, RCX);
+    a_.jcc(CE, eq);
+    a_.test(RAX, R15);
+    a_.jcc(CNE, ne);
+    a_.testI8(mem(RAX, 7), 0x80);
+    a_.jcc(CNE, ne);
+    a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
+    a_.jcc(CNE, ne);
+    a_.cmpI32(mem(RAX, kStrLength), std::int32_t(text->length));
+    a_.jcc(CNE, ne);
+    if (text->interned) {
+        a_.cmpI8(mem(RAX, kStrInterned), 0);
+        a_.jcc(CNE, ne);
+    }
+    a_.mov(RSI, RAX);
+    a_.mov(RDX, RCX);
+    const std::vector<int> keep = ssaLiveRegs();
+    ssaSaveRegs(keep);
+    a_.mov(RDI, RSI);
+    a_.mov(RSI, RDX);
+    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaStrictEquals));
+    a_.callC(RAX);
+    ssaRestoreRegs(keep);
+    a_.test32(RAX, RAX);
+    a_.jcc(CNE, eq);
+    a_.jmp(ne);
+}
+
 bool Baseline::ssaConstStrings(std::uint32_t va, std::uint32_t vb, bool* same) const
 {
     if (va == ssa::kNone || vb == ssa::kNone || !sval_[va].isConst || !sval_[vb].isConst)

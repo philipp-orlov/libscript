@@ -22,6 +22,25 @@ JSValue toPrimitive(VM& vm, JSValue v, bool preferString);
 JSValue toPrimitiveHint(VM& vm, JSValue v, int hint);
 /// `ToNumber` into `out`; false with an exception pending.
 bool toNumber(VM& vm, JSValue v, double* out);
+/// A rope up to this long is joined to be read as a number, as for any other look at its characters: it is read more
+/// than once as a rule, and joined costs at most 2 MB. A longer one is read where it is (`readPieces`): joining it only
+/// to learn that it is no number, or one with a million zeros, would cost its whole length in memory.
+inline constexpr std::uint32_t kJoinedForNumber = 1u << 20;
+inline bool readInPieces(const StringCell* s) noexcept
+{
+    return s->isRope() && s->length > kJoinedForNumber;
+}
+/// The characters of `s` to `scanner` (a dyn::NumberScanner, a dyn::IntegerScanner), with nothing joined.
+template <class Scanner>
+void readPieces(const StringCell* s, Scanner& scanner)
+{
+    s->eachPiece(
+        [](void* to, const Char* units, const std::uint8_t* bytes, std::size_t count) {
+            auto* scan = static_cast<Scanner*>(to);
+            return units ? scan->feed(units, count) : scan->feed(bytes, count);
+        },
+        &scanner);
+}
 /// `ToNumeric`: a number, owned (no BigInt in this core yet).
 JSValue toNumeric(VM& vm, JSValue v);
 /// `ToString`, an owned string cell.

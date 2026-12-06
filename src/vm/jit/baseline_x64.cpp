@@ -4123,6 +4123,8 @@ private:
     bool ssaDecide(const ssa::Graph& g);
     void ssaTypeofGuard(std::uint32_t i);
     bool ssaConstStrings(std::uint32_t va, std::uint32_t vb, bool* same) const;
+    bool ssaStringConst(std::uint32_t v) const;
+    void ssaEqualsString(std::uint32_t i, JSValue k, Label& eq, Label& ne);
     bool ssaTypeofConst(std::uint32_t va, std::uint32_t vb, std::uint32_t* v, std::uint64_t* bits);
     template <typename Then>
     void ssaRelation(std::uint32_t i, std::uint32_t va, std::uint32_t vb, std::int32_t imm, bool isImm, Label& bad,

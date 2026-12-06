@@ -42,6 +42,10 @@ struct NativeState
     virtual bool ephemeron() const { return false; }
     /// Drop the entries whose key `dead` calls dead, letting go of both.
     virtual void dropEntries(bool (*dead)(void* context, JSValue key), void* context) { (void)dead; (void)context; }
+    /// What the host bridge made, and which of its kinds (host.cpp): asked on each call of a method of a wrapper, where
+    /// a dynamic_cast costs as much as the call.
+    enum HostKind : std::uint8_t { kNoHost = 0, kHostState = 1, kHostInstance = 2 };
+    virtual HostKind hostKind() const noexcept { return kNoHost; }
 };
 
 /// Per-object state few objects have. Made on first need; its presence is `kHasRare`.

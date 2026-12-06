@@ -2361,6 +2361,26 @@ void Context::unhold(const Value& holder, const Value& value) noexcept
 #endif
 }
 
+std::uint32_t Context::holdAt(const Value& holder, const Value& value)
+{
+#if SCRIPT_VM
+    if (impl_->core() == Context::Options::Core::Vm)
+        return vm::host::holdAt(*impl_, holder, value);
+#endif
+    vmOnly("holdAt");
+}
+
+void Context::unholdAt(const Value& holder, std::uint32_t place) noexcept
+{
+#if SCRIPT_VM
+    if (impl_->core() == Context::Options::Core::Vm)
+        vm::host::unholdAt(*impl_, holder, place);
+#else
+    (void)holder;
+    (void)place;
+#endif
+}
+
 void Context::attachNative(const Value& object, const void* typeKey, void* instance,
                            Finalizer finalizer, void* owner)
 {

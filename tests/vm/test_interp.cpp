@@ -266,6 +266,26 @@ TEST(whereTheDynamicEngineDeviatesFromTheLanguage)
         {"var caught = 0, total = 0; for (var r = 0; r < 300; r++) { var s = 'abcdefgh'; try { for (var i = 0; i < (r === 299 ? 40 : 10); i++) s = s + s; } catch (e) { caught += e instanceof RangeError && e.message === 'Invalid string length' ? 1 : 100; } total += s.length; } "
          "var t = 'xy'; try { for (;;) t = 1 + t + t; } catch (e) { caught += e instanceof RangeError ? 10 : 100; } caught + ' ' + total + ' ' + (t.length <= 536870888)",
          "11 270884864 true"},
+        // A long text in pieces is read as a number where it is, with nothing joined: the digits that decide the double
+        // are kept and the rest counted. The whole text for `Number`, the front of it for `parseFloat` and `parseInt`.
+        {"function rope(t) { var s = ''; for (var i = 0; i < t.length; i += 4099) s = s + t.slice(i, i + 4099); return s; } "
+         "var N = 1100000, z = '0'.repeat(N), sp = ' '.repeat(N); "
+         "[+rope(sp + '42'), +rope('1' + z + 'e-' + N), +rope('0.' + z + '1e' + (N + 1)), +rope('9007199254740993' + z + '1e-' + (N + 1)), "
+         "+rope('9007199254740993' + z + 'e-' + N), "
+         "+rope('0x' + z + 'ff'), +rope(sp + '-Infinity' + sp), +rope(sp + '1e'), +rope(sp), +rope(z + 'x'), 1 / +rope(sp + '-0'), +rope('1' + z), "
+         "parseFloat(rope(sp + '-.5e3x' + z)), parseFloat(rope(z + '1e+')), parseFloat(rope(sp + 'x')), parseFloat(rope('0x1' + z)), "
+         "parseInt(rope(sp + '-' + z + '12.5')), parseInt(rope('0x' + z + 'fg')), parseInt(rope(z + '777'), 8), parseInt(rope(sp + '0x')), "
+         // (The same joined: a long text of one piece is read where it lies too.)
+         "+('9007199254740993' + z + '1e-' + (N + 1)).trim(), +(sp + '0x1f' + sp), +('1' + z.slice(0, 2000) + '.' + z.slice(0, 2000) + 'e-2000 ')].join()",
+         "42,1,1,9007199254740994,9007199254740992,255,-Infinity,NaN,0,NaN,-Infinity,Infinity,-500,1,NaN,0,-12,15,511,NaN,9007199254740994,31,1"},
+        // In a radix that is a power of two the digits past 2^53 round once, to the nearest double; in any other they
+        // add up in parts (what V8 does, where the language leaves it open). Every white space of the language is skipped.
+        {"[parseInt('bce856f08a77042a80b', 16), parseInt('a5443e952a97341', 16), Number('0x69c141d23acbe27823'), Number('0b1011011011001010011100001100100001101010000101110111010000000001'), "
+         "parseInt('20000000000003', 16), parseInt('400000000000008000000001', 16), Number('0o400000000000000001'), "
+         "parseInt('zzzzzzzzzzzzzzzzzzzz', 36), parseInt('00123456789012345678901234567890'), "
+         "parseInt('\\u00a0\\u3000\\ufeff\\v12'), parseFloat('\\u2003\\u1680\\f1.5'), Number('\\u2028 7 \\u205f'), Number('\\u200b7')].join()",
+         "5.5755675503994964e+22,744294507816252300,1.9508337704122799e+21,13171464066274130000,9007199254740996,1.9807040628566084e+28,9007199254740992,"
+         "1.3367494538843734e+31,1.2345678901234568e+29,12,1.5,7,NaN"},
         // A bound function can be constructed, with its bound arguments in front.
         {"function P(a, b) { this.s = a + b; } var B = P.bind(null, 1); new B(2).s", "3"},
         // A `let` read in its own initialiser is in its dead zone.

@@ -685,6 +685,40 @@ TEST(aValueAHostObjectHoldsIsNoRoot)
     }
     CHECK(refused);
     ctx.unhold(ctx.eval("({})"), fn);
+
+    // Values at places: each lives while it has its place, a place given back is given out again, and a cycle through
+    // one is garbage like any other.
+    gHeldFinalized = 0;
+    {
+        js::Value box = ctx.native(&kHeldKey, &gHeldFinalized, [](void* count) { ++*static_cast<int*>(count); });
+        ctx.global().set("box", box);
+        ctx.eval("globalThis.seen = []; globalThis.registry = new FinalizationRegistry((n) => seen.push(n));");
+        std::vector<std::uint32_t> places;
+        for (int i = 0; i < 100; i++) {
+            js::Value o = ctx.eval("(() => { const o = { n: " + std::to_string(i) + ", box }; registry.register(o, o.n); return o; })()");
+            places.push_back(ctx.holdAt(box, o));
+        }
+        CHECK_EQ(ctx.holdAt(box, js::Value(1.5)), 100u);  // (no cell: a place all the same)
+        ctx.runJobs();
+        ctx.collectGarbage();
+        ctx.runJobs();
+        CHECK_EQ(ctx.eval("seen.length").toDouble(), 0.0);
+        for (int i = 0; i < 100; i += 2)
+            ctx.unholdAt(box, places[std::size_t(i)]);
+        ctx.unholdAt(box, 5000);  // (no such place: nothing)
+        ctx.collectGarbage();
+        ctx.runJobs();
+        CHECK_EQ(ctx.eval("seen.length").toDouble(), 50.0);
+        CHECK(ctx.eval("seen.every((n) => n % 2 === 0)").toBool());
+        js::Value again = ctx.eval("({ n: 1000, box })");
+        const std::uint32_t place = ctx.holdAt(box, again);
+        CHECK(place < 100u && place % 2 == 0);
+    }
+    ctx.eval("box = undefined");
+    ctx.collectGarbage();
+    ctx.runJobs();
+    CHECK_EQ(gHeldFinalized, 1);
+    CHECK_EQ(ctx.eval("seen.length").toDouble(), 100.0);
 }
 
 TEST(aUint8ArrayWhoseBytesTheHostWrites)

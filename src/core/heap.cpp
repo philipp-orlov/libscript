@@ -218,6 +218,28 @@ StringView StringCell::outOfLine() noexcept
     return StringView(buffer(), length);
 }
 
+bool StringCell::eachPiece(bool (*piece)(void* context, const Char* units, const std::uint8_t* bytes, std::size_t count), void* context) const
+{
+    // Left to right with a stack of what is still to come, as a rope is joined.
+    std::vector<const StringCell*> pending{this};
+    while (!pending.empty()) {
+        const StringCell* s = pending.back();
+        pending.pop_back();
+        if (s->bits & kRope) {
+            auto* const* parts = reinterpret_cast<StringCell* const*>(s + 1);
+            pending.push_back(parts[1]);
+            pending.push_back(parts[0]);
+            continue;
+        }
+        if (!s->length)
+            continue;
+        const std::uint8_t* bytes = s->latin1();
+        if (!piece(context, bytes ? nullptr : s->text().data(), bytes, s->length))
+            return false;
+    }
+    return true;
+}
+
 StringCell* StringTable::find(StringView text, std::size_t hash) const noexcept
 {
     if (slots_.empty())

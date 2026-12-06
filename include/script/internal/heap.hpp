@@ -249,6 +249,10 @@ struct StringCell : GCObject
             return length;
         return cellBytes > sizeof(*this) ? (cellBytes - sizeof(*this)) / sizeof(Char) : length;
     }
+    /// The characters in order, a run at a time, with nothing joined or widened for it: `piece` gets each run as units,
+    /// or as bytes (units below 256) with `units` null, and returns false to stop. False when it stopped.
+    bool eachPiece(bool (*piece)(void* context, const Char* units, const std::uint8_t* bytes, std::size_t count), void* context) const;
+    bool isRope() const noexcept { return bits & kRope; }
     Char* mutableChars() noexcept { return reinterpret_cast<Char*>(this + 1); }
     /// The string a slice is part of; any other string is its own.
     StringCell* whole() noexcept { return bits & kSlice ? halves()[1] : this; }

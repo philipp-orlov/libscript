@@ -66,7 +66,7 @@ through `Symbol.iterator`, and any object that implements it participates.
 | `Error` | `Error` `TypeError` `RangeError` `SyntaxError` `ReferenceError` `EvalError` `URIError` `InternalError`, each with `name`, `message` and `stack` |
 | `Date` | `now` `parse` `UTC`; prototype: every `get`/`set` method, local and UTC, `getTimezoneOffset` `getYear` `setYear` `toString` `toDateString` `toTimeString` `toUTCString` `toGMTString` `toISOString` `toJSON` `toLocaleString` `toLocaleDateString` `toLocaleTimeString` (en-US) `valueOf` `[Symbol.toPrimitive]` |
 | `WeakMap` `WeakSet` | `get` `set` `has` `delete` `add` `getOrInsert` `getOrInsertComputed`; truly weak, values kept on their keys |
-| `WeakRef` `FinalizationRegistry` | `deref`; `register` `unregister` (see limitations) |
+| `WeakRef` `FinalizationRegistry` | `deref`; `register` `unregister`, the callback |
 | `RegExp` | literals and `new RegExp`, flags `dgimsuvy`; `exec` `test` `toString` `compile`, `[Symbol.match]` `[Symbol.matchAll]` `[Symbol.replace]` `[Symbol.search]` `[Symbol.split]`, `RegExp.escape`, the legacy `RegExp.$1` statics; `String.prototype` `match` `matchAll` `search` `replace` `replaceAll` `split` hand over to it |
 | `BigInt` | literals `1n`, arithmetic of any size, `asIntN` `asUintN`; prototype: `toString(radix)` `toLocaleString` `valueOf` |
 | `ArrayBuffer`, `SharedArrayBuffer` | resizable, `transfer`, `slice`, `isView`, `detached` |

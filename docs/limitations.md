@@ -242,11 +242,14 @@ matcher polls the interrupt hook and charges its stack to `memoryLimit`, so a ho
   `Date.parse` reads the standard format, what `toString` and `toUTCString`
   write, and the common English shapes (`Feb 1, 2022 10:00`), not every
   format a browser guesses at.
-- **`WeakRef` holds its target, and `FinalizationRegistry` never calls back.**
-  Both are allowed by the specification, which promises neither collection
-  nor cleanup. On the dynamic engine `WeakMap` and `WeakSet` are truly weak: a
-  value is kept on its key and goes with it, even when it refers back to the
-  key. On the vm core they hold their keys for as long as the collection lives.
+- **A weakly held object goes at a collection, not at once.** `WeakMap`,
+  `WeakSet`, `WeakRef` and `FinalizationRegistry` are weak: a value is kept on
+  its key and goes with it, even when it refers back to the key; the target
+  of a `WeakRef` stays for the job that made the reference or read it; a
+  registry is called back, in a job, with what it held for each target that
+  went. All of this happens when the cycle collector next looks at the
+  object, where an object with no weak holder is freed the moment its last
+  reference goes.
 - **`arguments`** is an Arguments object to the program, but its prototype is
   one that holds only `Symbol.iterator` rather than `Object.prototype` itself,
   and `arguments.callee` is not the function.

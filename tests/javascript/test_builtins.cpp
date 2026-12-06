@@ -505,6 +505,47 @@ TEST(collectionsFromNativeCode)
     }
 }
 
+TEST(weakReferencesLetGoOfTheirTargets)
+{
+    // The target of a WeakRef stays for the job that made the reference or read it, and goes at a collection after
+    // it; a FinalizationRegistry is called back with what it held for each target that went, not for one that was
+    // unregistered or still lives; a target in a cycle goes too. The same with the compilers on.
+    for (int mode = 0; mode < 2; ++mode) {
+        script::Context::Options options;
+        if (mode == 0)
+            options.jit.mode = script::JitOptions::Mode::Off;
+        js::Context ctx(options);
+        ctx.eval("var log = [], reg = new FinalizationRegistry(function (h) { log.push(h); }), refs = [], tok = {}, kept = {k: 1};"
+                 "(function () { for (var i = 0; i < 6; i++) { var o = {i: i}; if (i == 5) o.self = o; refs.push(new WeakRef(o));"
+                 "  reg.register(o, 'h' + i, i == 2 ? tok : undefined); } })();"
+                 "refs.push(new WeakRef(kept)); reg.register(kept, 'kept');"
+                 "function alive() { return refs.map(function (r) { return r.deref() === undefined ? 0 : 1; }).join(''); }",
+                 "<test>");
+        CHECK_EQ(ctx.eval("alive()", "<test>").toString(), std::string("1111111"));
+        ctx.collectGarbage();
+        CHECK_EQ(ctx.eval("alive()", "<test>").toString(), std::string("1111111"));  // (the job that made them has not ended)
+        ctx.runJobs();
+        CHECK_EQ(ctx.eval("reg.unregister(tok) + ',' + reg.unregister(tok)", "<test>").toString(), std::string("true,false"));
+        ctx.runJobs();
+        ctx.collectGarbage();
+        ctx.runJobs();
+        CHECK_EQ(ctx.eval("alive() + ' ' + log.sort().join()", "<test>").toString(), std::string("0000001 h0,h1,h3,h4,h5"));
+        // Read in this job: held to its end.
+        ctx.eval("var w = new WeakRef({big: 1}); var seen = w.deref() !== undefined;", "<test>");
+        ctx.collectGarbage();
+        CHECK_EQ(ctx.eval("seen + ',' + (w.deref() !== undefined)", "<test>").toString(), std::string("true,true"));
+        ctx.runJobs();
+        ctx.collectGarbage();
+        CHECK_EQ(ctx.eval("String(w.deref())", "<test>").toString(), std::string("undefined"));
+        // A registry that goes calls nothing, and what it held goes with it.
+        ctx.eval("var n = 0; (function () { var r = new FinalizationRegistry(function () { n++; }); r.register({}, 1); })();", "<test>");
+        ctx.runJobs();
+        ctx.collectGarbage();
+        ctx.runJobs();
+        CHECK_EQ(ctx.eval("n", "<test>").toString(), std::string("0"));
+    }
+}
+
 TEST(stringAndMathMethodsFromNativeCode)
 {
     // toLowerCase, toUpperCase, charAt, charCodeAt, startsWith, includes, substring, Math.sign, max and min from native code,

@@ -216,7 +216,8 @@ struct Fifo
 /// A queued promise job: what to run when the host runs jobs; each value holds a count.
 struct MicroJob
 {
-    int kind;  ///< 0 a reaction to a fulfilled promise, 1 to a rejected one, 2 a thenable to resolve, 3 a plain call
+    int kind;  ///< 0 a reaction to a fulfilled promise, 1 to a rejected one, 2 a thenable to resolve, 3 a plain call;
+               ///< 4 to 9 async functions, generators and combinators; 10 a FinalizationRegistry's callbacks
     JSValue a, b, c;
 };
 
@@ -922,6 +923,8 @@ struct VM : EngineRuntime
     std::vector<Box*> boxScratch;
     // ---- promises (builtins_promise.cpp) ----
     Fifo<MicroJob> jobs;
+    /// Counts the jobs: the target of a WeakRef made or read in the job that runs is held until the job ends.
+    std::uint64_t keptEpoch = 1;
     /// Promises rejected while no reaction was on them, each counted: `runJobs` reports those still unhandled to the host
     /// once the queue is empty.
     std::vector<JSValue> rejectedUnhandled;

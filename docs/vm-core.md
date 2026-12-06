@@ -793,8 +793,10 @@ What this means for the design:
 - Not compiled by tier 1: functions of more than 20,000 instructions.
 - Arrays are dense: a length past what a gap of `JSArray::kMaxDenseGap` allows (`a.length = 2**32 - 1`) ends in
   `OutOfMemory` where the language would give a sparse array.
-- Weak collections, `WeakRef` and `FinalizationRegistry` hold their targets for as long as the program can name the
-  collection; the registry's callback never runs.
+- `WeakMap`, `WeakSet`, `WeakRef` and `FinalizationRegistry` count their keys and targets like any reference, and the
+  cycle collector leaves those counts out (`NativeState::ephemeron`): a key or a target that only they hold goes at the
+  next collection that looks at it, not at once. A `WeakRef`'s target stays for the job that made the reference or
+  read it (`VM::keptEpoch`); a registry's callbacks run as a job in the queue the host drains.
 - A parameter list with a default has no separate environment for the body's `var`s (a closure in a default sees a body
   `var` of the same name).
 - Direct `eval` `var`s do not reach a name that was resolved to an outer function's variable (see above); `eval` code does not

@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Map, Set, WeakMap and WeakSet. The weak ones hold their keys like the others: a cycle through one is freed with the
-// context, not before.
+// Map, Set, WeakMap and WeakSet, WeakRef and FinalizationRegistry. The weak ones count their keys and targets like any
+// reference, and say so to the collector (`NativeState::ephemeron`): a key or a target that only they hold goes at the
+// next collection, with its entry.
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -584,16 +585,35 @@ namespace {
 
 // ---------------------------------------------------------- WeakRef and friends ---
 
+/// A WeakRef. The collector takes the target for a key with no value, so the count this holds does not keep it; but in
+/// the job that made the reference or read it, the target stays (the language's rule: what a program saw of a target
+/// does not change before the job ends), and then it is listed as a value.
 struct RefState : NativeState
 {
     JSValue target = JSValue::undefined();
+    VM* vm = nullptr;
+    std::uint64_t kept = 0;  ///< the job (`VM::keptEpoch`) in which the target was last seen
     ~RefState() override { release(target); }
     void clear(VM&) noexcept override
     {
         release(target);
         target = JSValue::undefined();
     }
-    void values(Vec<JSValue>& out) const override { out.push_back(target); }
+    bool ephemeron() const override { return true; }
+    void values(Vec<JSValue>& out) const override
+    {
+        const bool strong = vm && kept == vm->keptEpoch;
+        out.push_back(strong ? JSValue::undefined() : target);
+        out.push_back(strong ? target : JSValue::undefined());
+    }
+    void dropEntries(bool (*isDead)(void*, JSValue), void* context) override
+    {
+        if (!isDead(context, target))
+            return;
+        const JSValue t = target;
+        target = JSValue::undefined();
+        release(t);
+    }
 };
 
 NATIVE(weakRefCtor)
@@ -607,6 +627,8 @@ NATIVE(weakRefCtor)
     auto* state = new RefState();
     retain(t);
     state->target = t;
+    state->vm = &vm;
+    state->kept = vm.keptEpoch;
     delete asObject(self)->rareOf(vm).ext;
     asObject(self)->rareOf(vm).ext = state;
     retain(self);
@@ -619,33 +641,95 @@ NATIVE(weakRefDeref)
     if (isObject(self))
         if (Rare* r = asObject(self)->rare())
             if (auto* state = dynamic_cast<RefState*>(r->ext)) {
+                state->kept = vm.keptEpoch;
                 retain(state->target);
                 return state->target;
             }
     return typeError(vm, "WeakRef.prototype.deref called on incompatible receiver");
 }
 
-/// A FinalizationRegistry keeps its callback and the unregister tokens of its cells. The collector here counts references, so a
-/// target never goes away while the program can name it and nothing is ever called back; what a program can observe -- the
-/// checks `register` and `unregister` make, and what `unregister` answers -- is kept.
+/// A FinalizationRegistry: for each registration a target and a token, held as a WeakRef holds its target, and a value
+/// held for good. When the collector finds a target dead, the value goes to `ready` and a job is queued that calls the
+/// callback with each (`runRegistryCleanup`); a registry that is dead itself calls nothing.
 struct RegistryState : NativeState
 {
+    struct Cell
+    {
+        JSValue target, held, token;
+    };
     JSValue cleanup = JSValue::undefined();
-    Vec<JSValue> tokens;
+    JSValue self = JSValue::undefined();  ///< the registry's object (not counted: it owns this)
+    VM* vm = nullptr;
+    Vec<Cell> cells;
+    Vec<JSValue> ready;
+    bool queued = false;
     ~RegistryState() override { clear_(); }
     void clear(VM&) noexcept override { clear_(); }
     void clear_() noexcept
     {
         release(cleanup);
         cleanup = JSValue::undefined();
-        for (JSValue t : tokens)
-            release(t);
-        tokens.clear();
+        for (const Cell& c : cells) {
+            release(c.target);
+            release(c.held);
+            release(c.token);
+        }
+        cells.clear();
+        for (JSValue v : ready)
+            release(v);
+        ready.clear();
     }
+    bool ephemeron() const override { return true; }
     void values(Vec<JSValue>& out) const override
     {
+        // Pairs of a key and a value: a value under no key is held for good.
+        out.push_back(JSValue::undefined());
         out.push_back(cleanup);
-        out.insert(out.end(), tokens.begin(), tokens.end());
+        for (const Cell& c : cells) {
+            out.push_back(c.target);
+            out.push_back(JSValue::undefined());
+            out.push_back(c.token);
+            out.push_back(JSValue::undefined());
+            out.push_back(JSValue::undefined());
+            out.push_back(c.held);
+        }
+        for (JSValue v : ready) {
+            out.push_back(JSValue::undefined());
+            out.push_back(v);
+        }
+    }
+    void dropEntries(bool (*isDead)(void*, JSValue), void* context) override
+    {
+        for (std::size_t i = 0; i < cells.size();) {
+            Cell& c = cells[i];
+            if (!isDead(context, c.target)) {
+                if (isDead(context, c.token)) {  // nothing can unregister with it any more
+                    const JSValue t = c.token;
+                    c.token = JSValue::undefined();
+                    release(t);
+                }
+                ++i;
+                continue;
+            }
+            const Cell gone = c;
+            try {
+                ready.push_back(gone.held);  // its count goes along
+            } catch (...) {
+                ++i;  // no room: the cell waits for the next collection
+                continue;
+            }
+            cells[i] = cells.back();
+            cells.pop_back();
+            release(gone.target);
+            release(gone.token);
+        }
+        if (!ready.empty() && !queued && vm) {
+            try {
+                vm->enqueueJob(10, self, JSValue::undefined(), JSValue::undefined());
+                queued = true;
+            } catch (...) {
+            }
+        }
     }
 };
 
@@ -674,6 +758,8 @@ NATIVE(registryCtor)
     auto* state = new RegistryState();
     retain(args[0]);
     state->cleanup = args[0];
+    state->self = self;
+    state->vm = &vm;
     delete asObject(self)->rareOf(vm).ext;
     asObject(self)->rareOf(vm).ext = state;
     retain(self);
@@ -691,13 +777,12 @@ NATIVE(registryRegister)
         return typeError(vm, "FinalizationRegistry.prototype.register: invalid target");
     if (target == held || (target.isNumber() && held.isNumber() && target.asNumber() == held.asNumber()))
         return typeError(vm, "FinalizationRegistry.prototype.register: target and holdings must not be same");
-    if (!canBeHeldWeakly(token)) {
-        if (!token.isUndefined())
-            return typeError(vm, "FinalizationRegistry.prototype.register: invalid unregister token");
-    } else {
-        retain(token);
-        state->tokens.push_back(token);
-    }
+    if (!canBeHeldWeakly(token) && !token.isUndefined())
+        return typeError(vm, "FinalizationRegistry.prototype.register: invalid unregister token");
+    state->cells.push_back(RegistryState::Cell{target, held, token});
+    retain(target);
+    retain(held);
+    retain(token);
     return JSValue::undefined();
 }
 
@@ -711,19 +796,64 @@ NATIVE(registryUnregister)
     if (!canBeHeldWeakly(token))
         return typeError(vm, "FinalizationRegistry.prototype.unregister: invalid unregister token");
     bool removed = false;
-    for (std::size_t i = 0; i < state->tokens.size();) {
-        if (state->tokens[i] == token) {
-            release(state->tokens[i]);
-            state->tokens.erase(state->tokens.begin() + std::ptrdiff_t(i));
+    Vec<JSValue> gone;  // let go of when the list is as it should be
+    for (std::size_t i = 0; i < state->cells.size();) {
+        if (state->cells[i].token == token) {
+            const RegistryState::Cell c = state->cells[i];
+            gone.push_back(c.target);
+            gone.push_back(c.held);
+            gone.push_back(c.token);
+            state->cells[i] = state->cells.back();
+            state->cells.pop_back();
             removed = true;
         } else {
             ++i;
         }
     }
+    for (JSValue v : gone)
+        release(v);
     return JSValue::boolean(removed);
 }
 
 }  // namespace
+
+void runRegistryCleanup(VM& vm, JSValue registry)
+{
+    const auto stateOf = [&]() -> RegistryState* {
+        Rare* r = isObject(registry) ? asObject(registry)->rare() : nullptr;
+        return r ? dynamic_cast<RegistryState*>(r->ext) : nullptr;
+    };
+    if (RegistryState* state = stateOf())
+        state->queued = false;
+    // (The callback may register and unregister, and a collection under it may add to the list.)
+    for (;;) {
+        RegistryState* state = stateOf();
+        if (!state || state->ready.empty() || !isFunction(state->cleanup))
+            return;
+        const Handle held = Handle::adopt(state->ready.back());
+        state->ready.pop_back();
+        const Handle callback = Handle::retained(state->cleanup);
+        const JSValue arg0 = held.get();
+        JSValue r = vm.call(callback.get(), JSValue::undefined(), &arg0, 1);
+        if (!r.isException()) {
+            release(r);
+            continue;
+        }
+        JSValue e = vm.exception;
+        vm.exception = JSValue::undefined();
+        vm.exceptionCode = ErrorCode::Ok;
+        if (vm.ctx.jobError) {
+            const Value thrown = toValue(vm, e);
+            release(e);
+            try {
+                vm.ctx.jobError(thrown);
+            } catch (...) {
+            }
+        } else {
+            release(e);
+        }
+    }
+}
 
 double collectionSize(JSValue v, ObjClass cls)
 {

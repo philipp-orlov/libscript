@@ -582,6 +582,10 @@ void runJob(VM& vm, const MicroJob& job)
             release(r);
             return;
         }
+        case 10:
+            // a: a FinalizationRegistry with values to call back with.
+            runRegistryCleanup(vm, job.a);
+            return;
         default: {
             JSValue r = vm.call(job.a, JSValue::undefined(), nullptr, 0);
             if (r.isException()) {
@@ -1655,6 +1659,8 @@ std::size_t VM::runJobs()
     };
     {
     const Running running(runningJobs_);
+    if (running.outer && frameTop == frameBase)
+        ++keptEpoch;  // the host's own job is over: what a WeakRef showed in it is the collector's again
     for (;;) {
         while (!jobs.empty()) {
             MicroJob job = jobs.front();
@@ -1677,6 +1683,7 @@ std::size_t VM::runJobs()
             release(job.b);
             release(job.c);
             ++ran;
+            ++keptEpoch;
         }
         if (resetContextAfterJobs && running.outer) {
             resetContextAfterJobs = false;

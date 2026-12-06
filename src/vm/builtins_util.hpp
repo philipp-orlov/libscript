@@ -216,6 +216,8 @@ void installMore(VM& vm);
 void installCollections(VM& vm);
 /// A Map or a Set as the embedding sees it: its size, or -1 when `v` is not one of that class.
 double collectionSize(JSValue v, ObjClass cls);
+/// The job of a FinalizationRegistry whose targets went: calls its callback with each value held for one.
+void runRegistryCleanup(VM& vm, JSValue registry);
 /// `map.get(key)`: 1 with `*out` owned, 0 when the key is absent.
 int mapLookup(JSValue map, JSValue key, JSValue* out);
 /// `map.set(key, value)` for a Map; the caller keeps its counts.

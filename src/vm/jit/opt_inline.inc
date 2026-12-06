@@ -168,6 +168,8 @@ bool Baseline::inlineCall(std::uint32_t i, bool decideOnly)
         return false;
     if (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed))
         return false;
+    if (code_->tier1 && code_->tier1->inlineRefused(i))
+        return false;  // (run in place, it kept leaving)
     const unsigned base = in.b, argc = in.c;
     const auto& uw = plan_->useWebs[i];
     if (uw.size() < 2u + argc || uw[0] >= 0)
@@ -324,20 +326,23 @@ bool Baseline::inlineDeliver(InlineCtx& cx, const IVal& v, unsigned dst)
                 if (v.kind == IVal::Box) {
                     inlineI32(v, RAX, bad);
                 } else {
-                    // A double for an int32 variable: only if it is one.
-                    Label ok;
                     inlineF64(v, 0, RAX, nullptr);
-                    a_.cvttsd2si32(RAX, 0);
-                    a_.cvtsi2sd32(1, RAX);
-                    a_.ucomisd(0, 1);
-                    a_.jcc(CNE, *bad);
-                    a_.jcc(CP, *bad);
-                    a_.test32(RAX, RAX);
-                    a_.jcc(CNE, ok);
-                    a_.movqFromX(RDX, 0);
-                    a_.test(RDX, RDX);
-                    a_.jcc(CS, *bad);
-                    a_.bind(ok);
+                    // Every use of the variable takes ToInt32 of it: so does this. Else a double for an int32 variable
+                    // only if it is one.
+                    if (!truncInt32(std::size_t(dw) < plan_->truncWeb.size() && plan_->truncWeb[std::size_t(dw)], RAX, 0, *bad)) {
+                        Label ok;
+                        a_.cvttsd2si32(RAX, 0);
+                        a_.cvtsi2sd32(1, RAX);
+                        a_.ucomisd(0, 1);
+                        a_.jcc(CNE, *bad);
+                        a_.jcc(CP, *bad);
+                        a_.test32(RAX, RAX);
+                        a_.jcc(CNE, ok);
+                        a_.movqFromX(RDX, 0);
+                        a_.test(RDX, RDX);
+                        a_.jcc(CS, *bad);
+                        a_.bind(ok);
+                    }
                 }
                 defI32(dw, RAX);
             }
@@ -808,6 +813,70 @@ bool Baseline::inlineBody(InlineCtx& cx, CodeBlock* C, const IVal& callee, JSVal
             }
             if (!isNum(A) || !isNum(B))
                 return false;
+            // A sum of int32s that only ToInt32 sees may wrap: the next instruction takes it with a bitwise operator into
+            // the same register, or returns it to a variable of the caller that every use truncates (`Plan::truncWeb`).
+            bool wraps = false;
+            if (ints && (op == Op::Add || op == Op::Sub || op == Op::AddI || op == Op::SubI || unary)) {
+                const std::uint32_t next = opt::nextOf(*C, j);
+                if (next < C->code.size()) {
+                    const Ins& ni = C->code[next];
+                    // Nothing after `next` reads the sum: `next` writes over it, or no later instruction reads its
+                    // register (the body only goes forward).
+                    auto deadAfter = [&]() {
+                        if (ni.a == ci.a)
+                            return true;
+                        for (std::uint32_t q = 0; q < C->code.size(); q = opt::nextOf(*C, q)) {
+                            const std::int64_t t = opt::jumpTarget(*C, q);
+                            if (t >= 0 && t <= std::int64_t(q))
+                                return false;
+                            if (q <= next)
+                                continue;
+                            const opt::Effects e = opt::effectsOf(*C, q);
+                            if (!e.ok || std::find(e.rd.begin(), e.rd.end(), std::uint16_t(ci.a)) != e.rd.end())
+                                return false;
+                        }
+                        return true;
+                    };
+                    switch (ni.opcode()) {
+                    case Op::BitAndI: case Op::BitOrI: case Op::BitXorI: case Op::ShlI: case Op::ShrI:
+                        wraps = ni.b == ci.a && deadAfter();
+                        break;
+                    case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr:
+                        wraps = (ni.b == ci.a || ni.c == ci.a) && deadAfter();
+                        break;
+                    case Op::Ret: {
+                        const std::int32_t dw = plan_->defWeb[cx.at];
+                        wraps = depth == 0 && ni.a == ci.a && dw >= 0 && isI32(dw) && std::size_t(dw) < plan_->truncWeb.size() &&
+                                plan_->truncWeb[std::size_t(dw)];
+                        break;
+                    }
+                    default:
+                        break;
+                    }
+                }
+            }
+            if (wraps) {
+                Label* bad = boxed ? cx.fail(this) : &cx.dummy;
+                if (!bad)
+                    return false;
+                if (emit) {
+                    inlineI32(A, RAX, bad);
+                    if (!imm && !unary)
+                        inlineI32(B, RCX, bad);
+                    switch (op) {
+                    case Op::Add: a_.alu32(0, RAX, RCX); break;
+                    case Op::Sub: a_.alu32(5, RAX, RCX); break;
+                    case Op::AddI: a_.aluI32(0, RAX, k); break;
+                    case Op::SubI: a_.aluI32(5, RAX, k); break;
+                    case Op::Inc: a_.aluI32(0, RAX, 1); break;
+                    default: a_.aluI32(0, RAX, -1); break;
+                    }
+                    a_.mov32(inlineSlot(out.slot), RAX);
+                }
+                out.kind = IVal::I32;
+                regs[ci.a] = out;
+                break;
+            }
             if (ints && op != Op::Div && !(p & 2)) {
                 // Overflow, or a product that is a negative zero, leaves the int32s.
                 Label* bad = cx.fail(this);

@@ -925,6 +925,9 @@ struct VM : EngineRuntime
     Fifo<MicroJob> jobs;
     /// Counts the jobs: the target of a WeakRef made or read in the job that runs is held until the job ends.
     std::uint64_t keptEpoch = 1;
+    /// Which value a way into a loop of the optimized code did not take: its register plus one, written by that code
+    /// right before `scriptVmOptLoopEntryFail` reads it (0: none).
+    std::uint64_t entryBlame = 0;
     /// Promises rejected while no reaction was on them, each counted: `runJobs` reports those still unhandled to the host
     /// once the queue is empty.
     std::vector<JSValue> rejectedUnhandled;

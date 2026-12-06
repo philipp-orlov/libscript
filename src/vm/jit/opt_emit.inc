@@ -110,6 +110,12 @@ void Baseline::unboxRax(std::int32_t w, Label& fail, bool number)
         a_.mov(RDX, RAX);
         a_.sub(RDX, RBP);
         a_.movqToX(0, RDX);
+        if (truncInt32(std::size_t(w) < plan_->truncWeb.size() && plan_->truncWeb[std::size_t(w)], RAX, 0, fail)) {
+            // (Every use of the variable takes ToInt32 of it: so does this.)
+            a_.jmp(back);
+            a_.bind(over);
+            return;
+        }
         a_.cvttsd2si32(RAX, 0);
         a_.cvtsi2sd32(1, RAX);
         a_.ucomisd(0, 1);
@@ -299,7 +305,9 @@ void Baseline::deliverDouble(std::uint32_t i, unsigned dst)
     defI32(w, RAX);
 }
 
-/// The int32 a number web converts to (ToInt32 of a double that is in range), in `dst`.
+/// The int32 a number web converts to (ToInt32 of its double), in `dst`. A double past 64 bits, an infinity or a NaN
+/// leaves; one past int32 wraps as ToInt32 has it (the low half of its truncation), so a sum that has left int32 and is
+/// brought back with `| 0` stays in this code.
 void Baseline::int32OfWeb(std::int32_t w, Reg dst, std::uint32_t exitAt)
 {
     if (isI32(w)) {
@@ -309,9 +317,35 @@ void Baseline::int32OfWeb(std::int32_t w, Reg dst, std::uint32_t exitAt)
         return;
     }
     const int x = operandF64(w, 0, dst);
+    if (truncInt32(true, dst, x, exitBefore(exitAt)))
+        return;
     a_.cvttsd2si32(dst, x);
     a_.aluI32(7, dst, INT32_MIN);
     a_.jcc(CE, exitBefore(exitAt));
+}
+
+/// ToInt32 of the double in xmm`x`, in `dst`, when `wanted` and this machine has a short way to it (else false, with
+/// nothing written): one that is past 64 bits, an infinity or a NaN goes to `bad`.
+bool Baseline::truncInt32(bool wanted, Reg dst, int x, Label& bad)
+{
+    if (!wanted)
+        return false;
+    if (Asm::hasToInt32()) {
+        a_.toInt32(dst, x);
+        return true;
+    }
+#if defined(__x86_64__)
+    a_.cvttsd2si64(dst, x);
+    a_.cmpI(dst, 1);  // (overflows for the "indefinite" value only: the least int64)
+    a_.jcc(CO, bad);
+    a_.mov32(dst, dst);
+    return true;
+#else
+    (void)dst;
+    (void)x;
+    (void)bad;
+    return false;
+#endif
 }
 
 /// The one typed-array kind element instruction `i` has indexed, when it has seen one only and the optimizing compiler can
@@ -1230,8 +1264,17 @@ bool Baseline::emitTyped(std::uint32_t i)
     case Op::New:
         return inlineNew(i);
     case Op::Call: {
-        if (inlineCall(i))
+        if (inlineCall(i)) {
+            // Where its guards leave to, when that is not the call (`exitLabel`): what tells a call that keeps leaving.
+            std::uint32_t h = i;
+            if (h < chainHead_.size() && chainHead_[h] >= 0)
+                h = std::uint32_t(chainHead_[h]);
+            if (h < exitRedirect_.size() && exitRedirect_[h] >= 0)
+                h = std::uint32_t(exitRedirect_[h]);
+            if (h != i)
+                inlined_.emplace_back(h, i);
             return true;
+        }
         // `Math.sqrt(x)` and the other one-argument `Math` functions on a number: the callee is guarded to be the function it
         // was when compiled, and the double function is run directly (`sqrt` as one instruction).
         if (in.c != 1 || dw < 0 || uw.size() < 3 || uw[2] < 0)
@@ -2565,8 +2608,11 @@ Tier2Code* Baseline::compileOptimized()
             nested = nested || (lp.from < h && h <= lp.to);
         if (nested)
             a_.jmp(fail);
+        // A typed variable the frame's value does not fit says which register it was (`VM::entryBlame`): the next
+        // compile knows what it held.
+        std::vector<std::pair<unsigned, std::unique_ptr<Label>>> blames;
         for (const opt::LiveWeb& lw : plan_->liveBefore[h])
-            loadFromFrame(lw.reg, std::int32_t(lw.web), fail);
+            loadFromFrame(lw.reg, std::int32_t(lw.web), *blames.emplace_back(lw.reg, std::make_unique<Label>()).second);
         for (const Borrow& b : borrows_)
             if (b.from == h) {
                 a_.mov(RAX, R(b.reg));
@@ -2578,10 +2624,22 @@ Tier2Code* Baseline::compileOptimized()
             a_.jmp(loopEntry(h));  // through the checks the loop's code relies on
         else
             a_.jmp(at_[h]);
+        Label blamed;
+        for (auto& [r, l] : blames) {
+            if (l->uses.empty())
+                continue;
+            a_.bind(*l);
+            a_.movImm(RAX, std::uint64_t(r) + 1);
+            a_.jmp(blamed);
+        }
         a_.bind(fail);
+        a_.movImm(RAX, 0);
+        a_.bind(blamed);
+        a_.mov(mem(R12, kVmEntryBlame), RAX);
         a_.aluI(0, RSP, spill_);
         a_.mov(RDI, R12);
-        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmOptEntryFail));
+        a_.movImm(RSI, std::uint64_t(h));
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmOptLoopEntryFail));
         a_.callC(RAX);
         a_.movImm(RAX, reinterpret_cast<std::uint64_t>(base_->addressFor(h)));
         a_.jmp(RAX);
@@ -2627,6 +2685,7 @@ Tier2Code* Baseline::compileOptimized()
     t->bytes = span.bytes;
     t->entry = t->rx;
     t->osr = std::move(osr);
+    t->inlined = std::move(inlined_);
     t->validities = std::move(validities_);
     t->held = std::move(held_);
     t->borrow = borrowInfo_;

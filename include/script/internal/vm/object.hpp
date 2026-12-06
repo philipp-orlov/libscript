@@ -488,6 +488,7 @@ struct JSFunction : JSObject
         kConstructor = 2,
         kNative = 4,
         kTypedCtor = 8,   ///< a typed array's constructor (its kind + 1 in its native data): `new` gives it no `this`
+        kBound = 16,      ///< made by `bind`: `instanceof` asks what it is bound to
     };
     /// A promise's resolve or reject function has the number of its pair in the bits from here (`PromiseData::pairsUsed`).
     static constexpr unsigned kPairShift = 8;

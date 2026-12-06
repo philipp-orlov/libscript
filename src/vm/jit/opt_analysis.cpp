@@ -669,11 +669,24 @@ Plan analyse(const CodeBlock& code)
             }
         }
     }
+    // A web whose every use is a bitwise operator itself (not a sum on the way to one): ToInt32 of whatever it is given is
+    // all the program sees of it, a fraction or a double past int32 too (`Plan::truncWeb`). Through a sum that does not
+    // hold: `(s + 0.5) | 0` is not `(s + 0) | 0`.
+    std::vector<std::uint8_t> truncDirect(D, 0);
+    for (std::uint32_t id = 0; id < D; ++id)
+        truncDirect[id] = used[id];
+    for (std::uint32_t i = 0; i < n; i = nextOf(code, i))
+        if (!truncating(code.code[i].opcode()))
+            for (std::uint32_t d : useDef[i])
+                truncDirect[webOf(d)] = 0;
     // A product by a constant wraps too: its input is never truncated-only through it (a product needs the whole value), so
     // the input is an exact int32, and the exact product (below 2^47) agrees with the wrapped one in its low 32 bits.
+    // Not one whose sum goes on into a sum that does not wrap itself (`noWrap`, found below once the types are known): a
+    // fraction joining later would see the wrapped sum, and `((s + s) - 2.25) | 0` is not that of the wrapped `s + s`.
+    std::vector<std::uint8_t> noWrap(n, 0);
     auto wrapping = [&](std::uint32_t i) {
         const Op op = code.code[i].opcode();
-        return (additive(op) || op == Op::MulI) && !insDefs[i].empty() && truncOnly[webOf(insDefs[i][0])];
+        return (additive(op) || op == Op::MulI) && !noWrap[i] && !insDefs[i].empty() && truncOnly[webOf(insDefs[i][0])];
     };
 
     auto useRep = [&](std::uint32_t i, std::size_t k) { return rep[webOf(useDef[i][k])]; };
@@ -784,24 +797,60 @@ Plan analyse(const CodeBlock& code)
         case Op::Call:
             // A call that has never run (the long way of a call run in place) says nothing yet: a result of another kind
             // leaves the code after it.
-            return p == 0 ? Rep::None : fromProfile(i);
+            if (p == 0)
+                return Rep::None;
+            // Numbers that only ever reach a bitwise operator (`f(x) | 0`): the int32 of each, taken as it is delivered
+            // (`Plan::truncWeb`). A sum kept as a double there would go through a conversion each way every round.
+            if (!(p & kProfFailed) && (p & 3) && !(p & 8) && !insDefs[i].empty() && truncDirect[webOf(insDefs[i][0])])
+                return Rep::I32;
+            return fromProfile(i);
         case Op::GetProp: case Op::GetElem: case Op::GetBox: case Op::GetUpval: case Op::GetGlobal: case Op::GetGlobalOrUndef:
             return fromProfile(i);
         default:
             return Rep::Mem;
         }
     };
-    for (bool changed = true; changed;) {
-        changed = false;
-        for (std::uint32_t i = 0; i < n; i = nextOf(code, i)) {
-            for (std::size_t k = 0; k < eff[i].wr.size(); ++k) {
-                const Rep t = k == 0 ? defType(i) : Rep::Mem;
-                if (t == Rep::None)
-                    continue;
-                if (raise(insDefs[i][k], t))
-                    changed = true;
+    const std::vector<Rep> repAtStart = rep;
+    for (;;) {
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (std::uint32_t i = 0; i < n; i = nextOf(code, i)) {
+                for (std::size_t k = 0; k < eff[i].wr.size(); ++k) {
+                    const Rep t = k == 0 ? defType(i) : Rep::Mem;
+                    if (t == Rep::None)
+                        continue;
+                    if (raise(insDefs[i][k], t))
+                        changed = true;
+                }
             }
         }
+        // A wrapped sum may only go on into bitwise operators and into sums that wrap as well, of int32s only. One that
+        // feeds any other sum is taken out, and the types are found again without it.
+        auto wraps = [&](std::uint32_t i) {
+            if (!wrapping(i) || rep[webOf(insDefs[i][0])] != Rep::I32)
+                return false;
+            for (std::uint32_t d : useDef[i])
+                if (rep[webOf(d)] != Rep::I32)
+                    return false;
+            return true;
+        };
+        bool taken = false;
+        for (bool changed = true; changed;) {
+            changed = false;
+            std::vector<std::uint8_t> feedsOther(D, 0);
+            for (std::uint32_t i = 0; i < n; i = nextOf(code, i))
+                if (additive(code.code[i].opcode()) && !wraps(i))
+                    for (std::uint32_t d : useDef[i])
+                        feedsOther[webOf(d)] = 1;
+            for (std::uint32_t i = 0; i < n; i = nextOf(code, i))
+                if (wrapping(i) && feedsOther[webOf(insDefs[i][0])]) {
+                    noWrap[i] = 1;
+                    changed = taken = true;
+                }
+        }
+        if (!taken)
+            break;
+        rep = repAtStart;
     }
     // A web with an untyped def, or never given one, stays in the frame.
     for (std::uint32_t id = 0; id < D; ++id)
@@ -818,6 +867,7 @@ Plan analyse(const CodeBlock& code)
         w.reg = defs[id].reg;
         w.rep = rep[id];
         plan.webs.push_back(w);
+        plan.truncWeb.push_back(rep[id] == Rep::I32 && truncDirect[id]);
     }
     auto typedWeb = [&](std::uint32_t def) -> std::int32_t { return webIndex[webOf(def)]; };
     plan.defWeb.assign(n, -1);

@@ -382,12 +382,22 @@ std::int32_t tier2Backoff(const VM& vm, const CodeBlock* code) noexcept
     return wait > 0x3fffffff ? 0x3fffffff : std::int32_t(wait);
 }
 
+/// Whether the block's optimized code is the one in use: the function's entry, or, for a block that has a copy with its
+/// calls run in place (whose entry stays the baseline code's, `scriptVmJitTier2`), the code its loops are entered in.
+inline bool tier2Current(const CodeBlock* code) noexcept
+{
+    return code->tier2 && code->tier1 && !code->tier2->retired &&
+           (code->tier1->entry == code->tier2->entry || code->mergedCopy);
+}
+
 /// Take optimized code out of use for new calls and entries: what it was told is no longer true. Frames already in it
 /// finish there.
 void retireTier2(VM& vm, CodeBlock* code) noexcept
 {
     if (code->tier1 && code->tier2 && code->tier1->entry == code->tier2->entry)
         code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
+    if (code->tier2)
+        code->tier2->retired = true;
     if (code->tier2 && code->tier2->borrow)
         code->tier2->borrow->retired = 1;
     if (code->tier2Tries < 255)
@@ -463,7 +473,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t in
             // An array is of another kind than a loop of this code checked for on its way in (7), or the runtime has
             // changed the kind of one under such a loop (8: the instruction is done). No site has failed: the places
             // that read the array note its kind in the baseline code, for the next compile.
-            if (code->tier2 && code->tier1 && code->tier1->entry == code->tier2->entry)
+            if (tier2Current(code))
                 retireTier2(*vm, code);
             if (kind == 8)
                 return kStepFall;
@@ -478,7 +488,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t in
                 else
                     code->prof[index] |= opt::kProfNoSpec;
             }
-            if (code->tier2 && code->tier1 && code->tier1->entry == code->tier2->entry)
+            if (tier2Current(code))
                 retireTier2(*vm, code);
             return kStepFall;
         }
@@ -580,9 +590,21 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t in
         }
         // Only while the code is still the function's entry: frames still in code already taken out of use (a loop that
         // keeps running there) do not take it out again, and use up no more tries.
-        const bool active = code->tier2 && code->tier1 && code->tier1->entry == code->tier2->entry;
-        if (again && active)
+        const bool active = tier2Current(code);
+        if (again && active) {
             failFullReads(*code, index, fr->R);
+            // The guards of a callee run in place leave from here: once more, and the call is made (`inlineRefused`).
+            for (const auto& [head, call] : code->tier2->inlined) {
+                if (head != index)
+                    continue;
+                std::vector<std::uint32_t>& left = code->tier1->inlineLeft;
+                auto e = std::find_if(left.begin(), left.end(), [&](std::uint32_t x) { return (x & 0xFFFFFFu) == call; });
+                if (e == left.end())
+                    left.push_back(call | (1u << 24));
+                else if ((*e >> 24) < 255)
+                    *e += 1u << 24;
+            }
+        }
         if (++code->optExits > 40 || again) {
             if (active)
                 retireTier2(*vm, code);
@@ -615,7 +637,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t in
         }
         if (r == kStepFall && fr->pc != code->code.data() + opt::nextOf(*code, firstIndex))
             r = kStepJump;  // more than one ran: the frame's pc is where to go on
-        if (widened && code->tier2 && code->tier1 && code->tier1->entry == code->tier2->entry) {
+        if (widened && tier2Current(code)) {
             retireTier2(*vm, code);
             if (code->tier2Tries)
                 --code->tier2Tries;
@@ -698,10 +720,63 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, c
     return CallResult{step, step == kStepFall ? after : 0};
 }
 
-/// The optimized code was entered (from a call, or into a loop) with a parameter of a kind it was not made for. The profile
-/// of the parameters is written only while there is no baseline code, so this is where it learns: with a kind new to it,
-/// the code is taken out of use to be made again (no try is used up); with nothing new, it counts as an exit.
-extern "C" SCRIPT_JIT_ABI void scriptVmOptEntryFail(VM* vm)
+/// Register `r` held a value of kind `bit` (`profBit`) at loop head `h` that the optimized code did not take there: the
+/// instructions that write it take the kind into their profile (the baseline code writes none, so a value that changed
+/// kind while it ran, a sum that left int32, is learned only here). Those in the loop, else those before it; a copy
+/// stands for what wrote its source last before it. True when a profile changed.
+static bool blameWriters(CodeBlock& code, std::uint32_t h, unsigned r, std::uint8_t bit)
+{
+    const std::uint32_t n = std::uint32_t(std::min(code.code.size(), code.prof.size()));
+    if (h >= n)
+        return false;
+    std::vector<std::uint32_t> at;
+    std::uint32_t last = h;
+    for (std::uint32_t i = 0; i < n; i = opt::nextOf(code, i)) {
+        at.push_back(i);
+        if (i >= h && opt::jumpTarget(code, i) == std::int64_t(h))
+            last = i;
+    }
+    auto writes = [&](std::uint32_t i, unsigned reg) {
+        const opt::Effects e = opt::effectsOf(code, i);
+        return std::find(e.wr.begin(), e.wr.end(), reg) != e.wr.end();
+    };
+    bool changed = false;
+    auto note = [&](std::size_t k) {
+        // Through copies, a few deep: the instruction that made the value.
+        for (unsigned depth = 0; depth < 4 && code.code[at[k]].opcode() == Op::Mov; ++depth) {
+            const unsigned src = code.code[at[k]].b;
+            std::size_t j = k;
+            while (j > 0 && !writes(at[j - 1], src))
+                --j;
+            if (j == 0)
+                return;
+            k = j - 1;
+        }
+        const std::uint32_t i = at[k];
+        if (code.code[i].opcode() != Op::Mov && (code.prof[i] & bit) != bit) {
+            code.prof[i] = std::uint8_t(code.prof[i] | bit);
+            changed = true;
+        }
+    };
+    bool inLoop = false;
+    for (std::size_t k = 0; k < at.size(); ++k)
+        if (at[k] >= h && at[k] <= last && writes(at[k], r)) {
+            inLoop = true;
+            note(k);
+        }
+    if (!inLoop)
+        for (std::size_t k = 0; k < at.size() && at[k] < h; ++k)
+            if (writes(at[k], r))
+                note(k);
+    return changed;
+}
+
+/// The optimized code was entered (from a call, or into a loop) with a value of a kind it was not made for. The profile of
+/// the parameters is written only while there is no baseline code, and that of the instructions not by the baseline code
+/// at all, so this is where it learns: with a kind new to it, the code is taken out of use to be made again (no try is
+/// used up); with nothing new, it counts as an exit. `header` is the loop head's instruction when the way in was into a
+/// loop and `VM::entryBlame` names the register that was not taken (`blameWriters`), else 0xFFFFFFFF.
+static void optEntryFail(VM* vm, std::uint32_t header)
 {
     Frame* fr = vm->frameTop - 1;
     CodeBlock* code = fr->code;
@@ -715,20 +790,44 @@ extern "C" SCRIPT_JIT_ABI void scriptVmOptEntryFail(VM* vm)
                 widened = true;
             }
         }
+    const std::uint64_t blame = vm->entryBlame;
+    vm->entryBlame = 0;
+    // A value the profile already knows of that kind (the baseline code noted a call's result): the code is older than
+    // what the profile says, and is made again now, which uses up a try.
+    bool stale = false;
+    if (blame && header != 0xFFFFFFFFu && blame - 1 < code->nregs) {
+        try {
+            const bool learned = blameWriters(*code, header, unsigned(blame - 1), profBit(fr->R[blame - 1]));
+            widened = widened || learned;
+            stale = !learned;
+        } catch (...) {
+        }
+    }
     SCRIPT_VM_CENSUS(Tier2Exit);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("T2EXITS"))
-        std::fprintf(stderr, "tier2 entry fail %s pc %ld widened %d exits %u\n",
+        std::fprintf(stderr, "tier2 entry fail %s pc %ld header %d reg %d widened %d exits %u\n",
                      code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
-                     fr->pc ? long(fr->pc - code->code.data()) : -1L, int(widened), unsigned(code->optExits));
+                     fr->pc ? long(fr->pc - code->code.data()) : -1L, int(header), int(blame) - 1, int(widened),
+                     unsigned(code->optExits));
 #endif
     if (widened) {
         retireTier2(*vm, code);
         if (code->tier2Tries)
             --code->tier2Tries;
-    } else if (++code->optExits > 40) {
+    } else if (++code->optExits > 40 || (stale && tier2Current(code))) {
         retireTier2(*vm, code);
     }
+}
+
+extern "C" SCRIPT_JIT_ABI void scriptVmOptEntryFail(VM* vm)
+{
+    optEntryFail(vm, 0xFFFFFFFFu);
+}
+
+extern "C" SCRIPT_JIT_ABI void scriptVmOptLoopEntryFail(VM* vm, std::uint32_t header)
+{
+    optEntryFail(vm, header);
 }
 
 Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code);
@@ -863,7 +962,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
                 return nullptr;
             }
         }
-        const bool active = code->tier2 && (copied || code->tier1->entry == code->tier2->entry);
+        const bool active = code->tier2 && !code->tier2->retired && (copied || code->tier1->entry == code->tier2->entry);
         code->constructed = code->constructed || fr->construct;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (!active && std::getenv("T2MAX") && tier2Compiles >= std::atoi(std::getenv("T2MAX"))) {
@@ -1412,6 +1511,7 @@ constexpr std::int32_t kFrameArgc = std::int32_t(offsetof(Frame, argc));
 constexpr std::int32_t kFrameConstruct = std::int32_t(offsetof(Frame, construct));
 static_assert(offsetof(Frame, entry) == offsetof(Frame, construct) + 1, "a frame push writes both flags in one store");
 constexpr std::int32_t kVmTicks = std::int32_t(offsetof(VM, ticks));
+constexpr std::int32_t kVmEntryBlame = std::int32_t(offsetof(VM, entryBlame));
 constexpr std::int32_t kVmInterruptSet = std::int32_t(offsetof(VM, interruptSet));
 constexpr std::int32_t kVmFrameTop = std::int32_t(offsetof(VM, frameTop));
 constexpr std::int32_t kVmFrameLimit = std::int32_t(offsetof(VM, frameLimit));
@@ -2764,7 +2864,9 @@ private:
     void inlineI32(const IVal& v, Reg dst, Label* bad);
     void inlineF64(const IVal& v, int x, Reg tmp, Label* bad);
     void inlineBoxed(const IVal& v);
+    bool truncInt32(bool wanted, Reg dst, int x, Label& bad);
     bool inlineCall(std::uint32_t i, bool decideOnly = false);
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> inlined_;  ///< `Tier2Code::inlined` in the making
     bool inlineGetter(std::uint32_t i);
     bool inlineNew(std::uint32_t i, bool decideOnly = false);
     std::set<std::uint32_t> newWinDefs_;  ///< instructions left out that fill a `new` made in place (written by its long way only)
@@ -5700,13 +5802,26 @@ void Baseline::instanceOfOp(std::uint32_t i, const Ins& in)
     a_.mov(RAX, R(in.b));
     a_.mov(RCX, R(in.c));
     needObject(RCX, bad);
-    // A constructor with its properties made: `prototype` is there, in slot 2 (a data property it cannot lose).
+    // A function, of the runtime's as well, whose `prototype` is a data property in slot 2 (by its shape's flag; a proxy
+    // has a dictionary's shape). One made by `bind` asks what it is bound to.
     a_.cmpI8(mem(RCX, kHdrCls), std::uint8_t(ObjClass::Function));
     a_.jcc(CNE, bad);
+    Label plain;
     a_.mov32(RDX, mem(RCX, kFnFlags));
-    a_.aluI32(4, RDX, std::int32_t(JSFunction::kNative | JSFunction::kLazyProps | JSFunction::kConstructor));
+    a_.aluI32(4, RDX, std::int32_t(JSFunction::kNative | JSFunction::kLazyProps | JSFunction::kConstructor | JSFunction::kBound));
     a_.aluI32(7, RDX, std::int32_t(JSFunction::kConstructor));
+    a_.jcc(CE, plain);  // a constructor of the program with its properties made: `prototype` cannot leave slot 2
+    a_.testI32(mem(RCX, kFnFlags), JSFunction::kBound);
     a_.jcc(CNE, bad);
+    a_.mov32(RSI, mem(RCX, 0));
+    a_.aluI32(4, RSI, std::int32_t(kShapeIndexMask));
+    a_.movImm(RDI, reinterpret_cast<std::uint64_t>(vm_.shapeTable()));
+    a_.mov(RSI, mem(RDI, RSI, 8));
+    a_.testI8(mem(RSI, kShapeFlags), Shape::kProtoAt2);
+    a_.jcc(CE, bad);
+    a_.testI8(mem(RSI, kShapeFlags), Shape::kDictionary);
+    a_.jcc(CNE, bad);
+    a_.bind(plain);
     // The function's `prototype`: slot 2, in place or past the inline slots.
     Label inPlace, have;
     a_.movzx8(RSI, mem(RCX, kHdrAux));
@@ -7811,6 +7926,25 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     a_.bind(native);
     a_.test(RAX, RAX);
     a_.jcc(CE, exc);
+    if (!optimizing() && !ssa_ && in.opcode() == Op::Call && i < code_->prof.size()) {
+        // What the call made goes to its profile (`profBit`), as the interpreter notes it: the optimized code takes a
+        // result that has been numbers only for one, and a loop that runs here for long would else never say that a
+        // result has turned from an int32 into a double.
+        Label isInt, other, noted;
+        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+        a_.cmp(RAX, R14);
+        a_.jcc(CAE, isInt);
+        a_.test(RAX, R14);
+        a_.jcc(CE, other);
+        a_.orI8(mem(RDX, 0), 2);
+        a_.jmp(noted);
+        a_.bind(other);
+        a_.orI8(mem(RDX, 0), 8);
+        a_.jmp(noted);
+        a_.bind(isInt);
+        a_.orI8(mem(RDX, 0), 1);
+        a_.bind(noted);
+    }
     write(in.a, RAX);
     a_.bind(afterCall);
     restorePool(i);

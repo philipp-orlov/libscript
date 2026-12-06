@@ -43,6 +43,17 @@ struct Tier1Code
     const std::uint32_t* labelAt = nullptr;   ///< `labels.data()`, for compiled code
     std::vector<ValidityCell*> validities;    ///< cells the code reads, each held with a count of its own
     void* addressFor(std::uint32_t index) const noexcept { return rx + labels[index]; }
+    /// Calls whose callee, run in place by the optimized code, kept leaving that code: the call's instruction in the low 24
+    /// bits, in how many compiles that happened above them. After the second the call is made (`inlineRefused`).
+    std::vector<std::uint32_t> inlineLeft;
+    /// Whether the callee of call `i` is no longer to be run in place.
+    bool inlineRefused(std::uint32_t i) const noexcept
+    {
+        for (const std::uint32_t e : inlineLeft)
+            if ((e & 0xFFFFFFu) == i)
+                return (e >> 24) >= 2;
+        return false;
+    }
 };
 
 /// The native behind `Math.floor`, `Math.sqrt` and the other one-argument functions of `Math`: a function whose `data` is
@@ -120,7 +131,10 @@ struct Tier2Code
     std::vector<ValidityCell*> validities;
     std::vector<JSValue> held;                                    ///< values the code compares against, each counted
     std::vector<std::uint8_t> siteExits;                          ///< exits so far at each instruction
+    /// Calls whose callee it runs in place and whose guards leave before another instruction: (that one, the call).
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> inlined;
     bool ctor = false;                                            ///< a frame `new` made may run it
+    bool retired = false;                                         ///< taken out of use (`retireTier2`): made again when next asked for
     Tier2Code* older = nullptr;                                   ///< a version it replaced, kept while frames may be in it
     std::unique_ptr<std::uint64_t[]> exitRecs;                    ///< the SSA tier's ways out of it (`scriptVmSsaExit`)
     void* osrAddress(std::uint32_t header) const noexcept

@@ -292,6 +292,12 @@ public:
     /// array); a hole is undefined. Returns the array's length, which may be more than `max`. 0 for a value that is
     /// not an array.
     std::uint32_t elements(Value* out, std::uint32_t max) const;
+    /// The same from element `from` on: up to `max` of them, for a native that walks a long array a stretch at a time.
+    std::uint32_t elements(Value* out, std::uint32_t max, std::uint32_t from) const;
+    /// The bytes of the elements of a JavaScript array from `from` on, up to `max` of them, as long as each is a
+    /// `Uint8Array` (a hole or anything else ends them): how many were written. `length` gets the array's length (0 for a
+    /// value that is no array). No value is made for an element; the bytes are good as those of `bytes()` are.
+    std::uint32_t elementBytes(Bytes* out, std::uint32_t max, std::uint32_t from, std::uint32_t* length) const;
     /// Append to a JavaScript array or a `List<T>`.
     void push(const Value& v);
 

@@ -1044,6 +1044,34 @@ std::uint32_t Value::elements(Value* out, std::uint32_t max) const
     return n;
 }
 
+std::uint32_t Value::elements(Value* out, std::uint32_t max, std::uint32_t from) const
+{
+    if (!isArray())
+        return 0;
+#if SCRIPT_VM
+    std::uint32_t count = 0;
+    if (vm::host::owns(*this) && vm::host::elements(*this, out, max, &count, from))
+        return count;
+#endif
+    const std::uint32_t n = length();
+    for (std::uint32_t i = from, k = 0; i < n && k < max; ++i, ++k)
+        out[k] = get(i);
+    return n;
+}
+
+std::uint32_t Value::elementBytes(Bytes* out, std::uint32_t max, std::uint32_t from, std::uint32_t* length) const
+{
+    *length = 0;
+#if SCRIPT_VM
+    if (vm::host::owns(*this))
+        return vm::host::elementBytes(*this, out, max, from, length);
+#endif
+    (void)out;
+    (void)max;
+    (void)from;
+    return 0;
+}
+
 std::uint32_t Value::length() const
 {
 #if SCRIPT_VM

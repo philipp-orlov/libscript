@@ -308,7 +308,8 @@ small loop that reads and writes three or more properties of objects it does not
 
 **Also in place:** `Math.sqrt` and the other one-double natives, `s.charCodeAt(i)`, `String.prototype` methods of a string,
 `.length` of strings and arrays, `ModI` (a multiply by a magic number), and a global read that a loop which clobbers nothing
-reads once on the way in. Values known never to be below zero (`nonNeg_`) need no sign or -0 checks.
+reads once on the way in. Values known never to be below zero (`nonNeg_`) need no sign or -0 checks; a sum or a product
+that may wrap (`wrapOk_`) is not one of them.
 A product has no -0 check when no use tells a negative zero from zero (`zeroOk_`): int32 sums with a value that is no
 such product, an int32 difference it is taken from, relations, and uses that truncate.
 
@@ -367,6 +368,28 @@ Not with typed arrays of doubles, int32s or bytes, which the template does in pl
 its usual slot is a walk up the prototypes of `a` by their shapes (`ssaInstanceOf`). The code checks that `F` has the
 shape and the `prototype` it was found with. It relies on no object having a `Symbol.hasInstance` and no proxy being a
 prototype: the first of either moves the epoch. A left operand that is a proxy or a function leaves the code.
+`F` may be one of the runtime's constructors (`Uint8Array`, `Array`, `Error`, `Map`): their `prototype` is in slot 2 as
+well (`Shape::kProtoAt2`). The template's cache (`VM::instanceCache`) takes them too, by the shape's flag where the
+function is no constructor of the program; before, each such test called the runtime (about 28 ns, now 4 to 8). A
+function made by `bind` (`JSFunction::kBound`) asks what it is bound to, in the runtime.
+
+**A loop entered with a value of another kind.** An entry stub in the middle of a loop (OSR) checks each value against
+what the code was made for. One that fails names the register it could not take (`VM::entryBlame`) and calls
+`scriptVmOptLoopEntryFail` with the loop's header: the instructions of the loop that write that register (through `Mov`s,
+up to four deep) get the kind in their profile (`blameWriters`), and the code is made again. Before, nothing was learned:
+an int32 sum through a call that turned into a double stayed with the template for good (9.4 ns a round, now 2.6).
+Baseline code notes the kind of a call's result in the profile as the interpreter does. A tier-2 block that was retired
+says so (`Tier2Code::retired`), so a block with a merged copy is made again too.
+
+**Calls run in place that keep leaving.** A call whose inlined body has left three times at its first instruction gets
+a strike (`Tier1Code::inlineLeft`); with two, the call is not run in place any more and `ssa::preferTier2` does not
+count it.
+
+**A call's result that only `ToInt32` sees.** A variable whose every use is a bitwise operator (`f(x) | 0`,
+`Plan::truncWeb`) is an int32 in tier 2 although the call makes doubles: the double is truncated as it is delivered
+(`truncInt32`: `cvttsd2si` to 64 bits on x86-64; what is past that leaves). An int32 sum in a body run in place wraps
+when a bitwise operator, or such a variable, takes it. A sum does not wrap when a sum that keeps its fraction takes it
+(`noWrap` in `opt::plan`): `((s + s) + f()) | 0` with a fraction from `f` adds the exact sum.
 
 **The interrupt check in loops.** A back edge of SSA code looks at the host's flag only when the code was made while the
 host had an interrupt handler. Code made without one has no check there: each back edge is a poll site

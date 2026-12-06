@@ -893,7 +893,7 @@ Value makeRecordLike(ContextImpl& ctx, const Value& like, const Value* values, s
     return adopt(vm, toJSValue(o));
 }
 
-bool elements(const Value& v, Value* out, std::uint32_t max, std::uint32_t* length)
+bool elements(const Value& v, Value* out, std::uint32_t max, std::uint32_t* length, std::uint32_t from)
 {
     VM& vm = vmFor(v);
     Locked lock(vm.ctx);
@@ -902,8 +902,8 @@ bool elements(const Value& v, Value* out, std::uint32_t max, std::uint32_t* leng
         return false;
     auto* a = static_cast<JSArray*>(asObject(self.get()));
     *length = a->length;
-    for (std::uint32_t i = 0, n = std::min(max, a->length); i < n; ++i)
-        out[i] = a->holeAt(i) ? Value::undefined() : toValue(vm, a->get(i));
+    for (std::uint32_t i = from, k = 0; i < a->length && k < max; ++i, ++k)
+        out[k] = a->holeAt(i) ? Value::undefined() : toValue(vm, a->get(i));
     return true;
 }
 
@@ -1137,6 +1137,30 @@ bool bytes(const Value& v, std::uint8_t** data, std::size_t* size) noexcept
         return true;
     }
     return false;
+}
+
+std::uint32_t elementBytes(const Value& v, Value::Bytes* out, std::uint32_t max, std::uint32_t from, std::uint32_t* length) noexcept
+{
+    *length = 0;
+    JSObject* o = objectOf(v);
+    if (!o || (o->cls() != ObjClass::Array && o->cls() != ObjClass::NumArray))
+        return 0;
+    const auto* a = static_cast<const JSArray*>(o);
+    *length = a->length;
+    if (a->nums())
+        return 0;  // (an array of numbers has no view in it)
+    std::uint32_t k = 0;
+    for (std::uint32_t i = from; i < a->length && k < max; ++i, ++k) {
+        const JSValue e = a->store[i];
+        if (!isObject(e) || asObject(e)->cls() != ObjClass::TypedArray)
+            break;
+        const auto* t = static_cast<const JSTypedArray*>(asObject(e));
+        if (t->kind != ElemKind::Uint8)
+            break;
+        out[k].data = t->data;
+        out[k].size = t->length;
+    }
+    return k;
 }
 
 Value newArrayBuffer(ContextImpl& ctx, std::size_t size)

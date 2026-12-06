@@ -1604,28 +1604,32 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             }
         std::vector<std::uint8_t> done(g.values.size(), 0);
         Label& bad = *entryBad.emplace_back(std::make_unique<Label>());
+        // A value that is not taken says which register it was (`VM::entryBlame`), so that the next compile knows what
+        // the register held: one label per value checked, bound below.
+        std::vector<std::pair<unsigned, std::unique_ptr<Label>>> blames;
         for (unsigned r = 0; r < nregs; ++r) {
             const std::uint32_t v = bl.nameIn[r];
             if (v == ssa::kNone || done[v])
                 continue;
             done[v] = 1;
+            Label& miss = *blames.emplace_back(r, std::make_unique<Label>()).second;
             a_.mov(RAX, R(r));
             // A `typeof` taken for "number": the code here did not pass its check, so the frame must hold that name.
             if (const ssa::Value& sv = g.values[v]; sv.kind == ssa::Value::Def && sval_[v].isConst && code_->code[sv.at].opcode() == Op::TypeOf) {
                 a_.movImm(RDX, sval_[v].bits);
                 a_.cmp(RAX, RDX);
-                a_.jcc(CNE, bad);
+                a_.jcc(CNE, miss);
             }
             if (hasLoc(v)) {
                 const SVal& sv = sval_[v];
                 if (sv.rep == kRepI32) {
-                    needInt(RAX, bad);
+                    needInt(RAX, miss);
                     if (sv.reg >= 0)
                         a_.mov32(Reg(sv.reg), RAX);
                     else
                         a_.mov32(slotOf(v), RAX);
                 } else if (sv.rep == kRepF64) {
-                    needNumber(RAX, bad);
+                    needNumber(RAX, miss);
                     loadNumber(0, RAX, RDX);
                     if (sv.reg >= 0)
                         a_.movaps(sv.reg, 0);
@@ -1641,29 +1645,29 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     continue;
                 const std::uint8_t bits = std::uint8_t(f.bits & ~vDef_[v]);
                 if (bits & kVInt) {
-                    needInt(RAX, bad);
+                    needInt(RAX, miss);
                 } else if (bits & kVBool) {
                     a_.mov(RDX, RAX);
                     a_.aluI(4, RDX, -2);
                     a_.cmpI(RDX, std::int32_t(kFalse));
-                    a_.jcc(CNE, bad);
+                    a_.jcc(CNE, miss);
                 } else if (bits & (kVObj | kVArray | kVTyped | kVKinds)) {
-                    needObject(RAX, bad);
+                    needObject(RAX, miss);
                     if (bits & (kVArray | kVTyped | kVKinds)) {
                         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(bits & kVArray ? ObjClass::Array : bits & kVTyped ? ObjClass::TypedArray
                                                                   : bits & kVNumArr ? ObjClass::NumArray : ObjClass::IntArray));
-                        a_.jcc(CNE, bad);
+                        a_.jcc(CNE, miss);
                     }
                     if (bits & kVTyped) {
                         a_.cmpI8(mem(RAX, kTypedKind), typedKind_[v]);
-                        a_.jcc(CNE, bad);
+                        a_.jcc(CNE, miss);
                     }
                 } else if (bits & kVNotCell) {
                     Label ok;
                     a_.test(RAX, R15);
                     a_.jcc(CNE, ok);
                     a_.test(RAX, RAX);
-                    a_.jcc(CNE, bad);
+                    a_.jcc(CNE, miss);
                     a_.bind(ok);
                 }
             }
@@ -1694,11 +1698,23 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             if (!loopCache_[h].empty() && b <= loopLast_[h])
                 ssaLoadLoopCache(h);
         a_.jmp(blockLabel_[b]);
+        Label blamed;
+        for (auto& [r, l] : blames) {
+            if (l->uses.empty())
+                continue;
+            a_.bind(*l);
+            a_.movImm(RAX, std::uint64_t(r) + 1);
+            a_.jmp(blamed);
+        }
         a_.bind(bad);
+        a_.movImm(RAX, 0);
+        a_.bind(blamed);
+        a_.mov(mem(R12, kVmEntryBlame), RAX);
         ssaKeptRestore();
         a_.aluI(0, RSP, spill_);
         a_.mov(RDI, R12);
-        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmOptEntryFail));
+        a_.movImm(RSI, std::uint64_t(bl.start));
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmOptLoopEntryFail));
         a_.callC(RAX);
         a_.movImm(RAX, reinterpret_cast<std::uint64_t>(base_->addressFor(bl.start)));
         a_.jmp(RAX);
@@ -4576,9 +4592,9 @@ void Baseline::ssaArrayPush(std::uint32_t i)
     a_.inc32(mem(RAX, kArrayLength));
 }
 
-/// `a instanceof F` done in place: `F` is a constant, an ordinary constructor whose `prototype` is an object in its usual
-/// slot (that object is returned), and no object has a `Symbol.hasInstance` or a proxy for a prototype (a first one
-/// moves the epoch).
+/// `a instanceof F` done in place: `F` is a constant, a function (of the runtime's as well, none made by `bind`) whose
+/// `prototype` is an object in its usual slot (that object is returned), and no object has a `Symbol.hasInstance` or a
+/// proxy for a prototype (a first one moves the epoch).
 JSObject* Baseline::ssaInstanceProto(std::uint32_t i) const
 {
     const Ins& in = code_->code[i];
@@ -4588,8 +4604,7 @@ JSObject* Baseline::ssaInstanceProto(std::uint32_t i) const
     if (vc == ssa::kNone || !sval_[vc].isConst || !isFunction(JSValue::raw(sval_[vc].bits)))
         return nullptr;
     auto* f = static_cast<JSFunction*>(asObject(JSValue::raw(sval_[vc].bits)));
-    if ((f->flags & (JSFunction::kNative | JSFunction::kLazyProps | JSFunction::kConstructor)) != JSFunction::kConstructor ||
-        !vm_.prototypeAt2(f) || !isObject(*f->slotAt(2)))
+    if ((f->flags & (JSFunction::kLazyProps | JSFunction::kBound)) || !vm_.prototypeAt2(f) || !isObject(*f->slotAt(2)))
         return nullptr;
     return asObject(*f->slotAt(2));
 }
@@ -5937,9 +5952,9 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                     std::uint8_t k = 0;
                     if (op == Op::ModI || op == Op::Mod || op == Op::UShrI || op == Op::UShr || ssaLengthSite(i) || (op == Op::BitAndI && imm >= 0))
                         k = 1;
-                    else if (((op == Op::Inc || (op == Op::AddI && imm >= 0) || op == Op::Add) && !wrapOk_[d]) ||
-                             (op == Op::MulI && imm >= 0) || (op == Op::ShrI && (imm & 31) != 0) || op == Op::Mul || (op == Op::Div && !wrapOk_[d]))
-                        k = 2;  // (an add that may wrap can turn negative)
+                    else if (((op == Op::Inc || (op == Op::AddI && imm >= 0) || op == Op::Add || (op == Op::MulI && imm >= 0) ||
+                               op == Op::Mul || op == Op::Div) && !wrapOk_[d]) || (op == Op::ShrI && (imm & 31) != 0))
+                        k = 2;  // (a sum or a product that may wrap can turn negative)
                     else if (op == Op::BitAnd)
                         k = 3;
                     if (k) {

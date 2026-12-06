@@ -8,6 +8,7 @@
 #include <cstdio>
 
 #include "opt_analysis.hpp"
+#include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/object.hpp"
 #include "script/internal/vm/vm.hpp"
 
@@ -598,7 +599,7 @@ bool preferTier2(const CodeBlock& code, const VM& vm, const char** why)
                 // A call of a native (`Math.sqrt`) leaves no callee in the profile: not taken as one that may change fields.
                 const bool script = op != Op::Call || (i < code.callProf.size() && code.callProf[i]);
                 calls = calls || script;
-                if (op == Op::Call && i < code.callProf.size() && code.callProf[i])
+                if (op == Op::Call && i < code.callProf.size() && code.callProf[i] && !(code.tier1 && code.tier1->inlineRefused(i)))
                     if (const CodeBlock* C = vm.codeByUid(code.callProf[i]);
                         (rules & 2) && C && C != &code &&
                         C->code.size() <= 20 && (writesUpvalues(*C) || (kCallsCostMore && !throws(*C)))) {

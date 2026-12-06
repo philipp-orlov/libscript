@@ -195,6 +195,9 @@ struct Plan
     std::vector<std::uint8_t> isLeader, isLoopHeader;
     /// Per instruction: an int32 add or subtract whose result only ever reaches ToInt32 (`(a + b) | 0`), so it may wrap.
     std::vector<std::uint8_t> wraps;
+    /// Per typed web: every use of it is a bitwise operator, which takes ToInt32 of it, so an int32 web of it may hold
+    /// ToInt32 of what the program computed (a call's result that is a double past int32, or a fraction: `f(x) | 0`).
+    std::vector<std::uint8_t> truncWeb;
     std::vector<std::uint32_t> loopHeaders;
     /// Typed webs that a function entry loads from the frame (parameters) with a guard.
     std::vector<std::uint32_t> entryWebs;

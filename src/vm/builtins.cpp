@@ -1097,6 +1097,7 @@ NATIVE(functionBind)
     r->nativeData = f;
     retain(self);
     r->boundTarget = self;
+    f->flags |= JSFunction::kBound;
     r->boundThis = arg(args, argc, 0);
     retain(r->boundThis);
     if (bound) {

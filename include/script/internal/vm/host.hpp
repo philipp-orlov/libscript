@@ -73,7 +73,9 @@ Value makeArray(ContextImpl& ctx, std::size_t reserve);
 Value makeArray(ContextImpl& ctx, const std::vector<Value>& items);
 Value makeArray(ContextImpl& ctx, const Value* items, std::size_t count);
 /// `Value::elements` on the vm core; false when `v` is not one of its arrays (the caller reads it by index).
-bool elements(const Value& v, Value* out, std::uint32_t max, std::uint32_t* length);
+bool elements(const Value& v, Value* out, std::uint32_t max, std::uint32_t* length, std::uint32_t from = 0);
+/// `Value::elementBytes` on the vm core.
+std::uint32_t elementBytes(const Value& v, Value::Bytes* out, std::uint32_t max, std::uint32_t from, std::uint32_t* length) noexcept;
 Value makeRecord(ContextImpl& ctx, const Value* keys, const Value* values, std::size_t count);
 Value makeRecordLike(ContextImpl& ctx, const Value& like, const Value* values, std::size_t count);
 Value makeFunction(ContextImpl& ctx, std::string_view name, NativeFunction fn, int arity);

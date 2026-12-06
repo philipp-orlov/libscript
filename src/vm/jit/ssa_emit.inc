@@ -3965,7 +3965,7 @@ void Baseline::ssaPutAdd(std::uint32_t i)
 JSFunction* Baseline::ssaMathCallee(std::uint32_t i, std::uint32_t callee)
 {
     const Ins& in = code_->code[i];
-    if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c < 1 || in.c > 2 ||
+    if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c < 1 || in.c > kMostMinMax ||
         (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
         return nullptr;
     auto take = [&](JSValue v) -> JSFunction* {
@@ -3975,7 +3975,10 @@ JSFunction* Baseline::ssaMathCallee(std::uint32_t i, std::uint32_t callee)
         if (!(f->flags & JSFunction::kNative) || !f->rare())
             return nullptr;
         const MathOp m = mathOp(f->rare()->native, f->rare()->nativeData);
-        if (m == MathOp::None || in.c != (m >= MathOp::Min ? 2u : 1u) || (m >= MathOp::Min && !(Asm::fpMath() && (Asm::hasToInt32() || Asm::kShortInt32))))
+        // One argument, two for Math.imul, two and more for Math.min and Math.max (each one more is one more step).
+        const bool minMax = m == MathOp::Min || m == MathOp::Max;
+        if (m == MathOp::None || (minMax ? in.c < 2u : in.c != (m == MathOp::Imul ? 2u : 1u)) ||
+            (m >= MathOp::Min && !(Asm::fpMath() && (Asm::hasToInt32() || Asm::kShortInt32))))
             return nullptr;
         return f;
     };
@@ -4047,24 +4050,32 @@ void Baseline::ssaMathCall(std::uint32_t i, JSFunction* f)
         return;
     }
     if (m == MathOp::Min || m == MathOp::Max) {
-        const std::uint32_t vb = name_[in.b + 3u];
-        if (known(va, kVInt) && known(vb, kVInt)) {
-            Label first;
+        // The first argument, then each of the others against what is in hand.
+        bool ints = true;
+        for (std::uint32_t k = 0; k < in.c; ++k)
+            ints = ints && known(name_[in.b + 2u + k], kVInt);
+        if (ints) {
             loadI32(va, RAX, nullptr);
-            loadI32(vb, RCX, nullptr);
-            a_.alu32(7, RAX, RCX);
-            a_.jcc(m == MathOp::Min ? CLE : CGE, first);
-            a_.mov32(RAX, RCX);
-            a_.bind(first);
+            for (std::uint32_t k = 1; k < in.c; ++k) {
+                Label first;
+                loadI32(name_[in.b + 2u + k], RCX, nullptr);
+                a_.alu32(7, RAX, RCX);
+                a_.jcc(m == MathOp::Min ? CLE : CGE, first);
+                a_.mov32(RAX, RCX);
+                a_.bind(first);
+            }
             defInt();
             return;
         }
+        // Every argument is checked to be a number before the result is anything: an exit runs the call again.
         loadF64(va, 0, &bad);
-        loadF64(vb, 1, &bad);
-        if (m == MathOp::Min)
-            a_.minsd(0, 1);
-        else
-            a_.maxsd(0, 1);
+        for (std::uint32_t k = 1; k < in.c; ++k) {
+            loadF64(name_[in.b + 2u + k], 1, &bad);
+            if (m == MathOp::Min)
+                a_.minsd(0, 1);
+            else
+                a_.maxsd(0, 1);
+        }
         defDouble();
         return;
     }

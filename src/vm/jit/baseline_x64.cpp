@@ -4162,6 +4162,8 @@ private:
     std::vector<JSFunction*> viewOf_;
     JSFunction* ssaViewCallee(std::uint32_t i);
     void ssaViewCall(std::uint32_t i, JSFunction* f);
+    /// The most arguments of a Math.min or Math.max that is done in place.
+    static constexpr std::uint32_t kMostMinMax = 8;
     JSFunction* ssaMathCallee(std::uint32_t i, std::uint32_t callee);
     /// `x.length` with an empty cache: of a string or an array, read here.
     bool ssaLengthSite(std::uint32_t i) const;

@@ -1464,6 +1464,8 @@ public:
         return false;
 #endif
     }
+    /// Whether a double's int32 is short without `toInt32`: no, a conversion that saturates and its checks.
+    static constexpr bool kShortInt32 = false;
     void toInt32(Reg r, int x)
     {
         ins(0x1E7E0000u | (std::uint32_t(V(x)) << 5) | std::uint32_t(X(r)));
@@ -1477,7 +1479,7 @@ public:
         flags_ = Flags::Logic;
     }
     /// Whether the machine rounds, and takes the less or the greater of two doubles, as JavaScript does.
-    static constexpr bool kFpMath = true;
+    static constexpr bool fpMath() noexcept { return true; }
     /// The low `bytes` (2, 4 or 8) of `r` in the other order; above them, zero (2, 4) .
     void bswap(Reg r, int bytes)
     {

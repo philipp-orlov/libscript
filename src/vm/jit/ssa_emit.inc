@@ -2799,7 +2799,7 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
 std::uint8_t Baseline::ssaViewGetter(const PolyEntry& pe) const
 {
     const Shape* s = liveShape(pe.shape);
-    if (ssaOn_ < 2 || !Asm::kFpMath || pe.kind != PolyEntry::ProtoAccessor || !s || !s->proto || !pe.holder || s->isDictionary())
+    if (ssaOn_ < 2 || !Asm::fpMath() || pe.kind != PolyEntry::ProtoAccessor || !s || !s->proto || !pe.holder || s->isDictionary())
         return 0;
     const JSValue pair = *pe.holder->slotAt(pe.index);
     if (!pair.isCell() || isObject(pair) || !isVmCell(pair.asCell()) || kindOf(pair.asCell()) != Kind::GetterSetter)
@@ -3975,7 +3975,7 @@ JSFunction* Baseline::ssaMathCallee(std::uint32_t i, std::uint32_t callee)
         if (!(f->flags & JSFunction::kNative) || !f->rare())
             return nullptr;
         const MathOp m = mathOp(f->rare()->native, f->rare()->nativeData);
-        if (m == MathOp::None || in.c != (m >= MathOp::Min ? 2u : 1u) || (m >= MathOp::Min && !(Asm::kFpMath && Asm::hasToInt32())))
+        if (m == MathOp::None || in.c != (m >= MathOp::Min ? 2u : 1u) || (m >= MathOp::Min && !(Asm::fpMath() && (Asm::hasToInt32() || Asm::kShortInt32))))
             return nullptr;
         return f;
     };
@@ -4082,7 +4082,7 @@ void Baseline::ssaMathCall(std::uint32_t i, JSFunction* f)
         defInt();
         return;
     }
-    if (m == MathOp::Sqrt || m == MathOp::Fround || (Asm::kFpMath && m != MathOp::Unary)) {
+    if (m == MathOp::Sqrt || m == MathOp::Fround || (Asm::fpMath() && m != MathOp::Unary)) {
         const int x = !sval_[va].isConst && sval_[va].rep == kRepF64 && sval_[va].reg >= 0 ? sval_[va].reg : 1;
         if (x == 1)
             loadF64(va, 1, &bad);
@@ -4111,7 +4111,7 @@ void Baseline::ssaMathCall(std::uint32_t i, JSFunction* f)
 JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
 {
     const Ins& in = code_->code[i];
-    if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c < 1 || in.c > 3 || !Asm::kFpMath ||
+    if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c < 1 || in.c > 3 || !Asm::fpMath() ||
         (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
         return nullptr;
     for (std::uint32_t j = i; j-- > 0;) {
@@ -4211,7 +4211,7 @@ void Baseline::ssaViewCall(std::uint32_t i, JSFunction* f)
             a_.movqToX(0, RAX);
         }
     }
-    const Reg index = i32Reg(vi, RCX, &bad);
+    const Reg index = ssaIndex(vi, bad);
     a_.test32(index, index);
     a_.jcc(CS, bad);
     const Reg o = valueReg(vo);

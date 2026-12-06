@@ -558,7 +558,7 @@ bool throws(const CodeBlock& code)
 
 bool preferTier2(const CodeBlock& code, const VM& vm, const char** why)
 {
-    // A call the SSA code makes costs more on x86-64, which has no stubs to share its work (`Asm::kStubs`): there, every
+    // A call the SSA code makes costs more on x86-64, which has fewer registers to keep values in across it: there, every
     // tiny callee in a loop that does not throw goes to tier 2, which runs it in place (method calls: 5.2 ns a call in the
     // SSA code, 2.4 in tier 2; a throw is slower there, 32 ms against 77 for throw_catch), and so does recursion run in
     // place (fib_calls: 108 ms against 74). On arm64 only a callee that keeps state does.

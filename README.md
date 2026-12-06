@@ -192,8 +192,8 @@ middle third of the run, 68.8 MiB in the last, with a fitted trend that points s
 
 Two engines share one heap. C#, C and C++ compile to typed bytecode with arm64 and x86-64 back ends. TypeScript,
 JavaScript and Python run on the vm core: NaN-boxed values, shapes and inline caches, a register interpreter and two
-compilers. The optimizing tier is tuned on arm64 Linux and runs on arm64 macOS too; x86-64 runs the baseline tier and an
-earlier optimizer, on Linux and on Windows, and other platforms interpret. The one dependency is [libcore](https://github.com/philipp-orlov/libcore).
+compilers. The optimizing tier is tuned on arm64 Linux and runs on arm64 macOS too; x86-64 runs the same tiers, on
+Linux and on Windows, with fewer registers for values, and other platforms interpret. The one dependency is [libcore](https://github.com/philipp-orlov/libcore).
 
 ## 🔧 Build it
 

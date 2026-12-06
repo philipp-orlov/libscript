@@ -779,7 +779,15 @@ What this means for the design:
   builds with `SCRIPT_JIT_ENV_OVERRIDE`; 0 turns a tier off). Tier 1 and tier 2 run on x86-64 and on arm64 (Linux).
 - Speed: see "Speed against JavaScriptCore" above.
 - x86-64 runs every tier arm64 does, with `Deferred` frames. Its code is not patched: the SSA tier checks the epoch where
-  arm64 has a place to write a jump over, and checks the host's interrupt flag on back edges and calls.
+  arm64 has a place to write a jump over, and checks the host's interrupt flag on back edges and calls. What arm64's SSA
+  code does in place it does too, on a processor with SSE4.1 (`Asm::fpMath`; any since 2008): `Math.floor`, `ceil`,
+  `trunc`, `round` and `abs`, `Math.min` and `Math.max` of two numbers (a NaN and the two zeros as the language has
+  them, which `minsd` alone does not), `Math.imul`, the reads and writes of a DataView in both byte orders, and the
+  getters of typed arrays, DataViews, ArrayBuffers, Maps and Sets. Its baseline code reads, stores, pushes and pops
+  arrays of int32s and of doubles through the code all functions share (`KindStubs`, called through rdx). Measured on
+  a Xeon at 2.1 GHz (2026-12-06, ns a call before and now): `Math.max(a, b)` 12.7 and 1.1, `dv.getUint32` 20.5 and
+  4.8, `Math.floor` 4.1 and 2.4, `Math.round` 5.7 and 3.1; `bench/micro/array_push.js` 138 ms and 58 ms. It has fewer
+  registers for values than arm64 (r8 to r11 in SSA code), and no `fjcvtzs`.
 - Calls are counted, not measured in stack: a call deeper than `Options::stackLimit` frames (512 by default) is a
   `RangeError`. Recursion run in place can take one frame for up to three levels.
 - Not compiled by tier 1: functions of more than 20,000 instructions.

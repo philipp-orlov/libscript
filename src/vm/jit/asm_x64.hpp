@@ -434,7 +434,7 @@ public:
     }
     void nop() {}
     /// Whether code made before may be changed at its epoch checks: no, those compare the VM's epoch here (compiled code
-    /// has no register free to call `VM::epochMoved` through, `kStubs`).
+    /// has no register free to call `VM::epochMoved` through: `callStub` takes rdx).
     static constexpr bool kPatches = false;
     /// Whether a look at the host's interrupt flag may be left out until the host sets a handler, a jump then written over
     /// the place (`VM::interruptArmed`): yes.
@@ -457,26 +457,105 @@ public:
         return at;
     }
     static constexpr bool kLowIndex = false;
-    void callStub(const void*) {}
-    static constexpr bool kStubs = false;  ///< (no register is free to call one through)
+    /// A call of a stub that gives its answer in rdx (`KindStubs`): through rdx, the one register free at such a call.
+    void callStub(const void* stub)
+    {
+        movImm(RDX, reinterpret_cast<std::uint64_t>(stub));
+        callReg(RDX);
+    }
+    static constexpr bool kStubs = true;
     void usePool() noexcept {}
     void finishPool() {}
     static bool hasToInt32() noexcept { return false; }
+    /// Whether a double's int32 is short without `toInt32`: one conversion and a compare here (`cvttsd2si`).
+    static constexpr bool kShortInt32 = true;
     void toInt32(Reg, int) {}
     void toInt32Exact(Reg, int) {}
-    static constexpr bool kFpMath = false;
-    void bswap(Reg, int) {}
-    void sext16(Reg) {}
-    void sext8(Reg) {}
-    void movdToX(int, Reg) {}
-    void movdFromX(Reg, int) {}
-    void floorsd(int, int) {}
-    void ceilsd(int, int) {}
-    void truncsd(int, int) {}
-    void abssd(int, int) {}
-    void minsd(int, int) {}
-    void maxsd(int, int) {}
-    void roundsd(int, int) {}
+    /// Whether the machine rounds, and takes the less or the greater of two doubles, as JavaScript does: with SSE4.1
+    /// (`roundsd`), which every x86-64 processor since 2008 has.
+    static bool fpMath() noexcept
+    {
+        static const bool has = __builtin_cpu_supports("sse4.1");
+        return has;
+    }
+    /// The low `bytes` (2, 4 or 8) of `r` in the other order; above them, zero (2, 4).
+    void bswap(Reg r, int bytes)
+    {
+        if (bytes == 2) {
+            b(0x66);  // rol r16, 8
+            rex(false, 0, 0, r);
+            b(0xC1);
+            modrmReg(0, r);
+            b(8);
+            opReg(false, 0x0F, r, r, 0xB7);  // movzx r32, r16
+            return;
+        }
+        rex(bytes == 8, 0, 0, r);
+        b(0x0F);
+        b(std::uint8_t(0xC8 | (r & 7)));
+    }
+    void sext16(Reg r) { opReg(false, 0x0F, r, r, 0xBF); }
+    void sext8(Reg r) { opReg(false, 0x0F, r, r, 0xBE, -1, r >= 4); }
+    void movdToX(int x, Reg r) { opReg(false, 0x0F, x, r, 0x6E, 0x66); }
+    void movdFromX(Reg r, int x) { opReg(false, 0x0F, x, r, 0x7E, 0x66); }
+    /// `roundsd x, y, mode` (SSE4.1; 8 more in `mode`: an inexact result is no exception). It keeps the upper half of
+    /// `x`, so `x` is zeroed first where it is not the source (see `cvtsi2sd32`).
+    void roundTo(int x, int y, std::uint8_t mode)
+    {
+        if (x != y)
+            xorps(x, x);
+        b(0x66);
+        rex(false, x, 0, y);
+        b(0x0F);
+        b(0x3A);
+        b(0x0B);
+        modrmReg(x, y);
+        b(mode);
+    }
+    void floorsd(int x, int y) { roundTo(x, y, 9); }
+    void ceilsd(int x, int y) { roundTo(x, y, 10); }
+    void truncsd(int x, int y) { roundTo(x, y, 11); }
+    /// The magnitude: all bits but the sign. `x` is not `y`.
+    void abssd(int x, int y)
+    {
+        opReg(false, 0x0F, x, x, 0x76, 0x66);  // pcmpeqd x, x
+        opReg(false, 0x0F, 2, x, 0x73, 0x66);  // psrlq x, 1
+        b(1);
+        opReg(false, 0x0F, x, y, 0x54, 0x66);  // andpd x, y
+    }
+    /// `Math.min` and `Math.max` of two doubles: a NaN for a NaN, and of the two zeros the negative one is the less. The
+    /// processor's own instruction gives its second operand for either. `x` is not `y`.
+    void minsd(int x, int y) { lessOrGreater(x, y, 0x5D, 0x56); }
+    void maxsd(int x, int y) { lessOrGreater(x, y, 0x5F, 0x54); }
+    void lessOrGreater(int x, int y, std::uint8_t pick, std::uint8_t zeros)
+    {
+        Label plain, nan, done;
+        ucomisd(x, y);
+        jcc(CNE, plain);  // ordered and not equal: the usual way
+        jcc(CP, nan);
+        opReg(false, 0x0F, x, y, zeros, 0x66);  // equal: orpd (a sign from either), andpd (from both)
+        jmp(done);
+        bind(nan);
+        addsd(x, y);
+        jmp(done);
+        bind(plain);
+        sse(pick, x, y);
+        bind(done);
+    }
+    /// `Math.round`: the ceiling, one less when that is more than a half above. `x` is not `y`; rax is used.
+    void roundsd(int x, int y)
+    {
+        alignas(16) static const double kHalfAndOne[2] = {0.5, 1.0};
+        Label done;
+        ceilsd(x, y);
+        movImm(RAX, reinterpret_cast<std::uint64_t>(&kHalfAndOne[0]));
+        opMem(false, 0x0F, x, mem(RAX, 0), 0x5C, 0xF2);  // subsd x, [0.5]
+        ucomisd(x, y);
+        ceilsd(x, y);  // (no flags)
+        jcc(CBE, done);  // not above, or a NaN
+        opMem(false, 0x0F, x, mem(RAX, 8), 0x5C, 0xF2);  // subsd x, [1.0]
+        bind(done);
+    }
     void idiv32(Reg r) { opReg(false, 0xF7, 7, r); }
     void setccZx(Cond c, Reg r)
     {

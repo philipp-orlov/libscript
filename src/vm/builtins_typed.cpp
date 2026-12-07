@@ -206,6 +206,24 @@ NATIVE(arrayBufferTransfer)
     if (!arg(args, argc, 0).isUndefined() && !toIndex(vm, args[0], "array buffer length", &length))
         return JSValue::exception();
     const bool keepResizable = b->resizable && reinterpret_cast<std::intptr_t>(data) == 0;
+    if (!b->resizable && !b->shared && !b->release && std::size_t(length) == b->size && b->capacity == b->size) {
+        // The same length from a buffer of fixed size whose bytes the engine owns: the bytes themselves move to the new
+        // buffer and nothing is copied. Bytes a host lent are still copied, and released at the detach, as promised.
+        JSObject* o = vm.newArrayBuffer(0, 0, false);
+        if (!o)
+            return JSValue::exception();
+        auto* fresh = static_cast<BufferState*>(o->rare()->ext);
+        fresh->dropBytes();
+        fresh->data = std::exchange(b->data, nullptr);
+        fresh->size = b->size;
+        fresh->capacity = b->capacity;
+        b->size = 0;
+        b->capacity = 0;
+        b->detached = true;
+        b->refreshViews();
+        vm.epochMoved();  // optimized code may know the array of a global
+        return toJSValue(o);
+    }
     JSObject* o = vm.newArrayBuffer(std::size_t(length), keepResizable ? b->capacity : 0, keepResizable);
     if (!o)
         return JSValue::exception();

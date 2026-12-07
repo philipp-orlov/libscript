@@ -927,6 +927,46 @@ bool installTier2(VM* vm, CodeBlock* code)
     return true;
 }
 
+/// `scriptVmJitTier2` at loop head `header` of `code`, which frame `fr` runs while its function runs `code`'s copy
+/// (`mergedCopy`): the frame made the copy's (its registers past `code`'s undefined, as they are past a frame's own), the
+/// copy's optimized code made if it is not there; the way into it at that loop head, or null to stay.
+void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header)
+{
+    CodeBlock* const d = code->mergedCopy;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    if (std::getenv("T2COPY"))
+        std::fprintf(stderr, "copy loop %u: copy %d tier1 %d fn %d heads %zu\n", header, d != nullptr, d && d->tier1 != nullptr,
+                     d && fr->fn && fr->fn->code == d, d ? d->suspendAt.size() / 2 : 0);
+#endif
+    if (!d || !d->tier1 || fr->construct || !fr->fn || fr->fn->code != d || !code->handlers.empty() || !d->handlers.empty() ||
+        d->nregs < code->nregs || (code->flags & CodeBlock::kGenerator))
+        return nullptr;
+    std::uint32_t at = ~0u;
+    for (std::size_t k = 0; k + 1 < d->suspendAt.size(); k += 2)
+        if (d->suspendAt[k] == header)
+            at = d->suspendAt[k + 1];
+    if (at == ~0u || fr->R + d->nregs + 16 > vm->stackEnd)
+        return nullptr;
+    if (!d->tier2 || d->tier2->retired) {
+        if (d->tier2Tries >= 16 || !installTier2(vm, d)) {
+            if (d->tier2Tries < 255)
+                ++d->tier2Tries;
+            return nullptr;
+        }
+    }
+    void* const to = d->tier2->osrAddress(at);
+    if (!to)
+        return nullptr;
+    vm->fillStack(fr->R + d->nregs);
+    for (JSValue* r = fr->R + code->nregs; r < fr->R + d->nregs; ++r)
+        *r = JSValue::undefined();
+    fr->code = d;
+    fr->pc = &d->code[at];
+    if (vm->stackTop < fr->R + d->nregs)
+        vm->stackTop = fr->R + d->nregs;
+    return to;
+}
+
 /// The baseline code's counter ran out at the function's entry (`header` is ~0u) or a loop's back edge: compile the
 /// optimizing tier if it is not there, and return the way into it from the loop, if there is one.
 extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
@@ -1010,6 +1050,12 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
                 }
             }
         }
+        // A loop of a block whose function runs a copy with its calls in place by now: this frame moves to the copy and
+        // goes on in the copy's optimized code at the same loop head, so that a loop that runs long (a program's main
+        // loop) runs the calls in place too.
+        if (header != 0xFFFFFFFFu)
+            if (void* to = enterCopiedLoop(vm, fr, code, header))
+                return to;
         if (!active && !installTier2(vm, code)) {
             // No room now, or a branch out of reach, or something it does not model: not for good, but each time later.
             if (code->tier2Tries < 255)

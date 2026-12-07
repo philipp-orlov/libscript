@@ -608,7 +608,12 @@ bool preferTier2(const CodeBlock& code, const VM& vm, const char** why)
                 // A call of a native (`Math.sqrt`) leaves no callee in the profile: not taken as one that may change fields.
                 const bool script = op != Op::Call || (i < code.callProf.size() && code.callProf[i]);
                 calls = calls || script;
-                if (op == Op::Call && i < code.callProf.size() && code.callProf[i] && !(code.tier1 && code.tier1->inlineRefused(i)))
+                // (The long way of a call run in place, `mergeInline`'s copy, runs only when its guard fails.)
+                bool longWay = false;
+                for (const InlineSite& s : code.inlineSites)
+                    longWay = longWay || s.end == i || (s.end + 1 == i && code.code[s.end].opcode() == Op::NewRegExp);
+                if (op == Op::Call && !longWay && i < code.callProf.size() && code.callProf[i] &&
+                    !(code.tier1 && code.tier1->inlineRefused(i)))
                     if (const CodeBlock* C = vm.codeByUid(code.callProf[i]);
                         (rules & 2) && C && C != &code &&
                         C->code.size() <= 20 && (writesUpvalues(*C) || (kCallsCostMore && !throws(*C)))) {

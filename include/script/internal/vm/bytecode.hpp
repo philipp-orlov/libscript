@@ -406,6 +406,9 @@ struct CodeBlock : CodeHead
     LeanVec<InlineSite> inlineSites;
     /// A generator's suspensions (`planSuspends`): for the instruction it resumes at, where in `suspendRegs` its live registers
     /// are: how many, then which. `suspendMax`: the most values a suspended frame keeps; 0 until planned.
+    /// A block `mergeInline` made is no generator: there it holds pairs instead, each loop head of the block it was made
+    /// from (`mergedFrom`) and where that loop head is in this one, so that a frame running a loop of the other moves here
+    /// (`enterCopiedLoop`).
     LeanVec<std::uint32_t> suspendAt;
     LeanVec<std::uint16_t> suspendRegs;
     std::uint32_t suspendMax = 0;

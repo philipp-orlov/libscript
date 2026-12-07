@@ -802,6 +802,27 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         if (s.callee)
             ++s.callee->refs;
     }
+    // The loop heads of the first block, where they are now (`CodeBlock::suspendAt` of a copy): through `c`'s own pairs
+    // when `c` is a copy already.
+    if (!c->inlineSites.empty()) {
+        for (std::size_t k = 0; k + 1 < c->suspendAt.size(); k += 2) {
+            d->suspendAt.push_back(c->suspendAt[k]);
+            d->suspendAt.push_back(moved[c->suspendAt[k + 1]]);
+        }
+    } else {
+        for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j)) {
+            const std::int64_t t = opt::jumpTarget(*c, j);
+            if (t < 0 || t > std::int64_t(j))
+                continue;
+            bool seen = false;
+            for (std::size_t k = 0; k < d->suspendAt.size(); k += 2)
+                seen = seen || d->suspendAt[k] == std::uint32_t(t);
+            if (!seen) {
+                d->suspendAt.push_back(std::uint32_t(t));
+                d->suspendAt.push_back(moved[std::size_t(t)]);
+            }
+        }
+    }
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("T2INL")) {
         auto nm = [](const CodeBlock* b) { return b->name ? toUtf8(static_cast<StringCell*>(b->name)->text()) : std::string("anon"); };

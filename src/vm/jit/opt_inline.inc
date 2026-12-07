@@ -1676,7 +1676,7 @@ void Baseline::emitDirectCall(std::uint32_t i)
         a_.cmp(RAX, mem(RDX, 0));
         a_.jcc(CNE, slowPath);
     }
-    // Its baseline code (once made, it stays while the block lives), room for its frame (stack, initialised stack, a
+    // Its baseline code (which goes when cold, `VM::dropColdCode`), room for its frame (stack, initialised stack, a
     // frame, native stack) and a tick. Code that holds registers without a count calls itself, while it is the entry.
     if (!dc.byCode)
         a_.movImm(RCX, reinterpret_cast<std::uint64_t>(C));
@@ -1686,10 +1686,9 @@ void Baseline::emitDirectCall(std::uint32_t i)
         a_.jcc(CNE, slowPath);
     } else {
         a_.mov(RDX, mem(RCX, kCbTier1));
-        if (!C->tier1) {
-            a_.test(RDX, RDX);
-            a_.jcc(CE, slowPath);
-        }
+        a_.test(RDX, RDX);
+        a_.jcc(CE, slowPath);
+        a_.movI8(mem(RCX, kCbAge), 0);
     }
     a_.lea(R9, R(base + 1));
     // The frame and one past it filled: the stack is never filled closer than 8 to its end (`VM::fillStack`).

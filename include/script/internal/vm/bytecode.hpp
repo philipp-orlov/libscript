@@ -328,6 +328,8 @@ struct CodeHead
     /// block goes in its place.
     CodeBlock* stubParent = nullptr;
     std::uint32_t stubIndex = 0;
+    /// Full collections since its compiled code was last entered (0 on each call into it): `VM::dropColdCode`.
+    std::uint8_t codeAge = 0;
 };
 
 struct CodeBlock : CodeHead

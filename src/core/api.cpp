@@ -2510,6 +2510,7 @@ Context::Stats Context::stats() const
         out.shapeIdsRetired = f.shapeIdsRetired;
         out.shapeIdsLimit = f.shapeIdsLimit;
         out.codeRetiredBytes = f.codeRetiredBytes;
+        out.codeDroppedBytes = f.codeDroppedBytes;
         out.tableBytes = f.tableBytes;
         const vm::jit::CodeRegionStats code = vm::jit::codeRegionStats();
         out.codeHoleBytes = code.holes;

@@ -1374,6 +1374,7 @@ void VM::rootsEnd() noexcept
 
 void VM::collectCycles(bool minor) noexcept
 {
+    lastCollectMinor_ = minor;
     if (destroying_ || tearingDown)
         return;
     // A cell left to free has no count: it is no garbage of a cycle, and goes first.

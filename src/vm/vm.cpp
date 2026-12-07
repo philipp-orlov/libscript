@@ -240,6 +240,8 @@ void VM::afterCollect() noexcept
     JSValue* const peak = std::max(stackInit, stackPeak_);
     if (std::size_t(peak - stackBase) * sizeof(JSValue) > 2 * kStackKeepBytes) [[unlikely]]
         stackTrimDue_ = true;
+    if (!lastCollectMinor_)
+        ageCode();
     shrinkIdleBuffers();
     heap.trim();
 }
@@ -581,6 +583,7 @@ VM::MemoryFigures VM::memoryFigures() const noexcept
     f.shapeIdsRetired = retiredShapes_;
     f.shapeIdsLimit = shapeRegionBytes_ / sizeof(Shape*) - 2;
     f.codeRetiredBytes = retiredCodeBytes();
+    f.codeDroppedBytes = codeDropped_;
     f.tableBytes = (std::size_t(zctCap_ - zctBase_) + zctOld_.capacity() + pending_.capacity() + deferredFree_.capacity() +
                     transient_.capacity()) * sizeof(CellPtr) +
                    shadowCap_ * sizeof(JSValue) + jobs.items.capacity() * sizeof(MicroJob) +

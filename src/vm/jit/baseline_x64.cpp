@@ -1280,6 +1280,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
     JSValue* newR = R + base + 1;
     if (vm.ticks <= 1 || vm.frameTop >= vm.frameLimit || newR + c->nregs + 8 > vm.stackEnd || nativeStackLow())
         return {0, 0};
+    c->codeAge = 0;
     fr->pc = ins + 1;
     --vm.ticks;
     if (isNew) {
@@ -1540,6 +1541,7 @@ constexpr std::int32_t kCbRefs = std::int32_t(offsetof(CodeBlock, refs));
 constexpr std::int32_t kFnCode = std::int32_t(offsetof(JSFunction, code));
 constexpr std::int32_t kFnFlags = std::int32_t(offsetof(JSFunction, flags));
 constexpr std::int32_t kCbTier1 = std::int32_t(offsetof(CodeBlock, tier1));
+constexpr std::int32_t kCbAge = std::int32_t(offsetof(CodeBlock, codeAge));  // 0 on each call (`VM::dropColdCode`)
 constexpr std::int32_t kCbUid = std::int32_t(offsetof(CodeBlock, uid));
 constexpr std::int32_t kCbMergedFrom = std::int32_t(offsetof(CodeBlock, mergedFrom));
 constexpr std::int32_t kCbConstructor = std::int32_t(offsetof(CodeBlock, constructor));
@@ -6672,6 +6674,7 @@ void Baseline::getterCall(std::uint32_t i, const Ins& in, const PolyCache& pc)
     a_.mov(RDX, mem(RCX, kCbTier1));
     a_.test(RDX, RDX);
     a_.jcc(CE, bad);
+    a_.movI8(mem(RCX, kCbAge), 0);
     a_.testI32(mem(RCX, kCbFlags), CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync |
                                        CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs);
     a_.jcc(CNE, bad);
@@ -7440,6 +7443,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.mov(RDX, mem(RCX, kCbTier1));
             a_.test(RDX, RDX);
             a_.jcc(CE, helper);
+            a_.movI8(mem(RCX, kCbAge), 0);
             // A callee with an `arguments` array or a rest parameter (in a deferred frame) goes out of the way, to the same
             // checks and then the array made (`captureArgs`): the one flags test covers it.
             const bool capture = def_ && !isSuper;
@@ -7625,6 +7629,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.mov(RDX, mem(RCX, kCbTier1));
         a_.test(RDX, RDX);
         a_.jcc(CE, helper);
+        a_.movI8(mem(RCX, kCbAge), 0);
         // (A class with no constructor of its own takes the long way, which runs the constructor it inherits, or makes
         // the typed array of a class over one, with none of the constructors that only pass their arguments on.)
         a_.testI32(mem(RCX, kCbFlags), CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kImplicit |
@@ -8694,6 +8699,46 @@ void VM::releaseRetiredCodeOffStack() noexcept
     retiredCode_.resize(keep);
 }
 
+void VM::ageCode() noexcept
+{
+    codeByUid_.forEach([](std::uint64_t, CodeBlock* code) {
+        if (code->tier1 && code->codeAge < 255)
+            ++code->codeAge;
+    });
+    const std::size_t limit = ctx.options.jit.codeCacheLimit;
+    if (limit && codeInUse() > limit / 4 * 3)
+        codeDropDue_ = true;
+}
+
+/// Only with no frame left: a compiled call sequence reads the callee's baseline code again after a call into the
+/// runtime that may collect (`captureArgs`, `this` made for `new`), and a frame returns into its block's code. Optimized
+/// code exits into its own block's baseline code, so both go together. Generators and async functions keep theirs (a
+/// suspended one resumes in it), and so do the blocks of `mergeInline` (a block and its copy share entries).
+void VM::dropColdCode() noexcept
+{
+    codeDropDue_ = false;
+    if (codeWork_ || frameTop != frameBase)
+        return;
+    std::size_t dropped = 0;
+    codeByUid_.forEach([&](std::uint64_t, CodeBlock* code) {
+        if (!code->tier1 || code->codeAge < kColdAge || code->mergedCopy || code->mergedFrom || code->mergedInto ||
+            (code->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)))
+            return;
+        if (code->tier2) {
+            releaseTier2(code->tier2, this);
+            code->tier2 = nullptr;
+        }
+        dropped += code->tier1->bytes;
+        releaseTier1(code->tier1, this);
+        code->tier1 = nullptr;
+        code->hotness = 0;
+        code->tier1Failed = false;
+        code->tier2Counter = 0x40000000;
+        code->codeAge = 0;
+    });
+    codeDropped_ += dropped;
+}
+
 void releaseTier2(Tier2Code* code, VM* vm) noexcept
 {
     while (code) {
@@ -8845,6 +8890,7 @@ std::atomic<const Stubs*> stubsMade{nullptr};
 JSValue enterTier1(VM& vm, Tier1Code* code, std::uint32_t index)
 {
     Frame* fr = vm.frameTop - 1;
+    fr->code->codeAge = 0;
     {
         std::uintptr_t floor = nativeStackFloorCache;
         if (floor == 0)
@@ -8882,6 +8928,8 @@ void VM::noteRetiredCode(CodeBlock*) noexcept {}
 std::size_t VM::retiredCodeBytes() const noexcept { return 0; }
 void VM::releaseRetiredCode() noexcept { retiredCode_.clear(); }
 void VM::releaseRetiredCodeOffStack() noexcept {}
+void VM::ageCode() noexcept {}
+void VM::dropColdCode() noexcept { codeDropDue_ = false; }
 JSValue enterTier1(VM&, Tier1Code*, std::uint32_t) { return JSValue::exception(); }
 
 #endif

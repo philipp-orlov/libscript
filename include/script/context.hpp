@@ -294,6 +294,7 @@ public:
         std::uint64_t codeHoleBytes = 0;    ///< vm core: free bytes between compiled functions (pages given back)
         std::uint64_t codeLostBytes = 0;    ///< vm core: freed code space not remembered
         std::uint64_t codeRetiredBytes = 0; ///< vm core: optimized code no longer run and not yet freed
+        std::uint64_t codeDroppedBytes = 0; ///< vm core: baseline code of functions gone cold, freed so far (in total)
         std::uint64_t payloadMappedBytes = 0;    ///< out-of-line storage pool, process-wide: mapped
         std::uint64_t payloadRetainedBytes = 0;  ///< ... of which idle
         std::uint64_t tableBytes = 0;       ///< vm core: the collector's and scheduler's own tables (capacity, not use)

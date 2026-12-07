@@ -4774,6 +4774,7 @@ void Baseline::ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow)
     a_.mov(RDX, mem(RCX, kCbTier1));
     a_.test(RDX, RDX);
     a_.jcc(CE, slow);
+    a_.movI8(mem(RCX, kCbAge), 0);
     // The callee's registers in rdi and its frame in rsi, as its code takes them. No register that holds a value of this
     // code is written before the arguments are read below (but r10, where the limits are checked here).
     a_.lea(RDI, R(base + 1));

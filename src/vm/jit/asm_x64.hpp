@@ -362,6 +362,11 @@ public:
         b(std::uint8_t(imm));
         b(std::uint8_t(imm >> 8));
     }
+    void movI8(const Mem& m, std::uint8_t imm)
+    {
+        opMem(false, 0xC6, 0, m);
+        b(imm);
+    }
     void cmpI8(const Mem& m, std::uint8_t imm)
     {
         opMem(false, 0x80, 7, m);

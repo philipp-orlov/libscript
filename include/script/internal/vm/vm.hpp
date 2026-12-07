@@ -428,6 +428,8 @@ struct VM : EngineRuntime
             releaseRetiredCode();
         if (stackTrimDue_) [[unlikely]]
             trimStack();
+        if (codeDropDue_) [[unlikely]]
+            dropColdCode();
     }
     /// Value stack kept resident when no frame is left (`trimStack`).
     static constexpr std::size_t kStackKeepBytes = std::size_t(256) << 10;
@@ -1174,10 +1176,20 @@ private:
     void releaseRetiredCode() noexcept;
     /// The retired code of blocks with no frame on the stack, while script runs (after a collection).
     void releaseRetiredCodeOffStack() noexcept;
+    /// No frame is left and compiled code fills most of its limit: the compiled code of functions not entered over the
+    /// last `kColdAge` full collections goes; they run in the interpreter and are compiled again when hot again.
+    void dropColdCode() noexcept;
+    /// Raise every compiled block's `codeAge` (a full collection).
+    void ageCode() noexcept;
+    static constexpr std::uint8_t kColdAge = 8;
+    std::uint64_t codeDropped_ = 0;  ///< bytes of baseline code `dropColdCode` freed
     /// Compiles under way: retired code is not freed meanwhile.
     std::uint32_t codeWork_ = 0;
     /// A collection saw registers in use past `kStackKeepBytes` (a deep recursion once): `atHost` gives their pages back.
     bool stackTrimDue_ = false;
+    /// A full collection found the code region above three quarters of `codeCacheLimit`: `atHost` drops cold code.
+    bool codeDropDue_ = false;
+    bool lastCollectMinor_ = false;  ///< whether the collection `afterCollect` follows was a minor one
     /// The highest `stackInit` seen at `atHost` since the last trim (a scan at the host lowers `stackInit` itself).
     JSValue* stackPeak_ = nullptr;
     void trimStack() noexcept;
@@ -1255,7 +1267,7 @@ public:
     /// Figures for `Context::stats` (shape ids, the capacity of the collector's and scheduler's tables).
     struct MemoryFigures
     {
-        std::uint64_t shapesAlive, shapeIdsUsed, shapeIdsRetired, shapeIdsLimit, codeRetiredBytes, tableBytes;
+        std::uint64_t shapesAlive, shapeIdsUsed, shapeIdsRetired, shapeIdsLimit, codeRetiredBytes, codeDroppedBytes, tableBytes;
     };
     MemoryFigures memoryFigures() const noexcept;
     /// Whether the cell with header `h` is young. Only while the list holds any: a collection, which runs with none, writes

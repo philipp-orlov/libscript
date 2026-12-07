@@ -209,6 +209,10 @@ struct ContextImpl
 
     // ---- strings ----
     StringTable stringTable;
+    /// In front of the table for short texts: the atom last found for a cheap hash of a text (`recentAtomSlot`), checked
+    /// with one compare instead of the full hash and a probe. Cleared whenever the table lets atoms go.
+    static constexpr std::size_t kRecentAtoms = 256;
+    StringCell* recentAtoms_[kRecentAtoms] = {};
     /// Strings up to this long are interned by `str`.
     static constexpr std::size_t kInternedLength = 32;
     static constexpr std::size_t kRopeLength = 64;

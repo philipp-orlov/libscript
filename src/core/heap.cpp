@@ -755,6 +755,8 @@ void ContextImpl::collectCycles(bool minor)
 /// for as long as the process lives.
 void ContextImpl::sweepStrings()
 {
+    // (Some of these may go now.)
+    std::fill(std::begin(recentAtoms_), std::end(recentAtoms_), nullptr);
     stringTable.sweep([](StringCell* text) { return text->rc <= 1; },
                       [](StringCell* text) {
                           // Clear the flag first: the destructor would otherwise look
@@ -831,15 +833,67 @@ StringCell* ContextImpl::newStringRoom(StringView head, StringView tail, std::si
     return newCellSized<StringCell>(room * sizeof(Char), head, tail);
 }
 
+namespace {
+
+/// Where a short text goes in `recentAtoms_`: its length and its first and last four units, mixed.
+inline std::size_t recentAtomSlot(StringView text) noexcept
+{
+    const std::size_t n = text.size();
+    std::uint64_t head = 0, tail = 0;
+    if (n >= 4) {
+        std::memcpy(&head, text.data(), 8);
+        std::memcpy(&tail, text.data() + n - 4, 8);
+    } else {
+        for (std::size_t k = 0; k < n; ++k)
+            head = head << 16 | text[k];
+    }
+    const std::uint64_t h = (head * 0x9E3779B97F4A7C15ull) ^ (tail * 0xC2B2AE3D27D4EB4Full) ^ (n * 0x165667B19E3779F9ull);
+    return std::size_t(h >> 56);
+}
+
+}  // namespace
+
 StringCell* ContextImpl::intern(StringView text)
 {
+    StringCell** recent = nullptr;
+    if (text.size() <= kInternedLength && !text.empty()) {
+        recent = &recentAtoms_[recentAtomSlot(text)];
+        if (StringCell* r = *recent; r && r->length == text.size()) {
+            // (At most 64 bytes: compared a word at a time here, the last word overlapping, rather than by a call.)
+            const Char* x = r->text().data();
+            const Char* y = text.data();
+            const std::size_t bytes = text.size() * sizeof(Char);
+            bool same = true;
+            if (bytes >= 8) {
+                std::size_t k = 0;
+                for (; k + 8 < bytes && same; k += 8) {
+                    std::uint64_t p, q;
+                    std::memcpy(&p, reinterpret_cast<const char*>(x) + k, 8);
+                    std::memcpy(&q, reinterpret_cast<const char*>(y) + k, 8);
+                    same = p == q;
+                }
+                std::uint64_t p, q;
+                std::memcpy(&p, reinterpret_cast<const char*>(x) + bytes - 8, 8);
+                std::memcpy(&q, reinterpret_cast<const char*>(y) + bytes - 8, 8);
+                same = same && p == q;
+            } else {
+                for (std::size_t k = 0; k < text.size() && same; ++k)
+                    same = x[k] == y[k];
+            }
+            if (same)
+                return r;
+        }
+    }
     const std::size_t hash = hashString(text);
-    if (StringCell* existing = stringTable.find(text, hash))
-        return existing;
-    StringCell* cell = newString(text);
-    cell->hash_ = hash;
-    cell->interned = true;
-    stringTable.insert(cell);
+    StringCell* cell = stringTable.find(text, hash);
+    if (!cell) {
+        cell = newString(text);
+        cell->hash_ = hash;
+        cell->interned = true;
+        stringTable.insert(cell);
+    }
+    if (recent)
+        *recent = cell;
     return cell;
 }
 

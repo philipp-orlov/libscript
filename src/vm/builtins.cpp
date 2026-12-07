@@ -2114,6 +2114,29 @@ static bool sameUnits(StringView a, StringView b) noexcept
 NATIVE(stringIndexOf)
 {
     UNUSED();
+    // A string looked for in a string, at an integer or no position: no conversion, no RegExp check (a string is never
+    // one), no counts taken; `startsWith` and `endsWith` compare at their one place.
+    if (isString(self) && argc >= 1 && isString(args[0]) && (argc < 2 || args[1].isUndefined() || args[1].isInt32())) {
+        const int how = int(reinterpret_cast<std::intptr_t>(data));
+        const StringView text = asString(self)->text(), sub = asString(args[0])->text();
+        const bool at = argc >= 2 && args[1].isInt32();
+        const std::int64_t n = std::int64_t(text.size());
+        const std::int64_t p = at ? args[1].asInt32() : how == 1 || how == 4 ? n : 0;
+        const std::size_t start = std::size_t(std::min(std::max<std::int64_t>(p, 0), n));
+        switch (how) {
+            case 0: {
+                const std::size_t found = findUnits(text, sub, start);
+                return JSValue::int32(found == StringView::npos ? -1 : std::int32_t(found));
+            }
+            case 1: {
+                const std::size_t found = text.rfind(sub, start);
+                return JSValue::int32(found == StringView::npos ? -1 : std::int32_t(found));
+            }
+            case 2: return JSValue::boolean(findUnits(text, sub, start) != StringView::npos);
+            case 3: return JSValue::boolean(start + sub.size() <= text.size() && sameUnits(text.substr(start, sub.size()), sub));
+            default: return JSValue::boolean(sub.size() <= start && sameUnits(text.substr(start - sub.size(), sub.size()), sub));
+        }
+    }
     Handle s;
     if (!thisString(vm, self, &s))
         return JSValue::exception();
@@ -2161,6 +2184,31 @@ NATIVE(stringIndexOf)
 NATIVE(stringSlice)
 {
     UNUSED();
+    const int how = int(reinterpret_cast<std::intptr_t>(data));  // 0 slice, 1 substring, 2 substr
+    // A string and integer arguments (`s.slice(4, 9)`): the indexes as they are, no conversion and no count taken.
+    if (isString(self) && argc >= 1 && args[0].isInt32() && (argc < 2 || args[1].isInt32() || args[1].isUndefined())) {
+        const std::int64_t n = asString(self)->length;
+        const std::int64_t x = args[0].asInt32();
+        const bool hasY = argc >= 2 && args[1].isInt32();
+        std::int64_t from, to;
+        if (how == 0) {
+            const std::int64_t y = hasY ? args[1].asInt32() : n;
+            from = x < 0 ? std::max<std::int64_t>(n + x, 0) : std::min(x, n);
+            to = y < 0 ? std::max<std::int64_t>(n + y, 0) : std::min(y, n);
+        } else if (how == 1) {
+            const std::int64_t a = std::min(std::max<std::int64_t>(x, 0), n);
+            const std::int64_t b = hasY ? std::min(std::max<std::int64_t>(args[1].asInt32(), 0), n) : n;
+            from = std::min(a, b);
+            to = std::max(a, b);
+        } else {
+            from = x < 0 ? std::max<std::int64_t>(n + x, 0) : std::min(x, n);
+            const std::int64_t len = hasY ? args[1].asInt32() : n;
+            to = from + std::min(std::max<std::int64_t>(len, 0), n - from);
+        }
+        if (to < from)
+            to = from;
+        return makeSubstring(vm, self, std::size_t(from), std::size_t(to - from));
+    }
     Handle s;
     if (!thisString(vm, self, &s))
         return JSValue::exception();
@@ -2276,7 +2324,9 @@ NATIVE(stringTrim)
 {
     UNUSED();
     Handle s;
-    if (!thisString(vm, self, &s))
+    if (isString(self))
+        s = Handle::retained(self);  // (no conversion to go through)
+    else if (!thisString(vm, self, &s))
         return JSValue::exception();
     StringView text = asString(s.get())->text();
     auto space = [](char16_t c) {

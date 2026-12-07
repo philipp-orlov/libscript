@@ -311,3 +311,19 @@ TEST(aShortSliceKeepsNoHugeString)
         ::tst::fail(__FILE__, __LINE__, "payload in use " + std::to_string(before) + " -> " + std::to_string(after));
 }
 #endif
+
+TEST(readingIndexesNoObjectHasMakesNoNames)
+{
+    // `o[i]` of an index no object has by name used to make the name `"<i>"` (interned, swept again later) at every read:
+    // a loop over an array-like or a map by ids spent its time in the string table.
+    Context ctx(vmOptions());
+    ctx.eval("globalThis.o = {length: 300000}; globalThis.n = 0;", "<setup>", Language::JavaScript);
+    const std::uint64_t before = ctx.stats().strings;
+    CHECK_EQ(ctx.eval("for (var i = 0; i < 300000; i++) if (o[i] === undefined) n++; n", "<reads>", Language::JavaScript).toInt(),
+             300000);
+    CHECK_EQ(ctx.eval("Array.from(o).length", "<from>", Language::JavaScript).toInt(), 300000);
+    CHECK(ctx.stats().strings < before + 1000);
+    // A name made since is found.
+    CHECK_EQ(ctx.eval("o[250000] = 'x'; Object.prototype[260000] = 'y'; o[250000] + o[260000] + o[270000]", "<named>",
+                      Language::JavaScript).toString(), std::string("xyundefined"));
+}

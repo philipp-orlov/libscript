@@ -300,12 +300,14 @@ public:
     void sweep(Dead dead, Release release)
     {
         std::size_t kept = 0;
-        for (StringCell*& slot : slots_) {
+        for (std::uintptr_t& slot : slots_) {
             if (!slot)
                 continue;
-            if (dead(slot)) {
-                release(slot);
-                slot = nullptr;
+            StringCell* cell = cellOf(slot);
+            if (dead(cell)) {
+                bigIndexNames_ -= bigIndexName(cell);
+                release(cell);
+                slot = 0;
             } else {
                 ++kept;
             }
@@ -315,14 +317,28 @@ public:
     }
     void clear() noexcept
     {
-        Vec<StringCell*>().swap(slots_);
+        Vec<std::uintptr_t>().swap(slots_);
         count_ = 0;
+        bigIndexNames_ = 0;
     }
+    /// How many names in the table could be an index of five or more digits. None (the common case): an index that large
+    /// is no object's property by name, which a read of one can know without a lookup.
+    std::size_t bigIndexNames() const noexcept { return bigIndexNames_; }
 
 private:
+    // A slot holds the cell's address with the top 16 bits of its hash above it (addresses fit 48 bits), so that a probe
+    // that meets another name is told so without reading that name's cell: a miss costs the table's line, not a cell's.
+    static constexpr int kTagShift = 48;
+    static constexpr std::uintptr_t kAddress = (std::uintptr_t(1) << kTagShift) - 1;
+    static std::uintptr_t tagOf(std::size_t hash) noexcept { return std::uintptr_t(std::uint64_t(hash) >> kTagShift) << kTagShift; }
+    static StringCell* cellOf(std::uintptr_t slot) noexcept { return reinterpret_cast<StringCell*>(slot & kAddress); }
+    static std::uintptr_t slotFor(StringCell* cell) noexcept { return reinterpret_cast<std::uintptr_t>(cell) | tagOf(cell->hash_); }
+    /// All digits, five or more of them, the first not 0: perhaps an index of 10000 or more (counted generously).
+    static bool bigIndexName(const StringCell* cell) noexcept;
     void rebuild(std::size_t liveCells);
-    Vec<StringCell*> slots_;
+    Vec<std::uintptr_t> slots_;
     std::size_t count_ = 0;
+    std::size_t bigIndexNames_ = 0;
 };
 
 /// A variable that outlived its frame: a local a lambda or closure captured,

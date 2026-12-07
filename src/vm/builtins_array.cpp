@@ -55,6 +55,15 @@ int readIndex(VM& vm, JSValue o, double i, Handle* out, bool mustHave)
             return 1;
         }
     }
+    if (!mustHave && isObject(o) && i < 4294967295.0) {
+        JSValue v;
+        if (readAbsentIndex(vm, asObject(o), std::uint32_t(i), &v)) {
+            if (v.isException())
+                return -1;
+            *out = Handle::adopt(v);
+            return 1;
+        }
+    }
     Key k = toPropertyKey(vm, JSValue::boxNumber(i));
     if (!k)
         return -1;

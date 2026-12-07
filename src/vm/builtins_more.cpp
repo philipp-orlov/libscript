@@ -84,6 +84,11 @@ JSValue getIndex(VM& vm, JSValue base, std::uint32_t i)
             return e;
         }
     }
+    if (isObject(base)) {
+        JSValue v;
+        if (readAbsentIndex(vm, asObject(base), i, &v))
+            return v;
+    }
     Key k = toPropertyKey(vm, JSValue::boxNumber(double(i)));
     if (!k)
         return JSValue::exception();

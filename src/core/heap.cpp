@@ -3,6 +3,7 @@
 
 // The heap: the cell pool, reference counting, cycle collection, the string
 // table, and the engine runtimes the context creates on demand.
+#include <cassert>
 #include "script/internal/context.hpp"
 
 #include <algorithm>
@@ -286,16 +287,35 @@ bool StringCell::eachPiece(bool (*piece)(void* context, const Char* units, const
     return true;
 }
 
+static_assert(sizeof(std::uintptr_t) == 8, "the string table keeps hash bits above 48-bit addresses");
+
+bool StringTable::bigIndexName(const StringCell* cell) noexcept
+{
+    if (cell->length < 5 || cell->length > 10)
+        return false;
+    const StringView text = const_cast<StringCell*>(cell)->text();
+    if (text[0] < u'1' || text[0] > u'9')
+        return false;
+    for (const Char c : text)
+        if (c < u'0' || c > u'9')
+            return false;
+    return true;
+}
+
 StringCell* StringTable::find(StringView text, std::size_t hash) const noexcept
 {
     if (slots_.empty())
         return nullptr;
     const std::size_t mask = slots_.size() - 1;
+    const std::uintptr_t tag = tagOf(hash);
     for (std::size_t i = hash & mask;; i = (i + 1) & mask) {
-        StringCell* cell = slots_[i];
-        if (!cell)
+        const std::uintptr_t slot = slots_[i];
+        if (!slot)
             return nullptr;
+        if ((slot & ~kAddress) != tag)
+            continue;
         // Same hash and length: the units compared as bytes (the traits' compare goes one unit at a time).
+        StringCell* cell = cellOf(slot);
         if (cell->hash_ == hash && cell->length == text.size() &&
             (text.empty() || std::memcmp(cell->text().data(), text.data(), text.size() * sizeof(Char)) == 0))
             return cell;
@@ -310,8 +330,10 @@ void StringTable::insert(StringCell* cell)
     std::size_t i = cell->hash_ & mask;
     while (slots_[i])
         i = (i + 1) & mask;
-    slots_[i] = cell;
+    assert((reinterpret_cast<std::uintptr_t>(cell) >> kTagShift) == 0);
+    slots_[i] = slotFor(cell);
     ++count_;
+    bigIndexNames_ += bigIndexName(cell);
 }
 
 // Backward-shift deletion: no tombstones, so a table used as a name churn stays as
@@ -321,35 +343,37 @@ void StringTable::erase(StringCell* cell) noexcept
     if (slots_.empty())
         return;
     const std::size_t mask = slots_.size() - 1;
+    const std::uintptr_t mine = slotFor(cell);
     std::size_t i = cell->hash_ & mask;
-    while (slots_[i] != cell) {
+    while (slots_[i] != mine) {
         if (!slots_[i])
             return;
         i = (i + 1) & mask;
     }
     for (std::size_t j = (i + 1) & mask; slots_[j]; j = (j + 1) & mask) {
-        const std::size_t home = slots_[j]->hash_ & mask;
+        const std::size_t home = cellOf(slots_[j])->hash_ & mask;
         if (((j - home) & mask) >= ((j - i) & mask)) {
             slots_[i] = slots_[j];
             i = j;
         }
     }
-    slots_[i] = nullptr;
+    slots_[i] = 0;
     --count_;
+    bigIndexNames_ -= bigIndexName(cell);
 }
 
 void StringTable::rebuild(std::size_t liveCells)
 {
-    Vec<StringCell*> next(tableSizeFor(liveCells * 2, 64), nullptr);
+    Vec<std::uintptr_t> next(tableSizeFor(liveCells * 2, 64), 0);
     const std::size_t mask = next.size() - 1;
     std::size_t count = 0;
-    for (StringCell* cell : slots_) {
-        if (!cell)
+    for (const std::uintptr_t slot : slots_) {
+        if (!slot)
             continue;
-        std::size_t i = cell->hash_ & mask;
+        std::size_t i = cellOf(slot)->hash_ & mask;
         while (next[i])
             i = (i + 1) & mask;
-        next[i] = cell;
+        next[i] = slot;
         ++count;
     }
     slots_.swap(next);

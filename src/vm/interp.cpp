@@ -3060,6 +3060,16 @@ L_GetElem: {
         }
     }
     fr->pc = pc;
+    if (k.isInt32() && k.asInt32() >= 0 && isObject(base)) {
+        // An index no object has by name (`o[i]` past what a map by ids holds): no name is made for it.
+        JSValue v;
+        if (readAbsentIndex(vm, asObject(base), std::uint32_t(k.asInt32()), &v)) {
+            if (v.isException())
+                FAIL();
+            SETP(ins->a, v);
+            NEXT();
+        }
+    }
     if (base.isNullish()) {
         vm.throwError(ErrorCode::TypeError, nullishReadMessage(base, k));
         FAIL();
@@ -5458,6 +5468,17 @@ int jitGetElem(VM& vm, std::uint32_t index)
                 setReg(vm, R[ins->a], ch);
                 return 1;
             }
+        }
+    }
+    if (k.isInt32() && k.asInt32() >= 0 && isObject(base)) {
+        // An index no object has by name: no name is made for it (as `L_GetElem`); before the cache of
+        // small indexes below, which would make the name to learn where it is.
+        JSValue v;
+        if (readAbsentIndex(vm, asObject(base), std::uint32_t(k.asInt32()), &v)) {
+            if (v.isException())
+                return 0;
+            setReg(vm, R[ins->a], v);
+            return 1;
         }
     }
     if (k.isInt32() && k.asInt32() >= 0 && k.asInt32() < std::int32_t(VM::kIndexKeys) && isObject(base) &&

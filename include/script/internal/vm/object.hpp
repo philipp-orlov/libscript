@@ -592,6 +592,9 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict = tru
 bool hasProperty(VM& vm, JSValue base, Key key);
 /// A read that starts at `start` and calls getters with `receiver` as `this`: what `super.x` does.
 JSValue getPropertyFrom(VM& vm, JSObject* start, JSValue receiver, Key key);
+/// `start[index]` without making the index's name, when the name is in no table (so no object has it by name): true with
+/// `*out` owned. False when the ordinary read is needed (the name exists, or a proxy is on the way).
+bool readAbsentIndex(VM& vm, JSObject* start, std::uint32_t index, JSValue* out);
 bool deleteProperty(VM& vm, JSValue base, Key key, bool strict = true);
 /// Define an own property of an object (`Object.defineProperty` for a data property or an accessor).
 bool defineOwn(VM& vm, JSObject* object, Key key, JSValue value, std::uint8_t attrs);

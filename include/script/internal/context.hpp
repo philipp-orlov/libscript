@@ -231,6 +231,8 @@ struct ContextImpl
     /// strings by identity.
     StringCell* atomize(StringCell* s);
     StringCell* intern(const char* asciiText) { return intern(ascii(asciiText)); }
+    /// The interned string with this text if there is one, without making it: null says no property anywhere has this name.
+    StringCell* findInterned(StringView text) const noexcept { return stringTable.find(text, hashString(text)); }
     /// A fresh string cell that is not interned.
     StringCell* newString(StringView text);
     /// The same with `head` and `tail` joined, without building the joined text first.

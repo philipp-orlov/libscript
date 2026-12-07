@@ -140,6 +140,57 @@ bool validTypedIndex(const JSTypedArray* t, double n) noexcept
     return n == std::trunc(n) && !(n == 0 && std::signbit(n)) && n >= 0 && n < double(t->length);
 }
 
+bool readAbsentIndex(VM& vm, JSObject* start, std::uint32_t index, JSValue* out)
+{
+    if (index == 0xFFFFFFFFu)
+        return false;
+    // A name that is in the table may be some object's own property: the ordinary read finds it.
+    if (index < VM::kIndexKeys) {
+        const Key* chunk = index < VM::kSmallIndexKeys ? vm.smallIndexKeys : vm.indexKeyChunks[index / VM::kSmallIndexKeys];
+        if (chunk && chunk[index % VM::kSmallIndexKeys])
+            return false;
+    }
+    // Five digits or more, and no such name anywhere: nothing to look up.
+    if (index < 10000 || vm.ctx.stringTable.bigIndexNames() != 0) {
+        Char text[10];
+        Char* p = text + 10;
+        std::uint32_t n = index;
+        do {
+            *--p = Char(u'0' + n % 10);
+            n /= 10;
+        } while (n);
+        if (vm.ctx.findInterned(StringView(p, std::size_t(text + 10 - p))))
+            return false;
+    }
+    // Not a name anywhere: only what holds elements by index (as `getPropertyFrom` reads them) can have it.
+    for (JSObject* o = start; o; o = o->proto(vm)) {
+        if (proxyOf(o))
+            return false;
+        if (o->cls() == ObjClass::TypedArray) {
+            auto* t = static_cast<JSTypedArray*>(o);
+            *out = validTypedIndex(t, double(index)) ? typedGet(vm, t, index) : JSValue::undefined();
+            return true;
+        }
+        if (o->cls() == ObjClass::String) {
+            JSValue s = unwrapped(toJSValue(o), ObjClass::String);
+            if (isString(s) && index < asString(s)->length) {
+                *out = makeString(vm, asString(s)->text().substr(index, 1));
+                return true;
+            }
+        }
+        if (hasElems(o)) {
+            const JSValue v = static_cast<JSArray*>(o)->at(index);
+            if (!v.isHole()) {
+                retain(v);
+                *out = v;
+                return true;
+            }
+        }
+    }
+    *out = JSValue::undefined();
+    return true;
+}
+
 JSValue getPropertyFrom(VM& vm, JSObject* start, JSValue receiver, Key key)
 {
     for (JSObject* o = start; o; o = o->proto(vm)) {

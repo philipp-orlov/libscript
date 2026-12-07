@@ -1246,6 +1246,14 @@ void JSArray::reserve(VM& vm, std::uint32_t wanted)
         grown = 0xFFFFFFFFull;
     if ((grown + 1) * 8 > (std::uint64_t(1) << 32))
         throw Error(ErrorCode::OutOfMemory, "array too large");
+    // A large store with nothing in front of it: its block grows where it is, or its pages move (no copy of the elements).
+    if (ownsElems() && front() == 0 && capacity >= 256) {
+        if (void* q = vm.regrowPayload(store - 1, 8u * (std::size_t(capacity) + 1), 8u * std::size_t(grown + 1))) {
+            store = static_cast<JSValue*>(q) + 1;
+            capacity = std::uint32_t(grown);
+            return;
+        }
+    }
     // The front slot that holds how far `store` has moved (`front`).
     auto* fresh = static_cast<JSValue*>(vm.allocPayload(8u * std::size_t(grown + 1)));
     fresh[0] = JSValue::raw(0);

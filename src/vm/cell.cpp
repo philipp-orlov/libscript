@@ -150,6 +150,22 @@ void VM::freePayload(void* p, std::size_t bytes) noexcept
     ownedBytes_ -= bytes;
 }
 
+void* VM::regrowPayload(void* p, std::size_t oldBytes, std::size_t newBytes)
+{
+    if (newBytes > oldBytes)
+        ctx.reserve(newBytes - oldBytes);
+    void* q = payload_cache::regrow(p, oldBytes, newBytes);
+    if (!q)
+        return nullptr;
+    ctx.heapBytes += newBytes;
+    ctx.heapBytes -= oldBytes;
+    ownedBytes_ += newBytes;
+    ownedBytes_ -= oldBytes;
+    if (newBytes > oldBytes)
+        ctx.totalAllocated += newBytes - oldBytes;
+    return q;
+}
+
 void VM::disownPayload(std::size_t bytes) noexcept
 {
     ctx.heapBytes -= bytes;

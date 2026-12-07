@@ -284,6 +284,21 @@ void giveLarge(void* p, std::size_t bytes) noexcept
     mem::PoolAllocator<char, &payloadPool>().deallocate(static_cast<char*>(p), bytes);
 }
 
+void* regrow(void* p, std::size_t oldBytes, std::size_t newBytes) noexcept
+{
+    if (oldBytes <= kMaxBytes || newBytes <= kMaxBytes) {
+        // The thread's bins: one per granule.
+        const bool sameBin = oldBytes <= kMaxBytes && newBytes <= kMaxBytes && oldBytes && newBytes &&
+                             (oldBytes + kGranule - 1) / kGranule == (newBytes + kGranule - 1) / kGranule;
+        return sameBin ? p : nullptr;
+    }
+    mem::SizeClassPool& pool = payloadPool();
+    const mem::ClassTable& classes = pool.classes();
+    if (oldBytes > classes.maxBytes() || newBytes > classes.maxBytes())
+        return nullptr;  // (mapped on their own, past the classes)
+    return pool.tryResize({p, classes.bytesOf(classes.classOf(oldBytes))}, newBytes).data;
+}
+
 void spill(void* p, std::size_t bytes) noexcept
 {
     mem::PoolAllocator<char, &payloadPool>().deallocate(static_cast<char*>(p), bytes);

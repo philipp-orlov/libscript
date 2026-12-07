@@ -255,6 +255,23 @@ TEST(aStringBuiltByAppendKeepsLittleSlack)
     CHECK_EQ(ctx.eval("kept2 === kept").toBool(), true);
 }
 
+TEST(aLargeArrayGrowsWithoutATrail)
+{
+    // 13 million elements by push: the store's block is remapped as it grows (L15), not copied into a new one each
+    // time, so no trail of freed blocks of every size is left idle in the pool.
+    // The pool is the process's: what earlier tests left idle is counted from, not in.
+    Context ctx(vmOptions());
+    ctx.collectGarbage();
+    const std::uint64_t idleBefore = ctx.stats().payloadRetainedBytes;
+    ctx.eval("globalThis.big = []; for (var i = 0; i < 13000000; i++) big.push(i);", "<push>", Language::JavaScript);
+    ctx.collectGarbage();
+    const Context::Stats st = ctx.stats();
+    const std::uint64_t idleAdded = st.payloadRetainedBytes > idleBefore ? st.payloadRetainedBytes - idleBefore : 0;
+    std::printf("  mapped %llu, idle added %llu\n", (unsigned long long)st.payloadMappedBytes, (unsigned long long)idleAdded);
+    CHECK(idleAdded < (24u << 20));
+    CHECK_EQ(ctx.eval("big.length + big[12999999]").toDouble(), 13000000.0 + 12999999.0);
+}
+
 TEST(burstArrayGivesBack)
 {
     Context ctx(vmOptions());

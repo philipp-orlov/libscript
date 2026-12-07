@@ -118,6 +118,10 @@ void* takeLarge(std::size_t bytes);
 /// Hand what this thread's cache holds back to `payloadPool`, as a trim does.
 void flushThisThread() noexcept;
 void giveLarge(void* p, std::size_t bytes) noexcept;
+/// A buffer of `oldBytes` made to hold `newBytes` without a copy (contents up to the smaller size kept): the same one
+/// when both sizes take the same block, a large block remapped. Null when that cannot be done; `p` is then untouched.
+/// Free the result with `newBytes`.
+void* regrow(void* p, std::size_t oldBytes, std::size_t newBytes) noexcept;
 /// While on, this thread's small buffers come from regions of their own, carved in order; a region goes back to the
 /// system whole when the last buffer in it is freed (on any thread). For what a syntax tree owns, its names and its
 /// literals: taken from the pool, they were free again after the tree, but a slab of small blocks gives no pages back,

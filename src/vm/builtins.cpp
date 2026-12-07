@@ -2767,6 +2767,14 @@ struct JsonOut
     [[gnu::noinline]] void grow(std::size_t more)
     {
         const std::size_t to = std::max(size + more, 2 * cap);
+        if (data != small) {
+            // Where it is, or its pages moved: no copy of what is written.
+            if (void* q = payload_cache::regrow(data, cap * sizeof(char16_t), to * sizeof(char16_t))) {
+                data = static_cast<char16_t*>(q);
+                cap = to;
+                return;
+            }
+        }
         auto* d = PoolAlloc<char16_t>().allocate(to);
         if (size)
             std::memcpy(d, data, size * sizeof(char16_t));

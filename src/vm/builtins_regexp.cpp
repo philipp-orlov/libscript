@@ -41,6 +41,9 @@ struct RegExpText
         if (--refs == 0)
             delete this;
     }
+    // One per `new RegExp`: from the payload pool, not the general allocator.
+    static void* operator new(std::size_t bytes) { return payload_cache::take(bytes); }
+    static void operator delete(void* p, std::size_t bytes) noexcept { payload_cache::give(p, bytes); }
 };
 
 struct RegExpData : NativeState
@@ -94,7 +97,7 @@ std::shared_ptr<const regex::Program> programFor(StringView source, unsigned fla
 {
     struct Recent
     {
-        std::u16string source;
+        String source;
         unsigned flags = 0;
         std::shared_ptr<const regex::Program> program;
     };
@@ -122,24 +125,31 @@ void RegExpText::compile()
 
 std::shared_ptr<const regex::Program> programForShared(StringView source, unsigned flags, std::string& error)
 {
+    // Direct-mapped, 512 entries: a new pattern takes the place of the one in its slot, so what the cache holds stays
+    // where it is however many patterns a program makes (a map emptied whole when full went up and down by 512 programs).
+    struct Entry
+    {
+        String source;
+        unsigned flags = 0;
+        std::shared_ptr<const regex::Program> program;
+    };
+    static constexpr std::size_t kEntries = 512;
     static std::mutex lock;
-    static std::map<std::u16string, std::shared_ptr<const regex::Program>> cache;
-    std::u16string key;
-    key.push_back(char16_t(flags));
-    key.append(source);
+    static Entry* const cache = new Entry[kEntries];  // (never destroyed: the pool its texts are in may be gone first)
+    Entry& e = cache[(std::hash<StringView>()(source) ^ flags * 0x9E3779B1u) & (kEntries - 1)];
     {
         std::lock_guard<std::mutex> guard(lock);
-        auto it = cache.find(key);
-        if (it != cache.end())
-            return it->second;
+        if (e.program && e.flags == flags && StringView(e.source) == source)
+            return e.program;
     }
     auto program = regex::compile(source, flags, error);
-    if (!program)
-        return nullptr;
+    if (!program || source.size() > 1024)
+        return program;
+    std::shared_ptr<const regex::Program> old;  // let go of outside the lock
     std::lock_guard<std::mutex> guard(lock);
-    if (cache.size() >= 512)
-        cache.clear();
-    cache.emplace(std::move(key), program);
+    e.source.assign(source);
+    e.flags = flags;
+    old = std::exchange(e.program, program);
     return program;
 }
 

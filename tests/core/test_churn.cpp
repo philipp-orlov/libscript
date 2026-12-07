@@ -150,8 +150,6 @@ TEST(churnCodeHoles)
 
 TEST(churnRegExp)
 {
-    if (disabledUntil("L10c"))
-        return;
     churn("regexp", "var s = 0; for (var i = 0; i < 2000; i++) { var re = new RegExp('a' + (r * 100000 + i) + 'b?');"
                     " s += re.test('xa' + i + 'b') ? 1 : 0; } return s;");
 }

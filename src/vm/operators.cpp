@@ -722,8 +722,14 @@ bool appendShared(VM& vm, JSValue& slot, StringCell* s, StringView tail, std::si
     } else {
         return false;
     }
-    slot = JSValue::cell(slice);
-    vm.releaseDeferred(slot);  // a register holds it without a count
+    if (vm.deferred) {
+        slot = JSValue::cell(slice);
+        vm.releaseDeferred(slot);  // a register holds it without a count
+    } else {
+        const JSValue old = slot;  // (counted: the slice's count is the register's)
+        slot = JSValue::cell(slice);
+        release(old);
+    }
     return true;
 }
 
@@ -805,7 +811,13 @@ bool appendInPlace(VM& vm, JSValue& slot, JSValue y, bool owned)
         vm.releaseDeferred(slot);  // a register holds it without a count
         return true;
     }
-    if (length > 0xFFFFFFF0u || (s->bits & StringCell::kOutOfLine))
+    if (length > 0xFFFFFFF0u)
+        return false;
+    // Held elsewhere too (`g += s` on a global: the global and the register), or a slice of a buffer that grows: a slice of
+    // a shared buffer that grows, as in a deferred frame. A copy each time made such a loop quadratic.
+    if ((s->rc != 1 || s->whole() != s) && length >= kSharedLength && appendShared(vm, slot, s, tail, length))
+        return true;
+    if (s->bits & StringCell::kOutOfLine)
         return false;
     // Only this register holds the cell, so nothing sees the old text.
     if (!s->interned && s->rc == 1 && s->capacity() >= length) {

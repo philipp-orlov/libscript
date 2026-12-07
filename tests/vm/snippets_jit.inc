@@ -326,6 +326,9 @@ S("var mx = Math.max.bind(null, 5), s = 0; for (var i = 0; i < 30000; i++) s += 
 S("function P(a, b) { this.v = a + b; } var B = P.bind(null, 10), s = 0; for (var i = 0; i < 20000; i++) s += new B(i).v; s")
 S("function th(a, b) { if (a > b) throw new Error('x' + a); return a + b; } var f = th.bind(null, 7), s = 0; for (var i = 0; i < 20000; i++) { try { s += f(i & 15); } catch (e) { s += e.message.length; } } s")
 S("function rest(a, ...r) { return a + r.length * 10 + (r[0] | 0); } var f = rest.bind(null, 1, 2), s = 0; for (var i = 0; i < 20000; i++) s += f(i & 3, 4) + f(); s")
+// Appending to a string held twice (a global and a register; a copy kept aside): a slice of a shared buffer that grows,
+// and a copy kept aside that is appended to on its own sees none of the other's text.
+S("var g = ''; var keep = []; for (var i = 0; i < 3000; i++) { g += 'ab' + (i % 10); if (i % 500 == 0) keep.push(g); } var h = keep[2]; h += 'Z'; g += 'Q'; var k = keep[2]; k += 'W'; [g.length, g.slice(-4), h.length, h.slice(-3), k.slice(-3), keep.map(function (x) { return x.length; }).join(), keep[1].slice(-2)].join(' ')")
 // `arguments` read in place: in range, past the end, a hole left by `delete`, strings and objects among the values.
 S("function f() { var s = 0; for (var i = 0; i <= arguments.length; i++) s += arguments[i] === undefined ? 1000 : typeof arguments[i] == 'number' ? arguments[i] : arguments[i].length; return s; } var t = 0; for (var k = 0; k < 20000; k++) t += f(k, 'ab', [1, 2, 3]) + f() + f(k & 3); t")
 S("function g(a) { if (a & 1) delete arguments[0]; return (arguments[0] === undefined ? 7 : arguments[0]) + arguments.length; } var t = 0; for (var k = 0; k < 20000; k++) t += g(k, 1); t")

@@ -170,6 +170,24 @@ NATIVE(parseIntImpl)
                 return JSValue::boxNumber(std::trunc(d));
         }
     }
+    // A flat string of up to nine decimal digits after an optional '-', base 10: the int32 itself, in one pass.
+    if (const JSValue v = arg(args, argc, 0), r = arg(args, argc, 1);
+        isString(v) && (r.isUndefined() || (r.isInt32() && r.asInt32() == 10)) && !readInPieces(asString(v))) {
+        const StringView text = asString(v)->text();
+        std::size_t i = 0;
+        const bool negative = !text.empty() && text[0] == u'-';
+        i += negative;
+        const std::size_t first = i;
+        std::int32_t n = 0;
+        while (i < text.size() && i - first < 9 && text[i] >= u'0' && text[i] <= u'9')
+            n = n * 10 + std::int32_t(text[i++] - u'0');
+        const bool more = i < text.size() && ((text[i] >= u'0' && text[i] <= u'9') || text[i] == u'x' || text[i] == u'X');
+        if (i != first && !more) {
+            if (negative && n == 0)
+                return JSValue::boxDouble(-0.0);
+            return JSValue::int32(negative ? -n : n);
+        }
+    }
     JSValue s = toStringValue(vm, arg(args, argc, 0));
     if (s.isException())
         return s;
@@ -254,6 +272,34 @@ NATIVE(parseIntImpl)
 NATIVE(parseFloatImpl)
 {
     UNUSED();
+    // Plain decimals (digits, at most one point, at most 15 digits in all, no exponent) of a flat string: the digits as a
+    // whole number, divided once by a power of ten. Both are exact in a double, so the quotient is correctly rounded.
+    if (const JSValue v = arg(args, argc, 0); isString(v) && !readInPieces(asString(v))) {
+        static constexpr double kTens[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+        const StringView text = asString(v)->text();
+        std::size_t i = 0;
+        const bool negative = !text.empty() && text[0] == u'-';
+        i += negative;
+        std::uint64_t whole = 0;
+        int count = 0, fraction = -1;
+        for (; i < text.size() && count <= 15; ++i) {
+            const char16_t c = text[i];
+            if (c >= u'0' && c <= u'9') {
+                whole = whole * 10 + std::uint64_t(c - u'0');
+                ++count;
+                fraction += fraction >= 0;
+            } else if (c == u'.' && fraction < 0) {
+                fraction = 0;
+            } else {
+                break;
+            }
+        }
+        const bool stop = i == text.size() || !(text[i] == u'e' || text[i] == u'E' || (text[i] >= u'0' && text[i] <= u'9'));
+        if (count > 0 && count <= 15 && stop) {
+            const double d = double(whole) / kTens[fraction > 0 ? fraction : 0];
+            return JSValue::boxNumber(negative ? -d : d);
+        }
+    }
     JSValue s = toStringValue(vm, arg(args, argc, 0));
     if (s.isException())
         return s;

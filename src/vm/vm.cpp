@@ -235,6 +235,8 @@ VM::~VM()
 void VM::afterCollect() noexcept
 {
     sweepSymbolRegistry();
+    if (!retiredCode_.empty()) [[unlikely]]
+        releaseRetiredCodeOffStack();
     shrinkIdleBuffers();
     heap.trim();
 }

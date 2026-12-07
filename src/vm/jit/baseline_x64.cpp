@@ -870,6 +870,7 @@ int tier2Compiles = 0;
 /// Compile `code`'s optimized code and make it the function's entry; false when it could not be made.
 bool installTier2(VM* vm, CodeBlock* code)
 {
+    const VM::CodeWork busy(*vm);
     const std::uint32_t epoch = vm->globalEpoch;
     const CodeLimit within(vm->ctx.options.jit.codeCacheLimit);
     Tier2Code* t = compileOptimizedCode(*vm, code);
@@ -8626,31 +8627,71 @@ std::size_t VM::retiredCodeBytes() const noexcept
     return bytes;
 }
 
-/// No frame is left, so none is in code taken out of use: free the versions a block's optimized code replaced, and the
-/// code itself when it was taken out of use (it is compiled again when next wanted, its tries counted as before).
+namespace {
+
+/// Free the versions `code`'s optimized code replaced, and the code itself when it was taken out of use (it is compiled
+/// again when next wanted, its tries counted as before). No frame may be running in them.
+void releaseRetiredOf(VM& vm, CodeBlock* code) noexcept
+{
+    Tier2Code* t = code->tier2;
+    if (!t)
+        return;
+    if (t->older) {
+        releaseTier2(t->older, &vm);
+        t->older = nullptr;
+    }
+    if (t->retired) {
+        if (code->tier1 && (code->tier1->entry == t->entry || code->tier1->argsEntry == t->argsEntry ||
+                            code->tier1->ctorEntry == t->entry)) {
+            code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
+        }
+        code->tier2 = nullptr;
+        releaseTier2(t, &vm);
+    }
+}
+
+}  // namespace
+
+/// No frame is left, so none is in code taken out of use: free it all.
 void VM::releaseRetiredCode() noexcept
 {
-    for (std::uint64_t uid : retiredCode_) {
+    for (std::uint64_t uid : retiredCode_)
+        if (CodeBlock* code = codeByUid(uid))
+            releaseRetiredOf(*this, code);
+    retiredCode_.clear();
+}
+
+/// Script is running (a server's loop that never returns to the host with no frame): the retired code of every block
+/// that has no frame on the stack goes. Native code runs only under a frame of its own block (a call into it pushes one;
+/// code inlined into another block is that block's), and callers reach it through the entry, which retiring reset. A
+/// generator's or an async function's frame waits off the stack: their code stays for `atHost`. Nothing goes while a
+/// compile is under way (it may read the versions it replaces).
+void VM::releaseRetiredCodeOffStack() noexcept
+{
+    if (retiredCode_.empty() || codeWork_ || frameTop == frameBase)
+        return;
+    Vec<const CodeBlock*> live;
+    try {
+        live.reserve(std::size_t(frameTop - frameBase));
+        for (const Frame* f = frameBase; f < frameTop; ++f)
+            live.push_back(f->code);
+    } catch (...) {
+        return;
+    }
+    std::sort(live.begin(), live.end());
+    std::size_t keep = 0;
+    for (const std::uint64_t uid : retiredCode_) {
         CodeBlock* code = codeByUid(uid);
         if (!code)
             continue;
-        Tier2Code* t = code->tier2;
-        if (!t)
+        if ((code->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) ||
+            std::binary_search(live.begin(), live.end(), code)) {
+            retiredCode_[keep++] = uid;
             continue;
-        if (t->older) {
-            releaseTier2(t->older, this);
-            t->older = nullptr;
         }
-        if (t->retired) {
-            if (code->tier1 && (code->tier1->entry == t->entry || code->tier1->argsEntry == t->argsEntry ||
-                                code->tier1->ctorEntry == t->entry)) {
-                code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
-            }
-            code->tier2 = nullptr;
-            releaseTier2(t, this);
-        }
+        releaseRetiredOf(*this, code);
     }
-    retiredCode_.clear();
+    retiredCode_.resize(keep);
 }
 
 void releaseTier2(Tier2Code* code, VM* vm) noexcept
@@ -8690,6 +8731,7 @@ bool tier1Available() noexcept
 void compileTier1(VM& vm, CodeBlock* code)
 {
     SCRIPT_VM_CENSUS_TIME(Tier1Nanos);
+    const VM::CodeWork busy(vm);
     code->tier1Failed = true;
     const std::size_t limit = vm.ctx.options.jit.codeCacheLimit;
     if (code->code.size() > 20000 || !entryStub())
@@ -8835,6 +8877,11 @@ bool tier1Available() noexcept { return false; }
 void compileTier1(VM&, CodeBlock* code) { code->tier1Failed = true; }
 void releaseTier1(Tier1Code*, VM*) noexcept {}
 void releaseTier2(Tier2Code*, VM*) noexcept {}
+// (No optimized code is made without the baseline compiler: nothing is ever retired.)
+void VM::noteRetiredCode(CodeBlock*) noexcept {}
+std::size_t VM::retiredCodeBytes() const noexcept { return 0; }
+void VM::releaseRetiredCode() noexcept { retiredCode_.clear(); }
+void VM::releaseRetiredCodeOffStack() noexcept {}
 JSValue enterTier1(VM&, Tier1Code*, std::uint32_t) { return JSValue::exception(); }
 
 #endif

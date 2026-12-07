@@ -327,3 +327,33 @@ TEST(readingIndexesNoObjectHasMakesNoNames)
     CHECK_EQ(ctx.eval("o[250000] = 'x'; Object.prototype[260000] = 'y'; o[250000] + o[260000] + o[270000]", "<named>",
                       Language::JavaScript).toString(), std::string("xyundefined"));
 }
+
+TEST(retiredCodeGoesWhileScriptRuns)
+{
+    // A program that never returns to the host with no frame (a server's loop): optimized code its functions leave after
+    // a value of another kind comes is freed at a collection, not kept until the program ends (L3).
+    Context ctx(vmOptions());
+    std::uint64_t most = 0, last = 0;
+    ctx.global().set("probe", ctx.function("probe", [&](script::CallInfo&) {
+        ctx.collectGarbage();
+        last = ctx.stats().codeRetiredBytes;
+        most = std::max(most, last);
+        return script::Value::undefined();
+    }));
+    // Twenty functions of their own source each (no eval in a test context).
+    std::string source = "var fns = [];";
+    for (int f = 0; f < 20; ++f)
+        source += "fns.push(function (a, b) { var s = a; for (var i = 0; i < 40; i++) s = s + b * i + " + std::to_string(f) +
+                  "; return s; });";
+    source +=
+        "var vals = [1, 1.5, 'x', 2, 2.5], sink = 0;"
+        "for (var round = 0; round < 15; round++) {"
+        "  var v = vals[round % vals.length];"
+        "  for (var f = 0; f < fns.length; f++) for (var k = 0; k < 3000; k++) { var r = fns[f](v, k & 3); sink += typeof r === 'number' ? 1 : r.length; }"
+        "  probe();"
+        "}"
+        "sink";
+    CHECK(ctx.eval(source, "<server>", Language::JavaScript).toDouble() > 0);
+    std::printf("  retired code at a collection: most %llu, last %llu\n", (unsigned long long)most, (unsigned long long)last);
+    CHECK_EQ(most, std::uint64_t(0));
+}

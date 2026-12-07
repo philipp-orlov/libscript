@@ -1165,6 +1165,22 @@ private:
     /// Uids of blocks with optimized code no longer in use (`noteRetiredCode`); a block that dies first is not found.
     Vec<std::uint64_t> retiredCode_;
     void releaseRetiredCode() noexcept;
+    /// The retired code of blocks with no frame on the stack, while script runs (after a collection).
+    void releaseRetiredCodeOffStack() noexcept;
+    /// Compiles under way: retired code is not freed meanwhile.
+    std::uint32_t codeWork_ = 0;
+
+public:
+    struct CodeWork
+    {
+        VM& vm;
+        explicit CodeWork(VM& v) noexcept : vm(v) { ++vm.codeWork_; }
+        ~CodeWork() { --vm.codeWork_; }
+        CodeWork(const CodeWork&) = delete;
+        CodeWork& operator=(const CodeWork&) = delete;
+    };
+
+private:
     bool destroying_ = false;
     /// `Options::freeBudget`: cells whose count reached zero, left for later. While there are any, the cell budget is 0,
     /// so every allocation (compiled code's too) goes through `allocCell`, which frees some of them first.

@@ -3898,6 +3898,74 @@ struct JsonReaderOf
             detail::decRef(keys[__builtin_ctz(keysUsed)]);
     }
     // Owned; the exception sentinel on a syntax error.
+    /// The string at `i` (a quote) has escapes: its length in units, and its closing quote in `close`. ~0 when it needs
+    /// `string` instead (a syntax error, which that reports, or UTF-8 past ASCII, which it transcodes).
+    std::size_t escapedLength(std::size_t* close) const noexcept
+    {
+        std::size_t k = i + 1, n = 0;
+        for (;;) {
+            const std::size_t run = plainEnd(k);
+            n += run - k;
+            k = run;
+            if (k >= s.size())
+                return ~std::size_t(0);
+            const char16_t c = s[k];
+            if (c == u'"') {
+                *close = k;
+                return n;
+            }
+            if (c != u'\\' || k + 1 >= s.size())
+                return ~std::size_t(0);
+            switch (s[k + 1]) {
+                case u'"': case u'\\': case u'/': case u'b': case u'f': case u'n': case u'r': case u't': k += 2; break;
+                case u'u':
+                    if (s.size() - k < 6)
+                        return ~std::size_t(0);
+                    for (std::size_t h = k + 2; h < k + 6; ++h) {
+                        const char16_t d = s[h];
+                        if (!((d >= u'0' && d <= u'9') || ((d | 0x20) >= u'a' && (d | 0x20) <= u'f')))
+                            return ~std::size_t(0);
+                    }
+                    k += 6;
+                    break;
+                default: return ~std::size_t(0);
+            }
+            ++n;
+        }
+    }
+    /// The units of the string `escapedLength` measured, into `out`; the cursor goes past its closing quote.
+    void decodeEscaped(char16_t* out, std::size_t close) noexcept
+    {
+        std::size_t k = i + 1;
+        while (k < close) {
+            const std::size_t run = std::min(plainEnd(k), close);
+            widen(out, s.data() + k, run - k);
+            out += run - k;
+            k = run;
+            if (k >= close)
+                break;
+            const char16_t e = s[k + 1];
+            k += 2;
+            switch (e) {
+                case u'b': *out++ = u'\b'; break;
+                case u'f': *out++ = u'\f'; break;
+                case u'n': *out++ = u'\n'; break;
+                case u'r': *out++ = u'\r'; break;
+                case u't': *out++ = u'\t'; break;
+                case u'u': {
+                    unsigned code = 0;
+                    for (int h = 0; h < 4; ++h) {
+                        const unsigned c = unsigned(s[k++]);
+                        code = code * 16 + (c <= u'9' ? c - u'0' : (c | 0x20) - u'a' + 10);
+                    }
+                    *out++ = char16_t(code);
+                    break;
+                }
+                default: *out++ = e; break;  // the quote, the backslash, the slash
+            }
+        }
+        i = close + 1;
+    }
     JSValue string(String* text)
     {
         ++i;  // the quote
@@ -4063,8 +4131,21 @@ struct JsonReaderOf
                     return fromValue(vm, detail::Access::adopt(Type::String, cell));
                 }
             }
-            if (!text(&view, scratch, local, ContextImpl::kInternedLength))
+            std::size_t close = 0, n = ~std::size_t(0);
+            if (const std::size_t k = plainEnd(i + 1); k < s.size() && s[k] == u'\\')
+                n = escapedLength(&close);
+            if (n != ~std::size_t(0)) {
+                // Escapes: measured, then decoded straight into the string (a short one on the stack).
+                if (n > ContextImpl::kInternedLength) {
+                    StringCell* cell = vm.ctx.newStringUnset(n);
+                    decodeEscaped(cell->mutableChars(), close);
+                    return fromValue(vm, detail::Access::adopt(Type::String, cell));
+                }
+                decodeEscaped(local, close);
+                view = StringView(local, n);
+            } else if (!text(&view, scratch, local, ContextImpl::kInternedLength)) {
                 return JSValue::exception();
+            }
             if (view.size() <= 1)
                 return makeString(vm, view);
             if (view.size() > ContextImpl::kInternedLength)

@@ -72,6 +72,21 @@ struct Entry_
     bool live = false;
 };
 
+/// Two keys of other bits that may still be one key: strings of one text, numbers of one value. Two strings are told
+/// apart without a call when their lengths differ, or when both are atoms (one text, one atom).
+inline bool sameKeySlow(JSValue a, JSValue key, const StringCell* text) noexcept
+{
+    if (text) {
+        if (!isString(a))
+            return false;
+        const StringCell* x = asString(a);
+        if (x->length != text->length || (x->interned && text->interned))
+            return false;
+        return stringsEqual(a, key);
+    }
+    return sameValueZero(a, key);
+}
+
 /// Where the entries of a table are, by key: open addressing over the entries' positions (0 empty, else position + 1). An entry
 /// that was deleted stays in its slot until the table is rebuilt, so a probe goes past it.
 struct KeyIndex
@@ -102,12 +117,13 @@ struct KeyIndex
         // An object, a symbol, a boolean, null or undefined is the same key only as the same value: no call to compare.
         const bool same = !(key.isNumber() || isString(key) || isBigInt(key));
         const bool small = key.isInt32();  // two small integers with other bits are other numbers
+        const StringCell* text = isString(key) ? asString(key) : nullptr;
         for (std::size_t at = spread(key) & mask;; at = (at + 1) & mask) {
             const std::uint32_t s = slots[at];
             if (!s)
                 return -1;
             const auto& e = entries[s - 1];
-            if (e.live && (e.key.bits == key.bits || (!same && !(small && e.key.isInt32()) && sameValueZero(e.key, key))))
+            if (e.live && (e.key.bits == key.bits || (!same && !(small && e.key.isInt32()) && sameKeySlow(e.key, key, text))))
                 return int(s - 1);
         }
     }
@@ -295,7 +311,7 @@ struct TableState : NativeState
 
 /// The state of a Map or Set object (its class checked by the caller): on the side when its constructor made it, in its cell
 /// when compiled code did (`newTableObject`).
-TableState* tableOf(JSObject* o) noexcept
+[[gnu::always_inline]] inline TableState* tableOf(JSObject* o) noexcept
 {
     Rare* r = o->rare();
     return static_cast<TableState*>(r && r->ext ? r->ext : o->embeddedState());
@@ -350,14 +366,20 @@ struct TableIter : IteratorState
     }
 };
 
-TableState* thisTable(VM& vm, JSValue self, ObjClass cls, const char* method)
+[[gnu::noinline, gnu::cold]] TableState* notATable(VM& vm, ObjClass cls)
 {
-    if (isObject(self) && asObject(self)->cls() == cls)
-        if (TableState* t = tableOf(asObject(self)))
-            return t;
-    (void)method;
     typeError(vm, std::string("not a ") + (cls == ObjClass::Map ? "Map" : cls == ObjClass::Set ? "Set" : cls == ObjClass::WeakMap ? "WeakMap" : "WeakSet"));
     return nullptr;
+}
+
+/// The state of `self` if it is of class `cls` (one compare and a load or two, in line), else a TypeError.
+[[gnu::always_inline]] inline TableState* thisTable(VM& vm, JSValue self, ObjClass cls, const char* method)
+{
+    (void)method;
+    if (isObject(self) && asObject(self)->cls() == cls) [[likely]]
+        if (TableState* t = tableOf(asObject(self)))
+            return t;
+    return notATable(vm, cls);
 }
 
 // What `data` says: the class in the low bits.

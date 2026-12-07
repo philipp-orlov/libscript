@@ -2773,12 +2773,12 @@ struct JsonOut
     JsonOut() {}  // (`small` is left as it is)
     JsonOut(const JsonOut&) = delete;
     JsonOut& operator=(const JsonOut&) = delete;
-    /// Between two elements or two members, where nothing written is taken back (a member whose value turns out to be
-    /// undefined is, but only before the next): with a sink, a full buffer goes to it, so the text of any size is written
+    /// After an array or an object, or between two elements of an array: where nothing written is taken back (a member
+    /// whose value turns out to be undefined is, but an object or array never is). With a sink, a full buffer goes to it, so the text of any size is written
     /// with this much memory.
     [[gnu::always_inline]] void boundary()
     {
-        if (sink && size >= kFlushUnits) [[unlikely]]
+        if (size >= kFlushUnits && sink) [[unlikely]]  // (the size first: in a register, and small most of the time)
             flush();
     }
     [[gnu::noinline]] void flush()
@@ -3349,7 +3349,8 @@ int jsonSerializeSlow(JsonWriter& j, JSValue holder, JSValue key, JSValue input,
         const std::uint32_t length = std::uint32_t(lenValue.asNumber());
         const bool plainArray = asObject(v)->cls() == ObjClass::Array;
         for (std::uint32_t i = 0; i < length; ++i) {
-            j.out.boundary();
+            if (!(i & 255))
+                j.out.boundary();  // (now and then in a long array; an array or object ends with one)
             Handle elementKeep;
             auto* arr = static_cast<JSArray*>(asObject(v));
             if (plain && plainArray && i < arr->length && !arr->at(i).isHole() && !isObject(arr->at(i)) && !isBigInt(arr->at(i))) {
@@ -3384,7 +3385,6 @@ int jsonSerializeSlow(JsonWriter& j, JSValue holder, JSValue key, JSValue input,
         const std::uint32_t shape0 = fastKeys->shape;
         const std::uint32_t runs0 = j.scriptRuns;
         for (std::size_t n = 0; n < fastKeys->names.size(); ++n) {
-            j.out.boundary();
             const Key name = fastKeys->names[n];
             if (plain && o->h.shape == shape0 && j.scriptRuns == runs0) {
                 const JSValue pv = *o->slotAt(fastKeys->slots[n]);
@@ -3428,7 +3428,6 @@ int jsonSerializeSlow(JsonWriter& j, JSValue holder, JSValue key, JSValue input,
         }
     } else {
         for (const Handle& name : keys) {
-            j.out.boundary();
             Key k = toPropertyKey(vm, name.get());
             if (!k)
                 return 0;
@@ -3461,6 +3460,7 @@ int jsonSerializeSlow(JsonWriter& j, JSValue holder, JSValue key, JSValue input,
         j.out += j.indent;
     }
     j.out.push_back(array ? u']' : u'}');
+    j.out.boundary();
     return 1;
 }
 
@@ -3516,7 +3516,8 @@ int jsonDirect(JsonWriter& j, JSValue v)
         auto* arr = static_cast<JSArray*>(o);
         const std::uint32_t length = arr->length;
         for (std::uint32_t i = 0; i < length; ++i) {
-            j.out.boundary();
+            if (!(i & 255))
+                j.out.boundary();  // (now and then in a long array; an array or object ends with one)
             const JSValue element = arr->at(i);
             // A value that is no object goes in with its comma.
             if (!gap && jsonLeaf(j, element, i ? u',' : 0) == 1) {
@@ -3555,7 +3556,6 @@ int jsonDirect(JsonWriter& j, JSValue v)
         const std::uint32_t runs0 = j.scriptRuns;
         const std::size_t count = keys->names.size();
         for (std::size_t n = 0; n < count; ++n) {
-            j.out.boundary();
             // From its slot while the object is as it was; a toJSON that changed it gets `Get`.
             Handle gotKeep;
             JSValue value;
@@ -3611,6 +3611,7 @@ int jsonDirect(JsonWriter& j, JSValue v)
         j.out += j.indent;
     }
     j.out.push_back(array ? u']' : u'}');
+    j.out.boundary();
     return 1;
 }
 

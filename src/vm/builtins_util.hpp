@@ -129,6 +129,9 @@ struct IteratorState : NativeState
     int family = 0;  ///< an `IteratorFamily`, set by `newNativeIterator`
     /// 1: `*out` is the next value; 0: finished; -1: an exception is pending.
     virtual int step(VM& vm, JSValue* out) = 0;
+    /// As `step` for an iterator of `[key, value]` pairs: the two elements, owned, with no pair made. -2 with nothing done
+    /// for an iterator of other values.
+    virtual int stepPair(VM&, JSValue*, JSValue*) { return -2; }
 };
 /// Which prototype a native iterator has: its own for each of these, `next` checking the receiver is of its kind.
 enum IteratorFamily : int { kPlainIterator = 0, kArrayIterator, kStringIterator, kMapIterator, kSetIterator, kRegExpStringIterator, kIteratorFamilies };

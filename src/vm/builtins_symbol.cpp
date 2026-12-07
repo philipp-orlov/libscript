@@ -228,6 +228,23 @@ struct ArrayIter : IteratorState
         *out = keep.take();
         return 1;
     }
+    int stepPair(VM& vm, JSValue* first, JSValue* second) override
+    {
+        if (kind != 2)
+            return -2;
+        // The element as the values' step gives it, with the index it is at.
+        const std::uint32_t i = index;
+        struct Kind
+        {
+            int& k;
+            ~Kind() { k = 2; }
+        } back{kind};
+        kind = 1;
+        const int r = step(vm, second);
+        if (r == 1)
+            *first = JSValue::boxNumber(double(i));
+        return r;
+    }
 };
 
 struct StringIter : IteratorState

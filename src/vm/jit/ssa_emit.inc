@@ -2714,6 +2714,18 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         ssaCondEdges(b, CNE);
         return true;
     }
+    case Op::IterNextPair: {
+        // A site that has only iterated arrays (`ssa::effects`): an array's state is an index, and it goes the general
+        // way; anything else leaves for the baseline code.
+        if (failed)
+            return false;
+        Label& bad = ssaExit(i);
+        loadValue(name_[in.b + 1u], RAX);
+        a_.cmp(RAX, R14);
+        a_.jcc(CB, bad);
+        ssaCondEdges(b, CAE);
+        return true;
+    }
     case Op::JNotPromise: case Op::JNotBuiltin:
         loadValue(name_[in.a], RAX);
         a_.movImm(RDX, op == Op::JNotPromise ? vm_.promiseCtor.bits : vm_.builtinFor(in.b).bits);
@@ -5446,6 +5458,8 @@ bool Baseline::ssaNative(std::uint32_t i)
     case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined: case Op::JHole:
     case Op::JNotCode: case Op::JNotCallee: case Op::JNotPromise: case Op::JNotBuiltin:
         return true;
+    case Op::IterNextPair:
+        return !failed;
     case Op::GenStart: case Op::Yield:
         return true;
     case Op::IterInit:

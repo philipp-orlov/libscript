@@ -996,7 +996,7 @@ void installMore(VM& vm)
     method(vm, objectCtorFn, "getOwnPropertyDescriptors", objectGetOwnPropertyDescriptors, 1);
     method(vm, objectCtorFn, "defineProperties", objectDefineProperties, 2);
     method(vm, objectCtorFn, "fromEntries", objectFromEntries, 1);
-    method(vm, objectCtorFn, "is", objectIs, 2);
+    method(vm, objectCtorFn, "is", objectIs, 2)->flags |= JSFunction::kLeaf;  // (`sameValue` is noexcept)
     method(vm, objectCtorFn, "hasOwn", objectHasOwn, 2);
     method(vm, objectCtorFn, "isExtensible", objectExtensibility, 1, reinterpret_cast<void*>(0));
     method(vm, objectCtorFn, "preventExtensions", objectExtensibility, 1, reinterpret_cast<void*>(1));

@@ -4278,9 +4278,22 @@ void Compiler::forInOf(const Node& n, bool isOf)
         emit(Op::IterInit, it, keys);
         fn_->top--;
     }
-    Label top, end;
+    // `for (const [k, v] of src)` where `src` is a map, a set or what their `entries()` give (`IterNextPair`): each pair
+    // into the two registers, without the array that would hold it; anything else takes the general way to them.
+    const Node& head = *n.a;
+    const bool pair = isOf && !n.isAsync && !noFuse_ && (n.varKind == VarKind::Let || n.varKind == VarKind::Const) &&
+                      head.kind == NK::ArrayPattern && head.list.size() == 2 && head.list[0]->kind == NK::Identifier &&
+                      head.list[1]->kind == NK::Identifier;
+    Label top, end, unpacked;
     bind(top);
-    const std::uint16_t v = temp();
+    const std::uint16_t v = pair ? temps(2) : temp();
+    if (pair) {
+        Label general;
+        emitFusedJump(Op::IterNextPair, v, it, general);
+        emitJump(Op::JHole, v, end);
+        jump(unpacked);
+        bind(general);
+    }
     if (n.isAsync) {
         emit(Op::AsyncIterNext, v, it);
         emit(Op::Await, v, v);
@@ -4298,6 +4311,17 @@ void Compiler::forInOf(const Node& n, bool isOf)
         fn_->tries.push_back(std::move(guard));
         loopGuard_ = true;
     }
+    if (pair) {
+        // The general way: the item taken apart as the pattern would, its two elements where the pair's go.
+        const std::uint16_t inner = fn_->top;
+        const std::uint16_t t = temps(2);
+        emit(Op::IterInit, t, v);
+        emit(Op::IterNext, v, t, 1);
+        emit(Op::IterNext, v + 1, t, 1);
+        emit(Op::IterClose, t, 0);
+        fn_->top = inner;
+        bind(unpacked);
+    }
     pushScope();
     const Node& left = *n.a;
     if (n.varKind != VarKind::None) {
@@ -4312,7 +4336,12 @@ void Compiler::forInOf(const Node& n, bool isOf)
                     emit(Op::NewBox, b.reg);
             }
         }
-        bindTarget(left, v, lexical, n.varKind);
+        if (pair) {
+            bindTarget(*left.list[0], v, lexical, n.varKind);
+            bindTarget(*left.list[1], std::uint16_t(v + 1), lexical, n.varKind);
+        } else {
+            bindTarget(left, v, lexical, n.varKind);
+        }
     } else {
         bindTarget(left, v, false, VarKind::None);
     }

@@ -513,6 +513,9 @@ struct JSFunction : JSObject
         kNative = 4,
         kTypedCtor = 8,   ///< a typed array's constructor (its kind + 1 in its native data): `new` gives it no `this`
         kBound = 16,      ///< made by `bind`: `instanceof` asks what it is bound to
+        /// A native that runs no script, throws no C++ exception, reads neither `VM::newTarget` nor `VM::nativeCallee` and
+        /// answers no cell: compiled code calls it straight, without `scriptVmJitNative` around it.
+        kLeaf = 32,
     };
     /// A promise's resolve or reject function has the number of its pair in the bits from here (`PromiseData::pairsUsed`).
     static constexpr unsigned kPairShift = 8;

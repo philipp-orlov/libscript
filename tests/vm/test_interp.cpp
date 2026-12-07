@@ -238,6 +238,10 @@ TEST(whereTheDynamicEngineDeviatesFromTheLanguage)
         const char* value;
     };
     const Expect expected[] = {
+        // `for (const [k, v] of map)` a pair at a time while the loop adds to the map and deletes from it, and with the map
+        // iterator's next replaced (the dynamic engine stops at the entries the map had and ignores the replaced next).
+        {"const out = []; const m = new Map([[1, 'a'], [2, 'b'], ['k', 3]]); function run() { const mm = new Map([[1, 1], [2, 2]]); for (const [k, v] of mm) { if (k < 5) mm.set(k + 2, v * 10); out.push(k + '=' + v); } for (const [k, v] of mm) mm.delete(k + 1); out.push([...mm.keys()].join()); const ip = Object.getPrototypeOf(new Map().entries()); const sn = ip.next; ip.next = function () { const r = sn.call(this); if (!r.done) r.value = ['w', r.value[1]]; return r; }; for (const [k, v] of m) out.push(k + v); ip.next = sn; } for (let r = 0; r < 300; r++) { out.length = 0; run(); } JSON.stringify(out)",
+         "[\"1=1\",\"2=2\",\"3=10\",\"4=20\",\"5=100\",\"6=200\",\"1,3,5\",\"wa\",\"wb\",\"w3\"]"},
         // `f(...src)` with the source spread as it is: a plain array, one with a hole, a string, a Set, a generator, a number
         // (not iterable); Array.prototype[Symbol.iterator] and the array iterator's next replaced and put back while the
         // site is hot (the dynamic engine spreads an array as made whatever they are); an array with its own iterator.

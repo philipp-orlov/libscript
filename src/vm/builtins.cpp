@@ -4955,10 +4955,10 @@ void VM::installBuiltins()
     setIntrinsic(&protos.number, np);
     release(toJSValue(np));
     JSFunction* numberCtorFn = constructor(*this, "Number", numberCtor, 1, np);
-    method(*this, numberCtorFn, "isInteger", numberIs, 1, reinterpret_cast<void*>(0));
-    method(*this, numberCtorFn, "isNaN", numberIs, 1, reinterpret_cast<void*>(1));
-    method(*this, numberCtorFn, "isFinite", numberIs, 1, reinterpret_cast<void*>(2));
-    method(*this, numberCtorFn, "isSafeInteger", numberIs, 1, reinterpret_cast<void*>(3));
+    method(*this, numberCtorFn, "isInteger", numberIs, 1, reinterpret_cast<void*>(0))->flags |= JSFunction::kLeaf;
+    method(*this, numberCtorFn, "isNaN", numberIs, 1, reinterpret_cast<void*>(1))->flags |= JSFunction::kLeaf;
+    method(*this, numberCtorFn, "isFinite", numberIs, 1, reinterpret_cast<void*>(2))->flags |= JSFunction::kLeaf;
+    method(*this, numberCtorFn, "isSafeInteger", numberIs, 1, reinterpret_cast<void*>(3))->flags |= JSFunction::kLeaf;
     value(*this, numberCtorFn, "MAX_SAFE_INTEGER", JSValue::boxNumber(9007199254740991.0), 0);
     value(*this, numberCtorFn, "MIN_SAFE_INTEGER", JSValue::boxNumber(-9007199254740991.0), 0);
     value(*this, numberCtorFn, "MAX_VALUE", JSValue::boxDouble(std::numeric_limits<double>::max()), 0);

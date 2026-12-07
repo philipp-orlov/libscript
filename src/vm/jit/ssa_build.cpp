@@ -54,6 +54,14 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     opt::Effects e = opt::effectsOf(code, i);
     const Ins& in = code.code[i];
     const Op op = in.opcode();
+    if (op == Op::IterNextPair) {
+        // Taken apart here only at a site that has never had a map's or a set's iterator (`kProfFailed`): an array's
+        // goes the general way, which writes nothing; anything else leaves (`ssaBranch`). Else the optimizing tier's.
+        if (i < code.prof.size() && (code.prof[i] & opt::kProfFailed))
+            e.ok = false;
+        e.wr.clear();
+        return e;
+    }
     if (op == Op::JNotCode) {
         e.rd.push_back(std::uint16_t(in.a + 1u));
         // One that leaves goes on in the baseline code at the call it guards: what that call reads is live here.

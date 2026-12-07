@@ -94,6 +94,8 @@ int inOperator(VM& vm, JSValue a, JSValue b);
 std::string describe(VM& vm, JSValue v);
 /// Whether iterating this array may skip the iterator protocol: it is a plain array and nothing changed how arrays iterate.
 bool arrayIterationIntact(VM& vm, JSValue v);
+/// Whether a plain array iterates as made: `Array.prototype[Symbol.iterator]` and the array iterator's `next` as they were.
+bool arrayIterationProtosIntact(VM& vm);
 /// Make `o` the wrapper object of the primitive `v` (which it counts), of class `cls`.
 void wrapPrimitive(VM& vm, JSObject* o, ObjClass cls, JSValue v);
 /// BigInt arithmetic; both operands are BigInts. Owned results, or the exception sentinel.

@@ -4885,6 +4885,28 @@ void Baseline::emit(std::uint32_t i)
         return;
     case Op::NewTarget: helperOp(i, &helperThunk<jitNewTarget>); return;
     case Op::CallSpread: callSpread(i, in); return;
+    case Op::IterNextPair: {
+        // The runtime steps a map's or a set's iterator a pair at a time (`jitIterNextPair`); anything else jumps to the
+        // general way, here in compiled code.
+        const std::uint32_t target = i + 1 + std::uint32_t(std::int32_t(in.jump16()));
+        sideDoor();
+        savePool(i);
+        Label fall;
+        a_.mov(RDI, R12);
+        a_.movImm(RSI, i);
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&helperThunk<jitIterNextPair>));
+        a_.callC(RAX);
+        a_.aluI32(7, RAX, 1);
+        a_.jcc(CE, fall);
+        a_.aluI32(7, RAX, 2);
+        a_.jcc(CNE, exception(i));
+        restorePool(i);
+        go(i, target);
+        a_.bind(fall);
+        restorePool(i);
+        afterGeneric(i);
+        return;
+    }
     case Op::IterNext: {
         // Along an array (its state is an index): in line.
         Label& bad = slow(i, &helperThunk<jitIterNext>);
@@ -7850,6 +7872,24 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.mov(RAX, R(base));
             a_.movImm(RCX, callee.bits);
             a_.cmp(RAX, RCX);
+#if !defined(_WIN32)
+            if (f->flags & JSFunction::kLeaf) {
+                // A leaf (`JSFunction::kLeaf`) known here: its function and data as constants. It neither allocates nor runs
+                // anything, so the frame's `pc` and the stack top need not be told.
+                Label other;
+                a_.jcc(CNE, other);
+                a_.mov(RDI, R12);
+                a_.mov(RSI, R(base + 1));
+                a_.lea(RDX, R(base + 2));
+                a_.movImm(RCX, argc);
+                a_.movImm(R8, reinterpret_cast<std::uint64_t>(f->rare()->nativeData));
+                a_.movImm(RAX, reinterpret_cast<std::uint64_t>(nat));
+                a_.callC(RAX);
+                a_.jmp(native);
+                a_.bind(other);
+                continue;
+            }
+#endif
             a_.jcc(CE, nativeBody);
         }
     }
@@ -8280,6 +8320,25 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.mov(mem(R13, kFramePc), RDI);
         a_.lea(RDI, R(code_->nregs));
         a_.mov(mem(R12, kVmStackTop), RDI);
+#if !defined(_WIN32)
+        {
+            // A leaf (`JSFunction::kLeaf`): its function called here, with what the trampoline would give it.
+            Label trampoline;
+            a_.testI32(mem(RAX, kFnFlags), JSFunction::kLeaf);
+            a_.jcc(CE, trampoline);
+            a_.mov(RCX, mem(RAX, kObjSlots));
+            a_.mov(RCX, mem(RCX, -16));
+            a_.mov(R8, mem(RCX, kRareData));
+            a_.mov(RAX, mem(RCX, kRareNative));
+            a_.mov(RDI, R12);
+            a_.mov(RSI, R(base + 1));
+            a_.lea(RDX, R(base + 2));
+            a_.movImm(RCX, argc);
+            a_.callC(RAX);
+            a_.jmp(native);
+            a_.bind(trampoline);
+        }
+#endif
         a_.mov(RDI, R12);
         a_.mov(RSI, RAX);
         a_.lea(RDX, R(base + 1));

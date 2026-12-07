@@ -364,6 +364,27 @@ struct TableIter : IteratorState
         }
         return 1;
     }
+    int stepPair(VM&, JSValue* first, JSValue* second) override
+    {
+        if (kind != 2)
+            return -2;
+        if (!isObject(table))
+            return 0;
+        TableState* t = tableOf(asObject(table));
+        const Entry_* e = t->after(last, &at);
+        if (!e) {
+            release(table);
+            table = JSValue::undefined();
+            return 0;
+        }
+        last = e->seq;
+        const JSValue v = t->isMap ? e->value : e->key;
+        retain(e->key);
+        retain(v);
+        *first = e->key;
+        *second = v;
+        return 1;
+    }
 };
 
 [[gnu::noinline, gnu::cold]] TableState* notATable(VM& vm, ObjClass cls)

@@ -438,6 +438,11 @@ bool arrayIterationIntact(VM& vm, JSValue v)
         vm.arrayRootShape = vm.rootShapeFor(vm.protos.array, 0)->id;
     if (a->h.shape != vm.arrayRootShape && a->findOwn(vm, vm.atoms.symIterator))
         return false;
+    return arrayIterationProtosIntact(vm);
+}
+
+bool arrayIterationProtosIntact(VM& vm)
+{
     if (vm.arrayIterationEpoch == vm.globalEpoch)
         return true;
     JSValue* it = vm.protos.array->findOwn(vm, vm.atoms.symIterator);

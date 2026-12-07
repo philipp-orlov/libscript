@@ -1784,6 +1784,18 @@ bool asyncGeneratorPristine(VM& vm, JSObject* o)
     return true;
 }
 
+/// The state of a native iterator of `[key, value]` pairs with its own `next`, whose pairs `IterNextPair` may take apart
+/// without making them (arrays iterate as made); null for any other.
+bi::IteratorState* pairIterator(VM& vm, JSValue iterator, JSValue next)
+{
+    if (!isFunction(next) || !isObject(iterator) || asObject(iterator)->cls() != ObjClass::Iterator)
+        return nullptr;
+    bi::IteratorState* st = bi::iteratorStateOf(asObject(iterator));
+    if (!st || st->family <= 0 || st->family >= 8 || next.bits != vm.origNativeNext[st->family].bits)
+        return nullptr;
+    return arrayIterationProtosIntact(vm) ? st : nullptr;
+}
+
 /// GetIterator(src): the iterator and its `next`, owned; false with an exception pending.
 bool iteratorOf(VM& vm, JSValue src, JSValue* iterator, JSValue* next)
 {
@@ -4008,6 +4020,31 @@ L_IterInit: {
     setReg<Def>(vm, R[ins->a], keep);
     NEXT();
 }
+L_IterNextPair: {
+    const std::uint32_t it = ins->b;
+    if (bi::IteratorState* st = pairIterator(vm, R[it], R[it + 1])) {
+        fr->pc = pc;
+        JSValue first = JSValue::undefined(), second = JSValue::undefined();
+        const int r = st->stepPair(vm, &first, &second);
+        if (r != -2) {
+            if (!code->prof.empty())
+                code->prof[std::size_t(pc - codeStart) - 1] |= opt::kProfFailed;  // pairs here: not the SSA tier's way
+            if (r <= 0) {
+                // Done, or the step failed: either way the iterator is not closed afterwards (as `IterNext`).
+                clearReg<Def>(R[it + 1]);
+                if (r < 0)
+                    FAIL();
+                COPY(ins->a, JSValue::hole());
+                NEXT();
+            }
+            SET(ins->a, first);
+            SET(ins->a + 1, second);
+            NEXT();
+        }
+    }
+    pc += ins->jump16();
+    NEXT();
+}
 L_IterNext: {
     const std::uint32_t it = ins->b;
     if (!R[it + 1].isInt32()) [[unlikely]] {
@@ -5205,6 +5242,33 @@ std::int64_t jitSpreadArgs(VM& vm, std::uint32_t index)
     spreadOverWindow(vm, window, list, n);
     vm.stackTop = std::max(vm.stackTop, window + n);  // the window may reach past this frame's registers
     return n;
+}
+
+int jitIterNextPair(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, true);
+    const Ins* ins = c.ins;
+    JSValue* R = c.R;
+    const std::uint32_t it = ins->b;
+    bi::IteratorState* st = pairIterator(vm, R[it], R[it + 1]);
+    if (!st)
+        return 2;
+    JSValue first = JSValue::undefined(), second = JSValue::undefined();
+    const int r = st->stepPair(vm, &first, &second);
+    if (r == -2)
+        return 2;
+    if (index < c.code->prof.size())
+        c.code->prof[index] |= opt::kProfFailed;
+    if (r <= 0) {
+        clearReg(vm, R[it + 1]);
+        if (r < 0)
+            return 0;
+        copyReg(vm, R[ins->a], JSValue::hole());
+        return 1;
+    }
+    setReg(vm, R[ins->a], first);
+    setReg(vm, R[ins->a + 1], second);
+    return 1;
 }
 
 int jitCallSpread(VM& vm, std::uint32_t index)

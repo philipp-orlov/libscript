@@ -204,3 +204,7 @@ OP(PromiseNew, "RN-")
 OP(PromiseSettle, "RRN")
 // JNotBuiltin jumps when the register is not the built-in function b names (0: `Promise.withResolvers`, as made).
 OP(JNotBuiltin, "RNJ")
+// IterNextPair a it ->slow: the next value of a native iterator of `[key, value]` pairs (a Map's entries, an array's), its
+// two elements in a and a+1 with no pair made; done, a hole in a. Any other iterator, or arrays that do not iterate as made
+// (the pair would be iterated to take it apart): to slow, with nothing done (`for (const [k, v] of x)`).
+OP(IterNextPair, "RRJ")

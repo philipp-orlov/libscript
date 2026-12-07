@@ -5022,7 +5022,7 @@ void VM::installBuiltins()
     method(*this, math, "min", mathMinMax, 2, nullptr);
     method(*this, math, "pow", mathPow, 2);
     method(*this, math, "atan2", mathAtan2, 2);
-    method(*this, math, "random", mathRandom, 0);
+    method(*this, math, "random", mathRandom, 0)->flags |= JSFunction::kLeaf;
     method(*this, math, "hypot", mathHypot, 2);
     method(*this, math, "imul", mathImul, 2);
     value(*this, math, "PI", JSValue::boxDouble(3.141592653589793), 0);
@@ -5050,7 +5050,7 @@ void VM::installBuiltins()
     {
         // The clock of `performance`; `Date` is installed with the rest at the end.
         JSObject* performance = newObject(objectProto);
-        method(*this, performance, "now", performanceNow, 0);
+        method(*this, performance, "now", performanceNow, 0)->flags |= JSFunction::kLeaf;
         Key key = internKey(std::string_view("performance"));
         globalObject->putOwn(*this, key, toJSValue(performance), attr::kWritable | attr::kConfigurable);
         detail::decRef(key);
@@ -5089,6 +5089,16 @@ bool readPropertyDescriptor(VM& vm, JSObject* d, PropDesc* out)
 bool mathUnaryIsSqrt(const void* data) noexcept
 {
     return data == reinterpret_cast<const void*>(mathSqrt);
+}
+
+FastNative arrayIsArrayNative() noexcept
+{
+    return arrayIsArray;
+}
+
+FastNative numberIsNative() noexcept
+{
+    return numberIs;
 }
 
 FastNative mathUnaryNative() noexcept

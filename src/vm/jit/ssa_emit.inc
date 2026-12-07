@@ -1481,6 +1481,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     ssaViewCall(i, view);
                 } else if (JSFunction* charCode = ssaCharCodeCallee(i)) {
                     ssaCharCode(i, charCode);
+                } else if (JSFunction* leaf = leafOf_[i]) {
+                    ssaLeafCall(i, leaf);
                 } else {
                     ssaGeneric(i, liveAfter[b][k]);
                 }
@@ -4153,6 +4155,217 @@ void Baseline::ssaMathCall(std::uint32_t i, JSFunction* f)
     defDouble();
 }
 
+/// A leaf native (`JSFunction::kLeaf`) the callee of call `i` is: a constant, a data property of the object a global
+/// names (`Number.isInteger`), or a method a read found on a prototype (`o.hasOwnProperty`).
+JSFunction* Baseline::ssaLeafCallee(std::uint32_t i, std::uint32_t callee)
+{
+    const Ins& in = code_->code[i];
+#if defined(_WIN32)
+    return nullptr;  // (the call below passes its arguments in the System V registers)
+#endif
+    if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c > kMostLeafArgs || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
+        return nullptr;
+    auto take = [&](JSValue v) -> JSFunction* {
+        if (!isFunction(v))
+            return nullptr;
+        auto* f = static_cast<JSFunction*>(asObject(v));
+        return (f->flags & JSFunction::kNative) && f->rare() && f->rare()->boundTarget.isUndefined() &&
+                       ((f->flags & JSFunction::kLeaf) || f->rare()->native == arrayIsArrayNative())
+                   ? f
+                   : nullptr;
+    };
+    if (callee != ssa::kNone && sval_[callee].isConst)
+        return take(JSValue::raw(sval_[callee].bits));
+    for (std::uint32_t j = i; j-- > 0;) {
+        if (code_->code[j].opcode() == Op::Cache)
+            continue;
+        const opt::Effects e = opt::effectsOf(*code_, j);
+        if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(in.b)) == e.wr.end())
+            continue;
+        const Ins& r = code_->code[j];
+        if (r.opcode() != Op::GetProp || r.a != in.b)
+            return nullptr;
+        // A method its cache found on a prototype, the same under each shape; else (an own property, `Number.isInteger`)
+        // the base's own data property.
+        JSValue fv = JSValue::undefined();
+        for (const ReadEntry& re : ssaReadEntries(j)) {
+            if (re.absent)
+                return nullptr;
+            const JSValue v = re.holder ? *re.holder->slotAt(re.index) : JSValue::undefined();
+            if (v.isUndefined() || (!fv.isUndefined() && v != fv)) {
+                fv = JSValue::undefined();
+                break;
+            }
+            fv = v;
+        }
+        if (fv.isUndefined()) {
+            const JSValue base = guessBefore(j, r.b);
+            if (!isObject(base))
+                return nullptr;
+            std::uint8_t attrs = 0;
+            JSValue* slot = asObject(base)->findOwn(vm_, code_->atoms[r.c], &attrs);
+            if (!slot || (attrs & attr::kAccessor))
+                return nullptr;
+            fv = *slot;
+        }
+        return take(fv);
+    }
+    return nullptr;
+}
+
+/// The call of `leafOf_`: the callee checked to be that function, then the function called here with the arguments
+/// boxed on the machine stack and only the live registers kept (a leaf runs no script and makes no cell, so neither the
+/// frame nor the stack top is told).
+void Baseline::ssaLeafCall(std::uint32_t i, JSFunction* f)
+{
+    const Ins& in = code_->code[i];
+    holdValue(toJSValue(f));
+    Label& bad = ssaExit(i);
+    const std::uint32_t vf = name_[in.b];
+    if (!(sval_[vf].isConst && sval_[vf].bits == toJSValue(f).bits)) {
+        loadValue(vf, RAX);
+        a_.movImm(RCX, toJSValue(f).bits);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, bad);
+    }
+    const FastNative nat = f->rare()->native;
+    const std::uint32_t a0 = in.c > 0 ? name_[in.b + 2u] : ssa::kNone;
+    auto answer = [&](bool b) {
+        a_.movImm(RAX, JSValue::boolean(b).bits);
+        ssaDef(i, kVBool | kVNotCell);
+    };
+    Label done;
+    if (nat == numberIsNative()) {
+        // Number.isInteger (0), isNaN (1), isFinite (2), isSafeInteger (3), of a number in xmm1; anything else is false.
+        const int mode = int(reinterpret_cast<std::intptr_t>(f->rare()->nativeData));
+        if (a0 == ssa::kNone || known(a0, kVInt))
+            return answer(a0 != ssa::kNone && mode != 1);
+        Label no, yes;
+        loadF64(a0, 1, &no);
+        switch (mode) {
+        case 1:
+            a_.ucomisd(1, 1);
+            a_.setccZx(CP, RAX);
+            break;
+        case 2:
+            a_.movaps(0, 1);
+            a_.subsd(0, 0);  // 0 when finite, NaN else
+            a_.ucomisd(0, 0);
+            a_.setccZx(CNP, RAX);
+            break;
+        default:
+            a_.truncsd(0, 1);
+            a_.subsd(0, 1);  // +-0 for a finite integer, NaN or not zero else
+            a_.movqFromX(RAX, 0);
+            a_.add(RAX, RAX);
+            a_.jcc(CNE, no);
+            if (mode == 3) {
+                a_.abssd(0, 1);
+                a_.movImm(RCX, 0x433FFFFFFFFFFFFFull);  // 2^53 - 1 as a double
+                a_.movqToX(1, RCX);
+                a_.ucomisd(1, 0);
+                a_.jcc(CB, no);
+            }
+            a_.jmp(yes);
+            break;
+        }
+        if (mode == 1 || mode == 2) {
+            a_.aluI32(1, RAX, std::int32_t(kFalse));
+            a_.jmp(done);
+        }
+        a_.bind(yes);
+        a_.movImm(RAX, JSValue::boolean(true).bits);
+        a_.jmp(done);
+        a_.bind(no);
+        a_.movImm(RAX, JSValue::boolean(false).bits);
+        a_.bind(done);
+        ssaDef(i, kVBool | kVNotCell);
+        return;
+    }
+    if (nat == arrayIsArrayNative()) {
+        // An array of any element kind is one; a proxy, or a function that may be one, leaves (the function there sees
+        // through it, or throws); anything else is not.
+        if (a0 == ssa::kNone || !mayBeCell(a0))
+            return answer(false);
+        Label no, plain;
+        loadValue(a0, RAX);
+        a_.test(RAX, R15);
+        a_.jcc(CNE, no);
+        a_.cmpI8(mem(RAX, kHdrKind), kObjectKind);
+        a_.jcc(CNE, no);
+        a_.movzx8(RCX, mem(RAX, kHdrCls));
+        a_.aluI32(4, RCX, kClassMask);
+        a_.aluI32(7, RCX, std::int32_t(ObjClass::Proxy));
+        a_.jcc(CE, bad);
+        a_.aluI32(7, RCX, std::int32_t(ObjClass::Function));
+        a_.jcc(CNE, plain);
+        a_.testI8(mem(RAX, kHdrFlags), cellflags::kHasRare);
+        a_.jcc(CNE, bad);
+        a_.bind(plain);
+        a_.aluI32(7, RCX, std::int32_t(ObjClass::Array));
+        a_.setccZx(CE, RAX);
+        a_.aluI32(1, RAX, std::int32_t(kFalse));
+        Label out;
+        a_.jmp(out);
+        a_.bind(no);
+        a_.movImm(RAX, JSValue::boolean(false).bits);
+        a_.bind(out);
+        ssaDef(i, kVBool | kVNotCell);
+        return;
+    }
+    const bool isSame = nat == objectIsNative() && in.c == 2;
+    if (isSame) {
+        // Object.is: the same bits are the same value; two int32s are the same only so. Else the function says.
+        const std::uint32_t a1 = name_[in.b + 3u];
+        if (known(a0, kVInt) && known(a1, kVInt)) {
+            loadI32(a0, RAX, nullptr);
+            loadI32(a1, RCX, nullptr);
+            a_.alu32(7, RAX, RCX);
+            a_.setccZx(CE, RAX);
+            a_.aluI32(1, RAX, std::int32_t(kFalse));
+            ssaDef(i, kVBool | kVNotCell);
+            return;
+        }
+        Label differ;
+        loadValue(a0, RAX);
+        loadValue(a1, RCX);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, differ);
+        a_.movImm(RAX, JSValue::boolean(true).bits);
+        a_.jmp(done);
+        a_.bind(differ);
+    }
+    const std::vector<int> keep = ssaLiveRegs();
+    ssaSaveRegs(keep);
+    const std::int32_t room = std::int32_t((8 * in.c + 15) & ~15u);
+    if (room)
+        a_.aluI(5, RSP, room);
+    for (std::uint32_t k = 0; k < in.c; ++k) {
+        const std::uint32_t v = name_[in.b + 2u + k];
+        if (v == ssa::kNone)
+            a_.movImm(RAX, JSValue::undefined().bits);
+        else
+            loadValue(v, RAX);
+        a_.mov(mem(RSP, std::int32_t(8 * k)), RAX);
+    }
+    const std::uint32_t self = name_[in.b + 1u];
+    if (self == ssa::kNone)
+        a_.movImm(RSI, JSValue::undefined().bits);
+    else
+        loadValue(self, RSI);
+    a_.mov(RDX, RSP);
+    a_.mov(RDI, R12);
+    a_.movImm(RCX, in.c);
+    a_.movImm(R8, reinterpret_cast<std::uint64_t>(f->rare()->nativeData));
+    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(f->rare()->native));
+    a_.callC(RAX);
+    if (room)
+        a_.aluI(0, RSP, room);
+    ssaRestoreRegs(keep);
+    a_.bind(done);
+    ssaDef(i, isSame || nat == numberIsNative() ? kVBool | kVNotCell : kVNotCell);
+}
+
 JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
 {
     const Ins& in = code_->code[i];
@@ -5417,7 +5630,7 @@ bool Baseline::ssaNative(std::uint32_t i)
     switch (op) {
     case Op::GetProp: return !ssaReadEntries(i).empty() || ssaLengthSite(i) || ssaStringProtoIndex(i) >= 0 || ssaColdRead(i);
     case Op::New: return !ssaNewArrayPlan(i).isUndefined() || ssaNewPlan(i, nullptr);
-    case Op::Call: return mathOf_[i] != nullptr || viewOf_[i] != nullptr || ssaCharCodeCallee(i) != nullptr;
+    case Op::Call: return mathOf_[i] != nullptr || viewOf_[i] != nullptr || ssaCharCodeCallee(i) != nullptr || leafOf_[i] != nullptr;
     case Op::PutProp: {
         // Under several shapes only a number is stored in place: a value that may be a cell needs every live value
         // owned first, which costs more than the template there (splay was 1.5% slower).
@@ -5568,6 +5781,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
     // The kind a value that is a base of typed elements has (the first place that says decides); calls of `Math`.
     mathOf_.assign(n_, nullptr);
     viewOf_.assign(n_, nullptr);
+    leafOf_.assign(n_, nullptr);
     for (std::uint32_t b = 1; b < nb; ++b) {
         const ssa::Block& bl = g.blocks[b];
         if (!bl.reached)
@@ -5585,6 +5799,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             if (op == Op::Call) {
                 mathOf_[i] = ssaMathCallee(i, names[in.b]);
                 viewOf_[i] = mathOf_[i] ? nullptr : ssaViewCallee(i);
+                leafOf_[i] = mathOf_[i] || viewOf_[i] ? nullptr : ssaLeafCallee(i, names[in.b]);
             }
             if (op == Op::Mov) {
                 names[in.a] = names[in.b];
@@ -7299,7 +7514,7 @@ bool Baseline::ssaElemQuiet(std::uint32_t i) const
 /// right after the call (exit kind 6 goes on after it in the baseline code).
 bool Baseline::ssaSpecCall(std::uint32_t i)
 {
-    if (ssaOn_ < 2 || i >= code_->prof.size() || code_->code[i].opcode() != Op::Call || mathOf_[i] || viewOf_[i] ||
+    if (ssaOn_ < 2 || i >= code_->prof.size() || code_->code[i].opcode() != Op::Call || mathOf_[i] || viewOf_[i] || leafOf_[i] ||
         ssaCharCodeCallee(i) || (code_->prof[i] & (opt::kProfFailed | opt::kProfNoSpec)))
         return false;
     const std::uint8_t p = code_->prof[i] & 11;

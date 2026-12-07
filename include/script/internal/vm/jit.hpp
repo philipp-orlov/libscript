@@ -65,6 +65,11 @@ struct Tier1Code
 /// call back for each element, builtins_array.cpp), for a call with `argc` arguments; null when `method` is not one.
 JSFunction* arrayScriptLoop(VM& vm, JSValue method, unsigned argc);
 FastNative mathUnaryNative() noexcept;
+/// `Number.isInteger`/`isNaN`/`isFinite`/`isSafeInteger` (data 0 to 3) and `Object.is`: compiled code answers them itself.
+FastNative numberIsNative() noexcept;
+FastNative objectIsNative() noexcept;
+/// `Array.isArray`: compiled code answers it itself (it is no leaf: a revoked proxy throws).
+FastNative arrayIsArrayNative() noexcept;
 /// The functions of `Math` the SSA tier does itself (`Unary`: any other of one double).
 enum class MathOp : std::uint8_t { None, Unary, Floor, Ceil, Trunc, Round, Sqrt, Abs, Fround, Min, Max, Imul };
 MathOp mathOp(FastNative native, const void* data) noexcept;

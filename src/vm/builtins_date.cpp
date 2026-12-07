@@ -328,7 +328,7 @@ void installDate(VM& vm)
 {
     JSObject* proto = vm.newObject(vm.protos.object);
     JSFunction* ctor = constructor(vm, "Date", dateCtor, 7, proto);
-    method(vm, ctor, "now", dateNowFn, 0);
+    method(vm, ctor, "now", dateNowFn, 0)->flags |= JSFunction::kLeaf;
     method(vm, ctor, "parse", dateParse, 1);
     method(vm, ctor, "UTC", dateUTC, 7);
     method(vm, proto, "getTime", dateGetTime, 0);

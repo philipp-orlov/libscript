@@ -1138,6 +1138,10 @@ FastNative stringCodePointNative() noexcept
 {
     return bi::stringCodePointAt;
 }
+FastNative objectIsNative() noexcept
+{
+    return bi::objectIs;
+}
 }  // namespace vm
 }  // namespace internal
 }  // namespace script

@@ -3,6 +3,7 @@
 
 // Symbol, the iterator protocol's prototypes, array and string iterators, and the generator prototype.
 #include <cmath>
+#include <utility>
 
 #include "base/utf16.hpp"
 
@@ -349,16 +350,14 @@ NATIVE(symbolFor)
     if (text.isException())
         return text;
     Handle keep = Handle::adopt(text);
-    const String name(asString(text)->text());
-    auto it = vm.symbolRegistry.find(name);
-    if (it != vm.symbolRegistry.end()) {
-        retain(JSValue::cell(it->second));
-        return JSValue::cell(it->second);
+    const StringView name = asString(text)->text();
+    if (Key found = vm.registeredSymbol(name)) {
+        retain(JSValue::cell(found));
+        return JSValue::cell(found);
     }
-    JSValue made = vm.newSymbol(StringView(name), true);
+    JSValue made = vm.newSymbol(name, true);
     static_cast<dyn::SymbolCell*>(made.asCell())->registered = true;
-    retain(made);  // the registry's own
-    vm.symbolRegistry.emplace(name, static_cast<Key>(made.asCell()));
+    vm.registerSymbol(static_cast<Key>(made.asCell()));
     return made;
 }
 
@@ -485,6 +484,88 @@ void installSymbolAndIterators(VM& vm)
 }
 
 }  // namespace bi
+
+Key VM::registeredSymbol(StringView name) const noexcept
+{
+    if (!symbolsRegistered)
+        return nullptr;
+    const std::size_t mask = symbolRegistry.size() - 1;
+    for (std::size_t i = hashString(name) & mask;; i = (i + 1) & mask) {
+        Key k = symbolRegistry[i];
+        if (!k)
+            return nullptr;
+        if (StringView(static_cast<dyn::SymbolCell*>(k)->description) == name)
+            return k;
+    }
+}
+
+namespace {
+
+void placeSymbol(Vec<Key>& table, Key symbol) noexcept
+{
+    const std::size_t mask = table.size() - 1;
+    std::size_t i = hashString(StringView(static_cast<dyn::SymbolCell*>(symbol)->description)) & mask;
+    while (table[i])
+        i = (i + 1) & mask;
+    table[i] = symbol;
+}
+
+/// `table` again at `slots` slots (a power of two), with the same symbols.
+void rehashSymbols(Vec<Key>& table, std::size_t slots)
+{
+    Vec<Key> fresh(slots, nullptr);
+    for (Key k : table)
+        if (k)
+            placeSymbol(fresh, k);
+    table.swap(fresh);
+}
+
+}  // namespace
+
+void VM::registerSymbol(Key symbol)
+{
+    // At most half full.
+    if (std::size_t(symbolsRegistered + 1) * 2 > symbolRegistry.size())
+        rehashSymbols(symbolRegistry, symbolRegistry.empty() ? 16 : symbolRegistry.size() * 2);
+    retain(JSValue::cell(symbol));  // the registry's own
+    placeSymbol(symbolRegistry, symbol);
+    ++symbolsRegistered;
+}
+
+void VM::sweepSymbolRegistry() noexcept
+{
+    if (!symbolsRegistered)
+        return;
+    std::uint32_t dropped = 0;
+    for (Key& k : symbolRegistry) {
+        if (k && k->rc <= 1) {
+            static_cast<dyn::SymbolCell*>(k)->registered = false;
+            detail::decRef(std::exchange(k, nullptr));
+            ++dropped;
+        }
+    }
+    if (!dropped)
+        return;
+    symbolsRegistered -= dropped;
+    // The holes break the probe chains: place the rest again, in a table a quarter to a half full (16 slots at least).
+    std::size_t slots = 16;
+    while (slots < std::size_t(symbolsRegistered) * 4)
+        slots *= 2;
+    try {
+        rehashSymbols(symbolRegistry, slots);
+    } catch (...) {
+        // No memory for a new table: place them again in this one, from the front.
+        std::size_t n = 0;
+        for (Key& k : symbolRegistry)
+            if (k)
+                symbolRegistry[n++] = std::exchange(k, nullptr);
+        for (std::size_t i = 0; i < n; ++i) {
+            Key k = std::exchange(symbolRegistry[i], nullptr);
+            placeSymbol(symbolRegistry, k);
+        }
+    }
+}
+
 }  // namespace vm
 }  // namespace internal
 }  // namespace script

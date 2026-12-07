@@ -164,8 +164,6 @@ TEST(churnJson)
 
 TEST(churnSymbols)
 {
-    if (disabledUntil("L13"))
-        return;
     churn("symbols", "var s = 0; for (var i = 0; i < 5000; i++) { var o = {}; var y = Symbol('s' + i); o[y] = 1; s += o[y];"
                      " s += Symbol.for('g' + r + '_' + i) === Symbol.for('g' + r + '_' + i) ? 1 : 0; } return s;");
 }

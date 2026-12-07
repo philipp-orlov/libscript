@@ -1520,9 +1520,14 @@ NATIVE(arraySlice)
     if (!relativeIndex(vm, arg(args, argc, 0), a->length, 0, &from) || !relativeIndex(vm, arg(args, argc, 1), a->length, a->length, &to))
         return JSValue::exception();
     const std::uint32_t count = to > from ? std::uint32_t(to - from) : 0;
+    // A `valueOf` of the second argument may have shortened the array (and given back its buffer): copy what is still
+    // there; the rest of the result is holes, as for any index the source no longer has.
+    const std::uint32_t have = from < a->length ? std::min<std::uint32_t>(count, a->length - std::uint32_t(from)) : 0;
     JSArray* out = vm.newArray(vm.protos.array, 0, count);
     Handle keep = Handle::adopt(toJSValue(out));
-    out->appendRange(vm, a, std::uint32_t(from), count);
+    out->appendRange(vm, a, std::uint32_t(from), have);
+    if (have < count)
+        out->resize(vm, count);
     return keep.take();
 }
 
@@ -1533,18 +1538,22 @@ NATIVE(arraySpliceImpl)
     if (!a)
         return JSValue::exception();
     std::int64_t start, count;
-    if (!relativeIndex(vm, arg(args, argc, 0), a->length, 0, &start))
+    const std::uint32_t length = a->length;
+    if (!relativeIndex(vm, arg(args, argc, 0), length, 0, &start))
         return JSValue::exception();
-    if (argc == 0) {
+    double d = 0;
+    if (argc >= 2 && !toNumber(vm, args[1], &d))
+        return JSValue::exception();
+    // A `valueOf` that shortened the array (and maybe gave back its buffer): the length read first is the one that
+    // counts, as it does for the language, and what went is holes.
+    if (a->length < length)
+        a->resize(vm, length);
+    if (argc == 0)
         count = 0;
-    } else if (argc == 1) {
+    else if (argc == 1)
         count = a->length - start;
-    } else {
-        double d;
-        if (!toNumber(vm, args[1], &d))
-            return JSValue::exception();
+    else
         count = std::int64_t(std::min(std::max(d != d ? 0 : std::trunc(d), 0.0), double(a->length - start)));
-    }
     JSArray* removed = vm.newArray(vm.protos.array);
     Handle keep = Handle::adopt(toJSValue(removed));
     removed->appendRange(vm, a, std::uint32_t(start), std::uint32_t(count));

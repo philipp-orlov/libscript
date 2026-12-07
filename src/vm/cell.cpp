@@ -1618,9 +1618,11 @@ void VM::releaseRoots() noexcept
     for (JSValue& p : rejectedUnhandled)
         release(p);
     rejectedUnhandled.clear();
-    for (auto& entry : symbolRegistry)
-        detail::decRef(entry.second);
-    symbolRegistry.clear();
+    for (Key& k : symbolRegistry)
+        if (k)
+            detail::decRef(std::exchange(k, nullptr));
+    Vec<Key>().swap(symbolRegistry);
+    symbolsRegistered = 0;
     for (Key* k : {&atoms.length, &atoms.prototype, &atoms.constructor, &atoms.name, &atoms.value, &atoms.toString_, &atoms.valueOf_, &atoms.done, &atoms.next,
                    &atoms.symIterator, &atoms.symAsyncIterator, &atoms.symToPrimitive, &atoms.symToStringTag,
                    &atoms.symHasInstance, &atoms.symSpecies, &atoms.lastIndex, &atoms.index, &atoms.input,

@@ -714,7 +714,15 @@ struct VM : EngineRuntime
     Key internKey(StringView text);
     /// A new symbol, owned. `registry` symbols are what `Symbol.for` makes.
     JSValue newSymbol(StringView description, bool hasDescription);
-    std::map<String, Key> symbolRegistry;  ///< each holds a count
+    /// What `Symbol.for` made, found by description: open addressing over a power-of-two table, null for a free slot. Each
+    /// holds a count; after a collection the ones nothing else holds go (`sweepSymbolRegistry`): nobody can tell.
+    Vec<Key> symbolRegistry;
+    std::uint32_t symbolsRegistered = 0;
+    /// The symbol `Symbol.for(name)` made, or null.
+    Key registeredSymbol(StringView name) const noexcept;
+    /// Adds `symbol` (its description is the name), taking a count.
+    void registerSymbol(Key symbol);
+    void sweepSymbolRegistry() noexcept;
 
     // ---- generators (interp.cpp) ----
     /// What a generator function's call makes: an object holding the registers of the call. Owned.

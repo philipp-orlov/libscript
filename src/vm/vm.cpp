@@ -233,6 +233,7 @@ VM::~VM()
 
 void VM::afterCollect() noexcept
 {
+    sweepSymbolRegistry();
     heap.trim();
 }
 

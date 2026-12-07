@@ -480,6 +480,15 @@ TEST(arrayMethodsSurviveCallbacksThatShrinkTheArray)
                       "sortShrunk.js")
                  .toString(),
              std::string("64:1:64"));
+    // Arguments whose `valueOf` shortens the array: what is copied or removed is held to the length it has then.
+    CHECK_EQ(ctx.eval("var a = []; for (var i = 0; i < 100; i++) a.push({}); var r = a.slice(0, { valueOf() { a.length = 0; return 100; } });"
+                      "r.length + ':' + (0 in r)", "sliceShrunk.js")
+                 .toString(),
+             std::string("100:false"));
+    CHECK_EQ(ctx.eval("var a = []; for (var i = 0; i < 100; i++) a.push({}); var r = a.splice(90, { valueOf() { a.length = 0; return 5; } }, 1);"
+                      "r.length + ':' + a.length", "spliceShrunk.js")
+                 .toString(),
+             std::string("5:96"));
     CHECK_EQ(ctx.eval("var a = [3, 1, 2]; a.sort(function (x, y) { return x - y; }); a.join(',')", "sorted.js")
                  .toString(),
              std::string("1,2,3"));

@@ -151,7 +151,7 @@ struct Shape
 {
     enum Flags : std::uint8_t
     {
-        kDictionary = 1,  ///< private to one object; inline caches never cache it
+        kDictionary = 1,  ///< a dictionary's: inline caches never cache it unless `kCachedDict` (private to one object then)
         kHasTable = 2,    ///< `table` and `lookup` are built
         kRoot = 4,
         /// Property 2 is `prototype`, a data property: `new` of a function of this shape reads it there. Shapes grown from
@@ -162,6 +162,9 @@ struct Shape
         kCachedDict = 16,
         kIndexNames = 64,  ///< one of its names is an array index
         kOwnRoot = 32,  ///< the root of one object's own tree (`VM::ownTree`): no other object gets it
+        /// The dictionary shape of every object of one root that is a dictionary no cache holds (`VM::sharedDictShape`):
+        /// such an object needs no id of its own, so becoming a dictionary spends none. Freed with its root.
+        kSharedDict = 128,
     };
 
     std::uint32_t id = 0;
@@ -188,6 +191,7 @@ struct Shape
     std::uint32_t auxIds[4] = {};
     static constexpr int auxIndex(std::uint8_t aux) noexcept { return aux == 3 ? 0 : aux == 8 ? 1 : aux == 16 ? 2 : aux == 24 ? 3 : -1; }
     std::uint64_t keyBits = 0;  ///< a bit per key hash: a clear bit means absent
+    Shape* dictShape = nullptr;  ///< a root's: its `kSharedDict` shape, once one of its objects became a dictionary
     LeanVec<Transition> transitions;
     std::unique_ptr<IndexTable> transitionIndex;  ///< past `kScanLimit` transitions (few shapes have that many)
     /// One entry per property, in order, and their index by key: made on the first lookup of a shape past `kScanLimit`. A

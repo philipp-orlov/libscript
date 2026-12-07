@@ -352,7 +352,8 @@ void destroyObjectStorage(VM& vm, JSObject* o) noexcept
     if (o->slots)
         vm.freePayload(o->slotsHeader(), sizeof(SlotsHeader) + 8u * o->slotsHeader()->capacity);
     if (dictionary && !vm.tearingDown)
-        vm.freeShape(vm.shapeById(o->h.shape));
+        if (Shape* s = vm.shapeById(o->h.shape); !(s->flags & Shape::kSharedDict))
+            vm.freeShape(s);  // a cached dictionary's own (the shared one goes with its root)
 }
 
 void VM::destroyNow(CellPtr cell) noexcept

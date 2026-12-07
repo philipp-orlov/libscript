@@ -165,9 +165,9 @@ back at the next collection.
 ## The compilers' memory
 
 The JavaScript parser's nodes are carved from 128 KiB blocks of a pool of their
-own (`compilePool`, `src/dyn/ast.cpp`): mappings, not memory of the general
+own (`compilePool`, `src/core/payload.cpp`): mappings, not memory of the general
 allocator. The tree of a large program goes back whole, the pool keeps at most
-32 MiB of idle mappings for the next compile, and the rest go back to the
+16 MiB of idle mappings for the next compile, and the rest go back to the
 system. (Blocks from `malloc` left the freed tree inside the allocator for
 good: 100 to 170 MiB after the largest JetStream programs.)
 
@@ -289,6 +289,31 @@ does not touch a reference count, so turning the JIT on changes nothing about
 the numbers above.
 
 ## Over a long run
+
+Some budgets of the engine are counted, not sized, and `stats()` reports them so
+that a host can watch them over months:
+
+- **Shape ids** (`shapeIdsUsed`, `shapeIdsRetired`, `shapeIdsLimit`,
+  `shapesAlive`). An id is 23 bits of index and 9 of generation; a freed id
+  comes back with its generation raised, and an index that has used all 512
+  generations is retired. Dictionary objects (after a `delete`, past 512
+  properties) share one shape per prototype and spend no id; only a
+  dictionary that is read often enough to be cached (`cacheDictionary`) gets
+  one, and at most 16,384 of those are alive at once. Free ids are taken in
+  the order they came back, so wear is spread over all indexes. A program
+  that makes a new class or a new property name forever still spends ids:
+  `shapeIdsRetired` climbing steadily is the sign.
+- **Compiled code** (`nativeCodeBytes`, `codeHoleBytes`, `codeLostBytes`,
+  `codeRetiredBytes`). Optimized code that was replaced is freed the next time
+  the host is entered with no script frame live; a hole in the code region
+  that covers whole pages gives them back to the system.
+- **Pools and tables** (`payloadMappedBytes`, `payloadRetainedBytes`,
+  `tableBytes`): what the buffer pool holds and what it keeps idle, and the
+  capacity of the collector's and the scheduler's own tables.
+
+`tests/core/test_churn.cpp` makes something new every round (names, classes,
+code, regular expressions, symbols, sizes) and checks that all of the above
+stay flat once the program has warmed up.
 
 `bench/soak_mixed.cpp` is the long run itself (`-DSCRIPT_BUILD_BENCHMARKS=ON`,
 `SCRIPT_SOAK_SECONDS=86400`): one context per thread in each language, bursts,

@@ -22,6 +22,22 @@ struct CodeSpan
     explicit operator bool() const noexcept { return rx != nullptr; }
 };
 
+/// The most code (bytes, all contexts together) the compiler that runs on this thread may leave in use, 0 for no limit:
+/// each compile sets it from its context's `JitOptions::codeCacheLimit` (`CodeLimit`), and `allocateCode` keeps to it.
+inline thread_local std::size_t codeLimit = 0;
+/// Set while one compile runs; the previous limit comes back after it.
+struct CodeLimit
+{
+    std::size_t saved;
+    explicit CodeLimit(std::size_t bytes) noexcept : saved(codeLimit) { codeLimit = bytes; }
+    ~CodeLimit() { codeLimit = saved; }
+    CodeLimit(const CodeLimit&) = delete;
+    CodeLimit& operator=(const CodeLimit&) = delete;
+};
+/// Whether the last `allocateCode` on this thread was refused for lack of room (the limit, or the region full): such a
+/// compile is not refused for good, and is tried again later. Reading it clears it.
+bool codeRoomRefused() noexcept;
+
 /// Space for `bytes` of code, or an empty span when the region is full or this host cannot make one.
 CodeSpan allocateCode(std::size_t bytes) noexcept;
 void releaseCode(const CodeSpan& span) noexcept;
@@ -34,6 +50,15 @@ void patchJump(std::uint8_t* at, const std::uint8_t* to) noexcept;
 void commitCode(const CodeSpan& span, const void* code, std::size_t bytes) noexcept;
 /// Bytes of code space in use.
 std::size_t codeInUse() noexcept;
+
+struct CodeRegionStats
+{
+    std::size_t used = 0;       ///< bytes of code in use
+    std::size_t holes = 0;      ///< free bytes between pieces in use (their whole pages given back to the system)
+    std::size_t lost = 0;       ///< freed bytes not remembered (the table of free ranges was full)
+    std::size_t highWater = 0;  ///< the end of the last piece in use
+};
+CodeRegionStats codeRegionStats() noexcept;
 
 }  // namespace jit
 }  // namespace vm

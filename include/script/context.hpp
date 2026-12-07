@@ -286,6 +286,17 @@ public:
         std::uint64_t methodsCompiled = 0;  ///< methods the jit turned into native code
         std::uint64_t nativeCodeBytes = 0;
         std::uint64_t pendingJobs = 0;      ///< queued promise reactions
+        // For a process that runs for months: what must stay flat once the program's working set is reached.
+        std::uint64_t shapesAlive = 0;      ///< vm core: shapes in use
+        std::uint64_t shapeIdsUsed = 0;     ///< vm core: shape ids ever handed out (an id comes back to be used again)
+        std::uint64_t shapeIdsRetired = 0;  ///< vm core: ids worn out and not to be used again
+        std::uint64_t shapeIdsLimit = 0;    ///< vm core: ids there is room for
+        std::uint64_t codeHoleBytes = 0;    ///< vm core: free bytes between compiled functions (pages given back)
+        std::uint64_t codeLostBytes = 0;    ///< vm core: freed code space not remembered
+        std::uint64_t codeRetiredBytes = 0; ///< vm core: optimized code no longer run and not yet freed
+        std::uint64_t payloadMappedBytes = 0;    ///< out-of-line storage pool, process-wide: mapped
+        std::uint64_t payloadRetainedBytes = 0;  ///< ... of which idle
+        std::uint64_t tableBytes = 0;       ///< vm core: the collector's and scheduler's own tables (capacity, not use)
     };
 
     Context();

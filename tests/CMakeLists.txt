@@ -16,7 +16,7 @@ function(script_test_suites group)
     endforeach()
 endfunction()
 
-script_test_suites(core value languages steady_state limits)
+script_test_suites(core value languages steady_state limits churn codelimit)
 if(SCRIPT_VM)
     script_test_suites(vm value cell shape object property array function validity convert interp)
 endif()

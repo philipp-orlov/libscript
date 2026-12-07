@@ -290,6 +290,18 @@ struct VM : EngineRuntime
         }
         scanZct();
     }
+    /// Back at the host with no frame left: what no frame can be in any more goes (`scanAtHost`, retired optimized code).
+    void atHost() noexcept
+    {
+        if (deferred)
+            scanAtHost();
+        if (!retiredCode_.empty()) [[unlikely]]
+            releaseRetiredCode();
+    }
+    /// A block whose optimized code was replaced or taken out of use: the old code is freed at the next `atHost`.
+    void noteRetiredCode(CodeBlock* code) noexcept;
+    /// Bytes of optimized code taken out of use and not yet freed.
+    std::size_t retiredCodeBytes() const noexcept;
     /// The `gc` word of a cell in the zero-count table. A collection rewrites the word of every cell it looks at, and
     /// leaves 0 behind; it never runs with cells in the table.
     static constexpr std::uint32_t kInZct = 1;
@@ -357,6 +369,8 @@ struct VM : EngineRuntime
     bool prototypeAt2(const JSObject* f) const noexcept;
     Shape* newShape();
     void freeShape(Shape* shape) noexcept;
+    /// The shape of a dictionary no cache holds, with prototype `proto` and `aux` inline slots: one for all such objects.
+    Shape* sharedDictShape(JSObject* proto, std::uint8_t aux);
     /// The root of the tree for objects with this prototype (null for none); made on first use, and it holds a count of
     /// the prototype.
     Shape* rootShapeFor(JSObject* proto, std::uint8_t aux);
@@ -364,7 +378,10 @@ struct VM : EngineRuntime
     std::uint32_t maxShapes = kDefaultMaxShapes;
     /// Dictionary shapes inline caches were let hold: their ids are never reused, so there is a budget.
     std::uint32_t cachedDictionaries = 0;
-    std::uint32_t shapesAlive() const noexcept { return shapeCount_ - std::uint32_t(freeShapeIds_.size()) - retiredShapes_ - 1; }
+    std::uint32_t shapesAlive() const noexcept
+    {
+        return shapeCount_ - std::uint32_t(freeShapeIds_.size() - freeShapeHead_) - retiredShapes_ - 1;
+    }
     /// Free the shapes of a prototype that is gone and of everything inherited from it. Their ids stay taken: native code and
     /// inline caches may still name one, and must never meet another shape under it.
     void retireShapeTree(Shape* root) noexcept;
@@ -992,13 +1009,19 @@ private:
     std::uint32_t shapeCount_ = 1;  ///< id 0 is "no shape"
     std::uint32_t retiredShapes_ = 0;
     std::uint32_t shapeCommitted_ = 0;
+    /// Ids of shapes that are gone, taken oldest first (`freeShapeHead_` is the next): an index is used again only after
+    /// every other free one has been, so the ids of an index (`kShapeIndexBits` past it) wear out as late as they can.
     Vec<std::uint32_t> freeShapeIds_;
+    std::size_t freeShapeHead_ = 0;
     Shape* nullRoot_ = nullptr;
     void* shapeRegionBase_ = nullptr;
     std::size_t shapeRegionBytes_ = 0;
     void destroyShape(Shape* shape) noexcept;
 
     Vec<CellPtr> pending_;
+    /// Uids of blocks with optimized code no longer in use (`noteRetiredCode`); a block that dies first is not found.
+    Vec<std::uint64_t> retiredCode_;
+    void releaseRetiredCode() noexcept;
     bool destroying_ = false;
     /// `Options::freeBudget`: cells whose count reached zero, left for later. While there are any, the cell budget is 0,
     /// so every allocation (compiled code's too) goes through `allocCell`, which frees some of them first.
@@ -1058,6 +1081,12 @@ public:
     }
     /// The young cells, which are not counted yet: how many, and their bytes.
     void youngLive(std::size_t& cells, std::size_t& bytes) const noexcept;
+    /// Figures for `Context::stats` (shape ids, the capacity of the collector's and scheduler's tables).
+    struct MemoryFigures
+    {
+        std::uint64_t shapesAlive, shapeIdsUsed, shapeIdsRetired, shapeIdsLimit, codeRetiredBytes, tableBytes;
+    };
+    MemoryFigures memoryFigures() const noexcept;
     /// Whether the cell with header `h` is young. Only while the list holds any: a collection, which runs with none, writes
     /// the `gc` word of every cell it looks at.
     bool youngHeader(const CellHeader* h) const noexcept { return youngTop_ != youngBase_ && (h->gc & kYoungGc); }

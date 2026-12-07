@@ -1577,9 +1577,11 @@ const Code* nativeOf(const Program& program, std::size_t ahead)
     std::lock_guard<std::mutex> hold(compileLock);
     if (NativeMatcher* m = program.native.load(std::memory_order_acquire))
         return static_cast<const Code*>(m);
+    (void)codeRoomRefused();
     Code* made = Compiler(program).compile();
     if (!made) {
-        program.heat.store(kNoNative, std::memory_order_relaxed);
+        // No room now (the code limit): tried again after as much work again; anything else is for good.
+        program.heat.store(codeRoomRefused() ? 0 : kNoNative, std::memory_order_relaxed);
         return nullptr;
     }
     program.native.store(made, std::memory_order_release);

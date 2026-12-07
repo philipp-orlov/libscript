@@ -15,6 +15,7 @@
 #include "script/internal/context.hpp"
 #if SCRIPT_VM
 #include "script/internal/vm/host.hpp"
+#include "../vm/jit/code_region.hpp"
 #endif
 
 #if SCRIPT_ENGINE_TYPED
@@ -2489,8 +2490,24 @@ Context::Stats Context::stats() const
         vm->youngLive(cells, bytes);  // counted when they live on
         out.liveObjects += cells;
         out.heapBytes += bytes;
+        const vm::VM::MemoryFigures f = vm->memoryFigures();
+        out.shapesAlive = f.shapesAlive;
+        out.shapeIdsUsed = f.shapeIdsUsed;
+        out.shapeIdsRetired = f.shapeIdsRetired;
+        out.shapeIdsLimit = f.shapeIdsLimit;
+        out.codeRetiredBytes = f.codeRetiredBytes;
+        out.tableBytes = f.tableBytes;
+        const vm::jit::CodeRegionStats code = vm::jit::codeRegionStats();
+        out.codeHoleBytes = code.holes;
+        out.codeLostBytes = code.lost;
+        out.nativeCodeBytes += code.used;  // (process-wide: the region is shared by every context)
     }
 #endif
+    {
+        const mem::Stats ps = payloadPool().stats();
+        out.payloadMappedBytes = ps.mappedBytes;
+        out.payloadRetainedBytes = ps.retainedBytes;
+    }
     out.totalAllocated = impl_->totalAllocated;
     out.gcRuns = impl_->gcRuns;
     out.gcFreed = impl_->gcFreed;
@@ -2499,7 +2516,7 @@ Context::Stats Context::stats() const
     if (typed::Runtime* rt = impl_->typedIfAny()) {
         out.assemblies = rt->assemblies.size();
         out.methodsCompiled = rt->jit ? rt->jit->compiledCount() : 0;
-        out.nativeCodeBytes = rt->jit ? rt->jit->codeBytes() : 0;
+        out.nativeCodeBytes += rt->jit ? rt->jit->codeBytes() : 0;
     }
 #endif
 #if SCRIPT_ENGINE_DYNAMIC

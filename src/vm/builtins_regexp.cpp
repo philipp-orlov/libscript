@@ -14,6 +14,7 @@
 #include "base/utf16.hpp"
 
 #include "builtins_util.hpp"
+#include "jit/code_region.hpp"
 #include "jit/regexp_jit.hpp"
 
 namespace script {
@@ -66,7 +67,10 @@ static_assert(sizeof(RegExpData) <= JSObject::kRegExpStateBytes && alignof(RegEx
 /// `regex::exec`, natively where the context lets code be compiled.
 bool execProgram(VM& vm, const regex::Program& program, StringView s, std::size_t start, regex::Matcher& matcher)
 {
-    return vm.tier1Threshold ? jit::regexExec(program, s, start, matcher) : regex::exec(program, s, start, matcher);
+    if (!vm.tier1Threshold)
+        return regex::exec(program, s, start, matcher);
+    const jit::CodeLimit within(vm.ctx.options.jit.codeCacheLimit);
+    return jit::regexExec(program, s, start, matcher);
 }
 
 /// What matches run in: its registers are read before anything else can match. Shared, since a literal in a loop makes a

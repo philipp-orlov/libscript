@@ -178,3 +178,38 @@ TEST(aShapeWithManyTransitionsFindsEachOfThem)
         CHECK(root->findTransition(keys[i], attr::kWritable) == nullptr);
     }
 }
+TEST(dictionariesOfOnePrototypeShareOneShapeAndSpendNoId)
+{
+    Fixture f;
+    const std::uint32_t used = f.vm.memoryFigures().shapeIdsUsed;
+    JSObject* first = nullptr;
+    for (int round = 0; round < 1000; ++round) {
+        JSObject* o = f.vm.newObject(static_cast<JSObject*>(nullptr));
+        o->putOwn(f.vm, f.key("x"), num(1));
+        o->toDictionary(f.vm);
+        CHECK(o->isDictionary(f.vm));
+        CHECK(o->shapeOf(f.vm)->flags & Shape::kSharedDict);
+        if (!first)
+            first = o;
+        else {
+            CHECK_EQ(o->h.shape, first->h.shape);
+            release(toJSValue(o));
+        }
+    }
+    release(toJSValue(first));
+    CHECK(f.vm.memoryFigures().shapeIdsUsed <= used + 4);
+}
+
+TEST(theBudgetOfCachedDictionariesCountsThoseAlive)
+{
+    // More dictionaries than the budget, each read often enough for a cache, made and dropped one after another: the last
+    // is still cached (the count is of those alive, not of those ever made).
+    Fixture f;
+    script::Value make = f.ctx.eval("(function () { var o = {}; for (var i = 0; i < 600; i++) o['p' + i] = i;"
+                                    " var s = 0; function rd(x) { return x.p5; } for (var k = 0; k < 16; k++) s += rd(o); return s; })",
+                                    "<t>", script::Language::JavaScript);
+    for (int i = 0; i < 20000; ++i)
+        (void)make.call({});
+    f.ctx.collectGarbage();
+    CHECK(f.vm.cachedDictionaries < 64);
+}

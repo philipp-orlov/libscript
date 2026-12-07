@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cstring>
 #include <mutex>
-#include <vector>
 
 #if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
 #include <sys/mman.h>
@@ -34,6 +33,9 @@ namespace {
 
 constexpr std::size_t kGranule = 64;
 constexpr std::size_t kReservation = std::size_t(128) << 20;
+/// Free ranges kept between pieces of code in use. A fixed table, made once with the region: freeing code never asks the
+/// general allocator for memory. Past it, a freed range is counted as lost (`lost`) rather than remembered.
+constexpr std::size_t kMaxHoles = 4096;
 
 struct Hole
 {
@@ -48,7 +50,16 @@ struct Region
     bool failed = false;
     std::size_t filled = 0;
     std::size_t used = 0;
-    std::vector<Hole> holes;  // by offset, never touching
+    std::size_t holeBytes = 0;  ///< bytes in `holes`
+    std::size_t lost = 0;       ///< bytes freed when `holes` was full: not used again
+    std::size_t nholes = 0;
+    Hole holes[kMaxHoles];  // by offset, never touching
+
+    void eraseHole(std::size_t i) noexcept
+    {
+        std::memmove(holes + i, holes + i + 1, (nholes - i - 1) * sizeof(Hole));
+        --nholes;
+    }
 #if defined(_WIN32)
     std::size_t committed = 0;  ///< bytes from the start that have memory behind them
 #endif
@@ -153,6 +164,17 @@ Region& region()
 
 }  // namespace
 
+namespace {
+thread_local bool refused = false;
+}
+
+bool codeRoomRefused() noexcept
+{
+    const bool was = refused;
+    refused = false;
+    return was;
+}
+
 CodeSpan allocateCode(std::size_t bytes) noexcept
 {
     if (bytes == 0)
@@ -162,20 +184,27 @@ CodeSpan allocateCode(std::size_t bytes) noexcept
     std::lock_guard<std::mutex> guard(r.lock);
     if (!r.open())
         return {};
-    for (std::size_t i = 0; i < r.holes.size(); ++i) {
+    if (codeLimit && r.used + need > codeLimit) {
+        refused = true;
+        return {};
+    }
+    for (std::size_t i = 0; i < r.nholes; ++i) {
         Hole& h = r.holes[i];
         if (h.bytes < need)
             continue;
         const std::size_t at = h.offset;
         h.offset += need;
         h.bytes -= need;
+        r.holeBytes -= need;
         if (h.bytes == 0)
-            r.holes.erase(r.holes.begin() + std::ptrdiff_t(i));
+            r.eraseHole(i);
         r.used += need;
         return {r.rw + at, r.rx + at, need};
     }
-    if (r.filled + need > kReservation || !r.commitTo(r.filled + need))
+    if (r.filled + need > kReservation || !r.commitTo(r.filled + need)) {
+        refused = true;
         return {};
+    }
     const std::size_t at = r.filled;
     r.filled += need;
     r.used += need;
@@ -190,35 +219,46 @@ void releaseCode(const CodeSpan& span) noexcept
     std::lock_guard<std::mutex> guard(r.lock);
     const std::size_t offset = std::size_t(span.rx - r.rx);
     r.used -= span.bytes;
-    try {
-        auto at = std::lower_bound(r.holes.begin(), r.holes.end(), offset,
-                                   [](const Hole& h, std::size_t where) { return h.offset < where; });
-        Hole joined{offset, span.bytes};
-        if (at != r.holes.end() && at->offset == offset + span.bytes) {
-            joined.bytes += at->bytes;
-            at = r.holes.erase(at);
-        }
-        if (at != r.holes.begin() && std::prev(at)->offset + std::prev(at)->bytes == offset) {
-            --at;
-            joined.offset = at->offset;
-            joined.bytes += at->bytes;
-            at = r.holes.erase(at);
-        }
-        if (joined.offset + joined.bytes == r.filled) {
-            r.filled = joined.offset;
-#if !defined(_WIN32) && !defined(__APPLE__)  // (Windows keeps the pages of a section's views committed: they are taken again from here; macOS has no MADV_REMOVE)
-            // Give the pages back to the system; they read as zero when taken again.
-            const long page = sysconf(_SC_PAGESIZE);
-            const std::size_t from = (joined.offset + std::size_t(page) - 1) & ~(std::size_t(page) - 1);
-            if (from < joined.offset + joined.bytes)
-                madvise(r.rw + from, joined.offset + joined.bytes - from, MADV_REMOVE);
-#endif
-            return;
-        }
-        r.holes.insert(at, joined);
-    } catch (...) {
-        // The space is lost until the process ends.
+    Hole* const begin = r.holes;
+    Hole* const end = r.holes + r.nholes;
+    Hole* at = std::lower_bound(begin, end, offset, [](const Hole& h, std::size_t where) { return h.offset < where; });
+    Hole joined{offset, span.bytes};
+    std::size_t i = std::size_t(at - begin);
+    if (i < r.nholes && r.holes[i].offset == offset + span.bytes) {
+        joined.bytes += r.holes[i].bytes;
+        r.holeBytes -= r.holes[i].bytes;
+        r.eraseHole(i);
     }
+    if (i > 0 && r.holes[i - 1].offset + r.holes[i - 1].bytes == offset) {
+        --i;
+        joined.offset = r.holes[i].offset;
+        joined.bytes += r.holes[i].bytes;
+        r.holeBytes -= r.holes[i].bytes;
+        r.eraseHole(i);
+    }
+#if !defined(_WIN32) && !defined(__APPLE__)  // (Windows keeps the pages of a section's views committed: they are taken again from here; macOS has no MADV_REMOVE)
+    // Give back to the system the pages the freed code touched that are now wholly free, inside the region as at its end:
+    // they read as zero when taken again. (A page wholly free before was given back by the free that made it so.)
+    const std::size_t page = std::size_t(sysconf(_SC_PAGESIZE));
+    const std::size_t joinedEnd = joined.offset + joined.bytes;
+    const std::size_t lo = std::max((joined.offset + page - 1) & ~(page - 1), offset & ~(page - 1));
+    const std::size_t hi = joinedEnd == r.filled ? joinedEnd
+                                                 : std::min(joinedEnd & ~(page - 1), (offset + span.bytes + page - 1) & ~(page - 1));
+    if (hi > lo)
+        madvise(r.rw + lo, hi - lo, MADV_REMOVE);
+#endif
+    if (joined.offset + joined.bytes == r.filled) {
+        r.filled = joined.offset;
+        return;
+    }
+    if (r.nholes == kMaxHoles) {
+        r.lost += joined.bytes;  // the table of free ranges is full: this one is not used again
+        return;
+    }
+    std::memmove(r.holes + i + 1, r.holes + i, (r.nholes - i) * sizeof(Hole));
+    r.holes[i] = joined;
+    ++r.nholes;
+    r.holeBytes += joined.bytes;
 }
 
 void commitCode(const CodeSpan& span, const void* code, std::size_t bytes) noexcept
@@ -285,14 +325,23 @@ std::size_t codeInUse() noexcept
     return r.used;
 }
 
+CodeRegionStats codeRegionStats() noexcept
+{
+    Region& r = region();
+    std::lock_guard<std::mutex> guard(r.lock);
+    return CodeRegionStats{r.used, r.holeBytes, r.lost, r.filled};
+}
+
 #else
 
+bool codeRoomRefused() noexcept { return false; }
 CodeSpan allocateCode(std::size_t) noexcept { return {}; }
 void releaseCode(const CodeSpan&) noexcept {}
 void commitCode(const CodeSpan&, const void*, std::size_t) noexcept {}
 void patchCode(std::uint8_t*, std::uint32_t) noexcept {}
 void patchJump(std::uint8_t*, const std::uint8_t*) noexcept {}
 std::size_t codeInUse() noexcept { return 0; }
+CodeRegionStats codeRegionStats() noexcept { return {}; }
 
 #endif
 

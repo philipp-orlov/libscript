@@ -400,6 +400,8 @@ void retireTier2(VM& vm, CodeBlock* code) noexcept
         code->tier2->retired = true;
     if (code->tier2 && code->tier2->borrow)
         code->tier2->borrow->retired = 1;
+    if (code->tier2)
+        vm.noteRetiredCode(code);
     if (code->tier2Tries < 255)
         ++code->tier2Tries;
     code->tier2Counter = tier2Backoff(vm, code);
@@ -869,6 +871,7 @@ int tier2Compiles = 0;
 bool installTier2(VM* vm, CodeBlock* code)
 {
     const std::uint32_t epoch = vm->globalEpoch;
+    const CodeLimit within(vm->ctx.options.jit.codeCacheLimit);
     Tier2Code* t = compileOptimizedCode(*vm, code);
     if (!t)
         return false;
@@ -893,6 +896,8 @@ bool installTier2(VM* vm, CodeBlock* code)
     }
     t->older = code->tier2;
     code->tier2 = t;
+    if (t->older)
+        vm->noteRetiredCode(code);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     ++tier2Compiles;
     if (std::getenv("T2MAX") && std::getenv("T2DBG"))
@@ -8511,6 +8516,56 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code)
 
 }  // namespace
 
+void VM::noteRetiredCode(CodeBlock* code) noexcept
+{
+    // (A block may be listed twice: each retire or recompile lists it at most once, and both are few for any block.)
+    if (!retiredCode_.empty() && retiredCode_.back() == code->uid)
+        return;
+    try {
+        retiredCode_.push_back(code->uid);
+    } catch (...) {
+        // Not listed: freed with its block, as before.
+    }
+}
+
+std::size_t VM::retiredCodeBytes() const noexcept
+{
+    std::size_t bytes = 0;
+    for (std::size_t i = 0; i < retiredCode_.size(); ++i)
+        if (const CodeBlock* code = codeByUid(retiredCode_[i]); code && std::find(retiredCode_.begin(), retiredCode_.begin() + std::ptrdiff_t(i), retiredCode_[i]) == retiredCode_.begin() + std::ptrdiff_t(i))
+            for (const Tier2Code* t = code->tier2; t; t = t->older)
+                if (t != code->tier2 || t->retired)
+                    bytes += t->bytes;
+    return bytes;
+}
+
+/// No frame is left, so none is in code taken out of use: free the versions a block's optimized code replaced, and the
+/// code itself when it was taken out of use (it is compiled again when next wanted, its tries counted as before).
+void VM::releaseRetiredCode() noexcept
+{
+    for (std::uint64_t uid : retiredCode_) {
+        CodeBlock* code = codeByUid(uid);
+        if (!code)
+            continue;
+        Tier2Code* t = code->tier2;
+        if (!t)
+            continue;
+        if (t->older) {
+            releaseTier2(t->older, this);
+            t->older = nullptr;
+        }
+        if (t->retired) {
+            if (code->tier1 && (code->tier1->entry == t->entry || code->tier1->argsEntry == t->argsEntry ||
+                                code->tier1->ctorEntry == t->entry)) {
+                code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
+            }
+            code->tier2 = nullptr;
+            releaseTier2(t, this);
+        }
+    }
+    retiredCode_.clear();
+}
+
 void releaseTier2(Tier2Code* code, VM* vm) noexcept
 {
     while (code) {
@@ -8558,6 +8613,8 @@ void compileTier1(VM& vm, CodeBlock* code)
         code->hotness = 0;
         return;
     }
+    const CodeLimit within(limit);
+    (void)codeRoomRefused();
     // A conditional branch that did not reach (a very large function) is made long, and only that one: the compile goes again
     // until none is out of reach. If a round finds none to name, every branch is made long.
     Tier1Code* t = nullptr;
@@ -8588,8 +8645,13 @@ void compileTier1(VM& vm, CodeBlock* code)
         }
     }
     Asm::longSet().clear();
-    if (!t)
+    if (!t) {
+        if (codeRoomRefused()) {
+            code->tier1Failed = false;  // no room (the limit, or the region full): again once as many calls have passed
+            code->hotness = 0;
+        }
         return;
+    }
     code->tier1 = t;
     thisSlotsOf(code);
     {

@@ -255,10 +255,17 @@ void installShell(script::Context& ctx, script::Language language)
         mallocUsed = mi.uordblks + mi.hblkhd;  // in use: from the arenas, and mapped blocks
         mallocFree = mi.fordblks;              // free inside the arenas, not given back
 #endif
-        std::fprintf(stderr, "MEM %s rss %llu heap %llu objects %llu strings %llu reserved %llu code %llu malloc %llu mfree %llu\n",
+        std::fprintf(stderr,
+                     "MEM %s rss %llu heap %llu objects %llu strings %llu reserved %llu code %llu malloc %llu mfree %llu "
+                     "shapes %llu shapeids %llu retired %llu codeholes %llu codelost %llu coderetired %llu payload %llu "
+                     "payloadidle %llu tables %llu\n",
                      ci.size() ? ci.arg(0).toString().c_str() : "-", resident * 4096ull, (unsigned long long)s.heapBytes,
                      (unsigned long long)s.liveObjects, (unsigned long long)s.liveStrings,
-                     (unsigned long long)s.reservedBytes, (unsigned long long)s.nativeCodeBytes, mallocUsed, mallocFree);
+                     (unsigned long long)s.reservedBytes, (unsigned long long)s.nativeCodeBytes, mallocUsed, mallocFree,
+                     (unsigned long long)s.shapesAlive, (unsigned long long)s.shapeIdsUsed, (unsigned long long)s.shapeIdsRetired,
+                     (unsigned long long)s.codeHoleBytes, (unsigned long long)s.codeLostBytes,
+                     (unsigned long long)s.codeRetiredBytes, (unsigned long long)s.payloadMappedBytes,
+                     (unsigned long long)s.payloadRetainedBytes, (unsigned long long)s.tableBytes);
         return script::Value();
     }, 1));
 }

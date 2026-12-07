@@ -309,3 +309,11 @@ S("function g(a, i) { return a + i; } var s = 0, t = 0; for (var i = 0; i < 4000
 // A product that wraps is not a number above zero: `>>> 0` of it is past int32.
 S("var u = 0; for (var i = 0; i < 120000; i++) u = ((i * 54463) >>> 0) + 0.5; u")
 S("var u = 0, s = 0; for (var i = 0; i < 120000; i++) { s = i & 0xffff; u = ((i * s) >>> 0) / 4e9; } u")
+// Dictionaries share one shape per prototype root (no id of their own until a cache asks): prototype changes, instanceof,
+// for-in, JSON and preventExtensions on such objects.
+S("function A() {} function B() {} A.prototype.k = 1; B.prototype.k = 2; var s = 0; for (var i = 0; i < 3000; i++) { var o = i & 1 ? new A() : new B(); o.x = 1; o.y = 2; delete o.x; s += o.k + (o instanceof A ? 10 : 0); if (i % 3 == 0) Object.setPrototypeOf(o, i & 1 ? B.prototype : A.prototype); s += o.k + (o instanceof B ? 100 : 0); } s")
+S("var p1 = {who: 'p1'}, p2 = {who: 'p2'}; var a = Object.create(p1), b = Object.create(p1); a.u = 1; a.v = 2; delete a.u; b.u = 1; b.v = 2; delete b.u; Object.setPrototypeOf(b, p2); a.who + b.who + Object.getPrototypeOf(a).who + Object.getPrototypeOf(b).who")
+S("var r = []; for (var i = 0; i < 2000; i++) { var o = {a: i, b: 2, c: 3}; delete o.a; o['k' + (i % 7)] = i; var t = ''; for (var k in o) t += k; r.push(t); } r[0] + r[1] + r[1999] + JSON.stringify({b: 1, c: 2, k3: 3})")
+S("function read(o) { return o.m; } var s = 0; for (var i = 0; i < 4000; i++) { var o = {m: i, n: 1}; delete o.n; if (i % 2) delete o.m; s += read(o) === undefined ? 1 : read(o); } s")
+S("var big = {}; for (var i = 0; i < 700; i++) big['p' + i] = i; var s = 0; for (var j = 0; j < 3000; j++) { s += (big.p5 | 0) + big.p699; if (j == 1000) delete big.p5; if (j == 2000) big.p5 = 7; } s")
+S("var a = {x: 1, y: 2}, b = {x: 3, y: 4}; delete a.x; delete b.x; Object.preventExtensions(a); b.z = 5; a.z = 6; Object.isExtensible(a) + ':' + Object.isExtensible(b) + ':' + a.z + ':' + b.z + ':' + JSON.stringify(a) + JSON.stringify(b)")

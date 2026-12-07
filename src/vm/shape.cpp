@@ -196,9 +196,15 @@ Shape* Shape::withLastAttrs(VM& vm, std::uint8_t newAttrs)
 Shape* VM::newShape()
 {
     std::uint32_t id;
-    if (!freeShapeIds_.empty()) {
-        id = freeShapeIds_.back();
-        freeShapeIds_.pop_back();
+    if (freeShapeHead_ < freeShapeIds_.size()) {
+        id = freeShapeIds_[freeShapeHead_++];
+        if (freeShapeHead_ == freeShapeIds_.size()) {
+            freeShapeIds_.clear();
+            freeShapeHead_ = 0;
+        } else if (freeShapeHead_ >= 1024 && freeShapeHead_ * 2 >= freeShapeIds_.size()) {
+            freeShapeIds_.erase(freeShapeIds_.begin(), freeShapeIds_.begin() + std::ptrdiff_t(freeShapeHead_));
+            freeShapeHead_ = 0;
+        }
     } else {
         constexpr std::size_t kCommitStep = std::size_t(64) << 10;
         // The last index is left unused: with the highest count above it, its id would be `kNoShape` of the RegExp slots.
@@ -261,6 +267,8 @@ void VM::retireShapeTree(Shape* root) noexcept
         try {
             for (const Transition& t : s->transitions)
                 pending.push_back(t.next);
+            if (s->dictShape)
+                pending.push_back(s->dictShape);
         } catch (...) {
             // What cannot be listed stays, as it did.
         }
@@ -275,11 +283,26 @@ void VM::retireShapeTree(Shape* root) noexcept
 void VM::freeShape(Shape* shape) noexcept
 {
     const std::uint32_t id = shape->id;
+    if (shape->flags & Shape::kCachedDict)
+        --cachedDictionaries;  // the budget counts those alive
     shapeTable_[id & kShapeIndexMask] = nullptr;
     // A dictionary's shape is private and holds nothing; a tree shape that fails to be made has no key yet.
     shape->~Shape();
     PoolAlloc<Shape>().deallocate(shape, 1);
     releaseShapeId(id);
+}
+
+Shape* VM::sharedDictShape(JSObject* proto, std::uint8_t aux)
+{
+    Shape* root = rootShapeFor(proto, aux);
+    if (!root->dictShape) {
+        Shape* ds = newShape();
+        ds->flags = Shape::kDictionary | Shape::kSharedDict;
+        ds->proto = proto;  // (the root holds the count)
+        ds->aux = aux;
+        root->dictShape = ds;
+    }
+    return root->dictShape;
 }
 
 void VM::noteProtoChain(JSObject* proto)

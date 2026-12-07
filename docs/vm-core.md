@@ -303,7 +303,7 @@ stored.
 
 **It inlines nothing itself.** With the SSA tier, merge inlining (`mergeInline`) also takes a callee of up to 12 instructions at
 up to 64 sites. Tier 2 compiles a function where it uses what the SSA tier lacks (`ssa::preferTier2`): a self-inlined recursion
-(borrowed frames; only with `SSA_PREFER` bit 1, off since `12977e2`), a loop that calls a tiny closure that writes an upvalue or reads through a tiny getter (run in place), and a
+(borrowed frames; `SSA_PREFER` bit 1, on where calls cost more: x86-64), a loop that calls a tiny closure that writes an upvalue or reads through a tiny getter (run in place), and a
 small loop that reads and writes three or more properties of objects it does not change (kept in registers).
 
 **Also in place:** `Math.sqrt` and the other one-double natives, `s.charCodeAt(i)`, `String.prototype` methods of a string,

@@ -768,7 +768,8 @@ void JSObject::toDictionary(VM& vm)
             d->entries.push_back(s->entryAt(i));
         d->live = s->count;
         d->rebuild();
-        ds = vm.newShape();
+        // No id of its own: no cache holds a dictionary until it is read often (`cacheDictionary`).
+        ds = vm.sharedDictShape(s->proto, h.aux);
         for (const Entry& e : d->entries)
             detail::incRef(e.key);
     } catch (...) {
@@ -776,9 +777,6 @@ void JSObject::toDictionary(VM& vm)
         PoolAlloc<Dictionary>().deallocate(d, 1);
         throw;
     }
-    ds->flags = Shape::kDictionary;
-    ds->proto = s->proto;
-    ds->aux = h.aux;
     r.dict = d;
     h.shape = ds->id;
 }
@@ -787,12 +785,8 @@ void JSObject::dictionaryChanging(VM& vm)
 {
     Shape* s = shapeOf(vm);
     if (!(s->flags & Shape::kCachedDict))
-        return;
-    Shape* n = vm.newShape();
-    n->flags = Shape::kDictionary;
-    n->proto = s->proto;
-    n->aux = h.aux;
-    h.shape = n->id;
+        return;  // a shape no cache holds (`kSharedDict`)
+    h.shape = vm.sharedDictShape(s->proto, h.aux)->id;
     vm.freeShape(s);
     Dictionary& d = *rare()->dict;
     d.misses = 0;
@@ -806,14 +800,25 @@ bool JSObject::cacheDictionary(VM& vm) noexcept
     if (s->flags & Shape::kCachedDict)
         return true;
     // A dictionary used as a map, keys coming and going, would spend an id each time: after a few, it is read uncached.
+    // (`cachedDictionaries` counts those alive: a program that keeps making such objects is not cut off for good.)
     constexpr std::uint32_t kBudget = 1u << 14;
     Dictionary& d = *rare()->dict;
     if (d.changes >= 4 || vm.cachedDictionaries >= kBudget)
         return false;
     if (++d.misses < 8)
         return false;
+    // An id of its own, which a cache may hold: it goes when a key goes, moves or changes (`dictionaryChanging`).
+    Shape* n;
+    try {
+        n = vm.newShape();
+    } catch (...) {
+        return false;
+    }
+    n->flags = Shape::kDictionary | Shape::kCachedDict;
+    n->proto = s->proto;
+    n->aux = h.aux;
+    h.shape = n->id;
     ++vm.cachedDictionaries;
-    s->flags |= Shape::kCachedDict;
     return true;
 }
 
@@ -828,11 +833,11 @@ void JSObject::setProto(VM& vm, JSObject* next)
         s = shapeOf(vm);
     }
     if (s->isDictionary()) {
-        vm.rootShapeFor(next, h.aux);  // makes `next` a prototype that something holds a count of, for as long as the VM lives
+        // The shared dictionary shape of `next`'s root (which holds a count of `next` for as long as the VM lives).
+        Shape* ds = vm.sharedDictShape(next, h.aux);
         vm.dictionaryGains(*rare()->dict);
         dictionaryChanging(vm);
-        s = shapeOf(vm);
-        s->proto = next;
+        h.shape = ds->id;
     } else {
         Shape* t = vm.rootShapeFor(next, h.aux);
         for (std::uint32_t i = 0; t && i < s->count; ++i) {
@@ -841,7 +846,7 @@ void JSObject::setProto(VM& vm, JSObject* next)
         }
         if (!t) {
             toDictionary(vm);
-            shapeOf(vm)->proto = next;
+            h.shape = vm.sharedDictShape(next, h.aux)->id;
         } else {
             h.shape = t->id;
         }

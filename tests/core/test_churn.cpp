@@ -1,0 +1,223 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// Programs that make something new every round -- names, classes, code, regular expressions, symbols, sizes -- and drop
+// it again. A process that runs for months does this all the time; what it holds must stay where it was once the program
+// has warmed up: the heap, the pools, the compiled code, the shape ids it has spent, the general allocator.
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
+#include "script/script.hpp"
+#include "tests/test_util.hpp"
+
+namespace {
+
+using script::Context;
+using script::Language;
+using script::Value;
+
+std::uint64_t mallocInUse()
+{
+#if defined(__GLIBC__)
+    const struct mallinfo2 mi = mallinfo2();
+    return mi.uordblks + mi.hblkhd;
+#else
+    return 0;
+#endif
+}
+
+struct Snapshot
+{
+    Context::Stats s;
+    std::uint64_t malloc;
+};
+
+Snapshot snap(Context& ctx)
+{
+    return Snapshot{ctx.stats(), mallocInUse()};
+}
+
+Context::Options vmOptions(bool runtimeCode = false)
+{
+    Context::Options o;
+    o.language = Language::JavaScript;
+    o.core = Context::Options::Core::Vm;
+    o.runtimeCode = runtimeCode;
+    return o;
+}
+
+/// Whether `after` is within `slack` of `before`: by a fraction of it, or by `floor` bytes (or things), whichever is more.
+bool flat(std::uint64_t before, std::uint64_t after, double slack, std::uint64_t floor)
+{
+    if (after <= before)
+        return true;
+    const std::uint64_t grew = after - before;
+    return grew <= floor || double(grew) <= slack * double(before);
+}
+
+/// Runs `round(r)` of `body` for `rounds` rounds, collecting every fifth; compares what is held after `from` with the end.
+void churn(const char* name, const std::string& body, int rounds = 120, int from = 40, bool runtimeCode = false)
+{
+    Context ctx(vmOptions(runtimeCode));
+    Value fn = ctx.eval("(function (r) {" + body + "})", "<churn>", Language::JavaScript);
+    Snapshot a{};
+    for (int r = 0; r < rounds; ++r) {
+        (void)fn.call({Value(double(r))});
+        ctx.runJobs();
+        if (r % 5 == 4)
+            ctx.collectGarbage();
+        if (r == from)
+            a = snap(ctx);
+    }
+    ctx.collectGarbage();
+    const Snapshot b = snap(ctx);
+    auto check = [&](const char* what, std::uint64_t x, std::uint64_t y, double slack, std::uint64_t floor) {
+        if (!flat(x, y, slack, floor)) {
+            char msg[256];
+            std::snprintf(msg, sizeof msg, "%s: %s grew from %llu to %llu", name, what, (unsigned long long)x,
+                          (unsigned long long)y);
+            ::tst::fail(__FILE__, __LINE__, msg);
+        }
+    };
+    check("heap bytes", a.s.heapBytes, b.s.heapBytes, 0.02, 64 << 10);
+    check("reserved bytes", a.s.reservedBytes, b.s.reservedBytes, 0.02, 256 << 10);
+    check("live objects", a.s.liveObjects, b.s.liveObjects, 0.02, 64);
+    check("shapes alive", a.s.shapesAlive, b.s.shapesAlive, 0.02, 64);
+    check("shape ids retired", a.s.shapeIdsRetired, b.s.shapeIdsRetired, 0.0, 16);
+    check("retired code bytes", a.s.codeRetiredBytes, b.s.codeRetiredBytes, 0.0, 16 << 10);
+    check("native code bytes", a.s.nativeCodeBytes, b.s.nativeCodeBytes, 0.05, 64 << 10);
+    check("code hole bytes", a.s.codeHoleBytes, b.s.codeHoleBytes, 0.05, 64 << 10);
+    check("collector tables", a.s.tableBytes, b.s.tableBytes, 0.02, 16 << 10);
+    check("general allocator", a.malloc, b.malloc, 0.02, 128 << 10);
+}
+
+/// A mode that fails today names the task that fixes it and runs only with SCRIPT_CHURN_ALL=1 until then.
+bool disabledUntil(const char* task)
+{
+    if (std::getenv("SCRIPT_CHURN_ALL"))
+        return false;
+    std::printf("  (disabled until %s)\n", task);
+    return true;
+}
+
+}  // namespace
+
+#if SCRIPT_LANG_JAVASCRIPT && SCRIPT_VM
+
+TEST(churnUniqueKeys)
+{
+    churn("keys", "for (var i = 0; i < 20000; i++) { var o = {}; o['k' + r + '_' + i] = i; } return 0;");
+}
+
+TEST(churnDictionary)
+{
+    churn("dict", "var d = {}; for (var i = 0; i < 20000; i++) { d['k' + r + '_' + i] = i; if (i >= 64) delete d['k' + r + '_' + (i - 64)]; }"
+                  " return Object.keys(d).length;");
+}
+
+TEST(churnDelete)
+{
+    // Every object becomes a dictionary: each used to spend a shape id for good.
+    churn("delete", "for (var i = 0; i < 50000; i++) { var o = { a: 1, b: 2 }; delete o.a; } return 0;");
+}
+
+TEST(churnClasses)
+{
+    churn("protos", "var s = 0; for (var i = 0; i < 2000; i++) { var C = class { constructor() { this.a = 1; this.b = 2; }"
+                    " m() { return this.a; } }; s += new C().m(); } return s;");
+}
+
+TEST(churnCode)
+{
+    churn("code", "var s = 0; for (var i = 0; i < 40; i++) { var f = new Function('a', 'var s=0; for (var i=0;i<3000;i++) s+=a+' +"
+                  " (r * 1000 + i) + '; return s;'); s += f(1); } return s;",
+          80, 30, true);
+}
+
+TEST(churnCodeHoles)
+{
+    // Every eighth function stays alive, so the freed ones leave holes between live code that first fit must reuse.
+    churn("codeholes", "var keep = globalThis.K || (globalThis.K = []); var s = 0; for (var i = 0; i < 40; i++) {"
+                       " var f = new Function('a', 'var s=0; for (var i=0;i<3000;i++) s+=a+' + (r * 1000 + i) + '; return s;');"
+                       " s += f(1); if ((i & 7) === 0) keep[(r * 5 + (i >> 3)) % 200] = f; } return s;",
+          110, 60, true);  // (the kept set is full from round 40)
+}
+
+TEST(churnRegExp)
+{
+    if (disabledUntil("L10c"))
+        return;
+    churn("regexp", "var s = 0; for (var i = 0; i < 2000; i++) { var re = new RegExp('a' + (r * 100000 + i) + 'b?');"
+                    " s += re.test('xa' + i + 'b') ? 1 : 0; } return s;");
+}
+
+TEST(churnJson)
+{
+    churn("json", "var s = 0; for (var i = 0; i < 3000; i++) { var j = JSON.parse('{\"u' + r + '_' + i + '\":1,\"b\":[1,2,3]}');"
+                  " s += j.b.length; } return s;");
+}
+
+TEST(churnSymbols)
+{
+    if (disabledUntil("L13"))
+        return;
+    churn("symbols", "var s = 0; for (var i = 0; i < 5000; i++) { var o = {}; var y = Symbol('s' + i); o[y] = 1; s += o[y];"
+                     " s += Symbol.for('g' + r + '_' + i) === Symbol.for('g' + r + '_' + i) ? 1 : 0; } return s;");
+}
+
+TEST(churnSizes)
+{
+    // A live set whose sizes drift from round to round: what the pools hold must not climb.
+    churn("sizes", "var live = globalThis.L || (globalThis.L = []); for (var i = 0; i < 4000; i++) {"
+                   " var n = 16 + ((i * 2654435761 + r * 40503) >>> 0) % (1 + (r % 8) * 3000);"
+                   " live[i % 1024] = new Uint8Array(n); if ((i & 3) === 0) live[(i * 7) % 1024] = 'x'.repeat(n); } return 0;",
+          120, 47);  // (the same phase of the eight-round drift at both ends)
+}
+
+TEST(churnAsync)
+{
+    churn("async", "var p = Promise.resolve(0); for (var i = 0; i < 5000; i++) p = p.then(function (v) { return v + 1; });"
+                   " function* g(k) { for (var i = 0; i < k; i++) yield i; } var s = 0; for (var x of g(5000)) s += x; return s;");
+}
+
+TEST(burstMapGivesBack)
+{
+    // Grown once to a million entries, then holding ten: the table goes back to its size.
+    churn("mapburst", "var m = globalThis.M || (globalThis.M = new Map()); var n = r === 3 ? 1000000 : 10;"
+                      " for (var i = 0; i < n; i++) m.set('x' + i, i); for (var i = 10; i < n; i++) m.delete('x' + i); return m.size;",
+          60, 20);
+    Context ctx(vmOptions());
+    Value fn = ctx.eval("(function (n) { var m = globalThis.M || (globalThis.M = new Map()); for (var i = 0; i < n; i++) m.set(i, i);"
+                        " for (var i = 10; i < n; i++) m.delete(i); return m.size; })", "<burst>", Language::JavaScript);
+    (void)fn.call({Value(1000000.0)});
+    for (int i = 0; i < 4; ++i) {
+        (void)fn.call({Value(10.0)});
+        ctx.collectGarbage();
+    }
+    CHECK(ctx.stats().heapBytes < (2u << 20));
+}
+
+TEST(burstArrayGivesBack)
+{
+    if (disabledUntil("L9"))
+        return;
+    Context ctx(vmOptions());
+    Value fn = ctx.eval("(function (n, how) { var a = globalThis.A || (globalThis.A = []); for (var i = 0; i < n; i++) a.push(i);"
+                        " if (how) a.length = 10; else while (a.length > 10) a.pop(); return a.length; })",
+                        "<burst>", Language::JavaScript);
+    for (int how = 0; how < 2; ++how) {
+        (void)fn.call({Value(1000000.0), Value(double(how))});
+        for (int i = 0; i < 4; ++i) {
+            (void)fn.call({Value(0.0), Value(double(how))});
+            ctx.collectGarbage();
+        }
+        CHECK(ctx.stats().heapBytes < (2u << 20));
+    }
+}
+
+#endif

@@ -411,3 +411,26 @@ const char* censusName(Census id) noexcept
 }  // namespace vm
 }  // namespace internal
 }  // namespace script
+
+namespace script {
+namespace internal {
+namespace vm {
+
+VM::MemoryFigures VM::memoryFigures() const noexcept
+{
+    MemoryFigures f{};
+    f.shapesAlive = shapesAlive();
+    f.shapeIdsUsed = shapeCount_ - 1;
+    f.shapeIdsRetired = retiredShapes_;
+    f.shapeIdsLimit = shapeRegionBytes_ / sizeof(Shape*) - 2;
+    f.codeRetiredBytes = retiredCodeBytes();
+    f.tableBytes = (std::size_t(zctCap_ - zctBase_) + zctOld_.capacity() + pending_.capacity() + deferredFree_.capacity() +
+                    transient_.capacity()) * sizeof(CellPtr) +
+                   shadowCap_ * sizeof(JSValue) + jobs.items.capacity() * sizeof(MicroJob) +
+                   jobContexts.items.capacity() * sizeof(JSValue);
+    return f;
+}
+
+}  // namespace vm
+}  // namespace internal
+}  // namespace script

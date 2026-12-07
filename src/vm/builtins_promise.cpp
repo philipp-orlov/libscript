@@ -1709,8 +1709,8 @@ std::size_t VM::runJobs()
         }
     }
     }
-    if (deferred && frameTop == frameBase)
-        scanAtHost();
+    if (frameTop == frameBase)
+        atHost();
     return ran;
 }
 

@@ -9,7 +9,7 @@ SCRIPT_CORE=vm ${BIN:-${REL:-/tmp/b/rel/tools/libscript}} $D/$n.js 2> $D/$n.mem 
 python3 - $n $D/$n.mem <<'P'
 import sys
 rows = [l.split() for l in open(sys.argv[2]) if l.startswith('MEM ')]
-keys = ['rss', 'heap', 'objects', 'strings', 'reserved', 'code', 'malloc', 'mfree']
+keys = ['rss', 'heap', 'objects', 'strings', 'reserved', 'code', 'malloc', 'mfree', 'shapes', 'retired', 'coderetired', 'payload', 'tables']
 v = [{k: int(r[r.index(k) + 1]) for k in keys} for r in rows]
 if len(v) < 60:
     print('%-30s too few iterations (%d)' % (sys.argv[1], len(v))); sys.exit(1)

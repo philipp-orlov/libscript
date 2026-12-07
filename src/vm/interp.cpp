@@ -5696,8 +5696,8 @@ JSValue VM::callRepeated(const RepeatedCall& rc, const JSValue* args, std::uint3
     const JSValue result = enterTier1(*this, c->tier1, 0);
     stackTop = R;
     clearRegs(*this, R, 0, 1 + n);
-    if (deferred && frameTop == frameBase)
-        scanAtHost();
+    if (frameTop == frameBase)
+        atHost();
     return result;
 }
 
@@ -5754,8 +5754,8 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
             const JSValue result = enterTier1(*this, c->tier1, 0);
             stackTop = R;
             clearRegs(*this, R, 0, 1 + n);
-            if (deferred && frameTop == frameBase)
-                scanAtHost();
+            if (frameTop == frameBase)
+                atHost();
             return result;
         }
     }
@@ -5801,8 +5801,8 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
     // The frame let go of its own registers; `this` and the arguments are ours.
     clearRegs(*this, R, 0, 1 + argc);
     // Back to the host: what the program left behind goes now, while no frame is there to scan.
-    if (deferred && frameTop == frameBase)
-        scanAtHost();
+    if (frameTop == frameBase)
+        atHost();
     return result;
 }
 
@@ -5948,8 +5948,8 @@ JSValue VM::startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, st
     const JSValue result = c->tier1 ? enterTier1(*this, c->tier1, 0) : run(*this);
     stackTop = R;
     clearRegs(*this, R, 0, 1 + n);
-    if (deferred && frameTop == frameBase)
-        scanAtHost();
+    if (frameTop == frameBase)
+        atHost();
     const JSValue generator = becameGenerator;
     becameGenerator = JSValue::undefined();
     // Only the `await` sees the promise of a call it follows. A value that would fulfill that promise as it is goes to
@@ -6078,8 +6078,8 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
         compileTier1(*this, c);
     const JSValue result = c->tier1 && !resumeThrow ? enterTier1(*this, c->tier1, g->pcIndex) : run(*this);
     stackTop = savedTop;
-    if (deferred && frameTop == frameBase)
-        scanAtHost();
+    if (frameTop == frameBase)
+        atHost();
     const bool finished = g->state == GenState::Running;
     g->prologue = false;
     if (finished) {

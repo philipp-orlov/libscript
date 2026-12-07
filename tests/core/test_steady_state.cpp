@@ -169,3 +169,30 @@ TEST(hostStringsStayOutOfTheHeapToo)
             (void)ctx.str("a host string long enough to be heap allocated by a std::string or two");
     });
 }
+
+#if SCRIPT_LANG_JAVASCRIPT && SCRIPT_VM
+TEST(stringMethodsWithNothingToDoMakeNothing)
+{
+    // trim, replace without a match, a case change that changes nothing (ASCII or not), padding to a shorter length and
+    // concat of nothing: the receiver itself, no cell made.
+    Context::Options o;
+    o.language = Language::JavaScript;
+    o.core = Context::Options::Core::Vm;
+    Context ctx(o);
+    const char* calls[] = {"s.trim()", "s.trimStart()", "s.replace('#', 'x')", "s.toLowerCase()", "a.toUpperCase()",
+                           "s.padStart(5)", "s.padEnd(10, '-')", "s.concat()"};
+    for (const char* call : calls) {
+        Value fn = ctx.eval(std::string("(function (n) { var s = 'already trimmed, all lower case: \u00e4 \u00f6 and more text',"
+                                        " a = 'UPPER CASE ASCII TEXT OF SOME LENGTH', t = s, k = 0;"
+                                        " for (var i = 0; i < n; i++) { t = ") + call + "; k += t.length; } return k; })",
+                            "<noop>", Language::JavaScript);
+        for (int warm = 0; warm < 3; ++warm)
+            (void)fn.call({Value(10000.0)});  // (until the loop's code is optimized)
+        const std::uint64_t before = ctx.stats().totalAllocated;
+        (void)fn.call({Value(10000.0)});
+        const std::uint64_t made = ctx.stats().totalAllocated - before;
+        if (made > 256)
+            ::tst::fail(__FILE__, __LINE__, std::string(call) + ": bytes of cells made: " + std::to_string(made));
+    }
+}
+#endif

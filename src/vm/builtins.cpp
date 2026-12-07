@@ -2062,6 +2062,26 @@ NATIVE(stringCase)
     }
     if (same == text.size())
         return s.take();
+    // All ASCII from here: one pass straight into the result.
+    std::size_t ascii = same;
+    while (ascii < text.size() && text[ascii] < 0x80)
+        ++ascii;
+    if (ascii == text.size()) {
+        auto fold = [upper](Char c) -> Char {
+            return upper ? (c >= u'a' && c <= u'z' ? Char(c - 32) : c) : (c >= u'A' && c <= u'Z' ? Char(c + 32) : c);
+        };
+        if (text.size() <= ContextImpl::kInternedLength) {
+            Char small[ContextImpl::kInternedLength];
+            for (std::size_t i = 0; i < text.size(); ++i)
+                small[i] = fold(text[i]);
+            return makeString(vm, StringView(small, text.size()));
+        }
+        StringCell* cell = vm.ctx.newStringUnset(text.size());
+        Char* to = cell->mutableChars();
+        for (std::size_t i = 0; i < text.size(); ++i)
+            to[i] = fold(text[i]);
+        return fromValue(vm, detail::Access::adopt(Type::String, cell));
+    }
     String out;
     out.reserve(text.size());
     out.append(text.data(), same);
@@ -2097,6 +2117,8 @@ NATIVE(stringCase)
         for (int k = 0; k < n; ++k)
             base::appendCodePointUtf16(out, mapped[k]);
     }
+    if (StringView(out) == text)
+        return s.take();  // nothing changed case: the string itself
     return makeString(vm, StringView(out));
 }
 
@@ -2119,7 +2141,9 @@ NATIVE(stringTrim)
     if (mode != 1)
         while (b > a && space(text[b - 1]))
             --b;
-    return makeString(vm, text.substr(a, b - a));
+    if (a == 0 && b == text.size())
+        return s.take();  // nothing to trim: the string itself
+    return makeSubstring(vm, s.get(), a, b - a);
 }
 
 NATIVE(stringSplit)
@@ -2142,7 +2166,7 @@ NATIVE(stringSplit)
     Handle keep = Handle::adopt(toJSValue(out));
     JSValue sepArg = arg(args, argc, 0);
     if (sepArg.isUndefined()) {
-        out->append(vm, makeString(vm, text));
+        out->append(vm, s.take());  // the string itself, the one element
         return keep.take();
     }
     JSValue sepValue = toStringValue(vm, sepArg);
@@ -2156,23 +2180,29 @@ NATIVE(stringSplit)
             return JSValue::exception();
         limit = double(toUint32(limit));
     }
-    auto push = [&](StringView piece) {
+    // Each piece a substring of the string (a slice of it when long: `makeSubstring`), not a copy of a copy.
+    auto push = [&](std::size_t at, std::size_t count) {
         if (double(out->length) < limit)
-            out->append(vm, makeString(vm, piece));
+            out->append(vm, makeSubstring(vm, s.get(), at, count));
     };
     if (sep.empty()) {
         for (std::size_t i = 0; i < text.size(); ++i)
-            push(text.substr(i, 1));
+            push(i, 1);
         return keep.take();
     }
     std::size_t from = 0;
     for (;;) {
         const std::size_t at = text.find(sep, from);
         if (at == StringView::npos) {
-            push(text.substr(from));
+            if (from == 0) {
+                if (double(out->length) < limit)
+                    out->append(vm, s.take());  // no separator in it: the string itself
+                break;
+            }
+            push(from, text.size() - from);
             break;
         }
-        push(text.substr(from, at - from));
+        push(from, at - from);
         from = at + sep.size();
     }
     return keep.take();
@@ -2240,13 +2270,23 @@ NATIVE(stringPad)
     if (len > double(1 << 28))
         return vm.throwError(ErrorCode::RangeError, "Invalid string length");
     const std::size_t target = std::size_t(len);
-    String pad;
-    while (pad.size() < target - text.size())
-        pad += fill;
-    pad.resize(target - text.size());
+    const std::size_t padding = target - text.size();
     const bool atStart = data != nullptr;
-    String out = atStart ? pad + String(text) : String(text) + pad;
-    return makeString(vm, StringView(out));
+    // Written once at its final length: the fill repeated (cut to fit) on one side, the text on the other.
+    auto write = [&](Char* to) {
+        Char* p = atStart ? to : to + text.size();
+        for (std::size_t k = 0; k < padding; ++k)
+            p[k] = fill[k % fill.size()];
+        std::memcpy(atStart ? to + padding : to, text.data(), text.size() * sizeof(Char));
+    };
+    if (target <= ContextImpl::kInternedLength) {
+        Char small[ContextImpl::kInternedLength];
+        write(small);
+        return makeString(vm, StringView(small, target));
+    }
+    StringCell* cell = vm.ctx.newStringUnset(target);
+    write(cell->mutableChars());
+    return fromValue(vm, detail::Access::adopt(Type::String, cell));
 }
 
 JSValue stringReplaceText(VM& vm, const Handle& s, JSValue pat, JSValue replacement, bool all);
@@ -2293,6 +2333,10 @@ NATIVE(stringReplace)
 JSValue stringReplaceText(VM& vm, const Handle& s, JSValue pat, JSValue replacement, bool all)
 {
     StringView text = asString(s.get())->text(), sub = asString(pat)->text();
+    if ((isString(replacement) || isFunction(replacement)) && text.find(sub) == StringView::npos) {
+        retain(s.get());
+        return s.get();  // no match (and nothing to convert that could be seen): the string itself
+    }
     String out;
     std::size_t from = 0;
     const VM::RepeatedCall call = vm.prepareCall(replacement, JSValue::undefined());
@@ -2359,15 +2403,19 @@ NATIVE(stringConcat)
     Handle s;
     if (!thisString(vm, self, &s))
         return JSValue::exception();
-    String out(asString(s.get())->text());
+    // Joined as `+` joins (a rope past a few units): no copy of the receiver.
+    Handle acc = std::move(s);
     for (std::uint32_t i = 0; i < argc; ++i) {
         JSValue t = toStringValue(vm, args[i]);
         if (t.isException())
             return t;
-        out += asString(t)->text();
-        release(t);
+        Handle piece = Handle::adopt(t);
+        JSValue joined = concatStrings(vm, acc.get(), piece.get());
+        if (joined.isException())
+            return joined;
+        acc = Handle::adopt(joined);
     }
-    return makeString(vm, StringView(out));
+    return acc.take();
 }
 
 NATIVE(stringLocaleCompare)

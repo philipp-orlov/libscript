@@ -3667,11 +3667,28 @@ NATIVE(jsonStringify)
     return fromValue(vm, vm.ctx.fresh(text));
 }
 
-struct JsonReader
+/// JSON text read from UTF-16 units, or from bytes: Latin-1 (each byte a unit), or UTF-8 (`utf8`: bytes of 0x80 and up
+/// are transcoded where a string has them, and are a syntax error anywhere else).
+/// Bytes to read (no `char_traits` of unsigned bytes is standard).
+struct JsonBytes
 {
-    JsonReader(VM& vm, StringView s) : vm(vm), s(s) {}
+    const std::uint8_t* p;
+    std::size_t n;
+    const std::uint8_t* data() const noexcept { return p; }
+    std::size_t size() const noexcept { return n; }
+    std::uint8_t operator[](std::size_t k) const noexcept { return p[k]; }
+};
+
+template <class Ch>
+struct JsonReaderOf
+{
+    using View = std::conditional_t<sizeof(Ch) == 2, StringView, JsonBytes>;
+    JsonReaderOf(VM& vm, View s, bool utf8 = false) : vm(vm), s(s), utf8(utf8) {}
     VM& vm;
-    StringView s;
+    View s;
+    bool utf8;
+    /// The last `text` was the source's own characters, with no escape.
+    bool plain = false;
     std::size_t i = 0;
     int depth = 0;
     /// Source text of an `eval`, read here if it happens to be JSON: what is not says so and throws nothing.
@@ -3701,7 +3718,7 @@ struct JsonReader
         if (s.size() - i < n)
             return false;
         for (std::size_t k = 0; k < n; ++k)
-            if (s[i + k] != char16_t(word[k]))
+            if (s[i + k] != Ch(word[k]))
                 return false;
         i += n;
         return true;
@@ -3710,7 +3727,48 @@ struct JsonReader
     /// character, or the end of the text.
     std::size_t plainEnd(std::size_t k) const noexcept
     {
-        const char16_t* p = s.data();
+        if constexpr (sizeof(Ch) == 1)
+            return plainEndBytes(k);
+        else
+            return plainEndUnits(k);
+    }
+    std::size_t plainEndBytes(std::size_t k) const noexcept
+    {
+        const std::uint8_t* p = reinterpret_cast<const std::uint8_t*>(s.data());
+        const std::size_t n = s.size();
+        // UTF-8 stops at bytes of 0x80 and up too.
+        const unsigned high = utf8 ? 0x80 : 0x100;
+#if defined(__aarch64__)
+        const uint8x16_t space = vdupq_n_u8(0x20), quote = vdupq_n_u8(u'"'), slash = vdupq_n_u8(u'\\'),
+                         top = vdupq_n_u8(utf8 ? 0x7F : 0xFF);
+        for (; k + 16 <= n; k += 16) {
+            const uint8x16_t c = vld1q_u8(p + k);
+            const uint8x16_t odd = vorrq_u8(vorrq_u8(vcltq_u8(c, space), vcgtq_u8(c, top)), vorrq_u8(vceqq_u8(c, quote), vceqq_u8(c, slash)));
+            // Four bits of each byte, side by side: the first set one tells which byte.
+            const std::uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(odd), 4)), 0);
+            if (mask)
+                return k + (std::size_t(__builtin_ctzll(mask)) >> 2);
+        }
+#elif defined(__x86_64__)
+        const __m128i low = _mm_set1_epi8(0x1F), quote = _mm_set1_epi8('"'), slash = _mm_set1_epi8('\\'),
+                      top = _mm_set1_epi8(utf8 ? char(0x7F) : char(0xFF));
+        for (; k + 16 <= n; k += 16) {
+            const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + k));
+            // Below 0x20: the unsigned minimum with 0x1F is the byte itself; above `top` likewise with the maximum.
+            const __m128i odd = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(_mm_min_epu8(c, low), c), _mm_xor_si128(_mm_cmpeq_epi8(_mm_max_epu8(c, top), top), _mm_set1_epi8(-1))),
+                                             _mm_or_si128(_mm_cmpeq_epi8(c, quote), _mm_cmpeq_epi8(c, slash)));
+            const unsigned mask = unsigned(_mm_movemask_epi8(odd));
+            if (mask)
+                return k + std::size_t(__builtin_ctz(mask));
+        }
+#endif
+        while (k < n && p[k] != '"' && p[k] != '\\' && p[k] >= 0x20 && p[k] < high)
+            ++k;
+        return k;
+    }
+    std::size_t plainEndUnits(std::size_t k) const noexcept
+    {
+        const char16_t* p = reinterpret_cast<const char16_t*>(s.data());
         const std::size_t n = s.size();
 #if defined(__aarch64__)
         const uint16x8_t space = vdupq_n_u16(0x20), quote = vdupq_n_u16(u'"'), slash = vdupq_n_u16(u'\\');
@@ -3741,15 +3799,26 @@ struct JsonReader
         return k;
     }
     /// A string's text: a piece of the source when it has no escapes, else built in `scratch`. False on a syntax error (thrown).
-    bool text(StringView* view, String& scratch)
+    bool text(StringView* view, String& scratch, char16_t* local = nullptr, std::size_t localRoom = 0)
     {
         const std::size_t start = i + 1;
         const std::size_t k = plainEnd(start);
         if (k < s.size() && s[k] == u'"') {
-            *view = StringView(s.data() + start, k - start);
+            if constexpr (sizeof(Ch) == 2) {
+                *view = StringView(s.data() + start, k - start);
+            } else if (k - start <= localRoom) {
+                widen(local, s.data() + start, k - start);
+                *view = StringView(local, k - start);
+            } else {
+                scratch.resize(k - start);
+                widen(scratch.data(), s.data() + start, k - start);
+                *view = StringView(scratch);
+            }
+            plain = true;
             i = k + 1;
             return true;
         }
+        plain = false;
         scratch.clear();
         if (string(&scratch).isException())
             return false;
@@ -3769,11 +3838,16 @@ struct JsonReader
         const std::size_t n = step.length;
         if (s.size() - i < n + 2 || s[i + 1 + n] != u'"')
             return false;
-        const char16_t* const at = s.data() + i + 1;
+        const Ch* const at = s.data() + i + 1;
         const char16_t* const have = static_cast<StringCell*>(step.key)->text().data();
-        for (std::size_t k = 0; k < n; ++k)
+        for (std::size_t k = 0; k < n; ++k) {
             if (at[k] != have[k])
                 return false;
+            if constexpr (sizeof(Ch) == 1) {
+                if (utf8 && have[k] >= 0x80)
+                    return false;  // a byte of a sequence, not the character
+            }
+        }
         i += n + 2;
         return true;
     }
@@ -3804,7 +3878,12 @@ struct JsonReader
     /// of them, until a property is given a value a second time (then all are forgotten).
     JSValue texts[kTexts];
     std::uint32_t textsUsed = 0;
-    ~JsonReader()
+    static void widen(char16_t* to, const Ch* from, std::size_t n) noexcept
+    {
+        for (std::size_t k = 0; k < n; ++k)
+            to[k] = char16_t(from[k]);
+    }
+    ~JsonReaderOf()
     {
         for (; keysUsed; keysUsed &= keysUsed - 1)
             detail::decRef(keys[__builtin_ctz(keysUsed)]);
@@ -3817,11 +3896,28 @@ struct JsonReader
         for (;;) {
             // A run of characters that stand for themselves, in one go.
             const std::size_t run = plainEnd(i);
-            out.append(s.data() + i, run - i);
+            if constexpr (sizeof(Ch) == 2) {
+                out.append(s.data() + i, run - i);
+            } else {
+                const std::size_t at = out.size();
+                out.resize(at + (run - i));
+                widen(out.data() + at, s.data() + i, run - i);
+            }
             i = run;
             if (i >= s.size())
                 return fail("unterminated string");
             const char16_t c = s[i++];
+            if constexpr (sizeof(Ch) == 1) {
+                if (c >= 0x80) {
+                    // UTF-8 (Latin-1 does not stop here): the run of bytes of 0x80 and up, transcoded as `fromUtf8` would.
+                    std::size_t end = i;
+                    while (end < s.size() && s[end] >= 0x80)
+                        ++end;
+                    base::appendUtf16FromUtf8(std::string_view(reinterpret_cast<const char*>(s.data()) + i - 1, end - i + 1), out);
+                    i = end;
+                    continue;
+                }
+            }
             if (c == u'"')
                 break;
             if (c < 0x20)
@@ -3868,7 +3964,7 @@ struct JsonReader
     JSValue number()
     {
         // The cursor is a local here: one pass reads the digits and checks the form.
-        const char16_t* const p = s.data();
+        const Ch* const p = s.data();
         const std::size_t n = s.size(), start = i;
         std::size_t k = start;
         const bool negative = p[k] == u'-';
@@ -3947,7 +4043,18 @@ struct JsonReader
         if (c == u'"') {
             String scratch;
             StringView view;
-            if (!text(&view, scratch))
+            char16_t local[ContextImpl::kInternedLength];
+            if constexpr (sizeof(Ch) == 1) {
+                // Bytes with no escape: a long text is widened straight into its string, a short one on the stack.
+                const std::size_t start = i + 1, k = plainEnd(start);
+                if (k < s.size() && s[k] == u'"' && k - start > ContextImpl::kInternedLength) {
+                    StringCell* cell = vm.ctx.newStringUnset(k - start);
+                    widen(cell->mutableChars(), s.data() + start, k - start);
+                    i = k + 1;
+                    return fromValue(vm, detail::Access::adopt(Type::String, cell));
+                }
+            }
+            if (!text(&view, scratch, local, ContextImpl::kInternedLength))
                 return JSValue::exception();
             if (view.size() <= 1)
                 return makeString(vm, view);
@@ -4040,8 +4147,10 @@ struct JsonReader
                 }
                 String scratch;
                 StringView name;
-                if (!known && !text(&name, scratch))
+                char16_t local[64];
+                if (!known && !text(&name, scratch, local, sizeof local / sizeof *local))
                     return JSValue::exception();
+                const bool namePlain = plain;  // (reading the value reads other texts)
                 if (quiet && name == u"__proto__")
                     return JSValue::exception();  // the prototype, in a literal
                 skip();
@@ -4072,7 +4181,7 @@ struct JsonReader
                             o->reserveSlot(vm, shape->count);
                         *o->slotAt(shape->count) = item;
                         o->h.shape = next->id;
-                        if (name.data() != scratch.data() && name.size() <= 0xFFFF) {  // (a name with an escape may hold a quote)
+                        if (namePlain && name.size() <= 0xFFFF) {  // (a name with an escape may hold a quote)
                             VM::JsonStep* made = &vm.jsonSteps[shape->id % (VM::kJsonSteps / 2) * 2];
                             made += made->from == shape->id;
                             if (made->key)
@@ -4103,6 +4212,7 @@ struct JsonReader
         }
     }
 };
+using JsonReader = JsonReaderOf<char16_t>;
 
 /// The value of `eval(source)` where the source is `(literal)` or `[...]` and the literal is JSON, which means the same in
 /// the language; owned, or a hole for anything else.
@@ -4182,20 +4292,46 @@ JSValue jsonRevive(VM& vm, JSValue holder, Key key, JSValue reviver)
     return vm.call(reviver, holder, callArgs, 2);
 }
 
+/// The whole text as one JSON value: owned, or the exception sentinel.
+template <class Ch>
+JSValue jsonParseWhole(JsonReaderOf<Ch>& reader)
+{
+    JSValue result = reader.value();
+    if (result.isException())
+        return result;
+    reader.skip();
+    if (reader.i != reader.s.size()) {
+        release(result);
+        return reader.fail("unexpected token after the value");
+    }
+    return result;
+}
+
+JSValue jsonParseBytes(VM& vm, const std::uint8_t* bytes, std::size_t size, bool utf8)
+{
+    JsonReaderOf<std::uint8_t> reader{vm, JsonBytes{bytes, size}, utf8};
+    return jsonParseWhole(reader);
+}
+
 NATIVE(jsonParse)
 {
     UNUSED();
     Handle text = Handle::adopt(toStringValue(vm, arg(args, argc, 0)));
     if (text.get().isException())
         return JSValue::exception();
-    JsonReader reader{vm, asString(text.get())->text()};
-    JSValue result = reader.value();
+    StringCell* cell = asString(text.get());
+    // Bytes are read as they are (Latin-1), not widened first.
+    const std::uint8_t* narrow = cell->latin1();
+    JSValue result;
+    if (narrow) {
+        result = jsonParseBytes(vm, narrow, cell->length, false);
+    } else {
+        JsonReader reader{vm, cell->text()};
+        result = jsonParseWhole(reader);
+    }
     if (result.isException())
         return result;
     Handle parsed = Handle::adopt(result);
-    reader.skip();
-    if (reader.i != reader.s.size())
-        return reader.fail("unexpected token after the value");
     const JSValue reviver = arg(args, argc, 1);
     if (!isFunction(reviver))
         return parsed.take();
@@ -4343,6 +4479,19 @@ JSValue sortDenseArray(VM& vm, JSValue array, JSValue compare)
 {
     const JSValue args[1] = {compare};
     return arraySortImpl(vm, array, args, 1, nullptr);
+}
+
+JSValue parseJsonBytes(VM& vm, const std::uint8_t* bytes, std::size_t size, bool utf8)
+{
+    return jsonParseBytes(vm, bytes, size, utf8);
+}
+
+bool isJsonParse(JSValue fn) noexcept
+{
+    if (!isFunction(fn))
+        return false;
+    auto* f = static_cast<JSFunction*>(asObject(fn));
+    return (f->flags & JSFunction::kNative) && f->rare() && f->rare()->native == jsonParse && !f->rare()->nativeData;
 }
 
 }  // namespace bi

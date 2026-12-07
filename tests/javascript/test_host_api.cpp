@@ -253,6 +253,65 @@ TEST(takeBytesWithoutCopy)
     CHECK(threw);
 }
 
+TEST(parseJsonFromBytesMatchesTheStringPath)
+{
+    js::Context ctx;
+    if (!vmCore(ctx))
+        return;
+    std::string many = "[";
+    for (int k = 0; k < 40; ++k)
+        many += std::string(k ? "," : "") + "{\"\xC3\xA9t\xC3\xA9\":" + std::to_string(k) + ",\"name\":\"n" + std::to_string(k) +
+                "\",\"\\u00e9\":true,\"long name of a key here\":[" + std::to_string(k * 0.25) + "]}";
+    many += "]";
+    const std::string cases[] = {
+        "{\"a\":1,\"b\":[true,false,null],\"c\":{\"d\":\"e\"}}",
+        "  [1, -0, 0.5, -12.75e-3, 1e400, 123456789012345678901234567890, 7]  ",
+        "\"caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x98\x80\"",                      // two, three and four bytes
+        "\"bad \xC3 here \xFF and \xE2\x82 cut\"",                              // broken sequences
+        "\"esc \\n\\t\\\"\\\\\\/\\u0041\\ud83d\\ude00 \xC3\xA9 after\"",       // escapes mixed with UTF-8
+        "{\"k\xC3\xA9y\":\"v\",\"k\\u00e9y\":\"w\"}",                          // the same name twice
+        "\"" + std::string(100, 'x') + "\xC3\xA9" + std::string(100, 'y') + "\"",
+        many,
+        "[1,]",
+        "{\"a\" 1}",
+        "\xC3\xA9",
+        "\"\x01\"",
+        "[1] x",
+        "",
+    };
+    for (const std::string& text : cases) {
+        std::string viaBytes;
+        try {
+            ctx.global().set("v", ctx.parseJson(text));
+            viaBytes = ctx.eval("JSON.stringify(v)").toString();
+        } catch (const js::Error&) {
+            viaBytes = "error";
+        }
+        ctx.global().set("t", ctx.str(text));
+        const std::string viaString =
+            ctx.eval("(() => { try { return JSON.stringify(JSON.parse(t)); } catch (e) { return e instanceof SyntaxError ? 'error' : 'other'; } })()")
+                .toString();
+        CHECK_EQ(viaBytes, viaString);
+    }
+
+    // A string kept as bytes (Latin-1) is read as bytes.
+    static const char latin[] = "{\"k\xE9y\":\"v\xE9\xFF\",\"a\":[1,2.5,-0],\"s\":\"\\u00e9\\n\"}";
+    const std::size_t n = sizeof latin - 1 + 3000;
+    js::Value narrow = ctx.strFill8(n, [](std::uint8_t* b) {
+        std::memcpy(b, latin, sizeof latin - 1);
+        std::memset(b + sizeof latin - 1, ' ', 3000);
+    });
+    ctx.global().set("narrow", narrow);
+    CHECK_EQ(ctx.eval("JSON.stringify(JSON.parse(narrow))").toString(),
+             std::string("{\"k\xC3\xA9y\":\"v\xC3\xA9\xC3\xBF\",\"a\":[1,2.5,0],\"s\":\"\xC3\xA9\\n\"}"));
+    CHECK_EQ(ctx.eval("(() => { try { JSON.parse(narrow + 'x'); return 'no'; } catch (e) { return e.name; } })()").toString(),
+             std::string("SyntaxError"));
+
+    // A JSON.parse of the program's own is still called.
+    ctx.eval("JSON.parse = (s) => 'mine:' + s.length");
+    CHECK_EQ(ctx.parseJson("[1]").toString(), std::string("mine:3"));
+}
+
 TEST(resizableBufferBytes)
 {
     js::Context ctx;

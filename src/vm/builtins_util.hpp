@@ -249,6 +249,10 @@ JSValue arrayReverseGeneric(VM& vm, JSValue self);
 JSValue arraySortGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc);
 /// Sort a dense array in place with `compare` (or by default); an owned value, or the exception sentinel.
 JSValue sortDenseArray(VM& vm, JSValue array, JSValue compare);
+/// `JSON.parse` of text in bytes (UTF-8, or Latin-1), with no string made of the text; owned, or the exception sentinel.
+JSValue parseJsonBytes(VM& vm, const std::uint8_t* bytes, std::size_t size, bool utf8);
+/// Whether `fn` is the engine's own `JSON.parse`.
+bool isJsonParse(JSValue fn) noexcept;
 SCRIPT_JIT_ABI double mathFround(double x);
 /// `ArraySpeciesCreate(original, length)`, owned; the exception sentinel on a failure.
 JSValue arraySpeciesCreate(VM& vm, JSValue original, double length);

@@ -1040,6 +1040,11 @@ Value parseJson(ContextImpl& ctx, std::string_view text)
     if (fn.isException())
         raisePending(vm);
     Handle fnKeep = Handle::adopt(fn);
+    if (bi::isJsonParse(fn)) {
+        // The engine's own: read straight from the host's bytes, with no string made of the text.
+        JSValue r = bi::parseJsonBytes(vm, reinterpret_cast<const std::uint8_t*>(text.data()), text.size(), true);
+        return finish(vm, r);
+    }
     Handle source = Handle::adopt(makeString(vm, std::string_view(text)));
     const JSValue arg0 = source.get();
     JSValue r = vm.call(fn, object, &arg0, 1);

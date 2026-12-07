@@ -8092,7 +8092,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             { a_.bind(cap); captureArgs(i, base, argc, exc, back); }
     }
     a_.bind(helper);
-    Label genericCall, inPush, inChar, inFromChar, inMath;
+    Label genericCall, inPush, inChar, inFromChar, inMath, inCallOf;
     if (in.opcode() == Op::Call) {
         // The callee tested once: a native goes to its place below (one done in place, past the test of its callee) or
         // straight to its call; anything else, a bound function and `Function.prototype.call` take the long way.
@@ -8121,7 +8121,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             when(mathUnaryNative(), inMath);
         }
         if (vm_.functionCallNative && argc > 0)
-            when(vm_.functionCallNative, genericCall);
+            when(vm_.functionCallNative, inCallOf);
         a_.jmp(nativeBody);
     }
     if (in.opcode() == Op::Call && argc <= 1) {
@@ -8310,10 +8310,40 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.cmpI(mem(RCX, kRareBoundTarget), std::int32_t(kUndefined));
         a_.jcc(CNE, notNative);
         if (vm_.functionCallNative && argc > 0) {
-            // `f.call(that, ...)`: the long way calls `f` itself, as a call of this code (`unwrapCall`).
+            // `f.call(that, ...)`: a native `f` (not bound, not `call` itself) is called here with the window one register
+            // on; a script `f` takes the long way, which calls it as a call of this code (`unwrapCall`).
+            Label notCall;
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(vm_.functionCallNative));
+            a_.cmp(RDX, mem(RCX, kRareNative));
+            a_.jcc(CNE, notCall);
+            a_.bind(inCallOf);
+            a_.mov(RAX, R(base + 1));
+            needObject(RAX, notNative);
+            a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
+            a_.jcc(CNE, notNative);
+            a_.testI32(mem(RAX, kFnFlags), JSFunction::kNative);
+            a_.jcc(CE, notNative);
+            a_.testI8(mem(RAX, kHdrFlags), cellflags::kHasRare);
+            a_.jcc(CE, notNative);
+            a_.mov(RCX, mem(RAX, kObjSlots));
+            a_.mov(RCX, mem(RCX, -16));
+            a_.cmpI(mem(RCX, kRareBoundTarget), std::int32_t(kUndefined));
+            a_.jcc(CNE, notNative);
             a_.movImm(RDX, reinterpret_cast<std::uint64_t>(vm_.functionCallNative));
             a_.cmp(RDX, mem(RCX, kRareNative));
             a_.jcc(CE, notNative);
+            a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
+            a_.mov(mem(R13, kFramePc), RDI);
+            a_.lea(RDI, R(code_->nregs));
+            a_.mov(mem(R12, kVmStackTop), RDI);
+            a_.mov(RDI, R12);
+            a_.mov(RSI, RAX);
+            a_.lea(RDX, R(base + 2));
+            a_.movImm(RCX, argc - 1);
+            a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitNative));
+            a_.callC(RAX);
+            a_.jmp(native);
+            a_.bind(notCall);
         }
         a_.bind(nativeBody);
         a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));

@@ -963,6 +963,13 @@ NATIVE(objectAssign)
 NATIVE(hasOwnProperty)
 {
     UNUSED();
+    if (const JSValue k = arg(args, argc, 0); isObject(self) && ((isString(k) && asString(k)->interned) || isSymbol(k))) {
+        // A name as it is a key already, on an object whose own properties are all in its shape or dictionary: no
+        // conversion, no count taken on the key.
+        JSObject* o = asObject(self);
+        if (!hasElems(o) && o->cls() != ObjClass::String && !proxyOf(o))
+            return JSValue::boolean(o->findOwn(vm, k.asCell()) != nullptr);
+    }
     JSValue prim = toPrimitive(vm, arg(args, argc, 0), true);
     if (prim.isException())
         return prim;

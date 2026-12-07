@@ -238,6 +238,10 @@ TEST(whereTheDynamicEngineDeviatesFromTheLanguage)
         const char* value;
     };
     const Expect expected[] = {
+        // hasOwnProperty of a string's length and indices, on the primitive and on a String object, and an array's length, called
+        // through `call` from compiled code (the dynamic engine says no to some).
+        {"var hop = Object.prototype.hasOwnProperty, out = []; for (var r = 0; r < 300; r++) out = [hop.call('str', 'length'), hop.call('str', '0'), hop.call('str', 1), hop.call('str', 3), hop.call(new String('ab'), 'length'), hop.call(new String('ab'), 1), hop.call(new String('ab'), 2), 'str'.hasOwnProperty('2'), hop.call([1, 2], 'length')]; JSON.stringify(out)",
+         "[true,true,true,false,true,true,false,true,true]"},
         // `for (const [k, v] of map)` a pair at a time while the loop adds to the map and deletes from it, and with the map
         // iterator's next replaced (the dynamic engine stops at the entries the map had and ignores the replaced next).
         {"const out = []; const m = new Map([[1, 'a'], [2, 'b'], ['k', 3]]); function run() { const mm = new Map([[1, 1], [2, 2]]); for (const [k, v] of mm) { if (k < 5) mm.set(k + 2, v * 10); out.push(k + '=' + v); } for (const [k, v] of mm) mm.delete(k + 1); out.push([...mm.keys()].join()); const ip = Object.getPrototypeOf(new Map().entries()); const sn = ip.next; ip.next = function () { const r = sn.call(this); if (!r.done) r.value = ['w', r.value[1]]; return r; }; for (const [k, v] of m) out.push(k + v); ip.next = sn; } for (let r = 0; r < 300; r++) { out.length = 0; run(); } JSON.stringify(out)",

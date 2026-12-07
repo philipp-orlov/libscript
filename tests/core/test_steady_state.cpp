@@ -256,10 +256,15 @@ TEST(runTimePathsMakeNoHeapCalls)
         Context ctx(o);
         Value fn = ctx.eval(std::string("(function () { var k = 0; ") + path.body + " return k; })", "<path>", Language::JavaScript);
         std::printf("  %s\n", path.name);  // (a failure ends the test: this names the path it was in)
-        expectNoHeapCalls(ctx, [&] {
-            (void)fn.call({});
-            ctx.runJobs();
-        });
+        // (A longer warm-up: with SCRIPT_VM_SSA=0 the older optimizing tier leaves the code of some paths a few times
+        // before it settles, at about 128 calls, and compiles again; what is measured is the runtime's path.)
+        expectNoHeapCalls(
+            ctx,
+            [&] {
+                (void)fn.call({});
+                ctx.runJobs();
+            },
+            256);
     }
 }
 #endif

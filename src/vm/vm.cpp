@@ -235,7 +235,73 @@ VM::~VM()
 void VM::afterCollect() noexcept
 {
     sweepSymbolRegistry();
+    shrinkIdleBuffers();
     heap.trim();
+}
+
+namespace {
+
+/// A buffer that holds under a quarter of its room goes back to twice what it holds (`floor` at least).
+template <class V>
+void shrinkIfIdle(V& v, std::size_t floor) noexcept
+{
+    if (v.capacity() <= floor || v.size() * 4 > v.capacity())
+        return;
+    try {
+        V fresh;
+        fresh.reserve(std::max(floor, v.size() * 2));
+        fresh.assign(v.begin(), v.end());
+        v.swap(fresh);
+    } catch (...) {
+    }
+}
+
+}  // namespace
+
+void VM::shrinkIdleBuffers() noexcept
+{
+    shrinkIfIdle(pending_, 64);
+    shrinkIfIdle(deferredFree_, 64);
+    shrinkIfIdle(transient_, 64);
+    shrinkIfIdle(zctOld_, 256);
+    shrinkIfIdle(arraySitesFree_, 64);
+    shrinkIfIdle(epochCodes, 64);
+    shrinkIfIdle(pollCodes, 64);
+    shrinkIfIdle(stackSeen, 64);
+    shrinkIfIdle(boxScratch, 64);
+    shrinkIfIdle(rejectedUnhandled, 64);
+    jobs.shrinkIfIdle(256);
+    jobContexts.shrinkIfIdle(64);
+    codeByUid_.shrinkIfIdle();
+    // The zero-count table: its room follows the limit the last scan set (`setZctLimit`); a burst leaves far more.
+    const std::size_t zctRoom = std::size_t(zctCap_ - zctBase_), zctUsed = std::size_t(zctTop_ - zctBase_);
+    const std::size_t zctWant = std::max<std::size_t>({zctLimit_, 2 * zctUsed, 1024});
+    if (zctBase_ && zctRoom > 4 * zctWant) {
+        try {
+            auto* fresh = static_cast<CellPtr*>(allocPayload(zctWant * sizeof(CellPtr)));
+            if (zctUsed)
+                std::memcpy(fresh, zctBase_, zctUsed * sizeof(CellPtr));
+            freePayload(zctBase_, zctRoom * sizeof(CellPtr));
+            zctBase_ = fresh;
+            zctTop_ = fresh + zctUsed;
+            zctCap_ = fresh + zctWant;
+            zctEnd_ = zctBase_ + std::min(zctLimit_, zctWant);
+        } catch (...) {
+        }
+    }
+    // The shadow of the register stack: as deep as the deepest scan went.
+    const std::size_t shadowWant = std::max<std::size_t>(256, 2 * shadowLen_);
+    if (shadow_ && shadowCap_ > 4 * shadowWant) {
+        try {
+            auto* fresh = static_cast<JSValue*>(allocPayload(shadowWant * sizeof(JSValue)));
+            if (shadowLen_)
+                std::memcpy(fresh, shadow_, shadowLen_ * sizeof(JSValue));
+            freePayload(shadow_, shadowCap_ * sizeof(JSValue));
+            shadow_ = fresh;
+            shadowCap_ = shadowWant;
+        } catch (...) {
+        }
+    }
 }
 
 void VM::addCodeRoot(CodeBlock** slot)

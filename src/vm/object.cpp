@@ -304,7 +304,7 @@ CodeBlock* VM::newCodeBlock(Key name, std::uint32_t length, bool constructor, bo
         detail::incRef(name);
     code->uid = nextCodeUid_++;
     if (listed)
-        codeByUid_.emplace(code->uid, code);
+        codeByUid_.insert(code->uid, code);
     return code;
 }
 
@@ -376,7 +376,7 @@ CodeBlock* VM::fullCode(CodeBlock* code)
 
 void VM::listCode(CodeBlock* code)
 {
-    codeByUid_.emplace(code->uid, code);
+    codeByUid_.insert(code->uid, code);
 }
 
 void VM::releaseCode(CodeBlock* code) noexcept

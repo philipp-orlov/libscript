@@ -8664,11 +8664,11 @@ void releaseTier2(Tier2Code* code, VM* vm) noexcept
                     release(v);
         }
         if (code->listed) {
-            std::vector<Tier2Code*>& list = code->listed->epochCodes;
+            auto& list = code->listed->epochCodes;
             list.erase(std::find(list.begin(), list.end(), code));
         }
         if (code->pollListed) {
-            std::vector<Tier2Code*>& list = code->pollListed->pollCodes;
+            auto& list = code->pollListed->pollCodes;
             list.erase(std::find(list.begin(), list.end(), code));
         }
         CodeSpan span;

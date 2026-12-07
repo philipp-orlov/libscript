@@ -1701,7 +1701,7 @@ std::size_t VM::runJobs()
             break;
         // The queue is empty: a rejected promise that still has no reaction will not get one from a job. The host's
         // handler may queue more, so the loop goes on.
-        std::vector<JSValue> rejected;
+        Vec<JSValue> rejected;
         rejected.swap(rejectedUnhandled);
         for (JSValue p : rejected) {
             JSValue reason;

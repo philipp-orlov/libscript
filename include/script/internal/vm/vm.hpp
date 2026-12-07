@@ -179,6 +179,107 @@ struct Frame
     JSValue gen = JSValue::undefined();  ///< the generator this frame runs, if it does (not counted: the resumer holds it)
 };
 
+/// Code blocks by `uid` (never 0): open addressing in one buffer of the payload pool, no allocation per entry.
+class CodeTable
+{
+public:
+    CodeBlock* find(std::uint64_t uid) const noexcept
+    {
+        if (slots_.empty())
+            return nullptr;
+        const std::size_t mask = slots_.size() - 1;
+        for (std::size_t i = slotOf(uid, mask);; i = (i + 1) & mask) {
+            const Entry& e = slots_[i];
+            if (e.uid == uid)
+                return e.code;
+            if (e.uid == 0)
+                return nullptr;
+        }
+    }
+    void insert(std::uint64_t uid, CodeBlock* code)
+    {
+        if ((used_ + 1) * 4 > slots_.size() * 3)
+            rehash(std::max<std::size_t>(16, roundUp((live_ + 1) * 2)));
+        const std::size_t mask = slots_.size() - 1;
+        std::size_t i = slotOf(uid, mask);
+        while (slots_[i].uid != 0 && slots_[i].uid != kGone)
+            i = (i + 1) & mask;
+        used_ += slots_[i].uid == 0;
+        slots_[i] = Entry{uid, code};
+        ++live_;
+    }
+    void erase(std::uint64_t uid) noexcept
+    {
+        if (slots_.empty())
+            return;
+        const std::size_t mask = slots_.size() - 1;
+        for (std::size_t i = slotOf(uid, mask);; i = (i + 1) & mask) {
+            Entry& e = slots_[i];
+            if (e.uid == uid) {
+                e = Entry{kGone, nullptr};
+                --live_;
+                return;
+            }
+            if (e.uid == 0)
+                return;
+        }
+    }
+    template <class F>
+    void forEach(F&& f)
+    {
+        for (Entry& e : slots_)
+            if (e.uid != 0 && e.uid != kGone)
+                f(e.uid, e.code);
+    }
+    /// After many went: back to twice the room the live entries need (and the tombstones go).
+    void shrinkIfIdle() noexcept
+    {
+        if (slots_.size() > 64 && live_ * 8 < slots_.size()) {
+            try {
+                rehash(std::max<std::size_t>(16, roundUp(live_ * 2 + 1)));
+            } catch (...) {
+            }
+        }
+    }
+    std::size_t capacityBytes() const noexcept { return slots_.capacity() * sizeof(Entry); }
+
+private:
+    struct Entry
+    {
+        std::uint64_t uid = 0;  ///< 0: never used; `kGone`: erased
+        CodeBlock* code = nullptr;
+    };
+    static constexpr std::uint64_t kGone = ~std::uint64_t(0);
+    static std::size_t slotOf(std::uint64_t uid, std::size_t mask) noexcept
+    {
+        return std::size_t((uid * 0x9E3779B97F4A7C15ull) >> 32) & mask;
+    }
+    static std::size_t roundUp(std::size_t n) noexcept
+    {
+        std::size_t p = 16;
+        while (p < n)
+            p <<= 1;
+        return p;
+    }
+    void rehash(std::size_t size)
+    {
+        Vec<Entry> fresh(size);
+        const std::size_t mask = size - 1;
+        for (const Entry& e : slots_)
+            if (e.uid != 0 && e.uid != kGone) {
+                std::size_t i = slotOf(e.uid, mask);
+                while (fresh[i].uid != 0)
+                    i = (i + 1) & mask;
+                fresh[i] = e;
+            }
+        slots_.swap(fresh);
+        used_ = live_;
+    }
+    Vec<Entry> slots_;
+    std::size_t used_ = 0;  ///< entries that are not 0: live and erased
+    std::size_t live_ = 0;
+};
+
 /// A queue filled at its end and emptied at its front, in one vector. The vector starts again at its first place when
 /// the queue runs empty, and what is left moves down when the front has passed half of it: a queue that fills and
 /// drains makes no call to an allocator once it has its size. (A deque asks for a block each few entries.)
@@ -209,6 +310,21 @@ struct Fifo
         items.clear();
         head = 0;
     }
+    /// After a burst: a queue that holds under a quarter of its room goes back to twice what it holds (`floor` at least).
+    void shrinkIfIdle(std::size_t floor) noexcept
+    {
+        if (items.capacity() <= floor || size() * 4 > items.capacity())
+            return;
+        try {
+            Vec<T> fresh;
+            fresh.reserve(std::max(floor, size() * 2));
+            for (auto it = begin(); it != end(); ++it)
+                fresh.push_back(std::move(*it));
+            items.swap(fresh);
+            head = 0;
+        } catch (...) {
+        }
+    }
     auto begin() noexcept { return items.begin() + std::ptrdiff_t(head); }
     auto end() noexcept { return items.end(); }
     auto begin() const noexcept { return items.begin() + std::ptrdiff_t(head); }
@@ -238,6 +354,8 @@ struct VM : EngineRuntime
 
     void releaseRoots() noexcept override;
     void afterCollect() noexcept override;
+    /// Containers of the collector and the scheduler that a burst made large, back to twice what they hold (L7).
+    void shrinkIdleBuffers() noexcept;
     void collectCycles(bool minor) noexcept override;
     void rootsBegin() noexcept override;
     bool freeHeldBack() noexcept override;
@@ -423,8 +541,8 @@ struct VM : EngineRuntime
         std::uint32_t index = 0;
     };
     static constexpr std::size_t kMaxArraySites = 1u << 16;
-    std::vector<ArraySite> arraySites_{1};  ///< [0] is no place
-    std::vector<std::uint32_t> arraySitesFree_;
+    Vec<ArraySite> arraySites_ = Vec<ArraySite>(1);  ///< [0] is no place
+    Vec<std::uint32_t> arraySitesFree_;
     Box* newBox(JSValue ownedValue);
     /// An ArrayBuffer of `bytes` zeros; owned, or null with a RangeError pending when it cannot be had.
     /// A zeroed buffer of `bytes`; a resizable one has room for `maxBytes`. Null with an exception pending.
@@ -462,8 +580,7 @@ struct VM : EngineRuntime
     /// The live code block with this `uid`, or null.
     CodeBlock* codeByUid(std::uint64_t uid) const noexcept
     {
-        auto it = codeByUid_.find(uid);
-        return it == codeByUid_.end() ? nullptr : it->second;
+        return codeByUid_.find(uid);
     }
     void releaseCode(CodeBlock* code) noexcept;
     JSFunction* newNativeFunction(JSObject* proto, FastNative fn, void* data, Key name, std::uint32_t length);
@@ -615,8 +732,8 @@ struct VM : EngineRuntime
     /// The host has set an interrupt handler: the loops of optimized code made without a look at the flag
     /// (`Tier2Code::pollSites`) leave for the baseline code, which counts down to the handler.
     void interruptArmed() noexcept;
-    std::vector<Tier2Code*> pollCodes;
-    std::vector<Tier2Code*> epochCodes;
+    Vec<Tier2Code*> pollCodes;
+    Vec<Tier2Code*> epochCodes;
     /// What is known of the global object's slots, a byte for each of the first `kWatchable`: how often it was written
     /// (`kWatchWrites`, as far as that was seen), that optimized code takes its value for a constant (`kWatched`: the next
     /// write moves `globalEpoch`), or that one did and was wrong (`kNotConstant`).
@@ -795,7 +912,7 @@ struct VM : EngineRuntime
     std::uint32_t callbackElements = 0;
     /// The frames `attachStack` described last (the limit, then the uid of the code and the place in it for each) and
     /// the text for them: an error made again in the same place takes that text, joined to its own first line.
-    std::vector<std::uint64_t> stackSeen;
+    Vec<std::uint64_t> stackSeen;
     JSValue stackSeenText = JSValue::undefined();
     /// Short strings a match cut out of a text twice running (`bi::partOf`), each where a hash of its units puts it,
     /// so that the same text cut again is the same cell: no cell made, and one text held once. `recentTags` has the
@@ -993,7 +1110,7 @@ struct VM : EngineRuntime
     std::uint32_t evalIndex = 0;
     std::uint32_t evalFrames = 0;
     /// Room for the boxes a closure with many captures gathers; the interpreter cannot hold a vector across its jumps.
-    std::vector<Box*> boxScratch;
+    Vec<Box*> boxScratch;
     // ---- promises (builtins_promise.cpp) ----
     Fifo<MicroJob> jobs;
     /// Counts the jobs: the target of a WeakRef made or read in the job that runs is held until the job ends.
@@ -1003,7 +1120,7 @@ struct VM : EngineRuntime
     std::uint64_t entryBlame = 0;
     /// Promises rejected while no reaction was on them, each counted: `runJobs` reports those still unhandled to the host
     /// once the queue is empty.
-    std::vector<JSValue> rejectedUnhandled;
+    Vec<JSValue> rejectedUnhandled;
     /// Queue a job; it runs in the current async context.
     void enqueueJob(int kind, JSValue a, JSValue b, JSValue c);
     /// The same, in `context` (a reaction's, kept since its `then` or `await`).
@@ -1191,7 +1308,7 @@ private:
     void* stackRegionBase_ = nullptr;
     std::size_t stackRegionBytes_ = 0;
     Vec<CodeBlock**> codeRoots_;
-    std::unordered_map<std::uint64_t, CodeBlock*> codeByUid_;
+    CodeTable codeByUid_;
     std::uint64_t nextCodeUid_ = 1;
 
 public:

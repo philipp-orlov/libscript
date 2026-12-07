@@ -329,3 +329,9 @@ S("function rest(a, ...r) { return a + r.length * 10 + (r[0] | 0); } var f = res
 // `arguments` read in place: in range, past the end, a hole left by `delete`, strings and objects among the values.
 S("function f() { var s = 0; for (var i = 0; i <= arguments.length; i++) s += arguments[i] === undefined ? 1000 : typeof arguments[i] == 'number' ? arguments[i] : arguments[i].length; return s; } var t = 0; for (var k = 0; k < 20000; k++) t += f(k, 'ab', [1, 2, 3]) + f() + f(k & 3); t")
 S("function g(a) { if (a & 1) delete arguments[0]; return (arguments[0] === undefined ? 7 : arguments[0]) + arguments.length; } var t = 0; for (var k = 0; k < 20000; k++) t += g(k, 1); t")
+// A rest parameter beside `arguments` (`RestSlice`) in optimized code.
+S("function f(a, ...r) { var s = arguments.length; for (var i = 0; i < r.length; i++) s += r[i] * (i + 2); return s + a; } var t = 0; for (var k = 0; k < 30000; k++) t += f(k, 1, 2, k & 7) + f(k) + f(); t")
+// Object.keys, values and entries from the shape: getters, symbols, non-enumerable properties, index names, many names.
+S("var o = {a: 1, b: 'x', c: [1]}; Object.defineProperty(o, 'h', {value: 9, enumerable: false}); o[Symbol('s')] = 3; var s = 0; for (var i = 0; i < 20000; i++) { s += Object.keys(o).length + Object.values(o).length + Object.entries(o)[2][1].length; } s + JSON.stringify([Object.keys(o), Object.values(o), Object.entries(o)])")
+S("var n = 0; var o = {x: 1, get y() { n++; return this.x + 1; }, z: 3}; var t = ''; for (var i = 0; i < 3000; i++) t = JSON.stringify(Object.values(o)) + JSON.stringify(Object.entries(o)); t + n")
+S("var o = {}; for (var i = 0; i < 80; i++) o['k' + i] = i; var p = {b: 1, 2: 'two', a: 3}; var s = 0; for (var j = 0; j < 2000; j++) s += Object.values(o)[79] + Object.keys(o).length; s + JSON.stringify(Object.entries(p))")

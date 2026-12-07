@@ -95,6 +95,7 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     case Op::InitFields: e.rd = {0}; break;
     case Op::InitFieldsOf: e.rd = {in.a, in.b}; break;
     case Op::GetSuperElem: e.rd = {in.b, in.c}; e.wr = {in.a}; break;
+    case Op::RestSlice: e.rd = {in.b}; e.wr = {in.a}; break;  // (the arguments array: allocates, calls nothing)
     case Op::DefPrivMethod: case Op::DefPrivGetter: case Op::DefPrivSetter: e.rd = {in.a, in.b, in.c}; break;
     case Op::SuperCall:
         for (unsigned r = in.b; r < in.b + 2u + in.c; ++r)

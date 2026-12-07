@@ -344,20 +344,49 @@ NATIVE(objectKeys)
     JSObject* o = asObject(obj.get());
     // EnumerableOwnProperties: the keys are listed first, and each is checked again just before its value is read.
     const bool ordinary = !proxyOf(o) && !hasElems(o) && o->cls() != ObjClass::String && o->cls() != ObjClass::TypedArray;
-    if (mode == 0 && ordinary && o->cls() == ObjClass::Plain && !(o->shapeOf(vm)->flags & (Shape::kDictionary | Shape::kIndexNames))) {
-        // The names a shape lists, none of them an index, are in the order asked for: they go to the array from the shape.
+    if (ordinary && o->cls() == ObjClass::Plain && !(o->shapeOf(vm)->flags & (Shape::kDictionary | Shape::kIndexNames))) {
+        // The names a shape lists, none of them an index, are in the order asked for: the array is made from the shape,
+        // at its final size, with the values read from their slots when every listed property is data (a getter could
+        // change the object between two reads).
         Shape* const shape = o->shapeOf(vm);
         auto listed = [](const Shape* s) { return (s->attrs & attr::kEnumerable) && s->key->kind != detail::CellKind::Symbol; };
+        const Shape* order[64];
         std::uint32_t count = 0;
-        for (Shape* s = shape; s->count != 0; s = s->parent)
-            count += listed(s);
-        JSArray* out = vm.newArray(vm.protos.array, count, count);
-        for (Shape* s = shape; s->count != 0; s = s->parent)
+        bool plainData = true;
+        for (Shape* s = shape; s->count != 0 && count <= 64; s = s->parent)
             if (listed(s)) {
-                detail::incRef(s->key);
-                out->store[--count] = JSValue::cell(s->key);
+                if (count < 64)
+                    order[count] = s;
+                ++count;
+                plainData = plainData && !(s->attrs & attr::kAccessor);
             }
-        return toJSValue(out);
+        if (count <= 64 && (mode == 0 || plainData)) {
+            JSArray* out = vm.newArray(vm.protos.array, 0, count);
+            Handle keep = Handle::adopt(toJSValue(out));
+            JSValue* const to = out->store;
+            for (std::uint32_t k = 0; k < count; ++k) {
+                const Shape* s = order[count - 1 - k];
+                const JSValue key = JSValue::cell(s->key);
+                if (mode == 0) {
+                    detail::incRef(s->key);
+                    to[k] = key;
+                } else {
+                    const JSValue value = *o->slotAt(s->count - 1u);
+                    if (mode == 1) {
+                        retain(value);
+                        to[k] = value;
+                    } else {
+                        JSArray* pair = vm.newArray(vm.protos.array, 0, 2);
+                        const JSValue two[2] = {key, value};
+                        pair->fillFresh(two, 2);
+                        to[k] = toJSValue(pair);
+                    }
+                }
+                out->length = k + 1;  // (each element is the array's as soon as it is in: an exception leaves none behind)
+            }
+            out->repack(0);
+            return keep.take();
+        }
     }
     Vec<Handle> names;
     if (mode == 0 || !ordinary ? !objOwnKeysFiltered(vm, o, true, false, mode == 0, names) : !ownKeys(vm, o, true, false, false, names))

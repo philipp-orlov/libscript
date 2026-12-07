@@ -601,16 +601,38 @@ struct Base64Options
 /// FromBase64: what it decodes, how far it read, and whether what it read was acceptable.
 struct Decoded
 {
-    Vec<std::uint8_t> bytes;
+    std::size_t size = 0;  ///< bytes decoded (written to `to` when it was given)
     std::size_t read = 0;
     bool bad = false;
 };
 
-Decoded decodeBase64(StringView s, const Base64Options& options, std::size_t maxLength)
+/// The units of a string as they are kept: a call with the bytes of a string kept as bytes (no widening), else with its
+/// UTF-16 units.
+template <class F>
+decltype(auto) withUnits(JSValue s, F&& f)
+{
+    const StringCell* cell = asString(s);
+    if (const std::uint8_t* bytes = cell->latin1())
+        return f(bytes, std::size_t(cell->length));
+    const StringView text = cell->text();
+    return f(text.data(), text.size());
+}
+
+/// Decode base64 into `to`, or with `to` null only count the bytes it decodes to (the first of two passes, so that the
+/// result is made at its size and written in place).
+template <class Ch>
+Decoded decodeBase64(const Ch* sp, std::size_t sn, const Base64Options& options, std::size_t maxLength, std::uint8_t* to)
 {
     Decoded out;
     if (maxLength == 0)
         return out;
+    struct Units
+    {
+        const Ch* p;
+        std::size_t n;
+        std::size_t size() const noexcept { return n; }
+        Char operator[](std::size_t i) const noexcept { return Char(p[i]); }
+    } s{sp, sn};
     const auto isWhite = [](Char c) { return c == 9 || c == 10 || c == 12 || c == 13 || c == 32; };
     const auto value = [&](Char c) -> int {
         if (c >= 'A' && c <= 'Z')
@@ -632,11 +654,14 @@ Decoded decodeBase64(StringView s, const Base64Options& options, std::size_t max
         std::uint32_t bits = 0;
         for (int k = 0; k < 4; ++k)
             bits = (bits << 6) | std::uint32_t(k < count ? chunk[k] : 0);
-        out.bytes.push_back(std::uint8_t(bits >> 16));
-        if (count > 2)
-            out.bytes.push_back(std::uint8_t(bits >> 8));
-        if (count > 3)
-            out.bytes.push_back(std::uint8_t(bits));
+        if (to) {
+            to[out.size] = std::uint8_t(bits >> 16);
+            if (count > 2)
+                to[out.size + 1] = std::uint8_t(bits >> 8);
+            if (count > 3)
+                to[out.size + 2] = std::uint8_t(bits);
+        }
+        out.size += std::size_t(count - 1);
     };
     for (;;) {
         while (i < s.size() && isWhite(s[i]))
@@ -699,7 +724,7 @@ Decoded decodeBase64(StringView s, const Base64Options& options, std::size_t max
             out.bad = true;
             return out;
         }
-        const std::size_t remaining = maxLength - out.bytes.size();
+        const std::size_t remaining = maxLength - out.size;
         if (remaining == 1 && options.lastChunk == 0 + 0 && have == 2 && false)
             return out;
         chunk[have++] = v;
@@ -709,7 +734,7 @@ Decoded decodeBase64(StringView s, const Base64Options& options, std::size_t max
             flush(4);
             have = 0;
             out.read = i;
-            if (out.bytes.size() == maxLength)
+            if (out.size == maxLength)
                 return out;
         } else if (have == 2 && remaining == 1) {
             // One byte more is all there is room for, and the next character may or may not belong to it: leave it.
@@ -802,6 +827,26 @@ bool base64Options(VM& vm, JSValue options, bool reading, Base64Options* out, bo
     return true;
 }
 
+/// A string of `length` ASCII characters that `fill` writes (given a pointer to bytes or to units): kept as bytes from
+/// `kLatin1Length` on, written in place in any case (a short one on the stack, then looked up as short strings are).
+template <class Fill>
+JSValue asciiString(VM& vm, std::size_t length, Fill fill)
+{
+    if (length >= ContextImpl::kLatin1Length && length <= 0xFFFFFFF0u) {
+        StringCell* cell = vm.ctx.newStringLatin1(length);
+        fill(const_cast<std::uint8_t*>(cell->latin1()));
+        return fromValue(vm, detail::Access::adopt(Type::String, cell));
+    }
+    if (length <= ContextImpl::kInternedLength) {
+        char16_t local[ContextImpl::kInternedLength];
+        fill(local);
+        return makeString(vm, StringView(local, length));
+    }
+    StringCell* cell = vm.ctx.newStringUnset(length);
+    fill(cell->mutableChars());
+    return fromValue(vm, detail::Access::adopt(Type::String, cell));
+}
+
 NATIVE(bytesToBase64)
 {
     UNUSED();
@@ -813,32 +858,31 @@ NATIVE(bytesToBase64)
     if (!base64Options(vm, arg(args, argc, 0), false, &options, &omit))
         return JSValue::exception();
     const char* table = options.url ? base::kBase64UrlAlphabet : base::kBase64Alphabet;
-    String out;
-    std::size_t i = 0;
     const std::size_t n = t->length;
+    const std::size_t rest = n % 3;
+    const std::size_t length = n / 3 * 4 + (rest == 0 ? 0 : omit ? rest + 1 : 4);
     const std::uint8_t* b = t->data;
-    for (; i + 3 <= n; i += 3) {
-        const std::uint32_t bits = (std::uint32_t(b[i]) << 16) | (std::uint32_t(b[i + 1]) << 8) | b[i + 2];
-        out.push_back(Char(table[bits >> 18]));
-        out.push_back(Char(table[(bits >> 12) & 63]));
-        out.push_back(Char(table[(bits >> 6) & 63]));
-        out.push_back(Char(table[bits & 63]));
-    }
-    if (n - i == 1) {
-        const std::uint32_t bits = std::uint32_t(b[i]) << 16;
-        out.push_back(Char(table[bits >> 18]));
-        out.push_back(Char(table[(bits >> 12) & 63]));
-        if (!omit)
-            out += u"==";
-    } else if (n - i == 2) {
-        const std::uint32_t bits = (std::uint32_t(b[i]) << 16) | (std::uint32_t(b[i + 1]) << 8);
-        out.push_back(Char(table[bits >> 18]));
-        out.push_back(Char(table[(bits >> 12) & 63]));
-        out.push_back(Char(table[(bits >> 6) & 63]));
-        if (!omit)
-            out.push_back(u'=');
-    }
-    return makeString(vm, StringView(out));
+    return asciiString(vm, length, [&](auto* out) {
+        std::size_t i = 0;
+        for (; i + 3 <= n; i += 3) {
+            const std::uint32_t bits = (std::uint32_t(b[i]) << 16) | (std::uint32_t(b[i + 1]) << 8) | b[i + 2];
+            out[0] = table[bits >> 18];
+            out[1] = table[(bits >> 12) & 63];
+            out[2] = table[(bits >> 6) & 63];
+            out[3] = table[bits & 63];
+            out += 4;
+        }
+        if (rest) {
+            const std::uint32_t bits = (std::uint32_t(b[i]) << 16) | (rest == 2 ? std::uint32_t(b[i + 1]) << 8 : 0);
+            *out++ = table[bits >> 18];
+            *out++ = table[(bits >> 12) & 63];
+            if (rest == 2)
+                *out++ = table[(bits >> 6) & 63];
+            if (!omit)
+                for (std::size_t k = rest; k < 3; ++k)
+                    *out++ = '=';
+        }
+    });
 }
 
 NATIVE(bytesToHex)
@@ -848,13 +892,14 @@ NATIVE(bytesToHex)
     if (!t)
         return JSValue::exception();
     static const char kHex[] = "0123456789abcdef";
-    String out;
-    out.reserve(std::size_t(t->length) * 2);
-    for (std::size_t i = 0; i < t->length; ++i) {
-        out.push_back(Char(kHex[t->data[i] >> 4]));
-        out.push_back(Char(kHex[t->data[i] & 15]));
-    }
-    return makeString(vm, StringView(out));
+    const std::uint8_t* b = t->data;
+    const std::size_t n = t->length;
+    return asciiString(vm, n * 2, [&](auto* out) {
+        for (std::size_t i = 0; i < n; ++i) {
+            out[2 * i] = kHex[b[i] >> 4];
+            out[2 * i + 1] = kHex[b[i] & 15];
+        }
+    });
 }
 
 JSValue readWritten(VM& vm, std::size_t read, std::size_t written)
@@ -882,22 +927,25 @@ NATIVE(bytesFromBase64)
     bool omit;
     if (!base64Options(vm, arg(args, argc, 1), true, &options, &omit))
         return JSValue::exception();
-    const Decoded decoded = decodeBase64(asString(args[0])->text(), options, into ? t->length : std::size_t(-1));
+    const auto decode = [&](std::size_t maxLength, std::uint8_t* to) {
+        return withUnits(args[0], [&](const auto* p, std::size_t n) { return decodeBase64(p, n, options, maxLength, to); });
+    };
     if (into) {
-        const std::size_t written = std::min<std::size_t>(decoded.bytes.size(), t->length);
-        if (written)
-            std::memcpy(t->data, decoded.bytes.data(), written);
+        // Straight into the array: what decodes before a bad character is written, as the method says.
+        const Decoded decoded = decode(t->length, t->data);
         if (decoded.bad)
             return vm.throwError(ErrorCode::SyntaxError, "not valid base64");
-        return readWritten(vm, decoded.read, written);
+        return readWritten(vm, decoded.read, decoded.size);
     }
-    if (decoded.bad)
+    // Counted, then decoded into the array made at that size.
+    const Decoded counted = decode(std::size_t(-1), nullptr);
+    if (counted.bad)
         return vm.throwError(ErrorCode::SyntaxError, "not valid base64");
-    JSTypedArray* out = makeTyped(vm, ElemKind::Uint8, nullptr, std::uint32_t(decoded.bytes.size()));
+    JSTypedArray* out = makeTyped(vm, ElemKind::Uint8, nullptr, std::uint32_t(counted.size));
     if (!out)
         return JSValue::exception();
-    if (!decoded.bytes.empty())
-        std::memcpy(out->data, decoded.bytes.data(), decoded.bytes.size());
+    if (counted.size)
+        (void)decode(std::size_t(-1), out->data);
     return toJSValue(out);
 }
 
@@ -914,22 +962,27 @@ NATIVE(bytesFromHex)
     }
     if (!isString(arg(args, argc, 0)))
         return typeError(vm, into ? "setFromHex takes a string" : "fromHex takes a string");
-    const StringView s = asString(args[0])->text();
-    if (s.size() % 2)
+    const std::size_t size = asString(args[0])->length;
+    if (size % 2)
         return vm.throwError(ErrorCode::SyntaxError, "an odd number of hex digits");
-    const std::size_t room = into ? t->length : s.size() / 2;
+    const std::size_t room = into ? t->length : size / 2;
     JSTypedArray* out = into ? t : makeTyped(vm, ElemKind::Uint8, nullptr, std::uint32_t(room));
     if (!out)
         return JSValue::exception();
     Handle keep = into ? Handle() : Handle::adopt(toJSValue(out));
     std::size_t written = 0, read = 0;
-    while (read + 1 < s.size() && written < room) {
-        const int a = hexDigit(s[read]), b = hexDigit(s[read + 1]);
-        if (a < 0 || b < 0)
-            return vm.throwError(ErrorCode::SyntaxError, "not a hex digit");
-        out->data[written++] = std::uint8_t(a * 16 + b);
-        read += 2;
-    }
+    const bool ok = withUnits(args[0], [&](const auto* s, std::size_t n) {
+        while (read + 1 < n && written < room) {
+            const int a = hexDigit(Char(s[read])), b = hexDigit(Char(s[read + 1]));
+            if (a < 0 || b < 0)
+                return false;
+            out->data[written++] = std::uint8_t(a * 16 + b);
+            read += 2;
+        }
+        return true;
+    });
+    if (!ok)
+        return vm.throwError(ErrorCode::SyntaxError, "not a hex digit");
     if (into)
         return readWritten(vm, read, written);
     return keep.take();

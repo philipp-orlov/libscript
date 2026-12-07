@@ -5,6 +5,7 @@
 // table, and the engine runtimes the context creates on demand.
 #include <cassert>
 #include "script/internal/context.hpp"
+#include "sys/proc.hpp"
 
 #include <algorithm>
 
@@ -1051,12 +1052,15 @@ std::string ContextImpl::captureStack() const
 void ContextImpl::shrinkAfterBurst() noexcept
 {
     // The heap is a sixteenth of what the budget was armed for, with no collection since: a burst freed by reference
-    // counting alone. The budget follows the heap down, and the pools give back what they kept for the burst (the trims
-    // a collection ends with).
-    const std::uint64_t baseBytes = options.gcThreshold ? options.gcThreshold : (1u << 20);
-    nextGcBytes = std::max<std::uint64_t>(baseBytes, heapBytes * 2);
-    nextGcCells = std::max<std::uint64_t>(kMinCellBudget, (liveObjects + liveStrings) * 2);
+    // counting alone. The pools give back what they kept for the burst (the trims a collection ends with). The budget
+    // stays: the heap may grow back only to the peak it had, and a smaller budget would cost a program whose bursts come
+    // back (a long promise chain built and run again and again) a run of collections each time.
     lowGcBytes = 0;
+    // Such a program would also have its pages given back and faulted in again each time: at most one trim a second.
+    const std::uint64_t now = sys::monotonicNs();
+    if (lastBurstTrimNs_ && now - lastBurstTrimNs_ < 1000000000u)
+        return;
+    lastBurstTrimNs_ = now;
     for (std::size_t i = 0; i < runtimeCount_; ++i)
         runtimes_[i]->trimAfterBurst();
     trimBuffers();

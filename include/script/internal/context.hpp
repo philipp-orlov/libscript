@@ -112,6 +112,7 @@ struct ContextImpl
     /// Set from a budget armed after a burst: a heap that falls below it again (reference counting freed the burst, so no
     /// collection follows) gives the pools' memory back at the next allocation check (`shrinkAfterBurst`).
     std::uint64_t lowGcBytes = 0;
+    std::uint64_t lastBurstTrimNs_ = 0;  ///< when `shrinkAfterBurst` last trimmed
     std::uint64_t nextGcCells = 0;
     bool tearingDown = false;
 

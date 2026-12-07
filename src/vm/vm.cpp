@@ -299,6 +299,11 @@ void shrinkIfIdle(V& v, std::size_t floor) noexcept
 
 void VM::shrinkIdleBuffers() noexcept
 {
+    if (hostArgs.size() > hostArgDepth + 4)
+        hostArgs.resize(hostArgDepth + 4);  // what a deep nesting of host calls left
+    for (std::size_t i = hostArgDepth; i < hostArgs.size(); ++i)
+        if (hostArgs[i]->capacity() > 256)
+            Vec<JSValue>().swap(*hostArgs[i]);
     shrinkIfIdle(pending_, 64);
     shrinkIfIdle(deferredFree_, 64);
     shrinkIfIdle(transient_, 64);

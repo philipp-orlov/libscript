@@ -173,6 +173,26 @@ TEST(hostStringsStayOutOfTheHeapToo)
 }
 
 #if SCRIPT_LANG_JAVASCRIPT && SCRIPT_VM
+TEST(hostCallsWithTwelveArgumentsMakeNothing)
+{
+    // More than the eight an argument list holds inline: the VM's buffer for the nesting level is kept between calls.
+    Context::Options o;
+    o.language = Language::JavaScript;
+    o.core = Context::Options::Core::Vm;
+    Context ctx(o);
+    Value fn = ctx.eval("(function (a, b, c, d, e, f, g, h, i, j, k, l) { return a + b + c + d + e + f + g + h + i + j + k + l; })",
+                        "<twelve>", Language::JavaScript);
+    std::vector<Value> args;
+    for (int i = 0; i < 12; ++i)
+        args.emplace_back(double(i));
+    double total = 0;
+    expectNoHeapCalls(ctx, [&] {
+        for (int i = 0; i < 1000; ++i)
+            total += fn.call(args).toDouble();
+    });
+    CHECK(total > 0);
+}
+
 TEST(stringMethodsWithNothingToDoMakeNothing)
 {
     // trim, replace without a match, a case change that changes nothing (ASCII or not), padding to a shorter length and

@@ -1154,6 +1154,10 @@ struct VM : EngineRuntime
     bool suspendedOnAwait = false;
     /// The frame of an async function that a job resumed with no frame under it, while it runs (`awaitInPlace`).
     Frame* jobFrame = nullptr;
+    /// The values of a host call with more than eight arguments (`ArgList`, host.cpp): one buffer per nesting level, kept
+    /// between calls, so such a call makes no heap call once warm. Buffers above the level in use go after a collection.
+    std::vector<std::unique_ptr<Vec<JSValue>>> hostArgs;
+    std::uint32_t hostArgDepth = 0;
 
 private:
     friend struct JSObject;

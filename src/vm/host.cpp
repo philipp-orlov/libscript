@@ -143,39 +143,57 @@ void render(VM& vm, JSValue v, int depth, std::string& out)
     out += first ? "}" : " }";
 }
 
-/// The arguments of a host call as engine values, kept alive for as long as this lives. Up to eight sit inline, so a
-/// call with few arguments makes no heap call.
+/// The arguments of a host call as engine values, kept alive for as long as this lives. Up to eight sit inline; more go
+/// in the VM's buffer for this nesting level (`VM::hostArgs`), kept between calls: no heap call either way.
 class ArgList
 {
 public:
     ArgList(VM& vm, const std::vector<Value>& args) : ArgList(vm, args.data(), args.size()) {}
-    ArgList(VM& vm, const Value* args, std::size_t count) : count_(std::uint32_t(count))
+    ArgList(VM& vm, const Value* args, std::size_t count) : vm_(vm), count_(std::uint32_t(count))
     {
         JSValue* values = inlineValues_;
-        Handle* held = inlineKeep_;
         if (count > kInline) {
-            heldMore_.resize(count);
-            valuesMore_.resize(count);
-            values = valuesMore_.data();
-            held = heldMore_.data();
+            if (vm.hostArgDepth == vm.hostArgs.size())
+                vm.hostArgs.push_back(std::make_unique<Vec<JSValue>>());
+            more_ = vm.hostArgs[vm.hostArgDepth].get();
+            more_->resize(count);
+            ++vm.hostArgDepth;
+            values = more_->data();
         }
-        for (std::size_t i = 0; i < count; ++i) {
-            held[i] = Handle::adopt(fromValue(vm, args[i]));
-            values[i] = held[i].get();
+        std::size_t i = 0;
+        try {
+            for (; i < count; ++i)
+                values[i] = fromValue(vm, args[i]);
+        } catch (...) {
+            count_ = std::uint32_t(i);
+            data_ = values;
+            leave();
+            throw;
         }
         data_ = values;
     }
+    ArgList(const ArgList&) = delete;
+    ArgList& operator=(const ArgList&) = delete;
+    ~ArgList() { leave(); }
     const JSValue* data() const { return data_; }
     std::uint32_t size() const { return count_; }
 
 private:
+    void leave() noexcept
+    {
+        for (std::uint32_t i = 0; i < count_; ++i)
+            release(data_[i]);
+        if (more_) {
+            more_->clear();
+            --vm_.hostArgDepth;
+        }
+    }
     static constexpr std::size_t kInline = 8;
+    VM& vm_;
     std::uint32_t count_;
-    const JSValue* data_ = nullptr;
+    JSValue* data_ = nullptr;
+    Vec<JSValue>* more_ = nullptr;
     JSValue inlineValues_[kInline];
-    Handle inlineKeep_[kInline];
-    Vec<JSValue> valuesMore_;
-    Vec<Handle> heldMore_;
 };
 
 }  // namespace

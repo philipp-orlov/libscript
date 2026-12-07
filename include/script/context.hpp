@@ -36,6 +36,8 @@ public:
     const Value& thisValue() const noexcept { return *this_; }
     const std::vector<Value>& args() const noexcept { return *args_; }
     std::size_t size() const noexcept { return args_->size(); }
+    /// The arguments in one run of `size()` values (C++17 has no `std::span`); valid for the length of the call.
+    const Value* argData() const noexcept { return args_->data(); }
     /// Out-of-range indices read as `undefined`, like a JavaScript call
     /// would see them. The C# compiler checks arity, so this only matters for
     /// calls made straight from C++.

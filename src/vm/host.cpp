@@ -481,7 +481,33 @@ std::string toJson(const Value& v, int indent)
     if (r.isException())
         raisePending(vm);
     Handle result = Handle::adopt(r);
-    return isString(r) ? toUtf8(asString(r)->text()) : std::string();
+    if (!isString(r))
+        return std::string();
+    // A long result is a Latin-1 cell: its bytes to UTF-8 directly (ASCII runs copied whole), not widened first.
+    const StringCell* cell = asString(r);
+    if (const std::uint8_t* bytes = cell->latin1()) {
+        const std::size_t n = cell->length;
+        std::size_t high = 0;
+        for (std::size_t k = 0; k < n; ++k)
+            high += bytes[k] >> 7;
+        std::string out(n + high, '\0');
+        if (!high) {
+            std::memcpy(out.data(), bytes, n);
+            return out;
+        }
+        char* o = out.data();
+        for (std::size_t k = 0; k < n; ++k) {
+            const std::uint8_t u = bytes[k];
+            if (u < 0x80) {
+                *o++ = char(u);
+            } else {
+                *o++ = char(0xC0 | (u >> 6));
+                *o++ = char(0x80 | (u & 0x3F));
+            }
+        }
+        return out;
+    }
+    return toUtf8(cell->text());
 }
 
 Value prototype(const Value& v)

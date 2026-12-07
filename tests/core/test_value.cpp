@@ -85,6 +85,13 @@ TEST(jsonOfPrimitives)
     CHECK_EQ(Value(std::nan("")).toJson(), std::string("null"));
     script::Context ctx;
     CHECK_EQ(ctx.str("a\"b\n").toJson(), std::string("\"a\\\"b\\n\""));
+    // A long result (a Latin-1 cell): ASCII alone, and with characters 0x80-0xFF, which become two bytes each.
+    const std::string ascii(3000, 'a');
+    CHECK_EQ(ctx.str(ascii).toJson(), "\"" + ascii + "\"");
+    std::string mixed;
+    for (int i = 0; i < 1000; ++i)
+        mixed += "x\xC3\xA9";  // "xé"
+    CHECK_EQ(ctx.str(mixed).toJson(), "\"" + mixed + "\"");
 }
 
 TEST(equality)

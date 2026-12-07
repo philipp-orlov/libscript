@@ -344,6 +344,28 @@ TEST(anInterruptHandlerThatEntersTheContextStopsNativeLoops)
 #endif
 
 #if SCRIPT_LANG_JAVASCRIPT
+TEST(loopsOfGetterAndSetterCallsStillStop)
+{
+    // Compiled code calls a getter or a setter in place and counts it as a call; its way to the runtime counts again and
+    // asks the handler, so a loop that does nothing else still stops, and its accessors run in place again afterwards.
+    Context ctx;
+    ctx.eval("class P { constructor() { this.x = 1; } get g() { return this.x; } set s(v) { this.x = v; } } var p = new P();"
+             "function reads(n) { var t = 0; for (var i = 0; i != n; i = (i + 1) & 1023) t = (t + p.g) | 0; return t; }"
+             "function writes(n) { for (var i = 0; i != n; i = (i + 1) & 1023) p.s = i; return p.x; }"
+             "for (var k = 0; k < 200; k++) { reads(1000); writes(1000); }",
+             "defs.js");
+    long calls = 0;
+    ctx.setInterruptHandler([&] { return ++calls > 50; });
+    CHECK(outcome(ctx, "reads(-1)", "reads.js") == ErrorCode::Interrupted);
+    calls = 0;
+    CHECK(outcome(ctx, "writes(-1)", "writes.js") == ErrorCode::Interrupted);
+    ctx.setInterruptHandler(nullptr);
+    CHECK_EQ(ctx.eval("writes(1000)", "again.js").toInt(), 999);
+    CHECK_EQ(ctx.eval("reads(1000)", "again2.js").toInt(), 999 * 1000);
+}
+#endif
+
+#if SCRIPT_LANG_JAVASCRIPT
 TEST(aHandlerSetAfterALoopWasCompiledStillStopsIt)
 {
     // Optimized loops made while the host has no handler do not look at its flag: setting one makes them leave.

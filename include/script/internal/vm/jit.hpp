@@ -260,6 +260,17 @@ int jitNewTarget(VM& vm, std::uint32_t index);
 int jitGetSuperCtor(VM& vm, std::uint32_t index);
 int jitFreshThisIfBound(VM& vm, std::uint32_t index);
 int jitCallSpread(VM& vm, std::uint32_t index);
+/// A spread call's arguments, from the array in its window's first register, over the window from there (`CallSpread`):
+/// their count, or -1 with nothing done when the window would not fit or the callee is not a function.
+/// A call is over and the caller's registers end at `end`: what a spread call's arguments left past them is let go of
+/// (`VM::argsHigh`).
+void jitDropArgsPast(VM& vm, JSValue* end) noexcept;
+inline void argsDone(VM& vm, JSValue* end) noexcept
+{
+    if (vm.argsHigh > end) [[unlikely]]
+        jitDropArgsPast(vm, end);
+}
+std::int64_t jitSpreadArgs(VM& vm, std::uint32_t index);
 int jitIterInit(VM& vm, std::uint32_t index);
 int jitDelegateCall(VM& vm, std::uint32_t index);
 int jitDelegateDone(VM& vm, std::uint32_t index);

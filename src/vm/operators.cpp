@@ -438,11 +438,19 @@ bool arrayIterationIntact(VM& vm, JSValue v)
         vm.arrayRootShape = vm.rootShapeFor(vm.protos.array, 0)->id;
     if (a->h.shape != vm.arrayRootShape && a->findOwn(vm, vm.atoms.symIterator))
         return false;
+    if (vm.arrayIterationEpoch == vm.globalEpoch)
+        return true;
     JSValue* it = vm.protos.array->findOwn(vm, vm.atoms.symIterator);
     if (!it || *it != vm.origArrayValues)
         return false;
-    JSValue* next = vm.protos.iteratorFamilies[bi::kArrayIterator]->findOwn(vm, vm.atoms.next);
-    return next && *next == vm.origIteratorNext;
+    JSObject* family = vm.protos.iteratorFamilies[bi::kArrayIterator];
+    JSValue* next = family->findOwn(vm, vm.atoms.next);
+    if (!next || *next != vm.origIteratorNext)
+        return false;
+    // Both as made: so they stay while nothing changes either object (a change moves the epoch).
+    if (vm.watchMethod(vm.protos.array, vm.protos.array) && vm.watchMethod(family, family))
+        vm.arrayIterationEpoch = vm.globalEpoch;
+    return true;
 }
 
 void wrapPrimitive(VM& vm, JSObject* o, ObjClass cls, JSValue v)

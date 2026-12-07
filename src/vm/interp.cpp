@@ -1062,10 +1062,10 @@ inline JSValue* roomForAdd(VM& vm, JSObject* o, std::uint32_t index)
 }
 
 /// A store through the site's `PolyCache`: true when an entry applied and the store is done.
-bool storePoly(VM& vm, CodeBlock* code, const InlineCache& ic, JSObject* o, JSValue v)
+int storePoly(VM& vm, CodeBlock* code, const InlineCache& ic, JSObject* o, JSValue v)
 {
     if (!ic.pad)
-        return false;
+        return 0;
     const PolyCache& pc = code->poly[ic.pad - 1];
     for (std::uint8_t i = 0; i < pc.n; ++i) {
         const PolyEntry& e = pc.e[i];
@@ -1073,17 +1073,78 @@ bool storePoly(VM& vm, CodeBlock* code, const InlineCache& ic, JSObject* o, JSVa
             continue;
         if (e.kind == PolyEntry::Write) {
             storeSlot(o, o->slotAt(e.index), v);
-            return true;
+            return 1;
         }
         if (e.kind == PolyEntry::Add && (!e.validity || e.validity->valid) &&
             !(o->h.flags & (cellflags::kIsProto | cellflags::kNotExtensible))) {
             storeNewSlot(o, roomForAdd(vm, o, e.index), v);
             o->h.shape = e.next;
-            return true;
+            return 1;
         }
-        return false;
+        if ((e.kind == PolyEntry::OwnAccessor || (e.kind == PolyEntry::ProtoAccessor && e.validity->valid))) {
+            // A setter (`learnSetter`): called as `setProperty` would, with the object held while it runs.
+            const auto* gs = reinterpret_cast<const GetterSetter*>((e.holder ? e.holder : o)->slotAt(e.index)->asCell());
+            if (gs->setter.isUndefined())
+                return 0;
+            const JSValue setter = gs->setter;
+            const JSValue self = toJSValue(o);
+            retain(setter);
+            retain(self);
+            JSValue arg = v;
+            const JSValue r = vm.callHook(vm, setter, self, &arg, 1, vm.callHookData);
+            release(self);
+            release(setter);
+            if (r.isException())
+                return -1;
+            release(r);
+            return 1;
+        }
+        return 0;
     }
-    return false;
+    return 0;
+}
+
+/// A store whose key is an accessor where the store finds it (own, or on a prototype while the chain holds): its setter goes
+/// into the site's `PolyCache`, as a read site's getter does. True when the store goes to an accessor, learned or not: what
+/// the store does is then the setter's, and no write or add is learned from it.
+bool learnSetter(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, Key key)
+{
+    if (!cacheableKey(vm, o, key) || o->cls() == ObjClass::Global || o == vm.global)
+        return false;
+    double numeric;
+    if (canonicalNumericIndex(key, &numeric))
+        return false;
+    std::uint8_t attrs = 0;
+    std::int32_t index = cachedOwnIndex(vm, o, key, &attrs);
+    JSObject* holder = nullptr;
+    if (index < 0) {
+        for (JSObject* p = o->proto(vm); p; p = p->proto(vm)) {
+            if (!cacheableKey(vm, p, key))
+                return false;
+            index = p->shapeOf(vm)->indexOf(key, &attrs);
+            if (index >= 0) {
+                holder = p;
+                break;
+            }
+        }
+    }
+    if (index < 0 || !(attrs & attr::kAccessor))
+        return false;
+    const auto* gs = reinterpret_cast<const GetterSetter*>((holder ? holder : o)->slotAt(std::uint32_t(index))->asCell());
+    if (gs->setter.isUndefined())
+        return true;
+    PolyEntry entry;
+    entry.shape = o->h.shape;
+    entry.index = std::uint32_t(index);
+    entry.holder = holder;
+    entry.kind = holder ? PolyEntry::ProtoAccessor : PolyEntry::OwnAccessor;
+    if (holder) {
+        entry.validity = vm.validityOf(o->proto(vm));
+        vm.retainValidity(entry.validity);
+    }
+    entry.aux = std::uint8_t(o->h.aux + 1u);
+    placePoly(vm, code, ic, entry);
+    return true;
 }
 
 /// The store entry of the site's `PolyCache` for objects of shape `shape` takes the place of its inline cache (which takes
@@ -1243,9 +1304,24 @@ void learnElemStore(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, std::u
     placeElem(vm, ways, key, found, false);
 }
 
+/// The array of what `src` iterates, for `f(...src)`: owned, or the exception sentinel.
+JSValue spreadSource(VM& vm, JSValue src)
+{
+    Handle out = Handle::adopt(toJSValue(vm.newArray(vm.protos.array)));
+    auto* a = static_cast<JSArray*>(asObject(out.get()));
+    const bool ok = bi::forEachIterated(vm, src, [&](JSValue v) {
+        retain(v);
+        a->append(vm, v);
+        return bi::Step::Continue;
+    });
+    return ok ? out.take() : JSValue::exception();
+}
+
 /// The elements of `list` (holes as undefined) over the registers from `window` on, where the list itself is the first of them.
 void spreadOverWindow(VM& vm, JSValue* window, JSArray* list, std::uint32_t n)
 {
+    if (window + n > vm.argsHigh)
+        vm.argsHigh = window + n;
     const JSValue keep = toJSValue(list);
     retain(keep);  // the first element's register is the list's own
     vm.fillStack(window + n + 1);
@@ -2960,20 +3036,23 @@ L_PutProp: {
                 NEXT();
             }
         }
-        if (storePoly(vm, code, ic, o, R[ins->c])) {
+        fr->pc = pc;
+        if (const int r = storePoly(vm, code, ic, o, R[ins->c])) {
+            if (r < 0)
+                FAIL();
             ++pc;
             NEXT();
         }
         SCRIPT_VM_CENSUS(SlowPutProp);
         const std::uint32_t before = o->h.shape;
-        fr->pc = pc;
+        const bool setter = cacheId != kNoCache && learnSetter(vm, code, ic, o, key);
         if (!setProperty(vm, base, key, R[ins->c], STRICT())) {
             if (!vm.exception.isUndefined())
                 FAIL();
             ++pc;
             NEXT();
         }
-        if (cacheId != kNoCache) {
+        if (cacheId != kNoCache && !setter) {
             if (o->h.shape == before)
                 learnOwnWrite(vm, ic, o, key, code);
             else
@@ -3670,8 +3749,16 @@ L_Closure: {
 L_CallSpread:
 L_NewSpread:
 L_SuperSpread: {
-    // The arguments are in an array in the register after `this`: spread them over the window.
+    // The arguments are in an array in the register after `this`: spread them over the window. (Count 1: what the register
+    // holds is the source of `f(...src)`, made into that array here unless it is a plain array.)
     const std::uint32_t at = ins->b;
+    if ((ins->c & 1) && !arrayIterationIntact(vm, R[at + 2])) {
+        fr->pc = pc;
+        const JSValue made = spreadSource(vm, R[at + 2]);
+        if (made.isException())
+            FAIL();
+        SET(at + 2, made);
+    }
     auto* list = static_cast<JSArray*>(asObject(R[at + 2]));
     const std::uint32_t n = list->length;
     JSValue* window = R + at + 2;
@@ -3752,6 +3839,7 @@ do_call: {
         JSValue res = r->native(vm, R[base + 1], &R[base + 2], argc, r->nativeData);
         vm.newTarget = saved;
         vm.stackTop = R + code->nregs;
+        argsDone(vm, vm.stackTop);
         if (res.isException())
             FAIL();
         if ((isNew || isSuper) && !isObject(res)) {
@@ -3779,6 +3867,7 @@ do_call: {
     }
     if (c->flags & CodeBlock::kGenerator) [[unlikely]] {
         JSValue made = vm.makeGenerator(f, R[base + 1], &R[base + 2], argc, awaitsResult(fr->pc, ins->a));
+        argsDone(vm, R + code->nregs);
         if (made.isException())
             FAIL();
         SET(ins->a, made);
@@ -3840,6 +3929,7 @@ do_call: {
         (vm.frameTop - 1)->entry = true;
         const JSValue res = enterTier1(vm, c->tier1, 0);
         vm.stackTop = R + code->nregs;
+        argsDone(vm, vm.stackTop);
         if (res.isException())
             FAIL();
         SETP(ins->a, res);
@@ -3871,6 +3961,7 @@ L_Ret: {
     fr = vm.frameTop - 1;
     LOAD_FRAME();
     vm.stackTop = R + code->nregs;
+    argsDone(vm, vm.stackTop);
     if (!code->prof.empty())
         code->prof[std::size_t(pc - codeStart) - 1] |= profBit(result);
     SET(dst, result);
@@ -4604,9 +4695,24 @@ JSValue getPropertyMega(VM& vm, JSValue base, Key key)
     return v;
 }
 
+/// The getters and setters compiled code calls in place count `ticks` down as its calls do and stop at 1 (`getterCall`,
+/// `setterCall`): their way to the runtime counts again here and asks the host whether to stop, or every access of the site
+/// would come this way from then on. False with the exception thrown when the host asked to stop.
+[[gnu::noinline]] bool refillTicks(VM& vm)
+{
+    vm.ticks = kInterruptInterval;
+    if (vm.ctx.interruptAsked()) {
+        vm.throwError(ErrorCode::Interrupted, "execution was interrupted");
+        return false;
+    }
+    return true;
+}
+
 int jitGetProp(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, true);
+    if (vm.ticks <= 1 && !refillTicks(vm)) [[unlikely]]
+        return 0;
     const Ins* ins = c.ins;
     JSValue* R = c.R;
     const JSValue base = R[ins->b];
@@ -4692,6 +4798,8 @@ int jitGetProp(VM& vm, std::uint32_t index)
 int jitPutProp(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, true);
+    if (vm.ticks <= 1 && !refillTicks(vm)) [[unlikely]]
+        return 0;
     const Ins* ins = c.ins;
     JSValue* R = c.R;
     const JSValue base = R[ins->a];
@@ -4714,17 +4822,20 @@ int jitPutProp(VM& vm, std::uint32_t index)
                 return 1;
             }
         }
-        if (const std::uint32_t was = o->h.shape; storePoly(vm, c.code, ic, o, R[ins->c])) {
+        if (const std::uint32_t was = o->h.shape; const int r = storePoly(vm, c.code, ic, o, R[ins->c])) {
+            if (r < 0)
+                return 0;
             promoteStore(c.code, ic, was);
             return 1;
         }
         const std::uint32_t before = o->h.shape;
+        const bool setter = c.cacheId != kNoCache && learnSetter(vm, c.code, ic, o, key);
         if (!setProperty(vm, base, key, R[ins->c], strict)) {
             if (!vm.exception.isUndefined())
                 return 0;
             return 1;
         }
-        if (c.cacheId != kNoCache) {
+        if (c.cacheId != kNoCache && !setter) {
             if (o->h.shape == before)
                 learnOwnWrite(vm, ic, o, key, c.code);
             else
@@ -5068,6 +5179,34 @@ int jitFreshThisIfBound(VM& vm, std::uint32_t index)
     return 1;
 }
 
+/// A call is over and its frame's registers end at `end`: the registers past them that a spread call's arguments reached
+/// (`VM::argsHigh`) let go of. Whatever is past `end` is dead then; the mark comes down to `end`, which covers what a
+/// frame further down may still have left past its own registers.
+[[gnu::noinline]] void jitDropArgsPast(VM& vm, JSValue* end) noexcept
+{
+    for (JSValue* p = end; p < vm.argsHigh; ++p)
+        clearReg(vm, *p);
+    vm.argsHigh = end;
+}
+
+std::int64_t jitSpreadArgs(VM& vm, std::uint32_t index)
+{
+    Frame* fr = vm.frameTop - 1;
+    const Ins* ins = fr->code->code.data() + index;
+    JSValue* R = fr->R;
+    const std::uint32_t at = ins->b;
+    if ((ins->c & 1) && !arrayIterationIntact(vm, R[at + 2]))
+        return -1;  // (the interpreter iterates the source)
+    auto* list = static_cast<JSArray*>(asObject(R[at + 2]));
+    const std::uint32_t n = list->length;
+    JSValue* window = R + at + 2;
+    if (window + n + 8 > vm.stackEnd || n > (1u << 20) || !isFunction(R[at]))
+        return -1;
+    spreadOverWindow(vm, window, list, n);
+    vm.stackTop = std::max(vm.stackTop, window + n);  // the window may reach past this frame's registers
+    return n;
+}
+
 int jitCallSpread(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -5076,6 +5215,8 @@ int jitCallSpread(VM& vm, std::uint32_t index)
         return 2;
     JSValue* R = c.R;
     const std::uint32_t at = ins->b;
+    if ((ins->c & 1) && !arrayIterationIntact(vm, R[at + 2]))
+        return 2;  // (the interpreter iterates the source)
     auto* list = static_cast<JSArray*>(asObject(R[at + 2]));
     const std::uint32_t n = list->length;
     JSValue* window = R + at + 2;
@@ -5087,6 +5228,7 @@ int jitCallSpread(VM& vm, std::uint32_t index)
     spreadOverWindow(vm, window, list, n);
     vm.stackTop = std::max(vm.stackTop, window + n);
     const JSValue res = vm.call(callee, R[at + 1], window, n);
+    argsDone(vm, R + c.code->nregs);
     if (res.isException())
         return 0;
     setReg(vm, R[ins->a], res);

@@ -1473,6 +1473,47 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCallWith(VM* vm, std::uint32_t i
     }
 }
 
+/// A `CallSpread` from compiled code: its arguments spread over the window, then as `scriptVmJitCallWith` with their count.
+/// {0, 0} with nothing done when it is not one to do here: the interpreter runs the instruction.
+extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCallSpread(VM* vm, std::uint32_t index)
+{
+    try {
+        const std::int64_t n = jitSpreadArgs(*vm, index);
+        if (n < 0)
+            return {0, 0};
+        // (The list's register is the first argument's now: from here the call is made, one way or the other.)
+        Frame* fr = vm->frameTop - 1;
+        const Ins* ins = fr->code->code.data() + index;
+        std::uint32_t base = ins->b, argc = std::uint32_t(n);
+        JSValue* R = fr->R;
+        // A script callee's frame is pushed here. A native's arguments may reach past this frame's registers, where the
+        // code it runs before it reads them would make frames: it is called with the stack's top past them. So is a
+        // generator's or an async function's, whose arguments go into the object made for it.
+        auto* callee = static_cast<JSFunction*>(asObject(R[base]));
+        if (!(callee->flags & JSFunction::kNative) && !(callee->code->flags & CodeBlock::kGenerator)) {
+            bool grew = false;
+            const CallResult r = callPrepareIn(*vm, index, base, argc, grew);
+            if (r.a != 0 || r.b != 0)
+                return r;
+        }
+        fr->pc = ins + 1;
+        vm->stackTop = std::max(R + fr->code->nregs, R + base + 2 + argc);
+        const JSValue res = vm->call(R[base], R[base + 1], &R[base + 2], argc);
+        vm->stackTop = R + fr->code->nregs;
+        argsDone(*vm, vm->stackTop);
+        return {handOver(*vm, res.bits), 1};
+    } catch (...) {
+        pendingException = std::current_exception();
+        return {0, 1};
+    }
+}
+
+/// A spread call from compiled code is over: what its arguments left past the caller's registers is let go of.
+extern "C" SCRIPT_JIT_ABI void scriptVmJitArgsDone(VM* vm, JSValue* end) noexcept
+{
+    jitDropArgsPast(*vm, end);
+}
+
 extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCall(VM* vm, std::uint32_t index)
 {
     try {
@@ -1573,6 +1614,7 @@ static_assert(offsetof(Frame, argc) == offsetof(Frame, retDst) + 4, "retDst and 
 static_assert(offsetof(Frame, entry) == offsetof(Frame, construct) + 1, "construct and entry are stored together");
 constexpr std::int32_t kVmStackEnd = std::int32_t(offsetof(VM, stackEnd));
 constexpr std::int32_t kVmStackTop = std::int32_t(offsetof(VM, stackTop));
+constexpr std::int32_t kVmArgsHigh = std::int32_t(offsetof(VM, argsHigh));
 constexpr std::int32_t kVmStackInit = std::int32_t(offsetof(VM, stackInit));
 constexpr std::int32_t kVmFrameCapacity = std::int32_t(offsetof(VM, frameCapacity));
 constexpr std::int32_t kVmFrameBase = std::int32_t(offsetof(VM, frameBase));
@@ -1641,6 +1683,7 @@ constexpr std::int32_t kShapeSlotHint = std::int32_t(offsetof(Shape, slotHint));
 constexpr std::int32_t kShapeFlags = std::int32_t(offsetof(Shape, flags));
 constexpr std::int32_t kShapeProto = std::int32_t(offsetof(Shape, proto));
 constexpr std::int32_t kGsGetter = std::int32_t(offsetof(GetterSetter, getter));
+constexpr std::int32_t kGsSetter = std::int32_t(offsetof(GetterSetter, setter));
 constexpr std::int32_t kSuperHome = std::int32_t(offsetof(SuperCache, home));
 constexpr std::int32_t kSuperSlot = std::int32_t(offsetof(SuperCache, slot));
 constexpr std::int32_t kMegaShape = std::int32_t(offsetof(MegaEntry, shape)), kMegaIndex = std::int32_t(offsetof(MegaEntry, index)),
@@ -4112,6 +4155,9 @@ private:
     void getElem(std::uint32_t i, const Ins& in);
     void getSuperProp(std::uint32_t i, const Ins& in);
     void getterCall(std::uint32_t i, const Ins& in, const PolyCache& e);
+    void setterCall(std::uint32_t i, const Ins& in, const PolyCache& e);
+    void callSpread(std::uint32_t i, const Ins& in);
+    void accessorCall(std::uint32_t i, const Ins& in, const PolyCache& e, bool set);
     void putElem(std::uint32_t i, const Ins& in);
     void defPrivate(std::uint32_t i, const Ins& in);
     void cachedRead(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& bad);
@@ -4838,7 +4884,7 @@ void Baseline::emit(std::uint32_t i)
         deliver(i, in.a);
         return;
     case Op::NewTarget: helperOp(i, &helperThunk<jitNewTarget>); return;
-    case Op::CallSpread: helperOrStep(i, &helperThunk<jitCallSpread>); return;
+    case Op::CallSpread: callSpread(i, in); return;
     case Op::IterNext: {
         // Along an array (its state is an index): in line.
         Label& bad = slow(i, &helperThunk<jitIterNext>);
@@ -6761,15 +6807,29 @@ void Baseline::cachedRead(std::uint32_t i, const Ins& in, const InlineCache* ic,
 
 void Baseline::getterCall(std::uint32_t i, const Ins& in, const PolyCache& pc)
 {
+    accessorCall(i, in, pc, false);
+}
+
+void Baseline::setterCall(std::uint32_t i, const Ins& in, const PolyCache& pc)
+{
+    accessorCall(i, in, pc, true);
+}
+
+/// A getter (`set` false: `a = b.key`) or a setter (`a.key = c`) of the site's `PolyCache` entries, called like a script
+/// function without the runtime.
+void Baseline::accessorCall(std::uint32_t i, const Ins& in, const PolyCache& pc, bool set)
+{
     sideDoor();
-    // The getter's frame goes above this function's registers: `this` (not counted: the receiver register holds it until
-    // the result is written) and nothing else, the rest of the stack there being undefined already.
-    Label& bad = slow(i, &helperThunk<jitGetProp>, true);
+    // The accessor's frame goes above this function's registers: `this` (not counted: the receiver register holds it until
+    // the call is done) and a setter's argument (counted as a register's value is: the setter may assign its parameter),
+    // nothing else, the rest of the stack there being undefined already.
+    const unsigned recv = set ? in.a : in.b;
+    Label& bad = slow(i, set ? &helperThunk<jitPutProp> : &helperThunk<jitGetProp>, true);
     throws_.emplace_back(i, Label{});
     Label& exc = throws_.back().second;
     const std::int32_t thisAt = std::int32_t(8 * code_->nregs);
     savePool(i);
-    a_.mov(RAX, R(in.b));
+    a_.mov(RAX, R(recv));
     needCell(RAX, bad);
     Label found;
     for (std::uint8_t k = 0; k < pc.n; ++k) {
@@ -6795,7 +6855,7 @@ void Baseline::getterCall(std::uint32_t i, const Ins& in, const PolyCache& pc)
         a_.bind(next);
     }
     a_.bind(found);
-    a_.mov(RAX, mem(RAX, kGsGetter));
+    a_.mov(RAX, mem(RAX, set ? kGsSetter : kGsGetter));
     needObject(RAX, bad);
     a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
     a_.jcc(CNE, bad);
@@ -6822,8 +6882,14 @@ void Baseline::getterCall(std::uint32_t i, const Ins& in, const PolyCache& pc)
     a_.jcc(CBE, bad);
     a_.alu(7, RSP, mem(R12, kVmStackFloor));
     a_.jcc(CB, bad);
-    a_.mov(RDI, R(in.b));
+    a_.mov(RDI, R(recv));
     a_.mov(mem(R9, 0), RDI);
+    if (set) {
+        a_.mov(RDI, R(in.c));
+        if (!def_)
+            retain(RDI);
+        a_.mov(mem(R9, 8), RDI);
+    }
     a_.dec32(mem(R12, kVmTicks));
     a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + length(i)]));
     a_.mov(mem(R13, kFramePc), RDI);
@@ -6834,7 +6900,8 @@ void Baseline::getterCall(std::uint32_t i, const Ins& in, const PolyCache& pc)
     a_.mov(mem(R11, kFrameFn), RAX);
     a_.mov(mem(R11, kFramePc), 0);
     a_.mov(mem(R11, kFrameR), R9);
-    a_.movImm(RDI, in.a);
+    // (A setter has its one argument, which its return leaves to this frame; its result goes nowhere.)
+    a_.movImm(RDI, set ? (std::uint64_t(1) << 32) | in.a : std::uint64_t(in.a));
     a_.mov(mem(R11, kFrameRetDst), RDI);
     a_.mov(mem(R11, kFrameEntry - 1), std::int32_t(0x100));
     a_.mov(mem(R11, kFrameNewTarget), std::int32_t(kUndefined));
@@ -6843,6 +6910,22 @@ void Baseline::getterCall(std::uint32_t i, const Ins& in, const PolyCache& pc)
     a_.mov(RDI, R9);
     a_.mov(RDX, mem(RDX, kTierEntry));
     a_.callReg(RDX);
+    if (set) {
+        // The argument as the setter left it, and its result: let go of (the result parked where `this` was meanwhile).
+        a_.mov(mem(RBX, thisAt), RAX);
+        a_.mov(RCX, mem(RBX, thisAt + 8));
+        a_.mov(mem(RBX, thisAt + 8), std::int32_t(kUndefined));
+        if (!def_)
+            release(RCX);
+        a_.mov(RAX, mem(RBX, thisAt));
+        a_.mov(mem(RBX, thisAt), std::int32_t(kUndefined));
+        a_.test(RAX, RAX);
+        a_.jcc(CE, exc);
+        if (!def_)
+            release(RAX);
+        restorePool(i);
+        return;
+    }
     a_.mov(mem(RBX, thisAt), std::int32_t(kUndefined));
     a_.test(RAX, RAX);
     a_.jcc(CE, exc);
@@ -6850,10 +6933,62 @@ void Baseline::getterCall(std::uint32_t i, const Ins& in, const PolyCache& pc)
     restorePool(i);
 }
 
+/// `f(...list)`: the arguments spread over the window by the runtime, which pushes the frame of a compiled script callee
+/// as a call's long way does; entered from here, not through the runtime.
+void Baseline::callSpread(std::uint32_t i, const Ins& in)
+{
+    sideDoor();
+    throws_.emplace_back(i, Label{});
+    Label& exc = throws_.back().second;
+    Label stepIt, native, done;
+    savePool(i);
+    a_.mov(RDI, R12);
+    a_.movImm(RSI, i);
+    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitCallSpread));
+    a_.callC(RAX);
+    a_.test(RDX, RDX);
+    a_.jcc(CE, stepIt);
+    a_.cmpI(RDX, 1);
+    a_.jcc(CE, native);
+    a_.mov(RSI, RAX);
+    a_.mov(RDI, mem(RAX, kFrameR));
+    a_.callReg(RDX);
+    a_.bind(native);
+    a_.test(RAX, RAX);
+    a_.jcc(CE, exc);
+    write(in.a, RAX);
+    // The arguments past this frame's registers, let go of now the call is over (`VM::argsHigh`).
+    a_.lea(RSI, R(code_->nregs));
+    a_.cmp(RSI, mem(R12, kVmArgsHigh));
+    a_.jcc(CAE, done);
+    a_.mov(RDI, R12);
+    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitArgsDone));
+    a_.callC(RAX);
+    a_.jmp(done);
+    a_.bind(stepIt);
+    callStep(i);
+    a_.cmpI(RAX, std::int32_t(kStepFall));
+    a_.jcc(CNE, tail_);
+    a_.bind(done);
+    restorePool(i);
+    afterGeneric(i);
+}
+
 void Baseline::putProp(std::uint32_t i, const Ins& in)
 {
     const std::uint16_t cacheId = code_->code[i + 1].a;
     const InlineCache* ic = cacheId != kNoCache ? &code_->caches[cacheId] : nullptr;
+    if (ic && ic->shape == 0 && ic->pad && ic->pad <= code_->poly.size()) {
+        // Setters, found where the site has found them: called like script functions, without the runtime.
+        const PolyCache& pc = code_->poly[ic->pad - 1];
+        bool setters = pc.n > 0;
+        for (std::uint8_t k = 0; k < pc.n; ++k)
+            setters = setters && (pc.e[k].kind == PolyEntry::OwnAccessor || (pc.e[k].kind == PolyEntry::ProtoAccessor && pc.e[k].validity));
+        if (setters) {
+            setterCall(i, in, pc);
+            return;
+        }
+    }
     if (!ic || ic->shape == 0 || ic->holder) {
         if (!ic) {
             helperOp(i, &helperThunk<jitPutProp>);

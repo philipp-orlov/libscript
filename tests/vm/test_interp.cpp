@@ -238,6 +238,11 @@ TEST(whereTheDynamicEngineDeviatesFromTheLanguage)
         const char* value;
     };
     const Expect expected[] = {
+        // `f(...src)` with the source spread as it is: a plain array, one with a hole, a string, a Set, a generator, a number
+        // (not iterable); Array.prototype[Symbol.iterator] and the array iterator's next replaced and put back while the
+        // site is hot (the dynamic engine spreads an array as made whatever they are); an array with its own iterator.
+        {"function add3(a, b, c) { return [a, b, c].join(); } function f(a) { return add3(...a); } var a = [1, 2, 3], out = []; for (var k = 0; k < 2000; k++) f(a); out.push(f(a)); var saved = Array.prototype[Symbol.iterator]; Array.prototype[Symbol.iterator] = function* () { yield 'x'; yield 'y'; }; out.push(f(a)); Array.prototype[Symbol.iterator] = saved; out.push(f(a)); var it = Object.getPrototypeOf([][Symbol.iterator]()); var savedNext = it.next; var n = 0; it.next = function () { n++; return savedNext.call(this); }; out.push(f(a), n); it.next = savedNext; out.push(f(a)); var b = [1, , 3]; out.push(f(b)); out.push(f('ab'), f(new Set([7, 8])), f((function* () { yield 4; yield 5; })())); try { f(5); } catch (e) { out.push(e.constructor.name); } var own = [1, 2, 3]; own[Symbol.iterator] = function* () { yield 'o'; }; out.push(f(own)); var s = 0; for (var k = 0; k < 3000; k++) s += Math.max(...[k, 2, 3]); out.push(s); JSON.stringify(out)",
+         "[\"1,2,3\",\"x,y,\",\"1,2,3\",\"1,2,3\",4,\"1,2,3\",\"1,,3\",\"a,b,\",\"7,8,\",\"4,5,\",\"TypeError\",\"o,,\",4498506]"},
         // A read-only property on a prototype stops a store from creating an own property of the same name, even at a site
         // that learned to add.
         {"var P = {}; function mk() { var o = Object.create(P); o.x = 1; return o; } mk(); mk(); "

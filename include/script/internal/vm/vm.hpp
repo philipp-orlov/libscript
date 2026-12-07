@@ -658,6 +658,10 @@ struct VM : EngineRuntime
     JSValue* stackEnd = nullptr;
     /// First register nobody uses: what a call from C++ puts its frame at.
     JSValue* stackTop = nullptr;
+    /// One past the highest register a spread call's arguments have reached (they may reach past the caller's own): once
+    /// a call is over, what is past the caller's registers up to here is let go of (`argsDone`), as past a frame's
+    /// registers the stack holds undefined and a callee leaves its arguments' registers as they are.
+    JSValue* argsHigh = nullptr;
     std::uint32_t depth = 0;
     /// The live frames, innermost last, in an array that never moves; `frameCapacity` is the call depth the context allows.
     /// Back edges and calls left before the host is asked whether to stop.
@@ -889,6 +893,9 @@ struct VM : EngineRuntime
     JSValue origAsyncGenNext = JSValue::undefined();
     JSValue origAsyncIteratorSelf = JSValue::undefined();
     std::uint32_t asyncGeneratorEpoch = ~0u;
+    /// Where `globalEpoch` was when `Array.prototype[Symbol.iterator]` and `%ArrayIteratorPrototype%.next` were found as
+    /// made (`arrayIterationIntact`), both watched.
+    std::uint32_t arrayIterationEpoch = ~0u;
     /// Where `globalEpoch` was when `Object.prototype` was found with no `then`, and plain objects' shapes over it found
     /// with none of their own since (`bi::noThen`): such an object is no thenable while it stands.
     std::uint32_t noThenEpoch = ~0u;

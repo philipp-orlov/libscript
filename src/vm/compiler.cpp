@@ -3636,7 +3636,13 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
     for (const dyn::NodePtr& arg : n.list)
         spread = spread || arg->kind == NK::Spread;
     std::uint32_t argc = std::uint32_t(n.list.size());
-    if (spread) {
+    if (spread && !isNew && !superCall && n.list.size() == 1 && !n.list[0]->declared && n.list[0]->kind == NK::Spread) {
+        // `f(...src)`: the source itself goes where the array would, and the call (count 1) spreads a plain array as it is
+        // or makes the array of what the source iterates.
+        const std::uint16_t arr = temp();
+        expr(*n.list[0]->a, arr);
+        argc = 1;
+    } else if (spread) {
         // The arguments are collected into an array, which the call spreads over its window.
         const std::uint16_t arr = temp();
         if (n.list.size() == 1 && n.list[0]->declared) {

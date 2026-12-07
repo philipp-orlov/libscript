@@ -1033,7 +1033,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
 {
     ssa_ = &g;
     base_ = base;
-    ssaCtor_ = ssa::constructs(*code_) && vm_.deferred;
+    ssaCtor_ = ssa::constructs(*code_);
     // (Where a read that has left its code counts its misses, `ssaColdRead`: made whole now, the code has its addresses.)
     if (code_->callProf.empty())
         for (std::uint32_t i = 0; i < n_ && code_->callProf.empty(); i += length(i))
@@ -7388,10 +7388,14 @@ void Baseline::ssaRet(std::uint32_t i)
     // it (the slot then holds undefined), else a new one.
     const std::uint32_t v = name_[in.a];
     if (ssaCtor_ && frame_[0] != name_[0]) {
-        // What a construction gives back when the result is no object.
-        loadValue(name_[0], RAX);
-        a_.mov(R(0), RAX);
-        frame_[0] = name_[0];
+        // What a construction gives back when the result is no object (counted, in a frame that counts).
+        if (def_) {
+            loadValue(name_[0], RAX);
+            a_.mov(R(0), RAX);
+            frame_[0] = name_[0];
+        } else {
+            ssaSyncEmit({0u});
+        }
     }
     loadValue(v, RAX);
     int movedFrom = -1;
@@ -7403,6 +7407,21 @@ void Baseline::ssaRet(std::uint32_t i)
             }
         if (movedFrom < 0)
             retain(RAX);
+    }
+    if (ssaCtor_ && !def_) {
+        // A frame `new` made: a result that is no object gives way to `this` (its count let go, `this` counted).
+        Label keep, useThis;
+        a_.cmpI8(mem(R13, kFrameConstruct), 0);
+        a_.jcc(CE, keep);
+        a_.test(RAX, R15);
+        a_.jcc(CNE, useThis);
+        a_.cmpI8(mem(RAX, kHdrKind), kObjectKind);
+        a_.jcc(CE, keep);
+        a_.bind(useThis);
+        release(RAX);
+        a_.mov(RAX, R(0));
+        retain(RAX);
+        a_.bind(keep);
     }
     std::vector<std::uint64_t> dirty((nregs + 63) / 64, 0);
     ssaPlain_.assign(nregs, 0);

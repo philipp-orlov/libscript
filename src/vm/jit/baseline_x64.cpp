@@ -8795,7 +8795,7 @@ void Baseline::ret(std::uint32_t i, const Ins& in, bool numberInRax, const std::
     // A result in a register this frame clears on its way out goes with that register's count (optimized code).
     const bool taken = optimizing() && !numberInRax && in.a >= first && in.a < code_->nregs;
     // Optimized code that runs no frame `new` made returns what it returns.
-    const bool constructs = ssa_ ? ssaCtor_ : !optimizing() && (code_->constructor || (code_->flags & CodeBlock::kClassConstructor));
+    const bool constructs = ssa_ ? ssaCtor_ && def_ : !optimizing() && (code_->constructor || (code_->flags & CodeBlock::kClassConstructor));
     if (def_) {
         retDeferred(i, in, numberInRax, constructs, dirty);
         return;

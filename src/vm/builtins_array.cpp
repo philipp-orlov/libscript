@@ -3,7 +3,14 @@
 
 // The Array.prototype methods that call back into the program, over any array-like: each element is asked for as the
 // language asks, so what a callback or a getter changes along the way is seen. Dense arrays are read directly.
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#elif defined(__x86_64__)
+#include <emmintrin.h>
+#endif
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <cstdlib>
 
 #include "script/internal/stack_guard.hpp"
@@ -786,6 +793,39 @@ NATIVE(arrayToLocaleString)
     return makeString(vm, StringView(out));
 }
 
+/// The first of `p[from..end)` that is `x` or `hole`, else `end`: four a step.
+std::uint32_t findWord(const std::uint64_t* p, std::uint32_t from, std::uint32_t end, std::uint64_t x, std::uint64_t hole) noexcept
+{
+    std::uint32_t i = from;
+#if defined(__x86_64__)
+    // (Two 32-bit halves equal is a 64-bit word equal: SSE2 has no 64-bit compare.)
+    const __m128i vx = _mm_set1_epi64x(std::int64_t(x)), vh = _mm_set1_epi64x(std::int64_t(hole));
+    auto eq64 = [](__m128i a, __m128i b) {
+        const __m128i e = _mm_cmpeq_epi32(a, b);
+        return _mm_and_si128(e, _mm_shuffle_epi32(e, 0xB1));
+    };
+    for (; i + 4 <= end; i += 4) {
+        const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i));
+        const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + 2));
+        const __m128i hit = _mm_or_si128(_mm_or_si128(eq64(a, vx), eq64(a, vh)), _mm_or_si128(eq64(b, vx), eq64(b, vh)));
+        if (_mm_movemask_epi8(hit))
+            break;
+    }
+#elif defined(__aarch64__)
+    const uint64x2_t vx = vdupq_n_u64(x), vh = vdupq_n_u64(hole);
+    for (; i + 4 <= end; i += 4) {
+        const uint64x2_t a = vld1q_u64(p + i), b = vld1q_u64(p + i + 2);
+        const uint64x2_t hit = vorrq_u64(vorrq_u64(vceqq_u64(a, vx), vceqq_u64(a, vh)), vorrq_u64(vceqq_u64(b, vx), vceqq_u64(b, vh)));
+        if (vmaxvq_u32(vreinterpretq_u32_u64(hit)))
+            break;
+    }
+#endif
+    for (; i < end; ++i)
+        if (p[i] == x || p[i] == hole)
+            return i;
+    return end;
+}
+
 /// includes, indexOf and lastIndexOf (data 0, 1, 2) over anything with a length.
 NATIVE(arrayIndexOfGeneric)
 {
@@ -821,6 +861,45 @@ NATIVE(arrayIndexOfGeneric)
         return JSValue::exception();
     double k = (n >= 0 ? n : std::max(len + n, 0.0)) + 0.0;
     JSArray* dense = hasElems(o.get()) ? static_cast<JSArray*>(asObject(o.get())) : nullptr;
+    if (dense && dense->boxed() && needle.isDouble()) {
+        // A double that is no whole number and no NaN among values: it is held one way only, its bits.
+        const double d = needle.asNumber();
+        if (d == d && d != std::trunc(d)) {
+            const std::uint32_t end = std::uint32_t(std::min(len, double(dense->length)));
+            const std::uint32_t from = k < double(end) ? std::uint32_t(k) : end;
+            const std::uint32_t at = findWord(reinterpret_cast<const std::uint64_t*>(dense->store), from, end, needle.bits, kHole);
+            if (at < end && dense->store[at].bits == needle.bits)
+                return mode == 0 ? JSValue::boolean(true) : JSValue::int32(std::int32_t(at));
+            k = double(at);
+        }
+    }
+    if (dense && !dense->boxed() && needle.isNumber()) {
+        // A number among int32s or doubles: the words compared as they are, up to the first match or hole (read through
+        // the prototype by the loop below). Each kind holds a number one way only; +-0 among doubles goes the long way.
+        const double d = needle.asNumber();
+        const std::uint64_t hole = dense->nums() ? JSArray::kNumHole : kHole;
+        std::uint64_t x = hole;  // (nothing but a hole: no element can be the needle)
+        bool fast = true;
+        if (dense->ints()) {
+            if (d == double(std::int32_t(d)))
+                x = JSValue::int32(std::int32_t(d)).bits;
+        } else if (d == 0) {
+            fast = false;
+        } else if (d != d) {
+            if (mode == 0)
+                x = kCanonicalNaN;
+        } else {
+            std::memcpy(&x, &d, sizeof x);
+        }
+        if (fast) {
+            const std::uint32_t end = std::uint32_t(std::min(len, double(dense->length)));
+            const std::uint32_t from = k < double(end) ? std::uint32_t(k) : end;
+            const std::uint32_t at = findWord(reinterpret_cast<const std::uint64_t*>(dense->store), from, end, x, hole);
+            if (at < end && dense->store[at].bits == x && x != hole)
+                return mode == 0 ? JSValue::boolean(true) : JSValue::int32(std::int32_t(at));
+            k = double(at);
+        }
+    }
     if (dense && (isObject(needle) || isSymbol(needle) || needle.isNull() || needle.isBool())) {
         // A value equal only to itself: the dense elements compared by their bits, up to a hole (read through the
         // prototype by the loop below).

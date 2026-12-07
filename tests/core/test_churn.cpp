@@ -221,3 +221,23 @@ TEST(burstArrayGivesBack)
 }
 
 #endif
+
+#if SCRIPT_LANG_JAVASCRIPT && SCRIPT_VM
+TEST(aShortSliceKeepsNoHugeString)
+{
+    // The text's 2 MiB are out-of-line storage (the payload pool): what that pool has in use must come back down.
+    Context ctx(vmOptions());
+    auto inUse = [&] {
+        const Context::Stats st = ctx.stats();
+        return st.payloadMappedBytes - st.payloadRetainedBytes;
+    };
+    ctx.collectGarbage();
+    const std::uint64_t before = inUse();
+    (void)ctx.eval("var big = 'x'.repeat(1 << 20) + 'y'; big = big.slice(0); var t = big; while (t.length > 100) t = t.slice(t.length >> 1);"
+                   " globalThis.T = t; big = null;", "<slice>", Language::JavaScript);
+    ctx.collectGarbage();
+    const std::uint64_t after = inUse();
+    if (after > before + (1u << 20))  // (the text is 2 MiB)
+        ::tst::fail(__FILE__, __LINE__, "payload in use " + std::to_string(before) + " -> " + std::to_string(after));
+}
+#endif

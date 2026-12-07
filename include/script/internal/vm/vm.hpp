@@ -419,11 +419,17 @@ struct VM : EngineRuntime
     /// Back at the host with no frame left: what no frame can be in any more goes (`scanAtHost`, retired optimized code).
     void atHost() noexcept
     {
+        if (stackInit > stackPeak_) [[unlikely]]
+            stackPeak_ = stackInit;
         if (deferred)
             scanAtHost();
         if (!retiredCode_.empty()) [[unlikely]]
             releaseRetiredCode();
+        if (stackTrimDue_) [[unlikely]]
+            trimStack();
     }
+    /// Value stack kept resident when no frame is left (`trimStack`).
+    static constexpr std::size_t kStackKeepBytes = std::size_t(256) << 10;
     /// A block whose optimized code was replaced or taken out of use: the old code is freed at the next `atHost`.
     void noteRetiredCode(CodeBlock* code) noexcept;
     /// Bytes of optimized code taken out of use and not yet freed.
@@ -1169,6 +1175,11 @@ private:
     void releaseRetiredCodeOffStack() noexcept;
     /// Compiles under way: retired code is not freed meanwhile.
     std::uint32_t codeWork_ = 0;
+    /// A collection saw registers in use past `kStackKeepBytes` (a deep recursion once): `atHost` gives their pages back.
+    bool stackTrimDue_ = false;
+    /// The highest `stackInit` seen at `atHost` since the last trim (a scan at the host lowers `stackInit` itself).
+    JSValue* stackPeak_ = nullptr;
+    void trimStack() noexcept;
 
 public:
     struct CodeWork

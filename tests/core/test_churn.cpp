@@ -13,6 +13,7 @@
 #endif
 
 #include "script/script.hpp"
+#include "sys/proc.hpp"
 #include "tests/test_util.hpp"
 
 namespace {
@@ -356,4 +357,34 @@ TEST(retiredCodeGoesWhileScriptRuns)
     CHECK(ctx.eval(source, "<server>", Language::JavaScript).toDouble() > 0);
     std::printf("  retired code at a collection: most %llu, last %llu\n", (unsigned long long)most, (unsigned long long)last);
     CHECK_EQ(most, std::uint64_t(0));
+}
+
+TEST(aDeepRecursionGivesItsStackPagesBack)
+{
+    // Registers of a deep recursion (a host that allows deep calls, big frames) stay committed in the value stack. Once the
+    // host has the stack again and a collection has run, the pages past 256 KiB go back (L16b); the stack works as before.
+    Context::Options options = vmOptions();
+    options.stackLimit = 20000;
+    Context ctx(options);
+    std::string body = "function deep(n) { var s = 0;";
+    for (int i = 0; i < 60; ++i)
+        body += " var v" + std::to_string(i) + " = n + " + std::to_string(i) + ";";
+    // Registers that hold counted values too: the trim lets go of them once.
+    body += " var keepA = [n, {n: n}], keepB = 'r' + n, keepC = {list: keepA};";
+    body += " if (n > 0) s = deep(n - 1);";
+    body += " s += keepC.list[1].n === n ? 0 : 1000000; s += keepB.length > 0 ? 0 : 1000000;";
+    for (int i = 0; i < 60; ++i)
+        body += " s += v" + std::to_string(i) + " & 1;";
+    body += " return s; }";
+    ctx.eval(body, "<setup>", Language::JavaScript);
+    const std::size_t before = sys::residentBytes();
+    const double first = ctx.eval("deep(15000)", "<deep>", Language::JavaScript).toDouble();
+    const std::size_t high = sys::residentBytes();
+    ctx.collectGarbage();
+    CHECK_EQ(ctx.eval("1 + 1", "<back>", Language::JavaScript).toInt(), 2);  // back at the host: the trim runs
+    const std::size_t after = sys::residentBytes();
+    std::printf("  resident: before %zu, during %zu, after %zu\n", before, high, after);
+    CHECK(high > before + (4u << 20));
+    CHECK(after + (4u << 20) < high);
+    CHECK_EQ(ctx.eval("deep(15000)", "<again>", Language::JavaScript).toDouble(), first);
 }

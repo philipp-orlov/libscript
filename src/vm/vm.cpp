@@ -237,8 +237,37 @@ void VM::afterCollect() noexcept
     sweepSymbolRegistry();
     if (!retiredCode_.empty()) [[unlikely]]
         releaseRetiredCodeOffStack();
+    JSValue* const peak = std::max(stackInit, stackPeak_);
+    if (std::size_t(peak - stackBase) * sizeof(JSValue) > 2 * kStackKeepBytes) [[unlikely]]
+        stackTrimDue_ = true;
     shrinkIdleBuffers();
     heap.trim();
+}
+
+void VM::trimStack() noexcept
+{
+    // No frame is left: the registers past the top are nobody's. Past what is kept, their values go (counted ones hold a
+    // count, as a frame's dead temporaries do until a call clears them), their pages go back, and they are filled again
+    // when a call reaches that far (`fillStack`).
+    stackTrimDue_ = false;
+    const std::size_t page = sys::pageSize();
+    JSValue* const keep = std::max(stackTop, stackBase + kStackKeepBytes / sizeof(JSValue));
+    JSValue* const from = reinterpret_cast<JSValue*>((reinterpret_cast<std::uintptr_t>(keep) + page - 1) & ~(page - 1));
+    JSValue* const to = std::max(stackInit, stackPeak_);
+    stackPeak_ = nullptr;
+    if (from >= to)
+        return;
+    if (stackInit > from) {
+        if (!deferred)
+            for (JSValue* r = from; r < stackInit; ++r) {
+                const JSValue v = *r;
+                *r = JSValue::undefined();
+                release(v);
+            }
+        stackInit = from;
+    }
+    const std::uintptr_t end = (reinterpret_cast<std::uintptr_t>(to) + page - 1) & ~(page - 1);
+    sys::vmDiscard(from, std::size_t(end - reinterpret_cast<std::uintptr_t>(from)));
 }
 
 namespace {

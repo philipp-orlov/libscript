@@ -6,13 +6,22 @@
 // gauges are sampled throughout and must end flat. SCRIPT_SOAK_SECONDS sets the length.
 //
 //   SCRIPT_SOAK_SECONDS=86400 bench_soak_mixed
+//
+// SCRIPT_SOAK_REPORT=N prints every context's gauges and the process's resident size every N seconds. A run of half an
+// hour or more fails when the resident size over its second half rises by more than 1 MiB an hour (a least-squares
+// line); a shorter one compares medians. SCRIPT_SOAK_LEAK=1 adds a deliberate leak of 4 KiB a second, to see it fail.
+// SCRIPT_SOAK_BURST=1 makes round 1 of each language a burst ten times the usual one; the run must end near the resident
+// size of a run without it (pools give the burst's memory back).
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "bench/soak.hpp"
@@ -25,7 +34,7 @@ using script::Language;
 using script::Value;
 
 const char* kJavaScript = R"((function (seed, burst) {
-    var size = burst ? 20000 : 200 + seed % 300;
+    var size = burst ? 20000 * burst : 200 + seed % 300;
     var list = [];
     for (var i = 0; i < size; i++)
         list.push({ value: seed + i, name: "node number " + (seed + i), next: list[i - 1], tags: [i, i + 1] });
@@ -43,7 +52,7 @@ const char* kJavaScript = R"((function (seed, burst) {
 
 const char* kPython = R"(
 def round_(seed, burst):
-    size = 20000 if burst else 200 + seed % 300
+    size = int(20000 * burst) if burst else 200 + seed % 300
     items = []
     for i in range(size):
         items.append({"value": seed + i, "name": "node number " + str(seed + i)})
@@ -66,8 +75,8 @@ class Node {
     public Node(int v) { Value = v; Name = "node number " + v; }
 }
 static class Work {
-    public static int Round(int seed, bool burst) {
-        int size = burst ? 20000 : 200 + seed % 300;
+    public static int Round(int seed, int burst) {
+        int size = burst > 0 ? 20000 * burst : 200 + seed % 300;
         var list = new List<Node>();
         for (int i = 0; i < size; i++) {
             var n = new Node(seed + i);
@@ -86,13 +95,33 @@ static class Work {
 
 constexpr std::uint64_t kBurstEvery = 256;
 
-std::uint64_t soakJavaScript(Context& ctx, const std::atomic<bool>& stop)
+// The size of round `rounds`'s burst: 0 for none, 1 for the usual one every kBurstEvery rounds, and with
+// SCRIPT_SOAK_BURST=1 one of ten times that size in round 1, early in the first minute.
+bool g_bigBurst = false;
+
+int burstOf(std::uint64_t rounds)
+{
+    if (g_bigBurst && rounds == 1)
+        return 10;
+    return rounds % kBurstEvery == 0 ? 1 : 0;
+}
+
+std::uint64_t soakJavaScript(Context& ctx, const std::atomic<bool>& stop, bool leak)
 {
     Value fn = ctx.eval(kJavaScript, "<soak>", Language::JavaScript);
+    // The deliberate leak (SCRIPT_SOAK_LEAK): a string of 4 KiB kept for good once a second.
+    Value keep = leak ? ctx.eval("(function () { var kept = globalThis.__kept || (globalThis.__kept = []);"
+                                 " kept.push('x'.repeat(4096) + kept.length); })", "<leak>", Language::JavaScript)
+                      : Value();
+    auto lastLeak = std::chrono::steady_clock::now();
     std::uint64_t rounds = 0;
     while (!stop.load(std::memory_order_relaxed)) {
-        (void)fn.call({Value(double(rounds)), Value(rounds % kBurstEvery == 0)});
+        (void)fn.call({Value(double(rounds)), Value(double(burstOf(rounds)))});
         ++rounds;
+        if (leak && std::chrono::steady_clock::now() - lastLeak >= std::chrono::seconds(1)) {
+            (void)keep.call({});
+            lastLeak += std::chrono::seconds(1);
+        }
     }
     return rounds;
 }
@@ -102,7 +131,7 @@ std::uint64_t soakPython(Context& ctx, const std::atomic<bool>& stop)
     Value fn = ctx.eval(kPython, "<soak>", Language::Python);
     std::uint64_t rounds = 0;
     while (!stop.load(std::memory_order_relaxed)) {
-        (void)fn.call({Value(double(rounds)), Value(rounds % kBurstEvery == 0)});
+        (void)fn.call({Value(double(rounds)), Value(double(burstOf(rounds)))});
         ++rounds;
     }
     return rounds;
@@ -113,7 +142,7 @@ std::uint64_t soakCSharp(Context& ctx, const std::atomic<bool>& stop)
     script::Assembly assembly = ctx.compile(kCSharp, "<soak>.cs", Language::CSharp);
     std::uint64_t rounds = 0;
     while (!stop.load(std::memory_order_relaxed)) {
-        (void)ctx.call(assembly, "Work.Round", {Value(std::int32_t(rounds % 100000)), Value(rounds % kBurstEvery == 0)});
+        (void)ctx.call(assembly, "Work.Round", {Value(std::int32_t(rounds % 100000)), Value(std::int32_t(burstOf(rounds)))});
         ++rounds;
     }
     return rounds;
@@ -156,9 +185,17 @@ int main()
     for (int i = 0; i < 4; ++i)
         contexts.push_back(std::make_unique<Context>());
 
+    long reportEvery = 0;
+    if (const char* text = std::getenv("SCRIPT_SOAK_REPORT"))
+        reportEvery = std::atol(text);
+    const bool leak = std::getenv("SCRIPT_SOAK_LEAK") && *std::getenv("SCRIPT_SOAK_LEAK") == '1';
+    const bool longRun = seconds >= 1800;
+    g_bigBurst = std::getenv("SCRIPT_SOAK_BURST") && *std::getenv("SCRIPT_SOAK_BURST") == '1';
+
     bench::SoakOptions options;
     options.duration = std::chrono::seconds(seconds);
     options.sampleEvery = std::chrono::milliseconds(seconds > 600 ? 5000 : 500);
+    options.warmupFraction = 0.5;  // the slope is fitted over the second half
     options.threads = 4;
     options.gauges.emplace_back("reserved", [&] { return reserved(contexts); });
     options.gauges.emplace_back("heapBytes", [&] {
@@ -168,16 +205,70 @@ int main()
         return total;
     });
 
+    // The periodic report (SCRIPT_SOAK_REPORT): the gauges of P0.2 for each context, and statm.
+    std::mutex reportMu;
+    std::condition_variable reportCv;
+    bool reportStop = false;
+    std::thread reporter;
+    if (reportEvery > 0)
+        reporter = std::thread([&] {
+            const auto start = std::chrono::steady_clock::now();
+            std::unique_lock<std::mutex> lock(reportMu);
+            while (!reportCv.wait_for(lock, std::chrono::seconds(reportEvery), [&] { return reportStop; })) {
+                const long at = long(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start).count());
+                unsigned long long size = 0, resident = 0;
+                if (std::FILE* f = std::fopen("/proc/self/statm", "r")) {
+                    if (std::fscanf(f, "%llu %llu", &size, &resident) != 2)
+                        size = resident = 0;
+                    std::fclose(f);
+                }
+                std::printf("REPORT t=%lds statm size=%llu resident=%llu (pages)\n", at, size, resident);
+                for (std::size_t i = 0; i < contexts.size(); ++i) {
+                    const Context::Stats st = contexts[i]->stats();
+                    std::printf("REPORT t=%lds ctx=%zu heap=%llu reserved=%llu objects=%llu strings=%llu code=%llu "
+                                "coderetired=%llu codeholes=%llu shapes=%llu shapeids=%llu retired=%llu payload=%llu "
+                                "payloadidle=%llu tables=%llu gcruns=%llu\n",
+                                at, i, (unsigned long long)st.heapBytes, (unsigned long long)st.reservedBytes,
+                                (unsigned long long)st.liveObjects, (unsigned long long)st.strings,
+                                (unsigned long long)st.nativeCodeBytes, (unsigned long long)st.codeRetiredBytes,
+                                (unsigned long long)st.codeHoleBytes, (unsigned long long)st.shapesAlive,
+                                (unsigned long long)st.shapeIdsUsed, (unsigned long long)st.shapeIdsRetired,
+                                (unsigned long long)st.payloadMappedBytes, (unsigned long long)st.payloadRetainedBytes,
+                                (unsigned long long)st.tableBytes, (unsigned long long)st.gcRuns);
+                }
+                std::fflush(stdout);
+            }
+        });
+
     const bench::SoakResult result = bench::runSoak(options, [&](unsigned thread, const std::atomic<bool>& stop) {
         Context& ctx = *contexts[thread];
         switch (thread) {
-            case 0: return soakJavaScript(ctx, stop);
+            case 0: return soakJavaScript(ctx, stop, leak);
             case 1: return soakPython(ctx, stop);
             case 2: return soakCSharp(ctx, stop);
             default: return soakCompile(ctx, stop);
         }
     });
+    if (reporter.joinable()) {
+        {
+            std::lock_guard<std::mutex> lock(reportMu);
+            reportStop = true;
+        }
+        reportCv.notify_all();
+        reporter.join();
+    }
     std::puts(result.report().c_str());
+
+    // A long run: the line through the resident size of the second half, which a leak of a few KiB a second tilts.
+    if (longRun) {
+        const double perHour = result.series[0].slopePerMinute * 60;
+        std::printf("resident slope over the second half: %+.2f MiB per hour\n", perHour / 1048576);
+        if (perHour > 1048576.0) {
+            std::puts("FAILED: the resident size rises by more than 1 MiB an hour");
+            return 1;
+        }
+        return 0;
+    }
 
     // The resident set decides. Bursts on several threads overlap at random, so single samples scatter by more than a
     // leak moves them in a short run; the median of the last third against the middle third does not.

@@ -101,6 +101,12 @@ The map names code by the address it had in that run, so trace and map must come
 3. Run `SCRIPT_VM_AUDIT=1 ctest -E "soak|steady"` in the default mode and with `SCRIPT_VM_TIER1=1 SCRIPT_VM_TIER2=2` (the
    counts of every cell at each scan). The audit itself uses the general allocator, so the soak and steady-state tests do
    not hold under it.
+4. Before a release, run the mixed soak (`bench_soak_mixed`: four contexts, JavaScript, Python, C# and repeated
+   compiles) for a day, with a report every 5 minutes:
+   `SCRIPT_SOAK_SECONDS=86400 SCRIPT_SOAK_REPORT=300 bench_soak_mixed > soak.log`. Each `REPORT` line has the resident
+   size (`statm`, pages) or one context's gauges (heap, code, retired code, shapes, payload, tables, collections). A run
+   of half an hour or more fails when a line through the resident size of its second half rises by more than 1 MiB an
+   hour. `SCRIPT_SOAK_LEAK=1` adds a leak of 4 KiB a second; a run of an hour with it must fail, or the check is blind.
 
 ## Where the time of later iterations goes
 

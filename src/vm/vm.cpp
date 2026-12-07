@@ -589,6 +589,7 @@ VM::MemoryFigures VM::memoryFigures() const noexcept
     f.shapeIdsLimit = shapeRegionBytes_ / sizeof(Shape*) - 2;
     f.codeRetiredBytes = retiredCodeBytes();
     f.codeDroppedBytes = codeDropped_;
+    f.valueStackBytes = std::uint64_t(std::max(stackInit, stackPeak_) - stackBase) * sizeof(JSValue);
     f.tableBytes = (std::size_t(zctCap_ - zctBase_) + zctOld_.capacity() + pending_.capacity() + deferredFree_.capacity() +
                     transient_.capacity()) * sizeof(CellPtr) +
                    shadowCap_ * sizeof(JSValue) + jobs.items.capacity() * sizeof(MicroJob) +

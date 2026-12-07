@@ -325,6 +325,12 @@ S("function r(n, acc) { return n == 0 ? acc : rb(n - 1, acc + n); } var rb = r.b
 S("var mx = Math.max.bind(null, 5), s = 0; for (var i = 0; i < 30000; i++) s += mx(i & 7, 3); s")
 S("function P(a, b) { this.v = a + b; } var B = P.bind(null, 10), s = 0; for (var i = 0; i < 20000; i++) s += new B(i).v; s")
 S("function th(a, b) { if (a > b) throw new Error('x' + a); return a + b; } var f = th.bind(null, 7), s = 0; for (var i = 0; i < 20000; i++) { try { s += f(i & 15); } catch (e) { s += e.message.length; } } s")
+// One site that has met a bound function with one bound argument meets others: with two, with none, a plain function,
+// a native one; a bound function made for one call and freed by it; a sloppy target with no bound `this`.
+S("function add3(a, b, c) { return a * 100 + b * 10 + (c | 0); } var fs = [add3.bind(null, 1), add3.bind(null, 1, 2), add3.bind(null), add3, Math.max.bind(null, 4)]; function run(k) { var s = 0; for (var i = 0; i < 20000; i++) s += fs[i < 15000 ? 0 : i % k](i & 7, 3); return s; } run(1) + run(5)")
+S("function add3(a, b, c) { return a + b * 2 + c * 3; } var s = 0; for (var i = 0; i < 20000; i++) s += add3.bind(null, i & 3)(1, i & 7); s")
+S("function sl(a) { return (this === globalThis ? 1000 : 0) + a; } var f = sl.bind(undefined), g = sl.bind(null, 2), s = 0; for (var i = 0; i < 20000; i++) s += f(i & 3) + g(); s")
+S("function many(a, b, c, d, e, f, g) { return a + b + c + d + (e | 0) + (f | 0) + (g | 0); } var m = many.bind(null, 1, 2, 3, 4), s = 0; for (var i = 0; i < 20000; i++) { var o = {v: i}; s += m(o.v & 3, 5, 6) + m(); } s")
 S("function rest(a, ...r) { return a + r.length * 10 + (r[0] | 0); } var f = rest.bind(null, 1, 2), s = 0; for (var i = 0; i < 20000; i++) s += f(i & 3, 4) + f(); s")
 // Appending to a string held twice (a global and a register; a copy kept aside): a slice of a shared buffer that grows,
 // and a copy kept aside that is appended to on its own sees none of the other's text.

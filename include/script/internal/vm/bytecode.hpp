@@ -367,6 +367,9 @@ struct CodeBlock : CodeHead
         std::uint64_t uid[4] = {0, 0, 0, 0};
         std::uint64_t more = 0;
         std::uint8_t viaCall = 0;  ///< the long way met `f.call(...)` of a script function here (`callPrepare`)
+        /// The long way met a bound script function here: one more than the number of its bound arguments (up to 4), or
+        /// 0xFF for bound functions with different numbers, or with more.
+        std::uint8_t viaBound = 0;
     };
     LeanVec<CallTargets> callTargets;
     LeanVec<std::uint32_t> callTargetAt;

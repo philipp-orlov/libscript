@@ -1115,6 +1115,16 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
     CodeBlock* code = fr->code;
     const Ins* ins = code->code.data() + index;
     JSValue* R = fr->R;
+    if (vm.ticks <= 1) [[unlikely]] {
+        // The calls compiled code makes in place count down to here and stop there; optimized loops ask `interruptSet`
+        // instead of counting, so nothing else would count again, and every call from such a loop would come this way.
+        vm.ticks = 4096;
+        if (vm.ctx.interruptAsked()) {
+            fr->pc = ins + 1;
+            vm.throwError(ErrorCode::Interrupted, "execution was interrupted");
+            return {0, 1};
+        }
+    }
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool callDbg = std::getenv("CALLDBG") != nullptr;
     if (callDbg) {
@@ -1152,6 +1162,16 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
         if (shifted && index < code->callTargetAt.size() && code->callTargetAt[index])
             code->callTargets[code->callTargetAt[index] - 1].viaCall = 1;
         const std::uint32_t before = argc;
+        if (index < code->callTargetAt.size() && code->callTargetAt[index]) {
+            auto* bf = static_cast<JSFunction*>(asObject(R[base]));
+            Rare* br = bf->rare();
+            if (br && isFunction(br->boundTarget) && !(static_cast<JSFunction*>(asObject(br->boundTarget))->flags & JSFunction::kNative)) {
+                const std::uint32_t k = br->boundArgs ? br->boundArgs->length : 0;
+                std::uint8_t& seen = code->callTargets[code->callTargetAt[index] - 1].viaBound;
+                const std::uint8_t now = k <= 4 ? std::uint8_t(k + 1) : 0xFF;
+                seen = seen == 0 || seen == now ? now : 0xFF;
+            }
+        }
         jitUnwrapBound(vm, R, base, &argc);
         grew = argc != before;
     }
@@ -1430,6 +1450,29 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitCaptureArgs(VM* vm, const Cod
     }
 }
 
+/// A `Call` whose window compiled code has rewritten as the call of a bound function's target, with `argc` arguments now
+/// (`Baseline::boundIntoWindow`): run from here, as `callPrepare` runs the one it rewrote itself.
+extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCallWith(VM* vm, std::uint32_t index, std::uint32_t argc)
+{
+    try {
+        Frame* fr = vm->frameTop - 1;
+        const Ins* ins = fr->code->code.data() + index;
+        std::uint32_t base = ins->b;
+        bool grew = false;
+        const CallResult r = callPrepareIn(*vm, index, base, argc, grew);
+        if (r.a != 0 || r.b != 0)
+            return r;
+        JSValue* R = fr->R;
+        fr->pc = ins + 1;
+        vm->stackTop = std::max(R + fr->code->nregs, R + base + 2 + argc);
+        const JSValue res = vm->call(R[base], R[base + 1], &R[base + 2], argc);
+        return {handOver(*vm, res.bits), 1};
+    } catch (...) {
+        pendingException = std::current_exception();
+        return {0, 1};
+    }
+}
+
 extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCall(VM* vm, std::uint32_t index)
 {
     try {
@@ -1572,6 +1615,8 @@ constexpr std::int32_t kTypedBuffer = std::int32_t(offsetof(JSTypedArray, buffer
 constexpr std::int32_t kTypedByteOffset = std::int32_t(offsetof(JSTypedArray, byteOffset));
 constexpr std::int32_t kRareNative = std::int32_t(offsetof(Rare, native));
 constexpr std::int32_t kRareBoundTarget = std::int32_t(offsetof(Rare, boundTarget));
+constexpr std::int32_t kRareBoundThis = std::int32_t(offsetof(Rare, boundThis));
+constexpr std::int32_t kRareBoundArgs = std::int32_t(offsetof(Rare, boundArgs));
 constexpr std::int32_t kRareData = std::int32_t(offsetof(Rare, nativeData));
 constexpr std::int32_t kRareHome = std::int32_t(offsetof(Rare, home));
 constexpr std::int32_t kRareFieldInit = std::int32_t(offsetof(Rare, fieldInit));
@@ -3902,6 +3947,91 @@ private:
         a_.jcc(Cond(cond ^ 1), skip);
         go(i, target);
         a_.bind(skip);
+    }
+    /// The callee in register `base` (in rax) a bound function whose target is a script function and which has `k` bound
+    /// arguments: the target, the bound `this` and the bound arguments put in the window (the call's `argc` arguments moved
+    /// up by `k`), as `unwrapBound` does. Anything else goes to `bad` with the window as it was. Clobbers every
+    /// caller-saved register.
+    void boundIntoWindow(std::uint32_t i, unsigned base, unsigned argc, unsigned k, Label& bad)
+    {
+        auto rare = [&] {
+            a_.mov(RCX, mem(RAX, kObjSlots));
+            a_.mov(RCX, mem(RCX, -16));
+        };
+        a_.mov(RAX, R(base));
+        a_.testI32(mem(RAX, kFnFlags), JSFunction::kBound);
+        a_.jcc(CE, bad);
+        a_.testI8(mem(RAX, kHdrFlags), cellflags::kHasRare);
+        a_.jcc(CE, bad);
+        rare();
+        a_.mov(RSI, mem(RCX, kRareBoundArgs));
+        if (k == 0) {
+            a_.test(RSI, RSI);
+            a_.jcc(CNE, bad);
+        } else {
+            a_.test(RSI, RSI);
+            a_.jcc(CE, bad);
+            a_.cmpI32(mem(RSI, kArrayLength), std::int32_t(k));
+            a_.jcc(CNE, bad);
+        }
+        a_.mov(RDX, mem(RCX, kRareBoundTarget));
+        needObject(RDX, bad);
+        a_.cmpI8(mem(RDX, kHdrCls), std::uint8_t(ObjClass::Function));
+        a_.jcc(CNE, bad);
+        a_.testI32(mem(RDX, kFnFlags), JSFunction::kNative);
+        a_.jcc(CNE, bad);
+        if (k && base + 2 + argc + k > code_->nregs) {
+            // Past the frame's registers: only where the stack is filled (`VM::fillStack`), as for the callee's frame.
+            a_.lea(RDI, R(base + 2 + argc + k));
+            a_.alu(7, RDI, mem(R12, kVmStackInit));
+            a_.jcc(CA, bad);
+        }
+        if (!def_) {
+            // What the moved arguments land on, and the `this` the call had, let go (each left undefined, so the long way
+            // can still be taken). The bound function itself keeps its count in `base` till the end.
+            bool released = false;
+            for (unsigned j = 0; j < k; ++j) {
+                const unsigned reg = base + 2 + argc + j;
+                if (windowPlain(i, reg))
+                    continue;
+                a_.mov(RSI, R(reg));
+                a_.mov(R(reg), std::int32_t(kUndefined));
+                release(RSI);
+                released = true;
+            }
+            a_.mov(RSI, R(base + 1));
+            a_.mov(R(base + 1), std::int32_t(kUndefined));
+            release(RSI);
+            released = true;
+            if (released) {
+                a_.mov(RAX, R(base));
+                rare();
+            }
+        }
+        for (unsigned j = argc; j-- > 0;) {
+            a_.mov(RSI, R(base + 2 + j));
+            a_.mov(R(base + 2 + k + j), RSI);
+        }
+        if (k) {
+            a_.mov(RDX, mem(RCX, kRareBoundArgs));
+            a_.mov(RDX, mem(RDX, kArrayElems));
+            for (unsigned j = 0; j < k; ++j) {
+                a_.mov(RSI, mem(RDX, std::int32_t(8 * j)));
+                if (!def_)
+                    retain(RSI);
+                a_.mov(R(base + 2 + j), RSI);
+            }
+        }
+        a_.mov(RSI, mem(RCX, kRareBoundThis));
+        if (!def_)
+            retain(RSI);
+        a_.mov(R(base + 1), RSI);
+        a_.mov(RSI, mem(RCX, kRareBoundTarget));
+        if (!def_)
+            retain(RSI);
+        a_.mov(R(base), RSI);
+        if (!def_)
+            release(RAX);
     }
     bool windowPlain(std::uint32_t i, unsigned reg) const
     {
@@ -7404,13 +7534,13 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     const bool fast = (in.opcode() == Op::Call || isSuper) && roomy;
     // The sequence for a callee in `calleeReg` with `nargs` arguments; a native callee goes to `isNative`. `note`: the callee is
     // noted in the site's profile.
-    auto fastCall = [&](unsigned calleeReg, unsigned nargs, unsigned frameWindow, bool note, Label& isNative) {
+    auto fastCall = [&](unsigned calleeReg, unsigned nargs, unsigned frameWindow, bool note, Label& isNative, Label& miss) {
             // A script function that is compiled, takes at least as many parameters as there are arguments and needs nothing
             // the interpreter's call sequence does on the side: its frame is pushed here.
             a_.mov(RAX, R(calleeReg));
-            needObject(RAX, helper);
+            needObject(RAX, miss);
             a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
-            a_.jcc(CNE, helper);
+            a_.jcc(CNE, miss);
             a_.testI32(mem(RAX, kFnFlags), JSFunction::kNative);
             a_.jcc(CNE, isNative);
             a_.mov(RCX, mem(RAX, kFnCode));
@@ -7442,7 +7572,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             }
             a_.mov(RDX, mem(RCX, kCbTier1));
             a_.test(RDX, RDX);
-            a_.jcc(CE, helper);
+            a_.jcc(CE, miss);
             a_.movI8(mem(RCX, kCbAge), 0);
             // A callee with an `arguments` array or a rest parameter (in a deferred frame) goes out of the way, to the same
             // checks and then the array made (`captureArgs`): the one flags test covers it.
@@ -7451,30 +7581,30 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                                          CodeBlock::kAsyncGen;
             Label cap, back;
             a_.testI32(mem(RCX, kCbFlags), refused | CodeBlock::kNeedsArgs);
-            a_.jcc(CNE, capture ? cap : helper);
+            a_.jcc(CNE, capture ? cap : miss);
             auto checks = [&] {
                 // (Arguments past the parameters: in a deferred frame they sit in registers the callee's code sees to.)
                 if (!def_) {
                     a_.movzx16(RSI, mem(RCX, kCbNparams));
                     a_.aluI32(7, RSI, std::int32_t(nargs));
-                    a_.jcc(CB, helper);
+                    a_.jcc(CB, miss);
                 }
                 a_.mov32(RSI, mem(RCX, kCbNregs));
                 a_.lea(R9, R(calleeReg + 1));
                 // The frame and one past it filled: the stack is never filled closer than 8 to its end (`VM::fillStack`).
                 a_.lea(R10, mem(R9, RSI, 8, 8));
                 a_.alu(7, R10, mem(R12, kVmStackInit));
-                a_.jcc(CA, helper);
+                a_.jcc(CA, miss);
                 topFrame();
                 a_.alu(7, R11, mem(R12, kVmFrameLimit));
-                a_.jcc(CAE, helper);
+                a_.jcc(CAE, miss);
                 a_.cmpI32(mem(R12, kVmTicks), 1);
-                a_.jcc(CBE, helper);
+                a_.jcc(CBE, miss);
                 a_.alu(7, RSP, mem(R12, kVmStackFloor));
-                a_.jcc(CB, helper);
+                a_.jcc(CB, miss);
                 // What the frame sits on: caller registers above the arguments hold stale values; the call sequence of the
                 // interpreter lets them go. Plain values are overwritten here; a cell takes the long way.
-                clearWindow(i, calleeReg, nargs, frameWindow, helper);
+                clearWindow(i, calleeReg, nargs, frameWindow, miss);
                 if (!isSuper) {
                     // A sloppy function called with no `this` gets the global object.
                     Label thisOk;
@@ -7520,7 +7650,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             if (capture) {
                 a_.bind(cap);
                 a_.testI32(mem(RCX, kCbFlags), refused);
-                a_.jcc(CNE, helper);
+                a_.jcc(CNE, miss);
                 checks();
                 captureArgs(i, calleeReg, nargs, exc, back);
             }
@@ -7594,16 +7724,43 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                              code_->callTargets[code_->callTargetAt[i] - 1].viaCall;
         const unsigned window2 = window ? window - 1 : 0;
         const bool roomy2 = window2 <= argc + 6 || (def_ && window2 <= argc + 40);
-        Label shifted;
-        fastCall(base, argc, window, !isSuper, viaCall && roomy2 ? shifted : helper);
+        // A bound script function with the same number of bound arguments each time (only known when optimized code is
+        // made): its target, `this` and arguments put in the window here, then the same sequence.
+        const std::uint8_t vb = !isSuper && code_->tier1 && i < code_->callTargetAt.size() && code_->callTargetAt[i]
+                                    ? code_->callTargets[code_->callTargetAt[i] - 1].viaBound
+                                    : 0;
+        const unsigned bk = vb && vb <= 5 ? vb - 1u : 0;
+        // (A counted frame: the moved arguments within its own registers, as `unwrapBound` keeps them.)
+        const bool viaBound = vb && vb <= 5 && (def_ || base + 2 + argc + bk <= code_->nregs);
+        Label shifted, bound;
+        Label& notPlain = viaBound ? bound : helper;
+        fastCall(base, argc, window, !isSuper, viaCall && roomy2 ? shifted : notPlain, helper);
         if (viaCall && roomy2) {
             a_.bind(shifted);
             a_.mov(RCX, mem(RAX, kObjSlots));
             a_.mov(RCX, mem(RCX, -16));
             a_.movImm(RDX, reinterpret_cast<std::uint64_t>(vm_.functionCallNative));
             a_.cmp(RDX, mem(RCX, kRareNative));
-            a_.jcc(CNE, helper);
-            fastCall(base + 1, argc - 1, window2, false, helper);
+            a_.jcc(CNE, notPlain);
+            fastCall(base + 1, argc - 1, window2, false, helper, helper);
+        }
+        if (viaBound) {
+            a_.bind(bound);
+            boundIntoWindow(i, base, argc, bk, helper);
+            // (The window holds the call of the target now: the long way from here is told how many arguments it has.)
+            Label boundMiss;
+            fastCall(base, argc + bk, window, false, boundMiss, boundMiss);
+            a_.bind(boundMiss);
+            a_.mov(RDI, R12);
+            a_.movImm(RSI, i);
+            a_.movImm(RDX, argc + bk);
+            a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitCallWith));
+            a_.callC(RAX);
+            a_.cmpI(RDX, 1);
+            a_.jcc(CE, native);
+            a_.mov(RSI, RAX);
+            a_.mov(RDI, mem(RAX, kFrameR));
+            a_.jmp(enter);
         }
     }
     if (in.opcode() == Op::New && roomy) {

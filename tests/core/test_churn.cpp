@@ -366,27 +366,38 @@ TEST(aDeepRecursionGivesItsStackPagesBack)
     Context::Options options = vmOptions();
     options.stackLimit = 20000;
     Context ctx(options);
+    // The gauge read at the bottom of the recursion: back at the host, with a collection run while it was deep, the trim
+    // may have run already.
+    std::size_t high = 0;
+    ctx.global().set("probe", ctx.function("probe", [&](script::CallInfo&) {
+        high = std::max<std::size_t>(high, ctx.stats().valueStackBytes);
+        return script::Value::undefined();
+    }));
     std::string body = "function deep(n) { var s = 0;";
-    for (int i = 0; i < 60; ++i)
+    for (int i = 0; i < 260; ++i)
         body += " var v" + std::to_string(i) + " = n + " + std::to_string(i) + ";";
     // Registers that hold counted values too: the trim lets go of them once.
     body += " var keepA = [n, {n: n}], keepB = 'r' + n, keepC = {list: keepA};";
-    body += " if (n > 0) s = deep(n - 1);";
+    body += " if (n > 0) s = deep(n - 1); else probe();";
     body += " s += keepC.list[1].n === n ? 0 : 1000000; s += keepB.length > 0 ? 0 : 1000000;";
-    for (int i = 0; i < 60; ++i)
+    for (int i = 0; i < 260; ++i)
         body += " s += v" + std::to_string(i) + " & 1;";
     body += " return s; }";
     ctx.eval(body, "<setup>", Language::JavaScript);
-    const std::size_t before = sys::residentBytes();
-    const double first = ctx.eval("deep(15000)", "<deep>", Language::JavaScript).toDouble();
-    const std::size_t high = sys::residentBytes();
+    // (The stack's own gauge: the resident size moves with the heap and the machine stack too, by memory mode and tier.)
+    const std::size_t before = ctx.stats().valueStackBytes;
+    const double first = ctx.eval("deep(2500)", "<deep>", Language::JavaScript).toDouble();
+    CHECK(first == first);
+    // (A shorter recursion for the check after the trim: compiled by then, a frame of the older optimizing tier takes more
+    // of the machine stack than the interpreter's first run did.)
+    const double shorter = ctx.eval("deep(300)", "<short>", Language::JavaScript).toDouble();
     ctx.collectGarbage();
     CHECK_EQ(ctx.eval("1 + 1", "<back>", Language::JavaScript).toInt(), 2);  // back at the host: the trim runs
-    const std::size_t after = sys::residentBytes();
-    std::printf("  resident: before %zu, during %zu, after %zu\n", before, high, after);
+    const std::size_t after = ctx.stats().valueStackBytes;
+    std::printf("  value stack: before %zu, during %zu, after %zu (resident %zu)\n", before, high, after, sys::residentBytes());
     CHECK(high > before + (4u << 20));
-    CHECK(after + (4u << 20) < high);
-    CHECK_EQ(ctx.eval("deep(15000)", "<again>", Language::JavaScript).toDouble(), first);
+    CHECK(after <= (512u << 10));
+    CHECK_EQ(ctx.eval("deep(300)", "<again>", Language::JavaScript).toDouble(), shorter);
 }
 
 #if SCRIPT_LANG_PYTHON

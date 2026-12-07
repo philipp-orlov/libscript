@@ -4,6 +4,7 @@
 // `JitOptions::codeCacheLimit` holds for every compiler: the baseline code, the optimized code, the matchers of regular
 // expressions. A function that finds no room runs in the interpreter, correctly, and is tried again later. (A test binary of
 // its own: the code region is the process's.)
+#include <algorithm>
 #include <cstdio>
 
 #include "script/script.hpp"
@@ -78,6 +79,7 @@ TEST(coldCodeMakesRoomForTheNewHotSet)
     };
     const int n = 400, rounds = 40;
     script::Value first;
+    std::size_t mostCode = 0;  // (none with the compilers off: then nothing is dropped either)
     for (int k = 0; k < 6; ++k) {
         const script::Value set = make.call({script::Value(double(k)), script::Value(double(n))});
         if (k == 0)
@@ -88,8 +90,10 @@ TEST(coldCodeMakesRoomForTheNewHotSet)
         std::printf("  set %d: native code %zu bytes, dropped %zu in all\n", k, std::size_t(ctx.stats().nativeCodeBytes),
                     std::size_t(ctx.stats().codeDroppedBytes));
         CHECK(ctx.stats().nativeCodeBytes <= (1u << 20) + (64u << 10));
+        mostCode = std::max<std::size_t>(mostCode, ctx.stats().nativeCodeBytes);
     }
-    CHECK(ctx.stats().codeDroppedBytes > (256u << 10));
+    if (mostCode > (512u << 10))
+        CHECK(ctx.stats().codeDroppedBytes > (256u << 10));
     // The first set again: its code went, and it runs as before.
     CHECK_EQ(run.call({first, script::Value(double(rounds))}).toDouble(), want(0, n, rounds));
 }

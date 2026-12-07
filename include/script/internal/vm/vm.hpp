@@ -1271,7 +1271,7 @@ public:
     /// Figures for `Context::stats` (shape ids, the capacity of the collector's and scheduler's tables).
     struct MemoryFigures
     {
-        std::uint64_t shapesAlive, shapeIdsUsed, shapeIdsRetired, shapeIdsLimit, codeRetiredBytes, codeDroppedBytes, tableBytes;
+        std::uint64_t shapesAlive, shapeIdsUsed, shapeIdsRetired, shapeIdsLimit, codeRetiredBytes, codeDroppedBytes, tableBytes, valueStackBytes;
     };
     MemoryFigures memoryFigures() const noexcept;
     /// Whether the cell with header `h` is young. Only while the list holds any: a collection, which runs with none, writes

@@ -1222,6 +1222,7 @@ NATIVE(functionBind)
     if (bound) {
         r->boundArgs = vm.newArray(vm.protos.array);
         r->boundArgs->appendAll(vm, args + 1, bound);
+        r->boundArgs->vals();  // values, which compiled code copies as they are (the array is never seen by a program)
     }
     const bool constructible = (target->flags & JSFunction::kNative) ? (target->flags & JSFunction::kConstructor) != 0 : target->code->constructor;
     if (constructible)

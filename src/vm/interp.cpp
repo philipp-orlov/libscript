@@ -1294,6 +1294,12 @@ void unwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc) no
             JSValue* const window = R + base + 2;
             if (n + k > 16 || window + n + k + 8 > vm.stackEnd)
                 return;
+            // A counted caller: the registers past its own hold undefined (a call that reaches past its end relies on
+            // that), and a callee leaves the registers of its arguments as they are when it returns. The moved arguments
+            // stay within the caller's registers, or the bound function is called as a native one (`boundCall`).
+            if constexpr (!Def)
+                if (window + n + k > R + (vm.frameTop - 1)->code->nregs)
+                    return;
             vm.fillStack(window + n + k + 1);
             // The top k registers get the last k values; what they held goes (moved values are not counted twice).
             JSValue moved[16];

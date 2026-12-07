@@ -2576,6 +2576,7 @@ Context::Stats Context::stats() const
         out.shapeIdsLimit = f.shapeIdsLimit;
         out.codeRetiredBytes = f.codeRetiredBytes;
         out.codeDroppedBytes = f.codeDroppedBytes;
+        out.valueStackBytes = f.valueStackBytes;
         out.tableBytes = f.tableBytes;
         const vm::jit::CodeRegionStats code = vm::jit::codeRegionStats();
         out.codeHoleBytes = code.holes;

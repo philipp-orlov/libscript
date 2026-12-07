@@ -81,6 +81,19 @@ TEST(nativeFunctionsAreCallableFromScript)
              std::string("11,12,13"));
 }
 
+TEST(aStringViewParameterSeesItsWholeText)
+{
+    // The view a native gets is good until it returns, for every kind of string: short, long (past the 256 bytes held
+    // inline), not ASCII, a rope, and a number turned into text.
+    js::Context ctx;
+    ctx.global().set("echo", ctx.fn("echo", [](std::string_view s) { return std::string(s) + "|" + std::to_string(s.size()); }));
+    CHECK_EQ(ctx.eval("echo('abc')").toString(), std::string("abc|3"));
+    CHECK_EQ(ctx.eval("echo('x'.repeat(300)) === 'x'.repeat(300) + '|300'").toBool(), true);
+    CHECK_EQ(ctx.eval("echo('h\\u00e9 \\u65e5 \\ud83d\\ude00')").toString(), std::string("h\xc3\xa9 \xe6\x97\xa5 \xf0\x9f\x98\x80|12"));
+    CHECK_EQ(ctx.eval("var r = ''; for (var i = 0; i < 100; i++) r += 'ab' + i; echo(r).length").toDouble(), 390.0 + 4);
+    CHECK_EQ(ctx.eval("echo(12.5)").toString(), std::string("12.5|4"));
+}
+
 TEST(rawCallInfoGivesFullControl)
 {
     js::Context ctx;

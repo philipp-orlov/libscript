@@ -253,6 +253,10 @@ public:
     /// is null for any other value, and for a string kept as UTF-16 units. Nothing is copied or converted. The view
     /// is good while this value lives and until anything reads the string's units (`units`, a script).
     std::string_view latin1() const noexcept;
+    /// A string's UTF-8 (as `toString` makes it) written to `out` when it fits in `room` bytes; returns its length, or
+    /// ~0 for a value this cannot write without a conversion (not a string, or a rope not yet joined): use `toString`.
+    /// Makes nothing.
+    std::size_t copyUtf8(char* out, std::size_t room) const noexcept;
     /// The length of a string in UTF-16 units, with no look at its characters; 0 for any other value.
     std::size_t stringLength() const noexcept;
     /// A short, human-readable form for logs: strings are quoted, objects

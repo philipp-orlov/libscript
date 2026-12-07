@@ -269,6 +269,56 @@ struct Convert<std::string_view>
     static Value to(Context& ctx, std::string_view v) { return ctx.str(v); }
     static std::string from(Context&, const Value& v) { return v.toString(); }
 };
+
+namespace detail {
+
+/// The text a bound native's `std::string_view` parameter sees, alive until the native returns: the bytes of an ASCII
+/// string kept as bytes where they are, any other flat string written as UTF-8 into 256 bytes here, and a `std::string`
+/// only past that (or for a value that is no string).
+class ArgText
+{
+public:
+    explicit ArgText(const Value& v)
+    {
+        if (const std::string_view bytes = v.latin1(); bytes.data()) {
+            bool ascii = true;
+            for (const char c : bytes)
+                ascii = ascii && static_cast<unsigned char>(c) < 0x80;
+            if (ascii) {
+                view_ = bytes;
+                return;
+            }
+        }
+        const std::size_t n = v.copyUtf8(local_, sizeof local_);
+        if (n <= sizeof local_) {
+            view_ = std::string_view(local_, n);
+            return;
+        }
+        more_ = v.toString();
+        view_ = more_;
+    }
+    ArgText(const ArgText&) = delete;
+    ArgText& operator=(const ArgText&) = delete;
+    operator std::string_view() const noexcept { return view_; }
+
+private:
+    std::string_view view_;
+    std::string more_;
+    char local_[256];
+};
+
+/// Argument `i` of a call as the native's parameter of type `T` takes it. A `std::string_view` gets an `ArgText`, whose
+/// text lives as long as the call's full expression: the native's view is good until it returns.
+template <class T>
+auto paramOf(CallInfo& ci, std::size_t i)
+{
+    if constexpr (std::is_same_v<T, std::string_view>)
+        return ArgText(ci.arg(i));
+    else
+        return ci.template arg<T>(i);
+}
+
+}  // namespace detail
 template <>
 struct Convert<const char*>
 {
@@ -473,11 +523,11 @@ template <class R, class F, class Tuple, std::size_t... I>
 Value callFree(Context& ctx, F& f, CallInfo& ci, std::index_sequence<I...>)
 {
     if constexpr (std::is_void_v<R>) {
-        f(ci.template arg<ArgAt<Tuple, I>>(I)...);
+        f(paramOf<ArgAt<Tuple, I>>(ci, I)...);
         (void)ctx;
         return Value::undefined();  // `void` is `undefined` to JavaScript and nothing to C#
     } else {
-        return Convert<std::decay_t<R>>::to(ctx, f(ci.template arg<ArgAt<Tuple, I>>(I)...));
+        return Convert<std::decay_t<R>>::to(ctx, f(paramOf<ArgAt<Tuple, I>>(ci, I)...));
     }
 }
 
@@ -485,12 +535,12 @@ template <class R, class C, class M, class Tuple, std::size_t... I>
 Value callMember(Context& ctx, C* self, M m, CallInfo& ci, std::index_sequence<I...>)
 {
     if constexpr (std::is_void_v<R>) {
-        (self->*m)(ci.template arg<ArgAt<Tuple, I>>(I)...);
+        (self->*m)(paramOf<ArgAt<Tuple, I>>(ci, I)...);
         (void)ctx;
         return Value::undefined();
     } else {
         return Convert<std::decay_t<R>>::to(ctx,
-                                            (self->*m)(ci.template arg<ArgAt<Tuple, I>>(I)...));
+                                            (self->*m)(paramOf<ArgAt<Tuple, I>>(ci, I)...));
     }
 }
 
@@ -747,15 +797,15 @@ private:
         // Aggregates have no matching constructor, so fall back to list
         // initialisation for them.
         if constexpr (std::is_constructible_v<T, std::decay_t<A>...>)
-            return adopt(call, new T(call.template arg<std::decay_t<A>>(I)...));
+            return adopt(call, new T(detail::paramOf<std::decay_t<A>>(call, I)...));
         else
-            return adopt(call, new T{call.template arg<std::decay_t<A>>(I)...});
+            return adopt(call, new T{detail::paramOf<std::decay_t<A>>(call, I)...});
     }
 
     template <class F, class... Args, std::size_t... I>
     static T* build(F& f, CallInfo& call, std::tuple<Args...>, std::index_sequence<I...>)
     {
-        auto r = f(call.template arg<std::decay_t<Args>>(I)...);
+        auto r = f(detail::paramOf<std::decay_t<Args>>(call, I)...);
         if constexpr (std::is_pointer_v<decltype(r)>)
             return r;
         else if constexpr (std::is_same_v<decltype(r), std::unique_ptr<T>>)
@@ -813,6 +863,8 @@ T Value::as() const
 template <class T>
 T CallInfo::arg(std::size_t i) const
 {
+    static_assert(!std::is_same_v<std::decay_t<T>, std::string_view>,
+                  "a view of a converted argument would outlive its text: take std::string, or a std::string_view parameter");
     return Convert<std::decay_t<T>>::from(context(), arg(i));
 }
 

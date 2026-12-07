@@ -603,6 +603,71 @@ std::string_view Value::latin1() const noexcept
     return bytes ? std::string_view(reinterpret_cast<const char*>(bytes), text->length) : std::string_view();
 }
 
+std::size_t Value::copyUtf8(char* out, std::size_t room) const noexcept
+{
+    constexpr std::size_t kNo = ~std::size_t(0);
+    if (tag_ != Type::String)
+        return kNo;
+    GCObject* cell = cellOf(*this);
+    if (!cell || cell->kind != CellKind::String)
+        return kNo;
+    const auto* text = static_cast<const StringCell*>(cell);
+    if (const std::uint8_t* bytes = text->latin1()) {
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < text->length; ++i)
+            n += bytes[i] < 0x80 ? 1 : 2;
+        if (n <= room)
+            for (std::size_t i = 0; i < text->length; ++i) {
+                const unsigned u = bytes[i];
+                if (u < 0x80) {
+                    *out++ = char(u);
+                } else {
+                    *out++ = char(0xC0 | (u >> 6));
+                    *out++ = char(0x80 | (u & 0x3F));
+                }
+            }
+        return n;
+    }
+    if (text->isRope())
+        return kNo;  // joining it makes a string
+    const StringView units = text->text();
+    // As `toUtf8`: a pair of surrogates is one character, a lone one is written as it is.
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < units.size(); ++i) {
+        const std::uint32_t c = units[i];
+        if (c < 0x80)
+            n += 1;
+        else if (c < 0x800)
+            n += 2;
+        else if (c >= 0xD800 && c < 0xDC00 && i + 1 < units.size() && units[i + 1] >= 0xDC00 && units[i + 1] < 0xE000)
+            n += 4, ++i;
+        else
+            n += 3;
+    }
+    if (n > room)
+        return n;
+    for (std::size_t i = 0; i < units.size(); ++i) {
+        std::uint32_t c = units[i];
+        if (c < 0x80) {
+            *out++ = char(c);
+        } else if (c < 0x800) {
+            *out++ = char(0xC0 | (c >> 6));
+            *out++ = char(0x80 | (c & 0x3F));
+        } else if (c >= 0xD800 && c < 0xDC00 && i + 1 < units.size() && units[i + 1] >= 0xDC00 && units[i + 1] < 0xE000) {
+            c = 0x10000 + ((c - 0xD800) << 10) + (units[++i] - 0xDC00);
+            *out++ = char(0xF0 | (c >> 18));
+            *out++ = char(0x80 | ((c >> 12) & 0x3F));
+            *out++ = char(0x80 | ((c >> 6) & 0x3F));
+            *out++ = char(0x80 | (c & 0x3F));
+        } else {
+            *out++ = char(0xE0 | (c >> 12));
+            *out++ = char(0x80 | ((c >> 6) & 0x3F));
+            *out++ = char(0x80 | (c & 0x3F));
+        }
+    }
+    return n;
+}
+
 std::size_t Value::stringLength() const noexcept
 {
     if (tag_ != Type::String)

@@ -39,6 +39,20 @@ namespace vm {
 
 namespace {
 
+/// Where a stack's text is put together: empty, with the room the last one needed (up to 64 KiB of it kept).
+std::string& stackText()
+{
+    thread_local std::string text;
+    if (text.capacity() > (std::size_t(64) << 10))
+        std::string().swap(text);
+    text.clear();
+    return text;
+}
+
+}  // namespace
+
+namespace {
+
 using namespace bi;
 
 JSArray* thisArray(VM& vm, JSValue self)
@@ -1259,11 +1273,12 @@ NATIVE(errorCaptureStackTrace)
     JSValue header = errorToString(vm, target, nullptr, 0, nullptr);
     if (header.isException())
         return header;
-    std::string text = toUtf8(asString(header)->text());
+    std::string& text = stackText();
+    base::appendUtf8FromUtf16(asString(header)->text(), text);
     release(header);
     const JSValue skip = arg(args, argc, 1);
     const JSFunction* skipTo = isFunction(skip) ? static_cast<const JSFunction*>(asObject(skip)) : nullptr;
-    text += vm.captureStack(vm.stackTraceLimit(), skipTo);
+    vm.appendStack(text, vm.stackTraceLimit(), skipTo);
     Key k = vm.internKey(std::string_view("stack"));
     asObject(target)->putOwn(vm, k, makeString(vm, std::string_view(text)), attr::kWritable | attr::kConfigurable);
     detail::decRef(k);
@@ -4264,7 +4279,9 @@ void VM::attachStack(JSObject* o)
             stackSeen[1 + 2 * k] = frameBase[top - 1 - k].code->uid;
             stackSeen[2 + 2 * k] = place(k);
         }
-        stackSeenText = makeString(*this, std::string_view(captureStack(limit, nullptr)));
+        std::string& text = stackText();
+        appendStack(text, limit, nullptr);
+        stackSeenText = makeString(*this, std::string_view(text));
     }
     const JSValue text = fromValue(*this, ctx.concat(asString(head), asString(stackSeenText)));
     release(head);

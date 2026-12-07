@@ -246,6 +246,8 @@ struct VM : EngineRuntime
     /// At most `limit` frames, innermost first. With `skipTo`, the frames above the innermost call of that function and
     /// the call itself are left out (none are shown when it is not on the stack).
     std::string captureStack(std::size_t limit, const JSFunction* skipTo) const;
+    /// The same, added to `out` (whose room is kept from one error to the next).
+    void appendStack(std::string& out, std::size_t limit, const JSFunction* skipTo) const;
     /// `Error.stackTraceLimit` as the program set it: frames an error's stack shows (0 when it is not a number).
     std::size_t stackTraceLimit();
 

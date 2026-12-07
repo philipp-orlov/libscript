@@ -11,6 +11,7 @@
 #include "script/internal/vm/census.hpp"
 #include "script/internal/vm/bytecode.hpp"
 #include "script/internal/vm/object.hpp"
+#include "base/utf16.hpp"
 #include "sys/vm.hpp"
 
 namespace script {
@@ -252,6 +253,49 @@ std::string VM::captureStack() const { return captureStack(16, nullptr); }
 std::string VM::captureStack(std::size_t limit, const JSFunction* skipTo) const
 {
     std::string out;
+    appendStack(out, limit, skipTo);
+    return out;
+}
+
+namespace {
+
+void appendNumber(std::string& out, std::uint32_t n)
+{
+    char digits[10];
+    int k = 0;
+    do {
+        digits[k++] = char('0' + n % 10);
+        n /= 10;
+    } while (n);
+    while (k)
+        out += digits[--k];
+}
+
+/// "\n    at name (file:line:column)", written straight into `out`: no string of its own for any part.
+void appendFrame(std::string& out, const CodeBlock* owner, const char* unnamed, std::uint32_t position)
+{
+    out += "\n    at ";
+    const std::size_t before = out.size();
+    if (owner->name)
+        base::appendUtf8FromUtf16(static_cast<StringCell*>(owner->name)->text(), out);
+    if (out.size() == before)
+        out += unnamed;
+    out += " (";
+    if (owner->file)
+        base::appendUtf8FromUtf16(StringView(*owner->file), out);
+    out += ':';
+    appendNumber(out, positionLine(position));
+    if (const std::uint32_t col = positionColumn(position)) {
+        out += ':';
+        appendNumber(out, col);
+    }
+    out += ')';
+}
+
+}  // namespace
+
+void VM::appendStack(std::string& out, std::size_t limit, const JSFunction* skipTo) const
+{
     const std::size_t shownMax = limit;
     std::size_t shown = 0;
     std::size_t top = frameCount();
@@ -268,37 +312,40 @@ std::string VM::captureStack(std::size_t limit, const JSFunction* skipTo) const
     for (std::size_t i = top; i-- > 0 && shown < shownMax;) {
         const Frame& f = frameBase[i];
         const CodeBlock* c = f.code;
-        std::string name = c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()) : std::string();
-        if (name.empty())
-            name = (c->flags & CodeBlock::kProgram) ? "<program>" : "<anonymous>";
-        // A position: "line" or "line:column" (packPosition).
-        auto where = [](std::uint32_t p) {
-            const std::uint32_t col = positionColumn(p);
-            return std::to_string(positionLine(p)) + (col ? ":" + std::to_string(col) : std::string());
-        };
         std::uint32_t line = 0;
         if (f.pc && c->code.size()) {
             const std::size_t at = std::size_t(f.pc - c->code.data());
             const std::size_t idx = at ? at - 1 : 0;
             if (idx < c->lines.size())
                 line = c->lines[idx];
-            // Calls the function made of itself, run in place: the innermost's own line, then each call's.
-            std::vector<const InlineSite*> in;
-            for (const InlineSite& s : c->inlineSites)
-                if (idx >= s.start && idx < s.end)
-                    in.push_back(&s);
-            std::sort(in.begin(), in.end(), [](const InlineSite* x, const InlineSite* y) { return x->start > y->start; });
-            for (const InlineSite* s : in) {
+            // Calls the function made of itself, run in place: the innermost's own line, then each call's. (Nested
+            // a few deep at most: kept in place, the rest beyond.)
+            const InlineSite* few[16];
+            Vec<const InlineSite*> many;
+            std::size_t n = 0;
+            for (const InlineSite& s : c->inlineSites) {
+                if (idx < s.start || idx >= s.end)
+                    continue;
+                if (n < 16) {
+                    few[n++] = &s;
+                } else {
+                    if (many.empty())
+                        many.assign(few, few + 16);
+                    many.push_back(&s);
+                    ++n;
+                }
+            }
+            const InlineSite** in = n > 16 ? many.data() : few;
+            std::sort(in, in + n, [](const InlineSite* x, const InlineSite* y) { return x->start > y->start; });
+            for (std::size_t j = 0; j < n; ++j) {
+                const InlineSite* s = in[j];
                 if (shown + 1 >= shownMax)
                     break;
                 // A function of another block run in place has its own name and file.
                 const CodeBlock* owner = s->callee ? s->callee : c;
                 // (A method of the engine written in JavaScript, `kBuiltin`, has no line here, as a native has none.)
                 if (!(owner->flags & CodeBlock::kBuiltin)) {
-                    std::string inName = owner->name ? toUtf8(static_cast<StringCell*>(owner->name)->text()) : std::string();
-                    if (inName.empty())
-                        inName = "<anonymous>";
-                    out += "\n    at " + inName + " (" + (owner->file ? toUtf8(*owner->file) : std::string()) + ":" + where(line) + ")";
+                    appendFrame(out, owner, "<anonymous>", line);
                     ++shown;
                 }
                 line = s->site < c->lines.size() ? c->lines[s->site] : 0;
@@ -306,10 +353,9 @@ std::string VM::captureStack(std::size_t limit, const JSFunction* skipTo) const
         }
         if (c->flags & CodeBlock::kBuiltin)
             continue;
-        out += "\n    at " + name + " (" + (c->file ? toUtf8(*c->file) : std::string()) + ":" + where(line) + ")";
+        appendFrame(out, c, (c->flags & CodeBlock::kProgram) ? "<program>" : "<anonymous>", line);
         ++shown;
     }
-    return out;
 }
 
 std::size_t sourceOffsetAt(const CodeBlock* code, std::size_t at)

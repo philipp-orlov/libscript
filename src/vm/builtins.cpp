@@ -1754,7 +1754,18 @@ NATIVE(arraySortImpl)
             release(v);
         return JSValue::exception();
     }
-    // Write back: sorted values, then undefined, then holes. Each slot gets the count the item carries.
+    // Write back: sorted values, then undefined, then holes. Each slot gets the count the item carries. A comparator that
+    // shortened the array does not shorten what is written: the array is as long as that again (and its buffer too).
+    const std::uint64_t total = std::uint64_t(items.size()) + undefinedCount + holes;
+    if (a->length < total) {
+        try {
+            a->resize(vm, std::uint32_t(total));
+        } catch (...) {
+            for (JSValue v : items)
+                release(v);
+            throw;
+        }
+    }
     const std::uint32_t n = a->length;
     a->vals();
     a->packed = 0;

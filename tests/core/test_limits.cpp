@@ -474,6 +474,12 @@ TEST(arrayMethodsSurviveCallbacksThatShrinkTheArray)
                          "a.sort(function (x, y) { a.push(1, 2, 3); return x - y; });",
                          "sort.js")),
              int(ErrorCode::Ok));
+    // The write-back makes the array as long as what it writes again: it used to write past a shortened one's end.
+    CHECK_EQ(ctx.eval("var a = []; for (var i = 0; i < 64; i++) a.push(64 - i); var b = 0;"
+                      "a.sort(function (x, y) { if (!b++) a.length = 0; return x - y; }); a.length + ':' + a[0] + ':' + a[63]",
+                      "sortShrunk.js")
+                 .toString(),
+             std::string("64:1:64"));
     CHECK_EQ(ctx.eval("var a = [3, 1, 2]; a.sort(function (x, y) { return x - y; }); a.join(',')", "sorted.js")
                  .toString(),
              std::string("1,2,3"));

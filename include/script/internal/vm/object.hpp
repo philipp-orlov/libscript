@@ -251,6 +251,20 @@ struct JSArray : JSObject
     }
     /// After elements of an array of values from `from` on were moved or replaced: what follows the numbers still
     /// known is looked at.
+    /// Of a new, empty array of values with room for `n`: `values` (each counted) as its elements, in one pass.
+    void fillFresh(const JSValue* values, std::uint32_t n) noexcept
+    {
+        JSValue* const to = store;
+        std::uint32_t numbers = 0;
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const JSValue v = values[i];
+            retain(v);
+            to[i] = v;
+            numbers += std::uint32_t((numbers == i) & v.isNumber());
+        }
+        length = n;
+        packed = (h.flags & cellflags::kFrozen) ? 0 : numbers;
+    }
     void repack(std::uint32_t from = 0) noexcept
     {
         std::uint32_t p = packed < from ? packed : from;

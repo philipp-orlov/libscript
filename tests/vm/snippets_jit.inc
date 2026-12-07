@@ -317,3 +317,15 @@ S("var r = []; for (var i = 0; i < 2000; i++) { var o = {a: i, b: 2, c: 3}; dele
 S("function read(o) { return o.m; } var s = 0; for (var i = 0; i < 4000; i++) { var o = {m: i, n: 1}; delete o.n; if (i % 2) delete o.m; s += read(o) === undefined ? 1 : read(o); } s")
 S("var big = {}; for (var i = 0; i < 700; i++) big['p' + i] = i; var s = 0; for (var j = 0; j < 3000; j++) { s += (big.p5 | 0) + big.p699; if (j == 1000) delete big.p5; if (j == 2000) big.p5 = 7; } s")
 S("var a = {x: 1, y: 2}, b = {x: 3, y: 4}; delete a.x; delete b.x; Object.preventExtensions(a); b.z = 5; a.z = 6; Object.isExtensible(a) + ':' + Object.isExtensible(b) + ':' + a.z + ':' + b.z + ':' + JSON.stringify(a) + JSON.stringify(b)")
+// Bound functions with bound arguments are called in place: the call's arguments move up past the bound ones.
+S("function add3(a, b, c) { return a * 100 + b * 10 + c; } var f = add3.bind(null, 1), g = f.bind(null, 2), s = 0; for (var i = 0; i < 30000; i++) s += f(i % 7, 3) + g(i % 5) + f(1, 2); s")
+S("function cnt() { var s = 0; for (var i = 0; i < arguments.length; i++) s += arguments[i] * (i + 1); return s + arguments.length * 1000; } var f = cnt.bind(null, 1, 2, 3, 4, 5, 6, 7, 8, 9), s = 0; for (var i = 0; i < 20000; i++) s += f(i, i, i, i, i, i, i, i) + f(i); s")
+S("var o = {k: 5, m(a, b) { return this.k + a * b; }}; var f = o.m.bind(o, 3), s = 0; for (var i = 0; i < 30000; i++) s += f(i & 15); s")
+S("function r(n, acc) { return n == 0 ? acc : rb(n - 1, acc + n); } var rb = r.bind(null); var rr = function (n) { return r.bind(null, n)(0); }; var s = 0; for (var i = 0; i < 3000; i++) s += rr(i % 40); s")
+S("var mx = Math.max.bind(null, 5), s = 0; for (var i = 0; i < 30000; i++) s += mx(i & 7, 3); s")
+S("function P(a, b) { this.v = a + b; } var B = P.bind(null, 10), s = 0; for (var i = 0; i < 20000; i++) s += new B(i).v; s")
+S("function th(a, b) { if (a > b) throw new Error('x' + a); return a + b; } var f = th.bind(null, 7), s = 0; for (var i = 0; i < 20000; i++) { try { s += f(i & 15); } catch (e) { s += e.message.length; } } s")
+S("function rest(a, ...r) { return a + r.length * 10 + (r[0] | 0); } var f = rest.bind(null, 1, 2), s = 0; for (var i = 0; i < 20000; i++) s += f(i & 3, 4) + f(); s")
+// `arguments` read in place: in range, past the end, a hole left by `delete`, strings and objects among the values.
+S("function f() { var s = 0; for (var i = 0; i <= arguments.length; i++) s += arguments[i] === undefined ? 1000 : typeof arguments[i] == 'number' ? arguments[i] : arguments[i].length; return s; } var t = 0; for (var k = 0; k < 20000; k++) t += f(k, 'ab', [1, 2, 3]) + f() + f(k & 3); t")
+S("function g(a) { if (a & 1) delete arguments[0]; return (arguments[0] === undefined ? 7 : arguments[0]) + arguments.length; } var t = 0; for (var k = 0; k < 20000; k++) t += g(k, 1); t")

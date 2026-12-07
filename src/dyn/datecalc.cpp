@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <ctime>
 #include <limits>
@@ -207,83 +208,278 @@ double nowMillis()
 }
 
 // ---- formatting ----
+//
+// A time value is split once, in integers (it is a whole number of milliseconds within +-8.64e15, which an int64 holds
+// with room), and the text is written digit by digit into a buffer the caller owns: no printf, no allocation.
 
-std::string yearString(double year, bool expanded)
+namespace {
+
+struct Split
 {
-    char buf[32];
-    if (expanded && (year < 0 || year > 9999))
-        std::snprintf(buf, sizeof buf, "%c%06.0f", year < 0 ? '-' : '+', std::fabs(year));
-    else if (year < 0)
-        std::snprintf(buf, sizeof buf, "-%04.0f", -year);
-    else
-        std::snprintf(buf, sizeof buf, "%04.0f", year);
-    return buf;
+    std::int64_t year;
+    int month, date, hour, minute, second, ms, weekDay;  // month 0-based, date 1-based, weekDay 0 = Sunday
+};
+
+std::int64_t floorDiv(std::int64_t a, std::int64_t b)
+{
+    const std::int64_t q = a / b;
+    return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q;
 }
+
+Split split(double t)
+{
+    const std::int64_t v = std::int64_t(std::floor(t));
+    const std::int64_t days = floorDiv(v, 86400000);
+    const std::int64_t inDay = v - days * 86400000;
+    Split f;
+    f.hour = int(inDay / 3600000);
+    f.minute = int(inDay / 60000 % 60);
+    f.second = int(inDay / 1000 % 60);
+    f.ms = int(inDay % 1000);
+    f.weekDay = int(((days + 4) % 7 + 7) % 7);
+    // Howard Hinnant's civil_from_days, in integers.
+    const std::int64_t z = days + 719468;
+    const std::int64_t era = floorDiv(z, 146097);
+    const std::int64_t doe = z - era * 146097;
+    const std::int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const std::int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const std::int64_t mp = (5 * doy + 2) / 153;
+    f.date = int(doy - (153 * mp + 2) / 5 + 1);
+    const int m = int(mp < 10 ? mp + 3 : mp - 9);  // 1..12
+    f.month = m - 1;
+    f.year = yoe + era * 400 + (m <= 2 ? 1 : 0);
+    return f;
+}
+
+inline char* put2(char* p, unsigned v)
+{
+    p[0] = char('0' + v / 10);
+    p[1] = char('0' + v % 10);
+    return p + 2;
+}
+
+inline char* put3(char* p, unsigned v)
+{
+    p[0] = char('0' + v / 100);
+    return put2(p + 1, v % 100);
+}
+
+/// `v` in decimal, at least `width` digits.
+char* putUint(char* p, std::uint64_t v, int width)
+{
+    char tmp[24];
+    int n = 0;
+    do {
+        tmp[n++] = char('0' + v % 10);
+        v /= 10;
+    } while (v);
+    while (n < width)
+        tmp[n++] = '0';
+    while (n)
+        *p++ = tmp[--n];
+    return p;
+}
+
+char* putText(char* p, const char* s)
+{
+    while (*s)
+        *p++ = *s++;
+    return p;
+}
+
+/// The year as toISOString writes it (`expanded`: six digits and a sign outside 0..9999) or as toString does.
+char* putYear(char* p, std::int64_t year, bool expanded)
+{
+    if (expanded && (year < 0 || year > 9999)) {
+        *p++ = year < 0 ? '-' : '+';
+        return putUint(p, std::uint64_t(year < 0 ? -year : year), 6);
+    }
+    if (year < 0) {
+        *p++ = '-';
+        return putUint(p, std::uint64_t(-year), 4);
+    }
+    return putUint(p, std::uint64_t(year), 4);
+}
+
+/// `Tue Feb 01 2022`
+char* putDate(char* p, const Split& f)
+{
+    p = putText(p, kWeekDays[f.weekDay]);
+    *p++ = ' ';
+    p = putText(p, kMonths[f.month]);
+    *p++ = ' ';
+    p = put2(p, unsigned(f.date));
+    *p++ = ' ';
+    return putYear(p, f.year, false);
+}
+
+/// `12:00:00 GMT`
+char* putTime(char* p, const Split& f)
+{
+    p = put2(p, unsigned(f.hour));
+    *p++ = ':';
+    p = put2(p, unsigned(f.minute));
+    *p++ = ':';
+    p = put2(p, unsigned(f.second));
+    return putText(p, " GMT");
+}
+
+/// `+0100`
+char* putZone(char* p, double utc)
+{
+    const double offset = offsetAt(utc);
+    const std::int64_t minutes = std::int64_t(std::fabs(offset) / kMsPerMinute);
+    *p++ = offset >= 0 ? '+' : '-';
+    p = putUint(p, std::uint64_t(minutes / 60), 2);
+    return put2(p, unsigned(minutes % 60));
+}
+
+/// `2/1/2022`
+char* putLocaleDate(char* p, const Split& f)
+{
+    p = putUint(p, unsigned(f.month + 1), 1);
+    *p++ = '/';
+    p = putUint(p, unsigned(f.date), 1);
+    *p++ = '/';
+    if (f.year < 0)
+        *p++ = '-';
+    return putUint(p, std::uint64_t(f.year < 0 ? -f.year : f.year), 1);
+}
+
+/// `12:00:00 AM`
+char* putLocaleTime(char* p, const Split& f)
+{
+    const int h = f.hour;
+    p = putUint(p, unsigned(h == 0 ? 12 : h > 12 ? h - 12 : h), 1);
+    *p++ = ':';
+    p = put2(p, unsigned(f.minute));
+    *p++ = ':';
+    p = put2(p, unsigned(f.second));
+    return putText(p, h < 12 ? " AM" : " PM");
+}
+
+std::string zoneSuffix(double utc)
+{
+    const std::string name = zoneName(utc);
+    return name.empty() ? name : " (" + name + ")";
+}
+
+}  // namespace
+
+std::size_t formatDate(double tv, DateForm form, char* out)
+{
+    char* p = out;
+    switch (form) {
+    case DateForm::Iso: {
+        const Split f = split(tv);
+        p = putYear(p, f.year, true);
+        *p++ = '-';
+        p = put2(p, unsigned(f.month + 1));
+        *p++ = '-';
+        p = put2(p, unsigned(f.date));
+        *p++ = 'T';
+        p = put2(p, unsigned(f.hour));
+        *p++ = ':';
+        p = put2(p, unsigned(f.minute));
+        *p++ = ':';
+        p = put2(p, unsigned(f.second));
+        *p++ = '.';
+        p = put3(p, unsigned(f.ms));
+        *p++ = 'Z';
+        break;
+    }
+    case DateForm::Utc: {
+        const Split f = split(tv);
+        p = putText(p, kWeekDays[f.weekDay]);
+        *p++ = ',';
+        *p++ = ' ';
+        p = put2(p, unsigned(f.date));
+        *p++ = ' ';
+        p = putText(p, kMonths[f.month]);
+        *p++ = ' ';
+        p = putYear(p, f.year, false);
+        *p++ = ' ';
+        p = putTime(p, f);
+        break;
+    }
+    case DateForm::Text:
+    case DateForm::Date:
+    case DateForm::Time: {
+        const Split f = split(localTime(tv));
+        if (form != DateForm::Time)
+            p = putDate(p, f);
+        if (form == DateForm::Date)
+            break;
+        if (form == DateForm::Text)
+            *p++ = ' ';
+        p = putTime(p, f);
+        p = putZone(p, tv);
+        break;
+    }
+    case DateForm::Locale:
+    case DateForm::LocaleDate:
+    case DateForm::LocaleTime: {
+        const Split f = split(localTime(tv));
+        if (form != DateForm::LocaleTime)
+            p = putLocaleDate(p, f);
+        if (form == DateForm::Locale) {
+            *p++ = ',';
+            *p++ = ' ';
+        }
+        if (form != DateForm::LocaleDate)
+            p = putLocaleTime(p, f);
+        break;
+    }
+    }
+    return std::size_t(p - out);
+}
+
+namespace {
+std::string formatted(double tv, DateForm form)
+{
+    char buf[kDateTextMax];
+    return std::string(buf, formatDate(tv, form, buf));
+}
+}  // namespace
 
 std::string dateString(double tv)
 {
-    char buf[48];
-    std::snprintf(buf, sizeof buf, "%s %s %02.0f ", kWeekDays[int(weekDay(tv))], kMonths[int(monthFromTime(tv))], dateFromTime(tv));
-    return buf + yearString(yearFromTime(tv), false);
+    char buf[kDateTextMax];
+    return std::string(buf, std::size_t(putDate(buf, split(tv)) - buf));
 }
 
 std::string timeString(double tv)
 {
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%02.0f:%02.0f:%02.0f GMT", hourFromTime(tv), minFromTime(tv), secFromTime(tv));
-    return buf;
+    char buf[kDateTextMax];
+    return std::string(buf, std::size_t(putTime(buf, split(tv)) - buf));
 }
 
 std::string timeZoneString(double utc)
 {
-    const double offset = offsetAt(utc);
-    const double minutes = std::fabs(offset) / kMsPerMinute;
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%c%02.0f%02.0f", offset >= 0 ? '+' : '-', std::floor(minutes / 60), positiveMod(minutes, 60));
-    std::string out = buf;
-    const std::string name = zoneName(utc);
-    if (!name.empty())
-        out += " (" + name + ")";
-    return out;
+    char buf[16];
+    return std::string(buf, std::size_t(putZone(buf, utc) - buf)) + zoneSuffix(utc);
 }
 
 std::string toDateText(double tv)
 {
     if (std::isnan(tv))
         return "Invalid Date";
-    const double t = localTime(tv);
-    return dateString(t) + " " + timeString(t) + timeZoneString(tv);
+    return formatted(tv, DateForm::Text) + zoneSuffix(tv);
 }
 
-std::string isoString(double tv)
-{
-    char buf[48];
-    std::snprintf(buf, sizeof buf, "-%02.0f-%02.0fT%02.0f:%02.0f:%02.0f.%03.0fZ", monthFromTime(tv) + 1, dateFromTime(tv), hourFromTime(tv),
-                  minFromTime(tv), secFromTime(tv), msFromTime(tv));
-    return yearString(yearFromTime(tv), true) + buf;
-}
+std::string isoString(double tv) { return formatted(tv, DateForm::Iso); }
+std::string utcString(double tv) { return formatted(tv, DateForm::Utc); }
 
-std::string utcString(double tv)
-{
-    char buf[64];
-    std::snprintf(buf, sizeof buf, "%s, %02.0f %s ", kWeekDays[int(weekDay(tv))], dateFromTime(tv), kMonths[int(monthFromTime(tv))]);
-    return buf + yearString(yearFromTime(tv), false) + " " + timeString(tv);
-}
-
-/// en-US, as Intl would give with no locale data: `2/1/2022, 12:00:00 AM`.
 std::string localeDate(double t)
 {
-    char buf[48];
-    std::snprintf(buf, sizeof buf, "%.0f/%.0f/%.0f", monthFromTime(t) + 1, dateFromTime(t), yearFromTime(t));
-    return buf;
+    char buf[kDateTextMax];
+    return std::string(buf, std::size_t(putLocaleDate(buf, split(t)) - buf));
 }
 
 std::string localeTime(double t)
 {
-    const double h = hourFromTime(t);
-    char buf[48];
-    std::snprintf(buf, sizeof buf, "%.0f:%02.0f:%02.0f %s", h == 0 ? 12 : h > 12 ? h - 12 : h, minFromTime(t), secFromTime(t), h < 12 ? "AM" : "PM");
-    return buf;
+    char buf[kDateTextMax];
+    return std::string(buf, std::size_t(putLocaleTime(buf, split(t)) - buf));
 }
 
 // ---- parsing ----

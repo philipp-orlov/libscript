@@ -1256,11 +1256,12 @@ void spreadOverWindow(VM& vm, JSValue* window, JSArray* list, std::uint32_t n)
     release(keep);
 }
 
-/// A call of a function bound to a target and a `this` and no arguments is a call of the target with that `this`: the bound
-/// function's place in the window is taken by them, as often as it is bound again. (Bound arguments, `new` and the rest
-/// go through the native.)
+/// A call of a function bound to a target, a `this` and arguments is a call of the target with that `this` and those
+/// arguments first: the bound function's place in the window is taken by them, as often as it is bound again, and the
+/// call's own arguments move up past the bound ones (the window may reach past the frame's registers, as a spread call's
+/// does). `new` and the rest go through the native, and so do more than 16 arguments in all or a window that would not fit.
 template <bool Def>
-void unwrapBound(JSValue* R, std::uint32_t base) noexcept
+void unwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc) noexcept
 {
     for (;;) {
         if (!isFunction(R[base]))
@@ -1269,8 +1270,47 @@ void unwrapBound(JSValue* R, std::uint32_t base) noexcept
         if (!(f->flags & JSFunction::kNative))
             return;
         Rare* r = f->rare();
-        if (!r || !isFunction(r->boundTarget) || (r->boundArgs && r->boundArgs->length))
+        if (!r || !isFunction(r->boundTarget))
             return;
+        const std::uint32_t k = r->boundArgs ? r->boundArgs->length : 0;
+        const std::uint32_t n = *argc;
+        if (k) {
+            // Only for a script function at the end of the chain: a native one gets its arguments from `boundCall`.
+            JSValue end = r->boundTarget;
+            for (int depth = 0; depth < 64; ++depth) {
+                auto* g = static_cast<JSFunction*>(asObject(end));
+                if (!(g->flags & JSFunction::kNative))
+                    break;
+                Rare* gr = g->rare();
+                if (!gr || !isFunction(gr->boundTarget))
+                    return;
+                end = gr->boundTarget;
+            }
+            if (static_cast<JSFunction*>(asObject(end))->flags & JSFunction::kNative)
+                return;
+            JSValue* const window = R + base + 2;
+            if (n + k > 16 || window + n + k + 8 > vm.stackEnd)
+                return;
+            vm.fillStack(window + n + k + 1);
+            // The top k registers get the last k values; what they held goes (moved values are not counted twice).
+            JSValue moved[16];
+            for (std::uint32_t i = 0; i < n; ++i)
+                moved[i] = window[i];
+            const JSValue* bound = r->boundArgs->vals();
+            if constexpr (!Def)
+                for (std::uint32_t i = 0; i < k; ++i)
+                    release(window[n + i]);
+            for (std::uint32_t i = 0; i < n; ++i)
+                window[k + i] = moved[i];
+            for (std::uint32_t i = 0; i < k; ++i) {
+                if constexpr (!Def)
+                    retain(bound[i]);
+                window[i] = bound[i];
+            }
+            *argc = n + k;
+            if (vm.stackTop < window + n + k)
+                vm.stackTop = window + n + k;
+        }
         const JSValue target = r->boundTarget, thisValue = r->boundThis;
         // The bound function's place may hold its last count: all is read from it already, and counted first.
         if constexpr (Def) {
@@ -1309,7 +1349,7 @@ JSArray* captureArguments(VM& vm, const JSValue* args, std::uint32_t argc)
 {
     JSArray* all = vm.newArray(vm.protos.arguments, 0, argc);
     all->h.cls = std::uint8_t(ObjClass::Arguments);
-    all->appendAll(vm, args, argc);
+    all->fillFresh(args, argc);
     return all;
 }
 
@@ -1319,8 +1359,7 @@ JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, st
         return captureArguments(vm, args, argc);
     const std::uint32_t n = argc > c->nparams ? argc - c->nparams : 0;
     JSArray* rest = vm.newArray(vm.protos.array, 0, n);
-    if (n)
-        rest->appendAll(vm, args + c->nparams, n);
+    rest->fillFresh(args + c->nparams, n);
     return rest;
 }
 
@@ -3207,7 +3246,7 @@ L_RestSlice: {
     const std::uint32_t from = ins->c;
     JSArray* rest = vm.newArray(vm.protos.array, 0, all->length > from ? all->length - from : 0);
     if (all->length > from)
-        rest->appendAll(vm, all->vals() + from, all->length - from);
+        rest->fillFresh(all->vals() + from, all->length - from);
     SET(ins->a, toJSValue(rest));
     NEXT();
 }
@@ -3621,9 +3660,9 @@ L_SuperCall:
         unwrapCall(vm, R, &callBase, &callArgc);
 do_call: {
     const bool isNew = callMode == 1, isSuper = callMode == 2;
-    const std::uint32_t base = callBase, argc = callArgc;
     if (!isNew && !isSuper)
-        unwrapBound<Def>(R, base);
+        unwrapBound<Def>(vm, R, callBase, &callArgc);
+    const std::uint32_t base = callBase, argc = callArgc;
     const JSValue callee = R[base];
     fr->pc = pc;
     if (!isFunction(callee)) [[unlikely]] {
@@ -4940,7 +4979,7 @@ int jitRestSlice(VM& vm, std::uint32_t index)
     const std::uint32_t from = c.ins->c;
     JSArray* rest = vm.newArray(vm.protos.array, 0, all->length > from ? all->length - from : 0);
     if (all->length > from)
-        rest->appendAll(vm, all->vals() + from, all->length - from);
+        rest->fillFresh(all->vals() + from, all->length - from);
     setReg(vm, c.R[c.ins->a], toJSValue(rest));
     return 1;
 }
@@ -5312,12 +5351,12 @@ bool jitUnwrapCall(VM& vm, JSValue* R, std::uint32_t* base, std::uint32_t* argc)
     return unwrapCall(vm, R, base, argc);
 }
 
-void jitUnwrapBound(VM& vm, JSValue* R, std::uint32_t base)
+void jitUnwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc)
 {
     if (vm.deferred)
-        unwrapBound<true>(R, base);
+        unwrapBound<true>(vm, R, base, argc);
     else
-        unwrapBound<false>(R, base);
+        unwrapBound<false>(vm, R, base, argc);
 }
 
 JSArray* jitCaptureArguments(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc)

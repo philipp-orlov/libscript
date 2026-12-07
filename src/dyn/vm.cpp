@@ -1810,9 +1810,14 @@ Value constructValue(Runtime& rt, const Value& callee, const Value* argv, std::s
         throwError(rt, ErrorCode::TypeError, (fn && !fn->name.empty() ? toUtf8(fn->name) : std::string("value")) + " is not a constructor");
     if (!newTarget)
         newTarget = fn;
-    if (fn->fnKind == FnKind::Bound)
-        return constructValue(rt, detail::Access::make(Type::Object, fn->boundTarget.get()), args.vector(),
+    if (fn->fnKind == FnKind::Bound) {
+        // The bound arguments come first (ECMA-262 10.4.1.2).
+        std::vector<Value> merged(fn->boundArgs.begin(), fn->boundArgs.end());
+        const std::vector<Value>& rest = args.vector();
+        merged.insert(merged.end(), rest.begin(), rest.end());
+        return constructValue(rt, detail::Access::make(Type::Object, fn->boundTarget.get()), merged,
                               newTarget == fn ? fn->boundTarget.get() : newTarget);
+    }
     if (fn->fnKind == FnKind::Proxy)
         return proxyConstruct(rt, static_cast<DynProxy*>(fn), args.vector(), newTarget == fn ? nullptr : newTarget);
     // A derived class has no object until `super()` gives it one.

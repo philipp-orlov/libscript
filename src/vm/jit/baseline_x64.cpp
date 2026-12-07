@@ -1084,13 +1084,36 @@ CodeBlock* mergedBlock(VM& vm, JSFunction* f) noexcept
 /// A `Call` from compiled code. {0, 0}: not handled here, nothing changed; run the instruction in the interpreter.
 /// {result, 1}: a native function ran; the result is owned, or 0 for an exception. {frame, code}: a script function,
 /// its frame pushed and ready; enter `code` with it.
+namespace {
+CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::uint32_t& argc, bool& grew);
+}
+
 CallResult callPrepare(VM& vm, std::uint32_t index)
+{
+    Frame* fr = vm.frameTop - 1;
+    const Ins* ins = fr->code->code.data() + index;
+    std::uint32_t base = ins->b, argc = ins->c;
+    bool grew = false;
+    const CallResult r = callPrepareIn(vm, index, base, argc, grew);
+    if (grew && r.a == 0 && r.b == 0) [[unlikely]] {
+        // The window was rewritten for a bound function's arguments, so the interpreter cannot run the instruction again:
+        // the call runs from here (the window may reach past the frame's registers: keep it).
+        JSValue* R = fr->R;
+        fr->pc = ins + 1;
+        vm.stackTop = std::max(R + fr->code->nregs, R + base + 2 + argc);
+        const JSValue res = vm.call(R[base], R[base + 1], &R[base + 2], argc);
+        return {handOver(vm, res.bits), 1};
+    }
+    return r;
+}
+
+namespace {
+CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::uint32_t& argc, bool& grew)
 {
     Frame* fr = vm.frameTop - 1;
     CodeBlock* code = fr->code;
     const Ins* ins = code->code.data() + index;
     JSValue* R = fr->R;
-    std::uint32_t base = ins->b, argc = ins->c;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool callDbg = std::getenv("CALLDBG") != nullptr;
     if (callDbg) {
@@ -1127,7 +1150,9 @@ CallResult callPrepare(VM& vm, std::uint32_t index)
         shifted = jitUnwrapCall(vm, R, &base, &argc);
         if (shifted && index < code->callTargetAt.size() && code->callTargetAt[index])
             code->callTargets[code->callTargetAt[index] - 1].viaCall = 1;
-        jitUnwrapBound(vm, R, base);
+        const std::uint32_t before = argc;
+        jitUnwrapBound(vm, R, base, &argc);
+        grew = argc != before;
     }
     const JSValue callee = R[base];
     const bool isNew = ins->opcode() == Op::New;
@@ -1294,6 +1319,7 @@ CallResult callPrepare(VM& vm, std::uint32_t index)
     return {reinterpret_cast<std::uint64_t>(vm.frameTop - 1),
             reinterpret_cast<std::uint64_t>(construct ? c->tier1->ctorEntry : c->tier1->entry)};
 }
+}  // namespace
 
 /// `this` for `new f(...)` from compiled code: an object inheriting from `f.prototype` (an ordinary function: the property
 /// is its third slot). Owned; 0 with the exception parked.
@@ -6308,6 +6334,8 @@ void Baseline::getProp(std::uint32_t i, const Ins& in)
         a_.jmp(intLength);
         // A typed array's length, as the runtime gives it.
         a_.bind(typedLength);
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Arguments));
+        a_.jcc(CE, arrayLength);  // `arguments`: elements of an array's kind
         static_assert(ObjClass::NumArray > ObjClass::IntArray && ObjClass::IntArray > ObjClass::TypedArray, "");
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::IntArray));
         a_.jcc(CAE, arrayLength);  // an array of int32s or of doubles
@@ -6855,10 +6883,12 @@ void Baseline::getElem(std::uint32_t i, const Ins& in)
     }
 
     a_.bind(typed);
-    Label otherKind, ints;
+    Label otherKind, ints, args;
     a_.movzx8(RDX, mem(RAX, kHdrCls));
     a_.aluI32(7, RDX, std::int32_t(ObjClass::IntArray));
     a_.jcc(CE, ints);
+    a_.aluI32(7, RDX, std::int32_t(ObjClass::Arguments));
+    a_.jcc(CE, args);
     a_.aluI32(7, RDX, std::int32_t(ObjClass::TypedArray));
     a_.jcc(CNE, otherKind);
     a_.mov32(RCX, RCX);
@@ -6899,6 +6929,20 @@ void Baseline::getElem(std::uint32_t i, const Ins& in)
     a_.bind(intResult);
     deliverInt(i, in.a);
     a_.jmp(done);
+    // `arguments`: its elements are values, as an array's; a hole or past the end goes the long way (its prototype is not an
+    // array's). Not noted in the profile: the optimizing tier's array read checks for an array.
+    a_.bind(args);
+    {
+        a_.mov32(RCX, RCX);
+        a_.alu32(7, RCX, mem(RAX, kArrayLength));
+        a_.jcc(CAE, bad);
+        a_.mov(RDX, mem(RAX, kArrayElems));
+        a_.mov(RAX, mem(RDX, RCX, 8));
+        a_.cmpI(RAX, std::int32_t(kHole));
+        a_.jcc(CE, bad);
+        deliver(i, in.a);
+        a_.jmp(done);
+    }
     // An array of int32s: read as one of values is (a hole is the same there).
     a_.bind(ints);
     a_.mov32(RCX, RCX);

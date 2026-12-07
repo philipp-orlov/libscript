@@ -1063,13 +1063,26 @@ NATIVE(boundCall)
     UNUSED();
     auto* me = static_cast<JSFunction*>(data);
     Rare* r = me->rare();
-    std::vector<JSValue> all;
-    if (r->boundArgs)
-        all.assign(r->boundArgs->vals(), r->boundArgs->vals() + r->boundArgs->length);
-    all.insert(all.end(), args, args + argc);
+    const std::uint32_t k = r->boundArgs ? r->boundArgs->length : 0;
+    if (k == 0) {
+        if (!vm.newTarget.isUndefined())
+            return vm.construct(r->boundTarget, args, argc);
+        return vm.call(r->boundTarget, r->boundThis, args, argc);
+    }
+    // The bound arguments, then the call's: on the C++ stack up to 16 (no allocation), in a `Vec` past that.
+    JSValue small[16];
+    Vec<JSValue> large;
+    const std::uint32_t n = k + argc;
+    JSValue* all = small;
+    if (n > 16) {
+        large.resize(n);
+        all = large.data();
+    }
+    std::copy(r->boundArgs->vals(), r->boundArgs->vals() + k, all);
+    std::copy(args, args + argc, all + k);
     if (!vm.newTarget.isUndefined())
-        return vm.construct(r->boundTarget, all.data(), std::uint32_t(all.size()));
-    return vm.call(r->boundTarget, r->boundThis, all.data(), std::uint32_t(all.size()));
+        return vm.construct(r->boundTarget, all, n);
+    return vm.call(r->boundTarget, r->boundThis, all, n);
 }
 
 NATIVE(functionBind)

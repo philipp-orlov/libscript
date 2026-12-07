@@ -260,19 +260,17 @@ NATIVE(dateFormat)
     if (which == 4) {
         if (!std::isfinite(tv))
             return vm.throwError(ErrorCode::RangeError, "Invalid time value");
-        return text(vm, dc::isoString(tv));
-    }
-    if (std::isnan(tv))
+    } else if (std::isnan(tv)) {
         return text(vm, "Invalid Date");
-    switch (which) {
-        case 0: return text(vm, dc::toDateText(tv));
-        case 1: return text(vm, dc::dateString(dc::localTime(tv)));
-        case 2: return text(vm, dc::timeString(dc::localTime(tv)) + dc::timeZoneString(tv));
-        case 3: return text(vm, dc::utcString(tv));
-        case 5: return text(vm, dc::localeDate(dc::localTime(tv)) + ", " + dc::localeTime(dc::localTime(tv)));
-        case 6: return text(vm, dc::localeDate(dc::localTime(tv)));
-        default: return text(vm, dc::localeTime(dc::localTime(tv)));
     }
+    char buf[dc::kDateTextMax];
+    const std::size_t n = dc::formatDate(tv, dc::DateForm(which), buf);
+    if (which == 0 || which == 2) {
+        const std::string name = dc::zoneName(tv);  // (empty for a zone the host names none)
+        if (!name.empty())
+            return text(vm, std::string(buf, n) + " (" + name + ")");
+    }
+    return makeString(vm, std::string_view(buf, n));
 }
 
 NATIVE(dateToJSON)

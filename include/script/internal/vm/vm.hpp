@@ -373,7 +373,17 @@ struct VM : EngineRuntime
     Shape* sharedDictShape(JSObject* proto, std::uint8_t aux);
     /// The root of the tree for objects with this prototype (null for none); made on first use, and it holds a count of
     /// the prototype.
-    Shape* rootShapeFor(JSObject* proto, std::uint8_t aux);
+    /// The root shape of objects with prototype `proto` and `aux` slots: from `rootHits_` in a few instructions (no call),
+    /// else `rootShapeMiss`.
+    Shape* rootShapeFor(JSObject* proto, std::uint8_t aux)
+    {
+        const RootHit& hit = rootHits_[((reinterpret_cast<std::uintptr_t>(proto) >> 4) * 31 + aux) & 31];
+        if (proto && hit.proto == proto && hit.aux == aux && shapeTable_[hit.id & kShapeIndexMask] == hit.shape &&
+            hit.shape->id == hit.id && hit.shape->proto == proto && !(hit.shape->flags & Shape::kOwnRoot)) [[likely]]
+            return hit.shape;
+        return rootShapeMiss(proto, aux);
+    }
+    Shape* rootShapeMiss(JSObject* proto, std::uint8_t aux);
     Shape* rootShapeSlow(JSObject* proto, std::uint8_t aux);
     std::uint32_t maxShapes = kDefaultMaxShapes;
     /// Dictionary shapes inline caches were let hold: their ids are never reused, so there is a budget.

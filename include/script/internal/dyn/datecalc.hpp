@@ -4,6 +4,8 @@
 // Time values (milliseconds since 1970 in UTC) and the calendar over them, shared by the engines' Date.
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <string>
 
@@ -52,6 +54,15 @@ std::string utcString(double tv);
 std::string localeDate(double t);
 std::string localeTime(double t);
 double parseDate(StringView text);
+
+/// The forms of Date's text: toString, toDateString, toTimeString (all local, no zone name), toUTCString, toISOString,
+/// toLocaleString, toLocaleDateString, toLocaleTimeString.
+enum class DateForm : std::uint8_t { Text, Date, Time, Utc, Iso, Locale, LocaleDate, LocaleTime };
+/// The most `formatDate` writes.
+inline constexpr std::size_t kDateTextMax = 64;
+/// Writes the text of the finite time value `tv` in `form` to `out` (`kDateTextMax` bytes), ASCII; returns its length.
+/// Text and Time end with the offset (`+0100`): the zone name, when wanted, is `zoneName` apart.
+std::size_t formatDate(double tv, DateForm form, char* out);
 
 }  // namespace datecalc
 }  // namespace dyn

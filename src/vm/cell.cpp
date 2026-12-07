@@ -150,6 +150,12 @@ void VM::freePayload(void* p, std::size_t bytes) noexcept
     ownedBytes_ -= bytes;
 }
 
+void VM::disownPayload(std::size_t bytes) noexcept
+{
+    ctx.heapBytes -= bytes;
+    ownedBytes_ -= bytes;
+}
+
 // -------------------------------------------------------------------- sizes ---
 
 std::size_t cellBytesOf(const detail::GCObject* cell) noexcept

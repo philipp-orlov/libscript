@@ -266,6 +266,8 @@ struct VM : EngineRuntime
     /// Out-of-line storage: property slots, elements, tables. 16-byte aligned.
     void* allocPayload(std::size_t bytes);
     void freePayload(void* p, std::size_t bytes) noexcept;
+    /// The bytes of a payload leave the heap without being freed: someone else frees them (`Value::takeBytes`).
+    void disownPayload(std::size_t bytes) noexcept;
     /// Bytes the host owns that a value holds (an external ArrayBuffer): charged to the heap as a payload is.
     void chargeExternal(std::size_t bytes);
     void unchargeExternal(std::size_t bytes) noexcept;

@@ -98,6 +98,8 @@ bool isDataView(const Value& v) noexcept;
 bool isProxy(const Value& v) noexcept;
 /// The bytes of an ArrayBuffer or a view (its window): false for any other value.
 bool bytes(const Value& v, std::uint8_t** data, std::size_t* size) noexcept;
+/// `Value::takeBytes`: 1 taken, 0 not an ArrayBuffer, -1 an ArrayBuffer that cannot give its bytes away.
+int takeBytes(const Value& v, void** data, std::size_t* size, void (**release)(void*, void*), void** owner) noexcept;
 Value newArrayBuffer(ContextImpl& ctx, std::size_t size);
 Value newExternalArrayBuffer(ContextImpl& ctx, void* data, std::size_t size, void (*release)(void*, void*), void* owner);
 Value newUint8Array(ContextImpl& ctx, const Value& buffer, std::size_t offset, std::size_t length);

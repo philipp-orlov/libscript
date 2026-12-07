@@ -205,6 +205,11 @@ public:
     /// has none. Good until the program runs again: a resize or a transfer moves or frees them. Throws
     /// `Error(TypeError)` for any other value.
     Bytes bytes() const;
+    /// Take the bytes of an `ArrayBuffer` away from the script, without a copy: the buffer is detached as by
+    /// `transfer()` and the caller owns `*data` (`*size` bytes), to give back with `(*release)(*data, *owner)` from any
+    /// thread, at any time, the context gone or not. A buffer without bytes gives `*data == nullptr` and no `*release`.
+    /// Throws `Error(TypeError)` for a value that is not an ArrayBuffer, a detached one or a SharedArrayBuffer.
+    void takeBytes(void** data, std::size_t* size, void (**release)(void* data, void* owner), void** owner) const;
 
     enum class PromiseState : std::uint8_t
     {

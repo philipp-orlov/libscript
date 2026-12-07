@@ -1239,6 +1239,48 @@ bool isProxy(const Value& v) noexcept
     return o && proxyOf(o) != nullptr;
 }
 
+namespace {
+/// What frees the bytes `takeBytes` gave away from the payload pool: `owner` carries their size.
+void releasePooled(void* data, void* owner) noexcept
+{
+    PoolAlloc<std::uint8_t>().deallocate(static_cast<std::uint8_t*>(data), reinterpret_cast<std::uintptr_t>(owner));
+}
+}  // namespace
+
+int takeBytes(const Value& v, void** data, std::size_t* size, void (**release)(void*, void*), void** owner) noexcept
+{
+    JSObject* o = objectOf(v);
+    BufferState* b = o ? bufferStateOf(o) : nullptr;
+    if (!b)
+        return 0;
+    if (b->detached || b->shared)
+        return -1;
+    *size = b->size;
+    if (b->release) {
+        // Lent by a host: the bytes and whoever frees them go back as they came.
+        b->vm->unchargeExternal(b->capacity);
+        *data = std::exchange(b->data, nullptr);
+        *release = std::exchange(b->release, nullptr);
+        *owner = std::exchange(b->owner, nullptr);
+    } else if (b->size == 0) {
+        b->dropBytes();
+        *data = nullptr;
+        *release = nullptr;
+        *owner = nullptr;
+    } else {
+        b->vm->disownPayload(b->capacity);
+        *data = std::exchange(b->data, nullptr);
+        *release = &releasePooled;
+        *owner = reinterpret_cast<void*>(std::uintptr_t(b->capacity));
+    }
+    b->size = 0;
+    b->capacity = 0;
+    b->detached = true;
+    b->refreshViews();
+    b->vm->epochMoved();
+    return 1;
+}
+
 bool bytes(const Value& v, std::uint8_t** data, std::size_t* size) noexcept
 {
     JSObject* o = objectOf(v);

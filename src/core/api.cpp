@@ -449,6 +449,20 @@ Value::Bytes Value::bytes() const
     throw Error(ErrorCode::TypeError, "not an ArrayBuffer, a typed array or a DataView");
 }
 
+void Value::takeBytes(void** data, std::size_t* size, void (**release)(void*, void*), void** owner) const
+{
+#if SCRIPT_VM
+    if (vm::host::owns(*this)) {
+        const int r = vm::host::takeBytes(*this, data, size, release, owner);
+        if (r > 0)
+            return;
+        if (r < 0)
+            throw Error(ErrorCode::TypeError, "the ArrayBuffer is detached or shared");
+    }
+#endif
+    throw Error(ErrorCode::TypeError, "not an ArrayBuffer");
+}
+
 Value::PromiseState Value::promiseState(Value* result) const
 {
 #if SCRIPT_VM

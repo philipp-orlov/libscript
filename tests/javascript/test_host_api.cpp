@@ -201,6 +201,58 @@ TEST(externalBufferReleasedOnDetach)
     CHECK_EQ(r.count, 1);
 }
 
+TEST(takeBytesWithoutCopy)
+{
+    js::Context ctx;
+    if (!vmCore(ctx))
+        return;
+    js::Value ab = ctx.eval("globalThis.u = new Uint8Array(4096); u.fill(7); u[4095] = 9; u.buffer");
+    const std::uint8_t* before = ab.bytes().data;
+    void* data = nullptr;
+    std::size_t size = 0;
+    void (*release)(void*, void*) = nullptr;
+    void* owner = nullptr;
+    ab.takeBytes(&data, &size, &release, &owner);
+    CHECK(data == before);
+    CHECK_EQ(size, std::size_t(4096));
+    CHECK(release != nullptr);
+    CHECK_EQ(int(static_cast<std::uint8_t*>(data)[4095]), 9);
+    CHECK_EQ(ctx.eval("u.buffer.detached && u.length === 0 && u.buffer.byteLength === 0").toBool(), true);
+    bool threw = false;
+    try {
+        ab.takeBytes(&data, &size, &release, &owner);
+    } catch (const js::Error&) {
+        threw = true;
+    }
+    CHECK(threw);
+    ab = js::Value();
+    ctx.eval("u = undefined");
+    ctx.collectGarbage();
+    release(data, owner);  // after the buffer is gone: the bytes were the host's
+
+    // Lent by a host: the same bytes and release function come back.
+    Released r;
+    std::vector<std::uint8_t> storage(8, 3);
+    js::Value ext = ctx.newArrayBuffer(storage.data(), storage.size(), releaseInto, &r);
+    ext.takeBytes(&data, &size, &release, &owner);
+    CHECK(data == storage.data());
+    CHECK_EQ(size, std::size_t(8));
+    CHECK_EQ(r.count, 0);
+    release(data, owner);
+    CHECK_EQ(r.count, 1);
+    ext = js::Value();
+    ctx.collectGarbage();
+    CHECK_EQ(r.count, 1);
+
+    threw = false;
+    try {
+        ctx.eval("({})").takeBytes(&data, &size, &release, &owner);
+    } catch (const js::Error&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
 TEST(resizableBufferBytes)
 {
     js::Context ctx;

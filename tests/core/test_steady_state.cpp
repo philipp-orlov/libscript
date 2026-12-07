@@ -220,6 +220,9 @@ TEST(runTimePathsMakeNoHeapCalls)
         {"apply with more than 8", "var a = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]; for (var i = 0; i < 50; i++) k += Math.max.apply(null, a);", nullptr},
         {"default sort", "for (var i = 0; i < 20; i++) k += [5, 3, 'x', 1, 2, 'b', 9, 4, {}, 'q', 7.5].sort().length;", nullptr},
         {"for-in", "var o = globalThis.O || (globalThis.O = {a: 1, b: 2, c: 3}); for (var i = 0; i < 50; i++) { var x = {u: 1, v: 2, w: 3, __proto__: o}; x['z' + (i & 3)] = 1; for (var p in x) k += p.length; }", nullptr},
+        {"a slice as a key", "var t = globalThis.T || (globalThis.T = 'k'.repeat(40) + 'x'.repeat(80) + 'y'.repeat(70));"
+                             " var o = globalThis.KO || (globalThis.KO = {}); o[t.slice(120, 190)] = 1; o[t.slice(10, 20)] = 2;"
+                             " for (var i = 0; i < 50; i++) k += o[t.slice(120, 190)] + o[t.slice(10, 20)];", nullptr},
         {"promise with two reactions", "for (var i = 0; i < 20; i++) { var r; var p = new Promise(function (f) { r = f; }); p.then(function () {}); p.then(function () {}); r(i); }", nullptr},
     };
     Context::Options o;

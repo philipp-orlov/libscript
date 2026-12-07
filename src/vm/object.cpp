@@ -1431,12 +1431,36 @@ void JSArray::resize(VM& vm, std::uint32_t newLength)
     // Shorten first, then let go: a release can run a destructor that looks at this array.
     const std::uint32_t old = length;
     length = newLength;
-    if (!boxed())
+    if (!boxed()) {
+        shrinkIfIdle(vm);
         return;
+    }
     if (packed > newLength)
         packed = newLength;
     for (std::uint32_t i = newLength; i < old; ++i)
         release(store[i]);
+    shrinkIfIdle(vm);
+}
+
+void JSArray::shrinkIfIdle(VM& vm) noexcept
+{
+    // A quarter or less in use of a buffer of 64 slots or more (a burst that is over): twice what is held. A quarter, not a
+    // half, so that `push` and `pop` around one size do not move the elements back and forth.
+    if (!ownsElems() || capacity < 64 || std::uint64_t(length) * 4 > capacity || front())
+        return;
+    const std::uint32_t slots = length * 2 > kSmall ? length * 2 : kSmall;
+    JSValue* fresh;
+    try {
+        fresh = static_cast<JSValue*>(vm.allocPayload(8u * (std::size_t(slots) + 1)));
+    } catch (...) {
+        return;  // (no memory for a smaller one: keep the larger)
+    }
+    fresh[0] = JSValue::raw(0);
+    if (length)
+        std::memcpy(fresh + 1, store, 8u * length);
+    freeStore(vm);
+    store = fresh + 1;
+    capacity = slots;
 }
 
 void JSArray::cutTo(VM& vm, std::uint32_t newLength)
@@ -1501,6 +1525,7 @@ void JSArray::removeRange(VM& vm, std::uint32_t from, std::uint32_t count)
         return;
     if (!boxed()) {
         closeGap(vm, from, count);
+        shrinkIfIdle(vm);
         return;
     }
     // Keep the removed ones aside while the gap closes, so a destructor sees a consistent array.
@@ -1520,6 +1545,7 @@ void JSArray::removeRange(VM& vm, std::uint32_t from, std::uint32_t count)
         packed = packed >= from + count ? packed - count : from;
     for (std::uint32_t i = 0; i < count; ++i)
         release(removed[i]);
+    shrinkIfIdle(vm);
 }
 
 void JSArray::insertGap(VM& vm, std::uint32_t at, std::uint32_t count)
@@ -1548,13 +1574,15 @@ void JSArray::insertGap(VM& vm, std::uint32_t at, std::uint32_t count)
 
 JSValue JSArray::pop(VM& vm)
 {
-    (void)vm;
     if (!length)
         return JSValue::undefined();
     --length;
     if (packed > length)
         packed = length;
-    return get(length);
+    const JSValue last = get(length);
+    if ((length & 63) == 0)  // (now and then: a test of two words)
+        shrinkIfIdle(vm);
+    return last;
 }
 
 }  // namespace vm

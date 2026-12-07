@@ -129,7 +129,12 @@ struct KeyIndex
         std::size_t cap = 8;
         while (cap < (live + 1) * 4)
             cap *= 2;
-        slots.assign(cap, 0);
+        if (slots.capacity() > cap * 4 && slots.capacity() > 64) {
+            Vec<std::uint32_t> smaller(cap, 0);  // (the table had been grown by a burst: back to its size)
+            slots.swap(smaller);
+        } else {
+            slots.assign(cap, 0);
+        }
         used = 0;
         for (std::uint32_t i = 0; i < entries.size(); ++i)
             if (entries[i].live)
@@ -137,7 +142,7 @@ struct KeyIndex
     }
     void clear() noexcept
     {
-        slots.clear();
+        Vec<std::uint32_t>().swap(slots);
         used = 0;
     }
 
@@ -177,7 +182,7 @@ struct TableState : NativeState
                 release(e.value);
             }
         }
-        entries.clear();
+        Vec<Entry_>().swap(entries);
         index.clear();
         dead = 0;
     }
@@ -267,6 +272,9 @@ struct TableState : NativeState
             if (entries[i].live)
                 entries[to++] = entries[i];
         entries.resize(to);
+        // A table that held many more once (a burst) gives the room back: a quarter or less in use.
+        if (entries.capacity() > 16 && to * 4 <= entries.capacity())
+            entries.shrink_to_fit();
         dead = 0;
         index.rebuild(entries);
     }

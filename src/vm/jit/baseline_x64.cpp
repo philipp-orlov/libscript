@@ -1813,6 +1813,20 @@ const KindStubs& kindStubs()
             a.test32(RCX, RCX);
             a.jcc(CE, slow);
             a.aluI32(5, RCX, 1);
+            {
+                // As the template's pop: the native's way when a burst left the buffer mostly empty (`shrinkIfIdle`).
+                Label keep;
+                a.mov32(RDX, RCX);
+                a.aluI32(4, RDX, 63);
+                a.jcc(CNE, keep);
+                a.cmpI32(mem(RSI, kArrayCapacity), 64);
+                a.jcc(CB, keep);
+                a.mov32(RDX, RCX);
+                a.shiftI32(4, RDX, 2);
+                a.alu32(7, RDX, mem(RSI, kArrayCapacity));
+                a.jcc(CBE, slow);
+                a.bind(keep);
+            }
             a.mov(RDX, mem(RSI, kArrayElems));
             a.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::NumArray));
             a.jcc(CE, nums);
@@ -7802,6 +7816,21 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.test32(RCX, RCX);
             a_.jcc(CE, generic);
             a_.aluI32(5, RCX, 1);
+            {
+                // At a length that is a multiple of 64 with a buffer of 64 or more, a quarter or less of it in use: the
+                // native's way, which gives back what a burst left (`shrinkIfIdle`).
+                Label keep;
+                a_.mov32(RAX, RCX);
+                a_.aluI32(4, RAX, 63);
+                a_.jcc(CNE, keep);
+                a_.cmpI32(mem(RSI, kArrayCapacity), 64);
+                a_.jcc(CB, keep);
+                a_.mov32(RAX, RCX);
+                a_.shiftI32(4, RAX, 2);
+                a_.alu32(7, RAX, mem(RSI, kArrayCapacity));
+                a_.jcc(CBE, generic);
+                a_.bind(keep);
+            }
             a_.mov(RAX, mem(RDX, RCX, 8));
             a_.cmpI(RAX, std::int32_t(kHole));
             a_.jcc(CE, generic);

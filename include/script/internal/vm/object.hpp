@@ -298,6 +298,8 @@ struct JSArray : JSObject
     void appendRange(VM& vm, const JSArray* from, std::uint32_t start, std::uint32_t n);
     /// Length to `newLength`: holes when longer, elements released when shorter.
     void resize(VM& vm, std::uint32_t newLength);
+    /// A buffer of which a quarter or less is in use goes back to twice what it holds.
+    void shrinkIfIdle(VM& vm) noexcept;
     /// Shorter, to `newLength`, and the room behind it given back when it is more than the elements left.
     void cutTo(VM& vm, std::uint32_t newLength);
     /// Remove `count` elements from `from`, closing the gap; they are released.

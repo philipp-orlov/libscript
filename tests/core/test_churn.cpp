@@ -200,12 +200,13 @@ TEST(burstMapGivesBack)
         ctx.collectGarbage();
     }
     CHECK(ctx.stats().heapBytes < (2u << 20));
+    // The table's own storage (out of line, in the payload pool) too.
+    const Context::Stats st = ctx.stats();
+    CHECK(st.payloadMappedBytes - st.payloadRetainedBytes < (4u << 20));
 }
 
 TEST(burstArrayGivesBack)
 {
-    if (disabledUntil("L9"))
-        return;
     Context ctx(vmOptions());
     Value fn = ctx.eval("(function (n, how) { var a = globalThis.A || (globalThis.A = []); for (var i = 0; i < n; i++) a.push(i);"
                         " if (how) a.length = 10; else while (a.length > 10) a.pop(); return a.length; })",
@@ -217,6 +218,8 @@ TEST(burstArrayGivesBack)
             ctx.collectGarbage();
         }
         CHECK(ctx.stats().heapBytes < (2u << 20));
+        const Context::Stats st = ctx.stats();
+        CHECK(st.payloadMappedBytes - st.payloadRetainedBytes < (4u << 20));  // (the elements, out of line)
     }
 }
 

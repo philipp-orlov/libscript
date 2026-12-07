@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 
 #include "base/hash.hpp"
 #include "base/number.hpp"
@@ -38,9 +39,58 @@ String ascii(std::string_view s)
     return out;
 }
 
+namespace {
+
+/// The 128-bit product of two words, its halves folded: every bit of each input reaches the middle bits.
+[[gnu::always_inline]] inline std::uint64_t fold(std::uint64_t a, std::uint64_t b) noexcept
+{
+    const unsigned __int128 r = static_cast<unsigned __int128>(a) * b;
+    return std::uint64_t(r) ^ std::uint64_t(r >> 64);
+}
+
+[[gnu::always_inline]] inline std::uint64_t word(const char* p) noexcept
+{
+    std::uint64_t w;
+    std::memcpy(&w, p, 8);
+    return w;
+}
+
+}  // namespace
+
 std::size_t hashString(StringView s) noexcept
 {
-    return std::size_t(base::hashBytes64(s.data(), s.size() * sizeof(Char)));
+    // Up to 32 units (a name, a short string being interned): words from both ends, overlapping where the length is not a
+    // multiple of eight bytes, and folded in pairs side by side; the length is mixed in. Longer: the general hash.
+    const std::size_t n = s.size() * sizeof(Char);
+    if (n > 64)
+        return std::size_t(base::hashBytes64(s.data(), n));
+    constexpr std::uint64_t k0 = 0xA0761D6478BD642Full, k1 = 0xE7037ED1A0B428DBull, k2 = 0x8EBC6AF09C88C6E3ull,
+                            k3 = 0x589965CC75374CC3ull;
+    const char* p = reinterpret_cast<const char*>(s.data());
+    const std::uint64_t seed = n * k1;
+    std::uint64_t h;
+    if (n >= 8) {
+        h = fold(word(p) ^ k0, word(p + n - 8) ^ seed);
+        if (n > 16) {
+            h ^= fold(word(p + 8) ^ k2, word(p + n - 16) ^ k3);
+            if (n > 32)
+                h ^= fold(word(p + 16) ^ k1, word(p + n - 24) ^ k0) ^ fold(word(p + 24) ^ k3, word(p + n - 32) ^ k2);
+        }
+    } else {
+        std::uint64_t w = 0;
+        if (n >= 4) {
+            std::uint32_t a, b;
+            std::memcpy(&a, p, 4);
+            std::memcpy(&b, p + n - 4, 4);
+            w = std::uint64_t(a) | std::uint64_t(b) << 32;
+        } else if (n) {
+            std::uint16_t a;
+            std::memcpy(&a, p, 2);
+            w = a;
+        }
+        h = fold(w ^ k0, seed ^ k2);
+    }
+    return std::size_t(fold(h ^ k3, seed ^ k0));
 }
 
 AsciiText::AsciiText(StringView s)

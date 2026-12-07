@@ -54,6 +54,8 @@ void push(const Value& v, const Value& value);
 void defineProperty(const Value& v, std::string_view key, const Value& value, PropertyFlags flags);
 void defineAccessor(const Value& v, std::string_view key, const Value& getterFn, const Value& setterFn, PropertyFlags flags);
 std::string toJson(const Value& v, int indent);
+/// `toJson` written to `write` as UTF-8 a piece at a time; the built-in JSON.stringify makes no string for it.
+void writeJson(const Value& v, int indent, void (*write)(void* context, const char* data, std::size_t size), void* context);
 Value prototype(const Value& v);
 void setPrototype(const Value& v, const Value& proto);
 Value call(const Value& fn, const Value& thisValue, const std::vector<Value>& args);

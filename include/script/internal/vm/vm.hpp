@@ -1050,6 +1050,14 @@ struct VM : EngineRuntime
     static constexpr std::size_t kJoinsSeen = 256;
     JoinSeen joinsSeen[kJoinsSeen];
     std::size_t jsonRoom = 0;  ///< how many characters the next JSON.stringify starts with room for
+    /// Where the next call of the built-in JSON.stringify writes its text as UTF-8, a piece at a time, instead of making a
+    /// string (`Value::writeJson`); taken, and cleared, as that call starts.
+    struct JsonSink
+    {
+        void (*write)(void* context, const char* data, std::size_t size);
+        void* context;
+    };
+    JsonSink* jsonSink = nullptr;
     /// JSON.stringify's names of a plain object's shape, read off the shape once and kept from call to call (shape ids are
     /// not used twice): each name (counted), its slot, and its text quoted with the colon. `busy` while objects of the
     /// shape are being written, when the entry is not to be replaced.

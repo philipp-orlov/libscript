@@ -165,6 +165,27 @@ std::size_t writeUnsigned(std::uint64_t u, Char* out) noexcept
     static constexpr char kPairs[] = "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
                                      "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
                                      "8081828384858687888990919293949596979899";
+    if (u < 100000000) {
+        // (Most numbers written: a counter, an index, an id.) In 32 bits, the count of digits without a loop.
+        std::uint32_t v = std::uint32_t(u);
+        const std::size_t n = 1 + (v >= 10) + (v >= 100) + (v >= 1000) + (v >= 10000) + (v >= 100000) + (v >= 1000000) +
+                              (v >= 10000000);
+        Char* p = out + n;
+        while (v >= 100) {
+            const std::uint32_t q = v / 100, r = (v - q * 100) * 2;
+            v = q;
+            p -= 2;
+            p[0] = Char(kPairs[r]);
+            p[1] = Char(kPairs[r + 1]);
+        }
+        if (v >= 10) {
+            p[-2] = Char(kPairs[v * 2]);
+            p[-1] = Char(kPairs[v * 2 + 1]);
+        } else {
+            p[-1] = Char('0' + v);
+        }
+        return n;
+    }
     const std::size_t n = digitCount(u);
     Char* p = out + n;
     while (u >= 100) {
@@ -241,16 +262,25 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n)
     // (Plain arrays, left unset: filling 16 views on every call cost more than the join.)
     const Char* data[kPieces];
     std::uint32_t size[kPieces];
-    // A number among the pieces (a template's `${i}`: `ToString` leaves numbers for this) is written here, not made a
-    // string of its own first.
+    // A number among the pieces (a template's `${i}`: `ToString` leaves numbers for this) is not made a string of its own
+    // first: an integer is written straight into the new string (its length is a count of digits), any other number here
+    // and then copied.
     Char numbers[kPieces][kMaxNumberText];
+    std::int64_t integers[kPieces];
+    std::uint32_t written = 0;  // (a bit for each piece of `integers`)
     std::size_t total = 0;
     bool flat = n >= 2 && n <= kPieces;
     bool anyNumber = false;
     for (std::uint32_t i = 0; i < n && flat; ++i) {
         if (v[i].isNumber()) {
-            data[i] = numbers[i];
-            size[i] = std::uint32_t(formatNumberInto(v[i], numbers[i]));
+            if (integerOf(v[i], integers[i])) {
+                written |= 1u << i;
+                const std::int64_t k = integers[i];
+                size[i] = std::uint32_t(k >= 0 ? digitCount(std::uint64_t(k)) : 1 + digitCount(0 - std::uint64_t(k)));
+            } else {
+                data[i] = numbers[i];
+                size[i] = std::uint32_t(formatNumber(v[i].asNumber(), numbers[i]));
+            }
             anyNumber = true;
             flat = (total += size[i]) < kFlat;
         } else {
@@ -276,10 +306,17 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n)
                 size[i] = std::uint32_t(t.size());
             }
         }
-        StringCell* cell = vm.ctx.newStringRoom(StringView(data[0], size[0]), StringView(data[1], size[1]), total);
-        Char* out = cell->mutableChars() + cell->length;
-        for (std::uint32_t i = 2; i < n; ++i) {
-            copyUnits(out, data[i], size[i]);
+        StringCell* cell = vm.ctx.newStringRoom(StringView(), StringView(), total);
+        Char* out = cell->mutableChars();
+        for (std::uint32_t i = 0; i < n; ++i) {
+            if (!(written >> i & 1)) {
+                copyUnits(out, data[i], size[i]);
+            } else if (integers[i] >= 0) {
+                writeUnsigned(std::uint64_t(integers[i]), out);
+            } else {
+                out[0] = u'-';
+                writeUnsigned(0 - std::uint64_t(integers[i]), out + 1);
+            }
             out += size[i];
         }
         cell->length = std::uint32_t(total);

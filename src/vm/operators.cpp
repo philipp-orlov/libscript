@@ -166,7 +166,13 @@ JSValue makeString(VM& vm, StringView text)
         retain(cached);
         return cached;
     }
-    return fromValue(vm, vm.ctx.str(text));
+    if (text.size() <= ContextImpl::kInternedLength) {
+        // (What `str` does, without a `Value` between: one count taken, not two taken and one given back.)
+        const JSValue out = JSValue::cell(vm.ctx.intern(text));
+        retain(out);
+        return out;
+    }
+    return JSValue::cell(vm.ctx.newString(text));  // (made with its one count)
 }
 
 JSValue makeSubstring(VM& vm, JSValue whole, std::size_t start, std::size_t count)

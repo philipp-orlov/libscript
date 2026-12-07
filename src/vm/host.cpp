@@ -478,10 +478,12 @@ void defineAccessor(const Value& v, std::string_view key, const Value& getterFn,
         throw Error(ErrorCode::TypeError, "Cannot redefine property: " + std::string(key));
 }
 
-std::string toJson(const Value& v, int indent)
+namespace {
+
+/// `JSON.stringify(v, undefined, indent)` as the script sees it (a replaced one included); with `sink`, the built-in one
+/// writes to it instead of making a string. An owned result; an exception is raised.
+JSValue callStringify(VM& vm, const Value& v, int indent, VM::JsonSink* sink)
 {
-    VM& vm = vmFor(v);
-    Locked lock(vm.ctx);
     Key json = keyOf(vm, "JSON"), stringify = keyOf(vm, "stringify");
     JSValue object = getProperty(vm, toJSValue(vm.global), json);
     detail::decRef(json);
@@ -495,9 +497,21 @@ std::string toJson(const Value& v, int indent)
     Handle fnKeep = Handle::adopt(fn);
     Handle value = Handle::adopt(fromValue(vm, v));
     const JSValue args[3] = {value.get(), JSValue::undefined(), JSValue::int32(indent < 0 ? 0 : indent > 10 ? 10 : indent)};
+    vm.jsonSink = sink && bi::isJsonStringify(fn) ? sink : nullptr;
     JSValue r = vm.call(fn, object, args, 3);
+    vm.jsonSink = nullptr;
     if (r.isException())
         raisePending(vm);
+    return r;
+}
+
+}  // namespace
+
+std::string toJson(const Value& v, int indent)
+{
+    VM& vm = vmFor(v);
+    Locked lock(vm.ctx);
+    const JSValue r = callStringify(vm, v, indent, nullptr);
     Handle result = Handle::adopt(r);
     if (!isString(r))
         return std::string();
@@ -526,6 +540,21 @@ std::string toJson(const Value& v, int indent)
         return out;
     }
     return toUtf8(cell->text());
+}
+
+void writeJson(const Value& v, int indent, void (*write)(void* context, const char* data, std::size_t size), void* context)
+{
+    VM& vm = vmFor(v);
+    Locked lock(vm.ctx);
+    VM::JsonSink sink{write, context};
+    const JSValue r = callStringify(vm, v, indent, &sink);
+    Handle result = Handle::adopt(r);
+    if (isString(r)) {
+        // (A JSON.stringify a script put in place made a string: that, at once.)
+        const std::string text = toUtf8(asString(r)->text());
+        if (!text.empty())
+            write(context, text.data(), text.size());
+    }
 }
 
 Value prototype(const Value& v)

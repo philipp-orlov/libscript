@@ -2331,8 +2331,13 @@ NATIVE(stringTrim)
         return JSValue::exception();
     StringView text = asString(s.get())->text();
     auto space = [](char16_t c) {
-        return c == u' ' || (c >= 9 && c <= 13) || c == 0xA0 || c == 0xFEFF || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
-               c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
+        // (Most characters are printable ASCII: two compares say so.)
+        if (c <= u' ')
+            return c == u' ' || (c >= 9 && c <= 13);
+        if (c < 0xA0) [[likely]]
+            return false;
+        return c == 0xA0 || c == 0xFEFF || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 ||
+               c == 0x202F || c == 0x205F || c == 0x3000;
     };
     const int mode = int(reinterpret_cast<std::intptr_t>(data));  // 0 both, 1 start, 2 end
     std::size_t a = 0, b = text.size();
@@ -2762,9 +2767,53 @@ struct JsonOut
         if (data != small)
             PoolAlloc<char16_t>().deallocate(data, cap);
     }
+    /// Set: what is written goes there as UTF-8 at `boundary`, once there is this much of it.
+    VM::JsonSink* sink = nullptr;
+    static constexpr std::size_t kFlushUnits = std::size_t(32) << 10;
     JsonOut() {}  // (`small` is left as it is)
     JsonOut(const JsonOut&) = delete;
     JsonOut& operator=(const JsonOut&) = delete;
+    /// Between two elements or two members, where nothing written is taken back (a member whose value turns out to be
+    /// undefined is, but only before the next): with a sink, a full buffer goes to it, so the text of any size is written
+    /// with this much memory.
+    [[gnu::always_inline]] void boundary()
+    {
+        if (sink && size >= kFlushUnits) [[unlikely]]
+            flush();
+    }
+    [[gnu::noinline]] void flush()
+    {
+        // UTF-16 to UTF-8 through a buffer on the stack. (Pieces end between members: a pair of surrogates, which only a
+        // string's text has, is never cut.)
+        char buf[8192];
+        std::size_t used = 0;
+        for (std::size_t i = 0; i < size; ++i) {
+            if (sizeof buf - used < 4) {
+                sink->write(sink->context, buf, used);
+                used = 0;
+            }
+            std::uint32_t c = data[i];
+            if (c < 0x80) {
+                buf[used++] = char(c);
+            } else if (c < 0x800) {
+                buf[used++] = char(0xC0 | (c >> 6));
+                buf[used++] = char(0x80 | (c & 0x3F));
+            } else if (c >= 0xD800 && c < 0xDC00 && i + 1 < size && data[i + 1] >= 0xDC00 && data[i + 1] < 0xE000) {
+                c = 0x10000 + ((c - 0xD800) << 10) + (data[++i] - 0xDC00);
+                buf[used++] = char(0xF0 | (c >> 18));
+                buf[used++] = char(0x80 | ((c >> 12) & 0x3F));
+                buf[used++] = char(0x80 | ((c >> 6) & 0x3F));
+                buf[used++] = char(0x80 | (c & 0x3F));
+            } else {
+                buf[used++] = char(0xE0 | (c >> 12));
+                buf[used++] = char(0x80 | ((c >> 6) & 0x3F));
+                buf[used++] = char(0x80 | (c & 0x3F));
+            }
+        }
+        if (used)
+            sink->write(sink->context, buf, used);
+        size = 0;
+    }
     [[gnu::noinline]] void grow(std::size_t more)
     {
         const std::size_t to = std::max(size + more, 2 * cap);
@@ -3300,6 +3349,7 @@ int jsonSerializeSlow(JsonWriter& j, JSValue holder, JSValue key, JSValue input,
         const std::uint32_t length = std::uint32_t(lenValue.asNumber());
         const bool plainArray = asObject(v)->cls() == ObjClass::Array;
         for (std::uint32_t i = 0; i < length; ++i) {
+            j.out.boundary();
             Handle elementKeep;
             auto* arr = static_cast<JSArray*>(asObject(v));
             if (plain && plainArray && i < arr->length && !arr->at(i).isHole() && !isObject(arr->at(i)) && !isBigInt(arr->at(i))) {
@@ -3334,6 +3384,7 @@ int jsonSerializeSlow(JsonWriter& j, JSValue holder, JSValue key, JSValue input,
         const std::uint32_t shape0 = fastKeys->shape;
         const std::uint32_t runs0 = j.scriptRuns;
         for (std::size_t n = 0; n < fastKeys->names.size(); ++n) {
+            j.out.boundary();
             const Key name = fastKeys->names[n];
             if (plain && o->h.shape == shape0 && j.scriptRuns == runs0) {
                 const JSValue pv = *o->slotAt(fastKeys->slots[n]);
@@ -3377,6 +3428,7 @@ int jsonSerializeSlow(JsonWriter& j, JSValue holder, JSValue key, JSValue input,
         }
     } else {
         for (const Handle& name : keys) {
+            j.out.boundary();
             Key k = toPropertyKey(vm, name.get());
             if (!k)
                 return 0;
@@ -3464,6 +3516,7 @@ int jsonDirect(JsonWriter& j, JSValue v)
         auto* arr = static_cast<JSArray*>(o);
         const std::uint32_t length = arr->length;
         for (std::uint32_t i = 0; i < length; ++i) {
+            j.out.boundary();
             const JSValue element = arr->at(i);
             // A value that is no object goes in with its comma.
             if (!gap && jsonLeaf(j, element, i ? u',' : 0) == 1) {
@@ -3502,6 +3555,7 @@ int jsonDirect(JsonWriter& j, JSValue v)
         const std::uint32_t runs0 = j.scriptRuns;
         const std::size_t count = keys->names.size();
         for (std::size_t n = 0; n < count; ++n) {
+            j.out.boundary();
             // From its slot while the object is as it was; a toJSON that changed it gets `Get`.
             Handle gotKeep;
             JSValue value;
@@ -3574,8 +3628,12 @@ NATIVE(jsonStringify)
 {
     UNUSED();
     JsonWriter j{vm};
+    j.out.sink = vm.jsonSink;
+    vm.jsonSink = nullptr;  // (for this call only: not for a JSON.stringify that a toJSON makes)
     // Room for as much as the last time, when that was much: no growing by copies.
-    if (vm.jsonRoom)
+    if (j.out.sink)
+        j.out.grow(JsonOut::kFlushUnits + JsonOut::kFlushUnits / 4);
+    else if (vm.jsonRoom)
         j.out.grow(vm.jsonRoom);
     if (!vm.jsonToJson)
         vm.jsonToJson = vm.internKey(std::string_view("toJSON"));
@@ -3622,6 +3680,10 @@ NATIVE(jsonStringify)
         return JSValue::exception();
     if (r == 2)
         return JSValue::undefined();
+    if (j.out.sink) {
+        j.out.flush();
+        return JSValue::boolean(true);  // (written: no string made)
+    }
     vm.jsonRoom = j.out.size >= 4096 && j.out.size <= (std::size_t(16) << 20) ? j.out.size + j.out.size / 16 : 0;
     // (Not looked up among the names, however short: a text made here is rarely one.)
     const StringView text(j.out.data, j.out.size);
@@ -4575,6 +4637,14 @@ JSValue sortDenseArray(VM& vm, JSValue array, JSValue compare)
 JSValue parseJsonBytes(VM& vm, const std::uint8_t* bytes, std::size_t size, bool utf8)
 {
     return jsonParseBytes(vm, bytes, size, utf8);
+}
+
+bool isJsonStringify(JSValue fn) noexcept
+{
+    if (!isFunction(fn))
+        return false;
+    auto* f = static_cast<JSFunction*>(asObject(fn));
+    return (f->flags & JSFunction::kNative) && f->rare() && f->rare()->native == jsonStringify && !f->rare()->nativeData;
 }
 
 bool isJsonParse(JSValue fn) noexcept

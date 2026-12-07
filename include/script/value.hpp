@@ -253,10 +253,24 @@ public:
     /// is null for any other value, and for a string kept as UTF-16 units. Nothing is copied or converted. The view
     /// is good while this value lives and until anything reads the string's units (`units`, a script).
     std::string_view latin1() const noexcept;
-    /// A string's UTF-8 (as `toString` makes it) written to `out` when it fits in `room` bytes; returns its length, or
-    /// ~0 for a value this cannot write without a conversion (not a string, or a rope not yet joined): use `toString`.
-    /// Makes nothing.
+    /// A string's UTF-8 (as `toString` makes it) written to `out` when it fits in `room` bytes; returns its length
+    /// (written or not), or ~0 for a value that is no string: use `toString`. Makes nothing, and a rope is not joined.
     std::size_t copyUtf8(char* out, std::size_t room) const noexcept;
+    /// The length of a string's UTF-8, as `toString` makes it, counted without a copy; ~0 for a value that is no string.
+    std::size_t utf8Length() const noexcept;
+    /// A string's UTF-8 handed to `sink(context, data, size)` in one or more pieces, with nothing made: a rope is walked
+    /// a piece at a time (not joined), characters are transcoded through a buffer on the stack, and a long run of ASCII
+    /// kept as bytes is passed as it is. The pieces are good only during the call. False, and nothing written, for a
+    /// value that is no string. The sink must not run script or change the string.
+    bool writeUtf8(void (*sink)(void* context, const char* data, std::size_t size), void* context) const;
+    /// The same with any callable `sink(const char* data, std::size_t size)`.
+    template <class Sink>
+    bool writeUtf8(Sink&& sink) const
+    {
+        using S = std::remove_reference_t<Sink>;
+        return writeUtf8([](void* c, const char* data, std::size_t size) { (*static_cast<S*>(c))(data, size); },
+                         const_cast<void*>(static_cast<const void*>(&sink)));
+    }
     /// The length of a string in UTF-16 units, with no look at its characters; 0 for any other value.
     std::size_t stringLength() const noexcept;
     /// A short, human-readable form for logs: strings are quoted, objects
@@ -265,6 +279,18 @@ public:
     /// `JSON.stringify(value, null, indent)` for JavaScript values and
     /// primitives. Returns "" for `undefined`.
     std::string toJson(int indent = 0) const;
+    /// `toJson`, handed to `sink(context, data, size)` as UTF-8 in pieces of up to 64 KiB instead of made into one string:
+    /// a JavaScript value of the VM core is written with a buffer of fixed size whatever the length of its text. Nothing
+    /// for `undefined`. When a `toJSON` throws, what came before has been written already. The sink must not run script.
+    void writeJson(void (*sink)(void* context, const char* data, std::size_t size), void* context, int indent = 0) const;
+    /// The same with any callable `sink(const char* data, std::size_t size)`.
+    template <class Sink>
+    void writeJson(Sink&& sink, int indent = 0) const
+    {
+        using S = std::remove_reference_t<Sink>;
+        writeJson([](void* c, const char* data, std::size_t size) { (*static_cast<S*>(c))(data, size); },
+                  const_cast<void*>(static_cast<const void*>(&sink)), indent);
+    }
 
     /// Identity: the same heap cell, or equal primitives of the same tag.
     bool sameReference(const Value& o) const noexcept;

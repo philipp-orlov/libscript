@@ -253,6 +253,8 @@ JSValue sortDenseArray(VM& vm, JSValue array, JSValue compare);
 JSValue parseJsonBytes(VM& vm, const std::uint8_t* bytes, std::size_t size, bool utf8);
 /// Whether `fn` is the engine's own `JSON.parse`.
 bool isJsonParse(JSValue fn) noexcept;
+/// The built-in JSON.stringify.
+bool isJsonStringify(JSValue fn) noexcept;
 SCRIPT_JIT_ABI double mathFround(double x);
 /// `ArraySpeciesCreate(original, length)`, owned; the exception sentinel on a failure.
 JSValue arraySpeciesCreate(VM& vm, JSValue original, double length);

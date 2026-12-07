@@ -4,6 +4,7 @@
 // What a runtime built on the engine needs from C++: bytes of buffers in place, buffers over host memory, promises
 // settled from C++, the job queue, and values that a host object holds where the collector sees them (the vm core only).
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -503,6 +504,109 @@ js::Value bytesString(js::Context& ctx, std::size_t n)
 }
 
 }  // namespace
+
+TEST(stringUtf8IsWrittenPieceByPieceWithNothingMade)
+{
+    js::Context ctx;
+    if (!vmCore(ctx))
+        return;
+    ctx.global().set("big", bytesString(ctx, 9000));
+    // Ropes of bytes and of units, a surrogate pair whose halves are in two pieces, lone surrogates, a long ASCII run.
+    ctx.eval("var ascii = ''; for (let i = 0; i < 3000; i++) ascii += String.fromCharCode(97 + i % 26);"
+             "var wide = 'caf\\u00e9 \\u20ac \\ud83d\\ude00 '.repeat(300);"
+             "var cases = [big + wide + '\\ud83d', '\\ude00' + big, wide + '\\ud83d' + ('\\ude00' + ascii),"
+             " ascii + big + ascii, '\\udc00x\\ud800', 'short', '', big];");
+    const int count = ctx.eval("cases.length").toInt();
+    for (int k = 0; k < count; ++k) {
+        js::Value v = ctx.eval("cases[" + std::to_string(k) + "]");
+        std::string written;
+        std::size_t calls = 0;
+        const std::size_t length = v.utf8Length();
+        CHECK(v.writeUtf8([&](const char* data, std::size_t size) {
+            written.append(data, size);
+            ++calls;
+        }));
+        std::vector<char> copy(length + 1, '#');
+        CHECK_EQ(v.copyUtf8(copy.data(), length ? length - 1 : 0), length ? length : 0);  // too small: nothing written
+        CHECK(copy[0] == '#' || !length);
+        CHECK_EQ(v.copyUtf8(copy.data(), length), length);
+        CHECK(copy[length] == '#');
+        const std::string whole = v.toString();  // (joins a rope, so last)
+        CHECK_EQ(written, whole);
+        CHECK_EQ(length, whole.size());
+        CHECK(std::string(copy.data(), length) == whole);
+        CHECK(calls >= (whole.size() + 4095) / 4096 / 2);
+    }
+    // No string: nothing written.
+    js::Value n = ctx.eval("42");
+    CHECK(!n.writeUtf8([](const char*, std::size_t) {}));
+    CHECK_EQ(n.utf8Length(), ~std::size_t(0));
+    char room[4];
+    CHECK_EQ(n.copyUtf8(room, sizeof room), ~std::size_t(0));
+}
+
+TEST(jsonIsWrittenToASinkInPieces)
+{
+    js::Context ctx;
+    if (!vmCore(ctx))
+        return;
+    // Big enough for many flushes; text past ASCII, pairs of surrogates, a toJSON that itself calls JSON.stringify, members
+    // left out (undefined, a function) at the boundaries.
+    ctx.eval("var rows = []; for (let i = 0; i < 20000; i++) rows.push({ id: i, name: 'caf\\u00e9 \\ud83d\\ude00 ' + i,"
+             " skip: undefined, f: function () {}, nested: { a: [i, i + 0.5, null, true], s: 'x'.repeat(i % 50) },"
+             " inner: { toJSON() { return JSON.stringify([i]); } } });");
+    // At the last row, pieces have gone to the sink already: the text is not made whole first.
+    std::size_t calls = 0, callsBeforeLast = 0;
+    ctx.global().set("probe", ctx.function("probe", [&](js::CallInfo&) -> js::Value {
+        callsBeforeLast = calls;
+        return js::Value(0.0);
+    }, 0));
+    ctx.eval("rows[rows.length - 1].last = { toJSON() { return probe(); } };");
+    for (const int indent : {0, 2}) {
+        js::Value rows = ctx.eval("rows");
+        std::string written;
+        std::size_t most = 0;
+        calls = 0;
+        callsBeforeLast = 0;
+        rows.writeJson(
+            [&](const char* data, std::size_t size) {
+                written.append(data, size);
+                ++calls;
+                most = std::max(most, size);
+            },
+            indent);
+        CHECK(callsBeforeLast > 20);
+        const std::string whole = rows.toJson(indent);
+        CHECK(whole.size() > (std::size_t(2) << 20));
+        CHECK(written == whole);
+        CHECK(calls > 20);
+        CHECK(most <= 8192);
+    }
+    // A JSON.stringify a script put in place: what it makes, in one piece.
+    ctx.eval("var saved = JSON.stringify; JSON.stringify = function (v) { return 'replaced:' + saved(v); };");
+    std::string replaced;
+    ctx.eval("({ a: 1 })").writeJson([&](const char* data, std::size_t size) { replaced.append(data, size); });
+    CHECK_EQ(replaced, std::string("replaced:{\"a\":1}"));
+    ctx.eval("JSON.stringify = saved;");
+    // Nothing for undefined; a primitive as toJson has it; the built-in one makes strings again afterwards.
+    std::string none;
+    ctx.eval("undefined").writeJson([&](const char* data, std::size_t size) { none.append(data, size); });
+    CHECK(none.empty());
+    std::string text;
+    ctx.eval("'a\\u20ac'").writeJson([&](const char* data, std::size_t size) { text.append(data, size); });
+    CHECK_EQ(text, ctx.eval("'a\\u20ac'").toJson());
+    CHECK_EQ(ctx.eval("JSON.stringify({ b: [2] })").toString(), std::string("{\"b\":[2]}"));
+    // A toJSON that throws: the exception comes out, and the next call is whole.
+    ctx.eval("var bad = [1, { toJSON() { throw new Error('no'); } }];");
+    bool threw = false;
+    try {
+        ctx.eval("bad").writeJson([](const char*, std::size_t) {});
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK_EQ(ctx.eval("JSON.stringify([3])").toString(), std::string("[3]"));
+}
 
 TEST(stringKeptAsBytesReadsAsAnyString)
 {

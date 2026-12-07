@@ -4,8 +4,10 @@
 // The public API: Value, Context, Assembly. Every entry point takes the
 // context's lock, decides which engine a value or a source belongs to, and
 // hands over.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <sstream>
 
@@ -603,68 +605,221 @@ std::string_view Value::latin1() const noexcept
     return bytes ? std::string_view(reinterpret_cast<const char*>(bytes), text->length) : std::string_view();
 }
 
-std::size_t Value::copyUtf8(char* out, std::size_t room) const noexcept
+namespace {
+
+/// The string cell of a value, or null.
+const StringCell* stringCellOf(const Value& v) noexcept
 {
-    constexpr std::size_t kNo = ~std::size_t(0);
-    if (tag_ != Type::String)
-        return kNo;
-    GCObject* cell = cellOf(*this);
-    if (!cell || cell->kind != CellKind::String)
-        return kNo;
-    const auto* text = static_cast<const StringCell*>(cell);
-    if (const std::uint8_t* bytes = text->latin1()) {
-        std::size_t n = 0;
-        for (std::size_t i = 0; i < text->length; ++i)
-            n += bytes[i] < 0x80 ? 1 : 2;
-        if (n <= room)
-            for (std::size_t i = 0; i < text->length; ++i) {
-                const unsigned u = bytes[i];
-                if (u < 0x80) {
-                    *out++ = char(u);
-                } else {
-                    *out++ = char(0xC0 | (u >> 6));
-                    *out++ = char(0x80 | (u & 0x3F));
-                }
-            }
-        return n;
+    if (v.type() != Type::String)
+        return nullptr;
+    GCObject* cell = cellOf(v);
+    return cell && cell->kind == CellKind::String ? static_cast<const StringCell*>(cell) : nullptr;
+}
+
+constexpr bool isHighSurrogate(std::uint32_t c) noexcept
+{
+    return c >= 0xD800 && c < 0xDC00;
+}
+constexpr bool isLowSurrogate(std::uint32_t c) noexcept
+{
+    return c >= 0xDC00 && c < 0xE000;
+}
+
+/// Eight bytes at `p` all below 0x80.
+inline bool asciiWord(const std::uint8_t* p) noexcept
+{
+    std::uint64_t w;
+    std::memcpy(&w, p, 8);
+    return !(w & 0x8080808080808080ull);
+}
+
+/// The UTF-8 of a string's pieces in order, as `toUtf8` makes it of the whole: a pair of surrogates is one character even
+/// when a rope has its halves in two pieces, a lone one is written as it is. Through a buffer on the stack, handed to the
+/// sink when full; a long run of ASCII in a piece of bytes goes to the sink as it is.
+struct Utf8Out
+{
+    void (*sink)(void* context, const char* data, std::size_t size);
+    void* context;
+    std::uint32_t high = 0;  ///< a high surrogate that ended the last piece
+    std::size_t used = 0;
+    char buf[4096];
+
+    void flush()
+    {
+        if (used)
+            sink(context, buf, used);
+        used = 0;
     }
-    if (text->isRope())
-        return kNo;  // joining it makes a string
-    const StringView units = text->text();
-    // As `toUtf8`: a pair of surrogates is one character, a lone one is written as it is.
-    std::size_t n = 0;
-    for (std::size_t i = 0; i < units.size(); ++i) {
-        const std::uint32_t c = units[i];
-        if (c < 0x80)
-            n += 1;
-        else if (c < 0x800)
-            n += 2;
-        else if (c >= 0xD800 && c < 0xDC00 && i + 1 < units.size() && units[i + 1] >= 0xDC00 && units[i + 1] < 0xE000)
-            n += 4, ++i;
-        else
-            n += 3;
+    void room(std::size_t n)
+    {
+        if (sizeof buf - used < n)
+            flush();
     }
-    if (n > room)
-        return n;
-    for (std::size_t i = 0; i < units.size(); ++i) {
-        std::uint32_t c = units[i];
+    void put(std::uint32_t c)
+    {
+        room(4);
+        char* o = buf + used;
         if (c < 0x80) {
-            *out++ = char(c);
+            o[0] = char(c);
+            used += 1;
         } else if (c < 0x800) {
-            *out++ = char(0xC0 | (c >> 6));
-            *out++ = char(0x80 | (c & 0x3F));
-        } else if (c >= 0xD800 && c < 0xDC00 && i + 1 < units.size() && units[i + 1] >= 0xDC00 && units[i + 1] < 0xE000) {
-            c = 0x10000 + ((c - 0xD800) << 10) + (units[++i] - 0xDC00);
-            *out++ = char(0xF0 | (c >> 18));
-            *out++ = char(0x80 | ((c >> 12) & 0x3F));
-            *out++ = char(0x80 | ((c >> 6) & 0x3F));
-            *out++ = char(0x80 | (c & 0x3F));
+            o[0] = char(0xC0 | (c >> 6));
+            o[1] = char(0x80 | (c & 0x3F));
+            used += 2;
+        } else if (c < 0x10000) {
+            o[0] = char(0xE0 | (c >> 12));
+            o[1] = char(0x80 | ((c >> 6) & 0x3F));
+            o[2] = char(0x80 | (c & 0x3F));
+            used += 3;
         } else {
-            *out++ = char(0xE0 | (c >> 12));
-            *out++ = char(0x80 | ((c >> 6) & 0x3F));
-            *out++ = char(0x80 | (c & 0x3F));
+            o[0] = char(0xF0 | (c >> 18));
+            o[1] = char(0x80 | ((c >> 12) & 0x3F));
+            o[2] = char(0x80 | ((c >> 6) & 0x3F));
+            o[3] = char(0x80 | (c & 0x3F));
+            used += 4;
         }
     }
+    void bytes(const std::uint8_t* p, std::size_t n)
+    {
+        if (high) {
+            put(high);
+            high = 0;
+        }
+        std::size_t i = 0;
+        while (i < n) {
+            std::size_t j = i;
+            while (j + 8 <= n && asciiWord(p + j))
+                j += 8;
+            while (j < n && p[j] < 0x80)
+                ++j;
+            if (j - i >= 256) {
+                flush();
+                sink(context, reinterpret_cast<const char*>(p + i), j - i);
+            } else {
+                while (i < j) {
+                    const std::size_t k = std::min(j - i, sizeof buf - used);
+                    std::memcpy(buf + used, p + i, k);
+                    used += k;
+                    i += k;
+                    if (i < j)
+                        flush();
+                }
+            }
+            i = j;
+            if (i < n)
+                put(p[i++]);
+        }
+    }
+    void units(const Char* p, std::size_t n)
+    {
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::uint32_t c = p[i];
+            if (high) {
+                const std::uint32_t h = high;
+                high = 0;
+                if (isLowSurrogate(c)) {
+                    put(0x10000 + ((h - 0xD800) << 10) + (c - 0xDC00));
+                    continue;
+                }
+                put(h);
+            }
+            if (isHighSurrogate(c))
+                high = c;
+            else
+                put(c);
+        }
+    }
+    void finish()
+    {
+        if (high)
+            put(high);
+        high = 0;
+        flush();
+    }
+};
+
+/// The length `Utf8Out` writes, counted the same way.
+struct Utf8Count
+{
+    std::size_t n = 0;
+    bool high = false;
+    void bytes(const std::uint8_t* p, std::size_t count)
+    {
+        if (high)
+            n += 3;
+        high = false;
+        n += count;
+        for (std::size_t i = 0; i < count; ++i)
+            n += p[i] >> 7;
+    }
+    void units(const Char* p, std::size_t count)
+    {
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::uint32_t c = p[i];
+            if (high) {
+                high = false;
+                if (isLowSurrogate(c)) {
+                    n += 4;  // (the pair)
+                    continue;
+                }
+                n += 3;
+            }
+            if (isHighSurrogate(c))
+                high = true;
+            else
+                n += c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+        }
+    }
+};
+
+template <class Walker>
+void walkPieces(const StringCell* text, Walker& w)
+{
+    text->eachPiece(
+        [](void* context, const Char* units, const std::uint8_t* bytes, std::size_t count) {
+            auto* walker = static_cast<Walker*>(context);
+            if (bytes)
+                walker->bytes(bytes, count);
+            else
+                walker->units(units, count);
+            return true;
+        },
+        &w);
+}
+
+}  // namespace
+
+bool Value::writeUtf8(void (*sink)(void* context, const char* data, std::size_t size), void* context) const
+{
+    const StringCell* text = stringCellOf(*this);
+    if (!text)
+        return false;
+    Utf8Out out{sink, context};
+    walkPieces(text, out);
+    out.finish();
+    return true;
+}
+
+std::size_t Value::utf8Length() const noexcept
+{
+    const StringCell* text = stringCellOf(*this);
+    if (!text)
+        return ~std::size_t(0);
+    Utf8Count count;
+    walkPieces(text, count);
+    return count.n + (count.high ? 3 : 0);
+}
+
+std::size_t Value::copyUtf8(char* out, std::size_t room) const noexcept
+{
+    const std::size_t n = utf8Length();
+    if (n == ~std::size_t(0) || n > room)
+        return n;
+    char* to = out;
+    writeUtf8([&to](const char* data, std::size_t size) {
+        std::memcpy(to, data, size);
+        to += size;
+    });
     return n;
 }
 
@@ -773,6 +928,19 @@ std::string Value::inspect() const
         return toUtf8(dyn::inspectValue(rt.dyn(), *this, 0));
 #endif
     return toString();
+}
+
+void Value::writeJson(void (*sink)(void* context, const char* data, std::size_t size), void* context, int indent) const
+{
+#if SCRIPT_VM
+    if (vm::host::owns(*this)) {
+        vm::host::writeJson(*this, indent, sink, context);
+        return;
+    }
+#endif
+    const std::string text = toJson(indent);
+    if (!text.empty())
+        sink(context, text.data(), text.size());
 }
 
 std::string Value::toJson(int indent) const

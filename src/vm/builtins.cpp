@@ -1481,21 +1481,78 @@ NATIVE(arrayJoin)
     JSArray* a = view.a;
     if (!a)
         return JSValue::exception();
-    String sep = u",";
+    static constexpr Char kComma[] = u",";
+    StringView sepText(kComma, 1);
+    Handle sepKeep;
     JSValue sepArg = arg(args, argc, 0);
     if (!sepArg.isUndefined()) {
         JSValue s = toStringValue(vm, sepArg);
         if (s.isException())
             return s;
-        sep = String(asString(s)->text());
-        release(s);
+        sepKeep = Handle::adopt(s);
+        sepText = asString(s)->text();
     }
-    String out;
     retain(self);
     Handle keep = Handle::adopt(self);
-    for (std::uint32_t i = 0; i < a->length; ++i) {
+    // Strings, numbers and nothing else (no element whose text runs code): one pass for the length, one writing every
+    // piece -- strings, digits, separators -- straight into the result. No string for any number, no growing buffer.
+    {
+        const std::uint32_t n = a->length;
+        std::uint64_t total = n ? std::uint64_t(sepText.size()) * (n - 1) : 0;
+        bool plain = true;
+        for (std::uint32_t i = 0; i < n && plain; ++i) {
+            const JSValue e = a->get(i);
+            if (isString(e))
+                total += asString(e)->length;
+            else if (e.isNumber())
+                total += numberTextLength(e);
+            else
+                plain = e.isNullish() || e.isHole();
+        }
+        if (plain && total <= 0x3FFFFFFFu) {
+            if (n == 1 && isString(a->get(0))) {
+                const JSValue only = a->get(0);
+                retain(only);
+                return only;
+            }
+            for (std::uint32_t i = 0; i < n; ++i)
+                if (isString(a->get(i)))
+                    (void)asString(a->get(i))->text();  // (a rope made flat first: that asks for memory, the cell below too)
+            StringCell* cell = vm.ctx.newStringRoom(StringView(), StringView(), std::size_t(total));
+            Char* out = cell->mutableChars();
+            for (std::uint32_t i = 0; i < n; ++i) {
+                if (i) {
+                    if (sepText.size() == 1)
+                        *out++ = sepText[0];
+                    else if (!sepText.empty()) {
+                        std::memcpy(out, sepText.data(), sepText.size() * sizeof(Char));
+                        out += sepText.size();
+                    }
+                }
+                const JSValue e = a->get(i);
+                if (isString(e)) {
+                    const StringView t = asString(e)->text();
+                    if (!t.empty())
+                        std::memcpy(out, t.data(), t.size() * sizeof(Char));
+                    out += t.size();
+                } else if (e.isNumber()) {
+                    out += formatNumberInto(e, out);
+                }
+            }
+            cell->length = std::uint32_t(total);
+            return JSValue::cell(cell);
+        }
+    }
+    const String sep(sepText);
+    String out;
+    // The length as it was at the start, as the language says: an element's `toString` that shortens the array leaves
+    // the rest empty, it does not end the text.
+    const std::uint32_t length = a->length;
+    for (std::uint32_t i = 0; i < length; ++i) {
         if (i)
             out += sep;
+        if (i >= a->length)
+            continue;
         JSValue e = a->get(i);
         if (e.isNullish() || e.isHole())
             continue;

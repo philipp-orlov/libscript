@@ -146,29 +146,49 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b)
 
 namespace {
 
-/// The decimal digits of `u`, two at a time from a table; the length.
+inline std::size_t digitCount(std::uint64_t u) noexcept
+{
+    std::size_t n = 1;
+    for (; u >= 10000; u /= 10000)
+        n += 4;
+    return n + (u >= 10) + (u >= 100) + (u >= 1000);
+}
+
+/// The decimal digits of `u`, two at a time from a table, written in place from the end; the length.
 std::size_t writeUnsigned(std::uint64_t u, Char* out) noexcept
 {
     static constexpr char kPairs[] = "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
                                      "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
                                      "8081828384858687888990919293949596979899";
-    Char tmp[20];
-    std::size_t k = 20;
+    const std::size_t n = digitCount(u);
+    Char* p = out + n;
     while (u >= 100) {
         const std::size_t r = std::size_t(u % 100) * 2;
         u /= 100;
-        tmp[--k] = Char(kPairs[r + 1]);
-        tmp[--k] = Char(kPairs[r]);
+        *--p = Char(kPairs[r + 1]);
+        *--p = Char(kPairs[r]);
     }
     if (u >= 10) {
-        tmp[--k] = Char(kPairs[u * 2 + 1]);
-        tmp[--k] = Char(kPairs[u * 2]);
+        *--p = Char(kPairs[u * 2 + 1]);
+        *--p = Char(kPairs[u * 2]);
     } else {
-        tmp[--k] = Char('0' + u);
+        *--p = Char('0' + u);
     }
-    const std::size_t n = 20 - k;
-    std::memcpy(out, tmp + k, n * sizeof(Char));
     return n;
+}
+
+/// The integer `v` holds (an int32, or a double with an integer of up to 2^53 in it), or false.
+inline bool integerOf(JSValue v, std::int64_t& i) noexcept
+{
+    if (v.isInt32()) {
+        i = v.asInt32();
+        return true;
+    }
+    const double d = v.asNumber();
+    if (!(d > -9007199254740992.0 && d < 9007199254740992.0) || double(std::int64_t(d)) != d)
+        return false;
+    i = std::int64_t(d);  // (-0 is "0" either way)
+    return true;
 }
 
 }  // namespace
@@ -176,20 +196,21 @@ std::size_t writeUnsigned(std::uint64_t u, Char* out) noexcept
 std::size_t formatNumberInto(JSValue v, Char* out) noexcept
 {
     std::int64_t i;
-    if (v.isInt32()) {
-        i = v.asInt32();
-    } else {
-        // A double that holds an integer of up to 2^53 (a loop counter kept as a double): its digits, as for an int32.
-        // (-0 is "0" either way.)
-        const double d = v.asNumber();
-        if (!(d > -9007199254740992.0 && d < 9007199254740992.0) || double(std::int64_t(d)) != d)
-            return formatNumber(d, out);
-        i = std::int64_t(d);
-    }
+    if (!integerOf(v, i))
+        return formatNumber(v.asNumber(), out);
     if (i >= 0)
         return writeUnsigned(std::uint64_t(i), out);
     out[0] = u'-';
     return 1 + writeUnsigned(0 - std::uint64_t(i), out + 1);
+}
+
+std::size_t numberTextLength(JSValue v) noexcept
+{
+    std::int64_t i;
+    if (integerOf(v, i))
+        return i >= 0 ? digitCount(std::uint64_t(i)) : 1 + digitCount(0 - std::uint64_t(i));
+    Char text[kMaxNumberText];
+    return formatNumber(v.asNumber(), text);
 }
 
 namespace {

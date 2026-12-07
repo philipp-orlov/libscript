@@ -71,6 +71,8 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b);
 JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n);
 /// The text of number `v` as `String(v)` spells it, into `out` (room for `kMaxNumberText`); its length. Asks for nothing.
 std::size_t formatNumberInto(JSValue v, Char* out) noexcept;
+/// The length of that text, without writing it.
+std::size_t numberTextLength(JSValue v) noexcept;
 /// Code-unit order, as `<` on strings.
 int compareStrings(JSValue a, JSValue b) noexcept;
 bool stringsEqual(JSValue a, JSValue b) noexcept;

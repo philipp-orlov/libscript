@@ -4168,7 +4168,8 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
         }
         if (fv.isUndefined()) {
             const JSValue base = guessBefore(j, r.b);
-            if (!isObject(base) || asObject(base)->cls() != ObjClass::DataView)
+            if (!isObject(base) || (asObject(base)->cls() != ObjClass::DataView && asObject(base)->cls() != ObjClass::Map &&
+                                    asObject(base)->cls() != ObjClass::Set))
                 return nullptr;
             JSObject* p = asObject(base)->proto(vm_);
             std::uint8_t attrs = 0;
@@ -4184,6 +4185,11 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
             return nullptr;
         if (f->rare()->native == typedArraySetNative())
             return in.c <= 2 ? f : nullptr;  // `to.set(from)`, `to.set(from, at)`: `ssaTypedSetCall`
+        if (f->rare()->native == tableGetNative() || f->rare()->native == tableHasNative()) {
+            // `map.get(k)`, `map.has(k)`, `set.has(k)`: `ssaTableCall` (not the weak ones: their keys are objects only).
+            const ObjClass cls = tableClassOf(f->rare()->nativeData);
+            return in.c == 1 && (cls == ObjClass::Map || cls == ObjClass::Set) ? f : nullptr;
+        }
         if (f->rare()->native != dataViewAccessNative())
             return nullptr;
         const auto bits = reinterpret_cast<std::intptr_t>(f->rare()->nativeData);
@@ -4257,12 +4263,48 @@ void Baseline::ssaTypedSetCall(std::uint32_t i, JSFunction* f)
     ssaDef(i, kVNotCell);
 }
 
+/// `map.get(key)`, `map.has(key)`, `set.has(key)` (`ssaViewCallee`): the callee checked, then a plain C call that looks the
+/// key up and makes nothing, with the live registers kept: no frame, no way through the runtime. A receiver of another
+/// class, a key it cannot hash as it is (`scriptVmSsaTableFind`): out, before anything has happened.
+void Baseline::ssaTableCall(std::uint32_t i, JSFunction* f)
+{
+    const Ins& in = code_->code[i];
+    holdValue(toJSValue(f));
+    Label& bad = ssaExit(i);
+    const std::uint32_t vf = name_[in.b], vo = name_[in.b + 1u], vk = name_[in.b + 2u];
+    if (!(sval_[vf].isConst && sval_[vf].bits == toJSValue(f).bits)) {
+        loadValue(vf, RAX);
+        a_.movImm(RCX, toJSValue(f).bits);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, bad);
+    }
+    const bool has = f->rare()->native == tableHasNative();
+    loadValue(vo, RDI);
+    needObjV(vo, RDI, bad);
+    loadValue(vk, RSI);
+    a_.movImm(RDX, (std::uint64_t(tableClassOf(f->rare()->nativeData)) << 1) | (has ? 1u : 0u));
+    const std::vector<int> keep = ssaLiveRegs();
+    ssaSaveRegs(keep);
+    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaTableFind));
+    a_.callC(RAX);
+    ssaRestoreRegs(keep);
+    a_.movImm(RCX, JSValue::exception().bits);
+    a_.cmp(RAX, RCX);
+    a_.jcc(CE, bad);
+    // (A value the table holds, borrowed as a read of a property is.)
+    ssaDef(i, has ? std::uint8_t(kVBool | kVNotCell) : std::uint8_t(0));
+}
+
 /// `view.getFloat64(i, little)` and the others (`ssaViewCallee`): the callee checked, a DataView that does not follow its
 /// buffer's size, an index in it, the bytes read or written here. Anything else leaves.
 void Baseline::ssaViewCall(std::uint32_t i, JSFunction* f)
 {
     if (f->rare()->native == typedArraySetNative()) {
         ssaTypedSetCall(i, f);
+        return;
+    }
+    if (f->rare()->native == tableGetNative() || f->rare()->native == tableHasNative()) {
+        ssaTableCall(i, f);
         return;
     }
     const Ins& in = code_->code[i];

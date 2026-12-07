@@ -4455,6 +4455,7 @@ private:
     std::vector<JSFunction*> viewOf_;
     JSFunction* ssaViewCallee(std::uint32_t i);
     void ssaViewCall(std::uint32_t i, JSFunction* f);
+    void ssaTableCall(std::uint32_t i, JSFunction* f);
     void ssaTypedSetCall(std::uint32_t i, JSFunction* f);
     /// The most arguments of a Math.min or Math.max that is done in place.
     static constexpr std::uint32_t kMostMinMax = 8;

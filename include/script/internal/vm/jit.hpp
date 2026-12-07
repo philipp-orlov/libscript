@@ -82,6 +82,15 @@ JSObject* newTableObject(VM& vm, JSFunction* f);
 FastNative dataViewAccessNative() noexcept;
 /// `%TypedArray%.prototype.set`, which optimized code does in place between two arrays of bytes.
 FastNative typedArraySetNative() noexcept;
+/// `Map.prototype.get` and the `has` of Map and Set (and of the weak ones: data says which class, `tableClassOf`), which
+/// optimized code calls straight through `scriptVmSsaTableFind`.
+FastNative tableGetNative() noexcept;
+FastNative tableHasNative() noexcept;
+ObjClass tableClassOf(void* data) noexcept;
+/// For optimized code, which calls it with the registers it keeps saved: `self.get(key)` (bit 0 of `clsAndHas`: `has`,
+/// true or false) where self is a Map or Set of class `clsAndHas >> 1`; the value is borrowed from the table. Nothing is
+/// made or let go of. The bits of `JSValue::exception()` when that cannot be answered so.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self, std::uint64_t key, std::uint64_t clsAndHas);
 /// The getters of `DataView.prototype`: data 0 `buffer`, 1 `byteLength`, 2 `byteOffset`.
 FastNative dataViewGetterNative() noexcept;
 /// The getters of `%TypedArray%.prototype`: data 0 `length`, 1 `byteLength`, 2 `byteOffset`, 3 `buffer`.

@@ -984,6 +984,39 @@ void installCollections(VM& vm)
 
 }  // namespace bi
 
+FastNative tableGetNative() noexcept
+{
+    return bi::tableGet;
+}
+
+FastNative tableHasNative() noexcept
+{
+    return bi::tableHas;
+}
+
+ObjClass tableClassOf(void* data) noexcept
+{
+    return bi::kindOf(data).cls;
+}
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self, std::uint64_t key, std::uint64_t clsAndHas)
+{
+    const JSValue o = JSValue::raw(self), k = JSValue::raw(key);
+    const auto cls = ObjClass(clsAndHas >> 1);
+    if (!isObject(o) || asObject(o)->cls() != cls)
+        return JSValue::exception().bits;
+    bi::TableState* t = bi::tableOf(asObject(o));
+    // A string key is hashed here: one whose characters are still to be joined or widened would make something, which this
+    // call may not; and -0, which is 0 here, is left to the native.
+    if (!t || (isString(k) && !asString(k)->hash_ && (asString(k)->bits & (StringCell::kRope | StringCell::kLatin1))) ||
+        (k.isDouble() && k.asDouble() == 0))
+        return JSValue::exception().bits;
+    const bi::Entry_* e = t->find(k);
+    if (clsAndHas & 1)
+        return JSValue::boolean(e != nullptr).bits;
+    return e ? e->value.bits : JSValue::undefined().bits;  // (borrowed: the table holds it)
+}
+
 JSObject* newTableObject(VM& vm, JSFunction* f)
 {
     const bi::Kind& k = bi::kindOf(f->rare()->nativeData);

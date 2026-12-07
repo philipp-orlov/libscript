@@ -201,6 +201,60 @@ TEST(burstMapGivesBack)
     CHECK(st.payloadMappedBytes - st.payloadRetainedBytes < (4u << 20));
 }
 
+TEST(burstJobsGiveBack)
+{
+    // Two million jobs queued at once, then a few: the queue, the zero-count table and the rest go back (L7).
+    Context ctx(vmOptions());
+    Value fn = ctx.eval("(function (n) { var s = 0; for (var i = 0; i < n; i++) Promise.resolve(i).then(function (v) { s += v; });"
+                        " return n; })",
+                        "<burst>", Language::JavaScript);
+    for (int i = 0; i < 3; ++i) {
+        (void)fn.call({Value(1000.0)});
+        ctx.runJobs();
+        ctx.collectGarbage();
+    }
+    const Context::Stats before = ctx.stats();
+    (void)fn.call({Value(2000000.0)});
+    ctx.runJobs();
+    const Context::Stats peak = ctx.stats();
+    for (int i = 0; i < 2; ++i) {
+        (void)fn.call({Value(1000.0)});
+        ctx.runJobs();
+        ctx.collectGarbage();
+    }
+    const Context::Stats after = ctx.stats();
+    std::printf("  reserved %llu -> peak %llu -> %llu; tables %llu -> %llu -> %llu\n", (unsigned long long)before.reservedBytes,
+                (unsigned long long)peak.reservedBytes, (unsigned long long)after.reservedBytes,
+                (unsigned long long)before.tableBytes, (unsigned long long)peak.tableBytes, (unsigned long long)after.tableBytes);
+    CHECK(after.reservedBytes <= before.reservedBytes + (1u << 20));
+    CHECK(after.tableBytes <= before.tableBytes + (64u << 10));
+}
+
+TEST(aStringBuiltByAppendKeepsLittleSlack)
+{
+    // 10 MiB units built by +=, then kept: the buffer grows by half above 64 KiB, so it holds at most half again (L12).
+    Context ctx(vmOptions());
+    const std::uint64_t before = ctx.stats().heapBytes;
+    ctx.eval("globalThis.kept = (function () { var s = ''; for (var i = 0; i < 1000000; i++) s += 'abcdefghij'; return s; })();",
+             "<append>", Language::JavaScript);
+    ctx.collectGarbage();
+    const std::uint64_t held = ctx.stats().heapBytes - before, text = 10000000ull * 2;
+    std::printf("  held %llu for %llu bytes of text\n", (unsigned long long)held, (unsigned long long)text);
+    CHECK(held <= text + text / 2 + (1u << 20));
+    CHECK_EQ(ctx.eval("kept.length").toDouble(), 10000000.0);
+
+    // The same on a global (no register to append in): it used to be a rope of a cell per piece, 64 bytes for 20.
+    const std::uint64_t before2 = ctx.stats().heapBytes;
+    ctx.eval("var g = ''; for (var i = 0; i < 1000000; i++) g += 'abcdefghij'; globalThis.kept2 = g; g = null;", "<append2>",
+             Language::JavaScript);
+    ctx.collectGarbage();
+    const std::uint64_t held2 = ctx.stats().heapBytes - before2;
+    std::printf("  held %llu on a global\n", (unsigned long long)held2);
+    CHECK(held2 <= text + text / 2 + (1u << 20));
+    CHECK(ctx.stats().liveStrings < 10000);
+    CHECK_EQ(ctx.eval("kept2 === kept").toBool(), true);
+}
+
 TEST(burstArrayGivesBack)
 {
     Context ctx(vmOptions());

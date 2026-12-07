@@ -692,6 +692,13 @@ namespace {
 /// Where a string that more than one may hold starts to grow in a shared buffer: short of it, a copy costs less.
 constexpr std::size_t kSharedLength = 256;
 
+/// The room of an append buffer for `length` units: twice that while small, half again above 64 KiB, so that a string
+/// kept after it is built holds less slack and the pool's freed blocks can be used again (2x never fits the next one).
+inline std::size_t appendRoom(std::size_t length) noexcept
+{
+    return length < (std::size_t(32) << 10) ? length * 2 : length + length / 2;
+}
+
 /// `s += tail` in a deferred frame, which cannot tell whether one register holds `s`: the characters go into a buffer
 /// that only slices show, past the slice that ends where the buffer's written part does (`StringCell::kAppendable`).
 /// The register gets a new slice; `s` stays what it was.
@@ -707,8 +714,8 @@ bool appendShared(VM& vm, JSValue& slot, StringCell* s, StringView tail, std::si
         base->length = std::uint32_t(length);
         slice = vm.ctx.newCellSized<StringCell>(StringCell::kRopeBytes, base, base->mutableChars(), std::uint32_t(length));
     } else if (length >= kSharedLength) {
-        vm.ctx.reserve(length * 2 * sizeof(Char));
-        base = vm.ctx.newStringRoom(s->text(), tail, length * 2);
+        vm.ctx.reserve(appendRoom(length) * sizeof(Char));
+        base = vm.ctx.newStringRoom(s->text(), tail, appendRoom(length));
         base->bits |= StringCell::kAppendable;
         slice = vm.ctx.newCellSized<StringCell>(StringCell::kRopeBytes, base, base->mutableChars(), std::uint32_t(length));
         detail::decRef(base);  // the slice holds it
@@ -721,6 +728,31 @@ bool appendShared(VM& vm, JSValue& slot, StringCell* s, StringView tail, std::si
 }
 
 }  // namespace
+
+JSValue appendShort(VM& vm, StringCell* s, StringView tail)
+{
+    const std::size_t length = std::size_t(s->length) + tail.size();
+    if (length > 0xFFFFFFF0u)
+        return JSValue::hole();
+    StringCell* base = s->whole();
+    const bool atEnd = base != s && (base->bits & StringCell::kAppendable) && s->text().data() == base->mutableChars() &&
+                       s->length == base->length;
+    if (atEnd && base->capacity() >= length) {
+        std::memmove(base->mutableChars() + base->length, tail.data(), tail.size() * sizeof(Char));
+        base->length = std::uint32_t(length);
+        return JSValue::cell(vm.ctx.newCellSized<StringCell>(StringCell::kRopeBytes, base, base->mutableChars(), std::uint32_t(length)));
+    }
+    // A rope (not a huge one: joining one of those for a character is what ropes are there to avoid), or a buffer that is
+    // full: a new buffer with room.
+    if (length < kSharedLength || !(atEnd || (s->isRope() && s->length <= kJoinedToAppend)))
+        return JSValue::hole();
+    vm.ctx.reserve(appendRoom(length) * sizeof(Char));
+    base = vm.ctx.newStringRoom(s->text(), tail, appendRoom(length));
+    base->bits |= StringCell::kAppendable;
+    StringCell* slice = vm.ctx.newCellSized<StringCell>(StringCell::kRopeBytes, base, base->mutableChars(), std::uint32_t(length));
+    detail::decRef(base);  // the slice holds it
+    return JSValue::cell(slice);
+}
 
 bool appendInPlace(VM& vm, JSValue& slot, JSValue y, bool owned)
 {
@@ -766,8 +798,8 @@ bool appendInPlace(VM& vm, JSValue& slot, JSValue y, bool owned)
             return appendShared(vm, slot, s, tail, length);
         if (length < 32)
             return false;
-        vm.ctx.reserve(length * 2 * sizeof(Char));
-        StringCell* grown = vm.ctx.newStringRoom(s->text(), tail, length * 2);
+        vm.ctx.reserve(appendRoom(length) * sizeof(Char));
+        StringCell* grown = vm.ctx.newStringRoom(s->text(), tail, appendRoom(length));
         grown->bits |= StringCell::kSole;
         slot = JSValue::cell(grown);
         vm.releaseDeferred(slot);  // a register holds it without a count
@@ -783,8 +815,8 @@ bool appendInPlace(VM& vm, JSValue& slot, JSValue y, bool owned)
         return true;
     }
     if (length >= 32) {
-        vm.ctx.reserve(length * 2 * sizeof(Char));
-        StringCell* grown = vm.ctx.newStringRoom(s->text(), tail, length * 2);
+        vm.ctx.reserve(appendRoom(length) * sizeof(Char));
+        StringCell* grown = vm.ctx.newStringRoom(s->text(), tail, appendRoom(length));
         const JSValue old = slot;
         slot = JSValue::cell(grown);
         release(old);

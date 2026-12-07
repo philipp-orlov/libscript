@@ -141,6 +141,11 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b)
         }
         return fromValue(vm, vm.ctx.fresh(x->text(), y->text()));  // not interned: what is made is rarely asked for again
     }
+    if (y->length <= 64 && !y->isRope()) {
+        const JSValue appended = appendShort(vm, x, y->text());
+        if (!appended.isHole())
+            return appended;
+    }
     return fromValue(vm, vm.ctx.concat(x, y));
 }
 

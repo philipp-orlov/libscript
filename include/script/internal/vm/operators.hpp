@@ -71,12 +71,17 @@ bool looseEquals(VM& vm, JSValue a, JSValue b, bool* ok);
 
 /// `a + b`.
 JSValue add(VM& vm, JSValue a, JSValue b);
+/// `x ** y` of two numbers.
+double power(double x, double y) noexcept;
 /// `slot += y` where `slot` holds a string that nothing else refers to: the characters go on the end of the same cell
 /// when it has room, and a longer cell with room to spare replaces it otherwise, so that a loop that appends takes linear
 /// time. False when it does not apply and the general `add` must do it.
-/// `x ** y` of two numbers.
-double power(double x, double y) noexcept;
 bool appendInPlace(VM& vm, JSValue& slot, JSValue y, bool owned);
+/// `s + tail` for a short tail, where `s` is a rope or a slice that ends where its shared append buffer is written: the
+/// characters go into that buffer (made from `s` the first time), and the result is a slice of it (owned). A string
+/// built by `+=` somewhere that is no register (a global, a property) then holds one buffer with some room, not a cell
+/// per piece. The hole when it does not apply.
+JSValue appendShort(VM& vm, StringCell* s, StringView tail);
 /// The arithmetic and bitwise operators: `op` is one of Sub..UShr (and Exp).
 JSValue arithmetic(VM& vm, Op op, JSValue a, JSValue b);
 /// `a < b` and friends: `op` is Lt, Le, Gt or Ge. 0 or 1, or -1 with an exception pending.

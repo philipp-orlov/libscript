@@ -1965,6 +1965,13 @@ std::uint16_t Compiler::objectLit(const Node& n, int dst)
     const std::uint16_t t = temp();
     // Room for the literal's properties, an odd count so that the cell is a multiple of 16 bytes (4.4).
     std::uint32_t inlineSlots = std::max<std::size_t>(3, n.list.size());
+    // A spread brings properties the literal does not name: room for a few of them too, so that what follows is not
+    // written out of line.
+    for (const dyn::NodePtr& p : n.list)
+        if (p->propKind == PropKind::Spread) {
+            inlineSlots = std::max<std::uint32_t>(inlineSlots, 7);
+            break;
+        }
     inlineSlots = std::min<std::uint32_t>(inlineSlots | 1u, 15);
     emit(Op::NewObject, t, inlineSlots);
     for (const dyn::NodePtr& p : n.list) {

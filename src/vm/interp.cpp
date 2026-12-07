@@ -1383,6 +1383,10 @@ bool copyOwnProperties(VM& vm, JSObject* target, JSValue source, JSArray* exclud
         retain(v);
         target->putOwn(vm, k, v, attr::kDefault);
     };
+    // A plain object (no proxy, no string) of data properties into an empty one: the slots and the names in one go
+    // (`takeAllFrom` looks at the classes and the attributes itself).
+    if (!excluded && isObject(source) && target->takeAllFrom(vm, asObject(source)))
+        return true;
     if (isObject(source) && asObject(source)->cls() == ObjClass::String)
         source = unwrapped(source, ObjClass::String);
     if (isObject(source)) {
@@ -1413,8 +1417,6 @@ bool copyOwnProperties(VM& vm, JSObject* target, JSValue source, JSArray* exclud
             }
             return true;
         }
-        if (!excluded && target->takeAllFrom(vm, o))
-            return true;
         if (hasElems(o)) {
             auto* a = static_cast<JSArray*>(o);
             for (std::uint32_t i = 0; i < a->length; ++i) {
@@ -1425,7 +1427,7 @@ bool copyOwnProperties(VM& vm, JSObject* target, JSValue source, JSArray* exclud
                 release(JSValue::cell(k));
             }
         }
-        std::vector<std::pair<Key, JSValue>> props;
+        Vec<std::pair<Key, JSValue>> props;
         o->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue v) {
             if ((attrs & attr::kEnumerable) && !(attrs & attr::kAccessor))
                 props.push_back({k, v});

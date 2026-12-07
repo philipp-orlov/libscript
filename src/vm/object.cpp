@@ -947,53 +947,49 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from)
         return false;
     if (count == 0)
         return true;
-    Key keys[kMost];
-    Shape* s = theirs;
-    for (std::uint32_t k = count; k > 0; --k, s = s->parent) {
-        if (s->attrs != attr::kDefault)
-            return false;
-        keys[k - 1] = s->key;
-    }
-    Shape* last = theirs;
-    if (s != mine) {
-        // Another tree (another number of slots in place, another prototype): the shape of the same names in this one.
-        last = vm.takenFrom == theirs->id && vm.takenRoot == mine->id ? vm.shapeById(vm.takenTo) : nullptr;
-        if (last && (last->count != count || last->isDictionary()))
-            last = nullptr;
-        for (std::uint32_t k = count; last && k > 0; --k) {
-            Shape* const up = last->parent;
-            if (last->key != keys[k - 1] || last->attrs != attr::kDefault || (k == 1 && up != mine))
-                last = nullptr;
-            else if (k > 1)
-                last = up;
+    Shape* last;
+    if (vm.takenFrom == theirs->id && vm.takenRoot == mine->id) {
+        // The pair of the last time: the shapes of ids that are alive do not change (`releaseShapeId` forgets the pair).
+        last = vm.shapeById(vm.takenTo);
+    } else {
+        Key keys[kMost];
+        Shape* s = theirs;
+        for (std::uint32_t k = count; k > 0; --k, s = s->parent) {
+            if (s->attrs != attr::kDefault)
+                return false;
+            keys[k - 1] = s->key;
         }
-        if (last) {
-            last = vm.shapeById(vm.takenTo);
-        } else {
+        last = theirs;
+        if (s != mine) {
+            // Another tree (another number of slots in place, another prototype): the shape of the same names in this one.
             last = mine;
             for (std::uint32_t k = 0; k < count && last; ++k)
                 last = last->after(vm, keys[k], attr::kDefault);
-            if (!last)
+            if (!last || last->isDictionary())
                 return false;
-            vm.takenFrom = theirs->id;
-            vm.takenRoot = mine->id;
-            vm.takenTo = last->id;
+            if (count > h.aux && !isProto()) {
+                // Past the slots in place: `new` gives the next objects of this tree more, as `addProperty` sees to.
+                const std::uint8_t hint = count <= 8 ? 8 : count <= 16 ? 16 : 24;
+                if (mine->base && mine->base->slotHint < hint)
+                    mine->base->slotHint = hint;
+            }
         }
-        if (count > h.aux && !isProto()) {
-            // Past the slots in place: `new` gives the next objects of this tree more, as `addProperty` sees to.
-            const std::uint8_t hint = count <= 8 ? 8 : count <= 16 ? 16 : 24;
-            if (mine->base && mine->base->slotHint < hint)
-                mine->base->slotHint = hint;
-        }
+        vm.takenFrom = theirs->id;
+        vm.takenRoot = mine->id;
+        vm.takenTo = last->id;
     }
-    vm.makeOldIfYoung(this);
-    if (count > h.aux)
-        reserveSlot(vm, count - 1);
-    for (std::uint32_t i = 0; i < count; ++i) {
-        const JSValue v = *from->slotAt(i);
-        retain(v);
-        *slotAt(i) = v;
+    // A young object whose slots in place take them all stays young: it holds no counts, as a store of compiled code
+    // into it counts nothing (docs/vm-core.md, "Young cells").
+    const bool young = count <= h.aux && vm.youngHeader(headerOf(reinterpret_cast<CellPtr>(this)));
+    if (!young) {
+        vm.makeOldIfYoung(this);
+        if (count > h.aux)
+            reserveSlot(vm, count - 1);
+        for (std::uint32_t i = 0; i < count; ++i)
+            retain(*from->slotAt(i));
     }
+    for (std::uint32_t i = 0; i < count; ++i)
+        *slotAt(i) = *from->slotAt(i);
     h.shape = last->id;
     return true;
 }

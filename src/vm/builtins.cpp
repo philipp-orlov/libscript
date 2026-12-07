@@ -3667,8 +3667,6 @@ NATIVE(jsonStringify)
     return fromValue(vm, vm.ctx.fresh(text));
 }
 
-/// JSON text read from UTF-16 units, or from bytes: Latin-1 (each byte a unit), or UTF-8 (`utf8`: bytes of 0x80 and up
-/// are transcoded where a string has them, and are a syntax error anywhere else).
 /// Bytes to read (no `char_traits` of unsigned bytes is standard).
 struct JsonBytes
 {
@@ -3678,6 +3676,9 @@ struct JsonBytes
     std::size_t size() const noexcept { return n; }
     std::uint8_t operator[](std::size_t k) const noexcept { return p[k]; }
 };
+
+/// JSON text read from UTF-16 units, or from bytes: Latin-1 (each byte a unit), or UTF-8 (`utf8`: bytes of 0x80 and up
+/// are transcoded where a string has them, and are a syntax error anywhere else).
 
 template <class Ch>
 struct JsonReaderOf

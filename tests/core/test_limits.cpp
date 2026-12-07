@@ -493,4 +493,26 @@ TEST(arrayMethodsSurviveCallbacksThatShrinkTheArray)
                  .toString(),
              std::string("1,2,3"));
 }
+
+TEST(objectSpreadKeepsWhatItCopies)
+{
+    Context ctx;
+    // A spread into a young object takes the slots without counts: what it holds must outlive the object it came from.
+    CHECK_EQ(ctx.eval("function make(i) { var o = { a: { v: i }, b: 'x' + i, c: [i] }; return { ...o, d: i }; }"
+                      "var keep = [], s = 0;"
+                      "for (var i = 0; i < 50000; i++) { var q = make(i); if (i % 1000 === 0) keep.push(q); s += q.a.v + q.c[0] + q.d; }"
+                      "var bad = 0;"
+                      "for (var j = 0; j < keep.length; j++) { var k = keep[j], n = j * 1000;"
+                      "  if (k.a.v !== n || k.b !== 'x' + n || k.c[0] !== n || k.d !== n) bad++; }"
+                      "s + ':' + keep.length + ':' + bad",
+                      "spread.js")
+                 .toString(),
+             std::string("3749925000:50:0"));
+    CHECK_EQ(ctx.eval("var g = { get z() { return 9; } }, h = Object.defineProperty({ p: 1 }, 'q', { value: 2 });"
+                      "var o = { x: 1 }; o[5] = 'e';"
+                      "JSON.stringify([{ ...g }, { ...h }, { ...o, y: 2 }, { ...'hi', ...[7, 8], ...null }])",
+                      "spreadKinds.js")
+                 .toString(),
+             std::string("[{\"z\":9},{\"p\":1},{\"5\":\"e\",\"x\":1,\"y\":2},{\"0\":7,\"1\":8}]"));
+}
 #endif

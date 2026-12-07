@@ -1463,9 +1463,20 @@ struct GenState : NativeState
     std::uint32_t count = 0;
     JSValue* regs() noexcept { return reinterpret_cast<JSValue*>(this + 1); }
     const JSValue* regs() const noexcept { return reinterpret_cast<const JSValue*>(this + 1); }
-    static void* operator new(std::size_t size, std::uint32_t registers) { return ::operator new(size + std::size_t(registers) * sizeof(JSValue)); }
-    static void operator delete(void* p) { ::operator delete(p); }
-    static void operator delete(void* p, std::uint32_t) { ::operator delete(p); }
+    // From the payload pool, its size in the 16 bytes before it (a plain `delete` is not told the registers' room).
+    static void* operator new(std::size_t size, std::uint32_t registers)
+    {
+        const std::size_t bytes = 16 + size + std::size_t(registers) * sizeof(JSValue);
+        char* block = PoolAlloc<char>().allocate(bytes);
+        *reinterpret_cast<std::size_t*>(block) = bytes;
+        return block + 16;
+    }
+    static void operator delete(void* p) noexcept
+    {
+        char* block = static_cast<char*>(p) - 16;
+        PoolAlloc<char>().deallocate(block, *reinterpret_cast<std::size_t*>(block));
+    }
+    static void operator delete(void* p, std::uint32_t) noexcept { operator delete(p); }
     /// Keep the live registers `R` of the frame, which stops before instruction `pc` of `code`; the registers are undefined then.
     template <bool Def>
     void suspend(const CodeBlock* code, JSValue* R, std::uint32_t pc) noexcept

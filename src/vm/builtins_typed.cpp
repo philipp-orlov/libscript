@@ -583,7 +583,7 @@ struct Base64Options
 /// FromBase64: what it decodes, how far it read, and whether what it read was acceptable.
 struct Decoded
 {
-    std::vector<std::uint8_t> bytes;
+    Vec<std::uint8_t> bytes;
     std::size_t read = 0;
     bool bad = false;
 };

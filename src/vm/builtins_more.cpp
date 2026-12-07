@@ -309,7 +309,7 @@ NATIVE(objectDefineProperties)
         Key key;
         PropDesc desc;
     };
-    std::vector<Pending> pending;
+    Vec<Pending> pending;
     for (Handle& k : keys) {
         Key key = static_cast<Key>(k.get().asCell());
         PropDesc own;
@@ -417,7 +417,7 @@ NATIVE(objectExtensibility)
         return v;
     }
     o->materialize(vm);
-    std::vector<Key> keys;
+    Vec<Key> keys;
     o->forEachOwn(vm, [&](Key k, std::uint8_t, JSValue) { keys.push_back(k); });
     if (hasElems(o))
         static_cast<JSArray*>(o)->vals();
@@ -625,9 +625,9 @@ bool listFromArrayLike(VM& vm, JSValue list, Vec<Handle>& out)
 
 namespace {
 
-std::vector<JSValue> raw(const Vec<Handle>& hs)
+Vec<JSValue> raw(const Vec<Handle>& hs)
 {
-    std::vector<JSValue> v;
+    Vec<JSValue> v;
     for (const Handle& h : hs)
         v.push_back(h.get());
     return v;
@@ -641,7 +641,7 @@ NATIVE(reflectApply)
     Vec<Handle> list;
     if (!listFromArrayLike(vm, arg(args, argc, 2), list))
         return JSValue::exception();
-    std::vector<JSValue> values = raw(list);
+    Vec<JSValue> values = raw(list);
     return vm.call(arg(args, argc, 0), arg(args, argc, 1), values.data(), std::uint32_t(values.size()));
 }
 
@@ -664,7 +664,7 @@ NATIVE(reflectConstruct)
     Vec<Handle> list;
     if (!listFromArrayLike(vm, arg(args, argc, 1), list))
         return JSValue::exception();
-    std::vector<JSValue> values = raw(list);
+    Vec<JSValue> values = raw(list);
     return vm.construct(arg(args, argc, 0), values.data(), std::uint32_t(values.size()), target);
 }
 

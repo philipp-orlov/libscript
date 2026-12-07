@@ -449,8 +449,8 @@ JSValue forInKeysNow(VM& vm, JSValue value)
     Handle keep = Handle::adopt(toJSValue(result));
     // The names of the objects above the one being looked at, enumerable or not: a name an earlier object has hides the
     // same name of a later one. The names of one object are all different, so it is compared with the earlier ones only.
-    std::vector<Key> earlier;
-    std::unordered_set<Key> earlierSet;  // made when there are many and one is asked about
+    Vec<Key> earlier;
+    std::unordered_set<Key, std::hash<Key>, std::equal_to<Key>, PoolAlloc<Key>> earlierSet;  // made when there are many and one is asked about
     std::size_t inSet = 0;
     auto seenBefore = [&](Key k) {
         if (earlier.size() <= 16)
@@ -459,11 +459,13 @@ JSValue forInKeysNow(VM& vm, JSValue value)
             earlierSet.insert(earlier[inSet]);
         return earlierSet.count(k) != 0;
     };
-    auto remember = [&](const std::vector<Key>& level) { earlier.insert(earlier.end(), level.begin(), level.end()); };
+    auto remember = [&](const Vec<Key>& level) { earlier.insert(earlier.end(), level.begin(), level.end()); };
     auto add = [&](Key k) {
         retain(JSValue::cell(k));
         result->append(vm, JSValue::cell(k));
     };
+    Vec<std::uint32_t> indexes;  // (of the object being looked at; their room is kept from one to the next)
+    Vec<Key> named, level;
     auto visit = [&](JSObject* o) {
         if (!o->proto(vm) && !hasElems(o) && o->cls() != ObjClass::TypedArray && !o->isDictionary(vm)) {
             // The last object of the chain, with no enumerable name of its own (Object.prototype, usually): nothing to
@@ -474,8 +476,9 @@ JSValue forInKeysNow(VM& vm, JSValue value)
             if (!any && !(o->cls() == ObjClass::Function && (static_cast<JSFunction*>(o)->flags & JSFunction::kLazyProps)))
                 return;
         }
-        std::vector<std::uint32_t> indexes;
-        std::vector<Key> named, level;
+        indexes.clear();
+        named.clear();
+        level.clear();
         if (hasElems(o)) {
             auto* a = static_cast<JSArray*>(o);
             for (std::uint32_t i = 0; i < a->length; ++i)
@@ -560,7 +563,7 @@ JSValue forInKeysNow(VM& vm, JSValue value)
                 Vec<Handle> names;
                 if (!bi::objOwnKeysFiltered(vm, o, true, false, true, names))
                     return JSValue::exception();
-                std::vector<Key> level;
+                level.clear();
                 for (Handle& name : names) {
                     const Key k = static_cast<Key>(name.get().asCell());
                     if (!seenBefore(k))

@@ -64,6 +64,13 @@ struct Reaction
     bool set = false;
 };
 
+/// The reactions of a promise after its first: the list and its room from the payload pool, not the general allocator.
+struct MoreReactions : Vec<Reaction>
+{
+    static void* operator new(std::size_t bytes) { return payload_cache::take(bytes); }
+    static void operator delete(void* p, std::size_t bytes) noexcept { payload_cache::give(p, bytes); }
+};
+
 struct PromiseData : NativeState
 {
     enum State : std::uint8_t { Pending, Fulfilled, Rejected };
@@ -75,7 +82,7 @@ struct PromiseData : NativeState
     std::uint32_t pairsUsed = 0;
     JSValue result = JSValue::undefined();
     Reaction first;  ///< most promises have one; the ones after it are in `more`
-    std::vector<Reaction>* more = nullptr;  ///< made for the second reaction; gone when they run
+    MoreReactions* more = nullptr;  ///< made for the second reaction; gone when they run
     /// The async context of the reaction that settles this promise (the `then` that made it, or the last `await` of
     /// the async function it is the result of), owned; set only once a host has set a context (`asyncContextUsed`).
     /// Here rather than in the reaction: the cell has room, and the reaction stays small.
@@ -86,7 +93,7 @@ struct PromiseData : NativeState
         r.set = true;
         if (first.set) {
             if (!more)
-                more = new std::vector<Reaction>();
+                more = new MoreReactions();
             more->push_back(std::move(r));
         } else
             first = std::move(r);
@@ -212,7 +219,7 @@ void settle(VM& vm, JSValue promise, PromiseData::State state, JSValue value)
         return;
     }
     const Reaction first = std::move(d->first);
-    const std::unique_ptr<std::vector<Reaction>> more(d->more);
+    const std::unique_ptr<MoreReactions> more(d->more);
     d->more = nullptr;
     d->first = Reaction();
     auto run = [&](const Reaction& r) {

@@ -882,7 +882,7 @@ NATIVE(objectFreeze)
     o->h.flags |= cellflags::kFrozen | cellflags::kNotExtensible;
     if (hasElems(o))
         static_cast<JSArray*>(o)->packed = 0;
-    std::vector<Key> keys;
+    Vec<Key> keys;
     o->forEachOwn(vm, [&](Key k, std::uint8_t, JSValue) {
         if (k->kind != detail::CellKind::Symbol || !static_cast<dyn::SymbolCell*>(k)->isPrivate)
             keys.push_back(k);
@@ -1913,7 +1913,7 @@ NATIVE(arrayCopyWithinImpl)
         return JSValue::exception();
     const std::int64_t count = std::min(end - from, len - to);
     if (count > 0) {
-        std::vector<JSValue> slice;
+        Vec<JSValue> slice;
         for (std::int64_t i = 0; i < count; ++i) {
             const JSValue v = a->at(std::uint32_t(from + i));
             retain(v);

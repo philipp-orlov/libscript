@@ -299,7 +299,7 @@ struct Bounds
 {
     static constexpr std::size_t kInline = 20;  // a match with up to nine groups needs no allocation
     std::int32_t small[kInline];
-    std::vector<std::int32_t> big;
+    Vec<std::int32_t> big;
     std::size_t n = 0;
     std::size_t size() const { return n; }
     std::int32_t* data() { return big.empty() ? small : big.data(); }
@@ -1346,7 +1346,7 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
         };
         constexpr std::size_t kFew = 16;
         Span few[kFew];
-        std::vector<Span> more;
+        Vec<Span> more;
         std::size_t count = 0, total = s.size();
         Bounds lastMatch;
         regex::Matcher& matcher = scratch();
@@ -1396,7 +1396,7 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
     const std::size_t groups = d->program().groups, width = 2 * groups;
     constexpr std::size_t kFew = 40;
     std::int32_t few[kFew];
-    std::vector<std::int32_t> more;
+    Vec<std::int32_t> more;
     std::size_t count = 0;
     regex::Matcher& matcher = scratch();
     for (;;) {
@@ -1435,7 +1435,7 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
     Handle fewHeld[kFewArgs];
     JSValue fewRaw[kFewArgs];
     Vec<Handle> moreHeld;
-    std::vector<JSValue> moreRaw;
+    Vec<JSValue> moreRaw;
     const std::size_t argCount = groups + 2 + (named ? 1 : 0);
     if (functional && argCount > kFewArgs) {
         moreHeld.resize(argCount);
@@ -1550,7 +1550,7 @@ JSValue genericReplace(VM& vm, JSValue rx, JSValue S, JSValue replaceValue, bool
             return named.get();
         String replacement;
         if (functional) {
-            std::vector<JSValue> callArgs;
+            Vec<JSValue> callArgs;
             callArgs.push_back(matched.get());
             for (const Handle& c : captures)
                 callArgs.push_back(c.get());

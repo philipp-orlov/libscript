@@ -70,6 +70,15 @@ FastNative numberIsNative() noexcept;
 FastNative objectIsNative() noexcept;
 /// `Array.isArray`: compiled code answers it itself (it is no leaf: a revoked proxy throws).
 FastNative arrayIsArrayNative() noexcept;
+/// `Math.pow`, `Math.atan2`, `Math.hypot`: of two numbers, compiled code works them out itself (no leaves: they convert
+/// what is not a number, which may run script).
+FastNative mathPowNative() noexcept;
+FastNative mathAtan2Native() noexcept;
+FastNative mathHypotNative() noexcept;
+/// `Math.atan2` of two doubles, for compiled code.
+SCRIPT_JIT_ABI double mathAtan2Of(double y, double x) noexcept;
+/// `Math.hypot` of two doubles, for compiled code.
+SCRIPT_JIT_ABI double mathHypotOf(double x, double y) noexcept;
 /// The functions of `Math` the SSA tier does itself (`Unary`: any other of one double).
 enum class MathOp : std::uint8_t { None, Unary, Floor, Ceil, Trunc, Round, Sqrt, Abs, Fround, Min, Max, Imul };
 MathOp mathOp(FastNative native, const void* data) noexcept;

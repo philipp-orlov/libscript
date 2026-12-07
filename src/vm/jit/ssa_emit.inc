@@ -4170,7 +4170,9 @@ JSFunction* Baseline::ssaLeafCallee(std::uint32_t i, std::uint32_t callee)
             return nullptr;
         auto* f = static_cast<JSFunction*>(asObject(v));
         return (f->flags & JSFunction::kNative) && f->rare() && f->rare()->boundTarget.isUndefined() &&
-                       ((f->flags & JSFunction::kLeaf) || f->rare()->native == arrayIsArrayNative())
+                       ((f->flags & JSFunction::kLeaf) || f->rare()->native == arrayIsArrayNative() ||
+                        (in.c == 2 && (f->rare()->native == mathPowNative() || f->rare()->native == mathAtan2Native() ||
+                                       f->rare()->native == mathHypotNative())))
                    ? f
                    : nullptr;
     };
@@ -4280,6 +4282,32 @@ void Baseline::ssaLeafCall(std::uint32_t i, JSFunction* f)
         a_.movImm(RAX, JSValue::boolean(false).bits);
         a_.bind(done);
         ssaDef(i, kVBool | kVNotCell);
+        return;
+    }
+    if (nat == mathPowNative() || nat == mathAtan2Native() || nat == mathHypotNative()) {
+        // Two numbers (anything else leaves: converting it may run script), by the C function of each, with the live
+        // registers kept.
+        loadF64(a0, 0, &bad);
+        loadF64(name_[in.b + 3u], 1, &bad);
+        {
+            const std::vector<int> keep = ssaLiveRegs();
+            ssaSaveRegs(keep);
+            a_.movImm(RAX, nat == mathPowNative()     ? reinterpret_cast<std::uint64_t>(&scriptVmJitPower)
+                           : nat == mathAtan2Native() ? reinterpret_cast<std::uint64_t>(&mathAtan2Of)
+                                                      : reinterpret_cast<std::uint64_t>(&mathHypotOf));
+            a_.callC(RAX);
+            ssaRestoreRegs(keep);
+        }
+        const std::uint32_t def = ssa_->defBase[i];
+        if (sval_[def].rep == kRepF64) {
+            ssaDefF64(i, 0);
+        } else if (sval_[def].rep == kRepI32) {
+            exactInt32(RAX, 0, bad);
+            ssaDefI32(i);
+        } else {
+            boxNumber0();
+            ssaDef(i, kVNotCell);
+        }
         return;
     }
     if (nat == arrayIsArrayNative()) {

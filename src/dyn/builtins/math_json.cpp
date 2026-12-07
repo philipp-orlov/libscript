@@ -10,6 +10,7 @@
 #include <ctime>
 #include <limits>
 #include <random>
+#include <vector>
 
 #include "script/internal/dyn/bigint.hpp"
 #include "script/internal/dyn/builtins.hpp"
@@ -247,13 +248,36 @@ void installMath(Runtime& rt)
         return Value(double(std::int32_t(a * b)));
     }, 2);
     rt.method(math, "hypot", [](CallInfo& ci) {
+        // Every argument converted first; an infinity wins over a NaN; each magnitude over the greatest, the squares
+        // summed with Kahan's compensation, so that nothing overflows or underflows on the way.
         Runtime& rt2 = rtOf(ci);
-        double sum = 0;
+        std::vector<double> mag;
+        mag.reserve(ci.args().size());
+        double max = 0;
+        bool nan = false;
         for (const Value& v : ci.args()) {
             const double d = toNumber(rt2, v);
-            sum += d * d;
+            mag.push_back(std::fabs(d));
+            if (d != d)
+                nan = true;
+            else if (mag.back() > max)
+                max = mag.back();
         }
-        return Value(std::sqrt(sum));
+        if (max == HUGE_VAL)
+            return Value(max);
+        if (nan)
+            return Value(std::numeric_limits<double>::quiet_NaN());
+        if (max == 0)
+            return Value(0.0);
+        double sum = 0, compensation = 0;
+        for (const double m : mag) {
+            const double q = m / max;
+            const double summand = q * q - compensation;
+            const double next = sum + summand;
+            compensation = (next - sum) - summand;
+            sum = next;
+        }
+        return Value(std::sqrt(sum) * max);
     }, 2);
     rt.methodFast(math, "max", [](Runtime& rt2, const Value&, const Value* args, std::size_t argc) {
         double best = -std::numeric_limits<double>::infinity();

@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 
 #include "base/hash.hpp"
 #include "base/number.hpp"
@@ -4601,17 +4602,48 @@ NATIVE(mathRandom)
     return JSValue::boxDouble(double(state >> 11) / 9007199254740992.0);
 }
 
+/// The square root of the sum of the squares of `n` magnitudes (none NaN), without overflow or underflow on the way: each
+/// one over the greatest, the squares summed with Kahan's compensation, the root scaled back (as engines do).
+double hypotOf(const double* mag, std::uint32_t n, double max) noexcept
+{
+    if (max == HUGE_VAL || max == 0)
+        return max;
+    double sum = 0, compensation = 0;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const double q = mag[i] / max;
+        const double summand = q * q - compensation;
+        const double next = sum + summand;
+        compensation = (next - sum) - summand;
+        sum = next;
+    }
+    return std::sqrt(sum) * max;
+}
+
 NATIVE(mathHypot)
 {
     UNUSED();
-    double sum = 0;
+    // Every argument converted first; an infinity wins over a NaN.
+    constexpr std::uint32_t kInline = 16;
+    double inlineMag[kInline];
+    std::unique_ptr<double[]> heapMag(argc > kInline ? new double[argc] : nullptr);
+    double* mag = argc > kInline ? heapMag.get() : inlineMag;
+    double max = 0;
+    bool nan = false;
     for (std::uint32_t i = 0; i < argc; ++i) {
         double d;
         if (!toNumber(vm, args[i], &d))
             return JSValue::exception();
-        sum += d * d;
+        mag[i] = std::fabs(d);
+        if (d != d)
+            nan = true;
+        else if (mag[i] > max)
+            max = mag[i];
     }
-    return JSValue::boxNumber(std::sqrt(sum));
+    if (max == HUGE_VAL)
+        return JSValue::boxNumber(max);
+    if (nan)
+        return JSValue::boxNumber(std::numeric_limits<double>::quiet_NaN());
+    return JSValue::boxNumber(hypotOf(mag, argc, max));
 }
 
 NATIVE(mathImul)
@@ -5089,6 +5121,36 @@ bool readPropertyDescriptor(VM& vm, JSObject* d, PropDesc* out)
 bool mathUnaryIsSqrt(const void* data) noexcept
 {
     return data == reinterpret_cast<const void*>(mathSqrt);
+}
+
+FastNative mathPowNative() noexcept
+{
+    return mathPow;
+}
+
+FastNative mathAtan2Native() noexcept
+{
+    return mathAtan2;
+}
+
+FastNative mathHypotNative() noexcept
+{
+    return mathHypot;
+}
+
+SCRIPT_JIT_ABI double mathAtan2Of(double y, double x) noexcept
+{
+    return std::atan2(y, x);
+}
+
+SCRIPT_JIT_ABI double mathHypotOf(double x, double y) noexcept
+{
+    const double mag[2] = {std::fabs(x), std::fabs(y)};
+    if (mag[0] == HUGE_VAL || mag[1] == HUGE_VAL)
+        return HUGE_VAL;
+    if (x != x || y != y)
+        return std::numeric_limits<double>::quiet_NaN();
+    return hypotOf(mag, 2, mag[0] > mag[1] ? mag[0] : mag[1]);
 }
 
 FastNative arrayIsArrayNative() noexcept

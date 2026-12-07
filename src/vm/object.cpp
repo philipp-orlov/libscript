@@ -674,7 +674,7 @@ void VM::boxWritten(Box* box) noexcept
 namespace {
 
 /// Writes, over each of `sites` in the code at `rx`, a jump to its exit.
-void patchSites(std::uint8_t* rx, const std::vector<std::pair<std::uint32_t, std::uint32_t>>& sites) noexcept
+void patchSites(std::uint8_t* rx, const Vec<std::pair<std::uint32_t, std::uint32_t>>& sites) noexcept
 {
     for (const auto& [at, to] : sites)
         jit::patchJump(rx + at, rx + to);

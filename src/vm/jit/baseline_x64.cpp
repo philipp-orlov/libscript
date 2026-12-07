@@ -599,7 +599,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t in
             for (const auto& [head, call] : code->tier2->inlined) {
                 if (head != index)
                     continue;
-                std::vector<std::uint32_t>& left = code->tier1->inlineLeft;
+                auto& left = code->tier1->inlineLeft;
                 auto e = std::find_if(left.begin(), left.end(), [&](std::uint32_t x) { return (x & 0xFFFFFFu) == call; });
                 if (e == left.end())
                     left.push_back(call | (1u << 24));
@@ -1928,8 +1928,8 @@ public:
         t->rx = span.rx;
         t->bytes = span.bytes;
         t->entry = t->ctorEntry = t->argsEntry = t->rx;
-        t->validities = std::move(validities_);
-        t->labels = std::move(offsets_);
+        t->validities.assign(validities_.begin(), validities_.end()); validities_.clear();
+        t->labels.assign(offsets_.begin(), offsets_.end()); offsets_.clear();
         t->labelAt = t->labels.data();
         return t;
     }
@@ -2889,7 +2889,7 @@ private:
     std::deque<Label> tickBack_;
     Label tailBase_, exitBase_, dispBase_, freeAll_, entryFail_;
     Label lazyExit_;                              ///< the SSA code's one routine for its ways out (`emitSsaTails`)
-    std::unique_ptr<std::uint64_t[]> exitBlock_;  ///< their records, the code's once it is made
+    Vec<std::uint64_t> exitBlock_;  ///< their records, the code's once it is made (moved: the buffer stays where it is)
     struct CounterStub
     {
         std::uint32_t index;

@@ -32,6 +32,9 @@ struct CodeSpan;
 /// What `compileTier1` makes. Owned by its code block.
 struct Tier1Code
 {
+    // One per compiled function, freed when its code is: from the payload pool, as are its tables (`Vec`).
+    static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
+    static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }
     std::uint8_t* rx = nullptr;               ///< where the code runs
     void* entry = nullptr;                    ///< the code for the first instruction
     void* ctorEntry = nullptr;                ///< the same for a frame `new` made: optimized code is not always made for those
@@ -39,13 +42,13 @@ struct Tier1Code
     /// frame slots: optimized code takes them from there (`ssaDirectCall`). Other code ignores the registers.
     void* argsEntry = nullptr;
     std::size_t bytes = 0;
-    std::vector<std::uint32_t> labels;        ///< per instruction index: offset from `rx` of its code, or ~0u
+    Vec<std::uint32_t> labels;        ///< per instruction index: offset from `rx` of its code, or ~0u
     const std::uint32_t* labelAt = nullptr;   ///< `labels.data()`, for compiled code
-    std::vector<ValidityCell*> validities;    ///< cells the code reads, each held with a count of its own
+    Vec<ValidityCell*> validities;    ///< cells the code reads, each held with a count of its own
     void* addressFor(std::uint32_t index) const noexcept { return rx + labels[index]; }
     /// Calls whose callee, run in place by the optimized code, kept leaving that code: the call's instruction in the low 24
     /// bits, in how many compiles that happened above them. After the second the call is made (`inlineRefused`).
-    std::vector<std::uint32_t> inlineLeft;
+    Vec<std::uint32_t> inlineLeft;
     /// Whether the callee of call `i` is no longer to be run in place.
     bool inlineRefused(std::uint32_t i) const noexcept
     {
@@ -116,29 +119,32 @@ struct BorrowInfo
 /// What the optimizing compiler makes. Owned by its code block.
 struct Tier2Code
 {
+    // One per compiled function, freed when its code is: from the payload pool, as are its tables (`Vec`).
+    static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
+    static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }
     BorrowInfo* borrow = nullptr;                                 ///< owned
     std::uint32_t epoch = 0;                                      ///< `VM::globalEpoch` as it was made
     /// Where it relies on that: the offset of an instruction, and of the way out a jump there goes to once the epoch moves.
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> epochSites;
+    Vec<std::pair<std::uint32_t, std::uint32_t>> epochSites;
     VM* listed = nullptr;                                         ///< whose `epochCodes` it is in
     /// Where a loop of it goes round with no look at the host's interrupt flag (made while the host had no interrupt
     /// handler): the offset of an instruction, and of the way out a jump there goes to once the host sets a handler.
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> pollSites;
+    Vec<std::pair<std::uint32_t, std::uint32_t>> pollSites;
     VM* pollListed = nullptr;                                     ///< whose `pollCodes` it is in
     std::uint8_t* rx = nullptr;
     std::size_t bytes = 0;
     void* entry = nullptr;                                        ///< the function's entry, as the baseline code's
     void* argsEntry = nullptr;                                    ///< `Tier1Code::argsEntry` of this code (null: `entry`)
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> osr;     ///< (loop header, offset from `rx` of the way in)
-    std::vector<ValidityCell*> validities;
-    std::vector<JSValue> held;                                    ///< values the code compares against, each counted
-    std::vector<std::uint8_t> siteExits;                          ///< exits so far at each instruction
+    Vec<std::pair<std::uint32_t, std::uint32_t>> osr;     ///< (loop header, offset from `rx` of the way in)
+    Vec<ValidityCell*> validities;
+    Vec<JSValue> held;                                    ///< values the code compares against, each counted
+    Vec<std::uint8_t> siteExits;                          ///< exits so far at each instruction
     /// Calls whose callee it runs in place and whose guards leave before another instruction: (that one, the call).
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> inlined;
+    Vec<std::pair<std::uint32_t, std::uint32_t>> inlined;
     bool ctor = false;                                            ///< a frame `new` made may run it
     bool retired = false;                                         ///< taken out of use (`retireTier2`): made again when next asked for
     Tier2Code* older = nullptr;                                   ///< a version it replaced, kept while frames may be in it
-    std::unique_ptr<std::uint64_t[]> exitRecs;                    ///< the SSA tier's ways out of it (`scriptVmSsaExit`)
+    Vec<std::uint64_t> exitRecs;                                  ///< the SSA tier's ways out of it (`scriptVmSsaExit`)
     void* osrAddress(std::uint32_t header) const noexcept
     {
         for (const auto& e : osr)

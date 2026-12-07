@@ -1755,14 +1755,14 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
     t->bytes = span.bytes;
     t->entry = t->rx;
     t->argsEntry = def_ ? t->rx + argsAt : nullptr;
-    t->osr = std::move(osr);
+    t->osr.assign(osr.begin(), osr.end()); osr.clear();
     t->ctor = ssaCtor_;
     for (const auto& [at, bad] : epochSites_)
         t->epochSites.emplace_back(std::uint32_t(at), std::uint32_t(bad->pos));
     for (const auto& [at, out] : pollSites_)
         t->pollSites.emplace_back(std::uint32_t(at), std::uint32_t(out->pos));
-    t->validities = std::move(validities_);
-    t->held = std::move(held_);
+    t->validities.assign(validities_.begin(), validities_.end()); validities_.clear();
+    t->held.assign(held_.begin(), held_.end()); held_.clear();
     t->exitRecs = std::move(exitBlock_);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     perfMapNote(t->rx, t->bytes, code_, "js3");
@@ -1828,8 +1828,7 @@ void Baseline::emitSsaTails()
         lazy = true;
     }
     if (lazy) {
-        exitBlock_.reset(new std::uint64_t[recs.size()]);
-        std::memcpy(exitBlock_.get(), recs.data(), recs.size() * sizeof(std::uint64_t));
+        exitBlock_.assign(recs.begin(), recs.end());
         // The registers a value can be in, where the routine finds them (by register number; doubles after them).
         a_.bind(lazyExit_);
         a_.aluI(5, RSP, kSsaExitSave);
@@ -1842,7 +1841,7 @@ void Baseline::emitSsaTails()
         a_.mov(RDI, R12);
         a_.mov(RSI, RAX);
         a_.mov(RDX, RSP);
-        a_.movImm(RCX, reinterpret_cast<std::uint64_t>(exitBlock_.get()));
+        a_.movImm(RCX, reinterpret_cast<std::uint64_t>(exitBlock_.data()));
         a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaExit));
         a_.callC(RAX);
         a_.aluI(0, RSP, kSsaExitSave);

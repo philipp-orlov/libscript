@@ -2684,10 +2684,10 @@ Tier2Code* Baseline::compileOptimized()
     t->rx = span.rx;
     t->bytes = span.bytes;
     t->entry = t->rx;
-    t->osr = std::move(osr);
-    t->inlined = std::move(inlined_);
-    t->validities = std::move(validities_);
-    t->held = std::move(held_);
+    t->osr.assign(osr.begin(), osr.end()); osr.clear();
+    t->inlined.assign(inlined_.begin(), inlined_.end()); inlined_.clear();
+    t->validities.assign(validities_.begin(), validities_.end()); validities_.clear();
+    t->held.assign(held_.begin(), held_.end()); held_.clear();
     t->borrow = borrowInfo_;
     borrowInfo_ = nullptr;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)

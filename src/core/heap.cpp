@@ -161,6 +161,41 @@ void StringCell::clearReferences()
     detail::decRef(tail);
 }
 
+
+namespace {
+
+/// The pieces of a rope still to visit: 64 in place, more in a pool `Vec` (a rope can be as deep as it is long).
+class RopeStack
+{
+public:
+    bool empty() const noexcept { return n_ == 0; }
+    void push(const StringCell* s)
+    {
+        if (n_ < kInline)
+            inline_[n_] = s;
+        else
+            more_.push_back(s);
+        ++n_;
+    }
+    const StringCell* pop() noexcept
+    {
+        --n_;
+        if (n_ < kInline)
+            return inline_[n_];
+        const StringCell* s = more_.back();
+        more_.pop_back();
+        return s;
+    }
+
+private:
+    static constexpr std::size_t kInline = 64;
+    const StringCell* inline_[kInline];
+    std::size_t n_ = 0;
+    Vec<const StringCell*> more_;
+};
+
+}  // namespace
+
 StringView StringCell::outOfLine() noexcept
 {
     if (bits & kLatin1) {
@@ -187,22 +222,33 @@ StringView StringCell::outOfLine() noexcept
         const std::size_t bytes = std::size_t(length) * sizeof(Char);
         auto* chars = static_cast<Char*>(bytes <= payload_cache::kMaxBytes ? payload_cache::take(bytes)
                                                                             : payload_cache::takeLarge(bytes));
-        // Left to right with a stack of what is still to copy: a rope built by appending is as deep as it is long.
-        std::vector<const StringCell*> pending{halves()[1], halves()[0]};
-        std::size_t at = 0;
-        while (!pending.empty()) {
-            const StringCell* piece = pending.back();
-            pending.pop_back();
+        // From the end, right to left: a rope built by appending (as deep as it is long, on its left) needs no stack; only
+        // a left half whose right half is a rope waits on one.
+        RopeStack pending;
+        std::size_t at = length;
+        const StringCell* piece = this;
+        for (;;) {
             if (piece->bits & kRope) {
                 auto* const* parts = reinterpret_cast<StringCell* const*>(piece + 1);
-                pending.push_back(parts[1]);
-                pending.push_back(parts[0]);
+                if (parts[1]->bits & kRope) {
+                    pending.push(parts[0]);
+                    piece = parts[1];
+                    continue;
+                }
+                const StringView right = parts[1]->text();
+                at -= right.size();
+                if (!right.empty())
+                    std::memcpy(chars + at, right.data(), right.size() * sizeof(Char));
+                piece = parts[0];
                 continue;
             }
             const StringView text = piece->text();
+            at -= text.size();
             if (!text.empty())
                 std::memcpy(chars + at, text.data(), text.size() * sizeof(Char));
-            at += text.size();
+            if (pending.empty())
+                break;
+            piece = pending.pop();
         }
         StringCell* head = halves()[0];
         StringCell* tail = halves()[1];
@@ -221,14 +267,14 @@ StringView StringCell::outOfLine() noexcept
 bool StringCell::eachPiece(bool (*piece)(void* context, const Char* units, const std::uint8_t* bytes, std::size_t count), void* context) const
 {
     // Left to right with a stack of what is still to come, as a rope is joined.
-    std::vector<const StringCell*> pending{this};
+    RopeStack pending;
+    pending.push(this);
     while (!pending.empty()) {
-        const StringCell* s = pending.back();
-        pending.pop_back();
+        const StringCell* s = pending.pop();
         if (s->bits & kRope) {
             auto* const* parts = reinterpret_cast<StringCell* const*>(s + 1);
-            pending.push_back(parts[1]);
-            pending.push_back(parts[0]);
+            pending.push(parts[1]);
+            pending.push(parts[0]);
             continue;
         }
         if (!s->length)

@@ -4,6 +4,8 @@
 // The contract that keeps the process heap from shredding over months: once a workload has warmed up, running it again
 // makes no call to the general allocator at all, in any language. Cells come from the context's heap and buffers from
 // the payload pool, and neither of those is malloc.
+#include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 #include "bench/alloc_budget.hpp"
@@ -193,6 +195,48 @@ TEST(stringMethodsWithNothingToDoMakeNothing)
         const std::uint64_t made = ctx.stats().totalAllocated - before;
         if (made > 256)
             ::tst::fail(__FILE__, __LINE__, std::string(call) + ": bytes of cells made: " + std::to_string(made));
+    }
+}
+#endif
+
+#if SCRIPT_LANG_JAVASCRIPT && SCRIPT_VM
+TEST(runTimePathsMakeNoHeapCalls)
+{
+    // One script per path of task L10: after warm-up, none calls the general allocator. A path not fixed yet names its
+    // sub-item and runs only with SCRIPT_STEADY_ALL=1.
+    struct Path
+    {
+        const char* name;
+        const char* body;
+        const char* openUntil;  // null when fixed
+    };
+    const Path paths[] = {
+        {"bound call", "var f = function (a, b, c) { return a + b + c; }.bind(null, 1, 2); for (var i = 0; i < 200; i++) k += f(i);", nullptr},
+        {"rope flattening", "var s = ''; for (var i = 0; i < 200; i++) s += 'ab'; var t = ''; for (var i = 0; i < 100; i++) t = 'cd' + t;"
+                            " k += s.charCodeAt(5) + t.charCodeAt(7);", nullptr},
+        {"new RegExp", "for (var i = 0; i < 50; i++) k += new RegExp('a' + (i & 7) + 'b?').test('xa3b') ? 1 : 0;", nullptr},
+        {"Symbol.for", "for (var i = 0; i < 50; i++) k += Symbol.for('s' + (i & 7)) === Symbol.for('s' + (i & 7)) ? 1 : 0;", nullptr},
+        {"errors with stacks", "function e(d) { return d ? e(d - 1) : new Error('x'); } for (var i = 0; i < 20; i++) k += e(i & 3).stack.length;", "L10d"},
+        {"apply with more than 8", "var a = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]; for (var i = 0; i < 50; i++) k += Math.max.apply(null, a);", "L10e"},
+        {"default sort", "for (var i = 0; i < 20; i++) k += [5, 3, 'x', 1, 2, 'b', 9, 4].sort().length;", "L10f"},
+        {"for-in", "var o = {a: 1, b: 2, c: 3}; for (var i = 0; i < 50; i++) for (var p in o) k += p.length;", "L10f"},
+        {"promise with two reactions", "for (var i = 0; i < 20; i++) { var p = Promise.resolve(i); p.then(function () {}); p.then(function () {}); }", "L10g"},
+    };
+    Context::Options o;
+    o.language = Language::JavaScript;
+    o.core = Context::Options::Core::Vm;
+    for (const Path& path : paths) {
+        if (path.openUntil && !std::getenv("SCRIPT_STEADY_ALL")) {
+            std::printf("  (%s: open until %s)\n", path.name, path.openUntil);
+            continue;
+        }
+        Context ctx(o);
+        Value fn = ctx.eval(std::string("(function () { var k = 0; ") + path.body + " return k; })", "<path>", Language::JavaScript);
+        std::printf("  %s\n", path.name);  // (a failure ends the test: this names the path it was in)
+        expectNoHeapCalls(ctx, [&] {
+            (void)fn.call({});
+            ctx.runJobs();
+        });
     }
 }
 #endif

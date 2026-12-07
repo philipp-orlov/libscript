@@ -1093,11 +1093,11 @@ NATIVE(functionApply)
         if (!holes)
             return vm.call(self, arg(args, argc, 0), a->vals(), a->length);
     }
-    if (hasElems(list) && static_cast<JSArray*>(asObject(list))->length <= 8) {
-        // A few arguments (`hasOwnProperty.apply(o, [k])`): counted here for the call, since the function may change
-        // the list, and kept in this frame, with no vector.
+    if (hasElems(list) && static_cast<JSArray*>(asObject(list))->length <= 32) {
+        // Up to 32 arguments (`hasOwnProperty.apply(o, [k])`, `Math.max.apply(null, row)`): counted here for the call,
+        // since the function may change the list, and kept in this frame, with no vector.
         auto* a = static_cast<JSArray*>(asObject(list));
-        JSValue values[8]{};
+        JSValue values[32];
         const std::uint32_t n = a->length;
         for (std::uint32_t i = 0; i < n; ++i) {
             values[i] = a->at(i).isHole() ? JSValue::undefined() : a->at(i);
@@ -1111,7 +1111,8 @@ NATIVE(functionApply)
     Vec<Handle> held;
     if (!list.isNullish() && !listFromArrayLike(vm, list, held))
         return JSValue::exception();
-    std::vector<JSValue> values;
+    Vec<JSValue> values;
+    values.reserve(held.size());
     for (const Handle& h : held)
         values.push_back(h.get());
     return vm.call(self, arg(args, argc, 0), values.data(), std::uint32_t(values.size()));

@@ -174,7 +174,7 @@ private:
     const JSValue* data_ = nullptr;
     JSValue inlineValues_[kInline];
     Handle inlineKeep_[kInline];
-    std::vector<JSValue> valuesMore_;
+    Vec<JSValue> valuesMore_;
     Vec<Handle> heldMore_;
 };
 
@@ -704,7 +704,7 @@ JSValue numberCall(VM& vm, JSValue, const JSValue* args, std::uint32_t argc, voi
 {
     auto* state = static_cast<NumberHost*>(data);
     double small[8];
-    std::vector<double> large;
+    Vec<double> large;
     double* numbers = small;
     const std::uint32_t count = std::max(argc, state->arity);
     if (count > 8) {

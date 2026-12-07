@@ -217,10 +217,10 @@ TEST(runTimePathsMakeNoHeapCalls)
         {"new RegExp", "for (var i = 0; i < 50; i++) k += new RegExp('a' + (i & 7) + 'b?').test('xa3b') ? 1 : 0;", nullptr},
         {"Symbol.for", "for (var i = 0; i < 50; i++) k += Symbol.for('s' + (i & 7)) === Symbol.for('s' + (i & 7)) ? 1 : 0;", nullptr},
         {"errors with stacks", "function e(d) { return d ? e(d - 1) : new Error('x'); } for (var i = 0; i < 20; i++) k += e(i & 3).stack.length;", "L10d"},
-        {"apply with more than 8", "var a = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]; for (var i = 0; i < 50; i++) k += Math.max.apply(null, a);", "L10e"},
-        {"default sort", "for (var i = 0; i < 20; i++) k += [5, 3, 'x', 1, 2, 'b', 9, 4].sort().length;", "L10f"},
-        {"for-in", "var o = {a: 1, b: 2, c: 3}; for (var i = 0; i < 50; i++) for (var p in o) k += p.length;", "L10f"},
-        {"promise with two reactions", "for (var i = 0; i < 20; i++) { var p = Promise.resolve(i); p.then(function () {}); p.then(function () {}); }", "L10g"},
+        {"apply with more than 8", "var a = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]; for (var i = 0; i < 50; i++) k += Math.max.apply(null, a);", nullptr},
+        {"default sort", "for (var i = 0; i < 20; i++) k += [5, 3, 'x', 1, 2, 'b', 9, 4, {}, 'q', 7.5].sort().length;", nullptr},
+        {"for-in", "var o = {a: 1, b: 2, c: 3}; for (var i = 0; i < 50; i++) { var x = {u: 1, v: 2, w: 3, __proto__: o}; x['z' + (i & 3)] = 1; for (var p in x) k += p.length; }", "L10f"},
+        {"promise with two reactions", "for (var i = 0; i < 20; i++) { var r; var p = new Promise(function (f) { r = f; }); p.then(function () {}); p.then(function () {}); r(i); }", "L10g"},
     };
     Context::Options o;
     o.language = Language::JavaScript;

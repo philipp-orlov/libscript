@@ -144,35 +144,117 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b)
     return fromValue(vm, vm.ctx.concat(x, y));
 }
 
+namespace {
+
+/// The decimal digits of `u`, two at a time from a table; the length.
+std::size_t writeUnsigned(std::uint64_t u, Char* out) noexcept
+{
+    static constexpr char kPairs[] = "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+                                     "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+                                     "8081828384858687888990919293949596979899";
+    Char tmp[20];
+    std::size_t k = 20;
+    while (u >= 100) {
+        const std::size_t r = std::size_t(u % 100) * 2;
+        u /= 100;
+        tmp[--k] = Char(kPairs[r + 1]);
+        tmp[--k] = Char(kPairs[r]);
+    }
+    if (u >= 10) {
+        tmp[--k] = Char(kPairs[u * 2 + 1]);
+        tmp[--k] = Char(kPairs[u * 2]);
+    } else {
+        tmp[--k] = Char('0' + u);
+    }
+    const std::size_t n = 20 - k;
+    std::memcpy(out, tmp + k, n * sizeof(Char));
+    return n;
+}
+
+}  // namespace
+
+std::size_t formatNumberInto(JSValue v, Char* out) noexcept
+{
+    std::int64_t i;
+    if (v.isInt32()) {
+        i = v.asInt32();
+    } else {
+        // A double that holds an integer of up to 2^53 (a loop counter kept as a double): its digits, as for an int32.
+        // (-0 is "0" either way.)
+        const double d = v.asNumber();
+        if (!(d > -9007199254740992.0 && d < 9007199254740992.0) || double(std::int64_t(d)) != d)
+            return formatNumber(d, out);
+        i = std::int64_t(d);
+    }
+    if (i >= 0)
+        return writeUnsigned(std::uint64_t(i), out);
+    out[0] = u'-';
+    return 1 + writeUnsigned(0 - std::uint64_t(i), out + 1);
+}
+
+namespace {
+
+/// `n` units from `from` to `to`: short pieces (most of a template's) without a call.
+inline void copyUnits(Char* to, const Char* from, std::size_t n) noexcept
+{
+    if (n <= 8) {
+        for (std::size_t k = 0; k < n; ++k)
+            to[k] = from[k];
+        return;
+    }
+    std::memcpy(to, from, n * sizeof(Char));
+}
+
+}  // namespace
+
 JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n)
 {
     // Up to this many units in one new string; more, and the pieces are joined in pairs as `+` joins them.
     static constexpr std::size_t kFlat = 256;
     static constexpr std::uint32_t kPieces = 16;
-    StringView pieces[kPieces];
+    // (Plain arrays, left unset: filling 16 views on every call cost more than the join.)
+    const Char* data[kPieces];
+    std::uint32_t size[kPieces];
+    // A number among the pieces (a template's `${i}`: `ToString` leaves numbers for this) is written here, not made a
+    // string of its own first.
+    Char numbers[kPieces][kMaxNumberText];
     std::size_t total = 0;
     bool flat = n >= 2 && n <= kPieces;
+    bool anyNumber = false;
     for (std::uint32_t i = 0; i < n && flat; ++i) {
-        flat = isString(v[i]) && (total += asString(v[i])->length) < kFlat;
+        if (v[i].isNumber()) {
+            data[i] = numbers[i];
+            size[i] = std::uint32_t(formatNumberInto(v[i], numbers[i]));
+            anyNumber = true;
+            flat = (total += size[i]) < kFlat;
+        } else {
+            flat = isString(v[i]) && (total += asString(v[i])->length) < kFlat;
+        }
     }
     if (flat && total > 0) {
-        // (One piece with text in it, as in `\`${x}\``: that string.)
-        std::uint32_t only = n;
-        for (std::uint32_t i = 0; i < n; ++i)
-            if (asString(v[i])->length)
-                only = only == n ? i : n + 1;
-        if (only < n) {
-            retain(v[only]);
-            return v[only];
+        // (One string piece with text in it, as in `\`${x}\``: that string.)
+        if (!anyNumber) {
+            std::uint32_t only = n;
+            for (std::uint32_t i = 0; i < n; ++i)
+                if (asString(v[i])->length)
+                    only = only == n ? i : n + 1;
+            if (only < n) {
+                retain(v[only]);
+                return v[only];
+            }
         }
-        for (std::uint32_t i = 0; i < n; ++i)
-            pieces[i] = asString(v[i])->text();  // (a rope is made flat here: it may ask for memory, before the cell below)
-        StringCell* cell = vm.ctx.newStringRoom(pieces[0], pieces[1], total);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            if (!v[i].isNumber()) {
+                const StringView t = asString(v[i])->text();  // (a rope is made flat here: it may ask for memory, before the cell)
+                data[i] = t.data();
+                size[i] = std::uint32_t(t.size());
+            }
+        }
+        StringCell* cell = vm.ctx.newStringRoom(StringView(data[0], size[0]), StringView(data[1], size[1]), total);
         Char* out = cell->mutableChars() + cell->length;
         for (std::uint32_t i = 2; i < n; ++i) {
-            if (!pieces[i].empty())
-                std::memcpy(out, pieces[i].data(), pieces[i].size() * sizeof(Char));
-            out += pieces[i].size();
+            copyUnits(out, data[i], size[i]);
+            out += size[i];
         }
         cell->length = std::uint32_t(total);
         return JSValue::cell(cell);

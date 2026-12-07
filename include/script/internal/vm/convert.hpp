@@ -69,6 +69,8 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b);
 /// that is short, the sums one after another when a piece is long (a long sum is a rope, not a copy). Owned, or the
 /// exception sentinel.
 JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n);
+/// The text of number `v` as `String(v)` spells it, into `out` (room for `kMaxNumberText`); its length. Asks for nothing.
+std::size_t formatNumberInto(JSValue v, Char* out) noexcept;
 /// Code-unit order, as `<` on strings.
 int compareStrings(JSValue a, JSValue b) noexcept;
 bool stringsEqual(JSValue a, JSValue b) noexcept;

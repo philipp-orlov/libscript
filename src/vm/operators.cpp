@@ -743,7 +743,7 @@ bool appendInPlace(VM& vm, JSValue& slot, JSValue y, bool owned)
             if (!(base != s && (base->bits & StringCell::kAppendable)) && std::size_t(s->length) + kMaxNumberText < kSharedLength)
                 return false;
         }
-        tail = StringView(digits, formatNumber(y.asNumber(), digits));
+        tail = StringView(digits, formatNumberInto(y, digits));
     } else {
         return false;
     }

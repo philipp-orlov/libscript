@@ -2558,6 +2558,11 @@ L_ToNumeric: {
     NEXT();
 }
 L_ToString: {
+    // (Emitted only for a template's `StrCat`, which writes a number's text itself: a number stays one.)
+    if (R[ins->b].isNumber()) {
+        SET(ins->a, R[ins->b]);
+        NEXT();
+    }
     fr->pc = pc;
     const JSValue r = toStringValue(vm, R[ins->b]);
     if (r.isException())
@@ -4887,6 +4892,10 @@ int jitIn(VM& vm, std::uint32_t index)
 int jitToString(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
+    if (c.R[c.ins->b].isNumber()) {  // (as the interpreter's `ToString`)
+        setReg(vm, c.R[c.ins->a], c.R[c.ins->b]);
+        return 1;
+    }
     const JSValue r = toStringValue(vm, c.R[c.ins->b]);
     if (r.isException())
         return 0;

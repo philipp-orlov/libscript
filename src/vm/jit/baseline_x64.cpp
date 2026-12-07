@@ -4591,7 +4591,21 @@ void Baseline::emit(std::uint32_t i)
         write(in.a, RAX);
         return;
     }
-    case Op::ToString: helperOp(i, &helperThunk<jitToString>); return;
+    case Op::ToString: {
+        // A number stays one (its `StrCat` writes the digits) and a string is itself: only anything else calls out.
+        Label& other = slow(i, &helperThunk<jitToString>);
+        Label number, done;
+        a_.mov(RAX, R(in.b));
+        a_.test(RAX, R14);
+        a_.jcc(CNE, number);
+        needString(RAX, other);
+        writeCounting(in.a);
+        a_.jmp(done);
+        a_.bind(number);
+        write(in.a, RAX);
+        a_.bind(done);
+        return;
+    }
     case Op::ToConcat: {
         // A string already, most often: nothing to do when it stays in its register.
         if (in.a != in.b) {

@@ -441,7 +441,7 @@ public:
 private:
     JSTypedArray** data() noexcept { return n_ <= 2 ? inline_ : heap_.data(); }
     JSTypedArray* inline_[2] = {nullptr, nullptr};
-    std::vector<JSTypedArray*> heap_;
+    Vec<JSTypedArray*> heap_;
     std::size_t n_ = 0;
 };
 

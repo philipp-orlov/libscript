@@ -49,6 +49,8 @@ struct ValidityCell
 /// the validity cell that says so, of which it holds a count.
 struct HoleRec
 {
+    static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
+    static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }
     std::uint32_t shape = 0;
     std::uint32_t pad = 0;
     ValidityCell* cell = nullptr;

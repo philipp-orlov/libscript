@@ -62,7 +62,7 @@ void Shape::buildTable()
             table->lookup.insert(base::hashPointer(table->entries[i].key), i);
         return;
     }
-    table = std::make_shared<Table>();
+    table = std::allocate_shared<Table>(PoolAlloc<Table>());
     table->entries.resize(count);
     for (Shape* s = this; s->count; s = s->parent)
         table->entries[s->count - 1] = Entry{s->key, s->attrs};
@@ -260,7 +260,7 @@ void VM::destroyShape(Shape* shape) noexcept
 
 void VM::retireShapeTree(Shape* root) noexcept
 {
-    std::vector<Shape*> pending{root};
+    Vec<Shape*> pending{root};
     while (!pending.empty()) {
         Shape* s = pending.back();
         pending.pop_back();

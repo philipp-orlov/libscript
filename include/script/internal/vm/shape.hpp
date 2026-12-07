@@ -61,6 +61,9 @@ inline constexpr std::uint32_t kMaxSourceTransitions = 4096;
 class IndexTable
 {
 public:
+    // (A shape's `transitionIndex`: from the payload pool.)
+    static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
+    static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }
     bool empty() const noexcept { return slots_.empty(); }
     void clear() noexcept
     {

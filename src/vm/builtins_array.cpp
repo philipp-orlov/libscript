@@ -462,6 +462,12 @@ NATIVE(arrayFrom)
         JSArray* made = vm.newArray(vm.protos.array, 0, a->length);
         out = Handle::adopt(toJSValue(made));
         made->appendRange(vm, a, 0, a->length);
+        if (!made->boxed())  // (one of int32s or doubles, as its source: a hole there makes it one of values)
+            for (std::uint32_t i = 0; i < made->length; ++i)
+                if (made->holeAt(i)) {
+                    made->toValues();
+                    break;
+                }
         for (std::uint32_t i = made->firstCell(); i < made->length; ++i)
             if (made->store[i].isHole())
                 made->store[i] = JSValue::undefined();

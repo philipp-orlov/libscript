@@ -1377,6 +1377,16 @@ void JSArray::appendAll(VM& vm, const JSValue* values, std::uint32_t n)
 
 void JSArray::appendRange(VM& vm, const JSArray* from, std::uint32_t start, std::uint32_t n)
 {
+    if (length == 0 && boxed() && !from->boxed() && h.cls == std::uint8_t(ObjClass::Array)) {
+        // Into an empty array from one of int32s or doubles: the same kind, one block move (nothing to count).
+        reserve(vm, n);
+        if (n)
+            std::memcpy(store, from->store + start, 8u * std::size_t(n));
+        h.cls = from->h.cls;
+        length = n;
+        packed = 0;
+        return;
+    }
     if (!from->nums()) {
         appendAll(vm, from->store + start, n);
         return;
@@ -1518,8 +1528,16 @@ void JSArray::insertGap(VM& vm, std::uint32_t at, std::uint32_t count)
         at = length;
     if (!count)
         return;
-    reserve(vm, length + count);
-    std::memmove(store + at + count, store + at, 8u * (length - at));
+    if (at == 0 && ownsElems() && front() >= count) {
+        // `unshift` into the room `shift` left at the front: the start moves back, no element moves.
+        const std::uint32_t f = front();
+        store -= count;
+        store[-1] = JSValue::raw(f - count);
+        capacity += count;
+    } else {
+        reserve(vm, length + count);
+        std::memmove(store + at + count, store + at, 8u * (length - at));
+    }
     const JSValue hole = JSValue::raw(nums() ? kNumHole : kHole);
     for (std::uint32_t i = 0; i < count; ++i)
         store[at + i] = hole;

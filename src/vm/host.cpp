@@ -59,6 +59,15 @@ Value finish(VM& vm, JSValue r)
 
 Key keyOf(VM& vm, std::string_view text)
 {
+    // ASCII of up to 64 bytes (every name a host is likely to use): widened on the stack, no string made for it.
+    if (text.size() <= 64) {
+        Char wide[64];
+        std::size_t i = 0;
+        for (; i < text.size() && static_cast<unsigned char>(text[i]) < 0x80; ++i)
+            wide[i] = Char(text[i]);
+        if (i == text.size())
+            return vm.internKey(StringView(wide, i));
+    }
     return vm.internKey(fromUtf8(text));
 }
 

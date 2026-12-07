@@ -874,12 +874,26 @@ NATIVE(typedSet_)
             std::memmove(target->data + std::size_t(offset) * dstSize, src->data, std::size_t(srcLength) * srcSize);
             return JSValue::undefined();
         }
-        // Different kinds on one buffer: read the source first, as it was.
+        // Different kinds. Apart: element by element, converting. On one buffer, overlapping: read the source first, as
+        // it was, into a pool buffer of numbers (BigInts as values that keep their counts).
+        const std::uint8_t* sb = src->data;
+        const std::uint8_t* tb = target->data + std::size_t(offset) * dstSize;
+        const std::size_t n = std::size_t(srcLength);
+        const bool overlap = sb < tb + n * dstSize && tb < sb + n * srcSize;
+        if (!overlap) {
+            for (std::size_t k = 0; k < n; ++k) {
+                Handle v = Handle::adopt(typedGet(vm, src, std::uint32_t(k)));
+                if (!typedSet(vm, target, offset + double(k), v.get()))
+                    return JSValue::exception();
+            }
+            return JSValue::undefined();
+        }
         Vec<Handle> values;
-        for (double k = 0; k < srcLength; ++k)
+        values.reserve(n);
+        for (std::size_t k = 0; k < n; ++k)
             values.push_back(Handle::adopt(typedGet(vm, src, std::uint32_t(k))));
-        for (double k = 0; k < srcLength; ++k)
-            if (!typedSet(vm, target, offset + k, values[std::size_t(k)].get()))
+        for (std::size_t k = 0; k < n; ++k)
+            if (!typedSet(vm, target, offset + double(k), values[k].get()))
                 return JSValue::exception();
         return JSValue::undefined();
     }
@@ -954,6 +968,32 @@ NATIVE(typedFrom)
         return usingIterator.get();
     if (!usingIterator.get().isNullish() && !isFunction(usingIterator.get()))
         return typeError(vm, "object[Symbol.iterator] is not a function");
+    // A typed array whose iteration is the built-in one, and nothing to call: its elements, with no iterator and no list.
+    if (JSTypedArray* src = typedArrayOf(source); src && mapFn.isUndefined() && isFunction(usingIterator.get()) &&
+                                                   !typedArrayOutOfBounds(src)) {
+        auto* f = static_cast<JSFunction*>(asObject(usingIterator.get()));
+        const JSValue* next = vm.protos.iteratorFamilies[kArrayIterator]->findOwn(vm, vm.atoms.next);
+        if ((f->flags & JSFunction::kNative) && f->rare() && f->rare()->native == typedIterator &&
+            f->rare()->nativeData == reinterpret_cast<void*>(1) && next && *next == vm.origIteratorNext) {
+            Handle hold = Handle::retained(source);
+            const std::uint32_t n = src->length;
+            const JSValue countArg = JSValue::int32(std::int32_t(n));
+            Handle target = Handle::adopt(createFrom(vm, self, &countArg, 1, double(n)));
+            if (target.get().isException())
+                return target.get();
+            JSTypedArray* t = typedArrayOf(target.get());
+            if (t && t->kind == src->kind && !typedArrayOutOfBounds(src) && t->length >= n && t->data != src->data) {
+                std::memmove(t->data, src->data, std::size_t(n) * kElemSize[std::size_t(src->kind)]);
+                return target.take();
+            }
+            for (std::uint32_t k = 0; k < n && k < src->length; ++k) {
+                Handle v = Handle::adopt(typedGet(vm, src, k));
+                if (!setIndexOn(vm, target.get(), double(k), v.get()))
+                    return JSValue::exception();
+            }
+            return target.take();
+        }
+    }
     Vec<Handle> values;
     if (!usingIterator.get().isNullish()) {
         Handle iterator = Handle::adopt(vm.call(usingIterator.get(), source, nullptr, 0));

@@ -1547,18 +1547,29 @@ NATIVE(arraySpliceImpl)
     }
     JSArray* removed = vm.newArray(vm.protos.array);
     Handle keep = Handle::adopt(toJSValue(removed));
-    for (std::int64_t i = 0; i < count; ++i) {
-        const JSValue e = a->get(std::uint32_t(start + i));
-        removed->appendAll(vm, &e, 1);
-    }
-    a->removeRange(vm, std::uint32_t(start), std::uint32_t(count));
+    removed->appendRange(vm, a, std::uint32_t(start), std::uint32_t(count));
+    // As many as are both removed and inserted are written over in place; only the difference moves the tail, once.
     const std::uint32_t inserted = argc > 2 ? argc - 2 : 0;
-    a->insertGap(vm, std::uint32_t(start), inserted);
-    for (std::uint32_t i = 0; i < inserted; ++i) {
+    const std::uint32_t over = std::uint32_t(std::min<std::int64_t>(count, inserted));
+    for (std::uint32_t i = 0; i < over; ++i) {
         retain(args[2 + i]);
-        a->vals()[start + i] = args[2 + i];
+        if (a->holeAt(std::uint32_t(start) + i)) {
+            a->vals()[start + i] = args[2 + i];  // (a hole holds no count to let go of)
+        } else {
+            a->put(vm, std::uint32_t(start) + i, args[2 + i]);
+        }
     }
-    a->repack(std::uint32_t(start));
+    if (count > over) {
+        a->removeRange(vm, std::uint32_t(start) + over, std::uint32_t(count) - over);
+    } else if (inserted > over) {
+        a->insertGap(vm, std::uint32_t(start) + over, inserted - over);
+        for (std::uint32_t i = over; i < inserted; ++i) {
+            retain(args[2 + i]);
+            a->vals()[start + i] = args[2 + i];
+        }
+    }
+    if (a->boxed())
+        a->repack(std::uint32_t(start));
     return keep.take();
 }
 

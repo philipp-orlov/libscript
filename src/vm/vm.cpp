@@ -348,6 +348,13 @@ Key VM::internKey(StringView text)
 
 Key VM::internKey(std::string_view text)
 {
+    // A short name, as hosts use: widened on the stack, no string made for it.
+    if (text.size() <= 64) {
+        Char wide[64];
+        for (std::size_t i = 0; i < text.size(); ++i)
+            wide[i] = Char(static_cast<unsigned char>(text[i]));
+        return internKey(StringView(wide, text.size()));
+    }
     return internKey(ascii(text));
 }
 

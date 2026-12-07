@@ -52,6 +52,9 @@ struct EngineRuntime
     /// Free garbage the engine holds back (a zero-count table): true when there was some. A budget that is crossed asks
     /// this first, and collects only if it is crossed still.
     virtual bool freeHeldBack() noexcept { return false; }
+    /// The heap fell far below what a burst made of it, with no collection (`ContextImpl::shrinkAfterBurst`): give the
+    /// engine's own pools back as a collection's end would.
+    virtual void trimAfterBurst() noexcept {}
     /// Around a collection: an engine whose stack holds values without counts counts them for the time it runs.
     virtual void rootsBegin() noexcept {}
     virtual void rootsEnd() noexcept {}
@@ -106,6 +109,9 @@ struct ContextImpl
     /// the post-collection size, so a program that legitimately grows is not
     /// punished with ever more frequent collections.
     std::uint64_t nextGcBytes = 0;
+    /// Set from a budget armed after a burst: a heap that falls below it again (reference counting freed the burst, so no
+    /// collection follows) gives the pools' memory back at the next allocation check (`shrinkAfterBurst`).
+    std::uint64_t lowGcBytes = 0;
     std::uint64_t nextGcCells = 0;
     bool tearingDown = false;
 
@@ -183,12 +189,13 @@ struct ContextImpl
     void maybeCollect()
     {
         // Nothing here for a program whose garbage reference counting already took care of.
-        if (heapBytes < nextGcBytes && liveObjects + liveStrings < nextGcCells && !heldBackDue &&
+        if (heapBytes < nextGcBytes && heapBytes >= lowGcBytes && liveObjects + liveStrings < nextGcCells && !heldBackDue &&
             !(options.memoryLimit && heapBytes > options.memoryLimit))
             return;
         collectIfDue();
     }
     void collectIfDue();
+    void shrinkAfterBurst() noexcept;
     /// Refuse, with `Error(OutOfMemory)`, memory that would take the heap past `Options::memoryLimit`. Call it before
     /// building anything whose size a program chooses -- a cell, an array of a given length, a joined string -- so the
     /// limit holds for what is in flight and not only for what the cells already weigh. Collects cycles once before it

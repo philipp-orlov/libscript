@@ -393,6 +393,8 @@ namespace {
 /// Live cells before a collection is worth having: reference counting has freed everything but cycles by then, and a
 /// collection walks every live cell whether it finds anything or not.
 constexpr std::uint64_t kMinCellBudget = 1u << 17;
+/// A budget at least this big was armed by a burst: the heap falling to a sixteenth of it trims the pools (`shrinkAfterBurst`).
+constexpr std::uint64_t kBurstBytes = 4u << 20;
 
 }  // namespace
 
@@ -626,8 +628,11 @@ void ContextImpl::collectIfDue()
         return;
     std::uint64_t cells = liveObjects + liveStrings;
     bool overBudget = options.memoryLimit && heapBytes > options.memoryLimit;
-    if (!overBudget && heapBytes < nextGcBytes && cells < nextGcCells && !heldBackDue)
+    if (!overBudget && heapBytes < nextGcBytes && cells < nextGcCells && !heldBackDue) {
+        if (heapBytes < lowGcBytes)
+            shrinkAfterBurst();
         return;
+    }
     // What an engine holds back may be all that is over.
     heldBackDue = false;
     for (std::size_t i = 0; i < runtimeCount_; ++i)
@@ -649,6 +654,7 @@ void ContextImpl::collectIfDue()
     const std::uint64_t baseBytes = options.gcThreshold ? options.gcThreshold : (1u << 20);
     nextGcBytes = std::max<std::uint64_t>(baseBytes, heapBytes * 2);
     nextGcCells = std::max<std::uint64_t>(kMinCellBudget, (liveObjects + liveStrings) * 2);
+    lowGcBytes = nextGcBytes >= kBurstBytes ? nextGcBytes / 16 : 0;
     if (options.memoryLimit && heapBytes > options.memoryLimit)
         throw Error(ErrorCode::OutOfMemory, "the context exceeded its memory limit");
 }
@@ -1040,6 +1046,23 @@ std::string ContextImpl::captureStack() const
     for (std::size_t i = 0; i < runtimeCount_; ++i)
         out += runtimes_[i]->captureStack();
     return out;
+}
+
+void ContextImpl::shrinkAfterBurst() noexcept
+{
+    // The heap is a sixteenth of what the budget was armed for, with no collection since: a burst freed by reference
+    // counting alone. The budget follows the heap down, and the pools give back what they kept for the burst (the trims
+    // a collection ends with).
+    const std::uint64_t baseBytes = options.gcThreshold ? options.gcThreshold : (1u << 20);
+    nextGcBytes = std::max<std::uint64_t>(baseBytes, heapBytes * 2);
+    nextGcCells = std::max<std::uint64_t>(kMinCellBudget, (liveObjects + liveStrings) * 2);
+    lowGcBytes = 0;
+    for (std::size_t i = 0; i < runtimeCount_; ++i)
+        runtimes_[i]->trimAfterBurst();
+    trimBuffers();
+    heap.trim();
+    payloadPool().trim();
+    compilePool().trim();
 }
 
 void ContextImpl::trimBuffers() noexcept

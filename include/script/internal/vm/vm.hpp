@@ -359,6 +359,7 @@ struct VM : EngineRuntime
     void collectCycles(bool minor) noexcept override;
     void rootsBegin() noexcept override;
     bool freeHeldBack() noexcept override;
+    void trimAfterBurst() noexcept override;
     void rootsEnd() noexcept override;
     std::uint64_t ownedBytes() const noexcept override { return ownedBytes_; }
     std::uint64_t ownedBytes_ = 0;

@@ -388,3 +388,33 @@ TEST(aDeepRecursionGivesItsStackPagesBack)
     CHECK(after + (4u << 20) < high);
     CHECK_EQ(ctx.eval("deep(15000)", "<again>", Language::JavaScript).toDouble(), first);
 }
+
+#if SCRIPT_LANG_PYTHON
+TEST(aBurstFreedByCountsAloneGivesItsBlocksBack)
+{
+    // Python frees a burst of objects by reference counting: no collection follows, and the budget armed at the burst's
+    // peak is not reached again. The heap falling to a sixteenth of that budget trims the pools all the same.
+    Context::Options options;
+    options.language = Language::Python;
+    Context ctx(options);
+    Value round = ctx.eval("def round_(size):\n"
+                           "    items = []\n"
+                           "    for i in range(size):\n"
+                           "        items.append({'value': i, 'name': 'node number ' + str(i)})\n"
+                           "    return len(items)\n"
+                           "round_\n",
+                           "<burst>", Language::Python);
+    for (int i = 0; i < 50; ++i)
+        CHECK_EQ(round.call({Value(300.0)}).toInt(), 300);
+    const std::uint64_t before = ctx.stats().reservedBytes;
+    CHECK_EQ(round.call({Value(400000.0)}).toInt(), 400000);
+    const std::uint64_t peak = ctx.stats().reservedBytes;
+    for (int i = 0; i < 50; ++i)
+        CHECK_EQ(round.call({Value(300.0)}).toInt(), 300);
+    const std::uint64_t after = ctx.stats().reservedBytes;
+    std::printf("  reserved: before %llu, after the burst %llu, then %llu\n", (unsigned long long)before,
+                (unsigned long long)peak, (unsigned long long)after);
+    CHECK(peak > before + (16u << 20));
+    CHECK(after < before + (4u << 20));
+}
+#endif

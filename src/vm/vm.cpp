@@ -244,6 +244,12 @@ void VM::afterCollect() noexcept
     heap.trim();
 }
 
+void VM::trimAfterBurst() noexcept
+{
+    shrinkIdleBuffers();
+    heap.trim();
+}
+
 void VM::trimStack() noexcept
 {
     // No frame is left: the registers past the top are nobody's. Past what is kept, their values go (counted ones hold a

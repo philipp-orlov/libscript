@@ -161,6 +161,9 @@ struct ContextImpl
     /// `link` for a cell whose size the caller knows and which is not a string: no virtual call.
     /// `head` then `tail`, in a cell with room for `room` characters, for a string that is about to be appended to.
     StringCell* newStringRoom(StringView head, StringView tail, std::size_t room);
+    /// A string made with room that is no longer appended to: with more than a quarter of its length to spare, the room goes back in place
+    /// (only for a cell past the classes the pool carves from slabs; any other stays as it is).
+    void trimString(StringCell* s) noexcept;
     void linkKnown(GCObject* cell, std::uint32_t bytes) noexcept
     {
         cell->rt = this;

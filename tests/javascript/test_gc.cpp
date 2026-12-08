@@ -4,6 +4,9 @@
 // Reference counting reclaims immediately; the cycle collector picks up the
 // rest. These tests watch the heap counters rather than the wall clock.
 
+#include <cstdlib>
+#include <string>
+
 #include "lang.hpp"
 #include "tests/test_util.hpp"
 
@@ -40,6 +43,25 @@ TEST(whatThingsWeighStaysWhatItIs)
     ctx.eval("h = null");
     // A small array: one cell, with its elements in it.
     CHECK(weigh("globalThis.s = []; for (let i = 0; i < 100000; i++) s.push([i, i]);") <= 96 + 32 + 24);
+}
+
+TEST(aBuiltStringThatIsStoredKeepsLittleRoom)
+{
+    // `+=` grows a string in a buffer with room (1.5x its length past 32K units); once it is stored, what it does not use
+    // goes back: at most a quarter of its text to spare. (In frames with counts, `Memory::Counted`, a string one
+    // register holds is appended to in place after any read, so its room stays.)
+    if (const char* d = std::getenv("SCRIPT_VM_DEFERRED"); d && std::atoi(d) == 0)
+        return;
+    js::Context ctx;
+    ctx.eval("0");
+    ctx.eval("globalThis.kept = []; function build(n) { let s = ''; for (let i = 0; i < n; i++) s += 'abcdefg'; kept.push(s); }");
+    for (const int pieces : {32113, 108523, 244408}) {
+        const auto before = ctx.stats().heapBytes;
+        ctx.eval(("build(" + std::to_string(pieces) + ")").c_str());
+        const double text = 2.0 * 7 * pieces;
+        CHECK(double(ctx.stats().heapBytes - before) <= 1.25 * text + 4096);
+    }
+    ctx.eval("kept = null");
 }
 
 TEST(cyclesAreReclaimedByTheCollector)

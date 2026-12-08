@@ -5237,6 +5237,8 @@ void Baseline::emit(std::uint32_t i)
         a_.testI8(mem(RAX, kStrBits), StringCell::kSole);
         a_.jcc(CE, done);
         a_.andI8(mem(RAX, kStrBits), std::uint8_t(~StringCell::kSole));
+        a_.cmpI32(mem(RAX, std::int32_t(offsetof(detail::GCObject, cellBytes))), std::int32_t(mem::LocalHeap::kMaxSmall));
+        a_.jcc(CA, slow(i, &helperThunk<jitBinary>));
         a_.bind(done);
         return;
     }

@@ -864,6 +864,21 @@ StringCell* ContextImpl::newStringRoom(StringView head, StringView tail, std::si
     return newCellSized<StringCell>(room * sizeof(Char), head, tail);
 }
 
+void ContextImpl::trimString(StringCell* s) noexcept
+{
+    const std::size_t length = s->length;
+    if (s->cellBytes <= mem::LocalHeap::kMaxSmall || (s->bits & StringCell::kOutOfLine) || length < 256 ||
+        s->capacity() - length <= length / 4)
+        return;
+    const std::size_t now = heap.shrinkLarge(s, s->cellBytes, sizeof(StringCell) + length * sizeof(Char));
+    if (!now)
+        return;
+    // (A string with room weighs what its cell does: `heapSize`.)
+    heapBytes -= std::min<std::uint64_t>(heapBytes, s->gcBytes - std::uint32_t(now));
+    s->cellBytes = std::uint32_t(now);
+    s->gcBytes = std::uint32_t(now);
+}
+
 namespace {
 
 /// Where a short text goes in `recentAtoms_`: its length and its first and last four units, mixed.

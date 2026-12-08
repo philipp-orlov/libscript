@@ -2461,8 +2461,14 @@ L_StrCat: {
     NEXT();
 }
 L_Unshare:
-    if (isString(R[ins->a]))
-        asString(R[ins->a])->bits &= std::uint8_t(~StringCell::kSole);
+    if (isString(R[ins->a])) {
+        StringCell* s = asString(R[ins->a]);
+        if (s->bits & StringCell::kSole) {
+            s->bits &= std::uint8_t(~StringCell::kSole);
+            if (s->cellBytes > mem::LocalHeap::kMaxSmall) [[unlikely]]
+                vm.ctx.trimString(s);
+        }
+    }
     NEXT();
 L_AddI: {
     const JSValue a = R[ins->b];
@@ -5013,6 +5019,10 @@ int jitBinary(VM& vm, std::uint32_t index)
     const Op op = ins->opcode();
     JSValue r;
     switch (op) {
+    case Op::Unshare:  // (compiled code cleared `kSole` of a large string: what it no longer needs goes back)
+        if (isString(R[ins->a]))
+            vm.ctx.trimString(asString(R[ins->a]));
+        return 1;
     case Op::Add:
         if (ins->a == ins->b && isString(a) && appendInPlace(vm, R[ins->a], b, false))
             return 1;

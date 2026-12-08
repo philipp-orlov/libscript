@@ -160,6 +160,19 @@ std::vector<CodeBlock*> calleesAt(VM& vm, const CodeBlock& c, std::uint32_t at)
     return out;
 }
 
+/// The function `f.call(...)` at `at` has run, when it was one: as its block is now.
+std::vector<CodeBlock*> viaCallee(VM& vm, const CodeBlock& c, std::uint32_t at)
+{
+    std::vector<CodeBlock*> out;
+    const std::uint64_t uid = c.callTargets[c.callTargetAt[at] - 1].viaUid;
+    CodeBlock* C = uid && uid != ~std::uint64_t(0) ? vm.codeByUid(uid) : nullptr;
+    while (C && C->mergedInto && C->made == 1)
+        C = vm.codeByUid(C->mergedInto);
+    if (C)
+        out.push_back(C);
+    return out;
+}
+
 /// The instruction before `at` that writes register `reg`, or -1.
 std::int64_t writerBefore(const CodeBlock& c, std::uint32_t at, unsigned reg)
 {
@@ -244,6 +257,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         CodeBlock* callee;
         JSValue native = JSValue::undefined();  ///< a loop of the engine for this native method: the guard is on it
         std::int64_t hand = -1;  ///< the callee's `Mov` that hands the call's RegExp literal on (`literals` below), or -1
+        /// `f.call(that, ...)`: the call's callee is `Function.prototype.call` (the guard's first test), the register after it
+        /// holds the function run in place, and its window starts one register later.
+        bool viaCall = false;
     };
     std::vector<Site> sites;
     std::uint32_t added = 0, addedTiny = 0;
@@ -251,11 +267,24 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
     // With the SSA tier, which inlines nothing itself, a tiny callee (`uint` in compiled C) is taken in at many more sites.
     const bool ssaTier = ssaTierMode() >= 2;
     auto tiny = [&](const CodeBlock* C) { return ssaTier && C->code.size() <= kMergeTinyCallee; };
+    // `Function.prototype.call` as the engine made it, for the `f.call(...)` sites: the first test of their guard.
+    JSValue callNative = JSValue::undefined();
+    if (ssaTier && vm.protos.function) {
+        const JSValue* slot = vm.protos.function->findOwn(vm, vm.ctx.intern(StringView(u"call")));
+        if (slot && isFunction(*slot)) {
+            auto* f = static_cast<JSFunction*>(asObject(*slot));
+            if ((f->flags & JSFunction::kNative) && f->rare() && f->rare()->native == vm.functionCallNative)
+                callNative = *slot;
+        }
+    }
     for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j)) {
         const Ins& in = c->code[j];
         if (in.opcode() != Op::Call || in.a > in.b)
             continue;
-        if (!c->callProf[j]) {
+        // The long way met `f.call(...)` of a script function here: the function `call` ran.
+        const bool via = isFunction(callNative) && in.c >= 1 && j < c->callTargetAt.size() && c->callTargetAt[j] &&
+                         c->callTargets[c->callTargetAt[j] - 1].viaCall;
+        if (!c->callProf[j] && !via) {
             // No script callee seen: a native array method that calls back, whose loop in JavaScript is run in place.
             JSValue native = JSValue::undefined();
             CodeBlock* C = ssaTier && !deeper ? arrayLoopAt(vm, *c, j, &native) : nullptr;
@@ -272,8 +301,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         if (deeper)
             for (const InlineSite& s : c->inlineSites)
                 inEngineLoop = inEngineLoop || (j >= s.start && j < s.end && s.callee && (s.callee->flags & CodeBlock::kBuiltin));
-        for (CodeBlock* C : calleesAt(vm, *c, j)) {
-            if (C == c || !mergeable(C, in.c, inEngineLoop)) {
+        for (CodeBlock* C : via ? viaCallee(vm, *c, j) : calleesAt(vm, *c, j)) {
+            if (C == c || !mergeable(C, in.c - (via ? 1u : 0u), inEngineLoop)) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
                 // The audit of callees too large to run in place (docs/jit.md, "Inlining"): each named once.
                 if (C != c && runSize(C) > kMergeMaxCallee && std::getenv("T2INL") && refusedNoted().insert(C->uid).second) {
@@ -317,6 +346,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     continue;
                 addedTiny += cost;
                 sites.push_back(Site{j, C});
+                sites.back().viaCall = via;
                 continue;
             }
             if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded)
@@ -324,6 +354,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             added += cost;
             ++normal;
             sites.push_back(Site{j, C});
+            sites.back().viaCall = via;
         }
     }
     // A large function is not copied, compiled again and warmed up again for little.
@@ -531,7 +562,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         };
         for (std::size_t s = 0; s < sites.size(); ++s) {
             const std::uint32_t k = sites[s].at;
-            if (literals.count(k) || !sites[s].native.isUndefined())
+            if (literals.count(k) || !sites[s].native.isUndefined() || sites[s].viaCall)
                 continue;
             const Ins& call = c->code[k];
             const std::size_t pos = std::size_t(std::lower_bound(starts.begin(), starts.end(), k) - starts.begin());
@@ -580,7 +611,6 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         const std::uint32_t len = opt::nextOf(*c, k) - k;
         auto site = std::find_if(sites.begin(), sites.end(), [&](const Site& s) { return s.at == k; });
         if (site != sites.end()) {
-            const unsigned inner = in.b + 1u, argc = in.c;
             const std::uint32_t line = c->lines[k];
             std::vector<std::uint32_t> outs;
             // The caller tests the result right after the call (`if (o.m())`): each return gets its own copy of the test,
@@ -594,13 +624,23 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             const std::uint32_t testNext = tested ? opt::nextOf(*c, testAt) : 0;
             for (; site != sites.end() && site->at == k; ++site) {
                 CodeBlock* C = site->callee;
+                const unsigned via = site->viaCall ? 1u : 0u;
+                const unsigned inner = in.b + 1u + via, argc = in.c - via;
                 d->nregs = std::max<std::uint32_t>(d->nregs, inner + C->nregs + 1);
                 if (inner + C->nregs + 1 > 0xFFF0)
                     tooFar = true;
                 SCRIPT_VM_CENSUS(MergedSites);
                 std::vector<bool> reached;
                 const std::vector<bool> needInit = readBeforeWritten(*C, reached);
-                const std::uint32_t guard = put(Ins::make(Op::JNotCode, in.b, std::uint16_t(0), 0), line, *c, k);
+                // `f.call(...)`: first that the callee is `call` itself (on a function: the register after it).
+                std::int64_t guardCall = -1;
+                if (via) {
+                    guardCall = put(Ins::make(Op::JNotCode, in.b, std::uint16_t(0), 0), line, *c, k);
+                    retain(callNative);
+                    d->consts.push_back(callNative);
+                    d->code[std::size_t(guardCall)].b = std::uint16_t(d->consts.size() - 1);
+                }
+                const std::uint32_t guard = put(Ins::make(Op::JNotCode, std::uint16_t(in.b + via), std::uint16_t(0), 0), line, *c, k);
                 {
                     JSValue what = JSValue::int32(std::int32_t(C->uid));
                     for (std::uint32_t m = 0; m < C->code.size(); m = opt::nextOf(*C, m))
@@ -794,10 +834,14 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                         ++s.callee->refs;
                 }
                 // The guard's miss goes to the next one's, or to the call the long way, which falls through to what follows.
-                if (!fits16(guard, std::uint32_t(d->code.size())))
+                if (!fits16(guard, std::uint32_t(d->code.size())) ||
+                    (guardCall >= 0 && !fits16(std::uint32_t(guardCall), std::uint32_t(d->code.size()))))
                     tooFar = true;
-                else
+                else {
                     jumpTo(guard, std::uint32_t(d->code.size()));
+                    if (guardCall >= 0)
+                        jumpTo(std::uint32_t(guardCall), std::uint32_t(d->code.size()));
+                }
             }
             if (const auto literal = literals.find(k); literal != literals.end()) {
                 const Ins& lit = c->code[literal->second.at];

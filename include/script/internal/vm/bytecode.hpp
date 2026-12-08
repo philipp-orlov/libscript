@@ -371,6 +371,10 @@ struct CodeBlock : CodeHead
         /// The long way met a bound script function here: one more than the number of its bound arguments (up to 4), or
         /// 0xFF for bound functions with different numbers, or with more.
         std::uint8_t viaBound = 0;
+        /// The function `f.call(...)` ran here (its block's uid; ~0 when there were several): what the merging inliner runs
+        /// in place behind a test of `call`. Apart from `uid`, whose first entry the call templates take for the callee
+        /// register's guess.
+        std::uint64_t viaUid = 0;
     };
     LeanVec<CallTargets> callTargets;
     LeanVec<std::uint32_t> callTargetAt;

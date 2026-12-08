@@ -1237,6 +1237,10 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
             f = builtin;
     if (!(f->flags & JSFunction::kNative) && index < code->callProf.size() && !shifted)
         noteCallee(code, index, f->code->uid);
+    if (shifted && !(f->flags & JSFunction::kNative) && index < code->callTargetAt.size() && code->callTargetAt[index]) {
+        std::uint64_t& via = code->callTargets[code->callTargetAt[index] - 1].viaUid;
+        via = via == 0 || via == f->code->uid ? f->code->uid : ~std::uint64_t(0);
+    }
     if (isNew && !(f->flags & JSFunction::kNative) && (f->code->flags & CodeBlock::kImplicit)) {
         // `new` of a class with no constructor of its own over a typed array's (a Buffer): the typed array, with the
         // class's prototype, without the constructors that only pass their arguments on.

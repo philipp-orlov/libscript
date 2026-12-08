@@ -115,6 +115,11 @@ bool restArray(const CodeBlock* C)
 {
     return (C->flags & (CodeBlock::kNeedsArgs | CodeBlock::kRestOnly)) == (CodeBlock::kNeedsArgs | CodeBlock::kRestOnly);
 }
+/// Whether that register holds the function's `arguments` object instead: all its arguments (`captureArguments`).
+bool argumentsObject(const CodeBlock* C)
+{
+    return (C->flags & (CodeBlock::kNeedsArgs | CodeBlock::kRestOnly)) == CodeBlock::kNeedsArgs;
+}
 
 /// Whether the function `C` may be run in place of a call with `argc` arguments. `extraArgs`: more arguments than `C` has
 /// parameters are let through (a callback of a loop of the engine, which gets the element, its index and the array):
@@ -124,7 +129,7 @@ bool restArray(const CodeBlock* C)
 bool mergeable(const CodeBlock* C, unsigned argc, bool extraArgs = false)
 {
     const std::uint32_t n = std::uint32_t(C->code.size());
-    const bool rest = restArray(C);
+    const bool rest = restArray(C) || argumentsObject(C);
     extraArgs = extraArgs || rest;
     if (!n || (n > kMergeMaxCallee && runSize(C) > kMergeMaxCallee) || !C->handlers.empty() || !C->evalScopes.empty() || C->lines.size() != n ||
         (C->prof.empty() && !(C->flags & CodeBlock::kBuiltin)) || (argc > C->nparams && !extraArgs) || C->uid > 0x7fffffffu ||
@@ -395,7 +400,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             // (A list's length is tested against the callee's parameters: a few, each an element.)
             if (list && (C->nparams > kMergeMaxListed || inEngineLoop))
                 continue;
-            if (inEngineLoop && restArray(C))
+            if (inEngineLoop && (restArray(C) || argumentsObject(C)))
                 continue;
             if (C == c || !mergeable(C, list ? C->nparams : in.c - (via ? 1u : 0u), inEngineLoop)) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -729,7 +734,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 const std::uint16_t recv = site->setter ? in.a : in.b;
                 // (A list is held in the two registers past the callee's while its elements are taken, with their index.)
                 // (And the rest parameter's array while it is made, past those.)
-                const bool rest = restArray(C);
+                const bool args = argumentsObject(C), rest = restArray(C) || args;
                 const unsigned past = (site->list ? 2u : 0u) + (rest ? 1u : 0u);
                 const std::uint16_t restAt = std::uint16_t(inner + C->nregs + (site->list ? 2u : 0u));
                 d->nregs = std::max<std::uint32_t>(d->nregs, inner + C->nregs + 1 + past);
@@ -794,10 +799,12 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 }
                 // The arguments past the parameters, into the rest parameter's array before the callee's registers they lie
                 // in are set.
+                // (Or all of them, into its `arguments` object: `NewArray` with c 2 makes one.)
                 if (rest) {
-                    const unsigned extra = argc > C->nparams ? argc - C->nparams : 0u;
-                    put(Ins::make(Op::NewArray, restAt, std::uint16_t(extra), 0), line, *c, n);
-                    for (unsigned p = C->nparams; p < argc; ++p)
+                    const unsigned from = args ? 0u : C->nparams;
+                    const unsigned extra = argc > from ? argc - from : 0u;
+                    put(Ins::make(Op::NewArray, restAt, std::uint16_t(extra), args ? 2 : 0), line, *c, n);
+                    for (unsigned p = from; p < argc; ++p)
                         put(Ins::make(Op::ArrayPush, restAt, std::uint16_t(inner + 1 + p)), line, *c, n);
                 }
                 for (unsigned p = argc; p < C->nparams; ++p)

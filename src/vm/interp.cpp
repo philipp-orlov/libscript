@@ -1464,6 +1464,13 @@ bool unwrapCall(VM& vm, const JSValue* R, std::uint32_t* base, std::uint32_t* ar
 /// The call's arguments, copied into an array for `arguments` and rest parameters.
 /// What `kNeedsArgs` puts in the register after the parameters: the arguments object, or (`kRestOnly`) the rest parameter's array.
 JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc);
+JSArray* newArgumentsRoom(VM& vm, std::uint32_t room)
+{
+    JSArray* all = vm.newArray(vm.protos.arguments, 0, room);
+    all->h.cls = std::uint8_t(ObjClass::Arguments);
+    return all;
+}
+
 JSArray* captureArguments(VM& vm, const JSValue* args, std::uint32_t argc)
 {
     JSArray* all = vm.newArray(vm.protos.arguments, 0, argc);
@@ -3345,7 +3352,9 @@ L_NewObject: {
     NEXT();
 }
 L_NewArray: {
-    JSArray* a = ins->c ? vm.newFreshArray(code, std::uint32_t(ins - codeStart)) : vm.newArray(vm.protos.array, 0, ins->b);
+    JSArray* a = ins->c == 2 ? newArgumentsRoom(vm, ins->b)
+                 : ins->c    ? vm.newFreshArray(code, std::uint32_t(ins - codeStart))
+                             : vm.newArray(vm.protos.array, 0, ins->b);
     SET(ins->a, toJSValue(a));
     NEXT();
 }
@@ -4992,7 +5001,9 @@ int jitNewObject(VM& vm, std::uint32_t index)
 int jitNewArray(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    JSArray* a = c.ins->c ? vm.newFreshArray(c.code, index) : vm.newArray(vm.protos.array, 0, c.ins->b);
+    JSArray* a = c.ins->c == 2 ? newArgumentsRoom(vm, c.ins->b)
+                 : c.ins->c    ? vm.newFreshArray(c.code, index)
+                               : vm.newArray(vm.protos.array, 0, c.ins->b);
     setReg(vm, c.R[c.ins->a], toJSValue(a));
     return 1;
 }

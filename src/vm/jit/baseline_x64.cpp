@@ -2393,7 +2393,7 @@ private:
         if (!mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit)
             return false;
         CellHeader h{};
-        h.shape = vm_.rootShapeFor(vm_.protos.array, 0)->id;
+        h.shape = vm_.rootShapeFor(cls == ObjClass::Arguments ? vm_.protos.arguments : vm_.protos.array, 0)->id;
         h.cls = std::uint8_t(cls);
         h.flags = cellflags::kYoung;
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
@@ -5585,7 +5585,10 @@ void Baseline::emit(std::uint32_t i)
             break;
         }
         Label& sl = slow(i, &helperThunk<jitNewArray>);
-        if (in.c && vm_.arrayKinds) {
+        if (in.c == 2) {
+            // A function's `arguments` object, made where the function runs in place (merge_inline.cpp).
+            allocArray(sl, ObjClass::Arguments, 0, vm_.allocSiteFor(code_, i));
+        } else if (in.c && vm_.arrayKinds) {
             // A program's empty array: of the kind that arrays made at this place turned into (`VM::newFreshArray`), else
             // of int32s. The place is asked each time: it may learn after this code is made.
             if (code_->elemProf.empty())

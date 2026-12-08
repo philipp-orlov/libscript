@@ -944,7 +944,7 @@ void VM::collectYoung(bool registers) noexcept
         } else {
             if (kindOf(c) == Kind::Object) {
                 auto* o = reinterpret_cast<JSObject*>(c);
-                if (o->cls() == ObjClass::Array) {
+                if (o->cls() == ObjClass::Array || o->cls() == ObjClass::Arguments) {
                     // A young array counts its elements (only its properties count nothing): they are let go of here,
                     // into the zero-count table, as a deferred frame does.
                     auto* a = static_cast<JSArray*>(o);

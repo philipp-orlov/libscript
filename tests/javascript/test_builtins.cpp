@@ -72,6 +72,25 @@ TEST(stringMethods)
     CHECK_EQ(run("'héllo'.length"), std::string("5"));
 }
 
+TEST(stringIndexOfAgreesWithASearchPlaceByPlace)
+{
+    // The search looks at sixteen and eight places at a time for the first and last units of the needle: texts of every
+    // length up to 80 around those steps, needles of 0-12 units, from places inside and past the text.
+    CHECK_EQ(run("function naive(t, s, from) { from = Math.max(0, Math.min(from | 0, t.length));"
+                 "  for (let i = from; i + s.length <= t.length; i++) if (t.substr(i, s.length) === s) return i;"
+                 "  return -1; }"
+                 "let seed = 7; const rnd = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;"
+                 "const alpha = ['a', 'b', 'c', 'ab', '\\u0100', '\\uffff', 'z']; let bad = 0;"
+                 "for (let round = 0; round < 3000; round++) {"
+                 "  let t = ''; const len = rnd(80); for (let i = 0; i < len; i++) t += alpha[rnd(alpha.length)];"
+                 "  let s = ''; const sl = rnd(6); for (let i = 0; i < sl; i++) s += alpha[rnd(alpha.length)];"
+                 "  if (rnd(3) == 0 && t.length > 4) { const at = rnd(t.length - 2); s = t.substr(at, 1 + rnd(Math.min(12, t.length - at))); }"
+                 "  const from = rnd(4) == 0 ? rnd(t.length + 2) : 0, want = naive(t, s, from);"
+                 "  if (t.indexOf(s, from) !== want || t.includes(s, from) !== (want >= 0)) bad++; }"
+                 "bad"),
+             std::string("0"));
+}
+
 TEST(numberAndMath)
 {
     CHECK_EQ(run("(1234.5678).toFixed(2)"), std::string("1234.57"));

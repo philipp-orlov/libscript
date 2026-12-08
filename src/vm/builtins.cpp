@@ -2123,8 +2123,9 @@ NATIVE(stringCharAt)
     return code ? JSValue::int32(text[std::size_t(d)]) : makeString(vm, text.substr(std::size_t(d), 1));
 }
 
-/// Where `sub` starts in `text` at or after `start` (not past the end of `text`), or `npos`. Four units at a time are
-/// looked at for the first unit of `sub`; what follows a find is compared as bytes.
+/// Where `sub` starts in `text` at or after `start` (not past the end of `text`), or `npos`. Eight places at a time are
+/// looked at for the first and last units of `sub` (four for the first unit alone where there is no vector unit); what is
+/// between them is compared as bytes.
 static std::size_t findUnits(StringView text, StringView sub, std::size_t start) noexcept
 {
     if (sub.empty())
@@ -2135,6 +2136,57 @@ static std::size_t findUnits(StringView text, StringView sub, std::size_t start)
     const Char* const end = text.data() + text.size() - sub.size() + 1;
     const Char first = sub[0];
     const std::size_t restBytes = (sub.size() - 1) * sizeof(Char);
+#if defined(__x86_64__) || defined(__aarch64__)
+    {
+        // Eight places at a time: where the first unit of `sub` is, and its last one at the distance it has in `sub`. Few
+        // places pass both; what is between them is compared only there.
+        const std::size_t last = sub.size() - 1;
+        const std::size_t middleBytes = sub.size() > 2 ? (sub.size() - 2) * sizeof(Char) : 0;
+#if defined(__x86_64__)
+        const __m128i f = _mm_set1_epi16(std::int16_t(first)), l = _mm_set1_epi16(std::int16_t(sub[last]));
+        constexpr unsigned kShift = 1;  // two bits a unit
+        constexpr std::uint64_t kUnit = 3;
+        const auto places = [&](const Char* q) noexcept {
+            const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(q));
+            const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(q + last));
+            return _mm_and_si128(_mm_cmpeq_epi16(a, f), _mm_cmpeq_epi16(b, l));
+        };
+        const auto bits = [](__m128i v) noexcept { return std::uint64_t(std::uint32_t(_mm_movemask_epi8(v))); };
+#else
+        const uint16x8_t f = vdupq_n_u16(first), l = vdupq_n_u16(sub[last]);
+        constexpr unsigned kShift = 3;  // a byte a unit
+        constexpr std::uint64_t kUnit = 0xFF;
+        const auto places = [&](const Char* q) noexcept {
+            const uint16x8_t a = vld1q_u16(reinterpret_cast<const std::uint16_t*>(q));
+            const uint16x8_t b = vld1q_u16(reinterpret_cast<const std::uint16_t*>(q + last));
+            return vandq_u16(vceqq_u16(a, f), vceqq_u16(b, l));
+        };
+        const auto bits = [](uint16x8_t v) noexcept { return vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(v)), 0); };
+#endif
+        while (end - p >= 8) {
+            // Sixteen places a step while none passes: one branch for two vectors.
+            for (; end - p >= 16; p += 16) {
+#if defined(__x86_64__)
+                if (_mm_movemask_epi8(_mm_or_si128(places(p), places(p + 8))))
+                    break;
+#else
+                if (vmaxvq_u16(vorrq_u16(places(p), places(p + 8))))
+                    break;
+#endif
+            }
+            for (int step = 0; step < 2 && end - p >= 8; ++step, p += 8) {
+                for (std::uint64_t m = bits(places(p)); m;) {
+                    const unsigned k = unsigned(__builtin_ctzll(m)) >> kShift;
+                    if (middleBytes == 0 || std::memcmp(p + k + 1, sub.data() + 1, middleBytes) == 0)
+                        return std::size_t(p + k - text.data());
+                    m &= ~(kUnit << (k << kShift));
+                }
+            }
+        }
+        if (p >= end)
+            return StringView::npos;
+    }
+#endif
     constexpr std::uint64_t kOnes = 0x0001000100010001ull, kHighs = 0x8000800080008000ull;
     const std::uint64_t pattern = first * kOnes;
     for (;;) {

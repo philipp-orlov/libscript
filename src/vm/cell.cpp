@@ -982,6 +982,8 @@ void VM::collectYoung(bool registers) noexcept
     SCRIPT_VM_CENSUS_ADD(YoungCells, std::size_t(youngTop_ - youngBase_));
     SCRIPT_VM_CENSUS_ADD(YoungKept, keptCells);
     youngTop_ = youngBase_;
+    youngEnd_ = youngBase_ + kYoungCells;
+    youngStoreBytes_ = 0;
 }
 
 void VM::uncountYoung(CellPtr cell) noexcept
@@ -1034,12 +1036,22 @@ void VM::collectYoungAtHost() noexcept
         collectYoung(true);
 }
 
+void VM::noteYoungStore(CellPtr array, std::size_t bytes) noexcept
+{
+    (void)array;
+    youngStoreBytes_ += bytes;
+    if (youngStoreBytes_ > kYoungStoreBytes)
+        youngEnd_ = youngTop_;  // the list reads as full: the next allocation scans, and frees what dead arrays hold
+}
+
 void VM::allYoungOld() noexcept
 {
     for (CellPtr* p = youngBase_; p < youngTop_; ++p)
         if (headerOf(*p)->gc & kYoungGc)
             makeOld(*p);
     youngTop_ = youngBase_;
+    youngEnd_ = youngBase_ + kYoungCells;
+    youngStoreBytes_ = 0;
 }
 
 void VM::countRoots(int delta) noexcept

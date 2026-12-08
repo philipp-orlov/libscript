@@ -1262,6 +1262,12 @@ public:
     std::uint32_t allocSiteFor(CodeBlock* code, std::uint32_t index);
     AllocSite& allocSite(std::uint32_t id) noexcept { return siteChunks_[id >> 10][id & 1023]; }
     /// A young cell into the list, made at `site`; false when it must be old (the list is full, or the site makes old ones).
+    /// The element stores young arrays took since the last scan, in bytes: past `kYoungStoreBytes` the list reads as full
+    /// (`youngEnd_` at its top until the scan), so that what dead young arrays hold does not wait for 16,384 cells.
+    static constexpr std::size_t kYoungStoreBytes = std::size_t(4) << 20;
+    std::size_t youngStoreBytes_ = 0;
+    /// A young array took a store of `bytes`.
+    void noteYoungStore(CellPtr array, std::size_t bytes) noexcept;
     bool addYoung(CellPtr cell, std::uint32_t site) noexcept
     {
         if (youngTop_ == youngEnd_ || !site || allocSite(site).old)

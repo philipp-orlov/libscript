@@ -1250,6 +1250,8 @@ void JSArray::reserve(VM& vm, std::uint32_t wanted)
     if (ownsElems() && front() == 0 && capacity >= 256) {
         if (void* q = vm.regrowPayload(store - 1, 8u * (std::size_t(capacity) + 1), 8u * std::size_t(grown + 1))) {
             store = static_cast<JSValue*>(q) + 1;
+            if (vm.youngHeader(&h)) [[unlikely]]
+                vm.noteYoungStore(reinterpret_cast<CellPtr>(this), 8u * std::size_t(grown - capacity));
             capacity = std::uint32_t(grown);
             return;
         }
@@ -1263,6 +1265,8 @@ void JSArray::reserve(VM& vm, std::uint32_t wanted)
         freeStore(vm);
     store = fresh + 1;
     capacity = std::uint32_t(grown);
+    if (vm.youngHeader(&h)) [[unlikely]]
+        vm.noteYoungStore(reinterpret_cast<CellPtr>(this), 8u * std::size_t(grown + 1));
 }
 
 void JSArray::freeStore(VM& vm) noexcept

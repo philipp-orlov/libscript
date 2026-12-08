@@ -218,6 +218,12 @@ matcher polls the interrupt hook and charges its stack to `memoryLimit`, so a ho
   assigning to an undeclared name creates a global, writes to non-writable
   properties are ignored instead of throwing, and duplicate parameter names are
   accepted. The vm core keeps the two modes apart as the language does.
+- **A sloppy-mode function sees a primitive `this` unwrapped.** `null` and
+  `undefined` become the global object as the language says, but
+  `f.call(5)` gives `typeof this === "number"`, not `"object"`: no `Number`,
+  `String` or `Boolean` wrapper is made. Methods and properties read through
+  `this` behave the same; only `typeof this`, identity tests on it and
+  properties written to `this` differ. Strict-mode functions are unaffected.
 - **A temporal dead zone for code in the same function only.** Reading or writing a
   `let`, `const` or `class` binding above its declaration in the same function (`x; let x`,
   `let x = x + 1`, `typeof x; let x`) is a `ReferenceError`. A closure that runs before the

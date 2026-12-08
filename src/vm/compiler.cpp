@@ -4281,10 +4281,12 @@ void Compiler::forInOf(const Node& n, bool isOf)
         emit(Op::IterInit, it, keys);
         fn_->top--;
     }
-    // `for (const [k, v] of src)` where `src` is a map, a set or what their `entries()` give (`IterNextPair`): each pair
-    // into the two registers, without the array that would hold it; anything else takes the general way to them.
+    // `for (const [k, v] of src)` (or `let`, or `var`) where `src` is a map, a set or what their `entries()` give
+    // (`IterNextPair`): each pair into the two registers, without the array that would hold it; anything else takes the
+    // general way to them. (Both values are taken before either name is assigned, as the array would hold them.)
     const Node& head = *n.a;
-    const bool pair = isOf && !n.isAsync && !noFuse_ && (n.varKind == VarKind::Let || n.varKind == VarKind::Const) &&
+    const bool pair = isOf && !n.isAsync && !noFuse_ &&
+                      (n.varKind == VarKind::Let || n.varKind == VarKind::Const || n.varKind == VarKind::Var) &&
                       head.kind == NK::ArrayPattern && head.list.size() == 2 && head.list[0]->kind == NK::Identifier &&
                       head.list[1]->kind == NK::Identifier;
     Label top, end, unpacked;

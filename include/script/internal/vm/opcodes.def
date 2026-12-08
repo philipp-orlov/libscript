@@ -218,3 +218,7 @@ OP(JNotSetter, "RKJ")
 // two elements in a and a+1 with no pair made; done, a hole in a. Any other iterator, or arrays that do not iterate as made
 // (the pair would be iterated to take it apart): to slow, with nothing done (`for (const [k, v] of x)`).
 OP(IterNextPair, "RRJ")
+// NewThis a b: the object `new` of the script function in b makes before its body runs (a plain object whose prototype is
+// the function's `prototype` when that is an object, `Object.prototype` otherwise), into a. A `New` whose constructor runs
+// in place starts with it, `this` its register (`mergeInline`).
+OP(NewThis, "RR-")

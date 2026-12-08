@@ -4106,6 +4106,15 @@ L_IterInit: {
     setReg<Def>(vm, R[ins->a], keep);
     NEXT();
 }
+L_NewThis: {
+    // (The function is a script constructor: `JNotCode` before it said so.)
+    fr->pc = pc;
+    JSValue made = jitNewThisValue(vm, R[ins->b]);
+    if (made.isException())
+        FAIL();
+    setReg<Def>(vm, R[ins->a], made);
+    NEXT();
+}
 L_IterNextPair: {
     const std::uint32_t it = ins->b;
     if (bi::IteratorState* st = pairIterator(vm, R[it], R[it + 1])) {
@@ -5372,6 +5381,33 @@ int jitPairStep(VM* vm, JSValue iterator, JSValue next) noexcept
     if (st->family == bi::kMapIterator || st->family == bi::kSetIterator)
         return bi::tablePairStep(st, vm->pairOut);
     return st->family == bi::kArrayIterator ? bi::arrayPairStep(st, vm->pairOut) : 0;
+}
+
+JSValue jitNewThisValue(VM& vm, JSValue callee)
+{
+    auto* f = static_cast<JSFunction*>(asObject(callee));
+    Shape* root;
+    if (vm.prototypeAt2(f)) [[likely]] {
+        const JSValue pv = *f->slotAt(2);
+        root = vm.rootShapeFor(isObject(pv) ? asObject(pv) : vm.protos.object, 3);
+    } else {
+        const JSValue pv = getProperty(vm, callee, vm.atoms.prototype);
+        if (pv.isException())
+            return pv;
+        root = vm.rootShapeFor(isObject(pv) ? asObject(pv) : vm.protos.object, 3);
+        release(pv);
+    }
+    return toJSValue(vm.newObject(root, newSlotsOf(vm, f, root)));
+}
+
+int jitNewThis(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    JSValue made = jitNewThisValue(vm, c.R[c.ins->b]);
+    if (made.isException())
+        return 0;
+    setReg(vm, c.R[c.ins->a], made);
+    return 1;
 }
 
 int jitIterNextPair(VM& vm, std::uint32_t index)

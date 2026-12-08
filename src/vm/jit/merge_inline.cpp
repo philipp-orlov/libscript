@@ -121,14 +121,51 @@ bool argumentsObject(const CodeBlock* C)
     return (C->flags & (CodeBlock::kNeedsArgs | CodeBlock::kRestOnly)) == CodeBlock::kNeedsArgs;
 }
 
+/// Whether the return at `j` of a constructor gives the object `new` made: it returns `this`, or undefined just loaded (and
+/// nothing jumps in between). A constructor that may return something else is not run in place of a `New`.
+bool newResultIsThis(const CodeBlock& C, std::uint32_t j, const std::vector<bool>& into)
+{
+    const Ins& ret = C.code[j];
+    if (ret.a == 0)
+        return true;
+    return j > 0 && !into[j] && C.code[j - 1].opcode() == Op::LoadUndef && C.code[j - 1].a == ret.a;
+}
+
+/// A constructor whose body the optimizing tier runs in place of `new` itself (`ssaNewPlan`): it only stores arguments and
+/// constants into `this` (after calling the class's field initialiser). Merging it would make its stores the long way.
+bool plainConstructor(const CodeBlock& C)
+{
+    int fieldInit = -1;  // the register of the field initialiser, whose call is the only one
+    for (std::uint32_t j = 0; j < C.code.size(); j = opt::nextOf(C, j)) {
+        const Ins& in = C.code[j];
+        switch (in.opcode()) {
+        case Op::FieldInit:
+            fieldInit = in.a;
+            break;
+        case Op::Call:
+            if (int(in.b) != fieldInit)
+                return false;
+            break;
+        case Op::Nop: case Op::Cache: case Op::PutProp: case Op::LoadUndef: case Op::LoadInt: case Op::LoadK: case Op::LoadNull:
+        case Op::LoadTrue: case Op::LoadFalse: case Op::Mov: case Op::Ret: case Op::JUndefined: case Op::DefPrivate:
+            break;
+        default:
+            return false;
+        }
+    }
+    return true;
+}
+
 /// Whether the function `C` may be run in place of a call with `argc` arguments. `extraArgs`: more arguments than `C` has
 /// parameters are let through (a callback of a loop of the engine, which gets the element, its index and the array):
 /// they lie where the callee's other registers start, and it sets each of those before it reads it (`readBeforeWritten`
 /// says which the copy must set first). A function whose only use of its arguments is a rest parameter (`kRestOnly`) takes
 /// any number: the copy makes the array of those past its parameters (`restArray`), as its frame would have.
-bool mergeable(const CodeBlock* C, unsigned argc, bool extraArgs = false)
+bool mergeable(const CodeBlock* C, unsigned argc, bool extraArgs = false, bool forNew = false)
 {
     const std::uint32_t n = std::uint32_t(C->code.size());
+    if (forNew && !C->constructor)
+        return false;
     const bool rest = restArray(C) || argumentsObject(C);
     extraArgs = extraArgs || rest;
     if (!n || (n > kMergeMaxCallee && runSize(C) > kMergeMaxCallee) || !C->handlers.empty() || !C->evalScopes.empty() || C->lines.size() != n ||
@@ -136,11 +173,21 @@ bool mergeable(const CodeBlock* C, unsigned argc, bool extraArgs = false)
         C->inlinedFrom)
         return false;
     if (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | (rest ? 0 : CodeBlock::kNeedsArgs) |
-                    CodeBlock::kArgCount | CodeBlock::kClassConstructor | CodeBlock::kProgram | CodeBlock::kDerived | CodeBlock::kLazy))
+                    CodeBlock::kArgCount | (forNew ? 0 : CodeBlock::kClassConstructor) | CodeBlock::kProgram | CodeBlock::kDerived |
+                    CodeBlock::kLazy))
         return false;
+    std::vector<bool> into;
+    if (forNew) {
+        into.assign(n + 1, false);
+        for (std::uint32_t j = 0; j < n; j = opt::nextOf(*C, j))
+            if (const std::int64_t t = opt::jumpTarget(*C, j); t >= 0 && t <= std::int64_t(n))
+                into[std::size_t(t)] = true;
+    }
     for (std::uint32_t j = 0; j < n; j = opt::nextOf(*C, j)) {
         const Op op = C->code[j].opcode();
-        if (needsSelf(op) ? C->made != 1 || !C->only || C->only->code != C : !mergeOp(op))
+        if (forNew && op == Op::Ret && !newResultIsThis(*C, j, into))
+            return false;
+        if (needsSelf(op) || (forNew && op == Op::FieldInit) ? C->made != 1 || !C->only || C->only->code != C : !mergeOp(op))
             return false;
         if (!opt::effectsOf(*C, j).ok)
             return false;
@@ -313,6 +360,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         /// `this` is the receiver.
         bool getter = false;
         bool setter = false;  ///< (with `getter`) `o.name = v` of a setter: `v` its argument, its result let go
+        /// `new f(...)`: `NewThis` makes `this` first, and every return gives it (`newResultIsThis`).
+        bool construct = false;
         JSValue getterFn = JSValue::undefined();
     };
     std::vector<Site> sites;
@@ -363,6 +412,36 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     sites.back().setter = set;
                     sites.back().getterFn = fn;
                 }
+            }
+            continue;
+        }
+        // `new f(...)` of a constructor the optimizing tier does not run in place itself.
+        if (ssaTier && in.opcode() == Op::New && in.a <= in.b && c->callProf[j] &&
+            !(j < c->prof.size() && (c->prof[j] & opt::kProfFailed))) {
+            for (CodeBlock* C : calleesAt(vm, *c, j)) {
+                if (C == c || !mergeable(C, in.c, false, true) || (plainConstructor(*C) && !(C->flags & CodeBlock::kPrivate)))
+                    continue;
+                if (deeper) {
+                    // (As for a call: in a function run in place, and none it is in is this one.)
+                    auto same = [&](const CodeBlock* b) { return b == C || (b->source == C->source && b->srcStart == C->srcStart && b->srcEnd == C->srcEnd); };
+                    bool within = false, again = same(c);
+                    for (const InlineSite& s : c->inlineSites) {
+                        again = again || s.end == j;
+                        if (j >= s.start && j < s.end) {
+                            within = true;
+                            again = again || (s.callee && same(s.callee));
+                        }
+                    }
+                    if (!within || again)
+                        continue;
+                }
+                const std::uint32_t cost = std::uint32_t(C->code.size()) + C->nregs + 5;
+                if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded)
+                    continue;
+                added += cost;
+                ++normal;
+                sites.push_back(Site{j, C});
+                sites.back().construct = true;
             }
             continue;
         }
@@ -664,7 +743,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         };
         for (std::size_t s = 0; s < sites.size(); ++s) {
             const std::uint32_t k = sites[s].at;
-            if (literals.count(k) || !sites[s].native.isUndefined() || sites[s].viaCall || sites[s].list || sites[s].getter)
+            if (literals.count(k) || !sites[s].native.isUndefined() || sites[s].viaCall || sites[s].list || sites[s].getter ||
+                sites[s].construct)
                 continue;
             const Ins& call = c->code[k];
             const std::size_t pos = std::size_t(std::lower_bound(starts.begin(), starts.end(), k) - starts.begin());
@@ -719,7 +799,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             // so no value has to join the returns first. A return that a test of the same register jumps to (`a || b`)
             // gets copies that know the answer and go straight to where the caller's test would.
             const std::uint32_t testAt = k + len;
-            const bool tested = ssaTier && testAt < n && !site->setter &&
+            const bool tested = ssaTier && testAt < n && !site->setter && !site->construct &&
                                 (c->code[testAt].opcode() == Op::JTrue || c->code[testAt].opcode() == Op::JFalse) &&
                                 c->code[testAt].a == in.a;
             const std::uint32_t testTaken = tested ? std::uint32_t(opt::jumpTarget(*c, testAt)) : 0;
@@ -767,11 +847,15 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     if (site->setter)
                         put(Ins::make(Op::Mov, std::uint16_t(inner + 1), in.c), line, *c, n);
                 } else {
+                // (`JNotCode` wants a `this` a sloppy function takes as it is: for `new`, the function itself stands in until
+                // `NewThis` makes it. The call the long way sets the register itself.)
+                if (site->construct)
+                    put(Ins::make(Op::Mov, std::uint16_t(inner), in.b), line, *c, n);
                 guard = put(Ins::make(Op::JNotCode, std::uint16_t(in.b + via), std::uint16_t(0), 0), line, *c, k);
                 {
                     JSValue what = JSValue::int32(std::int32_t(C->uid));
                     for (std::uint32_t m = 0; m < C->code.size(); m = opt::nextOf(*C, m))
-                        if (reached[m] && needsSelf(C->code[m].opcode()))
+                        if (reached[m] && (needsSelf(C->code[m].opcode()) || C->code[m].opcode() == Op::FieldInit))
                             what = toJSValue(C->only);
                     if (!site->native.isUndefined())
                         what = site->native;
@@ -782,6 +866,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                         tooFar = true;
                 }
                 }
+                // `this`, as `new` makes it, in the callee's first register.
+                if (site->construct)
+                    put(Ins::make(Op::NewThis, std::uint16_t(inner), in.b), line, *c, n);
                 // The list (in the first parameter's register): of the length the callee takes, then each element in its
                 // parameter's register, read as `list[k]` is. (These instructions have no profile of their own yet.)
                 std::int64_t guardList = -1;
@@ -884,7 +971,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                         // The value to the call's destination, the registers let go as the frame of a call would have on its
                         // way out, then on after the call.
                         if (!site->setter)
-                            put(Ins::make(Op::Mov, in.a, std::uint16_t(ci.a + inner)), C->lines[m], *C, m);
+                            put(Ins::make(Op::Mov, in.a, std::uint16_t((site->construct ? 0 : ci.a) + inner)), C->lines[m], *C, m);
                         for (unsigned r = 0; r < C->nregs; ++r)
                             put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), C->lines[m], *C, m);
                         if (!tested) {
@@ -908,6 +995,24 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                                 put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), C->lines[m], *C, m);
                             const bool taken = truthy == (c->code[testAt].opcode() == Op::JTrue);
                             ownJumps.emplace_back(put(Ins::make(Op::Jmp), C->lines[m], *C, m), taken ? testTaken : testNext);
+                        }
+                        continue;
+                    }
+                    if (op == Op::FieldInit) {
+                        // Fixed when the class was made: the one function of this code has it, or none.
+                        const Rare* rr = C->only->rare();
+                        const JSValue init = rr && isFunction(rr->fieldInit) ? rr->fieldInit : JSValue::undefined();
+                        if (init.isUndefined()) {
+                            put(Ins::make(Op::LoadUndef, std::uint16_t(ci.a + inner)), C->lines[m], *C, m);
+                        } else {
+                            retain(init);
+                            d->consts.push_back(init);
+                            Ins load = Ins::make(Op::LoadK, std::uint16_t(ci.a + inner));
+                            load.b = std::uint16_t((d->consts.size() - 1) & 0xFFFF);
+                            load.c = std::uint16_t((d->consts.size() - 1) >> 16);
+                            put(load, C->lines[m], *C, m);
+                            if (d->consts.size() > 0xFFFFFFu)
+                                tooFar = true;
                         }
                         continue;
                     }

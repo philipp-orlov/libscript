@@ -1269,7 +1269,10 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         ssaEdgeMoves(0, 1);
         ssaLoadLoopCache(1);
     }
+    std::uint32_t lastBlock = 0;  // the block whose code came last, and whether the epoch had been checked at its end
+    bool epochAtEnd = false;
     for (std::uint32_t b = 1; b < nb && !ssaFailed_; ++b) {
+        epochAtEnd = lastBlock == b - 1 && epochSeen_;
         const ssa::Block& bl = g.blocks[b];
         if (!bl.reached)
             continue;
@@ -1300,7 +1303,9 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         ssaEnterBlock(b);
         ssaResetFacts();
         // (In a loop that checked the epoch on the way in, nothing in it moves it.)
-        epochSeen_ = ssaEpochKnownAt(bl.start);
+        // (A block only the one before leads to, straight from its end: what was checked there holds.)
+        epochSeen_ = ssaEpochKnownAt(bl.start) ||
+                     (epochAtEnd && !bl.loopHeader && bl.preds.size() == 1 && bl.preds[0] == lastBlock);
         {
             // What every edge in knows (a loop's head: not the shapes, which its body may change, unless it changes none:
             // then those of values made before the loop hold all through it).
@@ -1521,6 +1526,12 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     }
                 }
                 break;
+            case Op::NewThis:
+                if (!native_[i])
+                    ssaGeneric(i, liveAfter[b][k]);
+                else if (!ssaNew(i, liveAfter[b][k]))
+                    a_.jmp(ssaExit(i));
+                break;
             case Op::New:
                 if (!native_[i])
                     ssaGeneric(i, liveAfter[b][k]);
@@ -1582,6 +1593,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             cacheSaved_.clear();
             cacheEnd_ = 0;
         }
+        lastBlock = b;
     }
     if (ssaFailed_)
         return fail();
@@ -3394,7 +3406,9 @@ bool Baseline::ssaPutProp(std::uint32_t i, const ssa::Bits& liveAfter)
 bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
 {
     const Ins& in = code_->code[i];
-    if (ssaOn_ < 2 || in.opcode() != Op::New || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
+    // `NewThis`: only the object (the constructor's body follows in the code).
+    const bool thisOnly = in.opcode() == Op::NewThis;
+    if (ssaOn_ < 2 || (in.opcode() != Op::New && !thisOnly) || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
         return false;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool noNew = std::getenv("SSA_NONEW") != nullptr;
@@ -3409,13 +3423,13 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
         return false;
     CodeBlock* C = f->code;
     if (!C || !C->constructor ||
-        (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
-                     CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kDerived)))
+        (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kDerived |
+                     (thisOnly ? 0 : CodeBlock::kNeedsArgs | CodeBlock::kArgCount))))
         return false;
     // A base class's constructor. Its field initialiser is fixed when the class is made: undefined (the call of it jumped
     // over), or one that only defines fields as constants, which is taken in too.
     JSFunction* fieldFn = nullptr;
-    if ((C->flags & CodeBlock::kClassConstructor) && f->rare() && isFunction(f->rare()->fieldInit)) {
+    if (!thisOnly && (C->flags & CodeBlock::kClassConstructor) && f->rare() && isFunction(f->rare()->fieldInit)) {
         fieldFn = static_cast<JSFunction*>(asObject(f->rare()->fieldInit));
         if ((fieldFn->flags & JSFunction::kNative) || !fieldFn->code || (fieldFn->code->flags & CodeBlock::kLazy))
             return false;
@@ -3432,6 +3446,11 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
     p.shape = vm_.rootShapeFor(asObject(pv), p.aux)->id;
     if (!canAllocObject(p.aux))
         return false;
+    if (thisOnly) {
+        if (out)
+            *out = std::move(p);
+        return true;
+    }
     std::vector<std::int8_t> isConst(C->nregs, 0), isSelf(C->nregs, 0);
     std::vector<JSValue> constVal(C->nregs, JSValue::undefined());
     std::vector<JSValue*> ownOf(C->nregs, nullptr);
@@ -3727,10 +3746,15 @@ bool Baseline::ssaNew(std::uint32_t i, const ssa::Bits& liveAfter)
         Label& bad = ssaExit(i);
         holdValue(p.fn);
         holdValue(p.proto);
-        loadValue(name_[in.b], RAX);
-        a_.movImm(RCX, p.fn.bits);
-        a_.cmp(RCX, RAX);
-        a_.jcc(CNE, bad);
+        const SVal& callee = sval_[name_[in.b]];
+        if (callee.isConst && callee.bits == p.fn.bits) {
+            a_.movImm(RAX, p.fn.bits);  // (the function itself: nothing to compare)
+        } else {
+            loadValue(name_[in.b], RAX);
+            a_.movImm(RCX, p.fn.bits);
+            a_.cmp(RCX, RAX);
+            a_.jcc(CNE, bad);
+        }
         a_.cmpI32(mem(RAX, 0), std::int32_t(p.fnShape));
         a_.jcc(CNE, bad);
         a_.mov(RDX, mem(RAX, kObjSlots));
@@ -6353,6 +6377,7 @@ bool Baseline::ssaNative(std::uint32_t i)
     switch (op) {
     case Op::GetProp: return !ssaReadEntries(i).empty() || ssaLengthSite(i) || ssaStringProtoIndex(i) >= 0 || ssaColdRead(i);
     case Op::New: return !ssaNewArrayPlan(i).isUndefined() || ssaNewPlan(i, nullptr);
+    case Op::NewThis: return ssaNewPlan(i, nullptr);
     case Op::Call:
         return mathOf_[i] != nullptr || viewOf_[i] != nullptr || pushOf_[i] != nullptr || ssaCharCodeCallee(i) != nullptr || leafOf_[i] != nullptr ||
                (ssaStrTestCallee(i) != nullptr && ssaStrTestConst(i));

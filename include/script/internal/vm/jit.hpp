@@ -296,6 +296,10 @@ int jitArrayPushPop(VM& vm, std::uint32_t index);
 int jitNewTarget(VM& vm, std::uint32_t index);
 int jitGetSuperCtor(VM& vm, std::uint32_t index);
 int jitFreshThisIfBound(VM& vm, std::uint32_t index);
+/// `NewThis`: the object `new` of the script function `callee` makes for its `this` (an exception when reading its
+/// `prototype` threw).
+JSValue jitNewThisValue(VM& vm, JSValue callee);
+int jitNewThis(VM& vm, std::uint32_t index);
 int jitCallSpread(VM& vm, std::uint32_t index);
 /// `IterNextPair` from compiled code: 1 done (the pair's elements in their registers, or the hole), 2 when the
 /// interpreter is to run it (another iterator: it takes the jump), 0 with an exception pending.

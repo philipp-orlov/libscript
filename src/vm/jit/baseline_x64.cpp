@@ -1235,6 +1235,9 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
     if (isSuper && !(f->flags & JSFunction::kNative) && (f->code->flags & CodeBlock::kImplicit))
         if (JSFunction* builtin = builtinUnderImplicit(vm, f))
             f = builtin;
+    // (A block whose only calls are `new` has no profile yet: one is made here, which no compiled code names yet.)
+    if (isNew && code->callProf.empty() && !(f->flags & JSFunction::kNative))
+        code->callProf.assign(code->code.size(), 0);
     if (!(f->flags & JSFunction::kNative) && index < code->callProf.size() && !shifted)
         noteCallee(code, index, f->code->uid);
     if (shifted && !(f->flags & JSFunction::kNative) && index < code->callTargetAt.size() && code->callTargetAt[index]) {
@@ -5496,6 +5499,7 @@ void Baseline::emit(std::uint32_t i)
         return;
     case Op::GetSuperCtor: helperOp(i, &helperThunk<jitGetSuperCtor>); return;
     case Op::FreshThisIfBound: helperOp(i, &helperThunk<jitFreshThisIfBound>); return;
+    case Op::NewThis: helperOp(i, &helperThunk<jitNewThis>); return;
     case Op::CheckDerivedRet: {
         // An object result, or none with `super()` called: all that is looked at in line.
         Label& bad = slow(i);

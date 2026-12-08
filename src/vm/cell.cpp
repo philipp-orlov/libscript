@@ -944,6 +944,18 @@ void VM::collectYoung(bool registers) noexcept
         } else {
             if (kindOf(c) == Kind::Object) {
                 auto* o = reinterpret_cast<JSObject*>(c);
+                if (o->cls() == ObjClass::Array) {
+                    // A young array counts its elements (only its properties count nothing): they are let go of here,
+                    // into the zero-count table, as a deferred frame does.
+                    auto* a = static_cast<JSArray*>(o);
+                    if (a->firstCell() < a->length || a->ownsElems()) {
+                        dead.flush();
+                        for (std::uint32_t k = a->firstCell(); k < a->length; ++k)
+                            releaseDeferred(a->store[k]);
+                        if (a->ownsElems())
+                            a->freeStore(*this);
+                    }
+                }
                 if (o->slots)
                     freePayload(o->slotsHeader(), sizeof(SlotsHeader) + 8u * o->slotsHeader()->capacity);
                 if (o->cls() == ObjClass::Function) [[unlikely]] {

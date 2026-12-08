@@ -2388,7 +2388,7 @@ private:
     /// An empty array of `Array.prototype`, its elements in place, made as `VM::newArray` does; else `slow`. The array,
     /// owned, in rax; clobbers rcx, rdx, rsi. False when it cannot be done here at all. `cls`: its kind, and `site`:
     /// the place that makes it (`JSArray::site`).
-    bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0)
+    bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0, std::uint32_t youngSite = 0)
     {
         if (!mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit)
             return false;
@@ -2397,7 +2397,7 @@ private:
         h.cls = std::uint8_t(cls);
         h.flags = cellflags::kYoung;
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
-        allocCellHere(sizeof(JSArray), h, slow, false);
+        allocCellHere(sizeof(JSArray), h, slow, false, youngSite);
         static_assert(offsetof(JSArray, capacity) == offsetof(JSArray, length) + 4, "length and capacity in one store");
         a_.mov(mem(RAX, kObjSlots), 0);
         a_.lea(RDX, mem(RAX, std::int32_t(offsetof(JSArray, small))));
@@ -5590,7 +5590,7 @@ void Baseline::emit(std::uint32_t i)
             // of int32s. The place is asked each time: it may learn after this code is made.
             if (code_->elemProf.empty())
                 code_->elemProf.assign(code_->code.size(), 0);
-            allocArray(sl, ObjClass::Array, vm_.arraySiteOf(code_, i));
+            allocArray(sl, ObjClass::Array, vm_.arraySiteOf(code_, i), vm_.allocSiteFor(code_, i));
             Label made, ints;
             a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->elemProf[i]));
             a_.testI8(mem(RDX, 0), elemprof::kArray);
@@ -5603,7 +5603,7 @@ void Baseline::emit(std::uint32_t i)
             a_.mov8(mem(RAX, kHdrCls), RCX);
             a_.bind(made);
         } else {
-            allocArray(sl);
+            allocArray(sl, ObjClass::Array, 0, vm_.allocSiteFor(code_, i));
         }
         write(in.a, RAX);
         break;

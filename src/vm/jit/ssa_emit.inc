@@ -3914,7 +3914,7 @@ void Baseline::ssaNewArray(std::uint32_t i, const ssa::Bits& liveAfter)
             a_.aluI32(7, RSI, std::int32_t(JSArray::kSmall));
             a_.jcc(CA, viaRuntime);
         }
-        inPlace = allocArray(viaRuntime, born, values ? 0 : vm_.arraySiteOf(code_, i));
+        inPlace = allocArray(viaRuntime, born, values ? 0 : vm_.arraySiteOf(code_, i), vm_.allocSiteFor(code_, i));
         if (inPlace) {
             a_.movImm(RCX, born == ObjClass::NumArray ? JSArray::kNumHole : kHole);
             for (std::uint32_t k = 0; k < JSArray::kSmall; ++k)

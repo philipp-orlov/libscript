@@ -510,9 +510,12 @@ holds (a closure and the box of the variable that holds it) goes at the next sca
 it sound:
 
 1. A young cell has the bit `VM::kYoungGc` in its `gc` word, its allocation site above bit 8, and is in the young list
-   (`youngBase_`..`youngTop_`). A young cell is a plain object or a closure without `Rare`, or a box. Compiled code makes
-   young cells (`allocObject`, and the `Closure` and `NewBox` templates through `allocCellHere`), as do `scriptVmJitNewThis`
-   and `scriptVmSsaNewObject` for it. The runtime makes old ones.
+   (`youngBase_`..`youngTop_`). A young cell is a plain object or a closure without `Rare`, a box, or an array. Compiled
+   code makes young cells (`allocObject`, `allocArray`, and the `Closure` and `NewBox` templates through `allocCellHere`),
+   as do `scriptVmJitNewThis` and `scriptVmSsaNewObject` for it. The runtime makes old ones.
+   A young array is young in its properties only: it counts its elements as any array does (no element store looks at
+   the `gc` word), so a scan that finds it dead lets go of its elements (into the zero-count table) and frees its element
+   store, and `makeOld` and the mark count only its properties.
 2. A young cell holds no count of what its slots hold. Its own count is what old cells, handles and the runtime hold. A count
    of a young cell that reaches zero does nothing: the cell does not go into the zero-count table.
 3. A store into a slot of a young object, or into a young box, neither counts the new value nor lets go of the old one. The
@@ -541,7 +544,7 @@ it sound:
    It is counted when it lives on (`makeOld`, or a survivor of `collectYoung`). A dead young cell was never counted.
    `Context::stats()` adds the young cells that are still in the list (`VM::youngLive`).
 
-What young cells do not cover yet: arrays, strings, generator and promise cells, and every cell that the runtime makes
+What young cells do not cover yet: arrays the runtime makes, typed array views, iterators, strings, generator and promise cells, and every cell that the runtime makes
 (closures and boxes of the interpreter too). Those are counted from birth, go into the zero-count table at zero, and are
 freed one at a time (`destroyFrom`). An old cell that dies holds counts of young cells until the scan frees it, so those
 young cells live one scan longer.

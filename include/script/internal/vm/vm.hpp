@@ -1093,7 +1093,11 @@ struct VM : EngineRuntime
         std::uint16_t slot = 0, length = 0;  ///< of the name
         Key key = nullptr;
     };
-    static constexpr std::size_t kJsonSteps = 128;
+    static constexpr std::size_t kJsonStepBits = 7;  ///< two steps in each of 2^bits buckets
+    static constexpr std::size_t kJsonSteps = std::size_t{2} << kJsonStepBits;
+    /// The first of the two steps of shape `id`: ids a multiple of the table apart (a document's shapes, made at different
+    /// times) still land apart.
+    static std::size_t jsonStepAt(std::uint32_t id) noexcept { return std::size_t(id * 0x9E3779B1u >> (32 - kJsonStepBits)) * 2; }
     JsonStep jsonSteps[kJsonSteps];
     std::uint8_t jsonObjectSlots = 3;  ///< inline slots for JSON.parse's next object: as many as the last one had properties
     Key jsonToJson = nullptr;  ///< "toJSON" (counted), from the first JSON.stringify on

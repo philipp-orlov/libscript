@@ -4506,7 +4506,7 @@ struct JsonReaderOf
                 // An object of this shape took a name before: when the same name follows, written with no escape, the
                 // step to the next shape is known with no lookup.
                 // (Copies: the value may be an object. Two steps a shape, for a shape that two kinds of objects start from.)
-                const VM::JsonStep* const steps = &vm.jsonSteps[o->h.shape % (VM::kJsonSteps / 2) * 2];
+                const VM::JsonStep* const steps = &vm.jsonSteps[VM::jsonStepAt(o->h.shape)];
                 VM::JsonStep step = steps[0];
                 const VM::JsonStep second = steps[1];
                 bool known = false;
@@ -4554,12 +4554,15 @@ struct JsonReaderOf
                         *o->slotAt(shape->count) = item;
                         o->h.shape = next->id;
                         if (namePlain && name.size() <= 0xFFFF) {  // (a name with an escape may hold a quote)
-                            VM::JsonStep* made = &vm.jsonSteps[shape->id % (VM::kJsonSteps / 2) * 2];
-                            made += made->from == shape->id;
-                            if (made->key)
-                                detail::decRef(made->key);
+                            // The newest step first, the one before it second: two shapes that share a bucket (or
+                            // two names after one shape) are both kept, where replacing one place would have each
+                            // parse throw out what the other learned.
+                            VM::JsonStep* made = &vm.jsonSteps[VM::jsonStepAt(shape->id)];
+                            if (made[1].key)
+                                detail::decRef(made[1].key);
+                            made[1] = made[0];
                             detail::incRef(k);
-                            *made = VM::JsonStep{shape->id, next->id, std::uint16_t(shape->count), std::uint16_t(name.size()), k};
+                            made[0] = VM::JsonStep{shape->id, next->id, std::uint16_t(shape->count), std::uint16_t(name.size()), k};
                         }
                     } else {
                         defineOwn(vm, o, k, item, attr::kDefault);

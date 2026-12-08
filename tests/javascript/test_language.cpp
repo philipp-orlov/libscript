@@ -3194,7 +3194,7 @@ TEST(pushAndPopFromCompiledCode)
         "var fr=Object.freeze([1,2]); try { fr.push(3); } catch(e){ out.push(e.constructor.name); } try { fr.pop(); } catch(e){ out.push(e.constructor.name); }"
         "var ne=[1,2]; Object.preventExtensions(ne); try { ne.push(3); } catch(e){ out.push(e.constructor.name); } out.push(ne.pop(), ne.length);"
         "var h=[1,,3]; out.push(h.pop(), h.pop(), h.pop(), h.length);"
-        "Array.prototype[1]=\"P\"; var h2=[1,,3]; h2.pop(); out.push(h2.pop()); delete Array.prototype[1];"
+        "Array.prototype[1]=\"P\"; var h2=[1,,3]; h2.pop(); out.push(h2.pop()); delete Array.prototype[1];"  // (a hole read through the prototype)
         "var al={length:2,0:\"a\",1:\"b\"}; out.push(Array.prototype.pop.call(al), al.length);"
         "var nums=[]; for (var i=0;i<3000;i++) nums.push(i*0.5); out.push(nums.length, nums[2999]);"
         "function p2(a,v){ return a.push(v); } var arr=[]; for (var i=0;i<3000;i++) p2(arr,i); out.push(p2(arr,\"x\"), arr.length);"
@@ -3211,7 +3211,7 @@ TEST(pushAndPopFromCompiledCode)
             options.jit.mode = script::JitOptions::Mode::Eager;
         js::Context ctx(options);
         CHECK_EQ(ctx.eval(program, "<test>").toString(),
-                 std::string("8339630 TypeError TypeError TypeError 2 1 3  1 0  b 1 3000 1499.5 3001 3001 4950"));
+                 std::string("8339630 TypeError TypeError TypeError 2 1 3  1 0 P b 1 3000 1499.5 3001 3001 4950"));
     }
 }
 

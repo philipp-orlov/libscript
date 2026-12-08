@@ -485,8 +485,13 @@ NATIVE(arrayFrom)
                     break;
                 }
         for (std::uint32_t i = made->firstCell(); i < made->length; ++i)
-            if (made->store[i].isHole())
-                made->store[i] = JSValue::undefined();
+            if (made->store[i].isHole()) {
+                // `undefined`, or what the prototypes have there (a getter may change `a`, never `made`)
+                const JSValue v = readHole(vm, a, i);
+                if (v.isException())
+                    return v;
+                made->store[i] = v;
+            }
         return out.take();
     }
     Handle method = Handle::adopt(getProperty(vm, items, vm.atoms.symIterator));
@@ -1008,6 +1013,75 @@ JSValue arrayReverseGeneric(VM& vm, JSValue self)
             return JSValue::exception();
     }
     return o.take();
+}
+
+static bool setLengthOf(VM& vm, JSValue o, double len)
+{
+    return setProperty(vm, o, vm.atoms.length, JSValue::boxNumber(len), true);
+}
+
+JSValue arrayPopGeneric(VM& vm, JSValue self)
+{
+    Handle o;
+    double len = 0;
+    if (!thisAndLength(vm, self, &o, &len))
+        return JSValue::exception();
+    if (len == 0)
+        return setLengthOf(vm, o.get(), 0) ? JSValue::undefined() : JSValue::exception();
+    Handle e;
+    if (readIndex(vm, o.get(), len - 1, &e, false) < 0 || !deleteIndex(vm, o.get(), len - 1) || !setLengthOf(vm, o.get(), len - 1))
+        return JSValue::exception();
+    return e.take();
+}
+
+JSValue arrayShiftGeneric(VM& vm, JSValue self)
+{
+    Handle o;
+    double len = 0;
+    if (!thisAndLength(vm, self, &o, &len))
+        return JSValue::exception();
+    if (len == 0)
+        return setLengthOf(vm, o.get(), 0) ? JSValue::undefined() : JSValue::exception();
+    Handle first;
+    if (readIndex(vm, o.get(), 0, &first, false) < 0)
+        return JSValue::exception();
+    for (double k = 1; k < len; ++k) {
+        Handle e;
+        const int found = readIndex(vm, o.get(), k, &e, true);
+        if (found < 0)
+            return JSValue::exception();
+        if (found ? !setIndex(vm, o.get(), k - 1, e.get()) : !deleteIndex(vm, o.get(), k - 1))
+            return JSValue::exception();
+    }
+    if (!deleteIndex(vm, o.get(), len - 1) || !setLengthOf(vm, o.get(), len - 1))
+        return JSValue::exception();
+    return first.take();
+}
+
+JSValue arrayUnshiftGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc)
+{
+    Handle o;
+    double len = 0;
+    if (!thisAndLength(vm, self, &o, &len))
+        return JSValue::exception();
+    if (argc) {
+        if (len + argc > 9007199254740991.0)
+            return typeError(vm, "Invalid array length");
+        for (double k = len; k > 0; --k) {
+            Handle e;
+            const int found = readIndex(vm, o.get(), k - 1, &e, true);
+            if (found < 0)
+                return JSValue::exception();
+            if (found ? !setIndex(vm, o.get(), k - 1 + argc, e.get()) : !deleteIndex(vm, o.get(), k - 1 + argc))
+                return JSValue::exception();
+        }
+        for (std::uint32_t j = 0; j < argc; ++j)
+            if (!setIndex(vm, o.get(), j, args[j]))
+                return JSValue::exception();
+    }
+    if (!setLengthOf(vm, o.get(), len + argc))
+        return JSValue::exception();
+    return JSValue::boxNumber(len + argc);
 }
 
 JSValue arraySortGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc)

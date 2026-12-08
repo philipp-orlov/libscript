@@ -1694,6 +1694,35 @@ NATIVE(arrayToString)
     return objectToString(vm, object.get(), args, argc, data);
 }
 
+/// After `out[at, at + count)` was copied from `src[from, ...)`: a hole of the copy is an element when something above `src`
+/// has one there (`HasProperty` and `Get` through its prototypes), as slice, splice and concat read. False on an exception.
+static bool holesThroughProtos(VM& vm, JSArray* out, std::uint32_t at, JSArray* src, std::uint32_t from, std::uint32_t count)
+{
+    if (out->boxed() && out->packed >= at + count)
+        return true;
+    bool checked = false;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (!out->holeAt(at + i))
+            continue;
+        if (!checked) {
+            checked = true;
+            if (vm.plainHoles(src))
+                return true;
+        }
+        Key k = toPropertyKey(vm, JSValue::boxNumber(double(from) + i));
+        if (!k)
+            return false;
+        const bool has = hasProperty(vm, toJSValue(src), k);
+        const JSValue v = has ? getProperty(vm, toJSValue(src), k) : JSValue::undefined();
+        detail::decRef(k);
+        if (v.isException())
+            return false;
+        if (has)
+            out->put(vm, at + i, v);
+    }
+    return true;
+}
+
 NATIVE(arraySlice)
 {
     UNUSED();
@@ -1713,31 +1742,8 @@ NATIVE(arraySlice)
     out->appendRange(vm, a, std::uint32_t(from), have);
     if (have < count)
         out->resize(vm, count);
-    if (!out->boxed() || out->packed < count) {
-        // A hole the source has is an element of the result when something above the source has one there (`HasProperty`
-        // and `Get` through its prototypes).
-        bool plain = true, checked = false;
-        for (std::uint32_t i = 0; i < count; ++i) {
-            if (!out->holeAt(i))
-                continue;
-            if (!checked) {
-                checked = true;
-                plain = vm.plainHoles(a);
-            }
-            if (plain)
-                break;
-            Key k = toPropertyKey(vm, JSValue::boxNumber(double(from) + i));
-            if (!k)
-                return JSValue::exception();
-            const bool has = hasProperty(vm, toJSValue(a), k);
-            const JSValue v = has ? getProperty(vm, toJSValue(a), k) : JSValue::undefined();
-            detail::decRef(k);
-            if (v.isException())
-                return JSValue::exception();
-            if (has)
-                out->put(vm, i, v);
-        }
-    }
+    if (!holesThroughProtos(vm, out, 0, a, std::uint32_t(from), count))
+        return JSValue::exception();
     return keep.take();
 }
 
@@ -1767,6 +1773,8 @@ NATIVE(arraySpliceImpl)
     JSArray* removed = vm.newArray(vm.protos.array);
     Handle keep = Handle::adopt(toJSValue(removed));
     removed->appendRange(vm, a, std::uint32_t(start), std::uint32_t(count));
+    if (!holesThroughProtos(vm, removed, 0, a, std::uint32_t(start), std::uint32_t(count)))
+        return JSValue::exception();
     // As many as are both removed and inserted are written over in place; only the difference moves the tail, once.
     const std::uint32_t inserted = argc > 2 ? argc - 2 : 0;
     const std::uint32_t over = std::uint32_t(std::min<std::int64_t>(count, inserted));
@@ -1818,7 +1826,10 @@ NATIVE(arrayConcat)
             return JSValue::exception();
         if (std::uint64_t(out->length) + view.a->length > 0xFFFFFFFFull)
             return typeError(vm, "Invalid array length");
-        out->appendAll(vm, view.a->vals(), view.a->length);
+        const std::uint32_t at = out->length, n = view.a->length;
+        out->appendAll(vm, view.a->vals(), n);
+        if (isArray(e) && !holesThroughProtos(vm, out, at, view.a, 0, n))
+            return JSValue::exception();
     }
     return keep.take();
 }
@@ -2061,16 +2072,22 @@ NATIVE(arrayPush)
 
 NATIVE(arrayPop)
 {
+    if (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen))
+        return arrayPopGeneric(vm, self);
     return mutateGeneric(vm, self, args, argc, data, arrayPopImpl);
 }
 
 NATIVE(arrayShift)
 {
+    if (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen))
+        return arrayShiftGeneric(vm, self);
     return mutateGeneric(vm, self, args, argc, data, arrayShiftImpl);
 }
 
 NATIVE(arrayUnshift)
 {
+    if (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen))
+        return arrayUnshiftGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arrayUnshiftImpl);
 }
 
@@ -2081,7 +2098,7 @@ NATIVE(arraySplice)
 
 NATIVE(arrayReverse)
 {
-    if (!hasElems(self))
+    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
         return arrayReverseGeneric(vm, self);
     return mutateGeneric(vm, self, args, argc, data, arrayReverseImpl);
 }
@@ -2128,14 +2145,14 @@ NATIVE(arrayCopyWithinImpl)
 /// A fresh array of the elements of `self`, a hole read as undefined: what toReversed, toSorted, toSpliced and with start from.
 NATIVE(arrayCopyWithin)
 {
-    if (!hasElems(self))
+    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
         return arrayCopyWithinGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arrayCopyWithinImpl);
 }
 
 NATIVE(arraySort)
 {
-    if (!hasElems(self))
+    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
         return arraySortGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arraySortImpl);
 }

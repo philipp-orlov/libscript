@@ -258,6 +258,15 @@ void installTypedArrayMethods(VM& vm, JSObject* taProto, JSObject* taCtor);
 JSValue arrayFillGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc);
 JSValue arrayCopyWithinGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc);
 JSValue arrayReverseGeneric(VM& vm, JSValue self);
+JSValue arrayPopGeneric(VM& vm, JSValue self);
+JSValue arrayShiftGeneric(VM& vm, JSValue self);
+JSValue arrayUnshiftGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc);
+/// Whether `self` is an array whose holes (or indices past its end) something above it may answer: its mutators then take
+/// the language's own steps, element by element.
+inline bool protoElements(VM& vm, JSValue self)
+{
+    return hasElems(self) && !vm.plainHoles(static_cast<JSArray*>(asObject(self)));
+}
 JSValue arraySortGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc);
 /// Sort a dense array in place with `compare` (or by default); an owned value, or the exception sentinel.
 JSValue sortDenseArray(VM& vm, JSValue array, JSValue compare);

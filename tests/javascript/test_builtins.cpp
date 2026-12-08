@@ -130,6 +130,33 @@ TEST(aHoleIsReadThroughThePrototypesBySpreadIterationJoinSliceAndPush)
                          "1,undefined,3,|1::3|1--3|1,undefined,3,n3|false|1,undefined,3,"));
 }
 
+TEST(aMutatorMeetsWhatThePrototypesHaveAtAHoleOrPastTheEnd)
+{
+    // With an element or an accessor without a setter above the array, its methods take the language's own steps: a hole
+    // copied by concat, Array.from and splice is read through the prototypes, and a store meeting the getter throws.
+    // The expected text is what V8 prints.
+    CHECK_EQ(run(
+                 "Object.prototype[1] = 'P';"
+                 "Object.defineProperty(Array.prototype, 2, { get: function () { return 'G'; }, configurable: true });"
+                 "var h = function () { return [1, , , 4]; }, o = '';"
+                 "function t(n, f) { try { o += n + '=' + f() + ' '; } catch (e) { o += n + '!' + e.constructor.name + ' '; } }"
+                 "t('concat', function () { var c = [].concat(h()); return c.hasOwnProperty(1) + c.join(); });"
+                 "t('from', function () { return Array.from(h()).join(); });"
+                 "t('sort', function () { var a = h(); a.sort(); return a.join(); });"
+                 "t('reverse', function () { var a = h(); a.reverse(); return a.join(); });"
+                 "t('splice', function () { var a = h(); var r = a.splice(0, 3); return r.join() + '/' + r.hasOwnProperty(1) + a.join(); });"
+                 "t('shift', function () { var a = h(); a.shift(); return a.join(); });"
+                 "t('unshift', function () { var a = [5]; a.unshift(0, 1); return a.join(); });"
+                 "t('copyWithin', function () { var a = h(); a.copyWithin(0, 1); return a.join(); });"
+                 "t('pop', function () { var a = [1, , , ]; return a.pop() + ',' + a.length; });"
+                 "t('shift1', function () { var a = [, 7]; return a.shift() + ',' + a.join(); });"
+                 "delete Object.prototype[1]; delete Array.prototype[2];"
+                 "o"
+),
+             std::string("concat=true1,P,G,4 from=1,P,G,4 sort!TypeError reverse!TypeError splice=1,P,G/true4 shift!TypeError "
+                         "unshift!TypeError copyWithin!TypeError pop=G,2 shift1=undefined,7 "));
+}
+
 TEST(numberAndMath)
 {
     CHECK_EQ(run("(1234.5678).toFixed(2)"), std::string("1234.57"));

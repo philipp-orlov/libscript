@@ -213,3 +213,24 @@ TEST(theBudgetOfCachedDictionariesCountsThoseAlive)
     f.ctx.collectGarbage();
     CHECK(f.vm.cachedDictionaries < 64);
 }
+
+// Shape ids are recycled once their indexes wear out: with two uses an index and 4,096 indexes, a class made in each
+// of many calls from the host (cycles collected now and then) would run out of ids at once without it.
+TEST(wornOutShapeIdsAreRecycledAtTheHost)
+{
+    Fixture f;
+    f.vm.shapeGenerations = 2;
+    f.vm.shapeIndexLimit = f.vm.shapesAlive() + 4096;
+    f.ctx.eval("var total = 0; function make(i) { class A { constructor() { this.x = i; } get y() { return this.x + 1; } }"
+               " const p = { k: i }; const o = Object.create(p); o['n' + (i & 3)] = i; return new A().y + o.k + Object.keys(o).length; }");
+    for (int round = 0; round < 3000; ++round) {
+        const int got = f.ctx.eval("var s = 0; for (var i = 0; i < 20; i++) s += make(i); total += s; s").toInt();
+        if (round % 10 == 9)
+            f.ctx.collectGarbage();  // (a class and its prototype are a cycle: they go when cycles are collected)
+        CHECK_EQ(got, 20 + 2 * 190 + 20);
+        if (got != 20 + 2 * 190 + 20)
+            break;
+    }
+    CHECK(f.vm.shapeRecycles > 0);
+    CHECK_EQ(f.ctx.eval("total").toDouble(), 3000.0 * (20 + 2 * 190 + 20));
+}

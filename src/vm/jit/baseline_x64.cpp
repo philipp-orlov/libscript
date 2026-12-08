@@ -9389,6 +9389,103 @@ void VM::dropColdCode() noexcept
     codeDropped_ += dropped;
 }
 
+/// Everything that holds a shape id lets go of it (`recycleShapeIds`). Compiled code compares and stores ids as
+/// immediates, so all of it goes, generators' too (a suspended one resumes at the address its block's code has for its
+/// bytecode index when it resumes: `jitGenEnter`, `enterTier1`); the caches of the blocks are cleared where they are
+/// (compiled code names them by address), and so are the VM's tables. A new place that keeps a shape id past a call
+/// must be cleared here.
+bool VM::forgetShapeIds() noexcept
+{
+    if (codeWork_ || frameTop != frameBase)
+        return false;
+    if (!retiredCode_.empty())
+        releaseRetiredCode();
+    codeByUid_.forEach([&](std::uint64_t, CodeBlock* code) {
+        if (code->tier2) {
+            releaseTier2(code->tier2, this);
+            code->tier2 = nullptr;
+        }
+        if (code->tier1) {
+            codeDropped_ += code->tier1->bytes;
+            releaseTier1(code->tier1, this);
+            code->tier1 = nullptr;
+            code->hotness = 0;
+            code->tier1Failed = false;
+            code->tier2Counter = 0x40000000;
+            code->codeAge = 0;
+        }
+        for (InlineCache& c : code->caches) {
+            if (c.validity)
+                releaseValidity(c.validity);
+            c.shape = c.index = c.next = 0;
+            c.aux = 0;
+            c.holder = nullptr;
+            c.validity = nullptr;  // (`pad`, the site's PolyCache, and `flags` stay)
+        }
+        for (PolyCache& p : code->poly) {
+            for (std::uint8_t i = 0; i < p.n; ++i)
+                if (p.e[i].validity)
+                    releaseValidity(p.e[i].validity);
+            p = PolyCache{};
+        }
+        for (PrivateCache& c : code->privCaches)
+            c.shape = c.next = c.index = 0;
+        for (ElemCache& e : code->elemCaches) {
+            if (e.validity)
+                releaseValidity(e.validity);
+            if (e.key)
+                detail::decRef(e.key);
+            e = ElemCache{};
+        }
+        for (HoleRec* h : code->holeRecs)
+            if (h)
+                h->shape = 0;  // (the record stays where it is, with its cell)
+        code->generatorShape = 0;
+    });
+    // The VM's tables.
+    megaClear();
+    clearInstanceCache();
+    for (PlainIndexRead& r : plainIndexReads)
+        r = PlainIndexRead{};
+    for (std::uint32_t& id : noThenShapes)
+        id = 0;
+    noThenEpoch = ~0u;
+    for (RegExpSlot& slot : regexpSlots)
+        slot.shape = VM::kNoShape;  // (looked up again, by its key, at its next use)
+    for (SpeciesHit& h : speciesHits)
+        h = SpeciesHit{};
+    for (ForInProto& p : forInProtos)
+        p = ForInProto{};
+    for (ForInNames& entry : forInNames) {
+        for (Key k : entry.names)
+            release(JSValue::cell(k));
+        release(entry.keys);
+        entry = ForInNames{};
+    }
+    for (JsonShapeKeys& entry : jsonShapes) {
+        for (Key k : entry.names)
+            release(JSValue::cell(k));
+        entry = JsonShapeKeys{};
+    }
+    jsonShapeTurn = 0;
+    for (JsonStep& step : jsonSteps) {
+        if (step.key)
+            release(JSValue::cell(step.key));
+        step = JsonStep{};
+    }
+    jsonCleanShape = 0;
+    for (std::uint32_t& id : iteratorShapes_)
+        id = 0;
+    for (RootHit& h : rootHits_)
+        h = RootHit{};
+    arrayRootShape = argumentsRootShape = 0;
+    takenFrom = takenRoot = takenTo = 0;
+    matchRoot = matchShape = 0;
+    withResolversShape = 0;
+    iterResultShape = 0;
+    return true;
+}
+
 void releaseTier2(Tier2Code* code, VM* vm) noexcept
 {
     while (code) {

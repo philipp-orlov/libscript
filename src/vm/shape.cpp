@@ -202,7 +202,10 @@ Shape* VM::newShape()
     } else {
         constexpr std::size_t kCommitStep = std::size_t(64) << 10;
         // The last index is left unused: with the highest count above it, its id would be `kNoShape` of the RegExp slots.
-        if (shapeCount_ >= shapeRegionBytes_ / sizeof(Shape*) - 2)
+        std::size_t limit = shapeRegionBytes_ / sizeof(Shape*) - 2;
+        if (shapeIndexLimit && shapeIndexLimit < limit)
+            limit = shapeIndexLimit;
+        if (shapeCount_ >= limit)
             throw Error(ErrorCode::OutOfMemory, "too many shapes");
         if (shapeCount_ >= shapeCommitted_) {
             sys::vmCommit(reinterpret_cast<char*>(shapeRegionBase_) + shapeCommitted_ * sizeof(Shape*), kCommitStep);
@@ -232,16 +235,45 @@ void VM::releaseShapeId(std::uint32_t id) noexcept
 {
     if (id == takenFrom || id == takenRoot || id == takenTo)
         takenFrom = takenRoot = takenTo = 0;  // (`JSObject::takeAllFrom` trusts the pair while its ids are alive)
-    const std::uint32_t next = id + (1u << kShapeIndexBits);
-    if (next < (1u << kShapeIndexBits)) {
+    if ((id >> kShapeIndexBits) + 1 >= shapeGenerations) {
+        // Worn out: kept aside until everything that may hold one of its ids has forgotten them (`recycleShapeIds`).
         ++retiredShapes_;
+        try {
+            retiredShapeIndexes_.push_back(id & kShapeIndexMask);
+        } catch (...) {
+            return;  // (lost for good)
+        }
+        // Once a quarter of the indexes handed out are worn out (and not for a handful).
+        if (retiredShapeIndexes_.size() >= 64 && retiredShapeIndexes_.size() * 4 >= shapeCount_)
+            shapeRecycleDue_ = true;
         return;
     }
     try {
-        freeShapeIds_.push_back(next);
+        freeShapeIds_.push_back(id + (1u << kShapeIndexBits));
     } catch (...) {
         ++retiredShapes_;  // the id is lost
     }
+}
+
+void VM::recycleShapeIds() noexcept
+{
+    shapeRecycleDue_ = false;
+    if (retiredShapeIndexes_.empty())
+        return;
+    if (!forgetShapeIds()) {
+        shapeRecycleDue_ = true;  // (at the next atHost)
+        return;
+    }
+    // No id of these indexes is held anywhere now: they start again at generation 0, after the free ones.
+    try {
+        freeShapeIds_.insert(freeShapeIds_.end(), retiredShapeIndexes_.begin(), retiredShapeIndexes_.end());
+    } catch (...) {
+        return;  // (kept aside for the next time)
+    }
+    retiredShapes_ -= std::uint32_t(std::min<std::size_t>(retiredShapes_, retiredShapeIndexes_.size()));
+    retiredShapeIndexes_.clear();
+    retiredShapeIndexes_.shrink_to_fit();
+    ++shapeRecycles;
 }
 
 void VM::destroyShape(Shape* shape) noexcept

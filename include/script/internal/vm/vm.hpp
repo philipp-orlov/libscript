@@ -430,7 +430,15 @@ struct VM : EngineRuntime
             trimStack();
         if (codeDropDue_) [[unlikely]]
             dropColdCode();
+        if (shapeRecycleDue_) [[unlikely]]
+            recycleShapeIds();
     }
+    /// Worn-out shape indexes made new (generation 0) once everything that can hold a shape id has forgotten them
+    /// (`forgetShapeIds`): with no frame left, so that no compiled code is running.
+    void recycleShapeIds() noexcept;
+    /// Every cache, inline cache and compiled code that holds a shape id lets go of it. A new place that keeps a shape id
+    /// past a call must be forgotten here.
+    bool forgetShapeIds() noexcept;  ///< false, and nothing forgotten, while a frame or a compile is under way
     /// Value stack kept resident when no frame is left (`trimStack`).
     static constexpr std::size_t kStackKeepBytes = std::size_t(256) << 10;
     /// A block whose optimized code was replaced or taken out of use: the old code is freed at the next `atHost`.
@@ -521,7 +529,14 @@ struct VM : EngineRuntime
     Shape* rootShapeMiss(JSObject* proto, std::uint8_t aux);
     Shape* rootShapeSlow(JSObject* proto, std::uint8_t aux);
     std::uint32_t maxShapes = kDefaultMaxShapes;
-    /// Dictionary shapes inline caches were let hold: their ids are never reused, so there is a budget.
+    /// Uses of one shape index before it is worn out (the ids its generation bits have room for); tests make it small,
+    /// with `shapeIndexLimit`, so that ids are recycled (`recycleShapeIds`) all the time.
+    std::uint32_t shapeGenerations = 1u << (32 - kShapeIndexBits);
+    /// Shape indexes that may be handed out: 0 for as many as the region has.
+    std::uint32_t shapeIndexLimit = 0;
+    /// Times worn-out shape indexes were made new again (`recycleShapeIds`).
+    std::uint32_t shapeRecycles = 0;
+    /// Dictionary shapes inline caches were let hold: their ids are reused only after every cache forgets them, so there is a budget.
     std::uint32_t cachedDictionaries = 0;
     std::uint32_t shapesAlive() const noexcept
     {
@@ -822,7 +837,7 @@ struct VM : EngineRuntime
     JSValue typeofName(unsigned which);
     /// The property names of the first thousand non-negative integers, made when first asked for; each holds a count.
     /// `o[n]` where `o` is a plain object with no elements and a shape of the tree (an object used as a map by small
-    /// numbers): the slot of its own data property named `n`. A shape's id names one layout for as long as the VM lives,
+    /// numbers): the slot of its own data property named `n`. A shape's id names one layout until `forgetShapeIds` clears this table,
     /// so an entry needs no check but the id.
     struct PlainIndexRead
     {
@@ -972,7 +987,7 @@ struct VM : EngineRuntime
     /// (`typedSpeciesShape`): a typed array of that kind with the prototype `proto`, whose root shape is `made`. Good
     /// while `globalEpoch` is `epoch`: every object it was read from is watched, so a change of any moves the epoch, and
     /// until one does each of them is held by the one before it, from the shape on; so `proto` is alive, and its root
-    /// shape with it. (A shape's id is never given to another shape, so the id alone says which shape it is. A shape
+    /// shape with it. (A shape's id is not given to another shape before `forgetShapeIds` clears this table, so the id alone says which shape it is. A shape
     /// that is one object's own list of properties is not kept here: its id outlives a change of prototype.)
     struct SpeciesHit
     {
@@ -1192,6 +1207,9 @@ private:
     /// every other free one has been, so the ids of an index (`kShapeIndexBits` past it) wear out as late as they can.
     Vec<std::uint32_t> freeShapeIds_;
     std::size_t freeShapeHead_ = 0;
+    /// Indexes worn out since the last `recycleShapeIds`, and whether enough of them are to recycle at the next `atHost`.
+    Vec<std::uint32_t> retiredShapeIndexes_;
+    bool shapeRecycleDue_ = false;
     Shape* nullRoot_ = nullptr;
     void* shapeRegionBase_ = nullptr;
     std::size_t shapeRegionBytes_ = 0;

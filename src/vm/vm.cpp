@@ -72,6 +72,8 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
         tier2Threshold = std::atoi(t);
     if (const char* t = std::getenv("SCRIPT_VM_KINDS"))
         arrayKinds = *t == '1';
+    if (const char* t = std::getenv("SCRIPT_VM_SHAPEGEN"))  // uses of a shape index before it is recycled (2: all the time)
+        shapeGenerations = std::uint32_t(std::max(2, std::atoi(t)));
 #endif
     // The build's cap (SCRIPT_VM_TIERS) holds over the options and the environment.
 #if SCRIPT_VM_TIERS < 1

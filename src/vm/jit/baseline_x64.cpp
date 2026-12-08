@@ -1681,6 +1681,11 @@ extern "C" SCRIPT_JIT_ABI void scriptVmJitClear(JSValue* first, std::uint32_t co
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 constexpr std::int32_t kFrameFn = std::int32_t(offsetof(Frame, fn));
+/// Whether `new` may be applied to `f` (`isConstructorFn` of the interpreter).
+inline bool constructorFunction(const JSFunction* f)
+{
+    return (f->flags & JSFunction::kNative) ? (f->flags & JSFunction::kConstructor) != 0 : f->code && f->code->constructor;
+}
 constexpr std::int32_t kFrameCode = std::int32_t(offsetof(Frame, code));
 constexpr std::int32_t kFramePc = std::int32_t(offsetof(Frame, pc));
 constexpr std::int32_t kFrameR = std::int32_t(offsetof(Frame, R));
@@ -2178,6 +2183,35 @@ private:
             return JSValue::undefined();
         }
         return JSValue::undefined();
+    }
+    /// Whether register `reg` holds undefined or false at `i`: its last writer in the block before is a load of one.
+    bool notTrueBefore(std::uint32_t i, unsigned reg)
+    {
+        for (std::uint32_t j = i; j-- > 0;) {
+            if (code_->code[j].opcode() == Op::Cache)
+                continue;
+            const opt::Effects e = ssa::effects(*code_, j);
+            if (!e.ok)
+                return false;
+            if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end()) {
+                const Op op = code_->code[j].opcode();
+                if ((op != Op::LoadUndef && op != Op::LoadFalse) || code_->code[j].a != reg)
+                    return false;
+                // Straight code from there: nothing jumps in between (or to a handler there).
+                for (std::uint32_t q = 0; q < n_; q += length(q)) {
+                    const std::int64_t t = opt::jumpTarget(*code_, q);
+                    if (t > std::int64_t(j) && t <= std::int64_t(i))
+                        return false;
+                }
+                for (const Handler& h : code_->handlers)
+                    if (h.target > j && h.target <= i)
+                        return false;
+                return true;
+            }
+            if (opt::jumpTarget(*code_, j) >= 0)
+                return false;
+        }
+        return false;
     }
     JSValue constantBefore(std::uint32_t i, unsigned reg, int depth = 0)
     {
@@ -5497,8 +5531,36 @@ void Baseline::emit(std::uint32_t i)
     case Op::SuperCall:
         call(i, in);
         return;
-    case Op::GetSuperCtor: helperOp(i, &helperThunk<jitGetSuperCtor>); return;
-    case Op::FreshThisIfBound: helperOp(i, &helperThunk<jitFreshThisIfBound>); return;
+    case Op::GetSuperCtor: {
+        // The prototype of the running function, a class constructor's parent: the shape of the one function of this code
+        // says which (a shape names its prototype), so a function of that shape has that parent. The code holds it.
+        const JSFunction* only = code_->made == 1 && code_->only && code_->only->code == code_ ? code_->only : nullptr;
+        JSObject* parent = only ? only->proto(vm_) : nullptr;
+        if (!parent || !isFunction(toJSValue(parent)) || !constructorFunction(static_cast<JSFunction*>(parent))) {
+            helperOp(i, &helperThunk<jitGetSuperCtor>);
+            return;
+        }
+        Label& other = slow(i, &helperThunk<jitGetSuperCtor>);
+        holdValue(toJSValue(parent));
+        a_.mov(RAX, mem(R13, kFrameFn));
+        a_.cmpI32(mem(RAX, 0), std::int32_t(only->h.shape));
+        a_.jcc(CNE, other);
+        a_.movImm(RAX, toJSValue(parent).bits);
+        if (!def_)
+            a_.inc32(mem(RAX, kHdrRc));
+        write(in.a, RAX);
+        return;
+    }
+    case Op::FreshThisIfBound: {
+        // Nothing unless the flag is true: none at all when it was set to something else in this block before.
+        if (notTrueBefore(i, in.b))
+            return;
+        Label& fresh = slow(i, &helperThunk<jitFreshThisIfBound>);
+        a_.movImm(RAX, kTrue);
+        a_.cmp(RAX, R(in.b));
+        a_.jcc(CE, fresh);
+        return;
+    }
     case Op::NewThis: helperOp(i, &helperThunk<jitNewThis>); return;
     case Op::CheckDerivedRet: {
         // An object result, or none with `super()` called: all that is looked at in line.

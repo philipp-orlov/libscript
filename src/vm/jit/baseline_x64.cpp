@@ -3664,11 +3664,26 @@ private:
         a_.test(v, R15);
         a_.jcc(CNE, no);
         // (Only an object has a shape id in its first word.)
+        Label rootShape, array;
         a_.cmpI32(mem(v, 0), std::int32_t(root));
-        a_.jcc(CNE, no);
+        if (!(want & 0x8000u)) {
+            // Or, for `apply`, an arguments object with no property of its own (`argsListIs`).
+            if (!vm_.argumentsRootShape)
+                vm_.argumentsRootShape = vm_.rootShapeFor(vm_.protos.arguments, 0)->id;
+            a_.jcc(CE, rootShape);
+            a_.cmpI32(mem(v, 0), std::int32_t(vm_.argumentsRootShape));
+            a_.jcc(CNE, no);
+            a_.cmpI8(mem(v, kHdrCls), std::uint8_t(ObjClass::Arguments));
+            a_.jcc(CNE, no);
+            a_.cmpI32(mem(v, kArrayLength), std::int32_t(want));
+            a_.jcc(CNE, no);
+            a_.jmp(array);
+        } else {
+            a_.jcc(CNE, no);
+        }
+        a_.bind(rootShape);
         a_.cmpI32(mem(v, kArrayLength), std::int32_t(want & 0x7FFFu));
         a_.jcc(CNE, no);
-        Label array;
         a_.cmpI8(mem(v, kHdrCls), std::uint8_t(ObjClass::Array));
         a_.jcc(CE, array);
         a_.cmpI8(mem(v, kHdrCls), std::uint8_t(ObjClass::IntArray));

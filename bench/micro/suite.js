@@ -25,6 +25,8 @@ function mk(k) { return function() { return k; }; }
 bench('closure_make_call', function(n) { var s = 0; for (var i = 0; i < n; i++) s += mk(i)(); sink += s; });
 function add3(a, b, c) { return a + b + c; }
 bench('call_apply', function(n) { var s = 0, a = [1, 2, 3]; for (var i = 0; i < n; i++) s += add3.apply(null, a); sink += s; });
+var ow = { wrap: function () { return add3.apply(this, arguments); } };
+bench('apply_arguments', function(n) { var s = 0; for (var i = 0; i < n; i++) s += ow.wrap(i, 2, 3); sink += s; });
 bench('call_call', function(n) { var s = 0; for (var i = 0; i < n; i++) s += add3.call(null, i, 2, 3); sink += s; });
 bench('call_spread', function(n) { var s = 0, a = [1, 2, 3]; for (var i = 0; i < n; i++) s += add3(...a); sink += s; });
 var bound = add3.bind(null, 1);

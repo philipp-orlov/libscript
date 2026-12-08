@@ -5555,7 +5555,24 @@ void Baseline::ssaArrayPush(std::uint32_t i)
     const std::uint32_t va = name_[in.a], vx = name_[in.b];
     Label& bad = ssaExit(i);
     loadValue(va, RAX);
-    if (!known(va, kVArray)) {
+    // An arguments object a function run in place makes for itself (`NewArray` with c 2, just before its pushes): of the
+    // same layout, but not an array for what follows.
+    bool args = false;
+    for (std::uint32_t k = i, seen = 0; k-- > 0 && seen < 64; ++seen)
+        if (code_->code[k].opcode() == Op::NewArray && code_->code[k].a == in.a) {
+            args = code_->code[k].c == 2;
+            break;
+        }
+    if (args && !known(va, kVArray)) {
+        Label ok;
+        needObjV(va, RAX, bad);
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Arguments));
+        a_.jcc(CE, ok);
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
+        a_.jcc(CNE, bad);
+        a_.bind(ok);
+        ssaKnow(va, kVObj);
+    } else if (!known(va, kVArray)) {
         needObjV(va, RAX, bad);
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
         a_.jcc(CNE, bad);

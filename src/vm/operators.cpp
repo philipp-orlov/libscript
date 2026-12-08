@@ -451,6 +451,12 @@ bool argsListIs(VM& vm, JSValue v, std::uint32_t want)
     if (!isObject(v))
         return false;
     JSObject* o = asObject(v);
+    if (o->cls() == ObjClass::Arguments && !(want & 0x8000u)) {
+        // An arguments object for `apply`, which reads its length and elements as an array's.
+        if (!vm.argumentsRootShape)
+            vm.argumentsRootShape = vm.rootShapeFor(vm.protos.arguments, 0)->id;
+        return o->h.shape == vm.argumentsRootShape && static_cast<JSArray*>(o)->length == want;
+    }
     if (o->cls() != ObjClass::Array || o->h.shape != vm.arrayRootShape ||
         static_cast<JSArray*>(o)->length != (want & 0x7FFFu))
         return false;

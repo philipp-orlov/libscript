@@ -2909,8 +2909,10 @@ NATIVE(numberToString)
     self = unwrapped(self, ObjClass::Number);
     if (!self.isNumber())
         return typeError(vm, "Number.prototype.toString requires that 'this' be a Number");
-    double radix = 10;
-    if (argc && !args[0].isUndefined() && !toNumber(vm, args[0], &radix))
+    // ToIntegerOrInfinity: NaN is 0, a fraction is cut (a NaN would pass the range test and be no radix at all).
+    bool ok;
+    const double radix = toIntegerOr(vm, arg(args, argc, 0), 10, &ok);
+    if (!ok)
         return JSValue::exception();
     if (radix < 2 || radix > 36)
         return vm.throwError(ErrorCode::RangeError, "toString() radix must be between 2 and 36");
@@ -2919,14 +2921,25 @@ NATIVE(numberToString)
     return makeString(vm, StringView(dyn::numberToStringRadix(self.asNumber(), int(radix))));
 }
 
+/// Number.prototype.toLocaleString: with no locale data, the number's own text; the locale and options are not a radix.
+NATIVE(numberToLocaleString)
+{
+    UNUSED();
+    self = unwrapped(self, ObjClass::Number);
+    if (!self.isNumber())
+        return typeError(vm, "Number.prototype.toLocaleString requires that 'this' be a Number");
+    return toStringValue(vm, self);
+}
+
 NATIVE(numberToFixed)
 {
     UNUSED();
     self = unwrapped(self, ObjClass::Number);
     if (!self.isNumber())
         return typeError(vm, "Number.prototype.toFixed requires that 'this' be a Number");
-    double digits = 0;
-    if (argc && !toNumber(vm, args[0], &digits))
+    bool ok;
+    const double digits = toIntegerOr(vm, arg(args, argc, 0), 0, &ok);
+    if (!ok)
         return JSValue::exception();
     if (digits < 0 || digits > 100)
         return vm.throwError(ErrorCode::RangeError, "toFixed() digits argument must be between 0 and 100");
@@ -5205,6 +5218,7 @@ void VM::installBuiltins()
     value(*this, numberCtorFn, "NEGATIVE_INFINITY", JSValue::boxDouble(-std::numeric_limits<double>::infinity()), 0);
     value(*this, numberCtorFn, "NaN", JSValue::boxDouble(std::nan("")), 0);
     method(*this, np, "toString", numberToString, 1);
+    method(*this, np, "toLocaleString", numberToLocaleString, 0);
     method(*this, np, "toFixed", numberToFixed, 1);
     method(*this, np, "valueOf", numberValueOf, 0);
     JSObject* bp = newObject(objectProto);

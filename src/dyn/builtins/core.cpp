@@ -619,7 +619,7 @@ void installGlobals(Runtime& rt)
         if (ci.arg(0).isDouble() && ci.arg(1).isUndefined())
             return Value(parseIntOfNumber(detail::Access::r8(ci.arg(0))));
         const String s = toStringValue(rt2, ci.arg(0));
-        const int radix = ci.arg(1).isUndefined() ? 0 : int(toNumber(rt2, ci.arg(1)));
+        const int radix = ci.arg(1).isUndefined() ? 0 : toInt32(toNumber(rt2, ci.arg(1)));
         return Value(parseIntPrefix(s, radix));
     }, 2);
 

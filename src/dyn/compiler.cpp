@@ -3279,7 +3279,7 @@ private:
     void spine(const Node& n, std::vector<std::size_t>& exits)
     {
         checkNativeStack();
-        if (n.kind == NK::Member || n.kind == NK::Call)
+        if ((n.kind == NK::Member || n.kind == NK::Call) && !n.parenthesized)
             chain(n, exits);
         else
             expr(n);
@@ -3786,6 +3786,7 @@ private:
         copy->isStatic = n.isStatic;
         copy->prefix = n.prefix;
         copy->optional = n.optional;
+        copy->parenthesized = n.parenthesized;
         copy->namedExpr = n.namedExpr;
         copy->evalInside = n.evalInside;
         copy->isGenerator = n.isGenerator;

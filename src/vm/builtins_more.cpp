@@ -763,6 +763,8 @@ NATIVE(reflectProto)
 
 // -------------------------------------------------------------------- Array ---
 
+}  // namespace
+
 double toIntegerOr(VM& vm, JSValue v, double fallback, bool* ok)
 {
     *ok = true;
@@ -775,6 +777,8 @@ double toIntegerOr(VM& vm, JSValue v, double fallback, bool* ok)
     }
     return d != d ? 0 : std::trunc(d);
 }
+
+namespace {
 
 // ------------------------------------------------------------------- String ---
 
@@ -978,6 +982,14 @@ NATIVE(bigintToStringFn)
     return bigintToString(vm, self, int(radix));
 }
 
+/// BigInt.prototype.toLocaleString: the decimal text; a locale is not a radix.
+NATIVE(bigintToLocaleStringFn)
+{
+    (void)args;
+    (void)argc;
+    return bigintToStringFn(vm, self, nullptr, 0, data);
+}
+
 NATIVE(bigintValueOfFn)
 {
     UNUSED();
@@ -1095,16 +1107,6 @@ void installMore(VM& vm)
     JSObject* np = vm.protos.number;
     method(vm, np, "toPrecision", numberFormat, 1, reinterpret_cast<void*>(0));
     method(vm, np, "toExponential", numberFormat, 1, reinterpret_cast<void*>(1));
-    {
-        Key from = vm.internKey(std::string_view("toString"));
-        Key to = vm.internKey(std::string_view("toLocaleString"));
-        if (JSValue* f = np->findOwn(vm, from)) {
-            retain(*f);
-            np->putOwn(vm, to, *f, attr::kWritable | attr::kConfigurable);
-        }
-        detail::decRef(from);
-        detail::decRef(to);
-    }
 
     // BigInt.
     {
@@ -1116,7 +1118,7 @@ void installMore(VM& vm)
         method(vm, bigCtor, "asIntN", bigintAsNFn, 2, nullptr);
         method(vm, bigCtor, "asUintN", bigintAsNFn, 2, reinterpret_cast<void*>(1));
         method(vm, bp, "toString", bigintToStringFn, 0);
-        method(vm, bp, "toLocaleString", bigintToStringFn, 0);
+        method(vm, bp, "toLocaleString", bigintToLocaleStringFn, 0);
         method(vm, bp, "valueOf", bigintValueOfFn, 0);
         bp->putOwn(vm, vm.atoms.symToStringTag, makeString(vm, std::string_view("BigInt")), attr::kConfigurable);
     }

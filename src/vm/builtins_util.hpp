@@ -176,6 +176,8 @@ enum class Step { Continue, Stop, Fail };
 bool iteratorClose(VM& vm, JSValue iterator, bool throwing);
 /// `base[i]`, owned; the exception sentinel when a getter throws.
 JSValue getIndex(VM& vm, JSValue base, std::uint32_t i);
+/// ToIntegerOrInfinity of `v` (NaN is 0, a fraction cut), `fallback` for undefined; `*ok` false with an exception pending.
+double toIntegerOr(VM& vm, JSValue v, double fallback, bool* ok);
 /// What a read of hole `i` of `a` gives (`Get` through its prototypes): undefined while nothing above `a` has an element,
 /// else `getIndex`. Owned, or the exception sentinel.
 inline JSValue readHole(VM& vm, JSArray* a, std::uint32_t i)

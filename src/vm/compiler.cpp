@@ -1610,6 +1610,16 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
             col = savedCol;
         }
     } restore{line_, savedLine, col_, savedCol};
+    // Only a member or a call is a link of the chain being compiled: any other expression (an array or object literal,
+    // a template, an operator) is a value of its own, and a `?.` inside it short-circuits no further than its own chain.
+    struct ChainScope
+    {
+        Label*& chain;
+        Label* saved;
+        ~ChainScope() { chain = saved; }
+    } chainScope{chain_, chain_};
+    if ((n.kind != NK::Member && n.kind != NK::Call) || n.parenthesized)
+        chain_ = nullptr;
 
     switch (n.kind) {
         case NK::NumberLit: {

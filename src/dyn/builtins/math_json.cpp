@@ -34,6 +34,13 @@ double thisNumber(CallInfo& ci)
     ci.fail(ErrorCode::TypeError, "Number.prototype method called on a non-number");
 }
 
+/// ToIntegerOrInfinity of a digits or radix argument, held to a range an int keeps: NaN is 0, not undefined behaviour.
+int digitsArg(double d) noexcept
+{
+    const std::int64_t i = toIntegerOrInfinity(d);
+    return int(i < -1000 ? -1000 : i > 1000 ? 1000 : i);
+}
+
 void installNumber(Runtime& rt)
 {
     DynObject* proto = rt.newObject(rt.objectProto.get());
@@ -83,7 +90,7 @@ void installNumber(Runtime& rt)
     rt.method(ctor, "parseInt", [](CallInfo& ci) {
         Runtime& rt2 = rtOf(ci);
         return Value(parseIntPrefix(toStringValue(rt2, ci.arg(0)),
-                                    ci.arg(1).isUndefined() ? 0 : int(toNumber(rt2, ci.arg(1)))));
+                                    ci.arg(1).isUndefined() ? 0 : toInt32(toNumber(rt2, ci.arg(1)))));
     }, 2);
 
     rt.method(proto, "valueOf", [](CallInfo& ci) { return Value(thisNumber(ci)); }, 0);
@@ -91,7 +98,7 @@ void installNumber(Runtime& rt)
     rt.method(proto, "toString", [](CallInfo& ci) {
         Runtime& rt2 = rtOf(ci);
         const double n = thisNumber(ci);
-        const int radix = ci.arg(0).isUndefined() ? 10 : int(toNumber(rt2, ci.arg(0)));
+        const int radix = ci.arg(0).isUndefined() ? 10 : digitsArg(toNumber(rt2, ci.arg(0)));
         if (radix < 2 || radix > 36)
             ci.fail(ErrorCode::RangeError, "toString radix must be between 2 and 36");
         return rt2.str(numberToStringRadix(n, radix));
@@ -99,7 +106,7 @@ void installNumber(Runtime& rt)
 
     rt.method(proto, "toFixed", [](CallInfo& ci) {
         Runtime& rt2 = rtOf(ci);
-        const int digits = int(toNumber(rt2, ci.arg(0)));
+        const int digits = digitsArg(toNumber(rt2, ci.arg(0)));
         if (digits < 0 || digits > 100)
             ci.fail(ErrorCode::RangeError, "toFixed digits must be between 0 and 100");
         return rt2.str(numberToFixed(thisNumber(ci), digits));
@@ -109,7 +116,7 @@ void installNumber(Runtime& rt)
         Runtime& rt2 = rtOf(ci);
         if (ci.arg(0).isUndefined())
             return rt2.str(numberToString(thisNumber(ci)));
-        const int digits = int(toNumber(rt2, ci.arg(0)));
+        const int digits = digitsArg(toNumber(rt2, ci.arg(0)));
         const double x = thisNumber(ci);
         // A number that is not finite is answered before the digits are looked at.
         if (!std::isfinite(x))
@@ -121,7 +128,7 @@ void installNumber(Runtime& rt)
 
     rt.method(proto, "toExponential", [](CallInfo& ci) {
         Runtime& rt2 = rtOf(ci);
-        const int digits = ci.arg(0).isUndefined() ? 6 : int(toNumber(rt2, ci.arg(0)));
+        const int digits = ci.arg(0).isUndefined() ? 6 : digitsArg(toNumber(rt2, ci.arg(0)));
         if (!std::isfinite(thisNumber(ci)))
             return rt2.str(numberToString(thisNumber(ci)));
         if (digits < 0 || digits > 100)

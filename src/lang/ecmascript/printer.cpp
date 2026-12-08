@@ -1563,7 +1563,14 @@ void Printer::exprInner(const Node& n)
                 out_ += '`';
                 return;
             }
-            expr(callee, kCall);
+            if (callee.parenthesized) {
+                // `(a?.b)()`: the parentheses end the chain, so they stay.
+                put("(");
+                exprInner(callee);
+                put(")");
+            } else {
+                expr(callee, kCall);
+            }
             if (n.optional)
                 put("?.");
             args(n.list);
@@ -1588,7 +1595,7 @@ void Printer::exprInner(const Node& n)
                 put("import.meta");
                 return;
             }
-            if (object.kind == NK::NumberLit) {
+            if (object.kind == NK::NumberLit || object.parenthesized) {
                 put("(");
                 exprInner(object);
                 put(")");

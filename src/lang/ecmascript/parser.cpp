@@ -3053,6 +3053,8 @@ NodePtr Parser::primary()
             advance();
             NodePtr inner = expression();
             expect(Tok::RParen, "')'");
+            if (inner->kind == NK::Member || inner->kind == NK::Call)
+                inner->parenthesized = true;
             return inner;
         }
         case Tok::Lt:

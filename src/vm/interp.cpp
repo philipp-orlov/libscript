@@ -503,6 +503,12 @@ JSValue forInKeysNow(VM& vm, JSValue value)
         } else if (o->cls() == ObjClass::TypedArray) {
             for (std::uint32_t i = 0; i < static_cast<JSTypedArray*>(o)->length; ++i)
                 indexes.push_back(i);
+        } else if (o->cls() == ObjClass::String) {
+            // the characters of a String object are its own enumerable indexes, before any other name
+            const JSValue text = unwrapped(toJSValue(o), ObjClass::String);
+            if (isString(text))
+                for (std::uint32_t i = 0; i < asString(text)->length; ++i)
+                    indexes.push_back(i);
         }
         o->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue) {
             if (k->kind != detail::CellKind::String)

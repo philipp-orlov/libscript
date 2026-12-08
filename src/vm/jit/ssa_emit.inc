@@ -4590,13 +4590,28 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
             return nullptr;
         // The method the read found on a prototype (its cache), or on the prototype of a DataView it ran on.
         JSValue fv = JSValue::undefined();
+        bool own = false;  // read from the object itself (`Object.hasOwn`): the value is guessed below, the call checks it
         for (const ReadEntry& re : ssaReadEntries(j)) {
-            if (!re.holder || re.absent)
+            if (re.absent || re.watched || re.view)
                 return nullptr;
+            if (!re.holder) {
+                own = true;
+                continue;
+            }
             const JSValue v = *re.holder->slotAt(re.index);
             if (!fv.isUndefined() && v != fv)
                 return nullptr;
             fv = v;
+        }
+        if (own) {
+            const JSValue base = guessBefore(j, r.b);
+            if (!fv.isUndefined() || !isFunction(base))
+                return nullptr;
+            std::uint8_t attrs = 0;
+            JSValue* slot = asObject(base)->findOwn(vm_, code_->atoms[r.c], &attrs);
+            if (!slot || (attrs & attr::kAccessor))
+                return nullptr;
+            fv = *slot;
         }
         if (fv.isUndefined()) {
             const JSValue base = guessBefore(j, r.b);
@@ -4615,6 +4630,8 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
         auto* f = static_cast<JSFunction*>(asObject(fv));
         if (!(f->flags & JSFunction::kNative) || !f->rare())
             return nullptr;
+        if (own)  // only `ssaHasOwnCall` checks the callee it is given against the one read
+            return f->rare()->native == objectHasOwnNative() && in.c == 2 ? f : nullptr;
         if (f->rare()->native == typedArraySetNative())
             return in.c <= 2 ? f : nullptr;  // `to.set(from)`, `to.set(from, at)`: `ssaTypedSetCall`
         if (f->rare()->native == tableGetNative() || f->rare()->native == tableHasNative()) {
@@ -4622,6 +4639,10 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
             const ObjClass cls = tableClassOf(f->rare()->nativeData);
             return in.c == 1 && (cls == ObjClass::Map || cls == ObjClass::Set) ? f : nullptr;
         }
+        if (f->rare()->native == hasOwnPropertyNative())
+            return in.c == 1 ? f : nullptr;  // `o.hasOwnProperty(k)`: `ssaHasOwnCall`
+        if (f->rare()->native == objectHasOwnNative())
+            return in.c == 2 ? f : nullptr;  // `Object.hasOwn(o, k)`: `ssaHasOwnCall`
         if (f->rare()->native != dataViewAccessNative())
             return nullptr;
         const auto bits = reinterpret_cast<std::intptr_t>(f->rare()->nativeData);
@@ -4804,6 +4825,37 @@ void Baseline::ssaTableCall(std::uint32_t i, JSFunction* f)
     a_.bind(done);
     // (A value the table holds, borrowed as a read of a property is.)
     ssaDef(i, has ? std::uint8_t(kVBool | kVNotCell) : std::uint8_t(0));
+}
+
+/// `o.hasOwnProperty(k)`, `Object.hasOwn(o, k)` (`ssaViewCallee`): the callee checked, then a plain C call that answers from the object's shape
+/// or dictionary with the live registers kept. What `scriptVmSsaHasOwn` cannot answer as it is (an index, a key to
+/// convert, a proxy, an object with elements): out, before anything has happened.
+void Baseline::ssaHasOwnCall(std::uint32_t i, JSFunction* f)
+{
+    const Ins& in = code_->code[i];
+    holdValue(toJSValue(f));
+    Label& bad = ssaExit(i);
+    // `o.hasOwnProperty(k)` has the object as its receiver, `Object.hasOwn(o, k)` as its first argument
+    const std::uint32_t at = in.b + 1u + (f->rare()->native == objectHasOwnNative() ? 1u : 0u);
+    const std::uint32_t vf = name_[in.b], vo = name_[at], vk = name_[at + 1u];
+    if (!(sval_[vf].isConst && sval_[vf].bits == toJSValue(f).bits)) {
+        loadValue(vf, RAX);
+        a_.movImm(RCX, toJSValue(f).bits);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, bad);
+    }
+    loadValue(vo, RSI);
+    loadValue(vk, RDX);
+    a_.mov(RDI, R12);
+    const std::vector<int> keep = ssaLiveRegs();
+    ssaSaveRegs(keep);
+    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaHasOwn));
+    a_.callC(RAX);
+    ssaRestoreRegs(keep);
+    a_.movImm(RCX, JSValue::exception().bits);
+    a_.cmp(RAX, RCX);
+    a_.jcc(CE, bad);
+    ssaDef(i, std::uint8_t(kVBool | kVNotCell));
 }
 
 /// `a.push(v)` (one argument) or `a.pop()` where the method read is the built-in one on a prototype (its cache).
@@ -5032,6 +5084,10 @@ void Baseline::ssaViewCall(std::uint32_t i, JSFunction* f)
     }
     if (f->rare()->native == tableGetNative() || f->rare()->native == tableHasNative()) {
         ssaTableCall(i, f);
+        return;
+    }
+    if (f->rare()->native == hasOwnPropertyNative() || f->rare()->native == objectHasOwnNative()) {
+        ssaHasOwnCall(i, f);
         return;
     }
     const Ins& in = code_->code[i];

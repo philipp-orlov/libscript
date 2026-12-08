@@ -5374,6 +5374,25 @@ FastNative arrayIsArrayNative() noexcept
     return arrayIsArray;
 }
 
+FastNative hasOwnPropertyNative() noexcept
+{
+    return hasOwnProperty;
+}
+
+/// `o.hasOwnProperty(k)` from the optimizing tier, as the native's own first test answers it: an object whose own
+/// properties are all in its shape or dictionary, and a name that is a key already. Anything else is the exception
+/// marker, and the code leaves for the native before anything has happened. Makes nothing, runs no script.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key)
+{
+    const JSValue o = JSValue::raw(self), k = JSValue::raw(key);
+    if (!isObject(o) || !((isString(k) && asString(k)->interned) || isSymbol(k)))
+        return JSValue::exception().bits;
+    JSObject* obj = asObject(o);
+    if (hasElems(obj) || obj->cls() == ObjClass::String || proxyOf(obj))
+        return JSValue::exception().bits;
+    return JSValue::boolean(obj->findOwn(*vm, k.asCell()) != nullptr).bits;
+}
+
 FastNative numberIsNative() noexcept
 {
     return numberIs;

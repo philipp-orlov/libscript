@@ -77,17 +77,15 @@ void installObject(Runtime& rt)
         DynObject* self = asObject(held);
         if (!self)
             return Value(false);
-        if (self->fnKindIsProxy()) {
+        // proxies and exotic objects (elements and `length` of arrays, characters and `length` of String objects,
+        // typed array elements) answer through their own-property lookup; a hole is not own
+        if (self->fnKindIsProxy() || self->cls == ObjClass::Array || self->cls == ObjClass::StringObject ||
+            self->cls == ObjClass::TypedArray) {
             Descriptor d;
             return Value(getOwnProperty(rt2, self, key.get(), d));
         }
         if (key.get() == rt2.atom.prototype.get())
             ensurePrototype(rt2, self);
-        if (self->cls == ObjClass::Array && key->kind == CellKind::String) {
-            std::uint32_t index = 0;
-            if (arrayIndexOf(static_cast<StringCell*>(key.get())->text(), index))
-                return Value(index < static_cast<DynArray*>(self)->size());
-        }
         return Value(self->findOwn(key.get()) != nullptr);
     }, 1);
 

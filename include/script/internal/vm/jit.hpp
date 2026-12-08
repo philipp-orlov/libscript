@@ -70,6 +70,10 @@ FastNative numberIsNative() noexcept;
 FastNative objectIsNative() noexcept;
 /// `Array.isArray`: compiled code answers it itself (it is no leaf: a revoked proxy throws).
 FastNative arrayIsArrayNative() noexcept;
+/// `Object.prototype.hasOwnProperty`: compiled code asks `scriptVmSsaHasOwn` for a name on a plain object.
+FastNative hasOwnPropertyNative() noexcept;
+/// `Object.hasOwn`: the same question with the object and the name as its arguments.
+FastNative objectHasOwnNative() noexcept;
 /// `Math.pow`, `Math.atan2`, `Math.hypot`: of two numbers, compiled code works them out itself (no leaves: they convert
 /// what is not a number, which may run script).
 FastNative mathPowNative() noexcept;
@@ -116,6 +120,7 @@ ObjClass tableClassOf(void* data) noexcept;
 /// true or false) where self is a Map or Set of class `clsAndHas >> 1`; the value is borrowed from the table. Nothing is
 /// made or let go of. The bits of `JSValue::exception()` when that cannot be answered so.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self, std::uint64_t key, std::uint64_t clsAndHas);
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key);
 /// `o[k]` of a dictionary object and an atom or symbol key, for compiled code whose megamorphic table missed: the value's
 /// bits, or 0 (not that case, or no data property: the general read runs).
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept;

@@ -578,6 +578,11 @@ NATIVE(protoSetter)
 // ------------------------------------------------------------------ Reflect ---
 
 }  // namespace
+}  // namespace bi
+
+FastNative objectHasOwnNative() noexcept { return bi::objectHasOwn; }
+
+namespace bi {
 
 int ordinaryOwnProperty(VM& vm, JSObject* o, Key key, PropDesc* out)
 {

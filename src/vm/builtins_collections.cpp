@@ -106,14 +106,15 @@ struct KeyIndex
     /// Pointers and small integers differ in few bits, and the low ones are what a mask keeps: mixed first.
     static std::size_t spread(JSValue key) noexcept
     {
-        // (A small integer, the usual number key: what KeyHash gives for it, without the way through a double.)
-        std::uint64_t h;
+        // (A small integer, the usual number key: what KeyHash gives for it, without the way through a double. A number's
+        // hash is mixed already, by a multiply: compiled code probes with it as it is.)
         if (key.isInt32()) {
-            h = std::uint64_t(std::int64_t(key.asInt32())) * base::kGoldenRatio64;
-            h ^= h >> 32;
-        } else {
-            h = KeyHash()(KeyBox{key});
+            const std::uint64_t h = std::uint64_t(std::int64_t(key.asInt32())) * base::kGoldenRatio64;
+            return std::size_t(h ^ (h >> 32));
         }
+        std::uint64_t h = KeyHash()(KeyBox{key});
+        if (key.isNumber())
+            return std::size_t(h);
         h *= base::kGoldenRatio64;
         return std::size_t(h ^ (h >> 29));
     }

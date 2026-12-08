@@ -4587,12 +4587,7 @@ void Baseline::ssaTableCall(std::uint32_t i, JSFunction* f)
         a_.mov(RCX, RAX);
         a_.shiftI(5, RCX, 32);
         a_.xor_(RAX, RCX);
-        a_.movImm(RCX, base::kGoldenRatio64);
-        a_.imul64(RAX, RCX);
-        a_.mov(RCX, RAX);
-        a_.shiftI(5, RCX, 29);
-        a_.xor_(RAX, RCX);
-        a_.and_(RAX, RDX);
+        a_.and_(RAX, RDX);  // (`KeyIndex::spread` of a number)
         a_.bind(loop);
         a_.mov(RCX, mem(RDI, l.slots));
         a_.mov32(RCX, mem(RCX, RAX, 4));

@@ -31,8 +31,75 @@ dyn::BigIntCell* bigCell(JSValue v) noexcept { return static_cast<dyn::BigIntCel
 
 }  // namespace
 
+namespace {
+
+/// A BigInt of magnitude `m` and sign `negative`, of one limb or none: owned.
+JSValue smallBigInt(VM& vm, std::uint64_t m, bool negative)
+{
+    // `newCellSized` without its virtual `heapSize` (the size is known) and without the constructor's try.
+    ContextImpl& ctx = vm.ctx;
+    ctx.maybeCollect();
+    const std::uint32_t bytes = std::uint32_t(sizeof(dyn::BigIntCell) + (m ? sizeof(std::uint64_t) : 0));
+    ctx.reserve(bytes);
+    auto* cell = ::new (ctx.heap.allocate(bytes)) dyn::BigIntCell(m ? 1u : 0u);
+    cell->cellBytes = bytes;
+    ctx.linkKnown(cell, bytes);
+    if (m)
+        cell->limbs()[0] = m;
+    cell->negative = negative && m;
+    return JSValue::cell(cell);
+}
+
+/// `a op b` for BigInts of at most one limb each whose result has at most one: owned, or the hole when it does not fit
+/// (or for another operator), for the general way. No vector, no handle, no exception frame.
+JSValue smallBigIntBinary(VM& vm, Op op, const dyn::BigIntCell* x, const dyn::BigIntCell* y)
+{
+    __extension__ typedef unsigned __int128 Wide;
+    const std::uint64_t mx = x->count ? x->digits()[0] : 0, my = y->count ? y->digits()[0] : 0;
+    const bool nx = x->negative, ny = y->negative;
+    std::uint64_t m;
+    bool neg;
+    switch (op) {
+        case Op::Sub:
+        case Op::Add: {
+            const bool sy = op == Op::Sub ? !ny : ny;
+            if (nx == sy) {
+                const Wide w = Wide(mx) + my;
+                if (w >> 64)
+                    return JSValue::hole();
+                m = std::uint64_t(w);
+                neg = nx;
+            } else if (mx >= my) {
+                m = mx - my;
+                neg = nx;
+            } else {
+                m = my - mx;
+                neg = sy;
+            }
+            break;
+        }
+        case Op::Mul: {
+            const Wide w = Wide(mx) * my;
+            if (w >> 64)
+                return JSValue::hole();
+            m = std::uint64_t(w);
+            neg = nx != ny;
+            break;
+        }
+        default: return JSValue::hole();
+    }
+    return smallBigInt(vm, m, neg);
+}
+
+}  // namespace
+
 JSValue bigintBinary(VM& vm, Op op, JSValue a, JSValue b)
 {
+    if (bigCell(a)->count <= 1 && bigCell(b)->count <= 1) {
+        const JSValue small = smallBigIntBinary(vm, op, bigCell(a), bigCell(b));
+        if (!small.isHole())
+            return small;
+    }
     using dyn::bigint::BinaryOp;
     BinaryOp which;
     switch (op) {
@@ -59,6 +126,20 @@ JSValue bigintBinary(VM& vm, Op op, JSValue a, JSValue b)
 
 JSValue bigintUnary(VM& vm, int kind, JSValue a)
 {
+    if (const dyn::BigIntCell* x = bigCell(a); x->count <= 1 && kind != 1) {
+        // -x, x + 1, x - 1 of one limb: by the binary fast path, against a one or the value itself.
+        const std::uint64_t m = x->count ? x->digits()[0] : 0;
+        if (kind == 0)
+            return smallBigInt(vm, m, !x->negative);
+        const bool up = kind == 2;
+        if (x->negative == up) {  // toward zero: the magnitude goes down by one (from 0: to one of the other sign)
+            if (m)
+                return smallBigInt(vm, m - 1, x->negative);
+            return smallBigInt(vm, 1, !up);
+        }
+        if (m != ~std::uint64_t(0))
+            return smallBigInt(vm, m + 1, x->negative);
+    }
     try {
         dyn::bigint::Env env = bigEnv(vm);
         switch (kind) {

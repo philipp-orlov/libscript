@@ -91,6 +91,14 @@ FastNative stringCompareNative() noexcept;
 /// `String.prototype.indexOf` and its family (`startsWith` is data 3, `endsWith` 4): compiled code compares a short constant
 /// itself.
 FastNative stringIndexOfNative() noexcept;
+/// `parseInt`: of a string (and a radix that is a number or absent) it runs no script, so compiled code calls it straight.
+FastNative parseIntNative() noexcept;
+/// `RegExp.prototype.test`, and its usual case without a call that may run script (`regexpTestQuick`: 1 or 0, -1 when
+/// it is not that case).
+FastNative regexpTestNative() noexcept;
+int regexpTestQuick(VM& vm, JSValue self, JSValue str);
+/// The usual cases of `parseInt` (a number, a short decimal string), without a call: false for the rest.
+bool parseIntQuick(JSValue v, JSValue r, JSValue* out) noexcept;
 /// The constructor of `Map`, `Set`, `WeakMap` and `WeakSet` (data says which): with no argument it runs no script.
 FastNative tableCtorNative() noexcept;
 /// `new f()` of such a constructor `f`, owned: a Map or Set keeps its state in its own cell.

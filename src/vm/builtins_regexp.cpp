@@ -1085,34 +1085,44 @@ NATIVE(regexpExec)
     return builtinExec(vm, self, arg(args, argc, 0));
 }
 
+/// `re.test(s)` of a RegExp made by a literal (its shape as made, `exec` the original) and a string, as in `builtinExec`:
+/// the steps of `builtinTest` in line. 1 or 0 for its answer, -1 when it is not that case.
+int regexpTestQuick(VM& vm, JSValue self, JSValue str)
+{
+    if (!isObject(self) || !isString(str))
+        return -1;
+    JSObject* const o = asObject(self);
+    if (!(vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id && o->cls() == ObjClass::RegExpCell &&
+          o->slotAt(0)->isInt32() && vm.regexpEpoch == vm.globalEpoch)) [[unlikely]]
+        return -1;
+    // (A RegExp cell: its state right after its slots in place, `embeddedState` without the class tests.)
+    const RegExpData* const d = reinterpret_cast<RegExpData*>(reinterpret_cast<char*>(o) + JSObject::bytesFor(o->h.aux));
+    const regex::Program& program = d->program();
+    JSValue* const lastIndex = o->slotAt(0);
+    const bool useIndex = (d->flags() & (regex::kGlobal | regex::kSticky)) != 0;
+    const StringView s = asString(str)->text();
+    const std::int32_t last = useIndex && lastIndex->asInt32() > 0 ? lastIndex->asInt32() : 0;
+    regex::Matcher& matcher = scratch();
+    if (std::size_t(last) > s.size() || !execProgram(vm, program, s, std::size_t(last), matcher)) {
+        if (useIndex)
+            *lastIndex = JSValue::int32(0);
+        return 0;
+    }
+    if (useIndex)
+        *lastIndex = JSValue::int32(matcher.registers[1]);
+    noteLegacyBounds(vm, d, str, matcher.registers.data(), program.groups);
+    return 1;
+}
+
 NATIVE(regexpTest)
 {
     UNUSED();
     if (!isObject(self))
         return typeError(vm, "RegExp.prototype.test requires that 'this' be an Object");
-    if (argc && isString(args[0])) {
-        // The usual call, as in `builtinExec`, while `exec` is the original: the steps of `builtinTest` in line.
-        JSObject* const o = asObject(self);
-        if (vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id && o->cls() == ObjClass::RegExpCell &&
-            o->slotAt(0)->isInt32() && vm.regexpEpoch == vm.globalEpoch) [[likely]] {
-            // (A RegExp cell: its state right after its slots in place, `embeddedState` without the class tests.)
-            const RegExpData* const d = reinterpret_cast<RegExpData*>(reinterpret_cast<char*>(o) + JSObject::bytesFor(o->h.aux));
-            const regex::Program& program = d->program();
-            JSValue* const lastIndex = o->slotAt(0);
-            const bool useIndex = (d->flags() & (regex::kGlobal | regex::kSticky)) != 0;
-            const StringView s = asString(args[0])->text();
-            const std::int32_t last = useIndex && lastIndex->asInt32() > 0 ? lastIndex->asInt32() : 0;
-            regex::Matcher& matcher = scratch();
-            if (std::size_t(last) > s.size() || !execProgram(vm, program, s, std::size_t(last), matcher)) {
-                if (useIndex)
-                    *lastIndex = JSValue::int32(0);
-                return JSValue::boolean(false);
-            }
-            if (useIndex)
-                *lastIndex = JSValue::int32(matcher.registers[1]);
-            noteLegacyBounds(vm, d, args[0], matcher.registers.data(), program.groups);
-            return JSValue::boolean(true);
-        }
+    if (argc) {
+        // The usual call, while `exec` is the original.
+        if (const int quick = regexpTestQuick(vm, self, args[0]); quick >= 0) [[likely]]
+            return JSValue::boolean(quick != 0);
     }
     Handle text = Handle::adopt(toStringValue(vm, arg(args, argc, 0)));
     if (text.get().isException())
@@ -2421,6 +2431,17 @@ void recordRegExpOriginals(VM& vm)
 }
 
 }  // namespace bi
+
+FastNative regexpTestNative() noexcept
+{
+    return bi::regexpTest;
+}
+
+int regexpTestQuick(VM& vm, JSValue self, JSValue str)
+{
+    return bi::regexpTestQuick(vm, self, str);
+}
+
 }  // namespace vm
 }  // namespace internal
 }  // namespace script

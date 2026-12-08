@@ -191,25 +191,33 @@ NATIVE(consoleAssert)
     return JSValue::undefined();
 }
 
-NATIVE(parseIntImpl)
+}  // namespace
+
+/// `parseInt(v, r)` of the usual arguments, without a call that may run script or a frame of the long way: a number in base
+/// 10, or a flat string of up to nine decimal digits after an optional '-' in base 10. False for anything else.
+bool parseIntQuick(JSValue v, JSValue r, JSValue* out) noexcept
 {
-    UNUSED();
     // A number, in base 10: its text has digits, a point and a sign only (no exponent) between 1e-6 and 1e21, and what
     // is before the point is the number with its fraction cut off (`parseInt(-0.5)` is -0, as the cut is).
-    if (const JSValue v = arg(args, argc, 0); arg(args, argc, 1).isUndefined()) {
-        if (v.isInt32())
-            return v;
+    if (r.isUndefined()) {
+        if (v.isInt32()) {
+            *out = v;
+            return true;
+        }
         if (v.isDouble()) {
             const double d = v.asDouble(), m = std::fabs(d);
-            if (m == 0)
-                return JSValue::int32(0);
-            if (m >= 1e-6 && m < 1e21)
-                return JSValue::boxNumber(std::trunc(d));
+            if (m == 0) {
+                *out = JSValue::int32(0);
+                return true;
+            }
+            if (m >= 1e-6 && m < 1e21) {
+                *out = JSValue::boxNumber(std::trunc(d));
+                return true;
+            }
         }
     }
     // A flat string of up to nine decimal digits after an optional '-', base 10: the int32 itself, in one pass.
-    if (const JSValue v = arg(args, argc, 0), r = arg(args, argc, 1);
-        isString(v) && (r.isUndefined() || (r.isInt32() && r.asInt32() == 10)) && !readInPieces(asString(v))) {
+    if (isString(v) && (r.isUndefined() || (r.isInt32() && r.asInt32() == 10)) && !readInPieces(asString(v))) {
         const StringView text = asString(v)->text();
         std::size_t i = 0;
         const bool negative = !text.empty() && text[0] == u'-';
@@ -220,11 +228,20 @@ NATIVE(parseIntImpl)
             n = n * 10 + std::int32_t(text[i++] - u'0');
         const bool more = i < text.size() && ((text[i] >= u'0' && text[i] <= u'9') || text[i] == u'x' || text[i] == u'X');
         if (i != first && !more) {
-            if (negative && n == 0)
-                return JSValue::boxDouble(-0.0);
-            return JSValue::int32(negative ? -n : n);
+            *out = negative && n == 0 ? JSValue::boxDouble(-0.0) : JSValue::int32(negative ? -n : n);
+            return true;
         }
     }
+    return false;
+}
+
+namespace {
+
+NATIVE(parseIntImpl)
+{
+    UNUSED();
+    if (JSValue quick; parseIntQuick(arg(args, argc, 0), arg(args, argc, 1), &quick))
+        return quick;
     JSValue s = toStringValue(vm, arg(args, argc, 0));
     if (s.isException())
         return s;
@@ -5223,6 +5240,11 @@ FastNative stringCompareNative() noexcept
 FastNative stringIndexOfNative() noexcept
 {
     return stringIndexOf;
+}
+
+FastNative parseIntNative() noexcept
+{
+    return parseIntImpl;
 }
 
 FastNative arrayPushNative() noexcept

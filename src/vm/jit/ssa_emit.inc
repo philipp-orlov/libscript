@@ -4265,7 +4265,9 @@ JSFunction* Baseline::ssaLeafCallee(std::uint32_t i, std::uint32_t callee)
                        ((f->flags & JSFunction::kLeaf) || f->rare()->native == arrayIsArrayNative() ||
                         (in.c == 2 && (f->rare()->native == mathPowNative() || f->rare()->native == mathAtan2Native() ||
                                        f->rare()->native == mathHypotNative())) ||
-                        (in.c == 1 && f->rare()->native == stringFromCharCodeNative()))
+                        (in.c == 1 && f->rare()->native == stringFromCharCodeNative()) ||
+                        ((in.c == 1 || in.c == 2) && f->rare()->native == parseIntNative()) ||
+                        (in.c == 1 && f->rare()->native == regexpTestNative()))
                    ? f
                    : nullptr;
     };
@@ -4342,6 +4344,48 @@ void Baseline::ssaLeafCall(std::uint32_t i, JSFunction* f)
         a_.cmpI(RAX, std::int32_t(kUndefined));
         a_.jcc(CE, bad);
         ssaDef(i, 0);  // (kept for the VM's life: borrowed)
+        return;
+    }
+    if (nat == regexpTestNative()) {
+        // `re.test(s)` of a RegExp as a literal made it and a string: the matcher from a direct call, the live registers
+        // kept (no script runs, no cell is made). Anything else leaves.
+        loadValue(name_[in.b + 1u], RSI);
+        needObjV(name_[in.b + 1u], RSI, bad);
+        loadValue(a0, RDX);
+        needString(RDX, bad);
+        const std::vector<int> keep = ssaLiveRegs();
+        ssaSaveRegs(keep);
+        a_.mov(RDI, R12);
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaRegexpTest));
+        a_.callC(RAX);
+        ssaRestoreRegs(keep);
+        a_.test(RAX, RAX);
+        a_.jcc(CE, bad);
+        ssaDef(i, kVBool | kVNotCell);
+        return;
+    }
+    if (nat == parseIntNative()) {
+        // `parseInt(s)` or `parseInt(s, radix)` of a string and a radix that is an int32 or absent: what the native finds,
+        // a number, from a direct call with the live registers kept (the text is read, nothing else runs; a rope is joined).
+        const std::uint32_t a1 = in.c > 1 ? name_[in.b + 3u] : ssa::kNone;
+        loadValue(a0, RSI);
+        needString(RSI, bad);
+        if (a1 == ssa::kNone) {
+            a_.movImm(RDX, kUndefined);
+        } else {
+            loadI32(a1, RDX, &bad);
+            a_.mov32(RDX, RDX);
+            a_.or_(RDX, R14);
+        }
+        const std::vector<int> keep = ssaLiveRegs();
+        ssaSaveRegs(keep);
+        a_.mov(RDI, R12);
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaParseInt));
+        a_.callC(RAX);
+        ssaRestoreRegs(keep);
+        a_.test(RAX, RAX);
+        a_.jcc(CE, bad);
+        ssaDef(i, kVNotCell);
         return;
     }
     if (nat == numberIsNative()) {

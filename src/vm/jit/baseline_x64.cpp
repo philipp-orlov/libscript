@@ -1588,6 +1588,33 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCompareStrings(std::uint64_t 
 /// A rope's characters joined into a buffer of its own (`StringCell::text`), for the SSA tier: nothing is collected.
 extern "C" SCRIPT_JIT_ABI void scriptVmSsaFlatten(StringCell* s) { (void)s->text(); }
 
+/// `re.test(s)` for the SSA tier: true or false of `regexpTestQuick`, or 0 when it is not that case (or the matcher
+/// failed): the instruction runs again in the interpreter.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaRegexpTest(VM* vm, std::uint64_t self, std::uint64_t s) noexcept
+{
+    try {
+        const int r = regexpTestQuick(*vm, JSValue::raw(self), JSValue::raw(s));
+        return r < 0 ? 0 : JSValue::boolean(r != 0).bits;
+    } catch (...) {
+        return 0;
+    }
+}
+
+/// `parseInt(s, radix)` for the SSA tier, `s` a string and `radix` an int32 or undefined: a number (no script runs and no
+/// cell is made for that; only a rope may be joined), or 0 when that failed (out of memory: the instruction runs again).
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaParseInt(VM* vm, std::uint64_t s, std::uint64_t radix) noexcept
+{
+    if (JSValue quick; parseIntQuick(JSValue::raw(s), JSValue::raw(radix), &quick))
+        return quick.bits;
+    const JSValue args[2] = {JSValue::raw(s), JSValue::raw(radix)};
+    try {
+        const JSValue r = parseIntNative()(*vm, JSValue::undefined(), args, 2, nullptr);
+        return r.isException() ? 0 : r.bits;
+    } catch (...) {
+        return 0;
+    }
+}
+
 
 /// `new Array(n)` for the SSA tier: owned, or null (out of memory; the instruction runs again in the interpreter).
 extern "C" SCRIPT_JIT_ABI JSArray* scriptVmSsaNewArray(VM* vm, std::uint32_t n, CodeBlock* code, std::uint32_t index)

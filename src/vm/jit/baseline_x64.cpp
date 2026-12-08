@@ -3715,7 +3715,7 @@ private:
             a_.mov(RDX, mem(RDX, kObjSlots));
             a_.mov(RAX, mem(RDX, std::int32_t(8 * (e->index - inl))));
         }
-        a_.mov(RAX, mem(RAX, kGsGetter));
+        a_.mov(RAX, mem(RAX, in.opcode() == Op::JNotSetter ? kGsSetter : kGsGetter));
         a_.movImm(RDX, code_->consts[in.b].bits);
         a_.cmp(RAX, RDX);
         a_.jcc(CNE, no);
@@ -5327,7 +5327,7 @@ void Baseline::emit(std::uint32_t i)
         compare(i, in);
         return;
     case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
-    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter:
+    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
     case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
     case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe:
     case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI:
@@ -6522,7 +6522,7 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         a_.bind(yes);
         return;
     }
-    case Op::JNotGetter: {
+    case Op::JNotGetter: case Op::JNotSetter: {
         const std::uint32_t target = i + 1 + std::uint32_t(std::int32_t(in.jump16()));
         Label no, yes;
         a_.mov(RAX, R(in.a));

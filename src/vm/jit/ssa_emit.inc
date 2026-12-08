@@ -2751,7 +2751,7 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         a_.cmp(RAX, RDX);
         ssaCondEdges(b, CNE);
         return true;
-    case Op::JNotGetter:
+    case Op::JNotGetter: case Op::JNotSetter:
     case Op::JNotArgs: {
         // The list a spread call or `apply` hands a function run in place (`argsListTest`); else on to the call.
         const bool exits = bl.succs.size() == 1;
@@ -2759,7 +2759,7 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         Label away;
         Label& no = exits ? ssaExit(i) : direct ? blockLabel_[bl.succs[1]] : away;
         loadValue(name_[in.a], RAX);
-        if (op == Op::JNotGetter)
+        if (op != Op::JNotArgs)
             getterTest(RAX, i, no);
         else
             argsListTest(RAX, in.b, no);
@@ -6321,7 +6321,7 @@ bool Baseline::ssaNative(std::uint32_t i)
     case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge:
         return !failed;
     case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined: case Op::JHole:
-    case Op::JNotCode: case Op::JNotCallee: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter:
+    case Op::JNotCode: case Op::JNotCallee: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
         return true;
     case Op::IterNextPair:
         return !failed;

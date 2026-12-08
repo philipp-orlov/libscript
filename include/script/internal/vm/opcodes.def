@@ -212,6 +212,8 @@ OP(JNotArgs, "RNJ")
 // find an inherited accessor, the chain to it is as it was, and the accessor's getter is the constant b: the read of that
 // property calls that function, whose body follows in place (`mergeInline`). The read the long way follows the jump.
 OP(JNotGetter, "RKJ")
+// JNotSetter: the same of a store site's cache and the accessor's setter.
+OP(JNotSetter, "RKJ")
 // IterNextPair a it ->slow: the next value of a native iterator of `[key, value]` pairs (a Map's entries, an array's), its
 // two elements in a and a+1 with no pair made; done, a hole in a. Any other iterator, or arrays that do not iterate as made
 // (the pair would be iterated to take it apart): to slow, with nothing done (`for (const [k, v] of x)`).

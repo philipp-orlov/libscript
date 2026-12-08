@@ -360,8 +360,16 @@ void installFunction(Runtime& rt)
             for (std::size_t i = 0; i < arr->size(); ++i)
                 buffer.args.push_back(arr->at(i));
         } else if (!ci.arg(1).isNullish()) {
-            const Vec<Value> items = iterableToVector(rt2, ci.arg(1));
-            buffer.args.assign(items.begin(), items.end());
+            // CreateListFromArrayLike: the length and the elements by index, not an iteration.
+            const Value list = ci.arg(1);
+            if (!list.isObject())
+                ci.fail(ErrorCode::TypeError, "CreateListFromArrayLike called on non-object");
+            const double length = toNumber(rt2, getProperty(rt2, list, rt2.atom.length.get()));
+            const double n = length > 0 ? std::floor(length) : 0;
+            if (n > double(1u << 24))
+                ci.fail(ErrorCode::RangeError, "Maximum call stack size exceeded (too many arguments)");
+            for (double i = 0; i < n; ++i)
+                buffer.args.push_back(getProperty(rt2, list, toPropertyKey(rt2, Value(i)).get()));
         }
         return callValue(rt2, ci.thisValue(), ci.arg(0), buffer.args);
     }, 2);

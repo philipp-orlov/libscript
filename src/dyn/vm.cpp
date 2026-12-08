@@ -2125,8 +2125,16 @@ void iteratorClose(Runtime& rt, const Value& iterator)
 Vec<Value> iterableToVector(Runtime& rt, const Value& iterable)
 {
     if (DynArray* arr = asArray(iterable)) {
-        // Fast path: a plain array with the untouched built-in iterator.
-        if (arr->proto.get() == rt.arrayProto.get() && !arr->findOwn(rt.sym.iterator.get()))
+        // Fast path: a plain array with the untouched built-in iterator (`Array.prototype[Symbol.iterator]` and the array
+        // iterator's `next` as made, no `return` anywhere: as `scriptDynIterIsPlain` asks).
+        const Prop* iterate = rt.arrayProto->findOwn(rt.sym.iterator.get());
+        const Prop* next = rt.arrayIteratorProto->findOwn(rt.atom.next.get());
+        GCObject* const returnName = rt.intern("return");
+        if (arr->proto.get() == rt.arrayProto.get() && !arr->findOwn(rt.sym.iterator.get()) && iterate &&
+            detail::Access::ptr(iterate->value) == rt.intrinsics[Runtime::ArrayValues].get() && next &&
+            detail::Access::ptr(next->value) == rt.intrinsics[Runtime::ArrayIteratorNext].get() &&
+            !rt.arrayIteratorProto->findOwn(returnName) && !rt.iteratorProto->findOwn(returnName) &&
+            !rt.objectProto->findOwn(returnName))
         {
             Vec<Value> items;
             items.reserve(arr->size());

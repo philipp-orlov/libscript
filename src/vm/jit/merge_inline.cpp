@@ -109,19 +109,29 @@ std::uint32_t runSize(const CodeBlock* C)
     return std::uint32_t((std::uint64_t(n) * ran + makers - 1) / makers);
 }
 
+/// Whether the register after `C`'s parameters holds the array of its rest parameter, made from the arguments past them,
+/// and nothing else of its arguments is used.
+bool restArray(const CodeBlock* C)
+{
+    return (C->flags & (CodeBlock::kNeedsArgs | CodeBlock::kRestOnly)) == (CodeBlock::kNeedsArgs | CodeBlock::kRestOnly);
+}
+
 /// Whether the function `C` may be run in place of a call with `argc` arguments. `extraArgs`: more arguments than `C` has
 /// parameters are let through (a callback of a loop of the engine, which gets the element, its index and the array):
 /// they lie where the callee's other registers start, and it sets each of those before it reads it (`readBeforeWritten`
-/// says which the copy must set first).
+/// says which the copy must set first). A function whose only use of its arguments is a rest parameter (`kRestOnly`) takes
+/// any number: the copy makes the array of those past its parameters (`restArray`), as its frame would have.
 bool mergeable(const CodeBlock* C, unsigned argc, bool extraArgs = false)
 {
     const std::uint32_t n = std::uint32_t(C->code.size());
+    const bool rest = restArray(C);
+    extraArgs = extraArgs || rest;
     if (!n || (n > kMergeMaxCallee && runSize(C) > kMergeMaxCallee) || !C->handlers.empty() || !C->evalScopes.empty() || C->lines.size() != n ||
         (C->prof.empty() && !(C->flags & CodeBlock::kBuiltin)) || (argc > C->nparams && !extraArgs) || C->uid > 0x7fffffffu ||
         C->inlinedFrom)
         return false;
-    if (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
-                    CodeBlock::kClassConstructor | CodeBlock::kProgram | CodeBlock::kDerived | CodeBlock::kLazy))
+    if (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | (rest ? 0 : CodeBlock::kNeedsArgs) |
+                    CodeBlock::kArgCount | CodeBlock::kClassConstructor | CodeBlock::kProgram | CodeBlock::kDerived | CodeBlock::kLazy))
         return false;
     for (std::uint32_t j = 0; j < n; j = opt::nextOf(*C, j)) {
         const Op op = C->code[j].opcode();
@@ -384,6 +394,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         for (CodeBlock* C : via || apply ? viaCallee(vm, *c, j) : calleesAt(vm, *c, j)) {
             // (A list's length is tested against the callee's parameters: a few, each an element.)
             if (list && (C->nparams > kMergeMaxListed || inEngineLoop))
+                continue;
+            if (inEngineLoop && restArray(C))
                 continue;
             if (C == c || !mergeable(C, list ? C->nparams : in.c - (via ? 1u : 0u), inEngineLoop)) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -716,7 +728,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 // (A store's receiver is its first operand, the value its third.)
                 const std::uint16_t recv = site->setter ? in.a : in.b;
                 // (A list is held in the two registers past the callee's while its elements are taken, with their index.)
-                const unsigned past = site->list ? 2u : 0u;
+                // (And the rest parameter's array while it is made, past those.)
+                const bool rest = restArray(C);
+                const unsigned past = (site->list ? 2u : 0u) + (rest ? 1u : 0u);
+                const std::uint16_t restAt = std::uint16_t(inner + C->nregs + (site->list ? 2u : 0u));
                 d->nregs = std::max<std::uint32_t>(d->nregs, inner + C->nregs + 1 + past);
                 if (inner + C->nregs + 1 + past > 0xFFF0)
                     tooFar = true;
@@ -777,11 +792,23 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     put(Ins::make(Op::LoadUndef, held), line, *c, n);
                     put(Ins::make(Op::LoadUndef, at), line, *c, n);
                 }
+                // The arguments past the parameters, into the rest parameter's array before the callee's registers they lie
+                // in are set.
+                if (rest) {
+                    const unsigned extra = argc > C->nparams ? argc - C->nparams : 0u;
+                    put(Ins::make(Op::NewArray, restAt, std::uint16_t(extra), 0), line, *c, n);
+                    for (unsigned p = C->nparams; p < argc; ++p)
+                        put(Ins::make(Op::ArrayPush, restAt, std::uint16_t(inner + 1 + p)), line, *c, n);
+                }
                 for (unsigned p = argc; p < C->nparams; ++p)
                     put(Ins::make(Op::LoadUndef, std::uint16_t(inner + 1 + p)), line, *c, k);
                 for (unsigned r = 1u + C->nparams; r < C->nregs; ++r)
                     if (needInit[r])
                         put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), line, *c, k);
+                if (rest) {
+                    put(Ins::make(Op::Mov, std::uint16_t(inner + 1 + C->nparams), restAt), line, *c, n);
+                    put(Ins::make(Op::LoadUndef, restAt), line, *c, n);
+                }
                 const auto literal = literals.find(k);
                 if (literal != literals.end() && site->hand < 0) {
                     const Ins& lit = c->code[literal->second.at];

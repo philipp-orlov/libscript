@@ -515,7 +515,7 @@ TEST(stringUtf8IsWrittenPieceByPieceWithNothingMade)
     ctx.eval("var ascii = ''; for (let i = 0; i < 3000; i++) ascii += String.fromCharCode(97 + i % 26);"
              "var wide = 'caf\\u00e9 \\u20ac \\ud83d\\ude00 '.repeat(300);"
              "var cases = [big + wide + '\\ud83d', '\\ude00' + big, wide + '\\ud83d' + ('\\ude00' + ascii),"
-             " ascii + big + ascii, '\\udc00x\\ud800', 'short', '', big];");
+             " ascii + big + ascii, '\\udc00x\\ud800', 'short', '', big, big.slice(1, 18), big.slice(3, 10), big.slice(5, 13), big.slice(13, 14)];");
     const int count = ctx.eval("cases.length").toInt();
     for (int k = 0; k < count; ++k) {
         js::Value v = ctx.eval("cases[" + std::to_string(k) + "]");

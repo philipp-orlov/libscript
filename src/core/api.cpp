@@ -749,7 +749,15 @@ struct Utf8Count
             n += 3;
         high = false;
         n += count;
-        for (std::size_t i = 0; i < count; ++i)
+        // one more byte for each character of 128 and up: their top bits counted eight at a time (the sum of eight
+        // 0/1 bytes, gathered into the top byte by the multiply)
+        std::size_t i = 0;
+        for (; i + 8 <= count; i += 8) {
+            std::uint64_t w;
+            std::memcpy(&w, p + i, 8);
+            n += std::size_t((((w >> 7) & 0x0101010101010101ull) * 0x0101010101010101ull) >> 56);
+        }
+        for (; i < count; ++i)
             n += p[i] >> 7;
     }
     void units(const Char* p, std::size_t count)

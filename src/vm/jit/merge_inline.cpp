@@ -73,6 +73,7 @@ bool mergeOp(Op op)
     case Op::JStrictEqI: case Op::JNotCode:
     case Op::GetProp: case Op::PutProp: case Op::GetElem: case Op::PutElem: case Op::NewObject: case Op::NewArray:
     case Op::ArrayPush: case Op::InitProp: case Op::InitElem: case Op::Call: case Op::New: case Op::Ret: case Op::Throw:
+    case Op::NewBox: case Op::GetBox: case Op::PutBox: case Op::Closure:
         return true;
     default:
         return false;
@@ -191,6 +192,14 @@ bool mergeable(const CodeBlock* C, unsigned argc, bool extraArgs = false, bool f
             return false;
         if (!opt::effectsOf(*C, j).ok)
             return false;
+        // A function made in the callee: of its variables only (`Closure`'s base names them in the copy's registers),
+        // none of the callee's own, which the copy has no function to take from.
+        if (op == Op::Closure) {
+            const CodeBlock* child = C->children[C->code[j].b];
+            for (const UpvalDesc& d : child->upvals)
+                if (!d.fromParentLocal)
+                    return false;
+        }
         const std::int64_t t = opt::jumpTarget(*C, j);
         // (Without the SSA tier a loop is no small method: its own optimized code runs it better than a copy in each caller.)
         if (t > std::int64_t(n) || (t >= 0 && t <= std::int64_t(j) && ssaTierMode() < 2))
@@ -673,6 +682,19 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         const std::int64_t delta = std::int64_t(to) - std::int64_t(from) - 1;
         return delta >= -32768 && delta <= 32767;
     };
+    // A callee's function made in place: the callee's child, a child of the copy too (after the caller's own).
+    std::map<std::pair<const CodeBlock*, std::uint32_t>, std::uint16_t> childOf;
+    auto childFor = [&](const CodeBlock& from, std::uint32_t k) {
+        auto it = childOf.find({&from, k});
+        if (it != childOf.end())
+            return it->second;
+        CodeBlock* child = vm.fullCode(from.children[k]);  // two blocks name it from here on: no stub
+        ++child->refs;
+        d->children.push_back(child);
+        const auto at = std::uint16_t(d->children.size() - 1);
+        childOf.emplace(std::make_pair(&from, k), at);
+        return at;
+    };
     std::map<std::pair<const CodeBlock*, std::uint32_t>, std::uint32_t> constOf;
     auto constFor = [&](const CodeBlock& from, std::uint32_t k) {
         auto it = constOf.find({&from, k});
@@ -1040,6 +1062,12 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     }
                     if (op == Op::Cache) {
                         ci.a = putCache(*C, ci.a);
+                    } else if (op == Op::Closure) {
+                        ci.a = std::uint16_t(ci.a + inner);
+                        ci.b = childFor(*C, ci.b);
+                        ci.c = std::uint16_t(ci.c + inner);
+                        if (d->children.size() > 0xFFFF)
+                            tooFar = true;
                     } else {
                         const char* kinds = opKinds(op);
                         std::uint16_t* fields[3] = {&ci.a, &ci.b, &ci.c};

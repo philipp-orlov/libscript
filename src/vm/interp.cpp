@@ -3835,7 +3835,7 @@ L_Closure: {
     }
     for (std::uint32_t i = 0; i < n; ++i) {
         const UpvalDesc& d = child->upvals[i];
-        boxes[i] = d.fromParentLocal ? reinterpret_cast<Box*>(R[d.index].asCell()) : fn->upvals()[d.index];
+        boxes[i] = d.fromParentLocal ? reinterpret_cast<Box*>(R[d.index + ins->c].asCell()) : fn->upvals()[d.index];
     }
     JSFunction* f = vm.newFunction(vm.protos.function, child, boxes, n);
     SET(ins->a, toJSValue(f));
@@ -6111,7 +6111,7 @@ int jitClosure(VM& vm, std::uint32_t index)
     }
     for (std::uint32_t i = 0; i < n; ++i) {
         const UpvalDesc& d = child->upvals[i];
-        boxes[i] = d.fromParentLocal ? reinterpret_cast<Box*>(R[d.index].asCell()) : c.fr->fn->upvals()[d.index];
+        boxes[i] = d.fromParentLocal ? reinterpret_cast<Box*>(R[d.index + ins->c].asCell()) : c.fr->fn->upvals()[d.index];
     }
     JSFunction* f = vm.newFunction(vm.protos.function, child, boxes, n);
     setReg(vm, R[ins->a], toJSValue(f));

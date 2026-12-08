@@ -5631,7 +5631,7 @@ void Baseline::emit(std::uint32_t i)
         for (std::uint32_t k = 0; k < n; ++k) {
             const UpvalDesc& d = child->upvals[k];
             if (d.fromParentLocal) {
-                a_.mov(RCX, R(d.index));
+                a_.mov(RCX, R(d.index + in.c));
             } else {
                 if (!outer)
                     a_.mov(RDX, mem(R13, kFrameFn));

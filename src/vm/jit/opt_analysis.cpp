@@ -146,7 +146,7 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
         const CodeBlock* child = code.children[in.b];
         for (const UpvalDesc& d : child->upvals)
             if (d.fromParentLocal)
-                rd(d.index);
+                rd(d.index + in.c);  // (`c`: where the registers it names start, past 0 in a callee run in place)
         break;
     }
     case Op::Call: case Op::New:

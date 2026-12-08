@@ -633,6 +633,16 @@ inline bool asciiWord(const std::uint8_t* p) noexcept
     return !(w & 0x8080808080808080ull);
 }
 
+/// Where the run of ASCII units that starts at `i` ends: four units a word.
+inline std::size_t asciiUnitsEnd(const Char* p, std::size_t i, std::size_t n) noexcept
+{
+    for (std::uint64_t w; i + 4 <= n && (std::memcpy(&w, p + i, 8), !(w & 0xFF80FF80FF80FF80ull));)
+        i += 4;
+    while (i < n && p[i] < 0x80)
+        ++i;
+    return i;
+}
+
 /// The UTF-8 of a string's pieces in order, as `toUtf8` makes it of the whole: a pair of surrogates is one character even
 /// when a rope has its halves in two pieces, a lone one is written as it is. Through a buffer on the stack, handed to the
 /// sink when full; a long run of ASCII in a piece of bytes goes to the sink as it is.
@@ -642,7 +652,9 @@ struct Utf8Out
     void* context;
     std::uint32_t high = 0;  ///< a high surrogate that ended the last piece
     std::size_t used = 0;
-    char buf[4096];
+    char buf[4096];  // not cleared: with no constructor, `Utf8Out out{sink, context}` zeroed all 4 KiB on every call
+
+    Utf8Out(void (*s)(void*, const char*, std::size_t), void* c) noexcept : sink(s), context(c) {}
 
     void flush()
     {
@@ -712,8 +724,23 @@ struct Utf8Out
     }
     void units(const Char* p, std::size_t n)
     {
-        for (std::size_t i = 0; i < n; ++i) {
-            const std::uint32_t c = p[i];
+        for (std::size_t i = 0; i < n;) {
+            if (!high) {
+                // a run of ASCII, narrowed into the buffer (a loop the compiler makes vector code of)
+                const std::size_t j = asciiUnitsEnd(p, i, n);
+                while (i < j) {
+                    if (used == sizeof buf)
+                        flush();
+                    const std::size_t k = std::min(j - i, sizeof buf - used);
+                    for (std::size_t t = 0; t < k; ++t)
+                        buf[used + t] = char(p[i + t]);
+                    used += k;
+                    i += k;
+                }
+                if (i == n)
+                    break;
+            }
+            const std::uint32_t c = p[i++];
             if (high) {
                 const std::uint32_t h = high;
                 high = 0;
@@ -762,8 +789,15 @@ struct Utf8Count
     }
     void units(const Char* p, std::size_t count)
     {
-        for (std::size_t i = 0; i < count; ++i) {
-            const std::uint32_t c = p[i];
+        for (std::size_t i = 0; i < count;) {
+            if (!high) {
+                const std::size_t j = asciiUnitsEnd(p, i, count);  // a run of ASCII: a byte each
+                n += j - i;
+                i = j;
+                if (i == count)
+                    break;
+            }
+            const std::uint32_t c = p[i++];
             if (high) {
                 high = false;
                 if (isLowSurrogate(c)) {

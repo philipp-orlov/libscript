@@ -5354,9 +5354,10 @@ int jitIterInit(VM& vm, std::uint32_t index)
     const Ins* ins = c.ins;
     JSValue* R = c.R;
     const JSValue src = R[ins->b];
-    if (!arrayIterationIntact(vm, src))
+    const bool array = arrayIterationIntact(vm, src);
+    if (!array)
         noteNotArray(c.code, index);
-    if (!arrayIterationIntact(vm, src) && !isString(src)) {
+    if (!array && !isString(src)) {
         // Any other iterable.
         JSValue iterator, next;
         if (!iteratorOf(vm, src, &iterator, &next))

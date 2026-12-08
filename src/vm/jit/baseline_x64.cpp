@@ -5027,7 +5027,7 @@ void Baseline::emit(std::uint32_t i)
         Label& bad = slow(i, &helperThunk<jitIterNext>);
         Label end, some, done, gen;
         a_.mov(RCX, R(in.b + 1u));
-        const bool viaGen = def_ && !optimizing();
+        const bool viaGen = def_;
         needInt(RCX, viaGen ? gen : bad);
         a_.mov(RSI, R(in.b));
         needObject(RSI, bad);
@@ -5062,7 +5062,7 @@ void Baseline::emit(std::uint32_t i)
         return;
     }
     case Op::DelegateCall:
-        if (def_ && !optimizing()) {
+        if (def_) {
             Label other, done;
             genStep(i, in, other, done);
             a_.bind(other);

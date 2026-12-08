@@ -1095,7 +1095,8 @@ NATIVE(regexpTest)
         JSObject* const o = asObject(self);
         if (vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id && o->cls() == ObjClass::RegExpCell &&
             o->slotAt(0)->isInt32() && vm.regexpEpoch == vm.globalEpoch) [[likely]] {
-            const RegExpData* const d = static_cast<RegExpData*>(o->embeddedState());
+            // (A RegExp cell: its state right after its slots in place, `embeddedState` without the class tests.)
+            const RegExpData* const d = reinterpret_cast<RegExpData*>(reinterpret_cast<char*>(o) + JSObject::bytesFor(o->h.aux));
             const regex::Program& program = d->program();
             JSValue* const lastIndex = o->slotAt(0);
             const bool useIndex = (d->flags() & (regex::kGlobal | regex::kSticky)) != 0;

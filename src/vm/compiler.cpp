@@ -990,9 +990,12 @@ private:
     }
 
     /// Whether `atom(name)` has an index to give.
-    bool roomForName(const String& name)
+    /// Whether `name` has an index in the function's names, or may get one with `spare` of them left for others. Keys of
+    /// object literals ask with a quarter spare: a table of tens of thousands of keys leaves room for the names the code
+    /// reads after it (globals, properties), whose instructions have no other way.
+    bool roomForName(const String& name, std::size_t spare = 0)
     {
-        if (fn_->block->atoms.size() < 0xFFFF)
+        if (fn_->block->atoms.size() + spare < 0xFFFF)
             return true;
         Key key = vm_.internKey(name);
         const bool known = fn_->atomIndex.count(key) != 0;
@@ -2016,7 +2019,7 @@ std::uint16_t Compiler::objectLit(const Node& n, int dst)
                 function(*p->b, (p->propKind == PropKind::Getter ? u"get " : u"set ") + name, f, true);
                 homeFor(*p->b, f, t);
                 emit(p->propKind == PropKind::Getter ? Op::InitGetter : Op::InitSetter, t, atom(name), f);
-            } else if (!roomForName(name)) {
+            } else if (!roomForName(name, 0x4000)) {
                 // The function's names are used up (an object literal of tens of thousands of keys): the key as a
                 // constant in a register.
                 const std::uint16_t k = temp();

@@ -144,9 +144,9 @@ bool relativeIndex(VM& vm, JSValue v, std::int64_t length, std::int64_t fallback
 
 // ------------------------------------------------------------------- global ---
 
-NATIVE(consoleLog)
+/// The arguments of a `console` call as one line of text, `log`'s way.
+std::string consoleLine(VM& vm, const JSValue* args, std::uint32_t argc)
 {
-    UNUSED();
     std::string line;
     for (std::uint32_t i = 0; i < argc; ++i) {
         if (i)
@@ -164,8 +164,30 @@ NATIVE(consoleLog)
         line += toUtf8(asString(s)->text());
         release(s);
     }
+    return line;
+}
+
+NATIVE(consoleLog)
+{
+    UNUSED();
+    std::string line = consoleLine(vm, args, argc);
     line += '\n';
     vm.ctx.write(fromUtf8(line), data != nullptr);
+    return JSValue::undefined();
+}
+
+/// `console.assert(value, ...message)`: nothing when the value is truthy, else "Assertion failed", the message after a
+/// colon, on the error stream (as Node writes it).
+NATIVE(consoleAssert)
+{
+    UNUSED();
+    if (argc > 0 && toBoolean(args[0]))
+        return JSValue::undefined();
+    std::string line = "Assertion failed";
+    if (argc > 1)
+        line += ": " + consoleLine(vm, args + 1, argc - 1);
+    line += '\n';
+    vm.ctx.write(fromUtf8(line), true);
     return JSValue::undefined();
 }
 
@@ -5077,6 +5099,7 @@ void VM::installBuiltins()
     method(*this, console, "debug", consoleLog, 0);
     method(*this, console, "error", consoleLog, 0, reinterpret_cast<void*>(1));
     method(*this, console, "warn", consoleLog, 0, reinterpret_cast<void*>(1));
+    method(*this, console, "assert", consoleAssert, 0);
     release(toJSValue(console));
     method(*this, globalObject, "print", consoleLog, 0);
     {

@@ -116,9 +116,11 @@ FastNative tableSizeNative() noexcept;
 ObjClass tableSizeClass(void* data) noexcept;
 /// Where compiled code reads the size of a Map or Set in its state: the first and the last entry (`entries` and the
 /// word after it), 32 bytes each, and how many of them are deleted. Not `ok` when the entries are not kept so.
+/// Also where optimized code probes the key index (`slots`, its begin and end) and an entry's `key`, `value` and `live`.
 struct TableLayout
 {
     std::int32_t entries = 0, dead = 0;
+    std::int32_t slots = 0, key = 0, value = 0, live = 0;
     bool ok = false;
 };
 TableLayout tableLayout() noexcept;
@@ -270,6 +272,8 @@ int jitPromiseSettle(VM& vm, std::uint32_t index);
 int jitRestSlice(VM& vm, std::uint32_t index);
 int jitSpreadObj(VM& vm, std::uint32_t index);
 int jitKeysOf(VM& vm, std::uint32_t index);
+/// `a.push(v)` or `a.pop()` the optimized code did not finish in place: the native (checked by the caller) called.
+int jitArrayPushPop(VM& vm, std::uint32_t index);
 int jitNewTarget(VM& vm, std::uint32_t index);
 int jitGetSuperCtor(VM& vm, std::uint32_t index);
 int jitFreshThisIfBound(VM& vm, std::uint32_t index);

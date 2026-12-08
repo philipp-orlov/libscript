@@ -1020,6 +1020,7 @@ ObjClass tableClassOf(void* data) noexcept
     return bi::kindOf(data).cls;
 }
 
+
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self, std::uint64_t key, std::uint64_t clsAndHas)
 {
     const JSValue o = JSValue::raw(self), k = JSValue::raw(key);
@@ -1087,7 +1088,15 @@ TableLayout tableLayout() noexcept
         TableLayout l;
         l.entries = std::int32_t(entries - base);
         l.dead = std::int32_t(reinterpret_cast<const char*>(&t.dead) - base);
-        l.ok = sizeof(bi::Entry_) == 32 && words[0] == t.entries.data() && words[1] == t.entries.data() + 1;
+        l.slots = std::int32_t(reinterpret_cast<const char*>(&t.index.slots) - base);
+        l.key = std::int32_t(offsetof(bi::Entry_, key));
+        l.value = std::int32_t(offsetof(bi::Entry_, value));
+        l.live = std::int32_t(offsetof(bi::Entry_, live));
+        t.index.slots.assign(3, 0);
+        const std::uint32_t* slotWords[2];
+        std::memcpy(slotWords, &t.index.slots, sizeof slotWords);
+        l.ok = sizeof(bi::Entry_) == 32 && words[0] == t.entries.data() && words[1] == t.entries.data() + 1 &&
+               slotWords[0] == t.index.slots.data() && slotWords[1] == t.index.slots.data() + 3 && sizeof(bool) == 1;
         return l;
     }();
     return layout;

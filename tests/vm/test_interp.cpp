@@ -521,3 +521,28 @@ TEST(whereTheDynamicEngineDeviatesFromTheLanguage)
         CHECK_EQ(got.text, std::string(e.value));
     }
 }
+
+TEST(anObjectLiteralOfTensOfThousandsOfKeysLeavesNamesForTheCode)
+{
+    // A data table as JetStream's FlightPlanner has it: its keys stop taking the function's names while a quarter is left,
+    // so the globals and properties the code reads after it still get theirs (the program used to fail to compile).
+    std::string source = "var big = {";
+    for (int i = 0; i < 70000; ++i)
+        source += (i ? ",\"k" : "\"k") + std::to_string(i) + "\":" + std::to_string(i);
+    source += "}; var g1 = 5; function late() { return big.k69999 + g1 + Math.max(1, 2); } var later = { other: 1, k5: 2 };"
+              " [late(), big.k123, later.k5, Object.keys(big).length, typeof JSON.stringify].join(',')";
+    const Outcome got = runOn(script::Context::Options::Core::Vm, source.c_str());
+    if (got.threw)
+        std::fprintf(stderr, "threw %s\n", got.text.c_str());
+    CHECK(!got.threw);
+    CHECK_EQ(got.text, std::string("70006,123,2,70000,function"));
+}
+
+TEST(consoleAssertIsThere)
+{
+    // (JetStream's validatorjs calls it; a false value writes "Assertion failed: ..." to the error stream, as Node does.)
+    const Outcome got = runOn(script::Context::Options::Core::Vm,
+                              "[typeof console.assert, String(console.assert(1, 'quiet')), console.assert.length].join(',')");
+    CHECK(!got.threw);
+    CHECK_EQ(got.text, std::string("function,undefined,0"));
+}

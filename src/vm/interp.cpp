@@ -395,21 +395,37 @@ bool forInShapes(VM& vm, JSObject* o, std::uint32_t* ids, std::uint32_t* depth)
     return true;
 }
 
+/// `forInKeys` when the entry for the object's shape does not answer with the array it keeps.
+[[gnu::noinline]] JSValue forInKeysSlow(VM& vm, JSValue value, VM::ForInNames& entry, bool hit);
+
 /// The enumerable string keys `for (k in value)` visits: integer-like names in ascending order, then the others in
 /// the order they were added, own properties first and then the prototype chain's, a name once.
 JSValue forInKeys(VM& vm, JSValue value)
 {
+    if (!isObject(value))
+        return forInKeysNow(vm, value);
+    VM::ForInNames& entry = vm.forInNames[asObject(value)->h.shape % VM::kForInNames];
+    // The chain compared with the entry while it is walked: most loops meet the same shapes as last time.
+    bool hit = true;
+    std::uint32_t n = 0;
+    for (JSObject* o = asObject(value); o && hit; o = o->proto(vm), ++n)
+        hit = n < entry.depth && entry.shapes[n] == o->h.shape && o->cls() == ObjClass::Plain;
+    hit = hit && n == entry.depth;
+    // The loop only reads the array by index while arrays are iterated that way: one array serves every loop.
+    if (hit && !entry.keys.isUndefined() && arrayIterationIntact(vm, entry.keys)) {
+        retain(entry.keys);
+        return entry.keys;
+    }
+    return forInKeysSlow(vm, value, entry, hit);
+}
+
+JSValue forInKeysSlow(VM& vm, JSValue value, VM::ForInNames& entry, bool hit)
+{
     std::uint32_t ids[VM::ForInNames::kChain];
     std::uint32_t depth = 0;
-    if (!isObject(value) || !forInShapes(vm, asObject(value), ids, &depth))
+    if (!hit && !forInShapes(vm, asObject(value), ids, &depth))
         return forInKeysNow(vm, value);
-    VM::ForInNames& entry = vm.forInNames[ids[0] % VM::kForInNames];
-    if (entry.depth == depth && std::equal(ids, ids + depth, entry.shapes)) {
-        // The loop only reads the array by index while arrays are iterated that way: one array serves every loop.
-        if (!entry.keys.isUndefined() && arrayIterationIntact(vm, entry.keys)) {
-            retain(entry.keys);
-            return entry.keys;
-        }
+    if (hit) {
         JSArray* result = vm.newArray(vm.protos.array);
         Handle keep = Handle::adopt(toJSValue(result));
         result->reserve(vm, std::uint32_t(entry.names.size()));
@@ -5189,6 +5205,22 @@ int jitKeysOf(VM& vm, std::uint32_t index)
     return 1;
 }
 
+int jitArrayPushPop(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    auto* f = static_cast<JSFunction*>(asObject(c.R[c.ins->b]));
+    Rare* r = f->rare();
+    const JSValue saved = vm.newTarget;
+    vm.newTarget = JSValue::undefined();
+    vm.nativeCallee = f;
+    const JSValue res = r->native(vm, c.R[c.ins->b + 1], c.R + c.ins->b + 2, c.ins->c, r->nativeData);
+    vm.newTarget = saved;
+    if (res.isException())
+        return 0;
+    setReg(vm, c.R[c.ins->a], res);
+    return 1;
+}
+
 int jitNewTarget(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -5750,6 +5782,8 @@ int jitGetElem(VM& vm, std::uint32_t index)
         if (JSValue* slot = elemCached(c.code, index, asObject(base), k.asCell(), &getter)) {
             if (!getter) {
                 copyReg(vm, R[ins->a], *slot);
+                // The compiled code looks in the megamorphic table first (`getElem`): there it finds the name next time.
+                megaLearnRead(vm, asObject(base), k.asCell());
                 return 1;
             }
             // (As `readPoly` calls one: the getter may replace the property that holds it.)

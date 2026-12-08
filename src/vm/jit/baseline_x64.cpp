@@ -4383,7 +4383,19 @@ private:
         /// Objects the loop reads a property of in one shape and does not replace, in a loop that changes no shape
         /// (`ssaLoopKeepsShapes`): the shape is checked once on the way in, and the reads in the loop check nothing.
         std::vector<std::pair<std::uint32_t, std::uint32_t>> shapes;
+        /// The global object's epoch, checked once on the way in: the loop stores no global and runs only its own code
+        /// (its cold paths check it again after their call), so its reads of constant globals check nothing.
+        bool epoch = false;
     };
+    /// The instructions of the loops whose epoch is checked on the way in (`LoopGuards::epoch`), as [start, end).
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> epochLoops_;
+    bool ssaEpochKnownAt(std::uint32_t i) const
+    {
+        for (const auto& [from, to] : epochLoops_)
+            if (from <= i && i < to)
+                return true;
+        return false;
+    }
     std::vector<std::uint8_t> ssaHoisted_;  ///< per instruction: a `GetGlobal` read before its loop
     /// The read of global `i` into its value's place; `bad` when the global object has changed (`ssaGetGlobal`).
     void ssaGlobalRead(std::uint32_t i, Label& bad);
@@ -4461,6 +4473,7 @@ private:
         unsigned dst2 = 0;
         std::int8_t def2Reg = -1;
         std::vector<KindGuard> kinds;  ///< what the loops around it take as known (`LoopGuards::kinds`)
+        bool epoch = false;             ///< a loop around it takes the epoch as checked (`LoopGuards::epoch`)
     };
     std::vector<std::uint8_t> elemNum_;  ///< per GetElem: the elements are taken as int32s (1) or numbers (2)
     std::deque<ColdPath> coldPaths_;
@@ -4545,6 +4558,7 @@ private:
     std::vector<JSFunction*> mathOf_;
     /// Per instruction: a call of a `DataView` method done in place (`ssaViewCall`), the method.
     std::vector<JSFunction*> viewOf_;
+    std::vector<JSFunction*> pushOf_;  ///< per Call: `Array.prototype.push` with one argument, or `pop` (`ssaArrayCall`)
     /// Per instruction: a call of a leaf native (`JSFunction::kLeaf`) the SSA code calls itself (`ssaLeafCall`).
     std::vector<JSFunction*> leafOf_;
     JSFunction* ssaLeafCallee(std::uint32_t i, std::uint32_t callee);
@@ -4552,6 +4566,8 @@ private:
     JSFunction* ssaViewCallee(std::uint32_t i);
     void ssaViewCall(std::uint32_t i, JSFunction* f);
     void ssaTableCall(std::uint32_t i, JSFunction* f);
+    JSFunction* ssaArrayCallee(std::uint32_t i);
+    void ssaArrayCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liveAfter);
     void ssaTypedSetCall(std::uint32_t i, JSFunction* f);
     /// The most arguments of a Math.min or Math.max that is done in place.
     static constexpr std::uint32_t kMostMinMax = 8;

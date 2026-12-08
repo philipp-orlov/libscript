@@ -266,6 +266,7 @@ void Baseline::ssaColdCall(std::uint32_t i, HelperFn helper, const ssa::Bits& li
         c.def2Reg = sval_[c.def2].reg;
     }
     c.kinds = ssaKindGuardsAt(i);
+    c.epoch = ssaEpochKnownAt(i);
     coldPaths_.push_back(std::move(c));
     // After the instruction, either way: those slots hold what the way taken left there.
     for (unsigned r : set)
@@ -290,9 +291,9 @@ void Baseline::emitColdPaths()
         ssaRestoreRegs();
         a_.aluI32(7, RAX, 1);
         a_.jcc(CNE, exception(c.i));
-        if (!c.kinds.empty()) {
-            // The runtime may have changed the kind of an array a loop around this takes as known: then the code is left
-            // after the instruction, whose results are in their slots.
+        if (!c.kinds.empty() || c.epoch) {
+            // The runtime may have changed the kind of an array a loop around this takes as known, or the global object
+            // one takes as unchanged: then the code is left after the instruction, whose results are in their slots.
             std::vector<std::uint32_t> name = name_, frame = frame_;
             if (c.def != ssa::kNone)
                 name[c.dst] = frame[c.dst] = c.def;
@@ -300,6 +301,10 @@ void Baseline::emitColdPaths()
                 name[c.dst2] = frame[c.dst2] = c.def2;
             ssaExits_.push_back(SsaExit{c.i, name, frame, c.liveAfter, Label{}, 8});
             Label& after = ssaExits_.back().label;
+            if (c.epoch) {
+                a_.cmpI32(mem(R12, kVmGlobalEpoch), std::int32_t(vm_.globalEpoch));
+                a_.jcc(CNE, after);
+            }
             for (const KindGuard& k : c.kinds) {
                 loadValue(k.first, RAX);
                 a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(k.second == kVNumArr ? ObjClass::NumArray : ObjClass::IntArray));
@@ -675,7 +680,7 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
 {
     const LoopGuards& lg = loopGuards_[to];
     if (lg.ints.empty() && lg.arrays.empty() && lg.typed.empty() && lg.intParams.empty() && lg.globals.empty() &&
-        lg.kinds.empty() && lg.shapes.empty())
+        lg.kinds.empty() && lg.shapes.empty() && !lg.epoch)
         return;
     const ssa::Block& tb = ssa_->blocks[to];
     const ssa::Bits live = liveBefore_;
@@ -695,6 +700,8 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
             needInt(RAX, bad);
             ssaKnow(v, kVInt | kVNotCell);
         }
+    if (lg.epoch)
+        ssaEpochSite(bad);
     for (std::uint32_t i : lg.globals) {
         ssaGlobalRead(i, bad);
         storeTagged(ssa_->defBase[i], RAX);
@@ -1292,6 +1299,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         epochSeen_ = false;
         ssaEnterBlock(b);
         ssaResetFacts();
+        // (In a loop that checked the epoch on the way in, nothing in it moves it.)
+        epochSeen_ = ssaEpochKnownAt(bl.start);
         {
             // What every edge in knows (a loop's head: not the shapes, which its body may change, unless it changes none:
             // then those of values made before the loop hold all through it).
@@ -1479,6 +1488,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     ssaMathCall(i, f);
                 } else if (JSFunction* view = viewOf_[i]) {
                     ssaViewCall(i, view);
+                } else if (JSFunction* pp = pushOf_[i]) {
+                    ssaArrayCall(i, pp, liveAfter[b][k]);
                 } else if (JSFunction* charCode = ssaCharCodeCallee(i)) {
                     ssaCharCode(i, charCode);
                 } else if (JSFunction* leaf = leafOf_[i]) {
@@ -1676,7 +1687,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         }
         // The globals read before the loops this head is in, and what is checked of them.
         for (std::uint32_t h = 1; h <= b; ++h) {
-            if (loopGuards_[h].globals.empty())
+            if (loopGuards_[h].globals.empty() && !loopGuards_[h].epoch)
                 continue;
             std::uint32_t lastB = h;
             for (std::uint32_t q = h + 1; q < nb && g.blocks[q].start < g.blocks[h].loopEnd; ++q)
@@ -1684,6 +1695,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     lastB = q;
             if (b > lastB)
                 continue;
+            if (loopGuards_[h].epoch)
+                ssaEpochSite(bad);
             for (std::uint32_t gi : loopGuards_[h].globals) {
                 const std::uint32_t v = ssa_->defBase[gi];
                 ssaGlobalRead(gi, bad);
@@ -2104,7 +2117,7 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
             const bool quiet = native_[i] && !((op == Op::GetElem || op == Op::PutElem) && !(op == Op::GetElem && ssaPrivateSite(i)) &&
                                                ssaElemPlan(i, op == Op::PutElem, &kind) == 1 && !(op == Op::GetElem && ssaElemQuiet(i)) &&
                                                !(op == Op::PutElem && lirGone_[i])) &&
-                               !(op == Op::GetProp && ssaColdRead(i));
+                               !(op == Op::GetProp && ssaColdRead(i)) && !(op == Op::Call && pushOf_[i]);
             // A value kept past the register it was read into has no owner of its own: an allocation may scan the frames, and a
             // store of a counted frame may free what held it.
             if (!quiet || op == Op::New || op == Op::IterInit || op == Op::IterNext || op == Op::IterClose ||
@@ -2115,7 +2128,7 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
             // `length` takes elements away.
             if (op == Op::PutElem || (op == Op::Call && viewOf_[i]))
                 forgetElems(true);
-            if (op == Op::PutElem || op == Op::ArrayPush)
+            if (op == Op::PutElem || op == Op::ArrayPush || (op == Op::Call && pushOf_[i]))
                 forgetElems(false);  // (one that goes without the runtime, `lirGone_`, forgets nothing else)
             if (op == Op::PutProp && code_->atoms[in.b] == vm_.atoms.length)
                 forgetElems(false);
@@ -4532,10 +4545,93 @@ void Baseline::ssaTableCall(std::uint32_t i, JSFunction* f)
         a_.jcc(CNE, bad);
     }
     const bool has = f->rare()->native == tableHasNative();
+    const ObjClass cls = tableClassOf(f->rare()->nativeData);
     loadValue(vo, RDI);
     needObjV(vo, RDI, bad);
     loadValue(vk, RSI);
-    a_.movImm(RDX, (std::uint64_t(tableClassOf(f->rare()->nativeData)) << 1) | (has ? 1u : 0u));
+    Label call, done;
+    if (const TableLayout l = tableLayout(); l.ok) {
+        // An int32 key of a table whose state is in its cell: the probe here (`KeyIndex::find`). An entry whose key is a
+        // double may be the same number: the call decides.
+        Label loop, next, miss;
+        a_.cmp(RSI, R14);
+        a_.jcc(CB, call);
+        a_.cmpI8(mem(RDI, kHdrCls), std::uint8_t(cls));
+        a_.jcc(CNE, call);
+        {
+            // The state: on the side (`Rare::ext`, a table its constructor made), or in the cell after its 3 slots.
+            Label inCell, have;
+            a_.testI8(mem(RDI, kHdrFlags), cellflags::kHasRare);
+            a_.jcc(CE, inCell);
+            a_.mov(RCX, mem(RDI, kObjSlots));
+            a_.mov(RCX, mem(RCX, -16));
+            a_.mov(RCX, mem(RCX, kRareExt));
+            a_.test(RCX, RCX);
+            a_.jcc(CE, inCell);
+            a_.mov(RDI, RCX);
+            a_.jmp(have);
+            a_.bind(inCell);
+            a_.cmpI8(mem(RDI, kHdrAux), 3);
+            a_.jcc(CNE, call);
+            a_.aluI(0, RDI, std::int32_t(JSObject::bytesFor(3)));
+            a_.bind(have);
+        }
+        a_.mov(RDX, mem(RDI, l.slots + 8));
+        a_.alu(5, RDX, mem(RDI, l.slots));
+        a_.jcc(CE, miss);  // no index yet
+        a_.shiftI(5, RDX, 2);
+        a_.aluI(5, RDX, 1);  // the mask
+        a_.movsx32(RAX, RSI);
+        a_.movImm(RCX, base::kGoldenRatio64);
+        a_.imul64(RAX, RCX);
+        a_.mov(RCX, RAX);
+        a_.shiftI(5, RCX, 32);
+        a_.xor_(RAX, RCX);
+        a_.movImm(RCX, base::kGoldenRatio64);
+        a_.imul64(RAX, RCX);
+        a_.mov(RCX, RAX);
+        a_.shiftI(5, RCX, 29);
+        a_.xor_(RAX, RCX);
+        a_.and_(RAX, RDX);
+        a_.bind(loop);
+        a_.mov(RCX, mem(RDI, l.slots));
+        a_.mov32(RCX, mem(RCX, RAX, 4));
+        a_.test32(RCX, RCX);
+        a_.jcc(CE, miss);
+        a_.aluI(5, RCX, 1);
+        a_.shiftI(4, RCX, 5);
+        a_.alu(0, RCX, mem(RDI, l.entries));
+        a_.cmp(RSI, mem(RCX, l.key));
+        a_.jcc(CNE, next);
+        a_.cmpI8(mem(RCX, l.live), 0);
+        a_.jcc(CE, next);
+        if (has)
+            a_.movImm(RAX, kTrue);
+        else
+            a_.mov(RAX, mem(RCX, l.value));
+        a_.jmp(done);
+        a_.bind(next);
+        {
+            // (A key that is a double: not an int32, a number.)
+            Label on;
+            a_.mov(RCX, mem(RCX, l.key));
+            a_.test(RCX, R14);
+            a_.jcc(CE, on);
+            a_.cmp(RCX, R14);
+            a_.jcc(CB, call);  // (rdi is the state now: the call takes the object again)
+            a_.bind(on);
+        }
+        a_.aluI(0, RAX, 1);
+        a_.and_(RAX, RDX);
+        a_.jmp(loop);
+        a_.bind(miss);
+        a_.movImm(RAX, has ? kFalse : kUndefined);
+        a_.jmp(done);
+    }
+    a_.bind(call);
+    loadValue(vo, RDI);
+    loadValue(vk, RSI);
+    a_.movImm(RDX, (std::uint64_t(cls) << 1) | (has ? 1u : 0u));
     const std::vector<int> keep = ssaLiveRegs();
     ssaSaveRegs(keep);
     a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaTableFind));
@@ -4544,8 +4640,225 @@ void Baseline::ssaTableCall(std::uint32_t i, JSFunction* f)
     a_.movImm(RCX, JSValue::exception().bits);
     a_.cmp(RAX, RCX);
     a_.jcc(CE, bad);
+    a_.bind(done);
     // (A value the table holds, borrowed as a read of a property is.)
     ssaDef(i, has ? std::uint8_t(kVBool | kVNotCell) : std::uint8_t(0));
+}
+
+/// `a.push(v)` (one argument) or `a.pop()` where the method read is the built-in one on a prototype (its cache).
+JSFunction* Baseline::ssaArrayCallee(std::uint32_t i)
+{
+    const Ins& in = code_->code[i];
+    if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c > 1 || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
+        return nullptr;
+    for (std::uint32_t j = i; j-- > 0;) {
+        if (code_->code[j].opcode() == Op::Cache)
+            continue;
+        const opt::Effects e = opt::effectsOf(*code_, j);
+        if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(in.b)) == e.wr.end())
+            continue;
+        const Ins& r = code_->code[j];
+        if (r.opcode() != Op::GetProp || r.a != in.b)
+            return nullptr;
+        JSValue fv = JSValue::undefined();
+        for (const ReadEntry& re : ssaReadEntries(j)) {
+            if (!re.holder || re.absent)
+                return nullptr;
+            const JSValue v = *re.holder->slotAt(re.index);
+            if (!fv.isUndefined() && v != fv)
+                return nullptr;
+            fv = v;
+        }
+        if (!isFunction(fv))
+            return nullptr;
+        auto* f = static_cast<JSFunction*>(asObject(fv));
+        if (!(f->flags & JSFunction::kNative) || !f->rare())
+            return nullptr;
+        return f->rare()->native == (in.c == 1 ? arrayPushNative() : arrayPopNative()) ? f : nullptr;
+    }
+    return nullptr;
+}
+
+/// `a.push(v)`, `a.pop()` (`ssaArrayCallee`): the callee checked, then done here on an array of values or of int32s with
+/// room (push) or an element there (pop), as the baseline template does; anything else (growth, another kind or class,
+/// a frozen array, a hole, a popped cell) calls the native out of line with the frame written (`jitArrayPushPop`).
+void Baseline::ssaArrayCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liveAfter)
+{
+    const Ins& in = code_->code[i];
+    const bool push = in.c == 1;
+    holdValue(toJSValue(f));
+    Label& bad = ssaExit(i);
+    const std::uint32_t vf = name_[in.b], vo = name_[in.b + 1u];
+    const std::uint32_t vx = push ? name_[in.b + 2u] : ssa::kNone;
+    if (!(sval_[vf].isConst && sval_[vf].bits == toJSValue(f).bits)) {
+        loadValue(vf, RAX);
+        a_.movImm(RCX, toJSValue(f).bits);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, bad);
+    }
+    loadValue(vo, RSI);
+    needObjV(vo, RSI, bad);
+    Label& cold = coldLabels_.emplace_back();
+    Label& join = coldLabels_.emplace_back();
+    const std::vector<std::uint32_t> frameBefore = frame_;
+    ssaColdCall(i, &helperThunk<jitArrayPushPop>, liveAfter, cold, join);
+    if (ssaFailed_)
+        return;
+    const std::vector<std::uint32_t> frameAfter = frame_;
+    frame_ = frameBefore;
+    // (rsi the array; nothing below calls out before the join, so the registers stay as they are.)
+    Label ints, done;
+    if (push) {
+        loadValue(vx, RAX);
+        a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::IntArray));
+        a_.jcc(CE, ints);
+        {
+            // An array of doubles: a number (not a NaN, which the runtime stores) as a double, behind the last.
+            Label notNums, dbl, have;
+            a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::NumArray));
+            a_.jcc(CNE, notNums);
+            a_.test(RAX, R14);
+            a_.jcc(CE, cold);
+            a_.cmp(RAX, R14);
+            a_.jcc(CB, dbl);
+            a_.cvtsi2sd32(0, RAX);
+            a_.jmp(have);
+            a_.bind(dbl);
+            a_.mov(RDX, RAX);
+            a_.sub(RDX, RBP);
+            a_.movqToX(0, RDX);
+            a_.ucomisd(0, 0);
+            a_.jcc(CP, cold);
+            a_.bind(have);
+            a_.mov32(RCX, mem(RSI, kArrayLength));
+            a_.alu32(7, RCX, mem(RSI, kArrayCapacity));
+            a_.jcc(CAE, cold);
+            a_.aluI32(7, RCX, 0x7ffffffe);
+            a_.jcc(CA, cold);
+            a_.mov(RDX, mem(RSI, kArrayElems));
+            a_.movsdStore(mem(RDX, RCX, 8), 0);
+            a_.aluI32(0, RCX, 1);
+            a_.mov32(mem(RSI, kArrayLength), RCX);
+            a_.jmp(done);
+            a_.bind(notNums);
+        }
+        a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Array));
+        a_.jcc(CNE, cold);
+        a_.testI8(mem(RSI, kHdrFlags), std::uint8_t(cellflags::kFrozen | cellflags::kNotExtensible));
+        a_.jcc(CNE, cold);
+        for (const bool values : {true, false}) {
+            if (!values) {
+                a_.bind(ints);
+                needInt(RAX, cold);
+            }
+            a_.mov32(RCX, mem(RSI, kArrayLength));
+            a_.alu32(7, RCX, mem(RSI, kArrayCapacity));
+            a_.jcc(CAE, cold);
+            a_.aluI32(7, RCX, 0x7ffffffe);
+            a_.jcc(CA, cold);
+            if (values) {
+                Label stored;
+                retain(RAX);
+                a_.test(RAX, R14);
+                a_.jcc(CE, stored);
+                packAt(RSI, RCX);
+                a_.bind(stored);
+            }
+            a_.mov(RDX, mem(RSI, kArrayElems));
+            a_.mov(mem(RDX, RCX, 8), RAX);
+            a_.aluI32(0, RCX, 1);
+            a_.mov32(mem(RSI, kArrayLength), RCX);
+            if (values)
+                a_.jmp(done);
+        }
+        a_.bind(done);
+        a_.mov32(RAX, RCX);
+        a_.or_(RAX, R14);
+    } else {
+        a_.mov32(RCX, mem(RSI, kArrayLength));
+        a_.test32(RCX, RCX);
+        a_.jcc(CE, cold);
+        a_.aluI32(5, RCX, 1);
+        {
+            // As the template: the native's way when a burst left the buffer mostly empty (`shrinkIfIdle`).
+            Label keep;
+            a_.mov32(RAX, RCX);
+            a_.aluI32(4, RAX, 63);
+            a_.jcc(CNE, keep);
+            a_.cmpI32(mem(RSI, kArrayCapacity), 64);
+            a_.jcc(CB, keep);
+            a_.mov32(RAX, RCX);
+            a_.shiftI32(4, RAX, 2);
+            a_.alu32(7, RAX, mem(RSI, kArrayCapacity));
+            a_.jcc(CBE, cold);
+            a_.bind(keep);
+        }
+        a_.mov(RDX, mem(RSI, kArrayElems));
+        a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::IntArray));
+        a_.jcc(CE, ints);
+        {
+            // An array of doubles: the element boxed as `JSValue::boxNumber` makes it (an int32 when it is one).
+            Label notNums, real, number;
+            a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::NumArray));
+            a_.jcc(CNE, notNums);
+            a_.mov(RAX, mem(RDX, RCX, 8));
+            a_.movImm(RDI, JSArray::kNumHole);
+            a_.cmp(RAX, RDI);
+            a_.jcc(CE, cold);
+            a_.mov32(mem(RSI, kArrayLength), RCX);
+            a_.movqToX(0, RAX);
+            a_.cvttsd2si32(RAX, 0);
+            a_.cvtsi2sd32(1, RAX);
+            a_.ucomisd(0, 1);
+            a_.jcc(CNE, real);
+            a_.jcc(CP, real);
+            {
+                Label nonZero;
+                a_.test32(RAX, RAX);
+                a_.jcc(CNE, nonZero);
+                a_.movqFromX(RDX, 0);
+                a_.test(RDX, RDX);
+                a_.jcc(CNE, real);  // the negative zero
+                a_.bind(nonZero);
+            }
+            a_.mov32(RAX, RAX);
+            a_.or_(RAX, R14);
+            a_.jmp(done);
+            a_.bind(real);
+            a_.movqFromX(RAX, 0);
+            a_.ucomisd(0, 0);
+            a_.jcc(CNP, number);
+            a_.movImm(RAX, kCanonicalNaN);
+            a_.bind(number);
+            a_.add(RAX, RBP);
+            a_.jmp(done);
+            a_.bind(notNums);
+        }
+        a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Array));
+        a_.jcc(CNE, cold);
+        a_.testI8(mem(RSI, kHdrFlags), std::uint8_t(cellflags::kFrozen | cellflags::kNotExtensible));
+        a_.jcc(CNE, cold);
+        a_.mov(RAX, mem(RDX, RCX, 8));
+        a_.cmpI(RAX, std::int32_t(kHole));
+        a_.jcc(CE, cold);
+        // A cell taken out would need an owner: the native's way.
+        a_.test(RAX, R15);
+        a_.jcc(CE, cold);
+        a_.mov32(mem(RSI, kArrayLength), RCX);
+        unpackAt(RSI, RCX);
+        a_.jmp(done);
+        a_.bind(ints);
+        a_.mov(RAX, mem(RDX, RCX, 8));
+        a_.cmpI(RAX, std::int32_t(kHole));
+        a_.jcc(CE, cold);
+        a_.mov32(mem(RSI, kArrayLength), RCX);
+        a_.bind(done);
+    }
+    // (What the value is known to be holds on both ways: the native's push answers a number, its pop anything.)
+    ssaDef(i, push ? std::uint8_t(kVNotCell) : std::uint8_t(0));
+    a_.bind(join);
+    frame_ = frameAfter;
+    ssaForgetShapes();
 }
 
 /// `view.getFloat64(i, little)` and the others (`ssaViewCallee`): the callee checked, a DataView that does not follow its
@@ -5658,7 +5971,7 @@ bool Baseline::ssaNative(std::uint32_t i)
     switch (op) {
     case Op::GetProp: return !ssaReadEntries(i).empty() || ssaLengthSite(i) || ssaStringProtoIndex(i) >= 0 || ssaColdRead(i);
     case Op::New: return !ssaNewArrayPlan(i).isUndefined() || ssaNewPlan(i, nullptr);
-    case Op::Call: return mathOf_[i] != nullptr || viewOf_[i] != nullptr || ssaCharCodeCallee(i) != nullptr || leafOf_[i] != nullptr;
+    case Op::Call: return mathOf_[i] != nullptr || viewOf_[i] != nullptr || pushOf_[i] != nullptr || ssaCharCodeCallee(i) != nullptr || leafOf_[i] != nullptr;
     case Op::PutProp: {
         // Under several shapes only a number is stored in place: a value that may be a cell needs every live value
         // owned first, which costs more than the template there (splay was 1.5% slower).
@@ -5809,6 +6122,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
     // The kind a value that is a base of typed elements has (the first place that says decides); calls of `Math`.
     mathOf_.assign(n_, nullptr);
     viewOf_.assign(n_, nullptr);
+    pushOf_.assign(n_, nullptr);
     leafOf_.assign(n_, nullptr);
     for (std::uint32_t b = 1; b < nb; ++b) {
         const ssa::Block& bl = g.blocks[b];
@@ -5827,7 +6141,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             if (op == Op::Call) {
                 mathOf_[i] = ssaMathCallee(i, names[in.b]);
                 viewOf_[i] = mathOf_[i] ? nullptr : ssaViewCallee(i);
-                leafOf_[i] = mathOf_[i] || viewOf_[i] ? nullptr : ssaLeafCallee(i, names[in.b]);
+                pushOf_[i] = mathOf_[i] || viewOf_[i] ? nullptr : ssaArrayCallee(i);
+                leafOf_[i] = mathOf_[i] || viewOf_[i] || pushOf_[i] ? nullptr : ssaLeafCallee(i, names[in.b]);
             }
             if (op == Op::Mov) {
                 names[in.a] = names[in.b];
@@ -6006,6 +6321,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 cls[v] = 1;
         }
     loopGuards_.assign(nb, {});
+    epochLoops_.clear();
     kindLoops_.clear();
     for (std::uint32_t b = 1; b < nb; ++b) {
         if (!g.blocks[b].reached || !guarded(b))
@@ -6552,19 +6868,33 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 lastB = b;
         bool clean = true;
         std::vector<unsigned> writers(code_->nregs, 0);
+        // A register only reads of one global write in the loop (`arr.length` and `arr[i]` each read `arr` into the same
+        // temporary) is as good as one written once: each read is taken out of the loop.
+        constexpr std::uint32_t kNoGlobal = 0xFFFFFFFFu, kMixed = 0xFFFFFFFEu;
+        std::vector<std::uint32_t> globalOf(code_->nregs, kNoGlobal);
         for (std::uint32_t i = hb.start; i < hb.loopEnd && clean; i = opt::nextOf(*code_, i)) {
-            if (!native_[i] || code_->code[i].opcode() == Op::PutGlobal || ssaColdRead(i))
-                clean = false;  // (a read that may call the runtime may run a getter)
+            const Op op = code_->code[i].opcode();
+            // (A read that may call the runtime may run a getter; a store into a variable's box moves the epoch when
+            // optimized code takes the variable for a constant, `boxWrite`.)
+            if (!native_[i] || op == Op::PutGlobal || op == Op::PutUpval || op == Op::PutBox || ssaColdRead(i))
+                clean = false;
             const opt::Effects e = ssa::effects(*code_, i);
+            const bool global = code_->code[i].opcode() == Op::GetGlobal;
             for (std::uint16_t w : e.wr)
-                if (w < code_->nregs)
+                if (w < code_->nregs) {
                     ++writers[w];
+                    const std::uint32_t name = global ? code_->code[i].b : kMixed;
+                    globalOf[w] = globalOf[w] == kNoGlobal || globalOf[w] == name ? name : kMixed;
+                }
         }
         if (!clean)
             continue;
+        loopGuards_[h].epoch = true;
+        epochLoops_.emplace_back(hb.start, hb.loopEnd);
         for (std::uint32_t i = hb.start; i < hb.loopEnd; i = opt::nextOf(*code_, i)) {
             const Ins& in = code_->code[i];
-            if (in.opcode() != Op::GetGlobal || ssaHoisted_[i] || writers[in.a] != 1 || g.defBase[i] == ssa::kNone ||
+            if (in.opcode() != Op::GetGlobal || ssaHoisted_[i] || (writers[in.a] != 1 && globalOf[in.a] != in.b) ||
+                g.defBase[i] == ssa::kNone ||
                 sval_[g.defBase[i]].isConst || sval_[g.defBase[i]].rep != kRepTagged)
                 continue;  // (a global taken for a number is checked where it is read, in the loop)
             const std::uint32_t v = g.defBase[i];
@@ -7561,7 +7891,7 @@ bool Baseline::ssaElemQuiet(std::uint32_t i) const
 /// right after the call (exit kind 6 goes on after it in the baseline code).
 bool Baseline::ssaSpecCall(std::uint32_t i)
 {
-    if (ssaOn_ < 2 || i >= code_->prof.size() || code_->code[i].opcode() != Op::Call || mathOf_[i] || viewOf_[i] || leafOf_[i] ||
+    if (ssaOn_ < 2 || i >= code_->prof.size() || code_->code[i].opcode() != Op::Call || mathOf_[i] || viewOf_[i] || pushOf_[i] || leafOf_[i] ||
         ssaCharCodeCallee(i) || (code_->prof[i] & (opt::kProfFailed | opt::kProfNoSpec)))
         return false;
     const std::uint8_t p = code_->prof[i] & 11;

@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <unordered_set>
 #include <vector>
 
 namespace script {
@@ -38,6 +39,14 @@ constexpr std::uint32_t kMergeTinyCallee = 12;    ///< with the SSA tier: a call
 constexpr unsigned kMergeMaxTinySites = 64;
 constexpr std::uint32_t kMergeMaxTinyAdded = 2000;
 constexpr std::size_t kMergeMaxTotalSsa = 8000;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+/// The callees `T2INL` has named as too large (debug builds only).
+std::unordered_set<std::uint64_t>& refusedNoted()
+{
+    static std::unordered_set<std::uint64_t> s;
+    return s;
+}
+#endif
 constexpr std::uint32_t kMergeLarge = 1000;
 
 /// The instructions a callee run in place may hold: none looks at the frame beyond its registers (the closures and the home
@@ -75,6 +84,29 @@ bool needsSelf(Op op)
     return op == Op::GetUpval || op == Op::PutUpval || op == Op::LoadCallee;
 }
 
+/// The share of `C` that runs, as far as its profile tells (with the SSA tier): its size scaled by how many of its
+/// instructions that make a value have run. A large function whose calls take a short path (a check, then the common case)
+/// counts as that short path, up to `kMergeMaxRunScale` times the limit; the copy takes the whole function, cold parts
+/// included, and the budget of the caller counts all of it.
+constexpr std::uint32_t kMergeMaxRunScale = 4;
+std::uint32_t runSize(const CodeBlock* C)
+{
+    const std::uint32_t n = std::uint32_t(C->code.size());
+    if (n <= kMergeMaxCallee || n > kMergeMaxCallee * kMergeMaxRunScale || ssaTierMode() < 2 || C->prof.size() < n)
+        return n;
+    std::uint32_t makers = 0, ran = 0;
+    for (std::uint32_t q = 0; q < n; q = opt::nextOf(*C, q)) {
+        const opt::Effects e = opt::effectsOf(*C, q);
+        if (e.wr.empty())
+            continue;
+        ++makers;
+        ran += (C->prof[q] & 0x0B) ? 1u : 0u;
+    }
+    if (!makers || !ran)
+        return n;  // nothing seen run: the profile does not tell
+    return std::uint32_t((std::uint64_t(n) * ran + makers - 1) / makers);
+}
+
 /// Whether the function `C` may be run in place of a call with `argc` arguments. `extraArgs`: more arguments than `C` has
 /// parameters are let through (a callback of a loop of the engine, which gets the element, its index and the array):
 /// they lie where the callee's other registers start, and it sets each of those before it reads it (`readBeforeWritten`
@@ -82,7 +114,7 @@ bool needsSelf(Op op)
 bool mergeable(const CodeBlock* C, unsigned argc, bool extraArgs = false)
 {
     const std::uint32_t n = std::uint32_t(C->code.size());
-    if (!n || n > kMergeMaxCallee || !C->handlers.empty() || !C->evalScopes.empty() || C->lines.size() != n ||
+    if (!n || (n > kMergeMaxCallee && runSize(C) > kMergeMaxCallee) || !C->handlers.empty() || !C->evalScopes.empty() || C->lines.size() != n ||
         (C->prof.empty() && !(C->flags & CodeBlock::kBuiltin)) || (argc > C->nparams && !extraArgs) || C->uid > 0x7fffffffu ||
         C->inlinedFrom)
         return false;
@@ -241,8 +273,29 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             for (const InlineSite& s : c->inlineSites)
                 inEngineLoop = inEngineLoop || (j >= s.start && j < s.end && s.callee && (s.callee->flags & CodeBlock::kBuiltin));
         for (CodeBlock* C : calleesAt(vm, *c, j)) {
-            if (C == c || !mergeable(C, in.c, inEngineLoop))
+            if (C == c || !mergeable(C, in.c, inEngineLoop)) {
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+                // The audit of callees too large to run in place (docs/jit.md, "Inlining"): each named once.
+                if (C != c && runSize(C) > kMergeMaxCallee && std::getenv("T2INL") && refusedNoted().insert(C->uid).second) {
+                    // Of the instructions that make a value, how many the profile has seen run: a small share is a short hot
+                    // path in a large function, worth a split into a head and the rest.
+                    unsigned makers = 0, ran = 0;
+                    for (std::uint32_t q = 0; q < C->code.size(); q = opt::nextOf(*C, q)) {
+                        const opt::Effects qe = opt::effectsOf(*C, q);
+                        if (qe.wr.empty())
+                            continue;
+                        ++makers;
+                        ran += q < C->prof.size() && (C->prof[q] & 0x0B) ? 1u : 0u;
+                    }
+                    std::fprintf(stderr, "refused: %s%s line %u size %zu > %u, ran %u of %u (called from %s)\n",
+                                 (C->flags & CodeBlock::kBuiltin) ? "builtin " : "",
+                                 C->name ? toUtf8(static_cast<StringCell*>(C->name)->text()).c_str() : "anon",
+                                 C->lines.empty() ? 0u : unsigned(positionLine(C->lines[0])), C->code.size(), kMergeMaxCallee,
+                                 ran, makers, c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()).c_str() : "anon");
+                }
+#endif
                 continue;
+            }
             if (deeper) {
                 // In a function run in place, and none it is in is that function (whose block may be another by now).
                 auto same = [&](const CodeBlock* b) { return b == C || (b->source == C->source && b->srcStart == C->srcStart && b->srcEnd == C->srcEnd); };

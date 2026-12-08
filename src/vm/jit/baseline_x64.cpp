@@ -8986,9 +8986,10 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code)
         }
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (std::getenv("SSA_REFUSED"))
-            std::fprintf(stderr, "ssa refused %s line %u: %s\n",
+            std::fprintf(stderr, "ssa refused %s line %u: %s %s\n",
                          code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
-                         code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), why);
+                         code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), why,
+                         g.whyAt < code->code.size() ? opName(code->code[g.whyAt].opcode()) : "");
 #endif
         (void)why;
     }

@@ -104,6 +104,27 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     case Op::InitFieldsOf: e.rd = {in.a, in.b}; break;
     case Op::GetSuperElem: e.rd = {in.b, in.c}; e.wr = {in.a}; break;
     case Op::RestSlice: e.rd = {in.b}; e.wr = {in.a}; break;  // (the arguments array: allocates, calls nothing)
+    // Run as the baseline code runs them, with everything synced around: `{...o}` into an object, an object's rest, `[...rest]`
+    // of an iterator (whose position it writes), and `for (x of o)` of anything but an array.
+    case Op::SpreadObj: e.rd = {in.a, in.b}; break;
+    case Op::ObjRest: e.rd = {in.b, in.c}; e.wr = {in.a}; break;
+    case Op::IterRest: e.rd = {in.b, std::uint16_t(in.b + 1u)}; e.wr = {in.a, std::uint16_t(in.b + 1u)}; break;
+    case Op::GetIteratorObj: e.rd = {in.b}; e.wr = {in.a, std::uint16_t(in.a + 1u)}; break;
+    // A class made in a function that runs often (a factory, a module's body run again): the constructor with its captured
+    // variables (as `Closure`), its superclass, then its methods and accessors on the prototype or the class.
+    case Op::NewClass: {
+        if (in.c)
+            e.rd.push_back(std::uint16_t(in.c - 1u));
+        for (const UpvalDesc& d : code.children[in.b]->upvals)
+            if (d.fromParentLocal)
+                e.rd.push_back(std::uint16_t(d.index));
+        e.wr = {in.a};
+        break;
+    }
+    case Op::DefMethod: case Op::DefGetter: case Op::DefSetter: e.rd = {in.a, in.c}; break;
+    case Op::DefMethodElem: case Op::DefGetterElem: case Op::DefSetterElem: e.rd = {in.a, in.b, in.c}; break;
+    case Op::SetHome: case Op::SetFieldInit: e.rd = {in.a, in.b}; break;
+    case Op::NewPrivateName: e.wr = {in.a}; break;
     case Op::DefPrivMethod: case Op::DefPrivGetter: case Op::DefPrivSetter: e.rd = {in.a, in.b, in.c}; break;
     case Op::SuperCall:
         for (unsigned r = in.b; r < in.b + 2u + in.c; ++r)
@@ -177,6 +198,7 @@ Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known)
         g.isIns[i] = 1;
         if (!supported(code, i)) {
             g.why = "op";
+            g.whyAt = i;
             return g;
         }
         eff[i] = effects(code, i);

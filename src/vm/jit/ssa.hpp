@@ -52,6 +52,7 @@ struct Graph
 {
     bool ok = false;
     const char* why = "";
+    std::uint32_t whyAt = 0xFFFFFFFFu;  ///< the instruction refused (`why` "op")
     std::uint32_t n = 0, nregs = 0;
     std::vector<Value> values;
     std::vector<Block> blocks;

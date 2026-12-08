@@ -306,6 +306,26 @@ up to 64 sites. Tier 2 compiles a function where it uses what the SSA tier lacks
 (borrowed frames; `SSA_PREFER` bit 1, on where calls cost more: x86-64), a loop that calls a tiny closure that writes an upvalue or reads through a tiny getter (run in place), and a
 small loop that reads and writes three or more properties of objects it does not change (kept in registers).
 
+**A callee's size is the part of it that runs.** The limit of 80 instructions for a callee merged at a call applies to
+what its profile has seen run: with the SSA tier, a callee of up to four times that whose value-making instructions have
+run in a share that scales its size to 80 or fewer is taken (`runSize`); the copy holds the whole callee, cold parts
+included, and the caller's budget (600 instructions, 8 sites) counts all of it. A check-then-common-case function of
+160 instructions called in a loop: 5.3 -> 3.0 ns per call (Node 3.3). `T2INL=1` names each callee refused for its size
+once, with the share run (`refused: NAME line L size N > 80, ran R of M`).
+
+Audit (pechka's test suite and libscript's `bench/`, x86-64): 114 refused callees before the weighting, 47 after. What
+is left, and why it stays a call:
+
+- Over 320 instructions (31: tokenizers and parsers `tok`, `run`, `startTag`, `feed`, `walk`, `value`, `object`,
+  `highlight`, `incorporate`, `block`, `width`, `lLex`, `keyPart`, `fNext`, and Buffer's `copy` at 438): the copy would
+  pass the caller's budget by itself; most run 120 to 500 instructions a call, against a call of about 3 ns.
+- Up to 320 instructions with more than 80 run a call (15: `blake2b256`/`blakeHalf`, `fName`/`fNumber`/`fString`,
+  `cValue`, `scanTag`, `finishStart`, `script`, `endTextNode`, `elementDecl`, `attlistDecl`, `entityDecl`, `quoted`,
+  `listItem`, `parsePattern`, Buffer `from` at 110 run): the call is under a tenth of the work.
+- `normalizeEncoding` (85, nothing seen run): its profile is empty where it was looked at, so its size counts whole.
+- libscript's `bench/`: `adv` of nbody (a loop of 125 instructions over the bodies, once a step) and the recursive `mk` and
+  `chk` of tree_gc (recursion in place is `self_inline.cpp`'s, not merging's).
+
 **Also in place:** `Math.sqrt` and the other one-double natives, `s.charCodeAt(i)`, `String.prototype` methods of a string,
 `.length` of strings and arrays, `ModI` (a multiply by a magic number), and a global read that a loop which clobbers nothing
 reads once on the way in. Values known never to be below zero (`nonNeg_`) need no sign or -0 checks; a sum or a product

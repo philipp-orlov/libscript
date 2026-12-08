@@ -462,7 +462,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t in
         if (kind == 0 && index < code->elemProf.size()) {
             const Ins& at = code->code[index];
             if (at.opcode() == Op::GetElem || at.opcode() == Op::PutElem) {
-                const std::uint8_t before = code->elemProf[index];
+                const std::uint16_t before = code->elemProf[index];
                 const JSValue base = fr->R[at.opcode() == Op::GetElem ? at.b : at.a];
                 if (before == 0 || (isObject(base) && asObject(base)->cls() == ObjClass::Array)) {
                     noteElemBase(code, index, base);
@@ -1588,6 +1588,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCompareStrings(std::uint64_t 
 /// A rope's characters joined into a buffer of its own (`StringCell::text`), for the SSA tier: nothing is collected.
 extern "C" SCRIPT_JIT_ABI void scriptVmSsaFlatten(StringCell* s) { (void)s->text(); }
 
+
 /// `new Array(n)` for the SSA tier: owned, or null (out of memory; the instruction runs again in the interpreter).
 extern "C" SCRIPT_JIT_ABI JSArray* scriptVmSsaNewArray(VM* vm, std::uint32_t n, CodeBlock* code, std::uint32_t index)
 {
@@ -2187,12 +2188,15 @@ private:
         a_.bind(ok);
     }
     /// Records in the element profile of instruction `i` that it has seen `bit` (elemprof), with `tmp` as scratch.
-    void noteElem(std::uint32_t i, std::uint8_t bit, Reg tmp)
+    void noteElem(std::uint32_t i, std::uint16_t bit, Reg tmp)
     {
         if (code_->elemProf.empty())
             code_->elemProf.assign(code_->code.size(), 0);
         a_.movImm(tmp, reinterpret_cast<std::uint64_t>(&code_->elemProf[i]));
-        a_.orI8(mem(tmp, 0), bit);
+        if (bit >> 8)
+            a_.orI8(mem(tmp, 1), std::uint8_t(bit >> 8));
+        else
+            a_.orI8(mem(tmp, 0), std::uint8_t(bit));
     }
     /// As `noteElem`, of the bit in `bit`; `tmp` and `tmp2` are scratch.
     void noteElemIn(std::uint32_t i, Reg bit, Reg tmp, Reg tmp2)
@@ -4563,6 +4567,9 @@ private:
     void ssaNewArray(std::uint32_t i, const ssa::Bits& liveAfter);
     /// `o.#x` (a `GetElem` whose site has found the private name): the name and the shape checked, the slot read.
     bool ssaPrivateSite(std::uint32_t i) const;
+    bool ssaStringSite(std::uint32_t i) const;
+    void ssaStringRead(std::uint32_t i);
+    void ssaSmallStrings();
     /// Per instruction: a call of `Math.sqrt` and its kind (`mathOp`), the function the callee is, or was read as from a
     /// global object's own data property; null when the site is not one.
     std::vector<JSFunction*> mathOf_;
@@ -4597,6 +4604,9 @@ private:
     /// `s.charCodeAt(i)`: the function `String.prototype.charCodeAt` is now (`stringCharNative`); null when not one.
     JSFunction* ssaCharCodeCallee(std::uint32_t i);
     void ssaCharCode(std::uint32_t i, JSFunction* f);
+    JSFunction* ssaStrTestCallee(std::uint32_t i);
+    bool ssaStrTestConst(std::uint32_t i);
+    void ssaStrTest(std::uint32_t i, JSFunction* f);
     void ssaMathCall(std::uint32_t i, JSFunction* f);
     /// A property added in place (`PutProp`, `InitProp`): the cache saw the transition, into an inline slot.
     bool ssaAddFast(std::uint32_t i) const;
@@ -7417,7 +7427,7 @@ void Baseline::getElem(std::uint32_t i, const Ins& in)
         a_.mov(RAX, mem(RDX, RCX, 8));
         a_.cmpI(RAX, std::int32_t(kUndefined));
         a_.jcc(CE, bad);
-        noteElem(i, elemprof::kOther, RDX);
+        noteElem(i, elemprof::kString, RDX);
         deliver(i, in.a);
     }
     a_.bind(done);

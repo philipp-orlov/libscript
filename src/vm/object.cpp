@@ -1162,7 +1162,7 @@ JSArray* VM::newFreshArray(CodeBlock* code, std::uint32_t index, std::uint32_t l
 {
     if (!arrayKinds)
         return newArray(protos.array, length);
-    const std::uint8_t turned = code && index < code->elemProf.size() ? code->elemProf[index] : 0;
+    const std::uint16_t turned = code && index < code->elemProf.size() ? code->elemProf[index] : 0;
     JSArray* a = newArray(protos.array, 0, length);
     if (!(turned & elemprof::kArray)) {
         a->h.cls = std::uint8_t(turned & elemprof::kNumArray ? ObjClass::NumArray : ObjClass::IntArray);

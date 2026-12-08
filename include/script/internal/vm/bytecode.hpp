@@ -78,6 +78,7 @@ inline constexpr std::uint8_t kOtherTyped = 16;
 inline constexpr std::uint8_t kOther = 32;
 inline constexpr std::uint8_t kIntArray = 64;   ///< an array of int32s (`ObjClass::IntArray`)
 inline constexpr std::uint8_t kNumArray = 128;  ///< an array of doubles (`ObjClass::NumArray`)
+inline constexpr std::uint16_t kString = 256;   ///< a string (a character read): in the second byte
 }  // namespace elemprof
 
 /// `CodeBlock::thisSlots`, counted on first use from the properties the code stores into `this`.
@@ -386,7 +387,7 @@ struct CodeBlock : CodeHead
     /// one per parameter for what calls passed: the optimizing compiler's type feedback. Empty until the code first runs.
     LeanVec<std::uint8_t> prof;
     /// What `GetElem` and `PutElem` have indexed (`elemprof` bits), one byte per instruction; made with the baseline code.
-    LeanVec<std::uint8_t> elemProf;
+    LeanVec<std::uint16_t> elemProf;
     /// Which typed-array kinds below Float64 (`ElemKind` Int8 to Float32, which `elemprof::kOtherTyped` lumps together) each
     /// of those instructions has indexed: a bit per kind, so the optimizing compiler can take the one a site sees.
     LeanVec<std::uint8_t> elemKinds;

@@ -4448,7 +4448,7 @@ void noteElem(CodeBlock* code, std::uint32_t index, JSValue base)
 {
     if (index >= code->elemProf.size())
         return;
-    std::uint8_t bit = elemprof::kOther;
+    std::uint16_t bit = isString(base) ? elemprof::kString : elemprof::kOther;
     if (isObject(base)) {
         JSObject* o = asObject(base);
         if (o->cls() == ObjClass::Array) {

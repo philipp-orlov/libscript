@@ -1863,7 +1863,7 @@ bool Baseline::chainable(std::uint32_t i, bool asConsumer)
             return false;
         if (uw[1] >= 0 && !isI32(uw[1]))
             return false;
-        const std::uint8_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
+        const std::uint16_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
         if (in.b == in.c)
             return false;
         if (ep == elemprof::kArray)
@@ -2048,7 +2048,7 @@ void Baseline::emitChain(std::uint32_t i)
         const auto& uw = plan_->useWebs[i];
         receiver(in.b);
         ElemKind typedKind = ElemKind::Count;
-        const std::uint8_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
+        const std::uint16_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
         if ((role & 2) && ep != elemprof::kArray && typedSiteKind(i, false, &typedKind)) {
             needObject(RAX, bad);
             a_.mov32(RCX, useI32(uw[1], RCX));
@@ -3265,7 +3265,7 @@ void Baseline::planLoopFacts()
                             if (std::find(e.wr.begin(), e.wr.end(), q) == e.wr.end())
                                 continue;
                             const auto& uw = plan_->useWebs[j];
-                            const std::uint8_t ep = j < code_->elemProf.size() ? code_->elemProf[j] : 0;
+                            const std::uint16_t ep = j < code_->elemProf.size() ? code_->elemProf[j] : 0;
                             const bool typedElem = in.opcode() == Op::GetElem && in.a == q && plan_->defWeb[j] < 0 &&
                                                    uw.size() >= 2 && uw[0] < 0 && uw[1] >= 0 && isI32(uw[1]) &&
                                                    (ep == 0 || ep == elemprof::kArray) &&
@@ -3332,7 +3332,7 @@ void Baseline::planLoopFacts()
             const bool put = op == Op::PutElem;
             const auto& uw = plan_->useWebs[j];
             const unsigned r = put ? in.a : in.b;
-            const std::uint8_t ep = j < code_->elemProf.size() ? code_->elemProf[j] : 0;
+            const std::uint16_t ep = j < code_->elemProf.size() ? code_->elemProf[j] : 0;
             if (uw.size() < 2 || uw[0] >= 0 || uw[1] < 0 || (ep != 0 && ep != elemprof::kArray) ||
                 (j < code_->prof.size() && (code_->prof[j] & opt::kProfFailed)) || r >= written.size() || written[r] ||
                 (j < chainRole_.size() && (chainRole_[j] & 2)))
@@ -3375,7 +3375,7 @@ void Baseline::planLoopFacts()
                 std::uint32_t next = j + length(j);
                 while (next < n_ && std::int64_t(next) <= end && !(next < chainRole_.size() && (chainRole_[next] & 2)))
                     next += length(next);
-                const std::uint8_t ep = next < code_->elemProf.size() ? code_->elemProf[next] : 0;
+                const std::uint16_t ep = next < code_->elemProf.size() ? code_->elemProf[next] : 0;
                 const bool array = next < n_ && std::int64_t(next) <= end && code_->code[next].opcode() == Op::GetElem &&
                                    code_->code[next].b == in.a && (ep == 0 || ep == elemprof::kArray);
                 loopGlobals_.push_back(LoopGlobal{h, std::uint32_t(end), j,
@@ -3488,7 +3488,7 @@ void Baseline::planBorrows()
             if (in.opcode() != Op::GetElem)
                 continue;
             const auto& uw = plan_->useWebs[j];
-            const std::uint8_t ep = j < code_->elemProf.size() ? code_->elemProf[j] : 0;
+            const std::uint16_t ep = j < code_->elemProf.size() ? code_->elemProf[j] : 0;
             bool arr = false;
             for (const LoopArr& la : loopArrs_)
                 if (la.reg == in.b && la.from <= h && end <= la.to)

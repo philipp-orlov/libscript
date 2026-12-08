@@ -400,7 +400,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         }
         d->callTargetAt.push_back(targets);
         if (hasElemProf)
-            d->elemProf.push_back(at < from.elemProf.size() ? from.elemProf[at] : std::uint8_t(0));
+            d->elemProf.push_back(at < from.elemProf.size() ? from.elemProf[at] : std::uint16_t(0));
         if (hasElemKinds)
             d->elemKinds.push_back(at < from.elemKinds.size() ? from.elemKinds[at] : std::uint8_t(0));
         if (hasGlobalRecs)

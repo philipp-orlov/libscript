@@ -1442,6 +1442,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     ssaGeneric(i, liveAfter[b][k]);
                 else if (ssaPrivateSite(i))
                     ssaPrivateRead(i);
+                else if (ssaStringSite(i))
+                    ssaStringRead(i);
                 else if (!ssaGetElem(i))
                     a_.jmp(ssaExit(i));
                 break;
@@ -1492,6 +1494,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     ssaArrayCall(i, pp, liveAfter[b][k]);
                 } else if (JSFunction* charCode = ssaCharCodeCallee(i)) {
                     ssaCharCode(i, charCode);
+                } else if (JSFunction* test = ssaStrTestCallee(i); test && ssaStrTestConst(i)) {
+                    ssaStrTest(i, test);
                 } else if (JSFunction* leaf = leafOf_[i]) {
                     ssaLeafCall(i, leaf);
                 } else {
@@ -3872,7 +3876,7 @@ void Baseline::ssaNewArray(std::uint32_t i, const ssa::Bits& liveAfter)
     Label made, viaRuntime;
     bool inPlace = false;
     // Of the kind that arrays made at this place turned into (`VM::newFreshArray`), else of int32s.
-    const std::uint8_t turned = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
+    const std::uint16_t turned = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
     const ObjClass born = !vm_.arrayKinds || (turned & elemprof::kArray) ? ObjClass::Array
                           : turned & elemprof::kNumArray ? ObjClass::NumArray : ObjClass::IntArray;
     const bool values = born == ObjClass::Array;
@@ -3938,6 +3942,81 @@ bool Baseline::ssaPrivateSite(std::uint32_t i) const
 {
     return code_->code[i].opcode() == Op::GetElem && (code_->flags & CodeBlock::kPrivate) && i < code_->privCaches.size() &&
            code_->privCaches[i].key && code_->privCaches[i].shape;
+}
+
+/// The strings the VM keeps for each character below 256, all made now (by the compiler, which may make cells), so that
+/// compiled code that hands them out never makes one.
+void Baseline::ssaSmallStrings()
+{
+    for (unsigned c = 0; c < 256; ++c)
+        if (vm_.smallStrings[c].isUndefined()) {
+            const char16_t unit = char16_t(c);
+            vm::release(makeString(vm_, StringView(&unit, 1)));  // (the cache keeps its own count)
+        }
+}
+
+/// An element read that has only met strings (`s[i]`): a character of a string, done here (`ssaStringRead`).
+bool Baseline::ssaStringSite(std::uint32_t i) const
+{
+    return ssaOn_ >= 2 && code_->code[i].opcode() == Op::GetElem && i < code_->elemProf.size() &&
+           code_->elemProf[i] == elemprof::kString && !(i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)) &&
+           !ssaPrivateSite(i);
+}
+
+/// `s[i]` of `ssaStringSite`: a string and an int32 index within it, the character below 256 read from its units (or its
+/// bytes) and given as the string the VM keeps for it (one made the first time). A rope is joined first. Anything else
+/// leaves.
+void Baseline::ssaStringRead(std::uint32_t i)
+{
+    const Ins& in = code_->code[i];
+    Label& bad = ssaExit(i);
+    const std::uint32_t vs = name_[in.b];
+    loadValue(vs, RSI);
+    needString(RSI, bad);
+    loadI32(name_[in.c], RDX, &bad);
+    a_.mov32(RDX, RDX);
+    Label again, inl, wide, narrow, rope, have, made;
+    a_.bind(again);
+    a_.alu32(7, RDX, mem(RSI, kStrLength));
+    a_.jcc(CAE, bad);  // also a negative index
+    a_.testI8(mem(RSI, kStrBits), StringCell::kOutOfLine);
+    a_.jcc(CE, inl);
+    a_.testI8(mem(RSI, kStrBits), StringCell::kRope);
+    a_.jcc(CNE, rope);
+    a_.mov(RCX, mem(RSI, kStrChars));
+    a_.testI8(mem(RSI, kStrBits), StringCell::kLatin1);
+    a_.jcc(CE, wide);
+    a_.movzx8(RCX, mem(RCX, RDX, 1));
+    a_.jmp(have);
+    a_.bind(inl);
+    a_.lea(RCX, mem(RSI, kStrChars));
+    a_.bind(wide);
+    a_.movzx16(RCX, mem(RCX, RDX, 2));
+    a_.aluI32(7, RCX, 255);
+    a_.jcc(CA, bad);
+    a_.bind(have);
+    ssaSmallStrings();
+    a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&vm_.smallStrings[0]));
+    a_.mov(RAX, mem(RDX, RCX, 8));
+    a_.cmpI(RAX, std::int32_t(kUndefined));
+    a_.jcc(CNE, made);
+    a_.jmp(bad);  // (none while the VM is not being torn down: see `ssaSmallStrings`)
+    a_.bind(rope);
+    {
+        const std::vector<int> keep = ssaLiveRegs();
+        ssaSaveRegs(keep);
+        a_.mov(RDI, RSI);
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaFlatten));
+        a_.callC(RAX);
+        ssaRestoreRegs(keep);
+        loadValue(vs, RSI);
+        loadI32(name_[in.c], RDX, &bad);
+        a_.mov32(RDX, RDX);
+        a_.jmp(again);
+    }
+    a_.bind(made);
+    // (Kept for the VM's life: borrowed as a read of a property is.)
+    ssaDef(i, 0);
 }
 
 void Baseline::ssaPrivateRead(std::uint32_t i)
@@ -4185,7 +4264,8 @@ JSFunction* Baseline::ssaLeafCallee(std::uint32_t i, std::uint32_t callee)
         return (f->flags & JSFunction::kNative) && f->rare() && f->rare()->boundTarget.isUndefined() &&
                        ((f->flags & JSFunction::kLeaf) || f->rare()->native == arrayIsArrayNative() ||
                         (in.c == 2 && (f->rare()->native == mathPowNative() || f->rare()->native == mathAtan2Native() ||
-                                       f->rare()->native == mathHypotNative())))
+                                       f->rare()->native == mathHypotNative())) ||
+                        (in.c == 1 && f->rare()->native == stringFromCharCodeNative()))
                    ? f
                    : nullptr;
     };
@@ -4250,6 +4330,20 @@ void Baseline::ssaLeafCall(std::uint32_t i, JSFunction* f)
         ssaDef(i, kVBool | kVNotCell);
     };
     Label done;
+    if (nat == stringFromCharCodeNative()) {
+        // `String.fromCharCode(c)` of an int32 whose unit is below 256: the string the VM keeps for it (made by now).
+        ssaSmallStrings();
+        loadI32(a0, RCX, &bad);
+        a_.aluI32(4, RCX, 0xFFFF);
+        a_.aluI32(7, RCX, 255);
+        a_.jcc(CA, bad);
+        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&vm_.smallStrings[0]));
+        a_.mov(RAX, mem(RDX, RCX, 8));
+        a_.cmpI(RAX, std::int32_t(kUndefined));
+        a_.jcc(CE, bad);
+        ssaDef(i, 0);  // (kept for the VM's life: borrowed)
+        return;
+    }
     if (nat == numberIsNative()) {
         // Number.isInteger (0), isNaN (1), isFinite (2), isSafeInteger (3), of a number in xmm1; anything else is false.
         const int mode = int(reinterpret_cast<std::intptr_t>(f->rare()->nativeData));
@@ -5219,6 +5313,154 @@ void Baseline::ssaCharCode(std::uint32_t i, JSFunction* f)
     }
 }
 
+/// `s.startsWith(k)` or `s.endsWith(k)` with one argument: the callee the built-in one on `String.prototype`.
+JSFunction* Baseline::ssaStrTestCallee(std::uint32_t i)
+{
+    const Ins& in = code_->code[i];
+    if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c != 1 || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)) ||
+        !vm_.protos.string)
+        return nullptr;
+    for (std::uint32_t j = i; j-- > 0;) {
+        if (code_->code[j].opcode() == Op::Cache)
+            continue;
+        const opt::Effects e = opt::effectsOf(*code_, j);
+        if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(in.b)) == e.wr.end())
+            continue;
+        const Ins& r = code_->code[j];
+        if (r.opcode() != Op::GetProp || r.a != in.b)
+            return nullptr;
+        std::uint8_t attrs = 0;
+        JSValue* slot = vm_.protos.string->findOwn(vm_, code_->atoms[r.c], &attrs);
+        if (!slot || (attrs & attr::kAccessor) || !isFunction(*slot))
+            return nullptr;
+        auto* f = static_cast<JSFunction*>(asObject(*slot));
+        if (!(f->flags & JSFunction::kNative) || !f->rare() || f->rare()->native != stringIndexOfNative())
+            return nullptr;
+        const auto how = reinterpret_cast<std::intptr_t>(f->rare()->nativeData);
+        return how == 3 || how == 4 ? f : nullptr;
+    }
+    return nullptr;
+}
+
+/// The argument of `ssaStrTestCallee`'s call is a constant string of 1 to 8 units.
+bool Baseline::ssaStrTestConst(std::uint32_t i)
+{
+    const std::uint32_t v = name_[code_->code[i].b + 2u];
+    if (v == ssa::kNone || !sval_[v].isConst)
+        return false;
+    const JSValue k = JSValue::raw(sval_[v].bits);
+    return isString(k) && asString(k)->length >= 1 && asString(k)->length <= 8 && !(asString(k)->bits & StringCell::kRope);
+}
+
+/// `s.startsWith(k)`, `s.endsWith(k)` of `ssaStrTestCallee` with a short constant `k`: the callee and a string checked, then
+/// its units at the one place compared with `k`'s, a few at a time against immediates (a string kept as bytes against
+/// `k`'s bytes, when it has them); a rope is joined first. Anything else leaves.
+void Baseline::ssaStrTest(std::uint32_t i, JSFunction* f)
+{
+    const Ins& in = code_->code[i];
+    holdValue(toJSValue(f));
+    const bool ends = reinterpret_cast<std::intptr_t>(f->rare()->nativeData) == 4;
+    const JSValue kv = JSValue::raw(sval_[name_[in.b + 2u]].bits);
+    holdValue(kv);
+    std::uint16_t units[8];
+    const StringView kt = const_cast<StringCell*>(asString(kv))->text();
+    const std::int32_t k = std::int32_t(kt.size());
+    bool bytes = true;
+    for (std::int32_t u = 0; u < k; ++u) {
+        units[u] = std::uint16_t(kt[std::size_t(u)]);
+        bytes = bytes && units[u] < 256;
+    }
+    Label& bad = ssaExit(i);
+    loadValue(name_[in.b], RAX);
+    a_.movImm(RCX, toJSValue(f).bits);
+    a_.cmp(RAX, RCX);
+    a_.jcc(CNE, bad);
+    loadValue(name_[in.b + 1u], RSI);
+    needString(RSI, bad);
+    // `n` bytes at [rcx + at], 8, 4, 2 and 1 at a time; a difference goes to `no`.
+    auto compare = [&](std::int32_t at, const std::uint8_t* want, std::int32_t n, Label& no) {
+        while (n > 0) {
+            if (n >= 8) {
+                std::uint64_t x;
+                std::memcpy(&x, want, 8);
+                a_.mov(RAX, mem(RCX, at));
+                a_.movImm(RDX, x);
+                a_.cmp(RAX, RDX);
+                a_.jcc(CNE, no);
+                at += 8, want += 8, n -= 8;
+            } else if (n >= 4) {
+                std::uint32_t x;
+                std::memcpy(&x, want, 4);
+                a_.cmpI32(mem(RCX, at), std::int32_t(x));
+                a_.jcc(CNE, no);
+                at += 4, want += 4, n -= 4;
+            } else if (n >= 2) {
+                std::uint16_t x;
+                std::memcpy(&x, want, 2);
+                a_.cmpI16(mem(RCX, at), x);
+                a_.jcc(CNE, no);
+                at += 2, want += 2, n -= 2;
+            } else {
+                a_.cmpI8(mem(RCX, at), *want);
+                a_.jcc(CNE, no);
+                at += 1, want += 1, n -= 1;
+            }
+        }
+    };
+    Label again, inl, wide, narrow, rope, no, done;
+    a_.bind(again);
+    a_.cmpI32(mem(RSI, kStrLength), k);
+    a_.jcc(CB, no);
+    a_.testI8(mem(RSI, kStrBits), StringCell::kOutOfLine);
+    a_.jcc(CE, inl);
+    a_.testI8(mem(RSI, kStrBits), StringCell::kRope);
+    a_.jcc(CNE, rope);
+    a_.mov(RCX, mem(RSI, kStrChars));
+    a_.testI8(mem(RSI, kStrBits), StringCell::kLatin1);
+    a_.jcc(CNE, narrow);
+    a_.jmp(wide);
+    a_.bind(inl);
+    a_.lea(RCX, mem(RSI, kStrChars));
+    a_.bind(wide);
+    if (ends) {
+        a_.mov32(RDX, mem(RSI, kStrLength));
+        a_.lea(RCX, mem(RCX, RDX, 2));
+    }
+    compare(ends ? -2 * k : 0, reinterpret_cast<const std::uint8_t*>(units), 2 * k, no);
+    a_.movImm(RAX, kTrue);
+    a_.jmp(done);
+    a_.bind(narrow);
+    if (!bytes) {
+        a_.jmp(no);  // a unit above 255 is in no string kept as bytes
+    } else {
+        std::uint8_t b8[8];
+        for (std::int32_t u = 0; u < k; ++u)
+            b8[u] = std::uint8_t(units[u]);
+        if (ends) {
+            a_.mov32(RDX, mem(RSI, kStrLength));
+            a_.alu(0, RCX, RDX);
+        }
+        compare(ends ? -k : 0, b8, k, no);
+        a_.movImm(RAX, kTrue);
+        a_.jmp(done);
+    }
+    a_.bind(rope);
+    {
+        const std::vector<int> keep = ssaLiveRegs();
+        ssaSaveRegs(keep);
+        a_.mov(RDI, RSI);
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaFlatten));
+        a_.callC(RAX);
+        ssaRestoreRegs(keep);
+        loadValue(name_[in.b + 1u], RSI);
+        a_.jmp(again);
+    }
+    a_.bind(no);
+    a_.movImm(RAX, kFalse);
+    a_.bind(done);
+    ssaDef(i, std::uint8_t(kVBool | kVNotCell));
+}
+
 CodeBlock* Baseline::ssaDirectCallee(std::uint32_t i) const
 {
     const Ins& in = code_->code[i];
@@ -5966,7 +6208,9 @@ bool Baseline::ssaNative(std::uint32_t i)
     switch (op) {
     case Op::GetProp: return !ssaReadEntries(i).empty() || ssaLengthSite(i) || ssaStringProtoIndex(i) >= 0 || ssaColdRead(i);
     case Op::New: return !ssaNewArrayPlan(i).isUndefined() || ssaNewPlan(i, nullptr);
-    case Op::Call: return mathOf_[i] != nullptr || viewOf_[i] != nullptr || pushOf_[i] != nullptr || ssaCharCodeCallee(i) != nullptr || leafOf_[i] != nullptr;
+    case Op::Call:
+        return mathOf_[i] != nullptr || viewOf_[i] != nullptr || pushOf_[i] != nullptr || ssaCharCodeCallee(i) != nullptr || leafOf_[i] != nullptr ||
+               (ssaStrTestCallee(i) != nullptr && ssaStrTestConst(i));
     case Op::PutProp: {
         // Under several shapes only a number is stored in place: a value that may be a cell needs every live value
         // owned first, which costs more than the template there (splay was 1.5% slower).
@@ -5988,7 +6232,7 @@ bool Baseline::ssaNative(std::uint32_t i)
     case Op::ToNumeric: case Op::Not: case Op::TypeOf:
         return !failed;
     case Op::GetElem: case Op::PutElem: {
-        if (op == Op::GetElem && ssaPrivateSite(i))
+        if (op == Op::GetElem && (ssaPrivateSite(i) || ssaStringSite(i)))
             return !failed;
         ElemKind kind;
         return ssaElemPlan(i, op == Op::PutElem, &kind) != 0;
@@ -7782,7 +8026,7 @@ int Baseline::ssaElemPlan(std::uint32_t i, bool put, ElemKind* kind)
 {
     if (ssaOn_ < 2 || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)) || (!put && ssaPrivateSite(i)))
         return 0;
-    const std::uint8_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
+    const std::uint16_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
     // Nothing noted: tier 1 reads a plain array in place without a note (only its slow path notes), as tier 2 knows.
     if (!(ep & ~(elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray)))
         return 1;
@@ -7811,7 +8055,7 @@ bool Baseline::ssaElemMixed(std::uint32_t i) const
     if (off)
         return false;
 #endif
-    const std::uint8_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
+    const std::uint16_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
     const std::uint8_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
     // (Not with a typed array of doubles, int32s or bytes: the template reads and writes those in place. pdfjs has two
     // such places and was 1.5% slower with them taken in.)
@@ -7824,7 +8068,7 @@ bool Baseline::ssaElemMixed(std::uint32_t i) const
 /// when it has noted none.
 std::uint8_t Baseline::ssaElemKinds(std::uint32_t i) const
 {
-    const std::uint8_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
+    const std::uint16_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
     const std::uint8_t k = ep & (elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray);
     return k ? k : elemprof::kArray;
 }
@@ -7887,7 +8131,7 @@ bool Baseline::ssaElemQuiet(std::uint32_t i) const
 bool Baseline::ssaSpecCall(std::uint32_t i)
 {
     if (ssaOn_ < 2 || i >= code_->prof.size() || code_->code[i].opcode() != Op::Call || mathOf_[i] || viewOf_[i] || pushOf_[i] || leafOf_[i] ||
-        ssaCharCodeCallee(i) || (code_->prof[i] & (opt::kProfFailed | opt::kProfNoSpec)))
+        ssaCharCodeCallee(i) || ssaStrTestCallee(i) || (code_->prof[i] & (opt::kProfFailed | opt::kProfNoSpec)))
         return false;
     const std::uint8_t p = code_->prof[i] & 11;
     return p == 1 || p == 2 || p == 3;
@@ -9170,6 +9414,33 @@ void Baseline::ssaEqualsString(std::uint32_t i, JSValue k, Label& eq, Label& ne)
     if (text->interned) {
         a_.cmpI8(mem(RAX, kStrInterned), 0);
         a_.jcc(CNE, ne);
+    }
+    if (text->length >= 1 && text->length <= 4 && !(text->bits & StringCell::kRope)) {
+        // A short text: a string with its units after the cell compared with it here, two or four units at once.
+        const StringView t = const_cast<StringCell*>(text)->text();
+        std::uint64_t units = 0;
+        for (std::size_t u = 0; u < t.size(); ++u)
+            units |= std::uint64_t(std::uint16_t(t[u])) << (16 * u);
+        Label outOfLine;
+        a_.testI8(mem(RAX, kStrBits), StringCell::kOutOfLine);
+        a_.jcc(CNE, outOfLine);
+        switch (t.size()) {
+        case 1: a_.cmpI16(mem(RAX, kStrChars), std::uint16_t(units)); break;
+        case 2: a_.cmpI32(mem(RAX, kStrChars), std::int32_t(std::uint32_t(units))); break;
+        case 3:
+            a_.cmpI32(mem(RAX, kStrChars), std::int32_t(std::uint32_t(units)));
+            a_.jcc(CNE, ne);
+            a_.cmpI16(mem(RAX, kStrChars + 4), std::uint16_t(units >> 32));
+            break;
+        default:
+            a_.mov(RDX, mem(RAX, kStrChars));
+            a_.movImm(RSI, units);
+            a_.cmp(RDX, RSI);
+            break;
+        }
+        a_.jcc(CE, eq);
+        a_.jmp(ne);
+        a_.bind(outOfLine);
     }
     a_.mov(RSI, RAX);
     a_.mov(RDX, RCX);

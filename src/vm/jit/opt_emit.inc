@@ -353,7 +353,7 @@ bool Baseline::truncInt32(bool wanted, Reg dst, int x, Label& bad)
 bool Baseline::typedSiteKind(std::uint32_t i, bool put, ElemKind* kind)
 {
     using namespace elemprof;
-    const std::uint8_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
+    const std::uint16_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
     if (ep == kFloat64 || ep == kInt32 || ep == kUint8) {
         *kind = ep == kFloat64 ? ElemKind::Float64 : ep == kInt32 ? ElemKind::Int32 : ElemKind::Uint8;
         return true;
@@ -1076,7 +1076,7 @@ bool Baseline::emitTyped(std::uint32_t i)
         if (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed))
             return false;
         using namespace elemprof;
-        std::uint8_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
+        std::uint16_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
         const bool notRun = ep == 0;
         if (ep == 0)
             ep = kArray;  // not run yet: the usual case, and a guard that fails says so
@@ -2363,7 +2363,7 @@ void Baseline::planTame()
                 t = from(i);
                 break;
             case Op::GetElem: {
-                const std::uint8_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
+                const std::uint16_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
                 t = (ep == 0 || ep == elemprof::kArray) && from(i);
                 break;
             }

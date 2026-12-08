@@ -5220,6 +5220,11 @@ FastNative stringCompareNative() noexcept
     return stringLocaleCompare;
 }
 
+FastNative stringIndexOfNative() noexcept
+{
+    return stringIndexOf;
+}
+
 FastNative arrayPushNative() noexcept
 {
     return arrayPush;

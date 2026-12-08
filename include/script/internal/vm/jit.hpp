@@ -88,6 +88,9 @@ FastNative stringCharNative() noexcept;
 FastNative stringCodePointNative() noexcept;
 /// `String.prototype.localeCompare`: compiled code compares two flat strings itself.
 FastNative stringCompareNative() noexcept;
+/// `String.prototype.indexOf` and its family (`startsWith` is data 3, `endsWith` 4): compiled code compares a short constant
+/// itself.
+FastNative stringIndexOfNative() noexcept;
 /// The constructor of `Map`, `Set`, `WeakMap` and `WeakSet` (data says which): with no argument it runs no script.
 FastNative tableCtorNative() noexcept;
 /// `new f()` of such a constructor `f`, owned: a Map or Set keeps its state in its own cell.

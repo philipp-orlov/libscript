@@ -224,6 +224,9 @@ struct StringCell : GCObject
     {
         if (!(bits & kOutOfLine)) [[likely]]
             return StringView(reinterpret_cast<const Char*>(this + 1), length);
+        // A joined rope or a slice: its units are in a buffer already, read here rather than in a call.
+        if (!(bits & (kRope | kLatin1)))
+            return StringView(*reinterpret_cast<const Char* const*>(this + 1), length);
         return const_cast<StringCell*>(this)->outOfLine();
     }
     std::size_t hash() noexcept

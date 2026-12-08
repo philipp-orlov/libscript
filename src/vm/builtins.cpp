@@ -8,6 +8,7 @@
 #include <arm_neon.h>
 #elif defined(__x86_64__)
 #include <emmintrin.h>
+#include <immintrin.h>
 #endif
 #include <algorithm>
 #include <charconv>
@@ -2232,6 +2233,39 @@ NATIVE(stringCharAt)
 /// Where `sub` starts in `text` at or after `start` (not past the end of `text`), or `npos`. Eight places at a time are
 /// looked at for the first and last units of `sub` (four for the first unit alone where there is no vector unit); what is
 /// between them is compared as bytes.
+#if defined(__x86_64__)
+/// `findUnits` thirty-two places a step with AVX2, while that many are left: the first place from `p` on where `sub` starts,
+/// or null with `*rest` where a shorter step goes on.
+__attribute__((target("avx2"))) static const Char* findUnitsWide(const Char* p, const Char* end, StringView sub, const Char** rest) noexcept
+{
+    const std::size_t last = sub.size() - 1;
+    const std::size_t middleBytes = sub.size() > 2 ? (sub.size() - 2) * sizeof(Char) : 0;
+    const __m256i f = _mm256_set1_epi16(std::int16_t(sub[0])), l = _mm256_set1_epi16(std::int16_t(sub[last]));
+    for (; end - p >= 32; p += 32) {
+        const __m256i a0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+        const __m256i b0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + last));
+        const __m256i a1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + 16));
+        const __m256i b1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + 16 + last));
+        const __m256i m0 = _mm256_and_si256(_mm256_cmpeq_epi16(a0, f), _mm256_cmpeq_epi16(b0, l));
+        const __m256i m1 = _mm256_and_si256(_mm256_cmpeq_epi16(a1, f), _mm256_cmpeq_epi16(b1, l));
+        const __m256i any = _mm256_or_si256(m0, m1);
+        if (_mm256_testz_si256(any, any))
+            continue;
+        for (int half = 0; half < 2; ++half) {
+            const Char* q = p + half * 16;
+            for (std::uint32_t m = std::uint32_t(_mm256_movemask_epi8(half ? m1 : m0)); m;) {
+                const unsigned k = unsigned(__builtin_ctz(m)) >> 1;
+                if (middleBytes == 0 || std::memcmp(q + k + 1, sub.data() + 1, middleBytes) == 0)
+                    return q + k;
+                m &= ~(3u << (k << 1));
+            }
+        }
+    }
+    *rest = p;
+    return nullptr;
+}
+#endif
+
 static std::size_t findUnits(StringView text, StringView sub, std::size_t start) noexcept
 {
     if (sub.empty())
@@ -2249,6 +2283,13 @@ static std::size_t findUnits(StringView text, StringView sub, std::size_t start)
         const std::size_t last = sub.size() - 1;
         const std::size_t middleBytes = sub.size() > 2 ? (sub.size() - 2) * sizeof(Char) : 0;
 #if defined(__x86_64__)
+        static const bool avx2 = __builtin_cpu_supports("avx2");
+        if (avx2 && end - p >= 64) {
+            const Char* rest = p;
+            if (const Char* at = findUnitsWide(p, end, sub, &rest))
+                return std::size_t(at - text.data());
+            p = rest;
+        }
         const __m128i f = _mm_set1_epi16(std::int16_t(first)), l = _mm_set1_epi16(std::int16_t(sub[last]));
         constexpr unsigned kShift = 1;  // two bits a unit
         constexpr std::uint64_t kUnit = 3;
@@ -2387,34 +2428,10 @@ NATIVE(stringIndexOf)
     }
 }
 
-NATIVE(stringSlice)
+/// `stringSlice` past its integer fast path: conversions, a `this` to make a string of. Apart, so that the fast path
+/// pays no frame for the handle and the conversions.
+[[gnu::noinline]] JSValue stringSliceSlow(VM& vm, JSValue self, const JSValue* args, unsigned argc, void* data)
 {
-    UNUSED();
-    const int how = int(reinterpret_cast<std::intptr_t>(data));  // 0 slice, 1 substring, 2 substr
-    // A string and integer arguments (`s.slice(4, 9)`): the indexes as they are, no conversion and no count taken.
-    if (isString(self) && argc >= 1 && args[0].isInt32() && (argc < 2 || args[1].isInt32() || args[1].isUndefined())) {
-        const std::int64_t n = asString(self)->length;
-        const std::int64_t x = args[0].asInt32();
-        const bool hasY = argc >= 2 && args[1].isInt32();
-        std::int64_t from, to;
-        if (how == 0) {
-            const std::int64_t y = hasY ? args[1].asInt32() : n;
-            from = x < 0 ? std::max<std::int64_t>(n + x, 0) : std::min(x, n);
-            to = y < 0 ? std::max<std::int64_t>(n + y, 0) : std::min(y, n);
-        } else if (how == 1) {
-            const std::int64_t a = std::min(std::max<std::int64_t>(x, 0), n);
-            const std::int64_t b = hasY ? std::min(std::max<std::int64_t>(args[1].asInt32(), 0), n) : n;
-            from = std::min(a, b);
-            to = std::max(a, b);
-        } else {
-            from = x < 0 ? std::max<std::int64_t>(n + x, 0) : std::min(x, n);
-            const std::int64_t len = hasY ? args[1].asInt32() : n;
-            to = from + std::min(std::max<std::int64_t>(len, 0), n - from);
-        }
-        if (to < from)
-            to = from;
-        return makeSubstring(vm, self, std::size_t(from), std::size_t(to - from));
-    }
     Handle s;
     if (!thisString(vm, self, &s))
         return JSValue::exception();
@@ -2446,6 +2463,37 @@ NATIVE(stringSlice)
     if (to < from)
         to = from;
     return makeSubstring(vm, s.get(), std::size_t(from), std::size_t(to - from));
+}
+
+NATIVE(stringSlice)
+{
+    UNUSED();
+    const int how = int(reinterpret_cast<std::intptr_t>(data));  // 0 slice, 1 substring, 2 substr
+    // A string and integer arguments (`s.slice(4, 9)`): the indexes as they are, no conversion and no count taken.
+    if (isString(self) && argc >= 1 && args[0].isInt32() && (argc < 2 || args[1].isInt32() || args[1].isUndefined())) {
+        const std::int64_t n = asString(self)->length;
+        const std::int64_t x = args[0].asInt32();
+        const bool hasY = argc >= 2 && args[1].isInt32();
+        std::int64_t from, to;
+        if (how == 0) {
+            const std::int64_t y = hasY ? args[1].asInt32() : n;
+            from = x < 0 ? std::max<std::int64_t>(n + x, 0) : std::min(x, n);
+            to = y < 0 ? std::max<std::int64_t>(n + y, 0) : std::min(y, n);
+        } else if (how == 1) {
+            const std::int64_t a = std::min(std::max<std::int64_t>(x, 0), n);
+            const std::int64_t b = hasY ? std::min(std::max<std::int64_t>(args[1].asInt32(), 0), n) : n;
+            from = std::min(a, b);
+            to = std::max(a, b);
+        } else {
+            from = x < 0 ? std::max<std::int64_t>(n + x, 0) : std::min(x, n);
+            const std::int64_t len = hasY ? args[1].asInt32() : n;
+            to = from + std::min(std::max<std::int64_t>(len, 0), n - from);
+        }
+        if (to < from)
+            to = from;
+        return makeSubstring(vm, self, std::size_t(from), std::size_t(to - from));
+    }
+    return stringSliceSlow(vm, self, args, argc, data);
 }
 
 NATIVE(stringCase)

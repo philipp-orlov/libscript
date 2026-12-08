@@ -5355,6 +5355,19 @@ std::int64_t jitSpreadArgs(VM& vm, std::uint32_t index)
     return n;
 }
 
+int jitPairStep(VM* vm, JSValue iterator, JSValue next) noexcept
+{
+    if (!isObject(iterator) || asObject(iterator)->cls() != ObjClass::Iterator)
+        return 0;
+    bi::IteratorState* st = bi::iteratorStateOf(asObject(iterator));
+    if (!st || st->family <= 0 || st->family >= 8 || next.bits != vm->origNativeNext[st->family].bits ||
+        !arrayIterationProtosIntact(*vm))
+        return 0;
+    if (st->family == bi::kMapIterator || st->family == bi::kSetIterator)
+        return bi::tablePairStep(st, vm->pairOut);
+    return st->family == bi::kArrayIterator ? bi::arrayPairStep(st, vm->pairOut) : 0;
+}
+
 int jitIterNextPair(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, true);

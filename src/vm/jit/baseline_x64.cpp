@@ -1698,6 +1698,7 @@ constexpr std::int32_t kVmFrameCapacity = std::int32_t(offsetof(VM, frameCapacit
 constexpr std::int32_t kVmFrameBase = std::int32_t(offsetof(VM, frameBase));
 constexpr std::int32_t kVmGlobalEpoch = std::int32_t(offsetof(VM, globalEpoch));
 constexpr std::int32_t kVmArrayIterEpoch = std::int32_t(offsetof(VM, arrayIterationEpoch));
+constexpr std::int32_t kVmPairOut = std::int32_t(offsetof(VM, pairOut));
 constexpr std::int32_t kVmStackFloor = std::int32_t(offsetof(VM, jitStackFloor));
 constexpr std::int32_t kCbMade = std::int32_t(offsetof(CodeBlock, made));
 constexpr std::int32_t kCbMergedCopy = std::int32_t(offsetof(CodeBlock, mergedCopy));
@@ -5094,7 +5095,26 @@ void Baseline::emit(std::uint32_t i)
         const std::uint32_t target = i + 1 + std::uint32_t(std::int32_t(in.jump16()));
         sideDoor();
         savePool(i);
-        Label fall;
+        Label fall, general;
+        // A Map's or a Set's entries: the pair from the table (`jitPairStep`), counted and written here.
+        a_.mov(RDI, R12);
+        a_.mov(RSI, R(in.b));
+        a_.mov(RDX, R(in.b + 1u));
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&jitPairStep));
+        a_.callC(RAX);
+        a_.aluI32(7, RAX, 1);
+        a_.jcc(CNE, general);
+        if (i < code_->prof.size()) {
+            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+            a_.orI8(mem(RCX, 0), opt::kProfFailed);  // (as `jitIterNextPair` notes it)
+        }
+        for (unsigned k = 0; k < 2; ++k) {
+            a_.mov(RAX, mem(R12, kVmPairOut + std::int32_t(8 * k)));
+            retainF(RAX);
+            write(in.a + k, RAX);
+        }
+        a_.jmp(fall);
+        a_.bind(general);
         a_.mov(RDI, R12);
         a_.movImm(RSI, i);
         a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&helperThunk<jitIterNextPair>));

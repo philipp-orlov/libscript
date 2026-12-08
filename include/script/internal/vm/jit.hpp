@@ -295,6 +295,9 @@ int jitCallSpread(VM& vm, std::uint32_t index);
 /// `IterNextPair` from compiled code: 1 done (the pair's elements in their registers, or the hole), 2 when the
 /// interpreter is to run it (another iterator: it takes the jump), 0 with an exception pending.
 int jitIterNextPair(VM& vm, std::uint32_t index);
+/// `jitIterNextPair`'s common case, called by compiled code with the iterator and its `next`: 1 with the pair in
+/// `VM::pairOut` (not counted), anything else for the general step.
+int jitPairStep(VM* vm, JSValue iterator, JSValue next) noexcept;
 /// A spread call's arguments, from the array in its window's first register, over the window from there (`CallSpread`):
 /// their count, or -1 with nothing done when the window would not fit or the callee is not a function.
 /// A call is over and the caller's registers end at `end`: what a spread call's arguments left past them is let go of

@@ -333,11 +333,13 @@ struct TableState : NativeState
 struct TableIter : IteratorState
 {
     JSValue table;
+    /// The table's state, which stays where it is for the table's life: good while `table` is (not undefined).
+    TableState* state;
     std::uint64_t last = 0;
     std::uint32_t at = ~0u;  ///< where the entry of `last` is (`TableState::after`)
     int kind;  // 0 keys, 1 values, 2 entries
 
-    TableIter(JSValue t, int k) : table(t), kind(k) { retain(table); }
+    TableIter(JSValue t, int k) : table(t), state(tableOf(asObject(t))), kind(k) { retain(table); }
     ~TableIter() override { release(table); }
     std::size_t cellBytes() const override { return sizeof *this; }
     void values(Vec<JSValue>& out) const override { out.push_back(table); }
@@ -350,7 +352,7 @@ struct TableIter : IteratorState
     {
         if (!isObject(table))
             return 0;
-        TableState* t = tableOf(asObject(table));
+        TableState* t = state;
         const Entry_* e = t->after(last, &at);
         if (!e) {
             release(table);
@@ -383,7 +385,7 @@ struct TableIter : IteratorState
             return -2;
         if (!isObject(table))
             return 0;
-        TableState* t = tableOf(asObject(table));
+        TableState* t = state;
         const Entry_* e = t->after(last, &at);
         if (!e) {
             release(table);
@@ -399,6 +401,25 @@ struct TableIter : IteratorState
         return 1;
     }
 };
+
+}  // namespace
+
+int tablePairStep(IteratorState* st, JSValue* out) noexcept
+{
+    auto* ti = static_cast<TableIter*>(st);
+    if (ti->kind != 2 || !isObject(ti->table))
+        return -2;
+    TableState* t = ti->state;
+    const Entry_* e = t->after(ti->last, &ti->at);
+    if (!e)
+        return -2;  // (the end: the general step lets the table go)
+    ti->last = e->seq;
+    out[0] = e->key;
+    out[1] = t->isMap ? e->value : e->key;
+    return 1;
+}
+
+namespace {
 
 [[gnu::noinline, gnu::cold]] TableState* notATable(VM& vm, ObjClass cls)
 {

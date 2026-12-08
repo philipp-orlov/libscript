@@ -903,6 +903,8 @@ struct VM : EngineRuntime
     std::uint32_t noThenNext = 0;
     /// The `next` of each family of built-in iterators (array, string, map, set, regexp) as installed, indexed by `IteratorFamily`.
     JSValue origNativeNext[8] = {};
+    /// The key and value a pair step in compiled code found (`jitPairStep`): not counted, held by the table's entry.
+    JSValue pairOut[2] = {};
     /// The RegExp constructor and `RegExp.prototype.exec` as made, and the slots a plain RegExp counts on staying as they are.
     JSValue regexpCtor = JSValue::undefined();
     JSValue regexpExec = JSValue::undefined();

@@ -153,6 +153,11 @@ inline IteratorState* iteratorStateOf(JSObject* o) noexcept
 }
 /// See builtins_collections.cpp.
 bool tableIterate(VM& vm, JSValue src, JSValue* iterator, JSValue* next);
+/// The next pair of a Map's or a Set's entries iterator (`st`, of either family): 1 with the key and the value in `out`, not
+/// counted (the table's entry holds them); -2 at the end or for another iterator, with nothing done.
+int tablePairStep(IteratorState* st, JSValue* out) noexcept;
+/// `tablePairStep` for an array's entries iterator (`st`, of the array family) over a plain array of values.
+int arrayPairStep(IteratorState* st, JSValue* out) noexcept;
 /// `{ value, done }`, taking the count of `value`. Owned.
 JSValue iterResult(VM& vm, JSValue value, bool done);
 /// Install `Symbol`, the iterator prototypes and the generator prototype; the array and string iterators.

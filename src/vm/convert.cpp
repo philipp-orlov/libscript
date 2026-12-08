@@ -153,6 +153,10 @@ namespace {
 
 inline std::size_t digitCount(std::uint64_t u) noexcept
 {
+    if (u < 100000000) {
+        const auto v = std::uint32_t(u);
+        return 1 + (v >= 10) + (v >= 100) + (v >= 1000) + (v >= 10000) + (v >= 100000) + (v >= 1000000) + (v >= 10000000);
+    }
     std::size_t n = 1;
     for (; u >= 10000; u /= 10000)
         n += 4;

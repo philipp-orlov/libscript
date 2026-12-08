@@ -455,6 +455,26 @@ JSValue numberText(VM& vm, JSValue v, Make make)
 
 }  // namespace
 
+namespace {
+
+/// A new string of the number's text, written in the cell (digits two at a time; no copy, no host `Value`). Owned.
+JSValue freshNumberText(VM& vm, JSValue v)
+{
+    if (v.isDouble()) {
+        // (Formatted once, then copied: a fraction's length is known only by formatting it.)
+        Char text[kMaxNumberText];
+        const std::size_t length = formatNumberInto(v, text);
+        StringCell* cell = vm.ctx.newStringUnset(length);
+        std::memcpy(cell->mutableChars(), text, length * sizeof(Char));
+        return JSValue::cell(cell);
+    }
+    StringCell* cell = vm.ctx.newStringUnset(numberTextLength(v));
+    formatNumberInto(v, cell->mutableChars());
+    return JSValue::cell(cell);
+}
+
+}  // namespace
+
 JSValue toStringValue(VM& vm, JSValue v)
 {
     if (isString(v)) {
@@ -473,29 +493,10 @@ JSValue toStringValue(VM& vm, JSValue v)
                 return atom;
             }
         }
-        return numberText(vm, v, [&] {
-            char16_t buffer[16];
-            char16_t* end = buffer + 16;
-            char16_t* p = end;
-            std::int64_t n = v.asInt32();
-            const bool negative = n < 0;
-            if (negative)
-                n = -n;
-            do {
-                *--p = char16_t(u'0' + n % 10);
-                n /= 10;
-            } while (n);
-            if (negative)
-                *--p = u'-';
-            return fromValue(vm, vm.ctx.fresh(StringView(p, std::size_t(end - p))));
-        });
+        return numberText(vm, v, [&] { return freshNumberText(vm, v); });
     }
     if (v.isDouble())
-        return numberText(vm, v, [&] {
-            Char text[kMaxNumberText];
-            const std::size_t length = formatNumber(v.asDouble(), text);
-            return fromValue(vm, vm.ctx.fresh(StringView(text, length)));
-        });
+        return numberText(vm, v, [&] { return freshNumberText(vm, v); });
     if (v.isUndefined())
         return makeString(vm, std::string_view("undefined"));
     if (v.isNull())

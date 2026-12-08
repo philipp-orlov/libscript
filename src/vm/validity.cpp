@@ -84,10 +84,12 @@ ValidityCell* VM::validityOf(JSObject* proto)
     for (JSObject* a = proto; a; a = a->proto(*this)) {
         Rare& r = a->rareOf(*this);
         if (r.protoUsers.size() == r.protoUsers.capacity()) {
-            // Cells nobody but this list refers to are dead weight: drop them before growing.
+            // Cells nobody but this list refers to, and cells of a prototype that is gone (no longer valid), are dead
+            // weight: drop them before growing. (Each list holds a count of its cells: a chain's other lists drop theirs
+            // as they grow, and the cell is free once the last lets go.)
             std::size_t kept = 0;
             for (ValidityCell* c : r.protoUsers) {
-                if (c->refs == 1)
+                if (c->refs == 1 || !c->valid)
                     releaseValidity(c);
                 else
                     r.protoUsers[kept++] = c;

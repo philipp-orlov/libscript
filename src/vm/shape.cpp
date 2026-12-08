@@ -13,12 +13,6 @@ namespace vm {
 
 // ---------------------------------------------------------------- dictionary ---
 
-std::int32_t Dictionary::find(Key key) const noexcept
-{
-    const std::uint32_t slot = table.find(base::hashPointer(key), [&](std::uint32_t i) { return entries[i].key == key; });
-    return slot ? std::int32_t(slot - 1) : -1;
-}
-
 std::uint32_t Dictionary::add(Key key, std::uint8_t attrs)
 {
     const std::uint32_t index = std::uint32_t(entries.size());

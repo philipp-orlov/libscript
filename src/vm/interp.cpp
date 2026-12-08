@@ -5671,6 +5671,25 @@ int jitBinaryImm(VM& vm, std::uint32_t index)
     return 1;
 }
 
+/// `o[k]` from compiled code where the megamorphic table missed: a plain object of many names (a dictionary) and an atom
+/// or a symbol for a key, read from the dictionary itself without the interpreter's way in. 0 when it is not that case or
+/// the object has no data property of the name (the general read then runs).
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept
+{
+    const JSValue base = JSValue::raw(objectBits), k = JSValue::raw(keyBits);
+    if (!isObject(base) || !k.isCell() || !(isSymbol(k) || (isString(k) && asString(k)->interned)))
+        return 0;
+    JSObject* o = asObject(base);
+    if (o->cls() != ObjClass::Plain || !o->isDictionary(*vm))
+        return 0;
+    // (A dictionary has its rare part, so it is never a young cell: its slots are where `slotAt` says.)
+    const Dictionary& d = *o->rare()->dict;
+    const std::int32_t i = d.find(k.asCell());
+    if (i < 0 || (d.entries[std::uint32_t(i)].attrs & attr::kAccessor))
+        return 0;
+    return o->slotAt(std::uint32_t(i))->bits;
+}
+
 int jitGetElem(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);

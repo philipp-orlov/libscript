@@ -182,6 +182,15 @@ TEST(churnAsync)
                    " function* g(k) { for (var i = 0; i < k; i++) yield i; } var s = 0; for (var x of g(5000)) s += x; return s;");
 }
 
+TEST(churnPrototypeUsers)
+{
+    // `for...of` over an object whose `Symbol.iterator` is a generator method made anew: each generator has a prototype
+    // of its own, whose chain (to the long-lived generator prototypes and `Object.prototype`) is learned from. The lists
+    // of those long-lived objects used to keep a cell of every such prototype, gone or not.
+    churn("protousers", "var s = 0; for (var i = 0; i < 3000; i++) { var o = { *[Symbol.iterator]() { yield i; } };"
+                        " for (var x of o) s += x; } return s;");
+}
+
 TEST(burstMapGivesBack)
 {
     // Grown once to a million entries, then holding ten: the table goes back to its size.

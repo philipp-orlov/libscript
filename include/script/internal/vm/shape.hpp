@@ -143,7 +143,11 @@ struct Dictionary
     std::uint8_t changes = 0;  ///< times a cached shape had to be given up (a key moved or went)
 
     /// The slot index of `key`, or -1.
-    std::int32_t find(Key key) const noexcept;
+    std::int32_t find(Key key) const noexcept
+    {
+        const std::uint32_t slot = table.find(base::hashPointer(key), [&](std::uint32_t i) { return entries[i].key == key; });
+        return slot ? std::int32_t(slot - 1) : -1;
+    }
     /// Append; the caller has checked `key` is absent.
     std::uint32_t add(Key key, std::uint8_t attrs);
     void erase(std::uint32_t index) noexcept;

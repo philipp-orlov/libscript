@@ -87,6 +87,18 @@ inline bool sameKeySlow(JSValue a, JSValue key, const StringCell* text) noexcept
     return sameValueZero(a, key);
 }
 
+/// The key a table keeps: a short string as its atom (the one property names use), so that a lookup with an atom, the usual
+/// key (a name from `Object.keys`, a literal), is told apart from every other atom by its bits, without reading the text.
+inline JSValue storedKey(VM& vm, JSValue key)
+{
+    if (isString(key)) {
+        StringCell* s = const_cast<StringCell*>(asString(key));
+        if (!s->interned && s->length <= ContextImpl::kInternedLength)
+            return JSValue::cell(vm.ctx.atomize(s));
+    }
+    return key;
+}
+
 /// Where the entries of a table are, by key: open addressing over the entries' positions (0 empty, else position + 1). An entry
 /// that was deleted stays in its slot until the table is rebuilt, so a probe goes past it.
 struct KeyIndex
@@ -479,7 +491,7 @@ NATIVE(tableCtor)
             if (pristine) {
                 if (!validKey(vm, k, key))
                     return Step::Fail;
-                t->set(key, value);
+                t->set(storedKey(vm, key), value);
                 return Step::Continue;
             }
             JSValue pair[2] = {key, value};
@@ -520,7 +532,7 @@ NATIVE(tableSet)
     const JSValue key = arg(args, argc, 0);
     if (!validKey(vm, k, key))
         return JSValue::exception();
-    t->set(key, k.isMap ? arg(args, argc, 1) : JSValue::undefined());
+    t->set(storedKey(vm, key), k.isMap ? arg(args, argc, 1) : JSValue::undefined());
     retain(self);
     return self;
 }

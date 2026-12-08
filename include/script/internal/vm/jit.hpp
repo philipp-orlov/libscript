@@ -105,6 +105,9 @@ ObjClass tableClassOf(void* data) noexcept;
 /// true or false) where self is a Map or Set of class `clsAndHas >> 1`; the value is borrowed from the table. Nothing is
 /// made or let go of. The bits of `JSValue::exception()` when that cannot be answered so.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self, std::uint64_t key, std::uint64_t clsAndHas);
+/// `o[k]` of a dictionary object and an atom or symbol key, for compiled code whose megamorphic table missed: the value's
+/// bits, or 0 (not that case, or no data property: the general read runs).
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept;
 /// The getters of `DataView.prototype`: data 0 `buffer`, 1 `byteLength`, 2 `byteOffset`.
 FastNative dataViewGetterNative() noexcept;
 /// The getters of `%TypedArray%.prototype`: data 0 `length`, 1 `byteLength`, 2 `byteOffset`, 3 `buffer`.

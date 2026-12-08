@@ -2039,6 +2039,10 @@ public:
     }
     /// The most instructions of a function whose code may load constants from behind it (a load reaches a megabyte).
     static constexpr std::uint32_t kPoolCode = 4000;
+    /// A function whose code would be larger (tens of thousands of instructions of straight-line code, as a generated
+    /// table builder has, at a few hundred bytes each) is left to the interpreter: it runs rarely for its size, and
+    /// megabytes of code would stay mapped and in the caches for as long as the function lives.
+    static constexpr std::size_t kMaxFunctionCode = std::size_t(2) << 20;
     Tier1Code* compile()
     {
         emitPrologue(a_);
@@ -2046,6 +2050,12 @@ public:
         if (vm_.tier2Threshold > 0)
             emitCounter(0, -1);
         for (std::uint32_t i = 0; i < n_;) {
+            if (std::size_t(a_.here()) > kMaxFunctionCode) {
+                for (ValidityCell* v : validities_)
+                    vm_.releaseValidity(v);
+                validities_.clear();
+                return nullptr;  // too large to be worth its room (below): left to the interpreter
+            }
             a_.bind(at_[i]);
             offsets_[i] = std::uint32_t(a_.here());
             emit(i);
@@ -2054,7 +2064,7 @@ public:
         a_.bind(at_[n_]);
         a_.int3();  // the code never falls off its end
         emitTails();
-        CodeSpan span = a_.failed() ? CodeSpan{} : allocateCode(a_.buf.size());
+        CodeSpan span = a_.failed() || a_.buf.size() > kMaxFunctionCode ? CodeSpan{} : allocateCode(a_.buf.size());
         if (!span) {
             for (ValidityCell* v : validities_)
                 vm_.releaseValidity(v);
@@ -7369,8 +7379,23 @@ void Baseline::getElem(std::uint32_t i, const Ins& in)
     if (megaTable()) {
         // By a name or a symbol: where the table says objects of the shape find it (its keys are atoms, compared by address).
         needObject(RAX, bad);
-        megaFind(nullptr, bad);
+        Label dict;
+        megaFind(nullptr, dict);
         megaLoad();
+        deliver(i, in.a);
+        a_.jmp(done);
+        // Not there: an object of many names answers from its own table (a loop over thousands of names misses the
+        // megamorphic table at every read), before the general read.
+        a_.bind(dict);
+        a_.mov(RDI, R12);
+        a_.mov(RSI, RAX);
+        a_.mov(RDX, RCX);
+        savePool(i);
+        a_.callAbs(reinterpret_cast<const void*>(&scriptVmJitDictRead));
+        restorePool(i);
+        a_.test(RAX, RAX);
+        a_.jcc(CE, bad);
+        noteElem(i, elemprof::kOther, RDX);
         deliver(i, in.a);
     } else if (!priv) {
         a_.jmp(bad);

@@ -139,10 +139,33 @@ TEST(aCellOutlivesItsObjectWhileSomethingHoldsIt)
     ValidityCell* cell = f.vm.validityOf(b);
     f.vm.retainValidity(cell);
     release(toJSValue(b));
-    CHECK(cell->valid);
+    // Its prototype is gone: what was learned from that chain holds no longer (a shape id it was learned with may be
+    // given out again), but the cell stays readable for as long as something holds it.
+    CHECK(!cell->valid);
     CHECK_EQ(cell->refs, std::uint32_t(2));  // ours, and the root's list
     a->putOwn(f.vm, f.key("x"), num(1));
     CHECK(!cell->valid);
     f.vm.releaseValidity(cell);
     release(toJSValue(a));
+}
+
+TEST(cellsOfGonePrototypesLeaveEveryListOfALongChain)
+{
+    // Short-lived prototypes under a chain of three long-lived objects: each object's list holds a count of every cell,
+    // so a gone prototype's cell is held by three lists and never reaches one count. Its being invalid lets them go.
+    Fixture f;
+    JSObject* top = f.vm.newObject(static_cast<JSObject*>(nullptr));
+    JSObject* mid = f.vm.newObject(top);
+    JSObject* low = f.vm.newObject(mid);
+    for (int i = 0; i < 5000; ++i) {
+        JSObject* leaf = f.vm.newObject(low);
+        f.vm.validityOf(leaf);
+        release(toJSValue(leaf));
+    }
+    CHECK(low->rare()->protoUsers.size() < 100);
+    CHECK(mid->rare()->protoUsers.size() < 100);
+    CHECK(top->rare()->protoUsers.size() < 100);
+    release(toJSValue(low));
+    release(toJSValue(mid));
+    release(toJSValue(top));
 }

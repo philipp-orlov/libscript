@@ -342,8 +342,12 @@ void destroyObjectStorage(VM& vm, JSObject* o) noexcept
         return;
     }
     if (Rare* r = o->rare()) {
-        if (r->validity)
+        // A prototype that goes: what was learned from its chain no longer holds, and the lists of the objects above it
+        // (which may live on: `Object.prototype`, a generator prototype's own) drop its cell at their next growth.
+        if (r->validity) {
+            r->validity->valid = 0;
             vm.releaseValidity(r->validity);
+        }
         for (ValidityCell* c : r->protoUsers)
             vm.releaseValidity(c);
         if (r->fnName)
@@ -946,11 +950,15 @@ void VM::collectYoung(bool registers) noexcept
                     // A closure counts its code. (What letting go of code frees waits in the zero-count table while the
                     // young list holds cells; the row of frees is closed first all the same.)
                     auto* f = static_cast<JSFunction*>(o);
-                    if (f->code) {
-                        dead.flush();
-                        if (f->code->only == f)
-                            f->code->only = nullptr;
-                        releaseCode(f->code);
+                    if (CodeBlock* code = f->code) {
+                        if (code->only == f)
+                            code->only = nullptr;
+                        if (code->refs > 1) {
+                            --code->refs;  // others hold the code (the usual closure): nothing is freed, the row goes on
+                        } else {
+                            dead.flush();
+                            releaseCode(code);
+                        }
                     }
                 }
             }

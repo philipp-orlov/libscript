@@ -396,6 +396,8 @@ namespace {
 constexpr std::uint64_t kMinCellBudget = 1u << 17;
 /// A budget at least this big was armed by a burst: the heap falling to a sixteenth of it trims the pools (`shrinkAfterBurst`).
 constexpr std::uint64_t kBurstBytes = 4u << 20;
+/// How much is made between two looks at whether the heap has fallen that far.
+constexpr std::uint64_t kBurstCheckBytes = 1u << 20;
 
 }  // namespace
 
@@ -630,7 +632,7 @@ void ContextImpl::collectIfDue()
     std::uint64_t cells = liveObjects + liveStrings;
     bool overBudget = options.memoryLimit && heapBytes > options.memoryLimit;
     if (!overBudget && heapBytes < nextGcBytes && cells < nextGcCells && !heldBackDue) {
-        if (heapBytes < lowGcBytes)
+        if (totalAllocated >= burstCheckAt_)
             shrinkAfterBurst();
         return;
     }
@@ -656,6 +658,8 @@ void ContextImpl::collectIfDue()
     nextGcBytes = std::max<std::uint64_t>(baseBytes, heapBytes * 2);
     nextGcCells = std::max<std::uint64_t>(kMinCellBudget, (liveObjects + liveStrings) * 2);
     lowGcBytes = nextGcBytes >= kBurstBytes ? nextGcBytes / 16 : 0;
+    burstCheckAt_ = lowGcBytes ? totalAllocated + kBurstCheckBytes : ~std::uint64_t{0};
+    burstLowSinceNs_ = 0;
     if (options.memoryLimit && heapBytes > options.memoryLimit)
         throw Error(ErrorCode::OutOfMemory, "the context exceeded its memory limit");
 }
@@ -1070,9 +1074,25 @@ void ContextImpl::shrinkAfterBurst() noexcept
     // counting alone. The pools give back what they kept for the burst (the trims a collection ends with). The budget
     // stays: the heap may grow back only to the peak it had, and a smaller budget would cost a program whose bursts come
     // back (a long promise chain built and run again and again) a run of collections each time.
-    lowGcBytes = 0;
-    // Such a program would also have its pages given back and faulted in again each time: at most one trim a second.
+    // Called once a MiB has been made since the last look. The heap above the mark: nothing to do yet.
+    burstCheckAt_ = totalAllocated + kBurstCheckBytes;
+    if (heapBytes >= lowGcBytes) {
+        burstLowSinceNs_ = 0;
+        return;
+    }
+    // Below it for a second first: a program that ends just after its burst (a script, a test) gives nothing back, which
+    // would cost it the system's time to free pages the process is about to drop anyway.
     const std::uint64_t now = sys::monotonicNs();
+    if (!burstLowSinceNs_) {
+        burstLowSinceNs_ = now;
+        return;
+    }
+    if (now - burstLowSinceNs_ < 1000000000u)
+        return;
+    lowGcBytes = 0;
+    burstCheckAt_ = ~std::uint64_t{0};
+    burstLowSinceNs_ = 0;
+    // Such a program would also have its pages given back and faulted in again each time: at most one trim a second.
     if (lastBurstTrimNs_ && now - lastBurstTrimNs_ < 1000000000u)
         return;
     lastBurstTrimNs_ = now;

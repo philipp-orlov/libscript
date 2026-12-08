@@ -4,9 +4,11 @@
 // Programs that make something new every round -- names, classes, code, regular expressions, symbols, sizes -- and drop
 // it again. A process that runs for months does this all the time; what it holds must stay where it was once the program
 // has warmed up: the heap, the pools, the compiled code, the shape ids it has spent, the general allocator.
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
 
 #if defined(__GLIBC__)
 #include <malloc.h>
@@ -431,7 +433,14 @@ TEST(aBurstFreedByCountsAloneGivesItsBlocksBack)
     const std::uint64_t peak = ctx.stats().reservedBytes;
     for (int i = 0; i < 50; ++i)
         CHECK_EQ(round.call({Value(300.0)}).toInt(), 300);
+    // Not at once: only a heap that stays low for a second gives its blocks back (a program ending just after its burst
+    // would pay for it for nothing). Then the next MiB made finds it so.
+    const std::uint64_t soon = ctx.stats().reservedBytes;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    for (int i = 0; i < 50; ++i)
+        CHECK_EQ(round.call({Value(300.0)}).toInt(), 300);
     const std::uint64_t after = ctx.stats().reservedBytes;
+    CHECK(soon > before + (16u << 20));
     std::printf("  reserved: before %llu, after the burst %llu, then %llu\n", (unsigned long long)before,
                 (unsigned long long)peak, (unsigned long long)after);
     CHECK(peak > before + (16u << 20));

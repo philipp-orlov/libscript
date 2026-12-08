@@ -110,8 +110,14 @@ struct ContextImpl
     /// punished with ever more frequent collections.
     std::uint64_t nextGcBytes = 0;
     /// Set from a budget armed after a burst: a heap that falls below it again (reference counting freed the burst, so no
-    /// collection follows) gives the pools' memory back at the next allocation check (`shrinkAfterBurst`).
+    /// collection follows), and stays there for a second, gives the pools' memory back (`shrinkAfterBurst`).
     std::uint64_t lowGcBytes = 0;
+    /// While a burst's budget is armed: the `totalAllocated` at which the next allocation check looks at the heap (once a
+    /// MiB made), so that `maybeCollect` tests one counter and not the heap's size against `lowGcBytes`. ~0: not armed.
+    std::uint64_t burstCheckAt_ = ~std::uint64_t{0};
+    /// When the heap was first seen below `lowGcBytes` (0: it was not): the pools are trimmed once it has stayed there
+    /// for a second, so a program that ends just after its burst does not pay for giving the memory back.
+    std::uint64_t burstLowSinceNs_ = 0;
     std::uint64_t lastBurstTrimNs_ = 0;  ///< when `shrinkAfterBurst` last trimmed
     std::uint64_t nextGcCells = 0;
     bool tearingDown = false;
@@ -193,7 +199,7 @@ struct ContextImpl
     void maybeCollect()
     {
         // Nothing here for a program whose garbage reference counting already took care of.
-        if (heapBytes < nextGcBytes && heapBytes >= lowGcBytes && liveObjects + liveStrings < nextGcCells && !heldBackDue &&
+        if (heapBytes < nextGcBytes && totalAllocated < burstCheckAt_ && liveObjects + liveStrings < nextGcCells && !heldBackDue &&
             !(options.memoryLimit && heapBytes > options.memoryLimit))
             return;
         collectIfDue();

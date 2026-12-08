@@ -5113,7 +5113,7 @@ void Baseline::emit(std::uint32_t i)
     case Op::IterNext: {
         // Along an array (its state is an index): in line.
         Label& bad = slow(i, &helperThunk<jitIterNext>);
-        Label end, some, done, gen;
+        Label end, done, gen;
         a_.mov(RCX, R(in.b + 1u));
         const bool viaGen = def_;
         needInt(RCX, viaGen ? gen : bad);
@@ -5126,9 +5126,7 @@ void Baseline::emit(std::uint32_t i)
         a_.mov(RDX, mem(RSI, kArrayElems));
         a_.mov(RAX, mem(RDX, RCX, 8));
         a_.cmpI(RAX, std::int32_t(kHole));
-        a_.jcc(CNE, some);
-        a_.movImm(RAX, kUndefined);
-        a_.bind(some);
+        a_.jcc(CE, bad);  // a hole is read through the prototypes (`jitIterNext`)
         a_.aluI32(0, RCX, 1);
         a_.or_(RCX, R14);
         a_.mov(R(in.b + 1u), RCX);

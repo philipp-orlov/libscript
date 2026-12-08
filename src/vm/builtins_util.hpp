@@ -169,6 +169,14 @@ bool getIterator(VM& vm, JSValue src, Handle* iterator, Handle* next);
 enum class Step { Continue, Stop, Fail };
 /// IteratorClose of `iterator`: with `throwing` the exception already pending stays and what closing raises is dropped.
 bool iteratorClose(VM& vm, JSValue iterator, bool throwing);
+/// `base[i]`, owned; the exception sentinel when a getter throws.
+JSValue getIndex(VM& vm, JSValue base, std::uint32_t i);
+/// What a read of hole `i` of `a` gives (`Get` through its prototypes): undefined while nothing above `a` has an element,
+/// else `getIndex`. Owned, or the exception sentinel.
+inline JSValue readHole(VM& vm, JSArray* a, std::uint32_t i)
+{
+    return vm.plainHoles(a) ? JSValue::undefined() : getIndex(vm, toJSValue(a), i);
+}
 template <class F>
 bool forEachIterated(VM& vm, JSValue src, F&& fn)
 {
@@ -176,7 +184,10 @@ bool forEachIterated(VM& vm, JSValue src, F&& fn)
         Handle keep = Handle::retained(src);
         auto* a = static_cast<JSArray*>(asObject(src));
         for (std::uint32_t i = 0; i < a->length; ++i) {
-            Handle e = Handle::retained(a->at(i).isHole() ? JSValue::undefined() : a->at(i));
+            const JSValue at = a->at(i);
+            Handle e = at.isHole() ? Handle::adopt(readHole(vm, a, i)) : Handle::retained(at);
+            if (e.get().isException())
+                return false;
             const Step s = fn(e.get());
             if (s == Step::Fail)
                 return false;
@@ -205,8 +216,6 @@ bool forEachIterated(VM& vm, JSValue src, F&& fn)
             return iteratorClose(vm, iterator.get(), false);
     }
 }
-/// `base[i]`, owned; the exception sentinel when a getter throws.
-JSValue getIndex(VM& vm, JSValue base, std::uint32_t i);
 /// Own property keys of `o` in the order the language gives them, each an owned string or symbol value.
 bool ownKeys(VM& vm, JSObject* o, bool strings, bool symbols, bool onlyEnumerable, Vec<Handle>& out);
 /// The elements of an array-like, each counted by its handle; false with an exception pending.

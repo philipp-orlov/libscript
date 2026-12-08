@@ -8383,9 +8383,9 @@ void Baseline::ssaIter(std::uint32_t i)
         name_[stateReg] = def + 1;
         storeTagged(def + 1, RAX);
     } else {
-        // The state an index: the element at it (undefined for a hole), and the next index; past the end, the end's mark.
+        // The state an index: the element at it, and the next index; past the end, the end's mark.
         const std::uint32_t vs = name_[in.b + 1u];
-        Label end, some, done;
+        Label end, done;
         loadValue(vs, RCX);
         a_.cmp(RCX, R14);
         a_.jcc(CB, cold);
@@ -8403,9 +8403,7 @@ void Baseline::ssaIter(std::uint32_t i)
         a_.mov(RDX, mem(RSI, kArrayElems));
         a_.mov(RAX, ssaIndexed(RDX, RCX, 8));
         a_.cmpI(RAX, std::int32_t(kHole));
-        a_.jcc(CNE, some);
-        a_.movImm(RAX, kUndefined);
-        a_.bind(some);
+        a_.jcc(CE, cold);  // a hole is read through the prototypes (`jitIterNext`)
         a_.aluI32(0, RCX, 1);
         a_.or_(RCX, R14);
         a_.jmp(done);

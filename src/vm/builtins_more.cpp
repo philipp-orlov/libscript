@@ -607,8 +607,18 @@ bool listFromArrayLike(VM& vm, JSValue list, Vec<Handle>& out)
     }
     if (hasElems(list)) {
         auto* a = static_cast<JSArray*>(asObject(list));
-        for (std::uint32_t i = 0; i < a->length; ++i)
-            out.push_back(Handle::retained(a->at(i).isHole() ? JSValue::undefined() : a->at(i)));
+        const std::uint32_t n = a->length;  // (read once: a getter met below may change it)
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const JSValue e = a->at(i);
+            if (!e.isHole()) {
+                out.push_back(Handle::retained(e));
+                continue;
+            }
+            JSValue v = getIndex(vm, list, i);  // through the prototypes, as `Get` does
+            if (v.isException())
+                return false;
+            out.push_back(Handle::adopt(v));
+        }
         return true;
     }
     JSValue len = getProperty(vm, list, vm.atoms.length);

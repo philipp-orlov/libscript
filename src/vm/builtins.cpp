@@ -1176,8 +1176,19 @@ NATIVE(functionApply)
         JSValue values[32];
         const std::uint32_t n = a->length;
         for (std::uint32_t i = 0; i < n; ++i) {
-            values[i] = a->at(i).isHole() ? JSValue::undefined() : a->at(i);
-            retain(values[i]);
+            // A hole (or past an end a getter moved) is read through the prototypes, as `Get` does.
+            const JSValue e = a->at(i);
+            if (e.isHole()) {
+                values[i] = getIndex(vm, list, i);
+                if (values[i].isException()) {
+                    for (std::uint32_t k = 0; k < i; ++k)
+                        release(values[k]);
+                    return JSValue::exception();
+                }
+            } else {
+                values[i] = e;
+                retain(values[i]);
+            }
         }
         const JSValue result = vm.call(self, arg(args, argc, 0), values, n);
         for (std::uint32_t i = 0; i < n; ++i)
@@ -1508,6 +1519,25 @@ NATIVE(arrayPushImpl)
         return JSValue::exception();
     if (a->h.flags & cellflags::kNotExtensible)
         return typeError(vm, "Cannot add property, object is not extensible");
+    if (argc && !vm.plainHoles(a)) {
+        // Something above the array has an element: each store is a `Set` that may meet a setter, or an accessor
+        // without one, which throws.
+        Handle keep = Handle::retained(self);
+        const double length = double(a->length);
+        for (std::uint32_t i = 0; i < argc; ++i) {
+            Key k = toPropertyKey(vm, JSValue::boxNumber(length + i));
+            if (!k)
+                return JSValue::exception();
+            const bool ok = setProperty(vm, self, k, args[i], true);
+            detail::decRef(k);
+            if (!ok)
+                return JSValue::exception();
+        }
+        const JSValue n = JSValue::boxNumber(length + argc);
+        if (!setProperty(vm, self, vm.atoms.length, n, true))
+            return JSValue::exception();
+        return n;
+    }
     a->appendAll(vm, args, argc);
     return JSValue::boxNumber(double(a->length));
 }
@@ -1584,7 +1614,7 @@ NATIVE(arrayJoin)
             else if (e.isNumber())
                 total += numberTextLength(e);
             else
-                plain = e.isNullish() || e.isHole();
+                plain = e.isNullish() || (e.isHole() && vm.plainHoles(a));
         }
         if (plain && total <= 0x3FFFFFFFu) {
             if (n == 1 && isString(a->get(0))) {
@@ -1630,10 +1660,15 @@ NATIVE(arrayJoin)
             out += sep;
         if (i >= a->length)
             continue;
-        JSValue e = a->get(i);
-        if (e.isNullish() || e.isHole())
+        Handle e = Handle::retained(a->get(i));
+        if (e.get().isHole()) {
+            e = Handle::adopt(readHole(vm, a, i));
+            if (e.get().isException())
+                return JSValue::exception();
+        }
+        if (e.get().isNullish())
             continue;
-        JSValue s = toStringValue(vm, e);
+        JSValue s = toStringValue(vm, e.get());
         if (s.isException())
             return s;
         out += asString(s)->text();
@@ -1678,6 +1713,31 @@ NATIVE(arraySlice)
     out->appendRange(vm, a, std::uint32_t(from), have);
     if (have < count)
         out->resize(vm, count);
+    if (!out->boxed() || out->packed < count) {
+        // A hole the source has is an element of the result when something above the source has one there (`HasProperty`
+        // and `Get` through its prototypes).
+        bool plain = true, checked = false;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            if (!out->holeAt(i))
+                continue;
+            if (!checked) {
+                checked = true;
+                plain = vm.plainHoles(a);
+            }
+            if (plain)
+                break;
+            Key k = toPropertyKey(vm, JSValue::boxNumber(double(from) + i));
+            if (!k)
+                return JSValue::exception();
+            const bool has = hasProperty(vm, toJSValue(a), k);
+            const JSValue v = has ? getProperty(vm, toJSValue(a), k) : JSValue::undefined();
+            detail::decRef(k);
+            if (v.isException())
+                return JSValue::exception();
+            if (has)
+                out->put(vm, i, v);
+        }
+    }
     return keep.take();
 }
 

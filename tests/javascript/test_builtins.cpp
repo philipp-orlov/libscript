@@ -108,6 +108,28 @@ TEST(aSpreadOrApplyRunInPlaceStillIteratesAsTheProgramSays)
              std::string("1|2|3/1|2|3 p|q|undefined it|undefined|undefined/1|2|3"));
 }
 
+TEST(aHoleIsReadThroughThePrototypesBySpreadIterationJoinSliceAndPush)
+{
+    // A hole of an array is `Get` through its prototypes: a spread, a literal spread, for-of, apply, join, slice and the
+    // stores of push meet an element (or an accessor) the prototypes gain once the loop is hot, as the language says.
+    // The expected text is what V8 prints.
+    CHECK_EQ(run("function f() { var s = ''; for (var i = 0; i < arguments.length; i++) s += arguments[i] + ','; return s; }"
+                 "function run(h) { var r = f(...h) + '|' + [...h].join(':') + '|' + h.join('-') + '|';"
+                 "  for (var x of h) r += x + ',';"
+                 "  var q = []; try { q.push(1, 2, 3); r += 'n' + q.length; } catch (e) { r += e.constructor.name; }"
+                 "  return r + '|' + h.slice(0).hasOwnProperty(1) + '|' + f.apply(null, h); }"
+                 "var out = [];"
+                 "for (var k = 0; k < 6000; k++) {"
+                 "  if (k === 3000) { Object.prototype[1] = 'P';"
+                 "    Object.defineProperty(Array.prototype, 2, { get: function () { return 'G'; }, configurable: true }); }"
+                 "  var r = run([1, , , 4]); if (out[out.length - 1] !== r) out.push(r); }"
+                 "delete Object.prototype[1]; delete Array.prototype[2]; out.push(run([1, , 3]));"
+                 "out.join(' ')"),
+             std::string("1,undefined,undefined,4,|1:::4|1---4|1,undefined,undefined,4,n3|false|1,undefined,undefined,4, "
+                         "1,P,G,4,|1:P:G:4|1-P-G-4|1,P,G,4,TypeError|true|1,P,G,4, "
+                         "1,undefined,3,|1::3|1--3|1,undefined,3,n3|false|1,undefined,3,"));
+}
+
 TEST(numberAndMath)
 {
     CHECK_EQ(run("(1234.5678).toFixed(2)"), std::string("1234.57"));

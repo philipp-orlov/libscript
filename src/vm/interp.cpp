@@ -1351,6 +1351,18 @@ JSValue spreadSource(VM& vm, JSValue src)
     return ok ? out.take() : JSValue::exception();
 }
 
+/// Whether one of the first `n` elements of `list` is a hole: a spread reads it through the prototypes (`Get`), which may
+/// run a getter, so the copy into the window (`spreadOverWindow`) leaves such a list to the iteration.
+bool spreadHoles(const JSArray* list, std::uint32_t n) noexcept
+{
+    if (list->boxed() && list->packed >= n)
+        return false;
+    for (std::uint32_t i = 0; i < n; ++i)
+        if (list->holeAt(i))
+            return true;
+    return false;
+}
+
 /// The elements of `list` (holes as undefined) over the registers from `window` on, where the list itself is the first of them.
 void spreadOverWindow(VM& vm, JSValue* window, JSArray* list, std::uint32_t n)
 {
@@ -3482,9 +3494,16 @@ L_IterRest: {
     if (isArray(src)) {
         auto* a = static_cast<JSArray*>(asObject(src));
         for (; std::uint32_t(index) < a->length; ++index) {
-            const JSValue e = a->get(index);
-            retain(e);
-            out->append(vm, e.isHole() ? JSValue::undefined() : e);
+            JSValue e = a->get(index);
+            if (e.isHole()) {
+                fr->pc = pc;
+                e = bi::readHole(vm, a, std::uint32_t(index));
+                if (e.isException())
+                    FAIL();
+            } else {
+                retain(e);
+            }
+            out->append(vm, e);
         }
     } else {
         StringCell* s = asString(src);
@@ -3824,7 +3843,8 @@ L_SuperSpread: {
     // The arguments are in an array in the register after `this`: spread them over the window. (Count 1: what the register
     // holds is the source of `f(...src)`, made into that array here unless it is a plain array.)
     const std::uint32_t at = ins->b;
-    if ((ins->c & 1) && !arrayIterationIntact(vm, R[at + 2])) {
+    if ((ins->c & 1) && (!arrayIterationIntact(vm, R[at + 2]) ||
+                         spreadHoles(static_cast<JSArray*>(asObject(R[at + 2])), static_cast<JSArray*>(asObject(R[at + 2]))->length))) {
         fr->pc = pc;
         const JSValue made = spreadSource(vm, R[at + 2]);
         if (made.isException())
@@ -4135,8 +4155,15 @@ L_IterNext: {
     if (isArray(src)) {
         auto* a = static_cast<JSArray*>(asObject(src));
         done = std::uint32_t(index) >= a->length;
-        if (!done && !a->holeAt(index))
+        if (!done && !a->holeAt(index)) {
             out = a->get(index);
+        } else if (!done) {
+            fr->pc = pc;
+            out = bi::readHole(vm, a, std::uint32_t(index));
+            if (out.isException())
+                FAIL();
+            owned = true;
+        }
     } else {
         StringCell* s = asString(src);
         done = std::uint32_t(index) >= s->length;
@@ -5318,6 +5345,8 @@ std::int64_t jitSpreadArgs(VM& vm, std::uint32_t index)
         return -1;  // (the interpreter iterates the source)
     auto* list = static_cast<JSArray*>(asObject(R[at + 2]));
     const std::uint32_t n = list->length;
+    if (spreadHoles(list, n))
+        return -1;
     JSValue* window = R + at + 2;
     if (window + n + 8 > vm.stackEnd || n > (1u << 20) || !isFunction(R[at]))
         return -1;
@@ -5365,6 +5394,8 @@ int jitCallSpread(VM& vm, std::uint32_t index)
         return 2;  // (the interpreter iterates the source)
     auto* list = static_cast<JSArray*>(asObject(R[at + 2]));
     const std::uint32_t n = list->length;
+    if (spreadHoles(list, n))
+        return 2;
     JSValue* window = R + at + 2;
     if (window + n + 8 > vm.stackEnd || n > (1u << 20))
         return 2;
@@ -5507,8 +5538,14 @@ int jitIterNext(VM& vm, std::uint32_t index)
     if (isArray(src)) {
         auto* a = static_cast<JSArray*>(asObject(src));
         done = std::uint32_t(at) >= a->length;
-        if (!done && !a->holeAt(at))
+        if (!done && !a->holeAt(at)) {
             out = a->get(at);
+        } else if (!done) {
+            out = bi::readHole(vm, a, std::uint32_t(at));
+            if (out.isException())
+                return 0;
+            owned = true;
+        }
     } else {
         StringCell* s = asString(src);
         done = std::uint32_t(at) >= s->length;

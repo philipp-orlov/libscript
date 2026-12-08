@@ -175,6 +175,29 @@ std::vector<CodeBlock*> viaCallee(VM& vm, const CodeBlock& c, std::uint32_t at)
     return out;
 }
 
+/// The script function a read at `at` (a `GetProp` and its cache word) calls: the one getter its cache has found, on a
+/// prototype while the chain to it is as it was (`getterIs` tests the same), into `fn`; with the block it runs.
+CodeBlock* getterAt(const CodeBlock& c, std::uint32_t at, JSValue* fn)
+{
+    const std::uint16_t id = c.code[at + 1].a;
+    if (id == kNoCache || id >= c.caches.size())
+        return nullptr;
+    const InlineCache& ic = c.caches[id];
+    if (ic.shape || !ic.pad || ic.pad > c.poly.size() || c.poly[ic.pad - 1].n != 1)
+        return nullptr;
+    const PolyEntry& e = c.poly[ic.pad - 1].e[0];
+    if (e.kind != PolyEntry::ProtoAccessor || !e.validity || !e.validity->valid || !e.holder)
+        return nullptr;
+    const JSValue getter = reinterpret_cast<const GetterSetter*>(e.holder->slotAt(e.index)[0].asCell())->getter;
+    if (!isFunction(getter))
+        return nullptr;
+    auto* f = static_cast<JSFunction*>(asObject(getter));
+    if ((f->flags & JSFunction::kNative) || !f->code)
+        return nullptr;
+    *fn = getter;
+    return f->code;
+}
+
 /// The instruction before `at` that writes register `reg`, or -1.
 std::int64_t writerBefore(const CodeBlock& c, std::uint32_t at, unsigned reg)
 {
@@ -242,6 +265,10 @@ std::uint64_t callbackGiven(VM& vm, const CodeBlock& c, std::uint32_t at)
 CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
 {
     const std::uint32_t n = std::uint32_t(c->code.size());
+    // (A block with no call has no call profile yet; its reads of getters may still be taken in. Compiled code holds the
+    // address of a profile only once it is made, so making it now moves nothing.)
+    if (n && c->callProf.empty() && ssaTierMode() >= 2)
+        c->callProf.assign(n, 0);
     if (!n || c->callProf.size() != n || c->prof.empty() || c->lines.size() != n || !c->evalScopes.empty() ||
         c->inlinedFrom || c->mergedFrom || c->inlineSites.empty() == deeper)
         return nullptr;
@@ -265,6 +292,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         /// The arguments come from a list (`JNotArgs` tests it, then the callee's parameters are its elements): 1 `f(...list)`
         /// (a `CallSpread`), 2 `f.apply(that, list)` (as `viaCall`, with `apply` the call's callee).
         std::uint8_t list = 0;
+        /// `o.name` whose cache has found one inherited getter, the script function `getterFn`: `JNotGetter` tests it,
+        /// `this` is the receiver.
+        bool getter = false;
+        JSValue getterFn = JSValue::undefined();
     };
     std::vector<Site> sites;
     std::uint32_t added = 0, addedTiny = 0;
@@ -296,6 +327,23 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
     }
     for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j)) {
         const Ins& in = c->code[j];
+        // `o.name` of a getter the site's cache has found on a prototype: its body run in place behind a test of the receiver.
+        if (ssaTier && !deeper && in.opcode() == Op::GetProp && j + 1 < n && c->code[j + 1].opcode() == Op::Cache) {
+            JSValue fn = JSValue::undefined();
+            CodeBlock* C = getterAt(*c, j, &fn);
+            const std::uint32_t cost = C ? std::uint32_t(C->code.size()) + C->nregs + 6 : 0;
+            if (C && C != c && mergeable(C, 0)) {
+                if (tiny(C) ? sites.size() < kMergeMaxTinySites && addedTiny + cost <= kMergeMaxTinyAdded
+                            : normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
+                    (tiny(C) ? addedTiny : added) += cost;
+                    normal += tiny(C) ? 0 : 1;
+                    sites.push_back(Site{j, C});
+                    sites.back().getter = true;
+                    sites.back().getterFn = fn;
+                }
+            }
+            continue;
+        }
         // `f(...list)`: the source itself (count 1) or an array the code made (count 0) in the register after `this`.
         const bool spread = ssaTier && in.opcode() == Op::CallSpread && in.c <= 1;
         if ((in.opcode() != Op::Call && !spread) || in.a > in.b)
@@ -592,7 +640,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         };
         for (std::size_t s = 0; s < sites.size(); ++s) {
             const std::uint32_t k = sites[s].at;
-            if (literals.count(k) || !sites[s].native.isUndefined() || sites[s].viaCall || sites[s].list)
+            if (literals.count(k) || !sites[s].native.isUndefined() || sites[s].viaCall || sites[s].list || sites[s].getter)
                 continue;
             const Ins& call = c->code[k];
             const std::size_t pos = std::size_t(std::lower_bound(starts.begin(), starts.end(), k) - starts.begin());
@@ -655,7 +703,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             for (; site != sites.end() && site->at == k; ++site) {
                 CodeBlock* C = site->callee;
                 const unsigned via = site->viaCall || site->list == 2 ? 1u : 0u;
-                const unsigned inner = in.b + 1u + via, argc = site->list ? C->nparams : in.c - via;
+                // (A getter's frame goes past the caller's registers, the receiver as its `this` in its first.)
+                const unsigned inner = site->getter ? c->nregs : in.b + 1u + via;
+                const unsigned argc = site->getter ? 0u : site->list ? C->nparams : in.c - via;
                 // (A list is held in the two registers past the callee's while its elements are taken, with their index.)
                 const unsigned past = site->list ? 2u : 0u;
                 d->nregs = std::max<std::uint32_t>(d->nregs, inner + C->nregs + 1 + past);
@@ -673,7 +723,20 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     d->consts.push_back(native);
                     d->code[std::size_t(guardCall)].b = std::uint16_t(d->consts.size() - 1);
                 }
-                const std::uint32_t guard = put(Ins::make(Op::JNotCode, std::uint16_t(in.b + via), std::uint16_t(0), 0), line, *c, k);
+                std::uint32_t guard;
+                if (site->getter) {
+                    // The receiver of the one shape, the chain and the getter as the read's cache found them; that cache
+                    // (a copy) next to the test.
+                    guard = put(Ins::make(Op::JNotGetter, in.b, std::uint16_t(0), 0), line, *c, n);
+                    retain(site->getterFn);
+                    d->consts.push_back(site->getterFn);
+                    d->code[guard].b = std::uint16_t(d->consts.size() - 1);
+                    if (d->consts.size() > 0xFFFF)
+                        tooFar = true;
+                    put(Ins::make(Op::Cache, putCache(*c, c->code[k + 1].a)), line, *c, n);
+                    put(Ins::make(Op::Mov, std::uint16_t(inner), in.b), line, *c, n);
+                } else {
+                guard = put(Ins::make(Op::JNotCode, std::uint16_t(in.b + via), std::uint16_t(0), 0), line, *c, k);
                 {
                     JSValue what = JSValue::int32(std::int32_t(C->uid));
                     for (std::uint32_t m = 0; m < C->code.size(); m = opt::nextOf(*C, m))
@@ -686,6 +749,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     d->code[guard].b = std::uint16_t(d->consts.size() - 1);
                     if (d->consts.size() > 0xFFFF)
                         tooFar = true;
+                }
                 }
                 // The list (in the first parameter's register): of the length the callee takes, then each element in its
                 // parameter's register, read as `list[k]` is. (These instructions have no profile of their own yet.)

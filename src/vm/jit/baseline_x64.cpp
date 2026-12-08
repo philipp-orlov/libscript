@@ -3683,6 +3683,43 @@ private:
             a_.jcc(CNE, no);
         }
     }
+    /// `JNotGetter`'s test of v at instruction `i` (`getterIs`), its cache word next: to `no` when it fails. The holder,
+    /// the slot and the validity are the cache's, read now; a cache that holds anything else always fails. rax and rdx are
+    /// lost.
+    void getterTest(Reg v, std::uint32_t i, Label& no)
+    {
+        const Ins& in = code_->code[i];
+        const std::uint16_t id = i + 1 < code_->code.size() ? code_->code[i + 1].a : kNoCache;
+        const InlineCache* ic = id != kNoCache && id < code_->caches.size() ? &code_->caches[id] : nullptr;
+        const PolyEntry* e = ic && !ic->shape && ic->pad && ic->pad <= code_->poly.size() && code_->poly[ic->pad - 1].n == 1
+                                 ? &code_->poly[ic->pad - 1].e[0]
+                                 : nullptr;
+        if (!e || e->kind != PolyEntry::ProtoAccessor || !e->validity || !e->validity->valid || !e->holder) {
+            a_.jmp(no);
+            return;
+        }
+        a_.test(v, R15);
+        a_.jcc(CNE, no);
+        a_.cmpI32(mem(v, 0), std::int32_t(e->shape));
+        a_.jcc(CNE, no);
+        hold(e->validity);
+        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(e->validity));
+        a_.cmpI32(mem(RDX, kValidityValid), 0);
+        a_.jcc(CE, no);
+        // The holder's slot (its inline slots are as many as it was made with), its accessor pair, the getter.
+        const std::uint32_t inl = e->holder->h.aux;
+        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(e->holder));
+        if (e->index < inl) {
+            a_.mov(RAX, mem(RDX, kObjInline + std::int32_t(8 * e->index)));
+        } else {
+            a_.mov(RDX, mem(RDX, kObjSlots));
+            a_.mov(RAX, mem(RDX, std::int32_t(8 * (e->index - inl))));
+        }
+        a_.mov(RAX, mem(RAX, kGsGetter));
+        a_.movImm(RDX, code_->consts[in.b].bits);
+        a_.cmp(RAX, RDX);
+        a_.jcc(CNE, no);
+    }
     void needArray(Reg v, Label& bad)
     {
         needObject(v, bad);
@@ -5290,7 +5327,7 @@ void Baseline::emit(std::uint32_t i)
         compare(i, in);
         return;
     case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
-    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs:
+    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter:
     case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
     case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe:
     case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI:
@@ -6479,6 +6516,17 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
             a_.mov(RAX, R(self));
             needObject(RAX, no);
         }
+        a_.jmp(yes);
+        a_.bind(no);
+        go(i, target);
+        a_.bind(yes);
+        return;
+    }
+    case Op::JNotGetter: {
+        const std::uint32_t target = i + 1 + std::uint32_t(std::int32_t(in.jump16()));
+        Label no, yes;
+        a_.mov(RAX, R(in.a));
+        getterTest(RAX, i, no);
         a_.jmp(yes);
         a_.bind(no);
         go(i, target);

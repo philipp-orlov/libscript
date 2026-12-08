@@ -800,6 +800,23 @@ bool learnPoly(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, Key key)
 
 /// A read through the site's `PolyCache`: 1 with the value owned in `*out`, 0 when no entry applies, -1 on an exception (a getter
 /// threw).
+bool getterIs(const CodeBlock* code, std::uint16_t cacheId, JSValue v, JSValue want) noexcept
+{
+    if (cacheId == kNoCache || cacheId >= code->caches.size() || !isObject(v))
+        return false;
+    const InlineCache& ic = code->caches[cacheId];
+    if (ic.shape || !ic.pad || ic.pad > code->poly.size())
+        return false;
+    const PolyCache& pc = code->poly[ic.pad - 1];
+    if (pc.n != 1)
+        return false;
+    const PolyEntry& e = pc.e[0];
+    if (e.kind != PolyEntry::ProtoAccessor || !e.validity || !e.validity->valid || !e.holder || e.shape != asObject(v)->h.shape)
+        return false;
+    const JSValue slot = e.holder->slotAt(e.index)[0];
+    return reinterpret_cast<const GetterSetter*>(slot.asCell())->getter.bits == want.bits;
+}
+
 int readPoly(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, JSValue base, JSValue* out)
 {
     if (!ic.pad)
@@ -2370,6 +2387,12 @@ L_JNotPromise:
 L_JNotBuiltin:
     if (R[ins->a].bits != vm.builtinFor(ins->b).bits)
         pc += ins->jump16();
+    NEXT();
+L_JNotGetter:
+    if (!getterIs(code, pc->a, R[ins->a], K[ins->b]))
+        pc += ins->jump16();
+    else
+        ++pc;
     NEXT();
 L_JNotArgs:
     if (!argsListIs(vm, R[ins->a], ins->b))

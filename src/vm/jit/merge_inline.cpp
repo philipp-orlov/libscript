@@ -467,6 +467,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         const bool via = isFunction(callNative) && in.c >= 1 && targets && targets->viaCall;
         const bool apply = !via && isFunction(applyNative) && in.c == 2 && targets && targets->viaApply;
         const std::uint8_t list = spread ? 1 : apply ? 2 : 0;
+        // A bound function was called here: the profile names its target, which a guard on the code of the function at the
+        // site never finds (and whose copy would lack the bound arguments). The call's own bound path runs it.
+        if (!via && !apply && targets && targets->viaBound)
+            continue;
         if (!c->callProf[j] && !via && !apply) {
             // No script callee seen: a native array method that calls back, whose loop in JavaScript is run in place.
             JSValue native = JSValue::undefined();

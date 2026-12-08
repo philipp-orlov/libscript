@@ -2371,6 +2371,10 @@ L_JNotBuiltin:
     if (R[ins->a].bits != vm.builtinFor(ins->b).bits)
         pc += ins->jump16();
     NEXT();
+L_JNotArgs:
+    if (!argsListIs(vm, R[ins->a], ins->b))
+        pc += ins->jump16();
+    NEXT();
 L_PromiseNew: {
     JSValue made[3];
     bi::promiseNewInPlace(vm, made, ins->b);

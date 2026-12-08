@@ -204,6 +204,10 @@ OP(PromiseNew, "RN-")
 OP(PromiseSettle, "RRN")
 // JNotBuiltin jumps when the register is not the built-in function b names (0: `Promise.withResolvers`, as made).
 OP(JNotBuiltin, "RNJ")
+// JNotArgs jumps unless the register holds a plain array of exactly b & 0x7FFF elements, of the shape arrays start with,
+// whose iteration is as made when bit 15 of b asks for it: the list of a spread call or of `apply` that a function run in
+// place takes its arguments from (`mergeInline`). It may jump when it cannot tell cheaply: the call the long way follows.
+OP(JNotArgs, "RNJ")
 // IterNextPair a it ->slow: the next value of a native iterator of `[key, value]` pairs (a Map's entries, an array's), its
 // two elements in a and a+1 with no pair made; done, a hole in a. Any other iterator, or arrays that do not iterate as made
 // (the pair would be iterated to take it apart): to slow, with nothing done (`for (const [k, v] of x)`).

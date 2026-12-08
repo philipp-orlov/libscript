@@ -444,6 +444,19 @@ bool arrayIterationIntact(VM& vm, JSValue v)
     return arrayIterationProtosIntact(vm);
 }
 
+bool argsListIs(VM& vm, JSValue v, std::uint32_t want)
+{
+    if (!vm.arrayRootShape)
+        vm.arrayRootShape = vm.rootShapeFor(vm.protos.array, 0)->id;
+    if (!isObject(v))
+        return false;
+    JSObject* o = asObject(v);
+    if (o->cls() != ObjClass::Array || o->h.shape != vm.arrayRootShape ||
+        static_cast<JSArray*>(o)->length != (want & 0x7FFFu))
+        return false;
+    return !(want & 0x8000u) || arrayIterationProtosIntact(vm);
+}
+
 bool arrayIterationProtosIntact(VM& vm)
 {
     if (vm.arrayIterationEpoch == vm.globalEpoch)

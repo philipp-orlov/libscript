@@ -909,6 +909,7 @@ struct VM : EngineRuntime
     JSValue promiseCtor = JSValue::undefined();  ///< the Promise constructor as made
     JSValue arrayConstructor = JSValue::undefined();    ///< the Array constructor as made
     FastNative functionCallNative = nullptr;  ///< `Function.prototype.call`'s (`unwrapCall`)
+    FastNative functionApplyNative = nullptr;  ///< `Function.prototype.apply`'s (`CodeBlock::CallTargets::viaApply`)
     /// What `RegExp.$1`, `RegExp.lastMatch` and the like read: the last successful match of a RegExp made by the constructor.
     JSValue legacyInput = JSValue::undefined();  ///< counted
     std::int32_t legacyBounds[20] = {};

@@ -14,6 +14,7 @@
 #include "script/internal/vm/census.hpp"
 #include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/object.hpp"
+#include "script/internal/vm/operators.hpp"
 #include "script/internal/vm/vm.hpp"
 
 #include <algorithm>
@@ -48,6 +49,7 @@ std::unordered_set<std::uint64_t>& refusedNoted()
 }
 #endif
 constexpr std::uint32_t kMergeLarge = 1000;
+constexpr std::uint32_t kMergeMaxListed = 8;  ///< parameters of a callee run in place of `f(...list)` or `f.apply(t, list)`
 
 /// The instructions a callee run in place may hold: none looks at the frame beyond its registers (the closures and the home
 /// object are the callee's own, which the copy has no way to name; `needsSelf` has those that take the function itself).
@@ -260,6 +262,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         /// `f.call(that, ...)`: the call's callee is `Function.prototype.call` (the guard's first test), the register after it
         /// holds the function run in place, and its window starts one register later.
         bool viaCall = false;
+        /// The arguments come from a list (`JNotArgs` tests it, then the callee's parameters are its elements): 1 `f(...list)`
+        /// (a `CallSpread`), 2 `f.apply(that, list)` (as `viaCall`, with `apply` the call's callee).
+        std::uint8_t list = 0;
     };
     std::vector<Site> sites;
     std::uint32_t added = 0, addedTiny = 0;
@@ -277,14 +282,34 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 callNative = *slot;
         }
     }
+    // `Function.prototype.apply` as made, for the `f.apply(that, list)` sites; and the shape a list must have made now
+    // (`argsListIs`), which the compiled test reads as a constant.
+    JSValue applyNative = JSValue::undefined();
+    if (ssaTier && vm.protos.function) {
+        const JSValue* slot = vm.protos.function->findOwn(vm, vm.ctx.intern(StringView(u"apply")));
+        if (slot && isFunction(*slot)) {
+            auto* f = static_cast<JSFunction*>(asObject(*slot));
+            if ((f->flags & JSFunction::kNative) && f->rare() && f->rare()->native == vm.functionApplyNative)
+                applyNative = *slot;
+        }
+        argsListIs(vm, JSValue::undefined(), 0);
+    }
     for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j)) {
         const Ins& in = c->code[j];
-        if (in.opcode() != Op::Call || in.a > in.b)
+        // `f(...list)`: the source itself (count 1) or an array the code made (count 0) in the register after `this`.
+        const bool spread = ssaTier && in.opcode() == Op::CallSpread && in.c <= 1;
+        if ((in.opcode() != Op::Call && !spread) || in.a > in.b)
             continue;
-        // The long way met `f.call(...)` of a script function here: the function `call` ran.
-        const bool via = isFunction(callNative) && in.c >= 1 && j < c->callTargetAt.size() && c->callTargetAt[j] &&
-                         c->callTargets[c->callTargetAt[j] - 1].viaCall;
-        if (!c->callProf[j] && !via) {
+        if (spread && !c->callProf[j])
+            continue;
+        const CodeBlock::CallTargets* targets =
+            !spread && j < c->callTargetAt.size() && c->callTargetAt[j] ? &c->callTargets[c->callTargetAt[j] - 1] : nullptr;
+        // The long way met `f.call(...)` of a script function here: the function `call` ran. Or `f.apply(that, list)` with a
+        // plain array: the function `apply` ran.
+        const bool via = isFunction(callNative) && in.c >= 1 && targets && targets->viaCall;
+        const bool apply = !via && isFunction(applyNative) && in.c == 2 && targets && targets->viaApply;
+        const std::uint8_t list = spread ? 1 : apply ? 2 : 0;
+        if (!c->callProf[j] && !via && !apply) {
             // No script callee seen: a native array method that calls back, whose loop in JavaScript is run in place.
             JSValue native = JSValue::undefined();
             CodeBlock* C = ssaTier && !deeper ? arrayLoopAt(vm, *c, j, &native) : nullptr;
@@ -301,8 +326,11 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         if (deeper)
             for (const InlineSite& s : c->inlineSites)
                 inEngineLoop = inEngineLoop || (j >= s.start && j < s.end && s.callee && (s.callee->flags & CodeBlock::kBuiltin));
-        for (CodeBlock* C : via ? viaCallee(vm, *c, j) : calleesAt(vm, *c, j)) {
-            if (C == c || !mergeable(C, in.c - (via ? 1u : 0u), inEngineLoop)) {
+        for (CodeBlock* C : via || apply ? viaCallee(vm, *c, j) : calleesAt(vm, *c, j)) {
+            // (A list's length is tested against the callee's parameters: a few, each an element.)
+            if (list && (C->nparams > kMergeMaxListed || inEngineLoop))
+                continue;
+            if (C == c || !mergeable(C, list ? C->nparams : in.c - (via ? 1u : 0u), inEngineLoop)) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
                 // The audit of callees too large to run in place (docs/jit.md, "Inlining"): each named once.
                 if (C != c && runSize(C) > kMergeMaxCallee && std::getenv("T2INL") && refusedNoted().insert(C->uid).second) {
@@ -347,6 +375,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 addedTiny += cost;
                 sites.push_back(Site{j, C});
                 sites.back().viaCall = via;
+                sites.back().list = list;
                 continue;
             }
             if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded)
@@ -355,6 +384,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             ++normal;
             sites.push_back(Site{j, C});
             sites.back().viaCall = via;
+            sites.back().list = list;
         }
     }
     // A large function is not copied, compiled again and warmed up again for little.
@@ -562,7 +592,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         };
         for (std::size_t s = 0; s < sites.size(); ++s) {
             const std::uint32_t k = sites[s].at;
-            if (literals.count(k) || !sites[s].native.isUndefined() || sites[s].viaCall)
+            if (literals.count(k) || !sites[s].native.isUndefined() || sites[s].viaCall || sites[s].list)
                 continue;
             const Ins& call = c->code[k];
             const std::size_t pos = std::size_t(std::lower_bound(starts.begin(), starts.end(), k) - starts.begin());
@@ -624,10 +654,12 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             const std::uint32_t testNext = tested ? opt::nextOf(*c, testAt) : 0;
             for (; site != sites.end() && site->at == k; ++site) {
                 CodeBlock* C = site->callee;
-                const unsigned via = site->viaCall ? 1u : 0u;
-                const unsigned inner = in.b + 1u + via, argc = in.c - via;
-                d->nregs = std::max<std::uint32_t>(d->nregs, inner + C->nregs + 1);
-                if (inner + C->nregs + 1 > 0xFFF0)
+                const unsigned via = site->viaCall || site->list == 2 ? 1u : 0u;
+                const unsigned inner = in.b + 1u + via, argc = site->list ? C->nparams : in.c - via;
+                // (A list is held in the two registers past the callee's while its elements are taken, with their index.)
+                const unsigned past = site->list ? 2u : 0u;
+                d->nregs = std::max<std::uint32_t>(d->nregs, inner + C->nregs + 1 + past);
+                if (inner + C->nregs + 1 + past > 0xFFF0)
                     tooFar = true;
                 SCRIPT_VM_CENSUS(MergedSites);
                 std::vector<bool> reached;
@@ -635,9 +667,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 // `f.call(...)`: first that the callee is `call` itself (on a function: the register after it).
                 std::int64_t guardCall = -1;
                 if (via) {
+                    const JSValue native = site->list == 2 ? applyNative : callNative;
                     guardCall = put(Ins::make(Op::JNotCode, in.b, std::uint16_t(0), 0), line, *c, k);
-                    retain(callNative);
-                    d->consts.push_back(callNative);
+                    retain(native);
+                    d->consts.push_back(native);
                     d->code[std::size_t(guardCall)].b = std::uint16_t(d->consts.size() - 1);
                 }
                 const std::uint32_t guard = put(Ins::make(Op::JNotCode, std::uint16_t(in.b + via), std::uint16_t(0), 0), line, *c, k);
@@ -653,6 +686,21 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     d->code[guard].b = std::uint16_t(d->consts.size() - 1);
                     if (d->consts.size() > 0xFFFF)
                         tooFar = true;
+                }
+                // The list (in the first parameter's register): of the length the callee takes, then each element in its
+                // parameter's register, read as `list[k]` is. (These instructions have no profile of their own yet.)
+                std::int64_t guardList = -1;
+                if (site->list) {
+                    const auto list = std::uint16_t(inner + 1), held = std::uint16_t(inner + C->nregs), at = std::uint16_t(held + 1);
+                    const std::uint16_t want = std::uint16_t(argc | (site->list == 1 && (in.c & 1) ? 0x8000u : 0u));
+                    guardList = put(Ins::make(Op::JNotArgs, list, want, 0), line, *c, n);
+                    put(Ins::make(Op::Mov, held, list), line, *c, n);
+                    for (unsigned p = 0; p < argc; ++p) {
+                        put(Ins::make(Op::LoadInt, at, std::uint16_t(p)), line, *c, n);
+                        put(Ins::make(Op::GetElem, std::uint16_t(inner + 1 + p), held, at), line, *c, n);
+                    }
+                    put(Ins::make(Op::LoadUndef, held), line, *c, n);
+                    put(Ins::make(Op::LoadUndef, at), line, *c, n);
                 }
                 for (unsigned p = argc; p < C->nparams; ++p)
                     put(Ins::make(Op::LoadUndef, std::uint16_t(inner + 1 + p)), line, *c, k);
@@ -835,12 +883,15 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 }
                 // The guard's miss goes to the next one's, or to the call the long way, which falls through to what follows.
                 if (!fits16(guard, std::uint32_t(d->code.size())) ||
-                    (guardCall >= 0 && !fits16(std::uint32_t(guardCall), std::uint32_t(d->code.size()))))
+                    (guardCall >= 0 && !fits16(std::uint32_t(guardCall), std::uint32_t(d->code.size()))) ||
+                    (guardList >= 0 && !fits16(std::uint32_t(guardList), std::uint32_t(d->code.size()))))
                     tooFar = true;
                 else {
                     jumpTo(guard, std::uint32_t(d->code.size()));
                     if (guardCall >= 0)
                         jumpTo(std::uint32_t(guardCall), std::uint32_t(d->code.size()));
+                    if (guardList >= 0)
+                        jumpTo(std::uint32_t(guardList), std::uint32_t(d->code.size()));
                 }
             }
             if (const auto literal = literals.find(k); literal != literals.end()) {

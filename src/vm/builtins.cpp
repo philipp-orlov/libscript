@@ -1126,6 +1126,33 @@ NATIVE(functionCall)
     return vm.call(self, arg(args, argc, 0), argc > 1 ? args + 1 : nullptr, argc > 1 ? argc - 1 : 0);
 }
 
+/// `f.apply(that, list)` of the script function `self` made by the `Call` the frame on top stopped at: the function it ran,
+/// in that call's profile (`CodeBlock::CallTargets::viaApply`), for the merging inliner to run in place.
+void noteApplied(VM& vm, JSValue self) noexcept
+{
+    if (vm.frameTop <= vm.frameBase)
+        return;
+    const Frame& fr = vm.frameTop[-1];
+    CodeBlock* code = fr.code;
+    if (!code || !fr.pc || fr.pc <= code->code.data() || fr.pc > code->code.data() + code->code.size())
+        return;
+    const std::uint32_t index = std::uint32_t(fr.pc - code->code.data()) - 1;
+    const Ins& in = code->code[index];
+    if (in.opcode() != Op::Call || in.c < 2 || index >= code->callTargetAt.size() || !code->callTargetAt[index])
+        return;
+    // (Its callee `apply` itself, on this function: not one a native made from further in.)
+    const JSValue callee = fr.R[in.b];
+    if (fr.R[in.b + 1].bits != self.bits || !isFunction(callee))
+        return;
+    auto* applyFn = static_cast<JSFunction*>(asObject(callee));
+    if (!(applyFn->flags & JSFunction::kNative) || !applyFn->rare() || applyFn->rare()->native != vm.functionApplyNative)
+        return;
+    CodeBlock::CallTargets& t = code->callTargets[code->callTargetAt[index] - 1];
+    const std::uint64_t uid = static_cast<JSFunction*>(asObject(self))->code->uid;
+    t.viaApply = 1;
+    t.viaUid = t.viaUid == 0 || t.viaUid == uid ? uid : ~std::uint64_t(0);
+}
+
 NATIVE(functionApply)
 {
     UNUSED();
@@ -1137,8 +1164,10 @@ NATIVE(functionApply)
         bool holes = false;
         for (std::uint32_t i = 0; i < a->length && !holes; ++i)
             holes = a->holeAt(i);
-        if (!holes)
+        if (!holes) {
+            noteApplied(vm, self);
             return vm.call(self, arg(args, argc, 0), a->vals(), a->length);
+        }
     }
     if (hasElems(list) && static_cast<JSArray*>(asObject(list))->length <= 32) {
         // Up to 32 arguments (`hasOwnProperty.apply(o, [k])`, `Math.max.apply(null, row)`): counted here for the call,
@@ -4898,6 +4927,7 @@ void VM::installBuiltins()
     method(*this, objectProto, "isPrototypeOf", isPrototypeOf, 1);
     method(*this, functionProto, "call", functionCall, 1);
     functionCallNative = functionCall;
+    functionApplyNative = functionApply;
     method(*this, functionProto, "apply", functionApply, 2);
     method(*this, functionProto, "toString", functionToString, 0);
     method(*this, functionProto, "bind", functionBind, 1);

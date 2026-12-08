@@ -96,6 +96,9 @@ std::string describe(VM& vm, JSValue v);
 bool arrayIterationIntact(VM& vm, JSValue v);
 /// Whether a plain array iterates as made: `Array.prototype[Symbol.iterator]` and the array iterator's `next` as they were.
 bool arrayIterationProtosIntact(VM& vm);
+/// What `JNotArgs` tests: `v` is a plain array of `want & 0x7FFF` elements, of the shape arrays start with, and (bit 15) its
+/// iteration is as made. The array root shape is set on the first test.
+bool argsListIs(VM& vm, JSValue v, std::uint32_t want);
 /// Make `o` the wrapper object of the primitive `v` (which it counts), of class `cls`.
 void wrapPrimitive(VM& vm, JSObject* o, ObjClass cls, JSValue v);
 /// BigInt arithmetic; both operands are BigInts. Owned results, or the exception sentinel.

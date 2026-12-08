@@ -91,6 +91,23 @@ TEST(stringIndexOfAgreesWithASearchPlaceByPlace)
              std::string("0"));
 }
 
+TEST(aSpreadOrApplyRunInPlaceStillIteratesAsTheProgramSays)
+{
+    // `f(...list)` and `f.apply(null, list)` of a hot function run its body in place behind a test of the list: a replaced
+    // array iterator is used by the spread while it is there (and not by `apply`), and an array-like goes the long way.
+    CHECK_EQ(run("function add3(a, b, c) { return a + '|' + b + '|' + c; }"
+                 "const out = []; const l = [1, 2, 3];"
+                 "for (let i = 0; i < 6000; i++) {"
+                 "  const r = add3(...l) + '/' + add3.apply(null, l);"
+                 "  if (i == 3000) { globalThis.saved = Array.prototype[Symbol.iterator];"
+                 "    Array.prototype[Symbol.iterator] = function () { let d = 0; return { next: () => ({ value: 'it', done: d++ > 0 }) }; }; }"
+                 "  if (i == 3100) Array.prototype[Symbol.iterator] = globalThis.saved;"
+                 "  if (i % 50 == 0 || i == 3001) out.push(r);"
+                 "  if (i % 1000 == 0) out.push(add3.apply(null, { length: 2, 0: 'p', 1: 'q' })); }"
+                 "[...new Set(out)].join(' ')"),
+             std::string("1|2|3/1|2|3 p|q|undefined it|undefined|undefined/1|2|3"));
+}
+
 TEST(numberAndMath)
 {
     CHECK_EQ(run("(1234.5678).toFixed(2)"), std::string("1234.57"));

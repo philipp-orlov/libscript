@@ -1697,6 +1697,7 @@ constexpr std::int32_t kVmStackInit = std::int32_t(offsetof(VM, stackInit));
 constexpr std::int32_t kVmFrameCapacity = std::int32_t(offsetof(VM, frameCapacity));
 constexpr std::int32_t kVmFrameBase = std::int32_t(offsetof(VM, frameBase));
 constexpr std::int32_t kVmGlobalEpoch = std::int32_t(offsetof(VM, globalEpoch));
+constexpr std::int32_t kVmArrayIterEpoch = std::int32_t(offsetof(VM, arrayIterationEpoch));
 constexpr std::int32_t kVmStackFloor = std::int32_t(offsetof(VM, jitStackFloor));
 constexpr std::int32_t kCbMade = std::int32_t(offsetof(CodeBlock, made));
 constexpr std::int32_t kCbMergedCopy = std::int32_t(offsetof(CodeBlock, mergedCopy));
@@ -3651,6 +3652,37 @@ private:
         a_.test(v, R15);
         a_.jcc(CNE, bad);
     }
+    /// `JNotArgs`'s test of v (`argsListIs`): to `no` when it fails, or when it cannot tell (the array root shape not made
+    /// yet, the iteration's epoch not current: the call the long way sees to those). rax and rdx are lost.
+    void argsListTest(Reg v, std::uint32_t want, Label& no)
+    {
+        const std::uint32_t root = vm_.arrayRootShape;
+        if (!root) {
+            a_.jmp(no);
+            return;
+        }
+        a_.test(v, R15);
+        a_.jcc(CNE, no);
+        // (Only an object has a shape id in its first word.)
+        a_.cmpI32(mem(v, 0), std::int32_t(root));
+        a_.jcc(CNE, no);
+        a_.cmpI32(mem(v, kArrayLength), std::int32_t(want & 0x7FFFu));
+        a_.jcc(CNE, no);
+        Label array;
+        a_.cmpI8(mem(v, kHdrCls), std::uint8_t(ObjClass::Array));
+        a_.jcc(CE, array);
+        a_.cmpI8(mem(v, kHdrCls), std::uint8_t(ObjClass::IntArray));
+        a_.jcc(CE, array);
+        a_.cmpI8(mem(v, kHdrCls), std::uint8_t(ObjClass::NumArray));
+        a_.jcc(CNE, no);
+        a_.bind(array);
+        if (want & 0x8000u) {
+            a_.mov32(RAX, mem(R12, kVmGlobalEpoch));
+            a_.mov32(RDX, mem(R12, kVmArrayIterEpoch));
+            a_.cmp(RAX, RDX);
+            a_.jcc(CNE, no);
+        }
+    }
     void needArray(Reg v, Label& bad)
     {
         needObject(v, bad);
@@ -5258,7 +5290,7 @@ void Baseline::emit(std::uint32_t i)
         compare(i, in);
         return;
     case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
-    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotPromise: case Op::JNotBuiltin:
+    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs:
     case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
     case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe:
     case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI:
@@ -6453,6 +6485,17 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         a_.bind(yes);
         return;
     }
+    case Op::JNotArgs: {
+        const std::uint32_t target = i + 1 + std::uint32_t(std::int32_t(in.jump16()));
+        Label no, yes;
+        a_.mov(RAX, R(in.a));
+        argsListTest(RAX, in.b, no);
+        a_.jmp(yes);
+        a_.bind(no);
+        go(i, target);
+        a_.bind(yes);
+        return;
+    }
     case Op::JNotCallee: {
         const std::uint32_t target = i + 1 + std::uint32_t(in.jump());
         a_.mov(RAX, R(in.a));
@@ -7080,6 +7123,9 @@ void Baseline::accessorCall(std::uint32_t i, const Ins& in, const PolyCache& pc,
 /// as a call's long way does; entered from here, not through the runtime.
 void Baseline::callSpread(std::uint32_t i, const Ins& in)
 {
+    // (The runtime notes a script callee for the merging inliner, which runs it in place behind a test of the list.)
+    if (code_->callProf.empty())
+        code_->callProf.assign(code_->code.size(), 0);
     sideDoor();
     throws_.emplace_back(i, Label{});
     Label& exc = throws_.back().second;

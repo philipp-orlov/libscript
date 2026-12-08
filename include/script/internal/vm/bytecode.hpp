@@ -368,11 +368,13 @@ struct CodeBlock : CodeHead
         std::uint64_t uid[4] = {0, 0, 0, 0};
         std::uint64_t more = 0;
         std::uint8_t viaCall = 0;  ///< the long way met `f.call(...)` of a script function here (`callPrepare`)
+        /// `f.apply(that, list)` of a script function ran here with a plain array (`viaUid` names the function).
+        std::uint8_t viaApply = 0;
         /// The long way met a bound script function here: one more than the number of its bound arguments (up to 4), or
         /// 0xFF for bound functions with different numbers, or with more.
         std::uint8_t viaBound = 0;
-        /// The function `f.call(...)` ran here (its block's uid; ~0 when there were several): what the merging inliner runs
-        /// in place behind a test of `call`. Apart from `uid`, whose first entry the call templates take for the callee
+        /// The function `f.call(...)` or `f.apply(...)` ran here (its block's uid; ~0 when there were several): what the
+        /// merging inliner runs in place behind a test of `call` or `apply`. Apart from `uid`, whose first entry the call templates take for the callee
         /// register's guess.
         std::uint64_t viaUid = 0;
     };

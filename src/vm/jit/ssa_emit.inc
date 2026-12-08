@@ -2751,6 +2751,30 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         a_.cmp(RAX, RDX);
         ssaCondEdges(b, CNE);
         return true;
+    case Op::JNotArgs: {
+        // The list a spread call or `apply` hands a function run in place (`argsListTest`); else on to the call.
+        const bool exits = bl.succs.size() == 1;
+        const bool direct = !exits && bl.succs[0] != bl.succs[1] && ssaPlainEdge(b, bl.succs[1]);
+        Label away;
+        Label& no = exits ? ssaExit(i) : direct ? blockLabel_[bl.succs[1]] : away;
+        loadValue(name_[in.a], RAX);
+        argsListTest(RAX, in.b, no);
+        if (exits) {
+            ssaEdge(b, bl.succs[0], true);
+            return true;
+        }
+        if (direct) {
+            ssaTakePlainEdge(bl.succs[1]);
+            ssaEdge(b, bl.succs[0], true);
+            return true;
+        }
+        const std::vector<std::uint32_t> st = frame_;
+        ssaEdge(b, bl.succs[0]);
+        a_.bind(no);
+        frame_ = st;
+        ssaEdge(b, bl.succs[1], true);
+        return true;
+    }
     case Op::JNotCode: {
         // The register holds a function of the code whose uid the constant names (or the constant itself, a function), and a
         // `this` it can take as it is.
@@ -6293,7 +6317,7 @@ bool Baseline::ssaNative(std::uint32_t i)
     case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge:
         return !failed;
     case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined: case Op::JHole:
-    case Op::JNotCode: case Op::JNotCallee: case Op::JNotPromise: case Op::JNotBuiltin:
+    case Op::JNotCode: case Op::JNotCallee: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs:
         return true;
     case Op::IterNextPair:
         return !failed;

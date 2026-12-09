@@ -4840,7 +4840,7 @@ private:
     void ssaSaveRegs();
     void ssaRestoreRegs();
     std::vector<int> ssaLiveRegs() const;
-    void ssaSaveRegs(const std::vector<int>& regs);
+    std::int32_t ssaSaveRegs(const std::vector<int>& regs);
     void ssaRestoreRegs(const std::vector<int>& regs);
     std::vector<SVal> sval_;
     /// While emitting: the value each register holds (`name_`) and what its frame slot holds (`frame_`, kNone: not known).

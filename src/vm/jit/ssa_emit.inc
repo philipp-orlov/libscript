@@ -5801,10 +5801,12 @@ void Baseline::ssaLeafCall(std::uint32_t i, JSFunction* f)
         a_.bind(differ);
     }
     const std::vector<int> keep = ssaLiveRegs();
-    ssaSaveRegs(keep);
+    const std::int32_t saved = ssaSaveRegs(keep);
     const std::int32_t room = std::int32_t((8 * in.c + 15) & ~15u);
     if (room)
         a_.aluI(5, RSP, room);
+    // (The values in slots are where they were: higher by what rsp moved.)
+    moveRoom_ = saved + room;
     for (std::uint32_t k = 0; k < in.c; ++k) {
         const std::uint32_t v = name_[in.b + 2u + k];
         if (v == ssa::kNone)
@@ -5818,6 +5820,7 @@ void Baseline::ssaLeafCall(std::uint32_t i, JSFunction* f)
         a_.movImm(RSI, JSValue::undefined().bits);
     else
         loadValue(self, RSI);
+    moveRoom_ = 0;
     a_.mov(RDX, RSP);
     a_.mov(RDI, R12);
     a_.movImm(RCX, in.c);
@@ -9688,12 +9691,12 @@ std::vector<int> Baseline::ssaLiveRegs() const
     return out;
 }
 
-void Baseline::ssaSaveRegs(const std::vector<int>& regsIn)
+std::int32_t Baseline::ssaSaveRegs(const std::vector<int>& regsIn)
 {
     std::vector<int> withProm;
     const std::vector<int>& regs = promBox_ != ssa::kNone ? (withProm = regsIn, withProm.push_back(100 + kPromX), withProm) : regsIn;
     if (regs.empty())
-        return;
+        return 0;
     const std::int32_t room = std::int32_t((8 * regs.size() + 15) & ~std::size_t(15));
     a_.aluI(5, RSP, room);
     for (std::size_t k = 0; k < regs.size(); ++k) {
@@ -9702,6 +9705,7 @@ void Baseline::ssaSaveRegs(const std::vector<int>& regsIn)
         else
             a_.mov(mem(RSP, std::int32_t(8 * k)), Reg(regs[k]));
     }
+    return room;
 }
 
 void Baseline::ssaRestoreRegs(const std::vector<int>& regsIn)

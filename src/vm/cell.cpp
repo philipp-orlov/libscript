@@ -905,7 +905,11 @@ void VM::collectYoung(bool registers) noexcept
     }
     for (CellPtr* p = youngBase_; p < youngTop_; ++p) {
         CellHeader* h = headerOf(*p);
-        if ((h->gc & (kYoungGc | kYoungMarked)) == kYoungGc && h->rc != 0) {
+        // (The count and the gc word in one load: young, not marked, and counted.)
+        std::uint64_t w;
+        std::memcpy(&w, &h->rc, sizeof w);
+        static_assert(offsetof(CellHeader, gc) == offsetof(CellHeader, rc) + 4, "the gc word follows the count");
+        if ((w & (std::uint64_t(kYoungGc | kYoungMarked) << 32)) == std::uint64_t(kYoungGc) << 32 && std::uint32_t(w) != 0) [[unlikely]] {
             h->gc |= kYoungMarked;
             youngWork_.push_back(*p);
         }
@@ -958,7 +962,15 @@ void VM::collectYoung(bool registers) noexcept
         } else {
             if (kindOf(c) == Kind::Object) {
                 auto* o = reinterpret_cast<JSObject*>(c);
-                if (o->cls() == ObjClass::Array || o->cls() == ObjClass::Arguments) {
+                const ObjClass cls = o->cls();
+                if (cls == ObjClass::Plain) [[likely]] {
+                    // (The usual one: its properties, when they are not all in the cell, and the cell.)
+                    if (o->slots)
+                        freePayload(o->slotsHeader(), sizeof(SlotsHeader) + 8u * o->slotsHeader()->capacity);
+                    dead.add(c);
+                    continue;
+                }
+                if (cls == ObjClass::Array || cls == ObjClass::Arguments) {
                     // A young array counts its elements (only its properties count nothing): they are let go of here,
                     // into the zero-count table, as a deferred frame does.
                     auto* a = static_cast<JSArray*>(o);
@@ -975,7 +987,7 @@ void VM::collectYoung(bool registers) noexcept
                 }
                 if (o->slots)
                     freePayload(o->slotsHeader(), sizeof(SlotsHeader) + 8u * o->slotsHeader()->capacity);
-                if (o->cls() == ObjClass::Function) [[unlikely]] {
+                if (cls == ObjClass::Function) {
                     // A closure counts its code. (What letting go of code frees waits in the zero-count table while the
                     // young list holds cells; the row of frees is closed first all the same.)
                     auto* f = static_cast<JSFunction*>(o);

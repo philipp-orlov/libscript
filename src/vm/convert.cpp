@@ -151,16 +151,19 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b)
 
 namespace {
 
+/// 10^k for k = 0..19.
+inline constexpr std::uint64_t kPow10[20] = {1ull, 10ull, 100ull, 1000ull, 10000ull, 100000ull, 1000000ull, 10000000ull,
+    100000000ull, 1000000000ull, 10000000000ull, 100000000000ull, 1000000000000ull, 10000000000000ull,
+    100000000000000ull, 1000000000000000ull, 10000000000000000ull, 100000000000000000ull, 1000000000000000000ull,
+    10000000000000000000ull};
+
+/// The count of decimal digits of `u`: from its count of bits (bits * log10(2), 1233/4096), one compare to correct it
+/// (`u | 1`: 0 has one digit, as 1 has; every power of ten above 1 is even, so `u | 1` is below it exactly when `u` is).
 inline std::size_t digitCount(std::uint64_t u) noexcept
 {
-    if (u < 100000000) {
-        const auto v = std::uint32_t(u);
-        return 1 + (v >= 10) + (v >= 100) + (v >= 1000) + (v >= 10000) + (v >= 100000) + (v >= 1000000) + (v >= 10000000);
-    }
-    std::size_t n = 1;
-    for (; u >= 10000; u /= 10000)
-        n += 4;
-    return n + (u >= 10) + (u >= 100) + (u >= 1000);
+    const unsigned bits = 64 - unsigned(__builtin_clzll(u | 1));
+    const unsigned t = (bits * 1233) >> 12;  // (digits - 1 or digits)
+    return t + 1 - ((u | 1) < kPow10[t]);
 }
 
 /// Each pair of decimal digits "00".."99" as two UTF-16 units in one 32-bit word (the first digit in the low half).
@@ -284,6 +287,7 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n)
     Char numbers[kPieces][kMaxNumberText];
     std::int64_t integers[kPieces];
     std::uint32_t written = 0;  // (a bit for each piece of `integers`)
+    std::uint32_t later = 0;    // (a bit for each string whose units are not in reach yet: a rope, a Latin-1 string)
     std::size_t total = 0;
     bool flat = n >= 2 && n <= kPieces;
     bool anyNumber = false;
@@ -299,8 +303,18 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n)
             }
             anyNumber = true;
             flat = (total += size[i]) < kFlat;
+        } else if (isString(v[i])) {
+            const StringCell* c = asString(v[i]);
+            if (!(c->bits & (StringCell::kRope | StringCell::kLatin1))) {
+                const StringView t = c->text();  // (in line: the units after the cell or in its buffer)
+                data[i] = t.data();
+            } else {
+                later |= 1u << i;
+            }
+            size[i] = c->length;
+            flat = (total += c->length) < kFlat;
         } else {
-            flat = isString(v[i]) && (total += asString(v[i])->length) < kFlat;
+            flat = false;
         }
     }
     if (flat && total > 0) {
@@ -308,19 +322,17 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n)
         if (!anyNumber) {
             std::uint32_t only = n;
             for (std::uint32_t i = 0; i < n; ++i)
-                if (asString(v[i])->length)
+                if (size[i])
                     only = only == n ? i : n + 1;
             if (only < n) {
                 retain(v[only]);
                 return v[only];
             }
         }
-        for (std::uint32_t i = 0; i < n; ++i) {
-            if (!v[i].isNumber()) {
-                const StringView t = asString(v[i])->text();  // (a rope is made flat here: it may ask for memory, before the cell)
-                data[i] = t.data();
-                size[i] = std::uint32_t(t.size());
-            }
+        // (A rope is made flat here, a Latin-1 string wide: either may ask for memory, before the cell.)
+        for (std::uint32_t rest = later; rest; rest &= rest - 1) {
+            const unsigned i = unsigned(__builtin_ctz(rest));
+            data[i] = asString(v[i])->text().data();
         }
         StringCell* cell = vm.ctx.newStringRoom(StringView(), StringView(), total);
         Char* out = cell->mutableChars();

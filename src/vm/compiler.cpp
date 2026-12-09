@@ -2077,10 +2077,12 @@ std::uint16_t Compiler::templateLit(const Node& n, int dst)
     const std::vector<String>& strs = n.extra().strs;
     const std::uint16_t mark = fn_->top;
     const std::uint16_t t = temp();
-    loadString(t, strs.empty() ? String() : strs[0]);
     // The pieces in the registers after `t`, each a string where it is evaluated, joined by one `StrCat` (sixteen at a
-    // time, as many as `concatAll` joins at once).
+    // time, as many as `concatAll` joins at once). A substitution that is a string literal (`${'x'}`) joins the text
+    // around it here, so the run of constant text is one piece.
     std::uint32_t count = 1;
+    bool first = true;  // (`t` not loaded yet)
+    String text = strs.empty() ? String() : strs[0];
     const auto room = [&] {
         if (count < 16)
             return;
@@ -2088,19 +2090,34 @@ std::uint16_t Compiler::templateLit(const Node& n, int dst)
         fn_->top = std::uint16_t(t + 1);
         count = 1;
     };
-    for (std::size_t i = 0; i < n.list.size(); ++i) {
-        room();
-        const std::uint16_t s = temp();
-        const std::uint16_t v = exprAny(*n.list[i]);
-        emit(Op::ToString, s, v);
-        fn_->top = std::uint16_t(s + 1);
-        ++count;
-        if (i + 1 < strs.size() && !strs[i + 1].empty()) {
+    const auto flush = [&] {
+        if (first) {
+            loadString(t, text);
+            first = false;
+        } else if (!text.empty()) {
             room();
-            loadString(temp(), strs[i + 1]);
+            loadString(temp(), text);
             ++count;
         }
+        text.clear();
+    };
+    for (std::size_t i = 0; i < n.list.size(); ++i) {
+        const Node& e = *n.list[i];
+        if (e.kind == NK::StringLit && !e.legacyOctal) {
+            text += e.text;
+        } else {
+            flush();
+            room();
+            const std::uint16_t s = temp();
+            const std::uint16_t v = exprAny(e);
+            emit(Op::ToString, s, v);
+            fn_->top = std::uint16_t(s + 1);
+            ++count;
+        }
+        if (i + 1 < strs.size())
+            text += strs[i + 1];
     }
+    flush();
     if (count > 1)
         emit(Op::StrCat, t, t, std::uint16_t(count));
     fn_->top = std::uint16_t(t + 1);

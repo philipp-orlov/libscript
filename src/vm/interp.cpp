@@ -425,7 +425,9 @@ JSValue forInKeys(VM& vm, JSValue value)
         hit = n < entry.depth && entry.shapes[n] == o->h.shape && o->cls() == ObjClass::Plain;
     hit = hit && n == entry.depth;
     // The loop only reads the array by index while arrays are iterated that way: one array serves every loop.
-    if (hit && !entry.keys.isUndefined() && arrayIterationIntact(vm, entry.keys)) {
+    // (The array is the engine's own and no program sees it: its shape is an array's with no names, so the protos'
+    // epoch alone tells.)
+    if (hit && !entry.keys.isUndefined() && (vm.arrayIterationEpoch == vm.globalEpoch || arrayIterationIntact(vm, entry.keys))) {
         retain(entry.keys);
         return entry.keys;
     }

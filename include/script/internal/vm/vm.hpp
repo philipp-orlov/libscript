@@ -460,9 +460,9 @@ struct VM : EngineRuntime
             }
             if (youngHeader(h))  // a young cell waits for the scan, in its list
                 return;
-        } else if (!cell->pinned && !cell->inZct && cell->gcBytes < kLargeCell && zctOld_.size() < zctOld_.capacity() &&
+        } else if (!cell->pinned && !cell->inZct && cell->gcBytes < kLargeCell && zctOld_.hasRoom() &&
                    zctCount() < zctLimit_) {
-            zctOld_.push_back(cell);  // within its capacity: nothing to allocate
+            zctOld_.pushInRoom(cell);  // within its capacity: nothing to allocate
             cell->inZct = 1;
             return;
         }
@@ -1373,8 +1373,65 @@ private:
     /// The registers a scan counts: [stackBase, liveTop()).
     JSValue* liveTop() const noexcept;
     CellPtr* zctCap_ = nullptr;
+    /// A stack of cells whose push within its room is a store and a bump (a vector's `push_back` is a call there): the
+    /// old-family part of the zero-count table.
+    class CellStack
+    {
+    public:
+        CellStack() noexcept = default;
+        CellStack(const CellStack&) = delete;
+        CellStack& operator=(const CellStack&) = delete;
+        ~CellStack() { release(); }
+        std::size_t size() const noexcept { return std::size_t(top_ - base_); }
+        std::size_t capacity() const noexcept { return std::size_t(end_ - base_); }
+        bool hasRoom() const noexcept { return top_ < end_; }
+        void pushInRoom(detail::GCObject* c) noexcept { *top_++ = c; }
+        /// Grows when full (std::bad_alloc when that fails).
+        void push(detail::GCObject* c)
+        {
+            if (top_ == end_) [[unlikely]]
+                regrow(std::max<std::size_t>(64, 2 * capacity()));
+            *top_++ = c;
+        }
+        detail::GCObject** begin() const noexcept { return base_; }
+        detail::GCObject** end() const noexcept { return top_; }
+        detail::GCObject*& operator[](std::size_t i) noexcept { return base_[i]; }
+        void clear() noexcept { top_ = base_; }
+        /// Fewer slots when few are used (at least `floor`), as `shrinkIfIdle`.
+        void shrinkIfIdle(std::size_t floor) noexcept
+        {
+            if (capacity() <= floor || size() * 4 > capacity())
+                return;
+            try {
+                regrow(std::max(floor, size() * 2));
+            } catch (...) {
+            }
+        }
+
+    private:
+        void regrow(std::size_t cap)
+        {
+            detail::GCObject** fresh = PoolAlloc<detail::GCObject*>().allocate(cap);
+            const std::size_t n = size();
+            if (n)
+                std::memcpy(fresh, base_, n * sizeof(detail::GCObject*));
+            release();
+            base_ = fresh;
+            top_ = fresh + n;
+            end_ = fresh + cap;
+        }
+        void release() noexcept
+        {
+            if (base_)
+                PoolAlloc<detail::GCObject*>().deallocate(base_, capacity());
+            base_ = top_ = end_ = nullptr;
+        }
+        detail::GCObject** base_ = nullptr;
+        detail::GCObject** top_ = nullptr;
+        detail::GCObject** end_ = nullptr;
+    };
     /// Old-family cells of the table, which may be in it more than once.
-    Vec<detail::GCObject*> zctOld_;
+    CellStack zctOld_;
     std::size_t zctLimit_ = 0;
     std::size_t zctCount() const noexcept { return std::size_t(zctTop_ - zctBase_) + zctOld_.size(); }
     /// Into the table, marked; out of memory, left to a collection (a cell with no count).

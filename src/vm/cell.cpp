@@ -806,7 +806,7 @@ bool VM::deferOld(detail::GCObject* cell) noexcept
     if (frameTop == frameBase && !parking_ && youngTop_ == youngBase_)
         return false;  // no frame and no young cell to hold it
     try {
-        zctOld_.push_back(cell);
+        zctOld_.push(cell);
     } catch (...) {
         return true;  // out of memory: a frame may hold it, so it stays (a collection or the context's end frees it)
     }
@@ -1115,7 +1115,7 @@ void VM::uncountRoot(detail::GCObject* c) noexcept
             zctPush(c);
     } else if (!c->inZct) {
         try {
-            zctOld_.push_back(c);
+            zctOld_.push(c);
             c->inZct = 1;
         } catch (...) {
         }

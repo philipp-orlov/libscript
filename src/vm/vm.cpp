@@ -309,7 +309,7 @@ void VM::shrinkIdleBuffers() noexcept
     shrinkIfIdle(pending_, 64);
     shrinkIfIdle(deferredFree_, 64);
     shrinkIfIdle(transient_, 64);
-    shrinkIfIdle(zctOld_, 256);
+    zctOld_.shrinkIfIdle(256);
     shrinkIfIdle(arraySitesFree_, 64);
     shrinkIfIdle(epochCodes, 64);
     shrinkIfIdle(pollCodes, 64);

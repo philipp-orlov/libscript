@@ -5278,6 +5278,9 @@ void Baseline::emit(std::uint32_t i)
     case Op::NewRegExp: helperOp(i, &helperThunk<jitNewRegExp>); return;
     case Op::SharedRegExp: helperOp(i, &helperThunk<jitSharedRegExp>); return;
     case Op::EnvHas: helperOp(i, &helperThunk<jitEnvHas>); return;
+    case Op::ArgMap: helperOp(i, &helperThunk<jitArgMap>); return;
+    case Op::ArgLoad: helperOp(i, &helperThunk<jitArgLoad>); return;
+    case Op::ArgStore: helperOp(i, &helperThunk<jitArgStore>); return;
     case Op::DefPrivMethod: case Op::DefPrivGetter: case Op::DefPrivSetter:
         helperOp(i, &helperThunk<jitDefPrivMethod>);
         return;

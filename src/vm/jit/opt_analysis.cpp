@@ -113,6 +113,16 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     case Op::GetSuperProp:
         rd(in.c); wr(in.a);
         break;
+    case Op::ArgMap:
+        rd(in.a);
+        break;
+    case Op::ArgLoad:
+        // A parameter read through its arguments object (`Op::ArgMap`): the parameter's own value or an element.
+        rd(in.a); rd(in.b); wr(in.a);
+        break;
+    case Op::ArgStore:
+        rd(in.a); rd(in.c);
+        break;
     case Op::EnvHas: case Op::EnvGet:
         // A name of a direct eval's scope: a look at an ordinary object's own properties.
         rd(in.b); wr(in.a);

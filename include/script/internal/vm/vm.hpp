@@ -867,6 +867,16 @@ struct VM : EngineRuntime
     Key internKey(StringView text);
     /// A new symbol, owned. `registry` symbols are what `Symbol.for` makes.
     JSValue newSymbol(StringView description, bool hasDescription);
+    /// Mapped arguments (`Op::ArgMap`): the mapping of element `index` of `a` ends, its value kept for the parameter.
+    void unmapArgument(JSArray* a, std::uint32_t index) noexcept;
+    /// The same for every element from `from` on.
+    void unmapArguments(JSArray* a, std::uint32_t from) noexcept;
+    /// The value element `index` of `a` had when its mapping ended, while the parameter has not been stored since.
+    bool savedArgument(const JSArray* a, std::uint32_t index, JSValue* out) const noexcept;
+    /// The parameter `index` of `a` was stored: what was kept of its mapping is let go of.
+    void forgetSavedArgument(JSArray* a, std::uint32_t index) noexcept;
+    /// `a` dies: what was kept for it is let go of (`deferred`: through the zero-count table).
+    void dropSavedArguments(JSArray* a, bool deferred) noexcept;
     /// What `Symbol.for` made, found by description: open addressing over a power-of-two table, null for a free slot. Each
     /// holds a count; after a collection the ones nothing else holds go (`sweepSymbolRegistry`): nobody can tell.
     Vec<Key> symbolRegistry;
@@ -935,6 +945,14 @@ struct VM : EngineRuntime
     static constexpr std::uint64_t kMinCellBudget = 16384;
     std::uint64_t cellBudget_ = 8 * kMinCellBudget;  ///< collect cycles when this many cells are alive
     std::uint64_t cellsAfterFull_ = 0;           ///< cells alive after the last whole collection
+    /// Values of mapped arguments whose mapping ended (a delete, a define, a freeze): rare, a few at a time.
+    struct SavedArg
+    {
+        JSArray* args;
+        std::uint32_t index;
+        JSValue value;  ///< counted
+    };
+    std::vector<SavedArg> savedArgs_;
     std::uint32_t evalEnvSerial = 0;             ///< numbers the hidden variables that hold eval objects, so no two share a name
     bool overflowing = false;                    ///< raising a stack overflow right now
     std::string ambient;                         ///< TypeScript declarations the embedder added with `Context::declare`

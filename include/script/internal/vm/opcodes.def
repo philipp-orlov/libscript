@@ -223,3 +223,12 @@ OP(IterNextPair, "RRJ")
 // the function's `prototype` when that is an object, `Object.prototype` otherwise), into a. A `New` whose constructor runs
 // in place starts with it, `this` its register (`mergeInline`).
 OP(NewThis, "RR-")
+// The arguments object of a sloppy function with simple parameters whose mapping can be seen (`Compiler::functionBody`):
+// its elements are the truth for the parameters it maps, bits 0..30 of `JSArray::site` (bit 31: some value of a mapping
+// that ended is kept, `VM::savedArgs_`). ArgMap a b: the object in a maps its first min(length, b) elements.
+OP(ArgMap, "RN-")
+// ArgLoad a b c: parameter c, whose own value is in a, read through the arguments object in b: its element while mapped;
+// else the value it had when the mapping ended, when no store to the parameter came after; else a as it is.
+OP(ArgLoad, "RRN")
+// ArgStore a b c: parameter b stored with c (already in its own place): the element too while it is mapped.
+OP(ArgStore, "RNR")

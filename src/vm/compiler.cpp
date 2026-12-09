@@ -86,6 +86,9 @@ struct Binding
     /// A binding a module imports (a parameter of the module's function, `Node::importBinding`): the variable holds the
     /// namespace object of the module it comes from, and a read of the name is a read of this property of it.
     String importName;
+    /// A parameter of a sloppy function whose arguments object maps it (`Op::ArgMap`): its index; reads and stores go
+    /// through the object, which `Fn::margsName` holds.
+    std::int16_t mapIndex = -1;
 };
 
 struct NameHash
@@ -170,6 +173,7 @@ struct Fn
     bool isArrow = false;
     bool isProgram = false;
     bool isEval = false;       ///< the text of a direct `eval`: arrow-like, with a completion value
+    String margsName;  ///< a function whose arguments object maps its parameters: the hidden variable that holds the object
     String evalEnvName;        ///< a sloppy function with a direct `eval` in it: the hidden variable that holds its eval object
     bool isMethodFn = false;   ///< a method, accessor, class constructor or field initialiser: `super.x` is allowed in it
     bool evalOuter = false;    ///< the stand-in for the variables around a direct `eval`
@@ -696,6 +700,133 @@ bool usesArguments(const Node& n)
     return false;
 }
 
+/// The names a target binds: of an assignment, a declaration or the head of a `for`-`in`/`of`. A member expression binds none.
+void targetNames(const Node& n, std::vector<String>& out)
+{
+    checkNativeStack();
+    switch (n.kind) {
+    case NK::Identifier:
+        out.push_back(n.text);
+        return;
+    case NK::ArrayPattern: case NK::ObjectPattern: case NK::ArrayLit: case NK::ObjectLit: case NK::VarDecl:
+        for (const dyn::NodePtr& child : n.list)
+            if (child)
+                targetNames(*child, out);
+        return;
+    case NK::Property:
+        if (n.b)
+            targetNames(*n.b, out);
+        else if (n.a)
+            targetNames(*n.a, out);
+        return;
+    case NK::AssignPattern: case NK::RestElement: case NK::Spread: case NK::Declarator:
+        if (n.a)
+            targetNames(*n.a, out);
+        return;
+    default:
+        return;
+    }
+}
+
+/// Whether code in `n`, the functions inside it too, may store to a variable of one of `names` (a parameter): an
+/// assignment, `++`, a `for` head, a `var` with a value, a function declaration, or a direct `eval` or `with`.
+bool storesTo(const Node& n, const std::vector<String>& names)
+{
+    checkNativeStack();
+    std::vector<String> bound;
+    switch (n.kind) {
+    case NK::Assign: case NK::Update: case NK::ForIn: case NK::ForOf:
+        if (n.a)
+            targetNames(*n.a, bound);
+        break;
+    case NK::Declarator:
+        if (n.a && n.b)
+            targetNames(*n.a, bound);
+        break;
+    case NK::FunctionDecl:
+        bound.push_back(n.text);
+        break;
+    case NK::With:
+        return true;
+    case NK::Call:
+        if (n.a && n.a->kind == NK::Identifier && n.a->text == u"eval")
+            return true;
+        break;
+    default:
+        break;
+    }
+    for (const String& b : bound)
+        if (std::find(names.begin(), names.end(), b) != names.end())
+            return true;
+    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+        if (*child && storesTo(**child, names))
+            return true;
+    for (const dyn::NodePtr& child : n.list)
+        if (child && storesTo(*child, names))
+            return true;
+    return false;
+}
+
+bool isArgumentsName(const Node& n)
+{
+    return n.kind == NK::Identifier && n.text == u"arguments";
+}
+
+/// Whether a target holds a member of `arguments` (`[arguments[0]] = x`).
+bool targetsArguments(const Node& n)
+{
+    checkNativeStack();
+    if (n.kind == NK::Member)
+        return n.a && isArgumentsName(*n.a);
+    for (const dyn::NodePtr* child : {&n.a, &n.b})
+        if (*child && targetsArguments(**child))
+            return true;
+    for (const dyn::NodePtr& child : n.list)
+        if (child && targetsArguments(*child))
+            return true;
+    return false;
+}
+
+/// Whether the arguments object of a function (`arguments` in its body and its arrows) may be written or reach other
+/// code: anything but reads of its members. `f.apply(t, arguments)` and `x.slice.call(arguments, ...)` (as
+/// `Array.prototype.slice.call(arguments)`) copy the elements and count as reads.
+bool argumentsEscape(const Node& n)
+{
+    checkNativeStack();
+    if (n.kind == NK::FunctionExpr)
+        return false;  // its own arguments
+    if (isArgumentsName(n))
+        return true;  // bare: passed, kept, returned, called with
+    if (n.kind == NK::Member && n.a && isArgumentsName(*n.a))
+        return n.computed && n.b && argumentsEscape(*n.b);
+    if ((n.kind == NK::Assign || n.kind == NK::Update || n.kind == NK::ForIn || n.kind == NK::ForOf ||
+         (n.kind == NK::Unary && n.op == Tok::Delete)) &&
+        n.a && targetsArguments(*n.a))
+        return true;
+    if (n.kind == NK::Call && n.a && n.a->kind == NK::Member) {
+        const Node& callee = *n.a;
+        if (callee.a && isArgumentsName(*callee.a))
+            return true;  // `arguments.f()`: the object is `this`
+        const bool slice = callee.a && callee.a->kind == NK::Member && !callee.a->computed && callee.a->text == u"slice";
+        if (!callee.computed && (callee.text == u"apply" || (callee.text == u"call" && slice))) {
+            const std::size_t copied = callee.text == u"apply" ? 1 : 0;
+            if (callee.a && argumentsEscape(*callee.a))
+                return true;
+            for (std::size_t k = 0; k < n.list.size(); ++k)
+                if (n.list[k] && !(k == copied && isArgumentsName(*n.list[k])) && argumentsEscape(*n.list[k]))
+                    return true;
+            return false;
+        }
+    }
+    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+        if (*child && argumentsEscape(**child))
+            return true;
+    for (const dyn::NodePtr& child : n.list)
+        if (child && argumentsEscape(*child))
+            return true;
+    return false;
+}
+
 /// `arguments.length`, read as written: no computed key, no `?.`.
 bool isArgumentsLength(const Node& n)
 {
@@ -1112,6 +1243,8 @@ private:
         bool isConst = false;
         bool isFnName = false;  ///< a named function expression's own name: stores are ignored (an error in strict code)
         const String* importName = nullptr;  ///< an imported binding: what to read of the namespace object it holds
+        std::int16_t mapIndex = -1;          ///< a mapped parameter (`Binding::mapIndex`)
+        const String* margs = nullptr;       ///< and the hidden variable that holds its arguments object
     };
 
     Ref resolve(const String& name)
@@ -1130,6 +1263,10 @@ private:
             r.checked = b->tdz && !b->initialized;
             if (!b->importName.empty())
                 r.importName = &b->importName;
+            if (b->mapIndex >= 0) {
+                r.mapIndex = b->mapIndex;
+                r.margs = &fn.margsName;
+            }
             return r;
         }
         if (!fn.parent || (fn.isProgram))
@@ -1163,7 +1300,33 @@ private:
         r.isFnName = outer.isFnName;
         r.checked = outer.checked;
         r.importName = outer.importName;
+        r.mapIndex = outer.mapIndex;
+        r.margs = outer.margs;
         return r;
+    }
+
+    /// A mapped parameter `r` read into `d` (its own value there already) or stored from `src`: through its arguments
+    /// object.
+    void argLoad(const Ref& r, std::uint16_t d)
+    {
+        const std::uint16_t mark = fn_->top;
+        emit(Op::ArgLoad, d, margsReg(r), std::uint32_t(r.mapIndex));
+        fn_->top = mark;
+    }
+    void argStore(const Ref& r, std::uint16_t src)
+    {
+        const std::uint16_t mark = fn_->top;
+        emit(Op::ArgStore, margsReg(r), std::uint32_t(r.mapIndex), src);
+        fn_->top = mark;
+    }
+    std::uint16_t margsReg(const Ref& r)
+    {
+        const Ref m = resolve(*r.margs);
+        if (m.kind == Ref::Local && !m.binding->boxed)
+            return m.binding->reg;
+        const std::uint16_t t = temp();
+        emit(m.kind == Ref::Local ? Op::GetBox : Op::GetUpval, t, m.kind == Ref::Local ? m.binding->reg : m.upval);
+        return t;
     }
 
     // ------------------------------------------------------ eval variables ---
@@ -1256,10 +1419,14 @@ private:
             emit(Op::GetBox, d, r.binding->reg);
             if (r.checked)
                 emit(Op::CheckInit, d, atom(name));
+            if (r.mapIndex >= 0)
+                argLoad(r, d);
         } else if (r.kind == Ref::Upval) {
             emit(Op::GetUpval, d, r.upval);
             if (r.checked)
                 emit(Op::CheckInit, d, atom(name));
+            if (r.mapIndex >= 0)
+                argLoad(r, d);
         } else {
             if (name == u"undefined") {
                 emit(Op::LoadUndef, d);
@@ -1339,6 +1506,8 @@ private:
                 emit(Op::Mov, b.reg, src);
             if (init)
                 b.initialized = true;
+            if (r.mapIndex >= 0)
+                argStore(r, src);
         } else if (r.kind == Ref::Upval) {
             if (r.checked) {
                 const std::uint16_t t = temp();
@@ -1347,6 +1516,8 @@ private:
                 fn_->top--;
             }
             emit(Op::PutUpval, r.upval, src);
+            if (r.mapIndex >= 0)
+                argStore(r, src);
         } else {
             const std::vector<Ref> envs = evalEnvRefs();
             const std::uint16_t mark = fn_->top;
@@ -5045,6 +5216,32 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
             emit(Op::NewBox, b.reg);
     }
     pushScope();
+    // A sloppy function with simple parameters: its arguments object maps them (a store to one is seen in the other), where
+    // that can be seen at all: a parameter is stored to, or the object may be written or reach other code.
+    bool mapped = false;
+    if (needsArgs && !arrow && !hasRest && !restOnly && !fn_->strict && fixed > 0 && fixed <= 31) {
+        std::vector<String> names;
+        bool simpleParams = true;
+        for (std::size_t i = 0; i < fixed; ++i) {
+            simpleParams = simpleParams && n.list[i]->kind == NK::Identifier && !n.list[i]->importBinding;
+            if (simpleParams)
+                names.push_back(n.list[i]->text);
+        }
+        mapped = simpleParams && (fn_->captured.count(String(u"%all")) || storesTo(*n.d, names) || argumentsEscape(*n.d));
+        if (mapped) {
+            fn_->margsName = u"%margs#" + fromUtf8(std::to_string(++vm_.evalEnvSerial));
+            bool reached = fn_->captured.count(String(u"%all")) != 0;
+            for (const String& name : names)
+                reached = reached || fn_->captured.count(name);
+            if (reached)
+                fn_->captured.insert(fn_->margsName);  // a function inside reads or stores a parameter
+            Binding& m = declare(fn_->margsName, BKind::Var);
+            emit(Op::Mov, m.reg, std::uint16_t(1 + fixed));
+            emit(Op::ArgMap, m.reg, std::uint32_t(fixed));
+            if (m.boxed)
+                emit(Op::NewBox, m.reg);
+        }
+    }
     if (needsArgs && !arrow) {
         // `arguments` is the array the call made, in the register after the parameters.
         Scope& scope = fn_->scopes.back();
@@ -5114,13 +5311,16 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
                 b.importName = target->extra().strs.front();
             }
             b.reg = std::uint16_t(i + 1);
-            b.boxed = isCaptured(b.name);
+            b.boxed = isCaptured(b.name) || mapped;  // (a mapped one is read and stored only through its box: `argLoad`)
+            if (mapped)
+                b.mapIndex = std::int16_t(i);
             bool duplicate = false;
             for (Binding& e : scope.bindings)
                 if (e.name == b.name) {
                     // `function f(a, a)`: the last one wins.
                     e.reg = b.reg;
                     e.boxed = b.boxed;
+                    e.mapIndex = b.mapIndex;
                     duplicate = true;
                 }
             if (!duplicate)

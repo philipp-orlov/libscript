@@ -717,6 +717,24 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
             return JSValue::exception();
         return JSValue::undefined();
     }
+    // An element of a mapped arguments object (`Op::ArgMap`): a plain value keeps the mapping and goes to the parameter too;
+    // anything else ends it, the parameter keeping the value given or the one it had.
+    if (o->cls() == ObjClass::Arguments && indexKey && index < 31 && (static_cast<JSArray*>(o)->site >> index & 1u)) {
+        auto* a = static_cast<JSArray*>(o);
+        if (!desc.isAccessor() && (!desc.hasWritable || desc.writable) && (!desc.hasEnumerable || desc.enumerable) &&
+            (!desc.hasConfigurable || desc.configurable) && index < a->length && !a->holeAt(index)) {
+            if (desc.hasValue) {
+                retain(vv);
+                a->setAt(vm, index, vv);
+            }
+            return JSValue::undefined();
+        }
+        if (desc.hasValue && !desc.isAccessor() && index < a->length && !a->holeAt(index)) {
+            retain(vv);
+            a->setAt(vm, index, vv);
+        }
+        vm.unmapArgument(a, index);
+    }
     // An element of an array with attributes to be changed becomes a property of its own, which the generic steps below handle.
     if (hasElems(o) && indexKey && !demoteIndexElement(vm, static_cast<JSArray*>(o), index, key))
         return reject();
@@ -920,6 +938,8 @@ NATIVE(objectFreeze)
     o->materialize(vm);
     if (hasElems(o))
         static_cast<JSArray*>(o)->vals();
+    if (o->cls() == ObjClass::Arguments && static_cast<JSArray*>(o)->site)
+        vm.unmapArguments(static_cast<JSArray*>(o), 0);  // read-only elements map no parameter
     o->h.flags |= cellflags::kFrozen | cellflags::kNotExtensible;
     if (hasElems(o))
         static_cast<JSArray*>(o)->packed = 0;

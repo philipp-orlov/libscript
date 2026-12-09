@@ -1507,6 +1507,57 @@ JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, st
     return rest;
 }
 
+/// Bits of `JSArray::site` of an arguments object (`Op::ArgMap`): the elements mapped to parameters, and whether a value of a
+/// mapping that ended is kept.
+constexpr std::uint32_t kArgMapped = 0x7FFFFFFFu, kArgSaved = 0x80000000u;
+
+/// What `Op::ArgMap` does: the first min(length, n) elements of the arguments object mapped.
+void argMap(JSValue args, std::uint32_t n) noexcept
+{
+    if (!isObject(args) || asObject(args)->cls() != ObjClass::Arguments)
+        return;
+    auto* a = static_cast<JSArray*>(asObject(args));
+    n = std::min<std::uint32_t>(std::min(n, a->length), 31);
+    a->site = n ? (1u << n) - 1 : 0;
+}
+
+/// What `Op::ArgLoad` does: parameter `index`, whose own value is `own`, read through the arguments object `args`.
+JSValue argLoad(VM& vm, JSValue args, std::uint32_t index, JSValue own) noexcept
+{
+    if (!isObject(args) || asObject(args)->cls() != ObjClass::Arguments || index > 30)
+        return own;
+    auto* a = static_cast<JSArray*>(asObject(args));
+    if (a->site >> index & 1u) {
+        const JSValue v = a->at(index);
+        if (!v.isHole())
+            return v;
+        a->site &= ~(1u << index);  // gone by a way that kept nothing (`shift`, `splice`): the parameter's own value
+        return own;
+    }
+    JSValue kept;
+    if ((a->site & kArgSaved) && vm.savedArgument(a, index, &kept))
+        return kept;
+    return own;
+}
+
+/// What `Op::ArgStore` does: parameter `index` stored with `value` (which its own place has already).
+void argStore(VM& vm, JSValue args, std::uint32_t index, JSValue value)
+{
+    if (!isObject(args) || asObject(args)->cls() != ObjClass::Arguments || index > 30)
+        return;
+    auto* a = static_cast<JSArray*>(asObject(args));
+    if (a->site >> index & 1u) {
+        if (index < a->length && !a->holeAt(index)) {
+            retain(value);
+            a->setAt(vm, index, value);
+            return;
+        }
+        a->site &= ~(1u << index);
+    }
+    if (a->site & kArgSaved)
+        vm.forgetSavedArgument(a, index);
+}
+
 /// Add the own enumerable properties of `source` to `target`, as `{...source}` does.
 bool copyOwnProperties(VM& vm, JSObject* target, JSValue source, JSArray* excluded)
 {
@@ -2310,6 +2361,22 @@ L_DelGlobal: {
 L_NewEnv: {
     JSObject* o = vm.newObject(static_cast<JSObject*>(nullptr));
     SET(ins->a, toJSValue(o));
+    NEXT();
+}
+L_ArgMap: {
+    argMap(R[ins->a], ins->b);
+    NEXT();
+}
+L_ArgLoad: {
+    const JSValue own = R[ins->a];
+    const JSValue v = argLoad(vm, R[ins->b], ins->c, own);
+    if (v != own)
+        COPY(ins->a, v);
+    NEXT();
+}
+L_ArgStore: {
+    fr->pc = pc;
+    argStore(vm, R[ins->a], ins->b, R[ins->c]);
     NEXT();
 }
 L_EnvHas: {
@@ -5524,6 +5591,30 @@ int jitSharedRegExp(VM& vm, std::uint32_t index)
     return 1;
 }
 
+int jitArgMap(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    argMap(c.R[c.ins->a], c.ins->b);
+    return 1;
+}
+
+int jitArgLoad(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    const JSValue own = c.R[c.ins->a];
+    const JSValue v = argLoad(vm, c.R[c.ins->b], c.ins->c, own);
+    if (v != own)
+        copyReg(vm, c.R[c.ins->a], v);
+    return 1;
+}
+
+int jitArgStore(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    argStore(vm, c.R[c.ins->a], c.ins->b, c.R[c.ins->c]);
+    return 1;
+}
+
 int jitEnvHas(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -6653,6 +6744,79 @@ JSValue VM::construct(JSValue callee, const JSValue* args, std::uint32_t argc, J
         return result;
     release(result);
     return made.take();
+}
+
+void VM::unmapArgument(JSArray* a, std::uint32_t index) noexcept
+{
+    if (index > 30 || !(a->site >> index & 1u))
+        return;
+    a->site &= ~(1u << index);
+    const JSValue v = a->at(index);
+    if (v.isHole())
+        return;
+    forgetSavedArgument(a, index);
+    try {
+        savedArgs_.push_back(SavedArg{a, index, v});
+    } catch (...) {
+        return;  // (no memory: the parameter keeps its own value)
+    }
+    retain(v);
+    a->site |= 0x80000000u;
+    a->packed = 0;  // (the young collection then looks at the elements, and lets go of what is kept: `collectYoung`)
+}
+
+void VM::unmapArguments(JSArray* a, std::uint32_t from) noexcept
+{
+    for (std::uint32_t i = from; i < 31 && (a->site & 0x7FFFFFFFu) >> i; ++i)
+        unmapArgument(a, i);
+}
+
+bool VM::savedArgument(const JSArray* a, std::uint32_t index, JSValue* out) const noexcept
+{
+    for (const SavedArg& s : savedArgs_)
+        if (s.args == a && s.index == index) {
+            *out = s.value;
+            return true;
+        }
+    return false;
+}
+
+void VM::forgetSavedArgument(JSArray* a, std::uint32_t index) noexcept
+{
+    bool more = false;
+    for (std::size_t k = 0; k < savedArgs_.size();) {
+        if (savedArgs_[k].args == a && savedArgs_[k].index == index) {
+            const JSValue v = savedArgs_[k].value;
+            savedArgs_[k] = savedArgs_.back();
+            savedArgs_.pop_back();
+            release(v);
+            continue;
+        }
+        more = more || savedArgs_[k].args == a;
+        ++k;
+    }
+    if (!more)
+        a->site &= 0x7FFFFFFFu;
+}
+
+void VM::dropSavedArguments(JSArray* a, bool deferred) noexcept
+{
+    for (std::size_t k = 0; k < savedArgs_.size();) {
+        if (savedArgs_[k].args == a) {
+            const JSValue v = savedArgs_[k].value;
+            savedArgs_[k] = savedArgs_.back();
+            savedArgs_.pop_back();
+            if (!tearingDown) {
+                if (deferred)
+                    releaseDeferred(v);
+                else
+                    release(v);
+            }
+            continue;
+        }
+        ++k;
+    }
+    a->site &= 0x7FFFFFFFu;
 }
 
 }  // namespace vm

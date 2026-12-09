@@ -1436,6 +1436,8 @@ void JSArray::resize(VM& vm, std::uint32_t newLength)
         length = newLength;
         return;
     }
+    if (site && h.cls == std::uint8_t(ObjClass::Arguments))
+        vm.unmapArguments(this, newLength);  // (mapped parameters past the end keep their values)
     // Shorten first, then let go: a release can run a destructor that looks at this array.
     const std::uint32_t old = length;
     length = newLength;

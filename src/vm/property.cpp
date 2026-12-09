@@ -528,6 +528,8 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict)
                 if (o->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible))
                     if (o->h.flags & cellflags::kFrozen)
                         return refuse(vm, strict, "Cannot delete property of a frozen array");
+                if (a->site && o->cls() == ObjClass::Arguments)
+                    vm.unmapArgument(a, index);  // the parameter keeps the value
                 const JSValue old = a->get(index);
                 a->vals()[index] = JSValue::hole();
                 a->noteStore(index, JSValue::hole());
@@ -549,6 +551,8 @@ bool makeIndexHole(VM& vm, JSArray* a, std::uint32_t index, Key key)
     if (index < a->length && !a->holeAt(index)) {
         if (a->h.flags & cellflags::kFrozen)
             return false;
+        if (a->site && a->cls() == ObjClass::Arguments)
+            vm.unmapArgument(a, index);  // an element with attributes of its own maps no parameter
         const JSValue old = a->get(index);
         a->vals()[index] = JSValue::hole();
         a->noteStore(index, JSValue::hole());

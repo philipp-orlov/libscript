@@ -304,9 +304,16 @@ void destroyObjectStorage(VM& vm, JSObject* o) noexcept
         case ObjClass::Array:
         case ObjClass::Arguments: {
             auto* a = static_cast<JSArray*>(o);
-            if (!vm.tearingDown)
-                for (std::uint32_t i = a->firstCell(); i < a->length; ++i)  // no cell among the packed numbers
-                    release(a->store[i]);
+            if (!vm.tearingDown) {
+                std::uint32_t i = a->firstCell();  // no cell among the packed numbers
+                if (i < a->length) {
+                    // (Values kept of a mapping that ended: `VM::unmapArgument` leaves `packed` at zero, so here.)
+                    if (o->cls() == ObjClass::Arguments && a->site & 0x80000000u) [[unlikely]]
+                        vm.dropSavedArguments(a, false);
+                    for (; i < a->length; ++i)
+                        release(a->store[i]);
+                }
+            }
             if (a->ownsElems())
                 a->freeStore(vm);
             break;
@@ -950,6 +957,9 @@ void VM::collectYoung(bool registers) noexcept
                     auto* a = static_cast<JSArray*>(o);
                     if (a->firstCell() < a->length || a->ownsElems()) {
                         dead.flush();
+                        // (Values kept of a mapping that ended: `VM::unmapArgument` leaves `packed` at zero, so here.)
+                        if (a->site & 0x80000000u && o->cls() == ObjClass::Arguments) [[unlikely]]
+                            dropSavedArguments(a, true);
                         for (std::uint32_t k = a->firstCell(); k < a->length; ++k)
                             releaseDeferred(a->store[k]);
                         if (a->ownsElems())

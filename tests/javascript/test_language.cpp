@@ -143,7 +143,46 @@ TEST(argumentsObjectCanBeCaptured)
                  " f(41)"),
              42.0);
     CHECK_EQ(num("function f() { return (() => arguments.length)(); } f(1, 2, 3)"), 3.0);
-    CHECK_EQ(num("function f(a) { arguments[0] = 9; return a; } f(1)"), 1.0);
+    CHECK_EQ(num("function f(a) { 'use strict'; arguments[0] = 9; return a; } f(1)"), 1.0);
+}
+
+TEST(sloppyArgumentsMapTheirParameters)
+{
+    if (!otherCore())
+        return;  // (the dynamic engine's arguments objects map nothing)
+    CHECK_EQ(num("function f(a) { arguments[0] = 9; return a; } f(1)"), 9.0);
+    CHECK_EQ(num("function f(a) { a = 5; return arguments[0]; } f(1)"), 5.0);
+    // Past the arguments given, a parameter maps nothing.
+    CHECK_EQ(run("function f(a, b) { b = 5; return arguments[1] + ',' + arguments.length; } f(1)"), std::string("undefined,1"));
+    // A delete ends the mapping: the parameter keeps what the element last held.
+    CHECK_EQ(run("function f(a, b) { arguments[0] = 7; delete arguments[0]; return a + ',' + arguments[0]; } f(1, 2)"),
+             std::string("7,undefined"));
+    CHECK_EQ(run("function f(a) { delete arguments[0]; a = 3; arguments[0] = 4; return a + ',' + arguments[0]; } f(1)"),
+             std::string("3,4"));
+    // A plain define goes to the parameter; a read-only or accessor one ends the mapping.
+    CHECK_EQ(run("function f(a) { Object.defineProperty(arguments, '0', { value: 3 }); var x = a;"
+                 " Object.defineProperty(arguments, '0', { writable: false }); a = 4; return x + ',' + a + ',' + arguments[0]; } f(1)"),
+             std::string("3,4,3"));
+    CHECK_EQ(run("function f(a) { Object.defineProperty(arguments, '0', { get: function () { return 'g'; } }); a = 2;"
+                 " return a + ',' + arguments[0]; } f(1)"),
+             std::string("2,g"));
+    CHECK_EQ(run("function f(a, b) { Object.freeze(arguments); a = 9; return a + ',' + arguments[0]; } f(1, 2)"), std::string("9,1"));
+    // Closures, a callee that writes the object, arrows, updates, patterns and `for`-`in` heads.
+    CHECK_EQ(run("function f(a) { (function () { a = 'c'; })(); return arguments[0]; } f(1)"), std::string("c"));
+    CHECK_EQ(run("function f(a) { var g = function () { return a; }; arguments[0] = 'w'; return g(); } f(1)"), std::string("w"));
+    CHECK_EQ(run("function f(a) { (function (args) { args[0] = 'x'; })(arguments); return a; } f(1)"), std::string("x"));
+    CHECK_EQ(run("function f(a) { (() => arguments)()[0] = 'arrow'; return a; } f(1)"), std::string("arrow"));
+    CHECK_EQ(num("function f(a) { a++; arguments[0] += 10; return a; } f(1)"), 12.0);
+    CHECK_EQ(run("function f(a, b) { [a, b] = [8, 9]; return arguments[0] + ',' + arguments[1]; } f(1, 2)"), std::string("8,9"));
+    CHECK_EQ(run("function f(a) { for (a in { q: 1 }); return arguments[0]; } f(1)"), std::string("q"));
+    CHECK_EQ(run("function f(a, b) { Array.prototype.shift.call(arguments); return a + ',' + b + ',' + arguments.length; } f(1, 2)"),
+             std::string("2,2,1"));
+    // Duplicate names: the last one maps.
+    CHECK_EQ(run("function f(a, a) { a = 'd'; return arguments[0] + ',' + arguments[1]; } f(1, 2)"), std::string("1,d"));
+    // In a loop long enough for compiled code.
+    CHECK_EQ(num("function f(a, b) { a = a + 1; arguments[1] = arguments[0] * 2; return a + b; }"
+                 " var s = 0; for (var i = 0; i < 5000; i++) s += f(i, 0); s"),
+             37507500.0);
 }
 
 TEST(parametersSurviveACapturedThis)

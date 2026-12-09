@@ -1391,17 +1391,21 @@ void VM::freeZct() noexcept
         for (std::size_t k = 0; k < kept; ++k)
             destroy(zctBase_[k]);
     }
-    // A string with its characters in its cell, in no table and not pinned, is given back to the heap here: what
+    // A string with its characters in its cell, in no table and not pinned, or a BigInt, is given back to the heap here: what
     // `destroyUnreferenced` would do, without asking first whether a frame holds it (nothing does now).
     const bool own = !ctx.tearingDown;
     for (std::size_t k = 0; k < keptOld; ++k) {
         detail::GCObject* c = zctOld_[k];
-        if (own && c->kind == detail::CellKind::String && c->rt == &ctx && !c->pinned && c->cellBytes &&
-            c->cellBytes <= mem::LocalHeap::kMaxSmall) {
+        if (own && (c->kind == detail::CellKind::String || c->kind == detail::CellKind::BigInt) && c->rt == &ctx &&
+            !c->pinned && c->cellBytes && c->cellBytes <= mem::LocalHeap::kMaxSmall) {
+            // (A BigInt holds its limbs in its cell, and nothing else.)
             const auto* text = static_cast<const StringCell*>(c);
-            if (!text->interned && !(text->bits & StringCell::kOutOfLine)) {
+            if (c->kind == detail::CellKind::BigInt || (!text->interned && !(text->bits & StringCell::kOutOfLine))) {
                 ctx.heapBytes -= std::min<std::uint64_t>(ctx.heapBytes, c->gcBytes);
-                --ctx.liveStrings;
+                if (c->kind == detail::CellKind::String)
+                    --ctx.liveStrings;
+                else
+                    --ctx.liveObjects;
                 ctx.heap.deallocate(c, c->cellBytes);
                 continue;
             }

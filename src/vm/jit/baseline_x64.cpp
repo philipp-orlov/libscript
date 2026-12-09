@@ -5911,8 +5911,7 @@ void Baseline::arith(std::uint32_t i, const Ins& in)
         if (op == Op::Add && in.a == in.b) {
             // `s += t` into a string only this register holds, with room: the characters copied in place.
             Label notCell;
-            a_.test(RAX, R15);
-            a_.jcc(CNE, notCell);
+            needString(RAX, notCell);  // (a BigInt, an object: not a string to append to)
             savePool(i);
             a_.lea(RDI, R(in.a));
             a_.mov(RSI, RCX);

@@ -1365,3 +1365,31 @@ TEST(awaitGoesOnInPlaceInTheOrderOfJobs)
     CHECK_EQ(ctx.eval("log.join(' ')").toString(),
              std::string("xa0 ya0 xb0 m0 l0 yb0 m0 l0 first n0 n0 xc2 xa1 yc2 ya1 xb1 m1 l1 yb1 m1 l1 n1 n1 xc4 yc4 | za0 zb0 m0 l0 n0 zc2 za1 zb1 m1 l1 n1 zc4 q1 B1 m7 l7 q2 n7 B2 16 l9 B3 B4 10 s4 B5 34 t6 B6 60 B7 e1 B8 42 get r B9 late B10 1 | sum600010000 p2998q2998p2999q2999"));
 }
+
+TEST(arrayMethodsOnArrayLikesAndSpecies)
+{
+    // slice, splice and concat make their result by the species; the mutators on an array-like take the language's steps
+    // with lengths up to 2**53-1; a proxy's traps are what defines an element; Array.prototype[Symbol.unscopables].
+    // (The expected text is node's.)
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(
+             "var r = [];"
+             "class MyA extends Array {}"
+             "var m = MyA.from([1, 2, 3, 4]);"
+             "r.push(m.slice(1).constructor === MyA, m.splice(0, 1).constructor === MyA, m.concat([9]).constructor === MyA, m.join());"
+             "var o = {length: 2 ** 53 - 1};"
+             "try { Array.prototype.push.call(o, 1); } catch (e) { r.push(e.name); }"
+             "var big = {length: 2 ** 53 - 3, [2 ** 53 - 4]: 'x'};"
+             "r.push(Array.prototype.pop.call(big), big.length);"
+             "r.push(JSON.stringify(Array.prototype.splice.call({0: 'a', 1: 'b', 2: 'c', length: 3}, 1, 1, 'X', 'Y')));"
+             "var al = {0: 'a', 1: 'b', length: 2}; Array.prototype.unshift.call(al, 'z'); r.push(al[0] + al[2] + al.length);"
+             "try { Array.prototype.push.call(''); } catch (e) { r.push(e.name); }"
+             "r.push(Array.prototype.concat.call(5)[0] instanceof Number, [].concat(new Proxy([1, 2], {})).length);"
+             "var log = []; var p = new Proxy([], { defineProperty(t, k, d) { log.push(k); return Reflect.defineProperty(t, k, d); } });"
+             "var src = [1, 2]; src.constructor = { [Symbol.species]: function () { return p; } };"
+             "src.slice(0); r.push(log.join());"
+             "r.push(Object.keys(Array.prototype[Symbol.unscopables]).length, Object.getPrototypeOf(Array.prototype[Symbol.unscopables]));"
+             "var re = /(b)/.exec('abc'); r.push(re.slice(0).length, Array.isArray(re.slice(1)));"
+             "r.join('|')", "<test>").toString(),
+             std::string("true|true|true|2,3,4|TypeError|x|9007199254740988|[\"b\"]|zb3|TypeError|true|2|0,1,length|16||2|true"));
+}

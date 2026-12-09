@@ -997,6 +997,8 @@ struct VM : EngineRuntime
     /// The slot of `Array[Symbol.species]` as made, and where `globalEpoch` was when arrays were found to make plain arrays.
     JSValue arraySpecies = JSValue::undefined();
     std::uint32_t arraySpeciesEpoch = ~0u;
+    std::uint32_t arraySpeciesShape = 0;  ///< the shape of an array with no names of its own, as of `arraySpeciesEpoch`
+    std::uint32_t arraySpeciesNamed = 0;  ///< a shape of arrays of Array.prototype with names of their own, none `constructor`
     /// The slot of `%TypedArray%[Symbol.species]` as made, and where `globalEpoch` was when the typed arrays of a kind were
     /// found to make typed arrays of their kind (`typedSpeciesPristine`).
     JSValue typedSpecies = JSValue::undefined();

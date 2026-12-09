@@ -1739,7 +1739,11 @@ static bool holesThroughProtos(VM& vm, JSArray* out, std::uint32_t at, JSArray* 
 {
     if (out->boxed() && out->packed >= at + count)
         return true;
-    bool checked = false;
+    // Nothing above the source answers for a hole: a hole stays a hole. (Asked first for more than a few elements, where
+    // looking at each for a hole costs more than asking.)
+    bool checked = count > 8;
+    if (checked && vm.plainHoles(src))
+        return true;
     for (std::uint32_t i = 0; i < count; ++i) {
         if (!out->holeAt(at + i))
             continue;
@@ -1765,6 +1769,8 @@ static bool holesThroughProtos(VM& vm, JSArray* out, std::uint32_t at, JSArray* 
 NATIVE(arraySlice)
 {
     UNUSED();
+    if (!hasElems(self) || !arraySpeciesPlain(vm, self))
+        return arraySliceGeneric(vm, self, args, argc);
     ArrayView view(vm, self);
     JSArray* a = view.a;
     if (!a)
@@ -1842,8 +1848,11 @@ NATIVE(arraySpliceImpl)
 NATIVE(arrayConcat)
 {
     UNUSED();
-    if (self.isNullish())
-        return typeError(vm, "Array.prototype.concat called on null or undefined");
+    if (!hasElems(self) || !arraySpeciesPlain(vm, self))
+        return arrayConcatGeneric(vm, self, args, argc);
+    for (std::uint32_t i = 0; i < argc; ++i)
+        if (isObject(args[i]) && proxyOf(asObject(args[i])))
+            return arrayConcatGeneric(vm, self, args, argc);  // (whether a proxy is an array is its target's)
     JSArray* out = vm.newArray(vm.protos.array);
     Handle keep = Handle::adopt(toJSValue(out));
     for (std::uint32_t i = 0; i <= argc; ++i) {
@@ -1855,6 +1864,35 @@ NATIVE(arrayConcat)
                 return flag;
             spread = flag.isUndefined() ? isArray(e) : toBoolean(flag);
             release(flag);
+            if (spread && (!isArray(e) || proxyOf(asObject(e)))) {
+                // An array-like or a proxy: its length and each index it has, as the language reads them.
+                Handle len = Handle::adopt(getProperty(vm, e, vm.atoms.length));
+                double n = 0;
+                if (len.get().isException() || !toNumber(vm, len.get(), &n))
+                    return JSValue::exception();
+                n = n != n || n <= 0 ? 0 : std::min(std::trunc(n), 9007199254740991.0);
+                if (double(out->length) + n > 9007199254740991.0)
+                    return typeError(vm, "Invalid array length");
+                if (double(out->length) + n > 4294967295.0)
+                    return vm.throwError(ErrorCode::RangeError, "Invalid array length");
+                if (double(out->length) + n > double(JSArray::kMaxDenseGap))
+                    throw Error(ErrorCode::OutOfMemory, "arrays are dense; this length is too large");
+                const std::uint32_t at = out->length;
+                out->resize(vm, at + std::uint32_t(n));
+                for (std::uint32_t k = 0; k < std::uint32_t(n); ++k) {
+                    Key key = toPropertyKey(vm, JSValue::boxNumber(double(k)));
+                    if (!key)
+                        return JSValue::exception();
+                    const bool has = hasProperty(vm, e, key);
+                    const JSValue v = has ? getProperty(vm, e, key) : JSValue::undefined();
+                    detail::decRef(key);
+                    if (v.isException() || (!has && !vm.exception.isUndefined()))
+                        return JSValue::exception();
+                    if (has)
+                        out->put(vm, at + k, v);
+                }
+                continue;
+            }
         }
         if (!spread) {
             out->appendAll(vm, &e, 1);
@@ -2106,32 +2144,37 @@ JSValue mutateGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t a
 
 NATIVE(arrayPush)
 {
+    if (!hasElems(self))
+        return arrayPushGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arrayPushImpl);
 }
 
 NATIVE(arrayPop)
 {
-    if (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen))
+    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
         return arrayPopGeneric(vm, self);
     return mutateGeneric(vm, self, args, argc, data, arrayPopImpl);
 }
 
 NATIVE(arrayShift)
 {
-    if (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen))
+    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
         return arrayShiftGeneric(vm, self);
     return mutateGeneric(vm, self, args, argc, data, arrayShiftImpl);
 }
 
 NATIVE(arrayUnshift)
 {
-    if (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen))
+    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
         return arrayUnshiftGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arrayUnshiftImpl);
 }
 
 NATIVE(arraySplice)
 {
+    // (What is not a plain array, or makes its result by another species: the language's own steps.)
+    if (!hasElems(self) || !arraySpeciesPlain(vm, self))
+        return arraySpliceGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arraySpliceImpl);
 }
 
@@ -5370,6 +5413,17 @@ void VM::installBuiltins()
     method(*this, ap, "copyWithin", arrayCopyWithin, 2);
     method(*this, ap, "fill", arrayFill, 1);
     method(*this, ap, "sort", arraySort, 1);
+    {
+        // Array.prototype[Symbol.unscopables]: the names `with` does not take from an array.
+        JSObject* un = newObject(static_cast<JSObject*>(nullptr), 7);
+        for (const char* name : {"at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex", "flat",
+                                 "flatMap", "includes", "keys", "toReversed", "toSorted", "toSpliced", "values"}) {
+            Key k = internKey(std::string_view(name));
+            un->putOwn(*this, k, JSValue::boolean(true), attr::kDefault);
+            detail::decRef(k);
+        }
+        ap->putOwn(*this, atoms.symUnscopables, toJSValue(un), attr::kConfigurable);
+    }
 
     // String.
     JSObject* sp = newObject(objectProto);

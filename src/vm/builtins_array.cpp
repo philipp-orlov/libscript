@@ -101,29 +101,21 @@ bool createData(VM& vm, JSValue a, double i, JSValue v)
             return vm.throwError(ErrorCode::TypeError, "Cannot add property to array"), false;
         }
     }
+    // The language's own steps (a proxy's trap, a property that may not change, an object closed to growth).
     Key k = toPropertyKey(vm, JSValue::boxNumber(i));
     if (!k)
         return false;
-    // A frozen object takes nothing; one closed to growth only what it has (and can change).
-    if (isObject(a) && !proxyOf(asObject(a))) {
-        JSObject* obj = asObject(a);
-        std::uint8_t attrs = 0;
-        const bool has = obj->findOwn(vm, k, &attrs) ||
-                         (hasElems(obj) && i < double(static_cast<JSArray*>(obj)->length) &&
-                          !static_cast<JSArray*>(obj)->at(std::uint32_t(i)).isHole());
-        if ((obj->h.flags & cellflags::kFrozen) || ((obj->h.flags & cellflags::kNotExtensible) && !has)) {
-            detail::decRef(k);
-            vm.throwError(ErrorCode::TypeError, "Cannot define property " + std::to_string(std::uint64_t(i)) +
-                                                    ", object is not extensible");
-            return false;
-        }
-    }
-    retain(v);
-    const bool ok = isObject(a) && defineOwn(vm, asObject(a), k, v, attr::kDefault);
+    PropDesc d;
+    d.hasValue = d.hasWritable = d.hasEnumerable = d.hasConfigurable = true;
+    d.writable = d.enumerable = d.configurable = true;
+    d.value = Handle::retained(v);
+    const int r = isObject(a) ? objDefineOwnProperty(vm, asObject(a), k, d) : 0;
     detail::decRef(k);
-    if (!ok && vm.exception.isUndefined())
-        vm.throwError(ErrorCode::TypeError, "Cannot define property " + std::to_string(std::uint64_t(i)) + ", object is not extensible");
-    return ok;
+    if (r < 0)
+        return false;
+    if (r == 0)
+        return vm.throwError(ErrorCode::TypeError, "Cannot define property " + std::to_string(std::uint64_t(i))), false;
+    return true;
 }
 
 /// ArrayCreate(length) with the RangeErrors the language has.
@@ -147,8 +139,18 @@ static bool arraySpeciesPristine(VM& vm, JSValue v)
 {
     JSObject* a = asObject(v);
     JSObject* ap = vm.protos.array;
-    if (a->cls() != ObjClass::Array || !ap || a->h.shape != vm.rootShapeFor(ap, 0)->id)
+    if (vm.arraySpeciesEpoch == vm.globalEpoch && (a->h.shape == vm.arraySpeciesShape || a->h.shape == vm.arraySpeciesNamed) &&
+        a->cls() == ObjClass::Array)
+        return true;  // (the usual one: an array with no names of its own, the species as made and checked)
+    if (a->cls() != ObjClass::Array || !ap)
         return false;
+    if (a->h.shape != vm.rootShapeFor(ap, 0)->id && a->h.shape != vm.arraySpeciesNamed) {
+        // (Names of its own, as a match's `index`: none of them `constructor`. A shape's names do not change: the last
+        // one found so is kept.)
+        if (a->proto(vm) != ap || a->isDictionary(vm) || a->findOwn(vm, vm.atoms.constructor))
+            return false;
+        vm.arraySpeciesNamed = a->h.shape;
+    }
     if (vm.arraySpeciesEpoch == vm.globalEpoch)
         return true;
     std::uint8_t attrs = 0;
@@ -159,9 +161,16 @@ static bool arraySpeciesPristine(VM& vm, JSValue v)
     slot = ctor->findOwn(vm, vm.atoms.symSpecies, &attrs);
     if (!slot || slot->bits != vm.arraySpecies.bits)
         return false;
-    if (vm.watchMethod(ap, ap) && vm.watchMethod(ctor, ctor))
+    if (vm.watchMethod(ap, ap) && vm.watchMethod(ctor, ctor)) {
         vm.arraySpeciesEpoch = vm.globalEpoch;
+        vm.arraySpeciesShape = vm.rootShapeFor(ap, 0)->id;
+    }
     return true;
+}
+
+bool arraySpeciesPlainSlow(VM& vm, JSValue v)
+{
+    return isObject(v) && arraySpeciesPristine(vm, v);
 }
 
 JSValue arraySpeciesCreate(VM& vm, JSValue original, double length)
@@ -1082,6 +1091,160 @@ JSValue arrayUnshiftGeneric(VM& vm, JSValue self, const JSValue* args, std::uint
     if (!setLengthOf(vm, o.get(), len + argc))
         return JSValue::exception();
     return JSValue::boxNumber(len + argc);
+}
+
+static constexpr double kMaxLength = 9007199254740991.0;  // 2^53 - 1
+
+JSValue arrayPushGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc)
+{
+    Handle o;
+    double len = 0;
+    if (!thisAndLength(vm, self, &o, &len))
+        return JSValue::exception();
+    if (len + argc > kMaxLength)
+        return typeError(vm, "Pushing " + std::to_string(argc) + " elements on an array-like of length " +
+                                 std::to_string(std::uint64_t(len)) + " is disallowed, as the total surpasses 2**53-1");
+    for (std::uint32_t j = 0; j < argc; ++j)
+        if (!setIndex(vm, o.get(), len + j, args[j]))
+            return JSValue::exception();
+    if (!setLengthOf(vm, o.get(), len + argc))
+        return JSValue::exception();
+    return JSValue::boxNumber(len + argc);
+}
+
+JSValue arraySliceGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc)
+{
+    Handle o;
+    double len = 0, k = 0, end = 0;
+    if (!thisAndLength(vm, self, &o, &len) || !relativeTo(vm, arg(args, argc, 0), len, 0, &k) ||
+        !relativeTo(vm, arg(args, argc, 1), len, len, &end))
+        return JSValue::exception();
+    Handle a = Handle::adopt(arraySpeciesCreate(vm, o.get(), end > k ? end - k : 0.0));  // (never -0)
+    if (a.get().isException())
+        return JSValue::exception();
+    double n = 0;
+    for (; k < end; ++k, ++n) {
+        Handle e;
+        const int found = readIndex(vm, o.get(), k, &e, true);
+        if (found < 0 || (found && !createData(vm, a.get(), n, e.get())))
+            return JSValue::exception();
+    }
+    if (!finishLength(vm, a.get(), n))
+        return JSValue::exception();
+    return a.take();
+}
+
+JSValue arraySpliceGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc)
+{
+    Handle o;
+    double len = 0, start = 0, deleteCount = 0;
+    if (!thisAndLength(vm, self, &o, &len) || !relativeTo(vm, arg(args, argc, 0), len, 0, &start))
+        return JSValue::exception();
+    if (argc == 1) {
+        deleteCount = len - start;
+    } else if (argc >= 2) {
+        if (!integerOf(vm, args[1], &deleteCount))
+            return JSValue::exception();
+        deleteCount = deleteCount > 0 ? std::min(deleteCount, len - start) : 0.0;  // (never -0)
+    }
+    const std::uint32_t items = argc > 2 ? argc - 2 : 0;
+    if (len + items - deleteCount > kMaxLength)
+        return typeError(vm, "Splicing would make the array-like longer than 2**53-1");
+    Handle a = Handle::adopt(arraySpeciesCreate(vm, o.get(), deleteCount));
+    if (a.get().isException())
+        return JSValue::exception();
+    for (double k = 0; k < deleteCount; ++k) {
+        Handle e;
+        const int found = readIndex(vm, o.get(), start + k, &e, true);
+        if (found < 0 || (found && !createData(vm, a.get(), k, e.get())))
+            return JSValue::exception();
+    }
+    if (!finishLength(vm, a.get(), deleteCount))
+        return JSValue::exception();
+    auto move = [&](double from, double to) {
+        Handle e;
+        const int found = readIndex(vm, o.get(), from, &e, true);
+        return found >= 0 && (found ? setIndex(vm, o.get(), to, e.get()) : deleteIndex(vm, o.get(), to));
+    };
+    if (items < deleteCount) {
+        for (double k = start; k < len - deleteCount; ++k)
+            if (!move(k + deleteCount, k + items))
+                return JSValue::exception();
+        for (double k = len; k > len - deleteCount + items; --k)
+            if (!deleteIndex(vm, o.get(), k - 1))
+                return JSValue::exception();
+    } else if (items > deleteCount) {
+        for (double k = len - deleteCount; k > start; --k)
+            if (!move(k + deleteCount - 1, k + items - 1))
+                return JSValue::exception();
+    }
+    for (std::uint32_t j = 0; j < items; ++j)
+        if (!setIndex(vm, o.get(), start + j, args[2 + j]))
+            return JSValue::exception();
+    if (!setLengthOf(vm, o.get(), len - deleteCount + items))
+        return JSValue::exception();
+    return a.take();
+}
+
+/// `IsConcatSpreadable(e)`: 1, 0, or -1 with an exception pending.
+static int concatSpreadable(VM& vm, JSValue e)
+{
+    if (!isObject(e))
+        return 0;
+    Handle flag = Handle::adopt(getProperty(vm, e, vm.atoms.symIsConcatSpreadable));
+    if (flag.get().isException())
+        return -1;
+    if (!flag.get().isUndefined())
+        return toBoolean(flag.get()) ? 1 : 0;
+    JSValue probe = e;
+    while (isObject(probe) && proxyOf(asObject(probe))) {
+        ProxyState* ps = proxyOf(asObject(probe));
+        if (!isObject(ps->handler))
+            return vm.throwError(ErrorCode::TypeError, "Cannot perform 'IsArray' on a proxy that has been revoked"), -1;
+        probe = ps->target;
+    }
+    return isArray(probe) ? 1 : 0;
+}
+
+JSValue arrayConcatGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc)
+{
+    if (self.isNullish())
+        return typeError(vm, "Array.prototype.concat called on null or undefined");
+    Handle o = Handle::adopt(toObject(vm, self));
+    if (o.get().isException())
+        return JSValue::exception();
+    Handle a = Handle::adopt(arraySpeciesCreate(vm, o.get(), 0));
+    if (a.get().isException())
+        return JSValue::exception();
+    double n = 0;
+    for (std::uint32_t i = 0; i <= argc; ++i) {
+        const JSValue e = i == 0 ? o.get() : args[i - 1];
+        const int spread = concatSpreadable(vm, e);
+        if (spread < 0)
+            return JSValue::exception();
+        if (!spread) {
+            if (n >= kMaxLength)
+                return typeError(vm, "Invalid array length");
+            if (!createData(vm, a.get(), n, e))
+                return JSValue::exception();
+            ++n;
+            continue;
+        }
+        double len = 0;
+        if (!lengthOf(vm, e, &len))
+            return JSValue::exception();
+        if (n + len > kMaxLength)
+            return typeError(vm, "Invalid array length");
+        for (double k = 0; k < len; ++k, ++n) {
+            Handle v;
+            const int found = readIndex(vm, e, k, &v, true);
+            if (found < 0 || (found && !createData(vm, a.get(), n, v.get())))
+                return JSValue::exception();
+        }
+    }
+    if (!finishLength(vm, a.get(), n))
+        return JSValue::exception();
+    return a.take();
 }
 
 JSValue arraySortGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc)

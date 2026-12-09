@@ -268,6 +268,23 @@ JSValue arrayReverseGeneric(VM& vm, JSValue self);
 JSValue arrayPopGeneric(VM& vm, JSValue self);
 JSValue arrayShiftGeneric(VM& vm, JSValue self);
 JSValue arrayUnshiftGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc);
+JSValue arrayPushGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc);
+JSValue arraySliceGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc);
+JSValue arraySpliceGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc);
+JSValue arrayConcatGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc);
+/// Whether what `ArraySpeciesCreate(v, n)` makes is a plain array: `v` is an array of Array.prototype with no
+/// `constructor` of its own, and Array's species is as made.
+bool arraySpeciesPlainSlow(VM& vm, JSValue v);
+inline bool arraySpeciesPlain(VM& vm, JSValue v)
+{
+    if (!isObject(v))
+        return false;
+    const JSObject* a = asObject(v);
+    if (vm.arraySpeciesEpoch == vm.globalEpoch && (a->h.shape == vm.arraySpeciesShape || a->h.shape == vm.arraySpeciesNamed) &&
+        a->cls() == ObjClass::Array)
+        return true;
+    return arraySpeciesPlainSlow(vm, v);
+}
 /// Whether `self` is an array whose holes (or indices past its end) something above it may answer: its mutators then take
 /// the language's own steps, element by element.
 inline bool protoElements(VM& vm, JSValue self)

@@ -9492,6 +9492,8 @@ bool VM::forgetShapeIds() noexcept
         return false;
     if (!retiredCode_.empty())
         releaseRetiredCode();
+    arraySpeciesShape = arraySpeciesNamed = 0;  // (no array's shape is 0)
+    arraySpeciesEpoch = ~0u;
     codeByUid_.forEach([&](std::uint64_t, CodeBlock* code) {
         if (code->tier2) {
             releaseTier2(code->tier2, this);

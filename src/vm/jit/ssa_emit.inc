@@ -680,7 +680,7 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
 {
     const LoopGuards& lg = loopGuards_[to];
     if (lg.ints.empty() && lg.arrays.empty() && lg.typed.empty() && lg.intParams.empty() && lg.globals.empty() &&
-        lg.kinds.empty() && lg.shapes.empty() && !lg.epoch && lg.strs.empty() && lg.protoSlots.empty())
+        lg.kinds.empty() && lg.shapes.empty() && !lg.epoch && lg.strs.empty() && lg.protoSlots.empty() && lg.getters.empty())
         return;
     const ssa::Block& tb = ssa_->blocks[to];
     const ssa::Bits live = liveBefore_;
@@ -711,6 +711,7 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
         needString(RAX, bad);
     }
     ssaProtoGuards(lg, bad);
+    ssaGetterGuards(lg, bad);
     for (std::uint32_t v : lg.intParams)
         if (!known(v, kVInt)) {
             loadValue(v, RAX);
@@ -880,7 +881,7 @@ void Baseline::ssaPlanStrings()
             return false;
         };
         std::vector<std::uint32_t>& strs = loopGuards_[h].strs;
-        for (std::uint32_t i = hb.start; i < hb.loopEnd && i < n_; i = opt::nextOf(*code_, i)) {
+        for (std::uint32_t i = hb.start; i < hb.loopEnd && i < n_; i = ssaLoopNext(h, i)) {
             const Ins& in = code_->code[i];
             unsigned r = 0xFFFF;
             if (in.opcode() == Op::GetElem && ssaStringSite(i))
@@ -900,7 +901,7 @@ void Baseline::ssaPlanStrings()
         if (!vm_.protos.string || !ssaLoopKeepsShapes(h))
             continue;
         JSObject* sp = vm_.protos.string;
-        for (std::uint32_t i = hb.start; i < hb.loopEnd && i < n_; i = opt::nextOf(*code_, i)) {
+        for (std::uint32_t i = hb.start; i < hb.loopEnd && i < n_; i = ssaLoopNext(h, i)) {
             if (code_->code[i].opcode() != Op::GetProp || !native_[i] || protoKnown_[i] || ssaPrimitiveProto(i) != sp)
                 continue;
             const std::int32_t at = ssaStringProtoIndex(i);
@@ -952,10 +953,61 @@ void Baseline::ssaProtoGuards(const LoopGuards& lg, Label& bad)
     }
 }
 
+/// `LoopGuards::getters`: each value passes its `JNotGetter`'s test (`getterTest`).
+void Baseline::ssaGetterGuards(const LoopGuards& lg, Label& bad)
+{
+    for (const auto& [v, i] : lg.getters) {
+        loadValue(v, RAX);
+        getterTest(RAX, i, bad);
+    }
+}
+
+/// The instructions only the miss path of the `JNotGetter` at `i` runs, as [from, to): from the end of the getter's body run
+/// in place (code never reached, then the second way out of the test) to where the body jumps past it, entered from nowhere
+/// else. False when the code is not of that form.
+bool Baseline::ssaGetterMiss(std::uint32_t i, std::uint32_t& from, std::uint32_t& to) const
+{
+    const ssa::Graph& g = *ssa_;
+    const std::uint32_t b = i < g.blockOf.size() ? g.blockOf[i] : ssa::kNone;
+    if (b == ssa::kNone || g.blocks[b].last != i || g.blocks[b].succs.size() != 2)
+        return false;
+    const ssa::Block& miss = g.blocks[g.blocks[b].succs[1]];
+    if (miss.start <= i || miss.preds.size() != 1)
+        return false;
+    // The last block run before it (only code never reached between them) ends with the body's jump past it.
+    std::uint32_t body = ssa::kNone;
+    for (std::uint32_t q = 0; q < g.blocks.size(); ++q) {
+        const ssa::Block& qb = g.blocks[q];
+        if (qb.reached && qb.start < qb.end && qb.end <= miss.start && qb.start > i && (body == ssa::kNone || qb.end > g.blocks[body].end))
+            body = q;
+    }
+    if (body == ssa::kNone || code_->code[g.blocks[body].last].opcode() != Op::Jmp || g.blocks[body].succs.size() != 1)
+        return false;
+    for (std::uint32_t q = 0; q < g.blocks.size(); ++q)
+        if (g.blocks[q].reached && g.blocks[q].start >= g.blocks[body].end && g.blocks[q].start < miss.start)
+            return false;
+    const std::uint32_t join = g.blocks[g.blocks[body].succs[0]].start;
+    if (join <= miss.start)
+        return false;
+    for (std::uint32_t q = 0; q < g.blocks.size(); ++q) {
+        const ssa::Block& qb = g.blocks[q];
+        if (qb.start < miss.start || qb.start >= join)
+            continue;
+        if (qb.loopHeader)
+            return false;
+        for (std::uint32_t p : qb.preds)
+            if (p != b && (g.blocks[p].start < miss.start || g.blocks[p].start >= join))
+                return false;
+    }
+    from = g.blocks[body].end;  // (with the code never reached before it)
+    to = join;
+    return true;
+}
+
 bool Baseline::ssaLoopKeepsShapes(std::uint32_t h) const
 {
     const ssa::Block& hb = ssa_->blocks[h];
-    for (std::uint32_t i = hb.start; i < hb.loopEnd && i < n_; i = opt::nextOf(*code_, i)) {
+    for (std::uint32_t i = hb.start; i < hb.loopEnd && i < n_; i = ssaLoopNext(h, i)) {
         if (!native_[i])
             return false;
         switch (code_->code[i].opcode()) {
@@ -983,6 +1035,7 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h) const
         case Op::JNotLe: case Op::JNotGt: case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JLtI: case Op::JLeI:
         case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI:
         case Op::JStrictNeI: case Op::JStrictEqI:
+        case Op::JNotGetter:  // (a test; the getter's body run in place is looked at as the loop's own code)
             break;
         default:
             return false;
@@ -1865,7 +1918,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         }
         // The globals read before the loops this head is in, and what is checked of them.
         for (std::uint32_t h = 1; h <= b; ++h) {
-            if (loopGuards_[h].globals.empty() && !loopGuards_[h].epoch && loopGuards_[h].strs.empty() && loopGuards_[h].protoSlots.empty())
+            if (loopGuards_[h].globals.empty() && !loopGuards_[h].epoch && loopGuards_[h].strs.empty() && loopGuards_[h].protoSlots.empty() &&
+                loopGuards_[h].getters.empty())
                 continue;
             std::uint32_t lastB = h;
             for (std::uint32_t q = h + 1; q < nb && g.blocks[q].start < g.blocks[h].loopEnd; ++q)
@@ -1890,6 +1944,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 needString(RAX, bad);
             }
             ssaProtoGuards(loopGuards_[h], bad);
+            ssaGetterGuards(loopGuards_[h], bad);
         }
         // The registers of the loop with a cache this head is in (its own, or one around it).
         for (std::uint32_t h = 1; h <= b; ++h)
@@ -2954,11 +3009,13 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         const bool direct = !exits && bl.succs[0] != bl.succs[1] && ssaPlainEdge(b, bl.succs[1]);
         Label away;
         Label& no = exits ? ssaExit(i) : direct ? blockLabel_[bl.succs[1]] : away;
-        loadValue(name_[in.a], RAX);
-        if (op != Op::JNotArgs)
-            getterTest(RAX, i, no);
-        else
+        if (op == Op::JNotArgs) {
+            loadValue(name_[in.a], RAX);
             argsListTest(RAX, in.b, no);
+        } else if (!(op == Op::JNotGetter && getterKnown_[i])) {  // (else tested on the way into the loop)
+            loadValue(name_[in.a], RAX);
+            getterTest(RAX, i, no);
+        }
         if (exits) {
             ssaEdge(b, bl.succs[0], true);
             return true;
@@ -7071,6 +7128,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
     loopGuards_.assign(nb, {});
     epochLoops_.clear();
     kindLoops_.clear();
+    getterKnown_.assign(n_, 0);
     for (std::uint32_t b = 1; b < nb; ++b) {
         if (!g.blocks[b].reached || !guarded(b))
             continue;
@@ -7556,13 +7614,52 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         const ssa::Block& hb = g.blocks[h];
         if (!hb.reached || !hb.loopHeader || !guarded(h))
             continue;
+        // Prototype getters run in place whose receiver the loop does not replace: in a loop that changes no shape, each is
+        // tested once on the way in, and the way its test fails (the read the long way) is not run in the loop: the scans
+        // of the loop below pass over it (`LoopGuards::miss`). A site an enclosing loop tests is passed over the same way.
+        {
+            LoopGuards& lg = loopGuards_[h];
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> found;
+            const std::size_t had = lg.miss.size();
+            for (std::uint32_t i = hb.start; i < hb.loopEnd; i = opt::nextOf(*code_, i)) {
+                const Ins& in = code_->code[i];
+                std::uint32_t from, to;
+                if (in.opcode() != Op::JNotGetter || !ssaGetterMiss(i, from, to) || to > hb.loopEnd)
+                    continue;
+                if (getterKnown_[i]) {
+                    lg.miss.emplace_back(from, to);
+                    continue;
+                }
+                const std::uint32_t v = hb.nameIn[in.a];
+                if (v == ssa::kNone || ssa::bitTest(g.loopWrites[h], in.a) || sval_[v].isConst || !getterEntry(i))
+                    continue;
+                found.emplace_back(v, i);
+                lg.miss.emplace_back(from, to);
+            }
+            if (!found.empty()) {
+                if (ssaLoopKeepsShapes(h)) {
+                    for (const auto& [v, i] : found) {
+                        lg.getters.emplace_back(v, i);
+                        getterKnown_[i] = 1;
+                    }
+                } else {
+                    // (Not tested on the way in: its way back to the runtime is the loop's too.)
+                    lg.miss.resize(had);
+                    for (std::uint32_t i = hb.start; i < hb.loopEnd; i = opt::nextOf(*code_, i)) {
+                        std::uint32_t from, to;
+                        if (code_->code[i].opcode() == Op::JNotGetter && getterKnown_[i] && ssaGetterMiss(i, from, to) && to <= hb.loopEnd)
+                            lg.miss.emplace_back(from, to);
+                    }
+                }
+            }
+        }
         bool clean = true;
-        for (std::uint32_t i = hb.start; i < hb.loopEnd && clean; i = opt::nextOf(*code_, i))
+        for (std::uint32_t i = hb.start; i < hb.loopEnd && clean; i = ssaLoopNext(h, i))
             clean = native_[i] != 0;
         if (!clean)
             continue;
         std::vector<KindGuard> found;
-        for (std::uint32_t i = hb.start; i < hb.loopEnd; i = opt::nextOf(*code_, i)) {
+        for (std::uint32_t i = hb.start; i < hb.loopEnd; i = ssaLoopNext(h, i)) {
             const Op op = code_->code[i].opcode();
             ElemKind kind;
             if ((op != Op::GetElem && op != Op::PutElem) || ssaElemPlan(i, op == Op::PutElem, &kind) != 1)
@@ -7587,7 +7684,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         if (!ssaLoopKeepsShapes(h))
             continue;
         std::vector<std::pair<std::uint32_t, std::uint32_t>> shapes;
-        for (std::uint32_t i = hb.start; i < hb.loopEnd; i = opt::nextOf(*code_, i)) {
+        for (std::uint32_t i = hb.start; i < hb.loopEnd; i = ssaLoopNext(h, i)) {
             if (code_->code[i].opcode() != Op::GetProp || sval_[g.defBase[i]].isConst)
                 continue;
             const unsigned r = code_->code[i].b;
@@ -7617,7 +7714,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         bool clean = true;
         // (Each read of a global in such a loop is its own value, read once on the way in, whatever else the register it
         // is read into holds in the loop.)
-        for (std::uint32_t i = hb.start; i < hb.loopEnd && clean; i = opt::nextOf(*code_, i)) {
+        for (std::uint32_t i = hb.start; i < hb.loopEnd && clean; i = ssaLoopNext(h, i)) {
             const Op op = code_->code[i].opcode();
             // (A read that may call the runtime may run a getter; a store into a variable's box moves the epoch when
             // optimized code takes the variable for a constant, `boxWrite`.)
@@ -7628,7 +7725,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             continue;
         loopGuards_[h].epoch = true;
         epochLoops_.emplace_back(hb.start, hb.loopEnd);
-        for (std::uint32_t i = hb.start; i < hb.loopEnd; i = opt::nextOf(*code_, i)) {
+        for (std::uint32_t i = hb.start; i < hb.loopEnd; i = ssaLoopNext(h, i)) {
             const Ins& in = code_->code[i];
             if (in.opcode() != Op::GetGlobal || ssaHoisted_[i] ||
                 g.defBase[i] == ssa::kNone ||
@@ -7640,7 +7737,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             first[v] = std::min(first[v], blockPos[h].first);
             last[v] = std::max(last[v], blockPos[lastB].second);
             // Elements read or written of it in place: an array, checked once.
-            for (std::uint32_t j = hb.start; j < hb.loopEnd; j = opt::nextOf(*code_, j)) {
+            for (std::uint32_t j = hb.start; j < hb.loopEnd; j = ssaLoopNext(h, j)) {
                 const Op op = code_->code[j].opcode();
                 ElemKind kind;
                 if ((op == Op::GetElem || op == Op::PutElem) &&

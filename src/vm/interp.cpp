@@ -6040,7 +6040,11 @@ int jitGetElem(VM& vm, std::uint32_t index)
     JSValue* R = c.R;
     const JSValue base = R[ins->b];
     JSValue k = R[ins->c];
-    noteElem(c.code, index, base);
+    if (isString(k) && isObject(base) && !hasElems(asObject(base)) && asObject(base)->cls() != ObjClass::TypedArray &&
+        asObject(base)->cls() != ObjClass::Arguments && index < c.code->elemProf.size())
+        c.code->elemProf[index] |= elemprof::kNamed;  // (what the megamorphic table answers: `ssaGetElem`)
+    else
+        noteElem(c.code, index, base);
     if (k.isDouble()) {
         const double d = k.asDouble();
         if (d >= 0 && d < 2147483648.0 && double(std::int32_t(d)) == d)

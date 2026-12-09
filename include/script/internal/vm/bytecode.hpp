@@ -80,6 +80,7 @@ inline constexpr std::uint8_t kIntArray = 64;   ///< an array of int32s (`ObjCla
 inline constexpr std::uint8_t kNumArray = 128;  ///< an array of doubles (`ObjClass::NumArray`)
 inline constexpr std::uint16_t kString = 256;   ///< a string (a character read): in the second byte
 inline constexpr std::uint16_t kArguments = 512;  ///< an `arguments` object: in the second byte
+inline constexpr std::uint16_t kNamed = 1024;  ///< an object without elements read by a name (`o[k]` of a string k)
 }  // namespace elemprof
 
 /// `CodeBlock::thisSlots`, counted on first use from the properties the code stores into `this`.

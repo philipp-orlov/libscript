@@ -6909,7 +6909,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             const int plan = ssaElemPlan(i, op == Op::PutElem, &kind);
             const unsigned r = op == Op::GetElem ? code_->code[i].b : code_->code[i].a;
             const std::uint32_t v = bl.nameIn[r];
-            if (!plan || plan == 3 || v == ssa::kNone || ssa::bitTest(g.loopWrites[b], r) || sval_[v].isConst ||
+            if (!plan || plan >= 3 || v == ssa::kNone || ssa::bitTest(g.loopWrites[b], r) || sval_[v].isConst ||
                 (plan == 1 && (ssaElemKinds(i) != elemprof::kArray || ssaElemMixed(i))))
                 continue;
             std::vector<std::uint32_t>& list = plan == 1 ? loopGuards_[b].arrays : loopGuards_[b].typed;
@@ -8347,6 +8347,8 @@ int Baseline::ssaElemPlan(std::uint32_t i, bool put, ElemKind* kind)
     const std::uint16_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
     if (ep == elemprof::kArguments)
         return put ? 0 : 3;  // an `arguments` object only: read in place
+    if (ep == elemprof::kNamed)
+        return put || !megaTable() ? 0 : 4;  // objects read by a name only: the megamorphic table, in place
     // Nothing noted: tier 1 reads a plain array in place without a note (only its slow path notes), as tier 2 knows.
     if (!(ep & ~(elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray)))
         return 1;
@@ -8750,6 +8752,44 @@ bool Baseline::ssaGetElem(std::uint32_t i)
     if (!plan)
         return false;
     const std::uint32_t vb = name_[in.b], vi = name_[in.c];
+    if (plan == 4) {
+        // An object read by a name: where the megamorphic table says objects of its shape find it (its keys are atoms,
+        // compared by address: a number or a string not interned misses); anything else is the runtime's, out of line.
+        const std::uint32_t def = ssa_->defBase[i];
+        Label& cold = coldLabels_.emplace_back();
+        Label& join = coldLabels_.emplace_back();
+        const std::vector<std::uint32_t> frameBefore = frame_;
+        ssaColdCall(i, &helperThunk<jitGetElem>, curLiveAfter_, cold, join);
+        if (ssaFailed_)
+            return true;
+        const std::vector<std::uint32_t> frameAfter = frame_;
+        frame_ = frameBefore;
+        loadValue(vi, RCX);
+        loadValue(vb, RAX);
+        if (!known(vb, kVObj)) {
+            a_.test(RAX, R15);
+            a_.jcc(CNE, cold);
+            a_.cmpI8(mem(RAX, kHdrKind), kObjectKind);
+            a_.jcc(CNE, cold);
+        }
+        megaFind(nullptr, cold);
+        megaLoad();
+        if (sval_[def].rep == kRepI32) {
+            needInt(RAX, ssaExit(i));
+            ssaDefI32(i);
+        } else if (sval_[def].rep == kRepF64) {
+            needNumber(RAX, ssaExit(i));
+            const int x = sval_[def].reg >= 0 ? sval_[def].reg : 0;
+            loadNumber(x, RAX, RDX);
+            ssaDefF64(i, x, true);
+        } else {
+            ssaDef(i, 0);
+        }
+        a_.bind(join);
+        frame_ = frameAfter;
+        ssaForgetShapes();
+        return true;
+    }
     if (plan == 3) {
         // `arguments`: its elements are values; a hole or past the end leaves (its prototype is not an array's).
         Label& bad = ssaExit(i);

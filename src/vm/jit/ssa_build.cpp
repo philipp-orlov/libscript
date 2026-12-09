@@ -34,13 +34,44 @@ std::int32_t windowBase(const Ins& in)
 
 }  // namespace
 
-bool guardExits(const CodeBlock& code, std::uint32_t i)
+namespace {
+
+/// Where the way a guard at `i` takes leads to the call: past the stub that makes an array the copy did not make
+/// (`NewArray`, its `ArrayPush`es, copies of it and a `Jmp`: `mergeInline`'s `forwardFreshArrays`), and past a RegExp
+/// literal the call makes for itself. -1 when it is not that.
+std::int64_t guardCall(const CodeBlock& code, std::uint32_t i, std::uint32_t* stub = nullptr, bool* regexp = nullptr)
 {
     std::int64_t t = opt::jumpTarget(code, i);
-    // (The call may make a RegExp literal for itself first: `mergeInline`.)
-    if (t >= 0 && code.code[std::size_t(t)].opcode() == Op::NewRegExp)
+    if (stub)
+        *stub = ~0u;
+    if (regexp)
+        *regexp = false;
+    if (t >= 0 && code.code[std::size_t(t)].opcode() == Op::NewArray) {
+        const Ins made = code.code[std::size_t(t)];
+        std::uint32_t k = std::uint32_t(t) + 1;
+        while (k < code.code.size() && code.code[k].opcode() == Op::ArrayPush && code.code[k].a == made.a)
+            ++k;
+        while (k < code.code.size() && code.code[k].opcode() == Op::Mov && code.code[k].b == made.a)
+            ++k;
+        if (k >= code.code.size() || code.code[k].opcode() != Op::Jmp)
+            return -1;
+        if (stub)
+            *stub = std::uint32_t(t);
+        t = opt::jumpTarget(code, k);
+    }
+    if (t >= 0 && code.code[std::size_t(t)].opcode() == Op::NewRegExp) {
         ++t;
-    return code.code[i].opcode() == Op::JNotCode && t >= 0 && code.code[std::size_t(t)].opcode() == Op::Call &&
+        if (regexp)
+            *regexp = true;
+    }
+    return t >= 0 && code.code[std::size_t(t)].opcode() == Op::Call ? t : -1;
+}
+
+}  // namespace
+
+bool guardExits(const CodeBlock& code, std::uint32_t i)
+{
+    return code.code[i].opcode() == Op::JNotCode && guardCall(code, i) >= 0 &&
            !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed));
 }
 
@@ -66,11 +97,25 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
         e.rd.push_back(std::uint16_t(in.a + 1u));
         // One that leaves goes on in the baseline code at the call it guards: what that call reads is live here.
         if (guardExits(code, i)) {
-            std::uint32_t t = std::uint32_t(opt::jumpTarget(code, i));
+            std::uint32_t stub = ~0u;
+            bool regexp = false;
+            std::uint32_t t = std::uint32_t(guardCall(code, i, &stub, &regexp));
+            // (A stub first: what it reads, and the call's but for the registers the stub sets.)
+            std::vector<std::uint16_t> set;
+            if (stub != ~0u)
+                for (std::uint32_t k = stub; code.code[k].opcode() != Op::Jmp; ++k) {
+                    const Ins& s = code.code[k];
+                    if (s.opcode() == Op::ArrayPush && std::find(e.rd.begin(), e.rd.end(), s.b) == e.rd.end())
+                        e.rd.push_back(s.b);
+                    set.push_back(s.a);
+                }
+            if (regexp)
+                --t;  // (guardCall went past it)
             const bool makes = code.code[t].opcode() == Op::NewRegExp;
             const std::uint16_t made = code.code[t].a;
             for (std::uint16_t r : opt::effectsOf(code, makes ? t + 1 : t).rd)
-                if (!(makes && r == made) && std::find(e.rd.begin(), e.rd.end(), r) == e.rd.end())
+                if (!(makes && r == made) && std::find(set.begin(), set.end(), r) == set.end() &&
+                    std::find(e.rd.begin(), e.rd.end(), r) == e.rd.end())
                     e.rd.push_back(r);
         }
     }

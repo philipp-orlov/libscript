@@ -518,6 +518,187 @@ std::uint64_t callbackGiven(VM& vm, const CodeBlock& c, std::uint32_t at)
     return vm.fullCode(c.children[made->b])->uid;
 }
 
+/// The array a copy makes of a merged callee's arguments (its rest parameter, its `arguments`: `NewArray` and one
+/// `ArrayPush` per element) when nothing but `length`, element reads at constant indexes and an `apply` list test of its
+/// own length read it, within a run of instructions nothing jumps into: each element goes into a register of its own
+/// instead, each read becomes a copy of that register (or the length), and the array is not made. A jump out of the run
+/// (a guard's way to the call the long way) goes through a stub at the end that makes the array then, from those
+/// registers, in each register that held it. The code reads the same values the array would have given: no one else saw
+/// it. `append(ins, line)` adds an instruction at the end; `jumpTo` and `fits16` are `mergeOnce`'s.
+template <class Append, class JumpTo, class Fits>
+void forwardFreshArrays(VM& vm, CodeBlock& d, Append&& append, JumpTo&& jumpTo, Fits&& fits16)
+{
+    const std::uint32_t n = std::uint32_t(d.code.size());
+    std::vector<bool> into;
+    bool intoMade = false;
+    for (std::uint32_t i = 0; i < n; i = opt::nextOf(d, i)) {
+        const Ins at = d.code[i];
+        if (at.opcode() != Op::NewArray || (at.c != 0 && at.c != 2) || at.b > 16 || i + at.b >= n)
+            continue;
+        const std::uint32_t count = at.b;
+        bool pushes = true;
+        for (std::uint32_t k = 0; k < count && pushes; ++k)
+            pushes = d.code[i + 1 + k].opcode() == Op::ArrayPush && d.code[i + 1 + k].a == at.a;
+        if (!pushes || d.nregs + count > 0xFFF0)
+            continue;
+        if (!intoMade) {
+            into.assign(std::size_t(n) + 1, false);
+            for (std::uint32_t j = 0; j < n; j = opt::nextOf(d, j))
+                if (const std::int64_t t = opt::jumpTarget(d, j); t >= 0 && t <= std::int64_t(n))
+                    into[std::size_t(t)] = true;
+            intoMade = true;
+        }
+        // Forward from the last push: the registers that hold the array, and those that hold a known int32.
+        std::vector<std::uint16_t> alias{at.a};
+        std::vector<std::pair<std::uint16_t, std::int32_t>> ints;
+        struct Edit { std::uint32_t j; Ins ins; };
+        std::vector<Edit> edits;
+        struct Exit { std::uint32_t j, target; std::vector<std::uint16_t> held; };
+        std::vector<Exit> exits;
+        auto isAlias = [&](std::uint16_t r) { return std::find(alias.begin(), alias.end(), r) != alias.end(); };
+        auto dropAlias = [&](std::uint16_t r) { alias.erase(std::remove(alias.begin(), alias.end(), r), alias.end()); };
+        auto intOf = [&](std::uint16_t r, std::int32_t* v) {
+            for (const auto& e : ints)
+                if (e.first == r) {
+                    *v = e.second;
+                    return true;
+                }
+            return false;
+        };
+        auto dropInt = [&](std::uint16_t r) {
+            ints.erase(std::remove_if(ints.begin(), ints.end(), [&](const auto& e) { return e.first == r; }), ints.end());
+        };
+        const std::uint16_t save = std::uint16_t(d.nregs);
+        bool ok = false;
+        // `fastEnd`: a `Jmp` over the call the long way that the exits lead to, followed to where both ways meet; past
+        // that, the array is the call's on the one way and was never made on the other: nothing reads it there.
+        std::uint32_t fastEnd = 0;
+        bool joined = false;
+        std::uint32_t j = i + 1 + count;
+        for (std::uint32_t steps = 0; j < n && steps < 128; ++steps) {
+            if (into[j]) {
+                if (!fastEnd)
+                    break;
+                joined = true;
+                ints.clear();
+            }
+            const Ins in = d.code[j];
+            const Op op = in.opcode();
+            if (op == Op::Ret || op == Op::Throw)
+                break;
+            if (op == Op::Jmp) {
+                const std::int64_t t = opt::jumpTarget(d, j);
+                if (fastEnd || joined || t <= std::int64_t(j) || t > std::int64_t(n))
+                    break;
+                fastEnd = j;
+                j = std::uint32_t(t);
+                continue;
+            }
+            const opt::Effects e = opt::effectsOf(d, j);
+            if (!e.ok)
+                break;
+            bool reads = false;
+            for (std::uint16_t r : e.rd)
+                reads = reads || isAlias(r);
+            if (reads) {
+                if (joined)
+                    break;
+                std::int32_t k = 0;
+                if (op == Op::Mov && isAlias(in.b)) {
+                    dropInt(in.a);
+                    if (!isAlias(in.a))
+                        alias.push_back(in.a);
+                    j = opt::nextOf(d, j);
+                    continue;
+                }
+                bool done = false;
+                if (op == Op::GetProp && isAlias(in.b) && in.c < d.atoms.size() && d.atoms[in.c] == vm.atoms.length) {
+                    edits.push_back({j, Ins::make(Op::LoadInt, in.a, std::uint16_t(count))});
+                    edits.push_back({j + 1, Ins::make(Op::Nop)});
+                    dropAlias(in.a);
+                    dropInt(in.a);
+                    ints.emplace_back(in.a, std::int32_t(count));
+                    done = true;
+                } else if (op == Op::GetElem && isAlias(in.b) && !isAlias(in.c) && intOf(in.c, &k) && k >= 0 && std::uint32_t(k) < count &&
+                           opt::nextOf(d, j) == j + 1) {
+                    edits.push_back({j, Ins::make(Op::Mov, in.a, std::uint16_t(save + k))});
+                    dropAlias(in.a);
+                    dropInt(in.a);
+                    done = true;
+                } else if (op == Op::JNotArgs && isAlias(in.a) && !(in.b & 0x8000u) && in.b == count) {
+                    edits.push_back({j, Ins::make(Op::Nop)});
+                    done = true;
+                }
+                if (!done)
+                    break;  // some other use: the array is wanted
+                if (alias.empty()) {
+                    ok = true;
+                    break;
+                }
+                j = opt::nextOf(d, j);
+                continue;
+            }
+            if (const std::int64_t t = opt::jumpTarget(d, j); t >= 0) {
+                // A guard's way out, forward: the array is made on it.
+                if (joined || t <= std::int64_t(j) || t > std::int64_t(n))
+                    break;
+                exits.push_back({j, std::uint32_t(t), alias});
+            }
+            for (std::uint16_t r : e.wr) {
+                dropAlias(r);
+                dropInt(r);
+            }
+            if (op == Op::LoadInt)
+                ints.emplace_back(in.a, std::int32_t(in.imm()));
+            if (alias.empty()) {
+                ok = true;
+                break;
+            }
+            j = opt::nextOf(d, j);
+        }
+        // (No handler over any of it: one would find the array's registers as they were.) An exit may not lead into the
+        // part that no longer has the array: only to the way over which `fastEnd` jumps, or past.
+        for (const Handler& h : d.handlers)
+            ok = ok && (h.end <= i || h.start > j);
+        for (const Exit& x : exits)
+            ok = ok && (fastEnd ? x.target > fastEnd : x.target > j);
+        if (!ok)
+            continue;
+        // The stubs, at the end (each a fixed size: the distances are known before they are made).
+        std::uint32_t end = std::uint32_t(d.code.size());
+        for (const Exit& x : exits) {
+            const std::uint32_t size = 1 + count + std::uint32_t(x.held.size() - 1) + 1;
+            if (!fits16(x.j, end) || !fits16(end + size - 1, x.target)) {
+                ok = false;
+                break;
+            }
+            end += size;
+        }
+        if (!ok)
+            continue;
+        const std::uint32_t line = d.lines[i];
+        for (const Exit& x : exits) {
+            const std::uint32_t stub = append(Ins::make(Op::NewArray, x.held[0], std::uint16_t(count), at.c), line);
+            for (std::uint32_t k = 0; k < count; ++k)
+                append(Ins::make(Op::ArrayPush, x.held[0], std::uint16_t(save + k)), line);
+            for (std::size_t h = 1; h < x.held.size(); ++h)
+                append(Ins::make(Op::Mov, x.held[h], x.held[0]), line);
+            jumpTo(append(Ins::make(Op::Jmp), line), x.target);
+            jumpTo(x.j, stub);
+        }
+        d.code[i] = Ins::make(Op::LoadUndef, at.a);
+        for (std::uint32_t k = 0; k < count; ++k)
+            d.code[i + 1 + k] = Ins::make(Op::Mov, std::uint16_t(save + k), d.code[i + 1 + k].b);
+        for (const Edit& ed : edits)
+            d.code[ed.j] = ed.ins;
+        d.nregs += count;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (std::getenv("T2INL"))
+            std::fprintf(stderr, "fresh array at %u: %u elements, %zu reads forwarded, %zu exits\n", i, count, edits.size(), exits.size());
+#endif
+    }
+}
+
 /// A copy of `c` with its calls of small functions run in place; with `deeper`, the calls in what `c` itself already runs in
 /// place. Null when there are none.
 CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
@@ -1447,6 +1628,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         g.target = moved[h.target];
         d->handlers.push_back(g);
     }
+    if (!tooFar)
+        forwardFreshArrays(vm, *d, [&](Ins in, std::uint32_t line) { return put(in, line, *d, ~0u); }, jumpTo, fits16);
     // The parameters' feedback, past the instructions'.
     for (std::uint32_t p = 0; p < c->nparams + 2u; ++p)
         d->prof.push_back(n + p < c->prof.size() ? c->prof[n + p] : std::uint8_t(0));

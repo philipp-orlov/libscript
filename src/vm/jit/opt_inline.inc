@@ -1666,12 +1666,19 @@ void Baseline::emitDirectCall(std::uint32_t i)
         needObject(RAX, slowPath);
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
         a_.jcc(CNE, slowPath);
-        a_.mov(RCX, mem(RAX, kFnCode));
-        a_.test(RCX, RCX);
-        a_.jcc(CE, slowPath);
-        a_.movImm(RDX, C->uid);
-        a_.cmp(RDX, mem(RCX, kCbUid));
-        a_.jcc(CNE, slowPath);
+        if (C == code_) {
+            // This code's own block, which lives while this code runs: its address is no stale match.
+            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(C));
+            a_.cmp(RCX, mem(RAX, kFnCode));
+            a_.jcc(CNE, slowPath);
+        } else {
+            a_.mov(RCX, mem(RAX, kFnCode));
+            a_.test(RCX, RCX);
+            a_.jcc(CE, slowPath);
+            a_.movImm(RDX, C->uid);
+            a_.cmp(RDX, mem(RCX, kCbUid));
+            a_.jcc(CNE, slowPath);
+        }
     } else if (selfChecked_[i] && dc.fn == selfFn_) {
         a_.movImm(RAX, dc.fn.bits);
     } else {

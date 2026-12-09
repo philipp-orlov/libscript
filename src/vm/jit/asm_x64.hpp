@@ -56,6 +56,9 @@ private:
     Reg storedReg_ = RAX;
     std::int32_t storedDisp_ = 0;
     bool storedWide_ = false;
+    std::size_t storedX_ = ~std::size_t(0);  ///< where the last instruction, a store of an xmm register to the stack, ends
+    int storedXReg_ = 0;
+    std::int32_t storedXDisp_ = 0;
     std::size_t zeroed_ = ~std::size_t(0);  ///< where the last instruction, a 32-bit write of `zeroedReg_`, ends
     Reg zeroedReg_ = RAX;
     void noteStore(Reg s, const Mem& m, bool wide)
@@ -99,15 +102,17 @@ public:
     /// A label only the code before it falls into: what the peephole knows of that code still holds.
     void bindFallthrough(Label& l)
     {
-        const std::size_t stored = stored_, zeroed = zeroed_;
+        const std::size_t stored = stored_, zeroed = zeroed_, storedX = storedX_;
         bind(l);
         stored_ = stored;
         zeroed_ = zeroed;
+        storedX_ = storedX;
     }
     void bind(Label& l)
     {
         stored_ = ~std::size_t(0);
         zeroed_ = ~std::size_t(0);
+        storedX_ = ~std::size_t(0);
         l.pos = here();
         for (std::int32_t at : l.uses)
             patch32(at, l.pos - (at + 4));
@@ -718,8 +723,25 @@ public:
     }
     void cvtsd2ss(int x, int y) { opReg(false, 0x0F, x, y, 0x5A, 0xF2); }
     void cvtss2sd(int x, int y) { opReg(false, 0x0F, x, y, 0x5A, 0xF3); }
-    void movsdLoad(int x, const Mem& m) { opMem(false, 0x0F, x, m, 0x10, 0xF2); }
-    void movsdStore(const Mem& m, int x) { opMem(false, 0x0F, x, m, 0x11, 0xF2); }
+    void movsdLoad(int x, const Mem& m)
+    {
+        if (storedX_ == buf.size() && m.base == RSP && m.index < 0 && m.disp == storedXDisp_) {
+            // The slot just stored from a register: a copy of that register, not a load that waits for the store.
+            if (x != storedXReg_)
+                movaps(x, storedXReg_);
+            return;
+        }
+        opMem(false, 0x0F, x, m, 0x10, 0xF2);
+    }
+    void movsdStore(const Mem& m, int x)
+    {
+        opMem(false, 0x0F, x, m, 0x11, 0xF2);
+        if (m.base == RSP && m.index < 0) {
+            storedX_ = buf.size();
+            storedXReg_ = x;
+            storedXDisp_ = m.disp;
+        }
+    }
     void movupsStore(const Mem& m, int x) { opMem(false, 0x0F, x, m, 0x11); }
     void punpcklqdq(int x, int y) { opReg(false, 0x0F, x, y, 0x6C, 0x66); }
     void movssLoad(int x, const Mem& m) { opMem(false, 0x0F, x, m, 0x10, 0xF3); }

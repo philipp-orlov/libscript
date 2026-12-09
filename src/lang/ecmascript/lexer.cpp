@@ -649,8 +649,20 @@ void Lexer::readNumber(Token& t)
         t.type = Tok::BigIntLit;
         t.text = fromUtf8(text);
     }
-    if (isIdStart(static_cast<unsigned char>(peek())))
-        fail("identifier immediately after a number");
+    if (isIdStart(static_cast<unsigned char>(peek()))) {
+        // A byte past ASCII may begin a space (no-break space, line separator, ...) rather than a name: look, then go back.
+        bool spaceNext = false;
+        if (static_cast<unsigned char>(peek()) >= 0x80) {
+            const auto savedPos = pos_;
+            const auto savedLine = line_;
+            bool newline = false;
+            spaceNext = unicodeSpace(newline);
+            pos_ = savedPos;
+            line_ = savedLine;
+        }
+        if (!spaceNext)
+            fail("identifier immediately after a number");
+    }
 }
 
 void Lexer::readIdentifier(Token& t)

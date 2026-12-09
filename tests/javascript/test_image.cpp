@@ -304,3 +304,27 @@ TEST(aStubOfAnImageBecomesAWholeBlockInPlace)
     CHECK_EQ(got.get("single").call({js::Value(2)}).toInt(), 42);
     CHECK_EQ(got.get("never").call({}).toString(), std::string("never"));
 }
+
+TEST(aLazyStubOfAnImageKeepsTheMappingOfItsParameters)
+{
+    js::Context a;
+    if (!vmCore(a))
+        return;
+    // A closure made lazily over a mapped parameter of a sloppy function: through the image it still writes the parameter
+    // and the arguments object alike.
+    const std::string source =
+        "function outer(a, b) { var set = function (v) { a = v; }; set(7); var get = function () { return arguments.length + a; };"
+        " arguments[1] = 9; return [a, arguments[0], b, get()].join(); }\n"
+        "return outer(1, 2);";
+    script::ModuleInfo info;
+    const script::Assembly compiled = a.compileModule(source, "mapped-image.js", info, {"exports"}, script::Language::Auto, /*lazy=*/true);
+    const std::vector<std::uint8_t> image = compiled.serialize();
+    if (image.empty())
+        return;  // (a build without images)
+    const std::string expected = a.run(compiled).call({a.object()}).toString();
+    CHECK_EQ(expected, std::string("7,7,9,7"));
+    js::Context b;
+    script::Assembly loaded = b.loadImage(image.data(), image.size(), source, "mapped-image.js");
+    CHECK(bool(loaded));
+    CHECK_EQ(b.run(loaded).call({b.object()}).toString(), expected);
+}

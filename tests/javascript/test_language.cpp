@@ -297,6 +297,19 @@ TEST(classAndStrictCodeEarlyAndRuntimeErrors)
              std::string("null,TypeError,TypeError"));
 }
 
+TEST(aTopLevelConstCannotBeAssigned)
+{
+    if (!otherCore())
+        return;  // (the dynamic engine keeps the top level its own way)
+    CHECK_EQ(run("const c = 1; function g() { c = 2; } var r = []; [function () { c = 2; }, g, function () { c++; }, function () { [c] = [2]; }, "
+                 "function () { ({ c } = { c: 2 }); }, function () { for ([c] of [[2]]); }, function () { c += 1; }]"
+                 ".forEach(function (f) { try { f(); r.push('ok'); } catch (e) { r.push(e.name); } }); r.join() + ' ' + c"),
+             std::string("TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError 1"));
+    CHECK_EQ(run("const k = 5; function f(k) { k = 6; return k; } let e = 3; e = 4; { let k = 7; k = 8; } f(1) + ',' + k + ',' + e"), std::string("6,5,4"));
+    // A space past ASCII may follow a number.
+    CHECK_EQ(run("1 +　1"), std::string("2"));
+}
+
 TEST(aSloppyFunctionGetsAnObjectForAPrimitiveThis)
 {
     if (!otherCore())

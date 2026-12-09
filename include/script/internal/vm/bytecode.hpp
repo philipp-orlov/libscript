@@ -220,6 +220,8 @@ struct LazyInfo
     /// is then the hidden variable with its arguments object, one of `upvalNames` too.
     std::vector<std::int16_t> upvalMapIndex;
     std::u16string margsName;
+    /// The `const` names of the program's top level (`Compiler::globalConsts_`), one list for every stub of the program.
+    std::shared_ptr<const std::vector<std::u16string>> globalConsts;
     std::uint32_t line = 0;
     bool isDeclaration = false;
     bool isArrow = false;

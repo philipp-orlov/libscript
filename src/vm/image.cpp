@@ -18,7 +18,8 @@ namespace vm {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x494A534Cu;  // "LSJI"
-constexpr std::uint32_t kFormat = 6;  // 6: a block's name is in its body; the heads of a block's functions, then their bodies
+constexpr std::uint32_t kFormat = 7;  // 6: a block's name is in its body; the heads of a block's functions, then their bodies;
+                                      // 7: a stub's mapped parameters (`LazyInfo::upvalMapIndex`, `margsName`)
 
 /// A number that changes when the instruction set does: an image is for the build that wrote it.
 constexpr std::uint64_t opsHash() noexcept
@@ -126,6 +127,11 @@ bool writeHead(Writer& w, const CodeBlock& b)
         w.var(std::uint32_t(info.upvalImports.size()));
         for (const std::u16string& name : info.upvalImports)
             w.text(name);
+        w.var(std::uint32_t(info.upvalMapIndex.size()));
+        for (const std::int16_t index : info.upvalMapIndex)
+            w.var(std::uint32_t(index + 1));
+        w.text(info.margsName);
+        // (`globalConsts` is not kept: a stub read from an image does not see an assignment to a top-level const as one.)
         w.var(info.line);
         w.u8(std::uint8_t((info.isDeclaration ? 1 : 0) | (info.isArrow ? 2 : 0) | (info.strictOuter ? 4 : 0) | (info.typescript ? 8 : 0)));
         if (info.upvalBits.size() != info.upvalNames.size())
@@ -603,6 +609,19 @@ CodeBlock* readHead(VM& vm, Reader& r, const std::shared_ptr<const String>& file
                 return fail();
             n.assign(scratch.data(), scratch.size());
         }
+        const std::uint32_t mapped = r.count(1);
+        if (mapped != 0 && mapped != names)
+            return fail();
+        info->upvalMapIndex.resize(mapped);
+        for (std::int16_t& index : info->upvalMapIndex) {
+            const std::uint32_t v = r.var();
+            if (v > 32)
+                return fail();
+            index = std::int16_t(int(v) - 1);
+        }
+        if (!r.text(scratch))
+            return fail();
+        info->margsName.assign(scratch.data(), scratch.size());
         info->line = r.var();
         const std::uint8_t bits = r.u8();
         info->isDeclaration = (bits & 1) != 0;

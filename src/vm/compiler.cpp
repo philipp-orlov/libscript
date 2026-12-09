@@ -1530,6 +1530,8 @@ private:
                 fn_->top = mark;
             } else if (init) {
                 emit(Op::DefGlobal, atom(name), src, fn_->dynamicVars ? 1 : 0);
+            } else if (envs.empty() && globalConsts_.count(name)) {
+                emit(Op::ThrowError, std::uint32_t(ErrorCode::TypeError), constant(fromValue(vm_, ctx_.str("Assignment to constant variable."))));
             } else {
                 Label done;
                 for (const Ref& e : envs) {
@@ -1667,6 +1669,11 @@ private:
 
     std::vector<String> pendingLabels_;
     bool evalHome_ = false;  ///< compiling eval code that was called from inside a method
+    /// The `const` names of the program's top level: properties of the global object here (writable, so that a later
+    /// program of the same context, a REPL line say, may declare the name again), and an assignment to one anywhere in this
+    /// program is the TypeError of a constant.
+    std::unordered_set<String> globalConsts_;
+    std::shared_ptr<const std::vector<std::u16string>> globalConstList_;  ///< the same, for lazy stubs
     int classDepth_ = 0;  ///< inside a class body, all of which is strict
     /// While a parameter's default is worked out: the parameters not yet initialised, which may not be read.
     struct ParamTdz
@@ -5149,6 +5156,7 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
     info->isArrow = n.kind == NK::ArrowExpr;
     info->strictOuter = fn_->strict;
     info->typescript = typescript_;
+    info->globalConsts = globalConstList_;
     CodeBlock* block = functionHeader(n, name, 0);
     for (const UpvalDesc& d : descs)
         block->upvals.push_back(d);
@@ -5160,6 +5168,11 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
 void Compiler::resume(const Node& n, CodeBlock* stub)
 {
     const LazyInfo& info = *stub->lazy;
+    if (info.globalConsts) {
+        globalConstList_ = info.globalConsts;
+        for (const std::u16string& name : *info.globalConsts)
+            globalConsts_.insert(String(name.data(), name.size()));
+    }
     // The function around it, as the stub saw it: one box for each name it captured.
     Fn outer;
     outer.isProgram = true;
@@ -5708,6 +5721,20 @@ CodeBlock* Compiler::programOnce(const Node& program)
                 emit(Op::NewBox, b.reg);
         }
         checkDeclarations(program.list, true);
+        for (const dyn::NodePtr& s : program.list)
+            if (s->kind == NK::VarDecl && s->varKind == VarKind::Const) {
+                std::vector<String> names;
+                for (const dyn::NodePtr& d : s->list)
+                    collectPatternNames(*d->a, names);
+                globalConsts_.insert(names.begin(), names.end());
+            }
+        if (!globalConsts_.empty())
+        {
+            auto list = std::make_shared<std::vector<std::u16string>>();
+            for (const String& name : globalConsts_)
+                list->emplace_back(name.data(), name.size());
+            globalConstList_ = std::move(list);
+        }
         // Declarations of the top level are properties of the global object.
         std::vector<String> vars;
         collectVars(program, vars);

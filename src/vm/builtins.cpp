@@ -5719,6 +5719,11 @@ FastNative stringIndexOfNative() noexcept
     return stringIndexOf;
 }
 
+FastNative stringSliceNative() noexcept
+{
+    return stringSlice;
+}
+
 FastNative parseIntNative() noexcept
 {
     return parseIntImpl;

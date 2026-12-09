@@ -4882,6 +4882,13 @@ private:
     JSFunction* ssaStrTestCallee(std::uint32_t i);
     bool ssaStrTestConst(std::uint32_t i);
     void ssaStrTest(std::uint32_t i, JSFunction* f);
+    /// `s.slice(a, b)` or `s.substring(a, b)` (the built-in ones) whose answer only a strict compare with a short constant
+    /// string reads (`ssaPlan`): the call answers whether they are equal, and the compare reads that.
+    JSFunction* ssaSubEqCallee(std::uint32_t i);
+    void ssaSubEq(std::uint32_t i, JSFunction* f);
+    std::vector<std::uint32_t> subEqOf_;  ///< per Call: the compare (+1) that alone reads its answer
+    std::vector<std::uint32_t> subEqBy_;  ///< per compare: the call (+1) whose answer is whether the two are equal
+    std::vector<std::uint64_t> subEqK_;   ///< per such call: the constant it is compared with
     void ssaMathCall(std::uint32_t i, JSFunction* f);
     /// A property added in place (`PutProp`, `InitProp`): the cache saw the transition, into an inline slot.
     bool ssaAddFast(std::uint32_t i) const;

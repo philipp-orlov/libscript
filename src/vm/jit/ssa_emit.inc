@@ -1019,7 +1019,8 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h) const
         case Op::Call: {
             // A string method done in place (`ssaCharCode`, `ssaStrTest`): no script runs, no shape changes.
             auto* self = const_cast<Baseline*>(this);
-            if (!self->ssaCharCodeCallee(i) && !(self->ssaStrTestCallee(i) && self->ssaStrTestConst(i)))
+            if (!self->ssaCharCodeCallee(i) && !(self->ssaStrTestCallee(i) && self->ssaStrTestConst(i)) &&
+                !(i < subEqOf_.size() && subEqOf_[i]))
                 return false;
             break;
         }
@@ -1716,6 +1717,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     ssaViewCall(i, view);
                 } else if (JSFunction* pp = pushOf_[i]) {
                     ssaArrayCall(i, pp, liveAfter[b][k]);
+                } else if (i < subEqOf_.size() && subEqOf_[i]) {
+                    ssaSubEq(i, ssaSubEqCallee(i));
                 } else if (JSFunction* charCode = ssaCharCodeCallee(i)) {
                     ssaCharCode(i, charCode);
                 } else if (JSFunction* test = ssaStrTestCallee(i); test && ssaStrTestConst(i)) {
@@ -2856,6 +2859,12 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
     case Op::JStrictEq: case Op::JStrictNe: case Op::JEq: case Op::JNe: {
         const std::uint32_t va = name_[in.a], vb = name_[in.b];
         const bool eqTaken = op == Op::JStrictEq || op == Op::JEq;
+        if (i < subEqBy_.size() && subEqBy_[i]) {
+            // As `ssaEquals` has it: the call before answered.
+            a_.cmpI(valueReg(ssa_->defBase[subEqBy_[i] - 1]), std::int32_t(kTrue));
+            ssaCondEdges(b, eqTaken ? CE : CNE);
+            return true;
+        }
         if (bool same; ssaConstStrings(va, vb, &same)) {
             // Known now (a `typeof` taken for "number" against a name): one way out, and no test.
             ssaEdge(b, bl.succs[same == eqTaken ? 1 : 0], true);
@@ -6101,6 +6110,182 @@ void Baseline::ssaStrTest(std::uint32_t i, JSFunction* f)
     ssaDef(i, std::uint8_t(kVBool | kVNotCell));
 }
 
+/// `s.slice(a, b)` or `s.substring(a, b)` with two arguments: the callee the built-in one on `String.prototype`.
+JSFunction* Baseline::ssaSubEqCallee(std::uint32_t i)
+{
+    const Ins& in = code_->code[i];
+    if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c != 2 || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)) ||
+        !vm_.protos.string)
+        return nullptr;
+    for (std::uint32_t j = i; j-- > 0;) {
+        if (code_->code[j].opcode() == Op::Cache)
+            continue;
+        const opt::Effects e = opt::effectsOf(*code_, j);
+        if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(in.b)) == e.wr.end())
+            continue;
+        const Ins& r = code_->code[j];
+        if (r.opcode() != Op::GetProp || r.a != in.b)
+            return nullptr;
+        std::uint8_t attrs = 0;
+        JSValue* slot = vm_.protos.string->findOwn(vm_, code_->atoms[r.c], &attrs);
+        if (!slot || (attrs & attr::kAccessor) || !isFunction(*slot))
+            return nullptr;
+        auto* f = static_cast<JSFunction*>(asObject(*slot));
+        if (!(f->flags & JSFunction::kNative) || !f->rare() || f->rare()->native != stringSliceNative())
+            return nullptr;
+        const auto how = reinterpret_cast<std::intptr_t>(f->rare()->nativeData);
+        return how == 0 || how == 1 ? f : nullptr;
+    }
+    return nullptr;
+}
+
+/// `s.slice(a, b) === k` (or `substring`, `!==`, a jump on either) of `subEqOf_`: the callee and a string checked, whole
+/// numbers for `a` and `b` (else the call leaves), the range worked out as the built-in does, and its units compared with
+/// `k`'s in place (a string kept as bytes against `k`'s bytes); a rope is joined first. No string is made: the call's
+/// answer is whether they are equal, which only the compare reads.
+void Baseline::ssaSubEq(std::uint32_t i, JSFunction* f)
+{
+    const Ins& in = code_->code[i];
+    holdValue(toJSValue(f));
+    const bool substring = reinterpret_cast<std::intptr_t>(f->rare()->nativeData) == 1;
+    const JSValue kv = JSValue::raw(subEqK_[i]);
+    holdValue(kv);
+    std::uint16_t units[16];
+    const StringView kt = const_cast<StringCell*>(asString(kv))->text();
+    const std::int32_t k = std::int32_t(kt.size());
+    bool bytes = true;
+    for (std::int32_t u = 0; u < k; ++u) {
+        units[u] = std::uint16_t(kt[std::size_t(u)]);
+        bytes = bytes && units[u] < 256;
+    }
+    Label& bad = ssaExit(i);
+    if (!ssaCalleeKnown(name_[in.b], f)) {
+        loadValue(name_[in.b], RAX);
+        a_.movImm(RCX, toJSValue(f).bits);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, bad);
+    }
+    loadValue(name_[in.b + 1u], RSI);
+    needStringV(name_[in.b + 1u], RSI, bad);
+    {
+        // A rope is joined here (its units are read in place).
+        Label flat;
+        a_.testI8(mem(RSI, kStrBits), StringCell::kRope);
+        a_.jcc(CE, flat);
+        const std::vector<int> keep = ssaLiveRegs();
+        ssaSaveRegs(keep);
+        a_.mov(RDI, RSI);
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaFlatten));
+        a_.callC(RAX);
+        ssaRestoreRegs(keep);
+        loadValue(name_[in.b + 1u], RSI);
+        a_.bind(flat);
+    }
+    loadI32(name_[in.b + 2u], RDX, &bad);
+    loadI32(name_[in.b + 3u], RDI, &bad);
+    a_.mov32(RDX, RDX);
+    a_.mov32(RDI, RDI);
+    a_.mov32(RCX, mem(RSI, kStrLength));
+    // The range, as `stringSlice` has it: [rdx, rdi).
+    auto clamp = [&](Reg r) {
+        a_.alu32(6, RAX, RAX);
+        a_.test32(r, r);
+        a_.cmov(CL, r, RAX);
+        a_.alu32(7, r, RCX);
+        a_.cmov(CG, r, RCX);
+    };
+    auto relative = [&](Reg r) {
+        Label above, done;
+        a_.test32(r, r);
+        a_.jcc(CGE, above);
+        a_.alu32(0, r, RCX);
+        a_.alu32(6, RAX, RAX);
+        a_.test32(r, r);
+        a_.cmov(CL, r, RAX);
+        a_.jmp(done);
+        a_.bind(above);
+        a_.alu32(7, r, RCX);
+        a_.cmov(CG, r, RCX);
+        a_.bind(done);
+    };
+    if (substring) {
+        clamp(RDX);
+        clamp(RDI);
+        a_.mov(RAX, RDX);
+        a_.alu32(7, RDX, RDI);
+        a_.cmov(CG, RDX, RDI);
+        a_.cmov(CG, RDI, RAX);
+    } else {
+        relative(RDX);
+        relative(RDI);
+    }
+    Label no, done, inl, wide, narrow;
+    // (An empty range, `b` before `a`, is no `k` of one unit or more.)
+    a_.alu32(5, RDI, RDX);
+    a_.aluI32(7, RDI, k);
+    a_.jcc(CNE, no);
+    // `n` bytes at [rcx], 8, 4, 2 and 1 at a time; a difference goes to `no`.
+    auto compare = [&](const std::uint8_t* want, std::int32_t n) {
+        std::int32_t at = 0;
+        while (n > 0) {
+            if (n >= 8) {
+                std::uint64_t x;
+                std::memcpy(&x, want, 8);
+                a_.mov(RAX, mem(RCX, at));
+                a_.movImm(RDI, x);
+                a_.cmp(RAX, RDI);
+                a_.jcc(CNE, no);
+                at += 8, want += 8, n -= 8;
+            } else if (n >= 4) {
+                std::uint32_t x;
+                std::memcpy(&x, want, 4);
+                a_.cmpI32(mem(RCX, at), std::int32_t(x));
+                a_.jcc(CNE, no);
+                at += 4, want += 4, n -= 4;
+            } else if (n >= 2) {
+                std::uint16_t x;
+                std::memcpy(&x, want, 2);
+                a_.cmpI16(mem(RCX, at), x);
+                a_.jcc(CNE, no);
+                at += 2, want += 2, n -= 2;
+            } else {
+                a_.cmpI8(mem(RCX, at), *want);
+                a_.jcc(CNE, no);
+                at += 1, want += 1, n -= 1;
+            }
+        }
+    };
+    a_.testI8(mem(RSI, kStrBits), StringCell::kOutOfLine);
+    a_.jcc(CE, inl);
+    a_.mov(RCX, mem(RSI, kStrChars));
+    a_.testI8(mem(RSI, kStrBits), StringCell::kLatin1);
+    a_.jcc(CNE, narrow);
+    a_.jmp(wide);
+    a_.bind(inl);
+    a_.lea(RCX, mem(RSI, kStrChars));
+    a_.bind(wide);
+    a_.lea(RCX, mem(RCX, RDX, 2));
+    compare(reinterpret_cast<const std::uint8_t*>(units), 2 * k);
+    a_.movImm(RAX, kTrue);
+    a_.jmp(done);
+    a_.bind(narrow);
+    if (!bytes) {
+        a_.jmp(no);  // a unit above 255 is in no string kept as bytes
+    } else {
+        std::uint8_t b8[16];
+        for (std::int32_t u = 0; u < k; ++u)
+            b8[u] = std::uint8_t(units[u]);
+        a_.alu(0, RCX, RDX);
+        compare(b8, k);
+        a_.movImm(RAX, kTrue);
+        a_.jmp(done);
+    }
+    a_.bind(no);
+    a_.movImm(RAX, kFalse);
+    a_.bind(done);
+    ssaDef(i, std::uint8_t(kVBool | kVNotCell));
+}
+
 CodeBlock* Baseline::ssaDirectCallee(std::uint32_t i) const
 {
     const Ins& in = code_->code[i];
@@ -6873,6 +7058,7 @@ bool Baseline::ssaNative(std::uint32_t i)
     case Op::NewThis: return ssaNewPlan(i, nullptr);
     case Op::Call:
         return mathOf_[i] != nullptr || viewOf_[i] != nullptr || pushOf_[i] != nullptr || ssaCharCodeCallee(i) != nullptr || leafOf_[i] != nullptr ||
+               (i < subEqOf_.size() && subEqOf_[i] != 0) ||
                (ssaStrTestCallee(i) != nullptr && ssaStrTestConst(i));
     case Op::PutProp: {
         // Under several shapes only a number is stored in place: a value that may be a cell needs every live value
@@ -7047,6 +7233,61 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 leafOf_[i] = mathOf_[i] || viewOf_[i] || pushOf_[i] ? nullptr : ssaLeafCallee(i, names[in.b]);
             }
             if (op == Op::Mov) {
+                names[in.a] = names[in.b];
+                continue;
+            }
+            const opt::Effects e = ssa::effects(*code_, i);
+            for (std::size_t w = 0; w < e.wr.size(); ++w)
+                names[e.wr[w]] = g.defBase[i] + std::uint32_t(w);
+        }
+    }
+    // `s.slice(a, b) === "k"` and its kin: a call whose answer only the strict compare right after it reads (past a
+    // `LoadK` of the constant), the call's register dead after the compare.
+    subEqOf_.assign(n_, 0);
+    subEqBy_.assign(n_, 0);
+    subEqK_.assign(n_, 0);
+    for (std::uint32_t b = 1; b < nb && ssaOn_ >= 2; ++b) {
+        const ssa::Block& bl = g.blocks[b];
+        if (!bl.reached || liveAfter[b].empty())
+            continue;
+        std::vector<std::uint32_t> at;
+        for (std::uint32_t i = bl.start; i < bl.end; i = opt::nextOf(*code_, i))
+            at.push_back(i);
+        std::vector<std::uint32_t> names = bl.nameIn;
+        for (std::size_t k = 0; k < at.size(); ++k) {
+            const std::uint32_t i = at[k];
+            const Ins& in = code_->code[i];
+            if (in.opcode() == Op::Call && in.c == 2 && !mathOf_[i] && !viewOf_[i] && !pushOf_[i] && !leafOf_[i] && ssaSubEqCallee(i)) {
+                std::size_t kj = k + 1;
+                std::uint16_t kreg = 0xFFFF;
+                std::uint32_t kname = ssa::kNone;
+                if (kj < at.size() && code_->code[at[kj]].opcode() == Op::LoadK && code_->code[at[kj]].a != in.a) {
+                    kreg = code_->code[at[kj]].a;
+                    kname = g.defBase[at[kj]];
+                    ++kj;
+                }
+                if (kj < at.size() && kj < liveAfter[b].size()) {
+                    const std::uint32_t j = at[kj];
+                    const Ins& c = code_->code[j];
+                    const Op cop = c.opcode();
+                    const bool jump = cop == Op::JStrictEq || cop == Op::JStrictNe;
+                    const std::uint16_t x = jump ? c.a : c.b, y = jump ? c.b : c.c;
+                    if ((jump || cop == Op::StrictEq || cop == Op::StrictNe) && (x == in.a) != (y == in.a)) {
+                        const std::uint16_t other = x == in.a ? y : x;
+                        const std::uint32_t kv = other == kreg ? kname : names[other];
+                        const JSValue kval = kv != ssa::kNone && sval_[kv].isConst ? JSValue::raw(sval_[kv].bits) : JSValue::undefined();
+                        const bool shortText = isString(kval) && !(asString(kval)->bits & StringCell::kRope) &&
+                                               asString(kval)->length >= 1 && asString(kval)->length <= 16;
+                        const bool dead = (!jump && c.a == in.a) || !ssa::bitTest(liveAfter[b][kj], in.a);
+                        if (shortText && dead && !subEqBy_[j]) {
+                            subEqOf_[i] = j + 1;
+                            subEqBy_[j] = i + 1;
+                            subEqK_[i] = kval.bits;
+                        }
+                    }
+                }
+            }
+            if (in.opcode() == Op::Mov) {
                 names[in.a] = names[in.b];
                 continue;
             }
@@ -8581,6 +8822,12 @@ bool Baseline::ssaEquals(std::uint32_t i)
         a_.aluI32(1, RAX, std::int32_t(kFalse));
         ssaDef(i, kVBool | kVNotCell);
     };
+    if (i < subEqBy_.size() && subEqBy_[i]) {
+        // The call before answered whether the range it would have made is this constant (`ssaSubEq`).
+        a_.cmpI(valueReg(ssa_->defBase[subEqBy_[i] - 1]), std::int32_t(kTrue));
+        finish(eq ? CE : CNE);
+        return true;
+    }
     if (bool same; ssaConstStrings(va, vb, &same)) {
         // Known now: flags that say equal, and the condition that reads them as the answer.
         a_.cmp(RAX, RAX);
@@ -8847,7 +9094,8 @@ bool Baseline::ssaElemQuiet(std::uint32_t i) const
 bool Baseline::ssaSpecCall(std::uint32_t i)
 {
     if (ssaOn_ < 2 || i >= code_->prof.size() || code_->code[i].opcode() != Op::Call || mathOf_[i] || viewOf_[i] || pushOf_[i] || leafOf_[i] ||
-        ssaCharCodeCallee(i) || ssaStrTestCallee(i) || (code_->prof[i] & (opt::kProfFailed | opt::kProfNoSpec)))
+        ssaCharCodeCallee(i) || ssaStrTestCallee(i) || (i < subEqOf_.size() && subEqOf_[i]) ||
+        (code_->prof[i] & (opt::kProfFailed | opt::kProfNoSpec)))
         return false;
     const std::uint8_t p = code_->prof[i] & 11;
     return p == 1 || p == 2 || p == 3;

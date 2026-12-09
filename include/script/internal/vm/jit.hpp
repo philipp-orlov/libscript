@@ -95,6 +95,9 @@ FastNative stringCompareNative() noexcept;
 /// `String.prototype.indexOf` and its family (`startsWith` is data 3, `endsWith` 4): compiled code compares a short constant
 /// itself.
 FastNative stringIndexOfNative() noexcept;
+/// `String.prototype.slice`, `substring` (data 1) and `substr` (2): compiled code compares a short range with a constant
+/// itself (`s.slice(a, b) === 'k'`).
+FastNative stringSliceNative() noexcept;
 /// `parseInt`: of a string (and a radix that is a number or absent) it runs no script, so compiled code calls it straight.
 FastNative parseIntNative() noexcept;
 /// `RegExp.prototype.test`, and its usual case without a call that may run script (`regexpTestQuick`: 1 or 0, -1 when

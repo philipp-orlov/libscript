@@ -2834,8 +2834,18 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         Label away;
         Label& no = exits ? ssaExit(i) : direct ? blockLabel_[bl.succs[1]] : away;
         const JSValue kf = sval_[vf].isConst ? JSValue::raw(sval_[vf].bits) : JSValue::undefined();
-        // A constant function of that code: nothing to test.
-        const bool sure = want.isInt32() ? isFunction(kf) && callee && static_cast<JSFunction*>(asObject(kf))->code == callee
+        // A constant function of that code, or one this code made of it (a callback made for the call it is passed to, run in
+        // place in the loop of the engine that calls it: `mergeInline`'s `closureOf`): nothing to test.
+        bool madeHere = false;
+        if (want.isInt32() && callee && vf < ssa_->values.size()) {
+            const ssa::Value& sv = ssa_->values[vf];
+            if (sv.kind == ssa::Value::Def && sv.at < code_->code.size()) {
+                const Ins& made = code_->code[sv.at];
+                madeHere = made.opcode() == Op::Closure && made.a == sv.reg && made.b < code_->children.size() &&
+                           code_->children[made.b] == callee;
+            }
+        }
+        const bool sure = want.isInt32() ? madeHere || (isFunction(kf) && callee && static_cast<JSFunction*>(asObject(kf))->code == callee)
                                          : kf.bits == want.bits;
         if (!sure && !want.isInt32()) {
             loadValue(vf, RAX);

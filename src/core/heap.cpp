@@ -808,11 +808,13 @@ StringCell* ContextImpl::newString(StringView text)
     return newString(text, StringView());
 }
 
-StringCell* ContextImpl::newString(StringView head, StringView tail)
+
+[[gnu::always_inline]] inline StringCell* ContextImpl::newStringRoomImpl(StringView head, StringView tail, std::size_t room)
 {
     // `newCellSized` and `link` without the virtual call: a new string weighs what its cell does.
     maybeCollect();
-    const std::size_t bytes = sizeof(StringCell) + (head.size() + tail.size()) * sizeof(Char);
+    room = std::max(room, head.size() + tail.size());
+    const std::size_t bytes = sizeof(StringCell) + room * sizeof(Char);
     reserve(bytes);
     auto* cell = new (heap.allocate(bytes)) StringCell(head, tail);
     cell->cellBytes = std::uint32_t(bytes);
@@ -824,6 +826,16 @@ StringCell* ContextImpl::newString(StringView head, StringView tail)
         noteLarge(cell);
     ++liveStrings;
     return cell;
+}
+
+StringCell* ContextImpl::newString(StringView head, StringView tail)
+{
+    return newStringRoomImpl(head, tail, 0);
+}
+
+StringCell* ContextImpl::newStringRoom(StringView head, StringView tail, std::size_t room)
+{
+    return newStringRoomImpl(head, tail, room);
 }
 
 StringCell* ContextImpl::newStringUnset(std::size_t length)
@@ -862,11 +874,6 @@ StringCell* ContextImpl::newStringLatin1(std::size_t length)
     }
 }
 
-StringCell* ContextImpl::newStringRoom(StringView head, StringView tail, std::size_t room)
-{
-    room = std::max(room, head.size() + tail.size());
-    return newCellSized<StringCell>(room * sizeof(Char), head, tail);
-}
 
 void ContextImpl::trimString(StringCell* s) noexcept
 {

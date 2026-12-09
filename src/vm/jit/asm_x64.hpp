@@ -56,24 +56,29 @@ private:
     Reg storedReg_ = RAX;
     std::int32_t storedDisp_ = 0;
     bool storedWide_ = false;
+    Reg storedBase_ = RSP;
     std::size_t storedX_ = ~std::size_t(0);  ///< where the last instruction, a store of an xmm register to the stack, ends
     int storedXReg_ = 0;
+    Reg storedXBase_ = RSP;
     std::int32_t storedXDisp_ = 0;
     std::size_t zeroed_ = ~std::size_t(0);  ///< where the last instruction, a 32-bit write of `zeroedReg_`, ends
     Reg zeroedReg_ = RAX;
     void noteStore(Reg s, const Mem& m, bool wide)
     {
-        if (m.base == RSP && m.index < 0) {
+        if (m.index < 0) {
             stored_ = buf.size();
             storedReg_ = s;
+            storedBase_ = m.base;
             storedDisp_ = m.disp;
             storedWide_ = wide;
         }
     }
-    bool justStored(Reg d, const Mem& m, bool wide) const
+    /// The register the instruction just before stored to `m` (no index), of that width; else -1.
+    int justStored(const Mem& m, bool wide) const
     {
-        return stored_ == buf.size() && m.base == RSP && m.index < 0 && m.disp == storedDisp_ && d == storedReg_ &&
-               wide == storedWide_;
+        return stored_ == buf.size() && m.index < 0 && m.base == storedBase_ && m.disp == storedDisp_ && wide == storedWide_
+                   ? int(storedReg_)
+                   : -1;
     }
 
 public:
@@ -214,12 +219,16 @@ public:
         zeroed_ = buf.size();
         zeroedReg_ = d;
     }
-    // A load of the stack slot the instruction just before stored from the same register reads what the register holds:
-    // a 64-bit one is dropped, a 32-bit one only zero-extends. A label between ends this (`bind`).
+    // A load of the place the instruction just before stored a register to (no index) reads what the register holds: a
+    // copy of it, not a load that waits for the store; none of a 64-bit one into the same register, a 32-bit one only
+    // zero-extends. A label between ends this (`bind`).
     void mov(Reg d, const Mem& m)
     {
-        if (justStored(d, m, true))
+        if (const int r = justStored(m, true); r >= 0) {
+            if (r != int(d))
+                opReg(true, 0x8B, d, Reg(r));
             return;
+        }
         opMem(true, 0x8B, d, m);
     }
     void mov(const Mem& m, Reg s)
@@ -229,8 +238,8 @@ public:
     }
     void mov32(Reg d, const Mem& m)
     {
-        if (justStored(d, m, false)) {
-            mov32(d, d);
+        if (const int r = justStored(m, false); r >= 0) {
+            mov32(d, Reg(r));
             return;
         }
         opMem(false, 0x8B, d, m);
@@ -725,7 +734,7 @@ public:
     void cvtss2sd(int x, int y) { opReg(false, 0x0F, x, y, 0x5A, 0xF3); }
     void movsdLoad(int x, const Mem& m)
     {
-        if (storedX_ == buf.size() && m.base == RSP && m.index < 0 && m.disp == storedXDisp_) {
+        if (storedX_ == buf.size() && m.base == storedXBase_ && m.index < 0 && m.disp == storedXDisp_) {
             // The slot just stored from a register: a copy of that register, not a load that waits for the store.
             if (x != storedXReg_)
                 movaps(x, storedXReg_);
@@ -736,8 +745,9 @@ public:
     void movsdStore(const Mem& m, int x)
     {
         opMem(false, 0x0F, x, m, 0x11, 0xF2);
-        if (m.base == RSP && m.index < 0) {
+        if (m.index < 0) {
             storedX_ = buf.size();
+            storedXBase_ = m.base;
             storedXReg_ = x;
             storedXDisp_ = m.disp;
         }

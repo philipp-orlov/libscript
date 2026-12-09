@@ -163,47 +163,59 @@ inline std::size_t digitCount(std::uint64_t u) noexcept
     return n + (u >= 10) + (u >= 100) + (u >= 1000);
 }
 
-/// The decimal digits of `u`, two at a time from a table, written in place from the end; the length.
+/// Each pair of decimal digits "00".."99" as two UTF-16 units in one 32-bit word (the first digit in the low half).
+struct DigitPairs
+{
+    std::uint32_t v[100];
+    constexpr DigitPairs() : v()
+    {
+        for (std::uint32_t i = 0; i < 100; ++i)
+            v[i] = (std::uint32_t('0' + i / 10)) | (std::uint32_t('0' + i % 10) << 16);
+    }
+};
+inline constexpr DigitPairs kDigitPairs{};
+
+inline void putPair(Char* p, std::uint32_t r) noexcept
+{
+    std::memcpy(p, &kDigitPairs.v[r], 4);
+}
+
+/// The `n` (`digitCount(u)`) decimal digits of `u`, two at a time, written in place from the end.
+inline void writeDigits(std::uint64_t u, Char* out, std::size_t n) noexcept
+{
+    Char* p = out + n;
+    if (u < 100000000) {
+        // (Most numbers written: a counter, an index, an id.) In 32 bits.
+        std::uint32_t v = std::uint32_t(u);
+        while (v >= 100) {
+            const std::uint32_t q = v / 100;
+            p -= 2;
+            putPair(p, v - q * 100);
+            v = q;
+        }
+        if (v >= 10)
+            putPair(p - 2, v);
+        else
+            p[-1] = Char('0' + v);
+        return;
+    }
+    while (u >= 100) {
+        const std::uint64_t q = u / 100;
+        p -= 2;
+        putPair(p, std::uint32_t(u - q * 100));
+        u = q;
+    }
+    if (u >= 10)
+        putPair(p - 2, std::uint32_t(u));
+    else
+        p[-1] = Char('0' + u);
+}
+
+/// The decimal digits of `u`, written in place; the length.
 std::size_t writeUnsigned(std::uint64_t u, Char* out) noexcept
 {
-    static constexpr char kPairs[] = "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
-                                     "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
-                                     "8081828384858687888990919293949596979899";
-    if (u < 100000000) {
-        // (Most numbers written: a counter, an index, an id.) In 32 bits, the count of digits without a loop.
-        std::uint32_t v = std::uint32_t(u);
-        const std::size_t n = 1 + (v >= 10) + (v >= 100) + (v >= 1000) + (v >= 10000) + (v >= 100000) + (v >= 1000000) +
-                              (v >= 10000000);
-        Char* p = out + n;
-        while (v >= 100) {
-            const std::uint32_t q = v / 100, r = (v - q * 100) * 2;
-            v = q;
-            p -= 2;
-            p[0] = Char(kPairs[r]);
-            p[1] = Char(kPairs[r + 1]);
-        }
-        if (v >= 10) {
-            p[-2] = Char(kPairs[v * 2]);
-            p[-1] = Char(kPairs[v * 2 + 1]);
-        } else {
-            p[-1] = Char('0' + v);
-        }
-        return n;
-    }
     const std::size_t n = digitCount(u);
-    Char* p = out + n;
-    while (u >= 100) {
-        const std::size_t r = std::size_t(u % 100) * 2;
-        u /= 100;
-        *--p = Char(kPairs[r + 1]);
-        *--p = Char(kPairs[r]);
-    }
-    if (u >= 10) {
-        *--p = Char(kPairs[u * 2 + 1]);
-        *--p = Char(kPairs[u * 2]);
-    } else {
-        *--p = Char('0' + u);
-    }
+    writeDigits(u, out, n);
     return n;
 }
 
@@ -316,10 +328,10 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n)
             if (!(written >> i & 1)) {
                 copyUnits(out, data[i], size[i]);
             } else if (integers[i] >= 0) {
-                writeUnsigned(std::uint64_t(integers[i]), out);
+                writeDigits(std::uint64_t(integers[i]), out, size[i]);  // (the count of digits the first pass made)
             } else {
                 out[0] = u'-';
-                writeUnsigned(0 - std::uint64_t(integers[i]), out + 1);
+                writeDigits(0 - std::uint64_t(integers[i]), out + 1, size[i] - 1);
             }
             out += size[i];
         }

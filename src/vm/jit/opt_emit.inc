@@ -1608,6 +1608,7 @@ void Baseline::planBoundedSteps()
 void Baseline::planSinglePreds()
 {
     singlePred_.assign(n_ + 1, -1);
+    fallInOnly_.assign(n_ + 1, 0);
     factSnaps_.clear();
     if (!code_->handlers.empty())
         return;
@@ -1629,19 +1630,28 @@ void Baseline::planSinglePreds()
         }
         prev = j;
     }
-    for (std::uint32_t j = 0; j < n_; j += length(j))
+    for (std::uint32_t j = 0; j < n_; j += length(j)) {
         if (plan_->isLeader[j] && preds[j] == 1 && from[j] >= 0 && code_->code[std::size_t(from[j])].opcode() != Op::JNotCallee)
             singlePred_[j] = from[j];
+        // No jump comes here, and the way in is not here: only the instruction before falls in.
+        if (plan_->isLeader[j] && j > 0 && preds[j] == 1 && from[j] == -1)
+            fallInOnly_[j] = 1;
+    }
 }
 
 void Baseline::emitOpt(std::uint32_t i)
 {
     factAt_ = i;
     if (plan_->isLeader[i]) {
-        std::fill(dirty_.begin(), dirty_.end(), 1);
+        // Reached by falling in only, the frame registers written are as the instruction before left them; else as the one
+        // jump that comes here left them (below), or not known.
+        if (i >= fallInOnly_.size() || !fallInOnly_[i])
+            std::fill(dirty_.begin(), dirty_.end(), 1);
         if (auto sn = factSnaps_.find(i); sn != factSnaps_.end()) {
             // Reached from one jump only: what was known there holds.
             FactSnap& f = sn->second;
+            if (f.dirty.size() == dirty_.size())
+                dirty_ = std::move(f.dirty);
             factShape_ = std::move(f.shape);
             factAux_ = std::move(f.aux);
             factInl_ = std::move(f.inl);
@@ -2558,6 +2568,7 @@ Tier2Code* Baseline::compileOptimized()
         a_.jcc(CNE, entryFail_);
 
     }
+
     for (std::uint32_t i = 0; i < n_;) {
         for (const Borrow& b : borrows_)
             if (b.from == i) {

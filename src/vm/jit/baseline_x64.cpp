@@ -2717,9 +2717,11 @@ private:
         std::set<const ValidityCell*> valid;
         std::map<std::pair<unsigned, std::uint32_t>, std::uint8_t> num;
         std::vector<std::uint8_t> arr;
+        std::vector<std::uint8_t> dirty;  ///< `dirty_` as the jump leaves: the frame registers it wrote are right there
     };
     std::map<std::uint32_t, FactSnap> factSnaps_;
     std::vector<std::int64_t> singlePred_;  ///< per leader: the one forward jump that reaches it, or -1
+    std::vector<std::uint8_t> fallInOnly_;  ///< per leader: reached only by falling in from the instruction before
     void planSinglePreds();
     /// Steps of an int32 by one that cannot overflow: on every way to them the variable was just found below an int32.
     std::vector<std::uint8_t> noOverflow_;
@@ -3190,6 +3192,9 @@ private:
                     return false;
             return true;
         }
+        /// The read is a `GetUpval` (else a `GetGlobal`): a variable that holds the function the frame runs, compared with
+        /// it at the call (no constant: nothing is held).
+        bool upval = false;
     };
     void planCodeCall(std::uint32_t i);
     /// A `JNotCallee` of a block `selfInline` made, whose callee is the global read before the jump to it: the read is
@@ -3201,6 +3206,9 @@ private:
         std::uint32_t globalIndex;
         std::uint32_t read;    ///< the `GetGlobal`
         std::int64_t thisAt;   ///< the skipped `LoadUndef`/`LoadNull` of `this` (-1: not skipped)
+        /// A `GetUpval` read (else a `GetGlobal`): the variable the function the frame runs has, which the guard compares
+        /// with that function (no constant: nothing is held).
+        bool upval = false;
     };
     std::map<std::uint32_t, SelfGuard> selfGuards_;
     /// For each instruction, whether every way to it passed a self guard with nothing since that may run script: the
@@ -3208,6 +3216,16 @@ private:
     std::vector<std::uint8_t> selfChecked_;
     JSValue selfFn_ = JSValue::undefined();
     bool fnAtEntry_ = false;  ///< the frame's function is checked at the entry, not by each self guard
+    /// The self guards read a variable (`SelfGuard::upval`), this one: the function the frame runs is the callee.
+    std::int32_t selfUpval_ = -1;
+    std::int64_t selfGlobal_ = -1;  ///< the global the self guards read (their `globalIndex`), when that is what they read
+    /// A direct call that reads the variable the self guards read: where they checked it, it holds the callee still.
+    bool selfVar(const DirectCall& dc) const
+    {
+        return !dc.byCode && dc.fn == selfFn_ &&
+               (dc.upval ? selfUpval_ >= 0 && std::int32_t(code_->code[dc.read].b) == selfUpval_
+                         : selfGlobal_ >= 0 && std::int64_t(dc.globalIndex) == selfGlobal_);
+    }
     std::set<std::uint32_t> newInline_;     ///< `new` sites made in place
     std::vector<std::uint8_t> newChecked_;  ///< per instruction: a `new` whose constructor an earlier one checked
     void planNewChecked();
@@ -4252,7 +4270,7 @@ private:
     {
         if (optimizing() && target > i && target < singlePred_.size() && singlePred_[target] == std::int64_t(i) &&
             !factSnaps_.count(target))
-            factSnaps_[target] = FactSnap{factShape_, factAux_, factInl_, factSet_, factCode_, factValid_, factNum_, factArr_};
+            factSnaps_[target] = FactSnap{factShape_, factAux_, factInl_, factSet_, factCode_, factValid_, factNum_, factArr_, dirty_};
     }
     void go(std::uint32_t i, std::uint32_t target)
     {

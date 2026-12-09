@@ -1066,16 +1066,14 @@ void Baseline::planDirectCalls()
             // The way into a call run in place: the global read before it, quiet instructions between.
             const std::int64_t g = i;
             const unsigned base = in.a;
-            const JSValue f = constantBefore(i, base);
-            if (!isFunction(f) || static_cast<JSFunction*>(asObject(f))->code != code_)
-                continue;
             const std::int64_t fb = opt::jumpTarget(*code_, std::uint32_t(g));
             std::int64_t d = -1, t = -1;
             bool ok = true;
             for (std::size_t m = k; m-- > 0;) {
                 const std::uint32_t j = starts[m];
                 if (writes(j, base)) {
-                    if (code_->code[j].opcode() == Op::GetGlobal && plan_->defWeb[j] < 0)
+                    const Op dop = code_->code[j].opcode();
+                    if ((dop == Op::GetGlobal || dop == Op::GetUpval) && plan_->defWeb[j] < 0)
                         d = j;
                     break;
                 }
@@ -1092,14 +1090,32 @@ void Baseline::planDirectCalls()
             if (!ok || d < 0 || fb < 0 || code_->code[std::size_t(fb)].opcode() != Op::Call ||
                 !regDeadAfter(std::uint32_t(fb), base))
                 continue;
-            JSObject* gl = vm_.global;
-            std::uint8_t attrs = 0;
-            JSValue* slot = gl->findOwn(vm_, code_->atoms[code_->code[std::size_t(d)].b], &attrs);
-            if (!slot || (attrs & attr::kAccessor) || *slot != f)
+            JSValue f = JSValue::undefined();
+            std::uint32_t index = 0;
+            const bool upval = code_->code[std::size_t(d)].opcode() == Op::GetUpval;
+            if (upval) {
+                // A variable of the function around that holds this function (a declaration there): the guard compares
+                // it with the function the frame runs. The one function made of this code so far says it does now.
+                JSFunction* only = code_->only;
+                const unsigned ub = code_->code[std::size_t(d)].b;
+                if (code_->made != 1 || !only || only->code != code_ || ub >= only->nUpvals)
+                    continue;
+                f = reinterpret_cast<const Box*>(only->upvals()[ub])->value;
+                if (!isFunction(f) || asObject(f) != only)
+                    continue;
+            } else {
+                f = constantBefore(i, base);
+                JSObject* gl = vm_.global;
+                std::uint8_t attrs = 0;
+                JSValue* slot = gl->findOwn(vm_, code_->atoms[code_->code[std::size_t(d)].b], &attrs);
+                if (!slot || (attrs & attr::kAccessor) || *slot != f)
+                    continue;
+                JSValue* inl = gl->inl();
+                index = slot >= inl && slot < inl + gl->h.aux ? std::uint32_t(slot - inl)
+                                                              : std::uint32_t(slot - gl->slots) + gl->h.aux;
+            }
+            if (!isFunction(f) || static_cast<JSFunction*>(asObject(f))->code != code_)
                 continue;
-            JSValue* inl = gl->inl();
-            const std::uint32_t index = slot >= inl && slot < inl + gl->h.aux ? std::uint32_t(slot - inl)
-                                                                               : std::uint32_t(slot - gl->slots) + gl->h.aux;
             if (t >= 0) {
                 // `this` only for the long way: the body run in place does not read it, nothing between does.
                 bool used = !regDeadAfter(std::uint32_t(fb), base + 1);
@@ -1118,8 +1134,9 @@ void Baseline::planDirectCalls()
                     kept = websKept(std::uint32_t(d), starts[m]);
             if (!kept)
                 continue;
-            holdValue(f);
-            selfGuards_[std::uint32_t(g)] = SelfGuard{f, index, std::uint32_t(d), t};
+            if (!upval)
+                holdValue(f);
+            selfGuards_[std::uint32_t(g)] = SelfGuard{f, index, std::uint32_t(d), t, upval};
             skipDef_[std::size_t(d)] = 1;
             if (t >= 0)
                 skipDef_[std::size_t(t)] = 1;
@@ -1131,7 +1148,30 @@ void Baseline::planDirectCalls()
         if (in.opcode() != Op::Call || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
             continue;
         const unsigned base = in.b, argc = in.c;
-        const JSValue f = constantBefore(i, base);
+        JSValue f = constantBefore(i, base);
+        bool upval = false;
+        if (!isFunction(f)) {
+            // The callee a variable of the function around that holds this function (the one function made of this code
+            // so far says so), read in this block with only quiet instructions after: compared at the call with the
+            // function the frame runs.
+            JSFunction* only = code_->only;
+            for (std::size_t m = k; m-- > 0 && code_->made == 1 && only && only->code == code_;) {
+                const std::uint32_t j = starts[m];
+                if (writes(j, base)) {
+                    const Ins& r = code_->code[j];
+                    if (r.opcode() == Op::GetUpval && plan_->defWeb[j] < 0 && r.b < only->nUpvals) {
+                        const JSValue v = reinterpret_cast<const Box*>(only->upvals()[r.b])->value;
+                        if (isFunction(v) && asObject(v) == only) {
+                            upval = true;
+                            f = v;
+                        }
+                    }
+                    break;
+                }
+                if (reads(j, base) || !quiet(j) || plan_->isLeader[j])
+                    break;
+            }
+        }
         if (!isFunction(f)) {
             planCodeCall(i);
             continue;
@@ -1152,7 +1192,7 @@ void Baseline::planDirectCalls()
         for (std::size_t m = k; m-- > 0;) {
             const std::uint32_t j = starts[m];
             if (writes(j, base)) {
-                if (code_->code[j].opcode() == Op::GetGlobal && plan_->defWeb[j] < 0)
+                if (code_->code[j].opcode() == (upval ? Op::GetUpval : Op::GetGlobal) && plan_->defWeb[j] < 0)
                     d = j;
                 break;
             }
@@ -1168,15 +1208,17 @@ void Baseline::planDirectCalls()
         }
         if (!ok || d < 0 || !deadAfter(k, base))
             continue;
-        // The global's slot.
-        JSObject* g = vm_.global;
-        std::uint8_t attrs = 0;
-        JSValue* slot = g->findOwn(vm_, code_->atoms[code_->code[std::size_t(d)].b], &attrs);
-        if (!slot || (attrs & attr::kAccessor) || *slot != f)
-            continue;
-        JSValue* inl = g->inl();
-        const std::uint32_t index = slot >= inl && slot < inl + g->h.aux ? std::uint32_t(slot - inl)
-                                                                          : std::uint32_t(slot - g->slots) + g->h.aux;
+        std::uint32_t index = 0;
+        if (!upval) {
+            // The global's slot.
+            JSObject* g = vm_.global;
+            std::uint8_t attrs = 0;
+            JSValue* slot = g->findOwn(vm_, code_->atoms[code_->code[std::size_t(d)].b], &attrs);
+            if (!slot || (attrs & attr::kAccessor) || *slot != f)
+                continue;
+            JSValue* inl = g->inl();
+            index = slot >= inl && slot < inl + g->h.aux ? std::uint32_t(slot - inl) : std::uint32_t(slot - g->slots) + g->h.aux;
+        }
         bool thisSkipped = false;
         if (t >= 0 && (C->flags & CodeBlock::kNoThis) && deadAfter(k, base + 1)) {
             // Nothing else between the `this` and the call reads it.
@@ -1186,9 +1228,11 @@ void Baseline::planDirectCalls()
                     readBetween = true;
             thisSkipped = !readBetween;
         }
-        holdValue(f);
+        if (!upval)
+            holdValue(f);
         directCalls_[i] = DirectCall{f, C, index, thisSkipped, std::uint32_t(d),
                                      t >= 0 && code_->code[std::size_t(t)].opcode() == Op::LoadNull};
+        directCalls_[i].upval = upval;
         skipDef_[std::size_t(d)] = 1;
         if (thisSkipped)
             skipDef_[std::size_t(t)] = 1;
@@ -1530,19 +1574,29 @@ void Baseline::planSelfChecked()
     newInline_.clear();
     selfFn_ = JSValue::undefined();
     fnAtEntry_ = false;
+    selfUpval_ = -1;
+    selfGlobal_ = -1;
     for (std::uint32_t j = 0; j < n_; j += length(j))
         if (code_->code[j].opcode() == Op::New && inlineNew(j, true))
             newInline_.insert(j);
     planNewChecked();
     if (selfGuards_.empty())
         return;
-    selfFn_ = selfGuards_.begin()->second.fn;
-    fnAtEntry_ = false;
+    // Every guard of the same variable (else none is taken for another's).
+    const SelfGuard& first = selfGuards_.begin()->second;
     for (const auto& [g, sg] : selfGuards_)
-        if (sg.fn != selfFn_)
+        if (sg.fn != first.fn || sg.upval != first.upval ||
+            (first.upval ? code_->code[sg.read].b != code_->code[first.read].b : sg.globalIndex != first.globalIndex))
             return;
-    // No way in but the entry (no loop to enter part way): the frame's function is checked there, once.
-    fnAtEntry_ = plan_->loopHeaders.empty();
+    selfFn_ = first.fn;
+    const bool upval = first.upval;
+    if (upval)
+        selfUpval_ = std::int32_t(code_->code[first.read].b);
+    else
+        selfGlobal_ = std::int64_t(first.globalIndex);
+    // No way in but the entry (no loop to enter part way): the frame's function is checked there, once. (Guards of a
+    // variable compare it with the frame's function itself.)
+    fnAtEntry_ = !upval && plan_->loopHeaders.empty();
     auto typedUses = [&](std::uint32_t j) {
         for (std::int32_t w : plan_->useWebs[j])
             if (w < 0)
@@ -1583,11 +1637,12 @@ void Baseline::planSelfChecked()
     for (std::uint32_t j = 0; j < n_ && pure; j += length(j)) {
         const Op op = code_->code[j].opcode();
         if (quietHere(j) || op == Op::Ret || (op == Op::JNotCallee && selfGuards_.count(j)) ||
-            (op == Op::Call && (fallbackOf(j) || (directCalls_.count(j) && directCalls_.at(j).fn == selfFn_))))
+            (op == Op::Call && (fallbackOf(j) || (directCalls_.count(j) && selfVar(directCalls_.at(j))))))
             continue;
         std::uint8_t attrs = 0;
-        pure = op == Op::GetGlobal && vm_.global->findOwn(vm_, code_->atoms[code_->code[j].b], &attrs) &&
-               !(attrs & attr::kAccessor);
+        pure = (op == Op::GetGlobal && vm_.global->findOwn(vm_, code_->atoms[code_->code[j].b], &attrs) &&
+                !(attrs & attr::kAccessor)) ||
+               op == Op::GetUpval;  // (a read of a variable writes none)
     }
     if (pure)
         fnAtEntry_ = false;
@@ -1609,7 +1664,7 @@ void Baseline::planSelfChecked()
         work.pop_back();
         const Op op = code_->code[j].opcode();
         const bool guard = op == Op::JNotCallee && selfGuards_.count(j);
-        const bool selfCall = pure && op == Op::Call && directCalls_.count(j) && directCalls_.at(j).fn == selfFn_;
+        const bool selfCall = pure && op == Op::Call && directCalls_.count(j) && selfVar(directCalls_.at(j));
         const std::uint8_t out = guard ? 1 : (quietHere(j) || selfCall) ? in[j] : 0;
         // The long way of a call run in place: this code leaves before it.
         if (op == Op::Call && fallbackOf(j))
@@ -1631,13 +1686,21 @@ void Baseline::emitSelfGuard(std::uint32_t i)
     const SelfGuard& sg = selfGuards_.at(i);
     const unsigned base = code_->code[i].a;
     Label& cold = coldLabels_.emplace_back();
-    a_.cmpI32(mem(R12, kVmGlobalEpoch), std::int32_t(vm_.globalEpoch));
-    a_.jcc(CNE, cold);
-    globalSlot(sg.globalIndex);
-    a_.movImm(RAX, sg.fn.bits);
-    a_.cmp(RAX, mem(RDX, 0));
-    a_.jcc(CNE, cold);
-    if (!fnAtEntry_) {
+    if (sg.upval) {
+        // The variable, as the function the frame runs has it, still holds that function.
+        a_.mov(RAX, mem(R13, kFrameFn));
+        a_.mov(RDX, mem(RAX, kFnUpvals + std::int32_t(8 * code_->code[sg.read].b)));
+        a_.cmp(RAX, mem(RDX, kBoxValue));
+        a_.jcc(CNE, cold);
+    } else {
+        a_.cmpI32(mem(R12, kVmGlobalEpoch), std::int32_t(vm_.globalEpoch));
+        a_.jcc(CNE, cold);
+        globalSlot(sg.globalIndex);
+        a_.movImm(RAX, sg.fn.bits);
+        a_.cmp(RAX, mem(RDX, 0));
+        a_.jcc(CNE, cold);
+    }
+    if (!fnAtEntry_ && !sg.upval) {
         a_.cmp(RAX, mem(R13, kFrameFn));
         a_.jcc(CNE, cold);
     }
@@ -1723,7 +1786,15 @@ void Baseline::emitDirectCall(std::uint32_t i)
             a_.cmp(RDX, mem(RCX, kCbUid));
             a_.jcc(CNE, slowPath);
         }
-    } else if (selfChecked_[i] && dc.fn == selfFn_) {
+    } else if (dc.upval) {
+        // The variable, as the function the frame runs has it, holds that function (a guard before checked it, else here).
+        a_.mov(RAX, mem(R13, kFrameFn));
+        if (!(selfChecked_[i] && selfVar(dc))) {
+            a_.mov(RDX, mem(RAX, kFnUpvals + std::int32_t(8 * code_->code[dc.read].b)));
+            a_.cmp(RAX, mem(RDX, kBoxValue));
+            a_.jcc(CNE, slowPath);
+        }
+    } else if (selfChecked_[i] && selfVar(dc)) {
         a_.movImm(RAX, dc.fn.bits);
     } else {
         a_.cmpI32(mem(R12, kVmGlobalEpoch), std::int32_t(vm_.globalEpoch));
@@ -1895,7 +1966,10 @@ void Baseline::emitDirectCall(std::uint32_t i)
     savePool(i);
     if (borrowing)
         borrowGate(true);  // the long way may run other code
-    if (!dc.byCode) {
+    if (dc.upval) {
+        emit(dc.read);  // the variable read now
+        restorePool(i);
+    } else if (!dc.byCode) {
         a_.mov(RDI, R12);
         a_.movImm(RSI, dc.read);
         a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&helperThunk<jitGetGlobal>));

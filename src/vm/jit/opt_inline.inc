@@ -1136,9 +1136,9 @@ void Baseline::planDirectCalls()
             continue;
         CodeBlock* C = fn->code;
         if (!C || argc > C->nparams ||
-            (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
+            (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs |
                          CodeBlock::kClassConstructor)))
-            continue;
+            continue;  // (`arguments.length` alone reads the count the frame is pushed with)
         if (inlineCall(i, true))
             continue;
         // The read of the callee, in this block, with only quiet instructions after it.
@@ -1206,7 +1206,7 @@ void Baseline::planCodeCall(std::uint32_t i)
     auto takes = [&](CodeBlock* C) {
         return C && !(C->inlinedFrom && C != code_) && argc <= C->nparams &&
                !(C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs |
-                             CodeBlock::kArgCount | CodeBlock::kClassConstructor | CodeBlock::kProgram));
+                             CodeBlock::kClassConstructor | CodeBlock::kProgram));
     };
     // A site that has called up to four functions: each by its code, compared in turn.
     std::array<CodeBlock*, 4> seen{};

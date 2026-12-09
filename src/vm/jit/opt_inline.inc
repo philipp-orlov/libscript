@@ -1204,7 +1204,7 @@ void Baseline::planCodeCall(std::uint32_t i)
         return;
     CodeBlock* C = vm_.codeByUid(code_->callProf[i]);
     const unsigned argc = in.c;
-    if (!C || C == code_ || C->inlinedFrom || argc > C->nparams ||
+    if (!C || (C->inlinedFrom && C != code_) || argc > C->nparams ||
         (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
                      CodeBlock::kClassConstructor | CodeBlock::kProgram)))
         return;
@@ -1708,10 +1708,17 @@ void Baseline::emitDirectCall(std::uint32_t i)
     a_.jcc(CAE, slowPath);
     a_.alu(7, RSP, mem(R12, kVmStackFloor));
     a_.jcc(CB, slowPath);
-    a_.cmpI32(mem(R12, kVmTicks), 1);
-    // The interrupt check runs no script: code that holds registers without a count stays (the long way may not).
-    a_.jcc(CBE, borrowing ? tickStub : slowPath);
-    a_.dec32(mem(R12, kVmTicks));
+    if (Asm::kPatchesPoll && !*vm_.interruptSet && !borrowing) {
+        // The host has no interrupt handler: the call counts nothing down (a read-modify-write of one word on each call,
+        // which the next call waits for). When the host sets one, a jump to the long way, which counts, is written over
+        // the instruction that comes next (`VM::interruptArmed`).
+        pollSites_.emplace_back(a_.patchSite(), &slowPath);
+    } else {
+        a_.cmpI32(mem(R12, kVmTicks), 1);
+        // The interrupt check runs no script: code that holds registers without a count stays (the long way may not).
+        a_.jcc(CBE, borrowing ? tickStub : slowPath);
+        a_.dec32(mem(R12, kVmTicks));
+    }
     // Caller registers the callee's frame covers past the arguments: plain values are overwritten, a cell goes the long way.
     const unsigned window = code_->nregs > base + 1 ? code_->nregs - (base + 1) : 0;
     if (def_)

@@ -2685,6 +2685,8 @@ Tier2Code* Baseline::compileOptimized()
     t->bytes = span.bytes;
     t->entry = t->rx;
     t->osr.assign(osr.begin(), osr.end()); osr.clear();
+    for (const auto& [at, out] : pollSites_)
+        t->pollSites.emplace_back(std::uint32_t(at), std::uint32_t(out->pos));
     t->inlined.assign(inlined_.begin(), inlined_.end()); inlined_.clear();
     t->validities.assign(validities_.begin(), validities_.end()); validities_.clear();
     t->held.assign(held_.begin(), held_.end()); held_.clear();

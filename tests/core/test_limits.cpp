@@ -394,6 +394,16 @@ TEST(aHandlerSetAfterALoopWasCompiledStillStopsIt)
     long calls3 = 0;
     ctx3.setInterruptHandler([&] { return ++calls3 > 20; });
     CHECK(outcome(ctx3, "a(40)", "deep.js") == ErrorCode::Interrupted);
+    // The same of a function that calls itself through a variable (made in place a few levels down, then called directly
+    // by the optimizing tier).
+    Context ctx4;
+    ctx4.eval("var fib = (function() { function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } return fib; })();"
+              "var w = 0; for (var k = 0; k < 40; k++) w += fib(20);", "warm4.js");
+    long calls4 = 0;
+    ctx4.setInterruptHandler([&] { return ++calls4 > 20; });
+    CHECK(outcome(ctx4, "fib(45)", "deep4.js") == ErrorCode::Interrupted);
+    ctx4.setInterruptHandler(nullptr);
+    CHECK_EQ(ctx4.eval("fib(20)", "after4.js").toDouble(), 6765.0);
     // A handler set from inside a loop that is running.
     Context ctx2;
     long calls2 = 0;

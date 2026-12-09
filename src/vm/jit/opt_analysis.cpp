@@ -55,6 +55,7 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     auto wr = [&](unsigned r) { e.wr.push_back(std::uint16_t(r)); };
     switch (in.opcode()) {
     case Op::Nop: case Op::Jmp: case Op::ThrowError:
+    case Op::DeclGlobal:  // (a program's `var` and function names made on the global object: no register)
         break;
     case Op::Mov:
         rd(in.b); wr(in.a);

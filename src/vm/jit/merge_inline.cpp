@@ -746,8 +746,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
     // (A method of the engine written in JavaScript calls what every program gives it: no one callee to take in.)
     if (c->flags & CodeBlock::kBuiltin)
         return nullptr;
+    // (A program is merged as a function is: it runs as the function `runProgram` makes for it, which takes the copy, and
+    // its loop moves there as it runs, `enterCopiedLoop`. Its global declarations are kept as they are.)
     if (c->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
-                    CodeBlock::kClassConstructor | CodeBlock::kProgram | CodeBlock::kDerived | CodeBlock::kLazy))
+                    CodeBlock::kClassConstructor | CodeBlock::kDerived | CodeBlock::kLazy))
         return nullptr;
 
     // The calls to take in: their callee, and what it adds.

@@ -396,8 +396,15 @@ void retireTier2(VM& vm, CodeBlock* code) noexcept
 {
     if (code->tier1 && code->tier2 && code->tier1->entry == code->tier2->entry)
         code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
-    if (code->tier2)
+    if (code->tier2 && !code->tier2->retired) {
         code->tier2->retired = true;
+        // Retired on the way out of it (each caller is an exit of the frame on top): with no other frame of the block on
+        // the stack, none is in it, nor can enter it again.
+        bool others = vm.frameTop == vm.frameBase || (vm.frameTop - 1)->code != code;
+        for (const Frame* f = vm.frameBase; f + 1 < vm.frameTop && !others; ++f)
+            others = f->code == code;
+        code->tier2->frameless = !others;
+    }
     if (code->tier2 && code->tier2->borrow)
         code->tier2->borrow->retired = 1;
     if (code->tier2)
@@ -938,7 +945,8 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header)
         std::fprintf(stderr, "copy loop %u: copy %d tier1 %d fn %d heads %zu\n", header, d != nullptr, d && d->tier1 != nullptr,
                      d && fr->fn && fr->fn->code == d, d ? d->suspendAt.size() / 2 : 0);
 #endif
-    if (!d || !d->tier1 || fr->construct || !fr->fn || fr->fn->code != d || !code->handlers.empty() || !d->handlers.empty() ||
+    // (Handlers are found by the frame's code and pc: the copy has each of the block's, moved as its code was.)
+    if (!d || !d->tier1 || fr->construct || !fr->fn || fr->fn->code != d || d->handlers.size() < code->handlers.size() ||
         d->nregs < code->nregs || (code->flags & CodeBlock::kGenerator))
         return nullptr;
     std::uint32_t at = ~0u;
@@ -9615,6 +9623,16 @@ void releaseRetiredOf(VM& vm, CodeBlock* code) noexcept
     }
 }
 
+/// Whether every version of `code`'s optimized code that `releaseRetiredOf` frees was retired with no frame in it
+/// (`Tier2Code::frameless`): no frame runs in it now, as none enters retired code.
+bool framelessRetired(const CodeBlock* code) noexcept
+{
+    for (const Tier2Code* t = code->tier2; t; t = t->older)
+        if ((t != code->tier2 || t->retired) && !t->frameless)
+            return false;
+    return true;
+}
+
 }  // namespace
 
 /// No frame is left, so none is in code taken out of use: free it all.
@@ -9649,8 +9667,10 @@ void VM::releaseRetiredCodeOffStack() noexcept
         CodeBlock* code = codeByUid(uid);
         if (!code)
             continue;
+        // A block with a frame on the stack keeps what that frame may be running in, unless each version to go was retired
+        // as the one frame of the block in it left it (a program's, which runs as long as the script does).
         if ((code->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) ||
-            std::binary_search(live.begin(), live.end(), code)) {
+            (std::binary_search(live.begin(), live.end(), code) && !framelessRetired(code))) {
             retiredCode_[keep++] = uid;
             continue;
         }

@@ -4565,6 +4565,10 @@ private:
         /// Values the loop does not write that its string reads take for strings (`s[i]`, `s.charCodeAt(i)`): checked
         /// once on the way in, and the reads in the loop (and `s.length`) check nothing (`ssaStrKnown`).
         std::vector<std::uint32_t> strs;
+        /// In a loop that changes no shape (`ssaLoopKeepsShapes`): the slots of String.prototype its method reads read,
+        /// with what they hold now, checked once on the way in (the prototype's shape, then each slot); the reads in the
+        /// loop are those values (`protoKnown_`).
+        std::vector<std::pair<std::uint32_t, std::uint64_t>> protoSlots;
         /// Arrays of int32s or of doubles whose kind is checked on the way in. The loop's code reaches the runtime by its
         /// cold paths only, and each checks them again after its call (`emitColdPaths`).
         std::vector<KindGuard> kinds;
@@ -4586,6 +4590,9 @@ private:
     }
     std::vector<std::uint8_t> ssaHoisted_;  ///< per instruction: a `GetGlobal` read before its loop
     std::vector<std::uint32_t> strLoops_;   ///< the loop headers that have `LoopGuards::strs`
+    std::vector<std::uint8_t> protoKnown_;  ///< per instruction: a String.prototype method read of `LoopGuards::protoSlots`
+    void ssaProtoGuards(const LoopGuards& lg, Label& bad);
+    bool ssaCalleeKnown(std::uint32_t v, JSFunction* f) const;
     /// Whether `v` is a string at the instruction being emitted: a loop around it checked that on the way in. (A string is
     /// a string for its life; joining a rope or widening its bytes changes the cell in place, not what it is.)
     bool ssaStrKnown(std::uint32_t v) const

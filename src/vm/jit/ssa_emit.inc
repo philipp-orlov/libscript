@@ -680,7 +680,7 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
 {
     const LoopGuards& lg = loopGuards_[to];
     if (lg.ints.empty() && lg.arrays.empty() && lg.typed.empty() && lg.intParams.empty() && lg.globals.empty() &&
-        lg.kinds.empty() && lg.shapes.empty() && !lg.epoch && lg.strs.empty())
+        lg.kinds.empty() && lg.shapes.empty() && !lg.epoch && lg.strs.empty() && lg.protoSlots.empty())
         return;
     const ssa::Block& tb = ssa_->blocks[to];
     const ssa::Bits live = liveBefore_;
@@ -710,6 +710,7 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
         loadValue(v, RAX);
         needString(RAX, bad);
     }
+    ssaProtoGuards(lg, bad);
     for (std::uint32_t v : lg.intParams)
         if (!known(v, kVInt)) {
             loadValue(v, RAX);
@@ -851,6 +852,7 @@ void Baseline::ssaPlanStrings()
     const ssa::Graph& g = *ssa_;
     const std::uint32_t nb = std::uint32_t(g.blocks.size());
     strLoops_.clear();
+    protoKnown_.assign(n_, 0);
     for (std::uint32_t h = 1; h < nb; ++h) {
         const ssa::Block& hb = g.blocks[h];
         if (!hb.reached || !hb.loopHeader || hb.noEntry || ssaOn_ < 2 ||
@@ -895,6 +897,58 @@ void Baseline::ssaPlanStrings()
         }
         if (!strs.empty())
             strLoops_.push_back(h);
+        if (!vm_.protos.string || !ssaLoopKeepsShapes(h))
+            continue;
+        JSObject* sp = vm_.protos.string;
+        for (std::uint32_t i = hb.start; i < hb.loopEnd && i < n_; i = opt::nextOf(*code_, i)) {
+            if (code_->code[i].opcode() != Op::GetProp || !native_[i] || protoKnown_[i] || ssaPrimitiveProto(i) != sp)
+                continue;
+            const std::int32_t at = ssaStringProtoIndex(i);
+            if (at < 0)
+                continue;
+            const std::uint32_t index = std::uint32_t(at);
+            JSValue* inl = sp->inl();
+            const JSValue held = index < sp->h.aux ? inl[index] : sp->slots[index - sp->h.aux];
+            auto& ps = loopGuards_[h].protoSlots;
+            if (std::find_if(ps.begin(), ps.end(), [&](const auto& e) { return e.first == index; }) == ps.end())
+                ps.emplace_back(index, held.bits);
+            protoKnown_[i] = 1;
+        }
+    }
+}
+
+/// Whether value `v` is function `f`: read of String.prototype in a loop that checked the slot on the way in.
+bool Baseline::ssaCalleeKnown(std::uint32_t v, JSFunction* f) const
+{
+    if (v == ssa::kNone || sval_[v].isConst || ssa_->values[v].kind != ssa::Value::Def)
+        return false;
+    const std::uint32_t at = ssa_->values[v].at;
+    if (at >= protoKnown_.size() || !protoKnown_[at] || ssa_->defBase[at] != v)
+        return false;
+    JSObject* sp = vm_.protos.string;
+    const std::int32_t index = ssaStringProtoIndex(at);
+    if (index < 0)
+        return false;
+    const JSValue held = std::uint32_t(index) < sp->h.aux ? sp->inl()[index] : sp->slots[index - sp->h.aux];
+    return held.bits == toJSValue(f).bits;
+}
+
+/// `LoopGuards::protoSlots`: String.prototype in the shape it has now, and each slot holding what it holds now.
+void Baseline::ssaProtoGuards(const LoopGuards& lg, Label& bad)
+{
+    if (lg.protoSlots.empty())
+        return;
+    JSObject* sp = vm_.protos.string;
+    holdValue(toJSValue(sp));
+    a_.movImm(RAX, toJSValue(sp).bits);
+    a_.cmpI32(mem(RAX, 0), std::int32_t(sp->h.shape));
+    a_.jcc(CNE, bad);
+    for (const auto& [index, bits] : lg.protoSlots) {
+        holdValue(JSValue::raw(bits));
+        a_.mov(RCX, slotMem(sp->h.shape, index));
+        a_.movImm(RSI, bits);
+        a_.cmp(RCX, RSI);
+        a_.jcc(CNE, bad);
     }
 }
 
@@ -910,6 +964,13 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h) const
             if (ssaColdRead(i))
                 return false;  // (it may call a getter)
             break;
+        case Op::Call: {
+            // A string method done in place (`ssaCharCode`, `ssaStrTest`): no script runs, no shape changes.
+            auto* self = const_cast<Baseline*>(this);
+            if (!self->ssaCharCodeCallee(i) && !(self->ssaStrTestCallee(i) && self->ssaStrTestConst(i)))
+                return false;
+            break;
+        }
         case Op::Nop: case Op::Cache: case Op::Mov: case Op::LoadK: case Op::LoadInt: case Op::LoadUndef: case Op::LoadNull:
         case Op::LoadTrue: case Op::LoadFalse: case Op::LoadHole: case Op::LoadUninit: case Op::CheckInit: case Op::GetGlobal:
         case Op::GetBox: case Op::GetUpval: case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod:
@@ -1804,7 +1865,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         }
         // The globals read before the loops this head is in, and what is checked of them.
         for (std::uint32_t h = 1; h <= b; ++h) {
-            if (loopGuards_[h].globals.empty() && !loopGuards_[h].epoch && loopGuards_[h].strs.empty())
+            if (loopGuards_[h].globals.empty() && !loopGuards_[h].epoch && loopGuards_[h].strs.empty() && loopGuards_[h].protoSlots.empty())
                 continue;
             std::uint32_t lastB = h;
             for (std::uint32_t q = h + 1; q < nb && g.blocks[q].start < g.blocks[h].loopEnd; ++q)
@@ -1828,6 +1889,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 loadValue(v, RAX);
                 needString(RAX, bad);
             }
+            ssaProtoGuards(loopGuards_[h], bad);
         }
         // The registers of the loop with a cache this head is in (its own, or one around it).
         for (std::uint32_t h = 1; h <= b; ++h)
@@ -5596,6 +5658,19 @@ void Baseline::ssaStringProtoRead(std::uint32_t i, std::uint32_t index)
     holdValue(toJSValue(sp));
     Label& bad = ssaExit(i);
     const std::uint32_t vb = name_[in.b];
+    if (sp == vm_.protos.string && protoKnown_[i]) {
+        // (The loop checked the prototype and its slot on the way in.)
+        if (!ssaStrKnown(vb)) {
+            loadValue(vb, RSI);
+            needString(RSI, bad);
+        }
+        JSValue* inl = sp->inl();
+        const JSValue held = index < sp->h.aux ? inl[index] : sp->slots[index - sp->h.aux];
+        holdValue(held);
+        a_.movImm(RAX, held.bits);
+        ssaDef(i, kVObj);
+        return;
+    }
     if (sp == vm_.protos.string) {
         if (!ssaStrKnown(vb)) {
             loadValue(vb, RSI);
@@ -5649,10 +5724,12 @@ void Baseline::ssaCharCode(std::uint32_t i, JSFunction* f)
     const Ins& in = code_->code[i];
     holdValue(toJSValue(f));
     Label& bad = ssaExit(i);
-    loadValue(name_[in.b], RAX);
-    a_.movImm(RCX, toJSValue(f).bits);
-    a_.cmp(RAX, RCX);
-    a_.jcc(CNE, bad);
+    if (!ssaCalleeKnown(name_[in.b], f)) {
+        loadValue(name_[in.b], RAX);
+        a_.movImm(RCX, toJSValue(f).bits);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, bad);
+    }
     loadValue(name_[in.b + 1u], RSI);
     needStringV(name_[in.b + 1u], RSI, bad);
     if (f->rare()->native == stringCompareNative()) {
@@ -5778,10 +5855,12 @@ void Baseline::ssaStrTest(std::uint32_t i, JSFunction* f)
         bytes = bytes && units[u] < 256;
     }
     Label& bad = ssaExit(i);
-    loadValue(name_[in.b], RAX);
-    a_.movImm(RCX, toJSValue(f).bits);
-    a_.cmp(RAX, RCX);
-    a_.jcc(CNE, bad);
+    if (!ssaCalleeKnown(name_[in.b], f)) {
+        loadValue(name_[in.b], RAX);
+        a_.movImm(RCX, toJSValue(f).bits);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, bad);
+    }
     loadValue(name_[in.b + 1u], RSI);
     needStringV(name_[in.b + 1u], RSI, bad);
     // `n` bytes at [rcx + at], 8, 4, 2 and 1 at a time; a difference goes to `no`.

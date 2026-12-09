@@ -267,6 +267,7 @@ void Baseline::ssaColdCall(std::uint32_t i, HelperFn helper, const ssa::Bits& li
     }
     c.kinds = ssaKindGuardsAt(i);
     c.epoch = ssaEpochKnownAt(i);
+    c.promBox = promBox_ != ssa::kNone && i >= promFrom_ && i < promTo_;
     coldPaths_.push_back(std::move(c));
     // After the instruction, either way: those slots hold what the way taken left there.
     for (unsigned r : set)
@@ -291,7 +292,7 @@ void Baseline::emitColdPaths()
         ssaRestoreRegs();
         a_.aluI32(7, RAX, 1);
         a_.jcc(CNE, exception(c.i));
-        if (!c.kinds.empty() || c.epoch) {
+        if (!c.kinds.empty() || c.epoch || c.promBox) {
             // The runtime may have changed the kind of an array a loop around this takes as known, or the global object
             // one takes as unchanged: then the code is left after the instruction, whose results are in their slots.
             std::vector<std::uint32_t> name = name_, frame = frame_;
@@ -310,6 +311,8 @@ void Baseline::emitColdPaths()
                 a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(k.second == kVNumArr ? ObjClass::NumArray : ObjClass::IntArray));
                 a_.jcc(CNE, after);
             }
+            if (c.promBox)
+                ssaPromBoxLoad(after);  // (what the runtime ran may have written the box)
         }
         const std::int8_t defHome = c.def == ssa::kNone ? std::int8_t(-1) : sval_[c.def].reg;
         if (c.def2 != ssa::kNone && hasLoc(c.def2)) {
@@ -681,7 +684,7 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
     const LoopGuards& lg = loopGuards_[to];
     if (lg.ints.empty() && lg.arrays.empty() && lg.typed.empty() && lg.intParams.empty() && lg.globals.empty() &&
         lg.kinds.empty() && lg.shapes.empty() && !lg.epoch && lg.strs.empty() && lg.protoSlots.empty() && lg.getters.empty() &&
-        lg.props.empty() && lg.news.empty())
+        lg.props.empty() && lg.news.empty() && lg.box == ssa::kNone)
         return;
     const ssa::Block& tb = ssa_->blocks[to];
     const ssa::Bits live = liveBefore_;
@@ -707,6 +710,8 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
         ssaGlobalRead(i, bad);
         storeTagged(ssa_->defBase[i], RAX);
     }
+    if (lg.box != ssa::kNone)
+        ssaPromBoxLoad(bad);
     for (std::uint32_t v : lg.strs) {
         loadValue(v, RAX);
         needString(RAX, bad);
@@ -2093,6 +2098,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     a_.jmp(bad);
             }
         }
+        if (loopGuards_[b].box != ssa::kNone)
+            ssaPromBoxLoad(bad);
         // The registers of the loop with a cache this head is in (its own, or one around it).
         for (std::uint32_t h = 1; h <= b; ++h)
             if (!loopCache_[h].empty() && b <= loopLast_[h])
@@ -4482,6 +4489,55 @@ bool Baseline::ssaPlanVirtual(const ssa::Graph& g, const std::vector<std::vector
         }
     }
     return any;
+}
+
+std::uint32_t Baseline::ssaPromCandidate(const ssa::Graph& g, std::uint32_t h)
+{
+    const ssa::Block& hb = g.blocks[h];
+    if (ssaOn_ < 2 || !hb.reached || !hb.loopHeader || hb.noEntry ||
+        (hb.start < code_->prof.size() && (code_->prof[hb.start] & opt::kProfFailed)))
+        return ssa::kNone;
+    for (std::uint32_t b = h + 1; b < g.blocks.size() && g.blocks[b].start < hb.loopEnd; ++b)
+        if (g.blocks[b].reached && g.blocks[b].loopHeader)
+            return ssa::kNone;  // (innermost loops only)
+    std::uint32_t box = ssa::kNone;
+    bool reads = false;
+    for (std::uint32_t i = hb.start; i < hb.loopEnd; i = opt::nextOf(*code_, i)) {
+        if (i < g.blockOf.size() && g.blockOf[i] != ssa::kNone && !g.blocks[g.blockOf[i]].reached)
+            continue;
+        const Ins& in = code_->code[i];
+        const Op op = in.opcode();
+        if (op == Op::PutUpval || op == Op::Call || op == Op::New)
+            return ssa::kNone;
+        if (op == Op::PutBox) {
+            const std::uint32_t b = ssaValueBefore(i, in.a);
+            if (b == ssa::kNone || (box != ssa::kNone && box != b))
+                return ssa::kNone;
+            box = b;
+        }
+    }
+    if (box == ssa::kNone || sval_[box].isConst)
+        return ssa::kNone;
+    for (std::uint32_t i = hb.start; i < hb.loopEnd && !reads; i = opt::nextOf(*code_, i))
+        reads = code_->code[i].opcode() == Op::GetBox && ssaValueBefore(i, code_->code[i].b) == box;
+    // Made before the loop.
+    const ssa::Value& bv = g.values[box];
+    const std::uint32_t at = bv.kind == ssa::Value::Def ? bv.at : bv.kind == ssa::Value::Phi ? g.blocks[bv.at].start : 0;
+    if (!reads || (bv.kind != ssa::Value::Entry && at >= hb.start && at < hb.loopEnd))
+        return ssa::kNone;
+    return box;
+}
+
+/// `kPromX` = what `promBox_` holds, as a double; to `bad` when it is watched (a write moves the epoch) or holds no number
+/// (rax, rcx, rdx lost).
+void Baseline::ssaPromBoxLoad(Label& bad)
+{
+    loadValue(promBox_, RAX);
+    a_.testI8(mem(RAX, kHdrAux), Box::kWatched);
+    a_.jcc(CNE, bad);
+    a_.mov(RCX, mem(RAX, kBoxValue));
+    needNumber(RCX, bad);
+    loadNumber(kPromX, RCX, RDX);
 }
 
 /// The tests of a `new` made in place (`ssaNewPlan` gave `p`), of constructor value `vf`: the constructor, its shape, its prototype, the validity
@@ -7522,6 +7578,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
     const std::uint32_t nb = std::uint32_t(g.blocks.size());
     const std::uint32_t nv = std::uint32_t(g.values.size());
     native_.assign(n_, 0);
+    promBox_ = ssa::kNone;
     intArith_.assign(n_, 0);
     dblArith_.assign(n_, 0);
     // An arithmetic site that has failed: the function's int32 profiles are not to be trusted (doubles came after them),
@@ -7748,6 +7805,23 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
     for (const auto& [i, base] : elemReads)
         if (baseMadeDoubles[base])
             elemRep[i] = 2;
+    // A box a loop may keep in a register (`promBox_`) is read there as a double.
+    boxF64_.assign(n_, 0);
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    static const bool noBoxF64 = std::getenv("SSA_NOPROMBOX") != nullptr;
+#else
+    constexpr bool noBoxF64 = false;
+#endif
+    for (std::uint32_t h = 1; h < nb && !noBoxF64; ++h) {
+        const std::uint32_t box = ssaPromCandidate(g, h);
+        if (box == ssa::kNone)
+            continue;
+        for (std::uint32_t i = g.blocks[h].start; i < g.blocks[h].loopEnd; i = opt::nextOf(*code_, i))
+            if (code_->code[i].opcode() == Op::GetBox && ssaValueBefore(i, code_->code[i].b) == box && g.defBase[i] != ssa::kNone &&
+                !(i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
+                boxF64_[i] = 1;
+        break;
+    }
     // Representations: an instruction's by what it does; a phi's the least that holds every input.
     std::vector<std::uint8_t> cls(nv, 0);  // 0 none yet, 1 int32, 2 double, 3 boxed
     for (std::uint32_t v = 0; v < nv; ++v) {
@@ -7759,6 +7833,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             cls[v] = 0;
         } else if (sv.kind == ssa::Value::Def) {
             cls[v] = intArith_[sv.at] ? 1 : dblArith_[sv.at] ? 2 : elemRep[sv.at];
+            if (boxF64_[sv.at])
+                cls[v] = 2;
             if (ssaOn_ >= 2 && cls[v] == 3 && (ssaLengthSite(sv.at) || ssaCharCodeCallee(sv.at)))
                 cls[v] = 1;  // an int32 when it does not leave
             else if (cls[v] == 3 && (ssaSpecLoad(sv.at) || ssaSpecCall(sv.at))) {
@@ -8565,6 +8641,60 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             }
         }
     }
+    // A box an innermost loop writes, kept in `kPromX` through it (`promBox_`): the loop runs nothing but code made here
+    // (a cold path reads the box again after its call), writes no other box and no variable of the function, and every
+    // value it stores in the box is no cell. One loop of the function.
+    promBox_ = ssa::kNone;
+    boxProm_.assign(n_, 0);
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    static const bool noProm = std::getenv("SSA_NOPROMBOX") != nullptr;
+#else
+    constexpr bool noProm = false;
+#endif
+    for (std::uint32_t h = 1; h < nb && !noProm && promBox_ == ssa::kNone; ++h) {
+        const ssa::Block& hb = g.blocks[h];
+        const std::uint32_t box = ssaPromCandidate(g, h);
+        if (box == ssa::kNone)
+            continue;
+        std::uint32_t lastB = h;
+        for (std::uint32_t b = h + 1; b < nb && g.blocks[b].start < hb.loopEnd; ++b)
+            if (g.blocks[b].reached)
+                lastB = b;
+        // Code made here only; each read of the box a double, each value stored a number.
+        bool ok = true, reads = false;
+        for (std::uint32_t i = hb.start; i < hb.loopEnd && ok; i = ssaLoopNext(h, i)) {
+            if (i < g.blockOf.size() && g.blockOf[i] != ssa::kNone && !g.blocks[g.blockOf[i]].reached)
+                continue;
+            const Ins& in = code_->code[i];
+            const Op op = in.opcode();
+            ok = native_[i] && !ssaColdRead(i);
+            if (op == Op::PutBox) {
+                const std::uint32_t x = ssaValueBefore(i, in.b);
+                ok = ok && x != ssa::kNone &&
+                     (sval_[x].isConst ? JSValue::raw(sval_[x].bits).isNumber() : sval_[x].rep == kRepF64 || sval_[x].rep == kRepI32);
+                boxProm_[i] = 1;
+            } else if (op == Op::GetBox && ssaValueBefore(i, in.b) == box) {
+                ok = ok && g.defBase[i] != ssa::kNone && sval_[g.defBase[i]].rep == kRepF64;
+                boxProm_[i] = 1;
+                reads = true;
+            }
+        }
+        if (!ok || !reads || (box < virt_.size() && virt_[box])) {
+            boxProm_.assign(n_, 0);
+            continue;
+        }
+        promBox_ = box;
+        promHead_ = h;
+        promFrom_ = hb.start;
+        promTo_ = hb.loopEnd;
+        loopGuards_[h].box = box;
+        // (Read on the edge in, before its moves; and by the cold paths of the loop.)
+        for (std::uint32_t pb : hb.preds)
+            if (g.blocks[pb].start < hb.start && blockPos[pb].first >= 0)
+                first[box] = std::min(first[box], blockPos[pb].first);
+        first[box] = std::min(first[box], blockPos[h].first);
+        last[box] = std::max(last[box], blockPos[lastB].second);
+    }
     ssaPlanStrings();
     // The miss path of a getter tested on the way into its loop is never run (the test is not made where it stands, and
     // nothing else enters it): what it calls clobbers nothing.
@@ -8608,7 +8738,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             if (r < 16 || r < 16 + Asm::kExtraGpr - 2)  // not R21, R22: optimized code elsewhere keeps values there
                 gprs.push_back(r);
         for (int x = 2 + 14 + Asm::kExtraXmm; x-- > 2;)
-            xmms.push_back(x);
+            if (promBox_ == ssa::kNone || x != kPromX)
+                xmms.push_back(x);
     }
     struct Active
     {
@@ -8815,7 +8946,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 if (!busy[r])
                     freeG.push_back(r);
         for (int x = 2; x < 2 + 14 + Asm::kExtraXmm; ++x)
-            if (!busy[32 + x])
+            if (!busy[32 + x] && (promBox_ == ssa::kNone || x != kPromX))
                 freeX.push_back(x);
         std::vector<std::pair<std::size_t, std::uint32_t>> cands;  // (reads inside, value)
         for (std::uint32_t v = 0; v < nv; ++v) {
@@ -8967,7 +9098,8 @@ void Baseline::ssaPlanKeeps(const ssa::Graph& g, const std::vector<std::int32_t>
         gprs.push_back(R22);
     }
     for (int x = 2; x < 2 + 14 + Asm::kExtraXmm; ++x)
-        xmms.push_back(32 + x);
+        if (promBox_ == ssa::kNone || x != kPromX)
+            xmms.push_back(32 + x);
     for (Want& w : wants) {
         const bool f64 = sval_[w.k.v].rep == kRepF64;
         while (w.reads.size() >= 2) {
@@ -9106,8 +9238,10 @@ std::vector<int> Baseline::ssaLiveRegs() const
     return out;
 }
 
-void Baseline::ssaSaveRegs(const std::vector<int>& regs)
+void Baseline::ssaSaveRegs(const std::vector<int>& regsIn)
 {
+    std::vector<int> withProm;
+    const std::vector<int>& regs = promBox_ != ssa::kNone ? (withProm = regsIn, withProm.push_back(100 + kPromX), withProm) : regsIn;
     if (regs.empty())
         return;
     const std::int32_t room = std::int32_t((8 * regs.size() + 15) & ~std::size_t(15));
@@ -9120,8 +9254,10 @@ void Baseline::ssaSaveRegs(const std::vector<int>& regs)
     }
 }
 
-void Baseline::ssaRestoreRegs(const std::vector<int>& regs)
+void Baseline::ssaRestoreRegs(const std::vector<int>& regsIn)
 {
+    std::vector<int> withProm;
+    const std::vector<int>& regs = promBox_ != ssa::kNone ? (withProm = regsIn, withProm.push_back(100 + kPromX), withProm) : regsIn;
     if (regs.empty())
         return;
     const std::int32_t room = std::int32_t((8 * regs.size() + 15) & ~std::size_t(15));
@@ -10596,12 +10732,34 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
         ssaDef(i, 0);
         return true;
     case Op::GetBox:
+        if (i < boxProm_.size() && boxProm_[i]) {
+            const int x = defF64Reg(i);  // (what the box holds, in its loop: `promBox_`)
+            a_.movaps(x, kPromX);
+            ssaDefF64(i, x);
+            return true;
+        }
         loadValue(name_[in.b], RAX);
         a_.mov(RAX, mem(RAX, kBoxValue));
+        if (sval_[ssa_->defBase[i]].rep == kRepF64) {
+            // (Of a box a loop may keep: `boxF64_`.)
+            const int x = defF64Reg(i);
+            needNumber(RAX, ssaExit(i));
+            loadNumber(x, RAX, RDX);
+            ssaDefF64(i, x);
+            return true;
+        }
         ssaDef(i, 0);
         return true;
     case Op::PutUpval: case Op::PutBox: {
         const bool upval = in.opcode() == Op::PutUpval;
+        if (!upval && i < boxProm_.size() && boxProm_[i]) {
+            // In its loop (`promBox_`): unwatched, and what it held and what goes there is a number (no count, no barrier).
+            loadF64(name_[in.b], kPromX, nullptr);
+            loadValue(name_[in.a], RAX);
+            loadValue(name_[in.b], RCX);
+            a_.mov(mem(RAX, kBoxValue), RCX);
+            return true;
+        }
         ssaSync({}, liveAfter, std::vector<std::uint8_t>(code_->nregs, 0));
         if (ssaFailed_)
             return true;

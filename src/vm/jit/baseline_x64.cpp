@@ -4733,6 +4733,8 @@ private:
         std::vector<std::uint32_t> codes;
         /// The `New`s made in place of a constant constructor in such a loop: their tests made on the way in (`newKnown_`).
         std::vector<std::uint32_t> news;
+        /// The box the loop keeps in `kPromX` (`promBox_`): read there on the way in, checked unwatched and holding no cell.
+        std::uint32_t box = ssa::kNone;
         /// In such a loop too: a value the loop does not replace and the `JNotGetter` that tests it (a prototype getter run
         /// in place). The test is made once on the way in (shape, validity, the holder's slot); the site tests nothing
         /// (`getterKnown_`).
@@ -4875,6 +4877,16 @@ private:
     std::vector<std::uint32_t> virtOf_;  ///< per value: its `virtObjs_` entry
     mutable bool virtRead_ = false;
     bool ssaPlanVirtual(const ssa::Graph& g, const std::vector<std::vector<ssa::Bits>>& liveAfter);
+    /// A box an innermost loop writes and reads, kept in `kPromX` (its raw bits) through the loop (`ssaPlanPromBox`):
+    /// its reads there are that register, its writes store to it and to the box (the box always holds what it holds, so
+    /// an exit needs nothing). No loop: kNone.
+    static constexpr int kPromX = 15;
+    /// The box a loop from `h` could keep in `kPromX` (`promBox_`), by what it reads and writes alone; kNone.
+    std::uint32_t ssaPromCandidate(const ssa::Graph& g, std::uint32_t h);
+    std::uint32_t promBox_ = ssa::kNone, promHead_ = 0, promFrom_ = 0, promTo_ = 0;
+    std::vector<std::uint8_t> boxProm_;  ///< per instruction: a GetBox or PutBox of `promBox_` in its loop
+    std::vector<std::uint8_t> boxF64_;   ///< per GetBox: read as a double (one of a box such a loop may keep; checked)
+    void ssaPromBoxLoad(Label& bad);
     bool mayBeCell(std::uint32_t v) const
     {
         return !(vDef_[v] & (kVNotCell | kVInt | kVBool));
@@ -4901,6 +4913,7 @@ private:
         std::int8_t def2Reg = -1;
         std::vector<KindGuard> kinds;  ///< what the loops around it take as known (`LoopGuards::kinds`)
         bool epoch = false;             ///< a loop around it takes the epoch as checked (`LoopGuards::epoch`)
+        bool promBox = false;           ///< in the loop whose box is kept in a register (`promBox_`): read again after
     };
     std::vector<std::uint8_t> elemNum_;  ///< per GetElem: the elements are taken as int32s (1) or numbers (2)
     std::deque<ColdPath> coldPaths_;

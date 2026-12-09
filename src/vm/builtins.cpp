@@ -2746,35 +2746,61 @@ NATIVE(stringCase)
     return makeString(vm, StringView(out));
 }
 
-NATIVE(stringTrim)
+/// The part of `text` `trim` (mode 0), `trimStart` (1) or `trimEnd` (2) keeps, as [*a, *b).
+inline void trimBounds(StringView text, int mode, std::size_t* a, std::size_t* b) noexcept
 {
-    UNUSED();
-    Handle s;
-    if (isString(self))
-        s = Handle::retained(self);  // (no conversion to go through)
-    else if (!thisString(vm, self, &s))
-        return JSValue::exception();
-    StringView text = asString(s.get())->text();
     auto space = [](char16_t c) {
-        // (Most characters are printable ASCII: two compares say so.)
+        // (Most characters are printable ASCII: two compares say so. At or below a space, one bit of a mask: the space and
+        // tab to carriage return.)
         if (c <= u' ')
-            return c == u' ' || (c >= 9 && c <= 13);
+            return ((std::uint64_t(1) << 32 | std::uint64_t(0x1F) << 9) >> c & 1) != 0;
         if (c < 0xA0) [[likely]]
             return false;
         return c == 0xA0 || c == 0xFEFF || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 ||
                c == 0x202F || c == 0x205F || c == 0x3000;
     };
-    const int mode = int(reinterpret_cast<std::intptr_t>(data));  // 0 both, 1 start, 2 end
-    std::size_t a = 0, b = text.size();
+    std::size_t x = 0, y = text.size();
     if (mode != 2)
-        while (a < b && space(text[a]))
-            ++a;
+        while (x < y && space(text[x]))
+            ++x;
     if (mode != 1)
-        while (b > a && space(text[b - 1]))
-            --b;
-    if (a == 0 && b == text.size())
+        while (y > x && space(text[y - 1]))
+            --y;
+    *a = x;
+    *b = y;
+}
+
+/// `stringTrim` of a `this` that is no string: converted first. Apart, so that the string's way pays no frame for the
+/// handle.
+[[gnu::noinline]] JSValue stringTrimSlow(VM& vm, JSValue self, int how)
+{
+    Handle s;
+    if (!thisString(vm, self, &s))
+        return JSValue::exception();
+    const StringView text = asString(s.get())->text();
+    std::size_t from, to;
+    trimBounds(text, how, &from, &to);
+    if (from == 0 && to == text.size())
         return s.take();  // nothing to trim: the string itself
-    return makeSubstring(vm, s.get(), a, b - a);
+    return makeSubstring(vm, s.get(), from, to - from);
+}
+
+NATIVE(stringTrim)
+{
+    UNUSED();
+    const int how = int(reinterpret_cast<std::intptr_t>(data));  // 0 both, 1 start, 2 end
+    if (isString(self)) [[likely]] {
+        // A string: no handle (the caller's frame holds `self` through the call) and no conversion.
+        const StringView whole = asString(self)->text();
+        std::size_t from, to;
+        trimBounds(whole, how, &from, &to);
+        if (from == 0 && to == whole.size()) {
+            retain(self);
+            return self;  // nothing to trim: the string itself
+        }
+        return makeSubstring(vm, self, from, to - from);
+    }
+    return stringTrimSlow(vm, self, how);
 }
 
 NATIVE(stringSplit)

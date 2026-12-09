@@ -685,7 +685,17 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, c
     const char* const sp = reinterpret_cast<const char*>(saved) + kSsaExitSave;
     // (The record's place is passed by value and stepped by `wordsOf`: one build read the register's number after a
     // helper that stepped the place itself, and wrote the value to another register.)
-    auto wordsOf = [](const std::uint64_t* p) noexcept { return ((*p >> 16) & 0xFF) >= 6 ? 2u : 1u; };
+    auto wordsOf = [](const std::uint64_t* p) noexcept {
+        if (((*p >> 16) & 0xFF) != 7)
+            return ((*p >> 16) & 0xFF) >= 6 ? 2u : 1u;
+        // An object never made: its shape and size, its site and value, then a word (two for a constant) per slot.
+        const std::uint32_t n = std::uint32_t(*p >> 32);
+        const std::uint64_t* q = p + 3;
+        for (std::uint32_t k = 0; k < n; ++k)
+            q += ((*q >> 16) & 0xFF) >= 6 ? 2 : 1;
+        return std::uint32_t(q - p);
+    };
+    auto isVirtual = [](const std::uint64_t* p) noexcept { return ((*p >> 16) & 0xFF) == 7; };
     auto valueOf = [&](const std::uint64_t* p) noexcept {
         const std::uint64_t w = *p;
         const std::uint32_t loc = std::uint32_t(w >> 32);
@@ -709,20 +719,82 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, c
         return JSValue::raw((d != d ? kCanonicalNaN : bits) + kDoubleOffset);
     };
     const std::uint64_t* p = rec + 2;
+    bool virtuals = false;
     if (deferred) {
         for (std::uint32_t k = 0; k < count; ++k, p += wordsOf(p))
-            R[*p & 0xFFFF] = valueOf(p);
+            if (isVirtual(p))
+                virtuals = true;
+            else
+                R[*p & 0xFFFF] = valueOf(p);
     } else {
         for (std::uint32_t k = 0; k < count; ++k, p += wordsOf(p))
-            if ((*p >> 24) & 1)
+            if (!isVirtual(p) && ((*p >> 24) & 1))
                 retain(valueOf(p));
         p = rec + 2;
         for (std::uint32_t k = 0; k < count; ++k, p += wordsOf(p)) {
+            if (isVirtual(p)) {
+                virtuals = true;
+                continue;
+            }
             const std::uint32_t r = std::uint32_t(*p & 0xFFFF);
             const JSValue before = R[r];
             R[r] = valueOf(p);
             if ((*p >> 24) & 2)
                 release(before);
+        }
+    }
+    if (virtuals) {
+        // The objects the code never made, made now that every other value is in its slot (what they hold is no cell):
+        // one per value, the first register it is in owning it, any other counted.
+        std::uint32_t madeOf[8];
+        JSObject* made[8];
+        std::uint32_t nMade = 0;
+        p = rec + 2;
+        for (std::uint32_t k = 0; k < count; ++k, p += wordsOf(p)) {
+            if (!isVirtual(p))
+                continue;
+            const std::uint32_t r = std::uint32_t(*p & 0xFFFF);
+            const std::uint32_t value = std::uint32_t(p[2] >> 32);
+            JSObject* o = nullptr;
+            for (std::uint32_t m = 0; m < nMade && !o; ++m)
+                if (madeOf[m] == value)
+                    o = made[m];
+            const bool fresh = o == nullptr;
+            if (fresh) {
+                const std::uint32_t aux = std::uint32_t(p[1] >> 32);
+                try {
+                    o = static_cast<JSObject*>(vm->allocCell(JSObject::bytesFor(std::uint8_t(aux)), Kind::Object, ObjClass::Plain,
+                                                             std::uint8_t(aux)));
+                } catch (...) {
+                    pendingException = std::current_exception();
+                    return CallResult{0, 0};
+                }
+                o->h.shape = std::uint32_t(p[1]);
+                o->slots = nullptr;
+                handOverNew(*vm, o, std::uint32_t(p[2]));
+                JSValue* inl = o->inl();
+                for (std::uint32_t s = 0; s < aux; ++s)
+                    inl[s] = JSValue::undefined();
+                const std::uint32_t n = std::uint32_t(*p >> 32);
+                const std::uint64_t* q = p + 3;
+                for (std::uint32_t f = 0; f < n; ++f, q += wordsOf(q))
+                    inl[*q & 0xFFFF] = valueOf(q);
+                if (nMade < 8) {
+                    madeOf[nMade] = value;
+                    made[nMade++] = o;
+                }
+            }
+            const JSValue ov = toJSValue(o);
+            if (deferred) {
+                R[r] = ov;
+            } else {
+                if (!fresh)
+                    retain(ov);
+                const JSValue before = R[r];
+                R[r] = ov;
+                if ((*p >> 24) & 2)
+                    release(before);
+            }
         }
     }
     const std::uint64_t step = scriptVmOptExit(vm, index, kind);
@@ -4780,7 +4852,29 @@ private:
     std::vector<std::vector<std::uint32_t>> headerFrame_;  ///< per loop header: the frame state its code takes as given
     std::vector<Label> blockLabel_;
     bool ssaFailed_ = false;
-    Mem slotOf(std::uint32_t v) const { return mem(RSP, moveRoom_ + 8 + 8 * sval_[v].slot); }
+    Mem slotOf(std::uint32_t v) const
+    {
+        if (v < virt_.size() && virt_[v])
+            virtRead_ = true;  // (an object never made has no place: the code is not taken, `ssaPlanVirtual`)
+        return mem(RSP, moveRoom_ + 8 + 8 * sval_[v].slot);
+    }
+    /// Per value: an object `new` makes in place that nothing reads but what it stored, in its block, and that no allocation
+    /// or call meets alive (`ssaPlanVirtual`). It is never made; an exit that finds it live makes it (`scriptVmSsaExit`).
+    std::vector<std::uint8_t> virt_;
+    struct VirtField
+    {
+        std::uint32_t index, value;  ///< the slot, and the value stored (none: `bits`, a constant)
+        std::uint64_t bits;
+    };
+    struct VirtObject
+    {
+        std::uint32_t at, shape, aux;
+        std::vector<VirtField> fields;
+    };
+    std::vector<VirtObject> virtObjs_;
+    std::vector<std::uint32_t> virtOf_;  ///< per value: its `virtObjs_` entry
+    mutable bool virtRead_ = false;
+    bool ssaPlanVirtual(const ssa::Graph& g, const std::vector<std::vector<ssa::Bits>>& liveAfter);
     bool mayBeCell(std::uint32_t v) const
     {
         return !(vDef_[v] & (kVNotCell | kVInt | kVBool));

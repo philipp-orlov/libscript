@@ -1037,6 +1037,8 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h) const
 {
     const ssa::Block& hb = ssa_->blocks[h];
     for (std::uint32_t i = hb.start; i < hb.loopEnd && i < n_; i = ssaLoopNext(h, i)) {
+        if (i < ssa_->blockOf.size() && ssa_->blockOf[i] != ssa::kNone && !ssa_->blocks[ssa_->blockOf[i]].reached)
+            continue;  // (not in this code: a guard's call the long way, which the guard leaves for)
         if (!native_[i])
             return false;
         switch (code_->code[i].opcode()) {
@@ -1068,7 +1070,9 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h) const
         case Op::JNotGetter:  // (a test; the getter's body run in place is looked at as the loop's own code)
         case Op::JNotArgs:    // (likewise the list test of a call run in place)
             break;
-        case Op::JNotCode:    // (a callee test that never fails: no other way leaves here)
+        case Op::JNotCode:    // (a callee test that never fails, or one that leaves the code: no other way here)
+            if (ssa::guardExits(*code_, i))
+                break;
             if (i >= ssa_->blockOf.size() || ssa_->blocks[ssa_->blockOf[i]].last != i || !ssaSureCodeTest(ssa_->blockOf[i]))
                 return false;
             break;
@@ -8075,8 +8079,17 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             if (code_->code[i].opcode() != Op::GetProp || sval_[g.defBase[i]].isConst)
                 continue;
             const unsigned r = code_->code[i].b;
-            const std::uint32_t v = hb.nameIn[r];
-            if (v == ssa::kNone || ssa::bitTest(g.loopWrites[h], r) || sval_[v].isConst)
+            std::uint32_t v = hb.nameIn[r];
+            if (v == ssa::kNone || ssa::bitTest(g.loopWrites[h], r)) {
+                // (A receiver copied anew in each round, `o.m()` run in place: the value of a register the loop does not
+                // write.)
+                const std::uint32_t at = ssaValueBefore(i, r);
+                v = ssa::kNone;
+                for (unsigned q = 0; q < code_->nregs && at != ssa::kNone && v == ssa::kNone; ++q)
+                    if (hb.nameIn[q] == at && !ssa::bitTest(g.loopWrites[h], q))
+                        v = at;
+            }
+            if (v == ssa::kNone || sval_[v].isConst)
                 continue;
             const std::vector<ReadEntry> es = ssaReadEntries(i);
             const std::uint32_t shape = es.size() == 1 && !es[0].absent && !es[0].view ? es[0].shape : 0;

@@ -3603,24 +3603,8 @@ namespace {
 
             case Op::ForInStart: {
                 Value src = pop();
-                DynArray* keys = rt.newArray();
+                DynArray* keys = forInKeysForNative(rt, src);  // (with the count `forInKeysForNative` took)
                 Value keysValue = detail::Access::adopt(Type::Object, keys);
-                if (DynObject* obj = asObject(src)) {
-                    GcList seen;
-                    for (DynObject* cursor = obj; cursor; cursor = cursor->proto.get()) {
-                        for (const Value& k : ownKeys(rt, cursor, true, false)) {
-                            GCObject* atom = rt.intern(asString(k)->text());
-                            if (std::find(seen.begin(), seen.end(), atom) != seen.end())
-                                continue;
-                            seen.push_back(atom);
-                            keys->append(k);
-                        }
-                    }
-                } else if (StringCell* s = asString(src)) {
-                    for (std::uint32_t i = 0; i < s->text().size(); ++i)
-                        keys->append(rt.str(numberToString(i)));
-                }
-                keys->append(src);  // (last: `forInStep`)
                 sp.push_back(std::move(keysValue));
                 sp.emplace_back(0.0);
                 break;

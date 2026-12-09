@@ -447,12 +447,17 @@ public:
     /// Where a loop's place for that jump is: at its head, so that a way round the loop that moves nothing is one jump
     /// back (the nop is not a jump of its own, as arm64's place is).
     static constexpr bool kPollAtHead = true;
+    /// What `patchSite` needs before its five bytes to have them in one aligned word.
+    void padForPatchSite()
+    {
+        while ((here() & 7) > 3)
+            b(0x90);
+    }
     /// The place such a jump may be written over: five bytes of nop, inside one aligned eight-byte word so that one store
     /// writes the jump whole (`jit::patchJump`).
     std::int32_t patchSite()
     {
-        while ((here() & 7) > 3)
-            b(0x90);
+        padForPatchSite();
         const std::int32_t at = here();
         b(0x0F);
         b(0x1F);

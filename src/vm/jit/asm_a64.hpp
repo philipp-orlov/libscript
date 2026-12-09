@@ -1342,6 +1342,7 @@ public:
     static constexpr bool kPollAtHead = false;
     /// The place a jump may be written over: the instruction that comes next.
     std::int32_t patchSite() const noexcept { return here(); }
+    void padForPatchSite() noexcept {}  // (a place is one instruction, aligned already)
     /// An index register may hold anything in its high half (`Mem::low`).
     static constexpr bool kLowIndex = true;
     static constexpr bool kStubs = true;

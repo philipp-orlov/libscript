@@ -1502,6 +1502,10 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             }
             continue;
         }
+        // A loop's head with the place for the interrupt jump (`patchSite`): what puts that place in one aligned word goes
+        // before the head, so that the way round the loop does not run it.
+        if (bl.loopHeader && ssaPollAtHead())
+            a_.padForPatchSite();
         // (The place of an epoch check is not this block's: other ways lead here.)
         if (!epochSites_.empty() && epochSites_.back().first == a_.here())
             a_.nop();
@@ -7749,6 +7753,24 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         }
     }
     ssaPlanStrings();
+    // The miss path of a getter tested on the way into its loop is never run (the test is not made where it stands, and
+    // nothing else enters it): what it calls clobbers nothing.
+    {
+        std::vector<std::int32_t> dead;
+        for (std::uint32_t i = 0; i < n_; i = opt::nextOf(*code_, i)) {
+            std::uint32_t from, to;
+            if (getterKnown_[i] && ssaGetterMiss(i, from, to))
+                for (std::uint32_t j = from; j < to; j = opt::nextOf(*code_, j))
+                    if (!native_[j] && usePos_[j])
+                        dead.push_back(usePos_[j]);
+        }
+        if (!dead.empty()) {
+            std::sort(dead.begin(), dead.end());
+            clob.erase(std::remove_if(clob.begin(), clob.end(),
+                                      [&](std::int32_t c) { return std::binary_search(dead.begin(), dead.end(), c); }),
+                       clob.end());
+        }
+    }
     // Linear scan, one interval per value; a value across a clobber lives in a slot.
     std::vector<std::uint32_t> order;
     for (std::uint32_t v = 0; v < nv; ++v)

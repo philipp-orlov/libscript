@@ -567,3 +567,7 @@ S("function mk(k) { var fib = function (n) { return n < 2 ? n + k : fib(n - 1) +
 // replaced later is called (the guard checked fib only).
 S("var fib = function (n) { return n < 2 ? n : fib(n - 1) + g(n - 2); }; var g = fib; var s = 0; for (var i = 0; i < 400; i++) s += fib(14); g = function (n) { return 1000; }; s += fib(14); s")
 S("(function () { function fib(n) { return n < 2 ? n : fib(n - 1) + g(n - 2); } var g = fib; var s = 0; for (var i = 0; i < 400; i++) s += fib(14); g = function (n) { return 1000; }; s += fib(14); return s; })()")
+// A loop's callee checked once before it: then a run with another function (the check fails, the next compile hoists
+// nothing), and a sum that leaves int32 inside the callee run in place at the loop's start (the header is not blamed).
+S("function run(g, n) { var s = 0; for (var i = 0; i < n; i++) s = g(s, i); return s; } function a(x, y) { return x + y; } function b(x, y) { return x - y; } var t = 0; for (var k = 0; k < 20; k++) t += run(a, 5000); for (var k = 0; k < 20; k++) t += run(b, 5000); t += run(a, 5000); t")
+S("(function () { function f(a, b) { return a + b; } var s = 0; for (var i = 0; i < 300000; i++) s = f(s, i); var u = 0; for (var j = 0; j < 300000; j++) u = f(u, j & 7); return s + u; })()")

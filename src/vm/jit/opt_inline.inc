@@ -3139,7 +3139,7 @@ void Baseline::planLoopFacts()
     for (std::uint32_t j = 0; j < n_; j += length(j))
         prev[j + length(j)] = j;
     for (std::uint32_t h : plan_->loopHeaders) {
-        if (h < code_->prof.size() && (code_->prof[h] & opt::kProfFailed))
+        if (h < code_->prof.size() && (code_->prof[h] & opt::kProfLoopGuard))
             continue;
         std::int64_t end = -1;
         for (std::uint32_t j = h; j < n_; j += length(j))
@@ -3785,7 +3785,28 @@ void Baseline::emitLoopGuards(std::uint32_t h, bool covered)
     emittingGuards_ = h;
     if (!covered)
         a_.bind(preLoop_.at(h));
-    Label& bad = exitBefore(h);
+    // A failed check marks the header (`kProfLoopGuard`, after the checks) and leaves before it.
+    Label bad;
+    struct Out
+    {
+        Baseline& b;
+        Label& bad;
+        std::uint32_t h;
+        ~Out()
+        {
+            if (bad.uses.empty())
+                return;
+            Label over;
+            b.a_.jmp(over);
+            b.a_.bind(bad);
+            if (h < b.code_->prof.size()) {
+                b.a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&b.code_->prof[h]));
+                b.a_.orI8(mem(RAX, 0), opt::kProfLoopGuard);
+            }
+            b.a_.jmp(b.exitBefore(h));
+            b.a_.bind(over);
+        }
+    } out{*this, bad, h};
     if (!covered)
         if (auto w = hoistWatch_.find(h); w != hoistWatch_.end())
             w->second.second = sideDoors_;

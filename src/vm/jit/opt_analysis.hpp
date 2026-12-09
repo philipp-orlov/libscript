@@ -33,6 +33,10 @@ inline constexpr std::uint8_t kProfFailed = 16;
 inline constexpr std::uint8_t kProfNoSpec = 32;
 /// Set on a load taken for an int32 that was a double there: it is taken for a number from then on.
 inline constexpr std::uint8_t kProfWidened = 64;
+/// Set on a loop's header when a check made before the loop (of what the loop does not write) failed: the next compile
+/// hoists nothing out of it. (An exit there for another reason, such as one run again from the start of a call that
+/// begins the loop, marks the header failed only.)
+inline constexpr std::uint8_t kProfLoopGuard = 128;
 
 /// The registers an instruction reads and writes. `ok` is false for an instruction the optimizing compiler does not model:
 /// a function with one is left to the baseline compiler.

@@ -461,6 +461,29 @@ public:
     /// Where a loop's place for that jump is: at its head, so that a way round the loop that moves nothing is one jump
     /// back (the nop is not a jump of its own, as arm64's place is).
     static constexpr bool kPollAtHead = true;
+    /// Multi-byte nops up to a boundary of `to` bytes (a loop's head: where the way round it starts is where the front end
+    /// fetches whole; the nops run once, on the way in).
+    void alignCode(std::int32_t to)
+    {
+        static const std::uint8_t kNops[9][9] = {
+            {0x90},
+            {0x66, 0x90},
+            {0x0F, 0x1F, 0x00},
+            {0x0F, 0x1F, 0x40, 0x00},
+            {0x0F, 0x1F, 0x44, 0x00, 0x00},
+            {0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00},
+            {0x0F, 0x1F, 0x80, 0x00, 0x00, 0x00, 0x00},
+            {0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+            {0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+        };
+        std::int32_t left = (to - (here() & (to - 1))) & (to - 1);
+        while (left > 0) {
+            const std::int32_t n = left > 9 ? 9 : left;
+            for (std::int32_t k = 0; k < n; ++k)
+                b(kNops[n - 1][k]);
+            left -= n;
+        }
+    }
     /// What `patchSite` needs before its five bytes to have them in one aligned word.
     void padForPatchSite()
     {

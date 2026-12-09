@@ -4588,6 +4588,14 @@ private:
     std::vector<std::uint8_t> elim_;
     /// Per value, where it is first and last needed, and per instruction, where its operands are read (the plan's numbering).
     std::vector<std::int32_t> firstPos_, lastPos_, usePos_;
+    /// What a loop's head is aligned to (0: not).
+    std::int32_t loopAlign_ = []() {
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (const char* e = std::getenv("SSA_LOOPALIGN"))
+            return std::int32_t(std::atoi(e));
+#endif
+        return std::int32_t(16);  // (32 and 64 measured no better over the micro suite)
+    }();
     /// A value that lives in a slot is in a register too, for instructions of one block that clobber none: from the
     /// instruction that makes it (`def`) or first reads it there to the last that reads it.
     struct Keep
@@ -4877,6 +4885,14 @@ private:
     std::vector<std::uint32_t> virtOf_;  ///< per value: its `virtObjs_` entry
     mutable bool virtRead_ = false;
     bool ssaPlanVirtual(const ssa::Graph& g, const std::vector<std::vector<ssa::Bits>>& liveAfter);
+    /// A loop's head phi of objects never made (`ssaPlanLoopVirtual`): one of a shape made in place before the loop, one
+    /// made in place in it. Its fields are phis; what reads it reads them; an exit makes it, the edge out of the loop too.
+    bool ssaPlanLoopVirtual(ssa::Graph& g);
+    /// Per value: the values an object made before such a loop stored, alive where it is (its fields' phis take them).
+    std::vector<std::vector<std::uint32_t>> virtFeeds_;
+    /// A phi of a block after the loop that takes an object never made: made on that edge (`ssaEdge`) into the slot of
+    /// the phi's register, then moved.
+    void ssaMakeVirtual(std::uint32_t from, std::uint32_t v, unsigned r);
     /// A box an innermost loop writes and reads, kept in `kPromX` (its raw bits) through the loop (`ssaPlanPromBox`):
     /// its reads there are that register, its writes store to it and to the box (the box always holds what it holds, so
     /// an exit needs nothing). No loop: kNone.

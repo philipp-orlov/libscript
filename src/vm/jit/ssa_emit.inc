@@ -521,8 +521,8 @@ void Baseline::ssaEdgeMoves(std::uint32_t from, std::uint32_t to)
     std::vector<Move> plain, complex;
     for (std::uint32_t p : tb.phis) {
         const std::uint32_t src = ssa_->values[p].in[k];
-        if (src == p || !hasLoc(p))
-            continue;
+        if (src == p || !hasLoc(p) || (src < virt_.size() && virt_[src]))
+            continue;  // (an object never made: made on the edge, `ssaEdge`)
         const SVal& a = sval_[src];
         const SVal& d = sval_[p];
         if (!a.isConst && a.rep == d.rep && a.reg == d.reg && a.slot == d.slot)
@@ -818,6 +818,8 @@ bool Baseline::ssaPlainEdge(std::uint32_t from, std::uint32_t to) const
         ++k;
     for (std::uint32_t p : tb.phis) {
         const std::uint32_t src = ssa_->values[p].in[k];
+        if (src < virt_.size() && virt_[src] && src != p)
+            return false;  // (made on the edge)
         if (src == p || !hasLoc(p))
             continue;
         const SVal& a = sval_[src];
@@ -1143,7 +1145,30 @@ void Baseline::ssaEdge(std::uint32_t from, std::uint32_t to, bool last)
         const std::vector<std::uint8_t> known = tb.loopHeader ? vKnown_ : std::vector<std::uint8_t>{};
         if (tb.loopHeader)
             ssaLoopGuards(from, to);
+        // A phi that takes an object never made (out of a loop whose head is a phi of such): made here, into the slot of
+        // the phi's register, then moved after the others.
+        std::vector<std::pair<std::uint32_t, unsigned>> made;
+        if (!tb.loopHeader && !virt_.empty()) {
+            std::size_t k = 0;
+            while (k < tb.preds.size() && tb.preds[k] != from)
+                ++k;
+            for (std::uint32_t p : tb.phis) {
+                const std::uint32_t src = k < ssa_->values[p].in.size() ? ssa_->values[p].in[k] : ssa::kNone;
+                if (src == ssa::kNone || src == p || src >= virt_.size() || !virt_[src])
+                    continue;
+                const unsigned r = ssa_->values[p].reg;
+                ssaMakeVirtual(from, src, r);
+                if (ssaFailed_)
+                    return;
+                made.emplace_back(p, r);
+            }
+        }
         ssaEdgeMoves(from, to);
+        for (const auto& [p, r] : made)
+            if (hasLoc(p)) {
+                a_.mov(RAX, R(r));
+                storeTagged(p, RAX);
+            }
         ssaLoadLoopCache(to);
         edgeIn_[to].push_back(EdgeState{frame_, ssaFacts()});
         if (tb.loopHeader)
@@ -1427,6 +1452,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
     virt_.clear();
     virtObjs_.clear();
     virtOf_.clear();
+    virtFeeds_.clear();
     virtRead_ = false;
     initValues();
     // Tests decided now (`ssaDecide`): the graph again without the ways they do not take, so that nothing is planned for
@@ -1464,6 +1490,11 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         }
         if (ssaPlanVirtual(g, liveAfter)) {
             // Planned again: the objects never made have no place, what they hold lives as long as they do.
+            initValues();
+            if (!ssaPlan(liveAfter))
+                return fail();
+        }
+        if (ssaPlanLoopVirtual(g)) {
             initValues();
             if (!ssaPlan(liveAfter))
                 return fail();
@@ -1597,6 +1628,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         }
         // A loop's head with the place for the interrupt jump (`patchSite`): what puts that place in one aligned word goes
         // before the head, so that the way round the loop does not run it.
+        if (bl.loopHeader && loopAlign_)
+            a_.alignCode(loopAlign_);
         if (bl.loopHeader && ssaPollAtHead())
             a_.padForPatchSite();
         // (The place of an epoch check is not this block's: other ways lead here.)
@@ -1996,6 +2029,49 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 a_.movImm(RDX, sval_[v].bits);
                 a_.cmp(RAX, RDX);
                 a_.jcc(CNE, miss);
+            }
+            if (v < virt_.size() && virt_[v]) {
+                // A phi of objects never made (`ssaPlanLoopVirtual`): the object the baseline code has, of the shape,
+                // its fields read into theirs. (Nothing else holds it: the copy an exit makes is as good.)
+                const VirtObject& vo = virtObjs_[virtOf_[v]];
+                needObject(RAX, miss);
+                a_.cmpI32(mem(RAX, 0), std::int32_t(vo.shape));
+                a_.jcc(CNE, miss);
+                for (const VirtField& f : vo.fields) {
+                    a_.mov(RCX, mem(RAX, kObjInline + std::int32_t(8 * f.index)));
+                    if (f.value == ssa::kNone) {
+                        a_.movImm(RDX, f.bits);
+                        a_.cmp(RCX, RDX);
+                        a_.jcc(CNE, miss);
+                        continue;
+                    }
+                    if (sval_[f.value].isConst || !hasLoc(f.value))
+                        continue;
+                    const SVal& fv = sval_[f.value];
+                    if (fv.rep == kRepI32) {
+                        needInt(RCX, miss);
+                        if (fv.reg >= 0)
+                            a_.mov32(Reg(fv.reg), RCX);
+                        else
+                            a_.mov32(slotOf(f.value), RCX);
+                    } else if (fv.rep == kRepF64) {
+                        needNumber(RCX, miss);
+                        loadNumber(0, RCX, RDX);
+                        if (fv.reg >= 0)
+                            a_.movaps(fv.reg, 0);
+                        else
+                            a_.movsdStore(slotOf(f.value), 0);
+                    } else {
+                        Label nc;
+                        a_.test(RCX, R15);  // (a cell would want a count of its own: not taken)
+                        a_.jcc(CNE, nc);
+                        a_.test(RCX, RCX);
+                        a_.jcc(CNE, miss);
+                        a_.bind(nc);
+                        storeTagged(f.value, RCX);
+                    }
+                }
+                continue;
             }
             if (hasLoc(v)) {
                 const SVal& sv = sval_[v];
@@ -4538,6 +4614,334 @@ void Baseline::ssaPromBoxLoad(Label& bad)
     a_.mov(RCX, mem(RAX, kBoxValue));
     needNumber(RCX, bad);
     loadNumber(kPromX, RCX, RDX);
+}
+
+void Baseline::ssaMakeVirtual(std::uint32_t from, std::uint32_t v, unsigned r)
+{
+    const VirtObject& vo = virtObjs_[virtOf_[v]];
+    const std::uint32_t last = ssa_->blocks[from].last;
+    // The slot of `r` lets go of what it held, and the runtime may collect: every live value gets an owner first.
+    {
+        std::vector<std::uint8_t> clobber(code_->nregs, 0);
+        clobber[r] = 1;
+        ssa::Bits keep = ssa_->blocks[from].liveOut;
+        ssa::bitClear(keep, r);
+        ssaSync({}, keep, clobber);
+        if (ssaFailed_)
+            return;
+    }
+    exitAt_ = -1;
+    Label& failed = ssaExit(last);  // (the jump runs again in the baseline code, which makes it)
+    exitAt_ = -1;
+    Label slowAlloc, allocated, after;
+    const std::uint32_t site = vm_.allocSiteFor(code_, vo.at);
+    allocObject(vo.shape, vo.aux, slowAlloc, false, site);
+    a_.bind(allocated);
+    for (const VirtField& f : vo.fields) {
+        const Mem slot = mem(RAX, kObjInline + std::int32_t(8 * f.index));
+        if (f.value == ssa::kNone) {
+            const std::int64_t bits = std::int64_t(f.bits);
+            if (bits >= INT32_MIN && bits <= INT32_MAX) {
+                a_.mov(slot, std::int32_t(bits));
+            } else {
+                a_.movImm(RCX, f.bits);
+                a_.mov(slot, RCX);
+            }
+            continue;
+        }
+        loadValue(f.value, RCX);
+        a_.mov(slot, RCX);
+    }
+    if (def_) {
+        a_.mov(R(r), RAX);
+    } else {
+        a_.mov(RDI, R(r));
+        a_.mov(R(r), RAX);
+        release(RDI);
+    }
+    a_.jmp(after);
+    a_.bind(slowAlloc);
+    {
+        const std::vector<int> keep = ssaLiveRegs();
+        ssaSaveRegs(keep);
+        a_.mov(RDI, R12);
+        a_.movImm(RSI, vo.shape);
+        a_.movImm(RDX, vo.aux);
+        a_.movImm(RCX, site);
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaNewObject));
+        a_.callC(RAX);
+        ssaRestoreRegs(keep);
+        a_.test(RAX, RAX);
+        a_.jcc(CE, failed);
+        a_.jmp(allocated);
+    }
+    a_.bind(after);
+    frame_[r] = v;
+}
+
+bool Baseline::ssaPlanLoopVirtual(ssa::Graph& g)
+{
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    if (std::getenv("SSA_NOVIRT") || std::getenv("SSA_NOLOOPVIRT"))
+        return false;
+    const bool dbg = std::getenv("SSA_VIRTDBG") != nullptr;
+#else
+    constexpr bool dbg = false;
+#endif
+    if (ssaOn_ < 2)
+        return false;
+    const std::uint32_t nb = std::uint32_t(g.blocks.size());
+    auto inLoop = [&](const ssa::Block& hb, std::uint32_t i) { return i >= hb.start && i < hb.loopEnd; };
+    // What an in-place `new` stores, by slot: a value (no cell) or a constant (no cell). False when it is not one.
+    struct Fields
+    {
+        std::uint32_t shape = 0, aux = 0;
+        std::vector<VirtField> f;  // by slot, sorted
+    };
+    auto fieldsOf = [&](std::uint32_t v, Fields& out) {
+        const ssa::Value& sv = g.values[v];
+        if (sv.kind != ssa::Value::Def || sval_[v].isConst || code_->code[sv.at].opcode() != Op::New || !native_[sv.at] ||
+            (v < virt_.size() && virt_[v]) || g.defBase[sv.at] != v)
+            return false;
+        SsaNew np;
+        if (!ssaNewPlan(sv.at, &np) || !np.selfBoxes.empty() || !np.keyBoxes.empty())
+            return false;
+        out.shape = np.shape;
+        out.aux = np.aux;
+        out.f.clear();
+        const unsigned base = code_->code[sv.at].b + 2u;
+        for (const SsaNew::Store& st : np.stores) {
+            if (st.arg >= 0) {
+                const std::uint32_t x = ssaValueBefore(sv.at, base + unsigned(st.arg));
+                if (x == ssa::kNone || mayBeCell(x))
+                    return false;
+                out.f.push_back({st.index, x, 0});
+            } else if (st.arg == -1 && !st.c.isCell()) {
+                out.f.push_back({st.index, ssa::kNone, st.c.bits});
+            } else {
+                return false;
+            }
+        }
+        std::sort(out.f.begin(), out.f.end(), [](const VirtField& a, const VirtField& b) { return a.index < b.index; });
+        for (std::size_t k = 1; k < out.f.size(); ++k)
+            if (out.f[k].index == out.f[k - 1].index)
+                return false;
+        return true;
+    };
+    struct Cand
+    {
+        std::uint32_t h, p, f, n;
+        std::size_t fwd, back;
+        Fields ff, nf;
+    };
+    std::vector<Cand> cands;
+    for (std::uint32_t h = 1; h < nb; ++h) {
+        const ssa::Block& hb = g.blocks[h];
+        if (!hb.reached || !hb.loopHeader || hb.preds.size() != 2 ||
+            (hb.start < code_->prof.size() && (code_->prof[hb.start] & opt::kProfFailed)))
+            continue;
+        const std::size_t fwd = hb.preds[0] < h ? 0 : 1, back = 1 - fwd;
+        if (hb.preds[fwd] >= h || hb.preds[back] < h)
+            continue;
+        for (std::uint32_t p : hb.phis) {
+            const ssa::Value& pv = g.values[p];
+            if (pv.in.size() != 2)
+                continue;
+            Cand c{h, p, pv.in[fwd], pv.in[back], fwd, back, {}, {}};
+            if (!fieldsOf(c.n, c.nf) || !inLoop(hb, g.values[c.n].at) || !fieldsOf(c.f, c.ff) || inLoop(hb, g.values[c.f].at) ||
+                c.ff.shape != c.nf.shape || c.ff.aux != c.nf.aux || c.ff.f.size() != c.nf.f.size())
+                continue;
+            bool same = true;
+            for (std::size_t k = 0; k < c.ff.f.size() && same; ++k) {
+                const VirtField &a = c.ff.f[k], &b = c.nf.f[k];
+                same = a.index == b.index && (a.value == ssa::kNone) == (b.value == ssa::kNone) && (a.value != ssa::kNone || a.bits == b.bits);
+            }
+            if (same)
+                cands.push_back(std::move(c));
+        }
+    }
+    if (cands.empty())
+        return false;
+    // Who reads each of them, and how: one pass with the names the code has.
+    struct Read
+    {
+        std::uint32_t at;
+        std::uint32_t v;
+    };
+    std::vector<Read> reads;
+    std::vector<std::uint8_t> watched(g.values.size(), 0);
+    for (const Cand& c : cands)
+        watched[c.p] = watched[c.f] = watched[c.n] = 1;
+    for (std::uint32_t b = 1; b < nb; ++b) {
+        const ssa::Block& bl = g.blocks[b];
+        if (!bl.reached)
+            continue;
+        std::vector<std::uint32_t> names = bl.nameIn;
+        for (std::uint32_t i = bl.start; i < bl.end; i = opt::nextOf(*code_, i)) {
+            const Ins& in = code_->code[i];
+            const opt::Effects e = ssa::effects(*code_, i);
+            for (std::uint16_t r : e.rd)
+                if (r < names.size() && names[r] != ssa::kNone && watched[names[r]])
+                    reads.push_back({i, names[r]});
+            for (std::uint16_t r : g.held(i))
+                if (r < names.size() && names[r] != ssa::kNone && watched[names[r]])
+                    reads.push_back({i, names[r] | 0x80000000u});  // (held across: as good as read)
+            if (in.opcode() == Op::Mov) {
+                names[in.a] = names[in.b];
+                continue;
+            }
+            for (std::size_t w = 0; w < e.wr.size(); ++w)
+                names[e.wr[w]] = g.defBase[i] + std::uint32_t(w);
+        }
+    }
+    bool any = false;
+    std::vector<std::uint32_t> alias(g.values.size());
+    for (std::uint32_t v = 0; v < alias.size(); ++v)
+        alias[v] = v;
+    std::vector<std::uint32_t> taken;  // values already used by a candidate
+    for (Cand& c : cands) {
+        const ssa::Block& hb = g.blocks[c.h];
+        if (std::find(taken.begin(), taken.end(), c.f) != taken.end() || std::find(taken.begin(), taken.end(), c.n) != taken.end())
+            continue;
+        const std::uint32_t shape = c.nf.shape;
+        // The reads: of the phi and of the new, in the loop only, each a copy, a field read (to its value), a method read
+        // that is a constant, or the callee test that takes it as `this`; of the object from before, copies only.
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> fieldReads;  // (instruction, slot) of the phi
+        bool ok = true;
+        for (const Read& rd : reads) {
+            const std::uint32_t v = rd.v & 0x7FFFFFFFu;
+            if (v != c.p && v != c.n && v != c.f)
+                continue;
+            if (rd.v & 0x80000000u) {
+                ok = false;
+                break;
+            }
+            const std::uint32_t j = rd.at;
+            const Ins& ij = code_->code[j];
+            const Op op = ij.opcode();
+            if (op == Op::Mov)
+                continue;
+            if (v == c.f || !inLoop(hb, j)) {
+                ok = false;
+                break;
+            }
+            if (op == Op::GetProp && elim_[j])
+                continue;
+            if (op == Op::GetProp && native_[j] && g.defBase[j] != ssa::kNone && sval_[g.defBase[j]].isConst) {
+                bool shapeOk = false;
+                for (const ReadEntry& re : ssaReadEntries(j))
+                    shapeOk = shapeOk || re.shape == shape;
+                if (shapeOk)
+                    continue;
+            }
+            if (op == Op::JNotCode && native_[j] && ssaValueBefore(j, ij.a) != v && ssaValueBefore(j, unsigned(ij.a) + 1u) == v)
+                continue;
+            if (op == Op::GetProp && native_[j] && v == c.p && g.defBase[j] != ssa::kNone) {
+                const std::vector<ReadEntry> es = ssaReadEntries(j);
+                if (es.size() == 1 && !es[0].holder && !es[0].absent && !es[0].view && es[0].shape == shape) {
+                    bool has = false;
+                    for (const VirtField& f : c.ff.f)
+                        has = has || (f.index == es[0].index && f.value != ssa::kNone);
+                    if (has) {
+                        fieldReads.emplace_back(j, es[0].index);
+                        continue;
+                    }
+                }
+            }
+            if (dbg)
+                std::fprintf(stderr, "loopvirt phi v%u: read of v%u by @%u %s\n", c.p, v, j, opName(op));
+            ok = false;
+            break;
+        }
+        // Where they live: the phi only in the loop; the new in the loop, and out of it only into phis of blocks after it.
+        for (std::uint32_t b = 1; b < nb && ok; ++b) {
+            const ssa::Block& bl = g.blocks[b];
+            if (!bl.reached)
+                continue;
+            const bool inside = bl.start >= hb.start && bl.start < hb.loopEnd;
+            for (unsigned r = 0; r < bl.nameIn.size() && ok; ++r) {
+                if (!ssa::bitTest(bl.liveIn, r))
+                    continue;
+                const std::uint32_t v = bl.nameIn[r];
+                if ((v == c.p || v == c.n) && !inside)
+                    ok = false;
+            }
+            for (std::uint32_t q : bl.phis) {
+                if (q == c.p)
+                    continue;
+                for (std::uint32_t x : g.values[q].in)
+                    if (x == c.p || (x == c.n && inside))
+                        ok = false;
+            }
+        }
+        if (!ok) {
+            if (dbg)
+                std::fprintf(stderr, "loopvirt phi v%u: refused\n", c.p);
+            continue;
+        }
+        // The fields' phis.
+        VirtObject po{g.values[c.n].at, shape, c.nf.aux, {}};
+        std::vector<std::uint32_t> feeds;
+        for (std::size_t k = 0; k < c.ff.f.size(); ++k) {
+            const VirtField &a = c.ff.f[k], &b = c.nf.f[k];
+            if (a.value == ssa::kNone) {
+                po.fields.push_back(a);
+                continue;
+            }
+            ssa::Value pv;
+            pv.kind = ssa::Value::Phi;
+            pv.reg = g.values[c.p].reg;
+            pv.at = c.h;
+            pv.in.assign(2, ssa::kNone);
+            pv.in[c.fwd] = a.value;
+            pv.in[c.back] = b.value;
+            g.values.push_back(std::move(pv));
+            const std::uint32_t id = std::uint32_t(g.values.size() - 1);
+            g.blocks[c.h].phis.push_back(id);
+            alias.push_back(id);
+            po.fields.push_back({a.index, id, 0});
+            feeds.push_back(a.value);
+        }
+        for (const auto& [j, slot] : fieldReads)
+            for (const VirtField& f : po.fields)
+                if (f.index == slot) {
+                    alias[g.defBase[j]] = f.value;
+                    g.defBase[j] = f.value;
+                    elim_[j] = 1;
+                }
+        virt_.resize(g.values.size(), 0);
+        virtOf_.resize(g.values.size(), 0);
+        virtFeeds_.resize(g.values.size());
+        virt_[c.p] = 1;
+        virtOf_[c.p] = std::uint32_t(virtObjs_.size());
+        virtObjs_.push_back(std::move(po));
+        virt_[c.n] = 1;
+        virtOf_[c.n] = std::uint32_t(virtObjs_.size());
+        virtObjs_.push_back(VirtObject{g.values[c.n].at, shape, c.nf.aux, c.nf.f});
+        virtFeeds_[c.f] = std::move(feeds);
+        taken.push_back(c.f);
+        taken.push_back(c.n);
+        any = true;
+        if (dbg)
+            std::fprintf(stderr, "loop virtual phi v%u (new @%u v%u, from v%u)\n", c.p, g.values[c.n].at, c.n, c.f);
+    }
+    if (!any)
+        return false;
+    auto real = [&](std::uint32_t v) {
+        while (v != ssa::kNone && v < alias.size() && alias[v] != v)
+            v = alias[v];
+        return v;
+    };
+    for (ssa::Block& bl : g.blocks) {
+        for (std::uint32_t& v : bl.nameIn)
+            v = real(v);
+        for (std::uint32_t& v : bl.nameOut)
+            v = real(v);
+    }
+    for (ssa::Value& sv : g.values)
+        for (std::uint32_t& v : sv.in)
+            v = real(v);
+    return true;
 }
 
 /// The tests of a `new` made in place (`ssaNewPlan` gave `p`), of constructor value `vf`: the constructor, its shape, its prototype, the validity
@@ -8343,6 +8747,12 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 }
             return;
         }
+        if (v < virtFeeds_.size())
+            for (std::uint32_t x : virtFeeds_[v])  // (what a loop's phi of objects never made takes from it on the way in)
+                if (!sval_[x].isConst) {
+                    first[x] = std::min(first[x], at);
+                    last[x] = std::max(last[x], at);
+                }
         first[v] = std::min(first[v], at);
         last[v] = std::max(last[v], at);
     };
@@ -8386,7 +8796,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             for (std::uint16_t r : e.rd)
             {
                 touch(name_[r], use);
-                if (name_[r] != ssa::kNone && !sval_[name_[r]].isConst)
+                // (A copy reads nothing in the code: what reads the copy reads the value.)
+                if (name_[r] != ssa::kNone && !sval_[name_[r]].isConst && in.opcode() != Op::Mov)
                     uses[name_[r]].push_back(use);
             }
             native_[i] = ssaNative(i);
@@ -8820,6 +9231,22 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 }
             }
     }
+    // The first position of the innermost loop around a position (-1 outside loops).
+    std::vector<std::pair<std::int32_t, std::uint32_t>> blockStarts;  // (first position, block)
+    for (std::uint32_t b = 1; b < nb; ++b)
+        if (blockPos[b].first >= 0)
+            blockStarts.emplace_back(blockPos[b].first, b);
+    std::sort(blockStarts.begin(), blockStarts.end());
+    auto loopStartOf = [&](std::int32_t p) -> std::int32_t {
+        auto it = std::upper_bound(blockStarts.begin(), blockStarts.end(), std::make_pair(p, ~0u));
+        if (it == blockStarts.begin())
+            return -1;
+        const std::uint32_t b = std::prev(it)->second;
+        for (std::uint32_t h = b + 1; h-- > 1;)
+            if (g.blocks[h].reached && g.blocks[h].loopHeader && g.blocks[b].start < g.blocks[h].loopEnd)
+                return blockPos[h].first;
+        return -1;
+    };
     struct Wanted
     {
         int reg;
@@ -8879,6 +9306,15 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             for (std::size_t a = 0; a < active.size(); ++a)
                 if (active[a].x == x && active[a].end > last[v] && (far == active.size() || active[a].end > active[far].end))
                     far = a;
+            // None longer: one made before the loop this value is made in, needed as long, gives way to it (the loop's
+            // value, `a = a.add(b)`, then goes round in a register; the other is loaded where it is read, off the chain).
+            if (far == active.size()) {
+                const std::int32_t hs = loopStartOf(first[v]);
+                for (std::size_t a = 0; a < active.size() && hs >= 0; ++a)
+                    if (active[a].x == x && active[a].end >= last[v] && first[active[a].v] < hs && !keptAcross[active[a].v] &&
+                        backOf[active[a].v] == ssa::kNone && (far == active.size() || first[active[a].v] < first[active[far].v]))
+                        far = a;
+            }
             if (far < active.size()) {
                 const std::uint32_t w = active[far].v;
                 sval_[v].reg = std::int8_t(active[far].reg);
@@ -9025,6 +9461,20 @@ void Baseline::ssaPlanKeeps(const ssa::Graph& g, const std::vector<std::int32_t>
         if (bl.loopHeader)
             for (std::uint32_t q = b; q < nb && g.blocks[q].start < bl.loopEnd; ++q)
                 depth[q] = std::uint8_t(std::min(depth[q] + 1, 4));
+    }
+    // (The reads of a property read made on the way into its loop are made there: none where the read stands.)
+    {
+        std::vector<std::int32_t> hoisted;
+        for (std::uint32_t i = 0; i < n_; ++i)
+            if (ssaHoisted_[i] && usePos_[i] >= 0)
+                hoisted.push_back(usePos_[i]);
+        if (!hoisted.empty()) {
+            std::sort(hoisted.begin(), hoisted.end());
+            for (auto& rv : reads)
+                rv.erase(std::remove_if(rv.begin(), rv.end(),
+                                        [&](std::int32_t at) { return std::binary_search(hoisted.begin(), hoisted.end(), at); }),
+                         rv.end());
+        }
     }
     struct Want
     {

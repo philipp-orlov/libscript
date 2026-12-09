@@ -1107,6 +1107,12 @@ void Baseline::planDirectCalls()
             }
             if ((code_->prof[std::size_t(d)] | code_->prof[std::size_t(g)]) & opt::kProfFailed)
                 continue;
+            bool kept = true;
+            for (std::size_t m = 0; m < k && kept; ++m)
+                if (starts[m] > std::uint32_t(d))
+                    kept = websKept(std::uint32_t(d), starts[m]);
+            if (!kept)
+                continue;
             holdValue(f);
             selfGuards_[std::uint32_t(g)] = SelfGuard{f, index, std::uint32_t(d), t};
             skipDef_[std::size_t(d)] = 1;
@@ -3874,6 +3880,9 @@ void Baseline::planMathCalls()
         if (std::getenv("T2MATH"))
             std::fprintf(stderr, "math @%u clean %d\n", i, int(clean));
 #endif
+        // (An exit between goes back to the read of `Math`: what was live there must still be where it was.)
+        for (std::uint32_t j = d1 + length(d1); j <= i && clean; j += length(j))
+            clean = websKept(d1, j);
         if (!clean)
             continue;
         mathWin_[i] = {d1, d2};

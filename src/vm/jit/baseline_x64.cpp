@@ -3255,6 +3255,19 @@ private:
     std::int32_t chainFrom_ = -1;
     void planChains();
     bool regDeadAfter(std::uint32_t i, unsigned r);
+    /// Whether an exit at `at`, sent back to `from` (`exitRedirect_`), finds every variable live at `from` where it was:
+    /// each is still live at `at`. One that died between may have had its register taken by another.
+    bool websKept(std::uint32_t from, std::uint32_t at) const
+    {
+        for (const opt::LiveWeb& lw : plan_->liveBefore[from]) {
+            bool kept = false;
+            for (const opt::LiveWeb& lx : plan_->liveBefore[at])
+                kept = kept || (lx.web == lw.web && lx.reg == lw.reg);
+            if (!kept)
+                return false;
+        }
+        return true;
+    }
     bool chainable(std::uint32_t i, bool asConsumer);
     void emitChain(std::uint32_t i);
     void emitDirectCall(std::uint32_t i);

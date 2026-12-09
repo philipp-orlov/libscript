@@ -39,7 +39,7 @@ bool Baseline::inlinable(const CodeBlock* C) const
 {
     if (!C || C == code_ || (C->flags & CodeBlock::kLazy) || C->prof.size() < C->code.size() + C->nparams || C->code.size() > kInlineMaxCode)
         return false;
-    if (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
+    if (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs |
                     CodeBlock::kClassConstructor))
         return false;
     if ((C->flags & CodeBlock::kArrow) && readsThis(*C))
@@ -507,6 +507,11 @@ bool Baseline::inlineBody(InlineCtx& cx, CodeBlock* C, const IVal& callee, JSVal
         case Op::LoadInt:
             regs[ci.a] = IVal{};
             regs[ci.a].c = JSValue::int32(ci.imm());
+            break;
+        case Op::ArgCount:
+            // `arguments.length`: the number of arguments of the call run in place.
+            regs[ci.a] = IVal{};
+            regs[ci.a].c = JSValue::int32(std::int32_t(args.size()) - 1);
             break;
         case Op::LoadK:
             regs[ci.a] = IVal{};

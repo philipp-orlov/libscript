@@ -426,10 +426,8 @@ JSValue forInKeys(VM& vm, JSValue value, bool* own)
     for (JSObject* o = asObject(value); o && hit; o = o->proto(vm), ++n)
         hit = n < entry.depth && entry.shapes[n] == o->h.shape && o->cls() == ObjClass::Plain;
     hit = hit && n == entry.depth;
-    // The loop only reads the array by index while arrays are iterated that way: one array serves every loop.
-    // (The array is the engine's own and no program sees it: its shape is an array's with no names, so the protos'
-    // epoch alone tells.)
-    if (hit && !entry.keys.isUndefined() && (vm.arrayIterationEpoch == vm.globalEpoch || arrayIterationIntact(vm, entry.keys))) {
+    // The loop reads the array by index and no program sees it: one array serves every loop.
+    if (hit && !entry.keys.isUndefined()) {
         retain(entry.keys);
         *own = entry.own;
         return entry.keys;
@@ -471,11 +469,9 @@ JSValue forInKeysSlow(VM& vm, JSValue value, VM::ForInNames& entry, bool hit, bo
             retain(JSValue::cell(k));
             result->append(vm, JSValue::cell(k));
         }
-        if (arrayIterationIntact(vm, keep.get())) {
-            release(entry.keys);
-            entry.keys = keep.get();
-            retain(entry.keys);
-        }
+        release(entry.keys);
+        entry.keys = keep.get();
+        retain(entry.keys);
         return keep.take();
     }
     const JSValue keys = forInKeysNow(vm, value, own);
@@ -643,10 +639,13 @@ JSValue forInKeysNow(VM& vm, JSValue value, bool* own)
                 return JSValue::exception();
             cur = std::move(next);
         }
-    } else if (isString(value)) {
-        const std::uint32_t n = asString(value)->length;
-        for (std::uint32_t i = 0; i < n; ++i)
-            result->append(vm, toStringValue(vm, JSValue::int32(std::int32_t(i))));
+    } else if (!value.isUndefined() && !value.isNull()) {
+        // A primitive: the keys of its wrapper (a string's indexes, then what its prototypes list).
+        const JSValue wrapped = toObject(vm, value);
+        if (wrapped.isException())
+            return wrapped;
+        Handle hold = Handle::adopt(wrapped);
+        return forInKeysNow(vm, wrapped);
     }
     return keep.take();
 }

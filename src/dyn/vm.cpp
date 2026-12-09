@@ -2256,7 +2256,9 @@ DynArray* forInKeysForNative(Runtime& rt, const Value& src)
 {
     DynArray* keys = rt.newArray();
     Value keysValue = detail::Access::adopt(Type::Object, keys);
-    if (DynObject* obj = asObject(src)) {
+    // A primitive's keys are those of its wrapper: a string's indexes, then what the prototypes have.
+    const Value from = src.isNullish() ? src : toObject(rt, src);
+    if (DynObject* obj = asObject(from)) {
         GcList seen;
         for (DynObject* cursor = obj; cursor; cursor = cursor->proto.get()) {
             for (const Value& k : ownKeys(rt, cursor, true, false)) {
@@ -2267,11 +2269,8 @@ DynArray* forInKeysForNative(Runtime& rt, const Value& src)
                 keys->append(k);
             }
         }
-    } else if (StringCell* s = asString(src)) {
-        for (std::uint32_t i = 0; i < s->text().size(); ++i)
-            keys->append(rt.str(numberToString(i)));
     }
-    keys->append(src);  // (last: `forInStep`)
+    keys->append(from);  // (last: `forInStep`)
     detail::incRef(keys);
     return keys;
 }

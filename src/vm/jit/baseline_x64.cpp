@@ -3453,6 +3453,7 @@ private:
         return throws_.back().second;
     }
     /// Run the instruction's helper from here; no template.
+    void keysOf(std::uint32_t i, const Ins& in);
     void helperOp(std::uint32_t i, HelperFn fn)
     {
         sideDoor();
@@ -5131,7 +5132,7 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::RestSlice: helperOp(i, &helperThunk<jitRestSlice>); return;
     case Op::SpreadObj: helperOp(i, &helperThunk<jitSpreadObj>); return;
-    case Op::KeysOf: helperOp(i, &helperThunk<jitKeysOf>); return;
+    case Op::KeysOf: keysOf(i, in); return;
     case Op::LoadCallee:
         // The frame's function, as a register copy is written (`JNotCallee` compares the same word).
         a_.mov(RAX, mem(R13, kFrameFn));
@@ -6978,6 +6979,76 @@ MegaEntry* Baseline::megaTable()
 
 /// The table's entry for the object in rax and the key whose mix is `mix` (or, without one, is made of the key in rcx), its
 /// address in rdx; one that does not hold goes to `bad`. The entry's holder in rdi (null: the object). Uses rsi.
+/// `KeysOf`: the key array the entry for the object's shape keeps (`forInKeys`), when the entry's chain of shapes is the
+/// object's; anything else is the runtime's (`jitKeysOf`).
+void Baseline::keysOf(std::uint32_t i, const Ins& in)
+{
+    using Names = VM::ForInNames;
+    static_assert(VM::kForInNames == 16, "the entry is the shape's low four bits");
+    Label& bad = slow(i, &helperThunk<jitKeysOf>);
+    const auto entries = reinterpret_cast<std::uint64_t>(&vm_.forInNames[0]);
+    const auto shapesAt = std::int32_t(offsetof(Names, shapes)), depthAt = std::int32_t(offsetof(Names, depth));
+    const auto ownAt = std::int32_t(offsetof(Names, own)), keysAt = std::int32_t(offsetof(Names, keys));
+    // The entry, in rsi.
+    auto entry = [&](Reg shape) {
+        a_.aluI32(4, shape, std::int32_t(VM::kForInNames - 1));
+        a_.imulI32(RSI, shape, std::int32_t(sizeof(Names)));
+        a_.movImm(RDI, entries);
+        a_.add(RSI, RDI);
+    };
+    a_.mov(RAX, R(in.b));
+    needObject(RAX, bad);
+    a_.mov32(RDX, mem(RAX, 0));
+    entry(RDX);
+    a_.cmpI(mem(RSI, keysAt), std::int32_t(kUndefined));
+    a_.jcc(CE, bad);
+    // The chain: each object plain, of the shape the entry has at its depth, and no more of them than it has.
+    Label walk;
+    a_.alu32(6, RCX, RCX);
+    a_.bind(walk);
+    a_.alu32(7, RCX, mem(RSI, depthAt));
+    a_.jcc(CAE, bad);
+    a_.mov32(RDX, mem(RAX, 0));
+    a_.alu32(7, RDX, mem(RSI, RCX, 4, shapesAt));
+    a_.jcc(CNE, bad);
+    a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Plain));
+    a_.jcc(CNE, bad);
+    a_.aluI32(4, RDX, std::int32_t(kShapeIndexMask));
+    a_.movImm(RDI, reinterpret_cast<std::uint64_t>(vm_.shapeTable()));
+    a_.mov(RDX, mem(RDI, RDX, 8));
+    a_.mov(RAX, mem(RDX, kShapeProto));
+    a_.aluI32(0, RCX, 1);
+    a_.test(RAX, RAX);
+    a_.jcc(CNE, walk);
+    a_.alu32(7, RCX, mem(RSI, depthAt));
+    a_.jcc(CNE, bad);
+    // The keys, the object, and its shape while every key is its own (`forInMark`); each read again after a write, which
+    // may let go of what a register held.
+    a_.mov(RAX, mem(RSI, keysAt));
+    retainF(RAX);
+    write(in.a, RAX);
+    a_.mov(RAX, R(in.b));
+    retainF(RAX);
+    write(in.c, RAX);
+    if (code_->flags & (CodeBlock::kGenerator | CodeBlock::kAsync)) {
+        a_.movImm(RAX, kUndefined);
+    } else {
+        Label notOwn, have;
+        a_.mov(RAX, R(in.b));
+        a_.mov32(RDX, mem(RAX, 0));
+        entry(RDX);
+        a_.cmpI8(mem(RSI, ownAt), 0);
+        a_.jcc(CE, notOwn);
+        a_.mov32(RAX, mem(RAX, 0));
+        a_.or_(RAX, R14);
+        a_.jmp(have);
+        a_.bind(notOwn);
+        a_.movImm(RAX, kUndefined);
+        a_.bind(have);
+    }
+    write(in.c + 1u, RAX);
+}
+
 void Baseline::megaFind(const std::uint32_t* mix, Label& bad)
 {
     static_assert(sizeof(MegaEntry) == 64, "an entry is 64 bytes");

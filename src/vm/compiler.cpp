@@ -4505,12 +4505,12 @@ void Compiler::forInOf(const Node& n, bool isOf)
     } else if (isOf) {
         emit(Op::IterInit, it, src);
     } else {
-        // (`fi`, `fi + 1`: the object and its shape id, which `ForInHas` reads while the loop runs.)
+        // The keys into the iterator's register and the index 0: an engine array no program sees, walked by index (not by
+        // the iteration protocol, which a program may replace). (`fi`, `fi + 1`: the object and its shape id, which
+        // `ForInHas` reads while the loop runs.)
         fi = temps(2);
-        const std::uint16_t keys = temp();
-        emit(Op::KeysOf, keys, src, fi);
-        emit(Op::IterInit, it, keys);
-        fn_->top--;
+        emit(Op::KeysOf, it, src, fi);
+        emit(Op::LoadInt, it + 1u, 0);
     }
     // `for (const [k, v] of src)` (or `let`, or `var`) where `src` is a map, a set or what their `entries()` give
     // (`IterNextPair`): each pair into the two registers, without the array that would hold it; anything else takes the

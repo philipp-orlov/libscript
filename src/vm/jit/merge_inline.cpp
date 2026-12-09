@@ -162,7 +162,9 @@ bool plainConstructor(const CodeBlock& C)
 /// they lie where the callee's other registers start, and it sets each of those before it reads it (`readBeforeWritten`
 /// says which the copy must set first). A function whose only use of its arguments is a rest parameter (`kRestOnly`) takes
 /// any number: the copy makes the array of those past its parameters (`restArray`), as its frame would have.
-bool mergeable(const CodeBlock* C, unsigned argc, bool extraArgs = false, bool forNew = false)
+/// `upvals`: its variables are read and written through the boxes the caller's `Closure` took (`closureOf`), so a function
+/// made anew for each call is run in place all the same.
+bool mergeable(const CodeBlock* C, unsigned argc, bool extraArgs = false, bool forNew = false, bool upvals = false)
 {
     const std::uint32_t n = std::uint32_t(C->code.size());
     if (forNew && !C->constructor)
@@ -188,8 +190,11 @@ bool mergeable(const CodeBlock* C, unsigned argc, bool extraArgs = false, bool f
         const Op op = C->code[j].opcode();
         if (forNew && op == Op::Ret && !newResultIsThis(*C, j, into))
             return false;
-        if (needsSelf(op) || (forNew && op == Op::FieldInit) ? C->made != 1 || !C->only || C->only->code != C : !mergeOp(op))
+        if (upvals && (op == Op::GetUpval || op == Op::PutUpval)) {
+            // (Through the caller's boxes.)
+        } else if (needsSelf(op) || (forNew && op == Op::FieldInit) ? C->made != 1 || !C->only || C->only->code != C : !mergeOp(op)) {
             return false;
+        }
         if (!opt::effectsOf(*C, j).ok)
             return false;
         // A function made in the callee: of its variables only (`Closure`'s base names them in the copy's registers),
@@ -206,6 +211,150 @@ bool mergeable(const CodeBlock* C, unsigned argc, bool extraArgs = false, bool f
             return false;
     }
     return C->code[n - 1].opcode() == Op::Ret || C->code[n - 1].opcode() == Op::Throw;
+}
+
+/// Whether `C` reads or writes one of its variables (its upvalues).
+bool usesUpvals(const CodeBlock* C)
+{
+    for (std::uint32_t j = 0; j < C->code.size(); j = opt::nextOf(*C, j))
+        if (C->code[j].opcode() == Op::GetUpval || C->code[j].opcode() == Op::PutUpval)
+            return true;
+    return false;
+}
+
+/// Who writes each register of a function, for `closureOf`: the instructions that write register `r` are
+/// `at[first[r]]` to `at[first[r + 1] - 1]`.
+struct Writers
+{
+    std::vector<std::uint32_t> first;
+    std::vector<std::uint32_t> at;
+    bool ok = false;
+};
+Writers writersOf(const CodeBlock& c)
+{
+    Writers w;
+    std::vector<std::pair<std::uint16_t, std::uint32_t>> all;
+    for (std::uint32_t j = 0; j < c.code.size(); j = opt::nextOf(c, j)) {
+        const opt::Effects e = opt::effectsOf(c, j);
+        if (!e.ok)
+            return w;
+        for (std::uint16_t r : e.wr) {
+            if (r >= c.nregs)
+                return w;
+            all.emplace_back(r, j);
+        }
+    }
+    std::sort(all.begin(), all.end());
+    w.first.assign(std::size_t(c.nregs) + 1, 0);
+    w.at.reserve(all.size());
+    for (const auto& [r, j] : all) {
+        ++w.first[std::size_t(r) + 1];
+        w.at.push_back(j);
+    }
+    for (std::size_t r = 0; r < c.nregs; ++r)
+        w.first[r + 1] += w.first[r];
+    w.ok = true;
+    return w;
+}
+
+/// Whether a path of `c` from the instructions after `from` (from the entry when `from` is negative) reaches `to` without
+/// passing `skip`. (Every instruction but `Jmp` is taken to go on to the next as well as to where it jumps: more paths than
+/// run, never fewer.)
+bool pathAvoiding(const CodeBlock& c, std::int64_t from, std::uint32_t skip, std::uint32_t to, std::vector<std::uint8_t>& seen)
+{
+    const std::uint32_t n = std::uint32_t(c.code.size());
+    seen.assign(n + 1, 0);
+    std::vector<std::uint32_t> work;
+    auto push = [&](std::int64_t t) {
+        if (t >= 0 && t < std::int64_t(n) && t != skip && !seen[std::size_t(t)]) {
+            seen[std::size_t(t)] = 1;
+            work.push_back(std::uint32_t(t));
+        }
+    };
+    auto next = [&](std::uint32_t j) {
+        if (c.code[j].opcode() != Op::Jmp)
+            push(opt::nextOf(c, j));
+        push(opt::jumpTarget(c, j));
+    };
+    if (from < 0)
+        push(0);
+    else
+        next(std::uint32_t(from));
+    while (!work.empty()) {
+        const std::uint32_t j = work.back();
+        work.pop_back();
+        if (j == to)
+            return true;
+        next(j);
+    }
+    return false;
+}
+
+/// The instruction of `c` that wrote the value register `reg` holds at `reader`, when one surely did: it comes before
+/// `reader` on every path, and no path from another that writes the register reaches `reader` without passing it.
+/// Else -1.
+std::int64_t soleWriter(const CodeBlock& c, const Writers& w, std::uint16_t reg, std::uint32_t reader, std::vector<std::uint8_t>& seen)
+{
+    if (reg >= c.nregs)
+        return -1;
+    const std::uint32_t lo = w.first[reg], hi = w.first[std::size_t(reg) + 1];
+    if (hi - lo > 16)
+        return -1;
+    for (std::uint32_t q = lo; q < hi; ++q) {
+        const std::uint32_t k = w.at[q];
+        if (k == reader || pathAvoiding(c, -1, k, reader, seen))
+            continue;
+        bool sole = true;
+        for (std::uint32_t o = lo; o < hi && sole; ++o)
+            sole = o == q || !pathAvoiding(c, std::int64_t(w.at[o]), k, reader, seen);
+        if (sole)
+            return std::int64_t(k);
+    }
+    return -1;
+}
+
+/// The `Closure` of `c` (outside what `c` runs in place of its calls) whose function the call at `at` surely takes from
+/// register `reg`, or -1: the register's value at the call comes from it (`soleWriter`), or from a `Mov` of a register
+/// whose value comes from it, and so on, and no path from one of those reaches the call without passing the next; and no
+/// path from an instruction that writes the box of one of its variables reaches the call without passing it. The copy
+/// of `C` then reads and writes those boxes from their registers (`GetBox`, `PutBox`).
+std::int64_t closureOf(const CodeBlock& c, const Writers& w, std::uint32_t at, std::uint16_t reg, const CodeBlock* C)
+{
+    if (!w.ok || !c.handlers.empty() || !c.evalScopes.empty())
+        return -1;
+    std::vector<std::uint8_t> seen;
+    std::uint32_t reader = at;
+    for (int hops = 0; hops < 8; ++hops) {
+        const std::int64_t found = soleWriter(c, w, reg, reader, seen);
+        if (found < 0)
+            return -1;
+        const auto k = std::uint32_t(found);
+        if (reader != at && pathAvoiding(c, std::int64_t(k), reader, at, seen))
+            return -1;
+        const Ins& in = c.code[k];
+        if (in.opcode() == Op::Mov) {
+            reg = in.b;
+            reader = k;
+            continue;
+        }
+        if (in.opcode() != Op::Closure || in.a != reg || in.b >= c.children.size() || c.children[in.b] != C)
+            return -1;
+        for (const InlineSite& s : c.inlineSites)
+            if (k >= s.start && k < s.end)
+                return -1;
+        for (const UpvalDesc& d : C->upvals) {
+            if (!d.fromParentLocal)
+                continue;
+            const std::uint32_t box = std::uint32_t(d.index) + in.c;
+            if (box >= c.nregs)
+                return -1;
+            for (std::uint32_t q = w.first[box]; q < w.first[box + 1]; ++q)
+                if (w.at[q] == k || pathAvoiding(c, std::int64_t(w.at[q]), k, at, seen))
+                    return -1;
+        }
+        return std::int64_t(k);
+    }
+    return -1;
 }
 
 /// The functions the call at `at` has called, as far as that is few: as their blocks are now.
@@ -411,8 +560,12 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         /// A bound function (`boundAt`): the guard is on it; its `this` and arguments are constants of the copy.
         JSValue bound = JSValue::undefined();
         unsigned nbound = 0;
+        /// The caller's `Closure` that made the callee (`closureOf`): its variables are the boxes that took.
+        std::int64_t closureAt = -1;
     };
     std::vector<Site> sites;
+    Writers writers;  // (for `closureOf`, made at the first callback that needs it)
+    bool writersTried = false;
     std::uint32_t added = 0, addedTiny = 0;
     unsigned normal = 0;
     // With the SSA tier, which inlines nothing itself, a tiny callee (`uint` in compiled C) is taken in at many more sites.
@@ -546,7 +699,16 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 if ((T != C && T->mergedInto != C->uid) || restArray(C) || argumentsObject(C) || in.c + nbound > C->nparams)
                     continue;
             }
-            if (C == c || !mergeable(C, list ? C->nparams : in.c - (via ? 1u : 0u) + nbound, inEngineLoop)) {
+            // A callback made for the call, of the variables around it: run in place through their boxes.
+            std::int64_t closureAt = -1;
+            if (inEngineLoop && !list && !via && bound.isUndefined() && C != c && (C->made != 1 || !C->only) && usesUpvals(C)) {
+                if (!writers.ok && !writersTried) {
+                    writers = writersOf(*c);
+                    writersTried = true;
+                }
+                closureAt = closureOf(*c, writers, j, in.b, C);
+            }
+            if (C == c || !mergeable(C, list ? C->nparams : in.c - (via ? 1u : 0u) + nbound, inEngineLoop, false, closureAt >= 0)) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
                 // The audit of callees too large to run in place (docs/jit.md, "Inlining"): each named once.
                 if (C != c && runSize(C) > kMergeMaxCallee && std::getenv("T2INL") && refusedNoted().insert(C->uid).second) {
@@ -594,6 +756,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 sites.back().list = list;
                 sites.back().bound = bound;
                 sites.back().nbound = nbound;
+                sites.back().closureAt = closureAt;
                 continue;
             }
             if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded)
@@ -605,6 +768,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             sites.back().list = list;
             sites.back().bound = bound;
             sites.back().nbound = nbound;
+            sites.back().closureAt = closureAt;
         }
     }
     // A large function is not copied, compiled again and warmed up again for little.
@@ -961,7 +1125,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 {
                     JSValue what = JSValue::int32(std::int32_t(C->uid));
                     for (std::uint32_t m = 0; m < C->code.size(); m = opt::nextOf(*C, m))
-                        if (reached[m] && (needsSelf(C->code[m].opcode()) || C->code[m].opcode() == Op::FieldInit))
+                        if (reached[m] && (needsSelf(C->code[m].opcode()) || C->code[m].opcode() == Op::FieldInit) && site->closureAt < 0)
                             what = toJSValue(C->only);
                     if (!site->native.isUndefined())
                         what = site->native;
@@ -1120,6 +1284,23 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                             put(load, C->lines[m], *C, m);
                             if (d->consts.size() > 0xFFFFFFu)
                                 tooFar = true;
+                        }
+                        continue;
+                    }
+                    if (site->closureAt >= 0 && (op == Op::GetUpval || op == Op::PutUpval)) {
+                        // Through the box the caller's `Closure` took, or the caller's own variable.
+                        const Ins& made = c->code[std::size_t(site->closureAt)];
+                        const bool store = op == Op::PutUpval;
+                        const UpvalDesc& ud = C->upvals[store ? ci.a : ci.b];
+                        if (ud.fromParentLocal) {
+                            const auto box = std::uint16_t(ud.index + made.c);
+                            put(store ? Ins::make(Op::PutBox, box, std::uint16_t(ci.b + inner))
+                                      : Ins::make(Op::GetBox, std::uint16_t(ci.a + inner), box),
+                                C->lines[m], *C, m);
+                        } else {
+                            put(store ? Ins::make(Op::PutUpval, ud.index, std::uint16_t(ci.b + inner))
+                                      : Ins::make(Op::GetUpval, std::uint16_t(ci.a + inner), ud.index),
+                                C->lines[m], *C, m);
                         }
                         continue;
                     }

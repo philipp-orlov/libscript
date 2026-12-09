@@ -1639,6 +1639,34 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     if (bits || shape)
                         ssaKnow(f.v, bits, shape);
                 }
+            if (bl.loopHeader && keepShapes)
+                for (std::uint32_t p : bl.phis) {
+                    // A phi of objects made in place in the loop, of one shape, and of one of that shape from before it:
+                    // of that shape (nothing in the loop changes one).
+                    if (vShape_[p] || sval_[p].isConst)
+                        continue;
+                    std::uint32_t shape = 0;
+                    bool same = true;
+                    for (std::size_t k = 0; k < bl.preds.size() && same; ++k) {
+                        const std::uint32_t in = g.values[p].in[k];
+                        std::uint32_t sk = 0;
+                        if (in == p) {
+                            continue;
+                        } else if (g.blocks[bl.preds[k]].start < bl.start) {
+                            sk = in < vShape_.size() ? vShape_[in] : 0;
+                        } else if (g.values[in].kind == ssa::Value::Def && g.values[in].at < n_ &&
+                                   code_->code[g.values[in].at].opcode() == Op::New && native_[g.values[in].at] &&
+                                   g.values[in].at >= bl.start && g.values[in].at < bl.loopEnd) {
+                            SsaNew np;
+                            if (ssaNewPlan(g.values[in].at, &np))
+                                sk = np.shape;
+                        }
+                        same = sk && (!shape || sk == shape);
+                        shape = sk;
+                    }
+                    if (same && shape)
+                        ssaKnow(p, kVObj, shape);
+                }
             if (bl.loopHeader)
                 headerFacts_[b] = ssaFacts();
         }
@@ -2003,6 +2031,14 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     a_.test(RAX, RAX);
                     a_.jcc(CNE, miss);
                     a_.bind(ok);
+                }
+                if (f.shape) {
+                    // (A shape the head takes as known: of a value from before a loop that changes none, or of a phi of
+                    // objects made in it.)
+                    a_.test(RAX, R15);
+                    a_.jcc(CNE, miss);
+                    a_.cmpI32(mem(RAX, 0), std::int32_t(f.shape));
+                    a_.jcc(CNE, miss);
                 }
             }
         }

@@ -1791,7 +1791,8 @@ void Baseline::emitDirectCall(std::uint32_t i)
     }
     Label typedDone;
     const std::int32_t dw = plan_->defWeb[i];
-    const bool typedFast = dw >= 0 && in.a < plainRegs_.size() && plainRegs_[in.a];
+    // (The write is one store, which leaves rax as it was: not read back from the frame, a load that waits for the store.)
+    const bool typedFast = dw >= 0 && (def_ || (in.a < plainRegs_.size() && plainRegs_[in.a]) || fnBorrowed(in.a));
     if (typedFast) {
         // The result into its variable from rax (the write called nothing), as the frame has it.
         unboxRax(dw, exitAfter(i));

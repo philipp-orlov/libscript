@@ -1777,6 +1777,11 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     a_.jmp(ssaExit(i));
                 break;
             case Op::PutProp: case Op::InitProp:
+                if (op == Op::InitProp && name_[in.a] < virt_.size() && virt_[name_[in.a]]) {
+                    // Into a literal never made (`ssaPlanVirtual`): an exit makes it with what was stored.
+                    ssaKnow(name_[in.a], kVObj, code_->caches[code_->code[i + 1].a].next);
+                    break;
+                }
                 if (!native_[i])
                     ssaGeneric(i, liveAfter[b][k]);
                 else if (ssaAddFast(i))
@@ -1912,6 +1917,16 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     ssaGeneric(i, liveAfter[b][k]);
                 else if (!ssaNew(i, liveAfter[b][k]))
                     a_.jmp(ssaExit(i));
+                break;
+            case Op::NewObject:
+                if (const std::uint32_t d = g.defBase[i]; d < virt_.size() && virt_[d]) {
+                    // A literal never made (`ssaPlanVirtual`): what reads it reads what was stored; an exit makes it.
+                    name_[in.a] = d;
+                    vDef_[d] = vKnown_[d] = kVObj;
+                    ssaKnow(d, kVObj, vm_.rootShapeFor(vm_.protos.object, std::uint8_t(in.b))->id);
+                } else {
+                    ssaGeneric(i, liveAfter[b][k]);
+                }
                 break;
             case Op::New:
                 if (!native_[i])
@@ -4452,28 +4467,76 @@ bool Baseline::ssaPlanVirtual(const ssa::Graph& g, const std::vector<std::vector
             const std::uint32_t i = at[k];
             const Ins& in = code_->code[i];
             const std::uint32_t d = g.defBase[i];
-            if (in.opcode() != Op::New)
+            if (in.opcode() != Op::New && in.opcode() != Op::NewObject)
                 continue;
             if (dbg) std::fprintf(stderr, "virt cand @%u native %d d %u\n", i, native_[i], d);
-            if (!native_[i] || d == ssa::kNone || sval_[d].isConst)
+            if ((!native_[i] && in.opcode() != Op::NewObject) || d == ssa::kNone || sval_[d].isConst)
                 continue;
             SsaNew np;
-            if (!ssaNewPlan(i, &np) || !np.selfBoxes.empty() || !np.keyBoxes.empty()) {
-                if (dbg) std::fprintf(stderr, "virt @%u: plan\n", i);
-                continue;
-            }
-            VirtObject vo{i, np.shape, np.aux, {}};
+            VirtObject vo{i, 0, 0, {}};
             bool ok = true;
-            for (const SsaNew::Store& st : np.stores) {
-                if (st.arg >= 0) {
-                    const std::uint32_t x = ssaValueBefore(i, in.b + 2u + unsigned(st.arg));
-                    ok = ok && x != ssa::kNone && !mayBeCell(x);
-                    vo.fields.push_back({st.index, x, 0});
-                } else if (st.arg == -1 && !st.c.isCell()) {
-                    vo.fields.push_back({st.index, ssa::kNone, st.c.bits});
-                } else {
-                    ok = false;
+            std::size_t from = k;  // the last instruction of the making: from here on the object is what it is
+            if (in.opcode() == Op::New) {
+                if (!ssaNewPlan(i, &np) || !np.selfBoxes.empty() || !np.keyBoxes.empty()) {
+                    if (dbg) std::fprintf(stderr, "virt @%u: plan\n", i);
+                    continue;
                 }
+                vo.shape = np.shape;
+                vo.aux = np.aux;
+                for (const SsaNew::Store& st : np.stores) {
+                    if (st.arg >= 0) {
+                        const std::uint32_t x = ssaValueBefore(i, in.b + 2u + unsigned(st.arg));
+                        ok = ok && x != ssa::kNone && !mayBeCell(x);
+                        vo.fields.push_back({st.index, x, 0});
+                    } else if (st.arg == -1 && !st.c.isCell()) {
+                        vo.fields.push_back({st.index, ssa::kNone, st.c.bits});
+                    } else {
+                        ok = false;
+                    }
+                }
+            } else {
+                // A literal ({x: i, y: 2}): the object, then its properties added in place, with nothing between that may
+                // leave the code (an exit makes the object of one shape: the last).
+                if (in.b > 16)
+                    continue;
+                vo.aux = std::uint8_t(in.b);
+                vo.shape = vm_.rootShapeFor(vm_.protos.object, vo.aux)->id;
+                for (std::size_t kk = k + 1; kk < at.size(); ++kk) {
+                    const std::uint32_t j = at[kk];
+                    const Ins& ij = code_->code[j];
+                    const Op op = ij.opcode();
+                    if (op == Op::Mov || op == Op::LoadInt || op == Op::LoadUndef || op == Op::LoadNull || op == Op::LoadTrue ||
+                        op == Op::LoadFalse || op == Op::Nop || (op == Op::LoadK && sval_[g.defBase[j]].isConst)) {
+                        if (ij.a == in.a)
+                            break;  // (the object's register written: what follows does not see it there)
+                        if (op == Op::Mov && ij.b == in.a)
+                            break;  // (copied: the escape scan below follows the copy)
+                        continue;
+                    }
+                    if (op != Op::InitProp || ij.a != in.a || !native_[j] || !ssaAddFast(j))
+                        break;
+                    const InlineCache& ic = code_->caches[code_->code[j + 1].a];
+                    const std::uint32_t x = ssaValueBefore(j, ij.c);
+                    if (ic.shape != vo.shape || ic.index >= vo.aux || x == ssa::kNone || mayBeCell(x)) {
+                        ok = false;
+                        break;
+                    }
+                    bool had = false;
+                    for (VirtField& f : vo.fields)
+                        if (f.index == ic.index) {
+                            f = {ic.index, x, 0};
+                            had = true;
+                        }
+                    if (!had)
+                        vo.fields.push_back({ic.index, x, 0});
+                    vo.shape = ic.next;
+                    from = kk;
+                }
+                if (!ok || from == k) {
+                    if (dbg) std::fprintf(stderr, "virt @%u: literal ok %d props %zu\n", i, ok, from - k);
+                    continue;
+                }
+                np.shape = vo.shape;
             }
             // While a register holds it.
             std::vector<unsigned> holds{in.a};
@@ -4487,8 +4550,8 @@ bool Baseline::ssaPlanVirtual(const ssa::Graph& g, const std::vector<std::vector
                         return true;
                 return false;
             };
-            bool dead = alive(k) == false;
-            for (std::size_t kk = k + 1; ok && !dead; ++kk) {
+            bool dead = alive(from) == false;
+            for (std::size_t kk = from + 1; ok && !dead; ++kk) {
                 if (kk == cat.size()) {
                     std::uint32_t next = ssa::kNone;
                     unsigned nsucc = 0;
@@ -4560,7 +4623,7 @@ bool Baseline::ssaPlanVirtual(const ssa::Graph& g, const std::vector<std::vector
             any = true;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
             if (dbg)
-                std::fprintf(stderr, "virtual new @%u v%u\n", i, d);
+                std::fprintf(stderr, "virtual %s @%u v%u\n", in.opcode() == Op::New ? "new" : "literal", i, d);
 #endif
         }
     }
@@ -7905,6 +7968,11 @@ bool Baseline::ssaNative(std::uint32_t i)
     switch (op) {
     case Op::GetProp: return !ssaReadEntries(i).empty() || ssaLengthSite(i) || ssaStringProtoIndex(i) >= 0 || ssaColdRead(i);
     case Op::New: return !ssaNewArrayPlan(i).isUndefined() || ssaNewPlan(i, nullptr);
+    case Op::NewObject: {
+        // A literal never made (`ssaPlanVirtual`) runs nothing.
+        const std::uint32_t d = ssa_->defBase[i];
+        return d < virt_.size() && virt_[d];
+    }
     case Op::NewThis: return ssaNewPlan(i, nullptr);
     case Op::Call:
         return mathOf_[i] != nullptr || viewOf_[i] != nullptr || pushOf_[i] != nullptr || ssaCharCodeCallee(i) != nullptr || leafOf_[i] != nullptr ||

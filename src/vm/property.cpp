@@ -438,6 +438,8 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
         if (isString(text) && (key == vm.atoms.length || (arrayIndexOf(key, &index) && index < asString(text)->length)))
             return refuse(vm, strict, "Cannot assign to read only property of a String");
     }
+    if (receiver->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(receiver), key)) [[unlikely]]
+        slowArguments(vm, static_cast<JSArray*>(receiver));
     if (hasElems(receiver)) {
         auto* a = static_cast<JSArray*>(receiver);
         std::uint32_t index;
@@ -518,6 +520,8 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict)
         if (canonicalNumericIndex(key, &n))
             return !validTypedIndex(static_cast<JSTypedArray*>(o), n) || refuse(vm, strict, "Cannot delete property of a typed array");
     }
+    if (o->cls() == ObjClass::Arguments && key == vm.atoms.length) [[unlikely]]
+        slowArguments(vm, static_cast<JSArray*>(o));
     if (hasElems(o)) {
         auto* a = static_cast<JSArray*>(o);
         std::uint32_t index;
@@ -574,6 +578,42 @@ bool makeIndexHole(VM& vm, JSArray* a, std::uint32_t index, Key key)
 
 }  // namespace
 
+bool argumentsWriteGoesSlow(VM& vm, const JSArray* a, Key key) noexcept
+{
+    std::uint32_t index;
+    return key == vm.atoms.length || (arrayIndexOf(key, &index) && index >= a->length);
+}
+
+bool slowArguments(VM& vm, JSArray* a)
+{
+    if (a->h.flags & cellflags::kFrozen)
+        return false;
+    vm.makeOldIfYoung(a);  // a class change: counted as any other cell from here on
+    if (a->site & 0x7FFFFFFFu)
+        vm.unmapArguments(a, 0);  // the parameters keep their values (`VM::savedArgument`); bit 31 stays
+    const std::uint32_t n = a->length;
+    JSValue* elems = a->vals();
+    // Out of the elements first, so that no element and no named index property stand for the same name.
+    a->h.cls = std::uint8_t(ObjClass::SlowArguments);
+    a->length = 0;
+    a->packed = 0;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const JSValue v = elems[i];
+        if (v.isHole())
+            continue;
+        elems[i] = JSValue::hole();
+        Key key = toPropertyKey(vm, JSValue::int32(std::int32_t(i)));
+        a->putOwn(vm, key, v, attr::kDefault);  // the element's count moves to the property
+        detail::decRef(key);
+    }
+    a->putOwn(vm, vm.atoms.length, number(n), attr::kWritable | attr::kConfigurable);
+    if (a->ownsElems())
+        a->freeStore(vm);
+    a->store = a->small;
+    a->capacity = JSArray::kSmall;
+    return true;
+}
+
 bool demoteIndexElement(VM& vm, JSArray* a, std::uint32_t index, Key key)
 {
     if (index >= a->length || a->holeAt(index))
@@ -601,6 +641,8 @@ bool defineOwn(VM& vm, JSObject* object, Key key, JSValue value, std::uint8_t at
             return ok;
         }
     }
+    if (object->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(object), key)) [[unlikely]]
+        slowArguments(vm, static_cast<JSArray*>(object));
     if (hasElems(object)) {
         auto* a = static_cast<JSArray*>(object);
         std::uint32_t index;

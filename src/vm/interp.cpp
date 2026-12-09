@@ -1511,6 +1511,8 @@ JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, st
 /// mapping that ended is kept.
 constexpr std::uint32_t kArgMapped = 0x7FFFFFFFu, kArgSaved = 0x80000000u;
 
+constexpr bool isArgumentsClass(ObjClass c) noexcept { return c == ObjClass::Arguments || c == ObjClass::SlowArguments; }
+
 /// What `Op::ArgMap` does: the first min(length, n) elements of the arguments object mapped.
 void argMap(JSValue args, std::uint32_t n) noexcept
 {
@@ -1524,7 +1526,8 @@ void argMap(JSValue args, std::uint32_t n) noexcept
 /// What `Op::ArgLoad` does: parameter `index`, whose own value is `own`, read through the arguments object `args`.
 JSValue argLoad(VM& vm, JSValue args, std::uint32_t index, JSValue own) noexcept
 {
-    if (!isObject(args) || asObject(args)->cls() != ObjClass::Arguments || index > 30)
+    // (`SlowArguments`: no mapping left, but values kept of the ones that ended.)
+    if (!isObject(args) || !isArgumentsClass(asObject(args)->cls()) || index > 30)
         return own;
     auto* a = static_cast<JSArray*>(asObject(args));
     if (a->site >> index & 1u) {
@@ -1543,7 +1546,7 @@ JSValue argLoad(VM& vm, JSValue args, std::uint32_t index, JSValue own) noexcept
 /// What `Op::ArgStore` does: parameter `index` stored with `value` (which its own place has already).
 void argStore(VM& vm, JSValue args, std::uint32_t index, JSValue value)
 {
-    if (!isObject(args) || asObject(args)->cls() != ObjClass::Arguments || index > 30)
+    if (!isObject(args) || !isArgumentsClass(asObject(args)->cls()) || index > 30)
         return;
     auto* a = static_cast<JSArray*>(asObject(args));
     if (a->site >> index & 1u) {

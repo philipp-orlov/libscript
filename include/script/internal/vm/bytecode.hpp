@@ -216,6 +216,10 @@ struct LazyInfo
     std::vector<std::uint8_t> upvalBits;     ///< 1 const, 2 the name of a function expression, 4 a read needs the hole check
     /// Parallel to `upvalNames` when one of them is an imported binding (`Binding::importName`; empty for the rest).
     std::vector<std::u16string> upvalImports;
+    /// Parallel to `upvalNames` when one of them is a mapped parameter (`Binding::mapIndex`; -1 for the rest); `margsName`
+    /// is then the hidden variable with its arguments object, one of `upvalNames` too.
+    std::vector<std::int16_t> upvalMapIndex;
+    std::u16string margsName;
     std::uint32_t line = 0;
     bool isDeclaration = false;
     bool isArrow = false;

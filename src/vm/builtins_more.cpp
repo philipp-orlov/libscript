@@ -141,7 +141,8 @@ bool ownDescriptor(VM& vm, JSObject* o, Key key, OwnDesc& out)
     if (hasElems(o)) {
         auto* a = static_cast<JSArray*>(o);
         if (key == vm.atoms.length) {
-            out.attrs = frozen ? 0 : attr::kWritable;
+            // An arguments object's `length` is an ordinary data property (`slowArguments` once it is written).
+            out.attrs = frozen ? 0 : o->cls() == ObjClass::Arguments ? attr::kWritable | attr::kConfigurable : attr::kWritable;
             out.value = Handle::adopt(JSValue::boxNumber(double(a->length)));
             return true;
         }

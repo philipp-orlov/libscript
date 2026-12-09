@@ -704,6 +704,8 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
     // What an array's own `length` and indices, a typed array's elements and a String's characters allow is their own rule.
     std::uint32_t index;
     const bool indexKey = arrayIndexOf(key, &index);
+    if (o->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(o), key)) [[unlikely]]
+        slowArguments(vm, static_cast<JSArray*>(o));
     if (hasElems(o) && key == vm.atoms.length) {
         // ArraySetLength: the value is converted twice and must come out as the same Uint32; nothing else about `length` can change.
         if (desc.isAccessor() || (desc.hasConfigurable && desc.configurable) || (desc.hasEnumerable && desc.enumerable))
@@ -1084,7 +1086,7 @@ NATIVE(objectToString)
             return JSValue::exception();
         tag = "[object Array]";
     }
-    else if (isObject(self) && asObject(self)->cls() == ObjClass::Arguments)
+    else if (isObject(self) && (asObject(self)->cls() == ObjClass::Arguments || asObject(self)->cls() == ObjClass::SlowArguments))
         tag = "[object Arguments]";
     else if (isFunction(self))
         tag = "[object Function]";

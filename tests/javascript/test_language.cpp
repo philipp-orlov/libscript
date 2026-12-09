@@ -146,10 +146,37 @@ TEST(argumentsObjectCanBeCaptured)
     CHECK_EQ(num("function f(a) { 'use strict'; arguments[0] = 9; return a; } f(1)"), 1.0);
 }
 
+TEST(argumentsLengthIsAnOrdinaryProperty)
+{
+    if (!otherCore())
+        return;  // (the dynamic engine's arguments objects are arrays)
+    // A write of `length` keeps the elements; an index at or past it leaves `length` be (strict code too).
+    CHECK_EQ(run("function f(a, b) { arguments.length = 0; return [arguments.length, arguments[0], arguments[1], 0 in arguments].join(); } f(1, 2)"),
+             std::string("0,1,2,true"));
+    CHECK_EQ(num("function f(a) { 'use strict'; arguments[5] = 1; return arguments.length; } f(1)"), 1.0);
+    CHECK_EQ(run("function f() { arguments[arguments.length] = 'c'; arguments.length++; return Array.prototype.join.call(arguments); } f('a', 'b')"),
+             std::string("a,b,c"));
+    CHECK_EQ(run("function f() { arguments.length = 5; return arguments.length + ',' + (3 in arguments); } f(1)"), std::string("5,false"));
+    CHECK_EQ(run("function f() { var d = Object.getOwnPropertyDescriptor(arguments, 'length'); return [d.writable, d.enumerable, d.configurable].join(); } f()"),
+             std::string("true,false,true"));
+    CHECK_EQ(run("function f() { delete arguments.length; return ('length' in arguments) + ',' + Object.prototype.toString.call(arguments); } f(1)"),
+             std::string("false,[object Arguments]"));
+    CHECK_EQ(run("function f() { Object.defineProperty(arguments, 'length', {value: 7}); return [arguments.length, arguments[1], [].slice.call(arguments).length].join(); } f(1, 2)"),
+             std::string("7,2,7"));
+    CHECK_EQ(num("var s = 0; for (var i = 0; i < 3000; i++) s += (function (x, y) { if (i % 3 == 0) arguments.length = 1; arguments[5] = i; return arguments.length + x; })(i, 2); s"),
+             4503500.0);
+}
+
 TEST(sloppyArgumentsMapTheirParameters)
 {
     if (!otherCore())
         return;  // (the dynamic engine's arguments objects map nothing)
+    // A closure left to compile later (a lazy stub) reads and stores the parameter through the object too.
+    CHECK_EQ(run("function f(a) { var g = function () { a = a + 'x'; return arguments.length + a; }; arguments[0] = 'w'; return g() + arguments[0]; } f(1)"),
+             std::string("0wxwx"));
+    CHECK_EQ(run("function f(a) { return function (b) { return function () { return a + b; }; }; } f(1)(2)()"), std::string("3"));
+    CHECK_EQ(run("function f(a) { arguments[0] = 4; return function (b) { arguments[0] = 5; return function () { return a + b; }; }; } f(1)(2)()"),
+             std::string("9"));
     CHECK_EQ(num("function f(a) { arguments[0] = 9; return a; } f(1)"), 9.0);
     CHECK_EQ(num("function f(a) { a = 5; return arguments[0]; } f(1)"), 5.0);
     // Past the arguments given, a parameter maps nothing.

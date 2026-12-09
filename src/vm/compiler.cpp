@@ -5059,11 +5059,25 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
         return nullptr;
     std::vector<UpvalDesc> descs;
     auto info = std::make_unique<LazyInfo>();
-    for (std::u16string_view view : names) {
+    const String* margs = nullptr;  // the arguments object of the mapped parameters it captures, if any
+    std::vector<std::u16string_view> all(names.begin(), names.end());
+    for (std::size_t k = 0; k < all.size(); ++k) {
+        const std::u16string_view view = all[k];
         const String key(view.data(), view.size());
         const Ref r = resolve(key);
         if (r.kind == Ref::Global)
             continue;
+        if (r.mapIndex >= 0) {
+            // The function reads and stores the parameter through the object: it captures the object's variable too.
+            if (margs && *margs != *r.margs)
+                return nullptr;  // two functions' mapped parameters: compiled at once
+            if (!margs) {
+                margs = r.margs;
+                all.emplace_back(margs->data(), margs->size());
+            }
+            info->upvalMapIndex.resize(info->upvalNames.size() + 1, -1);
+            info->upvalMapIndex.back() = r.mapIndex;
+        }
         UpvalDesc d;
         if (r.kind == Ref::Local) {
             if (!r.binding->boxed)
@@ -5084,6 +5098,10 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
     }
     if (!info->upvalImports.empty())
         info->upvalImports.resize(info->upvalNames.size());
+    if (margs) {
+        info->upvalMapIndex.resize(info->upvalNames.size(), -1);
+        info->margsName.assign(margs->data(), margs->size());
+    }
     info->line = n.line;
     info->isDeclaration = !n.namedExpr && !n.text.empty();
     info->isArrow = n.kind == NK::ArrowExpr;
@@ -5116,8 +5134,12 @@ void Compiler::resume(const Node& n, CodeBlock* stub)
         b.initialized = false;
         if (i < info.upvalImports.size() && !info.upvalImports[i].empty())
             b.importName = String(info.upvalImports[i].data(), info.upvalImports[i].size());
+        if (i < info.upvalMapIndex.size())
+            b.mapIndex = info.upvalMapIndex[i];
         outer.scopes.back().bindings.push_back(b);
     }
+    if (!info.margsName.empty())
+        outer.margsName = String(info.margsName.data(), info.margsName.size());
     fn_ = &outer;
     const std::size_t upvals = stub->upvals.size();
     for (;;) {

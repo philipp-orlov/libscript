@@ -53,6 +53,9 @@ enum class ObjClass : std::uint8_t
     Global,
     Native,
     RegExpCell,  ///< a RegExp whose state is in its cell (`JSObject::embeddedState`); a subclass instance is `RegExp`
+    /// An `Arguments` object whose `length` was written or that was given an index at or past it (`slowArguments`):
+    /// a `JSArray` cell with no elements, every index and `length` an ordinary property kept by name.
+    SlowArguments,
     /// An `Array` by what `JSObject::cls` says, whose elements are stored for what they are (`JSArray`): int32s (or
     /// holes) only, and doubles (or holes) only, unboxed. Only the header's byte tells them from an `Array`: `Array` with
     /// a bit above `kClassMask`.

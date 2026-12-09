@@ -603,6 +603,11 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict = true);
 bool defineOwn(VM& vm, JSObject* object, Key key, JSValue value, std::uint8_t attrs);
 /// Move the element at `index` of an array to a property of its own (by name, behind a hole), so that its attributes can change.
 bool demoteIndexElement(VM& vm, JSArray* a, std::uint32_t index, Key key);
+/// An arguments object's `length` is an ordinary property, and an index at or past it does not move it: before either
+/// is written, `a` becomes `SlowArguments`, its elements and `length` properties kept by name. False when frozen.
+bool slowArguments(VM& vm, JSArray* a);
+/// Whether a write of `key` to the `Arguments` object `a` needs `slowArguments` first.
+bool argumentsWriteGoesSlow(VM& vm, const JSArray* a, Key key) noexcept;
 bool defineAccessor(VM& vm, JSObject* object, Key key, JSValue getter, JSValue setter, std::uint8_t attrs);
 /// The canonical array index a property name spells, if it does.
 bool arrayIndexOf(Key key, std::uint32_t* index) noexcept;

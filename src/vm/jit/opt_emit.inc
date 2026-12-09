@@ -1692,7 +1692,7 @@ void Baseline::emitOpt(std::uint32_t i)
         return;
     }
     if (directCalls_.count(i)) {
-        if (borrowInfo_ && directCalls_.at(i).code == code_) {
+        if (borrowInfo_ && directCalls_.at(i).code == code_ && !directCalls_.at(i).more[0]) {
             // A call of itself that comes back here ran nothing else (`scriptVmBorrowGate`) and changed no object it did
             // not make: what is known of this frame's registers below the callee's holds.
             const Ins& ci = code_->code[i];
@@ -2161,14 +2161,16 @@ void Baseline::findPlainRegs()
             bool keep = false;
             auto dc = directCalls_.find(i);
             if (dc != directCalls_.end()) {
-                const CodeBlock* C = dc->second.code;
-                keep = true;
-                for (std::uint32_t j = 0; j < C->code.size() && keep; j = opt::nextOf(*C, j)) {
-                    const opt::Effects ce = opt::effectsOf(*C, j);
-                    keep = ce.ok;
-                    for (std::uint16_t w : ce.wr)
-                        keep = keep && w > C->nparams;
-                }
+                keep = dc->second.all([](const CodeBlock* C) {
+                    bool k = true;
+                    for (std::uint32_t j = 0; j < C->code.size() && k; j = opt::nextOf(*C, j)) {
+                        const opt::Effects ce = opt::effectsOf(*C, j);
+                        k = ce.ok;
+                        for (std::uint16_t w : ce.wr)
+                            k = k && w > C->nparams;
+                    }
+                    return k;
+                });
                 for (unsigned r = in.b + 1u; r <= in.b + 1u + in.c && keep; ++r)
                     keep = regDeadAfter(i, r);
             }
@@ -2461,14 +2463,16 @@ void Baseline::findCells()
                         s[e.wr[k]] = !(constant || fromPlain);
                 bool keepsParams = false;
                 if (auto dc = directCalls_.find(i); dc != directCalls_.end()) {
-                    const CodeBlock* C = dc->second.code;
-                    keepsParams = true;
-                    for (std::uint32_t j = 0; j < C->code.size() && keepsParams; j = opt::nextOf(*C, j)) {
-                        const opt::Effects ce = opt::effectsOf(*C, j);
-                        keepsParams = ce.ok;
-                        for (std::uint16_t w : ce.wr)
-                            keepsParams = keepsParams && w > C->nparams;
-                    }
+                    keepsParams = dc->second.all([](const CodeBlock* C) {
+                        bool k = true;
+                        for (std::uint32_t j = 0; j < C->code.size() && k; j = opt::nextOf(*C, j)) {
+                            const opt::Effects ce = opt::effectsOf(*C, j);
+                            k = ce.ok;
+                            for (std::uint16_t w : ce.wr)
+                                k = k && w > C->nparams;
+                        }
+                        return k;
+                    });
                 }
                 if ((op == Op::Call || op == Op::New || op == Op::CallSpread || op == Op::NewSpread) && !keepsParams)
                     for (unsigned r = in.b + 1u; r <= in.b + 1u + in.c && r < R; ++r)

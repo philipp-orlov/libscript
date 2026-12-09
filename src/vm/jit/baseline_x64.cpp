@@ -3166,6 +3166,19 @@ private:
         /// The callee is whatever the register holds, checked to be a function of `code` (by its uid) at the call: no
         /// global read is skipped, and the long way is the plain call.
         bool byCode = false;
+        /// A site that has called more functions (`byCode`): the codes of the others, compared after `code` (null past
+        /// the last).
+        std::array<CodeBlock*, 3> more{};
+        /// `code` and those of `more`.
+        template <class F> bool all(F f) const
+        {
+            if (!f(code))
+                return false;
+            for (CodeBlock* m : more)
+                if (m && !f(m))
+                    return false;
+            return true;
+        }
     };
     void planCodeCall(std::uint32_t i);
     /// A `JNotCallee` of a block `selfInline` made, whose callee is the global read before the jump to it: the read is

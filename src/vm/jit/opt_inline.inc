@@ -1202,15 +1202,37 @@ void Baseline::planCodeCall(std::uint32_t i)
     const Ins& in = code_->code[i];
     if (i >= code_->callProf.size() || !code_->callProf[i])
         return;
-    CodeBlock* C = vm_.codeByUid(code_->callProf[i]);
     const unsigned argc = in.c;
-    if (!C || (C->inlinedFrom && C != code_) || argc > C->nparams ||
-        (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
-                     CodeBlock::kClassConstructor | CodeBlock::kProgram)))
+    auto takes = [&](CodeBlock* C) {
+        return C && !(C->inlinedFrom && C != code_) && argc <= C->nparams &&
+               !(C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs |
+                             CodeBlock::kArgCount | CodeBlock::kClassConstructor | CodeBlock::kProgram));
+    };
+    // A site that has called up to four functions: each by its code, compared in turn.
+    std::array<CodeBlock*, 4> seen{};
+    unsigned n = 0;
+    if (i < code_->callTargetAt.size() && code_->callTargetAt[i]) {
+        const CodeBlock::CallTargets& t = code_->callTargets[code_->callTargetAt[i] - 1];
+        if (t.uid[1]) {
+            if (t.more)
+                return;
+            for (std::uint64_t u : t.uid)
+                if (u) {
+                    seen[n] = vm_.codeByUid(u);
+                    if (!takes(seen[n]))
+                        return;
+                    ++n;
+                }
+        }
+    }
+    CodeBlock* C = n ? seen[0] : vm_.codeByUid(code_->callProf[i]);
+    if (!takes(C))
         return;
-    if (inlineCall(i, true))
+    if (n < 2 && inlineCall(i, true))
         return;
     directCalls_[i] = DirectCall{JSValue::raw(0), C, 0, false, 0, false, true};
+    for (unsigned k = 1; k < n; ++k)
+        directCalls_[i].more[k - 1] = seen[k];
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("T2INL"))
         std::fprintf(stderr, "code call @%u of %s\n", i, codeName(C).c_str());
@@ -1342,7 +1364,8 @@ void Baseline::planFnBorrows()
         if ((in.opcode() == Op::Call || in.opcode() == Op::New) && !(in.opcode() == Op::Call && fallbackOf(j))) {
             unsigned calleeRegs = code_->nregs + 1u;  // unknown: all the way up
             if (auto dc = directCalls_.find(j); dc != directCalls_.end()) {
-                calleeRegs = dc->second.code->nregs;
+                calleeRegs = 0;
+                dc->second.all([&](const CodeBlock* C) { calleeRegs = std::max(calleeRegs, C->nregs); return true; });
             } else if (in.opcode() == Op::New && newInline_.count(j)) {
                 JSValue k = constantBefore(j, in.b);
                 if (!isFunction(k))
@@ -1360,7 +1383,7 @@ void Baseline::planFnBorrows()
                 bad[r] = 1;
             if (auto dc = directCalls_.find(j); dc != directCalls_.end()) {
                 const CodeBlock* C = dc->second.code;
-                if (C != code_ || unsigned(in.c) > C->nparams)
+                if (C != code_ || dc->second.more[0] || unsigned(in.c) > C->nparams)
                     return;  // arguments past the parameters are the callee's to let go of
                 gated_ = true;
             }
@@ -1647,7 +1670,7 @@ void Baseline::emitDirectCall(std::uint32_t i)
     sideDoor();
     const Ins& in = code_->code[i];
     const DirectCall& dc = directCalls_.at(i);
-    CodeBlock* C = dc.code;
+    CodeBlock* C0 = dc.code;
     const unsigned base = in.b, argc = in.c;
     materializeReads(i);
     savePool(i);
@@ -1655,27 +1678,43 @@ void Baseline::emitDirectCall(std::uint32_t i)
     Label& done = coldLabels_.emplace_back();
     throws_.emplace_back(i, Label{});
     Label& exc = throws_.back().second;
-    const bool borrowing = borrowInfo_ && C == code_;
+    const bool borrowing = borrowInfo_ && C0 == code_ && !dc.more[0];
     Label& retry = coldLabels_.emplace_back();
     Label& tickStub = coldLabels_.emplace_back();
     Label& fillStub = coldLabels_.emplace_back();
     a_.bind(retry);
+    std::array<Label, 4> targets;
+    Label called;
     if (dc.byCode) {
         // The register holds a function of that code (compared by uid: a block that died leaves no stale match).
         a_.mov(RAX, R(base));
         needObject(RAX, slowPath);
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
         a_.jcc(CNE, slowPath);
-        if (C == code_) {
+        if (dc.more[0]) {
+            // One of the functions the site has called: by its code's uid, to the frame pushed for that code.
+            a_.mov(RCX, mem(RAX, kFnCode));
+            a_.test(RCX, RCX);
+            a_.jcc(CE, slowPath);
+            a_.mov(RDX, mem(RCX, kCbUid));
+            unsigned k = 0;
+            dc.all([&](CodeBlock* T) {
+                a_.movImm(RDI, T->uid);
+                a_.cmp(RDX, RDI);
+                a_.jcc(CE, targets[k++]);
+                return true;
+            });
+            a_.jmp(slowPath);
+        } else if (C0 == code_) {
             // This code's own block, which lives while this code runs: its address is no stale match.
-            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(C));
+            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(C0));
             a_.cmp(RCX, mem(RAX, kFnCode));
             a_.jcc(CNE, slowPath);
         } else {
             a_.mov(RCX, mem(RAX, kFnCode));
             a_.test(RCX, RCX);
             a_.jcc(CE, slowPath);
-            a_.movImm(RDX, C->uid);
+            a_.movImm(RDX, C0->uid);
             a_.cmp(RDX, mem(RCX, kCbUid));
             a_.jcc(CNE, slowPath);
         }
@@ -1689,103 +1728,118 @@ void Baseline::emitDirectCall(std::uint32_t i)
         a_.cmp(RAX, mem(RDX, 0));
         a_.jcc(CNE, slowPath);
     }
-    // Its baseline code (which goes when cold, `VM::dropColdCode`), room for its frame (stack, initialised stack, a
-    // frame, native stack) and a tick. Code that holds registers without a count calls itself, while it is the entry.
-    if (!dc.byCode)
-        a_.movImm(RCX, reinterpret_cast<std::uint64_t>(C));
-    if (borrowing) {
-        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&borrowInfo_->retired));
-        a_.cmpI8(mem(RDX, 0), 0);
-        a_.jcc(CNE, slowPath);
-    } else {
-        a_.mov(RDX, mem(RCX, kCbTier1));
-        a_.test(RDX, RDX);
-        a_.jcc(CE, slowPath);
-        a_.movI8(mem(RCX, kCbAge), 0);
-    }
-    a_.lea(R9, R(base + 1));
-    // The frame and one past it filled: the stack is never filled closer than 8 to its end (`VM::fillStack`).
-    a_.lea(R10, mem(R9, std::int32_t(8 * C->nregs + 8)));
-    a_.alu(7, R10, mem(R12, kVmStackInit));
-    a_.jcc(CA, borrowing ? fillStub : slowPath);
-    // The new frame follows this one (the top one): its index from the address, so nothing waits on the count's last
-    // store.
-    a_.lea(R11, mem(R13, std::int32_t(sizeof(Frame))));
-    a_.alu(7, R11, mem(R12, kVmFrameLimit));
-    a_.jcc(CAE, slowPath);
-    a_.alu(7, RSP, mem(R12, kVmStackFloor));
-    a_.jcc(CB, slowPath);
-    if (Asm::kPatchesPoll && !*vm_.interruptSet && !borrowing) {
-        // The host has no interrupt handler: the call counts nothing down (a read-modify-write of one word on each call,
-        // which the next call waits for). When the host sets one, a jump to the long way, which counts, is written over
-        // the instruction that comes next (`VM::interruptArmed`).
-        pollSites_.emplace_back(a_.patchSite(), &slowPath);
-    } else {
-        a_.cmpI32(mem(R12, kVmTicks), 1);
-        // The interrupt check runs no script: code that holds registers without a count stays (the long way may not).
-        a_.jcc(CBE, borrowing ? tickStub : slowPath);
-        a_.dec32(mem(R12, kVmTicks));
-    }
-    // Caller registers the callee's frame covers past the arguments: plain values are overwritten, a cell goes the long way.
-    const unsigned window = code_->nregs > base + 1 ? code_->nregs - (base + 1) : 0;
-    if (def_)
-        for (unsigned r = 1 + argc; r <= C->nparams; ++r)
-            a_.mov(mem(R9, std::int32_t(8 * r)), std::int32_t(kUndefined));
-    for (unsigned r = 1 + argc; !def_ && r < window && r < C->nregs; ++r) {
-        const unsigned reg = base + 1 + r;
-        if (!dirtyIn_.empty() && !(dirtyIn_[i][reg / 64] >> (reg % 64) & 1))
-            continue;  // no way here wrote it: undefined still
-        if (!windowPlain(i, reg)) {
-            a_.mov(RDI, mem(R9, std::int32_t(8 * r)));
-            a_.test(RDI, R15);
+    // The frame of a function of code `C` pushed and the call made, rax the callee.
+    auto push = [&](CodeBlock* C) {
+        // Its baseline code (which goes when cold, `VM::dropColdCode`), room for its frame (stack, initialised stack, a
+        // frame, native stack) and a tick. Code that holds registers without a count calls itself, while it is the entry.
+        if (!dc.byCode)
+            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(C));
+        if (borrowing) {
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&borrowInfo_->retired));
+            a_.cmpI8(mem(RDX, 0), 0);
+            a_.jcc(CNE, slowPath);
+        } else {
+            a_.mov(RDX, mem(RCX, kCbTier1));
+            a_.test(RDX, RDX);
             a_.jcc(CE, slowPath);
+            a_.movI8(mem(RCX, kCbAge), 0);
         }
-        a_.mov(mem(R9, std::int32_t(8 * r)), std::int32_t(kUndefined));
-    }
-    if (!dc.thisSkipped && !(C->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis))) {
-        // No `this`: the global object; a primitive one: the long way, which makes an object of it.
-        Label thisOk, someThis;
-        a_.mov(RDI, R(base + 1));
-        a_.aluI(4, RDI, -9);
-        a_.cmpI(RDI, std::int32_t(kNull));
-        a_.jcc(CNE, someThis);
-        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(vm_.global));
-        if (!def_)
-            a_.inc32(mem(RDI, kHdrRc));
-        a_.mov(R(base + 1), RDI);
-        a_.jmp(thisOk);
-        a_.bind(someThis);
-        a_.mov(RDI, R(base + 1));
-        needObject(RDI, slowPath);
-        a_.bind(thisOk);
-    }
-    a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
-    a_.mov(mem(R13, kFramePc), RDI);
-    static_assert(sizeof(Frame) == 64, "a frame is found by a shift");
-    a_.lea(RDI, mem(R11, std::int32_t(sizeof(Frame))));
-    a_.mov(mem(R12, kVmFrameTop), RDI);
-    a_.mov(mem(R11, kFrameCode), RCX);
-    a_.mov(mem(R11, kFrameFn), RAX);
-    a_.mov(mem(R11, kFramePc), 0);
-    a_.mov(mem(R11, kFrameR), R9);
-    a_.movImm(RDI, (std::uint64_t(argc) << 32) | (std::uint64_t(borrowing ? Frame::kArgsBorrowed : 0) << 16) | in.a);
-    a_.mov(mem(R11, kFrameRetDst), RDI);
-    a_.mov(mem(R11, kFrameEntry - 1), std::int32_t(0x100));
-    // A callee that never reads `new.target` (nor calls `super`) and is no generator never looks at either.
-    bool reads = (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) != 0;
-    for (const Ins& ci : C->code)
-        reads = reads || ci.opcode() == Op::NewTarget || ci.opcode() == Op::SetNewTarget || ci.opcode() == Op::SuperCall;
-    if (reads) {
-        a_.mov(mem(R11, kFrameNewTarget), std::int32_t(kUndefined));
-        a_.mov(mem(R11, kFrameGen), std::int32_t(kUndefined));
-    }
-    a_.mov(RSI, R11);
-    a_.mov(RDI, R9);
-    if (borrowing) {
-        a_.call(selfEntry_);
+        a_.lea(R9, R(base + 1));
+        // The frame and one past it filled: the stack is never filled closer than 8 to its end (`VM::fillStack`).
+        a_.lea(R10, mem(R9, std::int32_t(8 * C->nregs + 8)));
+        a_.alu(7, R10, mem(R12, kVmStackInit));
+        a_.jcc(CA, borrowing ? fillStub : slowPath);
+        // The new frame follows this one (the top one): its index from the address, so nothing waits on the count's last
+        // store.
+        a_.lea(R11, mem(R13, std::int32_t(sizeof(Frame))));
+        a_.alu(7, R11, mem(R12, kVmFrameLimit));
+        a_.jcc(CAE, slowPath);
+        a_.alu(7, RSP, mem(R12, kVmStackFloor));
+        a_.jcc(CB, slowPath);
+        if (Asm::kPatchesPoll && !*vm_.interruptSet && !borrowing) {
+            // The host has no interrupt handler: the call counts nothing down (a read-modify-write of one word on each call,
+            // which the next call waits for). When the host sets one, a jump to the long way, which counts, is written over
+            // the instruction that comes next (`VM::interruptArmed`).
+            pollSites_.emplace_back(a_.patchSite(), &slowPath);
+        } else {
+            a_.cmpI32(mem(R12, kVmTicks), 1);
+            // The interrupt check runs no script: code that holds registers without a count stays (the long way may not).
+            a_.jcc(CBE, borrowing ? tickStub : slowPath);
+            a_.dec32(mem(R12, kVmTicks));
+        }
+        // Caller registers the callee's frame covers past the arguments: plain values are overwritten, a cell goes the long way.
+        const unsigned window = code_->nregs > base + 1 ? code_->nregs - (base + 1) : 0;
+        if (def_)
+            for (unsigned r = 1 + argc; r <= C->nparams; ++r)
+                a_.mov(mem(R9, std::int32_t(8 * r)), std::int32_t(kUndefined));
+        for (unsigned r = 1 + argc; !def_ && r < window && r < C->nregs; ++r) {
+            const unsigned reg = base + 1 + r;
+            if (!dirtyIn_.empty() && !(dirtyIn_[i][reg / 64] >> (reg % 64) & 1))
+                continue;  // no way here wrote it: undefined still
+            if (!windowPlain(i, reg)) {
+                a_.mov(RDI, mem(R9, std::int32_t(8 * r)));
+                a_.test(RDI, R15);
+                a_.jcc(CE, slowPath);
+            }
+            a_.mov(mem(R9, std::int32_t(8 * r)), std::int32_t(kUndefined));
+        }
+        if (!dc.thisSkipped && !(C->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis))) {
+            // No `this`: the global object; a primitive one: the long way, which makes an object of it.
+            Label thisOk, someThis;
+            a_.mov(RDI, R(base + 1));
+            a_.aluI(4, RDI, -9);
+            a_.cmpI(RDI, std::int32_t(kNull));
+            a_.jcc(CNE, someThis);
+            a_.movImm(RDI, reinterpret_cast<std::uint64_t>(vm_.global));
+            if (!def_)
+                a_.inc32(mem(RDI, kHdrRc));
+            a_.mov(R(base + 1), RDI);
+            a_.jmp(thisOk);
+            a_.bind(someThis);
+            a_.mov(RDI, R(base + 1));
+            needObject(RDI, slowPath);
+            a_.bind(thisOk);
+        }
+        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
+        a_.mov(mem(R13, kFramePc), RDI);
+        static_assert(sizeof(Frame) == 64, "a frame is found by a shift");
+        a_.lea(RDI, mem(R11, std::int32_t(sizeof(Frame))));
+        a_.mov(mem(R12, kVmFrameTop), RDI);
+        a_.mov(mem(R11, kFrameCode), RCX);
+        a_.mov(mem(R11, kFrameFn), RAX);
+        a_.mov(mem(R11, kFramePc), 0);
+        a_.mov(mem(R11, kFrameR), R9);
+        a_.movImm(RDI, (std::uint64_t(argc) << 32) | (std::uint64_t(borrowing ? Frame::kArgsBorrowed : 0) << 16) | in.a);
+        a_.mov(mem(R11, kFrameRetDst), RDI);
+        a_.mov(mem(R11, kFrameEntry - 1), std::int32_t(0x100));
+        // A callee that never reads `new.target` (nor calls `super`) and is no generator never looks at either.
+        bool reads = (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) != 0;
+        for (const Ins& ci : C->code)
+            reads = reads || ci.opcode() == Op::NewTarget || ci.opcode() == Op::SetNewTarget || ci.opcode() == Op::SuperCall;
+        if (reads) {
+            a_.mov(mem(R11, kFrameNewTarget), std::int32_t(kUndefined));
+            a_.mov(mem(R11, kFrameGen), std::int32_t(kUndefined));
+        }
+        a_.mov(RSI, R11);
+        a_.mov(RDI, R9);
+        if (borrowing) {
+            a_.call(selfEntry_);
+        } else {
+            a_.mov(RDX, mem(RDX, kTierEntry));
+            a_.callReg(RDX);
+        }
+    };
+    if (dc.more[0]) {
+        unsigned k = 0;
+        dc.all([&](CodeBlock* T) {
+            a_.bind(targets[k++]);
+            push(T);
+            a_.jmp(called);
+            return true;
+        });
+        a_.bind(called);
     } else {
-        a_.mov(RDX, mem(RDX, kTierEntry));
-        a_.callReg(RDX);
+        push(C0);
     }
     a_.test(RAX, RAX);
     a_.jcc(CE, exc);

@@ -958,13 +958,38 @@ void Baseline::ssaGetterGuards(const LoopGuards& lg, Label& bad)
 {
     for (const auto& [v, i] : lg.getters) {
         loadValue(v, RAX);
-        getterTest(RAX, i, bad);
+        if (code_->code[i].opcode() == Op::JNotArgs)
+            argsListTest(RAX, code_->code[i].b, bad);
+        else
+            getterTest(RAX, i, bad);
     }
 }
 
 /// The instructions only the miss path of the `JNotGetter` at `i` runs, as [from, to): from the end of the getter's body run
 /// in place (code never reached, then the second way out of the test) to where the body jumps past it, entered from nowhere
 /// else. False when the code is not of that form.
+/// Whether block `p` ends in a `JNotCode` whose test is known to pass when the code is made (a constant function of that
+/// code: `ssaEmit` makes no test of it), so that its second way is never taken.
+bool Baseline::ssaSureCodeTest(std::uint32_t p) const
+{
+    const ssa::Graph& g = *ssa_;
+    if (p >= g.blocks.size() || !g.blocks[p].reached)
+        return false;
+    const std::uint32_t i = g.blocks[p].last;
+    if (i >= n_ || code_->code[i].opcode() != Op::JNotCode)
+        return false;
+    const Ins& in = code_->code[i];
+    const JSValue want = code_->consts[in.b];
+    const std::uint32_t vf = ssaValueBefore(i, in.a);
+    if (vf == ssa::kNone || !sval_[vf].isConst)
+        return false;
+    const JSValue kf = JSValue::raw(sval_[vf].bits);
+    if (!want.isInt32())
+        return kf.bits == want.bits;
+    CodeBlock* callee = vm_.codeByUid(std::uint64_t(want.asInt32()));
+    return callee && isFunction(kf) && static_cast<JSFunction*>(asObject(kf))->code == callee;
+}
+
 bool Baseline::ssaGetterMiss(std::uint32_t i, std::uint32_t& from, std::uint32_t& to) const
 {
     const ssa::Graph& g = *ssa_;
@@ -972,8 +997,12 @@ bool Baseline::ssaGetterMiss(std::uint32_t i, std::uint32_t& from, std::uint32_t
     if (b == ssa::kNone || g.blocks[b].last != i || g.blocks[b].succs.size() != 2)
         return false;
     const ssa::Block& miss = g.blocks[g.blocks[b].succs[1]];
-    if (miss.start <= i || miss.preds.size() != 1)
+    if (miss.start <= i)
         return false;
+    // (Its only way in is the test's, or a callee test before it that never fails: a spread call run in place.)
+    for (std::uint32_t p : miss.preds)
+        if (p != b && !ssaSureCodeTest(p))
+            return false;
     // The last block run before it (only code never reached between them) ends with the body's jump past it.
     std::uint32_t body = ssa::kNone;
     for (std::uint32_t q = 0; q < g.blocks.size(); ++q) {
@@ -996,7 +1025,7 @@ bool Baseline::ssaGetterMiss(std::uint32_t i, std::uint32_t& from, std::uint32_t
         if (qb.loopHeader)
             return false;
         for (std::uint32_t p : qb.preds)
-            if (p != b && (g.blocks[p].start < miss.start || g.blocks[p].start >= join))
+            if (p != b && (g.blocks[p].start < miss.start || g.blocks[p].start >= join) && !ssaSureCodeTest(p))
                 return false;
     }
     from = g.blocks[body].end;  // (with the code never reached before it)
@@ -1037,6 +1066,11 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h) const
         case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI:
         case Op::JStrictNeI: case Op::JStrictEqI:
         case Op::JNotGetter:  // (a test; the getter's body run in place is looked at as the loop's own code)
+        case Op::JNotArgs:    // (likewise the list test of a call run in place)
+            break;
+        case Op::JNotCode:    // (a callee test that never fails: no other way leaves here)
+            if (i >= ssa_->blockOf.size() || ssa_->blocks[ssa_->blockOf[i]].last != i || !ssaSureCodeTest(ssa_->blockOf[i]))
+                return false;
             break;
         default:
             return false;
@@ -3023,8 +3057,10 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         Label away;
         Label& no = exits ? ssaExit(i) : direct ? blockLabel_[bl.succs[1]] : away;
         if (op == Op::JNotArgs) {
-            loadValue(name_[in.a], RAX);
-            argsListTest(RAX, in.b, no);
+            if (!getterKnown_[i]) {  // (else tested on the way into the loop)
+                loadValue(name_[in.a], RAX);
+                argsListTest(RAX, in.b, no);
+            }
         } else if (!(op == Op::JNotGetter && getterKnown_[i])) {  // (else tested on the way into the loop)
             loadValue(name_[in.a], RAX);
             getterTest(RAX, i, no);
@@ -7962,15 +7998,27 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             for (std::uint32_t i = hb.start; i < hb.loopEnd; i = opt::nextOf(*code_, i)) {
                 const Ins& in = code_->code[i];
                 std::uint32_t from, to;
-                if (in.opcode() != Op::JNotGetter || !ssaGetterMiss(i, from, to) || to > hb.loopEnd)
+                // (And the list test of a spread call or `apply` run in place, of a list the loop does not replace: no
+                // shape changes there, and nothing that sets an element or a length either.)
+                if ((in.opcode() != Op::JNotGetter && in.opcode() != Op::JNotArgs) || !ssaGetterMiss(i, from, to) || to > hb.loopEnd)
                     continue;
                 if (getterKnown_[i]) {
                     lg.miss.emplace_back(from, to);
                     continue;
                 }
-                const std::uint32_t v = hb.nameIn[in.a];
-                if (v == ssa::kNone || ssa::bitTest(g.loopWrites[h], in.a) || sval_[v].isConst || !getterEntry(i))
+                std::uint32_t v = hb.nameIn[in.a];
+                if (in.opcode() == Op::JNotArgs) {
+                    // (The list is mostly a copy made for the call, of a register the loop does not write.)
+                    const std::uint32_t at = ssaValueBefore(i, in.a);
+                    v = ssa::kNone;
+                    for (unsigned r = 0; r < code_->nregs && at != ssa::kNone && v == ssa::kNone; ++r)
+                        if (hb.nameIn[r] == at && !ssa::bitTest(g.loopWrites[h], r))
+                            v = at;
+                    if (v == ssa::kNone || sval_[v].isConst || !vm_.arrayRootShape)
+                        continue;
+                } else if (v == ssa::kNone || ssa::bitTest(g.loopWrites[h], in.a) || sval_[v].isConst || !getterEntry(i)) {
                     continue;
+                }
                 found.emplace_back(v, i);
                 lg.miss.emplace_back(from, to);
             }
@@ -7985,7 +8033,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                     lg.miss.resize(had);
                     for (std::uint32_t i = hb.start; i < hb.loopEnd; i = opt::nextOf(*code_, i)) {
                         std::uint32_t from, to;
-                        if (code_->code[i].opcode() == Op::JNotGetter && getterKnown_[i] && ssaGetterMiss(i, from, to) && to <= hb.loopEnd)
+                        if ((code_->code[i].opcode() == Op::JNotGetter || code_->code[i].opcode() == Op::JNotArgs) && getterKnown_[i] &&
+                            ssaGetterMiss(i, from, to) && to <= hb.loopEnd)
                             lg.miss.emplace_back(from, to);
                     }
                 }

@@ -1075,6 +1075,7 @@ struct VM : EngineRuntime
         static constexpr std::size_t kChain = 4;
         std::uint32_t shapes[kChain] = {};
         std::uint32_t depth = 0;
+        bool own = false;  ///< the names are all the object's own: no prototype lists one
         Vec<Key> names;
         /// An array of the names (counted), which every `for...in` over such an object reads while arrays are iterated
         /// by index (no program sees it then); undefined until one is made.

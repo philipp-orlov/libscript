@@ -134,7 +134,9 @@ OP(New, "RRN")
 OP(Ret, "R--")
 OP(Throw, "R--")
 OP(ThrowError, "NK-")
-OP(KeysOf, "RR-")
+// KeysOf a b c: the keys `for (k in b)` visits, an array, into a; b again into c, and into c+1 b's shape id while every
+// key is b's own (no prototype lists one), else undefined (`ForInHas`).
+OP(KeysOf, "RRR")
 OP(IterInit, "RR-")
 OP(IterNext, "RRN")
 OP(Yield, "RR-")
@@ -232,3 +234,7 @@ OP(ArgMap, "RN-")
 OP(ArgLoad, "RRN")
 // ArgStore a b c: parameter b stored with c (already in its own place): the element too while it is mapped.
 OP(ArgStore, "RNR")
+// ForInHas a b ->next: the key in a, of the object in b that a `for...in` started on, is skipped (to next) when that object
+// no longer has it: a name deleted before it is visited is not visited. The shape id in b+1 (`KeysOf`) still b's says it
+// has every key it started with.
+OP(ForInHas, "RRJ")

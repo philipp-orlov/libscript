@@ -21,7 +21,7 @@ bool isConditionalJump(Op op)
 {
     switch (op) {
     case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined:
-    case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::IterNextPair: case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
+    case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::IterNextPair: case Op::ForInHas: case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
     case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI:
     case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI: case Op::JStrictEqI:
         return true;
@@ -40,7 +40,7 @@ std::int64_t jumpTarget(const CodeBlock& code, std::uint32_t i)
     case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt: case Op::JNotGe:
     case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI:
     case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI: case Op::JStrictEqI: case Op::JNotCode:
-    case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::IterNextPair:
+    case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::IterNextPair: case Op::ForInHas:
         return std::int64_t(i) + 1 + in.jump16();
     default:
         return -1;
@@ -102,8 +102,14 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     case Op::AddI: case Op::SubI: case Op::MulI: case Op::ModI: case Op::BitAndI: case Op::BitOrI: case Op::BitXorI:
     case Op::ShlI: case Op::ShrI: case Op::UShrI: case Op::Neg: case Op::ToNumber: case Op::ToNumeric: case Op::ToString:
     case Op::Not: case Op::BitNot: case Op::TypeOf: case Op::Inc: case Op::Dec: case Op::GetProp: case Op::DelProp:
-    case Op::KeysOf: case Op::ToKey: case Op::ToConcat:
+    case Op::ToKey: case Op::ToConcat:
         rd(in.b); wr(in.a);
+        break;
+    case Op::KeysOf:
+        rd(in.b); wr(in.a); wr(in.c); wr(in.c + 1u);
+        break;
+    case Op::ForInHas:
+        rd(in.a); rd(in.b); rd(in.b + 1u);
         break;
     case Op::StrCat:
         for (unsigned r = in.b; r < unsigned(in.b) + in.c; ++r)

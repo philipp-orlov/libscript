@@ -5144,6 +5144,38 @@ void Baseline::emit(std::uint32_t i)
         return;
     case Op::NewTarget: helperOp(i, &helperThunk<jitNewTarget>); return;
     case Op::CallSpread: callSpread(i, in); return;
+    case Op::ForInHas: {
+        // The object's shape as `KeysOf` found it: it has every key still. Else the runtime looks (`jitForInHas`).
+        const std::uint32_t target = i + 1 + std::uint32_t(std::int32_t(in.jump16()));
+        Label fall;
+        a_.mov(RCX, R(in.b + 1u));
+        a_.cmpI(RCX, std::int32_t(kUndefined));
+        Label look;
+        a_.jcc(CE, look);
+        a_.mov(RAX, R(in.b));
+        a_.mov32(RAX, mem(RAX, 0));
+        a_.or_(RAX, R14);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CE, fall);
+        a_.bind(look);
+        sideDoor();
+        savePool(i);
+        a_.mov(RDI, R12);
+        a_.movImm(RSI, i);
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&helperThunk<jitForInHas>));
+        a_.callC(RAX);
+        Label stay;
+        a_.aluI32(7, RAX, 1);
+        a_.jcc(CE, stay);
+        a_.aluI32(7, RAX, 2);
+        a_.jcc(CNE, exception(i));
+        restorePool(i);
+        go(i, target);
+        a_.bind(stay);
+        restorePool(i);
+        a_.bind(fall);
+        return;
+    }
     case Op::IterNextPair: {
         // The runtime steps a map's or a set's iterator a pair at a time (`jitIterNextPair`); anything else jumps to the
         // general way, here in compiled code.

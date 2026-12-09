@@ -393,7 +393,7 @@ bool privatePut(VM& vm, JSValue base, JSValue symbol, JSValue value)
     return true;
 }
 
-JSValue forInKeysNow(VM& vm, JSValue value);
+JSValue forInKeysNow(VM& vm, JSValue value, bool* own = nullptr);
 
 /// The shape ids of `o` and its prototypes when all are plain objects in the shape tree, at most `kChain` of them.
 bool forInShapes(VM& vm, JSObject* o, std::uint32_t* ids, std::uint32_t* depth)
@@ -409,12 +409,14 @@ bool forInShapes(VM& vm, JSObject* o, std::uint32_t* ids, std::uint32_t* depth)
 }
 
 /// `forInKeys` when the entry for the object's shape does not answer with the array it keeps.
-[[gnu::noinline]] JSValue forInKeysSlow(VM& vm, JSValue value, VM::ForInNames& entry, bool hit);
+[[gnu::noinline]] JSValue forInKeysSlow(VM& vm, JSValue value, VM::ForInNames& entry, bool hit, bool* own);
 
 /// The enumerable string keys `for (k in value)` visits: integer-like names in ascending order, then the others in
-/// the order they were added, own properties first and then the prototype chain's, a name once.
-JSValue forInKeys(VM& vm, JSValue value)
+/// the order they were added, own properties first and then the prototype chain's, a name once. `own` is set when they
+/// are all the object's own (a plain object under prototypes with no name to list).
+JSValue forInKeys(VM& vm, JSValue value, bool* own)
 {
+    *own = false;
     if (!isObject(value))
         return forInKeysNow(vm, value);
     VM::ForInNames& entry = vm.forInNames[asObject(value)->h.shape % VM::kForInNames];
@@ -429,18 +431,39 @@ JSValue forInKeys(VM& vm, JSValue value)
     // epoch alone tells.)
     if (hit && !entry.keys.isUndefined() && (vm.arrayIterationEpoch == vm.globalEpoch || arrayIterationIntact(vm, entry.keys))) {
         retain(entry.keys);
+        *own = entry.own;
         return entry.keys;
     }
-    return forInKeysSlow(vm, value, entry, hit);
+    return forInKeysSlow(vm, value, entry, hit, own);
 }
 
-JSValue forInKeysSlow(VM& vm, JSValue value, VM::ForInNames& entry, bool hit)
+/// What `KeysOf` leaves in c+1 for `ForInHas`: the object's shape id while all its keys are its own and that id stays
+/// its shape's for as long as the loop runs (not across a suspension, where shape ids may be made new), else undefined.
+inline JSValue forInMark(const CodeBlock* code, JSValue value, bool own) noexcept
+{
+    if (!own || (code->flags & (CodeBlock::kGenerator | CodeBlock::kAsync)))
+        return JSValue::undefined();
+    return JSValue::int32(std::int32_t(asObject(value)->h.shape));
+}
+
+/// `ForInHas` past its test of the shape: 1 when the object a `for...in` started on still has the key, 0 when not, -1
+/// when the look threw. A primitive's keys are its string's indexes, which stay. A proxy's keys were looked at (their
+/// descriptors) when they were listed: no trap is asked again here, as other engines ask none.
+int forInStill(VM& vm, JSValue value, JSValue key)
+{
+    if (!isObject(value) || proxyOf(asObject(value)))
+        return 1;
+    return bi::objHasProperty(vm, asObject(value), static_cast<Key>(key.asCell()));
+}
+
+JSValue forInKeysSlow(VM& vm, JSValue value, VM::ForInNames& entry, bool hit, bool* own)
 {
     std::uint32_t ids[VM::ForInNames::kChain];
     std::uint32_t depth = 0;
     if (!hit && !forInShapes(vm, asObject(value), ids, &depth))
-        return forInKeysNow(vm, value);
+        return forInKeysNow(vm, value, own);
     if (hit) {
+        *own = entry.own;
         JSArray* result = vm.newArray(vm.protos.array);
         Handle keep = Handle::adopt(toJSValue(result));
         result->reserve(vm, std::uint32_t(entry.names.size()));
@@ -455,9 +478,10 @@ JSValue forInKeysSlow(VM& vm, JSValue value, VM::ForInNames& entry, bool hit)
         }
         return keep.take();
     }
-    const JSValue keys = forInKeysNow(vm, value);
+    const JSValue keys = forInKeysNow(vm, value, own);
     if (keys.isException())
         return keys;
+    entry.own = *own;
     for (Key k : entry.names)
         release(JSValue::cell(k));
     entry.names.clear();
@@ -474,7 +498,7 @@ JSValue forInKeysSlow(VM& vm, JSValue value, VM::ForInNames& entry, bool hit)
     return keys;
 }
 
-JSValue forInKeysNow(VM& vm, JSValue value)
+JSValue forInKeysNow(VM& vm, JSValue value, bool* own)
 {
     JSArray* result = vm.newArray(vm.protos.array);
     Handle keep = Handle::adopt(toJSValue(result));
@@ -587,8 +611,11 @@ JSValue forInKeysNow(VM& vm, JSValue value)
                 else
                     add(e.key);
             }
-            if (clean)
+            if (clean) {
+                if (own)
+                    *own = true;
                 return keep.take();
+            }
             result->resize(vm, 0);
         }
     }
@@ -4196,10 +4223,27 @@ L_ThrowError: {
 // ---- iteration ----
 L_KeysOf: {
     fr->pc = pc;
-    const JSValue keys = forInKeys(vm, R[ins->b]);
+    bool own;
+    const JSValue keys = forInKeys(vm, R[ins->b], &own);
     if (keys.isException())
         FAIL();
     SET(ins->a, keys);
+    COPY(ins->c, R[ins->b]);
+    COPY(ins->c + 1, forInMark(code, R[ins->b], own));
+    NEXT();
+}
+L_ForInHas: {
+    const JSValue mark = R[ins->b + 1];
+    if (mark.isInt32() && asObject(R[ins->b])->h.shape == std::uint32_t(mark.asInt32()))
+        NEXT();
+    fr->pc = pc;
+    if (!code->prof.empty())
+        code->prof[std::size_t(pc - codeStart) - 1] |= opt::kProfFailed;  // not the SSA tier's way here
+    const int r = forInStill(vm, R[ins->b], R[ins->a]);
+    if (r < 0)
+        FAIL();
+    if (r == 0)
+        pc += ins->jump16();
     NEXT();
 }
 L_IterInit: {
@@ -5409,11 +5453,24 @@ int jitSpreadObj(VM& vm, std::uint32_t index)
 int jitKeysOf(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    const JSValue keys = forInKeys(vm, c.R[c.ins->b]);
+    bool own;
+    const JSValue keys = forInKeys(vm, c.R[c.ins->b], &own);
     if (keys.isException())
         return 0;
     setReg(vm, c.R[c.ins->a], keys);
+    copyReg(vm, c.R[c.ins->c], c.R[c.ins->b]);
+    copyReg(vm, c.R[c.ins->c + 1], forInMark(c.code, c.R[c.ins->b], own));
     return 1;
+}
+
+/// `ForInHas` past the test of the shape compiled code makes: 1 to go on with the key, 2 to skip it, 0 on an exception.
+int jitForInHas(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    if (index < c.code->prof.size())
+        c.code->prof[index] |= opt::kProfFailed;  // (as the interpreter notes it)
+    const int r = forInStill(vm, c.R[c.ins->b], c.R[c.ins->a]);
+    return r < 0 ? 0 : r == 0 ? 2 : 1;
 }
 
 int jitArrayPushPop(VM& vm, std::uint32_t index)

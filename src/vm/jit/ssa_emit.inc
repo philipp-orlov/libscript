@@ -980,6 +980,20 @@ void Baseline::ssaStepJump(std::uint32_t b, std::uint32_t i)
         a_.movImm(RAX, std::uint64_t(onTrue ? kStepFall : kStepJump));
         a_.jmp(decided);
         a_.bind(step);
+    } else if (in.opcode() == Op::ForInHas) {
+        // The object's shape as `KeysOf` found it: every key is still there (else the step looks).
+        Label step;
+        a_.mov(RCX, R(in.b + 1u));
+        a_.cmpI(RCX, std::int32_t(kUndefined));
+        a_.jcc(CE, step);
+        a_.mov(RAX, R(in.b));
+        a_.mov32(RAX, mem(RAX, 0));
+        a_.or_(RAX, R14);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, step);
+        a_.movImm(RAX, std::uint64_t(kStepFall));
+        a_.jmp(decided);
+        a_.bind(step);
     }
     callStep(i);
     a_.bind(decided);
@@ -2755,6 +2769,23 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         a_.cmp(RAX, R14);
         a_.jcc(CB, bad);
         ssaCondEdges(b, CAE);
+        return true;
+    }
+    case Op::ForInHas: {
+        // A site whose object has kept its shape (else the runtime marked it, `jitForInHas`): every key is still there.
+        // One that has not leaves for the baseline code, which looks.
+        if (failed)
+            return false;
+        Label& bad = ssaExit(i);
+        loadValue(name_[in.b + 1u], RCX);
+        a_.cmpI(RCX, std::int32_t(kUndefined));
+        a_.jcc(CE, bad);
+        loadValue(name_[in.b], RAX);
+        a_.mov32(RAX, mem(RAX, 0));
+        a_.or_(RAX, R14);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, bad);
+        ssaEdge(b, bl.succs[0], true);
         return true;
     }
     case Op::JNotPromise: case Op::JNotBuiltin:
@@ -6537,7 +6568,7 @@ bool Baseline::ssaNative(std::uint32_t i)
     case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined: case Op::JHole:
     case Op::JNotCode: case Op::JNotCallee: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
         return true;
-    case Op::IterNextPair:
+    case Op::IterNextPair: case Op::ForInHas:
         return !failed;
     case Op::GenStart: case Op::Yield:
         return true;

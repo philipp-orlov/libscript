@@ -4499,13 +4499,16 @@ void Compiler::forInOf(const Node& n, bool isOf)
     const std::uint16_t mark = fn_->top;
     const std::uint16_t src = exprTemp(*n.b);
     const std::uint16_t it = temps(2);
+    std::uint16_t fi = 0;
     if (isOf && n.isAsync) {
         emit(Op::AsyncIterInit, it, src);
     } else if (isOf) {
         emit(Op::IterInit, it, src);
     } else {
+        // (`fi`, `fi + 1`: the object and its shape id, which `ForInHas` reads while the loop runs.)
+        fi = temps(2);
         const std::uint16_t keys = temp();
-        emit(Op::KeysOf, keys, src);
+        emit(Op::KeysOf, keys, src, fi);
         emit(Op::IterInit, it, keys);
         fn_->top--;
     }
@@ -4535,6 +4538,8 @@ void Compiler::forInOf(const Node& n, bool isOf)
         emit(Op::IterNext, v, it, 0);
     }
     emitJump(Op::JHole, v, end);
+    if (!isOf)
+        emitFusedJump(Op::ForInHas, v, fi, top);  // (`top` is a few instructions back: the distance always fits)
     // From here an early way out (`break`, `return`, an exception) closes the iterator.
     TryCtx guard;
     if (isOf) {

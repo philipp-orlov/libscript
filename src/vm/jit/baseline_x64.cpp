@@ -6344,8 +6344,7 @@ void Baseline::strictJump(std::uint32_t i, const Ins& in)
         case Op::LoadFalse: k = std::int64_t(kFalse); break;
         default: break;
         }
-        if (p.opcode() == Op::LoadK && (p.a == in.a) != (p.a == in.b) && code_->consts[p.kIndex()].isCell() &&
-            reinterpret_cast<detail::GCObject*>(code_->consts[p.kIndex()].asCell())->kind == detail::CellKind::String) {
+        if (p.opcode() == Op::LoadK && (p.a == in.a) != (p.a == in.b) && isString(code_->consts[p.kIndex()])) {
             // Against a string constant (interned): the same cell, or a string of other characters, or another kind of
             // value. A string not in the table is compared by the interpreter.
             const JSValue kv = code_->consts[p.kIndex()];

@@ -1399,8 +1399,10 @@ void VM::freeZct() noexcept
         if (own && (c->kind == detail::CellKind::String || c->kind == detail::CellKind::BigInt) && c->rt == &ctx &&
             !c->pinned && c->cellBytes && c->cellBytes <= mem::LocalHeap::kMaxSmall) {
             // (A BigInt holds its limbs in its cell, and nothing else.)
-            const auto* text = static_cast<const StringCell*>(c);
-            if (c->kind == detail::CellKind::BigInt || (!text->interned && !(text->bits & StringCell::kOutOfLine))) {
+            const bool plain = c->kind == detail::CellKind::BigInt ||
+                               (!static_cast<const StringCell*>(c)->interned &&
+                                !(static_cast<const StringCell*>(c)->bits & StringCell::kOutOfLine));
+            if (plain) {
                 ctx.heapBytes -= std::min<std::uint64_t>(ctx.heapBytes, c->gcBytes);
                 if (c->kind == detail::CellKind::String)
                     --ctx.liveStrings;

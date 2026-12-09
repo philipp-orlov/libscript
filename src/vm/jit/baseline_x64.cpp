@@ -7581,12 +7581,13 @@ void Baseline::getElem(std::uint32_t i, const Ins& in)
     deliverInt(i, in.a);
     a_.jmp(done);
     // `arguments`: its elements are values, as an array's; a hole or past the end goes the long way (its prototype is not an
-    // array's). Not noted in the profile: the optimizing tier's array read checks for an array.
+    // array's). Noted, for the optimizing tier's read of it in place.
     a_.bind(args);
     {
         a_.mov32(RCX, RCX);
         a_.alu32(7, RCX, mem(RAX, kArrayLength));
         a_.jcc(CAE, bad);
+        noteElem(i, elemprof::kArguments, RDX);
         a_.mov(RDX, mem(RAX, kArrayElems));
         a_.mov(RAX, mem(RDX, RCX, 8));
         a_.cmpI(RAX, std::int32_t(kHole));

@@ -4540,6 +4540,8 @@ void noteElem(CodeBlock* code, std::uint32_t index, JSValue base)
         if (o->cls() == ObjClass::Array) {
             bit = o->h.cls == std::uint8_t(ObjClass::IntArray) ? elemprof::kIntArray
                   : o->h.cls == std::uint8_t(ObjClass::NumArray) ? elemprof::kNumArray : elemprof::kArray;
+        } else if (o->cls() == ObjClass::Arguments) {
+            bit = elemprof::kArguments;
         } else if (o->cls() == ObjClass::TypedArray) {
             const ElemKind k = static_cast<JSTypedArray*>(o)->kind;
             bit = k == ElemKind::Float64 ? elemprof::kFloat64 : k == ElemKind::Int32 ? elemprof::kInt32

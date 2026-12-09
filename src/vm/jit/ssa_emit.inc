@@ -5400,6 +5400,8 @@ void Baseline::ssaLength(std::uint32_t i)
         Label array;
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
         a_.jcc(CE, array);
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Arguments));
+        a_.jcc(CE, array);  // (its length as the runtime reads it, `hasElems`)
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::IntArray));
         a_.jcc(CB, bad);  // (an array of int32s or of doubles has the classes from there up)
         a_.bind(array);
@@ -6871,7 +6873,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             const int plan = ssaElemPlan(i, op == Op::PutElem, &kind);
             const unsigned r = op == Op::GetElem ? code_->code[i].b : code_->code[i].a;
             const std::uint32_t v = bl.nameIn[r];
-            if (!plan || v == ssa::kNone || ssa::bitTest(g.loopWrites[b], r) || sval_[v].isConst ||
+            if (!plan || plan == 3 || v == ssa::kNone || ssa::bitTest(g.loopWrites[b], r) || sval_[v].isConst ||
                 (plan == 1 && (ssaElemKinds(i) != elemprof::kArray || ssaElemMixed(i))))
                 continue;
             std::vector<std::uint32_t>& list = plan == 1 ? loopGuards_[b].arrays : loopGuards_[b].typed;
@@ -8300,12 +8302,15 @@ void Baseline::ssaRet(std::uint32_t i)
     ssaPlain_.clear();
 }
 
-/// How element instruction `i` is done in place: 1 on a plain array, 2 on a typed array of `kind`, 0 not.
+/// How element instruction `i` is done in place: 1 on a plain array, 2 on a typed array of `kind`, 3 on `arguments` (a
+/// read), 0 not.
 int Baseline::ssaElemPlan(std::uint32_t i, bool put, ElemKind* kind)
 {
     if (ssaOn_ < 2 || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)) || (!put && ssaPrivateSite(i)))
         return 0;
     const std::uint16_t ep = i < code_->elemProf.size() ? code_->elemProf[i] : 0;
+    if (ep == elemprof::kArguments)
+        return put ? 0 : 3;  // an `arguments` object only: read in place
     // Nothing noted: tier 1 reads a plain array in place without a note (only its slow path notes), as tier 2 knows.
     if (!(ep & ~(elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray)))
         return 1;
@@ -8709,6 +8714,34 @@ bool Baseline::ssaGetElem(std::uint32_t i)
     if (!plan)
         return false;
     const std::uint32_t vb = name_[in.b], vi = name_[in.c];
+    if (plan == 3) {
+        // `arguments`: its elements are values; a hole or past the end leaves (its prototype is not an array's).
+        Label& bad = ssaExit(i);
+        const Reg index = ssaIndex(vi, bad);
+        const Reg o = valueReg(vb);
+        needObjV(vb, o, bad);
+        a_.cmpI8(mem(o, kHdrCls), std::uint8_t(ObjClass::Arguments));
+        a_.jcc(CNE, bad);
+        a_.alu32(7, index, mem(o, kArrayLength));  // unsigned: below zero is past the end
+        a_.jcc(CAE, bad);
+        a_.mov(RDX, mem(o, kArrayElems));
+        a_.mov(RAX, ssaIndexed(RDX, index, 8));
+        a_.cmpI(RAX, std::int32_t(kHole));
+        a_.jcc(CE, bad);
+        const std::uint32_t def = ssa_->defBase[i];
+        if (sval_[def].rep == kRepI32) {
+            needInt(RAX, bad);
+            ssaDefI32(i);
+        } else if (sval_[def].rep == kRepF64) {
+            needNumber(RAX, bad);
+            const int x = sval_[def].reg >= 0 ? sval_[def].reg : 0;
+            loadNumber(x, RAX, RDX);
+            ssaDefF64(i, x, true);
+        } else {
+            ssaDef(i, 0);
+        }
+        return true;
+    }
     if (plan == 1 && ssaElemQuiet(i)) {
         // No way to the runtime, so nothing here can run other code: a hole or past the end is undefined where holes are
         // (`plainHoleGuard`); anything else leaves (exit kind 4: the next compile calls the runtime there).

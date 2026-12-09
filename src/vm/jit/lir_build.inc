@@ -103,7 +103,7 @@ void Baseline::lirBuild(const ssa::Graph& g, lir::Func& f)
             const int plan = (put || (op == Op::GetElem && !ssaPrivateSite(i))) && native_[i] && !elim_[i] ? ssaElemPlan(i, put, &kind) : 0;
             const std::uint32_t arr = plan ? nodeOf(put ? in.a : in.b) : lir::kNone;
             const std::uint32_t index = plan ? nodeOf(put ? in.b : in.c) : lir::kNone;
-            if (plan && arr != lir::kNone && index != lir::kNone && (plan == 2 || put || ssaElemQuiet(i))) {
+            if (plan && arr != lir::kNone && index != lir::kNone && (plan == 2 || put || (plan == 1 && ssaElemQuiet(i)))) {
                 // An element access in place: its checks, then the load or the store.
                 const bool typed = plan == 2;
                 const bool checked = typed ? f.nodes[index].op != lir::Op::Const : !put && sval_[def].rep != kRepTagged;

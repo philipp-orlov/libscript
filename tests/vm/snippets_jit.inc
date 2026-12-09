@@ -503,3 +503,5 @@ S("class B { constructor(x) { this.x = x; } } class D extends B { constructor(x,
 // An exit between the read of `Math` and `Math.floor(x)` in a merged copy goes back to the read: a value that died in
 // between (the argument copied into the call's window) is not spilled from a register taken since.
 S("var out = []; function run(a) { var f = function (x, y) { return Math.floor(x); }, v = 0; for (var j = 0; j < 300; j++) v = f(j * 0.25, 3 - j); v = f(NaN, -Infinity); out.push(v); notDefinedAnywhere(); } for (var i = 0; i < 80; i++) { try { run(i); } catch (e) {} } out.join(',');")
+// `arguments` read in place by the optimized code: past the end, a deleted element, a length written.
+S("function f(a, b) { var s = 0; for (var i = 0; i < arguments.length + 1; i++) { var v = arguments[i]; s += v === undefined ? 100 : v; } if (a === 7) { delete arguments[0]; s += arguments[0] === undefined ? 1000 : 0; } if (a === 11) { arguments.length = 1; s += arguments.length; } return s; } var t = 0, out = []; for (var i = 0; i < 20000; i++) { t += f(i % 13, i % 5 == 0 ? 2.5 : 2, 3); if (i % 13 >= 7 && i % 13 <= 11) out.push(t); } out.slice(0, 12).join(',') + ':' + t;")

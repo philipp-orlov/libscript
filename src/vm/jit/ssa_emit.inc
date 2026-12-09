@@ -5699,6 +5699,19 @@ void Baseline::ssaLength(std::uint32_t i)
             return;
         }
     }
+    if (sval_[v].isConst && isObject(JSValue::raw(sval_[v].bits)) && asObject(JSValue::raw(sval_[v].bits))->cls() == ObjClass::Array) {
+        // A constant array: an array it stays (of int32s, doubles or values, its elements where `length` is).
+        a_.mov32(RAX, mem(RAX, kArrayLength));
+        a_.test32(RAX, RAX);
+        a_.jcc(CS, bad);  // past int32
+        if (sval_[ssa_->defBase[i]].rep == kRepI32) {
+            ssaDefI32(i);
+        } else {
+            a_.or_(RAX, R14);
+            ssaDef(i, kVInt | kVNotCell);
+        }
+        return;
+    }
     a_.test(RAX, R15);
     a_.jcc(CNE, bad);  // no cell
     a_.testI8(mem(RAX, 7), 0x80);

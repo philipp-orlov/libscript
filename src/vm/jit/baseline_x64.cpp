@@ -4601,6 +4601,7 @@ private:
     Mem ssaTypedPlace(std::uint32_t i, std::uint32_t vb, std::uint32_t vi, ElemKind kind, Label& bad);
     bool ssaPutElem(std::uint32_t i, const ssa::Bits& liveAfter);
     void ssaNeedArray(std::uint32_t v, Reg r, ObjClass cls, Label& bad);
+    void ssaIn(std::uint32_t i);
     void loadToInt32(std::uint32_t v, Reg dst, Label& bad);
     std::vector<std::vector<std::pair<std::uint32_t, int>>> loopCache_;  ///< per loop header: (value, register)
     std::vector<std::uint32_t> loopLast_;                                ///< per cached loop header: its last block

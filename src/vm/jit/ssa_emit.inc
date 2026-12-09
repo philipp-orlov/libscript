@@ -1797,6 +1797,12 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     ssaGeneric(i, liveAfter[b][k]);
                 }
                 break;
+            case Op::In:
+                if (!native_[i])
+                    ssaGeneric(i, liveAfter[b][k]);
+                else
+                    ssaIn(i);
+                break;
             case Op::CheckInit:
                 if (!native_[i]) {
                     ssaGeneric(i, liveAfter[b][k]);
@@ -7185,6 +7191,8 @@ bool Baseline::ssaNative(std::uint32_t i)
         return true;
     case Op::CheckInit:
         return !failed;
+    case Op::In:  // (an element of an array, `ssaIn`)
+        return !failed;
     case Op::ToNumeric: case Op::Not: case Op::TypeOf:
         return !failed;
     case Op::GetElem: case Op::PutElem: {
@@ -9218,6 +9226,35 @@ void Baseline::ssaNeedArray(std::uint32_t v, Reg r, ObjClass cls, Label& bad)
     a_.cmpI8(mem(r, kHdrCls), std::uint8_t(cls));
     a_.jcc(CNE, bad);
     ssaKnow(v, std::uint8_t(kVObj | fact));
+}
+
+/// `k in a`, made here for an int32 key of an array of values (or of int32s) under its length, at an element that is no
+/// hole: true. Anything else leaves, and the next compile calls the runtime (as a loop over an array tests a hole it read,
+/// `forEach`: then the test is no call that the values the loop keeps in registers must be saved around).
+void Baseline::ssaIn(std::uint32_t i)
+{
+    const Ins& in = code_->code[i];
+    const std::uint32_t vo = name_[in.c], vk = name_[in.b];
+    Label& bad = ssaExit(i);
+    loadValue(vo, RAX);
+    if (!known(vo, kVArray)) {
+        needObjV(vo, RAX, bad);
+        Label ok;
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
+        a_.jcc(CE, ok);
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::IntArray));
+        a_.jcc(CNE, bad);
+        a_.bind(ok);
+    }
+    const Reg x = ssaIndex(vk, bad);
+    a_.alu32(7, x, mem(RAX, kArrayLength));
+    a_.jcc(CAE, bad);
+    a_.mov(RDX, mem(RAX, kArrayElems));
+    a_.mov(RAX, ssaIndexed(RDX, x, 8));
+    a_.cmpI(RAX, std::int32_t(kHole));
+    a_.jcc(CE, bad);
+    a_.movImm(RAX, kTrue);
+    ssaDef(i, std::uint8_t(kVBool | kVNotCell));
 }
 
 /// Value `v` in `r` is a typed array of `kind`, else `bad`.

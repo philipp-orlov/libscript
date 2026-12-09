@@ -4659,6 +4659,8 @@ private:
         /// The `JNotCode`s of the loop that test such a value and leave the code when they fail: tested on the way in
         /// instead (`codeKnown_`).
         std::vector<std::uint32_t> codes;
+        /// The `New`s made in place of a constant constructor in such a loop: their tests made on the way in (`newKnown_`).
+        std::vector<std::uint32_t> news;
         /// In such a loop too: a value the loop does not replace and the `JNotGetter` that tests it (a prototype getter run
         /// in place). The test is made once on the way in (shape, validity, the holder's slot); the site tests nothing
         /// (`getterKnown_`).
@@ -4683,6 +4685,7 @@ private:
     std::vector<std::uint32_t> strLoops_;   ///< the loop headers that have `LoopGuards::strs`
     void ssaHoistedProp(const LoopGuards::Prop& p, Label& bad, bool checkShape);
     std::vector<std::uint8_t> codeKnown_;  ///< per instruction: a `JNotCode` tested on the way into its loop
+    std::vector<std::uint8_t> newKnown_;   ///< per instruction: a `New` tested on the way into its loop
     void ssaCodeIs(std::uint32_t vf, CodeBlock* callee, std::uint64_t uid, Label& no);
     void ssaCodeTest(std::uint32_t j, Label& no);
     std::vector<std::uint8_t> protoKnown_;  ///< per instruction: a String.prototype method read of `LoopGuards::protoSlots`
@@ -4879,6 +4882,7 @@ private:
     };
     bool ssaNewPlan(std::uint32_t i, SsaNew* out);
     bool ssaNew(std::uint32_t i, const ssa::Bits& liveAfter);
+    void ssaNewGuards(std::uint32_t vf, SsaNew& p, Label& bad);
     JSValue ssaNewArrayPlan(std::uint32_t i);
     void ssaNewArray(std::uint32_t i, const ssa::Bits& liveAfter);
     /// `o.#x` (a `GetElem` whose site has found the private name): the name and the shape checked, the slot read.

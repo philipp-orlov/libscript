@@ -681,7 +681,7 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
     const LoopGuards& lg = loopGuards_[to];
     if (lg.ints.empty() && lg.arrays.empty() && lg.typed.empty() && lg.intParams.empty() && lg.globals.empty() &&
         lg.kinds.empty() && lg.shapes.empty() && !lg.epoch && lg.strs.empty() && lg.protoSlots.empty() && lg.getters.empty() &&
-        lg.props.empty())
+        lg.props.empty() && lg.news.empty())
         return;
     const ssa::Block& tb = ssa_->blocks[to];
     const ssa::Bits live = liveBefore_;
@@ -759,6 +759,13 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
         ssaHoistedProp(p, bad, false);
     for (std::uint32_t j : lg.codes)
         ssaCodeTest(j, bad);
+    for (std::uint32_t j : lg.news) {
+        SsaNew np;
+        if (ssaNewPlan(j, &np))
+            ssaNewGuards(ssaValueBefore(j, code_->code[j].b), np, bad);
+        else
+            a_.jmp(bad);
+    }
 }
 
 /// Read once on the way into its loop: own data property `p` of an object of its shape (checked first when `checkShape`),
@@ -1097,6 +1104,8 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h) const
         case Op::JNotLe: case Op::JNotGt: case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JLtI: case Op::JLeI:
         case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI:
         case Op::JStrictNeI: case Op::JStrictEqI:
+        case Op::New:
+        case Op::NewThis:     // (made in place: a new object of its own shape; what an allocation may run is queued as jobs)
         case Op::JNotGetter:  // (a test; the getter's body run in place is looked at as the loop's own code)
         case Op::JNotArgs:    // (likewise the list test of a call run in place)
             break;
@@ -2000,7 +2009,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         // The globals read before the loops this head is in, and what is checked of them.
         for (std::uint32_t h = 1; h <= b; ++h) {
             if (loopGuards_[h].globals.empty() && !loopGuards_[h].epoch && loopGuards_[h].strs.empty() && loopGuards_[h].protoSlots.empty() &&
-                loopGuards_[h].getters.empty() && loopGuards_[h].props.empty())
+                loopGuards_[h].getters.empty() && loopGuards_[h].props.empty() && loopGuards_[h].news.empty())
                 continue;
             std::uint32_t lastB = h;
             for (std::uint32_t q = h + 1; q < nb && g.blocks[q].start < g.blocks[h].loopEnd; ++q)
@@ -2030,6 +2039,13 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 ssaHoistedProp(p, bad, true);
             for (std::uint32_t j : loopGuards_[h].codes)
                 ssaCodeTest(j, bad);
+            for (std::uint32_t j : loopGuards_[h].news) {
+                SsaNew np;
+                if (ssaNewPlan(j, &np))
+                    ssaNewGuards(ssaValueBefore(j, code_->code[j].b), np, bad);
+                else
+                    a_.jmp(bad);
+            }
         }
         // The registers of the loop with a cache this head is in (its own, or one around it).
         for (std::uint32_t h = 1; h <= b; ++h)
@@ -4222,53 +4238,58 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
 
 /// `new` made in place (`ssaNewPlan`): every check before the object is made. When the heap's current block has no
 /// room or a collection is due, the same object is made by the runtime (`scriptVmSsaNewObject`), then filled here.
+/// The tests of a `new` made in place (`ssaNewPlan` gave `p`), of constructor value `vf`: the constructor, its shape, its prototype, the validity
+/// of what its body was read with; to `bad` if one fails.
+void Baseline::ssaNewGuards(std::uint32_t vf, SsaNew& p, Label& bad)
+{
+    holdValue(p.fn);
+    holdValue(p.proto);
+    const SVal& callee = sval_[vf];
+    if (callee.isConst && callee.bits == p.fn.bits) {
+        a_.movImm(RAX, p.fn.bits);  // (the function itself: nothing to compare)
+    } else {
+        loadValue(vf, RAX);
+        a_.movImm(RCX, p.fn.bits);
+        a_.cmp(RCX, RAX);
+        a_.jcc(CNE, bad);
+    }
+    a_.cmpI32(mem(RAX, 0), std::int32_t(p.fnShape));
+    a_.jcc(CNE, bad);
+    a_.mov(RDX, mem(RAX, kObjSlots));
+    a_.movImm(RCX, p.proto.bits);
+    a_.cmp(RCX, mem(RDX, 16));
+    a_.jcc(CNE, bad);
+    std::sort(p.cells.begin(), p.cells.end());
+    p.cells.erase(std::unique(p.cells.begin(), p.cells.end()), p.cells.end());
+    for (ValidityCell* c : p.cells) {
+        hold(c);
+        a_.movImm(RCX, reinterpret_cast<std::uint64_t>(c));
+        a_.cmpI32(mem(RCX, kValidityValid), 0);
+        a_.jcc(CE, bad);
+    }
+    for (const Box* box : p.selfBoxes) {
+        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(box));
+        a_.movImm(RCX, p.fn.bits);
+        a_.cmp(RCX, mem(RDX, kBoxValue));
+        a_.jcc(CNE, bad);
+    }
+    for (const auto& [box, bits] : p.keyBoxes) {
+        holdValue(JSValue::raw(bits));
+        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(box));
+        a_.movImm(RCX, bits);
+        a_.cmp(RCX, mem(RDX, kBoxValue));
+        a_.jcc(CNE, bad);
+    }
+}
+
 bool Baseline::ssaNew(std::uint32_t i, const ssa::Bits& liveAfter)
 {
     SsaNew p;
     if (!ssaNewPlan(i, &p))
         return false;
     const Ins& in = code_->code[i];
-    {
-        Label& bad = ssaExit(i);
-        holdValue(p.fn);
-        holdValue(p.proto);
-        const SVal& callee = sval_[name_[in.b]];
-        if (callee.isConst && callee.bits == p.fn.bits) {
-            a_.movImm(RAX, p.fn.bits);  // (the function itself: nothing to compare)
-        } else {
-            loadValue(name_[in.b], RAX);
-            a_.movImm(RCX, p.fn.bits);
-            a_.cmp(RCX, RAX);
-            a_.jcc(CNE, bad);
-        }
-        a_.cmpI32(mem(RAX, 0), std::int32_t(p.fnShape));
-        a_.jcc(CNE, bad);
-        a_.mov(RDX, mem(RAX, kObjSlots));
-        a_.movImm(RCX, p.proto.bits);
-        a_.cmp(RCX, mem(RDX, 16));
-        a_.jcc(CNE, bad);
-        std::sort(p.cells.begin(), p.cells.end());
-        p.cells.erase(std::unique(p.cells.begin(), p.cells.end()), p.cells.end());
-        for (ValidityCell* c : p.cells) {
-            hold(c);
-            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(c));
-            a_.cmpI32(mem(RCX, kValidityValid), 0);
-            a_.jcc(CE, bad);
-        }
-        for (const Box* box : p.selfBoxes) {
-            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(box));
-            a_.movImm(RCX, p.fn.bits);
-            a_.cmp(RCX, mem(RDX, kBoxValue));
-            a_.jcc(CNE, bad);
-        }
-        for (const auto& [box, bits] : p.keyBoxes) {
-            holdValue(JSValue::raw(bits));
-            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(box));
-            a_.movImm(RCX, bits);
-            a_.cmp(RCX, mem(RDX, kBoxValue));
-            a_.jcc(CNE, bad);
-        }
-    }
+    if (!(i < newKnown_.size() && newKnown_[i]))
+        ssaNewGuards(name_[in.b], p, ssaExit(i));
     // The result's register lets go of what it held, and the runtime may collect: every live value, and every argument
     // stored, gets an owner first.
     {
@@ -4278,7 +4299,7 @@ bool Baseline::ssaNew(std::uint32_t i, const ssa::Bits& liveAfter)
         ssa::bitClear(keep, in.a);
         std::vector<unsigned> args;
         for (const SsaNew::Store& st : p.stores)
-            if (st.arg >= 0)
+            if (st.arg >= 0 && mayBeCell(name_[in.b + 2u + unsigned(st.arg)]))  // (a number needs no owner)
                 args.push_back(in.b + 2u + unsigned(st.arg));
         ssaSync(args, keep, clobber);
         if (ssaFailed_)
@@ -8061,6 +8082,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
     // read once on the way in (the outermost such loop), its value alive in all of the loop.
     ssaHoisted_.assign(n_, 0);
     codeKnown_.assign(n_, 0);
+    newKnown_.assign(n_, 0);
     // An array of int32s or of doubles a loop reads or writes elements of in place and does not replace, where every
     // such place has met that kind only: the kind is checked once on the way in. Only the runtime changes a kind, and a
     // loop whose instructions are all made here reaches the runtime by cold paths only, which check again.
@@ -8203,6 +8225,19 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             first[d] = std::min(first[d], blockPos[h].first);
             last[d] = std::max(last[d], blockPos[lastB].second);
         }
+        // A `new` made in place of a constant constructor: its tests are made on the way in (nothing in the loop changes a
+        // shape, a slot or a box).
+        for (std::uint32_t j = hb.start; j < hb.loopEnd; j = ssaLoopNext(h, j)) {
+            const std::uint32_t jb = j < g.blockOf.size() ? g.blockOf[j] : ssa::kNone;
+            if (code_->code[j].opcode() != Op::New || !native_[j] || jb == ssa::kNone || !g.blocks[jb].reached || newKnown_[j])
+                continue;
+            const std::uint32_t vf = ssaValueBefore(j, code_->code[j].b);
+            SsaNew np;
+            if (vf == ssa::kNone || !sval_[vf].isConst || !ssaNewPlan(j, &np) || sval_[vf].bits != np.fn.bits)
+                continue;
+            newKnown_[j] = 1;
+            loopGuards_[h].news.push_back(j);
+        }
         // A callee test of such a value that leaves the code when it fails: made on the way in, after the read.
         for (std::uint32_t j = hb.start; j < hb.loopEnd && !loopGuards_[h].props.empty(); j = ssaLoopNext(h, j)) {
             const std::uint32_t jb = j < g.blockOf.size() ? g.blockOf[j] : ssa::kNone;
@@ -8230,6 +8265,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         // (Each read of a global in such a loop is its own value, read once on the way in, whatever else the register it
         // is read into holds in the loop.)
         for (std::uint32_t i = hb.start; i < hb.loopEnd && clean; i = ssaLoopNext(h, i)) {
+            if (i < g.blockOf.size() && g.blockOf[i] != ssa::kNone && !g.blocks[g.blockOf[i]].reached)
+                continue;  // (not in this code: a guard's call the long way, which the guard leaves for)
             const Op op = code_->code[i].opcode();
             // (A read that may call the runtime may run a getter; a store into a variable's box moves the epoch when
             // optimized code takes the variable for a constant, `boxWrite`.)

@@ -1729,15 +1729,20 @@ void Baseline::emitDirectCall(std::uint32_t i)
         a_.mov(mem(R9, std::int32_t(8 * r)), std::int32_t(kUndefined));
     }
     if (!dc.thisSkipped && !(C->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis))) {
-        Label thisOk;
+        // No `this`: the global object; a primitive one: the long way, which makes an object of it.
+        Label thisOk, someThis;
         a_.mov(RDI, R(base + 1));
         a_.aluI(4, RDI, -9);
         a_.cmpI(RDI, std::int32_t(kNull));
-        a_.jcc(CNE, thisOk);
+        a_.jcc(CNE, someThis);
         a_.movImm(RDI, reinterpret_cast<std::uint64_t>(vm_.global));
         if (!def_)
             a_.inc32(mem(RDI, kHdrRc));
         a_.mov(R(base + 1), RDI);
+        a_.jmp(thisOk);
+        a_.bind(someThis);
+        a_.mov(RDI, R(base + 1));
+        needObject(RDI, slowPath);
         a_.bind(thisOk);
     }
     a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));

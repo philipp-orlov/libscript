@@ -5955,16 +5955,21 @@ void Baseline::ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow)
     const std::uint32_t vt = name_[base + 1];
     const bool thisFixed = !(C->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) && !(vt != ssa::kNone && known(vt, kVObj));
     if (thisFixed) {
-        // A sloppy function called with no `this` gets the global object.
-        Label thisOk;
+        // A sloppy function called with no `this` gets the global object; with a primitive one, the long way makes an
+        // object of it.
+        Label thisOk, someThis;
         a_.mov(RAX, R(base + 1));
         a_.aluI(4, RAX, -9);
         a_.cmpI(RAX, std::int32_t(kNull));
-        a_.jcc(CNE, thisOk);
+        a_.jcc(CNE, someThis);
         a_.movImm(RAX, reinterpret_cast<std::uint64_t>(vm_.global));
         if (!def_)
             a_.inc32(mem(RAX, kHdrRc));
         a_.mov(R(base + 1), RAX);
+        a_.jmp(thisOk);
+        a_.bind(someThis);
+        a_.mov(RAX, R(base + 1));
+        needObject(RAX, slow);
         a_.bind(thisOk);
     }
     a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));

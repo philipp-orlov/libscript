@@ -262,6 +262,23 @@ TEST(callDepthOverflowIsARangeError)
              std::string("true|RangeError"));
 }
 
+TEST(aSloppyFunctionGetsAnObjectForAPrimitiveThis)
+{
+    if (!otherCore())
+        return;  // (the dynamic engine passes a primitive `this` as it is)
+    CHECK_EQ(run("var f = function () { this.touched = true; return this; }; var r = f.apply(1); typeof r + r.touched"), std::string("objecttrue"));
+    CHECK_EQ(run("String.prototype.kind = function () { return typeof this + (this instanceof String); }; 'ab'.kind()"), std::string("objecttrue"));
+    CHECK_EQ(num("Number.prototype.twice = function () { return this * 2; }; var s = 0; for (var i = 0; i < 5000; i++) s += (i).twice(); s"),
+             24995000.0);
+    CHECK_EQ(run("function g() { return typeof this; } [g.call(true), g.call(Symbol()), [1].map(g, 3)[0], g.bind(9)()].join()"),
+             std::string("object,object,object,object"));
+    CHECK_EQ(run("Object.defineProperty(Number.prototype, 'me', { get: function () { return typeof this; }, configurable: true }); (5).me"),
+             std::string("object"));
+    CHECK_EQ(run("function* gen() { yield typeof this; } gen.call(7).next().value"), std::string("object"));
+    // Strict code and arrows see the value as it is.
+    CHECK_EQ(run("(function () { 'use strict'; return typeof this; }).call(5)"), std::string("number"));
+}
+
 TEST(arrowsInheritThis)
 {
     CHECK_EQ(num("const o = { n: 41, run() { return [1].map(() => this.n + 1)[0]; } }; o.run()"),

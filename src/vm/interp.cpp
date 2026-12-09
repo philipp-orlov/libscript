@@ -185,6 +185,19 @@ inline void clearRegs(VM& vm, JSValue* R, std::uint32_t from, std::uint32_t to) 
     vm.deferred ? clearRegs<true>(R, from, to) : clearRegs<false>(R, from, to);
 }
 
+/// A sloppy function's `this` as its frame gets it (OrdinaryCallBindThis): the global object for none, and for a primitive
+/// an object made of it, which `boxed` holds until the frame has a count of its own. An object as it is.
+inline JSValue sloppyThis(VM& vm, JSValue self, Handle& boxed)
+{
+    if (self.isNullish())
+        return toJSValue(vm.global);
+    if (!isObject(self)) [[unlikely]] {
+        boxed = Handle::adopt(toObject(vm, self));
+        return boxed.get();
+    }
+    return self;
+}
+
 JSValue notCallable(VM& vm, JSValue callee)
 {
     return vm.throwError(ErrorCode::TypeError, describe(vm, callee) + " is not a function");
@@ -4060,8 +4073,11 @@ do_call: {
         vm.throwError(ErrorCode::StackOverflow, "Maximum call stack size exceeded");
         FAIL();
     }
-    if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow)) && newR[0].isNullish()) {
-        copyReg<Def>(newR[0], toJSValue(vm.global));
+    if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow)) && !isObject(newR[0])) {
+        if (newR[0].isNullish())
+            copyReg<Def>(newR[0], toJSValue(vm.global));
+        else
+            setReg<Def>(vm, newR[0], toObject(vm, newR[0]));  // a primitive `this`: an object of it
     }
     const std::uint32_t keep = 1 + (argc < c->nparams ? argc : c->nparams);
     JSArray* argsArray = (c->flags & CodeBlock::kNeedsArgs) ? captureArgumentsFor(vm, c, newR + 1, argc) : nullptr;
@@ -6270,8 +6286,9 @@ JSValue VM::callRepeated(const RepeatedCall& rc, const JSValue* args, std::uint3
         fillStack(R + c->nregs + 1);
     const std::uint32_t n = argc < c->nparams ? argc : c->nparams;
     JSValue self = rc.self;
-    if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) && self.isNullish())
-        self = toJSValue(global);
+    Handle boxed;
+    if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) && !isObject(self))
+        self = sloppyThis(*this, self, boxed);
     R[0] = self;
     for (std::uint32_t i = 0; i < n; ++i)
         R[1 + i] = args[i];
@@ -6326,8 +6343,9 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
             if (R + c->nregs + 1 > stackInit) [[unlikely]]
                 fillStack(R + c->nregs + 1);
             JSValue self = thisValue;
-            if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) && self.isNullish())
-                self = toJSValue(global);
+            Handle boxed;
+            if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) && !isObject(self))
+                self = sloppyThis(*this, self, boxed);
             const std::uint32_t n = argc < c->nparams ? argc : c->nparams;
             R[0] = self;
             for (std::uint32_t i = 0; i < n; ++i)
@@ -6358,8 +6376,9 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
     // `this` and the arguments become the first registers of the new frame, each with a count of its own.
     fillStack(R + std::max<std::size_t>(c->nregs, argc + 1) + 1);
     JSValue self = thisValue;
-    if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow)) && self.isNullish())
-        self = toJSValue(global);
+    Handle boxed;
+    if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow)) && !isObject(self))
+        self = sloppyThis(*this, self, boxed);
     R[0] = self;
     for (std::uint32_t i = 0; i < argc; ++i)
         R[1 + i] = args[i];
@@ -6427,8 +6446,9 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
     // The generator's prototype is read once the parameters have been worked out, and falls back to its realm's.
     JSObject* fallback = (c->flags & CodeBlock::kAsyncGen) ? protos.asyncGenerator : protos.generator;
     JSValue self0 = thisValue;
-    if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow)) && self0.isNullish())
-        self0 = toJSValue(global);
+    Handle boxed;
+    if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow)) && !isObject(self0))
+        self0 = sloppyThis(*this, self0, boxed);
     if (c->code[0].opcode() == Op::GenStart) {
         // Nothing runs before the body: the state it would stop in is made without a frame.
         JSObject* proto = fallback;
@@ -6523,8 +6543,9 @@ JSValue VM::startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, st
     }
     fillStack(R + c->nregs + 1);
     JSValue self = thisValue;
-    if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow)) && self.isNullish())
-        self = toJSValue(global);
+    Handle boxed;
+    if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow)) && !isObject(self))
+        self = sloppyThis(*this, self, boxed);
     JSArray* argsArray = (c->flags & CodeBlock::kNeedsArgs) ? captureArgumentsFor(*this, c, args, argc) : nullptr;
     const std::uint32_t n = argc < c->nparams ? argc : c->nparams;
     for (std::uint32_t i = 0; i < c->nregs; ++i)

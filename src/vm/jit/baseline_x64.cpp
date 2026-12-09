@@ -1362,8 +1362,12 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
         JSObject* made = vm.newObject(root, newSlotsOf(vm, f, root));
         setRegister(vm, R[base + 1], toJSValue(made));
     }
-    if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) && newR[0].isNullish())
-        copyRegister(vm, newR[0], toJSValue(vm.global));
+    if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) && !isObject(newR[0])) {
+        if (newR[0].isNullish())
+            copyRegister(vm, newR[0], toJSValue(vm.global));
+        else
+            setRegister(vm, newR[0], toObject(vm, newR[0]));  // a primitive `this`: an object of it
+    }
     const std::uint32_t keep = 1 + (argc < c->nparams ? argc : c->nparams);
     JSArray* argsArray = (c->flags & CodeBlock::kNeedsArgs) ? jitCaptureArguments(vm, c, newR + 1, argc) : nullptr;
     if (newR + c->nregs + 1 > vm.stackInit) [[unlikely]]
@@ -8114,18 +8118,23 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                 // interpreter lets them go. Plain values are overwritten here; a cell takes the long way.
                 clearWindow(i, calleeReg, nargs, frameWindow, miss);
                 if (!isSuper) {
-                    // A sloppy function called with no `this` gets the global object.
-                    Label thisOk;
+                    // A sloppy function called with no `this` gets the global object; with a primitive one, an object of
+                    // it, which the long way makes.
+                    Label thisOk, someThis;
                     a_.testI32(mem(RCX, kCbFlags), CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis);
                     a_.jcc(CNE, thisOk);
                     a_.mov(RDI, R(calleeReg + 1));
                     a_.aluI(4, RDI, -9);
                     a_.cmpI(RDI, std::int32_t(kNull));
-                    a_.jcc(CNE, thisOk);
+                    a_.jcc(CNE, someThis);
                     a_.movImm(RDI, reinterpret_cast<std::uint64_t>(vm_.global));
                     if (!def_)
                         a_.inc32(mem(RDI, kHdrRc));
                     a_.mov(R(calleeReg + 1), RDI);
+                    a_.jmp(thisOk);
+                    a_.bind(someThis);
+                    a_.mov(RDI, R(calleeReg + 1));
+                    needObject(RDI, miss);
                     a_.bind(thisOk);
                 }
             };

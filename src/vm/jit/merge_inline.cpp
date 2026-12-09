@@ -121,6 +121,38 @@ bool argumentsObject(const CodeBlock* C)
 {
     return (C->flags & (CodeBlock::kNeedsArgs | CodeBlock::kRestOnly)) == CodeBlock::kNeedsArgs;
 }
+/// Whether the register that holds that array (`restArray`, `argumentsObject`) is read only for its `length` and its
+/// elements (`a[i]`), and never written, in what `C` runs (`reached`): a copy then keeps the elements in registers of
+/// their own and makes no array (`length` is their count; `a[i]` compares `i` with each position, and only another index
+/// makes the array, to read it the usual way).
+bool argsReadInPlace(VM& vm, const CodeBlock& C, const std::vector<bool>& reached, unsigned count)
+{
+    const auto R = std::uint16_t(1u + C.nparams);
+    unsigned grown = 0;  // (each element read becomes 4 * count + 3 instructions: a bound, so the copy still fits)
+    for (std::uint32_t m = 0; m < C.code.size(); m = opt::nextOf(C, m)) {
+        if (m >= reached.size() || !reached[m])
+            continue;
+        const opt::Effects e = opt::effectsOf(C, m);
+        if (!e.ok)
+            return false;
+        if (std::find(e.wr.begin(), e.wr.end(), R) != e.wr.end())
+            return false;
+        if (std::find(e.rd.begin(), e.rd.end(), R) == e.rd.end())
+            continue;
+        const Ins& in = C.code[m];
+        if (in.opcode() == Op::GetProp && in.b == R && in.a != R && in.c < C.atoms.size() && C.atoms[in.c] == vm.atoms.length &&
+            opt::nextOf(C, m) == m + 2)
+            continue;
+        if (in.opcode() == Op::GetElem && in.b == R && in.a != R && in.c != R && opt::nextOf(C, m) == m + 1) {
+            grown += 4 * count + 2;
+            if (grown > 192)
+                return false;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
 
 /// Whether the return at `j` of a constructor gives the object `new` made: it returns `this`, or undefined just loaded (and
 /// nothing jumps in between). A constructor that may return something else is not run in place of a `New`.
@@ -1245,12 +1277,18 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 const unsigned past = (site->list ? 2u : 0u) + (rest ? 1u : 0u);
                 const std::uint16_t restAt = std::uint16_t(inner + C->nregs + (site->list ? 2u : 0u));
                 const unsigned scratch = site->bound.isUndefined() ? 0u : 1u;  // (the bound function, for its guard)
-                d->nregs = std::max<std::uint32_t>(d->nregs, inner + C->nregs + 1 + past + scratch);
-                if (inner + C->nregs + 1 + past + scratch > 0xFFF0)
-                    tooFar = true;
                 SCRIPT_VM_CENSUS(MergedSites);
                 std::vector<bool> reached;
                 const std::vector<bool> needInit = readBeforeWritten(*C, reached);
+                // (The array's elements in registers of their own, past those, and one to make it in when it is wanted.)
+                const unsigned restFrom = args ? 0u : C->nparams;
+                const unsigned restCount = argc > restFrom ? argc - restFrom : 0u;
+                const bool inPlace = rest && restCount <= 16 && argsReadInPlace(vm, *C, reached, restCount);
+                const auto saveAt = std::uint16_t(inner + C->nregs + 1 + past + scratch);
+                const unsigned top = inner + C->nregs + 1 + past + scratch + (inPlace ? restCount + 1 : 0u);
+                d->nregs = std::max<std::uint32_t>(d->nregs, top);
+                if (top > 0xFFF0)
+                    tooFar = true;
                 // `f.call(...)`: first that the callee is `call` itself (on a function: the register after it).
                 std::int64_t guardCall = -1;
                 if (via) {
@@ -1339,11 +1377,12 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 // The arguments past the parameters, into the rest parameter's array before the callee's registers they lie
                 // in are set.
                 // (Or all of them, into its `arguments` object: `NewArray` with c 2 makes one.)
-                if (rest) {
-                    const unsigned from = args ? 0u : C->nparams;
-                    const unsigned extra = argc > from ? argc - from : 0u;
-                    put(Ins::make(Op::NewArray, restAt, std::uint16_t(extra), args ? 2 : 0), line, *c, n);
-                    for (unsigned p = from; p < argc; ++p)
+                if (rest && inPlace) {
+                    for (unsigned p = restFrom; p < argc; ++p)
+                        put(Ins::make(Op::Mov, std::uint16_t(saveAt + p - restFrom), std::uint16_t(inner + 1 + p)), line, *c, n);
+                } else if (rest) {
+                    put(Ins::make(Op::NewArray, restAt, std::uint16_t(restCount), args ? 2 : 0), line, *c, n);
+                    for (unsigned p = restFrom; p < argc; ++p)
                         put(Ins::make(Op::ArrayPush, restAt, std::uint16_t(inner + 1 + p)), line, *c, n);
                 }
                 for (unsigned p = argc; p < C->nparams; ++p)
@@ -1351,7 +1390,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 for (unsigned r = 1u + C->nparams; r < C->nregs; ++r)
                     if (needInit[r])
                         put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), line, *c, k);
-                if (rest) {
+                if (rest && inPlace) {
+                    put(Ins::make(Op::LoadUndef, std::uint16_t(inner + 1 + C->nparams)), line, *c, n);
+                } else if (rest) {
                     put(Ins::make(Op::Mov, std::uint16_t(inner + 1 + C->nparams), restAt), line, *c, n);
                     put(Ins::make(Op::LoadUndef, restAt), line, *c, n);
                 }
@@ -1405,6 +1446,14 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                         }
                     }
                 }
+                // (The elements' registers let go with the callee's.)
+                auto releaseSaved = [&](std::uint32_t m) {
+                    if (inPlace)
+                        for (unsigned q = 0; q < restCount; ++q)
+                            put(Ins::make(Op::LoadUndef, std::uint16_t(saveAt + q)), C->lines[m], *C, m);
+                };
+                const auto restReg = std::uint16_t(1u + C->nparams);
+                bool lengthRead = false;
                 for (std::uint32_t m = 0; m < cn; ++m) {
                     cmoved[m] = std::uint32_t(d->code.size());
                     Ins ci = C->code[m];
@@ -1412,6 +1461,38 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     const bool live = op == Op::Cache ? m > 0 && reached[m - 1] : reached[m];
                     if (!live) {
                         put(Ins::make(Op::Nop), C->lines[m], *C, m);
+                        continue;
+                    }
+                    if (op == Op::Cache && lengthRead) {
+                        lengthRead = false;
+                        put(Ins::make(Op::Nop), C->lines[m], *C, m);
+                        continue;
+                    }
+                    if (inPlace && op == Op::GetProp && ci.b == restReg) {
+                        // (`argsReadInPlace`: its `length`.)
+                        put(Ins::make(Op::LoadInt, std::uint16_t(ci.a + inner), std::uint16_t(restCount)), C->lines[m], *C, m);
+                        lengthRead = true;
+                        continue;
+                    }
+                    if (inPlace && op == Op::GetElem && ci.b == restReg) {
+                        // Its element: the index compared with each position (3 instructions each), else the array made
+                        // and read (count + 3), then on.
+                        const auto dst = std::uint16_t(ci.a + inner), idx = std::uint16_t(ci.c + inner);
+                        const auto made = std::uint16_t(saveAt + restCount);
+                        const std::uint32_t end = std::uint32_t(d->code.size()) + 3 * restCount + restCount + 3;
+                        for (unsigned q = 0; q < restCount; ++q) {
+                            Ins test = Ins::make(Op::JStrictNeI, idx, std::uint16_t(q));
+                            test.c = 2;
+                            put(test, C->lines[m], *C, ~0u);
+                            put(Ins::make(Op::Mov, dst, std::uint16_t(saveAt + q)), C->lines[m], *C, ~0u);
+                            const std::uint32_t j = put(Ins::make(Op::Jmp), C->lines[m], *C, ~0u);
+                            d->code[j].setJump(std::int32_t(end) - std::int32_t(j) - 1);
+                        }
+                        put(Ins::make(Op::NewArray, made, std::uint16_t(restCount), args ? 2 : 0), C->lines[m], *C, ~0u);
+                        for (unsigned q = 0; q < restCount; ++q)
+                            put(Ins::make(Op::ArrayPush, made, std::uint16_t(saveAt + q)), C->lines[m], *C, ~0u);
+                        put(Ins::make(Op::GetElem, dst, made, idx), C->lines[m], *C, m);
+                        put(Ins::make(Op::LoadUndef, made), C->lines[m], *C, ~0u);
                         continue;
                     }
                     if (literal != literals.end() && std::int64_t(m) == site->hand) {
@@ -1426,6 +1507,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                             put(Ins::make(Op::Mov, in.a, std::uint16_t((site->construct ? 0 : ci.a) + inner)), C->lines[m], *C, m);
                         for (unsigned r = 0; r < C->nregs; ++r)
                             put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), C->lines[m], *C, m);
+                        releaseSaved(m);
                         if (!tested) {
                             outs.push_back(put(Ins::make(Op::Jmp), C->lines[m], *C, m));
                             continue;
@@ -1445,6 +1527,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                                 put(Ins::make(Op::Mov, in.a, std::uint16_t(C->code[j].a + inner)), C->lines[m], *C, m);
                             for (unsigned r = 0; r < C->nregs; ++r)
                                 put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), C->lines[m], *C, m);
+                            releaseSaved(m);
                             const bool taken = truthy == (c->code[testAt].opcode() == Op::JTrue);
                             ownJumps.emplace_back(put(Ins::make(Op::Jmp), C->lines[m], *C, m), taken ? testTaken : testNext);
                         }

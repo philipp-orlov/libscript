@@ -257,6 +257,24 @@ TEST(whereTheDynamicEngineDeviatesFromTheLanguage)
         // none, and stops at the entries the map had).
         {"var out = []; var m = new Map([['a', 1], ['b', 2], ['c', 3]]); var s1 = 0, ks = ''; for (var [gk, gv] of m) { ks += gk; s1 += gv; if (gk === 'a') m.set('d', 4); if (gk === 'b') m.delete('c'); } out.push(ks, s1, gk, gv); function f(x) { var t = 0, fs = []; for (var [k, v] of x) { t += typeof v === 'number' ? v : v.length; fs.push(function () { return k; }); } return t + ':' + fs.map(function (g) { return g(); }).join('') + ':' + k + ':' + v; } var acc = ''; for (var r = 0; r < 300; r++) acc = f(m) + '|' + f(new Set([[5, 'zz'], [6, 7]])) + '|' + f(new Set([5, 6]).entries()) + '|' + f([7, 8, 9].entries()) + '|' + f([[1, 'x'], [2, 'yy']]) + '|' + f(['pq', 'rs']); out.push(acc); out.join(',')",
          "abd,7,d,4,7:ddd:d:4|9:66:6:7|11:66:6:6|24:222:2:9|3:22:2:yy|2:rr:r:s"},
+        // `arguments` and a rest parameter read only for their length and elements, kept in registers when run in place:
+        // an index past the end, a string, 1.0, -0, -1, Array.prototype[3] set while hot; a sloppy function that writes its
+        // parameter (the dynamic engine does not map `arguments` to it).
+        {"function sum() { var s = 0; for (var i = 0; i < arguments.length; i++) s += arguments[i]; return s; } function "
+         "past() { var s = 0; for (var i = 0; i <= arguments.length; i++) s += arguments[i] === undefined ? 100 : "
+         "arguments[i]; return s; } function keys(k) { return arguments[k]; } function rs(x, ...r) { var s = x; for (var "
+         "i = 0; i < r.length; i++) s += r[i] * (i + 1); return s + r.length + (r[r.length] === undefined ? 1 : 0); } "
+         "function mp(a, b) { a = 10; return arguments[0] + arguments.length; } function hand(a) { return "
+         "sum.apply(null, arguments); } function s1(k) { var t = 0; for (var j = 0; j < 30; j++) t += sum(k, 2, j) + "
+         "sum(k) + sum() + past(k, j) + past(); return t; } function s2(k) { var t = 0; for (var j = 0; j < 30; j++) t "
+         "+= keys(1, 5, j) + keys(1.0, 5, 6) + keys(-0, j, 6) + (keys('1', 5, 6) | 0) + (keys(7, 5, 6) | 0); return t; } "
+         "function s3(k) { var t = 0; for (var j = 0; j < 30; j++) t += (keys(3, 5, 6) | 0) + (keys(-1, 5, 6) | 0) + "
+         "(keys(j & 3, 5, 6, 7) | 0) + (keys(j % 5 == 4 ? 'x' : j % 5 == 3 ? 1.5 : j & 1, 8, 9) | 0); return t; } "
+         "function s4(k) { var t = 0; for (var j = 0; j < 30; j++) t += rs(k) + rs(1, j) + rs(1, 2, 3, j) + mp(1, 2) + "
+         "mp(j) + hand(k, j); return t; } var out = []; for (var k = 0; k < 400; k++) { if (k == 300) Array.prototype[3] "
+         "= 1000; out.push(s1(k) + s2(k) * 3 + s3(k) * 7 + s4(k) * 11); } delete Array.prototype[3]; var h = 0; for (var "
+         "q = 0; q < out.length; q++) h = (h * 31 + out[q]) % 1000000007; h",
+         "934469463"},
         // A read-only property on a prototype stops a store from creating an own property of the same name, even at a site
         // that learned to add.
         {"var P = {}; function mk() { var o = Object.create(P); o.x = 1; return o; } mk(); mk(); "

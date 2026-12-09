@@ -311,6 +311,42 @@ CodeBlock* arrayLoopAt(VM& vm, const CodeBlock& c, std::uint32_t at, JSValue* na
     return loop->code;
 }
 
+/// The bound function the call at `at` makes, when the caller reads it from a global or a constant right before (the
+/// common `var f = g.bind(o, x)` then `f(...)`): a script function as its target, at most four bound arguments, and a
+/// `this` the target takes as it is. Undefined otherwise. (A bound function's target, `this` and arguments never change,
+/// so a copy guarded by the function itself can hold them as constants.)
+JSValue boundAt(VM& vm, const CodeBlock& c, std::uint32_t at, unsigned* nbound)
+{
+    const std::int64_t w = writerBefore(c, at, c.code[at].b);
+    if (w < 0)
+        return JSValue::undefined();
+    const Ins& made = c.code[std::size_t(w)];
+    JSValue v = JSValue::undefined();
+    if (made.opcode() == Op::GetGlobal && made.b < c.atoms.size()) {
+        std::uint8_t attrs = 0;
+        const JSValue* slot = vm.global->findOwn(vm, c.atoms[made.b], &attrs);
+        if (!slot || (attrs & attr::kAccessor))
+            return JSValue::undefined();
+        v = *slot;
+    } else if (made.opcode() == Op::LoadK && made.kIndex() < c.consts.size()) {
+        v = c.consts[made.kIndex()];
+    }
+    if (!isFunction(v))
+        return JSValue::undefined();
+    auto* f = static_cast<JSFunction*>(asObject(v));
+    const Rare* r = (f->flags & JSFunction::kNative) ? f->rare() : nullptr;
+    if (!r || !isFunction(r->boundTarget))
+        return JSValue::undefined();
+    auto* t = static_cast<JSFunction*>(asObject(r->boundTarget));
+    if ((t->flags & JSFunction::kNative) || !t->code)
+        return JSValue::undefined();
+    const unsigned k = r->boundArgs ? r->boundArgs->length : 0;
+    if (k > 4 || (!(t->code->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) && !isObject(r->boundThis)))
+        return JSValue::undefined();
+    *nbound = k;
+    return v;
+}
+
 /// The code of the function the caller gives a call at `at` as its first argument, when the caller makes it right there
 /// (`a.map(function (v) { ... })`); 0 when it is not known.
 std::uint64_t callbackGiven(VM& vm, const CodeBlock& c, std::uint32_t at)
@@ -372,6 +408,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         /// `new f(...)`: `NewThis` makes `this` first, and every return gives it (`newResultIsThis`).
         bool construct = false;
         JSValue getterFn = JSValue::undefined();
+        /// A bound function (`boundAt`): the guard is on it; its `this` and arguments are constants of the copy.
+        JSValue bound = JSValue::undefined();
+        unsigned nbound = 0;
     };
     std::vector<Site> sites;
     std::uint32_t added = 0, addedTiny = 0;
@@ -469,8 +508,15 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         const std::uint8_t list = spread ? 1 : apply ? 2 : 0;
         // A bound function was called here: the profile names its target, which a guard on the code of the function at the
         // site never finds (and whose copy would lack the bound arguments). The call's own bound path runs it.
-        if (!via && !apply && targets && targets->viaBound)
-            continue;
+        JSValue bound = JSValue::undefined();
+        unsigned nbound = 0;
+        if (!via && !apply && targets && targets->viaBound) {
+            if (spread || deeper)
+                continue;
+            bound = boundAt(vm, *c, j, &nbound);
+            if (bound.isUndefined() || targets->viaBound != nbound + 1)
+                continue;
+        }
         if (!c->callProf[j] && !via && !apply) {
             // No script callee seen: a native array method that calls back, whose loop in JavaScript is run in place.
             JSValue native = JSValue::undefined();
@@ -494,7 +540,13 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 continue;
             if (inEngineLoop && (restArray(C) || argumentsObject(C)))
                 continue;
-            if (C == c || !mergeable(C, list ? C->nparams : in.c - (via ? 1u : 0u), inEngineLoop)) {
+            if (!bound.isUndefined()) {
+                // The bound function's target, with the bound and the given arguments as its parameters.
+                const CodeBlock* T = static_cast<JSFunction*>(asObject(static_cast<JSFunction*>(asObject(bound))->rare()->boundTarget))->code;
+                if ((T != C && T->mergedInto != C->uid) || restArray(C) || argumentsObject(C) || in.c + nbound > C->nparams)
+                    continue;
+            }
+            if (C == c || !mergeable(C, list ? C->nparams : in.c - (via ? 1u : 0u) + nbound, inEngineLoop)) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
                 // The audit of callees too large to run in place (docs/jit.md, "Inlining"): each named once.
                 if (C != c && runSize(C) > kMergeMaxCallee && std::getenv("T2INL") && refusedNoted().insert(C->uid).second) {
@@ -540,6 +592,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 sites.push_back(Site{j, C});
                 sites.back().viaCall = via;
                 sites.back().list = list;
+                sites.back().bound = bound;
+                sites.back().nbound = nbound;
                 continue;
             }
             if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded)
@@ -549,6 +603,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             sites.push_back(Site{j, C});
             sites.back().viaCall = via;
             sites.back().list = list;
+            sites.back().bound = bound;
+            sites.back().nbound = nbound;
         }
     }
     // A large function is not copied, compiled again and warmed up again for little.
@@ -835,7 +891,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 const unsigned via = site->viaCall || site->list == 2 ? 1u : 0u;
                 // (A getter's frame goes past the caller's registers, the receiver as its `this` in its first.)
                 const unsigned inner = site->getter ? c->nregs : in.b + 1u + via;
-                const unsigned argc = site->setter ? 1u : site->getter ? 0u : site->list ? C->nparams : in.c - via;
+                const unsigned argc = site->setter ? 1u : site->getter ? 0u : site->list ? C->nparams : in.c - via + site->nbound;
                 // (A store's receiver is its first operand, the value its third.)
                 const std::uint16_t recv = site->setter ? in.a : in.b;
                 // (A list is held in the two registers past the callee's while its elements are taken, with their index.)
@@ -843,8 +899,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 const bool args = argumentsObject(C), rest = restArray(C) || args;
                 const unsigned past = (site->list ? 2u : 0u) + (rest ? 1u : 0u);
                 const std::uint16_t restAt = std::uint16_t(inner + C->nregs + (site->list ? 2u : 0u));
-                d->nregs = std::max<std::uint32_t>(d->nregs, inner + C->nregs + 1 + past);
-                if (inner + C->nregs + 1 + past > 0xFFF0)
+                const unsigned scratch = site->bound.isUndefined() ? 0u : 1u;  // (the bound function, for its guard)
+                d->nregs = std::max<std::uint32_t>(d->nregs, inner + C->nregs + 1 + past + scratch);
+                if (inner + C->nregs + 1 + past + scratch > 0xFFF0)
                     tooFar = true;
                 SCRIPT_VM_CENSUS(MergedSites);
                 std::vector<bool> reached;
@@ -877,6 +934,29 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 // `NewThis` makes it. The call the long way sets the register itself.)
                 if (site->construct)
                     put(Ins::make(Op::Mov, std::uint16_t(inner), in.b), line, *c, n);
+                if (!site->bound.isUndefined()) {
+                    // That bound function itself, then its `this` and arguments before the call's own (moved up first).
+                    auto konst = [&](JSValue v, std::uint16_t reg) {
+                        retain(v);
+                        d->consts.push_back(v);
+                        Ins load = Ins::make(Op::LoadK, reg);
+                        load.b = std::uint16_t((d->consts.size() - 1) & 0xFFFF);
+                        load.c = std::uint16_t((d->consts.size() - 1) >> 16);
+                        put(load, line, *c, n);
+                        if (d->consts.size() > 0xFFFFFFu)
+                            tooFar = true;
+                    };
+                    const auto held = std::uint16_t(inner + C->nregs + 1 + past);
+                    konst(site->bound, held);
+                    guard = put(Ins::make(Op::JStrictNe, in.b, held, 0), line, *c, k);
+                    put(Ins::make(Op::LoadUndef, held), line, *c, n);
+                    const Rare* br = static_cast<JSFunction*>(asObject(site->bound))->rare();
+                    for (unsigned p = in.c; p-- > 0;)
+                        put(Ins::make(Op::Mov, std::uint16_t(inner + 1 + site->nbound + p), std::uint16_t(inner + 1 + p)), line, *c, n);
+                    for (unsigned p = 0; p < site->nbound; ++p)
+                        konst(br->boundArgs->vals()[p], std::uint16_t(inner + 1 + p));
+                    konst(br->boundThis, std::uint16_t(inner));
+                } else {
                 guard = put(Ins::make(Op::JNotCode, std::uint16_t(in.b + via), std::uint16_t(0), 0), line, *c, k);
                 {
                     JSValue what = JSValue::int32(std::int32_t(C->uid));
@@ -890,6 +970,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     d->code[guard].b = std::uint16_t(d->consts.size() - 1);
                     if (d->consts.size() > 0xFFFF)
                         tooFar = true;
+                }
                 }
                 }
                 // `this`, as `new` makes it, in the callee's first register.

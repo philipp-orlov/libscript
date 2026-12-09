@@ -178,6 +178,8 @@ Value makeClosureForNative(Runtime& rt, const std::shared_ptr<FunctionCode>& cod
 void classSetupForNative(Runtime& rt, bool hasSuper, const Value& superValue, const Value& ctorValue);
 void defineMemberForNative(Runtime& rt, int mode, DynObject* target, GCObject* key, const Value& v);
 DynArray* forInKeysForNative(Runtime& rt, const Value& src);
+/// The name at `at` of a `for...in`'s list (`forInKeysForNative`), past those the object no longer has; false at the end.
+bool forInStep(Runtime& rt, DynArray* keys, std::size_t at, Value* out);
 
 }  // namespace dyn
 }  // namespace internal

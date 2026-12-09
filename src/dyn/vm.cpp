@@ -2234,6 +2234,24 @@ void defineMemberForNative(Runtime& rt, int mode, DynObject* target, GCObject* k
         target->setSetter(*existing, v);
 }
 
+bool forInStep(Runtime& rt, DynArray* keys, std::size_t at, Value* out)
+{
+    // The names, then the object they are of: a name it no longer has is taken out (a name deleted before it is visited
+    // is not visited). A proxy is not asked again (its keys were looked at when they were listed).
+    for (;;) {
+        if (at + 1 >= keys->size())
+            return false;
+        const Value k = keys->at(at);
+        const Value src = keys->at(keys->size() - 1);
+        DynObject* obj = asObject(src);
+        if (!obj || obj->fnKindIsProxy() || hasProperty(rt, src, rt.intern(asString(k)->text()))) {
+            *out = k;
+            return true;
+        }
+        keys->removeRange(at, at + 1);
+    }
+}
+
 DynArray* forInKeysForNative(Runtime& rt, const Value& src)
 {
     DynArray* keys = rt.newArray();
@@ -2253,6 +2271,7 @@ DynArray* forInKeysForNative(Runtime& rt, const Value& src)
         for (std::uint32_t i = 0; i < s->text().size(); ++i)
             keys->append(rt.str(numberToString(i)));
     }
+    keys->append(src);  // (last: `forInStep`)
     detail::incRef(keys);
     return keys;
 }
@@ -3602,6 +3621,7 @@ namespace {
                     for (std::uint32_t i = 0; i < s->text().size(); ++i)
                         keys->append(rt.str(numberToString(i)));
                 }
+                keys->append(src);  // (last: `forInStep`)
                 sp.push_back(std::move(keysValue));
                 sp.emplace_back(0.0);
                 break;
@@ -3611,12 +3631,13 @@ namespace {
                 pc += 4;
                 DynArray* keys = asArray(sp[sp.size() - 2]);
                 const std::size_t index = std::size_t(numberOf(sp.back()));
-                if (index >= keys->size()) {
+                Value key;
+                if (!forInStep(rt, keys, index, &key)) {
                     pc = target;
                     break;
                 }
                 sp.back() = Value(double(index + 1));
-                sp.push_back(keys->at(index));
+                sp.push_back(std::move(key));
                 break;
             }
             case Op::IterStart: {

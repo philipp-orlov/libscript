@@ -1035,12 +1035,14 @@ GCObject* scriptDynForInKeys(Runtime* rt, std::int64_t tag, std::uint64_t payloa
 
 NativePair scriptDynForInNext(Runtime* rt, GCObject* keys, std::int64_t indexTag, std::uint64_t index) noexcept
 {
-    (void)rt;
-    auto* array = static_cast<DynArray*>(keys);
-    const std::size_t at = std::size_t(numberOf(valueOf(indexTag, index)));
-    if (at >= array->size())
-        return {0, std::uint64_t(kForInDone)};
-    return take(array->at(at));
+    return guarded(*rt, SCRIPT_HERE, [&]() -> NativePair {
+        auto* array = static_cast<DynArray*>(keys);
+        const std::size_t at = std::size_t(numberOf(valueOf(indexTag, index)));
+        Value key;
+        if (!forInStep(*rt, array, at, &key))
+            return {0, std::uint64_t(kForInDone)};
+        return take(key);
+    });
 }
 
 NativePair scriptDynGetSuper(Runtime* rt, GCObject* fn, std::int64_t thisTag, std::uint64_t self, GCObject* key) noexcept

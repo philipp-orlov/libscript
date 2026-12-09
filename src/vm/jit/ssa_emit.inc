@@ -680,7 +680,8 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
 {
     const LoopGuards& lg = loopGuards_[to];
     if (lg.ints.empty() && lg.arrays.empty() && lg.typed.empty() && lg.intParams.empty() && lg.globals.empty() &&
-        lg.kinds.empty() && lg.shapes.empty() && !lg.epoch && lg.strs.empty() && lg.protoSlots.empty() && lg.getters.empty())
+        lg.kinds.empty() && lg.shapes.empty() && !lg.epoch && lg.strs.empty() && lg.protoSlots.empty() && lg.getters.empty() &&
+        lg.props.empty())
         return;
     const ssa::Block& tb = ssa_->blocks[to];
     const ssa::Bits live = liveBefore_;
@@ -754,6 +755,35 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
             a_.jcc(CNE, *otherKind);
             ssaKnow(v, kVObj, shape);
         }
+    for (const LoopGuards::Prop& p : lg.props)
+        ssaHoistedProp(p, bad, false);
+    for (std::uint32_t j : lg.codes)
+        ssaCodeTest(j, bad);
+}
+
+/// Read once on the way into its loop: own data property `p` of an object of its shape (checked first when `checkShape`),
+/// into the place of the read's value; one taken for an int32 is checked to be one.
+void Baseline::ssaHoistedProp(const LoopGuards::Prop& p, Label& bad, bool checkShape)
+{
+    const std::uint32_t d = ssa_->defBase[p.at];
+    loadValue(p.obj, RAX);
+    if (checkShape) {
+        a_.test(RAX, R15);
+        a_.jcc(CNE, bad);
+        a_.cmpI32(mem(RAX, 0), std::int32_t(p.shape));
+        a_.jcc(CNE, bad);
+    }
+    a_.mov(RAX, slotMem(p.shape, p.index, RAX));
+    const SVal& s = sval_[d];
+    if (s.rep == kRepI32) {
+        needInt(RAX, bad);
+        if (s.reg >= 0)
+            a_.mov32(Reg(s.reg), RAX);
+        else if (s.slot >= 0)
+            a_.mov32(slotOf(d), RAX);
+    } else {
+        storeTagged(d, RAX);
+    }
 }
 
 /// Whether the code of block `to` comes right after that of `from`.
@@ -1964,7 +1994,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         // The globals read before the loops this head is in, and what is checked of them.
         for (std::uint32_t h = 1; h <= b; ++h) {
             if (loopGuards_[h].globals.empty() && !loopGuards_[h].epoch && loopGuards_[h].strs.empty() && loopGuards_[h].protoSlots.empty() &&
-                loopGuards_[h].getters.empty())
+                loopGuards_[h].getters.empty() && loopGuards_[h].props.empty())
                 continue;
             std::uint32_t lastB = h;
             for (std::uint32_t q = h + 1; q < nb && g.blocks[q].start < g.blocks[h].loopEnd; ++q)
@@ -1990,6 +2020,10 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             }
             ssaProtoGuards(loopGuards_[h], bad);
             ssaGetterGuards(loopGuards_[h], bad);
+            for (const LoopGuards::Prop& p : loopGuards_[h].props)
+                ssaHoistedProp(p, bad, true);
+            for (std::uint32_t j : loopGuards_[h].codes)
+                ssaCodeTest(j, bad);
         }
         // The registers of the loop with a cache this head is in (its own, or one around it).
         for (std::uint32_t h = 1; h <= b; ++h)
@@ -3108,59 +3142,17 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
                            code_->children[made.b] == callee;
             }
         }
-        const bool sure = want.isInt32() ? madeHere || (isFunction(kf) && callee && static_cast<JSFunction*>(asObject(kf))->code == callee)
-                                         : kf.bits == want.bits;
+        // (Or a test made on the way into the loop, of a value read there: `LoopGuards::codes`.)
+        const bool sure = (i < codeKnown_.size() && codeKnown_[i]) ||
+                          (want.isInt32() ? madeHere || (isFunction(kf) && callee && static_cast<JSFunction*>(asObject(kf))->code == callee)
+                                          : kf.bits == want.bits);
         if (!sure && !want.isInt32()) {
             loadValue(vf, RAX);
             a_.movImm(RDX, want.bits);
             a_.cmp(RAX, RDX);
             a_.jcc(CNE, no);
         } else if (!sure) {
-        loadValue(vf, RAX);
-        // The one function of that code (or of the copy it runs now), held by this code so that no other takes its place:
-        // any block that function runs is one of its own, so being that function is enough.
-        Label passed;
-        JSFunction* one = nullptr;
-        if (callee && callee->made == 1 && callee->only && callee->only->code == callee) {
-            one = callee->only;
-        } else if (callee) {
-            CodeBlock* d = vm_.codeByUid(callee->mergedInto);
-            if (d && d->mergedFrom == callee && d->made == 1 && d->only && d->only->code == d)
-                one = d->only;
-        }
-        if (one) {
-            holdValue(toJSValue(one));
-            a_.movImm(RDX, toJSValue(one).bits);
-            a_.cmp(RAX, RDX);
-            a_.jcc(CE, passed);
-        }
-        if (!known(vf, kVObj)) {
-            a_.test(RAX, R15);
-            a_.jcc(CNE, no);
-            a_.cmpI8(mem(RAX, kHdrKind), kObjectKind);
-            a_.jcc(CNE, no);
-        }
-        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
-        a_.jcc(CNE, no);
-        a_.mov(RCX, mem(RAX, kFnCode));
-        if (callee) {
-            // That block, or a copy of it with calls run in place that its function runs now (`mergeInline`).
-            Label same;
-            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(callee));
-            a_.cmp(RDX, RCX);
-            a_.jcc(CE, same);
-            a_.test(RCX, RCX);  // (a native function has no block)
-            a_.jcc(CE, no);
-            a_.cmp(RDX, mem(RCX, kCbMergedFrom));
-            a_.bind(same);
-        } else {
-            a_.test(RCX, RCX);
-            a_.jcc(CE, no);
-            a_.movImm(RDX, uid);
-            a_.cmp(RDX, mem(RCX, kCbUid));
-        }
-        a_.jcc(CNE, no);
-        a_.bind(passed);
+            ssaCodeIs(vf, callee, uid, no);
         }
         if ((!callee || !(callee->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis))) &&
             !known(vt, kVObj)) {
@@ -3189,6 +3181,74 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
     default:
         return false;
     }
+}
+
+/// Whether value `vf` is a function of block `callee` (or of a copy of it run now; of the code with uid `uid` when `callee`
+/// is not there): to `no` if not. Clobbers rax, rcx, rdx.
+void Baseline::ssaCodeIs(std::uint32_t vf, CodeBlock* callee, std::uint64_t uid, Label& no)
+{
+    loadValue(vf, RAX);
+    // The one function of that code (or of the copy it runs now), held by this code so that no other takes its place:
+    // any block that function runs is one of its own, so being that function is enough.
+    Label passed;
+    JSFunction* one = nullptr;
+    if (callee && callee->made == 1 && callee->only && callee->only->code == callee) {
+        one = callee->only;
+    } else if (callee) {
+        CodeBlock* d = vm_.codeByUid(callee->mergedInto);
+        if (d && d->mergedFrom == callee && d->made == 1 && d->only && d->only->code == d)
+            one = d->only;
+    }
+    if (one) {
+        holdValue(toJSValue(one));
+        a_.movImm(RDX, toJSValue(one).bits);
+        a_.cmp(RAX, RDX);
+        a_.jcc(CE, passed);
+    }
+    if (!known(vf, kVObj)) {
+        a_.test(RAX, R15);
+        a_.jcc(CNE, no);
+        a_.cmpI8(mem(RAX, kHdrKind), kObjectKind);
+        a_.jcc(CNE, no);
+    }
+    a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
+    a_.jcc(CNE, no);
+    a_.mov(RCX, mem(RAX, kFnCode));
+    if (callee) {
+        // That block, or a copy of it with calls run in place that its function runs now (`mergeInline`).
+        Label same;
+        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(callee));
+        a_.cmp(RDX, RCX);
+        a_.jcc(CE, same);
+        a_.test(RCX, RCX);  // (a native function has no block)
+        a_.jcc(CE, no);
+        a_.cmp(RDX, mem(RCX, kCbMergedFrom));
+        a_.bind(same);
+    } else {
+        a_.test(RCX, RCX);
+        a_.jcc(CE, no);
+        a_.movImm(RDX, uid);
+        a_.cmp(RDX, mem(RCX, kCbUid));
+    }
+    a_.jcc(CNE, no);
+    a_.bind(passed);
+}
+
+/// The test of `JNotCode` `j` of the function it names, of the value its register holds there, to `no` if it fails.
+void Baseline::ssaCodeTest(std::uint32_t j, Label& no)
+{
+    const Ins& in = code_->code[j];
+    const JSValue want = code_->consts[in.b];
+    const std::uint32_t vf = ssaValueBefore(j, in.a);
+    if (!want.isInt32()) {
+        loadValue(vf, RAX);
+        a_.movImm(RDX, want.bits);
+        a_.cmp(RAX, RDX);
+        a_.jcc(CNE, no);
+        return;
+    }
+    const std::uint64_t uid = std::uint64_t(want.asInt32());
+    ssaCodeIs(vf, vm_.codeByUid(uid), uid, no);
 }
 
 /// A native getter the entry found on a prototype (watched then), which compiled code reads in place: what
@@ -3333,6 +3393,13 @@ std::vector<Baseline::ReadEntry> Baseline::ssaReadEntries(std::uint32_t i, bool 
 bool Baseline::ssaGetProp(std::uint32_t i)
 {
     const Ins& in = code_->code[i];
+    if (ssaHoisted_[i]) {
+        // Read on the way into the loop (`LoopGuards::props`).
+        const std::uint32_t d = ssa_->defBase[i];
+        name_[in.a] = d;
+        vDef_[d] = vKnown_[d] = sval_[d].rep == kRepI32 ? std::uint8_t(kVInt | kVNotCell) : std::uint8_t(0);
+        return true;
+    }
     const bool coldRead = ssaColdRead(i);
     const std::vector<ReadEntry> es = ssaReadEntries(i, coldRead);
     if (es.empty())
@@ -7985,6 +8052,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
     // A global read in a loop that clobbers nothing and writes no global, its register written by nothing else there:
     // read once on the way in (the outermost such loop), its value alive in all of the loop.
     ssaHoisted_.assign(n_, 0);
+    codeKnown_.assign(n_, 0);
     // An array of int32s or of doubles a loop reads or writes elements of in place and does not replace, where every
     // such place has met that kind only: the kind is checked once on the way in. Only the runtime changes a kind, and a
     // loop whose instructions are all made here reaches the runtime by cold paths only, which check again.
@@ -8046,7 +8114,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         }
         bool clean = true;
         for (std::uint32_t i = hb.start; i < hb.loopEnd && clean; i = ssaLoopNext(h, i))
-            clean = native_[i] != 0;
+            // (not in this code: a guard's call the long way, which the guard leaves for)
+            clean = native_[i] != 0 || (i < g.blockOf.size() && g.blockOf[i] != ssa::kNone && !g.blocks[g.blockOf[i]].reached);
         if (!clean)
             continue;
         std::vector<KindGuard> found;
@@ -8075,6 +8144,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         if (!ssaLoopKeepsShapes(h))
             continue;
         std::vector<std::pair<std::uint32_t, std::uint32_t>> shapes;
+        std::vector<LoopGuards::Prop> props;
         for (std::uint32_t i = hb.start; i < hb.loopEnd; i = ssaLoopNext(h, i)) {
             if (code_->code[i].opcode() != Op::GetProp || sval_[g.defBase[i]].isConst)
                 continue;
@@ -8098,10 +8168,47 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 shapes.emplace_back(v, shape);
             else if (it->second != shape)
                 it->second = 0;
+            if (shape && !es[0].holder && !es[0].watched && !es[0].validity)
+                props.push_back({i, v, shape, es[0].index});
         }
         for (const auto& s : shapes)
             if (s.second)
                 loopGuards_[h].shapes.push_back(s);
+        // (The loop stores no property and calls nothing: what such an object holds is what it held on the way in.)
+        std::uint32_t lastB = h;
+        for (std::uint32_t b = h + 1; b < nb && g.blocks[b].start < hb.loopEnd; ++b)
+            if (g.blocks[b].reached)
+                lastB = b;
+        for (const LoopGuards::Prop& p : props) {
+            const std::uint32_t d = g.defBase[p.at];
+            if (ssaHoisted_[p.at] || elim_[p.at] || d == ssa::kNone || sval_[d].isConst ||
+                (sval_[d].rep != kRepTagged && sval_[d].rep != kRepI32) ||
+                std::find(loopGuards_[h].shapes.begin(), loopGuards_[h].shapes.end(), std::make_pair(p.obj, p.shape)) ==
+                    loopGuards_[h].shapes.end())
+                continue;
+            ssaHoisted_[p.at] = 1;
+            loopGuards_[h].props.push_back(p);
+            // (Read on the edge in, before its moves: alive from where each block before the loop that leads in starts.)
+            for (std::uint32_t pb : hb.preds)
+                if (g.blocks[pb].start < hb.start && blockPos[pb].first >= 0)
+                    first[d] = std::min(first[d], blockPos[pb].first);
+            first[d] = std::min(first[d], blockPos[h].first);
+            last[d] = std::max(last[d], blockPos[lastB].second);
+        }
+        // A callee test of such a value that leaves the code when it fails: made on the way in, after the read.
+        for (std::uint32_t j = hb.start; j < hb.loopEnd && !loopGuards_[h].props.empty(); j = ssaLoopNext(h, j)) {
+            const std::uint32_t jb = j < g.blockOf.size() ? g.blockOf[j] : ssa::kNone;
+            if (code_->code[j].opcode() != Op::JNotCode || !native_[j] || jb == ssa::kNone || !g.blocks[jb].reached ||
+                g.blocks[jb].last != j || g.blocks[jb].succs.size() != 1)
+                continue;
+            const std::uint32_t vf = ssaValueBefore(j, code_->code[j].a);
+            for (const LoopGuards::Prop& p : loopGuards_[h].props)
+                if (vf != ssa::kNone && g.defBase[p.at] == vf && sval_[vf].rep == kRepTagged) {
+                    codeKnown_[j] = 1;
+                    loopGuards_[h].codes.push_back(j);
+                    break;
+                }
+        }
     }
     for (std::uint32_t h = 1; h < nb && ssaOn_ >= 2; ++h) {
         const ssa::Block& hb = g.blocks[h];
@@ -8134,6 +8241,9 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             const std::uint32_t v = g.defBase[i];
             ssaHoisted_[i] = 1;
             loopGuards_[h].globals.push_back(i);
+            for (std::uint32_t pb : hb.preds)  // (read on the edge in, before its moves)
+                if (g.blocks[pb].start < hb.start && blockPos[pb].first >= 0)
+                    first[v] = std::min(first[v], blockPos[pb].first);
             first[v] = std::min(first[v], blockPos[h].first);
             last[v] = std::max(last[v], blockPos[lastB].second);
             // Elements read or written of it in place: an array, checked once.

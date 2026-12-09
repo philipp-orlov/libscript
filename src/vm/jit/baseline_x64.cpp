@@ -4648,6 +4648,16 @@ private:
         /// Objects the loop reads a property of in one shape and does not replace, in a loop that changes no shape
         /// (`ssaLoopKeepsShapes`): the shape is checked once on the way in, and the reads in the loop check nothing.
         std::vector<std::pair<std::uint32_t, std::uint32_t>> shapes;
+        /// In such a loop too: own data properties of those objects the loop reads (it stores none), read once on the way
+        /// in after the shape (`ssaHoisted_`); the reads in the loop are those values.
+        struct Prop
+        {
+            std::uint32_t at, obj, shape, index;
+        };
+        std::vector<Prop> props;
+        /// The `JNotCode`s of the loop that test such a value and leave the code when they fail: tested on the way in
+        /// instead (`codeKnown_`).
+        std::vector<std::uint32_t> codes;
         /// In such a loop too: a value the loop does not replace and the `JNotGetter` that tests it (a prototype getter run
         /// in place). The test is made once on the way in (shape, validity, the holder's slot); the site tests nothing
         /// (`getterKnown_`).
@@ -4668,8 +4678,12 @@ private:
                 return true;
         return false;
     }
-    std::vector<std::uint8_t> ssaHoisted_;  ///< per instruction: a `GetGlobal` read before its loop
+    std::vector<std::uint8_t> ssaHoisted_;  ///< per instruction: a `GetGlobal` or `GetProp` read before its loop
     std::vector<std::uint32_t> strLoops_;   ///< the loop headers that have `LoopGuards::strs`
+    void ssaHoistedProp(const LoopGuards::Prop& p, Label& bad, bool checkShape);
+    std::vector<std::uint8_t> codeKnown_;  ///< per instruction: a `JNotCode` tested on the way into its loop
+    void ssaCodeIs(std::uint32_t vf, CodeBlock* callee, std::uint64_t uid, Label& no);
+    void ssaCodeTest(std::uint32_t j, Label& no);
     std::vector<std::uint8_t> protoKnown_;  ///< per instruction: a String.prototype method read of `LoopGuards::protoSlots`
     std::vector<std::uint8_t> getterKnown_;  ///< per instruction: a `JNotGetter` of `LoopGuards::getters`
     void ssaGetterGuards(const LoopGuards& lg, Label& bad);

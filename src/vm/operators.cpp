@@ -909,6 +909,14 @@ bool appendInPlace(VM& vm, JSValue& slot, JSValue y, bool owned)
             return false;
         tail = asString(y)->text();
     } else if (y.isNumber()) {
+        // The register's own cell with room for any number after its text (as the in-room copies below ask): the
+        // digits go straight there, with no copy. (An out-of-line string's capacity is its length.)
+        if ((owned || !vm.deferred) && !s->interned && (vm.deferred ? (s->bits & StringCell::kSole) && s->rc == 0 : s->rc == 1)
+            && s->capacity() >= std::size_t(s->length) + kMaxNumberText) {
+            s->length += std::uint32_t(formatNumberInto(y, s->mutableChars() + s->length));
+            s->hash_ = 0;
+            return true;
+        }
         // Not made into text when nothing can be appended (`appendShared` takes a slice of a buffer that grows, or
         // a sum of `kSharedLength`): the caller makes the sum, and makes the text once.
         if (vm.deferred && !owned) {

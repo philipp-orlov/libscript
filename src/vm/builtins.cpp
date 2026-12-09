@@ -1285,6 +1285,22 @@ NATIVE(boundCall)
     return vm.call(r->boundTarget, r->boundThis, all, n);
 }
 
+/// `Function.prototype.caller` and `.arguments` (getter and setter alike): the TypeError the language gives for strict
+/// functions, classes, methods, arrows, generators, natives and bound functions; null for an ordinary sloppy function, which
+/// in other engines has properties of its own by these names.
+NATIVE(functionRestricted)
+{
+    UNUSED();
+    if (isObject(self) && asObject(self)->cls() == ObjClass::Function) {
+        const auto* f = static_cast<const JSFunction*>(asObject(self));
+        constexpr std::uint32_t kNotSloppy = CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kClassConstructor |
+                                             CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen;
+        if (f->code && !(f->flags & JSFunction::kBound) && (f->flags & JSFunction::kConstructor) && !(f->code->flags & kNotSloppy))
+            return argc ? JSValue::undefined() : JSValue::null();
+    }
+    return typeError(vm, "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them");
+}
+
 NATIVE(functionBind)
 {
     UNUSED();
@@ -5197,6 +5213,17 @@ void VM::installBuiltins()
     method(*this, functionProto, "apply", functionApply, 2);
     method(*this, functionProto, "toString", functionToString, 0);
     method(*this, functionProto, "bind", functionBind, 1);
+    {
+        Key fnName = internKey(std::string_view(""));
+        JSFunction* restricted = newNativeFunction(protos.function, functionRestricted, nullptr, fnName, 0);
+        detail::decRef(fnName);
+        Handle keep = Handle::adopt(toJSValue(restricted));
+        for (const char* name : {"caller", "arguments"}) {
+            Key key = internKey(std::string_view(name));
+            defineAccessor(*this, functionProto, key, toJSValue(restricted), toJSValue(restricted), attr::kConfigurable);
+            detail::decRef(key);
+        }
+    }
 
     JSFunction* objectCtorFn = constructor(*this, "Object", objectCtor, 1, objectProto);
     method(*this, objectCtorFn, "keys", objectKeys, 1, reinterpret_cast<void*>(0));

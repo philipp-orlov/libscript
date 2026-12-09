@@ -262,6 +262,41 @@ TEST(callDepthOverflowIsARangeError)
              std::string("true|RangeError"));
 }
 
+TEST(classAndStrictCodeEarlyAndRuntimeErrors)
+{
+    if (!otherCore())
+        return;  // (the dynamic engine is not the reference for these)
+    script::Context::Options options;
+    options.runtimeCode = true;  // eval, for the early errors
+    script::Context on(options);
+    const auto run = [&](const char* source) { return on.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    // Strict code binds none of the reserved words, nor eval and arguments.
+    CHECK_EQ(run("var r = []; ['var yield', 'let eval = 1', 'for (var let in {});', 'try {} catch (arguments) {}', "
+                 "'var {a: [b, private]} = {a: []}', 'function implements() {}', 'class C { m() { (function () { var yield; }); } }']"
+                 ".forEach(function (src) { try { eval('\"use strict\"; ' + src); r.push('ok'); } catch (e) { r.push(e.name); } }); "
+                 "try { eval('class let {}'); } catch (e) { r.push(e.name); } r.join()"),
+             std::string("SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError"));
+    CHECK_EQ(run("var yield = 1, let = 2; function arguments() {} yield + let"), std::string("3"));
+    // `{}` still refuses null and undefined, at the call of a generator too.
+    CHECK_EQ(run("var r = []; function* g({}) {} [function () { var {} = null; }, function () { g(undefined); }, function () { ({} = 1); }]"
+                 ".forEach(function (f) { try { f(); r.push('ok'); } catch (e) { r.push(e.name); } }); r.join()"),
+             std::string("TypeError,TypeError,ok"));
+    // `super` in direct eval looks up from the method's home object.
+    CHECK_EQ(run("class A { get q() { return 'q'; } } class C extends A { x = eval('super.q'); m() { return eval('super.q'); } } "
+                 "var o = { __proto__: { z: 'z' }, f() { return (() => eval('super.z'))(); } }; new C().x + new C().m() + o.f()"),
+             std::string("qqz"));
+    // What CreateDataPropertyOrThrow refuses; the class name in its dead zone.
+    CHECK_EQ(run("var r = []; [function () { class C { static ['prototype']() {} } }, function () { class C { static ['prototype'] = 1; } }, "
+                 "function () { class T { f = Object.freeze(this); g = 1; } new T(); }, function () { class x extends x {} }, "
+                 "function () { class C { [C]() {} } }].forEach(function (f) { try { f(); r.push('ok'); } catch (e) { r.push(e.name); } }); r.join()"),
+             std::string("TypeError,TypeError,TypeError,ReferenceError,ReferenceError"));
+    CHECK_EQ(run("class P {} class C extends P { static make() { return new C(); } } C.make() instanceof C"), std::string("true"));
+    // caller and arguments: null for a sloppy function, a TypeError for the rest.
+    CHECK_EQ(run("function t(f) { try { return String(f()); } catch (e) { return e.name; } } function s() {} class B {} "
+                 "[t(function () { return s.caller; }), t(function () { return B.caller; }), t(function () { return Math.max.arguments; })].join()"),
+             std::string("null,TypeError,TypeError"));
+}
+
 TEST(aSloppyFunctionGetsAnObjectForAPrimitiveThis)
 {
     if (!otherCore())

@@ -1520,6 +1520,21 @@ JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, st
     return rest;
 }
 
+/// What CreateDataPropertyOrThrow refuses (a class field or a computed class member defined on an object that cannot take
+/// it): a non-configurable own property of that name, or no such property on an object that takes no new ones. Never
+/// true of a fresh object literal. Throws the TypeError and answers true when refused.
+bool initRefused(VM& vm, JSObject* o, Key key)
+{
+    if (proxyOf(o)) [[unlikely]]
+        return false;
+    std::uint8_t attrs = 0;
+    const bool own = o->findOwn(vm, key, &attrs) != nullptr;
+    if (own ? (attrs & attr::kConfigurable) != 0 : !(o->h.flags & cellflags::kNotExtensible))
+        return false;
+    vm.throwError(ErrorCode::TypeError, "Cannot define a property: the object is not extensible, or the property is not configurable");
+    return true;
+}
+
 /// Bits of `JSArray::site` of an arguments object (`Op::ArgMap`): the elements mapped to parameters, and whether a value of a
 /// mapping that ended is kept.
 constexpr std::uint32_t kArgMapped = 0x7FFFFFFFu, kArgSaved = 0x80000000u;
@@ -3470,12 +3485,16 @@ L_InitProp: {
     InlineCache scratch;
     const std::uint16_t cacheId = pc->a;
     InlineCache& ic = cacheId == kNoCache ? scratch : code->caches[cacheId];
-    if (o->h.shape == ic.shape) [[likely]] {
+    if (o->h.shape == ic.shape && !(o->h.flags & cellflags::kNotExtensible)) [[likely]] {
         // The literal's next property: the shape it had and the shape it gets.
         storeNewSlot(o, roomForAdd(vm, o, ic.index), R[ins->c]);
         o->h.shape = ic.next;
         ++pc;
         NEXT();
+    }
+    if (initRefused(vm, o, atoms[ins->b])) [[unlikely]] {
+        fr->pc = pc;
+        FAIL();
     }
     const std::uint32_t before = o->h.shape;
     retain(R[ins->c]);
@@ -3495,6 +3514,10 @@ L_InitElem: {
     release(prim);
     if (!key)
         FAIL();
+    if (initRefused(vm, o, key)) [[unlikely]] {
+        release(JSValue::cell(key));
+        FAIL();
+    }
     retain(R[ins->c]);
     o->putOwn(vm, key, R[ins->c], attr::kDefault);
     release(JSValue::cell(key));
@@ -3705,6 +3728,10 @@ L_DefSetterElem: {
     release(prim);
     if (!key)
         FAIL();
+    if (initRefused(vm, target, key)) [[unlikely]] {
+        release(JSValue::cell(key));
+        FAIL();
+    }
     JSValue fnv = R[ins->c];
     auto* method = static_cast<JSFunction*>(asObject(fnv));
     setFunctionName(vm, fnv, key, ins->opcode() == Op::DefMethodElem ? "" : ins->opcode() == Op::DefGetterElem ? "get " : "set ");
@@ -5107,11 +5134,13 @@ int jitInitProp(VM& vm, std::uint32_t index)
     JSObject* o = asObject(R[ins->a]);
     InlineCache scratch;
     InlineCache& ic = *c.ic(scratch);
-    if (o->h.shape == ic.shape) {
+    if (o->h.shape == ic.shape && !(o->h.flags & cellflags::kNotExtensible)) {
         storeNewSlot(o, roomForAdd(vm, o, ic.index), R[ins->c]);
         o->h.shape = ic.next;
         return 1;
     }
+    if (initRefused(vm, o, c.atoms[ins->b])) [[unlikely]]
+        return 0;
     const std::uint32_t before = o->h.shape;
     retain(R[ins->c]);
     o->putOwn(vm, c.atoms[ins->b], R[ins->c], attr::kDefault);

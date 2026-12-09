@@ -230,6 +230,11 @@ JSValue VM::evalDirect(JSValue sourceValue)
     JSFunction* f = newFunction(protos.function, code, boxes.data(), n);
     releaseCode(code);  // the function has its own count
     Handle keep = Handle::adopt(toJSValue(f));
+    // `super.x` in the eval code looks up from the caller's home object, as an arrow there would.
+    if (const Rare* home = fr->fn->rare(); home && isObject(home->home)) {
+        retain(home->home);
+        f->rareOf(*this).home = home->home;
+    }
     return call(keep.get(), JSValue::undefined(), nullptr, 0);
 }
 

@@ -870,6 +870,8 @@ bool usesSuper(const Node& n)
         return true;
     if (n.kind == NK::FunctionExpr)
         return false;
+    if (n.kind == NK::Call && n.a && n.a->kind == NK::Identifier && n.a->text == u"eval")
+        return true;  // a direct eval may say `super` too
     for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child && usesSuper(**child))
             return true;
@@ -1747,6 +1749,7 @@ private:
     void checkDeclarations(const std::vector<dyn::NodePtr>& statements, bool functionTop, const std::vector<String>* params = nullptr);
     void checkDeclarations(const std::vector<const Node*>& statements, bool functionTop, const std::vector<String>* params = nullptr);
     void checkBindingName(const String& name, const Node& at);
+    void checkPatternNames(const Node& target);  ///< checkBindingName for every name a declaration's target binds
     void checkParams(const Node& fn, std::vector<String>& names);
     void checkClassMembers(const Node& cls);
     CodeBlock* programOnce(const Node& program);
@@ -2310,6 +2313,10 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
 {
     const String name = cls.text.empty() ? inferredName : cls.text;
     const bool derived = cls.a != nullptr;
+    // A class's own name is bound in strict code, whatever surrounds the class.
+    if (!cls.text.empty() && (cls.text == u"eval" || cls.text == u"arguments" || isStrictReserved(cls.text)))
+        syntaxError(cls, cls.text == u"eval" || cls.text == u"arguments" ? "Unexpected eval or arguments in strict mode"
+                                                                         : "Unexpected strict mode reserved word");
     struct ClassDepth
     {
         int& depth;
@@ -2340,9 +2347,15 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
     if (anyScope)
         pushScope();
     if (scoped) {
+        // The name is in its dead zone until the class is made: `class C extends C {}` or a computed key reading `C` is
+        // a ReferenceError. Only then is it checked, so methods that name their class read it without a test.
+        bool early = derived && mentions(*cls.a, cls.text);
+        for (const dyn::NodePtr& m : cls.list)
+            early = early || ((m->kind == NK::MethodDef || m->kind == NK::FieldDef) && m->computed && m->a && mentions(*m->a, cls.text));
         Binding& b = declare(cls.text, BKind::Const);
-        b.initialized = true;
-        emit(Op::LoadUndef, b.reg);
+        b.tdz = early;
+        b.initialized = !early;
+        emit(early ? Op::LoadUninit : Op::LoadUndef, b.reg);
         if (b.boxed)
             emit(Op::NewBox, b.reg);
     }
@@ -3977,6 +3990,8 @@ void Compiler::hoistFunctions(const std::vector<dyn::NodePtr>& list)
     for (const dyn::NodePtr& s : list) {
         if (s->kind != NK::FunctionDecl)
             continue;
+        if (fn_->strict)
+            checkBindingName(s->text, *s);
         const std::uint16_t mark = fn_->top;
         const std::uint16_t t = function(*s->a, s->text, -1);
         storeVar(s->text, t, true, *s);
@@ -4049,6 +4064,20 @@ void Compiler::checkBindingName(const String& name, const Node& at)
         syntaxError(at, "Unexpected eval or arguments in strict mode");
     if (isStrictReserved(name))
         syntaxError(at, "Unexpected strict mode reserved word");
+}
+
+void Compiler::checkPatternNames(const Node& target)
+{
+    if (!fn_->strict)
+        return;
+    if (target.kind == NK::Identifier) {
+        checkBindingName(target.text, target);
+        return;
+    }
+    std::vector<String> names;
+    collectPatternNames(target, names);
+    for (const String& name : names)
+        checkBindingName(name, target);
 }
 
 /// The names the parameters bind; a duplicate is an error in strict code, with a non-simple list, in an arrow and in a method.
@@ -4167,6 +4196,7 @@ void Compiler::varDecl(const Node& n)
 {
     for (const dyn::NodePtr& d : n.list) {
         const Node& target = *d->a;
+        checkPatternNames(target);
         const bool lexical = n.varKind != VarKind::Var;
         if (target.kind == NK::Identifier) {
             const std::uint16_t mark = fn_->top;
@@ -4229,6 +4259,16 @@ void Compiler::bindPattern(const Node& target, std::uint16_t value, bool init, V
     checkNativeStack();
     const std::uint16_t mark = fn_->top;
     if (target.kind == NK::ObjectPattern) {
+        if (target.list.empty()) {
+            // `{}` reads nothing, but null and undefined are still refused (RequireObjectCoercible).
+            Label ok;
+            emitJump(Op::JNotNullish, value, ok);
+            emit(Op::ThrowError, std::uint32_t(ErrorCode::TypeError),
+                 constant(fromValue(vm_, ctx_.str("Cannot destructure null or undefined"))));
+            bind(ok);
+            fn_->top = mark;
+            return;
+        }
         // Reading a property of null or undefined is the TypeError a destructuring of it should raise.
         // The names taken so far, for a rest element that gets the others.
         const std::uint16_t taken = temp();
@@ -4511,6 +4551,7 @@ void Compiler::forInOf(const Node& n, bool isOf)
     pushScope();
     const Node& left = *n.a;
     if (n.varKind != VarKind::None) {
+        checkPatternNames(left);
         // The parser keeps the declaration's kind on the loop and the target as its head.
         const bool lexical = n.varKind != VarKind::Var;
         if (lexical) {
@@ -4848,6 +4889,7 @@ void Compiler::tryStatement(const Node& n)
         // The catch clause: its parameter, then its body.
         pushScope();
         if (n.b) {
+            checkPatternNames(*n.b);
             if (n.b->kind == NK::Identifier) {
                 Binding& b = declare(n.b->text, BKind::Let);
                 b.initialized = true;

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -232,6 +233,50 @@ struct ContextImpl
     /// with one compare instead of the full hash and a probe. Cleared whenever the table lets atoms go.
     static constexpr std::size_t kRecentAtoms = 256;
     StringCell* recentAtoms_[kRecentAtoms] = {};
+    /// Where a short text goes in `recentAtoms_`: its length and its first and last four units, mixed.
+    static std::size_t recentAtomSlot(StringView text) noexcept
+    {
+        const std::size_t n = text.size();
+        std::uint64_t head = 0, tail = 0;
+        if (n >= 4) {
+            std::memcpy(&head, text.data(), 8);
+            std::memcpy(&tail, text.data() + n - 4, 8);
+        } else {
+            for (std::size_t k = 0; k < n; ++k)
+                head = head << 16 | text[k];
+        }
+        const std::uint64_t h = (head * 0x9E3779B97F4A7C15ull) ^ (tail * 0xC2B2AE3D27D4EB4Full) ^ (n * 0x165667B19E3779F9ull);
+        return std::size_t(h >> 56);
+    }
+    /// The atom of `text` (1 to `kInternedLength` units) when `recentAtoms_` has it, else null: `intern` without the
+    /// table, in line for the callers that make many short strings. (At most 64 bytes: compared a word at a time, the last
+    /// word overlapping, rather than by a call.)
+    StringCell* recentAtom(StringView text) const noexcept
+    {
+        const std::size_t n = text.size();
+        StringCell* r = recentAtoms_[recentAtomSlot(text)];
+        if (!r || r->length != n)
+            return nullptr;
+        const char* x = reinterpret_cast<const char*>(r->text().data());
+        const char* y = reinterpret_cast<const char*>(text.data());
+        const std::size_t bytes = n * sizeof(Char);
+        std::uint64_t p, q;
+        if (bytes >= 8) {
+            for (std::size_t k = 0; k + 8 < bytes; k += 8) {
+                std::memcpy(&p, x + k, 8);
+                std::memcpy(&q, y + k, 8);
+                if (p != q)
+                    return nullptr;
+            }
+            std::memcpy(&p, x + bytes - 8, 8);
+            std::memcpy(&q, y + bytes - 8, 8);
+            return p == q ? r : nullptr;
+        }
+        for (std::size_t k = 0; k < n; ++k)
+            if (reinterpret_cast<const Char*>(x)[k] != reinterpret_cast<const Char*>(y)[k])
+                return nullptr;
+        return r;
+    }
     /// Strings up to this long are interned by `str`.
     static constexpr std::size_t kInternedLength = 32;
     static constexpr std::size_t kRopeLength = 64;

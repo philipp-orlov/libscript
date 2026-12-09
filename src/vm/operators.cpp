@@ -252,20 +252,32 @@ JSValue makeString(VM& vm, StringView text)
     }
     // Straight to a cell, not through a host `Value` (a count taken and given back, and a conversion).
     if (text.size() <= ContextImpl::kInternedLength) {
-        const JSValue atom = JSValue::cell(vm.ctx.intern(text));
+        StringCell* hit = vm.ctx.recentAtom(text);
+        const JSValue atom = JSValue::cell(hit ? hit : vm.ctx.intern(text));
         retain(atom);
         return atom;
     }
     return JSValue::cell(vm.ctx.newString(text));  // (its first count is the result's)
 }
 
+/// `makeSubstring` of a long part: a slice sharing the string's units. Apart, so that the short way pays no frame for
+/// the `Value` here.
+[[gnu::noinline]] static JSValue makeSlice(VM& vm, StringCell* cell, std::size_t start, std::size_t count)
+{
+    return fromValue(vm, vm.ctx.substring(cell, start, count));
+}
+
 JSValue makeSubstring(VM& vm, JSValue whole, std::size_t start, std::size_t count)
 {
     StringCell* cell = asString(whole);
     const std::size_t length = cell->length;
-    if (count <= ContextImpl::kInternedLength || count < ContextImpl::kSliceLength || count * 4 < length)
-        return makeString(vm, cell->text().substr(start, count));
-    return fromValue(vm, vm.ctx.substring(cell, start, count));
+    if (count <= ContextImpl::kInternedLength || count < ContextImpl::kSliceLength || count * 4 < length) {
+        // (A view made here, not by `substr`: its throwing path cost every call a stack guard.)
+        const StringView text = cell->text();
+        const std::size_t at = start < text.size() ? start : text.size();
+        return makeString(vm, StringView(text.data() + at, count < text.size() - at ? count : text.size() - at));
+    }
+    return makeSlice(vm, cell, start, count);
 }
 
 JSValue makeString(VM& vm, std::string_view utf8)

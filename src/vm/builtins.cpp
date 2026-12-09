@@ -2552,23 +2552,25 @@ NATIVE(stringSlice)
     const int how = int(reinterpret_cast<std::intptr_t>(data));  // 0 slice, 1 substring, 2 substr
     // A string and integer arguments (`s.slice(4, 9)`): the indexes as they are, no conversion and no count taken.
     if (isString(self) && argc >= 1 && args[0].isInt32() && (argc < 2 || args[1].isInt32() || args[1].isUndefined())) {
+        // (By value, not through std::min and std::max: their references made the compiler keep these in memory.)
         const std::int64_t n = asString(self)->length;
         const std::int64_t x = args[0].asInt32();
         const bool hasY = argc >= 2 && args[1].isInt32();
+        const std::int64_t y = hasY ? std::int64_t(args[1].asInt32()) : n;
+        auto clamp = [n](std::int64_t v) noexcept { return v < 0 ? std::int64_t(0) : v > n ? n : v; };
+        auto relative = [n](std::int64_t v) noexcept { return v < 0 ? (n + v < 0 ? std::int64_t(0) : n + v) : v > n ? n : v; };
         std::int64_t from, to;
         if (how == 0) {
-            const std::int64_t y = hasY ? args[1].asInt32() : n;
-            from = x < 0 ? std::max<std::int64_t>(n + x, 0) : std::min(x, n);
-            to = y < 0 ? std::max<std::int64_t>(n + y, 0) : std::min(y, n);
+            from = relative(x);
+            to = relative(y);
         } else if (how == 1) {
-            const std::int64_t a = std::min(std::max<std::int64_t>(x, 0), n);
-            const std::int64_t b = hasY ? std::min(std::max<std::int64_t>(args[1].asInt32(), 0), n) : n;
-            from = std::min(a, b);
-            to = std::max(a, b);
+            const std::int64_t a = clamp(x), b = clamp(y);
+            from = a < b ? a : b;
+            to = a < b ? b : a;
         } else {
-            from = x < 0 ? std::max<std::int64_t>(n + x, 0) : std::min(x, n);
-            const std::int64_t len = hasY ? args[1].asInt32() : n;
-            to = from + std::min(std::max<std::int64_t>(len, 0), n - from);
+            from = relative(x);
+            const std::int64_t len = y < 0 ? 0 : y;
+            to = from + (len < n - from ? len : n - from);
         }
         if (to < from)
             to = from;

@@ -890,56 +890,14 @@ void ContextImpl::trimString(StringCell* s) noexcept
     s->gcBytes = std::uint32_t(now);
 }
 
-namespace {
-
-/// Where a short text goes in `recentAtoms_`: its length and its first and last four units, mixed.
-inline std::size_t recentAtomSlot(StringView text) noexcept
-{
-    const std::size_t n = text.size();
-    std::uint64_t head = 0, tail = 0;
-    if (n >= 4) {
-        std::memcpy(&head, text.data(), 8);
-        std::memcpy(&tail, text.data() + n - 4, 8);
-    } else {
-        for (std::size_t k = 0; k < n; ++k)
-            head = head << 16 | text[k];
-    }
-    const std::uint64_t h = (head * 0x9E3779B97F4A7C15ull) ^ (tail * 0xC2B2AE3D27D4EB4Full) ^ (n * 0x165667B19E3779F9ull);
-    return std::size_t(h >> 56);
-}
-
-}  // namespace
 
 StringCell* ContextImpl::intern(StringView text)
 {
     StringCell** recent = nullptr;
     if (text.size() <= kInternedLength && !text.empty()) {
+        if (StringCell* r = recentAtom(text))
+            return r;
         recent = &recentAtoms_[recentAtomSlot(text)];
-        if (StringCell* r = *recent; r && r->length == text.size()) {
-            // (At most 64 bytes: compared a word at a time here, the last word overlapping, rather than by a call.)
-            const Char* x = r->text().data();
-            const Char* y = text.data();
-            const std::size_t bytes = text.size() * sizeof(Char);
-            bool same = true;
-            if (bytes >= 8) {
-                std::size_t k = 0;
-                for (; k + 8 < bytes && same; k += 8) {
-                    std::uint64_t p, q;
-                    std::memcpy(&p, reinterpret_cast<const char*>(x) + k, 8);
-                    std::memcpy(&q, reinterpret_cast<const char*>(y) + k, 8);
-                    same = p == q;
-                }
-                std::uint64_t p, q;
-                std::memcpy(&p, reinterpret_cast<const char*>(x) + bytes - 8, 8);
-                std::memcpy(&q, reinterpret_cast<const char*>(y) + bytes - 8, 8);
-                same = same && p == q;
-            } else {
-                for (std::size_t k = 0; k < text.size() && same; ++k)
-                    same = x[k] == y[k];
-            }
-            if (same)
-                return r;
-        }
     }
     const std::size_t hash = hashString(text);
     StringCell* cell = stringTable.find(text, hash);

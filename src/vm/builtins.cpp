@@ -2518,6 +2518,64 @@ NATIVE(stringSlice)
     return stringSliceSlow(vm, self, args, argc, data);
 }
 
+/// The first unit of `p[i, n)` that is not ASCII, or (`letters`) that is one of the 26 letters from `lo` on: `n` when none.
+/// Eight units at a time where the machine has vectors (`stringCase` over a long text).
+std::size_t firstCaseStop(const Char* p, std::size_t i, std::size_t n, Char lo, bool letters) noexcept
+{
+#if defined(__x86_64__)
+    const __m128i top = _mm_set1_epi16(0x7F), first = _mm_set1_epi16(std::int16_t(lo)), span = _mm_set1_epi16(25);
+    const __m128i none = _mm_setzero_si128(), keep = letters ? _mm_set1_epi16(-1) : none;
+    for (; i + 8 <= n; i += 8) {
+        const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i));
+        const __m128i high = _mm_cmpeq_epi16(_mm_subs_epu16(c, top), none);                                  // ASCII
+        const __m128i letter = _mm_and_si128(_mm_cmpeq_epi16(_mm_subs_epu16(_mm_sub_epi16(c, first), span), none), keep);
+        const unsigned bad = unsigned(_mm_movemask_epi8(_mm_andnot_si128(letter, high))) ^ 0xFFFFu;
+        if (bad)
+            return i + std::size_t(__builtin_ctz(bad)) / 2;
+    }
+#elif defined(__aarch64__)
+    const uint16x8_t top = vdupq_n_u16(0x7F), first = vdupq_n_u16(lo), span = vdupq_n_u16(25);
+    for (; i + 8 <= n; i += 8) {
+        const uint16x8_t c = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p + i));
+        uint16x8_t bad = vcgtq_u16(c, top);
+        if (letters)
+            bad = vorrq_u16(bad, vcleq_u16(vsubq_u16(c, first), span));
+        if (vmaxvq_u16(bad))
+            break;  // (the scalar loop below finds which)
+    }
+#endif
+    for (; i < n; ++i) {
+        const Char c = p[i];
+        if (c >= 0x80 || (letters && Char(c - lo) <= 25))
+            return i;
+    }
+    return n;
+}
+
+/// `to[k] = from[k]` with the 26 ASCII letters from `lo` moved by `delta` (+32 to lower case, -32 to upper case).
+void foldAscii(const Char* from, Char* to, std::size_t n, Char lo, int delta) noexcept
+{
+    std::size_t i = 0;
+#if defined(__x86_64__)
+    const __m128i first = _mm_set1_epi16(std::int16_t(lo)), span = _mm_set1_epi16(25), none = _mm_setzero_si128();
+    const __m128i move = _mm_set1_epi16(std::int16_t(delta));
+    for (; i + 8 <= n; i += 8) {
+        const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i*>(from + i));
+        const __m128i letter = _mm_cmpeq_epi16(_mm_subs_epu16(_mm_sub_epi16(c, first), span), none);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(to + i), _mm_add_epi16(c, _mm_and_si128(letter, move)));
+    }
+#elif defined(__aarch64__)
+    const uint16x8_t first = vdupq_n_u16(lo), span = vdupq_n_u16(25), move = vdupq_n_u16(std::uint16_t(delta));
+    for (; i + 8 <= n; i += 8) {
+        const uint16x8_t c = vld1q_u16(reinterpret_cast<const std::uint16_t*>(from + i));
+        const uint16x8_t letter = vcleq_u16(vsubq_u16(c, first), span);
+        vst1q_u16(reinterpret_cast<std::uint16_t*>(to + i), vaddq_u16(c, vandq_u16(letter, move)));
+    }
+#endif
+    for (; i < n; ++i)
+        to[i] = Char(from[i] + (Char(from[i] - lo) <= 25 ? delta : 0));
+}
+
 NATIVE(stringCase)
 {
     UNUSED();
@@ -2527,33 +2585,23 @@ NATIVE(stringCase)
     const StringView text = asString(s.get())->text();
     const bool upper = data != nullptr;
     // ASCII that is already in the case asked for (a host name, a header name): the string itself.
-    std::size_t same = 0;
-    while (same < text.size()) {
-        const char16_t c = text[same];
-        if (c >= 0x80 || (upper ? c >= u'a' && c <= u'z' : c >= u'A' && c <= u'Z'))
-            break;
-        ++same;
-    }
+    const Char lo = upper ? u'a' : u'A';
+    const int delta = upper ? -32 : 32;
+    const std::size_t same = firstCaseStop(text.data(), 0, text.size(), lo, true);
     if (same == text.size())
         return s.take();
     // All ASCII from here: one pass straight into the result.
-    std::size_t ascii = same;
-    while (ascii < text.size() && text[ascii] < 0x80)
-        ++ascii;
+    const std::size_t ascii = firstCaseStop(text.data(), same, text.size(), lo, false);
     if (ascii == text.size()) {
-        auto fold = [upper](Char c) -> Char {
-            return upper ? (c >= u'a' && c <= u'z' ? Char(c - 32) : c) : (c >= u'A' && c <= u'Z' ? Char(c + 32) : c);
-        };
         if (text.size() <= ContextImpl::kInternedLength) {
             Char small[ContextImpl::kInternedLength];
-            for (std::size_t i = 0; i < text.size(); ++i)
-                small[i] = fold(text[i]);
+            foldAscii(text.data(), small, text.size(), lo, delta);
             return makeString(vm, StringView(small, text.size()));
         }
         StringCell* cell = vm.ctx.newStringUnset(text.size());
         Char* to = cell->mutableChars();
-        for (std::size_t i = 0; i < text.size(); ++i)
-            to[i] = fold(text[i]);
+        std::memcpy(to, text.data(), same * sizeof(Char));  // (the part already in the case asked for)
+        foldAscii(text.data() + same, to + same, text.size() - same, lo, delta);
         return fromValue(vm, detail::Access::adopt(Type::String, cell));
     }
     String out;

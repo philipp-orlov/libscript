@@ -3423,17 +3423,12 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
         return false;
     CodeBlock* C = f->code;
     if (!C || !C->constructor ||
-        (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kDerived |
-                     (thisOnly ? 0 : CodeBlock::kNeedsArgs | CodeBlock::kArgCount))))
+        (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
+                     (thisOnly ? CodeBlock::kDerived | CodeBlock::kImplicit
+                               : (C->flags & CodeBlock::kImplicit) ? 0 : CodeBlock::kNeedsArgs | CodeBlock::kArgCount))))
         return false;
-    // A base class's constructor. Its field initialiser is fixed when the class is made: undefined (the call of it jumped
-    // over), or one that only defines fields as constants, which is taken in too.
-    JSFunction* fieldFn = nullptr;
-    if (!thisOnly && (C->flags & CodeBlock::kClassConstructor) && f->rare() && isFunction(f->rare()->fieldInit)) {
-        fieldFn = static_cast<JSFunction*>(asObject(f->rare()->fieldInit));
-        if ((fieldFn->flags & JSFunction::kNative) || !fieldFn->code || (fieldFn->code->flags & CodeBlock::kLazy))
-            return false;
-    }
+    // A base class's constructor, or a derived one whose parent is such. A class's field initialiser is fixed when the class
+    // is made: undefined (the call of it jumped over), or one that only defines fields as constants, which is taken in too.
     const JSValue pv = *f->slotAt(2);
     if (!isObject(pv))
         return false;
@@ -3451,15 +3446,19 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
             *out = std::move(p);
         return true;
     }
-    std::vector<std::int8_t> isConst(C->nregs, 0), isSelf(C->nregs, 0);
-    std::vector<JSValue> constVal(C->nregs, JSValue::undefined());
-    std::vector<JSValue*> ownOf(C->nregs, nullptr);
-    std::vector<const void*> keyOf(C->nregs, nullptr);
-    auto plainReg = [&](unsigned r) {
-        isConst[r] = 0;
-        isSelf[r] = 0;
-        ownOf[r] = nullptr;
-        keyOf[r] = nullptr;
+    // What a register of a body walked holds, as far as the plan follows it.
+    struct RV
+    {
+        enum Kind : std::uint8_t { None, Const, Arg, Own, This, Self, Key, Super, Field } k = None;
+        JSValue c = JSValue::undefined();  ///< Const
+        int arg = -1;                      ///< Arg: the argument of `new` (0-based)
+        JSValue* own = nullptr;            ///< Own: a data property of the constructor itself
+        const void* key = nullptr;         ///< Key: a private name
+        JSFunction* fn = nullptr;          ///< Super: the parent constructor
+    };
+    auto constOf = [](const Ins& x) {
+        return x.opcode() == Op::LoadUndef ? JSValue::undefined() : x.opcode() == Op::LoadNull ? JSValue::null()
+             : x.opcode() == Op::LoadInt   ? JSValue::int32(x.imm()) : JSValue::boolean(x.opcode() == Op::LoadTrue);
     };
     // `this.#x = v` (`define`: the initialiser's `#x = v`) at the index the site found, the shape as it was.
     auto privateStore = [&](const CodeBlock* B, std::uint32_t j, const void* key, bool define, const SsaNew::Store& st) {
@@ -3475,263 +3474,373 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
             p.shape = pc.next;
         return true;
     };
-    // The field initialiser's body, run on the object being made: private names read from its upvalues, constants
-    // defined as fields of `this`, then `return undefined`.
-    auto takeFields = [&]() {
+    // What a store site of `B` has learned for objects of the shape the plan has reached: an add (`next` the shape after)
+    // or a write over a property the object has (`next` 0). Its inline cache, or (a site that has seen objects of other
+    // classes too, a parent's constructor run for them) an entry of its PolyCache.
+    struct StoreAt
+    {
+        std::uint32_t index = 0, next = 0;
+        ValidityCell* validity = nullptr;
+    };
+    auto storeAt = [&](const CodeBlock* B, std::uint32_t j, StoreAt* at) {
+        if (j + 1 >= B->code.size() || B->code[j + 1].opcode() != Op::Cache)
+            return false;
+        const std::uint16_t cacheId = B->code[j + 1].a;
+        if (cacheId == kNoCache || cacheId >= B->caches.size())
+            return false;
+        const InlineCache& ic = B->caches[cacheId];
+        if (ic.shape == p.shape && !ic.holder) {
+            *at = StoreAt{ic.index, ic.next, ic.validity};
+        } else {
+            if (!ic.pad || ic.pad > B->poly.size())
+                return false;
+            const PolyCache& pc = B->poly[ic.pad - 1];
+            const PolyEntry* found = nullptr;
+            for (std::uint8_t k = 0; k < pc.n && !found; ++k)
+                if (pc.e[k].shape == p.shape && !pc.e[k].holder &&
+                    (pc.e[k].kind == PolyEntry::Add || pc.e[k].kind == PolyEntry::Write))
+                    found = &pc.e[k];
+            if (!found)
+                return false;
+            *at = StoreAt{found->index, found->kind == PolyEntry::Add ? found->next : 0u, found->validity};
+        }
+        if (at->index >= p.aux)
+            return false;
+        if (at->validity) {
+            if (!at->validity->valid)
+                return false;
+            p.cells.push_back(at->validity);
+        }
+        return true;
+    };
+    // An upvalue of `g` that holds `g` itself: checked to hold it when the code runs. Only the constructor of `new` has its
+    // shape checked, so only its own properties are read through it (`top`).
+    auto selfBox = [&](const Box* box, JSFunction* g, bool top) {
+        if (top)
+            p.selfBoxes.push_back(box);
+        else
+            p.keyBoxes.emplace_back(box, toJSValue(g).bits);
+    };
+    // The field initialiser `fieldFn` of class `g`, run on the object being made: private names read from its upvalues,
+    // constants defined as fields of `this`, then `return undefined`.
+    auto takeFields = [&](JSFunction* fieldFn, JSFunction* g, bool top) {
         const CodeBlock* F = fieldFn->code;
-        std::vector<const void*> fkey(F->nregs, nullptr);
-        std::vector<std::int8_t> fconst(F->nregs, 0), fself(F->nregs, 0);
-        std::vector<JSValue> fval(F->nregs, JSValue::undefined());
-        std::vector<JSValue*> fown(F->nregs, nullptr);
+        std::vector<RV> fr(F->nregs);
         for (std::uint32_t j = 0; j < F->code.size(); j = opt::nextOf(*F, j)) {
             const Ins& fi = F->code[j];
             switch (fi.opcode()) {
             case Op::Nop:
                 break;
             case Op::GetUpval: {
-                if (fi.a == 0 || fi.b >= fieldFn->nUpvals)
+                if (fi.a == 0 || fi.a >= F->nregs || fi.b >= fieldFn->nUpvals)
                     return false;
                 const Box* box = reinterpret_cast<Box*>(fieldFn->upvals()[fi.b]);
                 if (!box->value.isCell())
                     return false;
-                fconst[fi.a] = 0;
-                fown[fi.a] = nullptr;
-                fself[fi.a] = 0;
-                fkey[fi.a] = nullptr;
-                if (box->value.bits == known.bits) {
+                fr[fi.a] = RV{};
+                if (box->value.bits == toJSValue(g).bits) {
                     // The class itself (`color = Light.defaultColor`): the box checked to hold it.
-                    fself[fi.a] = 1;
-                    p.selfBoxes.push_back(box);
+                    selfBox(box, g, top);
+                    fr[fi.a].k = RV::Self;
                     break;
                 }
-                fkey[fi.a] = box->value.asCell();
+                fr[fi.a].k = RV::Key;
+                fr[fi.a].key = box->value.asCell();
                 p.keyBoxes.emplace_back(box, box->value.bits);
                 break;
             }
-            case Op::GetProp: {
-                // A static field of the class: its slot in the class, read when stored (the class's shape is checked).
-                if (fi.a == 0 || fi.b >= F->nregs || !fself[fi.b])
+            case Op::GetProp: case Op::GetElem: {
+                // A static field of the class (`Light.defaultColor`, `Light.#defaultColor`): its slot in the class, read
+                // when stored (the class's shape is checked).
+                const bool priv = fi.opcode() == Op::GetElem;
+                if (!top || fi.a == 0 || fi.a >= F->nregs || fi.b >= F->nregs || fr[fi.b].k != RV::Self ||
+                    (priv && (fi.c >= F->nregs || fr[fi.c].k != RV::Key)))
                     return false;
                 std::uint8_t attrs = 0;
-                JSValue* slot = f->findOwn(vm_, F->atoms[fi.c], &attrs);
+                JSValue* slot = priv ? g->findOwn(vm_, reinterpret_cast<CellPtr>(const_cast<void*>(fr[fi.c].key)), &attrs)
+                                     : g->findOwn(vm_, F->atoms[fi.c], &attrs);
                 if (!slot || (attrs & attr::kAccessor))
                     return false;
-                fconst[fi.a] = 0;
-                fself[fi.a] = 0;
-                fkey[fi.a] = nullptr;
-                fown[fi.a] = slot;
-                break;
-            }
-            case Op::GetElem: {
-                // A private static field of the class (`color = Light.#defaultColor`): its slot in the class, as above.
-                if (fi.a == 0 || fi.b >= F->nregs || fi.c >= F->nregs || !fself[fi.b] || !fkey[fi.c])
-                    return false;
-                std::uint8_t attrs = 0;
-                JSValue* slot = f->findOwn(vm_, reinterpret_cast<CellPtr>(const_cast<void*>(fkey[fi.c])), &attrs);
-                if (!slot || (attrs & attr::kAccessor))
-                    return false;
-                fconst[fi.a] = 0;
-                fself[fi.a] = 0;
-                fkey[fi.a] = nullptr;
-                fown[fi.a] = slot;
+                fr[fi.a] = RV{};
+                fr[fi.a].k = RV::Own;
+                fr[fi.a].own = slot;
                 break;
             }
             case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse: case Op::LoadInt:
-                if (fi.a == 0)
+                if (fi.a == 0 || fi.a >= F->nregs)
                     return false;
-                fconst[fi.a] = 1;
-                fkey[fi.a] = nullptr;
-                fself[fi.a] = 0;
-                fown[fi.a] = nullptr;
-                fval[fi.a] = fi.opcode() == Op::LoadUndef ? JSValue::undefined() : fi.opcode() == Op::LoadNull ? JSValue::null()
-                           : fi.opcode() == Op::LoadInt ? JSValue::int32(fi.imm()) : JSValue::boolean(fi.opcode() == Op::LoadTrue);
+                fr[fi.a] = RV{};
+                fr[fi.a].k = RV::Const;
+                fr[fi.a].c = constOf(fi);
                 break;
             case Op::DefPrivate: case Op::DefPrivMethod: {
                 // A constant, or (a private method) the function an upvalue holds, checked to hold it when the code runs.
-                if (fi.a != 0 || fi.b >= F->nregs || fi.c >= F->nregs || !fkey[fi.b])
+                if (fi.a != 0 || fi.b >= F->nregs || fi.c >= F->nregs || fr[fi.b].k != RV::Key)
                     return false;
                 JSValue v;
-                if (fconst[fi.c])
-                    v = fval[fi.c];
-                else if (fi.opcode() == Op::DefPrivMethod && fkey[fi.c] &&
-                         isFunction(JSValue::cell(reinterpret_cast<CellPtr>(const_cast<void*>(fkey[fi.c])))))
-                    v = JSValue::cell(reinterpret_cast<CellPtr>(const_cast<void*>(fkey[fi.c])));
+                if (fr[fi.c].k == RV::Const)
+                    v = fr[fi.c].c;
+                else if (fi.opcode() == Op::DefPrivMethod && fr[fi.c].k == RV::Key &&
+                         isFunction(JSValue::cell(reinterpret_cast<CellPtr>(const_cast<void*>(fr[fi.c].key)))))
+                    v = JSValue::cell(reinterpret_cast<CellPtr>(const_cast<void*>(fr[fi.c].key)));
                 else
                     return false;
-                if (!privateStore(F, j, fkey[fi.b], true, SsaNew::Store{0, -1, v}))
+                if (!privateStore(F, j, fr[fi.b].key, true, SsaNew::Store{0, -1, v}))
                     return false;
                 break;
             }
             case Op::InitProp: {
                 // A public field: added as the site found it.
-                if (fi.a != 0 || fi.c >= F->nregs || (!fconst[fi.c] && !fown[fi.c]) || j + 1 >= F->code.size() ||
-                    F->code[j + 1].opcode() != Op::Cache)
+                StoreAt at;
+                if (fi.a != 0 || fi.c >= F->nregs || (fr[fi.c].k != RV::Const && fr[fi.c].k != RV::Own) ||
+                    !storeAt(F, j, &at) || at.next == 0)
                     return false;
-                const std::uint16_t cacheId = F->code[j + 1].a;
-                if (cacheId == kNoCache || cacheId >= F->caches.size())
-                    return false;
-                const InlineCache& ic = F->caches[cacheId];
-                if (ic.shape != p.shape || ic.next == 0 || ic.index >= p.aux || ic.holder || ic.pad)
-                    return false;
-                if (ic.validity) {
-                    if (!ic.validity->valid)
-                        return false;
-                    p.cells.push_back(ic.validity);
-                }
-                if (fown[fi.c])
-                    p.stores.push_back(SsaNew::Store{ic.index, -2, JSValue::undefined(), fown[fi.c]});
+                if (fr[fi.c].k == RV::Own)
+                    p.stores.push_back(SsaNew::Store{at.index, -2, JSValue::undefined(), fr[fi.c].own});
                 else
-                    p.stores.push_back(SsaNew::Store{ic.index, -1, fval[fi.c]});
-                p.shape = ic.next;
+                    p.stores.push_back(SsaNew::Store{at.index, -1, fr[fi.c].c});
+                p.shape = at.next;
                 break;
             }
             case Op::Ret:
-                return fi.a < F->nregs && fconst[fi.a] && fval[fi.a].isUndefined();
+                return fi.a < F->nregs && fr[fi.a].k == RV::Const && fr[fi.a].c.isUndefined();
             default:
                 return false;
             }
         }
         return false;
     };
-    std::int64_t fieldReg = -1, thisCopy = -1;
-    bool fieldsTaken = false;
-    // The value register `r` holds at a store: a constant, an argument (undefined past them), or a static field.
-    auto valueOf = [&](unsigned r, SsaNew::Store* st) {
-        if (ownOf[r])
-            *st = SsaNew::Store{0, -2, JSValue::undefined(), ownOf[r]};
-        else if (isConst[r])
-            *st = SsaNew::Store{0, -1, constVal[r]};
-        else if (r >= 1 && r <= C->nparams)
-            *st = r - 1u < in.c ? SsaNew::Store{0, int(r) - 1, JSValue::undefined()} : SsaNew::Store{0, -1, JSValue::undefined()};
+    // The value a register holds at a store: a constant, an argument of `new`, or a static field.
+    auto valueOf = [](const RV& v, SsaNew::Store* st) {
+        if (v.k == RV::Own)
+            *st = SsaNew::Store{0, -2, JSValue::undefined(), v.own};
+        else if (v.k == RV::Const)
+            *st = SsaNew::Store{0, -1, v.c};
+        else if (v.k == RV::Arg)
+            *st = SsaNew::Store{0, v.arg, JSValue::undefined()};
         else
             return false;
         return true;
     };
-    std::int64_t jumpTo = -1;
-    for (std::uint32_t j = 0; j < C->code.size();
-         j = jumpTo >= 0 ? std::uint32_t(std::exchange(jumpTo, -1)) : opt::nextOf(*C, j)) {
-        const Ins& ci = C->code[j];
-        switch (ci.opcode()) {
-        case Op::Nop:
-            break;
-        case Op::FieldInit:  // the field initialiser, or undefined
-            if (!(C->flags & CodeBlock::kClassConstructor) || ci.a <= C->nparams)
+    // The body of constructor `g` run on the object being made, its parameters `args` (undefined past them). A derived
+    // class's (only the constructor of `new` itself, whose shape, and so whose parent, is checked) calls `super(...)`:
+    // the parent's body is walked in turn, that of a base class.
+    auto walk = [&](auto& self, JSFunction* g, const RV* args, unsigned nargs, bool top) -> bool {
+        CodeBlock* B = g->code;
+        const bool derived = (B->flags & CodeBlock::kDerived) != 0;
+        JSFunction* fieldFn = nullptr;
+        if ((B->flags & CodeBlock::kClassConstructor) && g->rare() && isFunction(g->rare()->fieldInit)) {
+            fieldFn = static_cast<JSFunction*>(asObject(g->rare()->fieldInit));
+            if ((fieldFn->flags & JSFunction::kNative) || !fieldFn->code || (fieldFn->code->flags & CodeBlock::kLazy))
                 return false;
-            plainReg(ci.a);
-            if (fieldFn) {
-                fieldReg = ci.a;
-                break;
-            }
-            isConst[ci.a] = 1;
-            constVal[ci.a] = JSValue::undefined();
-            break;
-        case Op::JUndefined: {
-            const std::int64_t t = opt::jumpTarget(*C, j);
-            if (fieldFn && std::int64_t(ci.a) == fieldReg)
-                break;  // a function: on to its call
-            if (ci.a >= C->nregs || !isConst[ci.a] || !constVal[ci.a].isUndefined() || t <= std::int64_t(j))
-                return false;
-            jumpTo = t;
-            break;
         }
-        case Op::Mov:
-            // `this` into the window of the field initialiser's call.
-            if (!fieldFn || ci.b != 0 || std::int64_t(ci.a) != fieldReg + 1)
-                return false;
-            thisCopy = ci.a;
-            break;
-        case Op::Call:
-            if (!fieldFn || fieldsTaken || std::int64_t(ci.b) != fieldReg || ci.c != 0 || thisCopy != std::int64_t(ci.b) + 1 ||
-                ci.a <= C->nparams || !takeFields())
-                return false;
-            fieldsTaken = true;
-            fieldReg = thisCopy = -1;
-            plainReg(ci.a);
-            isConst[ci.a] = 1;  // its result: undefined
-            constVal[ci.a] = JSValue::undefined();
-            break;
-        case Op::PutElem: {
-            // `this.#x = v` over a field the initialiser defined.
-            if (ci.a != 0 || ci.b >= C->nregs || ci.c >= C->nregs || !keyOf[ci.b])
-                return false;
-            SsaNew::Store st{};
-            if (!valueOf(ci.c, &st) || !privateStore(C, j, keyOf[ci.b], false, st))
-                return false;
-            break;
-        }
-        case Op::GetUpval: {
-            // The class itself (its own name in its methods): the box is checked to hold it when the code runs.
-            if (ci.a <= C->nparams || ci.b >= f->nUpvals)
-                return false;
-            const Box* box = reinterpret_cast<Box*>(f->upvals()[ci.b]);
-            plainReg(ci.a);
-            if (box->value.bits != known.bits) {
-                // A private name, for `this.#x = v`: the box checked to hold it.
-                if (!(C->flags & CodeBlock::kPrivate) || !box->value.isCell())
-                    return false;
-                keyOf[ci.a] = box->value.asCell();
-                p.keyBoxes.emplace_back(box, box->value.bits);
-                break;
-            }
-            isSelf[ci.a] = 1;
-            p.selfBoxes.push_back(box);
-            break;
-        }
-        case Op::GetProp: {
-            // A data property of the constructor itself, read when it is stored (its shape is checked).
-            if (ci.a <= C->nparams || ci.b >= C->nregs || !isSelf[ci.b])
-                return false;
-            std::uint8_t attrs = 0;
-            JSValue* slot = f->findOwn(vm_, C->atoms[ci.c], &attrs);
-            if (!slot || (attrs & attr::kAccessor))
-                return false;
-            plainReg(ci.a);
-            ownOf[ci.a] = slot;
-            break;
-        }
-        case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse: case Op::LoadInt:
-            if (ci.a <= C->nparams)
-                return false;
-            plainReg(ci.a);
-            isConst[ci.a] = 1;
-            constVal[ci.a] = ci.opcode() == Op::LoadUndef ? JSValue::undefined() : ci.opcode() == Op::LoadNull ? JSValue::null()
-                           : ci.opcode() == Op::LoadInt ? JSValue::int32(ci.imm()) : JSValue::boolean(ci.opcode() == Op::LoadTrue);
-            break;
-        case Op::PutProp: {
-            if (ci.a != 0 || ci.c == 0 || ci.c >= C->nregs || j + 1 >= C->code.size() || C->code[j + 1].opcode() != Op::Cache)
-                return false;
-            const std::uint16_t cacheId = C->code[j + 1].a;
-            if (cacheId == kNoCache)
-                return false;
-            const InlineCache& ic = C->caches[cacheId];
-            // An add, or (after the field initialiser) a store over a field the object has.
-            if (ic.shape != p.shape || ic.index >= p.aux || ic.holder || ic.pad || (ic.next == 0 && !fieldsTaken))
-                return false;
-            if (ic.validity) {
-                if (!ic.validity->valid)
-                    return false;
-                p.cells.push_back(ic.validity);
-            }
-            SsaNew::Store st{};
-            if (!valueOf(ci.c, &st))
-                return false;
-            st.index = ic.index;
-            p.stores.push_back(st);
-            if (ic.next)
-                p.shape = ic.next;
-            break;
-        }
-        case Op::Ret:
-            if (ci.a >= C->nregs || !isConst[ci.a] || !constVal[ci.a].isUndefined())
-                return false;
-            if (out)
-                *out = std::move(p);
-            return true;
-        default:
+        std::vector<RV> r(B->nregs);
+        if (B->nregs == 0)
             return false;
+        r[0].k = RV::This;
+        for (unsigned k = 1; k <= B->nparams && k < B->nregs; ++k) {
+            if (k - 1 < nargs) {
+                r[k] = args[k - 1];
+            } else {
+                r[k].k = RV::Const;
+                r[k].c = JSValue::undefined();
+            }
         }
+        bool fieldsTaken = false;
+        auto reg = [&](unsigned x) { return x < B->nregs; };
+        std::int64_t jumpTo = -1;
+        for (std::uint32_t j = 0; j < B->code.size();
+             j = jumpTo >= 0 ? std::uint32_t(std::exchange(jumpTo, -1)) : opt::nextOf(*B, j)) {
+            const Ins& ci = B->code[j];
+            switch (ci.opcode()) {
+            case Op::Nop:
+                break;
+            case Op::FieldInit:  // the field initialiser, or undefined
+                if (!(B->flags & CodeBlock::kClassConstructor) || ci.a == 0 || !reg(ci.a))
+                    return false;
+                r[ci.a] = RV{};
+                if (fieldFn) {
+                    r[ci.a].k = RV::Field;
+                    break;
+                }
+                r[ci.a].k = RV::Const;
+                break;
+            case Op::JUndefined: {
+                if (!reg(ci.a))
+                    return false;
+                if (r[ci.a].k == RV::Field)
+                    break;  // a function: on to its call
+                const std::int64_t t = opt::jumpTarget(*B, j);
+                if (r[ci.a].k != RV::Const || !r[ci.a].c.isUndefined() || t <= std::int64_t(j))
+                    return false;
+                jumpTo = t;
+                break;
+            }
+            case Op::Mov:
+                // A copy: of `this` (into a call's window, or back into `this` after `super()`), an argument, a constant.
+                if (!reg(ci.a) || !reg(ci.b) || r[ci.b].k == RV::None || (ci.a == 0 && r[ci.b].k != RV::This))
+                    return false;
+                r[ci.a] = r[ci.b];
+                break;
+            case Op::Call:
+                if (!fieldFn || fieldsTaken || ci.a == 0 || !reg(ci.a) || !reg(ci.b + 1u) || r[ci.b].k != RV::Field ||
+                    ci.c != 0 || r[ci.b + 1].k != RV::This || !takeFields(fieldFn, g, top))
+                    return false;
+                fieldsTaken = true;
+                r[ci.a] = RV{};
+                r[ci.a].k = RV::Const;  // its result: undefined
+                break;
+            case Op::PutElem: {
+                // `this.#x = v` over a field the initialiser defined.
+                if (!reg(ci.a) || !reg(ci.b) || !reg(ci.c) || r[ci.a].k != RV::This || r[ci.b].k != RV::Key)
+                    return false;
+                SsaNew::Store st{};
+                if (!valueOf(r[ci.c], &st) || !privateStore(B, j, r[ci.b].key, false, st))
+                    return false;
+                break;
+            }
+            case Op::GetUpval: {
+                // The class itself (its own name in its methods), or a private name: the box checked to hold it.
+                if (ci.a == 0 || !reg(ci.a) || ci.b >= g->nUpvals)
+                    return false;
+                const Box* box = reinterpret_cast<Box*>(g->upvals()[ci.b]);
+                r[ci.a] = RV{};
+                if (box->value.bits != toJSValue(g).bits) {
+                    if (!(B->flags & CodeBlock::kPrivate) || !box->value.isCell())
+                        return false;
+                    r[ci.a].k = RV::Key;
+                    r[ci.a].key = box->value.asCell();
+                    p.keyBoxes.emplace_back(box, box->value.bits);
+                    break;
+                }
+                r[ci.a].k = RV::Self;
+                selfBox(box, g, top);
+                break;
+            }
+            case Op::GetProp: {
+                // A data property of the constructor itself, read when it is stored (its shape is checked).
+                if (!top || ci.a == 0 || !reg(ci.a) || !reg(ci.b) || r[ci.b].k != RV::Self)
+                    return false;
+                std::uint8_t attrs = 0;
+                JSValue* slot = g->findOwn(vm_, B->atoms[ci.c], &attrs);
+                if (!slot || (attrs & attr::kAccessor))
+                    return false;
+                r[ci.a] = RV{};
+                r[ci.a].k = RV::Own;
+                r[ci.a].own = slot;
+                break;
+            }
+            case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse: case Op::LoadInt:
+                if (ci.a == 0 || !reg(ci.a))
+                    return false;
+                r[ci.a] = RV{};
+                r[ci.a].k = RV::Const;
+                r[ci.a].c = constOf(ci);
+                break;
+            case Op::PutProp: {
+                // An add, or (after a field initialiser) a store over a field the object has.
+                StoreAt at;
+                SsaNew::Store st{};
+                if (!reg(ci.a) || r[ci.a].k != RV::This || !reg(ci.c) || !valueOf(r[ci.c], &st) || !storeAt(B, j, &at) ||
+                    (at.next == 0 && !fieldsTaken))
+                    return false;
+                st.index = at.index;
+                p.stores.push_back(st);
+                if (at.next)
+                    p.shape = at.next;
+                break;
+            }
+            case Op::GetSuperCtor: {
+                // The parent: fixed by the shape of the constructor, which is checked. A base class's constructor of
+                // script, written out (an implicit one runs another).
+                if (!top || !derived || ci.a == 0 || !reg(ci.a))
+                    return false;
+                JSObject* sp = g->proto(vm_);
+                if (!sp || sp->cls() != ObjClass::Function)
+                    return false;
+                auto* sf = static_cast<JSFunction*>(sp);
+                const CodeBlock* SC = sf->code;
+                if ((sf->flags & JSFunction::kNative) || !SC || !SC->constructor ||
+                    (SC->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
+                                  CodeBlock::kDerived | CodeBlock::kImplicit | CodeBlock::kNeedsArgs | CodeBlock::kArgCount)))
+                    return false;
+                r[ci.a] = RV{};
+                r[ci.a].k = RV::Super;
+                r[ci.a].fn = sf;
+                break;
+            }
+            case Op::FreshThisIfBound:  // `super()` not yet called: nothing
+                if (!reg(ci.b) || r[ci.b].k != RV::Const || r[ci.b].c == JSValue::boolean(true))
+                    return false;
+                break;
+            case Op::CheckUnbound:
+                if (!reg(ci.a) || r[ci.a].k != RV::Const || r[ci.a].c == JSValue::boolean(true))
+                    return false;
+                break;
+            case Op::CheckBound:
+                if (!reg(ci.a) || r[ci.a].k != RV::Const || r[ci.a].c != JSValue::boolean(true))
+                    return false;
+                break;
+            case Op::SuperCall: {
+                // `super(...)`: the parent's body on the same object, with the arguments of the window.
+                if (!derived || ci.a == 0 || !reg(ci.a) || !reg(ci.b + 1u + ci.c) || r[ci.b].k != RV::Super ||
+                    r[ci.b + 1].k != RV::This)
+                    return false;
+                for (unsigned k = 0; k < ci.c; ++k)
+                    if (r[ci.b + 2 + k].k != RV::Const && r[ci.b + 2 + k].k != RV::Arg && r[ci.b + 2 + k].k != RV::Own)
+                        return false;
+                if (!self(self, r[ci.b].fn, &r[ci.b + 2], ci.c, false))
+                    return false;
+                r[ci.a] = RV{};
+                r[ci.a].k = RV::This;
+                break;
+            }
+            case Op::CheckDerivedRet:
+                // `this`, or undefined once `super()` was called.
+                if (!reg(ci.a) || !reg(ci.b) ||
+                    (r[ci.a].k != RV::This && !(r[ci.a].k == RV::Const && r[ci.a].c.isUndefined() &&
+                                                r[ci.b].k == RV::Const && r[ci.b].c == JSValue::boolean(true))))
+                    return false;
+                break;
+            case Op::Ret:
+                // Undefined (a derived class's tested above), or `this`.
+                if (!reg(ci.a) || (r[ci.a].k != RV::This && (r[ci.a].k != RV::Const || !r[ci.a].c.isUndefined())))
+                    return false;
+                if (derived && (j == 0 || B->code[j - 1].opcode() != Op::CheckDerivedRet || B->code[j - 1].a != ci.a))
+                    return false;
+                return true;
+            default:
+                return false;
+            }
+        }
+        return false;
+    };
+    std::vector<RV> argv(in.c);
+    for (unsigned k = 0; k < in.c; ++k) {
+        argv[k].k = RV::Arg;
+        argv[k].arg = int(k);
     }
-    return false;
+    JSFunction* body = f;
+    if (C->flags & CodeBlock::kImplicit) {
+        // A class without a constructor of its own (`class I extends B {}`) and without fields: `new` runs the parent's
+        // (`constructorToRun`), fixed by the class's shape, on the object made for the class. A parent written out.
+        if (f->rare() && isFunction(f->rare()->fieldInit))
+            return false;
+        JSObject* up = f->proto(vm_);
+        if (!up || up->cls() != ObjClass::Function)
+            return false;
+        body = static_cast<JSFunction*>(up);
+        const CodeBlock* U = body->code;
+        if ((body->flags & JSFunction::kNative) || !U || !U->constructor ||
+            (U->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
+                         CodeBlock::kImplicit | CodeBlock::kNeedsArgs | CodeBlock::kArgCount)))
+            return false;
+    }
+    if (!walk(walk, body, argv.data(), in.c, body == f))
+        return false;
+    if (out)
+        *out = std::move(p);
+    return true;
 }
 
 /// `new` made in place (`ssaNewPlan`): every check before the object is made. When the heap's current block has no

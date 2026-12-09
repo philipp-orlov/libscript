@@ -18,6 +18,8 @@ class V { constructor(x, y) { this.x = x; this.y = y; } add(o) { return new V(th
 bench('obj_literal', function(n) { var s = 0; for (var i = 0; i < n; i++) { var p = { x: i, y: 2 }; s += p.y; } sink += s; });
 bench('new_P_method', function(n) { var s = 0; for (var i = 0; i < n; i++) { var p = new P(i, 2); s += p.sum(); } sink += s; });
 bench('class_add', function(n) { var a = new V(1, 2), b = new V(3, 4); for (var i = 0; i < n; i++) a = a.add(b); sink += a.x; });
+class V3 extends V { constructor(x, y, z) { super(x, y); this.z = z; } }
+bench('new_derived', function(n) { var s = 0; for (var i = 0; i < n; i++) { var v = new V3(i, 2, 3); s += v.x + v.z; } sink += s; });
 bench('getter', function(n) { var a = new V(1, 2), s = 0; for (var i = 0; i < n; i++) s += a.len; sink += s; });
 class SV { constructor() { this._v = 0; } set v(x) { this._v = x; } }
 bench('setter', function(n) { var a = new SV(); for (var i = 0; i < n; i++) a.v = i; sink += a._v; });

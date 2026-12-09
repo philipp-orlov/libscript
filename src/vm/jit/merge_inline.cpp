@@ -1307,6 +1307,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         for (const Site& s : sites)
             std::fprintf(stderr, " %s:%u@%u", nm(s.callee).c_str(), s.callee->lines.empty() ? 0u : unsigned(positionLine(s.callee->lines[0])), s.at);
         std::fprintf(stderr, "\n");
+        if (std::getenv("T2INL")[0] == '2')
+            std::fputs(dump(*d).c_str(), stderr);
     }
 #endif
     return d;

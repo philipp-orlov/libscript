@@ -2590,6 +2590,18 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
                 names[e.wr[w]] = g.defBase[i] + std::uint32_t(w);
             if (read)
                 k.push_back({obj, shape, index, g.defBase[i]});
+            // An object made in place holds what its constructor stored: an argument that is no cell is read as itself.
+            if (op == Op::New && native_[i] && g.defBase[i] != ssa::kNone) {
+                SsaNew np;
+                if (ssaNewPlan(i, &np))
+                    for (const SsaNew::Store& st : np.stores) {
+                        if (st.arg < 0 || in.b + 2u + unsigned(st.arg) >= names.size())
+                            continue;
+                        const std::uint32_t x = one(names[in.b + 2u + unsigned(st.arg)]);
+                        if (x != ssa::kNone && !mayBeCell(x))
+                            k.push_back({g.defBase[i], np.shape, st.index, x});
+                    }
+            }
             if (k.size() > 64)
                 k.clear();
         }

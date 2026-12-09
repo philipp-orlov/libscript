@@ -1086,6 +1086,18 @@ void learnElem(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, Key key)
     placeElem(vm, ways, key, found, getter);
 }
 
+/// Whether typed array `o` reads `length` from its cell: no names of its own, and `length` found on the way up as
+/// %TypedArray%.prototype has it (`VM::typedLengthSlow`).
+inline bool typedLengthPlain(VM& vm, const JSObject* o)
+{
+    const Shape* s = vm.shapeById(o->h.shape);
+    if (s->count != 0 || s->isDictionary()) [[unlikely]]
+        return false;
+    if (vm.typedLengthKnown(s->proto)) [[likely]]
+        return true;
+    return vm.typedLengthSlow(s->proto);
+}
+
 /// A read of `key` on a string or a number, for a name its prototype `sp` has as an own data property (its methods):
 /// through the site's cache, which then says what it says of an object of that shape, the prototype itself. The slot,
 /// or null.
@@ -3181,7 +3193,7 @@ L_GetProp: {
             ++pc;
             NEXT();
         }
-        if (key == vm.atoms.length && o->cls() == ObjClass::TypedArray) {
+        if (key == vm.atoms.length && o->cls() == ObjClass::TypedArray && typedLengthPlain(vm, o)) {
             const std::uint32_t n = static_cast<JSTypedArray*>(o)->length;
             SETP(ins->a, n <= 0x7FFFFFFFu ? JSValue::int32(std::int32_t(n)) : JSValue::boxDouble(double(n)));
             ++pc;
@@ -5035,7 +5047,7 @@ int jitGetProp(VM& vm, std::uint32_t index)
             setReg(vm, R[ins->a], n <= 0x7FFFFFFFu ? JSValue::int32(std::int32_t(n)) : JSValue::boxDouble(double(n)));
             return 1;
         }
-        if (key == vm.atoms.length && o->cls() == ObjClass::TypedArray) {
+        if (key == vm.atoms.length && o->cls() == ObjClass::TypedArray && typedLengthPlain(vm, o)) {
             const std::uint32_t n = static_cast<JSTypedArray*>(o)->length;
             setReg(vm, R[ins->a], n <= 0x7FFFFFFFu ? JSValue::int32(std::int32_t(n)) : JSValue::boxDouble(double(n)));
             return 1;

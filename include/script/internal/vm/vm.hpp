@@ -156,6 +156,7 @@ struct Intrinsics
     JSObject* iteratorHelper = nullptr;         ///< %IteratorHelperPrototype%
     JSObject* wrapForValidIterator = nullptr;   ///< %WrapForValidIteratorPrototype%
     JSObject* typedArrays[16] = {};  ///< by ElemKind
+    JSObject* typedArray = nullptr;  ///< %TypedArray%.prototype, which has the `length` getter
     JSObject* iteratorFamilies[6] = {};  ///< by `IteratorFamily`; 0 is unused
 };
 
@@ -1003,6 +1004,18 @@ struct VM : EngineRuntime
     /// found to make typed arrays of their kind (`typedSpeciesPristine`).
     JSValue typedSpecies = JSValue::undefined();
     std::uint32_t typedSpeciesEpoch[12] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
+    /// Prototypes through which a typed array finds `length` as %TypedArray%.prototype has it (no other `length` on the
+    /// way, the getter as made), and where `globalEpoch` was when they were found so: every object on the way is watched.
+    /// A typed array of a shape with no names of its own and one of these prototypes reads `length` from its cell.
+    JSObject* typedLengthProto[2] = {};
+    std::uint32_t typedLengthEpoch = ~0u;
+    bool typedLengthKnown(const JSObject* proto) const noexcept
+    {
+        return typedLengthEpoch == globalEpoch && proto && (proto == typedLengthProto[0] || proto == typedLengthProto[1]);
+    }
+    /// Whether a typed array with prototype `proto` and no names of its own finds the `length` getter as made; one that
+    /// does is kept in `typedLengthProto` when the way there can be watched.
+    bool typedLengthSlow(JSObject* proto);
     /// What the species of a typed array of shape `shape` and kind `kind` was found to make with no script run
     /// (`typedSpeciesShape`): a typed array of that kind with the prototype `proto`, whose root shape is `made`. Good
     /// while `globalEpoch` is `epoch`: every object it was read from is watched, so a change of any moves the epoch, and

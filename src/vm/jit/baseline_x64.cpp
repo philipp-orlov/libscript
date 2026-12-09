@@ -1709,6 +1709,8 @@ constexpr std::int32_t kVmStackInit = std::int32_t(offsetof(VM, stackInit));
 constexpr std::int32_t kVmFrameCapacity = std::int32_t(offsetof(VM, frameCapacity));
 constexpr std::int32_t kVmFrameBase = std::int32_t(offsetof(VM, frameBase));
 constexpr std::int32_t kVmGlobalEpoch = std::int32_t(offsetof(VM, globalEpoch));
+constexpr std::int32_t kVmTypedLengthProto = std::int32_t(offsetof(VM, typedLengthProto));
+constexpr std::int32_t kVmTypedLengthEpoch = std::int32_t(offsetof(VM, typedLengthEpoch));
 constexpr std::int32_t kVmArrayIterEpoch = std::int32_t(offsetof(VM, arrayIterationEpoch));
 constexpr std::int32_t kVmPairOut = std::int32_t(offsetof(VM, pairOut));
 constexpr std::int32_t kVmStackFloor = std::int32_t(offsetof(VM, jitStackFloor));
@@ -1773,6 +1775,7 @@ constexpr std::int32_t kShapeId = std::int32_t(offsetof(Shape, id));
 constexpr std::int32_t kShapeAuxIds = std::int32_t(offsetof(Shape, auxIds));
 constexpr std::int32_t kShapeSlotHint = std::int32_t(offsetof(Shape, slotHint));
 constexpr std::int32_t kShapeFlags = std::int32_t(offsetof(Shape, flags));
+constexpr std::int32_t kShapeCount = std::int32_t(offsetof(Shape, count));
 constexpr std::int32_t kShapeProto = std::int32_t(offsetof(Shape, proto));
 constexpr std::int32_t kGsGetter = std::int32_t(offsetof(GetterSetter, getter));
 constexpr std::int32_t kGsSetter = std::int32_t(offsetof(GetterSetter, setter));
@@ -3712,6 +3715,29 @@ private:
         a_.test(v, R15);
         a_.jcc(CNE, bad);
         a_.cmpI8(mem(v, kHdrKind), kObjectKind);
+        a_.jcc(CNE, bad);
+    }
+    /// To `bad` unless typed array `o` reads `length` from its cell (`typedLengthPlain`): a shape with no names, whose
+    /// prototype is one of `VM::typedLengthProto` as of the current epoch. `t1` and `t2` are lost.
+    void typedLengthGuard(Reg o, Reg t1, Reg t2, Label& bad)
+    {
+        a_.mov32(t1, mem(o, 0));
+        a_.aluI32(4, t1, std::int32_t(kShapeIndexMask));
+        a_.movImm(t2, reinterpret_cast<std::uint64_t>(vm_.shapeTable()));
+        a_.mov(t1, mem(t2, t1, 8));
+        a_.cmpI32(mem(t1, kShapeCount), 0);
+        a_.jcc(CNE, bad);
+        a_.testI8(mem(t1, kShapeFlags), Shape::kDictionary);
+        a_.jcc(CNE, bad);
+        Label known;
+        a_.mov(t1, mem(t1, kShapeProto));
+        a_.cmp(t1, mem(R12, kVmTypedLengthProto));
+        a_.jcc(CE, known);
+        a_.cmp(t1, mem(R12, kVmTypedLengthProto + 8));
+        a_.jcc(CNE, bad);
+        a_.bind(known);  // (neither entry is null while the epoch is current: a null prototype is no entry's)
+        a_.mov32(t1, mem(R12, kVmTypedLengthEpoch));
+        a_.alu32(7, t1, mem(R12, kVmGlobalEpoch));
         a_.jcc(CNE, bad);
     }
     /// Only that it is a cell: a compare of its first word with a shape's id follows, which only an object passes
@@ -7014,6 +7040,7 @@ void Baseline::getProp(std::uint32_t i, const Ins& in)
         a_.jcc(CAE, arrayLength);  // an array of int32s or of doubles
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::TypedArray));
         a_.jcc(CNE, bad);
+        typedLengthGuard(RAX, RCX, RDX, bad);
         a_.mov32(RAX, mem(RAX, kTypedLength));
         a_.bind(intLength);
         a_.test32(RAX, RAX);

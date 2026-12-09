@@ -5665,6 +5665,40 @@ void Baseline::ssaLength(std::uint32_t i)
         }
         return;
     }
+    // A typed array whose `length` is %TypedArray%.prototype's getter, through a prototype the runtime has found so
+    // (`VM::typedLengthProto`; a constant's own): watched, so this code leaves once that changes. A constant one of a
+    // shape with no names is that shape.
+    JSObject* typedProto = nullptr;
+    std::uint32_t typedShape = 0;
+    if (sval_[v].isConst && isObject(JSValue::raw(sval_[v].bits)) && asObject(JSValue::raw(sval_[v].bits))->cls() == ObjClass::TypedArray) {
+        const JSObject* k = asObject(JSValue::raw(sval_[v].bits));
+        const Shape* ks = vm_.shapeById(k->h.shape);
+        if (ks->count == 0 && !ks->isDictionary() && vm_.typedLengthSlow(ks->proto) && vm_.typedLengthKnown(ks->proto)) {
+            typedShape = k->h.shape;
+            typedProto = ks->proto;
+        }
+    }
+    if (!typedProto && vm_.typedLengthKnown(vm_.typedLengthProto[0]))
+        typedProto = vm_.typedLengthProto[0];
+    if (typedProto)
+        ssaEpochCheck(i);  // (where every way passes: what follows takes the epoch for checked)
+    if (typedShape) {
+        // A constant whose bytes stay where they are (`ssaKnownTyped`): its length too, while the epoch stands (a buffer
+        // detached or resized moves it). Only a name of its own would change what `length` reads.
+        auto* t = static_cast<JSTypedArray*>(asObject(JSValue::raw(sval_[v].bits)));
+        if (ssaKnownTyped(v, t->kind) && t->length <= 0x7FFFFFFFu) {
+            a_.cmpI32(mem(RAX, 0), std::int32_t(typedShape));
+            a_.jcc(CNE, bad);
+            a_.movImm(RAX, t->length);
+            if (sval_[ssa_->defBase[i]].rep == kRepI32) {
+                ssaDefI32(i);
+            } else {
+                a_.or_(RAX, R14);
+                ssaDef(i, kVInt | kVNotCell);
+            }
+            return;
+        }
+    }
     a_.test(RAX, R15);
     a_.jcc(CNE, bad);  // no cell
     a_.testI8(mem(RAX, 7), 0x80);
@@ -5675,17 +5709,49 @@ void Baseline::ssaLength(std::uint32_t i)
     a_.jmp(done);
     a_.bind(notString);
     needObject(RAX, bad);  // on this way only: nothing is known of the value after it
+    Label typed, length;
     {
         Label array;
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
         a_.jcc(CE, array);
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Arguments));
         a_.jcc(CE, array);  // (its length as the runtime reads it, `hasElems`)
+        if (typedProto) {
+            a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::TypedArray));
+            a_.jcc(CE, typed);
+        }
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::IntArray));
         a_.jcc(CB, bad);  // (an array of int32s or of doubles has the classes from there up)
         a_.bind(array);
     }
     a_.mov32(RAX, mem(RAX, kArrayLength));
+    if (typedProto) {
+        a_.jmp(length);
+        a_.bind(typed);
+        Label plain;
+        const Shape* vs = vShape_[v] ? vm_.shapeById(vShape_[v]) : nullptr;
+        if (!(vs && vs->id == vShape_[v] && vs->count == 0 && !vs->isDictionary() && vs->proto == typedProto)) {
+            // (else its shape is known here)
+            if (typedShape) {
+                a_.cmpI32(mem(RAX, 0), std::int32_t(typedShape));
+                a_.jcc(CE, plain);
+            }
+            a_.mov32(RCX, mem(RAX, 0));
+            a_.aluI32(4, RCX, std::int32_t(kShapeIndexMask));
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(vm_.shapeTable()));
+            a_.mov(RCX, mem(RDX, RCX, 8));
+            a_.cmpI32(mem(RCX, kShapeCount), 0);
+            a_.jcc(CNE, bad);
+            a_.testI8(mem(RCX, kShapeFlags), Shape::kDictionary);
+            a_.jcc(CNE, bad);
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(typedProto));
+            a_.cmp(RDX, mem(RCX, kShapeProto));
+            a_.jcc(CNE, bad);
+        }
+        a_.bind(plain);
+        a_.mov32(RAX, mem(RAX, kTypedLength));
+        a_.bind(length);
+    }
     a_.test32(RAX, RAX);
     a_.jcc(CS, bad);  // past int32
     a_.bind(done);

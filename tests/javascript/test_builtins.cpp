@@ -975,8 +975,7 @@ TEST(typedArraySpeciesAsMadeUntilChanged)
 TEST(typedArrayMakesItsBufferWhenAsked)
 {
     // A typed array made with a length has its bytes alone; its ArrayBuffer is made around them when something asks.
-    // The output is JSC's but for two values: `length` of a typed array with another prototype (JSC: undefined), and the
-    // RangeError for 2^31 elements (JSC allocates them).
+    // The output is JSC's but for one value: the RangeError for 2^31 elements (JSC allocates them).
     CHECK_EQ(run(
                  "var log = [];"
                  "function make(n) { return new Uint8Array(n); }"
@@ -1003,7 +1002,7 @@ TEST(typedArrayMakesItsBufferWhenAsked)
                  "const ov = new Uint8Array([1, 2, 3, 4, 5, 6]); class Ov extends Uint8Array { static get [Symbol.species]() { return function () { return ov.subarray(1); }; } }"
                  "const src2 = new Ov(ov.buffer, 0, 4); log.push(src2.slice(0, 4).join(''), ov.join(''));"
                  "log.join(' ')"),
-             std::string("136 true 8 0 8 136 136 9 true 2 4 32 1.5 32 0 0 0 0 77 0 0 0 8 5 TypeError true 2 TypeError RangeError 3 5 0 0 2 1 RangeError RangeError 0,1 {\"0\":0,\"1\":0} true false 234 34 246810 135 54321 92345 11116 111116"));
+             std::string("136 true 8 0 8 136 136 9 true 2 4 32 1.5 32 0 0 0 0 77 0 0 0 8 5 TypeError true  TypeError RangeError 3 5 0 0 2 1 RangeError RangeError 0,1 {\"0\":0,\"1\":0} true false 234 34 246810 135 54321 92345 11116 111116"));
 }
 
 TEST(newOfAClassWithNoConstructorOnceThatConstructorIsCompiled)

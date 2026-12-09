@@ -1054,6 +1054,7 @@ void installTypedArrays(VM& vm)
         detail::decRef(key);
     }
     getter(taProto, "length", typedGetter, reinterpret_cast<void*>(0));
+    vm.protos.typedArray = taProto;  // (held by every kind's prototype)
     getter(taProto, "byteLength", typedGetter, reinterpret_cast<void*>(1));
     getter(taProto, "byteOffset", typedGetter, reinterpret_cast<void*>(2));
     getter(taProto, "buffer", typedGetter, reinterpret_cast<void*>(3));
@@ -1141,6 +1142,44 @@ FastNative typedGetterNative() noexcept
 FastNative arrayBufferGetterNative() noexcept
 {
     return bi::arrayBufferGetter;
+}
+
+bool VM::typedLengthSlow(JSObject* proto)
+{
+    JSObject* const base = protos.typedArray;
+    if (!base)
+        return false;
+    JSObject* p = proto;
+    for (; p && p != base; p = p->proto(*this)) {
+        // An object of its own kind of `length` (a Proxy, an array, a string) has it some other way.
+        const ObjClass c = p->cls();
+        if (c == ObjClass::Proxy || c == ObjClass::String || hasElems(p) || c == ObjClass::SlowArguments || p->findOwn(*this, atoms.length))
+            return false;
+    }
+    if (!p)
+        return false;
+    std::uint8_t attrs = 0;
+    const JSValue* slot = base->findOwn(*this, atoms.length, &attrs);
+    if (!slot || !(attrs & attr::kAccessor) || !slot->isCell() || isObject(*slot) || !isVmCell(slot->asCell()) ||
+        kindOf(slot->asCell()) != Kind::GetterSetter)
+        return false;
+    const JSValue g = reinterpret_cast<const GetterSetter*>(slot->asCell())->getter;
+    if (!isFunction(g))
+        return false;
+    auto* f = static_cast<JSFunction*>(asObject(g));
+    if (!(f->flags & JSFunction::kNative) || !f->rare() || f->rare()->native != bi::typedGetter || f->rare()->nativeData)
+        return false;
+    if (watchMethod(proto, base)) {
+        // Neither entry is ever null while the epoch is current (compiled code compares a prototype that may be null).
+        if (typedLengthEpoch != globalEpoch) {
+            typedLengthProto[0] = typedLengthProto[1] = proto;
+            typedLengthEpoch = globalEpoch;
+        } else {
+            typedLengthProto[1] = typedLengthProto[0];  // (the one found before stays as the second)
+            typedLengthProto[0] = proto;
+        }
+    }
+    return true;
 }
 
 }  // namespace vm

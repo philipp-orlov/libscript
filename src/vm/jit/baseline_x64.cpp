@@ -4562,6 +4562,9 @@ private:
         std::vector<std::uint32_t> ints, arrays, typed;
         std::vector<std::uint32_t> intParams;  ///< parameters the loop reads and does not write, profiled int32 only
         std::vector<std::uint32_t> globals;    ///< `GetGlobal`s of the loop read once, on the way in (`ssaHoisted_`)
+        /// Values the loop does not write that its string reads take for strings (`s[i]`, `s.charCodeAt(i)`): checked
+        /// once on the way in, and the reads in the loop (and `s.length`) check nothing (`ssaStrKnown`).
+        std::vector<std::uint32_t> strs;
         /// Arrays of int32s or of doubles whose kind is checked on the way in. The loop's code reaches the runtime by its
         /// cold paths only, and each checks them again after its call (`emitColdPaths`).
         std::vector<KindGuard> kinds;
@@ -4582,6 +4585,28 @@ private:
         return false;
     }
     std::vector<std::uint8_t> ssaHoisted_;  ///< per instruction: a `GetGlobal` read before its loop
+    std::vector<std::uint32_t> strLoops_;   ///< the loop headers that have `LoopGuards::strs`
+    /// Whether `v` is a string at the instruction being emitted: a loop around it checked that on the way in. (A string is
+    /// a string for its life; joining a rope or widening its bytes changes the cell in place, not what it is.)
+    bool ssaStrKnown(std::uint32_t v) const
+    {
+        for (std::uint32_t h : strLoops_) {
+            const ssa::Block& hb = ssa_->blocks[h];
+            if (hb.start <= curIns_ && curIns_ < hb.loopEnd &&
+                std::find(loopGuards_[h].strs.begin(), loopGuards_[h].strs.end(), v) != loopGuards_[h].strs.end())
+                return true;
+        }
+        return false;
+    }
+    /// `needString` of value `v` in `r`, unless `ssaStrKnown`.
+    void needStringV(std::uint32_t v, Reg r, Label& bad)
+    {
+        if (!ssaStrKnown(v))
+            needString(r, bad);
+    }
+    /// The value register `r` holds right before instruction `j` (kNone when that is not one value).
+    std::uint32_t ssaValueBefore(std::uint32_t j, unsigned r) const;
+    void ssaPlanStrings();
     /// The read of global `i` into its value's place; `bad` when the global object has changed (`ssaGetGlobal`).
     void ssaGlobalRead(std::uint32_t i, Label& bad);
     std::vector<LoopGuards> loopGuards_;
@@ -4602,7 +4627,7 @@ private:
     void ssaTypeofGuard(std::uint32_t i);
     bool ssaConstStrings(std::uint32_t va, std::uint32_t vb, bool* same) const;
     bool ssaStringConst(std::uint32_t v) const;
-    void ssaEqualsString(std::uint32_t i, JSValue k, Label& eq, Label& ne);
+    void ssaEqualsString(std::uint32_t i, JSValue k, Label& eq, Label& ne, std::uint32_t other = ssa::kNone);
     bool ssaTypeofConst(std::uint32_t va, std::uint32_t vb, std::uint32_t* v, std::uint64_t* bits);
     template <typename Then>
     void ssaRelation(std::uint32_t i, std::uint32_t va, std::uint32_t vb, std::int32_t imm, bool isImm, Label& bad,

@@ -680,7 +680,7 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
 {
     const LoopGuards& lg = loopGuards_[to];
     if (lg.ints.empty() && lg.arrays.empty() && lg.typed.empty() && lg.intParams.empty() && lg.globals.empty() &&
-        lg.kinds.empty() && lg.shapes.empty() && !lg.epoch)
+        lg.kinds.empty() && lg.shapes.empty() && !lg.epoch && lg.strs.empty())
         return;
     const ssa::Block& tb = ssa_->blocks[to];
     const ssa::Bits live = liveBefore_;
@@ -705,6 +705,10 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
     for (std::uint32_t i : lg.globals) {
         ssaGlobalRead(i, bad);
         storeTagged(ssa_->defBase[i], RAX);
+    }
+    for (std::uint32_t v : lg.strs) {
+        loadValue(v, RAX);
+        needString(RAX, bad);
     }
     for (std::uint32_t v : lg.intParams)
         if (!known(v, kVInt)) {
@@ -811,6 +815,89 @@ bool Baseline::ssaPlainBackEdge(std::uint32_t from, std::uint32_t to) const
 
 /// Whether no instruction of the loop at `h` can change the shape of an object: all made here, and each of a kind that
 /// writes no property and runs no other code.
+std::uint32_t Baseline::ssaValueBefore(std::uint32_t j, unsigned r) const
+{
+    const ssa::Graph& g = *ssa_;
+    const std::uint32_t b = j < g.blockOf.size() ? g.blockOf[j] : ssa::kNone;
+    if (b == ssa::kNone || !g.blocks[b].reached || r >= code_->nregs)
+        return ssa::kNone;
+    const ssa::Block& bl = g.blocks[b];
+    std::uint32_t before[64];
+    std::size_t n = 0;
+    for (std::uint32_t i = bl.start; i < j && n < 64; i = opt::nextOf(*code_, i))
+        before[n++] = i;
+    if (n == 64)
+        return ssa::kNone;
+    while (n-- > 0) {
+        const std::uint32_t i = before[n];
+        const Ins& in = code_->code[i];
+        if (in.opcode() == Op::Mov) {
+            if (in.a == r)
+                r = in.b;  // (a copy names the value it copies)
+            continue;
+        }
+        const opt::Effects e = ssa::effects(*code_, i);
+        for (std::size_t k = 0; k < e.wr.size(); ++k)
+            if (e.wr[k] == r)
+                return g.defBase[i] == ssa::kNone ? ssa::kNone : g.defBase[i] + std::uint32_t(k);
+    }
+    return r < bl.nameIn.size() ? bl.nameIn[r] : ssa::kNone;
+}
+
+/// `LoopGuards::strs`: in each loop with checks on the way in, the values its string reads read of that are there before
+/// it (made before it, or a global read once before it or a loop around it).
+void Baseline::ssaPlanStrings()
+{
+    const ssa::Graph& g = *ssa_;
+    const std::uint32_t nb = std::uint32_t(g.blocks.size());
+    strLoops_.clear();
+    for (std::uint32_t h = 1; h < nb; ++h) {
+        const ssa::Block& hb = g.blocks[h];
+        if (!hb.reached || !hb.loopHeader || hb.noEntry || ssaOn_ < 2 ||
+            (hb.start < code_->prof.size() && (code_->prof[hb.start] & opt::kProfFailed)))
+            continue;
+        auto before = [&](std::uint32_t v) {
+            if (v == ssa::kNone || sval_[v].isConst || sval_[v].rep != kRepTagged)
+                return false;
+            const ssa::Value& sv = g.values[v];
+            if (sv.kind == ssa::Value::Entry)
+                return true;
+            if (sv.kind == ssa::Value::Phi)
+                return g.blocks[sv.at].start < hb.start || g.blocks[sv.at].start >= hb.loopEnd;
+            if (sv.at < hb.start || sv.at >= hb.loopEnd)
+                return true;
+            // A global read once on the way into this loop or one around it (stored before these checks).
+            if (code_->code[sv.at].opcode() != Op::GetGlobal || !ssaHoisted_[sv.at])
+                return false;
+            for (std::uint32_t o = 1; o <= h; ++o) {
+                const ssa::Block& ob = g.blocks[o];
+                if (ob.loopHeader && ob.start <= hb.start && hb.start < ob.loopEnd &&
+                    std::find(loopGuards_[o].globals.begin(), loopGuards_[o].globals.end(), sv.at) != loopGuards_[o].globals.end())
+                    return true;
+            }
+            return false;
+        };
+        std::vector<std::uint32_t>& strs = loopGuards_[h].strs;
+        for (std::uint32_t i = hb.start; i < hb.loopEnd && i < n_; i = opt::nextOf(*code_, i)) {
+            const Ins& in = code_->code[i];
+            unsigned r = 0xFFFF;
+            if (in.opcode() == Op::GetElem && ssaStringSite(i))
+                r = in.b;
+            else if (in.opcode() == Op::GetProp && ssaStringProtoIndex(i) >= 0 && ssaPrimitiveProto(i) == vm_.protos.string)
+                r = in.b;
+            else if (in.opcode() == Op::Call && in.c >= 1 && (ssaCharCodeCallee(i) || (ssaStrTestCallee(i) && ssaStrTestConst(i))))
+                r = in.b + 1u;
+            if (r == 0xFFFF || !native_[i])
+                continue;
+            const std::uint32_t v = ssaValueBefore(i, r);
+            if (before(v) && std::find(strs.begin(), strs.end(), v) == strs.end())
+                strs.push_back(v);
+        }
+        if (!strs.empty())
+            strLoops_.push_back(h);
+    }
+}
+
 bool Baseline::ssaLoopKeepsShapes(std::uint32_t h) const
 {
     const ssa::Block& hb = ssa_->blocks[h];
@@ -1717,7 +1804,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         }
         // The globals read before the loops this head is in, and what is checked of them.
         for (std::uint32_t h = 1; h <= b; ++h) {
-            if (loopGuards_[h].globals.empty() && !loopGuards_[h].epoch)
+            if (loopGuards_[h].globals.empty() && !loopGuards_[h].epoch && loopGuards_[h].strs.empty())
                 continue;
             std::uint32_t lastB = h;
             for (std::uint32_t q = h + 1; q < nb && g.blocks[q].start < g.blocks[h].loopEnd; ++q)
@@ -1736,6 +1823,10 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
                     a_.jcc(CNE, bad);
                 }
+            }
+            for (std::uint32_t v : loopGuards_[h].strs) {
+                loadValue(v, RAX);
+                needString(RAX, bad);
             }
         }
         // The registers of the loop with a cache this head is in (its own, or one around it).
@@ -2718,7 +2809,7 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
             const bool second = ssaStringConst(vb);
             loadValue(second ? va : vb, RAX);
             const JSValue k = JSValue::raw(sval_[second ? vb : va].bits);
-            ssaEqualEdges(b, eqTaken, [&](Label& eq, Label& ne) { ssaEqualsString(i, k, eq, ne); });
+            ssaEqualEdges(b, eqTaken, [&](Label& eq, Label& ne) { ssaEqualsString(i, k, eq, ne, second ? va : vb); });
             return true;
         }
         loadValue(va, RAX);
@@ -4174,7 +4265,7 @@ void Baseline::ssaStringRead(std::uint32_t i)
     Label& bad = ssaExit(i);
     const std::uint32_t vs = name_[in.b];
     loadValue(vs, RSI);
-    needString(RSI, bad);
+    needStringV(vs, RSI, bad);
     loadI32(name_[in.c], RDX, &bad);
     a_.mov32(RDX, RDX);
     Label again, inl, wide, narrow, rope, have, made;
@@ -5427,6 +5518,16 @@ void Baseline::ssaLength(std::uint32_t i)
     Label& bad = ssaExit(i);
     Label notString, done;
     loadValue(v, RAX);
+    if (ssaStrKnown(v)) {
+        a_.mov32(RAX, mem(RAX, kStrLength));
+        if (sval_[ssa_->defBase[i]].rep == kRepI32) {
+            ssaDefI32(i);
+        } else {
+            a_.or_(RAX, R14);
+            ssaDef(i, kVInt | kVNotCell);
+        }
+        return;
+    }
     a_.test(RAX, R15);
     a_.jcc(CNE, bad);  // no cell
     a_.testI8(mem(RAX, 7), 0x80);
@@ -5496,8 +5597,10 @@ void Baseline::ssaStringProtoRead(std::uint32_t i, std::uint32_t index)
     Label& bad = ssaExit(i);
     const std::uint32_t vb = name_[in.b];
     if (sp == vm_.protos.string) {
-        loadValue(vb, RSI);
-        needString(RSI, bad);
+        if (!ssaStrKnown(vb)) {
+            loadValue(vb, RSI);
+            needString(RSI, bad);
+        }
     } else if (!(known(vb, kVInt) || (!sval_[vb].isConst && sval_[vb].rep != kRepTagged) ||
                  (sval_[vb].isConst && JSValue::raw(sval_[vb].bits).isNumber()))) {
         loadValue(vb, RSI);
@@ -5551,7 +5654,7 @@ void Baseline::ssaCharCode(std::uint32_t i, JSFunction* f)
     a_.cmp(RAX, RCX);
     a_.jcc(CNE, bad);
     loadValue(name_[in.b + 1u], RSI);
-    needString(RSI, bad);
+    needStringV(name_[in.b + 1u], RSI, bad);
     if (f->rare()->native == stringCompareNative()) {
         // `localeCompare`: two flat strings compared by their units, the live registers saved.
         stringChars(RSI, RCX, bad);
@@ -5680,7 +5783,7 @@ void Baseline::ssaStrTest(std::uint32_t i, JSFunction* f)
     a_.cmp(RAX, RCX);
     a_.jcc(CNE, bad);
     loadValue(name_[in.b + 1u], RSI);
-    needString(RSI, bad);
+    needStringV(name_[in.b + 1u], RSI, bad);
     // `n` bytes at [rcx + at], 8, 4, 2 and 1 at a time; a difference goes to `no`.
     auto compare = [&](std::int32_t at, const std::uint8_t* want, std::int32_t n, Label& no) {
         while (n > 0) {
@@ -7433,25 +7536,14 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             if (g.blocks[b].reached)
                 lastB = b;
         bool clean = true;
-        std::vector<unsigned> writers(code_->nregs, 0);
-        // A register only reads of one global write in the loop (`arr.length` and `arr[i]` each read `arr` into the same
-        // temporary) is as good as one written once: each read is taken out of the loop.
-        constexpr std::uint32_t kNoGlobal = 0xFFFFFFFFu, kMixed = 0xFFFFFFFEu;
-        std::vector<std::uint32_t> globalOf(code_->nregs, kNoGlobal);
+        // (Each read of a global in such a loop is its own value, read once on the way in, whatever else the register it
+        // is read into holds in the loop.)
         for (std::uint32_t i = hb.start; i < hb.loopEnd && clean; i = opt::nextOf(*code_, i)) {
             const Op op = code_->code[i].opcode();
             // (A read that may call the runtime may run a getter; a store into a variable's box moves the epoch when
             // optimized code takes the variable for a constant, `boxWrite`.)
             if (!native_[i] || op == Op::PutGlobal || op == Op::PutUpval || op == Op::PutBox || ssaColdRead(i))
                 clean = false;
-            const opt::Effects e = ssa::effects(*code_, i);
-            const bool global = code_->code[i].opcode() == Op::GetGlobal;
-            for (std::uint16_t w : e.wr)
-                if (w < code_->nregs) {
-                    ++writers[w];
-                    const std::uint32_t name = global ? code_->code[i].b : kMixed;
-                    globalOf[w] = globalOf[w] == kNoGlobal || globalOf[w] == name ? name : kMixed;
-                }
         }
         if (!clean)
             continue;
@@ -7459,7 +7551,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         epochLoops_.emplace_back(hb.start, hb.loopEnd);
         for (std::uint32_t i = hb.start; i < hb.loopEnd; i = opt::nextOf(*code_, i)) {
             const Ins& in = code_->code[i];
-            if (in.opcode() != Op::GetGlobal || ssaHoisted_[i] || (writers[in.a] != 1 && globalOf[in.a] != in.b) ||
+            if (in.opcode() != Op::GetGlobal || ssaHoisted_[i] ||
                 g.defBase[i] == ssa::kNone ||
                 sval_[g.defBase[i]].isConst || sval_[g.defBase[i]].rep != kRepTagged)
                 continue;  // (a global taken for a number is checked where it is read, in the loop)
@@ -7473,13 +7565,14 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 const Op op = code_->code[j].opcode();
                 ElemKind kind;
                 if ((op == Op::GetElem || op == Op::PutElem) &&
-                    (op == Op::GetElem ? code_->code[j].b : code_->code[j].a) == in.a &&
+                    ssaValueBefore(j, op == Op::GetElem ? code_->code[j].b : code_->code[j].a) == v &&
                     ssaElemPlan(j, op == Op::PutElem, &kind) == 1 && ssaElemKinds(j) == elemprof::kArray && !ssaElemMixed(j) &&
                     std::find(loopGuards_[h].arrays.begin(), loopGuards_[h].arrays.end(), v) == loopGuards_[h].arrays.end())
                     loopGuards_[h].arrays.push_back(v);
             }
         }
     }
+    ssaPlanStrings();
     // Linear scan, one interval per value; a value across a clobber lives in a slot.
     std::vector<std::uint32_t> order;
     for (std::uint32_t v = 0; v < nv; ++v)
@@ -8258,7 +8351,7 @@ bool Baseline::ssaEquals(std::uint32_t i)
     } else if (!loose && (ssaStringConst(va) || ssaStringConst(vb))) {
         const bool second = ssaStringConst(vb);
         loadValue(second ? va : vb, RAX);
-        ssaEqualsString(i, JSValue::raw(sval_[second ? vb : va].bits), same, differ);
+        ssaEqualsString(i, JSValue::raw(sval_[second ? vb : va].bits), same, differ, second ? va : vb);
     } else {
         loadValue(va, RAX);
         loadValue(vb, RCX);
@@ -9792,13 +9885,28 @@ bool Baseline::ssaStringConst(std::uint32_t v) const
 /// `v === "text"` with the text a constant and `v` in rax: the same cell is equal; what is no string, or a string of
 /// another length, or one in the string table when the constant is there as well, differs. Only a string of that
 /// length that is somewhere else is compared.
-void Baseline::ssaEqualsString(std::uint32_t i, JSValue k, Label& eq, Label& ne)
+void Baseline::ssaEqualsString(std::uint32_t i, JSValue k, Label& eq, Label& ne, std::uint32_t other)
 {
     (void)i;
     const StringCell* text = asString(k);
     a_.movImm(RCX, k.bits);
     a_.cmp(RAX, RCX);
     a_.jcc(CE, eq);
+    // A character read in place (`s[i]`, `ssaStringRead`) is the string the VM keeps for it; `k`, one character, is that
+    // string too: any other is another character.
+    if (other != ssa::kNone && !sval_[other].isConst && ssa_->values[other].kind == ssa::Value::Def) {
+        const std::uint32_t at = ssa_->values[other].at;
+        if (native_[at] && ssaStringSite(at) && !ssaPrivateSite(at) && text->length == 1 && !(text->bits & StringCell::kRope)) {
+            const char16_t unit = const_cast<StringCell*>(text)->text()[0];
+            if (unit < 256) {
+                ssaSmallStrings();
+                if (vm_.smallStrings[unit].bits == k.bits) {
+                    a_.jmp(ne);
+                    return;
+                }
+            }
+        }
+    }
     a_.test(RAX, R15);
     a_.jcc(CNE, ne);
     a_.testI8(mem(RAX, 7), 0x80);

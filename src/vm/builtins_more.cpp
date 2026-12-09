@@ -854,6 +854,30 @@ NATIVE(stringIdentity)
     return toStringValue(vm, self);
 }
 
+/// `normalize(form)`: the form checked as the language says (a string, one of the four), the text as it is. (No decomposition
+/// tables in this build: text below U+0300 is the same in every form, which is what servers mostly meet.)
+NATIVE(stringNormalize)
+{
+    UNUSED();
+    if (self.isNullish())
+        return typeError(vm, "String.prototype.normalize called on null or undefined");
+    JSValue t = toStringValue(vm, self);
+    if (t.isException())
+        return t;
+    Handle keep = Handle::adopt(t);
+    const JSValue form = arg(args, argc, 0);
+    if (!form.isUndefined()) {
+        JSValue f = toStringValue(vm, form);
+        if (f.isException())
+            return f;
+        Handle fk = Handle::adopt(f);
+        const StringView name = asString(f)->text();
+        if (name != StringView(u"NFC") && name != StringView(u"NFD") && name != StringView(u"NFKC") && name != StringView(u"NFKD"))
+            return vm.throwError(ErrorCode::RangeError, "The normalization form should be one of NFC, NFD, NFKC, NFKD.");
+    }
+    return keep.take();
+}
+
 // ------------------------------------------------------------------- Number ---
 
 NATIVE(numberFormat)
@@ -1073,10 +1097,17 @@ void installMore(VM& vm)
     detail::decRef(stringKey);
     method(vm, stringCtorFn, "fromCodePoint", stringFromCodePoint, 1);
     JSObject* sp = vm.protos.string;
+    {   // String.prototype is itself a String object around "" (and Number's and Boolean's around 0 and false, below).
+        JSValue empty = makeString(vm, StringView(u""));
+        wrapPrimitive(vm, sp, ObjClass::String, empty);
+        release(empty);
+    }
     method(vm, sp, "at", stringAt, 1);
     method(vm, sp, "codePointAt", stringCodePointAt, 1);
-    method(vm, sp, "normalize", stringIdentity, 0);
+    method(vm, sp, "normalize", stringNormalize, 0);
     method(vm, sp, "toLocaleLowerCase", [](VM& vm2, JSValue self, const JSValue*, std::uint32_t, void*) -> JSValue {
+        if (self.isNullish())
+            return typeError(vm2, "String.prototype.toLocaleLowerCase called on null or undefined");
         JSValue t = toStringValue(vm2, self);
         if (t.isException())
             return t;
@@ -1088,6 +1119,8 @@ void installMore(VM& vm)
         return vm2.call(f, t, nullptr, 0);
     }, 0);
     method(vm, sp, "toLocaleUpperCase", [](VM& vm2, JSValue self, const JSValue*, std::uint32_t, void*) -> JSValue {
+        if (self.isNullish())
+            return typeError(vm2, "String.prototype.toLocaleUpperCase called on null or undefined");
         JSValue t = toStringValue(vm2, self);
         if (t.isException())
             return t;
@@ -1111,6 +1144,8 @@ void installMore(VM& vm)
 
     // Number.
     JSObject* np = vm.protos.number;
+    wrapPrimitive(vm, np, ObjClass::Number, JSValue::int32(0));
+    wrapPrimitive(vm, vm.protos.boolean, ObjClass::Boolean, JSValue::boolean(false));
     method(vm, np, "toPrecision", numberFormat, 1, reinterpret_cast<void*>(0));
     method(vm, np, "toExponential", numberFormat, 1, reinterpret_cast<void*>(1));
 

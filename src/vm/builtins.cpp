@@ -2518,6 +2518,50 @@ NATIVE(stringSlice)
     return stringSliceSlow(vm, self, args, argc, data);
 }
 
+/// Whether the capital sigma at `at` is a final one (SpecialCasing.txt, Final_Sigma): a cased letter before it, and none
+/// after it, past any case-ignorable ones either way. Without the property tables: a letter or digit either side.
+bool finalSigma(StringView text, std::size_t at)
+{
+    using dyn::unicode::Ranges;
+    static const std::pair<Ranges, Ranges> tables = [] {
+        std::pair<Ranges, Ranges> t;
+        if (!dyn::unicode::lookupProperty("Cased", "", t.first) || !dyn::unicode::lookupProperty("Case_Ignorable", "", t.second))
+            t.first.clear();
+        return t;
+    }();
+    if (tables.first.empty()) {
+        const bool afterLetter = at > 0 && dyn::unicode::isIdContinue(text[at - 1]);
+        const bool beforeLetter = at + 1 < text.size() && dyn::unicode::isIdContinue(text[at + 1]);
+        return afterLetter && !beforeLetter;
+    }
+    auto in = [](const Ranges& r, char32_t c) {
+        auto it = std::upper_bound(r.begin(), r.end(), c, [](char32_t v, const std::pair<char32_t, char32_t>& e) { return v < e.first; });
+        return it != r.begin() && c <= (it - 1)->second;
+    };
+    // Before: skip case-ignorable code points; the first other one must be cased.
+    bool before = false;
+    for (std::size_t k = at; k > 0;) {
+        char32_t c = text[--k];
+        if (base::isLowSurrogate(c) && k > 0 && base::isHighSurrogate(text[k - 1]))
+            c = base::joinSurrogates(text[--k], c);
+        if (in(tables.second, c))
+            continue;
+        before = in(tables.first, c);
+        break;
+    }
+    if (!before)
+        return false;
+    for (std::size_t k = at + 1; k < text.size(); ++k) {
+        char32_t c = text[k];
+        if (base::isHighSurrogate(c) && k + 1 < text.size() && base::isLowSurrogate(text[k + 1]))
+            c = base::joinSurrogates(c, text[++k]);
+        if (in(tables.second, c))
+            continue;
+        return !in(tables.first, c);
+    }
+    return true;
+}
+
 /// The first unit of `p[i, n)` that is not ASCII, or (`letters`) that is one of the 26 letters from `lo` on: `n` when none.
 /// Eight units at a time where the machine has vectors (`stringCase` over a long text).
 std::size_t firstCaseStop(const Char* p, std::size_t i, std::size_t n, Char lo, bool letters) noexcept
@@ -2629,10 +2673,7 @@ NATIVE(stringCase)
             mapped[1] = 0x307;
             n = 2;
         } else if (c == 0x3a3) {
-            // Final sigma: after a letter and not before one.
-            const bool afterLetter = i > 0 && dyn::unicode::isIdContinue(text[i - 1]);
-            const bool beforeLetter = i + 1 < text.size() && dyn::unicode::isIdContinue(text[i + 1]);
-            mapped[0] = afterLetter && !beforeLetter ? 0x3c2 : 0x3c3;
+            mapped[0] = finalSigma(text, i) ? 0x3c2 : 0x3c3;
         } else {
             mapped[0] = dyn::unicode::simpleLower(c);
         }
@@ -2694,21 +2735,27 @@ NATIVE(stringSplit)
     JSArray* out = vm.newArray(vm.protos.array);
     Handle keep = Handle::adopt(toJSValue(out));
     JSValue sepArg = arg(args, argc, 0);
-    if (sepArg.isUndefined()) {
-        out->append(vm, s.take());  // the string itself, the one element
-        return keep.take();
-    }
-    JSValue sepValue = toStringValue(vm, sepArg);
-    if (sepValue.isException())
-        return sepValue;
-    Handle sepKeep = Handle::adopt(sepValue);
-    StringView sep = asString(sepValue)->text();
+    // The limit is converted before the separator, and a limit of 0 gives no piece at all, even of an undefined separator.
     double limit = 4294967295.0;
     if (argc > 1 && !args[1].isUndefined()) {
         if (!toNumber(vm, args[1], &limit))
             return JSValue::exception();
         limit = double(toUint32(limit));
     }
+    Handle sepKeep;
+    if (!sepArg.isUndefined()) {
+        JSValue sepValue = toStringValue(vm, sepArg);
+        if (sepValue.isException())
+            return sepValue;
+        sepKeep = Handle::adopt(sepValue);
+    }
+    if (limit == 0)
+        return keep.take();
+    if (sepArg.isUndefined()) {
+        out->append(vm, s.take());  // the string itself, the one element
+        return keep.take();
+    }
+    StringView sep = asString(sepKeep.get())->text();
     // Each piece a substring of the string (a slice of it when long: `makeSubstring`), not a copy of a copy.
     auto push = [&](std::size_t at, std::size_t count) {
         if (double(out->length) < limit)
@@ -2861,8 +2908,16 @@ NATIVE(stringReplace)
 
 JSValue stringReplaceText(VM& vm, const Handle& s, JSValue pat, JSValue replacement, bool all)
 {
+    // A replacement that is not a function becomes a string once, before the search, as the language orders it.
+    Handle replKeep;
+    if (!isFunction(replacement) && !isString(replacement)) {
+        replKeep = Handle::adopt(toStringValue(vm, replacement));
+        if (replKeep.get().isException())
+            return JSValue::exception();
+        replacement = replKeep.get();
+    }
     StringView text = asString(s.get())->text(), sub = asString(pat)->text();
-    if ((isString(replacement) || isFunction(replacement)) && text.find(sub) == StringView::npos) {
+    if (text.find(sub) == StringView::npos) {
         retain(s.get());
         return s.get();  // no match (and nothing to convert that could be seen): the string itself
     }
@@ -5312,8 +5367,8 @@ void VM::installBuiltins()
     method(*this, sp, "trimEnd", stringTrim, 0, reinterpret_cast<void*>(2));
     method(*this, sp, "split", stringSplit, 2);
     method(*this, sp, "repeat", stringRepeat, 1);
-    method(*this, sp, "padStart", stringPad, 2, reinterpret_cast<void*>(1));
-    method(*this, sp, "padEnd", stringPad, 2, nullptr);
+    method(*this, sp, "padStart", stringPad, 1, reinterpret_cast<void*>(1));
+    method(*this, sp, "padEnd", stringPad, 1, nullptr);
     method(*this, sp, "replace", stringReplace, 2, nullptr);
     method(*this, sp, "replaceAll", stringReplace, 2, reinterpret_cast<void*>(1));
     method(*this, sp, "concat", stringConcat, 1);

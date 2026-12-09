@@ -507,6 +507,8 @@ void installSymbolAndIterators(VM& vm)
     method(vm, ctor, "keyFor", symbolKeyFor, 1);
     method(vm, sp, "toString", symbolToString, 0);
     method(vm, sp, "valueOf", symbolValueOf, 0);
+    symbolMethod(vm, sp, vm.atoms.symToPrimitive, "[Symbol.toPrimitive]", symbolValueOf, 1);
+    sp->setAttrs(vm, vm.atoms.symToPrimitive, attr::kConfigurable);
     {
         Key key = vm.internKey(std::string_view("description"));
         Key fnName = vm.internKey(std::string_view("description"));

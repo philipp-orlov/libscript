@@ -4528,15 +4528,22 @@ JSFunction* Baseline::ssaMathCallee(std::uint32_t i, std::uint32_t callee)
     };
     if (callee != ssa::kNone && sval_[callee].isConst)
         return take(JSValue::raw(sval_[callee].bits));
-    // The instruction that wrote the callee's register last: a read of a property of a global object.
+    // The instruction that wrote the callee's register last: a read of a property of a global object, through copies (a
+    // guess: the call compares the callee).
+    std::uint16_t reg = in.b;
+    int copies = 0;
     for (std::uint32_t j = i; j-- > 0;) {
         if (code_->code[j].opcode() == Op::Cache)
             continue;
         const opt::Effects e = opt::effectsOf(*code_, j);
-        if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(in.b)) == e.wr.end())
+        if (std::find(e.wr.begin(), e.wr.end(), reg) == e.wr.end())
             continue;
         const Ins& r = code_->code[j];
-        if (r.opcode() != Op::GetProp || r.a != in.b)
+        if (r.opcode() == Op::Mov && r.a == reg && r.b != reg && ++copies <= 4) {
+            reg = r.b;
+            continue;
+        }
+        if (r.opcode() != Op::GetProp || r.a != reg)
             return nullptr;
         const JSValue base = guessBefore(j, r.b);
         if (!isObject(base))
@@ -4689,14 +4696,21 @@ JSFunction* Baseline::ssaLeafCallee(std::uint32_t i, std::uint32_t callee)
     };
     if (callee != ssa::kNone && sval_[callee].isConst)
         return take(JSValue::raw(sval_[callee].bits));
+    // (Through copies: a guess, the call compares the callee.)
+    std::uint16_t reg = in.b;
+    int copies = 0;
     for (std::uint32_t j = i; j-- > 0;) {
         if (code_->code[j].opcode() == Op::Cache)
             continue;
         const opt::Effects e = opt::effectsOf(*code_, j);
-        if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(in.b)) == e.wr.end())
+        if (std::find(e.wr.begin(), e.wr.end(), reg) == e.wr.end())
             continue;
         const Ins& r = code_->code[j];
-        if (r.opcode() != Op::GetProp || r.a != in.b)
+        if (r.opcode() == Op::Mov && r.a == reg && r.b != reg && ++copies <= 4) {
+            reg = r.b;
+            continue;
+        }
+        if (r.opcode() != Op::GetProp || r.a != reg)
             return nullptr;
         // A method its cache found on a prototype, the same under each shape; else (an own property, `Number.isInteger`)
         // the base's own data property.

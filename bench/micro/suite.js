@@ -115,6 +115,8 @@ function* gen(k) { for (var i = 0; i < k; i++) yield i; }
 bench('generator_yield', function(n) { var s = 0; for (var x of gen(n)) s += x; sink += s; });
 bench('generator_make', function(n) { var s = 0; for (var i = 0; i < n; i++) for (var x of gen(2)) s += x; sink += s; });
 bench('entries_destructure', function(n) { var s = 0; for (var k = 0; k < n; k += 1000) for (var [i, v] of arr.entries()) s += v; sink += s; });
+bench('native_identity', function(n) { var s = 0, f = Math.abs; for (var i = 0; i < n; i++) s += f(i); sink += s; });
+bench('native_isInteger', function(n) { var s = 0; for (var i = 0; i < n; i++) s += Number.isInteger(i * 0.5) ? 1 : 0; sink += s; });
 bench('math_mix', function(n) { var s = 0; for (var i = 0; i < n; i++) s += Math.sqrt(i) + Math.floor(i / 3) + Math.abs(i - 5) + Math.imul(i, 3); sink += s; });
 bench('math_sin_exp', function(n) { var s = 0; for (var i = 0; i < n; i++) s += Math.sin(i * 0.001) + Math.exp(-i * 1e-7); sink += s; });
 bench('bigint_add', function(n) { var s = 0n; for (var i = 0; i < n; i++) s += 3n; sink += Number(s & 1n); });

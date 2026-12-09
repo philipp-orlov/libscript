@@ -4,6 +4,7 @@
 // Allocating, sizing and destroying the cells of the new family. There are no virtual functions: each of these is a
 // switch on the cell's kind and class.
 #include <algorithm>
+#include <cassert>
 #include <unordered_map>
 #include <cstdio>
 #include <cstdlib>
@@ -903,7 +904,8 @@ void VM::collectYoung(bool registers) noexcept
         for (JSValue* r = stackBase; r < hi; ++r)
             mark(*r);
     }
-    for (CellPtr* p = youngBase_; p < youngTop_; ++p) {
+    CellPtr* const youngEnd = youngTop_;  // (nothing below adds to the list: a local, not a reload after each store)
+    for (CellPtr* p = youngBase_; p < youngEnd; ++p) {
         CellHeader* h = headerOf(*p);
         // (The count and the gc word in one load: young, not marked, and counted.)
         std::uint64_t w;
@@ -935,7 +937,11 @@ void VM::collectYoung(bool registers) noexcept
     std::uint32_t untilSample = 1;
     // The dead cells of a row in one block go back with one update of the block (nothing else uses the heap meanwhile).
     mem::LocalHeap::FreeRun dead(heap);
-    for (CellPtr* p = youngBase_; p < youngTop_; ++p) {
+    // A plain object, by the class, flags, slot count and kind word of its header: kind Object, class Plain.
+    static constexpr std::uint32_t kPlainMask = 0x7F000000u | kClassMask;
+    static constexpr std::uint32_t kPlainBits = std::uint32_t(Kind::Object) << 24 | std::uint32_t(ObjClass::Plain);
+    static_assert(offsetof(CellHeader, kind) == offsetof(CellHeader, cls) + 3, "class, flags, slots, kind in one word");
+    for (CellPtr* p = youngBase_; p < youngEnd; ++p) {
         const CellPtr c = *p;
         CellHeader* h = headerOf(c);
         const std::uint32_t gc = h->gc;
@@ -960,16 +966,19 @@ void VM::collectYoung(bool registers) noexcept
             if (h->rc == 0)
                 zctPush(c);
         } else {
+            std::uint32_t word;
+            std::memcpy(&word, &h->cls, sizeof word);
+            if ((word & kPlainMask) == kPlainBits) [[likely]] {
+                // (The usual one: its properties, when they are not all in the cell, and the cell.)
+                auto* o = reinterpret_cast<JSObject*>(c);
+                if (o->slots) [[unlikely]]
+                    freePayload(o->slotsHeader(), sizeof(SlotsHeader) + 8u * o->slotsHeader()->capacity);
+                dead.add(c);
+                continue;
+            }
             if (kindOf(c) == Kind::Object) {
                 auto* o = reinterpret_cast<JSObject*>(c);
                 const ObjClass cls = o->cls();
-                if (cls == ObjClass::Plain) [[likely]] {
-                    // (The usual one: its properties, when they are not all in the cell, and the cell.)
-                    if (o->slots)
-                        freePayload(o->slotsHeader(), sizeof(SlotsHeader) + 8u * o->slotsHeader()->capacity);
-                    dead.add(c);
-                    continue;
-                }
                 if (cls == ObjClass::Array || cls == ObjClass::Arguments) {
                     // A young array counts its elements (only its properties count nothing): they are let go of here,
                     // into the zero-count table, as a deferred frame does.
@@ -1007,6 +1016,7 @@ void VM::collectYoung(bool registers) noexcept
         }
     }
     dead.flush();
+    assert(youngTop_ == youngEnd && "nothing is made young while the young list is collected");
     countOld(keptBytes, keptCells);
     SCRIPT_VM_CENSUS_ADD(YoungCells, std::size_t(youngTop_ - youngBase_));
     SCRIPT_VM_CENSUS_ADD(YoungKept, keptCells);

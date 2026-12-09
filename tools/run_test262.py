@@ -153,7 +153,7 @@ def main():
     print(len(files), 'tests', flush=True)
     tmpdir = tempfile.mkdtemp(prefix='t262-', dir='/dev/shm')
     done = 0; t0 = time.time()
-    with open(outp, 'w') as f, ThreadPoolExecutor(16) as ex:
+    with open(outp, 'w') as f, ThreadPoolExecutor(int(os.environ.get("T262_JOBS", "16"))) as ex:
         for r in ex.map(lambda p: run_one(p, engine, tmpdir), files):
             f.write(json.dumps(r) + '\n'); done += 1
             if done % 5000 == 0:

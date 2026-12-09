@@ -225,6 +225,7 @@ Value construct(CallInfo& ci)
 const char* const kPrelude = R"PY(
 var __name__ = "__main__";
 (function () {
+    'use strict';  // the str methods below read `this` as the string itself, not a String object
     var py = __py;
     var def = function (proto, name, fn) {
         Object.defineProperty(proto, name, { value: fn, writable: true, configurable: true });

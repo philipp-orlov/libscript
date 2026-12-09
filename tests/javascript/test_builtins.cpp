@@ -1328,7 +1328,7 @@ TEST(arrayCallbackLoopsInScript)
                          "0,11,11,12,14,15,11,10 number,number,number,number,number,number,string,object 18,19,20,21,22,23,24,"
                          "25 10,11,12,13,14,17 12,13,14,15,16,17 1,2,3,4,5,6,7,8,9,p9,11 1,2,3,4,5,6,7,8,9,p9,11 123456789p911"
                          " true 1,2,3,4,5,6,7,8,9,p9,11 11,12,13,14,15,16,17,18 10,11,12,13,14,15,16,17 0 14 true true true tr"
-                         "ue true number true true 8 66 {\"0\":16,\"1\":17,\"made\":0} 10,11,12,13,14,15,16,17 8 glengthh0g0h1h2g2h3"
+                         "ue true object true true 8 66 {\"0\":16,\"1\":17,\"made\":0} 10,11,12,13,14,15,16,17 8 glengthh0g0h1h2g2h3"
                          "g3h4g4h5g5h6g6h7g7h8g8glengthgconstructorh0g0h1h2g2h3g3h4g4h5g5h6g6h7g7h8g8 TypeError TypeError Type"
                          "Error TypeError TypeError TypeError RangeErrorstop14 TypeError 1314151617101112131415161710812 true "
                          "true true true true true true true true true 0,1000,2000,m 4 8997000 2996 2999 true false 10.5,11.5,"

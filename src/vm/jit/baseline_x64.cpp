@@ -10052,6 +10052,7 @@ bool VM::forgetShapeIds() noexcept
         h = RootHit{};
     arrayRootShape = argumentsRootShape = 0;
     takenFrom = takenRoot = takenTo = 0;
+    assignFrom = assignOver = 0;
     matchRoot = matchShape = 0;
     withResolversShape = 0;
     iterResultShape = 0;

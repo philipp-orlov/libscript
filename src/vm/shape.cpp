@@ -233,6 +233,8 @@ Shape* VM::newShape()
 /// An index that has been used as many times as the id has room for is not used again.
 void VM::releaseShapeId(std::uint32_t id) noexcept
 {
+    if (id == assignFrom || id == assignOver)
+        assignFrom = assignOver = 0;  // (`Object.assign`'s pair, likewise)
     if (id == takenFrom || id == takenRoot || id == takenTo)
         takenFrom = takenRoot = takenTo = 0;  // (`JSObject::takeAllFrom` trusts the pair while its ids are alive)
     if ((id >> kShapeIndexBits) + 1 >= shapeGenerations) {

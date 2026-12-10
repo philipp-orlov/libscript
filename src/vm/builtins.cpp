@@ -993,9 +993,20 @@ NATIVE(objectAssign)
         // no setter, and nothing that cannot be written): the source's properties in one step.
         if (JSObject* t = asObject(to.get()); !viaProxy && !proxyOf(t) && t->proto(vm) == vm.protos.object && vm.protos.object &&
                                               !vm.protos.object->proto(vm) && !proxyOf(vm.protos.object)) {
-            bool clear = true;
-            for (Shape* s = asObject(source)->shapeOf(vm); clear && !s->isDictionary() && s->count != 0; s = s->parent)
-                clear = !vm.protos.object->findOwn(vm, s->key);
+            // (The pair of the last time, while both shapes live: `releaseShapeId` forgets it. A dictionary's shape does
+            // not say what names it has, so such an `Object.prototype` is asked each time.)
+            Shape* const from = asObject(source)->shapeOf(vm);
+            Shape* const top = vm.protos.object->shapeOf(vm);
+            bool clear = vm.assignFrom == from->id && vm.assignOver == top->id;
+            if (!clear) {
+                clear = true;
+                for (Shape* s = from; clear && !s->isDictionary() && s->count != 0; s = s->parent)
+                    clear = !vm.protos.object->findOwn(vm, s->key);
+                if (clear && !from->isDictionary() && !top->isDictionary()) {
+                    vm.assignFrom = from->id;
+                    vm.assignOver = top->id;
+                }
+            }
             if (clear && t->takeAllFrom(vm, asObject(source)))
                 continue;
         }

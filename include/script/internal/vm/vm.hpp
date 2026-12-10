@@ -1181,6 +1181,9 @@ struct VM : EngineRuntime
     /// The last shape `JSObject::takeAllFrom` made in another tree: the ids of the source's shape, of the empty one and
     /// of the result. Looked at again before it is used.
     std::uint32_t takenFrom = 0, takenRoot = 0, takenTo = 0;
+    /// `Object.assign` onto an empty object: a source's shape none of whose names `Object.prototype` has, with the shape
+    /// `Object.prototype` had then. Forgotten when either id is let go of.
+    std::uint32_t assignFrom = 0, assignOver = 0;
     /// The shape a match's array starts with and the one it has with its `index`, `input` and `groups` (0: none made yet).
     std::uint32_t matchRoot = 0, matchShape = 0;
     /// The shape of `Promise.withResolvers()`'s object (`promise`, `resolve`, `reject` in three inline slots), once made.

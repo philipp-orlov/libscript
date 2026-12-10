@@ -1642,6 +1642,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         if (!epochSites_.empty() && epochSites_.back().first == a_.here())
             a_.nop();
         a_.bind(blockLabel_[b]);
+        iterFacts_.clear();
         if (!loopCache_[b].empty()) {
             // From here to the loop's last block, these values are in their loop registers.
             for (const auto& [v, r] : loopCache_[b]) {
@@ -1762,6 +1763,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 ended = true;
                 break;
             }
+            if (!iterFacts_.empty() && op != Op::Mov && op != Op::IterNext && op != Op::IterClose && op != Op::Nop)
+                iterFacts_.clear();  // (anything else may change the array, or is another block's)
             if (elim_[i]) {
                 name_[in.a] = g.defBase[i];
                 continue;
@@ -2556,6 +2559,7 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
         std::uint32_t obj, shape, index, value;
     };
     constexpr std::uint32_t kElem = ~0u;  // in `shape`: an element, `index` the value of its index
+    constexpr std::uint32_t kFnBox = kElem - 64;  // in `shape`: the box of variable `index` of a function (it never changes)
     std::vector<std::vector<Known>> out(nb);
     std::vector<std::uint8_t> done(nb, 0);
     std::vector<std::uint32_t> alias(g.values.size());
@@ -2703,22 +2707,12 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
                 read = true;
                 obj = one(names[in.b]);
                 shape = 1;
-            } else if (op == Op::FnBox && names[in.b] != ssa::kNone && g.values[names[in.b]].kind == ssa::Value::Def) {
-                // The box of a variable of a function this code made (`Closure`): the box that took, whatever came after.
-                const ssa::Value& fv = g.values[names[in.b]];
-                const Ins& made = code_->code[fv.at];
-                if (made.opcode() == Op::Closure && made.a == fv.reg && made.b < code_->children.size() &&
-                    in.c < code_->children[made.b]->upvals.size() && code_->children[made.b]->upvals[in.c].fromParentLocal) {
-                    const std::uint32_t box = real(ssaValueBefore(fv.at, unsigned(code_->children[made.b]->upvals[in.c].index) + made.c));
-                    if (box != ssa::kNone && box != g.defBase[i]) {
-                        alias[g.defBase[i]] = box;
-                        g.defBase[i] = box;
-                        elim_[i] = 1;
-                        any = true;
-                        names[in.a] = box;
-                        continue;
-                    }
-                }
+            } else if (native_[i] && op == Op::FnBox && names[in.b] != ssa::kNone) {
+                // The box of a variable of a function: the one its `Closure` took here, or an earlier read gave.
+                read = true;
+                obj = names[in.b];
+                shape = kFnBox;
+                index = in.c;
             } else if (native_[i] && op == Op::GetElem && !ssaPrivateSite(i)) {
                 // The same element of the same array, with no store between: the same value (the first read left the code
                 // if it found no array, no int32 index or no element).
@@ -2782,6 +2776,16 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
                 (sval_[names[in.b]].rep == kRepI32 || sval_[names[in.b]].rep == kRepF64))
                 toNumericOf[i] = names[in.b];
             const std::uint32_t boxHeld = op == Op::NewBox ? one(names[in.a]) : ssa::kNone;
+            // A function made here: the boxes of its variables are those its registers hold now.
+            if (op == Op::Closure && in.b < code_->children.size() && g.defBase[i] != ssa::kNone) {
+                const CodeBlock* child = code_->children[in.b];
+                for (std::size_t u = 0; u < child->upvals.size() && u < 8; ++u) {
+                    const UpvalDesc& ud = child->upvals[u];
+                    const unsigned r = unsigned(ud.index) + in.c;
+                    if (ud.fromParentLocal && r < names.size() && names[r] != ssa::kNone)
+                        k.push_back({g.defBase[i], kFnBox, std::uint32_t(u), names[r]});
+                }
+            }
             for (std::size_t w = 0; w < e.wr.size(); ++w)
                 names[e.wr[w]] = g.defBase[i] + std::uint32_t(w);
             if (read)
@@ -10645,11 +10649,19 @@ void Baseline::ssaIter(std::uint32_t i)
         a_.jmp(ssaExit(i));
         return;
     }
+    // An array this block began to walk (`iterFacts_`): the state is the index that many steps make it.
+    auto walked = [&](std::uint32_t state, std::uint32_t array) -> const IterFact* {
+        for (const IterFact& f : iterFacts_)
+            if (f.state == state && (array == ssa::kNone || f.array == array))
+                return &f;
+        return nullptr;
+    };
+    const bool strict = ssaOn_ >= 2 && !(i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed));
     if (op == Op::IterClose) {
         // Along an array, or at its end: nothing to close.
         const std::uint32_t vs = name_[in.a + 1u];
         loadValue(vs, RAX);
-        if (mayBeCell(vs)) {
+        if (mayBeCell(vs) && !walked(vs, ssa::kNone)) {
             a_.test(RAX, R15);
             a_.jcc(CE, ssaExit(i));
         }
@@ -10658,10 +10670,37 @@ void Baseline::ssaIter(std::uint32_t i)
         storeTagged(def, RAX);
         return;
     }
-    Label& cold = coldLabels_.emplace_back();
+    if (op == Op::IterNext && strict) {
+        // The next element of an array this block began to walk, with nothing between that could change it: the element
+        // at that index. Past its end, or a hole, leaves (this step then goes the general way in the next code).
+        const std::uint32_t vb = name_[in.b], vs = name_[in.b + 1u];
+        if (const IterFact* f = walked(vs, vb)) {
+            const std::uint32_t index = f->index;
+            Label& out = ssaExit(i);
+            loadValue(vb, RSI);
+            a_.cmpI32(mem(RSI, kArrayLength), std::int32_t(index));
+            a_.jcc(CBE, out);
+            a_.mov(RDX, mem(RSI, kArrayElems));
+            a_.mov(RAX, mem(RDX, std::int32_t(8 * index)));
+            a_.cmpI(RAX, std::int32_t(kHole));
+            a_.jcc(CE, out);
+            vDef_[def] = vKnown_[def] = 0;
+            vDef_[def + 1] = vKnown_[def + 1] = 0;
+            name_[in.a] = def;
+            storeTagged(def, RAX);
+            a_.movImm(RCX, JSValue::int32(std::int32_t(index + 1)).bits);
+            name_[in.b + 1u] = def + 1;
+            storeTagged(def + 1, RCX);
+            iterFacts_.push_back({def + 1, vb, index + 1});
+            return;
+        }
+    }
+    const bool walk = op == Op::IterInit && strict;  // (what is no plain array leaves: the walk is of one for sure)
+    Label& cold = walk ? ssaExit(i) : coldLabels_.emplace_back();
     Label& join = coldLabels_.emplace_back();
     const std::vector<std::uint32_t> frameBefore = frame_;
-    ssaColdCall(i, op == Op::IterInit ? &helperThunk<jitIterInit> : &helperThunk<jitIterNext>, curLiveAfter_, cold, join);
+    if (!walk)
+        ssaColdCall(i, op == Op::IterInit ? &helperThunk<jitIterInit> : &helperThunk<jitIterNext>, curLiveAfter_, cold, join);
     if (ssaFailed_)
         return;
     const std::vector<std::uint32_t> frameAfter = frame_;
@@ -10704,6 +10743,8 @@ void Baseline::ssaIter(std::uint32_t i)
         a_.mov(RAX, R14);  // the int32 zero
         name_[stateReg] = def + 1;
         storeTagged(def + 1, RAX);
+        if (walk)
+            iterFacts_.push_back({def + 1, def, 0});
     } else {
         // The state an index: the element at it, and the next index; past the end, the end's mark.
         const std::uint32_t vs = name_[in.b + 1u];
@@ -10739,7 +10780,8 @@ void Baseline::ssaIter(std::uint32_t i)
         storeTagged(def + 1, RCX);
     }
     a_.bind(join);
-    frame_ = frameAfter;
+    if (!walk)
+        frame_ = frameAfter;
 }
 
 /// The element `index` of `o`, an object, read as the result of `i` when `o` is an array of doubles or of int32s (those

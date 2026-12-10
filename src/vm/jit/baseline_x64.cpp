@@ -4942,6 +4942,13 @@ private:
     std::vector<std::uint32_t> virtOf_;  ///< per value: its `virtObjs_` entry
     mutable bool virtRead_ = false;
     bool ssaPlanVirtual(const ssa::Graph& g, const std::vector<std::vector<ssa::Bits>>& liveAfter);
+    /// The arrays the block being made began to walk (`IterInit` of a plain array, anything else left the code), with no
+    /// instruction since that could change one: `state` is the int32 `index`, the next element of `array` to give.
+    struct IterFact
+    {
+        std::uint32_t state, array, index;
+    };
+    std::vector<IterFact> iterFacts_;
     bool ssaPlanVirtualClosures(const ssa::Graph& g, const std::vector<std::vector<ssa::Bits>>& liveAfter);
     /// A loop's head phi of objects never made (`ssaPlanLoopVirtual`): one of a shape made in place before the loop, one
     /// made in place in it. Its fields are phis; what reads it reads them; an exit makes it, the edge out of the loop too.

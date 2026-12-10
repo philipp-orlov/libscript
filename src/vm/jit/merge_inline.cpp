@@ -125,16 +125,27 @@ bool argumentsObject(const CodeBlock* C)
 /// elements (`a[i]`), and never written, in what `C` runs (`reached`): a copy then keeps the elements in registers of
 /// their own and makes no array (`length` is their count; `a[i]` compares `i` with each position, and only another index
 /// makes the array, to read it the usual way).
+bool pathAvoiding(const CodeBlock& c, std::int64_t from, std::uint32_t skip, std::uint32_t to, std::vector<std::uint8_t>& seen);
 bool argsReadInPlace(VM& vm, const CodeBlock& C, const std::vector<bool>& reached, unsigned count)
 {
     const auto R = std::uint16_t(1u + C.nparams);
     unsigned grown = 0;  // (each element read becomes 4 * count + 3 instructions: a bound, so the copy still fits)
+    // A call's frame starts at its own registers and runs over every register past them, those elements too: none is read
+    // after one.
+    std::vector<std::uint32_t> calls, reads;
     for (std::uint32_t m = 0; m < C.code.size(); m = opt::nextOf(C, m)) {
         if (m >= reached.size() || !reached[m])
             continue;
         const opt::Effects e = opt::effectsOf(C, m);
         if (!e.ok)
             return false;
+        switch (C.code[m].opcode()) {
+        case Op::Call: case Op::New: case Op::SuperCall: case Op::CallSpread: case Op::NewSpread: case Op::SuperSpread:
+            calls.push_back(m);
+            break;
+        default:
+            break;
+        }
         if (std::find(e.wr.begin(), e.wr.end(), R) != e.wr.end())
             return false;
         if (std::find(e.rd.begin(), e.rd.end(), R) == e.rd.end())
@@ -147,11 +158,74 @@ bool argsReadInPlace(VM& vm, const CodeBlock& C, const std::vector<bool>& reache
             grown += 4 * count + 2;
             if (grown > 192)
                 return false;
+            reads.push_back(m);
             continue;
         }
         return false;
     }
+    std::vector<std::uint8_t> seen;
+    for (std::uint32_t call : calls)
+        for (std::uint32_t read : reads)
+            if (pathAvoiding(C, call, ~0u, read, seen))
+                return false;
     return true;
+}
+
+/// Whether a register of [`lo`, `hi`) is read after the call at `k` of `c` before it is written again: a function run in
+/// place there would have its registers over a value still wanted (the arguments one run in place around it keeps in
+/// registers past its own, `argsReadInPlace`).
+bool readAfterCall(const CodeBlock& c, std::uint32_t k, unsigned lo, unsigned hi)
+{
+    const std::uint32_t n = std::uint32_t(c.code.size());
+    std::vector<std::uint8_t> seen(n, 0);
+    std::vector<std::uint32_t> work, order;
+    std::vector<std::uint16_t> wanted;
+    auto walk = [&](int reg) {
+        // (With `reg` negative: every instruction after the call, and the registers of the range they read. Otherwise
+        // whether one that reads `reg` is reached with none that writes it passed.)
+        std::fill(seen.begin(), seen.end(), 0);
+        work.clear();
+        auto push = [&](std::int64_t t) {
+            if (t >= 0 && t < std::int64_t(n) && !seen[std::size_t(t)]) {
+                seen[std::size_t(t)] = 1;
+                work.push_back(std::uint32_t(t));
+            }
+        };
+        auto after = [&](std::uint32_t j) {
+            if (c.code[j].opcode() != Op::Jmp)
+                push(opt::nextOf(c, j));
+            push(opt::jumpTarget(c, j));
+            for (const Handler& h : c.handlers)
+                if (j >= h.start && j < h.end)
+                    push(h.target);
+        };
+        after(k);
+        while (!work.empty()) {
+            const std::uint32_t j = work.back();
+            work.pop_back();
+            const opt::Effects e = opt::effectsOf(c, j);
+            if (!e.ok)
+                return true;
+            if (reg < 0) {
+                for (std::uint16_t r : e.rd)
+                    if (r >= lo && r < hi && std::find(wanted.begin(), wanted.end(), r) == wanted.end())
+                        wanted.push_back(r);
+            } else {
+                if (std::find(e.rd.begin(), e.rd.end(), std::uint16_t(reg)) != e.rd.end())
+                    return true;
+                if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end())
+                    continue;
+            }
+            after(j);
+        }
+        return false;
+    };
+    if (walk(-1))
+        return true;
+    for (std::uint16_t r : wanted)
+        if (walk(r))
+            return true;
+    return false;
 }
 
 /// Whether the return at `j` of a constructor gives the object `new` made: it returns `this`, or undefined just loaded (and
@@ -641,6 +715,10 @@ void forwardFreshArrays(VM& vm, CodeBlock& d, Append&& append, JumpTo&& jumpTo, 
             const opt::Effects e = opt::effectsOf(d, j);
             if (!e.ok)
                 break;
+            // (A call's frame runs over every register past its own, the elements' too: the array is still wanted then.)
+            if (op == Op::Call || op == Op::New || op == Op::SuperCall || op == Op::CallSpread || op == Op::NewSpread ||
+                op == Op::SuperSpread)
+                break;
             bool reads = false;
             for (std::uint16_t r : e.rd)
                 reads = reads || isAlias(r);
@@ -865,6 +943,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     }
                     if (!within || again)
                         continue;
+                    if (readAfterCall(*c, j, in.b + 1u + in.c, in.b + 2u + in.c + C->nregs + 32u))
+                        continue;
                 }
                 const std::uint32_t cost = std::uint32_t(C->code.size()) + C->nregs + 5;
                 if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded)
@@ -978,6 +1058,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     }
                 }
                 if (!within || again)
+                    continue;
+                // (Its registers would lie past the call's, where the one around it may keep its arguments.)
+                if (readAfterCall(*c, j, in.b + 2u + in.c, in.b + 2u + in.c + C->nregs + 32u))
                     continue;
             }
             const std::uint32_t cost = std::uint32_t(C->code.size()) + C->nregs + 4;

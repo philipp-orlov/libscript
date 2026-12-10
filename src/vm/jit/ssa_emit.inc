@@ -2121,6 +2121,19 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     storeTagged(v, RAX);
                 }
             }
+            // A counter whose step makes no overflow check (`noOvf_`): not at the end of the int32s, which the tests of
+            // this code keep it from.
+            if (v < ovfGuard_.size() && ovfGuard_[v] && !sval_[v].isConst && sval_[v].rep == kRepI32) {
+                needInt(RAX, miss);
+                if (ovfGuard_[v] & 1) {
+                    a_.aluI32(7, RAX, 2147483647);
+                    a_.jcc(CE, miss);
+                }
+                if (ovfGuard_[v] & 2) {
+                    a_.aluI32(7, RAX, -2147483647 - 1);
+                    a_.jcc(CE, miss);
+                }
+            }
             // What the loop's code takes as known of it.
             for (const Fact& f : headerFacts_[b]) {
                 if (f.v != v)
@@ -7874,11 +7887,13 @@ bool Baseline::ssaArith(std::uint32_t i)
     const int rb = regOf(vb);
     // An operation that cannot fail once its operands are read (bitwise, or an add that may wrap) may also write over its
     // first operand's register, which no exit reads after it. (Not one that is converted there: the second may leave yet.)
+    // (`noOvf_`: a step the loop's test keeps from overflowing.)
+    const bool wraps = wrapOk_[def] != 0 || noOvf_[def] != 0;  // every use truncates, or it cannot: no overflow check
     const bool noFailAfter = (bitwise && regOf(va) >= 0 && op != Op::UShr && !(op == Op::UShrI && !(imm & 31))) ||
-                             (wrapOk_[def] && (op == Op::Add || op == Op::Sub || op == Op::AddI ||
+                             (wraps && (op == Op::Add || op == Op::Sub || op == Op::AddI ||
                                                           op == Op::SubI || op == Op::Inc || op == Op::Dec));
     // So may an add whose overflow puts the operand back on its way to the exit.
-    const bool undo = !wrapOk_[def] && regOf(va) >= 0 && va != vb &&
+    const bool undo = !wraps && regOf(va) >= 0 && va != vb &&
                       (op == Op::AddI || op == Op::SubI || op == Op::Inc || op == Op::Dec ||
                        ((op == Op::Add || op == Op::Sub) && rb >= 0));
     Reg t = RAX;
@@ -7898,7 +7913,6 @@ bool Baseline::ssaArith(std::uint32_t i)
         else
             loadI32(vb, RCX, &bad);
     }
-    const bool wraps = wrapOk_[def] != 0;  // every use truncates: no overflow check
     auto overflow = [&]() {
         if (wraps)
             return;
@@ -8981,6 +8995,147 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 dblArith_[g.values[v].at] = 0;
                 vDef_[v] = vKnown_[v] = kVInt | kVNotCell;
             }
+    }
+    // A step by one that cannot overflow (`for (i = a; i < n; i++)`): its operand is below an int32 by a test that every
+    // way to it passes. Either the operand is the phi of a loop's head and each edge into the head is the side of a test
+    // that says so of the value the edge brings (the test before the loop and the one at its end, as loops are
+    // compiled), or the step's block is reached only through such a test of the operand itself.
+    {
+        noOvf_.assign(nv, 0);
+        ovfGuard_.assign(nv, 0);
+        auto isI32 = [&](std::uint32_t v) {
+            return v != ssa::kNone && (sval_[v].isConst ? JSValue::raw(sval_[v].bits).isInt32() : sval_[v].rep == kRepI32);
+        };
+        // Whether the edge from block `p` to block `h` says of value `x`: below the largest int32 (`hi`), or above the
+        // smallest.
+        auto edgeBounds = [&](std::uint32_t p, std::uint32_t h, std::uint32_t x, bool hi) {
+            if (p == 0)
+                return false;  // (the way in: no test)
+            const ssa::Block& pb = g.blocks[p];
+            const Ins& in = code_->code[pb.last];
+            const Op op = in.opcode();
+            if (!(op >= Op::JLt && op <= Op::JNotGe) && !(op >= Op::JLtI && op <= Op::JNotGeI))
+                return false;
+            const std::int64_t target = opt::jumpTarget(*code_, pb.last);
+            const std::uint32_t next = opt::nextOf(*code_, pb.last);
+            const std::uint32_t to = g.blocks[h].start;
+            if (target < 0 || (std::uint32_t(target) == to) == (next == to))
+                return false;
+            const bool taken = std::uint32_t(target) == to;
+            const bool imm = op >= Op::JLtI && op <= Op::JNotGeI;
+            // The relation between the operands, as one of: a < b (0), a <= b (1), a > b (2), a >= b (3).
+            int rel;
+            switch (op) {
+            case Op::JLt: case Op::JLtI: rel = 0; break;
+            case Op::JLe: case Op::JLeI: rel = 1; break;
+            case Op::JGt: case Op::JGtI: rel = 2; break;
+            case Op::JGe: case Op::JGeI: rel = 3; break;
+            case Op::JNotLt: case Op::JNotLtI: rel = 3; break;
+            case Op::JNotLe: case Op::JNotLeI: rel = 2; break;
+            case Op::JNotGt: case Op::JNotGtI: rel = 1; break;
+            default: rel = 0; break;  // JNotGe
+            }
+            // (That is what holds when the jump is taken; a negated test jumps when its relation fails, which between
+            // int32s is the opposite one. On the edge not taken the opposite holds.)
+            if (!taken)
+                rel = 3 - rel;
+            const std::uint32_t va = pb.nameOut[in.a], vb = imm ? ssa::kNone : pb.nameOut[in.b];
+            if (!isI32(va) || (!imm && !isI32(vb)))
+                return false;
+            const std::int32_t k = imm ? std::int32_t(std::int16_t(in.b)) : 0;
+            auto constOf = [&](std::uint32_t v, std::int32_t* out) {
+                if (v == ssa::kNone || !sval_[v].isConst)
+                    return false;
+                *out = JSValue::raw(sval_[v].bits).asInt32();
+                return true;
+            };
+            std::int32_t kb = k;
+            const bool bConst = imm || constOf(vb, &kb);
+            std::int32_t ka = 0;
+            const bool aConst = constOf(va, &ka);
+            if (va == x) {
+                // x rel b
+                if (hi)
+                    return rel == 0 || (rel == 1 && bConst && kb < 2147483647);
+                return rel == 2 || (rel == 3 && bConst && kb > -2147483647 - 1);
+            }
+            if (!imm && vb == x) {
+                // a rel x
+                if (hi)
+                    return rel == 2 || (rel == 3 && aConst && ka < 2147483647);
+                return rel == 0 || (rel == 1 && aConst && ka > -2147483647 - 1);
+            }
+            return false;
+        };
+        auto bounded = [&](std::uint32_t b, std::uint32_t x, bool hi) {
+            if (x == ssa::kNone || sval_[x].isConst || sval_[x].rep != kRepI32)
+                return 0;
+            // Through blocks with one way in, up to the test.
+            std::uint32_t at = b;
+            for (int depth = 0; depth < 6; ++depth) {
+                const ssa::Block& bl = g.blocks[at];
+                if (bl.loopHeader || bl.preds.size() != 1 || !g.blocks[bl.preds[0]].reached)
+                    break;
+                if (edgeBounds(bl.preds[0], at, x, hi))
+                    return 1;
+                at = bl.preds[0];
+            }
+            // The phi of a loop's head: every edge in.
+            const ssa::Value& sv = g.values[x];
+            if (sv.kind != ssa::Value::Phi)
+                return 0;
+            std::uint32_t h = ssa::kNone;
+            for (std::uint32_t c = 1; c < nb && h == ssa::kNone; ++c)
+                if (g.blocks[c].reached && g.blocks[c].loopHeader &&
+                    std::find(g.blocks[c].phis.begin(), g.blocks[c].phis.end(), x) != g.blocks[c].phis.end())
+                    h = c;
+            if (h == ssa::kNone || sv.in.size() != g.blocks[h].preds.size())
+                return 0;
+            for (std::size_t k = 0; k < sv.in.size(); ++k) {
+                const std::uint32_t p = g.blocks[h].preds[k], in = sv.in[k];
+                if (!g.blocks[p].reached)
+                    continue;
+                if (in == ssa::kNone)
+                    return 0;
+                if (sval_[in].isConst) {
+                    const JSValue c = JSValue::raw(sval_[in].bits);
+                    if (!c.isInt32() || c.asInt32() == (hi ? 2147483647 : -2147483647 - 1))
+                        return 0;
+                    continue;
+                }
+                if (!edgeBounds(p, h, in, hi))
+                    return 0;
+            }
+            return 2;
+        };
+        for (std::uint32_t b = 1; b < nb; ++b) {
+            const ssa::Block& bl = g.blocks[b];
+            if (!bl.reached)
+                continue;
+            std::vector<std::uint32_t> names = bl.nameIn;
+            for (std::uint32_t i = bl.start; i < bl.end; i = opt::nextOf(*code_, i)) {
+                const Ins& in = code_->code[i];
+                const Op op = in.opcode();
+                if (op == Op::Mov) {
+                    names[in.a] = names[in.b];
+                    continue;
+                }
+                const opt::Effects e = ssa::effects(*code_, i);
+                const std::uint32_t d = g.defBase[i];
+                if ((op == Op::Inc || op == Op::Dec) && d != ssa::kNone && !sval_[d].isConst && sval_[d].rep == kRepI32 &&
+                    intArith_[i]) {
+                    const std::uint32_t x = names[in.b];
+                    if (const int how = bounded(b, x, op == Op::Inc)) {
+                        noOvf_[d] = 1;
+                        if (how == 2)
+                            ovfGuard_[x] |= op == Op::Inc ? 1 : 2;
+                    }
+                }
+                for (std::size_t w = 0; w < e.wr.size(); ++w)
+                    if (d != ssa::kNone)
+                        names[e.wr[w]] = d + std::uint32_t(w);
+            }
+        }
     }
     // Int32 values that are never below zero: a fixpoint from the most hopeful guess (every phi), as long as each
     // input of a phi and each operand that matters is one too. Overflow leaves, so a sum of two stays one.

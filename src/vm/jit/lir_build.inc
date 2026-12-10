@@ -176,12 +176,19 @@ void Baseline::lirPlan(const ssa::Graph& g)
     if (off)
         return;
 #endif
-    // Only a function with a store that can go without the runtime gains for now (`ssaQuietStore`).
+    // Only a function with a store that can go without the runtime gains for now (`ssaQuietStore`), or one with two
+    // accesses of typed arrays in place (y[i] = y[i] + x[i]: the second of an element needs no test of the index).
     bool any = false;
+    unsigned typed = 0;
     for (std::uint32_t i = 0; i < n_ && !any; i += length(i)) {
         ElemKind kind;
-        any = code_->code[i].opcode() == Op::PutElem && native_[i] && ssaElemQuiet(i) && ssaElemPlan(i, true, &kind) == 1 &&
-              (ssaElemKinds(i) == elemprof::kIntArray || ssaElemKinds(i) == elemprof::kNumArray);
+        const Op op = code_->code[i].opcode();
+        if ((op != Op::PutElem && op != Op::GetElem) || !native_[i])
+            continue;
+        const int plan = op == Op::GetElem && ssaPrivateSite(i) ? 0 : ssaElemPlan(i, op == Op::PutElem, &kind);
+        any = (op == Op::PutElem && plan == 1 && ssaElemQuiet(i) &&
+               (ssaElemKinds(i) == elemprof::kIntArray || ssaElemKinds(i) == elemprof::kNumArray)) ||
+              (plan == 2 && ++typed >= 2);
     }
     if (!any)
         return;

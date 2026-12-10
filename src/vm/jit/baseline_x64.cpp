@@ -4694,6 +4694,12 @@ private:
     std::vector<std::uint8_t> neverCell_;
     std::vector<std::uint8_t> nonNeg_;  ///< per value: an int32 that is never below zero (no -0 to make, no sign to check)
     std::vector<std::uint8_t> wrapOk_;  ///< per value: an int32 add whose every use truncates to int32 (it may wrap)
+    /// Per value: an int32 step by one (`i++`, `i--`) that cannot overflow, as the loop's test bounds its operand
+    /// (`i < n` with `n` an int32 on every way to the loop's head, or on the only way to the step).
+    std::vector<std::uint8_t> noOvf_;
+    /// Per phi such a step relies on: 1 it is below the largest int32, 2 above the smallest. The ways in from other code
+    /// at its loop's head test that (the ways from this code are the tests themselves).
+    std::vector<std::uint8_t> ovfGuard_;
     std::vector<std::uint8_t> zeroOk_;  ///< per value: an int32 product no use of which tells a negative zero from zero
     bool hasLoc(std::uint32_t v) const { return sval_[v].slot >= 0 || sval_[v].reg >= 0; }
     void storeTagged(std::uint32_t v, Reg src);

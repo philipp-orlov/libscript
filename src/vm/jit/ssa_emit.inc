@@ -9248,6 +9248,137 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             if (g.values[v].kind == ssa::Value::Entry)
                 nonNeg_[v] = 0;
     }
+    // An element read `a[i]` whose index the loop's test has put below `a.length` (`for (i = 0; i < a.length; i++)`)
+    // makes no test of the index: the index is never below zero, and every way to the read is the side of `i < L` where
+    // `L` is `a.length` read of the same value with nothing between that read and this one that can change an array (a
+    // move, a constant, arithmetic in place). When `a` is an array at the read (its kind is tested there), `L` was its
+    // length. A way in from the baseline code at the loop's head came through the same test.
+    {
+        noBound_.assign(n_, 0);
+        // Whether the instructions of block `b` from `from` up to `to` leave every array as it is. `strict`: also
+        // when run by the baseline code (arithmetic may call there).
+        auto quiet = [&](std::uint32_t from, std::uint32_t to, bool strict) {
+            for (std::uint32_t i = from; i < to; i = opt::nextOf(*code_, i)) {
+                const Op op = code_->code[i].opcode();
+                if (op == Op::Mov || op == Op::LoadInt)
+                    continue;
+                // (A global the code reads as a constant: nothing is run for it.)
+                if (!strict && op == Op::GetGlobal && g.defBase[i] != ssa::kNone && sval_[g.defBase[i]].isConst)
+                    continue;
+                if (!strict && (intArith_[i] || dblArith_[i]) &&
+                    (op == Op::Add || op == Op::Sub || op == Op::Mul || op == Op::AddI || op == Op::SubI || op == Op::MulI ||
+                     op == Op::Inc || op == Op::Dec || op == Op::BitAnd || op == Op::BitOr || op == Op::BitXor ||
+                     op == Op::BitAndI || op == Op::BitOrI || op == Op::BitXorI || op == Op::ShlI || op == Op::ShrI))
+                    continue;
+                return false;
+            }
+            return true;
+        };
+        // Whether the edge from block `p` to block `h` says `x < a.length`.
+        auto edgeBelowLength = [&](std::uint32_t p, std::uint32_t h, std::uint32_t x, std::uint32_t arr) {
+            if (p == 0 || x == ssa::kNone)
+                return false;
+            const ssa::Block& pb = g.blocks[p];
+            const Ins& in = code_->code[pb.last];
+            const Op op = in.opcode();
+            if (!(op >= Op::JLt && op <= Op::JNotGe))
+                return false;
+            const std::int64_t target = opt::jumpTarget(*code_, pb.last);
+            const std::uint32_t next = opt::nextOf(*code_, pb.last);
+            const std::uint32_t to = g.blocks[h].start;
+            if (target < 0 || (std::uint32_t(target) == to) == (next == to))
+                return false;
+            int rel;  // a < b (0), a <= b (1), a > b (2), a >= b (3): what holds on the edge
+            switch (op) {
+            case Op::JLt: rel = 0; break;
+            case Op::JLe: rel = 1; break;
+            case Op::JGt: rel = 2; break;
+            case Op::JGe: rel = 3; break;
+            case Op::JNotLt: rel = 3; break;
+            case Op::JNotLe: rel = 2; break;
+            case Op::JNotGt: rel = 1; break;
+            default: rel = 0; break;  // JNotGe
+            }
+            if (std::uint32_t(target) != to)
+                rel = 3 - rel;
+            const std::uint32_t va = pb.nameOut[in.a], vb = pb.nameOut[in.b];
+            std::uint32_t len;
+            if (va == x && rel == 0)
+                len = vb;
+            else if (vb == x && rel == 2)
+                len = va;
+            else
+                return false;
+            // (Negated tests are the opposite relation between int32s only.)
+            const bool xInt = sval_[x].isConst ? JSValue::raw(sval_[x].bits).isInt32() : sval_[x].rep == kRepI32;
+            if (len == ssa::kNone || sval_[len].isConst || sval_[len].rep != kRepI32 || !xInt || g.values[len].kind != ssa::Value::Def)
+                return false;
+            const std::uint32_t at = g.values[len].at;
+            if (at < pb.start || at >= pb.last || !ssaLengthSite(at))
+                return false;
+            // The value `length` was read of: the names at that read.
+            std::vector<std::uint32_t> names = pb.nameIn;
+            for (std::uint32_t i = pb.start; i < at; i = opt::nextOf(*code_, i)) {
+                const Ins& pi = code_->code[i];
+                if (pi.opcode() == Op::Mov) {
+                    names[pi.a] = names[pi.b];
+                    continue;
+                }
+                const opt::Effects e = ssa::effects(*code_, i);
+                for (std::size_t w = 0; w < e.wr.size(); ++w)
+                    if (g.defBase[i] != ssa::kNone)
+                        names[e.wr[w]] = g.defBase[i] + std::uint32_t(w);
+            }
+            // (The same value, or the same constant: a global read twice.)
+            const std::uint32_t of = names[code_->code[at].b];
+            if (of != arr && !(of != ssa::kNone && sval_[of].isConst && sval_[arr].isConst && sval_[of].bits == sval_[arr].bits))
+                return false;
+            return quiet(opt::nextOf(*code_, at), pb.last, true);
+        };
+        for (std::uint32_t b = 1; b < nb; ++b) {
+            const ssa::Block& bl = g.blocks[b];
+            if (!bl.reached)
+                continue;
+            std::vector<std::uint32_t> names = bl.nameIn;
+            for (std::uint32_t i = bl.start; i < bl.end; i = opt::nextOf(*code_, i)) {
+                const Ins& in = code_->code[i];
+                const Op op = in.opcode();
+                if (op == Op::Mov) {
+                    names[in.a] = names[in.b];
+                    continue;
+                }
+                ElemKind kind;
+                if (op == Op::GetElem && !ssaPrivateSite(i) && ssaElemPlan(i, false, &kind) == 1 &&
+                    quiet(bl.start, i, false)) {
+                    const std::uint32_t arr = names[in.b], x = names[in.c];
+                    if (arr != ssa::kNone && x != ssa::kNone && !sval_[x].isConst && sval_[x].rep == kRepI32 && nonNeg_[x]) {
+                        bool ok = false;
+                        const ssa::Value& sv = g.values[x];
+                        if (!bl.loopHeader && bl.preds.size() == 1 && g.blocks[bl.preds[0]].reached) {
+                            ok = edgeBelowLength(bl.preds[0], b, x, arr);
+                        } else if (bl.loopHeader && sv.kind == ssa::Value::Phi && sv.in.size() == bl.preds.size() &&
+                                   std::find(bl.phis.begin(), bl.phis.end(), x) != bl.phis.end()) {
+                            ok = true;
+                            bool any = false;
+                            for (std::size_t k = 0; k < sv.in.size() && ok; ++k) {
+                                if (!g.blocks[bl.preds[k]].reached)
+                                    continue;
+                                any = true;
+                                ok = edgeBelowLength(bl.preds[k], b, sv.in[k], arr);
+                            }
+                            ok = ok && any;
+                        }
+                        if (ok)
+                            noBound_[i] = 1;
+                    }
+                }
+                const opt::Effects e = ssa::effects(*code_, i);
+                for (std::size_t w = 0; w < e.wr.size(); ++w)
+                    if (g.defBase[i] != ssa::kNone)
+                        names[e.wr[w]] = g.defBase[i] + std::uint32_t(w);
+            }
+        }
+    }
     // Registers whose slots never hold a cell: above the parameters, every value of them a number or a constant that is
     // no cell, and no call's argument (a callee may assign its parameters).
     neverCell_.assign(code_->nregs, 0);
@@ -10995,8 +11126,10 @@ void Baseline::ssaKindReads(std::uint32_t i, std::uint32_t vb, Reg o, Reg index,
     if (kinds & elemprof::kNumArray) {
         Label next;
         kindIs(elemprof::kNumArray, kVNumArr, ObjClass::NumArray, next);
-        a_.alu32(7, index, mem(o, kArrayLength));  // unsigned: below zero is past the end
-        a_.jcc(CAE, missing);
+        if (!noBound_[i]) {  // (`noBound_`: the loop's test has made it)
+            a_.alu32(7, index, mem(o, kArrayLength));  // unsigned: below zero is past the end
+            a_.jcc(CAE, missing);
+        }
         a_.mov(RDX, mem(o, kArrayElems));
         const int x = rep == kRepF64 ? defF64Reg(i) : 0;
         a_.movsdLoad(x, ssaIndexed(RDX, index, 8));
@@ -11046,8 +11179,10 @@ void Baseline::ssaKindReads(std::uint32_t i, std::uint32_t vb, Reg o, Reg index,
     if (kinds & elemprof::kIntArray) {
         Label next;
         kindIs(elemprof::kIntArray, kVIntArr, ObjClass::IntArray, next);
-        a_.alu32(7, index, mem(o, kArrayLength));
-        a_.jcc(CAE, missing);
+        if (!noBound_[i]) {
+            a_.alu32(7, index, mem(o, kArrayLength));
+            a_.jcc(CAE, missing);
+        }
         a_.mov(RDX, mem(o, kArrayElems));
         a_.mov(RAX, ssaIndexed(RDX, index, 8));
         a_.cmpI(RAX, std::int32_t(kHole));
@@ -11171,8 +11306,10 @@ bool Baseline::ssaGetElem(std::uint32_t i)
             }
         }
         if (kinds & elemprof::kArray) {
-            a_.alu32(7, index, mem(o, kArrayLength));  // unsigned: below zero is past the end
-            a_.jcc(CAE, soft ? hole : miss);
+            if (!noBound_[i]) {
+                a_.alu32(7, index, mem(o, kArrayLength));  // unsigned: below zero is past the end
+                a_.jcc(CAE, soft ? hole : miss);
+            }
             a_.mov(RDX, mem(o, kArrayElems));
             a_.mov(RAX, ssaIndexed(RDX, index, 8));
             a_.cmpI(RAX, std::int32_t(kHole));
@@ -11240,8 +11377,10 @@ bool Baseline::ssaGetElem(std::uint32_t i)
             }
         }
         if (kinds & elemprof::kArray) {
-            a_.alu32(7, index, mem(o, kArrayLength));  // unsigned: below zero is past the end
-            a_.jcc(CAE, missing);
+            if (!noBound_[i]) {
+                a_.alu32(7, index, mem(o, kArrayLength));  // unsigned: below zero is past the end
+                a_.jcc(CAE, missing);
+            }
             a_.mov(RDX, mem(o, kArrayElems));
             a_.mov(RAX, ssaIndexed(RDX, index, 8));
             a_.cmpI(RAX, std::int32_t(kHole));

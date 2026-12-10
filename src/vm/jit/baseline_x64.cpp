@@ -4697,6 +4697,7 @@ private:
     /// Per value: an int32 step by one (`i++`, `i--`) that cannot overflow, as the loop's test bounds its operand
     /// (`i < n` with `n` an int32 on every way to the loop's head, or on the only way to the step).
     std::vector<std::uint8_t> noOvf_;
+    std::vector<std::uint8_t> noBound_;  ///< per element read in place: the loop's test has put its index below the length
     /// Per phi such a step relies on: 1 it is below the largest int32, 2 above the smallest. The ways in from other code
     /// at its loop's head test that (the ways from this code are the tests themselves).
     std::vector<std::uint8_t> ovfGuard_;

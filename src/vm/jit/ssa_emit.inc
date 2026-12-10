@@ -129,8 +129,7 @@ void Baseline::loadF64(std::uint32_t v, int x, Label* bad)
             a_.cvtsi2sd32(x, RDX);
             return;
         }
-        needNumber(RDX, *bad);
-        loadNumber(x, RDX, RSI);
+        unboxDouble(x, RDX, RSI, bad);
         return;
     }
 }
@@ -343,8 +342,7 @@ void Baseline::emitColdPaths()
                     else
                         a_.mov32(slotOf(c.def), RAX);
                 } else {
-                    needNumber(RAX, after);
-                    loadNumber(0, RAX, RDX);
+                    unboxDouble(0, RAX, RDX, &after);
                     if (d.reg >= 0)
                         a_.movaps(d.reg, 0);
                     else
@@ -474,10 +472,9 @@ void Baseline::ssaGeneric(std::uint32_t i, const ssa::Bits& liveAfter)
                     else
                         a_.mov32(slotOf(v), RAX);
                 } else {
-                    needNumber(RAX, bad);
                     vDef_[v] = vKnown_[v] = kVNotCell;
                     const int x = sval_[v].reg >= 0 ? sval_[v].reg : 0;
-                    loadNumber(x, RAX, RDX);
+                    unboxDouble(x, RAX, RDX, &bad);
                     if (sval_[v].reg < 0)
                         a_.movsdStore(slotOf(v), 0);
                 }
@@ -2084,8 +2081,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                         else
                             a_.mov32(slotOf(f.value), RCX);
                     } else if (fv.rep == kRepF64) {
-                        needNumber(RCX, miss);
-                        loadNumber(0, RCX, RDX);
+                        unboxDouble(0, RCX, RDX, &miss);
                         if (fv.reg >= 0)
                             a_.movaps(fv.reg, 0);
                         else
@@ -2111,8 +2107,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     else
                         a_.mov32(slotOf(v), RAX);
                 } else if (sv.rep == kRepF64) {
-                    needNumber(RAX, miss);
-                    loadNumber(0, RAX, RDX);
+                    unboxDouble(0, RAX, RDX, &miss);
                     if (sv.reg >= 0)
                         a_.movaps(sv.reg, 0);
                     else
@@ -2841,6 +2836,7 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
 void Baseline::ssaForgetShapes()
 {
     epochSeen_ = false;
+    slotNum_.clear();
     for (std::uint32_t v : touched_) {
         vShape_[v] = 0;
         vKnown_[v] &= std::uint8_t(~kVKinds);
@@ -2872,6 +2868,7 @@ std::uint8_t Baseline::ssaKindsOf(std::uint32_t i, std::uint32_t v) const
 void Baseline::ssaResetFacts()
 {
     epochSeen_ = false;
+    slotNum_.clear();
     for (std::uint32_t v : touched_) {
         vKnown_[v] = vDef_[v];
         vShape_[v] = 0;
@@ -2984,10 +2981,9 @@ void Baseline::ssaDef(std::uint32_t i, std::uint8_t bits)
             vDef_[v] = vKnown_[v] = kVInt | kVNotCell;
             ssaDefI32(i, RAX);
         } else {
-            needNumber(RAX, bad);
             vDef_[v] = vKnown_[v] = kVNotCell;
             const int x = defF64Reg(i);
-            loadNumber(x, RAX, RDX);
+            unboxDouble(x, RAX, RDX, &bad);
             ssaDefF64(i, x, true);
         }
         return;
@@ -3947,6 +3943,13 @@ bool Baseline::ssaGetProp(std::uint32_t i)
     a_.bind(done);
     ssaKnow(v, kVObj, emit.size() == 1 ? es[emit[0]].shape : 0);
     ssaDefIn(i, d, 0);
+    // A slot of the object itself read as a number (the result's representation tested it): it holds no cell until
+    // something stores one (`slotNum_`).
+    if (emit.size() == 1 && d == RAX && sval_[ssa_->defBase[i]].rep != kRepTagged && !sval_[ssa_->defBase[i]].isConst) {
+        const ReadEntry& e = es[emit[0]];
+        if (!e.absent && !e.holder && !e.view)
+            slotNum_.push_back({v, e.shape, e.index});
+    }
     return true;
 }
 
@@ -3998,6 +4001,7 @@ bool Baseline::ssaPutProp(std::uint32_t i, const ssa::Bits& liveAfter)
     if (!one && !number)
         return false;  // (several shapes: numbers only, as `ssaNative` planned)
     if (!number) {
+        slotNum_.clear();  // (whichever object this one is)
         // A value that may be a cell (most likely over another): every live value gets an owner, the old one goes here.
         ssaSync({}, liveAfter, std::vector<std::uint8_t>(code_->nregs, 0));
         if (ssaFailed_)
@@ -4030,6 +4034,18 @@ bool Baseline::ssaPutProp(std::uint32_t i, const ssa::Bits& liveAfter)
         a_.cmpI32(mem(o, 0), std::int32_t(one));
         a_.jcc(CNE, bad);
     }
+    // A slot that holds a number already (read as one, or stored into, since the last thing that could store a cell
+    // there): nothing to let go of, whether the object is young or old.
+    if (one) {
+        const std::array<std::uint32_t, 3> key{v, one, es[0].second};
+        if (std::find(slotNum_.begin(), slotNum_.end(), key) != slotNum_.end()) {
+            const Mem slot = slotMem(one, es[0].second, o);
+            loadValue(x, RCX);
+            a_.mov(slot, RCX);
+            ssaKnow(v, kVObj, one);
+            return true;
+        }
+    }
     // An old value that is a cell is let go of, which may free what a live value borrows: the runtime's store, out of
     // line, after every live value has an owner. Anything else (a number over a number) is stored here, with no sync.
     Label& cold = coldLabels_.emplace_back();
@@ -4054,6 +4070,8 @@ bool Baseline::ssaPutProp(std::uint32_t i, const ssa::Bits& liveAfter)
     a_.bind(join);
     frame_ = frameAfter;  // the runtime's store over a data property of that shape changes no shape
     ssaKnow(v, kVObj, one);
+    if (one)
+        slotNum_.push_back({v, one, es[0].second});
     return true;
 }
 
@@ -4973,8 +4991,7 @@ void Baseline::ssaPromBoxLoad(Label& bad)
     a_.testI8(mem(RAX, kHdrAux), Box::kWatched);
     a_.jcc(CNE, bad);
     a_.mov(RCX, mem(RAX, kBoxValue));
-    needNumber(RCX, bad);
-    loadNumber(kPromX, RCX, RDX);
+    unboxDouble(kPromX, RCX, RDX, &bad);
 }
 
 void Baseline::ssaMakeVirtual(std::uint32_t from, std::uint32_t v, unsigned r)
@@ -11260,9 +11277,8 @@ bool Baseline::ssaGetElem(std::uint32_t i)
             needInt(RAX, ssaExit(i));
             ssaDefI32(i);
         } else if (sval_[def].rep == kRepF64) {
-            needNumber(RAX, ssaExit(i));
             const int x = sval_[def].reg >= 0 ? sval_[def].reg : 0;
-            loadNumber(x, RAX, RDX);
+            unboxDouble(x, RAX, RDX, &ssaExit(i));
             ssaDefF64(i, x, true);
         } else {
             ssaDef(i, 0);
@@ -11291,9 +11307,8 @@ bool Baseline::ssaGetElem(std::uint32_t i)
             needInt(RAX, bad);
             ssaDefI32(i);
         } else if (sval_[def].rep == kRepF64) {
-            needNumber(RAX, bad);
             const int x = sval_[def].reg >= 0 ? sval_[def].reg : 0;
-            loadNumber(x, RAX, RDX);
+            unboxDouble(x, RAX, RDX, &bad);
             ssaDefF64(i, x, true);
         } else {
             ssaDef(i, 0);
@@ -11345,9 +11360,8 @@ bool Baseline::ssaGetElem(std::uint32_t i)
                 needInt(RAX, miss);
                 ssaDefI32(i);
             } else {
-                needNumber(RAX, miss);
                 const int x = sval_[def].reg >= 0 ? sval_[def].reg : 0;
-                loadNumber(x, RAX, RDX);
+                unboxDouble(x, RAX, RDX, &miss);
                 ssaDefF64(i, x, true);
             }
         }
@@ -11417,9 +11431,8 @@ bool Baseline::ssaGetElem(std::uint32_t i)
                 ssaDefI32(i);
                 a_.jmp(join);
             } else if (sval_[def].rep == kRepF64) {
-                needNumber(RAX, bad);
                 const int x = sval_[def].reg >= 0 ? sval_[def].reg : 0;
-                loadNumber(x, RAX, RDX);
+                unboxDouble(x, RAX, RDX, &bad);
                 ssaDefF64(i, x, true);
                 a_.jmp(join);
             } else {
@@ -11948,8 +11961,7 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
         if (sval_[ssa_->defBase[i]].rep == kRepF64) {
             // (Of a box a loop may keep: `boxF64_`.)
             const int x = defF64Reg(i);
-            needNumber(RAX, ssaExit(i));
-            loadNumber(x, RAX, RDX);
+            unboxDouble(x, RAX, RDX, &ssaExit(i));
             ssaDefF64(i, x);
             return true;
         }

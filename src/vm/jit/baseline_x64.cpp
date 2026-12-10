@@ -4698,6 +4698,9 @@ private:
     /// (`i < n` with `n` an int32 on every way to the loop's head, or on the only way to the step).
     std::vector<std::uint8_t> noOvf_;
     std::vector<std::uint8_t> noBound_;  ///< per element read in place: the loop's test has put its index below the length
+    /// (value, shape, slot) of objects whose slot holds a number now: read as one or stored into in this block, with
+    /// nothing since that could store a cell there (`ssaForgetShapes`, a store of a value that may be one).
+    std::vector<std::array<std::uint32_t, 3>> slotNum_;
     /// Per phi such a step relies on: 1 it is below the largest int32, 2 above the smallest. The ways in from other code
     /// at its loop's head test that (the ways from this code are the tests themselves).
     std::vector<std::uint8_t> ovfGuard_;

@@ -1392,6 +1392,8 @@ public:
     void push(Reg r) { pushX(X(r)); }
     void pop(Reg r) { popX(X(r)); }
     void nop() { ins(0xD503201Fu); }
+    /// (Loop heads are not aligned here: instructions have one size and are fetched whole.)
+    void alignCode(std::int32_t) {}
     void int3() { ins(0xD4200000u); }
     /// What a function called from C++ does first and last: the registers the assembler itself relies on, and the stack as
     /// the templates expect it on entry (as if a return address had been pushed).

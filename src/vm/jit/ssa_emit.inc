@@ -1074,7 +1074,7 @@ bool Baseline::ssaGetterMiss(std::uint32_t i, std::uint32_t& from, std::uint32_t
     return true;
 }
 
-bool Baseline::ssaLoopKeepsShapes(std::uint32_t h) const
+bool Baseline::ssaLoopKeepsShapes(std::uint32_t h, bool stores) const
 {
     const ssa::Block& hb = ssa_->blocks[h];
     for (std::uint32_t i = hb.start; i < hb.loopEnd && i < n_; i = ssaLoopNext(h, i)) {
@@ -1113,6 +1113,12 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h) const
         case Op::NewThis:     // (made in place: a new object of its own shape; what an allocation may run is queued as jobs)
         case Op::JNotGetter:  // (a test; the getter's body run in place is looked at as the loop's own code)
         case Op::JNotArgs:    // (likewise the list test of a call run in place)
+            break;
+        case Op::PutProp:
+            // A store into a property the object has (`ssaPutFast`): its shape stays, and no other object's changes.
+            // What the slot held is another matter: only for a caller that asks for shapes alone.
+            if (!stores || !ssaPutFast(i))
+                return false;
             break;
         case Op::JNotCode:    // (a callee test that never fails, or one that leaves the code: no other way here)
             if (ssa::guardExits(*code_, i))
@@ -1658,7 +1664,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         {
             // What every edge in knows (a loop's head: not the shapes, which its body may change, unless it changes none:
             // then those of values made before the loop hold all through it).
-            const bool keepShapes = bl.loopHeader && ssaLoopKeepsShapes(b);
+            const bool keepShapes = bl.loopHeader && ssaLoopKeepsShapes(b, true);
             auto madeBefore = [&](std::uint32_t v) {
                 const ssa::Value& sv = g.values[v];
                 return sv.kind == ssa::Value::Entry ||
@@ -9640,8 +9646,19 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 loopGuards_[h].kinds.push_back(k);
         if (!loopGuards_[h].kinds.empty())
             kindLoops_.push_back(h);
-        if (!ssaLoopKeepsShapes(h))
+        // With stores into properties the objects have, the shapes still hold; what the stored slots hold does not, so
+        // the reads of those are not hoisted, and nothing is that asks for more than shapes (`strict`).
+        const bool strict = ssaLoopKeepsShapes(h);
+        if (!strict && !ssaLoopKeepsShapes(h, true))
             continue;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> stored;  // (shape, slot) of each store; shape 0: any
+        if (!strict)
+            for (std::uint32_t i = hb.start; i < hb.loopEnd; i = ssaLoopNext(h, i)) {
+                if (code_->code[i].opcode() != Op::PutProp)
+                    continue;
+                const InlineCache& ic = code_->caches[code_->code[i + 1].a];
+                stored.emplace_back(ic.pad ? 0 : ic.shape, ic.index);
+            }
         std::vector<std::pair<std::uint32_t, std::uint32_t>> shapes;
         std::vector<LoopGuards::Prop> props;
         for (std::uint32_t i = hb.start; i < hb.loopEnd; i = ssaLoopNext(h, i)) {
@@ -9667,7 +9684,10 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 shapes.emplace_back(v, shape);
             else if (it->second != shape)
                 it->second = 0;
-            if (shape && !es[0].holder && !es[0].watched && !es[0].validity)
+            const bool written = std::any_of(stored.begin(), stored.end(), [&](const auto& w) {
+                return w.first == 0 || (w.first == shape && w.second == es[0].index);
+            });
+            if (shape && !es[0].holder && !es[0].watched && !es[0].validity && !written)
                 props.push_back({i, v, shape, es[0].index});
         }
         for (const auto& s : shapes)
@@ -9696,7 +9716,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         }
         // A `new` made in place of a constant constructor: its tests are made on the way in (nothing in the loop changes a
         // shape, a slot or a box).
-        for (std::uint32_t j = hb.start; j < hb.loopEnd; j = ssaLoopNext(h, j)) {
+        for (std::uint32_t j = hb.start; strict && j < hb.loopEnd; j = ssaLoopNext(h, j)) {
             const std::uint32_t jb = j < g.blockOf.size() ? g.blockOf[j] : ssa::kNone;
             if (code_->code[j].opcode() != Op::New || !native_[j] || jb == ssa::kNone || !g.blocks[jb].reached || newKnown_[j])
                 continue;

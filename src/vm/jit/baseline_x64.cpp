@@ -5015,7 +5015,8 @@ private:
     void ssaEdge(std::uint32_t from, std::uint32_t to, bool last = false);
     bool ssaPlainEdge(std::uint32_t from, std::uint32_t to) const;
     bool ssaPlainBackEdge(std::uint32_t from, std::uint32_t to) const;
-    bool ssaLoopKeepsShapes(std::uint32_t h) const;
+    /// `stores`: a store into a property its object has is let be (shapes hold; what such slots hold may change).
+    bool ssaLoopKeepsShapes(std::uint32_t h, bool stores = false) const;
     bool ssaPollAtHead() const noexcept { return Asm::kPollAtHead && Asm::kPatchesPoll && !*vm_.interruptSet; }
     void ssaTakePlainEdge(std::uint32_t to);
     bool ssaNextBlock(std::uint32_t from, std::uint32_t to) const;

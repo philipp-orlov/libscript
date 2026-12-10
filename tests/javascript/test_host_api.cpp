@@ -516,6 +516,14 @@ TEST(stringUtf8IsWrittenPieceByPieceWithNothingMade)
              "var wide = 'caf\\u00e9 \\u20ac \\ud83d\\ude00 '.repeat(300);"
              "var cases = [big + wide + '\\ud83d', '\\ude00' + big, wide + '\\ud83d' + ('\\ude00' + ascii),"
              " ascii + big + ascii, '\\udc00x\\ud800', 'short', '', big, big.slice(1, 18), big.slice(3, 10), big.slice(5, 13), big.slice(13, 14), 'x'.repeat(5000) + '\\u20ac' + 'y'.repeat(4100) + '\\ud83d\\ude00z\\ud800' + 'q'.repeat(9) + '\\udc00abc'];");
+    // Every length around the sixteen-unit steps, with one character in `step` above ASCII (two bytes, three, a pair,
+    // a lone surrogate), as units and as a rope of two halves.
+    ctx.eval("for (const ch of ['\\u00e9', '\\u20ac', '\\ud83d\\ude00', '\\udc00', '\\ud800'])"
+             " for (const step of [1, 3, 5, 17, 40])"
+             "  for (let n = 0; n < 70; n += (n < 36 ? 1 : 7)) {"
+             "   let s = ''; for (let i = 0; i < n; i++) s += i % step == step - 1 ? ch : String.fromCharCode(48 + i % 70);"
+             "   cases.push(s, s + 'tail-of-plain-text-0123456789-0123456789' + s);"
+             "  }");
     const int count = ctx.eval("cases.length").toInt();
     for (int k = 0; k < count; ++k) {
         js::Value v = ctx.eval("cases[" + std::to_string(k) + "]");

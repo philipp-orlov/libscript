@@ -1323,7 +1323,9 @@ public:
     /// A young cell into the list, made at `site`; false when it must be old (the list is full, or the site makes old ones).
     /// The element stores young arrays took since the last scan, in bytes: past `kYoungStoreBytes` the list reads as full
     /// (`youngEnd_` at its top until the scan), so that what dead young arrays hold does not wait for 16,384 cells.
-    static constexpr std::size_t kYoungStoreBytes = std::size_t(4) << 20;
+    /// Half of what the thread's store cache keeps (`payload_cache::kBudget`): the stores a scan frees then fit in it
+    /// and the next arrays take them from there, where more would go back to the pool and be fetched from it again.
+    static constexpr std::size_t kYoungStoreBytes = std::size_t(256) << 10;
     std::size_t youngStoreBytes_ = 0;
     /// A young array took a store of `bytes`.
     void noteYoungStore(CellPtr array, std::size_t bytes) noexcept;

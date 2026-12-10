@@ -4,6 +4,11 @@
 // The public API: Value, Context, Assembly. Every entry point takes the
 // context's lock, decides which engine a value or a source belongs to, and
 // hands over.
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#elif defined(__x86_64__)
+#include <emmintrin.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -633,13 +638,188 @@ inline bool asciiWord(const std::uint8_t* p) noexcept
     return !(w & 0x8080808080808080ull);
 }
 
-/// Where the run of ASCII units that starts at `i` ends: four units a word.
+/// Sixteen units at `p` narrowed to bytes at `out` (written whatever they are): whether all are ASCII.
+inline bool narrowAscii16(const Char* p, char* out) noexcept
+{
+#if defined(__aarch64__)
+    const uint16x8_t a = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p));
+    const uint16x8_t b = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p + 8));
+    vst1q_u8(reinterpret_cast<std::uint8_t*>(out), vcombine_u8(vmovn_u16(a), vmovn_u16(b)));
+    return vmaxvq_u16(vorrq_u16(a, b)) < 0x80;
+#elif defined(__x86_64__)
+    const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+    const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 8));
+    const __m128i high = _mm_and_si128(_mm_or_si128(a, b), _mm_set1_epi16(short(0xFF80)));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(out), _mm_packus_epi16(a, b));
+    return _mm_movemask_epi8(_mm_cmpeq_epi16(high, _mm_setzero_si128())) == 0xFFFF;
+#else
+    std::uint32_t all = 0;
+    for (int k = 0; k < 16; ++k) {
+        all |= p[k];
+        out[k] = char(p[k]);
+    }
+    return all < 0x80;
+#endif
+}
+
+/// Where the run of ASCII units that starts at `i` ends: sixteen units at a time, then four units a word.
 inline std::size_t asciiUnitsEnd(const Char* p, std::size_t i, std::size_t n) noexcept
 {
+#if defined(__aarch64__)
+    for (; i + 16 <= n; i += 16) {
+        const uint16x8_t a = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p + i));
+        const uint16x8_t b = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p + i + 8));
+        if (vmaxvq_u16(vorrq_u16(a, b)) >= 0x80)
+            break;
+    }
+#elif defined(__x86_64__)
+    for (const __m128i mask = _mm_set1_epi16(short(0xFF80)), zero = _mm_setzero_si128(); i + 16 <= n; i += 16) {
+        const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i));
+        const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + 8));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_and_si128(_mm_or_si128(a, b), mask), zero)) != 0xFFFF)
+            break;
+    }
+#endif
     for (std::uint64_t w; i + 4 <= n && (std::memcpy(&w, p + i, 8), !(w & 0xFF80FF80FF80FF80ull));)
         i += 4;
     while (i < n && p[i] < 0x80)
         ++i;
+    return i;
+}
+
+/// Where the run of ASCII bytes that starts at `i` ends: sixteen at a time, then eight a word.
+inline std::size_t asciiBytesEnd(const std::uint8_t* p, std::size_t i, std::size_t n) noexcept
+{
+#if defined(__aarch64__)
+    for (; i + 16 <= n && vmaxvq_u8(vld1q_u8(p + i)) < 0x80; i += 16) {
+    }
+#elif defined(__x86_64__)
+    for (; i + 16 <= n && _mm_movemask_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i))) == 0; i += 16) {
+    }
+#endif
+    while (i + 8 <= n && asciiWord(p + i))
+        i += 8;
+    while (i < n && p[i] < 0x80)
+        ++i;
+    return i;
+}
+
+/// How many of `n` bytes at `p` are 128 and up.
+inline std::size_t countHighBytes(const std::uint8_t* p, std::size_t n) noexcept
+{
+    std::size_t count = 0, i = 0;
+#if defined(__aarch64__)
+    while (i + 16 <= n) {
+        // (a byte of the sum holds 255 at most: that many vectors, then the sum is taken out)
+        std::size_t blocks = (n - i) / 16;
+        if (blocks > 255)
+            blocks = 255;
+        uint8x16_t sum = vdupq_n_u8(0);
+        for (const std::size_t end = i + 16 * blocks; i < end; i += 16)
+            sum = vsubq_u8(sum, vcltzq_s8(vreinterpretq_s8_u8(vld1q_u8(p + i))));
+        count += vaddlvq_u8(sum);
+    }
+#elif defined(__x86_64__)
+    if (i + 16 <= n) {
+        const __m128i zero = _mm_setzero_si128(), one = _mm_set1_epi8(1);
+        __m128i sum = zero;
+        for (; i + 16 <= n; i += 16) {
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i));
+            sum = _mm_add_epi64(sum, _mm_sad_epu8(_mm_and_si128(_mm_srli_epi16(v, 7), one), zero));
+        }
+        count += std::size_t(_mm_cvtsi128_si64(_mm_add_epi64(sum, _mm_unpackhi_epi64(sum, sum))));
+    }
+#endif
+    // (the top bits of eight bytes summed by one multiply)
+    for (; i + 8 <= n; i += 8) {
+        std::uint64_t w;
+        std::memcpy(&w, p + i, 8);
+        count += std::size_t((((w >> 7) & 0x0101010101010101ull) * 0x0101010101010101ull) >> 56);
+    }
+    for (; i < n; ++i)
+        count += p[i] >> 7;
+    return count;
+}
+
+#if !defined(__x86_64__)
+/// The bytes sixteen units at `p` take in UTF-8, when none of them is a surrogate; -1 when one is.
+inline int utf8More16(const Char* p) noexcept
+{
+#if defined(__aarch64__)
+    const uint16x8_t a = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p));
+    const uint16x8_t b = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p + 8));
+    const uint16x8_t top = vdupq_n_u16(0xF800), sur = vdupq_n_u16(0xD800);
+    if (vmaxvq_u16(vorrq_u16(vceqq_u16(vandq_u16(a, top), sur), vceqq_u16(vandq_u16(b, top), sur))))
+        return -1;
+    const uint16x8_t two = vdupq_n_u16(0x80), three = vdupq_n_u16(0x800);
+    // (each compare is 0 or 0xFFFF: the sum, negated, is the count)
+    const uint16x8_t sum = vaddq_u16(vaddq_u16(vcgeq_u16(a, two), vcgeq_u16(a, three)),
+                                     vaddq_u16(vcgeq_u16(b, two), vcgeq_u16(b, three)));
+    return 16 + int(std::uint16_t(0 - vaddvq_u16(sum)));
+#else
+    int n = 16;
+    for (int k = 0; k < 16; ++k) {
+        const std::uint32_t c = p[k];
+        if ((c & 0xF800) == 0xD800)
+            return -1;
+        n += (c >= 0x80) + (c >= 0x800);
+    }
+    return n;
+#endif
+}
+#endif
+
+/// From unit `i` of `n` at `p`, sixteen units at a time while none of them is a surrogate: where that stopped, with the
+/// bytes those units take in UTF-8 added to `bytes`.
+inline std::size_t utf8CountRun(const Char* p, std::size_t i, std::size_t n, std::size_t& bytes) noexcept
+{
+#if defined(__x86_64__)
+    // A unit below 0x80 has no bit of 0xFF80, one below 0x800 none of 0xF800: each compare with zero is 0 or -1 in its
+    // lane, the lanes sum them (four a step at most, so the sum is taken out every 4096 steps), and the units take 48
+    // bytes a step less one for each -1.
+    const __m128i top = _mm_set1_epi16(short(0xF800)), sur = _mm_set1_epi16(short(0xD800)), zero = _mm_setzero_si128();
+    const __m128i low = _mm_set1_epi16(short(0xFF80));
+    // (plain text first: thirty-two units a step while all are ASCII)
+    for (; i + 32 <= n; i += 32, bytes += 32) {
+        const __m128i all = _mm_or_si128(_mm_or_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i)),
+                                                      _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + 8))),
+                                         _mm_or_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + 16)),
+                                                      _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + 24))));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_and_si128(all, low), zero)) != 0xFFFF)
+            break;
+    }
+    while (i + 16 <= n) {
+        __m128i sum = zero;
+        std::size_t steps = 0;
+        bool stop = false;
+        for (; i + 16 <= n && steps < 4096; i += 16, ++steps) {
+            const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i));
+            const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + 8));
+            const __m128i ta = _mm_and_si128(a, top), tb = _mm_and_si128(b, top);
+            if (_mm_movemask_epi8(_mm_or_si128(_mm_cmpeq_epi16(ta, sur), _mm_cmpeq_epi16(tb, sur)))) {
+                stop = true;
+                break;
+            }
+            sum = _mm_add_epi16(sum, _mm_add_epi16(_mm_add_epi16(_mm_cmpeq_epi16(ta, zero), _mm_cmpeq_epi16(tb, zero)),
+                                                   _mm_add_epi16(_mm_cmpeq_epi16(_mm_and_si128(a, low), zero),
+                                                                 _mm_cmpeq_epi16(_mm_and_si128(b, low), zero))));
+        }
+        const __m128i less = _mm_sub_epi16(zero, sum);  // (16384 a lane at most)
+        __m128i wide = _mm_add_epi32(_mm_unpacklo_epi16(less, zero), _mm_unpackhi_epi16(less, zero));
+        wide = _mm_add_epi32(wide, _mm_shuffle_epi32(wide, 0x4E));
+        wide = _mm_add_epi32(wide, _mm_shuffle_epi32(wide, 0xB1));
+        bytes += 48 * steps - std::size_t(std::uint32_t(_mm_cvtsi128_si32(wide)));
+        if (stop)
+            break;
+    }
+#else
+    for (; i + 16 <= n; i += 16) {
+        const int k = utf8More16(p + i);
+        if (k < 0)
+            break;
+        bytes += std::size_t(k);
+    }
+#endif
     return i;
 }
 
@@ -699,11 +879,7 @@ struct Utf8Out
         }
         std::size_t i = 0;
         while (i < n) {
-            std::size_t j = i;
-            while (j + 8 <= n && asciiWord(p + j))
-                j += 8;
-            while (j < n && p[j] < 0x80)
-                ++j;
+            const std::size_t j = asciiBytesEnd(p, i, n);
             if (j - i >= 256) {
                 flush();
                 sink(context, reinterpret_cast<const char*>(p + i), j - i);
@@ -726,7 +902,15 @@ struct Utf8Out
     {
         for (std::size_t i = 0; i < n;) {
             if (!high) {
-                // a run of ASCII, narrowed into the buffer (a loop the compiler makes vector code of)
+                // a run of ASCII, narrowed into the buffer: sixteen units at a time, then what is left of the run
+                while (i + 16 <= n) {
+                    if (sizeof buf - used < 16)
+                        flush();
+                    if (!narrowAscii16(p + i, buf + used))
+                        break;
+                    used += 16;
+                    i += 16;
+                }
                 const std::size_t j = asciiUnitsEnd(p, i, n);
                 while (i < j) {
                     if (used == sizeof buf)
@@ -776,21 +960,15 @@ struct Utf8Count
             n += 3;
         high = false;
         n += count;
-        // one more byte for each character of 128 and up: their top bits counted eight at a time (the sum of eight
-        // 0/1 bytes, gathered into the top byte by the multiply)
-        std::size_t i = 0;
-        for (; i + 8 <= count; i += 8) {
-            std::uint64_t w;
-            std::memcpy(&w, p + i, 8);
-            n += std::size_t((((w >> 7) & 0x0101010101010101ull) * 0x0101010101010101ull) >> 56);
-        }
-        for (; i < count; ++i)
-            n += p[i] >> 7;
+        n += countHighBytes(p, count);  // one more byte for each character of 128 and up
     }
     void units(const Char* p, std::size_t count)
     {
         for (std::size_t i = 0; i < count;) {
             if (!high) {
+                // sixteen units at a time while none is a surrogate: a byte each, one more for 0x80 and up, one more
+                // for 0x800 and up
+                i = utf8CountRun(p, i, count, n);
                 const std::size_t j = asciiUnitsEnd(p, i, count);  // a run of ASCII: a byte each
                 n += j - i;
                 i = j;
@@ -811,6 +989,112 @@ struct Utf8Count
             else
                 n += c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
         }
+    }
+};
+
+/// What `Utf8Out` writes, straight into memory that has room for it (`Utf8Count` says how much).
+struct Utf8Direct
+{
+    char* o;
+    std::uint32_t high = 0;
+    void put(std::uint32_t cp) noexcept
+    {
+        if (cp < 0x800) {
+            o[0] = char(0xC0 | (cp >> 6));
+            o[1] = char(0x80 | (cp & 0x3F));
+            o += 2;
+        } else if (cp < 0x10000) {
+            o[0] = char(0xE0 | (cp >> 12));
+            o[1] = char(0x80 | ((cp >> 6) & 0x3F));
+            o[2] = char(0x80 | (cp & 0x3F));
+            o += 3;
+        } else {
+            o[0] = char(0xF0 | (cp >> 18));
+            o[1] = char(0x80 | ((cp >> 12) & 0x3F));
+            o[2] = char(0x80 | ((cp >> 6) & 0x3F));
+            o[3] = char(0x80 | (cp & 0x3F));
+            o += 4;
+        }
+    }
+    void bytes(const std::uint8_t* p, std::size_t n) noexcept
+    {
+        if (high) {
+            put(high);
+            high = 0;
+        }
+        for (std::size_t i = 0; i < n;) {
+            const std::size_t j = asciiBytesEnd(p, i, n);
+            std::memcpy(o, p + i, j - i);
+            o += j - i;
+            i = j;
+            // byte by byte, until sixteen in a row were plain
+            for (std::size_t plain = 0; i < n && (plain < 16 || n - i < 16);) {
+                const std::uint8_t c = p[i++];
+                if (c < 0x80) {
+                    *o++ = char(c);
+                    ++plain;
+                } else {
+                    o[0] = char(0xC0 | (c >> 6));
+                    o[1] = char(0x80 | (c & 0x3F));
+                    o += 2;
+                    plain = 0;
+                }
+            }
+        }
+    }
+    void units(const Char* p, std::size_t n) noexcept
+    {
+        std::size_t i = 0;
+        if (high && n) {
+            // the half the piece before ended with: a pair with this one's first unit, or written alone
+            const std::uint32_t h = high;
+            high = 0;
+            if (isLowSurrogate(p[0])) {
+                put(0x10000 + ((h - 0xD800) << 10) + (std::uint32_t(p[0]) - 0xDC00));
+                i = 1;
+            } else {
+                put(h);
+            }
+        }
+        while (i < n) {
+            // a run of ASCII narrowed sixteen units at a time (the sixteen bytes are written whatever they are: there
+            // is room, the units take a byte each at least)
+            for (; i + 16 <= n && narrowAscii16(p + i, o); i += 16)
+                o += 16;
+            // unit by unit, until sixteen in a row were plain
+            for (std::size_t plain = 0; i < n;) {
+                const std::uint32_t c = p[i];
+                if (c < 0x80) {
+                    *o++ = char(c);
+                    ++i;
+                    if (++plain >= 16 && n - i >= 16)
+                        break;
+                    continue;
+                }
+                plain = 0;
+                ++i;
+                if (c < 0x800) {
+                    o[0] = char(0xC0 | (c >> 6));
+                    o[1] = char(0x80 | (c & 0x3F));
+                    o += 2;
+                } else if (!isHighSurrogate(c)) {
+                    put(c);
+                } else if (i == n) {
+                    high = c;  // (its other half may start the next piece)
+                } else if (isLowSurrogate(p[i])) {
+                    put(0x10000 + ((c - 0xD800) << 10) + (std::uint32_t(p[i]) - 0xDC00));
+                    ++i;
+                } else {
+                    put(c);
+                }
+            }
+        }
+    }
+    void finish() noexcept
+    {
+        if (high)
+            put(high);
+        high = 0;
     }
 };
 
@@ -857,12 +1141,19 @@ std::size_t Value::copyUtf8(char* out, std::size_t room) const noexcept
     const std::size_t n = utf8Length();
     if (n == ~std::size_t(0) || n > room)
         return n;
-    char* to = out;
-    writeUtf8([&to](const char* data, std::size_t size) {
-        std::memcpy(to, data, size);
-        to += size;
-    });
+    putUtf8(out);
     return n;
+}
+
+char* Value::putUtf8(char* out) const noexcept
+{
+    const StringCell* text = stringCellOf(*this);
+    if (!text)
+        return out;
+    Utf8Direct to{out};
+    walkPieces(text, to);
+    to.finish();
+    return to.o;
 }
 
 std::size_t Value::stringLength() const noexcept

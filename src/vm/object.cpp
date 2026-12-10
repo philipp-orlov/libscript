@@ -1385,14 +1385,25 @@ void JSArray::appendAll(VM& vm, const JSValue* values, std::uint32_t n)
 
 void JSArray::appendRange(VM& vm, const JSArray* from, std::uint32_t start, std::uint32_t n)
 {
-    if (length == 0 && boxed() && !from->boxed() && h.cls == std::uint8_t(ObjClass::Array)) {
-        // Into an empty array from one of int32s or doubles: the same kind, one block move (nothing to count).
+    if (length == 0 && !from->boxed() && (h.cls == std::uint8_t(ObjClass::Array) || ints() || nums())) {
+        // Into an empty array (of values, or born one of int32s or doubles) from one of int32s or doubles: the same
+        // kind, one block move (nothing to count).
         reserve(vm, n);
         if (n)
             std::memcpy(store, from->store + start, 8u * std::size_t(n));
         h.cls = from->h.cls;
         length = n;
         packed = 0;
+        return;
+    }
+    if (length == 0 && h.cls == std::uint8_t(ObjClass::Array) && from->boxed() && std::uint64_t(start) + n <= from->packed) {
+        // Into an empty array of values from the part of one that holds numbers only (`packed`): one block move, with
+        // nothing to count and no element to look at.
+        reserve(vm, n);
+        if (n)
+            std::memcpy(store, from->store + start, 8u * std::size_t(n));
+        length = n;
+        packed = n;
         return;
     }
     if (!from->nums()) {

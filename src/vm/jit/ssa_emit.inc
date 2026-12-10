@@ -6919,9 +6919,65 @@ void Baseline::ssaLength(std::uint32_t i)
             return;
         }
     }
-    if (sval_[v].isConst && isObject(JSValue::raw(sval_[v].bits)) && asObject(JSValue::raw(sval_[v].bits))->cls() == ObjClass::Array) {
-        // A constant array: an array it stays (of int32s, doubles or values, its elements where `length` is).
+    if ((sval_[v].isConst && isObject(JSValue::raw(sval_[v].bits)) && asObject(JSValue::raw(sval_[v].bits))->cls() == ObjClass::Array) ||
+        known(v, kVArray) || known(v, kVIntArr) || known(v, kVNumArr)) {
+        // A constant array: an array it stays (of int32s, doubles or values, its elements where `length` is). Or a
+        // value known for an array here (an element read before, a loop's check on the way in).
         a_.mov32(RAX, mem(RAX, kArrayLength));
+        a_.test32(RAX, RAX);
+        a_.jcc(CS, bad);  // past int32
+        if (sval_[ssa_->defBase[i]].rep == kRepI32) {
+            ssaDefI32(i);
+        } else {
+            a_.or_(RAX, R14);
+            ssaDef(i, kVInt | kVNotCell);
+        }
+        return;
+    }
+    // The typed array in rax has no name of its own and the prototype whose `length` is the getter: its shape is the one
+    // such an array is made with (one compare), or is looked at (no name, no dictionary, that prototype).
+    // (A value known for a typed array of one kind: that kind's prototype, when it is one of the two the runtime knows.)
+    if (typedProto && known(v, kVTyped) && typedKind_[v] < std::size(vm_.protos.typedArrays))
+        if (JSObject* kp = vm_.protos.typedArrays[typedKind_[v]]; vm_.typedLengthKnown(kp))
+            typedProto = kp;
+    std::uint32_t siteShape = 0;
+    if (typedProto) {
+        // (The shape a typed array of that prototype is made with, `VM::newTypedArray`.)
+        const Shape* ss = vm_.rootShapeFor(typedProto, 0);
+        if (ss && ss->count == 0 && !ss->isDictionary() && ss->proto == typedProto)
+            siteShape = ss->id;
+    }
+    auto typedShapeCheck = [&]() {
+        Label plain;
+        const Shape* vs = vShape_[v] ? vm_.shapeById(vShape_[v]) : nullptr;
+        if (!(vs && vs->id == vShape_[v] && vs->count == 0 && !vs->isDictionary() && vs->proto == typedProto)) {
+            // (else its shape is known here)
+            if (typedShape) {
+                a_.cmpI32(mem(RAX, 0), std::int32_t(typedShape));
+                a_.jcc(CE, plain);
+            }
+            if (siteShape && siteShape != typedShape) {
+                a_.cmpI32(mem(RAX, 0), std::int32_t(siteShape));
+                a_.jcc(CE, plain);
+            }
+            a_.mov32(RCX, mem(RAX, 0));
+            a_.aluI32(4, RCX, std::int32_t(kShapeIndexMask));
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(vm_.shapeTable()));
+            a_.mov(RCX, mem(RDX, RCX, 8));
+            a_.cmpI32(mem(RCX, kShapeCount), 0);
+            a_.jcc(CNE, bad);
+            a_.testI8(mem(RCX, kShapeFlags), Shape::kDictionary);
+            a_.jcc(CNE, bad);
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(typedProto));
+            a_.cmp(RDX, mem(RCX, kShapeProto));
+            a_.jcc(CNE, bad);
+        }
+        a_.bind(plain);
+    };
+    if (typedProto && known(v, kVTyped)) {
+        // A value known for a typed array here (an element read before, a loop's check on the way in).
+        typedShapeCheck();
+        a_.mov32(RAX, mem(RAX, kTypedLength));
         a_.test32(RAX, RAX);
         a_.jcc(CS, bad);  // past int32
         if (sval_[ssa_->defBase[i]].rep == kRepI32) {
@@ -6961,27 +7017,7 @@ void Baseline::ssaLength(std::uint32_t i)
     if (typedProto) {
         a_.jmp(length);
         a_.bind(typed);
-        Label plain;
-        const Shape* vs = vShape_[v] ? vm_.shapeById(vShape_[v]) : nullptr;
-        if (!(vs && vs->id == vShape_[v] && vs->count == 0 && !vs->isDictionary() && vs->proto == typedProto)) {
-            // (else its shape is known here)
-            if (typedShape) {
-                a_.cmpI32(mem(RAX, 0), std::int32_t(typedShape));
-                a_.jcc(CE, plain);
-            }
-            a_.mov32(RCX, mem(RAX, 0));
-            a_.aluI32(4, RCX, std::int32_t(kShapeIndexMask));
-            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(vm_.shapeTable()));
-            a_.mov(RCX, mem(RDX, RCX, 8));
-            a_.cmpI32(mem(RCX, kShapeCount), 0);
-            a_.jcc(CNE, bad);
-            a_.testI8(mem(RCX, kShapeFlags), Shape::kDictionary);
-            a_.jcc(CNE, bad);
-            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(typedProto));
-            a_.cmp(RDX, mem(RCX, kShapeProto));
-            a_.jcc(CNE, bad);
-        }
-        a_.bind(plain);
+        typedShapeCheck();
         a_.mov32(RAX, mem(RAX, kTypedLength));
         a_.bind(length);
     }

@@ -7933,6 +7933,14 @@ bool Baseline::ssaArith(std::uint32_t i)
     const bool undo = !wraps && regOf(va) >= 0 && va != vb &&
                       (op == Op::AddI || op == Op::SubI || op == Op::Inc || op == Op::Dec ||
                        ((op == Op::Add || op == Op::Sub) && rb >= 0));
+    // A difference that may wrap, made in its second operand's register (`a - b` as `-b + a`): nothing leaves after it.
+    if (op == Op::Sub && rr && wraps && rb >= 0 && sval_[def].rep == kRepI32 && sval_[def].reg == rb && regOf(va) >= 0 &&
+        regOf(va) != rb) {
+        a_.neg32(Reg(rb));
+        a_.alu32(0, Reg(rb), Reg(regOf(va)));
+        name_[in.a] = def;
+        return true;
+    }
     Reg t = RAX;
     if (sval_[def].rep == kRepI32 && sval_[def].reg >= 0 && sval_[def].reg != anyReg(vb) &&
         (sval_[def].reg != anyReg(va) || noFailAfter || undo))
@@ -8056,14 +8064,23 @@ bool Baseline::ssaArith(std::uint32_t i)
             // x / d for 0 <= x < 2^31 as (x * M) >> (32 + l), M = floor(2^(32+l) / d) + 1, l = ceil(log2 d): no divide.
             const unsigned l = 32u - unsigned(__builtin_clz(std::uint32_t(imm - 1)));
             const std::uint64_t magic = (std::uint64_t(1) << (32 + l)) / std::uint64_t(imm) + 1;
-            a_.mov32(RDX, t);  // x, kept (t may be rax)
-            a_.mov32(RAX, RDX);
-            a_.movImm(RCX, magic);
-            a_.mul64(RAX, RCX);
-            a_.shiftI(5, RAX, int(32 + l));
-            a_.imulI32(RCX, RAX, imm);
-            a_.alu32(5, RDX, RCX);
-            a_.mov32(t, RDX);
+            if (t != RAX) {
+                a_.mov32(RAX, t);
+                a_.movImm(RCX, magic);
+                a_.mul64(RAX, RCX);
+                a_.shiftI(5, RAX, int(32 + l));
+                a_.imulI32(RCX, RAX, imm);
+                a_.alu32(5, t, RCX);
+            } else {
+                a_.mov32(RDX, t);  // x, kept
+                a_.mov32(RAX, RDX);  // (its high half may hold a tag)
+                a_.movImm(RCX, magic);
+                a_.mul64(RAX, RCX);
+                a_.shiftI(5, RAX, int(32 + l));
+                a_.imulI32(RCX, RAX, imm);
+                a_.alu32(5, RDX, RCX);
+                a_.mov32(t, RDX);
+            }
         }
         break;
     }
@@ -8906,6 +8923,13 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                         case Op::Sub: r = two([](auto x, auto y) { return std::pair<double, double>{x.first - y.second, x.second - y.first}; }); break;
                         case Op::Mul: r = two(mul); break;
                         case Op::MulI: r = mul(rangeOf(names[in.b]), {double(imm), double(imm)}); break;
+                        case Op::ModI:
+                            // A remainder is below its divisor, and has the dividend's sign.
+                            if (imm != 0 && imm != -2147483647 - 1) {
+                                const double m = double(imm < 0 ? -imm : imm) - 1;
+                                r = {rangeOf(names[in.b]).first >= 0 ? 0 : -m, m};
+                            }
+                            break;
                         case Op::GetElem: {
                             ElemKind kind;
                             if (ssaElemPlan(i, false, &kind) == 2)

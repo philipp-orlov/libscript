@@ -6,6 +6,7 @@
 
 #include "script/internal/dyn/datecalc.hpp"
 #include "builtins_util.hpp"
+#include "script/internal/vm/jit.hpp"
 
 namespace script {
 namespace internal {
@@ -19,13 +20,17 @@ namespace {
 struct DateState : NativeState
 {
     double tv = dc::kNaN;
+    std::size_t cellBytes() const override { return sizeof *this; }  // (when in its object's cell: `newNativeThis`)
 };
 
 DateState* stateOf(JSValue v)
 {
-    if (isObject(v) && asObject(v)->cls() == ObjClass::Date)
-        if (Rare* r = asObject(v)->rare())
-            return static_cast<DateState*>(r->ext);
+    // In the object's own cell when `new Date` made it (`newNativeThis`), on the side for an instance of a subclass.
+    if (isObject(v) && asObject(v)->cls() == ObjClass::Date) {
+        JSObject* o = asObject(v);
+        Rare* r = o->rare();
+        return static_cast<DateState*>(r && r->ext ? r->ext : o->embeddedState());
+    }
     return nullptr;
 }
 
@@ -66,11 +71,15 @@ NATIVE(dateCtor)
     UNUSED();
     if (vm.newTarget.isUndefined() || !isObject(self))
         return text(vm, dc::toDateText(dc::nowMillis()));
-    auto* state = new DateState();
     JSObject* o = asObject(self);
-    o->h.cls = std::uint8_t(ObjClass::Date);
-    delete o->rareOf(vm).ext;
-    o->rareOf(vm).ext = state;
+    DateState* state = stateOf(self);  // (made with the object by `new Date`)
+    if (!state) {
+        state = new DateState();
+        Rare& rare = o->rareOf(vm);
+        delete rare.ext;
+        rare.ext = state;
+        o->h.cls = std::uint8_t(ObjClass::Date);  // (after the state is there: a Date with none has it in its cell)
+    }
     if (argc == 0) {
         state->tv = dc::timeClip(dc::nowMillis());
     } else if (argc == 1) {
@@ -382,6 +391,21 @@ void installDate(VM& vm)
 }
 
 }  // namespace bi
+
+JSObject* newNativeThis(VM& vm, JSFunction* f, Shape* root)
+{
+    const std::size_t bytes = JSObject::bytesFor(3) + sizeof(bi::DateState);
+    const Rare* r = f->rare();
+    if (!r || r->native != bi::dateCtor || bytes > mem::LocalHeap::kMaxSmall)
+        return vm.newObject(root, 3);
+    // A Date: its time value in its own cell, where the constructor finds it (`stateOf`).
+    auto* o = static_cast<JSObject*>(vm.allocCell(bytes, Kind::Object, ObjClass::Date, 3));
+    o->h.shape = root->id;
+    o->slots = nullptr;
+    ::new (static_cast<void*>(o->embeddedState())) bi::DateState();
+    return o;
+}
+
 }  // namespace vm
 }  // namespace internal
 }  // namespace script

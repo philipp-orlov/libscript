@@ -1436,7 +1436,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
             // is that `this`.
             const JSValue pv = *f->slotAt(2);
             Shape* root = vm.rootShapeFor(isObject(pv) ? asObject(pv) : vm.protos.object, 3);
-            JSObject* made = vm.newObject(root, 3);
+            JSObject* made = newNativeThis(vm, f, root);
             setRegister(vm, R[base + 1], toJSValue(made));
         }
         vm.stackTop = R + code->nregs;

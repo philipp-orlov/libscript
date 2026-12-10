@@ -110,6 +110,9 @@ bool parseIntQuick(JSValue v, JSValue r, JSValue* out) noexcept;
 FastNative tableCtorNative() noexcept;
 /// `new f()` of such a constructor `f`, owned: a Map or Set keeps its state in its own cell.
 JSObject* newTableObject(VM& vm, JSFunction* f);
+/// `this` for `new f(...)` of a native constructor `f` whose prototype's root shape (of three slots in place) is `root`,
+/// owned: a plain object, but for `Date` one with the state in its own cell.
+JSObject* newNativeThis(VM& vm, JSFunction* f, Shape* root);
 /// `DataView.prototype.getInt8` and the others: data is the element kind, and 256 for a set.
 FastNative dataViewAccessNative() noexcept;
 /// `%TypedArray%.prototype.set`, which optimized code does in place between two arrays of bytes.

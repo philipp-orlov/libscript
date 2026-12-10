@@ -91,9 +91,10 @@ struct JSObject
     /// The native state an object keeps in its own cell, after its slots in place (a promise's, a RegExp's), or null.
     NativeState* embeddedState() noexcept
     {
-        if (cls() == ObjClass::Generator || cls() == ObjClass::Iterator || cls() == ObjClass::Map || cls() == ObjClass::Set) {
-            // (A generator with too many registers for a cell, an iterator helper, and a Map or Set made by its constructor
-            // have their state on the side.)
+        if (cls() == ObjClass::Generator || cls() == ObjClass::Iterator || cls() == ObjClass::Map || cls() == ObjClass::Set ||
+            cls() == ObjClass::Date) {
+            // (A generator with too many registers for a cell, an iterator helper, a Map or Set made by its constructor
+            // and a Date of a subclass have their state on the side.)
             Rare* r = rare();
             return r && r->ext ? nullptr : reinterpret_cast<NativeState*>(reinterpret_cast<char*>(this) + bytesFor(h.aux));
         }

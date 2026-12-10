@@ -714,8 +714,9 @@ NATIVE(weakRefCtor)
     state->target = t;
     state->vm = &vm;
     state->kept = vm.keptEpoch;
-    delete asObject(self)->rareOf(vm).ext;
-    asObject(self)->rareOf(vm).ext = state;
+    Rare& rare = asObject(self)->rareOf(vm);
+    delete rare.ext;
+    rare.ext = state;
     retain(self);
     return self;
 }
@@ -845,8 +846,9 @@ NATIVE(registryCtor)
     state->cleanup = args[0];
     state->self = self;
     state->vm = &vm;
-    delete asObject(self)->rareOf(vm).ext;
-    asObject(self)->rareOf(vm).ext = state;
+    Rare& rare = asObject(self)->rareOf(vm);
+    delete rare.ext;
+    rare.ext = state;
     retain(self);
     return self;
 }

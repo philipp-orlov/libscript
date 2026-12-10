@@ -7927,7 +7927,8 @@ bool Baseline::ssaArith(std::uint32_t i)
     const bool wraps = wrapOk_[def] != 0 || noOvf_[def] != 0;  // every use truncates, or it cannot: no overflow check
     const bool noFailAfter = (bitwise && regOf(va) >= 0 && op != Op::UShr && !(op == Op::UShrI && !(imm & 31))) ||
                              (wraps && (op == Op::Add || op == Op::Sub || op == Op::AddI ||
-                                                          op == Op::SubI || op == Op::Inc || op == Op::Dec));
+                                                          op == Op::SubI || op == Op::Inc || op == Op::Dec ||
+                                                          op == Op::Mul || op == Op::MulI));
     // So may an add whose overflow puts the operand back on its way to the exit.
     const bool undo = !wraps && regOf(va) >= 0 && va != vb &&
                       (op == Op::AddI || op == Op::SubI || op == Op::Inc || op == Op::Dec ||
@@ -8068,8 +8069,7 @@ bool Baseline::ssaArith(std::uint32_t i)
     }
     case Op::MulI: {
         if (wraps) {  // every use truncates, and the exact product is below 2^53: its low half is all that counts
-            a_.imulI32(RDX, t, imm);
-            a_.mov32(t, RDX);
+            a_.imulI32(t, t, imm);
             break;
         }
         // An overflow, or a zero that may be a negative zero: the interpreter's.
@@ -8791,7 +8791,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
     }
     vKnown_ = vDef_;
     // An int32 add or subtract whose every use truncates to int32 (a bitwise operation, or another such add) needs no
-    // overflow check: ToInt32 of the exact sum is the wrapped one. A product is not exact past 2^53: not taken in.
+    // overflow check: ToInt32 of the exact sum is the wrapped one. A product counts while its exact value stays below 2^53 (the ranges below).
     {
         auto isWrapOp = [](Op op) {
             return op == Op::Add || op == Op::Sub || op == Op::AddI || op == Op::SubI || op == Op::Inc || op == Op::Dec ||
@@ -8848,8 +8848,9 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                     const opt::Effects e = ssa::effects(*code_, i);
                     const std::uint32_t d = g.defBase[i];
                     if (d != ssa::kNone && e.wr.size() == 1 && !sval_[d].isConst && sval_[d].rep == kRepF64 && dblArith_[i] &&
-                        (op == Op::Add || op == Op::Sub || op == Op::AddI || op == Op::SubI)) {
-                        const bool two = op == Op::Add || op == Op::Sub;
+                        (op == Op::Add || op == Op::Sub || op == Op::AddI || op == Op::SubI || op == Op::Mul || op == Op::MulI)) {
+                        // (A product too: its range below says whether it is exact, `h * 31 + c | 0`.)
+                        const bool two = op == Op::Add || op == Op::Sub || op == Op::Mul;
                         auto intish = [&](std::uint32_t v) { return isInt(v) || (v != ssa::kNone && cand[v]); };
                         if (intish(names[in.b]) && (!two || intish(names[in.c]))) {
                             cand[d] = 1;

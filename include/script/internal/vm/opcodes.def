@@ -238,3 +238,6 @@ OP(ArgStore, "RNR")
 // no longer has it: a name deleted before it is visited is not visited. The shape id in b+1 (`KeysOf`) still b's says it
 // has every key it started with.
 OP(ForInHas, "RRJ")
+// FnBox a b c: the box of variable c of the function in b (a function run in place, `mergeInline`, reads and writes its
+// variables through it: `GetBox`, `PutBox`).
+OP(FnBox, "RRN")

@@ -2537,6 +2537,9 @@ L_PutUpval: {
 L_LoadCallee:
     COPY(ins->a, toJSValue(fn));
     NEXT();
+L_FnBox:
+    COPY(ins->a, JSValue::cell(reinterpret_cast<CellPtr>(static_cast<JSFunction*>(asObject(R[ins->b]))->upvals()[ins->c])));
+    NEXT();
 L_ArgCount:
     COPY(ins->a, JSValue::int32(std::int32_t(fr->argc)));
     NEXT();

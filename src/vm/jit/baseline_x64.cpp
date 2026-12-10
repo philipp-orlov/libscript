@@ -686,16 +686,21 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, c
     // (The record's place is passed by value and stepped by `wordsOf`: one build read the register's number after a
     // helper that stepped the place itself, and wrote the value to another register.)
     auto wordsOf = [](const std::uint64_t* p) noexcept {
-        if (((*p >> 16) & 0xFF) != 7)
-            return ((*p >> 16) & 0xFF) >= 6 ? 2u : 1u;
-        // An object never made: its shape and size, its site and value, then a word (two for a constant) per slot.
+        const unsigned where = unsigned((*p >> 16) & 0xFF);
+        if (where < 7)
+            return where >= 6 ? 2u : 1u;
+        // An object never made (7): its shape and size, its site and value, then a word (two for a constant) per slot.
+        // A box (8): its value, then what it holds. A function (9): its code, its value, then for each variable the
+        // value of its box and what that holds.
         const std::uint32_t n = std::uint32_t(*p >> 32);
-        const std::uint64_t* q = p + 3;
-        for (std::uint32_t k = 0; k < n; ++k)
+        const std::uint64_t* q = p + (where == 8 ? 2 : 3);
+        for (std::uint32_t k = 0; k < n; ++k) {
+            q += where == 9 ? 1 : 0;
             q += ((*q >> 16) & 0xFF) >= 6 ? 2 : 1;
+        }
         return std::uint32_t(q - p);
     };
-    auto isVirtual = [](const std::uint64_t* p) noexcept { return ((*p >> 16) & 0xFF) == 7; };
+    auto isVirtual = [](const std::uint64_t* p) noexcept { return ((*p >> 16) & 0xFF) >= 7; };
     auto valueOf = [&](const std::uint64_t* p) noexcept {
         const std::uint64_t w = *p;
         const std::uint32_t loc = std::uint32_t(w >> 32);
@@ -746,56 +751,103 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, c
     if (virtuals) {
         // The objects the code never made, made now that every other value is in its slot (what they hold is no cell):
         // one per value, the first register it is in owning it, any other counted.
-        std::uint32_t madeOf[8];
-        JSObject* made[8];
+        // (A box is owned by the function that took it, else by the first register it is in.)
+        constexpr std::uint32_t kMost = 16;
+        std::uint32_t madeOf[kMost];
+        CellPtr made[kMost];
+        bool mine[kMost];  // the count it was made with is still this routine's
         std::uint32_t nMade = 0;
-        p = rec + 2;
-        for (std::uint32_t k = 0; k < count; ++k, p += wordsOf(p)) {
-            if (!isVirtual(p))
-                continue;
-            const std::uint32_t r = std::uint32_t(*p & 0xFFFF);
-            const std::uint32_t value = std::uint32_t(p[2] >> 32);
-            JSObject* o = nullptr;
-            for (std::uint32_t m = 0; m < nMade && !o; ++m)
+        auto madeAt = [&](std::uint32_t value) noexcept {
+            for (std::uint32_t m = 0; m < nMade; ++m)
                 if (madeOf[m] == value)
-                    o = made[m];
-            const bool fresh = o == nullptr;
-            if (fresh) {
-                const std::uint32_t aux = std::uint32_t(p[1] >> 32);
-                try {
-                    o = static_cast<JSObject*>(vm->allocCell(JSObject::bytesFor(std::uint8_t(aux)), Kind::Object, ObjClass::Plain,
-                                                             std::uint8_t(aux)));
-                } catch (...) {
-                    pendingException = std::current_exception();
-                    return CallResult{0, 0};
+                    return int(m);
+            return -1;
+        };
+        auto note = [&](std::uint32_t value, CellPtr c) noexcept {
+            if (nMade == kMost)
+                return -1;
+            madeOf[nMade] = value;
+            made[nMade] = c;
+            mine[nMade] = true;
+            return int(nMade++);
+        };
+        auto boxOf = [&](std::uint32_t value, const std::uint64_t* held) {
+            int m = madeAt(value);
+            if (m < 0)
+                m = note(value, reinterpret_cast<CellPtr>(vm->newBox(valueOf(held))));  // (what it holds is no cell)
+            return m;
+        };
+        p = rec + 2;
+        try {
+            for (std::uint32_t k = 0; k < count; ++k, p += wordsOf(p)) {
+                if (!isVirtual(p))
+                    continue;
+                const unsigned where = unsigned((*p >> 16) & 0xFF);
+                const std::uint32_t r = std::uint32_t(*p & 0xFFFF);
+                const std::uint32_t value = std::uint32_t(where == 8 ? p[1] : where == 9 ? p[2] : p[2] >> 32);
+                int m = madeAt(value);
+                if (m < 0 && where == 8) {
+                    m = boxOf(value, p + 2);
+                } else if (m < 0 && where == 9) {
+                    const std::uint32_t n = std::uint32_t(*p >> 32);
+                    Box* boxes[8];
+                    const std::uint64_t* q = p + 3;
+                    for (std::uint32_t u = 0; u < n; ++u) {
+                        const int bm = boxOf(std::uint32_t(*q), q + 1);
+                        if (bm < 0 || u >= 8)
+                            throw Error(ErrorCode::RangeError, "a closure captures too many variables");
+                        boxes[u] = reinterpret_cast<Box*>(made[bm]);
+                        q += 1 + wordsOf(q + 1);
+                    }
+                    m = note(value, reinterpret_cast<CellPtr>(vm->newFunction(vm->protos.function, reinterpret_cast<CodeBlock*>(p[1]), boxes, n)));
+                } else if (m < 0) {
+                    const std::uint32_t aux = std::uint32_t(p[1] >> 32);
+                    auto* o = static_cast<JSObject*>(vm->allocCell(JSObject::bytesFor(std::uint8_t(aux)), Kind::Object, ObjClass::Plain,
+                                                                   std::uint8_t(aux)));
+                    o->h.shape = std::uint32_t(p[1]);
+                    o->slots = nullptr;
+                    JSValue* inl = o->inl();
+                    for (std::uint32_t s = 0; s < aux; ++s)
+                        inl[s] = JSValue::undefined();
+                    const std::uint32_t n = std::uint32_t(*p >> 32);
+                    const std::uint64_t* q = p + 3;
+                    for (std::uint32_t f = 0; f < n; ++f, q += wordsOf(q))
+                        inl[*q & 0xFFFF] = valueOf(q);
+                    // (Young when it can be: its count is gone then, as `handOver` would take it.)
+                    m = note(value, reinterpret_cast<CellPtr>(o));
+                    if (deferred && m >= 0 && vm->youngAllowed() && vm->addYoung(reinterpret_cast<CellPtr>(o), std::uint32_t(p[2])))
+                        mine[m] = false;
                 }
-                o->h.shape = std::uint32_t(p[1]);
-                o->slots = nullptr;
-                handOverNew(*vm, o, std::uint32_t(p[2]));
-                JSValue* inl = o->inl();
-                for (std::uint32_t s = 0; s < aux; ++s)
-                    inl[s] = JSValue::undefined();
-                const std::uint32_t n = std::uint32_t(*p >> 32);
-                const std::uint64_t* q = p + 3;
-                for (std::uint32_t f = 0; f < n; ++f, q += wordsOf(q))
-                    inl[*q & 0xFFFF] = valueOf(q);
-                if (nMade < 8) {
-                    madeOf[nMade] = value;
-                    made[nMade++] = o;
+                if (m < 0)
+                    throw Error(ErrorCode::RangeError, "too many objects to make at once");
+                const JSValue ov = JSValue::cell(made[m]);
+                if (deferred) {
+                    R[r] = ov;
+                } else {
+                    if (!mine[m])
+                        retain(ov);
+                    mine[m] = false;
+                    const JSValue before = R[r];
+                    R[r] = ov;
+                    if ((*p >> 24) & 2)
+                        release(before);
                 }
             }
-            const JSValue ov = toJSValue(o);
-            if (deferred) {
-                R[r] = ov;
-            } else {
-                if (!fresh)
-                    retain(ov);
-                const JSValue before = R[r];
-                R[r] = ov;
-                if ((*p >> 24) & 2)
-                    release(before);
-            }
+        } catch (...) {
+            pendingException = std::current_exception();
+            for (std::uint32_t m = 0; m < nMade; ++m)
+                if (mine[m] && !deferred)
+                    release(JSValue::cell(made[m]));
+                else if (mine[m])
+                    handOver(*vm, JSValue::cell(made[m]).bits);
+            return CallResult{0, 0};
         }
+        // What no register took over: let go of (a box its function holds lives on; a deferred frame's slots count nothing).
+        for (std::uint32_t m = 0; m < nMade; ++m)
+            if (mine[m] && !deferred)
+                release(JSValue::cell(made[m]));
+            else if (mine[m])
+                handOver(*vm, JSValue::cell(made[m]).bits);
     }
     const std::uint64_t step = scriptVmOptExit(vm, index, kind);
     return CallResult{step, step == kStepFall ? after : 0};
@@ -4880,11 +4932,17 @@ private:
     {
         std::uint32_t at, shape, aux;
         std::vector<VirtField> fields;
+        /// 0 an object; 1 a box (`fields[0]` what it holds); 2 a function of `child` (`boxes` the values of its variables'
+        /// boxes, each a box never made, `fields` what they hold).
+        std::uint8_t kind = 0;
+        CodeBlock* child = nullptr;
+        std::vector<std::uint32_t> boxes = {};
     };
     std::vector<VirtObject> virtObjs_;
     std::vector<std::uint32_t> virtOf_;  ///< per value: its `virtObjs_` entry
     mutable bool virtRead_ = false;
     bool ssaPlanVirtual(const ssa::Graph& g, const std::vector<std::vector<ssa::Bits>>& liveAfter);
+    bool ssaPlanVirtualClosures(const ssa::Graph& g, const std::vector<std::vector<ssa::Bits>>& liveAfter);
     /// A loop's head phi of objects never made (`ssaPlanLoopVirtual`): one of a shape made in place before the loop, one
     /// made in place in it. Its fields are phis; what reads it reads them; an exit makes it, the edge out of the loop too.
     bool ssaPlanLoopVirtual(ssa::Graph& g);
@@ -5415,6 +5473,11 @@ void Baseline::emit(std::uint32_t i)
     case Op::LoadCallee:
         // The frame's function, as a register copy is written (`JNotCallee` compares the same word).
         a_.mov(RAX, mem(R13, kFrameFn));
+        writeCounting(in.a);
+        return;
+    case Op::FnBox:
+        a_.mov(RAX, R(in.b));
+        a_.mov(RAX, mem(RAX, std::int32_t(sizeof(JSFunction) + 8 * in.c)));
         writeCounting(in.a);
         return;
     case Op::ArgCount:

@@ -1101,6 +1101,7 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h) const
         }
         case Op::Nop: case Op::Cache: case Op::Mov: case Op::LoadK: case Op::LoadInt: case Op::LoadUndef: case Op::LoadNull:
         case Op::LoadTrue: case Op::LoadFalse: case Op::LoadHole: case Op::LoadUninit: case Op::CheckInit: case Op::GetGlobal:
+        case Op::FnBox:
         case Op::GetBox: case Op::GetUpval: case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod:
         case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr: case Op::UShr: case Op::Lt: case Op::Le:
         case Op::Gt: case Op::Ge: case Op::StrictEq: case Op::StrictNe: case Op::AddI: case Op::SubI: case Op::MulI:
@@ -1499,6 +1500,11 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             if (!ssaPlan(liveAfter))
                 return fail();
         }
+        if (ssaPlanVirtualClosures(g, liveAfter)) {
+            initValues();
+            if (!ssaPlan(liveAfter))
+                return fail();
+        }
     }
 
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -1760,6 +1766,11 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 name_[in.a] = g.defBase[i];
                 continue;
             }
+            if ((op == Op::NewBox || op == Op::Closure) && g.defBase[i] < virt_.size() && virt_[g.defBase[i]]) {
+                // A function never made, or the box of one of its variables (`ssaPlanVirtualClosures`): an exit makes it.
+                name_[in.a] = g.defBase[i];
+                continue;
+            }
             switch (op) {
             case Op::GetProp:
                 if (!native_[i]) {
@@ -1799,7 +1810,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     ssaTypeOf(i);
                 }
                 break;
-            case Op::GetUpval: case Op::GetBox: case Op::PutUpval: case Op::PutBox: case Op::ToNumeric: case Op::Not:
+            case Op::GetUpval: case Op::GetBox: case Op::PutUpval: case Op::PutBox: case Op::FnBox: case Op::ToNumeric: case Op::Not:
                 if ((op == Op::GetUpval || op == Op::GetBox) && sval_[g.defBase[i]].isConst) {
                     ssaEpochCheck(i);
                     name_[in.a] = g.defBase[i];
@@ -2323,19 +2334,38 @@ void Baseline::emitSsaTails()
                 // An object never made: made by the routine (where 7), of its shape, with what was stored.
                 const VirtObject& vo = virtObjs_[virtOf_[v]];
                 const std::uint64_t oldFlags = frame_[r] == ssa::kNone || mayBeCell(frame_[r]) ? 2u : 0u;
-                recs.push_back(r | (std::uint64_t(7) << 16) | (oldFlags << 24) | (std::uint64_t(vo.fields.size()) << 32));
-                recs.push_back(std::uint64_t(vo.shape) | (std::uint64_t(vo.aux) << 32));
-                recs.push_back(std::uint64_t(vm_.allocSiteFor(code_, vo.at)) | (std::uint64_t(v) << 32));
-                for (const VirtField& f : vo.fields) {
+                auto field = [&](const VirtField& f) {
                     if (f.value == ssa::kNone || sval_[f.value].isConst) {
                         recs.push_back(f.index | (std::uint64_t(6) << 16));
                         recs.push_back(f.value == ssa::kNone ? f.bits : sval_[f.value].bits);
-                        continue;
+                        return;
                     }
                     const SVal& fs = sval_[f.value];
                     const std::uint64_t where = (fs.reg >= 0 ? 0 : 3) + (fs.rep == kRepI32 ? 1 : fs.rep == kRepF64 ? 2 : 0);
                     const std::uint64_t loc = fs.reg >= 0 ? std::uint64_t(fs.reg) : std::uint64_t(std::uint32_t(slotOf(f.value).disp));
                     recs.push_back(f.index | (where << 16) | (loc << 32));
+                };
+                if (vo.kind == 1) {
+                    // A box never made (where 8): its value (the name of the box in the record), what it holds.
+                    recs.push_back(r | (std::uint64_t(8) << 16) | (oldFlags << 24) | (std::uint64_t(1) << 32));
+                    recs.push_back(v);
+                    field(vo.fields[0]);
+                } else if (vo.kind == 2) {
+                    // A function never made (where 9): its code, its value, then for each variable its box's value and
+                    // what that box holds.
+                    recs.push_back(r | (std::uint64_t(9) << 16) | (oldFlags << 24) | (std::uint64_t(vo.fields.size()) << 32));
+                    recs.push_back(reinterpret_cast<std::uint64_t>(vo.child));
+                    recs.push_back(v);
+                    for (std::size_t u = 0; u < vo.fields.size(); ++u) {
+                        recs.push_back(vo.boxes[u]);
+                        field(vo.fields[u]);
+                    }
+                } else {
+                    recs.push_back(r | (std::uint64_t(7) << 16) | (oldFlags << 24) | (std::uint64_t(vo.fields.size()) << 32));
+                    recs.push_back(std::uint64_t(vo.shape) | (std::uint64_t(vo.aux) << 32));
+                    recs.push_back(std::uint64_t(vm_.allocSiteFor(code_, vo.at)) | (std::uint64_t(v) << 32));
+                    for (const VirtField& f : vo.fields)
+                        field(f);
                 }
                 ++count;
                 continue;
@@ -2559,6 +2589,8 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
         bool first = true;
         if (!bl.loopHeader)
             for (std::uint32_t p : bl.preds) {
+                if (!g.blocks[p].reached)
+                    continue;  // (not in this code: a guard's call the long way)
                 if (p >= b || !done[p]) {
                     k.clear();
                     break;
@@ -2632,7 +2664,17 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
                                !(op == Op::GetProp && ssaColdRead(i)) && !(op == Op::Call && pushOf_[i]);
             // A value kept past the register it was read into has no owner of its own: an allocation may scan the frames, and a
             // store of a counted frame may free what held it.
-            if (!quiet || op == Op::New || op == Op::IterInit || op == Op::IterNext || op == Op::IterClose ||
+            if (op == Op::Closure || op == Op::NewBox) {
+                // Makes a cell, runs no code and writes nothing known here: what is no cell stays known.
+                for (std::size_t x = 0; x < k.size();) {
+                    if (k[x].value != ssa::kNone && !mayBeCell(k[x].value)) {
+                        ++x;
+                    } else {
+                        k[x] = k.back();
+                        k.pop_back();
+                    }
+                }
+            } else if (!quiet || op == Op::New || op == Op::IterInit || op == Op::IterNext || op == Op::IterClose ||
                 (!def_ && (op == Op::PutProp || op == Op::PutUpval || op == Op::PutBox || op == Op::PutElem)))
                 k.clear();
             // An element: of a plain array (`kElem`), of a typed array of a kind (`kElem` less one, less the kind). A store
@@ -2661,6 +2703,22 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
                 read = true;
                 obj = one(names[in.b]);
                 shape = 1;
+            } else if (op == Op::FnBox && names[in.b] != ssa::kNone && g.values[names[in.b]].kind == ssa::Value::Def) {
+                // The box of a variable of a function this code made (`Closure`): the box that took, whatever came after.
+                const ssa::Value& fv = g.values[names[in.b]];
+                const Ins& made = code_->code[fv.at];
+                if (made.opcode() == Op::Closure && made.a == fv.reg && made.b < code_->children.size() &&
+                    in.c < code_->children[made.b]->upvals.size() && code_->children[made.b]->upvals[in.c].fromParentLocal) {
+                    const std::uint32_t box = real(ssaValueBefore(fv.at, unsigned(code_->children[made.b]->upvals[in.c].index) + made.c));
+                    if (box != ssa::kNone && box != g.defBase[i]) {
+                        alias[g.defBase[i]] = box;
+                        g.defBase[i] = box;
+                        elim_[i] = 1;
+                        any = true;
+                        names[in.a] = box;
+                        continue;
+                    }
+                }
             } else if (native_[i] && op == Op::GetElem && !ssaPrivateSite(i)) {
                 // The same element of the same array, with no store between: the same value (the first read left the code
                 // if it found no array, no int32 index or no element).
@@ -2723,10 +2781,14 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
             if (op == Op::ToNumeric && native_[i] && names[in.b] != ssa::kNone &&
                 (sval_[names[in.b]].rep == kRepI32 || sval_[names[in.b]].rep == kRepF64))
                 toNumericOf[i] = names[in.b];
+            const std::uint32_t boxHeld = op == Op::NewBox ? one(names[in.a]) : ssa::kNone;
             for (std::size_t w = 0; w < e.wr.size(); ++w)
                 names[e.wr[w]] = g.defBase[i] + std::uint32_t(w);
             if (read)
                 k.push_back({obj, shape, index, g.defBase[i]});
+            // A box just made holds what its register held (no cell: read as itself).
+            if (op == Op::NewBox && boxHeld != ssa::kNone && g.defBase[i] != ssa::kNone && !mayBeCell(boxHeld))
+                k.push_back({g.defBase[i], 1, 0, boxHeld});
             // An object made in place holds what its constructor stored: an argument that is no cell is read as itself.
             if (op == Op::New && native_[i] && g.defBase[i] != ssa::kNone) {
                 SsaNew np;
@@ -4625,6 +4687,225 @@ bool Baseline::ssaPlanVirtual(const ssa::Graph& g, const std::vector<std::vector
             if (dbg)
                 std::fprintf(stderr, "virtual %s @%u v%u\n", in.opcode() == Op::New ? "new" : "literal", i, d);
 #endif
+        }
+    }
+    return any;
+}
+
+/// The functions this code makes that are never made (`virt_`), with the boxes of their variables: a `Closure` whose
+/// variables are all boxes made just before it in its block (`NewBox`, of what is no cell), and from the first of those
+/// boxes on, while a register holds the function or a box, they are read only by copies, by the test of the callee of a
+/// call run in place (of that code: nothing to test), and by reads of a variable through the function that are no reads
+/// by now (`ssaLoadElim`: the box that took, what it was made with), among instructions done here that make nothing and
+/// call nothing; no box is written; all are dead before the block (or the one way on from it) ends. An exit that finds
+/// one alive makes it (`scriptVmSsaExit`). True when there is one.
+bool Baseline::ssaPlanVirtualClosures(const ssa::Graph& g, const std::vector<std::vector<ssa::Bits>>& liveAfter)
+{
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    if (std::getenv("SSA_NOVIRT") || std::getenv("SSA_NOVIRTFN"))
+        return false;
+    const bool dbg = std::getenv("SSA_VIRTDBG") != nullptr;
+#else
+    constexpr bool dbg = false;
+#endif
+    if (ssaOn_ < 2)
+        return false;
+    const std::uint32_t nb = std::uint32_t(g.blocks.size());
+    auto quietOp = [&](std::uint32_t j) {
+        switch (code_->code[j].opcode()) {
+        case Op::Nop: case Op::Mov: case Op::LoadK: case Op::LoadInt: case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue:
+        case Op::LoadFalse: case Op::LoadHole: case Op::LoadUninit: case Op::JNotCode: case Op::Jmp:
+        case Op::Add: case Op::Sub: case Op::Mul: case Op::AddI: case Op::SubI: case Op::MulI: case Op::Inc: case Op::Dec:
+        case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::BitAndI: case Op::BitOrI: case Op::BitXorI:
+        case Op::Shl: case Op::Shr: case Op::UShr: case Op::ShlI: case Op::ShrI: case Op::UShrI: case Op::Neg:
+        case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge: case Op::StrictEq: case Op::StrictNe: case Op::Not:
+            return native_[j] != 0;
+        case Op::GetBox: case Op::FnBox:
+            return elim_[j] != 0;
+        default:
+            return false;
+        }
+    };
+    bool any = false;
+    for (std::uint32_t b = 1; b < nb; ++b) {
+        const ssa::Block& bl = g.blocks[b];
+        if (!bl.reached)
+            continue;
+        std::vector<std::uint32_t> at;
+        for (std::uint32_t i = bl.start; i < bl.end; i = opt::nextOf(*code_, i))
+            at.push_back(i);
+        for (std::size_t k = 0; k < at.size(); ++k) {
+            const std::uint32_t i = at[k];
+            const Ins& in = code_->code[i];
+            const std::uint32_t d = g.defBase[i];
+            if (in.opcode() != Op::Closure || elim_[i] || d == ssa::kNone || sval_[d].isConst || in.b >= code_->children.size() ||
+                (d < virt_.size() && virt_[d]))
+                continue;
+            CodeBlock* child = code_->children[in.b];
+            const std::size_t n = child->upvals.size();
+            // (A function of a kind with a prototype of its own, or the first of its code, is the runtime's to make.)
+            if (n == 0 || n > 6 || child->made < 2 || JSFunction::bytesFor(std::uint32_t(n)) > 128 ||
+                (child->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kSmall | CodeBlock::kLazy)))
+                continue;
+            // Its boxes: each made in this block before it, of what is no cell.
+            VirtObject fo{i, 0, 0, {}};
+            fo.kind = 2;
+            fo.child = child;
+            std::vector<VirtObject> boxes;
+            std::vector<std::size_t> boxAt;  // (where in `at`)
+            bool ok = true;
+            std::size_t firstAt = k;
+            for (std::size_t u = 0; u < n && ok; ++u) {
+                const UpvalDesc& ud = child->upvals[u];
+                const std::uint32_t vb = ud.fromParentLocal ? ssaValueBefore(i, unsigned(ud.index) + in.c) : ssa::kNone;
+                ok = vb != ssa::kNone && !sval_[vb].isConst && g.values[vb].kind == ssa::Value::Def &&
+                     !(vb < virt_.size() && virt_[vb]);
+                if (!ok)
+                    break;
+                const std::uint32_t pb = g.values[vb].at;
+                const auto where = std::find(at.begin(), at.begin() + std::ptrdiff_t(k), pb);
+                ok = where != at.begin() + std::ptrdiff_t(k) && code_->code[pb].opcode() == Op::NewBox && g.defBase[pb] == vb &&
+                     std::find(fo.boxes.begin(), fo.boxes.end(), vb) == fo.boxes.end();
+                if (!ok)
+                    break;
+                const std::uint32_t x = ssaValueBefore(pb, code_->code[pb].a);
+                ok = x != ssa::kNone && !mayBeCell(x) && !(x < virt_.size() && virt_[x]);
+                if (!ok)
+                    break;
+                fo.boxes.push_back(vb);
+                fo.fields.push_back({std::uint32_t(u), x, 0});
+                VirtObject bo{pb, 0, 0, {{0, x, 0}}};
+                bo.kind = 1;
+                boxes.push_back(std::move(bo));
+                boxAt.push_back(std::size_t(where - at.begin()));
+                firstAt = std::min(firstAt, boxAt.back());
+            }
+            if (!ok) {
+                if (dbg) std::fprintf(stderr, "virt fn @%u: boxes\n", i);
+                continue;
+            }
+            // While a register holds one: 0 the function, 1 + u the box of its variable u.
+            std::vector<std::pair<unsigned, unsigned>> holds;
+            auto heldAs = [&](unsigned r) {
+                for (const auto& h : holds)
+                    if (h.first == r)
+                        return int(h.second);
+                return -1;
+            };
+            std::uint32_t cb = b;
+            std::vector<std::uint32_t> cat = at;
+            auto alive = [&](std::size_t kk) {
+                for (const auto& h : holds)
+                    if (ssa::bitTest(liveAfter[cb][kk], h.first))
+                        return true;
+                return false;
+            };
+            bool dead = false;
+            for (std::size_t kk = firstAt; ok && !dead; ++kk) {
+                if (kk == cat.size()) {
+                    std::uint32_t next = ssa::kNone;
+                    unsigned nsucc = 0;
+                    for (std::uint32_t sb : g.blocks[cb].succs)
+                        if (g.blocks[sb].reached) {
+                            next = sb;
+                            ++nsucc;
+                        }
+                    unsigned npred = 0;
+                    if (nsucc == 1)
+                        for (std::uint32_t pb : g.blocks[next].preds)
+                            npred += g.blocks[pb].reached ? 1u : 0u;
+                    if (nsucc != 1 || npred != 1 || g.blocks[next].loopHeader || next <= cb)
+                        break;
+                    cb = next;
+                    cat.clear();
+                    for (std::uint32_t x = g.blocks[cb].start; x < g.blocks[cb].end; x = opt::nextOf(*code_, x))
+                        cat.push_back(x);
+                    kk = 0;
+                    if (cat.empty())
+                        break;
+                }
+                const std::uint32_t j = cat[kk];
+                const Ins& ij = code_->code[j];
+                const Op op = ij.opcode();
+                const opt::Effects e = ssa::effects(*code_, j);
+                // One of its own boxes, or the function itself: made here.
+                int makes = -1;
+                if (cb == b && j == i)
+                    makes = 0;
+                for (std::size_t u = 0; u < boxes.size() && cb == b; ++u)
+                    if (boxes[u].at == j)
+                        makes = int(1 + u);
+                if (makes < 0 && !quietOp(j)) {
+                    if (dbg) std::fprintf(stderr, "virt fn @%u: not quiet @%u %s native %d\n", i, j, opName(op), native_[j]);
+                    ok = false;
+                    break;
+                }
+                int gives = -1;  // what the register written holds after it
+                if (makes > 0) {
+                    ok = heldAs(ij.a) < 0;  // (a box of a box is no value)
+                    gives = makes;
+                } else if (makes == 0) {
+                    // (Its variables' registers hold its boxes: `fo.boxes` are the values there.)
+                    for (std::uint16_t r : e.rd)
+                        if (const int h = heldAs(r); h == 0)
+                            ok = false;
+                    gives = 0;
+                } else {
+                    bool reads = false;
+                    for (std::uint16_t r : e.rd)
+                        reads = reads || heldAs(r) >= 0;
+                    if (op == Op::Mov) {
+                        gives = heldAs(ij.b);
+                    } else if (op == Op::FnBox) {
+                        // (No read by now: the box that took.)
+                        const int h = heldAs(ij.b);
+                        ok = h <= 0;
+                        if (h == 0) {
+                            ok = ij.c < fo.boxes.size() && g.defBase[j] == fo.boxes[ij.c];
+                            gives = int(1 + ij.c);
+                        }
+                    } else if (op == Op::GetBox) {
+                        // (No read by now: what the box was made with.)
+                        const int h = heldAs(ij.b);
+                        ok = h != 0 && (h < 0 || g.defBase[j] == boxes[std::size_t(h - 1)].fields[0].value);
+                    } else if (op == Op::JNotCode && heldAs(ij.a) == 0 && heldAs(unsigned(ij.a) + 1u) < 0) {
+                        // The callee of a call run in place: of that code, as `ssaBranch` finds (no test made).
+                        const JSValue want = code_->consts[ij.b];
+                        ok = want.isInt32() && vm_.codeByUid(std::uint64_t(want.asInt32())) == child &&
+                             ssaValueBefore(j, ij.a) == d;
+                    } else if (reads) {
+                        ok = false;
+                    }
+                    if (!ok && dbg) std::fprintf(stderr, "virt fn @%u: read by @%u %s elim %d\n", i, j, opName(op), elim_[j]);
+                }
+                if (!ok)
+                    break;
+                for (std::uint16_t r : e.wr)
+                    holds.erase(std::remove_if(holds.begin(), holds.end(), [&](const auto& h) { return h.first == unsigned(r); }),
+                                holds.end());
+                if (gives >= 0)
+                    holds.emplace_back(unsigned(ij.a), unsigned(gives));
+                // (Before the function is made its boxes may rest in no register for a moment: not dead yet.)
+                dead = !(cb == b && kk < k) && !alive(kk);
+            }
+            if (!ok || !dead) {
+                if (dbg) std::fprintf(stderr, "virt fn @%u: ok %d dead %d\n", i, ok, dead);
+                continue;
+            }
+            if (virt_.empty()) {
+                virt_.assign(g.values.size(), 0);
+                virtOf_.assign(g.values.size(), 0);
+            }
+            for (std::size_t u = 0; u < boxes.size(); ++u) {
+                virt_[fo.boxes[u]] = 1;
+                virtOf_[fo.boxes[u]] = std::uint32_t(virtObjs_.size());
+                virtObjs_.push_back(std::move(boxes[u]));
+            }
+            virt_[d] = 1;
+            virtOf_[d] = std::uint32_t(virtObjs_.size());
+            virtObjs_.push_back(std::move(fo));
+            any = true;
+            if (dbg) std::fprintf(stderr, "virtual function @%u v%u\n", i, d);
         }
     }
     return any;
@@ -7968,8 +8249,8 @@ bool Baseline::ssaNative(std::uint32_t i)
     switch (op) {
     case Op::GetProp: return !ssaReadEntries(i).empty() || ssaLengthSite(i) || ssaStringProtoIndex(i) >= 0 || ssaColdRead(i);
     case Op::New: return !ssaNewArrayPlan(i).isUndefined() || ssaNewPlan(i, nullptr);
-    case Op::NewObject: {
-        // A literal never made (`ssaPlanVirtual`) runs nothing.
+    case Op::NewObject: case Op::NewBox: case Op::Closure: {
+        // A literal never made (`ssaPlanVirtual`), a function or its box (`ssaPlanVirtualClosures`), runs nothing.
         const std::uint32_t d = ssa_->defBase[i];
         return d < virt_.size() && virt_[d];
     }
@@ -7992,7 +8273,7 @@ bool Baseline::ssaNative(std::uint32_t i)
     case Op::GetGlobal: return sval_[ssa_->defBase[i]].isConst || ssaGlobalFast(i);
     case Op::InstanceOf: return !failed && ssaInstanceProto(i) != nullptr;
     case Op::ArrayPush: return !failed;
-    case Op::GetUpval: case Op::GetBox: case Op::PutUpval: case Op::PutBox:
+    case Op::GetUpval: case Op::GetBox: case Op::PutUpval: case Op::PutBox: case Op::FnBox:
         return true;
     case Op::CheckInit:
         return !failed;
@@ -11251,6 +11532,11 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
         a_.mov(RAX, mem(R13, kFrameFn));
         a_.mov(RAX, mem(RAX, kFnUpvals + std::int32_t(8 * in.b)));
         a_.mov(RAX, mem(RAX, kBoxValue));
+        ssaDef(i, 0);
+        return true;
+    case Op::FnBox:
+        loadValue(name_[in.b], RAX);
+        a_.mov(RAX, mem(RAX, kFnUpvals + std::int32_t(8 * in.c)));
         ssaDef(i, 0);
         return true;
     case Op::GetBox:

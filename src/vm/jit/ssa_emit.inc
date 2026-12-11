@@ -507,6 +507,14 @@ void Baseline::ssaEdgeMoves(std::uint32_t from, std::uint32_t to)
             homes.regs.emplace_back(p, sval_[p].reg);
             sval_[p].reg = -1;
         }
+    // On a way back, the value of a read whose slot the loop stores takes what was stored (`LoopGuards::Prop::carry`).
+    const bool back = to <= from;
+    if (back)
+        for (const LoopGuards::Prop& c : loopGuards_[to].props)
+            if (const std::uint32_t d = ssa_->defBase[c.at]; c.carry != ssa::kNone && sval_[d].slot >= 0 && sval_[d].reg >= 0) {
+                homes.regs.emplace_back(d, sval_[d].reg);
+                sval_[d].reg = -1;
+            }
     const ssa::Block& tb = ssa_->blocks[to];
     std::size_t k = 0;
     while (k < tb.preds.size() && tb.preds[k] != from)
@@ -529,6 +537,20 @@ void Baseline::ssaEdgeMoves(std::uint32_t from, std::uint32_t to)
         else
             complex.push_back(Move{src, p});
     }
+    if (back)
+        for (const LoopGuards::Prop& c : loopGuards_[to].props) {
+            const std::uint32_t p = ssa_->defBase[c.at];
+            if (c.carry == ssa::kNone || !hasLoc(p))
+                continue;
+            const SVal& a = sval_[c.carry];
+            const SVal& d = sval_[p];
+            if (!a.isConst && a.rep == d.rep && a.reg == d.reg && a.slot == d.slot)
+                continue;
+            if (!a.isConst && a.rep == d.rep)
+                plain.push_back(Move{c.carry, p});
+            else
+                complex.push_back(Move{c.carry, p});
+        }
     if (plain.empty() && complex.empty())
         return;
     // A place: a register (class by representation) or a slot.
@@ -790,6 +812,12 @@ void Baseline::ssaHoistedProp(const LoopGuards::Prop& p, Label& bad, bool checkS
             a_.mov32(Reg(s.reg), RAX);
         else if (s.slot >= 0)
             a_.mov32(slotOf(d), RAX);
+    } else if (s.rep == kRepF64) {
+        // (A number: an int32 becomes its double out of line, as at the read in place.)
+        const int x = s.reg >= 0 ? s.reg : 0;
+        unboxDouble(x, RAX, RDX, &bad);
+        if (s.reg < 0 && s.slot >= 0)
+            a_.movsdStore(slotOf(d), x);
     } else {
         storeTagged(d, RAX);
     }
@@ -853,6 +881,15 @@ bool Baseline::ssaPlainBackEdge(std::uint32_t from, std::uint32_t to) const
         if (a.isConst || a.rep != d.rep || a.reg != d.reg || a.slot != d.slot)
             return false;
     }
+    for (const LoopGuards::Prop& c : loopGuards_[to].props)
+        if (c.carry != ssa::kNone && hasLoc(ssa_->defBase[c.at])) {
+            const SVal& a = sval_[c.carry];
+            SVal d = sval_[ssa_->defBase[c.at]];
+            if (d.slot >= 0)
+                d.reg = -1;
+            if (a.isConst || a.rep != d.rep || a.reg != d.reg || a.slot != d.slot)
+                return false;
+        }
     return true;
 }
 
@@ -1089,10 +1126,11 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h, bool stores) const
                 return false;  // (it may call a getter)
             break;
         case Op::Call: {
-            // A string method done in place (`ssaCharCode`, `ssaStrTest`): no script runs, no shape changes.
+            // A string method done in place (`ssaCharCode`, `ssaStrTest`), or a Math function of numbers (`ssaMathCall`:
+            // anything else leaves the code): no script runs, no shape changes.
             auto* self = const_cast<Baseline*>(this);
             if (!self->ssaCharCodeCallee(i) && !(self->ssaStrTestCallee(i) && self->ssaStrTestConst(i)) &&
-                !(i < subEqOf_.size() && subEqOf_[i]))
+                !(i < subEqOf_.size() && subEqOf_[i]) && !(i < mathOf_.size() && mathOf_[i]))
                 return false;
             break;
         }
@@ -1109,6 +1147,7 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h, bool stores) const
         case Op::JNotLe: case Op::JNotGt: case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JLtI: case Op::JLeI:
         case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI:
         case Op::JStrictNeI: case Op::JStrictEqI:
+        case Op::Eq: case Op::Ne: case Op::JEq: case Op::JNe:  // (in place between primitives; an object leaves the code)
         case Op::New:
         case Op::NewThis:     // (made in place: a new object of its own shape; what an allocation may run is queued as jobs)
         case Op::JNotGetter:  // (a test; the getter's body run in place is looked at as the loop's own code)
@@ -2184,7 +2223,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         // The globals read before the loops this head is in, and what is checked of them.
         for (std::uint32_t h = 1; h <= b; ++h) {
             if (loopGuards_[h].globals.empty() && !loopGuards_[h].epoch && loopGuards_[h].strs.empty() && loopGuards_[h].protoSlots.empty() &&
-                loopGuards_[h].getters.empty() && loopGuards_[h].props.empty() && loopGuards_[h].news.empty())
+                loopGuards_[h].getters.empty() && loopGuards_[h].props.empty() && loopGuards_[h].news.empty() && loopGuards_[h].shapes.empty())
                 continue;
             std::uint32_t lastB = h;
             for (std::uint32_t q = h + 1; q < nb && g.blocks[q].start < g.blocks[h].loopEnd; ++q)
@@ -2210,6 +2249,13 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             }
             ssaProtoGuards(loopGuards_[h], bad);
             ssaGetterGuards(loopGuards_[h], bad);
+            // (The shape of a constant object the loop takes as checked: it is in no register here.)
+            for (const auto& [cv, shape] : loopGuards_[h].shapes)
+                if (sval_[cv].isConst) {
+                    loadValue(cv, RAX);
+                    a_.cmpI32(mem(RAX, 0), std::int32_t(shape));
+                    a_.jcc(CNE, bad);
+                }
             for (const LoopGuards::Prop& p : loopGuards_[h].props)
                 ssaHoistedProp(p, bad, true);
             for (std::uint32_t j : loopGuards_[h].codes)
@@ -3687,6 +3733,16 @@ std::vector<Baseline::ReadEntry> Baseline::ssaReadEntries(std::uint32_t i, bool 
     return es;
 }
 
+/// A constant object whose shape the way into the loop around `i` checked (`constSiteRep_`): `v`, the value it is read
+/// through here, is known to have it. Nothing in such a loop changes a shape.
+void Baseline::ssaConstShape(std::uint32_t i, std::uint32_t v)
+{
+    const std::uint32_t rep = i < constSiteRep_.size() ? constSiteRep_[i] : ssa::kNone;
+    if (rep == ssa::kNone || v == ssa::kNone || !sval_[v].isConst || sval_[v].bits != sval_[rep].bits || vShape_[v])
+        return;
+    ssaKnow(v, kVObj, constSiteShape_[i]);
+}
+
 bool Baseline::ssaGetProp(std::uint32_t i)
 {
     const Ins& in = code_->code[i];
@@ -3694,7 +3750,19 @@ bool Baseline::ssaGetProp(std::uint32_t i)
         // Read on the way into the loop (`LoopGuards::props`).
         const std::uint32_t d = ssa_->defBase[i];
         name_[in.a] = d;
-        vDef_[d] = vKnown_[d] = sval_[d].rep == kRepI32 ? std::uint8_t(kVInt | kVNotCell) : std::uint8_t(0);
+        vDef_[d] = vKnown_[d] = sval_[d].rep == kRepI32   ? std::uint8_t(kVInt | kVNotCell)
+                                : sval_[d].rep == kRepF64 ? std::uint8_t(kVNotCell)
+                                                          : std::uint8_t(0);
+#if defined(__aarch64__)
+        if (sval_[d].rep == kRepF64 && vTame_[d] == 0)
+            vTame_[d] = 1;  // (a number out of a slot: its NaN is the canonical one, as `ssaDefF64` notes)
+#endif
+        // A slot the loop stores too holds a number here: the one checked on the way in, or the one stored last round.
+        if (slotCarried_[d])
+            for (const LoopGuards& lg : loopGuards_)
+                for (const LoopGuards::Prop& c : lg.props)
+                    if (c.at == i && c.carry != ssa::kNone)
+                        slotNum_.push_back({slotObj(c.obj), c.shape, c.index});
         return true;
     }
     const bool coldRead = ssaColdRead(i);
@@ -3702,6 +3770,7 @@ bool Baseline::ssaGetProp(std::uint32_t i)
     if (es.empty())
         return false;
     const std::uint32_t v = name_[in.b];
+    ssaConstShape(i, v);
     if (coldRead) {
         // The shapes of the cache in place; any other receiver, and a holder that has changed, is the runtime's, out of
         // line. What is known after holds on both ways back.
@@ -3963,7 +4032,7 @@ bool Baseline::ssaGetProp(std::uint32_t i)
     if (emit.size() == 1 && d == RAX && sval_[ssa_->defBase[i]].rep != kRepTagged && !sval_[ssa_->defBase[i]].isConst) {
         const ReadEntry& e = es[emit[0]];
         if (!e.absent && !e.holder && !e.view)
-            slotNum_.push_back({v, e.shape, e.index});
+            slotNum_.push_back({slotObj(v), e.shape, e.index});
     }
     return true;
 }
@@ -3975,6 +4044,7 @@ bool Baseline::ssaPutProp(std::uint32_t i, const ssa::Bits& liveAfter)
         return false;
     const InlineCache& ic = code_->caches[code_->code[i + 1].a];
     const std::uint32_t v = name_[in.a];
+    ssaConstShape(i, v);
     // The shapes the site has stored under, and the slot of each.
     std::vector<std::pair<std::uint32_t, std::uint32_t>> es{{ic.shape, ic.index}};
     if (ic.pad)
@@ -4052,7 +4122,7 @@ bool Baseline::ssaPutProp(std::uint32_t i, const ssa::Bits& liveAfter)
     // A slot that holds a number already (read as one, or stored into, since the last thing that could store a cell
     // there): nothing to let go of, whether the object is young or old.
     if (one) {
-        const std::array<std::uint32_t, 3> key{v, one, es[0].second};
+        const std::array<std::uint32_t, 3> key{slotObj(v), one, es[0].second};
         if (std::find(slotNum_.begin(), slotNum_.end(), key) != slotNum_.end()) {
             const Mem slot = slotMem(one, es[0].second, o);
             loadValue(x, RCX);
@@ -4086,7 +4156,7 @@ bool Baseline::ssaPutProp(std::uint32_t i, const ssa::Bits& liveAfter)
     frame_ = frameAfter;  // the runtime's store over a data property of that shape changes no shape
     ssaKnow(v, kVObj, one);
     if (one)
-        slotNum_.push_back({v, one, es[0].second});
+        slotNum_.push_back({slotObj(v), one, es[0].second});
     return true;
 }
 
@@ -9133,7 +9203,13 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             if (!taken)
                 rel = 3 - rel;
             const std::uint32_t va = pb.nameOut[in.a], vb = imm ? ssa::kNone : pb.nameOut[in.b];
-            if (!isI32(va) || (!imm && !isI32(vb)))
+            // (A parameter the loop's way in checks to be an int32, `LoopGuards::intParams`: the loop runs only when it
+            // is one, and what the test says of two numbers it says of them as int32s.)
+            const std::vector<std::uint32_t>* checked = g.blocks[h].loopHeader ? &loopGuards_[h].intParams : nullptr;
+            auto isInt = [&](std::uint32_t v) {
+                return isI32(v) || (checked && v != x && std::find(checked->begin(), checked->end(), v) != checked->end());
+            };
+            if (!isInt(va) || (!imm && !isInt(vb)))
                 return false;
             const std::int32_t k = imm ? std::int32_t(std::int16_t(in.b)) : 0;
             auto constOf = [&](std::uint32_t v, std::int32_t* out) {
@@ -9565,6 +9641,10 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
     // A global read in a loop that clobbers nothing and writes no global, its register written by nothing else there:
     // read once on the way in (the outermost such loop), its value alive in all of the loop.
     ssaHoisted_.assign(n_, 0);
+    slotCarried_.assign(nv, 0);
+    constSiteRep_.assign(n_, ssa::kNone);
+    constSiteShape_.assign(n_, 0);
+    constRep_.assign(nv, ssa::kNone);
     codeKnown_.assign(n_, 0);
     newKnown_.assign(n_, 0);
     // An array of int32s or of doubles a loop reads or writes elements of in place and does not replace, where every
@@ -9670,6 +9750,60 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             }
         std::vector<std::pair<std::uint32_t, std::uint32_t>> shapes;
         std::vector<LoopGuards::Prop> props;
+        // Constant objects the loop reads or stores properties of, each under the first value met for it: the one shape
+        // its sites take (0: more than one, or a site that takes several), and the sites.
+        struct ConstObj
+        {
+            std::uint32_t rep, shape;
+            std::vector<std::uint32_t> sites;
+        };
+        std::vector<ConstObj> consts;
+        auto constSeen = [&](std::uint32_t v, std::uint32_t site, std::uint32_t shape) {
+            auto it = std::find_if(consts.begin(), consts.end(), [&](const ConstObj& c) { return sval_[c.rep].bits == sval_[v].bits; });
+            if (it == consts.end()) {
+                consts.push_back(ConstObj{v, shape, {}});
+                it = consts.end() - 1;
+            } else if (it->shape != shape) {
+                it->shape = 0;
+            }
+            it->sites.push_back(site);
+            constRep_[v] = it->rep;
+            return it->rep;
+        };
+        // The value the one store of the loop into slot (`shape`, `index`) stores, when the slot can stand in a register
+        // around the loop for read `i` of object `v` (`LoopGuards::Prop::carry`): read and store are in the head block
+        // (run once a round, the read first), the store is of the same object, both values are numbers of one
+        // representation, and no loop is inside (a way in there would read the slot after the store).
+        auto carriedBy = [&](std::uint32_t i, std::uint32_t v, std::uint32_t shape, std::uint32_t index) {
+            const std::uint32_t d = g.defBase[i];
+            if (d == ssa::kNone || sval_[d].isConst || sval_[d].rep == kRepTagged || i >= g.blockOf.size() || g.blockOf[i] != h)
+                return ssa::kNone;
+            for (std::uint32_t b = h + 1; b < nb && g.blocks[b].start < hb.loopEnd; ++b)
+                if (g.blocks[b].reached && g.blocks[b].loopHeader)
+                    return ssa::kNone;
+            std::uint32_t at = ssa::kNone;
+            for (std::uint32_t j = hb.start; j < hb.loopEnd; j = ssaLoopNext(h, j)) {
+                if (code_->code[j].opcode() != Op::PutProp)
+                    continue;
+                const InlineCache& ic = code_->caches[code_->code[j + 1].a];
+                if (ic.pad)
+                    return ssa::kNone;
+                if (ic.shape != shape || ic.index != index)
+                    continue;
+                if (at != ssa::kNone)
+                    return ssa::kNone;
+                at = j;
+            }
+            if (at == ssa::kNone || at < i || at >= g.blockOf.size() || g.blockOf[at] != h)
+                return ssa::kNone;
+            if (const std::uint32_t o = ssaValueBefore(at, code_->code[at].a);
+                o != v && !(o != ssa::kNone && sval_[o].isConst && sval_[v].isConst && sval_[o].bits == sval_[v].bits))
+                return ssa::kNone;
+            const std::uint32_t w = ssaValueBefore(at, code_->code[at].c);
+            if (w == ssa::kNone || w == d || sval_[w].isConst || sval_[w].rep != sval_[d].rep)
+                return ssa::kNone;
+            return w;
+        };
         for (std::uint32_t i = hb.start; i < hb.loopEnd; i = ssaLoopNext(h, i)) {
             if (code_->code[i].opcode() != Op::GetProp || sval_[g.defBase[i]].isConst)
                 continue;
@@ -9683,25 +9817,55 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 for (unsigned q = 0; q < code_->nregs && at != ssa::kNone && v == ssa::kNone; ++q)
                     if (hb.nameIn[q] == at && !ssa::bitTest(g.loopWrites[h], q))
                         v = at;
+                if (v == ssa::kNone && at != ssa::kNone && sval_[at].isConst)
+                    v = at;  // (a constant object, read anew in each round: the same object)
             }
-            if (v == ssa::kNone || sval_[v].isConst)
+            if (v == ssa::kNone)
                 continue;
             const std::vector<ReadEntry> es = ssaReadEntries(i);
             const std::uint32_t shape = es.size() == 1 && !es[0].absent && !es[0].view ? es[0].shape : 0;
-            auto it = std::find_if(shapes.begin(), shapes.end(), [&](const auto& s) { return s.first == v; });
-            if (it == shapes.end())
-                shapes.emplace_back(v, shape);
-            else if (it->second != shape)
-                it->second = 0;
+            if (sval_[v].isConst) {
+                if (!isObject(JSValue::raw(sval_[v].bits)))
+                    continue;
+                v = constSeen(v, i, shape);
+            } else {
+                auto it = std::find_if(shapes.begin(), shapes.end(), [&](const auto& s) { return s.first == v; });
+                if (it == shapes.end())
+                    shapes.emplace_back(v, shape);
+                else if (it->second != shape)
+                    it->second = 0;
+            }
             const bool written = std::any_of(stored.begin(), stored.end(), [&](const auto& w) {
                 return w.first == 0 || (w.first == shape && w.second == es[0].index);
             });
             if (shape && !es[0].holder && !es[0].watched && !es[0].validity && !written)
                 props.push_back({i, v, shape, es[0].index});
+            else if (shape && !es[0].holder && !es[0].watched && !es[0].validity)
+                if (const std::uint32_t w = carriedBy(i, v, shape, es[0].index); w != ssa::kNone)
+                    props.push_back({i, v, shape, es[0].index, w});
         }
         for (const auto& s : shapes)
             if (s.second)
                 loopGuards_[h].shapes.push_back(s);
+        // (The stores of the loop into constant objects take the shape too, or the object is left out.)
+        for (std::uint32_t j = hb.start; j < hb.loopEnd && !consts.empty(); j = ssaLoopNext(h, j)) {
+            if (code_->code[j].opcode() != Op::PutProp)
+                continue;
+            const std::uint32_t o = ssaValueBefore(j, code_->code[j].a);
+            if (o == ssa::kNone || !sval_[o].isConst || !isObject(JSValue::raw(sval_[o].bits)))
+                continue;
+            const InlineCache& ic = code_->caches[code_->code[j + 1].a];
+            constSeen(o, j, ic.pad ? 0 : ic.shape);
+        }
+        for (const ConstObj& c : consts) {
+            if (!c.shape)
+                continue;
+            loopGuards_[h].shapes.emplace_back(c.rep, c.shape);
+            for (std::uint32_t site : c.sites) {
+                constSiteRep_[site] = c.rep;
+                constSiteShape_[site] = c.shape;
+            }
+        }
         // (The loop stores no property and calls nothing: what such an object holds is what it held on the way in.)
         std::uint32_t lastB = h;
         for (std::uint32_t b = h + 1; b < nb && g.blocks[b].start < hb.loopEnd; ++b)
@@ -9710,10 +9874,11 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         for (const LoopGuards::Prop& p : props) {
             const std::uint32_t d = g.defBase[p.at];
             if (ssaHoisted_[p.at] || elim_[p.at] || d == ssa::kNone || sval_[d].isConst ||
-                (sval_[d].rep != kRepTagged && sval_[d].rep != kRepI32) ||
                 std::find(loopGuards_[h].shapes.begin(), loopGuards_[h].shapes.end(), std::make_pair(p.obj, p.shape)) ==
                     loopGuards_[h].shapes.end())
                 continue;
+            if (p.carry != ssa::kNone && (last[d] < blockPos[h].first || last[p.carry] < 0))
+                continue;  // (a carried read nothing in the loop uses)
             ssaHoisted_[p.at] = 1;
             loopGuards_[h].props.push_back(p);
             // (Read on the edge in, before its moves: alive from where each block before the loop that leads in starts.)
@@ -9721,7 +9886,13 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 if (g.blocks[pb].start < hb.start && blockPos[pb].first >= 0)
                     first[d] = std::min(first[d], blockPos[pb].first);
             first[d] = std::min(first[d], blockPos[h].first);
-            last[d] = std::max(last[d], blockPos[lastB].second);
+            if (p.carry != ssa::kNone) {
+                // Made anew on each way back, as a phi is: alive to its last read, and what is stored to the loop's end.
+                slotCarried_[d] = 1;
+                last[p.carry] = std::max(last[p.carry], blockPos[lastB].second);
+            } else {
+                last[d] = std::max(last[d], blockPos[lastB].second);
+            }
         }
         // A `new` made in place of a constant constructor: its tests are made on the way in (nothing in the loop changes a
         // shape, a slot or a box).
@@ -9979,6 +10150,15 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                     backOf[p] = w;
                 }
             }
+        // (Likewise what a carried read takes on the way back, `LoopGuards::Prop::carry`.)
+        for (const LoopGuards::Prop& c : loopGuards_[h].props) {
+            const std::uint32_t p = g.defBase[c.at], w = c.carry;
+            if (w != ssa::kNone && last[p] >= 0 && last[w] >= 0 && first[w] > last[p] && sval_[w].rep == sval_[p].rep &&
+                phiOf[w] == ssa::kNone && backOf[p] == ssa::kNone) {
+                phiOf[w] = p;
+                backOf[p] = w;
+            }
+        }
     }
     // The first position of the innermost loop around a position (-1 outside loops).
     std::vector<std::pair<std::int32_t, std::uint32_t>> blockStarts;  // (first position, block)
@@ -10135,8 +10315,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 freeX.push_back(x);
         std::vector<std::pair<std::size_t, std::uint32_t>> cands;  // (reads inside, value)
         for (std::uint32_t v = 0; v < nv; ++v) {
-            if (sval_[v].slot < 0 || sval_[v].isConst || first[v] >= from || last[v] < from)
-                continue;
+            if (sval_[v].slot < 0 || sval_[v].isConst || first[v] >= from || last[v] < from || slotCarried_[v])
+                continue;  // (a carried value changes on each way back: its slot is written, `ssaEdgeMoves`)
             std::size_t n = 0;
             for (std::int32_t u : uses[v])
                 n += u >= from && u <= to ? 1 : 0;

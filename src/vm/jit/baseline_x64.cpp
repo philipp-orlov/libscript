@@ -4796,6 +4796,10 @@ private:
         struct Prop
         {
             std::uint32_t at, obj, shape, index;
+            /// A number slot the loop stores too, by one store of its head block after this read, of this object
+            /// (`o.x = o.x + d`): the value stored, which is what the slot holds on each way back, so the read's value
+            /// takes it there (as a phi would) and the slot is read on the way in only. The store stays where it is.
+            std::uint32_t carry = ssa::kNone;
         };
         std::vector<Prop> props;
         /// The `JNotCode`s of the loop that test such a value and leave the code when they fail: tested on the way in
@@ -4826,6 +4830,14 @@ private:
         return false;
     }
     std::vector<std::uint8_t> ssaHoisted_;  ///< per instruction: a `GetGlobal` or `GetProp` read before its loop
+    std::vector<std::uint8_t> slotCarried_;  ///< per value: that of a read with `LoopGuards::Prop::carry`
+    /// A constant object (a global that stays, a function's own object) is a value of its own wherever it is read. Per
+    /// instruction of a loop whose way in checks such an object's shape (`LoopGuards::shapes`, under the first value of
+    /// the object the loop reads through): that value and the shape, which the read or store here takes as known.
+    /// Per value: the value of its object that the checks and `slotNum_` go by.
+    std::vector<std::uint32_t> constSiteRep_, constSiteShape_, constRep_;
+    void ssaConstShape(std::uint32_t i, std::uint32_t v);
+    std::uint32_t slotObj(std::uint32_t v) const { return v < constRep_.size() && constRep_[v] != ssa::kNone ? constRep_[v] : v; }
     std::vector<std::uint32_t> strLoops_;   ///< the loop headers that have `LoopGuards::strs`
     void ssaHoistedProp(const LoopGuards::Prop& p, Label& bad, bool checkShape);
     std::vector<std::uint8_t> codeKnown_;  ///< per instruction: a `JNotCode` tested on the way into its loop

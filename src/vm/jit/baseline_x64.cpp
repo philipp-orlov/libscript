@@ -8506,6 +8506,62 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     // `super(...)` is such a call too, as a construction: the frame says so, and its `new.target` is this frame's.
     const bool isSuper = in.opcode() == Op::SuperCall;
     const bool fast = (in.opcode() == Op::Call || isSuper) && roomy;
+    // The natives done in place (`a.push(v)`, `s.charCodeAt(i)`, `String.fromCharCode(c)`, `Math.floor(x)`, a native
+    // through `f.call(...)`) are for the callee a site most likely has: a method read by name just before the call, when
+    // that name is such a native's on the built-in that has it, or a global that is one. A callee that came another way
+    // (a local, a parameter, a variable of a function around this one) is seldom one of them, and each site would carry
+    // several hundred bytes for all of them: such a native is then called as any other is, below.
+    bool pushInPlace = false, charInPlace = false, fromCharInPlace = false, mathInPlace = false, callOfInPlace = false;
+    if (in.opcode() == Op::Call) {
+        auto ownData = [&](JSObject* o, Key name) {
+            std::uint8_t attrs = 0;
+            JSValue* slot = o ? o->findOwn(vm_, name, &attrs) : nullptr;
+            return slot && !(attrs & attr::kAccessor) ? *slot : JSValue::undefined();
+        };
+        // (The instruction that last wrote a register, among the few before `before`: the callee is read just before its
+        // arguments are made.)
+        auto lastWriter = [&](std::uint32_t before, unsigned reg) -> std::int64_t {
+            std::uint32_t seen = 0;
+            for (std::uint32_t j = before; j-- > 0 && seen < 64;) {
+                if (code_->code[j].opcode() == Op::Cache)
+                    continue;
+                ++seen;
+                const opt::Effects e = opt::effectsOf(*code_, j);
+                if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end())
+                    return j;
+            }
+            return -1;
+        };
+        auto likely = [&](JSValue v) {
+            if (!isFunction(v))
+                return;
+            auto* f = static_cast<JSFunction*>(asObject(v));
+            if (!(f->flags & JSFunction::kNative) || !f->rare())
+                return;
+            const FastNative nat = f->rare()->native;
+            pushInPlace |= argc <= 1 && nat == (argc == 1 ? arrayPushNative() : arrayPopNative());
+            charInPlace |= argc == 1 && nat == stringCharNative();
+            fromCharInPlace |= argc == 1 && nat == stringFromCharCodeNative();
+            mathInPlace |= argc == 1 && nat == mathUnaryNative();
+            callOfInPlace |= argc > 0 && vm_.functionCallNative && nat == vm_.functionCallNative;
+        };
+        if (const std::int64_t j = lastWriter(i, in.b); j >= 0) {
+            const Ins& r = code_->code[std::size_t(j)];
+            if ((r.opcode() == Op::GetGlobal || r.opcode() == Op::GetGlobalOrUndef) && r.a == in.b) {
+                likely(ownData(vm_.global, code_->atoms[r.b]));
+            } else if (r.opcode() == Op::GetProp && r.a == in.b) {
+                const Key name = code_->atoms[r.c];
+                // (`Math.floor`, `String.fromCharCode`: a property of a global object.)
+                const std::int64_t k = r.b != in.b ? lastWriter(std::uint32_t(j), r.b) : -1;
+                const Ins* g = k >= 0 ? &code_->code[std::size_t(k)] : nullptr;
+                const JSValue holder = g && g->opcode() == Op::GetGlobal && g->a == r.b ? ownData(vm_.global, code_->atoms[g->b]) : JSValue::undefined();
+                if (isObject(holder))
+                    likely(ownData(asObject(holder), name));
+                for (JSObject* proto : {vm_.protos.array, vm_.protos.string, vm_.protos.function})
+                    likely(ownData(proto, name));
+            }
+        }
+    }
     // The sequence for a callee in `calleeReg` with `nargs` arguments; a native callee goes to `isNative`. `note`: the callee is
     // noted in the site's profile.
     auto fastCall = [&](unsigned calleeReg, unsigned nargs, unsigned frameWindow, bool note, Label& isNative, Label& miss) {
@@ -8558,9 +8614,10 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             const bool capture = def_ && !isSuper;
             const std::int32_t refused = (isSuper ? 0 : std::int32_t(CodeBlock::kClassConstructor)) | CodeBlock::kGenerator | CodeBlock::kAsync |
                                          CodeBlock::kAsyncGen;
+            // (Tested after the checks, which are the same for it.)
             Label cap, back;
-            a_.testI32(mem(RCX, kCbFlags), refused | CodeBlock::kNeedsArgs);
-            a_.jcc(CNE, capture ? cap : miss);
+            a_.testI32(mem(RCX, kCbFlags), capture ? refused : refused | CodeBlock::kNeedsArgs);
+            a_.jcc(CNE, miss);
             auto checks = [&] {
                 // (Arguments past the parameters: in a deferred frame they sit in registers the callee's code sees to.)
                 if (!def_) {
@@ -8606,6 +8663,10 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                 }
             };
             checks();
+            if (capture) {
+                a_.testI32(mem(RCX, kCbFlags), CodeBlock::kNeedsArgs);
+                a_.jcc(CNE, cap);
+            }
             a_.bind(back);
             a_.dec32(mem(R12, kVmTicks));
             a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
@@ -8633,9 +8694,6 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.jmp(enter);
             if (capture) {
                 a_.bind(cap);
-                a_.testI32(mem(RCX, kCbFlags), refused);
-                a_.jcc(CNE, miss);
-                checks();
                 captureArgs(i, calleeReg, nargs, exc, back);
             }
     
@@ -8939,18 +8997,19 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.cmp(RDX, mem(RCX, kRareNative));
             a_.jcc(CE, there);
         };
-        if (argc <= 1)
+        if (pushInPlace)
             when(argc == 1 ? arrayPushNative() : arrayPopNative(), inPush);
-        if (argc == 1) {
+        if (charInPlace)
             when(stringCharNative(), inChar);
+        if (fromCharInPlace)
             when(stringFromCharCodeNative(), inFromChar);
+        if (mathInPlace)
             when(mathUnaryNative(), inMath);
-        }
-        if (vm_.functionCallNative && argc > 0)
-            when(vm_.functionCallNative, inCallOf);
+        if (vm_.functionCallNative)
+            when(vm_.functionCallNative, callOfInPlace ? inCallOf : genericCall);
         a_.jmp(nativeBody);
     }
-    if (in.opcode() == Op::Call && argc <= 1) {
+    if (pushInPlace) {
         // `a.push(v)` with room for it, `a.pop()` of an element that is there: done here on a plain array.
         Label generic;
         a_.mov(RAX, R(base));
@@ -9034,7 +9093,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         }
         a_.bind(generic);
     }
-    if (in.opcode() == Op::Call && argc == 1) {
+    if (charInPlace) {
         // `s.charCodeAt(i)`: the character read here.
         Label generic;
         a_.mov(RAX, R(base));
@@ -9065,7 +9124,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.jmp(afterCall);
         a_.bind(generic);
     }
-    if (in.opcode() == Op::Call && argc == 1) {
+    if (fromCharInPlace) {
         // `String.fromCharCode(c)` of a character below 256: the string the VM keeps for it.
         Label generic;
         a_.mov(RAX, R(base));
@@ -9094,7 +9153,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.jmp(afterCall);
         a_.bind(generic);
     }
-    if (in.opcode() == Op::Call && argc == 1) {
+    if (mathInPlace) {
         // `Math.floor(x)` and its kind: a native whose data is a function of one double, called without the interpreter.
         Label generic, notInt;
         a_.mov(RAX, R(base));
@@ -9135,7 +9194,13 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.mov(RCX, mem(RCX, -16));
         a_.cmpI(mem(RCX, kRareBoundTarget), std::int32_t(kUndefined));
         a_.jcc(CNE, notNative);
-        if (vm_.functionCallNative && argc > 0) {
+        if (vm_.functionCallNative && !callOfInPlace) {
+            // (`Function.prototype.call` itself is never called as a native: the long way takes it apart.)
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(vm_.functionCallNative));
+            a_.cmp(RDX, mem(RCX, kRareNative));
+            a_.jcc(CE, notNative);
+        }
+        if (callOfInPlace) {
             // `f.call(that, ...)`: a native `f` (not bound, not `call` itself) is called here with the window one register
             // on; a script `f` takes the long way, which calls it as a call of this code (`unwrapCall`).
             Label notCall;

@@ -332,8 +332,10 @@ private:
                 parts += c != 0;
                 inverted += c != 0xFFFF;
             }
-            if (parts > 2 && inverted > 2) {
-                // Three instructions or more: loaded from behind the code.
+            if (parts > 1 && inverted > 1) {
+                // Two instructions or more: loaded from behind the code. (Two as well: a pointer is then one instruction
+                // wherever its cell is, so the code after it is where it was in the last run of the same program, and
+                // a loop takes the time it took.)
                 literals_.emplace_back(buf.size(), v);
                 ins(0x58000000u | std::uint32_t(rd));
                 return;
@@ -763,7 +765,7 @@ public:
         return std::int32_t(buf.size());
     }
 
-    /// From here on, constants of three instructions or more are loaded from a pool behind the code (`finishPool`).
+    /// From here on, constants of two instructions or more are loaded from a pool behind the code (`finishPool`).
     void usePool() noexcept { pool_ = true; }
     /// The pool, once the code is all there.
     void finishPool()
@@ -1392,8 +1394,13 @@ public:
     void push(Reg r) { pushX(X(r)); }
     void pop(Reg r) { popX(X(r)); }
     void nop() { ins(0xD503201Fu); }
-    /// (Loop heads are not aligned here: instructions have one size and are fetched whole.)
-    void alignCode(std::int32_t) {}
+    /// Nops up to a boundary of `to` bytes (a loop's head: where the way round it starts in its line does not then depend
+    /// on the length of what is before it; the nops run once, on the way in).
+    void alignCode(std::int32_t to)
+    {
+        while (here() & (to - 1))
+            nop();
+    }
     void int3() { ins(0xD4200000u); }
     /// What a function called from C++ does first and last: the registers the assembler itself relies on, and the stack as
     /// the templates expect it on entry (as if a return address had been pushed).

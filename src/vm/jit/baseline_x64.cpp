@@ -4748,6 +4748,18 @@ private:
     std::vector<std::vector<std::pair<std::uint32_t, int>>> loopCache_;  ///< per loop header: (value, register)
     std::vector<std::uint32_t> loopLast_;                                ///< per cached loop header: its last block
     std::vector<std::pair<std::uint32_t, std::int8_t>> cacheSaved_;
+    /// Per loop header with `LoopGuards::nums`: (boxed value, the xmm that holds it as a double from the head to the
+    /// loop's last block); `numOn_`: those of the loop being made.
+    std::vector<std::uint64_t> hoistedIs_;  ///< per value: the bits a read on the way into its loop checked it to be (0: none)
+    std::vector<std::vector<std::pair<std::uint32_t, int>>> ssaLoopNums_;
+    std::vector<std::pair<std::uint32_t, int>> numOn_;
+    int numRegOf(std::uint32_t v) const
+    {
+        for (const auto& [n, x] : numOn_)
+            if (n == v)
+                return x;
+        return -1;
+    }
     std::uint32_t cacheEnd_ = 0;
     /// The SSA code keeps values in R21 and R22 (arm64 x25, x26), which the code that called it may keep its own in
     /// across the call: saved in two slots (from `keptSlot_`) where the code is entered, and put back on each way out. No
@@ -4768,7 +4780,7 @@ private:
             a_.mov(R22, mem(RSP, 16 + 8 * keptSlot_));
         }
     }
-    void ssaLoadLoopCache(std::uint32_t h);
+    void ssaLoadLoopCache(std::uint32_t h, Label* bad = nullptr);
     /// Per loop header: checks on each way in from before the loop, whose facts hold in all of it (an SSA value's kind
     /// never changes). `ints`: phis made int32 whose input from before the loop is checked; `arrays`, `typed`: values the
     /// loop does not write that it reads elements of.
@@ -4777,6 +4789,9 @@ private:
     {
         std::vector<std::uint32_t> ints, arrays, typed;
         std::vector<std::uint32_t> intParams;  ///< parameters the loop reads and does not write, profiled int32 only
+        /// Boxed values from before the loop, in registers it does not write, that its sums and products read as doubles:
+        /// checked to be numbers on the way in and unboxed there once, into a register the loop keeps (`ssaLoopNums_`).
+        std::vector<std::uint32_t> nums;
         std::vector<std::uint32_t> globals;    ///< `GetGlobal`s of the loop read once, on the way in (`ssaHoisted_`)
         /// Values the loop does not write that its string reads take for strings (`s[i]`, `s.charCodeAt(i)`): checked
         /// once on the way in, and the reads in the loop (and `s.length`) check nothing (`ssaStrKnown`).
@@ -4800,6 +4815,9 @@ private:
             /// (`o.x = o.x + d`): the value stored, which is what the slot holds on each way back, so the read's value
             /// takes it there (as a phi would) and the slot is read on the way in only. The store stays where it is.
             std::uint32_t carry = ssa::kNone;
+            /// The function the slot is checked to hold on the way in (0: none): the callee of a Math call the loop makes
+            /// in place, which then compares nothing (`hoistedIs_`).
+            std::uint64_t expect = 0;
         };
         std::vector<Prop> props;
         /// The `JNotCode`s of the loop that test such a value and leave the code when they fail: tested on the way in
@@ -4831,6 +4849,11 @@ private:
     }
     std::vector<std::uint8_t> ssaHoisted_;  ///< per instruction: a `GetGlobal` or `GetProp` read before its loop
     std::vector<std::uint8_t> slotCarried_;  ///< per value: that of a read with `LoopGuards::Prop::carry`
+    /// The other stores of a loop into a carried slot, through another value than the carried read's object, each with
+    /// that object: the store leaves the code when the two are one object (`ssaNotSame`), so the register stays right.
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> aliasChecks_;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> notSame_;  ///< pairs of values checked in this block
+    void ssaNotSame(std::uint32_t i, std::uint32_t v);
     /// A constant object (a global that stays, a function's own object) is a value of its own wherever it is read. Per
     /// instruction of a loop whose way in checks such an object's shape (`LoopGuards::shapes`, under the first value of
     /// the object the loop reads through): that value and the shape, which the read or store here takes as known.
@@ -5033,6 +5056,8 @@ private:
     void ssaTakePlainEdge(std::uint32_t to);
     bool ssaNextBlock(std::uint32_t from, std::uint32_t to) const;
     void ssaEdgeMoves(std::uint32_t from, std::uint32_t to);
+    bool ssaWildCarry(std::uint32_t to, const LoopGuards::Prop& c) const;
+    void ssaTameCarries(std::uint32_t to);
     void ssaEnterBlock(std::uint32_t b);
     void emitSsaTails();
     // M2: what is known of values, exits, and the instructions done in place.
@@ -5045,9 +5070,17 @@ private:
     std::vector<std::uint32_t> kindLoops_;  ///< the loop headers that have `LoopGuards::kinds`
     std::uint8_t ssaKindsOf(std::uint32_t i, std::uint32_t v) const;
     std::vector<std::uint8_t> vDef_;     ///< per value: what its definition proves
-    /// Per value that is a double in a register or a slot: 1 when its NaN, if it is one, is the canonical NaN, so that
-    /// it is boxed with no test (`boxDoubleTo`): a number read from a boxed value, an int32 made a double, and what
-    /// sums, differences, products and quotients make of such values. 2: not so on some way that makes the value.
+    /// Per value that is a double in a register or a slot: 1 when its NaN, if it is one, is one that is boxed by adding
+    /// the offset with no test (`boxDoubleTo`): the canonical NaN, and on x86-64 the processor's own as well (0xFFF8...,
+    /// what an invalid operation makes there), each with either sign; none of them runs into the tags (`planTame` holds
+    /// the older tier to the same). So: a number read from a boxed value, an int32 made a double, and what sums,
+    /// differences, products, quotients and square roots make of such values. 2: not so on some way that makes the
+    /// value (a double out of a typed array or a C function can be any NaN).
+#if defined(__aarch64__)
+    static constexpr bool kTameEitherSign = false;  // (a canonical NaN negated is not the canonical one)
+#else
+    static constexpr bool kTameEitherSign = true;
+#endif
     std::vector<std::uint8_t> vTame_;
     bool tameIn(std::uint32_t v) const
     {

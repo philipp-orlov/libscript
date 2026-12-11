@@ -121,6 +121,11 @@ void Baseline::loadF64(std::uint32_t v, int x, Label* bad)
         }
         return;
     default:
+        if (const int n = numRegOf(v); n >= 0) {
+            if (n != x)
+                a_.movaps(x, n);  // (unboxed on the way into the loop, `ssaLoopNums_`)
+            return;
+        }
         if (s.reg >= 0)
             a_.mov(RDX, Reg(s.reg));
         else
@@ -703,7 +708,7 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
     const LoopGuards& lg = loopGuards_[to];
     if (lg.ints.empty() && lg.arrays.empty() && lg.typed.empty() && lg.intParams.empty() && lg.globals.empty() &&
         lg.kinds.empty() && lg.shapes.empty() && !lg.epoch && lg.strs.empty() && lg.protoSlots.empty() && lg.getters.empty() &&
-        lg.props.empty() && lg.news.empty() && lg.box == ssa::kNone)
+        lg.props.empty() && lg.news.empty() && lg.box == ssa::kNone && lg.nums.empty())
         return;
     const ssa::Block& tb = ssa_->blocks[to];
     const ssa::Bits live = liveBefore_;
@@ -742,6 +747,12 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
             loadValue(v, RAX);
             needInt(RAX, bad);
             ssaKnow(v, kVInt | kVNotCell);
+        }
+    for (std::uint32_t v : lg.nums)
+        if (!known(v, kVInt)) {
+            loadValue(v, RAX);
+            a_.cmp(RAX, RBP);
+            a_.jcc(CB, bad);  // below the first double: not a number (unboxed after the moves, `ssaLoadLoopCache`)
         }
     for (std::uint32_t v : lg.arrays)
         if (!known(v, kVArray)) {
@@ -819,6 +830,11 @@ void Baseline::ssaHoistedProp(const LoopGuards::Prop& p, Label& bad, bool checkS
         if (s.reg < 0 && s.slot >= 0)
             a_.movsdStore(slotOf(d), x);
     } else {
+        if (p.expect) {
+            a_.movImm(RCX, p.expect);
+            a_.cmp(RAX, RCX);
+            a_.jcc(CNE, bad);
+        }
         storeTagged(d, RAX);
     }
 }
@@ -857,6 +873,44 @@ bool Baseline::ssaPlainEdge(std::uint32_t from, std::uint32_t to) const
     return true;
 }
 
+/// Whether the way back to loop head `to` has a carried double (`LoopGuards::Prop::carry`) whose NaN may be any NaN: the
+/// read it stands for is taken as tame, so the way back makes it so.
+bool Baseline::ssaWildCarry(std::uint32_t to, const LoopGuards::Prop& c) const
+{
+    (void)to;
+    if (c.carry == ssa::kNone)
+        return false;
+    const std::uint32_t d = ssa_->defBase[c.at];
+    return hasLoc(d) && sval_[d].rep == kRepF64 && !tameIn(c.carry);
+}
+
+/// After the moves of a way back to `to`: a carried double that may be any NaN is made the canonical NaN where it is one,
+/// in the place the head reads it.
+void Baseline::ssaTameCarries(std::uint32_t to)
+{
+    for (const LoopGuards::Prop& c : loopGuards_[to].props) {
+        if (!ssaWildCarry(to, c))
+            continue;
+        const std::uint32_t d = ssa_->defBase[c.at];
+        Label ok;
+        if (sval_[d].slot >= 0) {  // (the slot is the place written, `ssaEdgeMoves`)
+            a_.movsdLoad(1, slotOf(d));
+            a_.ucomisd(1, 1);
+            a_.jcc(CNP, ok);
+            a_.movImm(RAX, kCanonicalNaN);
+            a_.mov(slotOf(d), RAX);
+            if (sval_[d].reg >= 0)
+                a_.movqToX(sval_[d].reg, RAX);
+        } else {
+            a_.ucomisd(sval_[d].reg, sval_[d].reg);
+            a_.jcc(CNP, ok);
+            a_.movImm(RAX, kCanonicalNaN);
+            a_.movqToX(sval_[d].reg, RAX);
+        }
+        a_.bind(ok);
+    }
+}
+
 /// A way back to a loop's head that moves nothing (the phis' values are where the head has them, and the frame is as the
 /// head takes it): one jump, when the place for the interrupt jump is at the head (`Asm::kPollAtHead`).
 bool Baseline::ssaPlainBackEdge(std::uint32_t from, std::uint32_t to) const
@@ -887,7 +941,7 @@ bool Baseline::ssaPlainBackEdge(std::uint32_t from, std::uint32_t to) const
             SVal d = sval_[ssa_->defBase[c.at]];
             if (d.slot >= 0)
                 d.reg = -1;
-            if (a.isConst || a.rep != d.rep || a.reg != d.reg || a.slot != d.slot)
+            if (a.isConst || a.rep != d.rep || a.reg != d.reg || a.slot != d.slot || ssaWildCarry(to, c))
                 return false;
         }
     return true;
@@ -1122,8 +1176,9 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h, bool stores) const
         switch (code_->code[i].opcode()) {
         case Op::GetProp:
         case Op::GetElem:
-            if (ssaColdRead(i))
+            if (ssaColdRead(i)) {
                 return false;  // (it may call a getter)
+            }
             break;
         case Op::Call: {
             // A string method done in place (`ssaCharCode`, `ssaStrTest`), or a Math function of numbers (`ssaMathCall`:
@@ -1235,6 +1290,7 @@ void Baseline::ssaEdge(std::uint32_t from, std::uint32_t to, bool last)
         if (!repair.empty())
             ssaSync(repair, tb.liveIn, std::vector<std::uint8_t>(nregs, 0));
         ssaEdgeMoves(from, to);
+        ssaTameCarries(to);
         a_.jmp(blockLabel_[to]);
     };
     if (ssaPollAtHead()) {
@@ -1473,6 +1529,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         }
         vDef_.assign(g.values.size(), 0);
         vTame_.assign(g.values.size(), 0);
+        numOn_.clear();
         typedKind_.assign(g.values.size(), 0xFF);
         for (std::uint32_t v = 0; v < g.values.size(); ++v)
             if (sval_[v].isConst) {
@@ -1671,6 +1728,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         if (b != 1 && !bl.loopHeader && edgeIn_[b].empty()) {
             // No way leads here (the block before left the code, or its test was known when its code was made): no code,
             // and nothing of it for the blocks it leads to.
+            if (b == cacheEnd_)
+                numOn_.clear();
             if (b == cacheEnd_ && !cacheSaved_.empty()) {
                 for (const auto& [v, r] : cacheSaved_)
                     sval_[v].reg = r;
@@ -1696,6 +1755,10 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 cacheSaved_.emplace_back(v, sval_[v].reg);
                 sval_[v].reg = std::int8_t(r);
             }
+            cacheEnd_ = loopLast_[b];
+        }
+        if (!ssaLoopNums_[b].empty()) {
+            numOn_ = ssaLoopNums_[b];
             cacheEnd_ = loopLast_[b];
         }
         epochSeen_ = false;
@@ -2044,6 +2107,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         if (!ended && !ssaFailed_)
             ssaEdge(b, bl.succs[0], true);
         ssaKeepsEnd();
+        if (b == cacheEnd_)
+            numOn_.clear();
         if (b == cacheEnd_ && !cacheSaved_.empty()) {
             for (const auto& [v, r] : cacheSaved_)
                 sval_[v].reg = r;
@@ -2272,8 +2337,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             ssaPromBoxLoad(bad);
         // The registers of the loop with a cache this head is in (its own, or one around it).
         for (std::uint32_t h = 1; h <= b; ++h)
-            if (!loopCache_[h].empty() && b <= loopLast_[h])
-                ssaLoadLoopCache(h);
+            if ((!loopCache_[h].empty() || !ssaLoopNums_[h].empty()) && b <= loopLast_[h])
+                ssaLoadLoopCache(h, &bad);
         a_.jmp(blockLabel_[b]);
         Label blamed;
         for (auto& [r, l] : blames) {
@@ -2930,6 +2995,7 @@ void Baseline::ssaResetFacts()
 {
     epochSeen_ = false;
     slotNum_.clear();
+    notSame_.clear();
     for (std::uint32_t v : touched_) {
         vKnown_[v] = vDef_[v];
         vShape_[v] = 0;
@@ -3044,7 +3110,7 @@ void Baseline::ssaDef(std::uint32_t i, std::uint8_t bits)
         } else {
             vDef_[v] = vKnown_[v] = kVNotCell;
             const int x = defF64Reg(i);
-            unboxDouble(x, RAX, RDX, &bad);
+            unboxDoubleInPlace(x, RAX, &bad);  // (the boxed value is not read again: the way out runs the load anew)
             ssaDefF64(i, x, true);
         }
         return;
@@ -3088,14 +3154,10 @@ void Baseline::ssaDefF64(std::uint32_t i, int x, bool tame)
     const std::uint32_t v = ssa_->defBase[i];
     name_[code_->code[i].a] = v;
     // (Tame on every way that makes the value, or not at all.)
-#if defined(__aarch64__)
     if (!tame)
         vTame_[v] = 2;
     else if (vTame_[v] == 0)
         vTame_[v] = 1;
-#else
-    (void)tame;  // (x86-64 makes a NaN of its own for an invalid operation, which is not the canonical one)
-#endif
     const SVal& s = sval_[v];
     if (s.reg >= 0) {
         if (s.reg != x)
@@ -3743,6 +3805,29 @@ void Baseline::ssaConstShape(std::uint32_t i, std::uint32_t v)
     ssaKnow(v, kVObj, constSiteShape_[i]);
 }
 
+/// Store `i` through value `v` may be into a slot a read made on the way into the loop stands for, of another value's
+/// object (`aliasChecks_`): when the two are one object, the code leaves here, before the store.
+void Baseline::ssaNotSame(std::uint32_t i, std::uint32_t v)
+{
+    for (const auto& [at, other] : aliasChecks_) {
+        if (at != i || other == v || std::find(notSame_.begin(), notSame_.end(), std::make_pair(v, other)) != notSame_.end())
+            continue;
+        Label& bad = ssaExit(i);
+        auto in = [&](std::uint32_t o, Reg tmp) {
+            const SVal& s = sval_[o];
+            if (!s.isConst && s.rep == kRepTagged && s.reg >= 0)
+                return Reg(s.reg);
+            loadValue(o, tmp);
+            return tmp;
+        };
+        const Reg a = in(v, RAX), b = in(other, RCX);
+        a_.cmp(a, b);
+        a_.jcc(CE, bad);
+        notSame_.emplace_back(v, other);
+    }
+    exitAt_ = -1;  // (the store's own way out is made as things are then)
+}
+
 bool Baseline::ssaGetProp(std::uint32_t i)
 {
     const Ins& in = code_->code[i];
@@ -3753,10 +3838,9 @@ bool Baseline::ssaGetProp(std::uint32_t i)
         vDef_[d] = vKnown_[d] = sval_[d].rep == kRepI32   ? std::uint8_t(kVInt | kVNotCell)
                                 : sval_[d].rep == kRepF64 ? std::uint8_t(kVNotCell)
                                                           : std::uint8_t(0);
-#if defined(__aarch64__)
+        // A number out of a slot is tame (`vTame_`); so is what a way back puts in its place (`ssaTameCarries`).
         if (sval_[d].rep == kRepF64 && vTame_[d] == 0)
-            vTame_[d] = 1;  // (a number out of a slot: its NaN is the canonical one, as `ssaDefF64` notes)
-#endif
+            vTame_[d] = 1;
         // A slot the loop stores too holds a number here: the one checked on the way in, or the one stored last round.
         if (slotCarried_[d])
             for (const LoopGuards& lg : loopGuards_)
@@ -4045,6 +4129,8 @@ bool Baseline::ssaPutProp(std::uint32_t i, const ssa::Bits& liveAfter)
     const InlineCache& ic = code_->caches[code_->code[i + 1].a];
     const std::uint32_t v = name_[in.a];
     ssaConstShape(i, v);
+    if (!aliasChecks_.empty())
+        ssaNotSame(i, v);
     // The shapes the site has stored under, and the slot of each.
     std::vector<std::pair<std::uint32_t, std::uint32_t>> es{{ic.shape, ic.index}};
     if (ic.pad)
@@ -5881,7 +5967,7 @@ void Baseline::ssaMathCall(std::uint32_t i, JSFunction* f)
     holdValue(toJSValue(f));
     Label& bad = ssaExit(i);
     const std::uint32_t vf = name_[in.b], va = name_[in.b + 2u], def = ssa_->defBase[i];
-    if (!(sval_[vf].isConst && sval_[vf].bits == toJSValue(f).bits)) {
+    if (!(sval_[vf].isConst && sval_[vf].bits == toJSValue(f).bits) && !(vf < hoistedIs_.size() && hoistedIs_[vf] == toJSValue(f).bits)) {
         loadValue(vf, RAX);
         a_.movImm(RCX, toJSValue(f).bits);
         a_.cmp(RAX, RCX);
@@ -5900,9 +5986,9 @@ void Baseline::ssaMathCall(std::uint32_t i, JSFunction* f)
             ssaDef(i, kVInt | kVNotCell);
         }
     };
-    auto defDouble = [&]() {  // in xmm0
+    auto defDouble = [&](bool tame = false) {  // in xmm0
         if (sval_[def].rep == kRepF64) {
-            ssaDefF64(i, 0);
+            ssaDefF64(i, 0, tame);
         } else if (sval_[def].rep == kRepI32) {
             exactInt32(RAX, 0, bad);
             ssaDefI32(i);
@@ -5973,10 +6059,19 @@ void Baseline::ssaMathCall(std::uint32_t i, JSFunction* f)
         case MathOp::Trunc: a_.truncsd(0, x); break;
         case MathOp::Round: a_.roundsd(0, x); break;
         case MathOp::Abs: a_.abssd(0, x); break;
-        case MathOp::Sqrt: a_.sqrtsd(0, x); break;
+        case MathOp::Sqrt:
+            if (hasAvx() && sval_[def].rep == kRepF64 && sval_[def].reg >= 0) {
+                // Into the result's own register, the argument as the merged operand (no wait on what the register held).
+                a_.vsd(0x51, sval_[def].reg, x, x);
+                ssaDefF64(i, sval_[def].reg, tameIn(va));
+                return;
+            }
+            a_.sqrtsd(0, x);
+            break;
         default: a_.cvtsd2ss(0, x); a_.cvtss2sd(0, 0); break;
         }
-        defDouble();
+        // (Each hands a NaN on as it came, the sign aside, or makes the processor's own.)
+        defDouble(tameIn(va));
         return;
     }
     // The C function of its data, the live registers saved.
@@ -8310,12 +8405,42 @@ bool Baseline::ssaArithF64(std::uint32_t i)
         a_.movImm(RDX, std::uint64_t(1) << 63);
         a_.movqToX(x, RDX);
         a_.xorps(x, 1);
-        ssaDefF64(i, x);
+        ssaDefF64(i, x, kTameEitherSign && tameIn(name_[in.b]));
         return true;
     }
     // In the result's own register when it has one that is not the second operand's; the second operand where it is.
     const std::uint32_t def = ssa_->defBase[i];
     const std::uint32_t vb = rr ? name_[in.c] : ssa::kNone;
+    if (hasAvx()) {
+        // Three operands: `d = a op b` in one instruction, each operand in the register it is in (a boxed number the
+        // loop keeps unboxed, `ssaLoopNums_`, in that one) and the result in its own.
+        auto regOf = [&](std::uint32_t v) {
+            if (v == ssa::kNone || sval_[v].isConst)
+                return -1;
+            return sval_[v].rep == kRepF64 ? int(sval_[v].reg) : sval_[v].rep == kRepTagged ? numRegOf(v) : -1;
+        };
+        const std::uint32_t va = name_[in.b];
+        const bool tame = tameIn(va) && tameIn(vb);
+        int ra = regOf(va), rb = rr ? regOf(vb) : -1;
+        if (rb < 0) {
+            if (rr) {
+                loadF64(vb, 1, &bad);
+            } else {
+                a_.movImm(RDX, std::uint32_t(std::int32_t(std::int16_t(in.c))));
+                a_.cvtsi2sd32(1, RDX);
+            }
+            rb = 1;
+        }
+        if (ra < 0) {
+            loadF64(va, 0, &bad);
+            ra = 0;
+        }
+        const int xd = sval_[def].rep == kRepF64 && sval_[def].reg >= 0 ? sval_[def].reg : 0;
+        a_.vsd(op == Op::Add || op == Op::AddI ? 0x58 : op == Op::Sub || op == Op::SubI ? 0x5C : op == Op::Mul || op == Op::MulI ? 0x59 : 0x5E,
+               xd, ra, rb);
+        ssaDefF64(i, xd, tame);
+        return true;
+    }
     const bool inReg = rr && !sval_[vb].isConst && sval_[vb].rep == kRepF64 && sval_[vb].reg >= 0;
     int y = inReg ? sval_[vb].reg : 1;
     int x = sval_[def].reg >= 0 && sval_[def].rep == kRepF64 && sval_[def].reg != y ? sval_[def].reg : 0;
@@ -8336,9 +8461,8 @@ bool Baseline::ssaArithF64(std::uint32_t i)
     }
     if (rr && !inReg)
         loadF64(vb, 1, &bad);
-    // A sum, difference, product or quotient of tame doubles is tame: an operand that is a NaN is the canonical one
-    // and comes out as it went in, and an invalid operation makes the processor's own NaN, which on arm64 is the
-    // canonical one.
+    // A sum, difference, product or quotient of tame doubles is tame: an operand that is a NaN comes out as it went
+    // in, and an invalid operation makes the processor's own NaN (on arm64 the canonical one).
     const bool tame = tameIn(name_[in.b]) && tameIn(vb);
     loadF64(name_[in.b], x, &bad);
     if (!rr) {
@@ -9642,6 +9766,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
     // read once on the way in (the outermost such loop), its value alive in all of the loop.
     ssaHoisted_.assign(n_, 0);
     slotCarried_.assign(nv, 0);
+    hoistedIs_.assign(nv, 0);
+    aliasChecks_.clear();
     constSiteRep_.assign(n_, ssa::kNone);
     constSiteShape_.assign(n_, 0);
     constRep_.assign(nv, ssa::kNone);
@@ -9654,6 +9780,32 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         const ssa::Block& hb = g.blocks[h];
         if (!hb.reached || !hb.loopHeader || !guarded(h))
             continue;
+        // Boxed values in registers the loop does not write that a sum, difference, product or quotient made as a double
+        // reads (`LoopGuards::nums`; those that get no register are dropped where the registers are given).
+        for (std::uint32_t i = hb.start; i < hb.loopEnd; i = opt::nextOf(*code_, i)) {
+            const Ins& in = code_->code[i];
+            const Op op = in.opcode();
+            const bool rr = op == Op::Add || op == Op::Sub || op == Op::Mul || op == Op::Div;
+            if (!rr && op != Op::AddI && op != Op::SubI && op != Op::MulI)
+                continue;
+            if (const std::uint32_t d = g.defBase[i]; d == ssa::kNone || sval_[d].isConst || sval_[d].rep != kRepF64)
+                continue;
+            for (unsigned r : {unsigned(in.b), rr ? unsigned(in.c) : unsigned(in.b)}) {
+                // (Through the copies the loop makes of it: the value of a register the loop does not write.)
+                const std::uint32_t v = r < code_->nregs ? ssaValueBefore(i, r) : ssa::kNone;
+                bool kept = false;
+                for (unsigned q = 0; q < code_->nregs && v != ssa::kNone && !kept; ++q)
+                    kept = hb.nameIn[q] == v && !ssa::bitTest(g.loopWrites[h], q);
+                if (!kept)
+                    continue;
+                LoopGuards& lg = loopGuards_[h];
+                if (v == ssa::kNone || sval_[v].isConst || sval_[v].rep != kRepTagged ||
+                    std::find(lg.nums.begin(), lg.nums.end(), v) != lg.nums.end() ||
+                    std::find(lg.intParams.begin(), lg.intParams.end(), v) != lg.intParams.end())
+                    continue;
+                lg.nums.push_back(v);
+            }
+        }
         // Prototype getters run in place whose receiver the loop does not replace: in a loop that changes no shape, each is
         // tested once on the way in, and the way its test fails (the read the long way) is not run in the loop: the scans
         // of the loop below pass over it (`LoopGuards::miss`). A site an enclosing loop tests is passed over the same way.
@@ -9774,14 +9926,23 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         // around the loop for read `i` of object `v` (`LoopGuards::Prop::carry`): read and store are in the head block
         // (run once a round, the read first), the store is of the same object, both values are numbers of one
         // representation, and no loop is inside (a way in there would read the slot after the store).
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> carryAlias;  // (store, the read's object): `aliasChecks_`
+        std::vector<std::uint32_t> guardedObjs;
         auto carriedBy = [&](std::uint32_t i, std::uint32_t v, std::uint32_t shape, std::uint32_t index) {
             const std::uint32_t d = g.defBase[i];
-            if (d == ssa::kNone || sval_[d].isConst || sval_[d].rep == kRepTagged || i >= g.blockOf.size() || g.blockOf[i] != h)
+            if (d == ssa::kNone || sval_[d].isConst)
                 return ssa::kNone;
+            bool inner = false;
             for (std::uint32_t b = h + 1; b < nb && g.blocks[b].start < hb.loopEnd; ++b)
-                if (g.blocks[b].reached && g.blocks[b].loopHeader)
-                    return ssa::kNone;
+                inner = inner || (g.blocks[b].reached && g.blocks[b].loopHeader);
+            const bool canCarry = sval_[d].rep != kRepTagged && i < g.blockOf.size() && g.blockOf[i] == h && !inner;
+            auto same = [&](std::uint32_t o) {
+                return o == v || (o != ssa::kNone && sval_[o].isConst && sval_[v].isConst && sval_[o].bits == sval_[v].bits);
+            };
+            // The one store through this object; the stores through other values (which may be this object: each checks
+            // that it is not, `aliasChecks_`).
             std::uint32_t at = ssa::kNone;
+            std::vector<std::uint32_t> others;
             for (std::uint32_t j = hb.start; j < hb.loopEnd; j = ssaLoopNext(h, j)) {
                 if (code_->code[j].opcode() != Op::PutProp)
                     continue;
@@ -9790,18 +9951,30 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                     return ssa::kNone;
                 if (ic.shape != shape || ic.index != index)
                     continue;
-                if (at != ssa::kNone)
+                const std::uint32_t o = ssaValueBefore(j, code_->code[j].a);
+                if (o == ssa::kNone)
+                    return ssa::kNone;
+                if (!same(o)) {
+                    if (sval_[o].isConst && sval_[v].isConst)
+                        continue;  // (two constants: two objects)
+                    others.push_back(j);
+                    continue;
+                }
+                if (at != ssa::kNone || !canCarry)
                     return ssa::kNone;
                 at = j;
             }
-            if (at == ssa::kNone || at < i || at >= g.blockOf.size() || g.blockOf[at] != h)
-                return ssa::kNone;
-            if (const std::uint32_t o = ssaValueBefore(at, code_->code[at].a);
-                o != v && !(o != ssa::kNone && sval_[o].isConst && sval_[v].isConst && sval_[o].bits == sval_[v].bits))
-                return ssa::kNone;
-            const std::uint32_t w = ssaValueBefore(at, code_->code[at].c);
-            if (w == ssa::kNone || w == d || sval_[w].isConst || sval_[w].rep != sval_[d].rep)
-                return ssa::kNone;
+            std::uint32_t w = d;  // (no store through this object: the slot holds what it held, when no other store is it)
+            if (at != ssa::kNone) {
+                if (at < i || at >= g.blockOf.size() || g.blockOf[at] != h)
+                    return ssa::kNone;
+                w = ssaValueBefore(at, code_->code[at].c);
+                if (w == ssa::kNone || w == d || sval_[w].isConst || sval_[w].rep != sval_[d].rep)
+                    return ssa::kNone;
+            }
+            for (std::uint32_t j : others)
+                if (std::find(carryAlias.begin(), carryAlias.end(), std::make_pair(j, v)) == carryAlias.end())
+                    carryAlias.emplace_back(j, v);
             return w;
         };
         for (std::uint32_t i = hb.start; i < hb.loopEnd; i = ssaLoopNext(h, i)) {
@@ -9841,8 +10014,10 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             if (shape && !es[0].holder && !es[0].watched && !es[0].validity && !written)
                 props.push_back({i, v, shape, es[0].index});
             else if (shape && !es[0].holder && !es[0].watched && !es[0].validity)
-                if (const std::uint32_t w = carriedBy(i, v, shape, es[0].index); w != ssa::kNone)
-                    props.push_back({i, v, shape, es[0].index, w});
+                if (const std::uint32_t w = carriedBy(i, v, shape, es[0].index); w != ssa::kNone) {
+                    props.push_back({i, v, shape, es[0].index, w == g.defBase[i] ? ssa::kNone : w});
+                    guardedObjs.push_back(v);
+                }
         }
         for (const auto& s : shapes)
             if (s.second)
@@ -9894,6 +10069,27 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 last[d] = std::max(last[d], blockPos[lastB].second);
             }
         }
+        // A read taken that is the callee of a Math call made in place: compared with that function on the way in.
+        for (std::uint32_t j = hb.start; j < hb.loopEnd; j = ssaLoopNext(h, j)) {
+            if (code_->code[j].opcode() != Op::Call || !mathOf_[j])
+                continue;
+            const std::uint32_t vf = ssaValueBefore(j, code_->code[j].b);
+            const std::uint64_t bits = toJSValue(mathOf_[j]).bits;
+            for (LoopGuards::Prop& p : loopGuards_[h].props)
+                if (g.defBase[p.at] == vf && p.carry == ssa::kNone && sval_[vf].rep == kRepTagged && (p.expect == 0 || p.expect == bits) &&
+                    (hoistedIs_[vf] == 0 || hoistedIs_[vf] == bits)) {
+                    p.expect = bits;
+                    hoistedIs_[vf] = bits;
+                }
+        }
+        // The stores that may be into a slot read on the way in through another value check that they are not: for the
+        // objects with such a read that was taken.
+        for (const auto& [j, v] : carryAlias)
+            for (const LoopGuards::Prop& p : loopGuards_[h].props)
+                if (p.obj == v && std::find(guardedObjs.begin(), guardedObjs.end(), v) != guardedObjs.end()) {
+                    aliasChecks_.emplace_back(j, v);
+                    break;
+                }
         // A `new` made in place of a constant constructor: its tests are made on the way in (nothing in the loop changes a
         // shape, a slot or a box).
         for (std::uint32_t j = hb.start; strict && j < hb.loopEnd; j = ssaLoopNext(h, j)) {
@@ -10274,6 +10470,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
     // Loops that clobber no register: values from before them that live in slots, read inside, get a register for the
     // loop, loaded where it is entered (values never change, so the slot stays right and nothing is written back).
     loopCache_.assign(nb, {});
+    ssaLoopNums_.assign(nb, {});
     loopLast_.assign(nb, 0);
     std::int32_t cachedUntil = -1;
     for (std::uint32_t h = 1; h < nb && !noRegs; ++h) {
@@ -10331,10 +10528,20 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             loopCache_[h].emplace_back(v, pool.back());
             pool.pop_back();
         }
-        if (!loopCache_[h].empty()) {
+        for (std::uint32_t v : loopGuards_[h].nums)
+            if (!freeX.empty() && hasLoc(v) && first[v] < from && last[v] >= from) {
+                ssaLoopNums_[h].emplace_back(v, freeX.back());
+                freeX.pop_back();
+            }
+        if (!loopCache_[h].empty() || !ssaLoopNums_[h].empty()) {
             loopLast_[h] = lastB;
             cachedUntil = to;
         }
+    }
+    for (std::uint32_t h = 1; h < nb; ++h) {
+        loopGuards_[h].nums.clear();  // (checked only when unboxed)
+        for (const auto& [v, x] : ssaLoopNums_[h])
+            loopGuards_[h].nums.push_back(v);
     }
     keeps_.clear();
     blockEnd_.assign(nb, 0);
@@ -10368,6 +10575,9 @@ void Baseline::ssaPlanKeeps(const ssa::Graph& g, const std::vector<std::int32_t>
             busy[std::size_t((sval_[v].rep == kRepF64 ? 32 : 0) + r)].push_back(range);
             cachedAt[v].push_back(range);
         }
+    for (std::uint32_t h = 1; h < nb; ++h)
+        for (const auto& [v, x] : ssaLoopNums_[h])
+            busy[std::size_t(32 + x)].emplace_back(blockPos[h].first, blockPos[loopLast_[h]].second);
     for (auto& b : busy)
         std::sort(b.begin(), b.end());
     // Reads, with those of the phis a block's way out writes; each block's loops (its weight).
@@ -10585,13 +10795,22 @@ void Baseline::ssaKeepsEnd()
 }
 
 /// Load the registers loop `h` keeps values in from their slots (on a way into it from outside).
-void Baseline::ssaLoadLoopCache(std::uint32_t h)
+void Baseline::ssaLoadLoopCache(std::uint32_t h, Label* bad)
 {
     for (const auto& [v, r] : loopCache_[h]) {
         if (sval_[v].rep == kRepF64)
             a_.movsdLoad(r, mem(RSP, moveRoom_ + 8 + 8 * sval_[v].slot));
         else
             a_.mov(Reg(r), mem(RSP, moveRoom_ + 8 + 8 * sval_[v].slot));
+    }
+    // The boxed numbers the loop reads as doubles (`LoopGuards::nums`), from where each lives outside the loop. `bad`: not
+    // checked yet to be numbers (a way in that did not pass the loop's own checks).
+    for (const auto& [v, x] : ssaLoopNums_[h]) {
+        if (sval_[v].slot >= 0)
+            a_.mov(RAX, mem(RSP, moveRoom_ + 8 + 8 * sval_[v].slot));
+        else
+            a_.mov(RAX, Reg(sval_[v].reg));
+        unboxDouble(x, RAX, RDX, bad);
     }
 }
 
@@ -10614,6 +10833,9 @@ std::vector<int> Baseline::ssaLiveRegs() const
             out.push_back(sval_[v].rep == kRepF64 ? 100 + sval_[v].reg : sval_[v].reg);
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
+    for (const auto& [v, x] : numOn_)
+        if (std::find(out.begin(), out.end(), 100 + x) == out.end())
+            out.push_back(100 + x);
     return out;
 }
 

@@ -673,3 +673,6 @@ S("function run() { const i8 = [1, 2, 3], d = [1.5, 2.5], m = ['a', 1, {}.x, nul
 // A loop's shape check on the way in is not known on the other way out of the test before the loop: an object of another
 // shape that skips the loop is read (and stored into) by its own shape after it.
 S("function f(o, n) { var i = 0, s = 0; while (i < n) { s += o.x; i++; } return s + o.x; } function g(o, n) { for (var i = 0; i < n; i++) o.x = o.x + 1; o.x = o.x + 5; return o.x; } function h(o, n, c) { var s = 0; if (c) for (var i = 0; i < n; i++) s += o.x; else s = o.x * 2; return s + o.x; } function run() { var t = 0; for (var r = 0; r < 3000; r++) { var a = { x: 1, p: 0 }, b = { y: 100, x: 2 }, c = { z: 7, y: 9, x: 3 }; t += f(a, 10) + g(a, 4) + h(a, 3, true); if (r % 7 == 0) t += f(b, 0) + g(b, 0) + h(b, 0, true) + h(c, 2, false) + b.y; if (r % 11 == 0) t += f(c, 0) + g(c, 0) + c.z + c.y; } return t; } run() + run()")
+// A global written in the code that read it as a constant: the read after the store leaves before it (arm64: two checks
+// of the epoch at one instruction, where the first made no code, keep the first's way out).
+S("var out = []; for (var r = 0; r < 6; r++) { var s = 0; for (var i = 0; i < 2048; i++) s += i & 1; var big = { x: 0 }; big.x = r + 10; var old = big; big = [r]; big[0] = r + 20; out.push(old.x + ':' + big[0] + ':' + r); } out.join(' ')")

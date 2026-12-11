@@ -2536,7 +2536,11 @@ void Baseline::ssaEpochCheck(std::uint32_t i)
 void Baseline::ssaEpochSite(Label& bad)
 {
     if (Asm::kPatches) {
-        epochSites_.emplace_back(a_.here(), &bad);
+        // The instruction that comes next is written over with the jump out. When it is a check's already (the check
+        // before made no code: a global read as a constant), that way out stays: it resumes before what was read then,
+        // and a jump to this one would resume after it with the constant that no longer holds.
+        if (epochSites_.empty() || epochSites_.back().first != a_.here())
+            epochSites_.emplace_back(a_.here(), &bad);
         return;
     }
     a_.cmpI32(mem(R12, kVmGlobalEpoch), std::int32_t(vm_.globalEpoch));

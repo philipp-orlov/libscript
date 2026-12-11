@@ -1466,23 +1466,27 @@ void JSArray::resize(VM& vm, std::uint32_t newLength)
     const std::uint32_t old = length;
     length = newLength;
     if (!boxed()) {
-        shrinkIfIdle(vm);
+        shrinkIfIdle(vm, old);
         return;
     }
     if (packed > newLength)
         packed = newLength;
     for (std::uint32_t i = newLength; i < old; ++i)
         release(store[i]);
-    shrinkIfIdle(vm);
+    shrinkIfIdle(vm, old);
 }
 
-void JSArray::shrinkIfIdle(VM& vm) noexcept
+void JSArray::shrinkIfIdle(VM& vm, std::uint32_t used) noexcept
 {
-    // A quarter or less in use of a buffer of 64 slots or more (a burst that is over): twice what is held. A quarter, not a
-    // half, so that `push` and `pop` around one size do not move the elements back and forth.
-    if (!ownsElems() || capacity < 64 || std::uint64_t(length) * 4 > capacity || front())
+    // A quarter or less in use of a buffer of 64 slots or more (a burst that is over): twice what was held. A quarter, not
+    // a half, so that `push` and `pop` around one size do not move the elements back and forth. What was held, not what
+    // is left: a buffer freed at each clear and grown again by doubling leaves its steps between the objects made
+    // meanwhile, and the heap grows round after round.
+    if (used < length)
+        used = length;
+    if (!ownsElems() || capacity < 64 || std::uint64_t(used) * 4 > capacity || front())
         return;
-    const std::uint32_t slots = length * 2 > kSmall ? length * 2 : kSmall;
+    const std::uint32_t slots = used * 2 > kSmall ? used * 2 : kSmall;
     JSValue* fresh;
     try {
         fresh = static_cast<JSValue*>(vm.allocPayload(8u * (std::size_t(slots) + 1)));
@@ -1557,9 +1561,10 @@ void JSArray::removeRange(VM& vm, std::uint32_t from, std::uint32_t count)
         count = length - from;
     if (!count)
         return;
+    const std::uint32_t old = length;
     if (!boxed()) {
         closeGap(vm, from, count);
-        shrinkIfIdle(vm);
+        shrinkIfIdle(vm, old);
         return;
     }
     // Keep the removed ones aside while the gap closes, so a destructor sees a consistent array.
@@ -1579,7 +1584,7 @@ void JSArray::removeRange(VM& vm, std::uint32_t from, std::uint32_t count)
         packed = packed >= from + count ? packed - count : from;
     for (std::uint32_t i = 0; i < count; ++i)
         release(removed[i]);
-    shrinkIfIdle(vm);
+    shrinkIfIdle(vm, old);
 }
 
 void JSArray::insertGap(VM& vm, std::uint32_t at, std::uint32_t count)

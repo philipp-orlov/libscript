@@ -300,7 +300,11 @@ struct JSArray : JSObject
     /// Length to `newLength`: holes when longer, elements released when shorter.
     void resize(VM& vm, std::uint32_t newLength);
     /// A buffer of which a quarter or less is in use goes back to twice what it holds.
-    void shrinkIfIdle(VM& vm) noexcept;
+    void shrinkIfIdle(VM& vm) noexcept { shrinkIfIdle(vm, length); }
+    /// The same for a buffer that held `used` elements until now (a cut): sized for those, as the next fill is likely to be
+    /// as long as the last. A program that fills and clears one array keeps its buffer; one burst is given back at the
+    /// first cut that follows a short fill.
+    void shrinkIfIdle(VM& vm, std::uint32_t used) noexcept;
     /// Shorter, to `newLength`, and the room behind it given back when it is more than the elements left.
     void cutTo(VM& vm, std::uint32_t newLength);
     /// Remove `count` elements from `from`, closing the gap; they are released.

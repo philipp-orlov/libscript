@@ -302,6 +302,28 @@ TEST(burstArrayGivesBack)
     }
 }
 
+TEST(anArrayFilledAndClearedKeepsItsBuffer)
+{
+    // A queue filled and cleared round after round keeps the buffer of the last round (no free and no growth by doubling
+    // each time); the first clear after a short round gives it back.
+    Context ctx(vmOptions());
+    Value fn = ctx.eval("(function (n, how) { var a = globalThis.Q || (globalThis.Q = []); for (var i = 0; i < n; i++) a.push(i);"
+                        " if (how) a.length = 0; else a.splice(1, a.length - 1); return a.length; })",
+                        "<queue>", Language::JavaScript);
+    auto inUse = [&] { return ctx.stats().heapBytes; };
+    for (int how = 0; how < 2; ++how) {
+        (void)fn.call({Value(500000.0), Value(double(how))});
+        const std::uint64_t held = inUse();
+        CHECK(held >= (4u << 20));  // (500000 slots of eight bytes, kept)
+        for (int i = 0; i < 4; ++i) {
+            (void)fn.call({Value(400000.0), Value(double(how))});
+            CHECK_EQ(inUse(), held);
+        }
+        (void)fn.call({Value(10.0), Value(double(how))});
+        CHECK(inUse() < (1u << 20));
+    }
+}
+
 #endif
 
 #if SCRIPT_LANG_JAVASCRIPT && SCRIPT_VM

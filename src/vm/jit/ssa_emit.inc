@@ -1145,8 +1145,11 @@ void Baseline::ssaEdge(std::uint32_t from, std::uint32_t to, bool last)
     const ssa::Block& tb = ssa_->blocks[to];
     const unsigned nregs = code_->nregs;
     if (to > from) {
-        // What the loop's checks prove holds on this edge only: code emitted after it may be on another way.
+        // What the loop's checks prove holds on this edge only: code emitted after it may be on another way. (The shapes
+        // too: the other way out of a test before the loop, taken by an object the loop never sees, has checked none,
+        // and a read after the loop would take the slot of the loop's shape from it.)
         const std::vector<std::uint8_t> known = tb.loopHeader ? vKnown_ : std::vector<std::uint8_t>{};
+        const std::vector<std::uint32_t> shapes = tb.loopHeader ? vShape_ : std::vector<std::uint32_t>{};
         if (tb.loopHeader)
             ssaLoopGuards(from, to);
         // A phi that takes an object never made (out of a loop whose head is a phi of such): made here, into the slot of
@@ -1175,8 +1178,10 @@ void Baseline::ssaEdge(std::uint32_t from, std::uint32_t to, bool last)
             }
         ssaLoadLoopCache(to);
         edgeIn_[to].push_back(EdgeState{frame_, ssaFacts()});
-        if (tb.loopHeader)
+        if (tb.loopHeader) {
             vKnown_ = known;
+            vShape_ = shapes;
+        }
         if (!last || !ssaNextBlock(from, to))
             a_.jmp(blockLabel_[to]);
         return;

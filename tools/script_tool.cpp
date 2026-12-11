@@ -43,7 +43,7 @@ void usage()
     std::puts("       libscript [options] -e <source>");
     std::puts("       libscript --lang <l>            a REPL for a dynamic language (Ctrl-D to leave)");
     std::puts("");
-    std::puts("  --lang <cs|ts|js|py|c|cpp>  the language, when the file name does not say");
+    std::puts("  --lang <cs|ts|js|py|c|cpp|lua>  the language, when the file name does not say");
     std::puts("  -e <source>        run the source given on the command line");
     std::puts("  --check            compile and report diagnostics, run nothing");
     std::puts("  -c <out.sxa>       compile a C#, C or C++ program to an assembly image");

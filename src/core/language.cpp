@@ -45,6 +45,11 @@ namespace typed {
 const LanguageInfo& cppLanguage() noexcept;
 }
 #endif
+#if SCRIPT_LANG_LUA
+namespace dyn {
+const LanguageInfo& luaLanguage() noexcept;
+}
+#endif
 
 const std::vector<const LanguageInfo*>& languageTable() noexcept
 {
@@ -67,6 +72,9 @@ const std::vector<const LanguageInfo*>& languageTable() noexcept
 #if SCRIPT_LANG_CPP
         &typed::cppLanguage(),
 #endif
+#if SCRIPT_LANG_LUA
+        &dyn::luaLanguage(),
+#endif
     };
     return table;
 }
@@ -86,6 +94,11 @@ namespace vm {
 const LanguageInfo& pythonLanguage() noexcept;
 }
 #endif
+#if SCRIPT_VM && SCRIPT_VM_LANG_LUA
+namespace vm {
+const LanguageInfo& luaLanguage() noexcept;
+}
+#endif
 
 const LanguageInfo* languageInfoFor(const ContextImpl& rt, Language id) noexcept
 {
@@ -101,6 +114,10 @@ const LanguageInfo* languageInfoFor(const ContextImpl& rt, Language id) noexcept
 #if SCRIPT_VM && SCRIPT_VM_LANG_PYTHON
         if (id == Language::Python)
             return &vm::pythonLanguage();
+#endif
+#if SCRIPT_VM && SCRIPT_VM_LANG_LUA
+        if (id == Language::Lua)
+            return &vm::luaLanguage();
 #endif
         // Asked for the new core, and this language is not on it: a refusal, never a silent run on the other core.
         return languageInfo(id) && languageInfo(id)->engine == EngineKind::Dynamic ? nullptr : languageInfo(id);
@@ -148,6 +165,7 @@ constexpr KnownExtension kExtensions[] = {
     {".hpp", Language::Cpp},
     {".hh", Language::Cpp},
     {".hxx", Language::Cpp},
+    {".lua", Language::Lua},
 };
 
 bool equalsIgnoringCase(std::string_view a, std::string_view b) noexcept
@@ -175,6 +193,7 @@ const char* toString(Language language) noexcept
         case Language::Python: return "python";
         case Language::C: return "c";
         case Language::Cpp: return "cpp";
+        case Language::Lua: return "lua";
     }
     return "?";
 }
@@ -198,6 +217,8 @@ Language languageNamed(std::string_view name) noexcept
         equalsIgnoringCase(name, "cxx") || equalsIgnoringCase(name, "cc") ||
         equalsIgnoringCase(name, "hpp") || equalsIgnoringCase(name, "hh"))
         return Language::Cpp;
+    if (equalsIgnoringCase(name, "lua"))
+        return Language::Lua;
     return Language::Auto;
 }
 

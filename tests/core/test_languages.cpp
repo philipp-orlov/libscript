@@ -18,13 +18,14 @@ TEST(configHeaderMatchesTheTable)
     CHECK_EQ(script::supported(Language::Python), bool(SCRIPT_LANG_PYTHON));
     CHECK_EQ(script::supported(Language::C), bool(SCRIPT_LANG_C));
     CHECK_EQ(script::supported(Language::Cpp), bool(SCRIPT_LANG_CPP));
+    CHECK_EQ(script::supported(Language::Lua), bool(SCRIPT_LANG_LUA));
     CHECK(!script::supported(Language::Auto));
     const auto& all = script::supportedLanguages();
     CHECK(!all.empty());
     CHECK_EQ(all.size(), std::size_t(SCRIPT_LANG_CSHARP + SCRIPT_LANG_TYPESCRIPT +
                                      SCRIPT_LANG_JAVASCRIPT + SCRIPT_LANG_PYTHON +
-                                     SCRIPT_LANG_C + SCRIPT_LANG_CPP));
-    // Preference order is fixed: C#, TypeScript, JavaScript, Python, C, C++.
+                                     SCRIPT_LANG_C + SCRIPT_LANG_CPP + SCRIPT_LANG_LUA));
+    // Preference order is fixed: C#, TypeScript, JavaScript, Python, C, C++, Lua.
     CHECK(std::is_sorted(all.begin(), all.end()));
 }
 
@@ -36,6 +37,7 @@ TEST(namesAndExtensions)
     CHECK_EQ(std::string(script::toString(Language::Python)), std::string("python"));
     CHECK_EQ(std::string(script::toString(Language::C)), std::string("c"));
     CHECK_EQ(std::string(script::toString(Language::Cpp)), std::string("cpp"));
+    CHECK_EQ(std::string(script::toString(Language::Lua)), std::string("lua"));
     CHECK(script::languageNamed("cs") == Language::CSharp);
     CHECK(script::languageNamed("C#") == Language::CSharp);
     CHECK(script::languageNamed("TypeScript") == Language::TypeScript);
@@ -45,6 +47,7 @@ TEST(namesAndExtensions)
     CHECK(script::languageNamed("c") == Language::C);
     CHECK(script::languageNamed("cpp") == Language::Cpp);
     CHECK(script::languageNamed("C++") == Language::Cpp);
+    CHECK(script::languageNamed("Lua") == Language::Lua);
     CHECK(script::languageNamed("rust") == Language::Auto);
     CHECK(script::languageOfFile("dir/prog.cs") == Language::CSharp);
     CHECK(script::languageOfFile("a.b.TS") == Language::TypeScript);
@@ -56,6 +59,7 @@ TEST(namesAndExtensions)
     CHECK(script::languageOfFile("main.cpp") == Language::Cpp);
     CHECK(script::languageOfFile("lib.hpp") == Language::Cpp);
     CHECK(script::languageOfFile("a.CC") == Language::Cpp);
+    CHECK(script::languageOfFile("init.lua") == Language::Lua);
     CHECK(script::languageOfFile("x.rs") == Language::Auto);
 }
 
@@ -63,7 +67,7 @@ TEST(missingLanguageIsReportedNotGuessed)
 {
     script::Context ctx;
     for (Language language : {Language::CSharp, Language::TypeScript, Language::JavaScript,
-                              Language::Python, Language::C, Language::Cpp}) {
+                              Language::Python, Language::C, Language::Cpp, Language::Lua}) {
         if (script::supported(language))
             continue;
         CHECK_THROWS(ctx.eval("1", "<eval>", language), script::ErrorCode::NotSupported);
@@ -82,6 +86,7 @@ TEST(everySupportedLanguageEvaluatesInOneContext)
             case Language::Python: v = ctx.eval("6 * 7", "<eval>", language); break;
             case Language::C: v = ctx.eval("int main() { return 6 * 7; }", "<eval>", language); break;
             case Language::Cpp: v = ctx.eval("int main() { auto n = 6; return n * 7; }", "<eval>", language); break;
+            case Language::Lua: v = ctx.eval("local n = 6 return n * 7", "<eval>", language); break;
             default: break;
         }
         CHECK_EQ(v.toInt(), 42);
@@ -103,6 +108,8 @@ TEST(extensionPicksTheFrontEnd)
         CHECK_EQ(ctx.eval("int main() { return 1 + 1; }", "sum.c").toInt(), 2);
     if (script::supported(Language::Cpp))
         CHECK_EQ(ctx.eval("int main() { bool b = true; return b + 1; }", "sum.cpp").toInt(), 2);
+    if (script::supported(Language::Lua))
+        CHECK_EQ(ctx.eval("return 1 + 1", "sum.lua").toInt(), 2);
 }
 
 TEST(defaultLanguageOptionAppliesWithoutExtension)

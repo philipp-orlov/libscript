@@ -26,11 +26,12 @@ enum class Language : std::uint8_t
     Python,
     C,
     Cpp,
+    Lua,
 };
 
-/// "csharp", "typescript", "javascript", "python", "c", "cpp"; "auto" for `Auto`.
+/// "csharp", "typescript", "javascript", "python", "c", "cpp", "lua"; "auto" for `Auto`.
 const char* toString(Language) noexcept;
-/// The language a name such as "csharp", "cs", "ts", ".js", "py", "c" or "c++" stands for, or `Auto`.
+/// The language a name such as "csharp", "cs", "ts", ".js", "py", "c", "c++" or "lua" stands for, or `Auto`.
 Language languageNamed(std::string_view name) noexcept;
 /// The language a source file's extension implies, or `Auto` when none does.
 /// Knows every extension the library defines, present in this build or not.

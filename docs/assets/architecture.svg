@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" width="960" height="420" role="img" aria-label="Architecture: your C++ application calls a typed bytecode VM with a JIT, running C#, C and C++, and a dynamic bytecode VM, running TypeScript, JavaScript and Python. Both share one heap built on libcore.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" width="960" height="420" role="img" aria-label="Architecture: your C++ application calls a typed bytecode VM with a JIT, running C#, C and C++, and a dynamic bytecode VM, running TypeScript, JavaScript, Python and Lua. Both share one heap built on libcore.">
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0b1026"/>
@@ -45,10 +45,11 @@
     <rect x="490" y="148" width="430" height="124" rx="14" fill="#ffffff" fill-opacity="0.07" stroke="#818cf8" stroke-opacity="0.6" stroke-width="1.5"/>
     <text x="705" y="178" font-size="20" font-weight="700" fill="#f1f5f9">Dynamic bytecode VM</text>
     <text x="705" y="201" font-size="15" fill="#94a3b8">prototypes and closures</text>
-    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" font-weight="600" fill="#0b1026">
-      <rect x="513" y="222" width="130" height="34" rx="17" fill="#93c5fd"/><text x="578" y="245">TypeScript</text>
-      <rect x="655" y="222" width="130" height="34" rx="17" fill="#fde68a"/><text x="720" y="245">JavaScript</text>
-      <rect x="797" y="222" width="100" height="34" rx="17" fill="#86efac"/><text x="847" y="245">Python</text>
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" fill="#0b1026">
+      <rect x="500" y="222" width="118" height="34" rx="17" fill="#93c5fd"/><text x="559" y="245">TypeScript</text>
+      <rect x="628" y="222" width="118" height="34" rx="17" fill="#fde68a"/><text x="687" y="245">JavaScript</text>
+      <rect x="756" y="222" width="84" height="34" rx="17" fill="#86efac"/><text x="798" y="245">Python</text>
+      <rect x="850" y="222" width="60" height="34" rx="17" fill="#a5f3fc"/><text x="880" y="245">Lua</text>
     </g>
 
     <!-- engines to heap -->

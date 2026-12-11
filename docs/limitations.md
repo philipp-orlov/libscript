@@ -343,6 +343,32 @@ lists what is in; this is what is out, and where the object model shows.
 * Everything under [JavaScript](#javascript) applies to the lowered program,
   including the string encoding, array density and the operational bounds.
 
+
+## Lua
+
+libscript implements Lua 5.4 on the vm core, by lowering to the ECMAScript syntax tree.
+[languages/lua.md](languages/lua.md) lists what is in. This is what is out, and where the object model shows.
+
+### Not supported, by design
+
+| Construct | Note |
+| --- | --- |
+| coroutines | the front end does not lower them to the vm core's generators yet; each `coroutine` function raises an error |
+| `load`, `dofile`, `require` | no code is compiled at run time, and there is no module system or file system |
+| `io.open`, `io.lines(name)`, `os.execute`, `os.remove`, `os.exit` | no ambient file or OS access; `os.getenv` gives `nil` |
+| `__gc`, `__mode` | the heap frees an object when its last reference goes, and has no weak tables for Lua |
+| the integer subtype | numbers are doubles; above 2^53 an integer loses precision |
+| `string.pack`, `string.unpack`, `string.dump`, `utf8.offset` | strings are UTF-16 text, not bytes |
+
+### Approximations
+
+* **Strings count UTF-16 units.** `#s` and `s:byte(i)` agree with Lua for ASCII, not for other text.
+* **A call that gives no values is one `nil`** in an argument list or a multiple assignment.
+* **A table that is a sequence is an engine array.** A key `"1"` and a key `1` stay apart. `next` visits the sequence
+  part first, then the other keys.
+* **`pcall` catches an interrupt**, as JavaScript's `catch` does. A script that calls `pcall` in an endless loop can
+  catch each interrupt and go on.
+
 ## C
 
 libscript implements a subset of C on the typed engine, through the C#

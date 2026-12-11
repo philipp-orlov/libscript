@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.svg" alt="libscript: one embeddable engine, six languages, zero malloc in steady state" width="100%">
+  <img src="docs/assets/banner.svg" alt="libscript: one embeddable engine, seven languages, zero malloc in steady state" width="100%">
 </p>
 
 <p align="center">
@@ -9,13 +9,13 @@
   <img src="https://img.shields.io/badge/first%20run-1.7%C3%97%20faster%20than%20JSC-22c55e" alt="First run: 1.7x faster than JavaScriptCore">
   <img src="https://img.shields.io/badge/memory-5.5%C3%97%20less%20than%20JSC-14b8a6" alt="Memory: 5.5x less than JavaScriptCore">
   <img src="https://img.shields.io/badge/steady--state%20malloc-0-f472b6" alt="Steady-state malloc: 0">
-  <img src="https://img.shields.io/badge/binary-5.5%20MB%2C%20all%20six%20languages-f59e0b" alt="Binary: 5.5 MB with all six languages">
+  <img src="https://img.shields.io/badge/binary-5.5%20MB%2C%20six%20languages-f59e0b" alt="Binary: 5.5 MB with six languages">
 </p>
 
 <p align="center">
   <a href="#-against-javascriptcore"><b>vs JavaScriptCore</b></a> ·
   <a href="#-see-it-run"><b>See it run</b></a> ·
-  <a href="#-six-languages-one-context"><b>Languages</b></a> ·
+  <a href="#-seven-languages-one-context"><b>Languages</b></a> ·
   <a href="#-why-it-holds-up"><b>Architecture</b></a> ·
   <a href="#-build-it"><b>Build it</b></a> ·
   <a href="#-documentation"><b>Docs</b></a>
@@ -24,9 +24,9 @@
 <h3 align="center">Script your C++ application in the language your users already know.</h3>
 
 <p align="center">
-Bind a class once. <b>C#, TypeScript, JavaScript, Python, C and C++</b> can all call it:<br>
+Bind a class once. <b>C#, TypeScript, JavaScript, Python, Lua, C and C++</b> can all call it:<br>
 type-checked where the language has types, sandboxed in all of them, JIT-compiled,<br>
-on a heap that looks the same after months of uptime. No .NET, no Node, no CPython.
+on a heap that looks the same after months of uptime. No .NET, no Node, no CPython, no liblua.
 </p>
 
 <table>
@@ -34,7 +34,7 @@ on a heap that looks the same after months of uptime. No .NET, no Node, no CPyth
 <td align="center" width="25%"><h2>1.7× faster</h2><b>to the first result</b><br>than JavaScriptCore.<br><sub>No warm-up tax: ahead on 37 of 41 workloads.</sub></td>
 <td align="center" width="25%"><h2>5.5× less memory</h2><b>than JavaScriptCore</b>, at peak.<br><sub>Below it on all 41 workloads,<br>and no growth over 1,000 iterations.</sub></td>
 <td align="center" width="25%"><h2>0 mallocs</h2><b>in steady state</b>, in any language.<br><sub>Nothing to fragment.<br>A test holds it at exactly zero.</sub></td>
-<td align="center" width="25%"><h2>5.5 MB</h2><b>the whole runner</b>, six languages.<br><sub>JavaScriptCore: 31 MB,<br>plus 37 MB of ICU.</sub></td>
+<td align="center" width="25%"><h2>5.5 MB</h2><b>the whole runner</b>, six languages.<br>Lua adds 0.2 MB.<br><sub>JavaScriptCore: 31 MB,<br>plus 37 MB of ICU.</sub></td>
 </tr>
 </table>
 
@@ -54,7 +54,8 @@ compiler, twenty years of tuning. libscript is a library you link into your appl
 | **Binary size** | **0.18×** the size | A 5.5 MB executable against a 30.9 MB library. With the ICU libraries that JSC loads: 0.08×. |
 
 The 5.5 MB is the complete `libscript` runner, stripped: six language front ends, the interpreter, the JIT compilers
-and the regular-expression compiler, linked statically. It needs only the C and C++ runtime libraries.
+and the regular-expression compiler, linked statically. It needs only the C and C++ runtime libraries. The Lua front
+end, added after this measurement, adds 0.23 MB to the stripped runner on arm64 macOS.
 
 Memory is where the two designs part ways. JSC trades memory for speed and lets garbage wait for a collection.
 libscript frees an object the moment it dies, so a script's footprint is what it holds and little more:
@@ -106,7 +107,7 @@ ctx.diagnose("Host.Report(\"x\", 42, 1);", "bad.ts");
 One host API, one job, six languages, wrong calls rejected before they run. The complete program is
 [examples/polyglot/word_count.cpp](examples/polyglot/word_count.cpp), built and runnable as it stands.
 
-## 🌐 Six languages, one context
+## 🌐 Seven languages, one context
 
 | Language | Runs on | What you get | Reference |
 | --- | --- | --- | --- |
@@ -114,6 +115,7 @@ One host API, one job, six languages, wrong calls rejected before they run. The 
 | **TypeScript** | vm core + JIT | a structural type checker, then erased; generics, narrowing, `strict` mode | [typescript.md](docs/languages/typescript.md) |
 | **JavaScript** | vm core + JIT | ES2024 and more: classes, generators, async, regular expressions, `BigInt`, typed arrays, `Proxy`, `WeakMap`; 79% of test262 | [javascript.md](docs/languages/javascript.md) |
 | **Python** | vm core + JIT | the everyday core of Python 3: functions, classes, dicts, lambdas | [python.md](docs/languages/python.md) |
+| **Lua** | vm core + JIT | Lua 5.4: metatables, closures, multiple results, `goto`, Lua patterns; numbers are doubles, no coroutines | [lua.md](docs/languages/lua.md) |
 | **C** | typed engine + JIT | a sandboxed C with a `libc` of natives; no ambient file or OS access | [c.md](docs/languages/c.md) |
 | **C++** | typed engine + JIT | classes, virtual dispatch, exceptions, the standard containers | [cpp.md](docs/languages/cpp.md) |
 
@@ -187,11 +189,11 @@ middle third of the run, 68.8 MiB in the last, with a fitted trend that points s
 ## 🔬 Under the hood
 
 <p align="center">
-  <img src="docs/assets/architecture.svg" alt="Your C++ application drives two engines: a typed bytecode VM with an arm64 and x86-64 JIT that runs C#, C and C++, and a dynamic bytecode VM that runs TypeScript, JavaScript and Python. Both share one heap with reference counts and a cycle collector." width="100%">
+  <img src="docs/assets/architecture.svg" alt="Your C++ application drives two engines: a typed bytecode VM with an arm64 and x86-64 JIT that runs C#, C and C++, and a dynamic bytecode VM that runs TypeScript, JavaScript, Python and Lua. Both share one heap with reference counts and a cycle collector." width="100%">
 </p>
 
 Two engines share one heap. C#, C and C++ compile to typed bytecode with arm64 and x86-64 back ends. TypeScript,
-JavaScript and Python run on the vm core: NaN-boxed values, shapes and inline caches, a register interpreter and two
+JavaScript, Python and Lua run on the vm core: NaN-boxed values, shapes and inline caches, a register interpreter and two
 compilers. The optimizing tier is tuned on arm64 Linux and runs on arm64 macOS too; x86-64 runs the same tiers, on
 Linux and on Windows, with fewer registers for values, and other platforms interpret. The one dependency is [libcore](https://github.com/philipp-orlov/libcore).
 
@@ -245,8 +247,9 @@ view to write and one to run, which the hardened runtime refuses. It leaves the 
 | `SCRIPT_LANG_PYTHON` | ON | the Python front end and the vm core |
 | `SCRIPT_LANG_C` | ON | the C front end and the typed engine |
 | `SCRIPT_LANG_CPP` | ON | the C++ dialect of the C front end and the typed engine |
+| `SCRIPT_LANG_LUA` | ON | the Lua front end and the vm core |
 | `SCRIPT_ENABLE_JIT` | ON | the arm64 and x86-64 code generators of the typed engine |
-| `SCRIPT_JS_CORE` | `vm` | what runs JavaScript, TypeScript and Python: `vm` (the vm core, with the old dynamic engine built beside it as the oracle), `both` (the same), or `dyn` (the old engine only) |
+| `SCRIPT_JS_CORE` | `vm` | what runs JavaScript, TypeScript, Python and Lua: `vm` (the vm core, with the old dynamic engine built beside it as the oracle), `both` (the same), or `dyn` (the old engine only) |
 | `SCRIPT_VM_TIERS` | 2 | the highest tier the vm core runs: 0 the interpreter only, 1 adds the baseline compiler, 2 adds the optimizing tier |
 | `SCRIPT_JIT_THREAD` | ON | the dynamic engine: a large function compiles on a thread of its own while it is interpreted |
 | `SCRIPT_UNICODE_PROPERTIES` | ON (OFF in Compact) | the 43 KB of tables behind `\p{...}` in regular expressions |
@@ -260,7 +263,7 @@ view to write and one to run, which the hardened runtime refuses. It leaves the 
 | `SCRIPT_WARNINGS_AS_ERRORS` | OFF | `-Werror` / `/WX` |
 
 An engine is built only when a language needs it: turning off C#, C and C++ drops the typed engine and its JIT, turning
-off TypeScript, JavaScript and Python drops the vm core and the dynamic engine. C and C++ share one front end, so either brings it. At
+off TypeScript, JavaScript, Python and Lua drops the vm core and the dynamic engine. C and C++ share one front end, so either brings it. At
 least one language must stay on. The generated `script/config.hpp` tells the embedder what the build contains, and
 `script::supported(Language)` says the same at run time.
 
@@ -269,10 +272,10 @@ least one language must stay on. The generated `script/config.hpp` tells the emb
 ## 💻 The command line
 
 ```
-$ libscript program.cs                  # run a file; the extension picks the language (.cs .ts .js .py .c .cpp)
+$ libscript program.cs                  # run a file; the extension picks the language (.cs .ts .js .py .lua .c .cpp)
 $ libscript rules.ts --strict           # TypeScript with strictNullChecks and noImplicitAny
 $ libscript --lang js -e '6 * 7'        # run a snippet
-$ libscript --lang py                   # a REPL for js, ts or py
+$ libscript --lang py                   # a REPL for js, ts, py or lua
 $ libscript --check program.cs          # compile only, report diagnostics
 $ libscript -c program.sxa program.cs   # compile C#, C or C++ to an assembly image; -r runs one
 $ libscript --stats program.js          # heap and code statistics when it ends
@@ -316,6 +319,8 @@ Every example is one file and one executable. Start with
 | [examples/python/sandbox.cpp](examples/python/sandbox.cpp) | no host access, a memory ceiling, a time limit, cancellation |
 | [examples/python/config.cpp](examples/python/config.cpp) | Python as a configuration language, read back into C++ structs |
 | [examples/python/plugin.cpp](examples/python/plugin.cpp) | scripts register handlers, the application dispatches events |
+| [examples/lua/quickstart.cpp](examples/lua/quickstart.cpp) | run a chunk, read a result, expose a function and a class, call back |
+| [examples/lua/config.cpp](examples/lua/config.cpp) | Lua as a configuration language, read back into C++ structs |
 | [examples/c/quickstart.cpp](examples/c/quickstart.cpp) | run a program, a host class, compile once and run many |
 | [examples/c/bindings.cpp](examples/c/bindings.cpp) | host functions and a wrapped C++ class seen from C, arrays across the boundary |
 | [examples/c/sandbox.cpp](examples/c/sandbox.cpp) | what a C program cannot reach, and the limits that stop it |
@@ -328,7 +333,7 @@ Every example is one file and one executable. Start with
 | [examples/polyglot/shared_host.cpp](examples/polyglot/shared_host.cpp) | one Context, six languages, one set of host bindings; type errors caught in the typed languages; one C++ instance shared by all |
 | [examples/polyglot/rules_engine.cpp](examples/polyglot/rules_engine.cpp) | rules in six languages compiled once and run 120,000 times against host events, with a heap that stays put |
 
-The `polyglot/` examples are built only when every language is on.
+The `polyglot/` examples are built only when C#, TypeScript, JavaScript, Python, C and C++ are on.
 
 </details>
 

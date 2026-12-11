@@ -13,9 +13,10 @@
 #define SCRIPT_LANG_PYTHON @SCRIPT_LANG_PYTHON_01@
 #define SCRIPT_LANG_C @SCRIPT_LANG_C_01@
 #define SCRIPT_LANG_CPP @SCRIPT_LANG_CPP_01@
+#define SCRIPT_LANG_LUA @SCRIPT_LANG_LUA_01@
 
 /// Engines, implied by the languages: the typed machine serves C#, C and C++,
-/// the dynamic machine serves TypeScript, JavaScript and Python.
+/// the dynamic machine serves TypeScript, JavaScript, Python and Lua.
 #define SCRIPT_ENGINE_TYPED @SCRIPT_ENGINE_TYPED_01@
 #define SCRIPT_ENGINE_DYNAMIC @SCRIPT_ENGINE_DYNAMIC_01@
 
@@ -34,6 +35,7 @@
 #define SCRIPT_VM_LANG_JAVASCRIPT @SCRIPT_VM_LANG_JAVASCRIPT_01@
 #define SCRIPT_VM_LANG_TYPESCRIPT @SCRIPT_VM_LANG_TYPESCRIPT_01@
 #define SCRIPT_VM_LANG_PYTHON @SCRIPT_VM_LANG_PYTHON_01@
+#define SCRIPT_VM_LANG_LUA @SCRIPT_VM_LANG_LUA_01@
 /// Highest tier compiled in: 0 interpreter, 1 baseline compiler, 2 optimizing compiler.
 #define SCRIPT_VM_TIERS @SCRIPT_VM_TIER_MAX@
 /// 1 when the interpreter dispatches by guaranteed tail calls instead of computed goto.

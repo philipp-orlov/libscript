@@ -137,6 +137,7 @@ std::string Diagnostic::toString() const
                              : language == Language::JavaScript ? "JS"
                              : language == Language::Python     ? "PY"
                              : language == Language::C          ? "C"
+                             : language == Language::Lua        ? "LUA"
                                                                 : "";
         out += std::string(" ") + prefix + std::to_string(code);
     }

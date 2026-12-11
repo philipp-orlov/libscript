@@ -19,6 +19,7 @@ option(SCRIPT_LANG_JAVASCRIPT "JavaScript: on the dynamic engine" ON)
 option(SCRIPT_LANG_PYTHON "Python: on the dynamic engine" ON)
 option(SCRIPT_LANG_C "C: statically typed, on the typed engine" ON)
 option(SCRIPT_LANG_CPP "C++: the C front end's dialect with classes and the standard containers, on the typed engine" ON)
+option(SCRIPT_LANG_LUA "Lua: on the dynamic engine" ON)
 option(SCRIPT_ENABLE_JIT "Compile the arm64 and x86-64 code generators for the typed engine" ON)
 
 # ---- the second JavaScript core ---------------------------------------------
@@ -41,7 +42,7 @@ set_property(CACHE SCRIPT_VM_TIERS PROPERTY STRINGS 0 1 2)
 if(NOT SCRIPT_VM_TIERS MATCHES "^[012]$")
     message(FATAL_ERROR "SCRIPT_VM_TIERS must be 0, 1 or 2, not '${SCRIPT_VM_TIERS}'")
 endif()
-set(SCRIPT_VM_LANGS "javascript;typescript;python" CACHE STRING "Languages the new core runs (a language is added by its port task)")
+set(SCRIPT_VM_LANGS "javascript;typescript;python;lua" CACHE STRING "Languages the new core runs (a language is added by its port task)")
 set(SCRIPT_VM_DISPATCH "goto" CACHE STRING "Interpreter dispatch: goto, or tail (guaranteed tail calls)")
 set_property(CACHE SCRIPT_VM_DISPATCH PROPERTY STRINGS goto tail)
 if(NOT SCRIPT_VM_DISPATCH MATCHES "^(goto|tail)$")
@@ -244,6 +245,13 @@ script_language(NAME python OPTION SCRIPT_LANG_PYTHON ENGINE DYNAMIC
         src/lang/python/lexer.cpp
         src/lang/python/parser.cpp
         src/lang/python/python.cpp)
+script_language(NAME lua OPTION SCRIPT_LANG_LUA ENGINE DYNAMIC
+    SOURCES
+        src/lang/lua/lexer.cpp
+        src/lang/lua/parser.cpp
+        src/lang/lua/lower.cpp
+        src/lang/lua/prelude.cpp
+        src/lang/lua/lua.cpp)
 # C and C++ share one front end: the lexer and parser carry a dialect flag,
 # the way the ECMAScript parser does for TypeScript and JavaScript. Each
 # language adds its registration; the shared sources are listed once.
@@ -287,7 +295,7 @@ if(SCRIPT_VM)
         src/vm/validity.cpp src/vm/convert.cpp src/vm/bytecode.cpp src/vm/operators.cpp
         src/vm/compiler.cpp src/vm/image.cpp src/vm/interp.cpp src/vm/builtins.cpp src/vm/builtins_symbol.cpp src/vm/builtins_more.cpp src/vm/builtins_collections.cpp src/vm/builtins_regexp.cpp src/vm/builtins_promise.cpp src/vm/builtins_date.cpp src/vm/typed.cpp src/vm/builtins_typed.cpp src/vm/builtins_proxy.cpp src/vm/objmodel.cpp src/vm/builtins_extra.cpp src/vm/builtins_iterator.cpp src/vm/builtins_atomics.cpp src/vm/builtins_array.cpp src/vm/builtins_typedarray.cpp src/vm/host.cpp src/vm/jit/baseline_x64.cpp src/vm/jit/opt_analysis.cpp src/vm/jit/ssa_build.cpp src/vm/jit/lir.cpp src/vm/jit/lir_opt.cpp src/vm/jit/self_inline.cpp src/vm/jit/merge_inline.cpp src/vm/jit/regexp_jit.cpp src/vm/jit/code_region.cpp)
     foreach(lang ${SCRIPT_VM_LANGS})
-        if(NOT lang MATCHES "^(javascript|typescript|python)$")
+        if(NOT lang MATCHES "^(javascript|typescript|python|lua)$")
             message(FATAL_ERROR "SCRIPT_VM_LANGS: '${lang}' is not ported to the new core yet")
         endif()
     endforeach()
@@ -306,6 +314,11 @@ endif()
 set(SCRIPT_VM_LANG_TYPESCRIPT OFF)
 if(SCRIPT_VM AND "typescript" IN_LIST SCRIPT_VM_LANGS AND SCRIPT_LANG_TYPESCRIPT)
     set(SCRIPT_VM_LANG_TYPESCRIPT ON)
+endif()
+set(SCRIPT_VM_LANG_LUA OFF)
+if(SCRIPT_VM AND "lua" IN_LIST SCRIPT_VM_LANGS AND SCRIPT_LANG_LUA)
+    set(SCRIPT_VM_LANG_LUA ON)
+    list(APPEND SCRIPT_CORE_SOURCES src/vm/lua.cpp)
 endif()
 if(SCRIPT_VM_DISPATCH STREQUAL "tail")
     set(SCRIPT_VM_DISPATCH_TAIL_01 1)
@@ -351,9 +364,10 @@ endif()
 
 # ---- the generated configuration header ---------------------------------------
 foreach(flag SCRIPT_LANG_CSHARP SCRIPT_LANG_TYPESCRIPT SCRIPT_LANG_JAVASCRIPT
-             SCRIPT_LANG_PYTHON SCRIPT_LANG_C SCRIPT_LANG_CPP SCRIPT_ENGINE_TYPED
+             SCRIPT_LANG_PYTHON SCRIPT_LANG_C SCRIPT_LANG_CPP SCRIPT_LANG_LUA SCRIPT_ENGINE_TYPED
              SCRIPT_ENGINE_DYNAMIC SCRIPT_ENABLE_JIT SCRIPT_ENABLE_DYN_JIT SCRIPT_ENABLE_JIT_THREAD SCRIPT_UNICODE_PROPERTIES
-             SCRIPT_VM SCRIPT_VM_DEFAULT SCRIPT_VM_LANG_JAVASCRIPT SCRIPT_VM_LANG_TYPESCRIPT SCRIPT_VM_LANG_PYTHON)
+             SCRIPT_VM SCRIPT_VM_DEFAULT SCRIPT_VM_LANG_JAVASCRIPT SCRIPT_VM_LANG_TYPESCRIPT SCRIPT_VM_LANG_PYTHON
+             SCRIPT_VM_LANG_LUA)
     if(${flag})
         set(${flag}_01 1)
     else()

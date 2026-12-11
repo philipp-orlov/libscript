@@ -809,6 +809,37 @@ void Baseline::ssaHoistedProp(const LoopGuards::Prop& p, Label& bad, bool checkS
 {
     const std::uint32_t d = ssa_->defBase[p.at];
     loadValue(p.obj, RAX);
+    if (p.index == LoopGuards::kLenIndex) {
+        // The length of an array: a constant is one for good; a value is checked to be one (of values, int32s or doubles).
+        if (!sval_[p.obj].isConst && !known(p.obj, kVArray) && !known(p.obj, kVIntArr) && !known(p.obj, kVNumArr)) {
+            Label array;
+            needObject(RAX, bad);
+            a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
+            a_.jcc(CE, array);
+            a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::IntArray));
+            a_.jcc(CB, bad);  // (an array of int32s or of doubles has the classes from there up)
+            a_.bind(array);
+        }
+        a_.mov32(RAX, mem(RAX, kArrayLength));
+        a_.test32(RAX, RAX);
+        a_.jcc(CS, bad);  // past int32
+        const SVal& s = sval_[d];
+        if (s.rep == kRepI32) {
+            if (s.reg >= 0)
+                a_.mov32(Reg(s.reg), RAX);
+            else if (s.slot >= 0)
+                a_.mov32(slotOf(d), RAX);
+        } else if (s.rep == kRepF64) {
+            const int x = s.reg >= 0 ? s.reg : 0;
+            a_.cvtsi2sd32(x, RAX);
+            if (s.reg < 0 && s.slot >= 0)
+                a_.movsdStore(slotOf(d), x);
+        } else {
+            a_.or_(RAX, R14);
+            storeTagged(d, RAX);
+        }
+        return;
+    }
     if (checkShape) {
         a_.test(RAX, R15);
         a_.jcc(CNE, bad);
@@ -2288,7 +2319,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         // The globals read before the loops this head is in, and what is checked of them.
         for (std::uint32_t h = 1; h <= b; ++h) {
             if (loopGuards_[h].globals.empty() && !loopGuards_[h].epoch && loopGuards_[h].strs.empty() && loopGuards_[h].protoSlots.empty() &&
-                loopGuards_[h].getters.empty() && loopGuards_[h].props.empty() && loopGuards_[h].news.empty() && loopGuards_[h].shapes.empty())
+                loopGuards_[h].getters.empty() && loopGuards_[h].props.empty() && loopGuards_[h].news.empty() && loopGuards_[h].shapes.empty() &&
+                std::none_of(loopGuards_[h].kinds.begin(), loopGuards_[h].kinds.end(), [&](const KindGuard& k) { return sval_[k.first].isConst; }))
                 continue;
             std::uint32_t lastB = h;
             for (std::uint32_t q = h + 1; q < nb && g.blocks[q].start < g.blocks[h].loopEnd; ++q)
@@ -2319,6 +2351,13 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 if (sval_[cv].isConst) {
                     loadValue(cv, RAX);
                     a_.cmpI32(mem(RAX, 0), std::int32_t(shape));
+                    a_.jcc(CNE, bad);
+                }
+            // (Likewise the kind of a constant array.)
+            for (const KindGuard& k : loopGuards_[h].kinds)
+                if (sval_[k.first].isConst) {
+                    loadValue(k.first, RAX);
+                    a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(k.second == kVNumArr ? ObjClass::NumArray : ObjClass::IntArray));
                     a_.jcc(CNE, bad);
                 }
             for (const LoopGuards::Prop& p : loopGuards_[h].props)
@@ -2989,6 +3028,13 @@ std::uint8_t Baseline::ssaKindsOf(std::uint32_t i, std::uint32_t v) const
 {
     return known(v, kVArray) ? elemprof::kArray : known(v, kVNumArr) ? elemprof::kNumArray
            : known(v, kVIntArr) ? elemprof::kIntArray : ssaElemKinds(i);
+}
+
+void Baseline::ssaConstKind(std::uint32_t i, std::uint32_t v)
+{
+    const std::uint32_t rep = i < constKindRep_.size() ? constKindRep_[i] : ssa::kNone;
+    if (rep != ssa::kNone && v != ssa::kNone && sval_[v].isConst && sval_[v].bits == sval_[rep].bits)
+        ssaKnow(v, std::uint8_t(kVObj | constKindBit_[i]));
 }
 
 void Baseline::ssaResetFacts()
@@ -7068,6 +7114,19 @@ bool Baseline::ssaLengthSite(std::uint32_t i) const
 void Baseline::ssaLength(std::uint32_t i)
 {
     const Ins& in = code_->code[i];
+    if (ssaHoisted_[i]) {
+        // Read on the way into the loop (`LoopGuards::kLenIndex`): an int32 in the place of the read's value.
+        const std::uint32_t d = ssa_->defBase[i];
+        name_[in.a] = d;
+        if (sval_[d].rep == kRepF64) {
+            vDef_[d] = vKnown_[d] = kVNotCell;
+            if (vTame_[d] == 0)
+                vTame_[d] = 1;
+        } else {
+            vDef_[d] = vKnown_[d] = kVInt | kVNotCell;
+        }
+        return;
+    }
     const std::uint32_t v = name_[in.b];
     Label& bad = ssaExit(i);
     Label notString, done;
@@ -9767,6 +9826,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
     ssaHoisted_.assign(n_, 0);
     slotCarried_.assign(nv, 0);
     hoistedIs_.assign(nv, 0);
+    constKindRep_.assign(n_, ssa::kNone);
+    constKindBit_.assign(n_, 0);
     aliasChecks_.clear();
     constSiteRep_.assign(n_, ssa::kNone);
     constSiteShape_.assign(n_, 0);
@@ -9865,15 +9926,26 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         if (!clean)
             continue;
         std::vector<KindGuard> found;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> constSites;  // (access, the constant array's value in `found`)
         for (std::uint32_t i = hb.start; i < hb.loopEnd; i = ssaLoopNext(h, i)) {
             const Op op = code_->code[i].opcode();
             ElemKind kind;
             if ((op != Op::GetElem && op != Op::PutElem) || ssaElemPlan(i, op == Op::PutElem, &kind) != 1)
                 continue;
             const unsigned r = op == Op::GetElem ? code_->code[i].b : code_->code[i].a;
-            const std::uint32_t v = hb.nameIn[r];
-            if (v == ssa::kNone || ssa::bitTest(g.loopWrites[h], r) || sval_[v].isConst)
-                continue;
+            std::uint32_t v = hb.nameIn[r];
+            if (v == ssa::kNone || ssa::bitTest(g.loopWrites[h], r) || sval_[v].isConst) {
+                // A constant array, read anew in each round: the same object, under the first value met for it.
+                const std::uint32_t at = ssaValueBefore(i, r);
+                if (at == ssa::kNone || !sval_[at].isConst || !isObject(JSValue::raw(sval_[at].bits)) ||
+                    asObject(JSValue::raw(sval_[at].bits))->cls() != ObjClass::Array)
+                    continue;
+                v = at;
+                for (const KindGuard& k : found)
+                    if (sval_[k.first].isConst && sval_[k.first].bits == sval_[at].bits)
+                        v = k.first;
+                constSites.emplace_back(i, v);
+            }
             const std::uint8_t ks = ssaElemKinds(i);
             const std::uint8_t bit = ks == elemprof::kNumArray ? kVNumArr : ks == elemprof::kIntArray ? kVIntArr : std::uint8_t(0);
             auto it = std::find_if(found.begin(), found.end(), [&](const KindGuard& k) { return k.first == v; });
@@ -9885,6 +9957,12 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         for (const KindGuard& k : found)
             if (k.second)
                 loopGuards_[h].kinds.push_back(k);
+        for (const auto& [site, rep] : constSites)
+            for (const KindGuard& k : found)
+                if (k.first == rep && k.second && constKindRep_[site] == ssa::kNone) {
+                    constKindRep_[site] = rep;
+                    constKindBit_[site] = k.second;
+                }
         if (!loopGuards_[h].kinds.empty())
             kindLoops_.push_back(h);
         // With stores into properties the objects have, the shapes still hold; what the stored slots hold does not, so
@@ -9892,6 +9970,42 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         const bool strict = ssaLoopKeepsShapes(h);
         if (!strict && !ssaLoopKeepsShapes(h, true))
             continue;
+        // In a loop that stores nothing, no array changes: `a.length` of an array the loop does not replace is read once
+        // on the way in, as a slot is (`LoopGuards::kLenIndex`). The array is a constant one, or a value whose elements
+        // the loop reads as an array's (it is checked to be one on the way in).
+        std::vector<LoopGuards::Prop> lens;
+        for (std::uint32_t i = hb.start; strict && i < hb.loopEnd; i = ssaLoopNext(h, i)) {
+            if (!ssaLengthSite(i) || g.defBase[i] == ssa::kNone || sval_[g.defBase[i]].isConst)
+                continue;
+            const unsigned r = code_->code[i].b;
+            std::uint32_t v = hb.nameIn[r];
+            if (v == ssa::kNone || ssa::bitTest(g.loopWrites[h], r)) {
+                const std::uint32_t at = ssaValueBefore(i, r);
+                v = ssa::kNone;
+                for (unsigned q = 0; q < code_->nregs && at != ssa::kNone && v == ssa::kNone; ++q)
+                    if (hb.nameIn[q] == at && !ssa::bitTest(g.loopWrites[h], q))
+                        v = at;
+                if (v == ssa::kNone && at != ssa::kNone && sval_[at].isConst)
+                    v = at;
+            }
+            if (v == ssa::kNone)
+                continue;
+            if (sval_[v].isConst) {
+                const JSValue c = JSValue::raw(sval_[v].bits);
+                if (!isObject(c) || (asObject(c)->cls() != ObjClass::Array && asObject(c)->cls() < ObjClass::IntArray))
+                    continue;
+            } else {
+                bool read = false;
+                for (std::uint32_t j = hb.start; j < hb.loopEnd && !read; j = ssaLoopNext(h, j)) {
+                    ElemKind kind;
+                    read = code_->code[j].opcode() == Op::GetElem && ssaElemPlan(j, false, &kind) == 1 &&
+                           ssaValueBefore(j, code_->code[j].b) == v;
+                }
+                if (!read)
+                    continue;
+            }
+            lens.push_back({i, v, 0, LoopGuards::kLenIndex});
+        }
         std::vector<std::pair<std::uint32_t, std::uint32_t>> stored;  // (shape, slot) of each store; shape 0: any
         if (!strict)
             for (std::uint32_t i = hb.start; i < hb.loopEnd; i = ssaLoopNext(h, i)) {
@@ -10046,11 +10160,13 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         for (std::uint32_t b = h + 1; b < nb && g.blocks[b].start < hb.loopEnd; ++b)
             if (g.blocks[b].reached)
                 lastB = b;
+        props.insert(props.end(), lens.begin(), lens.end());
         for (const LoopGuards::Prop& p : props) {
             const std::uint32_t d = g.defBase[p.at];
             if (ssaHoisted_[p.at] || elim_[p.at] || d == ssa::kNone || sval_[d].isConst ||
-                std::find(loopGuards_[h].shapes.begin(), loopGuards_[h].shapes.end(), std::make_pair(p.obj, p.shape)) ==
-                    loopGuards_[h].shapes.end())
+                (p.index != LoopGuards::kLenIndex &&
+                 std::find(loopGuards_[h].shapes.begin(), loopGuards_[h].shapes.end(), std::make_pair(p.obj, p.shape)) ==
+                     loopGuards_[h].shapes.end()))
                 continue;
             if (p.carry != ssa::kNone && (last[d] < blockPos[h].first || last[p.carry] < 0))
                 continue;  // (a carried read nothing in the loop uses)
@@ -11761,6 +11877,7 @@ bool Baseline::ssaGetElem(std::uint32_t i)
         const bool soft = tagged && !lirChecked_[i];
         Label& hole = coldLabels_.emplace_back();
         Label& done = coldLabels_.emplace_back();
+        ssaConstKind(i, vb);
         const std::uint8_t kinds = ssaKindsOf(i, vb);
         if (kinds == elemprof::kArray) {
             ssaNeedArray(vb, o, ObjClass::Array, bad);
@@ -11828,6 +11945,7 @@ bool Baseline::ssaGetElem(std::uint32_t i)
         const bool tagged = sval_[def].rep == kRepTagged;
         Label& hole = coldLabels_.emplace_back();
         Label& missing = tagged ? hole : cold;
+        ssaConstKind(i, vb);
         const std::uint8_t kinds = ssaKindsOf(i, vb);
         if (ssaElemMixed(i) && !known(vb, kVArray)) {
             needObjV(vb, o, bad);
@@ -12028,6 +12146,7 @@ bool Baseline::ssaPutElem(std::uint32_t i, const ssa::Bits& liveAfter)
         loadI32(vi, RCX, &out);
         a_.mov32(RCX, RCX);
         loadValue(vb, RAX);
+        ssaConstKind(i, vb);
         const std::uint8_t kinds = ssaKindsOf(i, vb);
         if (ssaElemMixed(i) && !known(vb, kVArray)) {
             needObjV(vb, RAX, out);

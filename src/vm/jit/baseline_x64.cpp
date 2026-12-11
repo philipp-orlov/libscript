@@ -4808,6 +4808,9 @@ private:
         std::vector<std::pair<std::uint32_t, std::uint32_t>> shapes;
         /// In such a loop too: own data properties of those objects the loop reads (it stores none), read once on the way
         /// in after the shape (`ssaHoisted_`); the reads in the loop are those values.
+        /// As `Prop::index`: not a slot but the `length` of an array (`Prop::shape` is 0), read on the way in when the loop
+        /// stores nothing and so changes no array.
+        static constexpr std::uint32_t kLenIndex = 0xFFFFFFFFu;
         struct Prop
         {
             std::uint32_t at, obj, shape, index;
@@ -5068,6 +5071,11 @@ private:
     static constexpr std::uint8_t kVIntArr = 64, kVNumArr = 128, kVKinds = kVIntArr | kVNumArr;
     std::vector<KindGuard> ssaKindGuardsAt(std::uint32_t i) const;
     std::vector<std::uint32_t> kindLoops_;  ///< the loop headers that have `LoopGuards::kinds`
+    /// Per element access of a constant array whose kind its loop checks on the way in (`LoopGuards::kinds`, under the
+    /// first value met for the array): that value and the kind, which the access takes as known (`ssaConstKind`).
+    std::vector<std::uint32_t> constKindRep_;
+    std::vector<std::uint8_t> constKindBit_;
+    void ssaConstKind(std::uint32_t i, std::uint32_t v);
     std::uint8_t ssaKindsOf(std::uint32_t i, std::uint32_t v) const;
     std::vector<std::uint8_t> vDef_;     ///< per value: what its definition proves
     /// Per value that is a double in a register or a slot: 1 when its NaN, if it is one, is one that is boxed by adding

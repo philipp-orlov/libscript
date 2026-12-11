@@ -536,6 +536,14 @@ TEST(whereTheDynamicEngineDeviatesFromTheLanguage)
          "'undefined' ? i : maybe + i; return s + (typeof Math.max); } var r = []; for (var k = 0; k < 4000; k++) r[0] = inner(20); "
          "eval('var maybe = 100'); r.push(inner(20)); return r.join(); } outer('var x = 1') + '|' + outer('')",
          "190function,2190function|190function,2190function"},
+        // concat with `Symbol.isConcatSpreadable` set and taken away on Array.prototype and Object.prototype while the
+        // site is hot, on an array itself and on an array-like, and a subclass's species (the dynamic engine reads none
+        // of them).
+        {"function run() { const a = [1, 2, 3]; const r = []; r.push(a.concat(a).length); Array.prototype[Symbol.isConcatSpreadable] = false; r.push(a.concat(a).length, a.concat([4, 5]).length); delete Array.prototype[Symbol.isConcatSpreadable]; r.push(a.concat(a).length); Object.prototype[Symbol.isConcatSpreadable] = false; r.push(a.concat(a).length); delete Object.prototype[Symbol.isConcatSpreadable]; r.push(a.concat(a).length); const s = [1, 2]; s[Symbol.isConcatSpreadable] = false; r.push(a.concat(s).length, a.concat({ length: 2, 0: 'p', 1: 'q', [Symbol.isConcatSpreadable]: true }).join()); class X extends Array {} const x = X.from([1, 2]); r.push(a.concat(x).length, x.concat(a) instanceof X, x.concat(a).length); return r.join(); } run() + run()",
+         "6,2,2,6,2,6,4,1,2,3,p,q,5,true,56,2,2,6,2,6,4,1,2,3,p,q,5,true,5"},
+        // A hole of an array stays a hole in what concat and slice make of it (the dynamic engine fills it).
+        {"function run() { const h = [1, , 3], d = [1.5, , 2.5], big = []; for (let i = 0; i < 40; i++) big.push(i); big.length = 44; const out = []; for (let k = 0; k < 300; k++) out.length = 0, out.push(1 in h.concat(h), 4 in h.concat(h), 2 in h.concat(h), 1 in h.slice(0, 3), 1 in d.concat(d), 1 in d.slice(0), 41 in big.concat(big), 39 in big.concat(h), 85 in big.concat(big), h.concat(d).length, big.slice(38).length, 2 in big.slice(38), 1 in big.slice(38)); return out.join(); } run()",
+         "false,false,true,false,false,false,false,true,false,6,6,false,true"},
     };
     for (const Expect& e : expected) {
         const Outcome got = runOn(script::Context::Options::Core::Vm, e.source, true);

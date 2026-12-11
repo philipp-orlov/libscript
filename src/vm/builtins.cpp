@@ -1750,19 +1750,22 @@ static bool holesThroughProtos(VM& vm, JSArray* out, std::uint32_t at, JSArray* 
 {
     if (out->boxed() && out->packed >= at + count)
         return true;
-    // Nothing above the source answers for a hole: a hole stays a hole. (Asked first for more than a few elements, where
-    // looking at each for a hole costs more than asking.)
-    bool checked = count > 8;
-    if (checked && vm.plainHoles(src))
+    if (count <= 8) {
+        // A short copy is looked through first: most have no hole, and that is all there is to know.
+        const std::uint64_t hole = out->nums() ? JSArray::kNumHole : kHole;
+        const JSValue* const v = out->store + at;
+        bool any = false;
+        for (std::uint32_t i = 0; i < count; ++i)
+            any |= v[i].bits == hole;
+        if (!any)
+            return true;
+    }
+    // Nothing above the source answers for a hole: a hole stays a hole.
+    if (vm.plainHoles(src))
         return true;
     for (std::uint32_t i = 0; i < count; ++i) {
         if (!out->holeAt(at + i))
             continue;
-        if (!checked) {
-            checked = true;
-            if (vm.plainHoles(src))
-                return true;
-        }
         Key k = toPropertyKey(vm, JSValue::boxNumber(double(from) + i));
         if (!k)
             return false;
@@ -1782,10 +1785,7 @@ NATIVE(arraySlice)
     UNUSED();
     if (!hasElems(self) || !arraySpeciesPlain(vm, self))
         return arraySliceGeneric(vm, self, args, argc);
-    ArrayView view(vm, self);
-    JSArray* a = view.a;
-    if (!a)
-        return JSValue::exception();
+    JSArray* const a = static_cast<JSArray*>(asObject(self));
     std::int64_t from, to;
     if (!relativeIndex(vm, arg(args, argc, 0), a->length, 0, &from) || !relativeIndex(vm, arg(args, argc, 1), a->length, a->length, &to))
         return JSValue::exception();
@@ -1856,18 +1856,61 @@ NATIVE(arraySpliceImpl)
     return keep.take();
 }
 
+/// Whether `e` is an array with no names of its own under an `Array.prototype` that, like `Object.prototype` above it,
+/// has no `Symbol.isConcatSpreadable`: concat spreads it with nothing to look up. Both prototypes are watched once found
+/// so (`VM::concatSpreadEpoch`), and the arrays' shape is kept with that.
+static bool concatSpreadsPlain(VM& vm, JSValue e)
+{
+    if (!isObject(e))
+        return false;
+    JSObject* a = asObject(e);
+    if (a->cls() != ObjClass::Array && a->cls() != ObjClass::IntArray && a->cls() != ObjClass::NumArray)
+        return false;
+    if (vm.concatSpreadEpoch == vm.globalEpoch)
+        return a->h.shape == vm.concatSpreadShape;
+    JSObject* ap = vm.protos.array;
+    JSObject* op = vm.protos.object;
+    if (!ap || !op)
+        return false;
+    const std::uint32_t plain = vm.rootShapeFor(ap, 0)->id;
+    if (a->h.shape != plain || ap->proto(vm) != op || op->proto(vm) || ap->findOwn(vm, vm.atoms.symIsConcatSpreadable) ||
+        op->findOwn(vm, vm.atoms.symIsConcatSpreadable))
+        return false;
+    if (vm.watchMethod(ap, ap) && vm.watchMethod(op, op)) {
+        vm.concatSpreadEpoch = vm.globalEpoch;
+        vm.concatSpreadShape = plain;
+    }
+    return true;
+}
+
 NATIVE(arrayConcat)
 {
     UNUSED();
     if (!hasElems(self) || !arraySpeciesPlain(vm, self))
         return arrayConcatGeneric(vm, self, args, argc);
-    for (std::uint32_t i = 0; i < argc; ++i)
-        if (isObject(args[i]) && proxyOf(asObject(args[i])))
+    // (room for the elements of the arrays among them at once, and one for each other value)
+    std::uint64_t room = 0;
+    for (std::uint32_t i = 0; i <= argc; ++i) {
+        const JSValue e = i == 0 ? self : args[i - 1];
+        if (i && isObject(e) && proxyOf(asObject(e)))
             return arrayConcatGeneric(vm, self, args, argc);  // (whether a proxy is an array is its target's)
-    JSArray* out = vm.newArray(vm.protos.array);
+        room += hasElems(e) ? static_cast<JSArray*>(asObject(e))->length : 1;
+    }
+    JSArray* out = vm.newArray(vm.protos.array, 0, std::uint32_t(std::min<std::uint64_t>(room, 1u << 20)));
     Handle keep = Handle::adopt(toJSValue(out));
     for (std::uint32_t i = 0; i <= argc; ++i) {
         const JSValue e = i == 0 ? self : args[i - 1];
+        if (concatSpreadsPlain(vm, e)) {
+            // A plain array: its elements a block at a time, nothing read from it by name.
+            JSArray* from = static_cast<JSArray*>(asObject(e));
+            const std::uint32_t at = out->length, n = from->length;
+            if (std::uint64_t(at) + n > 0xFFFFFFFFull)
+                return typeError(vm, "Invalid array length");
+            out->appendRange(vm, from, 0, n);
+            if (!holesThroughProtos(vm, out, at, from, 0, n))
+                return JSValue::exception();
+            continue;
+        }
         bool spread = false;
         if (isObject(e)) {
             JSValue flag = getProperty(vm, e, vm.atoms.symIsConcatSpreadable);

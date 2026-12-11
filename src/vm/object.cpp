@@ -1406,6 +1406,19 @@ void JSArray::appendRange(VM& vm, const JSArray* from, std::uint32_t start, std:
         packed = n;
         return;
     }
+    if (length && ((!from->boxed() && h.cls == from->h.cls) ||
+                   (h.cls == std::uint8_t(ObjClass::Array) && from->boxed() && packed == length &&
+                    std::uint64_t(start) + n <= from->packed))) {
+        // More of the same after what is there (concat's second array): int32s after int32s, doubles after doubles,
+        // numbers of an array of values after nothing but numbers. One block move again.
+        reserve(vm, length + n);
+        if (n)
+            std::memcpy(store + length, from->store + start, 8u * std::size_t(n));
+        length += n;
+        if (boxed())
+            packed = length;
+        return;
+    }
     if (!from->nums()) {
         appendAll(vm, from->store + start, n);
         return;

@@ -1000,6 +1000,10 @@ struct VM : EngineRuntime
     std::uint32_t arraySpeciesEpoch = ~0u;
     std::uint32_t arraySpeciesShape = 0;  ///< the shape of an array with no names of its own, as of `arraySpeciesEpoch`
     std::uint32_t arraySpeciesNamed = 0;  ///< a shape of arrays of Array.prototype with names of their own, none `constructor`
+    /// Where `globalEpoch` was when `Array.prototype` and `Object.prototype` were found with no
+    /// `Symbol.isConcatSpreadable` and watched, and the shape of an array with no names of its own then.
+    std::uint32_t concatSpreadEpoch = ~0u;
+    std::uint32_t concatSpreadShape = 0;
     /// The slot of `%TypedArray%[Symbol.species]` as made, and where `globalEpoch` was when the typed arrays of a kind were
     /// found to make typed arrays of their kind (`typedSpeciesPristine`).
     JSValue typedSpecies = JSValue::undefined();

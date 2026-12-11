@@ -8,6 +8,7 @@
 #include <arm_neon.h>
 #elif defined(__x86_64__)
 #include <emmintrin.h>
+#include <tmmintrin.h>
 #endif
 #include <algorithm>
 #include <cmath>
@@ -741,6 +742,209 @@ inline std::size_t countHighBytes(const std::uint8_t* p, std::size_t n) noexcept
     return count;
 }
 
+/// Eight characters of one or two bytes each, as sixteen bytes [first, second] a character (the second of a one-byte
+/// character is whatever), packed by one table shuffle: for the mask of those that take two, where each byte of the
+/// result is among the sixteen (0x80: none, which reads as zero), and how many bytes the result is.
+struct Pack12
+{
+    std::uint8_t at[256][16];
+    std::uint8_t size[256];
+};
+constexpr Pack12 makePack12() noexcept
+{
+    Pack12 t{};
+    for (int m = 0; m < 256; ++m) {
+        int k = 0;
+        for (int c = 0; c < 8; ++c) {
+            t.at[m][k++] = std::uint8_t(2 * c);
+            if ((m >> c) & 1)
+                t.at[m][k++] = std::uint8_t(2 * c + 1);
+        }
+        t.size[m] = std::uint8_t(k);
+        for (; k < 16; ++k)
+            t.at[m][k] = 0x80;
+    }
+    return t;
+}
+alignas(16) constexpr Pack12 kPack12 = makePack12();
+
+/// Latin-1 bytes at `p` as UTF-8 at `o`, sixteen at a time: how many of the `n` were read (the rest, fewer than
+/// twenty-four, is the caller's). A block of plain ASCII is copied, and sixty-four at a time after it while that
+/// holds; any other block is packed by the table, eight characters a shuffle, however its accents lie. Each store is
+/// sixteen bytes whatever the block makes: `o` has room for the UTF-8 of all `n`, which is `n` bytes at least, and what
+/// a store writes past its block is written again by the blocks after it.
+#if defined(__aarch64__)
+inline std::size_t latin1Blocks(const std::uint8_t* p, std::size_t n, std::uint8_t*& out) noexcept
+{
+    static const std::uint8_t kBit[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    const uint8x16_t bit = vld1q_u8(kBit);
+    std::uint8_t* o = out;
+    std::size_t i = 0;
+    while (i + 16 <= n) {
+        const uint8x16_t v = vld1q_u8(p + i);
+        if (vmaxvq_u8(v) < 0x80) {
+            vst1q_u8(o, v);
+            i += 16;
+            o += 16;
+            for (; i + 64 <= n; i += 64, o += 64) {
+                const uint8x16_t a = vld1q_u8(p + i), b = vld1q_u8(p + i + 16);
+                const uint8x16_t c = vld1q_u8(p + i + 32), d = vld1q_u8(p + i + 48);
+                if (vmaxvq_u8(vorrq_u8(vorrq_u8(a, b), vorrq_u8(c, d))) >= 0x80)
+                    break;
+                vst1q_u8(o, a);
+                vst1q_u8(o + 16, b);
+                vst1q_u8(o + 32, c);
+                vst1q_u8(o + 48, d);
+            }
+            continue;
+        }
+        if (n - i < 24)
+            break;  // (the second store of this block might pass the end)
+        const uint8x16_t two = vcltzq_s8(vreinterpretq_s8_u8(v));
+        const uint8x16_t first = vbslq_u8(two, vorrq_u8(vshrq_n_u8(v, 6), vdupq_n_u8(0xC0)), v);
+        const uint8x16_t second = vandq_u8(v, vdupq_n_u8(0xBF));
+        const uint8x16_t bits = vandq_u8(two, bit);
+        const unsigned m0 = vaddv_u8(vget_low_u8(bits)), m1 = vaddv_u8(vget_high_u8(bits));
+        vst1q_u8(o, vqtbl1q_u8(vzip1q_u8(first, second), vld1q_u8(kPack12.at[m0])));
+        o += kPack12.size[m0];
+        vst1q_u8(o, vqtbl1q_u8(vzip2q_u8(first, second), vld1q_u8(kPack12.at[m1])));
+        o += kPack12.size[m1];
+        i += 16;
+    }
+    out = o;
+    return i;
+}
+
+/// UTF-16 units at `p` from `i` as UTF-8 at `o`, eight at a time while all eight are below 0x800 (one or two bytes
+/// each) and sixteen units are left (a store is sixteen bytes): where that stopped. It also stops after a block of
+/// plain ASCII, which the caller narrows faster.
+inline std::size_t pack12Units(const Char* p, std::size_t i, std::size_t n, std::uint8_t*& out) noexcept
+{
+    static const std::uint8_t kBit[8] = {1, 2, 4, 8, 16, 32, 64, 128};
+    const uint8x8_t bit = vld1_u8(kBit);
+    std::uint8_t* o = out;
+    while (n - i >= 16) {
+        const uint16x8_t v = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p + i));
+        if (vmaxvq_u16(v) >= 0x800)
+            break;
+        const uint16x8_t two = vcgeq_u16(v, vdupq_n_u16(0x80));
+        // (the two bytes of a unit as the low and high byte of its lane)
+        const uint16x8_t pair = vorrq_u16(
+            vorrq_u16(vshrq_n_u16(v, 6), vshlq_n_u16(vandq_u16(v, vdupq_n_u16(0x3F)), 8)), vdupq_n_u16(0x80C0));
+        const unsigned m = vaddv_u8(vand_u8(vmovn_u16(two), bit));
+        vst1q_u8(o, vqtbl1q_u8(vreinterpretq_u8_u16(vbslq_u16(two, pair, v)), vld1q_u8(kPack12.at[m])));
+        o += kPack12.size[m];
+        i += 8;
+        if (!m)
+            break;
+    }
+    out = o;
+    return i;
+}
+#elif defined(__x86_64__)
+/// (the shuffle is SSSE3's: every x86-64 processor since 2006 has it, and one without goes the slow way)
+inline bool hasShuffle() noexcept
+{
+    static const bool has = __builtin_cpu_supports("ssse3");
+    return has;
+}
+
+__attribute__((target("ssse3"))) std::size_t latin1BlocksShuffle(const std::uint8_t* p, std::size_t n,
+                                                                  std::uint8_t*& out) noexcept
+{
+    const __m128i zero = _mm_setzero_si128();
+    std::uint8_t* o = out;
+    std::size_t i = 0;
+    while (i + 16 <= n) {
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i));
+        const unsigned m = unsigned(_mm_movemask_epi8(v));
+        if (!m) {
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(o), v);
+            i += 16;
+            o += 16;
+            for (; i + 64 <= n; i += 64, o += 64) {
+                const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i));
+                const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + 16));
+                const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + 32));
+                const __m128i d = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + 48));
+                if (_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(a, b), _mm_or_si128(c, d))))
+                    break;
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(o), a);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(o + 16), b);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(o + 32), c);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(o + 48), d);
+            }
+            continue;
+        }
+        if (n - i < 24)
+            break;  // (the second store of this block might pass the end)
+        const __m128i two = _mm_cmpgt_epi8(zero, v);
+        const __m128i lead = _mm_or_si128(_mm_and_si128(_mm_srli_epi16(v, 6), _mm_set1_epi8(3)), _mm_set1_epi8(char(0xC0)));
+        const __m128i first = _mm_or_si128(_mm_and_si128(two, lead), _mm_andnot_si128(two, v));
+        const __m128i second = _mm_and_si128(v, _mm_set1_epi8(char(0xBF)));
+        const unsigned m0 = m & 0xFF, m1 = m >> 8;
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(o),
+                         _mm_shuffle_epi8(_mm_unpacklo_epi8(first, second),
+                                          _mm_load_si128(reinterpret_cast<const __m128i*>(kPack12.at[m0]))));
+        o += kPack12.size[m0];
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(o),
+                         _mm_shuffle_epi8(_mm_unpackhi_epi8(first, second),
+                                          _mm_load_si128(reinterpret_cast<const __m128i*>(kPack12.at[m1]))));
+        o += kPack12.size[m1];
+        i += 16;
+    }
+    out = o;
+    return i;
+}
+inline std::size_t latin1Blocks(const std::uint8_t* p, std::size_t n, std::uint8_t*& out) noexcept
+{
+    return hasShuffle() ? latin1BlocksShuffle(p, n, out) : 0;
+}
+
+/// UTF-16 units at `p` from `i` as UTF-8 at `o`, eight at a time while all eight are below 0x800 (one or two bytes
+/// each) and sixteen units are left (a store is sixteen bytes): where that stopped. It also stops after a block of
+/// plain ASCII, which the caller narrows faster.
+__attribute__((target("ssse3"))) std::size_t pack12UnitsShuffle(const Char* p, std::size_t i, std::size_t n,
+                                                                 std::uint8_t*& out) noexcept
+{
+    const __m128i zero = _mm_setzero_si128(), top = _mm_set1_epi16(short(0xF800));
+    std::uint8_t* o = out;
+    while (n - i >= 16) {
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_and_si128(v, top), zero)) != 0xFFFF)
+            break;
+        const __m128i two = _mm_cmpgt_epi16(v, _mm_set1_epi16(0x7F));
+        // (the two bytes of a unit as the low and high byte of its lane)
+        const __m128i pair = _mm_or_si128(
+            _mm_or_si128(_mm_srli_epi16(v, 6), _mm_slli_epi16(_mm_and_si128(v, _mm_set1_epi16(0x3F)), 8)),
+            _mm_set1_epi16(short(0x80C0)));
+        const unsigned m = unsigned(_mm_movemask_epi8(_mm_packs_epi16(two, zero)));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(o),
+                         _mm_shuffle_epi8(_mm_or_si128(_mm_and_si128(two, pair), _mm_andnot_si128(two, v)),
+                                          _mm_load_si128(reinterpret_cast<const __m128i*>(kPack12.at[m]))));
+        o += kPack12.size[m];
+        i += 8;
+        if (!m)
+            break;
+    }
+    out = o;
+    return i;
+}
+inline std::size_t pack12Units(const Char* p, std::size_t i, std::size_t n, std::uint8_t*& out) noexcept
+{
+    return hasShuffle() ? pack12UnitsShuffle(p, i, n, out) : i;
+}
+#else
+inline std::size_t latin1Blocks(const std::uint8_t*, std::size_t, std::uint8_t*&) noexcept
+{
+    return 0;
+}
+inline std::size_t pack12Units(const Char*, std::size_t i, std::size_t, std::uint8_t*&) noexcept
+{
+    return i;
+}
+#endif
+
 #if !defined(__x86_64__)
 /// The bytes sixteen units at `p` take in UTF-8, when none of them is a surrogate; -1 when one is.
 inline int utf8More16(const Char* p) noexcept
@@ -1022,23 +1226,18 @@ struct Utf8Direct
             put(high);
             high = 0;
         }
-        for (std::size_t i = 0; i < n;) {
+        auto* to = reinterpret_cast<std::uint8_t*>(o);
+        std::size_t i = latin1Blocks(p, n, to);
+        o = reinterpret_cast<char*>(to);
+        // what the blocks left: runs of ASCII a word at a time, the others two bytes each
+        while (i < n) {
             const std::size_t j = asciiBytesEnd(p, i, n);
             std::memcpy(o, p + i, j - i);
             o += j - i;
-            i = j;
-            // byte by byte, until sixteen in a row were plain
-            for (std::size_t plain = 0; i < n && (plain < 16 || n - i < 16);) {
-                const std::uint8_t c = p[i++];
-                if (c < 0x80) {
-                    *o++ = char(c);
-                    ++plain;
-                } else {
-                    o[0] = char(0xC0 | (c >> 6));
-                    o[1] = char(0x80 | (c & 0x3F));
-                    o += 2;
-                    plain = 0;
-                }
+            for (i = j; i < n && p[i] >= 0x80; ++i) {
+                o[0] = char(0xC0 | (p[i] >> 6));
+                o[1] = char(0x80 | (p[i] & 0x3F));
+                o += 2;
             }
         }
     }
@@ -1056,24 +1255,30 @@ struct Utf8Direct
                 put(h);
             }
         }
+        // (how many units go one by one before the blocks are tried again: more each time the blocks read nothing)
+        std::size_t slow = 8;
         while (i < n) {
             // a run of ASCII narrowed sixteen units at a time (the sixteen bytes are written whatever they are: there
             // is room, the units take a byte each at least)
             for (; i + 16 <= n && narrowAscii16(p + i, o); i += 16)
                 o += 16;
-            // unit by unit, until sixteen in a row were plain
-            for (std::size_t plain = 0; i < n;) {
-                const std::uint32_t c = p[i];
-                if (c < 0x80) {
-                    *o++ = char(c);
-                    ++i;
-                    if (++plain >= 16 && n - i >= 16)
-                        break;
+            // then blocks of units below 0x800, packed by the table
+            {
+                auto* to = reinterpret_cast<std::uint8_t*>(o);
+                const std::size_t j = pack12Units(p, i, n, to);
+                o = reinterpret_cast<char*>(to);
+                if (j != i) {
+                    i = j;
+                    slow = 8;
                     continue;
                 }
-                plain = 0;
-                ++i;
-                if (c < 0x800) {
+            }
+            // then unit by unit: to the end when fewer than sixteen are left
+            for (const std::size_t stop = n - i < 16 + slow ? n : i + slow; i < stop;) {
+                const std::uint32_t c = p[i++];
+                if (c < 0x80) {
+                    *o++ = char(c);
+                } else if (c < 0x800) {
                     o[0] = char(0xC0 | (c >> 6));
                     o[1] = char(0x80 | (c & 0x3F));
                     o += 2;
@@ -1088,6 +1293,8 @@ struct Utf8Direct
                     put(c);
                 }
             }
+            if (slow < 64)
+                slow *= 2;
         }
     }
     void finish() noexcept

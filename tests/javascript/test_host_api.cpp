@@ -524,6 +524,18 @@ TEST(stringUtf8IsWrittenPieceByPieceWithNothingMade)
              "   let s = ''; for (let i = 0; i < n; i++) s += i % step == step - 1 ? ch : String.fromCharCode(48 + i % 70);"
              "   cases.push(s, s + 'tail-of-plain-text-0123456789-0123456789' + s);"
              "  }");
+    // Text kept as bytes with one character in `step` above ASCII (and runs of them), at every length around the
+    // sixteen- and sixty-four-byte blocks; the same text as units; and both with a three-byte character now and then.
+    for (const std::size_t step : {1u, 2u, 3u, 6u, 9u, 16u, 33u, 64u, 200u})
+        for (std::size_t n = 0; n < 400; n += (n < 100 ? 1 : 37)) {
+            const std::string name = "lat" + std::to_string(step) + "_" + std::to_string(n);
+            ctx.global().set(name.c_str(), ctx.strFill8(n, [n, step](std::uint8_t* bytes) {
+                for (std::size_t i = 0; i < n; ++i)
+                    bytes[i] = std::uint8_t(i % step == step - 1 || (i / 50) % 5 == 4 ? 0x80 + (i * 37) % 128 : 33 + i % 90);
+            }));
+            ctx.eval("cases.push(" + name + ", " + name + ".slice(1), " + name + ".split('').join(''), " + name
+                     + ".split('').map((c, i) => i % 29 == 28 ? '\\u4e2d' : c).join(''));");
+        }
     const int count = ctx.eval("cases.length").toInt();
     for (int k = 0; k < count; ++k) {
         js::Value v = ctx.eval("cases[" + std::to_string(k) + "]");

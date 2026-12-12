@@ -1,10 +1,9 @@
 # Native code generation
 
 The typed engine -- the machine C#, C and C++ run on -- compiles to machine code by default once a method gets hot, on arm64
-and on x86-64 with the System V convention. JavaScript, TypeScript and Python run on the vm core, whose own compilers
+and on x86-64 with the System V convention. JavaScript, TypeScript, Python and Lua run on the vm core, whose own compilers
 (a baseline compiler, the SSA tier on arm64, a template tier, native regular-expression matchers on arm64)
-are described in [vm-core.md](vm-core.md); this page's section on those languages is about the older dynamic engine,
-which a context still runs with `Options::core = Dyn`. The tables below were measured on arm64. The x86-64 back end has only been run
+are described in [vm-core.md](vm-core.md). The tables below were measured on arm64. The x86-64 back end has only been run
 under qemu here, where it passes the same tests and the same fuzzing; its speed has not been measured.
 
 ## Asking for it
@@ -20,7 +19,6 @@ options.jit.mode = script::JitOptions::Mode::Tiered;  // or Eager, or Off
 options.jit.threshold = 200;                      // calls or loop iterations before compiling
 options.jit.codeCacheLimit = 32u << 20;  // the default
 options.jit.dumpCode = false;
-options.jit.background = true;   // JavaScript, TypeScript, Python: big compiles on a thread of their own
 
 script::Context ctx(options);
 std::puts(ctx.jitBackend());            // "arm64", "x86-64" or "interpreter"
@@ -91,159 +89,9 @@ Everything in the language, in principle. `lowerMethod` refuses a method with a 
 
 `--dump-native` prints what was refused and why, along with the code that was made.
 
-## JavaScript, TypeScript and Python
+## JavaScript, TypeScript, Python and Lua
 
-This section is about the dynamic engine (`Options::core = Dyn`, or a build with `SCRIPT_JS_CORE=dyn`). The vm core, the
-default, compiles with compilers of its own: see [vm-core.md](vm-core.md).
-
-The dynamic engine has its own lowering (`src/dyn/jit_lower.cpp`) onto the same IR, passes and back ends. It compiles
-what the interpreter has seen, and when that turns out wrong it hands the call back:
-
-* **Bailing out.** A guard that fails sends the call to the interpreter at the same instruction, with every local, cell
-  and stack entry as it was. A bail is a table, not code: one routine per function saves the registers, and `scriptDynBail`
-  rebuilds the frame from a `DeoptInfo` that says where each value lives. Code that bails more than a few times is thrown
-  away and compiled again from what the interpreter has learnt since; the instructions that bailed get no guess the next
-  time. A function under 1 KB of bytecode gets 12 such rounds, a larger one 3, and then it assumes nothing. Entering a loop
-  part way through checks what the code assumes of `this`, parameters and number locals. A property site the interpreter
-  has never reached is a guess too: reaching it bails.
-* **Property access** uses the interpreter's sites. A site that has seen one shape checks it once, and the shape is then
-  known for that object until a join or anything that can run code; a site that has seen a few shapes dispatches on them,
-  stores included, whether they overwrite the property or add it. A shape may be followed by any number of names that are
-  spelled in the source, but only 32 worked out at run time, so an object used as a dictionary drops its shape.
-  A property up the prototype chain is checked against `protoEpoch`, a getter is called directly, and a store that adds
-  a property appends in place. A field that has only held numbers loads straight into a float register, and a number
-  stored over a number writes only its bits. Methods read off a primitive string are read from `String.prototype` in place.
-* **Objects** keep their first properties in their own cell, so a literal or a `new` object is one allocation. The header
-  is 80 bytes and a property 16, being only its value: its name and attributes are the shape's, or for the few objects with
-  no shape, in a table behind the `rare` pointer, with the other things few objects need. New plain objects are written in
-  native code, popped off the allocator's free list or carved from its current block, while no collection is due and no
-  memory limit is set: those of `{...}`, of a constructor compiled in place, and of `new F` for an `F` known when compiled.
-  The boxes captured variables live in are made the same way, and an array literal's elements are stored in place.
-* **Arrays** hold bare doubles at 8 bytes each while every element is a number or `undefined`, which is a reserved NaN
-  (`kUndefinedElement`), so `new Array(n)` starts out that way. The first element that needs a `Value` turns the array into one
-  of values at 16 bytes for good. A few elements live in the array's own cell. The interpreter records what each access
-  site has met (`FunctionCode::elemSaw`), and a site that has met only numbers loads them straight into a float register. Code
-  that cannot be bothered with the difference calls `DynArray::values()`, which makes the array one of values.
-* **Loops.** A loop entered from above comes in through a pre-header, where the interpreter also hands over, which checks the
-  shapes and arrays of locals the loop does not assign. If nothing in the loop can change them -- no call that returns, no
-  cold block that rejoins through an ordinary label, no store at those offsets -- what was checked holds all the way round and is
-  not asked again (`findQuietLoops`). An interrupt handler runs in the middle of such a loop, which is why it may only look.
-* **Numbers.** Arithmetic and comparisons on operands of unknown type check that they are numbers and run the code for
-  numbers. A parameter only ever given numbers is a number local, assigned or not; a wrong guess is found on entry
-  (`scriptDynEntryMiss`), before anything has happened. Number locals are int32s in a general register while that holds. `+`,
-  `-` and small `*` of integers go unchecked in 64 bits while the answer is exact in a double (`Rep::Exact`), so `(a + b) | 0`
-  has no overflow check at all; whatever else uses the value settles it to an int32 or a double. Where the machine has it,
-  ToInt32 is `fjcvtzs`. A global holding a number that the function does not assign is a constant behind a check.
-* **Calls** go straight to native code. A function read from a global or a property is *pinned*: checked to be the one it was
-  when compiled, kept alive by the code (`FunctionCode::jitKeep`), and so called with no count and nothing else checked.
-  A small, loop-free callee is inlined: one known that way, two levels of itself if it is recursive, or at a call through a
-  local, whatever `noteCall` saw the site call, by the code it has, closures included. A constructor goes in place of `new`
-  with its object's shape known from the start, and a small method that only reads takes no counts on its receiver.
-  `f.apply(x, arguments)`, where that is all `arguments` is for, passes the function's own arguments with no array.
-  Built-ins that call back into script enter compiled callbacks directly (`CallbackLoop`).
-* **Globals** are read and written where they are while `globalEpoch` says the global object's table has not moved.
-* **Built-ins done in place**, when the callee is still the built-in it was: `Math.sqrt`, `abs`, `floor`, `ceil`, `trunc`
-  (an instruction, with nothing held and no call left to get in the way of a loop); `Math.max`, `min` (a compare, ties and
-  NaN the long way), `pow`, `atan2`, `round`, `sin`, `cos`, `tan`, `atan`, `exp`, `log` and `parseInt` of a number (a direct
-  call on bare doubles); `push` (growing the array or changing its form without calling the built-in), `pop`, `charCodeAt`,
-  `String.fromCharCode`, `f.apply`, `f.call` (a call of `f`, inlined like any other), `Map` and `Set` `get`, `set`, `has` and
-  `add` (the table's own lookup), `instanceof` of a plain function, and `length`. `s += x` on a
-  local nothing else holds grows the string in its own cell.
-
-**What it keeps alive.** Holding a count on the names and prototypes every object shares is a serial chain of memory
-operations, so some are *pinned*, uncounted, until the context ends: the name of any property in a shape (shapes are bounded by
-`kMaxShapes`), a prototype after 1024 objects or once compiled code makes objects of it with `new`, the built-in prototypes,
-and the functions and prototypes compiled code expects. A pinned cell's count says nothing, and reaching zero does not free it.
-Any other prototype that is freed, or emptied by the cycle collector, moves `protoEpoch` on, so nothing that learnt where a
-property was on it is used again.
-A program that makes many large short-lived classes keeps what those reach for longer than it strictly needs.
-
-The allocator is by live range with holes, most-used value first, uses in cold code counting for next to nothing, and spill
-slots shared; the optimizer works through cold blocks, keeps object headers and values apart, forwards stores to loads, folds
-branches on known constants, moves constants out of call-free loops and removes dead values.
-
-`try`/`catch`, `try`/`finally` and `for-of` over any iterator are native code. Inside a `try`, an exit releases only what was
-pushed since the `try` began and branches to a landing block: a `catch` takes the exception from where the raising helper left
-it, and a `finally` puts it aside under a continuation number to raise again when the block ends. A `for-of`'s handler is
-such a landing, closing the iterator. Nothing is inlined inside a protected range, and nothing bails inside a `finally` body.
-A generator or async function is compiled for its loops. Native code is entered at a loop head in the coroutine's own frame,
-once the loop has done enough work on that resume, and only at a loop that cannot suspend on its way round. Where the code
-reaches a `yield`, an `await` or a `yield*`, it hands the frame back to the interpreter, which suspends there. A bail in a
-coroutine's code goes back to its frame the same way. A coroutine whose code has a `finally` stays in the interpreter.
-
-Bigint arithmetic is native code too: a constant bigint is held in registers, and an operator whose operand is known to be a
-bigint, or that has bailed before, calls the interpreter's arithmetic.
-
-The fields of a class are defined through a property site that learns up to four shapes, so a base class's fields go on in
-place on objects of every class derived from it. `new` of a class goes in place too: its field initialiser first, then the
-constructor body.
-
-What stays in the interpreter: a coroutine's suspensions themselves, a `try`/`finally` with values under it on the stack
-(inside a `switch` or a `for-in`), and a derived class's constructor. `--dump-native` lists what it skipped.
-
-A computed-key access, `o[k]` with a key that is no index (a symbol, a string, a private name such as `this.#x`), has an
-inline cache of one key, shape and slot, in the interpreter and in native code; a key a shape names is pinned by it.
-`typeof` gives one interned string per answer, picked inline, and native equality settles two strings by pointer when
-both are interned.
-
-Measured the same way as the table above, against JavaScriptCore running identical programs (`bench/kernels/js`):
-
-| kernel | interpreted | native, default build | JSC | JSC, LLInt only |
-| --- | ---: | ---: | ---: | ---: |
-| `int_loop` | 3.550 | 0.034 | 0.058 | 1.043 |
-| `float_mandel` | 0.479 | 0.013 | 0.016 | 0.100 |
-| `fib_calls` | 2.147 | 0.058 | 0.057 | 0.633 |
-| `prop_rw` | 1.394 | 0.029 | 0.021 | 0.259 |
-| `method_call` | 1.217 | 0.058 | 0.063 | 1.072 |
-| `poly_prop` | 2.114 | 0.031 | 0.026 | 0.767 |
-| `closure` | 1.609 | 0.043 | 0.030 | 0.540 |
-| `nbody` | 4.140 | 0.054 | 0.042 | 0.820 |
-| `sieve_array` | 8.778 | 0.072 | 0.064 | 0.298 |
-| `array_push_hof` | 0.241 | 0.039 | 0.025 | 0.159 |
-| `sort_cmp` | 0.585 | 0.093 | 0.078 | 0.178 |
-| `alloc_small` | 1.154 | 0.129 | 0.105 | 0.398 |
-| `tree_gc` | 2.816 | 0.178 | 0.114 | 0.849 |
-| `string_ops` | 0.965 | 0.096 | 0.055 | 0.345 |
-| `json_rt` | 0.233 | 0.120 | 0.105 | 0.105 |
-| `map_dict` | 0.968 | 0.570 | 0.392 | 0.553 |
-
-That is 1.19x JSC's time overall and 0.17x the time of JSC with its JIT off. `int_loop`, `float_mandel` and `method_call` are
-ahead of JSC and `fib_calls` level with it; its top tier is still ahead on the rest. On Octane the gap is 6.1x (it was 125x before
-any native code), with `earley-boyer` and `gbemu` furthest behind, at 12.4x and 11.7x. Memory goes the other way: JSC uses 6x as
-much on these kernels and 8.5x on Octane, which `tests/javascript/test_gc.cpp` and `harness/mem_gate.py` are there to keep so.
-
-`tools/js_jit_fuzz.py` is the dynamic engine's fuzzer, run against a build with `SCRIPT_JIT_ENV_OVERRIDE` at several
-thresholds.
-
-### Typed arrays
-
-An element read or write at a site that has only met one kind of typed array is a load or store of that kind's width,
-after checking the class, the kind and the current length -- read each time, since a buffer can be detached or resized
-under the loop. `Float16Array`, `Uint8ClampedArray` and the BigInt kinds, and a site that has met several kinds, call a
-helper that reads the index as a number without making a property name of it.
-
-### Large functions
-
-A function of tens of thousands of instructions, as Emscripten writes them, needs:
-
-- **Frames:** on arm64 a frame may be up to 32 KB.
-- **Branches:** a function too big for the ±1 MB conditional branches is emitted again with each conditional branch to a
-  label turned into its inverse over an unconditional one.
-- **Exit pads:** identical exit pads, those of helpers that raised, are shared.
-- **Bail records:** a bail, and a loop entry, carries only the locals the interpreter can still read.
-- **One retry for wrong guesses:** a wrong guess about what a local holds is noted while lowering carries on, so one more
-  lowering puts right every slot it found.
-- **Allocation:** the register allocator keeps each register's occupied ranges in a tree, hands out spill slots by a
-  linear scan, and works out liveness with a worklist over only the values that cross blocks.
-- **Guessing rounds:** a function may be recompiled with fewer guesses up to twelve times, whatever its size. Without
-  any guesses a large function compiles to many times the code.
-
-### Array callbacks
-
-`forEach`, `map`, `filter` and `reduce` with an initial value are emitted as a loop where the built-in is known, and call the
-callback as native code calls any function. Guards ahead of the loop fall back to calling the built-in. Nothing inside
-bails, because the interpreter cannot take over part way through a built-in: whatever is out of the ordinary goes through a
-helper and comes back. The array is read afresh each time round, as the callback may change it.
+The vm core compiles these languages with compilers of its own. [vm-core.md](vm-core.md) describes them.
 
 ## Reference counts in native code
 
@@ -279,18 +127,9 @@ instructions, and `List`, `Dictionary` and `StringBuilder` have direct helpers.
 
 ## Tiering
 
-`Mode::Tiered` is the default: a method compiles after `threshold` calls or back edges (200). A JavaScript, TypeScript or
-Python function waits one more threshold for each 8 KB of its bytecode, up to eight, since its compile costs that much more. A hot loop in a method called
-once enters native code at the loop head, with its locals read out of the interpreter's frame. For that, the loops of the
-call also have to have run 64 bytes of loop body for each byte of the function: a short loop in a long function, such as an
-initializer, would not pay back a compile of the whole of it. `Mode::Off` and `--interpret` ask for none.
-
-A function whose IR is 3000 instructions or more is lowered on the calling thread, which is where the profile and the heap
-are, and handed to the context's one worker thread for the rest: loop optimization, register allocation and the machine
-code, which read nothing else. The interpreter goes on with the function meanwhile, and the next call or every 256th back
-edge looks whether the code is ready, and puts it in place. Native code checks what it assumes as it runs, so code that
-comes a little later than the profile it was made from is as safe as code that has been running a while. Mandreel, whose
-largest functions take 50 to 300 ms each to compile, scores 3.5x what it did with every compile done in line.
+`Mode::Tiered` is the default: a method compiles after `threshold` calls or back edges (200). A hot loop in a method called
+once enters native code at the loop head, with its locals read out of the interpreter's frame. `Mode::Off` and
+`--interpret` ask for none.
 
 ## Testing it
 

@@ -77,7 +77,7 @@ if (!loaded)
    another source text (a hash of the text is in the image), and for bytes that
    are cut short or not an image. Compile the source then.
 7. `serialize()` throws `Error(NotSupported)` for a program with a direct
-   `eval`, and for a program of the dynamic engine. A tagged template's
+   `eval`. A tagged template's
    strings are in the image.
 8. A module's `ModuleInfo` is not in the image. Keep it with the image if the
    module has imports or exports.

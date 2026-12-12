@@ -79,23 +79,21 @@ global with the name of a library function (`print`, `string`) does not replace 
 
 ## A Lua-only build
 
-Turn off the other languages to build Lua alone. Pick the engine by size and speed:
+Turn off the other languages to build Lua alone. Pick the tiers by size and speed:
 
 | Options | Host app, stripped | `fib(30)` |
 | --- | --- | --- |
-| (default: the vm core with its compilers) | 4.8 MB | 0.037 s |
-| `-DSCRIPT_VM_TIERS=0` (the vm core's interpreter, no compilers) | 3.3 MB | 0.21 s |
-| `-DSCRIPT_JS_CORE=dyn` (the old dynamic engine, an interpreter) | 2.1 MB | 0.29 s |
+| (default: the vm core with its compilers) | 3.5 MB | 0.019 s |
+| `-DSCRIPT_VM_TIERS=0` (the vm core's interpreter, no compilers) | 2.0 MB | 0.19 s |
 
-<sub>A host app that runs one chunk, linked with `-Wl,-dead_strip`, Release, arm64 macOS. With no language on the typed
-engine, the old dynamic engine has no compiler, so `dyn` is an interpreter too.</sub>
+<sub>A host app that runs one chunk, linked with `-Wl,-dead_strip`, Release, arm64 macOS.</sub>
 
 To build the smallest binary:
 
-1. Configure with every other language off and the old engine:
+1. Configure with every other language off and the interpreter only:
 
    ```
-   cmake -S . -B build-lua -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCRIPT_JS_CORE=dyn \
+   cmake -S . -B build-lua -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCRIPT_VM_TIERS=0 \
      -DSCRIPT_LANG_CSHARP=OFF -DSCRIPT_LANG_TYPESCRIPT=OFF -DSCRIPT_LANG_JAVASCRIPT=OFF \
      -DSCRIPT_LANG_PYTHON=OFF -DSCRIPT_LANG_C=OFF -DSCRIPT_LANG_CPP=OFF
    ```
@@ -106,8 +104,7 @@ To build the smallest binary:
 4. Link with `-Wl,-dead_strip` (macOS) or `-Wl,--gc-sections` (Linux), so the linker drops the code you do not use.
 5. Strip the binary.
 
-`SCRIPT_VM_TIERS` has no effect with `dyn`: it sets the vm core's tiers. The two engines run the same Lua, and the
-tests run Lua on both.
+The interpreter runs the same Lua as the compilers. It makes no machine code at run time.
 
 ## How it differs from Lua 5.4
 

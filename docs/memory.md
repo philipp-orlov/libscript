@@ -141,7 +141,7 @@ exactly during each collection, so it cannot drift.
 
 Strings are UTF-16, immutable, and one allocation: the characters follow the
 header in the cell. The typed engine interns short ones (32 characters or fewer),
-which is most names and most keys; the dynamic engine interns property names and
+which is most names and most keys; the vm core interns property names and
 leaves other strings uninterned, because it compares them by content. Both use
 the one table, a flat open-addressed array of cell pointers looked up by content
 without building a key, with no node per entry and no tombstones. It holds one

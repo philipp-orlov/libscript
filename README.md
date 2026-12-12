@@ -55,7 +55,8 @@ compiler, twenty years of tuning. libscript is a library you link into your appl
 
 The 5.5 MB is the complete `libscript` runner, stripped: six language front ends, the interpreter, the JIT compilers
 and the regular-expression compiler, linked statically. It needs only the C and C++ runtime libraries. The Lua front
-end, added after this measurement, adds 0.23 MB to the stripped runner on arm64 macOS.
+end, added after this measurement, adds 0.23 MB to the stripped runner on arm64 macOS. The retired dynamic engine, also
+in that measurement, took 1.4 MB of it: on arm64 macOS the same build is 7.0 MB with it and 5.6 MB without it.
 
 Memory is where the two designs part ways. JSC trades memory for speed and lets garbage wait for a collection.
 libscript frees an object the moment it dies, so a script's footprint is what it holds and little more:
@@ -249,9 +250,7 @@ view to write and one to run, which the hardened runtime refuses. It leaves the 
 | `SCRIPT_LANG_CPP` | ON | the C++ dialect of the C front end and the typed engine |
 | `SCRIPT_LANG_LUA` | ON | the Lua front end and the vm core |
 | `SCRIPT_ENABLE_JIT` | ON | the arm64 and x86-64 code generators of the typed engine |
-| `SCRIPT_JS_CORE` | `vm` | what runs JavaScript, TypeScript, Python and Lua: `vm` (the vm core, with the old dynamic engine built beside it as the oracle), `both` (the same), or `dyn` (the old engine only) |
 | `SCRIPT_VM_TIERS` | 2 | the highest tier the vm core runs: 0 the interpreter only, 1 adds the baseline compiler, 2 adds the optimizing tier. With 0 the compilers and the regular-expression compiler are not built, so the vm core makes no machine code at run time and the binary is 1.2 MB to 1.5 MB smaller |
-| `SCRIPT_JIT_THREAD` | ON | the dynamic engine: a large function compiles on a thread of its own while it is interpreted |
 | `SCRIPT_UNICODE_PROPERTIES` | ON (OFF in Compact) | the 43 KB of tables behind `\p{...}` in regular expressions |
 | `SCRIPT_BUILD_TESTS` | ON | the test suites, one executable per suite |
 | `SCRIPT_BUILD_EXAMPLES` | ON | the examples |
@@ -263,7 +262,7 @@ view to write and one to run, which the hardened runtime refuses. It leaves the 
 | `SCRIPT_WARNINGS_AS_ERRORS` | OFF | `-Werror` / `/WX` |
 
 An engine is built only when a language needs it: turning off C#, C and C++ drops the typed engine and its JIT, turning
-off TypeScript, JavaScript, Python and Lua drops the vm core and the dynamic engine. C and C++ share one front end, so either brings it. At
+off TypeScript, JavaScript, Python and Lua drops the vm core. C and C++ share one front end, so either brings it. At
 least one language must stay on. The generated `script/config.hpp` tells the embedder what the build contains, and
 `script::supported(Language)` says the same at run time.
 

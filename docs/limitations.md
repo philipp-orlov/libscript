@@ -23,7 +23,7 @@ program and then behaves differently from its language.
   JavaScript containers** when they go into script. Coming out they read any
   array (C# or JavaScript), any object, any callable. A C# host method whose
   signature takes a `std::vector<T>` is spelled `T[]` and can be passed a C#
-  array; one returning a `std::vector<T>` needs the dynamic engine to be in the
+  array; one returning a `std::vector<T>` needs the vm core to be in the
   build, and throws `Error(NotSupported)` otherwise. A `std::map` or
   `std::function` parameter is `object` to C#.
 * **`Auto` picks the first enabled language** -- C#, then TypeScript,
@@ -37,7 +37,7 @@ program and then behaves differently from its language.
   TypeScript assembly on the vm core gives an image that `Context::loadImage`
   reads in the same build of the library, with the source text at hand
   ([compilation.md](compilation.md)). It throws `Error(NotSupported)` for a
-  program with a direct `eval`, on the dynamic engine,
+  program with a direct `eval`,
   and for Python. C and C++ programs, being typed, have the portable image.
 * **An engine's first use pays for its runtime.** The C# type table, or the
   JavaScript intrinsics (about 230 objects), are built by the first compile in
@@ -188,9 +188,7 @@ no annotation is `any` rather than a shape inferred from the pattern.
 ## JavaScript
 
 Applies to TypeScript as well, since the erased program runs on the same
-machine: the vm core by default ([vm-core.md](vm-core.md) has its own list), or
-the older dynamic engine with `Options::core = Dyn`. Where the two differ, the
-entry says which.
+machine: the vm core ([vm-core.md](vm-core.md) has its own list).
 
 ### Not implemented
 
@@ -214,34 +212,12 @@ matcher polls the interrupt hook and charges its stack to `memoryLimit`, so a ho
 
 ### Approximations
 
-- **One execution mode on the dynamic engine.** It has no sloppy/strict split:
-  assigning to an undeclared name creates a global, writes to non-writable
-  properties are ignored instead of throwing, and duplicate parameter names are
-  accepted. The vm core keeps the two modes apart as the language does.
-- **A sloppy-mode function sees a primitive `this` unwrapped.** `null` and
-  `undefined` become the global object as the language says, but
-  `f.call(5)` gives `typeof this === "number"`, not `"object"`: no `Number`,
-  `String` or `Boolean` wrapper is made. Methods and properties read through
-  `this` behave the same; only `typeof this`, identity tests on it and
-  properties written to `this` differ. Strict-mode functions are unaffected.
-- **A temporal dead zone for code in the same function only.** Reading or writing a
-  `let`, `const` or `class` binding above its declaration in the same function (`x; let x`,
-  `let x = x + 1`, `typeof x; let x`) is a `ReferenceError`. A closure that runs before the
-  declaration has, a `let` or `const` at the top level of a script, the head of a `for-in`
-  or `for-of`, and a `switch` case whose declaration did not run still read `undefined`.
-- **`const` at the top level is not enforced.** Top-level declarations become
-  global object properties, and the write barrier lives on the binding, not the
-  property. `const` inside a function is enforced: assigning to it is a
-  `TypeError` when the assignment runs.
 - **A namespace exports by value** (TypeScript): the object a namespace
   evaluates to is built once, so reassigning an exported `var` later is not
   visible through it.
-- **Block-scoped function declarations** are hoisted to the enclosing function
-  rather than to the block.
 - **Arrays are dense, with holes.** An assignment far past the end does not
   switch to a sparse representation: the vm core fills the gap with holes up to
-  2^24 elements and gives `OutOfMemory` past that; the dynamic engine raises a
-  `RangeError` past about four million. Holes are real: `delete a[i]` makes one,
+  2^24 elements and gives `OutOfMemory` past that. Holes are real: `delete a[i]` makes one,
   and `in`, the keys and the methods that skip holes see it.
 - **`Date` has no `Intl`:** local time is the host's time zone, and the
   `toLocale...String` methods give en-US forms (`2/1/2022, 12:00:00 AM`).
@@ -262,10 +238,9 @@ matcher polls the interrupt hook and charges its stack to `memoryLimit`, so a ho
 - **A function made inside a template literal's `${...}`** shows
   `{ [native code] }` to `Function.prototype.toString`; every other function
   shows its source text.
-- **A big program compiles a function when it is first called** (the dynamic
-  engine; the vm core compiles a program whole). Past 64 KiB of
-  source, a plain function of 128 bytes or more (not an arrow, method or
-  anything in a class, and not next to a direct `eval`) is parsed again from its
+- **A big program compiles a function when it is first called.** Past 64 KiB of
+  source, a plain function or an arrow with a body in braces, of 128 bytes or
+  more (not a method or anything in a class, and not next to a direct `eval`), is parsed again from its
   text on its first call and compiled then: loading a library costs little more
   than parsing it. A mistake that only compiling finds -- a name declared twice,
   `break` outside a loop, strict-mode rules -- is then a `SyntaxError` of that
@@ -282,8 +257,7 @@ matcher polls the interrupt hook and charges its stack to `memoryLimit`, so a ho
   stack. The vm core counts frames, which take no C++ stack (a call does not
   recurse in the interpreter, and compiled code takes well under a kilobyte of
   machine stack a frame); recursion it runs in place counts once for up to three
-  levels. The dynamic engine's native code counts stack instead, so it goes deeper;
-  its interpreter costs roughly a kilobyte of C++ stack per script frame.
+  levels.
 - The interrupt handler is polled every few thousand instructions, so a single
   pathological built-in call -- `'x'.repeat(1e8)` -- is not interruptible
   mid-operation. Sizes are capped where that could matter.

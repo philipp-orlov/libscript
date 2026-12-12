@@ -1,8 +1,6 @@
 # The vm core
 
-The execution core for JavaScript, TypeScript and Python (`src/vm`). It is the default: a `Context` runs on it unless told to
-use the dynamic engine (`src/dyn`), which stays in the tree as the oracle (`Options::core = Dyn`, and `SCRIPT_CORE=dyn` in builds
-with `SCRIPT_JIT_ENV_OVERRIDE`). This page says what is here and how fast it is.
+The execution core for JavaScript, TypeScript, Python and Lua (`src/vm`). This page says what is here and how fast it is.
 
 ## Tiers
 
@@ -20,18 +18,14 @@ Two bytecode-level inliners feed the compilers: merge inlining (`merge_inline.cp
 ## Using it
 
 ```sh
-cmake -S . -B build/vm-dev -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSCRIPT_JS_CORE=both -DSCRIPT_JIT_ENV_OVERRIDE=ON
-SCRIPT_CORE=vm build/vm-dev/tools/libscript program.js      # run on the vm core
-SCRIPT_CORE=vm SCRIPT_VM_DUMP=1 build/vm-dev/tools/libscript program.js   # print the bytecode first
+cmake -S . -B build/vm-dev -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSCRIPT_JIT_ENV_OVERRIDE=ON
+build/vm-dev/tools/libscript program.js                     # run on the vm core
+SCRIPT_VM_DUMP=1 build/vm-dev/tools/libscript program.js    # print the bytecode first
 ```
 
-`SCRIPT_JS_CORE` is `vm` (default: builds the vm core and makes it the default), `both` (the same; the name says that the old core
-is built too, which it is in every setting but `dyn`) or `dyn` (the old core only). In code, `Context::Options::core` picks a core
-per context; `Auto` is the vm core when it is built (`SCRIPT_VM_DEFAULT`).
-`-DSCRIPT_VM_LANGS="javascript;typescript;python"`
-(a cache variable: reconfigure to change it) says which languages the vm core runs: TypeScript goes through the shared
-parser, checker and type eraser and then the vm compiler (`src/vm/language.cpp`); Python runs the shared prelude on the vm
-core's natives (`src/vm/python.cpp`). `Context::core()` says which core a context has.
+The vm core is built when one of its languages is on. TypeScript goes through the shared parser, checker and type eraser
+and then the vm compiler (`src/vm/language.cpp`). Python runs its prelude on the vm core's natives (`src/vm/python.cpp`),
+and Lua its own prelude (`src/vm/lua.cpp`).
 
 ## Layout
 
@@ -48,8 +42,8 @@ core's natives (`src/vm/python.cpp`). `Context::core()` says which core a contex
 | `src/vm/builtins.cpp`, `builtins_*.cpp` | the built-in objects: Object/Function/Array/String/Number/Math/Error/JSON (`builtins.cpp`), Symbol, iterator families and generator prototypes (`_symbol`), the rest of Object, Reflect, Array/String/Number/Math and BigInt (`_more`), the Array methods that call back (`_array`), Map/Set/Weak\*/WeakRef/FinalizationRegistry (`_collections`), RegExp (`_regexp`: the spec's `exec`/species paths, a fast path for an untouched RegExp, the legacy `RegExp.$1` statics, `RegExp.escape`), Promise with capabilities and the combinators, async functions and generators (`_promise`), Date (`_date`), ArrayBuffer (resizable, shared), typed arrays and DataView (`_typed`, `_typedarray`), Atomics, iterator helpers, Proxy (`_proxy`: callable proxies) |
 | `src/vm/objmodel.cpp` | the internal methods of an object -- [[GetOwnProperty]], [[DefineOwnProperty]], [[Set]], [[GetPrototypeOf]], [[OwnPropertyKeys]] and the rest -- for ordinary objects and proxies, with every invariant check a proxy's traps are held to; `Object` and `Reflect` are built on them |
 | `src/vm/python.cpp`, `src/vm/language.cpp` | Python and TypeScript on the vm core |
-| `tests/vm`, `tests/vm/snippets.inc` | unit tests; programs both cores must agree on |
-| `tools/vm_fuzz.py`, `bench/micro` | differential fuzzer; micro-benchmarks that also run under JSC and node |
+| `tests/vm`, `tests/vm/snippets.inc` | unit tests; programs with the value each must give, interpreted and compiled |
+| `tools/vm_fuzz.py`, `bench/micro` | differential fuzzer (compiled code against the interpreter); micro-benchmarks that also run under JSC and node |
 | `tools/perf/` | the scripts that build, gate and time the vm core against JetStream 3 (`tools/perf/README.md`) |
 
 ## The baseline compiler
@@ -650,7 +644,7 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
 
 ## Regular expressions
 
-- Programs come from the dynamic engine's compiler (`dyn::regex::Program`); `regex::exec` runs them by backtracking.
+- Programs come from the shared regular-expression compiler (`ecmascript::regex::Program`); `regex::exec` runs them by backtracking.
 - On arm64 a program that has run hot (`kHot`, weighted by the input's length) gets a native matcher (`regexp_jit.cpp`).
   It pushes no choice that cannot succeed: a choice whose first branch cannot begin with the next unit, a `^` past the
   start, a greedy loop followed by what its own units cannot begin.
@@ -698,7 +692,7 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
 
 ## What runs
 
-Everything the JavaScript, TypeScript and Python suites ask of it (`ctest` with `SCRIPT_CORE=vm`: all 53 pass): classes
+Everything the JavaScript, TypeScript, Python and Lua suites ask of it: classes
 (fields, private names, static blocks, accessors, `super`), generators, async functions and generators (including `yield*` in
 both), `for await`, destructuring, spread and rest, tagged templates, regular expressions (named groups, lookbehind, `d`, `v`),
 BigInt, Symbol, Map/Set/WeakMap/WeakSet/WeakRef/FinalizationRegistry, Promise (the host drains the queue with
@@ -714,16 +708,16 @@ with configurable properties; global code's own `var`s and functions are not con
 from inside a nested function is not seen by name lookups that were resolved statically.
 
 The host API (`Value`, `Context`, `Object`, `call`, `construct`, wrappers, `declare`, the cycle collector, `Interrupted`,
-`StackOverflow`, memory limits) works on it; `javascript.*`, `typescript.*`, `python.*`, `core.*` and `vm.*` pass.
+`StackOverflow`, memory limits) works on it; `javascript.*`, `typescript.*`, `python.*`, `lua.*`, `core.*` and `vm.*` pass.
 
 Generators keep their registers in a copy and resume through a nested `run`; an async function is a generator that a promise
 drives; a generator's `return(v)` throws a marker that `finally` blocks see and `catch` blocks do not.
 
 ## test262
 
-`tools/run_test262.py` with `SCRIPT_CORE=vm`: 38,718 of 48,795 pass on x86-64 (the old core: 36,984; 91 tests the old core passes fail here, 1,825 the other way). What fails on both cores is mostly `$262.createRealm` and `$262.agent` (cross-realm and threads), Intl-adjacent
-Unicode property tables and a few features the shared front end does not parse. What the old core passes and this one does
-not is a long tail of single tests: see the last snapshot's `cmp262.py` output.
+`tools/run_test262.py`: 38,718 of 48,795 pass on x86-64. What fails is mostly `$262.createRealm` and `$262.agent`
+(cross-realm and threads), Intl-adjacent Unicode property tables and a few features the shared front end does not parse.
+The retired dynamic engine passed 91 tests that the vm core fails, a long tail of single tests.
 
 ## Speed against JavaScriptCore
 

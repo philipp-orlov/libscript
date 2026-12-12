@@ -11,7 +11,7 @@
 #include "script/internal/dyn/parser.hpp"
 #include "script/internal/vm/compiler.hpp"
 #include "script/config.hpp"
-#if SCRIPT_VM_LANG_TYPESCRIPT
+#if SCRIPT_LANG_TYPESCRIPT
 #include "script/internal/dyn/erase.hpp"
 #endif
 #include "script/internal/vm/operators.hpp"
@@ -5822,7 +5822,7 @@ void compileLazy(VM& vm, CodeBlock* stub)
         hint.line = line;
         hint.start = parser.seekLineStart();
     }
-#if SCRIPT_VM_LANG_TYPESCRIPT
+#if SCRIPT_LANG_TYPESCRIPT
     if (typescript) {
         // As the whole program was: its types erased, through a program that holds just this function.
         dyn::NodePtr holder = dyn::makeNode(NK::Program, node->line);

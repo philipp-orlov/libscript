@@ -22,13 +22,6 @@ double num(const char* source)
     return ctx.eval(source, "<test>").toDouble();
 }
 
-/// What the dynamic engine's native code and lazy compile do, which another core does not have: a test about them stands aside.
-bool otherCore()
-{
-    js::Context ctx;
-    return ctx.core() != script::Context::Options::Core::Dyn;
-}
-
 }  // namespace
 
 TEST(arithmeticFollowsTheSpec)
@@ -148,8 +141,6 @@ TEST(argumentsObjectCanBeCaptured)
 
 TEST(argumentsLengthIsAnOrdinaryProperty)
 {
-    if (!otherCore())
-        return;  // (the dynamic engine's arguments objects are arrays)
     // A write of `length` keeps the elements; an index at or past it leaves `length` be (strict code too).
     CHECK_EQ(run("function f(a, b) { arguments.length = 0; return [arguments.length, arguments[0], arguments[1], 0 in arguments].join(); } f(1, 2)"),
              std::string("0,1,2,true"));
@@ -169,8 +160,6 @@ TEST(argumentsLengthIsAnOrdinaryProperty)
 
 TEST(sloppyArgumentsMapTheirParameters)
 {
-    if (!otherCore())
-        return;  // (the dynamic engine's arguments objects map nothing)
     // A closure left to compile later (a lazy stub) reads and stores the parameter through the object too.
     CHECK_EQ(run("function f(a) { var g = function () { a = a + 'x'; return arguments.length + a; }; arguments[0] = 'w'; return g() + arguments[0]; } f(1)"),
              std::string("0wxwx"));
@@ -264,8 +253,6 @@ TEST(callDepthOverflowIsARangeError)
 
 TEST(classAndStrictCodeEarlyAndRuntimeErrors)
 {
-    if (!otherCore())
-        return;  // (the dynamic engine is not the reference for these)
     script::Context::Options options;
     options.runtimeCode = true;  // eval, for the early errors
     script::Context on(options);
@@ -299,8 +286,6 @@ TEST(classAndStrictCodeEarlyAndRuntimeErrors)
 
 TEST(aTopLevelConstCannotBeAssigned)
 {
-    if (!otherCore())
-        return;  // (the dynamic engine keeps the top level its own way)
     CHECK_EQ(run("const c = 1; function g() { c = 2; } var r = []; [function () { c = 2; }, g, function () { c++; }, function () { [c] = [2]; }, "
                  "function () { ({ c } = { c: 2 }); }, function () { for ([c] of [[2]]); }, function () { c += 1; }]"
                  ".forEach(function (f) { try { f(); r.push('ok'); } catch (e) { r.push(e.name); } }); r.join() + ' ' + c"),
@@ -312,8 +297,6 @@ TEST(aTopLevelConstCannotBeAssigned)
 
 TEST(aSloppyFunctionGetsAnObjectForAPrimitiveThis)
 {
-    if (!otherCore())
-        return;  // (the dynamic engine passes a primitive `this` as it is)
     CHECK_EQ(run("var f = function () { this.touched = true; return this; }; var r = f.apply(1); typeof r + r.touched"), std::string("objecttrue"));
     CHECK_EQ(run("String.prototype.kind = function () { return typeof this + (this instanceof String); }; 'ab'.kind()"), std::string("objecttrue"));
     CHECK_EQ(num("Number.prototype.twice = function () { return this * 2; }; var s = 0; for (var i = 0; i < 5000; i++) s += (i).twice(); s"),
@@ -1529,9 +1512,6 @@ TEST(aClosureThatCallsItselfKeepsNoCycle)
     ctx.eval("function run() { var out = 0; for (var i = 0; i < 3; i++) { var loop = function (n) { return n ? loop(n - 1) + 1 : i; }; out += loop(2); } return out; }"
              "for (var r = 0; r < 20000; r++) run();", "<test>");
     CHECK_EQ(ctx.eval("String(run())", "<test>").toString(), std::string("9"));
-    // The dynamic engine breaks that cycle as it is made; the other core leaves it to its collector.
-    if (!otherCore())
-        CHECK(ctx.stats().gcRuns == 0);
     // Kept past its loop, it is still itself.
     CHECK_EQ(ctx.eval("function keep() { var kept = []; for (var i = 0; i < 3; i++) { var q = function () { return q; }; kept.push(q); } return kept[0]() === kept[2]; } String(keep())", "<test>").toString(),
              std::string("true"));
@@ -1718,21 +1698,6 @@ TEST(aLargeFunctionCompiledElsewhereGivesTheSameAnswers)
         brief.eval(body.c_str(), "<test>");
         brief.eval("batch()", "<test>");
     }
-}
-
-TEST(appendingToACapturedStringInNativeCodeGrowsItInPlace)
-{
-    if (otherCore())
-        return;
-    // `s` is a cell, since a closure shares it; native code appending to it holds a copy of its own, which is no reason to
-    // copy the string. Copying would allocate the square of its length.
-    js::Context ctx;
-    ctx.eval("function f(n) { var s = ''; for (var i = 0; i < n; i++) s += String.fromCharCode(65 + i % 26);"
-             " var g = function () { return s.length; }; return g(); }"
-             "for (var r = 0; r < 300; r++) f(64);", "<test>");
-    const std::uint64_t before = ctx.stats().totalAllocated;
-    CHECK_EQ(ctx.eval("String(f(20000))", "<test>").toString(), std::string("20000"));
-    CHECK(ctx.stats().totalAllocated - before < (8u << 20));
 }
 
 TEST(aFunctionInlinedByIdentityStaysThatFunction)
@@ -1931,42 +1896,6 @@ TEST(nativeForOfClosesWhatItLeaves)
     }
 }
 
-TEST(aBigProgramCompilesAFunctionWhenItIsFirstCalled)
-{
-    if (otherCore())
-        return;
-    // Past 64 KiB of source a plain function is compiled on its first call, from its text, against what it captured
-    // when it was made: the answers are the ones compiling it at once would give.
-    std::string program = "/*" + std::string(70000, ' ') + "*/";
-    const std::string pad = "/*" + std::string(100, ' ') + "*/";
-    program +=
-        "let a = 1; const k = 5;"
-        "function outer(x) {"
-        "  let b = 2;                                                               "
-        "  function inner(y) { b += y; return a + b + x + k;" + pad + " }"
-        "  function fact(n) { return n <= 1 ? 1 : n * fact(n - 1);" + pad + " }"
-        "  var g = function* gen() { yield b; yield* [1, 2];" + pad + " };"
-        "  return [inner(3), inner(4), fact(5), [...g()].join(), arguments.length, inner.length, typeof fact];"
-        "}"
-        "function cycle() { var loop = function (n) { return n ? loop(n - 1) + 1 : 0;" + pad + " };"
-        "  return loop(3);" + pad + " }"
-        "function late() { return eventually + 1;" + pad + " }"
-        "function broken() { break;" + pad + " }"
-        "let eventually = 41;";
-    js::Context ctx;
-    ctx.eval(program.c_str(), "<test>");
-    CHECK_EQ(ctx.eval("outer(10, 20).join(' ')", "<test>").toString(), std::string("21 25 120 9,1,2 2 1 function"));
-    CHECK_EQ(ctx.eval("String(outer.length) + ' ' + outer.toString().slice(0, 16)", "<test>").toString(), std::string("1 function outer(x"));
-    for (int i = 0; i < 2000; ++i)
-        ctx.eval("cycle()", "<test>");
-    CHECK_EQ(ctx.eval("String(cycle())", "<test>").toString(), std::string("3"));
-    CHECK(ctx.stats().gcRuns == 0);
-    CHECK_EQ(ctx.eval("String(late())", "<test>").toString(), std::string("42"));
-    // What only compiling finds is a SyntaxError of the call, and of every call after.
-    CHECK_EQ(ctx.eval("var seen = []; for (var t = 0; t < 2; t++) { try { broken(); } catch (e) { seen.push(e.name); } } seen.join()", "<test>").toString(),
-             std::string("SyntaxError,SyntaxError"));
-}
-
 TEST(classFieldsGoOnEveryShapeTheyMeet)
 {
     // A base class's fields go on objects of each class derived from it, so their sites see several shapes; `new` of a
@@ -2065,30 +1994,6 @@ TEST(aStringBuiltPieceByPieceIsJoinedOnce)
              "var r = [o.out.length, sum(o.out), sum(c), c === b + b, m['x'.repeat(40) + 'y'.repeat(40) + b],"
              "         o.out.slice(-11), c[79] + c[80]].join(' ');", "<test>");
     CHECK_EQ(ctx.eval("r", "<test>").toString(), std::string("408890 1705946264 1838404864 true 1 >29999</li> yx"));
-}
-
-TEST(nativeCodeNoFunctionEntersIsFreed)
-{
-    if (otherCore())
-        return;
-    // Code a function stops entering, after a bail, goes back to the cache once no frame is in it: a small cache keeps
-    // taking new code for as long as old code is let go.
-    script::Context::Options options;
-    options.jit.mode = script::JitOptions::Mode::Eager;
-    options.jit.codeCacheLimit = 256u << 10;
-    options.runtimeCode = true;
-    js::Context ctx(options);
-    ctx.eval("var fs = [], total = 0;"
-             "for (var k = 0; k < 300; k++)"
-             "  fs.push(new Function('x', 'var s = 0; for (var i = 0; i < 40; i++) s += x * i + ' + k + '; return s;'));"
-             "for (var round = 0; round < 4; round++) for (var k = 0; k < fs.length; k++) {"
-             "  for (var j = 0; j < 30; j++) total += fs[k](j);"
-             "  var r = fs[k](round % 2 ? 'a' : {}); total += typeof r === 'string' ? r.length : 1; }", "<test>");
-    CHECK_EQ(ctx.eval("total", "<test>").toString(), std::string("622441200"));
-    // Each function is compiled twice: for numbers, and again once it is given something else. A cache that kept what it
-    // stopped entering fills at about 350; the stack is read conservatively, so a word left over in a frame can keep
-    // some code a while longer, and more of that in a sanitizer's larger frames.
-    CHECK(ctx.stats().methodsCompiled >= 390);
 }
 
 TEST(nativeCodeOfAFunctionThatIsGoneIsFreed)
@@ -5566,8 +5471,6 @@ TEST(directEvalInsideWithSeesTheObject)
     script::Context::Options options;
     options.runtimeCode = true;
     js::Context ctx(options);
-    if (ctx.core() != script::Context::Options::Core::Vm)
-        return;
     const char* program =
         "var out = []; var o = { a: 1 };"
         "with (o) { out.push(eval('a')); }"
@@ -5588,8 +5491,6 @@ TEST(directEvalInsideWithSeesTheObject)
 TEST(withStatementLooksUpTheObjectFirst)
 {
     js::Context ctx;
-    if (ctx.core() != script::Context::Options::Core::Vm)
-        return;
     const char* program =
         "var out = [];"
         "var o = { a: 1, b: 2 }; var a = 'outer a', c = 'outer c';"

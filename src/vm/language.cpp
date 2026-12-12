@@ -8,10 +8,10 @@
 
 #include "script/internal/dyn/parser.hpp"
 #include "script/config.hpp"
-#if SCRIPT_VM_LANG_TYPESCRIPT
+#if SCRIPT_LANG_TYPESCRIPT
 #include "script/internal/dyn/checker.hpp"
 #include "script/internal/dyn/erase.hpp"
-#include "script/internal/dyn/runtime.hpp"
+#include "script/internal/context.hpp"
 #endif
 #include "../vm/builtins_util.hpp"
 #include "script/internal/vm/compiler.hpp"
@@ -99,7 +99,7 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
         params.push_back(fromUtf8(p));
     dyn::ModuleSyntax syntax;
     dyn::NodePtr tree = parser.parseModule(syntax, params);
-#if SCRIPT_VM_LANG_TYPESCRIPT
+#if SCRIPT_LANG_TYPESCRIPT
     if (typescript)
         dyn::erase(*tree);
 #endif
@@ -134,7 +134,57 @@ std::shared_ptr<CompiledUnit> compileJavaScriptModule(ContextImpl& ctx, std::str
     return compileModuleIn(ctx, source, name, scriptParams, info, false, lazy);
 }
 
-#if SCRIPT_VM_LANG_TYPESCRIPT
+#if SCRIPT_LANG_TYPESCRIPT
+/// The TypeScript declarations of the host classes the context has, for the checker.
+std::string hostDeclarationsOf(const ContextImpl& ctx)
+{
+    std::string out;
+    for (const auto& owned : ctx.hostClasses) {
+        const HostClassInfo& info = *owned;
+        auto params = [](const HostMember& m) {
+            std::string list;
+            for (std::size_t i = 0; i < m.typescriptParams.size(); ++i)
+                list += (i ? ", a" : "a") + std::to_string(i) + ": " + m.typescriptParams[i];
+            return list;
+        };
+        if (info.typeKey) {
+            out += "declare class " + info.name + " {\n";
+            for (const HostClassInfo::Member& member : info.members) {
+                const HostMember& m = member.spec;
+                const char* stat = m.isStatic ? "static " : "";
+                switch (m.kind) {
+                    case HostMember::Constructor:
+                        out += "  constructor(" + params(m) + ");\n";
+                        break;
+                    case HostMember::Method:
+                        out += std::string("  ") + stat + m.name + "(" + params(m) + "): " +
+                               m.typescriptReturn + ";\n";
+                        break;
+                    case HostMember::Property:
+                        out += std::string("  ") + stat + (member.setter ? "" : "readonly ") +
+                               m.name + ": " + m.typescriptReturn + ";\n";
+                        break;
+                    case HostMember::Constant:
+                        out += "  static readonly " + m.name + ": " + m.typescriptReturn + ";\n";
+                        break;
+                }
+            }
+            out += "}\n";
+        } else {
+            out += "declare const " + info.name + ": {\n";
+            for (const HostClassInfo::Member& member : info.members) {
+                const HostMember& m = member.spec;
+                if (m.kind == HostMember::Method)
+                    out += "  " + m.name + "(" + params(m) + "): " + m.typescriptReturn + ";\n";
+                else
+                    out += "  readonly " + m.name + ": " + m.typescriptReturn + ";\n";
+            }
+            out += "};\n";
+        }
+    }
+    return out;
+}
+
 std::shared_ptr<CompiledUnit> compileTypeScriptModule(ContextImpl& ctx, std::string_view source, std::string_view name,
                                                       const std::vector<std::string>& scriptParams, ModuleInfo& info, bool lazy)
 {
@@ -238,7 +288,7 @@ JSValue VM::evalDirect(JSValue sourceValue)
     return call(keep.get(), JSValue::undefined(), nullptr, 0);
 }
 
-#if SCRIPT_VM_LANG_TYPESCRIPT
+#if SCRIPT_LANG_TYPESCRIPT
 namespace {
 
 /// What the embedder installed on the global object is visible to a script, so the checker has to know it is there.
@@ -262,7 +312,7 @@ std::shared_ptr<CompiledUnit> compileTypeScript(ContextImpl& ctx, std::string_vi
     dyn::NodePtr tree = parser.parseProgram();
     if (ctx.options.check.enabled) {
         diagnostics = dyn::checkProgram(*tree, std::string(name), ctx.options.check, hostGlobals(vm),
-                                        dyn::hostDeclarationsOf(ctx) + vm.ambient);
+                                        hostDeclarationsOf(ctx) + vm.ambient);
         if (!diagnostics.empty())
             return nullptr;
     }

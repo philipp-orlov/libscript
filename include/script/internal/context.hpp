@@ -30,9 +30,6 @@ namespace internal {
 namespace typed {
 struct Runtime;
 }
-namespace dyn {
-struct Runtime;
-}
 namespace vm {
 struct VM;
 }
@@ -325,12 +322,6 @@ struct ContextImpl
     Box* newBox(Value v);
 
     // ---- shared vm state ----
-    /// Moves whenever an object something inherits from changes what it has: what a site learned about a property found
-    /// on a prototype holds for as long as this does not move.
-    std::uint64_t protoEpoch = 0;
-    /// The ids of the WeakMaps and WeakSets alive: what a key still holds for one that is gone, it drops.
-    std::unordered_set<std::uint64_t> liveWeakIds;
-    std::uint64_t nextWeakId = 1;
     /// Call depth across both engines, so `stackLimit` holds however the
     /// languages nest.
     std::size_t callDepth = 0;
@@ -379,17 +370,13 @@ struct ContextImpl
     /// Created on first use, so a context that only ever runs one language
     /// pays for one engine.
     typed::Runtime& typed();
-    dyn::Runtime& dyn();
-    /// The new core's runtime; `Error(NotSupported)` in a build without it.
+    /// The vm core's runtime; `Error(NotSupported)` in a build without it.
     vm::VM& vm();
     vm::VM* vmIfAny() const noexcept;
     /// `interrupt` has been set: tells the vm core, whose optimized loops look at `interruptSet` only when they were
     /// made while it was set.
     void interruptArmed() noexcept;
-    /// The core this context runs the dynamic languages on, never `Auto`.
-    Context::Options::Core core() const noexcept;
     typed::Runtime* typedIfAny() const noexcept;
-    dyn::Runtime* dynIfAny() const noexcept;
     /// The engine that should shape a new host wrapper: the one running, else
     /// the one asked for, else the one used last, else the only one present.
     EngineKind engineFor(Language language) const noexcept;
@@ -442,9 +429,8 @@ private:
     std::vector<Value>& argBufferAt(std::size_t depth);
     void trimBuffers() noexcept;
     std::unique_ptr<EngineRuntime> typed_;
-    std::unique_ptr<EngineRuntime> dyn_;
     std::unique_ptr<EngineRuntime> vm_;
-    EngineRuntime* runtimes_[3] = {nullptr, nullptr, nullptr};
+    EngineRuntime* runtimes_[2] = {nullptr, nullptr};
     std::size_t runtimeCount_ = 0;
 };
 

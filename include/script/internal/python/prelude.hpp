@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The JavaScript every Python program relies on: the built-in functions, the exception classes, the Python spellings of
-// the list, string, dict and set methods, and the `math` and `random` modules. Both cores run it.
+// the list, string, dict and set methods, and the `math` and `random` modules. The vm core runs it.
 #pragma once
 
 namespace script {

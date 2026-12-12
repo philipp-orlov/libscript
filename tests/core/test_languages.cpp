@@ -147,35 +147,3 @@ TEST(diagnosticsCarryTheirLanguage)
     CHECK_EQ(t.toString(), std::string("a.ts(3): error: not assignable"));
 }
 
-TEST(coreOptionPicksTheEngine)
-{
-    if (!SCRIPT_LANG_JAVASCRIPT)
-        return;
-    script::Context::Options dyn;
-    dyn.language = Language::JavaScript;
-    dyn.core = script::Context::Options::Core::Dyn;
-    script::Context onDyn(dyn);
-    CHECK_EQ(onDyn.eval("6 * 7").toInt(), 42);
-
-    script::Context::Options vm;
-    vm.language = Language::JavaScript;
-    vm.core = script::Context::Options::Core::Vm;
-    if (SCRIPT_VM && SCRIPT_VM_LANG_JAVASCRIPT) {
-        script::Context onVm(vm);
-        CHECK_EQ(onVm.eval("6 * 7").toInt(), 42);
-        // The dynamic languages run on it too, each through the front end it shares with the other core.
-        if (SCRIPT_LANG_TYPESCRIPT && SCRIPT_VM_LANG_TYPESCRIPT)
-            CHECK_EQ(onVm.eval("let x: number = 1; x + 1", "a.ts").toInt(), 2);
-    } else {
-        // A build without the new core refuses to give a context to it.
-        script::Context onVm(vm);
-        CHECK_THROWS(onVm.eval("6 * 7"), script::ErrorCode::NotSupported);
-    }
-    // The default context runs on the dynamic engine while the new core is not the default.
-    if (!SCRIPT_VM_DEFAULT) {
-        script::Context::Options plain;
-        plain.language = Language::JavaScript;
-        script::Context onDefault(plain);
-        CHECK_EQ(onDefault.eval("6 * 7").toInt(), 42);
-    }
-}

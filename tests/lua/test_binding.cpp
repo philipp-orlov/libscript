@@ -172,18 +172,11 @@ TEST(limitsApply)
     CHECK_THROWS(ctx2.eval("while true do end"), lua::ErrorCode::Interrupted);
 }
 
-TEST(bothCoresRunLua)
+TEST(metatablesGsubFormatAndSelectTogether)
 {
-    for (auto core : {script::Context::Options::Core::Vm, script::Context::Options::Core::Dyn}) {
-        if (core == script::Context::Options::Core::Vm && !(SCRIPT_VM && SCRIPT_VM_LANG_LUA))
-            continue;
-        lua::Context::Options options;
-        options.core = core;
-        CHECK_EQ(lua::output("local V = setmetatable({}, {__index = function(_, k) return k * 2 end}) "
-                             "print(V[21], ('a,b'):gsub(',', ';'), string.format('%5.1f', 2.25), select('#', 1, 2))",
-                             options),
-                 std::string("42\ta;b\t  2.2\t2\n"));
-    }
+    CHECK_EQ(lua::output("local V = setmetatable({}, {__index = function(_, k) return k * 2 end}) "
+                         "print(V[21], ('a,b'):gsub(',', ';'), string.format('%5.1f', 2.25), select('#', 1, 2))"),
+             std::string("42\ta;b\t  2.2\t2\n"));
 }
 
 TEST(sharesAContextWithTheOtherLanguages)

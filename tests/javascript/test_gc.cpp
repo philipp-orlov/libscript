@@ -185,8 +185,6 @@ TEST(aBoundedFreeLeavesTheRestForLater)
     options.memory = js::Context::Options::Memory::Counted;
     options.freeBudget = 1000;
     js::Context ctx(options);
-    if (ctx.core() != script::Context::Options::Core::Vm)
-        return;  // the vm core's memory options
     ctx.eval("0");
     const auto base = ctx.stats().liveObjects;
     ctx.eval("globalThis.l = null; for (let i = 0; i < 200000; i++) l = { next: l };");
@@ -209,8 +207,6 @@ TEST(manualCyclesWaitForTheHost)
     options.cycles = js::Context::Options::Cycles::Manual;
     options.gcThreshold = 1u << 12;
     js::Context ctx(options);
-    if (ctx.core() != script::Context::Options::Core::Vm)
-        return;  // the vm core's memory options
     ctx.eval("function makeCycle() { const a = {}; const b = { a }; a.b = b; return a; }"
              "(function () { const keep = []; for (let i = 0; i < 20000; i++) keep.push(makeCycle()); })();");
     const auto before = ctx.stats();
@@ -258,8 +254,6 @@ TEST(deferredGarbageIsBoundedAndGoneWhenTheHostIsBack)
     options.memory = script::Context::Options::Memory::Deferred;
     options.cycles = script::Context::Options::Cycles::Manual;
     script::Context ctx(options);
-    if (ctx.core() != script::Context::Options::Core::Vm)
-        return;  // the vm core's memory options
     ctx.eval("0");
     const auto before = ctx.stats();
     ctx.eval("var s = 0; for (let i = 0; i < 200000; i++) { const o = { a: [i], b: 'k' + i + '-' }; s += o.a[0] + o.b.length; }");

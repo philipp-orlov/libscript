@@ -14,8 +14,6 @@
 
 namespace {
 
-bool vmCore(js::Context& ctx) { return ctx.core() == script::Context::Options::Core::Vm; }
-
 struct Released
 {
     int count = 0;
@@ -34,8 +32,6 @@ void releaseInto(void* data, void* owner)
 TEST(hostBufferReadInScript)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     js::Value u8 = ctx.newUint8Array(4);
     CHECK(u8.isTypedArray());
     js::Value::Bytes b = u8.bytes();
@@ -65,8 +61,6 @@ TEST(hostBufferReadInScript)
 TEST(hostUint8ArrayOfAClassPrototype)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     ctx.eval("class Bytes extends Uint8Array { sum() { let s = 0; for (const b of this) s += b; return s; } }", "<test>");
     js::Value made = ctx.newUint8Array(3, ctx.eval("Bytes.prototype", "<test>"));
     js::Value::Bytes b = made.bytes();
@@ -90,8 +84,6 @@ TEST(hostUint8ArrayOfAClassPrototype)
 TEST(hostCloneDataCopiesPlainDataAndRefusesTheRest)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     const auto clone = [&](const char* source) {
         js::Value copy;
         ctx.global().set("src", ctx.eval(source, "<test>"));
@@ -135,8 +127,6 @@ TEST(hostCloneDataCopiesPlainDataAndRefusesTheRest)
 TEST(scriptBufferReadInCpp)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     js::Value f64 = ctx.eval("const f = new Float64Array([1.5, 2.5, 3.5]); f");
     js::Value::Bytes b = f64.bytes();
     CHECK_EQ(b.size, std::size_t(24));
@@ -166,8 +156,6 @@ TEST(externalBufferReleasedOnce)
     std::vector<std::uint8_t> storage(16, 3);
     {
         js::Context ctx;
-        if (!vmCore(ctx))
-            return;
         {
             js::Value ab = ctx.newArrayBuffer(storage.data(), storage.size(), releaseInto, &r);
             ctx.global().set("ext", ab);
@@ -187,8 +175,6 @@ TEST(externalBufferReleasedOnDetach)
     Released r;
     std::vector<std::uint8_t> storage(8, 1);
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     js::Value ab = ctx.newArrayBuffer(storage.data(), storage.size(), releaseInto, &r);
     ctx.global().set("ext", ab);
     CHECK_EQ(ctx.eval("const moved = ext.transfer(); ext.detached && moved.byteLength === 8 && new Uint8Array(moved)[7]")
@@ -205,8 +191,6 @@ TEST(externalBufferReleasedOnDetach)
 TEST(takeBytesWithoutCopy)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     js::Value ab = ctx.eval("globalThis.u = new Uint8Array(4096); u.fill(7); u[4095] = 9; u.buffer");
     const std::uint8_t* before = ab.bytes().data;
     void* data = nullptr;
@@ -257,8 +241,6 @@ TEST(takeBytesWithoutCopy)
 TEST(parseJsonFromBytesMatchesTheStringPath)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     std::string many = "[";
     for (int k = 0; k < 40; ++k)
         many += std::string(k ? "," : "") + "{\"\xC3\xA9t\xC3\xA9\":" + std::to_string(k) + ",\"name\":\"n" + std::to_string(k) +
@@ -316,8 +298,6 @@ TEST(parseJsonFromBytesMatchesTheStringPath)
 TEST(resizableBufferBytes)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     js::Value ab = ctx.eval("const rb = new ArrayBuffer(4, { maxByteLength: 16 }); rb");
     CHECK_EQ(ab.bytes().size, std::size_t(4));
     ctx.eval("rb.resize(12)");
@@ -329,8 +309,6 @@ TEST(externalBuffersSoak)
     Released r;
     static std::uint8_t storage[64];
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     js::Value make = ctx.function("make", [&](js::CallInfo& ci) -> js::Value {
         return ci.context().newArrayBuffer(storage, sizeof storage, releaseInto, &r);
     });
@@ -351,8 +329,6 @@ TEST(externalBuffersSoak)
 TEST(promiseResolvedFromCpp)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     js::Value p = ctx.newPromise();
     CHECK(p.isPromise());
     CHECK(p.promiseState() == js::Value::PromiseState::Pending);
@@ -376,8 +352,6 @@ TEST(promiseResolvedFromCpp)
 TEST(promiseRejectedFromCppAndAwaited)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     js::Value p = ctx.newPromise();
     ctx.global().set("p", p);
     ctx.eval("var got = ''; (async () => { try { await p; } catch (e) { got = e.message; } })();");
@@ -403,8 +377,6 @@ TEST(promiseRejectedFromCppAndAwaited)
 TEST(unhandledRejectionReported)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     std::vector<std::string> reported;
     ctx.setUnhandledRejectionHandler([&](const js::Value& v) { reported.push_back(v.toString()); });
     ctx.eval("Promise.reject(1); const h = Promise.reject(2); h.catch(() => {});"
@@ -422,8 +394,6 @@ TEST(unhandledRejectionReported)
 TEST(microtasksInOrder)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     ctx.eval("var order = [];");
     CHECK(!ctx.hasPendingJobs());
     ctx.eval("Promise.resolve().then(() => order.push('a'));");
@@ -445,8 +415,6 @@ TEST(microtasksInOrder)
 TEST(proxyIsKnown)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     CHECK(ctx.eval("new Proxy({}, {})").isProxy());
     CHECK(!ctx.eval("({})").isProxy());
 }
@@ -456,8 +424,6 @@ TEST(asyncContextFollowsPromiseJobs)
     // The value current when a `then` or `await` was made is current again in its job; a job queued with nothing set
     // sees undefined; the host's value around `runJobs` comes back after each job.
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     ctx.global().set("setCtx", ctx.function("setCtx", [&ctx](js::CallInfo& ci) -> js::Value {
         ctx.setAsyncContext(ci.arg(0));
         return js::Value::undefined();
@@ -508,8 +474,6 @@ js::Value bytesString(js::Context& ctx, std::size_t n)
 TEST(stringUtf8IsWrittenPieceByPieceWithNothingMade)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     ctx.global().set("big", bytesString(ctx, 9000));
     // Ropes of bytes and of units, a surrogate pair whose halves are in two pieces, lone surrogates, a long ASCII run.
     ctx.eval("var ascii = ''; for (let i = 0; i < 3000; i++) ascii += String.fromCharCode(97 + i % 26);"
@@ -568,8 +532,6 @@ TEST(stringUtf8IsWrittenPieceByPieceWithNothingMade)
 TEST(jsonIsWrittenToASinkInPieces)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     // Big enough for many flushes; text past ASCII, pairs of surrogates, a toJSON that itself calls JSON.stringify, members
     // left out (undefined, a function) at the boundaries.
     ctx.eval("var rows = []; for (let i = 0; i < 20000; i++) rows.push({ id: i, name: 'caf\\u00e9 \\ud83d\\ude00 ' + i,"
@@ -631,8 +593,6 @@ TEST(jsonIsWrittenToASinkInPieces)
 TEST(stringKeptAsBytesReadsAsAnyString)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     const std::size_t n = 5000;
     js::Value s = bytesString(ctx, n);
     CHECK(s.isString());
@@ -709,8 +669,6 @@ TEST(stringKeptAsBytesReadsAsAnyString)
 TEST(stringKeptAsBytesShortAndFreed)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     // A short one is a string as any other from the start.
     js::Value small = ctx.strFill8(5, [](std::uint8_t* b) { std::memcpy(b, "h\xE9llo", 5); });
     CHECK(small.latin1().data() == nullptr);
@@ -781,8 +739,6 @@ TEST(aFunctionOfNumbers)
 TEST(typedArraySetBetweenIntegerKindsOfOneWidth)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     CHECK_EQ(ctx.eval("const a = new Int8Array([-1, 2, -128, 127]); const b = new Uint8Array(6); b.set(a, 1); b.join()").toString(),
              std::string("0,255,2,128,127,0"));
     CHECK_EQ(ctx.eval("const c = new Uint32Array([0xffffffff, 7]); const d = new Int32Array(2); d.set(c); d.join()").toString(),
@@ -863,8 +819,6 @@ const char kHeldKey = 0;
 TEST(aValueAHostObjectHoldsIsNoRoot)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     gHeldFinalized = 0;
     // A host object that holds a script object that holds the host object: garbage once nothing else has them. (With
     // the script object in a Value of the host's instead, the two would stay for good.)
@@ -959,8 +913,6 @@ TEST(aValueAHostObjectHoldsIsNoRoot)
 TEST(aUint8ArrayWhoseBytesTheHostWrites)
 {
     js::Context ctx;
-    if (!vmCore(ctx))
-        return;
     js::Value proto = ctx.eval("class Bytes extends Uint8Array { first() { return this[0]; } } Bytes.prototype");
     js::Value plain = ctx.newUint8ArrayUncleared(5);
     js::Value derived = ctx.newUint8ArrayUncleared(3, proto);

@@ -4,8 +4,8 @@
 // Arithmetic on integers of any size, in sign and magnitude.
 #pragma once
 
-#include "script/internal/dyn/runtime.hpp"
 #include "script/internal/context.hpp"
+#include "script/internal/dyn/object.hpp"
 
 namespace script {
 namespace internal {
@@ -71,18 +71,6 @@ int compare(const BigIntCell* a, const BigIntCell* b) noexcept;
 int compareDouble(const BigIntCell* a, double d) noexcept;
 bool equal(const BigIntCell* a, const BigIntCell* b) noexcept;
 
-/// The dynamic engine's way in: failures are its errors.
-Env envFor(Runtime& rt);
-inline Value fromInt64(Runtime& rt, std::int64_t v) { Env e = envFor(rt); return fromInt64(e, v); }
-inline Value fromUint64(Runtime& rt, std::uint64_t v) { Env e = envFor(rt); return fromUint64(e, v); }
-inline Value fromDouble(Runtime& rt, double v) { Env e = envFor(rt); return fromDouble(e, v); }
-inline bool parseDigits(Runtime& rt, StringView d, int radix, bool neg, Value& out) { Env e = envFor(rt); return parseDigits(e, d, radix, neg, out); }
-inline bool parseString(Runtime& rt, StringView t, Value& out) { Env e = envFor(rt); return parseString(e, t, out); }
-inline Value binary(Runtime& rt, BinaryOp op, const BigIntCell* a, const BigIntCell* b) { Env e = envFor(rt); return binary(e, op, a, b); }
-inline Value negate(Runtime& rt, const BigIntCell* a) { Env e = envFor(rt); return negate(e, a); }
-inline Value bitNot(Runtime& rt, const BigIntCell* a) { Env e = envFor(rt); return bitNot(e, a); }
-inline Value increment(Runtime& rt, const BigIntCell* a, int by) { Env e = envFor(rt); return increment(e, a, by); }
-inline Value asIntN(Runtime& rt, std::uint64_t bits, const BigIntCell* a, bool isSigned) { Env e = envFor(rt); return asIntN(e, bits, a, isSigned); }
 
 }  // namespace bigint
 }  // namespace dyn

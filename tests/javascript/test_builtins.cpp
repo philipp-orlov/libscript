@@ -760,8 +760,6 @@ TEST(arrayIsArrayInNativeCodeAsksAProxyTheLongWay)
 TEST(errorCaptureStackTrace)
 {
     js::Context ctx;
-    if (ctx.core() != script::Context::Options::Core::Vm)
-        return;
     ctx.eval("function a() { return b(); } function b() { return c(); }"
              "function c() { const o = {}; Error.captureStackTrace(o, b); return o.stack; }");
     const std::string s = ctx.eval("a()").toString();

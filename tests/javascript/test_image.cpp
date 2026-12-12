@@ -11,8 +11,6 @@
 
 namespace {
 
-bool vmCore(js::Context& ctx) { return ctx.core() == script::Context::Options::Core::Vm; }
-
 /// A program with what an image holds: closures, a class, a generator, an async function, handlers, a regular
 /// expression, numbers, long and short strings, a BigInt, and (with the padding) functions left to compile.
 std::string programText()
@@ -47,8 +45,6 @@ std::string programText()
 TEST(imageRunsAsTheSourceDoes)
 {
     js::Context a;
-    if (!vmCore(a))
-        return;
     const std::string source = programText();
     // The source run as compiled, and the image run in a context that never saw the source's syntax tree.
     const std::string wrapper = source + "\nreturn out;";
@@ -79,8 +75,6 @@ TEST(imageRunsAsTheSourceDoes)
 TEST(imageOfAnotherSourceOrBuildIsRefused)
 {
     js::Context a;
-    if (!vmCore(a))
-        return;
     const std::string source = programText() + "return out;";
     script::ModuleInfo info;
     std::vector<std::uint8_t> image = a.compileModule(source, "image-test.js", info, {"exports"}).serialize();
@@ -109,8 +103,6 @@ TEST(imageOfAnotherSourceOrBuildIsRefused)
 TEST(imageRefusesWhatItCannotHold)
 {
     js::Context a;
-    if (!vmCore(a))
-        return;
     script::ModuleInfo info;
     // A direct eval reads the variables around it by name.
     CHECK_THROWS(a.compileModule("let x = 1; return eval('x');", "eval.js", info, {"exports"}).serialize(), script::ErrorCode::NotSupported);
@@ -119,8 +111,6 @@ TEST(imageRefusesWhatItCannotHold)
 TEST(imageHoldsTaggedTemplatesAndEagerCode)
 {
     js::Context a;
-    if (!vmCore(a))
-        return;
     // Every function compiled at once (lazy false), tagged templates among them: one frozen object for each place, with
     // cooked pieces and raw ones.
     const std::string source = programText() + R"js(
@@ -152,8 +142,6 @@ TEST(imageHoldsTaggedTemplatesAndEagerCode)
 TEST(lazyFunctionsOnOneLongLineKeepTheirColumns)
 {
     js::Context a;
-    if (!vmCore(a))
-        return;
     // A minified program: everything on one line, functions compiled at their first call. The later ones find where
     // the line starts from the earlier ones (`VM::lazyLines`); their columns are those of a compile of the whole.
     std::string line;
@@ -175,8 +163,6 @@ TEST(lazyFunctionsOnOneLongLineKeepTheirColumns)
 TEST(imageReadAtFirstCallRunsAsTheSourceDoes)
 {
     js::Context a;
-    if (!vmCore(a))
-        return;
     // Every function compiled, so each one is in the image; read with `bytesStay`, each is read at its first call.
     const std::string source = programText() + "\nreturn out;";
     script::ModuleInfo info;
@@ -205,8 +191,6 @@ TEST(imageReadAtFirstCallRunsAsTheSourceDoes)
 TEST(imageHoldsANameOnceAndThePositionsOfTheSource)
 {
     js::Context a;
-    if (!vmCore(a))
-        return;
     // Functions that read one name and fail on the line after, each at its own place.
     std::string source;
     for (int i = 0; i < 40; ++i)
@@ -238,8 +222,6 @@ TEST(imageHoldsANameOnceAndThePositionsOfTheSource)
 TEST(imageGivesTheNameOfAFunctionNotYetCalled)
 {
     js::Context a;
-    if (!vmCore(a))
-        return;
     // A stub reads its name with its body; what asks before the first call gets it all the same.
     const std::string source = R"js(
         function named() {}
@@ -265,8 +247,6 @@ TEST(imageGivesTheNameOfAFunctionNotYetCalled)
 TEST(aStubOfAnImageBecomesAWholeBlockInPlace)
 {
     js::Context a;
-    if (!vmCore(a))
-        return;
     // A function not yet called is a small stub with one function at most. A whole block takes its place when a second
     // function is made of it (here from compiled code too, in the loop), at its first call, and after the program that
     // made it has let go of its code.
@@ -308,8 +288,6 @@ TEST(aStubOfAnImageBecomesAWholeBlockInPlace)
 TEST(aLazyStubOfAnImageKeepsTheMappingOfItsParameters)
 {
     js::Context a;
-    if (!vmCore(a))
-        return;
     // A closure made lazily over a mapped parameter of a sloppy function: through the image it still writes the parameter
     // and the arguments object alike.
     const std::string source =

@@ -7,21 +7,11 @@
 #include <cmath>
 #include <cstring>
 
-#include "script/internal/dyn/builtins.hpp"
-#include "script/internal/dyn/vm.hpp"
 
 namespace script {
 namespace internal {
 namespace dyn {
 namespace bigint {
-
-Env envFor(Runtime& rt)
-{
-    return Env{rt.ctx,
-               [](void* owner, ErrorCode code, const char* message) { throwError(*static_cast<Runtime*>(owner), code, message); },
-               &rt,
-               [](void* owner, std::size_t bytes) { checkLongLoopSlow(*static_cast<Runtime*>(owner), bytes); }};
-}
 
 namespace {
 

@@ -14,24 +14,16 @@ option(SCRIPT_WARNINGS_AS_ERRORS "Turn compiler warnings into errors" OFF)
 # Every language is on by default. Turning one off drops its front end, its
 # tests and its examples; an engine is dropped once no language needs it.
 option(SCRIPT_LANG_CSHARP "C#: statically typed, on the typed engine" ON)
-option(SCRIPT_LANG_TYPESCRIPT "TypeScript: checked, erased, on the dynamic engine" ON)
-option(SCRIPT_LANG_JAVASCRIPT "JavaScript: on the dynamic engine" ON)
-option(SCRIPT_LANG_PYTHON "Python: on the dynamic engine" ON)
+option(SCRIPT_LANG_TYPESCRIPT "TypeScript: checked, erased, on the vm core" ON)
+option(SCRIPT_LANG_JAVASCRIPT "JavaScript: on the vm core" ON)
+option(SCRIPT_LANG_PYTHON "Python: on the vm core" ON)
 option(SCRIPT_LANG_C "C: statically typed, on the typed engine" ON)
 option(SCRIPT_LANG_CPP "C++: the C front end's dialect with classes and the standard containers, on the typed engine" ON)
-option(SCRIPT_LANG_LUA "Lua: on the dynamic engine" ON)
+option(SCRIPT_LANG_LUA "Lua: on the vm core" ON)
 option(SCRIPT_ENABLE_JIT "Compile the arm64 and x86-64 code generators for the typed engine" ON)
 
-# ---- the second JavaScript core ---------------------------------------------
-# The new execution core (ls-jsc.md) is built beside the dynamic engine, which stays the oracle until the switch-over.
-#   dyn   (default) the dynamic engine only
-#   vm    the new core is the default of every context; the dynamic engine is still built for the languages not yet ported
-#   both  both are built; Context::Options::core, or SCRIPT_CORE with SCRIPT_JIT_ENV_OVERRIDE, picks one per context
-set(SCRIPT_JS_CORE "vm" CACHE STRING "dyn, vm or both: the core that runs the dynamic languages by default; both builds the two and picks vm")
-set_property(CACHE SCRIPT_JS_CORE PROPERTY STRINGS dyn vm both)
-if(NOT SCRIPT_JS_CORE MATCHES "^(dyn|vm|both)$")
-    message(FATAL_ERROR "SCRIPT_JS_CORE must be dyn, vm or both, not '${SCRIPT_JS_CORE}'")
-endif()
+# ---- the vm core ------------------------------------------------------------
+# The core that runs JavaScript, TypeScript, Python and Lua (docs/vm-core.md).
 # Before, the option did nothing and its default was 0: a build directory from then has 0 in its cache, with the old text.
 get_property(script_tiers_doc CACHE SCRIPT_VM_TIERS PROPERTY HELPSTRING)
 if(script_tiers_doc MATCHES "compiled in")
@@ -42,7 +34,6 @@ set_property(CACHE SCRIPT_VM_TIERS PROPERTY STRINGS 0 1 2)
 if(NOT SCRIPT_VM_TIERS MATCHES "^[012]$")
     message(FATAL_ERROR "SCRIPT_VM_TIERS must be 0, 1 or 2, not '${SCRIPT_VM_TIERS}'")
 endif()
-set(SCRIPT_VM_LANGS "javascript;typescript;python;lua" CACHE STRING "Languages the new core runs (a language is added by its port task)")
 set(SCRIPT_VM_DISPATCH "goto" CACHE STRING "Interpreter dispatch: goto, or tail (guaranteed tail calls)")
 set_property(CACHE SCRIPT_VM_DISPATCH PROPERTY STRINGS goto tail)
 if(NOT SCRIPT_VM_DISPATCH MATCHES "^(goto|tail)$")
@@ -78,8 +69,6 @@ if(SCRIPT_PROFILE STREQUAL "Compact")
     set(SCRIPT_UNICODE_PROPERTIES_DEFAULT OFF)
 endif()
 option(SCRIPT_UNICODE_PROPERTIES "The tables behind \\p{...} in a regular expression: 40 KB of data" ${SCRIPT_UNICODE_PROPERTIES_DEFAULT})
-option(SCRIPT_DISABLE_DYN_JIT "Native code for C#, C and C++ only; JavaScript, TypeScript and Python keep interpreting" OFF)
-option(SCRIPT_JIT_THREAD "JavaScript, TypeScript, Python: a large function is compiled on a thread of its own while it goes on being interpreted" ON)
 option(SCRIPT_ENABLE_LTO "Link-time optimization of the library and the tools" ${SCRIPT_LTO_DEFAULT})
 # Profile-guided optimization, in two builds: configure with SCRIPT_PGO=generate, run tools/pgo-train.sh, then
 # reconfigure the same tree with SCRIPT_PGO=use.
@@ -200,25 +189,9 @@ set(SCRIPT_TYPED_SOURCES
 )
 
 set(SCRIPT_DYNAMIC_SOURCES
-    src/dyn/runtime.cpp
     src/dyn/ast.cpp
     src/dyn/numconv.cpp
-    src/dyn/object.cpp
-    src/dyn/vm.cpp
-    src/dyn/compiler.cpp
-    src/dyn/builtins/core.cpp
-    src/dyn/builtins/array.cpp
-    src/dyn/builtins/string.cpp
-    src/dyn/builtins/math_json.cpp
-    src/dyn/builtins/date.cpp
     src/dyn/datecalc.cpp
-    src/dyn/builtins/collections.cpp
-    src/dyn/builtins/generators.cpp
-    src/dyn/builtins/reflection.cpp
-    src/dyn/builtins/iterators.cpp
-    src/dyn/builtins/proxy.cpp
-    src/dyn/builtins/regexp.cpp
-    src/dyn/builtins/typedarray.cpp
     src/dyn/bigint.cpp
     src/dyn/regexp.cpp
     src/dyn/unicode.cpp
@@ -235,23 +208,22 @@ script_language(NAME typescript OPTION SCRIPT_LANG_TYPESCRIPT ENGINE DYNAMIC
         src/lang/typescript/types.cpp
         src/lang/typescript/lib.cpp
         src/lang/typescript/checker.cpp
-        src/lang/typescript/erase.cpp
-        src/lang/typescript/typescript.cpp)
+        src/lang/typescript/erase.cpp)
 script_language(NAME javascript OPTION SCRIPT_LANG_JAVASCRIPT ENGINE DYNAMIC
-    SOURCES
-        src/lang/javascript/javascript.cpp)
+    SOURCES)
 script_language(NAME python OPTION SCRIPT_LANG_PYTHON ENGINE DYNAMIC
     SOURCES
         src/lang/python/lexer.cpp
         src/lang/python/parser.cpp
-        src/lang/python/python.cpp)
+        src/lang/python/prelude.cpp
+        src/vm/python.cpp)
 script_language(NAME lua OPTION SCRIPT_LANG_LUA ENGINE DYNAMIC
     SOURCES
         src/lang/lua/lexer.cpp
         src/lang/lua/parser.cpp
         src/lang/lua/lower.cpp
         src/lang/lua/prelude.cpp
-        src/lang/lua/lua.cpp)
+        src/vm/lua.cpp)
 # C and C++ share one front end: the lexer and parser carry a dialect flag,
 # the way the ECMAScript parser does for TypeScript and JavaScript. Each
 # language adds its registration; the shared sources are listed once.
@@ -273,22 +245,15 @@ script_language(NAME cpp OPTION SCRIPT_LANG_CPP ENGINE TYPED
 
 script_finish_languages()  # sets SCRIPT_ENGINE_TYPED / SCRIPT_ENGINE_DYNAMIC and SCRIPT_LANGUAGE_SOURCES
 
-if(NOT SCRIPT_LANGUAGE_SOURCES)
+if(NOT SCRIPT_LANGUAGE_NAMES)
     message(FATAL_ERROR "libscript: every language is disabled; enable at least one SCRIPT_LANG_* option")
 endif()
 if(SCRIPT_ENABLE_JIT AND NOT SCRIPT_ENGINE_TYPED)
     set(SCRIPT_ENABLE_JIT OFF)
 endif()
 
-# The new core needs the dynamic engine's front end and shared cells, so it exists only where that does. It is the default
-# for JavaScript, TypeScript and Python wherever it is built (`vm` and `both`); `dyn` builds only the old core, which stays in
-# the tree as the oracle and for `Options::core = Dyn` (and `SCRIPT_CORE=dyn` in builds with SCRIPT_JIT_ENV_OVERRIDE).
-set(SCRIPT_VM OFF)
-set(SCRIPT_VM_DEFAULT OFF)
-if(NOT SCRIPT_JS_CORE STREQUAL "dyn" AND SCRIPT_ENGINE_DYNAMIC)
-    set(SCRIPT_VM ON)
-    set(SCRIPT_VM_DEFAULT ON)
-endif()
+# The vm core runs the dynamic languages: it is built when one of them is.
+set(SCRIPT_VM ${SCRIPT_ENGINE_DYNAMIC})
 if(SCRIPT_VM)
     set(SCRIPT_VM_TIER_MAX ${SCRIPT_VM_TIERS})
     list(APPEND SCRIPT_CORE_SOURCES src/vm/vm.cpp src/vm/language.cpp src/vm/cell.cpp src/vm/shape.cpp src/vm/object.cpp src/vm/property.cpp
@@ -300,31 +265,8 @@ if(SCRIPT_VM)
         list(APPEND SCRIPT_CORE_SOURCES src/vm/jit/ssa_build.cpp src/vm/jit/lir.cpp src/vm/jit/lir_opt.cpp
             src/vm/jit/merge_inline.cpp)
     endif()
-    foreach(lang ${SCRIPT_VM_LANGS})
-        if(NOT lang MATCHES "^(javascript|typescript|python|lua)$")
-            message(FATAL_ERROR "SCRIPT_VM_LANGS: '${lang}' is not ported to the new core yet")
-        endif()
-    endforeach()
 else()
     set(SCRIPT_VM_TIER_MAX 0)
-endif()
-set(SCRIPT_VM_LANG_JAVASCRIPT OFF)
-if(SCRIPT_VM AND "javascript" IN_LIST SCRIPT_VM_LANGS AND SCRIPT_LANG_JAVASCRIPT)
-    set(SCRIPT_VM_LANG_JAVASCRIPT ON)
-endif()
-set(SCRIPT_VM_LANG_PYTHON OFF)
-if(SCRIPT_VM AND "python" IN_LIST SCRIPT_VM_LANGS AND SCRIPT_LANG_PYTHON)
-    set(SCRIPT_VM_LANG_PYTHON ON)
-    list(APPEND SCRIPT_CORE_SOURCES src/vm/python.cpp)
-endif()
-set(SCRIPT_VM_LANG_TYPESCRIPT OFF)
-if(SCRIPT_VM AND "typescript" IN_LIST SCRIPT_VM_LANGS AND SCRIPT_LANG_TYPESCRIPT)
-    set(SCRIPT_VM_LANG_TYPESCRIPT ON)
-endif()
-set(SCRIPT_VM_LANG_LUA OFF)
-if(SCRIPT_VM AND "lua" IN_LIST SCRIPT_VM_LANGS AND SCRIPT_LANG_LUA)
-    set(SCRIPT_VM_LANG_LUA ON)
-    list(APPEND SCRIPT_CORE_SOURCES src/vm/lua.cpp)
 endif()
 if(SCRIPT_VM_DISPATCH STREQUAL "tail")
     set(SCRIPT_VM_DISPATCH_TAIL_01 1)
@@ -338,19 +280,6 @@ if(SCRIPT_ENGINE_TYPED)
 endif()
 if(SCRIPT_ENGINE_DYNAMIC)
     list(APPEND SCRIPT_SOURCES ${SCRIPT_DYNAMIC_SOURCES})
-endif()
-
-# Native code for the dynamic languages shares the typed engine's back ends.
-if(SCRIPT_ENGINE_DYNAMIC AND SCRIPT_ENGINE_TYPED AND SCRIPT_ENABLE_JIT AND NOT SCRIPT_DISABLE_DYN_JIT)
-    set(SCRIPT_ENABLE_DYN_JIT ON)
-    list(APPEND SCRIPT_SOURCES src/dyn/jit_lower.cpp src/dyn/jit_runtime.cpp)
-else()
-    set(SCRIPT_ENABLE_DYN_JIT OFF)
-endif()
-if(SCRIPT_ENABLE_DYN_JIT AND SCRIPT_JIT_THREAD)
-    set(SCRIPT_ENABLE_JIT_THREAD ON)
-else()
-    set(SCRIPT_ENABLE_JIT_THREAD OFF)
 endif()
 
 # The code generators, and the whole optimizing tier with them: a build without them has interpreters and nothing else.
@@ -371,9 +300,7 @@ endif()
 # ---- the generated configuration header ---------------------------------------
 foreach(flag SCRIPT_LANG_CSHARP SCRIPT_LANG_TYPESCRIPT SCRIPT_LANG_JAVASCRIPT
              SCRIPT_LANG_PYTHON SCRIPT_LANG_C SCRIPT_LANG_CPP SCRIPT_LANG_LUA SCRIPT_ENGINE_TYPED
-             SCRIPT_ENGINE_DYNAMIC SCRIPT_ENABLE_JIT SCRIPT_ENABLE_DYN_JIT SCRIPT_ENABLE_JIT_THREAD SCRIPT_UNICODE_PROPERTIES
-             SCRIPT_VM SCRIPT_VM_DEFAULT SCRIPT_VM_LANG_JAVASCRIPT SCRIPT_VM_LANG_TYPESCRIPT SCRIPT_VM_LANG_PYTHON
-             SCRIPT_VM_LANG_LUA)
+             SCRIPT_ENGINE_DYNAMIC SCRIPT_ENABLE_JIT SCRIPT_UNICODE_PROPERTIES SCRIPT_VM)
     if(${flag})
         set(${flag}_01 1)
     else()
@@ -436,7 +363,7 @@ set_target_properties(script PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 
-message(STATUS "libscript: languages ${SCRIPT_LANGUAGE_NAMES}; typed engine ${SCRIPT_ENGINE_TYPED}; dynamic engine ${SCRIPT_ENGINE_DYNAMIC}; profile ${SCRIPT_PROFILE}; js core ${SCRIPT_JS_CORE} (vm ${SCRIPT_VM}, tiers ${SCRIPT_VM_TIER_MAX}); typed jit ${SCRIPT_ENABLE_JIT}; lto ${SCRIPT_ENABLE_LTO}")
+message(STATUS "libscript: languages ${SCRIPT_LANGUAGE_NAMES}; typed engine ${SCRIPT_ENGINE_TYPED}; profile ${SCRIPT_PROFILE}; vm core ${SCRIPT_VM} (tiers ${SCRIPT_VM_TIER_MAX}); typed jit ${SCRIPT_ENABLE_JIT}; lto ${SCRIPT_ENABLE_LTO}")
 
 # ---- the rest ----------------------------------------------------------------
 include(GNUInstallDirs)

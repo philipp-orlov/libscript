@@ -26,12 +26,8 @@ struct Modules
     std::map<std::string, std::string> sources;
     std::vector<script::Assembly> keep;
 
-    bool usable() { return ctx.core() == script::Context::Options::Core::Vm; }
-
     explicit Modules(std::map<std::string, std::string> s) : sources(std::move(s))
     {
-        if (!usable())
-            return;
         ctx.global().set("compileModule", ctx.function("compileModule", [this](js::CallInfo& ci) -> js::Value {
             const std::string name = ci.arg(0).toString();
             const auto it = sources.find(name);
@@ -178,8 +174,6 @@ TEST(namedDefaultAndNamespaceImports)
         {"main.js", "import d, { a, b as bee, f, C, renamed } from 'lib.js'; import * as all from 'lib.js';"
                     "export const out = [d, a, bee, f(), new C().x, renamed, all.a, Object.keys(all).sort().join()].join();"},
     });
-    if (!m.usable())
-        return;
     js::Value ns = m.load("main.js");
     CHECK_EQ(ns.get("out").toString(), std::string("42,1,2,f,7,2,1,C,a,b,default,f,renamed"));
 }
@@ -193,8 +187,6 @@ TEST(liveBindingsAndAssignmentToAnImport)
                     "let threw = ''; try { count = 5; } catch (e) { threw = e.constructor.name; }"
                     "export const out = seen.join() + ':' + threw;"},
     });
-    if (!m.usable())
-        return;
     CHECK_EQ(m.load("main.js").get("out").toString(), std::string("0,1,2:TypeError"));
 }
 
@@ -207,8 +199,6 @@ TEST(importsAreShadowedByInnerBindings)
                     "function h() { return typeof x; } const k = () => { { const x = 1; } return x; };"
                     "export const out = [f('param'), g(), h(), k()].join();"},
     });
-    if (!m.usable())
-        return;
     CHECK_EQ(m.load("main.js").get("out").toString(), std::string("param,block,string,outer"));
 }
 
@@ -219,8 +209,6 @@ TEST(aCycleReadsTheOthersFunctionAfterLoad)
         {"b.js", "import { a } from 'a.js'; export function b(n) { return n ? 'b' + a(n - 1) : 'b'; }"},
         {"main.js", "import { a } from 'a.js'; export const out = a(4);"},
     });
-    if (!m.usable())
-        return;
     CHECK_EQ(m.load("main.js").get("out").toString(), std::string("ababa"));
 }
 
@@ -237,8 +225,6 @@ TEST(reexportsAndDefaultForms)
                     "export const out = [hub.one, hub.two, 'default' in hub, hub.xs.one, hub.Y.k(), hub.zed, hub.w(),"
                     "anon(), anon.name].join();"},
     });
-    if (!m.usable())
-        return;
     CHECK_EQ(m.load("main.js").get("out").toString(), std::string("1,2,false,1,cls,3,named,anon,default"));
 }
 
@@ -250,8 +236,6 @@ TEST(topLevelAwait)
         {"p2.js", "import { v, late } from 'leaf.js'; export const p2 = v + late;"},
         {"main.js", "import { p1 } from 'p1.js'; import { p2 } from 'p2.js'; export const out = p1 + ',' + p2;"},
     });
-    if (!m.usable())
-        return;
     script::ModuleInfo info;
     m.ctx.compileModule("await 1;", "t.js", info);
     CHECK(info.isModule && info.isAsync);
@@ -267,8 +251,6 @@ TEST(importMetaAndDynamicImport)
         {"main.js", "export const url = import.meta.url; export const later = import('dyn.js').then(ns => ns.d);"
                     "function inner() { return import.meta.url.length; } export const len = inner();"},
     });
-    if (!m.usable())
-        return;
     js::Value ns = m.load("main.js");
     CHECK_EQ(ns.get("url").toString(), std::string("file:///main.js"));
     CHECK_EQ(ns.get("len").toDouble(), 15.0);
@@ -284,16 +266,12 @@ TEST(moduleCodeIsStrictAndLocal)
         {"main.js", "var g = 1; let threw = false; try { undeclared = 1; } catch (e) { threw = e instanceof ReferenceError; }"
                     "export const out = [typeof globalThis.g, threw, this === undefined].join();"},
     });
-    if (!m.usable())
-        return;
     CHECK_EQ(m.load("main.js").get("out").toString(), std::string("undefined,true,true"));
 }
 
 TEST(scriptWithoutModuleSyntaxIsAFunction)
 {
     js::Context ctx;
-    if (ctx.core() != script::Context::Options::Core::Vm)
-        return;
     script::ModuleInfo info;
     script::Assembly a = ctx.compileModule("#!/usr/bin/env node\nexports.x = require + 1; if (exports.x) return 7; x = 3;",
                                            "cjs.js", info, {"exports", "require"});
@@ -312,8 +290,6 @@ TEST(typeScriptModulesEraseTypeImports)
         {"main.ts", "import type { P } from 'types.ts'; import { type Q, k, E } from 'types.ts';"
                     "const p: P = { x: k }; const q: Q = 'q'; export const out: string = [p.x, q, E.B].join();"},
     });
-    if (!m.usable())
-        return;
     script::ModuleInfo info;
     m.ctx.compileModule("import type { P } from 'types.ts'; export type R = P;", "t.ts", info, {}, script::Language::TypeScript);
     CHECK(info.requests.empty());
@@ -324,8 +300,6 @@ TEST(typeScriptModulesEraseTypeImports)
 TEST(moduleSyntaxErrors)
 {
     js::Context ctx;
-    if (ctx.core() != script::Context::Options::Core::Vm)
-        return;
     for (const char* bad : {"import { a } from 'x'; import { a } from 'y';", "import a from;", "export { a as };",
                             "function f() { import x from 'y'; }"}) {
         bool threw = false;
@@ -342,8 +316,6 @@ TEST(moduleSyntaxErrors)
 TEST(modulesSoak)
 {
     js::Context ctx;
-    if (ctx.core() != script::Context::Options::Core::Vm)
-        return;
     js::Value mod = ctx.eval("({ export(list) { this.n = list.length; }, meta: {} })");
     auto once = [&](int i) {
         script::ModuleInfo info;
@@ -379,8 +351,6 @@ TEST(jsxAutomaticRuntimeImportsWhatItCalls)
                      "const b = <my-el key=\"k\" data-x='&lt;'/>;\n"
                      "export const out = JSON.stringify([a, b, `${<br/>}`.length]);"},
     });
-    if (!m.usable())
-        return;
     js::Value ns = m.load("main.jsx");
     CHECK_EQ(ns.get("out").toString(),
              std::string(R"([{"f":"jsxs","t":"div","p":{"id":"d","hidden":true,"s":1,"key":"after","children":)"
@@ -398,8 +368,6 @@ TEST(jsxDevelopmentForm)
         {"dev.jsx", "/* @jsxDev */\n"
                     "export const out = JSON.stringify([<a key=\"k\">x</a>, <><b/>{1}</>]);"},
     });
-    if (!m.usable())
-        return;
     CHECK_EQ(m.load("dev.jsx").get("out").toString(),
              std::string(R"([["a",{"children":"x"},"k",false,null,"undefined"],["F",{"children":[["b",{},"nokey",false,null,"undefined"],1]},"nokey",true,null,"undefined"]])"));
 }
@@ -418,8 +386,6 @@ TEST(jsxClassicPragmasAndTsx)
                         "const Show = ({ n }: P) => <b>{id<number>(n)}</b>;\n"
                         "export const out = JSON.stringify(Show({ n: 3 }));"},
     });
-    if (!m.usable())
-        return;
     CHECK_EQ(m.load("classic.jsx").get("out").toString(),
              std::string(R"(["a",{"href":"x","key":"k"},["one",["frag",null,["two"]],["b",null,[]]]])"));
     CHECK_EQ(m.load("generic.tsx").get("out").toString(), std::string(R"(["b",null,[3]])"));
@@ -433,8 +399,6 @@ TEST(jsxErrors)
         {"brace.jsx", "export const x = <a>}</a>;"},
         {"plain.js", "export const x = <a/>;"},
     });
-    if (!m.usable())
-        return;
     for (const char* name : {"ns.jsx", "close.jsx", "brace.jsx", "plain.js"}) {
         bool threw = false;
         try {
@@ -458,8 +422,6 @@ TEST(scriptNamesInAnEsModuleComeFromTheModuleObject)
                    "export const out = [x, require('a'), f()].join();"},
         {"awaits.js", "import { x } from 'lib.js'; await null; export const out = x + ':' + require('after-await');"},
     });
-    if (!m.usable())
-        return;
     CHECK_EQ(m.load("uses.js").get("out").toString(), std::string("1,required:fs,undefined,required:t"));
     CHECK_EQ(m.load("own.js").get("out").toString(), std::string("1,own:a,own:y"));
     CHECK_EQ(m.load("awaits.js").get("out").toString(), std::string("1:required:after-await"));
@@ -472,8 +434,6 @@ TEST(largeTypeScriptModuleCompilesItsFunctionsLater)
     big += "export function typed(a: number, b: string = 'b'): string { const list: Array<number> = [a, a * 2];"
            " return list.map((n: number): string => `${n}${b}`).join(',') + ('padding to pass 128 bytes' as string); }";
     Modules m({{"big.ts", big}, {"main.js", "import { typed } from 'big.ts'; export const out = typed(2);"}});
-    if (!m.usable())
-        return;
     CHECK_EQ(m.load("main.js").get("out").toString(), std::string("2b,4bpadding to pass 128 bytes"));
 }
 
@@ -520,8 +480,6 @@ line`.length, "q\"uo'te", ' '.length, '\ud800'.length, 'é'.length, '😀'.len
             export const result = out.join(',');
         )"},
     });
-    if (!m.usable())
-        return;
     CHECK_EQ(m.load("main.js").get("result").toString(),
              std::string("5,Blue,2,6,3,11,default,4,0.5,4,function,true,2,3,1,1,3,1,2,4,01,1,3,n,true,true,9,7,true,st!,"
                          "a\\n|b|1,2,x`y${z},\\d+,[/]\\/,gi,1000,0.75,1e+21,1.5e-7,16,101,10,q\"uo'te,1,1,1,2,5,5,yz,"

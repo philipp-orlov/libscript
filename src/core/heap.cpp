@@ -12,28 +12,11 @@
 #if SCRIPT_ENGINE_TYPED
 #include "script/internal/typed/runtime.hpp"
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-#include "script/internal/dyn/census.hpp"
-#include "script/internal/dyn/runtime.hpp"
 #if SCRIPT_VM
 #include "script/internal/vm/vm.hpp"
 #endif
-#endif
 
 namespace script {
-
-#if SCRIPT_ENGINE_TYPED && SCRIPT_ENGINE_DYNAMIC
-// Native code tells an object of the dynamic engine by the shape it expects at this offset, with no look at what kind of
-// cell it is, so whatever else a value tagged as an object can be must keep something there that is never a shape.
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Winvalid-offsetof"
-static_assert(offsetof(internal::dyn::DynObject, shape) == offsetof(internal::typed::CSInstance, type));
-static_assert(offsetof(internal::dyn::DynObject, shape) == offsetof(internal::typed::CSList, type));
-static_assert(offsetof(internal::dyn::DynObject, shape) == offsetof(internal::typed::CSDict, type));
-static_assert(offsetof(internal::dyn::DynObject, shape) == offsetof(internal::typed::CSBuilder, type));
-static_assert(offsetof(internal::dyn::DynObject, shape) == offsetof(internal::NativeCell, typedType));
-#pragma GCC diagnostic pop
-#endif
 
 // ---------------------------------------------------------- refcounting ---
 
@@ -430,7 +413,6 @@ ContextImpl::~ContextImpl()
     stringTable.clear();
 
     typed_.reset();
-    dyn_.reset();
     vm_.reset();
 }
 
@@ -478,40 +460,6 @@ void ContextImpl::destroyCell(GCObject* cell) noexcept
             auto* array = static_cast<typed::CSArray*>(cell);
             if (array->store == typed::ElemStore::Ref)
                 array->typed::CSArray::~CSArray();
-            break;
-        }
-#endif
-#if SCRIPT_ENGINE_DYNAMIC
-        case CellKind::Object: {
-            // A plain object with nothing unusual about it: its values and its prototype are all it holds.
-            auto* object = static_cast<dyn::DynObject*>(cell);
-            // What sites and native code learned about where a property is may name this one: it no longer holds.
-            if (object->isProto) {
-                SCRIPT_CENSUS(EpochProtoDied);
-                ++protoEpoch;
-            }
-            if (object->rare || object->props.heapCapacity() != 0 ||
-                (object->cls != dyn::ObjClass::Plain && (object->cls != dyn::ObjClass::Array || !object->props.empty()))) {
-                cell->~GCObject();
-                break;
-            }
-            static_assert(sizeof(dyn::Prop) == sizeof(Value));
-            if (object->cls == dyn::ObjClass::Array) {
-                // Its elements, in place of properties.
-                auto* array = static_cast<dyn::DynArray*>(object);
-                if (!array->numbersOnly)
-                    releaseAll(array->store.begin(), array->size());
-                array->freeStorage();
-            } else {
-                releaseAll(reinterpret_cast<const Value*>(object->props.data()), object->props.size());
-            }
-            if (dyn::DynObject* proto = object->proto.get(); proto && !proto->pinned && --proto->rc == 0) {
-                if (tearingDown)
-                    break;
-                unlink(proto);
-                proto->pendingNext = pendingFree;
-                pendingFree = proto;
-            }
             break;
         }
 #endif
@@ -1105,20 +1053,6 @@ typed::Runtime& ContextImpl::typed()
 #endif
 }
 
-dyn::Runtime& ContextImpl::dyn()
-{
-#if SCRIPT_ENGINE_DYNAMIC
-    if (!dyn_) {
-        dyn_ = std::make_unique<dyn::Runtime>(*this);
-        runtimes_[runtimeCount_++] = dyn_.get();
-    }
-    return *dynIfAny();
-#else
-    throw Error(ErrorCode::NotSupported,
-                "this build of libscript has no TypeScript or JavaScript engine");
-#endif
-}
-
 vm::VM& ContextImpl::vm()
 {
 #if SCRIPT_VM
@@ -1149,26 +1083,10 @@ vm::VM* ContextImpl::vmIfAny() const noexcept
 #endif
 }
 
-Context::Options::Core ContextImpl::core() const noexcept
-{
-    if (options.core != Context::Options::Core::Auto)
-        return options.core;
-    return SCRIPT_VM_DEFAULT ? Context::Options::Core::Vm : Context::Options::Core::Dyn;
-}
-
 typed::Runtime* ContextImpl::typedIfAny() const noexcept
 {
 #if SCRIPT_ENGINE_TYPED
     return static_cast<typed::Runtime*>(typed_.get());
-#else
-    return nullptr;
-#endif
-}
-
-dyn::Runtime* ContextImpl::dynIfAny() const noexcept
-{
-#if SCRIPT_ENGINE_DYNAMIC
-    return static_cast<dyn::Runtime*>(dyn_.get());
 #else
     return nullptr;
 #endif
@@ -1184,11 +1102,9 @@ EngineKind ContextImpl::engineFor(Language language) const noexcept
     }
     if (lastEngine != EngineKind::None)
         return lastEngine;
-    if (typed_ && !dyn_ && !vm_)
+    if (typed_ && !vm_)
         return EngineKind::Typed;
-    if (dyn_ && !typed_ && !vm_)
-        return EngineKind::Dynamic;
-    if (vm_ && !typed_ && !dyn_)
+    if (vm_ && !typed_)
         return EngineKind::Vm;
     const auto& table = languageTable();
     return table.empty() ? EngineKind::None : table.front()->engine;

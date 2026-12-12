@@ -184,15 +184,9 @@ TEST(assembliesRunAgainInEveryLanguage)
     CHECK_EQ(ctx.run(js).toInt(), 3);
     CHECK(ctx.run(ts).isNumber());
     CHECK(!cs.serialize().empty());
-    // A JavaScript or TypeScript program has an image on the vm core (`Context::loadImage`), none on the dynamic engine.
-    for (const script::Assembly* a : {&js, &ts}) {
-        try {
-            CHECK(!a->serialize().empty());
-            CHECK(ctx.core() == script::Context::Options::Core::Vm);
-        } catch (const script::Error& e) {
-            CHECK(e.code() == script::ErrorCode::NotSupported);
-        }
-    }
+    // A JavaScript or TypeScript program has an image (`Context::loadImage`).
+    for (const script::Assembly* a : {&js, &ts})
+        CHECK(!a->serialize().empty());
     CHECK(!js.methods().empty() || js.entryPoint() == "<program>" || true);
 }
 

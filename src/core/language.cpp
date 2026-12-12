@@ -21,17 +21,17 @@ const LanguageInfo& csharpLanguage() noexcept;
 }
 #endif
 #if SCRIPT_LANG_TYPESCRIPT
-namespace dyn {
+namespace vm {
 const LanguageInfo& typescriptLanguage() noexcept;
 }
 #endif
 #if SCRIPT_LANG_JAVASCRIPT
-namespace dyn {
+namespace vm {
 const LanguageInfo& javascriptLanguage() noexcept;
 }
 #endif
 #if SCRIPT_LANG_PYTHON
-namespace dyn {
+namespace vm {
 const LanguageInfo& pythonLanguage() noexcept;
 }
 #endif
@@ -46,7 +46,7 @@ const LanguageInfo& cppLanguage() noexcept;
 }
 #endif
 #if SCRIPT_LANG_LUA
-namespace dyn {
+namespace vm {
 const LanguageInfo& luaLanguage() noexcept;
 }
 #endif
@@ -58,13 +58,13 @@ const std::vector<const LanguageInfo*>& languageTable() noexcept
         &typed::csharpLanguage(),
 #endif
 #if SCRIPT_LANG_TYPESCRIPT
-        &dyn::typescriptLanguage(),
+        &vm::typescriptLanguage(),
 #endif
 #if SCRIPT_LANG_JAVASCRIPT
-        &dyn::javascriptLanguage(),
+        &vm::javascriptLanguage(),
 #endif
 #if SCRIPT_LANG_PYTHON
-        &dyn::pythonLanguage(),
+        &vm::pythonLanguage(),
 #endif
 #if SCRIPT_LANG_C
         &typed::cLanguage(),
@@ -73,56 +73,10 @@ const std::vector<const LanguageInfo*>& languageTable() noexcept
         &typed::cppLanguage(),
 #endif
 #if SCRIPT_LANG_LUA
-        &dyn::luaLanguage(),
+        &vm::luaLanguage(),
 #endif
     };
     return table;
-}
-
-#if SCRIPT_VM && SCRIPT_VM_LANG_JAVASCRIPT
-namespace vm {
-const LanguageInfo& javascriptLanguage() noexcept;
-}
-#endif
-#if SCRIPT_VM && SCRIPT_VM_LANG_TYPESCRIPT
-namespace vm {
-const LanguageInfo& typescriptLanguage() noexcept;
-}
-#endif
-#if SCRIPT_VM && SCRIPT_VM_LANG_PYTHON
-namespace vm {
-const LanguageInfo& pythonLanguage() noexcept;
-}
-#endif
-#if SCRIPT_VM && SCRIPT_VM_LANG_LUA
-namespace vm {
-const LanguageInfo& luaLanguage() noexcept;
-}
-#endif
-
-const LanguageInfo* languageInfoFor(const ContextImpl& rt, Language id) noexcept
-{
-    if (rt.core() == Context::Options::Core::Vm) {
-#if SCRIPT_VM && SCRIPT_VM_LANG_JAVASCRIPT
-        if (id == Language::JavaScript)
-            return &vm::javascriptLanguage();
-#endif
-#if SCRIPT_VM && SCRIPT_VM_LANG_TYPESCRIPT
-        if (id == Language::TypeScript)
-            return &vm::typescriptLanguage();
-#endif
-#if SCRIPT_VM && SCRIPT_VM_LANG_PYTHON
-        if (id == Language::Python)
-            return &vm::pythonLanguage();
-#endif
-#if SCRIPT_VM && SCRIPT_VM_LANG_LUA
-        if (id == Language::Lua)
-            return &vm::luaLanguage();
-#endif
-        // Asked for the new core, and this language is not on it: a refusal, never a silent run on the other core.
-        return languageInfo(id) && languageInfo(id)->engine == EngineKind::Dynamic ? nullptr : languageInfo(id);
-    }
-    return languageInfo(id);
 }
 
 const LanguageInfo* languageInfo(Language id) noexcept

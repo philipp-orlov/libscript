@@ -33,10 +33,7 @@
 #include "script/internal/typed/vm.hpp"
 #endif
 #if SCRIPT_ENGINE_DYNAMIC
-#include "script/internal/dyn/builtins.hpp"
 #include "script/internal/dyn/numconv.hpp"
-#include "script/internal/dyn/runtime.hpp"
-#include "script/internal/dyn/vm.hpp"
 #endif
 
 namespace script {
@@ -246,11 +243,6 @@ ContextImpl* contextOf(const Value& v) noexcept
     GCObject* p = cellOf(v);
     return p && detail::isTypedCell(p->kind);
 }
-[[maybe_unused]] bool isDynamic(const Value& v) noexcept
-{
-    GCObject* p = cellOf(v);
-    return p && detail::isDynamicCell(p->kind);
-}
 
 ContextImpl& need(const Value& v, const char* what)
 {
@@ -352,11 +344,7 @@ bool Value::isArray() const noexcept
 #endif
     if (tag_ == Type::Array)
         return true;
-#if SCRIPT_ENGINE_DYNAMIC
-    return isDynamic(*this) && dyn::asArray(*this) != nullptr;
-#else
     return false;
-#endif
 }
 
 bool Value::isFunction() const noexcept
@@ -367,11 +355,7 @@ bool Value::isFunction() const noexcept
 #endif
     if (tag_ == Type::Delegate)
         return true;
-#if SCRIPT_ENGINE_DYNAMIC
-    return isDynamic(*this) && dyn::asFunction(*this) != nullptr;
-#else
     return false;
-#endif
 }
 
 bool Value::isError() const noexcept
@@ -391,10 +375,6 @@ bool Value::isError() const noexcept
                type->derivesFrom(rt->types->core().exceptionType);
     }
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    if (dyn::DynObject* o = dyn::asObject(*this))
-        return o->cls == dyn::ObjClass::Error;
-#endif
     return false;
 }
 
@@ -404,12 +384,7 @@ bool Value::isPromise() const noexcept
     if (vm::host::owns(*this))
         return vm::host::promiseState(*this, nullptr) >= 0;
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    dyn::DynObject* o = dyn::asObject(*this);
-    return o && o->cls == dyn::ObjClass::Promise;
-#else
     return false;
-#endif
 }
 
 bool Value::isArrayBuffer() const noexcept
@@ -496,10 +471,6 @@ bool Value::isNative() const noexcept
         return false;
     if (cell->kind == CellKind::Native)
         return true;
-#if SCRIPT_ENGINE_DYNAMIC
-    if (dyn::DynObject* o = dyn::asObject(*this))
-        return o->rare && o->rare->nativeSlot != nullptr;
-#endif
     return false;
 }
 
@@ -552,13 +523,6 @@ double Value::toDoubleSlow() const
         return tag_ == Type::Undefined ? std::nan("") : numberOf(*this);
     if (tag_ == Type::String)
         return stringToDouble(static_cast<StringCell*>(cellOf(*this))->text());
-#if SCRIPT_ENGINE_DYNAMIC
-    if (isDynamic(*this)) {
-        ContextImpl& rt = need(*this, "toDouble");
-        Guard guard(&rt);
-        return dyn::toNumber(rt.dyn(), *this);
-    }
-#endif
     return 0;
 }
 
@@ -1408,10 +1372,6 @@ std::string Value::toString() const
     if (detail::isTypedCell(cell->kind))
         return toUtf8(typed::toStringValue(rt.typed(), *this));
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    if (detail::isDynamicCell(cell->kind))
-        return toUtf8(dyn::toStringValue(rt.dyn(), *this));
-#endif
     if (cell->kind == CellKind::Box)
         return static_cast<Box*>(cell)->value.toString();
     return script::toString(tag_);
@@ -1464,10 +1424,6 @@ std::string Value::inspect() const
         return toString();
     }
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    if (detail::isDynamicCell(cell->kind))
-        return toUtf8(dyn::inspectValue(rt.dyn(), *this, 0));
-#endif
     return toString();
 }
 
@@ -1502,19 +1458,7 @@ std::string Value::toJson(int indent) const
     }
     if (cell->kind == CellKind::String)
         return quoteJson(static_cast<StringCell*>(cell)->text());
-#if SCRIPT_ENGINE_DYNAMIC
-    if (detail::isDynamicCell(cell->kind)) {
-        ContextImpl& rt = need(*this, "toJson");
-        Guard guard(&rt);
-        String out;
-        const String pad(std::size_t(indent < 0 ? 0 : (indent > 10 ? 10 : indent)), u' ');
-        if (!dyn::jsonStringify(rt.dyn(), *this, Value::undefined(), pad, out))
-            return "";
-        return toUtf8(out);
-    }
-#else
     (void)indent;
-#endif
     notSupported("toJson");
 }
 
@@ -1551,15 +1495,6 @@ bool Value::equals(const Value& o) const
     if (vm::host::owns(*this))
         return strictEquals(o);
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    if (isDynamic(*this) || isDynamic(o)) {
-        ContextImpl* rt = contextOf(*this);
-        if (!rt)
-            rt = contextOf(o);
-        Guard guard(rt);
-        return dyn::looseEquals(rt->dyn(), *this, o);
-    }
-#endif
 #if SCRIPT_ENGINE_TYPED
     return typed::valueEquals(*this, o);
 #else
@@ -1575,10 +1510,6 @@ Value Value::get(std::string_view key) const
 #endif
     ContextImpl& rt = need(*this, "get");
     Guard guard(&rt);
-#if SCRIPT_ENGINE_DYNAMIC
-    if (isDynamic(*this) || isString())
-        return dyn::getProperty(rt.dyn(), *this, rt.intern(fromUtf8(key)));
-#endif
 #if SCRIPT_ENGINE_TYPED
     {
         typed::Runtime& t = rt.typed();
@@ -1640,9 +1571,6 @@ Value Value::get(std::uint32_t index) const
                 throw Error(ErrorCode::IndexOutOfRange, "the index is outside the string");
             return Value(char16_t(text->text()[index]));
         }
-#if SCRIPT_ENGINE_DYNAMIC
-        case CellKind::Object: return dyn::getIndex(rt.dyn(), *this, index);
-#endif
         default: notSupported("get by index");
     }
 }
@@ -1655,10 +1583,6 @@ Value Value::get(const Value& key) const
 #endif
     ContextImpl& rt = need(*this, "get");
     Guard guard(&rt);
-#if SCRIPT_ENGINE_DYNAMIC
-    if (isDynamic(*this) || isString())
-        return dyn::getProperty(rt.dyn(), *this, dyn::toPropertyKey(rt.dyn(), key).get());
-#endif
     if (key.isNumber())
         return get(std::uint32_t(key.toInt()));
     return get(std::string_view(key.toString()));
@@ -1672,12 +1596,6 @@ void Value::set(std::string_view key, const Value& v)
 #endif
     ContextImpl& rt = need(*this, "set");
     Guard guard(&rt);
-#if SCRIPT_ENGINE_DYNAMIC
-    if (isDynamic(*this)) {
-        dyn::setProperty(rt.dyn(), *this, rt.intern(fromUtf8(key)), v);
-        return;
-    }
-#endif
 #if SCRIPT_ENGINE_TYPED
     {
         typed::Runtime& t = rt.typed();
@@ -1741,9 +1659,6 @@ void Value::set(std::uint32_t index, const Value& v)
             return;
         }
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-        case CellKind::Object: dyn::setIndex(rt.dyn(), *this, index, v); return;
-#endif
         default: notSupported("set by index");
     }
 }
@@ -1756,12 +1671,6 @@ void Value::set(const Value& key, const Value& v)
 #endif
     ContextImpl& rt = need(*this, "set");
     Guard guard(&rt);
-#if SCRIPT_ENGINE_DYNAMIC
-    if (isDynamic(*this)) {
-        dyn::setProperty(rt.dyn(), *this, dyn::toPropertyKey(rt.dyn(), key).get(), v);
-        return;
-    }
-#endif
     if (key.isNumber())
         set(std::uint32_t(key.toInt()), v);
     else
@@ -1778,10 +1687,6 @@ bool Value::has(std::string_view key) const
     if (!rt)
         return false;
     Guard guard(rt);
-#if SCRIPT_ENGINE_DYNAMIC
-    if (isDynamic(*this) || isString())
-        return dyn::hasProperty(rt->dyn(), *this, rt->intern(fromUtf8(key)));
-#endif
 #if SCRIPT_ENGINE_TYPED
     {
         const typed::TypeInfo* type = typed::typeOf(rt->typed(), *this);
@@ -1804,13 +1709,6 @@ std::vector<std::string> Value::keys() const
     if (!rt)
         return names;
     Guard guard(rt);
-#if SCRIPT_ENGINE_DYNAMIC
-    if (dyn::DynObject* obj = dyn::asObject(*this)) {
-        for (const Value& k : dyn::ownKeys(rt->dyn(), obj, true, false))
-            names.push_back(toUtf8(static_cast<StringCell*>(cellOf(k))->text()));
-        return names;
-    }
-#endif
 #if SCRIPT_ENGINE_TYPED
     if (isTyped(*this)) {
         const typed::TypeInfo* type = typed::typeOf(rt->typed(), *this);
@@ -1883,12 +1781,6 @@ std::uint32_t Value::length() const
         case CellKind::Array: return static_cast<typed::CSArray*>(cell)->length;
         case CellKind::List: return std::uint32_t(static_cast<typed::CSList*>(cell)->items.size());
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-        case CellKind::Object: {
-            Guard guard(cell->rt);
-            return dyn::lengthOf(cell->rt->dyn(), *this);
-        }
-#endif
         default: return 0;
     }
 }
@@ -1909,27 +1801,10 @@ void Value::push(const Value& v)
         return;
     }
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    if (dyn::DynArray* arr = dyn::asArray(*this)) {
-        arr->append(v);
-        return;
-    }
-#endif
     (void)v;
     throw Error(ErrorCode::InvalidCast, "push needs an array or a list");
 }
 
-#if SCRIPT_ENGINE_DYNAMIC
-namespace {
-dyn::DynObject& needDynObject(const Value& v, const char* what)
-{
-    dyn::DynObject* obj = dyn::asObject(v);
-    if (!obj)
-        throw Error(ErrorCode::TypeError, std::string(what) + " needs a JavaScript object");
-    return *obj;
-}
-}  // namespace
-#endif
 
 void Value::defineProperty(std::string_view key, const Value& v, PropertyFlags flags)
 {
@@ -1937,16 +1812,10 @@ void Value::defineProperty(std::string_view key, const Value& v, PropertyFlags f
     if (vm::host::owns(*this))
         return vm::host::defineProperty(*this, key, v, flags);
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    ContextImpl& rt = need(*this, "defineProperty");
-    Guard guard(&rt);
-    needDynObject(*this, "defineProperty").putOwn(rt.intern(fromUtf8(key)), v, std::uint8_t(flags));
-#else
     (void)key;
     (void)v;
     (void)flags;
     noEngine("defineProperty");
-#endif
 }
 
 void Value::defineAccessor(std::string_view key, const Value& getterFn, const Value& setterFn,
@@ -1958,19 +1827,11 @@ void Value::defineAccessor(std::string_view key, const Value& getterFn, const Va
         return;
     }
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    ContextImpl& rt = need(*this, "defineAccessor");
-    Guard guard(&rt);
-    dyn::DynObject& object = needDynObject(*this, "defineAccessor");
-    dyn::Prop& p = object.putOwn(rt.intern(fromUtf8(key)), getterFn, std::uint8_t(std::uint8_t(flags) | dyn::PropAccessor));
-    object.setSetter(p, setterFn);
-#else
     (void)key;
     (void)getterFn;
     (void)setterFn;
     (void)flags;
     noEngine("defineAccessor");
-#endif
 }
 
 bool Value::hasOwn(std::string_view key) const
@@ -1979,16 +1840,7 @@ bool Value::hasOwn(std::string_view key) const
     if (vm::host::owns(*this))
         return vm::host::hasOwn(*this, key);
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    dyn::DynObject* obj = dyn::asObject(*this);
-    if (!obj)
-        return false;
-    ContextImpl& rt = *cellOf(*this)->rt;
-    Guard guard(&rt);
-    return obj->findOwn(rt.intern(fromUtf8(key))) != nullptr;
-#else
     return has(key);
-#endif
 }
 
 bool Value::remove(std::string_view key)
@@ -1997,14 +1849,8 @@ bool Value::remove(std::string_view key)
     if (vm::host::owns(*this))
         return vm::host::remove(*this, key);
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    ContextImpl& rt = need(*this, "remove");
-    Guard guard(&rt);
-    return dyn::deleteProperty(rt.dyn(), *this, rt.intern(fromUtf8(key)));
-#else
     (void)key;
     noEngine("remove");
-#endif
 }
 
 Value Value::prototype() const
@@ -2013,14 +1859,7 @@ Value Value::prototype() const
     if (vm::host::owns(*this))
         return vm::host::prototype(*this);
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    dyn::DynObject* obj = dyn::asObject(*this);
-    if (!obj || !obj->proto)
-        return Value::null();
-    return detail::Access::make(Type::Object, obj->proto.get());
-#else
     return Value::null();
-#endif
 }
 
 void Value::setPrototype(const Value& proto)
@@ -2029,13 +1868,8 @@ void Value::setPrototype(const Value& proto)
     if (vm::host::owns(*this))
         return vm::host::setPrototype(*this, proto);
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    if (dyn::DynObject* obj = dyn::asObject(*this))
-        obj->setProto(dyn::asObject(proto));
-#else
     (void)proto;
     noEngine("setPrototype");
-#endif
 }
 
 Value Value::call(const std::vector<Value>& args) const
@@ -2066,10 +1900,6 @@ Value Value::callWithThis(const Value& thisValue, const std::vector<Value>& args
         return typed::invokeDelegate(rt.typed(), *this, copy.data(), std::uint32_t(copy.size()));
     }
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    if (isDynamic(*this))
-        return dyn::callValue(rt.dyn(), *this, thisValue, args);
-#endif
     (void)thisValue;
     throw Error(ErrorCode::NotSupported, "the value is not callable");
 }
@@ -2082,10 +1912,6 @@ Value Value::invoke(std::string_view method, const std::vector<Value>& args) con
 #endif
     ContextImpl& rt = need(*this, "invoke");
     Guard guard(&rt);
-#if SCRIPT_ENGINE_DYNAMIC
-    if (isDynamic(*this) || isString())
-        return dyn::invokeMethod(rt.dyn(), *this, rt.intern(fromUtf8(method)), args);
-#endif
 #if SCRIPT_ENGINE_TYPED
     {
         typed::Runtime& t = rt.typed();
@@ -2123,14 +1949,8 @@ Value Value::construct(const std::vector<Value>& args) const
     if (vm::host::owns(*this))
         return vm::host::construct(*this, args);
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    ContextImpl& rt = need(*this, "construct");
-    Guard guard(&rt);
-    return dyn::constructValue(rt.dyn(), *this, args);
-#else
     (void)args;
     noEngine("construct");
-#endif
 }
 
 void* Value::nativeHandle(const void* typeKey) const noexcept
@@ -2146,12 +1966,6 @@ void* Value::nativeHandle(const void* typeKey) const noexcept
         auto* native = static_cast<NativeCell*>(cell);
         return native->slot.typeKey == typeKey ? native->slot.data : nullptr;
     }
-#if SCRIPT_ENGINE_DYNAMIC
-    if (dyn::DynObject* obj = dyn::asObject(*this)) {
-        if (obj->rare && obj->rare->nativeSlot && obj->rare->nativeSlot->typeKey == typeKey)
-            return obj->rare->nativeSlot->data;
-    }
-#endif
     (void)typeKey;
     return nullptr;
 }
@@ -2167,10 +1981,6 @@ namespace {
     if (engine == EngineKind::Typed)
         typed::throwError(rt.typed(), code, message);
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    if (engine == EngineKind::Dynamic)
-        dyn::throwError(rt.dyn(), code, message);
-#endif
     (void)rt;
     (void)engine;
     throw Error(code, message);
@@ -2182,10 +1992,6 @@ Value makeExceptionFor(ContextImpl& rt, EngineKind engine, ErrorCode code,
 #if SCRIPT_ENGINE_TYPED
     if (engine == EngineKind::Typed)
         return rt.typed().makeException(code, fromUtf8(message));
-#endif
-#if SCRIPT_ENGINE_DYNAMIC
-    if (engine == EngineKind::Dynamic)
-        return dyn::makeErrorValue(rt.dyn(), code, std::string(message));
 #endif
 #if SCRIPT_VM
     if (engine == EngineKind::Vm)
@@ -2312,12 +2118,6 @@ Context::Options withEnvironment(const Context::Options& options)
 {
     Context::Options out = options;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    if (const char* core = std::getenv("SCRIPT_CORE")) {
-        if (std::strcmp(core, "dyn") == 0)
-            out.core = Context::Options::Core::Dyn;
-        else if (std::strcmp(core, "vm") == 0)
-            out.core = Context::Options::Core::Vm;
-    }
     if (const char* mode = std::getenv("SCRIPT_JIT")) {
         if (std::strcmp(mode, "eager") == 0) {
             out.jit.mode = JitOptions::Mode::Eager;
@@ -2401,13 +2201,11 @@ const LanguageInfo& frontEndFor(ContextImpl& rt, std::string_view name, Language
             throw Error(ErrorCode::NotSupported, "this build of libscript contains no language");
         language = table.front()->id;
     }
-    const LanguageInfo* info = languageInfoFor(rt, language);
-    if (!info) {
-        if (rt.core() == Context::Options::Core::Vm && languageInfo(language))
-            throw Error(ErrorCode::NotSupported, std::string("the vm core does not run ") + toString(language) + " yet");
+    (void)rt;
+    const LanguageInfo* info = languageInfo(language);
+    if (!info)
         throw Error(ErrorCode::NotSupported, std::string("this build of libscript has no ") +
                                                  toString(language) + " support");
-    }
     return *info;
 }
 
@@ -2415,9 +2213,7 @@ const LanguageInfo& frontEndOf(const Assembly& assembly)
 {
     if (!assembly)
         throw Error(ErrorCode::ArgumentException, "the assembly is empty");
-    // The core that compiled it runs it: the unit's context says which.
-    const internal::ContextImpl* owner = assembly.impl()->context;
-    const LanguageInfo* info = owner ? languageInfoFor(*owner, assembly.language()) : languageInfo(assembly.language());
+    const LanguageInfo* info = languageInfo(assembly.language());
     if (!info)
         throw Error(ErrorCode::NotSupported, "the assembly's language is not in this build");
     return *info;
@@ -2596,10 +2392,8 @@ void Context::declare(std::string_view declarations)
 {
     Lock lock(*this);
     bool accepted = false;
-    for (const LanguageInfo* listed : languageTable()) {
-        // The core this context runs gives the language its hook.
-        const LanguageInfo* info = languageInfoFor(*impl_, listed->id);
-        if (info && info->declare) {
+    for (const LanguageInfo* info : languageTable()) {
+        if (info->declare) {
             info->declare(*impl_, declarations);
             accepted = true;
         }
@@ -2611,12 +2405,7 @@ void Context::declare(std::string_view declarations)
 Value Context::global() const
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::global(*impl_);
-#endif
-#if SCRIPT_ENGINE_DYNAMIC
-    Guard guard(impl_.get());
-    return detail::Access::make(Type::Object, impl_->dyn().globalObject.get());
+    return vm::host::global(*impl_);
 #else
     noEngine("global");
 #endif
@@ -2701,14 +2490,7 @@ Value Context::strFill8(std::size_t length, void (*fill)(std::uint8_t* bytes, vo
 Value Context::symbol(std::string_view description)
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::makeSymbol(*impl_, description);
-#endif
-#if SCRIPT_ENGINE_DYNAMIC
-    Lock lock(*this);
-    auto* s = impl_->newCell<dyn::SymbolCell>();
-    s->description = fromUtf8(description);
-    return detail::Access::adopt(Type::Symbol, s);
+    return vm::host::makeSymbol(*impl_, description);
 #else
     (void)description;
     noEngine("symbol");
@@ -2718,33 +2500,27 @@ Value Context::symbol(std::string_view description)
 Value Context::bigUint64(std::uint64_t value)
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::makeBigUint64(*impl_, value);
-#endif
+    return vm::host::makeBigUint64(*impl_, value);
+#else
     (void)value;
     noEngine("bigint");
+#endif
 }
 
 Value Context::bigInt64(std::int64_t value)
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::makeBigInt64(*impl_, value);
-#endif
+    return vm::host::makeBigInt64(*impl_, value);
+#else
     (void)value;
     noEngine("bigint");
+#endif
 }
 
 Value Context::object()
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::makeObject(*impl_);
-#endif
-#if SCRIPT_ENGINE_DYNAMIC
-    Lock lock(*this);
-    dyn::Runtime& rt = impl_->dyn();
-    return detail::Access::adopt(Type::Object, rt.newObject(rt.objectProto.get()));
+    return vm::host::makeObject(*impl_);
 #else
     noEngine("object");
 #endif
@@ -2753,42 +2529,37 @@ Value Context::object()
 Value Context::array(const Value* items, std::size_t count)
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::makeArray(*impl_, items, count);
-#endif
+    return vm::host::makeArray(*impl_, items, count);
+#else
     return array(std::vector<Value>(items, items + count));
+#endif
 }
 
 Value Context::object(const Value* keys, const Value* values, std::size_t count)
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::makeRecord(*impl_, keys, values, count);
-#endif
+    return vm::host::makeRecord(*impl_, keys, values, count);
+#else
     Value out = object();
     for (std::size_t i = 0; i < count; ++i)
         out.set(keys[i], values[i]);
     return out;
+#endif
 }
 
 Value Context::objectLike(const Value& like, const Value* values, std::size_t count)
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::makeRecordLike(*impl_, like, values, count);
-#endif
+    return vm::host::makeRecordLike(*impl_, like, values, count);
+#else
     return Value::undefined();
+#endif
 }
 
 Value Context::array(std::size_t reserve)
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::makeArray(*impl_, reserve);
-#endif
-#if SCRIPT_ENGINE_DYNAMIC
-    Lock lock(*this);
-    return detail::Access::adopt(Type::Object, impl_->dyn().newArray(reserve));
+    return vm::host::makeArray(*impl_, reserve);
 #else
     (void)reserve;
     noEngine("array");
@@ -2815,11 +2586,7 @@ Value Context::array(const std::vector<Value>& items)
     }
 #endif
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::makeArray(*impl_, items);
-#endif
-#if SCRIPT_ENGINE_DYNAMIC
-    return impl_->dyn().makeArray(items);
+    return vm::host::makeArray(*impl_, items);
 #else
     (void)items;
     noEngine("array");
@@ -2829,15 +2596,7 @@ Value Context::array(const std::vector<Value>& items)
 Value Context::function(std::string_view name, NativeFunction fn, int arity)
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::makeFunction(*impl_, name, std::move(fn), arity);
-#endif
-#if SCRIPT_ENGINE_DYNAMIC
-    Lock lock(*this);
-    Value made = impl_->dyn().makeFunction(fromUtf8(name), std::move(fn), arity);
-    // What a host hands over may well be called with `new`.
-    internal::dyn::asFunction(made)->isNativeConstructor = true;
-    return made;
+    return vm::host::makeFunction(*impl_, name, std::move(fn), arity);
 #else
     (void)name;
     (void)fn;
@@ -2850,9 +2609,8 @@ Value Context::numberFunction(std::string_view name, NumberFunction fn, void* da
                               void (*release)(void* data))
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::makeNumberFunction(*impl_, name, fn, data, arity, returnsValue, release);
-#endif
+    return vm::host::makeNumberFunction(*impl_, name, fn, data, arity, returnsValue, release);
+#else
     // The other cores: the same function through the general call.
     struct Holder
     {
@@ -2873,6 +2631,7 @@ Value Context::numberFunction(std::string_view name, NumberFunction fn, void* da
         const double result = fn(holder->data, numbers.data(), numbers.size());
         return returnsValue ? Value(result) : Value::undefined();
     }, arity);
+#endif
 }
 
 Value Context::newObject(const Assembly& assembly, std::string_view typeName,
@@ -2963,12 +2722,7 @@ void Context::fail(ErrorCode kind, std::string_view message)
 Value Context::parseJson(std::string_view text)
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::parseJson(*impl_, text);
-#endif
-#if SCRIPT_ENGINE_DYNAMIC
-    Lock lock(*this);
-    return dyn::jsonParse(impl_->dyn(), fromUtf8(text));
+    return vm::host::parseJson(*impl_, text);
 #else
     (void)text;
     noEngine("parseJson");
@@ -2987,10 +2741,7 @@ namespace {
 }  // namespace
 
 #if SCRIPT_VM
-#define SCRIPT_VM_ONLY(what, ...)                                  \
-    if (impl_->core() != Context::Options::Core::Vm)               \
-        vmOnly(what);                                              \
-    return __VA_ARGS__;
+#define SCRIPT_VM_ONLY(what, ...) return __VA_ARGS__;
 #else
 #define SCRIPT_VM_ONLY(what, ...) vmOnly(what);
 #endif
@@ -3059,10 +2810,6 @@ bool Context::hasPendingJobs() const
     if (vm::host::hasPendingJobs(*impl_))
         return true;
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
-    if (dyn::Runtime* rt = impl_->dynIfAny())
-        return !rt->jobs.empty();
-#endif
     return false;
 }
 
@@ -3106,9 +2853,8 @@ Value Context::native(const void* typeKey, void* instance, Finalizer finalizer, 
 {
     Lock lock(*this);
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::hostWrapper(*impl_, typeKey, instance, finalizer, owner);
-#endif
+    return vm::host::hostWrapper(*impl_, typeKey, instance, finalizer, owner);
+#else
     auto* cell = impl_->newCell<NativeCell>();
     Value result = detail::Access::adopt(Type::Object, cell);
     cell->slot.typeKey = typeKey;
@@ -3126,24 +2872,24 @@ Value Context::native(const void* typeKey, void* instance, Finalizer finalizer, 
     }
 #endif
     return result;
+#endif
 }
 
 void Context::hold(const Value& holder, const Value& value)
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm) {
-        vm::host::hold(*impl_, holder, value);
-        return;
-    }
-#endif
+    vm::host::hold(*impl_, holder, value);
+#else
+    (void)holder;
+    (void)value;
     vmOnly("hold");
+#endif
 }
 
 void Context::unhold(const Value& holder, const Value& value) noexcept
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        vm::host::unhold(*impl_, holder, value);
+    vm::host::unhold(*impl_, holder, value);
 #else
     (void)holder;
     (void)value;
@@ -3153,17 +2899,16 @@ void Context::unhold(const Value& holder, const Value& value) noexcept
 std::uint32_t Context::holdAt(const Value& holder, const Value& value)
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::holdAt(*impl_, holder, value);
-#endif
+    return vm::host::holdAt(*impl_, holder, value);
+#else
     vmOnly("holdAt");
+#endif
 }
 
 void Context::unholdAt(const Value& holder, std::uint32_t place) noexcept
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        vm::host::unholdAt(*impl_, holder, place);
+    vm::host::unholdAt(*impl_, holder, place);
 #else
     (void)holder;
     (void)place;
@@ -3174,18 +2919,8 @@ void Context::attachNative(const Value& object, const void* typeKey, void* insta
                            Finalizer finalizer, void* owner)
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm) {
-        Lock lock(*this);
-        vm::host::attachNative(*impl_, object, typeKey, instance, finalizer, owner);
-        return;
-    }
-#endif
-#if SCRIPT_ENGINE_DYNAMIC
     Lock lock(*this);
-    dyn::DynObject* obj = dyn::asObject(object);
-    if (!obj)
-        throw Error(ErrorCode::TypeError, "attachNative needs a JavaScript object");
-    dyn::attachNativeSlot(*obj, typeKey, instance, finalizer, owner);
+    vm::host::attachNative(*impl_, object, typeKey, instance, finalizer, owner);
 #else
     (void)object;
     (void)typeKey;
@@ -3199,14 +2934,7 @@ void Context::attachNative(const Value& object, const void* typeKey, void* insta
 Value Context::classPrototype(const void* typeKey)
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::hostPrototype(*impl_, typeKey);
-#endif
-#if SCRIPT_ENGINE_DYNAMIC
-    Lock lock(*this);
-    dyn::Runtime& rt = impl_->dyn();
-    rt.syncHostClasses();
-    return rt.hostPrototype(typeKey);
+    return vm::host::hostPrototype(*impl_, typeKey);
 #else
     (void)typeKey;
     noEngine("classPrototype");
@@ -3216,14 +2944,7 @@ Value Context::classPrototype(const void* typeKey)
 Value Context::classConstructor(const void* typeKey)
 {
 #if SCRIPT_VM
-    if (impl_->core() == Context::Options::Core::Vm)
-        return vm::host::hostConstructor(*impl_, typeKey);
-#endif
-#if SCRIPT_ENGINE_DYNAMIC
-    Lock lock(*this);
-    dyn::Runtime& rt = impl_->dyn();
-    rt.syncHostClasses();
-    return rt.hostConstructor(typeKey);
+    return vm::host::hostConstructor(*impl_, typeKey);
 #else
     (void)typeKey;
     noEngine("classConstructor");
@@ -3236,10 +2957,6 @@ std::size_t Context::runJobs()
 {
     Lock lock(*this);
     std::size_t ran = 0;
-#if SCRIPT_ENGINE_DYNAMIC
-    if (dyn::Runtime* rt = impl_->dynIfAny())
-        ran += rt->runJobs();
-#endif
 #if SCRIPT_VM
     if (vm::VM* vm = impl_->vmIfAny()) {
         ContextImpl::ActiveEngine active(*impl_, EngineKind::Vm);
@@ -3257,11 +2974,6 @@ void Context::collectGarbage()
     internal::payload_cache::flushThisThread();
 }
 
-Context::Options::Core Context::core() const noexcept
-{
-    return impl_->core();
-}
-
 Context::Stats Context::stats() const
 {
     Guard guard(impl_.get());
@@ -3274,6 +2986,7 @@ Context::Stats Context::stats() const
 #if SCRIPT_VM
     if (vm::VM* vm = impl_->vmIfAny()) {
         out.reservedBytes += vm->heap.stats().committedBytes;
+        out.pendingJobs = vm->jobs.size();
         std::size_t cells, bytes;
         vm->youngLive(cells, bytes);  // counted when they live on
         out.liveObjects += cells;
@@ -3307,13 +3020,6 @@ Context::Stats Context::stats() const
         out.assemblies = rt->assemblies.size();
         out.methodsCompiled = rt->jit ? rt->jit->compiledCount() : 0;
         out.nativeCodeBytes += rt->jit ? rt->jit->codeBytes() : 0;
-    }
-#endif
-#if SCRIPT_ENGINE_DYNAMIC
-    if (dyn::Runtime* rt = impl_->dynIfAny()) {
-        out.pendingJobs = rt->jobs.size();
-        out.methodsCompiled += rt->jitCompiled;
-        out.nativeCodeBytes += rt->jitBackend ? rt->jitBackend->cache().used() : 0;
     }
 #endif
     return out;

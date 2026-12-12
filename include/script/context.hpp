@@ -181,10 +181,6 @@ struct JitOptions
     std::size_t codeCacheLimit = 32u << 20;
     /// Write the generated code to the print handler, for debugging.
     bool dumpCode = false;
-    /// JavaScript, TypeScript, Python: compile a large function on a thread of its own, the context's one other thread,
-    /// while the function goes on being interpreted. Without it, or in a build without SCRIPT_JIT_THREAD, the call that
-    /// made it hot waits for the compile.
-    bool background = true;
 };
 
 // ---------------------------------------------------------- host members ---
@@ -238,15 +234,6 @@ public:
         CompileOptions compile;              ///< how the C# front end compiles
         CheckOptions check;                  ///< how strictly TypeScript is checked
         JitOptions jit;                      ///< native code generation
-        /// Which execution core runs the dynamic languages. `Auto` is what the build chose (`SCRIPT_JS_CORE`); `Vm`
-        /// is refused with `Error(NotSupported)` by a build without the new core or a language it has not ported.
-        enum class Core : std::uint8_t
-        {
-            Auto,
-            Dyn,
-            Vm,
-        };
-        Core core = Core::Auto;
         /// `eval` and `new Function` compile and run strings a program makes. Off, the engine runs only the source its
         /// host hands it, and both are a TypeError.
         bool runtimeCode = false;
@@ -575,8 +562,6 @@ public:
     /// reference counting and does not need this.
     void collectGarbage();
     Stats stats() const;
-    /// The execution core that runs the dynamic languages here: never `Auto`.
-    Options::Core core() const noexcept;
     /// The active code generator, e.g. "interpreter" or "arm64".
     const char* jitBackend() const noexcept;
 

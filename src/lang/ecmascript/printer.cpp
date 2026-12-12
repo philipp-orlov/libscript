@@ -25,7 +25,7 @@
 #include "base/utf16.hpp"
 #include "script/config.hpp"
 #include "script/internal/dyn/parser.hpp"
-#if SCRIPT_VM_LANG_TYPESCRIPT
+#if SCRIPT_LANG_TYPESCRIPT
 #include "script/internal/dyn/erase.hpp"
 #endif
 
@@ -2131,7 +2131,7 @@ constexpr std::size_t kFreeApartBytes = std::size_t(512) << 10;
 /// `owned`, when given, is the text that `source` views: it is freed once it is parsed.
 TranspileResult transpileSource(std::string_view source, std::string* owned, std::string_view name, const TranspileOptions& options)
 {
-#if !SCRIPT_VM_LANG_TYPESCRIPT
+#if !SCRIPT_LANG_TYPESCRIPT
     if (options.typescript)
         throw Error(ErrorCode::InvalidOperation, "this build of the engine has no TypeScript");
 #endif
@@ -2164,7 +2164,7 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
     // The tree has its own copies of the names and the literals: the printer does not read the source.
     if (owned)
         std::string().swap(*owned);
-#if SCRIPT_VM_LANG_TYPESCRIPT
+#if SCRIPT_LANG_TYPESCRIPT
     if (options.typescript)
         erase(*tree);
 #endif

@@ -178,7 +178,6 @@ TEST(hostCallsWithTwelveArgumentsMakeNothing)
     // More than the eight an argument list holds inline: the VM's buffer for the nesting level is kept between calls.
     Context::Options o;
     o.language = Language::JavaScript;
-    o.core = Context::Options::Core::Vm;
     Context ctx(o);
     Value fn = ctx.eval("(function (a, b, c, d, e, f, g, h, i, j, k, l) { return a + b + c + d + e + f + g + h + i + j + k + l; })",
                         "<twelve>", Language::JavaScript);
@@ -199,7 +198,6 @@ TEST(stringMethodsWithNothingToDoMakeNothing)
     // concat of nothing: the receiver itself, no cell made.
     Context::Options o;
     o.language = Language::JavaScript;
-    o.core = Context::Options::Core::Vm;
     Context ctx(o);
     const char* calls[] = {"s.trim()", "s.trimStart()", "s.replace('#', 'x')", "s.toLowerCase()", "a.toUpperCase()",
                            "s.padStart(5)", "s.padEnd(10, '-')", "s.concat()"};
@@ -247,7 +245,6 @@ TEST(runTimePathsMakeNoHeapCalls)
     };
     Context::Options o;
     o.language = Language::JavaScript;
-    o.core = Context::Options::Core::Vm;
     for (const Path& path : paths) {
         if (path.openUntil && !std::getenv("SCRIPT_STEADY_ALL")) {
             std::printf("  (%s: open until %s)\n", path.name, path.openUntil);

@@ -18,7 +18,6 @@ script::Context::Options limited(std::size_t bytes)
 {
     script::Context::Options o;
     o.language = script::Language::JavaScript;
-    o.core = script::Context::Options::Core::Vm;
     o.runtimeCode = true;
     o.jit.codeCacheLimit = bytes;
     return o;

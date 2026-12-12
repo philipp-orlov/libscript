@@ -49,7 +49,6 @@ Context::Options vmOptions(bool runtimeCode = false)
 {
     Context::Options o;
     o.language = Language::JavaScript;
-    o.core = Context::Options::Core::Vm;
     o.runtimeCode = runtimeCode;
     return o;
 }

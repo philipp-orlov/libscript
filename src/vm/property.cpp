@@ -315,9 +315,6 @@ JSValue getProperty(VM& vm, JSValue base, Key key)
     if (readStart(vm, base, &o, key, &direct)) {
         return direct;
     }
-    if (!o && !isObject(base) && base.isCell() && !isVmCell(base.asCell()) &&
-        base.asCell()->kind == detail::CellKind::Object)
-        return vm.throwError(ErrorCode::TypeError, "this object is not readable by the vm core");
     return getPropertyFrom(vm, o, base, key);
 }
 

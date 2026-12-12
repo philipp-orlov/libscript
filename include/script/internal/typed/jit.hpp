@@ -79,7 +79,6 @@ struct NativeCode
         std::uint32_t pc;
         void* entry;
         std::vector<std::uint32_t> ownedSlots;
-        std::vector<std::uint32_t> ownedPointers;
     };
     std::vector<Osr> osr;
     /// Return addresses inside this code, sorted, and which source position each stands for.
@@ -171,7 +170,6 @@ struct NativeConfig
     std::int32_t pollFlag = 0;
     std::int32_t stackLimit = 0;
     std::int32_t topFrame = 0;
-    std::int32_t savedRegs = 0;
     const void* raise = nullptr;  ///< void (*)(void* engine, std::uint32_t code, std::int32_t index)
     const void* poll = nullptr;   ///< int (*)(void* engine)
 };

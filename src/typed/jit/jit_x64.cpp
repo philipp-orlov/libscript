@@ -602,7 +602,7 @@ public:
         layoutFrame();
         if (frameBytes_ > 32000)
             return false;
-        labels_.assign(std::size_t(fn_.labelCount) + 1, std::size_t(-1));
+        labels_.assign(std::size_t(fn_.labelCount), std::size_t(-1));
         emitPrologue(true);
         emitParameters();
         // The hot code first, then what the IR marked cold, so that the hot code stays together.
@@ -623,15 +623,6 @@ public:
         }
         emitCold();
         emitOsrEntries();
-        if (saverWanted_) {
-            labels_[std::size_t(fn_.labelCount)] = a_.here();
-            const std::int32_t base = config_.savedRegs;
-            for (std::uint32_t r = 0; r < 16; ++r)
-                a_.store(Reg(r), kRt, base + std::int32_t(r * 8), 8);
-            for (std::uint32_t r = 0; r < 16; ++r)
-                a_.storeSd(Xmm(r), kRt, base + std::int32_t((32 + r) * 8), 8);
-            a_.ret();
-        }
         for (const LabelFixup& fixup : labelFixups_) {
             if (labels_[std::size_t(fixup.label)] == std::size_t(-1))
                 return false;
@@ -650,7 +641,6 @@ public:
         std::uint32_t pc;
         std::size_t at;
         std::vector<std::uint32_t> owned;
-        std::vector<std::uint32_t> ownedPointers;
     };
     const std::vector<OsrOut>& osr() const noexcept { return osr_; }
 
@@ -691,9 +681,8 @@ private:
                 hasDecOrPoll = true;
         }
         for (const IrCall& call : fn_.calls)
-            outgoing = std::max(outgoing, stackWords(call.passed()));
-        areaBase_ = outgoing * 8;
-        spillBase_ = areaBase_ + ((fn_.frameAreaBytes + 7u) & ~7u);
+            outgoing = std::max(outgoing, stackWords(call.args));
+        spillBase_ = outgoing * 8;
         coldSaveBase_ = spillBase_ + fn_.spillSlots * 8;
         std::uint32_t at = coldSaveBase_ + fn_.coldSaveWords * 8;
         saveBase_ = at;
@@ -1138,33 +1127,7 @@ private:
             out.pc = entry.bytecodePc;
             out.at = a_.here();
             emitPrologue(false);
-            {
-                // What comes after the two tables, all at once, as a method's parameters do.
-                std::vector<Move> args;
-                std::uint32_t next = 2;
-                for (std::int32_t v : fn_.osrArguments) {
-                    if (!isUnused(v)) {
-                        Move m;
-                        m.from.reg = kIntArgs[next];
-                        m.to = placeOf(v);
-                        args.push_back(m);
-                    }
-                    ++next;
-                }
-                a_.movRR(R10, RDI);
-                a_.movRR(R11, RSI);
-                parallelMoves(std::move(args), false);
-            }
-            for (const IrOsrEntry::Slot& slot : entry.pointers) {
-                if (isUnused(slot.vreg))
-                    continue;
-                const Reg d = def(slot.vreg, RCX);
-                a_.load(d, R11, std::int32_t(slot.slot) * 8, 8, false);
-                commit(slot.vreg, d);
-                if (slot.owned)
-                    out.ownedPointers.push_back(slot.slot);
-            }
-            a_.movRR(RAX, R10);
+            a_.movRR(RAX, RDI);
             for (std::int32_t zero : fn_.osrZero) {
                 if (isUnused(zero))
                     continue;
@@ -1457,7 +1420,7 @@ private:
 
         std::vector<Move> ints, fps;
         std::uint32_t nextInt = 0, nextFp = 0, stack = 0;
-        for (std::int32_t arg : call.passed()) {
+        for (std::int32_t arg : call.args) {
             const bool fp = isFp(arg);
             Move m;
             m.from = placeOf(arg);
@@ -1957,28 +1920,10 @@ private:
                 emitEpilogue();
                 return;
             case IrOp::Trap: a_.int3(); return;
-            case IrOp::SaveRegs:
-                saverWanted_ = true;
-                branchToLabel(a_.call(), std::int32_t(fn_.labelCount));
-                return;
-            case IrOp::FrameAddr: {
-                const Reg d = def(in.d, RAX);
-                a_.lea(d, RSP, std::int32_t(areaBase_) + std::int32_t(in.imm));
-                commit(in.d, d);
-                return;
-            }
-            case IrOp::FpToIntRaw: {
-                const Xmm a = useFp(in.a, kFpScratchA);
-                const Reg d = def(in.d, RAX);
-                a_.fpToInt(d, a, true);
-                commit(in.d, d);
-                return;
-            }
             default: return;
         }
     }
 
-    bool saverWanted_ = false;
     const IrFunction& fn_;
     NativeConfig config_;
     const std::unordered_map<const MethodInfo*, std::size_t>& session_;
@@ -1995,7 +1940,6 @@ private:
     std::vector<std::uint8_t> usedExits_;
     std::vector<std::size_t> exitPads_;
     std::vector<Reg> savedInt_;
-    std::uint32_t areaBase_ = 0;
     std::uint32_t spillBase_ = 0;
     std::uint32_t coldSaveBase_ = 0;
     std::uint32_t saveBase_ = 0;

@@ -43,7 +43,6 @@ enum class CellKind : std::uint8_t
 
     BigInt,      ///< a JavaScript bigint
     Symbol,      ///< a JavaScript symbol
-    Object,      ///< any JavaScript object: plain, array, function, error, ...
 };
 
 constexpr bool isTypedCell(CellKind k) noexcept
@@ -81,7 +80,8 @@ struct GCObject
     /// In the zero-count table of a deferred vm core (`vm::VM::deferred`), whose frames hold it without a count.
     std::uint8_t inZct : 1;
     /// Last, so that the first thing a derived class keeps here comes right after it: native code reads both at once.
-    CellKind kind = CellKind::Object;
+    /// Each derived cell sets it in its constructor.
+    CellKind kind;
 
     /// From here on it stays. The count this adds is never given back, so it does not matter what was counted before.
     void pin() noexcept

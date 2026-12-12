@@ -275,15 +275,11 @@ void allocateRegisters(IrFunction& fn, const RegisterSet& regs)
             fromOutside(c);
         for (std::int32_t z : fn.osrZero)
             fromOutside(z);
-        for (std::int32_t z : fn.osrArguments)
-            fromOutside(z);
         for (const IrOsrEntry& entry : fn.osrEntries) {
             for (const IrOsrEntry::Slot& slot : entry.slots) {
                 fromOutside(slot.vreg);
                 fromOutside(slot.tagVreg);
             }
-            for (const IrOsrEntry::Slot& slot : entry.pointers)
-                fromOutside(slot.vreg);
         }
         for (std::size_t v = 0; v < vregs; ++v) {
             if (crosses[v]) {
@@ -490,8 +486,6 @@ void allocateRegisters(IrFunction& fn, const RegisterSet& regs)
         fromEntry(c);
     for (std::int32_t z : fn.osrZero)
         fromEntry(z);
-    for (std::int32_t z : fn.osrArguments)
-        fromEntry(z);
     // Sorted and merged: touching ranges are one.
     for (Interval& iv : intervals) {
         if (iv.ranges.empty())
@@ -519,9 +513,6 @@ void allocateRegisters(IrFunction& fn, const RegisterSet& regs)
         const auto isLive = [&](std::int32_t v) {
             return v >= 0 && globalOf[std::size_t(v)] >= 0 && liveIn.test(std::size_t(globalOf[std::size_t(v)]));
         };
-        entry.pointers.erase(std::remove_if(entry.pointers.begin(), entry.pointers.end(),
-                                            [&](const IrOsrEntry::Slot& s) { return !isLive(s.vreg); }),
-                             entry.pointers.end());
         entry.slots.erase(std::remove_if(entry.slots.begin(), entry.slots.end(),
                                          [&](const IrOsrEntry::Slot& s) {
                                              return !isLive(s.vreg) && (s.tagVreg < 0 || !isLive(s.tagVreg));
@@ -562,7 +553,7 @@ void allocateRegisters(IrFunction& fn, const RegisterSet& regs)
         }
         for (const IrCall& call : fn.calls) {
             std::int32_t intArg = 0, fpArg = 0;
-            for (std::int32_t arg : call.passed()) {
+            for (std::int32_t arg : call.args) {
                 Interval& iv = intervals[std::size_t(arg)];
                 if (fn.vregIsFp[std::size_t(arg)]) {
                     const std::int32_t r = argReg(regs.fpArgs, fpArg++);

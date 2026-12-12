@@ -79,10 +79,6 @@ enum class IrOp : std::uint8_t
 
     OsrEntry,    // the point execution joins at when entering from the interpreter: imm is the OSR entry id
 
-    FrameAddr,   // d = the address of byte imm of this frame's memory area (see `frameAreaBytes`)
-    FpToIntRaw,  // d (64 bits) = a (a double) truncated by the plain machine instruction, whatever it does out of range
-    SaveRegs,    // every machine register, by number, to 64 words at `NativeConfig::savedRegs`: integers, then fp from word 32
-    FpToInt32Js, // d = ToInt32 of a (a double), by the machine: only for a back end that says `hasJsToInt32`
     /// Everything between these two is laid out after the method: code a hot path branches to and rarely takes. It goes
     /// where it is in the IR for everything but the machine code, so the values live across it stay in their registers.
     ColdBegin,
@@ -169,19 +165,6 @@ struct IrCall
     /// In a cold region: registers live across it are kept by the call itself, not by the allocator's choices.
     bool cold = false;
     std::int32_t liveIndex = -1;  ///< with `cold`, into `liveAtRelease`
-    /// When not negative, only so many of `args` are passed. The rest are values something needs to find where they are
-    /// when the call is made, so they are live up to it and no further: see `location`.
-    std::int32_t abiArgs = -1;
-    /// What the engine wants to know of those places, once they are known.
-    void* readsPlaces = nullptr;
-    /// A bail out of the method, the one call there is in a cold block ending in its result's return. Its one argument
-    /// is `readsPlaces`; the runtime and the frame are the same for every bail, so the back end passes those, and the call
-    /// and return, from one place in the method that each such block branches to. Only for a back end that says it can.
-    bool bailTail = false;
-    std::vector<std::int32_t> passed() const
-    {
-        return abiArgs < 0 ? args : std::vector<std::int32_t>(args.begin(), args.begin() + abiArgs);
-    }
 };
 
 /// A way out of the method's normal flow. Everything `cleanup` names is released, then `code` is raised (or, when it is
@@ -222,8 +205,6 @@ struct IrOsrEntry
         std::int32_t tagVreg = -1;  ///< `object`: its tag goes here
     };
     std::vector<Slot> slots;
-    /// Pointers in an array of them (`cells`), read from the second argument of the entry.
-    std::vector<Slot> pointers;
 };
 
 struct IrFunction
@@ -236,8 +217,6 @@ struct IrFunction
     std::vector<IrOsrEntry> osrEntries;
     /// What an on-stack replacement has to set to zero, having no such thing in the interpreter's frame to read.
     std::vector<std::int32_t> osrZero;
-    /// What the third argument of an on-stack entry and those after it arrive in.
-    std::vector<std::int32_t> osrArguments;
     std::vector<std::uint8_t> vregIsFp;
     std::int32_t labelCount = 0;
 
@@ -249,7 +228,6 @@ struct IrFunction
     bool returnsValue = false;
     bool hasLoops = false;
     std::uint32_t maxCleanup = 0;
-    std::uint32_t frameAreaBytes = 0;
     std::uint32_t inlinedMethods = 0;
 
     // ---- what `allocateRegisters` adds ----

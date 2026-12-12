@@ -156,7 +156,6 @@ public:
     void ucvtfDW(std::uint32_t d, Reg n) { word(0x1E630000u | (n << 5) | d); }
     void scvtfSX(std::uint32_t d, Reg n) { word(0x9E220000u | (n << 5) | d); }
     void scvtfSW(std::uint32_t d, Reg n) { word(0x1E220000u | (n << 5) | d); }
-    void fjcvtzs(Reg d, std::uint32_t n) { word(0x1E7E0000u | (n << 5) | d); }
     void fcvtzsXD(Reg d, std::uint32_t n) { word(0x9E780000u | (n << 5) | d); }
     void fcvtzuXD(Reg d, std::uint32_t n) { word(0x9E790000u | (n << 5) | d); }
     void fcvtzsXS(Reg d, std::uint32_t n) { word(0x9E380000u | (n << 5) | d); }
@@ -434,7 +433,7 @@ public:
             why_ = "frame of " + std::to_string(frameBytes_) + " bytes";
             return false;
         }
-        labels_.assign(std::size_t(fn_.labelCount) + 2, std::size_t(-1));
+        labels_.assign(std::size_t(fn_.labelCount), std::size_t(-1));
         emitPrologue(true);
         emitParameters();
         // The hot code first, then what the IR marked cold, so that the hot code stays together.
@@ -455,8 +454,6 @@ public:
             else if (cold)
                 emit(in);
         }
-        if (bailTail_)
-            emitBailTail(*bailTail_);
         const std::size_t coldWords = a_.here();
         emitCold();
         const std::size_t padWords = a_.here();
@@ -470,15 +467,6 @@ public:
         (void)coldWords;
         (void)padWords;
 #endif
-        if (saverWanted_) {
-            labels_[std::size_t(fn_.labelCount)] = a_.here();
-            a_.addImm(X16, kRt, std::uint32_t(config_.savedRegs), true);
-            for (std::uint32_t r = 0; r < 30; r += 2)
-                a_.stpX(Reg(r), Reg(r + 1), X16, std::int32_t(r * 8));
-            for (std::uint32_t r = 0; r < 32; ++r)
-                a_.strD(r, X16, (32 + r) * 8);
-            a_.ret();
-        }
         for (const LabelFixup& fixup : labelFixups_) {
             if (labels_[std::size_t(fixup.label)] == std::size_t(-1)) {
                 why_ = "a label never placed";
@@ -515,7 +503,6 @@ public:
         std::uint32_t pc;
         std::size_t at;
         std::vector<std::uint32_t> owned;
-        std::vector<std::uint32_t> ownedPointers;
     };
     const std::vector<OsrOut>& osr() const noexcept { return osr_; }
     /// Where a delegate call of an instance lambda comes in, or -1.
@@ -553,9 +540,8 @@ private:
                 hasDecOrPoll = true;
         }
         for (const IrCall& call : fn_.calls)
-            outgoing = std::max(outgoing, stackWords(call.passed()));
-        areaBase_ = outgoing * 8;
-        spillBase_ = areaBase_ + ((fn_.frameAreaBytes + 7u) & ~7u);
+            outgoing = std::max(outgoing, stackWords(call.args));
+        spillBase_ = outgoing * 8;
         coldSaveBase_ = spillBase_ + fn_.spillSlots * 8;
         std::uint32_t at = coldSaveBase_ + fn_.coldSaveWords * 8;
         saveBase_ = at;
@@ -1131,33 +1117,7 @@ private:
             } else {
                 emitPrologue(false);
             }
-            {
-                // What comes after the two tables, all at once, as a method's parameters do.
-                std::vector<Move> args;
-                std::uint32_t next = 2;
-                for (std::int32_t v : fn_.osrArguments) {
-                    if (!isUnused(v)) {
-                        Move m;
-                        m.from.reg = next;
-                        m.to = placeOf(v);
-                        args.push_back(m);
-                    }
-                    ++next;
-                }
-                // The tables stay reachable through scratch registers while that happens.
-                a_.movReg(X17, X0);
-                a_.movReg(X15, X1);
-                parallelMoves(std::move(args), false);
-            }
-            for (const IrOsrEntry::Slot& slot : entry.pointers) {
-                if (isUnused(slot.vreg))
-                    continue;
-                const Reg d = def(slot.vreg, X16);
-                a_.ldrX(d, X15, slot.slot * 8);
-                commit(slot.vreg, d);
-                if (slot.owned)
-                    out.ownedPointers.push_back(slot.slot);
-            }
+            a_.movReg(X17, X0);
             for (std::int32_t zero : fn_.osrZero) {
                 if (isUnused(zero))
                     continue;
@@ -1507,16 +1467,6 @@ private:
 
     void emitCall(const IrCall& call)
     {
-        if (call.bailTail) {
-            // The registers are saved already; what differs from one bail to the next is which bail it is.
-            if (!bailTail_)
-                bailTail_ = &call;
-            moveImm(X1, reinterpret_cast<std::uint64_t>(call.readsPlaces));
-            a_.word(0x14000000u);
-            labelFixups_.push_back({a_.here() - 1, std::int32_t(fn_.labelCount) + 1});
-            skipReturn_ = true;
-            return;
-        }
         if (call.publishFrame && (call.kind == IrCallKind::Helper || call.kind == IrCallKind::Indirect))
             a_.strX(X29, kRt, std::uint32_t(config_.topFrame));
         if (call.cold)
@@ -1525,7 +1475,7 @@ private:
         // Arguments go where the convention says, all at once.
         std::vector<Move> ints, fps;
         std::uint32_t nextInt = 0, nextFp = 0, stack = 0;
-        for (std::int32_t arg : call.passed()) {
+        for (std::int32_t arg : call.args) {
             const bool isFp = fn_.vregIsFp[std::size_t(arg)] != 0;
             Move m;
             m.from = placeOf(arg);
@@ -1999,9 +1949,6 @@ private:
             }
             case IrOp::Call: emitCall(fn_.calls[std::size_t(in.imm)]); return;
             case IrOp::Ret:
-                // The return of a bail, which its shared tail makes.
-                if (std::exchange(skipReturn_, false))
-                    return;
                 if (in.b >= 0) {
                     std::vector<Move> results;
                     Move payload;
@@ -2027,57 +1974,10 @@ private:
                 emitEpilogue();
                 return;
             case IrOp::Trap: a_.brk(); return;
-            case IrOp::FrameAddr: {
-                const Reg d = def(in.d, X16);
-                a_.addLarge(d, Reg(31), areaBase_ + std::uint32_t(in.imm));
-                commit(in.d, d);
-                return;
-            }
-            case IrOp::SaveRegs:
-                // A branch and link to the one place that does it: x30 is in the frame already.
-                saverWanted_ = true;
-                a_.word(0x94000000u);
-                labelFixups_.push_back({a_.here() - 1, std::int32_t(fn_.labelCount)});
-                return;
-            case IrOp::FpToInt32Js: {
-                const std::uint32_t a = useFp(in.a, kFpScratchA);
-                const Reg d = def(in.d, X16);
-                a_.fjcvtzs(d, a);
-                commit(in.d, d);
-                return;
-            }
-            case IrOp::FpToIntRaw: {
-                const std::uint32_t a = useFp(in.a, kFpScratchA);
-                const Reg d = def(in.d, X16);
-                a_.fcvtzsXD(d, a);
-                commit(in.d, d);
-                return;
-            }
             default: return;
         }
     }
 
-    /// Every bail of the method comes here with x1 saying which, its registers saved: the call that has the interpreter
-    /// finish the method, and the return of what it came to.
-    void emitBailTail(const IrCall& call)
-    {
-        labels_[std::size_t(fn_.labelCount) + 1] = a_.here();
-        a_.strX(X29, kRt, std::uint32_t(config_.topFrame));
-        a_.movReg(X0, kRt);
-        a_.addLarge(X2, Reg(31), areaBase_);
-        callAbsolute(call.helper);
-        if (call.site >= 0)
-            noteSite(call.site);
-        if (call.exit >= 0) {
-            a_.ldrW(X16, kRt, std::uint32_t(config_.nativeError));
-            branchToExit(a_.cbnzW(X16), call.exit);
-        }
-        emitEpilogue();
-    }
-
-    const IrCall* bailTail_ = nullptr;
-    bool skipReturn_ = false;
-    bool saverWanted_ = false;
     const IrFunction& fn_;
     NativeConfig config_;
     const std::unordered_map<const MethodInfo*, std::size_t>& session_;
@@ -2094,7 +1994,6 @@ private:
     std::vector<std::size_t> exitPads_;
     std::vector<Reg> savedInt_;
     std::vector<std::uint32_t> savedFp_;
-    std::uint32_t areaBase_ = 0;
     std::uint32_t spillBase_ = 0;
     std::uint32_t coldSaveBase_ = 0;
     std::uint32_t saveBase_ = 0;

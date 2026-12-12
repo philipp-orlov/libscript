@@ -970,8 +970,6 @@ private:
             case IrOp::BitsToFp:
             case IrOp::FpToBits:
             case IrOp::IntToFp:
-            case IrOp::FpToIntRaw:
-            case IrOp::FpToInt32Js:
             case IrOp::FAdd:
             case IrOp::FSub:
             case IrOp::FMul:
@@ -1419,13 +1417,10 @@ private:
                 case IrOp::FMul:
                 case IrOp::FDiv:
                 case IrOp::IntToFp:
-                case IrOp::FpToIntRaw:
-                case IrOp::FpToInt32Js:
                 case IrOp::Cset:
                 case IrOp::FCset:
                 case IrOp::Load:
-                case IrOp::LoadIdx:
-                case IrOp::FrameAddr: return true;
+                case IrOp::LoadIdx: return true;
                 default: return false;
             }
         };
@@ -1536,16 +1531,12 @@ private:
             pinned_[std::size_t(v)] = 1;
         for (std::int32_t v : fn_.captures)
             pinned_[std::size_t(v)] = 1;
-        for (std::int32_t v : fn_.osrArguments)
-            pinned_[std::size_t(v)] = 1;
         for (const IrOsrEntry& entry : fn_.osrEntries) {
             for (const IrOsrEntry::Slot& slot : entry.slots) {
                 pinned_[std::size_t(slot.vreg)] = 1;
                 if (slot.tagVreg >= 0)
                     pinned_[std::size_t(slot.tagVreg)] = 1;
             }
-            for (const IrOsrEntry::Slot& slot : entry.pointers)
-                pinned_[std::size_t(slot.vreg)] = 1;
         }
         for (const IrExit& exit : fn_.exits) {
             for (std::int32_t v : exit.cleanup)

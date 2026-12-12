@@ -33,7 +33,7 @@ Time only on one fast core with nothing else running.
 
 ## Builds
 
-- `$VMB`: `cmake -S libscript -B /tmp/b/vm -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSCRIPT_JS_CORE=both -DSCRIPT_JIT_ENV_OVERRIDE=ON -DSCRIPT_ENABLE_LTO=OFF`.
+- `$VMB`: `cmake -S libscript -B /tmp/b/vm -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSCRIPT_JIT_ENV_OVERRIDE=ON -DSCRIPT_ENABLE_LTO=OFF`.
   Build all targets (`mk.sh`): a partial target does not link the library again.
 - `REL`: a Release build (`-O3 -DNDEBUG`) without the environment switches, target `script_cli`. Use it only for the
   comparison with JSC.
@@ -43,9 +43,8 @@ Time only on one fast core with nothing else running.
 1. Build, then run `gate2.sh` (about 25 minutes, all cores). Expect 21 lines of "100% tests passed".
 2. Run `fz.sh SEED` with at least three seeds not used before (about 6,000 programs each). Expect "0 disagreements" six times for each. One seed has missed defects that another seed showed.
    Run the seeds one after the other, 2,000 apart: runs in parallel time out, and seeds closer than that share programs.
-   Two known differences are no defect of a change: "arrays are dense; this index would leave too large a gap" (the
-   dyn core), and a program that times out while it grows a long string. Run that program with the binary of before
-   and of after to be sure.
+   A known difference is no defect of a change: a program that times out while it grows a long string. Run that program
+   with the binary of before and of after to be sure.
 3. For each change of behavior, add a program to `tests/vm/snippets_jit.inc` and compare its output with node.
 
 WARNING: Do not build while a gate or a timing runs. The gate reads the binaries while it runs.
@@ -83,7 +82,7 @@ instructions a bytecode runs. `sstep` runs a part of the program one instruction
 
 1. Build the tool: `cc -O2 -o /tmp/sstep tools/perf/sstep.c`.
 2. Time the workload, and take 70% of the time as the delay (the later iterations).
-3. Trace: `SCRIPT_CORE=vm T2MAP=DIR/t2map SCRIPT_VM_CODEDUMP=DIR /tmp/sstep DELAY_MS 3000000 DIR/pcs.txt taskset -c 16
+3. Trace: `T2MAP=DIR/t2map SCRIPT_VM_CODEDUMP=DIR /tmp/sstep DELAY_MS 3000000 DIR/pcs.txt taskset -c 16
    $VMB/tools/libscript NAME.js`. Three million instructions take about 20 seconds.
 4. Rank the bytecodes: `tools/perf/sstep.py rows DIR/t2map DIR/pcs.txt`. Look for a row with many instructions for each
    execution (a `typeof` in a `switch` ran 27, a `DataView` read runs 35).
@@ -112,7 +111,7 @@ The map names code by the address it had in that run, so trace and map must come
 
 A profile of a whole run mixes the first iteration with the others (threejs: 634 ms of 1,236 ms is the first).
 
-1. Record with a call graph: `SCRIPT_CORE=vm taskset -c 16 perf record -F 12000 -g -o OUT $VMB/tools/libscript NAME.js`.
+1. Record with a call graph: `taskset -c 16 perf record -F 12000 -g -o OUT $VMB/tools/libscript NAME.js`.
 2. Report the second half only: `perf report -i OUT --stdio --no-children -g none --time 50%-96%`.
 3. For the share of compiled code against the runtime, add `--sort dso`.
 4. For the instructions of one function, record the Release build and run `perf annotate --stdio`. The build with debug

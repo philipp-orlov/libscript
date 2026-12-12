@@ -110,7 +110,7 @@ def main():
     engines = []  # (name, function(program, name) -> command, env)
     jsc = args.jsc
     if args.tool:
-        engines.append(("libscript", lambda p, n: [args.tool, p], env_with({"SCRIPT_CORE": "vm"})))
+        engines.append(("libscript", lambda p, n: [args.tool, p], env_with({})))
     engines.append(("jsc", lambda p, n: [jsc, p], os.environ))
     if shutil.which("node"):
         engines.append(("node", lambda p, n: ["node", launcher, p, n], os.environ))

@@ -8,7 +8,7 @@ for round in 1 2; do for n in $L; do
     case $m in
       j) r=$(timeout 300 taskset -c ${CPU:-16} $J $W/$n.js 2>/dev/null);;
       l) r=$(timeout 300 taskset -c ${CPU:-16} ${REL:-/tmp/b/rel/tools/libscript} $W/$n.js 2>/dev/null);;
-      d) r=$(SCRIPT_CORE=vm timeout 300 taskset -c ${CPU:-16} ${VMB:-/tmp/b/vm}/tools/libscript $W/$n.js 2>/dev/null);;
+      d) r=$(timeout 300 taskset -c ${CPU:-16} ${VMB:-/tmp/b/vm}/tools/libscript $W/$n.js 2>/dev/null);;
     esac
     echo "$round $n $m $(echo "$r" | awk '/^RESULT/{s=0;c=0;for(i=4;i<=NF;i++){s+=$i;c++} printf "%.2f %.3f", $3, s/c}')" >> $OUT
   done; done; done

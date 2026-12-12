@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Differential fuzzing of the vm core against the dynamic engine, on what the vm core compiles.
+"""Differential fuzzing of the vm core's compiled code against its interpreter.
 
 usage: vm_fuzz.py <libscript tool> [count] [seed]
 
-The tool must be built with SCRIPT_JIT_ENV_OVERRIDE. Each random program prints a line of values; the dynamic engine with
-its interpreter and the vm core must print the same line. Prints each disagreement and keeps the program.
-js_jit_fuzz.py --cores does the same with that fuzzer's programs once the vm core has classes, Map and typed arrays.
+The tool must be built with SCRIPT_JIT_ENV_OVERRIDE. Each random program prints a line of values; the interpreter (both
+tiers off) and the compiled code (SCRIPT_VM_TIER1 and SCRIPT_VM_TIER2 from the environment, 1 and 2 when unset) must
+print the same line. Prints each disagreement and keeps the program. js_jit_fuzz.py does the same with its own programs.
 """
 import os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -259,8 +259,8 @@ def one(args):
     path = os.path.join(dirname, f"f{seed}.js")
     with open(path, 'w') as f:
         f.write(Gen(seed).program())
-    base = run(tool, {'SCRIPT_CORE': 'dyn', 'SCRIPT_JIT': 'off'}, path)
-    got = run(tool, {'SCRIPT_CORE': 'vm', 'SCRIPT_VM_TIER1': os.environ.get('FUZZ_TIER1', '0'), 'SCRIPT_VM_TIER2': os.environ.get('FUZZ_TIER2', '0')}, path)
+    base = run(tool, {'SCRIPT_VM_TIER1': '0', 'SCRIPT_VM_TIER2': '0'}, path)
+    got = run(tool, {'SCRIPT_VM_TIER1': os.environ.get('SCRIPT_VM_TIER1', '1'), 'SCRIPT_VM_TIER2': os.environ.get('SCRIPT_VM_TIER2', '2')}, path)
     if base[0] != 0 and got[0] != 0:
         # Both refuse the program: the text of the message differs.
         os.unlink(path)
@@ -295,7 +295,7 @@ def main():
                     x = a[i] if i < len(a) else '<end>'
                     y = b[i] if i < len(b) else '<end>'
                     if x != y:
-                        print(f"  item {i}: dyn {x[:100]!r} vs vm {y[:100]!r}")
+                        print(f"  item {i}: interpreted {x[:100]!r} vs compiled {y[:100]!r}")
                         break
     print(f"{ran} programs, {bad} disagreements, {skipped} skipped, kept in {dirname}")
     sys.exit(1 if bad else 0)

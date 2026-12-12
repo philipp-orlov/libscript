@@ -5,7 +5,7 @@
 n=$1; N=${2:-300}; W=${WL:-/tmp/wl/js3}; D=${SOAK:-/tmp/wl/soak}; mkdir -p $D
 sed -e "s/\"iterationCount\":[0-9]*/\"iterationCount\":$N/" -e "s/for (let i = 0; i < [0-9]*; i++) {/for (let i = 0; i < $N; i++) { memoryReport(i);/" \
     -e "s/validate?.([0-9]*)/validate?.($N)/" $W/$n.js > $D/$n.js
-SCRIPT_CORE=vm ${BIN:-${REL:-/tmp/b/rel/tools/libscript}} $D/$n.js 2> $D/$n.mem > /dev/null
+${BIN:-${REL:-/tmp/b/rel/tools/libscript}} $D/$n.js 2> $D/$n.mem > /dev/null
 python3 - $n $D/$n.mem <<'P'
 import sys
 rows = [l.split() for l in open(sys.argv[2]) if l.startswith('MEM ')]

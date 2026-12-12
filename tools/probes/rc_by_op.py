@@ -10,7 +10,7 @@ tool, script = sys.argv[1], sys.argv[2]
 cpu = sys.argv[3] if len(sys.argv) > 3 else "15"
 tmp = tempfile.mkdtemp(prefix="rcbyop_")
 mapfile = os.path.join(tmp, "map.txt")
-env = dict(os.environ, SCRIPT_CORE="vm", SCRIPT_VM_CODEDUMP=tmp, T2MAP=mapfile)
+env = dict(os.environ, SCRIPT_VM_CODEDUMP=tmp, T2MAP=mapfile)
 data = os.path.join(tmp, "perf.data")
 subprocess.run(["taskset", "-c", cpu, "perf", "record", "-o", data, "-q", tool, script], env=env, capture_output=True)
 ips = [int(x, 16) for x in subprocess.run(["perf", "script", "-i", data, "-F", "ip"], capture_output=True, text=True).stdout.split()]

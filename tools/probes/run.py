@@ -3,7 +3,7 @@
 
 usage: run.py [--tool PATH_TO_LIBSCRIPT] [--engine NAME=COMMAND ...] [--cpu N] [--only SUBSTRING]
 
-Engines default to libscript (with SCRIPT_CORE=vm when it was built with SCRIPT_JIT_ENV_OVERRIDE) and `node` when on PATH. Add
+Engines default to libscript and `node` when on PATH. Add
 `--engine jsc=/path/to/jsc` for JavaScriptCore; the first engine named is the one under test: each ratio is its time over the other engine's, so above 1 it is slower.
 Pin to a fast core with --cpu (taskset), as the machine mixes core types.
 """
@@ -35,7 +35,7 @@ def main():
 
     engines = []  # (name, command, env)
     if args.tool:
-        env = dict(os.environ, SCRIPT_CORE="vm")
+        env = dict(os.environ)
         engines.append(("libscript", [args.tool], env))
     for spec in args.engine:
         name, _, command = spec.partition("=")

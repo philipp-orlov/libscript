@@ -83,7 +83,7 @@ class Gen:
         return '\n'.join(out)
 
 def run(tool, jit, path):
-    e = dict(os.environ, SCRIPT_CORE='vm')
+    e = dict(os.environ)
     if not jit:
         e['SCRIPT_VM_TIER1'] = '0'
     try:

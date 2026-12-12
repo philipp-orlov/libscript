@@ -39,7 +39,11 @@
 #include "script/internal/common.hpp"
 #include "script/internal/dyn/regexp_program.hpp"
 
-#if defined(__aarch64__) && (defined(__linux__) || defined(__APPLE__))
+// An interpreter-only build (SCRIPT_VM_TIERS=0) makes no native matchers either: `regexExec` runs the matcher.
+#include "script/config.hpp"
+
+#if SCRIPT_VM_TIERS < 1
+#elif defined(__aarch64__) && (defined(__linux__) || defined(__APPLE__))
 #include "asm_a64.hpp"
 #include "code_region.hpp"
 #define SCRIPT_VM_REGEXP_JIT 1

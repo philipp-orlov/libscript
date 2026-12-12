@@ -52,7 +52,11 @@
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 #endif
 
-#if defined(__x86_64__) && (defined(__linux__) || defined(_WIN32))
+// An interpreter-only build (SCRIPT_VM_TIERS=0) compiles no back end: the functions at the end of this file stand in.
+#include "script/config.hpp"
+
+#if SCRIPT_VM_TIERS < 1
+#elif defined(__x86_64__) && (defined(__linux__) || defined(_WIN32))
 #include "asm_x64.hpp"
 #include "code_region.hpp"
 #define SCRIPT_VM_BASELINE 1
@@ -10078,6 +10082,9 @@ void VM::dropColdCode() noexcept
     codeDropped_ += dropped;
 }
 
+#endif  // SCRIPT_VM_BASELINE
+
+// Kept outside the compiler: a build with no compiled code still lets go of the shape ids its caches hold.
 /// Everything that holds a shape id lets go of it (`recycleShapeIds`). Compiled code compares and stores ids as
 /// immediates, so all of it goes, generators' too (a suspended one resumes at the address its block's code has for its
 /// bytecode index when it resumes: `jitGenEnter`, `enterTier1`); the caches of the blocks are cleared where they are
@@ -10177,6 +10184,8 @@ bool VM::forgetShapeIds() noexcept
     iterResultShape = 0;
     return true;
 }
+
+#if defined(SCRIPT_VM_BASELINE)
 
 void releaseTier2(Tier2Code* code, VM* vm) noexcept
 {

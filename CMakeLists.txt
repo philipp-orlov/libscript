@@ -293,7 +293,13 @@ if(SCRIPT_VM)
     set(SCRIPT_VM_TIER_MAX ${SCRIPT_VM_TIERS})
     list(APPEND SCRIPT_CORE_SOURCES src/vm/vm.cpp src/vm/language.cpp src/vm/cell.cpp src/vm/shape.cpp src/vm/object.cpp src/vm/property.cpp
         src/vm/validity.cpp src/vm/convert.cpp src/vm/bytecode.cpp src/vm/operators.cpp
-        src/vm/compiler.cpp src/vm/image.cpp src/vm/interp.cpp src/vm/builtins.cpp src/vm/builtins_symbol.cpp src/vm/builtins_more.cpp src/vm/builtins_collections.cpp src/vm/builtins_regexp.cpp src/vm/builtins_promise.cpp src/vm/builtins_date.cpp src/vm/typed.cpp src/vm/builtins_typed.cpp src/vm/builtins_proxy.cpp src/vm/objmodel.cpp src/vm/builtins_extra.cpp src/vm/builtins_iterator.cpp src/vm/builtins_atomics.cpp src/vm/builtins_array.cpp src/vm/builtins_typedarray.cpp src/vm/host.cpp src/vm/jit/baseline_x64.cpp src/vm/jit/opt_analysis.cpp src/vm/jit/ssa_build.cpp src/vm/jit/lir.cpp src/vm/jit/lir_opt.cpp src/vm/jit/self_inline.cpp src/vm/jit/merge_inline.cpp src/vm/jit/regexp_jit.cpp src/vm/jit/code_region.cpp)
+        src/vm/compiler.cpp src/vm/image.cpp src/vm/interp.cpp src/vm/builtins.cpp src/vm/builtins_symbol.cpp src/vm/builtins_more.cpp src/vm/builtins_collections.cpp src/vm/builtins_regexp.cpp src/vm/builtins_promise.cpp src/vm/builtins_date.cpp src/vm/typed.cpp src/vm/builtins_typed.cpp src/vm/builtins_proxy.cpp src/vm/objmodel.cpp src/vm/builtins_extra.cpp src/vm/builtins_iterator.cpp src/vm/builtins_atomics.cpp src/vm/builtins_array.cpp src/vm/builtins_typedarray.cpp src/vm/host.cpp src/vm/jit/baseline_x64.cpp src/vm/jit/opt_analysis.cpp src/vm/jit/self_inline.cpp src/vm/jit/regexp_jit.cpp src/vm/jit/code_region.cpp)
+    # SCRIPT_VM_TIERS=0 builds an interpreter only: baseline_x64.cpp and regexp_jit.cpp then compile their stand-ins, and
+    # the optimizing compiler is left out. (opt_analysis.cpp plans generators, self_inline.cpp works on bytecode.)
+    if(SCRIPT_VM_TIERS GREATER 0)
+        list(APPEND SCRIPT_CORE_SOURCES src/vm/jit/ssa_build.cpp src/vm/jit/lir.cpp src/vm/jit/lir_opt.cpp
+            src/vm/jit/merge_inline.cpp)
+    endif()
     foreach(lang ${SCRIPT_VM_LANGS})
         if(NOT lang MATCHES "^(javascript|typescript|python|lua)$")
             message(FATAL_ERROR "SCRIPT_VM_LANGS: '${lang}' is not ported to the new core yet")

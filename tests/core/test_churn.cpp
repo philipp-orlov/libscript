@@ -99,7 +99,7 @@ void churn(const char* name, const std::string& body, int rounds = 120, int from
 }
 
 /// A mode that fails today names the task that fixes it and runs only with SCRIPT_CHURN_ALL=1 until then.
-bool disabledUntil(const char* task)
+[[maybe_unused]] bool disabledUntil(const char* task)
 {
     if (std::getenv("SCRIPT_CHURN_ALL"))
         return false;

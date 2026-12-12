@@ -1223,7 +1223,14 @@ NATIVE(functionApply)
                 retain(values[i]);
             }
         }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"  // the first n are written above; the rest are never read
+#endif
         const JSValue result = vm.call(self, arg(args, argc, 0), values, n);
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
         for (std::uint32_t i = 0; i < n; ++i)
             release(values[i]);
         return result;

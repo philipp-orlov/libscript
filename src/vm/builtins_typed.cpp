@@ -891,13 +891,12 @@ NATIVE(bytesToHex)
     JSTypedArray* t = thisBytes(vm, self);
     if (!t)
         return JSValue::exception();
-    static const char kHex[] = "0123456789abcdef";
     const std::uint8_t* b = t->data;
     const std::size_t n = t->length;
     return asciiString(vm, n * 2, [&](auto* out) {
         for (std::size_t i = 0; i < n; ++i) {
-            out[2 * i] = kHex[b[i] >> 4];
-            out[2 * i + 1] = kHex[b[i] & 15];
+            out[2 * i] = "0123456789abcdef"[b[i] >> 4];
+            out[2 * i + 1] = "0123456789abcdef"[b[i] & 15];
         }
     });
 }

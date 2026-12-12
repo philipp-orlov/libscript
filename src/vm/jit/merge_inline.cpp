@@ -282,8 +282,8 @@ bool mergeable(const CodeBlock* C, unsigned argc, bool extraArgs = false, bool f
         (C->prof.empty() && !(C->flags & CodeBlock::kBuiltin)) || (argc > C->nparams && !extraArgs) || C->uid > 0x7fffffffu ||
         C->inlinedFrom)
         return false;
-    if (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | (rest ? 0 : CodeBlock::kNeedsArgs) |
-                    CodeBlock::kArgCount | (forNew ? 0 : CodeBlock::kClassConstructor) | CodeBlock::kProgram | CodeBlock::kDerived |
+    if (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | (rest ? 0u : std::uint32_t(CodeBlock::kNeedsArgs)) |
+                    CodeBlock::kArgCount | (forNew ? 0u : std::uint32_t(CodeBlock::kClassConstructor)) | CodeBlock::kProgram | CodeBlock::kDerived |
                     CodeBlock::kLazy))
         return false;
     std::vector<bool> into;

@@ -846,14 +846,6 @@ NATIVE(stringFromCodePoint)
     return makeString(vm, StringView(out));
 }
 
-NATIVE(stringIdentity)
-{
-    UNUSED();
-    if (self.isNullish())
-        return typeError(vm, "String.prototype method called on null or undefined");
-    return toStringValue(vm, self);
-}
-
 /// `normalize(form)`: the form checked as the language says (a string, one of the four), the text as it is. (No decomposition
 /// tables in this build: text below U+0300 is the same in every form, which is what servers mostly meet.)
 NATIVE(stringNormalize)

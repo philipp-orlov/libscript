@@ -169,12 +169,13 @@ bool fixedDigitsExact(double d, int fraction, RoundTies ties, std::string& out)
     if (fraction > 22 || exp > 53 || exp < -60)
         return false;
     const unsigned s = unsigned(53 - exp);
-    unsigned __int128 n = std::uint64_t(std::ldexp(f, 53));
+    __extension__ typedef unsigned __int128 U128;
+    U128 n = std::uint64_t(std::ldexp(f, 53));
     for (int k = 0; k < fraction; ++k)
         n *= 10;
-    unsigned __int128 q = n >> s;
+    U128 q = n >> s;
     if (s > 0) {
-        const unsigned __int128 rest = n - (q << s), half = static_cast<unsigned __int128>(1) << (s - 1);
+        const U128 rest = n - (q << s), half = static_cast<U128>(1) << (s - 1);
         if (rest > half || (rest == half && (ties == RoundTies::AwayFromZero || (q & 1))))
             ++q;
     }

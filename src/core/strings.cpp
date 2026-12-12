@@ -44,7 +44,8 @@ namespace {
 /// The 128-bit product of two words, its halves folded: every bit of each input reaches the middle bits.
 [[gnu::always_inline]] inline std::uint64_t fold(std::uint64_t a, std::uint64_t b) noexcept
 {
-    const unsigned __int128 r = static_cast<unsigned __int128>(a) * b;
+    __extension__ typedef unsigned __int128 U128;
+    const U128 r = static_cast<U128>(a) * b;
     return std::uint64_t(r) ^ std::uint64_t(r >> 64);
 }
 

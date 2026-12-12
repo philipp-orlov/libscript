@@ -1,8 +1,10 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// The interpreter against the dynamic engine: every program in snippets.inc runs on both cores and must give the same
-// value, or the same kind of error.
+// The interpreter and the compiled code against what each program of snippets.inc, snippets_jit.inc and
+// snippets_async.inc gives: the value it ends with, or the kind of error. The values were recorded from the old dynamic
+// engine before it was retired.
+#include <cstdint>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -20,16 +22,84 @@ struct Outcome
     script::ErrorCode code = script::ErrorCode::Ok;
 };
 
-Outcome runOn(script::Context::Options::Core core, const char* source, bool runtimeCode = false, bool compiled = false)
+/// What a program must give. A long text is kept as its length and its FNV-1a hash.
+struct Expected
+{
+    bool threw;
+    const char* text;
+    const char* type;
+    script::ErrorCode code;
+    std::size_t length;
+    std::uint64_t hash;
+};
+
+struct Snippet
+{
+    const char* source;
+    Expected want;
+};
+
+#define V(type, text) Expected{false, text, type, script::ErrorCode::Ok, 0, 0}
+#define H(type, length, hash) Expected{false, nullptr, type, script::ErrorCode::Ok, length, hash}
+#define E(code, text) Expected{true, text, "", script::ErrorCode::code, 0, 0}
+#define S(text, want) Snippet{text, want},
+
+const Snippet kSnippets[] = {
+#include "snippets.inc"
+};
+
+const Snippet kJitSnippets[] = {
+#include "snippets_jit.inc"
+};
+
+/// Programs that leave their result in `out` once the jobs have run.
+const Snippet kAsyncSnippets[] = {
+#include "snippets_async.inc"
+};
+
+#undef S
+#undef E
+#undef H
+#undef V
+
+std::uint64_t fnv1a(const std::string& text)
+{
+    std::uint64_t h = 0xcbf29ce484222325ull;
+    for (unsigned char c : text) {
+        h ^= c;
+        h *= 0x100000001b3ull;
+    }
+    return h;
+}
+
+bool matches(const Expected& want, const Outcome& got, bool checkType = true)
+{
+    if (want.threw != got.threw || (checkType && got.type != want.type) || (want.threw && want.code != got.code))
+        return false;
+    if (want.text)
+        return got.text == want.text;
+    return got.text.size() == want.length && fnv1a(got.text) == want.hash;
+}
+
+std::string describe(const Expected& want)
+{
+    std::string s = want.threw ? "THROW " : "";
+    s += want.text ? want.text : "(" + std::to_string(want.length) + " characters, hash " + std::to_string(want.hash) + ")";
+    return s + " [" + want.type + "]";
+}
+
+Outcome runOn(const char* source, bool runtimeCode = false, bool compiled = false, bool tiered = false)
 {
     script::Context::Options options;
     options.runtimeCode = runtimeCode;
     if (compiled) {
         // Every function compiled when first called, and loops entered in the middle: the new core's baseline code.
         options.jit.mode = script::JitOptions::Mode::Eager;
+    } else if (tiered) {
+        options.jit.mode = script::JitOptions::Mode::Tiered;
+        options.jit.threshold = 3;
     }
     options.language = script::Language::JavaScript;
-    options.core = core;
     script::Context ctx(options);
     Outcome out;
     try {
@@ -47,18 +117,10 @@ Outcome runOn(script::Context::Options::Core core, const char* source, bool runt
     return out;
 }
 
-/// Programs that leave their result in `out` once the jobs have run.
-const char* const kAsyncSnippets[] = {
-#define S(text) text,
-#include "snippets_async.inc"
-#undef S
-};
-
-Outcome runAsyncOn(script::Context::Options::Core core, const char* source)
+Outcome runAsync(const char* source)
 {
     script::Context::Options options;
     options.language = script::Language::JavaScript;
-    options.core = core;
     script::Context ctx(options);
     Outcome out;
     try {
@@ -73,18 +135,6 @@ Outcome runAsyncOn(script::Context::Options::Core core, const char* source)
     return out;
 }
 
-const char* const kSnippets[] = {
-#define S(text) text,
-#include "snippets.inc"
-#undef S
-};
-
-const char* const kJitSnippets[] = {
-#define S(text) text,
-#include "snippets_jit.inc"
-#undef S
-};
-
 bool sameOutcome(const Outcome& want, const Outcome& got)
 {
     return want.threw == got.threw && want.text == got.text && want.type == got.type && want.code == got.code;
@@ -92,18 +142,16 @@ bool sameOutcome(const Outcome& want, const Outcome& got)
 
 }  // namespace
 
-TEST(everySnippetAgreesWithTheDynamicEngine)
+TEST(everySnippetGivesItsValue)
 {
     int checked = 0, failed = 0;
-    for (const char* source : kSnippets) {
-        const Outcome want = runOn(script::Context::Options::Core::Dyn, source);
-        const Outcome got = runOn(script::Context::Options::Core::Vm, source);
+    for (const Snippet& s : kSnippets) {
+        const Outcome got = runOn(s.source);
         ++checked;
-        const bool same = want.threw == got.threw && want.text == got.text && want.type == got.type && want.code == got.code;
-        if (!same) {
+        if (!matches(s.want, got)) {
             ++failed;
-            std::fprintf(stderr, "MISMATCH: %s\n   dyn: %s%s [%s]\n    vm: %s%s [%s]\n", source, want.threw ? "THROW " : "",
-                         want.text.c_str(), want.type.c_str(), got.threw ? "THROW " : "", got.text.c_str(), got.type.c_str());
+            std::fprintf(stderr, "MISMATCH: %s\n  want: %s\n   got: %s%s [%s]\n", s.source, describe(s.want).c_str(),
+                         got.threw ? "THROW " : "", got.text.c_str(), got.type.c_str());
         }
     }
     std::fprintf(stderr, "%d snippets, %d differ\n", checked, failed);
@@ -112,45 +160,24 @@ TEST(everySnippetAgreesWithTheDynamicEngine)
 
 // The same programs with the baseline compiler on from the first call (Eager) and after a few calls (Tiered, threshold 3),
 // and the programs of snippets_jit.inc that only compiled code could get wrong.
-TEST(everySnippetAgreesInCompiledCode)
+TEST(everySnippetGivesItsValueInCompiledCode)
 {
     int failed = 0;
-    auto check = [&](const char* source, bool eager) {
-        const Outcome want = runOn(script::Context::Options::Core::Dyn, source);
-        script::Context::Options options;
-        options.language = script::Language::JavaScript;
-        options.core = script::Context::Options::Core::Vm;
-        options.jit.mode = eager ? script::JitOptions::Mode::Eager : script::JitOptions::Mode::Tiered;
-        options.jit.threshold = 3;
-        Outcome got;
-        {
-            script::Context ctx(options);
-            try {
-                script::Value v = ctx.eval(source);
-                got.text = v.toString();
-                got.type = script::toString(v.type());
-                if (got.type == "int" || got.type == "double" || got.type == "long" || got.type == "float")
-                    got.type = "number";
-            } catch (const script::Error& e) {
-                got.threw = true;
-                got.code = e.code();
-                got.text = e.what();
-            }
-        }
-        if (!sameOutcome(want, got)) {
+    auto check = [&](const Snippet& s, bool eager) {
+        const Outcome got = runOn(s.source, false, eager, !eager);
+        if (!matches(s.want, got)) {
             ++failed;
-            std::fprintf(stderr, "MISMATCH (%s): %s\n   dyn: %s%s [%s]\n    vm: %s%s [%s]\n", eager ? "eager" : "tiered", source,
-                         want.threw ? "THROW " : "", want.text.c_str(), want.type.c_str(), got.threw ? "THROW " : "",
-                         got.text.c_str(), got.type.c_str());
+            std::fprintf(stderr, "MISMATCH (%s): %s\n  want: %s\n   got: %s%s [%s]\n", eager ? "eager" : "tiered", s.source,
+                         describe(s.want).c_str(), got.threw ? "THROW " : "", got.text.c_str(), got.type.c_str());
         }
     };
-    for (const char* source : kSnippets) {
-        check(source, true);
-        check(source, false);
+    for (const Snippet& s : kSnippets) {
+        check(s, true);
+        check(s, false);
     }
-    for (const char* source : kJitSnippets) {
-        check(source, true);
-        check(source, false);
+    for (const Snippet& s : kJitSnippets) {
+        check(s, true);
+        check(s, false);
     }
     CHECK_EQ(failed, 0);
 }
@@ -164,12 +191,12 @@ TEST(everySnippetAgreesWhenFunctionsAreCompiledOnTheirFirstCall)
 #if defined(_WIN32)
         if (lazy)
             _putenv_s("SCRIPT_VM_LAZY", "1");
-        const Outcome out = runOn(script::Context::Options::Core::Vm, source);
+        const Outcome out = runOn(source);
         _putenv_s("SCRIPT_VM_LAZY", "");  // (which removes it)
 #else
         if (lazy)
             setenv("SCRIPT_VM_LAZY", "1", 1);
-        const Outcome out = runOn(script::Context::Options::Core::Vm, source);
+        const Outcome out = runOn(source);
         unsetenv("SCRIPT_VM_LAZY");
 #endif
         return out;
@@ -185,10 +212,10 @@ TEST(everySnippetAgreesWhenFunctionsAreCompiledOnTheirFirstCall)
                          want.text.c_str(), got.threw ? "THROW " : "", got.text.c_str());
         }
     };
-    for (const char* source : kSnippets)
-        check(source);
-    for (const char* source : kJitSnippets)
-        check(source);
+    for (const Snippet& s : kSnippets)
+        check(s.source);
+    for (const Snippet& s : kJitSnippets)
+        check(s.source);
     // Closures over what is around them, at several levels, in generators and async functions, in a function called at once.
     check("function mk(n) { var c = 0; const s = n; let t = 1; function inc() { c += s; return c; } "
           "var f = function named(k) { return k <= 0 ? 0 : k + named(k - 1) + c + s + t; }; return { inc: inc, f: f }; } "
@@ -214,16 +241,15 @@ TEST(everySnippetAgreesWhenFunctionsAreCompiledOnTheirFirstCall)
     CHECK_EQ(failed, 0);
 }
 
-TEST(everyAsyncSnippetAgreesWithTheDynamicEngine)
+TEST(everyAsyncSnippetGivesItsValue)
 {
     int failed = 0;
-    for (const char* source : kAsyncSnippets) {
-        const Outcome want = runAsyncOn(script::Context::Options::Core::Dyn, source);
-        const Outcome got = runAsyncOn(script::Context::Options::Core::Vm, source);
-        if (want.threw != got.threw || want.text != got.text) {
+    for (const Snippet& s : kAsyncSnippets) {
+        const Outcome got = runAsync(s.source);
+        if (!matches(s.want, got, false)) {
             ++failed;
-            std::fprintf(stderr, "MISMATCH: %s\n   dyn: %s%s\n    vm: %s%s\n", source, want.threw ? "THROW " : "", want.text.c_str(),
-                         got.threw ? "THROW " : "", got.text.c_str());
+            std::fprintf(stderr, "MISMATCH: %s\n  want: %s\n   got: %s%s\n", s.source, describe(s.want).c_str(), got.threw ? "THROW " : "",
+                         got.text.c_str());
         }
     }
     CHECK_EQ(failed, 0);
@@ -546,7 +572,7 @@ TEST(whereTheDynamicEngineDeviatesFromTheLanguage)
          "false,false,true,false,false,false,false,true,false,6,6,false,true"},
     };
     for (const Expect& e : expected) {
-        const Outcome got = runOn(script::Context::Options::Core::Vm, e.source, true);
+        const Outcome got = runOn(e.source, true);
         if (got.threw || got.text != e.value)
             std::fprintf(stderr, "wanted %s from %s, got %s%s\n", e.value, e.source, got.threw ? "THROW " : "", got.text.c_str());
         CHECK(!got.threw);
@@ -563,7 +589,7 @@ TEST(anObjectLiteralOfTensOfThousandsOfKeysLeavesNamesForTheCode)
         source += (i ? ",\"k" : "\"k") + std::to_string(i) + "\":" + std::to_string(i);
     source += "}; var g1 = 5; function late() { return big.k69999 + g1 + Math.max(1, 2); } var later = { other: 1, k5: 2 };"
               " [late(), big.k123, later.k5, Object.keys(big).length, typeof JSON.stringify].join(',')";
-    const Outcome got = runOn(script::Context::Options::Core::Vm, source.c_str());
+    const Outcome got = runOn(source.c_str());
     if (got.threw)
         std::fprintf(stderr, "threw %s\n", got.text.c_str());
     CHECK(!got.threw);
@@ -573,8 +599,7 @@ TEST(anObjectLiteralOfTensOfThousandsOfKeysLeavesNamesForTheCode)
 TEST(consoleAssertIsThere)
 {
     // (JetStream's validatorjs calls it; a false value writes "Assertion failed: ..." to the error stream, as Node does.)
-    const Outcome got = runOn(script::Context::Options::Core::Vm,
-                              "[typeof console.assert, String(console.assert(1, 'quiet')), console.assert.length].join(',')");
+    const Outcome got = runOn("[typeof console.assert, String(console.assert(1, 'quiet')), console.assert.length].join(',')");
     CHECK(!got.threw);
     CHECK_EQ(got.text, std::string("function,undefined,0"));
 }

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// What the public `Value` API does with an object of the new core. A `Value` of type Object may wrap a cell of either
+// What the public `Value` API does with an object of the vm core. A `Value` of type Object may wrap a cell of either
 // family; `owns` says which, and the rest are the operations `Value` forwards when it is ours.
 #pragma once
 
@@ -16,7 +16,7 @@ namespace internal {
 namespace vm {
 namespace host {
 
-/// Whether `v` is an object of the new core.
+/// Whether `v` is an object of the vm core.
 inline bool owns(const Value& v) noexcept
 {
     const detail::GCObject* cell = detail::Access::ptr(v);
@@ -63,7 +63,7 @@ Value call(const Value& fn, const Value* args, std::size_t count);
 Value invoke(const Value& v, std::string_view method, const std::vector<Value>& args);
 Value construct(const Value& fn, const std::vector<Value>& args);
 
-// What `Context` makes and hands out when it runs on the new core.
+// What `Context` makes and hands out when it runs on the vm core.
 Value global(ContextImpl& ctx);
 Value makeSymbol(ContextImpl& ctx, std::string_view description);
 Value makeBigUint64(ContextImpl& ctx, std::uint64_t value);

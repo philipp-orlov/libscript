@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Python parser and lowering: Python source in, the dynamic engine's syntax
+// Python parser and lowering: Python source in, the ECMAScript syntax
 // tree out. See the header for the shape of the rewrite.
 #include "script/internal/python/parser.hpp"
 
@@ -14,8 +14,8 @@ namespace script {
 namespace internal {
 namespace python {
 
-using dyn::PropKind;
-using dyn::VarKind;
+using ecmascript::PropKind;
+using ecmascript::VarKind;
 
 namespace {
 

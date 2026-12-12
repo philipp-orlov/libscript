@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Objects, arrays, functions and boxes of the new core (ls-jsc.md, 4.4). An object is a 16-byte header, a pointer to its
+// Objects, arrays, functions and boxes of the vm core (ls-jsc.md, 4.4). An object is a 16-byte header, a pointer to its
 // out-of-line properties and `aux` inline ones: `{x, y}` is 48 bytes. Property i lives in `inl[i]` when i < aux and in
 // `slots[i - aux]` otherwise; which key it is, is the shape's business.
 #pragma once

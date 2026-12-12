@@ -29,7 +29,7 @@ get_property(script_tiers_doc CACHE SCRIPT_VM_TIERS PROPERTY HELPSTRING)
 if(script_tiers_doc MATCHES "compiled in")
     unset(SCRIPT_VM_TIERS CACHE)
 endif()
-set(SCRIPT_VM_TIERS "2" CACHE STRING "Highest tier the new core runs: 0 interpreter, 1 baseline, 2 optimizing")
+set(SCRIPT_VM_TIERS "2" CACHE STRING "Highest tier the vm core runs: 0 interpreter, 1 baseline, 2 optimizing")
 set_property(CACHE SCRIPT_VM_TIERS PROPERTY STRINGS 0 1 2)
 if(NOT SCRIPT_VM_TIERS MATCHES "^[012]$")
     message(FATAL_ERROR "SCRIPT_VM_TIERS must be 0, 1 or 2, not '${SCRIPT_VM_TIERS}'")
@@ -189,12 +189,12 @@ set(SCRIPT_TYPED_SOURCES
 )
 
 set(SCRIPT_DYNAMIC_SOURCES
-    src/dyn/ast.cpp
-    src/dyn/numconv.cpp
-    src/dyn/datecalc.cpp
-    src/dyn/bigint.cpp
-    src/dyn/regexp.cpp
-    src/dyn/unicode.cpp
+    src/lang/ecmascript/ast.cpp
+    src/lang/ecmascript/numconv.cpp
+    src/lang/ecmascript/datecalc.cpp
+    src/lang/ecmascript/bigint.cpp
+    src/lang/ecmascript/regexp.cpp
+    src/lang/ecmascript/unicode.cpp
     src/lang/ecmascript/lexer.cpp
     src/lang/ecmascript/parser.cpp
     src/lang/ecmascript/printer.cpp

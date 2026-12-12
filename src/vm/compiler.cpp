@@ -8,11 +8,11 @@
 // Not compiled yet, and refused with `NotSupported`: async generators and `for await`, BigInt literals, `with`, `super()`
 // and `new.target` inside arrows, and computed names of `super[...]` reads.
 #include "script/internal/stack_guard.hpp"
-#include "script/internal/dyn/parser.hpp"
+#include "script/internal/ecmascript/parser.hpp"
 #include "script/internal/vm/compiler.hpp"
 #include "script/config.hpp"
 #if SCRIPT_LANG_TYPESCRIPT
-#include "script/internal/dyn/erase.hpp"
+#include "script/internal/ecmascript/erase.hpp"
 #endif
 #include "script/internal/vm/operators.hpp"
 
@@ -34,11 +34,11 @@ namespace vm {
 
 namespace {
 
-using dyn::Node;
-using dyn::NK;
-using dyn::Tok;
-using dyn::VarKind;
-using dyn::PropKind;
+using ecmascript::Node;
+using ecmascript::NK;
+using ecmascript::Tok;
+using ecmascript::VarKind;
+using ecmascript::PropKind;
 
 [[noreturn]] void unsupported(const Node& n, const char* what)
 {
@@ -220,21 +220,21 @@ void collectVars(const Node& n, std::vector<String>& out);
 /// or has a default, whose expressions run before the body's names exist.
 bool declaredByFunction(const Node& n, std::vector<String>& out)
 {
-    for (const dyn::NodePtr& p : n.list)
+    for (const ecmascript::NodePtr& p : n.list)
         if (p->kind != NK::Identifier)
             return false;
-    for (const dyn::NodePtr& p : n.list)
+    for (const ecmascript::NodePtr& p : n.list)
         out.push_back(p->text);
     if (n.kind == NK::FunctionExpr && n.namedExpr && !n.text.empty())
         out.push_back(n.text);
     if (!n.d || (n.d->kind != NK::Block && n.d->kind != NK::Program))
         return true;
     collectVars(*n.d, out);
-    for (const dyn::NodePtr& s : n.d->list) {
+    for (const ecmascript::NodePtr& s : n.d->list) {
         if (s->kind == NK::FunctionDecl || s->kind == NK::ClassDecl) {
             out.push_back(s->text);
         } else if (s->kind == NK::VarDecl && s->varKind != VarKind::Var) {
-            for (const dyn::NodePtr& d : s->list)
+            for (const ecmascript::NodePtr& d : s->list)
                 collectPatternNames(*d->a, out);
         }
     }
@@ -310,10 +310,10 @@ void capturedWalk(const Node& n, NameViews& out, bool nested, bool arrowChain, C
         childNested = true;
         childArrow = false;
     }
-    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child)
             capturedWalk(**child, out, childNested, childArrow, cache, false);
-    for (const dyn::NodePtr& child : n.list)
+    for (const ecmascript::NodePtr& child : n.list)
         capturedWalk(*child, out, childNested, childArrow, cache, false);
 }
 
@@ -336,12 +336,12 @@ void collectPatternNames(const Node& n, std::vector<String>& out)
         case NK::AssignPattern: collectPatternNames(*n.a, out); break;
         case NK::RestElement: collectPatternNames(*n.a, out); break;
         case NK::ArrayPattern:
-            for (const dyn::NodePtr& e : n.list)
+            for (const ecmascript::NodePtr& e : n.list)
                 if (e && e->kind != NK::Hole)
                     collectPatternNames(*e, out);
             break;
         case NK::ObjectPattern:
-            for (const dyn::NodePtr& p : n.list) {
+            for (const ecmascript::NodePtr& p : n.list) {
                 if (p->kind == NK::RestElement)
                     collectPatternNames(*p->a, out);
                 else if (p->b)
@@ -358,17 +358,17 @@ void collectVars(const Node& n, std::vector<String>& out)
     switch (n.kind) {
         case NK::VarDecl:
             if (n.varKind == VarKind::Var)
-                for (const dyn::NodePtr& d : n.list)
+                for (const ecmascript::NodePtr& d : n.list)
                     collectPatternNames(*d->a, out);
             break;
         case NK::Block:
         case NK::Program:
         case NK::SwitchCase:
-            for (const dyn::NodePtr& s : n.list)
+            for (const ecmascript::NodePtr& s : n.list)
                 collectVars(*s, out);
             break;
         case NK::Switch:
-            for (const dyn::NodePtr& s : n.list)
+            for (const ecmascript::NodePtr& s : n.list)
                 collectVars(*s, out);
             break;
         case NK::If:
@@ -413,10 +413,10 @@ bool containsArguments(const Node& n)
         return false;
     if (n.kind == NK::Identifier && n.text == u"arguments")
         return true;
-    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child && containsArguments(**child))
             return true;
-    for (const dyn::NodePtr& child : n.list)
+    for (const ecmascript::NodePtr& child : n.list)
         if (child && containsArguments(*child))
             return true;
     return false;
@@ -426,13 +426,13 @@ bool containsArguments(const Node& n)
 // `const` or class of an enclosing block (or the top of the function) would clash with that `var`.
 void annexBScan(const Node& s, const std::set<String>& lexical, std::set<String>& out);
 
-void annexBList(const std::vector<dyn::NodePtr>& list, const std::set<String>& outer, std::set<String>& out, bool top)
+void annexBList(const std::vector<ecmascript::NodePtr>& list, const std::set<String>& outer, std::set<String>& out, bool top)
 {
     std::set<String> inner = outer;
-    for (const dyn::NodePtr& s : list) {
+    for (const ecmascript::NodePtr& s : list) {
         if ((s->kind == NK::VarDecl && s->varKind != VarKind::Var)) {
             std::vector<String> names;
-            for (const dyn::NodePtr& d : s->list)
+            for (const ecmascript::NodePtr& d : s->list)
                 collectPatternNames(*d->a, names);
             inner.insert(names.begin(), names.end());
         } else if (s->kind == NK::ClassDecl || (!top && s->kind == NK::FunctionDecl)) {
@@ -440,14 +440,14 @@ void annexBList(const std::vector<dyn::NodePtr>& list, const std::set<String>& o
         }
     }
     if (!top)
-        for (const dyn::NodePtr& s : list)
+        for (const ecmascript::NodePtr& s : list)
             if (s->kind == NK::FunctionDecl && s->a && !s->a->isGenerator && !s->a->isAsync && !outer.count(s->text))
                 out.insert(s->text);
-    for (const dyn::NodePtr& s : list)
+    for (const ecmascript::NodePtr& s : list)
         annexBScan(*s, inner, out);
 }
 
-void annexBSub(const dyn::NodePtr& body, const std::set<String>& lexical, std::set<String>& out)
+void annexBSub(const ecmascript::NodePtr& body, const std::set<String>& lexical, std::set<String>& out)
 {
     if (!body)
         return;
@@ -475,7 +475,7 @@ void annexBScan(const Node& s, const std::set<String>& lexical, std::set<String>
             std::set<String> inner = lexical;
             std::vector<String> names;
             if (s.kind == NK::For && s.a && s.a->kind == NK::VarDecl && s.a->varKind != VarKind::Var)
-                for (const dyn::NodePtr& d : s.a->list)
+                for (const ecmascript::NodePtr& d : s.a->list)
                     collectPatternNames(*d->a, names);
             if (s.kind != NK::For && s.a && s.varKind != VarKind::None && s.varKind != VarKind::Var)
                 collectPatternNames(*s.a, names);
@@ -494,19 +494,19 @@ void annexBScan(const Node& s, const std::set<String>& lexical, std::set<String>
             break;
         case NK::Switch: {
             std::set<String> inner = lexical;
-            for (const dyn::NodePtr& c : s.list)
-                for (const dyn::NodePtr& st : c->list) {
+            for (const ecmascript::NodePtr& c : s.list)
+                for (const ecmascript::NodePtr& st : c->list) {
                     if (st->kind == NK::VarDecl && st->varKind != VarKind::Var) {
                         std::vector<String> names;
-                        for (const dyn::NodePtr& d : st->list)
+                        for (const ecmascript::NodePtr& d : st->list)
                             collectPatternNames(*d->a, names);
                         inner.insert(names.begin(), names.end());
                     } else if (st->kind == NK::ClassDecl || st->kind == NK::FunctionDecl) {
                         inner.insert(st->text);
                     }
                 }
-            for (const dyn::NodePtr& c : s.list)
-                for (const dyn::NodePtr& st : c->list) {
+            for (const ecmascript::NodePtr& c : s.list)
+                for (const ecmascript::NodePtr& st : c->list) {
                     if (st->kind == NK::FunctionDecl && st->a && !st->a->isGenerator && !st->a->isAsync && !lexical.count(st->text))
                         out.insert(st->text);
                     annexBScan(*st, inner, out);
@@ -518,7 +518,7 @@ void annexBScan(const Node& s, const std::set<String>& lexical, std::set<String>
 }
 
 /// The names of the functions in blocks of `body` that are `var`s too, for sloppy code.
-void annexBNames(const std::vector<dyn::NodePtr>& body, std::set<String>& out)
+void annexBNames(const std::vector<ecmascript::NodePtr>& body, std::set<String>& out)
 {
     std::set<String> top;
     annexBList(body, top, out, true);
@@ -529,10 +529,10 @@ bool mentions(const Node& n, const String& name)
     checkNativeStack();
     if (n.kind == NK::Identifier && n.text == name)
         return true;
-    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child && mentions(**child, name))
             return true;
-    for (const dyn::NodePtr& child : n.list)
+    for (const ecmascript::NodePtr& child : n.list)
         if (child && mentions(*child, name))
             return true;
     return false;
@@ -557,10 +557,10 @@ void markEarlyReads(const Node& n, std::size_t at, bool hoisted,
     }
     if (n.kind == NK::Identifier)
         mark(n.text);
-    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child)
             markEarlyReads(**child, at, hoisted, declAt, early, cache);
-    for (const dyn::NodePtr& child : n.list)
+    for (const ecmascript::NodePtr& child : n.list)
         if (child)
             markEarlyReads(*child, at, hoisted, declAt, early, cache);
 }
@@ -568,7 +568,7 @@ void markEarlyReads(const Node& n, std::size_t at, bool hoisted,
 /// The `let` and `const` names of a statement list that need a hole at scope entry because something can read them before
 /// they are initialised: text before the declaration, its own initialiser, or a function declaration, which is made at scope
 /// entry. One walk over the list, however many names it declares.
-std::unordered_set<std::u16string_view> earlyReadNames(const std::vector<dyn::NodePtr>& statements,
+std::unordered_set<std::u16string_view> earlyReadNames(const std::vector<ecmascript::NodePtr>& statements,
                                                        const std::vector<std::pair<String, std::size_t>>& names,
                                                        CaptureCache& cache)
 {
@@ -591,10 +591,10 @@ bool hasAssignment(const Node& n)
         return true;
     if (isFunctionNode(n))
         return false;
-    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child && hasAssignment(**child))
             return true;
-    for (const dyn::NodePtr& child : n.list)
+    for (const ecmascript::NodePtr& child : n.list)
         if (child && hasAssignment(*child))
             return true;
     return false;
@@ -613,10 +613,10 @@ bool assignsName(const Node& n, const String& name)
     }
     if (isFunctionNode(n))
         return false;
-    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child && assignsName(**child, name))
             return true;
-    for (const dyn::NodePtr& child : n.list)
+    for (const ecmascript::NodePtr& child : n.list)
         if (child && assignsName(*child, name))
             return true;
     return false;
@@ -651,15 +651,15 @@ void appendedNames(const Node& n, std::set<String>& added, std::set<String>& str
             strings.insert(n.a->text);
     }
     if (n.kind == NK::VarDecl)
-        for (const dyn::NodePtr& d : n.list)
+        for (const ecmascript::NodePtr& d : n.list)
             if (d->a && d->a->kind == NK::Identifier && d->b && makesString(*d->b))
                 strings.insert(d->a->text);
     if (isFunctionNode(n))
         return;
-    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child)
             appendedNames(**child, added, strings);
-    for (const dyn::NodePtr& child : n.list)
+    for (const ecmascript::NodePtr& child : n.list)
         if (child)
             appendedNames(*child, added, strings);
 }
@@ -672,10 +672,10 @@ bool containsDirectEval(const Node& n)
         return true;
     if (isFunctionNode(n) || n.kind == NK::FieldDef || n.kind == NK::StaticBlock)
         return false;
-    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child && containsDirectEval(**child))
             return true;
-    for (const dyn::NodePtr& child : n.list)
+    for (const ecmascript::NodePtr& child : n.list)
         if (child && containsDirectEval(*child))
             return true;
     return false;
@@ -691,10 +691,10 @@ bool usesArguments(const Node& n)
         return true;
     if (n.kind == NK::FunctionExpr)
         return false;
-    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child && usesArguments(**child))
             return true;
-    for (const dyn::NodePtr& child : n.list)
+    for (const ecmascript::NodePtr& child : n.list)
         if (child && usesArguments(*child))
             return true;
     return false;
@@ -709,7 +709,7 @@ void targetNames(const Node& n, std::vector<String>& out)
         out.push_back(n.text);
         return;
     case NK::ArrayPattern: case NK::ObjectPattern: case NK::ArrayLit: case NK::ObjectLit: case NK::VarDecl:
-        for (const dyn::NodePtr& child : n.list)
+        for (const ecmascript::NodePtr& child : n.list)
             if (child)
                 targetNames(*child, out);
         return;
@@ -758,10 +758,10 @@ bool storesTo(const Node& n, const std::vector<String>& names)
     for (const String& b : bound)
         if (std::find(names.begin(), names.end(), b) != names.end())
             return true;
-    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child && storesTo(**child, names))
             return true;
-    for (const dyn::NodePtr& child : n.list)
+    for (const ecmascript::NodePtr& child : n.list)
         if (child && storesTo(*child, names))
             return true;
     return false;
@@ -778,10 +778,10 @@ bool targetsArguments(const Node& n)
     checkNativeStack();
     if (n.kind == NK::Member)
         return n.a && isArgumentsName(*n.a);
-    for (const dyn::NodePtr* child : {&n.a, &n.b})
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b})
         if (*child && targetsArguments(**child))
             return true;
-    for (const dyn::NodePtr& child : n.list)
+    for (const ecmascript::NodePtr& child : n.list)
         if (child && targetsArguments(*child))
             return true;
     return false;
@@ -818,10 +818,10 @@ bool argumentsEscape(const Node& n)
             return false;
         }
     }
-    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child && argumentsEscape(**child))
             return true;
-    for (const dyn::NodePtr& child : n.list)
+    for (const ecmascript::NodePtr& child : n.list)
         if (child && argumentsEscape(*child))
             return true;
     return false;
@@ -854,10 +854,10 @@ bool onlyArgumentsLength(const Node& n, bool nested)
         return false;
     const bool inner = nested || n.kind == NK::ArrowExpr || n.kind == NK::ArrayPattern || n.kind == NK::ObjectPattern ||
                        n.kind == NK::AssignPattern || n.kind == NK::RestElement;
-    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child && !onlyArgumentsLength(**child, inner))
             return false;
-    for (const dyn::NodePtr& child : n.list)
+    for (const ecmascript::NodePtr& child : n.list)
         if (child && !onlyArgumentsLength(*child, inner))
             return false;
     return true;
@@ -872,10 +872,10 @@ bool usesSuper(const Node& n)
         return false;
     if (n.kind == NK::Call && n.a && n.a->kind == NK::Identifier && n.a->text == u"eval")
         return true;  // a direct eval may say `super` too
-    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child && usesSuper(**child))
             return true;
-    for (const dyn::NodePtr& child : n.list)
+    for (const ecmascript::NodePtr& child : n.list)
         if (child && usesSuper(*child))
             return true;
     return false;
@@ -896,7 +896,7 @@ bool hasOptionalLink(const Node& n)
 
 bool hasUseStrict(const Node& body)
 {
-    for (const dyn::NodePtr& s : body.list) {
+    for (const ecmascript::NodePtr& s : body.list) {
         if (s->kind != NK::ExprStatement || !s->a || s->a->kind != NK::StringLit)
             return false;
         if (s->a->text == u"use strict")
@@ -932,10 +932,10 @@ bool executorFits(const Node& n)
         return false;
     if (isFunctionNode(n) || n.kind == NK::FieldDef || n.kind == NK::StaticBlock)
         return true;
-    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child && !executorFits(**child))
             return false;
-    for (const dyn::NodePtr& child : n.list)
+    for (const ecmascript::NodePtr& child : n.list)
         if (child && !executorFits(*child))
             return false;
     return true;
@@ -957,23 +957,23 @@ void executorUses(const Node& n, const String& name, unsigned& out, bool nested,
         out |= 4u;
     if (n.kind == NK::Call && !nested && !n.optional && n.a && n.a->kind == NK::Identifier && n.a->text == name) {
         bool spread = false;
-        for (const dyn::NodePtr& arg : n.list)
+        for (const ecmascript::NodePtr& arg : n.list)
             spread = spread || (arg && arg->kind == NK::Spread);
         out |= spread ? 2u : 1u;
-        for (const dyn::NodePtr& arg : n.list)
+        for (const ecmascript::NodePtr& arg : n.list)
             if (arg)
                 executorUses(*arg, name, out, nested, false);
         return;
     }
     const bool inner = nested || isFunctionNode(n) || n.kind == NK::FieldDef || n.kind == NK::StaticBlock;
     if (isFunctionNode(n))
-        for (const dyn::NodePtr& p : n.list)
+        for (const ecmascript::NodePtr& p : n.list)
             if (p)
                 executorUses(*p, name, out, true, true);
     // What a declaration, an assignment, a catch clause or a loop head binds.
     const bool bindsA = n.kind == NK::Declarator || n.kind == NK::Assign || n.kind == NK::ForIn || n.kind == NK::ForOf ||
                         n.kind == NK::Update || n.kind == NK::AssignPattern || n.kind == NK::RestElement;
-    for (const dyn::NodePtr* child : {&n.a, &n.b, &n.c, &n.d}) {
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d}) {
         if (!*child)
             continue;
         const bool bind = (bindsA && child == &n.a) || (n.kind == NK::Try && child == &n.b) ||
@@ -982,7 +982,7 @@ void executorUses(const Node& n, const String& name, unsigned& out, bool nested,
         executorUses(**child, name, out, inner, bind);
     }
     if (!isFunctionNode(n))
-        for (const dyn::NodePtr& child : n.list)
+        for (const ecmascript::NodePtr& child : n.list)
             if (child)
                 executorUses(*child, name, out, inner,
                              binding && (n.kind == NK::ArrayPattern || n.kind == NK::ObjectPattern));
@@ -1635,10 +1635,10 @@ private:
 
     // ------------------------------------------------------------ statements ---
     void statement(const Node& n);
-    void statements(const std::vector<dyn::NodePtr>& list);
-    void blockScoped(const std::vector<dyn::NodePtr>& list, bool newScope);
-    void declareLexical(const std::vector<dyn::NodePtr>& list);
-    void hoistFunctions(const std::vector<dyn::NodePtr>& list);
+    void statements(const std::vector<ecmascript::NodePtr>& list);
+    void blockScoped(const std::vector<ecmascript::NodePtr>& list, bool newScope);
+    void declareLexical(const std::vector<ecmascript::NodePtr>& list);
+    void hoistFunctions(const std::vector<ecmascript::NodePtr>& list);
     void annexBCopy(const Node& n);
     void branch(const Node& n);
     void varDecl(const Node& n);
@@ -1753,7 +1753,7 @@ private:
         emit(Op::Ret, r);
     }
     // ---------------------------------------------------------- early errors ---
-    void checkDeclarations(const std::vector<dyn::NodePtr>& statements, bool functionTop, const std::vector<String>* params = nullptr);
+    void checkDeclarations(const std::vector<ecmascript::NodePtr>& statements, bool functionTop, const std::vector<String>* params = nullptr);
     void checkDeclarations(const std::vector<const Node*>& statements, bool functionTop, const std::vector<String>* params = nullptr);
     void checkBindingName(const String& name, const Node& at);
     void checkPatternNames(const Node& target);  ///< checkBindingName for every name a declaration's target binds
@@ -2137,7 +2137,7 @@ std::uint16_t Compiler::arrayLit(const Node& n, int dst)
     const std::uint16_t t = temp();
     // (An empty literal says so: it is a program's own array, which starts as one of int32s.)
     emit(Op::NewArray, t, std::uint32_t(std::min<std::size_t>(n.list.size(), 0xFFFF)), n.list.empty());
-    for (const dyn::NodePtr& e : n.list) {
+    for (const ecmascript::NodePtr& e : n.list) {
         const std::uint16_t inner = fn_->top;
         if (e->kind == NK::Hole) {
             const std::uint16_t h = temp();
@@ -2178,14 +2178,14 @@ std::uint16_t Compiler::objectLit(const Node& n, int dst)
     std::uint32_t inlineSlots = std::max<std::size_t>(3, n.list.size());
     // A spread brings properties the literal does not name: room for a few of them too, so that what follows is not
     // written out of line.
-    for (const dyn::NodePtr& p : n.list)
+    for (const ecmascript::NodePtr& p : n.list)
         if (p->propKind == PropKind::Spread) {
             inlineSlots = std::max<std::uint32_t>(inlineSlots, 7);
             break;
         }
     inlineSlots = std::min<std::uint32_t>(inlineSlots | 1u, 15);
     emit(Op::NewObject, t, inlineSlots);
-    for (const dyn::NodePtr& p : n.list) {
+    for (const ecmascript::NodePtr& p : n.list) {
         const std::uint16_t inner = fn_->top;
         line_ = p->line ? p->line : line_;
         if (p->propKind == PropKind::Spread) {
@@ -2293,7 +2293,7 @@ void Compiler::storeThis(std::uint16_t src)
 void Compiler::checkClassMembers(const Node& n)
 {
     bool hasConstructor = false;
-    for (const dyn::NodePtr& m : n.list) {
+    for (const ecmascript::NodePtr& m : n.list) {
         if ((m->kind == NK::FieldDef && m->b && containsArguments(*m->b)) || (m->kind == NK::StaticBlock && m->d && containsArguments(*m->d)))
             syntaxError(*m, "'arguments' is not allowed in class field initializer or static initialization block");
         if ((m->kind != NK::MethodDef && m->kind != NK::FieldDef) || m->computed || m->isPrivate || !m->a)
@@ -2318,7 +2318,7 @@ void Compiler::checkClassMembers(const Node& n)
     }
     // Private names: one declaration each, except a getter and a setter of the same kind of member.
     std::map<String, int> kinds;  // 1 getter, 2 setter, 4 anything else, 8 static
-    for (const dyn::NodePtr& m : n.list) {
+    for (const ecmascript::NodePtr& m : n.list) {
         if ((m->kind != NK::MethodDef && m->kind != NK::FieldDef) || !m->isPrivate)
             continue;
         const String& pn = m->a->text;
@@ -2349,10 +2349,10 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
     } classDepth(classDepth_);
     checkClassMembers(cls);
     const Node* ctor = nullptr;
-    for (const dyn::NodePtr& m : cls.list)
+    for (const ecmascript::NodePtr& m : cls.list)
         if (m->kind == NK::MethodDef && m->propKind == PropKind::Constructor && !m->declared)
             ctor = m.get();
-    for (const dyn::NodePtr& m : cls.list) {
+    for (const ecmascript::NodePtr& m : cls.list) {
         if ((m->kind == NK::MethodDef || m->kind == NK::FieldDef) && !m->computed && m->a && m->a->kind != NK::Identifier &&
             m->a->kind != NK::StringLit && m->a->kind != NK::NumberLit)
             unsupported(*m, "this class member name");
@@ -2364,7 +2364,7 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
     // The class's private names, each a binding of the scope the class's functions see; the fields and the methods
     // that use them are other functions, so each is captured.
     std::vector<String> privateNames;
-    for (const dyn::NodePtr& m : cls.list)
+    for (const ecmascript::NodePtr& m : cls.list)
         if (m->isPrivate && !m->declared && m->a && std::find(privateNames.begin(), privateNames.end(), m->a->text) == privateNames.end())
             privateNames.push_back(m->a->text);
     const bool anyScope = scoped || !privateNames.empty();
@@ -2374,7 +2374,7 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
         // The name is in its dead zone until the class is made: `class C extends C {}` or a computed key reading `C` is
         // a ReferenceError. Only then is it checked, so methods that name their class read it without a test.
         bool early = derived && mentions(*cls.a, cls.text);
-        for (const dyn::NodePtr& m : cls.list)
+        for (const ecmascript::NodePtr& m : cls.list)
             early = early || ((m->kind == NK::MethodDef || m->kind == NK::FieldDef) && m->computed && m->a && mentions(*m->a, cls.text));
         Binding& b = declare(cls.text, BKind::Const);
         b.tdz = early;
@@ -2399,7 +2399,7 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
     }
 
     // The constructor: the one written, or the one the class gets without it.
-    dyn::NodePtr made;
+    ecmascript::NodePtr made;
     const Node* ctorFn = nullptr;
     if (ctor) {
         ctorFn = ctor->b.get();
@@ -2408,18 +2408,18 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
         made->isMethod = true;
         made->d = std::make_unique<Node>(NK::Block, cls.line);
         if (derived) {
-            dyn::NodePtr rest = std::make_unique<Node>(NK::RestElement, cls.line);
+            ecmascript::NodePtr rest = std::make_unique<Node>(NK::RestElement, cls.line);
             rest->a = std::make_unique<Node>(NK::Identifier, cls.line);
             rest->a->text = u"args";
             made->list.push_back(std::move(rest));
-            dyn::NodePtr call = std::make_unique<Node>(NK::Call, cls.line);
+            ecmascript::NodePtr call = std::make_unique<Node>(NK::Call, cls.line);
             call->a = std::make_unique<Node>(NK::SuperExpr, cls.line);
-            dyn::NodePtr spread = std::make_unique<Node>(NK::Spread, cls.line);
+            ecmascript::NodePtr spread = std::make_unique<Node>(NK::Spread, cls.line);
             spread->a = std::make_unique<Node>(NK::Identifier, cls.line);
             spread->a->text = u"args";
             spread->declared = true;  // the rest array is passed on as it is, not iterated
             call->list.push_back(std::move(spread));
-            dyn::NodePtr stmt = std::make_unique<Node>(NK::ExprStatement, cls.line);
+            ecmascript::NodePtr stmt = std::make_unique<Node>(NK::ExprStatement, cls.line);
             stmt->a = std::move(call);
             made->d->list.push_back(std::move(stmt));
         }
@@ -2446,7 +2446,7 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
     emitCached(Op::GetProp, proto, f, atom(String(u"prototype")));
 
     std::vector<const Node*> instanceFields, staticItems;
-    for (const dyn::NodePtr& m : cls.list) {
+    for (const ecmascript::NodePtr& m : cls.list) {
         if (m->declared)
             continue;
         if (m->kind == NK::FieldDef) {
@@ -3535,7 +3535,7 @@ bool Compiler::promiseInPlaceFits(const Node& n)
     const Node& f = *n.list[0];
     if (f.kind != NK::ArrowExpr || f.isAsync || !f.d || f.list.size() > 2 || f.srcEnd - f.srcStart > 4096)
         return false;
-    for (const dyn::NodePtr& p : f.list)
+    for (const ecmascript::NodePtr& p : f.list)
         if (!p || p->kind != NK::Identifier || p->text == u"arguments" || p->text == u"eval")
             return false;
     if (f.list.size() == 2 && f.list[0]->text == f.list[1]->text)
@@ -3549,7 +3549,7 @@ const Compiler::Settler* Compiler::settlerFor(const Node& n)
 {
     if (settlers_.empty() || n.optional || !n.a || n.a->kind != NK::Identifier)
         return nullptr;
-    for (const dyn::NodePtr& arg : n.list)
+    for (const ecmascript::NodePtr& arg : n.list)
         if (arg && arg->kind == NK::Spread)
             return nullptr;
     for (std::size_t k = settlers_.size(); k-- > 0;) {
@@ -3578,14 +3578,14 @@ bool Compiler::executorMayThrow(const Node& body)
     auto settles = [&](const Node& e) {
         if (e.kind != NK::Call || !settlerFor(e))
             return false;
-        for (const dyn::NodePtr& arg : e.list)
+        for (const ecmascript::NodePtr& arg : e.list)
             if (!arg || !plain(*arg))
                 return false;
         return true;
     };
     if (body.kind != NK::Block)
         return !settles(body);
-    for (const dyn::NodePtr& s : body.list)
+    for (const ecmascript::NodePtr& s : body.list)
         if (!s || s->kind != NK::ExprStatement || !s->a || !settles(*s->a))
             return true;
     return false;
@@ -3854,7 +3854,7 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
     Label* savedChain = chain_;
     chain_ = nullptr;
     bool spread = false;
-    for (const dyn::NodePtr& arg : n.list)
+    for (const ecmascript::NodePtr& arg : n.list)
         spread = spread || arg->kind == NK::Spread;
     std::uint32_t argc = std::uint32_t(n.list.size());
     if (spread && !isNew && !superCall && n.list.size() == 1 && !n.list[0]->declared && n.list[0]->kind == NK::Spread) {
@@ -3871,7 +3871,7 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
         } else {
             emit(Op::NewArray, arr, 0);
         }
-        for (const dyn::NodePtr& arg : n.list) {
+        for (const ecmascript::NodePtr& arg : n.list) {
             if (arg->declared)
                 continue;
             const std::uint16_t inner = fn_->top;
@@ -3895,7 +3895,7 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
         }
         argc = 0;
     } else {
-        for (const dyn::NodePtr& arg : n.list) {
+        for (const ecmascript::NodePtr& arg : n.list) {
             const std::uint16_t r = temp();
             expr(*arg, r);
         }
@@ -3950,21 +3950,21 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
 
 // ======================================================================= statements ===
 
-void Compiler::statements(const std::vector<dyn::NodePtr>& list)
+void Compiler::statements(const std::vector<ecmascript::NodePtr>& list)
 {
-    for (const dyn::NodePtr& s : list)
+    for (const ecmascript::NodePtr& s : list)
         statement(*s);
 }
 
 /// Declare the `let`, `const` and `class` names of a statement list in the current scope, and emit what a binding needs at
 /// scope entry: a hole where a read can precede the declaration, and a fresh box where a closure captures it.
-void Compiler::declareLexical(const std::vector<dyn::NodePtr>& list)
+void Compiler::declareLexical(const std::vector<ecmascript::NodePtr>& list)
 {
     std::vector<std::pair<String, std::size_t>> lexical;
     for (std::size_t i = 0; i < list.size(); ++i)
         if (list[i]->kind == NK::VarDecl && list[i]->varKind != VarKind::Var) {
             std::vector<String> names;
-            for (const dyn::NodePtr& d : list[i]->list)
+            for (const ecmascript::NodePtr& d : list[i]->list)
                 collectPatternNames(*d->a, names);
             for (String& name : names)
                 lexical.emplace_back(std::move(name), i);
@@ -3984,7 +3984,7 @@ void Compiler::declareLexical(const std::vector<dyn::NodePtr>& list)
         if (s.kind != NK::VarDecl || s.varKind == VarKind::Var)
             continue;
         std::vector<String> names;
-        for (const dyn::NodePtr& d : s.list)
+        for (const ecmascript::NodePtr& d : s.list)
             collectPatternNames(*d->a, names);
         for (const String& name : names) {
             Binding& b = declare(name, s.varKind == VarKind::Const ? BKind::Const : BKind::Let);
@@ -3999,19 +3999,19 @@ void Compiler::declareLexical(const std::vector<dyn::NodePtr>& list)
 }
 
 /// Function declarations are made when their scope is entered.
-void Compiler::hoistFunctions(const std::vector<dyn::NodePtr>& list)
+void Compiler::hoistFunctions(const std::vector<ecmascript::NodePtr>& list)
 {
     const bool global = (fn_->isProgram && fn_->scopes.size() == 1) || (fn_->dynamicVars && fn_->scopes.size() == 1);
     // Declare every name first, so that a function can see its siblings; then make each closure.
     if (!global) {
-        for (const dyn::NodePtr& s : list)
+        for (const ecmascript::NodePtr& s : list)
             if (s->kind == NK::FunctionDecl) {
                 Binding& b = declare(s->text, BKind::Function);
                 if (b.boxed && b.kind == BKind::Function)
                     emit(Op::NewBox, b.reg);
             }
     }
-    for (const dyn::NodePtr& s : list) {
+    for (const ecmascript::NodePtr& s : list) {
         if (s->kind != NK::FunctionDecl)
             continue;
         if (fn_->strict)
@@ -4026,11 +4026,11 @@ void Compiler::hoistFunctions(const std::vector<dyn::NodePtr>& list)
 /// A name declared twice in one scope, or both lexically and by a `var` that passes through it. At the top of a function or
 /// program a function declaration counts as a `var`; in a block it is lexical, and only plain ones may repeat in code that
 /// is not strict.
-void Compiler::checkDeclarations(const std::vector<dyn::NodePtr>& statements, bool functionTop, const std::vector<String>* params)
+void Compiler::checkDeclarations(const std::vector<ecmascript::NodePtr>& statements, bool functionTop, const std::vector<String>* params)
 {
     std::vector<const Node*> plain;
     plain.reserve(statements.size());
-    for (const dyn::NodePtr& s : statements)
+    for (const ecmascript::NodePtr& s : statements)
         plain.push_back(s.get());
     checkDeclarations(plain, functionTop, params);
 }
@@ -4047,7 +4047,7 @@ void Compiler::checkDeclarations(const std::vector<const Node*>& statements, boo
     for (const Node* s : statements) {
         std::vector<String> names;
         if (s->kind == NK::VarDecl && s->varKind != VarKind::Var) {
-            for (const dyn::NodePtr& d : s->list)
+            for (const ecmascript::NodePtr& d : s->list)
                 if (d->a)
                     collectPatternNames(*d->a, names);
             for (const String& name : names)
@@ -4108,7 +4108,7 @@ void Compiler::checkPatternNames(const Node& target)
 void Compiler::checkParams(const Node& fn, std::vector<String>& names)
 {
     bool simple = true;
-    for (const dyn::NodePtr& p : fn.list) {
+    for (const ecmascript::NodePtr& p : fn.list) {
         simple = simple && p->kind == NK::Identifier;
         collectPatternNames(*p, names);
     }
@@ -4152,7 +4152,7 @@ void Compiler::annexBCopy(const Node& n)
     fn_->top = mark;
 }
 
-void Compiler::blockScoped(const std::vector<dyn::NodePtr>& list, bool newScope)
+void Compiler::blockScoped(const std::vector<ecmascript::NodePtr>& list, bool newScope)
 {
     if (newScope) {
         if (!list.empty())
@@ -4218,7 +4218,7 @@ void Compiler::statement(const Node& n)
 
 void Compiler::varDecl(const Node& n)
 {
-    for (const dyn::NodePtr& d : n.list) {
+    for (const ecmascript::NodePtr& d : n.list) {
         const Node& target = *d->a;
         checkPatternNames(target);
         const bool lexical = n.varKind != VarKind::Var;
@@ -4297,11 +4297,11 @@ void Compiler::bindPattern(const Node& target, std::uint16_t value, bool init, V
         // The names taken so far, for a rest element that gets the others.
         const std::uint16_t taken = temp();
         bool needTaken = false;
-        for (const dyn::NodePtr& p : target.list)
+        for (const ecmascript::NodePtr& p : target.list)
             needTaken = needTaken || p->kind == NK::RestElement;
         if (needTaken)
             emit(Op::NewArray, taken, 0);
-        for (const dyn::NodePtr& p : target.list) {
+        for (const ecmascript::NodePtr& p : target.list) {
             if (p->kind == NK::RestElement) {
                 const std::uint16_t inner = fn_->top;
                 const std::uint16_t v = temp();
@@ -4340,7 +4340,7 @@ void Compiler::bindPattern(const Node& target, std::uint16_t value, bool init, V
     } else {
         const std::uint16_t it = temps(2);
         emit(Op::IterInit, it, value);
-        for (const dyn::NodePtr& e : target.list) {
+        for (const ecmascript::NodePtr& e : target.list) {
             const std::uint16_t inner = fn_->top;
             if (e->kind == NK::Hole) {
                 const std::uint16_t v = temp();
@@ -4459,9 +4459,9 @@ void Compiler::forStatement(const Node& n)
     std::vector<Binding*> perIteration;
     const bool lexical = n.a && n.a->kind == NK::VarDecl && n.a->varKind != VarKind::Var;
     if (lexical) {
-        std::vector<dyn::NodePtr> holder;  // declareLexical wants a statement list; this is one statement
+        std::vector<ecmascript::NodePtr> holder;  // declareLexical wants a statement list; this is one statement
         std::vector<String> names;
-        for (const dyn::NodePtr& d : n.a->list)
+        for (const ecmascript::NodePtr& d : n.a->list)
             collectPatternNames(*d->a, names);
         for (const String& name : names) {
             Binding& b = declare(name, n.a->varKind == VarKind::Const ? BKind::Const : BKind::Let);
@@ -4783,11 +4783,11 @@ void Compiler::switchStatement(const Node& n)
     const std::uint16_t mark = fn_->top;
     const std::uint16_t disc = exprTemp(*n.a);
     pushScope();
-    std::vector<dyn::NodePtr> all;
+    std::vector<ecmascript::NodePtr> all;
     // The cases share one block scope: gather their declarations the way a block's are.
     std::vector<const Node*> bodies;
-    for (const dyn::NodePtr& c : n.list)
-        for (const dyn::NodePtr& s : c->list)
+    for (const ecmascript::NodePtr& c : n.list)
+        for (const ecmascript::NodePtr& s : c->list)
             bodies.push_back(s.get());
     checkDeclarations(bodies, false);
     // `declareLexical` and `hoistFunctions` take owning lists; walk the cases by hand with the same rules.
@@ -4801,7 +4801,7 @@ void Compiler::switchStatement(const Node& n)
         }
         if (s->kind == NK::VarDecl && s->varKind != VarKind::Var) {
             std::vector<String> names;
-            for (const dyn::NodePtr& d : s->list)
+            for (const ecmascript::NodePtr& d : s->list)
                 collectPatternNames(*d->a, names);
             for (const String& name : names) {
                 Binding& b = declare(name, s->varKind == VarKind::Const ? BKind::Const : BKind::Let);
@@ -5018,7 +5018,7 @@ CodeBlock* Compiler::functionHeader(const Node& n, const String& name, std::uint
             break;
         }
     block->nparams = std::uint16_t(fixedParams);
-    for (const dyn::NodePtr& p : n.list) {
+    for (const ecmascript::NodePtr& p : n.list) {
         if (p->kind == NK::AssignPattern || p->kind == NK::RestElement)
             break;
         ++block->length;
@@ -5058,7 +5058,7 @@ void Compiler::functionCode(const Node& n, CodeBlock* block, std::uint32_t extra
             child.upvalIndex[String(resuming->upvalNames[i].data(), resuming->upvalNames[i].size())] = std::uint16_t(i);
     }
     collectCaptured(*n.d, child.captured, captures_);
-    for (const dyn::NodePtr& p : n.list)
+    for (const ecmascript::NodePtr& p : n.list)
         collectCaptured(*p, child.captured, captures_);
 
     Fn* saved = fn_;
@@ -5281,11 +5281,11 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     // count, and no array.
     // Whether the body or a parameter's default names `arguments`, and whether every such use is `arguments.length`.
     bool argsUsed = usesArguments(*n.d);
-    for (const dyn::NodePtr& p : n.list)
+    for (const ecmascript::NodePtr& p : n.list)
         argsUsed = argsUsed || (p && usesArguments(*p));
     // (Only asked when it is named: most functions do not.)
     bool argsLengthOnly = argsUsed && onlyArgumentsLength(*n.d, false);
-    for (const dyn::NodePtr& p : n.list)
+    for (const ecmascript::NodePtr& p : n.list)
         argsLengthOnly = argsLengthOnly && (!p || onlyArgumentsLength(*p, false));
     const bool countOnly = !hasRest && !arrow && !fn_->captured.count(String(u"%all")) &&
                            !(block->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) &&
@@ -5374,7 +5374,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     }
     if (!fn_->strict) {
         bool hasEval = containsDirectEval(*n.d);
-        for (const dyn::NodePtr& p : n.list)
+        for (const ecmascript::NodePtr& p : n.list)
             hasEval = hasEval || containsDirectEval(*p);
         if (hasEval) {
             // The variables a direct `eval` in here declares go to this object, which the code inside reaches by name.
@@ -5743,10 +5743,10 @@ CodeBlock* Compiler::programOnce(const Node& program)
                 emit(Op::NewBox, b.reg);
         }
         checkDeclarations(program.list, true);
-        for (const dyn::NodePtr& s : program.list)
+        for (const ecmascript::NodePtr& s : program.list)
             if (s->kind == NK::VarDecl && s->varKind == VarKind::Const) {
                 std::vector<String> names;
-                for (const dyn::NodePtr& d : s->list)
+                for (const ecmascript::NodePtr& d : s->list)
                     collectPatternNames(*d->a, names);
                 globalConsts_.insert(names.begin(), names.end());
             }
@@ -5768,7 +5768,7 @@ CodeBlock* Compiler::programOnce(const Node& program)
         }
         for (const String& v : vars)
             emit(Op::DeclGlobal, atom(v));
-        for (const dyn::NodePtr& s : program.list) {
+        for (const ecmascript::NodePtr& s : program.list) {
             if (s->kind == NK::FunctionDecl)
                 emit(Op::DeclGlobal, atom(s->text));
         }
@@ -5787,14 +5787,14 @@ CodeBlock* Compiler::programOnce(const Node& program)
 
 }  // namespace
 
-CodeBlock* compileEval(VM& vm, const dyn::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
+CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
                        const std::vector<String>& names, bool strict, bool home, const std::vector<std::uint16_t>& depths)
 {
     Compiler compiler(vm, file, std::move(source));
     return compiler.evalProgram(program, names, strict, home, depths);
 }
 
-CodeBlock* compileProgram(VM& vm, const dyn::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy,
+CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy,
                           bool typescript)
 {
     Compiler compiler(vm, file, std::move(source), lazy, typescript);
@@ -5804,7 +5804,7 @@ CodeBlock* compileProgram(VM& vm, const dyn::Node& program, std::string_view fil
 void compileLazy(VM& vm, CodeBlock* stub)
 {
     const bool typescript = stub->lazy->typescript;
-    dyn::Parser parser(*stub->source, toUtf8(*stub->file), typescript);
+    ecmascript::Parser parser(*stub->source, toUtf8(*stub->file), typescript);
     const std::uint32_t line = stub->lazy->line;
     std::size_t lineStart = std::size_t(-1);
     for (const VM::LazyLine& hint : vm.lazyLines)
@@ -5812,7 +5812,7 @@ void compileLazy(VM& vm, CodeBlock* stub)
             lineStart = hint.start;
             break;
         }
-    dyn::NodePtr node = stub->lazy->isArrow ? parser.parseArrowAt(stub->srcStart, line, lineStart)
+    ecmascript::NodePtr node = stub->lazy->isArrow ? parser.parseArrowAt(stub->srcStart, line, lineStart)
                                              : parser.parseFunctionAt(stub->srcStart, line, stub->lazy->isDeclaration, lineStart);
     // A line the lexer had to look back for, and long enough that the look cost something: keep where it starts.
     if (lineStart == std::size_t(-1) && parser.seekLineStart() != std::size_t(-1) &&
@@ -5825,11 +5825,11 @@ void compileLazy(VM& vm, CodeBlock* stub)
 #if SCRIPT_LANG_TYPESCRIPT
     if (typescript) {
         // As the whole program was: its types erased, through a program that holds just this function.
-        dyn::NodePtr holder = dyn::makeNode(NK::Program, node->line);
-        dyn::NodePtr st = dyn::makeNode(NK::ExprStatement, node->line);
+        ecmascript::NodePtr holder = ecmascript::makeNode(NK::Program, node->line);
+        ecmascript::NodePtr st = ecmascript::makeNode(NK::ExprStatement, node->line);
         st->a = std::move(node);
         holder->list.push_back(std::move(st));
-        dyn::erase(*holder);
+        ecmascript::erase(*holder);
         node = std::move(holder->list[0]->a);
     }
 #endif

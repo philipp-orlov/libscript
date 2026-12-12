@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// What a pattern is compiled to: for the matcher (dyn/regexp.cpp) and the compiler of native matchers (vm/jit/regexp_jit.cpp).
+// What a pattern is compiled to: for the matcher (ecmascript/regexp.cpp) and the compiler of native matchers (vm/jit/regexp_jit.cpp).
 #pragma once
 
 #include <algorithm>
@@ -12,11 +12,11 @@
 #include <utility>
 #include <vector>
 
-#include "script/internal/dyn/regexp.hpp"
+#include "script/internal/ecmascript/regexp.hpp"
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 namespace regex {
 
 using Ranges = std::vector<std::pair<char32_t, char32_t>>;
@@ -155,6 +155,6 @@ std::int32_t findPair(const char16_t* s, std::int32_t at, std::int32_t length, c
 std::int32_t findInRows(const char16_t* s, std::int32_t at, std::int32_t length, const std::uint8_t* rows) noexcept;
 
 }  // namespace regex
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

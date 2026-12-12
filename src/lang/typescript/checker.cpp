@@ -18,14 +18,14 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include "script/internal/dyn/checker.hpp"
-#include "script/internal/dyn/numconv.hpp"
-#include "script/internal/dyn/parser.hpp"
+#include "script/internal/ecmascript/checker.hpp"
+#include "script/internal/ecmascript/numconv.hpp"
+#include "script/internal/ecmascript/parser.hpp"
 #include "script/internal/stack_guard.hpp"
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 namespace {
 
@@ -2403,6 +2403,6 @@ std::vector<Diagnostic> checkProgram(const Node& program, const std::string& sou
     return checker.take();
 }
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

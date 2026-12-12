@@ -13,7 +13,7 @@
 #include <cstring>
 
 #include "base/utf16.hpp"
-#include "script/internal/dyn/object.hpp"
+#include "script/internal/ecmascript/object.hpp"
 #include "script/internal/stack_guard.hpp"
 #include "script/internal/vm/census.hpp"
 #include "script/internal/vm/convert.hpp"
@@ -59,7 +59,7 @@ void setFunctionName(VM& vm, JSValue fnv, Key key, const char* prefix)
         return;
     String text;
     if (key->kind == detail::CellKind::Symbol) {
-        const auto* sym = static_cast<const dyn::SymbolCell*>(key);
+        const auto* sym = static_cast<const ecmascript::SymbolCell*>(key);
         if (sym->hasDescription)
             text = u"[" + sym->description + u"]";
     } else {
@@ -304,12 +304,12 @@ bool initAccessor(VM& vm, JSObject* object, Key key, JSValue fn, bool isGetter,
 
 bool isPrivateKey(JSValue v) noexcept
 {
-    return isSymbol(v) && static_cast<dyn::SymbolCell*>(v.asCell())->isPrivate;
+    return isSymbol(v) && static_cast<ecmascript::SymbolCell*>(v.asCell())->isPrivate;
 }
 
 std::string privateName(JSValue symbol)
 {
-    return toUtf8(static_cast<dyn::SymbolCell*>(symbol.asCell())->description);
+    return toUtf8(static_cast<ecmascript::SymbolCell*>(symbol.asCell())->description);
 }
 
 /// The site's `PrivateCache`, or null when the function has none.
@@ -4383,7 +4383,7 @@ L_IterNext: {
 
 L_NewPrivateName: {
     JSValue sym = vm.newSymbol(static_cast<StringCell*>(atoms[ins->b])->text(), true);
-    static_cast<dyn::SymbolCell*>(sym.asCell())->isPrivate = true;
+    static_cast<ecmascript::SymbolCell*>(sym.asCell())->isPrivate = true;
     SET(ins->a, sym);
     NEXT();
 }

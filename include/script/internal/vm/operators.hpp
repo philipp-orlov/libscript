@@ -34,7 +34,7 @@ inline bool readInPieces(const StringCell* s) noexcept
 {
     return s->isRope() && s->length > kJoinedForNumber;
 }
-/// The characters of `s` to `scanner` (a dyn::NumberScanner, a dyn::IntegerScanner), with nothing joined.
+/// The characters of `s` to `scanner` (a ecmascript::NumberScanner, a ecmascript::IntegerScanner), with nothing joined.
 template <class Scanner>
 void readPieces(const StringCell* s, Scanner& scanner)
 {

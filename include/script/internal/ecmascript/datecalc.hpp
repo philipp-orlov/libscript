@@ -13,7 +13,7 @@
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 namespace datecalc {
 
 inline constexpr double kMsPerDay = 86400000.0;
@@ -65,6 +65,6 @@ inline constexpr std::size_t kDateTextMax = 64;
 std::size_t formatDate(double tv, DateForm form, char* out);
 
 }  // namespace datecalc
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

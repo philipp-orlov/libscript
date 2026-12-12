@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Date over the calendar arithmetic the engines share (src/dyn/datecalc.cpp).
+// Date over the calendar arithmetic of (src/lang/ecmascript/datecalc.cpp).
 #include <cmath>
 
-#include "script/internal/dyn/datecalc.hpp"
+#include "script/internal/ecmascript/datecalc.hpp"
 #include "builtins_util.hpp"
 #include "script/internal/vm/jit.hpp"
 
@@ -13,7 +13,7 @@ namespace internal {
 namespace vm {
 namespace bi {
 
-namespace dc = dyn::datecalc;
+namespace dc = ecmascript::datecalc;
 
 namespace {
 

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-#include "script/internal/dyn/bigint.hpp"
+#include "script/internal/ecmascript/bigint.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -10,7 +10,7 @@
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 namespace bigint {
 
 namespace {
@@ -812,6 +812,6 @@ bool equal(const BigIntCell* a, const BigIntCell* b) noexcept
 }
 
 }  // namespace bigint
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

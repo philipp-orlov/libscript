@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Python on the new core: the Python parser lowers a program to the ECMAScript syntax tree, the vm compiler turns it into
+// Python on the vm core: the Python parser lowers a program to the ECMAScript syntax tree, the vm compiler turns it into
 // bytecode, and the helpers the lowered program calls (`__py`: indexing, `len`, truth tests, output) are natives here. The
-// prelude that defines the built-in functions and the rest is the one the other core runs, as JavaScript.
+// prelude that defines the built-in functions and the rest, as JavaScript (src/lang/python/prelude.cpp).
 #include <cmath>
 
-#include "script/internal/dyn/numconv.hpp"
+#include "script/internal/ecmascript/numconv.hpp"
 #include "script/internal/python/parser.hpp"
 #include "script/internal/python/prelude.hpp"
 #include "script/internal/vm/compiler.hpp"
@@ -24,7 +24,7 @@ namespace {
 
 using bi::arg;
 
-/// What `typeof` says; the messages of the helpers use it as the dynamic engine's do.
+/// What `typeof` says; the messages of the helpers use it.
 const char* typeName(JSValue v)
 {
     if (v.isUndefined())
@@ -260,8 +260,8 @@ JSValue pyFormat(VM& vm, JSValue, const JSValue* args, std::uint32_t argc, void*
     double x = 0, digits = 0;
     if (!toNumber(vm, arg(args, argc, 0), &x) || !toNumber(vm, arg(args, argc, 1), &digits))
         return JSValue::exception();
-    const String text = data ? dyn::numberToExponential(x, int(digits), dyn::RoundTies::ToEven)
-                             : dyn::numberToFixed(x, int(digits), dyn::RoundTies::ToEven);
+    const String text = data ? ecmascript::numberToExponential(x, int(digits), ecmascript::RoundTies::ToEven)
+                             : ecmascript::numberToFixed(x, int(digits), ecmascript::RoundTies::ToEven);
     return makeString(vm, StringView(text));
 }
 
@@ -347,7 +347,7 @@ std::shared_ptr<CompiledUnit> compilePython(ContextImpl& ctx, std::string_view s
     host::syncHostClasses(ctx);
     installPrelude(vm);
     python::Parser parser(source, std::string(name));
-    dyn::NodePtr tree = parser.parseModule();
+    ecmascript::NodePtr tree = parser.parseModule();
     auto unit = std::make_shared<Program>();
     unit->language = Language::Python;
     unit->name = std::string(name);

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Where syntax tree nodes live.
-#include "script/internal/dyn/ast.hpp"
+#include "script/internal/ecmascript/ast.hpp"
 
 #include "script/internal/common.hpp"
 
@@ -13,7 +13,7 @@
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 namespace {
 
@@ -193,6 +193,6 @@ void Node::operator delete(void* p) noexcept
     run.count = 1;
 }
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

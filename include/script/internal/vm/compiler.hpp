@@ -4,7 +4,7 @@
 // The bytecode compiler: the syntax tree of the shared ECMAScript parser in, a `CodeBlock` out.
 #pragma once
 
-#include "script/internal/dyn/ast.hpp"
+#include "script/internal/ecmascript/ast.hpp"
 #include "script/internal/vm/bytecode.hpp"
 
 namespace script {
@@ -14,7 +14,7 @@ namespace vm {
 /// Compile a whole program. The block has one count, which the caller owns. Throws `Error(SyntaxError)` for what the
 /// language forbids and `Error(NotSupported)` for what this core does not compile yet.
 /// `typescript`: the tree came from TypeScript source (its types erased), so a stub's text is parsed again as TypeScript.
-CodeBlock* compileProgram(VM& vm, const dyn::Node& program, std::string_view file,
+CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_view file,
                           std::shared_ptr<const std::string_view> source = nullptr, bool lazy = false, bool typescript = false);
 
 /// Compile the body of a stub (`CodeBlock::kLazy`) in place: the text is parsed again from `source` (as TypeScript, its
@@ -30,7 +30,7 @@ CodeBlock* lazyBuiltin(VM& vm, std::string_view text, std::shared_ptr<const Stri
 /// Compile the text of a direct `eval` as a function that reads the caller's variables `names` through upvalues: upvalue `i`
 /// is the box of `names[i]`, and it keeps the caller's `this`. Its result is the program's completion value.
 /// `depths[i]` is the caller's scope of `names[i]` (EvalVar::depth); empty: all in one scope.
-CodeBlock* compileEval(VM& vm, const dyn::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
+CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
                        const std::vector<String>& names, bool strict, bool home = false,
                        const std::vector<std::uint16_t>& depths = {});
 

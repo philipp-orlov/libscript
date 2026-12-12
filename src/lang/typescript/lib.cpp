@@ -7,11 +7,11 @@
 // code, so the description of the runtime cannot drift into a shape the parser
 // would not accept. The cost is one parse of a few hundred lines per check.
 
-#include "script/internal/dyn/checker.hpp"
+#include "script/internal/ecmascript/checker.hpp"
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 const char* globalDeclarations() noexcept
 {
@@ -403,6 +403,6 @@ declare function structuredClone<T>(value: T): T;
 )TS";
 }
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

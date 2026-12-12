@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-#include "script/internal/dyn/bigint.hpp"
-#include "script/internal/dyn/object.hpp"
+#include "script/internal/ecmascript/bigint.hpp"
+#include "script/internal/ecmascript/object.hpp"
 #include "builtins_util.hpp"
 #include "script/internal/vm/operators.hpp"
 
@@ -11,7 +11,7 @@
 
 #include "base/hash.hpp"
 
-#include "script/internal/dyn/numconv.hpp"
+#include "script/internal/ecmascript/numconv.hpp"
 #include "script/internal/vm/convert.hpp"
 
 namespace script {
@@ -20,14 +20,14 @@ namespace vm {
 
 namespace {
 
-dyn::bigint::Env bigEnv(VM& vm)
+ecmascript::bigint::Env bigEnv(VM& vm)
 {
-    return dyn::bigint::Env{vm.ctx,
+    return ecmascript::bigint::Env{vm.ctx,
                             [](void*, ErrorCode code, const char* message) { throw Error(code, message); }, &vm,
                             [](void*, std::size_t) {}};
 }
 
-dyn::BigIntCell* bigCell(JSValue v) noexcept { return static_cast<dyn::BigIntCell*>(v.asCell()); }
+ecmascript::BigIntCell* bigCell(JSValue v) noexcept { return static_cast<ecmascript::BigIntCell*>(v.asCell()); }
 
 }  // namespace
 
@@ -39,9 +39,9 @@ JSValue smallBigInt(VM& vm, std::uint64_t m, bool negative)
     // `newCellSized` without its virtual `heapSize` (the size is known) and without the constructor's try.
     ContextImpl& ctx = vm.ctx;
     ctx.maybeCollect();
-    const std::uint32_t bytes = std::uint32_t(sizeof(dyn::BigIntCell) + (m ? sizeof(std::uint64_t) : 0));
+    const std::uint32_t bytes = std::uint32_t(sizeof(ecmascript::BigIntCell) + (m ? sizeof(std::uint64_t) : 0));
     ctx.reserve(bytes);
-    auto* cell = ::new (ctx.heap.allocate(bytes)) dyn::BigIntCell(m ? 1u : 0u);
+    auto* cell = ::new (ctx.heap.allocate(bytes)) ecmascript::BigIntCell(m ? 1u : 0u);
     cell->cellBytes = bytes;
     ctx.linkKnown(cell, bytes);
     if (m)
@@ -52,7 +52,7 @@ JSValue smallBigInt(VM& vm, std::uint64_t m, bool negative)
 
 /// `a op b` for BigInts of at most one limb each whose result has at most one: owned, or the hole when it does not fit
 /// (or for another operator), for the general way. No vector, no handle, no exception frame.
-JSValue smallBigIntBinary(VM& vm, Op op, const dyn::BigIntCell* x, const dyn::BigIntCell* y)
+JSValue smallBigIntBinary(VM& vm, Op op, const ecmascript::BigIntCell* x, const ecmascript::BigIntCell* y)
 {
     __extension__ typedef unsigned __int128 Wide;
     const std::uint64_t mx = x->count ? x->digits()[0] : 0, my = y->count ? y->digits()[0] : 0;
@@ -100,7 +100,7 @@ JSValue bigintBinary(VM& vm, Op op, JSValue a, JSValue b)
         if (!small.isHole())
             return small;
     }
-    using dyn::bigint::BinaryOp;
+    using ecmascript::bigint::BinaryOp;
     BinaryOp which;
     switch (op) {
         case Op::Add: which = BinaryOp::Add; break;
@@ -117,8 +117,8 @@ JSValue bigintBinary(VM& vm, Op op, JSValue a, JSValue b)
         default: return vm.throwError(ErrorCode::TypeError, "BigInts have no unsigned right shift, use >> instead");
     }
     try {
-        dyn::bigint::Env env = bigEnv(vm);
-        return fromValue(vm, dyn::bigint::binary(env, which, bigCell(a), bigCell(b)));
+        ecmascript::bigint::Env env = bigEnv(vm);
+        return fromValue(vm, ecmascript::bigint::binary(env, which, bigCell(a), bigCell(b)));
     } catch (const Error& e) {
         return vm.throwError(e.code(), e.what());
     }
@@ -126,7 +126,7 @@ JSValue bigintBinary(VM& vm, Op op, JSValue a, JSValue b)
 
 JSValue bigintUnary(VM& vm, int kind, JSValue a)
 {
-    if (const dyn::BigIntCell* x = bigCell(a); x->count <= 1 && kind != 1) {
+    if (const ecmascript::BigIntCell* x = bigCell(a); x->count <= 1 && kind != 1) {
         // -x, x + 1, x - 1 of one limb: by the binary fast path, against a one or the value itself.
         const std::uint64_t m = x->count ? x->digits()[0] : 0;
         if (kind == 0)
@@ -141,12 +141,12 @@ JSValue bigintUnary(VM& vm, int kind, JSValue a)
             return smallBigInt(vm, m + 1, x->negative);
     }
     try {
-        dyn::bigint::Env env = bigEnv(vm);
+        ecmascript::bigint::Env env = bigEnv(vm);
         switch (kind) {
-            case 0: return fromValue(vm, dyn::bigint::negate(env, bigCell(a)));
-            case 1: return fromValue(vm, dyn::bigint::bitNot(env, bigCell(a)));
-            case 2: return fromValue(vm, dyn::bigint::increment(env, bigCell(a), 1));
-            default: return fromValue(vm, dyn::bigint::increment(env, bigCell(a), -1));
+            case 0: return fromValue(vm, ecmascript::bigint::negate(env, bigCell(a)));
+            case 1: return fromValue(vm, ecmascript::bigint::bitNot(env, bigCell(a)));
+            case 2: return fromValue(vm, ecmascript::bigint::increment(env, bigCell(a), 1));
+            default: return fromValue(vm, ecmascript::bigint::increment(env, bigCell(a), -1));
         }
     } catch (const Error& e) {
         return vm.throwError(e.code(), e.what());
@@ -156,9 +156,9 @@ JSValue bigintUnary(VM& vm, int kind, JSValue a)
 JSValue bigintFromText(VM& vm, StringView text, bool* ok)
 {
     try {
-        dyn::bigint::Env env = bigEnv(vm);
+        ecmascript::bigint::Env env = bigEnv(vm);
         Value v;
-        *ok = dyn::bigint::parseString(env, text, v);
+        *ok = ecmascript::bigint::parseString(env, text, v);
         return *ok ? fromValue(vm, v) : JSValue::undefined();
     } catch (const Error& e) {
         *ok = false;
@@ -169,8 +169,8 @@ JSValue bigintFromText(VM& vm, StringView text, bool* ok)
 JSValue bigintFromDouble(VM& vm, double d)
 {
     try {
-        dyn::bigint::Env env = bigEnv(vm);
-        return fromValue(vm, dyn::bigint::fromDouble(env, d));
+        ecmascript::bigint::Env env = bigEnv(vm);
+        return fromValue(vm, ecmascript::bigint::fromDouble(env, d));
     } catch (const Error& e) {
         return vm.throwError(e.code(), e.what());
     }
@@ -178,32 +178,32 @@ JSValue bigintFromDouble(VM& vm, double d)
 
 JSValue bigintToString(VM& vm, JSValue v, int radix)
 {
-    return makeString(vm, StringView(dyn::bigint::toString(bigCell(v), radix)));
+    return makeString(vm, StringView(ecmascript::bigint::toString(bigCell(v), radix)));
 }
 
 JSValue bigintFromInt64(VM& vm, std::int64_t v, bool isUnsigned)
 {
     try {
-        dyn::bigint::Env env = bigEnv(vm);
-        return fromValue(vm, isUnsigned ? dyn::bigint::fromUint64(env, std::uint64_t(v)) : dyn::bigint::fromInt64(env, v));
+        ecmascript::bigint::Env env = bigEnv(vm);
+        return fromValue(vm, isUnsigned ? ecmascript::bigint::fromUint64(env, std::uint64_t(v)) : ecmascript::bigint::fromInt64(env, v));
     } catch (const Error& e) {
         return vm.throwError(e.code(), e.what());
     }
 }
 
-std::uint64_t bigintLow64(JSValue v) { return dyn::bigint::toUint64(bigCell(v)); }
+std::uint64_t bigintLow64(JSValue v) { return ecmascript::bigint::toUint64(bigCell(v)); }
 
 JSValue bigintAsN(VM& vm, std::uint64_t bits, JSValue a, bool isSigned)
 {
     try {
-        dyn::bigint::Env env = bigEnv(vm);
-        return fromValue(vm, dyn::bigint::asIntN(env, bits, bigCell(a), isSigned));
+        ecmascript::bigint::Env env = bigEnv(vm);
+        return fromValue(vm, ecmascript::bigint::asIntN(env, bits, bigCell(a), isSigned));
     } catch (const Error& e) {
         return vm.throwError(e.code(), e.what());
     }
 }
 
-double bigintToDouble(JSValue v) { return dyn::bigint::toDouble(bigCell(v)); }
+double bigintToDouble(JSValue v) { return ecmascript::bigint::toDouble(bigCell(v)); }
 
 bool bigintIsZero(JSValue v) noexcept { return bigCell(v)->digits().empty(); }
 
@@ -212,7 +212,7 @@ int bigintCompareWith(VM& vm, JSValue a, JSValue other, bool* ok)
 {
     *ok = true;
     if (isBigInt(other))
-        return dyn::bigint::compare(bigCell(a), bigCell(other));
+        return ecmascript::bigint::compare(bigCell(a), bigCell(other));
     if (isString(other)) {
         bool parsed;
         JSValue b = bigintFromText(vm, asString(other)->text(), &parsed);
@@ -223,7 +223,7 @@ int bigintCompareWith(VM& vm, JSValue a, JSValue other, bool* ok)
             }
             return 2;
         }
-        const int c = dyn::bigint::compare(bigCell(a), bigCell(b));
+        const int c = ecmascript::bigint::compare(bigCell(a), bigCell(b));
         release(b);
         return c;
     }
@@ -232,7 +232,7 @@ int bigintCompareWith(VM& vm, JSValue a, JSValue other, bool* ok)
         *ok = false;
         return 2;
     }
-    return dyn::bigint::compareDouble(bigCell(a), d);
+    return ecmascript::bigint::compareDouble(bigCell(a), d);
 }
 
 
@@ -386,12 +386,12 @@ bool toNumber(VM& vm, JSValue v, double* out)
     if (isString(v)) {
         const StringCell* s = asString(v);
         if (readInPieces(s)) {
-            dyn::NumberScanner scanner;
+            ecmascript::NumberScanner scanner;
             readPieces(s, scanner);
             *out = scanner.finish();
             return true;
         }
-        *out = dyn::stringToNumber(s->text());
+        *out = ecmascript::stringToNumber(s->text());
         return true;
     }
     if (isSymbol(v)) {
@@ -688,7 +688,7 @@ bool strictEquals(JSValue a, JSValue b) noexcept
     if (isString(a) && isString(b))
         return stringsEqual(a, b);
     if (isBigInt(a) && isBigInt(b))
-        return dyn::bigint::equal(bigCell(a), bigCell(b));
+        return ecmascript::bigint::equal(bigCell(a), bigCell(b));
     return false;
 }
 
@@ -1267,7 +1267,7 @@ int inOperator(VM& vm, JSValue a, JSValue b)
         vm.throwError(ErrorCode::TypeError, "Cannot use 'in' operator to search for a key in a non-object");
         return -1;
     }
-    if (isSymbol(a) && static_cast<dyn::SymbolCell*>(a.asCell())->isPrivate)
+    if (isSymbol(a) && static_cast<ecmascript::SymbolCell*>(a.asCell())->isPrivate)
         return asObject(b)->findOwn(vm, a.asCell()) != nullptr;
     JSValue prim = toPrimitive(vm, a, true);
     if (prim.isException())

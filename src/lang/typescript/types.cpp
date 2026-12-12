@@ -5,12 +5,12 @@
 
 #include <algorithm>
 
-#include "script/internal/dyn/types.hpp"
-#include "script/internal/dyn/numconv.hpp"
+#include "script/internal/ecmascript/types.hpp"
+#include "script/internal/ecmascript/numconv.hpp"
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 namespace {
 
@@ -579,6 +579,6 @@ const Ty* filterUnion(TypeArena& arena, const Ty* t, const std::function<bool(co
     return arena.unionOf(std::move(kept));
 }
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

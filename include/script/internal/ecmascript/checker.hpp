@@ -12,12 +12,12 @@
 #include <vector>
 
 #include "script/diagnostic.hpp"
-#include "script/internal/dyn/ast.hpp"
-#include "script/internal/dyn/types.hpp"
+#include "script/internal/ecmascript/ast.hpp"
+#include "script/internal/ecmascript/types.hpp"
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 /// The declarations every program starts with: the globals the engine itself
 /// provides, written in the language they describe. Parsed once per check,
@@ -33,6 +33,6 @@ std::vector<Diagnostic> checkProgram(const Node& program, const std::string& sou
                                      const std::vector<String>& hostGlobals,
                                      const std::string& ambient);
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

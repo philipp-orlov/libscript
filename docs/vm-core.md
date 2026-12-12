@@ -21,15 +21,15 @@ Two bytecode-level inliners feed the compilers: merge inlining (`merge_inline.cp
 
 ```sh
 cmake -S . -B build/vm-dev -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSCRIPT_JS_CORE=both -DSCRIPT_JIT_ENV_OVERRIDE=ON
-SCRIPT_CORE=vm build/vm-dev/tools/libscript program.js      # run on the new core
+SCRIPT_CORE=vm build/vm-dev/tools/libscript program.js      # run on the vm core
 SCRIPT_CORE=vm SCRIPT_VM_DUMP=1 build/vm-dev/tools/libscript program.js   # print the bytecode first
 ```
 
-`SCRIPT_JS_CORE` is `vm` (default: builds the new core and makes it the default), `both` (the same; the name says that the old core
+`SCRIPT_JS_CORE` is `vm` (default: builds the vm core and makes it the default), `both` (the same; the name says that the old core
 is built too, which it is in every setting but `dyn`) or `dyn` (the old core only). In code, `Context::Options::core` picks a core
-per context; `Auto` is the new core when it is built (`SCRIPT_VM_DEFAULT`).
+per context; `Auto` is the vm core when it is built (`SCRIPT_VM_DEFAULT`).
 `-DSCRIPT_VM_LANGS="javascript;typescript;python"`
-(a cache variable: reconfigure to change it) says which languages the new core runs: TypeScript goes through the shared
+(a cache variable: reconfigure to change it) says which languages the vm core runs: TypeScript goes through the shared
 parser, checker and type eraser and then the vm compiler (`src/vm/language.cpp`); Python runs the shared prelude on the vm
 core's natives (`src/vm/python.cpp`). `Context::core()` says which core a context has.
 
@@ -47,7 +47,7 @@ core's natives (`src/vm/python.cpp`). `Context::core()` says which core a contex
 | `src/vm/jit/`, `include/script/internal/vm/jit.hpp` | the compilers (x86-64 and arm64, Linux): `asm_x64.hpp` and `asm_a64.hpp` (two macro assemblers with one interface), `code_region.cpp` (dual-mapped code memory), `baseline_x64.cpp` (templates, calls, entry stubs, written once for both), `ssa.hpp`, `ssa_build.cpp`, `ssa_emit.inc` (the SSA tier), `opt_*` (tier 2), `merge_inline.cpp`, `self_inline.cpp` (the inliners), `regexp_jit.cpp` (regular expressions) |
 | `src/vm/builtins.cpp`, `builtins_*.cpp` | the built-in objects: Object/Function/Array/String/Number/Math/Error/JSON (`builtins.cpp`), Symbol, iterator families and generator prototypes (`_symbol`), the rest of Object, Reflect, Array/String/Number/Math and BigInt (`_more`), the Array methods that call back (`_array`), Map/Set/Weak\*/WeakRef/FinalizationRegistry (`_collections`), RegExp (`_regexp`: the spec's `exec`/species paths, a fast path for an untouched RegExp, the legacy `RegExp.$1` statics, `RegExp.escape`), Promise with capabilities and the combinators, async functions and generators (`_promise`), Date (`_date`), ArrayBuffer (resizable, shared), typed arrays and DataView (`_typed`, `_typedarray`), Atomics, iterator helpers, Proxy (`_proxy`: callable proxies) |
 | `src/vm/objmodel.cpp` | the internal methods of an object -- [[GetOwnProperty]], [[DefineOwnProperty]], [[Set]], [[GetPrototypeOf]], [[OwnPropertyKeys]] and the rest -- for ordinary objects and proxies, with every invariant check a proxy's traps are held to; `Object` and `Reflect` are built on them |
-| `src/vm/python.cpp`, `src/vm/language.cpp` | Python and TypeScript on the new core |
+| `src/vm/python.cpp`, `src/vm/language.cpp` | Python and TypeScript on the vm core |
 | `tests/vm`, `tests/vm/snippets.inc` | unit tests; programs both cores must agree on |
 | `tools/vm_fuzz.py`, `bench/micro` | differential fuzzer; micro-benchmarks that also run under JSC and node |
 | `tools/perf/` | the scripts that build, gate and time the vm core against JetStream 3 (`tools/perf/README.md`) |

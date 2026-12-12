@@ -141,8 +141,7 @@ using detail::GcList;
 // --------------------------------------------------------- shared cells ---
 
 /// A string: immutable, its characters in the cell itself, so a string is one
-/// allocation. Interned strings double as property names in the dynamic engine,
-/// where key comparison is then pointer comparison.
+/// allocation.
 ///
 /// A long concatenation makes a rope instead: a cell that holds a count of each
 /// of its two halves where the characters would be, so `a + b` copies nothing.
@@ -370,7 +369,7 @@ struct NativeSlot
 
 /// A C++ instance handed to script by the host, or made by a C# `new` of a
 /// bound class. Both engines read it: the typed engine through the class it
-/// was bound to, the dynamic engine through that class's prototype. A
+/// was bound to, the vm core through that class's prototype. A
 /// wrapper made by a JavaScript `new` is an ordinary JavaScript object
 /// carrying the same `NativeSlot`, because a constructor's `this` has to be
 /// one.

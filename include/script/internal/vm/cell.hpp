@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// What every cell of the new core starts with: sixteen bytes, the count at offset 8 where `script::Value` expects it.
+// What every cell of the vm core starts with: sixteen bytes, the count at offset 8 where `script::Value` expects it.
 //
 // An old cell (`detail::GCObject`) starts with a virtual table pointer, whose byte 7 is zero for an address below 2^56.
 // A new cell has `0x80 | Kind` there, which is how shared code tells the families apart. There are no virtual functions

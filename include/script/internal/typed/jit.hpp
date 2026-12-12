@@ -71,11 +71,6 @@ struct NativeCode
     /// Which back end produced this, for `Stats` and for the dump.
     const char* backend = "";
 
-    /// What made this, for the engine that did: its own code, while that lives (dyn: the `FunctionCode`).
-    void* owner = nullptr;
-    /// What this has copies of and so keeps for as long as it is there (dyn: the code of the functions inlined).
-    std::vector<std::shared_ptr<const void>> held;
-
     // ---- the optimizing tier; `entry` stays null and these say how to get in ----
     void* fastEntry = nullptr;
     /// A loop head in the interpreter's frame, and the code that picks up from there.
@@ -101,24 +96,6 @@ struct NativeCode
         std::int32_t parent;
     };
     std::vector<SourceSite> sourceSites;
-};
-
-/// Machine code for a function that is not yet anywhere it can run: offsets where `NativeCode` has addresses.
-struct BuiltCode
-{
-    std::vector<std::uint8_t> bytes;
-    struct Osr
-    {
-        std::uint32_t pc;
-        std::size_t offset;
-        std::vector<std::uint32_t> ownedSlots;
-        std::vector<std::uint32_t> ownedPointers;
-    };
-    std::vector<Osr> osr;
-    std::vector<NativeCode::Site> sites;
-    std::vector<NativeCode::SourceSite> sourceSites;
-    /// Why there is none, when there is none.
-    std::string refusal;
 };
 
 /// Where a `Value`'s tag and payload sit, discovered rather than assumed. A
@@ -212,10 +189,6 @@ public:
     /// False when this build has no generator for the host, or the host lacks
     /// something the generator needs.
     virtual bool available() const noexcept = 0;
-    /// Whether `IrCall::bailTail` is understood: bails then share their call and return.
-    virtual bool sharesBailTail() const noexcept { return false; }
-    /// Whether the machine converts a double to an int32 the way JavaScript does in one instruction.
-    virtual bool hasJsToInt32() const noexcept { return false; }
     /// Whether this method is within the subset the back end handles. A back
     /// end is free to refuse anything; `reason` says why, for the dump.
     virtual bool supports(const MethodInfo& method, std::string* reason) const = 0;
@@ -223,22 +196,6 @@ public:
     /// error and must not throw. A back end that compiled other methods along
     /// with this one, because it calls them, adds them to `others`.
     virtual NativeCode* compile(Runtime& rt, MethodInfo& method, std::vector<NativeCode*>& others) = 0;
-    /// Generate code for one function already in IR, on behalf of any engine. Returns null to mean "keep interpreting",
-    /// and `functionRefusal` says why.
-    NativeCode* compileFunction(IrFunction& fn, const NativeConfig& config);
-    /// The first half of that: what it reads and writes is `fn` and `out` and nothing else, so it can run on any thread,
-    /// with another in the back end at the same time. False when there is no code, with `out.refusal` saying why.
-    virtual bool buildFunction(IrFunction& fn, const NativeConfig& config, BuiltCode& out) const
-    {
-        (void)fn;
-        (void)config;
-        out.refusal = "this back end compiles no functions in IR";
-        return false;
-    }
-    /// The second half, on the thread that runs the code: into the cache with it. Null when the cache has no room.
-    NativeCode* install(BuiltCode& built);
-    const std::string& functionRefusal() const noexcept { return functionRefusal_; }
-    void noteRefusal(std::string why) { functionRefusal_ = std::move(why); }
     virtual void release(NativeCode* code) noexcept = 0;
     /// What `compile` refused the last method for, for the dump.
     virtual const std::string& lastRefusal() const noexcept
@@ -253,7 +210,6 @@ public:
 
 protected:
     CodeCache cache_;
-    std::string functionRefusal_;
 };
 
 /// The back end for the architecture this build targets, or a stub that is

@@ -1,13 +1,13 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// RegExp over the shared matching engine (src/dyn/regexp.cpp), and the String methods that hand over to it.
+// RegExp over the shared matching engine (src/lang/ecmascript/regexp.cpp), and the String methods that hand over to it.
 #include <algorithm>
 #include <map>
 #include <mutex>
 
-#include "script/internal/dyn/regexp.hpp"
-#include "script/internal/dyn/regexp_program.hpp"
+#include "script/internal/ecmascript/regexp.hpp"
+#include "script/internal/ecmascript/regexp_program.hpp"
 #include <cstring>
 
 #include "base/hash.hpp"
@@ -22,7 +22,7 @@ namespace internal {
 namespace vm {
 namespace bi {
 
-namespace regex = dyn::regex;
+namespace regex = ecmascript::regex;
 
 namespace {
 

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Property access through the prototype chain: the slow paths every inline cache falls back on.
-#include "script/internal/dyn/numconv.hpp"
-#include "script/internal/dyn/object.hpp"
+#include "script/internal/ecmascript/numconv.hpp"
+#include "script/internal/ecmascript/object.hpp"
 #include "script/internal/vm/census.hpp"
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/object.hpp"
@@ -128,7 +128,7 @@ bool canonicalNumericIndex(Key key, double* out) noexcept
             return true;
         }
     }
-    const double n = dyn::stringToNumber(text);
+    const double n = ecmascript::stringToNumber(text);
     if (StringView(numberToString(n)) != text)
         return false;
     *out = n;
@@ -251,7 +251,7 @@ std::string nullishReadMessage(JSValue base, JSValue key)
     else if (key.isCell() && !isVmCell(key.asCell()) && key.asCell()->kind == detail::CellKind::String)
         what = toUtf8(static_cast<StringCell*>(key.asCell())->text());
     else if (key.isCell() && !isVmCell(key.asCell()) && key.asCell()->kind == detail::CellKind::Symbol)
-        what = "Symbol(" + toUtf8(static_cast<const dyn::SymbolCell*>(key.asCell())->description) + ")";
+        what = "Symbol(" + toUtf8(static_cast<const ecmascript::SymbolCell*>(key.asCell())->description) + ")";
     return "Cannot read properties of " + std::string(base.isNull() ? "null" : "undefined") +
            (what.empty() ? std::string() : " (reading '" + what + "')");
 }
@@ -317,7 +317,7 @@ JSValue getProperty(VM& vm, JSValue base, Key key)
     }
     if (!o && !isObject(base) && base.isCell() && !isVmCell(base.asCell()) &&
         base.asCell()->kind == detail::CellKind::Object)
-        return vm.throwError(ErrorCode::TypeError, "an object of the dynamic engine is not readable by the vm core");
+        return vm.throwError(ErrorCode::TypeError, "this object is not readable by the vm core");
     return getPropertyFrom(vm, o, base, key);
 }
 

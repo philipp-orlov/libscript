@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Python parser. Recursive descent over the token stream, producing the
-// dynamic engine's ECMAScript syntax tree directly: there is no Python tree
+// ECMAScript syntax tree directly: there is no Python tree
 // in between, because every Python construct the front end accepts has a
 // JavaScript spelling and the rewrite is local. Whatever has none --
 // generators, `with`, `**kwargs`, multiple inheritance -- is refused here with
@@ -25,7 +25,7 @@
 #include <utility>
 #include <vector>
 
-#include "script/internal/dyn/ast.hpp"
+#include "script/internal/ecmascript/ast.hpp"
 #include "script/internal/python/lexer.hpp"
 
 namespace script {
@@ -38,13 +38,13 @@ public:
     Parser(std::string_view source, std::string name);
 
     /// A whole module, as an `NK::Program`. Throws `Error(SyntaxError)`.
-    dyn::NodePtr parseModule();
+    ecmascript::NodePtr parseModule();
 
 private:
-    using Node = dyn::Node;
-    using NodePtr = dyn::NodePtr;
-    using NK = dyn::NK;
-    using JTok = dyn::Tok;
+    using Node = ecmascript::Node;
+    using NodePtr = ecmascript::NodePtr;
+    using NK = ecmascript::NK;
+    using JTok = ecmascript::Tok;
 
     // ---- token plumbing ----
     const Token& peek(std::size_t ahead = 0) const noexcept
@@ -98,7 +98,7 @@ private:
     String newTemp();
     void newTempNamed(const String& name);
     NodePtr shortCircuit(bool isOr, NodePtr left, NodePtr right, std::uint32_t at);
-    NodePtr declarations(Scope& s, dyn::VarKind kind, std::uint32_t at);
+    NodePtr declarations(Scope& s, ecmascript::VarKind kind, std::uint32_t at);
 
     // ---- statements ----
     void statement(std::vector<NodePtr>& out);
@@ -109,7 +109,7 @@ private:
     NodePtr whileStatement();
     NodePtr forStatement();
     NodePtr tryStatement();
-    NodePtr functionDef(std::vector<String> decorators, bool inClass, dyn::PropKind& kind,
+    NodePtr functionDef(std::vector<String> decorators, bool inClass, ecmascript::PropKind& kind,
                         bool& isStatic);
     void classDef(std::vector<NodePtr>& out);
     void decorated(std::vector<NodePtr>& out);
@@ -154,7 +154,7 @@ private:
     NodePtr starred();
 
     // ---- lowering helpers ----
-    static NodePtr make(NK kind, std::uint32_t at) { return dyn::makeNode(kind, at); }
+    static NodePtr make(NK kind, std::uint32_t at) { return ecmascript::makeNode(kind, at); }
     NodePtr ident(StringView name, std::uint32_t at);
     NodePtr member(NodePtr object, StringView name, std::uint32_t at);
     NodePtr call(NodePtr callee, std::vector<NodePtr> args, std::uint32_t at);

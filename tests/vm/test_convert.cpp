@@ -3,7 +3,7 @@
 
 // V-2, V-10, V-12: Value <-> JSValue, symbols, bigints and strings.
 #include "fixture.hpp"
-#include "script/internal/dyn/object.hpp"
+#include "script/internal/ecmascript/object.hpp"
 
 using namespace vmtest;
 using script::Type;
@@ -29,7 +29,7 @@ TEST(everyTypeRoundTrips)
     CHECK_EQ(trip(Value(1.5f)).toDouble(), 1.5);
     CHECK_EQ(trip(Value(2.25)).toDouble(), 2.25);
     CHECK(trip(Value(2.25)).type() == Type::Double);
-    CHECK_EQ(trip(Value(3.0)).toDouble(), 3.0);  // numbers come back as doubles, as the old core's do
+    CHECK_EQ(trip(Value(3.0)).toDouble(), 3.0);  // numbers come back as doubles
     CHECK(std::signbit(trip(Value(-0.0)).toDouble()));
     CHECK(std::isnan(trip(Value(std::nan(""))).toDouble()));
     CHECK_EQ(trip(Value(std::int64_t(5))).toDouble(), 5.0);
@@ -65,8 +65,8 @@ TEST(symbolsAndBigIntsOfTheOldFamilyCount)
 {
     Fixture f;
     ContextImpl& rt = *f.ctx.impl();
-    auto* sym = rt.newCell<dyn::SymbolCell>();
-    auto* big = rt.newCell<dyn::BigIntCell>(0u);
+    auto* sym = rt.newCell<ecmascript::SymbolCell>();
+    auto* big = rt.newCell<ecmascript::BigIntCell>(0u);
     JSValue s = JSValue::cell(sym), b = JSValue::cell(big);
     CHECK(isSymbol(s) && !isBigInt(s) && !isString(s));
     CHECK(isBigInt(b) && !isSymbol(b));

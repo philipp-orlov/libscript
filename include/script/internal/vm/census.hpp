@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Why the new core leaves its fast paths: counters, compiled only in a build with SCRIPT_JIT_ENV_OVERRIDE and printed at
+// Why the vm core leaves its fast paths: counters, compiled only in a build with SCRIPT_JIT_ENV_OVERRIDE and printed at
 // exit as `vmcensus <name> <count>` when SCRIPT_CENSUS is set. Elsewhere SCRIPT_VM_CENSUS(id) is nothing.
 #pragma once
 

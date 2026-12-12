@@ -21,7 +21,7 @@
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 enum class TK : std::uint8_t
 {
@@ -209,6 +209,6 @@ void eachConstituent(const Ty* t, const std::function<void(const Ty*)>& fn);
 /// comparison has ruled constituents out.
 const Ty* filterUnion(TypeArena& arena, const Ty* t, const std::function<bool(const Ty*)>& keep);
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

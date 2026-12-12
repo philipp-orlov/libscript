@@ -50,7 +50,7 @@ void GCObject::reserveGrowth(std::size_t bytes)
 void destroyUnreferenced(GCObject* cell) noexcept
 {
 #if SCRIPT_VM
-    // A cell of the new core: its heap is found from the block it sits in, and it has no virtual functions.
+    // A cell of the vm core: its heap is found from the block it sits in, and it has no virtual functions.
     if (internal::vm::isVmCell(cell)) [[unlikely]] {
         internal::vm::vmOf(cell).destroy(cell);
         return;
@@ -71,7 +71,7 @@ void destroyUnreferenced(GCObject* cell) noexcept
     if (rt->tearingDown)
         return;  // the teardown loop owns every remaining cell
 #if SCRIPT_VM
-    // A frame of the new core may hold it without a count: it waits for the next scan of the frames.
+    // A frame of the vm core may hold it without a count: it waits for the next scan of the frames.
     if (rt->deferredVm && rt->deferredVm->deferOld(cell))
         return;
 #endif

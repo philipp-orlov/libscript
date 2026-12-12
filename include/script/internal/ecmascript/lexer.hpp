@@ -14,7 +14,7 @@
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 enum class Tok : std::uint8_t
 {
@@ -265,6 +265,6 @@ private:
 /// Maps an identifier to its keyword token, or `Tok::Identifier`.
 Tok keywordOf(StringView word) noexcept;
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

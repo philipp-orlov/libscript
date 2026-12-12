@@ -9,16 +9,16 @@
 // parameter properties -- are lowered into ordinary syntax.
 #pragma once
 
-#include "script/internal/dyn/ast.hpp"
+#include "script/internal/ecmascript/ast.hpp"
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 /// Rewrites `program` in place. Afterwards no node of a TypeScript-only kind
 /// remains and no node carries a type annotation.
 void erase(Node& program);
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

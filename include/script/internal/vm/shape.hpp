@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Shapes: what objects with the same properties added in the same order share. A shape names the last property added,
-// its parent, and (unlike the dynamic engine's) the prototype, so one compare of an object's shape id validates the
+// its parent, and the prototype, so one compare of an object's shape id validates the
 // object and its prototype together. An object has no prototype field.
 #pragma once
 

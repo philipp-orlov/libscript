@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-#include "script/internal/dyn/unicode.hpp"
+#include "script/internal/ecmascript/unicode.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -11,7 +11,7 @@
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 namespace unicode {
 
 namespace {
@@ -296,6 +296,6 @@ bool lookupProperty(std::string_view name, std::string_view value, Ranges& out)
 }
 
 }  // namespace unicode
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

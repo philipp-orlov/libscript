@@ -549,7 +549,7 @@ struct Access
 
 namespace internal {
 
-/// Any numeric tag as a double. The dynamic engine produces only `Double`,
+/// Any numeric tag as a double. The vm core produces only `Double`,
 /// so that case is the fast path; the others arrive from the host.
 inline double numberOf(const Value& v) noexcept
 {

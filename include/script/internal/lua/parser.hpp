@@ -3,7 +3,7 @@
 
 // Lua parser and lowering. The parser reads a chunk into a small Lua syntax tree, resolving every name to a local or a
 // global as it goes (Lua's scoping is lexical and known in one pass). The lowering then rewrites the tree into the
-// dynamic engine's ECMAScript syntax tree: a chunk becomes one function, a Lua function a JavaScript function, a local
+// ECMAScript syntax tree: a chunk becomes one function, a Lua function a JavaScript function, a local
 // a `let`. What Lua and JavaScript mean differently -- truth, arithmetic, indexing, calls, several results -- goes
 // through the `__lua` helper object the registration installs (see lua.cpp), and Lua's global names are properties
 // of `__luaG`, an object whose prototype is the engine's global object.
@@ -16,7 +16,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "script/internal/dyn/ast.hpp"
+#include "script/internal/ecmascript/ast.hpp"
 #include "script/internal/lua/lexer.hpp"
 
 namespace script {
@@ -238,10 +238,10 @@ private:
 
 /// The chunk as the engine's syntax tree: a program whose one statement calls the chunk's function, so the program's
 /// value is what the chunk returns.
-dyn::NodePtr lower(Chunk& chunk, const std::string& name);
+ecmascript::NodePtr lower(Chunk& chunk, const std::string& name);
 
 /// Parse and lower a source. Throws `Error(SyntaxError)`.
-dyn::NodePtr compile(std::string_view source, const std::string& name);
+ecmascript::NodePtr compile(std::string_view source, const std::string& name);
 
 }  // namespace lua
 }  // namespace internal

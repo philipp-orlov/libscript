@@ -24,9 +24,9 @@
 
 #include "base/utf16.hpp"
 #include "script/config.hpp"
-#include "script/internal/dyn/parser.hpp"
+#include "script/internal/ecmascript/parser.hpp"
 #if SCRIPT_LANG_TYPESCRIPT
-#include "script/internal/dyn/erase.hpp"
+#include "script/internal/ecmascript/erase.hpp"
 #endif
 
 namespace script {
@@ -37,7 +37,7 @@ using internal::Char;
 using internal::String;
 using internal::StringView;
 using internal::toUtf8;
-using namespace internal::dyn;
+using namespace internal::ecmascript;
 
 struct StringHash
 {

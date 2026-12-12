@@ -13,12 +13,12 @@
 #include "base/ascii.hpp"
 #include "base/number.hpp"
 #include "base/utf16.hpp"
-#include "script/internal/dyn/lexer.hpp"
-#include "script/internal/dyn/numconv.hpp"
+#include "script/internal/ecmascript/lexer.hpp"
+#include "script/internal/ecmascript/numconv.hpp"
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 namespace {
 
@@ -958,6 +958,6 @@ void Lexer::readToken(Token& t, bool regexAllowed)
     fail(std::string("unexpected character '") + c + "'");
 }
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

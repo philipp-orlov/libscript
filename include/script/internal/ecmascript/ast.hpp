@@ -15,11 +15,11 @@
 #include <vector>
 
 #include "script/internal/common.hpp"
-#include "script/internal/dyn/lexer.hpp"
+#include "script/internal/ecmascript/lexer.hpp"
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 enum class NK : std::uint8_t
 {
@@ -277,6 +277,6 @@ inline NodePtr makeNode(NK k, std::uint32_t line = 0)
     return n;
 }
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// The Lua runtime, written in the engine's own JavaScript so that both cores run the same one: the helpers the
+// The Lua runtime, written in the engine's own JavaScript: the helpers the
 // lowered program calls (`__lua.index`, `__lua.add`, `__lua.first`, ...), the global environment `__luaG`, and the
 // standard library -- the basic functions, `string` (with Lua's patterns), `table`, `math`, `utf8`, and the parts
 // of `os` and `io` a sandbox may have. The natives it starts from (`__lua.write`, `input`, `fixed`,

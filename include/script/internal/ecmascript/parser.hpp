@@ -9,12 +9,12 @@
 #include <unordered_map>
 #include <vector>
 
-#include "script/internal/dyn/ast.hpp"
-#include "script/internal/dyn/lexer.hpp"
+#include "script/internal/ecmascript/ast.hpp"
+#include "script/internal/ecmascript/lexer.hpp"
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 /// Parses a whole script. Throws `Error(ErrorCode::SyntaxError)` on the first
 /// problem, with the source name and line in the message.
@@ -338,6 +338,6 @@ private:
     bool typescript_ = true; ///< accept the TypeScript syntax on top of JavaScript
 };
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

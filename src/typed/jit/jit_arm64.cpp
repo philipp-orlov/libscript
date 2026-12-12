@@ -2135,19 +2135,7 @@ public:
     }
 
     const char* name() const noexcept override { return "arm64"; }
-    bool sharesBailTail() const noexcept override { return true; }
 
-    bool hasJsToInt32() const noexcept override
-    {
-#if defined(__linux__)
-        static const bool has = (getauxval(AT_HWCAP) & HWCAP_JSCVT) != 0;
-        return has;
-#elif defined(__APPLE__)
-        return true;  // every Apple arm64 processor has it
-#else
-        return false;
-#endif
-    }
     bool available() const noexcept override
     {
 #if SCRIPT_ENABLE_JIT
@@ -2309,56 +2297,6 @@ public:
             }
         }
         return rootCode;
-    }
-
-    bool buildFunction(IrFunction& fn, const NativeConfig& config, BuiltCode& out) const override
-    {
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-        if (const char* path = std::getenv("SCRIPT_JIT_IR_BEFORE")) {
-            if (std::FILE* file = std::fopen(path, "a")) {
-                const std::string text = dumpIr(fn);
-                std::fwrite(text.data(), 1, text.size(), file);
-                std::fclose(file);
-            }
-        }
-#endif
-        optimizeLoops(fn);
-        allocateRegisters(fn, regs_);
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-        if (const char* path = std::getenv("SCRIPT_JIT_IR")) {
-            if (std::FILE* file = std::fopen(path, "a")) {
-                const std::string text = dumpIr(fn);
-                std::fwrite(text.data(), 1, text.size(), file);
-                std::fclose(file);
-            }
-        }
-#endif
-        static const std::unordered_map<const MethodInfo*, std::size_t> kNoSession;
-        Emitter first(fn, config, kNoSession);
-        std::unique_ptr<Emitter> again;
-        Emitter* chosen = &first;
-        if (!first.run()) {
-            out.refusal = first.why_;
-            if (!first.outOfRange())
-                return false;
-            again = std::make_unique<Emitter>(fn, config, kNoSession);
-            again->useLongBranches();
-            if (!again->run()) {
-                out.refusal = again->why_;
-                return false;
-            }
-            chosen = again.get();
-        }
-        const Emitter& emitter = *chosen;
-        const std::size_t bytes = emitter.code().size() * sizeof(std::uint32_t);
-        out.bytes.resize(bytes);
-        std::memcpy(out.bytes.data(), emitter.code().data(), bytes);
-        for (const Emitter::OsrOut& osr : emitter.osr())
-            out.osr.push_back({osr.pc, osr.at * 4, osr.owned, osr.ownedPointers});
-        out.sites = emitter.sites();
-        for (const IrSite& site : fn.sites)
-            out.sourceSites.push_back({site.method, site.pc, site.parent});
-        return true;
     }
 
     void release(NativeCode* code) noexcept override

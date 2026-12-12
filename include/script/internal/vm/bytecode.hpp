@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// The new core's bytecode and the code block that holds it.
+// The vm core's bytecode and the code block that holds it.
 //
 // Registers, not a stack: an instruction names the registers it reads and the one it writes. A frame is a window of
 // registers on the VM stack; register 0 is `this`, 1..nparams the parameters, then locals and temporaries. Every

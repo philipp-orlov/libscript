@@ -14,7 +14,7 @@
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 /// `String(number)` is `internal::numberToString`.
 String numberToStringRadix(double d, int radix);
@@ -271,6 +271,6 @@ inline double numberRound(double d) noexcept
     return std::copysign(r, d);
 }
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

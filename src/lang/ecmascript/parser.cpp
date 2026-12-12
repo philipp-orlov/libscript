@@ -10,15 +10,15 @@
 #include <vector>
 #include <utility>
 
-#include "script/internal/dyn/parser.hpp"
-#include "script/internal/dyn/bigint.hpp"
-#include "script/internal/dyn/numconv.hpp"
-#include "script/internal/dyn/regexp.hpp"
+#include "script/internal/ecmascript/parser.hpp"
+#include "script/internal/ecmascript/bigint.hpp"
+#include "script/internal/ecmascript/numconv.hpp"
+#include "script/internal/ecmascript/regexp.hpp"
 #include "script/internal/stack_guard.hpp"
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 namespace {
 
@@ -3615,6 +3615,6 @@ NodePtr Parser::jsxElementAt()
     return call;
 }
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

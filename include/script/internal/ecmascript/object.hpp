@@ -12,7 +12,7 @@
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 struct SymbolCell : GCObject
 {
@@ -58,6 +58,6 @@ struct BigIntCell : GCObject
 };
 static_assert(sizeof(BigIntCell) % alignof(BigIntCell::Limb) == 0, "the limbs follow the cell aligned");
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

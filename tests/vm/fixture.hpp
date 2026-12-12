@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// A context with the new core's runtime, and the little helpers the object-model tests share.
+// A context with the vm core's runtime, and the little helpers the object-model tests share.
 #pragma once
 
 #include <string>

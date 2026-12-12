@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-#include "script/internal/dyn/bigint.hpp"
+#include "script/internal/ecmascript/bigint.hpp"
 #include "script/internal/stack_guard.hpp"
 #include "script/internal/vm/host.hpp"
 
@@ -943,7 +943,7 @@ Value makeBigInt64(ContextImpl& ctx, std::int64_t value)
 
 std::string bigintText(const Value& v)
 {
-    return toUtf8(dyn::bigint::toString(static_cast<const dyn::BigIntCell*>(detail::Access::ptr(v)), 10));
+    return toUtf8(ecmascript::bigint::toString(static_cast<const ecmascript::BigIntCell*>(detail::Access::ptr(v)), 10));
 }
 
 Value makeObject(ContextImpl& ctx)

@@ -121,7 +121,7 @@ private:
             }
         }
         std::vector<std::uint8_t> labelInside(std::size_t(fn_.labelCount), 0);
-        // Cold code may leave for good through a call (the dynamic engine's bail to the interpreter, which carries on from
+        // Cold code may leave for good through a call (a bail to the interpreter, which carries on from
         // memory), or release something (which may run a host's finalizer): the fields go back to memory first, and after
         // a release they are read again. Anything else that calls out is not for this pass.
         int nest = 0;

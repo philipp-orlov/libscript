@@ -128,7 +128,7 @@ struct ContextImpl
     bool destroying = false;
     /// An engine holds back as much garbage as it means to (`EngineRuntime::freeHeldBack`).
     bool heldBackDue = false;
-    /// The new core's runtime when its frames hold values without counts: a string whose count reaches zero waits there.
+    /// The vm core's runtime when its frames hold values without counts: a string whose count reaches zero waits there.
     vm::VM* deferredVm = nullptr;
 
     /// Allocate a cell from the pool and register it with the heap. Budgets
@@ -322,7 +322,7 @@ struct ContextImpl
     Box* newBox(Value v);
 
     // ---- shared vm state ----
-    /// Call depth across both engines, so `stackLimit` holds however the
+    /// Call depth across the typed engine and the vm core, so `stackLimit` holds however the
     /// languages nest.
     std::size_t callDepth = 0;
     std::uint32_t interruptCountdown = 0;

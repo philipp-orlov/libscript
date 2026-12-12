@@ -1,16 +1,16 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// JavaScript's registration on the new core: the shared ECMAScript parser, the bytecode compiler, and the VM that runs the
+// JavaScript's registration on the vm core: the shared ECMAScript parser, the bytecode compiler, and the VM that runs the
 // result in the global scope.
 #include <cstdio>
 #include <cstdlib>
 
-#include "script/internal/dyn/parser.hpp"
+#include "script/internal/ecmascript/parser.hpp"
 #include "script/config.hpp"
 #if SCRIPT_LANG_TYPESCRIPT
-#include "script/internal/dyn/checker.hpp"
-#include "script/internal/dyn/erase.hpp"
+#include "script/internal/ecmascript/checker.hpp"
+#include "script/internal/ecmascript/erase.hpp"
 #include "script/internal/context.hpp"
 #endif
 #include "../vm/builtins_util.hpp"
@@ -69,8 +69,8 @@ std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_vi
                                                 std::vector<Diagnostic>&)
 {
     VM& vm = ctx.vm();
-    dyn::Parser parser(source, std::string(name), /*typescript=*/false);
-    dyn::NodePtr tree = parser.parseProgram();
+    ecmascript::Parser parser(source, std::string(name), /*typescript=*/false);
+    ecmascript::NodePtr tree = parser.parseProgram();
     auto unit = std::make_shared<Program>();
     unit->language = Language::JavaScript;
     unit->name = std::string(name);
@@ -87,29 +87,29 @@ std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_vi
     return unit;
 }
 
-/// `Context::compileModule` for both languages: the module made into one function (`dyn::Parser::parseModule`).
+/// `Context::compileModule` for both languages: the module made into one function (`ecmascript::Parser::parseModule`).
 std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view source, std::string_view name,
                                               const std::vector<std::string>& scriptParams, ModuleInfo& info, bool typescript,
                                               bool lazy)
 {
     VM& vm = ctx.vm();
-    dyn::Parser parser(source, std::string(name), typescript);
+    ecmascript::Parser parser(source, std::string(name), typescript);
     std::vector<String> params;
     for (const std::string& p : scriptParams)
         params.push_back(fromUtf8(p));
-    dyn::ModuleSyntax syntax;
-    dyn::NodePtr tree = parser.parseModule(syntax, params);
+    ecmascript::ModuleSyntax syntax;
+    ecmascript::NodePtr tree = parser.parseModule(syntax, params);
 #if SCRIPT_LANG_TYPESCRIPT
     if (typescript)
-        dyn::erase(*tree);
+        ecmascript::erase(*tree);
 #endif
-    for (const dyn::ModuleSyntax::Request& r : syntax.requests)
+    for (const ecmascript::ModuleSyntax::Request& r : syntax.requests)
         info.requests.push_back(ModuleInfo::Request{toUtf8(r.specifier), toUtf8(r.type)});
-    for (const dyn::ModuleSyntax::Import& i : syntax.imports)
+    for (const ecmascript::ModuleSyntax::Import& i : syntax.imports)
         info.imports.push_back(ModuleInfo::Import{i.request, toUtf8(i.imported)});
-    for (const dyn::ModuleSyntax::LocalExport& e : syntax.locals)
+    for (const ecmascript::ModuleSyntax::LocalExport& e : syntax.locals)
         info.exports.push_back(ModuleInfo::Export{toUtf8(e.exported), ModuleInfo::kLocal, std::string(), e.fixed});
-    for (const dyn::ModuleSyntax::IndirectExport& e : syntax.indirect)
+    for (const ecmascript::ModuleSyntax::IndirectExport& e : syntax.indirect)
         info.exports.push_back(ModuleInfo::Export{toUtf8(e.exported), e.request, toUtf8(e.imported), false});
     info.starExports = syntax.stars;
     info.isModule = syntax.hasModuleSyntax;
@@ -237,8 +237,8 @@ JSValue VM::evalSource(std::string_view source, std::string_view name)
 {
     CodeBlock* code = nullptr;
     try {
-        dyn::Parser parser(source, std::string(name), /*typescript=*/false);
-        dyn::NodePtr tree = parser.parseProgram();
+        ecmascript::Parser parser(source, std::string(name), /*typescript=*/false);
+        ecmascript::NodePtr tree = parser.parseProgram();
         code = compileProgram(*this, *tree, name, ownSource(source), /*lazy=*/true);
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
@@ -263,8 +263,8 @@ JSValue VM::evalDirect(JSValue sourceValue)
     const std::string text = toUtf8(asString(sourceValue)->text());
     CodeBlock* code = nullptr;
     try {
-        dyn::Parser parser(text, "<eval>", /*typescript=*/false);
-        dyn::NodePtr tree = parser.parseProgram();
+        ecmascript::Parser parser(text, "<eval>", /*typescript=*/false);
+        ecmascript::NodePtr tree = parser.parseProgram();
         code = compileEval(*this, *tree, "<eval>", ownSource(text), names,
                            (caller->flags & CodeBlock::kStrict) != 0, evalIndex < caller->evalHome.size() && caller->evalHome[evalIndex],
                            depths);
@@ -308,15 +308,15 @@ std::shared_ptr<CompiledUnit> compileTypeScript(ContextImpl& ctx, std::string_vi
 {
     VM& vm = ctx.vm();
     host::syncHostClasses(ctx);
-    dyn::Parser parser(source, std::string(name), /*typescript=*/true);
-    dyn::NodePtr tree = parser.parseProgram();
+    ecmascript::Parser parser(source, std::string(name), /*typescript=*/true);
+    ecmascript::NodePtr tree = parser.parseProgram();
     if (ctx.options.check.enabled) {
-        diagnostics = dyn::checkProgram(*tree, std::string(name), ctx.options.check, hostGlobals(vm),
+        diagnostics = ecmascript::checkProgram(*tree, std::string(name), ctx.options.check, hostGlobals(vm),
                                         hostDeclarationsOf(ctx) + vm.ambient);
         if (!diagnostics.empty())
             return nullptr;
     }
-    dyn::erase(*tree);
+    ecmascript::erase(*tree);
     auto unit = std::make_shared<Program>();
     unit->language = Language::TypeScript;
     unit->name = std::string(name);
@@ -331,7 +331,7 @@ std::shared_ptr<CompiledUnit> compileTypeScript(ContextImpl& ctx, std::string_vi
 void declareTypeScript(ContextImpl& ctx, std::string_view declarations)
 {
     // Parsed here so a malformed declaration is reported where it was added.
-    dyn::Parser parser(declarations, "<declare>", /*typescript=*/true);
+    ecmascript::Parser parser(declarations, "<declare>", /*typescript=*/true);
     parser.parseProgram();
     ctx.vm().ambient += std::string(declarations);
     ctx.vm().ambient += '\n';

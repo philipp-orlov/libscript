@@ -33,7 +33,7 @@
 #include "script/internal/typed/vm.hpp"
 #endif
 #if SCRIPT_ENGINE_DYNAMIC
-#include "script/internal/dyn/numconv.hpp"
+#include "script/internal/ecmascript/numconv.hpp"
 #endif
 
 namespace script {
@@ -223,7 +223,7 @@ GCObject* cellOf(const Value& v) noexcept
 {
     GCObject* p = detail::Access::ptr(v);
 #if SCRIPT_VM
-    // A cell of the new core has another layout: what reads the old header must not see it.
+    // A cell of the vm core has another layout: what reads the old header must not see it.
     if (p && vm::isVmCell(p))
         return nullptr;
 #endif
@@ -293,7 +293,7 @@ std::int64_t toInt64(double d) noexcept
 double stringToDouble(StringView text)
 {
 #if SCRIPT_ENGINE_DYNAMIC
-    return dyn::stringToNumber(text);
+    return ecmascript::stringToNumber(text);
 #elif SCRIPT_ENGINE_TYPED
     double out = 0;
     return typed::parseDouble(text, out) ? out : std::nan("");
@@ -2572,7 +2572,7 @@ Value Context::array(const std::vector<Value>& items)
 #if SCRIPT_ENGINE_TYPED
     // While the typed engine is running -- a host method it called is
     // returning a std::vector -- it wants a T[] (object[] for a mix), not a
-    // JavaScript array. Without a dynamic engine that is the only choice.
+    // JavaScript array. Without the vm core that is the only choice.
     if (impl_->lastEngine == EngineKind::Typed || !SCRIPT_ENGINE_DYNAMIC) {
         Type element = items.empty() ? Type::Object : items.front().type();
         for (const Value& v : items) {
@@ -2611,7 +2611,7 @@ Value Context::numberFunction(std::string_view name, NumberFunction fn, void* da
 #if SCRIPT_VM
     return vm::host::makeNumberFunction(*impl_, name, fn, data, arity, returnsValue, release);
 #else
-    // The other cores: the same function through the general call.
+    // Without the vm core: the same function through the general call.
     struct Holder
     {
         void* data;
@@ -2731,6 +2731,7 @@ Value Context::parseJson(std::string_view text)
 
 // ------------------------------------------------------- bytes, promises ---
 
+#if !SCRIPT_VM
 namespace {
 
 [[noreturn]] void vmOnly(const char* what)
@@ -2739,6 +2740,7 @@ namespace {
 }
 
 }  // namespace
+#endif
 
 #if SCRIPT_VM
 #define SCRIPT_VM_ONLY(what, ...) return __VA_ARGS__;

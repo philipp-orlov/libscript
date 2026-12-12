@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// The new core's value: eight bytes, NaN-boxed with JavaScriptCore's 64-bit encoding, which stores a pointer to a cell as
+// The vm core's value: eight bytes, NaN-boxed with JavaScriptCore's 64-bit encoding, which stores a pointer to a cell as
 // itself so that counting never unmasks one.
 //
 //   pointer to a cell   0000 pppp pppp pppp        top 16 bits zero, low 4 bits zero (cells are 16-byte aligned)

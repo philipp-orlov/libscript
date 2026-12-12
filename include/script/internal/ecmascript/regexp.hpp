@@ -13,7 +13,7 @@
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 namespace regex {
 
 enum Flag : unsigned
@@ -60,6 +60,6 @@ struct Matcher
 bool exec(const Program& program, std::u16string_view input, std::size_t start, Matcher& matcher);
 
 }  // namespace regex
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

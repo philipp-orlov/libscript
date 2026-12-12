@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The C++ binding layer seen from Lua: host functions, host classes, values crossing in both directions, errors and
-// limits crossing the boundary, and both cores.
+// limits crossing the boundary.
 
 #include <cmath>
 #include <map>

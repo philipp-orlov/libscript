@@ -26,11 +26,11 @@ namespace lua {
 
 namespace {
 
-using dyn::NK;
-using dyn::Node;
-using dyn::NodePtr;
-using dyn::VarKind;
-using JTok = dyn::Tok;
+using ecmascript::NK;
+using ecmascript::Node;
+using ecmascript::NodePtr;
+using ecmascript::VarKind;
+using JTok = ecmascript::Tok;
 
 /// Property names a string, a number, a boolean, a function or a plain object answers on its own: a read of one is
 /// never compiled to the plain property read (it would find the JavaScript method), but goes through `__lua.index`.
@@ -207,7 +207,7 @@ private:
 
     // ------------------------------------------------------------ nodes ---
 
-    static NodePtr make(NK kind, std::uint32_t at) { return dyn::makeNode(kind, at); }
+    static NodePtr make(NK kind, std::uint32_t at) { return ecmascript::makeNode(kind, at); }
     static NodePtr ident(StringView name, std::uint32_t at)
     {
         NodePtr n = make(NK::Identifier, at);
@@ -1143,13 +1143,13 @@ private:
 
 }  // namespace
 
-dyn::NodePtr lower(Chunk& chunk, const std::string& name)
+ecmascript::NodePtr lower(Chunk& chunk, const std::string& name)
 {
     Lowerer lowerer(name);
     return lowerer.program(chunk);
 }
 
-dyn::NodePtr compile(std::string_view source, const std::string& name)
+ecmascript::NodePtr compile(std::string_view source, const std::string& name)
 {
     Parser parser(source, name);
     Chunk chunk = parser.parse();

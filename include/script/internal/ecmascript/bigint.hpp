@@ -5,11 +5,11 @@
 #pragma once
 
 #include "script/internal/context.hpp"
-#include "script/internal/dyn/object.hpp"
+#include "script/internal/ecmascript/object.hpp"
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 namespace bigint {
 
 /// What the arithmetic needs of its host: where cells come from, and how a failure is raised (it does not return).
@@ -73,6 +73,6 @@ bool equal(const BigIntCell* a, const BigIntCell* b) noexcept;
 
 
 }  // namespace bigint
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

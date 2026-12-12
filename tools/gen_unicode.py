@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate src/dyn/unicode_tables.inc from the Unicode Character Database.
+"""Generate src/lang/ecmascript/unicode_tables.inc from the Unicode Character Database.
 
 usage: gen_unicode.py <directory of UCD text files> <out.inc>
 

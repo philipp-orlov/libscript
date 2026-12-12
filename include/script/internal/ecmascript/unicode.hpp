@@ -11,7 +11,7 @@
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 namespace unicode {
 
 using Ranges = std::vector<std::pair<char32_t, char32_t>>;
@@ -49,6 +49,6 @@ void forEachCaseGroup(bool foldMode, Fn&& each)
 bool lookupProperty(std::string_view name, std::string_view value, Ranges& out);
 
 }  // namespace unicode
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

@@ -367,7 +367,7 @@ def one_cores(args):
     got = run(tool, {'SCRIPT_CORE': 'vm'}, path)
     if 'not supported' in got[1].lower() or 'is not supported' in got[1]:
         os.unlink(path)
-        return None  # a feature the new core does not have yet, not a disagreement
+        return None  # a feature the vm core does not have yet, not a disagreement
     # The vm core words a call of a non-function as JavaScriptCore does ("o.f is not a function. (In 'o.f()', ...)");
     # the dyn core as "undefined is not a function". Compare the kind, not the words.
     calls = lambda r: (r[0], re.sub(r"caught [^|]*? is not a function[^|]*", "caught <not a function>", r[1]))

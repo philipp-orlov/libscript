@@ -12,7 +12,7 @@
 
 #include "base/hash.hpp"
 
-#include "script/internal/dyn/object.hpp"
+#include "script/internal/ecmascript/object.hpp"
 #include "script/internal/vm/jit.hpp"
 #include "builtins_util.hpp"
 
@@ -50,9 +50,9 @@ struct KeyHash
         if (isString(v))
             return const_cast<StringCell*>(asString(v))->hash();  // kept by the string
         if (isBigInt(v)) {
-            const auto* big = static_cast<const dyn::BigIntCell*>(v.asCell());
+            const auto* big = static_cast<const ecmascript::BigIntCell*>(v.asCell());
             std::size_t h = big->negative ? 0x51ed27u : 0x2545f491u;
-            for (dyn::BigIntCell::Limb digit : big->digits())
+            for (ecmascript::BigIntCell::Limb digit : big->digits())
                 h = h * base::kFnv64Prime + digit;
             return h;
         }
@@ -455,7 +455,7 @@ const Kind& kindOf(void* data) { return kKinds[reinterpret_cast<std::intptr_t>(d
 bool validKey(VM& vm, const Kind& k, JSValue key)
 {
     // An object, or a symbol that `Symbol.for` did not make.
-    if (!k.weak || isObject(key) || (isSymbol(key) && !static_cast<dyn::SymbolCell*>(key.asCell())->registered))
+    if (!k.weak || isObject(key) || (isSymbol(key) && !static_cast<ecmascript::SymbolCell*>(key.asCell())->registered))
         return true;
     typeError(vm, k.isMap ? "invalid value used as a WeakMap key" : "invalid value used in a WeakSet");
     return false;
@@ -821,7 +821,7 @@ struct RegistryState : NativeState
 
 bool canBeHeldWeakly(JSValue v)
 {
-    return isObject(v) || (isSymbol(v) && !static_cast<dyn::SymbolCell*>(v.asCell())->registered);
+    return isObject(v) || (isSymbol(v) && !static_cast<ecmascript::SymbolCell*>(v.asCell())->registered);
 }
 
 RegistryState* thisRegistry(VM& vm, JSValue self, const char* method)

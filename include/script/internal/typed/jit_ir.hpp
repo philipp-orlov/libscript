@@ -222,7 +222,7 @@ struct IrOsrEntry
         std::int32_t tagVreg = -1;  ///< `object`: its tag goes here
     };
     std::vector<Slot> slots;
-    /// The dynamic engine: pointers in an array of them (`cells`), read from the second argument of the entry.
+    /// Pointers in an array of them (`cells`), read from the second argument of the entry.
     std::vector<Slot> pointers;
 };
 

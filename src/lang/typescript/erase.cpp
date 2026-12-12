@@ -5,11 +5,11 @@
 
 #include <utility>
 
-#include "script/internal/dyn/erase.hpp"
+#include "script/internal/ecmascript/erase.hpp"
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 namespace {
 
@@ -380,6 +380,6 @@ void erase(Node& program)
     eraser.statements(program.list);
 }
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

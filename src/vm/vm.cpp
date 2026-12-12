@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-#include "script/internal/dyn/object.hpp"
+#include "script/internal/ecmascript/object.hpp"
 #include "script/internal/vm/vm.hpp"
 
 #include <algorithm>
@@ -492,7 +492,7 @@ std::size_t sourceOffsetAt(const CodeBlock* code, std::size_t at)
 
 JSValue VM::newSymbol(StringView description, bool hasDescription)
 {
-    auto* sym = ctx.newCell<dyn::SymbolCell>();
+    auto* sym = ctx.newCell<ecmascript::SymbolCell>();
     sym->hasDescription = hasDescription;
     sym->description = String(description);
     return JSValue::cell(sym);

@@ -17,11 +17,11 @@
 #include "base/ascii.hpp"
 #include "base/classic_locale.hpp"
 #include "base/number.hpp"
-#include "script/internal/dyn/numconv.hpp"
+#include "script/internal/ecmascript/numconv.hpp"
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 
 namespace {
 
@@ -683,6 +683,6 @@ double parseFloatPrefix(StringView s)
     return parsed.consumed ? parsed.value : std::nan("");
 }
 
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

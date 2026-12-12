@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-#include "script/internal/dyn/regexp_program.hpp"
+#include "script/internal/ecmascript/regexp_program.hpp"
 
 #include <algorithm>
 #if defined(__SSE2__)
@@ -13,11 +13,11 @@
 #include <deque>
 
 #include "base/utf16.hpp"
-#include "script/internal/dyn/unicode.hpp"
+#include "script/internal/ecmascript/unicode.hpp"
 
 namespace script {
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 namespace regex {
 
 namespace {
@@ -2311,6 +2311,6 @@ bool exec(const Program& program, std::u16string_view input, std::size_t start, 
 }
 
 }  // namespace regex
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

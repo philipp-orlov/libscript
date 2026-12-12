@@ -8,8 +8,8 @@
 
 #include "base/utf16.hpp"
 
-#include "script/internal/dyn/numconv.hpp"
-#include "script/internal/dyn/object.hpp"
+#include "script/internal/ecmascript/numconv.hpp"
+#include "script/internal/ecmascript/object.hpp"
 #include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/typed.hpp"
 #include "builtins_util.hpp"
@@ -45,7 +45,7 @@ bool ownKeys(VM& vm, JSObject* o, bool strings, bool symbols, bool onlyEnumerabl
         if (onlyEnumerable && !(attrs & attr::kEnumerable))
             return;
         if (k->kind == detail::CellKind::Symbol) {
-            if (symbols && !static_cast<dyn::SymbolCell*>(k)->isPrivate)
+            if (symbols && !static_cast<ecmascript::SymbolCell*>(k)->isPrivate)
                 syms.push_back(k);
             return;
         }
@@ -900,19 +900,19 @@ NATIVE(numberFormat)
     if (mode == 0) {
         if (digits < 1 || digits > 100)
             return vm.throwError(ErrorCode::RangeError, "toPrecision() argument must be between 1 and 100");
-        return makeString(vm, StringView(dyn::numberToPrecision(d, int(digits))));
+        return makeString(vm, StringView(ecmascript::numberToPrecision(d, int(digits))));
     }
     if (digits < 0 || digits > 100)
         return vm.throwError(ErrorCode::RangeError, "toExponential() argument must be between 0 and 100");
     if (a.isUndefined()) {
         // As many digits as it takes for the text to read back as the same number.
         for (int n = 0; n <= 20; ++n) {
-            const String text = dyn::numberToExponential(d, n);
-            if (dyn::stringToNumber(StringView(text)) == d || n == 20)
+            const String text = ecmascript::numberToExponential(d, n);
+            if (ecmascript::stringToNumber(StringView(text)) == d || n == 20)
                 return makeString(vm, StringView(text));
         }
     }
-    return makeString(vm, StringView(dyn::numberToExponential(d, int(digits))));
+    return makeString(vm, StringView(ecmascript::numberToExponential(d, int(digits))));
 }
 
 // --------------------------------------------------------------------- Math ---

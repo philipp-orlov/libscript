@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Between the API's `Value` and the new core's `JSValue`, and the string glue the core shares with the other engines
+// Between the API's `Value` and the vm core's `JSValue`, and the string glue the core shares with the typed engine
 // (strings, symbols and bigints stay the old family's cells).
 #pragma once
 
@@ -26,7 +26,7 @@ Type typeOfCell(const detail::GCObject* cell) noexcept;
     return fromValueSlow(v);
 }
 /// A counted `Value` for a `JSValue` (which keeps its own count): a number is a `Double` (a script's numbers are doubles
-/// to the host, as they are on the other core); a cell takes its tag from its kind.
+/// to the host); a cell takes its tag from its kind.
 [[gnu::always_inline]] inline Value toValue(VM&, JSValue v)
 {
     if (v.isInt32())

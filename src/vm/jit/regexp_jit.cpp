@@ -37,7 +37,7 @@
 
 #include "base/utf16.hpp"
 #include "script/internal/common.hpp"
-#include "script/internal/dyn/regexp_program.hpp"
+#include "script/internal/ecmascript/regexp_program.hpp"
 
 // An interpreter-only build (SCRIPT_VM_TIERS=0) makes no native matchers either: `regexExec` runs the matcher.
 #include "script/config.hpp"
@@ -58,13 +58,13 @@ namespace internal {
 namespace vm {
 namespace jit {
 
-namespace regex = dyn::regex;
+namespace regex = ecmascript::regex;
 
 #if defined(SCRIPT_VM_REGEXP_JIT)
 
 namespace {
 
-using namespace dyn::regex;
+using namespace ecmascript::regex;
 
 constexpr std::uint32_t kUndo = 0x80000000u, kGreedy = 0x40000000u, kGreedyCodes = 0x20000000u;
 constexpr std::uint32_t kIndexMask = 0x1fffffffu;

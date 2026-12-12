@@ -3,7 +3,7 @@
 
 // Proxy: an object whose property operations go to its handler's traps, and to its target where there is no trap.
 #include "builtins_util.hpp"
-#include "script/internal/dyn/object.hpp"
+#include "script/internal/ecmascript/object.hpp"
 
 namespace script {
 namespace internal {

@@ -1,9 +1,8 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// The built-in objects the new core ships with so far: enough of Object, Function, Array, String, Number, Boolean, Math
-// and the error classes to run the language's own tests. The rest of the standard library is ported from
-// src/dyn/builtins (ls-jsc.md, 9.4) one file at a time.
+// The built-in objects of the vm core: Object, Function, Array, String, Number, Boolean, Math and the error classes.
+// The rest of the standard library is in the builtins_*.cpp files beside this one.
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #elif defined(__x86_64__)
@@ -22,10 +21,10 @@
 #include "base/hash.hpp"
 #include "base/number.hpp"
 #include "base/utf16.hpp"
-#include "script/internal/dyn/numconv.hpp"
+#include "script/internal/ecmascript/numconv.hpp"
 #include "script/internal/stack_guard.hpp"
-#include "script/internal/dyn/unicode.hpp"
-#include "script/internal/dyn/object.hpp"
+#include "script/internal/ecmascript/unicode.hpp"
+#include "script/internal/ecmascript/object.hpp"
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/image.hpp"
 #include "script/internal/vm/host.hpp"
@@ -257,14 +256,14 @@ NATIVE(parseIntImpl)
     if (radix == 0)
         radix = 10;
     if (readInPieces(asString(s)) && radix >= 2 && radix <= 36) {
-        dyn::IntegerScanner scanner(radix, prefixed);
+        ecmascript::IntegerScanner scanner(radix, prefixed);
         readPieces(asString(s), scanner);
         release(s);
         return JSValue::boxNumber(scanner.finish());
     }
     StringView text = asString(s)->text();
     std::size_t i = 0;
-    while (i < text.size() && dyn::isWhiteSpace(text[i]))
+    while (i < text.size() && ecmascript::isWhiteSpace(text[i]))
         ++i;
     bool negative = false;
     if (i < text.size() && (text[i] == u'-' || text[i] == u'+'))
@@ -291,7 +290,7 @@ NATIVE(parseIntImpl)
             if (i - first <= 15) {
                 n = double(whole);
             } else {
-                dyn::KeptDigits digits;
+                ecmascript::KeptDigits digits;
                 for (std::size_t k = first; k < i; ++k)
                     digits.digit(int(text[k] - u'0'), false);
                 n = digits.value(false, 0);
@@ -299,7 +298,7 @@ NATIVE(parseIntImpl)
             i = text.size();
         }
         if (radix != 10) {
-            dyn::RadixDigits other(radix);
+            ecmascript::RadixDigits other(radix);
             for (; i < text.size(); ++i) {
                 const char16_t c = text[i];
                 int digit;
@@ -359,14 +358,14 @@ NATIVE(parseFloatImpl)
     if (s.isException())
         return s;
     if (readInPieces(asString(s))) {
-        dyn::NumberScanner scanner(dyn::NumberScanner::Mode::Prefix);
+        ecmascript::NumberScanner scanner(ecmascript::NumberScanner::Mode::Prefix);
         readPieces(asString(s), scanner);
         release(s);
         return JSValue::boxNumber(scanner.finish());
     }
     StringView text = asString(s)->text();
     std::size_t i = 0;
-    while (i < text.size() && dyn::isWhiteSpace(text[i]))
+    while (i < text.size() && ecmascript::isWhiteSpace(text[i]))
         ++i;
     // The longest prefix that reads as a decimal literal.
     std::size_t end = i;
@@ -395,7 +394,7 @@ NATIVE(parseFloatImpl)
         }
     }
     (void)sign;
-    JSValue result = digits ? JSValue::boxNumber(dyn::stringToNumber(text.substr(i, good - i))) : JSValue::boxDouble(std::nan(""));
+    JSValue result = digits ? JSValue::boxNumber(ecmascript::stringToNumber(text.substr(i, good - i))) : JSValue::boxDouble(std::nan(""));
     release(s);
     return result;
 }
@@ -673,7 +672,7 @@ bool readPropDesc(VM& vm, JSObject* d, PropDesc* out)
 std::string keyText(Key key)
 {
     if (key->kind == detail::CellKind::Symbol) {
-        const auto* sym = static_cast<const dyn::SymbolCell*>(key);
+        const auto* sym = static_cast<const ecmascript::SymbolCell*>(key);
         return "Symbol(" + toUtf8(sym->description) + ")";
     }
     return toUtf8(static_cast<StringCell*>(key)->text());
@@ -947,7 +946,7 @@ NATIVE(objectFreeze)
         static_cast<JSArray*>(o)->packed = 0;
     Vec<Key> keys;
     o->forEachOwn(vm, [&](Key k, std::uint8_t, JSValue) {
-        if (k->kind != detail::CellKind::Symbol || !static_cast<dyn::SymbolCell*>(k)->isPrivate)
+        if (k->kind != detail::CellKind::Symbol || !static_cast<ecmascript::SymbolCell*>(k)->isPrivate)
             keys.push_back(k);
     });
     for (Key k : keys) {
@@ -2318,7 +2317,7 @@ NATIVE(stringCtor)
     if (argc && isSymbol(v)) {
         if (!vm.newTarget.isUndefined())
             return typeError(vm, "Cannot convert a Symbol value to a string");
-        const auto* sym = static_cast<const dyn::SymbolCell*>(v.asCell());
+        const auto* sym = static_cast<const ecmascript::SymbolCell*>(v.asCell());
         return makeString(vm, StringView(u"Symbol(" + sym->description + u")"));
     }
     JSValue text = toStringValue(vm, v);
@@ -2637,16 +2636,16 @@ NATIVE(stringSlice)
 /// after it, past any case-ignorable ones either way. Without the property tables: a letter or digit either side.
 bool finalSigma(StringView text, std::size_t at)
 {
-    using dyn::unicode::Ranges;
+    using ecmascript::unicode::Ranges;
     static const std::pair<Ranges, Ranges> tables = [] {
         std::pair<Ranges, Ranges> t;
-        if (!dyn::unicode::lookupProperty("Cased", "", t.first) || !dyn::unicode::lookupProperty("Case_Ignorable", "", t.second))
+        if (!ecmascript::unicode::lookupProperty("Cased", "", t.first) || !ecmascript::unicode::lookupProperty("Case_Ignorable", "", t.second))
             t.first.clear();
         return t;
     }();
     if (tables.first.empty()) {
-        const bool afterLetter = at > 0 && dyn::unicode::isIdContinue(text[at - 1]);
-        const bool beforeLetter = at + 1 < text.size() && dyn::unicode::isIdContinue(text[at + 1]);
+        const bool afterLetter = at > 0 && ecmascript::unicode::isIdContinue(text[at - 1]);
+        const bool beforeLetter = at + 1 < text.size() && ecmascript::unicode::isIdContinue(text[at + 1]);
         return afterLetter && !beforeLetter;
     }
     auto in = [](const Ranges& r, char32_t c) {
@@ -2782,7 +2781,7 @@ NATIVE(stringCase)
         char32_t mapped[3];
         int n = 1;
         if (upper) {
-            n = dyn::unicode::fullUpper(c, mapped);
+            n = ecmascript::unicode::fullUpper(c, mapped);
         } else if (c == 0x130) {
             mapped[0] = u'i';
             mapped[1] = 0x307;
@@ -2790,7 +2789,7 @@ NATIVE(stringCase)
         } else if (c == 0x3a3) {
             mapped[0] = finalSigma(text, i) ? 0x3c2 : 0x3c3;
         } else {
-            mapped[0] = dyn::unicode::simpleLower(c);
+            mapped[0] = ecmascript::unicode::simpleLower(c);
         }
         for (int k = 0; k < n; ++k)
             base::appendCodePointUtf16(out, mapped[k]);
@@ -3232,7 +3231,7 @@ NATIVE(numberToString)
         return vm.throwError(ErrorCode::RangeError, "toString() radix must be between 2 and 36");
     if (radix == 10)
         return toStringValue(vm, self);
-    return makeString(vm, StringView(dyn::numberToStringRadix(self.asNumber(), int(radix))));
+    return makeString(vm, StringView(ecmascript::numberToStringRadix(self.asNumber(), int(radix))));
 }
 
 /// Number.prototype.toLocaleString: with no locale data, the number's own text; the locale and options are not a radix.
@@ -3257,7 +3256,7 @@ NATIVE(numberToFixed)
         return JSValue::exception();
     if (digits < 0 || digits > 100)
         return vm.throwError(ErrorCode::RangeError, "toFixed() digits argument must be between 0 and 100");
-    return makeString(vm, StringView(dyn::numberToFixed(self.asNumber(), int(digits))));
+    return makeString(vm, StringView(ecmascript::numberToFixed(self.asNumber(), int(digits))));
 }
 
 NATIVE(numberValueOf)

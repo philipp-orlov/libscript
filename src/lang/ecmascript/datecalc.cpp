@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// The calendar arithmetic and the date parser of ECMAScript's section 21.4, over time values: what the dynamic engine's
-// Date and the vm core's share.
-#include "script/internal/dyn/datecalc.hpp"
+// The calendar arithmetic and the date parser of ECMAScript's section 21.4, over time values: what the vm core's
+// Date is built on.
+#include "script/internal/ecmascript/datecalc.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -14,7 +14,7 @@
 #include <limits>
 #include <string>
 
-#include "script/internal/dyn/numconv.hpp"
+#include "script/internal/ecmascript/numconv.hpp"
 #include "script/zone.hpp"
 
 namespace script {
@@ -31,7 +31,7 @@ void setLocalZone(const LocalZone& zone)
 }
 
 namespace internal {
-namespace dyn {
+namespace ecmascript {
 namespace datecalc {
 
 namespace {
@@ -757,6 +757,6 @@ double parseDate(StringView text)
 
 
 }  // namespace datecalc
-}  // namespace dyn
+}  // namespace ecmascript
 }  // namespace internal
 }  // namespace script

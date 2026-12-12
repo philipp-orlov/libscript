@@ -7,7 +7,7 @@
 
 #include "base/utf16.hpp"
 
-#include "script/internal/dyn/object.hpp"
+#include "script/internal/ecmascript/object.hpp"
 #include "script/internal/vm/object.hpp"
 #include "builtins_util.hpp"
 
@@ -325,11 +325,11 @@ NATIVE(generatorResume)
 
 // ------------------------------------------------------------------- Symbol ---
 
-dyn::SymbolCell* thisSymbol(VM& vm, JSValue self)
+ecmascript::SymbolCell* thisSymbol(VM& vm, JSValue self)
 {
     self = unwrapped(self, ObjClass::Symbol);
     if (isSymbol(self))
-        return static_cast<dyn::SymbolCell*>(self.asCell());
+        return static_cast<ecmascript::SymbolCell*>(self.asCell());
     typeError(vm, "Symbol.prototype method called on an incompatible receiver");
     return nullptr;
 }
@@ -352,7 +352,7 @@ NATIVE(symbolCtor)
 NATIVE(symbolToString)
 {
     UNUSED();
-    dyn::SymbolCell* s = thisSymbol(vm, self);
+    ecmascript::SymbolCell* s = thisSymbol(vm, self);
     if (!s)
         return JSValue::exception();
     return makeString(vm, StringView(String(u"Symbol(") + s->description + u")"));
@@ -371,7 +371,7 @@ NATIVE(symbolValueOf)
 NATIVE(symbolDescription)
 {
     UNUSED();
-    dyn::SymbolCell* s = thisSymbol(vm, self);
+    ecmascript::SymbolCell* s = thisSymbol(vm, self);
     if (!s)
         return JSValue::exception();
     if (!s->hasDescription)
@@ -392,7 +392,7 @@ NATIVE(symbolFor)
         return JSValue::cell(found);
     }
     JSValue made = vm.newSymbol(name, true);
-    static_cast<dyn::SymbolCell*>(made.asCell())->registered = true;
+    static_cast<ecmascript::SymbolCell*>(made.asCell())->registered = true;
     vm.registerSymbol(static_cast<Key>(made.asCell()));
     return made;
 }
@@ -403,7 +403,7 @@ NATIVE(symbolKeyFor)
     const JSValue s = arg(args, argc, 0);
     if (!isSymbol(s))
         return typeError(vm, "Symbol.keyFor: not a symbol");
-    auto* cell = static_cast<dyn::SymbolCell*>(s.asCell());
+    auto* cell = static_cast<ecmascript::SymbolCell*>(s.asCell());
     return cell->registered ? makeString(vm, StringView(cell->description)) : JSValue::undefined();
 }
 
@@ -532,7 +532,7 @@ Key VM::registeredSymbol(StringView name) const noexcept
         Key k = symbolRegistry[i];
         if (!k)
             return nullptr;
-        if (StringView(static_cast<dyn::SymbolCell*>(k)->description) == name)
+        if (StringView(static_cast<ecmascript::SymbolCell*>(k)->description) == name)
             return k;
     }
 }
@@ -542,7 +542,7 @@ namespace {
 void placeSymbol(Vec<Key>& table, Key symbol) noexcept
 {
     const std::size_t mask = table.size() - 1;
-    std::size_t i = hashString(StringView(static_cast<dyn::SymbolCell*>(symbol)->description)) & mask;
+    std::size_t i = hashString(StringView(static_cast<ecmascript::SymbolCell*>(symbol)->description)) & mask;
     while (table[i])
         i = (i + 1) & mask;
     table[i] = symbol;
@@ -577,7 +577,7 @@ void VM::sweepSymbolRegistry() noexcept
     std::uint32_t dropped = 0;
     for (Key& k : symbolRegistry) {
         if (k && k->rc <= 1) {
-            static_cast<dyn::SymbolCell*>(k)->registered = false;
+            static_cast<ecmascript::SymbolCell*>(k)->registered = false;
             detail::decRef(std::exchange(k, nullptr));
             ++dropped;
         }

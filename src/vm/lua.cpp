@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Lua on the new core: the Lua front end lowers a program to the ECMAScript syntax tree, the vm compiler turns it into
+// Lua on the vm core: the Lua front end lowers a program to the ECMAScript syntax tree, the vm compiler turns it into
 // bytecode, and the natives the runtime starts from (`__lua`: output, input, C's rounding of numbers) are here. The
-// runtime itself, with the standard library, is the JavaScript of prelude.cpp, which the other core runs too.
-#include "script/internal/dyn/numconv.hpp"
+// runtime itself, with the standard library, is the JavaScript of prelude.cpp.
+#include "script/internal/ecmascript/numconv.hpp"
 #include "script/internal/lua/parser.hpp"
 #include "script/internal/lua/prelude.hpp"
 #include "script/internal/vm/compiler.hpp"
@@ -49,8 +49,8 @@ JSValue luaFormat(VM& vm, JSValue, const JSValue* args, std::uint32_t argc, void
     double x = 0, digits = 0;
     if (!toNumber(vm, arg(args, argc, 0), &x) || !toNumber(vm, arg(args, argc, 1), &digits))
         return JSValue::exception();
-    const String text = data ? dyn::numberToExponential(x, int(digits), dyn::RoundTies::ToEven)
-                             : dyn::numberToFixed(x, int(digits), dyn::RoundTies::ToEven);
+    const String text = data ? ecmascript::numberToExponential(x, int(digits), ecmascript::RoundTies::ToEven)
+                             : ecmascript::numberToFixed(x, int(digits), ecmascript::RoundTies::ToEven);
     return makeString(vm, StringView(text));
 }
 
@@ -99,7 +99,7 @@ std::shared_ptr<CompiledUnit> compileLua(ContextImpl& ctx, std::string_view sour
     VM& vm = ctx.vm();
     host::syncHostClasses(ctx);
     installPrelude(vm);
-    dyn::NodePtr tree = lua::compile(source, std::string(name));
+    ecmascript::NodePtr tree = lua::compile(source, std::string(name));
     auto unit = std::make_shared<Program>();
     unit->language = Language::Lua;
     unit->name = std::string(name);

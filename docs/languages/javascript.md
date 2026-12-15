@@ -184,7 +184,6 @@ These are not there:
 - Threads in a program: a context has one thread. A host shares the bytes of a
   `SharedArrayBuffer` between contexts (`Value::shareBytes`,
   `Context::newSharedArrayBuffer`) and runs each on a thread of its own.
-- Decorators and `accessor` fields.
 - Sparse arrays. See "Arrays are dense, with holes" above.
 - An object that `typeof` calls `undefined` (the `[[IsHTMLDDA]]` slot of
   Annex B, for `document.all` of a browser).
@@ -227,6 +226,11 @@ These are there, from proposals:
   of a module to give, so `import source` is a `SyntaxError` there), and
   `import` of text and bytes with `with { type: "text" }`.
 - An immutable `ArrayBuffer` (`transferToImmutable`, `sliceToImmutable`).
+- Decorators and `accessor` fields, with `Symbol.metadata`. A decorator is
+  called with the object of `@a.b` as `this`. TypeScript source has no
+  decorators and no `accessor` fields yet. A function that makes a class
+  with decorators, and the function that runs the decorated fields of an
+  instance, do not get optimized code.
 
 Modules are there. The engine compiles a module (`Context::compileModule`)
 and its host links it: the host finds the files, and gives `import()` and

@@ -715,14 +715,13 @@ drives; a generator's `return(v)` throws a marker that `finally` blocks see and 
 
 ## test262
 
-`tools/run_test262.py`: 48,638 of 48,974 pass on arm64 (test262 at `e4a5a93b`, the default folders `test/built-ins`,
-`test/language` and `test/annexB`). Of the 336 that fail:
+`tools/run_test262.py`: 48,660 of 48,974 pass on arm64 (test262 at `e4a5a93b`, the default folders `test/built-ins`,
+`test/language` and `test/annexB`). Of the 314 that fail:
 
 | Tests | Cause |
 |--:|---|
 | 254 | `$262.createRealm` and `ShadowRealm`: a context has one realm |
 | 25 | `[[IsHTMLDDA]]`: no object is `undefined` to `typeof` |
-| 22 | decorators and `accessor` fields |
 | 19 | sparse arrays: an index far past the end of an array |
 | 7 | properties of strings in a regular expression that need Unicode 16 or 17 (the system's ICU 74 has Unicode 15.1) |
 | 9 | single tests: a read-only `length` of an array that is not frozen, `Function.prototype.caller`, an assignment in strict code to a global that its right side makes, a setter of `Array.prototype` at the index that is the length, and five of the module loader of the tool (functions of a module in a cycle, the order of rejections with top-level await, `import defer` with an async cycle) |

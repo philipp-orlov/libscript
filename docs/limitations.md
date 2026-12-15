@@ -196,7 +196,7 @@ machine: the vm core ([vm-core.md](vm-core.md) has its own list).
 |---|---|---|
 | **A module loader** | Module resolution is a host policy question, not an engine one. The engine compiles a module (`Context::compileModule`); the host finds the files and links them. | Link the modules in the host, as `tools/script_tool.cpp` does for the `libscript` tool (`--module`, `.mjs`). `examples/javascript/plugin.cpp` shows a registration-based host. |
 | **Locale data in the engine** | The engine carries none: `Intl` uses the ICU library of the system. | On a system with no ICU, `Intl` is `undefined`, `toLocaleString` gives the plain form, and `localeCompare` compares code units. |
-| **Decorators** | Not yet. | -- |
+| **Decorators in TypeScript** | JavaScript has the decorators of the TC39 proposal and `accessor` fields. TypeScript source has not yet. | Write the class in JavaScript. |
 | **Tail calls in compiled code** | The interpreter makes tail calls in strict code; compiled code does not. A function that a chain of 16 tail calls reaches stays in the interpreter. | Write a loop where a function that is already compiled must not grow the stack. |
 | **Timers, file system, network, `process`** | Not the engine's job. | Expose exactly the host capabilities you intend to grant. The `libscript` tool has the few a JavaScript shell does: `print`, `read`, `load`, `setTimeout`. |
 | **Realms** (a fresh global object with its own built-ins) | One global per context. | One context per realm. |

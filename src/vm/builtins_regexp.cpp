@@ -1835,7 +1835,8 @@ NATIVE(regexpSplit)
     if (text.get().isException())
         return JSValue::exception();
     StringView s = asString(text.get())->text();
-    if (pristine(vm, self)) {
+    // (A limit that is no number can run code that compiles the RegExp anew: the copy below is made before that.)
+    if (pristine(vm, self) && (arg(args, argc, 1).isUndefined() || args[1].isNumber())) {
         double limit = 4294967295.0;
         if (!arg(args, argc, 1).isUndefined()) {
             double l;

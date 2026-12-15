@@ -1293,6 +1293,12 @@ NATIVE(functionToString)
     if (f->flags & JSFunction::kNative) {
         if (Rare* r = f->rare(); r && r->fnName)
             name = toUtf8(static_cast<StringCell*>(r->fnName)->text());
+        // A name that is no identifier (`get $&` of RegExp) goes in as a computed name: the text keeps the syntax of a
+        // native function.
+        const std::size_t start = name.rfind("get ", 0) == 0 || name.rfind("set ", 0) == 0 ? 4 : 0;
+        const auto inIdentifier = [](char c) { return (c & 0x80) || c == '$' || c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+        if (start < name.size() && name[start] != '[' && !std::all_of(name.begin() + std::ptrdiff_t(start), name.end(), inIdentifier))
+            name = name.substr(0, start) + "[\"" + name.substr(start) + "\"]";
         return str(vm, "function " + name + "() { [native code] }");
     }
     if (!(f->code->flags & CodeBlock::kBuiltin) && f->code->source && f->code->srcEnd > f->code->srcStart &&

@@ -1570,6 +1570,18 @@ TEST(atomicsNegativeOperandsAndFunctionHasInstance)
              std::string("true,false,true,false,[Symbol.hasInstance],1,false,false,true,true"));
 }
 
+TEST(regexpSplitCopiesBeforeItReadsTheLimitAndALegacyGetterShowsAComputedName)
+{
+    // The limit is read after the copy that splits is made: what its valueOf compiles into the RegExp comes too late.
+    CHECK_EQ(run("const re = /a/; const limit = { valueOf() { re.compile('b'); return -1; } };"
+                 "JSON.stringify(re[Symbol.split]('abba', limit)) + re.source + 'a1b'.split(/\\d/, 1)"),
+             std::string("[\"\",\"bb\",\"\"]ba"));
+    // A native function whose name is no identifier has the syntax of one all the same.
+    CHECK_EQ(run("const get = n => Object.getOwnPropertyDescriptor(RegExp, n).get; [get('$&'), get('lastMatch'), get('$_'), get('$1').name, get('$&').name].join()"),
+             std::string("function get [\"$&\"]() { [native code] },function get lastMatch() { [native code] },"
+                         "function get $_() { [native code] },get $1,get $&"));
+}
+
 TEST(regexpClassStringsAndPropertiesOfStrings)
 {
     // The strings of a `v` class: the longest that matches is taken, then a single character, then nothing at all.

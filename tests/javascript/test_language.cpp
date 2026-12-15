@@ -6145,6 +6145,28 @@ TEST(evalCodeKnowsTheKindOfTheCallersNamesAndOtherSmallRules)
              std::string("SyntaxError,SyntaxError,SyntaxError,SyntaxError,ok,ok,true"));
 }
 
+TEST(completionOfFinallyOptionalEvalAndTargetsInWith)
+{
+    script::Context::Options options;
+    options.runtimeCode = true;
+    script::Context context(options);
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    // A finally block that leaves early gives its own value, or undefined; one that ends keeps the value of the try.
+    CHECK_EQ(js("[eval('99; do { -99; try { 39 } catch (e) { -1 } finally { break; -2 }; } while (false);'),"
+                " eval('1; do { 2; try { 3 } finally { 4; break; } } while (false)'), eval('1; try { 3 } finally { 4 }')].join()"),
+             std::string(",4,3"));
+    // `eval?.()` is no direct eval.
+    CHECK_EQ(js("var a = 'global'; function fn() { const a = 'local'; return eval?.('a') + eval('a'); } fn()"), std::string("globallocal"));
+    // A function in a block named `arguments` is no variable of the function around it.
+    CHECK_EQ(js("(function () { var r; { r = arguments(); function arguments() {} } return String(r) + arguments.toString(); })()"),
+             std::string("undefined[object Arguments]"));
+    // The target of an object pattern property is looked for in a `with` object before the property is read.
+    CHECK_EQ(js("var log = [], key = { toString() { log.push('key'); return 'p'; } }, src = { get p() { log.push('get'); } }, dflt = 0, t;"
+                "with (new Proxy({}, { has(o, k) { log.push('has:' + String(k)); return false; } })) { var { [key]: t = dflt } = src; }"
+                "log.join()"),
+             std::string("has:src,has:key,key,has:t,get,has:dflt"));
+}
+
 TEST(argumentsCalleeIteratorAndMappedAttributes)
 {
     // `callee` and `Symbol.iterator` are own properties; the prototype is `Object.prototype`.

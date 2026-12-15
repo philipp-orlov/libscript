@@ -4295,7 +4295,7 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
     }
     chain_ = savedChain;
     const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : base;
-    if (!isNew && callee.kind == NK::Identifier && callee.text == u"eval" && resolve(String(u"eval")).kind == Ref::Global)
+    if (!isNew && !n.optional && callee.kind == NK::Identifier && callee.text == u"eval" && resolve(String(u"eval")).kind == Ref::Global)
         emitEvalScope();
     if (superCall && thisBindsLate()) {
         const std::uint16_t at = fn_->top;
@@ -4776,6 +4776,9 @@ void Compiler::bindPattern(const Node& target, std::uint16_t value, bool init, V
             }
             std::uint16_t ref[2];
             const bool hasRef = !init && targetRef(*p->b, ref);
+            // (A name that an object of a `with` could bind is looked for before the property is read.)
+            const Node* named = p->b->kind == NK::AssignPattern ? p->b->a.get() : p->b.get();
+            const int holder = named->kind == NK::Identifier && (!init || kind == VarKind::Var) ? withHolder(named->text) : -1;
             const std::uint16_t v = temp();
             if (p->computed)
                 emit(Op::GetElem, v, value, k);
@@ -4789,7 +4792,10 @@ void Compiler::bindPattern(const Node& target, std::uint16_t value, bool init, V
                 bind(has);
                 t = t->a.get();
             }
-            bindTarget(*t, v, init, kind, hasRef ? ref : nullptr);
+            if (holder >= 0)
+                storeHeld(holder, t->text, v, *t);
+            else
+                bindTarget(*t, v, init, kind, hasRef ? ref : nullptr);
             fn_->top = inner;
         }
     } else {
@@ -5518,6 +5524,7 @@ void Compiler::finallyCopy(const Node& body)
     const std::uint16_t mark = fn_->top;
     const std::uint16_t kept = temp();
     emit(Op::Mov, kept, fn_->resultReg);
+    emit(Op::LoadUndef, fn_->resultReg);  // (a block that leaves early with no value of its own gives undefined)
     statement(body);
     emit(Op::Mov, fn_->resultReg, kept);
     fn_->top = mark;
@@ -6205,6 +6212,8 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
                 collectPatternNames(p->kind == NK::AssignPattern ? *p->a : *p, params);
         for (const String& name : params)
             blockFunctions.erase(name);
+        if (!arrow)
+            blockFunctions.erase(String(u"arguments"));  // (nor one named as the arguments object)
         vars.insert(vars.end(), blockFunctions.begin(), blockFunctions.end());
         fn_->annexB = std::move(blockFunctions);
     }

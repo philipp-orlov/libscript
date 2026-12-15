@@ -325,7 +325,10 @@ void installShell(script::Context& ctx, script::Language language)
 const char* const kModuleLoader = R"JS((function (host) {
 'use strict';
 const apply = Reflect.apply, defineProperty = Object.defineProperty, create = Object.create;
-const then = Promise.prototype.then, withResolvers = () => Promise.withResolvers();
+// (The first Promise: a script may put another in the global object.)
+const PromiseCtor = Promise, then = PromiseCtor.prototype.then, makeResolvers = PromiseCtor.withResolvers;
+const withResolvers = () => apply(makeResolvers, PromiseCtor, []);
+const promiseAll = PromiseCtor.all, promiseReject = PromiseCtor.reject;
 const registry = new Map();
 const kNamespace = { namespace: true }, kAmbiguous = { ambiguous: true };
 const kDeferred = { deferred: true }, kSource = { source: true };
@@ -667,7 +670,7 @@ function importFrom(referrer, phase) {
             const m = fetch(host.resolve(s, referrer), type);
             link(m);
             if (phase === 'defer')
-                apply(then, Promise.all(asyncOf(m, []).map(evaluate)), [() => cap.resolve(deferredOf(m)), cap.reject]);
+                apply(then, apply(promiseAll, PromiseCtor, [asyncOf(m, []).map(evaluate)]), [() => cap.resolve(deferredOf(m)), cap.reject]);
             else
                 apply(then, evaluate(m), [() => cap.resolve(namespaceOf(m)), cap.reject]);
         } catch (e) {
@@ -683,7 +686,7 @@ function main(path) {
         link(m);
         return evaluate(m);
     } catch (e) {
-        return Promise.reject(e);
+        return apply(promiseReject, PromiseCtor, [e]);
     }
 }
 

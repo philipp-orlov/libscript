@@ -2097,6 +2097,26 @@ bi::IteratorState* pairIterator(VM& vm, JSValue iterator, JSValue next)
 }
 
 /// GetIterator(src): the iterator and its `next`, owned; false with an exception pending.
+/// The `next` an iterator opcode keeps beside its iterator: one that cannot be called is kept as `returnMarker` (a cell
+/// that is no function), so that the iterator, not yet finished, is still closed; a step then throws (`nextMissing`).
+static JSValue keptNext(VM& vm, JSValue next) noexcept
+{
+    if (isFunction(next))
+        return next;
+    release(next);
+    retain(vm.returnMarker);
+    return vm.returnMarker;
+}
+
+/// (The caller clears the register first: the iterator then counts as finished, and nothing closes it.)
+static bool nextMissing(VM& vm, JSValue next)
+{
+    if (next != vm.returnMarker)
+        return false;
+    vm.throwError(ErrorCode::TypeError, "iterator.next is not a function");
+    return true;
+}
+
 bool iteratorOf(VM& vm, JSValue src, JSValue* iterator, JSValue* next)
 {
     if (src.isNullish()) {
@@ -3799,6 +3819,10 @@ L_IterRest: {
     SET(ins->a, toJSValue(out));
     if (!R[it + 1].isInt32()) {
         fr->pc = pc;
+        if (nextMissing(vm, R[it + 1])) {
+            clearReg<Def>(R[it + 1]);
+            FAIL();
+        }
         while (isFunction(R[it + 1])) {
             JSValue value;
             const int step = iteratorStep(vm, R[it], R[it + 1], &value);
@@ -4464,7 +4488,7 @@ L_IterInit: {
         if (!iteratorOf(vm, src, &iterator, &next))
             FAIL();
         // Registers a and a+1: the iterator and its `next`; the pair is an index for an array or a string.
-        setReg<Def>(vm, R[ins->a + 1], next);
+        setReg<Def>(vm, R[ins->a + 1], keptNext(vm, next));
         setReg<Def>(vm, R[ins->a], iterator);
         NEXT();
     }
@@ -4513,6 +4537,10 @@ L_IterNext: {
     const std::uint32_t it = ins->b;
     if (!R[it + 1].isInt32()) [[unlikely]] {
         fr->pc = pc;
+        if (nextMissing(vm, R[it + 1])) {
+            clearReg<Def>(R[it + 1]);
+            FAIL();
+        }
         if (!isFunction(R[it + 1])) {
             // Finished already.
             COPY(ins->a, ins->c ? JSValue::undefined() : JSValue::hole());
@@ -4790,7 +4818,7 @@ L_IterUnpack: {
 }
 L_IterClose: {
     const std::uint32_t it = ins->a;
-    if (!isFunction(R[it + 1]))
+    if (!isFunction(R[it + 1]) && R[it + 1] != vm.returnMarker)
         NEXT();
     const bool quiet = ins->b != 0;
     const JSValue iterator = R[it];
@@ -5929,7 +5957,7 @@ int jitIterInit(VM& vm, std::uint32_t index)
         JSValue iterator, next;
         if (!iteratorOf(vm, src, &iterator, &next))
             return 0;
-        setReg(vm, R[ins->a + 1], next);
+        setReg(vm, R[ins->a + 1], keptNext(vm, next));
         setReg(vm, R[ins->a], iterator);
         return 1;
     }
@@ -6036,6 +6064,10 @@ int jitIterNext(VM& vm, std::uint32_t index)
     if (!R[it + 1].isInt32() || !isArray(R[it]))
         noteNotArray(c.code, index);
     if (!R[it + 1].isInt32()) {
+        if (nextMissing(vm, R[it + 1])) {
+            clearReg(vm, R[it + 1]);
+            return 0;
+        }
         if (!isFunction(R[it + 1])) {
             copyReg(vm, R[ins->a], ins->c ? JSValue::undefined() : JSValue::hole());
             return 1;
@@ -6229,7 +6261,7 @@ int jitIterUnpack(VM& vm, std::uint32_t index)
 int jitIterClose(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    if (!isFunction(c.R[c.ins->a + 1]))
+    if (!isFunction(c.R[c.ins->a + 1]) && c.R[c.ins->a + 1] != vm.returnMarker)
         return 1;
     noteNotArray(c.code, index);
     return 2;

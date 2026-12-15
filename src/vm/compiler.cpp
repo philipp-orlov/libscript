@@ -1791,6 +1791,9 @@ private:
     void bindTarget(const Node& target, std::uint16_t value, bool init, VarKind kind, const std::uint16_t* ref = nullptr);
     bool targetRef(const Node& element, std::uint16_t ref[2]);
     void closeTry(TryCtx& ctx, std::uint32_t end, std::uint32_t target, std::uint16_t reg, bool isCatch = false);
+    /// A generator: its `return` leaves a pattern or a `for...of` as a `return` statement there would, not as an exception
+    /// (the handler of exceptions is then a catch, which that `return` passes over, and a second handler takes it).
+    bool returnCloses() const { return (fn_->block->flags & CodeBlock::kGenerator) != 0; }
     void finallyCopy(const Node& body);
     /// Whether statements leave their value in `resultReg`: a program's and an eval's do.
     bool valued() const { return (fn_->isProgram || fn_->completion) && fn_->executorReturns.empty(); }
@@ -4613,9 +4616,16 @@ void Compiler::bindPattern(const Node& target, std::uint16_t value, bool init, V
             // An exception out of the pattern: close the iterator, then throw it again.
             const std::uint32_t handler = pc();
             const std::uint16_t exc = temp();
-            closeTry(done, end, handler, exc);
+            closeTry(done, end, handler, exc, returnCloses());
             emit(Op::IterClose, it, 1);
             emit(Op::Throw, exc);
+            if (returnCloses()) {
+                // The `return` of a generator suspended in the pattern: what the iterator's own `return` throws or gives
+                // back counts, as at any other early end.
+                closeTry(done, end, pc(), exc);
+                emit(Op::IterClose, it, 0);
+                emit(Op::Throw, exc);
+            }
             bind(after);
         }
         // An iterator the pattern did not use up is closed.
@@ -4902,9 +4912,14 @@ void Compiler::forInOf(const Node& n, bool isOf)
         // An exception out of the body: close the iterator, then throw it again.
         const std::uint32_t excStart = pc();
         const std::uint16_t exc = temp();
-        closeTry(done, bodyEnd, excStart, exc);
+        closeTry(done, bodyEnd, excStart, exc, returnCloses());
         emit(Op::IterClose, it, 1);
         emit(Op::Throw, exc);
+        if (returnCloses()) {
+            closeTry(done, bodyEnd, pc(), exc);
+            emit(Op::IterClose, it, 0);
+            emit(Op::Throw, exc);
+        }
     } else {
         jump(top);
     }

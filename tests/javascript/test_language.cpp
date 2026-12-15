@@ -5672,6 +5672,16 @@ TEST(arrayDestructuringClosesItsIteratorWhenItEndsEarly)
         "log.join(' ')";
     CHECK_EQ(ctx.eval(program).toString(),
              std::string("c1 return c2 return cTypeError cnext return {\"value\":7,\"done\":true} return 1 2 1"));
+    // The `return` of a generator suspended in a pattern closes the iterator as a `return` statement would: what the
+    // iterator's `return` throws, or gives back that is no object, is the result. An iterator with no `next` is closed too.
+    CHECK_EQ(run("var r = []; function src(ret) { var it = { next() { return { done: false }; }, return: ret };"
+                 "  return { [Symbol.iterator]() { return it; } }; }"
+                 "function* g(s) { var x; [x = yield] = s; } function* h(s) { for (var [a = yield] of [s]) {} }"
+                 "[g, h].forEach(function (f) { [function () { throw new RangeError('r'); }, function () { return null; }, function () { return {}; }]"
+                 "  .forEach(function (ret) { var i = f(src(ret)); i.next(); try { i.return(); r.push('ok'); } catch (e) { r.push(e.name); } }); });"
+                 "var closed = 0, bare = { [Symbol.iterator]() { return { return() { closed++; return {}; } }; } }; var [] = bare;"
+                 "try { var [k] = bare; } catch (e) { r.push(e.name); } r.push(closed); r.join()"),
+             std::string("RangeError,TypeError,ok,RangeError,TypeError,ok,TypeError,1"));
 }
 
 TEST(statementsHaveTheValuesTheLanguageGivesThem)

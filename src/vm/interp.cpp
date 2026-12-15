@@ -4429,6 +4429,22 @@ L_ToKey: {
     SET(ins->a, JSValue::cell(key));
     NEXT();
 }
+L_ToObject: {
+    fr->pc = pc;
+    const JSValue object = toObject(vm, R[ins->b]);
+    if (object.isException())
+        FAIL();
+    SET(ins->a, object);
+    NEXT();
+}
+L_WithHas: {
+    fr->pc = pc;
+    const int r = withHas(vm, R[ins->b], atoms[ins->c]);
+    if (r < 0)
+        FAIL();
+    SET(ins->a, JSValue::boolean(r != 0));
+    NEXT();
+}
 L_GetHome: {
     Rare* rr = fn->rare();
     COPY(ins->a, rr && isObject(rr->home) ? rr->home : JSValue::undefined());

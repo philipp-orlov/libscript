@@ -1357,6 +1357,24 @@ private:
     }
 
     // -------------------------------------------------------------- variables ---
+    /// For the object of each `with` statement around a use of `name`, innermost first: the test whether it binds the
+    /// name, `found(register of the object)` when it does, and a jump to `done`. What follows runs when none binds it.
+    template <class Found>
+    void withLookup(const std::vector<Ref>& withs, const String& name, Label& done, Found&& found)
+    {
+        const std::uint16_t mark = fn_->top;
+        for (const Ref& w : withs) {
+            const std::uint16_t obj = loadEnv(w), flag = temp();
+            emit(Op::WithHas, flag, obj, atom(name));
+            Label next;
+            emitJump(Op::JFalse, flag, next);
+            found(obj);
+            jump(done);
+            bind(next);
+            fn_->top = mark;
+        }
+    }
+
     /// Read `name` into `dst` (or a register of its own, when `dst` is negative and the variable lives in one).
     std::uint16_t loadVar(const String& name, int dst, const Node& at, bool forTypeof = false)
     {
@@ -1366,18 +1384,7 @@ private:
                 // In each object first (`name in object`), then the binding the name has without them.
                 const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : temp();
                 Label done;
-                const std::uint16_t mark = fn_->top;
-                for (const Ref& w : withs) {
-                    const std::uint16_t obj = loadEnv(w), key = temp(), flag = temp();
-                    loadString(key, name);
-                    emit(Op::In, flag, key, obj);
-                    Label next;
-                    emitJump(Op::JFalse, flag, next);
-                    emitCached(Op::GetProp, d, obj, atom(name));
-                    jump(done);
-                    bind(next);
-                    fn_->top = mark;
-                }
+                withLookup(withs, name, done, [&](std::uint16_t obj) { emitCached(Op::GetProp, d, obj, atom(name)); });
                 inWithLookup_ = true;
                 loadVar(name, d, at, forTypeof);
                 inWithLookup_ = false;
@@ -1461,18 +1468,7 @@ private:
             std::vector<Ref> withs = withRefs(name);
             if (!withs.empty()) {
                 Label done;
-                const std::uint16_t mark = fn_->top;
-                for (const Ref& w : withs) {
-                    const std::uint16_t obj = loadEnv(w), key = temp(), flag = temp();
-                    loadString(key, name);
-                    emit(Op::In, flag, key, obj);
-                    Label next;
-                    emitJump(Op::JFalse, flag, next);
-                    emitCached(Op::PutProp, obj, atom(name), src);
-                    jump(done);
-                    bind(next);
-                    fn_->top = mark;
-                }
+                withLookup(withs, name, done, [&](std::uint16_t obj) { emitCached(Op::PutProp, obj, atom(name), src); });
                 inWithLookup_ = true;
                 storeVar(name, src, init, at);
                 inWithLookup_ = false;
@@ -3843,9 +3839,26 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
         // `a?.b()` is one chain with the call inside it; the callee of a plain call or `new` is its own.
         if (callee.kind != NK::Member && callee.kind != NK::Call)
             chain_ = nullptr;
-        expr(callee, base);
+        std::vector<Ref> withs;
+        if (!isNew && callee.kind == NK::Identifier && openWiths_ && !inWithLookup_)
+            withs = withRefs(callee.text);
+        if (!withs.empty()) {
+            // A function that is a property of a `with` object is called on that object.
+            Label done;
+            withLookup(withs, callee.text, done, [&](std::uint16_t obj) {
+                emitCached(Op::GetProp, base, obj, atom(callee.text));
+                emit(Op::Mov, base + 1, obj);
+            });
+            inWithLookup_ = true;
+            expr(callee, base);
+            inWithLookup_ = false;
+            emit(Op::LoadUndef, base + 1);
+            bind(done);
+        } else {
+            expr(callee, base);
+            emit(Op::LoadUndef, base + 1);
+        }
         chain_ = savedChain;
-        emit(Op::LoadUndef, base + 1);
     }
     if (n.optional) {
         emitJump(Op::JNullish, base, *chain_);
@@ -4708,6 +4721,7 @@ void Compiler::withStatement(const Node& n)
         syntaxError(n, "Strict mode code may not include a with statement");
     const std::uint16_t mark = fn_->top;
     const std::uint16_t obj = exprTemp(*n.a);
+    emit(Op::ToObject, obj, obj);
     pushScope();
     // A hidden variable holds the object; closures in the body reach it as they reach any variable.
     const String name = u"%with#" + fromUtf8(std::to_string(++vm_.evalEnvSerial));

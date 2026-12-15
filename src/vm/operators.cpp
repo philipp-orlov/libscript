@@ -1283,6 +1283,26 @@ int inOperator(VM& vm, JSValue a, JSValue b)
     return has;
 }
 
+int withHas(VM& vm, JSValue object, Key name)
+{
+    if (!hasProperty(vm, object, name))
+        return vm.exception.isUndefined() ? 0 : -1;
+    JSValue unscopables = getProperty(vm, object, vm.atoms.symUnscopables);
+    if (unscopables.isException())
+        return -1;
+    if (!isObject(unscopables)) {
+        release(unscopables);
+        return 1;
+    }
+    JSValue blocked = getProperty(vm, unscopables, name);
+    release(unscopables);
+    if (blocked.isException())
+        return -1;
+    const bool hidden = toBoolean(blocked);
+    release(blocked);
+    return !hidden;
+}
+
 std::string describe(VM& vm, JSValue v)
 {
     if (v.isUndefined())

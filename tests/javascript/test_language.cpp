@@ -5518,6 +5518,17 @@ TEST(withStatementLooksUpTheObjectFirst)
         threw = e.code() == js::ErrorCode::SyntaxError;
     }
     CHECK(threw);
+    // A primitive is its wrapper object; undefined and null are a TypeError.
+    CHECK_EQ(ctx.eval("var r; with (1) { r = typeof toFixed + valueOf(); } with ('ab') { r += length; } r").toString(),
+             std::string("function12"));
+    CHECK_EQ(ctx.eval("try { with (null) {} } catch (e) { r = e instanceof TypeError; } r").toString(), std::string("true"));
+    // A function found on the object is called on it; one found past it is not.
+    CHECK_EQ(ctx.eval("var w = { f() { return this === w; } }; function g() { return this === w; }"
+                      "with (w) { r = [f(), g()].join(); } r").toString(), std::string("true,false"));
+    // Symbol.unscopables hides a name.
+    CHECK_EQ(ctx.eval("var keys = 'outer'; with ([]) { r = keys + typeof push; }"
+                      "with ({ keys: 1, [Symbol.unscopables]: { keys: true } }) { r += keys; keys = 'set'; } r + keys").toString(),
+             std::string("outerfunctionouterset"));
 }
 
 TEST(typeErrorsQuoteTheSourceAsJavaScriptCore)

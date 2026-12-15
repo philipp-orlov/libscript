@@ -90,6 +90,9 @@ int relational(VM& vm, Op op, JSValue a, JSValue b);
 int instanceOf(VM& vm, JSValue a, JSValue b);
 /// `a in b`.
 int inOperator(VM& vm, JSValue a, JSValue b);
+/// Whether the object of a `with` statement binds `name` (HasBinding of an object environment record): 1, 0, or -1 with
+/// an exception.
+int withHas(VM& vm, JSValue object, Key name);
 /// The name of a value for an error message: `undefined`, `null`, `5`, `[object Object]`.
 std::string describe(VM& vm, JSValue v);
 /// Whether iterating this array may skip the iterator protocol: it is a plain array and nothing changed how arrays iterate.

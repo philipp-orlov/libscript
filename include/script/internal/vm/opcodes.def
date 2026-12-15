@@ -241,3 +241,9 @@ OP(ForInHas, "RRJ")
 // FnBox a b c: the box of variable c of the function in b (a function run in place, `mergeInline`, reads and writes its
 // variables through it: `GetBox`, `PutBox`).
 OP(FnBox, "RRN")
+// ToObject a b: the object the value in b is (`with (b)`): b itself, a wrapper of a primitive, a TypeError for undefined
+// and null; into a.
+OP(ToObject, "RR-")
+// WithHas a b c: whether the object b of a `with` statement binds the name c: it has the property, and its
+// Symbol.unscopables does not list the name; into a.
+OP(WithHas, "RRA")

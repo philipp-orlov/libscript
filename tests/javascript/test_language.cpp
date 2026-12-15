@@ -5672,3 +5672,22 @@ TEST(arrayDestructuringClosesItsIteratorWhenItEndsEarly)
     CHECK_EQ(ctx.eval(program).toString(),
              std::string("c1 return c2 return cTypeError cnext return {\"value\":7,\"done\":true} return 1 2 1"));
 }
+
+TEST(statementsHaveTheValuesTheLanguageGivesThem)
+{
+    js::Context::Options options;
+    options.runtimeCode = true;
+    js::Context ctx(options);
+    const char* program =
+        "[eval('1; for (var x of [2]) { break; }'), eval('2; while (true) { break; }'), eval('3; do { 4; break; } while (0)'),"
+        " eval('5; if (true) {}'), eval('6; try { 7; } finally { 8; }'), eval('9; switch (1) { case 1: }'),"
+        " eval('a: { 10; break a; }'), eval('11; var z = 1;'), eval('12; for (var i = 0; i < 2; i++) { if (i) continue; 13; }'),"
+        " eval('do { try { 1; break; } finally { 2; } } while (0)'), eval('do { try { 1; } finally { 2; break; } } while (0)'),"
+        " eval('14; with ({}) {}'), eval('15; try { throw 1; } catch (e) {}'), eval('16; function q() {}'),"
+        " eval('17; do { 18; continue; } while (0)')].map(String).join()";
+    CHECK_EQ(ctx.eval(program).toString(),
+             std::string("undefined,undefined,4,undefined,7,undefined,10,11,undefined,1,2,undefined,undefined,16,18"));
+    // A program's value is its last statement's in the same way.
+    CHECK(ctx.eval("1; if (true) {}").isUndefined());
+    CHECK_EQ(ctx.eval("1; if (true) { 2; }").toDouble(), 2.0);
+}

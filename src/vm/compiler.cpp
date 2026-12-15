@@ -1662,6 +1662,9 @@ private:
     void bindPattern(const Node& target, std::uint16_t value, bool init, VarKind kind);
     void bindTarget(const Node& target, std::uint16_t value, bool init, VarKind kind);
     void closeTry(TryCtx& ctx, std::uint32_t end, std::uint32_t target, std::uint16_t reg, bool isCatch = false);
+    void finallyCopy(const Node& body);
+    /// Whether statements leave their value in `resultReg`: a program's and an eval's do.
+    bool valued() const { return (fn_->isProgram || fn_->completion) && fn_->executorReturns.empty(); }
 
     std::vector<String> pendingLabels_;
     bool evalHome_ = false;  ///< compiling eval code that was called from inside a method
@@ -4188,10 +4191,19 @@ void Compiler::statement(const Node& n)
     }
     const std::uint16_t mark = fn_->top;
     switch (n.kind) {
+        case NK::If: case NK::For: case NK::ForIn: case NK::ForOf: case NK::While: case NK::DoWhile: case NK::Try:
+        case NK::Switch: case NK::With:
+            // The value of one of these is undefined unless a statement inside it gives one.
+            if (valued())
+                emit(Op::LoadUndef, fn_->resultReg);
+            break;
+        default: break;
+    }
+    switch (n.kind) {
         case NK::Empty: break;
         case NK::FunctionDecl: annexBCopy(n); break;
         case NK::ExprStatement:
-            if ((fn_->isProgram || fn_->completion) && fn_->executorReturns.empty()) {
+            if (valued()) {
                 expr(*n.a, fn_->resultReg);
             } else {
                 discard_ = true;
@@ -4680,7 +4692,7 @@ void Compiler::emitFinallyFor(std::size_t fromDepth)
         if (body || saved[i].closesIterator) {
             const std::uint32_t start = pc();
             if (body)
-                statement(*body);
+                finallyCopy(*body);
             else
                 emit(Op::IterClose, saved[i].iterReg, 0);
             const std::uint32_t endPc = pc();
@@ -4934,6 +4946,22 @@ void Compiler::closeTry(TryCtx& ctx, std::uint32_t end, std::uint32_t target, st
         fn_->block->handlers.push_back(Handler{from, end, target, reg, isCatch});
 }
 
+/// A finally block where control goes on after it: the value of the statement stays what the try or the catch made it,
+/// unless the block itself leaves early.
+void Compiler::finallyCopy(const Node& body)
+{
+    if (!valued()) {
+        statement(body);
+        return;
+    }
+    const std::uint16_t mark = fn_->top;
+    const std::uint16_t kept = temp();
+    emit(Op::Mov, kept, fn_->resultReg);
+    statement(body);
+    emit(Op::Mov, fn_->resultReg, kept);
+    fn_->top = mark;
+}
+
 void Compiler::tryStatement(const Node& n)
 {
     const std::uint16_t mark = fn_->top;
@@ -4999,7 +5027,7 @@ void Compiler::tryStatement(const Node& n)
         (void)finallyIndex;
         const std::uint32_t protectedEnd = pc();
         // Normal completion: the finally block runs, and control goes on.
-        statement(*finallyBody);
+        finallyCopy(*finallyBody);
         jump(end);
         // An exception out of the try or the catch: run the finally block, then throw it again.
         const std::uint32_t excStart = pc();

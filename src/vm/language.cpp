@@ -242,6 +242,8 @@ JSValue VM::evalSource(std::string_view source, std::string_view name)
         code = compileProgram(*this, *tree, name, ownSource(source), /*lazy=*/true);
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
+    } catch (const std::bad_alloc&) {
+        return throwError(ErrorCode::RangeError, "the source is too large to compile");  // (the pool of the parser is full)
     }
     JSFunction* main = newFunction(protos.function, code, nullptr, 0);
     releaseCode(code);  // the function has its own count
@@ -258,6 +260,8 @@ JSValue VM::evalIndirect(std::string_view source)
         code = compileEval(*this, *tree, "<eval>", ownSource(source), {}, false);
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
+    } catch (const std::bad_alloc&) {
+        return throwError(ErrorCode::RangeError, "the source is too large to compile");  // (the pool of the parser is full)
     }
     JSFunction* f = newFunction(protos.function, code, nullptr, 0);
     releaseCode(code);  // the function has its own count
@@ -291,6 +295,8 @@ JSValue VM::evalDirect(JSValue sourceValue)
                            depths, params, flags);
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
+    } catch (const std::bad_alloc&) {
+        return throwError(ErrorCode::RangeError, "the source is too large to compile");  // (the pool of the parser is full)
     }
     const std::uint32_t n = std::uint32_t(code->upvals.size());
     std::vector<Box*> boxes(n);

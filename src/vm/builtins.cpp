@@ -1867,8 +1867,6 @@ NATIVE(arrayJoin)
 NATIVE(arrayToString)
 {
     UNUSED();
-    if (isArray(self))
-        return arrayJoin(vm, self, nullptr, 0, data);
     Handle object = Handle::adopt(toObject(vm, self));
     if (object.get().isException())
         return object.get();

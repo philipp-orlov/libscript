@@ -3117,6 +3117,37 @@ std::uint16_t Compiler::unary(const Node& n, int dst)
                 emit(Op::LoadFalse, d);
                 return d;
             }
+            if ((target.kind == NK::Member || target.kind == NK::Call) && hasOptionalLink(target)) {
+                // `delete a?.b`: a chain that stops at a `?.` deletes nothing and gives true.
+                const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : temp();
+                Label stopped, end;
+                Label* savedChain = chain_;
+                const bool savedUsed = chainUsed_;
+                chain_ = &stopped;
+                if (target.kind == NK::Call) {
+                    call(target, -1, false);
+                    emit(Op::LoadTrue, d);
+                } else {
+                    const std::uint16_t o = exprTemp(*target.a);
+                    if (target.optional)
+                        emitJump(Op::JNullish, o, stopped);
+                    if (target.computed) {
+                        chain_ = nullptr;
+                        const std::uint16_t k = exprAny(*target.b);
+                        emit(Op::DelElem, d, o, k);
+                    } else {
+                        emit(Op::DelProp, d, o, atom(target.text));
+                    }
+                }
+                chain_ = savedChain;
+                chainUsed_ = savedUsed;
+                jump(end);
+                bind(stopped);
+                emit(Op::LoadTrue, d);
+                bind(end);
+                fn_->top = dst >= 0 ? mark : std::uint16_t(d + 1);
+                return d;
+            }
             if (target.kind == NK::Member) {
                 const std::uint16_t o = exprTemp(*target.a);
                 if (target.computed) {
@@ -4319,7 +4350,7 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
     }
     chain_ = savedChain;
     const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : base;
-    if (!isNew && !n.optional && callee.kind == NK::Identifier && callee.text == u"eval" && resolve(String(u"eval")).kind == Ref::Global)
+    if (!isNew && !n.optional && callee.kind == NK::Identifier && callee.text == u"eval")
         emitEvalScope();
     if (superCall && thisBindsLate()) {
         const std::uint16_t at = fn_->top;

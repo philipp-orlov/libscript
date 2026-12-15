@@ -6204,6 +6204,26 @@ TEST(aDerivedConstructorDoesNotCatchTheErrorOfWhatItReturns)
     CHECK_EQ(ctx.eval("log.join()").toString(), std::string("a,b,1,2"));
 }
 
+TEST(deleteOfAnOptionalChainAndEvalThroughALocalName)
+{
+    // A chain that stops at a `?.` deletes nothing and gives true.
+    CHECK_EQ(run("var o = { a: { b: 1 }, n: null };"
+                 "[delete undefined?.x, delete null?.['x'], delete null?.(), delete o.n?.b.c, delete o?.a.b, 'b' in o.a, delete o.a?.['c']].join()"),
+             std::string("true,true,true,true,true,false,true"));
+    CHECK_EQ(run("'use strict'; var o = Object.freeze({ b: 1 }); var r; try { delete o?.b; r = 'no'; } catch (e) { r = e.name; } r"), std::string("TypeError"));
+    // A call of a local variable named `eval` is a direct eval when the variable holds the eval function.
+    script::Context::Options options;
+    options.runtimeCode = true;
+    script::Context context(options);
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    CHECK_EQ(js("function f(eval) { var q = 5; return eval('q'); } [f(eval), f(x => x + '!')].join()"), std::string("5,q!"));
+    // `Array.prototype.toString` calls the `join` the array has now.
+    CHECK_EQ(run("Array.prototype.join = function () { return 'mine'; }; Array.prototype.toString.call([1, 2])"), std::string("mine"));
+    // A source that the parser has no memory for is a RangeError that the program can catch.
+    CHECK_EQ(js("var s = '{}'; for (var i = 0; i < 22; i++) s += s; var r; try { eval(s); r = 'no'; } catch (e) { r = e.name; } r"),
+             std::string("RangeError"));
+}
+
 TEST(argumentsCalleeIteratorAndMappedAttributes)
 {
     // `callee` and `Symbol.iterator` are own properties; the prototype is `Object.prototype`.

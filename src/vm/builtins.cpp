@@ -5660,6 +5660,7 @@ void VM::installBuiltins()
     installTypedArrays(*this);
     installProxy(*this);
     installExtras(*this);
+    installScriptBuiltins(*this);
     installIteratorHelpers(*this);
     installAtomics(*this);
     returnMarker = toJSValue(newObject(static_cast<JSObject*>(nullptr)));

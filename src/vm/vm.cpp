@@ -36,6 +36,8 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
         v = JSValue::undefined();
     for (JSValue& v : scriptCallbacks)
         v = JSValue::undefined();
+    for (JSValue& v : scriptBuiltins)
+        v = JSValue::undefined();
     for (JSValue& v : recentParts)
         v = JSValue::undefined();
     // 2^23 ids, eight bytes each, reserved once so that the table never moves.

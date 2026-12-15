@@ -585,14 +585,145 @@ JSValue speciesConstructor(VM& vm, JSValue object, JSValue fallback)
     return vm.throwError(ErrorCode::TypeError, "object.constructor[Symbol.species] is not a constructor");
 }
 
+namespace {
+
+/// `Error.isError(value)`: whether the value is an error object, of this constructor or any other.
+NATIVE(errorIsError)
+{
+    UNUSED();
+    const JSValue v = arg(args, argc, 0);
+    return JSValue::boolean(isObject(v) && asObject(v)->cls() == ObjClass::Error);
+}
+
+/// The sum of doubles to the last bit, whatever their order: the running sum is kept as parts that do not overlap
+/// (Shewchuk), and a sum past the largest double as a count of 2^1024 beside them.
+struct ExactSum
+{
+    Vec<double> parts;
+    double overflow = 0;
+
+    static void twoSum(double x, double y, double* hi, double* lo)
+    {
+        *hi = x + y;
+        *lo = y - (*hi - x);
+    }
+    void add(double x)
+    {
+        std::size_t used = 0;
+        for (double y : parts) {
+            if (std::fabs(x) < std::fabs(y))
+                std::swap(x, y);
+            double hi, lo;
+            twoSum(x, y, &hi, &lo);
+            if (std::isinf(hi)) {
+                const double sign = hi > 0 ? 1 : -1;
+                overflow += sign;
+                x = (x - sign * 0x1p1023) - sign * 0x1p1023;
+                if (std::fabs(x) < std::fabs(y))
+                    std::swap(x, y);
+                twoSum(x, y, &hi, &lo);
+            }
+            if (lo != 0)
+                parts[used++] = lo;
+            x = hi;
+        }
+        parts.resize(used);
+        if (x != 0)
+            parts.push_back(x);
+    }
+    double result()
+    {
+        constexpr double kMax = 1.79769313486231570815e+308, kMaxUlp = 1.99584030953471981166e+292;
+        std::ptrdiff_t n = std::ptrdiff_t(parts.size()) - 1;
+        double hi = 0, lo = 0;
+        if (overflow != 0) {
+            const double next = n >= 0 ? parts[std::size_t(n)] : 0;
+            --n;
+            if (std::fabs(overflow) > 1 || (overflow > 0 && next > 0) || (overflow < 0 && next < 0))
+                return overflow > 0 ? HUGE_VAL : -HUGE_VAL;
+            // Half of the sum, which fits: 2^1023 with half the largest part.
+            twoSum(overflow * 0x1p1023, next / 2, &hi, &lo);
+            lo *= 2;
+            if (std::isinf(2 * hi)) {
+                // The one finite answer here is the largest double, when the parts below pull an exact tie back to it.
+                if (hi > 0)
+                    return hi == 0x1p1023 && lo == -(kMaxUlp / 2) && n >= 0 && parts[std::size_t(n)] < 0 ? kMax : HUGE_VAL;
+                return hi == -0x1p1023 && lo == kMaxUlp / 2 && n >= 0 && parts[std::size_t(n)] > 0 ? -kMax : -HUGE_VAL;
+            }
+            if (lo != 0) {
+                parts[std::size_t(++n)] = lo;
+                lo = 0;
+            }
+            hi *= 2;
+        }
+        while (n >= 0) {
+            const double x = hi, y = parts[std::size_t(n--)];
+            twoSum(x, y, &hi, &lo);
+            if (lo != 0)
+                break;
+        }
+        // A round-off of exactly half a unit in the last place: the part below says which way.
+        if (n >= 0 && ((lo < 0 && parts[std::size_t(n)] < 0) || (lo > 0 && parts[std::size_t(n)] > 0))) {
+            const double y = lo * 2, x = hi + y;
+            if (y == x - hi)
+                hi = x;
+        }
+        return hi;
+    }
+};
+
+/// `Math.sumPrecise(iterable)`: the sum of its numbers as if added without rounding, rounded once.
+NATIVE(mathSumPrecise)
+{
+    UNUSED();
+    const JSValue items = arg(args, argc, 0);
+    if (items.isNullish())
+        return typeError(vm, "Math.sumPrecise requires an iterable");
+    ExactSum sum;
+    bool allMinusZero = true, nan = false, plusInf = false, minusInf = false;
+    const bool ok = forEachIterated(vm, items, [&](JSValue v) {
+        if (!v.isNumber()) {
+            typeError(vm, "Math.sumPrecise: " + describe(vm, v) + " is not a number");
+            return Step::Fail;
+        }
+        const double d = v.asNumber();
+        if (d != d)
+            nan = true;
+        else if (std::isinf(d))
+            (d > 0 ? plusInf : minusInf) = true;
+        else if (!(d == 0 && std::signbit(d))) {
+            allMinusZero = false;
+            if (d != 0)
+                sum.add(d);
+        }
+        return Step::Continue;
+    });
+    if (!ok)
+        return JSValue::exception();
+    if (nan || (plusInf && minusInf))
+        return JSValue::boxNumber(std::numeric_limits<double>::quiet_NaN());
+    if (plusInf || minusInf)
+        return JSValue::boxNumber(plusInf ? HUGE_VAL : -HUGE_VAL);
+    return JSValue::boxNumber(allMinusZero ? -0.0 : sum.result());
+}
+
+}  // namespace
+
 void installExtras(VM& vm)
 {
     {
         Key k = vm.internKey(std::string_view("Math"));
         JSValue* slot = vm.global->findOwn(vm, k);
         detail::decRef(k);
-        if (slot && isObject(*slot))
+        if (slot && isObject(*slot)) {
             method(vm, asObject(*slot), "f16round", mathF16round, 1);
+            method(vm, asObject(*slot), "sumPrecise", mathSumPrecise, 1);
+        }
+        k = vm.internKey(std::string_view("Error"));
+        slot = vm.global->findOwn(vm, k);
+        detail::decRef(k);
+        if (slot && isObject(*slot))
+            method(vm, asObject(*slot), "isError", errorIsError, 1);
     }
     // GeneratorFunction, AsyncFunction and AsyncGeneratorFunction: not globals, but what such functions inherit from.
     {

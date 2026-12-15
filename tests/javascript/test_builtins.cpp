@@ -1429,3 +1429,25 @@ TEST(setOperations)
                  "  try { new Set().union(bad); } catch (x) { e.push(x.constructor.name); } e.join()"),
              std::string("TypeError,TypeError,RangeError,TypeError"));
 }
+
+TEST(errorIsErrorMathSumPreciseAndArrayFromAsync)
+{
+    CHECK_EQ(run("[Error.isError(new TypeError('x')), Error.isError({ message: 'x' }), Error.isError(Object.create(Error.prototype)),"
+                 " Error.isError(new (class E extends Error {})())].join()"),
+             std::string("true,false,false,true"));
+    // The sum as if nothing were rounded on the way.
+    CHECK_EQ(run("[Math.sumPrecise([1e20, 0.1, -1e20]), Math.sumPrecise([0.1, 0.2, 0.3]), Object.is(Math.sumPrecise([]), -0),"
+                 " Math.sumPrecise([1e308, 1e308, -1e308]), Math.sumPrecise([Infinity, -Infinity]), Math.sumPrecise([1, Infinity])].join()"),
+             std::string("0.1,0.6,true,1e+308,NaN,Infinity"));
+    CHECK_EQ(run("try { Math.sumPrecise([1, '2']); } catch (e) { e instanceof TypeError }"), std::string("true"));
+    js::Context ctx;
+    ctx.eval("var out = []; async function* gen() { yield 1; yield 2; }"
+             "Array.fromAsync(gen(), (x) => x * 2).then((v) => out.push('a' + v));"
+             "Array.fromAsync([Promise.resolve(3), 4]).then((v) => out.push('b' + v));"
+             "Array.fromAsync({ length: 2, 0: 'x', 1: Promise.resolve('y') }).then((v) => out.push('c' + v));"
+             "Array.fromAsync(null).catch((e) => out.push('d' + e.constructor.name));"
+             "Array.fromAsync([1], 5).catch((e) => out.push('e' + e.constructor.name));");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("out.sort().join() + String(Array.fromAsync)").toString(),
+             std::string("a2,4,b3,4,cx,y,dTypeError,eTypeError" "function fromAsync() { [native code] }"));
+}

@@ -964,6 +964,8 @@ struct VM : EngineRuntime
     /// before. `callbackElements`: the elements the native loops of those methods have done, up to where the
     /// JavaScript loops take over.
     JSValue scriptCallbacks[10];
+    /// The built-in functions written in JavaScript (builtins_script.cpp): made at the first use, undefined before.
+    JSValue scriptBuiltins[16];
     std::uint32_t callbackElements = 0;
     /// The frames `attachStack` described last (the limit, then the uid of the code and the place in it for each) and
     /// the text for them: an error made again in the same place takes that text, joined to its own first line.

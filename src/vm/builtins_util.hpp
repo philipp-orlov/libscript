@@ -367,6 +367,8 @@ void installTypedArrays(VM& vm);
 void installProxy(VM& vm);
 /// The URI functions, String's HTML methods and String.raw, groupBy.
 void installExtras(VM& vm);
+/// The built-in functions written in JavaScript (builtins_script.cpp).
+void installScriptBuiltins(VM& vm);
 /// The global Iterator and the iterator helpers.
 void installIteratorHelpers(VM& vm);
 void installAtomics(VM& vm);

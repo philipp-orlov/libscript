@@ -1706,6 +1706,10 @@ void VM::releaseRoots() noexcept
         release(v);
         v = JSValue::undefined();
     }
+    for (JSValue& v : scriptBuiltins) {
+        release(v);
+        v = JSValue::undefined();
+    }
     for (JSValue& v : recentParts) {
         release(v);
         v = JSValue::undefined();

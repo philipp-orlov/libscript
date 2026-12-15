@@ -76,7 +76,7 @@ through `Symbol.iterator`, and any object that implements it participates.
 | `BigInt` | literals `1n`, arithmetic of any size, `asIntN` `asUintN`; prototype: `toString(radix)` `toLocaleString` `valueOf` |
 | `ArrayBuffer`, `SharedArrayBuffer` | resizable, `transfer`, `slice`, `isView`, `detached` |
 | typed arrays | all twelve kinds with `Float16Array`; every `%TypedArray%.prototype` method; `Uint8Array.fromBase64` `fromHex` and `toBase64` `toHex` |
-| `DataView`, `Atomics` | every getter and setter; `Atomics` for one thread, so nothing ever waits |
+| `DataView`, `Atomics` | every getter and setter; every `Atomics` function with `waitAsync`: `wait` blocks the thread until `notify` wakes it from a context that shares the buffer's bytes |
 | `Proxy`, `Reflect` | every trap with its invariants, `Proxy.revocable`; every `Reflect` method |
 | `Iterator` | `from` `concat` `zip` `zipKeyed`; prototype: `map` `filter` `take` `drop` `flatMap` `reduce` `toArray` `forEach` `some` `every` `find` `includes` `join` `chunks` `windows` |
 | `console` | `log` `info` `debug` `trace` `warn` `error`, routed through the host print handler |
@@ -173,8 +173,9 @@ All of it is JavaScript text in the engine: `src/vm/temporal/temporal.js`
 These are not there:
 
 - Realms: `ShadowRealm`, and a second global object in one context.
-- Threads: `Atomics.wait` never waits and `Atomics.waitAsync` is absent,
-  because a context has one thread.
+- Threads in a program: a context has one thread. A host shares the bytes of a
+  `SharedArrayBuffer` between contexts (`Value::shareBytes`,
+  `Context::newSharedArrayBuffer`) and runs each on a thread of its own.
 - Proper tail calls.
 - Decorators.
 - The properties of strings in a regular expression, such as

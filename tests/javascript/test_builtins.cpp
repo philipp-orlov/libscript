@@ -1569,3 +1569,30 @@ TEST(atomicsNegativeOperandsAndFunctionHasInstance)
                  "[h.call(F, o), h.call({}, o), h.call(F.bind(null), o), F[Symbol.hasInstance](1), h.name, h.length, d.writable, d.configurable, 1 instanceof E, o instanceof F].join()"),
              std::string("true,false,true,false,[Symbol.hasInstance],1,false,false,true,true"));
 }
+
+TEST(intlOnTheSystemsIcu)
+{
+    // `Intl` is a data property of the global object, made at its first read. With no ICU on the system it is undefined
+    // and the locale methods give the plain text.
+    CHECK_EQ(run("const d = Object.getOwnPropertyDescriptor(globalThis, 'Intl'); [d.writable, d.enumerable, d.configurable, 'get' in d].join()"),
+             std::string("true,false,true,false"));
+    if (run("typeof Intl") != "object") {
+        CHECK_EQ(run("[(1234.5).toLocaleString(), 'a'.localeCompare('B')].join()"), std::string("1234.5,1"));
+        return;
+    }
+    CHECK_EQ(run("[new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(1234567.891).replace(/\\s/g, ' '),"
+                 " new Intl.DateTimeFormat('en-US', { dateStyle: 'full', timeZone: 'UTC' }).format(new Date(0)),"
+                 " new Intl.PluralRules('ru').select(3), new Intl.ListFormat('en').format(['a', 'b', 'c']),"
+                 " Intl.getCanonicalLocales('EN-us')[0], new Intl.Locale('zh-Hant-TW').script,"
+                 " [...new Intl.Segmenter('en', { granularity: 'word' }).segment('a b')].length].join('|')"),
+             std::string("1.234.567,89 \u20ac|Thursday, January 1, 1970|few|a, b, and c|en-US|Hant|3"));
+    // The locale methods of the built-ins go through it.
+    CHECK_EQ(run("[(1234.5).toLocaleString(), (1234.5).toLocaleString('de'), 1234567n.toLocaleString('en'), 'a'.localeCompare('B'),"
+                 " 'i'.toLocaleUpperCase('tr') === '\\u0130', new Date(0).toLocaleDateString('de', { timeZone: 'UTC' }),"
+                 " [1234.5, 2].toLocaleString('de')].join('|')"),
+             std::string("1,234.5|1.234,5|1,234,567|-1|true|1.1.1970|1.234,5,2"));
+    // The functions of Intl are the engine's: no source text, no frames in a stack.
+    CHECK_EQ(run("let stack = ''; try { new Intl.NumberFormat('x') } catch (e) { stack = e.stack; }"
+                 "[Intl.NumberFormat.toString(), stack.includes('<intl>')].join('|')"),
+             std::string("function NumberFormat() { [native code] }|false"));
+}

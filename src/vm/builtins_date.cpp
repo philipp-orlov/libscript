@@ -272,6 +272,15 @@ NATIVE(dateFormat)
     } else if (std::isnan(tv)) {
         return text(vm, "Invalid Date");
     }
+    if (which >= 5) {
+        // Intl's text, when the system has ICU: what a DateTimeFormat of the locales and options gives.
+        const char* const required = which == 5 ? "any" : which == 6 ? "date" : "time";
+        const Handle need = Handle::adopt(text(vm, required));
+        const Handle defaults = Handle::adopt(text(vm, which == 5 ? "all" : required));
+        const JSValue forIntl[] = {JSValue::boxNumber(tv), arg(args, argc, 0), arg(args, argc, 1), need.get(), defaults.get()};
+        if (JSValue out; intlCall(vm, "dateToLocaleString", forIntl, 5, &out))
+            return out;
+    }
     char buf[dc::kDateTextMax];
     const std::size_t n = dc::formatDate(tv, dc::DateForm(which), buf);
     if (which == 0 || which == 2) {

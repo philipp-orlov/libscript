@@ -5381,6 +5381,9 @@ CodeBlock* Compiler::functionHeader(const Node& n, const String& name, std::uint
         block->flags |= CodeBlock::kAsync;
     if (n.isAsync && n.isGenerator)
         block->flags |= CodeBlock::kAsyncGen;
+    // A function inside a function of the engine written in JavaScript is the engine's too.
+    if (fn_ && fn_->block && (fn_->block->flags & CodeBlock::kBuiltin))
+        block->flags |= CodeBlock::kBuiltin;
     if (nameKey)
         detail::decRef(nameKey);  // `newCodeBlock` took its own count
     block->flags |= extraFlags;
@@ -5600,6 +5603,7 @@ void Compiler::resume(const Node& n, CodeBlock* stub)
     for (;;) {
         // Into a block of its own: a function with a far jump is compiled again without fused jumps, from nothing.
         CodeBlock* made = functionHeader(n, String(), 0);
+        made->flags |= stub->flags & CodeBlock::kBuiltin;  // (the functions inside it take it from here)
         for (const UpvalDesc& d : stub->upvals)
             made->upvals.push_back(d);
         const bool savedFuse = noFuse_;

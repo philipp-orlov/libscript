@@ -594,6 +594,20 @@ int ordinaryOwnProperty(VM& vm, JSObject* o, Key key, PropDesc* out)
     out->hasEnumerable = out->hasConfigurable = true;
     out->enumerable = (d.attrs & attr::kEnumerable) != 0;
     out->configurable = (d.attrs & attr::kConfigurable) != 0;
+    if (d.accessor && d.getter.get() == vm.intlGetter && !vm.intlGetter.isUndefined() && o == vm.global) {
+        // The global `Intl` before its first read: a data property to the program. The getter makes it one.
+        const JSValue made = vm.call(vm.intlGetter, toJSValue(o), nullptr, 0);
+        if (made.isException())
+            return -1;
+        release(made);
+        OwnDesc now;
+        if (!ownDescriptor(vm, o, key, now) || now.accessor)
+            return 0;
+        out->hasValue = out->hasWritable = true;
+        out->writable = (now.attrs & attr::kWritable) != 0;
+        out->value = now.value;
+        return 1;
+    }
     if (d.accessor) {
         out->hasGet = out->hasSet = true;
         out->get = d.getter;
@@ -1019,9 +1033,16 @@ NATIVE(bigintToStringFn)
 /// BigInt.prototype.toLocaleString: the decimal text; a locale is not a radix.
 NATIVE(bigintToLocaleStringFn)
 {
-    (void)args;
-    (void)argc;
-    return bigintToStringFn(vm, self, nullptr, 0, data);
+    const JSValue text = bigintToStringFn(vm, self, nullptr, 0, data);
+    if (text.isException())
+        return text;
+    // Intl takes the number as its decimal text.
+    const Handle keep = Handle::adopt(text);
+    const JSValue forIntl[] = {text, arg(args, argc, 0), arg(args, argc, 1)};
+    if (JSValue out; intlCall(vm, "numberToLocaleString", forIntl, 3, &out))
+        return out;
+    retain(text);
+    return text;
 }
 
 NATIVE(bigintValueOfFn)
@@ -1109,26 +1130,38 @@ void installMore(VM& vm)
     method(vm, sp, "at", stringAt, 1);
     method(vm, sp, "codePointAt", stringCodePointAt, 1);
     method(vm, sp, "normalize", stringNormalize, 0);
-    method(vm, sp, "toLocaleLowerCase", [](VM& vm2, JSValue self, const JSValue*, std::uint32_t, void*) -> JSValue {
+    method(vm, sp, "toLocaleLowerCase", [](VM& vm2, JSValue self, const JSValue* args, std::uint32_t argc, void*) -> JSValue {
         if (self.isNullish())
             return typeError(vm2, "String.prototype.toLocaleLowerCase called on null or undefined");
         JSValue t = toStringValue(vm2, self);
         if (t.isException())
             return t;
         Handle keep = Handle::adopt(t);
+        // With a locale, Intl's rules for its language (Turkish, Lithuanian, ...); with none, the plain ones.
+        if (!arg(args, argc, 0).isUndefined()) {
+            const JSValue forIntl[] = {t, args[0], JSValue::boolean(false)};
+            if (JSValue out; intlCall(vm2, "toLocaleCase", forIntl, 3, &out))
+                return out;
+        }
         Key k = vm2.internKey(std::string_view("toLowerCase"));
         JSValue f = getProperty(vm2, t, k);
         detail::decRef(k);
         Handle fk = Handle::adopt(f);
         return vm2.call(f, t, nullptr, 0);
     }, 0);
-    method(vm, sp, "toLocaleUpperCase", [](VM& vm2, JSValue self, const JSValue*, std::uint32_t, void*) -> JSValue {
+    method(vm, sp, "toLocaleUpperCase", [](VM& vm2, JSValue self, const JSValue* args, std::uint32_t argc, void*) -> JSValue {
         if (self.isNullish())
             return typeError(vm2, "String.prototype.toLocaleUpperCase called on null or undefined");
         JSValue t = toStringValue(vm2, self);
         if (t.isException())
             return t;
         Handle keep = Handle::adopt(t);
+        // With a locale, Intl's rules for its language (Turkish, Lithuanian, ...); with none, the plain ones.
+        if (!arg(args, argc, 0).isUndefined()) {
+            const JSValue forIntl[] = {t, args[0], JSValue::boolean(true)};
+            if (JSValue out; intlCall(vm2, "toLocaleCase", forIntl, 3, &out))
+                return out;
+        }
         Key k = vm2.internKey(std::string_view("toUpperCase"));
         JSValue f = getProperty(vm2, t, k);
         detail::decRef(k);

@@ -195,7 +195,8 @@ machine: the vm core ([vm-core.md](vm-core.md) has its own list).
 | Missing | Why | What to do instead |
 |---|---|---|
 | **A module loader** | Module resolution is a host policy question, not an engine one. The engine compiles a module (`Context::compileModule`); the host finds the files and links them. | Link the modules in the host, as `tools/script_tool.cpp` does for the `libscript` tool (`--module`, `.mjs`). `examples/javascript/plugin.cpp` shows a registration-based host. |
-| **`Temporal`, `Intl`, locale-aware formatting** | Would pull in time zone and locale databases. | `toLocaleString` falls back to the plain form, and `localeCompare` compares code units. |
+| **`Temporal`** | Not yet. | -- |
+| **Locale data in the engine** | The engine carries none: `Intl` uses the ICU library of the system. | On a system with no ICU, `Intl` is `undefined`, `toLocaleString` gives the plain form, and `localeCompare` compares code units. |
 | **Immutable `ArrayBuffer` and similar proposals not yet in the language** | Not yet. | -- |
 | **Decorators, proper tail calls** | Not yet. | -- |
 | **Timers, file system, network, `process`** | Not the engine's job. | Expose exactly the host capabilities you intend to grant. The `libscript` tool has the few a JavaScript shell does: `print`, `read`, `load`, `setTimeout`. |
@@ -219,7 +220,7 @@ matcher polls the interrupt hook and charges its stack to `memoryLimit`, so a ho
   switch to a sparse representation: the vm core fills the gap with holes up to
   2^24 elements and throws an `OutOfMemory` error of the engine past that. Holes are real: `delete a[i]` makes one,
   and `in`, the keys and the methods that skip holes see it.
-- **`Date` has no `Intl`:** local time is the host's time zone, and the
+- **`Date`:** local time is the host's time zone. With no ICU on the system, the
   `toLocale...String` methods give en-US forms (`2/1/2022, 12:00:00 AM`).
   `Date.parse` reads the standard format, what `toString` and `toUTCString`
   write, and the common English shapes (`Feb 1, 2022 10:00`), not every

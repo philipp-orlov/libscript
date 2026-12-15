@@ -1710,6 +1710,10 @@ void VM::releaseRoots() noexcept
         release(v);
         v = JSValue::undefined();
     }
+    release(intl);
+    intl = JSValue::undefined();
+    release(intlGetter);
+    intlGetter = JSValue::undefined();
     for (JSValue& v : recentParts) {
         release(v);
         v = JSValue::undefined();

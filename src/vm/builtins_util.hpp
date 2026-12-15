@@ -376,6 +376,17 @@ void installDisposables(VM& vm);
 /// The global Iterator and the iterator helpers.
 void installIteratorHelpers(VM& vm);
 void installAtomics(VM& vm);
+/// The global `Intl`, made at its first read (builtins_intl.cpp).
+void installIntl(VM& vm);
+/// What intl.js exports, made at the first call: null when the system has no ICU, or the exception sentinel. Not counted.
+JSValue intlExports(VM& vm);
+/// Calls function `name` of intl.js: `*out` is its result (or the exception sentinel). False, with nothing done, when
+/// the system has no ICU.
+#if SCRIPT_INTL
+bool intlCall(VM& vm, const char* name, const JSValue* args, std::uint32_t argc, JSValue* out);
+#else
+inline bool intlCall(VM&, const char*, const JSValue*, std::uint32_t, JSValue*) { return false; }
+#endif
 /// The trap `name` of a proxy's handler: a function, undefined for none, or the exception sentinel.
 JSValue proxyTrap(VM& vm, ProxyState* ps, const char* name);
 /// A property descriptor, with the fields it names marked.

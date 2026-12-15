@@ -781,6 +781,7 @@ NATIVE(arrayToLocaleString)
     if (!thisAndLength(vm, self, &o, &len))
         return JSValue::exception();
     Name toLocale(vm, "toLocaleString");
+    const JSValue forElement[] = {arg(args, argc, 0), arg(args, argc, 1)};
     String out;
     for (double k = 0; k < len; ++k) {
         if (k > 0)
@@ -795,7 +796,7 @@ NATIVE(arrayToLocaleString)
             return f.get();
         if (!isFunction(f.get()))
             return typeError(vm, describe(vm, f.get()) + " is not a function");
-        JSValue r = vm.call(f.get(), e.get(), nullptr, 0);
+        JSValue r = vm.call(f.get(), e.get(), forElement, 2);  // (ECMA-402: the locales and the options)
         if (r.isException())
             return r;
         Handle text = Handle::adopt(toStringValue(vm, r));

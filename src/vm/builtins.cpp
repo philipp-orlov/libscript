@@ -1257,7 +1257,8 @@ NATIVE(functionToString)
             name = toUtf8(static_cast<StringCell*>(r->fnName)->text());
         return str(vm, "function " + name + "() { [native code] }");
     }
-    if (f->code->source && f->code->srcEnd > f->code->srcStart && f->code->srcEnd <= f->code->source->size()) {
+    if (!(f->code->flags & CodeBlock::kBuiltin) && f->code->source && f->code->srcEnd > f->code->srcStart &&
+        f->code->srcEnd <= f->code->source->size()) {
         // Its text, decoded once.
         if (f->code->sourceText.isUndefined()) {
             const JSValue text = str(vm, std::string_view(*f->code->source).substr(f->code->srcStart, f->code->srcEnd - f->code->srcStart));
@@ -3209,9 +3210,11 @@ NATIVE(stringLocaleCompare)
     JSValue t = toStringValue(vm, arg(args, argc, 0));
     if (t.isException())
         return t;
-    const int c = compareStrings(s.get(), t);
-    release(t);
-    return JSValue::int32(c);
+    const Handle that = Handle::adopt(t);
+    const JSValue forIntl[] = {s.get(), t, arg(args, argc, 1), arg(args, argc, 2)};
+    if (JSValue out; intlCall(vm, "localeCompare", forIntl, 4, &out))
+        return out;
+    return JSValue::int32(compareStrings(s.get(), t));
 }
 
 NATIVE(stringToString)
@@ -3299,6 +3302,9 @@ NATIVE(numberToLocaleString)
     self = unwrapped(self, ObjClass::Number);
     if (!self.isNumber())
         return typeError(vm, "Number.prototype.toLocaleString requires that 'this' be a Number");
+    const JSValue forIntl[] = {self, arg(args, argc, 0), arg(args, argc, 1)};
+    if (JSValue out; intlCall(vm, "numberToLocaleString", forIntl, 3, &out))
+        return out;
     return toStringValue(vm, self);
 }
 
@@ -5964,6 +5970,9 @@ void VM::installBuiltins()
     installDisposables(*this);
     installIteratorHelpers(*this);
     installAtomics(*this);
+#if SCRIPT_INTL
+    installIntl(*this);
+#endif
     returnMarker = toJSValue(newObject(static_cast<JSObject*>(nullptr)));
 }
 

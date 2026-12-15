@@ -115,13 +115,34 @@ through `Symbol.iterator`, and any object that implements it participates.
 - **A `void` host function returns `undefined`,** and a missing argument to a
   host function reads as `undefined`.
 
+## Intl
+
+`Intl` (ECMA-402) uses the ICU library of the system. The engine does not
+link ICU and carries no locale data. It loads ICU (version 68 or later) at
+the first read of `Intl` or the first call of a locale method:
+`libicuuc` and `libicui18n` on Linux, `libicucore` on macOS, `icu.dll` on
+Windows.
+
+- These are there: `Collator`, `DateTimeFormat`, `DisplayNames`,
+  `DurationFormat`, `ListFormat`, `Locale`, `NumberFormat`, `PluralRules`,
+  `RelativeTimeFormat`, `Segmenter`, `getCanonicalLocales` and
+  `supportedValuesOf`.
+- The locale methods use it: `toLocaleString` of `Number`, `BigInt`, `Date`,
+  `Array` and the typed arrays, `toLocaleDateString`, `toLocaleTimeString`,
+  `localeCompare`, `toLocaleUpperCase` and `toLocaleLowerCase`.
+- The default locale is `en-US`.
+- On a system with no ICU, `Intl` is `undefined`. The locale methods then
+  give the plain form, and `localeCompare` compares code units.
+- The CMake option `SCRIPT_INTL=OFF` builds the engine without `Intl`.
+
+The natives are in `src/vm/intl/natives.cpp`. The rest is JavaScript text in
+the engine, `src/vm/intl/intl.js`.
+
 ## What is not there yet
 
 These are not there:
 
-- `Temporal` and `Intl`. Both need time-zone and locale data that the engine
-  does not carry. `toLocaleString` and `localeCompare` give the plain form:
-  `localeCompare` compares code units and has no collation.
+- `Temporal`.
 - Realms: `ShadowRealm`, and a second global object in one context.
 - Threads: `Atomics.wait` never waits and `Atomics.waitAsync` is absent,
   because a context has one thread.

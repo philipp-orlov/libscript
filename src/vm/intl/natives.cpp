@@ -11,7 +11,8 @@
 //   likely(tag, maximize) -> the tag with likely subtags added or removed; locales(collator) -> the tags ICU has
 //     data for
 //   keywordValues(key, tag, common) -> the values of "ca" or "co" in the locale's order (only the common ones); numberingSystem(tag) -> its default;
-//     hourCycle(tag) -> "h11".."h24"; weekInfo(tag) -> [firstDay, minimalDays, weekend days...]; rtl(tag) -> bool;
+//     hourCycle(tag) -> "h11".."h24"; weekInfo(tag) -> [firstDay, minimalDays, weekend days...];
+//     scriptDirection(script) -> "rtl", "ltr" or undefined;
 //     regionZones(region) -> the zones of a region; supportedValues(key) -> every value ICU has for an Intl key
 //   zone(name) -> the zone's ID in ICU's letter case, or undefined; canonicalZone(id); hostZone(); ianaZone(id) -> the
 //     IANA name (ICU 74 and later)
@@ -809,10 +810,15 @@ Value intlNatives(script::Context& context)
         ICU(ucal_close)(cal);
         return out;
     }, 1);
-    def(context, n, "rtl", [](CallInfo& ci) -> Value {
-        const std::string id = localeId(argText(ci, 0));
-        UErrorCode st = U_ZERO_ERROR;
-        return Value(ICU(uloc_getCharacterOrientation)(id.c_str(), &st) == 1);  // ULOC_LAYOUT_RTL
+    def(context, n, "scriptDirection", [](CallInfo& ci) -> Value {
+        script::Context& ctx = ci.context();
+        const int code = ICU(u_getPropertyValueEnum)(UCHAR_SCRIPT, argText(ci, 0).c_str());
+        // A script that Unicode does not encode has no direction in CLDR. Braille and the codes that are no script
+        // (Zyyy, Zinh, Zzzz) have an unknown one.
+        if (code < 0 || ICU(uscript_getUsage)(code) == USCRIPT_USAGE_NOT_ENCODED || code == USCRIPT_COMMON || code == USCRIPT_INHERITED
+            || code == USCRIPT_BRAILLE || code == USCRIPT_UNKNOWN)
+            return Value::undefined();
+        return ctx.str(ICU(uscript_isRightToLeft)(code) ? "rtl" : "ltr");
     }, 1);
     def(context, n, "regionZones", [](CallInfo& ci) -> Value {
         script::Context& ctx = ci.context();
@@ -836,7 +842,16 @@ Value intlNatives(script::Context& context)
             for (const auto& v : strings(ICU(ucol_getKeywordValues)("collation", &st)))
                 out.push_back(bcpType("co", v));
         } else if (key == "currency") {
-            out = strings(ICU(ucurr_openISOCurrencies)(UCURR_ALL, &st));
+            // ICU can list a currency that its data has no name for (LSM in ICU 74). DisplayNames does not know it.
+            for (const auto& v : strings(ICU(ucurr_openISOCurrencies)(UCURR_ALL, &st))) {
+                const std::u16string code = toU16(v);
+                UErrorCode s2 = U_ZERO_ERROR;
+                UBool choice = 0;
+                std::int32_t length = 0;
+                const UChar* name = ICU(ucurr_getName)(p16(code), "en", UCURR_LONG_NAME, &choice, &length, &s2);
+                if (name && !failed(s2) && s2 != U_USING_DEFAULT_WARNING)
+                    out.push_back(v);
+            }
         } else if (key == "numberingSystem") {
             for (const auto& v : strings(ICU(unumsys_openAvailableNames)(&st))) {
                 UErrorCode s2 = U_ZERO_ERROR;

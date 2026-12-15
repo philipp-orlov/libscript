@@ -2021,7 +2021,7 @@ methods(Locale.prototype, {
     },
     getHourCycles() {
         const hc = localeKeyword(this, 'hc', 'getHourCycles');
-        return hc !== undefined ? [hc] : [N.hourCycle(localeOf(this, 'getHourCycles'))];
+        return hc !== undefined ? [hc] : [N.hourCycle(regionalTag(localeOf(this, 'getHourCycles')))];
     },
     getNumberingSystems() {
         const nu = localeKeyword(this, 'nu', 'getNumberingSystems');
@@ -2033,7 +2033,10 @@ methods(Locale.prototype, {
         return N.regionZones(region).sort();
     },
     getTextInfo() {
-        return { direction: N.rtl(localeOf(this, 'getTextInfo')) ? 'rtl' : 'ltr' };
+        const tag = localeOf(this, 'getTextInfo');
+        let script = languageIdOf(tag).script;
+        if (script === undefined) script = languageIdOf(likelySubtags(tag, true)).script;
+        return { direction: script === undefined ? undefined : N.scriptDirection(script) };
     },
     getWeekInfo() {
         const info = N.weekInfo(regionalTag(localeOf(this, 'getWeekInfo')));

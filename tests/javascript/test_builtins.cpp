@@ -1656,6 +1656,23 @@ TEST(intlCanonicalLanguageTags)
              std::string("sl-biske-rozaj-u-ca-gregory-nu-latn"));
 }
 
+TEST(intlLocaleInfoByScriptAndRegion)
+{
+    if (run("typeof Intl") != "object")
+        return;
+    // The direction is that of the script, the tag's or the likely one. A script with no known direction gives undefined.
+    CHECK_EQ(run("['en', 'ar', 'pa-PK', 'abcdefgh', 'abcdefgh-Arab', 'ar-Latn', 'und-Zyyy', 'en-Brai', 'en-Qaaq']"
+                 ".map(t => String(new Intl.Locale(t).getTextInfo().direction)).join()"),
+             std::string("ltr,rtl,rtl,undefined,rtl,ltr,undefined,undefined,undefined"));
+    // The hour cycles are those of the region: the -u-rg- key, then the region subtag, then the -u-sd- key.
+    CHECK_EQ(run("['en-US-u-sd-gbeng-rg-gbzzzz', 'en-US-u-sd-gbeng', 'en-u-sd-gbeng', 'en'].map(t => new Intl.Locale(t).getHourCycles()[0]).join()"),
+             std::string("h23,h12,h23,h12"));
+    // Each currency that Intl lists has a name.
+    CHECK_EQ(run("const names = new Intl.DisplayNames('en', { type: 'currency', fallback: 'none' });"
+                 "Intl.supportedValuesOf('currency').filter(c => names.of(c) === undefined).length"),
+             std::string("0"));
+}
+
 TEST(immutableArrayBuffer)
 {
     // The bytes move to a buffer that nothing changes: every store is refused, every read works.

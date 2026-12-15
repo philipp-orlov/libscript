@@ -79,6 +79,8 @@ enum : int {
     UDISPCTX_LENGTH_FULL = 2 << 8, UDISPCTX_LENGTH_SHORT = (2 << 8) + 1, UDISPCTX_NO_SUBSTITUTE = (3 << 8) + 1,
     UCURR_SYMBOL_NAME = 0, UCURR_LONG_NAME = 1, UCURR_NARROW_SYMBOL_NAME = 2,
     UCURR_ALL = 0x7fffffff, UCURR_USAGE_STANDARD = 0,
+    UCHAR_SCRIPT = 0x100A, USCRIPT_COMMON = 0, USCRIPT_INHERITED = 1, USCRIPT_BRAILLE = 46, USCRIPT_UNKNOWN = 103,
+    USCRIPT_USAGE_NOT_ENCODED = 0,
 };
 
 // Each function as X(return type, name, parameters).
@@ -91,7 +93,9 @@ enum : int {
     X(std::int32_t, uloc_minimizeSubtags, (const char*, char*, std::int32_t, UErrorCode*)) \
     X(std::int32_t, uloc_countAvailable, ()) \
     X(const char*, uloc_getAvailable, (std::int32_t)) \
-    X(int, uloc_getCharacterOrientation, (const char*, UErrorCode*)) \
+    X(int, u_getPropertyValueEnum, (int, const char*)) \
+    X(int, uscript_getUsage, (int)) \
+    X(UBool, uscript_isRightToLeft, (int)) \
     X(const char*, uloc_toLegacyType, (const char*, const char*)) \
     X(const char*, uloc_toUnicodeLocaleType, (const char*, const char*)) \
     X(const char*, uenum_next, (UEnumeration*, std::int32_t*, UErrorCode*)) \

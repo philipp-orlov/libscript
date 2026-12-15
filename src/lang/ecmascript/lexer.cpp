@@ -15,6 +15,7 @@
 #include "base/utf16.hpp"
 #include "script/internal/ecmascript/lexer.hpp"
 #include "script/internal/ecmascript/numconv.hpp"
+#include "script/internal/ecmascript/unicode.hpp"
 
 namespace script {
 namespace internal {
@@ -29,6 +30,53 @@ bool isIdStart(unsigned char c) noexcept
 bool isIdPart(unsigned char c) noexcept
 {
     return isIdStart(c) || (c >= '0' && c <= '9');
+}
+
+/// Whether a code point past ASCII may be in a name: ID_Start for the first character, ID_Continue, ZWNJ or ZWJ after it.
+bool isIdCodePoint(std::uint32_t cp, bool first)
+{
+    if (first)
+        return unicode::isIdStart(char32_t(cp));
+    return unicode::isIdContinue(char32_t(cp)) || cp == 0x200C || cp == 0x200D;
+}
+
+/// The length in bytes of the UTF-8 sequence at `i` when its code point may be in a name, and 0 when it may not (a
+/// space, a symbol, or bytes that are not UTF-8).
+std::size_t idSequenceAt(std::string_view src, std::size_t i, bool first)
+{
+    const auto a = static_cast<unsigned char>(src[i]);
+    const std::size_t n = a >= 0xF0 ? 4 : a >= 0xE0 ? 3 : a >= 0xC0 ? 2 : 0;
+    if (!n || i + n > src.size())
+        return 0;
+    std::uint32_t cp = a & (0xFFu >> (n + 1));
+    for (std::size_t k = 1; k < n; ++k) {
+        const auto b = static_cast<unsigned char>(src[i + k]);
+        if ((b & 0xC0) != 0x80)
+            return 0;
+        cp = (cp << 6) | (b & 0x3Fu);
+    }
+    return isIdCodePoint(cp, first) ? n : 0;
+}
+
+/// The end of the run of name characters that starts at `i`. `first` says whether the run begins the name.
+std::size_t idRunEnd(std::string_view src, std::size_t i, bool first, bool& ascii)
+{
+    while (i < src.size()) {
+        const auto c = static_cast<unsigned char>(src[i]);
+        if (c < 0x80) {
+            if (!isIdPart(c))
+                break;
+            ++i;
+        } else {
+            const std::size_t n = idSequenceAt(src, i, first);
+            if (!n)
+                break;
+            ascii = false;
+            i += n;
+        }
+        first = false;
+    }
+    return i;
 }
 
 /// Whether a `/` at `at` in a substitution starting at `start` begins a literal: it does after an operator or an opening
@@ -649,20 +697,9 @@ void Lexer::readNumber(Token& t)
         t.type = Tok::BigIntLit;
         t.text = fromUtf8(text);
     }
-    if (isIdStart(static_cast<unsigned char>(peek()))) {
-        // A byte past ASCII may begin a space (no-break space, line separator, ...) rather than a name: look, then go back.
-        bool spaceNext = false;
-        if (static_cast<unsigned char>(peek()) >= 0x80) {
-            const auto savedPos = pos_;
-            const auto savedLine = line_;
-            bool newline = false;
-            spaceNext = unicodeSpace(newline);
-            pos_ = savedPos;
-            line_ = savedLine;
-        }
-        if (!spaceNext)
-            fail("identifier immediately after a number");
-    }
+    // A byte past ASCII begins a name only when its code point may: a no-break space or a line separator does not.
+    if (static_cast<unsigned char>(peek()) >= 0x80 ? idSequenceAt(src_, pos_, true) != 0 : isIdStart(static_cast<unsigned char>(peek())))
+        fail("identifier immediately after a number");
 }
 
 void Lexer::readIdentifier(Token& t)
@@ -670,10 +707,7 @@ void Lexer::readIdentifier(Token& t)
     t.line = line_;
     const std::size_t start = pos_;
     bool ascii = true;
-    while (pos_ < src_.size() && isIdPart(static_cast<unsigned char>(src_[pos_]))) {
-        ascii = ascii && static_cast<unsigned char>(src_[pos_]) < 0x80;
-        ++pos_;
-    }
+    pos_ = idRunEnd(src_, pos_, true, ascii);
     // Nearly every name is ASCII, each byte a character as it is.
     if (ascii)
         t.text.assign(src_.begin() + std::ptrdiff_t(start), src_.begin() + std::ptrdiff_t(pos_));
@@ -707,15 +741,14 @@ void Lexer::readIdentifier(Token& t)
                 code = code * 16 + std::uint32_t(d);
             }
         }
-        const bool fits = code >= 0x80 ? !(code >= base::kFirstSurrogate && code <= base::kLastSurrogate)
+        const bool fits = code >= 0x80 ? isIdCodePoint(code, t.text.empty())
                           : t.text.empty() ? isIdStart(static_cast<unsigned char>(code)) : isIdPart(static_cast<unsigned char>(code));
-        if (!fits || code == 0x2028 || code == 0x2029)
+        if (!fits)
             fail("that escape does not name a letter of a name");
         base::appendCodePointUtf16(t.text, code);
         escaped = true;
         const std::size_t more = pos_;
-        while (pos_ < src_.size() && isIdPart(static_cast<unsigned char>(src_[pos_])))
-            ++pos_;
+        pos_ = idRunEnd(src_, pos_, false, ascii);
         t.text += fromUtf8(src_.substr(more, pos_ - more));
     }
     t.type = keywordOf(t.text);
@@ -789,7 +822,7 @@ void Lexer::readToken(Token& t, bool regexAllowed)
         return;
 
     const char c = src_[pos_];
-    if (isIdStart(static_cast<unsigned char>(c)) || c == '\\')
+    if (static_cast<unsigned char>(c) >= 0x80 ? idSequenceAt(src_, pos_, true) != 0 : isIdStart(static_cast<unsigned char>(c)) || c == '\\')
         return readIdentifier(t);
     if (isDigit(c) || (c == '.' && isDigit(peek(1))))
         return readNumber(t);
@@ -828,8 +861,8 @@ void Lexer::readToken(Token& t, bool regexAllowed)
                 inClass = false;
             else if (e == '/' && !inClass) {
                 ++pos_;
-                while (pos_ < src_.size() && isIdPart(static_cast<unsigned char>(src_[pos_])))
-                    ++pos_;
+                bool ascii = true;
+                pos_ = idRunEnd(src_, pos_, false, ascii);
                 ok = true;
                 break;
             }

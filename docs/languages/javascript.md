@@ -57,7 +57,7 @@ through `Symbol.iterator`, and any object that implements it participates.
 | Global | Members |
 |---|---|
 | `Object` | `keys` `values` `entries` `fromEntries` `assign` `create` `freeze` `isFrozen` `preventExtensions` `is` `defineProperty` `getOwnPropertyDescriptor` `getOwnPropertyNames` `getPrototypeOf` `setPrototypeOf`; prototype: `hasOwnProperty` `isPrototypeOf` `propertyIsEnumerable` `toString` `valueOf` |
-| `Function` | `new Function(...)` when the host allows it; prototype: `call` `apply` `bind` `toString` |
+| `Function` | `new Function(...)` when the host allows it; prototype: `call` `apply` `bind` `toString` `[Symbol.hasInstance]` |
 | `Array` | `isArray` `from` `fromAsync` `of`; prototype: `push` `pop` `shift` `unshift` `splice` `slice` `concat` `join` `reverse` `fill` `sort` `at` `indexOf` `lastIndexOf` `includes` `find` `findIndex` `forEach` `map` `filter` `some` `every` `reduce` `reduceRight` `flat` `flatMap` `keys` `values` `entries` `toString` |
 | `String` | `fromCharCode` `fromCodePoint`; prototype: `charAt` `charCodeAt` `codePointAt` `at` `concat` `indexOf` `lastIndexOf` `includes` `startsWith` `endsWith` `slice` `substring` `substr` `toUpperCase` `toLowerCase` `trim` `trimStart` `trimEnd` `repeat` `padStart` `padEnd` `split` `replace` `replaceAll` `localeCompare` `normalize` `toString` `valueOf` |
 | `Number` | `MAX_SAFE_INTEGER` `MIN_SAFE_INTEGER` `MAX_VALUE` `MIN_VALUE` `EPSILON` `POSITIVE_INFINITY` `NEGATIVE_INFINITY` `NaN` `isInteger` `isSafeInteger` `isFinite` `isNaN` `parseInt` `parseFloat`; prototype: `toString(radix)` `toFixed` `toPrecision` `toExponential` `valueOf` |
@@ -131,6 +131,7 @@ These are not there:
   `\p{RGI_Emoji}`. Every other part of `\p{...}` and of the `v` flag is there.
 - Sparse arrays. See "Arrays are dense, with holes" above.
 - `import defer` and source phase imports.
+- An immutable `ArrayBuffer` (`transferToImmutable`, `sliceToImmutable`).
 
 Modules are there. The engine compiles a module (`Context::compileModule`)
 and its host links it: the host finds the files, and gives `import()` and

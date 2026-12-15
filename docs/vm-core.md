@@ -715,8 +715,9 @@ drives; a generator's `return(v)` throws a marker that `finally` blocks see and 
 
 ## test262
 
-`tools/run_test262.py`: 38,718 of 48,795 pass on x86-64. What fails is mostly `$262.createRealm` and `$262.agent`
-(cross-realm and threads), Intl-adjacent Unicode property tables and a few features the shared front end does not parse.
+`tools/run_test262.py`: 42,967 of 48,974 pass on arm64 (test262 at `e4a5a93b`). Of the 6,007 that fail, 4,636 are
+`Temporal`. The others are mostly `$262.createRealm` and `$262.agent` (cross-realm and threads), `import defer` and
+source phase imports, the immutable `ArrayBuffer`, and the properties of strings in a regular expression.
 The retired dynamic engine passed 91 tests that the vm core fails, a long tail of single tests.
 
 ## Speed against JavaScriptCore

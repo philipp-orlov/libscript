@@ -1733,3 +1733,36 @@ TEST(temporalOnTheIsoCalendar)
                  " Temporal.ZonedDateTime.from('2020-01-01T00:00[Europe/Berlin]').until('2021-03-28T03:00[Europe/Berlin]', { largestUnit: 'year' })].join('|')"),
              std::string("2020-03-08T03:30:00-07:00[America/Los_Angeles]|23|2020-11-01T09:00:00Z|-07:00|-08:00|true|P1Y2M27DT2H"));
 }
+
+TEST(proxiesBoundFunctionsAndDates)
+{
+    // A revoke function revokes a proxy of a function too. A bound function passes on a new target that is not itself.
+    // The `length` and the characters of a String object cannot be redefined. A bound function's `length` can be past
+    // an int32. A native function whose name is no identifier prints it as a computed name. setFullYear of an invalid
+    // date starts from +0, not from its local time. Date arithmetic rounds each step (no fused multiply-add).
+    CHECK_EQ(run(
+             "var r = [];"
+             "function name(f) { try { f(); return 'none'; } catch (e) { return e.name; } }"
+             "var p = Proxy.revocable(function () { return 5; }, {});"
+             "r.push(p.proxy()); p.revoke();"
+             "r.push(name(() => p.proxy()), name(() => new p.proxy()));"
+             "var h = Proxy.revocable(function () {}, { get() { h.revoke(); } });"
+             "r.push(name(() => new h.proxy()));"
+             "class Foo { constructor(a, b) { this.sum = a + b; } }"
+             "class Bar extends Foo {}"
+             "var bound = Foo.bind(null, 1), viaProxy = new Proxy(new Proxy(bound, {}), { construct: undefined });"
+             "var bar = Reflect.construct(viaProxy, [3], Bar);"
+             "r.push(bar instanceof Bar, bar.sum, new bound(2) instanceof Foo, Reflect.construct(bound, [1], Bar) instanceof Bar);"
+             "var s = new String('str'), sp = new Proxy(new Proxy(s, {}), {});"
+             "r.push(Reflect.defineProperty(s, '0', { value: 'x' }), Reflect.defineProperty(s, '0', { value: 's' }), Reflect.defineProperty(s, 'length', { value: 5 }), s.length);"
+             "r.push(Reflect.defineProperty(sp, '4', { value: 4 }), s[4], name(() => Object.defineProperty(sp, '0', { value: 'x' })));"
+             "function f() {}"
+             "Object.defineProperty(f, 'length', { value: 2147483648 }); r.push(f.bind().length);"
+             "Object.defineProperty(f, 'length', { value: Infinity }); r.push(f.bind(0, 0).length);"
+             "Object.defineProperty(f, 'length', { value: -Infinity }); r.push(f.bind().length);"
+             "r.push(String(Object.getOwnPropertyDescriptor(RegExp, '$&').get), String(Math.max), String([][Symbol.iterator]));"
+             "r.push(new Date(NaN).setFullYear(2016) === new Date(2016, 0).getTime(), new Date(NaN).setFullYear(2016, 6, 7) === new Date(2016, 6, 7).getTime());"
+             "r.push(Date.UTC(1970, 0, 1, 80063993375, 29, 1, -288230376151711740), Date.UTC(1970, 0, 213503982336, 0, 0, 0, -18446744073709552000));"
+             "r.join('|')"),
+             std::string("5|TypeError|TypeError|TypeError|true|4|true|true|false|true|false|3|true|4|TypeError|2147483648|Infinity|0|function get [\"$&\"]() { [native code] }|function max() { [native code] }|function values() { [native code] }|true|true|29312|34447360"));
+}

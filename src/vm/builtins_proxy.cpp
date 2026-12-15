@@ -109,14 +109,15 @@ NATIVE(proxyCtor)
 NATIVE(proxyRevoke)
 {
     UNUSED();
+    // (The proxy is kept as `boundThis`: a native with a function as `boundTarget` is a bound function to a call.)
     Rare& r = *static_cast<JSFunction*>(data)->rare();
-    if (isObject(r.boundTarget)) {
-        if (ProxyState* ps = proxyOf(asObject(r.boundTarget))) {
+    if (isObject(r.boundThis)) {
+        if (ProxyState* ps = proxyOf(asObject(r.boundThis))) {
             release(ps->handler);
             ps->handler = JSValue::null();
         }
-        release(r.boundTarget);
-        r.boundTarget = JSValue::undefined();
+        release(r.boundThis);
+        r.boundThis = JSValue::undefined();
     }
     return JSValue::undefined();
 }
@@ -132,7 +133,7 @@ NATIVE(proxyRevocable)
     Handle revokeKeep = Handle::adopt(toJSValue(revoke));
     revoke->rareOf(vm).nativeData = revoke;
     retain(proxy);
-    revoke->rareOf(vm).boundTarget = proxy;
+    revoke->rareOf(vm).boundThis = proxy;
     JSObject* result = vm.newObject(vm.protos.object);
     Handle resultKeep = Handle::adopt(toJSValue(result));
     Key pk = vm.internKey(std::string_view("proxy")), rk = vm.internKey(std::string_view("revoke"));

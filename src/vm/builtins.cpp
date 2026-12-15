@@ -794,6 +794,19 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
     }
     const bool exotic = o->cls() == ObjClass::String && (indexKey || key == vm.atoms.length);
     if (exotic) {
+        const JSValue text = unwrapped(toJSValue(o), ObjClass::String);
+        if (isString(text) && (!indexKey || index < asString(text)->length)) {
+            // The `length` and the characters of the String cannot change: a descriptor that agrees with them does nothing.
+            bool same = !desc.hasValue;
+            if (desc.hasValue && indexKey)
+                same = isString(vv) && asString(vv)->text() == asString(text)->text().substr(index, 1);
+            else if (desc.hasValue)
+                same = vv.isNumber() && vv.asNumber() == double(asString(text)->length);
+            if (desc.isAccessor() || (desc.hasConfigurable && desc.configurable) || (desc.hasEnumerable && desc.enumerable != indexKey) ||
+                (desc.hasWritable && desc.writable) || !same)
+                return reject();
+            return JSValue::undefined();
+        }
         std::uint8_t existing = attr::kDefault;
         bool exists = false;
         if (hasElems(o)) {
@@ -1331,9 +1344,11 @@ NATIVE(boundCall)
     auto* me = static_cast<JSFunction*>(data);
     Rare* r = me->rare();
     const std::uint32_t k = r->boundArgs ? r->boundArgs->length : 0;
+    // (A new target that is this function stands for what it is bound to; any other one is passed on.)
+    const JSValue target = vm.newTarget.bits == toJSValue(me).bits ? JSValue::undefined() : vm.newTarget;
     if (k == 0) {
         if (!vm.newTarget.isUndefined())
-            return vm.construct(r->boundTarget, args, argc);
+            return vm.construct(r->boundTarget, args, argc, target);
         return vm.call(r->boundTarget, r->boundThis, args, argc);
     }
     // The bound arguments, then the call's: on the C++ stack up to 16 (no allocation), in a `Vec` past that.
@@ -1348,7 +1363,7 @@ NATIVE(boundCall)
     std::copy(r->boundArgs->vals(), r->boundArgs->vals() + k, all);
     std::copy(args, args + argc, all + k);
     if (!vm.newTarget.isUndefined())
-        return vm.construct(r->boundTarget, all, n);
+        return vm.construct(r->boundTarget, all, n, target);
     return vm.call(r->boundTarget, r->boundThis, all, n);
 }
 
@@ -1390,6 +1405,7 @@ NATIVE(functionBind)
     Key nameKey = vm.internKey(StringView(fromUtf8(name)));
     const std::uint32_t bound = argc > 1 ? argc - 1 : 0;
     std::uint32_t length = 0;
+    double longLength = 0;  // a length past what an int32 holds (or infinite): written as a number once the function is made
     // Only an own `length` counts; what the target inherits does not.
     PropDesc ownLength;
     const int hasLength = objGetOwnProperty(vm, asObject(self), vm.atoms.length, &ownLength);
@@ -1407,12 +1423,18 @@ NATIVE(functionBind)
             const double raw = len.asNumber();
             const double d = std::isinf(raw) ? raw : (raw != raw ? 0 : std::trunc(raw)) - bound;
             length = d > 0 ? (d > 4294967295.0 ? 4294967295u : std::uint32_t(d)) : 0;
+            if (d > 2147483647.0)
+                longLength = d;
         }
         release(len);
     }
     JSFunction* f = vm.newNativeFunction(vm.protos.function, boundCall, nullptr, nameKey, length);
     detail::decRef(nameKey);
     Handle keep = Handle::adopt(toJSValue(f));
+    if (longLength > 0) {
+        f->materialize(vm);
+        f->putOwn(vm, vm.atoms.length, JSValue::boxNumber(longLength), attr::kConfigurable);
+    }
     Rare* r = f->rare();
     r->nativeData = f;
     retain(self);

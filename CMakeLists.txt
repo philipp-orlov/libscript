@@ -321,6 +321,11 @@ if(SCRIPT_ENGINE_TYPED AND SCRIPT_ENABLE_JIT)
                                 PROPERTIES COMPILE_OPTIONS "-fno-lto")
 endif()
 
+# Date arithmetic is the language's own: each multiplication and each addition is rounded, never fused into one step.
+if(NOT MSVC)
+    set_source_files_properties(src/lang/ecmascript/datecalc.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+
 # ---- the generated configuration header ---------------------------------------
 foreach(flag SCRIPT_LANG_CSHARP SCRIPT_LANG_TYPESCRIPT SCRIPT_LANG_JAVASCRIPT
              SCRIPT_LANG_PYTHON SCRIPT_LANG_C SCRIPT_LANG_CPP SCRIPT_LANG_LUA SCRIPT_ENGINE_TYPED

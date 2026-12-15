@@ -202,12 +202,11 @@ NATIVE(dateSetter)
     for (int i = 0; i < count; ++i)
         if (!numberOf(vm, args, argc, std::uint32_t(i), &given[i]))
             return JSValue::exception();
-    if (std::isnan(tv)) {
-        if (first != 6)
-            return JSValue::boxNumber(dc::kNaN);
-        tv = 0;
-    }
-    const double t = local ? dc::localTime(tv) : tv;
+    const bool invalid = std::isnan(tv);
+    if (invalid && first != 6)
+        return JSValue::boxNumber(dc::kNaN);
+    // (setFullYear of an invalid date starts from the time +0 as it is, not from its local time.)
+    const double t = invalid ? 0 : local ? dc::localTime(tv) : tv;
     double fields[7] = {dc::yearFromTime(t), dc::monthFromTime(t), dc::dateFromTime(t), dc::hourFromTime(t),
                         dc::minFromTime(t),  dc::secFromTime(t),   dc::msFromTime(t)};
     const int start = 6 - first;

@@ -447,6 +447,17 @@ void Value::takeBytes(void** data, std::size_t* size, void (**release)(void*, vo
     throw Error(ErrorCode::TypeError, "not an ArrayBuffer");
 }
 
+std::shared_ptr<void> Value::shareBytes() const
+{
+#if SCRIPT_VM
+    if (vm::host::owns(*this)) {
+        if (std::shared_ptr<void> memory = vm::host::shareBytes(*this))
+            return memory;
+    }
+#endif
+    throw Error(ErrorCode::TypeError, "not a SharedArrayBuffer");
+}
+
 Value::PromiseState Value::promiseState(Value* result) const
 {
 #if SCRIPT_VM
@@ -2755,6 +2766,12 @@ Value Context::newArrayBuffer(void* data, std::size_t size, ReleaseBytes release
     SCRIPT_VM_ONLY("newArrayBuffer", vm::host::newExternalArrayBuffer(*impl_, data, size, release, owner))
 }
 
+Value Context::newSharedArrayBuffer(const std::shared_ptr<void>& memory)
+{
+    SCRIPT_VM_ONLY("newSharedArrayBuffer", vm::host::newSharedArrayBuffer(*impl_, memory))
+}
+
+
 bool Context::cloneData(const Value& value, Value& copy) { SCRIPT_VM_ONLY("cloneData", vm::host::cloneData(*impl_, value, copy)) }
 
 Value Context::newUint8Array(const Value& buffer, std::size_t offset, std::size_t length)
@@ -2813,6 +2830,16 @@ bool Context::hasPendingJobs() const
         return true;
 #endif
     return false;
+}
+
+double Context::settleAsyncWaits(double waitMs)
+{
+#if SCRIPT_VM
+    return vm::host::settleAsyncWaits(*impl_, waitMs);
+#else
+    (void)waitMs;
+    return -1;
+#endif
 }
 
 #undef SCRIPT_VM_ONLY

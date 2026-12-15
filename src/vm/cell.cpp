@@ -1694,6 +1694,7 @@ void VM::collectCycles(bool minor) noexcept
 
 void VM::releaseRoots() noexcept
 {
+    bi::dropAsyncWaits(*this);
     allYoungOld();
     megaClear();
     for (JSValue& v : smallStrings) {

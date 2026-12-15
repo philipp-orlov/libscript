@@ -1410,6 +1410,65 @@ Value newExternalArrayBuffer(ContextImpl& ctx, void* data, std::size_t size, voi
     return adopt(vm, toJSValue(vm.newExternalArrayBuffer(data, size, release, owner)));
 }
 
+namespace {
+/// Bytes that SharedArrayBuffers of several contexts have: each buffer holds a `std::shared_ptr` to it as its owner.
+struct SharedBlock
+{
+    std::uint8_t* data = nullptr;
+    std::size_t size = 0;      ///< the byte length when it was shared
+    std::size_t capacity = 0;
+    ~SharedBlock() { std::free(data); }
+};
+
+void releaseShared(void*, void* owner) noexcept { delete static_cast<std::shared_ptr<SharedBlock>*>(owner); }
+}  // namespace
+
+std::shared_ptr<void> shareBytes(const Value& v)
+{
+    BufferState* b = bufferStateOf(objectOf(v));
+    if (!b || !b->shared)
+        return nullptr;
+    Locked lock(b->vm->ctx);
+    if (b->release == &releaseShared)
+        return *static_cast<std::shared_ptr<SharedBlock>*>(b->owner);
+    // The bytes move out of this context's pool, to where no context owns them.
+    auto block = std::make_shared<SharedBlock>();
+    block->data = static_cast<std::uint8_t*>(std::calloc(b->capacity ? b->capacity : 1, 1));
+    if (!block->data)
+        throw std::bad_alloc();
+    block->size = b->size;
+    block->capacity = b->capacity;
+    std::memcpy(block->data, b->data, b->size);
+    b->vm->chargeExternal(b->capacity);
+    b->dropBytes();
+    b->data = block->data;
+    b->release = &releaseShared;
+    b->owner = new std::shared_ptr<SharedBlock>(block);
+    b->refreshViews();
+    b->vm->epochMoved();
+    return block;
+}
+
+Value newSharedArrayBuffer(ContextImpl& ctx, const std::shared_ptr<void>& memory)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    const auto block = std::static_pointer_cast<SharedBlock>(memory);
+    JSObject* o = vm.newExternalArrayBuffer(block->data, block->size, &releaseShared, new std::shared_ptr<SharedBlock>(block));
+    o->setProto(vm, vm.protos.sharedArrayBuffer);
+    bufferStateOf(o)->shared = true;
+    return adopt(vm, toJSValue(o));
+}
+
+double settleAsyncWaits(ContextImpl& ctx, double waitMs)
+{
+    VM* vm = ctx.vmIfAny();
+    if (!vm)
+        return -1;
+    Locked lock(ctx);
+    return bi::settleAsyncWaits(*vm, waitMs);
+}
+
 Value newUint8Array(ContextImpl& ctx, const Value& buffer, std::size_t offset, std::size_t length)
 {
     VM& vm = ctx.vm();

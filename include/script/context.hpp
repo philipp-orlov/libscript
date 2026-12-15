@@ -244,6 +244,9 @@ public:
         /// binding takes the place of the old one, so that a host can run one script many times in one context. Off, the
         /// second declaration is a SyntaxError, as the language has it.
         bool redeclare = true;
+        /// JavaScript: `Atomics.wait` may block the thread that runs the context (the [[CanBlock]] of its agent). Off, it
+        /// is a TypeError.
+        bool canBlock = true;
         /// How memory is managed. `Counted`: every reference holds a count, and a value is freed the moment its last
         /// reference goes; for tight memory and real-time hosts. `Deferred`: references from script frames hold none
         /// (scans of the frames find them), which makes compiled code faster; a value is freed at the next scan. Fixed for
@@ -469,6 +472,15 @@ public:
     /// the buffer is collected or detached (`transfer`). The bytes count toward `memoryLimit`. If this throws, the
     /// bytes stay the caller's.
     Value newArrayBuffer(void* data, std::size_t size, ReleaseBytes release, void* owner = nullptr);
+    /// A `SharedArrayBuffer` on memory that a SharedArrayBuffer of another context has (`Value::shareBytes`): the two
+    /// buffers are one block of bytes. Each context runs on a thread of its own; `Atomics.wait` in one blocks its thread
+    /// until `Atomics.notify` in another wakes it.
+    Value newSharedArrayBuffer(const std::shared_ptr<void>& memory);
+    /// `Atomics.waitAsync`: settle the promises of the waits of this context that `Atomics.notify` woke (in any context,
+    /// on any thread) or that ran out of time; their reactions run in `runJobs`. With none ready, wait up to `waitMs`
+    /// milliseconds for the first. Returns the milliseconds until the next wait that is left runs out of time: infinity
+    /// when none of them has a timeout, a negative number when no wait is left. An event loop calls it between its turns.
+    double settleAsyncWaits(double waitMs = 0);
     /// A deep copy of the object `value` into `copy`, when it is plain data all the way down: plain objects (the usual
     /// prototype, enumerable data properties with names that are no index and no symbol), arrays as they are made (no
     /// hole, no property besides the elements), strings, numbers, booleans, null, undefined and BigInts. An object

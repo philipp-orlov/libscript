@@ -104,6 +104,10 @@ bool bytes(const Value& v, std::uint8_t** data, std::size_t* size) noexcept;
 int takeBytes(const Value& v, void** data, std::size_t* size, void (**release)(void*, void*), void** owner) noexcept;
 Value newArrayBuffer(ContextImpl& ctx, std::size_t size);
 Value newExternalArrayBuffer(ContextImpl& ctx, void* data, std::size_t size, void (*release)(void*, void*), void* owner);
+/// `Value::shareBytes` (null for a value that is no SharedArrayBuffer) and `Context::newSharedArrayBuffer`.
+std::shared_ptr<void> shareBytes(const Value& v);
+Value newSharedArrayBuffer(ContextImpl& ctx, const std::shared_ptr<void>& memory);
+double settleAsyncWaits(ContextImpl& ctx, double waitMs);
 Value newUint8Array(ContextImpl& ctx, const Value& buffer, std::size_t offset, std::size_t length);
 /// (`prototype`: null for Uint8Array's own.)
 /// (`clear`: false leaves the bytes as the allocator gave them.)

@@ -376,6 +376,12 @@ void installDisposables(VM& vm);
 /// The global Iterator and the iterator helpers.
 void installIteratorHelpers(VM& vm);
 void installAtomics(VM& vm);
+/// Settle the promises of the Atomics.waitAsync waits of `vm` that a notify woke (from any thread) or that ran out of time;
+/// with none ready, wait up to `waitMs` milliseconds for the first. The milliseconds until the next wait left runs out of
+/// time: infinity when none of them has a timeout, negative when no wait is left.
+double settleAsyncWaits(VM& vm, double waitMs);
+/// Forget the Atomics.waitAsync waits of `vm`, which is going.
+void dropAsyncWaits(VM& vm) noexcept;
 /// A global that costs too much to make for every context: `make` gives its value (counted, or the exception sentinel)
 /// at the first read. Until then the property is an accessor inside the engine; to the program it is a writable,
 /// configurable data property at all times (`ordinaryOwnProperty` makes the value when asked for the descriptor).

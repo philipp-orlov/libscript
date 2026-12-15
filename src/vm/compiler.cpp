@@ -2015,6 +2015,7 @@ private:
         bool instanceExtra = false;  ///< a method of the instances has one: the initializers it adds run before the fields
         bool markerPushed = false;
         Node marker{NK::Empty};      ///< stands among the fields of an instance for those initializers
+        String extraName;            ///< the hidden variable with their list
         std::uint16_t classList = 0;      ///< the registers: with the decorators of the class,
         std::uint16_t metadata = 0;       ///< with its metadata object,
         std::uint16_t staticExtra = 0;    ///< with the initializers that the decorators of static methods add,
@@ -2753,7 +2754,7 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
             privateNames.push_back(m->a->text);
     for (const auto& slot : decorated.storage)
         privateNames.push_back(slot.second);
-    const bool anyScope = scoped || !privateNames.empty();
+    const bool anyScope = scoped || !privateNames.empty() || decorated.any;
     if (anyScope)
         pushScope();
     if (scoped) {
@@ -3152,6 +3153,7 @@ CodeBlock* Compiler::compileInitOnce(const std::vector<const Node*>& items, bool
 void Compiler::decoratedClass(const Node& cls, Decorated& dec)
 {
     dec.any = cls.d != nullptr;
+    dec.extraName = decoratorName(cls, u"extra");
     std::size_t index = 0;
     for (const ecmascript::NodePtr& m : cls.list) {
         ++index;
@@ -3212,7 +3214,7 @@ void Compiler::decoratedStart(Decorated& dec, int parent)
     emit(Op::Call, dec.metadata, base, 1);
     fn_->top = mark;
     if (dec.instanceExtra) {
-        const std::uint16_t extra = hiddenBox(decoratorName(dec.marker, u"extra"));
+        const std::uint16_t extra = hiddenBox(dec.extraName);
         emit(Op::NewArray, extra, 0);
         emit(Op::NewBox, extra);
     }
@@ -3452,7 +3454,7 @@ std::uint16_t Compiler::decorate(const char16_t* kind, const Node& m, Decorated&
     else if (m.isStatic)
         emit(Op::Mov, base + 9, dec.staticExtra);
     else
-        emit(Op::GetBox, base + 9, findInScopes(*fn_, decoratorName(dec.marker, u"extra"))->reg);
+        emit(Op::GetBox, base + 9, findInScopes(*fn_, dec.extraName)->reg);
     if (value >= 0)
         emit(Op::Mov, base + 10, std::uint16_t(value));
     else
@@ -3543,7 +3545,7 @@ bool Compiler::decoratedInit(const Node& item, bool isStatic)
 {
     if (item.kind == NK::Empty) {
         const std::uint16_t extra = temp();
-        loadVar(decoratorName(item, u"extra"), extra, item);
+        loadVar(decorated_->extraName, extra, item);
         runInitializers(0, -1, -1, extra);
         return true;
     }

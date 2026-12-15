@@ -541,6 +541,16 @@ TEST(definesReplaceGlobalReads)
     CHECK(own.find("const x = DEBUG;") != std::string::npos);
 }
 
+TEST(thePrinterKeepsDecoratorsAndAccessorFields)
+{
+    const std::string src = "const d = (v) => v; @d export class C { @d.x() m() {} @d static accessor #a = 1; accessor b; }";
+    const std::string out = script::transpile(src, "c.js", script::TranspileOptions()).code;
+    CHECK(out.find("@(d) class C {") != std::string::npos);
+    CHECK(out.find("@(d.x()) m() {}") != std::string::npos);
+    CHECK(out.find("@(d) static accessor #a = 1;") != std::string::npos);
+    CHECK(out.find("accessor b;") != std::string::npos);
+}
+
 TEST(anIndentMovesThePrintersLinesNotThoseInLiterals)
 {
     // `indent` starts each line the printer breaks two spaces further in; a line break inside a template literal is

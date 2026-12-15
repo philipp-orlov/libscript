@@ -89,6 +89,7 @@ struct Binding
     /// A parameter of a sloppy function whose arguments object maps it (`Op::ArgMap`): its index; reads and stores go
     /// through the object, which `Fn::margsName` holds.
     std::int16_t mapIndex = -1;
+    bool catchParam = false;  ///< the name of `catch (e)`: a function of a block inside is still a `var` outside it
 };
 
 struct NameHash
@@ -173,6 +174,7 @@ struct Fn
     std::vector<Scope> scopes;
     std::uint16_t top = 1;
     bool isArrow = false;
+    std::set<String> annexB;   ///< the functions of blocks that are `var`s of this function too (`annexBNames`)
     bool isProgram = false;
     bool isEval = false;       ///< the text of a direct `eval`: arrow-like, with a completion value
     String margsName;  ///< a function whose arguments object maps its parameters: the hidden variable that holds the object
@@ -489,11 +491,19 @@ void annexBScan(const Node& s, const std::set<String>& lexical, std::set<String>
         case NK::DoWhile:
         case NK::Labeled:
         case NK::With: annexBSub(s.d, lexical, out); break;
-        case NK::Try:
+        case NK::Try: {
             annexBSub(s.a, lexical, out);
-            annexBSub(s.c, lexical, out);
+            // (The name of `catch (e)` is no obstacle; the names of a pattern are.)
+            std::set<String> inner = lexical;
+            if (s.b && s.b->kind != NK::Identifier) {
+                std::vector<String> names;
+                collectPatternNames(*s.b, names);
+                inner.insert(names.begin(), names.end());
+            }
+            annexBSub(s.c, inner, out);
             annexBSub(s.d, lexical, out);
             break;
+        }
         case NK::Switch: {
             std::set<String> inner = lexical;
             for (const ecmascript::NodePtr& c : s.list)
@@ -4194,11 +4204,11 @@ void Compiler::annexBCopy(const Node& n)
     for (Binding& b : fn_->scopes.back().bindings)
         if (b.name == name && b.kind == BKind::Function)
             own = &b;
-    if (!own)
+    if (!own || !fn_->annexB.count(name))
         return;
     for (std::size_t i = fn_->scopes.size() - 1; i-- > fn_->varScope;)
         for (const Binding& b : fn_->scopes[i].bindings)
-            if (b.name == name && (i > fn_->varScope || b.kind == BKind::Let || b.kind == BKind::Const || b.kind == BKind::Class))
+            if (b.name == name && !b.catchParam && (i > fn_->varScope || b.kind == BKind::Let || b.kind == BKind::Const || b.kind == BKind::Class))
                 return;
     const std::uint16_t mark = fn_->top;
     const std::uint16_t t = temp();
@@ -5202,6 +5212,7 @@ void Compiler::tryStatement(const Node& n)
             if (n.b->kind == NK::Identifier) {
                 Binding& b = declare(n.b->text, BKind::Let);
                 b.initialized = true;
+                b.catchParam = true;
                 if (b.boxed) {
                     emit(Op::Mov, b.reg, catchReg);
                     emit(Op::NewBox, b.reg);
@@ -5810,7 +5821,15 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     if (!fn_->strict) {
         std::set<String> blockFunctions;
         annexBNames(n.d->list, blockFunctions);
+        // (Not one with the name of a parameter.)
+        std::vector<String> params;
+        for (const ecmascript::NodePtr& p : n.list)
+            if (p)
+                collectPatternNames(p->kind == NK::AssignPattern ? *p->a : *p, params);
+        for (const String& name : params)
+            blockFunctions.erase(name);
         vars.insert(vars.end(), blockFunctions.begin(), blockFunctions.end());
+        fn_->annexB = std::move(blockFunctions);
     }
     for (const String& v : vars) {
         const bool known = findInScopes(*fn_, v) && fn_->scopes.back().bindings.end() !=
@@ -5950,6 +5969,7 @@ CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& na
             std::set<String> blockFunctions;
             annexBNames(program.list, blockFunctions);
             vars.insert(vars.end(), blockFunctions.begin(), blockFunctions.end());
+            fn_->annexB = std::move(blockFunctions);
         }
         // Sloppy eval code declares its `var`s and functions where its caller does: on the eval object of the function that
         // called it, or on the global object when it was called from global code.
@@ -6059,6 +6079,7 @@ CodeBlock* Compiler::programOnce(const Node& program)
             std::set<String> blockFunctions;
             annexBNames(program.list, blockFunctions);
             vars.insert(vars.end(), blockFunctions.begin(), blockFunctions.end());
+            fn_->annexB = std::move(blockFunctions);
         }
         for (const String& v : vars)
             emit(Op::DeclGlobal, atom(v));

@@ -5815,6 +5815,17 @@ TEST(earlyErrorsOfNamesTargetsLabelsAndLiterals)
              std::string("1,2,0,1,105000000000,k,2,2"));
 }
 
+TEST(aFunctionOfABlockIsAVarOnlyWhereThatMakesNoClash)
+{
+    // The name of catch (f) is no obstacle: the var outside gets the function.
+    CHECK_EQ(run("(function () { var before = f; try { throw null; } catch (f) { { function f() { return 123; } } } return [before, typeof f, f()].join(); })()"),
+             std::string(",function,123"));
+    // The names of a catch pattern, a parameter and a let of the program are.
+    CHECK_EQ(run("(function () { try { throw {}; } catch ({ f }) { { function f() {} } } return typeof f; })()"), std::string("undefined"));
+    CHECK_EQ(run("(function (f = 123) { var first = f; { function f() {} } return [first, f].join(); })()"), std::string("123,123"));
+    CHECK_EQ(run("let f = 123; { function f() {} } f"), std::string("123"));
+}
+
 TEST(aLoopHeadNameIsNotReadableInItsCollection)
 {
     CHECK_THROWS(run("let x = 1; for (let x of [x]) {}"), script::ErrorCode::ReferenceError);

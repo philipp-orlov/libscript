@@ -3293,6 +3293,8 @@ NATIVE(booleanToString)
 // --------------------------------------------------------------------- JSON ---
 
 /// The text being written: room is made ahead, and characters go straight into it.
+bool isRawJson(JSValue v);
+
 struct JsonOut
 {
     /// Short text (most of it) stays in `small`: no allocation until it outgrows it.
@@ -3747,6 +3749,15 @@ int jsonSerializeSlow(JsonWriter& j, JSValue holder, JSValue key, JSValue input,
             return 0;
         value = Handle::adopt(r);
     }
+    if (isRawJson(value.get())) {
+        // What JSON.rawJSON made is written as the text it was given.
+        Key raw = vm.internKey(std::string_view("rawJSON"));
+        const JSValue* text = asObject(value.get())->findOwn(vm, raw);
+        detail::decRef(raw);
+        const StringView view = asString(*text)->text();
+        j.out.append(view.data(), view.size());
+        return 1;
+    }
     if (isObject(value.get())) {
         // The wrapper objects of primitives serialize as what they wrap.
         switch (asObject(value.get())->cls()) {
@@ -3881,10 +3892,19 @@ int jsonSerializeSlow(JsonWriter& j, JSValue holder, JSValue key, JSValue input,
         }
     };
     if (array) {
-        JSValue lenValue = getProperty(vm, v, vm.atoms.length);
-        if (lenValue.isException())
+        Handle lenValue = Handle::adopt(getProperty(vm, v, vm.atoms.length));
+        double lengthNumber = 0;
+        if (lenValue.get().isException())
             return 0;
-        const std::uint32_t length = std::uint32_t(lenValue.asNumber());
+        // (Of a Proxy, the length can be an object: its valueOf is script.)
+        if (!lenValue.get().isNumber()) {
+            ++j.scriptRuns;
+            if (!toNumber(vm, lenValue.get(), &lengthNumber))
+                return 0;
+        } else {
+            lengthNumber = lenValue.get().asNumber();
+        }
+        const std::uint32_t length = lengthNumber > 0 ? std::uint32_t(std::min(lengthNumber, 4294967295.0)) : 0;
         const bool plainArray = asObject(v)->cls() == ObjClass::Array;
         for (std::uint32_t i = 0; i < length; ++i) {
             if (!(i & 255))
@@ -4020,7 +4040,7 @@ int jsonDirect(JsonWriter& j, JSValue v)
             return -1;
     } else {
         keys = jsonKeysOf(vm, o->h.shape);
-        if (!keys || !keys->clean || o->cls() != ObjClass::Plain || !j.protosClean())
+        if (!keys || !keys->clean || o->cls() != ObjClass::Plain || !j.protosClean() || o->rare())
             return -1;
     }
     // (The long way throws for a cycle and for too many levels.)
@@ -4180,13 +4200,30 @@ NATIVE(jsonStringify)
     const JSValue replacer = arg(args, argc, 1);
     if (isFunction(replacer)) {
         j.replacerFn = Handle::retained(replacer);
-    } else if (isArray(replacer)) {
-        j.hasAllow = true;
-        auto* a = static_cast<JSArray*>(asObject(replacer));
-        for (std::uint32_t i = 0; i < a->length; ++i) {
-            JSValue item = a->at(i);
-            if (isString(item) || item.isNumber()) {
-                Handle name = Handle::adopt(toStringValue(vm, item));
+    } else if (isObject(replacer)) {
+        // An array, or a Proxy for one: its strings and numbers (and the objects that wrap them) are the names to write.
+        const int array = isArrayValue(vm, replacer);
+        if (array < 0)
+            return JSValue::exception();
+        if (array) {
+            j.hasAllow = true;
+            Handle lengthValue = Handle::adopt(getProperty(vm, replacer, vm.atoms.length));
+            double length = 0;
+            if (lengthValue.get().isException() || !toNumber(vm, lengthValue.get(), &length))
+                return JSValue::exception();
+            for (double i = 0; i < length; ++i) {
+                Handle index = Handle::adopt(toStringValue(vm, JSValue::boxNumber(i)));
+                Key key = toPropertyKey(vm, index.get());
+                Handle item = Handle::adopt(getProperty(vm, replacer, key));
+                detail::decRef(key);
+                if (item.get().isException())
+                    return JSValue::exception();
+                const bool wraps = isObject(item.get()) && (asObject(item.get())->cls() == ObjClass::String || asObject(item.get())->cls() == ObjClass::Number);
+                if (!isString(item.get()) && !item.get().isNumber() && !wraps)
+                    continue;
+                Handle name = Handle::adopt(toStringValue(vm, item.get()));
+                if (name.get().isException())
+                    return JSValue::exception();
                 bool dup = false;
                 for (const Handle& e : j.allow)
                     dup = dup || stringsEqual(e.get(), name.get());
@@ -4195,7 +4232,22 @@ NATIVE(jsonStringify)
             }
         }
     }
-    const JSValue space = arg(args, argc, 2);
+    JSValue space = arg(args, argc, 2);
+    Handle spaceKeep;
+    if (isObject(space) && (asObject(space)->cls() == ObjClass::Number || asObject(space)->cls() == ObjClass::String)) {
+        // A Number or a String object stands for what it wraps.
+        if (asObject(space)->cls() == ObjClass::Number) {
+            double d;
+            if (!toNumber(vm, space, &d))
+                return JSValue::exception();
+            space = JSValue::boxNumber(d);
+        } else {
+            spaceKeep = Handle::adopt(toStringValue(vm, space));
+            if (spaceKeep.get().isException())
+                return JSValue::exception();
+            space = spaceKeep.get();
+        }
+    }
     if (space.isNumber()) {
         const int n = int(std::max(0.0, std::min(10.0, std::trunc(space.asNumber()))));
         j.gap.assign(std::size_t(n), u' ');
@@ -4940,23 +4992,115 @@ JSValue evalLiteral(VM& vm, StringView source)
     return reader.i == source.size() ? value.take() : JSValue::hole();
 }
 
-// The reviver walks the parsed value bottom-up. Owned result, or the exception sentinel.
-JSValue jsonRevive(VM& vm, JSValue holder, Key key, JSValue reviver)
+/// What JSON.parse made of one value of its text, for a reviver: the value, and the place of its text when it is a
+/// primitive. The records of a text are in one list, in the order of the text: what a value contains follows it.
+struct JsonRecord
+{
+    Handle value;
+    Handle key;  ///< of a member of an object
+    std::uint32_t start = 0, end = 0;
+    std::uint32_t size = 1;  ///< with what it contains: the next value of the same array or object is this far on
+    bool array = false;
+    bool twice = false;  ///< an object with a key written more than once
+};
+
+/// The records of `value`, which the text at `r.i` was parsed to. (The text is valid: it was parsed.)
+void jsonRecord(VM& vm, JsonReader& r, JSValue value, Vec<JsonRecord>& out)
+{
+    r.skip();
+    const std::size_t at = out.size();
+    out.emplace_back();
+    out[at].value = Handle::retained(value);
+    const char16_t open = r.s[r.i];
+    if (open != u'[' && open != u'{') {
+        out[at].start = std::uint32_t(r.i);
+        if (open == u'"') {
+            for (++r.i; r.s[r.i] != u'"'; ++r.i)
+                r.i += r.s[r.i] == u'\\';
+            ++r.i;
+        } else {
+            while (r.i < r.s.size() && r.s[r.i] > u' ' && r.s[r.i] != u',' && r.s[r.i] != u']' && r.s[r.i] != u'}')
+                ++r.i;
+        }
+        out[at].end = std::uint32_t(r.i);
+        return;
+    }
+    out[at].array = open == u'[';
+    ++r.i;
+    r.skip();
+    std::uint32_t count = 0;
+    if (r.s[r.i] == u']' || r.s[r.i] == u'}') {
+        ++r.i;
+    } else {
+        for (;; ++count) {
+            const std::size_t member = out.size();
+            if (open == u'[') {
+                jsonRecord(vm, r, static_cast<JSArray*>(asObject(value))->at(count), out);
+            } else {
+                r.skip();
+                Handle name = Handle::adopt(r.value());
+                r.skip();
+                ++r.i;  // the colon
+                Key key = toPropertyKey(vm, name.get());
+                Handle got = Handle::adopt(getProperty(vm, value, key));
+                detail::decRef(key);
+                jsonRecord(vm, r, got.get(), out);
+                out[member].key = std::move(name);
+            }
+            r.skip();
+            if (r.s[r.i++] != u',')
+                break;
+        }
+        ++count;
+    }
+    out[at].size = std::uint32_t(out.size() - at);
+    if (open == u'{') {
+        // As many properties as members, unless a key was written twice.
+        JSObject* o = asObject(value);
+        Shape* shape = o->shapeOf(vm);
+        std::size_t own = shape->count;
+        if ((shape->flags & (Shape::kDictionary | Shape::kIndexNames)) || hasElems(o)) {
+            Vec<Handle> keys;
+            objOwnKeys(vm, o, keys);
+            own = keys.size();
+        }
+        out[at].twice = own != count;
+    }
+}
+
+// The reviver walks the parsed value bottom-up. Owned result, or the exception sentinel. `record` is of the value the
+// text had at this place, or null: the reviver is told the source text of a primitive that is still that value.
+JSValue jsonRevive(VM& vm, JSValue holder, Key key, JSValue reviver, StringView source, Key sourceKey, const JsonRecord* record)
 {
     JSValue got = getProperty(vm, holder, key);
     if (got.isException())
         return got;
     Handle value = Handle::adopt(got);
+    if (record && !sameValueOf(record->value.get(), value.get()))
+        record = nullptr;
+    // (No context for a reviver that cannot see one: `sourceKey` is null then.)
+    Handle contextKeep;
+    if (sourceKey)
+        contextKeep = Handle::adopt(toJSValue(vm.newObject(vm.protos.object)));
+    if (record && !isObject(value.get()))
+        asObject(contextKeep.get())->putOwn(vm, sourceKey, makeString(vm, source.substr(record->start, record->end - record->start)), attr::kDefault);
+    // The records of what it contains: in the order of the names, most of the time.
+    const JsonRecord* next = record ? record + 1 : nullptr;
+    const JsonRecord* const last = record ? record + record->size : nullptr;
     if (isObject(value.get())) {
         JSValue self = value.get();
         Vec<Handle> names;
-        if (isArray(self)) {
-            JSValue len = getProperty(vm, self, vm.atoms.length);
-            if (len.isException())
-                return len;
-            const std::uint32_t n = std::uint32_t(len.asNumber());
-            for (std::uint32_t k = 0; k < n; ++k)
-                names.push_back(Handle::adopt(toStringValue(vm, JSValue::boxNumber(double(k)))));
+        // (A Proxy for an array is an array here, as for Array.isArray.)
+        const int array = isArrayValue(vm, self);
+        if (array < 0)
+            return JSValue::exception();
+        if (array) {
+            Handle len = Handle::adopt(getProperty(vm, self, vm.atoms.length));
+            double n = 0;
+            if (len.get().isException() || !toNumber(vm, len.get(), &n))
+                return JSValue::exception();
+            for (double k = 0; k < n; ++k)
+                names.push_back(Handle::adopt(toStringValue(vm, JSValue::boxNumber(k))));
         } else {
             JSValue list = objectKeys(vm, JSValue::undefined(), &self, 1, nullptr);
             if (list.isException())
@@ -4970,21 +5114,44 @@ JSValue jsonRevive(VM& vm, JSValue holder, Key key, JSValue reviver)
             Key k = toPropertyKey(vm, name.get());
             if (!k)
                 return JSValue::exception();
-            JSValue r = jsonRevive(vm, self, k, reviver);
+            const JsonRecord* child = nullptr;
+            if (next < last && (record->array || (!record->twice && stringsEqual(next->key.get(), name.get())))) {
+                child = next;
+                next += next->size;
+            } else if (record && !record->array) {
+                for (const JsonRecord* c = record + 1; c < last; c += c->size)
+                    if (stringsEqual(c->key.get(), name.get()))
+                        child = c;  // (the last one of a key written twice)
+            }
+            JSValue r = jsonRevive(vm, self, k, reviver, source, sourceKey, child);
             if (r.isException()) {
                 detail::decRef(k);
                 return r;
             }
-            if (r.isUndefined())
-                deleteProperty(vm, self, k, false);
-            else
-                defineOwn(vm, asObject(self), k, r, attr::kDefault);
+            // Deleted, or made a data property: what a Proxy says of either is not looked at, what it throws is thrown.
+            int done = 1;
+            if (!proxyOf(asObject(self))) {
+                if (r.isUndefined())
+                    deleteProperty(vm, self, k, false);
+                else
+                    defineOwn(vm, asObject(self), k, r, attr::kDefault);
+            } else if (r.isUndefined()) {
+                done = objDelete(vm, asObject(self), k);
+            } else {
+                PropDesc desc;
+                desc.value = Handle::adopt(r);
+                desc.hasValue = desc.hasWritable = desc.hasEnumerable = desc.hasConfigurable = true;
+                desc.writable = desc.enumerable = desc.configurable = true;
+                done = objDefineOwnProperty(vm, asObject(self), k, desc);
+            }
             detail::decRef(k);
+            if (done < 0)
+                return JSValue::exception();
         }
     }
     JSValue keyValue = JSValue::cell(key);
-    JSValue callArgs[2] = {keyValue, value.get()};
-    return vm.call(reviver, holder, callArgs, 2);
+    JSValue callArgs[3] = {keyValue, value.get(), contextKeep.get()};
+    return vm.call(reviver, holder, callArgs, sourceKey ? 3 : 2);
 }
 
 /// The whole text as one JSON value: owned, or the exception sentinel.
@@ -5035,9 +5202,70 @@ NATIVE(jsonParse)
     Key empty = vm.internKey(std::string_view());
     retain(parsed.get());
     root->putOwn(vm, empty, parsed.get(), attr::kDefault);
-    JSValue r = jsonRevive(vm, toJSValue(root), empty, reviver);
+    const StringView source = cell->text();
+    // The third argument, the context with the source text, is not made for a function of the script that takes two
+    // parameters at most and has no `arguments` of its own: it cannot see it.
+    bool seesContext = true;
+    if (JSObject* f = asObject(reviver); !proxyOf(f) && !(static_cast<JSFunction*>(f)->flags & JSFunction::kNative)) {
+        const CodeBlock* code = static_cast<JSFunction*>(f)->code;
+        seesContext = code->nparams > 2 || (code->flags & (CodeBlock::kLazy | CodeBlock::kNeedsArgs | CodeBlock::kArgCount));
+    }
+    Vec<JsonRecord> records;
+    Key sourceKey = nullptr;
+    if (seesContext) {
+        JsonReader again{vm, source};
+        jsonRecord(vm, again, parsed.get(), records);
+        sourceKey = vm.internKey(std::string_view("source"));
+    }
+    JSValue r = jsonRevive(vm, toJSValue(root), empty, reviver, source, sourceKey, seesContext ? records.data() : nullptr);
+    if (sourceKey)
+        detail::decRef(sourceKey);
     detail::decRef(empty);
     return r;
+}
+
+/// The mark of an object JSON.rawJSON made.
+struct RawJsonState final : NativeState
+{
+};
+
+bool isRawJson(JSValue v)
+{
+    if (!isObject(v))
+        return false;
+    Rare* r = asObject(v)->rare();
+    return r && r->ext && dynamic_cast<RawJsonState*>(r->ext);
+}
+
+/// `JSON.rawJSON(text)`: a frozen object that JSON.stringify writes as that text, which is the JSON of a primitive.
+NATIVE(jsonRawJson)
+{
+    UNUSED();
+    Handle text = Handle::adopt(toStringValue(vm, arg(args, argc, 0)));
+    if (text.get().isException())
+        return JSValue::exception();
+    const StringView source = asString(text.get())->text();
+    const auto blank = [](char16_t c) { return c == u'\t' || c == u'\n' || c == u'\r' || c == u' '; };
+    if (source.empty() || blank(source.front()) || blank(source.back()) || source.front() == u'[' || source.front() == u'{')
+        return vm.throwError(ErrorCode::SyntaxError, "JSON.rawJSON: the text is not the JSON of a primitive value");
+    JsonReader reader{vm, source};
+    const JSValue parsed = jsonParseWhole(reader);
+    if (parsed.isException())
+        return parsed;
+    release(parsed);
+    JSObject* o = vm.newObject(static_cast<JSObject*>(nullptr));
+    Handle keep = Handle::adopt(toJSValue(o));
+    o->rareOf(vm).ext = new RawJsonState();
+    bi::value(vm, o, "rawJSON", text.take(), attr::kDefault);
+    if (setIntegrity(vm, o, true) < 0)
+        return JSValue::exception();
+    return keep.take();
+}
+
+NATIVE(jsonIsRawJson)
+{
+    UNUSED();
+    return JSValue::boolean(isRawJson(arg(args, argc, 0)));
 }
 
 // --------------------------------------------------------------------- Math ---
@@ -5587,6 +5815,8 @@ void VM::installBuiltins()
         detail::decRef(key);
         method(*this, json, "stringify", jsonStringify, 3);
         method(*this, json, "parse", jsonParse, 2);
+        method(*this, json, "rawJSON", jsonRawJson, 1);
+        method(*this, json, "isRawJSON", jsonIsRawJson, 1);
         release(toJSValue(json));
     }
     // Math.

@@ -1513,3 +1513,31 @@ TEST(promiseAllKeyed)
     CHECK_EQ(ctx.eval("out.sort().join(' ')").toString(),
              std::string("TypeError rejected 7 {\"a\":1,\"b\":2}null {\"a\":{\"status\":\"fulfilled\",\"value\":1},\"b\":{\"status\":\"rejected\",\"reason\":2}}"));
 }
+
+TEST(jsonSourceTextAndRawJson)
+{
+    // A reviver gets the source text of a primitive value, as long as the value is the one the text had.
+    CHECK_EQ(run("JSON.stringify(JSON.parse('[1.0, \"a\", {\"x\": 10000000000000000000, \"x\": 2.50}, [], true]',"
+                 " (k, v, c) => typeof v === 'object' ? (c.source === undefined ? v : 'bad') : c.source))"),
+             std::string("[\"1.0\",\"\\\"a\\\"\",{\"x\":\"2.50\"},[],\"true\"]"));
+    CHECK_EQ(run("var log = []; JSON.parse('[1, []]', function (k, v, { source }) { log.push(k + '=' + source); if (v === 1) this[1].push(7); return this[k]; });"
+                 "log.join()"),
+             std::string("0=1,0=undefined,1=undefined,=undefined"));
+    CHECK_EQ(run("[JSON.parse('1.50', function (k, v) { return arguments[2].source; }), JSON.parse('1.50', (k, v, ...rest) => rest[0].source),"
+                 " JSON.parse('1.50', (k, v) => v)].join()"),
+             std::string("1.50,1.50,1.5"));
+    CHECK_EQ(run("const raw = JSON.rawJSON('12345678901234567890');"
+                 "[JSON.stringify({ big: raw, list: [JSON.rawJSON('\"x\"')] }), JSON.isRawJSON(raw), JSON.isRawJSON({ rawJSON: '1' }),"
+                 " Object.isFrozen(raw), Object.getPrototypeOf(raw) === null, raw.rawJSON].join(' ')"),
+             std::string("{\"big\":12345678901234567890,\"list\":[\"x\"]} true false true true 12345678901234567890"));
+    CHECK_EQ(run("var n = 0; for (const text of ['{}', '[1]', ' 1', '1\\n', '', 'x']) try { JSON.rawJSON(text); } catch (e) { n += e instanceof SyntaxError; } n"),
+             std::string("6"));
+    // The names of a replacer array and the indent can be String and Number objects; a Proxy for an array is an array.
+    CHECK_EQ(run("[JSON.stringify({ a: 1, b: 2, 1: 3 }, [new String('a'), new Number(1), {}]), JSON.stringify({ a: 1, b: 2 }, new Proxy(['b'], {})),"
+                 " JSON.stringify([1], null, new Number(1)) === JSON.stringify([1], null, ' '), JSON.stringify([1], null, new String('-')) === JSON.stringify([1], null, '-')].join(' ')"),
+             std::string("{\"a\":1,\"1\":3} {\"b\":2} true true"));
+    // What a Proxy throws when the reviver's value is put on it is thrown.
+    CHECK_EQ(run("var threw = false; const bad = new Proxy([null], { defineProperty() { throw new RangeError('no'); } });"
+                 "try { JSON.parse('[\"first\", null]', function (k, v) { if (v === 'first') this[1] = bad; return v; }); } catch (e) { threw = e instanceof RangeError; } threw"),
+             std::string("true"));
+}

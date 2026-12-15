@@ -63,7 +63,7 @@ through `Symbol.iterator`, and any object that implements it participates.
 | `Number` | `MAX_SAFE_INTEGER` `MIN_SAFE_INTEGER` `MAX_VALUE` `MIN_VALUE` `EPSILON` `POSITIVE_INFINITY` `NEGATIVE_INFINITY` `NaN` `isInteger` `isSafeInteger` `isFinite` `isNaN` `parseInt` `parseFloat`; prototype: `toString(radix)` `toFixed` `toPrecision` `toExponential` `valueOf` |
 | `Boolean` | prototype: `toString` `valueOf` |
 | `Math` | `PI` `E` `LN2` `LN10` `LOG2E` `LOG10E` `SQRT2` `SQRT1_2`, `abs` `floor` `ceil` `round` `trunc` `sign` `sqrt` `cbrt` `exp` `expm1` `log` `log2` `log10` `log1p` `sin` `cos` `tan` `asin` `acos` `atan` `atan2` `sinh` `cosh` `tanh` `pow` `hypot` `fround` `f16round` `max` `min` `random` `sumPrecise` |
-| `JSON` | `parse` `stringify(value, replacer, space)`, honouring `toJSON` |
+| `JSON` | `parse(text, reviver)`, where the reviver gets the source text of a primitive value as `context.source`; `stringify(value, replacer, space)`, honoring `toJSON`; `rawJSON` `isRawJSON` |
 | `Map`, `Set` | `size` `get` `set` `add` `has` `delete` `clear` `forEach` `keys` `values` `entries` `[Symbol.iterator]`, with SameValueZero keys; `Set.prototype` `union` `intersection` `difference` `symmetricDifference` `isSubsetOf` `isSupersetOf` `isDisjointFrom` |
 | `Symbol` | `Symbol(description)` `Symbol.for` `Symbol.keyFor`, `iterator` `asyncIterator` `toPrimitive` `toStringTag` `hasInstance` `dispose` `asyncDispose`, `description`, `toString` |
 | `Promise` | `resolve` `reject` `all` `allSettled` `any` `race` `allKeyed` `allSettledKeyed` `withResolvers` `try`, for subclasses too; prototype: `then` `catch` `finally` |

@@ -2161,11 +2161,14 @@ const temporal = {
     },
     /// The identifier that every name of the same zone gives.
     primaryZone(id) {
-        return ianaZone(N.canonicalZone(id));
+        const zone = ianaZone(N.canonicalZone(id));
+        return zone === 'Etc/UTC' || zone === 'Etc/GMT' || zone === 'GMT' ? 'UTC' : zone;
     },
     zoneOffset: N.zoneOffset,
     zoneTransition: N.zoneTransition,
     hostZone: defaultTimeZone,
+    calendarYear: N.calendarYear,
+    calendarDay: N.calendarDay,
 };
 
 module.exports = { Intl, numberToLocaleString, dateToLocaleString, localeCompare, toLocaleCase, normalize, temporal };

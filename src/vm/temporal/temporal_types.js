@@ -731,7 +731,7 @@ function differenceDates(self, other, options, since) {
     if (compareISODate(s.date, o.date) === 0) return zeroDuration();
     let duration = { date: calendarDateUntil(s.calendar, s.date, o.date, st.largestUnit), time: 0n };
     if (st.smallestUnit !== 'day' || st.increment !== 1) {
-        duration = roundRelativeDuration(duration, utcEpochNs({ date: o.date, time: MIDNIGHT }), { date: s.date, time: MIDNIGHT }, undefined, s.calendar,
+        duration = roundRelativeDuration(duration, 0n, utcEpochNs({ date: o.date, time: MIDNIGHT }), { date: s.date, time: MIDNIGHT }, undefined, s.calendar,
             st.largestUnit, st.increment, st.smallestUnit, st.roundingMode);
     }
     return differenceResult(duration, 'day', since);
@@ -1092,7 +1092,7 @@ function differenceYearMonths(self, other, options, since) {
     const until = calendarDateUntil(s.calendar, thisDate, otherDate, st.largestUnit);
     let duration = { date: adjustDateDuration(until, 0, 0), time: 0n };
     if (st.smallestUnit !== 'month' || st.increment !== 1) {
-        duration = roundRelativeDuration(duration, utcEpochNs({ date: otherDate, time: MIDNIGHT }), { date: thisDate, time: MIDNIGHT }, undefined, s.calendar,
+        duration = roundRelativeDuration(duration, 0n, utcEpochNs({ date: otherDate, time: MIDNIGHT }), { date: thisDate, time: MIDNIGHT }, undefined, s.calendar,
             st.largestUnit, st.increment, st.smallestUnit, st.roundingMode);
     }
     return differenceResult(duration, 'day', since);
@@ -1430,7 +1430,10 @@ methods(ZonedDateTimeProto, {
         if (o.smallestUnit === 'day') {
             const start = startOfDay(s.zone, dt.date);
             const end = startOfDay(s.zone, balanceISODate(dt.date.year, dt.date.month, dt.date.day + 1));
-            ns = start + roundBig(s.ns - start, end - start, o.mode, false);
+            // The result is the start of this day or of the next one. (A zone can have a part of a day twice: the
+            // instant can then be after the start of the next day.)
+            const twice = (s.ns - start) * 2n, length = end - start;
+            ns = twice !== 0n && roundsUp(unsignedMode(o.mode, false), twice < length ? -1 : twice > length ? 1 : 0, true) ? end : start;
         } else {
             const r = roundISODateTime(dt, o.increment, o.smallestUnit, o.mode);
             ns = interpretOffset(r.date, r.time, 'option', offsetNsFor(s.zone, s.ns), s.zone, 'compatible', 'prefer', false);

@@ -53,7 +53,8 @@ struct UResourceBundle;
 // The values of ICU's enumerations that libscript passes.
 enum : int {
     UDAT_FULL = 0, UDAT_NONE = -1, UDAT_PATTERN = -2,
-    UCAL_GREGORIAN = 1,
+    UCAL_TRADITIONAL = 0, UCAL_GREGORIAN = 1,
+    UCAL_MONTH = 2, UCAL_DATE = 5, UCAL_EXTENDED_YEAR = 19, UCAL_IS_LEAP_MONTH = 22, UCAL_ACTUAL_MAXIMUM = 5,
     UCAL_STANDARD = 0, UCAL_DST = 2,
     UCAL_ZONE_OFFSET = 15, UCAL_DST_OFFSET = 16,
     UCAL_TZ_TRANSITION_NEXT = 0, UCAL_TZ_TRANSITION_PREVIOUS = 2,
@@ -127,6 +128,10 @@ enum : int {
     X(void, ucal_setMillis, (UCalendar*, UDate, UErrorCode*)) \
     X(std::int32_t, ucal_get, (const UCalendar*, int, UErrorCode*)) \
     X(std::int32_t, ucal_getAttribute, (const UCalendar*, int)) \
+    X(void, ucal_clear, (UCalendar*)) \
+    X(void, ucal_set, (UCalendar*, int, std::int32_t)) \
+    X(UDate, ucal_getMillis, (const UCalendar*, UErrorCode*)) \
+    X(std::int32_t, ucal_getLimit, (const UCalendar*, int, int, UErrorCode*)) \
     X(UBool, ucal_getTimeZoneTransitionDate, (const UCalendar*, int, UDate*, UErrorCode*)) \
     X(int, ucal_getDayOfWeekType, (const UCalendar*, int, UErrorCode*)) \
     X(std::int32_t, ucal_getTimeZoneDisplayName, (const UCalendar*, int, const char*, UChar*, std::int32_t, UErrorCode*)) \

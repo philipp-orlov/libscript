@@ -1670,12 +1670,20 @@ TEST(temporalOnTheIsoCalendar)
     CHECK_EQ(run("Math.floor = Math.trunc = Math.sign = Number.isFinite = Number.isInteger = () => { throw new Error('changed'); };"
                  "[Temporal.PlainDate.toString(), Temporal.PlainDate.from({ year: 2020, monthCode: 'M02', day: 40 }).toString(), new Temporal.Duration(0, 0, 0, 0, 0, 0, 1.0).seconds].join('|')"),
              std::string("function PlainDate() { [native code] }|2020-02-29|1"));
+    // These calendars need no ICU: the eras, a leap month of the Hebrew calendar, and a year of the Indian calendar.
+    CHECK_EQ(run("[Temporal.PlainDate.from('2019-05-01[u-ca=japanese]').era, Temporal.PlainDate.from({ calendar: 'gregory', era: 'bce', eraYear: 1, month: 1, day: 1 }),"
+                 " Temporal.PlainDate.from({ calendar: 'hebrew', year: 5784, monthCode: 'M05L', day: 30 }).add({ years: 1 }),"
+                 " Temporal.PlainDate.from({ calendar: 'indian', year: 1926, month: 1, day: 1 }), Temporal.PlainDate.from('2024-01-01[u-ca=roc]').year].join('|')"),
+             std::string("reiwa|0000-01-01[u-ca=gregory]|2025-03-29[u-ca=hebrew]|2004-03-21[u-ca=indian]|113"));
     // The named time zones come from the system's ICU. With no ICU there, a name other than UTC is a RangeError.
     if (run("typeof Intl") != "object") {
         CHECK_EQ(run("try { Temporal.ZonedDateTime.from('2020-01-01T00:00[Europe/Berlin]'); } catch (e) { e.constructor.name }"), std::string("RangeError"));
         CHECK_EQ(run("[Temporal.Now.timeZoneId(), Temporal.ZonedDateTime.from('2020-01-01T00:00[utc]').timeZoneId].join()"), std::string("UTC,UTC"));
+        CHECK_EQ(run("try { Temporal.PlainDate.from('2025-01-29[u-ca=chinese]'); } catch (e) { e.constructor.name }"), std::string("RangeError"));
         return;
     }
+    // So do the calendars that follow the moon.
+    CHECK_EQ(run("[Temporal.PlainDate.from('2025-01-29[u-ca=chinese]').monthCode, Temporal.PlainDate.from('2024-03-11').withCalendar('islamic-umalqura').year].join()"), std::string("M01,1445"));
     CHECK_EQ(run("const z = Temporal.ZonedDateTime.from('2020-03-08T02:30[america/los_angeles]');"
                  "[z, z.hoursInDay, z.getTimeZoneTransition('next').toInstant(), z.getTimeZoneTransition('previous').offset,"
                  " Temporal.ZonedDateTime.from('2020-11-01T01:30[America/Los_Angeles]', { disambiguation: 'later' }).offset,"

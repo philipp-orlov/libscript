@@ -147,8 +147,11 @@ the engine, `src/vm/intl/intl.js`.
 - The engine makes `Temporal` at the first read of the global, or at the
   first call of `toTemporalInstant`. A program that does not use it pays
   nothing.
-- The calendar is ISO 8601. A calendar other than `iso8601` gives a
-  `RangeError`.
+- The calendars `iso8601`, `gregory`, `buddhist`, `roc`, `japanese`,
+  `hebrew` and `indian` need no ICU. The calendars `chinese`, `dangi`,
+  `coptic`, `ethiopic`, `ethioaa`, `persian`, `islamic-civil`,
+  `islamic-tbla` and `islamic-umalqura` come from the ICU library of the
+  system. On a system with no ICU, they give a `RangeError`.
 - The time zones `UTC` and the offsets, such as `+05:30`, need no ICU. The
   named time zones (`Europe/Berlin`) come from the ICU library of the
   system, as `Intl` does. On a system with no ICU, a named time zone gives a

@@ -1140,7 +1140,8 @@ function possibleEpochNs(zone, dt) {
         checkISODaysRange(isoDateTimeOfNs(ns, 0).date);
         return [checkEpochNs(ns)];
     }
-    checkISODaysRange(dt.date);
+    // (The first and the last instant have a wall time, in a named zone, on a date one day outside of the range.)
+    if (MathAbs(dateDays(dt.date)) > 100000001) checkISODaysRange(dt.date);
     // The offsets a day before and a day after are the ones that the wall time can have.
     const before = offsetNsFor(zone, utc - BIG_DAY), after = offsetNsFor(zone, utc + BIG_DAY);
     const out = [];
@@ -1570,6 +1571,13 @@ function differenceZonedDateTime(ns1, ns2, zone, calendar, largestUnit) {
     for (;; dayCorrection++) {
         if (dayCorrection > maxDayCorrection) throw new RangeError('the time zone gives no difference of the two instants');
         intermediate = balanceISODate(end.date.year, end.date.month, end.date.day - dayCorrection * sign);
+        // On the date of the start, the instant is the start: its wall time can be there twice. The correction does
+        // not go past that date.
+        if (compareISODate(intermediate, start.date) * sign <= 0) {
+            intermediate = start.date;
+            time = ns2 - ns1;
+            break;
+        }
         time = ns2 - epochNsFor(zone, { date: intermediate, time: start.time }, 'compatible');
         if (bigSign(time) !== -sign) break;
     }
@@ -1580,8 +1588,9 @@ function epochNsOf(zone, dt) {
     return zone === undefined ? utcEpochNs(dt) : epochNsFor(zone, dt, 'compatible');
 }
 
-/// NudgeToCalendarUnit: { duration, nudgedEpochNs, didExpand, total }.
-function nudgeToCalendarUnit(sign, duration, destEpochNs, dt, zone, calendar, increment, unit, mode) {
+/// NudgeToCalendarUnit: { duration, nudgedEpochNs, didExpand, total }. originEpochNs is the instant of `dt`: a wall
+/// time that the zone has twice does not say which.
+function nudgeToCalendarUnit(sign, duration, originEpochNs, destEpochNs, dt, zone, calendar, increment, unit, mode) {
     const date = duration.date;
     // The date duration for `r` of the unit.
     let durationOf, r1;
@@ -1600,7 +1609,7 @@ function nudgeToCalendarUnit(sign, duration, destEpochNs, dt, zone, calendar, in
         r1 = roundNumber(date.days, increment, 'trunc');
         durationOf = r => adjustDateDuration(date, r);
     }
-    const epochNsAfter = d => epochNsOf(zone, { date: calendarDateAdd(calendar, dt.date, d, 'constrain'), time: dt.time });
+    const epochNsAfter = d => (dateDurationSign(d) === 0 ? originEpochNs : epochNsOf(zone, { date: calendarDateAdd(calendar, dt.date, d, 'constrain'), time: dt.time }));
     let r2 = r1 + increment * sign;
     let startDuration = durationOf(r1), endDuration = durationOf(r2);
     let startEpochNs = epochNsAfter(startDuration), endEpochNs = epochNsAfter(endDuration);
@@ -1631,10 +1640,10 @@ function nudgeToCalendarUnit(sign, duration, destEpochNs, dt, zone, calendar, in
     };
 }
 
-function nudgeToZonedTime(sign, duration, dt, zone, calendar, increment, unit, mode) {
+function nudgeToZonedTime(sign, duration, originEpochNs, dt, zone, calendar, increment, unit, mode) {
     const start = calendarDateAdd(calendar, dt.date, duration.date, 'constrain');
     const end = balanceISODate(start.year, start.month, start.day + sign);
-    const startEpochNs = epochNsFor(zone, { date: start, time: dt.time }, 'compatible');
+    const startEpochNs = dateDurationSign(duration.date) === 0 ? originEpochNs : epochNsFor(zone, { date: start, time: dt.time }, 'compatible');
     const endEpochNs = epochNsFor(zone, { date: end, time: dt.time }, 'compatible');
     const daySpan = endEpochNs - startEpochNs;
     const unitLength = BigInt(increment) * BigInt(unitNs[unit]);
@@ -1689,12 +1698,12 @@ function bubbleRelativeDuration(sign, duration, nudgedEpochNs, dt, zone, calenda
     return duration;
 }
 
-function roundRelativeDuration(duration, destEpochNs, dt, zone, calendar, largestUnit, increment, smallestUnit, mode) {
+function roundRelativeDuration(duration, originEpochNs, destEpochNs, dt, zone, calendar, largestUnit, increment, smallestUnit, mode) {
     const irregular = isCalendarUnit(smallestUnit) || (zone !== undefined && smallestUnit === 'day');
     const sign = internalDurationSign(duration) < 0 ? -1 : 1;
     let nudge;
-    if (irregular) nudge = nudgeToCalendarUnit(sign, duration, destEpochNs, dt, zone, calendar, increment, smallestUnit, mode);
-    else if (zone !== undefined) nudge = nudgeToZonedTime(sign, duration, dt, zone, calendar, increment, smallestUnit, mode);
+    if (irregular) nudge = nudgeToCalendarUnit(sign, duration, originEpochNs, destEpochNs, dt, zone, calendar, increment, smallestUnit, mode);
+    else if (zone !== undefined) nudge = nudgeToZonedTime(sign, duration, originEpochNs, dt, zone, calendar, increment, smallestUnit, mode);
     else nudge = nudgeToDayOrTime(duration, destEpochNs, largestUnit, increment, smallestUnit, mode);
     duration = nudge.duration;
     if (nudge.didExpand && smallestUnit !== 'week')
@@ -1702,10 +1711,10 @@ function roundRelativeDuration(duration, destEpochNs, dt, zone, calendar, larges
     return duration;
 }
 
-function totalRelativeDuration(duration, destEpochNs, dt, zone, calendar, unit) {
+function totalRelativeDuration(duration, originEpochNs, destEpochNs, dt, zone, calendar, unit) {
     if (isCalendarUnit(unit) || (zone !== undefined && unit === 'day')) {
         const sign = internalDurationSign(duration) < 0 ? -1 : 1;
-        return nudgeToCalendarUnit(sign, duration, destEpochNs, dt, zone, calendar, 1, unit, 'trunc').total;
+        return nudgeToCalendarUnit(sign, duration, originEpochNs, destEpochNs, dt, zone, calendar, 1, unit, 'trunc').total;
     }
     return totalTimeDuration(add24HourDays(duration.time, duration.date.days), unit);
 }
@@ -1719,7 +1728,7 @@ function differencePlainDateTimeWithRounding(one, two, calendar, largestUnit, in
     if (!isoDateTimeWithinLimits(one) || !isoDateTimeWithinLimits(two)) throw new RangeError('the date and time are outside of the supported range');
     const diff = differenceISODateTime(one, two, calendar, largestUnit);
     if (smallestUnit === 'nanosecond' && increment === 1) return diff;
-    return roundRelativeDuration(diff, utcEpochNs(two), one, undefined, calendar, largestUnit, increment, smallestUnit, mode);
+    return roundRelativeDuration(diff, utcEpochNs(one), utcEpochNs(two), one, undefined, calendar, largestUnit, increment, smallestUnit, mode);
 }
 
 function differencePlainDateTimeWithTotal(one, two, calendar, unit) {
@@ -1727,20 +1736,20 @@ function differencePlainDateTimeWithTotal(one, two, calendar, unit) {
     if (!isoDateTimeWithinLimits(one) || !isoDateTimeWithinLimits(two)) throw new RangeError('the date and time are outside of the supported range');
     const diff = differenceISODateTime(one, two, calendar, unit);
     if (unit === 'nanosecond') return Number(diff.time);
-    return totalRelativeDuration(diff, utcEpochNs(two), one, undefined, calendar, unit);
+    return totalRelativeDuration(diff, utcEpochNs(one), utcEpochNs(two), one, undefined, calendar, unit);
 }
 
 function differenceZonedDateTimeWithRounding(ns1, ns2, zone, calendar, largestUnit, increment, smallestUnit, mode) {
     if (!isDateUnit(largestUnit)) return differenceInstant(ns1, ns2, increment, smallestUnit, mode);
     const diff = differenceZonedDateTime(ns1, ns2, zone, calendar, largestUnit);
     if (smallestUnit === 'nanosecond' && increment === 1) return diff;
-    return roundRelativeDuration(diff, ns2, isoDateTimeFor(zone, ns1), zone, calendar, largestUnit, increment, smallestUnit, mode);
+    return roundRelativeDuration(diff, ns1, ns2, isoDateTimeFor(zone, ns1), zone, calendar, largestUnit, increment, smallestUnit, mode);
 }
 
 function differenceZonedDateTimeWithTotal(ns1, ns2, zone, calendar, unit) {
     if (!isDateUnit(unit)) return totalTimeDuration(ns2 - ns1, unit);
     const diff = differenceZonedDateTime(ns1, ns2, zone, calendar, unit);
-    return totalRelativeDuration(diff, ns2, isoDateTimeFor(zone, ns1), zone, calendar, unit);
+    return totalRelativeDuration(diff, ns1, ns2, isoDateTimeFor(zone, ns1), zone, calendar, unit);
 }
 
 function addInstant(ns, time) {

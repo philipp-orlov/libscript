@@ -14,6 +14,8 @@
 //     IANA name (ICU 74 and later)
 //   zoneOffset(id, time) -> the offset from UTC in milliseconds; zoneTransition(id, time, next) -> the time of the
 //     next or the previous change of the zone's rules, or undefined
+//   calendarYear(type, year) -> the days from 1970-01-01 to the first day of ICU's extended year of a calendar;
+//     calendarDay(type, days) -> [extended year, month, leap month, day, days in the month] of ICU for a day
 //   bestPattern(tag, skeleton), stylePattern(tag, dateStyle, timeStyle, zone), skeleton(pattern)
 //   dtf(tag, pattern, zone) -> handle; dtfFormat(h, time, parts) -> text, or [text, fields] when parts is true
 //   dtfRange(h, tag, skeleton, zone, x, y) -> [text, fields], or undefined when the two show the same
@@ -559,7 +561,16 @@ std::u16string hostZone()
     return lastId;
 }
 
-/// A Gregorian calendar of ICU in a zone, kept for the thread: for the zone's offsets and transitions.
+UCalendar* zoneCalendar(CallInfo& ci, std::u16string_view id);
+
+/// A calendar of ICU of a type ("hebrew") in UTC, kept for the thread: for the dates of Temporal.
+UCalendar* typeCalendar(CallInfo& ci, const std::string& type)
+{
+    return zoneCalendar(ci, toU16("@calendar=" + type));
+}
+
+/// A calendar of ICU, kept for the thread: Gregorian in the zone `id`, for the zone's offsets and transitions, or of
+/// the locale `id` ("@calendar=hebrew") in UTC.
 UCalendar* zoneCalendar(CallInfo& ci, std::u16string_view id)
 {
     struct Cache
@@ -576,7 +587,8 @@ UCalendar* zoneCalendar(CallInfo& ci, std::u16string_view id)
         if (item.first == id)
             return item.second;
     UErrorCode st = U_ZERO_ERROR;
-    UCalendar* cal = ICU(ucal_open)(p16(id), std::int32_t(id.size()), "en", UCAL_GREGORIAN, &st);
+    UCalendar* cal = id[0] == u'@' ? ICU(ucal_open)(u"UTC", 3, toAscii(id).c_str(), UCAL_TRADITIONAL, &st)
+                                   : ICU(ucal_open)(p16(id), std::int32_t(id.size()), "en", UCAL_GREGORIAN, &st);
     if (failed(st))
         fail(ci, st, "ucal_open");
     cache.items.emplace_back(std::u16string(id), cal);
@@ -803,6 +815,31 @@ Value intlNatives(script::Context& context)
         const bool found = ICU(ucal_getTimeZoneTransitionDate)(cal, ci.arg(2).toBool() ? UCAL_TZ_TRANSITION_NEXT : UCAL_TZ_TRANSITION_PREVIOUS, &at, &st);
         return found && !failed(st) ? Value(at) : Value::undefined();
     }, 3);
+    def(context, n, "calendarYear", [](CallInfo& ci) -> Value {
+        UCalendar* cal = typeCalendar(ci, argText(ci, 0));
+        UErrorCode st = U_ZERO_ERROR;
+        ICU(ucal_clear)(cal);
+        ICU(ucal_set)(cal, UCAL_EXTENDED_YEAR, std::int32_t(ci.arg(1).toDouble()));
+        ICU(ucal_set)(cal, UCAL_MONTH, 0);
+        ICU(ucal_set)(cal, UCAL_DATE, 1);
+        const UDate at = ICU(ucal_getMillis)(cal, &st);
+        if (failed(st))
+            fail(ci, st, "ucal_getMillis");
+        return Value(std::floor(at / 86400000.0));
+    }, 2);
+    def(context, n, "calendarDay", [](CallInfo& ci) -> Value {
+        script::Context& ctx = ci.context();
+        UCalendar* cal = typeCalendar(ci, argText(ci, 0));
+        UErrorCode st = U_ZERO_ERROR;
+        ICU(ucal_setMillis)(cal, ci.arg(1).toDouble() * 86400000.0, &st);
+        Value out = ctx.array();
+        for (const int field : {UCAL_EXTENDED_YEAR, UCAL_MONTH, UCAL_IS_LEAP_MONTH, UCAL_DATE})
+            out.push(Value(double(ICU(ucal_get)(cal, field, &st))));
+        out.push(Value(double(ICU(ucal_getLimit)(cal, UCAL_DATE, UCAL_ACTUAL_MAXIMUM, &st))));
+        if (failed(st))
+            fail(ci, st, "ucal_get");
+        return out;
+    }, 2);
 
     // ---- DateTimeFormat ----
     def(context, n, "bestPattern", [](CallInfo& ci) -> Value {

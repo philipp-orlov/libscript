@@ -96,6 +96,14 @@ through `Symbol.iterator`, and any object that implements it participates.
 - **Arrays are dense, with holes.** Assigning more than 2^24 elements past the
   end is an `OutOfMemory` error of the engine and does not allocate; deleting an
   element leaves a hole.
+- **`let`, `const` and `class` at the top of a script are no properties of
+  the global object.** They are bindings of the script scope: every later
+  script of the context sees them, and a read before the declaration runs is
+  a `ReferenceError`. A host reads them with `eval`, not through the global
+  object. A later script may declare such a name again
+  (`Context::Options::redeclare`, on by default, for a host that runs one
+  snippet after the other); with the option off this is the `SyntaxError`
+  that the language asks for.
 - **Sloppy code and strict code both run.** A `"use strict"` directive, a class
   body and a module make code strict. In strict code an assignment to an
   undeclared name is a `ReferenceError`, a write to a non-writable property is
@@ -176,12 +184,36 @@ These are not there:
 - Threads in a program: a context has one thread. A host shares the bytes of a
   `SharedArrayBuffer` between contexts (`Value::shareBytes`,
   `Context::newSharedArrayBuffer`) and runs each on a thread of its own.
-- Proper tail calls.
-- Decorators.
-- The properties of strings in a regular expression, such as
-  `\p{RGI_Emoji}`. Every other part of `\p{...}` and of the `v` flag is there.
+- Decorators and `accessor` fields.
 - Sparse arrays. See "Arrays are dense, with holes" above.
-- `import defer` and source phase imports.
+- An object that `typeof` calls `undefined` (the `[[IsHTMLDDA]]` slot of
+  Annex B, for `document.all` of a browser).
+- `Function.prototype.caller` of a sloppy function gives `null`.
+
+These have limits:
+
+- **Tail calls.** The interpreter makes a tail call in strict code: a call
+  whose result the function returns at once, with no `try` block around it.
+  Compiled code makes no tail calls. A function that a chain of 16 tail
+  calls reaches stays in the interpreter, so a deep chain does not fill the
+  stack. A function that was compiled before such a chain started keeps its
+  compiled code, and a deep chain through it is a `RangeError`.
+- **The properties of strings in a regular expression** (`\p{RGI_Emoji}` and
+  the six others, with the `v` flag) take their members from the ICU library
+  of the system (ICU 70 or later). The set is that of the Unicode version of
+  that library. Without ICU, such a property is a `SyntaxError`.
+- **A store to the index that is the length of an array** does not look for
+  a setter with that index on `Array.prototype`. A store into a hole does.
+- **Modules.** The loader of the command-line tool makes the functions of a
+  module when the module starts to run, not when it is linked. A module of a
+  cycle that calls a function of a module that has not started gets a
+  `ReferenceError`.
+
+These are there, from proposals:
+
+- `import defer` and source phase imports (the tool's loader has no source
+  of a module to give, so `import source` is a `SyntaxError` there), and
+  `import` of text and bytes with `with { type: "text" }`.
 - An immutable `ArrayBuffer` (`transferToImmutable`, `sliceToImmutable`).
 
 Modules are there. The engine compiles a module (`Context::compileModule`)
@@ -195,8 +227,10 @@ imports from the file system.
 gives it, and both are an `EvalError`. The command-line tool turns them on (`--no-eval`
 turns them off). A function that calls `eval` directly keeps all its variables in
 cells, where the compiled string finds them, and runs in the interpreter. A `var` that
-such a string declares inside a function stays in the string's own scope, as it would
-in strict code.
+such a string declares in sloppy code is a variable of the function that called `eval`
+(or a property of the global object), and it hides a variable of that name of a
+function around the caller. An indirect `eval` (`(0, eval)(s)`, `eval?.(s)`) runs
+its string as eval code of the global scope.
 
 A generator's or async function's loops run in native code, in the coroutine's
 own frame; each `yield` and `await` hands the frame back to the interpreter,

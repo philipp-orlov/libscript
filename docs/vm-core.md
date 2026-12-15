@@ -715,10 +715,26 @@ drives; a generator's `return(v)` throws a marker that `finally` blocks see and 
 
 ## test262
 
-`tools/run_test262.py`: 42,967 of 48,974 pass on arm64 (test262 at `e4a5a93b`). Of the 6,007 that fail, 4,636 are
-`Temporal`. The others are mostly `$262.createRealm` and `$262.agent` (cross-realm and threads), `import defer` and
-source phase imports, the immutable `ArrayBuffer`, and the properties of strings in a regular expression.
-The retired dynamic engine passed 91 tests that the vm core fails, a long tail of single tests.
+`tools/run_test262.py`: 48,638 of 48,974 pass on arm64 (test262 at `e4a5a93b`, the default folders `test/built-ins`,
+`test/language` and `test/annexB`). Of the 336 that fail:
+
+| Tests | Cause |
+|--:|---|
+| 254 | `$262.createRealm` and `ShadowRealm`: a context has one realm |
+| 25 | `[[IsHTMLDDA]]`: no object is `undefined` to `typeof` |
+| 22 | decorators and `accessor` fields |
+| 19 | sparse arrays: an index far past the end of an array |
+| 7 | properties of strings in a regular expression that need Unicode 16 or 17 (the system's ICU 74 has Unicode 15.1) |
+| 9 | single tests: a read-only `length` of an array that is not frozen, `Function.prototype.caller`, an assignment in strict code to a global that its right side makes, a setter of `Array.prototype` at the index that is the length, and five of the module loader of the tool (functions of a module in a cycle, the order of rejections with top-level await, `import defer` with an async cycle) |
+
+`test/intl402`: 3,364 of 3,421 pass with ICU 74. Of the 57 that fail, 11 need a second realm, 21 are the
+canonical form of a language tag (`Intl.getCanonicalLocales` and `Intl.Locale` give the tag as ICU's
+`uloc_toLanguageTag` makes it, which does not replace every deprecated subtag), and the others need locale or calendar
+data that ICU 74 has not (the Chinese calendar of some years, the `gara` digits, `Intl.Locale.prototype.getTextInfo`
+of a script with no language).
+
+The runner passes `--test262` to the tool, which makes `$262` (`evalScript`, `detachArrayBuffer`, `gc`, `agent`) and
+turns `Context::Options::redeclare` off.
 
 ## Speed against JavaScriptCore
 

@@ -517,6 +517,12 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict)
         if (canonicalNumericIndex(key, &n))
             return !validTypedIndex(static_cast<JSTypedArray*>(o), n) || refuse(vm, strict, "Cannot delete property of a typed array");
     }
+    if (o->cls() == ObjClass::String) {
+        JSValue text = unwrapped(base, ObjClass::String);
+        std::uint32_t index;
+        if (isString(text) && (key == vm.atoms.length || (arrayIndexOf(key, &index) && index < asString(text)->length)))
+            return refuse(vm, strict, "Cannot delete property of a String");
+    }
     if (o->cls() == ObjClass::Arguments && key == vm.atoms.length) [[unlikely]]
         slowArguments(vm, static_cast<JSArray*>(o));
     if (hasElems(o)) {

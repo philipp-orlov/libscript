@@ -2151,4 +2151,21 @@ function normalize(text, form) {
     return N.normalize(text, form);
 }
 
-module.exports = { Intl, numberToLocaleString, dateToLocaleString, localeCompare, toLocaleCase, normalize };
+// ---- for Temporal (src/vm/temporal/temporal.js) ----
+
+const temporal = {
+    /// The identifier of a named time zone in its usual letter case, or undefined.
+    zone(name) {
+        const id = N.zone(name);
+        return id === undefined || id === 'Factory' || id === 'Etc/Unknown' || icuOnlyZones.has(id) ? undefined : id;
+    },
+    /// The identifier that every name of the same zone gives.
+    primaryZone(id) {
+        return ianaZone(N.canonicalZone(id));
+    },
+    zoneOffset: N.zoneOffset,
+    zoneTransition: N.zoneTransition,
+    hostZone: defaultTimeZone,
+};
+
+module.exports = { Intl, numberToLocaleString, dateToLocaleString, localeCompare, toLocaleCase, normalize, temporal };

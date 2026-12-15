@@ -38,11 +38,21 @@ std::string_view moduleText()
     return text;
 }
 
-/// intl(): what intl.js gives Temporal, or null with no ICU on the system.
+/// intl(): what intl.js exports as `temporal`, or null with no ICU on the system.
 NATIVE(temporalIntl)
 {
     UNUSED();
+#if SCRIPT_INTL
+    const JSValue exports = intlExports(vm);
+    if (exports.isException() || exports.isNull())
+        return exports;
+    Key k = vm.internKey(std::string_view("temporal"));
+    const JSValue v = getProperty(vm, exports, k);
+    detail::decRef(k);
+    return v;
+#else
     return JSValue::null();
+#endif
 }
 
 }  // namespace

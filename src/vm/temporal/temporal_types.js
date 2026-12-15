@@ -99,7 +99,7 @@ function needPartial(v) {
 function localeText(self, kind, locales, options, plain) {
     const s = need(self, kind);
     const I = icu();
-    return I === null ? plain(s) : I.toLocaleString(self, locales, options);
+    return I === null || I.toLocaleString === undefined ? plain(s) : I.toLocaleString(self, locales, options);
 }
 
 // ---- Duration ----

@@ -1670,4 +1670,16 @@ TEST(temporalOnTheIsoCalendar)
     CHECK_EQ(run("Math.floor = Math.trunc = Math.sign = Number.isFinite = Number.isInteger = () => { throw new Error('changed'); };"
                  "[Temporal.PlainDate.toString(), Temporal.PlainDate.from({ year: 2020, monthCode: 'M02', day: 40 }).toString(), new Temporal.Duration(0, 0, 0, 0, 0, 0, 1.0).seconds].join('|')"),
              std::string("function PlainDate() { [native code] }|2020-02-29|1"));
+    // The named time zones come from the system's ICU. With no ICU there, a name other than UTC is a RangeError.
+    if (run("typeof Intl") != "object") {
+        CHECK_EQ(run("try { Temporal.ZonedDateTime.from('2020-01-01T00:00[Europe/Berlin]'); } catch (e) { e.constructor.name }"), std::string("RangeError"));
+        CHECK_EQ(run("[Temporal.Now.timeZoneId(), Temporal.ZonedDateTime.from('2020-01-01T00:00[utc]').timeZoneId].join()"), std::string("UTC,UTC"));
+        return;
+    }
+    CHECK_EQ(run("const z = Temporal.ZonedDateTime.from('2020-03-08T02:30[america/los_angeles]');"
+                 "[z, z.hoursInDay, z.getTimeZoneTransition('next').toInstant(), z.getTimeZoneTransition('previous').offset,"
+                 " Temporal.ZonedDateTime.from('2020-11-01T01:30[America/Los_Angeles]', { disambiguation: 'later' }).offset,"
+                 " Temporal.ZonedDateTime.from('2020-01-01T00:00[Asia/Calcutta]').equals('2020-01-01T00:00[Asia/Kolkata]'),"
+                 " Temporal.ZonedDateTime.from('2020-01-01T00:00[Europe/Berlin]').until('2021-03-28T03:00[Europe/Berlin]', { largestUnit: 'year' })].join('|')"),
+             std::string("2020-03-08T03:30:00-07:00[America/Los_Angeles]|23|2020-11-01T09:00:00Z|-07:00|-08:00|true|P1Y2M27DT2H"));
 }

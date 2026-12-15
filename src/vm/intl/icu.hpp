@@ -55,7 +55,8 @@ enum : int {
     UDAT_FULL = 0, UDAT_NONE = -1, UDAT_PATTERN = -2,
     UCAL_GREGORIAN = 1,
     UCAL_STANDARD = 0, UCAL_DST = 2,
-    UCAL_DST_OFFSET = 16,
+    UCAL_ZONE_OFFSET = 15, UCAL_DST_OFFSET = 16,
+    UCAL_TZ_TRANSITION_NEXT = 0, UCAL_TZ_TRANSITION_PREVIOUS = 2,
     UCAL_ZONE_TYPE_ANY = 0, UCAL_ZONE_TYPE_CANONICAL = 1, UCAL_ZONE_TYPE_CANONICAL_LOCATION = 2,
     UCAL_FIRST_DAY_OF_WEEK = 1, UCAL_MINIMAL_DAYS_IN_FIRST_WEEK = 2,
     UCAL_WEEKDAY = 0, UCAL_WEEKEND = 1, UCAL_WEEKEND_ONSET = 2, UCAL_WEEKEND_CEASE = 3,
@@ -126,6 +127,7 @@ enum : int {
     X(void, ucal_setMillis, (UCalendar*, UDate, UErrorCode*)) \
     X(std::int32_t, ucal_get, (const UCalendar*, int, UErrorCode*)) \
     X(std::int32_t, ucal_getAttribute, (const UCalendar*, int)) \
+    X(UBool, ucal_getTimeZoneTransitionDate, (const UCalendar*, int, UDate*, UErrorCode*)) \
     X(int, ucal_getDayOfWeekType, (const UCalendar*, int, UErrorCode*)) \
     X(std::int32_t, ucal_getTimeZoneDisplayName, (const UCalendar*, int, const char*, UChar*, std::int32_t, UErrorCode*)) \
     X(std::int32_t, ucal_getHostTimeZone, (UChar*, std::int32_t, UErrorCode*)) \

@@ -12,6 +12,8 @@
 //     regionZones(region) -> the zones of a region; supportedValues(key) -> every value ICU has for an Intl key
 //   zone(name) -> the zone's ID in ICU's letter case, or undefined; canonicalZone(id); hostZone(); ianaZone(id) -> the
 //     IANA name (ICU 74 and later)
+//   zoneOffset(id, time) -> the offset from UTC in milliseconds; zoneTransition(id, time, next) -> the time of the
+//     next or the previous change of the zone's rules, or undefined
 //   bestPattern(tag, skeleton), stylePattern(tag, dateStyle, timeStyle, zone), skeleton(pattern)
 //   dtf(tag, pattern, zone) -> handle; dtfFormat(h, time, parts) -> text, or [text, fields] when parts is true
 //   dtfRange(h, tag, skeleton, zone, x, y) -> [text, fields], or undefined when the two show the same
@@ -557,6 +559,30 @@ std::u16string hostZone()
     return lastId;
 }
 
+/// A Gregorian calendar of ICU in a zone, kept for the thread: for the zone's offsets and transitions.
+UCalendar* zoneCalendar(CallInfo& ci, std::u16string_view id)
+{
+    struct Cache
+    {
+        std::vector<std::pair<std::u16string, UCalendar*>> items;
+        ~Cache()
+        {
+            for (auto& item : items)
+                ICU(ucal_close)(item.second);
+        }
+    };
+    thread_local Cache cache;
+    for (auto& item : cache.items)
+        if (item.first == id)
+            return item.second;
+    UErrorCode st = U_ZERO_ERROR;
+    UCalendar* cal = ICU(ucal_open)(p16(id), std::int32_t(id.size()), "en", UCAL_GREGORIAN, &st);
+    if (failed(st))
+        fail(ci, st, "ucal_open");
+    cache.items.emplace_back(std::u16string(id), cal);
+    return cal;
+}
+
 // ---- the natives ----
 
 template <class F>
@@ -758,6 +784,25 @@ Value intlNatives(script::Context& context)
         });
         return out.empty() ? Value::undefined() : str16(ctx, out);
     }, 1);
+    def(context, n, "zoneOffset", [](CallInfo& ci) -> Value {
+        const Value name = ci.arg(0);
+        UCalendar* cal = zoneCalendar(ci, name.units());
+        UErrorCode st = U_ZERO_ERROR;
+        ICU(ucal_setMillis)(cal, ci.arg(1).toDouble(), &st);
+        const std::int32_t offset = ICU(ucal_get)(cal, UCAL_ZONE_OFFSET, &st) + ICU(ucal_get)(cal, UCAL_DST_OFFSET, &st);
+        if (failed(st))
+            fail(ci, st, "ucal_get");
+        return Value(double(offset));
+    }, 2);
+    def(context, n, "zoneTransition", [](CallInfo& ci) -> Value {
+        const Value name = ci.arg(0);
+        UCalendar* cal = zoneCalendar(ci, name.units());
+        UErrorCode st = U_ZERO_ERROR;
+        ICU(ucal_setMillis)(cal, ci.arg(1).toDouble(), &st);
+        UDate at = 0;
+        const bool found = ICU(ucal_getTimeZoneTransitionDate)(cal, ci.arg(2).toBool() ? UCAL_TZ_TRANSITION_NEXT : UCAL_TZ_TRANSITION_PREVIOUS, &at, &st);
+        return found && !failed(st) ? Value(at) : Value::undefined();
+    }, 3);
 
     // ---- DateTimeFormat ----
     def(context, n, "bestPattern", [](CallInfo& ci) -> Value {

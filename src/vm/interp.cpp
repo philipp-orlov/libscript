@@ -680,6 +680,58 @@ inline bool cacheableKey(VM& vm, JSObject* o, Key key) noexcept
 
 /// The slot index of `o`'s own property `key` when a cache may hold it under `o`'s shape: in the tree, or a dictionary read
 /// often enough (its shape changes when the key would move). -1 otherwise.
+/// A read of, or a store to, a lexical binding of the global scope whose declaration has not run.
+static void throwUninitialized(VM& vm, Key name)
+{
+    vm.throwError(ErrorCode::ReferenceError, "Cannot access '" + toUtf8(static_cast<StringCell*>(name)->text()) + "' before initialization");
+}
+
+/// A store to the lexical binding `name` of the global scope, whose attributes are `attrs`: false, with the error thrown,
+/// before its declaration has run and for a `const`.
+static bool lexicalWritable(VM& vm, Key name, std::uint8_t attrs)
+{
+    if (attrs & attr::kAccessor) {
+        throwUninitialized(vm, name);
+        return false;
+    }
+    if (!(attrs & attr::kWritable)) {
+        vm.throwError(ErrorCode::TypeError, "Assignment to constant variable.");
+        return false;
+    }
+    return true;
+}
+
+/// GlobalDeclarationInstantiation for one name of a script: `kind` 0 a lexical declaration, 1 a `var`, 2 a function.
+static bool checkGlobal(VM& vm, Key name, unsigned kind)
+{
+    JSObject* g = vm.global;
+    auto declared = [&] {
+        vm.throwError(ErrorCode::SyntaxError, "Identifier '" + toUtf8(static_cast<StringCell*>(name)->text()) + "' has already been declared");
+        return false;
+    };
+    const Key lex = vm.lexicalKeyOf(name);
+    if (lex && g->findOwn(vm, lex) && (kind != 0 || !vm.ctx.options.redeclare))
+        return declared();
+    bi::PropDesc d;
+    const int has = bi::objGetOwnProperty(vm, g, name, &d);
+    if (has < 0)
+        return false;
+    if (kind == 0)
+        return has && !d.configurable ? declared() : true;
+    bool ok = true;
+    if (!has) {
+        const int ext = bi::objIsExtensible(vm, g);
+        if (ext < 0)
+            return false;
+        ok = ext != 0;
+    } else if (kind == 2 && !d.configurable) {
+        ok = !d.isAccessor() && d.writable && d.enumerable;
+    }
+    if (!ok)
+        vm.throwError(ErrorCode::TypeError, "Cannot declare global " + std::string(kind == 2 ? "function" : "variable") + " '" + toUtf8(static_cast<StringCell*>(name)->text()) + "'");
+    return ok;
+}
+
 std::int32_t cachedOwnIndex(VM& vm, JSObject* o, Key key, std::uint8_t* attrs) noexcept
 {
     if (cacheable(vm, o))
@@ -2381,10 +2433,11 @@ L_GetGlobalOrUndef: {
         NEXT();
     }
     std::uint8_t attrs = 0;
-    JSValue* slot = g->findOwn(vm, key, &attrs);
+    Key own = key;
+    JSValue* slot = vm.globalVar(key, &attrs, &own);
     if (slot && !(attrs & attr::kAccessor)) {
         if (std::uint8_t at = 0; cacheId != kNoCache) {
-            if (const std::int32_t place = cachedOwnIndex(vm, g, key, &at); place >= 0) {
+            if (const std::int32_t place = cachedOwnIndex(vm, g, own, &at); place >= 0) {
                 ic.shape = g->h.shape;
                 ic.index = std::uint32_t(place);
             }
@@ -2392,6 +2445,11 @@ L_GetGlobalOrUndef: {
         COPYP(ins->a, *slot);
         ++pc;
         NEXT();
+    }
+    if (own != key) {
+        fr->pc = pc;
+        throwUninitialized(vm, key);
+        FAIL();
     }
     if (!hasProperty(vm, toJSValue(g), key)) {
         if (ins->opcode() == Op::GetGlobalOrUndef) {
@@ -2428,10 +2486,15 @@ L_PutGlobal: {
         NEXT();
     }
     std::uint8_t attrs = 0;
-    JSValue* slot = g->findOwn(vm, key, &attrs);
+    Key own = key;
+    JSValue* slot = vm.globalVar(key, &attrs, &own);
+    if (own != key && !lexicalWritable(vm, key, attrs)) {
+        fr->pc = pc;
+        FAIL();
+    }
     if (slot && (attrs & attr::kWritable) && !(attrs & attr::kAccessor)) {
         if (std::uint8_t at = 0; cacheId != kNoCache) {
-            if (const std::int32_t place = cachedOwnIndex(vm, g, key, &at); place >= 0) {
+            if (const std::int32_t place = cachedOwnIndex(vm, g, own, &at); place >= 0) {
                 ic.shape = g->h.shape;
                 ic.index = std::uint32_t(place);
             }
@@ -2487,8 +2550,34 @@ L_DeclGlobal: {
         vm.global->putOwn(vm, key, JSValue::undefined(), ins->b ? attr::kDefault : std::uint8_t(attr::kWritable | attr::kEnumerable));
     NEXT();
 }
+L_CheckGlobal: {
+    fr->pc = pc;
+    if (!checkGlobal(vm, atoms[ins->a], ins->b))
+        FAIL();
+    NEXT();
+}
+L_DeclLexical: {
+    // (The mark of a binding not yet initialized: an accessor with nothing in it.)
+    vm.global->putOwn(vm, vm.lexicalKeyFor(atoms[ins->a]), JSValue::undefined(), attr::kAccessor | attr::kConfigurable);
+    vm.epochMoved();
+    NEXT();
+}
+L_InitLexical: {
+    Key own = vm.lexicalKeyFor(atoms[ins->a]);
+    retain(R[ins->b]);
+    vm.global->putOwn(vm, own, JSValue::undefined(), attr::kAccessor | attr::kConfigurable);
+    vm.global->setAttrs(vm, own, ins->c ? 0 : attr::kWritable);
+    JSValue* slot = vm.global->findOwn(vm, own);
+    *slot = R[ins->b];
+    vm.slotWritten(vm.global, slot);
+    NEXT();
+}
 L_DelGlobal: {
     fr->pc = pc;
+    if (vm.lexicalKeyOf(atoms[ins->b]) && vm.global->findOwn(vm, vm.lexicalKeyOf(atoms[ins->b]))) {
+        SET(ins->a, JSValue::boolean(false));
+        NEXT();
+    }
     const bool ok = deleteProperty(vm, toJSValue(vm.global), atoms[ins->b], false);
     if (!vm.exception.isUndefined())
         FAIL();
@@ -4907,7 +4996,10 @@ int jitPutGlobal(VM& vm, std::uint32_t index)
     Key key = c.atoms[ins->a];
     JSObject* g = vm.global;
     std::uint8_t attrs = 0;
-    JSValue* slot = g->findOwn(vm, key, &attrs);
+    Key own = key;
+    JSValue* slot = vm.globalVar(key, &attrs, &own);
+    if (own != key && !lexicalWritable(vm, key, attrs))
+        return 0;
     if (slot && (attrs & attr::kWritable) && !(attrs & attr::kAccessor)) {
         noteGlobalSlot(vm, c.code, index, slot);
         const JSValue old = *slot;
@@ -4936,10 +5028,11 @@ int jitGetGlobal(VM& vm, std::uint32_t index)
     InlineCache& ic = *c.ic(scratch);
     JSObject* g = vm.global;
     std::uint8_t attrs = 0;
-    JSValue* slot = g->findOwn(vm, key, &attrs);
+    Key own = key;
+    JSValue* slot = vm.globalVar(key, &attrs, &own);
     if (slot && !(attrs & attr::kAccessor)) {
         if (std::uint8_t at = 0; c.cacheId != kNoCache) {
-            if (const std::int32_t place = cachedOwnIndex(vm, g, key, &at); place >= 0) {
+            if (const std::int32_t place = cachedOwnIndex(vm, g, own, &at); place >= 0) {
                 ic.shape = g->h.shape;
                 ic.index = std::uint32_t(place);
             }
@@ -4947,6 +5040,10 @@ int jitGetGlobal(VM& vm, std::uint32_t index)
         noteGlobalSlot(vm, c.code, index, slot);
         copyReg(vm, c.R[ins->a], *slot);
         return 1;
+    }
+    if (own != key) {
+        throwUninitialized(vm, key);
+        return 0;
     }
     if (!hasProperty(vm, toJSValue(g), key)) {
         if (ins->opcode() == Op::GetGlobalOrUndef) {

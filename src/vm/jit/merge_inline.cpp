@@ -599,7 +599,7 @@ JSValue boundAt(VM& vm, const CodeBlock& c, std::uint32_t at, unsigned* nbound)
     JSValue v = JSValue::undefined();
     if (made.opcode() == Op::GetGlobal && made.b < c.atoms.size()) {
         std::uint8_t attrs = 0;
-        const JSValue* slot = vm.global->findOwn(vm, c.atoms[made.b], &attrs);
+        const JSValue* slot = vm.globalVar(c.atoms[made.b], &attrs);
         if (!slot || (attrs & attr::kAccessor))
             return JSValue::undefined();
         v = *slot;

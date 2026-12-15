@@ -5753,7 +5753,7 @@ void VM::installBuiltins()
                 return literal;
             if (direct)
                 return vm.evalDirect(x);
-            return vm.evalSource(toUtf8(asString(x)->text()), "<eval>");
+            return vm.evalIndirect(toUtf8(asString(x)->text()));
         }, 1);
     }
 

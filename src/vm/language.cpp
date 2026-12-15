@@ -249,6 +249,22 @@ JSValue VM::evalSource(std::string_view source, std::string_view name)
     return call(keep.get(), toJSValue(global), nullptr, 0);
 }
 
+JSValue VM::evalIndirect(std::string_view source)
+{
+    CodeBlock* code = nullptr;
+    try {
+        ecmascript::Parser parser(source, "<eval>", /*typescript=*/false);
+        ecmascript::NodePtr tree = parser.parseProgram();
+        code = compileEval(*this, *tree, "<eval>", ownSource(source), {}, false);
+    } catch (const Error& e) {
+        return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
+    }
+    JSFunction* f = newFunction(protos.function, code, nullptr, 0);
+    releaseCode(code);  // the function has its own count
+    Handle keep = Handle::adopt(toJSValue(f));
+    return call(keep.get(), JSValue::undefined(), nullptr, 0);
+}
+
 JSValue VM::evalDirect(JSValue sourceValue)
 {
     Frame* fr = frameTop - 1;

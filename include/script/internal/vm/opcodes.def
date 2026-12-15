@@ -257,3 +257,8 @@ OP(DisposeStep, "RR-")
 OP(DisposeFail, "RR-")
 // PutSuperElem a b c: `super[a] = b` with `this` in c: the store starts at the prototype of the home object.
 OP(PutSuperElem, "RRR")
+// The top level of a script. CheckGlobal a b: the name a can be declared there (b: 0 lexical, 1 `var`, 2 function), or it
+// throws. DeclLexical a: the lexical binding a, not yet initialized. InitLexical a b c: its value is b (c: 1 for a `const`).
+OP(CheckGlobal, "AN-")
+OP(DeclLexical, "AN-")
+OP(InitLexical, "ARN")

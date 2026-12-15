@@ -240,6 +240,10 @@ public:
         /// `eval` and `new Function` compile and run strings a program makes. Off, the engine runs only the source its
         /// host hands it, and both are a TypeError.
         bool runtimeCode = false;
+        /// JavaScript: a script may declare a `let`, `const` or `class` name that a script run before it declared. The new
+        /// binding takes the place of the old one, so that a host can run one script many times in one context. Off, the
+        /// second declaration is a SyntaxError, as the language has it.
+        bool redeclare = true;
         /// How memory is managed. `Counted`: every reference holds a count, and a value is freed the moment its last
         /// reference goes; for tight memory and real-time hosts. `Deferred`: references from script frames hold none
         /// (scans of the frames find them), which makes compiled code faster; a value is freed at the next scan. Fixed for

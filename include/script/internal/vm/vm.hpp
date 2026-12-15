@@ -870,6 +870,24 @@ struct VM : EngineRuntime
     Intrinsics protos;
     /// Install a prototype into one of `protos`'s fields, counting it and letting go of the one it replaces.
     void setIntrinsic(JSObject** slot, JSObject* object) noexcept;
+    /// The `let`, `const` and `class` bindings of the top level of scripts. They are no properties of the global object to
+    /// the program: each is a property of that object under a private symbol, which no reflection sees, so that the caches
+    /// and the compiled code of a global variable serve it as they are. Before its declaration has run the property is
+    /// marked an accessor, and a read or a store throws. Here: the name of each one declared, and its symbol.
+    std::unordered_map<Key, Key> lexicalKeys;
+    /// The key of the lexical binding `name`, if a script has declared one; else null.
+    Key lexicalKeyOf(Key name) const noexcept
+    {
+        if (lexicalKeys.empty()) [[likely]]
+            return nullptr;
+        const auto it = lexicalKeys.find(name);
+        return it == lexicalKeys.end() ? nullptr : it->second;
+    }
+    /// The same, made when it is not there (owned by the table).
+    Key lexicalKeyFor(Key name);
+    /// What the global variable `name` is: the lexical binding's property if there is one, else the name's own property of
+    /// the global object. `*at` is the key the property is under (not `name` for a lexical binding).
+    JSValue* globalVar(Key name, std::uint8_t* attrs = nullptr, Key* at = nullptr);
     /// `intern` for the text of a name; the cell is the table's and the caller's (a count is added).
     Key internKey(std::string_view ascii);
     Key internKey(StringView text);
@@ -908,6 +926,8 @@ struct VM : EngineRuntime
     /// Compile `source` as a program and run it on the global object: `eval` and `new Function`. An owned result, or the
     /// exception sentinel (a syntax error is a pending SyntaxError).
     JSValue evalSource(std::string_view source, std::string_view name);
+    /// An indirect `eval`: eval code of the global scope (its lexical declarations are its own).
+    JSValue evalIndirect(std::string_view source);
     /// A direct `eval` of `source` from the function running now, which sees that function's variables.
     JSValue evalDirect(JSValue source);
     /// The script side of each host class (`Class<T>`): its constructor (or the object of a static class) and its prototype,

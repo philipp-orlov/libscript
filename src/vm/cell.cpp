@@ -1762,6 +1762,11 @@ void VM::releaseRoots() noexcept
             detail::decRef(t.key);
         t = TrapKey{};
     }
+    for (auto& [name, key] : lexicalKeys) {
+        detail::decRef(name);
+        detail::decRef(key);
+    }
+    lexicalKeys.clear();
     for (JSValue& name : typeofNames) {
         if (name.bits)
             release(name);

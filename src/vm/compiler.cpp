@@ -1574,6 +1574,8 @@ private:
                 const std::uint16_t env = loadEnv(envs.front());
                 emit(Op::DefEnv, env, atom(name), src);
                 fn_->top = mark;
+            } else if (init && fn_->isProgram && globalLexicals_.count(name)) {
+                emit(Op::InitLexical, atom(name), src, globalConsts_.count(name) ? 1 : 0);
             } else if (init) {
                 emit(Op::DefGlobal, atom(name), src, fn_->dynamicVars ? 1 : 0);
             } else if (envs.empty() && globalConsts_.count(name)) {
@@ -1799,6 +1801,7 @@ private:
     /// program of the same context, a REPL line say, may declare the name again), and an assignment to one anywhere in this
     /// program is the TypeError of a constant.
     std::unordered_set<String> globalConsts_;
+    std::unordered_set<String> globalLexicals_;  ///< the `let`, `const` and `class` names of the program's top level
     std::shared_ptr<const std::vector<std::u16string>> globalConstList_;  ///< the same, for lazy stubs
     int classDepth_ = 0;  ///< inside a class body, all of which is strict
     /// While a parameter's default is worked out: the parameters not yet initialised, which may not be read.
@@ -6005,6 +6008,10 @@ void Compiler::emitEvalScope()
         v.depth = depthOf(name);
         v.param = paramTdz_.fn == fn_ && r.kind == Ref::Local &&
                   (paramTdz_.index.count(name) || (!fn_->isArrow && name == u"arguments"));
+        // (The same for a lexical declaration of this function around the call: a `var` does not pass it.)
+        if (r.kind == Ref::Local && !r.binding->catchParam &&
+            (r.binding->kind == BKind::Let || r.binding->kind == BKind::Const || r.binding->kind == BKind::Class))
+            v.param = true;
         vars.push_back(v);
     }
     fn_->block->evalScopes.push_back(std::move(vars));
@@ -6085,11 +6092,20 @@ CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& na
         if (!top.strict)
             for (const String& v : vars)
                 if (std::find(params.begin(), params.end(), v) != params.end())
-                    throw Error(ErrorCode::SyntaxError, "eval in a parameter's default value cannot declare '" + toUtf8(v) + "', which the function's parameters have");
+                    throw Error(ErrorCode::SyntaxError, "eval cannot declare '" + toUtf8(v) + "', which the calling function's parameters or lexical declarations have");
         const std::vector<Ref> callerEnvs = top.dynamicVars ? evalEnvRefs() : std::vector<Ref>();
+        if (top.dynamicVars && callerEnvs.empty()) {
+            // Sloppy eval code of the global scope: every name is checked before one is declared, as for a script.
+            for (const String& v : vars)
+                if (std::find(names.begin(), names.end(), v) == names.end() && !fn_->annexB.count(v))
+                    emit(Op::CheckGlobal, atom(v), 1);
+            for (const ecmascript::NodePtr& s : program.list)
+                if (s->kind == NK::FunctionDecl && std::find(names.begin(), names.end(), s->text) == names.end())
+                    emit(Op::CheckGlobal, atom(s->text), 2);
+        }
         for (const String& v : vars) {
-            // `var x` of a name the caller has is that variable.
-            if (std::find(names.begin(), names.end(), v) != names.end() ||
+            // `var x` of a name the caller has is that variable (strict eval code has variables of its own).
+            if ((top.dynamicVars && std::find(names.begin(), names.end(), v) != names.end()) ||
                 (findInScopes(*fn_, v) && fn_->scopes.back().bindings.end() != std::find_if(fn_->scopes.back().bindings.begin(), fn_->scopes.back().bindings.end(), [&](const Binding& b) { return b.name == v; })))
                 continue;
             if (top.dynamicVars) {
@@ -6188,6 +6204,27 @@ CodeBlock* Compiler::programOnce(const Node& program)
             vars.insert(vars.end(), blockFunctions.begin(), blockFunctions.end());
             fn_->annexB = std::move(blockFunctions);
         }
+        // The lexical declarations of the top level are bindings of the global scope, no properties (`VM::lexicalKeys`).
+        std::vector<String> lexical;
+        for (const ecmascript::NodePtr& s : program.list) {
+            if (s->kind == NK::ClassDecl)
+                lexical.push_back(s->text);
+            else if (s->kind == NK::VarDecl && s->varKind != VarKind::Var)
+                for (const ecmascript::NodePtr& d : s->list)
+                    collectPatternNames(*d->a, lexical);
+        }
+        globalLexicals_.insert(lexical.begin(), lexical.end());
+        // Every name is checked before one is declared: a script that cannot declare all of its names declares none.
+        for (const String& v : lexical)
+            emit(Op::CheckGlobal, atom(v), 0);
+        for (const String& v : vars)
+            emit(Op::CheckGlobal, atom(v), 1);
+        for (const ecmascript::NodePtr& s : program.list) {
+            if (s->kind == NK::FunctionDecl)
+                emit(Op::CheckGlobal, atom(s->text), 2);
+        }
+        for (const String& v : lexical)
+            emit(Op::DeclLexical, atom(v));
         for (const String& v : vars)
             emit(Op::DeclGlobal, atom(v));
         for (const ecmascript::NodePtr& s : program.list) {

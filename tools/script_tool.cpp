@@ -860,6 +860,7 @@ int main(int argc, char** argv)
         }
         if (arg == "--test262") {
             test262 = true;
+            options.redeclare = false;
             continue;
         }
         if (arg == "--module") {

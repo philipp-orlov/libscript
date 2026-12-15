@@ -2311,7 +2311,7 @@ private:
             if (in.opcode() == Op::GetGlobal && in.a == reg &&
                 !(j < skipDef_.size() && skipDef_[j] && !newWinDefs_.count(j))) {  // a `new`'s, read by the `new`
                 std::uint8_t attrs = 0;
-                JSValue* slot = vm_.global->findOwn(vm_, code_->atoms[in.b], &attrs);
+                JSValue* slot = vm_.globalVar(code_->atoms[in.b], &attrs);
                 return slot && !(attrs & attr::kAccessor) ? *slot : JSValue::undefined();
             }
             if (in.opcode() == Op::GetUpval && in.a == reg) {
@@ -2375,7 +2375,7 @@ private:
             }
             if (in.opcode() == Op::GetGlobal && in.a == reg) {
                 std::uint8_t attrs = 0;
-                JSValue* slot = vm_.global->findOwn(vm_, code_->atoms[in.b], &attrs);
+                JSValue* slot = vm_.globalVar(code_->atoms[in.b], &attrs);
                 return slot && !(attrs & attr::kAccessor) ? *slot : JSValue::undefined();
             }
             if (in.opcode() == Op::GetProp && in.a == reg && in.b != reg) {
@@ -8572,7 +8572,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     if (in.opcode() == Op::Call) {
         auto ownData = [&](JSObject* o, Key name) {
             std::uint8_t attrs = 0;
-            JSValue* slot = o ? o->findOwn(vm_, name, &attrs) : nullptr;
+            JSValue* slot = !o ? nullptr : o == vm_.global ? vm_.globalVar(name, &attrs) : o->findOwn(vm_, name, &attrs);
             return slot && !(attrs & attr::kAccessor) ? *slot : JSValue::undefined();
         };
         // (The instruction that last wrote a register, among the few before `before`: the callee is read just before its
@@ -8772,7 +8772,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         };
         auto dataOf = [&](JSObject* o, Key name) {
             std::uint8_t attrs = 0;
-            JSValue* slot = o ? o->findOwn(vm_, name, &attrs) : nullptr;
+            JSValue* slot = !o ? nullptr : o == vm_.global ? vm_.globalVar(name, &attrs) : o->findOwn(vm_, name, &attrs);
             return slot && !(attrs & attr::kAccessor) ? *slot : JSValue::undefined();
         };
         JSValue guess[2] = {JSValue::undefined(), JSValue::undefined()};

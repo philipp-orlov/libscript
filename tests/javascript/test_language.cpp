@@ -5884,6 +5884,66 @@ TEST(aStoreThroughSuperStartsAtTheHomeObjectsPrototype)
              std::string("define f,get g,define g:12"));
 }
 
+TEST(lexicalDeclarationsOfAScriptAreNoPropertiesOfTheGlobalObject)
+{
+    CHECK_EQ(run("let a = 1; const b = 2; class C {} [typeof globalThis.a, typeof globalThis.b, typeof globalThis.C, a + b, typeof C,"
+                 " delete a, Object.keys(globalThis).indexOf('a'), Reflect.ownKeys(globalThis).some(k => typeof k == 'symbol' && k.description == 'a')].join()"),
+             std::string("undefined,undefined,undefined,3,function,false,-1,false"));
+    // The dead zone: a read, a typeof, a store and a call from a function made before the declaration ran.
+    CHECK_EQ(run("var r = []; function get() { return x; } function t(f) { try { f(); r.push('ok'); } catch (e) { r.push(e.name); } }"
+                 "t(get); t(function () { typeof x; }); t(function () { x = 1; }); t(function () { C; });"
+                 "let x = 5; class C {} t(get); x = 6; r.push(get()); r.join()"),
+             std::string("ReferenceError,ReferenceError,ReferenceError,ReferenceError,ok,6"));
+    // A `const` is read-only from every function, also from code that ran before with another global of that name.
+    CHECK_EQ(run("function set() { k = 2; } const k = 1; var r = []; try { set(); } catch (e) { r.push(e.name); }"
+                 "for (var i = 0; i < 3000; i++) { try { set(); } catch (e) {} } r.push(k); r.join()"),
+             std::string("TypeError,1"));
+    // A lexical binding hides a property of the global object, which stays, also from code that read the property before.
+    // What a script cannot declare: a name that is a `var` or a fixed property of the global object.
+    js::Context on;
+    const auto each = [&](const char* source) {
+        try {
+            return on.eval(source, "<test>.js", script::Language::JavaScript).toString();
+        } catch (const script::Error& e) {
+            return std::string(e.what()).substr(0, 11);
+        }
+    };
+    CHECK_EQ(each("function read() { return Array; } for (var i = 0; i < 3000; i++) read(); typeof read()"), std::string("function"));
+    CHECK_EQ(each("let Array = 7; [read(), typeof globalThis.Array].join()"), std::string("7,function"));
+    CHECK_EQ(each("var v = 1; let l = 2; l"), std::string("2"));
+    CHECK_EQ(each("var early = 1; let v = 3;"), std::string("SyntaxError"));
+    CHECK_EQ(each("typeof early"), std::string("undefined"));  // a script that cannot declare all its names declares none
+    CHECK_EQ(each("var l;"), std::string("SyntaxError"));
+    CHECK_EQ(each("let undefined;"), std::string("SyntaxError"));
+    CHECK_EQ(each("function NaN() {}"), std::string("TypeError: "));
+    // A later script sees the binding, and may declare the name again (Context::Options::redeclare).
+    CHECK_EQ(each("l + 1"), std::string("3"));
+    CHECK_EQ(each("let l = 10; l"), std::string("10"));
+    js::Context::Options strict;
+    strict.redeclare = false;
+    js::Context once(strict);
+    CHECK_EQ(once.eval("let q = 1; q", "<test>.js", script::Language::JavaScript).toString(), std::string("1"));
+    bool threw = false;
+    try {
+        once.eval("let q = 2;", "<test>.js", script::Language::JavaScript);
+    } catch (const script::Error&) {
+        threw = true;
+    }
+    CHECK(threw);
+    // Eval code: an indirect eval has lexical declarations of its own, and its `var` does not take the name of a lexical
+    // binding of the global scope or pass one of its caller; a strict eval has variables of its own.
+    js::Context::Options options;
+    options.runtimeCode = true;
+    js::Context ev(options);
+    const auto evaluate = [&](const char* source) { return ev.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    CHECK_EQ(evaluate("let g = 1; var r = []; (0, eval)('let inner = 2; r.push(inner + g)'); r.push(typeof inner);"
+                      "try { (0, eval)('var g;'); r.push('ok'); } catch (e) { r.push(e.name); }"
+                      "try { (function () { { let z; { eval('var z;'); } } })(); r.push('ok'); } catch (e) { r.push(e.name); }"
+                      "(function () { 'use strict'; var s = 0; (function () { eval('var s = 1'); r.push(s); })(); })();"
+                      "(0, eval)('var made = 1'); r.push(Object.getOwnPropertyDescriptor(globalThis, 'made').configurable); r.join()"),
+             std::string("3,undefined,SyntaxError,SyntaxError,0,true"));
+}
+
 TEST(argumentsCalleeIteratorAndMappedAttributes)
 {
     // `callee` and `Symbol.iterator` are own properties; the prototype is `Object.prototype`.

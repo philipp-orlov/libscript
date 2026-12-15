@@ -507,6 +507,31 @@ JSValue VM::newSymbol(StringView description, bool hasDescription)
     return JSValue::cell(sym);
 }
 
+Key VM::lexicalKeyFor(Key name)
+{
+    if (Key have = lexicalKeyOf(name))
+        return have;
+    JSValue sym = newSymbol(static_cast<StringCell*>(name)->text(), true);
+    static_cast<ecmascript::SymbolCell*>(sym.asCell())->isPrivate = true;
+    detail::incRef(name);
+    lexicalKeys.emplace(name, sym.asCell());
+    return sym.asCell();
+}
+
+JSValue* VM::globalVar(Key name, std::uint8_t* attrs, Key* at)
+{
+    if (Key lex = lexicalKeyOf(name)) [[unlikely]] {
+        if (JSValue* slot = global->findOwn(*this, lex, attrs)) {
+            if (at)
+                *at = lex;
+            return slot;
+        }
+    }
+    if (at)
+        *at = name;
+    return global->findOwn(*this, name, attrs);
+}
+
 Key VM::internKey(StringView text)
 {
     StringCell* s = ctx.intern(text);

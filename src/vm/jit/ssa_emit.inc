@@ -2609,7 +2609,7 @@ bool Baseline::ssaGlobalConst(std::uint32_t i, std::uint64_t* bits)
     if (ssaOn_ < 2 || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
         return false;
     std::uint8_t attrs = 0;
-    const JSValue* slot = vm_.global->findOwn(vm_, code_->atoms[code_->code[i].b], &attrs);
+    const JSValue* slot = vm_.globalVar(code_->atoms[code_->code[i].b], &attrs);
     if (!slot || (attrs & attr::kAccessor) || slot->isUndefined() || slot->isHole() || slot->isUninit() ||
         !vm_.watchGlobal(vm_.globalSlotIndex(slot)))
         return false;
@@ -8566,7 +8566,7 @@ bool Baseline::ssaGlobalFast(std::uint32_t i) const
     if (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed) && code_->tier2Tries >= 2)
         return false;
     std::uint8_t attrs = 0;
-    const JSValue* slot = vm_.global->findOwn(vm_, code_->atoms[in.b], &attrs);
+    const JSValue* slot = vm_.globalVar(code_->atoms[in.b], &attrs);
     return slot && !(attrs & attr::kAccessor);
 }
 

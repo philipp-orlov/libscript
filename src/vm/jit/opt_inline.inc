@@ -658,7 +658,7 @@ bool Baseline::inlineBody(InlineCtx& cx, CodeBlock* C, const IVal& callee, JSVal
         case Op::GetGlobal: {
             // A global that is there, as a data property: read with the epoch check the other global reads have.
             std::uint8_t attrs = 0;
-            JSValue* slot = vm_.global->findOwn(vm_, C->atoms[ci.b], &attrs);
+            JSValue* slot = vm_.globalVar(C->atoms[ci.b], &attrs);
             Label* bad = cx.fail(this);
             if (!slot || (attrs & attr::kAccessor) || !bad)
                 return false;
@@ -1316,7 +1316,7 @@ void Baseline::planNewChecked()
             break;
         case Op::GetGlobal: {
             std::uint8_t attrs = 0;
-            ok = vm_.global->findOwn(vm_, code_->atoms[in.b], &attrs) && !(attrs & attr::kAccessor);
+            ok = vm_.globalVar(code_->atoms[in.b], &attrs) && !(attrs & attr::kAccessor);
             break;
         }
         case Op::New:
@@ -1459,7 +1459,7 @@ void Baseline::planFnBorrows()
                              plan_->defWeb[j] >= 0;
         std::uint8_t attrs = 0;
         const bool source = !skipped && plan_->defWeb[j] < 0 &&
-                            ((op == Op::GetGlobal && vm_.global->findOwn(vm_, code_->atoms[in.b], &attrs) &&
+                            ((op == Op::GetGlobal && vm_.globalVar(code_->atoms[in.b], &attrs) &&
                               !(attrs & attr::kAccessor)) ||
                              (op == Op::GetProp && !(j < chainRole_.size() && chainRole_[j]) && !windowRead_.count(j) &&
                               !reuseRead_.count(j)) ||
@@ -1539,7 +1539,7 @@ void Baseline::planCalleeReads()
         const Ins& g = code_->code[std::size_t(d)];
         std::uint8_t attrs = 0;
         if (g.opcode() != Op::GetGlobal || g.a != base || (std::size_t(d) < skipDef_.size() && skipDef_[std::size_t(d)]) ||
-            plan_->defWeb[std::size_t(d)] >= 0 || !vm_.global->findOwn(vm_, code_->atoms[g.b], &attrs) ||
+            plan_->defWeb[std::size_t(d)] >= 0 || !vm_.globalVar(code_->atoms[g.b], &attrs) ||
             (attrs & attr::kAccessor))
             continue;
         // Between them: the arguments, entered only at the read and left only at the `new`.
@@ -1640,7 +1640,7 @@ void Baseline::planSelfChecked()
             (op == Op::Call && (fallbackOf(j) || (directCalls_.count(j) && selfVar(directCalls_.at(j))))))
             continue;
         std::uint8_t attrs = 0;
-        pure = (op == Op::GetGlobal && vm_.global->findOwn(vm_, code_->atoms[code_->code[j].b], &attrs) &&
+        pure = (op == Op::GetGlobal && vm_.globalVar(code_->atoms[code_->code[j].b], &attrs) &&
                 !(attrs & attr::kAccessor)) ||
                op == Op::GetUpval;  // (a read of a variable writes none)
     }
@@ -2013,7 +2013,7 @@ bool Baseline::chainable(std::uint32_t i, bool asConsumer)
         if (asConsumer)
             return false;
         std::uint8_t attrs = 0;
-        JSValue* slot = vm_.global->findOwn(vm_, code_->atoms[in.b], &attrs);
+        JSValue* slot = vm_.globalVar(code_->atoms[in.b], &attrs);
         return slot && !(attrs & attr::kAccessor);
     }
     case Op::GetElem: {
@@ -3528,7 +3528,7 @@ void Baseline::planLoopFacts()
                     hoistSlots_ >= kHoistSlots)
                     continue;
                 std::uint8_t attrs = 0;
-                if (!vm_.global->findOwn(vm_, code_->atoms[in.b], &attrs) || (attrs & attr::kAccessor))
+                if (!vm_.globalVar(code_->atoms[in.b], &attrs) || (attrs & attr::kAccessor))
                     continue;
                 // The link that takes it: the next one of the chain, reading the register it was read into.
                 std::uint32_t next = j + length(j);

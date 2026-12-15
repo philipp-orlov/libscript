@@ -56,6 +56,7 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     switch (in.opcode()) {
     case Op::Nop: case Op::Jmp: case Op::ThrowError:
     case Op::DeclGlobal:  // (a program's `var` and function names made on the global object: no register)
+    case Op::CheckGlobal: case Op::DeclLexical:
         break;
     case Op::Mov:
         rd(in.b); wr(in.a);
@@ -79,7 +80,7 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     case Op::Append:
         rd(in.a); rd(in.b); wr(in.a);
         break;
-    case Op::PutGlobal: case Op::DefGlobal:
+    case Op::PutGlobal: case Op::DefGlobal: case Op::InitLexical:
         rd(in.b);
         break;
     case Op::NewBox: case Op::CopyBox:

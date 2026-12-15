@@ -183,6 +183,8 @@ struct Fn
     bool evalOuter = false;    ///< the stand-in for the variables around a direct `eval`
     bool dynamicVars = false;  ///< sloppy eval code: its `var`s and functions go to the caller's eval object or the global
     bool completion = false;   ///< expression statements leave their value in `resultReg`
+    Label derivedExit;         ///< a derived constructor: where a `return` goes, to the check of what it returns
+    int derivedRet = -1;       ///< and the register with that value
     bool strict = false;
     std::size_t varScope = 0;  ///< the scope `var` and the function's own names live in
     std::uint16_t resultReg = 0;
@@ -5321,10 +5323,15 @@ void Compiler::returnStatement(const Node& n)
         r = temp();
         emit(Op::LoadUndef, r);
     }
-    if (fn_->block->flags & CodeBlock::kAsyncGen)
+    if (n.a && (fn_->block->flags & CodeBlock::kAsyncGen))  // (a `return` with no value awaits nothing)
         emit(Op::Await, r, r);
     emitFinallyFor(0);
-    emitReturn(r);
+    if (fn_->derivedRet >= 0 && !fn_->isArrow) {
+        emit(Op::Mov, std::uint16_t(fn_->derivedRet), r);
+        jump(fn_->derivedExit);
+    } else {
+        emitReturn(r);
+    }
     fn_->top = mark;
 }
 
@@ -6087,6 +6094,10 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
         emit(Op::LoadUndef, b.reg);
         if (b.boxed)
             emit(Op::NewBox, b.reg);
+        // What a `return` gives: the check of it is at the end of the function, outside every handler, so that the
+        // TypeError of the check is not caught by the constructor itself.
+        fn_->derivedRet = temp();
+        emit(Op::LoadUndef, std::uint16_t(fn_->derivedRet));
     }
     if ((block->flags & CodeBlock::kClassConstructor) && !(block->flags & CodeBlock::kDerived))
         fieldInit(0);
@@ -6266,7 +6277,13 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
         closeDisposal();
     const std::uint16_t r = temp();
     emit(Op::LoadUndef, r);
-    emitReturn(r);
+    if (fn_->derivedRet >= 0) {
+        emit(Op::Mov, std::uint16_t(fn_->derivedRet), r);
+        bind(fn_->derivedExit);
+        emitReturn(std::uint16_t(fn_->derivedRet));
+    } else {
+        emitReturn(r);
+    }
     if (n.kind == NK::FunctionExpr && n.namedExpr && !n.text.empty())
         fn_->scopes.pop_back();
     fn_->scopes.pop_back();

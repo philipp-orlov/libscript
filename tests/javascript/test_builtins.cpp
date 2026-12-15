@@ -1825,3 +1825,96 @@ TEST(restKeysPrivateMethodsAndSuperClasses)
              "r.join('|')"),
              std::string("1,a|y|TypeError|TypeError|true|TypeError|TypeError|TypeError|TypeError|TypeError|none|TypeError|true"));
 }
+
+TEST(orderOfReadsInArrayMethods)
+{
+    // The length is read first, then the arguments are converted: an argument that shortens the array changes what is
+    // read, not how far. A hole that the comparison makes a property that cannot go is a TypeError of sort. An array
+    // iterator reads its index before the length.
+    CHECK_EQ(run(
+             "var r = [];"
+             "function name(f) { try { f(); return 'none'; } catch (e) { return e.name; } }"
+             "var poisoned = { length: 2 ** 53 - 1, get 0() { throw new EvalError('read'); }, [Symbol.isConcatSpreadable]: true };"
+             "r.push(name(() => [].concat(poisoned)));"
+             "var a = [0, 1, 2, 3, 4, 5, 6, 7];"
+             "a.copyWithin(6, { valueOf() { a.length = 3; return 1; } });"
+             "r.push(a.join(), a.length, 5 in a);"
+             "var b = [1, 2, 3, 4];"
+             "r.push(b.join({ toString() { b.length = 2; return '.'; } }));"
+             "var rab = new ArrayBuffer(4, { maxByteLength: 8 });"
+             "r.push(Array.prototype.join.call(new Uint8Array(rab), { toString() { rab.resize(2); return '.'; } }));"
+             "var s = new Array(3); s[0] = 2; s[1] = 1;"
+             "r.push(name(() => s.sort((x, y) => { Object.defineProperty(s, '2', { value: -1, configurable: false, writable: true }); return x - y; })), s.join());"
+             "var it, nested = false, inner;"
+             "it = Array.prototype.keys.call({ get length() { if (!nested) { nested = true; inner = it.next().value; } return 2; } });"
+             "r.push(it.next().value, inner, it.next().value);"
+             "r.join('|')"),
+             std::string("EvalError|0,1,2,,,,1,2|8|false|1.2..|0.0..|TypeError|1,2,-1|0|0|1"));
+}
+
+TEST(constructorsCheckBeforeThePrototypeOfTheNewTarget)
+{
+    // A constructor checks its arguments before it reads the `prototype` of a new target that is not itself
+    // (`JSFunction::kLateThis`). A new target without a usable `prototype` gives the constructor's own. DataView looks
+    // at its buffer again after the read.
+    CHECK_EQ(run(
+             "var r = [];"
+             "function name(f) { try { f(); return 'none'; } catch (e) { return e.name; } }"
+             "var target = Object.defineProperty(function () {}.bind(null), 'prototype', { get() { throw new EvalError('proto'); } });"
+             "r.push(name(() => Reflect.construct(ArrayBuffer, [10, { maxByteLength: 0 }], target)));"
+             "r.push(name(() => Reflect.construct(SharedArrayBuffer, [10, { maxByteLength: 0 }], target)));"
+             "r.push(name(() => Reflect.construct(DataView, [new ArrayBuffer(0), 10], target)));"
+             "r.push(name(() => Reflect.construct(Promise, [], target)));"
+             "r.push(name(() => Reflect.construct(Uint8Array, [Symbol()], target)));"
+             "r.push(name(() => Reflect.construct(ArrayBuffer, [1], target)), name(() => Reflect.construct(Promise, [function () {}], target)));"
+             "function F() {} F.prototype = { tag: 'F' };"
+             "r.push(Reflect.construct(ArrayBuffer, [1], F).tag, Reflect.construct(DataView, [new ArrayBuffer(1)], F).tag,"
+             "       Reflect.construct(Promise, [function () {}], F).tag, Reflect.construct(Uint8Array, [2], F.bind()).length);"
+             "var shrunk = new ArrayBuffer(3, { maxByteLength: 3 });"
+             "var shrinks = Object.defineProperty(function () {}.bind(null), 'prototype', { get() { shrunk.resize(2); } });"
+             "r.push(name(() => Reflect.construct(DataView, [shrunk, 1, 2], shrinks)));"
+             "function G() {} G.prototype = 1;"
+             "r.push(Object.getPrototypeOf(Reflect.construct(DataView, [new ArrayBuffer(1)], G)) === DataView.prototype,"
+             "       Object.getPrototypeOf(Reflect.construct(Int8Array, [1], G.bind())) === Int8Array.prototype);"
+             "r.join('|')"),
+             std::string("RangeError|RangeError|RangeError|TypeError|TypeError|EvalError|EvalError|F|F|F|2|RangeError|true|true"));
+}
+
+TEST(viewsAndBuffersThatChangeLength)
+{
+    // A DataView that is out of bounds has the length 0 and the offset 0. Atomics reads the length before it converts
+    // the index, and `wait` refuses a buffer that is not shared before that. BigInt is a constructor that throws. A typed
+    // array on a resizable buffer cannot be frozen. Object with a new target of its own ignores its argument. A typed
+    // array above the receiver ends a store to a numeric key that is no element of it. (The expected text follows
+    // test262, which is ahead of node here.)
+    CHECK_EQ(run(
+             "var r = [];"
+             "function name(f) { try { f(); return 'none'; } catch (e) { return e.name; } }"
+             "var buf = new ArrayBuffer(4, { maxByteLength: 5 }), dv = new DataView(buf, 1, 2), dt = new DataView(buf, 3);"
+             "buf.resize(2);"
+             "r.push(dv.byteLength, dv.byteOffset, dt.byteLength, dt.byteOffset);"
+             "var gsab = new SharedArrayBuffer(0, { maxByteLength: 4 }), ta = new Int32Array(gsab);"
+             "r.push(name(() => Atomics.notify(ta, { valueOf() { gsab.grow(4); return 0; } }, { valueOf() { throw new EvalError('count'); } })));"
+             "var poison = { valueOf() { throw new EvalError('index'); } };"
+             "r.push(name(() => Atomics.wait(new Int32Array(4), poison, poison, poison)));"
+             "var rb = new ArrayBuffer(4, { maxByteLength: 4 }), tb = new Int32Array(rb);"
+             "r.push(Atomics.notify(tb, { valueOf() { rb.resize(0); return 0; } }), name(() => Atomics.load(new Int32Array(rb), { valueOf() { rb.resize(0); return 0; } })));"
+             "r.push(name(() => Reflect.construct(function () {}, [], BigInt)), name(() => new BigInt(1)));"
+             "r.push(name(() => Object.freeze(new Uint8Array(new ArrayBuffer(4, { maxByteLength: 8 }), 0, 0))), name(() => Object.freeze(new Uint8Array(0))));"
+             "class O extends Object {}"
+             "r.push(new O({ a: 1 }).a, Reflect.construct(Object, [{ b: 2 }], O).b, Object.getPrototypeOf(new O({})) === O.prototype, typeof new Object(1));"
+             "var fn = function () {}; fn[Symbol.iterator] = 42;"
+             "r.push(name(() => new Uint8Array(fn)));"
+             "var rc = new ArrayBuffer(4, { maxByteLength: 8 }), fixed = new Uint8Array(rc, 0, 4); rc.resize(3);"
+             "r.push(name(() => new Uint8Array(fixed)));"
+             "var calls = 0;"
+             "Object.defineProperty(Uint8Array.prototype, '1', { set(v) { calls++; }, configurable: true });"
+             "var t1 = new Uint8Array(1), rec = Object.create(t1); rec[1] = 5; rec[0] = 7;"
+             "var prox = new Proxy(Object.create(t1), {}); prox[1] = 5;"
+             "delete Uint8Array.prototype[1];"
+             "var arr = Object.setPrototypeOf([], t1); arr[1] = 5;"
+             "r.push(calls, rec.hasOwnProperty(1), rec.hasOwnProperty(0), arr.length);"
+             "r.push(name(() => new WeakRef(Symbol.for('registered'))), name(() => new WeakRef(Symbol('local'))));"
+             "r.join('|')"),
+             std::string("0|0|0|0|RangeError|TypeError|0|RangeError|none|TypeError|TypeError|none|||true|object|TypeError|TypeError|0|false|true|0|TypeError|none"));
+}

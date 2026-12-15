@@ -6187,6 +6187,23 @@ TEST(aTailCallOfStrictCodeDoesNotGrowTheStack)
              std::string("RangeError,RangeError,500"));
 }
 
+TEST(aDerivedConstructorDoesNotCatchTheErrorOfWhatItReturns)
+{
+    // The check of the returned value is outside the try blocks of the constructor.
+    CHECK_EQ(run("var caught = 0; class C extends class {} { constructor() { super(); try { return 0; } catch (e) { caught++; return; } } }"
+                 "class D extends class {} { constructor(v) { super(); try { return v; } finally { caught += 10; } } }"
+                 "var r = []; try { new C(); r.push('no'); } catch (e) { r.push(e.name); }"
+                 "var o = {}; r.push(new D(o) === o, new D() instanceof D, caught); r.join()"),
+             std::string("TypeError,true,true,20"));
+    // A `return` with no value in an async generator awaits nothing: it takes as many turns as the end of the body.
+    js::Context ctx;
+    ctx.eval("var log = []; async function* a() { return; } async function* b() {}"
+             "a().next().then(() => log.push('a')); b().next().then(() => log.push('b'));"
+             "Promise.resolve().then(() => log.push(1)).then(() => log.push(2));");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("log.join()").toString(), std::string("a,b,1,2"));
+}
+
 TEST(argumentsCalleeIteratorAndMappedAttributes)
 {
     // `callee` and `Symbol.iterator` are own properties; the prototype is `Object.prototype`.

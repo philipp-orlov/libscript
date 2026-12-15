@@ -1764,6 +1764,9 @@ void VM::releaseRoots() noexcept
             detail::decRef(t.key);
         t = TrapKey{};
     }
+    for (KeyOnce& k : keyOnce)
+        detail::decRef(k.key);
+    keyOnce.clear();
     for (auto& [name, key] : lexicalKeys) {
         detail::decRef(name);
         detail::decRef(key);

@@ -870,6 +870,19 @@ struct VM : EngineRuntime
     Intrinsics protos;
     /// Install a prototype into one of `protos`'s fields, counting it and letting go of the one it replaces.
     void setIntrinsic(JSObject** slot, JSObject* object) noexcept;
+    /// For a code block, the `GetElem` and the `PutElem` of each member that one expression reads and then stores
+    /// (`o[k] += v`): the store takes the property key that the read made of an object (`keepKeyOnce`). Kept here, not in
+    /// the block, which stays small; not kept in an image.
+    std::unordered_map<const CodeBlock*, std::vector<std::pair<std::uint32_t, std::uint32_t>>> keyPairs;
+    /// The property keys that reads of `keyPairs` made of objects, each for the store of its pair.
+    struct KeyOnce
+    {
+        const void* frame;
+        std::uint32_t get;
+        JSValue from;  ///< the object that was the key (not counted: only compared)
+        Key key;
+    };
+    std::vector<KeyOnce> keyOnce;
     /// The `let`, `const` and `class` bindings of the top level of scripts. They are no properties of the global object to
     /// the program: each is a property of that object under a private symbol, which no reflection sees, so that the caches
     /// and the compiled code of a global variable serve it as they are. Before its declaration has run the property is

@@ -3404,9 +3404,10 @@ NodePtr Parser::primary()
             advance();
             NodePtr inner = expression();
             expect(Tok::RParen, "')'");
-            // (A member or a call for the optional chain it ends; the others because they are no assignment pattern.)
+            // (A member or a call for the optional chain it ends; a name because it then gives no name to a function
+            // assigned to it; the others because they are no assignment pattern.)
             if (inner->kind == NK::Member || inner->kind == NK::Call || inner->kind == NK::ArrayLit || inner->kind == NK::ObjectLit ||
-                inner->kind == NK::Assign || inner->kind == NK::Logical)
+                inner->kind == NK::Assign || inner->kind == NK::Logical || inner->kind == NK::Identifier)
                 inner->parenthesized = true;
             return inner;
         }

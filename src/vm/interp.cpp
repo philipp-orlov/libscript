@@ -680,6 +680,52 @@ inline bool cacheableKey(VM& vm, JSObject* o, Key key) noexcept
 
 /// The slot index of `o`'s own property `key` when a cache may hold it under `o`'s shape: in the tree, or a dictionary read
 /// often enough (its shape changes when the key would move). -1 otherwise.
+/// A member that one expression reads and then stores (`o[k] += v`, `o[k]++`) has its key made once: the read of such a
+/// pair (`VM::keyPairs`) with an object for a key keeps the property key it made, and the store takes it.
+static void keepKeyOnce(VM& vm, const Frame* fr, const CodeBlock* code, std::uint32_t at, JSValue from, Key key)
+{
+    const auto pairs = vm.keyPairs.find(code);
+    if (pairs == vm.keyPairs.end())
+        return;
+    bool paired = false;
+    for (const auto& pair : pairs->second)
+        paired = paired || pair.first == at;
+    if (!paired)
+        return;
+    auto& kept = vm.keyOnce;
+    for (std::size_t i = kept.size(); i-- > 0;)
+        if (kept[i].frame == fr && kept[i].get == at) {
+            detail::decRef(kept[i].key);
+            kept.erase(kept.begin() + std::ptrdiff_t(i));
+        }
+    if (kept.size() >= 32) {  // (reads whose store never ran: an exception, or `o[k] &&= v` that stored nothing)
+        detail::decRef(kept.front().key);
+        kept.erase(kept.begin());
+    }
+    detail::incRef(key);
+    kept.push_back({fr, at, from, key});
+}
+
+/// The key the read of the pair kept for the store at `at`, owned; null when there is none.
+static Key takeKeyOnce(VM& vm, const Frame* fr, const CodeBlock* code, std::uint32_t at, JSValue from)
+{
+    const auto pairs = vm.keyPairs.find(code);
+    if (pairs == vm.keyPairs.end())
+        return nullptr;
+    for (const auto& pair : pairs->second) {
+        if (pair.second != at)
+            continue;
+        auto& kept = vm.keyOnce;
+        for (std::size_t i = kept.size(); i-- > 0;)
+            if (kept[i].frame == fr && kept[i].get == pair.first && kept[i].from == from) {
+                const Key key = kept[i].key;
+                kept.erase(kept.begin() + std::ptrdiff_t(i));
+                return key;
+            }
+    }
+    return nullptr;
+}
+
 /// A read of, or a store to, a lexical binding of the global scope whose declaration has not run.
 static void throwUninitialized(VM& vm, Key name)
 {
@@ -3586,6 +3632,8 @@ L_GetElem: {
         FAIL();
     if (isObject(base) && prim.isCell() && (isSymbol(prim) || isString(prim)))
         learnElem(vm, code, std::size_t(ins - codeStart), asObject(base), key);
+    if (isObject(k)) [[unlikely]]
+        keepKeyOnce(vm, fr, code, std::uint32_t(ins - codeStart), k, key);
     const JSValue v = getProperty(vm, base, key);
     release(JSValue::cell(key));
     if (v.isException())
@@ -3642,13 +3690,16 @@ L_PutElem: {
             FAIL();
         NEXT();
     }
-    JSValue prim = toPrimitive(vm, k, true);
-    if (prim.isException())
-        FAIL();
-    Key key = toPropertyKey(vm, prim);
-    release(prim);
-    if (!key)
-        FAIL();
+    Key key = isObject(k) ? takeKeyOnce(vm, fr, code, std::uint32_t(ins - codeStart), k) : nullptr;
+    if (!key) {
+        JSValue prim = toPrimitive(vm, k, true);
+        if (prim.isException())
+            FAIL();
+        key = toPropertyKey(vm, prim);
+        release(prim);
+        if (!key)
+            FAIL();
+    }
     const bool ok = setProperty(vm, base, key, R[ins->c], STRICT());
     release(JSValue::cell(key));
     if (!ok && !vm.exception.isUndefined())
@@ -6476,6 +6527,8 @@ int jitGetElem(VM& vm, std::uint32_t index)
     release(prim);
     if (!key)
         return 0;
+    if (isObject(k)) [[unlikely]]
+        keepKeyOnce(vm, c.fr, c.code, index, k, key);
     // (`undefined`, `null` and the booleans are names like any other: `o[undefined]` reads `o.undefined`.)
     if (isObject(base) && ((prim.isCell() && (isSymbol(prim) || isString(prim))) || prim.isNullish() || prim.isBool())) {
         // (A name made just now: the caches know its atom.)
@@ -6585,13 +6638,16 @@ int jitPutElem(VM& vm, std::uint32_t index)
         learnPrivate(vm, pc, base, k, true);
         return 1;
     }
-    JSValue prim = toPrimitive(vm, k, true);
-    if (prim.isException())
-        return 0;
-    Key key = toPropertyKey(vm, prim);
-    release(prim);
-    if (!key)
-        return 0;
+    Key key = isObject(k) ? takeKeyOnce(vm, c.fr, c.code, index, k) : nullptr;
+    if (!key) {
+        JSValue prim = toPrimitive(vm, k, true);
+        if (prim.isException())
+            return 0;
+        key = toPropertyKey(vm, prim);
+        release(prim);
+        if (!key)
+            return 0;
+    }
     const std::uint32_t before = named ? asObject(base)->h.shape : 0;
     const bool ok = setProperty(vm, base, key, R[ins->c], (c.code->flags & CodeBlock::kStrict) != 0);
     // (A setter may have let go of the object.)

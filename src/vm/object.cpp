@@ -385,6 +385,8 @@ void VM::releaseCode(CodeBlock* code) noexcept
 {
     if (--code->refs != 0)
         return;
+    if (!keyPairs.empty())
+        keyPairs.erase(code);
     if (code->flags & CodeBlock::kSmall) {
         // A stub: a head and no more (no code, no children, in no list).
         if (code->name)

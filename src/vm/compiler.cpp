@@ -1221,6 +1221,15 @@ private:
             emitCached(Op::PutProp, o, atom(target.text), value);
         }
     }
+    /// After the read (at `read`) and the store of one member by one expression: its key is made once (`keyPairs`).
+    void pairKey(const Node& target, std::uint32_t read)
+    {
+        if (!target.computed || target.b->kind == NK::NumberLit || target.b->kind == NK::StringLit)
+            return;
+        const auto& code = fn_->block->code;
+        if (code[read].opcode() == Op::GetElem && code.back().opcode() == Op::PutElem)
+            vm_.keyPairs[fn_->block].push_back({read, pc() - 1});
+    }
     /// The read of the same member.
     void emitMemberGet(const Node& target, std::uint16_t into, std::uint16_t o, std::uint16_t k)
     {
@@ -3432,11 +3441,13 @@ std::uint16_t Compiler::update(const Node& n, int dst, bool discard)
             k = exprAny(*target.b);
         const std::uint16_t old = temp();
         emitMemberGet(target, old, o, k);
+        const std::uint32_t read = pc() - 1;
         if (!n.prefix && !discard)
             emit(Op::ToNumeric, old, old);
         const std::uint16_t fresh = temp();
         emit(step, fresh, old);
         emitMemberPut(target, o, k, fresh);
+        pairKey(target, read);
         fn_->top = mark;
         if (discard && dst < 0)
             return fresh;
@@ -3494,6 +3505,9 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
     }
 
     if (target.kind == NK::Identifier) {
+        // The name an anonymous function or class of the right side takes: none from a target in parentheses.
+        static const String kNone;
+        const String& given = target.parenthesized ? kNone : target.text;
         if (n.op == Tok::Assign) {
             Ref r = resolve(target.text);
             if (r.kind == Ref::Local && !r.binding->boxed && !r.checked && !r.isConst && !r.isFnName && !viaWith(target.text) &&
@@ -3502,13 +3516,13 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
                  n.b->kind == NK::Member || n.b->kind == NK::FunctionExpr || n.b->kind == NK::ArrowExpr ||
                  n.b->kind == NK::BoolLit || n.b->kind == NK::NullLit || n.b->kind == NK::NewExpr)) {
                 const std::uint16_t reg = r.binding->reg;
-                exprNamed(*n.b, reg, target.text);
+                exprNamed(*n.b, reg, given);
                 if (!(unused && dst < 0) && fn_->appended.count(target.text))
                     emit(Op::Unshare, reg);
                 return finish(reg);
             }
             const int holder = withHolder(target.text);
-            const std::uint16_t v = isAnonymousFunction(*n.b) ? function(*n.b, target.text, -1) : exprAny(*n.b);
+            const std::uint16_t v = exprNamed(*n.b, -1, given);
             storeHeld(holder, target.text, v, target);
             return finish(v);
         }
@@ -3518,7 +3532,7 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
             loadHeld(holder, target.text, t, target);
             Label end;
             emitJump(n.op == Tok::AndAssign ? Op::JFalse : n.op == Tok::OrAssign ? Op::JTrue : Op::JNotNullish, t, end);
-            exprNamed(*n.b, t, target.text);
+            exprNamed(*n.b, t, given);
             storeHeld(holder, target.text, t, target);
             bind(end);
             return finish(t);
@@ -3566,8 +3580,16 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
         std::uint16_t k = 0;
         if (computed)
             k = keyStable ? exprAny(*target.b) : exprTemp(*target.b);
-        auto put = [&](std::uint16_t value) { emitMemberPut(target, o, k, value); };
-        auto get = [&](std::uint16_t into) { emitMemberGet(target, into, o, k); };
+        std::uint32_t read = 0;
+        auto put = [&](std::uint16_t value) {
+            emitMemberPut(target, o, k, value);
+            if (n.op != Tok::Assign)
+                pairKey(target, read);
+        };
+        auto get = [&](std::uint16_t into) {
+            emitMemberGet(target, into, o, k);
+            read = pc() - 1;
+        };
         if (n.op == Tok::Assign) {
             const std::uint16_t v = stable ? exprAny(*n.b) : temp();
             if (!stable)

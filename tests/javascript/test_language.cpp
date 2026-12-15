@@ -5994,6 +5994,17 @@ TEST(whatSloppyCodeMayWriteThatStrictCodeMayNot)
     CHECK_EQ(ev("function tag(s) { return s.map(String).join('/') + '|' + s.raw.join('/'); }"
                  "var r = [tag`\\xg${0}ok\\n${1}\\01`, tag`\\u{110000}`]; try { Function('`\\\\xg`'); } catch (e) { r.push(e.name); } r.join()"),
              std::string("undefined/ok\n/undefined|\\xg/ok\\n/\\01,undefined|\\u{110000},SyntaxError"));
+    // A member that one expression reads and then stores has its key made once, in compiled code too.
+    CHECK_EQ(ev("var n = 0, key = { toString() { n++; return 'p'; } }, o = { p: 1 };"
+                "o[key] += 1; o[key]++; ++o[key]; o[key] ||= 5; o[key] &&= 7; o[key] ?\?= 1; o[key] **= 2;"
+                "function hot() { var c = 0, k = { toString() { c++; return 'q'; } }, t = { q: 0 };"
+                "  for (var i = 0; i < 30000; i++) { t[k] += 1; t[k]++; } return [c, t.q]; }"
+                "var m = 0, two = { toString() { m++; return 'z'; } }, w = {}; var read = w[two]; w[two] = 1; [n, o.p, hot(), m].join()"),
+             std::string("7,49,60000,60000,2"));
+    // An anonymous class takes the name of the variable it is assigned to; a target in parentheses gives no name.
+    CHECK_EQ(ev("var cls, fn, keeps; cls = class {}; (fn) = function () {}; keeps = class { static name() {} };"
+                "[cls.name, JSON.stringify(fn.name), typeof keeps.name].join()"),
+             std::string("cls,\"\",function"));
     // A hashbang line ends at a line separator, and `-->` after comments at the start of the source is a comment.
     CHECK_EQ(ev("#! hashbang\xe2\x80\xa8" "var h = 1; h"), std::string("1"));
     CHECK_EQ(ev("/* a */ /* b */ --> comment\n2"), std::string("2"));

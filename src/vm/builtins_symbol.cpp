@@ -487,7 +487,6 @@ void installSymbolAndIterators(VM& vm)
     vm.setIntrinsic(&vm.protos.symbol, sp);
     release(toJSValue(sp));
     JSFunction* ctor = constructor(vm, "Symbol", symbolCtor, 0, sp);
-    ctor->flags &= ~JSFunction::kConstructor;
     struct Well
     {
         const char* name;
@@ -499,7 +498,8 @@ void installSymbolAndIterators(VM& vm)
                           Well{"match", vm.atoms.symMatch}, Well{"matchAll", vm.atoms.symMatchAll},
                           Well{"replace", vm.atoms.symReplace}, Well{"search", vm.atoms.symSearch},
                           Well{"split", vm.atoms.symSplit}, Well{"isConcatSpreadable", vm.atoms.symIsConcatSpreadable},
-                          Well{"unscopables", vm.atoms.symUnscopables}}) {
+                          Well{"unscopables", vm.atoms.symUnscopables}, Well{"dispose", vm.atoms.symDispose},
+                          Well{"asyncDispose", vm.atoms.symAsyncDispose}}) {
         retain(JSValue::cell(w.key));
         value(vm, ctor, w.name, JSValue::cell(w.key), 0);
     }

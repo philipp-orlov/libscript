@@ -5691,3 +5691,63 @@ TEST(statementsHaveTheValuesTheLanguageGivesThem)
     CHECK(ctx.eval("1; if (true) {}").isUndefined());
     CHECK_EQ(ctx.eval("1; if (true) { 2; }").toDouble(), 2.0);
 }
+
+TEST(usingDeclarationsDisposeOfTheirValues)
+{
+    // Last declared, first disposed of; at the end of the block, of the function, of each pass of a for-of, of a for.
+    CHECK_EQ(run("const log = []; const res = (n) => ({ [Symbol.dispose]() { log.push('d' + n); } });"
+                 "{ using a = res(1), b = res(2); log.push('body'); }"
+                 "function f() { using a = res(3); return log.push('ret'); } f();"
+                 "for (using x of [res(4), res(5)]) { log.push('it'); continue; }"
+                 "for (using y = res(6); ;) { break; }"
+                 "function* g() { using a = res(7); yield 1; yield 2; } for (const v of g()) { break; }"
+                 "L: for (using x of [res(8)]) { for (;;) { break L; } }"
+                 "{ using n = null, u = undefined; }"
+                 "log.join()"),
+             std::string("body,d2,d1,ret,d3,it,d4,it,d5,d6,d7,d8"));
+    // The error of the block is under the error of a disposer.
+    CHECK_EQ(run("var out; try { { using a = { [Symbol.dispose]() { throw 'late'; } }; throw 'early'; } }"
+                 "catch (e) { out = [e instanceof SuppressedError, Error.isError(e), e.error, e.suppressed].join(); } out"),
+             std::string("true,true,late,early"));
+    CHECK_EQ(run("try { { using a = 5; } } catch (e) { e instanceof TypeError }"), std::string("true"));
+    CHECK_EQ(run("try { { using a = {}; } } catch (e) { e instanceof TypeError }"), std::string("true"));
+    CHECK_EQ(run("var using = [1], x = 0; { using[x] = 7; } using[0]"), std::string("7"));
+    CHECK_THROWS(run("using a = null;"), script::ErrorCode::SyntaxError);
+    CHECK_THROWS(run("{ using a; }"), script::ErrorCode::SyntaxError);
+    CHECK_THROWS(run("{ using a = null, [b] = null; }"), script::ErrorCode::SyntaxError);
+    CHECK_THROWS(run("switch (1) { case 1: using a = null; }"), script::ErrorCode::SyntaxError);
+    CHECK_THROWS(run("if (1) using a = null;"), script::ErrorCode::SyntaxError);
+    CHECK_THROWS(run("{ using a = null; a = 1; }"), script::ErrorCode::TypeError);
+
+    js::Context ctx;
+    ctx.eval("var out; (async function () { const l = [];"
+             "{ await using a = { async [Symbol.asyncDispose]() { l.push('async'); } }, b = { [Symbol.dispose]() { l.push('sync'); } };"
+             "  using c = { [Symbol.dispose]() { l.push('c'); } }; l.push('body'); }"
+             "l.push('after');"
+             "try { { await using a = { [Symbol.asyncDispose]() { return Promise.reject('rejected'); } }; throw 'thrown'; } }"
+             "catch (e) { l.push(e.error, e.suppressed); }"
+             "for await (await using x of [{ async [Symbol.asyncDispose]() { l.push('pass end'); } }]) { l.push('pass'); }"
+             "return l.join(); })().then((v) => { out = v; });");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("out").toString(), std::string("body,c,sync,async,after,rejected,thrown,pass,pass end"));
+}
+
+TEST(disposableStacks)
+{
+    CHECK_EQ(run("const log = []; const s = new DisposableStack();"
+                 "s.use({ [Symbol.dispose]() { log.push('use'); } }); s.adopt(5, (v) => log.push('adopt' + v)); s.defer(() => log.push('defer'));"
+                 "const t = s.move(); log.push(s.disposed, t.disposed); t.dispose(); t.dispose(); log.push(t.disposed);"
+                 "{ using u = new DisposableStack(); u.defer(() => log.push('by using')); }"
+                 "log.join()"),
+             std::string("true,false,defer,adopt5,use,true,by using"));
+    CHECK_EQ(run("try { const s = new DisposableStack(); s.dispose(); s.defer(() => 1); } catch (e) { e instanceof ReferenceError }"), std::string("true"));
+    CHECK_EQ(run("const e = new SuppressedError(1, 2, 'm'); [e.error, e.suppressed, e.message, e.name, e instanceof Error].join()"),
+             std::string("1,2,m,SuppressedError,true"));
+    CHECK_EQ(run("var closed = 0; const it = { __proto__: Iterator.prototype, return() { closed++; return {}; } }; { using i = it; } closed"), std::string("1"));
+    js::Context ctx;
+    ctx.eval("var out = []; const s = new AsyncDisposableStack();"
+             "s.use({ async [Symbol.asyncDispose]() { out.push('use'); } }); s.defer(async () => { out.push('defer'); });"
+             "s.disposeAsync().then(() => out.push('done', s.disposed));");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("out.join()").toString(), std::string("defer,use,done,true"));
+}

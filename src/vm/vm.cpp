@@ -178,7 +178,8 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
                               Well{&Atoms::symReplace, "Symbol.replace"}, Well{&Atoms::symSearch, "Symbol.search"},
                               Well{&Atoms::symSplit, "Symbol.split"},
                               Well{&Atoms::symIsConcatSpreadable, "Symbol.isConcatSpreadable"},
-                              Well{&Atoms::symUnscopables, "Symbol.unscopables"}})
+                              Well{&Atoms::symUnscopables, "Symbol.unscopables"}, Well{&Atoms::symDispose, "Symbol.dispose"},
+                              Well{&Atoms::symAsyncDispose, "Symbol.asyncDispose"}})
             atoms.*(w.slot) = [&] {
                 const std::string_view ascii(w.name);
                 const String text(ascii.begin(), ascii.end());

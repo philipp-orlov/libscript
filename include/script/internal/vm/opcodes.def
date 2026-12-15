@@ -247,3 +247,11 @@ OP(ToObject, "RR-")
 // WithHas a b c: whether the object b of a `with` statement binds the name c: it has the property, and its
 // Symbol.unscopables does not list the name; into a.
 OP(WithHas, "RRA")
+// The resources of a block with `using` declarations (builtins_dispose.cpp). DisposeNew a: a new list. DisposeAdd a b c:
+// the value b joins list a (c: `await using`). DisposeStep a b: dispose of list b's resources up to the next await;
+// a is what to await, or a hole when all is done (the error of the block or of a disposer is thrown then).
+// DisposeFail a b: the block threw b, or an awaited disposer did.
+OP(DisposeNew, "R--")
+OP(DisposeAdd, "RRN")
+OP(DisposeStep, "RR-")
+OP(DisposeFail, "RR-")

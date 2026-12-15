@@ -128,7 +128,12 @@ enum class VarKind : std::uint8_t
     Let,
     Const,
     None,  ///< `for (x of y)` without a declaration
+    Using,       ///< `using x = value`: a constant whose value is disposed of when its block ends
+    AwaitUsing,  ///< `await using x = value`
 };
+
+/// A `using` or an `await using` declaration.
+constexpr bool isUsing(VarKind kind) noexcept { return kind == VarKind::Using || kind == VarKind::AwaitUsing; }
 
 enum class PropKind : std::uint8_t
 {

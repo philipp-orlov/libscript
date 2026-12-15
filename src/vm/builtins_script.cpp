@@ -8,6 +8,7 @@
 
 #include "script/internal/vm/compiler.hpp"
 #include "builtins_util.hpp"
+#include "script/internal/vm/operators.hpp"
 
 namespace script {
 namespace internal {
@@ -107,9 +108,34 @@ NATIVE(helperThrowTypeError)
     return typeError(vm, toUtf8(asString(args[0])->text()));
 }
 
+/// disposeTake(stack): whether an AsyncDisposableStack is to be disposed of now.
+NATIVE(helperDisposeTake)
+{
+    UNUSED();
+    return disposeAsyncStackTake(vm, arg(args, argc, 0));
+}
+
+/// disposeStep(stack, done): what to await next, or `done` when nothing is left.
+NATIVE(helperDisposeStep)
+{
+    UNUSED();
+    const JSValue r = disposeStep(vm, args[0]);
+    if (!r.isHole())
+        return r;
+    retain(args[1]);
+    return args[1];
+}
+
+NATIVE(helperDisposeFail)
+{
+    UNUSED();
+    disposeFail(vm, args[0], arg(args, argc, 1));
+    return JSValue::undefined();
+}
+
 struct ScriptBuiltin
 {
-    const char* holder;  ///< the global the function is a property of
+    const char* holder;  ///< the global the function is a property of; null for one that `newScriptBuiltin` hands out
     const char* name;
     std::uint32_t length;
     std::uint16_t nparams;
@@ -155,6 +181,35 @@ const ScriptBuiltin kScriptBuiltins[] = {
         return A;
     })();
 })JS"},
+    // AsyncDisposableStack.prototype.disposeAsync(): the steps are the engine's (`disposeStep`), the awaits between them
+    // are here.
+    {nullptr, "disposeAsync", 0, 0, R"JS(function () {
+    const stack = this;
+    return (async () => {
+        if (!disposeTake(stack))
+            return;
+        const done = {};
+        for (;;) {
+            const awaited = disposeStep(stack, done);
+            if (awaited === done)
+                return;
+            try {
+                await awaited;
+            } catch (error) {
+                disposeFail(stack, error);
+            }
+        }
+    })();
+})JS"},
+    // %AsyncIteratorPrototype%[Symbol.asyncDispose](): the iterator's `return`, if it has one, awaited.
+    {nullptr, "[Symbol.asyncDispose]", 0, 0, R"JS(function () {
+    const iterator = this;
+    return (async () => {
+        const method = getMethod(iterator, 'return');
+        if (method !== void 0)
+            await call(method, iterator);
+    })();
+})JS"},
 };
 
 static_assert(std::size(kScriptBuiltins) <= sizeof(VM::scriptBuiltins) / sizeof(JSValue), "room for each in the VM");
@@ -180,6 +235,9 @@ JSValue scriptFunction(VM& vm, std::size_t index)
         {u"lengthOf", helperLengthOf, nullptr},
         {u"newArray", helperNewArray, nullptr},
         {u"throwTypeError", helperThrowTypeError, nullptr},
+        {u"disposeTake", helperDisposeTake, nullptr},
+        {u"disposeStep", helperDisposeStep, nullptr},
+        {u"disposeFail", helperDisposeFail, nullptr},
         {u"symIterator", nullptr, vm.atoms.symIterator},
         {u"symAsyncIterator", nullptr, vm.atoms.symAsyncIterator},
     };
@@ -215,10 +273,23 @@ NATIVE(scriptBuiltin)
 
 }  // namespace
 
+JSFunction* newScriptBuiltin(VM& vm, const char* name)
+{
+    std::size_t i = 0;
+    while (std::string_view(kScriptBuiltins[i].name) != name)
+        ++i;
+    Key key = vm.internKey(std::string_view(name));
+    JSFunction* f = vm.newNativeFunction(vm.protos.function, scriptBuiltin, reinterpret_cast<void*>(std::intptr_t(i)), key, kScriptBuiltins[i].length);
+    detail::decRef(key);
+    return f;
+}
+
 void installScriptBuiltins(VM& vm)
 {
     for (std::size_t i = 0; i < std::size(kScriptBuiltins); ++i) {
         const ScriptBuiltin& b = kScriptBuiltins[i];
+        if (!b.holder)
+            continue;
         Key k = vm.internKey(std::string_view(b.holder));
         JSValue* slot = vm.global->findOwn(vm, k);
         detail::decRef(k);

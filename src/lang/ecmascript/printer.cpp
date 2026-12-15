@@ -739,7 +739,7 @@ void Printer::body(const Node& n)
 
 void Printer::varDecl(const Node& n, bool withSemicolon)
 {
-    put(n.varKind == VarKind::Let ? "let" : n.varKind == VarKind::Const ? "const" : "var");
+    put(n.varKind == VarKind::Let ? "let" : n.varKind == VarKind::Const ? "const" : n.varKind == VarKind::Using ? "using" : n.varKind == VarKind::AwaitUsing ? "await using" : "var");
     bool first = true;
     for (const NodePtr& d : n.list) {
         if (!d)
@@ -875,7 +875,7 @@ void Printer::statement(const Node& n, bool inList)
             sp();
             put("(");
             if (n.varKind != VarKind::None) {
-                put(n.varKind == VarKind::Let ? "let" : n.varKind == VarKind::Const ? "const" : "var");
+                put(n.varKind == VarKind::Let ? "let" : n.varKind == VarKind::Const ? "const" : n.varKind == VarKind::Using ? "using" : n.varKind == VarKind::AwaitUsing ? "await using" : "var");
                 out_ += ' ';
                 pattern(*n.a);
             } else if (n.a->kind == NK::Identifier || n.a->kind == NK::Member) {

@@ -1747,7 +1747,7 @@ void VM::releaseRoots() noexcept
                    &atoms.symIterator, &atoms.symAsyncIterator, &atoms.symToPrimitive, &atoms.symToStringTag,
                    &atoms.symHasInstance, &atoms.symSpecies, &atoms.lastIndex, &atoms.index, &atoms.input,
                    &atoms.groups, &atoms.indices, &atoms.symMatch, &atoms.symMatchAll, &atoms.symReplace, &atoms.symSearch,
-                   &atoms.symSplit, &atoms.symIsConcatSpreadable, &atoms.symUnscopables, &atoms.then, &atoms.return_,
+                   &atoms.symSplit, &atoms.symIsConcatSpreadable, &atoms.symUnscopables, &atoms.symDispose, &atoms.symAsyncDispose, &atoms.then, &atoms.return_,
                    &atoms.join, &atoms.flags, &atoms.exec, &atoms.add, &atoms.set, &atoms.get, &atoms.enumerable,
                    &atoms.configurable, &atoms.writable, &atoms.undefined_, &atoms.null_, &atoms.true_,
                    &atoms.false_}) {
@@ -1888,7 +1888,7 @@ void VM::releaseRoots() noexcept
     for (JSObject** p : {&protos.object, &protos.function, &protos.array, &protos.number, &protos.string, &protos.boolean,
                          &protos.symbol, &protos.bigint, &protos.generator, &protos.iterator,
                           &protos.nativeIterator, &protos.map, &protos.set, &protos.weakMap, &protos.weakSet, &protos.regexp, &protos.promise, &protos.arrayBuffer, &protos.asyncGenerator, &protos.sharedArrayBuffer, &protos.iteratorHelper,
-                         &protos.wrapForValidIterator, &protos.arguments, &protos.generatorFunction, &protos.asyncFunction,
+                         &protos.wrapForValidIterator, &protos.suppressedError, &protos.disposableStack, &protos.asyncDisposableStack, &protos.arguments, &protos.generatorFunction, &protos.asyncFunction,
                          &protos.asyncGeneratorFunction}) {
         if (*p)
             detail::decRef(reinterpret_cast<CellPtr>(*p));

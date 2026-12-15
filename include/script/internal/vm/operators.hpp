@@ -93,6 +93,20 @@ int inOperator(VM& vm, JSValue a, JSValue b);
 /// Whether the object of a `with` statement binds `name` (HasBinding of an object environment record): 1, 0, or -1 with
 /// an exception.
 int withHas(VM& vm, JSValue object, Key name);
+
+// The resources of a block with `using` declarations (builtins_dispose.cpp).
+/// A new, empty list of resources: an object no program sees. Owned.
+JSValue newDisposeScope(VM& vm);
+/// `using x = value` (`await using` with `async`): the value and its disposer join the list. False with an exception.
+bool disposeAdd(VM& vm, JSValue scope, JSValue value, bool async);
+/// The block threw `error`, or awaiting what a disposer returned did.
+void disposeFail(VM& vm, JSValue scope, JSValue error);
+/// Dispose of the resources, last first, up to the next await: what to await (owned), a hole when all is done, or the
+/// exception sentinel at the end when there is an error to throw (a SuppressedError when there is more than one).
+JSValue disposeStep(VM& vm, JSValue scope);
+/// `disposeAsync` of an AsyncDisposableStack: true when it is to be disposed of now (and it counts as disposed from
+/// here), false when it was already; the exception sentinel for another value.
+JSValue disposeAsyncStackTake(VM& vm, JSValue stack);
 /// The name of a value for an error message: `undefined`, `null`, `5`, `[object Object]`.
 std::string describe(VM& vm, JSValue v);
 /// Whether iterating this array may skip the iterator protocol: it is a plain array and nothing changed how arrays iterate.

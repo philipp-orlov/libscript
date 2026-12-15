@@ -146,6 +146,8 @@ struct TryCtx
 {
     const Node* finallyBody = nullptr;
     bool closesIterator = false;  ///< a `for...of` loop: leaving it early closes its iterator
+    bool disposes = false;        ///< a block with `using` declarations: leaving it disposes of `iterReg`'s resources
+    bool disposesAsync = false;   ///< ... one of them an `await using`
     std::uint16_t iterReg = 0;  ///< null for the catch part: nothing to run on the way out
     std::uint32_t start = 0;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> holes;
@@ -1659,6 +1661,19 @@ private:
     bool inWithLookup_ = false;
     void loopBody(const Node& body, Label& breakL, Label& continueL, std::vector<String> labels);
     void emitFinallyFor(std::size_t fromDepth);
+    /// A list of statements with `using` declarations of its own: 0 for none, 2 when one is an `await using`, else 1.
+    static int usingsIn(const std::vector<ecmascript::NodePtr>& list)
+    {
+        int found = 0;
+        for (const ecmascript::NodePtr& s : list)
+            if (s->kind == NK::VarDecl && ecmascript::isUsing(s->varKind))
+                found = std::max(found, s->varKind == VarKind::AwaitUsing ? 2 : 1);
+        return found;
+    }
+    static BKind bindingKind(VarKind kind) { return kind == VarKind::Const || ecmascript::isUsing(kind) ? BKind::Const : BKind::Let; }
+    void openDisposal(bool async);
+    void closeDisposal();
+    void emitDispose(std::uint16_t scope, bool async);
     void bindPattern(const Node& target, std::uint16_t value, bool init, VarKind kind);
     void bindTarget(const Node& target, std::uint16_t value, bool init, VarKind kind);
     void closeTry(TryCtx& ctx, std::uint32_t end, std::uint32_t target, std::uint16_t reg, bool isCatch = false);
@@ -1682,6 +1697,7 @@ private:
         std::size_t current = 0;
     } paramTdz_;
     bool loopGuard_ = false;  ///< the next loop body sits inside the iterator-closing guard of a `for...of`
+    bool loopDisposes_ = false;  ///< ... and inside the disposal of a `for (using x of ...)` pass
 
     CodeBlock* compileFunction(const Node& n, const String& name);
     CodeBlock* compileFunctionOnce(const Node& n, const String& name, std::uint32_t extraFlags);
@@ -4003,7 +4019,7 @@ void Compiler::declareLexical(const std::vector<ecmascript::NodePtr>& list)
         for (const ecmascript::NodePtr& d : s.list)
             collectPatternNames(*d->a, names);
         for (const String& name : names) {
-            Binding& b = declare(name, s.varKind == VarKind::Const ? BKind::Const : BKind::Let);
+            Binding& b = declare(name, bindingKind(s.varKind));
             b.tdz = early.count(std::u16string_view(name)) != 0;
             b.initialized = false;
             if (b.tdz)
@@ -4175,9 +4191,14 @@ void Compiler::blockScoped(const std::vector<ecmascript::NodePtr>& list, bool ne
             checkDeclarations(list, false);
         pushScope();
     }
+    const int usings = usingsIn(list);
+    if (usings)
+        openDisposal(usings == 2);
     declareLexical(list);
     hoistFunctions(list);
     statements(list);
+    if (usings)
+        closeDisposal();
     if (newScope)
         popScope();
 }
@@ -4258,11 +4279,15 @@ void Compiler::varDecl(const Node& n)
                      k == NK::NullLit || k == NK::NewExpr || k == NK::ThisExpr)) {
                     // Straight into the variable's register.
                     exprNamed(*d->b, r.binding->reg, target.text);
+                    if (ecmascript::isUsing(n.varKind))
+                        emit(Op::DisposeAdd, fn_->tries.back().iterReg, r.binding->reg, n.varKind == VarKind::AwaitUsing);
                     r.binding->initialized = true;
                     fn_->top = mark;
                     continue;
                 }
                 const std::uint16_t v = exprNamed(*d->b, -1, target.text);
+                if (ecmascript::isUsing(n.varKind))
+                    emit(Op::DisposeAdd, fn_->tries.back().iterReg, v, n.varKind == VarKind::AwaitUsing);
                 storeVar(target.text, v, lexical, target);
             } else if (lexical) {
                 const std::uint16_t v = temp();
@@ -4476,8 +4501,8 @@ void Compiler::loopBody(const Node& body, Label& breakL, Label& continueL, std::
     ctx.breakTo = &breakL;
     ctx.continueTo = &continueL;
     ctx.tryDepth = fn_->tries.size();
-    ctx.breakDepth = loopGuard_ ? ctx.tryDepth - 1 : ctx.tryDepth;
-    loopGuard_ = false;
+    ctx.breakDepth = ctx.tryDepth - (loopGuard_ ? 1 : 0) - (loopDisposes_ ? 1 : 0);
+    loopGuard_ = loopDisposes_ = false;
     fn_->jumps.push_back(std::move(ctx));
     statement(body);
     fn_->jumps.pop_back();
@@ -4516,13 +4541,17 @@ void Compiler::forStatement(const Node& n)
     pushScope();
     std::vector<Binding*> perIteration;
     const bool lexical = n.a && n.a->kind == NK::VarDecl && n.a->varKind != VarKind::Var;
+    // `for (using x = ...;;)`: the resources live as long as the loop does.
+    const bool usings = lexical && ecmascript::isUsing(n.a->varKind);
+    if (usings)
+        openDisposal(n.a->varKind == VarKind::AwaitUsing);
     if (lexical) {
         std::vector<ecmascript::NodePtr> holder;  // declareLexical wants a statement list; this is one statement
         std::vector<String> names;
         for (const ecmascript::NodePtr& d : n.a->list)
             collectPatternNames(*d->a, names);
         for (const String& name : names) {
-            Binding& b = declare(name, n.a->varKind == VarKind::Const ? BKind::Const : BKind::Let);
+            Binding& b = declare(name, bindingKind(n.a->varKind));
             b.tdz = false;
             if (b.boxed)
                 emit(Op::NewBox, b.reg);
@@ -4561,6 +4590,8 @@ void Compiler::forStatement(const Node& n)
     else
         jump(top);
     bind(end);
+    if (usings)
+        closeDisposal();
     popScope();
 }
 
@@ -4637,6 +4668,11 @@ void Compiler::forInOf(const Node& n, bool isOf)
     }
     pushScope();
     const Node& left = *n.a;
+    // `for (using x of ...)`: each pass has its own resource, disposed of when the pass ends, however it ends.
+    const bool usings = ecmascript::isUsing(n.varKind);
+    Label passEnd;
+    if (usings)
+        openDisposal(n.varKind == VarKind::AwaitUsing);
     if (n.varKind != VarKind::None) {
         checkPatternNames(left);
         // The parser keeps the declaration's kind on the loop and the target as its head.
@@ -4645,7 +4681,7 @@ void Compiler::forInOf(const Node& n, bool isOf)
             std::vector<String> names;
             collectPatternNames(left, names);
             for (const String& name : names) {
-                Binding& b = declare(name, n.varKind == VarKind::Const ? BKind::Const : BKind::Let);
+                Binding& b = declare(name, bindingKind(n.varKind));
                 if (b.boxed)
                     emit(Op::NewBox, b.reg);
             }
@@ -4654,12 +4690,19 @@ void Compiler::forInOf(const Node& n, bool isOf)
             bindTarget(*left.list[0], v, lexical, n.varKind);
             bindTarget(*left.list[1], std::uint16_t(v + 1), lexical, n.varKind);
         } else {
+            if (usings)
+                emit(Op::DisposeAdd, fn_->tries.back().iterReg, v, n.varKind == VarKind::AwaitUsing);
             bindTarget(left, v, lexical, n.varKind);
         }
     } else {
         bindTarget(left, v, false, VarKind::None);
     }
-    loopBody(*n.d, end, top, std::move(labels));
+    loopDisposes_ = usings;
+    loopBody(*n.d, end, usings ? passEnd : top, std::move(labels));
+    if (usings) {
+        bind(passEnd);
+        closeDisposal();
+    }
     popScope();
     if (isOf) {
         TryCtx done = std::move(fn_->tries.back());
@@ -4689,10 +4732,12 @@ void Compiler::emitFinallyFor(std::size_t fromDepth)
         // While a finally copy runs, only the tries outside it are active.
         fn_->tries.assign(std::make_move_iterator(saved.begin()), std::make_move_iterator(saved.begin() + i));
         const Node* body = saved[i].finallyBody;
-        if (body || saved[i].closesIterator) {
+        if (body || saved[i].closesIterator || saved[i].disposes) {
             const std::uint32_t start = pc();
             if (body)
                 finallyCopy(*body);
+            else if (saved[i].disposes)
+                emitDispose(saved[i].iterReg, saved[i].disposesAsync);
             else
                 emit(Op::IterClose, saved[i].iterReg, 0);
             const std::uint32_t endPc = pc();
@@ -4705,6 +4750,67 @@ void Compiler::emitFinallyFor(std::size_t fromDepth)
         fn_->tries.clear();
     }
     fn_->tries = std::move(saved);
+}
+
+/// The start of a block with `using` declarations: a list for its resources, and from here every way out of the block
+/// disposes of them.
+void Compiler::openDisposal(bool async)
+{
+    TryCtx guard;
+    guard.disposes = true;
+    guard.disposesAsync = async;
+    guard.iterReg = temp();
+    emit(Op::DisposeNew, guard.iterReg);
+    guard.start = pc();
+    fn_->tries.push_back(std::move(guard));
+}
+
+void Compiler::closeDisposal()
+{
+    TryCtx done = std::move(fn_->tries.back());
+    fn_->tries.pop_back();
+    const std::uint32_t bodyEnd = pc();
+    Label end;
+    emitDispose(done.iterReg, done.disposesAsync);
+    jump(end);
+    // An exception out of the block: it is the error the disposal ends with, unless a disposer throws another over it.
+    const std::uint32_t excStart = pc();
+    const std::uint16_t exc = temp();
+    closeTry(done, bodyEnd, excStart, exc);
+    emit(Op::DisposeFail, done.iterReg, exc);
+    emitDispose(done.iterReg, done.disposesAsync);
+    emit(Op::Throw, exc);  // not reached: the last step threw
+    bind(end);
+}
+
+/// Dispose of a list's resources where control is. With an `await using` among them the steps stop at each await, which
+/// is made here, in the function's own code; an awaited rejection is one more error for the list.
+void Compiler::emitDispose(std::uint16_t scope, bool async)
+{
+    const std::uint16_t mark = fn_->top;
+    const std::uint16_t r = temp();
+    if (!async) {
+        emit(Op::DisposeStep, r, scope);
+        fn_->top = mark;
+        return;
+    }
+    Label loop, done;
+    bind(loop);
+    emit(Op::DisposeStep, r, scope);
+    emitJump(Op::JHole, r, done);
+    TryCtx c;
+    c.start = pc();
+    fn_->tries.push_back(std::move(c));
+    emit(Op::Await, r, r);
+    TryCtx awaited = std::move(fn_->tries.back());
+    fn_->tries.pop_back();
+    const std::uint32_t tryEnd = pc();
+    jump(loop);
+    closeTry(awaited, tryEnd, pc(), r, true);
+    emit(Op::DisposeFail, scope, r);
+    jump(loop);
+    bind(done);
+    fn_->top = mark;
 }
 
 void Compiler::returnStatement(const Node& n)
@@ -4863,7 +4969,7 @@ void Compiler::switchStatement(const Node& n)
             for (const ecmascript::NodePtr& d : s->list)
                 collectPatternNames(*d->a, names);
             for (const String& name : names) {
-                Binding& b = declare(name, s->varKind == VarKind::Const ? BKind::Const : BKind::Let);
+                Binding& b = declare(name, bindingKind(s->varKind));
                 b.tdz = true;
                 emit(Op::LoadUninit, b.reg);
                 if (b.boxed)
@@ -5621,7 +5727,12 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     // The parameters and the declarations are done when a generator is called, not when it is first resumed.
     if ((block->flags & CodeBlock::kGenerator) && (!(block->flags & CodeBlock::kAsync) || (block->flags & CodeBlock::kAsyncGen)))
         emit(Op::GenStart);
+    const int usings = usingsIn(n.d->list);
+    if (usings)
+        openDisposal(usings == 2);
     statements(n.d->list);
+    if (usings)
+        closeDisposal();
     const std::uint16_t r = temp();
     emit(Op::LoadUndef, r);
     emitReturn(r);

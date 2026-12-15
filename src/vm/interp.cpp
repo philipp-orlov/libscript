@@ -4445,6 +4445,28 @@ L_WithHas: {
     SET(ins->a, JSValue::boolean(r != 0));
     NEXT();
 }
+L_DisposeNew: {
+    SET(ins->a, newDisposeScope(vm));
+    NEXT();
+}
+L_DisposeAdd: {
+    fr->pc = pc;
+    if (!disposeAdd(vm, R[ins->a], R[ins->b], ins->c != 0))
+        FAIL();
+    NEXT();
+}
+L_DisposeStep: {
+    fr->pc = pc;
+    const JSValue awaited = disposeStep(vm, R[ins->b]);
+    if (awaited.isException())
+        FAIL();
+    SET(ins->a, awaited);
+    NEXT();
+}
+L_DisposeFail: {
+    disposeFail(vm, R[ins->a], R[ins->b]);
+    NEXT();
+}
 L_GetHome: {
     Rare* rr = fn->rare();
     COPY(ins->a, rr && isObject(rr->home) ? rr->home : JSValue::undefined());

@@ -946,11 +946,30 @@ NodePtr Parser::statement()
                 return importDeclaration();
         }
     }
+    if (const VarKind kind = usingAhead(false); kind != VarKind::None) {
+        if (!module_ && fnDepth_ == 0 && depth_ == 1)
+            fail("a 'using' declaration cannot be at the top level of a script");
+        if (kind == VarKind::AwaitUsing) {
+            if (module_ && fnDepth_ == 0)
+                module_->topLevelAwait = true;
+            advance();
+        }
+        advance();
+        return varStatement(kind);
+    }
     switch (cur_.type) {
         case Tok::LBrace: return block();
         case Tok::Semicolon: advance(); return makeNode(NK::Empty, line);
         case Tok::Var: advance(); return varStatement(VarKind::Var);
-        case Tok::Let: advance(); return varStatement(VarKind::Let);
+        case Tok::Let: {
+            // `let = 1`, `let.x` and the like are of a variable named let.
+            Lexer probe = lexer_;
+            const Tok after = probe.next(false).type;
+            if (!identifierLike(after) && after != Tok::LBracket && after != Tok::LBrace)
+                break;
+            advance();
+            return varStatement(VarKind::Let);
+        }
         case Tok::Const: {
             Lexer probe = lexer_;
             if (typescript_ && probe.next(false).type == Tok::Enum) {
@@ -1078,8 +1097,31 @@ NodePtr Parser::block()
     return n;
 }
 
+VarKind Parser::usingAhead(bool forHead)
+{
+    if (!at(Tok::Identifier) && !(at(Tok::Await) && inAsync_))
+        return VarKind::None;
+    Lexer probe = lexer_;
+    const bool awaited = at(Tok::Await);
+    if (awaited) {
+        const Token word = probe.next(false);
+        if (word.newlineBefore || word.type != Tok::Identifier || word.text != u"using" || word.escapedKeyword)
+            return VarKind::None;
+    } else if (cur_.text != u"using" || cur_.escapedKeyword) {
+        return VarKind::None;
+    }
+    const Token name = probe.next(false);
+    if (name.newlineBefore || !identifierLike(name.type))
+        return VarKind::None;
+    if (forHead && !awaited && name.type == Tok::Of && probe.next(false).type != Tok::Assign)
+        return VarKind::None;
+    return awaited ? VarKind::AwaitUsing : VarKind::Using;
+}
+
 NodePtr Parser::declarator(NodePtr target, VarKind kind)
 {
+    if (isUsing(kind) && target->kind != NK::Identifier)
+        fail("a 'using' declaration declares names, not patterns");
     NodePtr d = makeNode(NK::Declarator, target->line);
     // `let x!: T` only suppresses a definite-assignment check we do not make.
     if (typescript_ && at(Tok::Bang) && !cur_.newlineBefore)
@@ -1090,6 +1132,8 @@ NodePtr Parser::declarator(NodePtr target, VarKind kind)
         d->b = assignment();
     else if (kind == VarKind::Const && !d->type && !ambient_)
         fail("a 'const' declaration must have an initialiser");
+    else if (isUsing(kind))
+        fail("a 'using' declaration must have an initializer");
     return d;
 }
 
@@ -1156,11 +1200,19 @@ NodePtr Parser::forStatement()
 
     NodePtr init;
     VarKind kind = VarKind::None;
-    if (at(Tok::Var) || at(Tok::Let) || at(Tok::Const)) {
-        kind = at(Tok::Var) ? VarKind::Var : at(Tok::Let) ? VarKind::Let : VarKind::Const;
+    const VarKind usingKind = usingAhead(true);
+    if (at(Tok::Var) || at(Tok::Let) || at(Tok::Const) || usingKind != VarKind::None) {
+        kind = usingKind != VarKind::None ? usingKind : at(Tok::Var) ? VarKind::Var : at(Tok::Let) ? VarKind::Let : VarKind::Const;
+        if (kind == VarKind::AwaitUsing) {
+            if (module_ && fnDepth_ == 0)
+                module_->topLevelAwait = true;
+            advance();
+        }
         advance();
         NodePtr target = bindingTarget();
         NodePtr annotation = typeAnnotation();
+        if (isUsing(kind) && at(Tok::In))
+            fail("a 'using' declaration cannot be the head of a for-in loop");
         if (at(Tok::In) || at(Tok::Of)) {
             const bool isOf = at(Tok::Of);
             advance();
@@ -1261,8 +1313,11 @@ NodePtr Parser::switchStatement()
             sawDefault = true;
         }
         expect(Tok::Colon, "':'");
-        while (!at(Tok::Case) && !at(Tok::Default) && !at(Tok::RBrace))
+        while (!at(Tok::Case) && !at(Tok::Default) && !at(Tok::RBrace)) {
+            if (usingAhead(false) != VarKind::None)
+                fail("a 'using' declaration cannot be in a case clause: put it in a block");
             c->list.push_back(statement());
+        }
         n->list.push_back(std::move(c));
     }
     advance();
@@ -1855,7 +1910,7 @@ NodePtr Parser::bodyStatement(bool allowsFunction)
     bool refused = at(Tok::Class) || at(Tok::Const);
     if (at(Tok::Function))
         refused = !allowsFunction;
-    if (at(Tok::Async) && asyncFunctionAhead())
+    if ((at(Tok::Async) && asyncFunctionAhead()) || usingAhead(false) != VarKind::None)
         refused = true;
     if (at(Tok::Let)) {
         Lexer probe = lexer_;
@@ -2103,6 +2158,7 @@ NodePtr Parser::assignment()
     if (identifierLike(cur_.type)) {
         Lexer probe = lexer_;
         if (probe.next(false).type == Tok::Arrow) {
+            checkReference();
             NodePtr param = makeNode(NK::Identifier, cur_.line);
             param->text = cur_.text;
             const std::uint32_t line = cur_.line;
@@ -2591,6 +2647,8 @@ NodePtr Parser::functionExpression(bool isDeclaration)
     expect(Tok::Function, "'function'");
     n->isGenerator = eat(Tok::Star);
     if (identifierLike(cur_.type)) {
+        if (isDeclaration)
+            checkReference();  // the name is one of the scope around the function
         n->text = cur_.text;
         n->namedExpr = !isDeclaration;
         advance();
@@ -2621,6 +2679,8 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
     n->isAbstract = isAbstract;
     expect(Tok::Class, "'class'");
     if (identifierLike(cur_.type)) {
+        if (at(Tok::Await) && (inAsync_ || inStaticBlock_))
+            fail("'await' is not a name here");
         n->text = std::move(cur_.text);
         advance();
     } else if (isDeclaration) {
@@ -2871,7 +2931,7 @@ NodePtr Parser::objectLiteral()
             p->a = assignment();
             expect(Tok::RBracket, "']'");
         } else {
-            shorthandOk = identifierLike(cur_.type) && !cur_.escapedKeyword;
+            shorthandOk = identifierLike(cur_.type) && !cur_.escapedKeyword && !(at(Tok::Await) && (inAsync_ || inStaticBlock_));
             p->text = propertyName();
         }
 

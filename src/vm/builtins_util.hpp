@@ -369,6 +369,10 @@ void installProxy(VM& vm);
 void installExtras(VM& vm);
 /// The built-in functions written in JavaScript (builtins_script.cpp).
 void installScriptBuiltins(VM& vm);
+/// A new native function that does what the built-in written in JavaScript under `name` does; the caller owns it.
+JSFunction* newScriptBuiltin(VM& vm, const char* name);
+/// Symbol.dispose's family: SuppressedError, DisposableStack, AsyncDisposableStack (builtins_dispose.cpp).
+void installDisposables(VM& vm);
 /// The global Iterator and the iterator helpers.
 void installIteratorHelpers(VM& vm);
 void installAtomics(VM& vm);

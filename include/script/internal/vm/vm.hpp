@@ -123,6 +123,8 @@ struct Atoms
     Key symSplit = nullptr;
     Key symIsConcatSpreadable = nullptr;
     Key symUnscopables = nullptr;
+    Key symDispose = nullptr;
+    Key symAsyncDispose = nullptr;
 };
 
 /// The prototypes of what a primitive is read through. Null until something installs them; a property read on a
@@ -155,6 +157,9 @@ struct Intrinsics
     JSObject* asyncGeneratorFunction = nullptr;
     JSObject* iteratorHelper = nullptr;         ///< %IteratorHelperPrototype%
     JSObject* wrapForValidIterator = nullptr;   ///< %WrapForValidIteratorPrototype%
+    JSObject* suppressedError = nullptr;
+    JSObject* disposableStack = nullptr;
+    JSObject* asyncDisposableStack = nullptr;
     JSObject* typedArrays[16] = {};  ///< by ElemKind
     JSObject* typedArray = nullptr;  ///< %TypedArray%.prototype, which has the `length` getter
     JSObject* iteratorFamilies[6] = {};  ///< by `IteratorFamily`; 0 is unused

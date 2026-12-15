@@ -114,6 +114,9 @@ private:
     NodePtr statement();
     NodePtr block();
     NodePtr varStatement(VarKind kind);
+    /// At `using x` or `await using x`, which start a declaration: the kind; `None` at anything else. In the head of a
+    /// `for`, `using of` starts one only before `=`.
+    VarKind usingAhead(bool forHead);
     /// The `= initialiser` part of a declaration whose target is parsed.
     NodePtr declarator(NodePtr target, VarKind kind);
     NodePtr ifStatement();
@@ -308,8 +311,9 @@ private:
             p.inGenerator_ = isGenerator;
             p.inAsync_ = isAsync;
             p.inParameters_ = false;
-            if (!isArrow)
-                p.inStaticBlock_ = false;
+            // (An arrow function's parameters are parsed before this: `await` names nothing there.)
+            (void)isArrow;
+            p.inStaticBlock_ = false;
         }
         ~FunctionKind()
         {

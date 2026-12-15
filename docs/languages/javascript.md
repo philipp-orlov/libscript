@@ -13,7 +13,10 @@ type-checked.
 ## Syntax
 
 **Declarations.** `var`, `let`, `const`, function declarations (hoisted to the
-top of their function), class declarations.
+top of their function), class declarations. `using` and `await using` declare
+a constant whose `[Symbol.dispose]` or `[Symbol.asyncDispose]` method runs when
+its block, function body or loop pass ends, the last declared first; an error
+of a disposer over an earlier error is a `SuppressedError`.
 
 **Literals.** Decimal, hex (`0x`), octal (`0o`), binary (`0b`) and exponent
 numbers with `_` separators; single- and double-quoted strings with `\n`,
@@ -61,9 +64,10 @@ through `Symbol.iterator`, and any object that implements it participates.
 | `Math` | `PI` `E` `LN2` `LN10` `LOG2E` `LOG10E` `SQRT2` `SQRT1_2`, `abs` `floor` `ceil` `round` `trunc` `sign` `sqrt` `cbrt` `exp` `expm1` `log` `log2` `log10` `log1p` `sin` `cos` `tan` `asin` `acos` `atan` `atan2` `sinh` `cosh` `tanh` `pow` `hypot` `fround` `f16round` `max` `min` `random` `sumPrecise` |
 | `JSON` | `parse` `stringify(value, replacer, space)`, honouring `toJSON` |
 | `Map`, `Set` | `size` `get` `set` `add` `has` `delete` `clear` `forEach` `keys` `values` `entries` `[Symbol.iterator]`, with SameValueZero keys; `Set.prototype` `union` `intersection` `difference` `symmetricDifference` `isSubsetOf` `isSupersetOf` `isDisjointFrom` |
-| `Symbol` | `Symbol(description)` `Symbol.for` `Symbol.keyFor`, `iterator` `asyncIterator` `toPrimitive` `toStringTag` `hasInstance`, `description`, `toString` |
+| `Symbol` | `Symbol(description)` `Symbol.for` `Symbol.keyFor`, `iterator` `asyncIterator` `toPrimitive` `toStringTag` `hasInstance` `dispose` `asyncDispose`, `description`, `toString` |
 | `Promise` | `resolve` `reject` `all` `allSettled` `any` `race` `withResolvers` `try`, for subclasses too; prototype: `then` `catch` `finally` |
-| `Error` | `Error` `TypeError` `RangeError` `SyntaxError` `ReferenceError` `EvalError` `URIError` `InternalError`, each with `name`, `message` and `stack`; `Error.isError` `Error.captureStackTrace` |
+| `Error` | `Error` `TypeError` `RangeError` `SyntaxError` `ReferenceError` `EvalError` `URIError` `InternalError` `AggregateError` `SuppressedError`, each with `name`, `message` and `stack`; `Error.isError` `Error.captureStackTrace` |
+| `DisposableStack` `AsyncDisposableStack` | `use` `adopt` `defer` `move` `disposed`, `dispose` and `[Symbol.dispose]`, `disposeAsync` and `[Symbol.asyncDispose]`; `Iterator.prototype[Symbol.dispose]` and the async iterators' `[Symbol.asyncDispose]` |
 | `Date` | `now` `parse` `UTC`; prototype: every `get`/`set` method, local and UTC, `getTimezoneOffset` `getYear` `setYear` `toString` `toDateString` `toTimeString` `toUTCString` `toGMTString` `toISOString` `toJSON` `toLocaleString` `toLocaleDateString` `toLocaleTimeString` (en-US) `valueOf` `[Symbol.toPrimitive]` |
 | `WeakMap` `WeakSet` | `get` `set` `has` `delete` `add` `getOrInsert` `getOrInsertComputed`; truly weak, values kept on their keys |
 | `WeakRef` `FinalizationRegistry` | `deref`; `register` `unregister`, the callback |

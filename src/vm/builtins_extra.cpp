@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // What ECMAScript has beyond the first set of built-ins: the URI functions and escape/unescape, the HTML methods of
-// String, String.raw and the well-formedness checks, Object.groupBy and Map.groupBy, getOrInsert of the weak map, and the
+// String, String.raw and the well-formedness checks, Object.groupBy and Map.groupBy, and the
 // error classes AggregateError and InternalError.
 
 #include <cmath>
@@ -468,51 +468,6 @@ NATIVE(groupBy)
     return out.take();
 }
 
-/// `self[name](...args)`, owned.
-JSValue callMethod(VM& vm, JSValue self, const char* name, const JSValue* args, std::uint32_t argc)
-{
-    JSValue fn = named(vm, self, name);
-    if (fn.isException())
-        return fn;
-    Handle keep = Handle::adopt(fn);
-    if (!isFunction(fn))
-        return typeError(vm, std::string(name) + " is not a function");
-    return vm.call(fn, self, args, argc);
-}
-
-/// getOrInsert (data 0) and getOrInsertComputed (1) of Map and WeakMap.
-NATIVE(getOrInsert)
-{
-    UNUSED();
-    const bool computed = data != nullptr;
-    const JSValue key = arg(args, argc, 0), second = arg(args, argc, 1);
-    if (computed && !isFunction(second))
-        return typeError(vm, describe(vm, second) + " is not a function");
-    JSValue has = callMethod(vm, self, "has", &key, 1);
-    if (has.isException())
-        return has;
-    const bool found = toBoolean(has);
-    release(has);
-    if (found)
-        return callMethod(vm, self, "get", &key, 1);
-    JSValue v = second;
-    Handle made;
-    if (computed) {
-        JSValue r = vm.call(second, JSValue::undefined(), &key, 1);
-        if (r.isException())
-            return r;
-        made = Handle::adopt(r);
-        v = r;
-    }
-    const JSValue pair[2] = {key, v};
-    JSValue set = callMethod(vm, self, "set", pair, 2);
-    if (set.isException())
-        return set;
-    release(set);
-    retain(v);
-    return v;
-}
-
 NATIVE(mathF16round)
 {
     UNUSED();
@@ -804,12 +759,6 @@ void installExtras(VM& vm)
                     detail::decRef(tk);
                 }
         detail::decRef(logKey);
-    }
-    for (JSObject* proto : {vm.protos.weakMap, vm.protos.map}) {
-        if (!proto)
-            continue;
-        method(vm, proto, "getOrInsert", getOrInsert, 2);
-        method(vm, proto, "getOrInsertComputed", getOrInsert, 2, reinterpret_cast<void*>(1));
     }
     JSObject* sp = vm.protos.string;
     for (std::size_t i = 0; i < sizeof(kHtml) / sizeof(kHtml[0]); ++i)

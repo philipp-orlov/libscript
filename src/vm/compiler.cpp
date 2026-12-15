@@ -4660,7 +4660,28 @@ void Compiler::forInOf(const Node& n, bool isOf)
     std::vector<String> labels;
     labels.swap(pendingLabels_);
     const std::uint16_t mark = fn_->top;
-    const std::uint16_t src = exprTemp(*n.b);
+    const std::uint16_t src = temp();
+    {
+        // A name the head declares is declared, and not yet readable, where the collection is evaluated:
+        // `for (let x of [x])` is a ReferenceError and reads no `x` from around the loop.
+        std::vector<String> names;
+        if (n.varKind != VarKind::None && n.varKind != VarKind::Var)
+            collectPatternNames(*n.a, names);
+        names.erase(std::remove_if(names.begin(), names.end(), [&](const String& name) { return !mentions(*n.b, name); }), names.end());
+        if (!names.empty())
+            pushScope();
+        for (const String& name : names) {
+            Binding& b = declare(name, BKind::Let);
+            b.tdz = true;
+            b.initialized = false;
+            emit(Op::LoadUninit, b.reg);
+            if (b.boxed)
+                emit(Op::NewBox, b.reg);
+        }
+        expr(*n.b, src);
+        if (!names.empty())
+            popScope();
+    }
     const std::uint16_t it = temps(2);
     std::uint16_t fi = 0;
     if (isOf && n.isAsync) {

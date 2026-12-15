@@ -5780,3 +5780,10 @@ TEST(earlyErrorsOfPatternsAndLexicalNames)
     CHECK_EQ(run("for (let x of []) { function f() { var x; } } try {} catch (e) { var e; } 'fine'"), std::string("fine"));
     CHECK_EQ(run("class C { static { (() => { let await = 3; C.v = await; })(); } } C.v"), std::string("3"));
 }
+
+TEST(aLoopHeadNameIsNotReadableInItsCollection)
+{
+    CHECK_THROWS(run("let x = 1; for (let x of [x]) {}"), script::ErrorCode::ReferenceError);
+    CHECK_THROWS(run("function f() { let x = 1; for (const x in { [x]: 1 }) {} } f();"), script::ErrorCode::ReferenceError);
+    CHECK_EQ(run("var s = 0; let x = [1, 2]; for (let y of x) s += y; for (const [a, b] of new Map([[3, 4]])) s += a + b; s"), std::string("10"));
+}

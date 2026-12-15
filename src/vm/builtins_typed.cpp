@@ -724,8 +724,9 @@ Decoded decodeBase64(const Ch* sp, std::size_t sn, const Base64Options& options,
             out.bad = true;
             return out;
         }
+        // A chunk that would decode to more bytes than there is room for is left unread.
         const std::size_t remaining = maxLength - out.size;
-        if (remaining == 1 && options.lastChunk == 0 + 0 && have == 2 && false)
+        if ((remaining == 1 && have == 2) || (remaining == 2 && have == 3))
             return out;
         chunk[have++] = v;
         if (have == 4) {
@@ -736,8 +737,6 @@ Decoded decodeBase64(const Ch* sp, std::size_t sn, const Base64Options& options,
             out.read = i;
             if (out.size == maxLength)
                 return out;
-        } else if (have == 2 && remaining == 1) {
-            // One byte more is all there is room for, and the next character may or may not belong to it: leave it.
         }
     }
 }
@@ -857,6 +856,8 @@ NATIVE(bytesToBase64)
     bool omit;
     if (!base64Options(vm, arg(args, argc, 0), false, &options, &omit))
         return JSValue::exception();
+    if (outOfBounds(t))  // reading the options may have detached the buffer
+        return typeError(vm, "The Uint8Array is detached or out of bounds");
     const char* table = options.url ? base::kBase64UrlAlphabet : base::kBase64Alphabet;
     const std::size_t n = t->length;
     const std::size_t rest = n % 3;
@@ -891,6 +892,8 @@ NATIVE(bytesToHex)
     JSTypedArray* t = thisBytes(vm, self);
     if (!t)
         return JSValue::exception();
+    if (outOfBounds(t))
+        return typeError(vm, "The Uint8Array is detached or out of bounds");
     const std::uint8_t* b = t->data;
     const std::size_t n = t->length;
     return asciiString(vm, n * 2, [&](auto* out) {
@@ -926,6 +929,8 @@ NATIVE(bytesFromBase64)
     bool omit;
     if (!base64Options(vm, arg(args, argc, 1), true, &options, &omit))
         return JSValue::exception();
+    if (into && outOfBounds(t))
+        return typeError(vm, "The Uint8Array is detached or out of bounds");
     const auto decode = [&](std::size_t maxLength, std::uint8_t* to) {
         return withUnits(args[0], [&](const auto* p, std::size_t n) { return decodeBase64(p, n, options, maxLength, to); });
     };
@@ -961,6 +966,8 @@ NATIVE(bytesFromHex)
     }
     if (!isString(arg(args, argc, 0)))
         return typeError(vm, into ? "setFromHex takes a string" : "fromHex takes a string");
+    if (into && outOfBounds(t))
+        return typeError(vm, "The Uint8Array is detached or out of bounds");
     const std::size_t size = asString(args[0])->length;
     if (size % 2)
         return vm.throwError(ErrorCode::SyntaxError, "an odd number of hex digits");

@@ -559,6 +559,41 @@ NATIVE(tableSet)
     return self;
 }
 
+/// getOrInsert and getOrInsertComputed (data bit 2) of Map and WeakMap.
+NATIVE(tableGetOrInsert)
+{
+    UNUSED();
+    const std::intptr_t bits = reinterpret_cast<std::intptr_t>(data);
+    const bool computed = (bits & 4) != 0;
+    const Kind& k = kKinds[bits & 3];
+    TableState* t = thisTable(vm, self, k.cls, "getOrInsert");
+    if (!t)
+        return JSValue::exception();
+    const JSValue second = arg(args, argc, 1);
+    if (computed && !isFunction(second))
+        return typeError(vm, describe(vm, second) + " is not a function");
+    if (!validKey(vm, k, arg(args, argc, 0)))
+        return JSValue::exception();
+    JSValue key = storedKey(vm, arg(args, argc, 0));
+    if (key.isDouble() && key.asDouble() == 0)
+        key = JSValue::int32(0);  // the key as the table keeps it: what the callback gets
+    if (Entry_* e = t->find(key)) {
+        retain(e->value);
+        return e->value;
+    }
+    if (!computed) {
+        t->set(key, second);
+        retain(second);
+        return second;
+    }
+    Handle keepSelf = Handle::retained(self);
+    const JSValue made = vm.call(second, JSValue::undefined(), &key, 1);
+    if (made.isException())
+        return made;
+    t->set(key, made);  // the callback may have put the key in: its value is replaced then
+    return made;
+}
+
 NATIVE(tableHas)
 {
     UNUSED();
@@ -1191,6 +1226,10 @@ void installCollections(VM& vm)
             method(vm, proto, "set", tableSet, 2, data);
         }
         method(vm, proto, "has", tableHas, 1, data);
+        if (k.isMap) {
+            method(vm, proto, "getOrInsert", tableGetOrInsert, 2, data);
+            method(vm, proto, "getOrInsertComputed", tableGetOrInsert, 2, reinterpret_cast<void*>(std::intptr_t(i | 4)));
+        }
         method(vm, proto, "delete", tableDelete, 1, data);
         proto->putOwn(vm, vm.atoms.symToStringTag, makeString(vm, std::string_view(k.name)), attr::kConfigurable);
         if (k.weak && i == 3) {

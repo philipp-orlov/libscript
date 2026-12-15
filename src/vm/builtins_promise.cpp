@@ -861,20 +861,19 @@ NATIVE(promiseTry)
     UNUSED();
     if (!isObject(self))
         return typeError(vm, "Promise.try called on a non-object");
+    JSValue r = isFunction(arg(args, argc, 0)) ? vm.call(args[0], JSValue::undefined(), args + 1, argc - 1)
+                                                : vm.throwError(ErrorCode::TypeError, describe(vm, arg(args, argc, 0)) + " is not a function");
+    if (!r.isException()) {
+        // A promise of this constructor is the answer as it is.
+        Handle resultKeep = Handle::adopt(r);
+        return promiseResolveWith(vm, self, r);
+    }
+    Handle reason = Handle::adopt(takeException(vm));
     Capability cap;
     if (!newCapability(vm, self, &cap))
         return JSValue::exception();
-    JSValue r = isFunction(arg(args, argc, 0)) ? vm.call(args[0], JSValue::undefined(), args + 1, argc - 1)
-                                                : vm.throwError(ErrorCode::TypeError, describe(vm, arg(args, argc, 0)) + " is not a function");
-    JSValue settled;
-    if (r.isException()) {
-        Handle reason = Handle::adopt(takeException(vm));
-        const JSValue reasonValue = reason.get();
-        settled = vm.call(cap.reject.get(), JSValue::undefined(), &reasonValue, 1);
-    } else {
-        Handle resultKeep = Handle::adopt(r);
-        settled = vm.call(cap.resolve.get(), JSValue::undefined(), &r, 1);
-    }
+    const JSValue reasonValue = reason.get();
+    const JSValue settled = vm.call(cap.reject.get(), JSValue::undefined(), &reasonValue, 1);
     if (settled.isException())
         return settled;
     release(settled);

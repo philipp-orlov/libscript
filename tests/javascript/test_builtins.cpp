@@ -1451,3 +1451,31 @@ TEST(errorIsErrorMathSumPreciseAndArrayFromAsync)
     CHECK_EQ(ctx.eval("out.sort().join() + String(Array.fromAsync)").toString(),
              std::string("a2,4,b3,4,cx,y,dTypeError,eTypeError" "function fromAsync() { [native code] }"));
 }
+
+TEST(setFromBase64StaysInsideItsTarget)
+{
+    // A last chunk that decodes to more bytes than there is room for is left unread (it was written past the end).
+    CHECK_EQ(run("var t = new Uint8Array([255, 255, 255, 255]); var r = t.setFromBase64('Zm9vYmE='); [r.read, r.written, t].join()"),
+             std::string("4,3,102,111,111,255"));
+    CHECK_EQ(run("var t = new Uint8Array([255, 255, 255, 255, 255]); var r = t.setFromBase64('Zm9vYmE='); [r.read, r.written, t].join()"),
+             std::string("8,5,102,111,111,98,97"));
+    CHECK_EQ(run("var t = new Uint8Array([255, 255, 255, 255, 255]); var r = t.setFromBase64('Zm9vYmFy'); [r.read, r.written, t].join()"),
+             std::string("4,3,102,111,111,255,255"));
+    CHECK_EQ(run("var a = new Uint8Array(2); a.buffer.transfer(); var n = 0;"
+                 "for (const f of [() => a.toHex(), () => a.toBase64(), () => a.setFromHex('00'), () => a.setFromBase64('AA==')])"
+                 "  try { f(); } catch (e) { n += e instanceof TypeError; } n"),
+             std::string("4"));
+}
+
+TEST(getOrInsertUsesTheTableItself)
+{
+    CHECK_EQ(run("const m = new Map(); m.has = m.get = m.set = null;"
+                 "[m.getOrInsert('a', 1), m.getOrInsert('a', 2), m.getOrInsertComputed(-0, (k) => Object.is(k, 0)), m.size].join()"),
+             std::string("1,1,true,2"));
+    CHECK_EQ(run("const w = new WeakMap(), o = {}; var called = 0, errors = 0;"
+                 "try { w.getOrInsertComputed(1, () => called++); } catch (e) { errors += e instanceof TypeError; }"
+                 "try { WeakMap.prototype.getOrInsert.call(new Map(), o, 1); } catch (e) { errors += e instanceof TypeError; }"
+                 "[w.getOrInsertComputed(o, () => 5), w.getOrInsert(o, 6), called, errors].join()"),
+             std::string("5,5,0,2"));
+    CHECK_EQ(run("const p = Promise.resolve(1); Promise.try(() => p) === p"), std::string("true"));
+}

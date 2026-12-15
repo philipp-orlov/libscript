@@ -6078,6 +6078,30 @@ TEST(aNameOfAWithObjectIsLookedForAgainBeforeItIsReadOrStored)
              std::string("true,,ReferenceError"));
 }
 
+TEST(aVarOfEvalCodeHidesAVariableOfAFunctionAroundTheCaller)
+{
+    script::Context::Options options;
+    options.runtimeCode = true;
+    script::Context context(options);
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    // The `var` is a new variable of the function that called eval; the target of an assignment is found before its
+    // right side runs.
+    CHECK_EQ(js("function a() { var x = 3; var i = (function () { x *= (eval('var x = 2;'), 4); return x; })(); return [i, x]; }"
+                "function b() { var x = 0; var i = (function () { x = (eval('var x;'), 1); return x; })(); return [i, x]; }"
+                "a() + ' ' + b()"),
+             std::string("2,12 ,1"));
+    // Reads, stores, closures and delete see the new variable; the outer one comes back after the delete.
+    CHECK_EQ(js("function c() { var x = 1; return (function () { eval('var x = 5; function g() { return x; }'); x++;"
+                "  return [x, g(), typeof x, delete x, (() => x)()]; })().concat(x); } c().join()"),
+             std::string("6,6,number,true,1,1"));
+    // Eval code in eval code declares in the same function; a variable of the caller itself is that variable.
+    CHECK_EQ(js("function d() { var x = 1; (function () { eval(\"eval('var x = 7')\"); x = 8; })(); return x; }"
+                "function e() { var x = 1; eval('var x = 2'); return x; }"
+                "function f() { var x = 1; return (() => { eval('var x = 2'); return x; })() + x; }"
+                "var gx = 1; function g() { gx = (eval('var gx = 5'), 2); return gx; } [d(), e(), f(), g(), gx].join()"),
+             std::string("1,2,3,5,2"));
+}
+
 TEST(argumentsCalleeIteratorAndMappedAttributes)
 {
     // `callee` and `Symbol.iterator` are own properties; the prototype is `Object.prototype`.

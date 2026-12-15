@@ -114,6 +114,9 @@ struct EvalVar
     /// The call is in a parameter's default value, and this is a parameter (or the `arguments`) of that function, or this
     /// is a lexical declaration of the calling function: a `var` of the eval code cannot have its name.
     bool param = false;
+    /// A function around the calling function declares it: a `var` of sloppy eval code with its name is a new variable
+    /// of the calling function.
+    bool outer = false;
 };
 
 /// A protected range of instructions [start, end) and where an exception in it goes: `reg` receives the thrown value.

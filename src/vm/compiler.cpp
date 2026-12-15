@@ -1013,9 +1013,11 @@ public:
 
     CodeBlock* program(const Node& program);
     CodeBlock* evalProgram(const Node& program, const std::vector<String>& names, bool strict, bool home,
-                           const std::vector<std::uint16_t>& depths, const std::vector<String>& params)
+                           const std::vector<std::uint16_t>& depths, const std::vector<String>& params,
+                           const std::vector<String>& outers)
     {
         evalHome_ = home;
+        evalOuters_.insert(outers.begin(), outers.end());
         return evalOnce(program, names, strict, depths, params);
     }
 
@@ -1387,20 +1389,46 @@ private:
     // ------------------------------------------------------ eval variables ---
     /// The eval objects a name that is not declared anywhere may live on, innermost first: one for each sloppy function around
     /// this code that has a direct `eval` in it, and the ones of the code a direct `eval` runs in.
-    std::vector<Ref> evalEnvRefs()
+    /// With `declared`, a name that a function around this code declares: only the eval objects of the functions inside
+    /// that one, where a `var` of eval code can hide the name.
+    std::vector<Ref> evalEnvRefs(const String* declared = nullptr)
     {
         std::vector<Ref> refs;
+        if (heldLookup_ || (declared && (declared->empty() || (*declared)[0] == u'%' || *declared == u"this")))
+            return refs;
         for (Fn* f = fn_; f; f = f->parent) {
+            if (declared && !f->evalOuter && findInScopes(*f, *declared))
+                break;
             if (!f->evalEnvName.empty())
                 refs.push_back(resolve(f->evalEnvName));
             if (f->evalOuter)
-                for (std::size_t i = f->scopes.size(); i-- > 0;)  // the caller's scopes, made again: innermost first
+                for (std::size_t i = f->scopes.size(); i-- > 0;) {  // the caller's scopes, made again: innermost first
+                    if (declared && f->scopes[i].find(*declared))
+                        return refs;
                     for (const Binding& b : f->scopes[i].bindings)
                         if (isEvalEnvName(b.name))
                             refs.push_back(resolve(b.name));
+                }
         }
         return refs;
     }
+    /// The read of `name` from the first of the eval objects `envs` that has it, into `d`; then a jump to `done`.
+    void envLoads(const std::vector<Ref>& envs, const String& name, std::uint16_t d, Label& done)
+    {
+        const std::uint16_t mark = fn_->top;
+        for (const Ref& e : envs) {
+            const std::uint16_t env = loadEnv(e), flag = temp();
+            emit(Op::EnvHas, flag, env, atom(name));
+            Label next;
+            emitJump(Op::JFalse, flag, next);
+            emit(Op::EnvGet, d, env, atom(name));
+            jump(done);
+            bind(next);
+            fn_->top = mark;
+        }
+    }
+    bool heldLookup_ = false;       ///< the objects that could bind the name were looked in already (`withHolder`)
+    std::set<String> evalOuters_;  ///< eval code: the names of the functions around the one that called `eval`
     /// The eval object of `e` in a register of its own.
     std::uint16_t loadEnv(const Ref& e)
     {
@@ -1517,11 +1545,16 @@ private:
             if (r.mapIndex >= 0)
                 argLoad(r, d);
         } else if (r.kind == Ref::Upval) {
+            // A `var` of eval code in a function between here and the variable hides it.
+            const std::vector<Ref> envs = evalEnvRefs(&name);
+            Label done;
+            envLoads(envs, name, d, done);
             emit(Op::GetUpval, d, r.upval);
             if (r.checked)
                 emit(Op::CheckInit, d, atom(name));
             if (r.mapIndex >= 0)
                 argLoad(r, d);
+            bind(done);
         } else {
             if (name == u"undefined") {
                 emit(Op::LoadUndef, d);
@@ -1600,6 +1633,28 @@ private:
             if (r.mapIndex >= 0)
                 argStore(r, src);
         } else if (r.kind == Ref::Upval) {
+            if (init && fn_->dynamicVars && evalOuters_.count(name)) {
+                // A function or `var` of sloppy eval code with the name of a variable of a function around the caller.
+                const std::uint16_t mark = fn_->top;
+                const std::uint16_t env = loadEnv(evalEnvRefs().front());
+                emit(Op::DefEnv, env, atom(name), src);
+                fn_->top = mark;
+                return;
+            }
+            Label done;
+            if (!init) {
+                const std::uint16_t mark = fn_->top;
+                for (const Ref& e : evalEnvRefs(&name)) {
+                    const std::uint16_t env = loadEnv(e), flag = temp();
+                    emit(Op::EnvHas, flag, env, atom(name));
+                    Label next;
+                    emitJump(Op::JFalse, flag, next);
+                    emit(Op::EnvSet, env, atom(name), src);
+                    jump(done);
+                    bind(next);
+                    fn_->top = mark;
+                }
+            }
             if (r.checked) {
                 const std::uint16_t t = temp();
                 emit(Op::GetUpval, t, r.upval);
@@ -1609,6 +1664,7 @@ private:
             emit(Op::PutUpval, r.upval, src);
             if (r.mapIndex >= 0)
                 argStore(r, src);
+            bind(done);
         } else {
             const std::vector<Ref> envs = evalEnvRefs();
             const std::uint16_t mark = fn_->top;
@@ -1769,14 +1825,27 @@ private:
     /// Negative when no `with` is around the name.
     int withHolder(const String& name)
     {
-        if (!openWiths_ || inWithLookup_)
-            return -1;
-        const std::vector<Ref> withs = withRefs(name);
-        if (withs.empty())
+        const std::vector<Ref> withs = openWiths_ && !inWithLookup_ ? withRefs(name) : std::vector<Ref>();
+        // (The same for the eval objects: a `var` that eval code of the right side declares does not move the target.)
+        const Ref r = resolve(name);
+        const std::vector<Ref> envs = r.kind == Ref::Local ? std::vector<Ref>() : evalEnvRefs(r.kind == Ref::Upval ? &name : nullptr);
+        if (withs.empty() && envs.empty())
             return -1;
         const std::uint16_t holder = temp();
         Label done;
-        withLookup(withs, name, done, [&](std::uint16_t obj) { emit(Op::Mov, holder, obj); });
+        if (!withs.empty())
+            withLookup(withs, name, done, [&](std::uint16_t obj) { emit(Op::Mov, holder, obj); });
+        const std::uint16_t mark = fn_->top;
+        for (const Ref& e : envs) {
+            const std::uint16_t env = loadEnv(e), flag = temp();
+            emit(Op::EnvHas, flag, env, atom(name));
+            Label next;
+            emitJump(Op::JFalse, flag, next);
+            emit(Op::Mov, holder, env);
+            jump(done);
+            bind(next);
+            fn_->top = mark;
+        }
         emit(Op::LoadUndef, holder);
         bind(done);
         return holder;
@@ -1789,9 +1858,11 @@ private:
         }
         Label object, end;
         emitJump(Op::JNotUndefined, std::uint16_t(holder), object);
-        inWithLookup_ = true;
+        const bool wasIn = inWithLookup_;
+        inWithLookup_ = heldLookup_ = true;
         loadVar(name, dst, at);
-        inWithLookup_ = false;
+        inWithLookup_ = wasIn;
+        heldLookup_ = false;
         jump(end);
         bind(object);
         withStill(std::uint16_t(holder), name);
@@ -1806,9 +1877,11 @@ private:
         }
         Label object, end;
         emitJump(Op::JNotUndefined, std::uint16_t(holder), object);
-        inWithLookup_ = true;
+        const bool wasIn = inWithLookup_;
+        inWithLookup_ = heldLookup_ = true;
         storeVar(name, src, false, at);
-        inWithLookup_ = false;
+        inWithLookup_ = wasIn;
+        heldLookup_ = false;
         jump(end);
         bind(object);
         // (Strict code inside the `with` of sloppy code: a name the object no longer has cannot be stored.)
@@ -3026,10 +3099,11 @@ std::uint16_t Compiler::unary(const Node& n, int dst)
             }
             // A name that the object of a `with` around it has is deleted from that object.
             const std::vector<Ref> withs = target.kind == NK::Identifier && openWiths_ ? withRefs(target.text) : std::vector<Ref>();
-            if (target.kind == NK::Identifier && (!withs.empty() || resolve(target.text).kind == Ref::Global)) {
+            const std::vector<Ref> hiders = target.kind == NK::Identifier && resolve(target.text).kind == Ref::Upval ? evalEnvRefs(&target.text) : std::vector<Ref>();
+            if (target.kind == NK::Identifier && (!withs.empty() || !hiders.empty() || resolve(target.text).kind == Ref::Global)) {
                 // An eval-declared variable can be deleted; so can a configurable property of the global object.
                 const bool global = resolve(target.text).kind == Ref::Global;
-                const std::vector<Ref> envs = global ? evalEnvRefs() : std::vector<Ref>();
+                const std::vector<Ref> envs = global ? evalEnvRefs() : hiders;
                 const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : temp();
                 const std::uint16_t inner = fn_->top;
                 Label done;
@@ -6178,6 +6252,9 @@ void Compiler::emitEvalScope()
         v.local = r.kind == Ref::Local;
         v.index = v.local ? r.binding->reg : r.upval;
         v.depth = depthOf(name);
+        // (In sloppy eval code, the variables of the function that called it are as its own.)
+        v.outer = r.kind != Ref::Local &&
+                  !(fn_->dynamicVars && fn_->parent && fn_->parent->evalOuter && findInScopes(*fn_->parent, name) && !evalOuters_.count(name));
         v.param = paramTdz_.fn == fn_ && r.kind == Ref::Local &&
                   (paramTdz_.index.count(name) || (!fn_->isArrow && name == u"arguments"));
         // (The same for a lexical declaration of this function around the call: a `var` does not pass it.)
@@ -6277,7 +6354,7 @@ CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& na
         }
         for (const String& v : vars) {
             // `var x` of a name the caller has is that variable (strict eval code has variables of its own).
-            if ((top.dynamicVars && std::find(names.begin(), names.end(), v) != names.end()) ||
+            if ((top.dynamicVars && std::find(names.begin(), names.end(), v) != names.end() && !evalOuters_.count(v)) ||
                 (findInScopes(*fn_, v) && fn_->scopes.back().bindings.end() != std::find_if(fn_->scopes.back().bindings.begin(), fn_->scopes.back().bindings.end(), [&](const Binding& b) { return b.name == v; })))
                 continue;
             if (top.dynamicVars) {
@@ -6420,10 +6497,10 @@ CodeBlock* Compiler::programOnce(const Node& program)
 
 CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
                        const std::vector<String>& names, bool strict, bool home, const std::vector<std::uint16_t>& depths,
-                       const std::vector<String>& params)
+                       const std::vector<String>& params, const std::vector<String>& outers)
 {
     Compiler compiler(vm, file, std::move(source));
-    return compiler.evalProgram(program, names, strict, home, depths, params);
+    return compiler.evalProgram(program, names, strict, home, depths, params, outers);
 }
 
 CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy,

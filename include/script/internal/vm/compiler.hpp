@@ -29,10 +29,12 @@ CodeBlock* lazyBuiltin(VM& vm, std::string_view text, std::shared_ptr<const Stri
 
 /// Compile the text of a direct `eval` as a function that reads the caller's variables `names` through upvalues: upvalue `i`
 /// is the box of `names[i]`, and it keeps the caller's `this`. Its result is the program's completion value.
-/// `depths[i]` is the caller's scope of `names[i]` (EvalVar::depth); empty: all in one scope.
+/// `depths[i]` is the caller's scope of `names[i]` (EvalVar::depth); empty: all in one scope. `outers` are the names of
+/// `names` that a function around the caller declares (EvalVar::outer).
 CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
                        const std::vector<String>& names, bool strict, bool home = false,
-                       const std::vector<std::uint16_t>& depths = {}, const std::vector<String>& params = {});
+                       const std::vector<std::uint16_t>& depths = {}, const std::vector<String>& params = {},
+                       const std::vector<String>& outers = {});
 
 }  // namespace vm
 }  // namespace internal

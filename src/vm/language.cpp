@@ -272,12 +272,14 @@ JSValue VM::evalDirect(JSValue sourceValue)
     const Vec<EvalVar>& vars = caller->evalScopes[evalIndex];
     std::vector<String> names;
     std::vector<std::uint16_t> depths;
-    std::vector<String> params;
+    std::vector<String> params, outers;
     for (const EvalVar& v : vars) {
         names.push_back(String(static_cast<StringCell*>(caller->atoms[v.atom])->text()));
         depths.push_back(v.depth);
         if (v.param)
             params.push_back(names.back());
+        if (v.outer)
+            outers.push_back(names.back());
     }
     const std::string text = toUtf8(asString(sourceValue)->text());
     CodeBlock* code = nullptr;
@@ -286,7 +288,7 @@ JSValue VM::evalDirect(JSValue sourceValue)
         ecmascript::NodePtr tree = parser.parseProgram();
         code = compileEval(*this, *tree, "<eval>", ownSource(text), names,
                            (caller->flags & CodeBlock::kStrict) != 0, evalIndex < caller->evalHome.size() && caller->evalHome[evalIndex],
-                           depths, params);
+                           depths, params, outers);
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
     }

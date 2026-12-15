@@ -5781,6 +5781,22 @@ TEST(earlyErrorsOfPatternsAndLexicalNames)
     CHECK_EQ(run("class C { static { (() => { let await = 3; C.v = await; })(); } } C.v"), std::string("3"));
 }
 
+TEST(parenthesizedPatternsAndEvalInParameterDefaults)
+{
+    for (const char* source : {"var a; ([a]) = [];", "var a; ({a}) = {};", "var a; [(a = 1)] = [];", "var a; [([a])] = [];", "var a; (a = 1) = 2;"})
+        CHECK_THROWS(run(source), script::ErrorCode::SyntaxError);
+    CHECK_EQ(run("var a, b, o = {}; [(a)] = [1]; ({ x: (b) } = { x: 2 }); [(o.p)] = [3]; const f = ([x], {y}) => x + y; [a, b, o.p, f([1], { y: 2 })].join()"),
+             std::string("1,2,3,3"));
+    // A var of eval code in a default value cannot have the name of a parameter, or of the function's arguments.
+    script::Context::Options options;
+    options.runtimeCode = true;
+    js::Context ctx(options);
+    CHECK_THROWS(ctx.eval("function f1(a, b = eval('var a')) {} f1();"), script::ErrorCode::SyntaxError);
+    CHECK_THROWS(ctx.eval("function f2(p = eval('var arguments')) {} f2();"), script::ErrorCode::SyntaxError);
+    CHECK_EQ(ctx.eval("function f3(p = eval('var q = 5'), r = q) { return r; } const g = (p = eval('var arguments = 9')) => arguments; [f3(), g()].join()").toString(),
+             std::string("5,9"));
+}
+
 TEST(aLoopHeadNameIsNotReadableInItsCollection)
 {
     CHECK_THROWS(run("let x = 1; for (let x of [x]) {}"), script::ErrorCode::ReferenceError);

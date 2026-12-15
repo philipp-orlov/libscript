@@ -2076,7 +2076,7 @@ NodePtr Parser::toPattern(NodePtr expr)
             return n;
         }
         case NK::Assign: {
-            if (expr->op != Tok::Assign)
+            if (expr->op != Tok::Assign || expr->parenthesized)
                 fail("invalid assignment target");
             NodePtr n = makeNode(NK::AssignPattern, expr->line);
             n->a = toPattern(std::move(expr->a));
@@ -3127,7 +3127,9 @@ NodePtr Parser::primary()
             advance();
             NodePtr inner = expression();
             expect(Tok::RParen, "')'");
-            if (inner->kind == NK::Member || inner->kind == NK::Call)
+            // (A member or a call for the optional chain it ends; the others because they are no assignment pattern.)
+            if (inner->kind == NK::Member || inner->kind == NK::Call || inner->kind == NK::ArrayLit || inner->kind == NK::ObjectLit ||
+                inner->kind == NK::Assign)
                 inner->parenthesized = true;
             return inner;
         }

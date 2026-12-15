@@ -1003,10 +1003,10 @@ public:
 
     CodeBlock* program(const Node& program);
     CodeBlock* evalProgram(const Node& program, const std::vector<String>& names, bool strict, bool home,
-                           const std::vector<std::uint16_t>& depths)
+                           const std::vector<std::uint16_t>& depths, const std::vector<String>& params)
     {
         evalHome_ = home;
-        return evalOnce(program, names, strict, depths);
+        return evalOnce(program, names, strict, depths, params);
     }
 
 private:
@@ -1781,7 +1781,8 @@ private:
     void checkParams(const Node& fn, std::vector<String>& names);
     void checkClassMembers(const Node& cls);
     CodeBlock* programOnce(const Node& program);
-    CodeBlock* evalOnce(const Node& program, const std::vector<String>& names, bool strict, const std::vector<std::uint16_t>& depths);
+    CodeBlock* evalOnce(const Node& program, const std::vector<String>& names, bool strict, const std::vector<std::uint16_t>& depths,
+                        const std::vector<String>& params);
     void emitEvalScope();
     void functionBody(const Node& n, CodeBlock* block);
 };
@@ -5857,6 +5858,8 @@ void Compiler::emitEvalScope()
         v.local = r.kind == Ref::Local;
         v.index = v.local ? r.binding->reg : r.upval;
         v.depth = depthOf(name);
+        v.param = paramTdz_.fn == fn_ && r.kind == Ref::Local &&
+                  (paramTdz_.index.count(name) || (!fn_->isArrow && name == u"arguments"));
         vars.push_back(v);
     }
     fn_->block->evalScopes.push_back(std::move(vars));
@@ -5870,7 +5873,8 @@ void Compiler::emitEvalScope()
     emit(Op::SetEvalScope, std::uint16_t(fn_->block->evalScopes.size() - 1));
 }
 
-CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& names, bool strict, const std::vector<std::uint16_t>& depths)
+CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& names, bool strict, const std::vector<std::uint16_t>& depths,
+                              const std::vector<String>& params)
 {
     CodeBlock* block = vm_.newCodeBlock(nullptr, 0, false);
     block->file = file_;
@@ -5931,6 +5935,11 @@ CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& na
         // Sloppy eval code declares its `var`s and functions where its caller does: on the eval object of the function that
         // called it, or on the global object when it was called from global code.
         top.dynamicVars = !top.strict;
+        // Called from a parameter's default value: a `var` cannot have the name of a parameter of that function.
+        if (!top.strict)
+            for (const String& v : vars)
+                if (std::find(params.begin(), params.end(), v) != params.end())
+                    throw Error(ErrorCode::SyntaxError, "eval in a parameter's default value cannot declare '" + toUtf8(v) + "', which the function's parameters have");
         const std::vector<Ref> callerEnvs = top.dynamicVars ? evalEnvRefs() : std::vector<Ref>();
         for (const String& v : vars) {
             // `var x` of a name the caller has is that variable.
@@ -6054,10 +6063,11 @@ CodeBlock* Compiler::programOnce(const Node& program)
 }  // namespace
 
 CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
-                       const std::vector<String>& names, bool strict, bool home, const std::vector<std::uint16_t>& depths)
+                       const std::vector<String>& names, bool strict, bool home, const std::vector<std::uint16_t>& depths,
+                       const std::vector<String>& params)
 {
     Compiler compiler(vm, file, std::move(source));
-    return compiler.evalProgram(program, names, strict, home, depths);
+    return compiler.evalProgram(program, names, strict, home, depths, params);
 }
 
 CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy,

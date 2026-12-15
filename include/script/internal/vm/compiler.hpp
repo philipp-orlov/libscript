@@ -32,7 +32,7 @@ CodeBlock* lazyBuiltin(VM& vm, std::string_view text, std::shared_ptr<const Stri
 /// `depths[i]` is the caller's scope of `names[i]` (EvalVar::depth); empty: all in one scope.
 CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
                        const std::vector<String>& names, bool strict, bool home = false,
-                       const std::vector<std::uint16_t>& depths = {});
+                       const std::vector<std::uint16_t>& depths = {}, const std::vector<String>& params = {});
 
 }  // namespace vm
 }  // namespace internal

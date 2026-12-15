@@ -111,6 +111,9 @@ struct EvalVar
     /// The caller's scope that holds it, 0 the outermost: eval code makes the same nesting again, so that a `with`
     /// object (a hidden `%with#` variable of its scope) is looked in before the names outside it.
     std::uint16_t depth = 0;
+    /// The call is in a parameter's default value, and this is a parameter (or the `arguments`) of that function: a `var`
+    /// of the eval code cannot have its name.
+    bool param = false;
 };
 
 /// A protected range of instructions [start, end) and where an exception in it goes: `reg` receives the thrown value.

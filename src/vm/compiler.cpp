@@ -4353,6 +4353,25 @@ void Compiler::bindPattern(const Node& target, std::uint16_t value, bool init, V
     } else {
         const std::uint16_t it = temps(2);
         emit(Op::IterInit, it, value);
+        // A default value, a target that is not a plain variable, or a `yield` in either can end the pattern early: the
+        // iterator is then closed, as a `for...of` closes its own. A list of variables that take any value needs no guard.
+        bool guarded = false;
+        for (const ecmascript::NodePtr& e : target.list) {
+            const Node* t = e->kind == NK::RestElement ? e->a.get() : e.get();
+            if (t->kind == NK::Hole)
+                continue;
+            if (t->kind != NK::Identifier) {
+                guarded = true;
+            } else if (!init) {
+                const Ref r = resolve(t->text);
+                guarded = guarded || r.kind != Ref::Local || r.checked || r.isConst || r.isFnName || viaWith(t->text);
+            }
+        }
+        if (guarded) {
+            TryCtx guard;
+            guard.start = pc();
+            fn_->tries.push_back(std::move(guard));
+        }
         for (const ecmascript::NodePtr& e : target.list) {
             const std::uint16_t inner = fn_->top;
             if (e->kind == NK::Hole) {
@@ -4380,6 +4399,20 @@ void Compiler::bindPattern(const Node& target, std::uint16_t value, bool init, V
             }
             bindTarget(*t, v, init, kind);
             fn_->top = inner;
+        }
+        if (guarded) {
+            TryCtx done = std::move(fn_->tries.back());
+            fn_->tries.pop_back();
+            const std::uint32_t end = pc();
+            Label after;
+            jump(after);
+            // An exception out of the pattern: close the iterator, then throw it again.
+            const std::uint32_t handler = pc();
+            const std::uint16_t exc = temp();
+            closeTry(done, end, handler, exc);
+            emit(Op::IterClose, it, 1);
+            emit(Op::Throw, exc);
+            bind(after);
         }
         // An iterator the pattern did not use up is closed.
         emit(Op::IterClose, it, 0);

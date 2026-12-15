@@ -5646,3 +5646,29 @@ return out.join(',');
 })())js", "<test>").toString(),
              std::string("(?<year>\\d{4})-(\\d\\d),gy,0,/(?<year>\\d{4})-(\\d\\d)/gy,true,true,false,true,2026,7,false,11/2026 01/2025,a|b|c,2,1+22,2,ABC,10"));
 }
+
+TEST(arrayDestructuringClosesItsIteratorWhenItEndsEarly)
+{
+    js::Context ctx;
+    const char* program =
+        "var log = [];"
+        "function mk(n, throwAt) { let i = 0; return { [Symbol.iterator]() { return this; },"
+        "  next() { if (i === throwAt) throw new Error('next'); return { done: i >= n, value: i++ }; },"
+        "  return() { log.push('return'); return {}; } }; }"
+        // A default that throws once the iterator is done: nothing to close.
+        "try { var [a = (() => { throw 1; })()] = mk(0); } catch (e) { log.push('c' + e); }"
+        // A target that throws, and one whose reference cannot be made.
+        "try { var o = { set x(v) { throw 2; } }; [o.x] = mk(3); } catch (e) { log.push('c' + e); }"
+        "try { [{}.x.y] = mk(5); } catch (e) { log.push('c' + e.constructor.name); }"
+        // An iterator whose next throws is done, and is not closed.
+        "try { var [p, q] = mk(5, 1); } catch (e) { log.push('c' + e.message); }"
+        // A generator returned from while a default waits.
+        "function* g() { var [x = yield] = mk(3); }"
+        "var it = g(); it.next(); log.push(JSON.stringify(it.return(7)));"
+        // The plain ways still close an iterator the pattern did not use up, once.
+        "var [m, n] = mk(5); log.push(m + n);"
+        "let s1 = 1, s2 = 2; [s1, s2] = [s2, s1]; log.push(s1, s2);"
+        "log.join(' ')";
+    CHECK_EQ(ctx.eval(program).toString(),
+             std::string("c1 return c2 return cTypeError cnext return {\"value\":7,\"done\":true} return 1 2 1"));
+}

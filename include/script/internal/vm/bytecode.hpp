@@ -114,9 +114,11 @@ struct EvalVar
     /// The call is in a parameter's default value, and this is a parameter (or the `arguments`) of that function, or this
     /// is a lexical declaration of the calling function: a `var` of the eval code cannot have its name.
     bool param = false;
-    /// A function around the calling function declares it: a `var` of sloppy eval code with its name is a new variable
-    /// of the calling function.
-    bool outer = false;
+    /// kOuter: a function around the calling function declares it (a `var` of sloppy eval code with its name is a new
+    /// variable of the calling function). kConst, kFnName: a constant; the own name of a function expression. kChecked:
+    /// a read needs the check of the dead zone.
+    enum : std::uint8_t { kConst = 1, kFnName = 2, kChecked = 4, kOuter = 8 };
+    std::uint8_t flags = 0;
 };
 
 /// A protected range of instructions [start, end) and where an exception in it goes: `reg` receives the thrown value.

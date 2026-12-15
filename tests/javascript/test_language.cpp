@@ -6102,6 +6102,49 @@ TEST(aVarOfEvalCodeHidesAVariableOfAFunctionAroundTheCaller)
              std::string("1,2,3,5,2"));
 }
 
+TEST(evalCodeKnowsTheKindOfTheCallersNamesAndOtherSmallRules)
+{
+    script::Context::Options options;
+    options.runtimeCode = true;
+    script::Context context(options);
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    // Eval code cannot store to a constant of its caller or read a variable in its dead zone; the own name of a function
+    // expression takes no store.
+    CHECK_EQ(js("function a() { const c = 1; try { eval('c = 2'); } catch (e) { return e.name + c; } }"
+                "function b() { try { eval('x'); } catch (e) { return e.name; } let x = 1; }"
+                "var f = function B() { eval('B = 1'); return B === f; };"
+                "var g = function B() { 'use strict'; try { eval('B = 1'); } catch (e) { return e.name; } };"
+                "function h() { let x = 1; const k = 2; return eval('x = 5; x + k + eval(\"x + k\")'); } [a(), b(), f(), g(), h()].join()"),
+             std::string("TypeError1,ReferenceError,true,TypeError,14"));
+    // A rest parameter of a function whose `arguments` a function inside or eval code can reach.
+    CHECK_EQ(js("function r1(...[a]) { eval('1'); return a; }"
+                "function r2(q, ...[a, b = eval('a + 1')]) { return [a, b, arguments.length, (() => arguments[0])()]; }"
+                "var x = 'outside', p1, p2;"
+                "function r3(_ = p1 = function () { return x; }, ...[__ = (eval('var x = \"inside\";'), p2 = function () { return x; })]) {}"
+                "r3(); [r1(4), r2(4, 5), p1(), p2(), x].join()"),
+             std::string("4,5,6,2,4,inside,inside,outside"));
+    // `super` in the default value of a parameter.
+    CHECK_EQ(js("var o = { m(x = super.toString) { return x; }, n() { return ((y = super.toString) => y)(); } }; o.toString = null;"
+                "[o.m() === Object.prototype.toString, o.n() === Object.prototype.toString].join()"),
+             std::string("true,true"));
+    // A store to a property of a primitive: a setter or a proxy of its prototypes takes it.
+    CHECK_EQ(js("var n = 0, kinds = [];"
+                "Object.defineProperty(String.prototype, 't', { set(v) { 'use strict'; n += v; kinds.push(typeof this); }, configurable: true });"
+                "''.t = 3; ''['t'] = 4; delete String.prototype.t;"
+                "Object.setPrototypeOf(Number.prototype, new Proxy({}, { set(t, k, v, r) { n += 10; kinds.push(typeof r); return true; } }));"
+                "0..t = null; (1)['u'] = 2; Object.setPrototypeOf(Number.prototype, Object.prototype);"
+                "var strict = (function () { 'use strict'; try { 'abc'.x = 1; } catch (e) { return e.name; } })();"
+                "'abc'.x = 1; [n, kinds, strict].join()"),
+             std::string("27,string,string,number,number,TypeError"));
+    // Early errors: a private name that is not the left side of `in`, an optional chain in parentheses as a target, a
+    // lone `super`. A string with a line continuation is no directive.
+    CHECK_EQ(js("var r = []; for (const s of ['class C { #f; m() { #f in #f in this; } }', 'class C { #f; m() { for (#f in []) ; } }',"
+                "  '(x?.y) = 1', 'super;', 'class C { #f; static m(o) { return [#f in o, 1 + (#f in o)]; } }', 'var a = { b: {} }; (a?.b).c = 1']) {"
+                "  try { eval(s); r.push('ok'); } catch (e) { r.push(e.name); } }"
+                "function d() { 'use str\\\nict'; return this !== undefined; } r.push(d.call(undefined)); r.join()"),
+             std::string("SyntaxError,SyntaxError,SyntaxError,SyntaxError,ok,ok,true"));
+}
+
 TEST(argumentsCalleeIteratorAndMappedAttributes)
 {
     // `callee` and `Symbol.iterator` are own properties; the prototype is `Object.prototype`.

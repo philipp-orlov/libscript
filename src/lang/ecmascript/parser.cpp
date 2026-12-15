@@ -2086,7 +2086,8 @@ void Parser::checkTarget(const Node& target)
 {
     if (target.kind == NK::Member && target.a && target.a->kind == NK::Identifier && target.a->text == u"%module" && target.text == u"meta")
         fail("import.meta cannot be assigned to");
-    for (const Node* n = &target; n && (n->kind == NK::Member || n->kind == NK::Call) && !n->parenthesized; n = n->a.get())
+    // (Parentheses end a chain: `(a?.b).c` is a target, `(a?.b)` is none.)
+    for (const Node* n = &target; n && (n->kind == NK::Member || n->kind == NK::Call) && (n == &target || !n->parenthesized); n = n->a.get())
         if (n->optional)
             fail("an optional chain cannot be assigned to");
 }
@@ -2460,6 +2461,9 @@ NodePtr Parser::binary(int minPrecedence)
         default: break;
     }
     NodePtr left = unary();
+    // `#x in o`: the name is the left side of a relational `in` only.
+    if (left->kind == NK::Identifier && left->isPrivate && (minPrecedence > kRelationalPrecedence || noIn_))
+        fail("a private name is only valid in a member access or before 'in'");
     std::size_t links = 0;
     for (;;) {
         if (++links > kMaxChainLength)
@@ -3301,6 +3305,7 @@ NodePtr Parser::primary()
             NodePtr n = makeNode(NK::StringLit, line);
             n->text = cur_.text;
             n->legacyOctal = cur_.legacyOctal;
+            n->computed = cur_.escaped;
             advance();
             return n;
         }
@@ -3331,6 +3336,8 @@ NodePtr Parser::primary()
         case Tok::Super: {
             NodePtr n = makeNode(NK::SuperExpr, line);
             advance();
+            if (!typescript_ && !at(Tok::Dot) && !at(Tok::LBracket) && !at(Tok::LParen))
+                fail("'super' keyword unexpected here");
             return n;
         }
         case Tok::Function: return functionExpression(false);

@@ -893,6 +893,17 @@ bool usesSuper(const Node& n)
     return false;
 }
 
+/// The same for the function `fn` itself: its body and the default values of its parameters.
+bool functionUsesSuper(const Node& fn)
+{
+    if (fn.d && usesSuper(*fn.d))
+        return true;
+    for (const ecmascript::NodePtr& p : fn.list)
+        if (p && usesSuper(*p))
+            return true;
+    return false;
+}
+
 /// Whether the member or call chain `n` has an optional link (`?.`) in it.
 bool hasOptionalLink(const Node& n)
 {
@@ -911,7 +922,7 @@ bool hasUseStrict(const Node& body)
     for (const ecmascript::NodePtr& s : body.list) {
         if (s->kind != NK::ExprStatement || !s->a || s->a->kind != NK::StringLit)
             return false;
-        if (s->a->text == u"use strict")
+        if (s->a->text == u"use strict" && !s->a->computed)  // (written with an escape, it is no directive)
             return true;
     }
     return false;
@@ -1014,10 +1025,13 @@ public:
     CodeBlock* program(const Node& program);
     CodeBlock* evalProgram(const Node& program, const std::vector<String>& names, bool strict, bool home,
                            const std::vector<std::uint16_t>& depths, const std::vector<String>& params,
-                           const std::vector<String>& outers)
+                           const std::vector<std::uint8_t>& flags)
     {
         evalHome_ = home;
-        evalOuters_.insert(outers.begin(), outers.end());
+        evalFlags_ = &flags;
+        for (std::size_t i = 0; i < flags.size(); ++i)
+            if (flags[i] & EvalVar::kOuter)
+                evalOuters_.insert(names[i]);
         return evalOnce(program, names, strict, depths, params);
     }
 
@@ -1429,6 +1443,7 @@ private:
     }
     bool heldLookup_ = false;       ///< the objects that could bind the name were looked in already (`withHolder`)
     std::set<String> evalOuters_;  ///< eval code: the names of the functions around the one that called `eval`
+    const std::vector<std::uint8_t>* evalFlags_ = nullptr;  ///< eval code: EvalVar::flags of each of the caller's names
     /// The eval object of `e` in a register of its own.
     std::uint16_t loadEnv(const Ref& e)
     {
@@ -1985,7 +2000,7 @@ private:
     /// A method of an object literal that mentions `super` looks the prototype up from the literal.
     void homeFor(const Node& value, std::uint16_t fnReg, std::uint16_t object)
     {
-        if (value.kind == NK::FunctionExpr && value.isMethod && value.d && usesSuper(*value.d))
+        if (value.kind == NK::FunctionExpr && value.isMethod && value.d && functionUsesSuper(value))
             emit(Op::SetHome, fnReg, object);
     }
     /// The function that owns `this` reads it from register 0 even when an arrow captured it: only a derived constructor,
@@ -2551,7 +2566,7 @@ std::uint16_t Compiler::function(const Node& n, const String& inferredName, int 
     fn_->block->children.push_back(child);
     const std::uint16_t d = dest(dst);
     emit(Op::Closure, d, std::uint32_t(index));
-    if (n.kind == NK::ArrowExpr && usesSuper(*n.d)) {
+    if (n.kind == NK::ArrowExpr && functionUsesSuper(n)) {
         // `super.x` inside the arrow means what it means in the method around it.
         const std::uint16_t h = temp();
         emit(Op::GetHome, h);
@@ -5743,7 +5758,7 @@ bool Compiler::lazyEligible(const Node& n, const NameViews& names) const
     const bool arrow = n.kind == NK::ArrowExpr;
     // An arrow with a body in braces is parsed again from its text; one with an expression for a body can end where the
     // context decides (`in` in a `for` head), and one that names `super` needs the method around it.
-    if ((n.kind != NK::FunctionExpr && !arrow) || (arrow && (n.arrowExprBody || usesSuper(*n.d))) || n.isMethod ||
+    if ((n.kind != NK::FunctionExpr && !arrow) || (arrow && (n.arrowExprBody || functionUsesSuper(n))) || n.isMethod ||
         n.propKind == PropKind::Constructor || n.propKind == PropKind::Getter || n.propKind == PropKind::Setter || !n.d || classDepth_ != 0 || pendingFlags_ != 0)
         return false;
     if (!source_ || source_->size() < kProgramBytes || n.srcEnd > source_->size() || n.srcEnd <= n.srcStart || n.srcEnd < n.srcStart + kFunctionBytes)
@@ -6157,10 +6172,16 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
         }
         const std::uint16_t mark = fn_->top;
         const std::uint16_t v = temp();
-        if (restOnly)
+        if (restOnly) {
             emit(Op::Mov, v, std::uint16_t(1 + fixed));
-        else
-            emit(Op::RestSlice, v, std::uint16_t(1 + fixed), std::uint32_t(fixed));
+        } else {
+            // (The register holds the box of `arguments` when a function inside, or eval code, can reach it.)
+            const Binding* args = arrow ? nullptr : findInScopes(*fn_, String(u"arguments"));
+            const bool boxed = args && args->reg == std::uint16_t(1 + fixed) && args->boxed;
+            if (boxed)
+                emit(Op::GetBox, v, std::uint16_t(1 + fixed));
+            emit(Op::RestSlice, v, boxed ? v : std::uint16_t(1 + fixed), std::uint32_t(fixed));
+        }
         bindTarget(target, v, true, VarKind::Let);
         fn_->top = mark;
     }
@@ -6253,8 +6274,10 @@ void Compiler::emitEvalScope()
         v.index = v.local ? r.binding->reg : r.upval;
         v.depth = depthOf(name);
         // (In sloppy eval code, the variables of the function that called it are as its own.)
-        v.outer = r.kind != Ref::Local &&
-                  !(fn_->dynamicVars && fn_->parent && fn_->parent->evalOuter && findInScopes(*fn_->parent, name) && !evalOuters_.count(name));
+        if (r.kind != Ref::Local &&
+            !(fn_->dynamicVars && fn_->parent && fn_->parent->evalOuter && findInScopes(*fn_->parent, name) && !evalOuters_.count(name)))
+            v.flags |= EvalVar::kOuter;
+        v.flags |= (r.isConst ? EvalVar::kConst : 0) | (r.isFnName ? EvalVar::kFnName : 0) | (r.checked ? EvalVar::kChecked : 0);
         v.param = paramTdz_.fn == fn_ && r.kind == Ref::Local &&
                   (paramTdz_.index.count(name) || (!fn_->isArrow && name == u"arguments"));
         // (The same for a lexical declaration of this function around the call: a `var` does not pass it.)
@@ -6296,6 +6319,11 @@ CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& na
             b.name = names[i];
             b.reg = std::uint16_t(i);
             b.boxed = true;
+            if (evalFlags_ && i < evalFlags_->size()) {
+                const std::uint8_t bits = (*evalFlags_)[i];
+                b.kind = (bits & EvalVar::kFnName) ? BKind::FnName : (bits & EvalVar::kConst) ? BKind::Const : BKind::Var;
+                b.tdz = (bits & EvalVar::kChecked) != 0;
+            }
             Scope& scope = outer.scopes[i < depths.size() ? depths[i] : 0];
             if (names[i].rfind(u"%with#", 0) == 0) {
                 scope.withName = names[i];
@@ -6497,10 +6525,10 @@ CodeBlock* Compiler::programOnce(const Node& program)
 
 CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
                        const std::vector<String>& names, bool strict, bool home, const std::vector<std::uint16_t>& depths,
-                       const std::vector<String>& params, const std::vector<String>& outers)
+                       const std::vector<String>& params, const std::vector<std::uint8_t>& flags)
 {
     Compiler compiler(vm, file, std::move(source));
-    return compiler.evalProgram(program, names, strict, home, depths, params, outers);
+    return compiler.evalProgram(program, names, strict, home, depths, params, flags);
 }
 
 CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy,

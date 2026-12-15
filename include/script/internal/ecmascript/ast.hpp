@@ -182,7 +182,7 @@ struct Node final
     std::uint32_t col = 0;
     std::uint32_t nameCol = 0;  ///< a member read: the column of the property's name, for a call of it
     Visibility visibility = Visibility::Public;
-    bool computed : 1;
+    bool computed : 1;     ///< (StringLit: written with an escape or a line continuation, so it is no directive)
     /// `__proto__: value` in an object literal, which sets the prototype rather than making a property.
     bool setsProto : 1;
     bool isStatic : 1;

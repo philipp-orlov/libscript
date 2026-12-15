@@ -70,6 +70,10 @@ bool readStart(VM& vm, JSValue base, JSObject** start, Key key, JSValue* direct)
 
 }  // namespace
 
+namespace bi {
+int objSet(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver);
+}
+
 bool arrayIndexOf(Key key, std::uint32_t* index) noexcept
 {
     if (key->kind != detail::CellKind::String)
@@ -448,8 +452,29 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
         vm.throwError(ErrorCode::TypeError, "Cannot set properties of " + std::string(base.isNull() ? "null" : "undefined"));
         return false;
     }
-    if (!isObject(base))
+    if (!isObject(base)) {
+        // A setter or a proxy of the prototypes of the primitive takes the store; nothing else can.
+        JSObject* start = nullptr;
+        if (base.isNumber()) {
+            start = vm.protos.number;
+        } else if (base.isBool()) {
+            start = vm.protos.boolean;
+        } else if (isOldKind(base, detail::CellKind::String)) {
+            std::uint32_t index;
+            if (key != vm.atoms.length && !(arrayIndexOf(key, &index) && index < static_cast<StringCell*>(base.asCell())->length))
+                start = vm.protos.string;
+        } else if (isOldKind(base, detail::CellKind::Symbol)) {
+            start = vm.protos.symbol;
+        } else if (isOldKind(base, detail::CellKind::BigInt)) {
+            start = vm.protos.bigint;
+        }
+        if (start) {
+            const int done = bi::objSet(vm, start, key, value, base);
+            if (done != 0)
+                return done > 0;
+        }
         return refuse(vm, strict, "Cannot create property on a primitive value");
+    }
     JSObject* receiver = asObject(base);
     if (proxyOf(receiver))
         return proxySet(vm, receiver, key, value, base, strict);

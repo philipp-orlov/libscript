@@ -449,6 +449,7 @@ void Lexer::readString(Token& t, char quote)
             fail("unterminated string");
         if (c == '\\') {
             ++pos_;
+            t.escaped = true;
             readEscape(t.text);
             if (sawLegacyEscape_) {
                 t.legacyOctal = true;

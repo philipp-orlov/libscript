@@ -5164,7 +5164,8 @@ TEST(privateMembersThroughSiteCachesAndFieldInitialisersCalledAsFunctions)
         "class R { x=(()=>{ throw new RangeError('no'); })(); }"
         "try { new R(); } catch(e){ out.push(e.constructor.name); }"
         "class F extends Base { #f=5; static get(o){ return o.#f; } }"
-        "var fr=Object.freeze({}); new F(fr); out.push(F.get(fr));"
+        // (A private name is not added to an object that is not extensible.)
+        "var fr=Object.freeze({}); try { new F(fr); } catch(e){ out.push(e.constructor.name === 'TypeError' ? 5 : 0); }"
         "var many=[]; for(var i=0;i<20;i++){ var o={}; o['p'+i]=i; new F(o); many.push(o); }"
         "var u=0; for(var k=0;k<200;k++) for(var i=0;i<20;i++) u+=F.get(many[i]); out.push(u);"
         "out.join(' ')";
@@ -5860,6 +5861,27 @@ TEST(aLoopHeadNameIsNotReadableInItsCollection)
     CHECK_THROWS(run("let x = 1; for (let x of [x]) {}"), script::ErrorCode::ReferenceError);
     CHECK_THROWS(run("function f() { let x = 1; for (const x in { [x]: 1 }) {} } f();"), script::ErrorCode::ReferenceError);
     CHECK_EQ(run("var s = 0; let x = [1, 2]; for (let y of x) s += y; for (const [a, b] of new Map([[3, 4]])) s += a + b; s"), std::string("10"));
+}
+
+TEST(aStoreThroughSuperStartsAtTheHomeObjectsPrototype)
+{
+    // The setter of the prototype runs with `this` as the receiver; with none, `this` gets the property.
+    CHECK_EQ(run("var proto = { _x: 0, set x(v) { this._x = v; }, y: 5 };"
+                 "var o = { __proto__: proto, set x(v) { super.x = v; }, m() { super.y = 7; return super.y; },"
+                 "          n(k) { super[k] += 1; return this[k]; }, d() { [super.p, super['q']] = [1, 2]; return this.p + this.q; } };"
+                 "o.x = 3; [o._x, proto._x, o.m(), o.y, proto.y, o.n('y'), o.d()].join()"),
+             std::string("3,0,5,7,5,6,3"));
+    CHECK_EQ(run("class A { set v(x) { this.got = x; } } class B extends A { set v(x) { super.v = x * 2; } }"
+                 "var b = new B(); for (var i = 0; i < 3000; i++) b.v = i;"
+                 "var none = { f() { 'use strict'; super.x = 1; } }; Object.setPrototypeOf(none, null); var threw = false;"
+                 "try { none.f(); } catch (e) { threw = e instanceof TypeError; } [b.got, threw].join()"),
+             std::string("5998,true"));
+    // A class field and a store through `super` on a proxy go through its traps.
+    CHECK_EQ(run("var log = []; var p = new Proxy({}, { defineProperty(t, k, d) { log.push('define ' + k); return Reflect.defineProperty(t, k, d); },"
+                 "  getOwnPropertyDescriptor(t, k) { log.push('get ' + k); return Reflect.getOwnPropertyDescriptor(t, k); } });"
+                 "class A { constructor() { return p; } } class B extends A { f = 1; constructor() { super(); super.g = 2; } }"
+                 "new B(); log.join() + ':' + p.f + p.g"),
+             std::string("define f,get g,define g:12"));
 }
 
 TEST(argumentsCalleeIteratorAndMappedAttributes)

@@ -182,6 +182,8 @@ JSTypedArray* VM::newViewOfShape(std::uint32_t shape, ElemKind kind, JSObject* b
     t->tracking = false;
     t->buffer = toJSValue(buffer);
     detail::incRef(reinterpret_cast<CellPtr>(buffer));
+    if (static_cast<BufferState*>(buffer->rare()->ext)->immutable)
+        t->h.cls = std::uint8_t(ObjClass::FixedTypedArray);
     // Among the views made lately, not in the buffer's list: most views die before the list would be asked for them.
     // (Last, and the place read here: making the cell can free others. The view whose place this takes goes to its
     // buffer's list, which can fail for want of memory: this one is then in neither, and no one has it.)

@@ -1591,6 +1591,32 @@ bool initRefused(VM& vm, JSObject* o, Key key)
     return true;
 }
 
+/// A private name is not added to an object that is not extensible: true with a TypeError then.
+bool privateRefused(VM& vm, JSObject* target)
+{
+    const int extensible = bi::objIsExtensible(vm, target);
+    if (extensible == 0)
+        vm.throwError(ErrorCode::TypeError, "Cannot define a private name: the object is not extensible");
+    return extensible <= 0;
+}
+
+/// The same for a value that a literal or a class field defines; a proxy defines it through its trap, and `*done` says so.
+bool initRefused(VM& vm, JSObject* o, Key key, JSValue value, bool* done)
+{
+    *done = false;
+    if (!proxyOf(o)) [[likely]]
+        return initRefused(vm, o, key);
+    *done = true;
+    bi::PropDesc d;
+    d.hasValue = d.hasWritable = d.hasEnumerable = d.hasConfigurable = true;
+    d.writable = d.enumerable = d.configurable = true;
+    d.value = Handle::retained(value);
+    const int r = bi::objDefineOwnProperty(vm, o, key, d);
+    if (r == 0)
+        vm.throwError(ErrorCode::TypeError, "Cannot define a property: the proxy refused it");
+    return r <= 0;
+}
+
 /// Bits of `JSArray::site` of an arguments object (`Op::ArgMap`): the elements mapped to parameters, and whether a value of a
 /// mapping that ended is kept.
 constexpr std::uint32_t kArgMapped = 0x7FFFFFFFu, kArgSaved = 0x80000000u;
@@ -3466,7 +3492,8 @@ L_PutElem: {
         if (d >= 0 && d < 2147483648.0 && double(std::int32_t(d)) == d)
             k = JSValue::int32(std::int32_t(d));
     }
-    if (k.isInt32() && k.asInt32() >= 0 && R[ins->c].isNumber() && isObject(base) && asObject(base)->cls() == ObjClass::TypedArray) {
+    if (k.isInt32() && k.asInt32() >= 0 && R[ins->c].isNumber() && isObject(base) &&
+        asObject(base)->h.cls == std::uint8_t(ObjClass::TypedArray)) {
         auto* t = static_cast<JSTypedArray*>(asObject(base));
         const std::uint32_t i = std::uint32_t(k.asInt32());
         if (!isBigKind(t->kind)) {
@@ -3576,9 +3603,13 @@ L_InitProp: {
         ++pc;
         NEXT();
     }
-    if (initRefused(vm, o, atoms[ins->b])) [[unlikely]] {
-        fr->pc = pc;
+    bool done;
+    fr->pc = pc;
+    if (initRefused(vm, o, atoms[ins->b], R[ins->c], &done)) [[unlikely]]
         FAIL();
+    if (done) [[unlikely]] {
+        ++pc;
+        NEXT();
     }
     const std::uint32_t before = o->h.shape;
     retain(R[ins->c]);
@@ -3598,9 +3629,14 @@ L_InitElem: {
     release(prim);
     if (!key)
         FAIL();
-    if (initRefused(vm, o, key)) [[unlikely]] {
+    bool done;
+    if (initRefused(vm, o, key, R[ins->c], &done)) [[unlikely]] {
         release(JSValue::cell(key));
         FAIL();
+    }
+    if (done) [[unlikely]] {
+        release(JSValue::cell(key));
+        NEXT();
     }
     retain(R[ins->c]);
     o->putOwn(vm, key, R[ins->c], attr::kDefault);
@@ -3890,6 +3926,36 @@ L_GetSuperElem: {
     if (v.isException())
         FAIL();
     SET(ins->a, v);
+    NEXT();
+}
+L_PutSuperElem: {
+    // `super[key] = value`: Set on the prototype of the home object, with `this` as the receiver.
+    Rare* rr = fn->rare();
+    JSObject* start = nullptr;
+    if (rr && isObject(rr->home))
+        start = asObject(rr->home)->proto(vm);
+    const Handle keep = Handle::retained(start ? toJSValue(start) : JSValue::undefined());
+    fr->pc = pc;
+    JSValue prim = toPrimitive(vm, R[ins->a], true);
+    if (prim.isException())
+        FAIL();
+    Key key = toPropertyKey(vm, prim);
+    release(prim);
+    if (!key)
+        FAIL();
+    if (!start) {
+        release(JSValue::cell(key));
+        vm.throwError(ErrorCode::TypeError, "Cannot set properties of null (setting a property through 'super')");
+        FAIL();
+    }
+    const int stored = bi::objSet(vm, start, key, R[ins->b], R[ins->c]);
+    release(JSValue::cell(key));
+    if (stored < 0)
+        FAIL();
+    if (!stored && STRICT()) {
+        vm.throwError(ErrorCode::TypeError, "Cannot assign to read only property through 'super'");
+        FAIL();
+    }
     NEXT();
 }
 L_GetSuperProp: {
@@ -4435,6 +4501,8 @@ L_DefPrivate: {
         vm.throwError(ErrorCode::TypeError, "Cannot initialize " + privateName(R[ins->b]) + " twice on the same object");
         FAIL();
     }
+    if (privateRefused(vm, target)) [[unlikely]]
+        FAIL();
     retain(R[ins->c]);
     target->putOwn(vm, R[ins->b].asCell(), R[ins->c], attr::kWritable);
     NEXT();
@@ -4450,6 +4518,8 @@ L_DefPrivSetter: {
         vm.throwError(ErrorCode::TypeError, "Cannot initialize private methods of class twice on the same object");
         FAIL();
     }
+    if (privateRefused(vm, target)) [[unlikely]]
+        FAIL();
     if (which == Op::DefPrivMethod) {
         retain(R[ins->c]);
         target->putOwn(vm, R[ins->b].asCell(), R[ins->c], 0);
@@ -5252,6 +5322,8 @@ int jitDefPrivate(VM& vm, std::uint32_t index)
         vm.throwError(ErrorCode::TypeError, "Cannot initialize " + privateName(key) + " twice on the same object");
         return 0;
     }
+    if (privateRefused(vm, target)) [[unlikely]]
+        return 0;
     const std::uint32_t before = target->h.shape;
     retain(R[ins->c]);
     target->putOwn(vm, key.asCell(), R[ins->c], attr::kWritable);
@@ -5278,8 +5350,11 @@ int jitInitProp(VM& vm, std::uint32_t index)
         o->h.shape = ic.next;
         return 1;
     }
-    if (initRefused(vm, o, c.atoms[ins->b])) [[unlikely]]
+    bool done;
+    if (initRefused(vm, o, c.atoms[ins->b], R[ins->c], &done)) [[unlikely]]
         return 0;
+    if (done) [[unlikely]]
+        return 1;
     const std::uint32_t before = o->h.shape;
     retain(R[ins->c]);
     o->putOwn(vm, c.atoms[ins->b], R[ins->c], attr::kDefault);
@@ -5836,6 +5911,8 @@ int jitDefPrivMethod(VM& vm, std::uint32_t index)
         vm.throwError(ErrorCode::TypeError, "Cannot initialize private methods of class twice on the same object");
         return 0;
     }
+    if (privateRefused(vm, target)) [[unlikely]]
+        return 0;
     if (which == Op::DefPrivMethod) {
         const std::uint32_t before = target->h.shape;
         retain(R[ins->c]);
@@ -6333,7 +6410,8 @@ int jitPutElem(VM& vm, std::uint32_t index)
         if (d >= 0 && d < 2147483648.0 && double(std::int32_t(d)) == d)
             k = JSValue::int32(std::int32_t(d));
     }
-    if (k.isInt32() && k.asInt32() >= 0 && R[ins->c].isNumber() && isObject(base) && asObject(base)->cls() == ObjClass::TypedArray) {
+    if (k.isInt32() && k.asInt32() >= 0 && R[ins->c].isNumber() && isObject(base) &&
+        asObject(base)->h.cls == std::uint8_t(ObjClass::TypedArray)) {
         auto* t = static_cast<JSTypedArray*>(asObject(base));
         const std::uint32_t i = std::uint32_t(k.asInt32());
         if (!isBigKind(t->kind)) {

@@ -376,6 +376,8 @@ struct JSTypedArray : JSObject
     }
 };
 static_assert(sizeof(JSTypedArray) == 64, "a typed array's cell stays in its size class");
+/// Whether `o` is a typed array on an immutable ArrayBuffer (`ObjClass::FixedTypedArray`).
+inline bool immutableView(const JSObject* o) noexcept { return o->h.cls == std::uint8_t(ObjClass::FixedTypedArray); }
 
 /// What the wrapper object of a primitive (`new Number(1)`, `Object('x')`) keeps: the primitive.
 struct PrimitiveBox : NativeState
@@ -461,6 +463,7 @@ struct BufferState : NativeState
     bool resizable = false;
     bool detached = false;
     bool shared = false;       ///< a SharedArrayBuffer
+    bool immutable = false;    ///< its bytes never change, and it is not resized or detached
     VM* vm = nullptr;
     /// Bytes the host owns (`Context::newArrayBuffer` with a release function): given back through `release(data, owner)`
     /// when the buffer dies or is detached, not to the payload pool.

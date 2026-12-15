@@ -205,6 +205,7 @@ struct Token
 class Lexer
 {
 public:
+    bool sawHtmlComment() const { return htmlComment_; }
     Lexer(std::string_view source, std::string name);
 
     /// Read the next token. `regexAllowed` selects the `/` interpretation.
@@ -252,6 +253,7 @@ private:
     /// The last escape was a legacy octal one, or `\8` or `\9`: fine in sloppy code, an error in strict code or a template.
     bool sawLegacyEscape_ = false;
     bool pureNext_ = false;  ///< a comment with `__PURE__` was skipped since the last token
+    bool htmlComment_ = false;  ///< a comment that `<!--` or `-->` starts was skipped: a module has none
 
     bool unicodeSpace(bool& sawNewline);
     std::string_view src_;

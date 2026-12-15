@@ -1203,6 +1203,38 @@ private:
         else
             emitLoadK(dst, (JSValue::boxNumber(d)));
     }
+    /// `o.name = value` or `o[k] = value` for the member `target`; through `super`, `o` is `this` and the store starts at
+    /// the prototype of the home object.
+    void emitMemberPut(const Node& target, std::uint16_t o, std::uint16_t k, std::uint16_t value)
+    {
+        if (target.a->kind == NK::SuperExpr) {
+            const std::uint16_t mark = fn_->top;
+            if (!target.computed) {
+                k = temp();
+                loadString(k, target.text);
+            }
+            emit(Op::PutSuperElem, k, value, o);
+            fn_->top = mark;
+        } else if (target.computed) {
+            emit(Op::PutElem, o, k, value);
+        } else {
+            emitCached(Op::PutProp, o, atom(target.text), value);
+        }
+    }
+    /// The read of the same member.
+    void emitMemberGet(const Node& target, std::uint16_t into, std::uint16_t o, std::uint16_t k)
+    {
+        if (target.a->kind == NK::SuperExpr) {
+            if (target.computed)
+                emit(Op::GetSuperElem, into, k, o);
+            else
+                emit(Op::GetSuperProp, into, atom(target.text), o);
+        } else if (target.computed) {
+            emit(Op::GetElem, into, o, k);
+        } else {
+            emitCached(Op::GetProp, into, o, atom(target.text));
+        }
+    }
     void loadString(std::uint16_t dst, const String& text)
     {
         emitLoadK(dst, (fromValue(vm_, ctx_.str(text))));
@@ -1638,8 +1670,11 @@ private:
     {
         return isFunctionNode(n) && n.text.empty() && !n.isMethod;
     }
-    std::uint16_t exprNamed(const Node& n, int dst, const String& name)
+    std::uint16_t exprNamed(const Node& n, int dst, const String& binding)
     {
+        // (`export default` of an expression is held in `%default`: the name it gives is "default".)
+        static const String kDefault = u"default";
+        const String& name = binding == u"%default" ? kDefault : binding;
         if (isAnonymousFunction(n))
             return function(n, name, dst);
         if (n.kind == NK::ClassExpr && n.text.empty())
@@ -3371,18 +3406,12 @@ std::uint16_t Compiler::update(const Node& n, int dst, bool discard)
         if (target.computed)
             k = exprAny(*target.b);
         const std::uint16_t old = temp();
-        if (target.computed)
-            emit(Op::GetElem, old, o, k);
-        else
-            emitCached(Op::GetProp, old, o, atom(target.text));
+        emitMemberGet(target, old, o, k);
         if (!n.prefix && !discard)
             emit(Op::ToNumeric, old, old);
         const std::uint16_t fresh = temp();
         emit(step, fresh, old);
-        if (target.computed)
-            emit(Op::PutElem, o, k, fresh);
-        else
-            emitCached(Op::PutProp, o, atom(target.text), fresh);
+        emitMemberPut(target, o, k, fresh);
         fn_->top = mark;
         if (discard && dst < 0)
             return fresh;
@@ -3508,19 +3537,8 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
         std::uint16_t k = 0;
         if (computed)
             k = keyStable ? exprAny(*target.b) : exprTemp(*target.b);
-        const std::uint16_t nameAtom = computed ? 0 : atom(target.text);
-        auto put = [&](std::uint16_t value) {
-            if (computed)
-                emit(Op::PutElem, o, k, value);
-            else
-                emitCached(Op::PutProp, o, nameAtom, value);
-        };
-        auto get = [&](std::uint16_t into) {
-            if (computed)
-                emit(Op::GetElem, into, o, k);
-            else
-                emitCached(Op::GetProp, into, o, nameAtom);
-        };
+        auto put = [&](std::uint16_t value) { emitMemberPut(target, o, k, value); };
+        auto get = [&](std::uint16_t into) { emitMemberGet(target, into, o, k); };
         if (n.op == Tok::Assign) {
             const std::uint16_t v = stable ? exprAny(*n.b) : temp();
             if (!stable)
@@ -4447,10 +4465,7 @@ void Compiler::bindTarget(const Node& target, std::uint16_t value, bool init, Va
 {
     checkNativeStack();
     if (target.kind == NK::Member && ref) {
-        if (target.computed)
-            emit(Op::PutElem, ref[0], ref[1], value);
-        else
-            emitCached(Op::PutProp, ref[0], atom(target.text), value);
+        emitMemberPut(target, ref[0], ref[1], value);
         return;
     }
     if (target.kind == NK::Identifier) {
@@ -4460,12 +4475,8 @@ void Compiler::bindTarget(const Node& target, std::uint16_t value, bool init, Va
     } else if (target.kind == NK::Member) {
         const std::uint16_t mark = fn_->top;
         const std::uint16_t o = exprTemp(*target.a);
-        if (target.computed) {
-            const std::uint16_t k = exprAny(*target.b);
-            emit(Op::PutElem, o, k, value);
-        } else {
-            emitCached(Op::PutProp, o, atom(target.text), value);
-        }
+        const std::uint16_t k = target.computed ? exprAny(*target.b) : std::uint16_t(0);
+        emitMemberPut(target, o, k, value);
         fn_->top = mark;
     } else {
         syntaxError(target, "Invalid destructuring assignment target");
@@ -5794,7 +5805,8 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
             b.kind = BKind::Param;
             if (target->importBinding) {
                 b.kind = BKind::Const;
-                b.importName = target->extra().strs.front();
+                if (!target->extra().strs.empty())
+                    b.importName = target->extra().strs.front();
             }
             b.reg = std::uint16_t(i + 1);
             b.boxed = isCaptured(b.name) || mapped;  // (a mapped one is read and stored only through its box: `argLoad`)

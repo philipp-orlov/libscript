@@ -455,8 +455,11 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
         return proxySet(vm, receiver, key, value, base, strict);
     if (receiver->cls() == ObjClass::TypedArray) {
         double n;
-        if (canonicalNumericIndex(key, &n))
+        if (canonicalNumericIndex(key, &n)) {
+            if (immutableView(receiver)) [[unlikely]]
+                return refuse(vm, strict, "Cannot assign to an element of a typed array on an immutable ArrayBuffer");
             return typedSet(vm, static_cast<JSTypedArray*>(receiver), n, value);
+        }
     }
     if (receiver->cls() == ObjClass::String) {
         JSValue text = unwrapped(base, ObjClass::String);
@@ -501,6 +504,8 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
             // element it has is a writable property that the receiver gets one of its own for.
             double n;
             if (canonicalNumericIndex(key, &n)) {
+                if (immutableView(p)) [[unlikely]]
+                    return refuse(vm, strict, "Cannot assign to an element of a typed array on an immutable ArrayBuffer");
                 if (!validTypedIndex(static_cast<JSTypedArray*>(p), n))
                     return true;
                 break;
@@ -712,7 +717,7 @@ bool defineOwn(VM& vm, JSObject* object, Key key, JSValue value, std::uint8_t at
     if (object->cls() == ObjClass::TypedArray) {
         double n;
         if (canonicalNumericIndex(key, &n)) {
-            const bool ok = validTypedIndex(static_cast<JSTypedArray*>(object), n) &&
+            const bool ok = validTypedIndex(static_cast<JSTypedArray*>(object), n) && !immutableView(object) &&
                             typedSet(vm, static_cast<JSTypedArray*>(object), n, value);
             release(value);
             return ok;

@@ -599,6 +599,17 @@ int objSet(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver)
             return 1;
         return vm.exception.isUndefined() ? 0 : -1;
     }
+    if (o->cls() == ObjClass::TypedArray) {
+        // A numeric name of a typed array with another receiver: refused on an immutable buffer, nothing for an index it
+        // does not have, and else the receiver gets the property.
+        double n;
+        if (canonicalNumericIndex(key, &n)) {
+            if (immutableView(o))
+                return 0;
+            if (!validTypedIndex(static_cast<JSTypedArray*>(o), n))
+                return 1;
+        }
+    }
     return ordinarySetWithReceiver(vm, o, key, value, receiver);
 }
 

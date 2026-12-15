@@ -104,7 +104,7 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
         ecmascript::erase(*tree);
 #endif
     for (const ecmascript::ModuleSyntax::Request& r : syntax.requests)
-        info.requests.push_back(ModuleInfo::Request{toUtf8(r.specifier), toUtf8(r.type)});
+        info.requests.push_back(ModuleInfo::Request{toUtf8(r.specifier), toUtf8(r.type), toUtf8(r.phase)});
     for (const ecmascript::ModuleSyntax::Import& i : syntax.imports)
         info.imports.push_back(ModuleInfo::Import{i.request, toUtf8(i.imported)});
     for (const ecmascript::ModuleSyntax::LocalExport& e : syntax.locals)

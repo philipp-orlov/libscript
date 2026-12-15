@@ -282,6 +282,7 @@ bool Lexer::skipSpace()
                    // came before it on its line.
                    (c == '<' && peek(1) == '!' && peek(2) == '-' && peek(3) == '-') ||
                    (c == '-' && peek(1) == '-' && peek(2) == '>' && (sawNewline || pos_ == 0))) {
+            htmlComment_ = htmlComment_ || c != '/';
             // To the end of the line, whichever terminator ends it: LF, CR, U+2028 or U+2029.
             while (pos_ < src_.size() && src_[pos_] != '\n' && src_[pos_] != '\r' &&
                    !(src_[pos_] == '\xe2' && pos_ + 2 < src_.size() && src_[pos_ + 1] == '\x80' &&

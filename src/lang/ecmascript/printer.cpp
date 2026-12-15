@@ -2171,7 +2171,7 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
     TranspileResult result;
     ModuleInfo& info = result.info;
     for (const ModuleSyntax::Request& r : syntax.requests)
-        info.requests.push_back(ModuleInfo::Request{toUtf8(r.specifier), toUtf8(r.type)});
+        info.requests.push_back(ModuleInfo::Request{toUtf8(r.specifier), toUtf8(r.type), toUtf8(r.phase)});
     for (const ModuleSyntax::Import& i : syntax.imports)
         info.imports.push_back(ModuleInfo::Import{i.request, toUtf8(i.imported)});
     for (const ModuleSyntax::LocalExport& e : syntax.locals)

@@ -260,6 +260,33 @@ TEST(importMetaAndDynamicImport)
     CHECK_EQ(m.ctx.eval("got").toString(), std::string("dynamic"));
 }
 
+TEST(importPhases)
+{
+    js::Context ctx;
+    script::ModuleInfo info;
+    ctx.compileModule("import defer * as ns from 'a'; import source s from 'b'; import x from 'a';"
+                      "import defer from 'c'; import source from 'd';"
+                      "export const later = () => [import.defer('e'), import.source('f')];", "t.js", info);
+    CHECK_EQ(info.requests.size(), std::size_t(5));
+    CHECK_EQ(info.requests[0].specifier + ":" + info.requests[0].phase, std::string("a:defer"));
+    CHECK_EQ(info.requests[1].specifier + ":" + info.requests[1].phase, std::string("b:source"));
+    CHECK_EQ(info.requests[2].specifier + ":" + info.requests[2].phase, std::string("a:"));
+    // (`defer` and `source` are names of default imports there.)
+    CHECK_EQ(info.requests[3].specifier + ":" + info.requests[3].phase, std::string("c:"));
+    CHECK_EQ(info.requests[4].specifier + ":" + info.requests[4].phase, std::string("d:"));
+    CHECK_EQ(info.imports[0].name + info.imports[1].name + info.imports[2].name, std::string("**default"));
+
+    // A namespace import is a binding no code assigns; an anonymous default export is named "default".
+    Modules m(std::map<std::string, std::string>{
+        {"dep.js", "export default (function () {}); export const k = 1;"},
+        {"main.js", "import * as ns from 'dep.js'; import f from 'dep.js'; let threw = false;"
+                    "try { ns = 1; } catch (e) { threw = e instanceof TypeError; } export const out = [threw, f.name].join();"},
+    });
+    // (The engine's own: the printed form keeps neither.)
+    if (!g_printed)
+        CHECK_EQ(m.load("main.js").get("out").toString(), std::string("true,default"));
+}
+
 TEST(moduleCodeIsStrictAndLocal)
 {
     Modules m(std::map<std::string, std::string>{
@@ -301,7 +328,15 @@ TEST(moduleSyntaxErrors)
 {
     js::Context ctx;
     for (const char* bad : {"import { a } from 'x'; import { a } from 'y';", "import a from;", "export { a as };",
-                            "function f() { import x from 'y'; }"}) {
+                            "function f() { import x from 'y'; }",
+                            // What a script in a function allows and a module does not.
+                            "return; export {};", "new.target; export {};", "<!-- a comment\nexport {};",
+                            "var f; function f() {} export {};", "function f() {} async function f() {} export {};",
+                            "export { notDeclared };", "export { 'a' as b }; var a;", "var a; export { a as '\\uD800' };",
+                            "import x from 'y' with { type: 'json', type: 'json' };",
+                            // Only a namespace is deferred, and only a default binding takes a source.
+                            "import defer x from 'y';", "import defer { x } from 'y';", "import source { x } from 'y';",
+                            "new import.defer('y'); export {};"}) {
         bool threw = false;
         try {
             script::ModuleInfo info;

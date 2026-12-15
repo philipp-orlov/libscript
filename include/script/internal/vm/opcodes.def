@@ -255,3 +255,5 @@ OP(DisposeNew, "R--")
 OP(DisposeAdd, "RRN")
 OP(DisposeStep, "RR-")
 OP(DisposeFail, "RR-")
+// PutSuperElem a b c: `super[a] = b` with `this` in c: the store starts at the prototype of the home object.
+OP(PutSuperElem, "RRR")

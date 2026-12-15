@@ -134,6 +134,9 @@ struct ModuleInfo
     {
         std::string specifier;
         std::string type;  ///< `with { type: "json" }`, or empty
+        /// "defer" for `import defer * as ns from` and "source" for `import source x from`, else empty. The import of
+        /// such a request has the name "*": the host gives the deferred namespace, or the source of the module.
+        std::string phase;
     };
     struct Import
     {

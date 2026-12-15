@@ -55,6 +55,7 @@ void usage()
     std::puts("  --no-check         TypeScript: skip type checking");
     std::puts("  --no-eval          JavaScript: eval and new Function are errors, as in an embedding by default");
     std::puts("  --module           JavaScript, TypeScript: the file is an ES module (the default for .mjs and .mts)");
+    std::puts("  --test262          JavaScript: the global $262 that test262 asks of its host");
     std::puts("  --load <file>      JavaScript: run this script first, in the global scope (may repeat)");
     std::puts("  --transpile        JavaScript, TypeScript: print the source as plain JavaScript (--transpile-min: minified)");
     std::puts("  --interpret        C#: no native code at all");
@@ -284,15 +285,43 @@ const apply = Reflect.apply, defineProperty = Object.defineProperty, create = Ob
 const then = Promise.prototype.then, withResolvers = () => Promise.withResolvers();
 const registry = new Map();
 const kNamespace = { namespace: true }, kAmbiguous = { ambiguous: true };
+const kDeferred = { deferred: true }, kSource = { source: true };
 let asyncOrder = 0;
+
+// %AbstractModuleSource%: what the source of a module inherits from. No module of source text has a source.
+class AbstractModuleSource {
+    constructor() { throw new TypeError('AbstractModuleSource is not a constructor to call'); }
+    get [Symbol.toStringTag]() { return undefined; }
+}
+let sourceModule = null;
+
+// The module behind `import source x from specifier` and `import.source(specifier)`: its `source` is the value.
+function sourceOf(specifier, referrer) {
+    if (host.test262 && specifier === '<module source>') {
+        // (test262's name for a module that has a source.)
+        if (!sourceModule) {
+            sourceModule = { path: specifier, status: 'evaluated', getters: create(null), deps: [], asyncParents: [], hasError: false,
+                             info: { requests: [], imports: [], exports: [], stars: [], isAsync: false },
+                             source: create(AbstractModuleSource.prototype) };
+            sourceModule.cycleRoot = sourceModule;
+        }
+        return sourceModule;
+    }
+    const path = host.resolve(specifier, referrer);
+    host.read(path);
+    throw new SyntaxError(path + ': a module of source text has no source to import');
+}
+const phaseOf = (m, request) => m.info.requests[request].phase;
 
 function fetch(path, type) {
     const key = type + ':' + path;
     let m = registry.get(key);
     if (m) return m;
     m = { path, status: 'unlinked', getters: create(null), deps: [], asyncParents: [], cycleRoot: null, hasError: false };
-    if (type === 'json') {
-        const value = JSON.parse(host.read(path));
+    if (type === 'json' || type === 'text' || type === 'bytes') {
+        // A module with one export, `default`: the value of the JSON text, the text, or the bytes (which do not change).
+        const value = type === 'json' ? JSON.parse(host.read(path)) : type === 'text' ? host.read(path)
+                    : new Uint8Array(Uint8Array.from(host.readBytes(path), c => c.charCodeAt(0)).buffer.transferToImmutable());
         m.info = { requests: [], imports: [], exports: [{ name: 'default', request: -1 }], stars: [], isAsync: false };
         m.getters.default = () => value;
         m.fn = () => {};
@@ -304,7 +333,7 @@ function fetch(path, type) {
     }
     registry.set(key, m);
     try {
-        m.deps = m.info.requests.map(r => fetch(host.resolve(r.specifier, path), r.type));
+        m.deps = m.info.requests.map(r => r.phase === 'source' ? sourceOf(r.specifier, path) : fetch(host.resolve(r.specifier, path), r.type));
     } catch (e) {
         registry.delete(key);
         throw e;
@@ -321,7 +350,10 @@ function resolveExport(m, name, seen) {
         if (e.name !== name) continue;
         if (e.request < 0) return { m, name };
         const dep = m.deps[e.request];
-        if (e.importName === '*') return { m: dep, name: kNamespace };
+        if (e.importName === '*') {
+            const phase = phaseOf(m, e.request);
+            return { m: dep, name: phase === 'source' ? kSource : phase === 'defer' ? kDeferred : kNamespace };
+        }
         return resolveExport(dep, e.importName, seen);
     }
     if (name === 'default') return null;
@@ -338,6 +370,8 @@ function resolveExport(m, name, seen) {
 
 function read(binding) {
     if (binding.name === kNamespace) return namespaceOf(binding.m);
+    if (binding.name === kDeferred) return deferredOf(binding.m);
+    if (binding.name === kSource) return binding.m.source;
     const getter = binding.m.getters[binding.name];
     if (!getter) throw new ReferenceError("Cannot access '" + binding.name + "' before initialization");
     return getter();
@@ -352,32 +386,74 @@ function exportedNames(m, seen) {
     return out;
 }
 
-// A module namespace exotic object: a proxy on an object that has the names, sorted, as data properties.
-function namespaceOf(m) {
-    if (m.ns) return m.ns;
+// A module namespace exotic object: a proxy on an object that has the names, sorted, as data properties. `deferred`:
+// the one of `import defer`, which has no `then` and evaluates the module when a name is asked for.
+function namespaceOf(m, deferred) {
+    if (deferred ? m.deferredNs : m.ns) return deferred ? m.deferredNs : m.ns;
     const bindings = create(null), target = create(null);
     for (const name of exportedNames(m, new Set()).sort()) {
         const r = resolveExport(m, name, []);
-        if (r === null || r === kAmbiguous) continue;
+        if (r === null || r === kAmbiguous || (deferred && name === 'then')) continue;
         bindings[name] = r;
         defineProperty(target, name, { value: undefined, writable: true, enumerable: true, configurable: false });
     }
-    defineProperty(target, Symbol.toStringTag, { value: 'Module' });
+    defineProperty(target, Symbol.toStringTag, { value: deferred ? 'Deferred Module' : 'Module' });
     Object.preventExtensions(target);
     const own = (key) => typeof key === 'string' && key in bindings;
-    return m.ns = new Proxy(target, {
-        get(t, key) { return own(key) ? read(bindings[key]) : t[key]; },
+    // (Not for a symbol, and not for `then`, so that a promise can be resolved with the namespace.)
+    const ask = (key) => { if (deferred && typeof key === 'string' && key !== 'then') evaluateNow(m); };
+    const handler = {
+        get(t, key) { ask(key); return own(key) ? read(bindings[key]) : t[key]; },
         set() { return false; },
         getOwnPropertyDescriptor(t, key) {
+            ask(key);
             if (!own(key)) return Reflect.getOwnPropertyDescriptor(t, key);
             return { value: read(bindings[key]), writable: true, enumerable: true, configurable: false };
         },
         defineProperty(t, key, d) {
+            ask(key);
             if (!own(key)) return Reflect.defineProperty(t, key, d);
             if (d.configurable === true || d.enumerable === false || 'get' in d || 'set' in d || d.writable === false) return false;
             return 'value' in d ? Object.is(d.value, read(bindings[key])) : true;
         },
-    });
+    };
+    if (deferred) {
+        handler.has = (t, key) => { ask(key); return key in t; };
+        handler.deleteProperty = (t, key) => { ask(key); return Reflect.deleteProperty(t, key); };
+        handler.ownKeys = (t) => { evaluateNow(m); return Reflect.ownKeys(t); };
+        return m.deferredNs = new Proxy(target, handler);
+    }
+    return m.ns = new Proxy(target, handler);
+}
+const deferredOf = (m) => namespaceOf(m, true);
+
+// Whether `m` can run to its end now: nothing of it runs or waits, and nothing of it has a top-level await.
+function readyNow(m, seen) {
+    if (seen.includes(m)) return true;
+    seen.push(m);
+    if (m.status === 'evaluated') return true;
+    return m.status === 'linked' && !m.info.isAsync && m.deps.every(d => readyNow(d, seen));
+}
+
+// A name of a deferred namespace is asked for: the module runs now, and what it throws is thrown each time.
+function evaluateNow(m) {
+    if (m.status !== 'evaluated') {
+        if (!readyNow(m, [])) throw new TypeError(m.path + ': the deferred module cannot be evaluated now');
+        apply(then, evaluate(m), [undefined, () => {}]);
+    }
+    if (m.hasError) throw m.error;
+    if (m.cycleRoot && m.cycleRoot.hasError) throw m.cycleRoot.error;
+}
+
+// The modules of `m` that have a top-level await and have not started: `import defer` evaluates those at once.
+function asyncOf(m, seen) {
+    if (seen.includes(m)) return [];
+    seen.push(m);
+    if (m.status === 'evaluating' || m.status === 'evaluating-async' || m.status === 'evaluated') return [];
+    if (m.info.isAsync) return [m];
+    const out = [];
+    for (const d of m.deps) out.push(...asyncOf(d, seen));
+    return out;
 }
 
 // Link: every import and every export from another module has a binding; the arguments of each module's function.
@@ -395,7 +471,10 @@ function link(m) {
         const links = x.deps.map(() => create(null));
         x.args = x.info.imports.map(i => {
             const dep = x.deps[i.request];
-            if (i.name === '*') return namespaceOf(dep);
+            if (i.name === '*') {
+                const phase = phaseOf(x, i.request);
+                return phase === 'source' ? dep.source : phase === 'defer' ? deferredOf(dep) : namespaceOf(dep);
+            }
             const r = resolveExport(dep, i.name, []);
             if (r === null || r === kAmbiguous)
                 throw new SyntaxError(x.path + ": import '" + i.name + "' " + (r ? 'is ambiguous' : 'was not found') + ' in ' + dep.path);
@@ -404,14 +483,16 @@ function link(m) {
         });
         x.host = {
             export(list) { for (let i = 0; i < list.length; i += 2) x.getters[list[i]] = list[i + 1]; },
-            import: importFrom(x.path),
+            import: importFrom(x.path, ''),
+            importDefer: importFrom(x.path, 'defer'),
+            importSource: importFrom(x.path, 'source'),
             meta: Object.assign(create(null), { url: 'file://' + x.path }),
         };
     }
     for (const x of all) x.status = 'linked';
 }
 
-const run = (m) => m.fn(m.host, ...m.args);
+const run = (m) => apply(m.fn, undefined, [m.host, ...m.args]);
 
 // Evaluate, InnerModuleEvaluation and the rest of the specification's cyclic module records.
 function evaluate(m) {
@@ -438,7 +519,13 @@ function innerEvaluate(m, stack, index) {
     m.dfsIndex = m.dfsAncestor = index++;
     m.pendingDeps = 0;
     stack.push(m);
-    for (let dep of m.deps) {
+    const list = [];
+    m.deps.forEach((dep, i) => {
+        const phase = phaseOf(m, i);
+        if (phase === 'source') return;
+        for (const d of phase === 'defer' ? asyncOf(dep, []) : [dep]) if (!list.includes(d)) list.push(d);
+    });
+    for (let dep of list) {
         index = innerEvaluate(dep, stack, index);
         if (dep.status === 'evaluating') {
             if (dep.dfsAncestor < m.dfsAncestor) m.dfsAncestor = dep.dfsAncestor;
@@ -512,8 +599,8 @@ function asyncRejected(m, e) {
 
 const isObject = (v) => (typeof v === 'object' && v !== null) || typeof v === 'function';
 
-// import(specifier, options) of the code at `referrer`.
-function importFrom(referrer) {
+// import(specifier, options) of the code at `referrer`; `phase`: 'defer' for import.defer, 'source' for import.source.
+function importFrom(referrer, phase) {
     return function (specifier, options) {
         const cap = withResolvers();
         try {
@@ -530,9 +617,16 @@ function importFrom(referrer) {
                     if (keys.length) type = values[0];
                 }
             }
+            if (phase === 'source') {
+                cap.resolve(sourceOf(s, referrer).source);
+                return cap.promise;
+            }
             const m = fetch(host.resolve(s, referrer), type);
             link(m);
-            apply(then, evaluate(m), [() => cap.resolve(namespaceOf(m)), cap.reject]);
+            if (phase === 'defer')
+                apply(then, Promise.all(asyncOf(m, []).map(evaluate)), [() => cap.resolve(deferredOf(m)), cap.reject]);
+            else
+                apply(then, evaluate(m), [() => cap.resolve(namespaceOf(m)), cap.reject]);
         } catch (e) {
             cap.reject(e);
         }
@@ -550,7 +644,7 @@ function main(path) {
     }
 }
 
-return [main, importFrom];
+return [main, importFrom, AbstractModuleSource];
 }))JS";
 
 /// What the module loader keeps alive, and the result of the main module.
@@ -564,18 +658,35 @@ Modules gModules;
 
 /// Installs the module loader: `import()` in scripts (relative to `scriptPath`), and with `mainModule` the start of that
 /// module, whose failure `gModules` records.
-void installModules(script::Context& ctx, const std::string& scriptPath, const std::string* mainModule)
+void installModules(script::Context& ctx, const std::string& scriptPath, const std::string* mainModule, bool test262)
 {
     namespace fs = std::filesystem;
     script::Value host = ctx.object();
+    host.set("test262", script::Value(test262));
     const auto fileText = [](script::CallInfo& ci, const std::string& path) {
         std::ifstream in(path, std::ios::binary);
         if (!in)
-            ci.fail(script::ErrorCode::SyntaxError, "cannot find module '" + path + "'");
+            ci.fail(script::ErrorCode::Exception, "cannot find module '" + path + "'");
         return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     };
     host.set("read", ctx.function("read", [fileText](script::CallInfo& ci) -> script::Value {
         return ci.context().str(fileText(ci, ci.arg(0).toString()));
+    }, 1));
+    host.set("readBytes", ctx.function("readBytes", [fileText](script::CallInfo& ci) -> script::Value {
+        // Each byte a character of its own: Latin-1, spelled in UTF-8.
+        const std::string text = fileText(ci, ci.arg(0).toString());
+        std::string latin1;
+        latin1.reserve(text.size() * 2);
+        for (const char c : text) {
+            const auto b = static_cast<unsigned char>(c);
+            if (b < 0x80) {
+                latin1 += char(b);
+            } else {
+                latin1 += char(0xC0 | (b >> 6));
+                latin1 += char(0x80 | (b & 0x3F));
+            }
+        }
+        return ci.context().str(latin1);
     }, 1));
     host.set("resolve", ctx.function("resolve", [](script::CallInfo& ci) -> script::Value {
         const fs::path specifier = ci.arg(0).toString();
@@ -599,6 +710,7 @@ void installModules(script::Context& ctx, const std::string& scriptPath, const s
             script::Value o = c.object();
             o.set("specifier", c.str(r.specifier));
             o.set("type", c.str(r.type));
+            o.set("phase", c.str(r.phase));
             requests.push(o);
         }
         out.set("requests", requests);
@@ -629,7 +741,20 @@ void installModules(script::Context& ctx, const std::string& scriptPath, const s
     const script::Value loader = ctx.eval(kModuleLoader, "<module loader>", script::Language::JavaScript).call({host});
     // A script's `import(x)` is `%module.import(x)`, as a module's is.
     script::Value scriptModule = ctx.object();
-    scriptModule.set("import", loader.get(1u).call({ctx.str(fs::absolute(scriptPath).lexically_normal().string())}));
+    const script::Value referrer = ctx.str(fs::absolute(scriptPath).lexically_normal().string());
+    scriptModule.set("import", loader.get(1u).call({referrer, ctx.str("")}));
+    scriptModule.set("importDefer", loader.get(1u).call({referrer, ctx.str("defer")}));
+    scriptModule.set("importSource", loader.get(1u).call({referrer, ctx.str("source")}));
+    if (test262) {
+        // `$262`: what test262 asks of its host and JavaScript cannot give.
+        // (A file loaded before may have made one: this adds to it.)
+        script::Value host262 = ctx.global().get("$262");
+        if (!host262.isObject()) {
+            host262 = ctx.object();
+            ctx.global().set("$262", host262);
+        }
+        host262.set("AbstractModuleSource", loader.get(2u));
+    }
     script::Value hidden = ctx.object();
     hidden.set("value", scriptModule);
     ctx.global().get("Object").get("defineProperty").call({ctx.global(), ctx.str("%module"), hidden});
@@ -662,6 +787,7 @@ int main(int argc, char** argv)
     bool stats = false;
     bool haveSource = false;
     bool module = false;
+    bool test262 = false;
     std::vector<std::string> preload;
     int transpileMode = 0;  // 1: --transpile, 2: --transpile-min
 
@@ -730,6 +856,10 @@ int main(int argc, char** argv)
         }
         if (arg == "--no-eval") {
             options.runtimeCode = false;
+            continue;
+        }
+        if (arg == "--test262") {
+            test262 = true;
             continue;
         }
         if (arg == "--module") {
@@ -828,7 +958,7 @@ int main(int argc, char** argv)
             module = module || extension == ".mjs" || extension == ".mts";
             for (const std::string& path : preload)
                 ctx.eval(readFile(path), path, script::Language::JavaScript);
-            installModules(ctx, sourceName, module ? &sourceName : nullptr);
+            installModules(ctx, sourceName, module ? &sourceName : nullptr, test262);
             if (module) {
                 ctx.runJobs();
                 runTimers(ctx);

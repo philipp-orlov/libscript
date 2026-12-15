@@ -765,6 +765,18 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
         double n;
         if (canonicalNumericIndex(key, &n)) {
             auto* ta = static_cast<JSTypedArray*>(o);
+            if (validTypedIndex(ta, n) && immutableView(o)) {
+                // On an immutable buffer the element is neither writable nor configurable: only what it is passes.
+                if ((desc.hasConfigurable && desc.configurable) || (desc.hasEnumerable && !desc.enumerable) || desc.isAccessor() ||
+                    (desc.hasWritable && desc.writable))
+                    return reject();
+                if (desc.hasValue) {
+                    const Handle current = Handle::adopt(typedGet(vm, ta, std::uint32_t(n)));
+                    if (!sameValueOf(current.get(), vv))
+                        return reject();
+                }
+                return JSValue::undefined();
+            }
             if (!validTypedIndex(ta, n) || (desc.hasConfigurable && !desc.configurable) || (desc.hasEnumerable && !desc.enumerable) ||
                 desc.isAccessor() || (desc.hasWritable && !desc.writable))
                 return reject();
@@ -947,7 +959,7 @@ NATIVE(objectFreeze)
     }
     JSObject* o = asObject(v);
     if (proxyOf(o) || o->cls() == ObjClass::TypedArray) {
-        if (o->cls() == ObjClass::TypedArray && static_cast<JSTypedArray*>(o)->length > 0)
+        if (o->cls() == ObjClass::TypedArray && static_cast<JSTypedArray*>(o)->length > 0 && !immutableView(o))
             return typeError(vm, "Cannot freeze array buffer views with elements");
         const int status = setIntegrity(vm, o, true);
         if (status < 0)
@@ -1064,7 +1076,7 @@ NATIVE(hasOwnProperty)
         // A name as it is a key already, on an object whose own properties are all in its shape or dictionary: no
         // conversion, no count taken on the key.
         JSObject* o = asObject(self);
-        if (!hasElems(o) && o->cls() != ObjClass::String && !proxyOf(o))
+        if (!hasElems(o) && o->cls() != ObjClass::String && o->cls() != ObjClass::TypedArray && !proxyOf(o))
             return JSValue::boolean(o->findOwn(vm, k.asCell()) != nullptr);
     }
     JSValue prim = toPrimitive(vm, arg(args, argc, 0), true);
@@ -1098,6 +1110,8 @@ NATIVE(hasOwnProperty)
             if (isString(text) && (key == vm.atoms.length || (arrayIndexOf(key, &index) && index < asString(text)->length)))
                 has = true;
         }
+        if (o->cls() == ObjClass::TypedArray && arrayIndexOf(key, &index) && index < static_cast<JSTypedArray*>(o)->length)
+            has = true;
         has = has || o->findOwn(vm, key) != nullptr;
     } else if (isString(self)) {
         std::uint32_t index;

@@ -122,7 +122,7 @@ bool ownDescriptor(VM& vm, JSObject* o, Key key, OwnDesc& out)
         if (arrayIndexOf(key, &index)) {
             if (index >= t->length)
                 return false;
-            out.attrs = attr::kDefault;
+            out.attrs = immutableView(o) ? attr::kEnumerable : attr::kDefault;
             out.value = Handle::adopt(typedGet(vm, t, index));
             return true;
         }

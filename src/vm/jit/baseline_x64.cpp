@@ -8223,7 +8223,7 @@ void Baseline::defPrivate(std::uint32_t i, const Ins& in)
     a_.mov32(RSI, mem(RDX, kPrivShape));
     a_.alu32(7, RSI, mem(RAX, 0));
     a_.jcc(CNE, bad);
-    a_.testI8(mem(RAX, kHdrFlags), std::uint8_t(cellflags::kIsProto));
+    a_.testI8(mem(RAX, kHdrFlags), std::uint8_t(cellflags::kIsProto | cellflags::kNotExtensible));
     a_.jcc(CNE, bad);
     a_.mov32(RSI, mem(RDX, kPrivIndex));
     a_.movzx8(RDI, mem(RAX, kHdrAux));

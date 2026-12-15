@@ -60,8 +60,8 @@ def limits():
     os.setsid()
 
 SHIM_LS = ('if (typeof print === "undefined") { var print = function(s) { console.log(String(s)); }; }\n'
-           'var $262 = { global: globalThis, gc() { gc(); }, detachArrayBuffer(b) { b.transfer(); return null; }, '
-           'evalScript(s) { return loadString(s); }, createRealm() { throw new Test262Error("no realm"); } };\n')
+           'var $262 = Object.assign(typeof $262 === "object" ? $262 : {}, { global: globalThis, gc() { gc(); }, detachArrayBuffer(b) { if (!b.detached) b.transfer(); return null; }, '
+           'evalScript(s) { return loadString(s); }, createRealm() { throw new Test262Error("no realm"); } });\n')
 
 def run_one(path, engine, tmpdir):
     rel = str(path.relative_to(T262))
@@ -90,15 +90,15 @@ def run_one(path, engine, tmpdir):
         parts.append(src)
     suffix = '.mjs' if is_module and engine == 'jsc' else '.js'
     # Keep relative imports working by writing next to the test.
-    beside = os.environ.get('T262_NEXT') or (engine == 'libscript' and 'import(' in src)
+    beside = os.environ.get('T262_NEXT') or (engine == 'libscript' and ('import(' in src or 'import.defer(' in src or 'import.source(' in src))
     tmp = (path.parent / ('__t262_' + path.stem + suffix)) if beside and not in_place else Path(tmpdir) / (rel.replace('/', '_') + suffix)
     tmp.write_text(''.join(parts), encoding='utf-8', errors='surrogateescape')
     if engine == 'jsc':
         cmd = [JSC, '--useDollarVM=0'] + os.environ.get('T262_FLAGS', '').split() + (['-m'] if is_module else []) + [str(tmp)]
     elif in_place:
-        cmd = [LIBSCRIPT, '--load', str(tmp), '--module', str(path)]
+        cmd = [LIBSCRIPT, '--test262', '--load', str(tmp), '--module', str(path)]
     else:
-        cmd = [LIBSCRIPT, str(tmp)]
+        cmd = [LIBSCRIPT, '--test262', str(tmp)]
     t0 = time.monotonic()
     timed_out = False
     try:

@@ -458,13 +458,73 @@ void assignedNames(const Node& n, std::vector<String>& out)
 
 }  // namespace
 
-std::uint32_t Parser::moduleRequest(String specifier, String type)
+void Parser::checkModuleName(const String& name)
+{
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        const char16_t c = name[i];
+        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < name.size() && name[i + 1] >= 0xDC00 && name[i + 1] <= 0xDFFF)
+            ++i;
+        else if (c >= 0xD800 && c <= 0xDFFF)
+            fail("a string that names an import or an export has no lone surrogate");
+    }
+}
+
+/// The names that `var` declares in `n` and in the statements inside it, not in a function.
+static void varNames(const Node& n, std::vector<String>& out)
+{
+    switch (n.kind) {
+        case NK::FunctionDecl: case NK::FunctionExpr: case NK::ArrowExpr: case NK::ClassDecl: case NK::ClassExpr:
+            return;
+        case NK::VarDecl:
+            if (n.varKind == VarKind::Var)
+                boundNames(n, out);
+            break;
+        default: break;
+    }
+    for (const NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+        if (*child)
+            varNames(**child, out);
+    for (const NodePtr& child : n.list)
+        if (child)
+            varNames(*child, out);
+}
+
+void Parser::checkModuleNames(const ModuleSyntax& out, const std::vector<NodePtr>& body)
+{
+    // A function at the top level of a module is declared as `let` declares: once, and no `var` has its name.
+    std::vector<String> functions, lexical, vars;
+    for (const NodePtr& st : body) {
+        if (!st)
+            continue;
+        if (st->kind == NK::FunctionDecl && !st->declared)
+            functions.push_back(st->text);
+        else if (st->kind == NK::ClassDecl || (st->kind == NK::VarDecl && st->varKind != VarKind::Var))
+            boundNames(*st, lexical);
+        else
+            varNames(*st, vars);
+    }
+    for (std::size_t i = 0; i < functions.size(); ++i)
+        if (std::find(functions.begin(), functions.begin() + std::ptrdiff_t(i), functions[i]) != functions.begin() + std::ptrdiff_t(i) ||
+            std::find(vars.begin(), vars.end(), functions[i]) != vars.end())
+            fail("Identifier '" + toUtf8(functions[i]) + "' has already been declared");
+    // A name that is exported is declared in the module.
+    for (const ModuleSyntax::LocalExport& e : out.locals) {
+        const auto in = [&](const std::vector<String>& names) { return std::find(names.begin(), names.end(), e.local) != names.end(); };
+        bool imported = false;
+        for (const ModuleSyntax::Import& i : out.imports)
+            imported = imported || i.local == e.local;
+        if (!imported && !in(functions) && !in(lexical) && !in(vars))
+            fail("the export '" + toUtf8(e.local) + "' is not declared in the module");
+    }
+}
+
+std::uint32_t Parser::moduleRequest(String specifier, String type, String phase)
 {
     std::vector<ModuleSyntax::Request>& requests = module_->requests;
     for (std::size_t i = 0; i < requests.size(); ++i)
-        if (requests[i].specifier == specifier && requests[i].type == type)
+        if (requests[i].specifier == specifier && requests[i].type == type && requests[i].phase == phase)
             return std::uint32_t(i);
-    requests.push_back(ModuleSyntax::Request{std::move(specifier), std::move(type)});
+    requests.push_back(ModuleSyntax::Request{std::move(specifier), std::move(type), std::move(phase)});
     return std::uint32_t(requests.size() - 1);
 }
 
@@ -475,10 +535,14 @@ String Parser::importAttributes()
         return type;
     advance();
     expect(Tok::LBrace, "'{'");
+    std::vector<String> keys;
     while (!at(Tok::RBrace)) {
         String key = at(Tok::StringLit) ? cur_.text : propertyName();
         if (at(Tok::StringLit))
             advance();
+        if (std::find(keys.begin(), keys.end(), key) != keys.end())
+            fail("the import attribute '" + toUtf8(key) + "' is given twice");
+        keys.push_back(key);
         expect(Tok::Colon, "':'");
         if (!at(Tok::StringLit))
             fail("an import attribute's value must be a string");
@@ -521,6 +585,26 @@ NodePtr Parser::importDeclaration()
         semicolon();
         moduleRequest(std::move(specifier), std::move(type));
         return makeNode(NK::Empty, line);
+    }
+    String phase;
+    if (at(Tok::Identifier) && !cur_.escaped && (cur_.text == u"defer" || cur_.text == u"source")) {
+        // `import defer * as ns from "x"` and `import source x from "x"`; but `import defer from "x"` and
+        // `import source from "x"` import a default of that name.
+        Lexer probe = lexer_;
+        const Token after = probe.next(false);
+        if (cur_.text == u"defer"
+                ? after.type == Tok::Star
+                : identifierLike(after.type) && (!(after.type == Tok::Identifier && after.text == u"from") ||
+                                                 [&] { const Token third = probe.next(false);
+                                                       return third.type == Tok::Identifier && third.text == u"from"; }())) {
+            phase = cur_.text;
+            advance();
+        }
+    }
+    if (phase == u"source") {
+        bindings.push_back(Pending{cur_.text, ascii("*")});
+        advance();
+        goto from;
     }
     if (identifierLike(cur_.type) && !at(Tok::LBrace)) {
         if (typescript_) {
@@ -566,6 +650,7 @@ NodePtr Parser::importDeclaration()
             }
             String imported;
             if (at(Tok::StringLit)) {
+                checkModuleName(cur_.text);
                 imported = cur_.text;
                 advance();
             } else {
@@ -600,7 +685,7 @@ from:
     semicolon();
     if (typeOnly)
         return makeNode(NK::Empty, line);
-    const std::uint32_t request = moduleRequest(std::move(specifier), std::move(type));
+    const std::uint32_t request = moduleRequest(std::move(specifier), std::move(type), std::move(phase));
     for (Pending& b : bindings) {
         for (const ModuleSyntax::Import& i : module_->imports)
             if (i.local == b.local)
@@ -630,6 +715,8 @@ NodePtr Parser::exportDeclaration()
     if (eat(Tok::Star)) {
         if (isAs()) {
             advance();
+            if (at(Tok::StringLit))
+                checkModuleName(cur_.text);
             String exported = at(Tok::StringLit) ? cur_.text : propertyName();
             if (at(Tok::StringLit))
                 advance();
@@ -659,6 +746,7 @@ NodePtr Parser::exportDeclaration()
             String local, exported;
         };
         std::vector<Pair> pairs;
+        bool stringLocal = false;
         while (!at(Tok::RBrace)) {
             bool skip = typeOnly;
             if (typescript_ && at(Tok::Type)) {
@@ -669,12 +757,16 @@ NodePtr Parser::exportDeclaration()
                     advance();
                 }
             }
+            if (at(Tok::StringLit))
+                checkModuleName(cur_.text), stringLocal = true;
             String local = at(Tok::StringLit) ? cur_.text : propertyName();
             if (at(Tok::StringLit))
                 advance();
             String exported = local;
             if (isAs()) {
                 advance();
+                if (at(Tok::StringLit))
+                    checkModuleName(cur_.text);
                 exported = at(Tok::StringLit) ? cur_.text : propertyName();
                 if (at(Tok::StringLit))
                     advance();
@@ -690,6 +782,8 @@ NodePtr Parser::exportDeclaration()
             for (Pair& p : pairs)
                 module_->indirect.push_back(ModuleSyntax::IndirectExport{std::move(p.exported), request, std::move(p.local)});
         } else {
+            if (stringLocal)
+                fail("a string names an export of another module only");
             semicolon();
             for (Pair& p : pairs)
                 module_->locals.push_back(ModuleSyntax::LocalExport{std::move(p.exported), std::move(p.local), false});
@@ -759,6 +853,7 @@ NodePtr Parser::exportDeclaration()
 NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& scriptParams)
 {
     module_ = &out;
+    moduleError_.clear();
     scriptNames_ = &scriptParams;
     scriptNamesUsed_ = 0;
     struct Reset
@@ -778,6 +873,14 @@ NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& script
             body.push_back(statement());
     }
     checkPatternOnly();
+    if (out.hasModuleSyntax || out.topLevelAwait) {
+        if (lexer_.sawHtmlComment())
+            noteModuleError("a module has no HTML comment");
+        if (!moduleError_.empty())
+            fail(moduleError_);
+        if (!typescript_)
+            checkModuleNames(out, body);
+    }
     if (!typescript_) {
         // A name is exported once.
         std::vector<String> exported;
@@ -834,10 +937,10 @@ NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& script
         out.locals = std::move(locals);
         for (const ModuleSyntax::Import& i : out.imports) {
             NodePtr param = identifier(i.local, 1);
-            if (i.imported != u"*") {
-                param->importBinding = true;
+            // (A namespace is a binding no code assigns, with no name to read of it.)
+            param->importBinding = true;
+            if (i.imported != u"*")
                 param->writeExtra().strs.push_back(i.imported);
-            }
             fn->list.push_back(std::move(param));
         }
         std::vector<String> assigned;
@@ -1030,6 +1133,8 @@ NodePtr Parser::statement()
         case Tok::Return: {
             if (inStaticBlock_)
                 fail("a class static block cannot return");
+            if (fnDepth_ == 0)
+                noteModuleError("Illegal return statement");
             advance();
             NodePtr n = makeNode(NK::ReturnStmt, line);
             if (!at(Tok::Semicolon) && !at(Tok::RBrace) && !at(Tok::Eof) && !cur_.newlineBefore)
@@ -3216,12 +3321,20 @@ NodePtr Parser::primary()
                 if (cur_.text != u"target" || cur_.escaped)
                     fail("expected 'new.target'");
                 advance();
+                if (plainFnDepth_ == 0)
+                    noteModuleError("new.target is for a function");
                 return makeNode(NK::NewTarget, line);
             }
             NodePtr n = makeNode(NK::NewExpr, line);
             if (at(Tok::Identifier) && cur_.text == u"import" && !cur_.escaped) {
                 Lexer probe = lexer_;
-                if (probe.next(false).type == Tok::LParen)
+                Token after = probe.next(false);
+                if (after.type == Tok::Dot) {
+                    // (`new import.defer(x)` and `new import.source(x)` likewise.)
+                    after = probe.next(false);
+                    after = after.text == u"defer" || after.text == u"source" ? probe.next(false) : Token{};
+                }
+                if (after.type == Tok::LParen)
                     fail("'new' cannot take an import()");
             }
             n->a = callOrMember(primary(), false);
@@ -3258,16 +3371,24 @@ NodePtr Parser::primary()
             module->text = ascii("%module");
             NodePtr member = makeNode(NK::Member, line);
             member->a = std::move(module);
-            if (eat(Tok::Dot)) {
-                if (cur_.text != u"meta" || cur_.escaped)
-                    fail("expected 'import.meta'");
-                if (!module_ && !part_)
-                    fail("import.meta is for a module");
-                advance();
-                member->text = ascii("meta");
-                return member;
-            }
             member->text = ascii("import");
+            if (eat(Tok::Dot)) {
+                // `import.defer(x)` and `import.source(x)`: `%module.importDefer` and `%module.importSource`.
+                Lexer call = lexer_;
+                const bool phase = !cur_.escaped && (cur_.text == u"defer" || cur_.text == u"source") && call.next(false).type == Tok::LParen;
+                if (phase) {
+                    member->text = ascii(cur_.text == u"defer" ? "importDefer" : "importSource");
+                    advance();
+                } else {
+                    if (cur_.text != u"meta" || cur_.escaped)
+                        fail("expected 'import.meta'");
+                    if (!module_ && !part_)
+                        fail("import.meta is for a module");
+                    advance();
+                    member->text = ascii("meta");
+                    return member;
+                }
+            }
             NodePtr call = makeNode(NK::Call, line);
             call->a = std::move(member);
             call->list = argumentList();

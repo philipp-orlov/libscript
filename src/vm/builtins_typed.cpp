@@ -164,6 +164,7 @@ NATIVE(arrayBufferGetter)
         case 0: return JSValue::boxNumber(double(b->size));
         case 1: return JSValue::boolean(b->resizable);
         case 3: return JSValue::boolean(b->detached);
+        case 4: return JSValue::boolean(b->immutable);
         default: return JSValue::boxNumber(double(b->resizable ? b->capacity : b->size));
     }
 }
@@ -182,6 +183,7 @@ NATIVE(arrayBufferResize)
         return JSValue::exception();
     if (b->detached)
         return typeError(vm, "Cannot perform ArrayBuffer.prototype.resize on a detached ArrayBuffer");
+
     if (length > double(b->capacity) || (shared && length < double(b->size)))
         return vm.throwError(ErrorCode::RangeError, "ArrayBuffer.prototype.resize: Invalid length parameter");
     const std::size_t n = std::size_t(length);
@@ -193,19 +195,23 @@ NATIVE(arrayBufferResize)
     return JSValue::undefined();
 }
 
-/// transfer (data 0) and transferToFixedLength (1): the contents move to a new buffer and this one is detached.
+/// transfer (data 0), transferToFixedLength (1) and transferToImmutable (2): the contents move to a new buffer and this
+/// one is detached.
 NATIVE(arrayBufferTransfer)
 {
     UNUSED();
     BufferState* b = bufferFor(vm, self, false, ".transfer");
     if (!b)
         return JSValue::exception();
-    if (b->detached)
-        return typeError(vm, "Cannot perform ArrayBuffer.prototype.transfer on a detached ArrayBuffer");
     double length = double(b->size);
     if (!arg(args, argc, 0).isUndefined() && !toIndex(vm, args[0], "array buffer length", &length))
         return JSValue::exception();
+    if (b->detached)
+        return typeError(vm, "Cannot perform ArrayBuffer.prototype.transfer on a detached ArrayBuffer");
+    if (b->immutable)
+        return typeError(vm, "Cannot perform ArrayBuffer.prototype.transfer on an immutable ArrayBuffer");
     const bool keepResizable = b->resizable && reinterpret_cast<std::intptr_t>(data) == 0;
+    const bool immutable = reinterpret_cast<std::intptr_t>(data) == 2;
     if (!b->resizable && !b->shared && !b->release && std::size_t(length) == b->size && b->capacity == b->size) {
         // The same length from a buffer of fixed size whose bytes the engine owns: the bytes themselves move to the new
         // buffer and nothing is copied. Bytes a host lent are still copied, and released at the detach, as promised.
@@ -217,6 +223,7 @@ NATIVE(arrayBufferTransfer)
         fresh->data = std::exchange(b->data, nullptr);
         fresh->size = b->size;
         fresh->capacity = b->capacity;
+        fresh->immutable = immutable;
         b->size = 0;
         b->capacity = 0;
         b->detached = true;
@@ -229,6 +236,7 @@ NATIVE(arrayBufferTransfer)
         return JSValue::exception();
     auto* fresh = static_cast<BufferState*>(o->rare()->ext);
     std::memcpy(fresh->data, b->data, std::min(std::size_t(length), b->size));
+    fresh->immutable = immutable;
     b->dropBytes();
     b->size = 0;
     b->capacity = 0;
@@ -259,7 +267,7 @@ NATIVE(arrayBufferSlice)
     if (made.get().isException())
         return made.get();
     BufferState* nb = bufferOf(made.get());
-    if (!nb || nb->shared != shared || nb->detached)
+    if (!nb || nb->shared != shared || nb->detached || nb->immutable)
         return typeError(vm, "the species constructor did not make a usable buffer");
     if (made.get().bits == self.bits)
         return typeError(vm, "the species constructor returned the buffer being sliced");
@@ -273,6 +281,35 @@ NATIVE(arrayBufferSlice)
             std::memcpy(nb->data, b->data + std::size_t(from), std::size_t(count));
     }
     return made.take();
+}
+
+/// sliceToImmutable: the bytes from `start` to `end`, in a new immutable buffer.
+NATIVE(arrayBufferSliceToImmutable)
+{
+    UNUSED();
+    BufferState* b = bufferFor(vm, self, false, ".sliceToImmutable");
+    if (!b)
+        return JSValue::exception();
+    if (b->detached)
+        return typeError(vm, "the buffer has been detached");
+    const double size = double(b->size);
+    double from, to;
+    if (!relativeArg(vm, arg(args, argc, 0), size, 0, &from) || !relativeArg(vm, arg(args, argc, 1), size, size, &to))
+        return JSValue::exception();
+    const double n = std::max(to - from, 0.0);
+    // (Reading the arguments may have detached or resized the buffer.)
+    if (b->detached)
+        return typeError(vm, "the buffer has been detached");
+    if (double(b->size) < to)
+        return vm.throwError(ErrorCode::RangeError, "the buffer is now too short for the slice");
+    JSObject* o = vm.newArrayBuffer(std::size_t(n), 0, false);
+    if (!o)
+        return JSValue::exception();
+    auto* fresh = static_cast<BufferState*>(o->rare()->ext);
+    if (n > 0)
+        std::memcpy(fresh->data, b->data + std::size_t(from), std::size_t(n));
+    fresh->immutable = true;
+    return toJSValue(o);
 }
 
 NATIVE(arrayBufferIsView)
@@ -537,6 +574,10 @@ NATIVE(dataViewAccess)
     const ElemKind kind = ElemKind(bits & 255);
     const bool isSet = (bits >> 8) & 1;
     const std::uint32_t size = kElemSize[std::size_t(kind)];
+    if (isSet) {
+        if (const BufferState* viewed = bufferOf(v->buffer); viewed && viewed->immutable)
+            return typeError(vm, "Cannot store through a DataView on an immutable ArrayBuffer");
+    }
     double index;
     if (!toIndex(vm, arg(args, argc, 0), "DataView offset", &index))
         return JSValue::exception();
@@ -922,6 +963,8 @@ NATIVE(bytesFromBase64)
         t = thisBytes(vm, self);
         if (!t)
             return JSValue::exception();
+        if (immutableView(t))
+            return typeError(vm, "The Uint8Array is on an immutable ArrayBuffer");
     }
     if (!isString(arg(args, argc, 0)))
         return typeError(vm, into ? "setFromBase64 takes a string" : "fromBase64 takes a string");
@@ -963,6 +1006,8 @@ NATIVE(bytesFromHex)
         t = thisBytes(vm, self);
         if (!t)
             return JSValue::exception();
+        if (immutableView(t))
+            return typeError(vm, "The Uint8Array is on an immutable ArrayBuffer");
     }
     if (!isString(arg(args, argc, 0)))
         return typeError(vm, into ? "setFromHex takes a string" : "fromHex takes a string");
@@ -1045,6 +1090,9 @@ void installTypedArrays(VM& vm)
     method(vm, abProto, "resize", arrayBufferResize, 1);
     method(vm, abProto, "transfer", arrayBufferTransfer, 0, reinterpret_cast<void*>(0));
     method(vm, abProto, "transferToFixedLength", arrayBufferTransfer, 0, reinterpret_cast<void*>(1));
+    getter(abProto, "immutable", arrayBufferGetter, reinterpret_cast<void*>(4));
+    method(vm, abProto, "transferToImmutable", arrayBufferTransfer, 0, reinterpret_cast<void*>(2));
+    method(vm, abProto, "sliceToImmutable", arrayBufferSliceToImmutable, 2);
     method(vm, abProto, "slice", arrayBufferSlice, 2);
     abProto->putOwn(vm, vm.atoms.symToStringTag, makeString(vm, std::string_view("ArrayBuffer")), attr::kConfigurable);
 

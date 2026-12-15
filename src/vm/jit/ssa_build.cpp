@@ -148,6 +148,7 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     case Op::InitFields: e.rd = {0}; break;
     case Op::InitFieldsOf: e.rd = {in.a, in.b}; break;
     case Op::GetSuperElem: e.rd = {in.b, in.c}; e.wr = {in.a}; break;
+    case Op::PutSuperElem: e.rd = {in.a, in.b, in.c}; break;
     case Op::RestSlice: e.rd = {in.b}; e.wr = {in.a}; break;  // (the arguments array: allocates, calls nothing)
     // Run as the baseline code runs them, with everything synced around: `{...o}` into an object, an object's rest, `[...rest]`
     // of an iterator (whose position it writes), and `for (x of o)` of anything but an array.

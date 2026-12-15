@@ -1305,7 +1305,7 @@ int takeBytes(const Value& v, void** data, std::size_t* size, void (**release)(v
     BufferState* b = o ? bufferStateOf(o) : nullptr;
     if (!b)
         return 0;
-    if (b->detached || b->shared)
+    if (b->detached || b->shared || b->immutable)
         return -1;
     *size = b->size;
     if (b->release) {

@@ -28,10 +28,14 @@ BufferState* bufferStateOf(const JSTypedArray* t)
 }
 
 /// ValidateIntegerTypedArray, then ToIndex of the index: the array and the element, or null with an exception pending.
-JSTypedArray* validate(VM& vm, JSValue ta, JSValue indexValue, bool waitable, std::uint32_t* index)
+JSTypedArray* validate(VM& vm, JSValue ta, JSValue indexValue, bool waitable, std::uint32_t* index, bool write = false)
 {
     if (!isObject(ta) || asObject(ta)->cls() != ObjClass::TypedArray) {
         typeError(vm, "Argument is not a typed array");
+        return nullptr;
+    }
+    if (write && immutableView(asObject(ta))) {
+        typeError(vm, "Cannot perform Atomics operation on an immutable ArrayBuffer");
         return nullptr;
     }
     auto* t = static_cast<JSTypedArray*>(asObject(ta));
@@ -143,7 +147,7 @@ NATIVE(atomicsStore)
 {
     UNUSED();
     std::uint32_t index;
-    JSTypedArray* t = validate(vm, arg(args, argc, 0), arg(args, argc, 1), false, &index);
+    JSTypedArray* t = validate(vm, arg(args, argc, 0), arg(args, argc, 1), false, &index, true);
     if (!t)
         return JSValue::exception();
     std::uint64_t bits;
@@ -162,7 +166,7 @@ NATIVE(atomicsReadModifyWrite)
     UNUSED();
     const int op = int(reinterpret_cast<std::intptr_t>(data));
     std::uint32_t index;
-    JSTypedArray* t = validate(vm, arg(args, argc, 0), arg(args, argc, 1), false, &index);
+    JSTypedArray* t = validate(vm, arg(args, argc, 0), arg(args, argc, 1), false, &index, true);
     if (!t)
         return JSValue::exception();
     std::uint64_t operand;
@@ -192,7 +196,7 @@ NATIVE(atomicsCompareExchange)
 {
     UNUSED();
     std::uint32_t index;
-    JSTypedArray* t = validate(vm, arg(args, argc, 0), arg(args, argc, 1), false, &index);
+    JSTypedArray* t = validate(vm, arg(args, argc, 0), arg(args, argc, 1), false, &index, true);
     if (!t)
         return JSValue::exception();
     std::uint64_t expected, replacement;

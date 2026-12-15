@@ -1597,6 +1597,26 @@ TEST(intlOnTheSystemsIcu)
              std::string("function NumberFormat() { [native code] }|false"));
 }
 
+TEST(immutableArrayBuffer)
+{
+    // The bytes move to a buffer that nothing changes: every store is refused, every read works.
+    CHECK_EQ(run("const b = new ArrayBuffer(4); new Uint8Array(b).set([1, 2, 3, 4]); const ib = b.transferToImmutable();"
+                 "const u = new Uint8Array(ib); const r = [b.detached, ib.immutable, b.immutable, ib.byteLength];"
+                 "function w(a, i, v) { a[i] = v; return a[i]; } const m = new Uint8Array(4);"
+                 "for (let i = 0; i < 3000; i++) w(m, i & 3, i); for (let i = 0; i < 3000; i++) w(u, i & 3, i);"
+                 "const t = f => { try { f(); r.push('ok'); } catch (e) { r.push(e.constructor.name); } };"
+                 "t(() => { 'use strict'; u[0] = 9; }); t(() => u.fill(1)); t(() => u.set([1])); t(() => u.reverse()); t(() => u.sort());"
+                 "t(() => u.copyWithin(0, 1)); t(() => new DataView(ib).setInt8(0, 1)); t(() => ib.transfer()); t(() => ib.resize(1));"
+                 "t(() => Atomics.store(u, 0, 1)); t(() => u.setFromHex('ff')); t(() => Object.defineProperty(u, '0', { value: 7 }));"
+                 "t(() => Object.defineProperty(u, '0', { value: 1 }));"
+                 "r.push(u.join(''), u.subarray(1, 3).buffer === ib, u.slice(1, 3).join(''), new DataView(ib).getInt8(3), Atomics.load(u, 2),"
+                 "  Reflect.set(u, '9', 1), Object.getOwnPropertyDescriptor(u, '0').writable, Object.prototype.hasOwnProperty.call(u, '0'),"
+                 "  new Uint8Array(ib.sliceToImmutable(1, 3)).join(''), ib.sliceToImmutable().immutable);"
+                 "r.join()"),
+             std::string("true,true,false,4,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,"
+                         "TypeError,TypeError,TypeError,ok,1234,true,23,4,3,false,false,true,23,true"));
+}
+
 TEST(arrayWithALengthThatIsNotWritable)
 {
     // Only `length` is fixed: the elements stay writable and configurable, and nothing can add or remove one at the end.

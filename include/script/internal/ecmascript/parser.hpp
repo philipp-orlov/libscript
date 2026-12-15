@@ -31,6 +31,9 @@ struct ModuleSyntax
     {
         String specifier;
         String type;  ///< `with { type: "json" }`; empty when not given
+        /// `import defer * as ns from` gives "defer" and `import source x from` gives "source"; empty for the others.
+        /// The import of such a request has `*` as its name: the deferred namespace, or the source of the module.
+        String phase;
     };
     struct Import
     {
@@ -279,6 +282,15 @@ private:
     bool inGenerator_ = false;  ///< `yield` is an operator here, not a name
     bool inAsync_ = false;      ///< `await` is an operator here, not a name
     std::uint32_t fnDepth_ = 0;  ///< functions around the token (a module's own function not counted)
+    std::uint32_t plainFnDepth_ = 0;  ///< those of them that are no arrow functions
+    /// What a module does not allow and a script in a function does (a `return` at the top level, `new.target` there,
+    /// an HTML comment is found at the end): the first one seen, reported when the source turns out to be a module.
+    std::string moduleError_;
+    void noteModuleError(const char* message)
+    {
+        if (module_ && moduleError_.empty())
+            moduleError_ = message;
+    }
     /// Parsing a module (`parseModule`): its declarations go here; null otherwise.
     ModuleSyntax* module_ = nullptr;
     /// A module's script parameter names (`require`, `__dirname`, ...), and which of them its code names (bit i for
@@ -293,7 +305,11 @@ private:
             if ((*scriptNames_)[i] == name)
                 scriptNamesUsed_ |= 1u << i;
     }
-    std::uint32_t moduleRequest(String specifier, String type);
+    std::uint32_t moduleRequest(String specifier, String type, String phase = {});
+    /// A string that names an import or an export: fails for a lone surrogate.
+    void checkModuleName(const String& name);
+    /// What only a module's whole body tells: its functions are declared once, and what it exports is declared.
+    void checkModuleNames(const ModuleSyntax& out, const std::vector<NodePtr>& body);
     /// `with { type: "json" }` after a module specifier: the type, or empty.
     String importAttributes();
     NodePtr importDeclaration();
@@ -304,22 +320,27 @@ private:
         Parser& parser;
         bool generator, async;
         bool parameters, staticBlock;
+        bool arrow = false;
         std::vector<String> labels;
         FunctionKind(Parser& p, bool isGenerator, bool isAsync, bool isArrow = false)
             : parser(p), generator(p.inGenerator_), async(p.inAsync_), parameters(p.inParameters_), staticBlock(p.inStaticBlock_)
         {
             labels.swap(p.labels_);
             ++p.fnDepth_;
+            arrow = isArrow;
+            if (!isArrow)
+                ++p.plainFnDepth_;
             p.inGenerator_ = isGenerator;
             p.inAsync_ = isAsync;
             p.inParameters_ = false;
             // (An arrow function's parameters are parsed before this: `await` names nothing there.)
-            (void)isArrow;
             p.inStaticBlock_ = false;
         }
         ~FunctionKind()
         {
             --parser.fnDepth_;
+            if (!arrow)
+                --parser.plainFnDepth_;
             parser.labels_.swap(labels);
             parser.inGenerator_ = generator;
             parser.inAsync_ = async;

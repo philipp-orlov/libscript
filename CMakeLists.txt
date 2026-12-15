@@ -70,6 +70,7 @@ if(SCRIPT_PROFILE STREQUAL "Compact")
 endif()
 option(SCRIPT_UNICODE_PROPERTIES "The tables behind \\p{...} in a regular expression: 40 KB of data" ${SCRIPT_UNICODE_PROPERTIES_DEFAULT})
 option(SCRIPT_INTL "Intl on the system's ICU, loaded at the first use; without ICU there, Intl is undefined" ${SCRIPT_UNICODE_PROPERTIES_DEFAULT})
+option(SCRIPT_TEMPORAL "Temporal; its named time zones and its calendars other than ISO 8601 need SCRIPT_INTL and the system's ICU" ${SCRIPT_UNICODE_PROPERTIES_DEFAULT})
 option(SCRIPT_ENABLE_LTO "Link-time optimization of the library and the tools" ${SCRIPT_LTO_DEFAULT})
 # Profile-guided optimization, in two builds: configure with SCRIPT_PGO=generate, run tools/pgo-train.sh, then
 # reconfigure the same tree with SCRIPT_PGO=use.
@@ -271,6 +272,19 @@ if(SCRIPT_VM)
             DEPENDS src/vm/intl/intl.js cmake/EmbedText.cmake VERBATIM)
         list(APPEND SCRIPT_CORE_SOURCES src/vm/builtins_intl.cpp src/vm/intl/natives.cpp ${SCRIPT_INTL_JS})
     endif()
+    # Temporal: the text of its files goes into the library the same way.
+    if(SCRIPT_TEMPORAL)
+        set(SCRIPT_TEMPORAL_JS ${CMAKE_CURRENT_BINARY_DIR}/generated/temporal_js.inc)
+        add_custom_command(OUTPUT ${SCRIPT_TEMPORAL_JS}
+            COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/vm/temporal/temporal.js -DINPUT_NAME=src/vm/temporal/temporal.js
+                    -DOUTPUT=${SCRIPT_TEMPORAL_JS} -DNAME=kTemporalJs -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedText.cmake
+            COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/vm/temporal/temporal_calendar.js -DINPUT_NAME=src/vm/temporal/temporal_calendar.js
+                    -DOUTPUT=${SCRIPT_TEMPORAL_JS} -DNAME=kTemporalCalendarJs -DAPPEND=1 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedText.cmake
+            COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/vm/temporal/temporal_types.js -DINPUT_NAME=src/vm/temporal/temporal_types.js
+                    -DOUTPUT=${SCRIPT_TEMPORAL_JS} -DNAME=kTemporalTypesJs -DAPPEND=1 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedText.cmake
+            DEPENDS src/vm/temporal/temporal.js src/vm/temporal/temporal_calendar.js src/vm/temporal/temporal_types.js cmake/EmbedText.cmake VERBATIM)
+        list(APPEND SCRIPT_CORE_SOURCES src/vm/builtins_temporal.cpp ${SCRIPT_TEMPORAL_JS})
+    endif()
     if(SCRIPT_VM_TIERS GREATER 0)
         list(APPEND SCRIPT_CORE_SOURCES src/vm/jit/ssa_build.cpp src/vm/jit/lir.cpp src/vm/jit/lir_opt.cpp
             src/vm/jit/merge_inline.cpp)
@@ -310,7 +324,7 @@ endif()
 # ---- the generated configuration header ---------------------------------------
 foreach(flag SCRIPT_LANG_CSHARP SCRIPT_LANG_TYPESCRIPT SCRIPT_LANG_JAVASCRIPT
              SCRIPT_LANG_PYTHON SCRIPT_LANG_C SCRIPT_LANG_CPP SCRIPT_LANG_LUA SCRIPT_ENGINE_TYPED
-             SCRIPT_ENGINE_DYNAMIC SCRIPT_ENABLE_JIT SCRIPT_UNICODE_PROPERTIES SCRIPT_INTL SCRIPT_VM)
+             SCRIPT_ENGINE_DYNAMIC SCRIPT_ENABLE_JIT SCRIPT_UNICODE_PROPERTIES SCRIPT_INTL SCRIPT_TEMPORAL SCRIPT_VM)
     if(${flag})
         set(${flag}_01 1)
     else()
@@ -363,8 +377,10 @@ find_package(Threads REQUIRED)
 # package gets them from cmake/scriptConfig.cmake.in, as libcore's own targets rather than this build's aliases.
 target_link_libraries(script PUBLIC Threads::Threads
     $<BUILD_INTERFACE:core::mem> $<BUILD_INTERFACE:core::sys> $<BUILD_INTERFACE:core::base>)
-if(SCRIPT_VM AND SCRIPT_INTL)
+if(SCRIPT_VM AND (SCRIPT_INTL OR SCRIPT_TEMPORAL))
     target_include_directories(script PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+endif()
+if(SCRIPT_VM AND SCRIPT_INTL)
     target_link_libraries(script PUBLIC ${CMAKE_DL_LIBS})
 endif()
 # Header-only use: JSON escaping.

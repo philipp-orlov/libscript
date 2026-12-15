@@ -340,6 +340,18 @@ NATIVE(dateToPrimitive)
     return typeError(vm, "cannot convert the date to a primitive value");
 }
 
+#if SCRIPT_TEMPORAL
+NATIVE(dateToTemporalInstant)
+{
+    UNUSED();
+    DateState* d = thisDate(vm, self);
+    if (!d)
+        return JSValue::exception();
+    const JSValue tv = JSValue::boxNumber(d->tv);
+    return temporalCall(vm, "dateToTemporalInstant", &tv, 1);
+}
+#endif
+
 }  // namespace
 
 void installDate(VM& vm)
@@ -394,6 +406,9 @@ void installDate(VM& vm)
         detail::decRef(to);
     }
     method(vm, proto, "toJSON", dateToJSON, 1);
+#if SCRIPT_TEMPORAL
+    method(vm, proto, "toTemporalInstant", dateToTemporalInstant, 0);
+#endif
     symbolMethod(vm, proto, vm.atoms.symToPrimitive, "[Symbol.toPrimitive]", dateToPrimitive, 1);
     proto->setAttrs(vm, vm.atoms.symToPrimitive, attr::kConfigurable);
     release(toJSValue(proto));

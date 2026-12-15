@@ -397,6 +397,12 @@ bool intlCall(VM& vm, const char* name, const JSValue* args, std::uint32_t argc,
 #else
 inline bool intlCall(VM&, const char*, const JSValue*, std::uint32_t, JSValue*) { return false; }
 #endif
+/// The global `Temporal`, made at its first read (builtins_temporal.cpp).
+void installTemporal(VM& vm);
+/// What temporal.js exports, made at the first call, or the exception sentinel. Not counted.
+JSValue temporalExports(VM& vm);
+/// Calls function `name` of temporal.js: its result, or the exception sentinel.
+JSValue temporalCall(VM& vm, const char* name, const JSValue* args, std::uint32_t argc);
 /// The trap `name` of a proxy's handler: a function, undefined for none, or the exception sentinel.
 JSValue proxyTrap(VM& vm, ProxyState* ps, const char* name);
 /// A property descriptor, with the fields it names marked.

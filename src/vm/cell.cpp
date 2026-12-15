@@ -1712,6 +1712,8 @@ void VM::releaseRoots() noexcept
     }
     release(intl);
     intl = JSValue::undefined();
+    release(temporal);
+    temporal = JSValue::undefined();
     for (JSValue& v : recentParts) {
         release(v);
         v = JSValue::undefined();

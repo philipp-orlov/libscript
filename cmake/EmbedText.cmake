@@ -1,5 +1,5 @@
 # Writes the text file INPUT as a C++ array NAME of string literals in OUTPUT, each short enough for every compiler
-# (MSVC takes 16 KB in one literal). The reader joins them.
+# (MSVC takes 16 KB in one literal). The reader joins them. With APPEND, the array goes after what OUTPUT has.
 file(READ "${INPUT}" text)
 string(LENGTH "${text}" length)
 set(out "// Generated from ${INPUT_NAME}. Do not edit.\nstatic const char* const ${NAME}[] = {\n")
@@ -11,4 +11,8 @@ while(at LESS length)
     string(APPEND out "R\"~~~~(${piece})~~~~\",\n")
 endwhile()
 string(APPEND out "};\n")
-file(WRITE "${OUTPUT}" "${out}")
+if(APPEND)
+    file(APPEND "${OUTPUT}" "${out}")
+else()
+    file(WRITE "${OUTPUT}" "${out}")
+endif()

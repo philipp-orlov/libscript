@@ -138,11 +138,31 @@ Windows.
 The natives are in `src/vm/intl/natives.cpp`. The rest is JavaScript text in
 the engine, `src/vm/intl/intl.js`.
 
+## Temporal
+
+`Temporal` is there: `Instant`, `Duration`, `PlainDate`, `PlainTime`,
+`PlainDateTime`, `PlainYearMonth`, `PlainMonthDay`, `ZonedDateTime`,
+`Temporal.Now` and `Date.prototype.toTemporalInstant`.
+
+- The engine makes `Temporal` at the first read of the global, or at the
+  first call of `toTemporalInstant`. A program that does not use it pays
+  nothing.
+- The calendar is ISO 8601. The time zones are `UTC` and the offsets, such
+  as `+05:30`. A named time zone (`Europe/Berlin`) and a calendar other than
+  `iso8601` give a `RangeError`.
+- `Temporal.Now` gives the time in `UTC`, to the millisecond.
+- `toLocaleString` gives the ISO 8601 text.
+- The CMake option `SCRIPT_TEMPORAL=OFF` builds the engine without
+  `Temporal`.
+
+All of it is JavaScript text in the engine: `src/vm/temporal/temporal.js`
+(the operations), `temporal_calendar.js` (the calendars) and
+`temporal_types.js` (the classes).
+
 ## What is not there yet
 
 These are not there:
 
-- `Temporal`.
 - Realms: `ShadowRealm`, and a second global object in one context.
 - Threads: `Atomics.wait` never waits and `Atomics.waitAsync` is absent,
   because a context has one thread.

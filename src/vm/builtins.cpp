@@ -6019,6 +6019,9 @@ void VM::installBuiltins()
 #if SCRIPT_INTL
     installIntl(*this);
 #endif
+#if SCRIPT_TEMPORAL
+    installTemporal(*this);
+#endif
     returnMarker = toJSValue(newObject(static_cast<JSObject*>(nullptr)));
 }
 

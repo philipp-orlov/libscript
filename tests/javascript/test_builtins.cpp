@@ -1635,3 +1635,39 @@ TEST(arrayWithALengthThatIsNotWritable)
     // `join` takes the length before it converts the separator.
     CHECK_EQ(run("const a = [0, 0, 0, 0]; a.join({ toString() { a.length = 0; return '.'; } })"), std::string("..."));
 }
+
+TEST(temporalOnTheIsoCalendar)
+{
+    // `Temporal` is a data property of the global object, made at its first read. A build without it has none.
+    if (run("typeof Temporal") != "object")
+        return;
+    CHECK_EQ(run("const d = Object.getOwnPropertyDescriptor(globalThis, 'Temporal'); [d.writable, d.enumerable, d.configurable, 'get' in d, String(Temporal), String(Temporal.Now)].join()"),
+             std::string("true,false,true,false,[object Temporal],[object Temporal.Now]"));
+    // The ISO 8601 calendar, UTC and the offset time zones need no ICU.
+    CHECK_EQ(run("[new Temporal.PlainDate(2020, 1, 31).add({ months: 1 }), Temporal.PlainDate.from('2019-01-31').until('2020-03-01', { largestUnit: 'year' }),"
+                 " Temporal.PlainDateTime.from('2020-02-29T23:59:59.5').round('second'), Temporal.PlainTime.from('T1214').toString({ smallestUnit: 'minute' }),"
+                 " Temporal.PlainYearMonth.from('2020-02').daysInMonth, Temporal.PlainMonthDay.from({ monthCode: 'M02', day: 30 }),"
+                 " Temporal.PlainDate.from('2021-01-03').weekOfYear, Temporal.PlainDate.from('+275760-09-13').dayOfWeek].join('|')"),
+             std::string("2020-02-29|P1Y1M1D|2020-03-01T00:00:00|12:14|29|02-29|53|6"));
+    CHECK_EQ(run("const z = Temporal.ZonedDateTime.from('2020-01-01T12:00+05:30[+05:30]');"
+                 "[Temporal.Instant.from('1970-01-01T00:00:00.000000001Z').epochNanoseconds, Temporal.Instant.fromEpochMilliseconds(-1).toString(),"
+                 " z.toInstant(), z.add({ hours: 20 }), z.withTimeZone('UTC').hour, z.offset, new Date(86400000).toTemporalInstant(),"
+                 " Temporal.Instant.from('2020-01-01T00:00Z').until('2020-01-02T00:00:00.5Z', { largestUnit: 'hour', smallestUnit: 'second', roundingMode: 'halfEven' })].join('|')"),
+             std::string("1|1969-12-31T23:59:59.999Z|2020-01-01T06:30:00Z|2020-01-02T08:00:00+05:30[+05:30]|6|+05:30|1970-01-02T00:00:00Z|PT24H"));
+    CHECK_EQ(run("const d = Temporal.Duration.from('P1Y2M3DT4H5.5S');"
+                 "[d.total({ unit: 'hours', relativeTo: '2020-01-01' }), d.round({ smallestUnit: 'month', relativeTo: '2020-01-01' }), d.negated(), Temporal.Duration.from({ hours: 25 }).round({ largestUnit: 'day' }),"
+                 " Temporal.Duration.compare('PT24H', 'P1D'), new Temporal.Duration(0, 1, 0, 0, 10).total({ unit: 'months', relativeTo: '2020-01-31' }),"
+                 " Temporal.Duration.from('PT1.5H').minutes, new Temporal.Duration(0, 0, 0, 0, 0, 0, 0, 0, 0, 1).toString({ fractionalSecondDigits: 3 })].join('|')"),
+             std::string("10276.001527777778|P1Y2M|-P1Y2M3DT4H5.5S|P1DT1H|0|1.0134408602150538|30|PT0.000S"));
+    // The errors: a RangeError for a value out of range, a TypeError for a wrong type or a missing `new`.
+    CHECK_EQ(run("var s = ''; for (const f of [() => Temporal.PlainDate.from('2021-02-29'), () => Temporal.PlainDate.from({ year: 2021 }), () => Temporal.Instant(0n),"
+                 " () => new Temporal.Instant(0), () => Temporal.PlainTime.from('1214'), () => new Temporal.Duration(1, -1), () => Temporal.PlainDate.from('2020-01-01').valueOf(),"
+                 " () => new Temporal.Duration(1).total('day'), () => Temporal.PlainDate.from('2020-01-01[u-ca=martian]')])"
+                 "  try { f(); s += '-'; } catch (e) { s += e.constructor.name[0]; } s"),
+             std::string("RTTTRRTRR"));
+    // The functions of Temporal are the engine's: no source text. Temporal calls no function of Math or Number, which
+    // the program can change before the first read of Temporal.
+    CHECK_EQ(run("Math.floor = Math.trunc = Math.sign = Number.isFinite = Number.isInteger = () => { throw new Error('changed'); };"
+                 "[Temporal.PlainDate.toString(), Temporal.PlainDate.from({ year: 2020, monthCode: 'M02', day: 40 }).toString(), new Temporal.Duration(0, 0, 0, 0, 0, 0, 1.0).seconds].join('|')"),
+             std::string("function PlainDate() { [native code] }|2020-02-29|1"));
+}

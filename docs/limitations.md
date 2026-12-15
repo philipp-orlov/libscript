@@ -195,7 +195,7 @@ machine: the vm core ([vm-core.md](vm-core.md) has its own list).
 | Missing | Why | What to do instead |
 |---|---|---|
 | **A module loader** | Module resolution is a host policy question, not an engine one. The engine compiles a module (`Context::compileModule`); the host finds the files and links them. | Link the modules in the host, as `tools/script_tool.cpp` does for the `libscript` tool (`--module`, `.mjs`). `examples/javascript/plugin.cpp` shows a registration-based host. |
-| **`Temporal`** | Not yet. | -- |
+| **Named time zones and calendars other than ISO 8601 in `Temporal`** | Not yet. `Temporal` has the ISO 8601 calendar, `UTC` and the offset time zones. | Use an offset time zone such as `+01:00`. |
 | **Locale data in the engine** | The engine carries none: `Intl` uses the ICU library of the system. | On a system with no ICU, `Intl` is `undefined`, `toLocaleString` gives the plain form, and `localeCompare` compares code units. |
 | **Immutable `ArrayBuffer` and similar proposals not yet in the language** | Not yet. | -- |
 | **Decorators, proper tail calls** | Not yet. | -- |

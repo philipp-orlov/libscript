@@ -379,6 +379,7 @@ NodePtr Parser::parseProgram()
     NodePtr program = makeNode(NK::Program, 1);
     while (!at(Tok::Eof))
         program->list.push_back(statement());
+    checkPatternOnly();
     if (jsxUsed_ && jsx_.automatic)
         fail("JSX with the automatic runtime needs a module (or the pragma @jsxRuntime classic)");
     return program;
@@ -776,6 +777,7 @@ NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& script
         while (!at(Tok::Eof))
             body.push_back(statement());
     }
+    checkPatternOnly();
     if (out.topLevelAwait)
         out.hasModuleSyntax = true;
     if (jsxUsed_ && jsx_.automatic) {
@@ -934,6 +936,8 @@ NodePtr Parser::statement()
         std::size_t* d;
         ~Pop() { --*d; }
     } pop{&depth_};
+    const bool noLabelFn = noLabelledFunction_;
+    noLabelledFunction_ = false;
 
     const std::uint32_t line = cur_.line;
     if (module_ && depth_ == 1) {
@@ -1010,6 +1014,8 @@ NodePtr Parser::statement()
             semicolon();
             return makeNode(NK::Empty, line);
         case Tok::Return: {
+            if (inStaticBlock_)
+                fail("a class static block cannot return");
             advance();
             NodePtr n = makeNode(NK::ReturnStmt, line);
             if (!at(Tok::Semicolon) && !at(Tok::RBrace) && !at(Tok::Eof) && !cur_.newlineBefore)
@@ -1071,9 +1077,15 @@ NodePtr Parser::statement()
             checkReference();
             NodePtr n = makeNode(NK::Labeled, line);
             n->text = std::move(cur_.text);
+            if (std::find(labels_.begin(), labels_.end(), n->text) != labels_.end())
+                fail("the label '" + toUtf8(n->text) + "' is there already");
             advance();
             advance();
-            n->d = bodyStatement(true);
+            if (noLabelFn && at(Tok::Function))
+                fail("a labelled function cannot be the body of this statement");
+            labels_.push_back(n->text);
+            n->d = bodyStatement(true, !noLabelFn);
+            labels_.pop_back();
             return n;
         }
     }
@@ -1238,11 +1250,14 @@ NodePtr Parser::forStatement()
     } else if (!at(Tok::Semicolon)) {
         // `for (x in o)`: the head must stop at `in` instead of parsing
         // `x in o` as one expression.
+        const bool asyncHead = at(Tok::Async) && !cur_.escapedKeyword;
         noIn_ = true;
         NodePtr head = expression();
         noIn_ = false;
         if (at(Tok::In) || at(Tok::Of)) {
             const bool isOf = at(Tok::Of);
+            if (isOf && !forAwait && asyncHead && head->kind == NK::Identifier)
+                fail("'for (async of' is not a loop head");
             advance();
             NodePtr n = makeNode(isOf ? NK::ForOf : NK::ForIn, line);
             n->isAsync = forAwait;
@@ -1899,13 +1914,30 @@ void Parser::checkReference()
 {
     if (cur_.escapedKeyword)
         fail("a keyword cannot be written with an escape");
+    if (at(Tok::Export) || (at(Tok::Identifier) && cur_.text == u"import"))
+        fail("'" + toUtf8(cur_.text) + "' is a keyword, not a name");
     if (at(Tok::Yield) && inGenerator_)
         fail("'yield' is not a name in a generator");
     if (at(Tok::Await) && (inAsync_ || inStaticBlock_))
         fail("'await' is not a name here");
 }
 
-NodePtr Parser::bodyStatement(bool allowsFunction)
+void Parser::checkTarget(const Node& target)
+{
+    if (target.kind == NK::Member && target.a && target.a->kind == NK::Identifier && target.a->text == u"%module" && target.text == u"meta")
+        fail("import.meta cannot be assigned to");
+    for (const Node* n = &target; n && (n->kind == NK::Member || n->kind == NK::Call) && !n->parenthesized; n = n->a.get())
+        if (n->optional)
+            fail("an optional chain cannot be assigned to");
+}
+
+void Parser::checkPatternOnly()
+{
+    if (!patternOnly_.empty())
+        Lexer::fail(name_, patternOnly_.front().second, "an object literal cannot have a property with a default value or '__proto__' twice");
+}
+
+NodePtr Parser::bodyStatement(bool allowsFunction, bool labelBody)
 {
     bool refused = at(Tok::Class) || at(Tok::Const);
     if (at(Tok::Function))
@@ -1924,6 +1956,7 @@ NodePtr Parser::bodyStatement(bool allowsFunction)
         if (probe.next(false).type == Tok::Star)
             fail("a generator cannot be the body of this statement");
     }
+    noLabelledFunction_ = !labelBody;
     return statement();
 }
 
@@ -2005,10 +2038,15 @@ NodePtr Parser::objectPattern()
                 expect(Tok::Colon, "':'");
                 prop->b = bindingTarget();
             } else {
+                const bool shorthandOk = identifierLike(cur_.type) && !cur_.escapedKeyword && !at(Tok::Export) &&
+                                         !(at(Tok::Identifier) && cur_.text == u"import") && !(at(Tok::Yield) && inGenerator_) &&
+                                         !(at(Tok::Await) && (inAsync_ || inStaticBlock_));
                 prop->text = propertyName();
                 if (eat(Tok::Colon)) {
                     prop->b = bindingTarget();
                 } else {
+                    if (!shorthandOk)
+                        fail("expected ':' after a property name that is no variable's");
                     NodePtr id = makeNode(NK::Identifier, prop->line);
                     id->text = prop->text;
                     prop->b = std::move(id);
@@ -2057,6 +2095,13 @@ NodePtr Parser::toPattern(NodePtr expr)
             if (expr->parenthesized)
                 fail("invalid assignment target");
             NodePtr n = makeNode(NK::ObjectPattern, expr->line);
+            for (std::size_t i = patternOnly_.size(); i-- > 0;) {
+                bool mine = patternOnly_[i].first == expr.get();
+                for (const NodePtr& p : expr->list)
+                    mine = mine || patternOnly_[i].first == p.get();
+                if (mine)
+                    patternOnly_.erase(patternOnly_.begin() + std::ptrdiff_t(i));
+            }
             for (NodePtr& p : expr->list) {
                 if (p->propKind == PropKind::Spread) {
                     if (&p != &expr->list.back())
@@ -2088,8 +2133,8 @@ NodePtr Parser::toPattern(NodePtr expr)
             n->a = toPattern(std::move(expr->a));
             return n;
         }
+        case NK::Member: checkTarget(*expr); return expr;
         case NK::Identifier:
-        case NK::Member:
         case NK::Hole:
         case NK::ArrayPattern:
         case NK::ObjectPattern:
@@ -2159,6 +2204,8 @@ NodePtr Parser::assignment()
             params.push_back(std::move(param));
         }
         NodePtr returnType = at(Tok::Colon) ? typeAnnotation() : nullptr;
+        if (cur_.newlineBefore)
+            fail("'=>' cannot start a line");
         expect(Tok::Arrow, "'=>'");
         arrowIsAsync_ = true;
         return withSource(arrowFromParams(std::move(params), std::move(returnType), line, evalBefore), exprStart);
@@ -2167,7 +2214,9 @@ NodePtr Parser::assignment()
     // `x => ...` and `(a, b) => ...`
     if (identifierLike(cur_.type)) {
         Lexer probe = lexer_;
-        if (probe.next(false).type == Tok::Arrow) {
+        if (const Token arrow = probe.next(false); arrow.type == Tok::Arrow) {
+            if (arrow.newlineBefore)
+                fail("'=>' cannot start a line");
             checkReference();
             NodePtr param = makeNode(NK::Identifier, cur_.line);
             param->text = cur_.text;
@@ -2186,6 +2235,8 @@ NodePtr Parser::assignment()
             generics = typeParameterList();
         std::vector<NodePtr> params = parameterList();
         NodePtr returnType = typeAnnotation();
+        if (cur_.newlineBefore)
+            fail("'=>' cannot start a line");
         expect(Tok::Arrow, "'=>'");
         NodePtr arrow = withSource(arrowFromParams(std::move(params), std::move(returnType), line, evalBefore), exprStart);
         arrow->setTypeParams(std::move(generics));
@@ -2199,6 +2250,8 @@ NodePtr Parser::assignment()
     NodePtr n = makeNode(NK::Assign, left->line);
     n->op = cur_.type;
     advance();
+    if (n->op != Tok::Assign)
+        checkTarget(*left);
     n->a = (n->op == Tok::Assign) ? toPattern(std::move(left)) : std::move(left);
     n->b = assignment();
     return n;
@@ -2265,6 +2318,12 @@ NodePtr Parser::binary(int minPrecedence)
         // `**` is the only right-associative binary operator.
         NodePtr right = binary(op == Tok::StarStar ? prec : prec + 1);
         const bool logical = op == Tok::AndAnd || op == Tok::OrOr || op == Tok::QuestionQuestion;
+        // `??` does not mix with `&&` and `||` without parentheses.
+        const auto mixes = [&](const Node& side) {
+            return side.kind == NK::Logical && !side.parenthesized && ((side.op == Tok::QuestionQuestion) != (op == Tok::QuestionQuestion));
+        };
+        if (logical && (mixes(*left) || mixes(*right)))
+            fail("'?" "?' needs parentheses beside '&&' or '||'");
         NodePtr n = makeNode(logical ? NK::Logical : NK::Binary, left->line);
         n->op = op;
         n->a = std::move(left);
@@ -2310,6 +2369,7 @@ NodePtr Parser::unary()
             n->prefix = true;
             advance();
             n->a = unary();
+            checkTarget(*n->a);
             return n;
         }
         default: return postfix();
@@ -2326,6 +2386,7 @@ NodePtr Parser::postfix()
         NodePtr n = makeNode(NK::Update, base->line);
         n->op = cur_.type;
         n->prefix = false;
+        checkTarget(*base);
         n->a = std::move(base);
         advance();
         return n;
@@ -2358,6 +2419,8 @@ NodePtr Parser::callOrMember(NodePtr base, bool allowCall)
             n->a = std::move(base);
             if (at(Tok::PrivateName))
                 privateMember(*n);
+            else if (at(Tok::StringLit) || at(Tok::Number) || at(Tok::BigIntLit))
+                fail("expected a property name after '.'");
             else
                 n->text = propertyName();
             base = std::move(n);
@@ -2429,6 +2492,9 @@ NodePtr Parser::callOrMember(NodePtr base, bool allowCall)
             n->list = argumentList();
             base = std::move(n);
         } else if (at(Tok::Template)) {
+            for (const Node* link = base.get(); link && (link->kind == NK::Member || link->kind == NK::Call) && !link->parenthesized; link = link->a.get())
+                if (link->optional)
+                    fail("a template cannot follow an optional chain");
             NodePtr n = makeNode(NK::Call, base->line);
             noteCallee(*base);
             n->a = std::move(base);
@@ -2659,6 +2725,8 @@ NodePtr Parser::functionExpression(bool isDeclaration)
     if (identifierLike(cur_.type)) {
         if (isDeclaration)
             checkReference();  // the name is one of the scope around the function
+        else if (cur_.escapedKeyword || (at(Tok::Yield) && n->isGenerator) || (at(Tok::Await) && n->isAsync))
+            fail("a function expression cannot have this name");
         n->text = cur_.text;
         n->namedExpr = !isDeclaration;
         advance();
@@ -2945,7 +3013,9 @@ NodePtr Parser::objectLiteral()
             p->a = assignment();
             expect(Tok::RBracket, "']'");
         } else {
-            shorthandOk = identifierLike(cur_.type) && !cur_.escapedKeyword && !(at(Tok::Await) && (inAsync_ || inStaticBlock_));
+            shorthandOk = identifierLike(cur_.type) && !cur_.escapedKeyword && !at(Tok::Export) &&
+                          !(at(Tok::Identifier) && cur_.text == u"import") && !(at(Tok::Yield) && inGenerator_) &&
+                          !(at(Tok::Await) && (inAsync_ || inStaticBlock_));
             p->text = propertyName();
         }
 
@@ -2960,6 +3030,10 @@ NodePtr Parser::objectLiteral()
             if (at(Tok::Lt))
                 fn->setTypeParams(typeParameterList());
             fn->list = parameterList();
+            if (kind == PropKind::Getter && !fn->list.empty())
+                fail("a getter has no parameters");
+            if (kind == PropKind::Setter && (fn->list.size() != 1 || fn->list[0]->kind == NK::RestElement))
+                fail("a setter has one parameter");
             fn->type = typeAnnotation();
             fn->d = block();
             fn->evalInside = evalCalls_ != evalBefore;
@@ -2972,6 +3046,10 @@ NodePtr Parser::objectLiteral()
             fail("an accessor needs a parameter list");
         } else if (eat(Tok::Colon)) {
             p->setsProto = !p->computed && p->text == u"__proto__";
+            if (p->setsProto)
+                for (const NodePtr& other : n->list)
+                    if (other->setsProto && (patternOnly_.empty() || patternOnly_.back().first != n.get()))
+                        patternOnly_.emplace_back(n.get(), line);
             p->b = assignment();
         } else {
             // `{ x }` is a read of the variable x, which a keyword cannot be.
@@ -2989,6 +3067,7 @@ NodePtr Parser::objectLiteral()
                 def->a = std::move(id);
                 def->b = assignment();
                 p->b = std::move(def);
+                patternOnly_.emplace_back(p.get(), line);
             } else {
                 p->b = std::move(id);
             }
@@ -3129,7 +3208,7 @@ NodePtr Parser::primary()
             expect(Tok::RParen, "')'");
             // (A member or a call for the optional chain it ends; the others because they are no assignment pattern.)
             if (inner->kind == NK::Member || inner->kind == NK::Call || inner->kind == NK::ArrayLit || inner->kind == NK::ObjectLit ||
-                inner->kind == NK::Assign)
+                inner->kind == NK::Assign || inner->kind == NK::Logical)
                 inner->parenthesized = true;
             return inner;
         }
@@ -3150,8 +3229,10 @@ NodePtr Parser::primary()
             NodePtr member = makeNode(NK::Member, line);
             member->a = std::move(module);
             if (eat(Tok::Dot)) {
-                if (cur_.text != u"meta")
+                if (cur_.text != u"meta" || cur_.escapedKeyword)
                     fail("expected 'import.meta'");
+                if (!module_)
+                    fail("import.meta is for a module");
                 advance();
                 member->text = ascii("meta");
                 return member;

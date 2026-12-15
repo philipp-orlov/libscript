@@ -304,9 +304,11 @@ private:
         Parser& parser;
         bool generator, async;
         bool parameters, staticBlock;
+        std::vector<String> labels;
         FunctionKind(Parser& p, bool isGenerator, bool isAsync, bool isArrow = false)
             : parser(p), generator(p.inGenerator_), async(p.inAsync_), parameters(p.inParameters_), staticBlock(p.inStaticBlock_)
         {
+            labels.swap(p.labels_);
             ++p.fnDepth_;
             p.inGenerator_ = isGenerator;
             p.inAsync_ = isAsync;
@@ -318,6 +320,7 @@ private:
         ~FunctionKind()
         {
             --parser.fnDepth_;
+            parser.labels_.swap(labels);
             parser.inGenerator_ = generator;
             parser.inAsync_ = async;
             parser.inParameters_ = parameters;
@@ -333,9 +336,17 @@ private:
     };
     /// `async` followed by what makes it a modifier of a method rather than the method's name.
     void checkReference();
+    /// Refuse `n` as what an assignment, `++` or `--` writes to when it is an optional chain or `import.meta`.
+    void checkTarget(const Node& n);
+    /// Object literals that are valid as assignment patterns only (`{ a = 1 }`, `__proto__` twice), with their lines:
+    /// `toPattern` takes one out, and one left at the end of the source is an error.
+    std::vector<std::pair<const Node*, std::uint32_t>> patternOnly_;
+    void checkPatternOnly();
+    std::vector<String> labels_;  ///< the labels around the statement, of the function being parsed
+    bool noLabelledFunction_ = false;  ///< the statement is the body of a loop, an `if` or a `with`
     void privateMember(Node& member);
     /// A statement that is the body of an `if`, a loop or a label: no declarations.
-    NodePtr bodyStatement(bool allowsFunction);
+    NodePtr bodyStatement(bool allowsFunction, bool labelBody = false);
     bool asyncMethodAhead();
     bool asyncFunctionAhead();
     bool asyncArrowAhead();

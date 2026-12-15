@@ -5797,6 +5797,24 @@ TEST(parenthesizedPatternsAndEvalInParameterDefaults)
              std::string("5,9"));
 }
 
+TEST(earlyErrorsOfNamesTargetsLabelsAndLiterals)
+{
+    for (const char* source : {"var x = ({ bre\\u0061k }) => {};", "var x = ({ default }) => {};", "var af = ()\n=> {};", "var import = 123;",
+                               "var o = {}; o.\"\";", "x: x: 0;", "var async; for (async of [1]) ;", "var g = function* yield() {};",
+                               "(async function* await() {});", ".0_e1", "0 && 0 ?? true;", "0 ?? 0 || true;", "var a = { fn() {} }; a?.fn`x`;",
+                               "var a = {}; a?.b = 1;", "var a = {}; a?.b++;", "var x = {}; [x?.y = 42] = [23];", "({ a = 1 });",
+                               "({ __proto__: null, '__proto__': null });", "({ get a(p) {} });", "({ set a(...p) {} });", "import.meta;",
+                               "function f() { try {} catch (e) { function e() {} } }", "function f() { try {} catch (e) { let e; } }",
+                               "for (;false;) l1: l2: function f() {}", "if (0) l: function f() {}", "'use strict'; l: function g() {}",
+                               "'use strict'; yield: 1;", "(function* () { ({ yield } = {}); });", "class C { static { return; } }"})
+        CHECK_THROWS(run(source), script::ErrorCode::SyntaxError);
+    CHECK_EQ(run("var a, r = [], o = { p: { q: 1 } }; ({ a = 1 } = {}); ({ __proto__: r[0], __proto__: r[1] } = { __proto__: 5 });"
+                 "x: { y: { break x; } } l: function lf() {} for (async in { k: 1 }) ; (o?.p).q = 2;"
+                 "[a, r.length, (0 && 0) ?? 3, 1 || (null ?? 2), 1_0.5_0e1_0, async, o.p.q, try_()].join();"
+                 "function try_() { try { throw 1; } catch (e) { var e = 2; return e; } }"),
+             std::string("1,2,0,1,105000000000,k,2,2"));
+}
+
 TEST(aLoopHeadNameIsNotReadableInItsCollection)
 {
     CHECK_THROWS(run("let x = 1; for (let x of [x]) {}"), script::ErrorCode::ReferenceError);

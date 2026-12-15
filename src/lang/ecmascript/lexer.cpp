@@ -676,7 +676,8 @@ void Lexer::readNumber(Token& t)
     for (std::size_t i = start; i < pos_; ++i) {
         if (src_[i] != '_')
             continue;
-        const auto digit = [&](std::size_t at) { return at >= start && at < pos_ && isHex(src_[at]) && src_[at] != '_'; };
+        const bool hex = src_[start] == '0' && start + 1 < pos_ && (src_[start + 1] == 'x' || src_[start + 1] == 'X');
+        const auto digit = [&](std::size_t at) { return at >= start && at < pos_ && (hex ? isHex(src_[at]) : isDigit(src_[at])); };
         const bool afterPrefix = i == start + 2 && src_[start] == '0' && !isDigit(src_[start + 1]);
         const bool afterLeadingZero = i == start + 1 && src_[start] == '0';
         if (i == start || !digit(i - 1) || !digit(i + 1) || afterPrefix || afterLeadingZero)

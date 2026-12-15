@@ -4999,8 +4999,12 @@ std::vector<Compiler::Ref> Compiler::withRefs(const String& name)
 
 void Compiler::labeled(const Node& n)
 {
-    pendingLabels_.push_back(n.text);
     const Node& body = *n.d;
+    if (fn_->strict && isStrictReserved(n.text))
+        syntaxError(n, "Unexpected strict mode reserved word");
+    if (fn_->strict && body.kind == NK::FunctionDecl)
+        syntaxError(n, "In strict mode code, functions can only be declared at top level or inside a block");
+    pendingLabels_.push_back(n.text);
     const bool isLoop = body.kind == NK::For || body.kind == NK::ForIn || body.kind == NK::ForOf || body.kind == NK::While ||
                         body.kind == NK::DoWhile;
     if (isLoop || body.kind == NK::Labeled || body.kind == NK::Switch) {
@@ -5177,6 +5181,21 @@ void Compiler::tryStatement(const Node& n)
         const std::uint32_t catchStart = pc();
         closeTry(done, tryEnd, catchStart, catchReg, true);
         // The catch clause: its parameter, then its body.
+        if (n.b && n.c) {
+            // A name of the parameter cannot be declared again by a let, const, class or function of the block.
+            std::vector<String> params, declared;
+            collectPatternNames(*n.b, params);
+            for (const ecmascript::NodePtr& s : n.c->list) {
+                if (s->kind == NK::VarDecl && s->varKind != VarKind::Var)
+                    for (const ecmascript::NodePtr& d : s->list)
+                        collectPatternNames(*d->a, declared);
+                else if (s->kind == NK::ClassDecl || s->kind == NK::FunctionDecl)
+                    declared.push_back(s->text);
+            }
+            for (const String& name : params)
+                if (std::find(declared.begin(), declared.end(), name) != declared.end())
+                    syntaxError(*n.b, "Identifier '" + toUtf8(name) + "' has already been declared");
+        }
         pushScope();
         if (n.b) {
             checkPatternNames(*n.b);

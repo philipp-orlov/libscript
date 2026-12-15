@@ -726,11 +726,15 @@ drives; a generator's `return(v)` throws a marker that `finally` blocks see and 
 | 7 | properties of strings in a regular expression that need Unicode 16 or 17 (the system's ICU 74 has Unicode 15.1) |
 | 9 | single tests: a read-only `length` of an array that is not frozen, `Function.prototype.caller`, an assignment in strict code to a global that its right side makes, a setter of `Array.prototype` at the index that is the length, and five of the module loader of the tool (functions of a module in a cycle, the order of rejections with top-level await, `import defer` with an async cycle) |
 
-`test/intl402`: 3,364 of 3,421 pass with ICU 74. Of the 57 that fail, 11 need a second realm, 21 are the
-canonical form of a language tag (`Intl.getCanonicalLocales` and `Intl.Locale` give the tag as ICU's
-`uloc_toLanguageTag` makes it, which does not replace every deprecated subtag), and the others need locale or calendar
-data that ICU 74 has not (the Chinese calendar of some years, the `gara` digits, `Intl.Locale.prototype.getTextInfo`
-of a script with no language).
+`test/intl402`: 3,391 of 3,421 pass with ICU 74. Of the 30 that fail, 11 need a second realm, 8 need the data of
+the Chinese calendar that `Temporal` reads, and 6 need locale data that ICU 74 has not (the `gara` digits, the time
+zone alias `est`, the default numbering system of `ar`, the compact form of `en-IN`, the eras of `islamic-civil`).
+The canonical form of a language tag follows UTS 35 Annex C with the alias data of ICU.
+
+`test/staging`: 1,387 of 1,487 pass. Of the 100 that fail, 78 need a second realm, 10 are the `caller` and
+`arguments` properties of a function, 2 are sparse arrays, 2 are `[[IsHTMLDDA]]`, and the others are tests of
+SpiderMonkey for behavior that the language does not ask for or that a test of the main folders contradicts, and the
+limits that `docs/languages/javascript.md` lists.
 
 The runner passes `--test262` to the tool, which makes `$262` (`evalScript`, `detachArrayBuffer`, `gc`, `agent`) and
 turns `Context::Options::redeclare` off.

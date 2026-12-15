@@ -415,7 +415,20 @@ void Lexer::readEscape(String& out)
             out.push_back(v);
             return;
         }
-        default: out += fromUtf8(std::string_view(src_.data() + pos_ - 1, 1)); return;
+        default: {
+            // The whole character, which can be more than one byte.
+            const std::size_t start = pos_ - 1;
+            while (pos_ < src_.size() && (static_cast<unsigned char>(src_[pos_]) & 0xc0) == 0x80)
+                ++pos_;
+            const std::string_view text = src_.substr(start, pos_ - start);
+            // U+2028 and U+2029 after the backslash continue the line, as LF and CR do.
+            if (text == "\xe2\x80\xa8" || text == "\xe2\x80\xa9") {
+                ++line_;
+                return;
+            }
+            out += fromUtf8(text);
+            return;
+        }
     }
 }
 
@@ -870,7 +883,8 @@ void Lexer::readToken(Token& t, bool regexAllowed)
                 // A line can no more end after a backslash than anywhere else in a literal.
                 if (pos_ + 1 < src_.size() && (src_[pos_ + 1] == '\n' || src_[pos_ + 1] == '\r'))
                     break;
-                pos_ += 2;
+                // (U+2028 and U+2029 after the backslash end the line below.)
+                pos_ += pos_ + 1 < src_.size() && src_[pos_ + 1] == '\xe2' ? 1 : 2;
                 continue;
             }
             if (e == '\n' || e == '\r')

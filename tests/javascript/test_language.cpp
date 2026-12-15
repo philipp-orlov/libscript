@@ -1411,6 +1411,22 @@ TEST(regularExpressionsMatchAsTheLanguageSaysTheyDo)
     CHECK_EQ(text("var hit = 0; if (x) /re/.test('re') && hit++; {}/re/.test('re') && hit++; hit + ''"), std::string("2"));
 }
 
+TEST(aBackslashBeforeACharacterBeyondAsciiOrALineSeparator)
+{
+    script::Context::Options options;
+    options.runtimeCode = true;
+    script::Context ctx(options);
+    const auto text = [&](const char* source) { return ctx.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    // A backslash before a character of more than one byte gives that character.
+    CHECK_EQ(text("'\\Я\\é'.length + ',' + ('\\Я' === '\\u042f') + ',' + `\\Я`.length"), std::string("2,true,1"));
+    // U+2028 and U+2029 after a backslash continue the line in a string and in a template, and end a regular
+    // expression literal.
+    CHECK_EQ(text("'a\\\xe2\x80\xa8" "b\\\xe2\x80\xa9" "c' + \"\\\xe2\x80\xa8\".length + `x\\\xe2\x80\xa9y` + String.raw`\\\xe2\x80\xa8`.length"),
+             std::string("abc0xy2"));
+    CHECK_EQ(text("['/\\\\\\u2028/', '/a\\\\\\u2029/', '/[\\\\\\u2028]/'].map(t => { try { eval(t); return 'ok'; } catch (e) { return e.name; } }).join()"),
+             std::string("SyntaxError,SyntaxError,SyntaxError"));
+}
+
 TEST(regularExpressionsTheProgramHasInterferedWithDoWhatItAsks)
 {
     js::Context ctx;

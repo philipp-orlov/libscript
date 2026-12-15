@@ -461,6 +461,16 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
     for (JSObject* p = receiver; p; p = p->proto(vm)) {
         if (p != receiver && proxyOf(p))
             return proxySet(vm, p, key, value, base, strict);
+        if (p != receiver && p->cls() == ObjClass::TypedArray) {
+            // A typed array on the chain takes a numeric name: nothing is stored for an index it does not have, and an
+            // element it has is a writable property that the receiver gets one of its own for.
+            double n;
+            if (canonicalNumericIndex(key, &n)) {
+                if (!validTypedIndex(static_cast<JSTypedArray*>(p), n))
+                    return true;
+                break;
+            }
+        }
         std::uint8_t attrs;
         JSValue* slot = p->findOwn(vm, key, &attrs);
         if (!slot)

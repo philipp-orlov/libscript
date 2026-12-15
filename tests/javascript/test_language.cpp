@@ -5826,6 +5826,24 @@ TEST(aFunctionOfABlockIsAVarOnlyWhereThatMakesNoClash)
     CHECK_EQ(run("let f = 123; { function f() {} } f"), std::string("123"));
 }
 
+TEST(aNameInAWithIsLookedUpOnceForAnAssignment)
+{
+    // The object that had the name gets the value, even when reading or the right side took the name off it.
+    CHECK_EQ(run("function f() { var x = 0; var scope = { get x() { delete this.x; return 6; } }; with (scope) { x /= 3; } return [scope.x, x].join(); } f()"),
+             std::string("2,0"));
+    CHECK_EQ(run("function f() { var x = 0; var scope = { x: 1 }; with (scope) { x = (delete scope.x, 2); } return [scope.x, x].join(); } f()"),
+             std::string("2,0"));
+    CHECK_EQ(run("function f() { var x = 0; var scope = { get x() { delete this.x; return 1; } }; with (scope) { x++; } return [scope.x, x].join(); } f()"),
+             std::string("2,0"));
+    CHECK_THROWS(run("var scope = { get x() { delete this.x; return 2; } }; with (scope) { (function () { 'use strict'; x--; })(); }"),
+                 script::ErrorCode::ReferenceError);
+    // delete of a name the object has takes it off the object; delete of a super property is a ReferenceError.
+    CHECK_EQ(run("var p3 = 3; var o = { p3: 'c' }; with (o) { var del = delete p3; } [del, o.p3, p3].join()"), std::string("true,,3"));
+    CHECK_THROWS(run("class C { static m() { delete super.x; } } C.m();"), script::ErrorCode::ReferenceError);
+    // A typed array on the prototype chain takes a numeric name it has no element for.
+    CHECK_EQ(run("const r = Object.create(new Int8Array(1)); r[1.5] = 1; r[-1] = 1; r[0] = 7; [Object.keys(r).join(), r[0]].join()"), std::string("0,7"));
+}
+
 TEST(aLoopHeadNameIsNotReadableInItsCollection)
 {
     CHECK_THROWS(run("let x = 1; for (let x of [x]) {}"), script::ErrorCode::ReferenceError);

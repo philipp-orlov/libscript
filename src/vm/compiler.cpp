@@ -1669,6 +1669,66 @@ private:
     /// Whether a `with` object may take this name: then the fast paths that write a local's register directly do not
     /// apply.
     bool viaWith(const String& name) { return openWiths_ && !inWithLookup_ && !withRefs(name).empty(); }
+    /// For a name that is read and then stored (or stored after the value is evaluated), with a `with` around it: a
+    /// register with the object that binds the name, or undefined when none does, so that the lookup is made once.
+    /// Negative when no `with` is around the name.
+    int withHolder(const String& name)
+    {
+        if (!openWiths_ || inWithLookup_)
+            return -1;
+        const std::vector<Ref> withs = withRefs(name);
+        if (withs.empty())
+            return -1;
+        const std::uint16_t holder = temp();
+        Label done;
+        withLookup(withs, name, done, [&](std::uint16_t obj) { emit(Op::Mov, holder, obj); });
+        emit(Op::LoadUndef, holder);
+        bind(done);
+        return holder;
+    }
+    void loadHeld(int holder, const String& name, std::uint16_t dst, const Node& at)
+    {
+        if (holder < 0) {
+            loadVar(name, dst, at);
+            return;
+        }
+        Label object, end;
+        emitJump(Op::JNotUndefined, std::uint16_t(holder), object);
+        inWithLookup_ = true;
+        loadVar(name, dst, at);
+        inWithLookup_ = false;
+        jump(end);
+        bind(object);
+        emitCached(Op::GetProp, dst, std::uint16_t(holder), atom(name));
+        bind(end);
+    }
+    void storeHeld(int holder, const String& name, std::uint16_t src, const Node& at)
+    {
+        if (holder < 0) {
+            storeVar(name, src, false, at);
+            return;
+        }
+        Label object, end;
+        emitJump(Op::JNotUndefined, std::uint16_t(holder), object);
+        inWithLookup_ = true;
+        storeVar(name, src, false, at);
+        inWithLookup_ = false;
+        jump(end);
+        bind(object);
+        if (fn_->strict) {
+            // Strict code inside the `with` of sloppy code: a name the object no longer has cannot be stored.
+            const std::uint16_t mark = fn_->top;
+            const std::uint16_t still = temp();
+            Label there;
+            emit(Op::WithHas, still, std::uint16_t(holder), atom(name));
+            emitJump(Op::JTrue, still, there);
+            emit(Op::ThrowError, std::uint32_t(ErrorCode::ReferenceError), constant(fromValue(vm_, ctx_.str(name + u" is not defined"))));
+            bind(there);
+            fn_->top = mark;
+        }
+        emitCached(Op::PutProp, std::uint16_t(holder), atom(name), src);
+        bind(end);
+    }
     std::uint32_t openWiths_ = 0;  ///< `with` bodies being compiled (in this function or one around it)
     bool inWithLookup_ = false;
     void loopBody(const Node& body, Label& breakL, Label& continueL, std::vector<String> labels);
@@ -2775,6 +2835,17 @@ std::uint16_t Compiler::unary(const Node& n, int dst)
                 syntaxError(n, "Delete of an unqualified identifier in strict mode.");
             if (target.kind == NK::Member && target.computed && target.b && target.b->kind == NK::Identifier && target.b->isPrivate)
                 syntaxError(n, "Private fields can not be deleted");
+            if (target.kind == NK::Member && target.a->kind == NK::SuperExpr) {
+                // `delete super.x`: `this` is looked at, the key is evaluated (and not made a key), then a ReferenceError.
+                exprAny(*target.a);
+                if (target.computed)
+                    exprAny(*target.b);
+                fn_->top = mark;
+                emit(Op::ThrowError, std::uint32_t(ErrorCode::ReferenceError), constant(fromValue(vm_, ctx_.str("Unsupported reference to 'super'"))));
+                const std::uint16_t d = dest(dst);
+                emit(Op::LoadFalse, d);
+                return d;
+            }
             if (target.kind == NK::Member) {
                 const std::uint16_t o = exprTemp(*target.a);
                 if (target.computed) {
@@ -2789,12 +2860,16 @@ std::uint16_t Compiler::unary(const Node& n, int dst)
                 emit(Op::DelProp, d, o, atom(target.text));
                 return d;
             }
-            if (target.kind == NK::Identifier && resolve(target.text).kind == Ref::Global) {
+            // A name that the object of a `with` around it has is deleted from that object.
+            const std::vector<Ref> withs = target.kind == NK::Identifier && openWiths_ ? withRefs(target.text) : std::vector<Ref>();
+            if (target.kind == NK::Identifier && (!withs.empty() || resolve(target.text).kind == Ref::Global)) {
                 // An eval-declared variable can be deleted; so can a configurable property of the global object.
-                const std::vector<Ref> envs = evalEnvRefs();
+                const bool global = resolve(target.text).kind == Ref::Global;
+                const std::vector<Ref> envs = global ? evalEnvRefs() : std::vector<Ref>();
                 const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : temp();
                 const std::uint16_t inner = fn_->top;
                 Label done;
+                withLookup(withs, target.text, done, [&](std::uint16_t obj) { emit(Op::DelProp, d, obj, atom(target.text)); });
                 for (const Ref& e : envs) {
                     const std::uint16_t env = loadEnv(e), flag = temp();
                     emit(Op::EnvHas, flag, env, atom(target.text));
@@ -2805,7 +2880,10 @@ std::uint16_t Compiler::unary(const Node& n, int dst)
                     bind(next);
                     fn_->top = inner;
                 }
-                emit(Op::DelGlobal, d, atom(target.text));
+                if (global)
+                    emit(Op::DelGlobal, d, atom(target.text));
+                else
+                    emit(Op::LoadFalse, d);
                 bind(done);
                 fn_->top = dst >= 0 ? mark : std::uint16_t(d + 1);
                 return d;
@@ -3266,13 +3344,14 @@ std::uint16_t Compiler::update(const Node& n, int dst, bool discard)
             emit(step, reg, d);
             return d;
         }
+        const int holder = withHolder(target.text);
         const std::uint16_t old = temp();
-        loadVar(target.text, old, target);
+        loadHeld(holder, target.text, old, target);
         if (!n.prefix && !discard)
             emit(Op::ToNumeric, old, old);
         const std::uint16_t fresh = temp();
         emit(step, fresh, old);
-        storeVar(target.text, fresh, false, target);
+        storeHeld(holder, target.text, fresh, target);
         fn_->top = mark;
         if (discard && dst < 0)
             return fresh;
@@ -3366,17 +3445,19 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
                     emit(Op::Unshare, reg);
                 return finish(reg);
             }
+            const int holder = withHolder(target.text);
             const std::uint16_t v = isAnonymousFunction(*n.b) ? function(*n.b, target.text, -1) : exprAny(*n.b);
-            storeVar(target.text, v, false, target);
+            storeHeld(holder, target.text, v, target);
             return finish(v);
         }
         if (isLogical) {
+            const int holder = withHolder(target.text);
             const std::uint16_t t = temp();
-            loadVar(target.text, t, target);
+            loadHeld(holder, target.text, t, target);
             Label end;
             emitJump(n.op == Tok::AndAssign ? Op::JFalse : n.op == Tok::OrAssign ? Op::JTrue : Op::JNotNullish, t, end);
             exprNamed(*n.b, t, target.text);
-            storeVar(target.text, t, false, target);
+            storeHeld(holder, target.text, t, target);
             bind(end);
             return finish(t);
         }
@@ -3404,11 +3485,12 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
                 return finish(reg);
             }
         }
+        const int holder = withHolder(target.text);
         const std::uint16_t old = temp();
-        loadVar(target.text, old, target);
+        loadHeld(holder, target.text, old, target);
         const std::uint16_t v = exprAny(*n.b);
         emit(op, old, old, v);
-        storeVar(target.text, old, false, target);
+        storeHeld(holder, target.text, old, target);
         return finish(old);
     }
 

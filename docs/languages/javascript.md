@@ -60,7 +60,7 @@ through `Symbol.iterator`, and any object that implements it participates.
 | `Boolean` | prototype: `toString` `valueOf` |
 | `Math` | `PI` `E` `LN2` `LN10` `LOG2E` `LOG10E` `SQRT2` `SQRT1_2`, `abs` `floor` `ceil` `round` `trunc` `sign` `sqrt` `cbrt` `exp` `expm1` `log` `log2` `log10` `log1p` `sin` `cos` `tan` `asin` `acos` `atan` `atan2` `sinh` `cosh` `tanh` `pow` `hypot` `fround` `max` `min` `random` |
 | `JSON` | `parse` `stringify(value, replacer, space)`, honouring `toJSON` |
-| `Map`, `Set` | `size` `get` `set` `add` `has` `delete` `clear` `forEach` `keys` `values` `entries` `[Symbol.iterator]`, with SameValueZero keys |
+| `Map`, `Set` | `size` `get` `set` `add` `has` `delete` `clear` `forEach` `keys` `values` `entries` `[Symbol.iterator]`, with SameValueZero keys; `Set.prototype` `union` `intersection` `difference` `symmetricDifference` `isSubsetOf` `isSupersetOf` `isDisjointFrom` |
 | `Symbol` | `Symbol(description)` `Symbol.for` `Symbol.keyFor`, `iterator` `asyncIterator` `toPrimitive` `toStringTag` `hasInstance`, `description`, `toString` |
 | `Promise` | `resolve` `reject` `all` `allSettled` `any` `race` `withResolvers` `try`, for subclasses too; prototype: `then` `catch` `finally` |
 | `Error` | `Error` `TypeError` `RangeError` `SyntaxError` `ReferenceError` `EvalError` `URIError` `InternalError`, each with `name`, `message` and `stack` |

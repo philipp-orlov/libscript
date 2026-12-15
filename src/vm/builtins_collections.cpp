@@ -633,6 +633,206 @@ NATIVE(tableIterator)
     return newNativeIterator<TableIter>(vm, k.cls == ObjClass::Map ? kMapIterator : kSetIterator, self, int(packed >> 2));
 }
 
+// ---- union, intersection and the other operations of two sets ----
+
+/// The other set of an operation, which may be any object with `size`, `has` and `keys` (GetSetRecord).
+struct SetRecord
+{
+    JSValue object;
+    double size = 0;
+    Handle has, keys;
+    Handle iterator, next;  ///< of `keys()`, once `openKeys` ran
+
+    JSValue named(VM& vm, const char* name) const
+    {
+        Key key = vm.internKey(std::string_view(name));
+        const JSValue v = getProperty(vm, object, key);
+        detail::decRef(key);
+        return v;
+    }
+    bool read(VM& vm, JSValue other)
+    {
+        if (!isObject(other))
+            return typeError(vm, "The other set of a Set operation must be an object"), false;
+        object = other;
+        Handle rawSize = Handle::adopt(named(vm, "size"));
+        if (rawSize.get().isException() || !toNumber(vm, rawSize.get(), &size))
+            return false;
+        if (size != size)
+            return typeError(vm, "The 'size' of the other set must be a number"), false;
+        size = std::trunc(size);
+        if (size < 0)
+            return vm.throwError(ErrorCode::RangeError, "The 'size' of the other set must not be negative"), false;
+        has = Handle::adopt(named(vm, "has"));
+        if (has.get().isException())
+            return false;
+        if (!isFunction(has.get()))
+            return typeError(vm, "The 'has' of the other set must be a function"), false;
+        keys = Handle::adopt(named(vm, "keys"));
+        if (keys.get().isException())
+            return false;
+        if (!isFunction(keys.get()))
+            return typeError(vm, "The 'keys' of the other set must be a function"), false;
+        return true;
+    }
+    /// `has(key)`: 1, 0, or -1 with an exception.
+    int contains(VM& vm, JSValue key) const
+    {
+        const JSValue r = vm.call(has.get(), object, &key, 1);
+        if (r.isException())
+            return -1;
+        const bool yes = toBoolean(r);
+        release(r);
+        return yes;
+    }
+    bool openKeys(VM& vm)
+    {
+        iterator = Handle::adopt(vm.call(keys.get(), object, nullptr, 0));
+        if (iterator.get().isException())
+            return false;
+        if (!isObject(iterator.get()))
+            return typeError(vm, "The 'keys' of the other set must return an object"), false;
+        next = Handle::adopt(getProperty(vm, iterator.get(), vm.atoms.next));
+        return !next.get().isException();
+    }
+    /// The next key, owned, with -0 made 0: 1, 0 at the end, -1 with an exception.
+    int nextKey(VM& vm, JSValue* out) const
+    {
+        const int step = iteratorStep(vm, iterator.get(), next.get(), out);
+        if (step == 1 && out->isDouble() && out->asDouble() == 0)
+            *out = JSValue::int32(0);
+        return step;
+    }
+};
+
+enum SetOperation : std::intptr_t { kUnion, kIntersection, kDifference, kSymmetricDifference, kIsSubsetOf, kIsSupersetOf, kIsDisjointFrom };
+
+NATIVE(setOperation)
+{
+    const auto op = reinterpret_cast<std::intptr_t>(data);
+    TableState* t = thisTable(vm, self, ObjClass::Set, "");
+    if (!t)
+        return JSValue::exception();
+    SetRecord other;
+    if (!other.read(vm, arg(args, argc, 0)))
+        return JSValue::exception();
+    Handle keepSelf = Handle::retained(self);
+    const bool makesSet = op <= kSymmetricDifference;
+    Handle result;
+    TableState* r = nullptr;
+    if (makesSet) {
+        JSObject* o = vm.newObject(vm.protos.set);
+        result = Handle::adopt(toJSValue(o));
+        r = new TableState(false, false);
+        o->rareOf(vm).ext = r;
+        o->h.cls = std::uint8_t(ObjClass::Set);
+    }
+    const auto copyOwn = [&] {
+        for (const Entry_& e : t->entries)
+            if (e.live)
+                r->set(e.key, JSValue::undefined());
+    };
+    // Each element of this set as it is when its turn comes (`has` of the other set may change this one): `each` gets
+    // what the other set says of it, and returns false to stop. False from this with an exception pending.
+    const auto eachOwn = [&](auto&& each) {
+        std::uint64_t last = 0;
+        std::uint32_t at = ~0u;
+        while (const Entry_* e = t->after(last, &at)) {
+            last = e->seq;
+            Handle key = Handle::retained(e->key);
+            const int inOther = other.contains(vm, key.get());
+            if (inOther < 0)
+                return false;
+            if (!each(key.get(), inOther != 0))
+                break;
+        }
+        return true;
+    };
+    // Each key of the other set; `each` returns false to stop, and the iterator is then closed.
+    const auto eachKey = [&](auto&& each) {
+        for (;;) {
+            JSValue v;
+            const int step = other.nextKey(vm, &v);
+            if (step <= 0)
+                return step == 0;
+            Handle key = Handle::adopt(v);
+            if (!each(key.get()))
+                return iteratorClose(vm, other.iterator.get(), false);
+        }
+    };
+    const bool smaller = double(t->size()) <= other.size;
+    bool answer = true, ok = true;
+    switch (op) {
+    case kUnion:
+        if (!other.openKeys(vm))
+            return JSValue::exception();
+        copyOwn();
+        ok = eachKey([&](JSValue key) { return r->set(storedKey(vm, key), JSValue::undefined()), true; });
+        break;
+    case kIntersection:
+        if (smaller) {
+            ok = eachOwn([&](JSValue key, bool inOther) {
+                if (inOther)
+                    r->set(key, JSValue::undefined());
+                return true;
+            });
+        } else {
+            ok = other.openKeys(vm) && eachKey([&](JSValue key) {
+                if (t->find(key))
+                    r->set(storedKey(vm, key), JSValue::undefined());
+                return true;
+            });
+        }
+        break;
+    case kDifference:
+        copyOwn();
+        if (smaller) {
+            ok = eachOwn([&](JSValue key, bool inOther) {
+                if (inOther)
+                    r->remove(key);
+                return true;
+            });
+        } else {
+            ok = other.openKeys(vm) && eachKey([&](JSValue key) { return r->remove(key), true; });
+        }
+        break;
+    case kSymmetricDifference:
+        if (!other.openKeys(vm))
+            return JSValue::exception();
+        copyOwn();
+        ok = eachKey([&](JSValue key) {
+            const bool inResult = r->find(key) != nullptr;
+            if (t->find(key)) {
+                if (inResult)
+                    r->remove(key);
+            } else if (!inResult) {
+                r->set(storedKey(vm, key), JSValue::undefined());
+            }
+            return true;
+        });
+        break;
+    case kIsSubsetOf:
+        if (double(t->size()) > other.size)
+            return JSValue::boolean(false);
+        ok = eachOwn([&](JSValue, bool inOther) { return answer = inOther; });
+        break;
+    case kIsSupersetOf:
+        if (double(t->size()) < other.size)
+            return JSValue::boolean(false);
+        ok = other.openKeys(vm) && eachKey([&](JSValue key) { return answer = t->find(key) != nullptr; });
+        break;
+    default:  // kIsDisjointFrom
+        if (smaller)
+            ok = eachOwn([&](JSValue, bool inOther) { return answer = !inOther; });
+        else
+            ok = other.openKeys(vm) && eachKey([&](JSValue key) { return answer = t->find(key) == nullptr; });
+        break;
+    }
+    if (!ok)
+        return JSValue::exception();
+    return makesSet ? result.take() : JSValue::boolean(answer);
+}
+
 }  // namespace
 
 /// The iterator of a Map or Set as made, whose prototype gives the iterator it was made with: that iterator and its `next`,
@@ -1025,6 +1225,10 @@ void installCollections(VM& vm)
         JSFunction* values = method(vm, proto, "values", tableIterator, 0, packed(1));
         JSFunction* keys = k.isMap ? method(vm, proto, "keys", tableIterator, 0, packed(0)) : values;
         if (!k.isMap) {
+            const char* const operations[] = {"union", "intersection", "difference", "symmetricDifference", "isSubsetOf",
+                                              "isSupersetOf", "isDisjointFrom"};
+            for (std::intptr_t op = 0; op < 7; ++op)
+                method(vm, proto, operations[op], setOperation, 1, reinterpret_cast<void*>(op));
             retain(toJSValue(values));
             value(vm, proto, "keys", toJSValue(values));
         }

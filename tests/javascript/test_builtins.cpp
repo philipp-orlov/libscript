@@ -1410,3 +1410,22 @@ TEST(arrayMethodsOnArrayLikesAndSpecies)
              "r.join('|')", "<test>").toString(),
              std::string("true|true|true|2,3,4|TypeError|x|9007199254740988|[\"b\"]|zb3|TypeError|true|2|0,1,length|16||2|true"));
 }
+
+TEST(setOperations)
+{
+    CHECK_EQ(run("const a = new Set([1, 2, 3]), b = new Set([3, 4]);"
+                 "[[...a.union(b)], [...a.intersection(b)], [...a.difference(b)], [...a.symmetricDifference(b)],"
+                 " a.isSubsetOf(b), new Set([3]).isSubsetOf(a), a.isSupersetOf(new Set([1, 3])), a.isDisjointFrom(b),"
+                 " a.isDisjointFrom(new Set([9]))].join('|')"),
+             std::string("1,2,3,4|3|1,2|1,2,4|false|true|true|false|true"));
+    // The other set is any object with size, has and keys; a Map's keys count, and -0 is 0.
+    CHECK_EQ(run("const m = new Map([[2, 'x'], [-0, 'y']]);"
+                 "const r = new Set([0, 1, 2]).intersection(m); [...r].join() + Object.is([...new Set([1]).union(m)][2], 0)"),
+             std::string("2,0true"));  // (in the order of the smaller set, the Map)
+    CHECK_EQ(run("const like = { size: 1, has: (k) => k === 'a', keys() { return ['a'].values(); } };"
+                 "[...new Set(['a', 'b']).difference(like)] + ',' + new Set(['a']).isSubsetOf(like)"),
+             std::string("b,true"));
+    CHECK_EQ(run("var e = []; for (const bad of [1, { size: NaN }, { size: -1, has() {}, keys() {} }, { size: 1 }])"
+                 "  try { new Set().union(bad); } catch (x) { e.push(x.constructor.name); } e.join()"),
+             std::string("TypeError,TypeError,RangeError,TypeError"));
+}

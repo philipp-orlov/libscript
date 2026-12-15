@@ -1256,7 +1256,6 @@ void installMore(VM& vm)
         vm.setIntrinsic(&vm.protos.bigint, bp);
         release(toJSValue(bp));
         JSFunction* bigCtor = constructor(vm, "BigInt", bigintCtor, 1, bp);
-        bigCtor->flags &= ~JSFunction::kConstructor;
         method(vm, bigCtor, "asIntN", bigintAsNFn, 2, nullptr);
         method(vm, bigCtor, "asUintN", bigintAsNFn, 2, reinterpret_cast<void*>(1));
         method(vm, bp, "toString", bigintToStringFn, 0);

@@ -173,6 +173,8 @@ struct ArrayIter : IteratorState
     {
         if (finished)
             return 0;
+        // The index is read before the length, as the language has it: reading the length can run script that steps this.
+        const std::uint32_t i = index;
         std::uint32_t length;
         if (JSTypedArray* ta = typedArrayOf(target)) {
             if (typedArrayOutOfBounds(ta)) {
@@ -195,11 +197,11 @@ struct ArrayIter : IteratorState
                 return -1;
             length = d > 0 ? std::uint32_t(std::min(d, 4294967295.0)) : 0;
         }
-        if (index >= length) {
+        if (i >= length) {
             finished = true;
             return 0;
         }
-        const std::uint32_t i = index++;
+        index = i + 1;
         if (kind == 0) {
             *out = JSValue::boxNumber(double(i));
             return 1;

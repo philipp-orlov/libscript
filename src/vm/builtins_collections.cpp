@@ -942,7 +942,7 @@ NATIVE(weakRefCtor)
     if (vm.newTarget.isUndefined() || !isObject(self))
         return typeError(vm, "Constructor WeakRef requires 'new'");
     const JSValue t = arg(args, argc, 0);
-    if (!isObject(t) && !isSymbol(t))
+    if (!isObject(t) && !(isSymbol(t) && !static_cast<ecmascript::SymbolCell*>(t.asCell())->registered))
         return typeError(vm, "WeakRef: invalid target");
     auto* state = new RefState();
     retain(t);

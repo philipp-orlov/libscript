@@ -113,7 +113,8 @@ NATIVE(arrayBufferCtor)
 {
     UNUSED();
     const bool shared = data != nullptr;
-    if (vm.newTarget.isUndefined() || !isObject(self))
+    JSFunction* const callee = vm.nativeCallee;
+    if (vm.newTarget.isUndefined())
         return typeError(vm, shared ? "Constructor SharedArrayBuffer requires 'new'" : "Constructor ArrayBuffer requires 'new'");
     double length;
     if (!toIndex(vm, arg(args, argc, 0), "array buffer length", &length))
@@ -132,6 +133,13 @@ NATIVE(arrayBufferCtor)
             return JSValue::exception();
         if (present && length > maxLength)
             return vm.throwError(ErrorCode::RangeError, "Invalid array buffer max length");
+    }
+    Handle late;
+    if (!isObject(self)) {
+        late = Handle::adopt(lateThis(vm, callee));
+        if (late.get().isException())
+            return JSValue::exception();
+        self = late.get();
     }
     JSObject* o = vm.newArrayBuffer(std::size_t(length), maxLength < 0 ? 0 : std::size_t(maxLength), maxLength >= 0);
     if (!o)
@@ -331,20 +339,28 @@ NATIVE(typedCtor)
     // `new` of the constructor itself gives no `this` (`kTypedCtor`): its `prototype` cannot change. For a class over
     // this one that only passes its arguments on (`callPrepare`, `speciesCreate`) the new target is the class, and what
     // is made has the class's prototype from the start: given it afterwards, each one would be moved to another shape.
+    const JSValue a0 = arg(args, argc, 0);
+    double plainLength = 0;
+    if (!isObject(a0) && !toIndex(vm, a0, "typed array length", &plainLength))
+        return JSValue::exception();
     JSObject* proto = isObject(self) ? asObject(self)->proto(vm) : vm.protos.typedArrays[std::size_t(kind)];
+    Handle late;
     if (!isObject(self) && isFunction(vm.newTarget)) {
         auto* target = static_cast<JSFunction*>(asObject(vm.newTarget));
-        if (!(target->flags & JSFunction::kNative) && vm.prototypeAt2(target) && isObject(*target->slotAt(2)))
+        if (!(target->flags & JSFunction::kNative) && vm.prototypeAt2(target) && isObject(*target->slotAt(2))) {
             proto = asObject(*target->slotAt(2));
+        } else if (vm.newTarget.bits != vm.typedCtors[std::size_t(kind)].bits) {
+            // Another new target (`VM::construct`, `kLateThis`): its `prototype` is read after the length is.
+            late = Handle::adopt(lateThis(vm, static_cast<JSFunction*>(asObject(vm.typedCtors[std::size_t(kind)]))));
+            if (late.get().isException())
+                return JSValue::exception();
+            proto = asObject(late.get())->proto(vm);
+        }
     }
-    const JSValue a0 = arg(args, argc, 0);
     if (!isObject(a0)) {
-        double length;
-        if (!toIndex(vm, a0, "typed array length", &length))
-            return JSValue::exception();
-        if (length * size > double(std::size_t(1) << 31))
-            return vm.throwError(ErrorCode::RangeError, "Invalid typed array length: " + std::to_string(std::uint64_t(length)));
-        JSTypedArray* t = makeTyped(vm, kind, proto, std::uint32_t(length));
+        if (plainLength * size > double(std::size_t(1) << 31))
+            return vm.throwError(ErrorCode::RangeError, "Invalid typed array length: " + std::to_string(std::uint64_t(plainLength)));
+        JSTypedArray* t = makeTyped(vm, kind, proto, std::uint32_t(plainLength));
         return t ? toJSValue(t) : JSValue::exception();
     }
     if (BufferState* b = bufferOf(a0)) {
@@ -382,6 +398,8 @@ NATIVE(typedCtor)
     }
     Vec<Handle> items;
     if (JSTypedArray* src = asTyped(a0)) {
+        if (outOfBounds(src))
+            return typeError(vm, "the source typed array's buffer is detached or too short for it");
         if (isBigKind(src->kind) != isBigKind(kind))
             return typeError(vm, "Cannot mix BigInt and other types, use explicit conversions");
         JSTypedArray* t = makeTyped(vm, kind, proto, src->length);
@@ -401,7 +419,10 @@ NATIVE(typedCtor)
     if (method.isException())
         return method;
     const bool iterable = isFunction(method);
+    const bool absent = method.isNullish();
     release(method);
+    if (!iterable && !absent)
+        return typeError(vm, "the Symbol.iterator property of the source is not a function");
     if (iterable) {
         if (!forEachIterated(vm, a0, [&](JSValue v) {
                 items.push_back(Handle::retained(v));
@@ -495,7 +516,8 @@ ViewState* viewOf(JSValue v)
 NATIVE(dataViewCtor)
 {
     UNUSED();
-    if (vm.newTarget.isUndefined() || !isObject(self))
+    JSFunction* const callee = vm.nativeCallee;
+    if (vm.newTarget.isUndefined())
         return typeError(vm, "Constructor DataView requires 'new'");
     const JSValue buf = arg(args, argc, 0);
     BufferState* b = bufferOf(buf);
@@ -517,6 +539,22 @@ NATIVE(dataViewCtor)
         if (!toIndex(vm, args[2], "DataView length", &length))
             return JSValue::exception();
         if (offset + length > double(b->size))
+            return vm.throwError(ErrorCode::RangeError, "Invalid DataView length " + std::to_string(std::uint64_t(length)));
+    }
+    Handle late;
+    if (!isObject(self)) {
+        late = Handle::adopt(lateThis(vm, callee));
+        if (late.get().isException())
+            return JSValue::exception();
+        self = late.get();
+        // Reading the prototype can run script that detaches or resizes the buffer: it is looked at again.
+        if (b->detached)
+            return typeError(vm, "the buffer has been detached");
+        if (offset > double(b->size))
+            return vm.throwError(ErrorCode::RangeError, "Start offset " + std::to_string(std::uint64_t(offset)) + " is outside the bounds of the buffer");
+        if (arg(args, argc, 2).isUndefined())
+            length = double(b->size) - offset;
+        else if (offset + length > double(b->size))
             return vm.throwError(ErrorCode::RangeError, "Invalid DataView length " + std::to_string(std::uint64_t(length)));
     }
     auto* state = new ViewState();
@@ -546,9 +584,10 @@ NATIVE(dataViewGetter)
         retain(v->buffer);
         return v->buffer;
     }
+    // A view that is out of bounds, or whose buffer is detached, has the length 0 and the offset 0.
     std::size_t length = 0;
     if (!viewBounds(v, &length))
-        return typeError(vm, "the DataView is out of bounds");
+        return JSValue::int32(0);
     return JSValue::boxNumber(which == 1 ? double(length) : double(v->offset));
 }
 
@@ -1056,6 +1095,7 @@ void installTypedArrays(VM& vm)
     vm.setIntrinsic(&vm.protos.arrayBuffer, abProto);
     release(toJSValue(abProto));
     JSFunction* abCtor = constructor(vm, "ArrayBuffer", arrayBufferCtor, 1, abProto);
+    abCtor->flags |= JSFunction::kLateThis;
     vm.typedCtors[kBufferSlot] = toJSValue(abCtor);
     retain(vm.typedCtors[kBufferSlot]);
     method(vm, abCtor, "isView", arrayBufferIsView, 1);
@@ -1073,6 +1113,7 @@ void installTypedArrays(VM& vm)
         vm.setIntrinsic(&vm.protos.sharedArrayBuffer, sabProto);
         release(toJSValue(sabProto));
         JSFunction* sabCtor = constructor(vm, "SharedArrayBuffer", arrayBufferCtor, 1, sabProto);
+        sabCtor->flags |= JSFunction::kLateThis;
         sabCtor->rareOf(vm).nativeData = reinterpret_cast<void*>(1);
         vm.typedCtors[kSharedBufferSlot] = toJSValue(sabCtor);
         retain(vm.typedCtors[kSharedBufferSlot]);
@@ -1126,7 +1167,7 @@ void installTypedArrays(VM& vm)
         retain(toJSValue(proto));
         JSFunction* ctor = constructor(vm, kNames[k], typedCtor, 3, proto);
         ctor->rareOf(vm).nativeData = reinterpret_cast<void*>(std::intptr_t(k + 1));
-        ctor->flags |= JSFunction::kTypedCtor;
+        ctor->flags |= JSFunction::kTypedCtor | JSFunction::kLateThis;
         ctor->setProto(vm, taCtor);
         vm.typedCtors[k] = toJSValue(ctor);
         retain(vm.typedCtors[k]);
@@ -1156,6 +1197,7 @@ void installTypedArrays(VM& vm)
     // DataView.
     JSObject* dvProto = vm.newObject(objectProto);
     JSFunction* dvCtor = constructor(vm, "DataView", dataViewCtor, 1, dvProto);
+    dvCtor->flags |= JSFunction::kLateThis;
     (void)dvCtor;
     getter(dvProto, "buffer", dataViewGetter, reinterpret_cast<void*>(0));
     getter(dvProto, "byteLength", dataViewGetter, reinterpret_cast<void*>(1));

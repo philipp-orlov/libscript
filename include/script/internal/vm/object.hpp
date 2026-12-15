@@ -527,6 +527,9 @@ struct JSFunction : JSObject
         /// A native that runs no script, throws no C++ exception, reads neither `VM::newTarget` nor `VM::nativeCallee` and
         /// answers no cell: compiled code calls it straight, without `scriptVmJitNative` around it.
         kLeaf = 32,
+        /// A native constructor that checks its arguments before it reads the `prototype` of a new target that is not
+        /// itself: `VM::construct` gives it no `this` then, and it makes one when it needs it (`bi::lateThis`).
+        kLateThis = 64,
     };
     /// A promise's resolve or reject function has the number of its pair in the bits from here (`PromiseData::pairsUsed`).
     static constexpr unsigned kPairShift = 8;

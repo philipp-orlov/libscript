@@ -886,11 +886,19 @@ NATIVE(promiseCtor)
     // `new Promise` itself passes no `this` (`callPrepare`, the interpreter's `new`): the promise inherits from
     // Promise.prototype. Otherwise it inherits what `this` was made to (a subclass's prototype).
     const bool plain = !isObject(self) && vm.newTarget.bits == vm.promiseCtor.bits;
-    if (vm.newTarget.isUndefined() || (!isObject(self) && !plain))
+    if (vm.newTarget.isUndefined())
         return typeError(vm, "Promise constructor cannot be invoked without 'new'");
     const JSValue executor = arg(args, argc, 0);
     if (!isFunction(executor))
         return typeError(vm, "Promise resolver " + describe(vm, executor) + " is not a function");
+    Handle late;
+    if (!isObject(self) && !plain) {
+        // Another new target (`VM::construct`, `kLateThis`): its `prototype` is read after the executor is checked.
+        late = Handle::adopt(lateThis(vm, static_cast<JSFunction*>(asObject(vm.promiseCtor))));
+        if (late.get().isException())
+            return JSValue::exception();
+        self = late.get();
+    }
     Handle made = Handle::adopt(newPromiseObject(vm, plain ? vm.protos.promise : asObject(self)->proto(vm)));
     const JSValue promise = made.get();
     Handle resolve, reject;
@@ -1611,6 +1619,7 @@ void installPromise(VM& vm)
     vm.setIntrinsic(&vm.protos.promise, proto);
     release(toJSValue(proto));
     JSFunction* ctor = constructor(vm, "Promise", promiseCtor, 1, proto);
+    ctor->flags |= JSFunction::kLateThis;
     vm.promiseCtor = toJSValue(ctor);
     retain(vm.promiseCtor);
     method(vm, proto, "then", promiseThen, 2);

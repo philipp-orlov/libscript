@@ -423,6 +423,11 @@ NATIVE(objectCtor)
 {
     UNUSED();
     const JSValue v = arg(args, argc, 0);
+    // A new target that is not Object itself (a class over it, `Reflect.construct`): the object made for it, whatever the argument.
+    if (isObject(self) && !vm.newTarget.isUndefined() && vm.newTarget.bits != toJSValue(vm.nativeCallee).bits) {
+        retain(self);
+        return self;
+    }
     if (v.isNullish()) {
         if (isObject(self) && !vm.newTarget.isUndefined()) {
             retain(self);
@@ -1753,6 +1758,14 @@ NATIVE(arrayJoin)
             return s;
         sepKeep = Handle::adopt(s);
         sepText = asString(s)->text();
+        if (isObject(sepArg) && typedArrayOf(self)) {
+            // The separator's `toString` ran code, which can resize a typed array's buffer: its elements are read now.
+            ArrayView now(vm, self);
+            if (!now.a)
+                return JSValue::exception();
+            view.holder = std::move(now.holder);
+            a = now.a;
+        }
     }
     retain(self);
     Handle keep = Handle::adopt(self);
@@ -2029,8 +2042,21 @@ NATIVE(arrayConcat)
                 n = n != n || n <= 0 ? 0 : std::min(std::trunc(n), 9007199254740991.0);
                 if (double(out->length) + n > 9007199254740991.0)
                     return typeError(vm, "Invalid array length");
-                if (double(out->length) + n > 4294967295.0)
+                if (double(out->length) + n > 4294967295.0) {
+                    // No array is this long. The language reads each element before it finds that out.
+                    for (double k = 0; k < n; ++k) {
+                        Key key = toPropertyKey(vm, JSValue::boxNumber(k));
+                        if (!key)
+                            return JSValue::exception();
+                        const bool has = hasProperty(vm, e, key);
+                        const JSValue v = has ? getProperty(vm, e, key) : JSValue::undefined();
+                        detail::decRef(key);
+                        if (v.isException() || (!has && !vm.exception.isUndefined()))
+                            return JSValue::exception();
+                        release(v);
+                    }
                     return vm.throwError(ErrorCode::RangeError, "Invalid array length");
+                }
                 if (double(out->length) + n > double(JSArray::kMaxDenseGap))
                     throw Error(ErrorCode::OutOfMemory, "arrays are dense; this length is too large");
                 const std::uint32_t at = out->length;
@@ -2220,6 +2246,28 @@ NATIVE(arraySortImpl)
     // Write back: sorted values, then undefined, then holes. Each slot gets the count the item carries. A comparator that
     // shortened the array does not shorten what is written: the array is as long as that again (and its buffer too).
     const std::uint64_t total = std::uint64_t(items.size()) + undefinedCount + holes;
+    if (holes && !vm.plainHoles(a)) {
+        // The comparison gave the array an index property with attributes of its own. Each place is set or deleted as
+        // the language does it: a hole that is now a property that cannot go is a TypeError.
+        bool ok = true;
+        for (std::uint64_t i = 0; i < total && ok; ++i) {
+            Key k = toPropertyKey(vm, JSValue::boxNumber(double(i)));
+            if (!k) {
+                ok = false;
+                break;
+            }
+            const std::uint64_t values = items.size() + undefinedCount;
+            ok = i < values ? setProperty(vm, self, k, i < items.size() ? items[std::size_t(i)] : JSValue::undefined(), true)
+                            : deleteProperty(vm, self, k, true);
+            detail::decRef(k);
+        }
+        for (JSValue v : items)
+            release(v);
+        if (!ok)
+            return JSValue::exception();
+        retain(self);
+        return self;
+    }
     if (a->length < total) {
         try {
             a->resize(vm, std::uint32_t(total));
@@ -2367,6 +2415,14 @@ NATIVE(arrayCopyWithinImpl)
             const JSValue v = a->at(std::uint32_t(from + i));
             retain(v);
             slice.push_back(v);
+        }
+        if (std::int64_t(a->length) < len) {
+            // A `valueOf` shortened the array. The length read first counts: the array grows again to the last element copied.
+            std::int64_t last = count;
+            while (last > 0 && slice[std::size_t(last - 1)].isHole())
+                --last;
+            if (to + last > std::int64_t(a->length))
+                a->resize(vm, std::uint32_t(to + last));
         }
         for (std::int64_t i = 0; i < count && to + i < std::int64_t(a->length); ++i) {
             const JSValue old = a->get(to + i);

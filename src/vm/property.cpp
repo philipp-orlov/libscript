@@ -429,15 +429,16 @@ bool setArrayLength(VM& vm, JSArray* a, JSValue value, bool strict)
 
 namespace {
 
-/// Whether an element an array does not have yet could be met by something on its prototype chain: a proxy, a setter or a
-/// read-only property. The usual chain, Array.prototype then Object.prototype, is taken to have no such element.
+/// Whether an element an array does not have yet could be met by something on its prototype chain: a proxy, a typed
+/// array, a setter or a read-only property. The usual chain, Array.prototype then Object.prototype, is taken to have no
+/// such element.
 bool chainIntercepts(VM& vm, JSObject* receiver, Key key)
 {
     JSObject* p = receiver->proto(vm);
     if (p && p == vm.protos.array && vm.plainHoleStores())
         return false;
     for (; p; p = p->proto(vm)) {
-        if (proxyOf(p) || p->findOwn(vm, key))
+        if (proxyOf(p) || p->cls() == ObjClass::TypedArray || p->findOwn(vm, key))
             return true;
     }
     return false;

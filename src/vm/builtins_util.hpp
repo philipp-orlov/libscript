@@ -256,6 +256,22 @@ JSValue sharedRegExpLiteral(VM& vm, JSValue pattern, JSValue flags);
 void installRegExp(VM& vm);
 void installArrayCallbacks(VM& vm);
 /// What the typed array methods share with the constructors and the array iterators.
+/// The `this` of a constructor that `VM::construct` gave none (`JSFunction::kLateThis`): a new object with the
+/// `prototype` of the new target, read now, or with that of `callee`, the constructor itself (`VM::nativeCallee` as the
+/// call began), when that is no object. An exception when the read throws.
+inline JSValue lateThis(VM& vm, JSFunction* callee)
+{
+    Handle proto = Handle::adopt(getProperty(vm, vm.newTarget, vm.atoms.prototype));
+    if (proto.get().isException())
+        return JSValue::exception();
+    if (!isObject(proto.get())) {
+        proto = Handle::adopt(getProperty(vm, toJSValue(callee), vm.atoms.prototype));
+        if (proto.get().isException())
+            return JSValue::exception();
+    }
+    return toJSValue(vm.newObject(isObject(proto.get()) ? asObject(proto.get()) : vm.protos.object));
+}
+
 JSTypedArray* typedArrayOf(JSValue v);
 bool typedArrayOutOfBounds(const JSTypedArray* t);
 JSTypedArray* newTypedArrayOf(VM& vm, ElemKind kind, std::uint32_t length);

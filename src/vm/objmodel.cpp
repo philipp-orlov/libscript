@@ -690,8 +690,12 @@ int objPreventExtensions(VM& vm, JSObject* o)
     if (proxyOf(o))
         return proxyPreventExtensions(vm, o);
     if (o->cls() == ObjClass::TypedArray) {
-        // A typed array whose length can change with its buffer cannot be made non-extensible.
-        if (static_cast<JSTypedArray*>(o)->tracking)
+        // A typed array whose length can change with its buffer cannot be made non-extensible: one that follows the
+        // buffer's size, or one on a resizable buffer that is not shared (it can shrink under the array).
+        auto* t = static_cast<JSTypedArray*>(o);
+        const Rare* r = isObject(t->buffer) ? asObject(t->buffer)->rare() : nullptr;
+        const auto* b = r ? static_cast<const BufferState*>(r->ext) : nullptr;
+        if (t->tracking || (b && b->resizable && !b->shared))
             return 0;
     }
     if (hasElems(o))

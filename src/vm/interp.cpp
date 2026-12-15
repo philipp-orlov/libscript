@@ -7240,6 +7240,15 @@ JSValue VM::construct(JSValue callee, const JSValue* args, std::uint32_t argc, J
     const bool canConstruct = (f->flags & JSFunction::kNative) ? (f->flags & JSFunction::kConstructor) != 0 : f->code->constructor;
     if (!canConstruct)
         return throwError(ErrorCode::TypeError, describe(*this, callee) + " is not a constructor");
+    if ((f->flags & JSFunction::kLateThis) && !target.isUndefined() && target.bits != callee.bits) {
+        Rare* r = f->rare();
+        const JSValue saved = newTarget;
+        newTarget = target;
+        nativeCallee = f;
+        const JSValue result = r->native(*this, JSValue::undefined(), args, argc, r->nativeData);
+        newTarget = saved;
+        return result;
+    }
     JSValue protoValue = getProperty(*this, target.isUndefined() ? callee : target, atoms.prototype);
     if (protoValue.isException())
         return protoValue;

@@ -56,6 +56,8 @@ JSTypedArray* validate(VM& vm, JSValue ta, JSValue indexValue, bool waitable, st
         typeError(vm, "Cannot perform Atomics operation on a detached ArrayBuffer");
         return nullptr;
     }
+    // The length is read before the index is converted: the conversion can run script that resizes the buffer.
+    const std::uint32_t length = t->length;
     double d = 0;
     if (!indexValue.isUndefined()) {
         if (!toNumber(vm, indexValue, &d))
@@ -66,7 +68,7 @@ JSTypedArray* validate(VM& vm, JSValue ta, JSValue indexValue, bool waitable, st
             return nullptr;
         }
     }
-    if (d >= double(t->length)) {
+    if (d >= double(length)) {
         vm.throwError(ErrorCode::RangeError, "Invalid atomic access index");
         return nullptr;
     }
@@ -259,6 +261,8 @@ NATIVE(atomicsRead)
     JSTypedArray* t = validate(vm, arg(args, argc, 0), arg(args, argc, 1), false, &index);
     if (!t)
         return JSValue::exception();
+    if (index >= t->length)  // (the conversion of the index shrank the buffer)
+        return typeError(vm, "Cannot perform Atomics operation on a detached or shrunk ArrayBuffer");
     if (sharedBytes(t))
         return valueOfBits(vm, t, atomicStep(t, index, -1));
     return typedGet(vm, t, index);
@@ -358,12 +362,15 @@ NATIVE(atomicsWait)
     UNUSED();
     const bool async = data != nullptr;
     std::uint32_t index;
+    // A buffer that is not shared is a TypeError before the index is converted.
+    if (const JSTypedArray* array = typedArrayOf(arg(args, argc, 0))) {
+        const BufferState* b = bufferStateOf(array);
+        if (!b || !b->shared)
+            return typeError(vm, "Atomics.wait cannot be called on a non-shared buffer");
+    }
     JSTypedArray* t = validate(vm, arg(args, argc, 0), arg(args, argc, 1), true, &index);
     if (!t)
         return JSValue::exception();
-    const BufferState* b = bufferStateOf(t);
-    if (!b || !b->shared)
-        return typeError(vm, "Atomics.wait cannot be called on a non-shared buffer");
     std::uint64_t expected;
     Handle converted;
     if (!toBits(vm, t, arg(args, argc, 2), &expected, &converted))

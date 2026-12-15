@@ -109,12 +109,159 @@ function parseTag(tag) {
     return out;
 }
 
+// The canonical form is that of UTS 35, Annex C (LocaleId Canonicalization). The aliases are CLDR's, from ICU.
+// (Array.prototype.sort, join and slice can be changed by the program.)
+
+/// Sort the array a in place: before(x, y) is true when x goes before y. Equal elements keep their order.
+function sortList(a, before = (x, y) => x < y) {
+    for (let i = 1; i < a.length; i++) {
+        const x = a[i];
+        let j = i;
+        for (; j > 0 && before(x, a[j - 1]); j--) a[j] = a[j - 1];
+        a[j] = x;
+    }
+    return a;
+}
+
+/// The subtags from index i to index end of parts, with '-' before each.
+function dashed(parts, i = 0, end = parts.length) {
+    let out = '';
+    for (; i < end; i++) out += '-' + parts[i];
+    return out;
+}
+
+/// Put the replacement of an alias into the language id p. The type is the language id that the alias replaces.
+function replaceFields(p, type, replacement) {
+    const r = {};
+    const parts = replacement.split('_');
+    if (parseLanguageId(parts, 0, r) !== parts.length) return false;
+    if (r.language !== 'und') p.language = r.language;
+    if (type.script !== undefined || p.script === undefined) p.script = r.script;
+    if (type.region !== undefined || p.region === undefined) p.region = r.region;
+    const variants = p.variants.filter(v => !type.variants.includes(v));
+    for (const v of r.variants) if (!variants.includes(v)) append(variants, v);
+    p.variants = sortList(variants);
+    return true;
+}
+
+let languageAliases = null;
+/// The language aliases of more than one subtag ("sgn-BR", "und-hepburn-heploc"), those of more subtags first.
+function complexLanguageAliases() {
+    if (languageAliases !== null) return languageAliases;
+    languageAliases = [];
+    const list = N.languageAliases();
+    for (let i = 0; i < list.length; i += 2) {
+        const type = {};
+        const parts = list[i].split('_');
+        // An alias of a tag that is not well-formed ("i-ami", "zh-min") applies to no tag.
+        if (parseLanguageId(parts, 0, type) !== parts.length) continue;
+        type.size = type.language === 'und' ? parts.length - 1 : parts.length;  // (und is no subtag of the type)
+        type.replacement = list[i + 1];
+        append(languageAliases, type);
+    }
+    return sortList(languageAliases, (x, y) => x.size > y.size);
+}
+
+/// Apply one alias to the language id p. False when no alias applies.
+function replaceAlias(p) {
+    for (const type of complexLanguageAliases()) {
+        if ((type.language === 'und' || type.language === p.language) && (type.script === undefined || type.script === p.script)
+            && (type.region === undefined || type.region === p.region) && type.variants.every(v => p.variants.includes(v))
+            && replaceFields(p, type, type.replacement))
+            return true;
+    }
+    const language = N.alias('language', p.language);
+    if (language !== undefined && replaceFields(p, { language: p.language, variants: [] }, language)) return true;
+    const script = p.script === undefined ? undefined : N.alias('script', p.script);
+    if (script !== undefined) {
+        p.script = script;
+        return true;
+    }
+    const region = p.region === undefined ? undefined : N.alias('territory', p.region);
+    if (region !== undefined) {
+        // Of more than one region, the likely region of the language is the one, or else the first.
+        const regions = region.split(' ');
+        const likely = regions.length > 1 ? languageIdOf(N.likely(p.script === undefined ? p.language : p.language + '-' + p.script, true)).region : undefined;
+        p.region = regions.includes(likely) ? likely : regions[0];
+        return true;
+    }
+    for (let i = 0; i < p.variants.length; i++) {
+        const variant = N.alias('variant', p.variants[i]);
+        if (variant === undefined) continue;
+        p.variants[i] = variant;
+        sortList(p.variants);
+        return true;
+    }
+    return false;
+}
+
+/// The canonical text of the language id p, whose subtags are in lower case.
+function canonicalLanguageId(p) {
+    if (p.script !== undefined) p.script = p.script[0].toUpperCase() + p.script.slice(1);
+    if (p.region !== undefined) p.region = p.region.toUpperCase();
+    sortList(p.variants);
+    while (replaceAlias(p));
+    return p.language + (p.script === undefined ? '' : '-' + p.script) + (p.region === undefined ? '' : '-' + p.region) + dashed(p.variants);
+}
+
+/// The canonical text of the subtags of an extension, from index i to index end of parts, with '-' before each.
+function canonicalExtension(singleton, parts, i, end) {
+    if (singleton !== 'u' && singleton !== 't') return dashed(parts, i, end);
+    let out = '';
+    if (singleton === 'u') {
+        const attributes = [];
+        for (; i < end && parts[i].length !== 2; i++) append(attributes, parts[i]);
+        out = dashed(sortList(attributes));
+    } else if (reLanguage.test(parts[i])) {
+        const p = {};
+        i = parseLanguageId(parts, i, p);
+        out = '-' + canonicalLanguageId(p).toLowerCase();
+    }
+    const keys = [];
+    const fields = [];
+    while (i < end) {
+        const key = parts[i++];
+        const start = i;
+        while (i < end && parts[i].length !== 2) i++;
+        if (keys.includes(key)) continue;  // (the first of two keywords with one key is the one)
+        append(keys, key);
+        let value = dashed(parts, start, i).slice(1);
+        if (value !== '') value = N.unicodeType(key, value);
+        if (singleton === 'u') {
+            if (key === 'rg' || key === 'sd') {
+                // A region in the place of a subdivision is the region's unknown subdivision.
+                const subdivision = N.alias('subdivision', value);
+                if (subdivision !== undefined) value = subdivision.split(' ')[0];
+                if (value.length === 2) value = value.toLowerCase() + 'zzzz';
+            }
+            if (value === 'true') value = '';
+        }
+        append(fields, value === '' ? key : key + '-' + value);
+    }
+    return out + dashed(sortList(fields));
+}
+
+/// The canonical form of a tag that parseTag accepts.
+function canonicalForm(tag) {
+    const parts = tag.toLowerCase().split('-');
+    const p = {};
+    let i = parseLanguageId(parts, 0, p);
+    const extensions = [];
+    while (i < parts.length && parts[i] !== 'x') {
+        const start = i++;
+        while (i < parts.length && parts[i].length !== 1) i++;
+        append(extensions, parts[start] + canonicalExtension(parts[start], parts, start + 1, i));
+    }
+    return canonicalLanguageId(p) + dashed(sortList(extensions)) + dashed(parts, i);
+}
+
 const canonicalCache = new Map();
 /// The canonical form of a tag, or a RangeError.
 function canonicalizeTag(tag) {
     let c = canonicalCache.get(tag);
     if (c !== undefined) return c;
-    if (parseTag(tag) === null || (c = N.canonicalize(tag)) === undefined) throw new RangeError('invalid language tag: ' + tag);
+    if (parseTag(tag) === null) throw new RangeError('invalid language tag: ' + tag);
+    c = canonicalForm(tag);
     if (canonicalCache.size > 1000) canonicalCache.clear();
     canonicalCache.set(tag, c);
     return c;

@@ -1631,6 +1631,31 @@ TEST(intlOnTheSystemsIcu)
              std::string("function NumberFormat() { [native code] }|false"));
 }
 
+TEST(intlCanonicalLanguageTags)
+{
+    if (run("typeof Intl") != "object")
+        return;
+    // The form of UTS 35: the case and the order of the subtags, then CLDR's aliases from ICU. An alias of a language can
+    // give a script or a region, a region that became many gives the likely one of the language, and an alias of more
+    // subtags goes first.
+    CHECK_EQ(run("Intl.getCanonicalLocales(['IW', 'cmn-hans-cn', 'sh', 'sh-Cyrl', 'ru-SU', 'hy-SU', 'de-DD', 'art-lojban', 'zh-hakka',"
+                 " 'sgn-GR', 'sl-rozaj-biske-1994', 'en-a-bb-x-CC']).join()"),
+             std::string("he,zh-Hans-CN,sr-Latn,sr-Cyrl,ru-RU,hy-AM,de-DE,jbo,hak,gss,sl-1994-biske-rozaj,en-a-bb-x-cc"));
+    // The extensions go in the order of their letters, and their keys in order. A -u- type has its canonical name, and
+    // \"true\" is left out; the -t- extension has its own language tag.
+    CHECK_EQ(run("Intl.getCanonicalLocales(['en-u-nu-latn-t-iw-m0-names-k0-qwertz', 'und-u-foo-attr-kb-yes-ka-yes', 'en-u-ca-islamicc-kn-true',"
+                 " 'da-u-ca-gregory-ca-buddhist', 'und-u-rg-no23', 'en-u-fw-yes']).join()"),
+             std::string("en-t-he-k0-qwertz-m0-prprname-u-nu-latn,und-u-attr-foo-ka-yes-kb,en-u-ca-islamic-civil-kn,da-u-ca-gregory,"
+                         "und-u-rg-no50,en-u-fw-yes"));
+    CHECK_EQ(run("const l = new Intl.Locale('und-Armn-SU', { language: 'ru' }); [l, new Intl.Locale('en', { region: '554' }),"
+                 " new Intl.Locale('cel-gaulish').language, new Intl.Locale('en-u-fw-yes').firstDayOfWeek].map(String).toString()"),
+             std::string("ru-Armn-AM,en-NZ,xtg,yes"));
+    // A program that changed the methods of Array.prototype changes nothing here.
+    CHECK_EQ(run("for (const m of ['sort', 'join', 'slice', 'push', 'indexOf']) Array.prototype[m] = () => { throw 1; };"
+                 "String(Intl.getCanonicalLocales('sl-rozaj-biske-u-nu-latn-ca-gregory')[0])"),
+             std::string("sl-biske-rozaj-u-ca-gregory-nu-latn"));
+}
+
 TEST(immutableArrayBuffer)
 {
     // The bytes move to a buffer that nothing changes: every store is refused, every read works.

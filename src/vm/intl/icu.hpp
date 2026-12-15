@@ -87,13 +87,13 @@ enum : int {
     X(std::int32_t, uloc_forLanguageTag, (const char*, char*, std::int32_t, std::int32_t*, UErrorCode*)) \
     X(void, uloc_setDefault, (const char*, UErrorCode*)) \
     X(std::int32_t, uloc_toLanguageTag, (const char*, char*, std::int32_t, UBool, UErrorCode*)) \
-    X(std::int32_t, uloc_canonicalize, (const char*, char*, std::int32_t, UErrorCode*)) \
     X(std::int32_t, uloc_addLikelySubtags, (const char*, char*, std::int32_t, UErrorCode*)) \
     X(std::int32_t, uloc_minimizeSubtags, (const char*, char*, std::int32_t, UErrorCode*)) \
     X(std::int32_t, uloc_countAvailable, ()) \
     X(const char*, uloc_getAvailable, (std::int32_t)) \
     X(int, uloc_getCharacterOrientation, (const char*, UErrorCode*)) \
     X(const char*, uloc_toLegacyType, (const char*, const char*)) \
+    X(const char*, uloc_toUnicodeLocaleType, (const char*, const char*)) \
     X(const char*, uenum_next, (UEnumeration*, std::int32_t*, UErrorCode*)) \
     X(const UChar*, uenum_unext, (UEnumeration*, std::int32_t*, UErrorCode*)) \
     X(void, uenum_close, (UEnumeration*)) \
@@ -220,6 +220,7 @@ enum : int {
     X(const UChar*, ures_getStringByKey, (const UResourceBundle*, const char*, std::int32_t*, UErrorCode*)) \
     X(const UChar*, ures_getStringByIndex, (const UResourceBundle*, std::int32_t, std::int32_t*, UErrorCode*)) \
     X(std::int32_t, ures_getSize, (const UResourceBundle*)) \
+    X(const char*, ures_getKey, (const UResourceBundle*)) \
     X(void, ures_close, (UResourceBundle*)) \
     X(const USet*, u_getBinaryPropertySet, (int, UErrorCode*)) \
     X(std::int32_t, uset_getItemCount, (const USet*)) \

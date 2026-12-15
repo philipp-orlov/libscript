@@ -5,8 +5,11 @@
 // ECMA-402 and calls these with tags and ICU skeletons. A formatter is a native object (a handle) that owns its ICU
 // object. "Fields" are a flat array [category, field, begin, end, ...] of the positions ICU reports in a result.
 //   available() -> whether ICU loaded; version()
-//   canonicalize(tag) -> the canonical tag or undefined; likely(tag, maximize) -> the tag with likely subtags added or
-//     removed; locales(collator) -> the tags ICU has data for
+//   alias(kind, code) -> what CLDR replaces a deprecated code of a kind ("language", "script", "territory", "variant",
+//     "subdivision") with, or undefined; languageAliases() -> [type, replacement, ...] of the language aliases with
+//     more than one subtag; unicodeType(key, type) -> the canonical type of a key of the -u- or -t- extension
+//   likely(tag, maximize) -> the tag with likely subtags added or removed; locales(collator) -> the tags ICU has
+//     data for
 //   keywordValues(key, tag, common) -> the values of "ca" or "co" in the locale's order (only the common ones); numberingSystem(tag) -> its default;
 //     hourCycle(tag) -> "h11".."h24"; weekInfo(tag) -> [firstDay, minimalDays, weekend days...]; rtl(tag) -> bool;
 //     regionZones(region) -> the zones of a region; supportedValues(key) -> every value ICU has for an Intl key
@@ -489,6 +492,19 @@ std::u16string pluralRange(const std::string& language, std::u16string_view firs
     return result;
 }
 
+/// A table of CLDR's aliases ("language", "script", "territory", "variant", "subdivision") in ICU's bundle "metadata",
+/// which the caller closes. Null with an error in st when the system's ICU does not have it.
+UResourceBundle* aliasTable(const std::string& kind, UErrorCode* st)
+{
+    UResourceBundle* data = ICU(ures_openDirect)(nullptr, "metadata", st);
+    UResourceBundle* all = ICU(ures_getByKey)(data, "alias", nullptr, st);
+    UResourceBundle* table = ICU(ures_getByKey)(all, kind.c_str(), nullptr, st);
+    for (UResourceBundle* r : {all, data})
+        if (r)
+            ICU(ures_close)(r);
+    return table;
+}
+
 struct Collator
 {
     UCollator* coll = nullptr;
@@ -665,20 +681,55 @@ Value intlNatives(script::Context& context)
         return ctx.str(api().version); }, 0);
 
     // ---- locales ----
-    def(context, n, "canonicalize", [](CallInfo& ci) -> Value {
+    def(context, n, "alias", [](CallInfo& ci) -> Value {
         script::Context& ctx = ci.context();
-        const std::string tag = argText(ci, 0);
-        std::int32_t parsed = 0;
-        UErrorCode st = U_ZERO_ERROR;
-        const std::string id = chars([&](char* b, std::int32_t cap, UErrorCode* s) {
-            return ICU(uloc_forLanguageTag)(tag.c_str(), b, cap, &parsed, s);
-        }, &st);
-        if (failed(st) || parsed != std::int32_t(tag.size()))
+        if (!ICU(ures_openDirect))
             return Value::undefined();
-        const std::string canon = chars([&](char* b, std::int32_t cap, UErrorCode* s) { return ICU(uloc_canonicalize)(id.c_str(), b, cap, s); });
-        const std::string out = languageTag(canon);
-        return out.empty() ? Value::undefined() : ctx.str(out);
-    }, 1);
+        UErrorCode st = U_ZERO_ERROR;
+        UResourceBundle* table = aliasTable(argText(ci, 0), &st);
+        UResourceBundle* entry = ICU(ures_getByKey)(table, argText(ci, 1).c_str(), nullptr, &st);
+        std::int32_t length = 0;
+        const UChar* to = ICU(ures_getStringByKey)(entry, "replacement", &length, &st);
+        const Value out = failed(st) ? Value::undefined() : str16(ctx, std::u16string_view(to, std::size_t(length)));
+        for (UResourceBundle* r : {entry, table})
+            if (r)
+                ICU(ures_close)(r);
+        return out;
+    }, 2);
+    def(context, n, "languageAliases", [](CallInfo& ci) -> Value {
+        script::Context& ctx = ci.context();
+        Value out = ctx.array();
+        if (!ICU(ures_openDirect) || !ICU(ures_getKey))
+            return out;
+        UErrorCode st = U_ZERO_ERROR;
+        UResourceBundle* table = aliasTable("language", &st);
+        const std::int32_t count = failed(st) ? 0 : ICU(ures_getSize)(table);
+        for (std::int32_t i = 0; i < count; ++i) {
+            st = U_ZERO_ERROR;
+            UResourceBundle* entry = ICU(ures_getByIndex)(table, i, nullptr, &st);
+            const char* key = failed(st) ? nullptr : ICU(ures_getKey)(entry);
+            if (key && std::strchr(key, '_')) {
+                std::int32_t length = 0;
+                const UChar* to = ICU(ures_getStringByKey)(entry, "replacement", &length, &st);
+                if (!failed(st)) {
+                    out.push(ctx.str(key));
+                    out.push(str16(ctx, std::u16string_view(to, std::size_t(length))));
+                }
+            }
+            if (entry)
+                ICU(ures_close)(entry);
+        }
+        if (table)
+            ICU(ures_close)(table);
+        return out;
+    }, 0);
+    def(context, n, "unicodeType", [](CallInfo& ci) -> Value {
+        script::Context& ctx = ci.context();
+        const std::string key = argText(ci, 0);
+        const std::string value = argText(ci, 1);  // (ICU returns this text for a type that it does not know)
+        const char* type = ICU(uloc_toUnicodeLocaleType)(key.c_str(), value.c_str());
+        return type ? ctx.str(type) : ci.arg(1);
+    }, 2);
     def(context, n, "likely", [](CallInfo& ci) -> Value {
         script::Context& ctx = ci.context();
         const std::string id = localeId(argText(ci, 0));

@@ -31,7 +31,7 @@ def parse_meta(src):
     if not m:
         return {}
     body, out, key = m.group(1), {}, None
-    lines = body.split('\n')
+    lines = re.split(r'\r\n|\r|\n', body)
     i = 0
     while i < len(lines):
         ln = lines[i]; i += 1
@@ -65,7 +65,9 @@ SHIM_LS = ('if (typeof print === "undefined") { var print = function(s) { consol
 
 def run_one(path, engine, tmpdir):
     rel = str(path.relative_to(T262))
-    src = path.read_text(encoding='utf-8', errors='surrogateescape')
+    # (No newline translation: some tests are about the CR and CR LF line terminators in their own text.)
+    with open(path, encoding='utf-8', errors='surrogateescape', newline='') as f:
+        src = f.read()
     meta = parse_meta(src)
     flags = set(meta.get('flags', []))
     neg = meta.get('negative')
@@ -92,7 +94,8 @@ def run_one(path, engine, tmpdir):
     # Keep relative imports working by writing next to the test.
     beside = os.environ.get('T262_NEXT') or (engine == 'libscript' and ('import(' in src or 'import.defer(' in src or 'import.source(' in src))
     tmp = (path.parent / ('__t262_' + path.stem + suffix)) if beside and not in_place else Path(tmpdir) / (rel.replace('/', '_') + suffix)
-    tmp.write_text(''.join(parts), encoding='utf-8', errors='surrogateescape')
+    with open(tmp, 'w', encoding='utf-8', errors='surrogateescape', newline='') as f:
+        f.write(''.join(parts))
     if engine == 'jsc':
         cmd = [JSC, '--useDollarVM=0'] + os.environ.get('T262_FLAGS', '').split() + (['-m'] if is_module else []) + [str(tmp)]
     elif in_place:

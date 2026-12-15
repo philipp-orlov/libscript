@@ -418,16 +418,19 @@ NATIVE(typedCtor)
     JSValue method = getProperty(vm, a0, vm.atoms.symIterator);
     if (method.isException())
         return method;
+    Handle methodKeep = Handle::adopt(method);
     const bool iterable = isFunction(method);
     const bool absent = method.isNullish();
-    release(method);
     if (!iterable && !absent)
         return typeError(vm, "the Symbol.iterator property of the source is not a function");
     if (iterable) {
-        if (!forEachIterated(vm, a0, [&](JSValue v) {
-                items.push_back(Handle::retained(v));
-                return Step::Continue;
-            }))
+        if (!forEachIterated(
+                vm, a0,
+                [&](JSValue v) {
+                    items.push_back(Handle::retained(v));
+                    return Step::Continue;
+                },
+                &method))
             return JSValue::exception();
     } else {
         JSValue len = getProperty(vm, a0, vm.atoms.length);
@@ -536,10 +539,15 @@ NATIVE(dataViewCtor)
             follows = true;
         length = double(b->size) - offset;
     } else {
+        // The conversion of the length can detach the buffer: the length is checked against the size read before it,
+        // and a detached buffer is a TypeError after that.
+        const double size = double(b->size);
         if (!toIndex(vm, args[2], "DataView length", &length))
             return JSValue::exception();
-        if (offset + length > double(b->size))
+        if (offset + length > size)
             return vm.throwError(ErrorCode::RangeError, "Invalid DataView length " + std::to_string(std::uint64_t(length)));
+        if (b->detached)
+            return typeError(vm, "the buffer has been detached");
     }
     Handle late;
     if (!isObject(self)) {

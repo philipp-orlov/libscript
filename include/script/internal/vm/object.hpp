@@ -347,6 +347,9 @@ bool proxySet(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver,
 /// 1 yes, 0 no, -1 an exception is pending.
 int proxyHas(VM& vm, JSObject* proxy, Key key);
 int proxyDelete(VM& vm, JSObject* proxy, Key key, bool strict);
+/// GetFunctionRealm of a new target whose `prototype` is no object, where it can fail: false with a TypeError pending when
+/// `fn` is a revoked proxy, or a bound function or a proxy of one.
+bool functionRealm(VM& vm, JSValue fn);
 
 /// A typed array: a window on an ArrayBuffer. `data` points into the buffer, which this holds a count of; the buffer
 /// does not move (the buffers of this core do not resize), so the pointer stays good.

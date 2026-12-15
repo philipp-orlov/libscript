@@ -581,10 +581,12 @@ JSValue builtinExec(VM& vm, JSValue re, JSValue input)
     if (text.get().isException())
         return JSValue::exception();
     StringView s = asString(text.get())->text();
-    const bool useIndex = (d->flags() & (regex::kGlobal | regex::kSticky)) != 0;
     double last = 0;
     if (!readLastIndex(vm, o, &last))
         return JSValue::exception();
+    // (The pattern and the flags as they are now: the conversion of `lastIndex` can call `compile`.)
+    d = dataOf(re);
+    const bool useIndex = (d->flags() & (regex::kGlobal | regex::kSticky)) != 0;
     if (!useIndex)
         last = 0;
     if (last > double(s.size())) {
@@ -633,10 +635,11 @@ int builtinTest(VM& vm, JSValue re, JSValue input)
     if (text.get().isException())
         return -1;
     StringView s = asString(text.get())->text();
-    const bool useIndex = (d->flags() & (regex::kGlobal | regex::kSticky)) != 0;
     double last = 0;
     if (!readLastIndex(vm, o, &last))
         return -1;
+    d = dataOf(re);  // (as in `builtinExec`)
+    const bool useIndex = (d->flags() & (regex::kGlobal | regex::kSticky)) != 0;
     if (!useIndex)
         last = 0;
     regex::Matcher& matcher = scratch();
@@ -667,6 +670,9 @@ String escapeSource(const String& source)
     for (std::size_t i = 0; i < source.size(); ++i) {
         const char16_t c = source[i];
         if (c == u'\\' && i + 1 < source.size()) {
+            const char16_t e = source[i + 1];
+            if (e == u'\n' || e == u'\r' || e == 0x2028 || e == 0x2029)
+                continue;  // a line terminator after a backslash: its escape below is the same character
             out.push_back(c);
             out.push_back(source[++i]);
             continue;
@@ -1014,6 +1020,12 @@ NATIVE(regexpCtor)
     if (called) {
         o = vm.newObject(vm.protos.regexp);
         keep = Handle::adopt(toJSValue(o));
+    } else if (!isObject(self)) {
+        // Another new target (`VM::construct`, `kLateThis`): its `prototype` is read after the source of the pattern is.
+        keep = Handle::adopt(lateThis(vm, static_cast<JSFunction*>(asObject(vm.regexpCtor))));
+        if (keep.get().isException())
+            return JSValue::exception();
+        o = asObject(keep.get());
     } else {
         o = asObject(self);
         keep = Handle::retained(self);
@@ -2227,6 +2239,7 @@ void installRegExp(VM& vm)
     vm.setIntrinsic(&vm.protos.regexp, proto);
     release(toJSValue(proto));
     JSFunction* ctor = constructor(vm, "RegExp", regexpCtor, 2, proto);
+    ctor->flags |= JSFunction::kLateThis;
     vm.regexpCtor = toJSValue(ctor);
     retain(vm.regexpCtor);
     JSFunction* exec = method(vm, proto, "exec", regexpExec, 1);

@@ -4404,6 +4404,9 @@ do_call: {
             const JSValue pv = *f->slotAt(2);
             Shape* root = vm.rootShapeFor(isObject(pv) ? asObject(pv) : vm.protos.object, 3);
             made = (f->flags & JSFunction::kNative) ? newNativeThis(vm, f, root) : vm.newObject(root, newSlotsOf(vm, f, root));
+        } else if (proxyOf(f)) {
+            // A proxy makes no object: its trap or its target does, and that reads the `prototype`.
+            made = nullptr;
         } else {
             JSValue protoValue = getProperty(vm, callee, vm.atoms.prototype);
             if (protoValue.isException())
@@ -7290,10 +7293,11 @@ JSValue VM::construct(JSValue callee, const JSValue* args, std::uint32_t argc, J
     const bool canConstruct = (f->flags & JSFunction::kNative) ? (f->flags & JSFunction::kConstructor) != 0 : f->code->constructor;
     if (!canConstruct)
         return throwError(ErrorCode::TypeError, describe(*this, callee) + " is not a constructor");
-    if ((f->flags & JSFunction::kLateThis) && !target.isUndefined() && target.bits != callee.bits) {
+    // (A proxy makes no object: its trap or its target does, and that reads the `prototype`.)
+    if (((f->flags & JSFunction::kLateThis) && !target.isUndefined() && target.bits != callee.bits) || proxyOf(f)) {
         Rare* r = f->rare();
         const JSValue saved = newTarget;
-        newTarget = target;
+        newTarget = target.isUndefined() ? callee : target;
         nativeCallee = f;
         const JSValue result = r->native(*this, JSValue::undefined(), args, argc, r->nativeData);
         newTarget = saved;
@@ -7303,6 +7307,10 @@ JSValue VM::construct(JSValue callee, const JSValue* args, std::uint32_t argc, J
     if (protoValue.isException())
         return protoValue;
     JSObject* proto = isObject(protoValue) ? asObject(protoValue) : protos.object;
+    if (!isObject(protoValue) && !target.isUndefined() && !functionRealm(*this, target)) {
+        release(protoValue);
+        return JSValue::exception();
+    }
     if (!isObject(protoValue) && (f->flags & JSFunction::kNative)) {
         // GetPrototypeFromConstructor: without a usable `prototype` on new.target the constructor's own is what the object gets.
         JSValue own = getProperty(*this, callee, atoms.prototype);

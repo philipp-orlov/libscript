@@ -852,6 +852,23 @@ int testIntegrity(VM& vm, JSObject* o, bool frozen)
 
 using namespace bi;
 
+bool functionRealm(VM& vm, JSValue fn)
+{
+    while (isObject(fn)) {
+        JSObject* o = asObject(fn);
+        if (ProxyState* ps = proxyOf(o)) {
+            if (!isObject(ps->handler))
+                return vm.throwError(ErrorCode::TypeError, "Cannot construct with a proxy that has been revoked as the new target"), false;
+            fn = ps->target;
+        } else if (Rare* r = o->rare(); r && isFunction(r->boundTarget)) {
+            fn = r->boundTarget;
+        } else {
+            break;
+        }
+    }
+    return true;
+}
+
 JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver)
 {
     ProxyState* ps = proxyOf(proxy);

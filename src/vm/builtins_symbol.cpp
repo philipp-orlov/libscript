@@ -96,16 +96,16 @@ int iterResultStep(VM& vm, JSValue res, JSValue* out)
     return 1;
 }
 
-bool getIterator(VM& vm, JSValue src, Handle* iterator, Handle* next)
+bool getIterator(VM& vm, JSValue src, Handle* iterator, Handle* next, const JSValue* given)
 {
     if (src.isNullish()) {
         vm.throwError(ErrorCode::TypeError, describe(vm, src) + " is not iterable");
         return false;
     }
-    JSValue method = getProperty(vm, src, vm.atoms.symIterator);
+    Handle methodKeep = given ? Handle::retained(*given) : Handle::adopt(getProperty(vm, src, vm.atoms.symIterator));
+    const JSValue method = methodKeep.get();
     if (method.isException())
         return false;
-    Handle methodKeep = Handle::adopt(method);
     if (!isFunction(method)) {
         vm.throwError(ErrorCode::TypeError, describe(vm, src) + " is not iterable");
         return false;

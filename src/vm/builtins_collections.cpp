@@ -767,12 +767,13 @@ NATIVE(setOperation)
             if (e.live)
                 r->set(e.key, JSValue::undefined());
     };
-    // Each element of this set as it is when its turn comes (`has` of the other set may change this one): `each` gets
-    // what the other set says of it, and returns false to stop. False from this with an exception pending.
-    const auto eachOwn = [&](auto&& each) {
+    // Each element of `from` (this set, or for the difference the copy of it) as it is when its turn comes (`has` of the
+    // other set may change this one): `each` gets what the other set says of it, and returns false to stop. False from
+    // this with an exception pending.
+    const auto eachOwn = [&](TableState* from, auto&& each) {
         std::uint64_t last = 0;
         std::uint32_t at = ~0u;
-        while (const Entry_* e = t->after(last, &at)) {
+        while (const Entry_* e = from->after(last, &at)) {
             last = e->seq;
             Handle key = Handle::retained(e->key);
             const int inOther = other.contains(vm, key.get());
@@ -806,7 +807,7 @@ NATIVE(setOperation)
         break;
     case kIntersection:
         if (smaller) {
-            ok = eachOwn([&](JSValue key, bool inOther) {
+            ok = eachOwn(t, [&](JSValue key, bool inOther) {
                 if (inOther)
                     r->set(key, JSValue::undefined());
                 return true;
@@ -822,7 +823,7 @@ NATIVE(setOperation)
     case kDifference:
         copyOwn();
         if (smaller) {
-            ok = eachOwn([&](JSValue key, bool inOther) {
+            ok = eachOwn(r, [&](JSValue key, bool inOther) {
                 if (inOther)
                     r->remove(key);
                 return true;
@@ -849,7 +850,7 @@ NATIVE(setOperation)
     case kIsSubsetOf:
         if (double(t->size()) > other.size)
             return JSValue::boolean(false);
-        ok = eachOwn([&](JSValue, bool inOther) { return answer = inOther; });
+        ok = eachOwn(t, [&](JSValue, bool inOther) { return answer = inOther; });
         break;
     case kIsSupersetOf:
         if (double(t->size()) < other.size)
@@ -858,7 +859,7 @@ NATIVE(setOperation)
         break;
     default:  // kIsDisjointFrom
         if (smaller)
-            ok = eachOwn([&](JSValue, bool inOther) { return answer = !inOther; });
+            ok = eachOwn(t, [&](JSValue, bool inOther) { return answer = !inOther; });
         else
             ok = other.openKeys(vm) && eachKey([&](JSValue key) { return answer = t->find(key) == nullptr; });
         break;

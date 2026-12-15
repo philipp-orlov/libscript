@@ -251,6 +251,44 @@ JSValue VM::evalSource(std::string_view source, std::string_view name)
     return call(keep.get(), toJSValue(global), nullptr, 0);
 }
 
+JSValue VM::functionFromSource(std::string_view text, std::string_view emptyBody)
+{
+    // The one statement of the program, when it is a function expression and nothing else.
+    const auto functionOf = [](ecmascript::Node& tree) -> ecmascript::Node* {
+        if (tree.list.size() != 1 || tree.list[0]->kind != ecmascript::NK::ExprStatement)
+            return nullptr;
+        ecmascript::Node* fn = tree.list[0]->a.get();
+        return fn && fn->kind == ecmascript::NK::FunctionExpr ? fn : nullptr;
+    };
+    CodeBlock* code = nullptr;
+    try {
+        if (!emptyBody.empty()) {
+            // The parameters with an empty body: when this is one function with nothing in it, the parameters end where
+            // the text says, and the parser comes to the body of `text` in the same state.
+            ecmascript::Parser parser(emptyBody, "<function>", /*typescript=*/false);
+            ecmascript::NodePtr tree = parser.parseProgram();
+            const ecmascript::Node* fn = functionOf(*tree);
+            if (!fn || !fn->d || !fn->d->list.empty())
+                return throwError(ErrorCode::SyntaxError, "the parameters of the function are not a parameter list");
+        }
+        ecmascript::Parser parser(text, "<function>", /*typescript=*/false);
+        ecmascript::NodePtr tree = parser.parseProgram();
+        ecmascript::Node* fn = functionOf(*tree);
+        if (!fn)
+            return throwError(ErrorCode::SyntaxError, "the body of the function is not a function body");
+        fn->namedExpr = false;  // no binding of `anonymous` inside
+        code = compileProgram(*this, *tree, "<function>", ownSource(text), /*lazy=*/true);
+    } catch (const Error& e) {
+        return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
+    } catch (const std::bad_alloc&) {
+        return throwError(ErrorCode::RangeError, "the source is too large to compile");  // (the pool of the parser is full)
+    }
+    JSFunction* main = newFunction(protos.function, code, nullptr, 0);
+    releaseCode(code);  // the function has its own count
+    Handle keep = Handle::adopt(toJSValue(main));
+    return call(keep.get(), toJSValue(global), nullptr, 0);
+}
+
 JSValue VM::evalIndirect(std::string_view source)
 {
     CodeBlock* code = nullptr;

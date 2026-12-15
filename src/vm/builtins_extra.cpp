@@ -503,9 +503,7 @@ NATIVE(functionKindCtor)
         body = String(asString(b)->text());
         release(b);
     }
-    const String head = fromUtf8(heads[reinterpret_cast<std::intptr_t>(data)]);
-    const String text = u"(" + head + u" anonymous(" + params + u"\n) {\n" + body + u"\n})";
-    return vm.evalSource(toUtf8(text), "<function>");
+    return functionFromParts(vm, self, fromUtf8(heads[reinterpret_cast<std::intptr_t>(data)]), params, body);
 }
 
 NATIVE(returnThis)
@@ -516,6 +514,23 @@ NATIVE(returnThis)
 }
 
 }  // namespace
+
+JSValue functionFromParts(VM& vm, JSValue self, const String& head, const String& params, const String& body)
+{
+    const String start = u"(" + head + u" anonymous(" + params + u"\n) {\n";
+    Handle made = Handle::adopt(
+        vm.functionFromSource(toUtf8(start + body + u"\n})"), params.empty() ? std::string() : toUtf8(start + u"})")));
+    if (made.get().isException() || isObject(self) || vm.newTarget.isUndefined())
+        return made.take();
+    Handle proto = Handle::adopt(getProperty(vm, vm.newTarget, vm.atoms.prototype));
+    if (proto.get().isException())
+        return JSValue::exception();
+    if (isObject(proto.get()))
+        asObject(made.get())->setProto(vm, asObject(proto.get()));
+    else if (!functionRealm(vm, vm.newTarget))
+        return JSValue::exception();
+    return made.take();
+}
 
 JSValue speciesConstructor(VM& vm, JSValue object, JSValue fallback)
 {
@@ -701,7 +716,7 @@ void installExtras(VM& vm)
             Key name = vm.internKey(std::string_view(kind.name));
             JSFunction* ctor = vm.newNativeFunction(vm.protos.function, functionKindCtor, reinterpret_cast<void*>(kind.code), name, 1);
             detail::decRef(name);
-            ctor->flags |= JSFunction::kConstructor;
+            ctor->flags |= JSFunction::kConstructor | JSFunction::kLateThis;
             ctor->materialize(vm);
             if (functionCtor && isObject(*functionCtor))
                 ctor->setProto(vm, asObject(*functionCtor));

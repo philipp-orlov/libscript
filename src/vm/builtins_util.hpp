@@ -167,7 +167,8 @@ int iteratorStep(VM& vm, JSValue iterator, JSValue next, JSValue* out);
 /// `iteratorStep` for the result object `res` that `next` gave (not owned): its `done` and `value`.
 int iterResultStep(VM& vm, JSValue res, JSValue* out);
 /// `src[Symbol.iterator]()` and its `next`, both owned; false with an exception pending when `src` is not iterable.
-bool getIterator(VM& vm, JSValue src, Handle* iterator, Handle* next);
+/// With `method` (a function the caller read from `src` already) the property is not read again.
+bool getIterator(VM& vm, JSValue src, Handle* iterator, Handle* next, const JSValue* method = nullptr);
 /// Run `fn(value)` over what `src` iterates (a value, owned by the caller of `fn` for the call): return true to go on,
 /// false to stop. False from this with an exception pending when iterating failed or `fn` raised it (`fn` returns
 /// `Stop`).
@@ -185,7 +186,7 @@ inline JSValue readHole(VM& vm, JSArray* a, std::uint32_t i)
     return vm.plainHoles(a) ? JSValue::undefined() : getIndex(vm, toJSValue(a), i);
 }
 template <class F>
-bool forEachIterated(VM& vm, JSValue src, F&& fn)
+bool forEachIterated(VM& vm, JSValue src, F&& fn, const JSValue* method = nullptr)
 {
     if (arrayIterationIntact(vm, src)) {
         Handle keep = Handle::retained(src);
@@ -204,7 +205,7 @@ bool forEachIterated(VM& vm, JSValue src, F&& fn)
         return true;
     }
     Handle iterator, next;
-    if (!getIterator(vm, src, &iterator, &next))
+    if (!getIterator(vm, src, &iterator, &next, method))
         return false;
     for (;;) {
         JSValue v;
@@ -265,6 +266,8 @@ inline JSValue lateThis(VM& vm, JSFunction* callee)
     if (proto.get().isException())
         return JSValue::exception();
     if (!isObject(proto.get())) {
+        if (!functionRealm(vm, vm.newTarget))
+            return JSValue::exception();
         proto = Handle::adopt(getProperty(vm, toJSValue(callee), vm.atoms.prototype));
         if (proto.get().isException())
             return JSValue::exception();
@@ -325,6 +328,10 @@ void recordRegExpOriginals(VM& vm);
 bool isRegExpValue(VM& vm, JSValue v, bool* ok);
 /// `SpeciesConstructor(object, fallback)`, owned; the exception sentinel on a failure.
 JSValue speciesConstructor(VM& vm, JSValue object, JSValue fallback);
+/// What `Function` or one of its kinds (`head`: `function`, `function*`, ...) makes of its parameters and its body, for
+/// the constructor called with `self`. Another new target (`JSFunction::kLateThis`) gives its `prototype`, read after the
+/// text is parsed. Owned, or the exception sentinel.
+JSValue functionFromParts(VM& vm, JSValue self, const String& head, const String& params, const String& body);
 /// If `pattern` is an object with a `Symbol.<which>` method, call it with (string, extra) and say so in `*handled`.
 JSValue callSymbolMethod(VM& vm, JSValue pattern, Key symbol, JSValue string, const JSValue* extra, std::uint32_t extraCount,
                          bool* handled);

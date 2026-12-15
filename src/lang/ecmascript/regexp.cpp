@@ -1880,7 +1880,11 @@ struct Run
                     return false;
             }
         }
-        pos = back ? from : from + size;
+        // In Unicode mode a surrogate pair is one character: no match ends between its halves.
+        const std::int32_t edge = back ? from : from + size;
+        if (foldMode && size && edge > 0 && edge < length && isHigh(s[edge - 1]) && isLow(s[edge]))
+            return false;
+        pos = edge;
         return true;
     }
 

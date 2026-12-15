@@ -972,12 +972,17 @@ NATIVE(iteratorFrom)
     Handle iterator, next;
     if (!iteratorFlattenable(vm, arg(args, argc, 0), true, &iterator, &next))
         return JSValue::exception();
-    // One that already inherits from Iterator.prototype is used as it is.
-    for (JSObject* p = asObject(iterator.get())->proto(vm); p; p = p->proto(vm))
-        if (p == vm.protos.iterator) {
+    // One that already inherits from Iterator.prototype is used as it is. (A proxy is asked for its prototype.)
+    for (Handle p = iterator;;) {
+        if (objGetPrototypeOf(vm, asObject(p.get()), &p) < 0)
+            return JSValue::exception();
+        if (!isObject(p.get()))
+            break;
+        if (asObject(p.get()) == vm.protos.iterator) {
             retain(iterator.get());
             return iterator.get();
         }
+    }
     auto h = std::make_unique<Helper>();
     h->kind = Kind::Wrap;
     h->iterator = iterator;

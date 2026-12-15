@@ -512,7 +512,8 @@ NATIVE(arrayFrom)
         out = Handle::adopt(viaCtor ? vm.construct(self, nullptr, 0) : toJSValue(vm.newArray(vm.protos.array)));
         if (out.get().isException())
             return out.get();
-        if (!forEachIterated(vm, items, put))
+        const JSValue m = method.get();
+        if (!forEachIterated(vm, items, put, &m))
             return JSValue::exception();
         if (!finishLength(vm, out.get(), index))
             return JSValue::exception();

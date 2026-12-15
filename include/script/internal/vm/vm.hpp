@@ -941,6 +941,10 @@ struct VM : EngineRuntime
     /// Compile `source` as a program and run it on the global object: `eval` and `new Function`. An owned result, or the
     /// exception sentinel (a syntax error is a pending SyntaxError).
     JSValue evalSource(std::string_view source, std::string_view name);
+    /// What `Function` and its kinds make: `text` is `(head anonymous(params\n) {\nbody\n})`, and `emptyBody` the same
+    /// text with no body, or empty when there are no parameters. The parameters must be a parameter list alone and the
+    /// body a function body alone, else a SyntaxError. The function has no binding of its name. Owned, or the exception.
+    JSValue functionFromSource(std::string_view text, std::string_view emptyBody);
     /// An indirect `eval`: eval code of the global scope (its lexical declarations are its own).
     JSValue evalIndirect(std::string_view source);
     /// A direct `eval` of `source` from the function running now, which sees that function's variables.

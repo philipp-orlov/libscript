@@ -1960,3 +1960,58 @@ TEST(viewsAndBuffersThatChangeLength)
              "r.join('|')"),
              std::string("0|0|0|0|RangeError|TypeError|0|RangeError|none|TypeError|TypeError|none|||true|object|TypeError|TypeError|0|false|true|0|TypeError|none"));
 }
+
+TEST(readsAndOrderThatTheStagingTestsLookAt)
+{
+    // Array.from reads Symbol.iterator one time, and join asks no proxy whether an index is there. The construction of
+    // a proxy reads the prototype one time. Function parses before it reads the prototype of another new target, takes
+    // that prototype, gives its function no binding of the name, and takes the parameters and the body each alone.
+    // RegExp reads the source of a pattern before the prototype of another new target; the source of a backslash
+    // before a line terminator is the escape; exec reads the pattern after it converts lastIndex; a back reference
+    // with the u flag does not end inside a surrogate pair. Object.freeze makes a typed array with elements non-
+    // extensible before it throws. DataView and Atomics.store throw a TypeError when the conversion of an argument
+    // detached the buffer. Set.prototype.difference asks about the elements the set had at the start. Iterator.from
+    // asks a proxy for its prototype.
+    script::Context::Options options;
+    options.runtimeCode = true;  // Function
+    js::Context ctx(options);
+    const auto run = [&](const char* source) { return ctx.eval(source, "<test>").toString(); };
+    CHECK_EQ(run(
+             "var r = [];"
+             "function name(f) { try { f(); return 'none'; } catch (e) { return e.name; } }"
+             "var log = [];"
+             "var logging = (t) => new Proxy(t, { get(t, k, rc) { log.push(typeof k === 'symbol' ? 'iterator' : k); return Reflect.get(t, k, rc); }, has(t, k) { log.push('has ' + k); return k in t; } });"
+             "Array.from(logging([3, 4]), (x) => x);"
+             "r.push(log.join()); log = [];"
+             "Array.prototype.join.call(logging([1, 2]));"
+             "r.push(log.join()); log = [];"
+             "var C = new Proxy(function () {}, { get(t, k, rc) { log.push(k); return Reflect.get(t, k, rc); } });"
+             "new C(); Reflect.construct(C, []);"
+             "r.push(log.join());"
+             "var seen = false, nt = Object.defineProperty(function () {}.bind(), 'prototype', { get() { seen = true; return null; } });"
+             "r.push(name(() => Reflect.construct(Function, ['@'], nt)), seen);"
+             "function NT() {} NT.prototype = { __proto__: Function.prototype, z: 1 };"
+             "r.push(Reflect.construct(Function, ['return 2'], NT).z, new Function('return typeof anonymous')(), Function('a', 'b', 'return a + b')(1, 2));"
+             "r.push(name(() => new Function('/*', '*/) {')), name(() => new Function('//', ') {')), name(() => new Function(') { var x = function (', '} ')));"
+             "r.push(name(() => new Function('x = function (', '}) {')), name(() => new Function('', '}), (function () {')), Function('a = function () { return 1 } //', 'return a()')());"
+             "var re = /a/;"
+             "r.push(Reflect.construct(RegExp, [re], Object.defineProperty(function () {}.bind(), 'prototype', { get() { re.compile('b'); return RegExp.prototype; } })).source);"
+             "r.push(RegExp('a' + String.fromCharCode(92, 10) + 'b').source.length, RegExp(String.fromCharCode(92, 0x2028)).source);"
+             "var rx = new RegExp('a', 'y'); rx.lastIndex = { valueOf() { rx.compile('b'); return 0; } };"
+             "r.push(rx[Symbol.match]('b') !== null);"
+             "var hi = String.fromCharCode(0xD834), lo = String.fromCharCode(0xDC00);"
+             "r.push(/foo(.+)bar\\1/u.exec('foo' + hi + 'bar' + hi + lo), /foo(.+)bar\\1/u.exec('foo' + hi + 'bar' + hi + 'A').index);"
+             "var ta = new Int32Array(1);"
+             "r.push(name(() => Object.freeze(ta)), Object.isExtensible(ta), Object.isFrozen(ta));"
+             "var ab = new ArrayBuffer(16), detach = { valueOf() { ab.transfer(); return 8; } };"
+             "r.push(name(() => new DataView(ab, 8, detach)));"
+             "var tb = new Int8Array(1);"
+             "r.push(name(() => Atomics.store(tb, 0, { valueOf() { tb.buffer.transfer(); return 0; } })));"
+             "var set = new Set([1, 2, 3]), asked = [];"
+             "r.push(set.difference({ size: 9, has(v) { asked.push(v); set.clear(); set.add(7); return true; }, keys() {} }).size, asked.join(''));"
+             "log = [];"
+             "Iterator.from(new Proxy({ next() {} }, { getPrototypeOf(t) { log.push('proto'); return Reflect.getPrototypeOf(t); } }));"
+             "r.push(log.join());"
+             "r.join('|')"),
+             std::string("iterator,length,0,length,1,length|length,0,1|prototype,prototype|SyntaxError|false|1|undefined|3|SyntaxError|SyntaxError|SyntaxError|SyntaxError|SyntaxError|1|a|4|\\u2028|true||0|TypeError|false|false|TypeError|TypeError|0|123|proto"));
+}

@@ -66,13 +66,14 @@ JSArray* thisArray(VM& vm, JSValue self)
 }
 
 /// The array a read-only method works on: the receiver itself, or, for an array-like (an object with a `length`, a
-/// string, a typed array), a copy of its elements that lives as long as this does.
+/// string, a typed array), a copy of its elements that lives as long as this does. With `holes` false the copy has what
+/// a read of each index gives and no hole (`join` does not ask whether an index is there).
 struct ArrayView
 {
     Handle holder;
     JSArray* a = nullptr;
 
-    ArrayView(VM& vm, JSValue self)
+    ArrayView(VM& vm, JSValue self, bool holes = true)
     {
         if (hasElems(self)) {
             a = static_cast<JSArray*>(asObject(self));
@@ -105,7 +106,7 @@ struct ArrayView
             Key k = toPropertyKey(vm, JSValue::boxNumber(double(i)));
             if (!k)
                 return;
-            const bool has = isString(self) || hasProperty(vm, self, k);
+            const bool has = !holes || isString(self) || hasProperty(vm, self, k);
             JSValue v = has ? getProperty(vm, self, k) : JSValue::hole();
             detail::decRef(k);
             if (v.isException())
@@ -977,8 +978,12 @@ NATIVE(objectFreeze)
     }
     JSObject* o = asObject(v);
     if (proxyOf(o) || o->cls() == ObjClass::TypedArray) {
-        if (o->cls() == ObjClass::TypedArray && static_cast<JSTypedArray*>(o)->length > 0 && !immutableView(o))
+        if (o->cls() == ObjClass::TypedArray && static_cast<JSTypedArray*>(o)->length > 0 && !immutableView(o)) {
+            // (It is not extensible after this, as the language does that step first.)
+            if (objPreventExtensions(vm, o) < 0)
+                return JSValue::exception();
             return typeError(vm, "Cannot freeze array buffer views with elements");
+        }
         const int status = setIntegrity(vm, o, true);
         if (status < 0)
             return JSValue::exception();
@@ -1763,7 +1768,7 @@ NATIVE(arrayUnshiftImpl)
 NATIVE(arrayJoin)
 {
     UNUSED();
-    ArrayView view(vm, self);
+    ArrayView view(vm, self, false);
     JSArray* a = view.a;
     if (!a)
         return JSValue::exception();
@@ -1782,7 +1787,7 @@ NATIVE(arrayJoin)
         sepText = asString(s)->text();
         if (isObject(sepArg) && typedArrayOf(self)) {
             // The separator's `toString` ran code, which can resize a typed array's buffer: its elements are read now.
-            ArrayView now(vm, self);
+            ArrayView now(vm, self, false);
             if (!now.a)
                 return JSValue::exception();
             view.holder = std::move(now.holder);
@@ -5787,7 +5792,7 @@ void VM::installBuiltins()
     {
         JSObject* fp = functionProto;
         Key key = internKey(std::string_view("Function"));
-        JSFunction* f = newNativeFunction(functionProto, [](VM& vm, JSValue, const JSValue* args, std::uint32_t argc, void*) -> JSValue {
+        JSFunction* f = newNativeFunction(functionProto, [](VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, void*) -> JSValue {
             if (!vm.ctx.options.runtimeCode)
                 return vm.throwError(ErrorCode::EvalError,
                                      "the Function constructor is disabled: the engine runs only the source its host gives it");
@@ -5809,10 +5814,9 @@ void VM::installBuiltins()
                 body = String(asString(b)->text());
                 release(b);
             }
-            const String text = u"(function anonymous(" + params + u"\n) {\n" + body + u"\n})";
-            return vm.evalSource(toUtf8(text), "<function>");
+            return functionFromParts(vm, self, u"function", params, body);
         }, nullptr, key, 1);
-        f->flags |= JSFunction::kConstructor;
+        f->flags |= JSFunction::kConstructor | JSFunction::kLateThis;
         f->materialize(*this);
         retain(toJSValue(fp));
         f->putOwn(*this, atoms.prototype, toJSValue(fp), 0);

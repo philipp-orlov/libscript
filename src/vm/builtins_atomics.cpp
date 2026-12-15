@@ -279,12 +279,12 @@ NATIVE(atomicsStore)
     Handle converted;
     if (!toBits(vm, t, arg(args, argc, 2), &bits, &converted))
         return JSValue::exception();
-    if (index < t->length) {
-        if (sharedBytes(t))
-            atomicStep(t, index, 5, bits);
-        else
-            storeBits(t, index, bits);
-    }
+    if (index >= t->length)  // (the conversion of the value detached or shrank the buffer)
+        return typeError(vm, "Cannot perform Atomics operation on a detached or shrunk ArrayBuffer");
+    if (sharedBytes(t))
+        atomicStep(t, index, 5, bits);
+    else
+        storeBits(t, index, bits);
     retain(converted.get());
     return converted.get();
 }

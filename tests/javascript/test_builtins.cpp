@@ -1479,3 +1479,24 @@ TEST(getOrInsertUsesTheTableItself)
              std::string("5,5,0,2"));
     CHECK_EQ(run("const p = Promise.resolve(1); Promise.try(() => p) === p"), std::string("true"));
 }
+
+TEST(iteratorChunksWindowsZipIncludesAndJoin)
+{
+#define G "function* g(n) { for (let i = 0; i < n; i++) yield i; } "
+    CHECK_EQ(run(G "JSON.stringify([[...g(5).chunks(2)], [...g(4).windows(3)], [...g(2).windows(3)], [...g(2).windows(3, 'allow-partial')]])"),
+             std::string("[[[0,1],[2,3],[4]],[[0,1,2],[1,2,3]],[],[[0,1]]]"));
+    CHECK_EQ(run(G "[g(5).includes(3), g(5).includes(0, 1), [NaN].values().includes(NaN), g(3).join('-'), [1, null, 2].values().join()].join(' ')"),
+             std::string("true false true 0-1-2 1,,2"));
+    CHECK_EQ(run(G "JSON.stringify([[...Iterator.zip([g(2), 'ab'[Symbol.iterator](), [7, 8, 9]])],"
+                     " [...Iterator.zip([g(1), [7, 8]], { mode: 'longest', padding: ['x'] })],"
+                     " [...Iterator.zipKeyed({ a: g(2), b: [5, 6] })]])"),
+             std::string("[[[0,\"a\",7],[1,\"b\",8]],[[0,7],[\"x\",8]],[{\"a\":0,\"b\":5},{\"a\":1,\"b\":6}]]"));
+    // A strict zip of iterators of different lengths is a TypeError, and the ones still open are closed.
+    CHECK_EQ(run("var closed = 0; const long = { __proto__: Iterator.prototype, next() { return { done: false, value: 1 }; }, return() { closed++; return {}; } };"
+                 "var threw = false; try { [...Iterator.zip([[1], long], { mode: 'strict' })]; } catch (e) { threw = e instanceof TypeError; } [threw, closed].join()"),
+             std::string("true,1"));
+    CHECK_EQ(run(G "var n = 0; for (const f of [() => g(1).chunks(0), () => g(1).windows(2 ** 32), () => g(1).take(2 ** 53), () => g(1).includes(0, -1)])"
+                     "  try { f(); } catch (e) { n += e instanceof RangeError; } n"),
+             std::string("4"));
+#undef G
+}

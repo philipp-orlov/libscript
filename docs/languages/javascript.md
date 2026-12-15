@@ -78,7 +78,7 @@ through `Symbol.iterator`, and any object that implements it participates.
 | typed arrays | all twelve kinds with `Float16Array`; every `%TypedArray%.prototype` method; `Uint8Array.fromBase64` `fromHex` and `toBase64` `toHex` |
 | `DataView`, `Atomics` | every getter and setter; `Atomics` for one thread, so nothing ever waits |
 | `Proxy`, `Reflect` | every trap with its invariants, `Proxy.revocable`; every `Reflect` method |
-| `Iterator` | `from` `concat`; prototype: `map` `filter` `take` `drop` `flatMap` `reduce` `toArray` `forEach` `some` `every` `find` |
+| `Iterator` | `from` `concat` `zip` `zipKeyed`; prototype: `map` `filter` `take` `drop` `flatMap` `reduce` `toArray` `forEach` `some` `every` `find` `includes` `join` `chunks` `windows` |
 | `console` | `log` `info` `debug` `trace` `warn` `error`, routed through the host print handler |
 | globals | `globalThis` `undefined` `NaN` `Infinity` `parseInt` `parseFloat` `isNaN` `isFinite` `structuredClone` `encodeURI` `encodeURIComponent` `decodeURI` `decodeURIComponent` `escape` `unescape`, and `eval` when the host allows it |
 

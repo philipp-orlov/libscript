@@ -125,6 +125,7 @@ struct Atoms
     Key symUnscopables = nullptr;
     Key symDispose = nullptr;
     Key symAsyncDispose = nullptr;
+    Key errorStack = nullptr;  ///< a private name: the stack trace an error was made with (`Error.prototype.stack` reads it)
 };
 
 /// The prototypes of what a primitive is read through. Null until something installs them; a property read on a

@@ -1430,6 +1430,49 @@ NATIVE(errorCaptureStackTrace)
     return JSValue::undefined();
 }
 
+/// `get Error.prototype.stack`: the stack trace of an error, and undefined for any other object.
+NATIVE(errorStackGet)
+{
+    UNUSED();
+    if (!isObject(self))
+        return typeError(vm, "Error.prototype.stack: this is not an object");
+    JSObject* o = asObject(self);
+    const JSValue* text = o->cls() == ObjClass::Error && !proxyOf(o) ? o->findOwn(vm, vm.atoms.errorStack) : nullptr;
+    if (!text)
+        return JSValue::undefined();
+    retain(*text);
+    return *text;
+}
+
+/// `set Error.prototype.stack`: a `stack` property of the object's own, never one of Error.prototype.
+NATIVE(errorStackSet)
+{
+    UNUSED();
+    const JSValue v = arg(args, argc, 0);
+    if (!isObject(self))
+        return typeError(vm, "Error.prototype.stack: this is not an object");
+    if (!isString(v))
+        return typeError(vm, "Error.prototype.stack: the value is not a string");
+    JSObject* o = asObject(self);
+    if (o == vm.errorProtos[std::size_t(ErrorCode::Exception)])
+        return typeError(vm, "Error.prototype.stack: Error.prototype has no stack to set");
+    Key key = vm.internKey(std::string_view("stack"));
+    PropDesc desc;
+    int done = objGetOwnProperty(vm, o, key, &desc);
+    if (done == 0) {
+        desc.value = Handle::retained(v);
+        desc.hasValue = desc.hasWritable = desc.hasEnumerable = desc.hasConfigurable = true;
+        desc.writable = desc.enumerable = desc.configurable = true;
+        done = objDefineOwnProperty(vm, o, key, desc);
+    } else if (done > 0) {
+        done = objSet(vm, o, key, v, self);
+    }
+    detail::decRef(key);
+    if (done < 0)
+        return JSValue::exception();
+    return done ? JSValue::undefined() : typeError(vm, "Error.prototype.stack: the property cannot be set");
+}
+
 NATIVE(aggregateErrorCtor)
 {
     UNUSED();
@@ -5504,9 +5547,8 @@ void VM::attachStack(JSObject* o)
     }
     const JSValue text = fromValue(*this, ctx.concat(asString(head), asString(stackSeenText)));
     release(head);
-    Key k = internKey(std::string_view("stack"));
-    o->putOwn(*this, k, text, attr::kWritable | attr::kConfigurable);
-    detail::decRef(k);
+    // (Under a private name: `Error.prototype.stack` is how it is read.)
+    o->putOwn(*this, atoms.errorStack, text, attr::kWritable | attr::kConfigurable);
 }
 
 std::size_t VM::stackTraceLimit()
@@ -5658,6 +5700,17 @@ void VM::installBuiltins()
     value(*this, errorProtoObject, "name", str(*this, "Error"));
     value(*this, errorProtoObject, "message", str(*this, ""));
     method(*this, errorProtoObject, "toString", errorToString, 0);
+    {
+        Key key = internKey(std::string_view("stack"));
+        Key getName = internKey(std::string_view("get stack"));
+        Key setName = internKey(std::string_view("set stack"));
+        Handle getter = Handle::adopt(toJSValue(newNativeFunction(protos.function, errorStackGet, nullptr, getName, 0)));
+        Handle setter = Handle::adopt(toJSValue(newNativeFunction(protos.function, errorStackSet, nullptr, setName, 1)));
+        defineAccessor(*this, errorProtoObject, key, getter.get(), setter.get(), attr::kConfigurable);
+        detail::decRef(key);
+        detail::decRef(getName);
+        detail::decRef(setName);
+    }
     {
         JSFunction* base = constructor(*this, "Error", errorCtor, 1, errorProtoObject);
         method(*this, base, "captureStackTrace", errorCaptureStackTrace, 2);

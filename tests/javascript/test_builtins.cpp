@@ -1541,3 +1541,19 @@ TEST(jsonSourceTextAndRawJson)
                  "try { JSON.parse('[\"first\", null]', function (k, v) { if (v === 'first') this[1] = bad; return v; }); } catch (e) { threw = e instanceof RangeError; } threw"),
              std::string("true"));
 }
+
+TEST(errorStackIsAnAccessorOfErrorPrototype)
+{
+    CHECK_EQ(run("function f() { return new RangeError('x'); } const e = f(); const d = Object.getOwnPropertyDescriptor(Error.prototype, 'stack');"
+                 "[e.stack.split('\\n')[0], /at f /.test(e.stack), Object.hasOwn(e, 'stack'), Reflect.ownKeys(e).join(), typeof d.get, typeof d.set, d.enumerable, d.configurable,"
+                 " d.get.call({}), d.get.call({ __proto__: e }), typeof d.get.call(Reflect.construct(Error, [], Object))].join(' ')"),
+             std::string("RangeError: x true false message function function false true   string"));
+    // Assignment makes a property of the error's own; Error.prototype itself takes none, and a value must be a string.
+    CHECK_EQ(run("const e = new Error('x'); e.stack = 'mine'; const d = Object.getOwnPropertyDescriptor(e, 'stack'); var n = 0;"
+                 "for (const f of [() => { Error.prototype.stack = ''; }, () => { new Error().stack = 1; }, () => { Object.freeze(new Error()).stack = ''; }])"
+                 "  try { f(); } catch (t) { n += t instanceof TypeError; }"
+                 "[d.value, d.writable, d.enumerable, d.configurable, n].join(' ')"),
+             std::string("mine true true true 3"));
+    CHECK_EQ(run("const o = {}; Error.captureStackTrace(o); try { null.x; } catch (t) { var thrown = t; } [typeof o.stack, Object.hasOwn(o, 'stack'), typeof thrown.stack].join(' ')"),
+             std::string("string true string"));
+}

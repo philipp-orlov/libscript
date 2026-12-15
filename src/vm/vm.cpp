@@ -186,6 +186,11 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
                 return static_cast<Key>(newSymbol(StringView(text), true).asCell());
             }();
     }
+    {
+        const JSValue name = newSymbol(StringView(u"stack"), true);
+        static_cast<ecmascript::SymbolCell*>(name.asCell())->isPrivate = true;
+        atoms.errorStack = static_cast<Key>(name.asCell());
+    }
     callHook = [](VM& vm, JSValue callee, JSValue thisValue, const JSValue* args, std::uint32_t argc, void*) {
         return vm.call(callee, thisValue, args, argc);
     };

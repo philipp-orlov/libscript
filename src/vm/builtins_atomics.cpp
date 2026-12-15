@@ -102,10 +102,9 @@ bool toBits(VM& vm, const JSTypedArray* t, JSValue v, std::uint64_t* bits, Handl
     d = (d != d || std::isinf(d)) ? 0 : std::trunc(d);
     if (d == 0)
         d = 0;  // not -0
-    double m = std::fmod(d, 18446744073709551616.0);
-    if (m < 0)
-        m += 18446744073709551616.0;
-    *bits = std::uint64_t(m);
+    // Modulo 2**64. (A negative one is negated as an integer: adding 2**64 to it as a double rounds a small one to 2**64.)
+    const double m = std::fmod(d, 18446744073709551616.0);
+    *bits = m < 0 ? std::uint64_t(0) - std::uint64_t(-m) : std::uint64_t(m);
     *converted = Handle::adopt(JSValue::boxNumber(d));
     return true;
 }

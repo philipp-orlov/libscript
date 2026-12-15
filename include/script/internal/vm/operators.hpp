@@ -88,6 +88,8 @@ JSValue arithmetic(VM& vm, Op op, JSValue a, JSValue b);
 int relational(VM& vm, Op op, JSValue a, JSValue b);
 /// `a instanceof b`: 0 or 1, or -1 with an exception pending.
 int instanceOf(VM& vm, JSValue a, JSValue b);
+/// OrdinaryHasInstance(b, a): what `a instanceof b` is without a `Symbol.hasInstance` of the program's; -1 with an exception.
+int ordinaryHasInstance(VM& vm, JSValue b, JSValue a);
 /// `a in b`.
 int inOperator(VM& vm, JSValue a, JSValue b);
 /// Whether the object of a `with` statement binds `name` (HasBinding of an object environment record): 1, 0, or -1 with

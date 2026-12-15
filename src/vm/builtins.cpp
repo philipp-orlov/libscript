@@ -1318,6 +1318,14 @@ NATIVE(functionRestricted)
     return typeError(vm, "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them");
 }
 
+/// `Function.prototype[Symbol.hasInstance](value)`: what `value instanceof this` is by the prototype chain.
+NATIVE(functionHasInstance)
+{
+    UNUSED();
+    const int r = ordinaryHasInstance(vm, self, arg(args, argc, 0));
+    return r < 0 ? JSValue::exception() : JSValue::boolean(r == 1);
+}
+
 NATIVE(functionBind)
 {
     UNUSED();
@@ -5614,6 +5622,15 @@ void VM::installBuiltins()
     method(*this, functionProto, "apply", functionApply, 2);
     method(*this, functionProto, "toString", functionToString, 0);
     method(*this, functionProto, "bind", functionBind, 1);
+    {
+        // Not writable and not configurable: `instanceof` still takes the short way (`hasInstanceSeen`) until the
+        // program gives some object a `Symbol.hasInstance` of its own, which this one does the same as.
+        Key fnName = internKey(std::string_view("[Symbol.hasInstance]"));
+        JSFunction* f = newNativeFunction(functionProto, functionHasInstance, nullptr, fnName, 1);
+        detail::decRef(fnName);
+        functionProto->putOwn(*this, atoms.symHasInstance, toJSValue(f), 0);
+        hasInstanceSeen = false;
+    }
     {
         Key fnName = internKey(std::string_view(""));
         JSFunction* restricted = newNativeFunction(protos.function, functionRestricted, nullptr, fnName, 0);

@@ -1557,3 +1557,15 @@ TEST(errorStackIsAnAccessorOfErrorPrototype)
     CHECK_EQ(run("const o = {}; Error.captureStackTrace(o); try { null.x; } catch (t) { var thrown = t; } [typeof o.stack, Object.hasOwn(o, 'stack'), typeof thrown.stack].join(' ')"),
              std::string("string true string"));
 }
+
+TEST(atomicsNegativeOperandsAndFunctionHasInstance)
+{
+    // A negative operand is taken modulo 2**64. (It was -1 on arm64, whatever the number.)
+    CHECK_EQ(run("const v = new Int32Array(new SharedArrayBuffer(16)); v[0] = 10; Atomics.add(v, 0, -5); Atomics.sub(v, 1, -7); Atomics.store(v, 2, -3);"
+                 "const u = new Uint8Array(4); Atomics.add(u, 0, -1); [v[0], v[1], v[2], u[0], Atomics.exchange(v, 2, -(2 ** 40) - 9), v[2]].join()"),
+             std::string("5,7,-3,255,-3,-9"));
+    CHECK_EQ(run("function F() {} const o = new F(); const h = Function.prototype[Symbol.hasInstance]; const d = Object.getOwnPropertyDescriptor(Function.prototype, Symbol.hasInstance);"
+                 "class E { static [Symbol.hasInstance](v) { return v === 1; } }"
+                 "[h.call(F, o), h.call({}, o), h.call(F.bind(null), o), F[Symbol.hasInstance](1), h.name, h.length, d.writable, d.configurable, 1 instanceof E, o instanceof F].join()"),
+             std::string("true,false,true,false,[Symbol.hasInstance],1,false,false,true,true"));
+}

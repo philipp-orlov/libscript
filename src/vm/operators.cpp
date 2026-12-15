@@ -1129,7 +1129,7 @@ static bool chainHasProxy(VM& vm, JSObject* o)
 }
 
 /// OrdinaryHasInstance(b, a).
-static int ordinaryHasInstance(VM& vm, JSValue b, JSValue a)
+int ordinaryHasInstance(VM& vm, JSValue b, JSValue a)
 {
     if (!isFunction(b))
         return 0;

@@ -301,6 +301,7 @@ void capturedWalk(const Node& n, NameViews& out, bool nested, bool arrowChain, C
     if (n.kind == NK::Call && n.a && n.a->kind == NK::Identifier && n.a->text == u"eval") {
         out.push_back(u"%all");
         out.push_back(u"%newtarget");
+        out.push_back(u"%callee");  // (for a `super()` in the eval code of a derived constructor)
     }
     // `super()` in an arrow function needs the constructor around it and its new.target.
     if (n.kind == NK::Call && n.a && n.a->kind == NK::SuperExpr && nested && arrowChain) {
@@ -1025,11 +1026,12 @@ public:
     void resume(const Node& n, CodeBlock* stub);
 
     CodeBlock* program(const Node& program);
-    CodeBlock* evalProgram(const Node& program, const std::vector<String>& names, bool strict, bool home,
+    CodeBlock* evalProgram(const Node& program, const std::vector<String>& names, bool strict, std::uint8_t home,
                            const std::vector<std::uint16_t>& depths, const std::vector<String>& params,
                            const std::vector<std::uint8_t>& flags)
     {
-        evalHome_ = home;
+        evalHome_ = (home & 1) != 0;
+        evalDerived_ = (home & 2) != 0;
         evalFlags_ = &flags;
         for (std::size_t i = 0; i < flags.size(); ++i)
             if (flags[i] & EvalVar::kOuter)
@@ -1953,6 +1955,7 @@ private:
 
     std::vector<String> pendingLabels_;
     bool evalHome_ = false;  ///< compiling eval code that was called from inside a method
+    bool evalDerived_ = false;  ///< ... from inside a derived constructor, or an arrow function of one
     /// The `const` names of the program's top level: properties of the global object here (writable, so that a later
     /// program of the same context, a REPL line say, may declare the name again), and an assignment to one anywhere in this
     /// program is the TypeError of a constant.
@@ -2029,6 +2032,8 @@ private:
         const Fn* f = fn_;
         while (f->isArrow && f->parent)
             f = f->parent;
+        if (f->evalOuter)
+            return evalDerived_;
         return !f->isArrow && !f->isProgram && (f->block->flags & CodeBlock::kDerived);
     }
     void checkThisBound(const Node& at)
@@ -3747,6 +3752,18 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
         // The name an anonymous function or class of the right side takes: none from a target in parentheses.
         static const String kNone;
         const String& given = target.parenthesized ? kNone : target.text;
+        if (paramTdz_.fn == fn_) {
+            // A parameter that has no value yet: the read of a compound assignment fails, and so does the store of a plain one.
+            const auto it = paramTdz_.index.find(target.text);
+            if (it != paramTdz_.index.end() && it->second >= paramTdz_.current) {
+                const std::uint16_t v = n.op == Tok::Assign ? exprNamed(*n.b, -1, given) : temp();
+                emit(Op::ThrowError, std::uint32_t(ErrorCode::ReferenceError),
+                     constant(fromValue(vm_, ctx_.str(StringView(u"Cannot access '" + target.text + u"' before initialization")))));
+                if (n.op != Tok::Assign)
+                    emit(Op::LoadUndef, v);
+                return finish(v);
+            }
+        }
         if (n.op == Tok::Assign) {
             Ref r = resolve(target.text);
             if (r.kind == Ref::Local && !r.binding->boxed && !r.checked && !r.isConst && !r.isFnName && !viaWith(target.text) &&
@@ -4229,6 +4246,8 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
     if (superCall && (isNew || (fn_->isArrow ? resolve(String(u"%callee")).kind == Ref::Global
                                               : !((fn_->block->flags & CodeBlock::kClassConstructor) && (fn_->block->flags & CodeBlock::kDerived)))))
         syntaxError(n, "'super' keyword unexpected here");
+    if (superCall && fn_->isArrow && !thisBindsLate())
+        syntaxError(n, "'super' keyword unexpected here");  // (eval code of a function that is no derived constructor)
     if (!isNew && callee.kind == NK::Member && callee.a->kind == NK::SuperExpr) {
         const std::uint16_t at = fn_->top;
         const std::uint16_t self = thisRegister();
@@ -4655,7 +4674,11 @@ void Compiler::statement(const Node& n)
     }
     switch (n.kind) {
         case NK::Empty: break;
-        case NK::FunctionDecl: annexBCopy(n); break;
+        case NK::FunctionDecl:
+            if (fn_->strict && n.prefix)  // (it had a label)
+                syntaxError(n, "In strict mode code, functions can only be declared at top level or inside a block");
+            annexBCopy(n);
+            break;
         case NK::ExprStatement:
             if (valued()) {
                 expr(*n.a, fn_->resultReg);
@@ -5443,8 +5466,6 @@ void Compiler::labeled(const Node& n)
     const Node& body = *n.d;
     if (fn_->strict && isStrictReserved(n.text))
         syntaxError(n, "Unexpected strict mode reserved word");
-    if (fn_->strict && body.kind == NK::FunctionDecl)
-        syntaxError(n, "In strict mode code, functions can only be declared at top level or inside a block");
     pendingLabels_.push_back(n.text);
     const bool isLoop = body.kind == NK::For || body.kind == NK::ForIn || body.kind == NK::ForOf || body.kind == NK::While ||
                         body.kind == NK::DoWhile;
@@ -5623,6 +5644,8 @@ void Compiler::tryStatement(const Node& n)
         const std::uint32_t catchStart = pc();
         closeTry(done, tryEnd, catchStart, catchReg, true);
         // The catch clause: its parameter, then its body.
+        if (valued())
+            emit(Op::LoadUndef, fn_->resultReg);  // (the value is that of the catch clause, not what the block had so far)
         if (n.b && n.c) {
             // A name of the parameter cannot be declared again by a let, const, class or function of the block.
             std::vector<String> params, declared;
@@ -6375,7 +6398,8 @@ void Compiler::emitEvalScope()
         while (holder && holder->isArrow)
             holder = holder->parent;
         // In eval code, whatever its caller allowed.
-        fn_->block->evalHome.push_back(holder && (holder->isMethodFn || (holder->evalOuter && evalHome_)) ? 1 : 0);
+        fn_->block->evalHome.push_back(std::uint8_t((holder && (holder->isMethodFn || (holder->evalOuter && evalHome_)) ? 1 : 0) |
+                                                    (thisBindsLate() ? 2 : 0)));
     }
     emit(Op::SetEvalScope, std::uint16_t(fn_->block->evalScopes.size() - 1));
 }
@@ -6607,7 +6631,7 @@ CodeBlock* Compiler::programOnce(const Node& program)
 }  // namespace
 
 CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
-                       const std::vector<String>& names, bool strict, bool home, const std::vector<std::uint16_t>& depths,
+                       const std::vector<String>& names, bool strict, std::uint8_t home, const std::vector<std::uint16_t>& depths,
                        const std::vector<String>& params, const std::vector<std::uint8_t>& flags)
 {
     Compiler compiler(vm, file, std::move(source));

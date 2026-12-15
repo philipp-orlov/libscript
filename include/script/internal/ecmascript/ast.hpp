@@ -186,7 +186,7 @@ struct Node final
     /// `__proto__: value` in an object literal, which sets the prototype rather than making a property.
     bool setsProto : 1;
     bool isStatic : 1;
-    bool prefix : 1;
+    bool prefix : 1;      ///< (FunctionDecl: a label was before it)
     bool bindMethod : 1;  ///< a Member: reading a method makes a bound method, as Python says
     bool optional : 1;  ///< `?.` member access or call, or `x?:` on a binding
     bool namedExpr : 1; ///< FunctionExpr written `function name() {}`: the name binds inside

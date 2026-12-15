@@ -1207,6 +1207,11 @@ NodePtr Parser::statement()
             labels_.push_back(n->text);
             n->d = bodyStatement(true, !noLabelFn);
             labels_.pop_back();
+            if (n->d && n->d->kind == NK::FunctionDecl) {
+                // A label does nothing to a function declaration, which is hoisted as one without it.
+                n->d->prefix = true;
+                return std::move(n->d);
+            }
             return n;
         }
     }
@@ -1354,6 +1359,8 @@ NodePtr Parser::forStatement()
             fail("a 'using' declaration cannot be the head of a for-in loop");
         if (at(Tok::In) || at(Tok::Of)) {
             const bool isOf = at(Tok::Of);
+            if (forAwait && !isOf)
+                fail("'for await' needs 'of'");
             advance();
             NodePtr n = makeNode(isOf ? NK::ForOf : NK::ForIn, line);
             n->isAsync = forAwait;
@@ -1374,6 +1381,8 @@ NodePtr Parser::forStatement()
         if (annotation)
             first->type = std::move(annotation);
         init->list.push_back(std::move(first));
+        if (forAwait && at(Tok::In))
+            fail("'for await' needs 'of'");
         if (kind == VarKind::Var && at(Tok::In) && init->list[0]->a->kind == NK::Identifier && init->list[0]->b) {
             // Annex B: `for (var a = 1 in o)`, in sloppy code. Read as `{ var a = 1; for (var a in o) ...; }`; the mark
             // on the declaration is for the compiler, which knows strict code and refuses it there.
@@ -1404,6 +1413,8 @@ NodePtr Parser::forStatement()
         noIn_ = false;
         if (at(Tok::In) || at(Tok::Of)) {
             const bool isOf = at(Tok::Of);
+            if (forAwait && !isOf)
+                fail("'for await' needs 'of'");
             if (isOf && !forAwait && asyncHead && head->kind == NK::Identifier)
                 fail("'for (async of' is not a loop head");
             advance();
@@ -1420,6 +1431,8 @@ NodePtr Parser::forStatement()
         init->a = std::move(head);
     }
 
+    if (forAwait)
+        fail("'for await' needs 'of'");
     NodePtr n = makeNode(NK::For, line);
     n->varKind = kind;
     n->a = std::move(init);
@@ -2080,6 +2093,8 @@ void Parser::checkReference()
         fail("'yield' is not a name in a generator");
     if (at(Tok::Await) && (inAsync_ || inStaticBlock_))
         fail("'await' is not a name here");
+    if (at(Tok::Await) && !cur_.escapedKeyword)
+        noteModuleError("'await' is not a name in a module");
 }
 
 void Parser::checkTarget(const Node& target)
@@ -2369,6 +2384,8 @@ NodePtr Parser::assignment()
             const FunctionKind kind(*this, false, true);
             params = parameterList();
         } else {
+            if (at(Tok::Await))
+                fail("'await' is not a name here");
             NodePtr param = makeNode(NK::Identifier, cur_.line);
             param->text = std::move(cur_.text);
             advance();
@@ -2908,6 +2925,8 @@ NodePtr Parser::functionExpression(bool isDeclaration)
             checkReference();  // the name is one of the scope around the function
         else if (cur_.escapedKeyword || (at(Tok::Yield) && n->isGenerator) || (at(Tok::Await) && n->isAsync))
             fail("a function expression cannot have this name");
+        else if (at(Tok::Export) || (at(Tok::Identifier) && cur_.text == u"import"))
+            fail("'" + toUtf8(cur_.text) + "' is a keyword, not a name");
         n->text = cur_.text;
         n->namedExpr = !isDeclaration;
         advance();
@@ -3400,6 +3419,9 @@ NodePtr Parser::primary()
                     fail("'new' cannot take an import()");
             }
             n->a = callOrMember(primary(), false);
+            for (const Node* p = n->a.get(); p && !p->parenthesized && (p->kind == NK::Member || p->kind == NK::Call); p = p->a.get())
+                if (p->optional)
+                    fail("'new' cannot take an optional chain");
             n->col = calleeColumn(*n->a);  // `new X()` is reported where X is named
             if (at(Tok::Lt) && looksLikeTypeArguments())
                 n->setTypeParams(typeArguments());

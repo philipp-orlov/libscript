@@ -291,7 +291,7 @@ JSValue VM::evalDirect(JSValue sourceValue)
         ecmascript::Parser parser(text, "<eval>", /*typescript=*/false);
         ecmascript::NodePtr tree = parser.parseProgram();
         code = compileEval(*this, *tree, "<eval>", ownSource(text), names,
-                           (caller->flags & CodeBlock::kStrict) != 0, evalIndex < caller->evalHome.size() && caller->evalHome[evalIndex],
+                           (caller->flags & CodeBlock::kStrict) != 0, evalIndex < caller->evalHome.size() ? caller->evalHome[evalIndex] : std::uint8_t(0),
                            depths, params, flags);
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());

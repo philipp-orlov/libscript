@@ -359,7 +359,7 @@ struct CodeBlock : CodeHead
     LeanVec<Key> atoms;       ///< property and global names; each holds a count
     LeanVec<CodeBlock*> children;  ///< each holds a count
     LeanVec<Vec<EvalVar>> evalScopes;  ///< what each direct `eval` call in the function sees
-    LeanVec<std::uint8_t> evalHome;    ///< for each of them, whether it is in a method, where `super.x` is allowed
+    LeanVec<std::uint8_t> evalHome;    ///< for each of them: 1 in a method, where `super.x` is allowed; 2 in a derived constructor, where `super()` is
     LeanVec<Handler> handlers;
     LeanVec<std::uint32_t> lines;  ///< the source position of each instruction (`packPosition`: line and column)
     LeanVec<InlineCache> caches;

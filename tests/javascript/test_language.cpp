@@ -6224,6 +6224,40 @@ TEST(deleteOfAnOptionalChainAndEvalThroughALocalName)
              std::string("RangeError"));
 }
 
+TEST(evalCodeOfADerivedConstructorCallsSuperAndOtherRulesOfTheStagingTests)
+{
+    script::Context::Options options;
+    options.runtimeCode = true;
+    script::Context context(options);
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    // Eval code of a derived constructor, or of an arrow function in one, can call `super()`; `this` is not there before.
+    CHECK_EQ(js("class B { constructor(v) { this.v = v; } }"
+                "var a = new class extends B { constructor() { var t = eval('super(5); this'); this.same = t === this; } }();"
+                "var b = new class extends B { constructor() { (() => eval('super(6)'))(); } }();"
+                "function name(f) { try { f(); return 'no'; } catch (e) { return e.name; } }"
+                "[a.v, a.same, b.v, name(() => new class extends B { constructor() { eval('this'); } }()),"
+                " name(() => new class extends B { constructor() { super(); eval('super()'); } }()),"
+                " name(function () { eval('super()'); })].join()"),
+             std::string("5,true,6,ReferenceError,ReferenceError,SyntaxError"));
+    // A parameter that has no value yet takes no store and no compound assignment.
+    CHECK_EQ(js("function name(f) { try { f(); return 'no'; } catch (e) { return e.name; } }"
+                "[name((a = (b ||= 0), b) => {}), name((a = (b = 1), b) => {}), name((a = (b += 1), b) => {})].join()"),
+             std::string("ReferenceError,ReferenceError,ReferenceError"));
+    // The value of a try statement whose catch clause ran is that of the catch clause.
+    CHECK_EQ(js("String(eval(\"try { 'try'; throw 1; } catch (e) { } finally { 'finally'; }\"))"), std::string("undefined"));
+    // A function declaration with a label is hoisted in sloppy code, and is an error in strict code.
+    CHECK_EQ(js("var r = [f1()]; L: function f1() { return 7; } { M: function f2() { return 8; } } r.push(f2()); r.join()"), std::string("7,8"));
+    const auto syntaxError = [&](const char* source) {
+        return js(("var r; try { eval(" + std::string(source) + "); r = 'no'; } catch (e) { r = e.name; } r").c_str()) == "SyntaxError";
+    };
+    CHECK(syntaxError("\"'use strict'; L: function f() {}\""));
+    CHECK(syntaxError("'async function* f() { for await (;;) ; }'"));
+    CHECK(syntaxError("'async function* f() { for await (var a = 0 in null) ; }'"));
+    CHECK(syntaxError("'(function export() {})'"));
+    CHECK(syntaxError("'async await => 1'"));
+    CHECK(syntaxError("'var o = {}; new o?.C()'"));
+}
+
 TEST(argumentsCalleeIteratorAndMappedAttributes)
 {
     // `callee` and `Symbol.iterator` are own properties; the prototype is `Object.prototype`.

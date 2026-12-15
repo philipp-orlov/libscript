@@ -60,6 +60,7 @@ enum class NK : std::uint8_t
     StaticBlock,   // d=block
     FieldInit,     // a=computed key or private name  b=value  text, computed, propKind: what a field or private method does to `this`
     Hole,          // elision in an array literal
+    Decorators,    //                                        list = the expression after each `@`: the d of a ClassExpr, MethodDef or FieldDef
 
     // ---- patterns ----------------------------------------------------------
     ArrayPattern,   //                                        list
@@ -212,6 +213,7 @@ struct Node final
     bool pureCall : 1;
     /// Member, Call: written in parentheses, `(a?.b).c`: a `?.` inside short-circuits no further than the parentheses.
     bool parenthesized : 1;
+    bool isAccessor : 1;  ///< FieldDef written with `accessor`: a private slot, and a getter and a setter of it
 
     String text;
     double number = 0;
@@ -255,7 +257,7 @@ struct Node final
           optional(false), namedExpr(false), readOnly(false), declared(false), exported(false),
           isAbstract(false), isParamProp(false), allocatesThis(false), isMethod(false), legacyOctal(false),
           isPrivate(false), isGenerator(false), isAsync(false), arrowExprBody(false), importBinding(false),
-          pureCall(false), parenthesized(false)
+          pureCall(false), parenthesized(false), isAccessor(false)
     {}
 
 private:

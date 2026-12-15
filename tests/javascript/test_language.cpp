@@ -6290,3 +6290,103 @@ TEST(argumentsCalleeIteratorAndMappedAttributes)
                  "[a.length, threw, Object.getOwnPropertyDescriptor(a, 'length').writable].join()"),
              std::string("2,true,false"));
 }
+
+TEST(accessorFields)
+{
+    // A private slot, with a getter and a setter on the prototype, or on the class for a static one.
+    CHECK_EQ(run("class C { accessor x = 1; static accessor y = 2; accessor #p = 3; accessor ['z'] = 4; get p() { return this.#p; } set p(v) { this.#p = v; } }"
+                 "const c = new C(), d = Object.getOwnPropertyDescriptor(C.prototype, 'x'); const r = [c.x, C.y, c.p, c.z]; c.x = 5; C.y = 6; c.p = 7; c.z = 8;"
+                 "r.concat([c.x, C.y, c.p, c.z, Object.keys(c).length, d.get.name, d.set.name, d.enumerable, d.configurable, 'y' in Object.getOwnPropertyDescriptor(C, 'y')]).join()"),
+             std::string("1,2,3,4,5,6,7,8,0,get x,set x,false,true,false"));
+    // The getter needs an object of the class.
+    CHECK_EQ(run("class C { accessor x; } let n; try { Object.getOwnPropertyDescriptor(C.prototype, 'x').get.call({}); } catch (e) { n = e.name; } n"),
+             std::string("TypeError"));
+    // `accessor` before a line end, `=`, `;` or `(` is a name.
+    CHECK_EQ(run("class C { accessor\n x = 1; static accessor = 2; } class D { accessor() { return 3; } static accessor accessor = 4; }"
+                 "[Object.hasOwn(new C(), 'accessor'), new C().x, C.accessor, new D().accessor(), D.accessor].join()"),
+             std::string("true,1,2,3,4"));
+    script::Context::Options options;
+    options.runtimeCode = true;  // eval, for the early errors
+    script::Context on(options);
+    const auto run = [&](const char* source) { return on.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    CHECK_EQ(run("const r = []; for (const s of ['class C { accessor x() {} }', 'class C { accessor constructor; }', 'class C { accessor #x; get #x() {} }',"
+                 " 'class C { acc\\\\u0065ssor x; }', 'class C { accessor static x; }'])"
+                 " try { eval(s); r.push('ok'); } catch (e) { r.push(e.name); } r.join()"),
+             std::string("SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError"));
+}
+
+TEST(decoratorsAreEvaluatedInOrderAndAppliedLastFirst)
+{
+    // The decorators and the computed keys in the order written; then the static methods, the other methods, the static
+    // fields, the other fields and the class.
+    CHECK_EQ(run("const log = []; const d = (n) => (log.push('e' + n), (v, c) => { log.push(n + c.kind[0]); }); const k = (n) => (log.push('k' + n), n);"
+                 "@d(0) class C { @d(1) @d(2) [k('a')]() {} @d(3) static [k('b')] = 1; @d(4) c; @d(5) static s() {} @d(6) accessor e; @d(7) get g() { return 1; } @d(8) set g(v) {} }"
+                 "log.join()"),
+             std::string("e0,e1,e2,ka,e3,kb,e4,e5,e6,e7,e8,5m,2m,1m,6a,7g,8s,3f,4f,0c"));
+    // What a decorator gets: the value and the context.
+    CHECK_EQ(run("const r = []; const d = (v, c) => { r.push([typeof v, c.kind, String(c.name), c.static, c.private, Object.keys(c.access || {}).join('+'), typeof c.addInitializer, typeof c.metadata].join(':')); };"
+                 "@d class C { @d m() {} @d static #f = 1; @d accessor a; @d get g() { return 1; } @d set [Symbol.iterator](v) {} } r.join()"),
+             std::string("function:method:m:false:false:get+has:function:object,object:accessor:a:false:false:get+set+has:function:object,"
+                         "function:getter:g:false:false:get+has:function:object,function:setter:Symbol(Symbol.iterator):false:false:set+has:function:object,"
+                         "undefined:field:#f:true:true:get+set+has:function:object,function:class:C::::function:object"));
+    // `@a.b` calls b on a.
+    CHECK_EQ(run("const o = { d(v, c) { o.self = this === o; } }; const f = function () { 'use strict'; o.none = this === undefined; };"
+                 "class C { @o.d @f m() {} } [o.self, o.none].join()"),
+             std::string("true,true"));
+    CHECK_EQ(run("class C { static #d(v, c) { C.seen = c.name; } static f() { return class { @C.#d m() {} }; } } C.f(); C.seen"), std::string("m"));
+}
+
+TEST(decoratorsReplaceWhatTheyDecorate)
+{
+    CHECK_EQ(run("const w = (t) => (v) => function () { return t + '(' + v.call(this) + ')'; };"
+                 "class C { @w('a') @w('b') m() { return 'm'; } @w('p') #p() { return 'p'; } p() { return this.#p(); } @w('s') static s() { return 's'; }"
+                 " @w('g') get g() { return 'g'; } } const c = new C(); [c.m(), c.p(), C.s(), c.g].join()"),
+             std::string("a(b(m)),p(p),s(s),g(g)"));
+    // The initializers of a field run in the order of its decorators; an accessor's getter, setter and initializer.
+    CHECK_EQ(run("const i = (t) => () => function (v) { return v + t; }; class C { @i('a') @i('b') x = 'x'; @i('s') static y = 'y'; @i('p') #z = 'z'; z() { return this.#z; } }"
+                 "[new C().x, C.y, new C().z()].join()"),
+             std::string("xab,ys,zp"));
+    CHECK_EQ(run("const d = (v) => ({ get() { return v.get.call(this) * 2; }, set(x) { v.set.call(this, x + 1); }, init(x) { return x * 10; } });"
+                 "class C { @d accessor x = 1; @d static accessor #p = 2; static p(v) { if (v) C.#p = v; return C.#p; } }"
+                 "const c = new C(), r = [c.x]; c.x = 4; r.concat([c.x, C.p(), C.p(1)]).join()"),
+             std::string("20,10,40,4"));
+    // The class, with its name; the name inside the class is the new class.
+    CHECK_EQ(run("const d = (v, c) => { d.name_ = v.name + c.name; return class extends v { static tag = 1; }; };"
+                 "@d class C { static self() { return C; } static f = this; } const E = @d class {};"
+                 "[d.name_, C.tag, C.self() === C, C.f === C, E.tag].join()"),
+             std::string("EE,1,true,true,1"));
+    // A later method of the same name wins, decorated or not.
+    CHECK_EQ(run("const d = () => () => 'd'; class C { @d m() { return 1; } m() { return 2; } } class D { m() { return 2; } @d m() { return 1; } }"
+                 "[new C().m(), new D().m()].join()"),
+             std::string("2,d"));
+    script::Context::Options options;
+    options.runtimeCode = true;  // eval, for the early errors
+    script::Context on(options);
+    const auto run = [&](const char* source) { return on.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    CHECK_EQ(run("const r = []; for (const s of ['class C { @(() => 1) m() {} }', 'class C { @(() => 1) f; }', 'class C { @(() => 1) accessor f; }',"
+                 " 'class C { @(() => ({ set: 1 })) accessor f; }', '@(() => 1) class C {}', '@(1) class C {}', 'class C { @((v, c) => c.addInitializer(1)) m() {} }',"
+                 " 'class C { @(() => C) m() {} }', '@dec function f() {}', 'class C { @(() => {}) constructor() {} }', 'class C { static @(() => {}) x; }'])"
+                 " try { eval(s); r.push('ok'); } catch (e) { r.push(e.name); } r.join()"),
+             std::string("TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,ReferenceError,SyntaxError,SyntaxError,SyntaxError"));
+}
+
+TEST(decoratorAccessInitializersAndMetadata)
+{
+    CHECK_EQ(run("const a = {}; const g = (v, c) => { a[c.name] = c.access; };"
+                 "class C { @g x = 1; @g #y = 2; @g m() { return 3; } @g #n() { return 4; } @g set s(v) { this.t = v; } @g accessor #b = 5; }"
+                 "const c = new C(), r = [a.x.get(c), a['#y'].get(c), a.m.get(c)(), a['#n'].get(c)(), a['#b'].get(c), a.x.has(c), a.x.has({}), a['#y'].has(c), a['#y'].has({})];"
+                 "a.x.set(c, 6); a['#y'].set(c, 7); a.s.set(c, 8); a['#b'].set(c, 9); let n; try { a['#y'].get({}); } catch (e) { n = e.name; }"
+                 "r.concat([c.x, a['#y'].get(c), c.t, a['#b'].get(c), n, a.x.get.name]).join()"),
+             std::string("1,2,3,4,5,true,false,true,false,6,7,8,9,TypeError,get"));
+    // The initializers that addInitializer takes: of static methods before the static fields, of a field after the field,
+    // of the class last; of the methods of an instance before its fields.
+    CHECK_EQ(run("const log = []; const a = (t) => (v, c) => { c.addInitializer(function () { log.push(t + (typeof this)[0]); }); a.late = c.addInitializer; };"
+                 "@a('c') class C { @a('m') m() {} @a('s') static s() {} @a('f') f = log.push('f'); @a('g') static g = log.push('g'); static { log.push('b'); }"
+                 " constructor() { log.push('k'); } } log.push('|'); new C(); let n; try { a.late(() => {}); } catch (e) { n = e.name; } log.join('') + n"),
+             std::string("sfggfbcf|moffokTypeError"));
+    CHECK_EQ(run("const m = (v, c) => { c.metadata[c.name] = c.kind; }; @m class A { @m x; } class B extends A { @m y() {} } class N extends A {}"
+                 "const d = Object.getOwnPropertyDescriptor(A, Symbol.metadata);"
+                 "[A[Symbol.metadata].x, A[Symbol.metadata].A, Object.getPrototypeOf(A[Symbol.metadata]), Object.getPrototypeOf(B[Symbol.metadata]) === A[Symbol.metadata],"
+                 " B[Symbol.metadata].y, Object.hasOwn(N, Symbol.metadata), d.writable, d.enumerable, d.configurable, typeof Symbol.metadata].join()"),
+             std::string("field,class,,true,method,false,false,false,true,symbol"));
+}

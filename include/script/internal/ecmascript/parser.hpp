@@ -210,6 +210,7 @@ private:
     [[noreturn]] void jsxFail(const std::string& message) const;
     NodePtr functionExpression(bool isDeclaration);
     NodePtr classExpression(bool isDeclaration, bool isAbstract);
+    NodePtr decoratorList();
     /// `evalBefore` is the count of `eval` calls when the arrow's text began, its parameters included.
     NodePtr arrowFromParams(std::vector<NodePtr> params, NodePtr returnType, std::uint32_t line, std::uint32_t evalBefore);
     std::vector<NodePtr> argumentList();
@@ -280,6 +281,7 @@ private:
     bool inParameters_ = false;
     bool letIsName_ = false;  ///< the statement about to be read is the body of another: a `let` at its start is a name
     bool inStaticBlock_ = false;
+    NodePtr decorators_;  ///< the decorators written before `export`, for the class that follows
     bool inGenerator_ = false;  ///< `yield` is an operator here, not a name
     bool inAsync_ = false;      ///< `await` is an operator here, not a name
     std::uint32_t fnDepth_ = 0;  ///< functions around the token (a module's own function not counted)

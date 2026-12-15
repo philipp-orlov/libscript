@@ -85,6 +85,7 @@ enum class Tok : std::uint8_t
     NotEqEq,
     AndAnd,
     OrOr,
+    At,  // `@`, before a decorator
 
     // keywords
     Break,

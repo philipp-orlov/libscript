@@ -387,6 +387,8 @@ void installExtras(VM& vm);
 void installScriptBuiltins(VM& vm);
 /// A new native function that does what the built-in written in JavaScript under `name` does; the caller owns it.
 JSFunction* newScriptBuiltin(VM& vm, const char* name);
+/// The function of `Op::Decorator` with operand `which`, written in JavaScript; the VM keeps it.
+JSValue decoratorFunction(VM& vm, std::uint32_t which);
 /// Symbol.dispose's family: SuppressedError, DisposableStack, AsyncDisposableStack (builtins_dispose.cpp).
 void installDisposables(VM& vm);
 /// The global Iterator and the iterator helpers.

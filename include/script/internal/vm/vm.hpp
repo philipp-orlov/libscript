@@ -126,6 +126,7 @@ struct Atoms
     Key symUnscopables = nullptr;
     Key symDispose = nullptr;
     Key symAsyncDispose = nullptr;
+    Key symMetadata = nullptr;
     Key errorStack = nullptr;  ///< a private name: the stack trace an error was made with (`Error.prototype.stack` reads it)
 };
 

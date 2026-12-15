@@ -4198,7 +4198,8 @@ L_NewTarget:
     COPY(ins->a, fr->newTarget);
     NEXT();
 L_SetFnName: {
-    // The value just stored under a computed key, when it is an anonymous function or class.
+    // The value just stored under a computed key, when it is an anonymous function or class. (c: 1 for a getter's name,
+    // 2 for a setter's.)
     JSValue prim = toPrimitive(vm, R[ins->b], true);
     if (prim.isException())
         FAIL();
@@ -4206,8 +4207,14 @@ L_SetFnName: {
     release(prim);
     if (!key)
         FAIL();
-    setFunctionName(vm, R[ins->a], key, "");
+    setFunctionName(vm, R[ins->a], key, ins->c == 1 ? "get " : ins->c == 2 ? "set " : "");
     release(JSValue::cell(key));
+    NEXT();
+}
+L_Decorator: {
+    const JSValue f = bi::decoratorFunction(vm, ins->b);
+    retain(f);
+    SET(ins->a, f);
     NEXT();
 }
 L_SetEvalScope:

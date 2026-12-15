@@ -117,7 +117,7 @@ OP(DelegateCall, "RRR")
 OP(DelegateCallAsync, "RRR")
 OP(DelegateDone, "RR-")
 OP(YieldDelegate, "RR-")
-OP(SetFnName, "RR-")
+OP(SetFnName, "RRN")
 OP(SetEvalScope, "N--")
 OP(GetSuperCtorOf, "RR-")
 OP(InitFieldsOf, "RR-")
@@ -265,3 +265,5 @@ OP(InitLexical, "ARN")
 // WithStill a b c: whether the object b of a `with` statement, which bound the name c, still has the property (the second
 // look that a read or a store of the name makes); into a.
 OP(WithStill, "RRA")
+// Decorator a b: the engine's function b for a class with decorators (builtins_script.cpp, `decoratorFunction`), into a.
+OP(Decorator, "RN-")

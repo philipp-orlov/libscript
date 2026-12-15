@@ -363,6 +363,7 @@ private:
     void varDecl(const Node& n, bool withSemicolon);
     void function(const Node& fn, StringView bindingName, bool isDeclaration);
     void cls(const Node& c, StringView bindingName);
+    void decorators(const Node& n);
     void params(const std::vector<NodePtr>& list);
     void defaultName(const Node& decl);
 
@@ -1155,10 +1156,24 @@ void Printer::function(const Node& fn, StringView bindingName, bool isDeclaratio
     popNames(pushed);
 }
 
+/// The decorators of a class or of a class element, each as `@(expression)`.
+void Printer::decorators(const Node& n)
+{
+    if (!n.d)
+        return;
+    for (const NodePtr& d : n.d->list) {
+        put("@(");
+        expr(*d, kSeq);
+        put(")");
+        sp();
+    }
+}
+
 void Printer::cls(const Node& c, StringView bindingName)
 {
     std::size_t pushed = 0;
     const StringView own = !bindingName.empty() ? bindingName : (c.text == u"default" ? StringView() : StringView(c.text));
+    decorators(c);
     put("class");
     if (!own.empty()) {
         out_ += ' ';
@@ -1193,6 +1208,7 @@ void Printer::cls(const Node& c, StringView bindingName)
             if (!fn.d)
                 continue;
             nl();
+            decorators(*m);
             if (m->isStatic)
                 put("static ");
             if (fn.isAsync)
@@ -1224,8 +1240,11 @@ void Printer::cls(const Node& c, StringView bindingName)
         }
         if (m->kind == NK::FieldDef) {
             nl();
+            decorators(*m);
             if (m->isStatic)
                 put("static ");
+            if (m->isAccessor)
+                put("accessor ");
             key(m->a.get(), m->computed, m->computed ? StringView() : StringView(m->a->text), m->isPrivate);
             if (m->b) {
                 sp();
@@ -1803,15 +1822,15 @@ bool Printer::pureExpr(const Node& n) const
     }
 }
 
-/// A class whose making runs no code: no static block, no computed key, no static field with an effect.
+/// A class whose making runs no code: no static block, no computed key, no static field with an effect, no decorator.
 bool Printer::pureClass(const Node& c) const
 {
-    if (c.a && !(c.a->kind == NK::Identifier && pureExpr(*c.a)))
+    if (c.d || (c.a && !(c.a->kind == NK::Identifier && pureExpr(*c.a))))
         return false;
     for (const NodePtr& m : c.list) {
         if (!m || m->declared)
             continue;
-        if (m->computed)
+        if (m->computed || m->d)
             return false;
         if (m->kind == NK::MethodDef)
             continue;

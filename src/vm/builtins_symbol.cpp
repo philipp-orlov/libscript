@@ -501,7 +501,8 @@ void installSymbolAndIterators(VM& vm)
                           Well{"replace", vm.atoms.symReplace}, Well{"search", vm.atoms.symSearch},
                           Well{"split", vm.atoms.symSplit}, Well{"isConcatSpreadable", vm.atoms.symIsConcatSpreadable},
                           Well{"unscopables", vm.atoms.symUnscopables}, Well{"dispose", vm.atoms.symDispose},
-                          Well{"asyncDispose", vm.atoms.symAsyncDispose}}) {
+                          Well{"asyncDispose", vm.atoms.symAsyncDispose},
+                          Well{"metadata", vm.atoms.symMetadata}}) {
         retain(JSValue::cell(w.key));
         value(vm, ctor, w.name, JSValue::cell(w.key), 0);
     }

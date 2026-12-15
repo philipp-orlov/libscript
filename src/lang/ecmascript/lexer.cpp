@@ -192,6 +192,7 @@ const char* tokenName(Tok t) noexcept
         case Tok::Colon: return "':'";
         case Tok::Arrow: return "'=>'";
         case Tok::Assign: return "'='";
+        case Tok::At: return "'@'";
         default: return "token";
     }
 }
@@ -1024,6 +1025,7 @@ void Lexer::readToken(Token& t, bool regexAllowed)
             if (peek(1) == '=')
                 return take(2, Tok::Ge);
             return take(1, Tok::Gt);
+        case '@': return take(1, Tok::At);
         default: break;
     }
     fail(std::string("unexpected character '") + c + "'");

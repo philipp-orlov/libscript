@@ -283,6 +283,9 @@ void capturedWalk(const Node& n, NameViews& out, bool nested, bool arrowChain, C
 {
     checkNativeStack();
     const bool boundary = isFunctionNode(n) || n.kind == NK::FieldDef || n.kind == NK::StaticBlock;
+    // (The decorators of a field are code of the function the class is in, not of the function that runs the field.)
+    if (n.kind == NK::FieldDef && n.d && !self)
+        capturedWalk(*n.d, out, nested, arrowChain, cache, false);
     // A boundary node adds nothing itself and its children are nested either way, so the summary serves at any depth.
     if (boundary && !self) {
         const NameViews& names = capturedBelow(n, arrowChain, cache);
@@ -2003,6 +2006,55 @@ private:
     std::uint16_t classExpr(const Node& cls, int dst, const String& inferredName, bool innerBinding = true);
     CodeBlock* compileInitFunction(const std::vector<const Node*>& items, bool isStatic);
     CodeBlock* compileInitOnce(const std::vector<const Node*>& items, bool isStatic);
+    /// What `classExpr` keeps of a class with decorators or with `accessor` fields.
+    struct Decorated
+    {
+        Decorated*& slot;
+        Decorated* outer;
+        bool any = false;            ///< the class or one of its elements has a decorator
+        bool instanceExtra = false;  ///< a method of the instances has one: the initializers it adds run before the fields
+        bool markerPushed = false;
+        Node marker{NK::Empty};      ///< stands among the fields of an instance for those initializers
+        std::uint16_t classList = 0;      ///< the registers: with the decorators of the class,
+        std::uint16_t metadata = 0;       ///< with its metadata object,
+        std::uint16_t staticExtra = 0;    ///< with the initializers that the decorators of static methods add,
+        std::uint16_t classExtra = 0;     ///< and with the ones that the decorators of the class add
+        std::map<const Node*, std::uint16_t> lists;     ///< the register with the decorators of an element
+        std::map<const Node*, std::uint16_t> keys;      ///< the register with the computed key of a public method
+        std::map<const Node*, std::uint16_t> inits;     ///< the boxed register with the initializers of a field or accessor
+        std::map<const Node*, String> storage;          ///< the private name of the slot of an accessor
+        std::map<const Node*, std::pair<const Node*, const Node*>> accessors;  ///< its getter and its setter, in `made`
+        std::vector<ecmascript::NodePtr> made;
+        std::vector<const Node*> elements;  ///< the methods and accessors: defined after all keys, static ones first
+        std::vector<const Node*> fields;    ///< the fields with decorators
+        explicit Decorated(Decorated*& s) : slot(s), outer(s) { slot = this; }
+        ~Decorated() { slot = outer; }
+    };
+    Decorated* decorated_ = nullptr;  ///< of the class being compiled
+    static String decoratorName(const Node& n, const char16_t* what)
+    {
+        return String(u"%") + what + fromUtf8(std::to_string(reinterpret_cast<std::uintptr_t>(&n)));
+    }
+    /// A hidden variable of the class's scope that the functions of the class read; the caller sets its register, then
+    /// makes the box.
+    std::uint16_t hiddenBox(const String& name)
+    {
+        fn_->captured.insert(name);
+        Binding& b = declare(name, BKind::Const);
+        b.initialized = true;
+        return b.reg;
+    }
+    void decoratedClass(const Node& cls, Decorated& dec);
+    void decoratedStart(Decorated& dec, int parent);
+    std::uint16_t decoratorList(const Node* list);
+    bool decoratedMember(const Node& m, Decorated& dec, std::uint16_t f, std::uint16_t proto, std::vector<const Node*>& instanceFields,
+                         std::vector<const Node*>& staticItems);
+    void makeAccessor(const Node& m, Decorated& dec);
+    void decoratedElement(const Node& m, Decorated& dec, std::uint16_t f, std::uint16_t proto);
+    std::uint16_t decorate(const char16_t* kind, const Node& m, Decorated& dec, int value, int target);
+    void decoratedApply(Decorated& dec, const String& name, std::uint16_t f, std::uint16_t proto, std::vector<const Node*>& staticItems);
+    void runInitializers(std::uint16_t receiver, int initializers, int value, int extra);
+    bool decoratedInit(const Node& item, bool isStatic);
     void storeThis(std::uint16_t src);
     static String computedKeyName(const Node& field)
     {
@@ -2690,6 +2742,8 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
 
     const std::uint16_t d = dest(dst);
     const std::uint16_t inner = fn_->top;
+    Decorated decorated(decorated_);
+    decoratedClass(cls, decorated);
     const bool scoped = innerBinding && !cls.text.empty();
     // The class's private names, each a binding of the scope the class's functions see; the fields and the methods
     // that use them are other functions, so each is captured.
@@ -2697,13 +2751,16 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
     for (const ecmascript::NodePtr& m : cls.list)
         if (m->isPrivate && !m->declared && m->a && std::find(privateNames.begin(), privateNames.end(), m->a->text) == privateNames.end())
             privateNames.push_back(m->a->text);
+    for (const auto& slot : decorated.storage)
+        privateNames.push_back(slot.second);
     const bool anyScope = scoped || !privateNames.empty();
     if (anyScope)
         pushScope();
     if (scoped) {
         // The name is in its dead zone until the class is made: `class C extends C {}` or a computed key reading `C` is
         // a ReferenceError. Only then is it checked, so methods that name their class read it without a test.
-        bool early = derived && mentions(*cls.a, cls.text);
+        // (A decorator can call a function that reads the name.)
+        bool early = decorated.any || (derived && mentions(*cls.a, cls.text));
         for (const ecmascript::NodePtr& m : cls.list)
             early = early || ((m->kind == NK::MethodDef || m->kind == NK::FieldDef) && m->computed && m->a && mentions(*m->a, cls.text));
         Binding& b = declare(cls.text, BKind::Const);
@@ -2720,6 +2777,8 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
         heritage = temp();
         expr(*cls.a, heritage);
     }
+    if (decorated.any)
+        decoratedStart(decorated, derived ? heritage : -1);
     // A class with very many private names keeps them in one array, not in a variable each: a function captures a
     // variable for each name it could use, and a function object has room for about a thousand.
     struct PopManyPrivates
@@ -2818,6 +2877,8 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
     for (const ecmascript::NodePtr& m : cls.list) {
         if (m->declared)
             continue;
+        if ((decorated.any || m->isAccessor) && decoratedMember(*m, decorated, f, proto, instanceFields, staticItems))
+            continue;
         if (m->kind == NK::FieldDef) {
             if (m->computed) {
                 // The key is worked out here, once, in the order the class is written.
@@ -2889,8 +2950,12 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
         emit(Op::SetFieldInit, f, t);
         fn_->top = at;
     }
+    if (decorated.any)
+        decoratedApply(decorated, name, f, proto, staticItems);
     if (scoped)
         storeVar(cls.text, f, true, cls);
+    if (decorated.any)
+        runInitializers(f, -1, -1, decorated.staticExtra);
     if (!staticItems.empty()) {
         const std::uint16_t at = fn_->top;
         const std::uint16_t base = temps(2);
@@ -2903,6 +2968,8 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
         emit(Op::Call, base, base, 0);
         fn_->top = at;
     }
+    if (decorated.any)
+        runInitializers(f, -1, -1, decorated.classExtra);
     emit(Op::Mov, d, f);
     if (anyScope)
         popScope();
@@ -3016,6 +3083,8 @@ CodeBlock* Compiler::compileInitOnce(const std::vector<const Node*>& items, bool
                 statement(*item->d);
                 fn_->varScope = outerVars;
                 popScope();
+            } else if (decoratedInit(*item, isStatic)) {
+                // A field with decorators, or an accessor.
             } else if (item->isPrivate) {
                 const std::uint16_t sym = temp();
                 loadVar(item->a->text, sym, *item);
@@ -3070,6 +3139,443 @@ CodeBlock* Compiler::compileInitOnce(const std::vector<const Node*>& items, bool
     chain_ = savedChain;
     pendingLabels_.swap(savedLabels);
     return block;
+}
+
+// ---------------------------------------------------------------------- decorators ---
+// A class with decorators is made in the order of the proposal: the decorators and the computed keys are evaluated as
+// they are written; then the decorators of the static methods and accessors are applied and these are defined, then those
+// of the instances; then the decorators of the static fields and of the instance fields; then the decorators of the
+// class. The engine's functions of `Op::Decorator` (builtins_script.cpp) call the decorators and run the initializers.
+
+/// Looks at the class: whether it has decorators, and the private name of the slot of each `accessor` field. Evaluates
+/// the decorators of the class, which are outside the scope of the class.
+void Compiler::decoratedClass(const Node& cls, Decorated& dec)
+{
+    dec.any = cls.d != nullptr;
+    std::size_t index = 0;
+    for (const ecmascript::NodePtr& m : cls.list) {
+        ++index;
+        if (m->declared || (m->kind != NK::MethodDef && m->kind != NK::FieldDef))
+            continue;
+        dec.any = dec.any || m->d;
+        dec.instanceExtra = dec.instanceExtra || (m->d && m->kind == NK::MethodDef && !m->isStatic);
+        if (m->isAccessor)
+            dec.storage[m.get()] = u"#accessor " + fromUtf8(std::to_string(index));
+    }
+    if (dec.any)
+        dec.classList = decoratorList(cls.d.get());
+}
+
+/// The decorators of a list, evaluated: an array with each decorator and the `this` of its call (the object of `@a.b`).
+std::uint16_t Compiler::decoratorList(const Node* list)
+{
+    const std::uint16_t all = temp();
+    emit(Op::NewArray, all, 0);
+    if (!list)
+        return all;
+    for (const ecmascript::NodePtr& d : list->list) {
+        const std::uint16_t mark = fn_->top;
+        const std::uint16_t base = temps(2);
+        bool member = d->kind == NK::Member && d->a->kind != NK::SuperExpr;
+        for (const Node* link = d.get(); link && (link->kind == NK::Member || link->kind == NK::Call); link = link->a.get())
+            member = member && !link->optional;
+        if (member) {
+            expr(*d->a, base + 1);
+            emitMemberGet(*d, base, base + 1, d->computed ? exprAny(*d->b) : 0);
+        } else {
+            expr(*d, base);
+            emit(Op::LoadUndef, base + 1);
+        }
+        emit(Op::ArrayPush, all, base);
+        emit(Op::ArrayPush, all, base + 1);
+        fn_->top = mark;
+    }
+    return all;
+}
+
+/// After the heritage (in register `parent`, or -1): the metadata object and the lists of the added initializers.
+void Compiler::decoratedStart(Decorated& dec, int parent)
+{
+    dec.metadata = temp();
+    dec.staticExtra = temp();
+    dec.classExtra = temp();
+    emit(Op::NewArray, dec.staticExtra, 0);
+    emit(Op::NewArray, dec.classExtra, 0);
+    const std::uint16_t mark = fn_->top;
+    const std::uint16_t base = temps(3);
+    emit(Op::Decorator, base, 2);
+    emit(Op::LoadUndef, base + 1);
+    if (parent >= 0)
+        emit(Op::Mov, base + 2, std::uint16_t(parent));
+    else
+        emit(Op::LoadUndef, base + 2);
+    emit(Op::Call, dec.metadata, base, 1);
+    fn_->top = mark;
+    if (dec.instanceExtra) {
+        const std::uint16_t extra = hiddenBox(decoratorName(dec.marker, u"extra"));
+        emit(Op::NewArray, extra, 0);
+        emit(Op::NewBox, extra);
+    }
+}
+
+/// A member of a class with decorators or of a class with an accessor, where the class is written: its decorators and
+/// its key are evaluated. True when the member needs nothing more from `classExpr`.
+bool Compiler::decoratedMember(const Node& m, Decorated& dec, std::uint16_t f, std::uint16_t proto,
+                               std::vector<const Node*>& instanceFields, std::vector<const Node*>& staticItems)
+{
+    if (dec.instanceExtra && !dec.markerPushed) {
+        instanceFields.push_back(&dec.marker);
+        dec.markerPushed = true;
+    }
+    if ((m.kind != NK::MethodDef && m.kind != NK::FieldDef) || m.propKind == PropKind::Constructor)
+        return false;
+    if (m.d) {
+        dec.lists[&m] = decoratorList(m.d.get());
+        if (m.kind == NK::FieldDef) {
+            const std::uint16_t inits = hiddenBox(decoratorName(m, u"inits"));
+            emit(Op::LoadUndef, inits);
+            emit(Op::NewBox, inits);
+            dec.inits[&m] = inits;
+            const std::uint16_t extra = hiddenBox(decoratorName(m, u"extra"));
+            emit(Op::NewArray, extra, 0);
+            emit(Op::NewBox, extra);
+            if (!m.isAccessor)
+                dec.fields.push_back(&m);
+        }
+    }
+    if (m.kind == NK::FieldDef && !m.isAccessor)
+        return false;
+    if (m.kind == NK::MethodDef) {
+        dec.elements.push_back(&m);
+        if (m.isPrivate)
+            return false;  // (its function is made where it is written, as without decorators)
+        if (m.computed) {
+            const std::uint16_t k = temp();
+            expr(*m.a, k);
+            emit(Op::ToKey, k, k);
+            dec.keys[&m] = k;
+        }
+        return true;
+    }
+    // An accessor: its key, then its getter and its setter.
+    if (m.computed) {
+        const std::uint16_t key = hiddenBox(computedKeyName(m));
+        const std::uint16_t at = fn_->top;
+        const std::uint16_t t = temp();
+        expr(*m.a, t);
+        emit(Op::ToKey, t, t);
+        emit(Op::Mov, key, t);
+        emit(Op::NewBox, key);
+        fn_->top = at;
+    }
+    makeAccessor(m, dec);
+    std::vector<const Node*>& items = m.isStatic ? staticItems : instanceFields;
+    if (m.isPrivate) {
+        const auto& [getter, setter] = dec.accessors.at(&m);
+        for (const char16_t* half : {u" get", u" set"}) {
+            const std::uint16_t holder = hiddenBox(m.a->text + half);
+            emit(Op::LoadUndef, holder);
+            emit(Op::NewBox, holder);
+        }
+        items.push_back(getter);
+        items.push_back(setter);
+    }
+    items.push_back(&m);
+    if (dec.any)
+        dec.elements.push_back(&m);
+    else
+        decoratedElement(m, dec, f, proto);
+    return true;
+}
+
+/// The getter and the setter of an accessor: `get() { return this.#slot; }` and `set(value) { this.#slot = value; }`.
+void Compiler::makeAccessor(const Node& m, Decorated& dec)
+{
+    const auto slot = [&] {
+        ecmascript::NodePtr member = std::make_unique<Node>(NK::Member, m.line);
+        member->a = std::make_unique<Node>(NK::ThisExpr, m.line);
+        member->computed = true;
+        member->b = std::make_unique<Node>(NK::Identifier, m.line);
+        member->b->text = dec.storage.at(&m);
+        member->b->isPrivate = true;
+        return member;
+    };
+    const auto method = [&](PropKind kind) {
+        ecmascript::NodePtr fn = std::make_unique<Node>(NK::FunctionExpr, m.line);
+        fn->isMethod = true;
+        fn->d = std::make_unique<Node>(NK::Block, m.line);
+        ecmascript::NodePtr statement;
+        if (kind == PropKind::Getter) {
+            statement = std::make_unique<Node>(NK::ReturnStmt, m.line);
+            statement->a = slot();
+        } else {
+            fn->list.push_back(std::make_unique<Node>(NK::Identifier, m.line));
+            fn->list.back()->text = u"value";
+            ecmascript::NodePtr assign = std::make_unique<Node>(NK::Assign, m.line);
+            assign->op = Tok::Assign;
+            assign->a = slot();
+            assign->b = std::make_unique<Node>(NK::Identifier, m.line);
+            assign->b->text = u"value";
+            statement = std::make_unique<Node>(NK::ExprStatement, m.line);
+            statement->a = std::move(assign);
+        }
+        fn->d->list.push_back(std::move(statement));
+        ecmascript::NodePtr def = std::make_unique<Node>(NK::MethodDef, m.line);
+        def->propKind = kind;
+        def->isStatic = m.isStatic;
+        def->isPrivate = m.isPrivate;
+        if (m.isPrivate) {
+            def->a = std::make_unique<Node>(NK::StringLit, m.line);
+            def->a->text = m.a->text;
+        }
+        def->b = std::move(fn);
+        dec.made.push_back(std::move(def));
+        return static_cast<const Node*>(dec.made.back().get());
+    };
+    const Node* getter = method(PropKind::Getter);
+    dec.accessors[&m] = {getter, method(PropKind::Setter)};
+}
+
+/// A method or an accessor gets its functions, its decorators are applied, and it is defined.
+void Compiler::decoratedElement(const Node& m, Decorated& dec, std::uint16_t f, std::uint16_t proto)
+{
+    const std::uint16_t mark = fn_->top;
+    const std::uint16_t target = m.isStatic ? f : proto;
+    const bool has = dec.lists.count(&m) != 0;
+    // The function of a public element, or of an accessor. With decorators its name is set now, for the decorators to see.
+    const auto make = [&](const Node& fn, PropKind kind, std::uint16_t key, std::uint16_t dst) {
+        if (m.computed) {
+            function(fn, String(), dst);
+            if (has)
+                emit(Op::SetFnName, dst, key, kind == PropKind::Getter ? 1 : kind == PropKind::Setter ? 2 : 0);
+        } else {
+            function(fn, (kind == PropKind::Getter ? u"get " : kind == PropKind::Setter ? u"set " : u"") + m.a->text, dst, true);
+        }
+        if (has)
+            emit(Op::SetHome, dst, target);
+    };
+    const auto define = [&](PropKind kind, std::uint16_t key, std::uint16_t value) {
+        if (m.computed)
+            emit(kind == PropKind::Getter ? Op::DefGetterElem : kind == PropKind::Setter ? Op::DefSetterElem : Op::DefMethodElem, target, key, value);
+        else
+            emit(kind == PropKind::Getter ? Op::DefGetter : kind == PropKind::Setter ? Op::DefSetter : Op::DefMethod, target, atom(m.a->text), value);
+    };
+    // The hidden variable with a private method, or with one half of a private accessor.
+    const auto holder = [&](PropKind kind) {
+        return findInScopes(*fn_, m.a->text + (kind == PropKind::Getter ? u" get" : kind == PropKind::Setter ? u" set" : u" method"));
+    };
+    const auto keep = [&](PropKind kind, std::uint16_t value) {
+        const Binding* b = holder(kind);
+        emit(b->boxed ? Op::PutBox : Op::Mov, b->reg, value);
+    };
+    if (m.kind == NK::FieldDef) {
+        const auto& [getter, setter] = dec.accessors.at(&m);
+        std::uint16_t key = 0;
+        if (m.computed && !m.isPrivate) {
+            key = temp();
+            emit(Op::GetBox, key, findInScopes(*fn_, computedKeyName(m))->reg);
+        }
+        const std::uint16_t g = temp(), s = temp();
+        make(*getter->b, PropKind::Getter, key, g);
+        make(*setter->b, PropKind::Setter, key, s);
+        if (has) {
+            const std::uint16_t pair = temp();
+            emit(Op::NewArray, pair, 0);
+            emit(Op::ArrayPush, pair, g);
+            emit(Op::ArrayPush, pair, s);
+            const std::uint16_t inits = decorate(u"accessor", m, dec, pair, m.isPrivate ? -1 : target);
+            emit(Op::PutBox, dec.inits.at(&m), inits);
+            if (m.isPrivate) {
+                const std::uint16_t k = temp();
+                emit(Op::LoadInt, k, 0);
+                emit(Op::GetElem, g, pair, k);
+                emit(Op::LoadInt, k, 1);
+                emit(Op::GetElem, s, pair, k);
+            }
+        } else if (!m.isPrivate) {
+            define(PropKind::Getter, key, g);
+            define(PropKind::Setter, key, s);
+        }
+        if (m.isPrivate) {
+            keep(PropKind::Getter, g);
+            keep(PropKind::Setter, s);
+        }
+    } else if (m.isPrivate) {
+        if (has) {
+            const Binding* b = holder(m.propKind);
+            const std::uint16_t t = temp();
+            emit(b->boxed ? Op::GetBox : Op::Mov, t, b->reg);
+            keep(m.propKind, decorate(m.propKind == PropKind::Getter ? u"getter" : m.propKind == PropKind::Setter ? u"setter" : u"method", m, dec, t, -1));
+        }
+    } else {
+        const std::uint16_t key = m.computed ? dec.keys.at(&m) : 0;
+        const std::uint16_t t = temp();
+        make(*m.b, m.propKind, key, t);
+        if (has)
+            decorate(m.propKind == PropKind::Getter ? u"getter" : m.propKind == PropKind::Setter ? u"setter" : u"method", m, dec, t, target);
+        else
+            define(m.propKind, key, t);
+    }
+    fn_->top = mark;
+}
+
+/// A call of the engine's function that applies the decorators of element `m`, of kind `kind`, to the value in register
+/// `value` (-1: none). The function defines the element on the object in register `target` (-1: the caller does it).
+/// The result is in the register that comes back.
+std::uint16_t Compiler::decorate(const char16_t* kind, const Node& m, Decorated& dec, int value, int target)
+{
+    const std::uint16_t base = temps(12);
+    emit(Op::Decorator, base, 0);
+    emit(Op::LoadUndef, base + 1);
+    loadString(base + 2, kind);
+    emit(Op::Mov, base + 3, dec.lists.at(&m));
+    // The name the decorator sees, and the key: the private name itself for a private element.
+    if (m.isPrivate) {
+        loadString(base + 4, m.a->text);
+        loadVar(m.a->text, base + 5, m);
+        fn_->block->flags |= CodeBlock::kPrivate;
+    } else {
+        if (!m.computed)
+            loadString(base + 4, m.a->text);
+        else if (m.kind == NK::MethodDef)
+            emit(Op::Mov, base + 4, dec.keys.at(&m));
+        else
+            emit(Op::GetBox, base + 4, findInScopes(*fn_, computedKeyName(m))->reg);
+        emit(Op::Mov, base + 5, base + 4);
+    }
+    emit(m.isStatic ? Op::LoadTrue : Op::LoadFalse, base + 6);
+    emit(m.isPrivate ? Op::LoadTrue : Op::LoadFalse, base + 7);
+    emit(Op::Mov, base + 8, dec.metadata);
+    // Where addInitializer puts a function: a list of the field or accessor, or the list of the class's methods.
+    if (m.kind == NK::FieldDef)
+        emit(Op::GetBox, base + 9, findInScopes(*fn_, decoratorName(m, u"extra"))->reg);
+    else if (m.isStatic)
+        emit(Op::Mov, base + 9, dec.staticExtra);
+    else
+        emit(Op::GetBox, base + 9, findInScopes(*fn_, decoratorName(dec.marker, u"extra"))->reg);
+    if (value >= 0)
+        emit(Op::Mov, base + 10, std::uint16_t(value));
+    else
+        emit(Op::LoadUndef, base + 10);
+    if (target >= 0)
+        emit(Op::Mov, base + 11, std::uint16_t(target));
+    else
+        emit(Op::LoadUndef, base + 11);
+    emit(Op::Call, base, base, 10);
+    return base;
+}
+
+/// After the body of the class: the decorators are applied. The class in `f` is then the one its decorators gave.
+void Compiler::decoratedApply(Decorated& dec, const String& name, std::uint16_t f, std::uint16_t proto, std::vector<const Node*>& staticItems)
+{
+    const std::uint16_t mark = fn_->top;
+    for (const Node* m : dec.elements)
+        if (m->isStatic)
+            decoratedElement(*m, dec, f, proto);
+    // The private methods of the class itself go on the class as it is before its decorators.
+    std::vector<const Node*> methods;
+    for (const Node* item : staticItems)
+        if (item->kind == NK::MethodDef)
+            methods.push_back(item);
+    if (!methods.empty()) {
+        staticItems.erase(std::remove_if(staticItems.begin(), staticItems.end(), [](const Node* item) { return item->kind == NK::MethodDef; }),
+                          staticItems.end());
+        const std::uint16_t base = temps(2);
+        CodeBlock* init = compileInitFunction(methods, true);
+        const std::size_t index = fn_->block->children.size();
+        fn_->block->children.push_back(init);
+        emit(Op::Closure, base, std::uint32_t(index));
+        emit(Op::SetHome, base, f);
+        emit(Op::Mov, base + 1, f);
+        emit(Op::Call, base, base, 0);
+        fn_->top = mark;
+    }
+    for (const Node* m : dec.elements)
+        if (!m->isStatic)
+            decoratedElement(*m, dec, f, proto);
+    for (const bool isStatic : {true, false})
+        for (const Node* m : dec.fields)
+            if (m->isStatic == isStatic) {
+                emit(Op::PutBox, dec.inits.at(m), decorate(u"field", *m, dec, -1, -1));
+                fn_->top = mark;
+            }
+    const std::uint16_t base = temps(12);
+    emit(Op::Decorator, base, 0);
+    emit(Op::LoadUndef, base + 1);
+    loadString(base + 2, u"class");
+    emit(Op::Mov, base + 3, dec.classList);
+    loadString(base + 4, name);
+    emit(Op::LoadUndef, base + 5);
+    emit(Op::LoadFalse, base + 6);
+    emit(Op::LoadFalse, base + 7);
+    emit(Op::Mov, base + 8, dec.metadata);
+    emit(Op::Mov, base + 9, dec.classExtra);
+    emit(Op::Mov, base + 10, f);
+    emit(Op::LoadUndef, base + 11);
+    emit(Op::Call, f, base, 10);
+    fn_->top = mark;
+}
+
+/// A call of the engine's function that runs initializers on `receiver`: the ones in register `initializers` make the
+/// value in register `value` anew, and the ones in register `extra` run after them. -1: none.
+void Compiler::runInitializers(std::uint16_t receiver, int initializers, int value, int extra)
+{
+    const std::uint16_t mark = fn_->top;
+    const std::uint16_t base = temps(6);
+    emit(Op::Decorator, base, 1);
+    emit(Op::LoadUndef, base + 1);
+    emit(Op::Mov, base + 2, receiver);
+    int at = base + 3;
+    for (const int r : {initializers, value, extra}) {
+        if (r >= 0)
+            emit(Op::Mov, std::uint16_t(at), std::uint16_t(r));
+        else
+            emit(Op::LoadUndef, std::uint16_t(at));
+        ++at;
+    }
+    emit(Op::Call, value >= 0 ? std::uint16_t(value) : base, base, 4);
+    fn_->top = mark;
+}
+
+/// In the function that runs the fields: a field with decorators or an accessor is set up on `this`, and the
+/// initializers that decorators added run. False for another field.
+bool Compiler::decoratedInit(const Node& item, bool isStatic)
+{
+    if (item.kind == NK::Empty) {
+        const std::uint16_t extra = temp();
+        loadVar(decoratorName(item, u"extra"), extra, item);
+        runInitializers(0, -1, -1, extra);
+        return true;
+    }
+    if (item.kind != NK::FieldDef || (!item.d && !item.isAccessor))
+        return false;
+    const std::uint16_t v = temp();
+    if (!item.b) {
+        emit(Op::LoadUndef, v);
+    } else if (item.computed) {
+        expr(*item.b, v);
+        if ((isFunctionNode(*item.b) || item.b->kind == NK::ClassExpr) && item.b->text.empty())
+            emit(Op::SetFnName, v, loadVar(computedKeyName(item), -1, item));
+    } else {
+        exprNamed(*item.b, v, item.a->text);
+    }
+    if (item.d)
+        runInitializers(0, loadVar(decoratorName(item, u"inits"), -1, item), v, -1);
+    if (item.isAccessor || item.isPrivate) {
+        const std::uint16_t sym = loadVar(item.isAccessor ? decorated_->storage.at(&item) : item.a->text, -1, item);
+        emit(Op::DefPrivate, 0, sym, v);
+        fn_->block->flags |= CodeBlock::kPrivate;
+    } else if (item.computed) {
+        emit(Op::InitElem, 0, loadVar(computedKeyName(item), -1, item), v);
+    } else if (isStatic) {
+        emit(Op::InitProp, 0, atom(item.a->text), v);
+        emit(Op::Cache, kNoCache);
+    } else {
+        emitCached(Op::InitProp, 0, atom(item.a->text), v);
+    }
+    if (item.d)
+        runInitializers(0, -1, -1, loadVar(decoratorName(item, u"extra"), -1, item));
+    return true;
 }
 
 std::uint16_t Compiler::unary(const Node& n, int dst)

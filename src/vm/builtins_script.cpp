@@ -157,6 +157,50 @@ NATIVE(helperDisposeFail)
     return JSValue::undefined();
 }
 
+/// defineMethod(target, key, value, which): DefineMethodProperty of a decorated method (which 0), getter (1) or setter (2).
+NATIVE(helperDefineMethod)
+{
+    UNUSED();
+    Key key = toPropertyKey(vm, args[1]);
+    if (!key)
+        return JSValue::exception();
+    const double which = args[3].asNumber();
+    PropDesc d;
+    d.hasEnumerable = d.hasConfigurable = d.configurable = true;
+    if (which == 0) {
+        d.hasValue = d.hasWritable = d.writable = true;
+        d.value = Handle::retained(args[2]);
+    } else if (which == 1) {
+        d.hasGet = true;
+        d.get = Handle::retained(args[2]);
+    } else {
+        d.hasSet = true;
+        d.set = Handle::retained(args[2]);
+    }
+    const int r = objDefineOwnProperty(vm, asObject(args[0]), key, d);
+    detail::decRef(key);
+    if (r < 0)
+        return JSValue::exception();
+    if (r == 0)
+        return typeError(vm, "Cannot define property " + describe(vm, args[1]));
+    return JSValue::undefined();
+}
+
+/// defineMetadata(class, metadata): the class's Symbol.metadata property.
+NATIVE(helperDefineMetadata)
+{
+    UNUSED();
+    PropDesc d;
+    d.hasValue = d.hasWritable = d.hasEnumerable = d.hasConfigurable = d.configurable = true;
+    d.value = Handle::retained(args[1]);
+    const int r = objDefineOwnProperty(vm, asObject(args[0]), vm.atoms.symMetadata, d);
+    if (r < 0)
+        return JSValue::exception();
+    if (r == 0)
+        return typeError(vm, "Cannot define property Symbol(Symbol.metadata)");
+    return JSValue::undefined();
+}
+
 struct ScriptBuiltin
 {
     const char* holder;  ///< the global the function is a property of; null for one that `newScriptBuiltin` hands out
@@ -302,6 +346,98 @@ const ScriptBuiltin kScriptBuiltins[] = {
             await call(method, iterator);
     })();
 })JS"},
+    // The three functions of `Op::Decorator`, in the order of its operand b.
+    // 0: the decorators of a class or of a class element are applied. `decorators` is a list of pairs, a decorator and
+    // the `this` of its call, in the order they are written; the last is applied first. `key` is the property key, or the
+    // private name. A method, a getter or a setter gives its new function, defined on `target` when there is one. An
+    // accessor has `value` as a pair of its getter and its setter, which are replaced there. A field and an accessor give
+    // the list of their initializers, the first applied first. A class gives the new class, with its metadata.
+    {nullptr, "decorate", 0, 10, R"JS(function (kind, decorators, name, key, isStatic, isPrivate, metadata, extra, value, target) {
+    const initializers = [];
+    for (let i = decorators.length - 2; i >= 0; i -= 2) {
+        let finished = false;
+        const addInitializer = (initializer) => {
+            if (finished)
+                throwTypeError('addInitializer cannot be called after the decorator has returned');
+            if (typeof initializer !== 'function')
+                throwTypeError('An initializer must be a function');
+            defineValue(extra, extra.length, initializer);
+        };
+        let context;
+        if (kind === 'class') {
+            context = { kind, name, addInitializer, metadata };
+        } else {
+            const get = (object) => object[key];
+            const set = (object, value) => {
+                object[key] = value;
+            };
+            const has = (object) => key in object;
+            const access = kind === 'setter' ? { set, has } : kind === 'field' || kind === 'accessor' ? { get, set, has } : { get, has };
+            context = { kind, access, static: isStatic, private: isPrivate, name, addInitializer, metadata };
+        }
+        const current = kind === 'field' ? void 0 : kind === 'accessor' ? { get: value[0], set: value[1] } : value;
+        const result = call(decorators[i], decorators[i + 1], current, context);
+        finished = true;
+        if (result === void 0)
+            continue;
+        if (kind === 'accessor') {
+            if (result === null || (typeof result !== 'object' && typeof result !== 'function'))
+                throwTypeError('An accessor decorator must return an object or undefined');
+            const newGet = result.get;
+            if (typeof newGet === 'function')
+                defineValue(value, 0, newGet);
+            else if (newGet !== void 0)
+                throwTypeError('The get of an accessor decorator\'s result must be a function or undefined');
+            const newSet = result.set;
+            if (typeof newSet === 'function')
+                defineValue(value, 1, newSet);
+            else if (newSet !== void 0)
+                throwTypeError('The set of an accessor decorator\'s result must be a function or undefined');
+            const init = result.init;
+            if (typeof init === 'function')
+                defineValue(initializers, initializers.length, init);
+            else if (init !== void 0)
+                throwTypeError('The init of an accessor decorator\'s result must be a function or undefined');
+        } else if (typeof result !== 'function') {
+            throwTypeError(kind === 'field' ? 'A field decorator must return a function or undefined'
+                                            : 'A decorator must return a function or undefined');
+        } else if (kind === 'field') {
+            defineValue(initializers, initializers.length, result);
+        } else {
+            value = result;
+        }
+    }
+    if (kind === 'class') {
+        defineMetadata(value, metadata);
+        return value;
+    }
+    if (kind === 'field' || kind === 'accessor') {
+        if (target !== void 0) {
+            defineMethod(target, key, value[0], 1);
+            defineMethod(target, key, value[1], 2);
+        }
+        return initializers;
+    }
+    if (target !== void 0)
+        defineMethod(target, key, value, kind === 'method' ? 0 : kind === 'getter' ? 1 : 2);
+    return value;
+})JS"},
+    // 1: the initializers that the decorators of a field gave make its value, the last applied first; then the
+    // initializers that decorators added with addInitializer run, in the order they were added.
+    {nullptr, "runInitializers", 0, 4, R"JS(function (receiver, initializers, value, extra) {
+    if (initializers !== void 0)
+        for (let i = initializers.length - 1; i >= 0; i--)
+            value = call(initializers[i], receiver, value);
+    if (extra !== void 0)
+        for (let i = 0; i < extra.length; i++)
+            call(extra[i], receiver);
+    return value;
+})JS"},
+    // 2: the metadata object of a class, which inherits from the metadata of the class it extends.
+    {nullptr, "classMetadata", 0, 1, R"JS(function (parent) {
+    const inherited = parent === void 0 || parent === null ? null : parent[symMetadata];
+    return { __proto__: typeof inherited === 'object' || typeof inherited === 'function' ? inherited : null };
+})JS"},
 };
 
 static_assert(std::size(kScriptBuiltins) <= sizeof(VM::scriptBuiltins) / sizeof(JSValue), "room for each in the VM");
@@ -332,6 +468,9 @@ JSValue scriptFunction(VM& vm, std::size_t index)
         {u"disposeTake", helperDisposeTake, nullptr},
         {u"disposeStep", helperDisposeStep, nullptr},
         {u"disposeFail", helperDisposeFail, nullptr},
+        {u"defineMethod", helperDefineMethod, nullptr},
+        {u"defineMetadata", helperDefineMetadata, nullptr},
+        {u"symMetadata", nullptr, vm.atoms.symMetadata},
         {u"symIterator", nullptr, vm.atoms.symIterator},
         {u"symAsyncIterator", nullptr, vm.atoms.symAsyncIterator},
     };
@@ -366,6 +505,15 @@ NATIVE(scriptBuiltin)
 }
 
 }  // namespace
+
+JSValue decoratorFunction(VM& vm, std::uint32_t which)
+{
+    static const char* const names[] = {"decorate", "runInitializers", "classMetadata"};
+    std::size_t i = 0;
+    while (std::string_view(kScriptBuiltins[i].name) != names[which])
+        ++i;
+    return scriptFunction(vm, i);
+}
 
 JSFunction* newScriptBuiltin(VM& vm, const char* name)
 {

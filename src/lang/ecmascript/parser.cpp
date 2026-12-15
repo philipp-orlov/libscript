@@ -806,7 +806,7 @@ NodePtr Parser::exportDeclaration()
             }
             decl->text = fn->text == u"default" ? hidden : fn->text;
             decl->a = std::move(fn);
-        } else if (at(Tok::Class) || (typescript_ && at(Tok::Abstract))) {
+        } else if (at(Tok::Class) || at(Tok::At) || (typescript_ && at(Tok::Abstract))) {
             const bool isAbstract = eat(Tok::Abstract);
             NodePtr cls = classExpression(false, isAbstract);
             decl = makeNode(NK::ClassDecl, line);
@@ -1110,6 +1110,22 @@ NodePtr Parser::statement()
         case Tok::Switch: return switchStatement();
         case Tok::Function: return functionDeclaration();
         case Tok::Class: return classDeclaration(false);
+        case Tok::At: {
+            // Decorators come before a class, or before the `export` of one.
+            decorators_ = decoratorList();
+            if (module_ && depth_ == 1 && at(Tok::Export)) {
+                Lexer probe = lexer_;
+                Token after = probe.next(false);
+                if (after.type == Tok::Default)
+                    after = probe.next(false);
+                if (after.type != Tok::Class)
+                    fail("decorators need a class");
+                return exportDeclaration();
+            }
+            if (!at(Tok::Class))
+                fail("decorators need a class");
+            return classDeclaration(false);
+        }
         case Tok::Enum:
             if (!typescript_)
                 fail("'enum' is TypeScript syntax");
@@ -2115,7 +2131,7 @@ void Parser::checkPatternOnly()
 
 NodePtr Parser::bodyStatement(bool allowsFunction, bool labelBody)
 {
-    bool refused = at(Tok::Class) || at(Tok::Const);
+    bool refused = at(Tok::Class) || at(Tok::Const) || at(Tok::At);
     if (at(Tok::Function))
         refused = !allowsFunction;
     if ((at(Tok::Async) && asyncFunctionAhead()) || usingAhead(false) != VarKind::None)
@@ -2949,12 +2965,59 @@ NodePtr Parser::functionExpression(bool isDeclaration)
     return withSource(std::move(n), start);
 }
 
+/// `@a.b`, `@a.b(arguments)` and `@(expression)`, one after another: the decorators of a class or of a class element.
+NodePtr Parser::decoratorList()
+{
+    if (typescript_)
+        fail("decorators are not supported in TypeScript");
+    NodePtr list = makeNode(NK::Decorators, cur_.line);
+    while (eat(Tok::At)) {
+        if (at(Tok::LParen)) {
+            list->list.push_back(primary());
+            continue;
+        }
+        if (!identifierLike(cur_.type))
+            fail("expected a name or '(' after '@'");
+        checkReference();
+        NodePtr d = makeNode(NK::Identifier, cur_.line);
+        d->text = std::move(cur_.text);
+        noteName(d->text);
+        advance();
+        while (eat(Tok::Dot)) {
+            NodePtr member = makeNode(NK::Member, d->line);
+            member->a = std::move(d);
+            if (at(Tok::PrivateName))
+                privateMember(*member);
+            else if (at(Tok::StringLit) || at(Tok::Number) || at(Tok::BigIntLit))
+                fail("expected a property name after '.'");
+            else
+                member->text = propertyName();
+            d = std::move(member);
+        }
+        if (at(Tok::LParen)) {
+            NodePtr call = makeNode(NK::Call, d->line);
+            call->a = std::move(d);
+            call->list = argumentList();
+            d = std::move(call);
+        }
+        list->list.push_back(std::move(d));
+    }
+    return list;
+}
+
 NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
 {
     const std::uint32_t start = cur_.start;
     const std::uint32_t evalBefore = evalCalls_;
+    NodePtr decorators = std::move(decorators_);
+    if (at(Tok::At)) {
+        if (decorators)
+            fail("decorators come before 'export' or after it, not both");
+        decorators = decoratorList();
+    }
     NodePtr n = makeNode(NK::ClassExpr, cur_.line);
     n->isAbstract = isAbstract;
+    n->d = std::move(decorators);
     expect(Tok::Class, "'class'");
     if (identifierLike(cur_.type)) {
         checkReference();
@@ -2985,6 +3048,9 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
         if (eat(Tok::Semicolon))
             continue;
 
+        NodePtr decorators;
+        if (at(Tok::At))
+            decorators = decoratorList();
         bool isStatic = false;
         bool readOnly = false;
         bool memberAbstract = false;
@@ -3021,6 +3087,8 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
         // A method's text starts here: after `static`, with `async`, `get` or `*` and the name.
         const std::uint32_t memberStart = cur_.start;
         if (isStatic && at(Tok::LBrace)) {
+            if (decorators)
+                fail("a static block takes no decorators");
             NodePtr staticBlock = makeNode(NK::StaticBlock, cur_.line);
             staticBlock->isStatic = true;
             const FunctionKind blockKind(*this, false, false);
@@ -3028,6 +3096,17 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
             staticBlock->d = block();
             n->list.push_back(std::move(staticBlock));
             continue;
+        }
+        // `accessor name`: a field with a getter and a setter. Before a line end, `accessor` is the name of a field.
+        bool isAccessor = false;
+        if (!typescript_ && at(Tok::Identifier) && cur_.text == u"accessor" && !cur_.escaped) {
+            Lexer probe = lexer_;
+            const Token after = probe.next(false);
+            if (!after.newlineBefore && after.type != Tok::LParen && after.type != Tok::Assign && after.type != Tok::Semicolon &&
+                after.type != Tok::RBrace && after.type != Tok::Eof) {
+                isAccessor = true;
+                advance();
+            }
         }
         const bool memberAsync = at(Tok::Async) && asyncMethodAhead();
         if (memberAsync)
@@ -3081,6 +3160,10 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
         if (at(Tok::LParen) || (typescript_ && at(Tok::Lt))) {
             const bool isConstructor = kind == PropKind::Method && !computed && !isStatic &&
                                        key->text == u"constructor";
+            if (isAccessor)
+                fail("'accessor' is for a field");
+            if (isConstructor && decorators)
+                fail("a constructor takes no decorators");
             const std::uint32_t memberEvalBefore = evalCalls_;
             NodePtr fn = makeNode(NK::FunctionExpr, line);
             if (!computed)
@@ -3120,6 +3203,7 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
             m->declared = fn->declared;
             m->a = std::move(key);
             m->b = std::move(fn);
+            m->d = std::move(decorators);
             n->list.push_back(std::move(m));
             continue;
         }
@@ -3133,7 +3217,9 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
         f->isAbstract = memberAbstract;
         f->declared = memberAbstract || ambientMember;
         f->isPrivate = isPrivate;
+        f->isAccessor = isAccessor;
         f->a = std::move(key);
+        f->d = std::move(decorators);
         f->type = typeAnnotation();
         if (eat(Tok::Assign)) {
             const FunctionKind fieldKind(*this, false, false);
@@ -3360,7 +3446,8 @@ NodePtr Parser::primary()
             return n;
         }
         case Tok::Function: return functionExpression(false);
-        case Tok::Class: return classExpression(false, false);
+        case Tok::Class:
+        case Tok::At: return classExpression(false, false);
         case Tok::LBracket: return arrayLiteral();
         case Tok::LBrace: return objectLiteral();
         case Tok::Slash:

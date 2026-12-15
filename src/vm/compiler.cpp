@@ -1428,6 +1428,22 @@ private:
         }
     }
 
+    /// A read or a store of `name` on the `with` object `obj`, which was found to bind it: the object is asked once more
+    /// whether it has the property. Strict code throws when it has not; sloppy code reads undefined, or stores.
+    void withStill(std::uint16_t obj, const String& name)
+    {
+        const std::uint16_t mark = fn_->top;
+        const std::uint16_t still = temp();
+        emit(Op::WithStill, still, obj, atom(name));
+        if (fn_->strict) {
+            Label there;
+            emitJump(Op::JTrue, still, there);
+            emit(Op::ThrowError, std::uint32_t(ErrorCode::ReferenceError), constant(fromValue(vm_, ctx_.str(name + u" is not defined"))));
+            bind(there);
+        }
+        fn_->top = mark;
+    }
+
     /// Read `name` into `dst` (or a register of its own, when `dst` is negative and the variable lives in one).
     std::uint16_t loadVar(const String& name, int dst, const Node& at, bool forTypeof = false)
     {
@@ -1451,7 +1467,10 @@ private:
                 // In each object first (`name in object`), then the binding the name has without them.
                 const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : temp();
                 Label done;
-                withLookup(withs, name, done, [&](std::uint16_t obj) { emitCached(Op::GetProp, d, obj, atom(name)); });
+                withLookup(withs, name, done, [&](std::uint16_t obj) {
+                    withStill(obj, name);
+                    emitCached(Op::GetProp, d, obj, atom(name));
+                });
                 inWithLookup_ = true;
                 loadVar(name, d, at, forTypeof);
                 inWithLookup_ = false;
@@ -1539,7 +1558,10 @@ private:
             std::vector<Ref> withs = withRefs(name);
             if (!withs.empty()) {
                 Label done;
-                withLookup(withs, name, done, [&](std::uint16_t obj) { emitCached(Op::PutProp, obj, atom(name), src); });
+                withLookup(withs, name, done, [&](std::uint16_t obj) {
+                    withStill(obj, name);
+                    emitCached(Op::PutProp, obj, atom(name), src);
+                });
                 inWithLookup_ = true;
                 storeVar(name, src, init, at);
                 inWithLookup_ = false;
@@ -1772,6 +1794,7 @@ private:
         inWithLookup_ = false;
         jump(end);
         bind(object);
+        withStill(std::uint16_t(holder), name);
         emitCached(Op::GetProp, dst, std::uint16_t(holder), atom(name));
         bind(end);
     }
@@ -1788,17 +1811,8 @@ private:
         inWithLookup_ = false;
         jump(end);
         bind(object);
-        if (fn_->strict) {
-            // Strict code inside the `with` of sloppy code: a name the object no longer has cannot be stored.
-            const std::uint16_t mark = fn_->top;
-            const std::uint16_t still = temp();
-            Label there;
-            emit(Op::WithHas, still, std::uint16_t(holder), atom(name));
-            emitJump(Op::JTrue, still, there);
-            emit(Op::ThrowError, std::uint32_t(ErrorCode::ReferenceError), constant(fromValue(vm_, ctx_.str(name + u" is not defined"))));
-            bind(there);
-            fn_->top = mark;
-        }
+        // (Strict code inside the `with` of sloppy code: a name the object no longer has cannot be stored.)
+        withStill(std::uint16_t(holder), name);
         emitCached(Op::PutProp, std::uint16_t(holder), atom(name), src);
         bind(end);
     }
@@ -4122,6 +4136,7 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
             // A function that is a property of a `with` object is called on that object.
             Label done;
             withLookup(withs, callee.text, done, [&](std::uint16_t obj) {
+                withStill(obj, callee.text);
                 emitCached(Op::GetProp, base, obj, atom(callee.text));
                 emit(Op::Mov, base + 1, obj);
             });
@@ -4561,10 +4576,15 @@ void Compiler::varDecl(const Node& n)
                     fn_->top = mark;
                     continue;
                 }
+                // (A `var` in a `with`: the object that binds the name is found before the initializer runs.)
+                const int holder = lexical ? -1 : withHolder(target.text);
                 const std::uint16_t v = exprNamed(*d->b, -1, target.text);
                 if (ecmascript::isUsing(n.varKind))
                     emit(Op::DisposeAdd, fn_->tries.back().iterReg, v, n.varKind == VarKind::AwaitUsing);
-                storeVar(target.text, v, lexical, target);
+                if (holder >= 0)
+                    storeHeld(holder, target.text, v, target);
+                else
+                    storeVar(target.text, v, lexical, target);
             } else if (lexical) {
                 const std::uint16_t v = temp();
                 emit(Op::LoadUndef, v);

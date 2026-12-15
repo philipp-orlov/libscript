@@ -4724,6 +4724,14 @@ L_WithHas: {
     SET(ins->a, JSValue::boolean(r != 0));
     NEXT();
 }
+L_WithStill: {
+    fr->pc = pc;
+    const bool has = hasProperty(vm, R[ins->b], atoms[ins->c]);
+    if (!vm.exception.isUndefined())
+        FAIL();
+    SET(ins->a, JSValue::boolean(has));
+    NEXT();
+}
 L_DisposeNew: {
     SET(ins->a, newDisposeScope(vm));
     NEXT();

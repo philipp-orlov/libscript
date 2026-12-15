@@ -262,3 +262,6 @@ OP(PutSuperElem, "RRR")
 OP(CheckGlobal, "AN-")
 OP(DeclLexical, "AN-")
 OP(InitLexical, "ARN")
+// WithStill a b c: whether the object b of a `with` statement, which bound the name c, still has the property (the second
+// look that a read or a store of the name makes); into a.
+OP(WithStill, "RRA")

@@ -6046,6 +6046,22 @@ TEST(classScopesOfPrivateNamesStaticBlocksAndLoopVariables)
              std::string("outside,inside,inside,inside"));
 }
 
+TEST(aNameOfAWithObjectIsLookedForAgainBeforeItIsReadOrStored)
+{
+    // The object is asked whether it has the name (and its unscopables), then asked again before the read or the store.
+    CHECK_EQ(run("var log = [], p = new Proxy({ a: 1, f() { return 2; } }, {"
+                 "  has(t, k) { log.push('has:' + String(k)); return Reflect.has(t, k); },"
+                 "  get(t, k, r) { if (typeof k == 'string') log.push('get:' + k); return Reflect.get(t, k, r); },"
+                 "  set(t, k, v, r) { log.push('set:' + k); return Reflect.set(t, k, v, r); } });"
+                 "with (p) { a; a = 5; a += 1; f(); } log.join()"),
+             std::string("has:a,has:a,get:a,has:a,has:a,set:a,has:a,has:a,get:a,has:a,set:a,has:f,has:f,get:f"));
+    // A `var` with an initializer finds its object before the initializer runs; strict code does not read a name that left.
+    CHECK_EQ(run("var o = { v: 1 }; with (o) { var v = delete o.v; }"
+                 "var gone = { x: 1, get [Symbol.unscopables]() { delete this.x; return undefined; } }, r;"
+                 "with (gone) { r = (function () { 'use strict'; try { return x; } catch (e) { return e.name; } })(); } [o.v, v, r].join()"),
+             std::string("true,,ReferenceError"));
+}
+
 TEST(argumentsCalleeIteratorAndMappedAttributes)
 {
     // `callee` and `Symbol.iterator` are own properties; the prototype is `Object.prototype`.

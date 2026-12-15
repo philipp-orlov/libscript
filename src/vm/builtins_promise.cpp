@@ -1217,6 +1217,7 @@ struct AsyncGenState : NativeState
     Handle generator;  ///< the frame, which resumes through `resumeRaw`
     Fifo<AsyncGenRequest> queue;
     bool running = false;
+    bool awaitingReturn = false;  ///< the value of a `return(value)` request is awaited: fulfilled, the generator returns it
 
     void clear(VM&) noexcept override
     {
@@ -1248,6 +1249,11 @@ void asyncGenStep(VM& vm, JSValue outer, int mode, JSValue sent)
     AsyncGenState* st = asyncGenOf(outer);
     JSValue out;
     bool done;
+    if (st->awaitingReturn) {
+        st->awaitingReturn = false;
+        if (mode == 0)
+            mode = 2;
+    }
     const bool ok = vm.resumeRaw(st->generator.get(), mode, sent, &out, &done);
     const JSValue front = st->queue.front().promise.get();
     if (!ok) {
@@ -1288,6 +1294,25 @@ void asyncGenDrain(VM& vm, JSValue outer)
         return;
     st->running = true;
     AsyncGenRequest& req = st->queue.front();
+    if (req.mode == 2) {
+        // `return(value)`: the value is awaited first, as the language has it for a generator in any state. Then the
+        // generator goes on with a return of what the value fulfilled with, or with a throw of its reason.
+        st->awaitingReturn = true;
+        const JSValue value = req.value.get();
+        if (!isObject(value)) {
+            vm.enqueueJob(6, outer, JSValue::undefined(), value);
+            return;
+        }
+        JSValue awaited = promiseResolve(vm, value);
+        if (awaited.isException()) {
+            Handle reason = Handle::adopt(takeException(vm));
+            asyncGenStep(vm, outer, 1, reason.get());
+            return;
+        }
+        Handle awaitedKeep = Handle::adopt(awaited);
+        performAwait(vm, awaited, outer, JSValue::undefined(), 6);
+        return;
+    }
     asyncGenStep(vm, outer, req.mode, req.value.get());
 }
 
@@ -1425,7 +1450,7 @@ NATIVE(syncWrapStep)
     Handle vKeep = Handle::adopt(v);
     JSValue wrapped = promiseResolve(vm, v);
     if (wrapped.isException()) {
-        if (!done && mode != 1)
+        if (!done && mode != 2)  // (`next` and `throw` close the iterator; `return` has closed it)
             iteratorClose(vm, w->iterator.get(), true);
         JSValue e = takeException(vm);
         rejectPromise(vm, derived, e);
@@ -1435,7 +1460,7 @@ NATIVE(syncWrapStep)
     Handle wrappedKeep = Handle::adopt(wrapped);
     Handle unwrap = Handle::adopt(toJSValue(closureFn(vm, wrapUnwrap, JSValue::undefined(), JSValue::undefined(), done ? 1 : 0)));
     Handle onRejected;
-    if (!done && mode != 1)
+    if (!done && mode != 2)
         onRejected = Handle::adopt(toJSValue(closureFn(vm, wrapCloseOnReject, w->iterator.get(), JSValue::undefined(), 0)));
     performThen(vm, wrapped, unwrap.get(), onRejected.get(), derived);
     return derivedKeep.take();

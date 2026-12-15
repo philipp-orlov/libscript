@@ -1766,3 +1766,26 @@ TEST(proxiesBoundFunctionsAndDates)
              "r.join('|')"),
              std::string("5|TypeError|TypeError|TypeError|true|4|true|true|false|true|false|3|true|4|TypeError|2147483648|Infinity|0|function get [\"$&\"]() { [native code] }|function max() { [native code] }|function values() { [native code] }|true|true|29312|34447360"));
 }
+
+TEST(asyncGeneratorReturnAwaitsItsValue)
+{
+    // `return(value)` of an async generator awaits the value in every state: a rejection is thrown into a generator
+    // suspended at a `yield`, and rejects the request of one not started or completed. The `throw` of an async-from-sync
+    // iterator closes the sync iterator when the value of the result rejects.
+    js::Context ctx;
+    ctx.eval(
+             "var log = [];"
+             "async function* g() { try { yield 1; } catch (e) { log.push('caught ' + e.message); return 2; } }"
+             "var broken = Promise.resolve(42); Object.defineProperty(broken, 'constructor', { get() { throw new Error('broken'); } });"
+             "var a = g(); a.next().then(() => a.return(broken)).then(r => log.push('a ' + r.value + ':' + r.done));"
+             "var b = g(); b.return(Promise.resolve('unwrapped')).then(r => log.push('b ' + r.value + ':' + r.done));"
+             "var c = g(); c.return(broken).then(null, e => log.push('c rejected ' + e.message));"
+             "var d = g(); d.next().then(() => d.return(Promise.resolve('late'))).then(r => log.push('d ' + r.value + ':' + r.done));"
+             "var e = g(); e.next().then(() => e.return({ get then() { log.push('get then'); } }));"
+             "var sync = { [Symbol.iterator]() { return this; }, next() { return { value: 1, done: false }; }, throw() { return { value: Promise.reject(new Error('no')), done: false }; }, return() { log.push('closed'); return {}; } };"
+             "async function* over() { yield* sync; }"
+             "var o = over(); o.next().then(() => o.throw(1)).then(null, x => log.push('o ' + x.message));");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("log.join('|')").toString(),
+             std::string("c rejected broken|caught broken|b unwrapped:true|get then|closed|a 2:true|d late:true|o no"));
+}

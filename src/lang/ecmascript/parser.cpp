@@ -2384,7 +2384,7 @@ NodePtr Parser::assignment()
             const FunctionKind kind(*this, false, true);
             params = parameterList();
         } else {
-            if (at(Tok::Await))
+            if (at(Tok::Await) || cur_.text == u"await")
                 fail("'await' is not a name here");
             NodePtr param = makeNode(NK::Identifier, cur_.line);
             param->text = std::move(cur_.text);

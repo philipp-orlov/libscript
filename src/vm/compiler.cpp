@@ -1036,6 +1036,9 @@ public:
         for (std::size_t i = 0; i < flags.size(); ++i)
             if (flags[i] & EvalVar::kOuter)
                 evalOuters_.insert(names[i]);
+        for (std::size_t i = 0; i < flags.size(); ++i)
+            if (flags[i] & EvalVar::kCatch)
+                evalCatch_.insert(names[i]);
         return evalOnce(program, names, strict, depths, params);
     }
 
@@ -1449,6 +1452,7 @@ private:
     const Node* tailNode_ = nullptr;   ///< the conditional, logical or comma expression whose last operand is
     bool heldLookup_ = false;       ///< the objects that could bind the name were looked in already (`withHolder`)
     std::set<String> evalOuters_;  ///< eval code: the names of the functions around the one that called `eval`
+    std::set<String> evalCatch_;   ///< eval code: the parameters of the catch clauses around the call
     const std::vector<std::uint8_t>* evalFlags_ = nullptr;  ///< eval code: EvalVar::flags of each of the caller's names
     /// The eval object of `e` in a register of its own.
     std::uint16_t loadEnv(const Ref& e)
@@ -4630,7 +4634,11 @@ void Compiler::annexBCopy(const Node& n)
     std::vector<Scope> hidden(std::make_move_iterator(fn_->scopes.begin() + std::ptrdiff_t(fn_->varScope) + 1),
                               std::make_move_iterator(fn_->scopes.end()));
     fn_->scopes.erase(fn_->scopes.begin() + std::ptrdiff_t(fn_->varScope) + 1, fn_->scopes.end());
+    // (The store is to the variable of the function: no object of a `with` takes it.)
+    const std::uint32_t withs = openWiths_;
+    openWiths_ = 0;
     storeVar(name, t, false, n);
+    openWiths_ = withs;
     for (Scope& s : hidden)
         fn_->scopes.push_back(std::move(s));
     fn_->top = mark;
@@ -6384,6 +6392,8 @@ void Compiler::emitEvalScope()
             !(fn_->dynamicVars && fn_->parent && fn_->parent->evalOuter && findInScopes(*fn_->parent, name) && !evalOuters_.count(name)))
             v.flags |= EvalVar::kOuter;
         v.flags |= (r.isConst ? EvalVar::kConst : 0) | (r.isFnName ? EvalVar::kFnName : 0) | (r.checked ? EvalVar::kChecked : 0);
+        if (r.kind == Ref::Local && r.binding->catchParam)
+            v.flags |= EvalVar::kCatch;
         v.param = paramTdz_.fn == fn_ && r.kind == Ref::Local &&
                   (paramTdz_.index.count(name) || (!fn_->isArrow && name == u"arguments"));
         // (The same for a lexical declaration of this function around the call: a `var` does not pass it.)
@@ -6489,7 +6499,7 @@ CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& na
         }
         for (const String& v : vars) {
             // `var x` of a name the caller has is that variable (strict eval code has variables of its own).
-            if ((top.dynamicVars && std::find(names.begin(), names.end(), v) != names.end() && !evalOuters_.count(v)) ||
+            if ((top.dynamicVars && std::find(names.begin(), names.end(), v) != names.end() && !evalOuters_.count(v) && !evalCatch_.count(v)) ||
                 (findInScopes(*fn_, v) && fn_->scopes.back().bindings.end() != std::find_if(fn_->scopes.back().bindings.begin(), fn_->scopes.back().bindings.end(), [&](const Binding& b) { return b.name == v; })))
                 continue;
             if (top.dynamicVars) {

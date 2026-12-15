@@ -116,8 +116,9 @@ struct EvalVar
     bool param = false;
     /// kOuter: a function around the calling function declares it (a `var` of sloppy eval code with its name is a new
     /// variable of the calling function). kConst, kFnName: a constant; the own name of a function expression. kChecked:
-    /// a read needs the check of the dead zone.
-    enum : std::uint8_t { kConst = 1, kFnName = 2, kChecked = 4, kOuter = 8 };
+    /// a read needs the check of the dead zone. kCatch: the parameter of a catch clause (a `var` with its name is also a
+    /// new variable of the calling function, which the code after the clause sees).
+    enum : std::uint8_t { kConst = 1, kFnName = 2, kChecked = 4, kOuter = 8, kCatch = 16 };
     std::uint8_t flags = 0;
 };
 

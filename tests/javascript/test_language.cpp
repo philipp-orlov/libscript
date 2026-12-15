@@ -6256,6 +6256,14 @@ TEST(evalCodeOfADerivedConstructorCallsSuperAndOtherRulesOfTheStagingTests)
     CHECK(syntaxError("'(function export() {})'"));
     CHECK(syntaxError("'async await => 1'"));
     CHECK(syntaxError("'var o = {}; new o?.C()'"));
+    // A `var` of eval code with the name of a catch parameter is also a variable of the function; the store goes to the parameter.
+    CHECK_EQ(js("var x = 'global'; function g() { var log = ''; try { throw 8; } catch (x) { eval('var x = 42;'); log += x; } x = 'g'; return log + x; }"
+                "g() + x"),
+             std::string("42gglobal"));
+    // A function of a block in eval code is copied to the variable of the function, not to the object of a `with`.
+    CHECK_EQ(js("function w() { function g() { return 'outer'; } var o = { g() { return 'with'; } };"
+                " with (o) { eval('{ function g() { return \\'eval\\'; } }'); } return g() + o.g(); } w()"),
+             std::string("evalwith"));
 }
 
 TEST(argumentsCalleeIteratorAndMappedAttributes)

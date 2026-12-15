@@ -376,6 +376,16 @@ void installDisposables(VM& vm);
 /// The global Iterator and the iterator helpers.
 void installIteratorHelpers(VM& vm);
 void installAtomics(VM& vm);
+/// A global that costs too much to make for every context: `make` gives its value (counted, or the exception sentinel)
+/// at the first read. Until then the property is an accessor inside the engine; to the program it is a writable,
+/// configurable data property at all times (`ordinaryOwnProperty` makes the value when asked for the descriptor).
+struct LazyGlobal
+{
+    const char* name;
+    JSValue (*make)(VM& vm);
+};
+/// `g` has to outlive the VM.
+void lazyGlobal(VM& vm, const LazyGlobal* g);
 /// The global `Intl`, made at its first read (builtins_intl.cpp).
 void installIntl(VM& vm);
 /// What intl.js exports, made at the first call: null when the system has no ICU, or the exception sentinel. Not counted.

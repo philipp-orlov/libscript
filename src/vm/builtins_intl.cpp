@@ -88,63 +88,18 @@ bool intlCall(VM& vm, const char* name, const JSValue* args, std::uint32_t argc,
     return true;
 }
 
-namespace {
-
-/// Makes `Intl` of the global object the data property it is to the program.
-bool defineIntl(VM& vm, JSValue v)
-{
-    PropDesc d;
-    d.hasValue = d.hasWritable = d.hasEnumerable = d.hasConfigurable = true;
-    d.writable = d.configurable = true;
-    d.value = Handle::retained(v);
-    Key k = vm.internKey(std::string_view("Intl"));
-    const int r = objDefineOwnProperty(vm, vm.global, k, d);
-    detail::decRef(k);
-    return r >= 0;
-}
-
-/// The first read of the global `Intl`: makes it.
-NATIVE(intlGlobalGet)
-{
-    UNUSED();
-    (void)self;
-    (void)args;
-    (void)argc;
-    const JSValue exports = intlExports(vm);
-    if (exports.isException())
-        return exports;
-    Handle value = Handle::adopt(JSValue::undefined());
-    if (!exports.isNull()) {
-        Key k = vm.internKey(std::string_view("Intl"));
-        value = Handle::adopt(getProperty(vm, exports, k));
-        detail::decRef(k);
-        if (value.get().isException())
-            return JSValue::exception();
-    }
-    if (!defineIntl(vm, value.get()))
-        return JSValue::exception();
-    retain(value.get());
-    return value.get();
-}
-
-NATIVE(intlGlobalSet)
-{
-    UNUSED();
-    (void)self;
-    return defineIntl(vm, arg(args, argc, 0)) ? JSValue::undefined() : JSValue::exception();
-}
-
-}  // namespace
-
 void installIntl(VM& vm)
 {
-    JSFunction* get = vm.newNativeFunction(vm.protos.function, intlGlobalGet, nullptr, nullptr, 0);
-    JSFunction* set = vm.newNativeFunction(vm.protos.function, intlGlobalSet, nullptr, nullptr, 1);
-    Key k = vm.internKey(std::string_view("Intl"));
-    defineAccessor(vm, vm.global, k, toJSValue(get), toJSValue(set), attr::kConfigurable);
-    detail::decRef(k);
-    vm.intlGetter = toJSValue(get);  // (keeps the creation count: `ordinaryOwnProperty` knows the property by it)
-    detail::decRef(reinterpret_cast<CellPtr>(set));
+    static const LazyGlobal intl = {"Intl", [](VM& vm2) -> JSValue {
+        const JSValue exports = intlExports(vm2);
+        if (exports.isException() || exports.isNull())
+            return exports.isNull() ? JSValue::undefined() : exports;
+        Key k = vm2.internKey(std::string_view("Intl"));
+        const JSValue value = getProperty(vm2, exports, k);
+        detail::decRef(k);
+        return value;
+    }};
+    lazyGlobal(vm, &intl);
 }
 
 }  // namespace bi

@@ -973,9 +973,7 @@ struct VM : EngineRuntime
     /// The built-in functions written in JavaScript (builtins_script.cpp): made at the first use, undefined before.
     JSValue scriptBuiltins[16];
     /// What intl.js exports (builtins_intl.cpp): undefined before the first use of Intl, null with no ICU on the system.
-    /// `intlGetter`: the getter that the global `Intl` is until its first read.
     JSValue intl = JSValue::undefined();
-    JSValue intlGetter = JSValue::undefined();
     std::uint32_t callbackElements = 0;
     /// The frames `attachStack` described last (the limit, then the uid of the code and the place in it for each) and
     /// the text for them: an error made again in the same place takes that text, joined to its own first line.

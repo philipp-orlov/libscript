@@ -586,6 +586,65 @@ FastNative objectHasOwnNative() noexcept { return bi::objectHasOwn; }
 
 namespace bi {
 
+namespace {
+
+/// Makes global `name` the data property it is to the program.
+bool redefineGlobal(VM& vm, const char* name, JSValue v)
+{
+    PropDesc d;
+    d.hasValue = d.hasWritable = d.hasEnumerable = d.hasConfigurable = true;
+    d.writable = d.configurable = true;
+    d.value = Handle::retained(v);
+    Key k = vm.internKey(std::string_view(name));
+    const int r = objDefineOwnProperty(vm, vm.global, k, d);
+    detail::decRef(k);
+    return r >= 0;
+}
+
+/// The first read of a lazy global: makes its value and the data property.
+NATIVE(lazyGlobalGet)
+{
+    UNUSED();
+    (void)self;
+    (void)args;
+    (void)argc;
+    const auto* g = static_cast<const LazyGlobal*>(data);
+    const Handle value = Handle::adopt(g->make(vm));
+    if (value.get().isException() || !redefineGlobal(vm, g->name, value.get()))
+        return JSValue::exception();
+    retain(value.get());
+    return value.get();
+}
+
+NATIVE(lazyGlobalSet)
+{
+    UNUSED();
+    (void)self;
+    return redefineGlobal(vm, static_cast<const LazyGlobal*>(data)->name, arg(args, argc, 0)) ? JSValue::undefined() : JSValue::exception();
+}
+
+bool isLazyGlobalGetter(JSValue getter)
+{
+    if (!isFunction(getter) || !(static_cast<JSFunction*>(asObject(getter))->flags & JSFunction::kNative))
+        return false;
+    const Rare* r = asObject(getter)->rare();
+    return r && r->native == lazyGlobalGet;
+}
+
+}  // namespace
+
+void lazyGlobal(VM& vm, const LazyGlobal* g)
+{
+    void* data = const_cast<LazyGlobal*>(g);
+    JSFunction* get = vm.newNativeFunction(vm.protos.function, lazyGlobalGet, data, nullptr, 0);
+    JSFunction* set = vm.newNativeFunction(vm.protos.function, lazyGlobalSet, data, nullptr, 1);
+    Key k = vm.internKey(std::string_view(g->name));
+    defineAccessor(vm, vm.global, k, toJSValue(get), toJSValue(set), attr::kConfigurable);
+    detail::decRef(k);
+    detail::decRef(reinterpret_cast<CellPtr>(get));
+    detail::decRef(reinterpret_cast<CellPtr>(set));
+}
+
 int ordinaryOwnProperty(VM& vm, JSObject* o, Key key, PropDesc* out)
 {
     OwnDesc d;
@@ -594,9 +653,9 @@ int ordinaryOwnProperty(VM& vm, JSObject* o, Key key, PropDesc* out)
     out->hasEnumerable = out->hasConfigurable = true;
     out->enumerable = (d.attrs & attr::kEnumerable) != 0;
     out->configurable = (d.attrs & attr::kConfigurable) != 0;
-    if (d.accessor && d.getter.get() == vm.intlGetter && !vm.intlGetter.isUndefined() && o == vm.global) {
-        // The global `Intl` before its first read: a data property to the program. The getter makes it one.
-        const JSValue made = vm.call(vm.intlGetter, toJSValue(o), nullptr, 0);
+    if (d.accessor && o == vm.global && isLazyGlobalGetter(d.getter.get())) {
+        // A global that is made at its first read (`lazyGlobal`): a data property to the program. The getter makes it one.
+        const JSValue made = vm.call(d.getter.get(), toJSValue(o), nullptr, 0);
         if (made.isException())
             return -1;
         release(made);

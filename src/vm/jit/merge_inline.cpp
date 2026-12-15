@@ -271,7 +271,7 @@ bool plainConstructor(const CodeBlock& C)
 /// `upvals`: its variables are read and written through the boxes the caller's `Closure` took (`closureOf`), so a function
 /// made anew for each call is run in place all the same; 2: through the function in the call's register (`FnBox`), so
 /// one of several functions of the code is.
-bool mergeable(const CodeBlock* C, unsigned argc, bool extraArgs = false, bool forNew = false, int upvals = 0)
+bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false, bool forNew = false, int upvals = 0)
 {
     const std::uint32_t n = std::uint32_t(C->code.size());
     if (forNew && !C->constructor)
@@ -286,6 +286,14 @@ bool mergeable(const CodeBlock* C, unsigned argc, bool extraArgs = false, bool f
                     CodeBlock::kArgCount | (forNew ? 0u : std::uint32_t(CodeBlock::kClassConstructor)) | CodeBlock::kProgram | CodeBlock::kDerived |
                     CodeBlock::kLazy))
         return false;
+    if (argumentsObject(C) && (C->flags & CodeBlock::kArgsCallee)) {
+        // An arguments object that is made has the function as its `callee`, which a copy of the code does not know:
+        // only a function whose arguments are read in place runs in place.
+        std::vector<bool> reached;
+        readBeforeWritten(*C, reached);
+        if (argc > 16 || !argsReadInPlace(vm, *C, reached, argc))
+            return false;
+    }
     std::vector<bool> into;
     if (forNew) {
         into.assign(n + 1, false);
@@ -911,7 +919,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             JSValue fn = JSValue::undefined();
             CodeBlock* C = getterAt(*c, j, &fn, set);
             const std::uint32_t cost = C ? std::uint32_t(C->code.size()) + C->nregs + 6 : 0;
-            if (C && C != c && mergeable(C, set ? 1u : 0u)) {
+            if (C && C != c && mergeable(vm, C, set ? 1u : 0u)) {
                 if (tiny(C) ? sites.size() < kMergeMaxTinySites && addedTiny + cost <= kMergeMaxTinyAdded
                             : normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
                     (tiny(C) ? addedTiny : added) += cost;
@@ -928,7 +936,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         if (ssaTier && in.opcode() == Op::New && in.a <= in.b && c->callProf[j] &&
             !(j < c->prof.size() && (c->prof[j] & opt::kProfFailed))) {
             for (CodeBlock* C : calleesAt(vm, *c, j)) {
-                if (C == c || !mergeable(C, in.c, false, true) || (plainConstructor(*C) && !(C->flags & CodeBlock::kPrivate)))
+                if (C == c || !mergeable(vm, C, in.c, false, true) || (plainConstructor(*C) && !(C->flags & CodeBlock::kPrivate)))
                     continue;
                 if (deeper) {
                     // (As for a call: in a function run in place, and none it is in is this one.)
@@ -985,7 +993,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             JSValue native = JSValue::undefined();
             CodeBlock* C = ssaTier && !deeper ? arrayLoopAt(vm, *c, j, &native) : nullptr;
             const std::uint32_t cost = C ? std::uint32_t(C->code.size()) + C->nregs + 4 : 0;
-            if (C && mergeable(C, in.c) && normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
+            if (C && mergeable(vm, C, in.c) && normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
                 added += cost;
                 ++normal;
                 sites.push_back(Site{j, C, native});
@@ -1021,7 +1029,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             // One of several functions of its code that reads its variables: through the function the call names.
             const bool viaFn = ssaTier && closureAt < 0 && !inEngineLoop && !list && !via && !apply && bound.isUndefined() && C != c &&
                                (C->made != 1 || !C->only || C->only->code != C) && !restArray(C) && !argumentsObject(C) && takesSelf(C);
-            if (C == c || !mergeable(C, list ? C->nparams : in.c - (via ? 1u : 0u) + nbound, inEngineLoop, false,
+            if (C == c || !mergeable(vm, C, list ? C->nparams : in.c - (via ? 1u : 0u) + nbound, inEngineLoop, false,
                                      closureAt >= 0 ? 1 : viaFn ? 2 : 0)) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
                 // The audit of callees too large to run in place (docs/jit.md, "Inlining"): each named once.

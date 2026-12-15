@@ -1557,10 +1557,16 @@ JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, st
         if ((c->flags & CodeBlock::kArgsCallee) && isFunction(callee)) {
             // (A function that is not sloppy, or has other than plain parameters, finds the accessor that throws on
             // the prototype the engine gives every arguments object.)
-            retain(callee);
-            all->putOwn(vm, vm.atoms.callee, callee, attr::kWritable | attr::kConfigurable);
-            if (!vm.argumentsCalleeShape)
-                vm.argumentsCalleeShape = all->h.shape;
+            if (vm.argumentsCalleeShape) {
+                // (The shape the first one got: a slot and the shape, as a store through a cache does.)
+                storeNewSlot(all, roomForAdd(vm, all, 0), callee);
+                all->h.shape = vm.argumentsCalleeShape;
+            } else {
+                retain(callee);
+                all->putOwn(vm, vm.atoms.callee, callee, attr::kWritable | attr::kConfigurable);
+                if (!all->isDictionary(vm))
+                    vm.argumentsCalleeShape = all->h.shape;
+            }
         }
         return all;
     }

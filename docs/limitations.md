@@ -194,10 +194,10 @@ machine: the vm core ([vm-core.md](vm-core.md) has its own list).
 
 | Missing | Why | What to do instead |
 |---|---|---|
-| **Modules (`import` / `export`, `import()`)** | Module resolution is a host policy question, not an engine one. | Evaluate each file with `eval`; declarations land on the global object. `examples/javascript/plugin.cpp` shows a registration-based host. |
-| **`with`** | Legacy, and it defeats static name resolution, which everything fast here depends on. | -- |
-| **`Temporal`, `Intl`, locale-aware formatting** | Would pull in time zone and locale databases. | `toLocaleString` falls back to the plain form. |
-| **`Array.fromAsync`, `Iterator.zip`, `Iterator.prototype.chunks` and similar recent proposals** | Not yet. | -- |
+| **A module loader** | Module resolution is a host policy question, not an engine one. The engine compiles a module (`Context::compileModule`); the host finds the files and links them. | Link the modules in the host, as `tools/script_tool.cpp` does for the `libscript` tool (`--module`, `.mjs`). `examples/javascript/plugin.cpp` shows a registration-based host. |
+| **`Temporal`, `Intl`, locale-aware formatting** | Would pull in time zone and locale databases. | `toLocaleString` falls back to the plain form, and `localeCompare` compares code units. |
+| **`Iterator.zip`, `Iterator.prototype.chunks`, `Promise.allKeyed` and similar proposals not yet in the language** | Not yet. | -- |
+| **Decorators, proper tail calls** | Not yet. | -- |
 | **Timers, file system, network, `process`** | Not the engine's job. | Expose exactly the host capabilities you intend to grant. The `libscript` tool has the few a JavaScript shell does: `print`, `read`, `load`, `setTimeout`. |
 | **Realms** (a fresh global object with its own built-ins) | One global per context. | One context per realm. |
 
@@ -217,7 +217,7 @@ matcher polls the interrupt hook and charges its stack to `memoryLimit`, so a ho
   visible through it.
 - **Arrays are dense, with holes.** An assignment far past the end does not
   switch to a sparse representation: the vm core fills the gap with holes up to
-  2^24 elements and gives `OutOfMemory` past that. Holes are real: `delete a[i]` makes one,
+  2^24 elements and throws an `OutOfMemory` error of the engine past that. Holes are real: `delete a[i]` makes one,
   and `in`, the keys and the methods that skip holes see it.
 - **`Date` has no `Intl`:** local time is the host's time zone, and the
   `toLocale...String` methods give en-US forms (`2/1/2022, 12:00:00 AM`).

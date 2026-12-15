@@ -21,7 +21,7 @@ of a disposer over an earlier error is a `SuppressedError`.
 **Literals.** Decimal, hex (`0x`), octal (`0o`), binary (`0b`) and exponent
 numbers with `_` separators; single- and double-quoted strings with `\n`,
 `\xNN`, `\uNNNN` and `\u{...}` escapes; template literals with `${}`
-substitution; array and object literals with shorthand properties, computed
+substitution, tagged templates; array and object literals with shorthand properties, computed
 keys, methods, getters, setters and `...` spread.
 
 **Operators.** The full set: `+ - * / % **`, `= += -= *= /= %= **=`,
@@ -32,17 +32,18 @@ index and call.
 
 **Functions.** Declarations, expressions, arrow functions with expression or
 block bodies, default parameters, rest parameters, spread at call sites,
-closures, `arguments` in non-arrow functions.
+closures, `arguments` in non-arrow functions. Generators, async functions,
+async generators and `new.target`.
 
 **Classes.** `class`, `extends`, `constructor`, instance and static methods,
 getters and setters, instance and static fields, `super.member` and `super()`,
-computed method names.
+computed method names and accessors, private members (`#x`), static blocks.
 
 **Destructuring.** Array and object patterns in declarations, assignments,
 parameters and `for..of` heads, with defaults, nesting, holes and `...rest` for
 both arrays and objects.
 
-**Statements.** `if`/`else`, `for`, `for..in`, `for..of`, `while`, `do..while`,
+**Statements.** `if`/`else`, `for`, `for..in`, `for..of`, `for await`, `while`, `do..while`, `with` (sloppy code only),
 `switch` with fallthrough, `break`/`continue` with and without labels,
 `return`, `throw`, `try`/`catch`/`finally` with an optional catch binding,
 blocks, `debugger` (a no-op), automatic semicolon insertion.
@@ -95,9 +96,12 @@ through `Symbol.iterator`, and any object that implements it participates.
 - **Arrays are dense, with holes.** Assigning more than 2^24 elements past the
   end is an `OutOfMemory` error of the engine and does not allocate; deleting an
   element leaves a hole.
-- **Everything runs in one mode.** There is no separate sloppy/strict split:
-  assigning to an undeclared name creates a global, and writes to non-writable
-  properties are ignored rather than throwing.
+- **Sloppy code and strict code both run.** A `"use strict"` directive, a class
+  body and a module make code strict. In strict code an assignment to an
+  undeclared name is a `ReferenceError`, a write to a non-writable property is
+  a `TypeError`, `this` of a plain call is `undefined`, and `with` is a
+  `SyntaxError`. In sloppy code the first makes a global and the second does
+  nothing.
 
 - **A big program's functions are compiled when first called.** Past 64 KiB
   of source, a plain function's body waits for its first call, so a library
@@ -113,15 +117,26 @@ through `Symbol.iterator`, and any object that implements it participates.
 
 ## What is not there yet
 
-Generators, async functions, async generators, `for await`, classes with private
-members, static blocks, computed accessors and `new.target`, tagged templates,
-`Reflect`, array-likes in `Array.prototype`, `Iterator` and its helpers, and regular expressions (lookbehind,
-named groups, modifiers, `\p{...}` and the set notation of `v`, but not the
-properties of strings such as `\p{RGI_Emoji}`), `BigInt`, and `ArrayBuffer`
-with the typed arrays, `DataView` and `Atomics` (one thread: nothing ever waits), and
-`Proxy` with every trap and its invariants are all there. Arrays have holes. These are not yet:
-iterator helpers, `with`,
-modules through `import()`, `Temporal`.
+These are not there:
+
+- `Temporal` and `Intl`. Both need time-zone and locale data that the engine
+  does not carry. `toLocaleString` and `localeCompare` give the plain form:
+  `localeCompare` compares code units and has no collation.
+- Realms: `ShadowRealm`, and a second global object in one context.
+- Threads: `Atomics.wait` never waits and `Atomics.waitAsync` is absent,
+  because a context has one thread.
+- Proper tail calls.
+- Decorators.
+- The properties of strings in a regular expression, such as
+  `\p{RGI_Emoji}`. Every other part of `\p{...}` and of the `v` flag is there.
+- Sparse arrays. See "Arrays are dense, with holes" above.
+- `import defer` and source phase imports.
+
+Modules are there. The engine compiles a module (`Context::compileModule`)
+and its host links it: the host finds the files, and gives `import()` and
+`import.meta` their meaning. The command-line tool is such a host: it runs a
+`.mjs` file, or any file with `--module`, as a module and loads what it
+imports from the file system.
 
 `eval` and `new Function` are there for a host that asks for them with
 `Context::Options::runtimeCode`; by default the engine runs only the source its host

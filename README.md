@@ -274,6 +274,7 @@ least one language must stay on. The generated `script/config.hpp` tells the emb
 $ libscript program.cs                  # run a file; the extension picks the language (.cs .ts .js .py .lua .c .cpp)
 $ libscript rules.ts --strict           # TypeScript with strictNullChecks and noImplicitAny
 $ libscript --lang js -e '6 * 7'        # run a snippet
+$ libscript main.mjs                    # an ES module (--module for another extension); it imports from the file system
 $ libscript --lang py                   # a REPL for js, ts, py or lua
 $ libscript --check program.cs          # compile only, report diagnostics
 $ libscript -c program.sxa program.cs   # compile C#, C or C++ to an assembly image; -r runs one

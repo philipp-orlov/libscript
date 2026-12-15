@@ -1466,6 +1466,8 @@ private:
     /// Store `src` in the variable `name`; `init` for the statement that declares it.
     void storeVar(const String& name, std::uint16_t src, bool init, const Node& at)
     {
+        if (!init && fn_->strict && (name == u"eval" || name == u"arguments"))
+            syntaxError(at, "Unexpected eval or arguments in strict mode");
         if (openWiths_ && !inWithLookup_) {
             std::vector<Ref> withs = withRefs(name);
             if (!withs.empty()) {
@@ -1675,7 +1677,8 @@ private:
     void closeDisposal();
     void emitDispose(std::uint16_t scope, bool async);
     void bindPattern(const Node& target, std::uint16_t value, bool init, VarKind kind);
-    void bindTarget(const Node& target, std::uint16_t value, bool init, VarKind kind);
+    void bindTarget(const Node& target, std::uint16_t value, bool init, VarKind kind, const std::uint16_t* ref = nullptr);
+    bool targetRef(const Node& element, std::uint16_t ref[2]);
     void closeTry(TryCtx& ctx, std::uint32_t end, std::uint32_t target, std::uint16_t reg, bool isCatch = false);
     void finallyCopy(const Node& body);
     /// Whether statements leave their value in `resultReg`: a program's and an eval's do.
@@ -1772,6 +1775,9 @@ private:
     void checkDeclarations(const std::vector<const Node*>& statements, bool functionTop, const std::vector<String>* params = nullptr);
     void checkBindingName(const String& name, const Node& at);
     void checkPatternNames(const Node& target);  ///< checkBindingName for every name a declaration's target binds
+    /// The early errors of the names `let`, `const`, `using` or a catch parameter declare: none is `let`, none is
+    /// declared twice, and none is a `var` of `body` (a loop's or a catch clause's), when one is given.
+    void checkLexicalNames(const std::vector<String>& names, const Node& at, const Node* body);
     void checkParams(const Node& fn, std::vector<String>& names);
     void checkClassMembers(const Node& cls);
     CodeBlock* programOnce(const Node& program);
@@ -3231,6 +3237,8 @@ std::uint16_t Compiler::update(const Node& n, int dst, bool discard)
     const Node& target = *n.a;
     const Op step = n.op == Tok::PlusPlus ? Op::Inc : Op::Dec;
     if (target.kind == NK::Identifier) {
+        if (fn_->strict && (target.text == u"eval" || target.text == u"arguments"))
+            syntaxError(target, "Unexpected eval or arguments in strict mode");
         Ref r = resolve(target.text);
         if (r.kind == Ref::Local && !r.binding->boxed && !r.checked && !r.isConst && !r.isFnName && !viaWith(target.text)) {
             const std::uint16_t reg = r.binding->reg;
@@ -3298,6 +3306,8 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
     bool isCompound;
     const Op op = compoundOp(n.op, &isCompound);
     const bool isLogical = n.op == Tok::AndAssign || n.op == Tok::OrAssign || n.op == Tok::NullishAssign;
+    if (fn_->strict && target.kind == NK::Identifier && (target.text == u"eval" || target.text == u"arguments"))
+        syntaxError(target, "Unexpected eval or arguments in strict mode");
 
     auto finish = [&](std::uint16_t value) -> std::uint16_t {
         if (unused && dst < 0) {
@@ -4082,8 +4092,11 @@ void Compiler::checkDeclarations(const std::vector<const Node*>& statements, boo
             for (const ecmascript::NodePtr& d : s->list)
                 if (d->a)
                     collectPatternNames(*d->a, names);
-            for (const String& name : names)
+            for (const String& name : names) {
+                if (name == u"let")
+                    syntaxError(*s, "let is disallowed as a lexically bound name");
                 declareName(name, *s);
+            }
         } else if (s->kind == NK::ClassDecl) {
             declareName(s->text, *s);
         } else if (s->kind == NK::FunctionDecl) {
@@ -4120,6 +4133,20 @@ void Compiler::checkBindingName(const String& name, const Node& at)
         syntaxError(at, "Unexpected eval or arguments in strict mode");
     if (isStrictReserved(name))
         syntaxError(at, "Unexpected strict mode reserved word");
+}
+
+void Compiler::checkLexicalNames(const std::vector<String>& names, const Node& at, const Node* body)
+{
+    std::vector<String> vars;
+    if (body)
+        collectVars(*body, vars);
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        if (names[i] == u"let")
+            syntaxError(at, "let is disallowed as a lexically bound name");
+        if (std::find(names.begin(), names.begin() + std::ptrdiff_t(i), names[i]) != names.begin() + std::ptrdiff_t(i) ||
+            std::find(vars.begin(), vars.end(), names[i]) != vars.end())
+            syntaxError(at, "Identifier '" + toUtf8(names[i]) + "' has already been declared");
+    }
 }
 
 void Compiler::checkPatternNames(const Node& target)
@@ -4306,9 +4333,29 @@ void Compiler::varDecl(const Node& n)
     }
 }
 
-void Compiler::bindTarget(const Node& target, std::uint16_t value, bool init, VarKind kind)
+/// The object and the key of a pattern's element whose target is a member (`[a.b] = v`, `{ x: a[k] = 1 } = v`), where
+/// the language evaluates them: before the value for it is taken. False for any other target.
+bool Compiler::targetRef(const Node& element, std::uint16_t ref[2])
+{
+    const Node& t = element.kind == NK::AssignPattern ? *element.a : element;
+    if (t.kind != NK::Member)
+        return false;
+    ref[0] = exprTemp(*t.a);
+    if (t.computed)
+        ref[1] = exprTemp(*t.b);
+    return true;
+}
+
+void Compiler::bindTarget(const Node& target, std::uint16_t value, bool init, VarKind kind, const std::uint16_t* ref)
 {
     checkNativeStack();
+    if (target.kind == NK::Member && ref) {
+        if (target.computed)
+            emit(Op::PutElem, ref[0], ref[1], value);
+        else
+            emitCached(Op::PutProp, ref[0], atom(target.text), value);
+        return;
+    }
     if (target.kind == NK::Identifier) {
         storeVar(target.text, value, init, target);
     } else if (target.kind == NK::ArrayPattern || target.kind == NK::ObjectPattern) {
@@ -4354,28 +4401,35 @@ void Compiler::bindPattern(const Node& target, std::uint16_t value, bool init, V
         for (const ecmascript::NodePtr& p : target.list) {
             if (p->kind == NK::RestElement) {
                 const std::uint16_t inner = fn_->top;
+                std::uint16_t ref[2];
+                const bool hasRef = !init && targetRef(*p->a, ref);
                 const std::uint16_t v = temp();
                 emit(Op::ObjRest, v, value, taken);
-                bindTarget(*p->a, v, init, kind);
+                bindTarget(*p->a, v, init, kind, hasRef ? ref : nullptr);
                 fn_->top = inner;
                 continue;
             }
             const std::uint16_t inner = fn_->top;
+            // A computed key is evaluated, and made a key, once: the read and the rest element both go by it.
+            std::uint16_t k = 0;
+            if (p->computed) {
+                k = exprTemp(*p->a);
+                emit(Op::ToKey, k, k);
+            }
             if (needTaken) {
-                const std::uint16_t k = temp();
-                if (p->computed)
-                    expr(*p->a, k);
-                else
+                if (!p->computed) {
+                    k = temp();
                     loadString(k, p->text);
+                }
                 emit(Op::ArrayPush, taken, k);
             }
+            std::uint16_t ref[2];
+            const bool hasRef = !init && targetRef(*p->b, ref);
             const std::uint16_t v = temp();
-            if (p->computed) {
-                const std::uint16_t k = exprAny(*p->a);
+            if (p->computed)
                 emit(Op::GetElem, v, value, k);
-            } else {
+            else
                 emitCached(Op::GetProp, v, value, atom(p->text));
-            }
             const Node* t = p->b.get();
             if (t->kind == NK::AssignPattern) {
                 Label has;
@@ -4384,7 +4438,7 @@ void Compiler::bindPattern(const Node& target, std::uint16_t value, bool init, V
                 bind(has);
                 t = t->a.get();
             }
-            bindTarget(*t, v, init, kind);
+            bindTarget(*t, v, init, kind, hasRef ? ref : nullptr);
             fn_->top = inner;
         }
     } else {
@@ -4417,10 +4471,12 @@ void Compiler::bindPattern(const Node& target, std::uint16_t value, bool init, V
                 fn_->top = inner;
                 continue;
             }
+            std::uint16_t ref[2];
+            const bool hasRef = !init && targetRef(e->kind == NK::RestElement ? *e->a : *e, ref);
             if (e->kind == NK::RestElement) {
                 const std::uint16_t r = temp();
                 emit(Op::IterRest, r, it);
-                bindTarget(*e->a, r, init, kind);
+                bindTarget(*e->a, r, init, kind, hasRef ? ref : nullptr);
                 fn_->top = inner;
                 continue;
             }
@@ -4434,7 +4490,7 @@ void Compiler::bindPattern(const Node& target, std::uint16_t value, bool init, V
                 bind(has);
                 t = t->a.get();
             }
-            bindTarget(*t, v, init, kind);
+            bindTarget(*t, v, init, kind, hasRef ? ref : nullptr);
             fn_->top = inner;
         }
         if (guarded) {
@@ -4550,6 +4606,7 @@ void Compiler::forStatement(const Node& n)
         std::vector<String> names;
         for (const ecmascript::NodePtr& d : n.a->list)
             collectPatternNames(*d->a, names);
+        checkLexicalNames(names, *n.a, n.d.get());
         for (const String& name : names) {
             Binding& b = declare(name, bindingKind(n.a->varKind));
             b.tdz = false;
@@ -4680,6 +4737,7 @@ void Compiler::forInOf(const Node& n, bool isOf)
         if (lexical) {
             std::vector<String> names;
             collectPatternNames(left, names);
+            checkLexicalNames(names, left, n.d.get());
             for (const String& name : names) {
                 Binding& b = declare(name, bindingKind(n.varKind));
                 if (b.boxed)
@@ -5112,6 +5170,7 @@ void Compiler::tryStatement(const Node& n)
             } else {
                 std::vector<String> names;
                 collectPatternNames(*n.b, names);
+                checkLexicalNames(names, *n.b, n.c.get());
                 for (const String& name : names) {
                     Binding& b = declare(name, BKind::Let);
                     if (b.boxed)

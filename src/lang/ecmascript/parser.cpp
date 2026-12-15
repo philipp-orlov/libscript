@@ -2035,11 +2035,15 @@ NodePtr Parser::toPattern(NodePtr expr)
         return expr;
     switch (expr->kind) {
         case NK::ArrayLit: {
+            if (expr->parenthesized)
+                fail("invalid assignment target");
             NodePtr n = makeNode(NK::ArrayPattern, expr->line);
             for (NodePtr& e : expr->list) {
                 if (e->kind == NK::Spread) {
-                    if (&e != &expr->list.back())
+                    if (&e != &expr->list.back() || e->optional)
                         fail("a rest element must be the last");
+                    if (e->a->kind == NK::Assign)
+                        fail("a rest element cannot have a default value");
                     NodePtr rest = makeNode(NK::RestElement, e->line);
                     rest->a = toPattern(std::move(e->a));
                     n->list.push_back(std::move(rest));
@@ -2050,9 +2054,15 @@ NodePtr Parser::toPattern(NodePtr expr)
             return n;
         }
         case NK::ObjectLit: {
+            if (expr->parenthesized)
+                fail("invalid assignment target");
             NodePtr n = makeNode(NK::ObjectPattern, expr->line);
             for (NodePtr& p : expr->list) {
                 if (p->propKind == PropKind::Spread) {
+                    if (&p != &expr->list.back())
+                        fail("a rest element must be the last");
+                    if (p->a->kind != NK::Identifier && p->a->kind != NK::Member)
+                        fail("the rest element of an object pattern must be a variable or a property");
                     NodePtr rest = makeNode(NK::RestElement, p->line);
                     rest->a = toPattern(std::move(p->a));
                     n->list.push_back(std::move(rest));
@@ -2883,8 +2893,12 @@ NodePtr Parser::arrayLiteral()
         } else {
             n->list.push_back(assignment());
         }
-        if (!at(Tok::RBracket))
+        if (!at(Tok::RBracket)) {
             expect(Tok::Comma, "','");
+            // (A spread with a comma after it is no rest element, should this turn out to be a pattern.)
+            if (n->list.back()->kind == NK::Spread)
+                n->list.back()->optional = true;
+        }
     }
     advance();
     return n;

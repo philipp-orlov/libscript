@@ -5751,3 +5751,32 @@ TEST(disposableStacks)
     ctx.runJobs();
     CHECK_EQ(ctx.eval("out.join()").toString(), std::string("defer,use,done,true"));
 }
+
+TEST(patternTargetsAreEvaluatedBeforeTheirValues)
+{
+    // The object and the key of a member target come first: the iterator is not stepped, and is closed, when they throw.
+    CHECK_EQ(run("var n = 0, r = 0; var iterator = { next() { n++; return { done: true }; }, return() { r++; return {}; } };"
+                 "var iterable = { [Symbol.iterator]() { return iterator; } };"
+                 "try { [{}[(() => { throw 1; })()]] = iterable; } catch (e) {} [n, r].join()"),
+             std::string("0,1"));
+    CHECK_EQ(run("var o = {}; [o.x, o['y'] = 5, ...o.z] = [1, undefined, 3, 4]; ({ p: o.p, ...o.q } = { p: 7, w: 8 }); JSON.stringify(o)"),
+             std::string("{\"x\":1,\"y\":5,\"z\":[3,4],\"p\":7,\"q\":{\"w\":8}}"));
+    // A computed key is evaluated and made a key once, with a rest element too.
+    CHECK_EQ(run("var c = 0; const k = { toString() { c++; return 'a'; } }; var a, r; ({ [k]: a, ...r } = { a: 1, b: 2 }); [c, a, JSON.stringify(r)].join()"),
+             std::string("1,1,{\"b\":2}"));
+}
+
+TEST(earlyErrorsOfPatternsAndLexicalNames)
+{
+    for (const char* source : {"var x; [...x,] = [];", "var x; [...x = 1] = [];", "var a, b; ({...a, b} = {});", "var a; ({...{a}} = {});",
+                               "let let = 1;", "const let = 1;", "for (let let of []) ;", "let [let] = [];",
+                               "for (let x of []) { var x; }", "for (const x in {}) { var x; }", "for (let x;;) { var x; break; }",
+                               "for (let [a, a] of []) ;", "try {} catch ([e]) { var e; }",
+                               "'use strict'; eval = 1;", "'use strict'; function f() { arguments = 1; }", "'use strict'; eval++;",
+                               "'use strict'; [eval] = [];", "'use strict'; for (arguments in {}) ;",
+                               "class C { static { class await {} } }", "class C { static { (await => 0); } }"})
+        CHECK_THROWS(run(source), script::ErrorCode::SyntaxError);
+    CHECK_EQ(run("var let = 1; let = 2; let"), std::string("2"));
+    CHECK_EQ(run("for (let x of []) { function f() { var x; } } try {} catch (e) { var e; } 'fine'"), std::string("fine"));
+    CHECK_EQ(run("class C { static { (() => { let await = 3; C.v = await; })(); } } C.v"), std::string("3"));
+}

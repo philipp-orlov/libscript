@@ -167,6 +167,8 @@ struct Token
     std::vector<String> raws;
     /// An escape spelled this word, which was then no keyword.
     bool escapedKeyword = false;
+    /// A name written with an escape: it is not one of the words that mean something only in their place (`from`, `target`).
+    bool escaped = false;
     /// A number written with a leading zero, `017` or `09`.
     bool legacyOctal = false;
     /// A comment with `__PURE__` stands before it: the call that starts here has no effect (`Node::pureCall`).
@@ -188,6 +190,7 @@ struct Token
         exprs.clear();
         raws.clear();
         escapedKeyword = false;
+        escaped = false;
         legacyOctal = false;
         pureBefore = false;
         start = 0;

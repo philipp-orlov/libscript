@@ -546,7 +546,7 @@ NodePtr Parser::importDeclaration()
             goto from;
     }
     if (eat(Tok::Star)) {
-        if (!(at(Tok::As) || (at(Tok::Identifier) && cur_.text == u"as")))
+        if (!(at(Tok::As) || (at(Tok::Identifier) && cur_.text == u"as" && !cur_.escaped)))
             fail("expected 'as' after 'import *'");
         advance();
         if (!identifierLike(cur_.type))
@@ -572,7 +572,7 @@ NodePtr Parser::importDeclaration()
                 imported = propertyName();
             }
             String local = imported;
-            if (at(Tok::As) || (at(Tok::Identifier) && cur_.text == u"as")) {
+            if (at(Tok::As) || (at(Tok::Identifier) && cur_.text == u"as" && !cur_.escaped)) {
                 advance();
                 if (!identifierLike(cur_.type))
                     fail("expected a name after 'as'");
@@ -589,7 +589,7 @@ NodePtr Parser::importDeclaration()
         fail("expected an import clause");
     }
 from:
-    if (!(at(Tok::Identifier) && cur_.text == u"from"))
+    if (!(at(Tok::Identifier) && cur_.text == u"from" && !cur_.escaped))
         fail("expected 'from' after the import clause");
     advance();
     if (!at(Tok::StringLit))
@@ -625,8 +625,8 @@ NodePtr Parser::exportDeclaration()
         semicolon();
         return moduleRequest(std::move(specifier), std::move(type));
     };
-    auto isFrom = [&] { return at(Tok::Identifier) && cur_.text == u"from"; };
-    auto isAs = [&] { return at(Tok::As) || (at(Tok::Identifier) && cur_.text == u"as"); };
+    auto isFrom = [&] { return at(Tok::Identifier) && cur_.text == u"from" && !cur_.escaped; };
+    auto isAs = [&] { return at(Tok::As) || (at(Tok::Identifier) && cur_.text == u"as" && !cur_.escaped); };
     if (eat(Tok::Star)) {
         if (isAs()) {
             advance();
@@ -778,6 +778,18 @@ NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& script
             body.push_back(statement());
     }
     checkPatternOnly();
+    if (!typescript_) {
+        // A name is exported once.
+        std::vector<String> exported;
+        for (const ModuleSyntax::LocalExport& e : out.locals)
+            exported.push_back(e.exported);
+        for (const ModuleSyntax::IndirectExport& e : out.indirect)
+            exported.push_back(e.exported);
+        std::sort(exported.begin(), exported.end());
+        const auto twice = std::adjacent_find(exported.begin(), exported.end());
+        if (twice != exported.end())
+            fail("the name '" + toUtf8(*twice) + "' is exported twice");
+    }
     if (out.topLevelAwait)
         out.hasModuleSyntax = true;
     if (jsxUsed_ && jsx_.automatic) {
@@ -912,6 +924,7 @@ NodePtr Parser::parseFunctionAt(std::uint32_t start, std::uint32_t line, bool is
     prevEnd_ = start;
     lexNext(false);
     seekLineStart_ = lexer_.knownLineStart(line);
+    part_ = true;
     return functionExpression(isDeclaration);
 }
 
@@ -921,6 +934,7 @@ NodePtr Parser::parseArrowAt(std::uint32_t start, std::uint32_t line, std::size_
     prevEnd_ = start;
     lexNext(false);
     seekLineStart_ = lexer_.knownLineStart(line);
+    part_ = true;
     NodePtr n = assignment();
     if (n->kind != NK::ArrowExpr)
         fail("an arrow function was expected");
@@ -2038,6 +2052,8 @@ NodePtr Parser::objectPattern()
                 expect(Tok::Colon, "':'");
                 prop->b = bindingTarget();
             } else {
+                if (at(Tok::PrivateName))
+                    fail("a pattern has no private names");
                 const bool shorthandOk = identifierLike(cur_.type) && !cur_.escapedKeyword && !at(Tok::Export) &&
                                          !(at(Tok::Identifier) && cur_.text == u"import") && !(at(Tok::Yield) && inGenerator_) &&
                                          !(at(Tok::Await) && (inAsync_ || inStaticBlock_));
@@ -2104,7 +2120,7 @@ NodePtr Parser::toPattern(NodePtr expr)
             }
             for (NodePtr& p : expr->list) {
                 if (p->propKind == PropKind::Spread) {
-                    if (&p != &expr->list.back())
+                    if (&p != &expr->list.back() || p->optional)
                         fail("a rest element must be the last");
                     if (p->a->kind != NK::Identifier && p->a->kind != NK::Member)
                         fail("the rest element of an object pattern must be a variable or a property");
@@ -2417,6 +2433,8 @@ NodePtr Parser::callOrMember(NodePtr base, bool allowCall)
             n->nameCol = n->col;  // the property's name; a read is reported where the object starts
             n->col = base->col;
             n->a = std::move(base);
+            if (at(Tok::PrivateName) && n->a->kind == NK::SuperExpr)
+                fail("'super' has no private names");
             if (at(Tok::PrivateName))
                 privateMember(*n);
             else if (at(Tok::StringLit) || at(Tok::Number) || at(Tok::BigIntLit))
@@ -2893,6 +2911,10 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
             if (at(Tok::Lt))
                 fn->setTypeParams(typeParameterList());
             fn->list = parameterList(isConstructor);
+            if (kind == PropKind::Getter && !fn->list.empty())
+                fail("a getter has no parameters");
+            if (kind == PropKind::Setter && (fn->list.size() != 1 || fn->list[0]->kind == NK::RestElement))
+                fail("a setter has one parameter");
             fn->type = typeAnnotation();
             // An abstract or ambient method, and a bare overload signature,
             // declare a type and emit nothing.
@@ -2982,6 +3004,7 @@ NodePtr Parser::objectLiteral()
             NodePtr p = makeNode(NK::Property, line);
             p->propKind = PropKind::Spread;
             p->a = assignment();
+            p->optional = at(Tok::Comma);  // (no rest element of a pattern then)
             n->list.push_back(std::move(p));
             if (!at(Tok::RBrace))
                 expect(Tok::Comma, "','");
@@ -3016,6 +3039,8 @@ NodePtr Parser::objectLiteral()
             shorthandOk = identifierLike(cur_.type) && !cur_.escapedKeyword && !at(Tok::Export) &&
                           !(at(Tok::Identifier) && cur_.text == u"import") && !(at(Tok::Yield) && inGenerator_) &&
                           !(at(Tok::Await) && (inAsync_ || inStaticBlock_));
+            if (at(Tok::PrivateName))
+                fail("an object literal has no private names");
             p->text = propertyName();
         }
 
@@ -3188,12 +3213,17 @@ NodePtr Parser::primary()
         case Tok::New: {
             advance();
             if (eat(Tok::Dot)) {
-                if (cur_.text != u"target")
+                if (cur_.text != u"target" || cur_.escaped)
                     fail("expected 'new.target'");
                 advance();
                 return makeNode(NK::NewTarget, line);
             }
             NodePtr n = makeNode(NK::NewExpr, line);
+            if (at(Tok::Identifier) && cur_.text == u"import" && !cur_.escaped) {
+                Lexer probe = lexer_;
+                if (probe.next(false).type == Tok::LParen)
+                    fail("'new' cannot take an import()");
+            }
             n->a = callOrMember(primary(), false);
             n->col = calleeColumn(*n->a);  // `new X()` is reported where X is named
             if (at(Tok::Lt) && looksLikeTypeArguments())
@@ -3218,7 +3248,7 @@ NodePtr Parser::primary()
             break;
         default: break;
     }
-    if (at(Tok::Identifier) && cur_.text == u"import") {
+    if (at(Tok::Identifier) && cur_.text == u"import" && !cur_.escaped) {
         // `import(specifier)` and `import.meta`: what the module's `%module` gives.
         Lexer probe = lexer_;
         const Tok after = probe.next(false).type;
@@ -3229,9 +3259,9 @@ NodePtr Parser::primary()
             NodePtr member = makeNode(NK::Member, line);
             member->a = std::move(module);
             if (eat(Tok::Dot)) {
-                if (cur_.text != u"meta" || cur_.escapedKeyword)
+                if (cur_.text != u"meta" || cur_.escaped)
                     fail("expected 'import.meta'");
-                if (!module_)
+                if (!module_ && !part_)
                     fail("import.meta is for a module");
                 advance();
                 member->text = ascii("meta");
@@ -3243,6 +3273,9 @@ NodePtr Parser::primary()
             call->list = argumentList();
             if (call->list.empty() || call->list.size() > 2)
                 fail("import() takes a specifier and an optional options object");
+            for (const NodePtr& argument : call->list)
+                if (argument->kind == NK::Spread)
+                    fail("import() takes no spread argument");
             return call;
         }
     }

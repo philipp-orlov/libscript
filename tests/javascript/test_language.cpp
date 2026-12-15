@@ -5844,6 +5844,17 @@ TEST(aNameInAWithIsLookedUpOnceForAnAssignment)
     CHECK_EQ(run("const r = Object.create(new Int8Array(1)); r[1.5] = 1; r[-1] = 1; r[0] = 7; [Object.keys(r).join(), r[0]].join()"), std::string("0,7"));
 }
 
+TEST(earlyErrorsOfImportCallsAccessorsAndPrivateNames)
+{
+    for (const char* source : {"new import('x');", "import(...['x']);", "im\\u0070ort('x');", "function f() { new.t\\u0061rget; }",
+                               "class C { get a(p) {} }", "class C { set a(p, q) {} }", "var r; ({...r,} = {});", "({ #m() {} });",
+                               "class C { #x; m() { const { #x: x } = this; } }", "class C { #m; f() { return super.#m; } }",
+                               "'use strict'; public = 42;", "({ get x() { 'use strict'; return static; } });"})
+        CHECK_THROWS(run(source), script::ErrorCode::SyntaxError);
+    CHECK_EQ(run("var public = 1, r; ({ ...r } = { a: 2 }); class C { get a() { return 3; } set a(v) {} } [public, r.a, new C().a].join()"),
+             std::string("1,2,3"));
+}
+
 TEST(aLoopHeadNameIsNotReadableInItsCollection)
 {
     CHECK_THROWS(run("let x = 1; for (let x of [x]) {}"), script::ErrorCode::ReferenceError);

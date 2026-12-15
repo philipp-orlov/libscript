@@ -753,6 +753,7 @@ void Lexer::readIdentifier(Token& t)
         t.text += fromUtf8(src_.substr(more, pos_ - more));
     }
     t.type = keywordOf(t.text);
+    t.escaped = escaped;
     // A word spelled with an escape is a name, and not the keyword: a property may be called that, a variable may not.
     if (escaped && t.type != Tok::Identifier) {
         t.escapedKeyword = true;

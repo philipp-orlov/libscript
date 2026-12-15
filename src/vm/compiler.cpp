@@ -1390,6 +1390,8 @@ private:
     /// Read `name` into `dst` (or a register of its own, when `dst` is negative and the variable lives in one).
     std::uint16_t loadVar(const String& name, int dst, const Node& at, bool forTypeof = false)
     {
+        if (fn_->strict && isStrictReserved(name))
+            syntaxError(at, "Unexpected strict mode reserved word");
         if (openWiths_ && !inWithLookup_) {
             std::vector<Ref> withs = withRefs(name);
             if (!withs.empty()) {
@@ -1478,6 +1480,8 @@ private:
     {
         if (!init && fn_->strict && (name == u"eval" || name == u"arguments"))
             syntaxError(at, "Unexpected eval or arguments in strict mode");
+        if (fn_->strict && isStrictReserved(name))
+            syntaxError(at, "Unexpected strict mode reserved word");
         if (openWiths_ && !inWithLookup_) {
             std::vector<Ref> withs = withRefs(name);
             if (!withs.empty()) {

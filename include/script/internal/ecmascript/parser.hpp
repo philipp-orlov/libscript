@@ -343,6 +343,7 @@ private:
     std::vector<std::pair<const Node*, std::uint32_t>> patternOnly_;
     void checkPatternOnly();
     std::vector<String> labels_;  ///< the labels around the statement, of the function being parsed
+    bool part_ = false;  ///< parsing one function of a source that was parsed before (`parseFunctionAt`): what is around it is not known
     bool noLabelledFunction_ = false;  ///< the statement is the body of a loop, an `if` or a `with`
     void privateMember(Node& member);
     /// A statement that is the body of an `if`, a loop or a label: no declarations.

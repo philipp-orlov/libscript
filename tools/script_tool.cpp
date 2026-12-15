@@ -5,14 +5,20 @@
 // build contains. The language comes from the file's extension or `--lang`.
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <iostream>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if defined(__GLIBC__)
@@ -56,6 +62,7 @@ void usage()
     std::puts("  --no-eval          JavaScript: eval and new Function are errors, as in an embedding by default");
     std::puts("  --module           JavaScript, TypeScript: the file is an ES module (the default for .mjs and .mts)");
     std::puts("  --test262          JavaScript: the global $262 that test262 asks of its host");
+    std::puts("  --no-block         JavaScript: Atomics.wait is a TypeError, as in an agent that cannot block");
     std::puts("  --load <file>      JavaScript: run this script first, in the global scope (may repeat)");
     std::puts("  --transpile        JavaScript, TypeScript: print the source as plain JavaScript (--transpile-min: minified)");
     std::puts("  --interpret        C#: no native code at all");
@@ -143,8 +150,24 @@ struct Timer
     script::Value fn;
     std::vector<script::Value> args;
 };
-std::vector<Timer> gTimers;
+thread_local std::vector<Timer> gTimers;
 std::uint64_t gNextTimer = 1;
+
+/// What the agents of `$262.agent` share: each agent is a context on a thread of its own.
+struct Agents
+{
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool started = false;              ///< an agent was started: timers keep real time, and the process ends without them
+    int ready = 0;                     ///< agents whose context is made
+    int alive = 0;                     ///< agents whose thread runs
+    std::deque<std::string> reports;   ///< what agents reported and the main agent did not read yet
+    std::uint64_t broadcasts = 0;      ///< how many broadcasts were made
+    std::shared_ptr<void> memory;      ///< the bytes of the last one
+    int awaited = 0;                   ///< agents that have not received the last one yet
+};
+Agents gAgents;
+thread_local std::uint64_t gBroadcastsSeen = 0;  ///< of an agent: the last broadcast it received, or that was not for it
 
 double nowMs()
 {
@@ -153,11 +176,31 @@ double nowMs()
 
 void runTimers(script::Context& ctx)
 {
-    while (!gTimers.empty()) {
+    for (;;) {
+        // Atomics.waitAsync: the promises of the waits that ended, and how long until the next one runs out of time.
+        const double nextWait = ctx.settleAsyncWaits();
+        if (ctx.runJobs() > 0)
+            continue;
+        if (gTimers.empty()) {
+            // (A wait without a timeout ends only when an agent notifies it.)
+            if (nextWait < 0 || (std::isinf(nextWait) && !gAgents.started))
+                break;
+            ctx.settleAsyncWaits(nextWait);
+            continue;
+        }
         std::size_t next = 0;
         for (std::size_t i = 1; i < gTimers.size(); ++i) {
             if (gTimers[i].due < gTimers[next].due || (gTimers[i].due == gTimers[next].due && gTimers[i].id < gTimers[next].id))
                 next = i;
+        }
+        // Timers keep no real time (the earliest runs at once), but with a wait or an agent that may end before it.
+        const double early = gTimers[next].due - nowMs();
+        if (early > 0 && (nextWait >= 0 || gAgents.started)) {
+            if (nextWait >= 0)
+                ctx.settleAsyncWaits(std::min(early, nextWait));
+            else
+                std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(early));
+            continue;
         }
         Timer timer = std::move(gTimers[next]);
         gTimers.erase(gTimers.begin() + std::ptrdiff_t(next));
@@ -771,7 +814,105 @@ void installModules(script::Context& ctx, const std::string& scriptPath, const s
     }, 1)});
 }
 
-int main(int argc, char** argv)
+/// `$262.agent` for an agent (`main` false) or for the main agent: test262's INTERPRETING.md has what each function does.
+void installAgent(script::Context& ctx, const script::Context::Options& options, bool main);
+
+/// The thread of an agent: runs `source` in a context of its own, then that context's jobs. `seen`: the broadcasts made
+/// before it started, which are not for it.
+void runAgent(script::Context::Options options, std::string source, std::uint64_t seen)
+{
+    gBroadcastsSeen = seen;
+    {
+        script::Context ctx(options);
+        {
+            std::lock_guard<std::mutex> lock(gAgents.mutex);
+            ++gAgents.ready;  // `start` waited for this
+            gAgents.changed.notify_all();
+        }
+        try {
+            installAgent(ctx, options, false);
+            ctx.eval(source, "<agent>", script::Language::JavaScript);
+            runTimers(ctx);
+        } catch (const script::Error& error) {
+            std::fprintf(stderr, "agent: %s\n", error.what());
+        }
+    }
+    std::lock_guard<std::mutex> lock(gAgents.mutex);
+    --gAgents.alive;
+    if (gBroadcastsSeen < gAgents.broadcasts)
+        --gAgents.awaited;  // a broadcast does not wait for an agent that is gone
+    gAgents.changed.notify_all();
+}
+
+void installAgent(script::Context& ctx, const script::Context::Options& options, bool main)
+{
+    script::Value host262 = ctx.global().get("$262");
+    if (!host262.isObject()) {
+        host262 = ctx.object();
+        ctx.global().set("$262", host262);
+    }
+    script::Value agent = ctx.object();
+    host262.set("agent", agent);
+    agent.set("sleep", ctx.function("sleep", [](script::CallInfo& ci) -> script::Value {
+        std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(ci.arg(0).toDouble()));
+        return script::Value();
+    }, 1));
+    agent.set("monotonicNow", ctx.function("monotonicNow", [](script::CallInfo&) -> script::Value {
+        return script::Value(nowMs());
+    }, 0));
+    if (!main) {
+        agent.set("receiveBroadcast", ctx.function("receiveBroadcast", [](script::CallInfo& ci) -> script::Value {
+            std::shared_ptr<void> memory;
+            {
+                std::unique_lock<std::mutex> lock(gAgents.mutex);
+                gAgents.changed.wait(lock, [] { return gAgents.broadcasts > gBroadcastsSeen; });
+                memory = gAgents.memory;
+                gBroadcastsSeen = gAgents.broadcasts;
+                --gAgents.awaited;
+                gAgents.changed.notify_all();
+            }
+            return ci.arg(0).call({ci.context().newSharedArrayBuffer(memory)});
+        }, 1));
+        agent.set("report", ctx.function("report", [](script::CallInfo& ci) -> script::Value {
+            std::string text = ci.arg(0).toString();
+            std::lock_guard<std::mutex> lock(gAgents.mutex);
+            gAgents.reports.push_back(std::move(text));
+            return script::Value();
+        }, 1));
+        agent.set("leaving", ctx.function("leaving", [](script::CallInfo&) -> script::Value { return script::Value(); }, 0));
+        return;
+    }
+    agent.set("start", ctx.function("start", [options](script::CallInfo& ci) -> script::Value {
+        std::string source = ci.arg(0).toString();
+        std::unique_lock<std::mutex> lock(gAgents.mutex);
+        gAgents.started = true;
+        ++gAgents.alive;
+        const int ready = gAgents.ready;
+        std::thread(runAgent, options, std::move(source), gAgents.broadcasts).detach();
+        gAgents.changed.wait(lock, [ready] { return gAgents.ready > ready; });  // until its context is there
+        return script::Value();
+    }, 1));
+    agent.set("broadcast", ctx.function("broadcast", [](script::CallInfo& ci) -> script::Value {
+        std::shared_ptr<void> memory = ci.arg(0).shareBytes();
+        std::unique_lock<std::mutex> lock(gAgents.mutex);
+        gAgents.memory = std::move(memory);
+        ++gAgents.broadcasts;
+        gAgents.awaited = gAgents.alive;
+        gAgents.changed.notify_all();
+        gAgents.changed.wait(lock, [] { return gAgents.awaited <= 0; });
+        return script::Value();
+    }, 1));
+    agent.set("getReport", ctx.function("getReport", [](script::CallInfo& ci) -> script::Value {
+        std::lock_guard<std::mutex> lock(gAgents.mutex);
+        if (gAgents.reports.empty())
+            return script::Value::null();
+        std::string text = std::move(gAgents.reports.front());
+        gAgents.reports.pop_front();
+        return ci.context().str(text);
+    }, 0));
+}
+
+int runTool(int argc, char** argv)
 {
     script::Context::Options options;
     // A command line runs the source it is given, and whatever that source makes of strings.
@@ -861,6 +1002,10 @@ int main(int argc, char** argv)
         if (arg == "--test262") {
             test262 = true;
             options.redeclare = false;
+            continue;
+        }
+        if (arg == "--no-block") {
+            options.canBlock = false;
             continue;
         }
         if (arg == "--module") {
@@ -960,6 +1105,11 @@ int main(int argc, char** argv)
             for (const std::string& path : preload)
                 ctx.eval(readFile(path), path, script::Language::JavaScript);
             installModules(ctx, sourceName, module ? &sourceName : nullptr, test262);
+            if (test262) {
+                script::Context::Options agentOptions = options;
+                agentOptions.canBlock = true;
+                installAgent(ctx, agentOptions, true);
+            }
             if (module) {
                 ctx.runJobs();
                 runTimers(ctx);
@@ -1028,4 +1178,16 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "libscript: %s\n", error.what());
         return 1;
     }
+}
+
+int main(int argc, char** argv)
+{
+    const int code = runTool(argc, argv);
+    if (gAgents.started) {
+        // An agent's thread may still run, or wait for good: the process ends without it.
+        std::fflush(stdout);
+        std::fflush(stderr);
+        std::_Exit(code);
+    }
+    return code;
 }

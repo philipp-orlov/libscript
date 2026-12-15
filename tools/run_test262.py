@@ -98,7 +98,7 @@ def run_one(path, engine, tmpdir):
     elif in_place:
         cmd = [LIBSCRIPT, '--test262', '--load', str(tmp), '--module', str(path)]
     else:
-        cmd = [LIBSCRIPT, '--test262', str(tmp)]
+        cmd = [LIBSCRIPT, '--test262'] + (['--no-block'] if 'CanBlockIsFalse' in flags else []) + [str(tmp)]
     t0 = time.monotonic()
     timed_out = False
     try:

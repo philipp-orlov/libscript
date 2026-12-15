@@ -1570,6 +1570,28 @@ TEST(atomicsNegativeOperandsAndFunctionHasInstance)
              std::string("true,false,true,false,[Symbol.hasInstance],1,false,false,true,true"));
 }
 
+TEST(regexpClassStringsAndPropertiesOfStrings)
+{
+    // The strings of a `v` class: the longest that matches is taken, then a single character, then nothing at all.
+    CHECK_EQ(run("[/[\\q{abc|ab|a|}]/v.exec('abd')[0], /[\\q{abc|ab}]c/v.exec('abc')[0], /[\\q{abc|ab|a|}]/v.exec('zab')[0].length,"
+                 " /^[\\q{ABC|ab}x]+$/vi.test('abcABXab'), /^[\\q{abc|abd|xy}--\\q{abd}]$/v.test('abd')].join()"),
+             std::string("ab,abc,0,true,false"));
+    // A property of strings is a name only under `v`, and it has no complement.
+    CHECK_EQ(run("['\\\\p{RGI_Emoji}|u', '\\\\P{RGI_Emoji}|v', '[^\\\\p{Basic_Emoji}]|v', '\\\\p{RGI_Emoji=Y}|v'].map(t => {"
+                 "  try { new RegExp(...t.split('|')); return 'ok'; } catch (e) { return e.name; } }).join()"),
+             std::string("SyntaxError,SyntaxError,SyntaxError,SyntaxError"));
+    // The members come from the system's ICU (70 or later). Without it the name is a SyntaxError.
+    if (run("try { new RegExp('\\\\p{RGI_Emoji}', 'v'); 'ok' } catch (e) { e.name }") != "ok")
+        return;
+    CHECK_EQ(run("const family = '\\u{1F468}\\u200D\\u{1F469}\\u200D\\u{1F467}', key = '1\\uFE0F\\u20E3', flag = '\\u{1F1E9}\\u{1F1EA}';"
+                 "[/^\\p{RGI_Emoji}$/v.test(family), /\\p{RGI_Emoji}/v.exec('x' + family + 'y')[0] === family,"
+                 " /^\\p{RGI_Emoji}+$/v.test(family + key + flag + '\\u{1F600}'), /^\\p{Emoji_Keycap_Sequence}$/v.test(key),"
+                 " /^\\p{Emoji_Keycap_Sequence}$/v.test('1'), /^\\p{RGI_Emoji_Flag_Sequence}$/vi.test(flag),"
+                 " /^[\\p{Emoji_Keycap_Sequence}--\\q{1\\uFE0F\\u20E3}]$/v.test(key), /^[\\p{RGI_Emoji}&&\\q{1\\uFE0F\\u20E3|zz}]$/v.test(key),"
+                 " /^[\\p{RGI_Emoji_Flag_Sequence}a-c]+$/v.test('a' + flag + 'c'), /^[\\p{RGI_Emoji}--\\p{RGI_Emoji_ZWJ_Sequence}]$/v.test(family)].join()"),
+             std::string("true,true,true,true,false,true,false,true,true,false"));
+}
+
 TEST(intlOnTheSystemsIcu)
 {
     // `Intl` is a data property of the global object, made at its first read. With no ICU on the system it is undefined

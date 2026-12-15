@@ -6010,6 +6010,42 @@ TEST(whatSloppyCodeMayWriteThatStrictCodeMayNot)
     CHECK_EQ(ev("/* a */ /* b */ --> comment\n2"), std::string("2"));
 }
 
+TEST(classScopesOfPrivateNamesStaticBlocksAndLoopVariables)
+{
+    // A class with very many private names (one array holds them, not a variable each).
+    std::string big = "class C {";
+    for (int i = 0; i < 1500; ++i)
+        big += " #p" + std::to_string(i) + " = " + std::to_string(i) + ";";
+    big += " #m() { return this.#p7 + this.#p1499; } static has(o) { return #p300 in o; }"
+           " sum() { let s = 0; for (let i = 0; i < 1000; i++) s += this.#p1 + this.#m(); return s; }"
+           " inner() { return class { #p5 = 'in'; get() { return this.#p5; } }; } set(v) { this.#p1499 = v; return (() => this.#p1499)(); } }"
+           "var c = new C(), r = [c.sum(), C.has(c), C.has({}), new (c.inner())().get(), c.set(9)];"
+           "try { C.prototype.sum.call({}); } catch (e) { r.push(e.name); } r.join()";
+    CHECK_EQ(run(big.c_str()), std::string("1507000,true,false,in,9,TypeError"));
+    // The heritage of a class does not see the private names of the class; it sees those of a class around it.
+    bool threw = false;
+    try {
+        run("class C extends class { x = this.#foo; } { #foo; }");
+    } catch (const script::Error&) {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK_EQ(run("class Outer { #foo = 4; make() { return class extends class { constructor(o) { this.x = o.#foo; } } { #foo = 1; }; } }"
+                 "var o = new Outer(); new (o.make())(o).x"),
+             std::string("4"));
+    // The `var`s of a static block are its own.
+    CHECK_EQ(run("var t = 'outer', probe, inner, f;"
+                 "class C { static { var t = 'first'; inner = t; f = () => t; } static { probe = t; }"
+                 "          static { var u = 1; function g() { return u; } probe += g(); } } [probe, inner, f(), t, typeof u].join()"),
+             std::string("outer1,first,first,outer,undefined"));
+    // A closure made by an initializer of a `for` keeps the variable as the initializers left it.
+    CHECK_EQ(run("var before, test, body, incr, go = true;"
+                 "for (let x = 'outside', _ = before = function () { return x; }; go && (x = 'inside', test = function () { return x; });"
+                 "     incr = function () { return x; }) body = function () { return x; }, go = false;"
+                 "[before(), test(), body(), incr()].join()"),
+             std::string("outside,inside,inside,inside"));
+}
+
 TEST(argumentsCalleeIteratorAndMappedAttributes)
 {
     // `callee` and `Symbol.iterator` are own properties; the prototype is `Object.prototype`.

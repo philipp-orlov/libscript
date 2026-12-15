@@ -1433,6 +1433,18 @@ private:
     {
         if (fn_->strict && isStrictReserved(name))
             syntaxError(at, "Unexpected strict mode reserved word");
+        if (!manyPrivates_.empty()) [[unlikely]] {
+            if (const ManyPrivates* many = manyPrivate(name); many && resolve(name).kind == Ref::Global) {
+                const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : temp();
+                const std::uint16_t mark = fn_->top;
+                const std::uint16_t all = loadVar(many->holder, -1, at);
+                const std::uint16_t k = temp();
+                loadNumber(k, double(many->index.at(name)));
+                emit(Op::GetElem, d, all, k);
+                fn_->top = mark;
+                return d;
+            }
+        }
         if (openWiths_ && !inWithLookup_) {
             std::vector<Ref> withs = withRefs(name);
             if (!withs.empty()) {
@@ -1677,6 +1689,17 @@ private:
     std::uint16_t function(const Node& n, const String& inferredName, int dst, bool exactName = false);
     void condJump(const Node& cond, Label& whenFalse);
     void condJumpTrue(const Node& cond, Label& whenTrue);
+    /// In eval code, or in an arrow function of it: `arguments` there is that of the code that called `eval`.
+    bool inEvalThroughArrows() const
+    {
+        for (const Fn* f = fn_; f; f = f->parent) {
+            if (f->isEval)
+                return true;
+            if (!f->isArrow)
+                return false;
+        }
+        return false;
+    }
     bool isAnonymousFunction(const Node& n) const
     {
         return isFunctionNode(n) && n.text.empty() && !n.isMethod;
@@ -1827,6 +1850,22 @@ private:
     /// The `const` names of the program's top level: properties of the global object here (writable, so that a later
     /// program of the same context, a REPL line say, may declare the name again), and an assignment to one anywhere in this
     /// program is the TypeError of a constant.
+    /// The private names of a class with more than `kManyPrivates` of them (`classExpr`): the hidden variable with their
+    /// array, and the place of each in it. Innermost class last.
+    struct ManyPrivates
+    {
+        String holder;
+        std::unordered_map<String, std::uint32_t> index;
+    };
+    static constexpr std::size_t kManyPrivates = 256;
+    std::vector<ManyPrivates> manyPrivates_;
+    const ManyPrivates* manyPrivate(const String& name) const
+    {
+        for (std::size_t i = manyPrivates_.size(); i-- > 0;)
+            if (manyPrivates_[i].index.count(name))
+                return &manyPrivates_[i];
+        return nullptr;
+    }
     std::unordered_set<String> globalConsts_;
     std::unordered_set<String> globalLexicals_;  ///< the `let`, `const` and `class` names of the program's top level
     std::shared_ptr<const std::vector<std::u16string>> globalConstList_;  ///< the same, for lazy stubs
@@ -1999,7 +2038,7 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
                     return d;
                 }
             }
-            if (n.isPrivate && resolve(n.text).kind == Ref::Global)
+            if (n.isPrivate && resolve(n.text).kind == Ref::Global && !manyPrivate(n.text))
                 syntaxError(n, "Private field '" + toUtf8(n.text) + "' must be declared in an enclosing class");
             if (n.isPrivate)
                 fn_->block->flags |= CodeBlock::kPrivate;
@@ -2007,7 +2046,7 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
                 if (isStrictReserved(n.text))
                     syntaxError(n, "Unexpected strict mode reserved word");
             // A field initialiser has no `arguments`, and eval code in one may not name it.
-            if (fn_->isEval && n.text == u"arguments" && resolve(n.text).kind == Ref::Global && resolve(String(u"%noargs")).kind != Ref::Global)
+            if (n.text == u"arguments" && inEvalThroughArrows() && resolve(n.text).kind == Ref::Global && resolve(String(u"%noargs")).kind != Ref::Global)
                 syntaxError(n, "'arguments' is not allowed in class field initializer or static initialization block");
             return loadVar(n.text, dst, n);
         case NK::ThisExpr: {
@@ -2544,6 +2583,45 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
         if (b.boxed)
             emit(Op::NewBox, b.reg);
     }
+    // The heritage is outside the private names of the class (it sees the class name, in its dead zone): it is worked out
+    // before they are declared.
+    std::uint16_t heritage = 0;
+    if (derived) {
+        heritage = temp();
+        expr(*cls.a, heritage);
+    }
+    // A class with very many private names keeps them in one array, not in a variable each: a function captures a
+    // variable for each name it could use, and a function object has room for about a thousand.
+    struct PopManyPrivates
+    {
+        std::vector<ManyPrivates>* list = nullptr;
+        ~PopManyPrivates()
+        {
+            if (list)
+                list->pop_back();
+        }
+    } popManyPrivates;
+    if (privateNames.size() > kManyPrivates) {
+        ManyPrivates many;
+        many.holder = u"%privates#" + fromUtf8(std::to_string(pc()));
+        fn_->captured.insert(many.holder);
+        Binding& b = declare(many.holder, BKind::Const);
+        b.initialized = true;
+        const std::uint16_t all = b.reg;
+        emit(Op::NewArray, all, 0);
+        const std::uint16_t one = temp();
+        for (const String& pn : privateNames) {
+            many.index.emplace(pn, std::uint32_t(many.index.size()));
+            emit(Op::NewPrivateName, one, atom(pn));
+            emit(Op::ArrayPush, all, one);
+        }
+        fn_->top--;
+        if (b.boxed)
+            emit(Op::NewBox, b.reg);
+        manyPrivates_.push_back(std::move(many));
+        popManyPrivates.list = &manyPrivates_;
+        privateNames.clear();
+    }
     for (const String& pn : privateNames) {
         fn_->captured.insert(pn);
         Binding& b = declare(pn, BKind::Const);
@@ -2556,7 +2634,7 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
     std::uint16_t sup = 0;
     if (derived) {
         sup = temp();
-        expr(*cls.a, sup);
+        emit(Op::Mov, sup, heritage);
     }
 
     // The constructor: the one written, or the one the class gets without it.
@@ -2772,17 +2850,6 @@ CodeBlock* Compiler::compileInitOnce(const std::vector<const Node*>& items, bool
             if (b.boxed)
                 emit(Op::NewBox, b.reg);
         }
-        for (const Node* item : items) {
-            if (item->kind != NK::StaticBlock)
-                continue;
-            std::vector<String> vars;
-            collectVars(*item->d, vars);
-            for (const String& v : vars) {
-                Binding& b = declare(v, BKind::Var);
-                if (b.boxed)
-                    emit(Op::NewBox, b.reg);
-            }
-        }
         // Private methods go on first, then fields and blocks in the order they were written.
         std::vector<const Node*> ordered;
         for (const Node* item : items)
@@ -2804,7 +2871,21 @@ CodeBlock* Compiler::compileInitOnce(const std::vector<const Node*>& items, bool
                 emit(item->propKind == PropKind::Getter ? Op::DefPrivGetter : item->propKind == PropKind::Setter ? Op::DefPrivSetter : Op::DefPrivMethod,
                      0, sym, fnReg);
             } else if (item->kind == NK::StaticBlock) {
+                // A static block is as the body of a function: its `var`s are its own.
+                pushScope();
+                const std::size_t outerVars = fn_->varScope;
+                fn_->varScope = fn_->scopes.size() - 1;
+                std::vector<String> vars;
+                collectVars(*item->d, vars);
+                for (const String& v : vars) {
+                    Binding& b = declare(v, BKind::Var);
+                    emit(Op::LoadUndef, b.reg);
+                    if (b.boxed)
+                        emit(Op::NewBox, b.reg);
+                }
                 statement(*item->d);
+                fn_->varScope = outerVars;
+                popScope();
             } else if (item->isPrivate) {
                 const std::uint16_t sym = temp();
                 loadVar(item->a->text, sym, *item);
@@ -4792,6 +4873,12 @@ void Compiler::forStatement(const Node& n)
             fn_->top = mark;
         }
     }
+    // A closure made by an initializer keeps the variables as the initializers left them: the first iteration starts
+    // from a copy too.
+    if (lexical)
+        for (Binding& b : fn_->scopes.back().bindings)
+            if (b.boxed)
+                emit(Op::CopyBox, b.reg);
     Label top, cont, end;
     if (n.b)
         condJump(*n.b, end);

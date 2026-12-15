@@ -1225,6 +1225,8 @@ void expand(String& out, StringView templ, StringView s, const std::int32_t* bou
             out.push_back(c);
             continue;
         }
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return;  // too long for a string already: the caller throws
         const char16_t n = templ[i + 1];
         if (n == u'$') {
             out.push_back(u'$');
@@ -1288,6 +1290,8 @@ bool substitute(VM& vm, String& out, StringView matched, StringView s, std::size
             out.push_back(c);
             continue;
         }
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return true;  // too long for a string already: the caller throws
         const char16_t n = templ[i + 1];
         if (n == u'$') {
             out.push_back(u'$');
@@ -1499,6 +1503,8 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
         } else {
             expand(out, asString(templValue)->text(), s, bounds, groups, d);
         }
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return vm.throwError(ErrorCode::RangeError, "Invalid string length");
         copied = me;
     }
     if (copied < s.size())
@@ -1603,6 +1609,8 @@ JSValue genericReplace(VM& vm, JSValue rx, JSValue S, JSValue replaceValue, bool
             out += replacement;
             next = std::size_t(position) + matchedView.size();
         }
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return vm.throwError(ErrorCode::RangeError, "Invalid string length");
     }
     if (next < s.size())
         out += s.substr(next);

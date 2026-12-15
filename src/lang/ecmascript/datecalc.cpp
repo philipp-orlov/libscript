@@ -598,14 +598,23 @@ struct DateParser
         at = 0;
         double year = kNaN, month = kNaN, dayOfMonth = kNaN, hour = 0, minute = 0, second = 0, ms = 0;
         double offset = 0;
-        bool hasZone = false;
+        bool hasZone = false, hasTime = false;
         bool pm = false, am = false;
         std::vector<double> numbers;
+        if ((peek() == u'+' || peek() == u'-') && digit(peek(1))) {
+            // A year of six digits with its sign, as the date-time format writes it: `+001997-3-8 11:19:20`.
+            const bool negative = peek() == u'-';
+            ++at;
+            double v = 0;
+            if (!digits(6, v) || peek() != u'-')
+                return kNaN;
+            numbers.push_back(negative ? -v : v);
+        }
         while (!end()) {
             const Char c = peek();
             if (c == u' ' || c == u',' || c == u'\t' || c == u'/' || c == u'-' || c == u'.') {
                 // A sign directly after GMT/UTC or a time belongs to a zone; elsewhere these only separate.
-                if ((c == u'-') && hasZone && digit(peek(1)) && offset == 0) {
+                if ((c == u'-') && (hasZone || hasTime) && digit(peek(1)) && offset == 0) {
                     // handled below with '+'
                 } else {
                     ++at;
@@ -648,12 +657,13 @@ struct DateParser
                 }
                 if (peek() == u':') {
                     hour = v;
+                    hasTime = true;
                     ++at;
-                    if (!digits(2, minute))
+                    if (!digits(digit(peek(1)) ? 2 : 1, minute))  // (one digit or two, as for the hour)
                         return kNaN;
                     if (peek() == u':') {
                         ++at;
-                        if (!digits(2, second))
+                        if (!digits(digit(peek(1)) ? 2 : 1, second))
                             return kNaN;
                         if (peek() == u'.') {
                             ++at;
@@ -717,7 +727,7 @@ struct DateParser
                 dayOfMonth = numbers[0];
                 year = numbers[1];
             }
-        } else if (numbers.size() >= 3) {
+        } else if (numbers.size() == 3) {
             if (numbers[0] > 31) {  // 2022/02/01
                 year = numbers[0];
                 month = numbers[1] - 1;
@@ -730,7 +740,7 @@ struct DateParser
         } else {
             return kNaN;
         }
-        if (year < 50 && numbers.size() && year == numbers.back())
+        if (year < 50)
             year += 2000;
         else if (year < 100)
             year += 1900;

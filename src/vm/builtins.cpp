@@ -1402,6 +1402,10 @@ NATIVE(functionBind)
     if (!isFunction(self))
         return typeError(vm, "Bind must be called on a function");
     auto* target = static_cast<JSFunction*>(asObject(self));
+    // The bound function has the prototype of its target, which a proxy is asked for first.
+    Handle proto;
+    if (objGetPrototypeOf(vm, target, &proto) < 0)
+        return JSValue::exception();
     JSValue targetName = getProperty(vm, self, vm.atoms.name);
     if (targetName.isException())
         return targetName;
@@ -1440,6 +1444,8 @@ NATIVE(functionBind)
         f->materialize(vm);
         f->putOwn(vm, vm.atoms.length, JSValue::boxNumber(longLength), attr::kConfigurable);
     }
+    if (JSObject* p = isObject(proto.get()) ? asObject(proto.get()) : nullptr; p != vm.protos.function)
+        f->setProto(vm, p);
     Rare* r = f->rare();
     r->nativeData = f;
     retain(self);
@@ -2402,7 +2408,7 @@ NATIVE(arrayUnshift)
 NATIVE(arraySplice)
 {
     // (What is not a plain array, or makes its result by another species: the language's own steps.)
-    if (!hasElems(self) || !arraySpeciesPlain(vm, self))
+    if (!hasElems(self) || !arraySpeciesPlain(vm, self) || protoElements(vm, self))
         return arraySpliceGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arraySpliceImpl);
 }

@@ -1589,6 +1589,7 @@ void unwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc) no
         Rare* r = f->rare();
         if (!r || !isFunction(r->boundTarget))
             return;
+        vm.evalCode = nullptr;  // a bound `eval` called by the name `eval` is no direct eval
         const std::uint32_t k = r->boundArgs ? r->boundArgs->length : 0;
         const std::uint32_t n = *argc;
         if (k) {

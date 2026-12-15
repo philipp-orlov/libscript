@@ -2015,3 +2015,42 @@ TEST(readsAndOrderThatTheStagingTestsLookAt)
              "r.join('|')"),
              std::string("iterator,length,0,length,1,length|length,0,1|prototype,prototype|SyntaxError|false|1|undefined|3|SyntaxError|SyntaxError|SyntaxError|SyntaxError|SyntaxError|1|a|4|\\u2028|true||0|TypeError|false|false|TypeError|TypeError|0|123|proto"));
 }
+
+TEST(bindDeleteSpliceAndLooseDates)
+{
+    // A bound function has the prototype of its target, which a proxy is asked for first. The length and the
+    // characters of a primitive string cannot be deleted: false, and a TypeError in strict code. splice takes the
+    // steps of the language on an array with an index among its names or above it: a read-only element is a TypeError,
+    // and a setter of Array.prototype is called. Date.parse beyond the date-time format, as SpiderMonkey reads it: one
+    // digit for minutes and seconds, a signed year of six digits, a minus after a time as a zone, no number left over;
+    // a year below 50 with two digits is of this century, wherever it stands. (A replace whose result is too long for
+    // a string is a RangeError: not tested here, as it needs 1 GB.)
+    CHECK_EQ(run(
+             "var r = [];"
+             "function name(f) { try { f(); return 'none'; } catch (e) { return e.name; } }"
+             "class Fn extends Function {}"
+             "function plain(x) { return this.bar + x; }"
+             "Object.setPrototypeOf(plain, Fn.prototype);"
+             "var bound = plain.bind({ bar: 3 }, 4);"
+             "r.push(bound instanceof Fn, bound());"
+             "Object.setPrototypeOf(plain, null);"
+             "r.push(Object.getPrototypeOf(Function.prototype.bind.call(plain)), Object.getPrototypeOf(function () {}.bind()) === Function.prototype);"
+             "var asked = [], px = new Proxy(function () {}, { getPrototypeOf(t) { asked.push('proto'); return Reflect.getPrototypeOf(t); }, get(t, k, rc) { asked.push(k); return Reflect.get(t, k, rc); } });"
+             "Function.prototype.bind.call(px);"
+             "r.push(asked[0]);"
+             "r.push(delete 'foo'.length, delete 'foo'[0], delete 'foo'[3], delete 'foo'.x);"
+             "r.push(name(() => { 'use strict'; delete 'foo'.length; }), name(() => { 'use strict'; delete 'foo'[2]; }), name(() => { 'use strict'; delete 'foo'[3]; }));"
+             "var fixed = Object.defineProperty([1, 2, 3], 0, { writable: false });"
+             "r.push(name(() => fixed.splice(0, 1)), fixed.join());"
+             "var seen = 0;"
+             "Object.defineProperty(Array.prototype, 0, { configurable: true, set(v) { seen++; } });"
+             "[].splice(0, 0, 'a'); [, 'b'].splice(0, 1);"
+             "delete Array.prototype[0];"
+             "r.push(seen, [1, 2, 3].splice(1, 1).join(), [1, , 3].splice(0, 2).length);"
+             "var t0 = Date.parse('1997-03-08T01:01:01'), t1 = Date.parse('1997-03-08T11:19:20');"
+             "r.push(Date.parse('1997-03-08 1:1:1') === t0, Date.parse('1997-3-8 11:19:20') === t1, Date.parse('+001997-3-8 11:19:20') === t1, Date.parse('1997-03-08 11'));"
+             "r.push(Date.parse('1997-03-08 11:19:10-07') === Date.parse('1997-03-08T11:19:10-07:00'), Date.parse('1997-3-8T11:19:20'), Date.parse('1997-03-08T1:19'));"
+             "r.push(new Date('32/1/1').getFullYear(), new Date('1/1/32').getFullYear(), new Date('1/1/50').getFullYear(), new Date('may 1 7').getFullYear(), new Date('1999 may 1').getFullYear(), Date.parse('13/13/13'), Date.parse('may 1999 1999'));"
+             "r.join('|')"),
+             std::string("true|7||true|proto|false|false|true|true|TypeError|TypeError|none|TypeError|1,2,3|2|2|2|true|true|true|NaN|true|NaN|NaN|2032|2032|1950|2007|1999|NaN|NaN"));
+}

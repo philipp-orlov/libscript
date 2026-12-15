@@ -344,11 +344,12 @@ let sourceModule = null;
 // The module behind `import source x from specifier` and `import.source(specifier)`: its `source` is the value.
 function sourceOf(specifier, referrer) {
     if (host.test262 && specifier === '<module source>') {
-        // (test262's name for a module that has a source.)
+        // (test262's name for a module that has a source. The prototype of its prototype is %AbstractModuleSource%.prototype,
+        // as the language says of every module source object.)
         if (!sourceModule) {
             sourceModule = { path: specifier, status: 'evaluated', getters: create(null), deps: [], asyncParents: [], hasError: false,
                              info: { requests: [], imports: [], exports: [], stars: [], isAsync: false },
-                             source: create(AbstractModuleSource.prototype) };
+                             source: create(create(AbstractModuleSource.prototype)) };
             sourceModule.cycleRoot = sourceModule;
         }
         return sourceModule;

@@ -583,8 +583,13 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict)
         vm.throwError(ErrorCode::TypeError, "Cannot convert undefined or null to object");
         return false;
     }
-    if (!isObject(base))
+    if (!isObject(base)) {
+        // The `length` and the characters of a string cannot go, as those of a String object below.
+        std::uint32_t index;
+        if (isString(base) && (key == vm.atoms.length || (arrayIndexOf(key, &index) && index < asString(base)->length)))
+            return refuse(vm, strict, "Cannot delete property of a String");
         return true;
+    }
     JSObject* o = asObject(base);
     if (proxyOf(o))
         return proxyDelete(vm, o, key, strict) > 0;

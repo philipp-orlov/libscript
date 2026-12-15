@@ -265,7 +265,9 @@ bool Lexer::skipSpace()
     bool sawNewline = false;
     // A hashbang line (`#!/usr/bin/env node`) at the very start is a comment.
     if (pos_ == 0 && peek() == '#' && peek(1) == '!')
-        while (pos_ < src_.size() && src_[pos_] != '\n' && src_[pos_] != '\r')
+        while (pos_ < src_.size() && src_[pos_] != '\n' && src_[pos_] != '\r' &&
+               !(src_[pos_] == '\xe2' && pos_ + 2 < src_.size() && src_[pos_ + 1] == '\x80' &&
+                 (src_[pos_ + 2] == '\xa8' || src_[pos_ + 2] == '\xa9')))
             ++pos_;
     for (;;) {
         const char c = peek();
@@ -281,7 +283,7 @@ bool Lexer::skipSpace()
                    // Annex B: `<!--` starts a line comment anywhere, `-->` only when nothing but space and comments
                    // came before it on its line.
                    (c == '<' && peek(1) == '!' && peek(2) == '-' && peek(3) == '-') ||
-                   (c == '-' && peek(1) == '-' && peek(2) == '>' && (sawNewline || pos_ == 0))) {
+                   (c == '-' && peek(1) == '-' && peek(2) == '>' && (sawNewline || !anyToken_))) {
             htmlComment_ = htmlComment_ || c != '/';
             // To the end of the line, whichever terminator ends it: LF, CR, U+2028 or U+2029.
             while (pos_ < src_.size() && src_[pos_] != '\n' && src_[pos_] != '\r' &&
@@ -471,6 +473,12 @@ void Lexer::readTemplate(Token& t)
         }
         t.raws.push_back(fromUtf8(plain));
     };
+    bool bad = false;  // the chunk being read has an escape that is none
+    const auto closeChunk = [&] {
+        if (bad)
+            t.badParts.resize(t.parts.size(), 0), t.badParts.back() = 1;
+        bad = false;
+    };
     for (;;) {
         if (pos_ >= src_.size())
             fail("unterminated template literal");
@@ -479,17 +487,28 @@ void Lexer::readTemplate(Token& t)
             keepRaw(pos_);
             ++pos_;
             t.parts.push_back(chunk);
+            closeChunk();
             break;
         }
         if (c == '\\') {
             ++pos_;
-            readEscape(chunk);
-            if (sawLegacyEscape_)
-                fail("an octal escape is not allowed in a template");
+            try {
+                readEscape(chunk);
+                if (sawLegacyEscape_) {
+                    sawLegacyEscape_ = false;
+                    fail("an octal escape is not allowed in a template");
+                }
+            } catch (const Error& e) {
+                // Not an error yet: a tag may take the chunk as written.
+                bad = true;
+                if (t.badEscape.empty())
+                    t.badEscape = e.what();
+            }
             continue;
         }
         if (c == '$' && peek(1) == '{') {
             t.parts.push_back(chunk);
+            closeChunk();
             keepRaw(pos_);
             chunk.clear();
             pos_ += 2;
@@ -806,6 +825,7 @@ std::uint32_t Lexer::columnAt(std::size_t at)
 void Lexer::next(Token& out, bool regexAllowed)
 {
     const bool newlineBefore = skipSpace();
+    anyToken_ = true;
     out.reset();
     const auto start = std::uint32_t(pos_);
     const std::uint32_t col = columnAt(start);  // before the token: it may span lines

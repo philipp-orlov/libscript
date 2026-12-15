@@ -5954,6 +5954,51 @@ TEST(lexicalDeclarationsOfAScriptAreNoPropertiesOfTheGlobalObject)
              std::string("3,undefined,SyntaxError,SyntaxError,0,true"));
 }
 
+TEST(whatSloppyCodeMayWriteThatStrictCodeMayNot)
+{
+    // (`Function` makes the code that must not compile.)
+    const auto ev = [](const char* source) {
+        js::Context::Options options;
+        options.runtimeCode = true;
+        js::Context ctx(options);
+        return ctx.eval(source, "<test>").toString();
+    };
+    // A word that is reserved only in some code is a name elsewhere, written with an escape or not.
+    CHECK_EQ(ev("var impl\\u0065ments = 1, l\\u0065t = 2, yi\\u0065ld = 3, \\u0061wait = 4, \\u0061sync = 5;"
+                 "var r = []; for (\\u0061sync of [7]) r.push(async); [implements + let + yield + await, r[0]].join()"),
+             std::string("10,7"));
+    CHECK_EQ(ev("var r = []; ['\"use strict\"; var impl\\\\u0065ments;', 'var v\\\\u0061r;', 'function* g() { var yi\\\\u0065ld; }',"
+                 " 'async function f() { var \\\\u0061wait; }', 'class l\\\\u0065t {}']"
+                 ".forEach(function (s) { try { Function(s); r.push('ok'); } catch (e) { r.push(e.name); } }); r.join()"),
+             std::string("SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError"));
+    // `let` as a variable: the body of a statement, and the head of a `for`.
+    CHECK_EQ(ev("var let = 0, o = { k: 1 }, r = []; if (true) let\n{ r.push('block'); }\n"
+                 "for (let; ;) break; for (let = 3; ;) break; r.push(let); for (let in o) ; r.push(let); r.join()"),
+             std::string("block,3,k"));
+    // A call as a target: the call is made, then a ReferenceError; an early error in strict code and in a pattern.
+    CHECK_EQ(ev("var n = 0, r = []; function f() { n++; return {}; }"
+                 "[function () { f() = r.push('rhs'); }, function () { f() += 1; }, function () { f()++; }, function () { --f(); },"
+                 " function () { for (f() in { a: 1 }) ; }, function () { for (f() of [1]) ; }]"
+                 ".forEach(function (t) { try { t(); r.push('ok'); } catch (e) { r.push(e.name); } }); r.push(n);"
+                 "['\"use strict\"; f() = 1;', '[f()] = [];', 'f() &&= 1;', 'f?.() = 1;', 'new f() = 1;', 'f()`` = 1;']"
+                 ".forEach(function (s) { try { Function(s); r.push('ok'); } catch (e) { r.push(e.name); } }); r.join()"),
+             std::string("ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,6,"
+                         "SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError"));
+    // `for (var a = 1 in o)`, an `in` between `?` and `:` in a `for` head, and a field named get before a generator.
+    CHECK_EQ(ev("var r = []; for (var a = (r.push('init'), 5) in {}) ; r.push(a); for (var b = 0 in { k: 1 }) r.push(b);"
+                 "for (var c = true ? 'k' in { k: 1 } : 0; c; c = false) r.push(c);"
+                 "class C { get\n*g() { yield 1; } } r.push('get' in new C(), typeof C.prototype.g);"
+                 "try { Function('\"use strict\"; for (var a = 1 in {}) ;'); } catch (e) { r.push(e.name); } r.join()"),
+             std::string("init,5,k,true,true,function,SyntaxError"));
+    // A tagged template may have an escape that is none: the chunk is undefined, and its raw form is as written.
+    CHECK_EQ(ev("function tag(s) { return s.map(String).join('/') + '|' + s.raw.join('/'); }"
+                 "var r = [tag`\\xg${0}ok\\n${1}\\01`, tag`\\u{110000}`]; try { Function('`\\\\xg`'); } catch (e) { r.push(e.name); } r.join()"),
+             std::string("undefined/ok\n/undefined|\\xg/ok\\n/\\01,undefined|\\u{110000},SyntaxError"));
+    // A hashbang line ends at a line separator, and `-->` after comments at the start of the source is a comment.
+    CHECK_EQ(ev("#! hashbang\xe2\x80\xa8" "var h = 1; h"), std::string("1"));
+    CHECK_EQ(ev("/* a */ /* b */ --> comment\n2"), std::string("2"));
+}
+
 TEST(argumentsCalleeIteratorAndMappedAttributes)
 {
     // `callee` and `Symbol.iterator` are own properties; the prototype is `Object.prototype`.

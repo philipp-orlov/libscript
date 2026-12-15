@@ -1789,6 +1789,21 @@ private:
     void emitDispose(std::uint16_t scope, bool async);
     void bindPattern(const Node& target, std::uint16_t value, bool init, VarKind kind);
     void bindTarget(const Node& target, std::uint16_t value, bool init, VarKind kind, const std::uint16_t* ref = nullptr);
+    /// Annex B: a call as the target of an assignment, an update or a `for` head is no early error in sloppy code. The
+    /// call is made, and then a ReferenceError is thrown. (Not a call of `import`, and not a tagged template.)
+    bool callTarget(const Node& t) const
+    {
+        return !fn_->strict && t.kind == NK::Call && !t.optional &&
+               !(t.a && t.a->kind == NK::Member && t.a->a && t.a->a->kind == NK::Identifier && t.a->a->text == u"%module") &&
+               !(!t.list.empty() && t.list[0]->kind == NK::TemplateObject);
+    }
+    void throwCallTarget(const Node& t)
+    {
+        const std::uint16_t mark = fn_->top;
+        exprAny(t);
+        emit(Op::ThrowError, std::uint32_t(ErrorCode::ReferenceError), constant(fromValue(vm_, ctx_.str("Invalid left-hand side in assignment"))));
+        fn_->top = mark;
+    }
     bool targetRef(const Node& element, std::uint16_t ref[2]);
     void closeTry(TryCtx& ctx, std::uint32_t end, std::uint32_t target, std::uint16_t reg, bool isCatch = false);
     /// A generator: its `return` leaves a pattern or a `for...of` as a `return` statement there would, not as an exception
@@ -2185,16 +2200,16 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
         }
         case NK::TemplateObject: {
             // One frozen array for the place in the source, with its `raw` twin.
-            auto frozenArray = [&](const std::vector<String>& items) {
+            auto frozenArray = [&](const std::vector<String>& items, const std::vector<std::uint8_t>* none = nullptr) {
                 JSArray* a = vm_.newArray(vm_.protos.array, 0, std::uint32_t(items.size()));
                 JSValue handle = toJSValue(a);
-                for (const String& item : items)
-                    a->append(vm_, fromValue(vm_, ctx_.str(item)));
+                for (std::size_t i = 0; i < items.size(); ++i)
+                    a->append(vm_, none && i < none->size() && (*none)[i] ? JSValue::undefined() : fromValue(vm_, ctx_.str(items[i])));
                 a->h.flags |= cellflags::kFrozen | cellflags::kNotExtensible;
                 a->packed = 0;
                 return handle;
             };
-            JSValue cooked = frozenArray(n.extra().strs);
+            JSValue cooked = frozenArray(n.extra().strs, &n.extra().noCooked);
             JSValue raw = frozenArray(n.extra().raws);
             {
                 Key rawKey = vm_.internKey(std::string_view("raw"));
@@ -3370,6 +3385,10 @@ std::uint16_t Compiler::update(const Node& n, int dst, bool discard)
     const std::uint16_t mark = fn_->top;
     const Node& target = *n.a;
     const Op step = n.op == Tok::PlusPlus ? Op::Inc : Op::Dec;
+    if (callTarget(target)) {
+        throwCallTarget(target);
+        return dest(dst);
+    }
     if (target.kind == NK::Identifier) {
         if (fn_->strict && (target.text == u"eval" || target.text == u"arguments"))
             syntaxError(target, "Unexpected eval or arguments in strict mode");
@@ -3437,6 +3456,10 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
     const bool isLogical = n.op == Tok::AndAssign || n.op == Tok::OrAssign || n.op == Tok::NullishAssign;
     if (fn_->strict && target.kind == NK::Identifier && (target.text == u"eval" || target.text == u"arguments"))
         syntaxError(target, "Unexpected eval or arguments in strict mode");
+    if (!isLogical && callTarget(target)) {
+        throwCallTarget(target);
+        return dest(dst);
+    }
 
     auto finish = [&](std::uint16_t value) -> std::uint16_t {
         if (unused && dst < 0) {
@@ -4412,6 +4435,8 @@ void Compiler::statement(const Node& n)
 
 void Compiler::varDecl(const Node& n)
 {
+    if (n.parenthesized && fn_->strict)  // (the parser's mark of `for (var a = 1 in o)`)
+        syntaxError(n, "for-in loop variable declaration may not have an initializer");
     for (const ecmascript::NodePtr& d : n.list) {
         const Node& target = *d->a;
         checkPatternNames(target);
@@ -4895,7 +4920,10 @@ void Compiler::forInOf(const Node& n, bool isOf)
             bindTarget(left, v, lexical, n.varKind);
         }
     } else {
-        bindTarget(left, v, false, VarKind::None);
+        if (callTarget(left))
+            throwCallTarget(left);
+        else
+            bindTarget(left, v, false, VarKind::None);
     }
     loopDisposes_ = usings;
     loopBody(*n.d, end, usings ? passEnd : top, std::move(labels));

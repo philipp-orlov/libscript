@@ -163,6 +163,7 @@ struct NodeExtra
 {
     std::vector<String> strs;  ///< cooked chunks of a template literal
     std::vector<String> raws;  ///< the same as written, for a tag
+    std::vector<std::uint8_t> noCooked;  ///< 1 for a chunk of a tagged template that has no cooked form (`Token::badParts`)
     std::vector<NodePtr> typeParams;
 };
 

@@ -278,6 +278,7 @@ private:
     }
     bool arrowIsAsync_ = false;  ///< the arrow function about to be parsed was written `async`
     bool inParameters_ = false;
+    bool letIsName_ = false;  ///< the statement about to be read is the body of another: a `let` at its start is a name
     bool inStaticBlock_ = false;
     bool inGenerator_ = false;  ///< `yield` is an operator here, not a name
     bool inAsync_ = false;      ///< `await` is an operator here, not a name

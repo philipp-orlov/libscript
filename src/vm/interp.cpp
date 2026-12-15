@@ -311,6 +311,32 @@ bool initAccessor(VM& vm, JSObject* object, Key key, JSValue fn, bool isGetter,
     return ok;
 }
 
+/// Whether the object has the private method, or the half of the private accessor, that `which` (DefPrivMethod,
+/// DefPrivGetter or DefPrivSetter) is about to define: a constructor that returned the same object before. A getter and
+/// a setter of one name are two definitions, so the other half alone is no repeat.
+bool privateDefinedBefore(VM& vm, JSObject* target, Key key, Op which)
+{
+    std::uint8_t existing = 0;
+    const JSValue* slot = target->findOwn(vm, key, &existing);
+    if (!slot)
+        return false;
+    if (which == Op::DefPrivMethod || !(existing & attr::kAccessor))
+        return true;
+    const auto* gs = reinterpret_cast<const GetterSetter*>(slot->asCell());
+    return !(which == Op::DefPrivGetter ? gs->getter : gs->setter).isUndefined();
+}
+
+/// What `super(...)` calls when the prototype of the class is no constructor: a constructor that throws. The TypeError
+/// then comes at the call, after the arguments are evaluated, as the language has it.
+JSValue noSuperConstructor(VM& vm)
+{
+    JSFunction* f = vm.newNativeFunction(vm.protos.function, [](VM& vm2, JSValue, const JSValue*, std::uint32_t, void*) -> JSValue {
+        return vm2.throwError(ErrorCode::TypeError, "the super class is not a constructor");
+    }, nullptr, nullptr, 0);
+    f->flags |= JSFunction::kConstructor;
+    return toJSValue(f);
+}
+
 bool isPrivateKey(JSValue v) noexcept
 {
     return isSymbol(v) && static_cast<ecmascript::SymbolCell*>(v.asCell())->isPrivate;
@@ -1806,11 +1832,20 @@ void argStore(VM& vm, JSValue args, std::uint32_t index, JSValue value)
 /// Add the own enumerable properties of `source` to `target`, as `{...source}` does.
 bool copyOwnProperties(VM& vm, JSObject* target, JSValue source, JSArray* excluded)
 {
-    auto skip = [&](Key k) {
-        if (!excluded)
+    // What a rest element leaves out, as property keys: a name, a symbol, or a computed key of any other type.
+    Vec<Handle> excludedKeys;
+    for (std::uint32_t i = 0; excluded && i < excluded->length; ++i) {
+        Handle prim = isObject(excluded->get(i)) ? Handle::adopt(toPrimitive(vm, excluded->get(i), true)) : Handle::retained(excluded->get(i));
+        if (prim.get().isException())
             return false;
-        for (std::uint32_t i = 0; i < excluded->length; ++i)
-            if (isString(excluded->get(i)) && excluded->get(i).asCell() == k)
+        Key key = toPropertyKey(vm, prim.get());
+        if (!key)
+            return false;
+        excludedKeys.push_back(Handle::adopt(JSValue::cell(key)));
+    }
+    auto skip = [&](Key k) {
+        for (const Handle& e : excludedKeys)
+            if (e.get().asCell() == k)
                 return true;
         return false;
     };
@@ -1836,14 +1871,24 @@ bool copyOwnProperties(VM& vm, JSObject* target, JSValue source, JSArray* exclud
                     plain = false;
             });
         if (!plain) {
+            // (A proxy is asked for the descriptor of a key only after the key is known not to be left out.)
+            const bool traps = proxyOf(o) != nullptr;
             Vec<Handle> keys;
-            bi::ownKeys(vm, o, true, true, true, keys);
+            bi::ownKeys(vm, o, true, true, !traps, keys);
             if (!vm.exception.isUndefined())
                 return false;
             for (Handle& key : keys) {
                 const Key k = static_cast<Key>(key.get().asCell());
                 if (skip(k))
                     continue;
+                if (traps) {
+                    bi::PropDesc desc;
+                    const int has = bi::objGetOwnProperty(vm, o, k, &desc);
+                    if (has < 0)
+                        return false;
+                    if (!has || !desc.enumerable)
+                        continue;
+                }
                 JSValue v = getProperty(vm, source, k);
                 if (v.isException())
                     return false;
@@ -3934,7 +3979,7 @@ L_NewClass: {
         const JSValue sup = R[ins->c - 1];
         if (sup.isNull()) {
             parentProto = nullptr;
-        } else if (!isFunction(sup)) {
+        } else if (!isFunction(sup) || !isConstructorFn(static_cast<JSFunction*>(asObject(sup)))) {
             fr->pc = pc;
             vm.throwError(ErrorCode::TypeError, "Class extends value " + describe(vm, sup) + " is not a constructor or null");
             FAIL();
@@ -4069,10 +4114,10 @@ L_FieldInit: {
 }
 L_GetSuperCtor: {
     JSObject* p = fn->proto(vm);
-    if (!p || !isFunction(toJSValue(p)) || !isConstructorFn(static_cast<JSFunction*>(p))) {
+    if (!p || !isFunction(toJSValue(p)) || !isConstructorFn(static_cast<JSFunction*>(p))) [[unlikely]] {
         fr->pc = pc;
-        vm.throwError(ErrorCode::TypeError, "the super class is not a constructor");
-        FAIL();
+        SET(ins->a, noSuperConstructor(vm));
+        NEXT();
     }
     COPY(ins->a, toJSValue(p));
     NEXT();
@@ -4207,10 +4252,10 @@ L_SetNewTarget:
     NEXT();
 L_GetSuperCtorOf: {
     JSObject* p = asObject(R[ins->b])->proto(vm);
-    if (!p || !isFunction(toJSValue(p)) || !isConstructorFn(static_cast<JSFunction*>(p))) {
+    if (!p || !isFunction(toJSValue(p)) || !isConstructorFn(static_cast<JSFunction*>(p))) [[unlikely]] {
         fr->pc = pc;
-        vm.throwError(ErrorCode::TypeError, "the super class is not a constructor");
-        FAIL();
+        SET(ins->a, noSuperConstructor(vm));
+        NEXT();
     }
     COPY(ins->a, toJSValue(p));
     NEXT();
@@ -4724,8 +4769,7 @@ L_DefPrivSetter: {
     fr->pc = pc;
     JSObject* target = asObject(R[ins->a]);
     const Op which = ins->opcode();
-    std::uint8_t existing = 0;
-    if (target->findOwn(vm, R[ins->b].asCell(), &existing) && (which == Op::DefPrivMethod || !(existing & attr::kAccessor))) {
+    if (privateDefinedBefore(vm, target, R[ins->b].asCell(), which)) {
         vm.throwError(ErrorCode::TypeError, "Cannot initialize private methods of class twice on the same object");
         FAIL();
     }
@@ -5896,8 +5940,8 @@ int jitGetSuperCtor(VM& vm, std::uint32_t index)
     JitCtx c = jitCtx(vm, index, false);
     JSObject* p = c.fr->fn->proto(vm);
     if (!p || !isFunction(toJSValue(p)) || !isConstructorFn(static_cast<JSFunction*>(p))) {
-        vm.throwError(ErrorCode::TypeError, "the super class is not a constructor");
-        return 0;
+        setReg(vm, c.R[c.ins->a], noSuperConstructor(vm));
+        return 1;
     }
     copyReg(vm, c.R[c.ins->a], toJSValue(p));
     return 1;
@@ -6133,8 +6177,7 @@ int jitDefPrivMethod(VM& vm, std::uint32_t index)
     JSValue* R = c.R;
     JSObject* target = asObject(R[ins->a]);
     const Op which = ins->opcode();
-    std::uint8_t existing = 0;
-    if (target->findOwn(vm, R[ins->b].asCell(), &existing) && (which == Op::DefPrivMethod || !(existing & attr::kAccessor))) {
+    if (privateDefinedBefore(vm, target, R[ins->b].asCell(), which)) {
         vm.throwError(ErrorCode::TypeError, "Cannot initialize private methods of class twice on the same object");
         return 0;
     }

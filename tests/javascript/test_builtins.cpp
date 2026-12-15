@@ -1789,3 +1789,39 @@ TEST(asyncGeneratorReturnAwaitsItsValue)
     CHECK_EQ(ctx.eval("log.join('|')").toString(),
              std::string("c rejected broken|caught broken|b unwrapped:true|get then|closed|a 2:true|d late:true|o no"));
 }
+
+TEST(restKeysPrivateMethodsAndSuperClasses)
+{
+    // A rest element of an object pattern leaves out a symbol and a computed key too, and asks a proxy only for the
+    // descriptors of the keys it takes. A private getter or setter cannot be defined twice on one object. A class
+    // cannot extend a function that is no constructor, and its `prototype` is not read; Symbol is a constructor that
+    // throws, so a class can extend it. `super(...)` with a prototype
+    // that is no constructor evaluates its arguments before the TypeError.
+    CHECK_EQ(run(
+             "var r = [];"
+             "function name(f) { try { f(); return 'none'; } catch (e) { return e.name; } }"
+             "var sym = Symbol('s'), asked = [];"
+             "var { [sym]: s0, 0: z, [1 + 1]: two, ...rest } = { [sym]: 1, a: 2, 0: 5, 1: 6, 2: 7 };"
+             "r.push(Reflect.ownKeys(rest).join());"
+             "var proxy = new Proxy({}, { ownKeys() { return [sym, 'x', 'y']; }, getOwnPropertyDescriptor(t, k) { asked.push(String(k)); } });"
+             "var { [sym]: s1, x, ...others } = proxy;"
+             "r.push(asked.join());"
+             "class Base { constructor(o) { return o; } }"
+             "class Getter extends Base { get #p() {} }"
+             "class Both extends Base { get #p() {} set #p(v) {} static ok(o) { return #p in o; } }"
+             "var obj = {};"
+             "new Getter(obj); new Both(obj);"
+             "r.push(name(() => new Getter(obj)), name(() => new Both(obj)), Both.ok(obj));"
+             "var arrow = () => {};"
+             "Object.defineProperty(arrow, 'prototype', { get() { throw new EvalError('read'); } });"
+             "r.push(name(() => { class A extends arrow {} }), name(() => { class A extends function* () {} {} }), name(() => { class A extends (async () => {}) {} }));"
+             "class Sym extends Symbol {}"
+             "r.push(name(() => new Sym()), name(() => new Symbol()), name(() => Reflect.construct(function () {}, [], Symbol)));"
+             "var evaluated = false, caught;"
+             "class C extends Object { constructor() { try { super(evaluated = true); } catch (e) { caught = e; } } }"
+             "Object.setPrototypeOf(C, parseInt);"
+             "try { new C(); } catch (e) {}"
+             "r.push(caught.name, evaluated);"
+             "r.join('|')"),
+             std::string("1,a|y|TypeError|TypeError|true|TypeError|TypeError|TypeError|TypeError|TypeError|none|TypeError|true"));
+}

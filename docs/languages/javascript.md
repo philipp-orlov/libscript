@@ -208,6 +208,18 @@ These have limits:
   module when the module starts to run, not when it is linked. A module of a
   cycle that calls a function of a module that has not started gets a
   `ReferenceError`.
+- **A class in sloppy code.** The body of a class is strict code. The
+  `extends` expression and the computed keys of a class run with the
+  strictness of the code around the class: a store that fails there is silent
+  in sloppy code.
+- **A store through `super`** (`super.x = v`, `super[k] = v`) reads the
+  prototype of the home object after it evaluates the right side, not before.
+- **An assignment to an undeclared name in strict code** looks for the name
+  after it evaluates the right side. When the right side makes the global
+  property, the assignment stores to it and is no `ReferenceError`.
+- **The source of one `eval` or `Function` call** has a limit, which is the
+  size of the memory pool of the parser (two million empty blocks fit, four
+  million do not); past it the call is a `RangeError`.
 
 These are there, from proposals:
 

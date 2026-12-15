@@ -1047,7 +1047,70 @@ function hourCycleOfLocale(locale, twelve) {
     return twelve ? 'h12' : 'h23';
 }
 
-function createDateTimeFormat(newTarget, locales, options, required, defaults) {
+const requiredFields = {
+    date: ['weekday', 'year', 'month', 'day'],
+    time: ['dayPeriod', 'hour', 'minute', 'second', 'fractionalSecondDigits'],
+    'year-month': ['year', 'month'],
+    'month-day': ['month', 'day'],
+    any: ['weekday', 'year', 'month', 'day', 'dayPeriod', 'hour', 'minute', 'second', 'fractionalSecondDigits'],
+};
+const defaultFields = {
+    date: ['year', 'month', 'day'],
+    time: ['hour', 'minute', 'second'],
+    'year-month': ['year', 'month'],
+    'month-day': ['month', 'day'],
+    all: ['year', 'month', 'day', 'hour', 'minute', 'second'],
+    zoned: ['year', 'month', 'day', 'hour', 'minute', 'second'],
+};
+
+/// GetDateTimeFormat: the fields to show, with the fields of `defaults` when opt has none of `required`. With
+/// `relevant`, only the fields of `required` and the era come from opt, and the result is null when opt has fields
+/// but none of these. (A Temporal type shows the fields that it has.)
+function fieldOptions(opt, required, defaults, relevant) {
+    const out = ObjectCreate(null);
+    if (!relevant) for (const f of dateFields) out[f] = opt[f];
+    else if (required !== 'time' && required !== 'month-day') out.era = opt.era;
+    let needDefaults = true;
+    for (const f of requiredFields[required]) {
+        if (opt[f] === undefined) continue;
+        needDefaults = false;
+        out[f] = opt[f];
+    }
+    if (needDefaults) {
+        if (relevant) for (const f of requiredFields.any) if (opt[f] !== undefined) return null;
+        for (const f of defaultFields[defaults]) out[f] = 'numeric';
+        if (defaults === 'zoned' && out.timeZoneName === undefined) out.timeZoneName = 'short';
+    }
+    return out;
+}
+
+/// ICU's pattern of a locale for the fields of opt, with the hour cycle hc when there is one.
+function fieldsPattern(icuLocale, opt, hc) {
+    let skeleton = '';
+    const pick = (v, map) => (v === undefined ? '' : map[v]);
+    skeleton += pick(opt.weekday, { narrow: 'EEEEE', short: 'EEE', long: 'EEEE' });
+    skeleton += pick(opt.era, { narrow: 'GGGGG', short: 'GGG', long: 'GGGG' });
+    skeleton += pick(opt.year, { '2-digit': 'yy', numeric: 'y' });
+    skeleton += pick(opt.month, { '2-digit': 'MM', numeric: 'M', narrow: 'MMMMM', short: 'MMM', long: 'MMMM' });
+    skeleton += pick(opt.day, { '2-digit': 'dd', numeric: 'd' });
+    skeleton += pick(opt.dayPeriod, { narrow: 'BBBBB', short: 'B', long: 'BBBB' });
+    if (opt.hour !== undefined) {
+        const c = hc != null ? hourChars[hc] : 'j';
+        skeleton += opt.hour === '2-digit' ? c + c : c;
+    }
+    skeleton += pick(opt.minute, { '2-digit': 'mm', numeric: 'm' });
+    skeleton += pick(opt.second, { '2-digit': 'ss', numeric: 's' });
+    if (opt.fractionalSecondDigits !== undefined) skeleton += 'S'.repeat(opt.fractionalSecondDigits);
+    skeleton += pick(opt.timeZoneName, { short: 'z', long: 'zzzz', shortOffset: 'O', longOffset: 'OOOO', shortGeneric: 'v', longGeneric: 'vvvv' });
+    let pattern = N.bestPattern(icuLocale, skeleton);
+    if (hc != null) pattern = replaceHourCycle(pattern, hc);
+    // With an hour, ICU gives AM and PM: show the day period that was asked for in their place.
+    if (opt.dayPeriod !== undefined) pattern = replaceAmPm(pattern, pick(opt.dayPeriod, { narrow: 'BBBBB', short: 'B', long: 'BBBB' }));
+    return pattern;
+}
+
+/// `zone` is the time zone of a Temporal.ZonedDateTime, for its toLocaleString: the options can have none then.
+function createDateTimeFormat(newTarget, locales, options, required, defaults, zone) {
     const dtf = ObjectCreate(protoFromCtor(newTarget, DateTimeFormat.prototype));
     const requested = canonicalizeLocaleList(locales);
     options = coerceOptions(options);
@@ -1063,8 +1126,10 @@ function createDateTimeFormat(newTarget, locales, options, required, defaults) {
     s.locale = r.locale;
     s.calendar = r.ca;
     s.numberingSystem = r.nu;
-    s.timeZone = resolveTimeZone(options.timeZone);
-    const opt = ObjectCreate(null);
+    const timeZone = options.timeZone;
+    if (zone !== undefined && timeZone !== undefined) throw new TypeError('the time zone is the one of the Temporal.ZonedDateTime');
+    s.timeZone = zone !== undefined ? zone : resolveTimeZone(timeZone);
+    let opt = ObjectCreate(null);
     let explicit = false;
     for (const field of dateFields) {
         let value;
@@ -1082,6 +1147,8 @@ function createDateTimeFormat(newTarget, locales, options, required, defaults) {
     let hc = r.hc;
     if (hour12 === true) hc = hourCycleOfLocale(icuLocale, true);
     else if (hour12 === false) hc = hourCycleOfLocale(icuLocale, false);
+    s.opt = opt;
+    s.hc = hc;
     let pattern;
     if (dateStyle !== undefined || timeStyle !== undefined) {
         if (explicit) throw new TypeError('dateStyle and timeStyle may not be used with other DateTimeFormat options');
@@ -1096,33 +1163,8 @@ function createDateTimeFormat(newTarget, locales, options, required, defaults) {
             pattern = replaceHourCycle(N.bestPattern(icuLocale, skeleton), hc);
         }
     } else {
-        let needDefaults = true;
-        if (required === 'date' || required === 'any')
-            for (const f of ['weekday', 'year', 'month', 'day']) if (opt[f] !== undefined) needDefaults = false;
-        if (required === 'time' || required === 'any')
-            for (const f of ['dayPeriod', 'hour', 'minute', 'second', 'fractionalSecondDigits']) if (opt[f] !== undefined) needDefaults = false;
-        if (needDefaults && (defaults === 'date' || defaults === 'all')) opt.year = opt.month = opt.day = 'numeric';
-        if (needDefaults && (defaults === 'time' || defaults === 'all')) opt.hour = opt.minute = opt.second = 'numeric';
-        let skeleton = '';
-        const pick = (v, map) => (v === undefined ? '' : map[v]);
-        skeleton += pick(opt.weekday, { narrow: 'EEEEE', short: 'EEE', long: 'EEEE' });
-        skeleton += pick(opt.era, { narrow: 'GGGGG', short: 'GGG', long: 'GGGG' });
-        skeleton += pick(opt.year, { '2-digit': 'yy', numeric: 'y' });
-        skeleton += pick(opt.month, { '2-digit': 'MM', numeric: 'M', narrow: 'MMMMM', short: 'MMM', long: 'MMMM' });
-        skeleton += pick(opt.day, { '2-digit': 'dd', numeric: 'd' });
-        skeleton += pick(opt.dayPeriod, { narrow: 'BBBBB', short: 'B', long: 'BBBB' });
-        if (opt.hour !== undefined) {
-            const c = hc != null ? hourChars[hc] : 'j';
-            skeleton += opt.hour === '2-digit' ? c + c : c;
-        }
-        skeleton += pick(opt.minute, { '2-digit': 'mm', numeric: 'm' });
-        skeleton += pick(opt.second, { '2-digit': 'ss', numeric: 's' });
-        if (opt.fractionalSecondDigits !== undefined) skeleton += 'S'.repeat(opt.fractionalSecondDigits);
-        skeleton += pick(opt.timeZoneName, { short: 'z', long: 'zzzz', shortOffset: 'O', longOffset: 'OOOO', shortGeneric: 'v', longGeneric: 'vvvv' });
-        pattern = N.bestPattern(icuLocale, skeleton);
-        if (hc != null) pattern = replaceHourCycle(pattern, hc);
-        // With an hour, ICU gives AM and PM: show the day period that was asked for in their place.
-        if (opt.dayPeriod !== undefined) pattern = replaceAmPm(pattern, pick(opt.dayPeriod, { narrow: 'BBBBB', short: 'B', long: 'BBBB' }));
+        opt = fieldOptions(opt, required, defaults, false);
+        pattern = fieldsPattern(icuLocale, opt, hc);
     }
     s.pattern = pattern;
     // What the pattern shows, for resolvedOptions.
@@ -1244,6 +1286,69 @@ function dateParts(text, fields, withSource) {
     return merged;
 }
 
+// ---- Temporal objects in a DateTimeFormat ----
+
+/// What temporal.js says of a Temporal object other than a Duration: { kind, calendar, zone, ms }. `ms` is the time
+/// value, and for a kind without a time zone it is the wall time as if in UTC. undefined for another value.
+function temporalDate(v) {
+    if (typeof v !== 'object' || v === null) return undefined;
+    const describe = N.temporal();
+    if (describe === undefined) return undefined;
+    const t = describe(v);
+    return t === undefined || t.kind === 'Duration' ? undefined : t;
+}
+
+// For each kind: `required` and `defaults` of fieldOptions, and the pattern letters of a date style and a time style
+// that the kind does not show.
+const timeLetters = 'ahHkKjJCmsSAbB', zoneLetters = 'zZOvVXx';
+const temporalKinds = {
+    PlainDate: ['date', 'date', timeLetters + zoneLetters],
+    PlainYearMonth: ['year-month', 'year-month', timeLetters + zoneLetters + 'dDFgEecwW'],
+    PlainMonthDay: ['month-day', 'month-day', timeLetters + zoneLetters + 'GyYuUrQqEecwW'],
+    PlainTime: ['time', 'time', zoneLetters + 'GyYuUrQqMLlwWdDFgEec'],
+    PlainDateTime: ['any', 'all', zoneLetters],
+    Instant: ['any', 'all', ''],
+};
+
+/// The pattern of a DateTimeFormat for a kind of Temporal object, or null when its options have no field of the kind.
+function temporalPattern(s, kind) {
+    const [required, defaults, hidden] = temporalKinds[kind];
+    if (s.dateStyle === undefined && s.timeStyle === undefined) {
+        const opt = fieldOptions(s.opt, required, defaults, kind !== 'Instant');
+        return opt === null ? null : fieldsPattern(s.icuLocale, opt, s.hc);
+    }
+    if (kind !== 'PlainDateTime' && kind !== 'Instant' && (kind === 'PlainTime' ? s.timeStyle : s.dateStyle) === undefined) return null;
+    let skeleton = '', cut = false;
+    for (const ch of N.skeleton(s.pattern)) {
+        if (hidden.includes(ch)) cut = true;
+        else skeleton += ch;
+    }
+    return cut ? N.bestPattern(s.icuLocale, skeleton) : s.pattern;
+}
+
+/// The pattern, the ICU zone and the ICU formatter of a DateTimeFormat for the Temporal object that t describes.
+function temporalFormat(s, t) {
+    const kind = t.kind;
+    if (kind === 'ZonedDateTime') throw new TypeError('Intl.DateTimeFormat does not format a Temporal.ZonedDateTime: use its toLocaleString()');
+    if (t.calendar !== undefined && t.calendar !== s.calendar && (t.calendar !== 'iso8601' || kind === 'PlainYearMonth' || kind === 'PlainMonthDay'))
+        throw new RangeError('the calendar of the Temporal.' + kind + ' (' + t.calendar + ') is not the calendar of the Intl.DateTimeFormat (' + s.calendar + ')');
+    if (s.temporal === undefined) s.temporal = ObjectCreate(null);
+    let f = s.temporal[kind];
+    if (f === undefined) {
+        const pattern = temporalPattern(s, kind);
+        const zone = kind === 'Instant' ? icuZone(s.timeZone) : 'UTC';
+        f = s.temporal[kind] = pattern === null ? null : { pattern, zone, handle: N.dtf(s.icuLocale, pattern, zone) };
+    }
+    if (f === null) throw new TypeError('the options of the Intl.DateTimeFormat have no field that a Temporal.' + kind + ' has');
+    return f;
+}
+
+/// The ICU formatter and the time value for the argument of format() and formatToParts().
+function dateArgument(s, date, what) {
+    const t = temporalDate(date);
+    return t === undefined ? [s.handle, dateValue(date, what)] : [temporalFormat(s, t).handle, t.ms];
+}
+
 function formatDate(s, x) {
     return plainSpaces(N.dtfFormat(s.handle, x, false));
 }
@@ -1257,11 +1362,21 @@ function plainSpaces(r) {
     return r;
 }
 
+/// [the ICU formatter, the time value of the start, what N.dtfRange gives] for the two arguments of a range.
 function rangeDates(s, startDate, endDate, what) {
     if (startDate === undefined || endDate === undefined) throw new TypeError('startDate or endDate is undefined');
-    const x = timeClip(Number(startDate)), y = timeClip(Number(endDate));
+    const t1 = temporalDate(startDate);
+    const x = t1 === undefined ? timeClip(Number(startDate)) : t1.ms;
+    const t2 = temporalDate(endDate);
+    const y = t2 === undefined ? timeClip(Number(endDate)) : t2.ms;
+    if (t1 !== undefined || t2 !== undefined) {
+        if (t1 === undefined || t2 === undefined || t1.kind !== t2.kind) throw new TypeError('the start and the end of the range are not of the same Temporal type');
+        const f = temporalFormat(s, t1);
+        temporalFormat(s, t2);
+        return [f.handle, x, plainSpaces(N.dtfRange(f.handle, s.icuLocale, N.skeleton(f.pattern), f.zone, x, y))];
+    }
     if (Number.isNaN(x) || Number.isNaN(y)) throw new RangeError('date value is not finite in DateTimeFormat ' + what + '()');
-    return plainSpaces(N.dtfRange(s.handle, s.icuLocale, N.skeleton(s.pattern), icuZone(s.timeZone), x, y));
+    return [s.handle, x, plainSpaces(N.dtfRange(s.handle, s.icuLocale, N.skeleton(s.pattern), icuZone(s.timeZone), x, y))];
 }
 
 methods(DateTimeFormat, {
@@ -1270,24 +1385,30 @@ methods(DateTimeFormat, {
 methods(DateTimeFormat.prototype, {
     get format() {
         const s = unwrapDateTimeFormat(this, 'format');
-        if (s.boundFormat === undefined) s.boundFormat = setFunctionName(date => formatDate(s, dateValue(date, 'format')), '');
+        if (s.boundFormat === undefined) {
+            s.boundFormat = setFunctionName(date => {
+                const [handle, x] = dateArgument(s, date, 'format');
+                return plainSpaces(N.dtfFormat(handle, x, false));
+            }, '');
+        }
         return s.boundFormat;
     },
     formatToParts(date) {
         const s = unwrapDateTimeFormat(this, 'formatToParts');
-        const [text, fields] = plainSpaces(N.dtfFormat(s.handle, dateValue(date, 'formatToParts'), true));
+        const [handle, x] = dateArgument(s, date, 'formatToParts');
+        const [text, fields] = plainSpaces(N.dtfFormat(handle, x, true));
         return dateParts(text, fields, false);
     },
     formatRange(startDate, endDate) {
         const s = slotsOf(dtfSlots, this, 'DateTimeFormat', 'formatRange');
-        const r = rangeDates(s, startDate, endDate, 'formatRange');
-        return r === undefined ? formatDate(s, timeClip(Number(startDate))) : r[0];
+        const [handle, x, r] = rangeDates(s, startDate, endDate, 'formatRange');
+        return r === undefined ? plainSpaces(N.dtfFormat(handle, x, false)) : r[0];
     },
     formatRangeToParts(startDate, endDate) {
         const s = slotsOf(dtfSlots, this, 'DateTimeFormat', 'formatRangeToParts');
-        const r = rangeDates(s, startDate, endDate, 'formatRangeToParts');
+        const [handle, x, r] = rangeDates(s, startDate, endDate, 'formatRangeToParts');
         if (r === undefined) {
-            const [text, fields] = plainSpaces(N.dtfFormat(s.handle, timeClip(Number(startDate)), true));
+            const [text, fields] = plainSpaces(N.dtfFormat(handle, x, true));
             return dateParts(text, fields, false).map(p => ({ type: p.type, value: p.value, source: 'shared' }));
         }
         return dateParts(r[0], r[1], true);
@@ -1874,6 +1995,10 @@ function isIntegralNumber(v) {
 function toDurationRecord(input) {
     if (typeof input === 'string') return parseDurationString(input);
     if (typeof input !== 'object' || input === null) throw new TypeError('First argument must be an object or a string');
+    // A Temporal.Duration gives its fields with no read of a property.
+    const describe = N.temporal();
+    const t = describe === undefined ? undefined : describe(input);
+    if (t !== undefined && t.kind === 'Duration') return t;
     const d = {};
     let any = false;
     for (const unit of ['days', 'hours', 'microseconds', 'milliseconds', 'minutes', 'months', 'nanoseconds', 'seconds', 'weeks', 'years']) {
@@ -2169,6 +2294,19 @@ const temporal = {
     hostZone: defaultTimeZone,
     calendarYear: N.calendarYear,
     calendarDay: N.calendarDay,
+    /// toLocaleString of a Temporal object.
+    toLocaleString(self, locales, options) {
+        const t = N.temporal()(self);
+        const kind = t.kind;
+        if (kind === 'Duration') return durationParts(dfSlots.get(new DurationFormat(locales, options)), t).map(p => p.value).join('');
+        const zoned = kind === 'ZonedDateTime';
+        const [required, defaults] = zoned ? ['any', 'zoned'] : kind === 'Instant' || kind === 'PlainDateTime' ? ['any', 'all'] : kind === 'PlainTime' ? ['time', 'time'] : ['date', 'date'];
+        const s = dtfSlots.get(createDateTimeFormat(DateTimeFormat, locales, options, required, defaults, zoned ? t.zone : undefined));
+        if (!zoned && kind !== 'Instant') return plainSpaces(N.dtfFormat(temporalFormat(s, t).handle, t.ms, false));
+        if (zoned && t.calendar !== 'iso8601' && t.calendar !== s.calendar)
+            throw new RangeError('the calendar of the Temporal.ZonedDateTime (' + t.calendar + ') is not the calendar of the locale (' + s.calendar + ')');
+        return formatDate(s, t.ms);
+    },
 };
 
 module.exports = { Intl, numberToLocaleString, dateToLocaleString, localeCompare, toLocaleCase, normalize, temporal };

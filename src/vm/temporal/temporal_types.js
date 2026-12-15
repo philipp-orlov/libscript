@@ -99,7 +99,7 @@ function needPartial(v) {
 function localeText(self, kind, locales, options, plain) {
     const s = need(self, kind);
     const I = icu();
-    return I === null || I.toLocaleString === undefined ? plain(s) : I.toLocaleString(self, locales, options);
+    return I === null ? plain(s) : I.toLocaleString(self, locales, options);
 }
 
 // ---- Duration ----
@@ -1551,4 +1551,19 @@ function dateToTemporalInstant(t) {
     return instantObject(BigInt(t) * 1000000n);
 }
 
-module.exports = { Temporal, dateToTemporalInstant };
+/// For Intl: what a Temporal object is, or undefined for another value. A Duration gives its slots. Each other kind
+/// gives { kind, calendar, zone, ms }: `ms` is the time value, and for a kind without a time zone it is the wall time
+/// as if in UTC.
+function describe(v) {
+    const s = slotsOf(v);
+    if (s === undefined || s.kind === 'Duration') return s;
+    const kind = s.kind;
+    const zoned = kind === 'ZonedDateTime';
+    let ns;
+    if (zoned || kind === 'Instant') ns = s.ns;
+    else if (kind === 'PlainTime') ns = BigInt(timeNs(s.time));
+    else ns = utcEpochNs({ date: s.date, time: kind === 'PlainDateTime' ? s.time : MIDNIGHT });
+    return { kind, calendar: s.calendar, zone: zoned ? s.zone : undefined, ms: Number(bigFloorDiv(ns, 1000000n)) };
+}
+
+module.exports = { Temporal, dateToTemporalInstant, describe };

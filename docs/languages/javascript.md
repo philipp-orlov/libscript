@@ -157,7 +157,10 @@ the engine, `src/vm/intl/intl.js`.
   system, as `Intl` does. On a system with no ICU, a named time zone gives a
   `RangeError` and the time zone of `Temporal.Now` is `UTC`.
 - `Temporal.Now` gives the time to the millisecond.
-- `toLocaleString` gives the ISO 8601 text.
+- `toLocaleString` formats with `Intl`. `Intl.DateTimeFormat` takes the
+  `Temporal` objects other than `ZonedDateTime` and `Duration`, and
+  `Intl.DurationFormat` takes a `Duration`. On a system with no ICU,
+  `toLocaleString` gives the ISO 8601 text.
 - The CMake option `SCRIPT_TEMPORAL=OFF` builds the engine without
   `Temporal`.
 

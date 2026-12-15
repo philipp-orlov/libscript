@@ -1682,6 +1682,14 @@ TEST(temporalOnTheIsoCalendar)
         CHECK_EQ(run("try { Temporal.PlainDate.from('2025-01-29[u-ca=chinese]'); } catch (e) { e.constructor.name }"), std::string("RangeError"));
         return;
     }
+    // Intl formats the Temporal objects: a kind without a time zone shows its wall time in every zone.
+    CHECK_EQ(run("const f = new Intl.DateTimeFormat('en', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Tokyo' }), day = new Temporal.PlainDate(2024, 12, 26);"
+                 "[f.format(day), f.format(new Temporal.PlainTime(1, 2)), f.format(new Temporal.Instant(0n)), f.formatRange(day, day.add({ days: 40 })),"
+                 " day.toLocaleString('de', { dateStyle: 'full' }), new Temporal.ZonedDateTime(0n, 'Europe/Vienna').toLocaleString('en'),"
+                 " new Temporal.Duration(1, 2, 0, 4, 5).toLocaleString('en'), new Intl.DurationFormat('en').format(new Temporal.Duration(0, 0, 0, 0, 5))].join('|')"),
+             std::string("December 26, 2024|1:02 AM|January 1, 1970 at 9:00 AM|December 26, 2024 \u2013 February 4, 2025|Donnerstag, 26. Dezember 2024|"
+                         "1/1/1970, 1:00:00 AM GMT+1|1 yr, 2 mths, 4 days, 5 hr|5 hr"));
+    CHECK_EQ(run("try { new Intl.DateTimeFormat('en').format(new Temporal.ZonedDateTime(0n, 'UTC')); } catch (e) { e.constructor.name }"), std::string("TypeError"));
     // So do the calendars that follow the moon.
     CHECK_EQ(run("[Temporal.PlainDate.from('2025-01-29[u-ca=chinese]').monthCode, Temporal.PlainDate.from('2024-03-11').withCalendar('islamic-umalqura').year].join()"), std::string("M01,1445"));
     CHECK_EQ(run("const z = Temporal.ZonedDateTime.from('2020-03-08T02:30[america/los_angeles]');"

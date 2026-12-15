@@ -38,6 +38,22 @@ std::string_view moduleText()
     return text;
 }
 
+/// temporal(): the function `describe` of temporal.js, or undefined when the program has not used Temporal yet. (No
+/// Temporal object is there then.)
+NATIVE(intlTemporal)
+{
+    UNUSED();
+#if SCRIPT_TEMPORAL
+    if (!vm.temporal.isUndefined()) {
+        Key k = vm.internKey(std::string_view("describe"));
+        const JSValue v = getProperty(vm, vm.temporal, k);
+        detail::decRef(k);
+        return v;
+    }
+#endif
+    return JSValue::undefined();
+}
+
 }  // namespace
 
 JSValue intlExports(VM& vm)
@@ -55,6 +71,7 @@ JSValue intlExports(VM& vm)
     } catch (const std::exception& e) {
         return vm.throwError(ErrorCode::InternalError, e.what());
     }
+    method(vm, asObject(natives.get()), "temporal", intlTemporal, 0);
     CodeBlock* code = lazyBuiltin(vm, moduleText(), std::make_shared<const String>(u"<intl>"), "intl", 2, 2, {});
     const Handle fn = Handle::adopt(toJSValue(vm.newFunction(vm.protos.function, code, nullptr, 0)));
     vm.releaseCode(code);

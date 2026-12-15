@@ -705,6 +705,8 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
     const bool indexKey = arrayIndexOf(key, &index);
     if (o->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(o), key)) [[unlikely]]
         slowArguments(vm, static_cast<JSArray*>(o));
+    if (argumentsKeyIsInherited(vm, o, key)) [[unlikely]]
+        ownArgumentsProps(vm, o);
     if (hasElems(o) && key == vm.atoms.length) {
         // ArraySetLength: the value is converted twice and must come out as the same Uint32; nothing else about `length` can change.
         // (The conversion comes first, and may itself change the array.)
@@ -716,11 +718,16 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
         const bool writable = !(o->h.flags & cellflags::kFrozen);
         if (desc.hasWritable && desc.writable && !writable)
             return reject();
+        bool refused = false;
         if (desc.hasValue && wanted != static_cast<JSArray*>(o)->length) {
             if (!writable)
                 return reject();
-            if (!setProperty(vm, toJSValue(o), vm.atoms.length, JSValue::boxNumber(double(wanted)), true))
-                return JSValue::exception();
+            // (An element that is not configurable stops a shorter length; `writable: false` still takes effect.)
+            if (!setProperty(vm, toJSValue(o), vm.atoms.length, JSValue::boxNumber(double(wanted)), false)) {
+                if (!vm.exception.isUndefined())
+                    return JSValue::exception();
+                refused = true;
+            }
         }
         if (desc.hasWritable && !desc.writable && !(o->h.flags & cellflags::kFrozen)) {
             // From here on only the long way touches the array (`kFrozen`), and it knows the elements are not frozen.
@@ -730,7 +737,7 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
             a->h.flags |= cellflags::kFrozen;
             a->packed = 0;
         }
-        return JSValue::undefined();
+        return refused ? reject() : JSValue::undefined();
     }
     // An element of a mapped arguments object (`Op::ArgMap`): a plain value keeps the mapping and goes to the parameter too;
     // anything else ends it, the parameter keeping the value given or the one it had.
@@ -951,6 +958,7 @@ NATIVE(objectFreeze)
         return v;
     }
     o->materialize(vm);
+    ownArgumentsProps(vm, o);
     if (hasElems(o))
         static_cast<JSArray*>(o)->vals();
     if (o->cls() == ObjClass::Arguments && static_cast<JSArray*>(o)->site)
@@ -5617,6 +5625,7 @@ JSValue VM::throwError(ErrorCode code, std::string_view message)
 
 void VM::installBuiltins()
 {
+    Handle throwTypeError;
     // The two prototypes everything else hangs from.
     JSObject* objectProto = newObject(static_cast<JSObject*>(nullptr), 7);
     setIntrinsic(&protos.object, objectProto);
@@ -5663,6 +5672,7 @@ void VM::installBuiltins()
             defineAccessor(*this, functionProto, key, toJSValue(restricted), toJSValue(restricted), attr::kConfigurable);
             detail::decRef(key);
         }
+        throwTypeError = keep;
     }
 
     JSFunction* objectCtorFn = constructor(*this, "Object", objectCtor, 1, objectProto);
@@ -5986,6 +5996,12 @@ void VM::installBuiltins()
     installDisposables(*this);
     installIteratorHelpers(*this);
     installAtomics(*this);
+    {
+        // %ThrowTypeError%: frozen, and the `callee` of the arguments object of a function that is not sloppy.
+        JSObject* thrower = asObject(throwTypeError.get());
+        bi::setIntegrity(*this, thrower, true);
+        defineAccessor(*this, protos.arguments, atoms.callee, toJSValue(thrower), toJSValue(thrower), 0);
+    }
 #if SCRIPT_INTL
     installIntl(*this);
 #endif
@@ -5995,7 +6011,23 @@ void VM::installBuiltins()
 namespace bi {
 JSValue defineOrdinary(VM& vm, JSObject* o, Key key, const PropDesc& desc, bool* rejected)
 {
-    return defineOrdinaryImpl(vm, o, key, desc, rejected);
+    std::uint32_t index;
+    if (o->cls() != ObjClass::Arguments || !arrayIndexOf(key, &index) || index > 30 || !(static_cast<JSArray*>(o)->site >> index & 1u))
+        return defineOrdinaryImpl(vm, o, key, desc, rejected);
+    // An element of an arguments object that maps a parameter. The mapping ends when the property becomes an accessor
+    // or read-only, and at no other change (the steps below end it at each change of an attribute: it is put back).
+    const JSValue r = defineOrdinaryImpl(vm, o, key, desc, rejected);
+    if (o->cls() != ObjClass::Arguments)
+        return r;
+    auto* a = static_cast<JSArray*>(o);
+    const bool ends = !r.isException() && (desc.isAccessor() || (desc.hasWritable && !desc.writable));
+    if (!(a->site >> index & 1u) && (!ends || desc.hasValue)) {
+        vm.forgetSavedArgument(a, index);
+        a->site |= 1u << index;
+    }
+    if (ends)
+        vm.unmapArgument(a, index);  // (the parameter keeps the value the property has now)
+    return r;
 }
 bool readPropertyDescriptor(VM& vm, JSObject* d, PropDesc* out)
 {

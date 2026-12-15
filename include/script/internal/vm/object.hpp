@@ -620,6 +620,17 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict = true);
 bool defineOwn(VM& vm, JSObject* object, Key key, JSValue value, std::uint8_t attrs);
 /// Move the element at `index` of an array to a property of its own (by name, behind a hole), so that its attributes can change.
 bool demoteIndexElement(VM& vm, JSArray* a, std::uint32_t index, Key key);
+/// An arguments object has `callee` (of a function that is not sloppy: the accessor that throws) and `Symbol.iterator`
+/// as its own properties. Until something asks about its own properties or changes one of the two, they are on a
+/// prototype of the engine's between the object and `Object.prototype` (`protos.arguments`). This makes them the
+/// object's own, and `Object.prototype` its prototype.
+void ownArgumentsProps(VM& vm, JSObject* o);
+/// Whether `o` is an arguments object that has those two on the engine's prototype still, and `key` is one of them.
+inline bool argumentsKeyIsInherited(VM& vm, const JSObject* o, Key key) noexcept
+{
+    return (o->cls() == ObjClass::Arguments) && (key == vm.atoms.callee || key == vm.atoms.symIterator) &&
+           o->proto(vm) == vm.protos.arguments;
+}
 /// The Uint32 that ArraySetLength makes of `value`: false with a RangeError (or what the conversion threw) pending.
 bool arrayLengthOf(VM& vm, JSValue value, std::uint32_t* out);
 /// An arguments object's `length` is an ordinary property, and an index at or past it does not move it: before either

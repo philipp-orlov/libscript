@@ -153,6 +153,7 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
     atoms.then = internKey("then");
     atoms.return_ = internKey("return");
     atoms.join = internKey("join");
+    atoms.callee = internKey("callee");
     atoms.flags = internKey("flags");
     atoms.exec = internKey("exec");
     atoms.add = internKey("add");

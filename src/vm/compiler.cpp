@@ -5684,6 +5684,11 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
         block->flags |= CodeBlock::kNeedsArgs;
         if (restOnly)
             block->flags |= CodeBlock::kRestOnly;
+        bool simple = !hasRest && !arrow && !fn_->strict && fixed == n.list.size();
+        for (std::size_t i = 0; simple && i < fixed; ++i)
+            simple = n.list[i]->kind == NK::Identifier;
+        if (simple)
+            block->flags |= CodeBlock::kArgsCallee;
         fn_->scopes.reserve(0);
     }
 

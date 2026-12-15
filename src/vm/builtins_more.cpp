@@ -25,6 +25,8 @@ bool ownKeys(VM& vm, JSObject* o, bool strings, bool symbols, bool onlyEnumerabl
     if (proxyOf(o))
         return objOwnKeysFiltered(vm, o, strings, symbols, onlyEnumerable, out);
     o->materialize(vm);
+    if (o->cls() == ObjClass::Arguments)
+        ownArgumentsProps(vm, o);
     Vec<std::pair<std::uint32_t, Key>> indexed;
     Vec<Key> named, syms;
     if (strings && o->cls() == ObjClass::TypedArray)
@@ -111,6 +113,8 @@ struct OwnDesc
 bool ownDescriptor(VM& vm, JSObject* o, Key key, OwnDesc& out)
 {
     o->materialize(vm);
+    if (argumentsKeyIsInherited(vm, o, key))
+        ownArgumentsProps(vm, o);
     const bool frozen = (o->h.flags & cellflags::kFrozen) != 0;
     if (o->cls() == ObjClass::TypedArray) {
         auto* t = static_cast<JSTypedArray*>(o);

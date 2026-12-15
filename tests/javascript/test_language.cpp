@@ -5861,3 +5861,28 @@ TEST(aLoopHeadNameIsNotReadableInItsCollection)
     CHECK_THROWS(run("function f() { let x = 1; for (const x in { [x]: 1 }) {} } f();"), script::ErrorCode::ReferenceError);
     CHECK_EQ(run("var s = 0; let x = [1, 2]; for (let y of x) s += y; for (const [a, b] of new Map([[3, 4]])) s += a + b; s"), std::string("10"));
 }
+
+TEST(argumentsCalleeIteratorAndMappedAttributes)
+{
+    // `callee` and `Symbol.iterator` are own properties; the prototype is `Object.prototype`.
+    CHECK_EQ(run("function f(a) { return arguments; } const x = f(1);"
+                 "[x.callee === f, Object.getOwnPropertyNames(x).join('+'), Object.getPrototypeOf(x) === Object.prototype,"
+                 " x.hasOwnProperty(Symbol.iterator), [...x].length, delete x.callee, x.callee, delete x[Symbol.iterator], Symbol.iterator in x].join()"),
+             std::string("true,0+length+callee,true,true,1,true,,true,false"));
+    // A function that is not sloppy: `callee` is the accessor that throws, %ThrowTypeError%, which is frozen.
+    CHECK_EQ(run("function g() { 'use strict'; return arguments; } const d = Object.getOwnPropertyDescriptor(g(), 'callee');"
+                 "let threw = false; try { g().callee; } catch (e) { threw = e instanceof TypeError; }"
+                 "[d.get === d.set, d.configurable, Object.isFrozen(d.get), d.get === Object.getOwnPropertyDescriptor(Function.prototype, 'caller').get,"
+                 " threw, 'callee' in (function (a = 1) { return arguments; })()].join()"),
+             std::string("true,false,true,true,true,true"));
+    // An element that maps a parameter keeps the mapping when it becomes non-configurable, and loses it when it becomes read-only.
+    CHECK_EQ(run("(function (a) { const r = []; Object.defineProperty(arguments, '0', { configurable: false }); a = 2; r.push(arguments[0]);"
+                 " arguments[0] = 3; r.push(a); Object.defineProperty(arguments, '0', { writable: false }); a = 4; r.push(a, arguments[0]);"
+                 " return r.join(); })(1)"),
+             std::string("2,3,4,3"));
+    // A shorter length stops at an element that is not configurable.
+    CHECK_EQ(run("const a = [0, 1, 2]; Object.defineProperty(a, '1', { configurable: false }); a.length = 0; let threw = false;"
+                 "try { Object.defineProperty(a, 'length', { value: 0, writable: false }); } catch (e) { threw = e instanceof TypeError; }"
+                 "[a.length, threw, Object.getOwnPropertyDescriptor(a, 'length').writable].join()"),
+             std::string("2,true,false"));
+}

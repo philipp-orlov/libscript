@@ -292,6 +292,8 @@ struct CodeHead
         /// Part of the engine, written in JavaScript (the loop of an array method that calls back): a stack shows no
         /// frame for it, and the optimizing tiers take no one callee for its calls.
         kBuiltin = 262144,
+        /// A sloppy function with simple parameters that has an arguments object: the object's `callee` is the function.
+        kArgsCallee = 524288,
     };
 
     std::uint32_t refs = 1;

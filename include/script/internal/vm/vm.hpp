@@ -97,6 +97,7 @@ struct Atoms
     Key then = nullptr;
     Key return_ = nullptr;
     Key join = nullptr;
+    Key callee = nullptr;
     Key flags = nullptr;
     Key exec = nullptr;
     Key add = nullptr;
@@ -1191,6 +1192,7 @@ struct VM : EngineRuntime
     static constexpr std::size_t kNumberTexts = 32;
     std::vector<NumberText> numberTexts = std::vector<NumberText>(kNumberTexts);
     std::uint32_t arrayRootShape = 0;
+    std::uint32_t argumentsCalleeShape = 0;  ///< of one with `callee` and nothing else (a sloppy function's)
     std::uint32_t argumentsRootShape = 0;  ///< of an arguments object with no property of its own (0: not known yet)
     /// The last shape `JSObject::takeAllFrom` made in another tree: the ids of the source's shape, of the empty one and
     /// of the result. Looked at again before it is used.

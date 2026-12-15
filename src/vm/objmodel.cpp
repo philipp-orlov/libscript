@@ -616,6 +616,8 @@ int objGetPrototypeOf(VM& vm, JSObject* o, Handle* out)
     if (proxyOf(o))
         return proxyGetPrototypeOf(vm, o, out);
     JSObject* p = o->proto(vm);
+    if (p && p == vm.protos.arguments)
+        p = p->proto(vm);  // (the engine's own, between an arguments object and `Object.prototype`)
     *out = p ? Handle::retained(toJSValue(p)) : Handle::adopt(JSValue::null());
     return 1;
 }
@@ -625,6 +627,7 @@ int objSetPrototypeOf(VM& vm, JSObject* o, JSValue proto)
     if (proxyOf(o))
         return proxySetPrototypeOf(vm, o, proto);
     JSObject* next = isObject(proto) ? asObject(proto) : nullptr;
+    ownArgumentsProps(vm, o);
     if (o->proto(vm) == next)
         return 1;
     if (o->h.flags & cellflags::kNotExtensible)

@@ -1534,7 +1534,7 @@ bool unwrapCall(VM& vm, const JSValue* R, std::uint32_t* base, std::uint32_t* ar
 
 /// The call's arguments, copied into an array for `arguments` and rest parameters.
 /// What `kNeedsArgs` puts in the register after the parameters: the arguments object, or (`kRestOnly`) the rest parameter's array.
-JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc);
+JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc, JSValue callee);
 JSArray* newArgumentsRoom(VM& vm, std::uint32_t room)
 {
     JSArray* all = vm.newArray(vm.protos.arguments, 0, room);
@@ -1550,10 +1550,20 @@ JSArray* captureArguments(VM& vm, const JSValue* args, std::uint32_t argc)
     return all;
 }
 
-JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc)
+JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc, JSValue callee)
 {
-    if (!(c->flags & CodeBlock::kRestOnly))
-        return captureArguments(vm, args, argc);
+    if (!(c->flags & CodeBlock::kRestOnly)) {
+        JSArray* all = captureArguments(vm, args, argc);
+        if ((c->flags & CodeBlock::kArgsCallee) && isFunction(callee)) {
+            // (A function that is not sloppy, or has other than plain parameters, finds the accessor that throws on
+            // the prototype the engine gives every arguments object.)
+            retain(callee);
+            all->putOwn(vm, vm.atoms.callee, callee, attr::kWritable | attr::kConfigurable);
+            if (!vm.argumentsCalleeShape)
+                vm.argumentsCalleeShape = all->h.shape;
+        }
+        return all;
+    }
     const std::uint32_t n = argc > c->nparams ? argc - c->nparams : 0;
     JSArray* rest = vm.newArray(vm.protos.array, 0, n);
     rest->fillFresh(args + c->nparams, n);
@@ -1591,6 +1601,22 @@ void argMap(JSValue args, std::uint32_t n) noexcept
     a->site = n ? (1u << n) - 1 : 0;
 }
 
+/// A mapped element that has attributes of its own is a hole, and a data property under the index as a name holds the
+/// value (`demoteIndexElement`): that property's slot, or null.
+JSValue* mappedNamedSlot(VM& vm, JSArray* a, std::uint32_t index) noexcept
+{
+    try {
+        Key key = toPropertyKey(vm, JSValue::int32(std::int32_t(index)));
+        std::uint8_t attrs = 0;
+        JSValue* slot = key ? a->findOwn(vm, key, &attrs) : nullptr;
+        if (key)
+            detail::decRef(key);
+        return slot && !(attrs & attr::kAccessor) ? slot : nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 /// What `Op::ArgLoad` does: parameter `index`, whose own value is `own`, read through the arguments object `args`.
 JSValue argLoad(VM& vm, JSValue args, std::uint32_t index, JSValue own) noexcept
 {
@@ -1602,6 +1628,8 @@ JSValue argLoad(VM& vm, JSValue args, std::uint32_t index, JSValue own) noexcept
         const JSValue v = a->at(index);
         if (!v.isHole())
             return v;
+        if (const JSValue* slot = mappedNamedSlot(vm, a, index))
+            return *slot;
         a->site &= ~(1u << index);  // gone by a way that kept nothing (`shift`, `splice`): the parameter's own value
         return own;
     }
@@ -1621,6 +1649,13 @@ void argStore(VM& vm, JSValue args, std::uint32_t index, JSValue value)
         if (index < a->length && !a->holeAt(index)) {
             retain(value);
             a->setAt(vm, index, value);
+            return;
+        }
+        if (JSValue* slot = index < a->length ? mappedNamedSlot(vm, a, index) : nullptr) {
+            const JSValue old = *slot;
+            retain(value);
+            *slot = value;
+            release(old);
             return;
         }
         a->site &= ~(1u << index);
@@ -4150,7 +4185,7 @@ do_call: {
             setReg<Def>(vm, newR[0], toObject(vm, newR[0]));  // a primitive `this`: an object of it
     }
     const std::uint32_t keep = 1 + (argc < c->nparams ? argc : c->nparams);
-    JSArray* argsArray = (c->flags & CodeBlock::kNeedsArgs) ? captureArgumentsFor(vm, c, newR + 1, argc) : nullptr;
+    JSArray* argsArray = (c->flags & CodeBlock::kNeedsArgs) ? captureArgumentsFor(vm, c, newR + 1, argc, toJSValue(f)) : nullptr;
     // Past what is initialised the registers are fresh; below it, what this frame sits on top of may be the caller's dead
     // temporaries or arguments the callee has no parameter for, which let go of their values now.
     if (newR + c->nregs + 1 > vm.stackInit) [[unlikely]]
@@ -6035,7 +6070,10 @@ void jitUnwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc)
 
 JSArray* jitCaptureArguments(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc)
 {
-    return captureArgumentsFor(vm, c, args, argc);
+    // The callee is in the register under `this`, as the call left it.
+    const JSValue callee = args[-2];
+    const bool own = isFunction(callee) && static_cast<JSFunction*>(asObject(callee))->code == c;
+    return captureArgumentsFor(vm, c, args, argc, own ? callee : JSValue::undefined());
 }
 
 int jitInstanceOf(VM& vm, std::uint32_t index)
@@ -6532,7 +6570,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
     JSArray* argsArray = nullptr;
     if (c->flags & CodeBlock::kNeedsArgs) {
         stackTop = R + 1 + argc;  // what is above the top is nobody's
-        argsArray = captureArgumentsFor(*this, c, R + 1, argc);
+        argsArray = captureArgumentsFor(*this, c, R + 1, argc, toJSValue(f));
         stackTop = R;
     }
     // The callee's registers above its parameters start undefined. What can be there instead: an argument past the
@@ -6618,7 +6656,7 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
             else if (r <= c->nparams)
                 v = r <= argc ? args[r - 1] : v;
             else if (r == 1u + c->nparams && (c->flags & CodeBlock::kNeedsArgs))
-                v = toJSValue(captureArgumentsFor(*this, c, args, argc));
+                v = toJSValue(captureArgumentsFor(*this, c, args, argc, toJSValue(f)));
             if (r <= c->nparams)
                 retain(v);
             g->regs()[k] = v;
@@ -6646,7 +6684,7 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
         g->regs()[1 + i] = args[i];
     }
     if (c->flags & CodeBlock::kNeedsArgs)
-        g->regs()[1 + c->nparams] = toJSValue(captureArgumentsFor(*this, c, args, argc));
+        g->regs()[1 + c->nparams] = toJSValue(captureArgumentsFor(*this, c, args, argc, toJSValue(f)));
     // The parameters (their defaults may throw) and the declarations run now.
     g->prologue = true;
     JSValue ignored;
@@ -6690,7 +6728,7 @@ JSValue VM::startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, st
     Handle boxed;
     if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow)) && !isObject(self))
         self = sloppyThis(*this, self, boxed);
-    JSArray* argsArray = (c->flags & CodeBlock::kNeedsArgs) ? captureArgumentsFor(*this, c, args, argc) : nullptr;
+    JSArray* argsArray = (c->flags & CodeBlock::kNeedsArgs) ? captureArgumentsFor(*this, c, args, argc, toJSValue(f)) : nullptr;
     const std::uint32_t n = argc < c->nparams ? argc : c->nparams;
     for (std::uint32_t i = 0; i < c->nregs; ++i)
         copyReg(*this, R[i], i == 0 ? self : i <= n ? args[i - 1] : JSValue::undefined());
@@ -6919,9 +6957,13 @@ void VM::unmapArgument(JSArray* a, std::uint32_t index) noexcept
     if (index > 30 || !(a->site >> index & 1u))
         return;
     a->site &= ~(1u << index);
-    const JSValue v = a->at(index);
-    if (v.isHole())
-        return;
+    JSValue v = a->at(index);
+    if (v.isHole()) {
+        const JSValue* slot = mappedNamedSlot(*this, a, index);
+        if (!slot)
+            return;
+        v = *slot;
+    }
     forgetSavedArgument(a, index);
     try {
         savedArgs_.push_back(SavedArg{a, index, v});

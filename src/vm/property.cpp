@@ -396,6 +396,27 @@ bool setArrayLength(VM& vm, JSArray* a, JSValue value, bool strict)
     if (wanted > a->length && (wanted - a->length) > (1u << 26)) {
         throw Error(ErrorCode::OutOfMemory, "arrays are dense; this length is too large");
     }
+    if (wanted < a->length && a->cls() == ObjClass::Array && a->propertyCount(vm) > 0) {
+        // Elements with attributes of their own are properties by name: the ones past the new end go, down to the
+        // last that is not configurable, which stays and is where the array then ends.
+        Vec<std::pair<std::uint32_t, Key>> past;
+        std::uint32_t end = wanted;
+        a->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue) {
+            std::uint32_t index;
+            if (!arrayIndexOf(k, &index) || index < wanted)
+                return;
+            past.push_back({index, k});
+            if (!(attrs & attr::kConfigurable) && index + 1 > end)
+                end = index + 1;
+        });
+        for (const auto& e : past)
+            if (e.first >= end)
+                a->deleteOwn(vm, e.second);
+        a->resize(vm, end);
+        if (end != wanted)
+            return refuse(vm, strict, "Cannot delete an element that is not configurable");
+        return true;
+    }
     a->resize(vm, wanted);
     return true;
 }
@@ -445,6 +466,8 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
     }
     if (receiver->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(receiver), key)) [[unlikely]]
         slowArguments(vm, static_cast<JSArray*>(receiver));
+    if (argumentsKeyIsInherited(vm, receiver, key)) [[unlikely]]
+        ownArgumentsProps(vm, receiver);
     if (hasElems(receiver)) {
         auto* a = static_cast<JSArray*>(receiver);
         std::uint32_t index;
@@ -547,6 +570,8 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict)
     }
     if (o->cls() == ObjClass::Arguments && key == vm.atoms.length) [[unlikely]]
         slowArguments(vm, static_cast<JSArray*>(o));
+    if (argumentsKeyIsInherited(vm, o, key)) [[unlikely]]
+        ownArgumentsProps(vm, o);
     if (hasElems(o)) {
         auto* a = static_cast<JSArray*>(o);
         std::uint32_t index;
@@ -565,6 +590,12 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict)
                 return true;
             }
         }
+    }
+    if (std::uint32_t index; o->cls() == ObjClass::Arguments && static_cast<JSArray*>(o)->site && arrayIndexOf(key, &index)) {
+        // A mapped element with attributes of its own, kept by name: the parameter keeps the value when the delete works.
+        std::uint8_t attrs = 0;
+        if (o->findOwn(vm, key, &attrs) && (attrs & attr::kConfigurable))
+            vm.unmapArgument(static_cast<JSArray*>(o), index);
     }
     if (o->deleteOwn(vm, key))
         return true;
@@ -602,6 +633,27 @@ bool makeIndexHole(VM& vm, JSArray* a, std::uint32_t index, Key key)
 
 }  // namespace
 
+void ownArgumentsProps(VM& vm, JSObject* o)
+{
+    JSObject* shared = vm.protos.arguments;
+    if (!shared || o->proto(vm) != shared)
+        return;
+    for (Key key : {vm.atoms.callee, vm.atoms.symIterator}) {
+        std::uint8_t attrs = 0;
+        JSValue* slot = shared->findOwn(vm, key, &attrs);
+        if (!slot || o->findOwn(vm, key))
+            continue;
+        if (attrs & attr::kAccessor) {
+            auto* gs = reinterpret_cast<GetterSetter*>(slot->asCell());
+            defineAccessor(vm, o, key, gs->getter, gs->setter, std::uint8_t(attrs & ~attr::kAccessor));
+        } else {
+            retain(*slot);
+            o->putOwn(vm, key, *slot, attrs);
+        }
+    }
+    o->setProto(vm, shared->proto(vm));
+}
+
 bool argumentsWriteGoesSlow(VM& vm, const JSArray* a, Key key) noexcept
 {
     std::uint32_t index;
@@ -631,6 +683,7 @@ bool slowArguments(VM& vm, JSArray* a)
         detail::decRef(key);
     }
     a->putOwn(vm, vm.atoms.length, number(n), attr::kWritable | attr::kConfigurable);
+    ownArgumentsProps(vm, a);
     if (a->ownsElems())
         a->freeStore(vm);
     a->store = a->small;
@@ -667,6 +720,8 @@ bool defineOwn(VM& vm, JSObject* object, Key key, JSValue value, std::uint8_t at
     }
     if (object->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(object), key)) [[unlikely]]
         slowArguments(vm, static_cast<JSArray*>(object));
+    if (argumentsKeyIsInherited(vm, object, key)) [[unlikely]]
+        ownArgumentsProps(vm, object);
     if (hasElems(object)) {
         auto* a = static_cast<JSArray*>(object);
         std::uint32_t index;

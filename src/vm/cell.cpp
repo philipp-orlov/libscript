@@ -1750,7 +1750,7 @@ void VM::releaseRoots() noexcept
                    &atoms.symHasInstance, &atoms.symSpecies, &atoms.lastIndex, &atoms.index, &atoms.input,
                    &atoms.groups, &atoms.indices, &atoms.symMatch, &atoms.symMatchAll, &atoms.symReplace, &atoms.symSearch,
                    &atoms.symSplit, &atoms.symIsConcatSpreadable, &atoms.symUnscopables, &atoms.symDispose, &atoms.symAsyncDispose, &atoms.errorStack, &atoms.then, &atoms.return_,
-                   &atoms.join, &atoms.flags, &atoms.exec, &atoms.add, &atoms.set, &atoms.get, &atoms.enumerable,
+                   &atoms.join, &atoms.callee, &atoms.flags, &atoms.exec, &atoms.add, &atoms.set, &atoms.get, &atoms.enumerable,
                    &atoms.configurable, &atoms.writable, &atoms.undefined_, &atoms.null_, &atoms.true_,
                    &atoms.false_}) {
         if (*k)

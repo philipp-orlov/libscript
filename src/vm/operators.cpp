@@ -555,7 +555,7 @@ bool argsListIs(VM& vm, JSValue v, std::uint32_t want)
         // An arguments object for `apply`, which reads its length and elements as an array's.
         if (!vm.argumentsRootShape)
             vm.argumentsRootShape = vm.rootShapeFor(vm.protos.arguments, 0)->id;
-        return o->h.shape == vm.argumentsRootShape && static_cast<JSArray*>(o)->length == want;
+        return (o->h.shape == vm.argumentsRootShape || o->h.shape == vm.argumentsCalleeShape) && static_cast<JSArray*>(o)->length == want;
     }
     if (o->cls() != ObjClass::Array || o->h.shape != vm.arrayRootShape ||
         static_cast<JSArray*>(o)->length != (want & 0x7FFFu))

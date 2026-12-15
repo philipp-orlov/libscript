@@ -66,7 +66,7 @@ through `Symbol.iterator`, and any object that implements it participates.
 | `JSON` | `parse` `stringify(value, replacer, space)`, honouring `toJSON` |
 | `Map`, `Set` | `size` `get` `set` `add` `has` `delete` `clear` `forEach` `keys` `values` `entries` `[Symbol.iterator]`, with SameValueZero keys; `Set.prototype` `union` `intersection` `difference` `symmetricDifference` `isSubsetOf` `isSupersetOf` `isDisjointFrom` |
 | `Symbol` | `Symbol(description)` `Symbol.for` `Symbol.keyFor`, `iterator` `asyncIterator` `toPrimitive` `toStringTag` `hasInstance` `dispose` `asyncDispose`, `description`, `toString` |
-| `Promise` | `resolve` `reject` `all` `allSettled` `any` `race` `withResolvers` `try`, for subclasses too; prototype: `then` `catch` `finally` |
+| `Promise` | `resolve` `reject` `all` `allSettled` `any` `race` `allKeyed` `allSettledKeyed` `withResolvers` `try`, for subclasses too; prototype: `then` `catch` `finally` |
 | `Error` | `Error` `TypeError` `RangeError` `SyntaxError` `ReferenceError` `EvalError` `URIError` `InternalError` `AggregateError` `SuppressedError`, each with `name`, `message` and `stack`; `Error.isError` `Error.captureStackTrace` |
 | `DisposableStack` `AsyncDisposableStack` | `use` `adopt` `defer` `move` `disposed`, `dispose` and `[Symbol.dispose]`, `disposeAsync` and `[Symbol.asyncDispose]`; `Iterator.prototype[Symbol.dispose]` and the async iterators' `[Symbol.asyncDispose]` |
 | `Date` | `now` `parse` `UTC`; prototype: every `get`/`set` method, local and UTC, `getTimezoneOffset` `getYear` `setYear` `toString` `toDateString` `toTimeString` `toUTCString` `toGMTString` `toISOString` `toJSON` `toLocaleString` `toLocaleDateString` `toLocaleTimeString` (en-US) `valueOf` `[Symbol.toPrimitive]` |

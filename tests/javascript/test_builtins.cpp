@@ -1500,3 +1500,16 @@ TEST(iteratorChunksWindowsZipIncludesAndJoin)
              std::string("4"));
 #undef G
 }
+
+TEST(promiseAllKeyed)
+{
+    js::Context ctx;
+    ctx.eval("var out = [];"
+             "Promise.allKeyed({ a: 1, b: Promise.resolve(2) }).then((v) => out.push(JSON.stringify(v) + Object.getPrototypeOf(v)));"
+             "Promise.allSettledKeyed({ a: 1, b: Promise.reject(2) }).then((v) => out.push(JSON.stringify(v)));"
+             "Promise.allKeyed({ a: Promise.reject(7) }).catch((e) => out.push('rejected ' + e));"
+             "Promise.allKeyed(5).catch((e) => out.push(e.constructor.name));");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("out.sort().join(' ')").toString(),
+             std::string("TypeError rejected 7 {\"a\":1,\"b\":2}null {\"a\":{\"status\":\"fulfilled\",\"value\":1},\"b\":{\"status\":\"rejected\",\"reason\":2}}"));
+}

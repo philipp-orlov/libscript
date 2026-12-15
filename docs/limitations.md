@@ -196,7 +196,7 @@ machine: the vm core ([vm-core.md](vm-core.md) has its own list).
 |---|---|---|
 | **A module loader** | Module resolution is a host policy question, not an engine one. The engine compiles a module (`Context::compileModule`); the host finds the files and links them. | Link the modules in the host, as `tools/script_tool.cpp` does for the `libscript` tool (`--module`, `.mjs`). `examples/javascript/plugin.cpp` shows a registration-based host. |
 | **`Temporal`, `Intl`, locale-aware formatting** | Would pull in time zone and locale databases. | `toLocaleString` falls back to the plain form, and `localeCompare` compares code units. |
-| **`Promise.allKeyed`, immutable `ArrayBuffer` and similar proposals not yet in the language** | Not yet. | -- |
+| **Immutable `ArrayBuffer`, `JSON.rawJSON` and similar proposals not yet in the language** | Not yet. | -- |
 | **Decorators, proper tail calls** | Not yet. | -- |
 | **Timers, file system, network, `process`** | Not the engine's job. | Expose exactly the host capabilities you intend to grant. The `libscript` tool has the few a JavaScript shell does: `print`, `read`, `load`, `setTimeout`. |
 | **Realms** (a fresh global object with its own built-ins) | One global per context. | One context per realm. |

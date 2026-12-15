@@ -1528,7 +1528,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
         setRegister(vm, newR[1 + c->nparams], toJSValue(argsArray));
     }
     *vm.frameTop++ =
-        Frame{c, runs, nullptr, newR, std::uint16_t(ins->a), 0, argc, construct, true,
+        Frame{c, runs, nullptr, newR, std::uint16_t(ins->a), 0, argc, construct, true, 0,
               isNew ? callee : isSuper ? fr->newTarget : JSValue::undefined()};
     // `new` runs the baseline code: optimized code is made for calls only.
     return {reinterpret_cast<std::uint64_t>(vm.frameTop - 1),

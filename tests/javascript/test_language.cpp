@@ -6167,6 +6167,26 @@ TEST(completionOfFinallyOptionalEvalAndTargetsInWith)
              std::string("has:src,has:key,key,has:t,get,has:dflt"));
 }
 
+TEST(aTailCallOfStrictCodeDoesNotGrowTheStack)
+{
+    // The call is what the function returns: directly, or as the last operand of ?:, &&, ||, ?? and the comma, also in a
+    // catch block.
+    CHECK_EQ(run("'use strict';"
+                 "function sum(n, acc) { if (n === 0) return acc; return sum(n - 1, acc + n); }"
+                 "function even(n) { return n === 0 ? true : odd(n - 1); } function odd(n) { return n === 0 ? false : even(n - 1); }"
+                 "var o = { m(n) { return n ? this.m(n - 1) : this === o; } };"
+                 "function h(n) { function getH() { return h; } try { throw 1; } catch (e) { return n && (0, getH()(n - 1)); } }"
+                 "[sum(300000, 0), even(300001), o.m(200000), h(100000)].join()"),
+             std::string("45000150000,false,true,0"));
+    // No tail call: sloppy code, a call in a try block, a call whose result is used.
+    CHECK_EQ(run("function sloppy(n) { return n ? sloppy(n - 1) : 1; }"
+                 "function guarded(n) { 'use strict'; try { return n ? guarded(n - 1) : 0; } finally { } }"
+                 "function used(n) { 'use strict'; return n ? used(n - 1) + 1 : 0; }"
+                 "var r = []; for (const f of [sloppy, guarded]) try { f(3000000); r.push('no'); } catch (e) { r.push(e.name); }"
+                 "r.push(used(500)); r.join()"),
+             std::string("RangeError,RangeError,500"));
+}
+
 TEST(argumentsCalleeIteratorAndMappedAttributes)
 {
     // `callee` and `Symbol.iterator` are own properties; the prototype is `Object.prototype`.

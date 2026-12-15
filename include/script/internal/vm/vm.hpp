@@ -183,6 +183,7 @@ struct Frame
     std::uint32_t argc;
     bool construct;             ///< `new`: a result that is not an object is replaced by `this`
     bool entry;                 ///< entered from C++: leaving it returns from `run`
+    std::uint16_t tail;         ///< the tail calls that the interpreter made in this place, one after the other
     JSValue newTarget;          ///< the constructor `new` was applied to; undefined in a call (not counted: it is a callee)
     JSValue gen = JSValue::undefined();  ///< the generator this frame runs, if it does (not counted: the resumer holds it)
 };

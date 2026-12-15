@@ -160,6 +160,15 @@ inline void clearRegs(JSValue* R, std::uint32_t from, std::uint32_t to) noexcept
         clearReg<Def>(R[i]);
 }
 
+/// Whether a handler of `code` covers instruction `at`.
+inline bool handlerAround(const CodeBlock* code, std::uint32_t at) noexcept
+{
+    for (const Handler& h : code->handlers)
+        if (h.start <= at && at < h.end)
+            return true;
+    return false;
+}
+
 /// The count a register of the mode holds: none in a deferred frame.
 inline void retainReg(VM& vm, JSValue v) noexcept
 {
@@ -2334,6 +2343,7 @@ Frame* fr = vm.frameTop - 1;
     const Ins* pc;
     const Ins* ins;
     std::uint32_t callBase = 0, callArgc = 0;
+    std::uint16_t tailCarry = 0;  // Frame::tail of the frame that a tail call makes next
     int callMode = 0;  // 0 call, 1 new, 2 super(...)
 
 #define LOAD_FRAME()                    \
@@ -4401,6 +4411,38 @@ do_call: {
             compileTier1(vm, c);
         c = d;
     }
+    // A call of strict code whose result the function returns at once, with no handler around it (a tail call): the
+    // function leaves first, and its caller makes the call in its place, so that a chain of such calls does not grow
+    // the stack. The callee and its arguments move down to where the function and its arguments were. Compiled code
+    // makes no tail calls: a function that a long chain of them reaches (`Frame::tail`) stays in the interpreter.
+    if constexpr (!Step) {
+        if (callMode == 0 && pc->opcode() == Op::Ret && pc->a == ins->a && ins->opcode() == Op::Call &&
+            (code->flags & (CodeBlock::kStrict | CodeBlock::kGenerator | CodeBlock::kAsync)) == CodeBlock::kStrict && !handlerAround(code, std::uint32_t(ins - codeStart)) &&
+            !fr->entry && !fr->construct && fr->borrow == 0 && fr > vm.frameBase && !c->tier1) {
+            const Frame* up = fr - 1;
+            if (up->pc && up->pc[-1].opcode() == Op::Call && up->pc[-1].a == fr->retDst && R > up->R) {
+                tailCarry = std::uint16_t(fr->tail < 0xFFFF ? fr->tail + 1 : fr->tail);
+                if (tailCarry >= 16)
+                    c->tier1Failed = true;
+                for (std::uint32_t i = 0; i <= argc; ++i) {
+                    clearReg<Def>(R[i]);
+                    R[i] = R[base + 1 + i];
+                    R[base + 1 + i] = JSValue::undefined();
+                }
+                if (argc + 1 < code->nregs)
+                    clearRegs<Def>(R, argc + 1, code->nregs);
+                copyReg<Def>(R[-1], callee);  // (the last use of this function: its code may go with it)
+                callBase = std::uint32_t(R - up->R) - 1;
+                callArgc = argc;
+                --vm.frameTop;
+                fr = vm.frameTop - 1;
+                LOAD_FRAME();
+                ins = pc - 1;
+                vm.stackTop = R + code->nregs;
+                goto do_call;
+            }
+        }
+    }
     JSValue* newR = R + base + 1;    if (c->prof.empty()) [[unlikely]]
         c->prof.assign(c->code.size() + c->nparams + 2, 0);
     if (!c->tier1) {
@@ -4447,8 +4489,9 @@ do_call: {
             vm.fillStack(newR + 2 + c->nparams);
         setReg<Def>(vm, newR[1 + c->nparams], toJSValue(argsArray));
     }
-    *vm.frameTop++ = Frame{c, f, nullptr, newR, std::uint16_t(ins->a), 0, argc, isNew || isSuper, false,
+    *vm.frameTop++ = Frame{c, f, nullptr, newR, std::uint16_t(ins->a), 0, argc, isNew || isSuper, false, tailCarry,
                                           isNew ? callee : isSuper ? fr->newTarget : JSValue::undefined()};
+    tailCarry = 0;
     if (c->tier1) {
         // Compiled code runs on the machine stack: the frame is its own entry, and the result comes back here.
         (vm.frameTop - 1)->entry = true;
@@ -6224,7 +6267,7 @@ void* jitGenEnter(VM& vm, std::uint32_t index)
             R[g->resumeDst + 1] = JSValue::int32(0);  // at a `yield*`: a `next` for the inner iterator
     }
     g->state = GenState::Running;
-    *vm.frameTop++ = Frame{c, f, c->code.data() + g->pcIndex, R, 0, 0, 0, false, true, JSValue::undefined(), generator};
+    *vm.frameTop++ = Frame{c, f, c->code.data() + g->pcIndex, R, 0, 0, 0, false, true, 0, JSValue::undefined(), generator};
     return c->tier1->addressFor(g->pcIndex);
 }
 
@@ -6757,7 +6800,7 @@ JSValue VM::callRepeated(const RepeatedCall& rc, const JSValue* args, std::uint3
     for (std::uint32_t i = 1 + n; i < end; ++i)
         if (!R[i].isUndefined()) [[unlikely]]
             clearReg(*this, R[i]);
-    *frameTop++ = Frame{c, rc.fn, nullptr, R, 0, 0, argc, false, true, JSValue::undefined()};
+    *frameTop++ = Frame{c, rc.fn, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
     const JSValue result = enterTier1(*this, c->tier1, 0);
     stackTop = R;
     clearRegs(*this, R, 0, 1 + n);
@@ -6816,7 +6859,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
             for (std::uint32_t i = 1 + n; i < end; ++i)
                 if (!R[i].isUndefined()) [[unlikely]]
                     clearReg(*this, R[i]);
-            *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, false, true, JSValue::undefined()};
+            *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
             const JSValue result = enterTier1(*this, c->tier1, 0);
             stackTop = R;
             clearRegs(*this, R, 0, 1 + n);
@@ -6859,7 +6902,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
     if (argsArray)
         setReg(*this, R[1 + c->nparams], toJSValue(argsArray));
     JSValue* savedTop = stackTop;
-    *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, construct, true,
+    *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, construct, true, 0,
                                           construct ? (target.isUndefined() ? callee : target) : JSValue::undefined()};
     if (!c->tier1 && !c->tier1Failed && tier1Threshold && ++c->hotness >= tier1Threshold)
         compileTier1(*this, c);
@@ -7011,7 +7054,7 @@ JSValue VM::startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, st
         copyReg(*this, R[i], i == 0 ? self : i <= n ? args[i - 1] : JSValue::undefined());
     if (argsArray)
         setReg(*this, R[1 + c->nparams], toJSValue(argsArray));
-    *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, false, true, JSValue::undefined()};
+    *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
     if (!c->tier1 && !c->tier1Failed && tier1Threshold && ++c->hotness >= tier1Threshold)
         compileTier1(*this, c);
     const JSValue result = c->tier1 ? enterTier1(*this, c->tier1, 0) : run(*this);
@@ -7140,7 +7183,7 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
     }
     g->state = GenState::Running;
     JSValue* savedTop = stackTop;
-    *frameTop++ = Frame{c, f, c->code.data() + g->pcIndex, R, 0, 0, 0, false, true, JSValue::undefined(), generator};
+    *frameTop++ = Frame{c, f, c->code.data() + g->pcIndex, R, 0, 0, 0, false, true, 0, JSValue::undefined(), generator};
     // A body resumed often runs in compiled code from where it stopped (a `yield` or `await` there is one instruction of
     // the interpreter's, which leaves the frame as it does). A resumption that throws starts in the interpreter.
     if (!c->tier1 && !c->tier1Failed && tier1Threshold && ++c->hotness >= tier1Threshold)

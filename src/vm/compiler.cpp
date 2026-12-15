@@ -1441,6 +1441,8 @@ private:
             fn_->top = mark;
         }
     }
+    bool tail_ = false;                ///< the next expression is in tail position (`expr`)
+    const Node* tailNode_ = nullptr;   ///< the conditional, logical or comma expression whose last operand is
     bool heldLookup_ = false;       ///< the objects that could bind the name were looked in already (`withHolder`)
     std::set<String> evalOuters_;  ///< eval code: the names of the functions around the one that called `eval`
     const std::vector<std::uint8_t>* evalFlags_ = nullptr;  ///< eval code: EvalVar::flags of each of the caller's names
@@ -2075,6 +2077,19 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
     checkNativeStack();
     const bool discard = discard_;
     discard_ = false;
+    // The value of `n` is what the function returns: a call that makes it returns at once (a tail call for the
+    // interpreter). The mark goes on to the operands in the same position and to no other.
+    const bool tail = tail_;
+    tail_ = false;
+    if (tail) {
+        if (n.kind == NK::Conditional || n.kind == NK::Logical || n.kind == NK::Sequence) {
+            tailNode_ = &n;
+        } else if (n.kind == NK::Call && !n.optional) {
+            const std::uint16_t r = expr(n, dst);
+            emit(Op::Ret, r);
+            return r;
+        }
+    }
     const std::uint32_t savedLine = line_;
     const std::uint32_t savedCol = col_;
     if (n.line) {
@@ -2191,10 +2206,12 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
             return chainRoot(n, dst, false);
         case NK::Sequence: {
             const std::uint16_t mark = fn_->top;
+            const bool tailHere = tailNode_ == &n;
             for (std::size_t i = 0; i + 1 < n.list.size(); ++i) {
                 expr(*n.list[i], -1);
                 fn_->top = mark;
             }
+            tail_ = tailHere;
             return expr(*n.list.back(), dst);
         }
         case NK::SuperExpr: {
@@ -3399,11 +3416,13 @@ std::uint16_t Compiler::binaryStep(const Node& n, int dst, int left)
 
 std::uint16_t Compiler::logical(const Node& n, int dst)
 {
+    const bool tailHere = tailNode_ == &n;
     const std::uint16_t mark = fn_->top;
     const std::uint16_t t = temp();
     expr(*n.a, t);
     Label end;
     emitJump(n.op == Tok::AndAnd ? Op::JFalse : n.op == Tok::OrOr ? Op::JTrue : Op::JNotNullish, t, end);
+    tail_ = tailHere;
     expr(*n.b, t);
     bind(end);
     if (dst >= 0) {
@@ -3417,13 +3436,16 @@ std::uint16_t Compiler::logical(const Node& n, int dst)
 
 std::uint16_t Compiler::conditional(const Node& n, int dst)
 {
+    const bool tailHere = tailNode_ == &n;
     const std::uint16_t mark = fn_->top;
     const std::uint16_t t = temp();
     Label elseL, end;
     condJump(*n.a, elseL);
+    tail_ = tailHere;
     expr(*n.b, t);
     jump(end);
     bind(elseL);
+    tail_ = tailHere;
     expr(*n.c, t);
     bind(end);
     if (dst >= 0) {
@@ -5290,7 +5312,11 @@ void Compiler::returnStatement(const Node& n)
     const std::uint16_t mark = fn_->top;
     std::uint16_t r;
     if (n.a) {
+        // (Strict code, no generator, no constructor that checks its result, and no handler or block to leave.)
+        tail_ = fn_->strict && !(fn_->block->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kDerived | CodeBlock::kClassConstructor)) &&
+                fn_->tries.empty() && !fn_->completion;
         r = exprTemp(*n.a);
+        tail_ = false;
     } else {
         r = temp();
         emit(Op::LoadUndef, r);

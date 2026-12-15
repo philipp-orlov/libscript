@@ -567,7 +567,7 @@ bool makeIndexHole(VM& vm, JSArray* a, std::uint32_t index, Key key)
         if (a->h.flags & cellflags::kNotExtensible)
             return false;
         if (index - a->length > JSArray::kMaxDenseGap)
-            return false;
+            throw Error(ErrorCode::OutOfMemory, "arrays are dense; this index is too far past the end");
         a->resize(vm, index + 1);
     }
     return true;

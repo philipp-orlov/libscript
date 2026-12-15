@@ -65,7 +65,7 @@ TEST(setAtGrowsWithHolesAndRefusesAHugeGap)
     CHECK_EQ(a->at(0).asInt32(), 2);
     vm::Box* b = f.vm.newBox(num(0));
     retain(JSValue::cell(reinterpret_cast<CellPtr>(b)));
-    CHECK(!a->setAt(f.vm, 0x7FFFFFF0u, JSValue::cell(reinterpret_cast<CellPtr>(b))));  // value released
+    CHECK_THROWS(a->setAt(f.vm, 0x7FFFFFF0u, JSValue::cell(reinterpret_cast<CellPtr>(b))), script::ErrorCode::OutOfMemory);  // value released
     CHECK_EQ(headerOf(reinterpret_cast<CellPtr>(b))->rc, std::uint32_t(1));
     release(JSValue::cell(reinterpret_cast<CellPtr>(b)));
     release(toJSValue(a));

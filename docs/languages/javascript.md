@@ -88,8 +88,9 @@ through `Symbol.iterator`, and any object that implements it participates.
   in a loop capture the value of that iteration; `var` behaves the classic way.
 - **Arrow functions have no `this` of their own** and inherit it, along with
   `super`, from the enclosing method.
-- **Arrays are dense.** Assigning far past the end throws a `RangeError` rather
-  than quietly allocating; deleting an element leaves `undefined`.
+- **Arrays are dense, with holes.** Assigning more than 2^24 elements past the
+  end is an `OutOfMemory` error of the engine and does not allocate; deleting an
+  element leaves a hole.
 - **Everything runs in one mode.** There is no separate sloppy/strict split:
   assigning to an undeclared name creates a global, and writes to non-writable
   properties are ignored rather than throwing.

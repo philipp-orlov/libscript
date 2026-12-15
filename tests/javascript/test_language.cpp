@@ -510,6 +510,10 @@ TEST(aHugeArrayLengthIsARangeError)
 {
     CHECK(messageOf("var x = []; x.length = 4294967295").find("dense") != std::string::npos);
     CHECK(messageOf("new Array(4294967295)").find("dense") != std::string::npos);
+    // A write far past the end is an error too: it does not lose the value in silence.
+    CHECK(messageOf("var x = []; x[2 ** 25] = 1").find("dense") != std::string::npos);
+    CHECK(messageOf("var x = []; Object.defineProperty(x, 2 ** 25, { value: 1 })").find("dense") != std::string::npos);
+    CHECK_EQ(num("var x = []; x[2 ** 24] = 1; x.length"), 16777217.0);
 }
 
 TEST(frozenArraysStayFrozen)

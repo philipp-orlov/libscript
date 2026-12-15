@@ -1438,7 +1438,7 @@ bool JSArray::setAt(VM& vm, std::uint32_t index, JSValue value)
     }
     if (index - length > kMaxDenseGap) {
         release(value);
-        return false;
+        throw Error(ErrorCode::OutOfMemory, "arrays are dense; this index is too far past the end");
     }
     try {
         resize(vm, index + 1);

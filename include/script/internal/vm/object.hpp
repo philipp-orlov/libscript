@@ -289,8 +289,8 @@ struct JSArray : JSObject
 
     /// The element, not counted for the caller; a hole or an index past the end reads as `hole`.
     JSValue at(std::uint32_t index) const noexcept { return index < length ? get(index) : JSValue::hole(); }
-    /// Store at `index`, taking the count `value` carries and growing the array past the end with holes. False, with
-    /// `value` released, when the index is so far past the end that the array would no longer be dense.
+    /// Store at `index`, taking the count `value` carries and growing the array past the end with holes. Throws
+    /// OutOfMemory, with `value` released, when the index is so far past the end that the array would no longer be dense.
     bool setAt(VM& vm, std::uint32_t index, JSValue value);
     void append(VM& vm, JSValue value);
     /// Append `n` values, counting each.

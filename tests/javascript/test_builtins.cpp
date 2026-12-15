@@ -70,7 +70,27 @@ TEST(stringMethods)
              std::string("2,3,b"));
     CHECK_EQ(run("String.fromCharCode(104, 105)"), std::string("hi"));
     CHECK_EQ(run("'héllo'.length"), std::string("5"));
+    // The length and the characters of a String object cannot be deleted.
+    CHECK_EQ(run("var s = new String('ab'); [delete s.length, delete s[1], delete s[2], s.length, s[1]].join()"),
+             std::string("false,false,true,2,b"));
+    CHECK_EQ(run("try { (function () { 'use strict'; delete new String('ab').length; })(); } catch (e) { e instanceof TypeError }"),
+             std::string("true"));
 }
+
+#if SCRIPT_UNICODE_PROPERTIES
+TEST(stringNormalize)
+{
+    CHECK_EQ(run("'e\\u0301'.normalize().length + ',' + '\\u00e9'.normalize('NFD').length"), std::string("1,2"));
+    CHECK_EQ(run("'\\ufb01'.normalize('NFKC') + '\\ufb01'.normalize('NFC').length"), std::string("fi1"));
+    // Marks go in the order of their classes, and one behind a mark of its own class does not compose.
+    CHECK_EQ(run("escape('a\\u0301\\u0323'.normalize('NFD')) + escape('a\\u0323\\u0301'.normalize('NFC'))"),
+             std::string("a%u0323%u0301%u1EA1%u0301"));
+    // Hangul by arithmetic; a lone surrogate stays.
+    CHECK_EQ(run("'\\uac01'.normalize('NFD').length + ',' + '\\u1100\\u1161\\u11a8'.normalize() + ',' + '\\ud800\\u00e9'.normalize('NFD').length"),
+             std::string("3,\xea\xb0\x81,3"));
+    CHECK_EQ(run("try { 'a'.normalize('NFX') } catch (e) { e instanceof RangeError }"), std::string("true"));
+}
+#endif
 
 TEST(stringIndexOfAgreesWithASearchPlaceByPlace)
 {

@@ -10,6 +10,7 @@
 
 #include "script/internal/ecmascript/numconv.hpp"
 #include "script/internal/ecmascript/object.hpp"
+#include "script/internal/ecmascript/unicode.hpp"
 #include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/typed.hpp"
 #include "builtins_util.hpp"
@@ -846,8 +847,8 @@ NATIVE(stringFromCodePoint)
     return makeString(vm, StringView(out));
 }
 
-/// `normalize(form)`: the form checked as the language says (a string, one of the four), the text as it is. (No decomposition
-/// tables in this build: text below U+0300 is the same in every form, which is what servers mostly meet.)
+/// `normalize(form)`: the text in the form asked for, NFC when none is. (A build without the Unicode tables gives the text
+/// as it is.)
 NATIVE(stringNormalize)
 {
     UNUSED();
@@ -858,6 +859,7 @@ NATIVE(stringNormalize)
         return t;
     Handle keep = Handle::adopt(t);
     const JSValue form = arg(args, argc, 0);
+    bool compose = true, compatibility = false;
     if (!form.isUndefined()) {
         JSValue f = toStringValue(vm, form);
         if (f.isException())
@@ -866,8 +868,18 @@ NATIVE(stringNormalize)
         const StringView name = asString(f)->text();
         if (name != StringView(u"NFC") && name != StringView(u"NFD") && name != StringView(u"NFKC") && name != StringView(u"NFKD"))
             return vm.throwError(ErrorCode::RangeError, "The normalization form should be one of NFC, NFD, NFKC, NFKD.");
+        compose = name.back() == u'C';
+        compatibility = name.size() == 4;
     }
-    return keep.take();
+    // ASCII is the same in every form.
+    const StringView text = asString(t)->text();
+    bool ascii = true;
+    for (std::size_t i = 0; ascii && i < text.size(); ++i)
+        ascii = text[i] < 0x80;
+    if (ascii)
+        return keep.take();
+    const std::u16string normal = ecmascript::unicode::normalize(text, compose, compatibility);
+    return makeString(vm, StringView(normal));
 }
 
 // ------------------------------------------------------------------- Number ---

@@ -3048,9 +3048,9 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
         if (eat(Tok::Semicolon))
             continue;
 
-        NodePtr decorators;
+        NodePtr memberDecorators;
         if (at(Tok::At))
-            decorators = decoratorList();
+            memberDecorators = decoratorList();
         bool isStatic = false;
         bool readOnly = false;
         bool memberAbstract = false;
@@ -3087,7 +3087,7 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
         // A method's text starts here: after `static`, with `async`, `get` or `*` and the name.
         const std::uint32_t memberStart = cur_.start;
         if (isStatic && at(Tok::LBrace)) {
-            if (decorators)
+            if (memberDecorators)
                 fail("a static block takes no decorators");
             NodePtr staticBlock = makeNode(NK::StaticBlock, cur_.line);
             staticBlock->isStatic = true;
@@ -3162,7 +3162,7 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
                                        key->text == u"constructor";
             if (isAccessor)
                 fail("'accessor' is for a field");
-            if (isConstructor && decorators)
+            if (isConstructor && memberDecorators)
                 fail("a constructor takes no decorators");
             const std::uint32_t memberEvalBefore = evalCalls_;
             NodePtr fn = makeNode(NK::FunctionExpr, line);
@@ -3203,7 +3203,7 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
             m->declared = fn->declared;
             m->a = std::move(key);
             m->b = std::move(fn);
-            m->d = std::move(decorators);
+            m->d = std::move(memberDecorators);
             n->list.push_back(std::move(m));
             continue;
         }
@@ -3219,7 +3219,7 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
         f->isPrivate = isPrivate;
         f->isAccessor = isAccessor;
         f->a = std::move(key);
-        f->d = std::move(decorators);
+        f->d = std::move(memberDecorators);
         f->type = typeAnnotation();
         if (eat(Tok::Assign)) {
             const FunctionKind fieldKind(*this, false, false);

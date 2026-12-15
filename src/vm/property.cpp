@@ -363,7 +363,9 @@ bool refuse(VM& vm, bool strict, const char* message)
     return false;
 }
 
-bool setArrayLength(VM& vm, JSArray* a, JSValue value, bool strict)
+}  // namespace
+
+bool arrayLengthOf(VM& vm, JSValue value, std::uint32_t* out)
 {
     // ArraySetLength reads the value twice, as a Uint32 and as a Number, and a difference is a RangeError.
     double asNumber = 0;
@@ -373,18 +375,24 @@ bool setArrayLength(VM& vm, JSArray* a, JSValue value, bool strict)
         double first = 0;
         if (!toNumber(vm, value, &first) || !toNumber(vm, value, &asNumber))
             return false;
-        value = JSValue::boxNumber(asNumber);
     }
     if (!(asNumber >= 0) || asNumber != double(std::uint32_t(asNumber))) {
         vm.throwError(ErrorCode::RangeError, "Invalid array length");
         return false;
     }
-    const std::uint32_t wanted = std::uint32_t(value.asNumber());
-    if (a->h.flags & cellflags::kFrozen) {
-        if (wanted == a->length)
-            return true;
+    *out = std::uint32_t(asNumber);
+    return true;
+}
+
+namespace {
+
+bool setArrayLength(VM& vm, JSArray* a, JSValue value, bool strict)
+{
+    std::uint32_t wanted;
+    if (!arrayLengthOf(vm, value, &wanted))
+        return false;
+    if (a->h.flags & cellflags::kFrozen)
         return refuse(vm, strict, "Cannot assign to read only property 'length' of a frozen array");
-    }
     if (wanted > a->length && (wanted - a->length) > (1u << 26)) {
         throw Error(ErrorCode::OutOfMemory, "arrays are dense; this length is too large");
     }
@@ -443,8 +451,12 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
         if (key == vm.atoms.length)
             return setArrayLength(vm, a, value, strict);
         if (arrayIndexOf(key, &index)) {
-            if (receiver->h.flags & cellflags::kFrozen)
-                return refuse(vm, strict, "Cannot assign to read only property of a frozen array");
+            if (receiver->h.flags & cellflags::kFrozen) {
+                if (elementsFrozen(receiver))
+                    return refuse(vm, strict, "Cannot assign to read only property of a frozen array");
+                if (index >= a->length)
+                    return refuse(vm, strict, "Cannot add an element: the array's 'length' is read only");
+            }
             // A hole may stand for an index property with attributes of its own, kept by name.
             const bool named = index < a->length && a->holeAt(index) && receiver->findOwn(vm, key);
             const bool absent = index >= a->length || a->holeAt(index);
@@ -542,9 +554,8 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict)
             return refuse(vm, strict, "Cannot delete property 'length'");
         if (arrayIndexOf(key, &index)) {
             if (index < a->length && !a->holeAt(index)) {
-                if (o->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible))
-                    if (o->h.flags & cellflags::kFrozen)
-                        return refuse(vm, strict, "Cannot delete property of a frozen array");
+                if (elementsFrozen(o))
+                    return refuse(vm, strict, "Cannot delete property of a frozen array");
                 if (a->site && o->cls() == ObjClass::Arguments)
                     vm.unmapArgument(a, index);  // the parameter keeps the value
                 const JSValue old = a->get(index);
@@ -566,7 +577,7 @@ namespace {
 bool makeIndexHole(VM& vm, JSArray* a, std::uint32_t index, Key key)
 {
     if (index < a->length && !a->holeAt(index)) {
-        if (a->h.flags & cellflags::kFrozen)
+        if (elementsFrozen(a))
             return false;
         if (a->site && a->cls() == ObjClass::Arguments)
             vm.unmapArgument(a, index);  // an element with attributes of its own maps no parameter
@@ -580,7 +591,7 @@ bool makeIndexHole(VM& vm, JSArray* a, std::uint32_t index, Key key)
     if (index < a->length && a->findOwn(vm, key, &existing) && !(existing & attr::kConfigurable))
         return false;
     if (index >= a->length) {
-        if (a->h.flags & cellflags::kNotExtensible)
+        if (a->h.flags & (cellflags::kNotExtensible | cellflags::kFrozen))
             return false;
         if (index - a->length > JSArray::kMaxDenseGap)
             throw Error(ErrorCode::OutOfMemory, "arrays are dense; this index is too far past the end");
@@ -631,7 +642,7 @@ bool demoteIndexElement(VM& vm, JSArray* a, std::uint32_t index, Key key)
 {
     if (index >= a->length || a->holeAt(index))
         return true;
-    if (a->h.flags & cellflags::kFrozen)
+    if (elementsFrozen(a))
         return false;
     const JSValue value = a->get(index);
     retain(value);

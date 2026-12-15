@@ -707,15 +707,29 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
         slowArguments(vm, static_cast<JSArray*>(o));
     if (hasElems(o) && key == vm.atoms.length) {
         // ArraySetLength: the value is converted twice and must come out as the same Uint32; nothing else about `length` can change.
+        // (The conversion comes first, and may itself change the array.)
+        std::uint32_t wanted = 0;
+        if (desc.hasValue && !desc.isAccessor() && !arrayLengthOf(vm, vv, &wanted))
+            return JSValue::exception();
         if (desc.isAccessor() || (desc.hasConfigurable && desc.configurable) || (desc.hasEnumerable && desc.enumerable))
             return reject();
         const bool writable = !(o->h.flags & cellflags::kFrozen);
         if (desc.hasWritable && desc.writable && !writable)
             return reject();
-        if (!desc.hasValue)
-            return JSValue::undefined();
-        if (!setProperty(vm, toJSValue(o), vm.atoms.length, vv, true))
-            return JSValue::exception();
+        if (desc.hasValue && wanted != static_cast<JSArray*>(o)->length) {
+            if (!writable)
+                return reject();
+            if (!setProperty(vm, toJSValue(o), vm.atoms.length, JSValue::boxNumber(double(wanted)), true))
+                return JSValue::exception();
+        }
+        if (desc.hasWritable && !desc.writable && !(o->h.flags & cellflags::kFrozen)) {
+            // From here on only the long way touches the array (`kFrozen`), and it knows the elements are not frozen.
+            auto* a = static_cast<JSArray*>(o);
+            a->vals();
+            a->rareOf(vm).lengthFixed = true;
+            a->h.flags |= cellflags::kFrozen;
+            a->packed = 0;
+        }
         return JSValue::undefined();
     }
     // An element of a mapped arguments object (`Op::ArgMap`): a plain value keeps the mapping and goes to the parameter too;
@@ -942,6 +956,8 @@ NATIVE(objectFreeze)
     if (o->cls() == ObjClass::Arguments && static_cast<JSArray*>(o)->site)
         vm.unmapArguments(static_cast<JSArray*>(o), 0);  // read-only elements map no parameter
     o->h.flags |= cellflags::kFrozen | cellflags::kNotExtensible;
+    if (Rare* r = o->rare())
+        r->lengthFixed = false;  // the elements too, now
     if (hasElems(o))
         static_cast<JSArray*>(o)->packed = 0;
     Vec<Key> keys;
@@ -1612,7 +1628,7 @@ NATIVE(arrayIsArray)
 static JSArray* thisMutableArray(VM& vm, JSValue self)
 {
     JSArray* a = thisArray(vm, self);
-    if (a && (a->h.flags & cellflags::kFrozen)) {
+    if (a && elementsFrozen(a)) {
         vm.throwError(ErrorCode::TypeError, "the array is frozen");
         return nullptr;
     }
@@ -1700,6 +1716,9 @@ NATIVE(arrayJoin)
     StringView sepText(kComma, 1);
     Handle sepKeep;
     JSValue sepArg = arg(args, argc, 0);
+    // The length as it was at the start, as the language says: a separator's or an element's `toString` that shortens
+    // the array leaves the rest empty, it does not end the text.
+    const std::uint32_t length = a->length;
     if (!sepArg.isUndefined()) {
         JSValue s = toStringValue(vm, sepArg);
         if (s.isException())
@@ -1711,7 +1730,7 @@ NATIVE(arrayJoin)
     Handle keep = Handle::adopt(self);
     // Strings, numbers and nothing else (no element whose text runs code): one pass for the length, one writing every
     // piece -- strings, digits, separators -- straight into the result. No string for any number, no growing buffer.
-    {
+    if (a->length == length) {
         const std::uint32_t n = a->length;
         std::uint64_t total = n ? std::uint64_t(sepText.size()) * (n - 1) : 0;
         bool plain = true;
@@ -1760,9 +1779,6 @@ NATIVE(arrayJoin)
     }
     const String sep(sepText);
     String out;
-    // The length as it was at the start, as the language says: an element's `toString` that shortens the array leaves
-    // the rest empty, it does not end the text.
-    const std::uint32_t length = a->length;
     for (std::uint32_t i = 0; i < length; ++i) {
         if (i)
             out += sep;
@@ -2256,28 +2272,28 @@ JSValue mutateGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t a
 
 NATIVE(arrayPush)
 {
-    if (!hasElems(self))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen))
         return arrayPushGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arrayPushImpl);
 }
 
 NATIVE(arrayPop)
 {
-    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
         return arrayPopGeneric(vm, self);
     return mutateGeneric(vm, self, args, argc, data, arrayPopImpl);
 }
 
 NATIVE(arrayShift)
 {
-    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
         return arrayShiftGeneric(vm, self);
     return mutateGeneric(vm, self, args, argc, data, arrayShiftImpl);
 }
 
 NATIVE(arrayUnshift)
 {
-    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
         return arrayUnshiftGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arrayUnshiftImpl);
 }
@@ -2292,14 +2308,14 @@ NATIVE(arraySplice)
 
 NATIVE(arrayReverse)
 {
-    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
         return arrayReverseGeneric(vm, self);
     return mutateGeneric(vm, self, args, argc, data, arrayReverseImpl);
 }
 
 NATIVE(arrayFill)
 {
-    if (!hasElems(self))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen))
         return arrayFillGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arrayFillImpl);
 }
@@ -2339,14 +2355,14 @@ NATIVE(arrayCopyWithinImpl)
 /// A fresh array of the elements of `self`, a hole read as undefined: what toReversed, toSorted, toSpliced and with start from.
 NATIVE(arrayCopyWithin)
 {
-    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
         return arrayCopyWithinGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arrayCopyWithinImpl);
 }
 
 NATIVE(arraySort)
 {
-    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
         return arraySortGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arraySortImpl);
 }

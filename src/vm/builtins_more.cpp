@@ -151,7 +151,7 @@ bool ownDescriptor(VM& vm, JSObject* o, Key key, OwnDesc& out)
         if (arrayIndexOf(key, &index)) {
             const JSValue e = a->at(index);
             if (!e.isHole()) {
-                out.attrs = frozen ? attr::kEnumerable : attr::kDefault;
+                out.attrs = elementsFrozen(o) ? attr::kEnumerable : attr::kDefault;
                 out.value = Handle::retained(e);
                 return true;
             }
@@ -414,7 +414,8 @@ NATIVE(objectExtensibility)
         const int r = testIntegrity(vm, o, false);
         return r < 0 ? JSValue::exception() : JSValue::boolean(r == 1);
     }
-    if (proxyOf(o) || o->cls() == ObjClass::TypedArray) {
+    if (proxyOf(o) || o->cls() == ObjClass::TypedArray || hasElems(o)) {
+        // (An array's elements become properties with attributes of their own.)
         const int r = setIntegrity(vm, o, false);
         if (r < 0)
             return JSValue::exception();

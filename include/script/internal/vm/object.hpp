@@ -64,6 +64,9 @@ struct Rare
     std::uint32_t fnState = 0;            ///< a native closure's own number, apart from its `length`
     /// Optimized code takes a method found here, or past here, for a constant: a change of the object moves `globalEpoch`.
     bool watched = false;
+    /// An array whose `length` is not writable and that is not frozen. It has `cellflags::kFrozen`, which keeps every
+    /// short way off it, and this tells the long way that its elements are as they were (`elementsFrozen`).
+    bool lengthFixed = false;
     std::uint8_t watchBroken = 0;         ///< how often that has happened
     // A bound function: what it calls, with what `this` and what leading arguments. Each holds a count.
     JSValue boundTarget = JSValue::undefined();
@@ -541,6 +544,15 @@ inline bool isObject(JSValue v) noexcept
 {
     return v.isCell() && isVmCell(v.asCell()) && kindOf(v.asCell()) == Kind::Object;
 }
+/// Whether the elements of an array (and the properties of any object) are frozen: `kFrozen` on an array may be for
+/// its `length` alone (`Rare::lengthFixed`).
+inline bool elementsFrozen(const JSObject* o) noexcept
+{
+    if (!(o->h.flags & cellflags::kFrozen))
+        return false;
+    const Rare* r = const_cast<JSObject*>(o)->rare();
+    return !(r && r->lengthFixed);
+}
 /// An object with the elements of a `JSArray`: an array, or the `arguments` of a call.
 inline bool hasElems(const JSObject* o) noexcept
 {
@@ -608,6 +620,8 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict = true);
 bool defineOwn(VM& vm, JSObject* object, Key key, JSValue value, std::uint8_t attrs);
 /// Move the element at `index` of an array to a property of its own (by name, behind a hole), so that its attributes can change.
 bool demoteIndexElement(VM& vm, JSArray* a, std::uint32_t index, Key key);
+/// The Uint32 that ArraySetLength makes of `value`: false with a RangeError (or what the conversion threw) pending.
+bool arrayLengthOf(VM& vm, JSValue value, std::uint32_t* out);
 /// An arguments object's `length` is an ordinary property, and an index at or past it does not move it: before either
 /// is written, `a` becomes `SlowArguments`, its elements and `length` properties kept by name. False when frozen.
 bool slowArguments(VM& vm, JSArray* a);

@@ -539,7 +539,7 @@ TEST(arrayPushFromNativeCodeAndOnArrayLikes)
         else
             options.jit.mode = script::JitOptions::Mode::Eager;
         js::Context ctx(options);
-        CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("9003000 6000 3000 3 c3 TypeError:the array is frozen TypeError 0 1 1 1500 1503"));
+        CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("9003000 6000 3000 3 c3 TypeError:Cannot assign to read only property of a frozen array TypeError 0 1 1 1500 1503"));
     }
 }
 
@@ -1595,4 +1595,23 @@ TEST(intlOnTheSystemsIcu)
     CHECK_EQ(run("let stack = ''; try { new Intl.NumberFormat('x') } catch (e) { stack = e.stack; }"
                  "[Intl.NumberFormat.toString(), stack.includes('<intl>')].join('|')"),
              std::string("function NumberFormat() { [native code] }|false"));
+}
+
+TEST(arrayWithALengthThatIsNotWritable)
+{
+    // Only `length` is fixed: the elements stay writable and configurable, and nothing can add or remove one at the end.
+    CHECK_EQ(run("'use strict'; const a = [1, 2, 3]; Object.defineProperty(a, 'length', { writable: false }); const r = [];"
+                 "const t = f => { try { f(); r.push('ok'); } catch (e) { r.push(e.constructor.name); } };"
+                 "a[0] = 9; delete a[1]; t(() => a.push(4)); t(() => a.pop()); t(() => { a[3] = 1; }); t(() => { a.length = 3; });"
+                 "t(() => Object.defineProperty(a, 'length', { value: 3 })); t(() => Object.defineProperty(a, 'length', { value: 2 }));"
+                 "t(() => Object.defineProperty(a, 'length', { value: -1 })); t(() => a.reverse());"
+                 "r.push(a.length, 1 in a, Object.getOwnPropertyDescriptor(a, 'length').writable, Object.getOwnPropertyDescriptor(a, '2').writable,"
+                 " Object.isFrozen(a), Object.isExtensible(a)); a.x = 1; r.push(a.x); r.join()"),
+             std::string("TypeError,TypeError,TypeError,TypeError,ok,TypeError,RangeError,ok,3,false,false,true,false,true,1"));
+    // A frozen array refuses a store to `length` of the value it has; a sealed array is sealed.
+    CHECK_EQ(run("'use strict'; const f = Object.freeze([]); let threw = false; try { f.pop(); } catch (e) { threw = e instanceof TypeError; }"
+                 "const s = Object.seal([0, 1]); s[0] = 5; [threw, Object.isSealed(s), s[0], Reflect.deleteProperty(Object.seal([1]), 0)].join()"),
+             std::string("true,true,5,false"));
+    // `join` takes the length before it converts the separator.
+    CHECK_EQ(run("const a = [0, 0, 0, 0]; a.join({ toString() { a.length = 0; return '.'; } })"), std::string("..."));
 }

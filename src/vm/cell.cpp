@@ -183,7 +183,8 @@ std::size_t cellBytesOf(const detail::GCObject* cell) noexcept
             switch (o->cls()) {
                 case ObjClass::Array:
                 case ObjClass::Arguments:
-                case ObjClass::SlowArguments: return sizeof(JSArray);
+                case ObjClass::SlowArguments:
+                case ObjClass::SparseArray: return sizeof(JSArray);
                 case ObjClass::TypedArray: return sizeof(JSTypedArray);
                 case ObjClass::Function: return JSFunction::bytesFor(static_cast<const JSFunction*>(o)->nUpvals);
                 case ObjClass::Promise: return JSObject::bytesFor(o->h.aux) + JSObject::kPromiseStateBytes;
@@ -321,6 +322,7 @@ void destroyObjectStorage(VM& vm, JSObject* o) noexcept
                 a->freeStore(vm);
             break;
         }
+        case ObjClass::SparseArray: break;  // (no elements: `makeSparse` freed them)
         case ObjClass::SlowArguments: {  // (no elements: `slowArguments` freed them)
             auto* a = static_cast<JSArray*>(o);
             if (!vm.tearingDown && a->site & 0x80000000u) [[unlikely]]

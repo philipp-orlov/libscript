@@ -1440,10 +1440,8 @@ bool JSArray::setAt(VM& vm, std::uint32_t index, JSValue value)
         put(vm, index, value);
         return true;
     }
-    if (index - length > kMaxDenseGap) {
-        release(value);
-        throw Error(ErrorCode::OutOfMemory, "arrays are dense; this index is too far past the end");
-    }
+    if (index - length > kMaxDenseGap || h.cls == std::uint8_t(ObjClass::SparseArray)) [[unlikely]]
+        return sparseStore(vm, this, index, value);
     try {
         resize(vm, index + 1);
     } catch (...) {

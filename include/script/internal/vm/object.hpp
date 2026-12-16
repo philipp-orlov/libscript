@@ -292,8 +292,8 @@ struct JSArray : JSObject
 
     /// The element, not counted for the caller; a hole or an index past the end reads as `hole`.
     JSValue at(std::uint32_t index) const noexcept { return index < length ? get(index) : JSValue::hole(); }
-    /// Store at `index`, taking the count `value` carries and growing the array past the end with holes. Throws
-    /// OutOfMemory, with `value` released, when the index is so far past the end that the array would no longer be dense.
+    /// Store at `index`, taking the count `value` carries and growing the array past the end with holes. An index so
+    /// far past the end that the array would no longer be dense makes it a `SparseArray` (`sparseStore`).
     bool setAt(VM& vm, std::uint32_t index, JSValue value);
     void append(VM& vm, JSValue value);
     /// Append `n` values, counting each.
@@ -586,6 +586,11 @@ inline bool isArray(JSValue v) noexcept
 {
     return isObject(v) && asObject(v)->cls() == ObjClass::Array;
 }
+/// IsArray of a value that is no proxy: an array, or one that became sparse (`makeSparse`).
+inline bool isArrayExotic(JSValue v) noexcept
+{
+    return isObject(v) && (asObject(v)->cls() == ObjClass::Array || asObject(v)->cls() == ObjClass::SparseArray);
+}
 inline bool isFunction(JSValue v) noexcept
 {
     return isObject(v) && asObject(v)->cls() == ObjClass::Function;
@@ -622,8 +627,9 @@ bool hasProperty(VM& vm, JSValue base, Key key);
 /// A read that starts at `start` and calls getters with `receiver` as `this`: what `super.x` does.
 JSValue getPropertyFrom(VM& vm, JSObject* start, JSValue receiver, Key key);
 /// `start[index]` without making the index's name, when the name is in no table (so no object has it by name): true with
-/// `*out` owned. False when the ordinary read is needed (the name exists, or a proxy is on the way).
-bool readAbsentIndex(VM& vm, JSObject* start, std::uint32_t index, JSValue* out);
+/// `*out` owned, and `*found` whether something on the way has it. False when the ordinary read is needed (the name
+/// exists, or a proxy is on the way).
+bool readAbsentIndex(VM& vm, JSObject* start, std::uint32_t index, JSValue* out, bool* found = nullptr);
 bool deleteProperty(VM& vm, JSValue base, Key key, bool strict = true);
 /// Define an own property of an object (`Object.defineProperty` for a data property or an accessor).
 bool defineOwn(VM& vm, JSObject* object, Key key, JSValue value, std::uint8_t attrs);
@@ -645,6 +651,20 @@ bool arrayLengthOf(VM& vm, JSValue value, std::uint32_t* out);
 /// An arguments object's `length` is an ordinary property, and an index at or past it does not move it: before either
 /// is written, `a` becomes `SlowArguments`, its elements and `length` properties kept by name. False when frozen.
 bool slowArguments(VM& vm, JSArray* a);
+/// An array (of class `Array`) becomes a `SparseArray`: its elements and `length` are properties kept by name from here
+/// on. For an index or a `length` further past the end than `JSArray::kMaxDenseGap`.
+void makeSparse(VM& vm, JSArray* a);
+/// The `length` of a `SparseArray`.
+std::uint32_t sparseLength(VM& vm, JSObject* o);
+/// Before a `SparseArray` gets a property `key` it does not have: `length` moves past an index at or above it. False,
+/// with nothing done, when that `length` is read-only.
+bool sparseGrows(VM& vm, JSObject* o, Key key);
+/// ArraySetLength of a `SparseArray` whose `length` is writable, with the Uint32 in hand: false (a TypeError when
+/// `strict`) when an element that is not configurable stops it.
+bool setSparseLength(VM& vm, JSObject* o, std::uint32_t wanted, bool strict);
+/// `a[index] = value` for an index too far past the end of `a` (which becomes a `SparseArray` if it is none): takes the
+/// count `value` carries.
+bool sparseStore(VM& vm, JSArray* a, std::uint32_t index, JSValue value);
 /// Whether a write of `key` to the `Arguments` object `a` needs `slowArguments` first.
 bool argumentsWriteGoesSlow(VM& vm, const JSArray* a, Key key) noexcept;
 bool defineAccessor(VM& vm, JSObject* object, Key key, JSValue getter, JSValue setter, std::uint8_t attrs);

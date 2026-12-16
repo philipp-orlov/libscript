@@ -53,7 +53,7 @@ TEST(elementsAreCountedAndReleased)
     CHECK_EQ(f.cells(), std::uint64_t(0));
 }
 
-TEST(setAtGrowsWithHolesAndRefusesAHugeGap)
+TEST(setAtGrowsWithHolesAndMakesTheArraySparseForAHugeGap)
 {
     Fixture f;
     JSArray* a = f.vm.newArray(nullptr);
@@ -65,8 +65,11 @@ TEST(setAtGrowsWithHolesAndRefusesAHugeGap)
     CHECK_EQ(a->at(0).asInt32(), 2);
     vm::Box* b = f.vm.newBox(num(0));
     retain(JSValue::cell(reinterpret_cast<CellPtr>(b)));
-    CHECK_THROWS(a->setAt(f.vm, 0x7FFFFFF0u, JSValue::cell(reinterpret_cast<CellPtr>(b))), script::ErrorCode::OutOfMemory);  // value released
-    CHECK_EQ(headerOf(reinterpret_cast<CellPtr>(b))->rc, std::uint32_t(1));
+    CHECK(a->setAt(f.vm, 0x7FFFFFF0u, JSValue::cell(reinterpret_cast<CellPtr>(b))));  // a property by name holds the value
+    CHECK(a->cls() == ObjClass::SparseArray);
+    CHECK_EQ(a->length, std::uint32_t(0));
+    CHECK_EQ(sparseLength(f.vm, a), std::uint32_t(0x7FFFFFF1u));
+    CHECK_EQ(headerOf(reinterpret_cast<CellPtr>(b))->rc, std::uint32_t(2));
     release(JSValue::cell(reinterpret_cast<CellPtr>(b)));
     release(toJSValue(a));
 }

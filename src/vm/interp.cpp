@@ -1755,6 +1755,19 @@ bool initRefused(VM& vm, JSObject* o, Key key, JSValue value, bool* done)
 /// mapping that ended is kept.
 constexpr std::uint32_t kArgMapped = 0x7FFFFFFFu, kArgSaved = 0x80000000u;
 
+/// A step of a walk by index over an array that became sparse since the walk began (`makeSparse`): `*done` at or past
+/// its `length`, else the element, owned (an exception when the read threw one).
+static JSValue sparseStep(VM& vm, JSValue src, std::uint32_t index, bool* done)
+{
+    *done = index >= sparseLength(vm, asObject(src));
+    if (*done)
+        return JSValue::undefined();
+    Key key = toPropertyKey(vm, JSValue::boxNumber(double(index)));
+    const JSValue v = getProperty(vm, src, key);
+    detail::decRef(key);
+    return v;
+}
+
 constexpr bool isArgumentsClass(ObjClass c) noexcept { return c == ObjClass::Arguments || c == ObjClass::SlowArguments; }
 
 /// What `Op::ArgMap` does: the first min(length, n) elements of the arguments object mapped.
@@ -3957,6 +3970,17 @@ L_IterRest: {
             }
             out->append(vm, e);
         }
+    } else if (isObject(src)) {
+        fr->pc = pc;
+        for (;; ++index) {
+            bool done;
+            const JSValue e = sparseStep(vm, src, std::uint32_t(index), &done);
+            if (done)
+                break;
+            if (e.isException())
+                FAIL();
+            out->append(vm, e);
+        }
     } else {
         StringCell* s = asString(src);
         const StringView text = s->text();
@@ -4726,6 +4750,12 @@ L_IterNext: {
                 FAIL();
             owned = true;
         }
+    } else if (isObject(src)) {
+        fr->pc = pc;
+        out = sparseStep(vm, src, std::uint32_t(index), &done);
+        if (out.isException())
+            FAIL();
+        owned = !done;
     } else {
         StringCell* s = asString(src);
         done = std::uint32_t(index) >= s->length;
@@ -6256,6 +6286,11 @@ int jitIterNext(VM& vm, std::uint32_t index)
                 return 0;
             owned = true;
         }
+    } else if (isObject(src)) {
+        out = sparseStep(vm, src, std::uint32_t(at), &done);
+        if (out.isException())
+            return 0;
+        owned = !done;
     } else {
         StringCell* s = asString(src);
         done = std::uint32_t(at) >= s->length;

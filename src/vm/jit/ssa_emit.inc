@@ -819,6 +819,10 @@ void Baseline::ssaHoistedProp(const LoopGuards::Prop& p, Label& bad, bool checkS
             a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::IntArray));
             a_.jcc(CB, bad);  // (an array of int32s or of doubles has the classes from there up)
             a_.bind(array);
+        } else {
+            // (An array known as one may have become sparse since, `makeSparse`: its `length` is not in the cell.)
+            a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::SparseArray));
+            a_.jcc(CE, bad);
         }
         a_.mov32(RAX, mem(RAX, kArrayLength));
         a_.test32(RAX, RAX);
@@ -6366,6 +6370,8 @@ void Baseline::ssaLeafCall(std::uint32_t i, JSFunction* f)
         a_.aluI32(4, RCX, kClassMask);
         a_.aluI32(7, RCX, std::int32_t(ObjClass::Proxy));
         a_.jcc(CE, bad);
+        a_.aluI32(7, RCX, std::int32_t(ObjClass::SparseArray));
+        a_.jcc(CE, bad);
         a_.aluI32(7, RCX, std::int32_t(ObjClass::Function));
         a_.jcc(CNE, plain);
         a_.testI8(mem(RAX, kHdrFlags), cellflags::kHasRare);
@@ -7178,7 +7184,10 @@ void Baseline::ssaLength(std::uint32_t i)
     if ((sval_[v].isConst && isObject(JSValue::raw(sval_[v].bits)) && asObject(JSValue::raw(sval_[v].bits))->cls() == ObjClass::Array) ||
         known(v, kVArray) || known(v, kVIntArr) || known(v, kVNumArr)) {
         // A constant array: an array it stays (of int32s, doubles or values, its elements where `length` is). Or a
-        // value known for an array here (an element read before, a loop's check on the way in).
+        // value known for an array here (an element read before, a loop's check on the way in). Either may have become
+        // sparse since (`makeSparse`): its `length` is not in the cell then.
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::SparseArray));
+        a_.jcc(CE, bad);
         a_.mov32(RAX, mem(RAX, kArrayLength));
         a_.test32(RAX, RAX);
         a_.jcc(CS, bad);  // past int32

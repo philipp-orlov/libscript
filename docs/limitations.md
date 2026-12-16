@@ -215,10 +215,15 @@ matcher polls the interrupt hook and charges its stack to `memoryLimit`, so a ho
 - **A namespace exports by value** (TypeScript): the object a namespace
   evaluates to is built once, so reassigning an exported `var` later is not
   visible through it.
-- **Arrays are dense, with holes.** An assignment far past the end does not
-  switch to a sparse representation: the vm core fills the gap with holes up to
-  2^24 elements and throws an `OutOfMemory` error of the engine past that. Holes are real: `delete a[i]` makes one,
-  and `in`, the keys and the methods that skip holes see it.
+- **Arrays are dense up to a gap of 2^24 elements.** An assignment that far or
+  less past the end fills the gap with holes (8 bytes each). An index or a
+  `length` further past the end makes the array sparse: it keeps each element
+  and its `length` as a property by name, and takes no room for the gap. A
+  sparse array stays sparse. It is correct but slower: no short way of the
+  interpreter or of compiled code takes it, and a method visits every index
+  below its `length`. `Value::isArray` is false for it: the embedding interface
+  sees an object. Holes are real: `delete a[i]` makes one, and `in`, the keys
+  and the methods that skip holes see it.
 - **`Date`:** local time is the host's time zone. With no ICU on the system, the
   `toLocale...String` methods give en-US forms (`2/1/2022, 12:00:00 AM`).
   `Date.parse` reads the standard format, what `toString` and `toUTCString`

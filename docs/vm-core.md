@@ -590,6 +590,22 @@ kind, so a program sees no difference.
 - Runtime code that knows values only asks for them (`JSArray::vals`), and the array is one of values from then on.
   Only code that goes by the kind reads `JSArray::store` itself.
 
+### Sparse arrays
+
+An index or a `length` further past the end than `JSArray::kMaxDenseGap` (2^24) makes the array sparse (`makeSparse`).
+The cell stays where it is and gets the class `SparseArray`. Its elements and its `length` become properties by name,
+as those of `SlowArguments` are. `length` keeps the rules of an array (`setSparseLength`, `sparseGrows`).
+
+- Runtime code that asks for an `Array` (`isArray`, `hasElems`) does not get a sparse one, and takes the steps the
+  language has for any object. `isArrayExotic` and `isArrayValue` answer what the language calls IsArray.
+- A read of an index that is no name in any table makes no name (`readAbsentIndex`), so a walk over the gaps is cheap.
+- Compiled code takes the class `Array` for one that an object keeps, and does not look at it again. So `makeSparse`
+  leaves the cell with no element, no room and no packed number: every read, store, `push` and `in` of compiled code
+  finds the index past the end and goes to the runtime. A hole or an index past the end is `undefined` in place only
+  for an array of a shape with no index name (`plainHoleGuard`), which a sparse array never has. The read of `length`
+  with a class already known is the one place that looks at the class again.
+- A walk by index that began on the array (`for-of`, a spread) reads the rest as any object's (`sparseStep`).
+
 The place that makes an array learns from it. An array has the number of its place (`JSArray::site`, in the four bytes
 its cell had to spare; `VM::arraySites_`, at most 65,536). When what a program stores changes the kind, the place notes
 it (`VM::noteKindChange`) and makes its next arrays of that kind from the start. So an array of objects is one of values
@@ -851,8 +867,7 @@ What this means for the design:
 - Calls are counted, not measured in stack: a call deeper than `Options::stackLimit` frames (512 by default) is a
   `RangeError`. Recursion run in place can take one frame for up to three levels.
 - Not compiled by tier 1: functions of more than 20,000 instructions.
-- Arrays are dense: a length past what a gap of `JSArray::kMaxDenseGap` allows (`a.length = 2**32 - 1`) ends in
-  `OutOfMemory` where the language would give a sparse array.
+- A sparse array (see "Sparse arrays") never becomes dense again, and every read and store of it goes the long way.
 - `WeakMap`, `WeakSet`, `WeakRef` and `FinalizationRegistry` count their keys and targets like any reference, and the
   cycle collector leaves those counts out (`NativeState::ephemeron`): a key or a target that only they hold goes at the
   next collection that looks at it, not at once. A `WeakRef`'s target stays for the job that made the reference or

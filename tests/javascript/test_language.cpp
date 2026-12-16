@@ -506,13 +506,13 @@ TEST(superCallsWithNothingToCallAreErrors)
     CHECK(messageOf("class A {} class B extends A { constructor() { } } new B()").find("super") != std::string::npos);
 }
 
-TEST(aHugeArrayLengthIsARangeError)
+TEST(aHugeArrayLengthMakesASparseArray)
 {
-    CHECK(messageOf("var x = []; x.length = 4294967295").find("dense") != std::string::npos);
-    CHECK(messageOf("new Array(4294967295)").find("dense") != std::string::npos);
-    // A write far past the end is an error too: it does not lose the value in silence.
-    CHECK(messageOf("var x = []; x[2 ** 25] = 1").find("dense") != std::string::npos);
-    CHECK(messageOf("var x = []; Object.defineProperty(x, 2 ** 25, { value: 1 })").find("dense") != std::string::npos);
+    CHECK_EQ(num("var x = []; x.length = 4294967295; x.length"), 4294967295.0);
+    CHECK_EQ(num("new Array(4294967295).length"), 4294967295.0);
+    // A write far past the end keeps the value.
+    CHECK_EQ(num("var x = []; x[2 ** 25] = 1; x.length + x[2 ** 25]"), 33554434.0);
+    CHECK_EQ(num("var x = []; Object.defineProperty(x, 2 ** 25, { value: 1 }); x.length + x[2 ** 25]"), 33554434.0);
     CHECK_EQ(num("var x = []; x[2 ** 24] = 1; x.length"), 16777217.0);
 }
 
@@ -6222,6 +6222,50 @@ TEST(deleteOfAnOptionalChainAndEvalThroughALocalName)
     // A source that the parser has no memory for is a RangeError that the program can catch.
     CHECK_EQ(js("var s = '{}'; for (var i = 0; i < 22; i++) s += s; var r; try { eval(s); r = 'no'; } catch (e) { r = e.name; } r"),
              std::string("RangeError"));
+}
+
+TEST(anArrayWithAnIndexOrALengthFarPastItsElementsIsSparse)
+{
+    // An index or a `length` further past the end than an array keeps in a row: the array is one still, and holds
+    // only what it was given.
+    CHECK_EQ(run("var a = [1, 2, 3]; a[4294967294] = 9;"
+                 "[a.length, a[0], a[4294967294], Array.isArray(a), Object.prototype.toString.call(a), Object.keys(a).join('|'),"
+                 " Object.getOwnPropertyNames(a).join('|'), JSON.stringify(Object.getOwnPropertyDescriptor(a, 'length'))].join()"),
+             std::string("4294967295,1,9,true,[object Array],0|1|2|4294967294,0|1|2|4294967294|length,"
+                         "{\"value\":4294967295,\"writable\":true,\"enumerable\":false,\"configurable\":false}"));
+    CHECK_EQ(run("var a = new Array(4294967295); a[3] = 'x'; var b = []; b.length = 4294967295; var c = [1];"
+                 "Object.defineProperty(c, 'length', { value: 4294967295 });"
+                 "[a.length, a.indexOf('x'), a.lastIndexOf('x', 10), 5 in a, b.length, c.length, c[0]].join()"),
+             std::string("4294967295,3,3,false,4294967295,4294967295,1"));
+    // A shorter `length` takes the elements past it, down to one that is not configurable.
+    CHECK_EQ(run("var a = [1, 2, 3]; a[2147483648] = 4; a.length = 2; var b = [1]; b[2147483648] = 2;"
+                 "Object.defineProperty(b, 5, { value: 'kept', configurable: false }); b[9] = 3; b.length = 0;"
+                 "[a.length, a.join(), 2147483648 in a, JSON.stringify(a), b.length, b[5], 9 in b].join()"),
+             std::string("2,1,2,false,[1,2],6,kept,false"));
+    // `push` at the largest length stores its element and then fails on the length, as the language has it; a `length`
+    // that is read-only takes no index at or past it.
+    CHECK_EQ(run("var a = []; a.length = 4294967295; var r; try { a.push(1); r = 'no'; } catch (e) { r = e.name; }"
+                 "var b = [1]; b[2147483648] = 2; Object.defineProperty(b, 'length', { writable: false }); b[2147483649] = 3; b[7] = 'in';"
+                 "[r, a[4294967295], a.length, b.length, 2147483649 in b, b[7]].join()"),
+             std::string("RangeError,1,4294967295,2147483649,false,in"));
+    // The methods read it as the language says, and what they make of a few elements is an array as any other.
+    CHECK_EQ(run("var a = [1, 2, 3]; a[33554432] = 4;"
+                 "[a.filter(function () { return true; }).join(), a.reduce(function (x, y) { return x + y; }), a.slice(1, 3).join(),"
+                 " a.includes(4), a.at(-1), [0].concat(a).length, a.pop(), a.length].join()"),
+             std::string("1,2,3,4,10,2,3,true,4,33554434,4,33554432"));
+    // Code compiled for arrays leaves when one becomes sparse while it runs: by the array itself under another name.
+    CHECK_EQ(run("function sum(a, b, n) { var s = 0; for (var i = 0; i < n; i++) { s += a.length + a[0]; if (i === n - 2) b[2147483648] = 1; } return s; }"
+                 "for (var r = 0; r < 30; r++) sum([1, 2, 3], [], 20000); var x = [1, 2, 3]; sum(x, x, 20000)"),
+             std::string("2147563646"));
+    CHECK_EQ(run("function fill(a, b, n) { for (var i = 0; i < n; i++) { a[i] = i; if (i === 10) b[2147483648] = 1; } }"
+                 "for (var r = 0; r < 30; r++) fill([], [], 20000); var z = []; fill(z, z, 20000);"
+                 "var seen = []; var g = [1, 2, 3]; for (var v of g) { seen.push(v); if (v === 1) g[2147483648] = 1; if (seen.length > 4) break; }"
+                 "[z.length, z[5], z[19999], seen.join()].join()"),
+             std::string("2147483649,5,19999,1,2,3,,"));
+    // `Array.prototype` is an array too: an element far out is read through a hole of any array.
+    CHECK_EQ(run("Array.prototype[2147483648] = 'far'; Array.prototype[1] = 'near'; var r = [[][2147483648], [1, , 3][1]];"
+                 "Array.prototype.length = 0; r.concat([[][2147483648], [1, , 3][1], [3, 1, 2].sort().join('')]).join()"),
+             std::string("far,near,,,123"));
 }
 
 TEST(evalCodeOfADerivedConstructorCallsSuperAndOtherRulesOfTheStagingTests)

@@ -713,6 +713,28 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
         slowArguments(vm, static_cast<JSArray*>(o));
     if (argumentsKeyIsInherited(vm, o, key)) [[unlikely]]
         ownArgumentsProps(vm, o);
+    if (o->cls() == ObjClass::SparseArray && key == vm.atoms.length) [[unlikely]] {
+        // ArraySetLength, as below, of an array whose `length` is a property by name.
+        std::uint32_t wanted = 0;
+        if (desc.hasValue && !desc.isAccessor() && !arrayLengthOf(vm, vv, &wanted))
+            return JSValue::exception();
+        if (desc.isAccessor() || (desc.hasConfigurable && desc.configurable) || (desc.hasEnumerable && desc.enumerable))
+            return reject();
+        std::uint8_t attrs = 0;
+        o->findOwn(vm, key, &attrs);
+        const bool writable = (attrs & attr::kWritable) != 0;
+        if (desc.hasWritable && desc.writable && !writable)
+            return reject();
+        bool refused = false;
+        if (desc.hasValue && wanted != sparseLength(vm, o)) {
+            if (!writable)
+                return reject();
+            refused = !setSparseLength(vm, o, wanted, false);
+        }
+        if (desc.hasWritable && !desc.writable && writable)
+            o->putOwn(vm, key, *o->findOwn(vm, key), 0);
+        return refused ? reject() : JSValue::undefined();
+    }
     if (hasElems(o) && key == vm.atoms.length) {
         // ArraySetLength: the value is converted twice and must come out as the same Uint32; nothing else about `length` can change.
         // (The conversion comes first, and may itself change the array.)
@@ -1674,9 +1696,12 @@ NATIVE(arrayCtor)
         const double d = args[0].asNumber();
         if (d < 0 || d != std::floor(d) || d > 4294967295.0)
             return vm.throwError(ErrorCode::RangeError, "Invalid array length");
-        if (d > double(JSArray::kMaxDenseGap))
-            throw Error(ErrorCode::OutOfMemory, "arrays are dense; this length is too large");
-        a->resize(vm, std::uint32_t(d));
+        if (d > double(JSArray::kMaxDenseGap)) {
+            makeSparse(vm, a);
+            setSparseLength(vm, a, std::uint32_t(d), false);
+        } else {
+            a->resize(vm, std::uint32_t(d));
+        }
     } else {
         a->appendAll(vm, args, argc);
     }
@@ -2038,7 +2063,7 @@ NATIVE(arrayConcat)
     std::uint64_t room = 0;
     for (std::uint32_t i = 0; i <= argc; ++i) {
         const JSValue e = i == 0 ? self : args[i - 1];
-        if (i && isObject(e) && proxyOf(asObject(e)))
+        if (i && isObject(e) && (proxyOf(asObject(e)) || asObject(e)->cls() == ObjClass::SparseArray))
             return arrayConcatGeneric(vm, self, args, argc);  // (whether a proxy is an array is its target's)
         room += hasElems(e) ? static_cast<JSArray*>(asObject(e))->length : 1;
     }

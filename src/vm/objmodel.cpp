@@ -664,7 +664,7 @@ int isArrayValue(VM& vm, JSValue v)
             return fail(vm, "Cannot perform 'IsArray' on a proxy that has been revoked"), -1;
         v = ps->target;
     }
-    return isArray(v) ? 1 : 0;
+    return isArrayExotic(v) ? 1 : 0;
 }
 
 std::string prototypeRefusal(VM& vm, JSObject* o)

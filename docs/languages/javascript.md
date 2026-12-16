@@ -94,8 +94,8 @@ through `Symbol.iterator`, and any object that implements it participates.
 - **Arrow functions have no `this` of their own** and inherit it, along with
   `super`, from the enclosing method.
 - **Arrays are dense, with holes.** Assigning more than 2^24 elements past the
-  end is an `OutOfMemory` error of the engine and does not allocate; deleting an
-  element leaves a hole.
+  end makes the array sparse: it works as the language says, but more slowly,
+  and stays sparse. Deleting an element leaves a hole.
 - **`let`, `const` and `class` at the top of a script are no properties of
   the global object.** They are bindings of the script scope: every later
   script of the context sees them, and a read before the declaration runs is
@@ -184,7 +184,6 @@ These are not there:
 - Threads in a program: a context has one thread. A host shares the bytes of a
   `SharedArrayBuffer` between contexts (`Value::shareBytes`,
   `Context::newSharedArrayBuffer`) and runs each on a thread of its own.
-- Sparse arrays. See "Arrays are dense, with holes" above.
 - An object that `typeof` calls `undefined` (the `[[IsHTMLDDA]]` slot of
   Annex B, for `document.all` of a browser).
 - `Function.prototype.caller` of a sloppy function gives `null`.

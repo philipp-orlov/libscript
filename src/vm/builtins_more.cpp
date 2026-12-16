@@ -57,7 +57,7 @@ bool ownKeys(VM& vm, JSObject* o, bool strings, bool symbols, bool onlyEnumerabl
         std::uint32_t index;
         if (arrayIndexOf(k, &index))
             indexed.push_back({index, k});
-        else
+        else if (!(k == vm.atoms.length && o->cls() == ObjClass::SparseArray))  // (comes first, as an array's)
             named.push_back(k);
     });
     mergeSort(indexed.data(), indexed.data() + indexed.size(), [](const auto& x, const auto& y) { return x.first < y.first; });
@@ -69,7 +69,7 @@ bool ownKeys(VM& vm, JSObject* o, bool strings, bool symbols, bool onlyEnumerabl
             out.push_back(Handle::adopt(JSValue::cell(made)));
         }
     }
-    if (strings && !onlyEnumerable && (hasElems(o) || (o->cls() == ObjClass::String && isString(unwrapped(toJSValue(o), ObjClass::String)))))
+    if (strings && !onlyEnumerable && (hasElems(o) || o->cls() == ObjClass::SparseArray || (o->cls() == ObjClass::String && isString(unwrapped(toJSValue(o), ObjClass::String)))))
         out.push_back(Handle::retained(JSValue::cell(vm.atoms.length)));
     for (Key k : named)
         out.push_back(Handle::retained(JSValue::cell(k)));

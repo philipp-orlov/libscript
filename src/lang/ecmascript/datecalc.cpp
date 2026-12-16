@@ -14,6 +14,7 @@
 #include <limits>
 #include <string>
 
+#include "script/config.hpp"
 #include "script/internal/ecmascript/numconv.hpp"
 #include "script/zone.hpp"
 
@@ -29,6 +30,23 @@ void setLocalZone(const LocalZone& zone)
 {
     g_zone.store(zone.offset || zone.name ? new LocalZone(zone) : nullptr, std::memory_order_release);
 }
+
+#if !(SCRIPT_VM && SCRIPT_INTL)
+// (With Intl these are of src/vm/intl/natives.cpp.)
+std::string icuZoneName(double utc, const void*)
+{
+#if defined(_WIN32)
+    (void)utc;
+    return std::string();
+#else
+    const std::time_t seconds = std::time_t(std::floor(utc / 1000));
+    std::tm local{};
+    return localtime_r(&seconds, &local) && local.tm_zone ? std::string(local.tm_zone) : std::string();
+#endif
+}
+
+bool icuLoaded() { return false; }
+#endif
 
 namespace internal {
 namespace ecmascript {

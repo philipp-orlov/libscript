@@ -5,6 +5,7 @@
 
 #include <limits>
 
+#include "script/zone.hpp"
 #include "lang.hpp"
 #include "tests/test_util.hpp"
 
@@ -1556,6 +1557,26 @@ TEST(errorStackIsAnAccessorOfErrorPrototype)
              std::string("mine true true true 3"));
     CHECK_EQ(run("const o = {}; Error.captureStackTrace(o); try { null.x; } catch (t) { var thrown = t; } [typeof o.stack, Object.hasOwn(o, 'stack'), typeof thrown.stack].join(' ')"),
              std::string("string true string"));
+}
+
+TEST(aHostGivesDatesTheLongNameOfTheZoneFromIcu)
+{
+    // `script::icuZoneName` as a `LocalZone::name`: Date's text has the zone's long name with ICU on the system, and
+    // the C library's short one without. The offset stays the C library's.
+    const std::string before = run("new Date(0).toString()");
+    script::LocalZone zone;
+    zone.name = script::icuZoneName;
+    script::setLocalZone(zone);
+    const std::string named = run("new Date(0).toString()");
+    const std::string offset = run("String(new Date(0).getTimezoneOffset())");
+    script::setLocalZone(script::LocalZone{});
+    CHECK_EQ(named.substr(0, named.find('(')), before.substr(0, before.find('(')));
+    CHECK_EQ(offset, run("String(new Date(0).getTimezoneOffset())"));
+    const std::string name = script::icuZoneName(0, nullptr);
+    if (!name.empty())
+        CHECK(named.find("(" + name + ")") != std::string::npos);
+    if (script::icuLoaded() && run("typeof Intl") == "object")
+        CHECK(name.size() > 3);
 }
 
 TEST(aContextCanGiveEachErrorAStackOfItsOwn)

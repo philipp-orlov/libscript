@@ -51,6 +51,7 @@
 #include "icu.hpp"
 #include "script/context.hpp"
 #include "script/value.hpp"
+#include "script/zone.hpp"
 
 namespace script {
 namespace internal {
@@ -1389,5 +1390,70 @@ Value intlNatives(script::Context& context)
     return n;
 }
 
+/// `script::icuZoneName` (script/zone.hpp).
+std::string zoneLongName(double utc)
+{
+    std::string fallback;
+#if !defined(_WIN32)
+    {
+        const std::time_t seconds = std::time_t(std::floor(utc / 1000));
+        std::tm local{};
+        if (localtime_r(&seconds, &local) && local.tm_zone)
+            fallback = local.tm_zone;
+    }
+#endif
+    if (!api().loaded)
+        return fallback;
+    // One calendar for each thread, opened again when TZ changes.
+    struct Cache
+    {
+        std::string tz;
+        bool known = false;
+        UCalendar* cal = nullptr;
+        std::string names[2];
+        void reset()
+        {
+            if (cal)
+                ICU(ucal_close)(cal);
+            cal = nullptr;
+            names[0].clear();
+            names[1].clear();
+        }
+        ~Cache() { reset(); }
+    };
+    thread_local Cache cache;
+    const char* tz = std::getenv("TZ");
+    const std::string now = tz ? std::string("=") + tz : std::string();
+    if (!cache.known || cache.tz != now) {
+        cache.reset();
+        cache.tz = now;
+        cache.known = true;
+        const std::u16string id = hostZone();
+        UErrorCode st = U_ZERO_ERROR;
+        if (!id.empty())
+            cache.cal = ICU(ucal_open)(p16(id), std::int32_t(id.size()), "en_US", UCAL_GREGORIAN, &st);
+        if (failed(st))
+            cache.cal = nullptr;
+    }
+    if (!cache.cal)
+        return fallback;
+    UErrorCode st = U_ZERO_ERROR;
+    ICU(ucal_setMillis)(cache.cal, utc, &st);
+    const bool dst = ICU(ucal_get)(cache.cal, UCAL_DST_OFFSET, &st) != 0;
+    std::string& name = cache.names[dst ? 1 : 0];
+    if (name.empty()) {
+        const std::u16string n = units16([&](UChar* b, std::int32_t cap, UErrorCode* s) {
+            return ICU(ucal_getTimeZoneDisplayName)(cache.cal, dst ? UCAL_DST : UCAL_STANDARD, "en_US", b, cap, s);
+        });
+        name = toAscii(n);
+    }
+    return name.empty() ? fallback : name;
+}
+
 }  // namespace internal
+
+std::string icuZoneName(double utc, const void*) { return internal::zoneLongName(utc); }
+
+bool icuLoaded() { return internal::icu::api().loaded; }
+
 }  // namespace script

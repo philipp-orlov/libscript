@@ -278,10 +278,10 @@ TEST(classAndStrictCodeEarlyAndRuntimeErrors)
                  "function () { class C { [C]() {} } }].forEach(function (f) { try { f(); r.push('ok'); } catch (e) { r.push(e.name); } }); r.join()"),
              std::string("TypeError,TypeError,TypeError,ReferenceError,ReferenceError"));
     CHECK_EQ(run("class P {} class C extends P { static make() { return new C(); } } C.make() instanceof C"), std::string("true"));
-    // caller and arguments: null for a sloppy function, a TypeError for the rest.
+    // caller and arguments: undefined for a sloppy function (the engine keeps no such thing), a TypeError for the rest.
     CHECK_EQ(run("function t(f) { try { return String(f()); } catch (e) { return e.name; } } function s() {} class B {} "
                  "[t(function () { return s.caller; }), t(function () { return B.caller; }), t(function () { return Math.max.arguments; })].join()"),
-             std::string("null,TypeError,TypeError"));
+             std::string("undefined,TypeError,TypeError"));
 }
 
 TEST(aTopLevelConstCannotBeAssigned)
@@ -6222,6 +6222,50 @@ TEST(deleteOfAnOptionalChainAndEvalThroughALocalName)
     // A source that the parser has no memory for is a RangeError that the program can catch.
     CHECK_EQ(js("var s = '{}'; for (var i = 0; i < 22; i++) s += s; var r; try { eval(s); r = 'no'; } catch (e) { r = e.name; } r"),
              std::string("RangeError"));
+}
+
+TEST(aStoreBehindAnArraysLastElementAsksThePrototypes)
+{
+    // An index right behind the last element is no element yet: a setter of a prototype at that index takes the store,
+    // from `a[i] = v` and from `push`, in code that has run often as in code that has not, for each kind of array.
+    const char* program =
+        "var n = 0, out = '';"
+        "function makeStore() { return function (a, i, v) { a[i] = v; }; } function makePush() { return function (a, v) { a.push(v); }; }"
+        "function mk(kind) { if (kind == 3) { var t = [1]; t.tag = 1; return t; } return kind == 0 ? [1] : kind == 1 ? [1.5] : ['s']; }"
+        "for (var kind = 0; kind < 4; kind++) for (const N of [30, 3000]) {"
+        "  delete Array.prototype[1];"
+        "  var S = makeStore(), P = makePush();"
+        "  var val = kind == 1 ? 2.5 : kind == 2 ? 'x' : 2;"
+        "  for (var k = 0; k < N; k++) { var a = mk(kind), b = mk(kind); S(a, 1, val); P(b, val); if (a[1] !== val || b[1] !== val) out += 'lost '; }"
+        "  Object.defineProperty(Array.prototype, 1, { set(v) { n++; }, configurable: true });"
+        "  n = 0; for (var k = 0; k < N; k++) S(mk(kind), 1, val); if (n != N) out += 'store ' + kind + '/' + N + ' ';"
+        "  n = 0; for (var k = 0; k < N; k++) P(mk(kind), val); if (n != N) out += 'push ' + kind + '/' + N + ' ';"
+        "}"
+        "delete Array.prototype[1];"
+        "Object.defineProperty(Object.prototype, 1, { set(v) { n++; }, configurable: true });"
+        "n = 0; var x = [5]; x[1] = 7; out += n + ',' + x.length; delete Object.prototype[1];"
+        "var let_, value; Object.defineProperty(Array.prototype, 1, { set(v) { value = v; }, configurable: true });"
+        "for ([let_][1] in { key: 1 }) ; delete Array.prototype[1]; out + ',' + value";
+    CHECK_EQ(run(program), std::string("1,1,key"));
+    // `splice` sets the length, as the other methods that change it do: a read-only one is a TypeError.
+    CHECK_EQ(run("var a = [0, 1, 2]; Object.defineProperty(a, 'length', { writable: false });"
+                 "var r = []; for (const f of [() => a.splice(1, 2, 4), () => a.splice(1, 1, 4), () => Object.freeze([1]).splice(0, 0)])"
+                 "  try { f(); r.push('ok'); } catch (e) { r.push(e.name); } r.join() + ':' + a.length"),
+             std::string("TypeError,TypeError,TypeError:3"));
+}
+
+TEST(aStrictAssignmentLooksForItsNameBeforeItsRightSideRuns)
+{
+    // Strict code: a name that is no binding when the assignment starts is a ReferenceError after the right side has
+    // run, also when the right side made a property of the global object by that name. A name the program declares, or
+    // one that is there already, is assigned as ever.
+    CHECK_EQ(run("'use strict'; var g = globalThis, r = [], declared = 1; g.there = 1;"
+                 "function mk() { return 3; }"
+                 "try { made = (g.made = 5); r.push('no'); } catch (e) { r.push(e.name, g.made); }"
+                 "made = mk(); there = mk(); declared = mk(); r.push(made, there, declared);"
+                 "function f(k) { try { late = k == 4000 ? (g.late = 1) : mk(); return 1; } catch (e) { return 0; } }"
+                 "var ok = 0; for (var k = 0; k < 5000; k++) ok += f(k); r.push(ok, g.late); r.join()"),
+             std::string("ReferenceError,5,3,3,3,999,3"));
 }
 
 TEST(anArrayWithAnIndexOrALengthFarPastItsElementsIsSparse)

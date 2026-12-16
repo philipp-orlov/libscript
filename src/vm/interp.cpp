@@ -782,6 +782,13 @@ static bool lexicalWritable(VM& vm, Key name, std::uint8_t attrs)
     return true;
 }
 
+/// `Op::EnvHas` of null: whether the global scope has a binding of `name`, a lexical one or a property of the global
+/// object (an exception when a proxy among its prototypes throws).
+static bool globalHasBinding(VM& vm, Key name)
+{
+    return vm.globalVar(name) || hasProperty(vm, toJSValue(vm.global), name);
+}
+
 /// GlobalDeclarationInstantiation for one name of a script: `kind` 0 a lexical declaration, 1 a `var`, 2 a function.
 static bool checkGlobal(VM& vm, Key name, unsigned kind)
 {
@@ -2743,6 +2750,14 @@ L_ArgStore: {
 }
 L_EnvHas: {
     const JSValue env = R[ins->b];
+    if (env.isNull()) [[unlikely]] {
+        fr->pc = pc;
+        const bool has = globalHasBinding(vm, atoms[ins->c]);
+        if (!vm.exception.isUndefined())
+            FAIL();
+        SET(ins->a, JSValue::boolean(has));
+        NEXT();
+    }
     SET(ins->a, JSValue::boolean(isObject(env) && asObject(env)->findOwn(vm, atoms[ins->c]) != nullptr));
     NEXT();
 }
@@ -3737,7 +3752,8 @@ L_PutElem: {
             a->put(vm, i, R[ins->c]);
             NEXT();
         }
-        if (i == a->length) {
+        // Behind the last element: a store that nothing can intercept either.
+        if (i == a->length && vm.plainHoles(a)) {
             retain(R[ins->c]);
             a->append(vm, R[ins->c]);
             NEXT();
@@ -5961,7 +5977,11 @@ int jitArrayPushPop(VM& vm, std::uint32_t index)
     const JSValue saved = vm.newTarget;
     vm.newTarget = JSValue::undefined();
     vm.nativeCallee = f;
-    const JSValue res = r->native(vm, c.R[c.ins->b + 1], c.R + c.ins->b + 2, c.ins->c, r->nativeData);
+    // A `push` onto an array that is not a plain one, where nothing can intercept it: the site's guard learns its shape.
+    const JSValue self = c.R[c.ins->b + 1];
+    if (c.ins->c == 1 && isObject(self) && asObject(self)->cls() == ObjClass::Array && vm.plainHoles(static_cast<JSArray*>(asObject(self))))
+        vm.noteHoleShape(c.code, index, static_cast<JSArray*>(asObject(self)));
+    const JSValue res = r->native(vm, self, c.R + c.ins->b + 2, c.ins->c, r->nativeData);
     vm.newTarget = saved;
     if (res.isException())
         return 0;
@@ -6207,6 +6227,13 @@ int jitEnvHas(VM& vm, std::uint32_t index)
     JitCtx c = jitCtx(vm, index, false);
     const Ins* ins = c.ins;
     const JSValue env = c.R[ins->b];
+    if (env.isNull()) {
+        const bool has = globalHasBinding(vm, c.atoms[ins->c]);
+        if (!vm.exception.isUndefined())
+            return 0;
+        setReg(vm, c.R[ins->a], JSValue::boolean(has));
+        return 1;
+    }
     setReg(vm, c.R[ins->a], JSValue::boolean(isObject(env) && asObject(env)->findOwn(vm, c.atoms[ins->c]) != nullptr));
     return 1;
 }
@@ -6751,7 +6778,8 @@ int jitPutElem(VM& vm, std::uint32_t index)
             a->put(vm, i, R[ins->c]);
             return 1;
         }
-        if (i == a->length) {
+        if (i == a->length && vm.plainHoles(a)) {
+            vm.noteHoleShape(c.code, index, a);
             retain(R[ins->c]);
             a->append(vm, R[ins->c]);
             return 1;

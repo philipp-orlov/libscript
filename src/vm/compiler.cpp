@@ -1985,6 +1985,10 @@ private:
     std::unordered_set<String> globalConsts_;
     std::unordered_set<String> globalLexicals_;  ///< the `let`, `const` and `class` names of the program's top level
     std::shared_ptr<const std::vector<std::u16string>> globalConstList_;  ///< the same, for lazy stubs
+    /// Every name the program's top level declares (`var`, function, `let`, `const`, `class`): a binding of the global
+    /// scope that cannot go away. And the same for lazy stubs.
+    std::unordered_set<String> globalDeclared_;
+    std::shared_ptr<const std::vector<std::u16string>> globalDeclaredList_;
     int classDepth_ = 0;  ///< inside a class body, all of which is strict
     /// While a parameter's default is worked out: the parameters not yet initialised, which may not be read.
     struct ParamTdz
@@ -4292,7 +4296,25 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
                 return finish(reg);
             }
             const int holder = withHolder(target.text);
+            // Strict code: the name is looked for before the right side runs. No binding of the global scope then is a
+            // ReferenceError after it, also when the right side made one. (A name the program declares is always one; a
+            // literal or a function makes none.)
+            int had = -1;
+            if (fn_->strict && r.kind == Ref::Global && !globalDeclared_.count(target.text) && n.b->kind != NK::NumberLit &&
+                n.b->kind != NK::StringLit && n.b->kind != NK::BoolLit && n.b->kind != NK::NullLit && !isFunctionNode(*n.b) &&
+                evalEnvRefs().empty()) {
+                had = temp();
+                emit(Op::LoadNull, std::uint16_t(had));
+                emit(Op::EnvHas, std::uint16_t(had), std::uint16_t(had), atom(target.text));
+            }
             const std::uint16_t v = exprNamed(*n.b, -1, given);
+            if (had >= 0) {
+                Label bound;
+                emitJump(Op::JTrue, std::uint16_t(had), bound);
+                emit(Op::ThrowError, std::uint32_t(ErrorCode::ReferenceError),
+                     constant(fromValue(vm_, ctx_.str(StringView(target.text + u" is not defined")))));
+                bind(bound);
+            }
             storeHeld(holder, target.text, v, target);
             return finish(v);
         }
@@ -6447,6 +6469,7 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
     info->strictOuter = fn_->strict;
     info->typescript = typescript_;
     info->globalConsts = globalConstList_;
+    info->globalDeclared = globalDeclaredList_;
     CodeBlock* block = functionHeader(n, name, 0);
     for (const UpvalDesc& d : descs)
         block->upvals.push_back(d);
@@ -6462,6 +6485,11 @@ void Compiler::resume(const Node& n, CodeBlock* stub)
         globalConstList_ = info.globalConsts;
         for (const std::u16string& name : *info.globalConsts)
             globalConsts_.insert(String(name.data(), name.size()));
+    }
+    if (info.globalDeclared) {
+        globalDeclaredList_ = info.globalDeclared;
+        for (const std::u16string& name : *info.globalDeclared)
+            globalDeclared_.insert(String(name.data(), name.size()));
     }
     // The function around it, as the stub saw it: one box for each name it captured.
     Fn outer;
@@ -7128,6 +7156,17 @@ CodeBlock* Compiler::programOnce(const Node& program)
                     collectPatternNames(*d->a, lexical);
         }
         globalLexicals_.insert(lexical.begin(), lexical.end());
+        globalDeclared_.insert(lexical.begin(), lexical.end());
+        globalDeclared_.insert(vars.begin(), vars.end());
+        for (const ecmascript::NodePtr& s : program.list)
+            if (s->kind == NK::FunctionDecl)
+                globalDeclared_.insert(s->text);
+        if (!globalDeclared_.empty()) {
+            auto list = std::make_shared<std::vector<std::u16string>>();
+            for (const String& name : globalDeclared_)
+                list->emplace_back(name.data(), name.size());
+            globalDeclaredList_ = std::move(list);
+        }
         // Every name is checked before one is declared: a script that cannot declare all of its names declares none.
         for (const String& v : lexical)
             emit(Op::CheckGlobal, atom(v), 0);

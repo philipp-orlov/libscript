@@ -1395,8 +1395,8 @@ NATIVE(boundCall)
 }
 
 /// `Function.prototype.caller` and `.arguments` (getter and setter alike): the TypeError the language gives for strict
-/// functions, classes, methods, arrows, generators, natives and bound functions; null for an ordinary sloppy function, which
-/// in other engines has properties of its own by these names.
+/// functions, classes, methods, arrows, generators, natives and bound functions; undefined for an ordinary sloppy function, which
+/// in other engines has properties of its own by these names (undefined says that this one has not).
 NATIVE(functionRestricted)
 {
     UNUSED();
@@ -1405,7 +1405,7 @@ NATIVE(functionRestricted)
         constexpr std::uint32_t kNotSloppy = CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kClassConstructor |
                                              CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen;
         if (f->code && !(f->flags & JSFunction::kBound) && (f->flags & JSFunction::kConstructor) && !(f->code->flags & kNotSloppy))
-            return argc ? JSValue::undefined() : JSValue::null();
+            return JSValue::undefined();
     }
     return typeError(vm, "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them");
 }
@@ -2433,7 +2433,7 @@ NATIVE(arrayUnshift)
 NATIVE(arraySplice)
 {
     // (What is not a plain array, or makes its result by another species: the language's own steps.)
-    if (!hasElems(self) || !arraySpeciesPlain(vm, self) || protoElements(vm, self))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || !arraySpeciesPlain(vm, self) || protoElements(vm, self))
         return arraySpliceGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arraySpliceImpl);
 }

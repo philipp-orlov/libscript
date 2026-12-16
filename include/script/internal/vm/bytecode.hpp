@@ -232,6 +232,8 @@ struct LazyInfo
     std::u16string margsName;
     /// The `const` names of the program's top level (`Compiler::globalConsts_`), one list for every stub of the program.
     std::shared_ptr<const std::vector<std::u16string>> globalConsts;
+    /// The names the program's top level declares (`Compiler::globalDeclared_`), in the same way.
+    std::shared_ptr<const std::vector<std::u16string>> globalDeclared;
     std::uint32_t line = 0;
     bool isDeclaration = false;
     bool isArrow = false;

@@ -2450,9 +2450,9 @@ private:
             a_.jmp(*to);
         }
     }
-    /// Guards (RAX the array) that a store into a hole of it cannot be intercepted (VM::holeStoreCell), with `tmp` as
-    /// scratch; false, emitting nothing, when it can be now.
-    bool plainHoleGuard(Reg tmp, Label& fail, std::uint32_t i)
+    /// Guards (`arr` the array) that a store into a hole of it, or behind its last element, cannot be intercepted
+    /// (VM::holeStoreCell), with `tmp` as scratch; false, emitting nothing, when it can be now.
+    bool plainHoleGuard(Reg tmp, Label& fail, std::uint32_t i, Reg arr = RAX)
     {
         JSObject* const ap = vm_.protos.array;
         ValidityCell* const cell = vm_.holeStoreCell();
@@ -2463,7 +2463,7 @@ private:
         // (`HoleRec`, which the runtime fills).
         HoleRec* const rec = vm_.holeRecAt(code_, i);
         Label recorded, chain;
-        a_.cmpI32(mem(RAX, 0), std::int32_t(vm_.rootShapeFor(ap, 0)->id));
+        a_.cmpI32(mem(arr, 0), std::int32_t(vm_.rootShapeFor(ap, 0)->id));
         a_.jcc(CNE, recorded);
         a_.movImm(tmp, reinterpret_cast<std::uint64_t>(cell));
         a_.cmpI32(mem(tmp, kValidityValid), 0);
@@ -2472,7 +2472,7 @@ private:
         a_.bind(recorded);
         a_.movImm(tmp, reinterpret_cast<std::uint64_t>(rec));
         a_.mov32(tmp, mem(tmp, std::int32_t(offsetof(HoleRec, shape))));
-        a_.alu32(7, tmp, mem(RAX, 0));
+        a_.alu32(7, tmp, mem(arr, 0));
         a_.jcc(CNE, fail);
         a_.movImm(tmp, reinterpret_cast<std::uint64_t>(rec));
         a_.mov(tmp, mem(tmp, std::int32_t(offsetof(HoleRec, cell))));
@@ -2603,13 +2603,17 @@ private:
     /// `JSArray::noteStore` for a number stored at the index in `index` of an array that is not frozen: one more number
     /// when it comes right after those known.
     /// The value in rsi, counted, behind the last element of the array in rax, whose index rcx is that of; no room: `bad`.
-    /// Uses rdx.
-    void appendAt(bool number, Label& bad)
+    /// Uses rdx. As a store into a hole, only where nothing can intercept it (`plainHoleGuard` for element site `i`).
+    void appendAt(bool number, Label& bad, std::uint32_t i)
     {
         a_.alu32(7, RCX, mem(RAX, kArrayLength));
         a_.jcc(CNE, bad);
         a_.alu32(7, RCX, mem(RAX, kArrayCapacity));
         a_.jcc(CAE, bad);
+        if (!plainHoleGuard(RDX, bad, i)) {
+            a_.jmp(bad);
+            return;
+        }
         if (number) {
             packAt(RAX, RCX);
         } else {
@@ -8302,7 +8306,7 @@ void Baseline::putElem(std::uint32_t i, const Ins& in)
 
     a_.bind(append);
     a_.mov(RSI, R(in.c));
-    appendAt(false, bad);
+    appendAt(false, bad, i);
     noteElem(i, elemprof::kArray, RSI);
     a_.jmp(done);
 
@@ -8374,6 +8378,13 @@ void Baseline::putElem(std::uint32_t i, const Ins& in)
     a_.bind(otherKind);
     if (Asm::kStubs && kindStubs().put) {
         a_.mov32(RCX, RCX);
+        // The stub also stores behind the last element, which a prototype may intercept as it may a store into a hole.
+        Label within;
+        a_.alu32(7, RCX, mem(RAX, kArrayLength));
+        a_.jcc(CB, within);
+        if (!plainHoleGuard(RDX, bad, i))
+            a_.jmp(bad);
+        a_.bind(within);
         a_.mov(RSI, R(in.c));
         a_.callStub(kindStubs().put);
         a_.test32(RDX, RDX);
@@ -9095,6 +9106,9 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.jcc(CAE, generic);
             a_.aluI32(7, RCX, 0x7ffffffe);
             a_.jcc(CA, generic);
+            // (`push` is a store behind the last element: a setter of a prototype at that index takes it.)
+            if (!plainHoleGuard(RAX, generic, i, RSI))
+                a_.jmp(generic);
             Label stored;
             a_.mov(RAX, R(base + 2));
             retain(RAX);
@@ -9140,8 +9154,11 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         // functions share (`KindStubs`); anything else is the native's. Nothing is counted.
         a_.bind(otherKind);
         if (Asm::kStubs && kindStubs().push) {
-            if (argc == 1)
+            if (argc == 1) {
+                if (!plainHoleGuard(RAX, generic, i, RSI))
+                    a_.jmp(generic);
                 a_.mov(RAX, R(base + 2));
+            }
             a_.callStub(argc == 1 ? kindStubs().push : kindStubs().pop);
             a_.test32(RDX, RDX);
             a_.jcc(CE, generic);

@@ -6793,6 +6793,9 @@ void Baseline::ssaArrayCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liv
     // (rsi the array; nothing below calls out before the join, so the registers stay as they are.)
     Label ints, done;
     if (push) {
+        // (A store behind the last element: a setter of a prototype at that index takes it.)
+        if (!plainHoleGuard(RDX, cold, i, RSI))
+            a_.jmp(cold);
         loadValue(vx, RAX);
         a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::IntArray));
         a_.jcc(CE, ints);
@@ -12248,6 +12251,11 @@ bool Baseline::ssaPutElem(std::uint32_t i, const ssa::Bits& liveAfter)
                 a_.jcc(CNE, bad);
                 a_.alu32(7, RCX, mem(RAX, kArrayCapacity));
                 a_.jcc(CAE, bad);
+                if (!plainHoleGuard(RDX, bad, i)) {
+                    a_.jmp(bad);
+                    a_.bind(next);
+                    continue;
+                }
                 a_.mov(RDX, mem(RAX, kArrayElems));
                 if (dbl)
                     a_.movsdStore(mem(RDX, RCX, 8), x);
@@ -12314,7 +12322,7 @@ bool Baseline::ssaPutElem(std::uint32_t i, const ssa::Bits& liveAfter)
         a_.jmp(join);
         a_.bind(append);
         loadValue(vx, RSI);
-        appendAt(number, bad);
+        appendAt(number, bad, i);
     };
     if (number) {
         // A number over a number: `packed` (a lower bound) stays right as it is.

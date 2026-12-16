@@ -178,10 +178,18 @@ HoleRec* VM::holeRecAt(CodeBlock* code, std::uint32_t index)
 void VM::noteHoleShape(CodeBlock* code, std::uint32_t index, JSArray* a)
 {
     const Shape* s = a->shapeOf(*this);
-    if (!s->proto || s->proto == protos.array)
+    if (!s->proto || a->h.shape == rootShapeFor(protos.array, 0)->id)
         return;  // a plain array's: compiled code knows it without a record
-    const Rare* r = s->proto->rare();
-    ValidityCell* c = r ? r->validity : nullptr;
+    ValidityCell* c;
+    if (s->proto == protos.array) {
+        // An array with properties of its own by name: `Array.prototype`'s cell says as much as `plainHoleStores`.
+        c = holeStoreCell();
+        if (c)
+            c->holes = 1;
+    } else {
+        const Rare* r = s->proto->rare();
+        c = r ? r->validity : nullptr;
+    }
     if (!c || !c->valid || c->holes != 1)
         return;
     HoleRec* rec = holeRecAt(code, index);

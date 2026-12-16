@@ -1369,7 +1369,7 @@ function dateValue(date, what) {
     return x;
 }
 
-const dateFieldTypes = [];
+const dateFieldTypes = ObjectCreate(null);
 {
     const set = (type, ...ids) => { for (const id of ids) dateFieldTypes[id] = type; };
     set('era', 0);

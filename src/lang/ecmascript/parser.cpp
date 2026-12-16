@@ -10,6 +10,7 @@
 #include <vector>
 #include <utility>
 
+#include "base/utf16.hpp"
 #include "script/internal/ecmascript/parser.hpp"
 #include "script/internal/ecmascript/bigint.hpp"
 #include "script/internal/ecmascript/numconv.hpp"
@@ -462,9 +463,9 @@ void Parser::checkModuleName(const String& name)
 {
     for (std::size_t i = 0; i < name.size(); ++i) {
         const char16_t c = name[i];
-        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < name.size() && name[i + 1] >= 0xDC00 && name[i + 1] <= 0xDFFF)
+        if (base::isHighSurrogate(c) && i + 1 < name.size() && base::isLowSurrogate(name[i + 1]))
             ++i;
-        else if (c >= 0xD800 && c <= 0xDFFF)
+        else if (c >= base::kFirstSurrogate && c <= base::kLastSurrogate)
             fail("a string that names an import or an export has no lone surrogate");
     }
 }

@@ -19,6 +19,7 @@
 
 #include "script/script.hpp"
 #include "base/status.hpp"
+#include "base/utf16.hpp"
 #include "sys/file.hpp"
 #include "script/internal/context.hpp"
 #if SCRIPT_VM
@@ -598,14 +599,8 @@ const StringCell* stringCellOf(const Value& v) noexcept
     return cell && cell->kind == CellKind::String ? static_cast<const StringCell*>(cell) : nullptr;
 }
 
-constexpr bool isHighSurrogate(std::uint32_t c) noexcept
-{
-    return c >= 0xD800 && c < 0xDC00;
-}
-constexpr bool isLowSurrogate(std::uint32_t c) noexcept
-{
-    return c >= 0xDC00 && c < 0xE000;
-}
+using base::isHighSurrogate;
+using base::isLowSurrogate;
 
 /// Eight bytes at `p` all below 0x80.
 inline bool asciiWord(const std::uint8_t* p) noexcept
@@ -928,7 +923,7 @@ inline int utf8More16(const Char* p) noexcept
 #if defined(__aarch64__)
     const uint16x8_t a = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p));
     const uint16x8_t b = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p + 8));
-    const uint16x8_t top = vdupq_n_u16(0xF800), sur = vdupq_n_u16(0xD800);
+    const uint16x8_t top = vdupq_n_u16(0xF800), sur = vdupq_n_u16(std::uint16_t(base::kFirstSurrogate));
     if (vmaxvq_u16(vorrq_u16(vceqq_u16(vandq_u16(a, top), sur), vceqq_u16(vandq_u16(b, top), sur))))
         return -1;
     const uint16x8_t two = vdupq_n_u16(0x80), three = vdupq_n_u16(0x800);
@@ -940,7 +935,7 @@ inline int utf8More16(const Char* p) noexcept
     int n = 16;
     for (int k = 0; k < 16; ++k) {
         const std::uint32_t c = p[k];
-        if ((c & 0xF800) == 0xD800)
+        if ((c & 0xF800) == base::kFirstSurrogate)
             return -1;
         n += (c >= 0x80) + (c >= 0x800);
     }
@@ -957,7 +952,7 @@ inline std::size_t utf8CountRun(const Char* p, std::size_t i, std::size_t n, std
     // A unit below 0x80 has no bit of 0xFF80, one below 0x800 none of 0xF800: each compare with zero is 0 or -1 in its
     // lane, the lanes sum them (four a step at most, so the sum is taken out every 4096 steps), and the units take 48
     // bytes a step less one for each -1.
-    const __m128i top = _mm_set1_epi16(short(0xF800)), sur = _mm_set1_epi16(short(0xD800)), zero = _mm_setzero_si128();
+    const __m128i top = _mm_set1_epi16(short(0xF800)), sur = _mm_set1_epi16(short(base::kFirstSurrogate)), zero = _mm_setzero_si128();
     const __m128i low = _mm_set1_epi16(short(0xFF80));
     // (plain text first: thirty-two units a step while all are ASCII)
     for (; i + 32 <= n; i += 32, bytes += 32) {
@@ -1109,7 +1104,7 @@ struct Utf8Out
                 const std::uint32_t h = high;
                 high = 0;
                 if (isLowSurrogate(c)) {
-                    put(0x10000 + ((h - 0xD800) << 10) + (c - 0xDC00));
+                    put(base::joinSurrogates(h, c));
                     continue;
                 }
                 put(h);
@@ -1225,7 +1220,7 @@ struct Utf8Direct
             const std::uint32_t h = high;
             high = 0;
             if (isLowSurrogate(p[0])) {
-                put(0x10000 + ((h - 0xD800) << 10) + (std::uint32_t(p[0]) - 0xDC00));
+                put(base::joinSurrogates(h, p[0]));
                 i = 1;
             } else {
                 put(h);
@@ -1263,7 +1258,7 @@ struct Utf8Direct
                 } else if (i == n) {
                     high = c;  // (its other half may start the next piece)
                 } else if (isLowSurrogate(p[i])) {
-                    put(0x10000 + ((c - 0xD800) << 10) + (std::uint32_t(p[i]) - 0xDC00));
+                    put(base::joinSurrogates(c, p[i]));
                     ++i;
                 } else {
                     put(c);

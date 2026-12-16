@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <string_view>
 
+#include "base/hash.hpp"
 #include "mem/local_heap.hpp"
 #include "script/internal/context.hpp"
 #include "script/internal/vm/cell.hpp"
@@ -262,7 +263,7 @@ private:
     static constexpr std::uint64_t kGone = ~std::uint64_t(0);
     static std::size_t slotOf(std::uint64_t uid, std::size_t mask) noexcept
     {
-        return std::size_t((uid * 0x9E3779B97F4A7C15ull) >> 32) & mask;
+        return std::size_t((uid * base::kGoldenRatio64) >> 32) & mask;
     }
     static std::size_t roundUp(std::size_t n) noexcept
     {

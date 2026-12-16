@@ -3551,8 +3551,8 @@ struct JsonOut
             } else if (c < 0x800) {
                 buf[used++] = char(0xC0 | (c >> 6));
                 buf[used++] = char(0x80 | (c & 0x3F));
-            } else if (c >= 0xD800 && c < 0xDC00 && i + 1 < size && data[i + 1] >= 0xDC00 && data[i + 1] < 0xE000) {
-                c = 0x10000 + ((c - 0xD800) << 10) + (data[++i] - 0xDC00);
+            } else if (base::isHighSurrogate(c) && i + 1 < size && base::isLowSurrogate(data[i + 1])) {
+                c = base::joinSurrogates(c, data[++i]);
                 buf[used++] = char(0xF0 | (c >> 18));
                 buf[used++] = char(0x80 | ((c >> 12) & 0x3F));
                 buf[used++] = char(0x80 | ((c >> 6) & 0x3F));

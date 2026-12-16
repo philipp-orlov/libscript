@@ -8,6 +8,7 @@
 #include <cstring>
 #include <vector>
 
+#include "base/utf16.hpp"
 #include "script/config.hpp"
 
 namespace script {
@@ -453,8 +454,8 @@ std::u16string normalize(std::u16string_view text, bool compose, bool compatibil
     points.reserve(text.size());
     for (std::size_t i = 0; i < text.size(); ++i) {
         char32_t c = text[i];
-        if (c >= 0xD800 && c < 0xDC00 && i + 1 < text.size() && text[i + 1] >= 0xDC00 && text[i + 1] < 0xE000)
-            c = 0x10000 + ((c - 0xD800) << 10) + (text[++i] - 0xDC00);
+        if (base::isHighSurrogate(c) && i + 1 < text.size() && base::isLowSurrogate(text[i + 1]))
+            c = base::joinSurrogates(c, text[++i]);
         data.decompose(c, compatibility, points);
     }
     // Canonical order: each run of combining marks sorted by class, marks of one class as they were.
@@ -492,14 +493,8 @@ std::u16string normalize(std::u16string_view text, bool compose, bool compatibil
     }
     std::u16string result;
     result.reserve(points.size());
-    for (const char32_t c : points) {
-        if (c >= 0x10000) {
-            result.push_back(char16_t(0xD800 + ((c - 0x10000) >> 10)));
-            result.push_back(char16_t(0xDC00 + ((c - 0x10000) & 0x3FF)));
-        } else {
-            result.push_back(char16_t(c));
-        }
-    }
+    for (const char32_t c : points)
+        base::appendCodePointUtf16(result, c);
     return result;
 }
 #else

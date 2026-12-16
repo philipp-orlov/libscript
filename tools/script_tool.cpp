@@ -329,7 +329,8 @@ const apply = Reflect.apply, defineProperty = Object.defineProperty, create = Ob
 // (The first Promise: a script may put another in the global object.)
 const PromiseCtor = Promise, then = PromiseCtor.prototype.then, makeResolvers = PromiseCtor.withResolvers;
 const withResolvers = () => apply(makeResolvers, PromiseCtor, []);
-const promiseAll = PromiseCtor.all, promiseReject = PromiseCtor.reject;
+const promiseReject = PromiseCtor.reject;
+const genNext = (function* () {})().next, asyncGenNext = (async function* () {})().next;
 const registry = new Map();
 const kNamespace = { namespace: true }, kAmbiguous = { ambiguous: true };
 const kDeferred = { deferred: true }, kSource = { source: true };
@@ -475,11 +476,14 @@ function namespaceOf(m, deferred) {
 }
 const deferredOf = (m) => namespaceOf(m, true);
 
+// IsModuleSCCEvaluated: a module of a cycle has run only when the whole cycle has.
+const sccEvaluated = (m) => (m.cycleRoot || m).status === 'evaluated';
+
 // Whether `m` can run to its end now: nothing of it runs or waits, and nothing of it has a top-level await.
 function readyNow(m, seen) {
     if (seen.includes(m)) return true;
     seen.push(m);
-    if (m.status === 'evaluated') return true;
+    if (sccEvaluated(m)) return true;
     return m.status === 'linked' && !m.info.isAsync && m.deps.every(d => readyNow(d, seen));
 }
 
@@ -497,7 +501,7 @@ function evaluateNow(m) {
 function asyncOf(m, seen) {
     if (seen.includes(m)) return [];
     seen.push(m);
-    if (m.status === 'evaluating' || m.status === 'evaluating-async' || m.status === 'evaluated') return [];
+    if (m.status === 'evaluating' || sccEvaluated(m)) return [];
     if (m.info.isAsync) return [m];
     const out = [];
     for (const d of m.deps) out.push(...asyncOf(d, seen));
@@ -537,10 +541,15 @@ function link(m) {
             meta: Object.assign(create(null), { url: 'file://' + x.path }),
         };
     }
-    for (const x of all) x.status = 'linked';
+    // InitializeEnvironment: the call of a module's function makes its function declarations and its exports, and gives
+    // the generator that runs the module (`ModuleInfo::twoStep`).
+    for (const x of all) {
+        x.gen = apply(x.fn, undefined, [x.host, ...x.args]);
+        x.status = 'linked';
+    }
 }
 
-const run = (m) => apply(m.fn, undefined, [m.host, ...m.args]);
+const run = (m) => m.gen && apply(m.info.isAsync ? asyncGenNext : genNext, m.gen, []);
 
 // Evaluate, InnerModuleEvaluation and the rest of the specification's cyclic module records.
 function evaluate(m) {
@@ -641,11 +650,21 @@ function asyncRejected(m, e) {
     m.error = e;
     m.status = 'evaluated';
     m.pending = false;
-    for (const p of m.asyncParents) asyncRejected(p, e);
     if (m.top) m.top.reject(e);
+    for (const p of m.asyncParents) asyncRejected(p, e);
 }
 
 const isObject = (v) => (typeof v === 'object' && v !== null) || typeof v === 'function';
+
+// SafePerformPromiseAll: a promise for all of `promises`, which are the loader's own, with no look at a `then` the
+// program may have put on them.
+function safeAll(promises) {
+    const cap = withResolvers();
+    let remaining = promises.length;
+    if (!remaining) cap.resolve([]);
+    for (const p of promises) apply(then, p, [() => { if (--remaining === 0) cap.resolve([]); }, cap.reject]);
+    return cap.promise;
+}
 
 // import(specifier, options) of the code at `referrer`; `phase`: 'defer' for import.defer, 'source' for import.source.
 function importFrom(referrer, phase) {
@@ -670,11 +689,20 @@ function importFrom(referrer, phase) {
                 return cap.promise;
             }
             const m = fetch(host.resolve(s, referrer), type);
-            link(m);
-            if (phase === 'defer')
-                apply(then, apply(promiseAll, PromiseCtor, [asyncOf(m, []).map(evaluate)]), [() => cap.resolve(deferredOf(m)), cap.reject]);
-            else
-                apply(then, evaluate(m), [() => cap.resolve(namespaceOf(m)), cap.reject]);
+            // ContinueDynamicImport: the module is linked and run in a job of its own, not inside the code that asked.
+            const loaded = withResolvers();
+            loaded.resolve(undefined);
+            apply(then, loaded.promise, [() => {
+                try {
+                    link(m);
+                    if (phase === 'defer')
+                        apply(then, safeAll(asyncOf(m, []).map(evaluate)), [() => cap.resolve(deferredOf(m)), cap.reject]);
+                    else
+                        apply(then, evaluate(m), [() => cap.resolve(namespaceOf(m)), cap.reject]);
+                } catch (e) {
+                    cap.reject(e);
+                }
+            }]);
         } catch (e) {
             cap.reject(e);
         }
@@ -682,14 +710,18 @@ function importFrom(referrer, phase) {
     };
 }
 
-function main(path) {
+// The main module; `failed` is called with what it throws. (By the first `then`: the module may have put another on the
+// prototype.)
+function main(path, failed) {
+    let done;
     try {
         const m = fetch(path, '');
         link(m);
-        return evaluate(m);
+        done = evaluate(m);
     } catch (e) {
-        return apply(promiseReject, PromiseCtor, [e]);
+        done = apply(promiseReject, PromiseCtor, [e]);
     }
+    apply(then, done, [undefined, failed]);
 }
 
 return [main, importFrom, AbstractModuleSource];
@@ -748,6 +780,7 @@ void installModules(script::Context& ctx, const std::string& scriptPath, const s
         // A file loaded as a module is one, with or without an `import` or an `export` of its own.
         const std::string source = fileText(ci, path) + "\nexport {};";
         script::ModuleInfo info;
+        info.twoStep = true;
         script::Assembly assembly = c.compileModule(source, path, info, {}, script::languageOfFile(path) == script::Language::TypeScript
                                                                                   ? script::Language::TypeScript
                                                                                   : script::Language::JavaScript);
@@ -811,8 +844,7 @@ void installModules(script::Context& ctx, const std::string& scriptPath, const s
     ctx.global().get("Object").get("defineProperty").call({ctx.global(), ctx.str("%module"), hidden});
     if (!mainModule)
         return;
-    script::Value done = loader.get(0u).call({ctx.str(fs::absolute(*mainModule).lexically_normal().string())});
-    done.get("then").callWithThis(done, {script::Value::undefined(), ctx.function("failed", [](script::CallInfo& ci) -> script::Value {
+    loader.get(0u).call({ctx.str(fs::absolute(*mainModule).lexically_normal().string()), ctx.function("failed", [](script::CallInfo& ci) -> script::Value {
         gModules.failed = true;
         const script::Value& e = ci.arg(0);
         // An error's stack starts with its name and message.

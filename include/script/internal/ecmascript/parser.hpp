@@ -93,10 +93,14 @@ public:
     /// `parseModule` then does not look for the exports that never change (`ModuleSyntax::LocalExport::fixed`): none
     /// is marked. For a caller that does not ask (the bundler): the look walks the whole tree once more.
     void skipFixedExports() noexcept { findFixed_ = false; }
+    /// `parseModule` then makes the function of a module a generator function (`ModuleInfo::twoStep`): the compiler has
+    /// it stop after its call of `%module.export`.
+    void twoStepModule() noexcept { twoStep_ = true; }
 
 private:
     bool checkRegExps_ = true;
     bool findFixed_ = true;
+    bool twoStep_ = false;
     // ---- token plumbing ----
     void advance();
     bool at(Tok t) const noexcept { return cur_.type == t; }

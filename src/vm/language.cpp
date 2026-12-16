@@ -98,6 +98,8 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
     for (const std::string& p : scriptParams)
         params.push_back(fromUtf8(p));
     ecmascript::ModuleSyntax syntax;
+    if (info.twoStep)
+        parser.twoStepModule();
     ecmascript::NodePtr tree = parser.parseModule(syntax, params);
 #if SCRIPT_LANG_TYPESCRIPT
     if (typescript)

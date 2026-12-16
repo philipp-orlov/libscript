@@ -160,6 +160,12 @@ struct ModuleInfo
     /// of a sloppy function that takes the host's `scriptParams` and then `module`: a CommonJS wrapper.
     bool isModule = false;
     bool isAsync = false;  ///< the function is async: the top level awaits
+    /// Set by the host before the call, for a host that links a module before it runs it, as the language does. The
+    /// function of a module (`isModule`) is then a generator function, an async one when `isAsync`. A call of it makes the
+    /// module's function declarations, calls `module.export` and runs nothing else: a module that imports this one in a
+    /// cycle can call its functions before this one has run. The first `next()` of the generator runs the module, to
+    /// its end or, when `isAsync`, to its first `await` (the promise `next()` gave is settled at its end).
+    bool twoStep = false;
 };
 
 // ------------------------------------------------------------------ jit ---

@@ -2275,7 +2275,9 @@ Assembly Context::compileModule(std::string_view source, std::string_view name, 
     if (!front.compileModule)
         throw Error(ErrorCode::NotSupported, std::string(front.name) + " has no modules on this core");
     impl_->lastEngine = front.engine;
+    const bool twoStep = info.twoStep;
     info = ModuleInfo{};
+    info.twoStep = twoStep;
     std::shared_ptr<CompiledUnit> unit = front.compileModule(*impl_, source, name, scriptParams, info, lazy);
     unit->context = impl_.get();
     unit->alive = impl_->alive;

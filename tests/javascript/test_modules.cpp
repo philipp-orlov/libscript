@@ -244,6 +244,41 @@ TEST(topLevelAwait)
     CHECK_EQ(m.load("main.js").get("out").toString(), std::string("6,7"));
 }
 
+TEST(aTwoStepModuleMakesItsFunctionsBeforeItRuns)
+{
+    // `ModuleInfo::twoStep`: the function is a generator function. Its call makes the function declarations and the
+    // exports and runs nothing; the first `next()` runs the module. With a top-level await it is an async generator.
+    js::Context ctx;
+    script::ModuleInfo info;
+    info.twoStep = true;
+    script::Assembly sync = ctx.compileModule("globalThis.ran = (globalThis.ran || 0) + 1; export function f() { return v; } export let v = 7;",
+                                              "sync.js", info);
+    CHECK(info.isModule && !info.isAsync && info.twoStep);
+    ctx.global().set("fn", ctx.run(sync));
+    CHECK_EQ(ctx.eval("var got = {}; var g = fn({ export(list) { for (let i = 0; i < list.length; i += 2) got[list[i]] = list[i + 1]; } });"
+                      "var r = [typeof ran, typeof got.f(), Object.keys(got).join('|')];"
+                      "try { got.f()(); } catch (e) { r.push(e.name); }"
+                      "var step = g.next(); r.push(ran, got.f()(), got.v(), step.done, g.next().done); r.join()").toString(),
+             std::string("undefined,function,f|v,ReferenceError,1,7,7,true,true"));
+    info = script::ModuleInfo{};
+    info.twoStep = true;
+    script::Assembly async = ctx.compileModule("export function f() { return v; } log.push('start'); export const v = await 5; log.push('end');",
+                                               "async.js", info);
+    CHECK(info.isModule && info.isAsync);
+    ctx.global().set("fn", ctx.run(async));
+    CHECK_EQ(ctx.eval("var log = [], got = {}; var g = fn({ export(list) { for (let i = 0; i < list.length; i += 2) got[list[i]] = list[i + 1]; } });"
+                      "log.push(typeof got.f()); var p = g.next(); log.push(p instanceof Promise); p.then(s => log.push(s.done, got.f()()));"
+                      "log.join()").toString(),
+             std::string("function,start,true"));
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("log.join()").toString(), std::string("function,start,true,end,true,5"));
+    // Without it the function runs the module when it is called, as before.
+    info = script::ModuleInfo{};
+    script::Assembly plain = ctx.compileModule("export function f() { return 1; } globalThis.plain = 1;", "plain.js", info);
+    ctx.global().set("fn", ctx.run(plain));
+    CHECK_EQ(ctx.eval("[fn({ export() {} }), plain].join()").toString(), std::string(",1"));
+}
+
 TEST(importMetaAndDynamicImport)
 {
     Modules m({

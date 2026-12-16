@@ -1005,12 +1005,15 @@ NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& script
                 decl->list.push_back(std::move(d));
             }
             block->list.push_back(std::move(decl));
+            inner->isGenerator = twoStep_;
             NodePtr call = makeNode(NK::Call, 1);
             call->a = std::move(inner);
             NodePtr ret = makeNode(NK::ReturnStmt, 1);
             ret->a = std::move(call);
             block->list.push_back(std::move(ret));
             fn->isAsync = false;
+        } else {
+            fn->isGenerator = twoStep_;
         }
     }
     fn->d = std::move(block);

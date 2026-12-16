@@ -6838,13 +6838,23 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     }
     declareLexical(n.d->list);
     hoistFunctions(n.d->list);
-    // The parameters and the declarations are done when a generator is called, not when it is first resumed.
-    if ((block->flags & CodeBlock::kGenerator) && (!(block->flags & CodeBlock::kAsync) || (block->flags & CodeBlock::kAsyncGen)))
+    // The parameters and the declarations are done when a generator is called, not when it is first resumed. So is the
+    // `%module.export(...)` of a module's function (`ModuleInfo::twoStep`), the statement after its "use strict".
+    std::size_t done = 0;
+    if ((block->flags & CodeBlock::kGenerator) && (!(block->flags & CodeBlock::kAsync) || (block->flags & CodeBlock::kAsyncGen))) {
+        const auto& list = n.d->list;
+        if (list.size() >= 2 && list[1]->kind == NK::ExprStatement && list[1]->a && list[1]->a->kind == NK::Call &&
+            list[1]->a->a->kind == NK::Member && list[1]->a->a->a->kind == NK::Identifier && list[1]->a->a->a->text == u"%module" &&
+            list[1]->a->a->text == u"export")
+            for (; done < 2; ++done)
+                statement(*list[done]);
         emit(Op::GenStart);
+    }
     const int usings = usingsIn(n.d->list);
     if (usings)
         openDisposal(usings == 2);
-    statements(n.d->list);
+    for (std::size_t i = done; i < n.d->list.size(); ++i)
+        statement(*n.d->list[i]);
     if (usings)
         closeDisposal();
     const std::uint16_t r = temp();

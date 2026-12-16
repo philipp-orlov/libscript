@@ -4,6 +4,7 @@
 #include "script/internal/vm/image.hpp"
 
 #include <atomic>
+#include <mutex>
 #include <cstring>
 #include <unordered_map>
 
@@ -747,8 +748,12 @@ struct HostImage
 {
     const std::uint8_t* data = nullptr;
     std::size_t size = 0;
+    const HostImage* older = nullptr;
 };
-/// (Each `setBuiltinImage` keeps its record for good: a VM on another thread may read the one before.)
+/// The records of `setBuiltinImage` are kept for good (a VM on another thread may read the one before), in one list,
+/// newest first, so that none is lost to a leak check; an image given again is the record it already has.
+HostImage* g_imageRecords = nullptr;  // (only under `g_imageWriters`)
+std::mutex g_imageWriters;
 std::atomic<const HostImage*> g_builtinImages[std::size_t(BuiltinText::Count)];
 
 /// The stub of a text that is one function `function (N, module) { ... }`, as `lazyBuiltin` makes it. It runs once:
@@ -764,7 +769,17 @@ CodeBlock* moduleStub(VM& vm, std::string_view text, std::string_view file, std:
 
 void setBuiltinImage(BuiltinText which, const std::uint8_t* data, std::size_t size)
 {
-    g_builtinImages[std::size_t(which)].store(data && size ? new HostImage{data, size} : nullptr, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(g_imageWriters);
+    if (!data || !size) {
+        g_builtinImages[std::size_t(which)].store(nullptr, std::memory_order_release);
+        return;
+    }
+    const HostImage* record = g_imageRecords;
+    while (record && !(record->data == data && record->size == size))
+        record = record->older;
+    if (!record)
+        record = g_imageRecords = new HostImage{data, size, g_imageRecords};
+    g_builtinImages[std::size_t(which)].store(record, std::memory_order_release);
 }
 
 CodeBlock* builtinModule(VM& vm, BuiltinText which, std::string_view text, std::string_view file, std::string_view name)

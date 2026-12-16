@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <ctime>
 #include <limits>
+#include <mutex>
 #include <string>
 
 #include "script/config.hpp"
@@ -21,14 +22,34 @@
 namespace script {
 
 namespace {
-/// The host's zone, or null for the C library's. (Each setLocalZone keeps a copy for good: a date on another thread
-/// may still read the one before.)
+/// A zone the host gave, kept for good: a date on another thread may still read the one before. The records are one
+/// list, newest first, so that none is lost to a leak check, and a zone given again is the record it already has: what
+/// a host that sets zones over and over (as the system's changes) holds is one record for each zone it has ever named.
+struct ZoneRecord
+{
+    LocalZone zone;
+    const ZoneRecord* older;
+};
+ZoneRecord* g_zoneRecords = nullptr;  // (only under `g_zoneWriters`)
+std::mutex g_zoneWriters;
+/// The host's zone, or null for the C library's.
 std::atomic<const LocalZone*> g_zone{nullptr};
 }  // namespace
 
 void setLocalZone(const LocalZone& zone)
 {
-    g_zone.store(zone.offset || zone.name ? new LocalZone(zone) : nullptr, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(g_zoneWriters);
+    if (!zone.offset && !zone.name) {
+        g_zone.store(nullptr, std::memory_order_release);
+        return;
+    }
+    for (const ZoneRecord* r = g_zoneRecords; r; r = r->older)
+        if (r->zone.offset == zone.offset && r->zone.name == zone.name && r->zone.data == zone.data) {
+            g_zone.store(&r->zone, std::memory_order_release);
+            return;
+        }
+    g_zoneRecords = new ZoneRecord{zone, g_zoneRecords};
+    g_zone.store(&g_zoneRecords->zone, std::memory_order_release);
 }
 
 #if !(SCRIPT_VM && SCRIPT_INTL)

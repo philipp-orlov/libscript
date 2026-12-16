@@ -1558,6 +1558,24 @@ TEST(errorStackIsAnAccessorOfErrorPrototype)
              std::string("string true string"));
 }
 
+TEST(aContextCanGiveEachErrorAStackOfItsOwn)
+{
+    // `Context::Options::ownErrorStack`: the form of JavaScriptCore and V8. The property is the error's own, is not
+    // enumerable and takes any value; `Error.prototype` has none.
+    script::Context::Options options;
+    options.ownErrorStack = true;
+    script::Context context(options);
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    CHECK_EQ(js("function f() { return new RangeError('x'); } const e = f(); const d = Object.getOwnPropertyDescriptor(e, 'stack');"
+                "try { null.x; } catch (t) { var thrown = t; }"
+                "[e.stack.split('\\n')[0], /at f /.test(e.stack), Object.getOwnPropertyNames(e).sort().join('|'), d.writable, d.enumerable, d.configurable,"
+                " 'stack' in Error.prototype, Object.hasOwn(thrown, 'stack'), JSON.stringify(e), /RangeError: x/.test(JSON.stringify(e, Object.getOwnPropertyNames(e)))].join()"),
+             std::string("RangeError: x,true,message|stack,true,false,true,false,true,{},true"));
+    CHECK_EQ(js("const g = new Error('m'); g.stack = undefined; const h = new Error('m'); h.stack = 5; delete h.stack;"
+                "[g.stack, Object.getOwnPropertyDescriptor(g, 'stack').enumerable, h.stack].join()"),
+             std::string(",false,"));
+}
+
 TEST(atomicsNegativeOperandsAndFunctionHasInstance)
 {
     // A negative operand is taken modulo 2**64. (It was -1 on arm64, whatever the number.)

@@ -5717,6 +5717,12 @@ void VM::attachStack(JSObject* o)
     }
     const JSValue text = fromValue(*this, ctx.concat(asString(head), asString(stackSeenText)));
     release(head);
+    if (ctx.options.ownErrorStack) {
+        Key k = internKey(std::string_view("stack"));
+        o->putOwn(*this, k, text, attr::kWritable | attr::kConfigurable);
+        detail::decRef(k);
+        return;
+    }
     // (Under a private name: `Error.prototype.stack` is how it is read.)
     o->putOwn(*this, atoms.errorStack, text, attr::kWritable | attr::kConfigurable);
 }
@@ -5880,7 +5886,7 @@ void VM::installBuiltins()
     value(*this, errorProtoObject, "name", str(*this, "Error"));
     value(*this, errorProtoObject, "message", str(*this, ""));
     method(*this, errorProtoObject, "toString", errorToString, 0);
-    {
+    if (!ctx.options.ownErrorStack) {
         Key key = internKey(std::string_view("stack"));
         Key getName = internKey(std::string_view("get stack"));
         Key setName = internKey(std::string_view("set stack"));

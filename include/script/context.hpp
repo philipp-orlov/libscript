@@ -256,6 +256,11 @@ public:
         /// JavaScript: `newHtmlDDA` can make the object with the [[IsHTMLDDA]] slot (the `document.all` of a browser). A
         /// context with this on interprets everything: native code does not know that object.
         bool htmlDDA = false;
+        /// JavaScript: an error has a `stack` property of its own, a data property that is writable and not enumerable,
+        /// as in JavaScriptCore and V8, and `Error.prototype` has no `stack`. Off, `stack` is an accessor of
+        /// `Error.prototype`, as the proposal has it, whose setter takes strings only: an error has no `stack` of its
+        /// own until one is assigned.
+        bool ownErrorStack = false;
         /// How memory is managed. `Counted`: every reference holds a count, and a value is freed the moment its last
         /// reference goes; for tight memory and real-time hosts. `Deferred`: references from script frames hold none
         /// (scans of the frames find them), which makes compiled code faster; a value is freed at the next scan. Fixed for

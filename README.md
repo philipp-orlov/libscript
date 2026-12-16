@@ -262,8 +262,9 @@ On Windows, build with clang-cl (`-DCMAKE_CXX_COMPILER=clang-cl`): MSVC's own co
 `__int128`. The code the JIT writes keeps the System V calling convention there, so it is the code of Linux x64. All
 six languages and both JITs run on Windows x64, and all tests pass there (2026-12-03). The C runtime of Windows knows
 no named time zone (`America/New_York`), so a host can give `Date` its local time zone with `script::setLocalZone`
-(`script/zone.hpp`): a function for the offset at a time and one for the zone's name. pechka gives the zone from the
-system's ICU.
+(`script/zone.hpp`): a function for the offset at a time and one for the zone's name. `script::icuZoneName` is such a
+name function: the zone's long name from the system's ICU ("Pacific Standard Time"). pechka uses it, and gives the
+offsets from the system's ICU on Windows.
 
 On macOS arm64, build with Apple clang; all tests pass there (2026-12-02). The JIT maps its code region two times, one
 view to write and one to run, which the hardened runtime refuses. It leaves the register x18 to the system.

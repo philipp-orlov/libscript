@@ -277,7 +277,8 @@ std::string evaluatingMessage(VM& vm, JSValue base, Key key)
         return {};
     const std::size_t at = std::size_t(f.pc - f.code->code.data());
     const std::size_t start = sourceOffsetAt(f.code, at ? at - 1 : 0);
-    if (start == std::string::npos || !key)
+    // (a symbol is a key too: its read is worded by `nullishReadMessage`)
+    if (start == std::string::npos || !key || isVmCell(key) || key->kind != detail::CellKind::String)
         return {};
     const std::string name = toUtf8(static_cast<StringCell*>(key)->text());
     const std::string_view s = *f.code->source;

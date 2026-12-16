@@ -1053,7 +1053,10 @@ void Baseline::ssaPlanStrings()
             unsigned r = 0xFFFF;
             if (in.opcode() == Op::GetElem && ssaStringSite(i))
                 r = in.b;
-            else if (in.opcode() == Op::GetProp && ssaStringProtoIndex(i) >= 0 && ssaPrimitiveProto(i) == vm_.protos.string)
+            // (A read that has run: one that has not, of a name String.prototype has too (`this.at` on a cold path), says
+            // nothing of its base, and a check of it on the way in would fail every time.)
+            else if (in.opcode() == Op::GetProp && ssaStringProtoIndex(i) >= 0 && ssaPrimitiveProto(i) == vm_.protos.string &&
+                     i < code_->prof.size() && code_->prof[i])
                 r = in.b;
             else if (in.opcode() == Op::Call && in.c >= 1 && (ssaCharCodeCallee(i) || (ssaStrTestCallee(i) && ssaStrTestConst(i))))
                 r = in.b + 1u;

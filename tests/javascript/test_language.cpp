@@ -3209,6 +3209,40 @@ TEST(smallConstructorsRunInPlace)
     }
 }
 
+TEST(aCopyWithCallsRunInPlaceKeepsWhatItsCalleesNotedOfTheirElementReads)
+{
+    // A method with no element read of its own takes in one that reads o[k] by name, and then one that reads a[i] of
+    // an array. The copy keeps what each read noted (without the note, its loop checked that o is an array, left the
+    // code each time, and was compiled again).
+    js::Context ctx;
+    const char* program =
+        "class W { constructor() { this.n = 0; }"
+        "  val(x) { if (typeof x === 'number') this.n += x & 3; else this.keys(x); }"
+        "  keys(v) { const keys = Object.keys(v);"
+        "    for (let i = 0; i < keys.length; i++) { const k = keys[i]; this.n += v[k] === 7 ? 2 : 1; } } }"
+        "var w = new W(); for (var i = 0; i < 30000; i++) w.val({ v: i, s: 'payload' });"
+        "w.n";
+    CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("60001"));
+    CHECK_EQ(ctx.eval("for (var i = 0; i < 30000; i++) w.val([i, 7, 'x']); w.n", "<test>").toString(), std::string("180002"));
+}
+
+TEST(aLoopDoesNotTakeItsObjectForAStringBecauseOfAReadThatHasNotRun)
+{
+    // A loop with a read of `this.at` on a path that has not run: String.prototype has an `at` too, but the loop does
+    // not check on the way in that `this` is a string (the check failed every time, and the code was compiled again).
+    // A loop that reads `s.at` of a string, and the path once it runs, give what they should.
+    js::Context ctx;
+    const char* program =
+        "class W { constructor() { this.at = 0; this.size = 1e9; }"
+        "  put(list) { for (let i = 0; i < list.length; i++) {"
+        "    if (list[i] > this.size) this.size = this.at + list[i]; this.at = (list[i] + i) & 1023; } return this.at; } }"
+        "function chars(s) { let t = 0; for (let i = 0; i < s.length; i++) t += s.at(i).charCodeAt(0); return t; }"
+        "var w = new W(), t = 0; for (var k = 0; k < 20000; k++) t += w.put([k, 2, 3]) + chars('abc');"
+        "t";
+    CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("5980000"));
+    CHECK_EQ(ctx.eval("w.size = 1; w.put([5, 2, 3]) + ',' + w.size", "<test>").toString(), std::string("5,10"));
+}
+
 TEST(inlinedCallsReadTheirArgumentsWhereTheyAre)
 {
     // The callee, `this` and the arguments of an inlined call are not copied into its registers; another callee, a

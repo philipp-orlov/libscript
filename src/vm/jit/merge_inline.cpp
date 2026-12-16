@@ -1156,8 +1156,13 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         d->children.push_back(child);
     }
 
-    const bool hasElemProf = c->elemProf.size() == n, hasElemKinds = c->elemKinds.size() == n,
-               hasGlobalRecs = c->globalRecs.size() == n, hasElemSite = c->elemSite.size() == n;
+    // (A table the caller has not made yet is kept all the same when a callee has it: what the callee's sites noted.)
+    auto has = [&](auto table) {
+        return (c->*table).size() == n ||
+               std::any_of(sites.begin(), sites.end(), [&](const Site& s) { return !(s.callee->*table).empty(); });
+    };
+    const bool hasElemProf = has(&CodeBlock::elemProf), hasElemKinds = has(&CodeBlock::elemKinds),
+               hasGlobalRecs = has(&CodeBlock::globalRecs), hasElemSite = has(&CodeBlock::elemSite);
     // The side tables are kept one entry to an instruction as the code grows.
     auto putSide = [&](const CodeBlock& from, std::uint32_t at, bool call) {
         d->prof.push_back(at < from.prof.size() ? from.prof[at] : std::uint8_t(0));

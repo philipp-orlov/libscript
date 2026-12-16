@@ -361,6 +361,11 @@ public:
     /// at its first call, and the functions never called cost no time and no memory.
     Assembly loadImage(const void* data, std::size_t bytes, std::string_view source, std::string_view name,
                        bool bytesStay = false);
+    /// The image of one of the engine's own JavaScript texts, compiled now: `"intl"` (the text behind `Intl` and the
+    /// locale methods) or `"temporal"` (`Temporal`). A host makes it when it is built and gives it to
+    /// `script::setBuiltinImage` when it starts: the first use of `Intl` then does not parse and compile the text.
+    /// Empty when this build has no such text. An image is for the build of the library that wrote it.
+    std::vector<std::uint8_t> builtinImage(std::string_view name);
     /// Compile without throwing on diagnostics. An empty result means the
     /// program is good and `out`, if given, holds the assembly. A syntax
     /// error still throws, because there is no program to report on.
@@ -626,5 +631,10 @@ private:
 
 /// Library version, e.g. "0.1.0".
 const char* version() noexcept;
+
+/// Give every context of the process the image `Context::builtinImage(name)` made, from now on. The bytes stay as
+/// they are for the rest of the process (static data). An image of another build of the library is not used: the
+/// engine compiles its text then, as it does with no image.
+void setBuiltinImage(std::string_view name, const void* data, std::size_t bytes);
 
 }  // namespace script

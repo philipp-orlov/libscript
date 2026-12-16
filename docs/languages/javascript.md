@@ -144,7 +144,10 @@ Windows.
 - The CMake option `SCRIPT_INTL=OFF` builds the engine without `Intl`.
 
 The natives are in `src/vm/intl/natives.cpp`. The rest is JavaScript text in
-the engine, `src/vm/intl/intl.js`.
+the engine, `src/vm/intl/intl.js`. The engine compiles the text at the first
+use of `Intl`. A host can give an image of the text
+(`script::setBuiltinImage`, see [compilation.md](../compilation.md)): the
+first use then does not parse and does not compile.
 
 ## Temporal
 

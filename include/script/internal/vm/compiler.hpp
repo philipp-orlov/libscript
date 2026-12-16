@@ -18,8 +18,9 @@ CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_v
                           std::shared_ptr<const std::string_view> source = nullptr, bool lazy = false, bool typescript = false);
 
 /// Compile the body of a stub (`CodeBlock::kLazy`) in place: the text is parsed again from `source` (as TypeScript, its
-/// types erased, when the program was TypeScript). Throws what `compileProgram` throws.
-void compileLazy(VM& vm, CodeBlock* stub);
+/// types erased, when the program was TypeScript). Throws what `compileProgram` throws. `lazy` false compiles the functions
+/// inside it too, for an image of the whole text.
+void compileLazy(VM& vm, CodeBlock* stub, bool lazy = true);
 
 /// A stub (`CodeBlock::kLazy`, `kBuiltin`) for a function of the engine written in JavaScript: `text`, which must
 /// outlive the VM, is one strict function expression, compiled at the first call. A function made of the stub is given

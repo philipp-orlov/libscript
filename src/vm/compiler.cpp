@@ -7214,7 +7214,7 @@ CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_v
     return compiler.program(program);
 }
 
-void compileLazy(VM& vm, CodeBlock* stub)
+void compileLazy(VM& vm, CodeBlock* stub, bool lazy)
 {
     const bool typescript = stub->lazy->typescript;
     ecmascript::Parser parser(*stub->source, toUtf8(*stub->file), typescript);
@@ -7246,7 +7246,7 @@ void compileLazy(VM& vm, CodeBlock* stub)
         node = std::move(holder->list[0]->a);
     }
 #endif
-    Compiler compiler(vm, toUtf8(*stub->file), stub->source, /*lazy=*/true, typescript);
+    Compiler compiler(vm, toUtf8(*stub->file), stub->source, lazy, typescript);
     compiler.resume(*node, stub);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("SCRIPT_VM_DUMP")) {

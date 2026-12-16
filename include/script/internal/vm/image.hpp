@@ -31,6 +31,17 @@ bool writeImage(VM& vm, const CodeBlock& code, std::vector<std::uint8_t>& out);
 CodeBlock* readImage(VM& vm, const std::uint8_t* data, std::size_t size, std::string_view file,
                      std::shared_ptr<const std::string_view> source, bool lazy = false);
 
+/// The engine's own JavaScript texts that a host can give an image of (`script::setBuiltinImage`).
+enum class BuiltinText : std::uint8_t { Intl, Temporal, Count };
+/// The image of `which` for every VM of the process from now on. The bytes stay for the rest of the process.
+void setBuiltinImage(BuiltinText which, const std::uint8_t* data, std::size_t size);
+/// The function block of the text `which`, with one count the caller owns: read from the host's image when it gave
+/// one of this build and of `text`, else a stub that is compiled at its first call.
+CodeBlock* builtinModule(VM& vm, BuiltinText which, std::string_view text, std::string_view file, std::string_view name);
+/// Append the image of that block, compiled now, to `out` (`Context::builtinImage`).
+bool builtinModuleImage(VM& vm, std::string_view text, std::string_view file, std::string_view name,
+                        std::vector<std::uint8_t>& out);
+
 /// The names and string constants of an image read with `lazy`: a block names one by its number, and each is made a key
 /// at its first use. The VM keeps it (`VM::imageStrings`) for the stubs.
 struct ImageStrings

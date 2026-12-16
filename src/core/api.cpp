@@ -2836,6 +2836,27 @@ bool Context::hasPendingJobs() const
     return false;
 }
 
+std::vector<std::uint8_t> Context::builtinImage(std::string_view name)
+{
+#if SCRIPT_VM
+    return vm::host::builtinImage(*impl_, name);
+#else
+    (void)name;
+    return {};
+#endif
+}
+
+void setBuiltinImage(std::string_view name, const void* data, std::size_t bytes)
+{
+#if SCRIPT_VM
+    vm::host::setBuiltinImage(name, data, bytes);
+#else
+    (void)name;
+    (void)data;
+    (void)bytes;
+#endif
+}
+
 double Context::settleAsyncWaits(double waitMs)
 {
 #if SCRIPT_VM

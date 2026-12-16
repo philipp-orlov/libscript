@@ -10,6 +10,7 @@
 #include "script/internal/context.hpp"
 #include "script/internal/vm/compiler.hpp"
 #include "script/internal/vm/convert.hpp"
+#include "script/internal/vm/image.hpp"
 #include "builtins_util.hpp"
 #include "intl/icu.hpp"
 
@@ -72,7 +73,7 @@ JSValue intlExports(VM& vm)
         return vm.throwError(ErrorCode::InternalError, e.what());
     }
     method(vm, asObject(natives.get()), "temporal", intlTemporal, 0);
-    CodeBlock* code = lazyBuiltin(vm, moduleText(), std::make_shared<const String>(u"<intl>"), "intl", 2, 2, {});
+    CodeBlock* code = builtinModule(vm, BuiltinText::Intl, moduleText(), "<intl>", "intl");
     const Handle fn = Handle::adopt(toJSValue(vm.newFunction(vm.protos.function, code, nullptr, 0)));
     vm.releaseCode(code);
     const Handle module = Handle::adopt(toJSValue(newPlain(vm, vm.protos.object)));
@@ -88,6 +89,11 @@ JSValue intlExports(VM& vm)
         return exports;
     vm.intl = exports;
     return vm.intl;
+}
+
+bool intlImage(VM& vm, std::vector<std::uint8_t>& out)
+{
+    return builtinModuleImage(vm, moduleText(), "<intl>", "intl", out);
 }
 
 bool intlCall(VM& vm, const char* name, const JSValue* args, std::uint32_t argc, JSValue* out)

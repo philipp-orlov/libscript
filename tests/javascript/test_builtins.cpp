@@ -1579,6 +1579,42 @@ TEST(aHostGivesDatesTheLongNameOfTheZoneFromIcu)
         CHECK(name.size() > 3);
 }
 
+TEST(aHostGivesTheEngineTheImagesOfItsIntlAndTemporalText)
+{
+    // `Context::builtinImage` and `script::setBuiltinImage`: Intl and Temporal from their images give what they give
+    // from their text. Bytes that are no image of this build are not used.
+    const char* const number = "typeof Intl === 'object' ? new Intl.NumberFormat('de').format(1234.5) + (1.5).toLocaleString('fr') : 'no ICU'";
+    const char* const date = "typeof Temporal === 'object' ? Temporal.PlainDate.from('2026-12-15').add({ days: 20 }).toString() : 'no Temporal'";
+    const std::string numberBefore = run(number), dateBefore = run(date);
+    static std::vector<std::uint8_t> intl, temporal, bad;  // (the bytes stay for the rest of the process)
+    {
+        js::Context context;
+        intl = context.builtinImage("intl");
+        temporal = context.builtinImage("temporal");
+        CHECK(context.builtinImage("other").empty());
+    }
+    if (numberBefore != "no ICU")
+        CHECK(intl.size() > 1000);
+    if (dateBefore != "no Temporal")
+        CHECK(temporal.size() > 1000);
+    script::setBuiltinImage("intl", intl.data(), intl.size());
+    script::setBuiltinImage("temporal", temporal.data(), temporal.size());
+    CHECK_EQ(run(number), numberBefore);
+    CHECK_EQ(run(date), dateBefore);
+    CHECK_EQ(run("typeof Temporal === 'object' && typeof Intl === 'object' ? new Temporal.PlainDate(2026, 12, 15).toLocaleString('en-US') : '12/15/2026'"),
+             std::string("12/15/2026"));
+    bad = intl;
+    if (bad.size() > 16) {
+        bad.resize(bad.size() / 2);
+        bad[9] ^= 0xff;
+    }
+    script::setBuiltinImage("intl", bad.data(), bad.size());
+    CHECK_EQ(run(number), numberBefore);
+    script::setBuiltinImage("intl", nullptr, 0);
+    script::setBuiltinImage("temporal", nullptr, 0);
+    CHECK_EQ(run(number), numberBefore);
+}
+
 TEST(aContextCanGiveEachErrorAStackOfItsOwn)
 {
     // `Context::Options::ownErrorStack`: the form of JavaScriptCore and V8. The property is the error's own, is not

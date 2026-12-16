@@ -13,6 +13,7 @@
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/operators.hpp"
 #include "builtins_util.hpp"
+#include "script/internal/vm/image.hpp"
 
 namespace script {
 namespace internal {
@@ -1471,6 +1472,31 @@ Value newHtmlDDA(ContextImpl& ctx)
     JSFunction* f = vm.newNativeFunction(vm.protos.function, call, nullptr, vm.internKey(std::string_view("")), 0);
     f->flags |= JSFunction::kHtmlDDA;
     return adopt(vm, toJSValue(f));
+}
+
+std::vector<std::uint8_t> builtinImage(ContextImpl& ctx, std::string_view name)
+{
+    std::vector<std::uint8_t> out;
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    (void)vm;
+#if SCRIPT_INTL
+    if (name == "intl" && !bi::intlImage(vm, out))
+        out.clear();
+#endif
+#if SCRIPT_TEMPORAL
+    if (name == "temporal" && !bi::temporalImage(vm, out))
+        out.clear();
+#endif
+    return out;
+}
+
+void setBuiltinImage(std::string_view name, const void* data, std::size_t bytes)
+{
+    if (name == "intl")
+        vm::setBuiltinImage(BuiltinText::Intl, static_cast<const std::uint8_t*>(data), bytes);
+    else if (name == "temporal")
+        vm::setBuiltinImage(BuiltinText::Temporal, static_cast<const std::uint8_t*>(data), bytes);
 }
 
 double settleAsyncWaits(ContextImpl& ctx, double waitMs)

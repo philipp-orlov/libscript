@@ -10,6 +10,7 @@
 #include "script/internal/context.hpp"
 #include "script/internal/vm/compiler.hpp"
 #include "script/internal/vm/convert.hpp"
+#include "script/internal/vm/image.hpp"
 #include "builtins_util.hpp"
 
 namespace script {
@@ -57,13 +58,18 @@ NATIVE(temporalIntl)
 
 }  // namespace
 
+bool temporalImage(VM& vm, std::vector<std::uint8_t>& out)
+{
+    return builtinModuleImage(vm, moduleText(), "<temporal>", "temporal", out);
+}
+
 JSValue temporalExports(VM& vm)
 {
     if (!vm.temporal.isUndefined())
         return vm.temporal;
     const Handle natives = Handle::adopt(toJSValue(newPlain(vm, vm.protos.object)));
     method(vm, asObject(natives.get()), "intl", temporalIntl, 0);
-    CodeBlock* code = lazyBuiltin(vm, moduleText(), std::make_shared<const String>(u"<temporal>"), "temporal", 2, 2, {});
+    CodeBlock* code = builtinModule(vm, BuiltinText::Temporal, moduleText(), "<temporal>", "temporal");
     const Handle fn = Handle::adopt(toJSValue(vm.newFunction(vm.protos.function, code, nullptr, 0)));
     vm.releaseCode(code);
     const Handle module = Handle::adopt(toJSValue(newPlain(vm, vm.protos.object)));

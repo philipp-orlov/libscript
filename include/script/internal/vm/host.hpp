@@ -110,6 +110,9 @@ Value newSharedArrayBuffer(ContextImpl& ctx, const std::shared_ptr<void>& memory
 /// `Context::newHtmlDDA`.
 Value newHtmlDDA(ContextImpl& ctx);
 double settleAsyncWaits(ContextImpl& ctx, double waitMs);
+/// `Context::builtinImage` and `script::setBuiltinImage`.
+std::vector<std::uint8_t> builtinImage(ContextImpl& ctx, std::string_view name);
+void setBuiltinImage(std::string_view name, const void* data, std::size_t bytes);
 Value newUint8Array(ContextImpl& ctx, const Value& buffer, std::size_t offset, std::size_t length);
 /// (`prototype`: null for Uint8Array's own.)
 /// (`clear`: false leaves the bytes as the allocator gave them.)

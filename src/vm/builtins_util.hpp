@@ -421,6 +421,8 @@ void lazyGlobal(VM& vm, const LazyGlobal* g);
 void installIntl(VM& vm);
 /// What intl.js exports, made at the first call: null when the system has no ICU, or the exception sentinel. Not counted.
 JSValue intlExports(VM& vm);
+/// Append the image of intl.js to `out` (`Context::builtinImage`).
+bool intlImage(VM& vm, std::vector<std::uint8_t>& out);
 /// Calls function `name` of intl.js: `*out` is its result (or the exception sentinel). False, with nothing done, when
 /// the system has no ICU.
 #if SCRIPT_INTL
@@ -432,6 +434,8 @@ inline bool intlCall(VM&, const char*, const JSValue*, std::uint32_t, JSValue*) 
 void installTemporal(VM& vm);
 /// What temporal.js exports, made at the first call, or the exception sentinel. Not counted.
 JSValue temporalExports(VM& vm);
+/// Append the image of temporal.js to `out` (`Context::builtinImage`).
+bool temporalImage(VM& vm, std::vector<std::uint8_t>& out);
 /// Calls function `name` of temporal.js: its result, or the exception sentinel.
 JSValue temporalCall(VM& vm, const char* name, const JSValue* args, std::uint32_t argc);
 /// The trap `name` of a proxy's handler: a function, undefined for none, or the exception sentinel.

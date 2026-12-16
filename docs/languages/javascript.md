@@ -184,12 +184,15 @@ These are not there:
 - Threads in a program: a context has one thread. A host shares the bytes of a
   `SharedArrayBuffer` between contexts (`Value::shareBytes`,
   `Context::newSharedArrayBuffer`) and runs each on a thread of its own.
-- An object that `typeof` calls `undefined` (the `[[IsHTMLDDA]]` slot of
-  Annex B, for `document.all` of a browser).
 - `Function.prototype.caller` of a sloppy function gives `null`.
 
 These have limits:
 
+- **An object that `typeof` calls `undefined`** (the `[[IsHTMLDDA]]` slot of
+  Annex B, for `document.all` of a browser). A host makes one with
+  `Context::newHtmlDDA` in a context with `Context::Options::htmlDDA`. The
+  object is false as a boolean and `== null` is true of it. Such a context
+  interprets everything: compiled code does not know that object.
 - **Tail calls.** The interpreter makes a tail call in strict code: a call
   whose result the function returns at once, with no `try` block around it.
   Compiled code makes no tail calls. A function that a chain of 16 tail

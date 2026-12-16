@@ -11064,6 +11064,10 @@ void Baseline::ssaGlobalRead(std::uint32_t i, Label& bad)
     JSObject* g = vm_.global;
     std::uint8_t attrs = 0;
     JSValue* slot = g->findOwn(vm_, code_->atoms[code_->code[i].b], &attrs);
+    if (!slot || (attrs & attr::kAccessor)) {
+        a_.jmp(bad);  // (nothing to read at an index of its own)
+        return;
+    }
     JSValue* inlineBase = g->inl();
     const std::uint32_t index = slot >= inlineBase && slot < inlineBase + g->h.aux ? std::uint32_t(slot - inlineBase)
                                                                                  : std::uint32_t(slot - g->slots) + g->h.aux;

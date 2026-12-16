@@ -2766,6 +2766,23 @@ private:
         a_.mov(dst, mem(s, kStrChars));
         a_.bind(done);
     }
+    /// The index of the global `name`'s slot, for `globalSlot`, where the interpreter reads it (`VM::globalVar`: a
+    /// lexical binding, which the global object keeps under a key of its own, comes before a property of the name). False
+    /// when there is none, or it is an accessor: no index to give, and the read is left to the code that follows the guard.
+    /// `lexical` is whether it is a binding of that kind, which holds the mark of its dead zone until it is initialized.
+    bool globalIndexOf(Key name, std::uint32_t& index, bool& lexical)
+    {
+        JSObject* g = vm_.global;
+        std::uint8_t attrs = 0;
+        Key at = nullptr;
+        JSValue* slot = vm_.globalVar(name, &attrs, &at);
+        if (!slot || (attrs & attr::kAccessor))
+            return false;
+        JSValue* inl = g->inl();
+        index = slot >= inl && slot < inl + g->h.aux ? std::uint32_t(slot - inl) : std::uint32_t(slot - g->slots) + g->h.aux;
+        lexical = at != name;
+        return true;
+    }
     /// The address of slot `index` of the global object, into rdx: its inline slots never change in number, so only a
     /// slot outside them needs a load (of where they are now).
     void globalSlot(std::uint32_t index)

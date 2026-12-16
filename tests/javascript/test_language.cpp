@@ -4510,6 +4510,28 @@ TEST(typeofNotAndTruthInCompiledCode)
     }
 }
 
+TEST(aClassOfTheProgramsTopLevelIsReadByCompiledCodeThatCreatesItsInstances)
+{
+    // A class is a lexical binding of the global scope, not a property of the global object under its name: the read of it
+    // by a `new` that is made in place (a static method making an instance of its own class, called from a loop) is of that
+    // binding, in every tier, and the native code does not look for a property that is not there.
+    const char* program =
+        "class V { static add(a, b) { return new V(a.x + b.x); } constructor(x) { this.x = x; } } "
+        "function run(n) { var s = 0; for (var i = 0; i < n; i++) { var v = V.add(new V(i), new V(1)); s += v.x; } return s; } "
+        "run(3000) + ',' + run(5)";
+    for (int mode = 0; mode < 3; ++mode) {
+        script::Context::Options options;
+        if (mode == 0)
+            options.jit.mode = script::JitOptions::Mode::Off;
+        else if (mode == 1)
+            options.jit.threshold = 1;
+        else
+            options.jit.mode = script::JitOptions::Mode::Eager;
+        js::Context ctx(options);
+        CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("4501500,15"));
+    }
+}
+
 TEST(newOfClassesAndFunctionsInCompiledCode)
 {
     // `new` finds `prototype` in slot 2 of any function whose shape says so (classes with statics, fields, derived

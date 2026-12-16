@@ -2183,6 +2183,10 @@ void Baseline::emitChain(std::uint32_t i)
         JSObject* g = vm_.global;
         std::uint8_t attrs = 0;
         JSValue* slot = g->findOwn(vm_, code_->atoms[in.b], &attrs);
+        if (!slot || (attrs & attr::kAccessor)) {
+            a_.jmp(bad);  // (nothing to read at an index of its own)
+            break;
+        }
         JSValue* inl = g->inl();
         const std::uint32_t index = slot >= inl && slot < inl + g->h.aux ? std::uint32_t(slot - inl)
                                                                           : std::uint32_t(slot - g->slots) + g->h.aux;
@@ -4072,16 +4076,24 @@ void Baseline::emitReadInto(std::uint32_t i, bool fromRax, Label& bad)
 {
     const Ins& in = code_->code[i];
     if (in.opcode() == Op::GetGlobal) {
-        JSObject* g = vm_.global;
-        std::uint8_t attrs = 0;
-        JSValue* slot = g->findOwn(vm_, code_->atoms[in.b], &attrs);
-        JSValue* inl = g->inl();
-        const std::uint32_t index = slot >= inl && slot < inl + g->h.aux ? std::uint32_t(slot - inl)
-                                                                          : std::uint32_t(slot - g->slots) + g->h.aux;
+        // As the plan found it (`planCalleeReads`): a class or a `let` of the program's top level is a lexical binding, not
+        // a property of the name. With none to read, the code leaves.
+        std::uint32_t index = 0;
+        bool lexical = false;
+        if (!globalIndexOf(code_->atoms[in.b], index, lexical)) {
+            a_.jmp(bad);
+            return;
+        }
         a_.cmpI32(mem(R12, kVmGlobalEpoch), std::int32_t(vm_.globalEpoch));
         a_.jcc(CNE, bad);
         globalSlot(index);
         a_.mov(RAX, mem(RDX, 0));
+        if (lexical) {
+            // (Not initialized yet: the interpreter throws.)
+            a_.movImm(RCX, JSValue::uninit().bits);
+            a_.cmp(RCX, RAX);
+            a_.jcc(CE, bad);
+        }
         return;
     }
     const InlineCache& ic = code_->caches[code_->code[i + 1].a];

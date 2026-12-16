@@ -6275,9 +6275,12 @@ TEST(deleteOfAnOptionalChainAndEvalThroughALocalName)
     CHECK_EQ(js("function f(eval) { var q = 5; return eval('q'); } [f(eval), f(x => x + '!')].join()"), std::string("5,q!"));
     // `Array.prototype.toString` calls the `join` the array has now.
     CHECK_EQ(run("Array.prototype.join = function () { return 'mine'; }; Array.prototype.toString.call([1, 2])"), std::string("mine"));
-    // A source that the parser has no memory for is a RangeError that the program can catch.
+#if !defined(__SANITIZE_ADDRESS__)
+    // A source that the parser has no memory for is a RangeError that the program can catch. (Under the address
+    // sanitizer a node is an allocation of its own, as `Node::operator new` has it, so the pool of the parser does not fill.)
     CHECK_EQ(js("var s = '{}'; for (var i = 0; i < 22; i++) s += s; var r; try { eval(s); r = 'no'; } catch (e) { r = e.name; } r"),
              std::string("RangeError"));
+#endif
 }
 
 TEST(aStoreBehindAnArraysLastElementAsksThePrototypes)

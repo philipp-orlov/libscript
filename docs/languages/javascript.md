@@ -184,7 +184,8 @@ These are not there:
 - Threads in a program: a context has one thread. A host shares the bytes of a
   `SharedArrayBuffer` between contexts (`Value::shareBytes`,
   `Context::newSharedArrayBuffer`) and runs each on a thread of its own.
-- `Function.prototype.caller` of a sloppy function gives `null`.
+- `caller` and `arguments` of a sloppy function: both give `undefined`. The
+  engine keeps no record of the caller of a function.
 
 These have limits:
 
@@ -200,24 +201,22 @@ These have limits:
   stack. A function that was compiled before such a chain started keeps its
   compiled code, and a deep chain through it is a `RangeError`.
 - **The properties of strings in a regular expression** (`\p{RGI_Emoji}` and
-  the six others, with the `v` flag) take their members from the ICU library
-  of the system (ICU 70 or later). The set is that of the Unicode version of
-  that library. Without ICU, such a property is a `SyntaxError`.
-- **A store to the index that is the length of an array** does not look for
-  a setter with that index on `Array.prototype`. A store into a hole does.
-- **Modules.** The loader of the command-line tool makes the functions of a
-  module when the module starts to run, not when it is linked. A module of a
-  cycle that calls a function of a module that has not started gets a
-  `ReferenceError`.
+  the six others, with the `v` flag) take their members from the tables of
+  the engine, which are those of Unicode 17. A build without the tables
+  (`SCRIPT_UNICODE_PROPERTIES` off) has no such property: it is a
+  `SyntaxError` there.
+- **Modules.** A host that calls the function of a module only when the
+  module runs gives a module of a cycle a `ReferenceError` when it calls a
+  function of a module that has not started. With `ModuleInfo::twoStep` the
+  function is a generator function: the call of it makes the function
+  declarations and the exports, and the first `next()` runs the module. The
+  command-line tool links its modules that way.
 - **A class in sloppy code.** The body of a class is strict code. The
   `extends` expression and the computed keys of a class run with the
   strictness of the code around the class: a store that fails there is silent
   in sloppy code.
 - **A store through `super`** (`super.x = v`, `super[k] = v`) reads the
   prototype of the home object after it evaluates the right side, not before.
-- **An assignment to an undeclared name in strict code** looks for the name
-  after it evaluates the right side. When the right side makes the global
-  property, the assignment stores to it and is no `ReferenceError`.
 - **The source of one `eval` or `Function` call** has a limit, which is the
   size of the memory pool of the parser (two million empty blocks fit, four
   million do not); past it the call is a `RangeError`.

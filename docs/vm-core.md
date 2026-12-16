@@ -731,22 +731,18 @@ drives; a generator's `return(v)` throws a marker that `finally` blocks see and 
 
 ## test262
 
-`tools/run_test262.py`: 48,704 of 48,974 pass on arm64 (test262 at `e4a5a93b`, the default folders `test/built-ins`,
-`test/language` and `test/annexB`). Of the 270 that fail:
-
-| Tests | Cause |
-|--:|---|
-| 254 | `$262.createRealm` and `ShadowRealm`: a context has one realm |
-| 7 | properties of strings in a regular expression that need Unicode 16 or 17 (the system's ICU 74 has Unicode 15.1) |
-| 9 | single tests: a read-only `length` of an array that is not frozen, `Function.prototype.caller`, an assignment in strict code to a global that its right side makes, a setter of `Array.prototype` at the index that is the length, and five of the module loader of the tool (functions of a module in a cycle, the order of rejections with top-level await, `import defer` with an async cycle) |
+`tools/run_test262.py`: 48,720 of 48,974 pass on arm64 (test262 at `e4a5a93b`, the default folders `test/built-ins`,
+`test/language` and `test/annexB`). All 254 that fail need a second realm (`$262.createRealm`, `ShadowRealm`): a context
+has one realm.
 
 `test/intl402`: 3,391 of 3,421 pass with ICU 74. Of the 30 that fail, 11 need a second realm, 8 need the data of
 the Chinese calendar that `Temporal` reads, and 6 need locale data that ICU 74 has not (the `gara` digits, the time
 zone alias `est`, the default numbering system of `ar`, the compact form of `en-IN`, the eras of `islamic-civil`).
 The canonical form of a language tag follows UTS 35 Annex C with the alias data of ICU.
 
-`test/staging`: 1,391 of 1,487 pass. Of the 96 that fail, 78 need a second realm, 10 are the `caller` and
-`arguments` properties of a function, and the others are tests of
+`test/staging`: 1,389 of 1,487 pass. Of the 98 that fail, 78 need a second realm, 12 are the `caller` and
+`arguments` properties of a function (tests of SpiderMonkey, which has them; two of them want `null` where the main
+folders accept `undefined`), and the others are tests of
 SpiderMonkey for behavior that the language does not ask for or that a test of the main folders contradicts, and the
 limits that `docs/languages/javascript.md` lists.
 

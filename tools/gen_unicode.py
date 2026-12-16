@@ -335,6 +335,31 @@ for cp in sorted(decomp):
     at = cp
 bytesOut('kDecompositionData', data)
 print('normalization bytes', len(data))
+
+# ---- the properties of strings (`\\p{RGI_Emoji}` and the six it is the union of), in the order `kStringProperties` has
+# Each property: the size of its ranges of single code points and those ranges (as `encode` writes them), the number of
+# its longer strings, and each string as its length and its code points.
+stringProps = ['Basic_Emoji', 'Emoji_Keycap_Sequence', 'RGI_Emoji_Modifier_Sequence', 'RGI_Emoji_Flag_Sequence',
+               'RGI_Emoji_Tag_Sequence', 'RGI_Emoji_ZWJ_Sequence']
+single = {name: [] for name in stringProps}
+longer = {name: [] for name in stringProps}
+for fname in ['emoji-sequences.txt', 'emoji-zwj-sequences.txt']:
+    for f in lines(fname):
+        if '..' in f[0] or ' ' not in f[0]:
+            single[f[1]].append(cprange(f[0]))
+        else:
+            longer[f[1]].append([int(x, 16) for x in f[0].split()])
+data = bytearray()
+for name in stringProps:
+    assert single[name] or longer[name], name
+    ranges = encode(merged(single[name]))
+    data += leb(len(ranges)) + ranges + leb(len(longer[name]))
+    for s in sorted(longer[name]):
+        data += leb(len(s))
+        for cp in s:
+            data += leb(cp)
+bytesOut('kStringPropertyData', data)
+print('properties of strings bytes', len(data))
 w.append('#endif  // SCRIPT_UNICODE_PROPERTIES\n')
 Path(sys.argv[2]).write_text('\n'.join(w))
 print('runs', len(runs(upper)), len(runs(lower)), len(runs(fold)), 'special', len(specialUpper), 'props bytes', len(blob))

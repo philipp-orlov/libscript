@@ -51,7 +51,6 @@ struct ULocaleDisplayNames;
 struct UNumberingSystem;
 struct UNormalizer2;
 struct UResourceBundle;
-struct USet;
 
 // The values of ICU's enumerations that libscript passes.
 enum : int {
@@ -225,10 +224,7 @@ enum : int {
     X(const UChar*, ures_getStringByIndex, (const UResourceBundle*, std::int32_t, std::int32_t*, UErrorCode*)) \
     X(std::int32_t, ures_getSize, (const UResourceBundle*)) \
     X(const char*, ures_getKey, (const UResourceBundle*)) \
-    X(void, ures_close, (UResourceBundle*)) \
-    X(const USet*, u_getBinaryPropertySet, (int, UErrorCode*)) \
-    X(std::int32_t, uset_getItemCount, (const USet*)) \
-    X(std::int32_t, uset_getItem, (const USet*, std::int32_t, std::int32_t*, std::int32_t*, UChar*, std::int32_t, UErrorCode*))
+    X(void, ures_close, (UResourceBundle*))
 
 struct Api
 {
@@ -244,10 +240,6 @@ struct Api
 
 /// The functions, loaded at the first call (from any thread).
 const Api& api();
-
-/// The members of a binary property of ICU, one of strings also (UCHAR_BASIC_EMOJI = 65 to UCHAR_RGI_EMOJI = 71, from
-/// ICU 70 on): the code points in `set`, the longer strings in `strings`. False when the system's ICU does not have it.
-bool binaryPropertySet(int property, std::vector<std::pair<char32_t, char32_t>>& set, std::vector<std::u32string>& strings);
 
 }  // namespace icu
 }  // namespace internal

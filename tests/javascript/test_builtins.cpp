@@ -1592,9 +1592,14 @@ TEST(regexpClassStringsAndPropertiesOfStrings)
     CHECK_EQ(run("['\\\\p{RGI_Emoji}|u', '\\\\P{RGI_Emoji}|v', '[^\\\\p{Basic_Emoji}]|v', '\\\\p{RGI_Emoji=Y}|v'].map(t => {"
                  "  try { new RegExp(...t.split('|')); return 'ok'; } catch (e) { return e.name; } }).join()"),
              std::string("SyntaxError,SyntaxError,SyntaxError,SyntaxError"));
-    // The members come from the system's ICU (70 or later). Without it the name is a SyntaxError.
+    // The members come from the engine's own tables (Unicode 17), which a compact build leaves out: the name is a
+    // SyntaxError there.
     if (run("try { new RegExp('\\\\p{RGI_Emoji}', 'v'); 'ok' } catch (e) { e.name }") != "ok")
         return;
+    CHECK_EQ(run("[/^\\p{Basic_Emoji}$/v.test('\\u{1F6D8}'), /^\\p{RGI_Emoji_Flag_Sequence}$/v.test('\\u{1F1E8}\\u{1F1F6}'),"
+                 " /^\\p{RGI_Emoji}$/v.test('\\u{1F46F}\\u{1F3FB}'), /^\\p{RGI_Emoji_Tag_Sequence}$/v.test('\\u{1F3F4}\\u{E0067}\\u{E0062}\\u{E0065}\\u{E006E}\\u{E0067}\\u{E007F}'),"
+                 " /^\\p{Basic_Emoji}$/v.test('a')].join()"),
+             std::string("true,true,true,true,false"));
     CHECK_EQ(run("const family = '\\u{1F468}\\u200D\\u{1F469}\\u200D\\u{1F467}', key = '1\\uFE0F\\u20E3', flag = '\\u{1F1E9}\\u{1F1EA}';"
                  "[/^\\p{RGI_Emoji}$/v.test(family), /\\p{RGI_Emoji}/v.exec('x' + family + 'y')[0] === family,"
                  " /^\\p{RGI_Emoji}+$/v.test(family + key + flag + '\\u{1F600}'), /^\\p{Emoji_Keycap_Sequence}$/v.test(key),"

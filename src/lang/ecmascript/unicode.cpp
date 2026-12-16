@@ -296,6 +296,50 @@ bool lookupProperty(std::string_view name, std::string_view value, Ranges& out)
 #endif
 }
 
+bool lookupStringProperty(std::string_view name, Ranges& out, std::vector<std::u32string>& strings)
+{
+#if SCRIPT_UNICODE_PROPERTIES
+    // (In the order of `kStringPropertyData`; the last is all of them.)
+    static const char* const kStringProperties[] = {"Basic_Emoji", "Emoji_Keycap_Sequence", "RGI_Emoji_Modifier_Sequence",
+                                                    "RGI_Emoji_Flag_Sequence", "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence"};
+    const bool all = name == "RGI_Emoji";
+    bool found = false;
+    const unsigned char* data = kStringPropertyData;
+    const auto next = [&]() {
+        std::uint32_t value = 0;
+        for (int shift = 0;; shift += 7) {
+            const unsigned char b = *data++;
+            value |= std::uint32_t(b & 0x7f) << shift;
+            if (!(b & 0x80))
+                return value;
+        }
+    };
+    for (const char* const property : kStringProperties) {
+        const bool wanted = all || name == property;
+        found |= wanted;
+        const std::uint32_t size = next();
+        if (wanted) {
+            const Ranges part = decode(data, size);
+            out.insert(out.end(), part.begin(), part.end());
+        }
+        data += size;
+        for (std::uint32_t count = next(); count > 0; --count) {
+            std::u32string s;
+            for (std::uint32_t length = next(); length > 0; --length)
+                s.push_back(char32_t(next()));
+            if (wanted)
+                strings.push_back(std::move(s));
+        }
+    }
+    if (all)
+        std::sort(out.begin(), out.end());
+    return found;
+#else
+    (void)name, (void)out, (void)strings;
+    return false;
+#endif
+}
+
 #if SCRIPT_UNICODE_PROPERTIES
 namespace {
 

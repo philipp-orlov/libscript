@@ -15,9 +15,6 @@
 #include "base/utf16.hpp"
 #include "script/config.hpp"
 #include "script/internal/ecmascript/unicode.hpp"
-#if SCRIPT_VM && SCRIPT_INTL
-#include "../../vm/intl/icu.hpp"
-#endif
 
 namespace script {
 namespace internal {
@@ -890,20 +887,14 @@ private:
         if (name.empty() || (sawEquals && value.empty()))
             bad("invalid property name");
         if (sets_ && !sawEquals) {
-            // The properties of strings, by their numbers in ICU (UCHAR_BASIC_EMOJI and on).
-            static const char* const kOfStrings[] = {"Basic_Emoji", "Emoji_Keycap_Sequence", "RGI_Emoji_Modifier_Sequence", "RGI_Emoji_Flag_Sequence",
-                                                     "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence", "RGI_Emoji"};
-            for (int i = 0; i < 7; ++i) {
-                if (name != kOfStrings[i])
-                    continue;
+            // The properties of strings.
+            Ranges single;
+            std::vector<std::u32string> strings;
+            if (unicode::lookupStringProperty(name, single, strings)) {
                 if (negated)
                     bad("a property of strings cannot be negated");
-#if SCRIPT_VM && SCRIPT_INTL
-                if (!icu::binaryPropertySet(65 + i, out, escapeStrings_))
-                    bad("this property needs the system's ICU, version 70 or later");
-#else
-                bad("this property needs the system's ICU");
-#endif
+                out.insert(out.end(), single.begin(), single.end());
+                escapeStrings_.insert(escapeStrings_.end(), strings.begin(), strings.end());
                 return;
             }
         }

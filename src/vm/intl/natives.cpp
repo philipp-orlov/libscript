@@ -144,40 +144,6 @@ const Api& api()
     return functions;
 }
 
-bool binaryPropertySet(int property, std::vector<std::pair<char32_t, char32_t>>& set, std::vector<std::u32string>& strings)
-{
-    const Api& a = api();
-    if (!a.loaded || !a.u_getBinaryPropertySet || !a.uset_getItemCount || !a.uset_getItem)
-        return false;
-    UErrorCode status = U_ZERO_ERROR;
-    const USet* members = a.u_getBinaryPropertySet(property, &status);
-    if (failed(status) || !members)
-        return false;
-    const std::int32_t count = a.uset_getItemCount(members);
-    for (std::int32_t i = 0; i < count; ++i) {
-        // An item is a range of code points, or a string, and then the length comes back.
-        UChar text[64];
-        std::int32_t lo = 0, hi = 0;
-        status = U_ZERO_ERROR;
-        const std::int32_t length = a.uset_getItem(members, i, &lo, &hi, text, 64, &status);
-        if (failed(status))
-            return false;
-        if (length == 0) {
-            set.emplace_back(char32_t(lo), char32_t(hi));
-            continue;
-        }
-        std::u32string s;
-        for (std::int32_t k = 0; k < length; ++k) {
-            char32_t c = text[k];
-            if (c >= 0xd800 && c < 0xdc00 && k + 1 < length)
-                c = 0x10000 + ((c - 0xd800) << 10) + (char32_t(text[++k]) - 0xdc00);
-            s.push_back(c);
-        }
-        strings.push_back(std::move(s));
-    }
-    return true;
-}
-
 }  // namespace icu
 
 namespace {

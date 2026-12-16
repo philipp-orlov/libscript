@@ -212,8 +212,7 @@ struct ScriptBuiltin
 
 // Promise.allKeyed (settled: false) and Promise.allSettledKeyed (true): the promises of an object's own enumerable
 // properties, awaited together; the result is an object with the same keys.
-#define SCRIPT_PROMISE_KEYED(settled) \
-    "function (promises) { const settled = " settled ";" R"JS(
+constexpr char kPromiseKeyedBody[] = R"JS(
     const C = this;
     let resolve, reject;
     if (!isConstructor(C))
@@ -274,7 +273,31 @@ struct ScriptBuiltin
         call(reject, void 0, error);
     }
     return promise;
-})JS"
+})JS";
+
+/// `head` and `body` as one text, made when the program is compiled: a raw string cannot span the lines of a macro (the
+/// oldest compiler supported, GCC 9, ends the macro at the first line of it), so the two functions share `body` here.
+template <std::size_t H, std::size_t B>
+struct JoinedText
+{
+    char data[H + B - 1] = {};
+    constexpr JoinedText(const char (&head)[H], const char (&body)[B])
+    {
+        std::size_t n = 0;
+        for (std::size_t i = 0; i + 1 < H; ++i)
+            data[n++] = head[i];
+        for (std::size_t i = 0; i < B; ++i)  // (with the terminating null)
+            data[n++] = body[i];
+    }
+    constexpr operator std::string_view() const noexcept { return {data, sizeof data - 1}; }
+};
+template <std::size_t H, std::size_t B>
+constexpr JoinedText<H, B> joinText(const char (&head)[H], const char (&body)[B]) noexcept
+{
+    return JoinedText<H, B>(head, body);
+}
+constexpr auto kPromiseAllKeyed = joinText("function (promises) { const settled = false;", kPromiseKeyedBody);
+constexpr auto kPromiseAllSettledKeyed = joinText("function (promises) { const settled = true;", kPromiseKeyedBody);
 
 const ScriptBuiltin kScriptBuiltins[] = {
     // Array.fromAsync(asyncItems, mapper, thisArg). The loops are `for await` over an object that hands out the
@@ -315,8 +338,8 @@ const ScriptBuiltin kScriptBuiltins[] = {
         return A;
     })();
 })JS"},
-    {"Promise", "allKeyed", 1, 1, SCRIPT_PROMISE_KEYED("false")},
-    {"Promise", "allSettledKeyed", 1, 1, SCRIPT_PROMISE_KEYED("true")},
+    {"Promise", "allKeyed", 1, 1, kPromiseAllKeyed},
+    {"Promise", "allSettledKeyed", 1, 1, kPromiseAllSettledKeyed},
     // AsyncDisposableStack.prototype.disposeAsync(): the steps are the engine's (`disposeStep`), the awaits between them
     // are here.
     {nullptr, "disposeAsync", 0, 0, R"JS(function () {

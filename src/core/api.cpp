@@ -2772,6 +2772,8 @@ Value Context::newSharedArrayBuffer(const std::shared_ptr<void>& memory)
 }
 
 
+Value Context::newHtmlDDA() { SCRIPT_VM_ONLY("newHtmlDDA", vm::host::newHtmlDDA(*impl_)) }
+
 bool Context::cloneData(const Value& value, Value& copy) { SCRIPT_VM_ONLY("cloneData", vm::host::cloneData(*impl_, value, copy)) }
 
 Value Context::newUint8Array(const Value& buffer, std::size_t offset, std::size_t length)

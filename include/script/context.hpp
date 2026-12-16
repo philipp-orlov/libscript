@@ -247,6 +247,9 @@ public:
         /// JavaScript: `Atomics.wait` may block the thread that runs the context (the [[CanBlock]] of its agent). Off, it
         /// is a TypeError.
         bool canBlock = true;
+        /// JavaScript: `newHtmlDDA` can make the object with the [[IsHTMLDDA]] slot (the `document.all` of a browser). A
+        /// context with this on interprets everything: native code does not know that object.
+        bool htmlDDA = false;
         /// How memory is managed. `Counted`: every reference holds a count, and a value is freed the moment its last
         /// reference goes; for tight memory and real-time hosts. `Deferred`: references from script frames hold none
         /// (scans of the frames find them), which makes compiled code faster; a value is freed at the next scan. Fixed for
@@ -476,6 +479,10 @@ public:
     /// buffers are one block of bytes. Each context runs on a thread of its own; `Atomics.wait` in one blocks its thread
     /// until `Atomics.notify` in another wakes it.
     Value newSharedArrayBuffer(const std::shared_ptr<void>& memory);
+    /// An object with the [[IsHTMLDDA]] slot of the language's Annex B: `typeof` calls it `undefined`, it is false as a
+    /// boolean, and `== null` is true of it. Called with no argument or with `""` it returns null. Needs
+    /// `Options::htmlDDA`.
+    Value newHtmlDDA();
     /// `Atomics.waitAsync`: settle the promises of the waits of this context that `Atomics.notify` woke (in any context,
     /// on any thread) or that ran out of time; their reactions run in `runJobs`. With none ready, wait up to `waitMs`
     /// milliseconds for the first. Returns the milliseconds until the next wait that is left runs out of time: infinity

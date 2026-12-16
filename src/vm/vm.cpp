@@ -84,6 +84,10 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
 #if SCRIPT_VM_TIERS < 2
     tier2Threshold = 0;
 #endif
+    // Native code takes an object for true, for an object or a function to `typeof`, and for unequal to null: a context
+    // that can have the one object that is none of these makes no native code.
+    if (ctx.options.htmlDDA)
+        tier1Threshold = tier2Threshold = 0;
     if (tier2Threshold > 0)
         globalWatch.reset(new std::uint8_t[kWatchable]());
     selfInlining = tier2Threshold > 0 ? 2 : 0;

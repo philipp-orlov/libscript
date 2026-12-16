@@ -533,6 +533,10 @@ struct JSFunction : JSObject
         /// A native constructor that checks its arguments before it reads the `prototype` of a new target that is not
         /// itself: `VM::construct` gives it no `this` then, and it makes one when it needs it (`bi::lateThis`).
         kLateThis = 64,
+        /// The object with the [[IsHTMLDDA]] slot of the language's Annex B (`host::newHtmlDDA`): `undefined` to `typeof`,
+        /// false as a boolean, loosely equal to null and to undefined. Only the runtime's functions know: a context that
+        /// can have one makes no native code (`Context::Options::htmlDDA`).
+        kHtmlDDA = 128,
     };
     /// A promise's resolve or reject function has the number of its pair in the bits from here (`PromiseData::pairsUsed`).
     static constexpr unsigned kPairShift = 8;
@@ -594,6 +598,10 @@ inline bool isArrayExotic(JSValue v) noexcept
 inline bool isFunction(JSValue v) noexcept
 {
     return isObject(v) && asObject(v)->cls() == ObjClass::Function;
+}
+inline bool isHtmlDDA(JSValue v) noexcept
+{
+    return isFunction(v) && (static_cast<JSFunction*>(asObject(v))->flags & JSFunction::kHtmlDDA);
 }
 inline JSValue toJSValue(const JSObject* o) noexcept
 {

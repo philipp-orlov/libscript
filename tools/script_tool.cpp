@@ -63,6 +63,7 @@ void usage()
     std::puts("  --module           JavaScript, TypeScript: the file is an ES module (the default for .mjs and .mts)");
     std::puts("  --test262          JavaScript: the global $262 that test262 asks of its host");
     std::puts("  --no-block         JavaScript: Atomics.wait is a TypeError, as in an agent that cannot block");
+    std::puts("  --htmldda          JavaScript: with --test262, $262.IsHTMLDDA (the context then interprets everything)");
     std::puts("  --load <file>      JavaScript: run this script first, in the global scope (may repeat)");
     std::puts("  --transpile        JavaScript, TypeScript: print the source as plain JavaScript (--transpile-min: minified)");
     std::puts("  --interpret        C#: no native code at all");
@@ -705,7 +706,8 @@ Modules gModules;
 
 /// Installs the module loader: `import()` in scripts (relative to `scriptPath`), and with `mainModule` the start of that
 /// module, whose failure `gModules` records.
-void installModules(script::Context& ctx, const std::string& scriptPath, const std::string* mainModule, bool test262)
+void installModules(script::Context& ctx, const std::string& scriptPath, const std::string* mainModule, bool test262,
+                    bool htmlDDA)
 {
     namespace fs = std::filesystem;
     script::Value host = ctx.object();
@@ -801,6 +803,8 @@ void installModules(script::Context& ctx, const std::string& scriptPath, const s
             ctx.global().set("$262", host262);
         }
         host262.set("AbstractModuleSource", loader.get(2u));
+        if (htmlDDA)
+            host262.set("IsHTMLDDA", ctx.newHtmlDDA());
     }
     script::Value hidden = ctx.object();
     hidden.set("value", scriptModule);
@@ -1012,6 +1016,10 @@ int runTool(int argc, char** argv)
             options.canBlock = false;
             continue;
         }
+        if (arg == "--htmldda") {
+            options.htmlDDA = true;
+            continue;
+        }
         if (arg == "--module") {
             module = true;
             continue;
@@ -1108,7 +1116,7 @@ int runTool(int argc, char** argv)
             module = module || extension == ".mjs" || extension == ".mts";
             for (const std::string& path : preload)
                 ctx.eval(readFile(path), path, script::Language::JavaScript);
-            installModules(ctx, sourceName, module ? &sourceName : nullptr, test262);
+            installModules(ctx, sourceName, module ? &sourceName : nullptr, test262, options.htmlDDA);
             if (test262) {
                 script::Context::Options agentOptions = options;
                 agentOptions.canBlock = true;

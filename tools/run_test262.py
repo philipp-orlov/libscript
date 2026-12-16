@@ -101,7 +101,8 @@ def run_one(path, engine, tmpdir):
     elif in_place:
         cmd = [LIBSCRIPT, '--test262', '--load', str(tmp), '--module', str(path)]
     else:
-        cmd = [LIBSCRIPT, '--test262'] + (['--no-block'] if 'CanBlockIsFalse' in flags else []) + [str(tmp)]
+        # (Only for a test that names it: a context that can have that object makes no native code.)
+        cmd = [LIBSCRIPT, '--test262'] + (['--no-block'] if 'CanBlockIsFalse' in flags else []) + (['--htmldda'] if 'IsHTMLDDA' in src else []) + [str(tmp)]
     t0 = time.monotonic()
     timed_out = False
     try:

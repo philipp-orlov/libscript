@@ -6434,3 +6434,36 @@ TEST(decoratorAccessInitializersAndMetadata)
                  " B[Symbol.metadata].y, Object.hasOwn(N, Symbol.metadata), d.writable, d.enumerable, d.configurable, typeof Symbol.metadata].join()"),
              std::string("field,class,,true,method,false,false,false,true,symbol"));
 }
+
+TEST(anObjectWithTheIsHTMLDDASlotIsUndefinedToTypeofFalseAsABooleanAndLooselyEqualToNull)
+{
+    script::Context::Options options;
+    options.htmlDDA = true;
+    script::Context context(options);
+    context.global().set("dda", context.newHtmlDDA());
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    CHECK_EQ(js("[typeof dda, !dda, Boolean(dda), dda ? 1 : 2, dda || 3, (dda && 4) === dda].join()"), std::string("undefined,true,false,2,3,true"));
+    CHECK_EQ(js("[dda == null, dda == undefined, null == dda, dda != null, dda != undefined, dda === undefined, dda === null, dda === dda, dda == dda, dda == 0, dda == ''].join()"),
+             std::string("true,true,true,false,false,false,false,true,true,false,false"));
+    // A branch on the comparison with null, which the compiler makes one instruction of in other contexts.
+    CHECK_EQ(js("var r = []; if (dda == null) r.push(1); if (dda != undefined) r.push(2); if (!(dda == null)) r.push(3); while (dda != null) { r.push(4); break; } r.join()"),
+             std::string("1"));
+    // It is an object: not nullish for `??`, `?.`, a default of a parameter or of a pattern, and it has properties.
+    CHECK_EQ(js("function f(a = 1) { return a === dda; } var [x = 2] = [dda]; var {y = 3} = {y: dda};"
+                "[(dda ?? 5) === dda, dda?.length, f(dda), x === dda, y === dda, Object(dda) === dda, dda instanceof Function, Object.prototype.toString.call(dda)].join()"),
+             std::string("true,0,true,true,true,true,true,[object Function]"));
+    CHECK_EQ(js("[dda(), dda(''), [dda].filter(Boolean).length, [1, dda].findIndex(v => v == null), JSON.stringify([dda])].join()"), std::string(",,0,1,[null]"));
+    // The same in a function that runs long enough for native code in any other context.
+    CHECK_EQ(js("function hot(v) { var n = 0; for (var i = 0; i < 200000; ++i) { if (v) n += 1; if (v == null) n += 2; if (typeof v === 'undefined') n += 4; if (!v) n += 8; } return n; }"
+                "[hot(dda), hot({}), hot(null), hot(function () {})].join()"),
+             std::string("2800000,200000,2000000,200000"));
+    // A context without the option has no such object.
+    script::Context plain;
+    bool refused = false;
+    try {
+        plain.newHtmlDDA();
+    } catch (const script::Error&) {
+        refused = true;
+    }
+    CHECK(refused);
+}

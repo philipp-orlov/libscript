@@ -4033,9 +4033,10 @@ void Compiler::condJumpTrue(const Node& cond, Label& whenTrue)
         condJump(*cond.a, whenTrue);
         return;
     }
-    if (cond.kind == NK::Binary && !noFuse_ && (cond.op == Tok::EqEq || cond.op == Tok::NotEq) &&
+    if (cond.kind == NK::Binary && !noFuse_ && !ctx_.options.htmlDDA && (cond.op == Tok::EqEq || cond.op == Tok::NotEq) &&
         (nullishLiteral(*cond.b) || nullishLiteral(*cond.a))) {
         // `x == null` and `x != null` (or `undefined`, either side): one test of the value, no boolean.
+        // (Not where an object can be loosely equal to null, `Context::Options::htmlDDA`.)
         const std::uint16_t mark = fn_->top;
         const std::uint16_t a = exprLooked(nullishLiteral(*cond.b) ? *cond.a : *cond.b);
         emitJump(cond.op == Tok::EqEq ? Op::JNullish : Op::JNotNullish, a, whenTrue);
@@ -4101,9 +4102,10 @@ void Compiler::condJump(const Node& cond, Label& whenFalse)
         condJumpTrue(*cond.a, whenFalse);
         return;
     }
-    if (cond.kind == NK::Binary && !noFuse_ && (cond.op == Tok::EqEq || cond.op == Tok::NotEq) &&
+    if (cond.kind == NK::Binary && !noFuse_ && !ctx_.options.htmlDDA && (cond.op == Tok::EqEq || cond.op == Tok::NotEq) &&
         (nullishLiteral(*cond.b) || nullishLiteral(*cond.a))) {
         // `x == null` and `x != null` (or `undefined`, either side): one test of the value, no boolean.
+        // (Not where an object can be loosely equal to null, `Context::Options::htmlDDA`.)
         const std::uint16_t mark = fn_->top;
         const std::uint16_t a = exprLooked(nullishLiteral(*cond.b) ? *cond.a : *cond.b);
         emitJump(cond.op == Tok::EqEq ? Op::JNotNullish : Op::JNullish, a, whenFalse);

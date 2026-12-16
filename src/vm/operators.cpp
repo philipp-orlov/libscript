@@ -302,7 +302,7 @@ bool toBoolean(JSValue v) noexcept
             return static_cast<StringCell*>(v.asCell())->length != 0;
         if (!isVmCell(v.asCell()) && v.asCell()->kind == detail::CellKind::BigInt)
             return !bigintIsZero(v);
-        return true;
+        return !isHtmlDDA(v);
     }
     return false;
 }
@@ -671,7 +671,7 @@ JSValue typeOf(VM& vm, JSValue v)
     else if (isBigInt(v))
         which = 6;
     else if (isFunction(v))
-        which = 7;
+        which = isHtmlDDA(v) ? 0 : 7;
     else
         which = 1;
     return vm.typeofName(which);
@@ -709,7 +709,7 @@ bool looseEquals(VM& vm, JSValue a, JSValue b, bool* ok)
     if (a.isNullish() && b.isNullish())
         return true;
     if (a.isNullish() || b.isNullish())
-        return false;
+        return isHtmlDDA(a.isNullish() ? b : a);
     const bool aObj = isObject(a), bObj = isObject(b);
     if (aObj && bObj)
         return a == b;

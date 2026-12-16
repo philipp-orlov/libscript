@@ -1460,6 +1460,19 @@ Value newSharedArrayBuffer(ContextImpl& ctx, const std::shared_ptr<void>& memory
     return adopt(vm, toJSValue(o));
 }
 
+Value newHtmlDDA(ContextImpl& ctx)
+{
+    if (!ctx.options.htmlDDA)
+        throw Error(ErrorCode::InvalidOperation, "newHtmlDDA needs Options::htmlDDA");
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    // (What test262 asks of the call: null with no argument or with the empty string. A browser's finds elements.)
+    const FastNative call = [](VM&, JSValue, const JSValue*, std::uint32_t, void*) { return JSValue::null(); };
+    JSFunction* f = vm.newNativeFunction(vm.protos.function, call, nullptr, vm.internKey(std::string_view("")), 0);
+    f->flags |= JSFunction::kHtmlDDA;
+    return adopt(vm, toJSValue(f));
+}
+
 double settleAsyncWaits(ContextImpl& ctx, double waitMs)
 {
     VM* vm = ctx.vmIfAny();

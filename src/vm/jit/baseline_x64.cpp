@@ -6170,6 +6170,11 @@ void Baseline::emit(std::uint32_t i)
         return;
     }
     case Op::NewArray: {
+        // A literal of number constants: made with its elements by the runtime.
+        if (numberLiteralAt(*code_, i)) {
+            helperOp(i, &helperThunk<jitNewArrayFilled>);
+            break;
+        }
         // A literal of a few elements: the array made here, its elements in place.
         if (in.b > JSArray::kSmall || !mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit) {
             helperOp(i, &helperThunk<jitNewArray>);
@@ -6204,6 +6209,8 @@ void Baseline::emit(std::uint32_t i)
     }
         return;
     case Op::ArrayPush: {
+        if (numberLiteralPush(*code_, i))
+            break;  // (the array was made with it: `jitNewArrayFilled`)
         // An element of a literal, while there is room for it.
         Label& sl = slow(i, &helperThunk<jitArrayPush>);
         Label counted, number;

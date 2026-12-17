@@ -7823,6 +7823,8 @@ CodeBlock* Baseline::ssaDirectCallee(std::uint32_t i) const
 void Baseline::ssaArrayPush(std::uint32_t i)
 {
     const Ins& in = code_->code[i];
+    if (numberLiteralPush(*code_, i))
+        return;  // (the array was made with it: `jitNewArrayFilled`)
     const std::uint32_t va = name_[in.a], vx = name_[in.b];
     Label& bad = ssaExit(i);
     loadValue(va, RAX);

@@ -5709,6 +5709,51 @@ int jitNewArray(VM& vm, std::uint32_t index)
     return 1;
 }
 
+bool numberLiteralAt(const CodeBlock& code, std::uint32_t i) noexcept
+{
+    const Ins made = code.code[i];
+    const std::uint32_t n = made.b;
+    if (made.opcode() != Op::NewArray || made.c != 0 || n <= JSArray::kSmall || n > 64 || std::size_t(i) + 2u * n >= code.code.size())
+        return false;
+    for (std::uint32_t k = 0; k < n; ++k) {
+        const Ins& load = code.code[i + 1 + 2 * k];
+        const Ins& push = code.code[i + 2 + 2 * k];
+        if (load.opcode() != Op::LoadInt && !(load.opcode() == Op::LoadK && code.consts[load.kIndex()].isNumber()))
+            return false;
+        if (push.opcode() != Op::ArrayPush || push.a != made.a || push.b != load.a || load.a == made.a)
+            return false;
+    }
+    return true;
+}
+
+bool numberLiteralPush(const CodeBlock& code, std::uint32_t i) noexcept
+{
+    const std::uint16_t array = code.code[i].a;
+    for (std::uint32_t k = 1; k <= 64 && i >= 2 * k; ++k) {
+        const Ins& at = code.code[i - 2 * k];
+        if (at.opcode() == Op::NewArray && at.a == array)
+            return at.b >= k && numberLiteralAt(code, i - 2 * k);
+        if (at.opcode() != Op::ArrayPush || at.a != array)
+            return false;
+    }
+    return false;
+}
+
+int jitNewArrayFilled(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    const std::uint32_t n = c.ins->b;
+    JSArray* a = vm.newArray(vm.protos.array, 0, n);
+    for (std::uint32_t k = 0; k < n; ++k) {
+        const Ins& load = c.ins[1 + 2 * k];
+        a->store[k] = load.opcode() == Op::LoadInt ? JSValue::int32(load.imm()) : c.code->consts[load.kIndex()];
+    }
+    a->length = n;
+    a->packed = n;
+    setReg(vm, c.R[c.ins->a], toJSValue(a));
+    return 1;
+}
+
 int jitArrayPush(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);

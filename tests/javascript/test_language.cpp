@@ -1853,6 +1853,13 @@ TEST(aDateHasItsCalendar)
              std::string("2024-03-01T13:05:09.007Z|5|1577836800000|1577836800000|Invalid Date|NaN|Fri, 01 Mar 2024 13:05:09 GMT"));
 }
 
+TEST(anIsoDateTakesAnOffsetWithOrWithoutItsColon)
+{
+    CHECK_EQ(run("['2026-12-17T10:30:00-08:00', '2026-12-17T10:30:00-0800', '2026-12-17T10:30:00.000+0530', '2026-12-17T10:30:00+05:3',"
+                 " '2026-12-17T10:30:00+2400'].map(Date.parse).join()"),
+             std::string("1797532200000,1797532200000,1797483600000,NaN,NaN"));
+}
+
 TEST(objectLiteralProtoSetsThePrototype)
 {
     CHECK_EQ(run("var base = { hi() { return 'hi'; } }; var a = { __proto__: base, x: 1 }, c = { ['__proto__']: base };"

@@ -612,9 +612,10 @@ struct DateParser
                 const double sign = peek() == u'-' ? -1 : 1;
                 ++at;
                 double oh = 0, om = 0;
-                if (!digits(2, oh) || peek() != u':')
+                if (!digits(2, oh))
                     return kNaN;
-                ++at;
+                if (peek() == u':')  // (`+0530` too, as other engines take it)
+                    ++at;
                 if (!digits(2, om) || oh > 23 || om > 59)
                     return kNaN;
                 offset = sign * (oh * kMsPerHour + om * kMsPerMinute);

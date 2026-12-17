@@ -2203,8 +2203,13 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             done[v] = 1;
             Label& miss = *blames.emplace_back(r, std::make_unique<Label>()).second;
             a_.mov(RAX, R(r));
-            // A `typeof` taken for "number": the code here did not pass its check, so the frame must hold that name.
-            if (const ssa::Value& sv = g.values[v]; sv.kind == ssa::Value::Def && sval_[v].isConst && code_->code[sv.at].opcode() == Op::TypeOf) {
+            // A `typeof` taken for "number": the code here did not pass its check, so the frame must hold that name. A
+            // read taken for what the variable, global or method held when the code was made: the baseline code read it
+            // before, and it may have been written since (`var n = o; o = 2;` then the loop), so the frame must hold that
+            // value too.
+            const ssa::Value& sv = g.values[v];
+            const Op op = sv.kind == ssa::Value::Def ? code_->code[sv.at].opcode() : Op::Nop;
+            if (sval_[v].isConst && (op == Op::TypeOf || op == Op::GetUpval || op == Op::GetBox || op == Op::GetGlobal || op == Op::GetProp)) {
                 a_.movImm(RDX, sval_[v].bits);
                 a_.cmp(RAX, RDX);
                 a_.jcc(CNE, miss);

@@ -239,7 +239,8 @@ bool newResultIsThis(const CodeBlock& C, std::uint32_t j, const std::vector<bool
 }
 
 /// A constructor whose body the optimizing tier runs in place of `new` itself (`ssaNewPlan`): it only stores arguments and
-/// constants into `this` (after calling the class's field initialiser). Merging it would make its stores the long way.
+/// constants into `this` (after calling the class's field initialiser), by name or as `this.#x = v` (the private name
+/// read from its variable right before). Merging it would make its stores the long way.
 bool plainConstructor(const CodeBlock& C)
 {
     int fieldInit = -1;  // the register of the field initialiser, whose call is the only one
@@ -256,6 +257,14 @@ bool plainConstructor(const CodeBlock& C)
         case Op::Nop: case Op::Cache: case Op::PutProp: case Op::LoadUndef: case Op::LoadInt: case Op::LoadK: case Op::LoadNull:
         case Op::LoadTrue: case Op::LoadFalse: case Op::Mov: case Op::Ret: case Op::JUndefined: case Op::DefPrivate:
             break;
+        case Op::GetUpval: {
+            const std::uint32_t k = opt::nextOf(C, j);
+            if (!(C.flags & CodeBlock::kPrivate) || k >= C.code.size() || C.code[k].opcode() != Op::PutElem || C.code[k].a != 0 ||
+                C.code[k].b != in.a)
+                return false;
+            j = k;  // (the store is passed over with the read)
+            break;
+        }
         default:
             return false;
         }
@@ -936,7 +945,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         if (ssaTier && in.opcode() == Op::New && in.a <= in.b && c->callProf[j] &&
             !(j < c->prof.size() && (c->prof[j] & opt::kProfFailed))) {
             for (CodeBlock* C : calleesAt(vm, *c, j)) {
-                if (C == c || !mergeable(vm, C, in.c, false, true) || (plainConstructor(*C) && !(C->flags & CodeBlock::kPrivate)))
+                if (C == c || !mergeable(vm, C, in.c, false, true) || plainConstructor(*C))
                     continue;
                 if (deeper) {
                     // (As for a call: in a function run in place, and none it is in is this one.)

@@ -96,16 +96,16 @@ int iterResultStep(VM& vm, JSValue res, JSValue* out)
     return 1;
 }
 
-bool getIterator(VM& vm, JSValue src, Handle* iterator, Handle* next)
+bool getIterator(VM& vm, JSValue src, Handle* iterator, Handle* next, const JSValue* given)
 {
     if (src.isNullish()) {
         vm.throwError(ErrorCode::TypeError, describe(vm, src) + " is not iterable");
         return false;
     }
-    JSValue method = getProperty(vm, src, vm.atoms.symIterator);
+    Handle methodKeep = given ? Handle::retained(*given) : Handle::adopt(getProperty(vm, src, vm.atoms.symIterator));
+    const JSValue method = methodKeep.get();
     if (method.isException())
         return false;
-    Handle methodKeep = Handle::adopt(method);
     if (!isFunction(method)) {
         vm.throwError(ErrorCode::TypeError, describe(vm, src) + " is not iterable");
         return false;
@@ -173,6 +173,8 @@ struct ArrayIter : IteratorState
     {
         if (finished)
             return 0;
+        // The index is read before the length, as the language has it: reading the length can run script that steps this.
+        const std::uint32_t i = index;
         std::uint32_t length;
         if (JSTypedArray* ta = typedArrayOf(target)) {
             if (typedArrayOutOfBounds(ta)) {
@@ -195,11 +197,11 @@ struct ArrayIter : IteratorState
                 return -1;
             length = d > 0 ? std::uint32_t(std::min(d, 4294967295.0)) : 0;
         }
-        if (index >= length) {
+        if (i >= length) {
             finished = true;
             return 0;
         }
-        const std::uint32_t i = index++;
+        index = i + 1;
         if (kind == 0) {
             *out = JSValue::boxNumber(double(i));
             return 1;
@@ -487,7 +489,6 @@ void installSymbolAndIterators(VM& vm)
     vm.setIntrinsic(&vm.protos.symbol, sp);
     release(toJSValue(sp));
     JSFunction* ctor = constructor(vm, "Symbol", symbolCtor, 0, sp);
-    ctor->flags &= ~JSFunction::kConstructor;
     struct Well
     {
         const char* name;
@@ -499,7 +500,9 @@ void installSymbolAndIterators(VM& vm)
                           Well{"match", vm.atoms.symMatch}, Well{"matchAll", vm.atoms.symMatchAll},
                           Well{"replace", vm.atoms.symReplace}, Well{"search", vm.atoms.symSearch},
                           Well{"split", vm.atoms.symSplit}, Well{"isConcatSpreadable", vm.atoms.symIsConcatSpreadable},
-                          Well{"unscopables", vm.atoms.symUnscopables}}) {
+                          Well{"unscopables", vm.atoms.symUnscopables}, Well{"dispose", vm.atoms.symDispose},
+                          Well{"asyncDispose", vm.atoms.symAsyncDispose},
+                          Well{"metadata", vm.atoms.symMetadata}}) {
         retain(JSValue::cell(w.key));
         value(vm, ctor, w.name, JSValue::cell(w.key), 0);
     }

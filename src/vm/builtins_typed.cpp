@@ -113,7 +113,8 @@ NATIVE(arrayBufferCtor)
 {
     UNUSED();
     const bool shared = data != nullptr;
-    if (vm.newTarget.isUndefined() || !isObject(self))
+    JSFunction* const callee = vm.nativeCallee;
+    if (vm.newTarget.isUndefined())
         return typeError(vm, shared ? "Constructor SharedArrayBuffer requires 'new'" : "Constructor ArrayBuffer requires 'new'");
     double length;
     if (!toIndex(vm, arg(args, argc, 0), "array buffer length", &length))
@@ -132,6 +133,13 @@ NATIVE(arrayBufferCtor)
             return JSValue::exception();
         if (present && length > maxLength)
             return vm.throwError(ErrorCode::RangeError, "Invalid array buffer max length");
+    }
+    Handle late;
+    if (!isObject(self)) {
+        late = Handle::adopt(lateThis(vm, callee));
+        if (late.get().isException())
+            return JSValue::exception();
+        self = late.get();
     }
     JSObject* o = vm.newArrayBuffer(std::size_t(length), maxLength < 0 ? 0 : std::size_t(maxLength), maxLength >= 0);
     if (!o)
@@ -164,6 +172,7 @@ NATIVE(arrayBufferGetter)
         case 0: return JSValue::boxNumber(double(b->size));
         case 1: return JSValue::boolean(b->resizable);
         case 3: return JSValue::boolean(b->detached);
+        case 4: return JSValue::boolean(b->immutable);
         default: return JSValue::boxNumber(double(b->resizable ? b->capacity : b->size));
     }
 }
@@ -182,6 +191,7 @@ NATIVE(arrayBufferResize)
         return JSValue::exception();
     if (b->detached)
         return typeError(vm, "Cannot perform ArrayBuffer.prototype.resize on a detached ArrayBuffer");
+
     if (length > double(b->capacity) || (shared && length < double(b->size)))
         return vm.throwError(ErrorCode::RangeError, "ArrayBuffer.prototype.resize: Invalid length parameter");
     const std::size_t n = std::size_t(length);
@@ -193,19 +203,23 @@ NATIVE(arrayBufferResize)
     return JSValue::undefined();
 }
 
-/// transfer (data 0) and transferToFixedLength (1): the contents move to a new buffer and this one is detached.
+/// transfer (data 0), transferToFixedLength (1) and transferToImmutable (2): the contents move to a new buffer and this
+/// one is detached.
 NATIVE(arrayBufferTransfer)
 {
     UNUSED();
     BufferState* b = bufferFor(vm, self, false, ".transfer");
     if (!b)
         return JSValue::exception();
-    if (b->detached)
-        return typeError(vm, "Cannot perform ArrayBuffer.prototype.transfer on a detached ArrayBuffer");
     double length = double(b->size);
     if (!arg(args, argc, 0).isUndefined() && !toIndex(vm, args[0], "array buffer length", &length))
         return JSValue::exception();
+    if (b->detached)
+        return typeError(vm, "Cannot perform ArrayBuffer.prototype.transfer on a detached ArrayBuffer");
+    if (b->immutable)
+        return typeError(vm, "Cannot perform ArrayBuffer.prototype.transfer on an immutable ArrayBuffer");
     const bool keepResizable = b->resizable && reinterpret_cast<std::intptr_t>(data) == 0;
+    const bool immutable = reinterpret_cast<std::intptr_t>(data) == 2;
     if (!b->resizable && !b->shared && !b->release && std::size_t(length) == b->size && b->capacity == b->size) {
         // The same length from a buffer of fixed size whose bytes the engine owns: the bytes themselves move to the new
         // buffer and nothing is copied. Bytes a host lent are still copied, and released at the detach, as promised.
@@ -217,6 +231,7 @@ NATIVE(arrayBufferTransfer)
         fresh->data = std::exchange(b->data, nullptr);
         fresh->size = b->size;
         fresh->capacity = b->capacity;
+        fresh->immutable = immutable;
         b->size = 0;
         b->capacity = 0;
         b->detached = true;
@@ -229,6 +244,7 @@ NATIVE(arrayBufferTransfer)
         return JSValue::exception();
     auto* fresh = static_cast<BufferState*>(o->rare()->ext);
     std::memcpy(fresh->data, b->data, std::min(std::size_t(length), b->size));
+    fresh->immutable = immutable;
     b->dropBytes();
     b->size = 0;
     b->capacity = 0;
@@ -259,7 +275,7 @@ NATIVE(arrayBufferSlice)
     if (made.get().isException())
         return made.get();
     BufferState* nb = bufferOf(made.get());
-    if (!nb || nb->shared != shared || nb->detached)
+    if (!nb || nb->shared != shared || nb->detached || nb->immutable)
         return typeError(vm, "the species constructor did not make a usable buffer");
     if (made.get().bits == self.bits)
         return typeError(vm, "the species constructor returned the buffer being sliced");
@@ -273,6 +289,35 @@ NATIVE(arrayBufferSlice)
             std::memcpy(nb->data, b->data + std::size_t(from), std::size_t(count));
     }
     return made.take();
+}
+
+/// sliceToImmutable: the bytes from `start` to `end`, in a new immutable buffer.
+NATIVE(arrayBufferSliceToImmutable)
+{
+    UNUSED();
+    BufferState* b = bufferFor(vm, self, false, ".sliceToImmutable");
+    if (!b)
+        return JSValue::exception();
+    if (b->detached)
+        return typeError(vm, "the buffer has been detached");
+    const double size = double(b->size);
+    double from, to;
+    if (!relativeArg(vm, arg(args, argc, 0), size, 0, &from) || !relativeArg(vm, arg(args, argc, 1), size, size, &to))
+        return JSValue::exception();
+    const double n = std::max(to - from, 0.0);
+    // (Reading the arguments may have detached or resized the buffer.)
+    if (b->detached)
+        return typeError(vm, "the buffer has been detached");
+    if (double(b->size) < to)
+        return vm.throwError(ErrorCode::RangeError, "the buffer is now too short for the slice");
+    JSObject* o = vm.newArrayBuffer(std::size_t(n), 0, false);
+    if (!o)
+        return JSValue::exception();
+    auto* fresh = static_cast<BufferState*>(o->rare()->ext);
+    if (n > 0)
+        std::memcpy(fresh->data, b->data + std::size_t(from), std::size_t(n));
+    fresh->immutable = true;
+    return toJSValue(o);
 }
 
 NATIVE(arrayBufferIsView)
@@ -294,20 +339,28 @@ NATIVE(typedCtor)
     // `new` of the constructor itself gives no `this` (`kTypedCtor`): its `prototype` cannot change. For a class over
     // this one that only passes its arguments on (`callPrepare`, `speciesCreate`) the new target is the class, and what
     // is made has the class's prototype from the start: given it afterwards, each one would be moved to another shape.
+    const JSValue a0 = arg(args, argc, 0);
+    double plainLength = 0;
+    if (!isObject(a0) && !toIndex(vm, a0, "typed array length", &plainLength))
+        return JSValue::exception();
     JSObject* proto = isObject(self) ? asObject(self)->proto(vm) : vm.protos.typedArrays[std::size_t(kind)];
+    Handle late;
     if (!isObject(self) && isFunction(vm.newTarget)) {
         auto* target = static_cast<JSFunction*>(asObject(vm.newTarget));
-        if (!(target->flags & JSFunction::kNative) && vm.prototypeAt2(target) && isObject(*target->slotAt(2)))
+        if (!(target->flags & JSFunction::kNative) && vm.prototypeAt2(target) && isObject(*target->slotAt(2))) {
             proto = asObject(*target->slotAt(2));
+        } else if (vm.newTarget.bits != vm.typedCtors[std::size_t(kind)].bits) {
+            // Another new target (`VM::construct`, `kLateThis`): its `prototype` is read after the length is.
+            late = Handle::adopt(lateThis(vm, static_cast<JSFunction*>(asObject(vm.typedCtors[std::size_t(kind)]))));
+            if (late.get().isException())
+                return JSValue::exception();
+            proto = asObject(late.get())->proto(vm);
+        }
     }
-    const JSValue a0 = arg(args, argc, 0);
     if (!isObject(a0)) {
-        double length;
-        if (!toIndex(vm, a0, "typed array length", &length))
-            return JSValue::exception();
-        if (length * size > double(std::size_t(1) << 31))
-            return vm.throwError(ErrorCode::RangeError, "Invalid typed array length: " + std::to_string(std::uint64_t(length)));
-        JSTypedArray* t = makeTyped(vm, kind, proto, std::uint32_t(length));
+        if (plainLength * size > double(std::size_t(1) << 31))
+            return vm.throwError(ErrorCode::RangeError, "Invalid typed array length: " + std::to_string(std::uint64_t(plainLength)));
+        JSTypedArray* t = makeTyped(vm, kind, proto, std::uint32_t(plainLength));
         return t ? toJSValue(t) : JSValue::exception();
     }
     if (BufferState* b = bufferOf(a0)) {
@@ -345,6 +398,8 @@ NATIVE(typedCtor)
     }
     Vec<Handle> items;
     if (JSTypedArray* src = asTyped(a0)) {
+        if (outOfBounds(src))
+            return typeError(vm, "the source typed array's buffer is detached or too short for it");
         if (isBigKind(src->kind) != isBigKind(kind))
             return typeError(vm, "Cannot mix BigInt and other types, use explicit conversions");
         JSTypedArray* t = makeTyped(vm, kind, proto, src->length);
@@ -363,13 +418,19 @@ NATIVE(typedCtor)
     JSValue method = getProperty(vm, a0, vm.atoms.symIterator);
     if (method.isException())
         return method;
+    Handle methodKeep = Handle::adopt(method);
     const bool iterable = isFunction(method);
-    release(method);
+    const bool absent = method.isNullish();
+    if (!iterable && !absent)
+        return typeError(vm, "the Symbol.iterator property of the source is not a function");
     if (iterable) {
-        if (!forEachIterated(vm, a0, [&](JSValue v) {
-                items.push_back(Handle::retained(v));
-                return Step::Continue;
-            }))
+        if (!forEachIterated(
+                vm, a0,
+                [&](JSValue v) {
+                    items.push_back(Handle::retained(v));
+                    return Step::Continue;
+                },
+                &method))
             return JSValue::exception();
     } else {
         JSValue len = getProperty(vm, a0, vm.atoms.length);
@@ -458,7 +519,8 @@ ViewState* viewOf(JSValue v)
 NATIVE(dataViewCtor)
 {
     UNUSED();
-    if (vm.newTarget.isUndefined() || !isObject(self))
+    JSFunction* const callee = vm.nativeCallee;
+    if (vm.newTarget.isUndefined())
         return typeError(vm, "Constructor DataView requires 'new'");
     const JSValue buf = arg(args, argc, 0);
     BufferState* b = bufferOf(buf);
@@ -477,9 +539,30 @@ NATIVE(dataViewCtor)
             follows = true;
         length = double(b->size) - offset;
     } else {
+        // The conversion of the length can detach the buffer: the length is checked against the size read before it,
+        // and a detached buffer is a TypeError after that.
+        const double size = double(b->size);
         if (!toIndex(vm, args[2], "DataView length", &length))
             return JSValue::exception();
-        if (offset + length > double(b->size))
+        if (offset + length > size)
+            return vm.throwError(ErrorCode::RangeError, "Invalid DataView length " + std::to_string(std::uint64_t(length)));
+        if (b->detached)
+            return typeError(vm, "the buffer has been detached");
+    }
+    Handle late;
+    if (!isObject(self)) {
+        late = Handle::adopt(lateThis(vm, callee));
+        if (late.get().isException())
+            return JSValue::exception();
+        self = late.get();
+        // Reading the prototype can run script that detaches or resizes the buffer: it is looked at again.
+        if (b->detached)
+            return typeError(vm, "the buffer has been detached");
+        if (offset > double(b->size))
+            return vm.throwError(ErrorCode::RangeError, "Start offset " + std::to_string(std::uint64_t(offset)) + " is outside the bounds of the buffer");
+        if (arg(args, argc, 2).isUndefined())
+            length = double(b->size) - offset;
+        else if (offset + length > double(b->size))
             return vm.throwError(ErrorCode::RangeError, "Invalid DataView length " + std::to_string(std::uint64_t(length)));
     }
     auto* state = new ViewState();
@@ -509,9 +592,10 @@ NATIVE(dataViewGetter)
         retain(v->buffer);
         return v->buffer;
     }
+    // A view that is out of bounds, or whose buffer is detached, has the length 0 and the offset 0.
     std::size_t length = 0;
     if (!viewBounds(v, &length))
-        return typeError(vm, "the DataView is out of bounds");
+        return JSValue::int32(0);
     return JSValue::boxNumber(which == 1 ? double(length) : double(v->offset));
 }
 
@@ -537,6 +621,10 @@ NATIVE(dataViewAccess)
     const ElemKind kind = ElemKind(bits & 255);
     const bool isSet = (bits >> 8) & 1;
     const std::uint32_t size = kElemSize[std::size_t(kind)];
+    if (isSet) {
+        if (const BufferState* viewed = bufferOf(v->buffer); viewed && viewed->immutable)
+            return typeError(vm, "Cannot store through a DataView on an immutable ArrayBuffer");
+    }
     double index;
     if (!toIndex(vm, arg(args, argc, 0), "DataView offset", &index))
         return JSValue::exception();
@@ -724,8 +812,9 @@ Decoded decodeBase64(const Ch* sp, std::size_t sn, const Base64Options& options,
             out.bad = true;
             return out;
         }
+        // A chunk that would decode to more bytes than there is room for is left unread.
         const std::size_t remaining = maxLength - out.size;
-        if (remaining == 1 && options.lastChunk == 0 + 0 && have == 2 && false)
+        if ((remaining == 1 && have == 2) || (remaining == 2 && have == 3))
             return out;
         chunk[have++] = v;
         if (have == 4) {
@@ -736,8 +825,6 @@ Decoded decodeBase64(const Ch* sp, std::size_t sn, const Base64Options& options,
             out.read = i;
             if (out.size == maxLength)
                 return out;
-        } else if (have == 2 && remaining == 1) {
-            // One byte more is all there is room for, and the next character may or may not belong to it: leave it.
         }
     }
 }
@@ -857,6 +944,8 @@ NATIVE(bytesToBase64)
     bool omit;
     if (!base64Options(vm, arg(args, argc, 0), false, &options, &omit))
         return JSValue::exception();
+    if (outOfBounds(t))  // reading the options may have detached the buffer
+        return typeError(vm, "The Uint8Array is detached or out of bounds");
     const char* table = options.url ? base::kBase64UrlAlphabet : base::kBase64Alphabet;
     const std::size_t n = t->length;
     const std::size_t rest = n % 3;
@@ -891,6 +980,8 @@ NATIVE(bytesToHex)
     JSTypedArray* t = thisBytes(vm, self);
     if (!t)
         return JSValue::exception();
+    if (outOfBounds(t))
+        return typeError(vm, "The Uint8Array is detached or out of bounds");
     const std::uint8_t* b = t->data;
     const std::size_t n = t->length;
     return asciiString(vm, n * 2, [&](auto* out) {
@@ -919,6 +1010,8 @@ NATIVE(bytesFromBase64)
         t = thisBytes(vm, self);
         if (!t)
             return JSValue::exception();
+        if (immutableView(t))
+            return typeError(vm, "The Uint8Array is on an immutable ArrayBuffer");
     }
     if (!isString(arg(args, argc, 0)))
         return typeError(vm, into ? "setFromBase64 takes a string" : "fromBase64 takes a string");
@@ -926,6 +1019,8 @@ NATIVE(bytesFromBase64)
     bool omit;
     if (!base64Options(vm, arg(args, argc, 1), true, &options, &omit))
         return JSValue::exception();
+    if (into && outOfBounds(t))
+        return typeError(vm, "The Uint8Array is detached or out of bounds");
     const auto decode = [&](std::size_t maxLength, std::uint8_t* to) {
         return withUnits(args[0], [&](const auto* p, std::size_t n) { return decodeBase64(p, n, options, maxLength, to); });
     };
@@ -958,9 +1053,13 @@ NATIVE(bytesFromHex)
         t = thisBytes(vm, self);
         if (!t)
             return JSValue::exception();
+        if (immutableView(t))
+            return typeError(vm, "The Uint8Array is on an immutable ArrayBuffer");
     }
     if (!isString(arg(args, argc, 0)))
         return typeError(vm, into ? "setFromHex takes a string" : "fromHex takes a string");
+    if (into && outOfBounds(t))
+        return typeError(vm, "The Uint8Array is detached or out of bounds");
     const std::size_t size = asString(args[0])->length;
     if (size % 2)
         return vm.throwError(ErrorCode::SyntaxError, "an odd number of hex digits");
@@ -1004,6 +1103,7 @@ void installTypedArrays(VM& vm)
     vm.setIntrinsic(&vm.protos.arrayBuffer, abProto);
     release(toJSValue(abProto));
     JSFunction* abCtor = constructor(vm, "ArrayBuffer", arrayBufferCtor, 1, abProto);
+    abCtor->flags |= JSFunction::kLateThis;
     vm.typedCtors[kBufferSlot] = toJSValue(abCtor);
     retain(vm.typedCtors[kBufferSlot]);
     method(vm, abCtor, "isView", arrayBufferIsView, 1);
@@ -1021,6 +1121,7 @@ void installTypedArrays(VM& vm)
         vm.setIntrinsic(&vm.protos.sharedArrayBuffer, sabProto);
         release(toJSValue(sabProto));
         JSFunction* sabCtor = constructor(vm, "SharedArrayBuffer", arrayBufferCtor, 1, sabProto);
+        sabCtor->flags |= JSFunction::kLateThis;
         sabCtor->rareOf(vm).nativeData = reinterpret_cast<void*>(1);
         vm.typedCtors[kSharedBufferSlot] = toJSValue(sabCtor);
         retain(vm.typedCtors[kSharedBufferSlot]);
@@ -1038,6 +1139,9 @@ void installTypedArrays(VM& vm)
     method(vm, abProto, "resize", arrayBufferResize, 1);
     method(vm, abProto, "transfer", arrayBufferTransfer, 0, reinterpret_cast<void*>(0));
     method(vm, abProto, "transferToFixedLength", arrayBufferTransfer, 0, reinterpret_cast<void*>(1));
+    getter(abProto, "immutable", arrayBufferGetter, reinterpret_cast<void*>(4));
+    method(vm, abProto, "transferToImmutable", arrayBufferTransfer, 0, reinterpret_cast<void*>(2));
+    method(vm, abProto, "sliceToImmutable", arrayBufferSliceToImmutable, 2);
     method(vm, abProto, "slice", arrayBufferSlice, 2);
     abProto->putOwn(vm, vm.atoms.symToStringTag, makeString(vm, std::string_view("ArrayBuffer")), attr::kConfigurable);
 
@@ -1071,7 +1175,7 @@ void installTypedArrays(VM& vm)
         retain(toJSValue(proto));
         JSFunction* ctor = constructor(vm, kNames[k], typedCtor, 3, proto);
         ctor->rareOf(vm).nativeData = reinterpret_cast<void*>(std::intptr_t(k + 1));
-        ctor->flags |= JSFunction::kTypedCtor;
+        ctor->flags |= JSFunction::kTypedCtor | JSFunction::kLateThis;
         ctor->setProto(vm, taCtor);
         vm.typedCtors[k] = toJSValue(ctor);
         retain(vm.typedCtors[k]);
@@ -1101,6 +1205,7 @@ void installTypedArrays(VM& vm)
     // DataView.
     JSObject* dvProto = vm.newObject(objectProto);
     JSFunction* dvCtor = constructor(vm, "DataView", dataViewCtor, 1, dvProto);
+    dvCtor->flags |= JSFunction::kLateThis;
     (void)dvCtor;
     getter(dvProto, "buffer", dataViewGetter, reinterpret_cast<void*>(0));
     getter(dvProto, "byteLength", dataViewGetter, reinterpret_cast<void*>(1));

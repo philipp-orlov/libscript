@@ -15,6 +15,7 @@
 #include "base/utf16.hpp"
 #include "script/internal/ecmascript/lexer.hpp"
 #include "script/internal/ecmascript/numconv.hpp"
+#include "script/internal/ecmascript/unicode.hpp"
 
 namespace script {
 namespace internal {
@@ -29,6 +30,53 @@ bool isIdStart(unsigned char c) noexcept
 bool isIdPart(unsigned char c) noexcept
 {
     return isIdStart(c) || (c >= '0' && c <= '9');
+}
+
+/// Whether a code point past ASCII may be in a name: ID_Start for the first character, ID_Continue, ZWNJ or ZWJ after it.
+bool isIdCodePoint(std::uint32_t cp, bool first)
+{
+    if (first)
+        return unicode::isIdStart(char32_t(cp));
+    return unicode::isIdContinue(char32_t(cp)) || cp == 0x200C || cp == 0x200D;
+}
+
+/// The length in bytes of the UTF-8 sequence at `i` when its code point may be in a name, and 0 when it may not (a
+/// space, a symbol, or bytes that are not UTF-8).
+std::size_t idSequenceAt(std::string_view src, std::size_t i, bool first)
+{
+    const auto a = static_cast<unsigned char>(src[i]);
+    const std::size_t n = a >= 0xF0 ? 4 : a >= 0xE0 ? 3 : a >= 0xC0 ? 2 : 0;
+    if (!n || i + n > src.size())
+        return 0;
+    std::uint32_t cp = a & (0xFFu >> (n + 1));
+    for (std::size_t k = 1; k < n; ++k) {
+        const auto b = static_cast<unsigned char>(src[i + k]);
+        if ((b & 0xC0) != 0x80)
+            return 0;
+        cp = (cp << 6) | (b & 0x3Fu);
+    }
+    return isIdCodePoint(cp, first) ? n : 0;
+}
+
+/// The end of the run of name characters that starts at `i`. `first` says whether the run begins the name.
+std::size_t idRunEnd(std::string_view src, std::size_t i, bool first, bool& ascii)
+{
+    while (i < src.size()) {
+        const auto c = static_cast<unsigned char>(src[i]);
+        if (c < 0x80) {
+            if (!isIdPart(c))
+                break;
+            ++i;
+        } else {
+            const std::size_t n = idSequenceAt(src, i, first);
+            if (!n)
+                break;
+            ascii = false;
+            i += n;
+        }
+        first = false;
+    }
+    return i;
 }
 
 /// Whether a `/` at `at` in a substitution starting at `start` begins a literal: it does after an operator or an opening
@@ -144,6 +192,7 @@ const char* tokenName(Tok t) noexcept
         case Tok::Colon: return "':'";
         case Tok::Arrow: return "'=>'";
         case Tok::Assign: return "'='";
+        case Tok::At: return "'@'";
         default: return "token";
     }
 }
@@ -217,7 +266,9 @@ bool Lexer::skipSpace()
     bool sawNewline = false;
     // A hashbang line (`#!/usr/bin/env node`) at the very start is a comment.
     if (pos_ == 0 && peek() == '#' && peek(1) == '!')
-        while (pos_ < src_.size() && src_[pos_] != '\n' && src_[pos_] != '\r')
+        while (pos_ < src_.size() && src_[pos_] != '\n' && src_[pos_] != '\r' &&
+               !(src_[pos_] == '\xe2' && pos_ + 2 < src_.size() && src_[pos_ + 1] == '\x80' &&
+                 (src_[pos_ + 2] == '\xa8' || src_[pos_ + 2] == '\xa9')))
             ++pos_;
     for (;;) {
         const char c = peek();
@@ -233,7 +284,8 @@ bool Lexer::skipSpace()
                    // Annex B: `<!--` starts a line comment anywhere, `-->` only when nothing but space and comments
                    // came before it on its line.
                    (c == '<' && peek(1) == '!' && peek(2) == '-' && peek(3) == '-') ||
-                   (c == '-' && peek(1) == '-' && peek(2) == '>' && (sawNewline || pos_ == 0))) {
+                   (c == '-' && peek(1) == '-' && peek(2) == '>' && (sawNewline || !anyToken_))) {
+            htmlComment_ = htmlComment_ || c != '/';
             // To the end of the line, whichever terminator ends it: LF, CR, U+2028 or U+2029.
             while (pos_ < src_.size() && src_[pos_] != '\n' && src_[pos_] != '\r' &&
                    !(src_[pos_] == '\xe2' && pos_ + 2 < src_.size() && src_[pos_ + 1] == '\x80' &&
@@ -364,7 +416,20 @@ void Lexer::readEscape(String& out)
             out.push_back(v);
             return;
         }
-        default: out += fromUtf8(std::string_view(src_.data() + pos_ - 1, 1)); return;
+        default: {
+            // The whole character, which can be more than one byte.
+            const std::size_t start = pos_ - 1;
+            while (pos_ < src_.size() && (static_cast<unsigned char>(src_[pos_]) & 0xc0) == 0x80)
+                ++pos_;
+            const std::string_view text = src_.substr(start, pos_ - start);
+            // U+2028 and U+2029 after the backslash continue the line, as LF and CR do.
+            if (text == "\xe2\x80\xa8" || text == "\xe2\x80\xa9") {
+                ++line_;
+                return;
+            }
+            out += fromUtf8(text);
+            return;
+        }
     }
 }
 
@@ -385,6 +450,7 @@ void Lexer::readString(Token& t, char quote)
             fail("unterminated string");
         if (c == '\\') {
             ++pos_;
+            t.escaped = true;
             readEscape(t.text);
             if (sawLegacyEscape_) {
                 t.legacyOctal = true;
@@ -422,6 +488,12 @@ void Lexer::readTemplate(Token& t)
         }
         t.raws.push_back(fromUtf8(plain));
     };
+    bool bad = false;  // the chunk being read has an escape that is none
+    const auto closeChunk = [&] {
+        if (bad)
+            t.badParts.resize(t.parts.size(), 0), t.badParts.back() = 1;
+        bad = false;
+    };
     for (;;) {
         if (pos_ >= src_.size())
             fail("unterminated template literal");
@@ -430,17 +502,28 @@ void Lexer::readTemplate(Token& t)
             keepRaw(pos_);
             ++pos_;
             t.parts.push_back(chunk);
+            closeChunk();
             break;
         }
         if (c == '\\') {
             ++pos_;
-            readEscape(chunk);
-            if (sawLegacyEscape_)
-                fail("an octal escape is not allowed in a template");
+            try {
+                readEscape(chunk);
+                if (sawLegacyEscape_) {
+                    sawLegacyEscape_ = false;
+                    fail("an octal escape is not allowed in a template");
+                }
+            } catch (const Error& e) {
+                // Not an error yet: a tag may take the chunk as written.
+                bad = true;
+                if (t.badEscape.empty())
+                    t.badEscape = e.what();
+            }
             continue;
         }
         if (c == '$' && peek(1) == '{') {
             t.parts.push_back(chunk);
+            closeChunk();
             keepRaw(pos_);
             chunk.clear();
             pos_ += 2;
@@ -628,7 +711,8 @@ void Lexer::readNumber(Token& t)
     for (std::size_t i = start; i < pos_; ++i) {
         if (src_[i] != '_')
             continue;
-        const auto digit = [&](std::size_t at) { return at >= start && at < pos_ && isHex(src_[at]) && src_[at] != '_'; };
+        const bool hex = src_[start] == '0' && start + 1 < pos_ && (src_[start + 1] == 'x' || src_[start + 1] == 'X');
+        const auto digit = [&](std::size_t at) { return at >= start && at < pos_ && (hex ? isHex(src_[at]) : isDigit(src_[at])); };
         const bool afterPrefix = i == start + 2 && src_[start] == '0' && !isDigit(src_[start + 1]);
         const bool afterLeadingZero = i == start + 1 && src_[start] == '0';
         if (i == start || !digit(i - 1) || !digit(i + 1) || afterPrefix || afterLeadingZero)
@@ -649,20 +733,9 @@ void Lexer::readNumber(Token& t)
         t.type = Tok::BigIntLit;
         t.text = fromUtf8(text);
     }
-    if (isIdStart(static_cast<unsigned char>(peek()))) {
-        // A byte past ASCII may begin a space (no-break space, line separator, ...) rather than a name: look, then go back.
-        bool spaceNext = false;
-        if (static_cast<unsigned char>(peek()) >= 0x80) {
-            const auto savedPos = pos_;
-            const auto savedLine = line_;
-            bool newline = false;
-            spaceNext = unicodeSpace(newline);
-            pos_ = savedPos;
-            line_ = savedLine;
-        }
-        if (!spaceNext)
-            fail("identifier immediately after a number");
-    }
+    // A byte past ASCII begins a name only when its code point may: a no-break space or a line separator does not.
+    if (static_cast<unsigned char>(peek()) >= 0x80 ? idSequenceAt(src_, pos_, true) != 0 : isIdStart(static_cast<unsigned char>(peek())))
+        fail("identifier immediately after a number");
 }
 
 void Lexer::readIdentifier(Token& t)
@@ -670,10 +743,7 @@ void Lexer::readIdentifier(Token& t)
     t.line = line_;
     const std::size_t start = pos_;
     bool ascii = true;
-    while (pos_ < src_.size() && isIdPart(static_cast<unsigned char>(src_[pos_]))) {
-        ascii = ascii && static_cast<unsigned char>(src_[pos_]) < 0x80;
-        ++pos_;
-    }
+    pos_ = idRunEnd(src_, pos_, true, ascii);
     // Nearly every name is ASCII, each byte a character as it is.
     if (ascii)
         t.text.assign(src_.begin() + std::ptrdiff_t(start), src_.begin() + std::ptrdiff_t(pos_));
@@ -707,18 +777,18 @@ void Lexer::readIdentifier(Token& t)
                 code = code * 16 + std::uint32_t(d);
             }
         }
-        const bool fits = code >= 0x80 ? !(code >= base::kFirstSurrogate && code <= base::kLastSurrogate)
+        const bool fits = code >= 0x80 ? isIdCodePoint(code, t.text.empty())
                           : t.text.empty() ? isIdStart(static_cast<unsigned char>(code)) : isIdPart(static_cast<unsigned char>(code));
-        if (!fits || code == 0x2028 || code == 0x2029)
+        if (!fits)
             fail("that escape does not name a letter of a name");
         base::appendCodePointUtf16(t.text, code);
         escaped = true;
         const std::size_t more = pos_;
-        while (pos_ < src_.size() && isIdPart(static_cast<unsigned char>(src_[pos_])))
-            ++pos_;
+        pos_ = idRunEnd(src_, pos_, false, ascii);
         t.text += fromUtf8(src_.substr(more, pos_ - more));
     }
     t.type = keywordOf(t.text);
+    t.escaped = escaped;
     // A word spelled with an escape is a name, and not the keyword: a property may be called that, a variable may not.
     if (escaped && t.type != Tok::Identifier) {
         t.escapedKeyword = true;
@@ -770,6 +840,7 @@ std::uint32_t Lexer::columnAt(std::size_t at)
 void Lexer::next(Token& out, bool regexAllowed)
 {
     const bool newlineBefore = skipSpace();
+    anyToken_ = true;
     out.reset();
     const auto start = std::uint32_t(pos_);
     const std::uint32_t col = columnAt(start);  // before the token: it may span lines
@@ -789,7 +860,7 @@ void Lexer::readToken(Token& t, bool regexAllowed)
         return;
 
     const char c = src_[pos_];
-    if (isIdStart(static_cast<unsigned char>(c)) || c == '\\')
+    if (static_cast<unsigned char>(c) >= 0x80 ? idSequenceAt(src_, pos_, true) != 0 : isIdStart(static_cast<unsigned char>(c)) || c == '\\')
         return readIdentifier(t);
     if (isDigit(c) || (c == '.' && isDigit(peek(1))))
         return readNumber(t);
@@ -814,7 +885,8 @@ void Lexer::readToken(Token& t, bool regexAllowed)
                 // A line can no more end after a backslash than anywhere else in a literal.
                 if (pos_ + 1 < src_.size() && (src_[pos_ + 1] == '\n' || src_[pos_ + 1] == '\r'))
                     break;
-                pos_ += 2;
+                // (U+2028 and U+2029 after the backslash end the line below.)
+                pos_ += pos_ + 1 < src_.size() && src_[pos_ + 1] == '\xe2' ? 1 : 2;
                 continue;
             }
             if (e == '\n' || e == '\r')
@@ -828,8 +900,8 @@ void Lexer::readToken(Token& t, bool regexAllowed)
                 inClass = false;
             else if (e == '/' && !inClass) {
                 ++pos_;
-                while (pos_ < src_.size() && isIdPart(static_cast<unsigned char>(src_[pos_])))
-                    ++pos_;
+                bool ascii = true;
+                pos_ = idRunEnd(src_, pos_, false, ascii);
                 ok = true;
                 break;
             }
@@ -953,6 +1025,7 @@ void Lexer::readToken(Token& t, bool regexAllowed)
             if (peek(1) == '=')
                 return take(2, Tok::Ge);
             return take(1, Tok::Gt);
+        case '@': return take(1, Tok::At);
         default: break;
     }
     fail(std::string("unexpected character '") + c + "'");

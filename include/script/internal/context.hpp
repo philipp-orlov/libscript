@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/hash.hpp"
 #include "mem/local_heap.hpp"
 #include "script/config.hpp"
 #include "script/internal/common.hpp"
@@ -242,7 +243,7 @@ struct ContextImpl
             for (std::size_t k = 0; k < n; ++k)
                 head = head << 16 | text[k];
         }
-        const std::uint64_t h = (head * 0x9E3779B97F4A7C15ull) ^ (tail * 0xC2B2AE3D27D4EB4Full) ^ (n * 0x165667B19E3779F9ull);
+        const std::uint64_t h = (head * base::kGoldenRatio64) ^ (tail * 0xC2B2AE3D27D4EB4Full) ^ (n * 0x165667B19E3779F9ull);
         return std::size_t(h >> 56);
     }
     /// The atom of `text` (1 to `kInternedLength` units) when `recentAtoms_` has it, else null: `intern` without the

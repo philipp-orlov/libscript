@@ -25,6 +25,10 @@
 
 /// 1 when the tables behind `\p{...}` in a regular expression are compiled in.
 #define SCRIPT_UNICODE_PROPERTIES @SCRIPT_UNICODE_PROPERTIES_01@
+/// 1 when the JavaScript `Intl` is built: on the system's ICU, loaded at the first use.
+#define SCRIPT_INTL @SCRIPT_INTL_01@
+/// 1 when the JavaScript `Temporal` is built. Its named time zones and its calendars other than ISO 8601 need SCRIPT_INTL.
+#define SCRIPT_TEMPORAL @SCRIPT_TEMPORAL_01@
 
 /// The vm core (src/vm): 1 when built, which is when a dynamic language is (the same value as SCRIPT_ENGINE_DYNAMIC).
 #define SCRIPT_VM @SCRIPT_VM_01@

@@ -5,6 +5,7 @@
 // The tables are generated; see tools/gen_unicode.py.
 #pragma once
 
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -47,6 +48,15 @@ void forEachCaseGroup(bool foldMode, Fn&& each)
 /// `\p{name}` or `\p{name=value}`, into `out`; false when no such property is known. In a build without the tables only
 /// the few properties that take no table are known.
 bool lookupProperty(std::string_view name, std::string_view value, Ranges& out);
+
+/// A property of strings, which `\p{name}` takes under the `v` flag only (`RGI_Emoji` and the six it is the union of):
+/// its single code points into `out`, its longer strings into `strings`. False when no such property is known, as in a
+/// build without the tables.
+bool lookupStringProperty(std::string_view name, Ranges& out, std::vector<std::u32string>& strings);
+
+/// `text` in a normalization form: composed (NFC, NFKC) or not (NFD, NFKD), with the compatibility mappings (NFKC, NFKD)
+/// or without. A lone surrogate stays as it is. In a build without the tables the text comes back unchanged.
+std::u16string normalize(std::u16string_view text, bool compose, bool compatibility);
 
 }  // namespace unicode
 }  // namespace ecmascript

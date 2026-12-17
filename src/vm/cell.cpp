@@ -183,7 +183,8 @@ std::size_t cellBytesOf(const detail::GCObject* cell) noexcept
             switch (o->cls()) {
                 case ObjClass::Array:
                 case ObjClass::Arguments:
-                case ObjClass::SlowArguments: return sizeof(JSArray);
+                case ObjClass::SlowArguments:
+                case ObjClass::SparseArray: return sizeof(JSArray);
                 case ObjClass::TypedArray: return sizeof(JSTypedArray);
                 case ObjClass::Function: return JSFunction::bytesFor(static_cast<const JSFunction*>(o)->nUpvals);
                 case ObjClass::Promise: return JSObject::bytesFor(o->h.aux) + JSObject::kPromiseStateBytes;
@@ -321,6 +322,7 @@ void destroyObjectStorage(VM& vm, JSObject* o) noexcept
                 a->freeStore(vm);
             break;
         }
+        case ObjClass::SparseArray: break;  // (no elements: `makeSparse` freed them)
         case ObjClass::SlowArguments: {  // (no elements: `slowArguments` freed them)
             auto* a = static_cast<JSArray*>(o);
             if (!vm.tearingDown && a->site & 0x80000000u) [[unlikely]]
@@ -1694,6 +1696,7 @@ void VM::collectCycles(bool minor) noexcept
 
 void VM::releaseRoots() noexcept
 {
+    bi::dropAsyncWaits(*this);
     allYoungOld();
     megaClear();
     for (JSValue& v : smallStrings) {
@@ -1706,6 +1709,14 @@ void VM::releaseRoots() noexcept
         release(v);
         v = JSValue::undefined();
     }
+    for (JSValue& v : scriptBuiltins) {
+        release(v);
+        v = JSValue::undefined();
+    }
+    release(intl);
+    intl = JSValue::undefined();
+    release(temporal);
+    temporal = JSValue::undefined();
     for (JSValue& v : recentParts) {
         release(v);
         v = JSValue::undefined();
@@ -1743,8 +1754,8 @@ void VM::releaseRoots() noexcept
                    &atoms.symIterator, &atoms.symAsyncIterator, &atoms.symToPrimitive, &atoms.symToStringTag,
                    &atoms.symHasInstance, &atoms.symSpecies, &atoms.lastIndex, &atoms.index, &atoms.input,
                    &atoms.groups, &atoms.indices, &atoms.symMatch, &atoms.symMatchAll, &atoms.symReplace, &atoms.symSearch,
-                   &atoms.symSplit, &atoms.symIsConcatSpreadable, &atoms.symUnscopables, &atoms.then, &atoms.return_,
-                   &atoms.join, &atoms.flags, &atoms.exec, &atoms.add, &atoms.set, &atoms.get, &atoms.enumerable,
+                   &atoms.symSplit, &atoms.symIsConcatSpreadable, &atoms.symUnscopables, &atoms.symDispose, &atoms.symAsyncDispose, &atoms.symMetadata, &atoms.errorStack, &atoms.then, &atoms.return_,
+                   &atoms.join, &atoms.callee, &atoms.flags, &atoms.exec, &atoms.add, &atoms.set, &atoms.get, &atoms.enumerable,
                    &atoms.configurable, &atoms.writable, &atoms.undefined_, &atoms.null_, &atoms.true_,
                    &atoms.false_}) {
         if (*k)
@@ -1756,6 +1767,14 @@ void VM::releaseRoots() noexcept
             detail::decRef(t.key);
         t = TrapKey{};
     }
+    for (KeyOnce& k : keyOnce)
+        detail::decRef(k.key);
+    keyOnce.clear();
+    for (auto& [name, key] : lexicalKeys) {
+        detail::decRef(name);
+        detail::decRef(key);
+    }
+    lexicalKeys.clear();
     for (JSValue& name : typeofNames) {
         if (name.bits)
             release(name);
@@ -1884,7 +1903,7 @@ void VM::releaseRoots() noexcept
     for (JSObject** p : {&protos.object, &protos.function, &protos.array, &protos.number, &protos.string, &protos.boolean,
                          &protos.symbol, &protos.bigint, &protos.generator, &protos.iterator,
                           &protos.nativeIterator, &protos.map, &protos.set, &protos.weakMap, &protos.weakSet, &protos.regexp, &protos.promise, &protos.arrayBuffer, &protos.asyncGenerator, &protos.sharedArrayBuffer, &protos.iteratorHelper,
-                         &protos.wrapForValidIterator, &protos.arguments, &protos.generatorFunction, &protos.asyncFunction,
+                         &protos.wrapForValidIterator, &protos.suppressedError, &protos.disposableStack, &protos.asyncDisposableStack, &protos.arguments, &protos.generatorFunction, &protos.asyncFunction,
                          &protos.asyncGeneratorFunction}) {
         if (*p)
             detail::decRef(reinterpret_cast<CellPtr>(*p));

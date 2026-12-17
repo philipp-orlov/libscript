@@ -111,6 +111,15 @@ struct EvalVar
     /// The caller's scope that holds it, 0 the outermost: eval code makes the same nesting again, so that a `with`
     /// object (a hidden `%with#` variable of its scope) is looked in before the names outside it.
     std::uint16_t depth = 0;
+    /// The call is in a parameter's default value, and this is a parameter (or the `arguments`) of that function, or this
+    /// is a lexical declaration of the calling function: a `var` of the eval code cannot have its name.
+    bool param = false;
+    /// kOuter: a function around the calling function declares it (a `var` of sloppy eval code with its name is a new
+    /// variable of the calling function). kConst, kFnName: a constant; the own name of a function expression. kChecked:
+    /// a read needs the check of the dead zone. kCatch: the parameter of a catch clause (a `var` with its name is also a
+    /// new variable of the calling function, which the code after the clause sees).
+    enum : std::uint8_t { kConst = 1, kFnName = 2, kChecked = 4, kOuter = 8, kCatch = 16 };
+    std::uint8_t flags = 0;
 };
 
 /// A protected range of instructions [start, end) and where an exception in it goes: `reg` receives the thrown value.
@@ -223,6 +232,8 @@ struct LazyInfo
     std::u16string margsName;
     /// The `const` names of the program's top level (`Compiler::globalConsts_`), one list for every stub of the program.
     std::shared_ptr<const std::vector<std::u16string>> globalConsts;
+    /// The names the program's top level declares (`Compiler::globalDeclared_`), in the same way.
+    std::shared_ptr<const std::vector<std::u16string>> globalDeclared;
     std::uint32_t line = 0;
     bool isDeclaration = false;
     bool isArrow = false;
@@ -289,6 +300,8 @@ struct CodeHead
         /// Part of the engine, written in JavaScript (the loop of an array method that calls back): a stack shows no
         /// frame for it, and the optimizing tiers take no one callee for its calls.
         kBuiltin = 262144,
+        /// A sloppy function with simple parameters that has an arguments object: the object's `callee` is the function.
+        kArgsCallee = 524288,
     };
 
     std::uint32_t refs = 1;
@@ -349,7 +362,7 @@ struct CodeBlock : CodeHead
     LeanVec<Key> atoms;       ///< property and global names; each holds a count
     LeanVec<CodeBlock*> children;  ///< each holds a count
     LeanVec<Vec<EvalVar>> evalScopes;  ///< what each direct `eval` call in the function sees
-    LeanVec<std::uint8_t> evalHome;    ///< for each of them, whether it is in a method, where `super.x` is allowed
+    LeanVec<std::uint8_t> evalHome;    ///< for each of them: 1 in a method, where `super.x` is allowed; 2 in a derived constructor, where `super()` is
     LeanVec<Handler> handlers;
     LeanVec<std::uint32_t> lines;  ///< the source position of each instruction (`packPosition`: line and column)
     LeanVec<InlineCache> caches;

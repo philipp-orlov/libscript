@@ -1528,7 +1528,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
         setRegister(vm, newR[1 + c->nparams], toJSValue(argsArray));
     }
     *vm.frameTop++ =
-        Frame{c, runs, nullptr, newR, std::uint16_t(ins->a), 0, argc, construct, true,
+        Frame{c, runs, nullptr, newR, std::uint16_t(ins->a), 0, argc, construct, true, 0,
               isNew ? callee : isSuper ? fr->newTarget : JSValue::undefined()};
     // `new` runs the baseline code: optimized code is made for calls only.
     return {reinterpret_cast<std::uint64_t>(vm.frameTop - 1),
@@ -2311,7 +2311,7 @@ private:
             if (in.opcode() == Op::GetGlobal && in.a == reg &&
                 !(j < skipDef_.size() && skipDef_[j] && !newWinDefs_.count(j))) {  // a `new`'s, read by the `new`
                 std::uint8_t attrs = 0;
-                JSValue* slot = vm_.global->findOwn(vm_, code_->atoms[in.b], &attrs);
+                JSValue* slot = vm_.globalVar(code_->atoms[in.b], &attrs);
                 return slot && !(attrs & attr::kAccessor) ? *slot : JSValue::undefined();
             }
             if (in.opcode() == Op::GetUpval && in.a == reg) {
@@ -2375,7 +2375,7 @@ private:
             }
             if (in.opcode() == Op::GetGlobal && in.a == reg) {
                 std::uint8_t attrs = 0;
-                JSValue* slot = vm_.global->findOwn(vm_, code_->atoms[in.b], &attrs);
+                JSValue* slot = vm_.globalVar(code_->atoms[in.b], &attrs);
                 return slot && !(attrs & attr::kAccessor) ? *slot : JSValue::undefined();
             }
             if (in.opcode() == Op::GetProp && in.a == reg && in.b != reg) {
@@ -2450,9 +2450,9 @@ private:
             a_.jmp(*to);
         }
     }
-    /// Guards (RAX the array) that a store into a hole of it cannot be intercepted (VM::holeStoreCell), with `tmp` as
-    /// scratch; false, emitting nothing, when it can be now.
-    bool plainHoleGuard(Reg tmp, Label& fail, std::uint32_t i)
+    /// Guards (`arr` the array) that a store into a hole of it, or behind its last element, cannot be intercepted
+    /// (VM::holeStoreCell), with `tmp` as scratch; false, emitting nothing, when it can be now.
+    bool plainHoleGuard(Reg tmp, Label& fail, std::uint32_t i, Reg arr = RAX)
     {
         JSObject* const ap = vm_.protos.array;
         ValidityCell* const cell = vm_.holeStoreCell();
@@ -2463,7 +2463,7 @@ private:
         // (`HoleRec`, which the runtime fills).
         HoleRec* const rec = vm_.holeRecAt(code_, i);
         Label recorded, chain;
-        a_.cmpI32(mem(RAX, 0), std::int32_t(vm_.rootShapeFor(ap, 0)->id));
+        a_.cmpI32(mem(arr, 0), std::int32_t(vm_.rootShapeFor(ap, 0)->id));
         a_.jcc(CNE, recorded);
         a_.movImm(tmp, reinterpret_cast<std::uint64_t>(cell));
         a_.cmpI32(mem(tmp, kValidityValid), 0);
@@ -2472,7 +2472,7 @@ private:
         a_.bind(recorded);
         a_.movImm(tmp, reinterpret_cast<std::uint64_t>(rec));
         a_.mov32(tmp, mem(tmp, std::int32_t(offsetof(HoleRec, shape))));
-        a_.alu32(7, tmp, mem(RAX, 0));
+        a_.alu32(7, tmp, mem(arr, 0));
         a_.jcc(CNE, fail);
         a_.movImm(tmp, reinterpret_cast<std::uint64_t>(rec));
         a_.mov(tmp, mem(tmp, std::int32_t(offsetof(HoleRec, cell))));
@@ -2603,13 +2603,17 @@ private:
     /// `JSArray::noteStore` for a number stored at the index in `index` of an array that is not frozen: one more number
     /// when it comes right after those known.
     /// The value in rsi, counted, behind the last element of the array in rax, whose index rcx is that of; no room: `bad`.
-    /// Uses rdx.
-    void appendAt(bool number, Label& bad)
+    /// Uses rdx. As a store into a hole, only where nothing can intercept it (`plainHoleGuard` for element site `i`).
+    void appendAt(bool number, Label& bad, std::uint32_t i)
     {
         a_.alu32(7, RCX, mem(RAX, kArrayLength));
         a_.jcc(CNE, bad);
         a_.alu32(7, RCX, mem(RAX, kArrayCapacity));
         a_.jcc(CAE, bad);
+        if (!plainHoleGuard(RDX, bad, i)) {
+            a_.jmp(bad);
+            return;
+        }
         if (number) {
             packAt(RAX, RCX);
         } else {
@@ -2761,6 +2765,23 @@ private:
         a_.jcc(CNE, bad);
         a_.mov(dst, mem(s, kStrChars));
         a_.bind(done);
+    }
+    /// The index of the global `name`'s slot, for `globalSlot`, where the interpreter reads it (`VM::globalVar`: a
+    /// lexical binding, which the global object keeps under a key of its own, comes before a property of the name). False
+    /// when there is none, or it is an accessor: no index to give, and the read is left to the code that follows the guard.
+    /// `lexical` is whether it is a binding of that kind, which holds the mark of its dead zone until it is initialized.
+    bool globalIndexOf(Key name, std::uint32_t& index, bool& lexical)
+    {
+        JSObject* g = vm_.global;
+        std::uint8_t attrs = 0;
+        Key at = nullptr;
+        JSValue* slot = vm_.globalVar(name, &attrs, &at);
+        if (!slot || (attrs & attr::kAccessor))
+            return false;
+        JSValue* inl = g->inl();
+        index = slot >= inl && slot < inl + g->h.aux ? std::uint32_t(slot - inl) : std::uint32_t(slot - g->slots) + g->h.aux;
+        lexical = at != name;
+        return true;
     }
     /// The address of slot `index` of the global object, into rdx: its inline slots never change in number, so only a
     /// slot outside them needs a load (of where they are now).
@@ -6149,6 +6170,11 @@ void Baseline::emit(std::uint32_t i)
         return;
     }
     case Op::NewArray: {
+        // A literal of number constants: made with its elements by the runtime.
+        if (numberLiteralAt(*code_, i)) {
+            helperOp(i, &helperThunk<jitNewArrayFilled>);
+            break;
+        }
         // A literal of a few elements: the array made here, its elements in place.
         if (in.b > JSArray::kSmall || !mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit) {
             helperOp(i, &helperThunk<jitNewArray>);
@@ -6183,6 +6209,8 @@ void Baseline::emit(std::uint32_t i)
     }
         return;
     case Op::ArrayPush: {
+        if (numberLiteralPush(*code_, i))
+            break;  // (the array was made with it: `jitNewArrayFilled`)
         // An element of a literal, while there is room for it.
         Label& sl = slow(i, &helperThunk<jitArrayPush>);
         Label counted, number;
@@ -8223,7 +8251,7 @@ void Baseline::defPrivate(std::uint32_t i, const Ins& in)
     a_.mov32(RSI, mem(RDX, kPrivShape));
     a_.alu32(7, RSI, mem(RAX, 0));
     a_.jcc(CNE, bad);
-    a_.testI8(mem(RAX, kHdrFlags), std::uint8_t(cellflags::kIsProto));
+    a_.testI8(mem(RAX, kHdrFlags), std::uint8_t(cellflags::kIsProto | cellflags::kNotExtensible));
     a_.jcc(CNE, bad);
     a_.mov32(RSI, mem(RDX, kPrivIndex));
     a_.movzx8(RDI, mem(RAX, kHdrAux));
@@ -8302,7 +8330,7 @@ void Baseline::putElem(std::uint32_t i, const Ins& in)
 
     a_.bind(append);
     a_.mov(RSI, R(in.c));
-    appendAt(false, bad);
+    appendAt(false, bad, i);
     noteElem(i, elemprof::kArray, RSI);
     a_.jmp(done);
 
@@ -8374,6 +8402,13 @@ void Baseline::putElem(std::uint32_t i, const Ins& in)
     a_.bind(otherKind);
     if (Asm::kStubs && kindStubs().put) {
         a_.mov32(RCX, RCX);
+        // The stub also stores behind the last element, which a prototype may intercept as it may a store into a hole.
+        Label within;
+        a_.alu32(7, RCX, mem(RAX, kArrayLength));
+        a_.jcc(CB, within);
+        if (!plainHoleGuard(RDX, bad, i))
+            a_.jmp(bad);
+        a_.bind(within);
         a_.mov(RSI, R(in.c));
         a_.callStub(kindStubs().put);
         a_.test32(RDX, RDX);
@@ -8572,7 +8607,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     if (in.opcode() == Op::Call) {
         auto ownData = [&](JSObject* o, Key name) {
             std::uint8_t attrs = 0;
-            JSValue* slot = o ? o->findOwn(vm_, name, &attrs) : nullptr;
+            JSValue* slot = !o ? nullptr : o == vm_.global ? vm_.globalVar(name, &attrs) : o->findOwn(vm_, name, &attrs);
             return slot && !(attrs & attr::kAccessor) ? *slot : JSValue::undefined();
         };
         // (The instruction that last wrote a register, among the few before `before`: the callee is read just before its
@@ -8772,7 +8807,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         };
         auto dataOf = [&](JSObject* o, Key name) {
             std::uint8_t attrs = 0;
-            JSValue* slot = o ? o->findOwn(vm_, name, &attrs) : nullptr;
+            JSValue* slot = !o ? nullptr : o == vm_.global ? vm_.globalVar(name, &attrs) : o->findOwn(vm_, name, &attrs);
             return slot && !(attrs & attr::kAccessor) ? *slot : JSValue::undefined();
         };
         JSValue guess[2] = {JSValue::undefined(), JSValue::undefined()};
@@ -9095,6 +9130,9 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.jcc(CAE, generic);
             a_.aluI32(7, RCX, 0x7ffffffe);
             a_.jcc(CA, generic);
+            // (`push` is a store behind the last element: a setter of a prototype at that index takes it.)
+            if (!plainHoleGuard(RAX, generic, i, RSI))
+                a_.jmp(generic);
             Label stored;
             a_.mov(RAX, R(base + 2));
             retain(RAX);
@@ -9140,8 +9178,11 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         // functions share (`KindStubs`); anything else is the native's. Nothing is counted.
         a_.bind(otherKind);
         if (Asm::kStubs && kindStubs().push) {
-            if (argc == 1)
+            if (argc == 1) {
+                if (!plainHoleGuard(RAX, generic, i, RSI))
+                    a_.jmp(generic);
                 a_.mov(RAX, R(base + 2));
+            }
             a_.callStub(argc == 1 ? kindStubs().push : kindStubs().pop);
             a_.test32(RDX, RDX);
             a_.jcc(CE, generic);

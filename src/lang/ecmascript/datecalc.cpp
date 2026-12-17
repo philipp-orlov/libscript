@@ -12,23 +12,62 @@
 #include <cstdio>
 #include <ctime>
 #include <limits>
+#include <mutex>
 #include <string>
 
+#include "script/config.hpp"
 #include "script/internal/ecmascript/numconv.hpp"
 #include "script/zone.hpp"
 
 namespace script {
 
 namespace {
-/// The host's zone, or null for the C library's. (Each setLocalZone keeps a copy for good: a date on another thread
-/// may still read the one before.)
+/// A zone the host gave, kept for good: a date on another thread may still read the one before. The records are one
+/// list, newest first, so that none is lost to a leak check, and a zone given again is the record it already has: what
+/// a host that sets zones over and over (as the system's changes) holds is one record for each zone it has ever named.
+struct ZoneRecord
+{
+    LocalZone zone;
+    const ZoneRecord* older;
+};
+ZoneRecord* g_zoneRecords = nullptr;  // (only under `g_zoneWriters`)
+std::mutex g_zoneWriters;
+/// The host's zone, or null for the C library's.
 std::atomic<const LocalZone*> g_zone{nullptr};
 }  // namespace
 
 void setLocalZone(const LocalZone& zone)
 {
-    g_zone.store(zone.offset || zone.name ? new LocalZone(zone) : nullptr, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(g_zoneWriters);
+    if (!zone.offset && !zone.name) {
+        g_zone.store(nullptr, std::memory_order_release);
+        return;
+    }
+    for (const ZoneRecord* r = g_zoneRecords; r; r = r->older)
+        if (r->zone.offset == zone.offset && r->zone.name == zone.name && r->zone.data == zone.data) {
+            g_zone.store(&r->zone, std::memory_order_release);
+            return;
+        }
+    g_zoneRecords = new ZoneRecord{zone, g_zoneRecords};
+    g_zone.store(&g_zoneRecords->zone, std::memory_order_release);
 }
+
+#if !(SCRIPT_VM && SCRIPT_INTL)
+// (With Intl these are of src/vm/intl/natives.cpp.)
+std::string icuZoneName(double utc, const void*)
+{
+#if defined(_WIN32)
+    (void)utc;
+    return std::string();
+#else
+    const std::time_t seconds = std::time_t(std::floor(utc / 1000));
+    std::tm local{};
+    return localtime_r(&seconds, &local) && local.tm_zone ? std::string(local.tm_zone) : std::string();
+#endif
+}
+
+bool icuLoaded() { return false; }
+#endif
 
 namespace internal {
 namespace ecmascript {
@@ -598,14 +637,23 @@ struct DateParser
         at = 0;
         double year = kNaN, month = kNaN, dayOfMonth = kNaN, hour = 0, minute = 0, second = 0, ms = 0;
         double offset = 0;
-        bool hasZone = false;
+        bool hasZone = false, hasTime = false;
         bool pm = false, am = false;
         std::vector<double> numbers;
+        if ((peek() == u'+' || peek() == u'-') && digit(peek(1))) {
+            // A year of six digits with its sign, as the date-time format writes it: `+001997-3-8 11:19:20`.
+            const bool negative = peek() == u'-';
+            ++at;
+            double v = 0;
+            if (!digits(6, v) || peek() != u'-')
+                return kNaN;
+            numbers.push_back(negative ? -v : v);
+        }
         while (!end()) {
             const Char c = peek();
             if (c == u' ' || c == u',' || c == u'\t' || c == u'/' || c == u'-' || c == u'.') {
                 // A sign directly after GMT/UTC or a time belongs to a zone; elsewhere these only separate.
-                if ((c == u'-') && hasZone && digit(peek(1)) && offset == 0) {
+                if ((c == u'-') && (hasZone || hasTime) && digit(peek(1)) && offset == 0) {
                     // handled below with '+'
                 } else {
                     ++at;
@@ -648,12 +696,13 @@ struct DateParser
                 }
                 if (peek() == u':') {
                     hour = v;
+                    hasTime = true;
                     ++at;
-                    if (!digits(2, minute))
+                    if (!digits(digit(peek(1)) ? 2 : 1, minute))  // (one digit or two, as for the hour)
                         return kNaN;
                     if (peek() == u':') {
                         ++at;
-                        if (!digits(2, second))
+                        if (!digits(digit(peek(1)) ? 2 : 1, second))
                             return kNaN;
                         if (peek() == u'.') {
                             ++at;
@@ -717,7 +766,7 @@ struct DateParser
                 dayOfMonth = numbers[0];
                 year = numbers[1];
             }
-        } else if (numbers.size() >= 3) {
+        } else if (numbers.size() == 3) {
             if (numbers[0] > 31) {  // 2022/02/01
                 year = numbers[0];
                 month = numbers[1] - 1;
@@ -730,7 +779,7 @@ struct DateParser
         } else {
             return kNaN;
         }
-        if (year < 50 && numbers.size() && year == numbers.back())
+        if (year < 50)
             year += 2000;
         else if (year < 100)
             year += 1900;

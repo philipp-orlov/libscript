@@ -85,6 +85,7 @@ enum class Tok : std::uint8_t
     NotEqEq,
     AndAnd,
     OrOr,
+    At,  // `@`, before a decorator
 
     // keywords
     Break,
@@ -165,8 +166,14 @@ struct Token
     std::vector<std::string> exprs;
     /// Each chunk as written, for a tag to see.
     std::vector<String> raws;
+    /// A template with an escape that is none (`\xg`, `\1`): 1 for each such chunk of `parts`, and what is wrong with the
+    /// first. Only a tagged template may have one (the chunk is undefined to the tag); empty when there is none.
+    std::vector<std::uint8_t> badParts;
+    std::string badEscape;
     /// An escape spelled this word, which was then no keyword.
     bool escapedKeyword = false;
+    /// A name written with an escape: it is not one of the words that mean something only in their place (`from`, `target`).
+    bool escaped = false;
     /// A number written with a leading zero, `017` or `09`.
     bool legacyOctal = false;
     /// A comment with `__PURE__` stands before it: the call that starts here has no effect (`Node::pureCall`).
@@ -185,9 +192,12 @@ struct Token
         text.clear();
         number = 0;
         parts.clear();
+        badParts.clear();
+        badEscape.clear();
         exprs.clear();
         raws.clear();
         escapedKeyword = false;
+        escaped = false;
         legacyOctal = false;
         pureBefore = false;
         start = 0;
@@ -202,6 +212,7 @@ struct Token
 class Lexer
 {
 public:
+    bool sawHtmlComment() const { return htmlComment_; }
     Lexer(std::string_view source, std::string name);
 
     /// Read the next token. `regexAllowed` selects the `/` interpretation.
@@ -249,6 +260,8 @@ private:
     /// The last escape was a legacy octal one, or `\8` or `\9`: fine in sloppy code, an error in strict code or a template.
     bool sawLegacyEscape_ = false;
     bool pureNext_ = false;  ///< a comment with `__PURE__` was skipped since the last token
+    bool anyToken_ = false;  ///< a token was read: `-->` at the start of the source, after comments only, is a comment
+    bool htmlComment_ = false;  ///< a comment that `<!--` or `-->` starts was skipped: a module has none
 
     bool unicodeSpace(bool& sawNewline);
     std::string_view src_;

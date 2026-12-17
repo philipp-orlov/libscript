@@ -426,8 +426,9 @@ TEST(memoryLimitHoldsForSizesAProgramChooses)
     options.memoryLimit = 32u << 20;
     Context ctx(options);
     // Each of these used to allocate gigabytes before anything looked at the limit.
-    CHECK(outcome(ctx, "new Array(1e9).length", "big.js") == ErrorCode::OutOfMemory);
-    CHECK(outcome(ctx, "var a = []; a.length = 4294967295; a.length", "big.js") == ErrorCode::OutOfMemory);
+    // (Past 2^24 elements an array is sparse and takes no room for its length.)
+    CHECK(outcome(ctx, "new Array(1.6e7).length", "big.js") == ErrorCode::OutOfMemory);
+    CHECK(outcome(ctx, "var a = []; a.length = 1.6e7; a.length", "big.js") == ErrorCode::OutOfMemory);
     CHECK(outcome(ctx, "new Array(1e8).join('xxxxxxxx').length", "big.js") == ErrorCode::OutOfMemory);
     CHECK(outcome(ctx, "var a = new Array(2e6).fill(0); a.concat(a, a, a, a, a, a, a, a, a)", "big.js") ==
           ErrorCode::OutOfMemory);

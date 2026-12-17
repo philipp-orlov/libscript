@@ -819,6 +819,10 @@ void Baseline::ssaHoistedProp(const LoopGuards::Prop& p, Label& bad, bool checkS
             a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::IntArray));
             a_.jcc(CB, bad);  // (an array of int32s or of doubles has the classes from there up)
             a_.bind(array);
+        } else {
+            // (An array known as one may have become sparse since, `makeSparse`: its `length` is not in the cell.)
+            a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::SparseArray));
+            a_.jcc(CE, bad);
         }
         a_.mov32(RAX, mem(RAX, kArrayLength));
         a_.test32(RAX, RAX);
@@ -1049,7 +1053,10 @@ void Baseline::ssaPlanStrings()
             unsigned r = 0xFFFF;
             if (in.opcode() == Op::GetElem && ssaStringSite(i))
                 r = in.b;
-            else if (in.opcode() == Op::GetProp && ssaStringProtoIndex(i) >= 0 && ssaPrimitiveProto(i) == vm_.protos.string)
+            // (A read that has run: one that has not, of a name String.prototype has too (`this.at` on a cold path), says
+            // nothing of its base, and a check of it on the way in would fail every time.)
+            else if (in.opcode() == Op::GetProp && ssaStringProtoIndex(i) >= 0 && ssaPrimitiveProto(i) == vm_.protos.string &&
+                     i < code_->prof.size() && code_->prof[i])
                 r = in.b;
             else if (in.opcode() == Op::Call && in.c >= 1 && (ssaCharCodeCallee(i) || (ssaStrTestCallee(i) && ssaStrTestConst(i))))
                 r = in.b + 1u;
@@ -2609,7 +2616,7 @@ bool Baseline::ssaGlobalConst(std::uint32_t i, std::uint64_t* bits)
     if (ssaOn_ < 2 || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
         return false;
     std::uint8_t attrs = 0;
-    const JSValue* slot = vm_.global->findOwn(vm_, code_->atoms[code_->code[i].b], &attrs);
+    const JSValue* slot = vm_.globalVar(code_->atoms[code_->code[i].b], &attrs);
     if (!slot || (attrs & attr::kAccessor) || slot->isUndefined() || slot->isHole() || slot->isUninit() ||
         !vm_.watchGlobal(vm_.globalSlotIndex(slot)))
         return false;
@@ -6366,6 +6373,8 @@ void Baseline::ssaLeafCall(std::uint32_t i, JSFunction* f)
         a_.aluI32(4, RCX, kClassMask);
         a_.aluI32(7, RCX, std::int32_t(ObjClass::Proxy));
         a_.jcc(CE, bad);
+        a_.aluI32(7, RCX, std::int32_t(ObjClass::SparseArray));
+        a_.jcc(CE, bad);
         a_.aluI32(7, RCX, std::int32_t(ObjClass::Function));
         a_.jcc(CNE, plain);
         a_.testI8(mem(RAX, kHdrFlags), cellflags::kHasRare);
@@ -6787,6 +6796,9 @@ void Baseline::ssaArrayCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liv
     // (rsi the array; nothing below calls out before the join, so the registers stay as they are.)
     Label ints, done;
     if (push) {
+        // (A store behind the last element: a setter of a prototype at that index takes it.)
+        if (!plainHoleGuard(RDX, cold, i, RSI))
+            a_.jmp(cold);
         loadValue(vx, RAX);
         a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::IntArray));
         a_.jcc(CE, ints);
@@ -7178,7 +7190,10 @@ void Baseline::ssaLength(std::uint32_t i)
     if ((sval_[v].isConst && isObject(JSValue::raw(sval_[v].bits)) && asObject(JSValue::raw(sval_[v].bits))->cls() == ObjClass::Array) ||
         known(v, kVArray) || known(v, kVIntArr) || known(v, kVNumArr)) {
         // A constant array: an array it stays (of int32s, doubles or values, its elements where `length` is). Or a
-        // value known for an array here (an element read before, a loop's check on the way in).
+        // value known for an array here (an element read before, a loop's check on the way in). Either may have become
+        // sparse since (`makeSparse`): its `length` is not in the cell then.
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::SparseArray));
+        a_.jcc(CE, bad);
         a_.mov32(RAX, mem(RAX, kArrayLength));
         a_.test32(RAX, RAX);
         a_.jcc(CS, bad);  // past int32
@@ -7808,6 +7823,8 @@ CodeBlock* Baseline::ssaDirectCallee(std::uint32_t i) const
 void Baseline::ssaArrayPush(std::uint32_t i)
 {
     const Ins& in = code_->code[i];
+    if (numberLiteralPush(*code_, i))
+        return;  // (the array was made with it: `jitNewArrayFilled`)
     const std::uint32_t va = name_[in.a], vx = name_[in.b];
     Label& bad = ssaExit(i);
     loadValue(va, RAX);
@@ -7858,18 +7875,20 @@ void Baseline::ssaArrayPush(std::uint32_t i)
 }
 
 /// `a instanceof F` done in place: `F` is a constant, a function (of the runtime's as well, none made by `bind`) whose
-/// `prototype` is an object in its usual slot (that object is returned), and no object has a `Symbol.hasInstance` or a
-/// proxy for a prototype (a first one moves the epoch).
+/// `prototype` is an object in its usual slot (that object is returned), it inherits no `Symbol.hasInstance` of the
+/// program's (`VM::hasInstanceGained` moves the epoch) and no object has a proxy for a prototype (a first one moves it).
 JSObject* Baseline::ssaInstanceProto(std::uint32_t i) const
 {
     const Ins& in = code_->code[i];
-    if (ssaOn_ < 2 || in.opcode() != Op::InstanceOf || vm_.hasInstanceSeen || vm_.proxyAsProto)
+    if (ssaOn_ < 2 || in.opcode() != Op::InstanceOf || vm_.proxyAsProto)
         return nullptr;
     const std::uint32_t vc = name_[in.c];
     if (vc == ssa::kNone || !sval_[vc].isConst || !isFunction(JSValue::raw(sval_[vc].bits)))
         return nullptr;
     auto* f = static_cast<JSFunction*>(asObject(JSValue::raw(sval_[vc].bits)));
     if ((f->flags & (JSFunction::kLazyProps | JSFunction::kBound)) || !vm_.prototypeAt2(f) || !isObject(*f->slotAt(2)))
+        return nullptr;
+    if (vm_.hasInstanceSeen && vm_.inheritsHasInstance(f))
         return nullptr;
     return asObject(*f->slotAt(2));
 }
@@ -8566,7 +8585,7 @@ bool Baseline::ssaGlobalFast(std::uint32_t i) const
     if (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed) && code_->tier2Tries >= 2)
         return false;
     std::uint8_t attrs = 0;
-    const JSValue* slot = vm_.global->findOwn(vm_, code_->atoms[in.b], &attrs);
+    const JSValue* slot = vm_.globalVar(code_->atoms[in.b], &attrs);
     return slot && !(attrs & attr::kAccessor);
 }
 
@@ -11049,6 +11068,10 @@ void Baseline::ssaGlobalRead(std::uint32_t i, Label& bad)
     JSObject* g = vm_.global;
     std::uint8_t attrs = 0;
     JSValue* slot = g->findOwn(vm_, code_->atoms[code_->code[i].b], &attrs);
+    if (!slot || (attrs & attr::kAccessor)) {
+        a_.jmp(bad);  // (nothing to read at an index of its own)
+        return;
+    }
     JSValue* inlineBase = g->inl();
     const std::uint32_t index = slot >= inlineBase && slot < inlineBase + g->h.aux ? std::uint32_t(slot - inlineBase)
                                                                                  : std::uint32_t(slot - g->slots) + g->h.aux;
@@ -12239,6 +12262,11 @@ bool Baseline::ssaPutElem(std::uint32_t i, const ssa::Bits& liveAfter)
                 a_.jcc(CNE, bad);
                 a_.alu32(7, RCX, mem(RAX, kArrayCapacity));
                 a_.jcc(CAE, bad);
+                if (!plainHoleGuard(RDX, bad, i)) {
+                    a_.jmp(bad);
+                    a_.bind(next);
+                    continue;
+                }
                 a_.mov(RDX, mem(RAX, kArrayElems));
                 if (dbl)
                     a_.movsdStore(mem(RDX, RCX, 8), x);
@@ -12305,7 +12333,7 @@ bool Baseline::ssaPutElem(std::uint32_t i, const ssa::Bits& liveAfter)
         a_.jmp(join);
         a_.bind(append);
         loadValue(vx, RSI);
-        appendAt(number, bad);
+        appendAt(number, bad, i);
     };
     if (number) {
         // A number over a number: `packed` (a lower bound) stays right as it is.

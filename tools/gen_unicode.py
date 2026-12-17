@@ -4,7 +4,8 @@
 usage: gen_unicode.py <directory of UCD text files> <out.inc>
 
 Sets of code points go out as bytes: gap, length, gap, length, ... in LEB128, which takes a table of 3,000 ranges to
-about 6 KB. Everything past the first `#if` is what `\\p{...}` needs, and a Compact build leaves it out.
+about 6 KB. Everything past the first `#if` is what `\\p{...}` and `String.prototype.normalize` need, and a Compact
+build leaves it out.
 """
 import re, sys
 from pathlib import Path
@@ -295,6 +296,70 @@ for names, members in groups:
     w.append('{"%s",0x%xu},' % (names, mask))
 w.append('};\n')
 bytesOut('kPropertyData', bytes(blob))
+
+# ---- normalization: the combining classes, and each code point's own decomposition (one step of it)
+ccc, decomp = {}, {}
+for f in lines('UnicodeData.txt'):
+    cp = int(f[0], 16)
+    if f[3] != '0':
+        ccc[cp] = int(f[3])
+    if f[5]:
+        parts = f[5].split()
+        compat = parts[0].startswith('<')
+        decomp[cp] = (compat, [int(x, 16) for x in parts[1 if compat else 0:]])
+excluded = set()
+for f in lines('DerivedNormalizationProps.txt'):
+    if len(f) == 2 and f[1] == 'Full_Composition_Exclusion':
+        a, b = cprange(f[0])
+        excluded.update(range(a, b + 1))
+# Runs of one class: gap, length - 1, class.
+data, at = bytearray(), 0
+points = sorted(ccc)
+i = 0
+while i < len(points):
+    j = i
+    while j + 1 < len(points) and points[j + 1] == points[j] + 1 and ccc[points[j + 1]] == ccc[points[i]]:
+        j += 1
+    data += leb(points[i] - at) + leb(j - i) + bytes([ccc[points[i]]])
+    at = points[j] + 1
+    i = j + 1
+bytesOut('kCombiningClassData', data)
+# Each mapping: gap from the code point before, length * 4 + 2 (never composed again) + 1 (a compatibility mapping), the
+# code points it maps to.
+data, at = bytearray(), 0
+for cp in sorted(decomp):
+    compat, mapped = decomp[cp]
+    data += leb(cp - at) + bytes([len(mapped) * 4 + (2 if cp in excluded else 0) + (1 if compat else 0)])
+    for m in mapped:
+        data += leb(m)
+    at = cp
+bytesOut('kDecompositionData', data)
+print('normalization bytes', len(data))
+
+# ---- the properties of strings (`\\p{RGI_Emoji}` and the six it is the union of), in the order `kStringProperties` has
+# Each property: the size of its ranges of single code points and those ranges (as `encode` writes them), the number of
+# its longer strings, and each string as its length and its code points.
+stringProps = ['Basic_Emoji', 'Emoji_Keycap_Sequence', 'RGI_Emoji_Modifier_Sequence', 'RGI_Emoji_Flag_Sequence',
+               'RGI_Emoji_Tag_Sequence', 'RGI_Emoji_ZWJ_Sequence']
+single = {name: [] for name in stringProps}
+longer = {name: [] for name in stringProps}
+for fname in ['emoji-sequences.txt', 'emoji-zwj-sequences.txt']:
+    for f in lines(fname):
+        if '..' in f[0] or ' ' not in f[0]:
+            single[f[1]].append(cprange(f[0]))
+        else:
+            longer[f[1]].append([int(x, 16) for x in f[0].split()])
+data = bytearray()
+for name in stringProps:
+    assert single[name] or longer[name], name
+    ranges = encode(merged(single[name]))
+    data += leb(len(ranges)) + ranges + leb(len(longer[name]))
+    for s in sorted(longer[name]):
+        data += leb(len(s))
+        for cp in s:
+            data += leb(cp)
+bytesOut('kStringPropertyData', data)
+print('properties of strings bytes', len(data))
 w.append('#endif  // SCRIPT_UNICODE_PROPERTIES\n')
 Path(sys.argv[2]).write_text('\n'.join(w))
 print('runs', len(runs(upper)), len(runs(lower)), len(runs(fold)), 'special', len(specialUpper), 'props bytes', len(blob))

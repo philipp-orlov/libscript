@@ -861,20 +861,19 @@ NATIVE(promiseTry)
     UNUSED();
     if (!isObject(self))
         return typeError(vm, "Promise.try called on a non-object");
+    JSValue r = isFunction(arg(args, argc, 0)) ? vm.call(args[0], JSValue::undefined(), args + 1, argc - 1)
+                                                : vm.throwError(ErrorCode::TypeError, describe(vm, arg(args, argc, 0)) + " is not a function");
+    if (!r.isException()) {
+        // A promise of this constructor is the answer as it is.
+        Handle resultKeep = Handle::adopt(r);
+        return promiseResolveWith(vm, self, r);
+    }
+    Handle reason = Handle::adopt(takeException(vm));
     Capability cap;
     if (!newCapability(vm, self, &cap))
         return JSValue::exception();
-    JSValue r = isFunction(arg(args, argc, 0)) ? vm.call(args[0], JSValue::undefined(), args + 1, argc - 1)
-                                                : vm.throwError(ErrorCode::TypeError, describe(vm, arg(args, argc, 0)) + " is not a function");
-    JSValue settled;
-    if (r.isException()) {
-        Handle reason = Handle::adopt(takeException(vm));
-        const JSValue reasonValue = reason.get();
-        settled = vm.call(cap.reject.get(), JSValue::undefined(), &reasonValue, 1);
-    } else {
-        Handle resultKeep = Handle::adopt(r);
-        settled = vm.call(cap.resolve.get(), JSValue::undefined(), &r, 1);
-    }
+    const JSValue reasonValue = reason.get();
+    const JSValue settled = vm.call(cap.reject.get(), JSValue::undefined(), &reasonValue, 1);
     if (settled.isException())
         return settled;
     release(settled);
@@ -887,11 +886,19 @@ NATIVE(promiseCtor)
     // `new Promise` itself passes no `this` (`callPrepare`, the interpreter's `new`): the promise inherits from
     // Promise.prototype. Otherwise it inherits what `this` was made to (a subclass's prototype).
     const bool plain = !isObject(self) && vm.newTarget.bits == vm.promiseCtor.bits;
-    if (vm.newTarget.isUndefined() || (!isObject(self) && !plain))
+    if (vm.newTarget.isUndefined())
         return typeError(vm, "Promise constructor cannot be invoked without 'new'");
     const JSValue executor = arg(args, argc, 0);
     if (!isFunction(executor))
         return typeError(vm, "Promise resolver " + describe(vm, executor) + " is not a function");
+    Handle late;
+    if (!isObject(self) && !plain) {
+        // Another new target (`VM::construct`, `kLateThis`): its `prototype` is read after the executor is checked.
+        late = Handle::adopt(lateThis(vm, static_cast<JSFunction*>(asObject(vm.promiseCtor))));
+        if (late.get().isException())
+            return JSValue::exception();
+        self = late.get();
+    }
     Handle made = Handle::adopt(newPromiseObject(vm, plain ? vm.protos.promise : asObject(self)->proto(vm)));
     const JSValue promise = made.get();
     Handle resolve, reject;
@@ -1210,6 +1217,7 @@ struct AsyncGenState : NativeState
     Handle generator;  ///< the frame, which resumes through `resumeRaw`
     Fifo<AsyncGenRequest> queue;
     bool running = false;
+    bool awaitingReturn = false;  ///< the value of a `return(value)` request is awaited: fulfilled, the generator returns it
 
     void clear(VM&) noexcept override
     {
@@ -1241,6 +1249,11 @@ void asyncGenStep(VM& vm, JSValue outer, int mode, JSValue sent)
     AsyncGenState* st = asyncGenOf(outer);
     JSValue out;
     bool done;
+    if (st->awaitingReturn) {
+        st->awaitingReturn = false;
+        if (mode == 0)
+            mode = 2;
+    }
     const bool ok = vm.resumeRaw(st->generator.get(), mode, sent, &out, &done);
     const JSValue front = st->queue.front().promise.get();
     if (!ok) {
@@ -1281,6 +1294,25 @@ void asyncGenDrain(VM& vm, JSValue outer)
         return;
     st->running = true;
     AsyncGenRequest& req = st->queue.front();
+    if (req.mode == 2) {
+        // `return(value)`: the value is awaited first, as the language has it for a generator in any state. Then the
+        // generator goes on with a return of what the value fulfilled with, or with a throw of its reason.
+        st->awaitingReturn = true;
+        const JSValue value = req.value.get();
+        if (!isObject(value)) {
+            vm.enqueueJob(6, outer, JSValue::undefined(), value);
+            return;
+        }
+        JSValue awaited = promiseResolve(vm, value);
+        if (awaited.isException()) {
+            Handle reason = Handle::adopt(takeException(vm));
+            asyncGenStep(vm, outer, 1, reason.get());
+            return;
+        }
+        Handle awaitedKeep = Handle::adopt(awaited);
+        performAwait(vm, awaited, outer, JSValue::undefined(), 6);
+        return;
+    }
     asyncGenStep(vm, outer, req.mode, req.value.get());
 }
 
@@ -1418,7 +1450,7 @@ NATIVE(syncWrapStep)
     Handle vKeep = Handle::adopt(v);
     JSValue wrapped = promiseResolve(vm, v);
     if (wrapped.isException()) {
-        if (!done && mode != 1)
+        if (!done && mode != 2)  // (`next` and `throw` close the iterator; `return` has closed it)
             iteratorClose(vm, w->iterator.get(), true);
         JSValue e = takeException(vm);
         rejectPromise(vm, derived, e);
@@ -1428,7 +1460,7 @@ NATIVE(syncWrapStep)
     Handle wrappedKeep = Handle::adopt(wrapped);
     Handle unwrap = Handle::adopt(toJSValue(closureFn(vm, wrapUnwrap, JSValue::undefined(), JSValue::undefined(), done ? 1 : 0)));
     Handle onRejected;
-    if (!done && mode != 1)
+    if (!done && mode != 2)
         onRejected = Handle::adopt(toJSValue(closureFn(vm, wrapCloseOnReject, w->iterator.get(), JSValue::undefined(), 0)));
     performThen(vm, wrapped, unwrap.get(), onRejected.get(), derived);
     return derivedKeep.take();
@@ -1612,6 +1644,7 @@ void installPromise(VM& vm)
     vm.setIntrinsic(&vm.protos.promise, proto);
     release(toJSValue(proto));
     JSFunction* ctor = constructor(vm, "Promise", promiseCtor, 1, proto);
+    ctor->flags |= JSFunction::kLateThis;
     vm.promiseCtor = toJSValue(ctor);
     retain(vm.promiseCtor);
     method(vm, proto, "then", promiseThen, 2);

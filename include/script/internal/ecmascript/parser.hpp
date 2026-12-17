@@ -31,6 +31,9 @@ struct ModuleSyntax
     {
         String specifier;
         String type;  ///< `with { type: "json" }`; empty when not given
+        /// `import defer * as ns from` gives "defer" and `import source x from` gives "source"; empty for the others.
+        /// The import of such a request has `*` as its name: the deferred namespace, or the source of the module.
+        String phase;
     };
     struct Import
     {
@@ -90,10 +93,14 @@ public:
     /// `parseModule` then does not look for the exports that never change (`ModuleSyntax::LocalExport::fixed`): none
     /// is marked. For a caller that does not ask (the bundler): the look walks the whole tree once more.
     void skipFixedExports() noexcept { findFixed_ = false; }
+    /// `parseModule` then makes the function of a module a generator function (`ModuleInfo::twoStep`): the compiler has
+    /// it stop after its call of `%module.export`.
+    void twoStepModule() noexcept { twoStep_ = true; }
 
 private:
     bool checkRegExps_ = true;
     bool findFixed_ = true;
+    bool twoStep_ = false;
     // ---- token plumbing ----
     void advance();
     bool at(Tok t) const noexcept { return cur_.type == t; }
@@ -114,6 +121,9 @@ private:
     NodePtr statement();
     NodePtr block();
     NodePtr varStatement(VarKind kind);
+    /// At `using x` or `await using x`, which start a declaration: the kind; `None` at anything else. In the head of a
+    /// `for`, `using of` starts one only before `=`.
+    VarKind usingAhead(bool forHead);
     /// The `= initialiser` part of a declaration whose target is parsed.
     NodePtr declarator(NodePtr target, VarKind kind);
     NodePtr ifStatement();
@@ -204,6 +214,7 @@ private:
     [[noreturn]] void jsxFail(const std::string& message) const;
     NodePtr functionExpression(bool isDeclaration);
     NodePtr classExpression(bool isDeclaration, bool isAbstract);
+    NodePtr decoratorList();
     /// `evalBefore` is the count of `eval` calls when the arrow's text began, its parameters included.
     NodePtr arrowFromParams(std::vector<NodePtr> params, NodePtr returnType, std::uint32_t line, std::uint32_t evalBefore);
     std::vector<NodePtr> argumentList();
@@ -272,10 +283,21 @@ private:
     }
     bool arrowIsAsync_ = false;  ///< the arrow function about to be parsed was written `async`
     bool inParameters_ = false;
+    bool letIsName_ = false;  ///< the statement about to be read is the body of another: a `let` at its start is a name
     bool inStaticBlock_ = false;
+    NodePtr decorators_;  ///< the decorators written before `export`, for the class that follows
     bool inGenerator_ = false;  ///< `yield` is an operator here, not a name
     bool inAsync_ = false;      ///< `await` is an operator here, not a name
     std::uint32_t fnDepth_ = 0;  ///< functions around the token (a module's own function not counted)
+    std::uint32_t plainFnDepth_ = 0;  ///< those of them that are no arrow functions
+    /// What a module does not allow and a script in a function does (a `return` at the top level, `new.target` there,
+    /// an HTML comment is found at the end): the first one seen, reported when the source turns out to be a module.
+    std::string moduleError_;
+    void noteModuleError(const char* message)
+    {
+        if (module_ && moduleError_.empty())
+            moduleError_ = message;
+    }
     /// Parsing a module (`parseModule`): its declarations go here; null otherwise.
     ModuleSyntax* module_ = nullptr;
     /// A module's script parameter names (`require`, `__dirname`, ...), and which of them its code names (bit i for
@@ -290,7 +312,11 @@ private:
             if ((*scriptNames_)[i] == name)
                 scriptNamesUsed_ |= 1u << i;
     }
-    std::uint32_t moduleRequest(String specifier, String type);
+    std::uint32_t moduleRequest(String specifier, String type, String phase = {});
+    /// A string that names an import or an export: fails for a lone surrogate.
+    void checkModuleName(const String& name);
+    /// What only a module's whole body tells: its functions are declared once, and what it exports is declared.
+    void checkModuleNames(const ModuleSyntax& out, const std::vector<NodePtr>& body);
     /// `with { type: "json" }` after a module specifier: the type, or empty.
     String importAttributes();
     NodePtr importDeclaration();
@@ -301,19 +327,28 @@ private:
         Parser& parser;
         bool generator, async;
         bool parameters, staticBlock;
+        bool arrow = false;
+        std::vector<String> labels;
         FunctionKind(Parser& p, bool isGenerator, bool isAsync, bool isArrow = false)
             : parser(p), generator(p.inGenerator_), async(p.inAsync_), parameters(p.inParameters_), staticBlock(p.inStaticBlock_)
         {
+            labels.swap(p.labels_);
             ++p.fnDepth_;
+            arrow = isArrow;
+            if (!isArrow)
+                ++p.plainFnDepth_;
             p.inGenerator_ = isGenerator;
             p.inAsync_ = isAsync;
             p.inParameters_ = false;
-            if (!isArrow)
-                p.inStaticBlock_ = false;
+            // (An arrow function's parameters are parsed before this: `await` names nothing there.)
+            p.inStaticBlock_ = false;
         }
         ~FunctionKind()
         {
             --parser.fnDepth_;
+            if (!arrow)
+                --parser.plainFnDepth_;
+            parser.labels_.swap(labels);
             parser.inGenerator_ = generator;
             parser.inAsync_ = async;
             parser.inParameters_ = parameters;
@@ -329,9 +364,18 @@ private:
     };
     /// `async` followed by what makes it a modifier of a method rather than the method's name.
     void checkReference();
+    /// Refuse `n` as what an assignment, `++` or `--` writes to when it is an optional chain or `import.meta`.
+    void checkTarget(const Node& n);
+    /// Object literals that are valid as assignment patterns only (`{ a = 1 }`, `__proto__` twice), with their lines:
+    /// `toPattern` takes one out, and one left at the end of the source is an error.
+    std::vector<std::pair<const Node*, std::uint32_t>> patternOnly_;
+    void checkPatternOnly();
+    std::vector<String> labels_;  ///< the labels around the statement, of the function being parsed
+    bool part_ = false;  ///< parsing one function of a source that was parsed before (`parseFunctionAt`): what is around it is not known
+    bool noLabelledFunction_ = false;  ///< the statement is the body of a loop, an `if` or a `with`
     void privateMember(Node& member);
     /// A statement that is the body of an `if`, a loop or a label: no declarations.
-    NodePtr bodyStatement(bool allowsFunction);
+    NodePtr bodyStatement(bool allowsFunction, bool labelBody = false);
     bool asyncMethodAhead();
     bool asyncFunctionAhead();
     bool asyncArrowAhead();

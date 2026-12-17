@@ -210,6 +210,10 @@ public:
     /// thread, at any time, the context gone or not. A buffer without bytes gives `*data == nullptr` and no `*release`.
     /// Throws `Error(TypeError)` for a value that is not an ArrayBuffer, a detached one or a SharedArrayBuffer.
     void takeBytes(void** data, std::size_t* size, void (**release)(void* data, void* owner), void** owner) const;
+    /// The memory of a `SharedArrayBuffer`, for `Context::newSharedArrayBuffer` of another context: it lives as long as
+    /// a buffer or the pointer refers to it. The other buffer has the byte length this one has now. Call it on the
+    /// thread of this value's context. Throws `Error(TypeError)` for any other value.
+    std::shared_ptr<void> shareBytes() const;
 
     enum class PromiseState : std::uint8_t
     {

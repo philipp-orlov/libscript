@@ -117,7 +117,7 @@ OP(DelegateCall, "RRR")
 OP(DelegateCallAsync, "RRR")
 OP(DelegateDone, "RR-")
 OP(YieldDelegate, "RR-")
-OP(SetFnName, "RR-")
+OP(SetFnName, "RRN")
 OP(SetEvalScope, "N--")
 OP(GetSuperCtorOf, "RR-")
 OP(InitFieldsOf, "RR-")
@@ -241,3 +241,29 @@ OP(ForInHas, "RRJ")
 // FnBox a b c: the box of variable c of the function in b (a function run in place, `mergeInline`, reads and writes its
 // variables through it: `GetBox`, `PutBox`).
 OP(FnBox, "RRN")
+// ToObject a b: the object the value in b is (`with (b)`): b itself, a wrapper of a primitive, a TypeError for undefined
+// and null; into a.
+OP(ToObject, "RR-")
+// WithHas a b c: whether the object b of a `with` statement binds the name c: it has the property, and its
+// Symbol.unscopables does not list the name; into a.
+OP(WithHas, "RRA")
+// The resources of a block with `using` declarations (builtins_dispose.cpp). DisposeNew a: a new list. DisposeAdd a b c:
+// the value b joins list a (c: `await using`). DisposeStep a b: dispose of list b's resources up to the next await;
+// a is what to await, or a hole when all is done (the error of the block or of a disposer is thrown then).
+// DisposeFail a b: the block threw b, or an awaited disposer did.
+OP(DisposeNew, "R--")
+OP(DisposeAdd, "RRN")
+OP(DisposeStep, "RR-")
+OP(DisposeFail, "RR-")
+// PutSuperElem a b c: `super[a] = b` with `this` in c: the store starts at the prototype of the home object.
+OP(PutSuperElem, "RRR")
+// The top level of a script. CheckGlobal a b: the name a can be declared there (b: 0 lexical, 1 `var`, 2 function), or it
+// throws. DeclLexical a: the lexical binding a, not yet initialized. InitLexical a b c: its value is b (c: 1 for a `const`).
+OP(CheckGlobal, "AN-")
+OP(DeclLexical, "AN-")
+OP(InitLexical, "ARN")
+// WithStill a b c: whether the object b of a `with` statement, which bound the name c, still has the property (the second
+// look that a read or a store of the name makes); into a.
+OP(WithStill, "RRA")
+// Decorator a b: the engine's function b for a class with decorators (builtins_script.cpp, `decoratorFunction`), into a.
+OP(Decorator, "RN-")

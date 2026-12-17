@@ -363,6 +363,7 @@ private:
     void varDecl(const Node& n, bool withSemicolon);
     void function(const Node& fn, StringView bindingName, bool isDeclaration);
     void cls(const Node& c, StringView bindingName);
+    void decorators(const Node& n);
     void params(const std::vector<NodePtr>& list);
     void defaultName(const Node& decl);
 
@@ -739,7 +740,7 @@ void Printer::body(const Node& n)
 
 void Printer::varDecl(const Node& n, bool withSemicolon)
 {
-    put(n.varKind == VarKind::Let ? "let" : n.varKind == VarKind::Const ? "const" : "var");
+    put(n.varKind == VarKind::Let ? "let" : n.varKind == VarKind::Const ? "const" : n.varKind == VarKind::Using ? "using" : n.varKind == VarKind::AwaitUsing ? "await using" : "var");
     bool first = true;
     for (const NodePtr& d : n.list) {
         if (!d)
@@ -875,7 +876,7 @@ void Printer::statement(const Node& n, bool inList)
             sp();
             put("(");
             if (n.varKind != VarKind::None) {
-                put(n.varKind == VarKind::Let ? "let" : n.varKind == VarKind::Const ? "const" : "var");
+                put(n.varKind == VarKind::Let ? "let" : n.varKind == VarKind::Const ? "const" : n.varKind == VarKind::Using ? "using" : n.varKind == VarKind::AwaitUsing ? "await using" : "var");
                 out_ += ' ';
                 pattern(*n.a);
             } else if (n.a->kind == NK::Identifier || n.a->kind == NK::Member) {
@@ -1155,10 +1156,24 @@ void Printer::function(const Node& fn, StringView bindingName, bool isDeclaratio
     popNames(pushed);
 }
 
+/// The decorators of a class or of a class element, each as `@(expression)`.
+void Printer::decorators(const Node& n)
+{
+    if (!n.d)
+        return;
+    for (const NodePtr& d : n.d->list) {
+        put("@(");
+        expr(*d, kSeq);
+        put(")");
+        sp();
+    }
+}
+
 void Printer::cls(const Node& c, StringView bindingName)
 {
     std::size_t pushed = 0;
     const StringView own = !bindingName.empty() ? bindingName : (c.text == u"default" ? StringView() : StringView(c.text));
+    decorators(c);
     put("class");
     if (!own.empty()) {
         out_ += ' ';
@@ -1193,6 +1208,7 @@ void Printer::cls(const Node& c, StringView bindingName)
             if (!fn.d)
                 continue;
             nl();
+            decorators(*m);
             if (m->isStatic)
                 put("static ");
             if (fn.isAsync)
@@ -1224,8 +1240,11 @@ void Printer::cls(const Node& c, StringView bindingName)
         }
         if (m->kind == NK::FieldDef) {
             nl();
+            decorators(*m);
             if (m->isStatic)
                 put("static ");
+            if (m->isAccessor)
+                put("accessor ");
             key(m->a.get(), m->computed, m->computed ? StringView() : StringView(m->a->text), m->isPrivate);
             if (m->b) {
                 sp();
@@ -1803,15 +1822,15 @@ bool Printer::pureExpr(const Node& n) const
     }
 }
 
-/// A class whose making runs no code: no static block, no computed key, no static field with an effect.
+/// A class whose making runs no code: no static block, no computed key, no static field with an effect, no decorator.
 bool Printer::pureClass(const Node& c) const
 {
-    if (c.a && !(c.a->kind == NK::Identifier && pureExpr(*c.a)))
+    if (c.d || (c.a && !(c.a->kind == NK::Identifier && pureExpr(*c.a))))
         return false;
     for (const NodePtr& m : c.list) {
         if (!m || m->declared)
             continue;
-        if (m->computed)
+        if (m->computed || m->d)
             return false;
         if (m->kind == NK::MethodDef)
             continue;
@@ -2171,7 +2190,7 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
     TranspileResult result;
     ModuleInfo& info = result.info;
     for (const ModuleSyntax::Request& r : syntax.requests)
-        info.requests.push_back(ModuleInfo::Request{toUtf8(r.specifier), toUtf8(r.type)});
+        info.requests.push_back(ModuleInfo::Request{toUtf8(r.specifier), toUtf8(r.type), toUtf8(r.phase)});
     for (const ModuleSyntax::Import& i : syntax.imports)
         info.imports.push_back(ModuleInfo::Import{i.request, toUtf8(i.imported)});
     for (const ModuleSyntax::LocalExport& e : syntax.locals)

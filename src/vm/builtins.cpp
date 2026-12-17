@@ -66,13 +66,14 @@ JSArray* thisArray(VM& vm, JSValue self)
 }
 
 /// The array a read-only method works on: the receiver itself, or, for an array-like (an object with a `length`, a
-/// string, a typed array), a copy of its elements that lives as long as this does.
+/// string, a typed array), a copy of its elements that lives as long as this does. With `holes` false the copy has what
+/// a read of each index gives and no hole (`join` does not ask whether an index is there).
 struct ArrayView
 {
     Handle holder;
     JSArray* a = nullptr;
 
-    ArrayView(VM& vm, JSValue self)
+    ArrayView(VM& vm, JSValue self, bool holes = true)
     {
         if (hasElems(self)) {
             a = static_cast<JSArray*>(asObject(self));
@@ -105,7 +106,7 @@ struct ArrayView
             Key k = toPropertyKey(vm, JSValue::boxNumber(double(i)));
             if (!k)
                 return;
-            const bool has = isString(self) || hasProperty(vm, self, k);
+            const bool has = !holes || isString(self) || hasProperty(vm, self, k);
             JSValue v = has ? getProperty(vm, self, k) : JSValue::hole();
             detail::decRef(k);
             if (v.isException())
@@ -423,6 +424,11 @@ NATIVE(objectCtor)
 {
     UNUSED();
     const JSValue v = arg(args, argc, 0);
+    // A new target that is not Object itself (a class over it, `Reflect.construct`): the object made for it, whatever the argument.
+    if (isObject(self) && !vm.newTarget.isUndefined() && vm.newTarget.bits != toJSValue(vm.nativeCallee).bits) {
+        retain(self);
+        return self;
+    }
     if (v.isNullish()) {
         if (isObject(self) && !vm.newTarget.isUndefined()) {
             retain(self);
@@ -705,18 +711,61 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
     const bool indexKey = arrayIndexOf(key, &index);
     if (o->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(o), key)) [[unlikely]]
         slowArguments(vm, static_cast<JSArray*>(o));
+    if (argumentsKeyIsInherited(vm, o, key)) [[unlikely]]
+        ownArgumentsProps(vm, o);
+    if (o->cls() == ObjClass::SparseArray && key == vm.atoms.length) [[unlikely]] {
+        // ArraySetLength, as below, of an array whose `length` is a property by name.
+        std::uint32_t wanted = 0;
+        if (desc.hasValue && !desc.isAccessor() && !arrayLengthOf(vm, vv, &wanted))
+            return JSValue::exception();
+        if (desc.isAccessor() || (desc.hasConfigurable && desc.configurable) || (desc.hasEnumerable && desc.enumerable))
+            return reject();
+        std::uint8_t attrs = 0;
+        o->findOwn(vm, key, &attrs);
+        const bool writable = (attrs & attr::kWritable) != 0;
+        if (desc.hasWritable && desc.writable && !writable)
+            return reject();
+        bool refused = false;
+        if (desc.hasValue && wanted != sparseLength(vm, o)) {
+            if (!writable)
+                return reject();
+            refused = !setSparseLength(vm, o, wanted, false);
+        }
+        if (desc.hasWritable && !desc.writable && writable)
+            o->putOwn(vm, key, *o->findOwn(vm, key), 0);
+        return refused ? reject() : JSValue::undefined();
+    }
     if (hasElems(o) && key == vm.atoms.length) {
         // ArraySetLength: the value is converted twice and must come out as the same Uint32; nothing else about `length` can change.
+        // (The conversion comes first, and may itself change the array.)
+        std::uint32_t wanted = 0;
+        if (desc.hasValue && !desc.isAccessor() && !arrayLengthOf(vm, vv, &wanted))
+            return JSValue::exception();
         if (desc.isAccessor() || (desc.hasConfigurable && desc.configurable) || (desc.hasEnumerable && desc.enumerable))
             return reject();
         const bool writable = !(o->h.flags & cellflags::kFrozen);
         if (desc.hasWritable && desc.writable && !writable)
             return reject();
-        if (!desc.hasValue)
-            return JSValue::undefined();
-        if (!setProperty(vm, toJSValue(o), vm.atoms.length, vv, true))
-            return JSValue::exception();
-        return JSValue::undefined();
+        bool refused = false;
+        if (desc.hasValue && wanted != static_cast<JSArray*>(o)->length) {
+            if (!writable)
+                return reject();
+            // (An element that is not configurable stops a shorter length; `writable: false` still takes effect.)
+            if (!setProperty(vm, toJSValue(o), vm.atoms.length, JSValue::boxNumber(double(wanted)), false)) {
+                if (!vm.exception.isUndefined())
+                    return JSValue::exception();
+                refused = true;
+            }
+        }
+        if (desc.hasWritable && !desc.writable && !(o->h.flags & cellflags::kFrozen)) {
+            // From here on only the long way touches the array (`kFrozen`), and it knows the elements are not frozen.
+            auto* a = static_cast<JSArray*>(o);
+            a->vals();
+            a->rareOf(vm).lengthFixed = true;
+            a->h.flags |= cellflags::kFrozen;
+            a->packed = 0;
+        }
+        return refused ? reject() : JSValue::undefined();
     }
     // An element of a mapped arguments object (`Op::ArgMap`): a plain value keeps the mapping and goes to the parameter too;
     // anything else ends it, the parameter keeping the value given or the one it had.
@@ -744,6 +793,18 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
         double n;
         if (canonicalNumericIndex(key, &n)) {
             auto* ta = static_cast<JSTypedArray*>(o);
+            if (validTypedIndex(ta, n) && immutableView(o)) {
+                // On an immutable buffer the element is neither writable nor configurable: only what it is passes.
+                if ((desc.hasConfigurable && desc.configurable) || (desc.hasEnumerable && !desc.enumerable) || desc.isAccessor() ||
+                    (desc.hasWritable && desc.writable))
+                    return reject();
+                if (desc.hasValue) {
+                    const Handle current = Handle::adopt(typedGet(vm, ta, std::uint32_t(n)));
+                    if (!sameValueOf(current.get(), vv))
+                        return reject();
+                }
+                return JSValue::undefined();
+            }
             if (!validTypedIndex(ta, n) || (desc.hasConfigurable && !desc.configurable) || (desc.hasEnumerable && !desc.enumerable) ||
                 desc.isAccessor() || (desc.hasWritable && !desc.writable))
                 return reject();
@@ -756,6 +817,19 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
     }
     const bool exotic = o->cls() == ObjClass::String && (indexKey || key == vm.atoms.length);
     if (exotic) {
+        const JSValue text = unwrapped(toJSValue(o), ObjClass::String);
+        if (isString(text) && (!indexKey || index < asString(text)->length)) {
+            // The `length` and the characters of the String cannot change: a descriptor that agrees with them does nothing.
+            bool same = !desc.hasValue;
+            if (desc.hasValue && indexKey)
+                same = isString(vv) && asString(vv)->text() == asString(text)->text().substr(index, 1);
+            else if (desc.hasValue)
+                same = vv.isNumber() && vv.asNumber() == double(asString(text)->length);
+            if (desc.isAccessor() || (desc.hasConfigurable && desc.configurable) || (desc.hasEnumerable && desc.enumerable != indexKey) ||
+                (desc.hasWritable && desc.writable) || !same)
+                return reject();
+            return JSValue::undefined();
+        }
         std::uint8_t existing = attr::kDefault;
         bool exists = false;
         if (hasElems(o)) {
@@ -926,8 +1000,12 @@ NATIVE(objectFreeze)
     }
     JSObject* o = asObject(v);
     if (proxyOf(o) || o->cls() == ObjClass::TypedArray) {
-        if (o->cls() == ObjClass::TypedArray && static_cast<JSTypedArray*>(o)->length > 0)
+        if (o->cls() == ObjClass::TypedArray && static_cast<JSTypedArray*>(o)->length > 0 && !immutableView(o)) {
+            // (It is not extensible after this, as the language does that step first.)
+            if (objPreventExtensions(vm, o) < 0)
+                return JSValue::exception();
             return typeError(vm, "Cannot freeze array buffer views with elements");
+        }
         const int status = setIntegrity(vm, o, true);
         if (status < 0)
             return JSValue::exception();
@@ -937,11 +1015,14 @@ NATIVE(objectFreeze)
         return v;
     }
     o->materialize(vm);
+    ownArgumentsProps(vm, o);
     if (hasElems(o))
         static_cast<JSArray*>(o)->vals();
     if (o->cls() == ObjClass::Arguments && static_cast<JSArray*>(o)->site)
         vm.unmapArguments(static_cast<JSArray*>(o), 0);  // read-only elements map no parameter
     o->h.flags |= cellflags::kFrozen | cellflags::kNotExtensible;
+    if (Rare* r = o->rare())
+        r->lengthFixed = false;  // the elements too, now
     if (hasElems(o))
         static_cast<JSArray*>(o)->packed = 0;
     Vec<Key> keys;
@@ -1040,7 +1121,7 @@ NATIVE(hasOwnProperty)
         // A name as it is a key already, on an object whose own properties are all in its shape or dictionary: no
         // conversion, no count taken on the key.
         JSObject* o = asObject(self);
-        if (!hasElems(o) && o->cls() != ObjClass::String && !proxyOf(o))
+        if (!hasElems(o) && o->cls() != ObjClass::String && o->cls() != ObjClass::TypedArray && !proxyOf(o))
             return JSValue::boolean(o->findOwn(vm, k.asCell()) != nullptr);
     }
     JSValue prim = toPrimitive(vm, arg(args, argc, 0), true);
@@ -1074,6 +1155,8 @@ NATIVE(hasOwnProperty)
             if (isString(text) && (key == vm.atoms.length || (arrayIndexOf(key, &index) && index < asString(text)->length)))
                 has = true;
         }
+        if (o->cls() == ObjClass::TypedArray && arrayIndexOf(key, &index) && index < static_cast<JSTypedArray*>(o)->length)
+            has = true;
         has = has || o->findOwn(vm, key) != nullptr;
     } else if (isString(self)) {
         std::uint32_t index;
@@ -1255,9 +1338,16 @@ NATIVE(functionToString)
     if (f->flags & JSFunction::kNative) {
         if (Rare* r = f->rare(); r && r->fnName)
             name = toUtf8(static_cast<StringCell*>(r->fnName)->text());
+        // A name that is no identifier (`get $&` of RegExp) goes in as a computed name: the text keeps the syntax of a
+        // native function.
+        const std::size_t start = name.rfind("get ", 0) == 0 || name.rfind("set ", 0) == 0 ? 4 : 0;
+        const auto inIdentifier = [](char c) { return (c & 0x80) || c == '$' || c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+        if (start < name.size() && name[start] != '[' && !std::all_of(name.begin() + std::ptrdiff_t(start), name.end(), inIdentifier))
+            name = name.substr(0, start) + "[\"" + name.substr(start) + "\"]";
         return str(vm, "function " + name + "() { [native code] }");
     }
-    if (f->code->source && f->code->srcEnd > f->code->srcStart && f->code->srcEnd <= f->code->source->size()) {
+    if (!(f->code->flags & CodeBlock::kBuiltin) && f->code->source && f->code->srcEnd > f->code->srcStart &&
+        f->code->srcEnd <= f->code->source->size()) {
         // Its text, decoded once.
         if (f->code->sourceText.isUndefined()) {
             const JSValue text = str(vm, std::string_view(*f->code->source).substr(f->code->srcStart, f->code->srcEnd - f->code->srcStart));
@@ -1281,9 +1371,11 @@ NATIVE(boundCall)
     auto* me = static_cast<JSFunction*>(data);
     Rare* r = me->rare();
     const std::uint32_t k = r->boundArgs ? r->boundArgs->length : 0;
+    // (A new target that is this function stands for what it is bound to; any other one is passed on.)
+    const JSValue target = vm.newTarget.bits == toJSValue(me).bits ? JSValue::undefined() : vm.newTarget;
     if (k == 0) {
         if (!vm.newTarget.isUndefined())
-            return vm.construct(r->boundTarget, args, argc);
+            return vm.construct(r->boundTarget, args, argc, target);
         return vm.call(r->boundTarget, r->boundThis, args, argc);
     }
     // The bound arguments, then the call's: on the C++ stack up to 16 (no allocation), in a `Vec` past that.
@@ -1298,13 +1390,13 @@ NATIVE(boundCall)
     std::copy(r->boundArgs->vals(), r->boundArgs->vals() + k, all);
     std::copy(args, args + argc, all + k);
     if (!vm.newTarget.isUndefined())
-        return vm.construct(r->boundTarget, all, n);
+        return vm.construct(r->boundTarget, all, n, target);
     return vm.call(r->boundTarget, r->boundThis, all, n);
 }
 
 /// `Function.prototype.caller` and `.arguments` (getter and setter alike): the TypeError the language gives for strict
-/// functions, classes, methods, arrows, generators, natives and bound functions; null for an ordinary sloppy function, which
-/// in other engines has properties of its own by these names.
+/// functions, classes, methods, arrows, generators, natives and bound functions; undefined for an ordinary sloppy function, which
+/// in other engines has properties of its own by these names (undefined says that this one has not).
 NATIVE(functionRestricted)
 {
     UNUSED();
@@ -1313,9 +1405,17 @@ NATIVE(functionRestricted)
         constexpr std::uint32_t kNotSloppy = CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kClassConstructor |
                                              CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen;
         if (f->code && !(f->flags & JSFunction::kBound) && (f->flags & JSFunction::kConstructor) && !(f->code->flags & kNotSloppy))
-            return argc ? JSValue::undefined() : JSValue::null();
+            return JSValue::undefined();
     }
     return typeError(vm, "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them");
+}
+
+/// `Function.prototype[Symbol.hasInstance](value)`: what `value instanceof this` is by the prototype chain.
+NATIVE(functionHasInstance)
+{
+    UNUSED();
+    const int r = ordinaryHasInstance(vm, self, arg(args, argc, 0));
+    return r < 0 ? JSValue::exception() : JSValue::boolean(r == 1);
 }
 
 NATIVE(functionBind)
@@ -1324,6 +1424,10 @@ NATIVE(functionBind)
     if (!isFunction(self))
         return typeError(vm, "Bind must be called on a function");
     auto* target = static_cast<JSFunction*>(asObject(self));
+    // The bound function has the prototype of its target, which a proxy is asked for first.
+    Handle proto;
+    if (objGetPrototypeOf(vm, target, &proto) < 0)
+        return JSValue::exception();
     JSValue targetName = getProperty(vm, self, vm.atoms.name);
     if (targetName.isException())
         return targetName;
@@ -1332,6 +1436,7 @@ NATIVE(functionBind)
     Key nameKey = vm.internKey(StringView(fromUtf8(name)));
     const std::uint32_t bound = argc > 1 ? argc - 1 : 0;
     std::uint32_t length = 0;
+    double longLength = 0;  // a length past what an int32 holds (or infinite): written as a number once the function is made
     // Only an own `length` counts; what the target inherits does not.
     PropDesc ownLength;
     const int hasLength = objGetOwnProperty(vm, asObject(self), vm.atoms.length, &ownLength);
@@ -1349,12 +1454,20 @@ NATIVE(functionBind)
             const double raw = len.asNumber();
             const double d = std::isinf(raw) ? raw : (raw != raw ? 0 : std::trunc(raw)) - bound;
             length = d > 0 ? (d > 4294967295.0 ? 4294967295u : std::uint32_t(d)) : 0;
+            if (d > 2147483647.0)
+                longLength = d;
         }
         release(len);
     }
     JSFunction* f = vm.newNativeFunction(vm.protos.function, boundCall, nullptr, nameKey, length);
     detail::decRef(nameKey);
     Handle keep = Handle::adopt(toJSValue(f));
+    if (longLength > 0) {
+        f->materialize(vm);
+        f->putOwn(vm, vm.atoms.length, JSValue::boxNumber(longLength), attr::kConfigurable);
+    }
+    if (JSObject* p = isObject(proto.get()) ? asObject(proto.get()) : nullptr; p != vm.protos.function)
+        f->setProto(vm, p);
     Rare* r = f->rare();
     r->nativeData = f;
     retain(self);
@@ -1428,6 +1541,49 @@ NATIVE(errorCaptureStackTrace)
     asObject(target)->putOwn(vm, k, makeString(vm, std::string_view(text)), attr::kWritable | attr::kConfigurable);
     detail::decRef(k);
     return JSValue::undefined();
+}
+
+/// `get Error.prototype.stack`: the stack trace of an error, and undefined for any other object.
+NATIVE(errorStackGet)
+{
+    UNUSED();
+    if (!isObject(self))
+        return typeError(vm, "Error.prototype.stack: this is not an object");
+    JSObject* o = asObject(self);
+    const JSValue* text = o->cls() == ObjClass::Error && !proxyOf(o) ? o->findOwn(vm, vm.atoms.errorStack) : nullptr;
+    if (!text)
+        return JSValue::undefined();
+    retain(*text);
+    return *text;
+}
+
+/// `set Error.prototype.stack`: a `stack` property of the object's own, never one of Error.prototype.
+NATIVE(errorStackSet)
+{
+    UNUSED();
+    const JSValue v = arg(args, argc, 0);
+    if (!isObject(self))
+        return typeError(vm, "Error.prototype.stack: this is not an object");
+    if (!isString(v))
+        return typeError(vm, "Error.prototype.stack: the value is not a string");
+    JSObject* o = asObject(self);
+    if (o == vm.errorProtos[std::size_t(ErrorCode::Exception)])
+        return typeError(vm, "Error.prototype.stack: Error.prototype has no stack to set");
+    Key key = vm.internKey(std::string_view("stack"));
+    PropDesc desc;
+    int done = objGetOwnProperty(vm, o, key, &desc);
+    if (done == 0) {
+        desc.value = Handle::retained(v);
+        desc.hasValue = desc.hasWritable = desc.hasEnumerable = desc.hasConfigurable = true;
+        desc.writable = desc.enumerable = desc.configurable = true;
+        done = objDefineOwnProperty(vm, o, key, desc);
+    } else if (done > 0) {
+        done = objSet(vm, o, key, v, self);
+    }
+    detail::decRef(key);
+    if (done < 0)
+        return JSValue::exception();
+    return done ? JSValue::undefined() : typeError(vm, "Error.prototype.stack: the property cannot be set");
 }
 
 NATIVE(aggregateErrorCtor)
@@ -1540,9 +1696,12 @@ NATIVE(arrayCtor)
         const double d = args[0].asNumber();
         if (d < 0 || d != std::floor(d) || d > 4294967295.0)
             return vm.throwError(ErrorCode::RangeError, "Invalid array length");
-        if (d > double(JSArray::kMaxDenseGap))
-            throw Error(ErrorCode::OutOfMemory, "arrays are dense; this length is too large");
-        a->resize(vm, std::uint32_t(d));
+        if (d > double(JSArray::kMaxDenseGap)) {
+            makeSparse(vm, a);
+            setSparseLength(vm, a, std::uint32_t(d), false);
+        } else {
+            a->resize(vm, std::uint32_t(d));
+        }
     } else {
         a->appendAll(vm, args, argc);
     }
@@ -1560,7 +1719,7 @@ NATIVE(arrayIsArray)
 static JSArray* thisMutableArray(VM& vm, JSValue self)
 {
     JSArray* a = thisArray(vm, self);
-    if (a && (a->h.flags & cellflags::kFrozen)) {
+    if (a && elementsFrozen(a)) {
         vm.throwError(ErrorCode::TypeError, "the array is frozen");
         return nullptr;
     }
@@ -1640,7 +1799,7 @@ NATIVE(arrayUnshiftImpl)
 NATIVE(arrayJoin)
 {
     UNUSED();
-    ArrayView view(vm, self);
+    ArrayView view(vm, self, false);
     JSArray* a = view.a;
     if (!a)
         return JSValue::exception();
@@ -1648,18 +1807,29 @@ NATIVE(arrayJoin)
     StringView sepText(kComma, 1);
     Handle sepKeep;
     JSValue sepArg = arg(args, argc, 0);
+    // The length as it was at the start, as the language says: a separator's or an element's `toString` that shortens
+    // the array leaves the rest empty, it does not end the text.
+    const std::uint32_t length = a->length;
     if (!sepArg.isUndefined()) {
         JSValue s = toStringValue(vm, sepArg);
         if (s.isException())
             return s;
         sepKeep = Handle::adopt(s);
         sepText = asString(s)->text();
+        if (isObject(sepArg) && typedArrayOf(self)) {
+            // The separator's `toString` ran code, which can resize a typed array's buffer: its elements are read now.
+            ArrayView now(vm, self, false);
+            if (!now.a)
+                return JSValue::exception();
+            view.holder = std::move(now.holder);
+            a = now.a;
+        }
     }
     retain(self);
     Handle keep = Handle::adopt(self);
     // Strings, numbers and nothing else (no element whose text runs code): one pass for the length, one writing every
     // piece -- strings, digits, separators -- straight into the result. No string for any number, no growing buffer.
-    {
+    if (a->length == length) {
         const std::uint32_t n = a->length;
         std::uint64_t total = n ? std::uint64_t(sepText.size()) * (n - 1) : 0;
         bool plain = true;
@@ -1708,9 +1878,6 @@ NATIVE(arrayJoin)
     }
     const String sep(sepText);
     String out;
-    // The length as it was at the start, as the language says: an element's `toString` that shortens the array leaves
-    // the rest empty, it does not end the text.
-    const std::uint32_t length = a->length;
     for (std::uint32_t i = 0; i < length; ++i) {
         if (i)
             out += sep;
@@ -1736,8 +1903,6 @@ NATIVE(arrayJoin)
 NATIVE(arrayToString)
 {
     UNUSED();
-    if (isArray(self))
-        return arrayJoin(vm, self, nullptr, 0, data);
     Handle object = Handle::adopt(toObject(vm, self));
     if (object.get().isException())
         return object.get();
@@ -1898,7 +2063,7 @@ NATIVE(arrayConcat)
     std::uint64_t room = 0;
     for (std::uint32_t i = 0; i <= argc; ++i) {
         const JSValue e = i == 0 ? self : args[i - 1];
-        if (i && isObject(e) && proxyOf(asObject(e)))
+        if (i && isObject(e) && (proxyOf(asObject(e)) || asObject(e)->cls() == ObjClass::SparseArray))
             return arrayConcatGeneric(vm, self, args, argc);  // (whether a proxy is an array is its target's)
         room += hasElems(e) ? static_cast<JSArray*>(asObject(e))->length : 1;
     }
@@ -1933,8 +2098,21 @@ NATIVE(arrayConcat)
                 n = n != n || n <= 0 ? 0 : std::min(std::trunc(n), 9007199254740991.0);
                 if (double(out->length) + n > 9007199254740991.0)
                     return typeError(vm, "Invalid array length");
-                if (double(out->length) + n > 4294967295.0)
+                if (double(out->length) + n > 4294967295.0) {
+                    // No array is this long. The language reads each element before it finds that out.
+                    for (double k = 0; k < n; ++k) {
+                        Key key = toPropertyKey(vm, JSValue::boxNumber(k));
+                        if (!key)
+                            return JSValue::exception();
+                        const bool has = hasProperty(vm, e, key);
+                        const JSValue v = has ? getProperty(vm, e, key) : JSValue::undefined();
+                        detail::decRef(key);
+                        if (v.isException() || (!has && !vm.exception.isUndefined()))
+                            return JSValue::exception();
+                        release(v);
+                    }
                     return vm.throwError(ErrorCode::RangeError, "Invalid array length");
+                }
                 if (double(out->length) + n > double(JSArray::kMaxDenseGap))
                     throw Error(ErrorCode::OutOfMemory, "arrays are dense; this length is too large");
                 const std::uint32_t at = out->length;
@@ -2124,6 +2302,28 @@ NATIVE(arraySortImpl)
     // Write back: sorted values, then undefined, then holes. Each slot gets the count the item carries. A comparator that
     // shortened the array does not shorten what is written: the array is as long as that again (and its buffer too).
     const std::uint64_t total = std::uint64_t(items.size()) + undefinedCount + holes;
+    if (holes && !vm.plainHoles(a)) {
+        // The comparison gave the array an index property with attributes of its own. Each place is set or deleted as
+        // the language does it: a hole that is now a property that cannot go is a TypeError.
+        bool ok = true;
+        for (std::uint64_t i = 0; i < total && ok; ++i) {
+            Key k = toPropertyKey(vm, JSValue::boxNumber(double(i)));
+            if (!k) {
+                ok = false;
+                break;
+            }
+            const std::uint64_t values = items.size() + undefinedCount;
+            ok = i < values ? setProperty(vm, self, k, i < items.size() ? items[std::size_t(i)] : JSValue::undefined(), true)
+                            : deleteProperty(vm, self, k, true);
+            detail::decRef(k);
+        }
+        for (JSValue v : items)
+            release(v);
+        if (!ok)
+            return JSValue::exception();
+        retain(self);
+        return self;
+    }
     if (a->length < total) {
         try {
             a->resize(vm, std::uint32_t(total));
@@ -2204,28 +2404,28 @@ JSValue mutateGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t a
 
 NATIVE(arrayPush)
 {
-    if (!hasElems(self))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen))
         return arrayPushGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arrayPushImpl);
 }
 
 NATIVE(arrayPop)
 {
-    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
         return arrayPopGeneric(vm, self);
     return mutateGeneric(vm, self, args, argc, data, arrayPopImpl);
 }
 
 NATIVE(arrayShift)
 {
-    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
         return arrayShiftGeneric(vm, self);
     return mutateGeneric(vm, self, args, argc, data, arrayShiftImpl);
 }
 
 NATIVE(arrayUnshift)
 {
-    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
         return arrayUnshiftGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arrayUnshiftImpl);
 }
@@ -2233,21 +2433,21 @@ NATIVE(arrayUnshift)
 NATIVE(arraySplice)
 {
     // (What is not a plain array, or makes its result by another species: the language's own steps.)
-    if (!hasElems(self) || !arraySpeciesPlain(vm, self))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || !arraySpeciesPlain(vm, self) || protoElements(vm, self))
         return arraySpliceGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arraySpliceImpl);
 }
 
 NATIVE(arrayReverse)
 {
-    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
         return arrayReverseGeneric(vm, self);
     return mutateGeneric(vm, self, args, argc, data, arrayReverseImpl);
 }
 
 NATIVE(arrayFill)
 {
-    if (!hasElems(self))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen))
         return arrayFillGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arrayFillImpl);
 }
@@ -2272,6 +2472,14 @@ NATIVE(arrayCopyWithinImpl)
             retain(v);
             slice.push_back(v);
         }
+        if (std::int64_t(a->length) < len) {
+            // A `valueOf` shortened the array. The length read first counts: the array grows again to the last element copied.
+            std::int64_t last = count;
+            while (last > 0 && slice[std::size_t(last - 1)].isHole())
+                --last;
+            if (to + last > std::int64_t(a->length))
+                a->resize(vm, std::uint32_t(to + last));
+        }
         for (std::int64_t i = 0; i < count && to + i < std::int64_t(a->length); ++i) {
             const JSValue old = a->get(to + i);
             a->vals()[to + i] = slice[std::size_t(i)];
@@ -2287,14 +2495,14 @@ NATIVE(arrayCopyWithinImpl)
 /// A fresh array of the elements of `self`, a hole read as undefined: what toReversed, toSorted, toSpliced and with start from.
 NATIVE(arrayCopyWithin)
 {
-    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
         return arrayCopyWithinGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arrayCopyWithinImpl);
 }
 
 NATIVE(arraySort)
 {
-    if (!hasElems(self) || (protoElements(vm, self) && !(asObject(self)->h.flags & cellflags::kFrozen)))
+    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
         return arraySortGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arraySortImpl);
 }
@@ -3158,9 +3366,11 @@ NATIVE(stringLocaleCompare)
     JSValue t = toStringValue(vm, arg(args, argc, 0));
     if (t.isException())
         return t;
-    const int c = compareStrings(s.get(), t);
-    release(t);
-    return JSValue::int32(c);
+    const Handle that = Handle::adopt(t);
+    const JSValue forIntl[] = {s.get(), t, arg(args, argc, 1), arg(args, argc, 2)};
+    if (JSValue out; intlCall(vm, "localeCompare", forIntl, 4, &out))
+        return out;
+    return JSValue::int32(compareStrings(s.get(), t));
 }
 
 NATIVE(stringToString)
@@ -3248,6 +3458,9 @@ NATIVE(numberToLocaleString)
     self = unwrapped(self, ObjClass::Number);
     if (!self.isNumber())
         return typeError(vm, "Number.prototype.toLocaleString requires that 'this' be a Number");
+    const JSValue forIntl[] = {self, arg(args, argc, 0), arg(args, argc, 1)};
+    if (JSValue out; intlCall(vm, "numberToLocaleString", forIntl, 3, &out))
+        return out;
     return toStringValue(vm, self);
 }
 
@@ -3293,6 +3506,8 @@ NATIVE(booleanToString)
 // --------------------------------------------------------------------- JSON ---
 
 /// The text being written: room is made ahead, and characters go straight into it.
+bool isRawJson(JSValue v);
+
 struct JsonOut
 {
     /// Short text (most of it) stays in `small`: no allocation until it outgrows it.
@@ -3336,8 +3551,8 @@ struct JsonOut
             } else if (c < 0x800) {
                 buf[used++] = char(0xC0 | (c >> 6));
                 buf[used++] = char(0x80 | (c & 0x3F));
-            } else if (c >= 0xD800 && c < 0xDC00 && i + 1 < size && data[i + 1] >= 0xDC00 && data[i + 1] < 0xE000) {
-                c = 0x10000 + ((c - 0xD800) << 10) + (data[++i] - 0xDC00);
+            } else if (base::isHighSurrogate(c) && i + 1 < size && base::isLowSurrogate(data[i + 1])) {
+                c = base::joinSurrogates(c, data[++i]);
                 buf[used++] = char(0xF0 | (c >> 18));
                 buf[used++] = char(0x80 | ((c >> 12) & 0x3F));
                 buf[used++] = char(0x80 | ((c >> 6) & 0x3F));
@@ -3747,6 +3962,15 @@ int jsonSerializeSlow(JsonWriter& j, JSValue holder, JSValue key, JSValue input,
             return 0;
         value = Handle::adopt(r);
     }
+    if (isRawJson(value.get())) {
+        // What JSON.rawJSON made is written as the text it was given.
+        Key raw = vm.internKey(std::string_view("rawJSON"));
+        const JSValue* text = asObject(value.get())->findOwn(vm, raw);
+        detail::decRef(raw);
+        const StringView view = asString(*text)->text();
+        j.out.append(view.data(), view.size());
+        return 1;
+    }
     if (isObject(value.get())) {
         // The wrapper objects of primitives serialize as what they wrap.
         switch (asObject(value.get())->cls()) {
@@ -3881,10 +4105,19 @@ int jsonSerializeSlow(JsonWriter& j, JSValue holder, JSValue key, JSValue input,
         }
     };
     if (array) {
-        JSValue lenValue = getProperty(vm, v, vm.atoms.length);
-        if (lenValue.isException())
+        Handle lenValue = Handle::adopt(getProperty(vm, v, vm.atoms.length));
+        double lengthNumber = 0;
+        if (lenValue.get().isException())
             return 0;
-        const std::uint32_t length = std::uint32_t(lenValue.asNumber());
+        // (Of a Proxy, the length can be an object: its valueOf is script.)
+        if (!lenValue.get().isNumber()) {
+            ++j.scriptRuns;
+            if (!toNumber(vm, lenValue.get(), &lengthNumber))
+                return 0;
+        } else {
+            lengthNumber = lenValue.get().asNumber();
+        }
+        const std::uint32_t length = lengthNumber > 0 ? std::uint32_t(std::min(lengthNumber, 4294967295.0)) : 0;
         const bool plainArray = asObject(v)->cls() == ObjClass::Array;
         for (std::uint32_t i = 0; i < length; ++i) {
             if (!(i & 255))
@@ -4020,7 +4253,7 @@ int jsonDirect(JsonWriter& j, JSValue v)
             return -1;
     } else {
         keys = jsonKeysOf(vm, o->h.shape);
-        if (!keys || !keys->clean || o->cls() != ObjClass::Plain || !j.protosClean())
+        if (!keys || !keys->clean || o->cls() != ObjClass::Plain || !j.protosClean() || o->rare())
             return -1;
     }
     // (The long way throws for a cycle and for too many levels.)
@@ -4180,13 +4413,30 @@ NATIVE(jsonStringify)
     const JSValue replacer = arg(args, argc, 1);
     if (isFunction(replacer)) {
         j.replacerFn = Handle::retained(replacer);
-    } else if (isArray(replacer)) {
-        j.hasAllow = true;
-        auto* a = static_cast<JSArray*>(asObject(replacer));
-        for (std::uint32_t i = 0; i < a->length; ++i) {
-            JSValue item = a->at(i);
-            if (isString(item) || item.isNumber()) {
-                Handle name = Handle::adopt(toStringValue(vm, item));
+    } else if (isObject(replacer)) {
+        // An array, or a Proxy for one: its strings and numbers (and the objects that wrap them) are the names to write.
+        const int array = isArrayValue(vm, replacer);
+        if (array < 0)
+            return JSValue::exception();
+        if (array) {
+            j.hasAllow = true;
+            Handle lengthValue = Handle::adopt(getProperty(vm, replacer, vm.atoms.length));
+            double length = 0;
+            if (lengthValue.get().isException() || !toNumber(vm, lengthValue.get(), &length))
+                return JSValue::exception();
+            for (double i = 0; i < length; ++i) {
+                Handle index = Handle::adopt(toStringValue(vm, JSValue::boxNumber(i)));
+                Key key = toPropertyKey(vm, index.get());
+                Handle item = Handle::adopt(getProperty(vm, replacer, key));
+                detail::decRef(key);
+                if (item.get().isException())
+                    return JSValue::exception();
+                const bool wraps = isObject(item.get()) && (asObject(item.get())->cls() == ObjClass::String || asObject(item.get())->cls() == ObjClass::Number);
+                if (!isString(item.get()) && !item.get().isNumber() && !wraps)
+                    continue;
+                Handle name = Handle::adopt(toStringValue(vm, item.get()));
+                if (name.get().isException())
+                    return JSValue::exception();
                 bool dup = false;
                 for (const Handle& e : j.allow)
                     dup = dup || stringsEqual(e.get(), name.get());
@@ -4195,7 +4445,22 @@ NATIVE(jsonStringify)
             }
         }
     }
-    const JSValue space = arg(args, argc, 2);
+    JSValue space = arg(args, argc, 2);
+    Handle spaceKeep;
+    if (isObject(space) && (asObject(space)->cls() == ObjClass::Number || asObject(space)->cls() == ObjClass::String)) {
+        // A Number or a String object stands for what it wraps.
+        if (asObject(space)->cls() == ObjClass::Number) {
+            double d;
+            if (!toNumber(vm, space, &d))
+                return JSValue::exception();
+            space = JSValue::boxNumber(d);
+        } else {
+            spaceKeep = Handle::adopt(toStringValue(vm, space));
+            if (spaceKeep.get().isException())
+                return JSValue::exception();
+            space = spaceKeep.get();
+        }
+    }
     if (space.isNumber()) {
         const int n = int(std::max(0.0, std::min(10.0, std::trunc(space.asNumber()))));
         j.gap.assign(std::size_t(n), u' ');
@@ -4940,23 +5205,115 @@ JSValue evalLiteral(VM& vm, StringView source)
     return reader.i == source.size() ? value.take() : JSValue::hole();
 }
 
-// The reviver walks the parsed value bottom-up. Owned result, or the exception sentinel.
-JSValue jsonRevive(VM& vm, JSValue holder, Key key, JSValue reviver)
+/// What JSON.parse made of one value of its text, for a reviver: the value, and the place of its text when it is a
+/// primitive. The records of a text are in one list, in the order of the text: what a value contains follows it.
+struct JsonRecord
+{
+    Handle value;
+    Handle key;  ///< of a member of an object
+    std::uint32_t start = 0, end = 0;
+    std::uint32_t size = 1;  ///< with what it contains: the next value of the same array or object is this far on
+    bool array = false;
+    bool twice = false;  ///< an object with a key written more than once
+};
+
+/// The records of `value`, which the text at `r.i` was parsed to. (The text is valid: it was parsed.)
+void jsonRecord(VM& vm, JsonReader& r, JSValue value, Vec<JsonRecord>& out)
+{
+    r.skip();
+    const std::size_t at = out.size();
+    out.emplace_back();
+    out[at].value = Handle::retained(value);
+    const char16_t open = r.s[r.i];
+    if (open != u'[' && open != u'{') {
+        out[at].start = std::uint32_t(r.i);
+        if (open == u'"') {
+            for (++r.i; r.s[r.i] != u'"'; ++r.i)
+                r.i += r.s[r.i] == u'\\';
+            ++r.i;
+        } else {
+            while (r.i < r.s.size() && r.s[r.i] > u' ' && r.s[r.i] != u',' && r.s[r.i] != u']' && r.s[r.i] != u'}')
+                ++r.i;
+        }
+        out[at].end = std::uint32_t(r.i);
+        return;
+    }
+    out[at].array = open == u'[';
+    ++r.i;
+    r.skip();
+    std::uint32_t count = 0;
+    if (r.s[r.i] == u']' || r.s[r.i] == u'}') {
+        ++r.i;
+    } else {
+        for (;; ++count) {
+            const std::size_t member = out.size();
+            if (open == u'[') {
+                jsonRecord(vm, r, static_cast<JSArray*>(asObject(value))->at(count), out);
+            } else {
+                r.skip();
+                Handle name = Handle::adopt(r.value());
+                r.skip();
+                ++r.i;  // the colon
+                Key key = toPropertyKey(vm, name.get());
+                Handle got = Handle::adopt(getProperty(vm, value, key));
+                detail::decRef(key);
+                jsonRecord(vm, r, got.get(), out);
+                out[member].key = std::move(name);
+            }
+            r.skip();
+            if (r.s[r.i++] != u',')
+                break;
+        }
+        ++count;
+    }
+    out[at].size = std::uint32_t(out.size() - at);
+    if (open == u'{') {
+        // As many properties as members, unless a key was written twice.
+        JSObject* o = asObject(value);
+        Shape* shape = o->shapeOf(vm);
+        std::size_t own = shape->count;
+        if ((shape->flags & (Shape::kDictionary | Shape::kIndexNames)) || hasElems(o)) {
+            Vec<Handle> keys;
+            objOwnKeys(vm, o, keys);
+            own = keys.size();
+        }
+        out[at].twice = own != count;
+    }
+}
+
+// The reviver walks the parsed value bottom-up. Owned result, or the exception sentinel. `record` is of the value the
+// text had at this place, or null: the reviver is told the source text of a primitive that is still that value.
+JSValue jsonRevive(VM& vm, JSValue holder, Key key, JSValue reviver, StringView source, Key sourceKey, const JsonRecord* record)
 {
     JSValue got = getProperty(vm, holder, key);
     if (got.isException())
         return got;
     Handle value = Handle::adopt(got);
+    if (record && !sameValueOf(record->value.get(), value.get()))
+        record = nullptr;
+    // (No context for a reviver that cannot see one: `sourceKey` is null then.)
+    Handle contextKeep;
+    if (sourceKey)
+        contextKeep = Handle::adopt(toJSValue(vm.newObject(vm.protos.object)));
+    if (record && !isObject(value.get()))
+        asObject(contextKeep.get())->putOwn(vm, sourceKey, makeString(vm, source.substr(record->start, record->end - record->start)), attr::kDefault);
+    // The records of what it contains: in the order of the names, most of the time.
+    const JsonRecord* next = record ? record + 1 : nullptr;
+    const JsonRecord* const last = record ? record + record->size : nullptr;
     if (isObject(value.get())) {
         JSValue self = value.get();
         Vec<Handle> names;
-        if (isArray(self)) {
-            JSValue len = getProperty(vm, self, vm.atoms.length);
-            if (len.isException())
-                return len;
-            const std::uint32_t n = std::uint32_t(len.asNumber());
-            for (std::uint32_t k = 0; k < n; ++k)
-                names.push_back(Handle::adopt(toStringValue(vm, JSValue::boxNumber(double(k)))));
+        // (A Proxy for an array is an array here, as for Array.isArray.)
+        const int array = isArrayValue(vm, self);
+        if (array < 0)
+            return JSValue::exception();
+        if (array) {
+            Handle len = Handle::adopt(getProperty(vm, self, vm.atoms.length));
+            double n = 0;
+            if (len.get().isException() || !toNumber(vm, len.get(), &n))
+                return JSValue::exception();
+            for (double k = 0; k < n; ++k)
+                names.push_back(Handle::adopt(toStringValue(vm, JSValue::boxNumber(k))));
         } else {
             JSValue list = objectKeys(vm, JSValue::undefined(), &self, 1, nullptr);
             if (list.isException())
@@ -4970,21 +5327,44 @@ JSValue jsonRevive(VM& vm, JSValue holder, Key key, JSValue reviver)
             Key k = toPropertyKey(vm, name.get());
             if (!k)
                 return JSValue::exception();
-            JSValue r = jsonRevive(vm, self, k, reviver);
+            const JsonRecord* child = nullptr;
+            if (next < last && (record->array || (!record->twice && stringsEqual(next->key.get(), name.get())))) {
+                child = next;
+                next += next->size;
+            } else if (record && !record->array) {
+                for (const JsonRecord* c = record + 1; c < last; c += c->size)
+                    if (stringsEqual(c->key.get(), name.get()))
+                        child = c;  // (the last one of a key written twice)
+            }
+            JSValue r = jsonRevive(vm, self, k, reviver, source, sourceKey, child);
             if (r.isException()) {
                 detail::decRef(k);
                 return r;
             }
-            if (r.isUndefined())
-                deleteProperty(vm, self, k, false);
-            else
-                defineOwn(vm, asObject(self), k, r, attr::kDefault);
+            // Deleted, or made a data property: what a Proxy says of either is not looked at, what it throws is thrown.
+            int done = 1;
+            if (!proxyOf(asObject(self))) {
+                if (r.isUndefined())
+                    deleteProperty(vm, self, k, false);
+                else
+                    defineOwn(vm, asObject(self), k, r, attr::kDefault);
+            } else if (r.isUndefined()) {
+                done = objDelete(vm, asObject(self), k);
+            } else {
+                PropDesc desc;
+                desc.value = Handle::adopt(r);
+                desc.hasValue = desc.hasWritable = desc.hasEnumerable = desc.hasConfigurable = true;
+                desc.writable = desc.enumerable = desc.configurable = true;
+                done = objDefineOwnProperty(vm, asObject(self), k, desc);
+            }
             detail::decRef(k);
+            if (done < 0)
+                return JSValue::exception();
         }
     }
     JSValue keyValue = JSValue::cell(key);
-    JSValue callArgs[2] = {keyValue, value.get()};
-    return vm.call(reviver, holder, callArgs, 2);
+    JSValue callArgs[3] = {keyValue, value.get(), contextKeep.get()};
+    return vm.call(reviver, holder, callArgs, sourceKey ? 3 : 2);
 }
 
 /// The whole text as one JSON value: owned, or the exception sentinel.
@@ -5035,9 +5415,70 @@ NATIVE(jsonParse)
     Key empty = vm.internKey(std::string_view());
     retain(parsed.get());
     root->putOwn(vm, empty, parsed.get(), attr::kDefault);
-    JSValue r = jsonRevive(vm, toJSValue(root), empty, reviver);
+    const StringView source = cell->text();
+    // The third argument, the context with the source text, is not made for a function of the script that takes two
+    // parameters at most and has no `arguments` of its own: it cannot see it.
+    bool seesContext = true;
+    if (JSObject* f = asObject(reviver); !proxyOf(f) && !(static_cast<JSFunction*>(f)->flags & JSFunction::kNative)) {
+        const CodeBlock* code = static_cast<JSFunction*>(f)->code;
+        seesContext = code->nparams > 2 || (code->flags & (CodeBlock::kLazy | CodeBlock::kNeedsArgs | CodeBlock::kArgCount));
+    }
+    Vec<JsonRecord> records;
+    Key sourceKey = nullptr;
+    if (seesContext) {
+        JsonReader again{vm, source};
+        jsonRecord(vm, again, parsed.get(), records);
+        sourceKey = vm.internKey(std::string_view("source"));
+    }
+    JSValue r = jsonRevive(vm, toJSValue(root), empty, reviver, source, sourceKey, seesContext ? records.data() : nullptr);
+    if (sourceKey)
+        detail::decRef(sourceKey);
     detail::decRef(empty);
     return r;
+}
+
+/// The mark of an object JSON.rawJSON made.
+struct RawJsonState final : NativeState
+{
+};
+
+bool isRawJson(JSValue v)
+{
+    if (!isObject(v))
+        return false;
+    Rare* r = asObject(v)->rare();
+    return r && r->ext && dynamic_cast<RawJsonState*>(r->ext);
+}
+
+/// `JSON.rawJSON(text)`: a frozen object that JSON.stringify writes as that text, which is the JSON of a primitive.
+NATIVE(jsonRawJson)
+{
+    UNUSED();
+    Handle text = Handle::adopt(toStringValue(vm, arg(args, argc, 0)));
+    if (text.get().isException())
+        return JSValue::exception();
+    const StringView source = asString(text.get())->text();
+    const auto blank = [](char16_t c) { return c == u'\t' || c == u'\n' || c == u'\r' || c == u' '; };
+    if (source.empty() || blank(source.front()) || blank(source.back()) || source.front() == u'[' || source.front() == u'{')
+        return vm.throwError(ErrorCode::SyntaxError, "JSON.rawJSON: the text is not the JSON of a primitive value");
+    JsonReader reader{vm, source};
+    const JSValue parsed = jsonParseWhole(reader);
+    if (parsed.isException())
+        return parsed;
+    release(parsed);
+    JSObject* o = vm.newObject(static_cast<JSObject*>(nullptr));
+    Handle keep = Handle::adopt(toJSValue(o));
+    o->rareOf(vm).ext = new RawJsonState();
+    bi::value(vm, o, "rawJSON", text.take(), attr::kDefault);
+    if (setIntegrity(vm, o, true) < 0)
+        return JSValue::exception();
+    return keep.take();
+}
+
+NATIVE(jsonIsRawJson)
+{
+    UNUSED();
+    return JSValue::boolean(isRawJson(arg(args, argc, 0)));
 }
 
 // --------------------------------------------------------------------- Math ---
@@ -5276,9 +5717,14 @@ void VM::attachStack(JSObject* o)
     }
     const JSValue text = fromValue(*this, ctx.concat(asString(head), asString(stackSeenText)));
     release(head);
-    Key k = internKey(std::string_view("stack"));
-    o->putOwn(*this, k, text, attr::kWritable | attr::kConfigurable);
-    detail::decRef(k);
+    if (ctx.options.ownErrorStack) {
+        Key k = internKey(std::string_view("stack"));
+        o->putOwn(*this, k, text, attr::kWritable | attr::kConfigurable);
+        detail::decRef(k);
+        return;
+    }
+    // (Under a private name: `Error.prototype.stack` is how it is read.)
+    o->putOwn(*this, atoms.errorStack, text, attr::kWritable | attr::kConfigurable);
 }
 
 std::size_t VM::stackTraceLimit()
@@ -5317,6 +5763,7 @@ JSValue VM::throwError(ErrorCode code, std::string_view message)
 
 void VM::installBuiltins()
 {
+    Handle throwTypeError;
     // The two prototypes everything else hangs from.
     JSObject* objectProto = newObject(static_cast<JSObject*>(nullptr), 7);
     setIntrinsic(&protos.object, objectProto);
@@ -5345,6 +5792,15 @@ void VM::installBuiltins()
     method(*this, functionProto, "toString", functionToString, 0);
     method(*this, functionProto, "bind", functionBind, 1);
     {
+        // Not writable and not configurable: `instanceof` still takes the short way (`hasInstanceSeen`) until the
+        // program gives some object a `Symbol.hasInstance` of its own, which this one does the same as.
+        Key fnName = internKey(std::string_view("[Symbol.hasInstance]"));
+        JSFunction* f = newNativeFunction(functionProto, functionHasInstance, nullptr, fnName, 1);
+        detail::decRef(fnName);
+        functionProto->putOwn(*this, atoms.symHasInstance, toJSValue(f), 0);
+        hasInstanceSeen = false;
+    }
+    {
         Key fnName = internKey(std::string_view(""));
         JSFunction* restricted = newNativeFunction(protos.function, functionRestricted, nullptr, fnName, 0);
         detail::decRef(fnName);
@@ -5354,6 +5810,7 @@ void VM::installBuiltins()
             defineAccessor(*this, functionProto, key, toJSValue(restricted), toJSValue(restricted), attr::kConfigurable);
             detail::decRef(key);
         }
+        throwTypeError = keep;
     }
 
     JSFunction* objectCtorFn = constructor(*this, "Object", objectCtor, 1, objectProto);
@@ -5372,7 +5829,7 @@ void VM::installBuiltins()
     {
         JSObject* fp = functionProto;
         Key key = internKey(std::string_view("Function"));
-        JSFunction* f = newNativeFunction(functionProto, [](VM& vm, JSValue, const JSValue* args, std::uint32_t argc, void*) -> JSValue {
+        JSFunction* f = newNativeFunction(functionProto, [](VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, void*) -> JSValue {
             if (!vm.ctx.options.runtimeCode)
                 return vm.throwError(ErrorCode::EvalError,
                                      "the Function constructor is disabled: the engine runs only the source its host gives it");
@@ -5394,10 +5851,9 @@ void VM::installBuiltins()
                 body = String(asString(b)->text());
                 release(b);
             }
-            const String text = u"(function anonymous(" + params + u"\n) {\n" + body + u"\n})";
-            return vm.evalSource(toUtf8(text), "<function>");
+            return functionFromParts(vm, self, u"function", params, body);
         }, nullptr, key, 1);
-        f->flags |= JSFunction::kConstructor;
+        f->flags |= JSFunction::kConstructor | JSFunction::kLateThis;
         f->materialize(*this);
         retain(toJSValue(fp));
         f->putOwn(*this, atoms.prototype, toJSValue(fp), 0);
@@ -5420,7 +5876,7 @@ void VM::installBuiltins()
                 return literal;
             if (direct)
                 return vm.evalDirect(x);
-            return vm.evalSource(toUtf8(asString(x)->text()), "<eval>");
+            return vm.evalIndirect(toUtf8(asString(x)->text()));
         }, 1);
     }
 
@@ -5430,6 +5886,17 @@ void VM::installBuiltins()
     value(*this, errorProtoObject, "name", str(*this, "Error"));
     value(*this, errorProtoObject, "message", str(*this, ""));
     method(*this, errorProtoObject, "toString", errorToString, 0);
+    if (!ctx.options.ownErrorStack) {
+        Key key = internKey(std::string_view("stack"));
+        Key getName = internKey(std::string_view("get stack"));
+        Key setName = internKey(std::string_view("set stack"));
+        Handle getter = Handle::adopt(toJSValue(newNativeFunction(protos.function, errorStackGet, nullptr, getName, 0)));
+        Handle setter = Handle::adopt(toJSValue(newNativeFunction(protos.function, errorStackSet, nullptr, setName, 1)));
+        defineAccessor(*this, errorProtoObject, key, getter.get(), setter.get(), attr::kConfigurable);
+        detail::decRef(key);
+        detail::decRef(getName);
+        detail::decRef(setName);
+    }
     {
         JSFunction* base = constructor(*this, "Error", errorCtor, 1, errorProtoObject);
         method(*this, base, "captureStackTrace", errorCaptureStackTrace, 2);
@@ -5587,6 +6054,8 @@ void VM::installBuiltins()
         detail::decRef(key);
         method(*this, json, "stringify", jsonStringify, 3);
         method(*this, json, "parse", jsonParse, 2);
+        method(*this, json, "rawJSON", jsonRawJson, 1);
+        method(*this, json, "isRawJSON", jsonIsRawJson, 1);
         release(toJSValue(json));
     }
     // Math.
@@ -5660,15 +6129,45 @@ void VM::installBuiltins()
     installTypedArrays(*this);
     installProxy(*this);
     installExtras(*this);
+    installScriptBuiltins(*this);
+    installDisposables(*this);
     installIteratorHelpers(*this);
     installAtomics(*this);
+    {
+        // %ThrowTypeError%: frozen, and the `callee` of the arguments object of a function that is not sloppy.
+        JSObject* thrower = asObject(throwTypeError.get());
+        bi::setIntegrity(*this, thrower, true);
+        defineAccessor(*this, protos.arguments, atoms.callee, toJSValue(thrower), toJSValue(thrower), 0);
+    }
+#if SCRIPT_INTL
+    installIntl(*this);
+#endif
+#if SCRIPT_TEMPORAL
+    installTemporal(*this);
+#endif
     returnMarker = toJSValue(newObject(static_cast<JSObject*>(nullptr)));
 }
 
 namespace bi {
 JSValue defineOrdinary(VM& vm, JSObject* o, Key key, const PropDesc& desc, bool* rejected)
 {
-    return defineOrdinaryImpl(vm, o, key, desc, rejected);
+    std::uint32_t index;
+    if (o->cls() != ObjClass::Arguments || !arrayIndexOf(key, &index) || index > 30 || !(static_cast<JSArray*>(o)->site >> index & 1u))
+        return defineOrdinaryImpl(vm, o, key, desc, rejected);
+    // An element of an arguments object that maps a parameter. The mapping ends when the property becomes an accessor
+    // or read-only, and at no other change (the steps below end it at each change of an attribute: it is put back).
+    const JSValue r = defineOrdinaryImpl(vm, o, key, desc, rejected);
+    if (o->cls() != ObjClass::Arguments)
+        return r;
+    auto* a = static_cast<JSArray*>(o);
+    const bool ends = !r.isException() && (desc.isAccessor() || (desc.hasWritable && !desc.writable));
+    if (!(a->site >> index & 1u) && (!ends || desc.hasValue)) {
+        vm.forgetSavedArgument(a, index);
+        a->site |= 1u << index;
+    }
+    if (ends)
+        vm.unmapArgument(a, index);  // (the parameter keeps the value the property has now)
+    return r;
 }
 bool readPropertyDescriptor(VM& vm, JSObject* d, PropDesc* out)
 {

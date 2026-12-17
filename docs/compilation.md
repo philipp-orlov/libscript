@@ -86,6 +86,32 @@ if (!loaded)
    first call: the test suites and
    the fuzzers then run through `src/vm/image.cpp`.
 
+### Images of the engine's own text
+
+`Intl` and `Temporal` are JavaScript text in the engine. The engine parses and
+compiles the text at the first use of `Intl` or `Temporal`. A host can give
+the engine an image of the text.
+
+```cpp
+// At build time, in a tool that links the library:
+script::Context ctx;
+std::vector<std::uint8_t> intl = ctx.builtinImage("intl");
+std::vector<std::uint8_t> temporal = ctx.builtinImage("temporal");
+// ... write the bytes into the host as static data. When the host starts:
+script::setBuiltinImage("intl", kIntlImage, sizeof kIntlImage);
+script::setBuiltinImage("temporal", kTemporalImage, sizeof kTemporalImage);
+```
+
+1. The image holds every function of the text, compiled. The engine reads each
+   function from the bytes at its first call.
+2. The bytes must stay as they are for the rest of the process.
+3. An image is for the build that wrote it. The engine does not use an image
+   of another build: it compiles its text.
+4. `builtinImage` gives no bytes in a build without the text (`SCRIPT_INTL=OFF`,
+   `SCRIPT_TEMPORAL=OFF`).
+5. pechka (Linux arm64): a process that makes one `Intl.NumberFormat` takes
+   4.2 ms with the image and 12.1 ms without it.
+
 ## What a C# assembly is
 
 Everything the VM needs and nothing it does not:

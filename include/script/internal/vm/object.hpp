@@ -64,6 +64,9 @@ struct Rare
     std::uint32_t fnState = 0;            ///< a native closure's own number, apart from its `length`
     /// Optimized code takes a method found here, or past here, for a constant: a change of the object moves `globalEpoch`.
     bool watched = false;
+    /// An array whose `length` is not writable and that is not frozen. It has `cellflags::kFrozen`, which keeps every
+    /// short way off it, and this tells the long way that its elements are as they were (`elementsFrozen`).
+    bool lengthFixed = false;
     std::uint8_t watchBroken = 0;         ///< how often that has happened
     // A bound function: what it calls, with what `this` and what leading arguments. Each holds a count.
     JSValue boundTarget = JSValue::undefined();
@@ -282,6 +285,10 @@ struct JSArray : JSObject
     /// An owned buffer has one slot more, before `store`: it holds how many places `shift` has moved `store` on from
     /// the first slot after it. They are free room that `reserve` uses again, and how the start of the buffer is found.
     std::uint32_t front() const noexcept { return std::uint32_t(store[-1].bits); }
+    /// Bit 31 of `site` of an array (not of an `Arguments`, whose `site` holds other things): `shift` has moved
+    /// `store` on at some time, so `front` may be above zero. Without it nothing is in front, and `freeStore` does not
+    /// read the buffer, which is seldom in the cache when an old array dies.
+    static constexpr std::uint32_t kFronted = 0x80000000u;
     /// Give back an owned buffer.
     void freeStore(VM& vm) noexcept;
 
@@ -289,8 +296,8 @@ struct JSArray : JSObject
 
     /// The element, not counted for the caller; a hole or an index past the end reads as `hole`.
     JSValue at(std::uint32_t index) const noexcept { return index < length ? get(index) : JSValue::hole(); }
-    /// Store at `index`, taking the count `value` carries and growing the array past the end with holes. False, with
-    /// `value` released, when the index is so far past the end that the array would no longer be dense.
+    /// Store at `index`, taking the count `value` carries and growing the array past the end with holes. An index so
+    /// far past the end that the array would no longer be dense makes it a `SparseArray` (`sparseStore`).
     bool setAt(VM& vm, std::uint32_t index, JSValue value);
     void append(VM& vm, JSValue value);
     /// Append `n` values, counting each.
@@ -344,6 +351,9 @@ bool proxySet(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver,
 /// 1 yes, 0 no, -1 an exception is pending.
 int proxyHas(VM& vm, JSObject* proxy, Key key);
 int proxyDelete(VM& vm, JSObject* proxy, Key key, bool strict);
+/// GetFunctionRealm of a new target whose `prototype` is no object, where it can fail: false with a TypeError pending when
+/// `fn` is a revoked proxy, or a bound function or a proxy of one.
+bool functionRealm(VM& vm, JSValue fn);
 
 /// A typed array: a window on an ArrayBuffer. `data` points into the buffer, which this holds a count of; the buffer
 /// does not move (the buffers of this core do not resize), so the pointer stays good.
@@ -373,6 +383,8 @@ struct JSTypedArray : JSObject
     }
 };
 static_assert(sizeof(JSTypedArray) == 64, "a typed array's cell stays in its size class");
+/// Whether `o` is a typed array on an immutable ArrayBuffer (`ObjClass::FixedTypedArray`).
+inline bool immutableView(const JSObject* o) noexcept { return o->h.cls == std::uint8_t(ObjClass::FixedTypedArray); }
 
 /// What the wrapper object of a primitive (`new Number(1)`, `Object('x')`) keeps: the primitive.
 struct PrimitiveBox : NativeState
@@ -458,6 +470,7 @@ struct BufferState : NativeState
     bool resizable = false;
     bool detached = false;
     bool shared = false;       ///< a SharedArrayBuffer
+    bool immutable = false;    ///< its bytes never change, and it is not resized or detached
     VM* vm = nullptr;
     /// Bytes the host owns (`Context::newArrayBuffer` with a release function): given back through `release(data, owner)`
     /// when the buffer dies or is detached, not to the payload pool.
@@ -521,6 +534,13 @@ struct JSFunction : JSObject
         /// A native that runs no script, throws no C++ exception, reads neither `VM::newTarget` nor `VM::nativeCallee` and
         /// answers no cell: compiled code calls it straight, without `scriptVmJitNative` around it.
         kLeaf = 32,
+        /// A native constructor that checks its arguments before it reads the `prototype` of a new target that is not
+        /// itself: `VM::construct` gives it no `this` then, and it makes one when it needs it (`bi::lateThis`).
+        kLateThis = 64,
+        /// The object with the [[IsHTMLDDA]] slot of the language's Annex B (`host::newHtmlDDA`): `undefined` to `typeof`,
+        /// false as a boolean, loosely equal to null and to undefined. Only the runtime's functions know: a context that
+        /// can have one makes no native code (`Context::Options::htmlDDA`).
+        kHtmlDDA = 128,
     };
     /// A promise's resolve or reject function has the number of its pair in the bits from here (`PromiseData::pairsUsed`).
     static constexpr unsigned kPairShift = 8;
@@ -540,6 +560,15 @@ inline JSObject* asObject(JSValue v) noexcept
 inline bool isObject(JSValue v) noexcept
 {
     return v.isCell() && isVmCell(v.asCell()) && kindOf(v.asCell()) == Kind::Object;
+}
+/// Whether the elements of an array (and the properties of any object) are frozen: `kFrozen` on an array may be for
+/// its `length` alone (`Rare::lengthFixed`).
+inline bool elementsFrozen(const JSObject* o) noexcept
+{
+    if (!(o->h.flags & cellflags::kFrozen))
+        return false;
+    const Rare* r = const_cast<JSObject*>(o)->rare();
+    return !(r && r->lengthFixed);
 }
 /// An object with the elements of a `JSArray`: an array, or the `arguments` of a call.
 inline bool hasElems(const JSObject* o) noexcept
@@ -565,9 +594,18 @@ inline bool isArray(JSValue v) noexcept
 {
     return isObject(v) && asObject(v)->cls() == ObjClass::Array;
 }
+/// IsArray of a value that is no proxy: an array, or one that became sparse (`makeSparse`).
+inline bool isArrayExotic(JSValue v) noexcept
+{
+    return isObject(v) && (asObject(v)->cls() == ObjClass::Array || asObject(v)->cls() == ObjClass::SparseArray);
+}
 inline bool isFunction(JSValue v) noexcept
 {
     return isObject(v) && asObject(v)->cls() == ObjClass::Function;
+}
+inline bool isHtmlDDA(JSValue v) noexcept
+{
+    return isFunction(v) && (static_cast<JSFunction*>(asObject(v))->flags & JSFunction::kHtmlDDA);
 }
 inline JSValue toJSValue(const JSObject* o) noexcept
 {
@@ -601,16 +639,44 @@ bool hasProperty(VM& vm, JSValue base, Key key);
 /// A read that starts at `start` and calls getters with `receiver` as `this`: what `super.x` does.
 JSValue getPropertyFrom(VM& vm, JSObject* start, JSValue receiver, Key key);
 /// `start[index]` without making the index's name, when the name is in no table (so no object has it by name): true with
-/// `*out` owned. False when the ordinary read is needed (the name exists, or a proxy is on the way).
-bool readAbsentIndex(VM& vm, JSObject* start, std::uint32_t index, JSValue* out);
+/// `*out` owned, and `*found` whether something on the way has it. False when the ordinary read is needed (the name
+/// exists, or a proxy is on the way).
+bool readAbsentIndex(VM& vm, JSObject* start, std::uint32_t index, JSValue* out, bool* found = nullptr);
 bool deleteProperty(VM& vm, JSValue base, Key key, bool strict = true);
 /// Define an own property of an object (`Object.defineProperty` for a data property or an accessor).
 bool defineOwn(VM& vm, JSObject* object, Key key, JSValue value, std::uint8_t attrs);
 /// Move the element at `index` of an array to a property of its own (by name, behind a hole), so that its attributes can change.
 bool demoteIndexElement(VM& vm, JSArray* a, std::uint32_t index, Key key);
+/// An arguments object has `callee` (of a function that is not sloppy: the accessor that throws) and `Symbol.iterator`
+/// as its own properties. Until something asks about its own properties or changes one of the two, they are on a
+/// prototype of the engine's between the object and `Object.prototype` (`protos.arguments`). This makes them the
+/// object's own, and `Object.prototype` its prototype.
+void ownArgumentsProps(VM& vm, JSObject* o);
+/// Whether `o` is an arguments object that has those two on the engine's prototype still, and `key` is one of them.
+inline bool argumentsKeyIsInherited(VM& vm, const JSObject* o, Key key) noexcept
+{
+    return (o->cls() == ObjClass::Arguments) && (key == vm.atoms.callee || key == vm.atoms.symIterator) &&
+           o->proto(vm) == vm.protos.arguments;
+}
+/// The Uint32 that ArraySetLength makes of `value`: false with a RangeError (or what the conversion threw) pending.
+bool arrayLengthOf(VM& vm, JSValue value, std::uint32_t* out);
 /// An arguments object's `length` is an ordinary property, and an index at or past it does not move it: before either
 /// is written, `a` becomes `SlowArguments`, its elements and `length` properties kept by name. False when frozen.
 bool slowArguments(VM& vm, JSArray* a);
+/// An array (of class `Array`) becomes a `SparseArray`: its elements and `length` are properties kept by name from here
+/// on. For an index or a `length` further past the end than `JSArray::kMaxDenseGap`.
+void makeSparse(VM& vm, JSArray* a);
+/// The `length` of a `SparseArray`.
+std::uint32_t sparseLength(VM& vm, JSObject* o);
+/// Before a `SparseArray` gets a property `key` it does not have: `length` moves past an index at or above it. False,
+/// with nothing done, when that `length` is read-only.
+bool sparseGrows(VM& vm, JSObject* o, Key key);
+/// ArraySetLength of a `SparseArray` whose `length` is writable, with the Uint32 in hand: false (a TypeError when
+/// `strict`) when an element that is not configurable stops it.
+bool setSparseLength(VM& vm, JSObject* o, std::uint32_t wanted, bool strict);
+/// `a[index] = value` for an index too far past the end of `a` (which becomes a `SparseArray` if it is none): takes the
+/// count `value` carries.
+bool sparseStore(VM& vm, JSArray* a, std::uint32_t index, JSValue value);
 /// Whether a write of `key` to the `Arguments` object `a` needs `slowArguments` first.
 bool argumentsWriteGoesSlow(VM& vm, const JSArray* a, Key key) noexcept;
 bool defineAccessor(VM& vm, JSObject* object, Key key, JSValue getter, JSValue setter, std::uint8_t attrs);

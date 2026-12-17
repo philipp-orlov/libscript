@@ -114,13 +114,44 @@ One host API, one job, six languages, wrong calls rejected before they run. The 
 | --- | --- | --- | --- |
 | **C#** | typed engine + JIT | static checking, reified generics, records, patterns, tuples, ranges | [csharp.md](docs/languages/csharp.md) |
 | **TypeScript** | vm core + JIT | a structural type checker, then erased; generics, narrowing, `strict` mode | [typescript.md](docs/languages/typescript.md) |
-| **JavaScript** | vm core + JIT | ES2024 and more: classes, generators, async, regular expressions, `BigInt`, typed arrays, `Proxy`, `WeakMap`; 79% of test262 | [javascript.md](docs/languages/javascript.md) |
+| **JavaScript** | vm core + JIT | ES2024 and more: classes, generators, async, regular expressions, `BigInt`, typed arrays, `Proxy`, `WeakMap`, `Intl`, `Temporal`; 99.5% of test262 | [javascript.md](docs/languages/javascript.md) |
 | **Python** | vm core + JIT | the everyday core of Python 3: functions, classes, dicts, lambdas | [python.md](docs/languages/python.md) |
 | **Lua** | vm core + JIT | Lua 5.4: metatables, closures, multiple results, `goto`, Lua patterns; numbers are doubles, no coroutines | [lua.md](docs/languages/lua.md) |
 | **C** | typed engine + JIT | a sandboxed C with a `libc` of natives; no ambient file or OS access | [c.md](docs/languages/c.md) |
 | **C++** | typed engine + JIT | classes, virtual dispatch, exceptions, the standard containers | [cpp.md](docs/languages/cpp.md) |
 
 Every language is a CMake option. Turn off what you do not ship, and its front end, tests and examples go with it.
+
+## ✅ JavaScript conformance
+
+[test262](https://github.com/tc39/test262) is the conformance suite of the language. The results on arm64 Linux
+(test262 at `e4a5a93b`, 2026-12-15):
+
+| Folders | Pass | Of | Share | What fails |
+| --- | --: | --: | --: | --- |
+| `test/built-ins`, `test/language`, `test/annexB` | 48,720 | 48,974 | 99.5% | All 254 need a second realm. |
+| `test/intl402` (with ICU 74) | 3,391 | 3,421 | 99.1% | 11 need a second realm, 14 need data that ICU 74 does not have, 5 are single tests. |
+| `test/staging` | 1,389 | 1,487 | 93.4% | 78 need a second realm, 12 need `caller` and `arguments` of a function. |
+
+The known limits of the JavaScript engine:
+
+- **No realms.** A context has one global object and one set of built-ins. `ShadowRealm` and a second global object
+  in one context are not there. A host that needs isolation makes a second `Context`; the two share no objects.
+- **No threads in a program.** A context has one thread. A host shares the bytes of a `SharedArrayBuffer` between
+  contexts and runs each context on a thread of its own.
+- **Sparse arrays are correct but slow.** An index or a `length` more than 2^24 past the end makes the array sparse.
+  A sparse array keeps its elements by name, never becomes dense again, and is an object to `Value::isArray`.
+- **`document.all`** (the `[[IsHTMLDDA]]` object of Annex B) works only in a context made with
+  `Context::Options::htmlDDA`. Such a context interprets everything.
+- **`caller` and `arguments` of a function** give `undefined`. The engine keeps no record of the caller.
+- **Tail calls** are made by the interpreter only.
+- **`Intl` needs the ICU library of the system.** Without it `Intl` is `undefined`.
+- **`eval` and `new Function`** are off by default. A host turns them on with `Context::Options::runtimeCode`.
+- **Modules need a host.** The engine compiles a module; the host finds the files and links them. The command-line
+  tool is such a host.
+
+The full list, with the smaller limits, is in [javascript.md](docs/languages/javascript.md#what-is-not-there-yet). The
+causes of the failing tests are in [vm-core.md](docs/vm-core.md#test262).
 
 ## ✨ Why it holds up
 
@@ -175,7 +206,7 @@ portable image that another process loads without lexing, parsing or checking. [
 <td valign="top">
 
 ### 🧪 Tested as if it had to last
-53 test suites in 21 engine configurations, AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer, test262,
+62 test suites in 21 engine configurations, AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer, test262,
 differential fuzzers that hold compiled code to the interpreter, and soak tests that watch the resident size. Known
 gaps are written down in [limitations.md](docs/limitations.md).
 
@@ -231,8 +262,9 @@ On Windows, build with clang-cl (`-DCMAKE_CXX_COMPILER=clang-cl`): MSVC's own co
 `__int128`. The code the JIT writes keeps the System V calling convention there, so it is the code of Linux x64. All
 six languages and both JITs run on Windows x64, and all tests pass there (2026-12-03). The C runtime of Windows knows
 no named time zone (`America/New_York`), so a host can give `Date` its local time zone with `script::setLocalZone`
-(`script/zone.hpp`): a function for the offset at a time and one for the zone's name. pechka gives the zone from the
-system's ICU.
+(`script/zone.hpp`): a function for the offset at a time and one for the zone's name. `script::icuZoneName` is such a
+name function: the zone's long name from the system's ICU ("Pacific Standard Time"). pechka uses it, and gives the
+offsets from the system's ICU on Windows.
 
 On macOS arm64, build with Apple clang; all tests pass there (2026-12-02). The JIT maps its code region two times, one
 view to write and one to run, which the hardened runtime refuses. It leaves the register x18 to the system.
@@ -274,6 +306,7 @@ least one language must stay on. The generated `script/config.hpp` tells the emb
 $ libscript program.cs                  # run a file; the extension picks the language (.cs .ts .js .py .lua .c .cpp)
 $ libscript rules.ts --strict           # TypeScript with strictNullChecks and noImplicitAny
 $ libscript --lang js -e '6 * 7'        # run a snippet
+$ libscript main.mjs                    # an ES module (--module for another extension); it imports from the file system
 $ libscript --lang py                   # a REPL for js, ts, py or lua
 $ libscript --check program.cs          # compile only, report diagnostics
 $ libscript -c program.sxa program.cs   # compile C#, C or C++ to an assembly image; -r runs one

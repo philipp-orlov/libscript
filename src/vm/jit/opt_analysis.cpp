@@ -56,6 +56,7 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     switch (in.opcode()) {
     case Op::Nop: case Op::Jmp: case Op::ThrowError:
     case Op::DeclGlobal:  // (a program's `var` and function names made on the global object: no register)
+    case Op::CheckGlobal: case Op::DeclLexical:
         break;
     case Op::Mov:
         rd(in.b); wr(in.a);
@@ -79,7 +80,7 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     case Op::Append:
         rd(in.a); rd(in.b); wr(in.a);
         break;
-    case Op::PutGlobal: case Op::DefGlobal:
+    case Op::PutGlobal: case Op::DefGlobal: case Op::InitLexical:
         rd(in.b);
         break;
     case Op::NewBox: case Op::CopyBox:
@@ -103,7 +104,7 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     case Op::AddI: case Op::SubI: case Op::MulI: case Op::ModI: case Op::BitAndI: case Op::BitOrI: case Op::BitXorI:
     case Op::ShlI: case Op::ShrI: case Op::UShrI: case Op::Neg: case Op::ToNumber: case Op::ToNumeric: case Op::ToString:
     case Op::Not: case Op::BitNot: case Op::TypeOf: case Op::Inc: case Op::Dec: case Op::GetProp: case Op::DelProp:
-    case Op::ToKey: case Op::ToConcat:
+    case Op::ToKey: case Op::ToConcat: case Op::ToObject: case Op::WithHas: case Op::WithStill:
         rd(in.b); wr(in.a);
         break;
     case Op::KeysOf:

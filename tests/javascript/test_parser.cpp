@@ -104,3 +104,18 @@ TEST(hashbangLine)
     js::Context ctx;
     CHECK_EQ(ctx.eval("#!/usr/bin/env node\r\n40 + 2").toDouble(), 42.0);
 }
+
+TEST(charactersBeyondAsciiInNames)
+{
+    js::Context ctx;
+    // A no-break space, an em quad and an ideographic space separate tokens.
+    CHECK_EQ(ctx.eval("var\xc2\xa0x = 1; x").toDouble(), 1.0);
+    CHECK_EQ(ctx.eval("var\xe2\x80\x81y\xe3\x80\x80= 2; y").toDouble(), 2.0);
+    // Letters, and ZWJ after the first character, are part of a name.
+    CHECK_EQ(ctx.eval("var \xc3\xa4\xe2\x80\x8d" "b = 3; \\u00e4\xe2\x80\x8d" "b").toDouble(), 3.0);
+    rejects("a\xc3\x97" "b");                   // U+00D7 MULTIPLICATION SIGN
+    rejects("var a\xf0\x9f\x98\x80 = 1");       // an emoji
+    rejects("class A { #\xe2\x80\x8dx; }");     // ZWJ at the start of a private name
+    rejects("var \\u00d7");
+    rejects("3\xc3\xa4");
+}

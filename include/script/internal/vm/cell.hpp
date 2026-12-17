@@ -56,13 +56,22 @@ enum class ObjClass : std::uint8_t
     /// An `Arguments` object whose `length` was written or that was given an index at or past it (`slowArguments`):
     /// a `JSArray` cell with no elements, every index and `length` an ordinary property kept by name.
     SlowArguments,
+    /// An array with an index or a `length` too far past its elements for them to be kept in a row (`makeSparse`): a
+    /// `JSArray` cell with no elements, every index and `length` an ordinary property kept by name. It stays one. Code
+    /// that asks for an `Array` does not get it, and takes the steps the language has for any object.
+    SparseArray,
     /// An `Array` by what `JSObject::cls` says, whose elements are stored for what they are (`JSArray`): int32s (or
     /// holes) only, and doubles (or holes) only, unboxed. Only the header's byte tells them from an `Array`: `Array` with
     /// a bit above `kClassMask`.
     IntArray = 0x41,
     NumArray = 0x81,
+    /// A `TypedArray` by what `JSObject::cls` says, on an immutable ArrayBuffer: no store changes its elements. Only the
+    /// header's byte tells it from a `TypedArray`, so compiled code, which compares that byte, leaves its stores (and its
+    /// reads) to the runtime. Below `IntArray`: what is at or above that is an array of int32s or of doubles.
+    FixedTypedArray = 0x20 | TypedArray,
 };
-inline constexpr std::uint8_t kClassMask = 0x3F;
+inline constexpr std::uint8_t kClassMask = 0x1F;
+static_assert(std::uint8_t(ObjClass::SparseArray) <= kClassMask, "");
 
 namespace cellflags {
 inline constexpr std::uint8_t kImmortal = 1;      ///< never freed: the count starts at 0x40000000

@@ -13,6 +13,7 @@
 #include <deque>
 
 #include "base/utf16.hpp"
+#include "script/config.hpp"
 #include "script/internal/ecmascript/unicode.hpp"
 
 namespace script {
@@ -885,6 +886,18 @@ private:
         ++p_;
         if (name.empty() || (sawEquals && value.empty()))
             bad("invalid property name");
+        if (sets_ && !sawEquals) {
+            // The properties of strings.
+            Ranges single;
+            std::vector<std::u32string> strings;
+            if (unicode::lookupStringProperty(name, single, strings)) {
+                if (negated)
+                    bad("a property of strings cannot be negated");
+                out.insert(out.end(), single.begin(), single.end());
+                escapeStrings_.insert(escapeStrings_.end(), strings.begin(), strings.end());
+                return;
+            }
+        }
         Ranges found;
         if (!unicode::lookupProperty(name, value, found))
             bad("invalid property name");
@@ -930,6 +943,12 @@ private:
         }
         Ranges set;
         if (classEscape(set)) {
+            if (!escapeStrings_.empty()) {
+                ClassValue value;
+                value.set = std::move(set);
+                value.strings.swap(escapeStrings_);
+                return classNode(foldedValue(std::move(value)));
+            }
             Node* n = node(Kind::Set);
             n->set = std::move(set);
             finishSet(*n);
@@ -1021,36 +1040,54 @@ private:
 
     // ---- classes of `v`, which are expressions
 
-    Node* setClass()
+    Node* setClass() { return classNode(setClassBody()); }
+
+    Node* classNode(ClassValue value)
     {
-        const ClassValue value = setClassBody();
-        Node* n;
         if (value.strings.empty()) {
-            n = node(Kind::Set);
-            n->set = value.set;
+            Node* n = node(Kind::Set);
+            n->set = std::move(value.set);
             return n;
         }
-        // The longest string that matches is the one taken, and nothing at all only if nothing else does.
-        std::vector<std::u32string> strings = value.strings;
-        std::stable_sort(strings.begin(), strings.end(), [](const std::u32string& a, const std::u32string& b) { return a.size() > b.size(); });
-        n = node(Kind::Alt);
-        bool setDone = value.set.empty();
-        const auto addSet = [&]() {
-            Node* members = node(Kind::Set);
-            members->set = value.set;
-            n->kids.push_back(members);
-            setDone = true;
-        };
-        for (const std::u32string& text : strings) {
-            if (!setDone && text.size() < 1)
-                addSet();
+        std::sort(value.strings.begin(), value.strings.end());
+        value.strings.erase(std::unique(value.strings.begin(), value.strings.end()), value.strings.end());
+        return stringTree(value.strings, 0, value.strings.size(), 0, &value.set);
+    }
+    /// The alternatives for strings[lo, hi), which are in order and the same up to `depth`. Strings with the same start
+    /// are under one node, and a longer string comes before its start: the longest string that matches is the one
+    /// taken. The single characters of `set` come after all longer strings, and nothing at all comes last.
+    Node* stringTree(const std::vector<std::u32string>& strings, std::size_t lo, std::size_t hi, std::size_t depth, const Ranges* set)
+    {
+        Node* n = node(Kind::Alt);
+        bool endsHere = false;
+        while (lo < hi) {
+            if (strings[lo].size() == depth) {
+                endsHere = true;
+                ++lo;
+                continue;
+            }
+            const char32_t c = strings[lo][depth];
+            std::size_t end = lo + 1;
+            while (end < hi && strings[end][depth] == c)
+                ++end;
             Node* seq = node(Kind::Seq);
-            for (char32_t c : text)
-                seq->kids.push_back(charNode(c));
+            seq->kids.push_back(charNode(c));
+            if (end - lo == 1) {
+                for (std::size_t i = depth + 1; i < strings[lo].size(); ++i)
+                    seq->kids.push_back(charNode(strings[lo][i]));
+            } else {
+                seq->kids.push_back(stringTree(strings, lo, end, depth + 1, nullptr));
+            }
             n->kids.push_back(seq);
+            lo = end;
         }
-        if (!setDone)
-            addSet();
+        if (set && !set->empty()) {
+            Node* members = node(Kind::Set);
+            members->set = *set;
+            n->kids.push_back(members);
+        }
+        if (endsHere)
+            n->kids.push_back(node(Kind::Seq));
         return n;
     }
 
@@ -1153,6 +1190,7 @@ private:
             Ranges set;
             if (classEscape(set)) {
                 out.set = std::move(set);
+                out.strings.swap(escapeStrings_);
                 return foldedValue(std::move(out));
             }
             p_ = save;
@@ -1242,6 +1280,7 @@ private:
     bool unicode_;
     bool sets_;
     bool hasNames_ = false;
+    std::vector<std::u32string> escapeStrings_;  ///< of the property of strings that classEscape() read last
     int depth_ = 0;
     std::uint32_t totalGroups_ = 0;
     std::uint32_t nextGroup_ = 0;
@@ -1832,7 +1871,11 @@ struct Run
                     return false;
             }
         }
-        pos = back ? from : from + size;
+        // In Unicode mode a surrogate pair is one character: no match ends between its halves.
+        const std::int32_t edge = back ? from : from + size;
+        if (foldMode && size && edge > 0 && edge < length && isHigh(s[edge - 1]) && isLow(s[edge]))
+            return false;
+        pos = edge;
         return true;
     }
 

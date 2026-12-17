@@ -134,6 +134,9 @@ struct ModuleInfo
     {
         std::string specifier;
         std::string type;  ///< `with { type: "json" }`, or empty
+        /// "defer" for `import defer * as ns from` and "source" for `import source x from`, else empty. The import of
+        /// such a request has the name "*": the host gives the deferred namespace, or the source of the module.
+        std::string phase;
     };
     struct Import
     {
@@ -157,6 +160,12 @@ struct ModuleInfo
     /// of a sloppy function that takes the host's `scriptParams` and then `module`: a CommonJS wrapper.
     bool isModule = false;
     bool isAsync = false;  ///< the function is async: the top level awaits
+    /// Set by the host before the call, for a host that links a module before it runs it, as the language does. The
+    /// function of a module (`isModule`) is then a generator function, an async one when `isAsync`. A call of it makes the
+    /// module's function declarations, calls `module.export` and runs nothing else: a module that imports this one in a
+    /// cycle can call its functions before this one has run. The first `next()` of the generator runs the module, to
+    /// its end or, when `isAsync`, to its first `await` (the promise `next()` gave is settled at its end).
+    bool twoStep = false;
 };
 
 // ------------------------------------------------------------------ jit ---
@@ -237,6 +246,21 @@ public:
         /// `eval` and `new Function` compile and run strings a program makes. Off, the engine runs only the source its
         /// host hands it, and both are a TypeError.
         bool runtimeCode = false;
+        /// JavaScript: a script may declare a `let`, `const` or `class` name that a script run before it declared. The new
+        /// binding takes the place of the old one, so that a host can run one script many times in one context. Off, the
+        /// second declaration is a SyntaxError, as the language has it.
+        bool redeclare = true;
+        /// JavaScript: `Atomics.wait` may block the thread that runs the context (the [[CanBlock]] of its agent). Off, it
+        /// is a TypeError.
+        bool canBlock = true;
+        /// JavaScript: `newHtmlDDA` can make the object with the [[IsHTMLDDA]] slot (the `document.all` of a browser). A
+        /// context with this on interprets everything: native code does not know that object.
+        bool htmlDDA = false;
+        /// JavaScript: an error has a `stack` property of its own, a data property that is writable and not enumerable,
+        /// as in JavaScriptCore and V8, and `Error.prototype` has no `stack`. Off, `stack` is an accessor of
+        /// `Error.prototype`, as the proposal has it, whose setter takes strings only: an error has no `stack` of its
+        /// own until one is assigned.
+        bool ownErrorStack = false;
         /// How memory is managed. `Counted`: every reference holds a count, and a value is freed the moment its last
         /// reference goes; for tight memory and real-time hosts. `Deferred`: references from script frames hold none
         /// (scans of the frames find them), which makes compiled code faster; a value is freed at the next scan. Fixed for
@@ -337,6 +361,11 @@ public:
     /// at its first call, and the functions never called cost no time and no memory.
     Assembly loadImage(const void* data, std::size_t bytes, std::string_view source, std::string_view name,
                        bool bytesStay = false);
+    /// The image of one of the engine's own JavaScript texts, compiled now: `"intl"` (the text behind `Intl` and the
+    /// locale methods) or `"temporal"` (`Temporal`). A host makes it when it is built and gives it to
+    /// `script::setBuiltinImage` when it starts: the first use of `Intl` then does not parse and compile the text.
+    /// Empty when this build has no such text. An image is for the build of the library that wrote it.
+    std::vector<std::uint8_t> builtinImage(std::string_view name);
     /// Compile without throwing on diagnostics. An empty result means the
     /// program is good and `out`, if given, holds the assembly. A syntax
     /// error still throws, because there is no program to report on.
@@ -462,6 +491,19 @@ public:
     /// the buffer is collected or detached (`transfer`). The bytes count toward `memoryLimit`. If this throws, the
     /// bytes stay the caller's.
     Value newArrayBuffer(void* data, std::size_t size, ReleaseBytes release, void* owner = nullptr);
+    /// A `SharedArrayBuffer` on memory that a SharedArrayBuffer of another context has (`Value::shareBytes`): the two
+    /// buffers are one block of bytes. Each context runs on a thread of its own; `Atomics.wait` in one blocks its thread
+    /// until `Atomics.notify` in another wakes it.
+    Value newSharedArrayBuffer(const std::shared_ptr<void>& memory);
+    /// An object with the [[IsHTMLDDA]] slot of the language's Annex B: `typeof` calls it `undefined`, it is false as a
+    /// boolean, and `== null` is true of it. Called with no argument or with `""` it returns null. Needs
+    /// `Options::htmlDDA`.
+    Value newHtmlDDA();
+    /// `Atomics.waitAsync`: settle the promises of the waits of this context that `Atomics.notify` woke (in any context,
+    /// on any thread) or that ran out of time; their reactions run in `runJobs`. With none ready, wait up to `waitMs`
+    /// milliseconds for the first. Returns the milliseconds until the next wait that is left runs out of time: infinity
+    /// when none of them has a timeout, a negative number when no wait is left. An event loop calls it between its turns.
+    double settleAsyncWaits(double waitMs = 0);
     /// A deep copy of the object `value` into `copy`, when it is plain data all the way down: plain objects (the usual
     /// prototype, enumerable data properties with names that are no index and no symbol), arrays as they are made (no
     /// hole, no property besides the elements), strings, numbers, booleans, null, undefined and BigInts. An object
@@ -589,5 +631,10 @@ private:
 
 /// Library version, e.g. "0.1.0".
 const char* version() noexcept;
+
+/// Give every context of the process the image `Context::builtinImage(name)` made, from now on. The bytes stay as
+/// they are for the rest of the process (static data). An image of another build of the library is not used: the
+/// engine compiles its text then, as it does with no image.
+void setBuiltinImage(std::string_view name, const void* data, std::size_t bytes);
 
 }  // namespace script

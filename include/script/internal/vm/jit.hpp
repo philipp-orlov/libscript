@@ -276,6 +276,13 @@ int jitInitProp(VM& vm, std::uint32_t index);
 int jitDefPrivMethod(VM& vm, std::uint32_t index);
 int jitNewObject(VM& vm, std::uint32_t index);
 int jitNewArray(VM& vm, std::uint32_t index);
+/// Whether the `NewArray` at `i` starts a literal of number constants only, more than an array holds in its cell: after
+/// it, for each element, a `LoadInt` or a `LoadK` of a number and the `ArrayPush` of that register. Compiled code
+/// makes such an array with its elements in one call (`jitNewArrayFilled`) and has no code for the `ArrayPush`es.
+bool numberLiteralAt(const CodeBlock& code, std::uint32_t i) noexcept;
+/// Whether the `ArrayPush` at `i` is one of such a literal.
+bool numberLiteralPush(const CodeBlock& code, std::uint32_t i) noexcept;
+int jitNewArrayFilled(VM& vm, std::uint32_t index);
 int jitArrayPush(VM& vm, std::uint32_t index);
 int jitBinary(VM& vm, std::uint32_t index);
 int jitBinaryImm(VM& vm, std::uint32_t index);

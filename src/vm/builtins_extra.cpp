@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // What ECMAScript has beyond the first set of built-ins: the URI functions and escape/unescape, the HTML methods of
-// String, String.raw and the well-formedness checks, Object.groupBy and Map.groupBy, getOrInsert of the weak map, and the
+// String, String.raw and the well-formedness checks, Object.groupBy and Map.groupBy, and the
 // error classes AggregateError and InternalError.
 
 #include <cmath>
@@ -468,51 +468,6 @@ NATIVE(groupBy)
     return out.take();
 }
 
-/// `self[name](...args)`, owned.
-JSValue callMethod(VM& vm, JSValue self, const char* name, const JSValue* args, std::uint32_t argc)
-{
-    JSValue fn = named(vm, self, name);
-    if (fn.isException())
-        return fn;
-    Handle keep = Handle::adopt(fn);
-    if (!isFunction(fn))
-        return typeError(vm, std::string(name) + " is not a function");
-    return vm.call(fn, self, args, argc);
-}
-
-/// getOrInsert (data 0) and getOrInsertComputed (1) of Map and WeakMap.
-NATIVE(getOrInsert)
-{
-    UNUSED();
-    const bool computed = data != nullptr;
-    const JSValue key = arg(args, argc, 0), second = arg(args, argc, 1);
-    if (computed && !isFunction(second))
-        return typeError(vm, describe(vm, second) + " is not a function");
-    JSValue has = callMethod(vm, self, "has", &key, 1);
-    if (has.isException())
-        return has;
-    const bool found = toBoolean(has);
-    release(has);
-    if (found)
-        return callMethod(vm, self, "get", &key, 1);
-    JSValue v = second;
-    Handle made;
-    if (computed) {
-        JSValue r = vm.call(second, JSValue::undefined(), &key, 1);
-        if (r.isException())
-            return r;
-        made = Handle::adopt(r);
-        v = r;
-    }
-    const JSValue pair[2] = {key, v};
-    JSValue set = callMethod(vm, self, "set", pair, 2);
-    if (set.isException())
-        return set;
-    release(set);
-    retain(v);
-    return v;
-}
-
 NATIVE(mathF16round)
 {
     UNUSED();
@@ -548,9 +503,7 @@ NATIVE(functionKindCtor)
         body = String(asString(b)->text());
         release(b);
     }
-    const String head = fromUtf8(heads[reinterpret_cast<std::intptr_t>(data)]);
-    const String text = u"(" + head + u" anonymous(" + params + u"\n) {\n" + body + u"\n})";
-    return vm.evalSource(toUtf8(text), "<function>");
+    return functionFromParts(vm, self, fromUtf8(heads[reinterpret_cast<std::intptr_t>(data)]), params, body);
 }
 
 NATIVE(returnThis)
@@ -561,6 +514,23 @@ NATIVE(returnThis)
 }
 
 }  // namespace
+
+JSValue functionFromParts(VM& vm, JSValue self, const String& head, const String& params, const String& body)
+{
+    const String start = u"(" + head + u" anonymous(" + params + u"\n) {\n";
+    Handle made = Handle::adopt(
+        vm.functionFromSource(toUtf8(start + body + u"\n})"), params.empty() ? std::string() : toUtf8(start + u"})")));
+    if (made.get().isException() || isObject(self) || vm.newTarget.isUndefined())
+        return made.take();
+    Handle proto = Handle::adopt(getProperty(vm, vm.newTarget, vm.atoms.prototype));
+    if (proto.get().isException())
+        return JSValue::exception();
+    if (isObject(proto.get()))
+        asObject(made.get())->setProto(vm, asObject(proto.get()));
+    else if (!functionRealm(vm, vm.newTarget))
+        return JSValue::exception();
+    return made.take();
+}
 
 JSValue speciesConstructor(VM& vm, JSValue object, JSValue fallback)
 {
@@ -585,14 +555,145 @@ JSValue speciesConstructor(VM& vm, JSValue object, JSValue fallback)
     return vm.throwError(ErrorCode::TypeError, "object.constructor[Symbol.species] is not a constructor");
 }
 
+namespace {
+
+/// `Error.isError(value)`: whether the value is an error object, of this constructor or any other.
+NATIVE(errorIsError)
+{
+    UNUSED();
+    const JSValue v = arg(args, argc, 0);
+    return JSValue::boolean(isObject(v) && asObject(v)->cls() == ObjClass::Error);
+}
+
+/// The sum of doubles to the last bit, whatever their order: the running sum is kept as parts that do not overlap
+/// (Shewchuk), and a sum past the largest double as a count of 2^1024 beside them.
+struct ExactSum
+{
+    Vec<double> parts;
+    double overflow = 0;
+
+    static void twoSum(double x, double y, double* hi, double* lo)
+    {
+        *hi = x + y;
+        *lo = y - (*hi - x);
+    }
+    void add(double x)
+    {
+        std::size_t used = 0;
+        for (double y : parts) {
+            if (std::fabs(x) < std::fabs(y))
+                std::swap(x, y);
+            double hi, lo;
+            twoSum(x, y, &hi, &lo);
+            if (std::isinf(hi)) {
+                const double sign = hi > 0 ? 1 : -1;
+                overflow += sign;
+                x = (x - sign * 0x1p1023) - sign * 0x1p1023;
+                if (std::fabs(x) < std::fabs(y))
+                    std::swap(x, y);
+                twoSum(x, y, &hi, &lo);
+            }
+            if (lo != 0)
+                parts[used++] = lo;
+            x = hi;
+        }
+        parts.resize(used);
+        if (x != 0)
+            parts.push_back(x);
+    }
+    double result()
+    {
+        constexpr double kMax = 1.79769313486231570815e+308, kMaxUlp = 1.99584030953471981166e+292;
+        std::ptrdiff_t n = std::ptrdiff_t(parts.size()) - 1;
+        double hi = 0, lo = 0;
+        if (overflow != 0) {
+            const double next = n >= 0 ? parts[std::size_t(n)] : 0;
+            --n;
+            if (std::fabs(overflow) > 1 || (overflow > 0 && next > 0) || (overflow < 0 && next < 0))
+                return overflow > 0 ? HUGE_VAL : -HUGE_VAL;
+            // Half of the sum, which fits: 2^1023 with half the largest part.
+            twoSum(overflow * 0x1p1023, next / 2, &hi, &lo);
+            lo *= 2;
+            if (std::isinf(2 * hi)) {
+                // The one finite answer here is the largest double, when the parts below pull an exact tie back to it.
+                if (hi > 0)
+                    return hi == 0x1p1023 && lo == -(kMaxUlp / 2) && n >= 0 && parts[std::size_t(n)] < 0 ? kMax : HUGE_VAL;
+                return hi == -0x1p1023 && lo == kMaxUlp / 2 && n >= 0 && parts[std::size_t(n)] > 0 ? -kMax : -HUGE_VAL;
+            }
+            if (lo != 0) {
+                parts[std::size_t(++n)] = lo;
+                lo = 0;
+            }
+            hi *= 2;
+        }
+        while (n >= 0) {
+            const double x = hi, y = parts[std::size_t(n--)];
+            twoSum(x, y, &hi, &lo);
+            if (lo != 0)
+                break;
+        }
+        // A round-off of exactly half a unit in the last place: the part below says which way.
+        if (n >= 0 && ((lo < 0 && parts[std::size_t(n)] < 0) || (lo > 0 && parts[std::size_t(n)] > 0))) {
+            const double y = lo * 2, x = hi + y;
+            if (y == x - hi)
+                hi = x;
+        }
+        return hi;
+    }
+};
+
+/// `Math.sumPrecise(iterable)`: the sum of its numbers as if added without rounding, rounded once.
+NATIVE(mathSumPrecise)
+{
+    UNUSED();
+    const JSValue items = arg(args, argc, 0);
+    if (items.isNullish())
+        return typeError(vm, "Math.sumPrecise requires an iterable");
+    ExactSum sum;
+    bool allMinusZero = true, nan = false, plusInf = false, minusInf = false;
+    const bool ok = forEachIterated(vm, items, [&](JSValue v) {
+        if (!v.isNumber()) {
+            typeError(vm, "Math.sumPrecise: " + describe(vm, v) + " is not a number");
+            return Step::Fail;
+        }
+        const double d = v.asNumber();
+        if (d != d)
+            nan = true;
+        else if (std::isinf(d))
+            (d > 0 ? plusInf : minusInf) = true;
+        else if (!(d == 0 && std::signbit(d))) {
+            allMinusZero = false;
+            if (d != 0)
+                sum.add(d);
+        }
+        return Step::Continue;
+    });
+    if (!ok)
+        return JSValue::exception();
+    if (nan || (plusInf && minusInf))
+        return JSValue::boxNumber(std::numeric_limits<double>::quiet_NaN());
+    if (plusInf || minusInf)
+        return JSValue::boxNumber(plusInf ? HUGE_VAL : -HUGE_VAL);
+    return JSValue::boxNumber(allMinusZero ? -0.0 : sum.result());
+}
+
+}  // namespace
+
 void installExtras(VM& vm)
 {
     {
         Key k = vm.internKey(std::string_view("Math"));
         JSValue* slot = vm.global->findOwn(vm, k);
         detail::decRef(k);
-        if (slot && isObject(*slot))
+        if (slot && isObject(*slot)) {
             method(vm, asObject(*slot), "f16round", mathF16round, 1);
+            method(vm, asObject(*slot), "sumPrecise", mathSumPrecise, 1);
+        }
+        k = vm.internKey(std::string_view("Error"));
+        slot = vm.global->findOwn(vm, k);
+        detail::decRef(k);
+        if (slot && isObject(*slot))
+            method(vm, asObject(*slot), "isError", errorIsError, 1);
     }
     // GeneratorFunction, AsyncFunction and AsyncGeneratorFunction: not globals, but what such functions inherit from.
     {
@@ -615,7 +716,7 @@ void installExtras(VM& vm)
             Key name = vm.internKey(std::string_view(kind.name));
             JSFunction* ctor = vm.newNativeFunction(vm.protos.function, functionKindCtor, reinterpret_cast<void*>(kind.code), name, 1);
             detail::decRef(name);
-            ctor->flags |= JSFunction::kConstructor;
+            ctor->flags |= JSFunction::kConstructor | JSFunction::kLateThis;
             ctor->materialize(vm);
             if (functionCtor && isObject(*functionCtor))
                 ctor->setProto(vm, asObject(*functionCtor));
@@ -673,12 +774,6 @@ void installExtras(VM& vm)
                     detail::decRef(tk);
                 }
         detail::decRef(logKey);
-    }
-    for (JSObject* proto : {vm.protos.weakMap, vm.protos.map}) {
-        if (!proto)
-            continue;
-        method(vm, proto, "getOrInsert", getOrInsert, 2);
-        method(vm, proto, "getOrInsertComputed", getOrInsert, 2, reinterpret_cast<void*>(1));
     }
     JSObject* sp = vm.protos.string;
     for (std::size_t i = 0; i < sizeof(kHtml) / sizeof(kHtml[0]); ++i)

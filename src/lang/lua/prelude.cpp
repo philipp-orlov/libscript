@@ -1542,7 +1542,7 @@ const char* const kPrelude = R"LUA(
         var n = 0;
         for (var k = from - 1; k < to; k++) {
             var c = s.charCodeAt(k);
-            if (c >= 0xD800 && c <= 0xDBFF) k++;
+            if (c >= 55296 && c <= 56319) k++;  // a high surrogate
             n++;
         }
         return n;

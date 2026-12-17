@@ -599,6 +599,17 @@ int objSet(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver)
             return 1;
         return vm.exception.isUndefined() ? 0 : -1;
     }
+    if (o->cls() == ObjClass::TypedArray) {
+        // A numeric name of a typed array with another receiver: refused on an immutable buffer, nothing for an index it
+        // does not have, and else the receiver gets the property.
+        double n;
+        if (canonicalNumericIndex(key, &n)) {
+            if (immutableView(o))
+                return 0;
+            if (!validTypedIndex(static_cast<JSTypedArray*>(o), n))
+                return 1;
+        }
+    }
     return ordinarySetWithReceiver(vm, o, key, value, receiver);
 }
 
@@ -616,6 +627,8 @@ int objGetPrototypeOf(VM& vm, JSObject* o, Handle* out)
     if (proxyOf(o))
         return proxyGetPrototypeOf(vm, o, out);
     JSObject* p = o->proto(vm);
+    if (p && p == vm.protos.arguments)
+        p = p->proto(vm);  // (the engine's own, between an arguments object and `Object.prototype`)
     *out = p ? Handle::retained(toJSValue(p)) : Handle::adopt(JSValue::null());
     return 1;
 }
@@ -625,6 +638,7 @@ int objSetPrototypeOf(VM& vm, JSObject* o, JSValue proto)
     if (proxyOf(o))
         return proxySetPrototypeOf(vm, o, proto);
     JSObject* next = isObject(proto) ? asObject(proto) : nullptr;
+    ownArgumentsProps(vm, o);
     if (o->proto(vm) == next)
         return 1;
     if (o->h.flags & cellflags::kNotExtensible)
@@ -650,7 +664,7 @@ int isArrayValue(VM& vm, JSValue v)
             return fail(vm, "Cannot perform 'IsArray' on a proxy that has been revoked"), -1;
         v = ps->target;
     }
-    return isArray(v) ? 1 : 0;
+    return isArrayExotic(v) ? 1 : 0;
 }
 
 std::string prototypeRefusal(VM& vm, JSObject* o)
@@ -676,8 +690,12 @@ int objPreventExtensions(VM& vm, JSObject* o)
     if (proxyOf(o))
         return proxyPreventExtensions(vm, o);
     if (o->cls() == ObjClass::TypedArray) {
-        // A typed array whose length can change with its buffer cannot be made non-extensible.
-        if (static_cast<JSTypedArray*>(o)->tracking)
+        // A typed array whose length can change with its buffer cannot be made non-extensible: one that follows the
+        // buffer's size, or one on a resizable buffer that is not shared (it can shrink under the array).
+        auto* t = static_cast<JSTypedArray*>(o);
+        const Rare* r = isObject(t->buffer) ? asObject(t->buffer)->rare() : nullptr;
+        const auto* b = r ? static_cast<const BufferState*>(r->ext) : nullptr;
+        if (t->tracking || (b && b->resizable && !b->shared))
             return 0;
     }
     if (hasElems(o))
@@ -833,6 +851,23 @@ int testIntegrity(VM& vm, JSObject* o, bool frozen)
 }  // namespace bi
 
 using namespace bi;
+
+bool functionRealm(VM& vm, JSValue fn)
+{
+    while (isObject(fn)) {
+        JSObject* o = asObject(fn);
+        if (ProxyState* ps = proxyOf(o)) {
+            if (!isObject(ps->handler))
+                return vm.throwError(ErrorCode::TypeError, "Cannot construct with a proxy that has been revoked as the new target"), false;
+            fn = ps->target;
+        } else if (Rare* r = o->rare(); r && isFunction(r->boundTarget)) {
+            fn = r->boundTarget;
+        } else {
+            break;
+        }
+    }
+    return true;
+}
 
 JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver)
 {

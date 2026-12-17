@@ -70,6 +70,10 @@ bool readStart(VM& vm, JSValue base, JSObject** start, Key key, JSValue* direct)
 
 }  // namespace
 
+namespace bi {
+int objSet(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver);
+}
+
 bool arrayIndexOf(Key key, std::uint32_t* index) noexcept
 {
     if (key->kind != detail::CellKind::String)
@@ -140,10 +144,12 @@ bool validTypedIndex(const JSTypedArray* t, double n) noexcept
     return n == std::trunc(n) && !(n == 0 && std::signbit(n)) && n >= 0 && n < double(t->length);
 }
 
-bool readAbsentIndex(VM& vm, JSObject* start, std::uint32_t index, JSValue* out)
+bool readAbsentIndex(VM& vm, JSObject* start, std::uint32_t index, JSValue* out, bool* found)
 {
     if (index == 0xFFFFFFFFu)
         return false;
+    if (found)
+        *found = true;
     // A name that is in the table may be some object's own property: the ordinary read finds it.
     if (index < VM::kIndexKeys) {
         const Key* chunk = index < VM::kSmallIndexKeys ? vm.smallIndexKeys : vm.indexKeyChunks[index / VM::kSmallIndexKeys];
@@ -169,6 +175,8 @@ bool readAbsentIndex(VM& vm, JSObject* start, std::uint32_t index, JSValue* out)
         if (o->cls() == ObjClass::TypedArray) {
             auto* t = static_cast<JSTypedArray*>(o);
             *out = validTypedIndex(t, double(index)) ? typedGet(vm, t, index) : JSValue::undefined();
+            if (found)
+                *found = validTypedIndex(t, double(index));
             return true;
         }
         if (o->cls() == ObjClass::String) {
@@ -188,6 +196,8 @@ bool readAbsentIndex(VM& vm, JSObject* start, std::uint32_t index, JSValue* out)
         }
     }
     *out = JSValue::undefined();
+    if (found)
+        *found = false;
     return true;
 }
 
@@ -267,7 +277,8 @@ std::string evaluatingMessage(VM& vm, JSValue base, Key key)
         return {};
     const std::size_t at = std::size_t(f.pc - f.code->code.data());
     const std::size_t start = sourceOffsetAt(f.code, at ? at - 1 : 0);
-    if (start == std::string::npos || !key)
+    // (a symbol is a key too: its read is worded by `nullishReadMessage`)
+    if (start == std::string::npos || !key || isVmCell(key) || key->kind != detail::CellKind::String)
         return {};
     const std::string name = toUtf8(static_cast<StringCell*>(key)->text());
     const std::string_view s = *f.code->source;
@@ -363,7 +374,9 @@ bool refuse(VM& vm, bool strict, const char* message)
     return false;
 }
 
-bool setArrayLength(VM& vm, JSArray* a, JSValue value, bool strict)
+}  // namespace
+
+bool arrayLengthOf(VM& vm, JSValue value, std::uint32_t* out)
 {
     // ArraySetLength reads the value twice, as a Uint32 and as a Number, and a difference is a RangeError.
     double asNumber = 0;
@@ -373,20 +386,48 @@ bool setArrayLength(VM& vm, JSArray* a, JSValue value, bool strict)
         double first = 0;
         if (!toNumber(vm, value, &first) || !toNumber(vm, value, &asNumber))
             return false;
-        value = JSValue::boxNumber(asNumber);
     }
     if (!(asNumber >= 0) || asNumber != double(std::uint32_t(asNumber))) {
         vm.throwError(ErrorCode::RangeError, "Invalid array length");
         return false;
     }
-    const std::uint32_t wanted = std::uint32_t(value.asNumber());
-    if (a->h.flags & cellflags::kFrozen) {
-        if (wanted == a->length)
-            return true;
+    *out = std::uint32_t(asNumber);
+    return true;
+}
+
+namespace {
+
+bool setArrayLength(VM& vm, JSArray* a, JSValue value, bool strict)
+{
+    std::uint32_t wanted;
+    if (!arrayLengthOf(vm, value, &wanted))
+        return false;
+    if (a->h.flags & cellflags::kFrozen)
         return refuse(vm, strict, "Cannot assign to read only property 'length' of a frozen array");
-    }
     if (wanted > a->length && (wanted - a->length) > (1u << 26)) {
-        throw Error(ErrorCode::OutOfMemory, "arrays are dense; this length is too large");
+        makeSparse(vm, a);
+        return setSparseLength(vm, a, wanted, strict);
+    }
+    if (wanted < a->length && a->cls() == ObjClass::Array && a->propertyCount(vm) > 0) {
+        // Elements with attributes of their own are properties by name: the ones past the new end go, down to the
+        // last that is not configurable, which stays and is where the array then ends.
+        Vec<std::pair<std::uint32_t, Key>> past;
+        std::uint32_t end = wanted;
+        a->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue) {
+            std::uint32_t index;
+            if (!arrayIndexOf(k, &index) || index < wanted)
+                return;
+            past.push_back({index, k});
+            if (!(attrs & attr::kConfigurable) && index + 1 > end)
+                end = index + 1;
+        });
+        for (const auto& e : past)
+            if (e.first >= end)
+                a->deleteOwn(vm, e.second);
+        a->resize(vm, end);
+        if (end != wanted)
+            return refuse(vm, strict, "Cannot delete an element that is not configurable");
+        return true;
     }
     a->resize(vm, wanted);
     return true;
@@ -396,15 +437,16 @@ bool setArrayLength(VM& vm, JSArray* a, JSValue value, bool strict)
 
 namespace {
 
-/// Whether an element an array does not have yet could be met by something on its prototype chain: a proxy, a setter or a
-/// read-only property. The usual chain, Array.prototype then Object.prototype, is taken to have no such element.
+/// Whether an element an array does not have yet could be met by something on its prototype chain: a proxy, a typed
+/// array, a setter or a read-only property. The usual chain, Array.prototype then Object.prototype, is taken to have no
+/// such element.
 bool chainIntercepts(VM& vm, JSObject* receiver, Key key)
 {
     JSObject* p = receiver->proto(vm);
     if (p && p == vm.protos.array && vm.plainHoleStores())
         return false;
     for (; p; p = p->proto(vm)) {
-        if (proxyOf(p) || p->findOwn(vm, key))
+        if (proxyOf(p) || p->cls() == ObjClass::TypedArray || p->findOwn(vm, key))
             return true;
     }
     return false;
@@ -419,15 +461,39 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
         vm.throwError(ErrorCode::TypeError, "Cannot set properties of " + std::string(base.isNull() ? "null" : "undefined"));
         return false;
     }
-    if (!isObject(base))
+    if (!isObject(base)) {
+        // A setter or a proxy of the prototypes of the primitive takes the store; nothing else can.
+        JSObject* start = nullptr;
+        if (base.isNumber()) {
+            start = vm.protos.number;
+        } else if (base.isBool()) {
+            start = vm.protos.boolean;
+        } else if (isOldKind(base, detail::CellKind::String)) {
+            std::uint32_t index;
+            if (key != vm.atoms.length && !(arrayIndexOf(key, &index) && index < static_cast<StringCell*>(base.asCell())->length))
+                start = vm.protos.string;
+        } else if (isOldKind(base, detail::CellKind::Symbol)) {
+            start = vm.protos.symbol;
+        } else if (isOldKind(base, detail::CellKind::BigInt)) {
+            start = vm.protos.bigint;
+        }
+        if (start) {
+            const int done = bi::objSet(vm, start, key, value, base);
+            if (done != 0)
+                return done > 0;
+        }
         return refuse(vm, strict, "Cannot create property on a primitive value");
+    }
     JSObject* receiver = asObject(base);
     if (proxyOf(receiver))
         return proxySet(vm, receiver, key, value, base, strict);
     if (receiver->cls() == ObjClass::TypedArray) {
         double n;
-        if (canonicalNumericIndex(key, &n))
+        if (canonicalNumericIndex(key, &n)) {
+            if (immutableView(receiver)) [[unlikely]]
+                return refuse(vm, strict, "Cannot assign to an element of a typed array on an immutable ArrayBuffer");
             return typedSet(vm, static_cast<JSTypedArray*>(receiver), n, value);
+        }
     }
     if (receiver->cls() == ObjClass::String) {
         JSValue text = unwrapped(base, ObjClass::String);
@@ -437,14 +503,30 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
     }
     if (receiver->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(receiver), key)) [[unlikely]]
         slowArguments(vm, static_cast<JSArray*>(receiver));
+    if (argumentsKeyIsInherited(vm, receiver, key)) [[unlikely]]
+        ownArgumentsProps(vm, receiver);
+    if (receiver->cls() == ObjClass::SparseArray && key == vm.atoms.length) [[unlikely]] {
+        std::uint32_t wanted;
+        if (!arrayLengthOf(vm, value, &wanted))
+            return false;
+        std::uint8_t attrs = 0;
+        receiver->findOwn(vm, key, &attrs);
+        if (!(attrs & attr::kWritable))
+            return refuse(vm, strict, "Cannot assign to read only property 'length'");
+        return setSparseLength(vm, receiver, wanted, strict);
+    }
     if (hasElems(receiver)) {
         auto* a = static_cast<JSArray*>(receiver);
         std::uint32_t index;
         if (key == vm.atoms.length)
             return setArrayLength(vm, a, value, strict);
         if (arrayIndexOf(key, &index)) {
-            if (receiver->h.flags & cellflags::kFrozen)
-                return refuse(vm, strict, "Cannot assign to read only property of a frozen array");
+            if (receiver->h.flags & cellflags::kFrozen) {
+                if (elementsFrozen(receiver))
+                    return refuse(vm, strict, "Cannot assign to read only property of a frozen array");
+                if (index >= a->length)
+                    return refuse(vm, strict, "Cannot add an element: the array's 'length' is read only");
+            }
             // A hole may stand for an index property with attributes of its own, kept by name.
             const bool named = index < a->length && a->holeAt(index) && receiver->findOwn(vm, key);
             const bool absent = index >= a->length || a->holeAt(index);
@@ -461,6 +543,18 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
     for (JSObject* p = receiver; p; p = p->proto(vm)) {
         if (p != receiver && proxyOf(p))
             return proxySet(vm, p, key, value, base, strict);
+        if (p != receiver && p->cls() == ObjClass::TypedArray) {
+            // A typed array on the chain takes a numeric name: nothing is stored for an index it does not have, and an
+            // element it has is a writable property that the receiver gets one of its own for.
+            double n;
+            if (canonicalNumericIndex(key, &n)) {
+                if (immutableView(p)) [[unlikely]]
+                    return refuse(vm, strict, "Cannot assign to an element of a typed array on an immutable ArrayBuffer");
+                if (!validTypedIndex(static_cast<JSTypedArray*>(p), n))
+                    return true;
+                break;
+            }
+        }
         std::uint8_t attrs;
         JSValue* slot = p->findOwn(vm, key, &attrs);
         if (!slot)
@@ -489,6 +583,8 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
     }
     if (receiver->h.flags & cellflags::kNotExtensible)
         return refuse(vm, strict, "Cannot add property, object is not extensible");
+    if (receiver->cls() == ObjClass::SparseArray && !sparseGrows(vm, receiver, key)) [[unlikely]]
+        return refuse(vm, strict, "Cannot add an element: the array's 'length' is read only");
     retain(value);
     std::uint32_t at;
     if (hasElems(receiver) && arrayIndexOf(key, &at)) {
@@ -507,8 +603,13 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict)
         vm.throwError(ErrorCode::TypeError, "Cannot convert undefined or null to object");
         return false;
     }
-    if (!isObject(base))
+    if (!isObject(base)) {
+        // The `length` and the characters of a string cannot go, as those of a String object below.
+        std::uint32_t index;
+        if (isString(base) && (key == vm.atoms.length || (arrayIndexOf(key, &index) && index < asString(base)->length)))
+            return refuse(vm, strict, "Cannot delete property of a String");
         return true;
+    }
     JSObject* o = asObject(base);
     if (proxyOf(o))
         return proxyDelete(vm, o, key, strict) > 0;
@@ -517,8 +618,16 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict)
         if (canonicalNumericIndex(key, &n))
             return !validTypedIndex(static_cast<JSTypedArray*>(o), n) || refuse(vm, strict, "Cannot delete property of a typed array");
     }
+    if (o->cls() == ObjClass::String) {
+        JSValue text = unwrapped(base, ObjClass::String);
+        std::uint32_t index;
+        if (isString(text) && (key == vm.atoms.length || (arrayIndexOf(key, &index) && index < asString(text)->length)))
+            return refuse(vm, strict, "Cannot delete property of a String");
+    }
     if (o->cls() == ObjClass::Arguments && key == vm.atoms.length) [[unlikely]]
         slowArguments(vm, static_cast<JSArray*>(o));
+    if (argumentsKeyIsInherited(vm, o, key)) [[unlikely]]
+        ownArgumentsProps(vm, o);
     if (hasElems(o)) {
         auto* a = static_cast<JSArray*>(o);
         std::uint32_t index;
@@ -526,9 +635,8 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict)
             return refuse(vm, strict, "Cannot delete property 'length'");
         if (arrayIndexOf(key, &index)) {
             if (index < a->length && !a->holeAt(index)) {
-                if (o->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible))
-                    if (o->h.flags & cellflags::kFrozen)
-                        return refuse(vm, strict, "Cannot delete property of a frozen array");
+                if (elementsFrozen(o))
+                    return refuse(vm, strict, "Cannot delete property of a frozen array");
                 if (a->site && o->cls() == ObjClass::Arguments)
                     vm.unmapArgument(a, index);  // the parameter keeps the value
                 const JSValue old = a->get(index);
@@ -538,6 +646,12 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict)
                 return true;
             }
         }
+    }
+    if (std::uint32_t index; o->cls() == ObjClass::Arguments && static_cast<JSArray*>(o)->site && arrayIndexOf(key, &index)) {
+        // A mapped element with attributes of its own, kept by name: the parameter keeps the value when the delete works.
+        std::uint8_t attrs = 0;
+        if (o->findOwn(vm, key, &attrs) && (attrs & attr::kConfigurable))
+            vm.unmapArgument(static_cast<JSArray*>(o), index);
     }
     if (o->deleteOwn(vm, key))
         return true;
@@ -550,7 +664,7 @@ namespace {
 bool makeIndexHole(VM& vm, JSArray* a, std::uint32_t index, Key key)
 {
     if (index < a->length && !a->holeAt(index)) {
-        if (a->h.flags & cellflags::kFrozen)
+        if (elementsFrozen(a))
             return false;
         if (a->site && a->cls() == ObjClass::Arguments)
             vm.unmapArgument(a, index);  // an element with attributes of its own maps no parameter
@@ -564,10 +678,12 @@ bool makeIndexHole(VM& vm, JSArray* a, std::uint32_t index, Key key)
     if (index < a->length && a->findOwn(vm, key, &existing) && !(existing & attr::kConfigurable))
         return false;
     if (index >= a->length) {
-        if (a->h.flags & cellflags::kNotExtensible)
+        if (a->h.flags & (cellflags::kNotExtensible | cellflags::kFrozen))
             return false;
-        if (index - a->length > JSArray::kMaxDenseGap)
-            return false;
+        if (index - a->length > JSArray::kMaxDenseGap && a->cls() == ObjClass::Array) {
+            makeSparse(vm, a);  // (the property is one by name there, and moves `length` when it is made)
+            return true;
+        }
         a->resize(vm, index + 1);
     }
     return true;
@@ -575,10 +691,123 @@ bool makeIndexHole(VM& vm, JSArray* a, std::uint32_t index, Key key)
 
 }  // namespace
 
+void ownArgumentsProps(VM& vm, JSObject* o)
+{
+    JSObject* shared = vm.protos.arguments;
+    if (!shared || o->proto(vm) != shared)
+        return;
+    for (Key key : {vm.atoms.callee, vm.atoms.symIterator}) {
+        std::uint8_t attrs = 0;
+        JSValue* slot = shared->findOwn(vm, key, &attrs);
+        if (!slot || o->findOwn(vm, key))
+            continue;
+        if (attrs & attr::kAccessor) {
+            auto* gs = reinterpret_cast<GetterSetter*>(slot->asCell());
+            defineAccessor(vm, o, key, gs->getter, gs->setter, std::uint8_t(attrs & ~attr::kAccessor));
+        } else {
+            retain(*slot);
+            o->putOwn(vm, key, *slot, attrs);
+        }
+    }
+    o->setProto(vm, shared->proto(vm));
+}
+
 bool argumentsWriteGoesSlow(VM& vm, const JSArray* a, Key key) noexcept
 {
     std::uint32_t index;
     return key == vm.atoms.length || (arrayIndexOf(key, &index) && index >= a->length);
+}
+
+void makeSparse(VM& vm, JSArray* a)
+{
+    vm.makeOldIfYoung(a);  // a class change: counted as any other cell from here on
+    const std::uint32_t n = a->length;
+    JSValue* elems = a->vals();
+    // Out of the elements first, so that no element and no named index property stand for the same name. Compiled code
+    // that took the cell for an array before finds no element, no room and no number in it, and leaves (the read of
+    // `length` looks at the class).
+    a->h.cls = std::uint8_t(ObjClass::SparseArray);
+    a->length = 0;
+    a->packed = 0;
+    a->site = 0;
+    a->putOwn(vm, vm.atoms.length, number(n), attr::kWritable);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const JSValue v = elems[i];
+        if (v.isHole())
+            continue;
+        elems[i] = JSValue::hole();
+        Key key = toPropertyKey(vm, JSValue::int32(std::int32_t(i)));
+        a->putOwn(vm, key, v, attr::kDefault);  // the element's count moves to the property
+        detail::decRef(key);
+    }
+    if (a->ownsElems())
+        a->freeStore(vm);
+    a->store = a->small;
+    a->capacity = 0;
+}
+
+std::uint32_t sparseLength(VM& vm, JSObject* o)
+{
+    return std::uint32_t(o->findOwn(vm, vm.atoms.length)->asNumber());
+}
+
+bool sparseGrows(VM& vm, JSObject* o, Key key)
+{
+    std::uint32_t index;
+    if (!arrayIndexOf(key, &index))
+        return true;
+    std::uint8_t attrs = 0;
+    JSValue* slot = o->findOwn(vm, vm.atoms.length, &attrs);
+    if (index < std::uint32_t(slot->asNumber()))
+        return true;
+    if (!(attrs & attr::kWritable))
+        return false;
+    *slot = number(index + 1);
+    vm.slotWritten(o, slot);
+    return true;
+}
+
+bool setSparseLength(VM& vm, JSObject* o, std::uint32_t wanted, bool strict)
+{
+    std::uint32_t end = wanted;
+    if (wanted < sparseLength(vm, o)) {
+        // The index properties past the new end go, down to the last that is not configurable, which stays and is
+        // where the array then ends.
+        Vec<std::pair<std::uint32_t, Key>> past;
+        o->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue) {
+            std::uint32_t index;
+            if (!arrayIndexOf(k, &index) || index < wanted)
+                return;
+            past.push_back({index, k});
+            if (!(attrs & attr::kConfigurable) && index + 1 > end)
+                end = index + 1;
+        });
+        for (const auto& e : past)
+            if (e.first >= end)
+                o->deleteOwn(vm, e.second);
+    }
+    JSValue* slot = o->findOwn(vm, vm.atoms.length);
+    *slot = number(end);
+    vm.slotWritten(o, slot);
+    if (end != wanted)
+        return refuse(vm, strict, "Cannot delete an element that is not configurable");
+    return true;
+}
+
+bool sparseStore(VM& vm, JSArray* a, std::uint32_t index, JSValue value)
+{
+    Key key;
+    try {
+        if (a->cls() != ObjClass::SparseArray)
+            makeSparse(vm, a);
+        key = toPropertyKey(vm, JSValue::boxNumber(double(index)));
+    } catch (...) {
+        release(value);
+        throw;
+    }
+    const bool ok = defineOwn(vm, a, key, value, attr::kDefault);
+    detail::decRef(key);
+    return ok;
 }
 
 bool slowArguments(VM& vm, JSArray* a)
@@ -604,6 +833,7 @@ bool slowArguments(VM& vm, JSArray* a)
         detail::decRef(key);
     }
     a->putOwn(vm, vm.atoms.length, number(n), attr::kWritable | attr::kConfigurable);
+    ownArgumentsProps(vm, a);
     if (a->ownsElems())
         a->freeStore(vm);
     a->store = a->small;
@@ -615,7 +845,7 @@ bool demoteIndexElement(VM& vm, JSArray* a, std::uint32_t index, Key key)
 {
     if (index >= a->length || a->holeAt(index))
         return true;
-    if (a->h.flags & cellflags::kFrozen)
+    if (elementsFrozen(a))
         return false;
     const JSValue value = a->get(index);
     retain(value);
@@ -632,7 +862,7 @@ bool defineOwn(VM& vm, JSObject* object, Key key, JSValue value, std::uint8_t at
     if (object->cls() == ObjClass::TypedArray) {
         double n;
         if (canonicalNumericIndex(key, &n)) {
-            const bool ok = validTypedIndex(static_cast<JSTypedArray*>(object), n) &&
+            const bool ok = validTypedIndex(static_cast<JSTypedArray*>(object), n) && !immutableView(object) &&
                             typedSet(vm, static_cast<JSTypedArray*>(object), n, value);
             release(value);
             return ok;
@@ -640,13 +870,20 @@ bool defineOwn(VM& vm, JSObject* object, Key key, JSValue value, std::uint8_t at
     }
     if (object->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(object), key)) [[unlikely]]
         slowArguments(vm, static_cast<JSArray*>(object));
+    if (argumentsKeyIsInherited(vm, object, key)) [[unlikely]]
+        ownArgumentsProps(vm, object);
     if (hasElems(object)) {
         auto* a = static_cast<JSArray*>(object);
         std::uint32_t index;
         if (key == vm.atoms.length) {
             if (!value.isNumber() || value.asNumber() < 0 || value.asNumber() != double(std::uint32_t(value.asNumber())))
                 return false;
-            a->resize(vm, std::uint32_t(value.asNumber()));
+            const std::uint32_t wanted = std::uint32_t(value.asNumber());
+            if (wanted > a->length && wanted - a->length > JSArray::kMaxDenseGap && a->cls() == ObjClass::Array) {
+                makeSparse(vm, a);
+                return setSparseLength(vm, a, wanted, false);
+            }
+            a->resize(vm, wanted);
             release(value);
             return true;
         }
@@ -670,6 +907,11 @@ bool defineOwn(VM& vm, JSObject* object, Key key, JSValue value, std::uint8_t at
             }
         }
     }
+    if (object->cls() == ObjClass::SparseArray && key == vm.atoms.length) [[unlikely]] {
+        if (!value.isNumber() || value.asNumber() < 0 || value.asNumber() != double(std::uint32_t(value.asNumber())))
+            return false;
+        return setSparseLength(vm, object, std::uint32_t(value.asNumber()), false);
+    }
     std::uint8_t old = 0;
     if (object->findOwn(vm, key, &old)) {
         const bool sameAttrs = old == attrs;
@@ -677,7 +919,8 @@ bool defineOwn(VM& vm, JSObject* object, Key key, JSValue value, std::uint8_t at
             release(value);
             return false;
         }
-    } else if (object->h.flags & cellflags::kNotExtensible) {
+    } else if ((object->h.flags & cellflags::kNotExtensible) ||
+               (object->cls() == ObjClass::SparseArray && !sparseGrows(vm, object, key))) {
         release(value);
         return false;
     }
@@ -696,7 +939,8 @@ bool defineAccessor(VM& vm, JSObject* object, Key key, JSValue getter, JSValue s
     if (object->findOwn(vm, key, &old)) {
         if (!(old & attr::kConfigurable))
             return false;
-    } else if (object->h.flags & cellflags::kNotExtensible) {
+    } else if ((object->h.flags & cellflags::kNotExtensible) ||
+               (object->cls() == ObjClass::SparseArray && !sparseGrows(vm, object, key))) {
         return false;
     }
     retain(getter);

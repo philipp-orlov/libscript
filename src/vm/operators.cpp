@@ -302,7 +302,7 @@ bool toBoolean(JSValue v) noexcept
             return static_cast<StringCell*>(v.asCell())->length != 0;
         if (!isVmCell(v.asCell()) && v.asCell()->kind == detail::CellKind::BigInt)
             return !bigintIsZero(v);
-        return true;
+        return !isHtmlDDA(v);
     }
     return false;
 }
@@ -555,7 +555,7 @@ bool argsListIs(VM& vm, JSValue v, std::uint32_t want)
         // An arguments object for `apply`, which reads its length and elements as an array's.
         if (!vm.argumentsRootShape)
             vm.argumentsRootShape = vm.rootShapeFor(vm.protos.arguments, 0)->id;
-        return o->h.shape == vm.argumentsRootShape && static_cast<JSArray*>(o)->length == want;
+        return (o->h.shape == vm.argumentsRootShape || o->h.shape == vm.argumentsCalleeShape) && static_cast<JSArray*>(o)->length == want;
     }
     if (o->cls() != ObjClass::Array || o->h.shape != vm.arrayRootShape ||
         static_cast<JSArray*>(o)->length != (want & 0x7FFFu))
@@ -671,7 +671,7 @@ JSValue typeOf(VM& vm, JSValue v)
     else if (isBigInt(v))
         which = 6;
     else if (isFunction(v))
-        which = 7;
+        which = isHtmlDDA(v) ? 0 : 7;
     else
         which = 1;
     return vm.typeofName(which);
@@ -709,7 +709,7 @@ bool looseEquals(VM& vm, JSValue a, JSValue b, bool* ok)
     if (a.isNullish() && b.isNullish())
         return true;
     if (a.isNullish() || b.isNullish())
-        return false;
+        return isHtmlDDA(a.isNullish() ? b : a);
     const bool aObj = isObject(a), bObj = isObject(b);
     if (aObj && bObj)
         return a == b;
@@ -1129,7 +1129,7 @@ static bool chainHasProxy(VM& vm, JSObject* o)
 }
 
 /// OrdinaryHasInstance(b, a).
-static int ordinaryHasInstance(VM& vm, JSValue b, JSValue a)
+int ordinaryHasInstance(VM& vm, JSValue b, JSValue a)
 {
     if (!isFunction(b))
         return 0;
@@ -1139,8 +1139,8 @@ static int ordinaryHasInstance(VM& vm, JSValue b, JSValue a)
     if (!isObject(a)) {
         // A value that is no object has no chain: false, which the cache keeps under shape 0 (valid as long as the
         // function's `prototype` and the `Symbol.hasInstance` it could inherit are as they were).
-        if (vm.prototypeAt2(asObject(b)) && isObject(*asObject(b)->slotAt(2)) && !vm.hasInstanceSeen && !vm.proxyAsProto &&
-            !chainHasProxy(vm, asObject(b))) {
+        if (vm.prototypeAt2(asObject(b)) && isObject(*asObject(b)->slotAt(2)) && !vm.proxyAsProto &&
+            !chainHasProxy(vm, asObject(b)) && !(vm.hasInstanceSeen && vm.inheritsHasInstance(asObject(b)))) {
             JSObject* want = asObject(*asObject(b)->slotAt(2));
             VM::InstanceEntry& e = vm.instanceCache[(std::uint32_t(reinterpret_cast<std::uintptr_t>(want) >> 4)) & (VM::kInstanceEntries - 1)];
             ValidityCell* cell = vm.validityOf(vm.protos.object);
@@ -1161,7 +1161,7 @@ static int ordinaryHasInstance(VM& vm, JSValue b, JSValue a)
         JSObject* const start = asObject(a);
         VM::InstanceEntry& e = vm.instanceCache[(start->h.shape ^ std::uint32_t(reinterpret_cast<std::uintptr_t>(want) >> 4)) & (VM::kInstanceEntries - 1)];
         if (e.want == want && e.shape == start->h.shape && e.fnShape == asObject(b)->h.shape && e.validity && e.validity->valid &&
-            !vm.hasInstanceSeen && !vm.proxyAsProto)
+            !vm.proxyAsProto)
             return e.result;
         JSObject* o = start;
         if (!proxyOf(o)) {
@@ -1178,8 +1178,10 @@ static int ordinaryHasInstance(VM& vm, JSValue b, JSValue a)
                     goto longWay;
             }
             // Remember it for the next object of this shape, while the chain above is as it is. Not once a proxy is a
-            // prototype or a `Symbol.hasInstance` exists: what `b` inherits could then change without its shape.
-            if (JSObject* p = start->proto(vm); p && !vm.hasInstanceSeen && !vm.proxyAsProto && !chainHasProxy(vm, asObject(b))) {
+            // prototype: what `b` inherits could then change without its shape. Not for a function that inherits a
+            // `Symbol.hasInstance` (`VM::hasInstanceGained` empties the cache when one comes to be).
+            if (JSObject* p = start->proto(vm); p && !vm.proxyAsProto && !chainHasProxy(vm, asObject(b)) &&
+                                                !(vm.hasInstanceSeen && vm.inheritsHasInstance(asObject(b)))) {
                 ValidityCell* cell = vm.validityOf(p);
                 ++cell->refs;
                 if (e.validity)
@@ -1228,12 +1230,13 @@ int instanceOf(VM& vm, JSValue a, JSValue b)
         vm.throwError(ErrorCode::TypeError, "Right-hand side of 'instanceof' is not an object");
         return -1;
     }
-    if (!vm.hasInstanceSeen && isFunction(b)) {
-        // No object has a `Symbol.hasInstance`, so the lookup finds none unless a proxy's trap makes one up.
+    if (isFunction(b)) {
+        // No object of its chain has a `Symbol.hasInstance` but `Function.prototype`, whose own does the same as none, so
+        // the lookup finds no other unless a proxy's trap makes one up.
         bool proxied = false;
         for (JSObject* o = asObject(b); o && !proxied; o = o->proto(vm))
             proxied = proxyOf(o) != nullptr;
-        if (!proxied)
+        if (!proxied && !(vm.hasInstanceSeen && vm.inheritsHasInstance(asObject(b))))
             return ordinaryHasInstance(vm, b, a);
     }
     JSValue handler = getProperty(vm, b, vm.atoms.symHasInstance);
@@ -1269,6 +1272,17 @@ int inOperator(VM& vm, JSValue a, JSValue b)
     }
     if (isSymbol(a) && static_cast<ecmascript::SymbolCell*>(a.asCell())->isPrivate)
         return asObject(b)->findOwn(vm, a.asCell()) != nullptr;
+    if (a.isNumber() && a.asNumber() >= 0 && a.asNumber() == double(std::uint32_t(a.asNumber()))) {
+        // An index that is no name anywhere: nothing is made of it to look it up (a walk over a sparse array).
+        JSValue v;
+        bool found;
+        if (readAbsentIndex(vm, asObject(b), std::uint32_t(a.asNumber()), &v, &found)) {
+            if (v.isException())
+                return -1;
+            release(v);
+            return found;
+        }
+    }
     JSValue prim = toPrimitive(vm, a, true);
     if (prim.isException())
         return -1;
@@ -1281,6 +1295,26 @@ int inOperator(VM& vm, JSValue a, JSValue b)
     if (!has && !vm.exception.isUndefined())
         return -1;
     return has;
+}
+
+int withHas(VM& vm, JSValue object, Key name)
+{
+    if (!hasProperty(vm, object, name))
+        return vm.exception.isUndefined() ? 0 : -1;
+    JSValue unscopables = getProperty(vm, object, vm.atoms.symUnscopables);
+    if (unscopables.isException())
+        return -1;
+    if (!isObject(unscopables)) {
+        release(unscopables);
+        return 1;
+    }
+    JSValue blocked = getProperty(vm, unscopables, name);
+    release(unscopables);
+    if (blocked.isException())
+        return -1;
+    const bool hidden = toBoolean(blocked);
+    release(blocked);
+    return !hidden;
 }
 
 std::string describe(VM& vm, JSValue v)

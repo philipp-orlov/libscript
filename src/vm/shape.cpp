@@ -235,6 +235,8 @@ void VM::releaseShapeId(std::uint32_t id) noexcept
 {
     if (id == assignFrom || id == assignOver)
         assignFrom = assignOver = 0;  // (`Object.assign`'s pair, likewise)
+    if (id == argumentsCalleeShape)
+        argumentsCalleeShape = 0;  // (`captureArgumentsFor` gives it to no further object)
     if (id == takenFrom || id == takenRoot || id == takenTo)
         takenFrom = takenRoot = takenTo = 0;  // (`JSObject::takeAllFrom` trusts the pair while its ids are alive)
     if ((id >> kShapeIndexBits) + 1 >= shapeGenerations) {
@@ -346,6 +348,21 @@ void VM::noteProtoChain(JSObject* proto)
             clearInstanceCache();
             return;
         }
+}
+
+bool VM::inheritsHasInstance(JSObject* o)
+{
+    for (; o; o = o->proto(*this))
+        if (o != protos.function && !proxyOf(o) && o->findOwn(*this, atoms.symHasInstance))
+            return true;
+    return false;
+}
+
+void VM::hasInstanceGained()
+{
+    epochMoved();  // (optimized code walks prototypes for `instanceof` of a function that inherits none)
+    hasInstanceSeen = true;
+    clearInstanceCache();
 }
 
 Shape* VM::rootShapeMiss(JSObject* proto, std::uint8_t aux)

@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <string_view>
 
+#include "base/hash.hpp"
 #include "mem/local_heap.hpp"
 #include "script/internal/context.hpp"
 #include "script/internal/vm/cell.hpp"
@@ -97,6 +98,7 @@ struct Atoms
     Key then = nullptr;
     Key return_ = nullptr;
     Key join = nullptr;
+    Key callee = nullptr;
     Key flags = nullptr;
     Key exec = nullptr;
     Key add = nullptr;
@@ -123,6 +125,10 @@ struct Atoms
     Key symSplit = nullptr;
     Key symIsConcatSpreadable = nullptr;
     Key symUnscopables = nullptr;
+    Key symDispose = nullptr;
+    Key symAsyncDispose = nullptr;
+    Key symMetadata = nullptr;
+    Key errorStack = nullptr;  ///< a private name: the stack trace an error was made with (`Error.prototype.stack` reads it)
 };
 
 /// The prototypes of what a primitive is read through. Null until something installs them; a property read on a
@@ -155,6 +161,9 @@ struct Intrinsics
     JSObject* asyncGeneratorFunction = nullptr;
     JSObject* iteratorHelper = nullptr;         ///< %IteratorHelperPrototype%
     JSObject* wrapForValidIterator = nullptr;   ///< %WrapForValidIteratorPrototype%
+    JSObject* suppressedError = nullptr;
+    JSObject* disposableStack = nullptr;
+    JSObject* asyncDisposableStack = nullptr;
     JSObject* typedArrays[16] = {};  ///< by ElemKind
     JSObject* typedArray = nullptr;  ///< %TypedArray%.prototype, which has the `length` getter
     JSObject* iteratorFamilies[6] = {};  ///< by `IteratorFamily`; 0 is unused
@@ -176,6 +185,7 @@ struct Frame
     std::uint32_t argc;
     bool construct;             ///< `new`: a result that is not an object is replaced by `this`
     bool entry;                 ///< entered from C++: leaving it returns from `run`
+    std::uint16_t tail;         ///< the tail calls that the interpreter made in this place, one after the other
     JSValue newTarget;          ///< the constructor `new` was applied to; undefined in a call (not counted: it is a callee)
     JSValue gen = JSValue::undefined();  ///< the generator this frame runs, if it does (not counted: the resumer holds it)
 };
@@ -253,7 +263,7 @@ private:
     static constexpr std::uint64_t kGone = ~std::uint64_t(0);
     static std::size_t slotOf(std::uint64_t uid, std::size_t mask) noexcept
     {
-        return std::size_t((uid * 0x9E3779B97F4A7C15ull) >> 32) & mask;
+        return std::size_t((uid * base::kGoldenRatio64) >> 32) & mask;
     }
     static std::size_t roundUp(std::size_t n) noexcept
     {
@@ -808,6 +818,12 @@ struct VM : EngineRuntime
     JSValue typeofNames[8] = {};
     /// Set once any object has had a `Symbol.hasInstance` property: until then `instanceof` needs no look for one.
     bool hasInstanceSeen = false;
+    /// Whether `o` or an object above it has a `Symbol.hasInstance` of the program's (`Function.prototype` has the
+    /// engine's, which is fixed and does what `instanceof` does without one).
+    bool inheritsHasInstance(JSObject* o);
+    /// An object got a `Symbol.hasInstance`, or a prototype got a chain with one: what was learned and compiled for
+    /// `instanceof` of the functions without one is dropped.
+    void hasInstanceGained();
     /// Set when a proxy is on the chain above something that is a prototype: until then a proxy can only be the first object of
     /// a chain that matters.
     bool proxyAsProto = false;
@@ -863,6 +879,37 @@ struct VM : EngineRuntime
     Intrinsics protos;
     /// Install a prototype into one of `protos`'s fields, counting it and letting go of the one it replaces.
     void setIntrinsic(JSObject** slot, JSObject* object) noexcept;
+    /// For a code block, the `GetElem` and the `PutElem` of each member that one expression reads and then stores
+    /// (`o[k] += v`): the store takes the property key that the read made of an object (`keepKeyOnce`). Kept here, not in
+    /// the block, which stays small; not kept in an image.
+    std::unordered_map<const CodeBlock*, std::vector<std::pair<std::uint32_t, std::uint32_t>>> keyPairs;
+    /// The property keys that reads of `keyPairs` made of objects, each for the store of its pair.
+    struct KeyOnce
+    {
+        const void* frame;
+        std::uint32_t get;
+        JSValue from;  ///< the object that was the key (not counted: only compared)
+        Key key;
+    };
+    std::vector<KeyOnce> keyOnce;
+    /// The `let`, `const` and `class` bindings of the top level of scripts. They are no properties of the global object to
+    /// the program: each is a property of that object under a private symbol, which no reflection sees, so that the caches
+    /// and the compiled code of a global variable serve it as they are. Before its declaration has run the property is
+    /// marked an accessor, and a read or a store throws. Here: the name of each one declared, and its symbol.
+    std::unordered_map<Key, Key> lexicalKeys;
+    /// The key of the lexical binding `name`, if a script has declared one; else null.
+    Key lexicalKeyOf(Key name) const noexcept
+    {
+        if (lexicalKeys.empty()) [[likely]]
+            return nullptr;
+        const auto it = lexicalKeys.find(name);
+        return it == lexicalKeys.end() ? nullptr : it->second;
+    }
+    /// The same, made when it is not there (owned by the table).
+    Key lexicalKeyFor(Key name);
+    /// What the global variable `name` is: the lexical binding's property if there is one, else the name's own property of
+    /// the global object. `*at` is the key the property is under (not `name` for a lexical binding).
+    JSValue* globalVar(Key name, std::uint8_t* attrs = nullptr, Key* at = nullptr);
     /// `intern` for the text of a name; the cell is the table's and the caller's (a count is added).
     Key internKey(std::string_view ascii);
     Key internKey(StringView text);
@@ -901,6 +948,12 @@ struct VM : EngineRuntime
     /// Compile `source` as a program and run it on the global object: `eval` and `new Function`. An owned result, or the
     /// exception sentinel (a syntax error is a pending SyntaxError).
     JSValue evalSource(std::string_view source, std::string_view name);
+    /// What `Function` and its kinds make: `text` is `(head anonymous(params\n) {\nbody\n})`, and `emptyBody` the same
+    /// text with no body, or empty when there are no parameters. The parameters must be a parameter list alone and the
+    /// body a function body alone, else a SyntaxError. The function has no binding of its name. Owned, or the exception.
+    JSValue functionFromSource(std::string_view text, std::string_view emptyBody);
+    /// An indirect `eval`: eval code of the global scope (its lexical declarations are its own).
+    JSValue evalIndirect(std::string_view source);
     /// A direct `eval` of `source` from the function running now, which sees that function's variables.
     JSValue evalDirect(JSValue source);
     /// The script side of each host class (`Class<T>`): its constructor (or the object of a static class) and its prototype,
@@ -964,6 +1017,12 @@ struct VM : EngineRuntime
     /// before. `callbackElements`: the elements the native loops of those methods have done, up to where the
     /// JavaScript loops take over.
     JSValue scriptCallbacks[10];
+    /// The built-in functions written in JavaScript (builtins_script.cpp): made at the first use, undefined before.
+    JSValue scriptBuiltins[16];
+    /// What intl.js exports (builtins_intl.cpp): undefined before the first use of Intl, null with no ICU on the system.
+    JSValue intl = JSValue::undefined();
+    /// What temporal.js exports (builtins_temporal.cpp): undefined before the first use of Temporal.
+    JSValue temporal = JSValue::undefined();
     std::uint32_t callbackElements = 0;
     /// The frames `attachStack` described last (the limit, then the uid of the code and the place in it for each) and
     /// the text for them: an error made again in the same place takes that text, joined to its own first line.
@@ -1181,6 +1240,7 @@ struct VM : EngineRuntime
     static constexpr std::size_t kNumberTexts = 32;
     std::vector<NumberText> numberTexts = std::vector<NumberText>(kNumberTexts);
     std::uint32_t arrayRootShape = 0;
+    std::uint32_t argumentsCalleeShape = 0;  ///< of one with `callee` and nothing else (a sloppy function's)
     std::uint32_t argumentsRootShape = 0;  ///< of an arguments object with no property of its own (0: not known yet)
     /// The last shape `JSObject::takeAllFrom` made in another tree: the ids of the source's shape, of the empty one and
     /// of the result. Looked at again before it is used.

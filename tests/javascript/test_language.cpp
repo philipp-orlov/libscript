@@ -278,10 +278,10 @@ TEST(classAndStrictCodeEarlyAndRuntimeErrors)
                  "function () { class C { [C]() {} } }].forEach(function (f) { try { f(); r.push('ok'); } catch (e) { r.push(e.name); } }); r.join()"),
              std::string("TypeError,TypeError,TypeError,ReferenceError,ReferenceError"));
     CHECK_EQ(run("class P {} class C extends P { static make() { return new C(); } } C.make() instanceof C"), std::string("true"));
-    // caller and arguments: null for a sloppy function, a TypeError for the rest.
+    // caller and arguments: undefined for a sloppy function (the engine keeps no such thing), a TypeError for the rest.
     CHECK_EQ(run("function t(f) { try { return String(f()); } catch (e) { return e.name; } } function s() {} class B {} "
                  "[t(function () { return s.caller; }), t(function () { return B.caller; }), t(function () { return Math.max.arguments; })].join()"),
-             std::string("null,TypeError,TypeError"));
+             std::string("undefined,TypeError,TypeError"));
 }
 
 TEST(aTopLevelConstCannotBeAssigned)
@@ -506,10 +506,14 @@ TEST(superCallsWithNothingToCallAreErrors)
     CHECK(messageOf("class A {} class B extends A { constructor() { } } new B()").find("super") != std::string::npos);
 }
 
-TEST(aHugeArrayLengthIsARangeError)
+TEST(aHugeArrayLengthMakesASparseArray)
 {
-    CHECK(messageOf("var x = []; x.length = 4294967295").find("dense") != std::string::npos);
-    CHECK(messageOf("new Array(4294967295)").find("dense") != std::string::npos);
+    CHECK_EQ(num("var x = []; x.length = 4294967295; x.length"), 4294967295.0);
+    CHECK_EQ(num("new Array(4294967295).length"), 4294967295.0);
+    // A write far past the end keeps the value.
+    CHECK_EQ(num("var x = []; x[2 ** 25] = 1; x.length + x[2 ** 25]"), 33554434.0);
+    CHECK_EQ(num("var x = []; Object.defineProperty(x, 2 ** 25, { value: 1 }); x.length + x[2 ** 25]"), 33554434.0);
+    CHECK_EQ(num("var x = []; x[2 ** 24] = 1; x.length"), 16777217.0);
 }
 
 TEST(frozenArraysStayFrozen)
@@ -1405,6 +1409,22 @@ TEST(regularExpressionsMatchAsTheLanguageSaysTheyDo)
     CHECK_EQ(text("var r = /a/g; r.exec('aa'); r.lastIndex + ',' + r.flags + ',' + r"), std::string("1,g,/a/g"));
     CHECK_EQ(text("var x = 4, g = 2; String(x / 2 / g) + (x /g/ 1)"), std::string("12"));
     CHECK_EQ(text("var hit = 0; if (x) /re/.test('re') && hit++; {}/re/.test('re') && hit++; hit + ''"), std::string("2"));
+}
+
+TEST(aBackslashBeforeACharacterBeyondAsciiOrALineSeparator)
+{
+    script::Context::Options options;
+    options.runtimeCode = true;
+    script::Context ctx(options);
+    const auto text = [&](const char* source) { return ctx.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    // A backslash before a character of more than one byte gives that character.
+    CHECK_EQ(text("'\\Я\\é'.length + ',' + ('\\Я' === '\\u042f') + ',' + `\\Я`.length"), std::string("2,true,1"));
+    // U+2028 and U+2029 after a backslash continue the line in a string and in a template, and end a regular
+    // expression literal.
+    CHECK_EQ(text("'a\\\xe2\x80\xa8" "b\\\xe2\x80\xa9" "c' + \"\\\xe2\x80\xa8\".length + `x\\\xe2\x80\xa9y` + String.raw`\\\xe2\x80\xa8`.length"),
+             std::string("abc0xy2"));
+    CHECK_EQ(text("['/\\\\\\u2028/', '/a\\\\\\u2029/', '/[\\\\\\u2028]/'].map(t => { try { eval(t); return 'ok'; } catch (e) { return e.name; } }).join()"),
+             std::string("SyntaxError,SyntaxError,SyntaxError"));
 }
 
 TEST(regularExpressionsTheProgramHasInterferedWithDoWhatItAsks)
@@ -3189,6 +3209,40 @@ TEST(smallConstructorsRunInPlace)
     }
 }
 
+TEST(aCopyWithCallsRunInPlaceKeepsWhatItsCalleesNotedOfTheirElementReads)
+{
+    // A method with no element read of its own takes in one that reads o[k] by name, and then one that reads a[i] of
+    // an array. The copy keeps what each read noted (without the note, its loop checked that o is an array, left the
+    // code each time, and was compiled again).
+    js::Context ctx;
+    const char* program =
+        "class W { constructor() { this.n = 0; }"
+        "  val(x) { if (typeof x === 'number') this.n += x & 3; else this.keys(x); }"
+        "  keys(v) { const keys = Object.keys(v);"
+        "    for (let i = 0; i < keys.length; i++) { const k = keys[i]; this.n += v[k] === 7 ? 2 : 1; } } }"
+        "var w = new W(); for (var i = 0; i < 30000; i++) w.val({ v: i, s: 'payload' });"
+        "w.n";
+    CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("60001"));
+    CHECK_EQ(ctx.eval("for (var i = 0; i < 30000; i++) w.val([i, 7, 'x']); w.n", "<test>").toString(), std::string("180002"));
+}
+
+TEST(aLoopDoesNotTakeItsObjectForAStringBecauseOfAReadThatHasNotRun)
+{
+    // A loop with a read of `this.at` on a path that has not run: String.prototype has an `at` too, but the loop does
+    // not check on the way in that `this` is a string (the check failed every time, and the code was compiled again).
+    // A loop that reads `s.at` of a string, and the path once it runs, give what they should.
+    js::Context ctx;
+    const char* program =
+        "class W { constructor() { this.at = 0; this.size = 1e9; }"
+        "  put(list) { for (let i = 0; i < list.length; i++) {"
+        "    if (list[i] > this.size) this.size = this.at + list[i]; this.at = (list[i] + i) & 1023; } return this.at; } }"
+        "function chars(s) { let t = 0; for (let i = 0; i < s.length; i++) t += s.at(i).charCodeAt(0); return t; }"
+        "var w = new W(), t = 0; for (var k = 0; k < 20000; k++) t += w.put([k, 2, 3]) + chars('abc');"
+        "t";
+    CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("5980000"));
+    CHECK_EQ(ctx.eval("w.size = 1; w.put([5, 2, 3]) + ',' + w.size", "<test>").toString(), std::string("5,10"));
+}
+
 TEST(inlinedCallsReadTheirArgumentsWhereTheyAre)
 {
     // The callee, `this` and the arguments of an inlined call are not copied into its registers; another callee, a
@@ -4456,6 +4510,28 @@ TEST(typeofNotAndTruthInCompiledCode)
     }
 }
 
+TEST(aClassOfTheProgramsTopLevelIsReadByCompiledCodeThatCreatesItsInstances)
+{
+    // A class is a lexical binding of the global scope, not a property of the global object under its name: the read of it
+    // by a `new` that is made in place (a static method making an instance of its own class, called from a loop) is of that
+    // binding, in every tier, and the native code does not look for a property that is not there.
+    const char* program =
+        "class V { static add(a, b) { return new V(a.x + b.x); } constructor(x) { this.x = x; } } "
+        "function run(n) { var s = 0; for (var i = 0; i < n; i++) { var v = V.add(new V(i), new V(1)); s += v.x; } return s; } "
+        "run(3000) + ',' + run(5)";
+    for (int mode = 0; mode < 3; ++mode) {
+        script::Context::Options options;
+        if (mode == 0)
+            options.jit.mode = script::JitOptions::Mode::Off;
+        else if (mode == 1)
+            options.jit.threshold = 1;
+        else
+            options.jit.mode = script::JitOptions::Mode::Eager;
+        js::Context ctx(options);
+        CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("4501500,15"));
+    }
+}
+
 TEST(newOfClassesAndFunctionsInCompiledCode)
 {
     // `new` finds `prototype` in slot 2 of any function whose shape says so (classes with statics, fields, derived
@@ -5160,7 +5236,8 @@ TEST(privateMembersThroughSiteCachesAndFieldInitialisersCalledAsFunctions)
         "class R { x=(()=>{ throw new RangeError('no'); })(); }"
         "try { new R(); } catch(e){ out.push(e.constructor.name); }"
         "class F extends Base { #f=5; static get(o){ return o.#f; } }"
-        "var fr=Object.freeze({}); new F(fr); out.push(F.get(fr));"
+        // (A private name is not added to an object that is not extensible.)
+        "var fr=Object.freeze({}); try { new F(fr); } catch(e){ out.push(e.constructor.name === 'TypeError' ? 5 : 0); }"
         "var many=[]; for(var i=0;i<20;i++){ var o={}; o['p'+i]=i; new F(o); many.push(o); }"
         "var u=0; for(var k=0;k<200;k++) for(var i=0;i<20;i++) u+=F.get(many[i]); out.push(u);"
         "out.join(' ')";
@@ -5514,6 +5591,17 @@ TEST(withStatementLooksUpTheObjectFirst)
         threw = e.code() == js::ErrorCode::SyntaxError;
     }
     CHECK(threw);
+    // A primitive is its wrapper object; undefined and null are a TypeError.
+    CHECK_EQ(ctx.eval("var r; with (1) { r = typeof toFixed + valueOf(); } with ('ab') { r += length; } r").toString(),
+             std::string("function12"));
+    CHECK_EQ(ctx.eval("try { with (null) {} } catch (e) { r = e instanceof TypeError; } r").toString(), std::string("true"));
+    // A function found on the object is called on it; one found past it is not.
+    CHECK_EQ(ctx.eval("var w = { f() { return this === w; } }; function g() { return this === w; }"
+                      "with (w) { r = [f(), g()].join(); } r").toString(), std::string("true,false"));
+    // Symbol.unscopables hides a name.
+    CHECK_EQ(ctx.eval("var keys = 'outer'; with ([]) { r = keys + typeof push; }"
+                      "with ({ keys: 1, [Symbol.unscopables]: { keys: true } }) { r += keys; keys = 'set'; } r + keys").toString(),
+             std::string("outerfunctionouterset"));
 }
 
 TEST(typeErrorsQuoteTheSourceAsJavaScriptCore)
@@ -5630,4 +5718,873 @@ out.push(copy.exec('xxABCx')[0], /never used/.source.length);
 return out.join(',');
 })())js", "<test>").toString(),
              std::string("(?<year>\\d{4})-(\\d\\d),gy,0,/(?<year>\\d{4})-(\\d\\d)/gy,true,true,false,true,2026,7,false,11/2026 01/2025,a|b|c,2,1+22,2,ABC,10"));
+}
+
+TEST(arrayDestructuringClosesItsIteratorWhenItEndsEarly)
+{
+    js::Context ctx;
+    const char* program =
+        "var log = [];"
+        "function mk(n, throwAt) { let i = 0; return { [Symbol.iterator]() { return this; },"
+        "  next() { if (i === throwAt) throw new Error('next'); return { done: i >= n, value: i++ }; },"
+        "  return() { log.push('return'); return {}; } }; }"
+        // A default that throws once the iterator is done: nothing to close.
+        "try { var [a = (() => { throw 1; })()] = mk(0); } catch (e) { log.push('c' + e); }"
+        // A target that throws, and one whose reference cannot be made.
+        "try { var o = { set x(v) { throw 2; } }; [o.x] = mk(3); } catch (e) { log.push('c' + e); }"
+        "try { [{}.x.y] = mk(5); } catch (e) { log.push('c' + e.constructor.name); }"
+        // An iterator whose next throws is done, and is not closed.
+        "try { var [p, q] = mk(5, 1); } catch (e) { log.push('c' + e.message); }"
+        // A generator returned from while a default waits.
+        "function* g() { var [x = yield] = mk(3); }"
+        "var it = g(); it.next(); log.push(JSON.stringify(it.return(7)));"
+        // The plain ways still close an iterator the pattern did not use up, once.
+        "var [m, n] = mk(5); log.push(m + n);"
+        "let s1 = 1, s2 = 2; [s1, s2] = [s2, s1]; log.push(s1, s2);"
+        "log.join(' ')";
+    CHECK_EQ(ctx.eval(program).toString(),
+             std::string("c1 return c2 return cTypeError cnext return {\"value\":7,\"done\":true} return 1 2 1"));
+    // The `return` of a generator suspended in a pattern closes the iterator as a `return` statement would: what the
+    // iterator's `return` throws, or gives back that is no object, is the result. An iterator with no `next` is closed too.
+    CHECK_EQ(run("var r = []; function src(ret) { var it = { next() { return { done: false }; }, return: ret };"
+                 "  return { [Symbol.iterator]() { return it; } }; }"
+                 "function* g(s) { var x; [x = yield] = s; } function* h(s) { for (var [a = yield] of [s]) {} }"
+                 "[g, h].forEach(function (f) { [function () { throw new RangeError('r'); }, function () { return null; }, function () { return {}; }]"
+                 "  .forEach(function (ret) { var i = f(src(ret)); i.next(); try { i.return(); r.push('ok'); } catch (e) { r.push(e.name); } }); });"
+                 "var closed = 0, bare = { [Symbol.iterator]() { return { return() { closed++; return {}; } }; } }; var [] = bare;"
+                 "try { var [k] = bare; } catch (e) { r.push(e.name); } r.push(closed); r.join()"),
+             std::string("RangeError,TypeError,ok,RangeError,TypeError,ok,TypeError,1"));
+}
+
+TEST(statementsHaveTheValuesTheLanguageGivesThem)
+{
+    js::Context::Options options;
+    options.runtimeCode = true;
+    js::Context ctx(options);
+    const char* program =
+        "[eval('1; for (var x of [2]) { break; }'), eval('2; while (true) { break; }'), eval('3; do { 4; break; } while (0)'),"
+        " eval('5; if (true) {}'), eval('6; try { 7; } finally { 8; }'), eval('9; switch (1) { case 1: }'),"
+        " eval('a: { 10; break a; }'), eval('11; var z = 1;'), eval('12; for (var i = 0; i < 2; i++) { if (i) continue; 13; }'),"
+        " eval('do { try { 1; break; } finally { 2; } } while (0)'), eval('do { try { 1; } finally { 2; break; } } while (0)'),"
+        " eval('14; with ({}) {}'), eval('15; try { throw 1; } catch (e) {}'), eval('16; function q() {}'),"
+        " eval('17; do { 18; continue; } while (0)')].map(String).join()";
+    CHECK_EQ(ctx.eval(program).toString(),
+             std::string("undefined,undefined,4,undefined,7,undefined,10,11,undefined,1,2,undefined,undefined,16,18"));
+    // A program's value is its last statement's in the same way.
+    CHECK(ctx.eval("1; if (true) {}").isUndefined());
+    CHECK_EQ(ctx.eval("1; if (true) { 2; }").toDouble(), 2.0);
+}
+
+TEST(usingDeclarationsDisposeOfTheirValues)
+{
+    // Last declared, first disposed of; at the end of the block, of the function, of each pass of a for-of, of a for.
+    CHECK_EQ(run("const log = []; const res = (n) => ({ [Symbol.dispose]() { log.push('d' + n); } });"
+                 "{ using a = res(1), b = res(2); log.push('body'); }"
+                 "function f() { using a = res(3); return log.push('ret'); } f();"
+                 "for (using x of [res(4), res(5)]) { log.push('it'); continue; }"
+                 "for (using y = res(6); ;) { break; }"
+                 "function* g() { using a = res(7); yield 1; yield 2; } for (const v of g()) { break; }"
+                 "L: for (using x of [res(8)]) { for (;;) { break L; } }"
+                 "{ using n = null, u = undefined; }"
+                 "log.join()"),
+             std::string("body,d2,d1,ret,d3,it,d4,it,d5,d6,d7,d8"));
+    // The error of the block is under the error of a disposer.
+    CHECK_EQ(run("var out; try { { using a = { [Symbol.dispose]() { throw 'late'; } }; throw 'early'; } }"
+                 "catch (e) { out = [e instanceof SuppressedError, Error.isError(e), e.error, e.suppressed].join(); } out"),
+             std::string("true,true,late,early"));
+    CHECK_EQ(run("try { { using a = 5; } } catch (e) { e instanceof TypeError }"), std::string("true"));
+    CHECK_EQ(run("try { { using a = {}; } } catch (e) { e instanceof TypeError }"), std::string("true"));
+    CHECK_EQ(run("var using = [1], x = 0; { using[x] = 7; } using[0]"), std::string("7"));
+    CHECK_THROWS(run("using a = null;"), script::ErrorCode::SyntaxError);
+    CHECK_THROWS(run("{ using a; }"), script::ErrorCode::SyntaxError);
+    CHECK_THROWS(run("{ using a = null, [b] = null; }"), script::ErrorCode::SyntaxError);
+    CHECK_THROWS(run("switch (1) { case 1: using a = null; }"), script::ErrorCode::SyntaxError);
+    CHECK_THROWS(run("if (1) using a = null;"), script::ErrorCode::SyntaxError);
+    CHECK_THROWS(run("{ using a = null; a = 1; }"), script::ErrorCode::TypeError);
+
+    js::Context ctx;
+    ctx.eval("var out; (async function () { const l = [];"
+             "{ await using a = { async [Symbol.asyncDispose]() { l.push('async'); } }, b = { [Symbol.dispose]() { l.push('sync'); } };"
+             "  using c = { [Symbol.dispose]() { l.push('c'); } }; l.push('body'); }"
+             "l.push('after');"
+             "try { { await using a = { [Symbol.asyncDispose]() { return Promise.reject('rejected'); } }; throw 'thrown'; } }"
+             "catch (e) { l.push(e.error, e.suppressed); }"
+             "for await (await using x of [{ async [Symbol.asyncDispose]() { l.push('pass end'); } }]) { l.push('pass'); }"
+             "return l.join(); })().then((v) => { out = v; });");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("out").toString(), std::string("body,c,sync,async,after,rejected,thrown,pass,pass end"));
+}
+
+TEST(disposableStacks)
+{
+    CHECK_EQ(run("const log = []; const s = new DisposableStack();"
+                 "s.use({ [Symbol.dispose]() { log.push('use'); } }); s.adopt(5, (v) => log.push('adopt' + v)); s.defer(() => log.push('defer'));"
+                 "const t = s.move(); log.push(s.disposed, t.disposed); t.dispose(); t.dispose(); log.push(t.disposed);"
+                 "{ using u = new DisposableStack(); u.defer(() => log.push('by using')); }"
+                 "log.join()"),
+             std::string("true,false,defer,adopt5,use,true,by using"));
+    CHECK_EQ(run("try { const s = new DisposableStack(); s.dispose(); s.defer(() => 1); } catch (e) { e instanceof ReferenceError }"), std::string("true"));
+    CHECK_EQ(run("const e = new SuppressedError(1, 2, 'm'); [e.error, e.suppressed, e.message, e.name, e instanceof Error].join()"),
+             std::string("1,2,m,SuppressedError,true"));
+    CHECK_EQ(run("var closed = 0; const it = { __proto__: Iterator.prototype, return() { closed++; return {}; } }; { using i = it; } closed"), std::string("1"));
+    js::Context ctx;
+    ctx.eval("var out = []; const s = new AsyncDisposableStack();"
+             "s.use({ async [Symbol.asyncDispose]() { out.push('use'); } }); s.defer(async () => { out.push('defer'); });"
+             "s.disposeAsync().then(() => out.push('done', s.disposed));");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("out.join()").toString(), std::string("defer,use,done,true"));
+}
+
+TEST(patternTargetsAreEvaluatedBeforeTheirValues)
+{
+    // The object and the key of a member target come first: the iterator is not stepped, and is closed, when they throw.
+    CHECK_EQ(run("var n = 0, r = 0; var iterator = { next() { n++; return { done: true }; }, return() { r++; return {}; } };"
+                 "var iterable = { [Symbol.iterator]() { return iterator; } };"
+                 "try { [{}[(() => { throw 1; })()]] = iterable; } catch (e) {} [n, r].join()"),
+             std::string("0,1"));
+    CHECK_EQ(run("var o = {}; [o.x, o['y'] = 5, ...o.z] = [1, undefined, 3, 4]; ({ p: o.p, ...o.q } = { p: 7, w: 8 }); JSON.stringify(o)"),
+             std::string("{\"x\":1,\"y\":5,\"z\":[3,4],\"p\":7,\"q\":{\"w\":8}}"));
+    // A computed key is evaluated and made a key once, with a rest element too.
+    CHECK_EQ(run("var c = 0; const k = { toString() { c++; return 'a'; } }; var a, r; ({ [k]: a, ...r } = { a: 1, b: 2 }); [c, a, JSON.stringify(r)].join()"),
+             std::string("1,1,{\"b\":2}"));
+}
+
+TEST(earlyErrorsOfPatternsAndLexicalNames)
+{
+    for (const char* source : {"var x; [...x,] = [];", "var x; [...x = 1] = [];", "var a, b; ({...a, b} = {});", "var a; ({...{a}} = {});",
+                               "let let = 1;", "const let = 1;", "for (let let of []) ;", "let [let] = [];",
+                               "for (let x of []) { var x; }", "for (const x in {}) { var x; }", "for (let x;;) { var x; break; }",
+                               "for (let [a, a] of []) ;", "try {} catch ([e]) { var e; }",
+                               "'use strict'; eval = 1;", "'use strict'; function f() { arguments = 1; }", "'use strict'; eval++;",
+                               "'use strict'; [eval] = [];", "'use strict'; for (arguments in {}) ;",
+                               "class C { static { class await {} } }", "class C { static { (await => 0); } }"})
+        CHECK_THROWS(run(source), script::ErrorCode::SyntaxError);
+    CHECK_EQ(run("var let = 1; let = 2; let"), std::string("2"));
+    CHECK_EQ(run("for (let x of []) { function f() { var x; } } try {} catch (e) { var e; } 'fine'"), std::string("fine"));
+    CHECK_EQ(run("class C { static { (() => { let await = 3; C.v = await; })(); } } C.v"), std::string("3"));
+}
+
+TEST(parenthesizedPatternsAndEvalInParameterDefaults)
+{
+    for (const char* source : {"var a; ([a]) = [];", "var a; ({a}) = {};", "var a; [(a = 1)] = [];", "var a; [([a])] = [];", "var a; (a = 1) = 2;"})
+        CHECK_THROWS(run(source), script::ErrorCode::SyntaxError);
+    CHECK_EQ(run("var a, b, o = {}; [(a)] = [1]; ({ x: (b) } = { x: 2 }); [(o.p)] = [3]; const f = ([x], {y}) => x + y; [a, b, o.p, f([1], { y: 2 })].join()"),
+             std::string("1,2,3,3"));
+    // A var of eval code in a default value cannot have the name of a parameter, or of the function's arguments.
+    script::Context::Options options;
+    options.runtimeCode = true;
+    js::Context ctx(options);
+    CHECK_THROWS(ctx.eval("function f1(a, b = eval('var a')) {} f1();"), script::ErrorCode::SyntaxError);
+    CHECK_THROWS(ctx.eval("function f2(p = eval('var arguments')) {} f2();"), script::ErrorCode::SyntaxError);
+    CHECK_EQ(ctx.eval("function f3(p = eval('var q = 5'), r = q) { return r; } const g = (p = eval('var arguments = 9')) => arguments; [f3(), g()].join()").toString(),
+             std::string("5,9"));
+}
+
+TEST(earlyErrorsOfNamesTargetsLabelsAndLiterals)
+{
+    for (const char* source : {"var x = ({ bre\\u0061k }) => {};", "var x = ({ default }) => {};", "var af = ()\n=> {};", "var import = 123;",
+                               "var o = {}; o.\"\";", "x: x: 0;", "var async; for (async of [1]) ;", "var g = function* yield() {};",
+                               "(async function* await() {});", ".0_e1", "0 && 0 ?? true;", "0 ?? 0 || true;", "var a = { fn() {} }; a?.fn`x`;",
+                               "var a = {}; a?.b = 1;", "var a = {}; a?.b++;", "var x = {}; [x?.y = 42] = [23];", "({ a = 1 });",
+                               "({ __proto__: null, '__proto__': null });", "({ get a(p) {} });", "({ set a(...p) {} });", "import.meta;",
+                               "function f() { try {} catch (e) { function e() {} } }", "function f() { try {} catch (e) { let e; } }",
+                               "for (;false;) l1: l2: function f() {}", "if (0) l: function f() {}", "'use strict'; l: function g() {}",
+                               "'use strict'; yield: 1;", "(function* () { ({ yield } = {}); });", "class C { static { return; } }"})
+        CHECK_THROWS(run(source), script::ErrorCode::SyntaxError);
+    CHECK_EQ(run("var a, r = [], o = { p: { q: 1 } }; ({ a = 1 } = {}); ({ __proto__: r[0], __proto__: r[1] } = { __proto__: 5 });"
+                 "x: { y: { break x; } } l: function lf() {} for (async in { k: 1 }) ; (o?.p).q = 2;"
+                 "[a, r.length, (0 && 0) ?? 3, 1 || (null ?? 2), 1_0.5_0e1_0, async, o.p.q, try_()].join();"
+                 "function try_() { try { throw 1; } catch (e) { var e = 2; return e; } }"),
+             std::string("1,2,0,1,105000000000,k,2,2"));
+}
+
+TEST(aFunctionOfABlockIsAVarOnlyWhereThatMakesNoClash)
+{
+    // The name of catch (f) is no obstacle: the var outside gets the function.
+    CHECK_EQ(run("(function () { var before = f; try { throw null; } catch (f) { { function f() { return 123; } } } return [before, typeof f, f()].join(); })()"),
+             std::string(",function,123"));
+    // The names of a catch pattern, a parameter and a let of the program are.
+    CHECK_EQ(run("(function () { try { throw {}; } catch ({ f }) { { function f() {} } } return typeof f; })()"), std::string("undefined"));
+    CHECK_EQ(run("(function (f = 123) { var first = f; { function f() {} } return [first, f].join(); })()"), std::string("123,123"));
+    CHECK_EQ(run("let f = 123; { function f() {} } f"), std::string("123"));
+}
+
+TEST(aNameInAWithIsLookedUpOnceForAnAssignment)
+{
+    // The object that had the name gets the value, even when reading or the right side took the name off it.
+    CHECK_EQ(run("function f() { var x = 0; var scope = { get x() { delete this.x; return 6; } }; with (scope) { x /= 3; } return [scope.x, x].join(); } f()"),
+             std::string("2,0"));
+    CHECK_EQ(run("function f() { var x = 0; var scope = { x: 1 }; with (scope) { x = (delete scope.x, 2); } return [scope.x, x].join(); } f()"),
+             std::string("2,0"));
+    CHECK_EQ(run("function f() { var x = 0; var scope = { get x() { delete this.x; return 1; } }; with (scope) { x++; } return [scope.x, x].join(); } f()"),
+             std::string("2,0"));
+    CHECK_THROWS(run("var scope = { get x() { delete this.x; return 2; } }; with (scope) { (function () { 'use strict'; x--; })(); }"),
+                 script::ErrorCode::ReferenceError);
+    // delete of a name the object has takes it off the object; delete of a super property is a ReferenceError.
+    CHECK_EQ(run("var p3 = 3; var o = { p3: 'c' }; with (o) { var del = delete p3; } [del, o.p3, p3].join()"), std::string("true,,3"));
+    CHECK_THROWS(run("class C { static m() { delete super.x; } } C.m();"), script::ErrorCode::ReferenceError);
+    // A typed array on the prototype chain takes a numeric name it has no element for.
+    CHECK_EQ(run("const r = Object.create(new Int8Array(1)); r[1.5] = 1; r[-1] = 1; r[0] = 7; [Object.keys(r).join(), r[0]].join()"), std::string("0,7"));
+}
+
+TEST(earlyErrorsOfImportCallsAccessorsAndPrivateNames)
+{
+    for (const char* source : {"new import('x');", "import(...['x']);", "im\\u0070ort('x');", "function f() { new.t\\u0061rget; }",
+                               "class C { get a(p) {} }", "class C { set a(p, q) {} }", "var r; ({...r,} = {});", "({ #m() {} });",
+                               "class C { #x; m() { const { #x: x } = this; } }", "class C { #m; f() { return super.#m; } }",
+                               "'use strict'; public = 42;", "({ get x() { 'use strict'; return static; } });"})
+        CHECK_THROWS(run(source), script::ErrorCode::SyntaxError);
+    CHECK_EQ(run("var public = 1, r; ({ ...r } = { a: 2 }); class C { get a() { return 3; } set a(v) {} } [public, r.a, new C().a].join()"),
+             std::string("1,2,3"));
+}
+
+TEST(aLoopHeadNameIsNotReadableInItsCollection)
+{
+    CHECK_THROWS(run("let x = 1; for (let x of [x]) {}"), script::ErrorCode::ReferenceError);
+    CHECK_THROWS(run("function f() { let x = 1; for (const x in { [x]: 1 }) {} } f();"), script::ErrorCode::ReferenceError);
+    CHECK_EQ(run("var s = 0; let x = [1, 2]; for (let y of x) s += y; for (const [a, b] of new Map([[3, 4]])) s += a + b; s"), std::string("10"));
+}
+
+TEST(aStoreThroughSuperStartsAtTheHomeObjectsPrototype)
+{
+    // The setter of the prototype runs with `this` as the receiver; with none, `this` gets the property.
+    CHECK_EQ(run("var proto = { _x: 0, set x(v) { this._x = v; }, y: 5 };"
+                 "var o = { __proto__: proto, set x(v) { super.x = v; }, m() { super.y = 7; return super.y; },"
+                 "          n(k) { super[k] += 1; return this[k]; }, d() { [super.p, super['q']] = [1, 2]; return this.p + this.q; } };"
+                 "o.x = 3; [o._x, proto._x, o.m(), o.y, proto.y, o.n('y'), o.d()].join()"),
+             std::string("3,0,5,7,5,6,3"));
+    CHECK_EQ(run("class A { set v(x) { this.got = x; } } class B extends A { set v(x) { super.v = x * 2; } }"
+                 "var b = new B(); for (var i = 0; i < 3000; i++) b.v = i;"
+                 "var none = { f() { 'use strict'; super.x = 1; } }; Object.setPrototypeOf(none, null); var threw = false;"
+                 "try { none.f(); } catch (e) { threw = e instanceof TypeError; } [b.got, threw].join()"),
+             std::string("5998,true"));
+    // A class field and a store through `super` on a proxy go through its traps.
+    CHECK_EQ(run("var log = []; var p = new Proxy({}, { defineProperty(t, k, d) { log.push('define ' + k); return Reflect.defineProperty(t, k, d); },"
+                 "  getOwnPropertyDescriptor(t, k) { log.push('get ' + k); return Reflect.getOwnPropertyDescriptor(t, k); } });"
+                 "class A { constructor() { return p; } } class B extends A { f = 1; constructor() { super(); super.g = 2; } }"
+                 "new B(); log.join() + ':' + p.f + p.g"),
+             std::string("define f,get g,define g:12"));
+}
+
+TEST(lexicalDeclarationsOfAScriptAreNoPropertiesOfTheGlobalObject)
+{
+    CHECK_EQ(run("let a = 1; const b = 2; class C {} [typeof globalThis.a, typeof globalThis.b, typeof globalThis.C, a + b, typeof C,"
+                 " delete a, Object.keys(globalThis).indexOf('a'), Reflect.ownKeys(globalThis).some(k => typeof k == 'symbol' && k.description == 'a')].join()"),
+             std::string("undefined,undefined,undefined,3,function,false,-1,false"));
+    // The dead zone: a read, a typeof, a store and a call from a function made before the declaration ran.
+    CHECK_EQ(run("var r = []; function get() { return x; } function t(f) { try { f(); r.push('ok'); } catch (e) { r.push(e.name); } }"
+                 "t(get); t(function () { typeof x; }); t(function () { x = 1; }); t(function () { C; });"
+                 "let x = 5; class C {} t(get); x = 6; r.push(get()); r.join()"),
+             std::string("ReferenceError,ReferenceError,ReferenceError,ReferenceError,ok,6"));
+    // A `const` is read-only from every function, also from code that ran before with another global of that name.
+    CHECK_EQ(run("function set() { k = 2; } const k = 1; var r = []; try { set(); } catch (e) { r.push(e.name); }"
+                 "for (var i = 0; i < 3000; i++) { try { set(); } catch (e) {} } r.push(k); r.join()"),
+             std::string("TypeError,1"));
+    // A lexical binding hides a property of the global object, which stays, also from code that read the property before.
+    // What a script cannot declare: a name that is a `var` or a fixed property of the global object.
+    js::Context on;
+    const auto each = [&](const char* source) {
+        try {
+            return on.eval(source, "<test>.js", script::Language::JavaScript).toString();
+        } catch (const script::Error& e) {
+            return std::string(e.what()).substr(0, 11);
+        }
+    };
+    CHECK_EQ(each("function read() { return Array; } for (var i = 0; i < 3000; i++) read(); typeof read()"), std::string("function"));
+    CHECK_EQ(each("let Array = 7; [read(), typeof globalThis.Array].join()"), std::string("7,function"));
+    CHECK_EQ(each("var v = 1; let l = 2; l"), std::string("2"));
+    CHECK_EQ(each("var early = 1; let v = 3;"), std::string("SyntaxError"));
+    CHECK_EQ(each("typeof early"), std::string("undefined"));  // a script that cannot declare all its names declares none
+    CHECK_EQ(each("var l;"), std::string("SyntaxError"));
+    CHECK_EQ(each("let undefined;"), std::string("SyntaxError"));
+    CHECK_EQ(each("function NaN() {}"), std::string("TypeError: "));
+    // A later script sees the binding, and may declare the name again (Context::Options::redeclare).
+    CHECK_EQ(each("l + 1"), std::string("3"));
+    CHECK_EQ(each("let l = 10; l"), std::string("10"));
+    js::Context::Options strict;
+    strict.redeclare = false;
+    js::Context once(strict);
+    CHECK_EQ(once.eval("let q = 1; q", "<test>.js", script::Language::JavaScript).toString(), std::string("1"));
+    bool threw = false;
+    try {
+        once.eval("let q = 2;", "<test>.js", script::Language::JavaScript);
+    } catch (const script::Error&) {
+        threw = true;
+    }
+    CHECK(threw);
+    // Eval code: an indirect eval has lexical declarations of its own, and its `var` does not take the name of a lexical
+    // binding of the global scope or pass one of its caller; a strict eval has variables of its own.
+    js::Context::Options options;
+    options.runtimeCode = true;
+    js::Context ev(options);
+    const auto evaluate = [&](const char* source) { return ev.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    CHECK_EQ(evaluate("let g = 1; var r = []; (0, eval)('let inner = 2; r.push(inner + g)'); r.push(typeof inner);"
+                      "try { (0, eval)('var g;'); r.push('ok'); } catch (e) { r.push(e.name); }"
+                      "try { (function () { { let z; { eval('var z;'); } } })(); r.push('ok'); } catch (e) { r.push(e.name); }"
+                      "(function () { 'use strict'; var s = 0; (function () { eval('var s = 1'); r.push(s); })(); })();"
+                      "(0, eval)('var made = 1'); r.push(Object.getOwnPropertyDescriptor(globalThis, 'made').configurable); r.join()"),
+             std::string("3,undefined,SyntaxError,SyntaxError,0,true"));
+}
+
+TEST(whatSloppyCodeMayWriteThatStrictCodeMayNot)
+{
+    // (`Function` makes the code that must not compile.)
+    const auto ev = [](const char* source) {
+        js::Context::Options options;
+        options.runtimeCode = true;
+        js::Context ctx(options);
+        return ctx.eval(source, "<test>").toString();
+    };
+    // A word that is reserved only in some code is a name elsewhere, written with an escape or not.
+    CHECK_EQ(ev("var impl\\u0065ments = 1, l\\u0065t = 2, yi\\u0065ld = 3, \\u0061wait = 4, \\u0061sync = 5;"
+                 "var r = []; for (\\u0061sync of [7]) r.push(async); [implements + let + yield + await, r[0]].join()"),
+             std::string("10,7"));
+    CHECK_EQ(ev("var r = []; ['\"use strict\"; var impl\\\\u0065ments;', 'var v\\\\u0061r;', 'function* g() { var yi\\\\u0065ld; }',"
+                 " 'async function f() { var \\\\u0061wait; }', 'class l\\\\u0065t {}']"
+                 ".forEach(function (s) { try { Function(s); r.push('ok'); } catch (e) { r.push(e.name); } }); r.join()"),
+             std::string("SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError"));
+    // `let` as a variable: the body of a statement, and the head of a `for`.
+    CHECK_EQ(ev("var let = 0, o = { k: 1 }, r = []; if (true) let\n{ r.push('block'); }\n"
+                 "for (let; ;) break; for (let = 3; ;) break; r.push(let); for (let in o) ; r.push(let); r.join()"),
+             std::string("block,3,k"));
+    // A call as a target: the call is made, then a ReferenceError; an early error in strict code and in a pattern.
+    CHECK_EQ(ev("var n = 0, r = []; function f() { n++; return {}; }"
+                 "[function () { f() = r.push('rhs'); }, function () { f() += 1; }, function () { f()++; }, function () { --f(); },"
+                 " function () { for (f() in { a: 1 }) ; }, function () { for (f() of [1]) ; }]"
+                 ".forEach(function (t) { try { t(); r.push('ok'); } catch (e) { r.push(e.name); } }); r.push(n);"
+                 "['\"use strict\"; f() = 1;', '[f()] = [];', 'f() &&= 1;', 'f?.() = 1;', 'new f() = 1;', 'f()`` = 1;']"
+                 ".forEach(function (s) { try { Function(s); r.push('ok'); } catch (e) { r.push(e.name); } }); r.join()"),
+             std::string("ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,6,"
+                         "SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError"));
+    // `for (var a = 1 in o)`, an `in` between `?` and `:` in a `for` head, and a field named get before a generator.
+    CHECK_EQ(ev("var r = []; for (var a = (r.push('init'), 5) in {}) ; r.push(a); for (var b = 0 in { k: 1 }) r.push(b);"
+                 "for (var c = true ? 'k' in { k: 1 } : 0; c; c = false) r.push(c);"
+                 "class C { get\n*g() { yield 1; } } r.push('get' in new C(), typeof C.prototype.g);"
+                 "try { Function('\"use strict\"; for (var a = 1 in {}) ;'); } catch (e) { r.push(e.name); } r.join()"),
+             std::string("init,5,k,true,true,function,SyntaxError"));
+    // A tagged template may have an escape that is none: the chunk is undefined, and its raw form is as written.
+    CHECK_EQ(ev("function tag(s) { return s.map(String).join('/') + '|' + s.raw.join('/'); }"
+                 "var r = [tag`\\xg${0}ok\\n${1}\\01`, tag`\\u{110000}`]; try { Function('`\\\\xg`'); } catch (e) { r.push(e.name); } r.join()"),
+             std::string("undefined/ok\n/undefined|\\xg/ok\\n/\\01,undefined|\\u{110000},SyntaxError"));
+    // A member that one expression reads and then stores has its key made once, in compiled code too.
+    CHECK_EQ(ev("var n = 0, key = { toString() { n++; return 'p'; } }, o = { p: 1 };"
+                "o[key] += 1; o[key]++; ++o[key]; o[key] ||= 5; o[key] &&= 7; o[key] ?\?= 1; o[key] **= 2;"
+                "function hot() { var c = 0, k = { toString() { c++; return 'q'; } }, t = { q: 0 };"
+                "  for (var i = 0; i < 30000; i++) { t[k] += 1; t[k]++; } return [c, t.q]; }"
+                "var m = 0, two = { toString() { m++; return 'z'; } }, w = {}; var read = w[two]; w[two] = 1; [n, o.p, hot(), m].join()"),
+             std::string("7,49,60000,60000,2"));
+    // An anonymous class takes the name of the variable it is assigned to; a target in parentheses gives no name.
+    CHECK_EQ(ev("var cls, fn, keeps; cls = class {}; (fn) = function () {}; keeps = class { static name() {} };"
+                "[cls.name, JSON.stringify(fn.name), typeof keeps.name].join()"),
+             std::string("cls,\"\",function"));
+    // A hashbang line ends at a line separator, and `-->` after comments at the start of the source is a comment.
+    CHECK_EQ(ev("#! hashbang\xe2\x80\xa8" "var h = 1; h"), std::string("1"));
+    CHECK_EQ(ev("/* a */ /* b */ --> comment\n2"), std::string("2"));
+}
+
+TEST(classScopesOfPrivateNamesStaticBlocksAndLoopVariables)
+{
+    // A class with very many private names (one array holds them, not a variable each).
+    std::string big = "class C {";
+    for (int i = 0; i < 1500; ++i)
+        big += " #p" + std::to_string(i) + " = " + std::to_string(i) + ";";
+    big += " #m() { return this.#p7 + this.#p1499; } static has(o) { return #p300 in o; }"
+           " sum() { let s = 0; for (let i = 0; i < 1000; i++) s += this.#p1 + this.#m(); return s; }"
+           " inner() { return class { #p5 = 'in'; get() { return this.#p5; } }; } set(v) { this.#p1499 = v; return (() => this.#p1499)(); } }"
+           "var c = new C(), r = [c.sum(), C.has(c), C.has({}), new (c.inner())().get(), c.set(9)];"
+           "try { C.prototype.sum.call({}); } catch (e) { r.push(e.name); } r.join()";
+    CHECK_EQ(run(big.c_str()), std::string("1507000,true,false,in,9,TypeError"));
+    // The heritage of a class does not see the private names of the class; it sees those of a class around it.
+    bool threw = false;
+    try {
+        run("class C extends class { x = this.#foo; } { #foo; }");
+    } catch (const script::Error&) {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK_EQ(run("class Outer { #foo = 4; make() { return class extends class { constructor(o) { this.x = o.#foo; } } { #foo = 1; }; } }"
+                 "var o = new Outer(); new (o.make())(o).x"),
+             std::string("4"));
+    // The `var`s of a static block are its own.
+    CHECK_EQ(run("var t = 'outer', probe, inner, f;"
+                 "class C { static { var t = 'first'; inner = t; f = () => t; } static { probe = t; }"
+                 "          static { var u = 1; function g() { return u; } probe += g(); } } [probe, inner, f(), t, typeof u].join()"),
+             std::string("outer1,first,first,outer,undefined"));
+    // A closure made by an initializer of a `for` keeps the variable as the initializers left it.
+    CHECK_EQ(run("var before, test, body, incr, go = true;"
+                 "for (let x = 'outside', _ = before = function () { return x; }; go && (x = 'inside', test = function () { return x; });"
+                 "     incr = function () { return x; }) body = function () { return x; }, go = false;"
+                 "[before(), test(), body(), incr()].join()"),
+             std::string("outside,inside,inside,inside"));
+}
+
+TEST(aNameOfAWithObjectIsLookedForAgainBeforeItIsReadOrStored)
+{
+    // The object is asked whether it has the name (and its unscopables), then asked again before the read or the store.
+    CHECK_EQ(run("var log = [], p = new Proxy({ a: 1, f() { return 2; } }, {"
+                 "  has(t, k) { log.push('has:' + String(k)); return Reflect.has(t, k); },"
+                 "  get(t, k, r) { if (typeof k == 'string') log.push('get:' + k); return Reflect.get(t, k, r); },"
+                 "  set(t, k, v, r) { log.push('set:' + k); return Reflect.set(t, k, v, r); } });"
+                 "with (p) { a; a = 5; a += 1; f(); } log.join()"),
+             std::string("has:a,has:a,get:a,has:a,has:a,set:a,has:a,has:a,get:a,has:a,set:a,has:f,has:f,get:f"));
+    // A `var` with an initializer finds its object before the initializer runs; strict code does not read a name that left.
+    CHECK_EQ(run("var o = { v: 1 }; with (o) { var v = delete o.v; }"
+                 "var gone = { x: 1, get [Symbol.unscopables]() { delete this.x; return undefined; } }, r;"
+                 "with (gone) { r = (function () { 'use strict'; try { return x; } catch (e) { return e.name; } })(); } [o.v, v, r].join()"),
+             std::string("true,,ReferenceError"));
+}
+
+TEST(aVarOfEvalCodeHidesAVariableOfAFunctionAroundTheCaller)
+{
+    script::Context::Options options;
+    options.runtimeCode = true;
+    script::Context context(options);
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    // The `var` is a new variable of the function that called eval; the target of an assignment is found before its
+    // right side runs.
+    CHECK_EQ(js("function a() { var x = 3; var i = (function () { x *= (eval('var x = 2;'), 4); return x; })(); return [i, x]; }"
+                "function b() { var x = 0; var i = (function () { x = (eval('var x;'), 1); return x; })(); return [i, x]; }"
+                "a() + ' ' + b()"),
+             std::string("2,12 ,1"));
+    // Reads, stores, closures and delete see the new variable; the outer one comes back after the delete.
+    CHECK_EQ(js("function c() { var x = 1; return (function () { eval('var x = 5; function g() { return x; }'); x++;"
+                "  return [x, g(), typeof x, delete x, (() => x)()]; })().concat(x); } c().join()"),
+             std::string("6,6,number,true,1,1"));
+    // Eval code in eval code declares in the same function; a variable of the caller itself is that variable.
+    CHECK_EQ(js("function d() { var x = 1; (function () { eval(\"eval('var x = 7')\"); x = 8; })(); return x; }"
+                "function e() { var x = 1; eval('var x = 2'); return x; }"
+                "function f() { var x = 1; return (() => { eval('var x = 2'); return x; })() + x; }"
+                "var gx = 1; function g() { gx = (eval('var gx = 5'), 2); return gx; } [d(), e(), f(), g(), gx].join()"),
+             std::string("1,2,3,5,2"));
+}
+
+TEST(evalCodeKnowsTheKindOfTheCallersNamesAndOtherSmallRules)
+{
+    script::Context::Options options;
+    options.runtimeCode = true;
+    script::Context context(options);
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    // Eval code cannot store to a constant of its caller or read a variable in its dead zone; the own name of a function
+    // expression takes no store.
+    CHECK_EQ(js("function a() { const c = 1; try { eval('c = 2'); } catch (e) { return e.name + c; } }"
+                "function b() { try { eval('x'); } catch (e) { return e.name; } let x = 1; }"
+                "var f = function B() { eval('B = 1'); return B === f; };"
+                "var g = function B() { 'use strict'; try { eval('B = 1'); } catch (e) { return e.name; } };"
+                "function h() { let x = 1; const k = 2; return eval('x = 5; x + k + eval(\"x + k\")'); } [a(), b(), f(), g(), h()].join()"),
+             std::string("TypeError1,ReferenceError,true,TypeError,14"));
+    // A rest parameter of a function whose `arguments` a function inside or eval code can reach.
+    CHECK_EQ(js("function r1(...[a]) { eval('1'); return a; }"
+                "function r2(q, ...[a, b = eval('a + 1')]) { return [a, b, arguments.length, (() => arguments[0])()]; }"
+                "var x = 'outside', p1, p2;"
+                "function r3(_ = p1 = function () { return x; }, ...[__ = (eval('var x = \"inside\";'), p2 = function () { return x; })]) {}"
+                "r3(); [r1(4), r2(4, 5), p1(), p2(), x].join()"),
+             std::string("4,5,6,2,4,inside,inside,outside"));
+    // `super` in the default value of a parameter.
+    CHECK_EQ(js("var o = { m(x = super.toString) { return x; }, n() { return ((y = super.toString) => y)(); } }; o.toString = null;"
+                "[o.m() === Object.prototype.toString, o.n() === Object.prototype.toString].join()"),
+             std::string("true,true"));
+    // A store to a property of a primitive: a setter or a proxy of its prototypes takes it.
+    CHECK_EQ(js("var n = 0, kinds = [];"
+                "Object.defineProperty(String.prototype, 't', { set(v) { 'use strict'; n += v; kinds.push(typeof this); }, configurable: true });"
+                "''.t = 3; ''['t'] = 4; delete String.prototype.t;"
+                "Object.setPrototypeOf(Number.prototype, new Proxy({}, { set(t, k, v, r) { n += 10; kinds.push(typeof r); return true; } }));"
+                "0..t = null; (1)['u'] = 2; Object.setPrototypeOf(Number.prototype, Object.prototype);"
+                "var strict = (function () { 'use strict'; try { 'abc'.x = 1; } catch (e) { return e.name; } })();"
+                "'abc'.x = 1; [n, kinds, strict].join()"),
+             std::string("27,string,string,number,number,TypeError"));
+    // Early errors: a private name that is not the left side of `in`, an optional chain in parentheses as a target, a
+    // lone `super`. A string with a line continuation is no directive.
+    CHECK_EQ(js("var r = []; for (const s of ['class C { #f; m() { #f in #f in this; } }', 'class C { #f; m() { for (#f in []) ; } }',"
+                "  '(x?.y) = 1', 'super;', 'class C { #f; static m(o) { return [#f in o, 1 + (#f in o)]; } }', 'var a = { b: {} }; (a?.b).c = 1']) {"
+                "  try { eval(s); r.push('ok'); } catch (e) { r.push(e.name); } }"
+                "function d() { 'use str\\\nict'; return this !== undefined; } r.push(d.call(undefined)); r.join()"),
+             std::string("SyntaxError,SyntaxError,SyntaxError,SyntaxError,ok,ok,true"));
+}
+
+TEST(completionOfFinallyOptionalEvalAndTargetsInWith)
+{
+    script::Context::Options options;
+    options.runtimeCode = true;
+    script::Context context(options);
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    // A finally block that leaves early gives its own value, or undefined; one that ends keeps the value of the try.
+    CHECK_EQ(js("[eval('99; do { -99; try { 39 } catch (e) { -1 } finally { break; -2 }; } while (false);'),"
+                " eval('1; do { 2; try { 3 } finally { 4; break; } } while (false)'), eval('1; try { 3 } finally { 4 }')].join()"),
+             std::string(",4,3"));
+    // `eval?.()` is no direct eval.
+    CHECK_EQ(js("var a = 'global'; function fn() { const a = 'local'; return eval?.('a') + eval('a'); } fn()"), std::string("globallocal"));
+    // A function in a block named `arguments` is no variable of the function around it.
+    CHECK_EQ(js("(function () { var r; { r = arguments(); function arguments() {} } return String(r) + arguments.toString(); })()"),
+             std::string("undefined[object Arguments]"));
+    // The target of an object pattern property is looked for in a `with` object before the property is read.
+    CHECK_EQ(js("var log = [], key = { toString() { log.push('key'); return 'p'; } }, src = { get p() { log.push('get'); } }, dflt = 0, t;"
+                "with (new Proxy({}, { has(o, k) { log.push('has:' + String(k)); return false; } })) { var { [key]: t = dflt } = src; }"
+                "log.join()"),
+             std::string("has:src,has:key,key,has:t,get,has:dflt"));
+}
+
+TEST(theCodeOfAnIndirectEvalCompilesItsFunctionsAtTheirFirstCall)
+{
+    script::Context::Options options;
+    options.runtimeCode = true;
+    script::Context context(options);
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    // A declaration, an arrow (its `this` is the global object), a function expression and a method, each with a body long
+    // enough to be left for its first call; strict code; an arrow of a direct `eval` that reads `this`.
+    CHECK_EQ(js("var pad = '/*' + 'x'.repeat(300) + '*/'; "
+                "var r = (0, eval)('var gx = 1; let lx = 2; const cx = 3; function big(a) { ' + pad + ' return a + gx + lx + cx; }' "
+                " + 'var arr = () => { ' + pad + ' return this === globalThis; }; var fe = function () { ' + pad + ' lx++; return typeof arguments + lx; };' "
+                " + 'class K { m() { ' + pad + ' return lx; } } [big(1), arr(), fe(), new K().m(), (() => typeof this)()].join()'); "
+                "var s = (0, eval)('\"use strict\"; var sx = 5; function sf() { ' + pad + ' return sx + (this === undefined ? 1 : 0); } sf()'); "
+                "var d = eval('(() => this === globalThis)()'); "
+                "[r, typeof gx, typeof lx, typeof big, s, typeof sx, d].join(' ')"),
+             std::string("7,true,object3,3,object number undefined function 6 undefined true"));
+}
+
+TEST(aTailCallOfStrictCodeDoesNotGrowTheStack)
+{
+    // The call is what the function returns: directly, or as the last operand of ?:, &&, ||, ?? and the comma, also in a
+    // catch block.
+    CHECK_EQ(run("'use strict';"
+                 "function sum(n, acc) { if (n === 0) return acc; return sum(n - 1, acc + n); }"
+                 "function even(n) { return n === 0 ? true : odd(n - 1); } function odd(n) { return n === 0 ? false : even(n - 1); }"
+                 "var o = { m(n) { return n ? this.m(n - 1) : this === o; } };"
+                 "function h(n) { function getH() { return h; } try { throw 1; } catch (e) { return n && (0, getH()(n - 1)); } }"
+                 "[sum(300000, 0), even(300001), o.m(200000), h(100000)].join()"),
+             std::string("45000150000,false,true,0"));
+    // No tail call: sloppy code, a call in a try block, a call whose result is used.
+    CHECK_EQ(run("function sloppy(n) { return n ? sloppy(n - 1) : 1; }"
+                 "function guarded(n) { 'use strict'; try { return n ? guarded(n - 1) : 0; } finally { } }"
+                 "function used(n) { 'use strict'; return n ? used(n - 1) + 1 : 0; }"
+                 "var r = []; for (const f of [sloppy, guarded]) try { f(3000000); r.push('no'); } catch (e) { r.push(e.name); }"
+                 "r.push(used(500)); r.join()"),
+             std::string("RangeError,RangeError,500"));
+}
+
+TEST(aDerivedConstructorDoesNotCatchTheErrorOfWhatItReturns)
+{
+    // The check of the returned value is outside the try blocks of the constructor.
+    CHECK_EQ(run("var caught = 0; class C extends class {} { constructor() { super(); try { return 0; } catch (e) { caught++; return; } } }"
+                 "class D extends class {} { constructor(v) { super(); try { return v; } finally { caught += 10; } } }"
+                 "var r = []; try { new C(); r.push('no'); } catch (e) { r.push(e.name); }"
+                 "var o = {}; r.push(new D(o) === o, new D() instanceof D, caught); r.join()"),
+             std::string("TypeError,true,true,20"));
+    // A `return` with no value in an async generator awaits nothing: it takes as many turns as the end of the body.
+    js::Context ctx;
+    ctx.eval("var log = []; async function* a() { return; } async function* b() {}"
+             "a().next().then(() => log.push('a')); b().next().then(() => log.push('b'));"
+             "Promise.resolve().then(() => log.push(1)).then(() => log.push(2));");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("log.join()").toString(), std::string("a,b,1,2"));
+}
+
+TEST(deleteOfAnOptionalChainAndEvalThroughALocalName)
+{
+    // A chain that stops at a `?.` deletes nothing and gives true.
+    CHECK_EQ(run("var o = { a: { b: 1 }, n: null };"
+                 "[delete undefined?.x, delete null?.['x'], delete null?.(), delete o.n?.b.c, delete o?.a.b, 'b' in o.a, delete o.a?.['c']].join()"),
+             std::string("true,true,true,true,true,false,true"));
+    CHECK_EQ(run("'use strict'; var o = Object.freeze({ b: 1 }); var r; try { delete o?.b; r = 'no'; } catch (e) { r = e.name; } r"), std::string("TypeError"));
+    // A call of a local variable named `eval` is a direct eval when the variable holds the eval function.
+    script::Context::Options options;
+    options.runtimeCode = true;
+    script::Context context(options);
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    CHECK_EQ(js("function f(eval) { var q = 5; return eval('q'); } [f(eval), f(x => x + '!')].join()"), std::string("5,q!"));
+    // `Array.prototype.toString` calls the `join` the array has now.
+    CHECK_EQ(run("Array.prototype.join = function () { return 'mine'; }; Array.prototype.toString.call([1, 2])"), std::string("mine"));
+#if !defined(__SANITIZE_ADDRESS__)
+    // A source that the parser has no memory for is a RangeError that the program can catch. (Under the address
+    // sanitizer a node is an allocation of its own, as `Node::operator new` has it, so the pool of the parser does not fill.)
+    CHECK_EQ(js("var s = '{}'; for (var i = 0; i < 22; i++) s += s; var r; try { eval(s); r = 'no'; } catch (e) { r = e.name; } r"),
+             std::string("RangeError"));
+#endif
+}
+
+TEST(aStoreBehindAnArraysLastElementAsksThePrototypes)
+{
+    // An index right behind the last element is no element yet: a setter of a prototype at that index takes the store,
+    // from `a[i] = v` and from `push`, in code that has run often as in code that has not, for each kind of array.
+    const char* program =
+        "var n = 0, out = '';"
+        "function makeStore() { return function (a, i, v) { a[i] = v; }; } function makePush() { return function (a, v) { a.push(v); }; }"
+        "function mk(kind) { if (kind == 3) { var t = [1]; t.tag = 1; return t; } return kind == 0 ? [1] : kind == 1 ? [1.5] : ['s']; }"
+        "for (var kind = 0; kind < 4; kind++) for (const N of [30, 3000]) {"
+        "  delete Array.prototype[1];"
+        "  var S = makeStore(), P = makePush();"
+        "  var val = kind == 1 ? 2.5 : kind == 2 ? 'x' : 2;"
+        "  for (var k = 0; k < N; k++) { var a = mk(kind), b = mk(kind); S(a, 1, val); P(b, val); if (a[1] !== val || b[1] !== val) out += 'lost '; }"
+        "  Object.defineProperty(Array.prototype, 1, { set(v) { n++; }, configurable: true });"
+        "  n = 0; for (var k = 0; k < N; k++) S(mk(kind), 1, val); if (n != N) out += 'store ' + kind + '/' + N + ' ';"
+        "  n = 0; for (var k = 0; k < N; k++) P(mk(kind), val); if (n != N) out += 'push ' + kind + '/' + N + ' ';"
+        "}"
+        "delete Array.prototype[1];"
+        "Object.defineProperty(Object.prototype, 1, { set(v) { n++; }, configurable: true });"
+        "n = 0; var x = [5]; x[1] = 7; out += n + ',' + x.length; delete Object.prototype[1];"
+        "var let_, value; Object.defineProperty(Array.prototype, 1, { set(v) { value = v; }, configurable: true });"
+        "for ([let_][1] in { key: 1 }) ; delete Array.prototype[1]; out + ',' + value";
+    CHECK_EQ(run(program), std::string("1,1,key"));
+    // `splice` sets the length, as the other methods that change it do: a read-only one is a TypeError.
+    CHECK_EQ(run("var a = [0, 1, 2]; Object.defineProperty(a, 'length', { writable: false });"
+                 "var r = []; for (const f of [() => a.splice(1, 2, 4), () => a.splice(1, 1, 4), () => Object.freeze([1]).splice(0, 0)])"
+                 "  try { f(); r.push('ok'); } catch (e) { r.push(e.name); } r.join() + ':' + a.length"),
+             std::string("TypeError,TypeError,TypeError:3"));
+}
+
+TEST(aStrictAssignmentLooksForItsNameBeforeItsRightSideRuns)
+{
+    // Strict code: a name that is no binding when the assignment starts is a ReferenceError after the right side has
+    // run, also when the right side made a property of the global object by that name. A name the program declares, or
+    // one that is there already, is assigned as ever.
+    CHECK_EQ(run("'use strict'; var g = globalThis, r = [], declared = 1; g.there = 1;"
+                 "function mk() { return 3; }"
+                 "try { made = (g.made = 5); r.push('no'); } catch (e) { r.push(e.name, g.made); }"
+                 "made = mk(); there = mk(); declared = mk(); r.push(made, there, declared);"
+                 "function f(k) { try { late = k == 4000 ? (g.late = 1) : mk(); return 1; } catch (e) { return 0; } }"
+                 "var ok = 0; for (var k = 0; k < 5000; k++) ok += f(k); r.push(ok, g.late); r.join()"),
+             std::string("ReferenceError,5,3,3,3,999,3"));
+}
+
+TEST(anArrayWithAnIndexOrALengthFarPastItsElementsIsSparse)
+{
+    // An index or a `length` further past the end than an array keeps in a row: the array is one still, and holds
+    // only what it was given.
+    CHECK_EQ(run("var a = [1, 2, 3]; a[4294967294] = 9;"
+                 "[a.length, a[0], a[4294967294], Array.isArray(a), Object.prototype.toString.call(a), Object.keys(a).join('|'),"
+                 " Object.getOwnPropertyNames(a).join('|'), JSON.stringify(Object.getOwnPropertyDescriptor(a, 'length'))].join()"),
+             std::string("4294967295,1,9,true,[object Array],0|1|2|4294967294,0|1|2|4294967294|length,"
+                         "{\"value\":4294967295,\"writable\":true,\"enumerable\":false,\"configurable\":false}"));
+    CHECK_EQ(run("var a = new Array(4294967295); a[3] = 'x'; var b = []; b.length = 4294967295; var c = [1];"
+                 "Object.defineProperty(c, 'length', { value: 4294967295 });"
+                 "[a.length, a.indexOf('x'), a.lastIndexOf('x', 10), 5 in a, b.length, c.length, c[0]].join()"),
+             std::string("4294967295,3,3,false,4294967295,4294967295,1"));
+    // A shorter `length` takes the elements past it, down to one that is not configurable.
+    CHECK_EQ(run("var a = [1, 2, 3]; a[2147483648] = 4; a.length = 2; var b = [1]; b[2147483648] = 2;"
+                 "Object.defineProperty(b, 5, { value: 'kept', configurable: false }); b[9] = 3; b.length = 0;"
+                 "[a.length, a.join(), 2147483648 in a, JSON.stringify(a), b.length, b[5], 9 in b].join()"),
+             std::string("2,1,2,false,[1,2],6,kept,false"));
+    // `push` at the largest length stores its element and then fails on the length, as the language has it; a `length`
+    // that is read-only takes no index at or past it.
+    CHECK_EQ(run("var a = []; a.length = 4294967295; var r; try { a.push(1); r = 'no'; } catch (e) { r = e.name; }"
+                 "var b = [1]; b[2147483648] = 2; Object.defineProperty(b, 'length', { writable: false }); b[2147483649] = 3; b[7] = 'in';"
+                 "[r, a[4294967295], a.length, b.length, 2147483649 in b, b[7]].join()"),
+             std::string("RangeError,1,4294967295,2147483649,false,in"));
+    // The methods read it as the language says, and what they make of a few elements is an array as any other.
+    CHECK_EQ(run("var a = [1, 2, 3]; a[33554432] = 4;"
+                 "[a.filter(function () { return true; }).join(), a.reduce(function (x, y) { return x + y; }), a.slice(1, 3).join(),"
+                 " a.includes(4), a.at(-1), [0].concat(a).length, a.pop(), a.length].join()"),
+             std::string("1,2,3,4,10,2,3,true,4,33554434,4,33554432"));
+    // Code compiled for arrays leaves when one becomes sparse while it runs: by the array itself under another name.
+    CHECK_EQ(run("function sum(a, b, n) { var s = 0; for (var i = 0; i < n; i++) { s += a.length + a[0]; if (i === n - 2) b[2147483648] = 1; } return s; }"
+                 "for (var r = 0; r < 30; r++) sum([1, 2, 3], [], 20000); var x = [1, 2, 3]; sum(x, x, 20000)"),
+             std::string("2147563646"));
+    CHECK_EQ(run("function fill(a, b, n) { for (var i = 0; i < n; i++) { a[i] = i; if (i === 10) b[2147483648] = 1; } }"
+                 "for (var r = 0; r < 30; r++) fill([], [], 20000); var z = []; fill(z, z, 20000);"
+                 "var seen = []; var g = [1, 2, 3]; for (var v of g) { seen.push(v); if (v === 1) g[2147483648] = 1; if (seen.length > 4) break; }"
+                 "[z.length, z[5], z[19999], seen.join()].join()"),
+             std::string("2147483649,5,19999,1,2,3,,"));
+    // `Array.prototype` is an array too: an element far out is read through a hole of any array.
+    CHECK_EQ(run("Array.prototype[2147483648] = 'far'; Array.prototype[1] = 'near'; var r = [[][2147483648], [1, , 3][1]];"
+                 "Array.prototype.length = 0; r.concat([[][2147483648], [1, , 3][1], [3, 1, 2].sort().join('')]).join()"),
+             std::string("far,near,,,123"));
+}
+
+TEST(evalCodeOfADerivedConstructorCallsSuperAndOtherRulesOfTheStagingTests)
+{
+    script::Context::Options options;
+    options.runtimeCode = true;
+    script::Context context(options);
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    // Eval code of a derived constructor, or of an arrow function in one, can call `super()`; `this` is not there before.
+    CHECK_EQ(js("class B { constructor(v) { this.v = v; } }"
+                "var a = new class extends B { constructor() { var t = eval('super(5); this'); this.same = t === this; } }();"
+                "var b = new class extends B { constructor() { (() => eval('super(6)'))(); } }();"
+                "function name(f) { try { f(); return 'no'; } catch (e) { return e.name; } }"
+                "[a.v, a.same, b.v, name(() => new class extends B { constructor() { eval('this'); } }()),"
+                " name(() => new class extends B { constructor() { super(); eval('super()'); } }()),"
+                " name(function () { eval('super()'); })].join()"),
+             std::string("5,true,6,ReferenceError,ReferenceError,SyntaxError"));
+    // A parameter that has no value yet takes no store and no compound assignment.
+    CHECK_EQ(js("function name(f) { try { f(); return 'no'; } catch (e) { return e.name; } }"
+                "[name((a = (b ||= 0), b) => {}), name((a = (b = 1), b) => {}), name((a = (b += 1), b) => {})].join()"),
+             std::string("ReferenceError,ReferenceError,ReferenceError"));
+    // The value of a try statement whose catch clause ran is that of the catch clause.
+    CHECK_EQ(js("String(eval(\"try { 'try'; throw 1; } catch (e) { } finally { 'finally'; }\"))"), std::string("undefined"));
+    // A function declaration with a label is hoisted in sloppy code, and is an error in strict code.
+    CHECK_EQ(js("var r = [f1()]; L: function f1() { return 7; } { M: function f2() { return 8; } } r.push(f2()); r.join()"), std::string("7,8"));
+    const auto syntaxError = [&](const char* source) {
+        return js(("var r; try { eval(" + std::string(source) + "); r = 'no'; } catch (e) { r = e.name; } r").c_str()) == "SyntaxError";
+    };
+    CHECK(syntaxError("\"'use strict'; L: function f() {}\""));
+    CHECK(syntaxError("'async function* f() { for await (;;) ; }'"));
+    CHECK(syntaxError("'async function* f() { for await (var a = 0 in null) ; }'"));
+    CHECK(syntaxError("'(function export() {})'"));
+    CHECK(syntaxError("'async await => 1'"));
+    CHECK(syntaxError("'var o = {}; new o?.C()'"));
+    // A `var` of eval code with the name of a catch parameter is also a variable of the function; the store goes to the parameter.
+    CHECK_EQ(js("var x = 'global'; function g() { var log = ''; try { throw 8; } catch (x) { eval('var x = 42;'); log += x; } x = 'g'; return log + x; }"
+                "g() + x"),
+             std::string("42gglobal"));
+    // A function of a block in eval code is copied to the variable of the function, not to the object of a `with`.
+    CHECK_EQ(js("function w() { function g() { return 'outer'; } var o = { g() { return 'with'; } };"
+                " with (o) { eval('{ function g() { return \\'eval\\'; } }'); } return g() + o.g(); } w()"),
+             std::string("evalwith"));
+}
+
+TEST(argumentsCalleeIteratorAndMappedAttributes)
+{
+    // `callee` and `Symbol.iterator` are own properties; the prototype is `Object.prototype`.
+    CHECK_EQ(run("function f(a) { return arguments; } const x = f(1);"
+                 "[x.callee === f, Object.getOwnPropertyNames(x).join('+'), Object.getPrototypeOf(x) === Object.prototype,"
+                 " x.hasOwnProperty(Symbol.iterator), [...x].length, delete x.callee, x.callee, delete x[Symbol.iterator], Symbol.iterator in x].join()"),
+             std::string("true,0+length+callee,true,true,1,true,,true,false"));
+    // A function that is not sloppy: `callee` is the accessor that throws, %ThrowTypeError%, which is frozen.
+    CHECK_EQ(run("function g() { 'use strict'; return arguments; } const d = Object.getOwnPropertyDescriptor(g(), 'callee');"
+                 "let threw = false; try { g().callee; } catch (e) { threw = e instanceof TypeError; }"
+                 "[d.get === d.set, d.configurable, Object.isFrozen(d.get), d.get === Object.getOwnPropertyDescriptor(Function.prototype, 'caller').get,"
+                 " threw, 'callee' in (function (a = 1) { return arguments; })()].join()"),
+             std::string("true,false,true,true,true,true"));
+    // An element that maps a parameter keeps the mapping when it becomes non-configurable, and loses it when it becomes read-only.
+    CHECK_EQ(run("(function (a) { const r = []; Object.defineProperty(arguments, '0', { configurable: false }); a = 2; r.push(arguments[0]);"
+                 " arguments[0] = 3; r.push(a); Object.defineProperty(arguments, '0', { writable: false }); a = 4; r.push(a, arguments[0]);"
+                 " return r.join(); })(1)"),
+             std::string("2,3,4,3"));
+    // A shorter length stops at an element that is not configurable.
+    CHECK_EQ(run("const a = [0, 1, 2]; Object.defineProperty(a, '1', { configurable: false }); a.length = 0; let threw = false;"
+                 "try { Object.defineProperty(a, 'length', { value: 0, writable: false }); } catch (e) { threw = e instanceof TypeError; }"
+                 "[a.length, threw, Object.getOwnPropertyDescriptor(a, 'length').writable].join()"),
+             std::string("2,true,false"));
+}
+
+TEST(accessorFields)
+{
+    // A private slot, with a getter and a setter on the prototype, or on the class for a static one.
+    CHECK_EQ(run("class C { accessor x = 1; static accessor y = 2; accessor #p = 3; accessor ['z'] = 4; get p() { return this.#p; } set p(v) { this.#p = v; } }"
+                 "const c = new C(), d = Object.getOwnPropertyDescriptor(C.prototype, 'x'); const r = [c.x, C.y, c.p, c.z]; c.x = 5; C.y = 6; c.p = 7; c.z = 8;"
+                 "r.concat([c.x, C.y, c.p, c.z, Object.keys(c).length, d.get.name, d.set.name, d.enumerable, d.configurable, 'y' in Object.getOwnPropertyDescriptor(C, 'y')]).join()"),
+             std::string("1,2,3,4,5,6,7,8,0,get x,set x,false,true,false"));
+    // The getter needs an object of the class.
+    CHECK_EQ(run("class C { accessor x; } let n; try { Object.getOwnPropertyDescriptor(C.prototype, 'x').get.call({}); } catch (e) { n = e.name; } n"),
+             std::string("TypeError"));
+    // `accessor` before a line end, `=`, `;` or `(` is a name.
+    CHECK_EQ(run("class C { accessor\n x = 1; static accessor = 2; } class D { accessor() { return 3; } static accessor accessor = 4; }"
+                 "[Object.hasOwn(new C(), 'accessor'), new C().x, C.accessor, new D().accessor(), D.accessor].join()"),
+             std::string("true,1,2,3,4"));
+    script::Context::Options options;
+    options.runtimeCode = true;  // eval, for the early errors
+    script::Context on(options);
+    const auto run = [&](const char* source) { return on.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    CHECK_EQ(run("const r = []; for (const s of ['class C { accessor x() {} }', 'class C { accessor constructor; }', 'class C { accessor #x; get #x() {} }',"
+                 " 'class C { acc\\\\u0065ssor x; }', 'class C { accessor static x; }'])"
+                 " try { eval(s); r.push('ok'); } catch (e) { r.push(e.name); } r.join()"),
+             std::string("SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError"));
+}
+
+TEST(decoratorsAreEvaluatedInOrderAndAppliedLastFirst)
+{
+    // The decorators and the computed keys in the order written; then the static methods, the other methods, the static
+    // fields, the other fields and the class.
+    CHECK_EQ(run("const log = []; const d = (n) => (log.push('e' + n), (v, c) => { log.push(n + c.kind[0]); }); const k = (n) => (log.push('k' + n), n);"
+                 "@d(0) class C { @d(1) @d(2) [k('a')]() {} @d(3) static [k('b')] = 1; @d(4) c; @d(5) static s() {} @d(6) accessor e; @d(7) get g() { return 1; } @d(8) set g(v) {} }"
+                 "log.join()"),
+             std::string("e0,e1,e2,ka,e3,kb,e4,e5,e6,e7,e8,5m,2m,1m,6a,7g,8s,3f,4f,0c"));
+    // What a decorator gets: the value and the context.
+    CHECK_EQ(run("const r = []; const d = (v, c) => { r.push([typeof v, c.kind, String(c.name), c.static, c.private, Object.keys(c.access || {}).join('+'), typeof c.addInitializer, typeof c.metadata].join(':')); };"
+                 "@d class C { @d m() {} @d static #f = 1; @d accessor a; @d get g() { return 1; } @d set [Symbol.iterator](v) {} } r.join()"),
+             std::string("function:method:m:false:false:get+has:function:object,object:accessor:a:false:false:get+set+has:function:object,"
+                         "function:getter:g:false:false:get+has:function:object,function:setter:Symbol(Symbol.iterator):false:false:set+has:function:object,"
+                         "undefined:field:#f:true:true:get+set+has:function:object,function:class:C::::function:object"));
+    // `@a.b` calls b on a.
+    CHECK_EQ(run("const o = { d(v, c) { o.self = this === o; } }; const f = function () { 'use strict'; o.none = this === undefined; };"
+                 "class C { @o.d @f m() {} } [o.self, o.none].join()"),
+             std::string("true,true"));
+    CHECK_EQ(run("class C { static #d(v, c) { C.seen = c.name; } static f() { return class { @C.#d m() {} }; } } C.f(); C.seen"), std::string("m"));
+}
+
+TEST(decoratorsReplaceWhatTheyDecorate)
+{
+    CHECK_EQ(run("const w = (t) => (v) => function () { return t + '(' + v.call(this) + ')'; };"
+                 "class C { @w('a') @w('b') m() { return 'm'; } @w('p') #p() { return 'p'; } p() { return this.#p(); } @w('s') static s() { return 's'; }"
+                 " @w('g') get g() { return 'g'; } } const c = new C(); [c.m(), c.p(), C.s(), c.g].join()"),
+             std::string("a(b(m)),p(p),s(s),g(g)"));
+    // The initializers of a field run in the order of its decorators; an accessor's getter, setter and initializer.
+    CHECK_EQ(run("const i = (t) => () => function (v) { return v + t; }; class C { @i('a') @i('b') x = 'x'; @i('s') static y = 'y'; @i('p') #z = 'z'; z() { return this.#z; } }"
+                 "[new C().x, C.y, new C().z()].join()"),
+             std::string("xab,ys,zp"));
+    CHECK_EQ(run("const d = (v) => ({ get() { return v.get.call(this) * 2; }, set(x) { v.set.call(this, x + 1); }, init(x) { return x * 10; } });"
+                 "class C { @d accessor x = 1; @d static accessor #p = 2; static p(v) { if (v) C.#p = v; return C.#p; } }"
+                 "const c = new C(), r = [c.x]; c.x = 4; r.concat([c.x, C.p(), C.p(1)]).join()"),
+             std::string("20,10,40,4"));
+    // The class, with its name; the name inside the class is the new class.
+    CHECK_EQ(run("const d = (v, c) => { d.name_ = v.name + c.name; return class extends v { static tag = 1; }; };"
+                 "@d class C { static self() { return C; } static f = this; } const E = @d class {};"
+                 "[d.name_, C.tag, C.self() === C, C.f === C, E.tag].join()"),
+             std::string("EE,1,true,true,1"));
+    // A later method of the same name wins, decorated or not.
+    CHECK_EQ(run("const d = () => () => 'd'; class C { @d m() { return 1; } m() { return 2; } } class D { m() { return 2; } @d m() { return 1; } }"
+                 "[new C().m(), new D().m()].join()"),
+             std::string("2,d"));
+    script::Context::Options options;
+    options.runtimeCode = true;  // eval, for the early errors
+    script::Context on(options);
+    const auto run = [&](const char* source) { return on.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    CHECK_EQ(run("const r = []; for (const s of ['class C { @(() => 1) m() {} }', 'class C { @(() => 1) f; }', 'class C { @(() => 1) accessor f; }',"
+                 " 'class C { @(() => ({ set: 1 })) accessor f; }', '@(() => 1) class C {}', '@(1) class C {}', 'class C { @((v, c) => c.addInitializer(1)) m() {} }',"
+                 " 'class C { @(() => C) m() {} }', '@dec function f() {}', 'class C { @(() => {}) constructor() {} }', 'class C { static @(() => {}) x; }'])"
+                 " try { eval(s); r.push('ok'); } catch (e) { r.push(e.name); } r.join()"),
+             std::string("TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,ReferenceError,SyntaxError,SyntaxError,SyntaxError"));
+}
+
+TEST(decoratorAccessInitializersAndMetadata)
+{
+    CHECK_EQ(run("const a = {}; const g = (v, c) => { a[c.name] = c.access; };"
+                 "class C { @g x = 1; @g #y = 2; @g m() { return 3; } @g #n() { return 4; } @g set s(v) { this.t = v; } @g accessor #b = 5; }"
+                 "const c = new C(), r = [a.x.get(c), a['#y'].get(c), a.m.get(c)(), a['#n'].get(c)(), a['#b'].get(c), a.x.has(c), a.x.has({}), a['#y'].has(c), a['#y'].has({})];"
+                 "a.x.set(c, 6); a['#y'].set(c, 7); a.s.set(c, 8); a['#b'].set(c, 9); let n; try { a['#y'].get({}); } catch (e) { n = e.name; }"
+                 "r.concat([c.x, a['#y'].get(c), c.t, a['#b'].get(c), n, a.x.get.name]).join()"),
+             std::string("1,2,3,4,5,true,false,true,false,6,7,8,9,TypeError,get"));
+    // The initializers that addInitializer takes: of static methods before the static fields, of a field after the field,
+    // of the class last; of the methods of an instance before its fields.
+    CHECK_EQ(run("const log = []; const a = (t) => (v, c) => { c.addInitializer(function () { log.push(t + (typeof this)[0]); }); a.late = c.addInitializer; };"
+                 "@a('c') class C { @a('m') m() {} @a('s') static s() {} @a('f') f = log.push('f'); @a('g') static g = log.push('g'); static { log.push('b'); }"
+                 " constructor() { log.push('k'); } } log.push('|'); new C(); let n; try { a.late(() => {}); } catch (e) { n = e.name; } log.join('') + n"),
+             std::string("sfggfbcf|moffokTypeError"));
+    CHECK_EQ(run("const m = (v, c) => { c.metadata[c.name] = c.kind; }; @m class A { @m x; } class B extends A { @m y() {} } class N extends A {}"
+                 "const d = Object.getOwnPropertyDescriptor(A, Symbol.metadata);"
+                 "[A[Symbol.metadata].x, A[Symbol.metadata].A, Object.getPrototypeOf(A[Symbol.metadata]), Object.getPrototypeOf(B[Symbol.metadata]) === A[Symbol.metadata],"
+                 " B[Symbol.metadata].y, Object.hasOwn(N, Symbol.metadata), d.writable, d.enumerable, d.configurable, typeof Symbol.metadata].join()"),
+             std::string("field,class,,true,method,false,false,false,true,symbol"));
+}
+
+TEST(anObjectWithTheIsHTMLDDASlotIsUndefinedToTypeofFalseAsABooleanAndLooselyEqualToNull)
+{
+    script::Context::Options options;
+    options.htmlDDA = true;
+    script::Context context(options);
+    context.global().set("dda", context.newHtmlDDA());
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    CHECK_EQ(js("[typeof dda, !dda, Boolean(dda), dda ? 1 : 2, dda || 3, (dda && 4) === dda].join()"), std::string("undefined,true,false,2,3,true"));
+    CHECK_EQ(js("[dda == null, dda == undefined, null == dda, dda != null, dda != undefined, dda === undefined, dda === null, dda === dda, dda == dda, dda == 0, dda == ''].join()"),
+             std::string("true,true,true,false,false,false,false,true,true,false,false"));
+    // A branch on the comparison with null, which the compiler makes one instruction of in other contexts.
+    CHECK_EQ(js("var r = []; if (dda == null) r.push(1); if (dda != undefined) r.push(2); if (!(dda == null)) r.push(3); while (dda != null) { r.push(4); break; } r.join()"),
+             std::string("1"));
+    // It is an object: not nullish for `??`, `?.`, a default of a parameter or of a pattern, and it has properties.
+    CHECK_EQ(js("function f(a = 1) { return a === dda; } var [x = 2] = [dda]; var {y = 3} = {y: dda};"
+                "[(dda ?? 5) === dda, dda?.length, f(dda), x === dda, y === dda, Object(dda) === dda, dda instanceof Function, Object.prototype.toString.call(dda)].join()"),
+             std::string("true,0,true,true,true,true,true,[object Function]"));
+    CHECK_EQ(js("[dda(), dda(''), [dda].filter(Boolean).length, [1, dda].findIndex(v => v == null), JSON.stringify([dda])].join()"), std::string(",,0,1,[null]"));
+    // The same in a function that runs long enough for native code in any other context.
+    CHECK_EQ(js("function hot(v) { var n = 0; for (var i = 0; i < 200000; ++i) { if (v) n += 1; if (v == null) n += 2; if (typeof v === 'undefined') n += 4; if (!v) n += 8; } return n; }"
+                "[hot(dda), hot({}), hot(null), hot(function () {})].join()"),
+             std::string("2800000,200000,2000000,200000"));
+    // A context without the option has no such object.
+    script::Context plain;
+    bool refused = false;
+    try {
+        plain.newHtmlDDA();
+    } catch (const script::Error&) {
+        refused = true;
+    }
+    CHECK(refused);
 }

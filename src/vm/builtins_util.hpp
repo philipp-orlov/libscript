@@ -167,7 +167,8 @@ int iteratorStep(VM& vm, JSValue iterator, JSValue next, JSValue* out);
 /// `iteratorStep` for the result object `res` that `next` gave (not owned): its `done` and `value`.
 int iterResultStep(VM& vm, JSValue res, JSValue* out);
 /// `src[Symbol.iterator]()` and its `next`, both owned; false with an exception pending when `src` is not iterable.
-bool getIterator(VM& vm, JSValue src, Handle* iterator, Handle* next);
+/// With `method` (a function the caller read from `src` already) the property is not read again.
+bool getIterator(VM& vm, JSValue src, Handle* iterator, Handle* next, const JSValue* method = nullptr);
 /// Run `fn(value)` over what `src` iterates (a value, owned by the caller of `fn` for the call): return true to go on,
 /// false to stop. False from this with an exception pending when iterating failed or `fn` raised it (`fn` returns
 /// `Stop`).
@@ -185,7 +186,7 @@ inline JSValue readHole(VM& vm, JSArray* a, std::uint32_t i)
     return vm.plainHoles(a) ? JSValue::undefined() : getIndex(vm, toJSValue(a), i);
 }
 template <class F>
-bool forEachIterated(VM& vm, JSValue src, F&& fn)
+bool forEachIterated(VM& vm, JSValue src, F&& fn, const JSValue* method = nullptr)
 {
     if (arrayIterationIntact(vm, src)) {
         Handle keep = Handle::retained(src);
@@ -204,7 +205,7 @@ bool forEachIterated(VM& vm, JSValue src, F&& fn)
         return true;
     }
     Handle iterator, next;
-    if (!getIterator(vm, src, &iterator, &next))
+    if (!getIterator(vm, src, &iterator, &next, method))
         return false;
     for (;;) {
         JSValue v;
@@ -256,6 +257,24 @@ JSValue sharedRegExpLiteral(VM& vm, JSValue pattern, JSValue flags);
 void installRegExp(VM& vm);
 void installArrayCallbacks(VM& vm);
 /// What the typed array methods share with the constructors and the array iterators.
+/// The `this` of a constructor that `VM::construct` gave none (`JSFunction::kLateThis`): a new object with the
+/// `prototype` of the new target, read now, or with that of `callee`, the constructor itself (`VM::nativeCallee` as the
+/// call began), when that is no object. An exception when the read throws.
+inline JSValue lateThis(VM& vm, JSFunction* callee)
+{
+    Handle proto = Handle::adopt(getProperty(vm, vm.newTarget, vm.atoms.prototype));
+    if (proto.get().isException())
+        return JSValue::exception();
+    if (!isObject(proto.get())) {
+        if (!functionRealm(vm, vm.newTarget))
+            return JSValue::exception();
+        proto = Handle::adopt(getProperty(vm, toJSValue(callee), vm.atoms.prototype));
+        if (proto.get().isException())
+            return JSValue::exception();
+    }
+    return toJSValue(vm.newObject(isObject(proto.get()) ? asObject(proto.get()) : vm.protos.object));
+}
+
 JSTypedArray* typedArrayOf(JSValue v);
 bool typedArrayOutOfBounds(const JSTypedArray* t);
 JSTypedArray* newTypedArrayOf(VM& vm, ElemKind kind, std::uint32_t length);
@@ -309,6 +328,10 @@ void recordRegExpOriginals(VM& vm);
 bool isRegExpValue(VM& vm, JSValue v, bool* ok);
 /// `SpeciesConstructor(object, fallback)`, owned; the exception sentinel on a failure.
 JSValue speciesConstructor(VM& vm, JSValue object, JSValue fallback);
+/// What `Function` or one of its kinds (`head`: `function`, `function*`, ...) makes of its parameters and its body, for
+/// the constructor called with `self`. Another new target (`JSFunction::kLateThis`) gives its `prototype`, read after the
+/// text is parsed. Owned, or the exception sentinel.
+JSValue functionFromParts(VM& vm, JSValue self, const String& head, const String& params, const String& body);
 /// If `pattern` is an object with a `Symbol.<which>` method, call it with (string, extra) and say so in `*handled`.
 JSValue callSymbolMethod(VM& vm, JSValue pattern, Key symbol, JSValue string, const JSValue* extra, std::uint32_t extraCount,
                          bool* handled);
@@ -367,9 +390,54 @@ void installTypedArrays(VM& vm);
 void installProxy(VM& vm);
 /// The URI functions, String's HTML methods and String.raw, groupBy.
 void installExtras(VM& vm);
+/// The built-in functions written in JavaScript (builtins_script.cpp).
+void installScriptBuiltins(VM& vm);
+/// A new native function that does what the built-in written in JavaScript under `name` does; the caller owns it.
+JSFunction* newScriptBuiltin(VM& vm, const char* name);
+/// The function of `Op::Decorator` with operand `which`, written in JavaScript; the VM keeps it.
+JSValue decoratorFunction(VM& vm, std::uint32_t which);
+/// Symbol.dispose's family: SuppressedError, DisposableStack, AsyncDisposableStack (builtins_dispose.cpp).
+void installDisposables(VM& vm);
 /// The global Iterator and the iterator helpers.
 void installIteratorHelpers(VM& vm);
 void installAtomics(VM& vm);
+/// Settle the promises of the Atomics.waitAsync waits of `vm` that a notify woke (from any thread) or that ran out of time;
+/// with none ready, wait up to `waitMs` milliseconds for the first. The milliseconds until the next wait left runs out of
+/// time: infinity when none of them has a timeout, negative when no wait is left.
+double settleAsyncWaits(VM& vm, double waitMs);
+/// Forget the Atomics.waitAsync waits of `vm`, which is going.
+void dropAsyncWaits(VM& vm) noexcept;
+/// A global that costs too much to make for every context: `make` gives its value (counted, or the exception sentinel)
+/// at the first read. Until then the property is an accessor inside the engine; to the program it is a writable,
+/// configurable data property at all times (`ordinaryOwnProperty` makes the value when asked for the descriptor).
+struct LazyGlobal
+{
+    const char* name;
+    JSValue (*make)(VM& vm);
+};
+/// `g` has to outlive the VM.
+void lazyGlobal(VM& vm, const LazyGlobal* g);
+/// The global `Intl`, made at its first read (builtins_intl.cpp).
+void installIntl(VM& vm);
+/// What intl.js exports, made at the first call: null when the system has no ICU, or the exception sentinel. Not counted.
+JSValue intlExports(VM& vm);
+/// Append the image of intl.js to `out` (`Context::builtinImage`).
+bool intlImage(VM& vm, std::vector<std::uint8_t>& out);
+/// Calls function `name` of intl.js: `*out` is its result (or the exception sentinel). False, with nothing done, when
+/// the system has no ICU.
+#if SCRIPT_INTL
+bool intlCall(VM& vm, const char* name, const JSValue* args, std::uint32_t argc, JSValue* out);
+#else
+inline bool intlCall(VM&, const char*, const JSValue*, std::uint32_t, JSValue*) { return false; }
+#endif
+/// The global `Temporal`, made at its first read (builtins_temporal.cpp).
+void installTemporal(VM& vm);
+/// What temporal.js exports, made at the first call, or the exception sentinel. Not counted.
+JSValue temporalExports(VM& vm);
+/// Append the image of temporal.js to `out` (`Context::builtinImage`).
+bool temporalImage(VM& vm, std::vector<std::uint8_t>& out);
+/// Calls function `name` of temporal.js: its result, or the exception sentinel.
+JSValue temporalCall(VM& vm, const char* name, const JSValue* args, std::uint32_t argc);
 /// The trap `name` of a proxy's handler: a function, undefined for none, or the exception sentinel.
 JSValue proxyTrap(VM& vm, ProxyState* ps, const char* name);
 /// A property descriptor, with the fields it names marked.

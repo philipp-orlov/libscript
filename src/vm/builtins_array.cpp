@@ -62,13 +62,14 @@ int readIndex(VM& vm, JSValue o, double i, Handle* out, bool mustHave)
             return 1;
         }
     }
-    if (!mustHave && isObject(o) && i < 4294967295.0) {
+    if (isObject(o) && i < 4294967295.0) {
         JSValue v;
-        if (readAbsentIndex(vm, asObject(o), std::uint32_t(i), &v)) {
+        bool found;
+        if (readAbsentIndex(vm, asObject(o), std::uint32_t(i), &v, &found)) {
             if (v.isException())
                 return -1;
             *out = Handle::adopt(v);
-            return 1;
+            return found || !mustHave ? 1 : 0;
         }
     }
     Key k = toPropertyKey(vm, JSValue::boxNumber(i));
@@ -123,12 +124,14 @@ JSValue arrayCreate(VM& vm, double length)
 {
     if (length > 4294967295.0)
         return vm.throwError(ErrorCode::RangeError, "Invalid array length");
-    if (length > double(JSArray::kMaxDenseGap))
-        throw Error(ErrorCode::OutOfMemory, "arrays are dense; this length is too large");
     JSArray* a = vm.newArray(vm.protos.array);
     Handle keep = Handle::adopt(toJSValue(a));
-    if (length > 0)
+    if (length > double(JSArray::kMaxDenseGap)) {
+        makeSparse(vm, a);
+        setSparseLength(vm, a, std::uint32_t(length), false);
+    } else if (length > 0) {
         a->resize(vm, std::uint32_t(length));
+    }
     return keep.take();
 }
 
@@ -184,7 +187,7 @@ JSValue arraySpeciesCreate(VM& vm, JSValue original, double length)
             return vm.throwError(ErrorCode::TypeError, "Cannot perform 'IsArray' on a proxy that has been revoked");
         probe = ps->target;
     }
-    if (!isArray(probe))
+    if (!isArrayExotic(probe))
         return arrayCreate(vm, length);
     Handle ctor = Handle::adopt(getProperty(vm, original, vm.atoms.constructor));
     if (ctor.get().isException())
@@ -512,7 +515,8 @@ NATIVE(arrayFrom)
         out = Handle::adopt(viaCtor ? vm.construct(self, nullptr, 0) : toJSValue(vm.newArray(vm.protos.array)));
         if (out.get().isException())
             return out.get();
-        if (!forEachIterated(vm, items, put))
+        const JSValue m = method.get();
+        if (!forEachIterated(vm, items, put, &m))
             return JSValue::exception();
         if (!finishLength(vm, out.get(), index))
             return JSValue::exception();
@@ -724,7 +728,7 @@ bool flatten(VM& vm, JSValue target, JSValue source, double sourceLen, double* t
                 }
                 probe = ps->target;
             }
-            flat = isArray(probe);
+            flat = isArrayExotic(probe);
         }
         if (flat) {
             double inner = 0;
@@ -781,6 +785,7 @@ NATIVE(arrayToLocaleString)
     if (!thisAndLength(vm, self, &o, &len))
         return JSValue::exception();
     Name toLocale(vm, "toLocaleString");
+    const JSValue forElement[] = {arg(args, argc, 0), arg(args, argc, 1)};
     String out;
     for (double k = 0; k < len; ++k) {
         if (k > 0)
@@ -795,7 +800,7 @@ NATIVE(arrayToLocaleString)
             return f.get();
         if (!isFunction(f.get()))
             return typeError(vm, describe(vm, f.get()) + " is not a function");
-        JSValue r = vm.call(f.get(), e.get(), nullptr, 0);
+        JSValue r = vm.call(f.get(), e.get(), forElement, 2);  // (ECMA-402: the locales and the options)
         if (r.isException())
             return r;
         Handle text = Handle::adopt(toStringValue(vm, r));
@@ -1203,7 +1208,7 @@ static int concatSpreadable(VM& vm, JSValue e)
             return vm.throwError(ErrorCode::TypeError, "Cannot perform 'IsArray' on a proxy that has been revoked"), -1;
         probe = ps->target;
     }
-    return isArray(probe) ? 1 : 0;
+    return isArrayExotic(probe) ? 1 : 0;
 }
 
 JSValue arrayConcatGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc)

@@ -590,6 +590,22 @@ kind, so a program sees no difference.
 - Runtime code that knows values only asks for them (`JSArray::vals`), and the array is one of values from then on.
   Only code that goes by the kind reads `JSArray::store` itself.
 
+### Sparse arrays
+
+An index or a `length` further past the end than `JSArray::kMaxDenseGap` (2^24) makes the array sparse (`makeSparse`).
+The cell stays where it is and gets the class `SparseArray`. Its elements and its `length` become properties by name,
+as those of `SlowArguments` are. `length` keeps the rules of an array (`setSparseLength`, `sparseGrows`).
+
+- Runtime code that asks for an `Array` (`isArray`, `hasElems`) does not get a sparse one, and takes the steps the
+  language has for any object. `isArrayExotic` and `isArrayValue` answer what the language calls IsArray.
+- A read of an index that is no name in any table makes no name (`readAbsentIndex`), so a walk over the gaps is cheap.
+- Compiled code takes the class `Array` for one that an object keeps, and does not look at it again. So `makeSparse`
+  leaves the cell with no element, no room and no packed number: every read, store, `push` and `in` of compiled code
+  finds the index past the end and goes to the runtime. A hole or an index past the end is `undefined` in place only
+  for an array of a shape with no index name (`plainHoleGuard`), which a sparse array never has. The read of `length`
+  with a class already known is the one place that looks at the class again.
+- A walk by index that began on the array (`for-of`, a spread) reads the rest as any object's (`sparseStep`).
+
 The place that makes an array learns from it. An array has the number of its place (`JSArray::site`, in the four bytes
 its cell had to spare; `VM::arraySites_`, at most 65,536). When what a program stores changes the kind, the place notes
 it (`VM::noteKindChange`) and makes its next arrays of that kind from the start. So an array of objects is one of values
@@ -715,9 +731,25 @@ drives; a generator's `return(v)` throws a marker that `finally` blocks see and 
 
 ## test262
 
-`tools/run_test262.py`: 38,718 of 48,795 pass on x86-64. What fails is mostly `$262.createRealm` and `$262.agent`
-(cross-realm and threads), Intl-adjacent Unicode property tables and a few features the shared front end does not parse.
-The retired dynamic engine passed 91 tests that the vm core fails, a long tail of single tests.
+`tools/run_test262.py`: 48,720 of 48,974 pass on arm64 (test262 at `e4a5a93b`, the default folders `test/built-ins`,
+`test/language` and `test/annexB`). All 254 that fail need a second realm (`$262.createRealm`, `ShadowRealm`): a context
+has one realm.
+
+`test/intl402`: 3,391 of 3,421 pass with ICU 74. Of the 30 that fail, 11 need a second realm, 8 need the data of
+the Chinese calendar that `Temporal` reads, and 6 need locale data that ICU 74 has not (the `gara` digits, the time
+zone alias `est`, the default numbering system of `ar`, the compact form of `en-IN`, the eras of `islamic-civil`).
+The canonical form of a language tag follows UTS 35 Annex C with the alias data of ICU.
+
+`test/staging`: 1,389 of 1,487 pass. Of the 98 that fail, 78 need a second realm, 12 are the `caller` and
+`arguments` properties of a function (tests of SpiderMonkey, which has them; two of them want `null` where the main
+folders accept `undefined`), and the others are tests of
+SpiderMonkey for behavior that the language does not ask for or that a test of the main folders contradicts, and the
+limits that `docs/languages/javascript.md` lists.
+
+The runner passes `--test262` to the tool, which makes `$262` (`evalScript`, `detachArrayBuffer`, `gc`, `agent`) and
+turns `Context::Options::redeclare` off. For a test that names `IsHTMLDDA` it also passes `--htmldda`: the tool then
+makes `$262.IsHTMLDDA` (`Context::newHtmlDDA`) in a context with `Context::Options::htmlDDA`, which makes no native
+code. No other test runs that way.
 
 ## Speed against JavaScriptCore
 
@@ -831,8 +863,7 @@ What this means for the design:
 - Calls are counted, not measured in stack: a call deeper than `Options::stackLimit` frames (512 by default) is a
   `RangeError`. Recursion run in place can take one frame for up to three levels.
 - Not compiled by tier 1: functions of more than 20,000 instructions.
-- Arrays are dense: a length past what a gap of `JSArray::kMaxDenseGap` allows (`a.length = 2**32 - 1`) ends in
-  `OutOfMemory` where the language would give a sparse array.
+- A sparse array (see "Sparse arrays") never becomes dense again, and every read and store of it goes the long way.
 - `WeakMap`, `WeakSet`, `WeakRef` and `FinalizationRegistry` count their keys and targets like any reference, and the
   cycle collector leaves those counts out (`NativeState::ephemeron`): a key or a target that only they hold goes at the
   next collection that looks at it, not at once. A `WeakRef`'s target stays for the job that made the reference or

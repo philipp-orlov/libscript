@@ -36,6 +36,8 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
         v = JSValue::undefined();
     for (JSValue& v : scriptCallbacks)
         v = JSValue::undefined();
+    for (JSValue& v : scriptBuiltins)
+        v = JSValue::undefined();
     for (JSValue& v : recentParts)
         v = JSValue::undefined();
     // 2^23 ids, eight bytes each, reserved once so that the table never moves.
@@ -82,6 +84,10 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
 #if SCRIPT_VM_TIERS < 2
     tier2Threshold = 0;
 #endif
+    // Native code takes an object for true, for an object or a function to `typeof`, and for unequal to null: a context
+    // that can have the one object that is none of these makes no native code.
+    if (ctx.options.htmlDDA)
+        tier1Threshold = tier2Threshold = 0;
     if (tier2Threshold > 0)
         globalWatch.reset(new std::uint8_t[kWatchable]());
     selfInlining = tier2Threshold > 0 ? 2 : 0;
@@ -151,6 +157,7 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
     atoms.then = internKey("then");
     atoms.return_ = internKey("return");
     atoms.join = internKey("join");
+    atoms.callee = internKey("callee");
     atoms.flags = internKey("flags");
     atoms.exec = internKey("exec");
     atoms.add = internKey("add");
@@ -176,12 +183,19 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
                               Well{&Atoms::symReplace, "Symbol.replace"}, Well{&Atoms::symSearch, "Symbol.search"},
                               Well{&Atoms::symSplit, "Symbol.split"},
                               Well{&Atoms::symIsConcatSpreadable, "Symbol.isConcatSpreadable"},
-                              Well{&Atoms::symUnscopables, "Symbol.unscopables"}})
+                              Well{&Atoms::symUnscopables, "Symbol.unscopables"}, Well{&Atoms::symDispose, "Symbol.dispose"},
+                              Well{&Atoms::symAsyncDispose, "Symbol.asyncDispose"},
+                              Well{&Atoms::symMetadata, "Symbol.metadata"}})
             atoms.*(w.slot) = [&] {
                 const std::string_view ascii(w.name);
                 const String text(ascii.begin(), ascii.end());
                 return static_cast<Key>(newSymbol(StringView(text), true).asCell());
             }();
+    }
+    {
+        const JSValue name = newSymbol(StringView(u"stack"), true);
+        static_cast<ecmascript::SymbolCell*>(name.asCell())->isPrivate = true;
+        atoms.errorStack = static_cast<Key>(name.asCell());
     }
     callHook = [](VM& vm, JSValue callee, JSValue thisValue, const JSValue* args, std::uint32_t argc, void*) {
         return vm.call(callee, thisValue, args, argc);
@@ -496,6 +510,31 @@ JSValue VM::newSymbol(StringView description, bool hasDescription)
     sym->hasDescription = hasDescription;
     sym->description = String(description);
     return JSValue::cell(sym);
+}
+
+Key VM::lexicalKeyFor(Key name)
+{
+    if (Key have = lexicalKeyOf(name))
+        return have;
+    JSValue sym = newSymbol(static_cast<StringCell*>(name)->text(), true);
+    static_cast<ecmascript::SymbolCell*>(sym.asCell())->isPrivate = true;
+    detail::incRef(name);
+    lexicalKeys.emplace(name, sym.asCell());
+    return sym.asCell();
+}
+
+JSValue* VM::globalVar(Key name, std::uint8_t* attrs, Key* at)
+{
+    if (Key lex = lexicalKeyOf(name)) [[unlikely]] {
+        if (JSValue* slot = global->findOwn(*this, lex, attrs)) {
+            if (at)
+                *at = lex;
+            return slot;
+        }
+    }
+    if (at)
+        *at = name;
+    return global->findOwn(*this, name, attrs);
 }
 
 Key VM::internKey(StringView text)

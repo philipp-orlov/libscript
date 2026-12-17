@@ -10,6 +10,7 @@
 
 #include "script/internal/ecmascript/numconv.hpp"
 #include "script/internal/ecmascript/object.hpp"
+#include "script/internal/ecmascript/unicode.hpp"
 #include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/typed.hpp"
 #include "builtins_util.hpp"
@@ -24,6 +25,8 @@ bool ownKeys(VM& vm, JSObject* o, bool strings, bool symbols, bool onlyEnumerabl
     if (proxyOf(o))
         return objOwnKeysFiltered(vm, o, strings, symbols, onlyEnumerable, out);
     o->materialize(vm);
+    if (o->cls() == ObjClass::Arguments)
+        ownArgumentsProps(vm, o);
     Vec<std::pair<std::uint32_t, Key>> indexed;
     Vec<Key> named, syms;
     if (strings && o->cls() == ObjClass::TypedArray)
@@ -54,7 +57,7 @@ bool ownKeys(VM& vm, JSObject* o, bool strings, bool symbols, bool onlyEnumerabl
         std::uint32_t index;
         if (arrayIndexOf(k, &index))
             indexed.push_back({index, k});
-        else
+        else if (!(k == vm.atoms.length && o->cls() == ObjClass::SparseArray))  // (comes first, as an array's)
             named.push_back(k);
     });
     mergeSort(indexed.data(), indexed.data() + indexed.size(), [](const auto& x, const auto& y) { return x.first < y.first; });
@@ -66,7 +69,7 @@ bool ownKeys(VM& vm, JSObject* o, bool strings, bool symbols, bool onlyEnumerabl
             out.push_back(Handle::adopt(JSValue::cell(made)));
         }
     }
-    if (strings && !onlyEnumerable && (hasElems(o) || (o->cls() == ObjClass::String && isString(unwrapped(toJSValue(o), ObjClass::String)))))
+    if (strings && !onlyEnumerable && (hasElems(o) || o->cls() == ObjClass::SparseArray || (o->cls() == ObjClass::String && isString(unwrapped(toJSValue(o), ObjClass::String)))))
         out.push_back(Handle::retained(JSValue::cell(vm.atoms.length)));
     for (Key k : named)
         out.push_back(Handle::retained(JSValue::cell(k)));
@@ -110,6 +113,8 @@ struct OwnDesc
 bool ownDescriptor(VM& vm, JSObject* o, Key key, OwnDesc& out)
 {
     o->materialize(vm);
+    if (argumentsKeyIsInherited(vm, o, key))
+        ownArgumentsProps(vm, o);
     const bool frozen = (o->h.flags & cellflags::kFrozen) != 0;
     if (o->cls() == ObjClass::TypedArray) {
         auto* t = static_cast<JSTypedArray*>(o);
@@ -117,7 +122,7 @@ bool ownDescriptor(VM& vm, JSObject* o, Key key, OwnDesc& out)
         if (arrayIndexOf(key, &index)) {
             if (index >= t->length)
                 return false;
-            out.attrs = attr::kDefault;
+            out.attrs = immutableView(o) ? attr::kEnumerable : attr::kDefault;
             out.value = Handle::adopt(typedGet(vm, t, index));
             return true;
         }
@@ -150,7 +155,7 @@ bool ownDescriptor(VM& vm, JSObject* o, Key key, OwnDesc& out)
         if (arrayIndexOf(key, &index)) {
             const JSValue e = a->at(index);
             if (!e.isHole()) {
-                out.attrs = frozen ? attr::kEnumerable : attr::kDefault;
+                out.attrs = elementsFrozen(o) ? attr::kEnumerable : attr::kDefault;
                 out.value = Handle::retained(e);
                 return true;
             }
@@ -413,7 +418,8 @@ NATIVE(objectExtensibility)
         const int r = testIntegrity(vm, o, false);
         return r < 0 ? JSValue::exception() : JSValue::boolean(r == 1);
     }
-    if (proxyOf(o) || o->cls() == ObjClass::TypedArray) {
+    if (proxyOf(o) || o->cls() == ObjClass::TypedArray || hasElems(o)) {
+        // (An array's elements become properties with attributes of their own.)
         const int r = setIntegrity(vm, o, false);
         if (r < 0)
             return JSValue::exception();
@@ -585,6 +591,65 @@ FastNative objectHasOwnNative() noexcept { return bi::objectHasOwn; }
 
 namespace bi {
 
+namespace {
+
+/// Makes global `name` the data property it is to the program.
+bool redefineGlobal(VM& vm, const char* name, JSValue v)
+{
+    PropDesc d;
+    d.hasValue = d.hasWritable = d.hasEnumerable = d.hasConfigurable = true;
+    d.writable = d.configurable = true;
+    d.value = Handle::retained(v);
+    Key k = vm.internKey(std::string_view(name));
+    const int r = objDefineOwnProperty(vm, vm.global, k, d);
+    detail::decRef(k);
+    return r >= 0;
+}
+
+/// The first read of a lazy global: makes its value and the data property.
+NATIVE(lazyGlobalGet)
+{
+    UNUSED();
+    (void)self;
+    (void)args;
+    (void)argc;
+    const auto* g = static_cast<const LazyGlobal*>(data);
+    const Handle value = Handle::adopt(g->make(vm));
+    if (value.get().isException() || !redefineGlobal(vm, g->name, value.get()))
+        return JSValue::exception();
+    retain(value.get());
+    return value.get();
+}
+
+NATIVE(lazyGlobalSet)
+{
+    UNUSED();
+    (void)self;
+    return redefineGlobal(vm, static_cast<const LazyGlobal*>(data)->name, arg(args, argc, 0)) ? JSValue::undefined() : JSValue::exception();
+}
+
+bool isLazyGlobalGetter(JSValue getter)
+{
+    if (!isFunction(getter) || !(static_cast<JSFunction*>(asObject(getter))->flags & JSFunction::kNative))
+        return false;
+    const Rare* r = asObject(getter)->rare();
+    return r && r->native == lazyGlobalGet;
+}
+
+}  // namespace
+
+void lazyGlobal(VM& vm, const LazyGlobal* g)
+{
+    void* data = const_cast<LazyGlobal*>(g);
+    JSFunction* get = vm.newNativeFunction(vm.protos.function, lazyGlobalGet, data, nullptr, 0);
+    JSFunction* set = vm.newNativeFunction(vm.protos.function, lazyGlobalSet, data, nullptr, 1);
+    Key k = vm.internKey(std::string_view(g->name));
+    defineAccessor(vm, vm.global, k, toJSValue(get), toJSValue(set), attr::kConfigurable);
+    detail::decRef(k);
+    detail::decRef(reinterpret_cast<CellPtr>(get));
+    detail::decRef(reinterpret_cast<CellPtr>(set));
+}
+
 int ordinaryOwnProperty(VM& vm, JSObject* o, Key key, PropDesc* out)
 {
     OwnDesc d;
@@ -593,6 +658,20 @@ int ordinaryOwnProperty(VM& vm, JSObject* o, Key key, PropDesc* out)
     out->hasEnumerable = out->hasConfigurable = true;
     out->enumerable = (d.attrs & attr::kEnumerable) != 0;
     out->configurable = (d.attrs & attr::kConfigurable) != 0;
+    if (d.accessor && o == vm.global && isLazyGlobalGetter(d.getter.get())) {
+        // A global that is made at its first read (`lazyGlobal`): a data property to the program. The getter makes it one.
+        const JSValue made = vm.call(d.getter.get(), toJSValue(o), nullptr, 0);
+        if (made.isException())
+            return -1;
+        release(made);
+        OwnDesc now;
+        if (!ownDescriptor(vm, o, key, now) || now.accessor)
+            return 0;
+        out->hasValue = out->hasWritable = true;
+        out->writable = (now.attrs & attr::kWritable) != 0;
+        out->value = now.value;
+        return 1;
+    }
     if (d.accessor) {
         out->hasGet = out->hasSet = true;
         out->get = d.getter;
@@ -846,8 +925,8 @@ NATIVE(stringFromCodePoint)
     return makeString(vm, StringView(out));
 }
 
-/// `normalize(form)`: the form checked as the language says (a string, one of the four), the text as it is. (No decomposition
-/// tables in this build: text below U+0300 is the same in every form, which is what servers mostly meet.)
+/// `normalize(form)`: the text in the form asked for, NFC when none is. (A build without the Unicode tables gives the text
+/// as it is.)
 NATIVE(stringNormalize)
 {
     UNUSED();
@@ -858,6 +937,7 @@ NATIVE(stringNormalize)
         return t;
     Handle keep = Handle::adopt(t);
     const JSValue form = arg(args, argc, 0);
+    bool compose = true, compatibility = false;
     if (!form.isUndefined()) {
         JSValue f = toStringValue(vm, form);
         if (f.isException())
@@ -866,8 +946,18 @@ NATIVE(stringNormalize)
         const StringView name = asString(f)->text();
         if (name != StringView(u"NFC") && name != StringView(u"NFD") && name != StringView(u"NFKC") && name != StringView(u"NFKD"))
             return vm.throwError(ErrorCode::RangeError, "The normalization form should be one of NFC, NFD, NFKC, NFKD.");
+        compose = name.back() == u'C';
+        compatibility = name.size() == 4;
     }
-    return keep.take();
+    // ASCII is the same in every form.
+    const StringView text = asString(t)->text();
+    bool ascii = true;
+    for (std::size_t i = 0; ascii && i < text.size(); ++i)
+        ascii = text[i] < 0x80;
+    if (ascii)
+        return keep.take();
+    const std::u16string normal = ecmascript::unicode::normalize(text, compose, compatibility);
+    return makeString(vm, StringView(normal));
 }
 
 // ------------------------------------------------------------------- Number ---
@@ -1007,9 +1097,16 @@ NATIVE(bigintToStringFn)
 /// BigInt.prototype.toLocaleString: the decimal text; a locale is not a radix.
 NATIVE(bigintToLocaleStringFn)
 {
-    (void)args;
-    (void)argc;
-    return bigintToStringFn(vm, self, nullptr, 0, data);
+    const JSValue text = bigintToStringFn(vm, self, nullptr, 0, data);
+    if (text.isException())
+        return text;
+    // Intl takes the number as its decimal text.
+    const Handle keep = Handle::adopt(text);
+    const JSValue forIntl[] = {text, arg(args, argc, 0), arg(args, argc, 1)};
+    if (JSValue out; intlCall(vm, "numberToLocaleString", forIntl, 3, &out))
+        return out;
+    retain(text);
+    return text;
 }
 
 NATIVE(bigintValueOfFn)
@@ -1097,26 +1194,38 @@ void installMore(VM& vm)
     method(vm, sp, "at", stringAt, 1);
     method(vm, sp, "codePointAt", stringCodePointAt, 1);
     method(vm, sp, "normalize", stringNormalize, 0);
-    method(vm, sp, "toLocaleLowerCase", [](VM& vm2, JSValue self, const JSValue*, std::uint32_t, void*) -> JSValue {
+    method(vm, sp, "toLocaleLowerCase", [](VM& vm2, JSValue self, const JSValue* args, std::uint32_t argc, void*) -> JSValue {
         if (self.isNullish())
             return typeError(vm2, "String.prototype.toLocaleLowerCase called on null or undefined");
         JSValue t = toStringValue(vm2, self);
         if (t.isException())
             return t;
         Handle keep = Handle::adopt(t);
+        // With a locale, Intl's rules for its language (Turkish, Lithuanian, ...); with none, the plain ones.
+        if (!arg(args, argc, 0).isUndefined()) {
+            const JSValue forIntl[] = {t, args[0], JSValue::boolean(false)};
+            if (JSValue out; intlCall(vm2, "toLocaleCase", forIntl, 3, &out))
+                return out;
+        }
         Key k = vm2.internKey(std::string_view("toLowerCase"));
         JSValue f = getProperty(vm2, t, k);
         detail::decRef(k);
         Handle fk = Handle::adopt(f);
         return vm2.call(f, t, nullptr, 0);
     }, 0);
-    method(vm, sp, "toLocaleUpperCase", [](VM& vm2, JSValue self, const JSValue*, std::uint32_t, void*) -> JSValue {
+    method(vm, sp, "toLocaleUpperCase", [](VM& vm2, JSValue self, const JSValue* args, std::uint32_t argc, void*) -> JSValue {
         if (self.isNullish())
             return typeError(vm2, "String.prototype.toLocaleUpperCase called on null or undefined");
         JSValue t = toStringValue(vm2, self);
         if (t.isException())
             return t;
         Handle keep = Handle::adopt(t);
+        // With a locale, Intl's rules for its language (Turkish, Lithuanian, ...); with none, the plain ones.
+        if (!arg(args, argc, 0).isUndefined()) {
+            const JSValue forIntl[] = {t, args[0], JSValue::boolean(true)};
+            if (JSValue out; intlCall(vm2, "toLocaleCase", forIntl, 3, &out))
+                return out;
+        }
         Key k = vm2.internKey(std::string_view("toUpperCase"));
         JSValue f = getProperty(vm2, t, k);
         detail::decRef(k);
@@ -1147,7 +1256,6 @@ void installMore(VM& vm)
         vm.setIntrinsic(&vm.protos.bigint, bp);
         release(toJSValue(bp));
         JSFunction* bigCtor = constructor(vm, "BigInt", bigintCtor, 1, bp);
-        bigCtor->flags &= ~JSFunction::kConstructor;
         method(vm, bigCtor, "asIntN", bigintAsNFn, 2, nullptr);
         method(vm, bigCtor, "asUintN", bigintAsNFn, 2, reinterpret_cast<void*>(1));
         method(vm, bp, "toString", bigintToStringFn, 0);

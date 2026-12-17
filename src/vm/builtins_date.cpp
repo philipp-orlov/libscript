@@ -202,12 +202,11 @@ NATIVE(dateSetter)
     for (int i = 0; i < count; ++i)
         if (!numberOf(vm, args, argc, std::uint32_t(i), &given[i]))
             return JSValue::exception();
-    if (std::isnan(tv)) {
-        if (first != 6)
-            return JSValue::boxNumber(dc::kNaN);
-        tv = 0;
-    }
-    const double t = local ? dc::localTime(tv) : tv;
+    const bool invalid = std::isnan(tv);
+    if (invalid && first != 6)
+        return JSValue::boxNumber(dc::kNaN);
+    // (setFullYear of an invalid date starts from the time +0 as it is, not from its local time.)
+    const double t = invalid ? 0 : local ? dc::localTime(tv) : tv;
     double fields[7] = {dc::yearFromTime(t), dc::monthFromTime(t), dc::dateFromTime(t), dc::hourFromTime(t),
                         dc::minFromTime(t),  dc::secFromTime(t),   dc::msFromTime(t)};
     const int start = 6 - first;
@@ -272,6 +271,15 @@ NATIVE(dateFormat)
     } else if (std::isnan(tv)) {
         return text(vm, "Invalid Date");
     }
+    if (which >= 5) {
+        // Intl's text, when the system has ICU: what a DateTimeFormat of the locales and options gives.
+        const char* const required = which == 5 ? "any" : which == 6 ? "date" : "time";
+        const Handle need = Handle::adopt(text(vm, required));
+        const Handle defaults = Handle::adopt(text(vm, which == 5 ? "all" : required));
+        const JSValue forIntl[] = {JSValue::boxNumber(tv), arg(args, argc, 0), arg(args, argc, 1), need.get(), defaults.get()};
+        if (JSValue out; intlCall(vm, "dateToLocaleString", forIntl, 5, &out))
+            return out;
+    }
     char buf[dc::kDateTextMax];
     const std::size_t n = dc::formatDate(tv, dc::DateForm(which), buf);
     if (which == 0 || which == 2) {
@@ -331,6 +339,18 @@ NATIVE(dateToPrimitive)
     return typeError(vm, "cannot convert the date to a primitive value");
 }
 
+#if SCRIPT_TEMPORAL
+NATIVE(dateToTemporalInstant)
+{
+    UNUSED();
+    DateState* d = thisDate(vm, self);
+    if (!d)
+        return JSValue::exception();
+    const JSValue tv = JSValue::boxNumber(d->tv);
+    return temporalCall(vm, "dateToTemporalInstant", &tv, 1);
+}
+#endif
+
 }  // namespace
 
 void installDate(VM& vm)
@@ -385,6 +405,9 @@ void installDate(VM& vm)
         detail::decRef(to);
     }
     method(vm, proto, "toJSON", dateToJSON, 1);
+#if SCRIPT_TEMPORAL
+    method(vm, proto, "toTemporalInstant", dateToTemporalInstant, 0);
+#endif
     symbolMethod(vm, proto, vm.atoms.symToPrimitive, "[Symbol.toPrimitive]", dateToPrimitive, 1);
     proto->setAttrs(vm, vm.atoms.symToPrimitive, attr::kConfigurable);
     release(toJSValue(proto));

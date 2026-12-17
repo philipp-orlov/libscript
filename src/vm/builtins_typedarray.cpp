@@ -16,12 +16,16 @@ namespace bi {
 
 namespace {
 
-/// ValidateTypedArray: a typed array that is not out of bounds.
-JSTypedArray* validate(VM& vm, JSValue v)
+/// ValidateTypedArray: a typed array that is not out of bounds; `write`: and not on an immutable buffer.
+JSTypedArray* validate(VM& vm, JSValue v, bool write = false)
 {
     JSTypedArray* t = typedArrayOf(v);
     if (!t) {
         typeError(vm, "this is not a typed array");
+        return nullptr;
+    }
+    if (write && immutableView(t)) {
+        typeError(vm, "the typed array is on an immutable ArrayBuffer");
         return nullptr;
     }
     if (typedArrayOutOfBounds(t)) {
@@ -200,7 +204,7 @@ std::uint32_t typedSpeciesShape(VM& vm, const JSTypedArray* t, JSObject** proto)
 
 /// `O.constructor[Symbol.species]` of a typed array, or its own kind's constructor, called with `args`, and checked to be a
 /// typed array of a suitable length and content type.
-JSValue speciesCreate(VM& vm, JSValue exemplar, const JSValue* args, std::uint32_t argc)
+JSValue speciesCreate(VM& vm, JSValue exemplar, const JSValue* args, std::uint32_t argc, bool write = true)
 {
     JSTypedArray* ex = typedArrayOf(exemplar);
     if (argc == 1 && args[0].isNumber() && typedSpeciesPristine(vm, ex)) {
@@ -237,7 +241,7 @@ JSValue speciesCreate(VM& vm, JSValue exemplar, const JSValue* args, std::uint32
     if (made.isException())
         return made;
     Handle keep = Handle::adopt(made);
-    JSTypedArray* t = validate(vm, made);
+    JSTypedArray* t = validate(vm, made, write);
     if (!t)
         return JSValue::exception();
     if (isBigKind(t->kind) != isBigKind(ex->kind))
@@ -382,7 +386,7 @@ NATIVE(typedAt)
 NATIVE(typedFill)
 {
     UNUSED();
-    JSTypedArray* t = validate(vm, self);
+    JSTypedArray* t = validate(vm, self, true);
     if (!t)
         return JSValue::exception();
     const double len = t->length;
@@ -424,7 +428,7 @@ NATIVE(typedFill)
 NATIVE(typedCopyWithin)
 {
     UNUSED();
-    JSTypedArray* t = validate(vm, self);
+    JSTypedArray* t = validate(vm, self, true);
     if (!t)
         return JSValue::exception();
     const double len = t->length;
@@ -450,7 +454,7 @@ NATIVE(typedCopyWithin)
 NATIVE(typedReverse)
 {
     UNUSED();
-    JSTypedArray* t = validate(vm, self);
+    JSTypedArray* t = validate(vm, self, true);
     if (!t)
         return JSValue::exception();
     const std::uint32_t size = kElemSize[std::size_t(t->kind)];
@@ -574,7 +578,7 @@ NATIVE(typedSubarray)
             return toJSValue(vm.newTypedArray(vm.protos.typedArrays[std::size_t(t->kind)], t->kind, buffer,
                                               std::uint32_t(beginByteOffset), std::uint32_t(list[2].asNumber())));
     }
-    return speciesCreate(vm, self, list, count);
+    return speciesCreate(vm, self, list, count, false);
 }
 
 NATIVE(typedSearch)
@@ -664,6 +668,7 @@ NATIVE(typedToLocaleString)
         Key k;
         ~Release() { detail::decRef(k); }
     } guard{toLocale};
+    const JSValue forElement[] = {arg(args, argc, 0), arg(args, argc, 1)};
     String out;
     for (double k = 0; k < len; ++k) {
         if (k > 0)
@@ -676,7 +681,7 @@ NATIVE(typedToLocaleString)
             return f.get();
         if (!isFunction(f.get()))
             return typeError(vm, describe(vm, f.get()) + " is not a function");
-        JSValue r = vm.call(f.get(), e.get(), nullptr, 0);
+        JSValue r = vm.call(f.get(), e.get(), forElement, 2);  // (ECMA-402: the locales and the options)
         if (r.isException())
             return r;
         Handle text = Handle::adopt(toStringValue(vm, r));
@@ -738,7 +743,7 @@ NATIVE(typedSort)
     const JSValue compare = arg(args, argc, 0);
     if (!compare.isUndefined() && !isFunction(compare))
         return typeError(vm, "The comparison function must be either a function or undefined");
-    JSTypedArray* t = validate(vm, self);
+    JSTypedArray* t = validate(vm, self, true);
     if (!t)
         return JSValue::exception();
     const double len = t->length;
@@ -833,6 +838,8 @@ NATIVE(typedSet_)
     UNUSED();
     // The usual call first: a typed array into one of its own kind at a whole place, both in bounds. The bytes are the
     // values, nothing is converted, and no script runs in between.
+    if (isObject(self) && immutableView(asObject(self)))
+        return typeError(vm, "the typed array is on an immutable ArrayBuffer");
     if (argc >= 1 && (argc == 1 || args[1].isInt32()) && isObject(self) && isObject(args[0]) &&
         asObject(self)->cls() == ObjClass::TypedArray && asObject(args[0])->cls() == ObjClass::TypedArray) {
         auto* to = static_cast<JSTypedArray*>(asObject(self));
@@ -947,7 +954,7 @@ JSValue createFrom(VM& vm, JSValue c, const JSValue* args, std::uint32_t argc, d
     if (made.isException())
         return made;
     Handle keep = Handle::adopt(made);
-    JSTypedArray* t = validate(vm, made);
+    JSTypedArray* t = validate(vm, made, true);
     if (!t)
         return JSValue::exception();
     if (double(t->length) < minLength)

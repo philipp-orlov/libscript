@@ -60,6 +60,7 @@ enum class NK : std::uint8_t
     StaticBlock,   // d=block
     FieldInit,     // a=computed key or private name  b=value  text, computed, propKind: what a field or private method does to `this`
     Hole,          // elision in an array literal
+    Decorators,    //                                        list = the expression after each `@`: the d of a ClassExpr, MethodDef or FieldDef
 
     // ---- patterns ----------------------------------------------------------
     ArrayPattern,   //                                        list
@@ -128,7 +129,12 @@ enum class VarKind : std::uint8_t
     Let,
     Const,
     None,  ///< `for (x of y)` without a declaration
+    Using,       ///< `using x = value`: a constant whose value is disposed of when its block ends
+    AwaitUsing,  ///< `await using x = value`
 };
+
+/// A `using` or an `await using` declaration.
+constexpr bool isUsing(VarKind kind) noexcept { return kind == VarKind::Using || kind == VarKind::AwaitUsing; }
 
 enum class PropKind : std::uint8_t
 {
@@ -158,6 +164,7 @@ struct NodeExtra
 {
     std::vector<String> strs;  ///< cooked chunks of a template literal
     std::vector<String> raws;  ///< the same as written, for a tag
+    std::vector<std::uint8_t> noCooked;  ///< 1 for a chunk of a tagged template that has no cooked form (`Token::badParts`)
     std::vector<NodePtr> typeParams;
 };
 
@@ -176,11 +183,11 @@ struct Node final
     std::uint32_t col = 0;
     std::uint32_t nameCol = 0;  ///< a member read: the column of the property's name, for a call of it
     Visibility visibility = Visibility::Public;
-    bool computed : 1;
+    bool computed : 1;     ///< (StringLit: written with an escape or a line continuation, so it is no directive)
     /// `__proto__: value` in an object literal, which sets the prototype rather than making a property.
     bool setsProto : 1;
     bool isStatic : 1;
-    bool prefix : 1;
+    bool prefix : 1;      ///< (FunctionDecl: a label was before it)
     bool bindMethod : 1;  ///< a Member: reading a method makes a bound method, as Python says
     bool optional : 1;  ///< `?.` member access or call, or `x?:` on a binding
     bool namedExpr : 1; ///< FunctionExpr written `function name() {}`: the name binds inside
@@ -206,6 +213,7 @@ struct Node final
     bool pureCall : 1;
     /// Member, Call: written in parentheses, `(a?.b).c`: a `?.` inside short-circuits no further than the parentheses.
     bool parenthesized : 1;
+    bool isAccessor : 1;  ///< FieldDef written with `accessor`: a private slot, and a getter and a setter of it
 
     String text;
     double number = 0;
@@ -249,7 +257,7 @@ struct Node final
           optional(false), namedExpr(false), readOnly(false), declared(false), exported(false),
           isAbstract(false), isParamProp(false), allocatesThis(false), isMethod(false), legacyOctal(false),
           isPrivate(false), isGenerator(false), isAsync(false), arrowExprBody(false), importBinding(false),
-          pureCall(false), parenthesized(false)
+          pureCall(false), parenthesized(false), isAccessor(false)
     {}
 
 private:

@@ -5,6 +5,7 @@
 
 #include <limits>
 
+#include "script/zone.hpp"
 #include "lang.hpp"
 #include "tests/test_util.hpp"
 
@@ -70,7 +71,27 @@ TEST(stringMethods)
              std::string("2,3,b"));
     CHECK_EQ(run("String.fromCharCode(104, 105)"), std::string("hi"));
     CHECK_EQ(run("'héllo'.length"), std::string("5"));
+    // The length and the characters of a String object cannot be deleted.
+    CHECK_EQ(run("var s = new String('ab'); [delete s.length, delete s[1], delete s[2], s.length, s[1]].join()"),
+             std::string("false,false,true,2,b"));
+    CHECK_EQ(run("try { (function () { 'use strict'; delete new String('ab').length; })(); } catch (e) { e instanceof TypeError }"),
+             std::string("true"));
 }
+
+#if SCRIPT_UNICODE_PROPERTIES
+TEST(stringNormalize)
+{
+    CHECK_EQ(run("'e\\u0301'.normalize().length + ',' + '\\u00e9'.normalize('NFD').length"), std::string("1,2"));
+    CHECK_EQ(run("'\\ufb01'.normalize('NFKC') + '\\ufb01'.normalize('NFC').length"), std::string("fi1"));
+    // Marks go in the order of their classes, and one behind a mark of its own class does not compose.
+    CHECK_EQ(run("escape('a\\u0301\\u0323'.normalize('NFD')) + escape('a\\u0323\\u0301'.normalize('NFC'))"),
+             std::string("a%u0323%u0301%u1EA1%u0301"));
+    // Hangul by arithmetic; a lone surrogate stays.
+    CHECK_EQ(run("'\\uac01'.normalize('NFD').length + ',' + '\\u1100\\u1161\\u11a8'.normalize() + ',' + '\\ud800\\u00e9'.normalize('NFD').length"),
+             std::string("3,\xea\xb0\x81,3"));
+    CHECK_EQ(run("try { 'a'.normalize('NFX') } catch (e) { e instanceof RangeError }"), std::string("true"));
+}
+#endif
 
 TEST(stringIndexOfAgreesWithASearchPlaceByPlace)
 {
@@ -519,7 +540,7 @@ TEST(arrayPushFromNativeCodeAndOnArrayLikes)
         else
             options.jit.mode = script::JitOptions::Mode::Eager;
         js::Context ctx(options);
-        CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("9003000 6000 3000 3 c3 TypeError:the array is frozen TypeError 0 1 1 1500 1503"));
+        CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("9003000 6000 3000 3 c3 TypeError:Cannot assign to read only property of a frozen array TypeError 0 1 1 1500 1503"));
     }
 }
 
@@ -1389,4 +1410,727 @@ TEST(arrayMethodsOnArrayLikesAndSpecies)
              "var re = /(b)/.exec('abc'); r.push(re.slice(0).length, Array.isArray(re.slice(1)));"
              "r.join('|')", "<test>").toString(),
              std::string("true|true|true|2,3,4|TypeError|x|9007199254740988|[\"b\"]|zb3|TypeError|true|2|0,1,length|16||2|true"));
+}
+
+TEST(setOperations)
+{
+    CHECK_EQ(run("const a = new Set([1, 2, 3]), b = new Set([3, 4]);"
+                 "[[...a.union(b)], [...a.intersection(b)], [...a.difference(b)], [...a.symmetricDifference(b)],"
+                 " a.isSubsetOf(b), new Set([3]).isSubsetOf(a), a.isSupersetOf(new Set([1, 3])), a.isDisjointFrom(b),"
+                 " a.isDisjointFrom(new Set([9]))].join('|')"),
+             std::string("1,2,3,4|3|1,2|1,2,4|false|true|true|false|true"));
+    // The other set is any object with size, has and keys; a Map's keys count, and -0 is 0.
+    CHECK_EQ(run("const m = new Map([[2, 'x'], [-0, 'y']]);"
+                 "const r = new Set([0, 1, 2]).intersection(m); [...r].join() + Object.is([...new Set([1]).union(m)][2], 0)"),
+             std::string("2,0true"));  // (in the order of the smaller set, the Map)
+    CHECK_EQ(run("const like = { size: 1, has: (k) => k === 'a', keys() { return ['a'].values(); } };"
+                 "[...new Set(['a', 'b']).difference(like)] + ',' + new Set(['a']).isSubsetOf(like)"),
+             std::string("b,true"));
+    CHECK_EQ(run("var e = []; for (const bad of [1, { size: NaN }, { size: -1, has() {}, keys() {} }, { size: 1 }])"
+                 "  try { new Set().union(bad); } catch (x) { e.push(x.constructor.name); } e.join()"),
+             std::string("TypeError,TypeError,RangeError,TypeError"));
+}
+
+TEST(errorIsErrorMathSumPreciseAndArrayFromAsync)
+{
+    CHECK_EQ(run("[Error.isError(new TypeError('x')), Error.isError({ message: 'x' }), Error.isError(Object.create(Error.prototype)),"
+                 " Error.isError(new (class E extends Error {})())].join()"),
+             std::string("true,false,false,true"));
+    // The sum as if nothing were rounded on the way.
+    CHECK_EQ(run("[Math.sumPrecise([1e20, 0.1, -1e20]), Math.sumPrecise([0.1, 0.2, 0.3]), Object.is(Math.sumPrecise([]), -0),"
+                 " Math.sumPrecise([1e308, 1e308, -1e308]), Math.sumPrecise([Infinity, -Infinity]), Math.sumPrecise([1, Infinity])].join()"),
+             std::string("0.1,0.6,true,1e+308,NaN,Infinity"));
+    CHECK_EQ(run("try { Math.sumPrecise([1, '2']); } catch (e) { e instanceof TypeError }"), std::string("true"));
+    js::Context ctx;
+    ctx.eval("var out = []; async function* gen() { yield 1; yield 2; }"
+             "Array.fromAsync(gen(), (x) => x * 2).then((v) => out.push('a' + v));"
+             "Array.fromAsync([Promise.resolve(3), 4]).then((v) => out.push('b' + v));"
+             "Array.fromAsync({ length: 2, 0: 'x', 1: Promise.resolve('y') }).then((v) => out.push('c' + v));"
+             "Array.fromAsync(null).catch((e) => out.push('d' + e.constructor.name));"
+             "Array.fromAsync([1], 5).catch((e) => out.push('e' + e.constructor.name));");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("out.sort().join() + String(Array.fromAsync)").toString(),
+             std::string("a2,4,b3,4,cx,y,dTypeError,eTypeError" "function fromAsync() { [native code] }"));
+}
+
+TEST(setFromBase64StaysInsideItsTarget)
+{
+    // A last chunk that decodes to more bytes than there is room for is left unread (it was written past the end).
+    CHECK_EQ(run("var t = new Uint8Array([255, 255, 255, 255]); var r = t.setFromBase64('Zm9vYmE='); [r.read, r.written, t].join()"),
+             std::string("4,3,102,111,111,255"));
+    CHECK_EQ(run("var t = new Uint8Array([255, 255, 255, 255, 255]); var r = t.setFromBase64('Zm9vYmE='); [r.read, r.written, t].join()"),
+             std::string("8,5,102,111,111,98,97"));
+    CHECK_EQ(run("var t = new Uint8Array([255, 255, 255, 255, 255]); var r = t.setFromBase64('Zm9vYmFy'); [r.read, r.written, t].join()"),
+             std::string("4,3,102,111,111,255,255"));
+    CHECK_EQ(run("var a = new Uint8Array(2); a.buffer.transfer(); var n = 0;"
+                 "for (const f of [() => a.toHex(), () => a.toBase64(), () => a.setFromHex('00'), () => a.setFromBase64('AA==')])"
+                 "  try { f(); } catch (e) { n += e instanceof TypeError; } n"),
+             std::string("4"));
+}
+
+TEST(getOrInsertUsesTheTableItself)
+{
+    CHECK_EQ(run("const m = new Map(); m.has = m.get = m.set = null;"
+                 "[m.getOrInsert('a', 1), m.getOrInsert('a', 2), m.getOrInsertComputed(-0, (k) => Object.is(k, 0)), m.size].join()"),
+             std::string("1,1,true,2"));
+    CHECK_EQ(run("const w = new WeakMap(), o = {}; var called = 0, errors = 0;"
+                 "try { w.getOrInsertComputed(1, () => called++); } catch (e) { errors += e instanceof TypeError; }"
+                 "try { WeakMap.prototype.getOrInsert.call(new Map(), o, 1); } catch (e) { errors += e instanceof TypeError; }"
+                 "[w.getOrInsertComputed(o, () => 5), w.getOrInsert(o, 6), called, errors].join()"),
+             std::string("5,5,0,2"));
+    CHECK_EQ(run("const p = Promise.resolve(1); Promise.try(() => p) === p"), std::string("true"));
+}
+
+TEST(iteratorChunksWindowsZipIncludesAndJoin)
+{
+#define G "function* g(n) { for (let i = 0; i < n; i++) yield i; } "
+    CHECK_EQ(run(G "JSON.stringify([[...g(5).chunks(2)], [...g(4).windows(3)], [...g(2).windows(3)], [...g(2).windows(3, 'allow-partial')]])"),
+             std::string("[[[0,1],[2,3],[4]],[[0,1,2],[1,2,3]],[],[[0,1]]]"));
+    CHECK_EQ(run(G "[g(5).includes(3), g(5).includes(0, 1), [NaN].values().includes(NaN), g(3).join('-'), [1, null, 2].values().join()].join(' ')"),
+             std::string("true false true 0-1-2 1,,2"));
+    CHECK_EQ(run(G "JSON.stringify([[...Iterator.zip([g(2), 'ab'[Symbol.iterator](), [7, 8, 9]])],"
+                     " [...Iterator.zip([g(1), [7, 8]], { mode: 'longest', padding: ['x'] })],"
+                     " [...Iterator.zipKeyed({ a: g(2), b: [5, 6] })]])"),
+             std::string("[[[0,\"a\",7],[1,\"b\",8]],[[0,7],[\"x\",8]],[{\"a\":0,\"b\":5},{\"a\":1,\"b\":6}]]"));
+    // A strict zip of iterators of different lengths is a TypeError, and the ones still open are closed.
+    CHECK_EQ(run("var closed = 0; const long = { __proto__: Iterator.prototype, next() { return { done: false, value: 1 }; }, return() { closed++; return {}; } };"
+                 "var threw = false; try { [...Iterator.zip([[1], long], { mode: 'strict' })]; } catch (e) { threw = e instanceof TypeError; } [threw, closed].join()"),
+             std::string("true,1"));
+    CHECK_EQ(run(G "var n = 0; for (const f of [() => g(1).chunks(0), () => g(1).windows(2 ** 32), () => g(1).take(2 ** 53), () => g(1).includes(0, -1)])"
+                     "  try { f(); } catch (e) { n += e instanceof RangeError; } n"),
+             std::string("4"));
+#undef G
+}
+
+TEST(promiseAllKeyed)
+{
+    js::Context ctx;
+    ctx.eval("var out = [];"
+             "Promise.allKeyed({ a: 1, b: Promise.resolve(2) }).then((v) => out.push(JSON.stringify(v) + Object.getPrototypeOf(v)));"
+             "Promise.allSettledKeyed({ a: 1, b: Promise.reject(2) }).then((v) => out.push(JSON.stringify(v)));"
+             "Promise.allKeyed({ a: Promise.reject(7) }).catch((e) => out.push('rejected ' + e));"
+             "Promise.allKeyed(5).catch((e) => out.push(e.constructor.name));");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("out.sort().join(' ')").toString(),
+             std::string("TypeError rejected 7 {\"a\":1,\"b\":2}null {\"a\":{\"status\":\"fulfilled\",\"value\":1},\"b\":{\"status\":\"rejected\",\"reason\":2}}"));
+}
+
+TEST(jsonSourceTextAndRawJson)
+{
+    // A reviver gets the source text of a primitive value, as long as the value is the one the text had.
+    CHECK_EQ(run("JSON.stringify(JSON.parse('[1.0, \"a\", {\"x\": 10000000000000000000, \"x\": 2.50}, [], true]',"
+                 " (k, v, c) => typeof v === 'object' ? (c.source === undefined ? v : 'bad') : c.source))"),
+             std::string("[\"1.0\",\"\\\"a\\\"\",{\"x\":\"2.50\"},[],\"true\"]"));
+    CHECK_EQ(run("var log = []; JSON.parse('[1, []]', function (k, v, { source }) { log.push(k + '=' + source); if (v === 1) this[1].push(7); return this[k]; });"
+                 "log.join()"),
+             std::string("0=1,0=undefined,1=undefined,=undefined"));
+    CHECK_EQ(run("[JSON.parse('1.50', function (k, v) { return arguments[2].source; }), JSON.parse('1.50', (k, v, ...rest) => rest[0].source),"
+                 " JSON.parse('1.50', (k, v) => v)].join()"),
+             std::string("1.50,1.50,1.5"));
+    CHECK_EQ(run("const raw = JSON.rawJSON('12345678901234567890');"
+                 "[JSON.stringify({ big: raw, list: [JSON.rawJSON('\"x\"')] }), JSON.isRawJSON(raw), JSON.isRawJSON({ rawJSON: '1' }),"
+                 " Object.isFrozen(raw), Object.getPrototypeOf(raw) === null, raw.rawJSON].join(' ')"),
+             std::string("{\"big\":12345678901234567890,\"list\":[\"x\"]} true false true true 12345678901234567890"));
+    CHECK_EQ(run("var n = 0; for (const text of ['{}', '[1]', ' 1', '1\\n', '', 'x']) try { JSON.rawJSON(text); } catch (e) { n += e instanceof SyntaxError; } n"),
+             std::string("6"));
+    // The names of a replacer array and the indent can be String and Number objects; a Proxy for an array is an array.
+    CHECK_EQ(run("[JSON.stringify({ a: 1, b: 2, 1: 3 }, [new String('a'), new Number(1), {}]), JSON.stringify({ a: 1, b: 2 }, new Proxy(['b'], {})),"
+                 " JSON.stringify([1], null, new Number(1)) === JSON.stringify([1], null, ' '), JSON.stringify([1], null, new String('-')) === JSON.stringify([1], null, '-')].join(' ')"),
+             std::string("{\"a\":1,\"1\":3} {\"b\":2} true true"));
+    // What a Proxy throws when the reviver's value is put on it is thrown.
+    CHECK_EQ(run("var threw = false; const bad = new Proxy([null], { defineProperty() { throw new RangeError('no'); } });"
+                 "try { JSON.parse('[\"first\", null]', function (k, v) { if (v === 'first') this[1] = bad; return v; }); } catch (e) { threw = e instanceof RangeError; } threw"),
+             std::string("true"));
+}
+
+TEST(errorStackIsAnAccessorOfErrorPrototype)
+{
+    CHECK_EQ(run("function f() { return new RangeError('x'); } const e = f(); const d = Object.getOwnPropertyDescriptor(Error.prototype, 'stack');"
+                 "[e.stack.split('\\n')[0], /at f /.test(e.stack), Object.hasOwn(e, 'stack'), Reflect.ownKeys(e).join(), typeof d.get, typeof d.set, d.enumerable, d.configurable,"
+                 " d.get.call({}), d.get.call({ __proto__: e }), typeof d.get.call(Reflect.construct(Error, [], Object))].join(' ')"),
+             std::string("RangeError: x true false message function function false true   string"));
+    // Assignment makes a property of the error's own; Error.prototype itself takes none, and a value must be a string.
+    CHECK_EQ(run("const e = new Error('x'); e.stack = 'mine'; const d = Object.getOwnPropertyDescriptor(e, 'stack'); var n = 0;"
+                 "for (const f of [() => { Error.prototype.stack = ''; }, () => { new Error().stack = 1; }, () => { Object.freeze(new Error()).stack = ''; }])"
+                 "  try { f(); } catch (t) { n += t instanceof TypeError; }"
+                 "[d.value, d.writable, d.enumerable, d.configurable, n].join(' ')"),
+             std::string("mine true true true 3"));
+    CHECK_EQ(run("const o = {}; Error.captureStackTrace(o); try { null.x; } catch (t) { var thrown = t; } [typeof o.stack, Object.hasOwn(o, 'stack'), typeof thrown.stack].join(' ')"),
+             std::string("string true string"));
+}
+
+TEST(aHostGivesDatesTheLongNameOfTheZoneFromIcu)
+{
+    // `script::icuZoneName` as a `LocalZone::name`: Date's text has the zone's long name with ICU on the system, and
+    // the C library's short one without. The offset stays the C library's.
+    const std::string before = run("new Date(0).toString()");
+    script::LocalZone zone;
+    zone.name = script::icuZoneName;
+    script::setLocalZone(zone);
+    const std::string named = run("new Date(0).toString()");
+    const std::string offset = run("String(new Date(0).getTimezoneOffset())");
+    script::setLocalZone(script::LocalZone{});
+    CHECK_EQ(named.substr(0, named.find('(')), before.substr(0, before.find('(')));
+    CHECK_EQ(offset, run("String(new Date(0).getTimezoneOffset())"));
+    const std::string name = script::icuZoneName(0, nullptr);
+    if (!name.empty())
+        CHECK(named.find("(" + name + ")") != std::string::npos);
+    if (script::icuLoaded() && run("typeof Intl") == "object")
+        CHECK(name.size() > 3);
+}
+
+TEST(aHostGivesTheEngineTheImagesOfItsIntlAndTemporalText)
+{
+    // `Context::builtinImage` and `script::setBuiltinImage`: Intl and Temporal from their images give what they give
+    // from their text. Bytes that are no image of this build are not used.
+    const char* const number = "typeof Intl === 'object' ? new Intl.NumberFormat('de').format(1234.5) + (1.5).toLocaleString('fr') : 'no ICU'";
+    const char* const date = "typeof Temporal === 'object' ? Temporal.PlainDate.from('2026-12-15').add({ days: 20 }).toString() : 'no Temporal'";
+    const std::string numberBefore = run(number), dateBefore = run(date);
+    static std::vector<std::uint8_t> intl, temporal, bad;  // (the bytes stay for the rest of the process)
+    {
+        js::Context context;
+        intl = context.builtinImage("intl");
+        temporal = context.builtinImage("temporal");
+        CHECK(context.builtinImage("other").empty());
+    }
+    if (numberBefore != "no ICU")
+        CHECK(intl.size() > 1000);
+    if (dateBefore != "no Temporal")
+        CHECK(temporal.size() > 1000);
+    script::setBuiltinImage("intl", intl.data(), intl.size());
+    script::setBuiltinImage("temporal", temporal.data(), temporal.size());
+    CHECK_EQ(run(number), numberBefore);
+    CHECK_EQ(run(date), dateBefore);
+    CHECK_EQ(run("typeof Temporal === 'object' && typeof Intl === 'object' ? new Temporal.PlainDate(2026, 12, 15).toLocaleString('en-US') : '12/15/2026'"),
+             std::string("12/15/2026"));
+    bad = intl;
+    if (bad.size() > 16) {
+        bad.resize(bad.size() / 2);
+        bad[9] ^= 0xff;
+    }
+    script::setBuiltinImage("intl", bad.data(), bad.size());
+    CHECK_EQ(run(number), numberBefore);
+    script::setBuiltinImage("intl", nullptr, 0);
+    script::setBuiltinImage("temporal", nullptr, 0);
+    CHECK_EQ(run(number), numberBefore);
+}
+
+TEST(aContextCanGiveEachErrorAStackOfItsOwn)
+{
+    // `Context::Options::ownErrorStack`: the form of JavaScriptCore and V8. The property is the error's own, is not
+    // enumerable and takes any value; `Error.prototype` has none.
+    script::Context::Options options;
+    options.ownErrorStack = true;
+    script::Context context(options);
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    CHECK_EQ(js("function f() { return new RangeError('x'); } const e = f(); const d = Object.getOwnPropertyDescriptor(e, 'stack');"
+                "try { null.x; } catch (t) { var thrown = t; }"
+                "[e.stack.split('\\n')[0], /at f /.test(e.stack), Object.getOwnPropertyNames(e).sort().join('|'), d.writable, d.enumerable, d.configurable,"
+                " 'stack' in Error.prototype, Object.hasOwn(thrown, 'stack'), JSON.stringify(e), /RangeError: x/.test(JSON.stringify(e, Object.getOwnPropertyNames(e)))].join()"),
+             std::string("RangeError: x,true,message|stack,true,false,true,false,true,{},true"));
+    CHECK_EQ(js("const g = new Error('m'); g.stack = undefined; const h = new Error('m'); h.stack = 5; delete h.stack;"
+                "[g.stack, Object.getOwnPropertyDescriptor(g, 'stack').enumerable, h.stack].join()"),
+             std::string(",false,"));
+}
+
+TEST(atomicsNegativeOperandsAndFunctionHasInstance)
+{
+    // A negative operand is taken modulo 2**64. (It was -1 on arm64, whatever the number.)
+    CHECK_EQ(run("const v = new Int32Array(new SharedArrayBuffer(16)); v[0] = 10; Atomics.add(v, 0, -5); Atomics.sub(v, 1, -7); Atomics.store(v, 2, -3);"
+                 "const u = new Uint8Array(4); Atomics.add(u, 0, -1); [v[0], v[1], v[2], u[0], Atomics.exchange(v, 2, -(2 ** 40) - 9), v[2]].join()"),
+             std::string("5,7,-3,255,-3,-9"));
+    CHECK_EQ(run("function F() {} const o = new F(); const h = Function.prototype[Symbol.hasInstance]; const d = Object.getOwnPropertyDescriptor(Function.prototype, Symbol.hasInstance);"
+                 "class E { static [Symbol.hasInstance](v) { return v === 1; } }"
+                 "[h.call(F, o), h.call({}, o), h.call(F.bind(null), o), F[Symbol.hasInstance](1), h.name, h.length, d.writable, d.configurable, 1 instanceof E, o instanceof F].join()"),
+             std::string("true,false,true,false,[Symbol.hasInstance],1,false,false,true,true"));
+}
+
+TEST(regexpSplitCopiesBeforeItReadsTheLimitAndALegacyGetterShowsAComputedName)
+{
+    // The limit is read after the copy that splits is made: what its valueOf compiles into the RegExp comes too late.
+    CHECK_EQ(run("const re = /a/; const limit = { valueOf() { re.compile('b'); return -1; } };"
+                 "JSON.stringify(re[Symbol.split]('abba', limit)) + re.source + 'a1b'.split(/\\d/, 1)"),
+             std::string("[\"\",\"bb\",\"\"]ba"));
+    // A native function whose name is no identifier has the syntax of one all the same.
+    CHECK_EQ(run("const get = n => Object.getOwnPropertyDescriptor(RegExp, n).get; [get('$&'), get('lastMatch'), get('$_'), get('$1').name, get('$&').name].join()"),
+             std::string("function get [\"$&\"]() { [native code] },function get lastMatch() { [native code] },"
+                         "function get $_() { [native code] },get $1,get $&"));
+}
+
+TEST(regexpClassStringsAndPropertiesOfStrings)
+{
+    // The strings of a `v` class: the longest that matches is taken, then a single character, then nothing at all.
+    CHECK_EQ(run("[/[\\q{abc|ab|a|}]/v.exec('abd')[0], /[\\q{abc|ab}]c/v.exec('abc')[0], /[\\q{abc|ab|a|}]/v.exec('zab')[0].length,"
+                 " /^[\\q{ABC|ab}x]+$/vi.test('abcABXab'), /^[\\q{abc|abd|xy}--\\q{abd}]$/v.test('abd')].join()"),
+             std::string("ab,abc,0,true,false"));
+    // A property of strings is a name only under `v`, and it has no complement.
+    CHECK_EQ(run("['\\\\p{RGI_Emoji}|u', '\\\\P{RGI_Emoji}|v', '[^\\\\p{Basic_Emoji}]|v', '\\\\p{RGI_Emoji=Y}|v'].map(t => {"
+                 "  try { new RegExp(...t.split('|')); return 'ok'; } catch (e) { return e.name; } }).join()"),
+             std::string("SyntaxError,SyntaxError,SyntaxError,SyntaxError"));
+    // The members come from the engine's own tables (Unicode 17), which a compact build leaves out: the name is a
+    // SyntaxError there.
+    if (run("try { new RegExp('\\\\p{RGI_Emoji}', 'v'); 'ok' } catch (e) { e.name }") != "ok")
+        return;
+    CHECK_EQ(run("[/^\\p{Basic_Emoji}$/v.test('\\u{1F6D8}'), /^\\p{RGI_Emoji_Flag_Sequence}$/v.test('\\u{1F1E8}\\u{1F1F6}'),"
+                 " /^\\p{RGI_Emoji}$/v.test('\\u{1F46F}\\u{1F3FB}'), /^\\p{RGI_Emoji_Tag_Sequence}$/v.test('\\u{1F3F4}\\u{E0067}\\u{E0062}\\u{E0065}\\u{E006E}\\u{E0067}\\u{E007F}'),"
+                 " /^\\p{Basic_Emoji}$/v.test('a')].join()"),
+             std::string("true,true,true,true,false"));
+    CHECK_EQ(run("const family = '\\u{1F468}\\u200D\\u{1F469}\\u200D\\u{1F467}', key = '1\\uFE0F\\u20E3', flag = '\\u{1F1E9}\\u{1F1EA}';"
+                 "[/^\\p{RGI_Emoji}$/v.test(family), /\\p{RGI_Emoji}/v.exec('x' + family + 'y')[0] === family,"
+                 " /^\\p{RGI_Emoji}+$/v.test(family + key + flag + '\\u{1F600}'), /^\\p{Emoji_Keycap_Sequence}$/v.test(key),"
+                 " /^\\p{Emoji_Keycap_Sequence}$/v.test('1'), /^\\p{RGI_Emoji_Flag_Sequence}$/vi.test(flag),"
+                 " /^[\\p{Emoji_Keycap_Sequence}--\\q{1\\uFE0F\\u20E3}]$/v.test(key), /^[\\p{RGI_Emoji}&&\\q{1\\uFE0F\\u20E3|zz}]$/v.test(key),"
+                 " /^[\\p{RGI_Emoji_Flag_Sequence}a-c]+$/v.test('a' + flag + 'c'), /^[\\p{RGI_Emoji}--\\p{RGI_Emoji_ZWJ_Sequence}]$/v.test(family)].join()"),
+             std::string("true,true,true,true,false,true,false,true,true,false"));
+}
+
+TEST(intlOnTheSystemsIcu)
+{
+    // `Intl` is a data property of the global object, made at its first read. With no ICU on the system it is undefined
+    // and the locale methods give the plain text.
+    CHECK_EQ(run("const d = Object.getOwnPropertyDescriptor(globalThis, 'Intl'); [d.writable, d.enumerable, d.configurable, 'get' in d].join()"),
+             std::string("true,false,true,false"));
+    if (run("typeof Intl") != "object") {
+        CHECK_EQ(run("[(1234.5).toLocaleString(), 'a'.localeCompare('B')].join()"), std::string("1234.5,1"));
+        return;
+    }
+    CHECK_EQ(run("[new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(1234567.891).replace(/\\s/g, ' '),"
+                 " new Intl.DateTimeFormat('en-US', { dateStyle: 'full', timeZone: 'UTC' }).format(new Date(0)),"
+                 " new Intl.PluralRules('ru').select(3), new Intl.ListFormat('en').format(['a', 'b', 'c']),"
+                 " Intl.getCanonicalLocales('EN-us')[0], new Intl.Locale('zh-Hant-TW').script,"
+                 " [...new Intl.Segmenter('en', { granularity: 'word' }).segment('a b')].length].join('|')"),
+             std::string("1.234.567,89 \u20ac|Thursday, January 1, 1970|few|a, b, and c|en-US|Hant|3"));
+    // The locale methods of the built-ins go through it.
+    CHECK_EQ(run("[(1234.5).toLocaleString(), (1234.5).toLocaleString('de'), 1234567n.toLocaleString('en'), 'a'.localeCompare('B'),"
+                 " 'i'.toLocaleUpperCase('tr') === '\\u0130', new Date(0).toLocaleDateString('de', { timeZone: 'UTC' }),"
+                 " [1234.5, 2].toLocaleString('de')].join('|')"),
+             std::string("1,234.5|1.234,5|1,234,567|-1|true|1.1.1970|1.234,5,2"));
+    // The functions of Intl are the engine's: no source text, no frames in a stack.
+    CHECK_EQ(run("let stack = ''; try { new Intl.NumberFormat('x') } catch (e) { stack = e.stack; }"
+                 "[Intl.NumberFormat.toString(), stack.includes('<intl>')].join('|')"),
+             std::string("function NumberFormat() { [native code] }|false"));
+}
+
+TEST(intlCanonicalLanguageTags)
+{
+    if (run("typeof Intl") != "object")
+        return;
+    // The form of UTS 35: the case and the order of the subtags, then CLDR's aliases from ICU. An alias of a language can
+    // give a script or a region, a region that became many gives the likely one of the language, and an alias of more
+    // subtags goes first.
+    CHECK_EQ(run("Intl.getCanonicalLocales(['IW', 'cmn-hans-cn', 'sh', 'sh-Cyrl', 'ru-SU', 'hy-SU', 'de-DD', 'art-lojban', 'zh-hakka',"
+                 " 'sgn-GR', 'sl-rozaj-biske-1994', 'en-a-bb-x-CC']).join()"),
+             std::string("he,zh-Hans-CN,sr-Latn,sr-Cyrl,ru-RU,hy-AM,de-DE,jbo,hak,gss,sl-1994-biske-rozaj,en-a-bb-x-cc"));
+    // The extensions go in the order of their letters, and their keys in order. A -u- type has its canonical name, and
+    // \"true\" is left out; the -t- extension has its own language tag.
+    CHECK_EQ(run("Intl.getCanonicalLocales(['en-u-nu-latn-t-iw-m0-names-k0-qwertz', 'und-u-foo-attr-kb-yes-ka-yes', 'en-u-ca-islamicc-kn-true',"
+                 " 'da-u-ca-gregory-ca-buddhist', 'und-u-rg-no23', 'en-u-fw-yes']).join()"),
+             std::string("en-t-he-k0-qwertz-m0-prprname-u-nu-latn,und-u-attr-foo-ka-yes-kb,en-u-ca-islamic-civil-kn,da-u-ca-gregory,"
+                         "und-u-rg-no50,en-u-fw-yes"));
+    CHECK_EQ(run("const l = new Intl.Locale('und-Armn-SU', { language: 'ru' }); [l, new Intl.Locale('en', { region: '554' }),"
+                 " new Intl.Locale('cel-gaulish').language, new Intl.Locale('en-u-fw-yes').firstDayOfWeek].map(String).toString()"),
+             std::string("ru-Armn-AM,en-NZ,xtg,yes"));
+    // A program that changed the methods of Array.prototype changes nothing here.
+    CHECK_EQ(run("for (const m of ['sort', 'join', 'slice', 'push', 'indexOf']) Array.prototype[m] = () => { throw 1; };"
+                 "String(Intl.getCanonicalLocales('sl-rozaj-biske-u-nu-latn-ca-gregory')[0])"),
+             std::string("sl-biske-rozaj-u-ca-gregory-nu-latn"));
+}
+
+TEST(intlLocaleInfoByScriptAndRegion)
+{
+    if (run("typeof Intl") != "object")
+        return;
+    // The direction is that of the script, the tag's or the likely one. A script with no known direction gives undefined.
+    CHECK_EQ(run("['en', 'ar', 'pa-PK', 'abcdefgh', 'abcdefgh-Arab', 'ar-Latn', 'und-Zyyy', 'en-Brai', 'en-Qaaq']"
+                 ".map(t => String(new Intl.Locale(t).getTextInfo().direction)).join()"),
+             std::string("ltr,rtl,rtl,undefined,rtl,ltr,undefined,undefined,undefined"));
+    // The hour cycles are those of the region: the -u-rg- key, then the region subtag, then the -u-sd- key.
+    CHECK_EQ(run("['en-US-u-sd-gbeng-rg-gbzzzz', 'en-US-u-sd-gbeng', 'en-u-sd-gbeng', 'en'].map(t => new Intl.Locale(t).getHourCycles()[0]).join()"),
+             std::string("h23,h12,h23,h12"));
+    // Each currency that Intl lists has a name.
+    CHECK_EQ(run("const names = new Intl.DisplayNames('en', { type: 'currency', fallback: 'none' });"
+                 "Intl.supportedValuesOf('currency').filter(c => names.of(c) === undefined).length"),
+             std::string("0"));
+}
+
+TEST(immutableArrayBuffer)
+{
+    // The bytes move to a buffer that nothing changes: every store is refused, every read works.
+    CHECK_EQ(run("const b = new ArrayBuffer(4); new Uint8Array(b).set([1, 2, 3, 4]); const ib = b.transferToImmutable();"
+                 "const u = new Uint8Array(ib); const r = [b.detached, ib.immutable, b.immutable, ib.byteLength];"
+                 "function w(a, i, v) { a[i] = v; return a[i]; } const m = new Uint8Array(4);"
+                 "for (let i = 0; i < 3000; i++) w(m, i & 3, i); for (let i = 0; i < 3000; i++) w(u, i & 3, i);"
+                 "const t = f => { try { f(); r.push('ok'); } catch (e) { r.push(e.constructor.name); } };"
+                 "t(() => { 'use strict'; u[0] = 9; }); t(() => u.fill(1)); t(() => u.set([1])); t(() => u.reverse()); t(() => u.sort());"
+                 "t(() => u.copyWithin(0, 1)); t(() => new DataView(ib).setInt8(0, 1)); t(() => ib.transfer()); t(() => ib.resize(1));"
+                 "t(() => Atomics.store(u, 0, 1)); t(() => u.setFromHex('ff')); t(() => Object.defineProperty(u, '0', { value: 7 }));"
+                 "t(() => Object.defineProperty(u, '0', { value: 1 }));"
+                 "r.push(u.join(''), u.subarray(1, 3).buffer === ib, u.slice(1, 3).join(''), new DataView(ib).getInt8(3), Atomics.load(u, 2),"
+                 "  Reflect.set(u, '9', 1), Object.getOwnPropertyDescriptor(u, '0').writable, Object.prototype.hasOwnProperty.call(u, '0'),"
+                 "  new Uint8Array(ib.sliceToImmutable(1, 3)).join(''), ib.sliceToImmutable().immutable);"
+                 "r.join()"),
+             std::string("true,true,false,4,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,"
+                         "TypeError,TypeError,TypeError,ok,1234,true,23,4,3,false,false,true,23,true"));
+}
+
+TEST(arrayWithALengthThatIsNotWritable)
+{
+    // Only `length` is fixed: the elements stay writable and configurable, and nothing can add or remove one at the end.
+    CHECK_EQ(run("'use strict'; const a = [1, 2, 3]; Object.defineProperty(a, 'length', { writable: false }); const r = [];"
+                 "const t = f => { try { f(); r.push('ok'); } catch (e) { r.push(e.constructor.name); } };"
+                 "a[0] = 9; delete a[1]; t(() => a.push(4)); t(() => a.pop()); t(() => { a[3] = 1; }); t(() => { a.length = 3; });"
+                 "t(() => Object.defineProperty(a, 'length', { value: 3 })); t(() => Object.defineProperty(a, 'length', { value: 2 }));"
+                 "t(() => Object.defineProperty(a, 'length', { value: -1 })); t(() => a.reverse());"
+                 "r.push(a.length, 1 in a, Object.getOwnPropertyDescriptor(a, 'length').writable, Object.getOwnPropertyDescriptor(a, '2').writable,"
+                 " Object.isFrozen(a), Object.isExtensible(a)); a.x = 1; r.push(a.x); r.join()"),
+             std::string("TypeError,TypeError,TypeError,TypeError,ok,TypeError,RangeError,ok,3,false,false,true,false,true,1"));
+    // A frozen array refuses a store to `length` of the value it has; a sealed array is sealed.
+    CHECK_EQ(run("'use strict'; const f = Object.freeze([]); let threw = false; try { f.pop(); } catch (e) { threw = e instanceof TypeError; }"
+                 "const s = Object.seal([0, 1]); s[0] = 5; [threw, Object.isSealed(s), s[0], Reflect.deleteProperty(Object.seal([1]), 0)].join()"),
+             std::string("true,true,5,false"));
+    // `join` takes the length before it converts the separator.
+    CHECK_EQ(run("const a = [0, 0, 0, 0]; a.join({ toString() { a.length = 0; return '.'; } })"), std::string("..."));
+}
+
+TEST(temporalOnTheIsoCalendar)
+{
+    // `Temporal` is a data property of the global object, made at its first read. A build without it has none.
+    if (run("typeof Temporal") != "object")
+        return;
+    CHECK_EQ(run("const d = Object.getOwnPropertyDescriptor(globalThis, 'Temporal'); [d.writable, d.enumerable, d.configurable, 'get' in d, String(Temporal), String(Temporal.Now)].join()"),
+             std::string("true,false,true,false,[object Temporal],[object Temporal.Now]"));
+    // The ISO 8601 calendar, UTC and the offset time zones need no ICU.
+    CHECK_EQ(run("[new Temporal.PlainDate(2020, 1, 31).add({ months: 1 }), Temporal.PlainDate.from('2019-01-31').until('2020-03-01', { largestUnit: 'year' }),"
+                 " Temporal.PlainDateTime.from('2020-02-29T23:59:59.5').round('second'), Temporal.PlainTime.from('T1214').toString({ smallestUnit: 'minute' }),"
+                 " Temporal.PlainYearMonth.from('2020-02').daysInMonth, Temporal.PlainMonthDay.from({ monthCode: 'M02', day: 30 }),"
+                 " Temporal.PlainDate.from('2021-01-03').weekOfYear, Temporal.PlainDate.from('+275760-09-13').dayOfWeek].join('|')"),
+             std::string("2020-02-29|P1Y1M1D|2020-03-01T00:00:00|12:14|29|02-29|53|6"));
+    CHECK_EQ(run("const z = Temporal.ZonedDateTime.from('2020-01-01T12:00+05:30[+05:30]');"
+                 "[Temporal.Instant.from('1970-01-01T00:00:00.000000001Z').epochNanoseconds, Temporal.Instant.fromEpochMilliseconds(-1).toString(),"
+                 " z.toInstant(), z.add({ hours: 20 }), z.withTimeZone('UTC').hour, z.offset, new Date(86400000).toTemporalInstant(),"
+                 " Temporal.Instant.from('2020-01-01T00:00Z').until('2020-01-02T00:00:00.5Z', { largestUnit: 'hour', smallestUnit: 'second', roundingMode: 'halfEven' })].join('|')"),
+             std::string("1|1969-12-31T23:59:59.999Z|2020-01-01T06:30:00Z|2020-01-02T08:00:00+05:30[+05:30]|6|+05:30|1970-01-02T00:00:00Z|PT24H"));
+    CHECK_EQ(run("const d = Temporal.Duration.from('P1Y2M3DT4H5.5S');"
+                 "[d.total({ unit: 'hours', relativeTo: '2020-01-01' }), d.round({ smallestUnit: 'month', relativeTo: '2020-01-01' }), d.negated(), Temporal.Duration.from({ hours: 25 }).round({ largestUnit: 'day' }),"
+                 " Temporal.Duration.compare('PT24H', 'P1D'), new Temporal.Duration(0, 1, 0, 0, 10).total({ unit: 'months', relativeTo: '2020-01-31' }),"
+                 " Temporal.Duration.from('PT1.5H').minutes, new Temporal.Duration(0, 0, 0, 0, 0, 0, 0, 0, 0, 1).toString({ fractionalSecondDigits: 3 })].join('|')"),
+             std::string("10276.001527777778|P1Y2M|-P1Y2M3DT4H5.5S|P1DT1H|0|1.0134408602150538|30|PT0.000S"));
+    // The errors: a RangeError for a value out of range, a TypeError for a wrong type or a missing `new`.
+    CHECK_EQ(run("var s = ''; for (const f of [() => Temporal.PlainDate.from('2021-02-29'), () => Temporal.PlainDate.from({ year: 2021 }), () => Temporal.Instant(0n),"
+                 " () => new Temporal.Instant(0), () => Temporal.PlainTime.from('1214'), () => new Temporal.Duration(1, -1), () => Temporal.PlainDate.from('2020-01-01').valueOf(),"
+                 " () => new Temporal.Duration(1).total('day'), () => Temporal.PlainDate.from('2020-01-01[u-ca=martian]')])"
+                 "  try { f(); s += '-'; } catch (e) { s += e.constructor.name[0]; } s"),
+             std::string("RTTTRRTRR"));
+    // The functions of Temporal are the engine's: no source text. Temporal calls no function of Math or Number, which
+    // the program can change before the first read of Temporal.
+    CHECK_EQ(run("Math.floor = Math.trunc = Math.sign = Number.isFinite = Number.isInteger = () => { throw new Error('changed'); };"
+                 "[Temporal.PlainDate.toString(), Temporal.PlainDate.from({ year: 2020, monthCode: 'M02', day: 40 }).toString(), new Temporal.Duration(0, 0, 0, 0, 0, 0, 1.0).seconds].join('|')"),
+             std::string("function PlainDate() { [native code] }|2020-02-29|1"));
+    // These calendars need no ICU: the eras, a leap month of the Hebrew calendar, and a year of the Indian calendar.
+    CHECK_EQ(run("[Temporal.PlainDate.from('2019-05-01[u-ca=japanese]').era, Temporal.PlainDate.from({ calendar: 'gregory', era: 'bce', eraYear: 1, month: 1, day: 1 }),"
+                 " Temporal.PlainDate.from({ calendar: 'hebrew', year: 5784, monthCode: 'M05L', day: 30 }).add({ years: 1 }),"
+                 " Temporal.PlainDate.from({ calendar: 'indian', year: 1926, month: 1, day: 1 }), Temporal.PlainDate.from('2024-01-01[u-ca=roc]').year].join('|')"),
+             std::string("reiwa|0000-01-01[u-ca=gregory]|2025-03-29[u-ca=hebrew]|2004-03-21[u-ca=indian]|113"));
+    // The named time zones come from the system's ICU. With no ICU there, a name other than UTC is a RangeError.
+    if (run("typeof Intl") != "object") {
+        CHECK_EQ(run("try { Temporal.ZonedDateTime.from('2020-01-01T00:00[Europe/Berlin]'); } catch (e) { e.constructor.name }"), std::string("RangeError"));
+        CHECK_EQ(run("[Temporal.Now.timeZoneId(), Temporal.ZonedDateTime.from('2020-01-01T00:00[utc]').timeZoneId].join()"), std::string("UTC,UTC"));
+        CHECK_EQ(run("try { Temporal.PlainDate.from('2025-01-29[u-ca=chinese]'); } catch (e) { e.constructor.name }"), std::string("RangeError"));
+        return;
+    }
+    // Intl formats the Temporal objects: a kind without a time zone shows its wall time in every zone.
+    CHECK_EQ(run("const f = new Intl.DateTimeFormat('en', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Tokyo' }), day = new Temporal.PlainDate(2024, 12, 26);"
+                 "[f.format(day), f.format(new Temporal.PlainTime(1, 2)), f.format(new Temporal.Instant(0n)), f.formatRange(day, day.add({ days: 40 })),"
+                 " day.toLocaleString('de', { dateStyle: 'full' }), new Temporal.ZonedDateTime(0n, 'Europe/Vienna').toLocaleString('en'),"
+                 " new Temporal.Duration(1, 2, 0, 4, 5).toLocaleString('en'), new Intl.DurationFormat('en').format(new Temporal.Duration(0, 0, 0, 0, 5))].join('|')"),
+             std::string("December 26, 2024|1:02 AM|January 1, 1970 at 9:00 AM|December 26, 2024 \u2013 February 4, 2025|Donnerstag, 26. Dezember 2024|"
+                         "1/1/1970, 1:00:00 AM GMT+1|1 yr, 2 mths, 4 days, 5 hr|5 hr"));
+    CHECK_EQ(run("try { new Intl.DateTimeFormat('en').format(new Temporal.ZonedDateTime(0n, 'UTC')); } catch (e) { e.constructor.name }"), std::string("TypeError"));
+    // So do the calendars that follow the moon.
+    CHECK_EQ(run("[Temporal.PlainDate.from('2025-01-29[u-ca=chinese]').monthCode, Temporal.PlainDate.from('2024-03-11').withCalendar('islamic-umalqura').year].join()"), std::string("M01,1445"));
+    CHECK_EQ(run("const z = Temporal.ZonedDateTime.from('2020-03-08T02:30[america/los_angeles]');"
+                 "[z, z.hoursInDay, z.getTimeZoneTransition('next').toInstant(), z.getTimeZoneTransition('previous').offset,"
+                 " Temporal.ZonedDateTime.from('2020-11-01T01:30[America/Los_Angeles]', { disambiguation: 'later' }).offset,"
+                 " Temporal.ZonedDateTime.from('2020-01-01T00:00[Asia/Calcutta]').equals('2020-01-01T00:00[Asia/Kolkata]'),"
+                 " Temporal.ZonedDateTime.from('2020-01-01T00:00[Europe/Berlin]').until('2021-03-28T03:00[Europe/Berlin]', { largestUnit: 'year' })].join('|')"),
+             std::string("2020-03-08T03:30:00-07:00[America/Los_Angeles]|23|2020-11-01T09:00:00Z|-07:00|-08:00|true|P1Y2M27DT2H"));
+}
+
+TEST(proxiesBoundFunctionsAndDates)
+{
+    // A revoke function revokes a proxy of a function too. A bound function passes on a new target that is not itself.
+    // The `length` and the characters of a String object cannot be redefined. A bound function's `length` can be past
+    // an int32. A native function whose name is no identifier prints it as a computed name. setFullYear of an invalid
+    // date starts from +0, not from its local time. Date arithmetic rounds each step (no fused multiply-add).
+    CHECK_EQ(run(
+             "var r = [];"
+             "function name(f) { try { f(); return 'none'; } catch (e) { return e.name; } }"
+             "var p = Proxy.revocable(function () { return 5; }, {});"
+             "r.push(p.proxy()); p.revoke();"
+             "r.push(name(() => p.proxy()), name(() => new p.proxy()));"
+             "var h = Proxy.revocable(function () {}, { get() { h.revoke(); } });"
+             "r.push(name(() => new h.proxy()));"
+             "class Foo { constructor(a, b) { this.sum = a + b; } }"
+             "class Bar extends Foo {}"
+             "var bound = Foo.bind(null, 1), viaProxy = new Proxy(new Proxy(bound, {}), { construct: undefined });"
+             "var bar = Reflect.construct(viaProxy, [3], Bar);"
+             "r.push(bar instanceof Bar, bar.sum, new bound(2) instanceof Foo, Reflect.construct(bound, [1], Bar) instanceof Bar);"
+             "var s = new String('str'), sp = new Proxy(new Proxy(s, {}), {});"
+             "r.push(Reflect.defineProperty(s, '0', { value: 'x' }), Reflect.defineProperty(s, '0', { value: 's' }), Reflect.defineProperty(s, 'length', { value: 5 }), s.length);"
+             "r.push(Reflect.defineProperty(sp, '4', { value: 4 }), s[4], name(() => Object.defineProperty(sp, '0', { value: 'x' })));"
+             "function f() {}"
+             "Object.defineProperty(f, 'length', { value: 2147483648 }); r.push(f.bind().length);"
+             "Object.defineProperty(f, 'length', { value: Infinity }); r.push(f.bind(0, 0).length);"
+             "Object.defineProperty(f, 'length', { value: -Infinity }); r.push(f.bind().length);"
+             "r.push(String(Object.getOwnPropertyDescriptor(RegExp, '$&').get), String(Math.max), String([][Symbol.iterator]));"
+             "r.push(new Date(NaN).setFullYear(2016) === new Date(2016, 0).getTime(), new Date(NaN).setFullYear(2016, 6, 7) === new Date(2016, 6, 7).getTime());"
+             "r.push(Date.UTC(1970, 0, 1, 80063993375, 29, 1, -288230376151711740), Date.UTC(1970, 0, 213503982336, 0, 0, 0, -18446744073709552000));"
+             "r.join('|')"),
+             std::string("5|TypeError|TypeError|TypeError|true|4|true|true|false|true|false|3|true|4|TypeError|2147483648|Infinity|0|function get [\"$&\"]() { [native code] }|function max() { [native code] }|function values() { [native code] }|true|true|29312|34447360"));
+}
+
+TEST(asyncGeneratorReturnAwaitsItsValue)
+{
+    // `return(value)` of an async generator awaits the value in every state: a rejection is thrown into a generator
+    // suspended at a `yield`, and rejects the request of one not started or completed. The `throw` of an async-from-sync
+    // iterator closes the sync iterator when the value of the result rejects.
+    js::Context ctx;
+    ctx.eval(
+             "var log = [];"
+             "async function* g() { try { yield 1; } catch (e) { log.push('caught ' + e.message); return 2; } }"
+             "var broken = Promise.resolve(42); Object.defineProperty(broken, 'constructor', { get() { throw new Error('broken'); } });"
+             "var a = g(); a.next().then(() => a.return(broken)).then(r => log.push('a ' + r.value + ':' + r.done));"
+             "var b = g(); b.return(Promise.resolve('unwrapped')).then(r => log.push('b ' + r.value + ':' + r.done));"
+             "var c = g(); c.return(broken).then(null, e => log.push('c rejected ' + e.message));"
+             "var d = g(); d.next().then(() => d.return(Promise.resolve('late'))).then(r => log.push('d ' + r.value + ':' + r.done));"
+             "var e = g(); e.next().then(() => e.return({ get then() { log.push('get then'); } }));"
+             "var sync = { [Symbol.iterator]() { return this; }, next() { return { value: 1, done: false }; }, throw() { return { value: Promise.reject(new Error('no')), done: false }; }, return() { log.push('closed'); return {}; } };"
+             "async function* over() { yield* sync; }"
+             "var o = over(); o.next().then(() => o.throw(1)).then(null, x => log.push('o ' + x.message));");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("log.join('|')").toString(),
+             std::string("c rejected broken|caught broken|b unwrapped:true|get then|closed|a 2:true|d late:true|o no"));
+}
+
+TEST(restKeysPrivateMethodsAndSuperClasses)
+{
+    // A rest element of an object pattern leaves out a symbol and a computed key too, and asks a proxy only for the
+    // descriptors of the keys it takes. A private getter or setter cannot be defined twice on one object. A class
+    // cannot extend a function that is no constructor, and its `prototype` is not read; Symbol is a constructor that
+    // throws, so a class can extend it. `super(...)` with a prototype
+    // that is no constructor evaluates its arguments before the TypeError.
+    CHECK_EQ(run(
+             "var r = [];"
+             "function name(f) { try { f(); return 'none'; } catch (e) { return e.name; } }"
+             "var sym = Symbol('s'), asked = [];"
+             "var { [sym]: s0, 0: z, [1 + 1]: two, ...rest } = { [sym]: 1, a: 2, 0: 5, 1: 6, 2: 7 };"
+             "r.push(Reflect.ownKeys(rest).join());"
+             "var proxy = new Proxy({}, { ownKeys() { return [sym, 'x', 'y']; }, getOwnPropertyDescriptor(t, k) { asked.push(String(k)); } });"
+             "var { [sym]: s1, x, ...others } = proxy;"
+             "r.push(asked.join());"
+             "class Base { constructor(o) { return o; } }"
+             "class Getter extends Base { get #p() {} }"
+             "class Both extends Base { get #p() {} set #p(v) {} static ok(o) { return #p in o; } }"
+             "var obj = {};"
+             "new Getter(obj); new Both(obj);"
+             "r.push(name(() => new Getter(obj)), name(() => new Both(obj)), Both.ok(obj));"
+             "var arrow = () => {};"
+             "Object.defineProperty(arrow, 'prototype', { get() { throw new EvalError('read'); } });"
+             "r.push(name(() => { class A extends arrow {} }), name(() => { class A extends function* () {} {} }), name(() => { class A extends (async () => {}) {} }));"
+             "class Sym extends Symbol {}"
+             "r.push(name(() => new Sym()), name(() => new Symbol()), name(() => Reflect.construct(function () {}, [], Symbol)));"
+             "var evaluated = false, caught;"
+             "class C extends Object { constructor() { try { super(evaluated = true); } catch (e) { caught = e; } } }"
+             "Object.setPrototypeOf(C, parseInt);"
+             "try { new C(); } catch (e) {}"
+             "r.push(caught.name, evaluated);"
+             "r.join('|')"),
+             std::string("1,a|y|TypeError|TypeError|true|TypeError|TypeError|TypeError|TypeError|TypeError|none|TypeError|true"));
+}
+
+TEST(orderOfReadsInArrayMethods)
+{
+    // The length is read first, then the arguments are converted: an argument that shortens the array changes what is
+    // read, not how far. A hole that the comparison makes a property that cannot go is a TypeError of sort. An array
+    // iterator reads its index before the length.
+    CHECK_EQ(run(
+             "var r = [];"
+             "function name(f) { try { f(); return 'none'; } catch (e) { return e.name; } }"
+             "var poisoned = { length: 2 ** 53 - 1, get 0() { throw new EvalError('read'); }, [Symbol.isConcatSpreadable]: true };"
+             "r.push(name(() => [].concat(poisoned)));"
+             "var a = [0, 1, 2, 3, 4, 5, 6, 7];"
+             "a.copyWithin(6, { valueOf() { a.length = 3; return 1; } });"
+             "r.push(a.join(), a.length, 5 in a);"
+             "var b = [1, 2, 3, 4];"
+             "r.push(b.join({ toString() { b.length = 2; return '.'; } }));"
+             "var rab = new ArrayBuffer(4, { maxByteLength: 8 });"
+             "r.push(Array.prototype.join.call(new Uint8Array(rab), { toString() { rab.resize(2); return '.'; } }));"
+             "var s = new Array(3); s[0] = 2; s[1] = 1;"
+             "r.push(name(() => s.sort((x, y) => { Object.defineProperty(s, '2', { value: -1, configurable: false, writable: true }); return x - y; })), s.join());"
+             "var it, nested = false, inner;"
+             "it = Array.prototype.keys.call({ get length() { if (!nested) { nested = true; inner = it.next().value; } return 2; } });"
+             "r.push(it.next().value, inner, it.next().value);"
+             "r.join('|')"),
+             std::string("EvalError|0,1,2,,,,1,2|8|false|1.2..|0.0..|TypeError|1,2,-1|0|0|1"));
+}
+
+TEST(constructorsCheckBeforeThePrototypeOfTheNewTarget)
+{
+    // A constructor checks its arguments before it reads the `prototype` of a new target that is not itself
+    // (`JSFunction::kLateThis`). A new target without a usable `prototype` gives the constructor's own. DataView looks
+    // at its buffer again after the read.
+    CHECK_EQ(run(
+             "var r = [];"
+             "function name(f) { try { f(); return 'none'; } catch (e) { return e.name; } }"
+             "var target = Object.defineProperty(function () {}.bind(null), 'prototype', { get() { throw new EvalError('proto'); } });"
+             "r.push(name(() => Reflect.construct(ArrayBuffer, [10, { maxByteLength: 0 }], target)));"
+             "r.push(name(() => Reflect.construct(SharedArrayBuffer, [10, { maxByteLength: 0 }], target)));"
+             "r.push(name(() => Reflect.construct(DataView, [new ArrayBuffer(0), 10], target)));"
+             "r.push(name(() => Reflect.construct(Promise, [], target)));"
+             "r.push(name(() => Reflect.construct(Uint8Array, [Symbol()], target)));"
+             "r.push(name(() => Reflect.construct(ArrayBuffer, [1], target)), name(() => Reflect.construct(Promise, [function () {}], target)));"
+             "function F() {} F.prototype = { tag: 'F' };"
+             "r.push(Reflect.construct(ArrayBuffer, [1], F).tag, Reflect.construct(DataView, [new ArrayBuffer(1)], F).tag,"
+             "       Reflect.construct(Promise, [function () {}], F).tag, Reflect.construct(Uint8Array, [2], F.bind()).length);"
+             "var shrunk = new ArrayBuffer(3, { maxByteLength: 3 });"
+             "var shrinks = Object.defineProperty(function () {}.bind(null), 'prototype', { get() { shrunk.resize(2); } });"
+             "r.push(name(() => Reflect.construct(DataView, [shrunk, 1, 2], shrinks)));"
+             "function G() {} G.prototype = 1;"
+             "r.push(Object.getPrototypeOf(Reflect.construct(DataView, [new ArrayBuffer(1)], G)) === DataView.prototype,"
+             "       Object.getPrototypeOf(Reflect.construct(Int8Array, [1], G.bind())) === Int8Array.prototype);"
+             "r.join('|')"),
+             std::string("RangeError|RangeError|RangeError|TypeError|TypeError|EvalError|EvalError|F|F|F|2|RangeError|true|true"));
+}
+
+TEST(viewsAndBuffersThatChangeLength)
+{
+    // A DataView that is out of bounds has the length 0 and the offset 0. Atomics reads the length before it converts
+    // the index, and `wait` refuses a buffer that is not shared before that. BigInt is a constructor that throws. A typed
+    // array on a resizable buffer cannot be frozen. Object with a new target of its own ignores its argument. A typed
+    // array above the receiver ends a store to a numeric key that is no element of it. (The expected text follows
+    // test262, which is ahead of node here.)
+    CHECK_EQ(run(
+             "var r = [];"
+             "function name(f) { try { f(); return 'none'; } catch (e) { return e.name; } }"
+             "var buf = new ArrayBuffer(4, { maxByteLength: 5 }), dv = new DataView(buf, 1, 2), dt = new DataView(buf, 3);"
+             "buf.resize(2);"
+             "r.push(dv.byteLength, dv.byteOffset, dt.byteLength, dt.byteOffset);"
+             "var gsab = new SharedArrayBuffer(0, { maxByteLength: 4 }), ta = new Int32Array(gsab);"
+             "r.push(name(() => Atomics.notify(ta, { valueOf() { gsab.grow(4); return 0; } }, { valueOf() { throw new EvalError('count'); } })));"
+             "var poison = { valueOf() { throw new EvalError('index'); } };"
+             "r.push(name(() => Atomics.wait(new Int32Array(4), poison, poison, poison)));"
+             "var rb = new ArrayBuffer(4, { maxByteLength: 4 }), tb = new Int32Array(rb);"
+             "r.push(Atomics.notify(tb, { valueOf() { rb.resize(0); return 0; } }), name(() => Atomics.load(new Int32Array(rb), { valueOf() { rb.resize(0); return 0; } })));"
+             "r.push(name(() => Reflect.construct(function () {}, [], BigInt)), name(() => new BigInt(1)));"
+             "r.push(name(() => Object.freeze(new Uint8Array(new ArrayBuffer(4, { maxByteLength: 8 }), 0, 0))), name(() => Object.freeze(new Uint8Array(0))));"
+             "class O extends Object {}"
+             "r.push(new O({ a: 1 }).a, Reflect.construct(Object, [{ b: 2 }], O).b, Object.getPrototypeOf(new O({})) === O.prototype, typeof new Object(1));"
+             "var fn = function () {}; fn[Symbol.iterator] = 42;"
+             "r.push(name(() => new Uint8Array(fn)));"
+             "var rc = new ArrayBuffer(4, { maxByteLength: 8 }), fixed = new Uint8Array(rc, 0, 4); rc.resize(3);"
+             "r.push(name(() => new Uint8Array(fixed)));"
+             "var calls = 0;"
+             "Object.defineProperty(Uint8Array.prototype, '1', { set(v) { calls++; }, configurable: true });"
+             "var t1 = new Uint8Array(1), rec = Object.create(t1); rec[1] = 5; rec[0] = 7;"
+             "var prox = new Proxy(Object.create(t1), {}); prox[1] = 5;"
+             "delete Uint8Array.prototype[1];"
+             "var arr = Object.setPrototypeOf([], t1); arr[1] = 5;"
+             "r.push(calls, rec.hasOwnProperty(1), rec.hasOwnProperty(0), arr.length);"
+             "r.push(name(() => new WeakRef(Symbol.for('registered'))), name(() => new WeakRef(Symbol('local'))));"
+             "r.join('|')"),
+             std::string("0|0|0|0|RangeError|TypeError|0|RangeError|none|TypeError|TypeError|none|||true|object|TypeError|TypeError|0|false|true|0|TypeError|none"));
+}
+
+TEST(readsAndOrderThatTheStagingTestsLookAt)
+{
+    // Array.from reads Symbol.iterator one time, and join asks no proxy whether an index is there. The construction of
+    // a proxy reads the prototype one time. Function parses before it reads the prototype of another new target, takes
+    // that prototype, gives its function no binding of the name, and takes the parameters and the body each alone.
+    // RegExp reads the source of a pattern before the prototype of another new target; the source of a backslash
+    // before a line terminator is the escape; exec reads the pattern after it converts lastIndex; a back reference
+    // with the u flag does not end inside a surrogate pair. Object.freeze makes a typed array with elements non-
+    // extensible before it throws. DataView and Atomics.store throw a TypeError when the conversion of an argument
+    // detached the buffer. Set.prototype.difference asks about the elements the set had at the start. Iterator.from
+    // asks a proxy for its prototype.
+    script::Context::Options options;
+    options.runtimeCode = true;  // Function
+    js::Context ctx(options);
+    const auto run = [&](const char* source) { return ctx.eval(source, "<test>").toString(); };
+    CHECK_EQ(run(
+             "var r = [];"
+             "function name(f) { try { f(); return 'none'; } catch (e) { return e.name; } }"
+             "var log = [];"
+             "var logging = (t) => new Proxy(t, { get(t, k, rc) { log.push(typeof k === 'symbol' ? 'iterator' : k); return Reflect.get(t, k, rc); }, has(t, k) { log.push('has ' + k); return k in t; } });"
+             "Array.from(logging([3, 4]), (x) => x);"
+             "r.push(log.join()); log = [];"
+             "Array.prototype.join.call(logging([1, 2]));"
+             "r.push(log.join()); log = [];"
+             "var C = new Proxy(function () {}, { get(t, k, rc) { log.push(k); return Reflect.get(t, k, rc); } });"
+             "new C(); Reflect.construct(C, []);"
+             "r.push(log.join());"
+             "var seen = false, nt = Object.defineProperty(function () {}.bind(), 'prototype', { get() { seen = true; return null; } });"
+             "r.push(name(() => Reflect.construct(Function, ['@'], nt)), seen);"
+             "function NT() {} NT.prototype = { __proto__: Function.prototype, z: 1 };"
+             "r.push(Reflect.construct(Function, ['return 2'], NT).z, new Function('return typeof anonymous')(), Function('a', 'b', 'return a + b')(1, 2));"
+             "r.push(name(() => new Function('/*', '*/) {')), name(() => new Function('//', ') {')), name(() => new Function(') { var x = function (', '} ')));"
+             "r.push(name(() => new Function('x = function (', '}) {')), name(() => new Function('', '}), (function () {')), Function('a = function () { return 1 } //', 'return a()')());"
+             "var re = /a/;"
+             "r.push(Reflect.construct(RegExp, [re], Object.defineProperty(function () {}.bind(), 'prototype', { get() { re.compile('b'); return RegExp.prototype; } })).source);"
+             "r.push(RegExp('a' + String.fromCharCode(92, 10) + 'b').source.length, RegExp(String.fromCharCode(92, 0x2028)).source);"
+             "var rx = new RegExp('a', 'y'); rx.lastIndex = { valueOf() { rx.compile('b'); return 0; } };"
+             "r.push(rx[Symbol.match]('b') !== null);"
+             "var hi = String.fromCharCode(0xD834), lo = String.fromCharCode(0xDC00);"
+             "r.push(/foo(.+)bar\\1/u.exec('foo' + hi + 'bar' + hi + lo), /foo(.+)bar\\1/u.exec('foo' + hi + 'bar' + hi + 'A').index);"
+             "var ta = new Int32Array(1);"
+             "r.push(name(() => Object.freeze(ta)), Object.isExtensible(ta), Object.isFrozen(ta));"
+             "var ab = new ArrayBuffer(16), detach = { valueOf() { ab.transfer(); return 8; } };"
+             "r.push(name(() => new DataView(ab, 8, detach)));"
+             "var tb = new Int8Array(1);"
+             "r.push(name(() => Atomics.store(tb, 0, { valueOf() { tb.buffer.transfer(); return 0; } })));"
+             "var set = new Set([1, 2, 3]), asked = [];"
+             "r.push(set.difference({ size: 9, has(v) { asked.push(v); set.clear(); set.add(7); return true; }, keys() {} }).size, asked.join(''));"
+             "log = [];"
+             "Iterator.from(new Proxy({ next() {} }, { getPrototypeOf(t) { log.push('proto'); return Reflect.getPrototypeOf(t); } }));"
+             "r.push(log.join());"
+             "r.join('|')"),
+             std::string("iterator,length,0,length,1,length|length,0,1|prototype,prototype|SyntaxError|false|1|undefined|3|SyntaxError|SyntaxError|SyntaxError|SyntaxError|SyntaxError|1|a|4|\\u2028|true||0|TypeError|false|false|TypeError|TypeError|0|123|proto"));
+}
+
+TEST(bindDeleteSpliceAndLooseDates)
+{
+    // A bound function has the prototype of its target, which a proxy is asked for first. The length and the
+    // characters of a primitive string cannot be deleted: false, and a TypeError in strict code. splice takes the
+    // steps of the language on an array with an index among its names or above it: a read-only element is a TypeError,
+    // and a setter of Array.prototype is called. Date.parse beyond the date-time format, as SpiderMonkey reads it: one
+    // digit for minutes and seconds, a signed year of six digits, a minus after a time as a zone, no number left over;
+    // a year below 50 with two digits is of this century, wherever it stands. (A replace whose result is too long for
+    // a string is a RangeError: not tested here, as it needs 1 GB.)
+    CHECK_EQ(run(
+             "var r = [];"
+             "function name(f) { try { f(); return 'none'; } catch (e) { return e.name; } }"
+             "class Fn extends Function {}"
+             "function plain(x) { return this.bar + x; }"
+             "Object.setPrototypeOf(plain, Fn.prototype);"
+             "var bound = plain.bind({ bar: 3 }, 4);"
+             "r.push(bound instanceof Fn, bound());"
+             "Object.setPrototypeOf(plain, null);"
+             "r.push(Object.getPrototypeOf(Function.prototype.bind.call(plain)), Object.getPrototypeOf(function () {}.bind()) === Function.prototype);"
+             "var asked = [], px = new Proxy(function () {}, { getPrototypeOf(t) { asked.push('proto'); return Reflect.getPrototypeOf(t); }, get(t, k, rc) { asked.push(k); return Reflect.get(t, k, rc); } });"
+             "Function.prototype.bind.call(px);"
+             "r.push(asked[0]);"
+             "r.push(delete 'foo'.length, delete 'foo'[0], delete 'foo'[3], delete 'foo'.x);"
+             "r.push(name(() => { 'use strict'; delete 'foo'.length; }), name(() => { 'use strict'; delete 'foo'[2]; }), name(() => { 'use strict'; delete 'foo'[3]; }));"
+             "var fixed = Object.defineProperty([1, 2, 3], 0, { writable: false });"
+             "r.push(name(() => fixed.splice(0, 1)), fixed.join());"
+             "var seen = 0;"
+             "Object.defineProperty(Array.prototype, 0, { configurable: true, set(v) { seen++; } });"
+             "[].splice(0, 0, 'a'); [, 'b'].splice(0, 1);"
+             "delete Array.prototype[0];"
+             "r.push(seen, [1, 2, 3].splice(1, 1).join(), [1, , 3].splice(0, 2).length);"
+             "var t0 = Date.parse('1997-03-08T01:01:01'), t1 = Date.parse('1997-03-08T11:19:20');"
+             "r.push(Date.parse('1997-03-08 1:1:1') === t0, Date.parse('1997-3-8 11:19:20') === t1, Date.parse('+001997-3-8 11:19:20') === t1, Date.parse('1997-03-08 11'));"
+             "r.push(Date.parse('1997-03-08 11:19:10-07') === Date.parse('1997-03-08T11:19:10-07:00'), Date.parse('1997-3-8T11:19:20'), Date.parse('1997-03-08T1:19'));"
+             "r.push(new Date('32/1/1').getFullYear(), new Date('1/1/32').getFullYear(), new Date('1/1/50').getFullYear(), new Date('may 1 7').getFullYear(), new Date('1999 may 1').getFullYear(), Date.parse('13/13/13'), Date.parse('may 1999 1999'));"
+             "r.join('|')"),
+             std::string("true|7||true|proto|false|false|true|true|TypeError|TypeError|none|TypeError|1,2,3|2|2|2|true|true|true|NaN|true|NaN|NaN|2032|2032|1950|2007|1999|NaN|NaN"));
 }

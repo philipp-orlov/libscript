@@ -182,6 +182,8 @@ JSTypedArray* VM::newViewOfShape(std::uint32_t shape, ElemKind kind, JSObject* b
     t->tracking = false;
     t->buffer = toJSValue(buffer);
     detail::incRef(reinterpret_cast<CellPtr>(buffer));
+    if (static_cast<BufferState*>(buffer->rare()->ext)->immutable)
+        t->h.cls = std::uint8_t(ObjClass::FixedTypedArray);
     // Among the views made lately, not in the buffer's list: most views die before the list would be asked for them.
     // (Last, and the place read here: making the cell can free others. The view whose place this takes goes to its
     // buffer's list, which can fail for want of memory: this one is then in neither, and no one has it.)
@@ -383,6 +385,8 @@ void VM::releaseCode(CodeBlock* code) noexcept
 {
     if (--code->refs != 0)
         return;
+    if (!keyPairs.empty())
+        keyPairs.erase(code);
     if (code->flags & CodeBlock::kSmall) {
         // A stub: a head and no more (no code, no children, in no list).
         if (code->name)
@@ -857,6 +861,8 @@ void JSObject::setProto(VM& vm, JSObject* next)
     }
     if (isProto()) {
         vm.noteProtoChain(next);
+        if (vm.hasInstanceSeen && vm.inheritsHasInstance(next))
+            vm.hasInstanceGained();
         vm.invalidateChain(this);
     }
 }
@@ -897,16 +903,12 @@ JSValue* JSObject::findOwn(VM& vm, Key key, std::uint8_t* attrs)
 void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
 {
     vm.makeOldIfYoung(this);
+    if (key == vm.atoms.symHasInstance) [[unlikely]]
+        vm.hasInstanceGained();  // (each time: a function that inherits from this object may have had none until now)
     Shape* s = shapeOf(vm);
     if (s->isDictionary()) {
         Dictionary& d = *rare()->dict;
         vm.dictionaryGains(d);
-        if (key == vm.atoms.symHasInstance) {
-            if (!vm.hasInstanceSeen)
-                vm.epochMoved();
-            vm.hasInstanceSeen = true;
-            vm.clearInstanceCache();
-        }
         const std::uint32_t index = std::uint32_t(d.entries.size());
         reserveSlot(vm, index);
         d.add(key, attrs);
@@ -939,7 +941,8 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from)
     Shape* const mine = shapeOf(vm);
     Shape* const theirs = from->shapeOf(vm);
     if (cls() != ObjClass::Plain || from->cls() != ObjClass::Plain || mine->count != 0 || theirs->isDictionary() ||
-        (mine->flags & (Shape::kDictionary | Shape::kOwnRoot)) || (h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)))
+        (mine->flags & (Shape::kDictionary | Shape::kOwnRoot)) || (h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) ||
+        (theirs->keyBits & keyBit(vm.atoms.symHasInstance)))
         return false;
     constexpr std::uint32_t kMost = 32;
     const std::uint32_t count = theirs->count;
@@ -1205,9 +1208,10 @@ std::uint32_t VM::arraySiteOf(CodeBlock* code, std::uint32_t index)
 
 void VM::noteKindChange(const JSArray* a, std::uint8_t to) noexcept
 {
-    if (!a->site || a->site >= arraySites_.size())
+    const std::uint32_t site = a->site & ~JSArray::kFronted;
+    if (!site || site >= arraySites_.size())
         return;
-    const ArraySite& s = arraySites_[a->site];
+    const ArraySite& s = arraySites_[site];
     CodeBlock* code = s.uid ? codeByUid(s.uid) : nullptr;
     if (!code)
         return;
@@ -1271,7 +1275,8 @@ void JSArray::reserve(VM& vm, std::uint32_t wanted)
 
 void JSArray::freeStore(VM& vm) noexcept
 {
-    const std::uint32_t f = front();
+    const bool plain = h.cls == std::uint8_t(ObjClass::Array) || ints() || nums();
+    const std::uint32_t f = plain && !(site & kFronted) ? 0 : front();
     vm.freePayload(store - 1 - f, 8u * (std::size_t(capacity) + 1 + f));
 }
 
@@ -1436,10 +1441,8 @@ bool JSArray::setAt(VM& vm, std::uint32_t index, JSValue value)
         put(vm, index, value);
         return true;
     }
-    if (index - length > kMaxDenseGap) {
-        release(value);
-        return false;
-    }
+    if (index - length > kMaxDenseGap || h.cls == std::uint8_t(ObjClass::SparseArray)) [[unlikely]]
+        return sparseStore(vm, this, index, value);
     try {
         resize(vm, index + 1);
     } catch (...) {
@@ -1534,6 +1537,8 @@ void JSArray::closeGap(VM& vm, std::uint32_t from, std::uint32_t count) noexcept
     capacity -= count;
     length -= count;
     store[-1] = JSValue::raw(f);
+    if (h.cls != std::uint8_t(ObjClass::Arguments))
+        site |= kFronted;
     // Much free room at the front and few elements: a smaller buffer, so that a long queue that empties gives its
     // memory back. (Not when there is no memory for it.)
     if (f >= kFrontRefit && f / 3 > length) {

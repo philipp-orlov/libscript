@@ -581,10 +581,12 @@ JSValue builtinExec(VM& vm, JSValue re, JSValue input)
     if (text.get().isException())
         return JSValue::exception();
     StringView s = asString(text.get())->text();
-    const bool useIndex = (d->flags() & (regex::kGlobal | regex::kSticky)) != 0;
     double last = 0;
     if (!readLastIndex(vm, o, &last))
         return JSValue::exception();
+    // (The pattern and the flags as they are now: the conversion of `lastIndex` can call `compile`.)
+    d = dataOf(re);
+    const bool useIndex = (d->flags() & (regex::kGlobal | regex::kSticky)) != 0;
     if (!useIndex)
         last = 0;
     if (last > double(s.size())) {
@@ -633,10 +635,11 @@ int builtinTest(VM& vm, JSValue re, JSValue input)
     if (text.get().isException())
         return -1;
     StringView s = asString(text.get())->text();
-    const bool useIndex = (d->flags() & (regex::kGlobal | regex::kSticky)) != 0;
     double last = 0;
     if (!readLastIndex(vm, o, &last))
         return -1;
+    d = dataOf(re);  // (as in `builtinExec`)
+    const bool useIndex = (d->flags() & (regex::kGlobal | regex::kSticky)) != 0;
     if (!useIndex)
         last = 0;
     regex::Matcher& matcher = scratch();
@@ -667,6 +670,9 @@ String escapeSource(const String& source)
     for (std::size_t i = 0; i < source.size(); ++i) {
         const char16_t c = source[i];
         if (c == u'\\' && i + 1 < source.size()) {
+            const char16_t e = source[i + 1];
+            if (e == u'\n' || e == u'\r' || e == 0x2028 || e == 0x2029)
+                continue;  // a line terminator after a backslash: its escape below is the same character
             out.push_back(c);
             out.push_back(source[++i]);
             continue;
@@ -1014,6 +1020,12 @@ NATIVE(regexpCtor)
     if (called) {
         o = vm.newObject(vm.protos.regexp);
         keep = Handle::adopt(toJSValue(o));
+    } else if (!isObject(self)) {
+        // Another new target (`VM::construct`, `kLateThis`): its `prototype` is read after the source of the pattern is.
+        keep = Handle::adopt(lateThis(vm, static_cast<JSFunction*>(asObject(vm.regexpCtor))));
+        if (keep.get().isException())
+            return JSValue::exception();
+        o = asObject(keep.get());
     } else {
         o = asObject(self);
         keep = Handle::retained(self);
@@ -1213,6 +1225,8 @@ void expand(String& out, StringView templ, StringView s, const std::int32_t* bou
             out.push_back(c);
             continue;
         }
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return;  // too long for a string already: the caller throws
         const char16_t n = templ[i + 1];
         if (n == u'$') {
             out.push_back(u'$');
@@ -1276,6 +1290,8 @@ bool substitute(VM& vm, String& out, StringView matched, StringView s, std::size
             out.push_back(c);
             continue;
         }
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return true;  // too long for a string already: the caller throws
         const char16_t n = templ[i + 1];
         if (n == u'$') {
             out.push_back(u'$');
@@ -1487,6 +1503,8 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
         } else {
             expand(out, asString(templValue)->text(), s, bounds, groups, d);
         }
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return vm.throwError(ErrorCode::RangeError, "Invalid string length");
         copied = me;
     }
     if (copied < s.size())
@@ -1591,6 +1609,8 @@ JSValue genericReplace(VM& vm, JSValue rx, JSValue S, JSValue replaceValue, bool
             out += replacement;
             next = std::size_t(position) + matchedView.size();
         }
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return vm.throwError(ErrorCode::RangeError, "Invalid string length");
     }
     if (next < s.size())
         out += s.substr(next);
@@ -1835,7 +1855,8 @@ NATIVE(regexpSplit)
     if (text.get().isException())
         return JSValue::exception();
     StringView s = asString(text.get())->text();
-    if (pristine(vm, self)) {
+    // (A limit that is no number can run code that compiles the RegExp anew: the copy below is made before that.)
+    if (pristine(vm, self) && (arg(args, argc, 1).isUndefined() || args[1].isNumber())) {
         double limit = 4294967295.0;
         if (!arg(args, argc, 1).isUndefined()) {
             double l;
@@ -2226,6 +2247,7 @@ void installRegExp(VM& vm)
     vm.setIntrinsic(&vm.protos.regexp, proto);
     release(toJSValue(proto));
     JSFunction* ctor = constructor(vm, "RegExp", regexpCtor, 2, proto);
+    ctor->flags |= JSFunction::kLateThis;
     vm.regexpCtor = toJSValue(ctor);
     retain(vm.regexpCtor);
     JSFunction* exec = method(vm, proto, "exec", regexpExec, 1);

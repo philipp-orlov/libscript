@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
+#include "base/utf16.hpp"
 #include "script/config.hpp"
 
 namespace script {
@@ -294,6 +296,213 @@ bool lookupProperty(std::string_view name, std::string_view value, Ranges& out)
     return false;
 #endif
 }
+
+bool lookupStringProperty(std::string_view name, Ranges& out, std::vector<std::u32string>& strings)
+{
+#if SCRIPT_UNICODE_PROPERTIES
+    // (In the order of `kStringPropertyData`; the last is all of them.)
+    static const char* const kStringProperties[] = {"Basic_Emoji", "Emoji_Keycap_Sequence", "RGI_Emoji_Modifier_Sequence",
+                                                    "RGI_Emoji_Flag_Sequence", "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence"};
+    const bool all = name == "RGI_Emoji";
+    bool found = false;
+    const unsigned char* data = kStringPropertyData;
+    const auto next = [&]() {
+        std::uint32_t value = 0;
+        for (int shift = 0;; shift += 7) {
+            const unsigned char b = *data++;
+            value |= std::uint32_t(b & 0x7f) << shift;
+            if (!(b & 0x80))
+                return value;
+        }
+    };
+    for (const char* const property : kStringProperties) {
+        const bool wanted = all || name == property;
+        found |= wanted;
+        const std::uint32_t size = next();
+        if (wanted) {
+            const Ranges part = decode(data, size);
+            out.insert(out.end(), part.begin(), part.end());
+        }
+        data += size;
+        for (std::uint32_t count = next(); count > 0; --count) {
+            std::u32string s;
+            for (std::uint32_t length = next(); length > 0; --length)
+                s.push_back(char32_t(next()));
+            if (wanted)
+                strings.push_back(std::move(s));
+        }
+    }
+    if (all)
+        std::sort(out.begin(), out.end());
+    return found;
+#else
+    (void)name, (void)out, (void)strings;
+    return false;
+#endif
+}
+
+#if SCRIPT_UNICODE_PROPERTIES
+namespace {
+
+/// The normalization data, read out of the tables at the first use.
+struct Normalization
+{
+    struct Run
+    {
+        char32_t first, last;
+        std::uint8_t cls;
+    };
+    struct Mapping
+    {
+        char32_t code;
+        std::uint32_t at;  ///< in `mapped`
+        std::uint8_t count;
+        bool compatibility;
+    };
+    struct Pair
+    {
+        char32_t first, second, composed;
+    };
+    std::vector<Run> classes;
+    std::vector<Mapping> mappings;
+    std::vector<char32_t> mapped;
+    std::vector<Pair> pairs;  ///< sorted by first, then second
+
+    Normalization()
+    {
+        const auto number = [](const unsigned char*& p) {
+            std::uint32_t v = 0;
+            for (int shift = 0;; shift += 7) {
+                const unsigned char b = *p++;
+                v |= std::uint32_t(b & 0x7f) << shift;
+                if (!(b & 0x80))
+                    return v;
+            }
+        };
+        char32_t at = 0;
+        for (const unsigned char* p = kCombiningClassData; p < kCombiningClassData + sizeof(kCombiningClassData);) {
+            const char32_t first = at + number(p);
+            const char32_t last = first + number(p);
+            classes.push_back(Run{first, last, *p++});
+            at = last + 1;
+        }
+        at = 0;
+        for (const unsigned char* p = kDecompositionData; p < kDecompositionData + sizeof(kDecompositionData);) {
+            at += number(p);
+            const unsigned char head = *p++;
+            Mapping m{at, std::uint32_t(mapped.size()), std::uint8_t(head >> 2), (head & 1) != 0};
+            for (int i = 0; i < m.count; ++i)
+                mapped.push_back(number(p));
+            // A canonical pair that composition makes again.
+            if (m.count == 2 && !(head & 3))
+                pairs.push_back(Pair{mapped[m.at], mapped[m.at + 1], at});
+            mappings.push_back(m);
+        }
+        std::sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b) {
+            return a.first != b.first ? a.first < b.first : a.second < b.second;
+        });
+    }
+
+    std::uint8_t combiningClass(char32_t c) const
+    {
+        auto it = std::upper_bound(classes.begin(), classes.end(), c, [](char32_t v, const Run& r) { return v < r.first; });
+        if (it == classes.begin())
+            return 0;
+        --it;
+        return c <= it->last ? it->cls : 0;
+    }
+
+    void decompose(char32_t c, bool compatibility, std::vector<char32_t>& out) const
+    {
+        if (c >= 0xAC00 && c < 0xAC00 + 11172) {  // a Hangul syllable, by arithmetic
+            const char32_t s = c - 0xAC00;
+            out.push_back(0x1100 + s / 588);
+            out.push_back(0x1161 + s % 588 / 28);
+            if (s % 28)
+                out.push_back(0x11A7 + s % 28);
+            return;
+        }
+        auto it = std::lower_bound(mappings.begin(), mappings.end(), c, [](const Mapping& m, char32_t v) { return m.code < v; });
+        if (it == mappings.end() || it->code != c || (it->compatibility && !compatibility)) {
+            out.push_back(c);
+            return;
+        }
+        for (int i = 0; i < it->count; ++i)
+            decompose(mapped[it->at + std::uint32_t(i)], compatibility, out);
+    }
+
+    /// What `first` and `second` compose to; 0 when nothing.
+    char32_t composed(char32_t first, char32_t second) const
+    {
+        if (first >= 0x1100 && first < 0x1100 + 19 && second >= 0x1161 && second < 0x1161 + 21)
+            return 0xAC00 + ((first - 0x1100) * 21 + (second - 0x1161)) * 28;
+        if (first >= 0xAC00 && first < 0xAC00 + 11172 && (first - 0xAC00) % 28 == 0 && second > 0x11A7 && second < 0x11A7 + 28)
+            return first + (second - 0x11A7);
+        auto it = std::lower_bound(pairs.begin(), pairs.end(), std::make_pair(first, second), [](const Pair& p, const auto& v) {
+            return p.first != v.first ? p.first < v.first : p.second < v.second;
+        });
+        return it != pairs.end() && it->first == first && it->second == second ? it->composed : 0;
+    }
+};
+
+}  // namespace
+
+std::u16string normalize(std::u16string_view text, bool compose, bool compatibility)
+{
+    static const Normalization data;
+    std::vector<char32_t> points;
+    points.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        char32_t c = text[i];
+        if (base::isHighSurrogate(c) && i + 1 < text.size() && base::isLowSurrogate(text[i + 1]))
+            c = base::joinSurrogates(c, text[++i]);
+        data.decompose(c, compatibility, points);
+    }
+    // Canonical order: each run of combining marks sorted by class, marks of one class as they were.
+    for (std::size_t i = 0; i < points.size();) {
+        if (!data.combiningClass(points[i])) {
+            ++i;
+            continue;
+        }
+        std::size_t j = i;
+        while (j < points.size() && data.combiningClass(points[j]))
+            ++j;
+        std::stable_sort(points.begin() + std::ptrdiff_t(i), points.begin() + std::ptrdiff_t(j),
+                         [](char32_t a, char32_t b) { return data.combiningClass(a) < data.combiningClass(b); });
+        i = j;
+    }
+    if (compose) {
+        std::size_t out = 0, starter = std::size_t(-1);
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            const char32_t c = points[i];
+            const std::uint8_t cls = data.combiningClass(c);
+            if (starter != std::size_t(-1)) {
+                // Blocked by a mark between it and the starter whose class is not lower.
+                const bool blocked = out - 1 > starter && data.combiningClass(points[out - 1]) >= cls;
+                const char32_t both = blocked ? 0 : data.composed(points[starter], c);
+                if (both) {
+                    points[starter] = both;
+                    continue;
+                }
+            }
+            if (!cls)
+                starter = out;
+            points[out++] = c;
+        }
+        points.resize(out);
+    }
+    std::u16string result;
+    result.reserve(points.size());
+    for (const char32_t c : points)
+        base::appendCodePointUtf16(result, c);
+    return result;
+}
+#else
+std::u16string normalize(std::u16string_view text, bool, bool)
+{
+    return std::u16string(text);
+}
+#endif
 
 }  // namespace unicode
 }  // namespace ecmascript

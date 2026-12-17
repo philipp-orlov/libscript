@@ -3,8 +3,9 @@
 
 usage: run_test262.py {libscript|jsc} <out.jsonl> [path-prefix ...]
 Each test runs once: in strict mode if flagged onlyStrict, otherwise sloppy
-(test262 asks for both; one mode keeps the numbers comparable across engines,
-and libscript has no strict/sloppy split anyway).
+(test262 asks for both; one mode keeps the numbers comparable across engines).
+A test flagged module runs where it is, as a module, after the harness as a script;
+a script that imports runs from a copy next to it, so that its fixtures resolve.
 """
 import json, os, re, resource, signal, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -30,7 +31,7 @@ def parse_meta(src):
     if not m:
         return {}
     body, out, key = m.group(1), {}, None
-    lines = body.split('\n')
+    lines = re.split(r'\r\n|\r|\n', body)
     i = 0
     while i < len(lines):
         ln = lines[i]; i += 1
@@ -58,11 +59,15 @@ def limits():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.setsid()
 
-SHIM_LS = 'if (typeof print === "undefined") { var print = function(s) { console.log(String(s)); }; }\n'
+SHIM_LS = ('if (typeof print === "undefined") { var print = function(s) { console.log(String(s)); }; }\n'
+           'var $262 = Object.assign(typeof $262 === "object" ? $262 : {}, { global: globalThis, gc() { gc(); }, detachArrayBuffer(b) { if (!b.detached) b.transfer(); return null; }, '
+           'evalScript(s) { return loadString(s); }, createRealm() { throw new Test262Error("no realm"); } });\n')
 
 def run_one(path, engine, tmpdir):
     rel = str(path.relative_to(T262))
-    src = path.read_text(encoding='utf-8', errors='surrogateescape')
+    # (No newline translation: some tests are about the CR and CR LF line terminators in their own text.)
+    with open(path, encoding='utf-8', errors='surrogateescape', newline='') as f:
+        src = f.read()
     meta = parse_meta(src)
     flags = set(meta.get('flags', []))
     neg = meta.get('negative')
@@ -82,15 +87,22 @@ def run_one(path, engine, tmpdir):
                 parts.append(harness(inc))
             except FileNotFoundError:
                 pass
-    parts.append(src)
+    in_place = engine == 'libscript' and is_module
+    if not in_place:
+        parts.append(src)
     suffix = '.mjs' if is_module and engine == 'jsc' else '.js'
-    # JSC re-run: keep relative imports working by writing next to the test.
-    tmp = (path.parent / ('__t262_' + path.stem + suffix)) if os.environ.get('T262_NEXT') else Path(tmpdir) / (rel.replace('/', '_') + suffix)
-    tmp.write_text(''.join(parts), encoding='utf-8', errors='surrogateescape')
+    # Keep relative imports working by writing next to the test.
+    beside = os.environ.get('T262_NEXT') or (engine == 'libscript' and ('import(' in src or 'import.defer(' in src or 'import.source(' in src))
+    tmp = (path.parent / ('__t262_' + path.stem + suffix)) if beside and not in_place else Path(tmpdir) / (rel.replace('/', '_') + suffix)
+    with open(tmp, 'w', encoding='utf-8', errors='surrogateescape', newline='') as f:
+        f.write(''.join(parts))
     if engine == 'jsc':
         cmd = [JSC, '--useDollarVM=0'] + os.environ.get('T262_FLAGS', '').split() + (['-m'] if is_module else []) + [str(tmp)]
+    elif in_place:
+        cmd = [LIBSCRIPT, '--test262', '--load', str(tmp), '--module', str(path)]
     else:
-        cmd = [LIBSCRIPT, str(tmp)]
+        # (Only for a test that names it: a context that can have that object makes no native code.)
+        cmd = [LIBSCRIPT, '--test262'] + (['--no-block'] if 'CanBlockIsFalse' in flags else []) + (['--htmldda'] if 'IsHTMLDDA' in src else []) + [str(tmp)]
     t0 = time.monotonic()
     timed_out = False
     try:
@@ -147,7 +159,7 @@ def main():
     files = []
     for pre in prefixes:
         p = T262 / pre
-        files += [p] if p.is_file() else sorted(x for x in p.rglob('*.js') if '_FIXTURE' not in x.name)
+        files += [p] if p.is_file() else sorted(x for x in p.rglob('*.js') if '_FIXTURE' not in x.name and not x.name.startswith('__t262_'))
     if os.environ.get('T262_ONLY'):
         files = [T262 / l.strip() for l in open(os.environ['T262_ONLY'])]
     print(len(files), 'tests', flush=True)

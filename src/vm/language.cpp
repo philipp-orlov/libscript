@@ -339,6 +339,10 @@ JSValue VM::evalDirect(JSValue sourceValue)
         return throwError(ErrorCode::RangeError, "the source is too large to compile");  // (the pool of the parser is full)
     }
     const std::uint32_t n = std::uint32_t(code->upvals.size());
+    if (JSFunction::bytesFor(n) > mem::LocalHeap::kMaxSmall) [[unlikely]] {
+        releaseCode(code);
+        return throwError(ErrorCode::RangeError, "a closure captures too many variables");
+    }
     std::vector<Box*> boxes(n);
     for (std::uint32_t i = 0; i < n; ++i) {
         const EvalVar& v = vars[code->upvals[i].index];

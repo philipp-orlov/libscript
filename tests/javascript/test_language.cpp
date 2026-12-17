@@ -261,6 +261,29 @@ TEST(aFinallyBlockSeesTheNamesOfItsTryStatement)
              std::string("4"));
 }
 
+TEST(aClosureOfTooManyVariablesIsARangeErrorOfTheScript)
+{
+    // A function that names more variables around it than a closure can hold: a RangeError the script can catch, and a
+    // script stopped by it leaves no frames behind for the next one.
+    std::string vars, sum;
+    for (int i = 0; i < 1100; ++i) {
+        vars += "var v" + std::to_string(i) + " = 1; ";
+        sum += (i ? " + v" : "v") + std::to_string(i);
+    }
+    const std::string outer = "function outer() { " + vars + "function g() { return " + sum + "; } return g(); } ";
+    CHECK_EQ(run((outer + "let r; try { outer(); } catch (e) { r = (e instanceof RangeError) + ' ' + e.message; } r").c_str()),
+             std::string("true a closure captures too many variables"));
+    js::Context ctx;
+    bool threw = false;
+    try {
+        ctx.eval(outer + "function mid() { return outer(); } mid();", "<first>");
+    } catch (...) {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK_EQ(ctx.eval("String(new Error('x').stack).includes('outer')", "<second>").toString(), std::string("false"));
+}
+
 TEST(forInWithoutADeclaration)
 {
     CHECK_EQ(run("var k, r = ''; for (k in { a: 1, b: 2 }) r += k; r"), std::string("ab"));

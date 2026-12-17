@@ -4043,6 +4043,11 @@ L_NewClass: {
         }
     }
     const std::uint32_t nUp = std::uint32_t(ctor->upvals.size());
+    if (JSFunction::bytesFor(nUp) > mem::LocalHeap::kMaxSmall) [[unlikely]] {
+        fr->pc = pc;
+        vm.throwError(ErrorCode::RangeError, "a closure captures too many variables");
+        FAIL();
+    }
     Box* upSmall[16];
     Box** upBoxes = upSmall;
     if (nUp > 16) {
@@ -4357,6 +4362,12 @@ L_CheckDerivedRet:
 L_Closure: {
     CodeBlock* child = code->children[ins->b];
     const std::uint32_t n = std::uint32_t(child->upvals.size());
+    // (A JavaScript error, not one of the engine: the frames unwind, and the script may catch it.)
+    if (JSFunction::bytesFor(n) > mem::LocalHeap::kMaxSmall) [[unlikely]] {
+        fr->pc = pc;
+        vm.throwError(ErrorCode::RangeError, "a closure captures too many variables");
+        FAIL();
+    }
     Box* small[16];
     Box** boxes = small;
     if (n > 16) {
@@ -6882,6 +6893,10 @@ int jitClosure(VM& vm, std::uint32_t index)
     JSValue* R = c.R;
     CodeBlock* child = c.code->children[ins->b];
     const std::uint32_t n = std::uint32_t(child->upvals.size());
+    if (JSFunction::bytesFor(n) > mem::LocalHeap::kMaxSmall) [[unlikely]] {
+        vm.throwError(ErrorCode::RangeError, "a closure captures too many variables");
+        return 0;
+    }
     Box* small[16];
     Box** boxes = small;
     if (n > 16) {

@@ -4417,6 +4417,10 @@ do_call: {
     const std::uint32_t base = callBase, argc = callArgc;
     const JSValue callee = R[base];
     fr->pc = pc;
+    // The arguments may reach past this frame's registers (a tail call moved them down to where a shorter call's were,
+    // or bound arguments went before them). A scan clears the registers past `stackTop`, and what comes before the
+    // callee's frame may allocate (its compilation, the arguments object, a rest array): the arguments are live up to there.
+    vm.stackTop = std::max(R + code->nregs, R + base + 2 + argc);
     if (!isFunction(callee)) [[unlikely]] {
         if (isNew)
             vm.throwError(ErrorCode::TypeError, describe(vm, callee) + " is not a constructor");
@@ -4498,6 +4502,7 @@ do_call: {
     }
     if (c->flags & CodeBlock::kGenerator) [[unlikely]] {
         JSValue made = vm.makeGenerator(f, R[base + 1], &R[base + 2], argc, awaitsResult(fr->pc, ins->a));
+        vm.stackTop = R + code->nregs;
         argsDone(vm, R + code->nregs);
         if (made.isException())
             FAIL();

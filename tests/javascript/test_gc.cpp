@@ -245,6 +245,35 @@ TEST(spreadArgumentsLiveUntilTheirCallIsOver)
     }
 }
 
+TEST(tailCallArgumentsLiveUntilTheCalleeHasThem)
+{
+    // A tail call moves its arguments down to where its caller's were: more of them than the caller's caller made room
+    // for reach past that frame's registers. A scan while the callee's rest array, arguments object or bound arguments
+    // are made must leave them as they are. (The interpreter makes the tail calls; compiled code makes none.)
+    const char* program =
+        "'use strict'; "
+        "function rest(...xs) { return xs[0] + xs[1] + xs[2]; } "
+        "function args() { return arguments[0] + arguments[1] + arguments[2]; } "
+        "const bound = rest.bind(null, 10); "
+        "function viaRest(e) { return rest(e, 2, 3); } "
+        "function viaArgs(e) { return args(e, 2, 3); } "
+        "function viaBound(e) { return bound(e, 2); } "
+        "function one(fn, e) { const v = fn(e); return v; } "
+        "var bad = [0, 0, 0]; "
+        "for (var i = 0; i < 20000; i++) { "
+        "  if (one(viaRest, 1) !== 6) bad[0]++; "
+        "  if (one(viaArgs, 1) !== 6) bad[1]++; "
+        "  if (one(viaBound, 1) !== 13) bad[2]++; "
+        "} "
+        "bad.join() ";
+    script::Context::Options options;
+    options.language = script::Language::JavaScript;
+    options.memory = script::Context::Options::Memory::Deferred;
+    options.jit.mode = script::JitOptions::Mode::Off;
+    script::Context ctx(options);
+    CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("0,0,0"));
+}
+
 TEST(deferredGarbageIsBoundedAndGoneWhenTheHostIsBack)
 {
     // Frames hold values without counts: garbage waits for a scan, but not for a collection, and none waits once no script

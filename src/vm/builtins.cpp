@@ -3475,7 +3475,7 @@ NATIVE(numberToFixed)
     if (!ok)
         return JSValue::exception();
     if (digits < 0 || digits > 100)
-        return vm.throwError(ErrorCode::RangeError, "toFixed() digits argument must be between 0 and 100");
+        return vm.throwError(ErrorCode::RangeError, "toFixed() argument must be between 0 and 100");
     return makeString(vm, StringView(ecmascript::numberToFixed(self.asNumber(), int(digits))));
 }
 

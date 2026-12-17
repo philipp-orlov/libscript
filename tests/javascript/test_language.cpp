@@ -284,6 +284,15 @@ TEST(aClosureOfTooManyVariablesIsARangeErrorOfTheScript)
     CHECK_EQ(ctx.eval("String(new Error('x').stack).includes('outer')", "<second>").toString(), std::string("false"));
 }
 
+TEST(numberFormatRangeErrorsUseOneWording)
+{
+    // Scripts tell engines apart by these messages: they are those of JavaScriptCore.
+    CHECK_EQ(run("const m = []; for (const f of [() => (1).toFixed(-1), () => (1).toPrecision(0), () => (1).toExponential(-1)])"
+                 " { try { f(); } catch (e) { m.push(e.message); } } m.join('|')"),
+             std::string("toFixed() argument must be between 0 and 100|toPrecision() argument must be between 1 and 100|"
+                         "toExponential() argument must be between 0 and 100"));
+}
+
 TEST(forInWithoutADeclaration)
 {
     CHECK_EQ(run("var k, r = ''; for (k in { a: 1, b: 2 }) r += k; r"), std::string("ab"));

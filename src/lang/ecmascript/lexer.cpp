@@ -466,6 +466,79 @@ void Lexer::readString(Token& t, char quote)
     }
 }
 
+void Lexer::skipSubstitution()
+{
+    const std::size_t start = pos_;
+    // Scan to the matching brace, stepping over nested braces, strings, comments,
+    // regular expressions and nested template literals (to any depth).
+    int depth = 1;
+    while (pos_ < src_.size() && depth > 0) {
+        const char e = src_[pos_];
+        if (e == '{') {
+            ++depth;
+        } else if (e == '}') {
+            if (--depth == 0)
+                break;
+        } else if (e == '\'' || e == '"') {
+            const char q = e;
+            ++pos_;
+            while (pos_ < src_.size() && src_[pos_] != q) {
+                if (src_[pos_] == '\\')
+                    ++pos_;
+                ++pos_;
+            }
+        } else if (e == '`') {
+            ++pos_;
+            skipTemplateText();
+        } else if (e == '/' && pos_ + 1 < src_.size() && src_[pos_ + 1] == '/') {
+            while (pos_ + 1 < src_.size() && src_[pos_ + 1] != '\n')
+                ++pos_;
+        } else if (e == '/' && pos_ + 1 < src_.size() && src_[pos_ + 1] == '*') {
+            pos_ += 2;
+            while (pos_ + 1 < src_.size() && !(src_[pos_] == '*' && src_[pos_ + 1] == '/')) {
+                if (src_[pos_] == '\n')
+                    ++line_;
+                ++pos_;
+            }
+            ++pos_;
+        } else if (e == '/' && regexCanStartAfter(src_, start, pos_)) {
+            // A regular expression literal, whose brackets and quotes mean nothing out here.
+            bool inClass = false;
+            ++pos_;
+            while (pos_ < src_.size() && src_[pos_] != '\n') {
+                const char r = src_[pos_];
+                if (r == '\\')
+                    ++pos_;
+                else if (r == '[')
+                    inClass = true;
+                else if (r == ']')
+                    inClass = false;
+                else if (r == '/' && !inClass)
+                    break;
+                ++pos_;
+            }
+        } else if (e == '\n') {
+            ++line_;
+        }
+        ++pos_;
+    }
+}
+
+void Lexer::skipTemplateText()
+{
+    while (pos_ < src_.size() && src_[pos_] != '`') {
+        if (src_[pos_] == '\\') {
+            ++pos_;
+        } else if (src_[pos_] == '$' && pos_ + 1 < src_.size() && src_[pos_ + 1] == '{') {
+            pos_ += 2;
+            skipSubstitution();
+        } else if (src_[pos_] == '\n') {
+            ++line_;
+        }
+        ++pos_;
+    }
+}
+
 void Lexer::readTemplate(Token& t)
 {
     t.type = Tok::Template;
@@ -528,75 +601,7 @@ void Lexer::readTemplate(Token& t)
             chunk.clear();
             pos_ += 2;
             const std::size_t start = pos_;
-            // Scan to the matching brace, stepping over nested braces, strings
-            // and nested template literals.
-            int depth = 1;
-            while (pos_ < src_.size() && depth > 0) {
-                const char e = src_[pos_];
-                if (e == '{') {
-                    ++depth;
-                } else if (e == '}') {
-                    if (--depth == 0)
-                        break;
-                } else if (e == '\'' || e == '"') {
-                    const char q = e;
-                    ++pos_;
-                    while (pos_ < src_.size() && src_[pos_] != q) {
-                        if (src_[pos_] == '\\')
-                            ++pos_;
-                        ++pos_;
-                    }
-                } else if (e == '`') {
-                    ++pos_;
-                    int nested = 0;
-                    while (pos_ < src_.size()) {
-                        if (src_[pos_] == '\\') {
-                            ++pos_;
-                        } else if (src_[pos_] == '$' && pos_ + 1 < src_.size() &&
-                                   src_[pos_ + 1] == '{') {
-                            ++nested;
-                            ++pos_;
-                        } else if (src_[pos_] == '}' && nested > 0) {
-                            --nested;
-                        } else if (src_[pos_] == '`' && nested == 0) {
-                            break;
-                        } else if (src_[pos_] == '\n') {
-                            ++line_;
-                        }
-                        ++pos_;
-                    }
-                } else if (e == '/' && pos_ + 1 < src_.size() && src_[pos_ + 1] == '/') {
-                    while (pos_ + 1 < src_.size() && src_[pos_ + 1] != '\n')
-                        ++pos_;
-                } else if (e == '/' && pos_ + 1 < src_.size() && src_[pos_ + 1] == '*') {
-                    pos_ += 2;
-                    while (pos_ + 1 < src_.size() && !(src_[pos_] == '*' && src_[pos_ + 1] == '/')) {
-                        if (src_[pos_] == '\n')
-                            ++line_;
-                        ++pos_;
-                    }
-                    ++pos_;
-                } else if (e == '/' && regexCanStartAfter(src_, start, pos_)) {
-                    // A regular expression literal, whose brackets and quotes mean nothing out here.
-                    bool inClass = false;
-                    ++pos_;
-                    while (pos_ < src_.size() && src_[pos_] != '\n') {
-                        const char r = src_[pos_];
-                        if (r == '\\')
-                            ++pos_;
-                        else if (r == '[')
-                            inClass = true;
-                        else if (r == ']')
-                            inClass = false;
-                        else if (r == '/' && !inClass)
-                            break;
-                        ++pos_;
-                    }
-                } else if (e == '\n') {
-                    ++line_;
-                }
-                ++pos_;
-            }
+            skipSubstitution();
             if (pos_ >= src_.size())
                 fail("unterminated template substitution");
             t.exprs.emplace_back(src_.substr(start, pos_ - start));

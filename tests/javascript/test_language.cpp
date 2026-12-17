@@ -234,6 +234,17 @@ TEST(templateLiteralsUseToString)
              std::string("S|42|1,2|null|undefined"));
 }
 
+TEST(templateLiteralsNestToAnyDepth)
+{
+    // The text of a template in a substitution in a substitution is text: its quotes and braces are not code.
+    CHECK_EQ(run("`a${`x${`' }`}`}b`"), std::string("ax' }b"));
+    CHECK_EQ(run("`a${`x${`{ \"\"; }`}`}b`"), std::string("ax{ \"\"; }b"));
+    CHECK_EQ(run("const c = (s, ...v) => s.raw.join('|') + v.length;"
+                 " c`a${({ t }) => c`x${t && c`&::after { content: ''; }`};`}b`"),
+             std::string("a|b1"));
+    CHECK_EQ(run("`1${`2${`3${`4${'}'}`}`}`}5`"), std::string("1234}5"));
+}
+
 TEST(forInWithoutADeclaration)
 {
     CHECK_EQ(run("var k, r = ''; for (k in { a: 1, b: 2 }) r += k; r"), std::string("ab"));

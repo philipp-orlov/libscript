@@ -245,6 +245,22 @@ TEST(templateLiteralsNestToAnyDepth)
     CHECK_EQ(run("`1${`2${`3${`4${'}'}`}`}`}5`"), std::string("1234}5"));
 }
 
+TEST(aFinallyBlockSeesTheNamesOfItsTryStatement)
+{
+    // A return, break or continue in the try block runs the finally block: a `let` of the try block does not hide the
+    // outer name there.
+    CHECK_EQ(run("let out = []; function f() { let a = 1; try { let a = 2; return a; } finally { out.push(a); } }"
+                 " out.push(f()); out.join()"),
+             std::string("1,2"));
+    CHECK_EQ(run("let out = []; let a = 'outer';"
+                 " for (let i = 0; i < 2; ++i) { try { let a = i; if (i) break; continue; } finally { out.push(a); } }"
+                 " out.join()"),
+             std::string("outer,outer"));
+    CHECK_EQ(run("function g() { let a = 1; try { const a = 3; try { let a = 4; return a; } finally { if (a !== 3) throw a; } }"
+                 " finally { if (a !== 1) throw a; } } g()"),
+             std::string("4"));
+}
+
 TEST(forInWithoutADeclaration)
 {
     CHECK_EQ(run("var k, r = ''; for (k in { a: 1, b: 2 }) r += k; r"), std::string("ab"));

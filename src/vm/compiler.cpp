@@ -146,6 +146,7 @@ struct Label
 struct TryCtx
 {
     const Node* finallyBody = nullptr;
+    std::size_t scopeDepth = 0;  ///< the scopes of the try statement: a finally copy sees their names only
     bool closesIterator = false;  ///< a `for...of` loop: leaving it early closes its iterator
     bool disposes = false;        ///< a block with `using` declarations: leaving it disposes of `iterReg`'s resources
     bool disposesAsync = false;   ///< ... one of them an `await using`
@@ -5809,12 +5810,21 @@ void Compiler::emitFinallyFor(std::size_t fromDepth)
         const Node* body = saved[i].finallyBody;
         if (body || saved[i].closesIterator || saved[i].disposes) {
             const std::uint32_t start = pc();
-            if (body)
+            if (body) {
+                // The copy sees the names of the try statement, not those of the blocks the jump leaves (a `let` in the
+                // try block can hide an outer one of the same name). Only the names go: the registers above stay as
+                // they are, as the jump may carry a value in them.
+                const std::size_t depth = std::min(saved[i].scopeDepth, fn_->scopes.size());
+                std::vector<Scope> inner(std::make_move_iterator(fn_->scopes.begin() + std::ptrdiff_t(depth)),
+                                         std::make_move_iterator(fn_->scopes.end()));
+                fn_->scopes.erase(fn_->scopes.begin() + std::ptrdiff_t(depth), fn_->scopes.end());
                 finallyCopy(*body);
-            else if (saved[i].disposes)
+                fn_->scopes.insert(fn_->scopes.end(), std::make_move_iterator(inner.begin()), std::make_move_iterator(inner.end()));
+            } else if (saved[i].disposes) {
                 emitDispose(saved[i].iterReg, saved[i].disposesAsync);
-            else
+            } else {
                 emit(Op::IterClose, saved[i].iterReg, 0);
+            }
             const std::uint32_t endPc = pc();
             for (std::size_t j = i; j < saved.size(); ++j)
                 saved[j].holes.push_back({start, endPc});
@@ -6166,6 +6176,7 @@ void Compiler::tryStatement(const Node& n)
     if (finallyBody) {
         TryCtx f;
         f.finallyBody = finallyBody;
+        f.scopeDepth = fn_->scopes.size();
         f.start = pc();
         fn_->tries.push_back(std::move(f));
     }

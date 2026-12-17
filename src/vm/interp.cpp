@@ -4189,32 +4189,35 @@ L_GetSuperElem: {
     NEXT();
 }
 L_PutSuperElem: {
-    // `super[key] = value`: Set on the prototype of the home object, with `this` as the receiver.
-    Rare* rr = fn->rare();
-    JSObject* start = nullptr;
-    if (rr && isObject(rr->home))
-        start = asObject(rr->home)->proto(vm);
-    const Handle keep = Handle::retained(start ? toJSValue(start) : JSValue::undefined());
-    fr->pc = pc;
-    JSValue prim = toPrimitive(vm, R[ins->a], true);
-    if (prim.isException())
-        FAIL();
-    Key key = toPropertyKey(vm, prim);
-    release(prim);
-    if (!key)
-        FAIL();
-    if (!start) {
+    // `super[key] = value`: Set on the prototype of the home object, with `this` as the receiver. (In a block of its own:
+    // the computed goto of NEXT may not leave the scope of `keep`, which has a destructor.)
+    {
+        Rare* rr = fn->rare();
+        JSObject* start = nullptr;
+        if (rr && isObject(rr->home))
+            start = asObject(rr->home)->proto(vm);
+        const Handle keep = Handle::retained(start ? toJSValue(start) : JSValue::undefined());
+        fr->pc = pc;
+        JSValue prim = toPrimitive(vm, R[ins->a], true);
+        if (prim.isException())
+            FAIL();
+        Key key = toPropertyKey(vm, prim);
+        release(prim);
+        if (!key)
+            FAIL();
+        if (!start) {
+            release(JSValue::cell(key));
+            vm.throwError(ErrorCode::TypeError, "Cannot set properties of null (setting a property through 'super')");
+            FAIL();
+        }
+        const int stored = bi::objSet(vm, start, key, R[ins->b], R[ins->c]);
         release(JSValue::cell(key));
-        vm.throwError(ErrorCode::TypeError, "Cannot set properties of null (setting a property through 'super')");
-        FAIL();
-    }
-    const int stored = bi::objSet(vm, start, key, R[ins->b], R[ins->c]);
-    release(JSValue::cell(key));
-    if (stored < 0)
-        FAIL();
-    if (!stored && STRICT()) {
-        vm.throwError(ErrorCode::TypeError, "Cannot assign to read only property through 'super'");
-        FAIL();
+        if (stored < 0)
+            FAIL();
+        if (!stored && STRICT()) {
+            vm.throwError(ErrorCode::TypeError, "Cannot assign to read only property through 'super'");
+            FAIL();
+        }
     }
     NEXT();
 }

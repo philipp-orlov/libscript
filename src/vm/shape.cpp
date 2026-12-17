@@ -350,6 +350,21 @@ void VM::noteProtoChain(JSObject* proto)
         }
 }
 
+bool VM::inheritsHasInstance(JSObject* o)
+{
+    for (; o; o = o->proto(*this))
+        if (o != protos.function && !proxyOf(o) && o->findOwn(*this, atoms.symHasInstance))
+            return true;
+    return false;
+}
+
+void VM::hasInstanceGained()
+{
+    epochMoved();  // (optimized code walks prototypes for `instanceof` of a function that inherits none)
+    hasInstanceSeen = true;
+    clearInstanceCache();
+}
+
 Shape* VM::rootShapeMiss(JSObject* proto, std::uint8_t aux)
 {
     RootHit& hit = rootHits_[((reinterpret_cast<std::uintptr_t>(proto) >> 4) * 31 + aux) & 31];

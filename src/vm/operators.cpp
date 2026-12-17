@@ -1139,8 +1139,8 @@ int ordinaryHasInstance(VM& vm, JSValue b, JSValue a)
     if (!isObject(a)) {
         // A value that is no object has no chain: false, which the cache keeps under shape 0 (valid as long as the
         // function's `prototype` and the `Symbol.hasInstance` it could inherit are as they were).
-        if (vm.prototypeAt2(asObject(b)) && isObject(*asObject(b)->slotAt(2)) && !vm.hasInstanceSeen && !vm.proxyAsProto &&
-            !chainHasProxy(vm, asObject(b))) {
+        if (vm.prototypeAt2(asObject(b)) && isObject(*asObject(b)->slotAt(2)) && !vm.proxyAsProto &&
+            !chainHasProxy(vm, asObject(b)) && !(vm.hasInstanceSeen && vm.inheritsHasInstance(asObject(b)))) {
             JSObject* want = asObject(*asObject(b)->slotAt(2));
             VM::InstanceEntry& e = vm.instanceCache[(std::uint32_t(reinterpret_cast<std::uintptr_t>(want) >> 4)) & (VM::kInstanceEntries - 1)];
             ValidityCell* cell = vm.validityOf(vm.protos.object);
@@ -1161,7 +1161,7 @@ int ordinaryHasInstance(VM& vm, JSValue b, JSValue a)
         JSObject* const start = asObject(a);
         VM::InstanceEntry& e = vm.instanceCache[(start->h.shape ^ std::uint32_t(reinterpret_cast<std::uintptr_t>(want) >> 4)) & (VM::kInstanceEntries - 1)];
         if (e.want == want && e.shape == start->h.shape && e.fnShape == asObject(b)->h.shape && e.validity && e.validity->valid &&
-            !vm.hasInstanceSeen && !vm.proxyAsProto)
+            !vm.proxyAsProto)
             return e.result;
         JSObject* o = start;
         if (!proxyOf(o)) {
@@ -1178,8 +1178,10 @@ int ordinaryHasInstance(VM& vm, JSValue b, JSValue a)
                     goto longWay;
             }
             // Remember it for the next object of this shape, while the chain above is as it is. Not once a proxy is a
-            // prototype or a `Symbol.hasInstance` exists: what `b` inherits could then change without its shape.
-            if (JSObject* p = start->proto(vm); p && !vm.hasInstanceSeen && !vm.proxyAsProto && !chainHasProxy(vm, asObject(b))) {
+            // prototype: what `b` inherits could then change without its shape. Not for a function that inherits a
+            // `Symbol.hasInstance` (`VM::hasInstanceGained` empties the cache when one comes to be).
+            if (JSObject* p = start->proto(vm); p && !vm.proxyAsProto && !chainHasProxy(vm, asObject(b)) &&
+                                                !(vm.hasInstanceSeen && vm.inheritsHasInstance(asObject(b)))) {
                 ValidityCell* cell = vm.validityOf(p);
                 ++cell->refs;
                 if (e.validity)
@@ -1228,12 +1230,13 @@ int instanceOf(VM& vm, JSValue a, JSValue b)
         vm.throwError(ErrorCode::TypeError, "Right-hand side of 'instanceof' is not an object");
         return -1;
     }
-    if (!vm.hasInstanceSeen && isFunction(b)) {
-        // No object has a `Symbol.hasInstance`, so the lookup finds none unless a proxy's trap makes one up.
+    if (isFunction(b)) {
+        // No object of its chain has a `Symbol.hasInstance` but `Function.prototype`, whose own does the same as none, so
+        // the lookup finds no other unless a proxy's trap makes one up.
         bool proxied = false;
         for (JSObject* o = asObject(b); o && !proxied; o = o->proto(vm))
             proxied = proxyOf(o) != nullptr;
-        if (!proxied)
+        if (!proxied && !(vm.hasInstanceSeen && vm.inheritsHasInstance(asObject(b))))
             return ordinaryHasInstance(vm, b, a);
     }
     JSValue handler = getProperty(vm, b, vm.atoms.symHasInstance);

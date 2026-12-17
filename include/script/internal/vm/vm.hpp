@@ -818,6 +818,12 @@ struct VM : EngineRuntime
     JSValue typeofNames[8] = {};
     /// Set once any object has had a `Symbol.hasInstance` property: until then `instanceof` needs no look for one.
     bool hasInstanceSeen = false;
+    /// Whether `o` or an object above it has a `Symbol.hasInstance` of the program's (`Function.prototype` has the
+    /// engine's, which is fixed and does what `instanceof` does without one).
+    bool inheritsHasInstance(JSObject* o);
+    /// An object got a `Symbol.hasInstance`, or a prototype got a chain with one: what was learned and compiled for
+    /// `instanceof` of the functions without one is dropped.
+    void hasInstanceGained();
     /// Set when a proxy is on the chain above something that is a prototype: until then a proxy can only be the first object of
     /// a chain that matters.
     bool proxyAsProto = false;

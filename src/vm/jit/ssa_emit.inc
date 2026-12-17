@@ -7873,18 +7873,20 @@ void Baseline::ssaArrayPush(std::uint32_t i)
 }
 
 /// `a instanceof F` done in place: `F` is a constant, a function (of the runtime's as well, none made by `bind`) whose
-/// `prototype` is an object in its usual slot (that object is returned), and no object has a `Symbol.hasInstance` or a
-/// proxy for a prototype (a first one moves the epoch).
+/// `prototype` is an object in its usual slot (that object is returned), it inherits no `Symbol.hasInstance` of the
+/// program's (`VM::hasInstanceGained` moves the epoch) and no object has a proxy for a prototype (a first one moves it).
 JSObject* Baseline::ssaInstanceProto(std::uint32_t i) const
 {
     const Ins& in = code_->code[i];
-    if (ssaOn_ < 2 || in.opcode() != Op::InstanceOf || vm_.hasInstanceSeen || vm_.proxyAsProto)
+    if (ssaOn_ < 2 || in.opcode() != Op::InstanceOf || vm_.proxyAsProto)
         return nullptr;
     const std::uint32_t vc = name_[in.c];
     if (vc == ssa::kNone || !sval_[vc].isConst || !isFunction(JSValue::raw(sval_[vc].bits)))
         return nullptr;
     auto* f = static_cast<JSFunction*>(asObject(JSValue::raw(sval_[vc].bits)));
     if ((f->flags & (JSFunction::kLazyProps | JSFunction::kBound)) || !vm_.prototypeAt2(f) || !isObject(*f->slotAt(2)))
+        return nullptr;
+    if (vm_.hasInstanceSeen && vm_.inheritsHasInstance(f))
         return nullptr;
     return asObject(*f->slotAt(2));
 }

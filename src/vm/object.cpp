@@ -861,6 +861,8 @@ void JSObject::setProto(VM& vm, JSObject* next)
     }
     if (isProto()) {
         vm.noteProtoChain(next);
+        if (vm.hasInstanceSeen && vm.inheritsHasInstance(next))
+            vm.hasInstanceGained();
         vm.invalidateChain(this);
     }
 }
@@ -901,16 +903,12 @@ JSValue* JSObject::findOwn(VM& vm, Key key, std::uint8_t* attrs)
 void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
 {
     vm.makeOldIfYoung(this);
+    if (key == vm.atoms.symHasInstance) [[unlikely]]
+        vm.hasInstanceGained();  // (each time: a function that inherits from this object may have had none until now)
     Shape* s = shapeOf(vm);
     if (s->isDictionary()) {
         Dictionary& d = *rare()->dict;
         vm.dictionaryGains(d);
-        if (key == vm.atoms.symHasInstance) {
-            if (!vm.hasInstanceSeen)
-                vm.epochMoved();
-            vm.hasInstanceSeen = true;
-            vm.clearInstanceCache();
-        }
         const std::uint32_t index = std::uint32_t(d.entries.size());
         reserveSlot(vm, index);
         d.add(key, attrs);
@@ -943,7 +941,8 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from)
     Shape* const mine = shapeOf(vm);
     Shape* const theirs = from->shapeOf(vm);
     if (cls() != ObjClass::Plain || from->cls() != ObjClass::Plain || mine->count != 0 || theirs->isDictionary() ||
-        (mine->flags & (Shape::kDictionary | Shape::kOwnRoot)) || (h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)))
+        (mine->flags & (Shape::kDictionary | Shape::kOwnRoot)) || (h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) ||
+        (theirs->keyBits & keyBit(vm.atoms.symHasInstance)))
         return false;
     constexpr std::uint32_t kMost = 32;
     const std::uint32_t count = theirs->count;

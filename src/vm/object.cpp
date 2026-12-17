@@ -1208,9 +1208,10 @@ std::uint32_t VM::arraySiteOf(CodeBlock* code, std::uint32_t index)
 
 void VM::noteKindChange(const JSArray* a, std::uint8_t to) noexcept
 {
-    if (!a->site || a->site >= arraySites_.size())
+    const std::uint32_t site = a->site & ~JSArray::kFronted;
+    if (!site || site >= arraySites_.size())
         return;
-    const ArraySite& s = arraySites_[a->site];
+    const ArraySite& s = arraySites_[site];
     CodeBlock* code = s.uid ? codeByUid(s.uid) : nullptr;
     if (!code)
         return;
@@ -1274,7 +1275,8 @@ void JSArray::reserve(VM& vm, std::uint32_t wanted)
 
 void JSArray::freeStore(VM& vm) noexcept
 {
-    const std::uint32_t f = front();
+    const bool plain = h.cls == std::uint8_t(ObjClass::Array) || ints() || nums();
+    const std::uint32_t f = plain && !(site & kFronted) ? 0 : front();
     vm.freePayload(store - 1 - f, 8u * (std::size_t(capacity) + 1 + f));
 }
 
@@ -1535,6 +1537,8 @@ void JSArray::closeGap(VM& vm, std::uint32_t from, std::uint32_t count) noexcept
     capacity -= count;
     length -= count;
     store[-1] = JSValue::raw(f);
+    if (h.cls != std::uint8_t(ObjClass::Arguments))
+        site |= kFronted;
     // Much free room at the front and few elements: a smaller buffer, so that a long queue that empties gives its
     // memory back. (Not when there is no memory for it.)
     if (f >= kFrontRefit && f / 3 > length) {

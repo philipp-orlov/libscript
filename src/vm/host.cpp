@@ -706,6 +706,13 @@ struct HostState : NativeState
 struct HostFunction : HostState
 {
     NativeFunction fn;
+    /// The closure's captured values go with the held ones: at the end of the context every cell is still there when
+    /// this runs, and not when the function's own cell is freed.
+    void clear(VM& vm) noexcept override
+    {
+        HostState::clear(vm);
+        NativeFunction().swap(fn);
+    }
 };
 
 /// The C++ instance a wrapper object stands for: what `Context::native` and `attachNative` set.

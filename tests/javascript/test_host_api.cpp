@@ -910,6 +910,23 @@ TEST(aValueAHostObjectHoldsIsNoRoot)
     CHECK_EQ(ctx.eval("seen.length").toDouble(), 100.0);
 }
 
+TEST(aContextEndsWithFunctionsThatCaptureValues)
+{
+    // A function the host made keeps the values its closure captured to the end of the context: the context frees them
+    // all, in any order, and no value outlives what it points to (run under ASan).
+    gHeldFinalized = 0;
+    {
+        js::Context ctx;
+        js::Value o = ctx.eval("({ n: 3 })");
+        js::Value box = ctx.native(&kHeldKey, &gHeldFinalized, [](void* count) { ++*static_cast<int*>(count); });
+        js::Value f = ctx.function("f", [o, box](js::CallInfo&) -> js::Value { return o.get("n"); }, 0);
+        js::Value g = ctx.function("g", [f](js::CallInfo&) -> js::Value { return f.call({}); }, 0);
+        ctx.global().set("g", g);
+        CHECK_EQ(ctx.eval("g()").toDouble(), 3.0);
+    }
+    CHECK_EQ(gHeldFinalized, 1);
+}
+
 TEST(aUint8ArrayWhoseBytesTheHostWrites)
 {
     js::Context ctx;

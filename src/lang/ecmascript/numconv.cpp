@@ -69,10 +69,16 @@ String numberToStringRadix(double d, int radix)
     if (integral == 0) {
         whole = "0";
     } else {
+        // The digits below what a double holds are 0. The rest come from an exact remainder: a remainder from a
+        // rounded quotient can be out of range.
+        while (integral / radix >= 9007199254740992.0) {
+            integral /= radix;
+            whole.push_back('0');
+        }
         while (integral >= 1) {
-            const double q = std::floor(integral / radix);
-            whole.push_back(kDigits[int(integral - q * radix)]);
-            integral = q;
+            const double r = std::fmod(integral, radix);
+            whole.push_back(kDigits[int(r)]);
+            integral = (integral - r) / radix;
         }
         std::reverse(whole.begin(), whole.end());
     }

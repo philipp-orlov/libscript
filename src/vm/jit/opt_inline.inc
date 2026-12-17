@@ -37,7 +37,8 @@ Mem Baseline::inlineSlot(std::int32_t s) const
 
 bool Baseline::inlinable(const CodeBlock* C) const
 {
-    if (!C || C == code_ || (C->flags & CodeBlock::kLazy) || C->prof.size() < C->code.size() + C->nparams || C->code.size() > kInlineMaxCode)
+    if (!C || C == code_ || (C->flags & CodeBlock::kLazy) || C->prof.size() < C->code.size() + C->nparams || C->code.size() > kInlineMaxCode ||
+        JSFunction::outOfLine(C->upvals.size()))
         return false;
     if (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs |
                     CodeBlock::kClassConstructor))

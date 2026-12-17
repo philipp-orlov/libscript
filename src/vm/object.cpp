@@ -477,8 +477,6 @@ void VM::releaseCode(CodeBlock* code) noexcept
 JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalues, std::uint32_t n)
 {
     const std::size_t bytes = JSFunction::bytesFor(n);
-    if (bytes > mem::LocalHeap::kMaxSmall)
-        throw Error(ErrorCode::RangeError, "a closure captures too many variables");
     // Generator and async functions inherit from prototypes of their own kind.
     if (code->flags & CodeBlock::kGenerator) {
         JSObject* kind = (code->flags & CodeBlock::kAsync)
@@ -496,17 +494,24 @@ JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalu
             code = d;
     ++code->refs;  // (what the allocation frees may have held it)
     JSFunction* f;
+    Box** outside = nullptr;  // the variables of a closure of more than its cell holds (`JSFunction::outOfLine`)
     try {
+        if (JSFunction::outOfLine(n))
+            outside = static_cast<Box**>(allocPayload(8u * n));
         Shape* root = rootShapeFor(proto, 0);
         f = static_cast<JSFunction*>(allocCell(bytes, Kind::Object, ObjClass::Function, 0));
         f->h.shape = root->id;
     } catch (...) {
+        if (outside)
+            freePayload(outside, 8u * n);
         releaseCode(code);
         throw;
     }
     f->slots = nullptr;
     f->code = code;
     f->flags = JSFunction::kLazyProps | (code->constructor ? JSFunction::kConstructor : 0u);
+    if (outside)
+        *reinterpret_cast<Box***>(f + 1) = outside;
     f->nUpvals = n;
     functionMade(code, f);
     for (std::uint32_t i = 0; i < n; ++i) {

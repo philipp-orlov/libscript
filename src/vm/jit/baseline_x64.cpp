@@ -6086,7 +6086,8 @@ void Baseline::emit(std::uint32_t i)
         const CodeBlock* child = code_->children[in.b];
         const std::uint32_t n = std::uint32_t(child->upvals.size());
         const std::size_t bytes = JSFunction::bytesFor(n);
-        if (!mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit || bytes > 128 || (child->flags & CodeBlock::kGenerator)) {
+        if (!mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit || bytes > 128 || JSFunction::outOfLine(n) ||
+            (child->flags & CodeBlock::kGenerator)) {
             helperOp(i, &helperThunk<jitClosure>);
             return;
         }
@@ -10268,7 +10269,8 @@ void compileTier1(VM& vm, CodeBlock* code)
     const VM::CodeWork busy(vm);
     code->tier1Failed = true;
     const std::size_t limit = vm.ctx.options.jit.codeCacheLimit;
-    if (code->code.size() > 20000 || !entryStub())
+    // (The variables of a closure with more than its cell holds are elsewhere: compiled code reads them in the cell.)
+    if (code->code.size() > 20000 || !entryStub() || JSFunction::outOfLine(code->upvals.size()))
         return;
     if (limit && codeInUse() > limit) {
         // No room now, which is not for good: tried again after as many calls as it took to get here.

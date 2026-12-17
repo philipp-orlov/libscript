@@ -548,8 +548,17 @@ struct JSFunction : JSObject
     std::uint32_t flags;
     std::uint32_t nUpvals;
 
-    Box** upvals() noexcept { return reinterpret_cast<Box**>(reinterpret_cast<char*>(this) + sizeof(JSFunction)); }
-    static std::size_t bytesFor(std::uint32_t upvals) noexcept { return sizeof(JSFunction) + 8u * upvals; }
+    /// The most variables a closure keeps in its cell (a cell is a small slot of the heap). A closure of more keeps them
+    /// in an array of their own, and the cell has the pointer to it: no compiled code runs or takes in the code of such a
+    /// function, as compiled code reads the variables in the cell.
+    static constexpr std::uint32_t kInlineUpvals = std::uint32_t((mem::LocalHeap::kMaxSmall - 40) / 8);
+    static bool outOfLine(std::size_t upvals) noexcept { return upvals > kInlineUpvals; }
+    Box** upvals() noexcept
+    {
+        Box** at = reinterpret_cast<Box**>(reinterpret_cast<char*>(this) + sizeof(JSFunction));
+        return outOfLine(nUpvals) ? *reinterpret_cast<Box***>(at) : at;
+    }
+    static std::size_t bytesFor(std::uint32_t upvals) noexcept { return sizeof(JSFunction) + 8u * (outOfLine(upvals) ? 1u : upvals); }
 };
 static_assert(sizeof(JSFunction) == 40, "");
 

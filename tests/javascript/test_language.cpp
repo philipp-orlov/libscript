@@ -261,27 +261,22 @@ TEST(aFinallyBlockSeesTheNamesOfItsTryStatement)
              std::string("4"));
 }
 
-TEST(aClosureOfTooManyVariablesIsARangeErrorOfTheScript)
+TEST(aClosureOfMoreVariablesThanItsCellHoldsKeepsThemOutside)
 {
-    // A function that names more variables around it than a closure can hold: a RangeError the script can catch, and a
-    // script stopped by it leaves no frames behind for the next one.
+    // A function that names more variables around it than a cell holds (JSFunction::kInlineUpvals): they are in an array
+    // of their own. It reads and writes them, a closure of it made in a hot loop is right, and a class or an arrow
+    // takes them too.
     std::string vars, sum;
     for (int i = 0; i < 1100; ++i) {
-        vars += "var v" + std::to_string(i) + " = 1; ";
+        vars += "var v" + std::to_string(i) + " = " + std::to_string(i % 7) + "; ";
         sum += (i ? " + v" : "v") + std::to_string(i);
     }
-    const std::string outer = "function outer() { " + vars + "function g() { return " + sum + "; } return g(); } ";
-    CHECK_EQ(run((outer + "let r; try { outer(); } catch (e) { r = (e instanceof RangeError) + ' ' + e.message; } r").c_str()),
-             std::string("true a closure captures too many variables"));
-    js::Context ctx;
-    bool threw = false;
-    try {
-        ctx.eval(outer + "function mid() { return outer(); } mid();", "<first>");
-    } catch (...) {
-        threw = true;
-    }
-    CHECK(threw);
-    CHECK_EQ(ctx.eval("String(new Error('x').stack).includes('outer')", "<second>").toString(), std::string("false"));
+    const std::string outer = "function outer(k) { " + vars + "function g() { v1099 += k; return " + sum + "; }"
+                              " class C { m() { return v0 + v1099 + v550; } }"
+                              " return [g(), g(), new C().m(), (() => v3 + v1098)(), v1099]; } ";
+    CHECK_EQ(run((outer + "outer(1).join()").c_str()), std::string("3298,3299,6,9,2"));
+    CHECK_EQ(run((outer + "let t = 0; for (let i = 0; i < 3000; ++i) t += outer(i % 3)[1]; t").c_str()),
+             std::string("9897000"));
 }
 
 TEST(numberFormatRangeErrorsUseOneWording)

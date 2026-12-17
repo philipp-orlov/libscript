@@ -344,6 +344,8 @@ void destroyObjectStorage(VM& vm, JSObject* o) noexcept
             for (std::uint32_t i = 0; i < f->nUpvals; ++i)
                 if (f->upvals()[i])
                     detail::decRef(reinterpret_cast<CellPtr>(f->upvals()[i]));
+            if (JSFunction::outOfLine(f->nUpvals))
+                vm.freePayload(f->upvals(), 8u * f->nUpvals);
             if (f->code) {
                 if (f->code->only == f)
                     f->code->only = nullptr;
@@ -649,6 +651,8 @@ inline void VM::destroyFrom(CellPtr cell, Freed& total) noexcept
             for (std::uint32_t i = 0; i < f->nUpvals; ++i)
                 if (Box* b = f->upvals()[i])
                     drop(reinterpret_cast<CellPtr>(b));
+            if (JSFunction::outOfLine(f->nUpvals))
+                freePayload(f->upvals(), 8u * f->nUpvals);
             if (f->code) {
                 if (f->code->only == f)
                     f->code->only = nullptr;

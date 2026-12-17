@@ -2236,7 +2236,7 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
             return loadVar(n.text, dst, n);
         case NK::ThisExpr: {
             checkThisBound(n);
-            if (fn_->isEval && resolve(String(u"this")).kind == Ref::Global)
+            if (inEvalThroughArrows() && resolve(String(u"this")).kind == Ref::Global)
                 return loadVar(String(u"globalThis"), dst, n);
             if (!thisInRegister())
                 return loadVar(String(u"this"), dst, n);
@@ -6399,8 +6399,9 @@ bool Compiler::lazyEligible(const Node& n, const NameViews& names) const
         return false;
     if (calledAtOnce_.count(&n) || openWiths_)
         return false;
+    // (The code of an indirect `eval` has no caller: a function of it is as a program's, but an arrow of its top level.)
     for (const Fn* f = fn_; f; f = f->parent)
-        if (f->isEval || f->evalOuter || f->dynamicVars || !f->evalEnvName.empty())
+        if (f->isEval ? arrow && inEvalThroughArrows() : (!f->evalOuter && (f->dynamicVars || !f->evalEnvName.empty())))
             return false;
     for (std::u16string_view name : names)
         if (!name.empty() && name[0] == u'%' && name != u"%newtarget")
@@ -7201,9 +7202,9 @@ CodeBlock* Compiler::programOnce(const Node& program)
 
 CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
                        const std::vector<String>& names, bool strict, std::uint8_t home, const std::vector<std::uint16_t>& depths,
-                       const std::vector<String>& params, const std::vector<std::uint8_t>& flags)
+                       const std::vector<String>& params, const std::vector<std::uint8_t>& flags, bool lazy)
 {
-    Compiler compiler(vm, file, std::move(source));
+    Compiler compiler(vm, file, std::move(source), lazy);
     return compiler.evalProgram(program, names, strict, home, depths, params, flags);
 }
 

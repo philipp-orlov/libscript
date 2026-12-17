@@ -297,7 +297,7 @@ JSValue VM::evalIndirect(std::string_view source)
     try {
         ecmascript::Parser parser(source, "<eval>", /*typescript=*/false);
         ecmascript::NodePtr tree = parser.parseProgram();
-        code = compileEval(*this, *tree, "<eval>", ownSource(source), {}, false);
+        code = compileEval(*this, *tree, "<eval>", ownSource(source), {}, false, 0, {}, {}, {}, /*lazy=*/true);
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
     } catch (const std::bad_alloc&) {

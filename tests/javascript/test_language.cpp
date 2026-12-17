@@ -6223,6 +6223,24 @@ TEST(completionOfFinallyOptionalEvalAndTargetsInWith)
              std::string("has:src,has:key,key,has:t,get,has:dflt"));
 }
 
+TEST(theCodeOfAnIndirectEvalCompilesItsFunctionsAtTheirFirstCall)
+{
+    script::Context::Options options;
+    options.runtimeCode = true;
+    script::Context context(options);
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    // A declaration, an arrow (its `this` is the global object), a function expression and a method, each with a body long
+    // enough to be left for its first call; strict code; an arrow of a direct `eval` that reads `this`.
+    CHECK_EQ(js("var pad = '/*' + 'x'.repeat(300) + '*/'; "
+                "var r = (0, eval)('var gx = 1; let lx = 2; const cx = 3; function big(a) { ' + pad + ' return a + gx + lx + cx; }' "
+                " + 'var arr = () => { ' + pad + ' return this === globalThis; }; var fe = function () { ' + pad + ' lx++; return typeof arguments + lx; };' "
+                " + 'class K { m() { ' + pad + ' return lx; } } [big(1), arr(), fe(), new K().m(), (() => typeof this)()].join()'); "
+                "var s = (0, eval)('\"use strict\"; var sx = 5; function sf() { ' + pad + ' return sx + (this === undefined ? 1 : 0); } sf()'); "
+                "var d = eval('(() => this === globalThis)()'); "
+                "[r, typeof gx, typeof lx, typeof big, s, typeof sx, d].join(' ')"),
+             std::string("7,true,object3,3,object number undefined function 6 undefined true"));
+}
+
 TEST(aTailCallOfStrictCodeDoesNotGrowTheStack)
 {
     // The call is what the function returns: directly, or as the last operand of ?:, &&, ||, ?? and the comma, also in a

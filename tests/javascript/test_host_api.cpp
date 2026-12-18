@@ -990,6 +990,12 @@ TEST(aRealmHasAGlobalObjectAndBuiltInObjectsOfItsOwn)
                      .toString(),
                  std::string("1,false,true,true,false,false"));
         there = ctx.global();
+        // The functions of a promise made here are ordinary functions of this realm, also for the collector.
+        CHECK_EQ(ctx.eval("var fns; new Promise((res, rej) => { fns = [res, rej]; }); fns.push(fns);"
+                          " [fns[0].length, Object.getPrototypeOf(fns[1]) === Function.prototype, fns[0].name].join()")
+                     .toString(),
+                 std::string("1,true,"));
+        ctx.collectGarbage();
         // A function the host makes here is this realm's: it runs here, whoever calls it.
         ctx.global().set("where", ctx.function("where", [](js::CallInfo& ci) -> js::Value {
             return js::Value(double(ci.context().realm()));

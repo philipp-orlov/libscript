@@ -10158,8 +10158,28 @@ bool VM::forgetShapeIds() noexcept
         return false;
     if (!retiredCode_.empty())
         releaseRetiredCode();
-    arraySpeciesShape = arraySpeciesNamed = 0;  // (no array's shape is 0)
-    arraySpeciesEpoch = ~0u;
+    // What each realm holds of them: the one that runs, and the others.
+    const auto forgetIn = [](RealmState& s) {
+        s.arraySpeciesShape = s.arraySpeciesNamed = 0;  // (no array's shape is 0)
+        s.arraySpeciesEpoch = ~0u;
+        s.noThenEpoch = ~0u;
+        for (RegExpSlot& slot : s.regexpSlots)
+            slot.shape = VM::kNoShape;  // (looked up again, by its key, at its next use)
+        for (SpeciesHit& h : s.speciesHits)
+            h = SpeciesHit{};
+        s.jsonCleanShape = 0;
+        for (std::uint32_t& id : s.iteratorShapes_)
+            id = 0;
+        s.arrayRootShape = s.argumentsRootShape = 0;
+        s.assignFrom = s.assignOver = 0;
+        s.matchRoot = s.matchShape = 0;
+        s.withResolversShape = 0;
+        s.iterResultShape = 0;
+    };
+    forgetIn(*this);
+    for (RealmSlot& r : realms_)
+        if (r.state)
+            forgetIn(*r.state);
     codeByUid_.forEach([&](std::uint64_t, CodeBlock* code) {
         if (code->tier2) {
             releaseTier2(code->tier2, this);
@@ -10209,11 +10229,6 @@ bool VM::forgetShapeIds() noexcept
         r = PlainIndexRead{};
     for (std::uint32_t& id : noThenShapes)
         id = 0;
-    noThenEpoch = ~0u;
-    for (RegExpSlot& slot : regexpSlots)
-        slot.shape = VM::kNoShape;  // (looked up again, by its key, at its next use)
-    for (SpeciesHit& h : speciesHits)
-        h = SpeciesHit{};
     for (ForInProto& p : forInProtos)
         p = ForInProto{};
     for (ForInNames& entry : forInNames) {
@@ -10233,17 +10248,9 @@ bool VM::forgetShapeIds() noexcept
             release(JSValue::cell(step.key));
         step = JsonStep{};
     }
-    jsonCleanShape = 0;
-    for (std::uint32_t& id : iteratorShapes_)
-        id = 0;
     for (RootHit& h : rootHits_)
         h = RootHit{};
-    arrayRootShape = argumentsRootShape = 0;
     takenFrom = takenRoot = takenTo = 0;
-    assignFrom = assignOver = 0;
-    matchRoot = matchShape = 0;
-    withResolversShape = 0;
-    iterResultShape = 0;
     return true;
 }
 

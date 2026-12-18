@@ -237,6 +237,15 @@ void VM::releaseShapeId(std::uint32_t id) noexcept
         assignFrom = assignOver = 0;  // (`Object.assign`'s pair, likewise)
     if (id == argumentsCalleeShape)
         argumentsCalleeShape = 0;  // (`captureArgumentsFor` gives it to no further object)
+    for (RealmSlot& r : realms_) {
+        // (The same of the realms that do not run.)
+        if (!r.state)
+            continue;
+        if (id == r.state->assignFrom || id == r.state->assignOver)
+            r.state->assignFrom = r.state->assignOver = 0;
+        if (id == r.state->argumentsCalleeShape)
+            r.state->argumentsCalleeShape = 0;
+    }
     if (id == takenFrom || id == takenRoot || id == takenTo)
         takenFrom = takenRoot = takenTo = 0;  // (`JSObject::takeAllFrom` trusts the pair while its ids are alive)
     if ((id >> kShapeIndexBits) + 1 >= shapeGenerations) {

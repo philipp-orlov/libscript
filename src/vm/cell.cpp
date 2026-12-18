@@ -1933,8 +1933,9 @@ void VM::releaseRoots() noexcept
         chunk = nullptr;
     }
     releaseRealmRoots(*this);
+    // (The slot of the realm that runs has no global object: its state is the VM's own, released above.)
     for (RealmSlot& slot : realms_)
-        if (slot.state)
+        if (slot.state && slot.global)
             releaseRealmRoots(*slot.state);
     realms_.clear();
 

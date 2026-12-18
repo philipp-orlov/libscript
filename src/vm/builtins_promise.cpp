@@ -394,10 +394,10 @@ void makeResolverShared(VM& vm)
 /// can see (the others stay undefined).
 void makeResolvers(VM& vm, JSValue promise, Handle* resolve, Handle* reject, int count = 2)
 {
-    if (!vm.resolverShared[0]) [[unlikely]] {
+    if (!vm.resolverShared[0]) [[unlikely]]
         makeResolverShared(vm);
+    if (!vm.resolverShape) [[unlikely]]  // (of each realm: its functions' root)
         vm.resolverShape = vm.rootShapeFor(vm.protos.function, 0)->id;
-    }
     if (count == 3) {  // only the reject function (`promiseNewInPlace`)
         *reject = Handle::adopt(toJSValue(resolverCell(vm, 1, promise, dataOf(promise)->pairsUsed + 1, vm.resolverShape)));
         return;
@@ -1566,10 +1566,10 @@ bool promiseLetGo(NativeState* state, JSValue out[2]) noexcept
 
 std::uint32_t resolverCellImage(VM& vm, int which, void** slots)
 {
-    if (!vm.resolverShared[0]) {
+    if (!vm.resolverShared[0])
         makeResolverShared(vm);
+    if (!vm.resolverShape)
         vm.resolverShape = vm.rootShapeFor(vm.protos.function, 0)->id;
-    }
     *slots = static_cast<SlotsHeader*>(vm.resolverShared[which]) + 1;
     return vm.resolverShape;
 }

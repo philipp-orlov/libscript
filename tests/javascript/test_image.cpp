@@ -306,3 +306,23 @@ TEST(aLazyStubOfAnImageKeepsTheMappingOfItsParameters)
     CHECK(bool(loaded));
     CHECK_EQ(b.run(loaded).call({b.object()}).toString(), expected);
 }
+
+TEST(imageWrittenAfterARunRunsInAnotherRealm)
+{
+    // A program remembers the realm it ran in; its image does not, so each realm reads and runs the image.
+    js::Context a;
+    const std::string source = "var made = [1, 2, 3].map((x) => x * 2); made instanceof Array ? made.join() : 'other'";
+    script::Assembly code = a.compile(source, "image-realm.js");
+    CHECK_EQ(a.run(code).toString(), std::string("2,4,6"));
+    const std::vector<std::uint8_t> image = code.serialize();
+
+    js::Context b;
+    b.eval("0");
+    for (int i = 0; i < 2; ++i) {
+        const script::Context::Realm realm = b.createRealm();
+        script::Context::RealmScope scope(b, realm);
+        script::Assembly loaded = b.loadImage(image.data(), image.size(), source, "image-realm.js");
+        CHECK(bool(loaded));
+        CHECK_EQ(b.run(loaded).toString(), std::string("2,4,6"));
+    }
+}

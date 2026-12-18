@@ -110,7 +110,8 @@ bool writeHead(Writer& w, const CodeBlock& b)
     w.var(b.length);
     w.u8(b.constructor ? 1 : 0);
     // `kNoThis` is what the baseline code found, not what the compiler wrote: an image is the same before and after a run.
-    w.var(b.flags & ~std::uint32_t(CodeBlock::kNoThis | CodeBlock::kSmall));
+    // The realm a program ran in is not the image's either: what reads the image runs it in a realm of its own.
+    w.var(b.flags & ~std::uint32_t(CodeBlock::kNoThis | CodeBlock::kSmall | CodeBlock::kRealmKnown | JSFunction::kRealmMask));
     w.var(b.nparams);
     w.var(b.nregs);
     w.var(b.srcStart);

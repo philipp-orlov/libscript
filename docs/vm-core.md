@@ -772,12 +772,13 @@ drives; a generator's `return(v)` throws a marker that `finally` blocks see and 
 
 ## test262
 
-`tools/run_test262.py`: 48,971 of 48,974 pass on arm64 (test262 at `e4a5a93b`, the default folders `test/built-ins`,
-`test/language` and `test/annexB`). The 3 that fail are about realms: the
-realm of the error of a derived constructor that returns no object (2), and `RegExp.prototype.compile` on a RegExp of
-another realm (an object does not record its realm).
+`tools/run_test262.py`: 48,974 of 48,974 pass on arm64 (test262 at `e4a5a93b`, the default folders `test/built-ins`,
+`test/language` and `test/annexB`; macOS, 2026-12-18). Two things of realms were the last: the error of a derived
+constructor that returns no object, or that did not call `super()`, is of the realm that called `new`
+(`VM::throwDerivedReturn`: `callAcross` records the frame it enters and the realm it came from), and a RegExp records
+the realm that made it, so `RegExp.prototype.compile` of another realm refuses it.
 
-`test/intl402`: 3,394 of 3,421 pass with ICU 74. Of the 27 that fail, 10 need the `Intl` prototype of a second realm
+`test/intl402`: 3,394 of 3,421 pass, with ICU 74 on Linux and with ICU 79 on macOS. Of the 27 that fail on Linux, 10 need the `Intl` prototype of a second realm
 (a new target of another realm with no `prototype`), 8 need the data of
 the Chinese calendar that `Temporal` reads, and 6 need locale data that ICU 74 has not (the `gara` digits, the time
 zone alias `est`, the default numbering system of `ar`, the compact form of `en-IN`, the eras of `islamic-civil`).

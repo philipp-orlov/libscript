@@ -114,7 +114,7 @@ One host API, one job, six languages, wrong calls rejected before they run. The 
 | --- | --- | --- | --- |
 | **C#** | typed engine + JIT | static checking, reified generics, records, patterns, tuples, ranges | [csharp.md](docs/languages/csharp.md) |
 | **TypeScript** | vm core + JIT | a structural type checker, then erased; generics, narrowing, `strict` mode | [typescript.md](docs/languages/typescript.md) |
-| **JavaScript** | vm core + JIT | ES2024 and more: classes, generators, async, regular expressions, `BigInt`, typed arrays, `Proxy`, `WeakMap`, `Intl`, `Temporal`; 99.5% of test262 | [javascript.md](docs/languages/javascript.md) |
+| **JavaScript** | vm core + JIT | ES2024 and more: classes, generators, async, regular expressions, `BigInt`, typed arrays, `Proxy`, `WeakMap`, `Intl`, `Temporal`, `ShadowRealm`; 99.9% of test262 | [javascript.md](docs/languages/javascript.md) |
 | **Python** | vm core + JIT | the everyday core of Python 3: functions, classes, dicts, lambdas | [python.md](docs/languages/python.md) |
 | **Lua** | vm core + JIT | Lua 5.4: metatables, closures, multiple results, `goto`, Lua patterns; numbers are doubles, no coroutines | [lua.md](docs/languages/lua.md) |
 | **C** | typed engine + JIT | a sandboxed C with a `libc` of natives; no ambient file or OS access | [c.md](docs/languages/c.md) |
@@ -125,13 +125,15 @@ Every language is a CMake option. Turn off what you do not ship, and its front e
 ## ✅ JavaScript conformance
 
 [test262](https://github.com/tc39/test262) is the conformance suite of the language. The results on arm64
-(test262 at `e4a5a93b`; the first row on macOS, 2026-12-17, the others on Linux, 2026-12-15):
+(test262 at `e4a5a93b`, on macOS with ICU 79, 2026-12-18; Linux with ICU 74 gave the same numbers for `test/intl402`
+and `test/staging` on 2026-12-15):
 
 | Folders | Pass | Of | Share | What fails |
 | --- | --: | --: | --: | --- |
-| `test/built-ins`, `test/language`, `test/annexB` | 48,971 | 48,974 | 99.99% | 3 are single tests of realms. |
-| `test/intl402` (with ICU 74) | 3,394 | 3,421 | 99.2% | 10 need an `Intl` prototype of a second realm, 14 need data that ICU 74 does not have, 3 are single tests. |
+| `test/built-ins`, `test/language`, `test/annexB` | 48,974 | 48,974 | 100% | Nothing. |
+| `test/intl402` | 3,394 | 3,421 | 99.2% | 10 need an `Intl` prototype of a second realm, 8 are `Temporal` dates in calendars of ICU, 9 are single tests of locale data. |
 | `test/staging` | 1,466 | 1,487 | 98.6% | 12 need `caller` and `arguments` of a function, 9 are single tests. |
+| All | 53,834 | 53,882 | 99.9% | |
 
 The known limits of the JavaScript engine:
 
@@ -269,7 +271,7 @@ no named time zone (`America/New_York`), so a host can give `Date` its local tim
 name function: the zone's long name from the system's ICU ("Pacific Standard Time"). pechka uses it, and gives the
 offsets from the system's ICU on Windows.
 
-On macOS arm64, build with Apple clang; all tests pass there (2026-12-02). The JIT maps its code region two times, one
+On macOS arm64, build with Apple clang; all tests pass there (2026-12-18). The JIT maps its code region two times, one
 view to write and one to run, which the hardened runtime refuses. It leaves the register x18 to the system.
 
 <details>

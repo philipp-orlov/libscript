@@ -51,6 +51,7 @@ struct RegExpData : NativeState
     RegExpText* text;  ///< counted
     bool legacy = true;  ///< made by the RegExp constructor itself, so it may be recompiled
     bool shared = false;  ///< the one RegExp of a literal's site (`sharedRegExpLiteral`): the program never saw it
+    std::uint8_t realm = 0;  ///< the realm that made it: only that realm's `compile` takes it
 
     explicit RegExpData(RegExpText* t) noexcept : text(t) {}
     ~RegExpData() override { text->release(); }
@@ -213,6 +214,7 @@ JSObject* newRegExpCell(VM& vm, RegExpText* text, const Shape* shape)
     o->h.shape = (shape ? shape : vm.rootShapeFor(vm.protos.regexp, aux))->id;
     o->slots = nullptr;
     ::new (static_cast<void*>(o->embeddedState())) RegExpData(text);
+    static_cast<RegExpData*>(o->embeddedState())->realm = std::uint8_t(vm.realmBits >> JSFunction::kRealmShift);
     return o;
 }
 
@@ -225,6 +227,7 @@ bool initializeWith(VM& vm, JSObject* o, RegExpText* text)
         data->text = text;
     } else {
         auto* data = new RegExpData(text);
+        data->realm = std::uint8_t(vm.realmBits >> JSFunction::kRealmShift);
         o->h.cls = std::uint8_t(ObjClass::RegExp);
         Rare& rare = o->rareOf(vm);
         delete rare.ext;
@@ -1057,7 +1060,7 @@ NATIVE(regexpCompile)
     if (!dataOf(self))
         return typeError(vm, "RegExp.prototype.compile requires that 'this' be a RegExp object");
     // Only a RegExp made by the RegExp constructor itself may be recompiled: a subclass would lose what it was made as.
-    if (!dataOf(self)->legacy)
+    if (!dataOf(self)->legacy || dataOf(self)->realm != std::uint8_t(vm.realmBits >> JSFunction::kRealmShift))
         return typeError(vm, "RegExp.prototype.compile called on an incompatible receiver");
     const JSValue pattern = arg(args, argc, 0), flags = arg(args, argc, 1);
     String source, flagText;

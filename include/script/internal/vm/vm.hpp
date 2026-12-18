@@ -1032,6 +1032,11 @@ struct VM : EngineRuntime, RealmState
     /// A call or a `new` of `f`, a function of another realm: that realm runs until it returns.
     /// `how`: 0 a call, 1 `callInternal` with `construct`, 2 `construct`.
     JSValue callAcross(JSFunction* f, JSValue thisValue, const JSValue* args, std::uint32_t argc, int how, JSValue target);
+    /// The frame that the last `callAcross` entered (its number from `frameBase`), and the realm that called.
+    std::uint32_t acrossFrame_ = ~0u, acrossFrom_ = 0;
+    /// A derived constructor in frame `fr` returned what it may not, or did not call `super()`: the error is of the
+    /// realm that runs after the constructor has left, the caller's when `new` came from another realm.
+    void throwDerivedReturn(const Frame* fr, bool noSuper);
     /// Whether `o` is the global object of a realm, the one that runs or another.
     bool isGlobal(const JSObject* o) const noexcept { return o == global || (!realms_.empty() && otherGlobal(o) != nullptr); }
     RealmSlot* otherGlobal(const JSObject* o) const noexcept;

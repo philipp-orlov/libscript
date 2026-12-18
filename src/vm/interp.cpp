@@ -4345,11 +4345,11 @@ L_CheckDerivedRet:
     if (!isObject(R[ins->a])) {
         fr->pc = pc;
         if (!R[ins->a].isUndefined()) {
-            vm.throwError(ErrorCode::TypeError, "a derived constructor can only return an object or undefined");
+            vm.throwDerivedReturn(fr, false);
             FAIL();
         }
         if (R[ins->b] != JSValue::boolean(true)) {
-            vm.throwError(ErrorCode::ReferenceError, "a derived constructor did not call super()");
+            vm.throwDerivedReturn(fr, true);
             FAIL();
         }
     }

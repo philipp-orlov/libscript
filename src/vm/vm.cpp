@@ -349,7 +349,29 @@ JSValue VM::callAcross(JSFunction* f, JSValue thisValue, const JSValue* args, st
         return JSValue::exception();
     RealmBack back{*this, from};
     evalCode = nullptr;  // (never a direct `eval`: that is this realm's own `eval`)
-    return how == 2 ? construct(toJSValue(f), args, argc, target) : callInternal(toJSValue(f), thisValue, args, argc, how == 1, target);
+    const std::uint32_t savedFrame = acrossFrame_, savedFrom = acrossFrom_;
+    acrossFrame_ = how ? frameCount() : ~0u;
+    acrossFrom_ = from;
+    const JSValue result =
+        how == 2 ? construct(toJSValue(f), args, argc, target) : callInternal(toJSValue(f), thisValue, args, argc, how == 1, target);
+    acrossFrame_ = savedFrame;
+    acrossFrom_ = savedFrom;
+    return result;
+}
+
+void VM::throwDerivedReturn(const Frame* fr, bool noSuper)
+{
+    const auto raise = [&] {
+        if (noSuper)
+            throwError(ErrorCode::ReferenceError, "a derived constructor did not call super()");
+        else
+            throwError(ErrorCode::TypeError, "a derived constructor can only return an object or undefined");
+    };
+    const std::uint32_t here = realmBits >> JSFunction::kRealmShift;
+    if (std::uint32_t(fr - frameBase) != acrossFrame_ || acrossFrom_ == here || !enterRealm(acrossFrom_))
+        return raise();
+    RealmBack back{*this, here};
+    raise();
 }
 
 bool VM::arrayConstructorElsewhere(JSValue c) const noexcept

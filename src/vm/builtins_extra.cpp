@@ -529,6 +529,8 @@ JSValue functionFromParts(VM& vm, JSValue self, const String& head, const String
         asObject(made.get())->setProto(vm, asObject(proto.get()));
     else if (!functionRealm(vm, vm.newTarget))
         return JSValue::exception();
+    else if (JSObject* now = asObject(made.get())->proto(vm), *there = vm.protoInRealmOf(vm.newTarget, now); there != now)
+        asObject(made.get())->setProto(vm, there);
     return made.take();
 }
 

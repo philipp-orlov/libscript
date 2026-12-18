@@ -199,7 +199,7 @@ machine: the vm core ([vm-core.md](vm-core.md) has its own list).
 | **Decorators in TypeScript** | JavaScript has the decorators of the TC39 proposal and `accessor` fields. TypeScript source has not yet. | Write the class in JavaScript. |
 | **Tail calls in compiled code** | The interpreter makes tail calls in strict code; compiled code does not. A function that a chain of 16 tail calls reaches stays in the interpreter. | Write a loop where a function that is already compiled must not grow the stack. |
 | **Timers, file system, network, `process`** | Not the engine's job. | Expose exactly the host capabilities you intend to grant. The `libscript` tool has the few a JavaScript shell does: `print`, `read`, `load`, `setTimeout`. |
-| **Realms** (a fresh global object with its own built-ins) | One global per context. | One context per realm. |
+| **`ShadowRealm`** | Not there. A context can have up to 256 realms (`Context::createRealm`): each has a global object and built-ins of its own, and all share the heap. | Make a realm from the host, or one context per sandbox. |
 
 `eval` and `new Function(source)` exist but are **off by default**: compiling text a script makes is what a sandbox
 is usually for preventing. A host that wants them sets `Context::Options::runtimeCode = true`; until then both raise

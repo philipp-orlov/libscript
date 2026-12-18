@@ -622,7 +622,7 @@ JSValue boundAt(VM& vm, const CodeBlock& c, std::uint32_t at, unsigned* nbound)
     if (!r || !isFunction(r->boundTarget))
         return JSValue::undefined();
     auto* t = static_cast<JSFunction*>(asObject(r->boundTarget));
-    if ((t->flags & JSFunction::kNative) || !t->code)
+    if ((t->flags & JSFunction::kNative) || otherRealm(vm, t) || !t->code)
         return JSValue::undefined();
     const unsigned k = r->boundArgs ? r->boundArgs->length : 0;
     if (k > 4 || (!(t->code->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) && !isObject(r->boundThis)))
@@ -927,6 +927,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             const bool set = in.opcode() == Op::PutProp;
             JSValue fn = JSValue::undefined();
             CodeBlock* C = getterAt(*c, j, &fn, set);
+            if (C && otherRealm(vm, static_cast<JSFunction*>(asObject(fn))))
+                C = nullptr;
             const std::uint32_t cost = C ? std::uint32_t(C->code.size()) + C->nregs + 6 : 0;
             if (C && C != c && mergeable(vm, C, set ? 1u : 0u)) {
                 if (tiny(C) ? sites.size() < kMergeMaxTinySites && addedTiny + cost <= kMergeMaxTinyAdded

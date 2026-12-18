@@ -183,7 +183,7 @@ All of it is JavaScript text in the engine: `src/vm/temporal/temporal.js`
 
 These are not there:
 
-- Realms: `ShadowRealm`, and a second global object in one context.
+- `ShadowRealm`. (A host makes a second global object in one context with `Context::createRealm`.)
 - Threads in a program: a context has one thread. A host shares the bytes of a
   `SharedArrayBuffer` between contexts (`Value::shareBytes`,
   `Context::newSharedArrayBuffer`) and runs each on a thread of its own.

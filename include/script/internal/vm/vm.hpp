@@ -354,7 +354,186 @@ struct MicroJob
 /// known. For error messages that quote the source, read only when an error is made.
 std::size_t sourceOffsetAt(const CodeBlock* code, std::size_t at);
 
-struct VM : EngineRuntime
+/// What a realm has of its own: its global object, its built-in objects, and what the VM has found out about them. The
+/// VM is the state of the realm that runs (`VM::realmBits`); that of each other realm waits in `VM::realms_`, and a call
+/// of a function of another realm changes the two over (`VM::enterRealm`). So code that runs reads all of this from the
+/// VM, with one realm or with many.
+struct RealmState
+{
+    RealmState() noexcept
+    {
+        for (JSValue& v : scriptCallbacks)
+            v = JSValue::undefined();
+        for (JSValue& v : scriptBuiltins)
+            v = JSValue::undefined();
+    }
+    RealmState(RealmState&&) = default;
+    RealmState& operator=(RealmState&&) = default;
+    /// The root shapes of the families of iterators (`VM::rootShapeIdFor`).
+    std::uint32_t iteratorShapes_[6] = {};
+    /// The prototypes of the error classes, by `ErrorCode`, null for a code that has none: those use `Error`'s.
+    JSObject* errorProtos[48] = {};
+    /// The global object: `globalThis`. Owned.
+    JSObject* global = nullptr;
+    /// What is known of the global object's slots (`VM::kWatchable`).
+    std::unique_ptr<std::uint8_t[]> globalWatch;
+    Intrinsics protos;
+    /// The `let`, `const` and `class` bindings of the top level of scripts. They are no properties of the global object to
+    /// the program: each is a property of that object under a private symbol, which no reflection sees, so that the caches
+    /// and the compiled code of a global variable serve it as they are. Before its declaration has run the property is
+    /// marked an accessor, and a read or a store throws. Here: the name of each one declared, and its symbol.
+    std::unordered_map<Key, Key> lexicalKeys;
+    /// The script side of each host class (`Class<T>`): its constructor (or the object of a static class) and its prototype,
+    /// each holding a count. Keyed by the class record.
+    struct HostBinding
+    {
+        JSObject* first = nullptr;
+        JSObject* second = nullptr;
+        std::size_t installed = 0;  ///< how many of the class's members this realm has
+    };
+    std::unordered_map<const void*, HostBinding> hostBindings;
+    /// The `prototype` of each built-in constructor made by `bi::constructor`, in the order made, which is the same in
+    /// every realm: `VM::protoInRealmOf` finds by its place what an object is in another realm. Each counted.
+    Vec<JSObject*> ctorProtos;
+    /// The original `Array.prototype[Symbol.iterator]` and `%ArrayIteratorPrototype%.next`: while they are in place an
+    /// array is iterated by index. Not counted (the prototypes hold them).
+    JSValue origArrayValues = JSValue::undefined();
+    JSValue origIteratorNext = JSValue::undefined();  ///< the `next` of array iterators, as made
+    /// The `next` of generator objects as installed, which iteration may skip the result object for.
+    JSValue origGeneratorNext = JSValue::undefined();
+    JSValue origIteratorSelf = JSValue::undefined();  ///< %IteratorPrototype%[Symbol.iterator] as made
+    std::uint32_t generatorEpoch = ~0u;               ///< where `globalEpoch` was when both were found as made
+    /// `%AsyncGeneratorPrototype%.next` and `%AsyncIteratorPrototype%[Symbol.asyncIterator]` as made, and where
+    /// `globalEpoch` was when both were found so.
+    JSValue origAsyncGenNext = JSValue::undefined();
+    JSValue origAsyncIteratorSelf = JSValue::undefined();
+    std::uint32_t asyncGeneratorEpoch = ~0u;
+    /// Where `globalEpoch` was when `Array.prototype[Symbol.iterator]` and `%ArrayIteratorPrototype%.next` were found as
+    /// made (`arrayIterationIntact`), both watched.
+    std::uint32_t arrayIterationEpoch = ~0u;
+    /// Where `globalEpoch` was when `Object.prototype` was found with no `then`, and plain objects' shapes over it found
+    /// with none of their own since (`bi::noThen`): such an object is no thenable while it stands.
+    std::uint32_t noThenEpoch = ~0u;
+    std::uint32_t noThenShapes[4] = {};
+    std::uint32_t noThenNext = 0;
+    /// The `next` of each family of built-in iterators (array, string, map, set, regexp) as installed, indexed by `IteratorFamily`.
+    JSValue origNativeNext[8] = {};
+    /// The RegExp constructor and `RegExp.prototype.exec` as made, and the slots a plain RegExp counts on staying as they are.
+    JSValue regexpCtor = JSValue::undefined();
+    JSValue regexpExec = JSValue::undefined();
+    JSValue promiseCtor = JSValue::undefined();  ///< the Promise constructor as made
+    JSValue arrayConstructor = JSValue::undefined();    ///< the Array constructor as made
+    /// What `RegExp.$1`, `RegExp.lastMatch` and the like read: the last successful match of a RegExp made by the constructor.
+    JSValue legacyInput = JSValue::undefined();  ///< counted
+    std::int32_t legacyBounds[20] = {};
+    std::uint8_t legacyGroups = 0;
+    bool legacyInvalid = false;                  ///< a subclass instance matched since: the accessors throw
+    JSValue typedCtors[16] = {};                 ///< the typed array constructors as made, by ElemKind
+    /// The array methods that call back, written in JavaScript (builtins_array.cpp): made at the first use, undefined
+    /// before. `callbackElements`: the elements the native loops of those methods have done, up to where the
+    /// JavaScript loops take over.
+    JSValue scriptCallbacks[10];
+    /// The built-in functions written in JavaScript (builtins_script.cpp): made at the first use, undefined before.
+    JSValue scriptBuiltins[16];
+    /// What intl.js exports (builtins_intl.cpp): undefined before the first use of Intl, null with no ICU on the system.
+    JSValue intl = JSValue::undefined();
+    /// What temporal.js exports (builtins_temporal.cpp): undefined before the first use of Temporal.
+    JSValue temporal = JSValue::undefined();
+    struct RegExpSlot
+    {
+        JSObject* owner;  ///< holds a count
+        Key key;          ///< holds a count
+        JSValue value;    ///< holds a count
+        /// Where the value is while the owner keeps the shape it had then (`kNoShape` for a dictionary): shapes other
+        /// than dictionaries are never freed, so the same shape id is the same layout.
+        std::uint32_t shape;
+        std::uint32_t index;
+    };
+    static constexpr std::uint32_t kNoShape = ~std::uint32_t(0);
+    std::vector<RegExpSlot> regexpSlots;
+    /// Where `globalEpoch` was when all of them were found as they were made, and watched; nothing has changed while it stands
+    /// there.
+    std::uint32_t regexpEpoch = ~0u;
+    /// `[Symbol.iterator]` of Set's and Map's prototypes as made, and where `globalEpoch` was when they were found so.
+    JSValue tableIterators[2] = {JSValue::undefined(), JSValue::undefined()};
+    std::uint32_t tableEpoch[2] = {~0u, ~0u};
+    /// The slot of `Array[Symbol.species]` as made, and where `globalEpoch` was when arrays were found to make plain arrays.
+    JSValue arraySpecies = JSValue::undefined();
+    std::uint32_t arraySpeciesEpoch = ~0u;
+    std::uint32_t arraySpeciesShape = 0;  ///< the shape of an array with no names of its own, as of `arraySpeciesEpoch`
+    std::uint32_t arraySpeciesNamed = 0;  ///< a shape of arrays of Array.prototype with names of their own, none `constructor`
+    /// Where `globalEpoch` was when `Array.prototype` and `Object.prototype` were found with no
+    /// `Symbol.isConcatSpreadable` and watched, and the shape of an array with no names of its own then.
+    std::uint32_t concatSpreadEpoch = ~0u;
+    std::uint32_t concatSpreadShape = 0;
+    /// The slot of `%TypedArray%[Symbol.species]` as made, and where `globalEpoch` was when the typed arrays of a kind were
+    /// found to make typed arrays of their kind (`typedSpeciesPristine`).
+    JSValue typedSpecies = JSValue::undefined();
+    std::uint32_t typedSpeciesEpoch[12] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
+    /// Prototypes through which a typed array finds `length` as %TypedArray%.prototype has it (no other `length` on the
+    /// way, the getter as made), and where `globalEpoch` was when they were found so: every object on the way is watched.
+    /// A typed array of a shape with no names of its own and one of these prototypes reads `length` from its cell.
+    JSObject* typedLengthProto[2] = {};
+    std::uint32_t typedLengthEpoch = ~0u;
+    /// What the species of a typed array of shape `shape` and kind `kind` was found to make with no script run
+    /// (`typedSpeciesShape`): a typed array of that kind with the prototype `proto`, whose root shape is `made`. Good
+    /// while `globalEpoch` is `epoch`: every object it was read from is watched, so a change of any moves the epoch, and
+    /// until one does each of them is held by the one before it, from the shape on; so `proto` is alive, and its root
+    /// shape with it. (A shape's id is not given to another shape before `forgetShapeIds` clears this table, so the id alone says which shape it is. A shape
+    /// that is one object's own list of properties is not kept here: its id outlives a change of prototype.)
+    struct SpeciesHit
+    {
+        std::uint32_t shape = 0, epoch = 0, made = 0;
+        std::uint8_t kind = 0;
+        JSObject* proto = nullptr;
+    };
+    static constexpr std::uint32_t kSpeciesHits = 8;
+    SpeciesHit speciesHits[kSpeciesHits];
+    /// `Promise.prototype.then` and the slot of `Promise[Symbol.species]` as made, and where `globalEpoch` was when the language
+    /// was found to have them still (`promisePristine`).
+    JSValue promiseThen = JSValue::undefined(), promiseSpecies = JSValue::undefined();
+    JSValue promiseResolveFn = JSValue::undefined();  ///< `Promise.resolve` as made (Promise.all's way with no functions)
+    JSValue promiseWithResolversFn = JSValue::undefined();  ///< `Promise.withResolvers` as made (`Op::JNotBuiltin` 0)
+    std::uint32_t promiseEpoch = ~0u;
+    /// The root shape of a promise of `protos.promise` (three slots), which lives as long as that prototype: found once.
+    Shape* promiseRoot = nullptr;
+    /// The shape of a RegExp literal as made: `RegExp.prototype`'s root with `lastIndex` (which lives as long as that prototype).
+    Shape* regexpLiteralShape = nullptr;
+    /// Whether Array.prototype and Object.prototype have no `toJSON`, as of `jsonProtoCell` (held while it is valid), and
+    /// the last shape of a plain object found to have none of its own.
+    ValidityCell* jsonProtoCell = nullptr;
+    bool jsonProtosClean = false;
+    std::uint32_t jsonCleanShape = 0;
+    /// A regular expression literal's compiled program, by the string constants of its pattern and flags (each entry holds
+    /// a count of both): a literal in a loop makes a RegExp each time round with no parse of its flags and no lookup by text.
+    struct RegExpLiteral
+    {
+        JSValue pattern = JSValue::raw(0), flags = JSValue::raw(0);
+        std::shared_ptr<void> text;  ///< what its RegExps share (builtins_regexp.cpp)
+        JSValue shared = JSValue::raw(0);  ///< the one RegExp of a site that `Op::SharedRegExp` reads (counted), or none
+    };
+    /// 512 entries: a program with many literals (a lexer, an assembler's parser) keeps them all. Out of the VM, whose
+    /// other fields keep their places.
+    std::vector<RegExpLiteral> regexpLiterals = std::vector<RegExpLiteral>(512);
+    std::uint32_t arrayRootShape = 0;
+    std::uint32_t argumentsCalleeShape = 0;  ///< of one with `callee` and nothing else (a sloppy function's)
+    std::uint32_t argumentsRootShape = 0;  ///< of an arguments object with no property of its own (0: not known yet)
+    /// `Object.assign` onto an empty object: a source's shape none of whose names `Object.prototype` has, with the shape
+    /// `Object.prototype` had then. Forgotten when either id is let go of.
+    std::uint32_t assignFrom = 0, assignOver = 0;
+    /// The shape a match's array starts with and the one it has with its `index`, `input` and `groups` (0: none made yet).
+    std::uint32_t matchRoot = 0, matchShape = 0;
+    /// The shape of `Promise.withResolvers()`'s object (`promise`, `resolve`, `reject` in three inline slots), once made.
+    std::uint32_t withResolversShape = 0;
+    std::uint32_t resolverShape = 0;  ///< the root shape of a promise's resolve and reject functions, once made
+    /// The shape of an iterator result `{value, done}` with its two slots in place (0: none made yet).
+    std::uint32_t iterResultShape = 0;
+    /// `VM::holeValidity`: the cell of Array.prototype and Object.prototype with no element, and whether that holds.
+    ValidityCell* holeCell_ = nullptr;
+    bool holePlain_ = false;
+};
+
+struct VM : EngineRuntime, RealmState
 {
     explicit VM(ContextImpl& context);
     ~VM() override;
@@ -506,7 +685,6 @@ struct VM : EngineRuntime
             return cache;
         return cache = rootShapeFor(proto, 0)->id;
     }
-    std::uint32_t iteratorShapes_[6] = {};
     /// What `rootShapeFor` found last for a prototype and a count of slots: good while the shape table still has that
     /// shape under that id and the shape is still that prototype's root.
     struct RootHit
@@ -674,8 +852,6 @@ struct VM : EngineRuntime
     /// Make an error and leave it pending; returns the exception sentinel, so `return vm.throwError(...)` reads well.
     JSValue throwError(ErrorCode code, std::string_view message);
     void clearException() noexcept;
-    /// The prototypes of the error classes, by `ErrorCode`, null for a code that has none: those use `Error`'s.
-    JSObject* errorProtos[48] = {};
     JSObject* errorProto(ErrorCode code) const noexcept;
 
     // ---- calls (interp.cpp) ----
@@ -763,8 +939,6 @@ struct VM : EngineRuntime
     /// Set while a native function runs as a constructor: the function itself; otherwise undefined. A native that
     /// constructs is handed a fresh `this` made from the function's `prototype`.
     JSValue newTarget = JSValue::undefined();
-    /// The global object: `globalThis`. Owned.
-    JSObject* global = nullptr;
     /// Counts the changes to the global object that can move or remove a property it already has (a delete, new attributes);
     /// compiled code that reads a global from a fixed place checks it.
     std::uint32_t globalEpoch = 0;
@@ -780,7 +954,6 @@ struct VM : EngineRuntime
     /// write moves `globalEpoch`), or that one did and was wrong (`kNotConstant`).
     static constexpr std::uint32_t kWatchable = 8192;
     static constexpr std::uint8_t kWatchWrites = 3, kWatched = 4, kNotConstant = 8;
-    std::unique_ptr<std::uint8_t[]> globalWatch;
     /// The index of one of the global object's slots.
     std::uint32_t globalSlotIndex(const JSValue* slot) const noexcept;
     /// A write of a slot of `o`, about to be done or just done, wherever the runtime does one.
@@ -789,9 +962,9 @@ struct VM : EngineRuntime
         if (o == global && globalWatch) [[unlikely]]
             globalWritten(slot);
         else if (reinterpret_cast<const CellHeader*>(o)->flags & cellflags::kIsProto) [[unlikely]]
-            protoWritten(o);
+            protoWritten(o, slot);
     }
-    void protoWritten(const JSObject* o) noexcept;
+    void protoWritten(const JSObject* o, const JSValue* slot) noexcept;
     /// The same for a captured variable's box.
     void boxWritten(Box* box) noexcept;
     /// Another function, `f`, has the code `code`.
@@ -805,6 +978,56 @@ struct VM : EngineRuntime
     void globalWritten(const JSValue* slot) noexcept;
     /// Optimized code may take the value of the global object's slot `index` for a constant: watched from now on.
     bool watchGlobal(std::uint32_t index) noexcept;
+    // ---- realms ----
+    /// The number of the realm that runs, in the bits a function's flags have its realm's (`JSFunction::kRealmMask`).
+    std::uint32_t realmBits = 0;
+    struct RealmSlot
+    {
+        std::unique_ptr<RealmState> state;  ///< what the realm has while another runs (made with the second realm)
+        JSObject* global = nullptr;         ///< its global object while another runs (not counted: `state` holds it)
+        bool gone = false;                  ///< let go of (`releaseRealm`): a call of one of its functions throws
+        std::uint32_t entered = 0;          ///< how many times it is entered and not yet left
+    };
+    /// The realms by number; empty while the first one is the only one.
+    std::vector<RealmSlot> realms_;
+    static constexpr std::uint32_t kMaxRealms = 256;
+    /// A new realm: a global object and built-in objects of its own. Its number, or 0 when none is free.
+    std::uint32_t createRealm();
+    /// The number of a realm that is gone and has left no function, to be used again; 0 when there is none.
+    std::uint32_t freeRealmNumber();
+    /// Lets go of what realm `id` has, once nothing runs in it. Its objects live on while something holds them, but a
+    /// call of one of its functions throws from then on.
+    void releaseRealm(std::uint32_t id);
+    /// Makes realm `id` the one that runs. False, with an error pending, when the realm is gone.
+    bool enterRealm(std::uint32_t id);
+    /// Back to realm `id`, which was left by `enterRealm`.
+    void leaveRealm(std::uint32_t id) noexcept;
+    struct RealmBack
+    {
+        VM& vm;
+        std::uint32_t to;
+        ~RealmBack() { vm.leaveRealm(to); }
+    };
+    /// A call or a `new` of `f`, a function of another realm: that realm runs until it returns.
+    /// `how`: 0 a call, 1 `callInternal` with `construct`, 2 `construct`.
+    JSValue callAcross(JSFunction* f, JSValue thisValue, const JSValue* args, std::uint32_t argc, int how, JSValue target);
+    /// Whether `o` is the global object of a realm, the one that runs or another.
+    bool isGlobal(const JSObject* o) const noexcept { return o == global || (!realms_.empty() && otherGlobal(o) != nullptr); }
+    RealmSlot* otherGlobal(const JSObject* o) const noexcept;
+    /// Whether `c` is the Array constructor of a realm other than the one that runs.
+    bool arrayConstructorElsewhere(JSValue c) const noexcept;
+    /// Whether `o` is what `which` names of the built-in objects, in the realm that runs or in another.
+    bool isIntrinsic(const JSObject* o, JSObject* Intrinsics::* which) const noexcept
+    {
+        return o == protos.*which || (!realms_.empty() && intrinsicElsewhere(o, which));
+    }
+    bool intrinsicElsewhere(const JSObject* o, JSObject* Intrinsics::* which) const noexcept;
+    /// What `own`, a built-in prototype of the realm that runs, is in the realm of the function `target` (a new target
+    /// with no `prototype` of its own gives an object the prototype of its realm); `own` when that is this realm.
+    JSObject* protoInRealmOf(JSValue target, JSObject* own) noexcept;
+    /// The part of `releaseRoots` that is a realm's.
+    void releaseRealmRoots(RealmState& s) noexcept;
+
     /// Install the global object and the built-in functions and prototypes (builtins.cpp).
     void installBuiltins();
 
@@ -876,7 +1099,6 @@ struct VM : EngineRuntime
     /// first asked for. Bounded: at most `kIndexKeys` names stay for the life of the VM.
     static constexpr std::size_t kIndexKeys = 65536;
     Key* indexKeyChunks[kIndexKeys / kSmallIndexKeys] = {};
-    Intrinsics protos;
     /// Install a prototype into one of `protos`'s fields, counting it and letting go of the one it replaces.
     void setIntrinsic(JSObject** slot, JSObject* object) noexcept;
     /// For a code block, the `GetElem` and the `PutElem` of each member that one expression reads and then stores
@@ -892,11 +1114,6 @@ struct VM : EngineRuntime
         Key key;
     };
     std::vector<KeyOnce> keyOnce;
-    /// The `let`, `const` and `class` bindings of the top level of scripts. They are no properties of the global object to
-    /// the program: each is a property of that object under a private symbol, which no reflection sees, so that the caches
-    /// and the compiled code of a global variable serve it as they are. Before its declaration has run the property is
-    /// marked an accessor, and a read or a store throws. Here: the name of each one declared, and its symbol.
-    std::unordered_map<Key, Key> lexicalKeys;
     /// The key of the lexical binding `name`, if a script has declared one; else null.
     Key lexicalKeyOf(Key name) const noexcept
     {
@@ -956,46 +1173,10 @@ struct VM : EngineRuntime
     JSValue evalIndirect(std::string_view source);
     /// A direct `eval` of `source` from the function running now, which sees that function's variables.
     JSValue evalDirect(JSValue source);
-    /// The script side of each host class (`Class<T>`): its constructor (or the object of a static class) and its prototype,
-    /// each holding a count. Keyed by the class record.
-    std::unordered_map<const void*, std::pair<JSObject*, JSObject*>> hostBindings;
-    /// The original `Array.prototype[Symbol.iterator]` and `%ArrayIteratorPrototype%.next`: while they are in place an
-    /// array is iterated by index. Not counted (the prototypes hold them).
-    JSValue origArrayValues = JSValue::undefined();
-    JSValue origIteratorNext = JSValue::undefined();  ///< the `next` of array iterators, as made
-    /// The `next` of generator objects as installed, which iteration may skip the result object for.
-    JSValue origGeneratorNext = JSValue::undefined();
-    JSValue origIteratorSelf = JSValue::undefined();  ///< %IteratorPrototype%[Symbol.iterator] as made
-    std::uint32_t generatorEpoch = ~0u;               ///< where `globalEpoch` was when both were found as made
-    /// `%AsyncGeneratorPrototype%.next` and `%AsyncIteratorPrototype%[Symbol.asyncIterator]` as made, and where
-    /// `globalEpoch` was when both were found so.
-    JSValue origAsyncGenNext = JSValue::undefined();
-    JSValue origAsyncIteratorSelf = JSValue::undefined();
-    std::uint32_t asyncGeneratorEpoch = ~0u;
-    /// Where `globalEpoch` was when `Array.prototype[Symbol.iterator]` and `%ArrayIteratorPrototype%.next` were found as
-    /// made (`arrayIterationIntact`), both watched.
-    std::uint32_t arrayIterationEpoch = ~0u;
-    /// Where `globalEpoch` was when `Object.prototype` was found with no `then`, and plain objects' shapes over it found
-    /// with none of their own since (`bi::noThen`): such an object is no thenable while it stands.
-    std::uint32_t noThenEpoch = ~0u;
-    std::uint32_t noThenShapes[4] = {};
-    std::uint32_t noThenNext = 0;
-    /// The `next` of each family of built-in iterators (array, string, map, set, regexp) as installed, indexed by `IteratorFamily`.
-    JSValue origNativeNext[8] = {};
     /// The key and value a pair step in compiled code found (`jitPairStep`): not counted, held by the table's entry.
     JSValue pairOut[2] = {};
-    /// The RegExp constructor and `RegExp.prototype.exec` as made, and the slots a plain RegExp counts on staying as they are.
-    JSValue regexpCtor = JSValue::undefined();
-    JSValue regexpExec = JSValue::undefined();
-    JSValue promiseCtor = JSValue::undefined();  ///< the Promise constructor as made
-    JSValue arrayConstructor = JSValue::undefined();    ///< the Array constructor as made
     FastNative functionCallNative = nullptr;  ///< `Function.prototype.call`'s (`unwrapCall`)
     FastNative functionApplyNative = nullptr;  ///< `Function.prototype.apply`'s (`CodeBlock::CallTargets::viaApply`)
-    /// What `RegExp.$1`, `RegExp.lastMatch` and the like read: the last successful match of a RegExp made by the constructor.
-    JSValue legacyInput = JSValue::undefined();  ///< counted
-    std::int32_t legacyBounds[20] = {};
-    std::uint8_t legacyGroups = 0;
-    bool legacyInvalid = false;                  ///< a subclass instance matched since: the accessors throw
     static constexpr std::uint64_t kMinCellBudget = 16384;
     std::uint64_t cellBudget_ = 8 * kMinCellBudget;  ///< collect cycles when this many cells are alive
     std::uint64_t cellsAfterFull_ = 0;           ///< cells alive after the last whole collection
@@ -1010,19 +1191,8 @@ struct VM : EngineRuntime
     std::uint32_t evalEnvSerial = 0;             ///< numbers the hidden variables that hold eval objects, so no two share a name
     bool overflowing = false;                    ///< raising a stack overflow right now
     std::string ambient;                         ///< TypeScript declarations the embedder added with `Context::declare`
-    JSValue typedCtors[16] = {};                 ///< the typed array constructors as made, by ElemKind
     /// `makeString`'s strings of one character below 256 (and, last, the empty one), each counted; undefined until made.
     JSValue smallStrings[257];
-    /// The array methods that call back, written in JavaScript (builtins_array.cpp): made at the first use, undefined
-    /// before. `callbackElements`: the elements the native loops of those methods have done, up to where the
-    /// JavaScript loops take over.
-    JSValue scriptCallbacks[10];
-    /// The built-in functions written in JavaScript (builtins_script.cpp): made at the first use, undefined before.
-    JSValue scriptBuiltins[16];
-    /// What intl.js exports (builtins_intl.cpp): undefined before the first use of Intl, null with no ICU on the system.
-    JSValue intl = JSValue::undefined();
-    /// What temporal.js exports (builtins_temporal.cpp): undefined before the first use of Temporal.
-    JSValue temporal = JSValue::undefined();
     std::uint32_t callbackElements = 0;
     /// The frames `attachStack` described last (the limit, then the uid of the code and the place in it for each) and
     /// the text for them: an error made again in the same place takes that text, joined to its own first line.
@@ -1036,42 +1206,6 @@ struct VM : EngineRuntime
     static constexpr std::size_t kRecentParts = 1024;
     JSValue recentParts[kRecentParts];
     std::uint32_t recentTags[kRecentParts] = {};
-    struct RegExpSlot
-    {
-        JSObject* owner;  ///< holds a count
-        Key key;          ///< holds a count
-        JSValue value;    ///< holds a count
-        /// Where the value is while the owner keeps the shape it had then (`kNoShape` for a dictionary): shapes other
-        /// than dictionaries are never freed, so the same shape id is the same layout.
-        std::uint32_t shape;
-        std::uint32_t index;
-    };
-    static constexpr std::uint32_t kNoShape = ~std::uint32_t(0);
-    std::vector<RegExpSlot> regexpSlots;
-    /// Where `globalEpoch` was when all of them were found as they were made, and watched; nothing has changed while it stands
-    /// there.
-    std::uint32_t regexpEpoch = ~0u;
-    /// `[Symbol.iterator]` of Set's and Map's prototypes as made, and where `globalEpoch` was when they were found so.
-    JSValue tableIterators[2] = {JSValue::undefined(), JSValue::undefined()};
-    std::uint32_t tableEpoch[2] = {~0u, ~0u};
-    /// The slot of `Array[Symbol.species]` as made, and where `globalEpoch` was when arrays were found to make plain arrays.
-    JSValue arraySpecies = JSValue::undefined();
-    std::uint32_t arraySpeciesEpoch = ~0u;
-    std::uint32_t arraySpeciesShape = 0;  ///< the shape of an array with no names of its own, as of `arraySpeciesEpoch`
-    std::uint32_t arraySpeciesNamed = 0;  ///< a shape of arrays of Array.prototype with names of their own, none `constructor`
-    /// Where `globalEpoch` was when `Array.prototype` and `Object.prototype` were found with no
-    /// `Symbol.isConcatSpreadable` and watched, and the shape of an array with no names of its own then.
-    std::uint32_t concatSpreadEpoch = ~0u;
-    std::uint32_t concatSpreadShape = 0;
-    /// The slot of `%TypedArray%[Symbol.species]` as made, and where `globalEpoch` was when the typed arrays of a kind were
-    /// found to make typed arrays of their kind (`typedSpeciesPristine`).
-    JSValue typedSpecies = JSValue::undefined();
-    std::uint32_t typedSpeciesEpoch[12] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
-    /// Prototypes through which a typed array finds `length` as %TypedArray%.prototype has it (no other `length` on the
-    /// way, the getter as made), and where `globalEpoch` was when they were found so: every object on the way is watched.
-    /// A typed array of a shape with no names of its own and one of these prototypes reads `length` from its cell.
-    JSObject* typedLengthProto[2] = {};
-    std::uint32_t typedLengthEpoch = ~0u;
     bool typedLengthKnown(const JSObject* proto) const noexcept
     {
         return typedLengthEpoch == globalEpoch && proto && (proto == typedLengthProto[0] || proto == typedLengthProto[1]);
@@ -1079,20 +1213,6 @@ struct VM : EngineRuntime
     /// Whether a typed array with prototype `proto` and no names of its own finds the `length` getter as made; one that
     /// does is kept in `typedLengthProto` when the way there can be watched.
     bool typedLengthSlow(JSObject* proto);
-    /// What the species of a typed array of shape `shape` and kind `kind` was found to make with no script run
-    /// (`typedSpeciesShape`): a typed array of that kind with the prototype `proto`, whose root shape is `made`. Good
-    /// while `globalEpoch` is `epoch`: every object it was read from is watched, so a change of any moves the epoch, and
-    /// until one does each of them is held by the one before it, from the shape on; so `proto` is alive, and its root
-    /// shape with it. (A shape's id is not given to another shape before `forgetShapeIds` clears this table, so the id alone says which shape it is. A shape
-    /// that is one object's own list of properties is not kept here: its id outlives a change of prototype.)
-    struct SpeciesHit
-    {
-        std::uint32_t shape = 0, epoch = 0, made = 0;
-        std::uint8_t kind = 0;
-        JSObject* proto = nullptr;
-    };
-    static constexpr std::uint32_t kSpeciesHits = 8;
-    SpeciesHit speciesHits[kSpeciesHits];
     /// The typed arrays made on a buffer most lately, not yet in their buffers' lists (`BufferState::views`): a ring,
     /// where a place is null once its view died. A view that dies before the ring comes round to its place leaves by
     /// clearing the place, and its buffer's list never knew of it; one still alive then goes to its buffer's list
@@ -1104,10 +1224,6 @@ struct VM : EngineRuntime
     std::uint32_t freshViewNext = 0;  ///< the place the next view takes
     std::uint32_t freshViewLive = 0;  ///< how many places hold a view
     void settleView(std::uint32_t place);
-    /// `Promise.prototype.then` and the slot of `Promise[Symbol.species]` as made, and where `globalEpoch` was when the language
-    /// was found to have them still (`promisePristine`).
-    JSValue promiseThen = JSValue::undefined(), promiseSpecies = JSValue::undefined();
-    JSValue promiseResolveFn = JSValue::undefined();  ///< `Promise.resolve` as made (Promise.all's way with no functions)
     /// `compileLazy`: the last lines that functions compiled later were on, by source, and where each line starts. A
     /// minified source puts thousands of functions on a few lines of megabytes; each looked back to its line's start.
     struct LazyLine
@@ -1122,7 +1238,6 @@ struct VM : EngineRuntime
     /// keeps for as long as the VM lives are not here.
     std::vector<std::shared_ptr<const void>> imageBytes;
     std::vector<struct ImageStrings*> imageStrings;  ///< of the images read with `lazy`; freed with the VM (`releaseImageStrings`)
-    JSValue promiseWithResolversFn = JSValue::undefined();  ///< `Promise.withResolvers` as made (`Op::JNotBuiltin` 0)
     /// The built-in function `Op::JNotBuiltin` names by `which`.
     JSValue builtinFor(std::uint32_t which) const noexcept { return which == 0 ? promiseWithResolversFn : JSValue::undefined(); }
     /// The slot header and `Rare` (one block each) that all resolve functions of promises share, and all reject functions
@@ -1130,11 +1245,6 @@ struct VM : EngineRuntime
     void* resolverShared[2] = {nullptr, nullptr};
     /// The native function being called, set where each native is entered: the resolvers find their cell by it.
     JSFunction* nativeCallee = nullptr;
-    std::uint32_t promiseEpoch = ~0u;
-    /// The root shape of a promise of `protos.promise` (three slots), which lives as long as that prototype: found once.
-    Shape* promiseRoot = nullptr;
-    /// The shape of a RegExp literal as made: `RegExp.prototype`'s root with `lastIndex` (which lives as long as that prototype).
-    Shape* regexpLiteralShape = nullptr;
     /// Prototypes found to have no enumerable name, and the shape they had then (compared, not followed).
     struct ForInProto
     {
@@ -1213,22 +1323,6 @@ struct VM : EngineRuntime
     JsonStep jsonSteps[kJsonSteps];
     std::uint8_t jsonObjectSlots = 3;  ///< inline slots for JSON.parse's next object: as many as the last one had properties
     Key jsonToJson = nullptr;  ///< "toJSON" (counted), from the first JSON.stringify on
-    /// Whether Array.prototype and Object.prototype have no `toJSON`, as of `jsonProtoCell` (held while it is valid), and
-    /// the last shape of a plain object found to have none of its own.
-    ValidityCell* jsonProtoCell = nullptr;
-    bool jsonProtosClean = false;
-    std::uint32_t jsonCleanShape = 0;
-    /// A regular expression literal's compiled program, by the string constants of its pattern and flags (each entry holds
-    /// a count of both): a literal in a loop makes a RegExp each time round with no parse of its flags and no lookup by text.
-    struct RegExpLiteral
-    {
-        JSValue pattern = JSValue::raw(0), flags = JSValue::raw(0);
-        std::shared_ptr<void> text;  ///< what its RegExps share (builtins_regexp.cpp)
-        JSValue shared = JSValue::raw(0);  ///< the one RegExp of a site that `Op::SharedRegExp` reads (counted), or none
-    };
-    /// 512 entries: a program with many literals (a lexer, an assembler's parser) keeps them all. Out of the VM, whose
-    /// other fields keep their places.
-    std::vector<RegExpLiteral> regexpLiterals = std::vector<RegExpLiteral>(512);
     /// The strings of the numbers converted last (`toStringValue`), by the bits of the number: a program that writes
     /// the same numbers again makes no new string for them. Each entry holds a count of its string, so the table is
     /// small: what it holds stays alive. (Out of the VM, as the table above.)
@@ -1239,22 +1333,9 @@ struct VM : EngineRuntime
     };
     static constexpr std::size_t kNumberTexts = 32;
     std::vector<NumberText> numberTexts = std::vector<NumberText>(kNumberTexts);
-    std::uint32_t arrayRootShape = 0;
-    std::uint32_t argumentsCalleeShape = 0;  ///< of one with `callee` and nothing else (a sloppy function's)
-    std::uint32_t argumentsRootShape = 0;  ///< of an arguments object with no property of its own (0: not known yet)
     /// The last shape `JSObject::takeAllFrom` made in another tree: the ids of the source's shape, of the empty one and
     /// of the result. Looked at again before it is used.
     std::uint32_t takenFrom = 0, takenRoot = 0, takenTo = 0;
-    /// `Object.assign` onto an empty object: a source's shape none of whose names `Object.prototype` has, with the shape
-    /// `Object.prototype` had then. Forgotten when either id is let go of.
-    std::uint32_t assignFrom = 0, assignOver = 0;
-    /// The shape a match's array starts with and the one it has with its `index`, `input` and `groups` (0: none made yet).
-    std::uint32_t matchRoot = 0, matchShape = 0;
-    /// The shape of `Promise.withResolvers()`'s object (`promise`, `resolve`, `reject` in three inline slots), once made.
-    std::uint32_t withResolversShape = 0;
-    std::uint32_t resolverShape = 0;  ///< the root shape of a promise's resolve and reject functions, once made
-    /// The shape of an iterator result `{value, done}` with its two slots in place (0: none made yet).
-    std::uint32_t iterResultShape = 0;
     /// Set by `SetEvalScope` just before a call that may be a direct `eval`.
     const CodeBlock* evalCode = nullptr;
     std::uint32_t evalIndex = 0;
@@ -1572,8 +1653,6 @@ public:
 private:
     Vec<void*> validityChunks_;
     ValidityCell* validityFree_ = nullptr;
-    ValidityCell* holeCell_ = nullptr;
-    bool holePlain_ = false;
     ValidityCell* allocValidity();
     void freeValidity(ValidityCell* cell) noexcept;
     void releaseShapeId(std::uint32_t id) noexcept;

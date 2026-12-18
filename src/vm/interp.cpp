@@ -1342,7 +1342,7 @@ int storePoly(VM& vm, CodeBlock* code, const InlineCache& ic, JSObject* o, JSVal
 /// the store does is then the setter's, and no write or add is learned from it.
 bool learnSetter(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, Key key)
 {
-    if (!cacheableKey(vm, o, key) || o->cls() == ObjClass::Global || o == vm.global)
+    if (!cacheableKey(vm, o, key) || o->cls() == ObjClass::Global || vm.isGlobal(o))
         return false;
     double numeric;
     if (canonicalNumericIndex(key, &numeric))
@@ -1419,7 +1419,7 @@ void promoteStore(CodeBlock* code, InlineCache& ic, std::uint32_t shape) noexcep
 void learnOwnWrite(VM& vm, InlineCache& ic, JSObject* o, Key key, CodeBlock* code = nullptr)
 {
     // (The global object's and watched prototypes' writes are the runtime's: `slotWritten`.)
-    if (o->cls() == ObjClass::Global || o == vm.global)
+    if (o->cls() == ObjClass::Global || vm.isGlobal(o))
         return;
     if (o->isProto())
         if (Rare* r = o->rare(); r && r->watched)
@@ -4429,6 +4429,18 @@ do_call: {
         FAIL();
     }
     auto* f = static_cast<JSFunction*>(asObject(callee));
+    if (otherRealm(vm, f)) [[unlikely]] {
+        // A function of another realm: that realm runs it (`VM::callAcross`).
+        JSValue res = isNew     ? vm.construct(callee, &R[base + 2], argc)
+                      : isSuper ? vm.construct(callee, &R[base + 2], argc, fr->newTarget)
+                                : vm.callInternal(callee, R[base + 1], &R[base + 2], argc, false);
+        vm.stackTop = R + code->nregs;
+        argsDone(vm, vm.stackTop);
+        if (res.isException())
+            FAIL();
+        SETP(ins->a, res);
+        NEXT();
+    }
     if (!(f->flags & JSFunction::kNative) && (f->code->flags & CodeBlock::kLazy)) [[unlikely]] {
         if (!vm.ensureCompiled(f))
             FAIL();
@@ -6420,7 +6432,8 @@ void* jitGenEnter(VM& vm, std::uint32_t index)
     auto* f = static_cast<JSFunction*>(asObject(g->callee));
     CodeBlock* c = f->code;
     JSValue* R = fr->R + fr->code->nregs;
-    if (!c->tier1 || vm.ticks <= 1 || vm.frameTop >= vm.frameLimit || R + c->nregs + 8 > vm.stackEnd || nativeStackLow())
+    if (!c->tier1 || vm.ticks <= 1 || vm.frameTop >= vm.frameLimit || R + c->nregs + 8 > vm.stackEnd || nativeStackLow() ||
+        otherRealm(vm, f))
         return nullptr;
     --vm.ticks;
     fr->pc = ins + 1;
@@ -6939,7 +6952,7 @@ VM::RepeatedCall VM::prepareCall(JSValue callee, JSValue thisValue)
     if (!isFunction(callee) || nativeStackLow() || frameTop >= frameLimit)
         return rc;
     auto* f = static_cast<JSFunction*>(asObject(callee));
-    if ((f->flags & JSFunction::kNative) || !f->code)
+    if ((f->flags & JSFunction::kNative) || !f->code || otherRealm(*this, f))
         return rc;
     rc.fn = f;
     return rc;
@@ -6991,6 +7004,8 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
         return e;
     }
     auto* f = static_cast<JSFunction*>(asObject(callee));
+    if (otherRealm(*this, f) && !proxyOf(f)) [[unlikely]]  // (a proxy has no realm: its traps run where it is called)
+        return callAcross(f, thisValue, args, argc, construct ? 1 : 0, target);
     if (f->flags & JSFunction::kNative) {
         Rare* r = f->rare();
         const JSValue saved = newTarget;
@@ -7298,6 +7313,14 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
         return true;
     }
     auto* f = static_cast<JSFunction*>(asObject(g->callee));
+    if (otherRealm(*this, f)) [[unlikely]] {
+        // A generator of another realm goes on in that realm.
+        const std::uint32_t from = realmBits >> JSFunction::kRealmShift;
+        if (!enterRealm(f->flags >> JSFunction::kRealmShift))
+            return false;
+        RealmBack back{*this, from};
+        return resumeRaw(generator, mode, sent, out, done, rawResult);
+    }
     CodeBlock* c = f->code;
     JSValue* R = stackTop;
     if (frameTop >= frameLimit || R + c->nregs + 8 > stackEnd) {
@@ -7410,6 +7433,8 @@ JSValue VM::construct(JSValue callee, const JSValue* args, std::uint32_t argc, J
     const bool canConstruct = (f->flags & JSFunction::kNative) ? (f->flags & JSFunction::kConstructor) != 0 : f->code->constructor;
     if (!canConstruct)
         return throwError(ErrorCode::TypeError, describe(*this, callee) + " is not a constructor");
+    if (otherRealm(*this, f) && !proxyOf(f)) [[unlikely]]
+        return callAcross(f, JSValue::undefined(), args, argc, 2, target);
     // (A proxy makes no object: its trap or its target does, and that reads the `prototype`.)
     if (((f->flags & JSFunction::kLateThis) && !target.isUndefined() && target.bits != callee.bits) || proxyOf(f)) {
         Rare* r = f->rare();
@@ -7437,6 +7462,8 @@ JSValue VM::construct(JSValue callee, const JSValue* args, std::uint32_t argc, J
             proto = asObject(own);
         release(own);
     }
+    if (!isObject(protoValue) && !target.isUndefined())
+        proto = protoInRealmOf(target, proto);
     Handle made = Handle::adopt(toJSValue(newObject(proto)));
     release(protoValue);
     JSValue result;

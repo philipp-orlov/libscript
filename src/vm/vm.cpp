@@ -34,10 +34,6 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
     interruptSet = &ctx.interruptSet;
     for (JSValue& v : smallStrings)
         v = JSValue::undefined();
-    for (JSValue& v : scriptCallbacks)
-        v = JSValue::undefined();
-    for (JSValue& v : scriptBuiltins)
-        v = JSValue::undefined();
     for (JSValue& v : recentParts)
         v = JSValue::undefined();
     // 2^23 ids, eight bytes each, reserved once so that the table never moves.
@@ -201,6 +197,173 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
         return vm.call(callee, thisValue, args, argc);
     };
     installBuiltins();
+}
+
+VM::RealmSlot* VM::otherGlobal(const JSObject* o) const noexcept
+{
+    for (const RealmSlot& slot : realms_)
+        if (slot.global == o && slot.state)
+            return const_cast<RealmSlot*>(&slot);
+    return nullptr;
+}
+
+std::uint32_t VM::freeRealmNumber()
+{
+    // A number is free when its realm is gone and no function or program of it is left: every cell is looked at.
+    bool live[kMaxRealms] = {};
+    heap.forEachSlot(
+        [](void* context, void* slot) {
+            const CellPtr cell = static_cast<CellPtr>(slot);
+            if (kindOf(cell) == Kind::Object && headerOf(cell)->cls == std::uint8_t(ObjClass::Function))
+                static_cast<bool*>(context)[reinterpret_cast<JSFunction*>(cell)->flags >> JSFunction::kRealmShift] = true;
+        },
+        live);
+    codeByUid_.forEach([&live](std::uint64_t, CodeBlock* code) {
+        if (code->flags & CodeBlock::kRealmKnown)
+            live[code->flags >> JSFunction::kRealmShift] = true;
+    });
+    for (std::uint32_t id = 1; id < realms_.size(); ++id)
+        if (realms_[id].gone && !realms_[id].state && !live[id])
+            return id;
+    return 0;
+}
+
+std::uint32_t VM::createRealm()
+{
+    if (realms_.empty()) {
+        realms_.emplace_back();
+        // (A realm's global object is written by the runtime only, as a prototype is: `slotWritten` sees every write.)
+        global->h.flags |= cellflags::kIsProto;
+    }
+    std::uint32_t id = std::uint32_t(realms_.size());
+    if (id >= kMaxRealms) {
+        id = freeRealmNumber();
+        if (!id)
+            return 0;
+        realms_[id] = RealmSlot{};
+    } else {
+        realms_.emplace_back();
+    }
+    realms_[id].state = std::make_unique<RealmState>();
+    const std::uint32_t from = realmBits >> JSFunction::kRealmShift;
+    const bool watch = globalWatch != nullptr;
+    enterRealm(id);
+    RealmBack back{*this, from};
+    if (watch)
+        globalWatch.reset(new std::uint8_t[kWatchable]());
+    installBuiltins();
+    global->h.flags |= cellflags::kIsProto;
+    return id;
+}
+
+bool VM::enterRealm(std::uint32_t id)
+{
+    RealmSlot& to = realms_[id];
+    if (to.gone) {
+        throwError(ErrorCode::TypeError, "The realm of the function is gone");
+        return false;
+    }
+    RealmSlot& mine = realms_[realmBits >> JSFunction::kRealmShift];
+    RealmState& here = *this;
+    if (!mine.state)
+        mine.state = std::make_unique<RealmState>();
+    *mine.state = std::move(here);
+    mine.global = mine.state->global;
+    here = std::move(*to.state);
+    to.global = nullptr;
+    ++to.entered;
+    realmBits = id << JSFunction::kRealmShift;
+    return true;
+}
+
+void VM::leaveRealm(std::uint32_t id) noexcept
+{
+    const std::uint32_t left = realmBits >> JSFunction::kRealmShift;
+    RealmSlot& mine = realms_[left];
+    RealmSlot& to = realms_[id];
+    RealmState& here = *this;
+    *mine.state = std::move(here);
+    mine.global = mine.state->global;
+    here = std::move(*to.state);
+    to.global = nullptr;
+    --mine.entered;
+    realmBits = id << JSFunction::kRealmShift;
+    if (mine.gone && mine.entered == 0)
+        releaseRealm(left);
+}
+
+void VM::releaseRealm(std::uint32_t id)
+{
+    if (id == 0 || id >= realms_.size() || !realms_[id].state)
+        return;
+    RealmSlot& slot = realms_[id];
+    slot.gone = true;
+    if (id == realmBits >> JSFunction::kRealmShift || slot.entered)
+        return;  // (when the last call into it returns: `leaveRealm`)
+    releaseRealmRoots(*slot.state);
+    slot.state.reset();
+    slot.global = nullptr;
+}
+
+JSValue VM::callAcross(JSFunction* f, JSValue thisValue, const JSValue* args, std::uint32_t argc, int how, JSValue target)
+{
+    const std::uint32_t from = realmBits >> JSFunction::kRealmShift;
+    if (!enterRealm(f->flags >> JSFunction::kRealmShift))
+        return JSValue::exception();
+    RealmBack back{*this, from};
+    evalCode = nullptr;  // (never a direct `eval`: that is this realm's own `eval`)
+    return how == 2 ? construct(toJSValue(f), args, argc, target) : callInternal(toJSValue(f), thisValue, args, argc, how == 1, target);
+}
+
+bool VM::arrayConstructorElsewhere(JSValue c) const noexcept
+{
+    if (realms_.empty() || !isFunction(c))
+        return false;
+    const std::uint32_t id = static_cast<JSFunction*>(asObject(c))->flags >> JSFunction::kRealmShift;
+    return id != realmBits >> JSFunction::kRealmShift && realms_[id].state && realms_[id].state->arrayConstructor.bits == c.bits;
+}
+
+bool VM::intrinsicElsewhere(const JSObject* o, JSObject* Intrinsics::* which) const noexcept
+{
+    for (const RealmSlot& slot : realms_)
+        if (slot.global && slot.state && slot.state->protos.*which == o)
+            return true;
+    return false;
+}
+
+JSObject* VM::protoInRealmOf(JSValue target, JSObject* own) noexcept
+{
+    if (realms_.empty())
+        return own;
+    // (As `functionRealm`: a bound function's and a proxy's realm is that of what they stand for.)
+    while (isObject(target)) {
+        JSObject* o = asObject(target);
+        if (ProxyState* ps = proxyOf(o))
+            target = ps->target;
+        else if (Rare* r = o->rare(); r && isFunction(r->boundTarget))
+            target = r->boundTarget;
+        else
+            break;
+    }
+    if (!isFunction(target))
+        return own;
+    const std::uint32_t id = static_cast<JSFunction*>(asObject(target))->flags >> JSFunction::kRealmShift;
+    if (id == realmBits >> JSFunction::kRealmShift || !realms_[id].state)
+        return own;
+    const RealmState& other = *realms_[id].state;
+    const auto at = [own](JSObject* const* mine, JSObject* const* theirs, std::size_t n) -> JSObject* {
+        for (std::size_t i = 0; i < n; ++i)
+            if (mine[i] == own)
+                return theirs[i];
+        return nullptr;
+    };
+    JSObject* found = at(reinterpret_cast<JSObject* const*>(&protos), reinterpret_cast<JSObject* const*>(&other.protos),
+                         sizeof(Intrinsics) / sizeof(JSObject*));
+    if (!found)
+        found = at(errorProtos, other.errorProtos, std::size(errorProtos));
+    if (!found)
+        found = at(ctorProtos.data(), other.ctorProtos.data(), std::min(ctorProtos.size(), other.ctorProtos.size()));
+    return found ? found : own;
 }
 
 void VM::megaClear() noexcept

@@ -192,6 +192,8 @@ JSValue arraySpeciesCreate(VM& vm, JSValue original, double length)
     Handle ctor = Handle::adopt(getProperty(vm, original, vm.atoms.constructor));
     if (ctor.get().isException())
         return ctor.get();
+    if (vm.arrayConstructorElsewhere(ctor.get()))
+        return arrayCreate(vm, length);  // (the Array of another realm: an array of this one)
     if (isObject(ctor.get())) {
         ctor = Handle::adopt(getProperty(vm, ctor.get(), vm.atoms.symSpecies));
         if (ctor.get().isException())

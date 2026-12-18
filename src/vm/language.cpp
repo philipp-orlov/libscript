@@ -223,6 +223,10 @@ Value runProgram(ContextImpl& ctx, CompiledUnit& unit, const std::vector<Value>&
         throw Error(ErrorCode::InvalidOperation, "the program's context has ended");
     ContextImpl::ActiveEngine active(ctx, EngineKind::Vm);
     host::syncHostClasses(ctx);
+    if (!(program.code->flags & CodeBlock::kRealmKnown))
+        program.code->flags |= CodeBlock::kRealmKnown | vm.realmBits;
+    else if ((program.code->flags ^ vm.realmBits) & JSFunction::kRealmMask)
+        throw Error(ErrorCode::InvalidOperation, "the program has run in another realm: compile it for each realm it runs in");
     JSFunction* main = vm.newFunction(vm.protos.function, program.code, nullptr, 0);
     Handle keep = Handle::adopt(toJSValue(main));
     JSValue result = vm.call(keep.get(), toJSValue(vm.global), nullptr, 0);

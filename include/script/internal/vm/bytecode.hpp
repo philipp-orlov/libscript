@@ -302,6 +302,9 @@ struct CodeHead
         kBuiltin = 262144,
         /// A sloppy function with simple parameters that has an arguments object: the object's `callee` is the function.
         kArgsCallee = 524288,
+        /// A program that has run (`runProgram`): the bits of `JSFunction::kRealmMask` have the realm it ran in, which
+        /// its caches and its compiled code have learned. It runs in no other realm.
+        kRealmKnown = 1048576,
     };
 
     std::uint32_t refs = 1;

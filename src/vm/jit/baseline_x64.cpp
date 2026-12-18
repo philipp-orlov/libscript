@@ -1364,6 +1364,8 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
     if (!isFunction(callee))
         return {0, 0};
     auto* f = static_cast<JSFunction*>(asObject(callee));
+    if (otherRealm(vm, f)) [[unlikely]]
+        return {0, 0};  // the interpreter's call changes the realm
     if (isNew && !vm.prototypeAt2(f))
         return {0, 0};
     if (isNew && ((f->flags & JSFunction::kNative) ? !(f->flags & JSFunction::kConstructor) : !f->code->constructor))
@@ -1601,6 +1603,8 @@ extern "C" SCRIPT_JIT_ABI bool scriptVmJitAppendInPlace(JSValue* slot, std::uint
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNative(VM* vm, JSFunction* f, JSValue* thisAndArgs, std::uint32_t argc)
 {
     try {
+        if (otherRealm(*vm, f)) [[unlikely]]
+            return handOver(*vm, vm->callInternal(toJSValue(f), thisAndArgs[0], thisAndArgs + 1, argc, false).bits);
         Rare* r = f->rare();
         const JSValue saved = vm->newTarget;
         vm->newTarget = JSValue::undefined();
@@ -1619,6 +1623,10 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNative(VM* vm, JSFunction* f,
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNewTyped(VM* vm, JSFunction* f, std::uint32_t length)
 {
     try {
+        if (otherRealm(*vm, f)) [[unlikely]] {
+            const JSValue n = JSValue::int32(std::int32_t(length));
+            return handOver(*vm, vm->construct(toJSValue(f), &n, 1).bits);
+        }
         const std::size_t kind = std::size_t(reinterpret_cast<std::intptr_t>(f->rare()->nativeData) - 1);
         JSTypedArray* t = vm->newTypedArray(vm->protos.typedArrays[kind], ElemKind(kind), length);
         return handOver(*vm, (t ? toJSValue(t) : JSValue::exception()).bits);
@@ -2557,7 +2565,7 @@ private:
             a_.mov(mem(RAX, kObjSlots), RCX);
             a_.mov(mem(RAX, std::int32_t(offsetof(JSFunction, code))), 0);
             static_assert(offsetof(JSFunction, nUpvals) == offsetof(JSFunction, flags) + 4, "flags and the count in one store");
-            a_.movImm(RCX, std::uint64_t(JSFunction::kLazyProps | JSFunction::kNative | (1u << JSFunction::kPairShift)) |
+            a_.movImm(RCX, std::uint64_t(JSFunction::kLazyProps | JSFunction::kNative | (1u << JSFunction::kPairShift) | vm_.realmBits) |
                                (std::uint64_t(1) << 32));
             a_.mov(mem(RAX, std::int32_t(offsetof(JSFunction, flags))), RCX);
             a_.mov(RCX, R(in.a));
@@ -4444,6 +4452,18 @@ private:
         go(i, target);
         a_.bind(skip);
     }
+    /// The flags at `m` those of a function of the program (not a native one) of the realm this code is of: equal when so.
+    /// In the first realm that is one test, of the native bit and the realm's bits together; `scratch` is written in another.
+    void testScriptHere(const Mem& m, Reg scratch)
+    {
+        if (!vm_.realmBits) {
+            a_.testI32(m, JSFunction::kNative | JSFunction::kRealmMask);
+            return;
+        }
+        a_.mov32(scratch, m);
+        a_.aluI32(4, scratch, std::int32_t(JSFunction::kNative | JSFunction::kRealmMask));
+        a_.aluI32(7, scratch, std::int32_t(vm_.realmBits));
+    }
     /// The callee in register `base` (in rax) a bound function whose target is a script function and which has `k` bound
     /// arguments: the target, the bound `this` and the bound arguments put in the window (the call's `argc` arguments moved
     /// up by `k`), as `unwrapBound` does. Anything else goes to `bad` with the window as it was. Clobbers every
@@ -4474,7 +4494,7 @@ private:
         needObject(RDX, bad);
         a_.cmpI8(mem(RDX, kHdrCls), std::uint8_t(ObjClass::Function));
         a_.jcc(CNE, bad);
-        a_.testI32(mem(RDX, kFnFlags), JSFunction::kNative);
+        testScriptHere(mem(RDX, kFnFlags), RDI);
         a_.jcc(CNE, bad);
         if (k && base + 2 + argc + k > code_->nregs) {
             // Past the frame's registers: only where the stack is filled (`VM::fillStack`), as for the callee's frame.
@@ -6116,7 +6136,7 @@ void Baseline::emit(std::uint32_t i)
         childOrCopy();
         a_.mov(mem(RAX, kFnCode), RCX);
         a_.inc32(mem(RCX, kCbRefs));
-        a_.movImm(RCX, (JSFunction::kLazyProps | (child->constructor ? JSFunction::kConstructor : 0u)) | (std::uint64_t(n) << 32));
+        a_.movImm(RCX, (JSFunction::kLazyProps | (child->constructor ? JSFunction::kConstructor : 0u) | vm_.realmBits) | (std::uint64_t(n) << 32));
         static_assert(offsetof(JSFunction, nUpvals) == offsetof(JSFunction, flags) + 4, "written together");
         a_.mov(mem(RAX, kFnFlags), RCX);
         bool outer = false;
@@ -7764,7 +7784,7 @@ void Baseline::accessorCall(std::uint32_t i, const Ins& in, const PolyCache& pc,
     needObject(RAX, bad);
     a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
     a_.jcc(CNE, bad);
-    a_.testI32(mem(RAX, kFnFlags), JSFunction::kNative);
+    testScriptHere(mem(RAX, kFnFlags), RCX);
     a_.jcc(CNE, bad);
     a_.mov(RCX, mem(RAX, kFnCode));
     a_.mov(RDX, mem(RCX, kCbTier1));
@@ -8664,7 +8684,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             needObject(RAX, miss);
             a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
             a_.jcc(CNE, miss);
-            a_.testI32(mem(RAX, kFnFlags), JSFunction::kNative);
+            testScriptHere(mem(RAX, kFnFlags), RCX);
             a_.jcc(CNE, isNative);
             a_.mov(RCX, mem(RAX, kFnCode));
             // Optimized code at a site that has called more than one function already: what it calls next changes nothing
@@ -8922,7 +8942,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         needObject(RAX, helper);
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
         a_.jcc(CNE, helper);
-        a_.testI32(mem(RAX, kFnFlags), JSFunction::kNative);
+        testScriptHere(mem(RAX, kFnFlags), RSI);
         a_.jcc(CNE, helper);
         // `prototype` in slot 2 (an ordinary function, or a class whatever its statics), by the shape's flag.
         a_.mov32(RSI, mem(RAX, 0));

@@ -943,3 +943,176 @@ TEST(aUint8ArrayWhoseBytesTheHostWrites)
              std::string("99999,true,4,3,true"));
     CHECK_EQ(ctx.newUint8ArrayUncleared(0).bytes().size, std::size_t(0));
 }
+
+// ----------------------------------------------------------------- realms ---
+
+namespace {
+
+/// `createRealm()` (the global object of a new realm) and `loadString(source)` (runs it in the realm of the function).
+void installRealmShell(script::Context& ctx)
+{
+    ctx.global().set("loadString", ctx.function("loadString", [](js::CallInfo& ci) -> js::Value {
+        return ci.context().eval(ci.arg(0).toString(), "<loadString>");
+    }, 1));
+    ctx.global().set("createRealm", ctx.function("createRealm", [](js::CallInfo& ci) -> js::Value {
+        script::Context& c = ci.context();
+        const script::Context::Realm realm = c.createRealm();
+        if (!realm)
+            ci.fail(script::ErrorCode::RangeError, "no room for one more realm");
+        script::Context::RealmScope scope(c, realm);
+        installRealmShell(c);
+        return c.global();
+    }, 0));
+}
+
+}  // namespace
+
+TEST(aRealmHasAGlobalObjectAndBuiltInObjectsOfItsOwn)
+{
+    js::Context::Options options;
+    options.runtimeCode = true;  // (`new Function` below)
+    js::Context ctx(options);
+    ctx.eval("var x = 1; function here() { return [globalThis.x]; }");
+    const script::Context::Realm realm = ctx.createRealm();
+    CHECK(realm != 0);
+    CHECK_EQ(ctx.realm(), script::Context::Realm(0));
+    js::Value first = ctx.global();
+    js::Value there;
+    {
+        script::Context::RealmScope scope(ctx, realm);
+        CHECK_EQ(ctx.realm(), realm);
+        CHECK_EQ(ctx.eval("typeof x + ',' + typeof here").toString(), std::string("undefined,undefined"));
+        ctx.eval("var x = 2; function there() { return [globalThis.x]; }");
+        ctx.global().set("first", first);
+        // An object of the first realm is an ordinary object here, with the prototype it was made with.
+        CHECK_EQ(ctx.eval("var a = first.here(); [a[0], a instanceof Array, a instanceof first.Array, Array.isArray(a), "
+                          "first.Array === Array, first.Object.prototype === Object.prototype].join()")
+                     .toString(),
+                 std::string("1,false,true,true,false,false"));
+        there = ctx.global();
+        // A function the host makes here is this realm's: it runs here, whoever calls it.
+        ctx.global().set("where", ctx.function("where", [](js::CallInfo& ci) -> js::Value {
+            return js::Value(double(ci.context().realm()));
+        }, 0));
+    }
+    CHECK_EQ(ctx.realm(), script::Context::Realm(0));
+    ctx.global().set("there", there);
+    CHECK_EQ(ctx.eval("[x, there.x, there.there()[0], there.there() instanceof there.Array, there.where(), "
+                      "new there.Array(3) instanceof there.Array, Reflect.construct(Array, [], there.Object) instanceof Array, "
+                      "(function () { var nt = new there.Function(); nt.prototype = null; "
+                      "return Object.getPrototypeOf(Reflect.construct(Date, [], nt)) === there.Date.prototype; })()].join()")
+                 .toString(),
+             "1,2,2,true," + std::to_string(realm) + ",true,false,true");
+    // A value of a global variable that the other realm's code has read many times, written from here.
+    CHECK_EQ(ctx.eval("there.loop = new there.Function('var s = 0; for (var i = 0; i < 100000; i++) s += x; return s'); "
+                      "var before = there.loop(); there.x = 3; [before, there.loop()].join()")
+                 .toString(),
+             std::string("200000,300000"));
+}
+
+TEST(aFunctionRunsInItsRealmFromEveryKindOfCall)
+{
+    // Calls between two realms from loops that turn hot, through every way a call is made: what each function makes has
+    // the prototypes of the function's own realm. With the compiler and without.
+    for (const bool jit : {true, false}) {
+        js::Context::Options options;
+        if (!jit)
+            options.jit.mode = script::JitOptions::Mode::Off;
+        js::Context ctx(options);
+        installRealmShell(ctx);
+        ctx.eval(R"JS(
+var g = createRealm();
+g.loadString("function mkArr(){ return [1]; } function mkObj(){ return {a:1}; } var holder = { m(){ return []; } }; var K = class { f(){ return new Map(); } };");
+// 1: global constant holding other-realm function, hot
+var mk = g.mkArr, bad = 0;
+function hot1(){ var a = mk(); if (Object.getPrototypeOf(a) !== g.Array.prototype) bad++; }
+for (var i = 0; i < 200000; i++) hot1();
+// 2: method on other-realm object
+var h = g.holder; function hot2(){ var a = h.m(); if (Object.getPrototypeOf(a) !== g.Array.prototype) bad++; }
+for (var i = 0; i < 200000; i++) hot2();
+// 3: closure constant
+var hot3 = (function(f){ return function(){ var o = f(); if (Object.getPrototypeOf(o) !== g.Object.prototype) bad++; }; })(g.mkObj);
+for (var i = 0; i < 200000; i++) hot3();
+// 4: callbacks across realms through builtins
+var arr = [1,2,3,4]; var cb = g.loadString("(function(x){ return [x]; })");
+for (var i = 0; i < 50000; i++) { var r = arr.map(cb); if (Object.getPrototypeOf(r) !== Array.prototype || Object.getPrototypeOf(r[0]) !== g.Array.prototype) bad++; }
+// 5: other realm's map with our callback
+var garr = g.mkArr(); for (var i = 0; i < 50000; i++) { var r = garr.map(function(x){ return {}; }); if (Object.getPrototypeOf(r) !== g.Array.prototype || Object.getPrototypeOf(r[0]) !== Object.prototype) bad++; }
+// 6: new of other-realm class, bound functions, getters
+var K = g.K; for (var i = 0; i < 100000; i++) { var k = new K(); if (!(k instanceof g.K) || Object.getPrototypeOf(k.f()) !== g.Map.prototype) bad++; }
+var bnd = g.mkArr.bind(null); for (var i = 0; i < 100000; i++) if (Object.getPrototypeOf(bnd()) !== g.Array.prototype) bad++;
+var og = g.loadString("({ get v(){ return []; }, set v(x){ this.w = [x]; } })");
+for (var i = 0; i < 100000; i++) { if (Object.getPrototypeOf(og.v) !== g.Array.prototype) bad++; og.v = i; if (Object.getPrototypeOf(og.w) !== g.Array.prototype) bad++; }
+// 7: typed arrays, Array ctor, Function.prototype.call/apply
+var U = g.Uint8Array, GA = g.Array; for (var i = 0; i < 100000; i++) { if (Object.getPrototypeOf(new U(4)) !== g.Uint8Array.prototype) bad++; if (Object.getPrototypeOf(new GA(3)) !== g.Array.prototype) bad++; if (Object.getPrototypeOf(mk.call(null)) !== g.Array.prototype) bad++; if (Object.getPrototypeOf(mk.apply(null, [])) !== g.Array.prototype) bad++; }
+// 8: globals of the other realm written from here are seen by its hot code
+g.loadString("var cfg = 1; function rd(){ return cfg; }"); var rd = g.rd, sum = 0;
+for (var i = 0; i < 200000; i++) { if (i == 150000) g.cfg = 2; sum += rd(); }
+// 9: async and generators across realms
+var ag = g.loadString("(async function(){ await null; return [globalThis]; })");
+var res; ag().then(v => { res = v; });
+// 10: exceptions unwinding through realms keep the right realm
+var thrower = g.loadString("(function(f){ try { f(); } catch (e) { return [e]; } })");
+for (var i = 0; i < 50000; i++) { var r = thrower(function(){ throw 1; }); if (Object.getPrototypeOf(r) !== g.Array.prototype || Object.getPrototypeOf([]) !== Array.prototype) bad++; }
+try { g.loadString("(function(){ null.x; })")(); } catch (e) { if (!(e instanceof g.TypeError)) bad++; }
+if (Object.getPrototypeOf([]) !== Array.prototype || Object.getPrototypeOf({}) !== Object.prototype) bad++;
+Promise.resolve().then(()=>0).then(()=>0).then(() => { if (!res || Object.getPrototypeOf(res) !== g.Array.prototype || res[0] !== g) bad++; globalThis.out = bad + ',' + sum; });
+)JS");
+        ctx.runJobs();
+        CHECK_EQ(ctx.global().get("out").toString(), std::string("0,250000"));
+    }
+}
+
+TEST(aRealmLetGoOfLeavesItsNumberToANewOne)
+{
+    js::Context ctx;
+    installRealmShell(ctx);
+    const script::Context::Realm realm = ctx.createRealm();
+    js::Value kept;
+    {
+        script::Context::RealmScope scope(ctx, realm);
+        kept = ctx.eval("(function () { return 7; })");
+    }
+    CHECK_EQ(kept.call({}).toDouble(), 7.0);
+    ctx.releaseRealm(realm);
+    CHECK_THROWS(kept.call({}), script::ErrorCode::TypeError);
+    CHECK_THROWS(script::Context::RealmScope(ctx, realm), script::ErrorCode::TypeError);
+    // A realm that lets go of itself goes when its code has returned.
+    CHECK_EQ(ctx.eval("var g = createRealm(); g.loadString('var n = 5; function f() { return n; }'); g.f()").toDouble(), 5.0);
+    // More realms over time than there are numbers: each is let go of, and `kept` goes, so the numbers come back.
+    kept = js::Value();
+    const script::Context::Stats before = ctx.stats();
+    for (int i = 0; i < 600; ++i) {
+        const script::Context::Realm r = ctx.createRealm();
+        CHECK(r != 0);
+        {
+            script::Context::RealmScope scope(ctx, r);
+            CHECK_EQ(ctx.eval("var o = { f() { return [1, 2, 3].map(x => x * 2).join(); } }; o.f()").toString(), std::string("2,4,6"));
+        }
+        ctx.releaseRealm(r);
+        if (i % 50 == 49)
+            ctx.collectGarbage();
+    }
+    ctx.collectGarbage();
+    const script::Context::Stats after = ctx.stats();
+    CHECK(after.heapBytes < before.heapBytes + (std::uint64_t(4) << 20));
+    // All at once there is room for 255 more than the first.
+    js::Context many;
+    int made = 0;
+    while (many.createRealm())
+        ++made;
+    CHECK_EQ(made, 255);
+}
+
+TEST(aProgramRunsInOneRealm)
+{
+    js::Context ctx;
+    script::Assembly program = ctx.compile("var ran = (typeof ran === 'number' ? ran : 0) + 1; ran");
+    CHECK_EQ(ctx.run(program).toDouble(), 1.0);
+    CHECK_EQ(ctx.run(program).toDouble(), 2.0);
+    const script::Context::Realm realm = ctx.createRealm();
+    script::Context::RealmScope scope(ctx, realm);
+    CHECK_THROWS(ctx.run(program), script::ErrorCode::InvalidOperation);
+    script::Assembly again = ctx.compile("var ran = (typeof ran === 'number' ? ran : 0) + 1; ran");
+    CHECK_EQ(ctx.run(again).toDouble(), 1.0);
+}

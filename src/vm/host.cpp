@@ -912,9 +912,9 @@ void syncHostClasses(ContextImpl& ctx)
             detail::incRef(reinterpret_cast<CellPtr>(target));
             vm.global->putOwn(vm, name, toJSValue(target), attr::kWritable | attr::kConfigurable);
             detail::decRef(name);
-            it = vm.hostBindings.emplace(&info, std::make_pair(target, proto)).first;
+            it = vm.hostBindings.emplace(&info, RealmState::HostBinding{target, proto, 0}).first;
         }
-        std::size_t& done = info.installed[std::size_t(EngineKind::Vm) - 1];
+        std::size_t& done = it->second.installed;
         for (; done < info.members.size(); ++done)
             installMember(vm, it->second.first, it->second.second, info.members[done]);
     }
@@ -926,6 +926,41 @@ Value global(ContextImpl& ctx)
     Locked lock(ctx);
     syncHostClasses(ctx);
     return toValue(vm, toJSValue(vm.global));
+}
+
+std::uint32_t createRealm(ContextImpl& ctx)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    return vm.createRealm();
+}
+
+void releaseRealm(ContextImpl& ctx, std::uint32_t realm)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    vm.releaseRealm(realm);
+}
+
+std::uint32_t currentRealm(ContextImpl& ctx)
+{
+    return ctx.vm().realmBits >> JSFunction::kRealmShift;
+}
+
+void enterRealm(ContextImpl& ctx, std::uint32_t realm)
+{
+    VM& vm = ctx.vm();
+    if (realm >= std::max<std::size_t>(vm.realms_.size(), 1) || (realm && !vm.realms_[realm].state))
+        throw Error(ErrorCode::TypeError, "no such realm");
+    if (!vm.enterRealm(realm)) {
+        vm.clearException();
+        throw Error(ErrorCode::TypeError, "the realm is gone");
+    }
+}
+
+void leaveRealm(ContextImpl& ctx, std::uint32_t realm) noexcept
+{
+    ctx.vm().leaveRealm(realm);
 }
 
 Value makeSymbol(ContextImpl& ctx, std::string_view description)

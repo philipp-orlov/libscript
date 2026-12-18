@@ -1283,7 +1283,7 @@ bool Baseline::emitTyped(std::uint32_t i)
         if (!isFunction(callee))
             return false;
         auto* fn = static_cast<JSFunction*>(asObject(callee));
-        if (!(fn->flags & JSFunction::kNative) || !fn->rare() || fn->rare()->native != mathUnaryNative())
+        if (!(fn->flags & JSFunction::kNative) || otherRealm(vm_, fn) || !fn->rare() || fn->rare()->native != mathUnaryNative())
             return false;
         void* const target = fn->rare()->nativeData;
         holdValue(callee);

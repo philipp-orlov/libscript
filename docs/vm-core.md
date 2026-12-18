@@ -676,6 +676,33 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
   `this`, so the program sees such an object once only.
 - Not done: a dispatch on the code point for Unicode alternations whose branches all begin with the same lead surrogate.
 
+## Realms
+
+A context starts with one realm and can have 255 more (`Context::createRealm`). Each realm has a global object and
+built-in objects of its own. All realms share the heap, the shapes, the stack and the job queue, so an object of one
+realm is an ordinary object in every other.
+
+- The VM holds the state of the realm that runs: `RealmState`, a base of `VM`. This is the global object, the
+  built-in prototypes, and what the VM has learned about them. Code reads this state from the VM, so a context with
+  one realm runs the same instructions as it did before there were realms.
+- The state of each other realm waits in `VM::realms_`. `VM::enterRealm` changes the two over.
+- A function has the number of its realm in the top 8 bits of `JSFunction::flags`, next to the native bit. Compiled
+  code of the first realm tests both with one instruction. A function of another realm goes through
+  `VM::callAcross`: it enters the realm, makes the call and comes back. A generator goes on in its realm likewise.
+- Code blocks, inline caches and compiled code belong to one realm. The optimizing tiers take no function of another
+  realm for a callee, and the call profile records none. A program (`Assembly`) runs in one realm only.
+- `globalEpoch` is one counter for all realms: a change of a watched object of any realm moves it.
+- A write to the global object of a realm that does not run goes through the runtime (`VM::protoWritten`), which
+  keeps that realm's record of its slots (`globalWatch`).
+- A new target of another realm with no `prototype` gives the object the prototype of its own realm
+  (`VM::protoInRealmOf`: the built-in prototypes have the same place in every realm).
+- `Context::releaseRealm` lets go of the state once nothing runs in the realm. A call of a function of that realm
+  then throws a TypeError. The number is used again when no function of the realm is left (`VM::freeRealmNumber`).
+
+What it costs, on arm64: a realm takes about 0.5 MB and 0.13 ms to make (a context takes about 4.4 MB). A call into
+another realm takes about 140 ns. A context with one realm pays nothing: `bench/micro` gives a geometric mean of
+1.00 against the build before realms, and an empty context takes the same memory.
+
 ## Rules the code keeps
 
 - Counts, not a tracing collector. A cell of the new family has a 16-byte header with the count at offset 8; byte 7 has
@@ -731,16 +758,18 @@ drives; a generator's `return(v)` throws a marker that `finally` blocks see and 
 
 ## test262
 
-`tools/run_test262.py`: 48,720 of 48,974 pass on arm64 (test262 at `e4a5a93b`, the default folders `test/built-ins`,
-`test/language` and `test/annexB`). All 254 that fail need a second realm (`$262.createRealm`, `ShadowRealm`): a context
-has one realm.
+`tools/run_test262.py`: 48,907 of 48,974 pass on arm64 (test262 at `e4a5a93b`, the default folders `test/built-ins`,
+`test/language` and `test/annexB`). Of the 67 that fail, 64 need `ShadowRealm`. The other 3 are about realms: the
+realm of the error of a derived constructor that returns no object (2), and `RegExp.prototype.compile` on a RegExp of
+another realm (an object does not record its realm).
 
-`test/intl402`: 3,391 of 3,421 pass with ICU 74. Of the 30 that fail, 11 need a second realm, 8 need the data of
+`test/intl402`: 3,394 of 3,421 pass with ICU 74. Of the 27 that fail, 10 need the `Intl` prototype of a second realm
+(a new target of another realm with no `prototype`), 8 need the data of
 the Chinese calendar that `Temporal` reads, and 6 need locale data that ICU 74 has not (the `gara` digits, the time
 zone alias `est`, the default numbering system of `ar`, the compact form of `en-IN`, the eras of `islamic-civil`).
 The canonical form of a language tag follows UTS 35 Annex C with the alias data of ICU.
 
-`test/staging`: 1,389 of 1,487 pass. Of the 98 that fail, 78 need a second realm, 12 are the `caller` and
+`test/staging`: 1,466 of 1,487 pass. Of the 21 that fail, 12 are the `caller` and
 `arguments` properties of a function (tests of SpiderMonkey, which has them; two of them want `null` where the main
 folders accept `undefined`), and the others are tests of
 SpiderMonkey for behavior that the language does not ask for or that a test of the main folders contradicts, and the
@@ -872,4 +901,4 @@ What this means for the design:
   `var` of the same name).
 - Direct `eval` `var`s do not reach a name that was resolved to an outer function's variable (see above); `eval` code does not
   check its `var`s against the lexical bindings between it and the variable scope.
-- `$262.createRealm` and `$262.agent` do not exist: the vm core has one realm per context.
+- `ShadowRealm` does not exist. (`$262.createRealm` makes a realm in the same context: see Realms.)

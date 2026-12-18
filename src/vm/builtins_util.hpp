@@ -116,6 +116,8 @@ inline JSFunction* constructor(VM& vm, const char* name, FastNative fn, std::uin
     f->flags |= JSFunction::kConstructor;
     retain(toJSValue(proto));
     f->putOwn(vm, vm.atoms.prototype, toJSValue(proto), 0);
+    retain(toJSValue(proto));
+    vm.ctorProtos.push_back(proto);
     retain(toJSValue(f));
     proto->putOwn(vm, vm.atoms.constructor, toJSValue(f), attr::kWritable | attr::kConfigurable);
     vm.global->putOwn(vm, key, toJSValue(f), attr::kWritable | attr::kConfigurable);
@@ -271,6 +273,8 @@ inline JSValue lateThis(VM& vm, JSFunction* callee)
         proto = Handle::adopt(getProperty(vm, toJSValue(callee), vm.atoms.prototype));
         if (proto.get().isException())
             return JSValue::exception();
+        if (isObject(proto.get()))
+            return toJSValue(vm.newObject(vm.protoInRealmOf(vm.newTarget, asObject(proto.get()))));
     }
     return toJSValue(vm.newObject(isObject(proto.get()) ? asObject(proto.get()) : vm.protos.object));
 }

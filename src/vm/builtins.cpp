@@ -4253,7 +4253,8 @@ int jsonDirect(JsonWriter& j, JSValue v)
             return -1;
     } else {
         keys = jsonKeysOf(vm, o->h.shape);
-        if (!keys || !keys->clean || o->cls() != ObjClass::Plain || !j.protosClean() || o->rare())
+        if (!keys || !keys->clean || o->cls() != ObjClass::Plain || !j.protosClean() || o->rare() ||
+            (!vm.realms_.empty() && o->proto(vm) != vm.protos.object))
             return -1;
     }
     // (The long way throws for a cycle and for too many levels.)

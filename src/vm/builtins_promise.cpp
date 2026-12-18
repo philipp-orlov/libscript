@@ -344,7 +344,7 @@ NATIVE(sharedResolverFn)
     JSFunction* f = vm.nativeCallee;
     const JSValue promise = JSValue::cell(reinterpret_cast<CellPtr>(f->upvals()[0]));
     PromiseData* d = dataOf(promise);
-    const std::uint32_t pair = f->flags >> JSFunction::kPairShift;
+    const std::uint32_t pair = (f->flags >> JSFunction::kPairShift) & JSFunction::kPairMask;
     if (pair <= d->pairsUsed)
         return JSValue::undefined();
     d->pairsUsed = pair;
@@ -361,7 +361,7 @@ JSFunction* resolverCell(VM& vm, int which, JSValue promise, std::uint32_t pair,
     f->h.shape = shape;
     f->slots = nullptr;
     f->code = nullptr;
-    f->flags = JSFunction::kLazyProps | JSFunction::kNative | (pair << JSFunction::kPairShift);
+    f->flags = JSFunction::kLazyProps | JSFunction::kNative | (pair << JSFunction::kPairShift) | vm.realmBits;
     f->nUpvals = 0;
     vm.makeOldIfYoung(f);
     f->slots = reinterpret_cast<JSValue*>(static_cast<SlotsHeader*>(vm.resolverShared[which]) + 1);

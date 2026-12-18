@@ -118,7 +118,7 @@ bool compatible(bool extensible, const PropDesc& d, bool hasCurrent, const PropD
     return true;
 }
 
-bool isImmutablePrototype(VM& vm, JSObject* o) { return o == vm.protos.object; }
+bool isImmutablePrototype(VM& vm, JSObject* o) { return vm.isIntrinsic(o, &Intrinsics::object); }
 
 // ------------------------------------------------------------------ proxies ---
 
@@ -627,7 +627,7 @@ int objGetPrototypeOf(VM& vm, JSObject* o, Handle* out)
     if (proxyOf(o))
         return proxyGetPrototypeOf(vm, o, out);
     JSObject* p = o->proto(vm);
-    if (p && p == vm.protos.arguments)
+    if (p && o->cls() == ObjClass::Arguments && vm.isIntrinsic(p, &Intrinsics::arguments))
         p = p->proto(vm);  // (the engine's own, between an arguments object and `Object.prototype`)
     *out = p ? Handle::retained(toJSValue(p)) : Handle::adopt(JSValue::null());
     return 1;

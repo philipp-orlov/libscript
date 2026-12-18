@@ -179,7 +179,7 @@ bool Baseline::inlineCall(std::uint32_t i, bool decideOnly)
     JSValue known = constantBefore(i, base);
     if (isFunction(known)) {
         auto* f = static_cast<JSFunction*>(asObject(known));
-        if (f->flags & JSFunction::kNative)
+        if ((f->flags & JSFunction::kNative) || otherRealm(vm_, f))
             return false;
         C = f->code;
     } else {
@@ -239,7 +239,7 @@ bool Baseline::inlineGetter(std::uint32_t i)
     if (!isFunction(gs->getter))
         return false;
     auto* f = static_cast<JSFunction*>(asObject(gs->getter));
-    if ((f->flags & JSFunction::kNative) || !inlinable(f->code))
+    if ((f->flags & JSFunction::kNative) || otherRealm(vm_, f) || !inlinable(f->code))
         return false;
     IVal callee;
     callee.kind = IVal::Const;
@@ -636,7 +636,7 @@ bool Baseline::inlineBody(InlineCtx& cx, CodeBlock* C, const IVal& callee, JSVal
             }
             if (isFunction(dk)) {
                 auto* g = static_cast<JSFunction*>(asObject(dk));
-                if (g->flags & JSFunction::kNative)
+                if ((g->flags & JSFunction::kNative) || otherRealm(vm_, g))
                     return false;
                 D = g->code;
             } else if (fv.kind == IVal::Box && j < C->callProf.size() && C->callProf[j]) {
@@ -1178,7 +1178,7 @@ void Baseline::planDirectCalls()
             continue;
         }
         auto* fn = static_cast<JSFunction*>(asObject(f));
-        if (fn->flags & JSFunction::kNative)
+        if ((fn->flags & JSFunction::kNative) || otherRealm(vm_, fn))
             continue;
         CodeBlock* C = fn->code;
         if (!C || argc > C->nparams ||
@@ -2346,7 +2346,7 @@ bool Baseline::inlineNew(std::uint32_t i, bool decideOnly)
     if (!isFunction(known))
         return false;
     auto* f = static_cast<JSFunction*>(asObject(known));
-    if ((f->flags & JSFunction::kNative) || !vm_.prototypeAt2(f))
+    if ((f->flags & JSFunction::kNative) || otherRealm(vm_, f) || !vm_.prototypeAt2(f))
         return false;
     CodeBlock* C = f->code;
     if (!C || !C->constructor || (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
@@ -2357,7 +2357,7 @@ bool Baseline::inlineNew(std::uint32_t i, bool decideOnly)
     JSFunction* fieldFn = nullptr;
     if ((C->flags & CodeBlock::kClassConstructor) && f->rare() && isFunction(f->rare()->fieldInit)) {
         fieldFn = static_cast<JSFunction*>(asObject(f->rare()->fieldInit));
-        if ((fieldFn->flags & JSFunction::kNative) || !fieldFn->code || (fieldFn->code->flags & CodeBlock::kLazy))
+        if ((fieldFn->flags & JSFunction::kNative) || otherRealm(vm_, fieldFn) || !fieldFn->code || (fieldFn->code->flags & CodeBlock::kLazy))
             return false;
     }
     const JSValue pv = *f->slotAt(2);
@@ -3078,7 +3078,7 @@ JSValue Baseline::windowMethod(std::uint32_t i, std::int32_t slot, const CodeBlo
         if (!isFunction(v))
             return JSValue::undefined();
         const auto* f = static_cast<const JSFunction*>(asObject(v));
-        if ((f->flags & JSFunction::kNative) || f->code != C)
+        if ((f->flags & JSFunction::kNative) || otherRealm(vm_, f) || f->code != C)
             return JSValue::undefined();
         if (read)
             *read = std::int64_t(d);
@@ -3480,7 +3480,8 @@ void Baseline::planLoopFacts()
                 stored.count({ic.holder->h.shape, ic.index}) || (d < code_->prof.size() && (code_->prof[d] & opt::kProfFailed)))
                 continue;
             const JSValue v = *const_cast<JSObject*>(ic.holder)->slotAt(ic.index);
-            if (!isFunction(v) || (static_cast<const JSFunction*>(asObject(v))->flags & JSFunction::kNative))
+            if (!isFunction(v) || (static_cast<const JSFunction*>(asObject(v))->flags & JSFunction::kNative) ||
+                otherRealm(vm_, static_cast<const JSFunction*>(asObject(v))))
                 continue;
             loopWins_.push_back(LoopWin{h, std::uint32_t(end), d, v});
             cells.insert(ic.validity);
@@ -4000,7 +4001,7 @@ void Baseline::planMathCalls()
         if (!isFunction(callee))
             continue;
         auto* fn = static_cast<JSFunction*>(asObject(callee));
-        if (!(fn->flags & JSFunction::kNative) || !fn->rare() || fn->rare()->native != mathUnaryNative())
+        if (!(fn->flags & JSFunction::kNative) || otherRealm(vm_, fn) || !fn->rare() || fn->rare()->native != mathUnaryNative())
             continue;
         const unsigned base = in.b;
         // GetGlobal base+1; GetProp base base+1; then only typed arithmetic up to the call.

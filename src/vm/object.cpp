@@ -509,7 +509,7 @@ JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalu
     }
     f->slots = nullptr;
     f->code = code;
-    f->flags = JSFunction::kLazyProps | (code->constructor ? JSFunction::kConstructor : 0u);
+    f->flags = JSFunction::kLazyProps | (code->constructor ? JSFunction::kConstructor : 0u) | realmBits;
     if (outside)
         *reinterpret_cast<Box***>(f + 1) = outside;
     f->nUpvals = n;
@@ -556,7 +556,7 @@ JSFunction* VM::newNativeFunction(JSObject* proto, FastNative fn, void* data, Ke
     f->h.shape = root->id;
     f->slots = nullptr;
     f->code = nullptr;
-    f->flags = JSFunction::kLazyProps | JSFunction::kNative;
+    f->flags = JSFunction::kLazyProps | JSFunction::kNative | realmBits;
     f->nUpvals = 0;
     try {
         Rare& r = f->rareOf(*this);
@@ -745,8 +745,25 @@ void VM::functionMade(CodeBlock* code, JSFunction* f) noexcept
     }
 }
 
-void VM::protoWritten(const JSObject* o) noexcept
+void VM::protoWritten(const JSObject* o, const JSValue* slot) noexcept
 {
+    if (!realms_.empty()) [[unlikely]] {
+        if (RealmSlot* other = otherGlobal(o)) {
+            // The global object of a realm that does not run: its own record of its slots, as `globalWritten` keeps it.
+            const JSValue* inl = const_cast<JSObject*>(o)->inl();
+            const std::uint32_t index =
+                slot >= inl && slot < inl + o->h.aux ? std::uint32_t(slot - inl) : std::uint32_t(slot - o->slots) + o->h.aux;
+            if (std::uint8_t* watch = other->state->globalWatch.get(); watch && index < kWatchable) {
+                std::uint8_t& w = watch[index];
+                if (w & kWatched) {
+                    w = std::uint8_t((w & ~kWatched) | kNotConstant);
+                    epochMoved();
+                } else if ((w & kWatchWrites) < kWatchWrites) {
+                    ++w;
+                }
+            }
+        }
+    }
     if (Rare* r = const_cast<JSObject*>(o)->rare(); r && r->watched)
         watchedChanged(*r);
 }
@@ -763,7 +780,7 @@ bool VM::watchGlobal(std::uint32_t index) noexcept
 
 void JSObject::toDictionary(VM& vm)
 {
-    if (this == vm.global)
+    if (vm.isGlobal(this))
         vm.epochMoved();
     Shape* s = shapeOf(vm);
     if (s->isDictionary())
@@ -1023,7 +1040,7 @@ void JSObject::putOwn(VM& vm, Key key, JSValue value, std::uint8_t attrs)
 bool JSObject::setAttrs(VM& vm, Key key, std::uint8_t attrs)
 {
     vm.makeOldIfYoung(this);
-    if (this == vm.global)
+    if (vm.isGlobal(this))
         vm.epochMoved();
     materialize(vm);
     Shape* s = shapeOf(vm);
@@ -1076,7 +1093,7 @@ void JSObject::compactDictionary(VM& vm)
 bool JSObject::deleteOwn(VM& vm, Key key)
 {
     vm.makeOldIfYoung(this);
-    if (this == vm.global)
+    if (vm.isGlobal(this))
         vm.epochMoved();
     materialize(vm);
     Shape* s = shapeOf(vm);
@@ -1127,6 +1144,15 @@ void JSObject::materialize(VM& vm)
     auto* f = static_cast<JSFunction*>(this);
     if (!(f->flags & JSFunction::kLazyProps))
         return;
+    if (otherRealm(vm, f)) [[unlikely]] {
+        // Its `prototype` inherits from an object of the function's realm, whichever realm asks first.
+        const std::uint32_t id = f->flags >> JSFunction::kRealmShift, from = vm.realmBits >> JSFunction::kRealmShift;
+        if (!vm.realms_[id].gone && vm.enterRealm(id)) {
+            VM::RealmBack back{vm, from};
+            materialize(vm);
+            return;
+        }
+    }
     f->flags &= ~JSFunction::kLazyProps;
 
     std::uint32_t length;

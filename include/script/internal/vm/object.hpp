@@ -528,7 +528,8 @@ struct JSFunction : JSObject
     {
         kLazyProps = 1,     ///< `length`, `name`, `prototype` not made yet
         kConstructor = 2,
-        kNative = 4,
+        /// (The bit under the realm's: compiled code tests both at once, `JSFunction::kNative | JSFunction::kRealmMask`.)
+        kNative = 1u << 23,
         kTypedCtor = 8,   ///< a typed array's constructor (its kind + 1 in its native data): `new` gives it no `this`
         kBound = 16,      ///< made by `bind`: `instanceof` asks what it is bound to
         /// A native that runs no script, throws no C++ exception, reads neither `VM::newTarget` nor `VM::nativeCallee` and
@@ -544,6 +545,11 @@ struct JSFunction : JSObject
     };
     /// A promise's resolve or reject function has the number of its pair in the bits from here (`PromiseData::pairsUsed`).
     static constexpr unsigned kPairShift = 8;
+    static constexpr std::uint32_t kPairMask = 0x7FFF;
+    /// The number of the function's realm is in the bits from here: the realm whose global object and built-in objects
+    /// its code sees (`VM::realmBits` has the bits of the realm that runs).
+    static constexpr unsigned kRealmShift = 24;
+    static constexpr std::uint32_t kRealmMask = 0xFFu << kRealmShift;
     CodeBlock* code;
     std::uint32_t flags;
     std::uint32_t nUpvals;
@@ -608,6 +614,12 @@ inline bool isArrayExotic(JSValue v) noexcept
 {
     return isObject(v) && (asObject(v)->cls() == ObjClass::Array || asObject(v)->cls() == ObjClass::SparseArray);
 }
+/// Whether `f` is a function of a realm other than the one that runs: a call of it goes through `VM::callAcross`.
+inline bool otherRealm(const VM& vm, const JSFunction* f) noexcept
+{
+    return ((f->flags ^ vm.realmBits) & JSFunction::kRealmMask) != 0;
+}
+
 inline bool isFunction(JSValue v) noexcept
 {
     return isObject(v) && asObject(v)->cls() == ObjClass::Function;
@@ -665,7 +677,7 @@ void ownArgumentsProps(VM& vm, JSObject* o);
 inline bool argumentsKeyIsInherited(VM& vm, const JSObject* o, Key key) noexcept
 {
     return (o->cls() == ObjClass::Arguments) && (key == vm.atoms.callee || key == vm.atoms.symIterator) &&
-           o->proto(vm) == vm.protos.arguments;
+           vm.isIntrinsic(o->proto(vm), &Intrinsics::arguments);
 }
 /// The Uint32 that ArraySetLength makes of `value`: false with a RangeError (or what the conversion threw) pending.
 bool arrayLengthOf(VM& vm, JSValue value, std::uint32_t* out);

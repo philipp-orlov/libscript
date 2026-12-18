@@ -1698,6 +1698,106 @@ void VM::collectCycles(bool minor) noexcept
     cellBudget_ = liveCells + room;
 }
 
+void VM::releaseRealmRoots(RealmState& s) noexcept
+{
+    for (JSValue& v : s.scriptCallbacks) {
+        release(v);
+        v = JSValue::undefined();
+    }
+    for (JSValue& v : s.scriptBuiltins) {
+        release(v);
+        v = JSValue::undefined();
+    }
+    release(s.intl);
+    s.intl = JSValue::undefined();
+    release(s.temporal);
+    s.temporal = JSValue::undefined();
+    for (auto& [name, key] : s.lexicalKeys) {
+        detail::decRef(name);
+        detail::decRef(key);
+    }
+    s.lexicalKeys.clear();
+    for (const RegExpSlot& s : s.regexpSlots) {
+        release(s.value);
+        release(toJSValue(s.owner));
+        detail::decRef(s.key);
+    }
+    s.regexpSlots.clear();
+    if (s.jsonProtoCell)
+        releaseValidity(s.jsonProtoCell);
+    s.jsonProtoCell = nullptr;
+    for (RegExpLiteral& l : s.regexpLiterals) {
+        if (l.pattern.bits)
+            release(l.pattern);
+        if (l.flags.bits)
+            release(l.flags);
+        if (l.shared.bits)
+            release(l.shared);
+        l = RegExpLiteral{};
+    }
+    release(s.regexpCtor);
+    release(s.regexpExec);
+    release(s.promiseCtor);
+    release(s.promiseThen);
+    for (JSValue& v : s.tableIterators) {
+        release(v);
+        v = JSValue::undefined();
+    }
+    release(s.arraySpecies);
+    s.arraySpecies = JSValue::undefined();
+    release(s.promiseSpecies);
+    release(s.promiseResolveFn);
+    release(s.promiseWithResolversFn);
+    s.promiseThen = s.promiseSpecies = s.promiseResolveFn = s.promiseWithResolversFn = JSValue::undefined();
+    release(s.typedSpecies);
+    s.typedSpecies = JSValue::undefined();
+    release(s.arrayConstructor);
+    release(s.legacyInput);
+    s.legacyInput = JSValue::undefined();
+    for (JSValue& c : s.typedCtors) {
+        release(c);
+        c = JSValue::undefined();
+    }
+    s.regexpCtor = s.regexpExec = s.promiseCtor = s.arrayConstructor = JSValue::undefined();
+    if (s.global) {
+        detail::decRef(reinterpret_cast<CellPtr>(s.global));
+        s.global = nullptr;
+    }
+    for (auto& entry : s.hostBindings) {
+        for (JSObject* o : {entry.second.first, entry.second.second})
+            if (o)
+                detail::decRef(reinterpret_cast<CellPtr>(o));
+    }
+    s.hostBindings.clear();
+    for (JSObject* p : s.ctorProtos)
+        detail::decRef(reinterpret_cast<CellPtr>(p));
+    s.ctorProtos.clear();
+    for (JSObject*& p : s.errorProtos) {
+        if (p)
+            detail::decRef(reinterpret_cast<CellPtr>(p));
+        p = nullptr;
+    }
+    for (JSObject*& p : s.protos.iteratorFamilies) {
+        if (p)
+            detail::decRef(reinterpret_cast<CellPtr>(p));
+        p = nullptr;
+    }
+    for (JSObject*& p : s.protos.typedArrays) {
+        if (p)
+            detail::decRef(reinterpret_cast<CellPtr>(p));
+        p = nullptr;
+    }
+    for (JSObject** p : {&s.protos.object, &s.protos.function, &s.protos.array, &s.protos.number, &s.protos.string, &s.protos.boolean,
+                         &s.protos.symbol, &s.protos.bigint, &s.protos.generator, &s.protos.iterator,
+                          &s.protos.nativeIterator, &s.protos.map, &s.protos.set, &s.protos.weakMap, &s.protos.weakSet, &s.protos.regexp, &s.protos.promise, &s.protos.arrayBuffer, &s.protos.asyncGenerator, &s.protos.sharedArrayBuffer, &s.protos.iteratorHelper,
+                         &s.protos.wrapForValidIterator, &s.protos.suppressedError, &s.protos.disposableStack, &s.protos.asyncDisposableStack, &s.protos.arguments, &s.protos.generatorFunction, &s.protos.asyncFunction,
+                         &s.protos.asyncGeneratorFunction}) {
+        if (*p)
+            detail::decRef(reinterpret_cast<CellPtr>(*p));
+        *p = nullptr;
+    }
+}
+
 void VM::releaseRoots() noexcept
 {
     bi::dropAsyncWaits(*this);
@@ -1774,22 +1874,11 @@ void VM::releaseRoots() noexcept
     for (KeyOnce& k : keyOnce)
         detail::decRef(k.key);
     keyOnce.clear();
-    for (auto& [name, key] : lexicalKeys) {
-        detail::decRef(name);
-        detail::decRef(key);
-    }
-    lexicalKeys.clear();
     for (JSValue& name : typeofNames) {
         if (name.bits)
             release(name);
         name = JSValue::raw(0);
     }
-    for (const RegExpSlot& s : regexpSlots) {
-        release(s.value);
-        release(toJSValue(s.owner));
-        detail::decRef(s.key);
-    }
-    regexpSlots.clear();
     for (JoinSeen& entry : joinsSeen) {
         if (entry.joined) {  // (only then are the counts held)
             detail::decRef(entry.head);
@@ -1817,42 +1906,6 @@ void VM::releaseRoots() noexcept
     if (jsonToJson)
         release(JSValue::cell(jsonToJson));
     jsonToJson = nullptr;
-    if (jsonProtoCell)
-        releaseValidity(jsonProtoCell);
-    jsonProtoCell = nullptr;
-    for (RegExpLiteral& l : regexpLiterals) {
-        if (l.pattern.bits)
-            release(l.pattern);
-        if (l.flags.bits)
-            release(l.flags);
-        if (l.shared.bits)
-            release(l.shared);
-        l = RegExpLiteral{};
-    }
-    release(regexpCtor);
-    release(regexpExec);
-    release(promiseCtor);
-    release(promiseThen);
-    for (JSValue& v : tableIterators) {
-        release(v);
-        v = JSValue::undefined();
-    }
-    release(arraySpecies);
-    arraySpecies = JSValue::undefined();
-    release(promiseSpecies);
-    release(promiseResolveFn);
-    release(promiseWithResolversFn);
-    promiseThen = promiseSpecies = promiseResolveFn = promiseWithResolversFn = JSValue::undefined();
-    release(typedSpecies);
-    typedSpecies = JSValue::undefined();
-    release(arrayConstructor);
-    release(legacyInput);
-    legacyInput = JSValue::undefined();
-    for (JSValue& c : typedCtors) {
-        release(c);
-        c = JSValue::undefined();
-    }
-    regexpCtor = regexpExec = promiseCtor = arrayConstructor = JSValue::undefined();
     release(exception);
     exception = JSValue::undefined();
     release(returnMarker);
@@ -1865,21 +1918,6 @@ void VM::releaseRoots() noexcept
         }
     codeRoots_.clear();
     releaseImageStrings(*this);
-    if (global) {
-        detail::decRef(reinterpret_cast<CellPtr>(global));
-        global = nullptr;
-    }
-    for (auto& entry : hostBindings) {
-        for (JSObject* o : {entry.second.first, entry.second.second})
-            if (o)
-                detail::decRef(reinterpret_cast<CellPtr>(o));
-    }
-    hostBindings.clear();
-    for (JSObject*& p : errorProtos) {
-        if (p)
-            detail::decRef(reinterpret_cast<CellPtr>(p));
-        p = nullptr;
-    }
     for (Key& k : smallIndexKeys) {
         if (k)
             detail::decRef(k);
@@ -1894,25 +1932,11 @@ void VM::releaseRoots() noexcept
         freePayload(chunk, kSmallIndexKeys * sizeof(Key));
         chunk = nullptr;
     }
-    for (JSObject*& p : protos.iteratorFamilies) {
-        if (p)
-            detail::decRef(reinterpret_cast<CellPtr>(p));
-        p = nullptr;
-    }
-    for (JSObject*& p : protos.typedArrays) {
-        if (p)
-            detail::decRef(reinterpret_cast<CellPtr>(p));
-        p = nullptr;
-    }
-    for (JSObject** p : {&protos.object, &protos.function, &protos.array, &protos.number, &protos.string, &protos.boolean,
-                         &protos.symbol, &protos.bigint, &protos.generator, &protos.iterator,
-                          &protos.nativeIterator, &protos.map, &protos.set, &protos.weakMap, &protos.weakSet, &protos.regexp, &protos.promise, &protos.arrayBuffer, &protos.asyncGenerator, &protos.sharedArrayBuffer, &protos.iteratorHelper,
-                         &protos.wrapForValidIterator, &protos.suppressedError, &protos.disposableStack, &protos.asyncDisposableStack, &protos.arguments, &protos.generatorFunction, &protos.asyncFunction,
-                         &protos.asyncGeneratorFunction}) {
-        if (*p)
-            detail::decRef(reinterpret_cast<CellPtr>(*p));
-        *p = nullptr;
-    }
+    releaseRealmRoots(*this);
+    for (RealmSlot& slot : realms_)
+        if (slot.state)
+            releaseRealmRoots(*slot.state);
+    realms_.clear();
 
     // What is still alive is held by a handle the embedder forgot or sits in a cycle. Pin everything, cut every edge,
     // then give back the memory, so that nothing is touched after it is freed.

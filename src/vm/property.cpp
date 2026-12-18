@@ -693,8 +693,8 @@ bool makeIndexHole(VM& vm, JSArray* a, std::uint32_t index, Key key)
 
 void ownArgumentsProps(VM& vm, JSObject* o)
 {
-    JSObject* shared = vm.protos.arguments;
-    if (!shared || o->proto(vm) != shared)
+    JSObject* shared = o->cls() == ObjClass::Arguments ? o->proto(vm) : nullptr;
+    if (!shared || !vm.isIntrinsic(shared, &Intrinsics::arguments))
         return;
     for (Key key : {vm.atoms.callee, vm.atoms.symIterator}) {
         std::uint8_t attrs = 0;

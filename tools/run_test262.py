@@ -59,9 +59,11 @@ def limits():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.setsid()
 
-SHIM_LS = ('if (typeof print === "undefined") { var print = function(s) { console.log(String(s)); }; }\n'
-           'var $262 = Object.assign(typeof $262 === "object" ? $262 : {}, { global: globalThis, gc() { gc(); }, detachArrayBuffer(b) { if (!b.detached) b.transfer(); return null; }, '
-           'evalScript(s) { return loadString(s); }, createRealm() { throw new Test262Error("no realm"); } });\n')
+SHIM_BODY = ('if (typeof print === "undefined") { var print = function(s) { console.log(String(s)); }; }\n'
+             'var $262 = Object.assign(typeof $262 === "object" ? $262 : {}, { global: globalThis, gc() { gc(); }, detachArrayBuffer(b) { if (!b.detached) b.transfer(); return null; }, '
+             'evalScript(s) { return loadString(s); }, createRealm() { return createRealm($262.shim); } });\n')
+# (A new realm runs the same text: `createRealm` of the shell takes it.)
+SHIM_LS = SHIM_BODY + '$262.shim = ' + json.dumps(SHIM_BODY) + ';\n'
 
 def run_one(path, engine, tmpdir):
     rel = str(path.relative_to(T262))

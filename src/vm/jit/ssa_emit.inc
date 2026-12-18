@@ -3728,7 +3728,7 @@ std::uint8_t Baseline::ssaViewGetter(const PolyEntry& pe) const
     if (!isFunction(g))
         return 0;
     auto* f = static_cast<JSFunction*>(asObject(g));
-    if (!(f->flags & JSFunction::kNative) || !f->rare())
+    if (!(f->flags & JSFunction::kNative) || otherRealm(vm_, f) || !f->rare())
         return 0;
     const FastNative native = f->rare()->native;
     const auto which = reinterpret_cast<std::intptr_t>(f->rare()->nativeData);
@@ -3762,7 +3762,7 @@ bool Baseline::ssaGetterRead(const PolyEntry& pe, std::uint32_t* index) const
         return false;
     auto* f = static_cast<JSFunction*>(asObject(g));
     const CodeBlock* c = f->code;
-    if ((f->flags & JSFunction::kNative) || !c || (c->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync)) ||
+    if ((f->flags & JSFunction::kNative) || otherRealm(vm_, f) || !c || (c->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync)) ||
         c->code.size() < 3)
         return false;
     Key key = nullptr;
@@ -4323,7 +4323,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
     if (!isFunction(known))
         return false;
     auto* f = static_cast<JSFunction*>(asObject(known));
-    if ((f->flags & JSFunction::kNative) || !vm_.prototypeAt2(f))
+    if ((f->flags & JSFunction::kNative) || otherRealm(vm_, f) || !vm_.prototypeAt2(f))
         return false;
     CodeBlock* C = f->code;
     if (!C || !C->constructor ||
@@ -4535,7 +4535,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
         JSFunction* fieldFn = nullptr;
         if ((B->flags & CodeBlock::kClassConstructor) && g->rare() && isFunction(g->rare()->fieldInit)) {
             fieldFn = static_cast<JSFunction*>(asObject(g->rare()->fieldInit));
-            if ((fieldFn->flags & JSFunction::kNative) || !fieldFn->code || (fieldFn->code->flags & CodeBlock::kLazy))
+            if ((fieldFn->flags & JSFunction::kNative) || otherRealm(vm_, fieldFn) || !fieldFn->code || (fieldFn->code->flags & CodeBlock::kLazy))
                 return false;
         }
         std::vector<RV> r(B->nregs);
@@ -4664,7 +4664,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
                     return false;
                 auto* sf = static_cast<JSFunction*>(sp);
                 const CodeBlock* SC = sf->code;
-                if ((sf->flags & JSFunction::kNative) || !SC || !SC->constructor ||
+                if ((sf->flags & JSFunction::kNative) || otherRealm(vm_, sf) || !SC || !SC->constructor ||
                     (SC->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
                                   CodeBlock::kDerived | CodeBlock::kImplicit | CodeBlock::kNeedsArgs | CodeBlock::kArgCount)))
                     return false;
@@ -4735,7 +4735,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
             return false;
         body = static_cast<JSFunction*>(up);
         const CodeBlock* U = body->code;
-        if ((body->flags & JSFunction::kNative) || !U || !U->constructor ||
+        if ((body->flags & JSFunction::kNative) || otherRealm(vm_, body) || !U || !U->constructor ||
             (U->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
                          CodeBlock::kImplicit | CodeBlock::kNeedsArgs | CodeBlock::kArgCount)))
             return false;
@@ -5714,6 +5714,7 @@ JSValue Baseline::ssaNewArrayPlan(std::uint32_t i)
     if (f.bits == vm_.arrayConstructor.bits)
         return f;
     if (in.c == 0 && isFunction(f) && (static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative) &&
+        !otherRealm(vm_, static_cast<JSFunction*>(asObject(f))) &&
         static_cast<JSFunction*>(asObject(f))->rare()->native == tableCtorNative() && vm_.prototypeAt2(static_cast<JSFunction*>(asObject(f))))
         return f;
     return JSValue::undefined();
@@ -5979,7 +5980,7 @@ JSFunction* Baseline::ssaMathCallee(std::uint32_t i, std::uint32_t callee)
         if (!isFunction(v))
             return nullptr;
         auto* f = static_cast<JSFunction*>(asObject(v));
-        if (!(f->flags & JSFunction::kNative) || !f->rare())
+        if (!(f->flags & JSFunction::kNative) || otherRealm(vm_, f) || !f->rare())
             return nullptr;
         const MathOp m = mathOp(f->rare()->native, f->rare()->nativeData);
         // One argument, two for Math.imul, two and more for Math.min and Math.max (each one more is one more step).
@@ -6507,7 +6508,7 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
         if (!isFunction(fv))
             return nullptr;
         auto* f = static_cast<JSFunction*>(asObject(fv));
-        if (!(f->flags & JSFunction::kNative) || !f->rare())
+        if (!(f->flags & JSFunction::kNative) || otherRealm(vm_, f) || !f->rare())
             return nullptr;
         if (own)  // only `ssaHasOwnCall` checks the callee it is given against the one read
             return f->rare()->native == objectHasOwnNative() && in.c == 2 ? f : nullptr;
@@ -6764,7 +6765,7 @@ JSFunction* Baseline::ssaArrayCallee(std::uint32_t i)
         if (!isFunction(fv))
             return nullptr;
         auto* f = static_cast<JSFunction*>(asObject(fv));
-        if (!(f->flags & JSFunction::kNative) || !f->rare())
+        if (!(f->flags & JSFunction::kNative) || otherRealm(vm_, f) || !f->rare())
             return nullptr;
         return f->rare()->native == (in.c == 1 ? arrayPushNative() : arrayPopNative()) ? f : nullptr;
     }
@@ -7394,7 +7395,7 @@ JSFunction* Baseline::ssaCharCodeCallee(std::uint32_t i)
         if (!slot || (attrs & attr::kAccessor) || !isFunction(*slot))
             return nullptr;
         auto* f = static_cast<JSFunction*>(asObject(*slot));
-        if (!(f->flags & JSFunction::kNative) || !f->rare() ||
+        if (!(f->flags & JSFunction::kNative) || otherRealm(vm_, f) || !f->rare() ||
             !(f->rare()->native == stringCodePointNative() || f->rare()->native == stringCompareNative() ||
               (f->rare()->native == stringCharNative() && f->rare()->nativeData == reinterpret_cast<void*>(1))))
             return nullptr;
@@ -7504,7 +7505,7 @@ JSFunction* Baseline::ssaStrTestCallee(std::uint32_t i)
         if (!slot || (attrs & attr::kAccessor) || !isFunction(*slot))
             return nullptr;
         auto* f = static_cast<JSFunction*>(asObject(*slot));
-        if (!(f->flags & JSFunction::kNative) || !f->rare() || f->rare()->native != stringIndexOfNative())
+        if (!(f->flags & JSFunction::kNative) || otherRealm(vm_, f) || !f->rare() || f->rare()->native != stringIndexOfNative())
             return nullptr;
         const auto how = reinterpret_cast<std::intptr_t>(f->rare()->nativeData);
         return how == 3 || how == 4 ? f : nullptr;
@@ -7654,7 +7655,7 @@ JSFunction* Baseline::ssaSubEqCallee(std::uint32_t i)
         if (!slot || (attrs & attr::kAccessor) || !isFunction(*slot))
             return nullptr;
         auto* f = static_cast<JSFunction*>(asObject(*slot));
-        if (!(f->flags & JSFunction::kNative) || !f->rare() || f->rare()->native != stringSliceNative())
+        if (!(f->flags & JSFunction::kNative) || otherRealm(vm_, f) || !f->rare() || f->rare()->native != stringSliceNative())
             return nullptr;
         const auto how = reinterpret_cast<std::intptr_t>(f->rare()->nativeData);
         return how == 0 || how == 1 ? f : nullptr;

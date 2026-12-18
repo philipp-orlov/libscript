@@ -2419,6 +2419,67 @@ Value Context::global() const
 #endif
 }
 
+// --------------------------------------------------------------- realms ---
+
+#if SCRIPT_VM
+Context::Realm Context::createRealm()
+{
+    Lock lock(*this);
+    return vm::host::createRealm(*impl_);
+}
+
+Context::Realm Context::realm() const
+{
+    return vm::host::currentRealm(*impl_);
+}
+
+void Context::releaseRealm(Realm realm)
+{
+    Lock lock(*this);
+    vm::host::releaseRealm(*impl_, realm);
+}
+
+Context::RealmScope::RealmScope(Context& ctx, Realm realm) : ctx_(&ctx), back_(vm::host::currentRealm(*ctx.impl_))
+{
+    if (ctx_->impl_->options.threadSafe)
+        ctx_->impl_->mtx.lock();
+    if (realm == back_)
+        return;
+    try {
+        vm::host::enterRealm(*ctx_->impl_, realm);
+    } catch (...) {
+        if (ctx_->impl_->options.threadSafe)
+            ctx_->impl_->mtx.unlock();
+        throw;
+    }
+    entered_ = true;
+}
+
+Context::RealmScope::~RealmScope()
+{
+    if (entered_)
+        vm::host::leaveRealm(*ctx_->impl_, back_);
+    if (ctx_->impl_->options.threadSafe)
+        ctx_->impl_->mtx.unlock();
+}
+#else
+Context::Realm Context::createRealm()
+{
+    noEngine("createRealm");
+}
+
+Context::Realm Context::realm() const
+{
+    return 0;
+}
+
+void Context::releaseRealm(Realm) {}
+
+Context::RealmScope::RealmScope(Context& ctx, Realm) : ctx_(&ctx), back_(0) {}
+
+Context::RealmScope::~RealmScope() = default;
+#endif
+
 // ------------------------------------------------------------ factories ---
 
 Value Context::str(std::string_view utf8)

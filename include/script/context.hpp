@@ -401,6 +401,36 @@ public:
     /// TypeScript and JavaScript program land here.
     Value global() const;
 
+    // ---------------------------------------------------------- realms ---
+
+    /// A realm of JavaScript: a global object with built-in objects of its own (`Object`, `Array`, ...). A context has
+    /// one (number 0) and can have more. All realms of a context share its heap, so an object of one realm is an
+    /// ordinary object in every other. A function runs in the realm it was made in, whichever realm calls it.
+    using Realm = std::uint32_t;
+    /// A new realm. Returns 0 when the context has no room for one more: it has room for 255 besides the first. The number of
+    /// a realm that was let go of is used again once none of its functions is left.
+    Realm createRealm();
+    /// The realm that runs now: in a native function, the realm that function was made in.
+    Realm realm() const;
+    /// Lets go of what `realm` has, once nothing runs in it. Objects of the realm live on while something holds them.
+    /// A call of a function of the realm throws a TypeError from then on.
+    void releaseRealm(Realm realm);
+    /// While it lives, the context works in `realm`: `global`, `eval`, `run`, `function` and the class bindings are
+    /// that realm's. Throws a TypeError for a realm that is gone.
+    class RealmScope
+    {
+    public:
+        RealmScope(Context& ctx, Realm realm);
+        ~RealmScope();
+        RealmScope(const RealmScope&) = delete;
+        RealmScope& operator=(const RealmScope&) = delete;
+
+    private:
+        Context* ctx_;
+        Realm back_;
+        bool entered_ = false;
+    };
+
     // ------------------------------------------------------- factories ---
 
     Value str(std::string_view utf8);

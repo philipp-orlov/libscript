@@ -252,6 +252,22 @@ void installShell(script::Context& ctx, script::Language language)
     ctx.global().set("loadString", ctx.function("loadString", [](script::CallInfo& ci) -> script::Value {
         return ci.context().eval(ci.arg(0).toString(), "<loadString>", script::Language::JavaScript);
     }, 1));
+    // `createRealm(shim)`: a new realm with this shell in it. With `shim` (a script that makes `$262`, for test262):
+    // the script runs in the new realm, and the answer is that realm's `$262`; else it is the realm's global object.
+    ctx.global().set("createRealm", ctx.function("createRealm", [language](script::CallInfo& ci) -> script::Value {
+        script::Context& c = ci.context();
+        const script::Context::Realm realm = c.createRealm();
+        if (!realm)
+            ci.fail(script::ErrorCode::RangeError, "no room for one more realm");
+        script::Context::RealmScope scope(c, realm);
+        installShell(c, language);
+        if (ci.size() == 0)
+            return c.global();
+        c.eval(ci.arg(0).toString(), "<realm>", script::Language::JavaScript);
+        script::Value host = c.global().get("$262");
+        host.set("shim", ci.arg(0));
+        return host;
+    }, 1));
     ctx.global().set("print", ctx.function("print", [](script::CallInfo& ci) -> script::Value {
         std::string line;
         for (std::size_t i = 0; i < ci.size(); ++i)

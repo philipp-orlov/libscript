@@ -3178,4 +3178,10 @@ void Context::setJobErrorHandler(std::function<void(const Value&)> handler)
     impl_->jobError = std::move(handler);
 }
 
+void Context::setShadowRealmHandler(std::function<void(Realm)> handler)
+{
+    Lock lock(*this);
+    impl_->shadowRealm = std::move(handler);
+}
+
 }  // namespace script

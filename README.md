@@ -124,20 +124,22 @@ Every language is a CMake option. Turn off what you do not ship, and its front e
 
 ## ✅ JavaScript conformance
 
-[test262](https://github.com/tc39/test262) is the conformance suite of the language. The results on arm64 Linux
-(test262 at `e4a5a93b`, 2026-12-15):
+[test262](https://github.com/tc39/test262) is the conformance suite of the language. The results on arm64
+(test262 at `e4a5a93b`; the first row on macOS, 2026-12-17, the others on Linux, 2026-12-15):
 
 | Folders | Pass | Of | Share | What fails |
 | --- | --: | --: | --: | --- |
-| `test/built-ins`, `test/language`, `test/annexB` | 48,907 | 48,974 | 99.9% | 64 need `ShadowRealm`, 3 are single tests of realms. |
+| `test/built-ins`, `test/language`, `test/annexB` | 48,971 | 48,974 | 99.99% | 3 are single tests of realms. |
 | `test/intl402` (with ICU 74) | 3,394 | 3,421 | 99.2% | 10 need an `Intl` prototype of a second realm, 14 need data that ICU 74 does not have, 3 are single tests. |
 | `test/staging` | 1,466 | 1,487 | 98.6% | 12 need `caller` and `arguments` of a function, 9 are single tests. |
 
 The known limits of the JavaScript engine:
 
-- **No `ShadowRealm`.** A context can have more than one realm (`Context::createRealm`): each has a global object
-  and built-ins of its own, and all share the heap. `ShadowRealm` is not there. A host that needs isolation makes a
-  second `Context`; the two share no objects.
+- **At most 256 realms in a context.** A context can have more than one realm (`Context::createRealm`,
+  `new ShadowRealm`): each has a global object and built-ins of its own, and all share the heap. A shadow realm that
+  nothing holds is let go of, so a program can make any number of them over time. `ShadowRealm.prototype.evaluate`
+  needs `Context::Options::runtimeCode`, as `eval` does, and `importValue` needs a host that loads modules
+  (`Context::setShadowRealmHandler`).
 - **No threads in a program.** A context has one thread. A host shares the bytes of a `SharedArrayBuffer` between
   contexts and runs each context on a thread of its own.
 - **Sparse arrays are correct but slow.** An index or a `length` more than 2^24 past the end makes the array sparse.

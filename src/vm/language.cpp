@@ -295,7 +295,7 @@ JSValue VM::functionFromSource(std::string_view text, std::string_view emptyBody
     return call(keep.get(), toJSValue(global), nullptr, 0);
 }
 
-JSValue VM::evalIndirect(std::string_view source)
+JSValue VM::evalIndirect(std::string_view source, bool* compiled)
 {
     CodeBlock* code = nullptr;
     try {
@@ -307,6 +307,8 @@ JSValue VM::evalIndirect(std::string_view source)
     } catch (const std::bad_alloc&) {
         return throwError(ErrorCode::RangeError, "the source is too large to compile");  // (the pool of the parser is full)
     }
+    if (compiled)
+        *compiled = true;
     JSFunction* f = newFunction(protos.function, code, nullptr, 0);
     releaseCode(code);  // the function has its own count
     Handle keep = Handle::adopt(toJSValue(f));

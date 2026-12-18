@@ -179,11 +179,26 @@ All of it is JavaScript text in the engine: `src/vm/temporal/temporal.js`
 (the operations), `temporal_calendar.js` (the calendars) and
 `temporal_types.js` (the classes).
 
+## ShadowRealm
+
+`new ShadowRealm()` makes a realm: a global object with the built-in objects of the language and nothing of the host.
+`evaluate(sourceText)` runs the text there as an indirect `eval` does. `importValue(specifier, exportName)` gives a
+promise of one export of a module.
+
+- No object crosses between the two realms. A primitive value goes as it is. A function goes as a wrapped function,
+  which wraps its arguments and its result in the same way. Any other object is a TypeError.
+- What the text or a wrapped function throws is a TypeError of the realm of the caller.
+- `evaluate` compiles a string: it is an `EvalError` until `Context::Options::runtimeCode` is on.
+- The host loads modules. `Context::setShadowRealmHandler` is called for each new shadow realm. `importValue` calls
+  `%module.import(specifier)` of the realm's global object, as `import(specifier)` in a script does. Without a
+  `%module` there, the promise is rejected.
+- A context has room for 256 realms at a time. A shadow realm goes when no ShadowRealm object and no wrapped function
+  of a realm that lives holds it, and no job of its own waits.
+
 ## What is not there yet
 
 These are not there:
 
-- `ShadowRealm`. (A host makes a second global object in one context with `Context::createRealm`.)
 - Threads in a program: a context has one thread. A host shares the bytes of a
   `SharedArrayBuffer` between contexts (`Value::shareBytes`,
   `Context::newSharedArrayBuffer`) and runs each on a thread of its own.

@@ -94,7 +94,7 @@ def run_one(path, engine, tmpdir):
         parts.append(src)
     suffix = '.mjs' if is_module and engine == 'jsc' else '.js'
     # Keep relative imports working by writing next to the test.
-    beside = os.environ.get('T262_NEXT') or (engine == 'libscript' and ('import(' in src or 'import.defer(' in src or 'import.source(' in src))
+    beside = os.environ.get('T262_NEXT') or (engine == 'libscript' and ('import(' in src or 'import.defer(' in src or 'import.source(' in src or 'importValue(' in src))
     tmp = (path.parent / ('__t262_' + path.stem + suffix)) if beside and not in_place else Path(tmpdir) / (rel.replace('/', '_') + suffix)
     with open(tmp, 'w', encoding='utf-8', errors='surrogateescape', newline='') as f:
         f.write(''.join(parts))

@@ -754,8 +754,10 @@ Modules gModules;
 
 /// Installs the module loader: `import()` in scripts (relative to `scriptPath`), and with `mainModule` the start of that
 /// module, whose failure `gModules` records.
+/// `shadow`: for a realm that `new ShadowRealm` made, which gets the loader for its `importValue` and its `import()`, as a
+/// property that can be deleted, and nothing else of the shell.
 void installModules(script::Context& ctx, const std::string& scriptPath, const std::string* mainModule, bool test262,
-                    bool htmlDDA)
+                    bool htmlDDA, bool shadow = false)
 {
     namespace fs = std::filesystem;
     script::Value host = ctx.object();
@@ -843,7 +845,7 @@ void installModules(script::Context& ctx, const std::string& scriptPath, const s
     scriptModule.set("import", loader.get(1u).call({referrer, ctx.str("")}));
     scriptModule.set("importDefer", loader.get(1u).call({referrer, ctx.str("defer")}));
     scriptModule.set("importSource", loader.get(1u).call({referrer, ctx.str("source")}));
-    if (test262) {
+    if (test262 && !shadow) {
         // `$262`: what test262 asks of its host and JavaScript cannot give.
         // (A file loaded before may have made one: this adds to it.)
         script::Value host262 = ctx.global().get("$262");
@@ -857,6 +859,7 @@ void installModules(script::Context& ctx, const std::string& scriptPath, const s
     }
     script::Value hidden = ctx.object();
     hidden.set("value", scriptModule);
+    hidden.set("configurable", script::Value(shadow));
     ctx.global().get("Object").get("defineProperty").call({ctx.global(), ctx.str("%module"), hidden});
     if (!mainModule)
         return;
@@ -1164,6 +1167,9 @@ int runTool(int argc, char** argv)
             module = module || extension == ".mjs" || extension == ".mts";
             for (const std::string& path : preload)
                 ctx.eval(readFile(path), path, script::Language::JavaScript);
+            ctx.setShadowRealmHandler([&ctx, sourceName, test262](script::Context::Realm) {
+                installModules(ctx, sourceName, nullptr, test262, false, true);
+            });
             installModules(ctx, sourceName, module ? &sourceName : nullptr, test262, options.htmlDDA);
             if (test262) {
                 script::Context::Options agentOptions = options;

@@ -6129,6 +6129,7 @@ void VM::installBuiltins()
     installDate(*this);
     installTypedArrays(*this);
     installProxy(*this);
+    installShadowRealm(*this);
     installExtras(*this);
     installScriptBuiltins(*this);
     installDisposables(*this);

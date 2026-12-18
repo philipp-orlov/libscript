@@ -199,7 +199,8 @@ machine: the vm core ([vm-core.md](vm-core.md) has its own list).
 | **Decorators in TypeScript** | JavaScript has the decorators of the TC39 proposal and `accessor` fields. TypeScript source has not yet. | Write the class in JavaScript. |
 | **Tail calls in compiled code** | The interpreter makes tail calls in strict code; compiled code does not. A function that a chain of 16 tail calls reaches stays in the interpreter. | Write a loop where a function that is already compiled must not grow the stack. |
 | **Timers, file system, network, `process`** | Not the engine's job. | Expose exactly the host capabilities you intend to grant. The `libscript` tool has the few a JavaScript shell does: `print`, `read`, `load`, `setTimeout`. |
-| **`ShadowRealm`** | Not there. A context can have up to 256 realms (`Context::createRealm`): each has a global object and built-ins of its own, and all share the heap. | Make a realm from the host, or one context per sandbox. |
+| **More than 256 realms at a time** | A context has room for 256 realms (`Context::createRealm`, `new ShadowRealm`): each has a global object and built-ins of its own, and all share the heap. One more `new ShadowRealm` is a RangeError. A shadow realm that nothing holds is let go of. | Let go of the realms that are no longer used, or make one context per sandbox. |
+| **`ShadowRealm` without its host** | `evaluate` compiles a string, so it is an `EvalError` until `Context::Options::runtimeCode` is on. `importValue` is rejected until the host gives the realm a module loader. | Turn `runtimeCode` on; give each shadow realm a `%module` object in `Context::setShadowRealmHandler`. |
 
 `eval` and `new Function(source)` exist but are **off by default**: compiling text a script makes is what a sandbox
 is usually for preventing. A host that wants them sets `Context::Options::runtimeCode = true`; until then both raise

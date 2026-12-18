@@ -347,6 +347,7 @@ struct MicroJob
 {
     int kind;  ///< 0 a reaction to a fulfilled promise, 1 to a rejected one, 2 a thenable to resolve, 3 a plain call;
                ///< 4 to 9 async functions, generators and combinators; 10 a FinalizationRegistry's callbacks
+    std::uint32_t realm;  ///< the realm whose code queued it (`VM::jobRealm`): a shadow realm with a job is not let go of
     JSValue a, b, c;
 };
 
@@ -987,7 +988,27 @@ struct VM : EngineRuntime, RealmState
         JSObject* global = nullptr;         ///< its global object while another runs (not counted: `state` holds it)
         bool gone = false;                  ///< let go of (`releaseRealm`): a call of one of its functions throws
         std::uint32_t entered = 0;          ///< how many times it is entered and not yet left
+        /// A realm that `new ShadowRealm` made: let go of when no realm that lives holds it (`releaseIdleShadowRealms`).
+        bool shadow = false;
+        std::uint32_t stamp = 0;            ///< which realm of this number it is: a hold of an earlier one is not its own
+        /// By the number of a realm: how many ShadowRealm objects and wrapped functions of that realm hold this one.
+        std::vector<std::uint32_t> heldBy;
+        std::uint32_t jobs = 0;             ///< of a shadow realm: the jobs in the queue that its code queued
     };
+    /// While jobs run: the realm `runJobs` was called in, and the realm of the job that runs.
+    std::uint32_t jobBase_ = 0, jobOrigin_ = 0;
+    /// The realm a job queued now is counted for: the one that runs, or, for what a job queues with no function of
+    /// its own running, the realm of that job.
+    std::uint32_t jobRealm() noexcept { return realms_.empty() ? 0 : jobRealmOfMany(); }
+    std::uint32_t jobRealmOfMany() noexcept;
+    /// The stamp of the realm made last.
+    std::uint32_t realmStamp_ = 0;
+    /// A hold of a shadow realm went: `releaseIdleShadowRealms` has something to look at.
+    bool shadowDropped_ = false;
+    /// Lets go of each shadow realm that no realm that lives holds: a realm lives when it is no shadow realm, when it
+    /// runs, when a job of its own waits, or when a ShadowRealm object or a wrapped function of a realm that lives
+    /// holds it.
+    void releaseIdleShadowRealms();
     /// The realms by number; empty while the first one is the only one.
     std::vector<RealmSlot> realms_;
     static constexpr std::uint32_t kMaxRealms = 256;
@@ -1170,7 +1191,8 @@ struct VM : EngineRuntime, RealmState
     /// body a function body alone, else a SyntaxError. The function has no binding of its name. Owned, or the exception.
     JSValue functionFromSource(std::string_view text, std::string_view emptyBody);
     /// An indirect `eval`: eval code of the global scope (its lexical declarations are its own).
-    JSValue evalIndirect(std::string_view source);
+    /// `compiled`: whether the source was compiled, so that what is pending is what the code threw.
+    JSValue evalIndirect(std::string_view source, bool* compiled = nullptr);
     /// A direct `eval` of `source` from the function running now, which sees that function's variables.
     JSValue evalDirect(JSValue source);
     /// The key and value a pair step in compiled code found (`jitPairStep`): not counted, held by the table's entry.

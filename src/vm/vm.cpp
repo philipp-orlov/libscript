@@ -228,8 +228,44 @@ std::uint32_t VM::freeRealmNumber()
     return 0;
 }
 
+std::uint32_t VM::jobRealmOfMany() noexcept
+{
+    const std::uint32_t here = realmBits >> JSFunction::kRealmShift;
+    const std::uint32_t realm = runningJobs_ && here == jobBase_ ? jobOrigin_ : here;
+    if (realms_[realm].shadow)
+        ++realms_[realm].jobs;
+    return realm;
+}
+
+void VM::releaseIdleShadowRealms()
+{
+    if (!shadowDropped_)
+        return;
+    shadowDropped_ = false;
+    const std::size_t n = realms_.size();
+    const std::uint32_t here = realmBits >> JSFunction::kRealmShift;
+    std::vector<bool> live(n);
+    for (std::size_t i = 0; i < n; ++i)
+        live[i] = !realms_[i].gone && (!realms_[i].shadow || realms_[i].entered || realms_[i].jobs || i == here);
+    for (bool more = true; more;) {
+        more = false;
+        for (std::size_t t = 1; t < n; ++t) {
+            if (live[t] || realms_[t].gone)
+                continue;
+            const std::vector<std::uint32_t>& by = realms_[t].heldBy;
+            for (std::size_t h = 0; h < by.size() && !live[t]; ++h)
+                live[t] = by[h] && live[h];
+            more = more || live[t];
+        }
+    }
+    for (std::size_t t = 1; t < n; ++t)
+        if (!live[t] && !realms_[t].gone)
+            releaseRealm(std::uint32_t(t));
+}
+
 std::uint32_t VM::createRealm()
 {
+    releaseIdleShadowRealms();
     if (realms_.empty()) {
         realms_.emplace_back();
         // (A realm's global object is written by the runtime only, as a prototype is: `slotWritten` sees every write.)
@@ -245,6 +281,7 @@ std::uint32_t VM::createRealm()
         realms_.emplace_back();
     }
     realms_[id].state = std::make_unique<RealmState>();
+    realms_[id].stamp = ++realmStamp_;
     const std::uint32_t from = realmBits >> JSFunction::kRealmShift;
     const bool watch = globalWatch != nullptr;
     enterRealm(id);

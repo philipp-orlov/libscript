@@ -15,7 +15,7 @@ void VM::enqueueJob(int kind, JSValue a, JSValue b, JSValue c)
     retain(a);
     retain(b);
     retain(c);
-    jobs.push_back(MicroJob{kind, a, b, c});
+    jobs.push_back(MicroJob{kind, jobRealm(), a, b, c});
     if (asyncContextUsed) {
         retain(asyncContext);
         jobContexts.push_back(asyncContext);
@@ -27,7 +27,7 @@ void VM::enqueueJobIn(JSValue context, int kind, JSValue a, JSValue b, JSValue c
     retain(a);
     retain(b);
     retain(c);
-    jobs.push_back(MicroJob{kind, a, b, c});
+    jobs.push_back(MicroJob{kind, jobRealm(), a, b, c});
     if (asyncContextUsed) {
         retain(context);
         jobContexts.push_back(context);
@@ -1593,6 +1593,13 @@ void promiseSettleFirst(VM& vm, JSValue promise, JSValue value, bool reject)
         resolvePromise(vm, promise, value);
 }
 
+JSValue promiseThenInPlace(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRejected)
+{
+    JSValue derived = newPromiseObject(vm);
+    performThen(vm, promise, onFulfilled, onRejected, derived);
+    return derived;
+}
+
 void hostSettlePromise(VM& vm, JSValue promise, bool reject, JSValue value)
 {
     if (reject)
@@ -1699,6 +1706,18 @@ std::size_t VM::runJobs()
     };
     {
     const Running running(runningJobs_);
+    const std::uint32_t baseBefore = std::exchange(jobBase_, realmBits >> JSFunction::kRealmShift), originBefore = jobOrigin_;
+    struct Back
+    {
+        std::uint32_t& base;
+        std::uint32_t& origin;
+        const std::uint32_t baseBefore, originBefore;
+        ~Back()
+        {
+            base = baseBefore;
+            origin = originBefore;
+        }
+    } back{jobBase_, jobOrigin_, baseBefore, originBefore};
     if (running.outer && frameTop == frameBase)
         ++keptEpoch;  // the host's own job is over: what a WeakRef showed in it is the collector's again
     for (;;) {
@@ -1714,7 +1733,10 @@ std::size_t VM::runJobs()
                 asyncContext = jobContexts.front();  // the queue's count passes to `asyncContext`
                 jobContexts.pop_front();
             }
+            jobOrigin_ = job.realm;
             bi::runJob(*this, job);
+            if (job.realm && realms_[job.realm].jobs && --realms_[job.realm].jobs == 0)
+                shadowDropped_ = true;
             if (switched) {
                 release(asyncContext);
                 asyncContext = around;
@@ -1749,6 +1771,7 @@ std::size_t VM::runJobs()
         }
     }
     }
+    releaseIdleShadowRealms();
     if (frameTop == frameBase)
         atHost();
     return ran;

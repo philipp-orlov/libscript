@@ -963,6 +963,25 @@ void leaveRealm(ContextImpl& ctx, std::uint32_t realm) noexcept
     ctx.vm().leaveRealm(realm);
 }
 
+bool shadowRealmMade(VM& vm, std::uint32_t realm)
+{
+    if (!vm.ctx.shadowRealm)
+        return true;
+    try {
+        vm.ctx.shadowRealm(realm);
+        return true;
+    } catch (const Exception& e) {
+        vm.clearException();
+        vm.exception = fromValue(vm, e.value());
+        vm.exceptionCode = e.code();
+    } catch (const Error& e) {
+        vm.throwError(e.code(), e.what());
+    } catch (const std::exception& e) {
+        vm.throwError(ErrorCode::InternalError, e.what());
+    }
+    return false;
+}
+
 Value makeSymbol(ContextImpl& ctx, std::string_view description)
 {
     VM& vm = ctx.vm();

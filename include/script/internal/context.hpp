@@ -357,6 +357,8 @@ struct ContextImpl
     std::function<void(const Value&)> unhandledRejection;
     /// What a queued plain job (`queueMicrotask`, `Context::enqueueMicrotask`) threw; unset, the exception is dropped.
     std::function<void(const Value&)> jobError;
+    /// Called for each realm that `new ShadowRealm` makes, while that realm runs (`Context::setShadowRealmHandler`).
+    std::function<void(std::uint32_t)> shadowRealm;
 
     void write(StringView text, bool isError);
     /// The live frames of every engine, innermost first.

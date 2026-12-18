@@ -1122,3 +1122,100 @@ TEST(aProgramRunsInOneRealm)
     script::Assembly again = ctx.compile("var ran = (typeof ran === 'number' ? ran : 0) + 1; ran");
     CHECK_EQ(ctx.run(again).toDouble(), 1.0);
 }
+
+// ------------------------------------------------------------ ShadowRealm ---
+
+TEST(aShadowRealmRunsSourceTextBehindACallableBoundary)
+{
+    js::Context::Options options;
+    options.runtimeCode = true;
+    js::Context ctx(options);
+    CHECK_EQ(ctx.eval(
+                    "var r = [];"
+                    "function name(f) { try { f(); return 'none'; } catch (e) { return e.name + (e instanceof Error ? '' : '?'); } }"
+                    "var realm = new ShadowRealm();"
+                    "var marker = 1;"
+                    "r.push(realm.evaluate('1 + 1'), realm.evaluate('typeof marker'), realm.evaluate('var kept = 5; typeof ShadowRealm'), realm.evaluate('kept'));"
+                    // A function comes back as a wrapped function of this realm, a new one each time.
+                    "var add = realm.evaluate('(function add(a, b) { return a + b + kept; })');"
+                    "r.push(typeof add, add(1, 2), add.name, add.length, Object.getPrototypeOf(add) === Function.prototype, 'prototype' in add);"
+                    "r.push(realm.evaluate('globalThis.same = () => 1; same') === realm.evaluate('same'), name(() => new add()));"
+                    // Its arguments and its result are wrapped likewise; any other object does not cross.
+                    "var call = realm.evaluate('(f, x) => f(x) * 2');"
+                    "r.push(call((x) => x + 1, 20), realm.evaluate('(f) => Object.getPrototypeOf(f) === Function.prototype')(() => 0));"
+                    "r.push(name(() => realm.evaluate('({})')), name(() => add({}, 1)), name(() => realm.evaluate('() => []')()));"
+                    // What the source or a wrapped function throws is a TypeError of this realm; bad source is a SyntaxError of it.
+                    "r.push(name(() => realm.evaluate('throw new RangeError()')), name(() => realm.evaluate('() => { throw 1; }')()), name(() => realm.evaluate('var +')));"
+                    "r.push(name(() => realm.evaluate(1)), name(() => ShadowRealm()), name(() => ShadowRealm.prototype.evaluate.call({}, '1')));"
+                    "r.push(Object.prototype.toString.call(realm), realm.evaluate('this === globalThis'));"
+                    "r.join()")
+                 .toString(),
+             std::string("2,undefined,function,5,function,8,add,2,true,false,false,TypeError,42,true,TypeError,TypeError,TypeError,"
+                         "TypeError,TypeError,SyntaxError,TypeError,TypeError,TypeError,[object ShadowRealm],true"));
+    // Without code made at run time, a shadow realm evaluates nothing, as `eval` does.
+    js::Context closed;
+    CHECK_EQ(closed.eval("try { new ShadowRealm().evaluate('1'); 'none'; } catch (e) { e.name; }").toString(), std::string("EvalError"));
+}
+
+TEST(aShadowRealmThatNothingHoldsIsLetGoOf)
+{
+    js::Context::Options options;
+    options.runtimeCode = true;
+    js::Context ctx(options);
+    // Many more than a context has room for at a time; the ones a wrapped function holds stay.
+    CHECK_EQ(ctx.eval(
+                    "var keep = [], sum = 0;"
+                    "for (var i = 0; i < 50; i++) keep.push(new ShadowRealm().evaluate('var k = ' + i + '; () => k'));"
+                    "for (var i = 0; i < 700; i++) sum += new ShadowRealm().evaluate('1 + 1');"
+                    "for (var i = 0; i < 50; i++) sum += (0, keep[i])();"  // (a `this` that is an object does not cross)
+                    "sum")
+                 .toDouble(),
+             1400.0 + 1225.0);
+    // A realm that holds its maker's function, held by its maker only.
+    ctx.eval("for (var i = 0; i < 300; i++) {"
+             "  var outer = new ShadowRealm();"
+             "  outer.evaluate('var inner = new ShadowRealm(); var give = inner.evaluate(\"var got; (f) => { got = f; return f(1); }\"); give((x) => x + 1)');"
+             "}");
+    // A job of a realm that nothing holds any more still runs.
+    ctx.eval("var got = []; new ShadowRealm().evaluate('(f) => { Promise.resolve(7).then(f); }')((v) => got.push(v));"
+             "for (var i = 0; i < 300; i++) new ShadowRealm();");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("got.join()").toString(), std::string("7"));
+    // All at once there is room for 255.
+    CHECK_EQ(ctx.eval("keep = []; outer = null; var all = []; try { for (;;) all.push(new ShadowRealm()); } catch (e) { e.name + all.length; }").toString(),
+             std::string("RangeError255"));
+}
+
+TEST(theHostGivesAShadowRealmWhatItImports)
+{
+    js::Context::Options options;
+    options.runtimeCode = true;
+    js::Context ctx(options);
+    // With no handler a shadow realm loads no modules.
+    ctx.eval("var out = []; new ShadowRealm().importValue('a', 'x').then((v) => out.push(v), (e) => out.push(e.name));");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("out.join()").toString(), std::string("TypeError"));
+    int made = 0;
+    ctx.setShadowRealmHandler([&ctx, &made](script::Context::Realm realm) {
+        ++made;
+        CHECK_EQ(ctx.realm(), realm);
+        // (A host's loader gives a module namespace object: here, any object with the exports.)
+        ctx.eval("Object.defineProperty(globalThis, '%module', { configurable: true, value: { import(specifier) {"
+                 "  return specifier === 'bad' ? Promise.reject(new RangeError()) : Promise.resolve({ x: specifier + '!', f: (a) => a * 2, o: {} }); } } });");
+    });
+    ctx.eval("var realm = new ShadowRealm(); out = [];"
+             "var show = (label) => [(v) => out.push(label + ':' + (typeof v === 'function' ? v(21) : v)), (e) => out.push(label + ':' + e.name)];"
+             "realm.importValue('a', 'x').then(...show(1));"
+             "realm.importValue('a', 'f').then(...show(2));"
+             "realm.importValue('a', 'o').then(...show(3));"
+             "realm.importValue('a', 'none').then(...show(4));"
+             "realm.importValue('bad', 'x').then(...show(5));"
+             "try { realm.importValue('a', 1); } catch (e) { out.push('6:' + e.name); }"
+             "out.push(realm.evaluate('Object.getOwnPropertyDescriptor(globalThis, \"%module\").configurable'));");
+    ctx.runJobs();
+    CHECK_EQ(made, 1);
+    CHECK_EQ(ctx.eval("out.sort().join()").toString(), std::string("1:a!,2:42,3:TypeError,4:TypeError,5:TypeError,6:TypeError,true"));
+    // What the handler throws, the constructor throws.
+    ctx.setShadowRealmHandler([](script::Context::Realm) { throw script::Error(script::ErrorCode::RangeError, "no realms today"); });
+    CHECK_EQ(ctx.eval("try { new ShadowRealm(); 'none'; } catch (e) { e.name + ': ' + e.message; }").toString(), std::string("RangeError: no realms today"));
+}

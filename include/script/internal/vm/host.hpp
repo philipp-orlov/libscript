@@ -71,6 +71,9 @@ void releaseRealm(ContextImpl& ctx, std::uint32_t realm);
 std::uint32_t currentRealm(ContextImpl& ctx);
 void enterRealm(ContextImpl& ctx, std::uint32_t realm);
 void leaveRealm(ContextImpl& ctx, std::uint32_t realm) noexcept;
+/// Tells the host of `realm`, which `new ShadowRealm` made and which runs (`Context::setShadowRealmHandler`). False with
+/// what the handler threw pending.
+bool shadowRealmMade(VM& vm, std::uint32_t realm);
 Value makeSymbol(ContextImpl& ctx, std::string_view description);
 Value makeBigUint64(ContextImpl& ctx, std::uint64_t value);
 Value makeBigInt64(ContextImpl& ctx, std::int64_t value);

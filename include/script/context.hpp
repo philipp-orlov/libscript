@@ -652,6 +652,13 @@ public:
     /// Receives what a queued plain job (`queueMicrotask`, `enqueueMicrotask`) threw. Without a handler the exception is
     /// dropped. What the handler throws is dropped too, as is what an unhandled-rejection handler throws.
     void setJobErrorHandler(std::function<void(const Value&)> handler);
+    /// JavaScript: called for each realm that `new ShadowRealm` makes, while that realm runs: `global`, `eval` and
+    /// `function` are that realm's. A shadow realm has the built-in objects of the language and nothing of the host. The
+    /// handler adds what such a realm gets from the host; each property it adds to the global object must be
+    /// configurable. `ShadowRealm.prototype.importValue` calls `%module.import(specifier)` of that global object, as
+    /// `import(specifier)` in a script does: without a `%module` there, its promise is rejected. What the handler throws,
+    /// `new ShadowRealm` throws. The engine lets go of a shadow realm itself: do not pass it to `releaseRealm`.
+    void setShadowRealmHandler(std::function<void(Realm)> handler);
 
     internal::ContextImpl* impl() const noexcept { return impl_.get(); }
 

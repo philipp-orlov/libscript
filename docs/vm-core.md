@@ -699,6 +699,20 @@ realm is an ordinary object in every other.
 - `Context::releaseRealm` lets go of the state once nothing runs in the realm. A call of a function of that realm
   then throws a TypeError. The number is used again when no function of the realm is left (`VM::freeRealmNumber`).
 
+`new ShadowRealm` makes a realm in the same way (`builtins_shadowrealm.cpp`). A wrapped function is a native function of
+the realm of its caller that keeps its target; it wraps the arguments in the realm of the target and the result in
+its own.
+
+- Nothing lets go of a shadow realm by name, so the VM does (`VM::releaseIdleShadowRealms`, when a realm is made and
+  after the jobs have run). Each ShadowRealm object and each wrapped function is a hold of its target's realm, counted
+  by the realm of the holder (`RealmSlot::heldBy`). A shadow realm lives when it runs, when a job of its own waits
+  (`MicroJob::realm`, `RealmSlot::jobs`), or when a realm that lives holds it. Two shadow realms that hold only each
+  other both go.
+- The objects of a realm that was let go of are cycles: a cycle collection frees them, and then the number is free.
+  `new ShadowRealm` runs a collection when no number is free.
+- A hold has the stamp of its realm (`RealmSlot::stamp`): the end of a hold of an earlier realm of the same number
+  changes nothing.
+
 What it costs, on arm64: a realm takes about 0.5 MB and 0.13 ms to make (a context takes about 4.4 MB). A call into
 another realm takes about 140 ns. A context with one realm pays nothing: `bench/micro` gives a geometric mean of
 1.00 against the build before realms, and an empty context takes the same memory.
@@ -758,8 +772,8 @@ drives; a generator's `return(v)` throws a marker that `finally` blocks see and 
 
 ## test262
 
-`tools/run_test262.py`: 48,907 of 48,974 pass on arm64 (test262 at `e4a5a93b`, the default folders `test/built-ins`,
-`test/language` and `test/annexB`). Of the 67 that fail, 64 need `ShadowRealm`. The other 3 are about realms: the
+`tools/run_test262.py`: 48,971 of 48,974 pass on arm64 (test262 at `e4a5a93b`, the default folders `test/built-ins`,
+`test/language` and `test/annexB`). The 3 that fail are about realms: the
 realm of the error of a derived constructor that returns no object (2), and `RegExp.prototype.compile` on a RegExp of
 another realm (an object does not record its realm).
 
@@ -778,7 +792,8 @@ limits that `docs/languages/javascript.md` lists.
 The runner passes `--test262` to the tool, which makes `$262` (`evalScript`, `detachArrayBuffer`, `gc`, `agent`) and
 turns `Context::Options::redeclare` off. For a test that names `IsHTMLDDA` it also passes `--htmldda`: the tool then
 makes `$262.IsHTMLDDA` (`Context::newHtmlDDA`) in a context with `Context::Options::htmlDDA`, which makes no native
-code. No other test runs that way.
+code. No other test runs that way. A realm that `new ShadowRealm` makes gets the tool's module loader and nothing
+else (`Context::setShadowRealmHandler`).
 
 ## Speed against JavaScriptCore
 
@@ -901,4 +916,3 @@ What this means for the design:
   `var` of the same name).
 - Direct `eval` `var`s do not reach a name that was resolved to an outer function's variable (see above); `eval` code does not
   check its `var`s against the lexical bindings between it and the variable scope.
-- `ShadowRealm` does not exist. (`$262.createRealm` makes a realm in the same context: see Realms.)

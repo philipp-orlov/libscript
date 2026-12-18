@@ -348,6 +348,9 @@ void installPromise(VM& vm);
 /// For the host: a new pending promise (owned), and its settling (a resolution that is a thenable is followed).
 JSValue hostNewPromise(VM& vm);
 void hostSettlePromise(VM& vm, JSValue promise, bool reject, JSValue value);
+/// PerformPromiseThen on `promise`, a promise of the engine's own class: the promise of %Promise% that the reactions
+/// settle. Owned.
+JSValue promiseThenInPlace(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRejected);
 /// `new Promise` whose executor runs in place (`Op::PromiseNew`): a pending promise of %Promise% in `out[0]`, and its
 /// resolve and reject functions in `out[1]` and `out[2]` where `mask` asks for them (bit 0, bit 1), else undefined. Owned.
 void promiseNewInPlace(VM& vm, JSValue out[3], unsigned mask);
@@ -392,6 +395,8 @@ JSValue asyncFromSyncIterator(VM& vm, JSValue iterator, JSValue next);
 void installDate(VM& vm);
 void installTypedArrays(VM& vm);
 void installProxy(VM& vm);
+/// ShadowRealm and its wrapped functions (builtins_shadowrealm.cpp).
+void installShadowRealm(VM& vm);
 /// The URI functions, String's HTML methods and String.raw, groupBy.
 void installExtras(VM& vm);
 /// The built-in functions written in JavaScript (builtins_script.cpp).

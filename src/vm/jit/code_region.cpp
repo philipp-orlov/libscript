@@ -18,6 +18,7 @@
 #include <libkern/OSCacheControl.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #define SCRIPT_VM_CODE_REGION 1
 #endif
@@ -107,6 +108,15 @@ struct Region
         failed = false;
         return true;
 #elif defined(__APPLE__)
+        // One view with MAP_JIT: each thread sees it either written or run (pthread_jit_write_protect_np around each
+        // write, in commitCode). The hardened runtime allows this with the entitlement com.apple.security.cs.allow-jit,
+        // and kills a process that runs code of the two views below.
+        void* both = mmap(nullptr, kReservation, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+        if (both != MAP_FAILED) {
+            rw = rx = static_cast<std::uint8_t*>(both);
+            failed = false;
+            return true;
+        }
         // Two views of the same pages, as the memfd below: the second view is a remap of the first. macOS refuses one
         // view that is written and run (without MAP_JIT), but not two views. The hardened runtime refuses this too.
         void* w = mmap(nullptr, kReservation, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -263,7 +273,14 @@ void releaseCode(const CodeSpan& span) noexcept
 
 void commitCode(const CodeSpan& span, const void* code, std::size_t bytes) noexcept
 {
+#if defined(__APPLE__)
+    // (MAP_JIT: writable for this thread while it writes; code that runs on other threads is not touched.)
+    pthread_jit_write_protect_np(0);
     std::memcpy(span.rw, code, bytes);
+    pthread_jit_write_protect_np(1);
+#else
+    std::memcpy(span.rw, code, bytes);
+#endif
 #if defined(__APPLE__)
     // macOS does not let a program read CTR_EL0: the system's call does the work of the code below.
     sys_icache_invalidate(span.rx, bytes);

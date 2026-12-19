@@ -1272,7 +1272,7 @@ int inOperator(VM& vm, JSValue a, JSValue b)
     }
     if (isSymbol(a) && static_cast<ecmascript::SymbolCell*>(a.asCell())->isPrivate)
         return asObject(b)->findOwn(vm, a.asCell()) != nullptr;
-    if (a.isNumber() && a.asNumber() >= 0 && a.asNumber() == double(std::uint32_t(a.asNumber()))) {
+    if (a.isNumber() && a.asNumber() >= 0 && a.asNumber() < 4294967296.0 && a.asNumber() == double(std::uint32_t(a.asNumber()))) {
         // An index that is no name anywhere: nothing is made of it to look it up (a walk over a sparse array).
         JSValue v;
         bool found;

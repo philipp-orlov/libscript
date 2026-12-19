@@ -1096,7 +1096,7 @@ void VM::allYoungOld() noexcept
         if (headerOf(*p)->gc & kYoungGc)
             makeOld(*p);
     youngTop_ = youngBase_;
-    youngEnd_ = youngBase_ + kYoungCells;
+    youngEnd_ = youngBase_ ? youngBase_ + kYoungCells : nullptr;  // (no list: the young generation is off)
     youngStoreBytes_ = 0;
 }
 

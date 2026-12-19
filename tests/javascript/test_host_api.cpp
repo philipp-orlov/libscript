@@ -736,6 +736,35 @@ TEST(aFunctionOfNumbers)
     CHECK_EQ(seen.released, 1);
 }
 
+TEST(numberFunctionDataReleasedWhileTheCellsAreThere)
+{
+    // At the end of the context the data of a number function goes while every cell is still there, as the captured
+    // values of a host function do: it can let go of what it holds (AddressSanitizer saw a freed cell before).
+    struct Held
+    {
+        std::vector<js::Value> made;
+        int released = 0;
+    };
+    Held held;
+    {
+        js::Context ctx;
+        const auto get = [](void*, const double*, std::size_t) { return 1.0; };
+        // Cells of one kind, made one after the other: the held ones before and after the one that holds them.
+        std::vector<js::Value> made;
+        for (int i = 0; i < 8; ++i)
+            made.push_back(ctx.numberFunction("made", get, nullptr, 0));
+        ctx.global().set("get", ctx.numberFunction("get", get, &held, 0, true, [](void* data) {
+            Held& h = *static_cast<Held*>(data);
+            h.made.clear();
+            ++h.released;
+        }));
+        for (int i = 0; i < 8; ++i)
+            made.push_back(ctx.numberFunction("made", get, nullptr, 0));
+        held.made = std::move(made);
+    }
+    CHECK_EQ(held.released, 1);
+}
+
 TEST(typedArraySetBetweenIntegerKindsOfOneWidth)
 {
     js::Context ctx;

@@ -774,6 +774,14 @@ struct NumberHost : HostState
     void (*release)(void*) = nullptr;
     std::uint32_t arity = 0;
     bool returnsValue = true;
+    /// The data goes with the held values, as the closure of a host function: at the end of the context every cell is
+    /// still there when this runs, and not when the function's own cell is freed.
+    void clear(VM& vm) noexcept override
+    {
+        HostState::clear(vm);
+        if (release)
+            std::exchange(release, nullptr)(data);
+    }
     ~NumberHost() override
     {
         if (release)

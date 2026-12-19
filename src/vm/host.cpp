@@ -6,6 +6,7 @@
 #include "script/internal/vm/host.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <mutex>

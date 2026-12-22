@@ -906,6 +906,8 @@ struct VM : EngineRuntime, RealmState
         JSValue* p = stackInit;
         if (p >= upTo)
             return;
+        if (upTo + kStackSlack > stackCommitted_ && stackCommitted_ < stackEnd) [[unlikely]]
+            commitStack(upTo);
         const std::uint64_t undefined = JSValue::undefined().bits;
         for (; p + 4 <= upTo; p += 4) {
             p[0].bits = undefined;
@@ -1666,6 +1668,12 @@ public:
     static constexpr std::size_t kValidityChunkBytes = std::size_t(64) << 10;
 
 private:
+    /// The registers below this have memory; the rest of the stack is only reserved (Windows counts memory that is
+    /// committed against the limit of the system, also when nothing has touched it).
+    JSValue* stackCommitted_ = nullptr;
+    static constexpr std::size_t kStackSlack = 1024;  ///< registers with memory past what is filled
+    static constexpr std::size_t kStackStepBytes = std::size_t(256) << 10;
+    void commitStack(JSValue* upTo) noexcept;
     void* stackRegionBase_ = nullptr;
     std::size_t stackRegionBytes_ = 0;
     Vec<CodeBlock**> codeRoots_;

@@ -44,11 +44,11 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
 
     const std::size_t stackBytes = std::size_t(32) << 20;
     const sys::VmRegion stack = sys::vmReserve(stackBytes);
-    sys::vmCommit(stack.base, stack.bytes);
     stackRegionBase_ = stack.base;
     stackRegionBytes_ = stack.bytes;
-    stackBase = stackTop = static_cast<JSValue*>(stack.base);
+    stackBase = stackTop = stackCommitted_ = static_cast<JSValue*>(stack.base);
     stackEnd = stackBase + stack.bytes / sizeof(JSValue);
+    commitStack(stackBase);
     // A frame is pushed without ever growing the vector, so pointers into it stay good.
     frameCapacity = std::uint32_t(ctx.options.stackLimit) + 16;
     frameBase = static_cast<Frame*>(allocPayload(sizeof(Frame) * frameCapacity));
@@ -488,6 +488,16 @@ void VM::trimAfterBurst() noexcept
 {
     shrinkIdleBuffers();
     heap.trim();
+}
+
+void VM::commitStack(JSValue* upTo) noexcept
+{
+    // Twice what there is, so that a deep recursion asks the system a few times only.
+    const std::size_t have = std::size_t(stackCommitted_ - stackBase), want = std::size_t(upTo - stackBase) + kStackSlack;
+    const std::size_t step = kStackStepBytes / sizeof(JSValue);
+    const std::size_t size = std::min(std::size_t(stackEnd - stackBase), (std::max(have * 2, want) + step - 1) / step * step);
+    sys::vmCommit(stackCommitted_, (size - have) * sizeof(JSValue));
+    stackCommitted_ = stackBase + size;
 }
 
 void VM::trimStack() noexcept

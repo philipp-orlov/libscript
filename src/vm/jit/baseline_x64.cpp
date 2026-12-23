@@ -7742,9 +7742,7 @@ void Baseline::getProp(std::uint32_t i, const Ins& in)
 /// The megamorphic table, made on first use; null without memory for it.
 MegaEntry* Baseline::megaTable()
 {
-    if (!vm_.megaRead)
-        vm_.megaRead = static_cast<MegaEntry*>(std::calloc(std::size_t(1) << VM::kMegaBits, sizeof(MegaEntry)));
-    return vm_.megaRead;
+    return vm_.megaTable();
 }
 
 /// The table's entry for the object in rax and the key whose mix is `mix` (or, without one, is made of the key in rcx), its

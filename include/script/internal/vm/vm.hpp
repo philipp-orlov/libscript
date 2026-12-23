@@ -5,6 +5,7 @@
 // grows with each phase -- the VM stack and the code blocks land here.
 #pragma once
 
+#include <cstdlib>
 #include <deque>
 #include <map>
 #include <string>
@@ -866,6 +867,13 @@ struct VM : EngineRuntime, RealmState
     /// shapes it was made for do not match (`megaSlot` places an entry). Filled by the runtime after a read it could cache.
     static constexpr unsigned kMegaBits = 11;
     MegaEntry* megaRead = nullptr;
+    /// The same, made if there is none yet. Null when there is no memory for it.
+    MegaEntry* megaTable() noexcept
+    {
+        if (!megaRead)
+            megaRead = static_cast<MegaEntry*>(std::calloc(std::size_t(1) << kMegaBits, sizeof(MegaEntry)));
+        return megaRead;
+    }
     /// `MegaEntry::index` of a key that no object of the shape has, nor its prototypes (`holder` is the first of them, or
     /// `Object.prototype` when there are none).
     static constexpr std::uint32_t kMegaAbsent = 0xFFFFFFFFu;

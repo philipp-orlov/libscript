@@ -67,6 +67,7 @@ JSValue trapOf(VM& vm, ProxyState* ps, const char* name)
         return trap;
     }
     const Key k = t ? t->key : vm.internKey(std::string_view(name));
+    (void)vm.megaTable();  // (the read below is remembered there)
     trap = t ? getPropertyMega(vm, ps->handler, k) : getProperty(vm, ps->handler, k);
     if (!t)
         detail::decRef(k);

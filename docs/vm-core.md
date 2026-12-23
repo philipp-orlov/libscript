@@ -333,6 +333,10 @@ that may wrap (`wrapOk_`) is not one of them.
 A product has no -0 check when no use tells a negative zero from zero (`zeroOk_`): int32 sums with a value that is no
 such product, an int32 difference it is taken from, relations, and uses that truncate.
 
+**`a.pop()` of a cell** takes the cell out in place in a deferred frame: the cell loses the array's count, and at zero it goes
+into the zero-count table. The native does it in a counted frame, when the table is full, and for a string that nothing
+else holds. A push and a pop of an object took 20.2 ns and take 3.9 ns.
+
 **Direct calls.** A call between functions of SSA code checks the stack (frames, registers, `stackInit`) once, at the
 function's entry and at its OSR entries, for the largest window any of its direct calls needs (`limitNeed_`). It does not
 check `this` when the value is known to be an object. The tick (the interrupt check) stays at each call: a recursion with

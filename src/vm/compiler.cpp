@@ -195,8 +195,8 @@ struct Fn
     /// one goes, and how many `tries` it leaves alone (`Compiler::promiseInPlace`).
     std::vector<std::pair<Label*, std::size_t>> executorReturns;
     std::map<String, std::uint16_t> upvalIndex;
-    std::map<Key, std::uint16_t> atomIndex;
-    std::map<std::uint64_t, std::uint32_t> constIndex;
+    std::unordered_map<Key, std::uint16_t> atomIndex;
+    std::unordered_map<std::uint64_t, std::uint32_t> constIndex;
 };
 
 bool isFunctionNode(const Node& n) noexcept

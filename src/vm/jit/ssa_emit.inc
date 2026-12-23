@@ -7164,7 +7164,7 @@ JSFunction* Baseline::ssaArrayCallee(std::uint32_t i)
 
 /// `a.push(v)`, `a.pop()` (`ssaArrayCallee`): the callee checked, then done here on an array of values or of int32s with
 /// room (push) or an element there (pop), as the baseline template does; anything else (growth, another kind or class,
-/// a frozen array, a hole, a popped cell) calls the native out of line with the frame written (`jitArrayPushPop`).
+/// a frozen array, a hole, a popped cell nothing else holds that is a string) calls the native out of line with the frame written (`jitArrayPushPop`).
 void Baseline::ssaArrayCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liveAfter)
 {
     const Ins& in = code_->code[i];
@@ -7327,9 +7327,32 @@ void Baseline::ssaArrayCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liv
         a_.mov(RAX, mem(RDX, RCX, 8));
         a_.cmpI(RAX, std::int32_t(kHole));
         a_.jcc(CE, cold);
-        // A cell taken out would need an owner: the native's way.
+        // A cell loses the array's count. A deferred frame holds it without one: at zero it goes into the zero-count table,
+        // unless it is there or young. The native's way: a counted frame, a full table, a cell that has a table of its own.
+        Label taken;
         a_.test(RAX, R15);
-        a_.jcc(CE, cold);
+        a_.jcc(CNE, taken);
+        if (def_) {
+            Label counted;
+            a_.cmpI32(mem(RAX, kHdrRc), 1);
+            a_.jcc(CNE, counted);
+            a_.testI8(mem(RAX, kHdrKind), 0x80);
+            a_.jcc(CE, cold);
+            a_.cmpI32(mem(RAX, kHdrGc), 0);
+            a_.jcc(CNE, counted);
+            a_.mov(RDI, mem(R12, vmOffset(&vm_.zctTop_)));
+            a_.cmp(RDI, mem(R12, vmOffset(&vm_.zctEnd_)));
+            a_.jcc(CAE, cold);
+            a_.mov(mem(RDI, 0), RAX);
+            a_.aluI(0, RDI, 8);
+            a_.mov(mem(R12, vmOffset(&vm_.zctTop_)), RDI);
+            a_.mov32(mem(RAX, kHdrGc), std::int32_t(VM::kInZct));
+            a_.bind(counted);
+            a_.dec32(mem(RAX, kHdrRc));
+        } else {
+            a_.jmp(cold);
+        }
+        a_.bind(taken);
         a_.mov32(mem(RSI, kArrayLength), RCX);
         unpackAt(RSI, RCX);
         a_.jmp(done);

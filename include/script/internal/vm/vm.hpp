@@ -409,6 +409,14 @@ struct RealmState
     JSValue origGeneratorNext = JSValue::undefined();
     JSValue origIteratorSelf = JSValue::undefined();  ///< %IteratorPrototype%[Symbol.iterator] as made
     std::uint32_t generatorEpoch = ~0u;               ///< where `globalEpoch` was when both were found as made
+    /// Shapes of generators found as made since then (`generatorPristine`), each with its prototype (which the shape keeps)
+    /// and the shape that had.
+    struct PristineGenerator
+    {
+        std::uint32_t shape = 0, protoShape = 0;
+        JSObject* proto = nullptr;
+    } pristineGenerators[4];
+    std::uint32_t pristineNext = 0;
     /// `%AsyncGeneratorPrototype%.next` and `%AsyncIteratorPrototype%[Symbol.asyncIterator]` as made, and where
     /// `globalEpoch` was when both were found so.
     JSValue origAsyncGenNext = JSValue::undefined();

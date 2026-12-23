@@ -345,6 +345,11 @@ JSValue callSymbolMethod(VM& vm, JSValue pattern, Key symbol, JSValue string, co
 /// The promise of an async function that has run to its first `await`, where it suspended as `generator` and awaits `out`, or
 /// without one (`generator` undefined) to its result or the pending exception, `out`. Both are owned.
 JSValue asyncStarted(VM& vm, JSValue generator, JSValue out);
+/// Whether `v` is an async generator that runs nothing and has no request.
+bool asyncGenIdle(JSValue v);
+/// `next(sent)` of an idle async generator whose result (owned) only an `await` sees: the iterator result itself when the
+/// generator gives one before it has to wait, and a promise otherwise. The `await` of either takes one job.
+JSValue asyncGenNextAwaited(VM& vm, JSValue self, JSValue sent);
 void installPromise(VM& vm);
 /// For `Context::cloneData`: a new Date with the time value of the Date `from`, and a new, empty Map or Set. Owned.
 JSObject* cloneDate(VM& vm, JSObject* from);

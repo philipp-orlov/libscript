@@ -333,6 +333,12 @@ that may wrap (`wrapOk_`) is not one of them.
 A product has no -0 check when no use tells a negative zero from zero (`zeroOk_`): int32 sums with a value that is no
 such product, an int32 difference it is taken from, relations, and uses that truncate.
 
+**`next()` of an async generator** whose result is awaited at once (`for await`, `await g.next()`, a step of `yield*`) resumes
+the generator in the call (`bi::asyncGenNextAwaited`). A native knows such a call by the frame's `pc` and by where its
+arguments lie (`resultAwaited`). The result is the iterator result itself; a promise is made only when the generator has to
+wait. The `await` of either takes one job, so the order of jobs does not change. Called from the job's frame, the generator's
+own awaits go on in place (`awaitInPlace`) while no other job waits. A step of `for await` took 141 ns and takes 57 ns.
+
 **`a.pop()` of a cell** takes the cell out in place in a deferred frame: the cell loses the array's count, and at zero it goes
 into the zero-count table. The native does it in a counted frame, when the table is full, and for a string that nothing
 else holds. A push and a pop of an object took 20.2 ns and take 3.9 ns.

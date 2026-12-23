@@ -13,6 +13,7 @@
 #include "script/internal/vm/census.hpp"
 #include "script/internal/vm/bytecode.hpp"
 #include "script/internal/vm/image.hpp"
+#include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/object.hpp"
 #include "builtins_util.hpp"
 
@@ -579,6 +580,28 @@ inline void VM::destroyFrom(CellPtr cell, Freed& total) noexcept
             if (v.isCell())
                 drop(v.asCell());
             const std::size_t bytes = cellBytesOf(next);
+            heap.deallocate(next, bytes);
+            total.bytes += bytes;
+            ++total.cells;
+        } else if (kind == Kind::Object && o->cls() == ObjClass::Generator && !(hd->flags & cellflags::kHasRare) && !o->slots) {
+            // A generator with its state in its cell: its properties, the registers it keeps, its function (as `GenState`
+            // lets go of them).
+            const GenLayout& L = genLayout();
+            const char* state = reinterpret_cast<const char*>(o->embeddedState());
+            const std::uint32_t count = shapeById(hd->shape)->count;
+            const std::uint32_t n = count < hd->aux ? count : hd->aux;
+            for (std::uint32_t i = 0; i < n; ++i)
+                if (o->inl()[i].isCell())
+                    drop(o->inl()[i].asCell());
+            const auto* regs = reinterpret_cast<const JSValue*>(state + L.regs);
+            const std::uint32_t kept = *reinterpret_cast<const std::uint32_t*>(state + L.count);
+            for (std::uint32_t i = 0; i < kept; ++i)
+                if (regs[i].isCell())
+                    drop(regs[i].asCell());
+            if (const JSValue callee = *reinterpret_cast<const JSValue*>(state + L.callee); callee.isCell())
+                drop(callee.asCell());
+            const std::size_t bytes =
+                JSObject::bytesFor(hd->aux) + std::size_t(L.regs) + 8u * *reinterpret_cast<const std::uint32_t*>(state + L.room);
             heap.deallocate(next, bytes);
             total.bytes += bytes;
             ++total.cells;

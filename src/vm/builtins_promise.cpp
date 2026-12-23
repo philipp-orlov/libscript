@@ -3,6 +3,7 @@
 
 // Promise, the job queue the host drains with `Context::runJobs`, and async functions (generators that a promise drives).
 #include "builtins_util.hpp"
+#include "script/internal/vm/jit.hpp"
 
 #include <cstring>
 
@@ -1295,20 +1296,25 @@ void awaitValue(VM& vm, JSValue out, JSValue generator, JSValue promise)
     performAwait(vm, awaited, generator, promise);
 }
 
-void asyncStep(VM& vm, JSValue generator, JSValue promise, int mode, JSValue sent)
+/// `resumeRaw` with `jobFrame` the frame that may go on in place at an `await` (`awaitInPlace`), or null.
+bool resumeAsJob(VM& vm, Frame* jobFrame, JSValue generator, int mode, JSValue sent, JSValue* out, bool* done)
 {
-    JSValue out;
-    bool done;
-    // The frame this resumes, when no frame is under it: its next `await` may go on in place (`awaitInPlace`).
     struct JobFrame
     {
         VM& vm;
         Frame* const outer;
         ~JobFrame() { vm.jobFrame = outer; }
-    } jobFrame{vm, vm.jobFrame};
-    vm.jobFrame = vm.frameTop == vm.frameBase ? vm.frameTop : nullptr;
-    const bool ok = vm.resumeRaw(generator, mode, sent, &out, &done);
-    vm.jobFrame = jobFrame.outer;
+    } keep{vm, vm.jobFrame};
+    vm.jobFrame = jobFrame;
+    return vm.resumeRaw(generator, mode, sent, out, done);
+}
+
+void asyncStep(VM& vm, JSValue generator, JSValue promise, int mode, JSValue sent)
+{
+    JSValue out;
+    bool done;
+    // The frame this resumes, when no frame is under it, is the job's.
+    const bool ok = resumeAsJob(vm, vm.frameTop == vm.frameBase ? vm.frameTop : nullptr, generator, mode, sent, &out, &done);
     if (!ok) {
         JSValue e = takeException(vm);
         rejectPromise(vm, promise, e);
@@ -1368,6 +1374,18 @@ AsyncGenState* asyncGenOf(JSValue v)
 
 void asyncGenDrain(VM& vm, JSValue outer);
 
+/// An `await` in an async generator: go on when what was awaited settles. Something that is no object is fulfilled at once.
+void asyncGenAwait(VM& vm, JSValue outer, JSValue out)
+{
+    if (!isObject(out)) {
+        vm.enqueueJob(6, outer, JSValue::undefined(), out);
+        return;
+    }
+    JSValue awaited = promiseResolve(vm, out);
+    Handle awaitedKeep = Handle::adopt(awaited);
+    performAwait(vm, awaited, outer, JSValue::undefined(), 6);
+}
+
 void asyncGenStep(VM& vm, JSValue outer, int mode, JSValue sent)
 {
     AsyncGenState* st = asyncGenOf(outer);
@@ -1378,7 +1396,8 @@ void asyncGenStep(VM& vm, JSValue outer, int mode, JSValue sent)
         if (mode == 0)
             mode = 2;
     }
-    const bool ok = vm.resumeRaw(st->generator.get(), mode, sent, &out, &done);
+    const bool ok =
+        resumeAsJob(vm, vm.frameTop == vm.frameBase ? vm.frameTop : nullptr, st->generator.get(), mode, sent, &out, &done);
     const JSValue front = st->queue.front().promise.get();
     if (!ok) {
         JSValue e = takeException(vm);
@@ -1391,14 +1410,7 @@ void asyncGenStep(VM& vm, JSValue outer, int mode, JSValue sent)
     }
     Handle outKeep = Handle::adopt(out);
     if (!done && vm.suspendedOnAwait) {
-        // An `await`: go on when what was awaited settles. Something that is no object is fulfilled at once.
-        if (!isObject(out)) {
-            vm.enqueueJob(6, outer, JSValue::undefined(), out);
-            return;
-        }
-        JSValue awaited = promiseResolve(vm, out);
-        Handle awaitedKeep = Handle::adopt(awaited);
-        performAwait(vm, awaited, outer, JSValue::undefined(), 6);
+        asyncGenAwait(vm, outer, out);
         return;
     }
     // A `yield` or the return: this request is answered.
@@ -1440,10 +1452,62 @@ void asyncGenDrain(VM& vm, JSValue outer)
     asyncGenStep(vm, outer, req.mode, req.value.get());
 }
 
+}  // namespace
+
+bool asyncGenIdle(JSValue v)
+{
+    const AsyncGenState* st = asyncGenOf(v);
+    return st && !st->running && st->queue.empty();
+}
+
+JSValue asyncGenNextAwaited(VM& vm, JSValue self, JSValue sent)
+{
+    AsyncGenState* st = asyncGenOf(self);
+    Handle keep = Handle::retained(self);
+    // (The request's promise is made when something waits for it: the program sees the request only through `queue`.)
+    st->queue.push_back(AsyncGenRequest{0, Handle::retained(sent), Handle()});
+    st->running = true;
+    JSValue out;
+    bool done;
+    // Called from the job's frame, the generator's frame may go on in place as that one may (as in `VM::startAsync`).
+    const bool inJob = vm.jobFrame && vm.jobFrame == vm.frameTop - 1;
+    const bool ok = resumeAsJob(vm, inJob ? vm.frameTop : nullptr, st->generator.get(), 0, sent, &out, &done);
+    Handle outKeep = ok ? Handle::adopt(out) : Handle();
+    if (ok && !done && vm.suspendedOnAwait) {
+        Handle promise = Handle::adopt(newPromiseObject(vm));
+        st->queue.front().promise = promise;
+        asyncGenAwait(vm, self, out);
+        return promise.take();
+    }
+    Handle result;
+    if (ok) {
+        result = Handle::adopt(iterResult(vm, out, done));
+        retain(out);
+    }
+    if (!ok || !fulfillsAsItIs(vm, result.get())) {
+        Handle promise = Handle::adopt(newPromiseObject(vm));
+        if (ok) {
+            resolvePromise(vm, promise.get(), result.get());
+        } else {
+            Handle e = Handle::adopt(takeException(vm));
+            rejectPromise(vm, promise.get(), e.get());
+        }
+        result = promise;
+    }
+    st->queue.pop_front();
+    st->running = false;
+    asyncGenDrain(vm, self);
+    return result.take();
+}
+
+namespace {
+
 NATIVE(asyncGenEnqueue)
 {
     UNUSED();
     const int mode = int(reinterpret_cast<std::intptr_t>(data));
+    if (mode == 0 && asyncGenIdle(self) && resultAwaited(vm, args))
+        return asyncGenNextAwaited(vm, self, arg(args, argc, 0));
     JSValue promise = newPromiseObject(vm);
     Handle promiseKeep = Handle::adopt(promise);
     AsyncGenState* st = asyncGenOf(self);

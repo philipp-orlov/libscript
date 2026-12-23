@@ -2111,7 +2111,7 @@ const GenLayout& genLayout() noexcept
         auto at = [&](const void* field) { return std::int32_t(static_cast<const char*>(field) - reinterpret_cast<const char*>(&g)); };
         return GenLayout{at(&g.count), std::int32_t(sizeof(GenState)), at(&g.pcIndex), at(&g.resumeDst), at(&g.state),
                          at(&g.delegating), at(&g.raw), at(&g.unboxed), at(&g.callee), at(&g.resumeCode), at(&g.resumePc),
-                         at(&g.resumeLive), std::uint8_t(GenState::Start), std::uint8_t(GenState::Suspended),
+                         at(&g.resumeLive), at(&g.room), std::uint8_t(GenState::Start), std::uint8_t(GenState::Suspended),
                          std::uint8_t(GenState::Running)};
     }();
     return layout;
@@ -2157,6 +2157,18 @@ JSValue newGenerator(VM& vm, JSFunction* f, CodeBlock* c, JSObject* proto)
 
 bool awaitsResult(const Ins* next, std::uint32_t dst) noexcept { return next->opcode() == Op::Await && next->b == dst; }
 
+bool resultAwaited(const VM& vm, const JSValue* args) noexcept
+{
+    if (vm.frameTop == vm.frameBase)
+        return false;
+    const Frame* fr = vm.frameTop - 1;
+    if (!fr->pc || fr->pc == fr->code->code.data())
+        return false;
+    // (The arguments of a call that another native makes lie elsewhere.)
+    const Ins* call = fr->pc - 1;
+    return call->opcode() == Op::Call && args == fr->R + call->b + 2 && awaitsResult(fr->pc, call->a);
+}
+
 namespace {
 
 /// An `await` that goes on at once: a job resumed this frame with no frame under it, no other job waits, and what it
@@ -2196,6 +2208,10 @@ JSValue suspendFrame(VM& vm, Frame* fr, const Ins* ins)
 bool generatorPristine(VM& vm, JSObject* o)
 {
     JSObject* gp = vm.protos.generator;
+    if (o->cls() == ObjClass::Generator && vm.generatorEpoch == vm.globalEpoch)
+        for (const auto& e : vm.pristineGenerators)
+            if (e.shape == o->h.shape && e.proto->h.shape == e.protoShape)
+                return true;
     auto bare = [&](JSObject* x) {
         const Shape* shape = x->shapeOf(vm);
         return !shape->isDictionary() && shape->count == 0;
@@ -2205,8 +2221,12 @@ bool generatorPristine(VM& vm, JSObject* o)
     JSObject* p = o->proto(vm);
     if (p != gp && (!p || !bare(p) || p->cls() != ObjClass::Plain || proxyOf(p) || p->proto(vm) != gp))
         return false;
-    if (vm.generatorEpoch == vm.globalEpoch)
+    auto found = [&] {
+        vm.pristineGenerators[vm.pristineNext++ % 4] = {o->h.shape, p->h.shape, p};
         return true;
+    };
+    if (vm.generatorEpoch == vm.globalEpoch)
+        return found();
     JSObject* ip = gp->proto(vm);
     std::uint8_t attrs = 0;
     const JSValue* slot = gp->findOwn(vm, vm.atoms.next, &attrs);
@@ -2215,8 +2235,12 @@ bool generatorPristine(VM& vm, JSObject* o)
     slot = ip->findOwn(vm, vm.atoms.symIterator, &attrs);
     if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origIteratorSelf.bits)
         return false;
-    if (vm.watchMethod(gp, gp) && vm.watchMethod(ip, ip))
+    if (vm.watchMethod(gp, gp) && vm.watchMethod(ip, ip)) {
         vm.generatorEpoch = vm.globalEpoch;
+        for (auto& e : vm.pristineGenerators)
+            e = {};
+        return found();
+    }
     return true;
 }
 
@@ -2352,6 +2376,8 @@ int delegateCall(VM& vm, Frame* fr, const Ins* ins)
                 return 1;
             }
             res = isObject(raw) ? raw : bi::iterResult(vm, value, true);
+        } else if (asyncDelegate && nextFn.bits == vm.origAsyncGenNext.bits && bi::asyncGenIdle(iterator)) {
+            res = bi::asyncGenNextAwaited(vm, iterator, sent);
         } else {
             res = vm.call(nextFn, iterator, &sent, 1);
         }

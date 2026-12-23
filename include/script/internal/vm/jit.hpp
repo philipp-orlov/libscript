@@ -260,6 +260,8 @@ inline constexpr std::uint64_t kStepJump = kUninit;
 std::uint64_t stepInstruction(VM& vm, std::uint32_t index);
 /// Whether `next`, where a frame goes on after a call, is an `await` of the call's result, which register `dst` gets.
 bool awaitsResult(const Ins* next, std::uint32_t dst) noexcept;
+/// Whether a native called with `args` was called by the top frame itself, and that frame awaits its result next.
+bool resultAwaited(const VM& vm, const JSValue* args) noexcept;
 /// The `yield` or `await` at `index` of the top frame, a generator's: the frame is left, and what it yields returned (owned).
 /// `kStepFall` for an `await` that went on in place: the frame stays, with the value in the instruction's register.
 JSValue jitSuspend(VM& vm, std::uint32_t index);
@@ -267,7 +269,7 @@ JSValue jitSuspend(VM& vm, std::uint32_t index);
 /// the state, `regs` that of the kept registers, and the value of `state` for a suspended one.
 struct GenLayout
 {
-    std::int32_t count, regs, pcIndex, resumeDst, state, delegating, raw, unboxed, callee, resumeCode, resumePc, resumeLive;
+    std::int32_t count, regs, pcIndex, resumeDst, state, delegating, raw, unboxed, callee, resumeCode, resumePc, resumeLive, room;
     std::uint8_t start, suspended, running;
 };
 const GenLayout& genLayout() noexcept;

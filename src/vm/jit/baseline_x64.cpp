@@ -6078,7 +6078,7 @@ void Baseline::emit(std::uint32_t i)
         return;
     }
     case Op::Yield: case Op::Await: case Op::YieldDelegate:
-        if (in.opcode() == Op::Yield)
+        if (in.opcode() != Op::Await)
             yieldInLine(i, in);
         sideDoor();
         a_.mov(RDI, R12);
@@ -9774,7 +9774,8 @@ void Baseline::call(std::uint32_t i, const Ins& in)
 }
 
 /// `yield` of a deferred frame, a generator's whose state is in its cell and keeps as many registers as the yield does:
-/// what `suspendFrame` does, here, and the frame left with the value it yields. Anything else goes on to what follows.
+/// what `suspendFrame` does, here, and the frame left with the value it yields. The same for a `yield*` that gives out a
+/// value (`GenState::unboxed`) and not an inner result object. Anything else goes on to what follows.
 void Baseline::yieldInLine(std::uint32_t i, const Ins& in)
 {
     if (!def_ || optimizing() || ssa_ || i + 1 >= code_->suspendAt.size())
@@ -9799,6 +9800,11 @@ void Baseline::yieldInLine(std::uint32_t i, const Ins& in)
     state();
     a_.cmpI32(mem(RSI, L.count), std::int32_t(n));
     a_.jcc(CNE, other);
+    const bool delegating = in.opcode() == Op::YieldDelegate;
+    if (delegating && in.c == 0) {
+        a_.cmpI8(mem(RSI, L.unboxed), 0);
+        a_.jcc(CE, other);
+    }
     for (std::uint32_t k = 0; k < n; ++k) {
         // A kept register takes its count when it changes (`GenState::suspend`).
         Label same;
@@ -9813,8 +9819,9 @@ void Baseline::yieldInLine(std::uint32_t i, const Ins& in)
         state();
         a_.bind(same);
     }
-    a_.movImm(RCX, 0);
+    a_.movImm(RCX, delegating);
     a_.mov8(mem(RSI, L.delegating), RCX);
+    a_.movImm(RCX, 0);
     a_.mov8(mem(RSI, L.raw), RCX);
     a_.mov8(mem(RSI, L.unboxed), RCX);
     a_.mov8(mem(R12, vmOffset(&vm_.suspendedOnAwait)), RCX);
@@ -9901,7 +9908,7 @@ void Baseline::genStep(std::uint32_t i, const Ins& in, Label& other, Label& done
     a_.jmp(other);
 }
 
-/// What `jitGenEnter` does, here, for a generator suspended at a `yield` (not a `yield*`) whose state is in its cell and
+/// What `jitGenEnter` does, here, for a generator suspended at a `yield` or a `yield*` whose state is in its cell and
 /// whose code is compiled, with room on the stack and for a frame: its frame pushed with its kept registers, and `enter`
 /// reached with rsi the frame, rdi its registers, rdx where its code goes on. Anything else goes to `viaRuntime`.
 void Baseline::genEnterInLine(std::uint32_t i, const Ins& in, Label& viaRuntime, Label& enter)
@@ -9930,15 +9937,11 @@ void Baseline::genEnterInLine(std::uint32_t i, const Ins& in, Label& viaRuntime,
     // rdx: the state, after the generator's slots.
     a_.movzx8(RCX, mem(RSI, kHdrAux));
     a_.lea(RDX, mem(RSI, RCX, 8, std::int32_t(JSObject::kHeaderBytes)));
-    // Suspended at a `yield`, or not started (whose first registers are kept as at a suspension).
-    Label suspended, started;
+    // Suspended, or not started (whose first registers are kept as at a suspension).
+    Label started;
     a_.cmpI8(mem(RDX, L.state), L.suspended);
-    a_.jcc(CE, suspended);
+    a_.jcc(CE, started);
     a_.cmpI8(mem(RDX, L.state), L.start);
-    a_.jcc(CNE, viaRuntime);
-    a_.jmp(started);
-    a_.bind(suspended);
-    a_.cmpI8(mem(RDX, L.delegating), 0);
     a_.jcc(CNE, viaRuntime);
     a_.bind(started);
     // rcx its code, r8 the code's compiled code; the place it stopped must be in that code.
@@ -9999,6 +10002,11 @@ void Baseline::genEnterInLine(std::uint32_t i, const Ins& in, Label& viaRuntime,
         else
             a_.movImm(RAX, kUndefined);
         a_.mov(mem(R9, RDI, 8, 0), RAX);
+        // At a `yield*`: a `next` for the inner iterator.
+        a_.cmpI8(mem(RDX, L.delegating), 0);
+        a_.jcc(CE, notSent);
+        a_.movImm(RAX, JSValue::int32(0).bits);
+        a_.mov(mem(R9, RDI, 8, 8), RAX);
         a_.bind(notSent);
     }
     a_.movImm(RAX, L.running);
@@ -10485,6 +10493,7 @@ bool VM::forgetShapeIds() noexcept
         s.arraySpeciesShape = s.arraySpeciesNamed = 0;  // (no array's shape is 0)
         s.arraySpeciesEpoch = ~0u;
         s.noThenEpoch = ~0u;
+        s.generatorEpoch = ~0u;  // (`pristineGenerators`)
         for (RegExpSlot& slot : s.regexpSlots)
             slot.shape = VM::kNoShape;  // (looked up again, by its key, at its next use)
         for (SpeciesHit& h : s.speciesHits)

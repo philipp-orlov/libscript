@@ -483,7 +483,8 @@ void VM::afterCollect() noexcept
     if (!lastCollectMinor_)
         ageCode();
     shrinkIdleBuffers();
-    heap.trim();
+    if (ctx.trimsNow)
+        heap.trim();
 }
 
 void VM::trimAfterBurst() noexcept

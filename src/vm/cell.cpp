@@ -58,7 +58,7 @@ void* VM::allocCellSlow(std::size_t bytes, Kind kind, ObjClass cls, std::uint8_t
         // A minor collection frees young cycles only; once the cells have more than doubled since a whole look, take one.
         const bool full = liveCells > cellsAfterFull_ * 2 + kMinCellBudget;
         if (ctx.options.cycles == Context::Options::Cycles::Auto)
-            ctx.collectCycles(!full);
+            ctx.collectCycles(!full, true);
         if (liveCells >= cellBudget_)  // the collection did not run its engine's part
             cellBudget_ = liveCells * 2;
     }

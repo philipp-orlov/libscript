@@ -598,7 +598,7 @@ void ContextImpl::collectIfDue()
     // has doubled since it last was looked at whole, or is over its limit. A host that collects itself: nothing here.
     if (options.cycles == Context::Options::Cycles::Auto) {
         const bool full = overBudget || heapBytes > std::max<std::uint64_t>(bytesAfterFull * 2, 4u << 20);
-        collectCycles(!full);
+        collectCycles(!full, true);
     }
 
     // Both budgets are re-armed from the size that survived, so a program that
@@ -613,8 +613,12 @@ void ContextImpl::collectIfDue()
         throw Error(ErrorCode::OutOfMemory, "the context exceeded its memory limit");
 }
 
-void ContextImpl::collectCycles(bool minor)
+void ContextImpl::collectCycles(bool minor, bool paced)
 {
+    const std::uint64_t now = sys::monotonicNs();
+    trimsNow = !paced || !lastTrimNs_ || now - lastTrimNs_ >= 1000000000u;
+    if (trimsNow)
+        lastTrimNs_ = now;
     // What the stacks of the engines hold counts as held from outside for the whole collection.
     struct Roots
     {
@@ -728,7 +732,8 @@ void ContextImpl::collectCycles(bool minor)
         runtimes_[i]->afterCollect();
     sweepStrings();
     trimBuffers();
-    heap.trim();
+    if (trimsNow)
+        heap.trim();
     payloadPool().trim();
     compilePool().trim();
 }

@@ -66,12 +66,24 @@ void throughImage(VM& vm, CodeBlock*& code, std::string_view name)
 }
 #endif
 
+/// While a large source is parsed: its tree in blocks of huge pages (`Node::largeTree`).
+struct LargeTree
+{
+    static constexpr std::size_t kSourceBytes = std::size_t(1) << 20;
+    explicit LargeTree(std::string_view source) noexcept
+    {
+        if (source.size() >= kSourceBytes)
+            ecmascript::Node::largeTree(true);
+    }
+    ~LargeTree() { ecmascript::Node::largeTree(false); }
+};
+
 std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_view source, std::string_view name,
                                                 std::vector<Diagnostic>&)
 {
     VM& vm = ctx.vm();
     ecmascript::Parser parser(source, std::string(name), /*typescript=*/false);
-    ecmascript::NodePtr tree = parser.parseProgram();
+    ecmascript::NodePtr tree = (LargeTree(source), parser.parseProgram());
     auto unit = std::make_shared<Program>();
     unit->language = Language::JavaScript;
     unit->name = std::string(name);
@@ -103,7 +115,7 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
         parser.twoStepModule();
     if (info.jsx)
         parser.readJsx();
-    ecmascript::NodePtr tree = parser.parseModule(syntax, params);
+    ecmascript::NodePtr tree = (LargeTree(source), parser.parseModule(syntax, params));
 #if SCRIPT_LANG_TYPESCRIPT
     if (typescript)
         ecmascript::erase(*tree);

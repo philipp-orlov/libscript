@@ -191,7 +191,12 @@ struct ContextImpl
     /// Break unreachable reference cycles. Everything else is freed eagerly.
     /// `minor` looks only at what was made since the last collection: a cycle among those that nothing older or outside
     /// refers to is garbage, and survivors become old.
-    void collectCycles(bool minor = false);
+    /// `paced`: a collection that the program's allocations brought, which gives idle blocks of cells back to the system at
+    /// most once a second. A program that collects many times a second would have the same pages faulted in again each time.
+    void collectCycles(bool minor = false, bool paced = false);
+    /// Whether the collection that ends now gives idle blocks of cells back.
+    bool trimsNow = true;
+    std::uint64_t lastTrimNs_ = 0;
     /// What the heap held after the last full collection.
     std::uint64_t bytesAfterFull = 0;
     /// Collect if either budget has been passed. Throws `OutOfMemory` when the

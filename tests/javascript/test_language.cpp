@@ -6710,3 +6710,20 @@ bad;
 )JS"),
              std::string());
 }
+
+TEST(aProgramOfMegabytesCompilesAndASyntaxErrorInOneIsReported)
+{
+    // The tree of a source of a megabyte or more comes from blocks of its own size.
+    std::string source = "let sum = 0;\n";
+    for (int i = 0; source.size() < (std::size_t(3) << 20); ++i)
+        source += "function f" + std::to_string(i) + "(a) { return a + " + std::to_string(i) + "; } sum += f" + std::to_string(i) + "(1);\n";
+    CHECK_EQ(run((source + "f0(1) + ':' + f9(1) + ':' + (sum > 0);").c_str()), std::string("1:10:true"));
+    bool threw = false;
+    try {
+        (void)run((source + "let = = 1;").c_str());
+    } catch (const script::Error&) {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK_EQ(run("[1, 2, 3].map(x => x * 2).join();"), std::string("2,4,6"));
+}

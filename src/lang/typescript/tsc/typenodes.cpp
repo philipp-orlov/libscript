@@ -2514,7 +2514,7 @@ Type* Checker::getTypeFromImportTypeNode(Node* node)
         return fail();
     }
     PoolVector<Node*> names;
-    for (Node* n = node->name; n; n = n->is(Kind::QualifiedName) ? n->expression : nullptr)
+    for (Node* n = node->name; n; n = n->is(Kind::QualifiedName) ? n->expression : static_cast<Node*>(nullptr))
         names.insert(names.begin(), n->is(Kind::QualifiedName) ? n->name : n);
     Symbol* currentNamespace = moduleSymbol;
     for (std::size_t i = 0; i < names.size(); ++i) {

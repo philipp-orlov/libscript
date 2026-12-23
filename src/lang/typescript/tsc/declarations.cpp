@@ -670,14 +670,14 @@ void DeclarationTransformer::transformCommonJSExport(Node* input, const Node* na
 {
     if (!seenCommonJSExports.insert(name->text).second)
         return;
-    Node* const value = input->kind == Kind::BinaryExpression ? input->initializer : nullptr;
+    Node* const value = input->kind == Kind::BinaryExpression ? input->initializer : static_cast<Node*>(nullptr);
     // "export { source as name }"
     if (value && value->kind == Kind::Identifier && input->symbol && input->symbol->declarations.size() == 1 &&
         input->parent->kind == Kind::ExpressionStatement && input->parent->parent->kind == Kind::SourceFile)
         return tracker.checkEntityNameVisibility(value, enclosingDeclaration);
     Node* const expression = value ? skipParentheses(value) : nullptr;
     if (expression && expression->kind == Kind::ClassExpression) {
-        tracker.watchedClassSymbol = expression->name ? expression->symbol : nullptr;
+        tracker.watchedClassSymbol = expression->name ? expression->symbol : static_cast<Symbol*>(nullptr);
         transformClassDeclaration(expression);
         tracker.watchedClassSymbol = nullptr;
         return;

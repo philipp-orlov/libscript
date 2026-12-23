@@ -25,7 +25,7 @@ Node* questionTokenOf(const Node* node)
 
 Node* exclamationTokenOf(const Node* node)
 {
-    return node->token && node->token->is(Kind::ExclamationToken) ? node->token : nullptr;
+    return node->token && node->token->is(Kind::ExclamationToken) ? node->token : static_cast<Node*>(nullptr);
 }
 
 bool isModifierNode(const Node* node)
@@ -1024,7 +1024,7 @@ bool Checker::checkGrammarForInOrForOfStatement(Node* forInOrOfStatement)
     if (checkGrammarStatementInAmbientContext(node))
         return true;
     const bool isForIn = node->is(Kind::ForInStatement);
-    Node* const awaitModifier = isForIn ? nullptr : node->token;
+    Node* const awaitModifier = isForIn ? static_cast<Node*>(nullptr) : node->token;
     if (awaitModifier && !(node->flags & NodeFlags::AwaitContext)) {
         SourceFile* const sourceFile = getSourceFileOfNode(node);
         if (isInTopLevelContext(node)) {

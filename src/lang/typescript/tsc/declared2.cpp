@@ -218,7 +218,7 @@ Node* getLateBindableExpression(const Node* name)
         return nullptr;
     Node* expr = name->is(Kind::ComputedPropertyName)      ? name->expression
                  : name->is(Kind::ElementAccessExpression) ? name->initializer
-                                                           : nullptr;
+                                                           : static_cast<Node*>(nullptr);
     return expr && isEntityNameExpression(expr) ? expr : nullptr;
 }
 
@@ -314,7 +314,7 @@ bool isNumericName(Checker& c, Node* name)
 Node* getFirstNameOfSymbol(const Symbol* symbol)
 {
     Node* declaration = symbol->declarations.empty() ? nullptr : symbol->declarations[0];
-    return declaration && isNamedDeclaration(declaration) ? declaration->name : nullptr;
+    return declaration && isNamedDeclaration(declaration) ? declaration->name : static_cast<Node*>(nullptr);
 }
 
 /// The index signature that properties with computed names imply (getObjectLiteralIndexInfo, from the first property on).
@@ -2015,7 +2015,7 @@ Symbol* Checker::createUnionOrIntersectionProperty(UnionOrIntersectionType* cont
         // different than its instantiated parent!). They also have a ".containingType" set.
         SymbolLinks& links = getSymbolLinks(singleProp);
         Symbol* clone = local::createSymbolWithType(*this, singleProp, getTypeOfSymbol(singleProp));
-        const Symbol* declared = singleProp->valueDeclaration ? singleProp->valueDeclaration->symbol : nullptr;
+        const Symbol* declared = singleProp->valueDeclaration ? singleProp->valueDeclaration->symbol : static_cast<Symbol*>(nullptr);
         clone->parent = declared ? declared->parent : nullptr;
         SymbolLinks& cloneLinks = getSymbolLinks(clone);
         cloneLinks.property.write().containingType = containingType;
@@ -2405,7 +2405,7 @@ Signature* Checker::getSignatureFromDeclaration(Node* declaration)
         const Kind otherKind = declaration->is(Kind::GetAccessor) ? Kind::SetAccessor : Kind::GetAccessor;
         if (Node* other = getDeclarationOfKind(getSymbolOfDeclaration(declaration), otherKind)) {
             const Node* parameter = getThisParameter(other);
-            thisParameter = parameter ? parameter->symbol : nullptr;
+            thisParameter = parameter ? parameter->symbol : static_cast<Symbol*>(nullptr);
         }
     }
     if (isJS && !hasThisParameter) {

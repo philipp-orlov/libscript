@@ -230,7 +230,7 @@ bool isAny(const Node* n, Kind k, Rest... rest) noexcept
 }
 
 /// What TypeScript's "node.name" is; null for a kind that has no "name" there.
-Node* nameOf(const Node* n) noexcept { return has(n, KindBits::Named) ? n->name : nullptr; }
+Node* nameOf(const Node* n) noexcept { return has(n, KindBits::Named) ? n->name : static_cast<Node*>(nullptr); }
 
 bool contains(NodeList list, const Node* n) noexcept { return std::find(list.begin(), list.end(), n) != list.end(); }
 
@@ -1195,7 +1195,7 @@ Node* getNonAssignedNameOfDeclaration(const Node* n)
                 case AssignmentDeclarationKind::ObjectDefinePrototypeProperty: return n->list[1];
                 default: return nullptr;
             }
-        case Kind::ExportAssignment: return isIdentifier(n->expression) ? n->expression : nullptr;
+        case Kind::ExportAssignment: return isIdentifier(n->expression) ? n->expression : static_cast<Node*>(nullptr);
         case Kind::ElementAccessExpression: return getElementOrPropertyAccessName(n);
         default: return nameOf(n);
     }
@@ -1249,7 +1249,7 @@ Atom getTextOfPropertyName(const Node* name)
     if (!name)
         return nullptr;
     switch (name->kind) {
-        case Kind::ComputedPropertyName: return isStringOrNumericLiteralLike(name->expression) ? name->expression->text : nullptr;
+        case Kind::ComputedPropertyName: return isStringOrNumericLiteralLike(name->expression) ? name->expression->text : static_cast<Atom>(nullptr);
         case Kind::JsxNamespacedName:
             return intern(std::string(str(name->expression->text)).append(":").append(str(name->name->text)));
         default: return name->text;
@@ -1275,9 +1275,9 @@ std::string entityNameToString(const Node* name)
 Node* getEffectiveTypeAnnotationNode(const Node* n)
 {
     // (In a JavaScript file the parser has put the type of a JSDoc comment where a type annotation would be.)
-    return has(n, KindBits::TypeAnnotated) ? n->type : nullptr;
+    return has(n, KindBits::TypeAnnotated) ? n->type : static_cast<Node*>(nullptr);
 }
-Node* getEffectiveReturnTypeNode(const Node* n) { return isFunctionLike(n) ? n->type : nullptr; }
+Node* getEffectiveReturnTypeNode(const Node* n) { return isFunctionLike(n) ? n->type : static_cast<Node*>(nullptr); }
 NodeList getEffectiveTypeParameterDeclarations(const Node* n)
 {
     // (Of a reference or a call the same field holds type arguments.)
@@ -1285,7 +1285,7 @@ NodeList getEffectiveTypeParameterDeclarations(const Node* n)
                ? n->typeParameters
                : NodeList();
 }
-Node* getEffectiveConstraintOfTypeParameter(const Node* n) { return isAny(n, Kind::TypeParameter) ? n->type : nullptr; }
+Node* getEffectiveConstraintOfTypeParameter(const Node* n) { return isAny(n, Kind::TypeParameter) ? n->type : static_cast<Node*>(nullptr); }
 
 Node* getEffectiveInitializer(const Node* n)
 {
@@ -1399,23 +1399,23 @@ Node* getExternalModuleName(const Node* n)
         case Kind::ImportType:
             return isAny(n->expression, Kind::LiteralType) && isAny(n->expression->expression, Kind::StringLiteral)
                        ? n->expression->expression
-                       : nullptr;
+                       : static_cast<Node*>(nullptr);
         case Kind::CallExpression: return n->list.empty() ? nullptr : n->list[0];
-        case Kind::ModuleDeclaration: return isAny(n->name, Kind::StringLiteral) ? n->name : nullptr;
+        case Kind::ModuleDeclaration: return isAny(n->name, Kind::StringLiteral) ? n->name : static_cast<Node*>(nullptr);
         default: return nullptr;
     }
 }
 Node* getExternalModuleImportEqualsDeclarationExpression(const Node* n)
 {
-    return isExternalModuleImportEqualsDeclaration(n) ? n->type->expression : nullptr;
+    return isExternalModuleImportEqualsDeclaration(n) ? n->type->expression : static_cast<Node*>(nullptr);
 }
 Node* getNamespaceDeclarationNode(const Node* n)
 {
     if (isAny(n, Kind::ImportDeclaration))
-        return n->body && isAny(n->body->body, Kind::NamespaceImport) ? n->body->body : nullptr;
+        return n->body && isAny(n->body->body, Kind::NamespaceImport) ? n->body->body : static_cast<Node*>(nullptr);
     if (isAny(n, Kind::ImportEqualsDeclaration))
         return mut(n);
-    return isAny(n, Kind::ExportDeclaration) && isAny(n->body, Kind::NamespaceExport) ? n->body : nullptr;
+    return isAny(n, Kind::ExportDeclaration) && isAny(n->body, Kind::NamespaceExport) ? n->body : static_cast<Node*>(nullptr);
 }
 bool isDefaultImport(const Node* n) { return isAny(n, Kind::ImportDeclaration) && n->body && n->body->name; }
 Node* getImmediatelyInvokedFunctionExpression(const Node* func)

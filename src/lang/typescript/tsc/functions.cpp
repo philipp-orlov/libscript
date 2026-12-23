@@ -655,7 +655,7 @@ Type* Checker::checkIfExpressionRefinesParameter(Node* func, Node* expr, Node* p
 {
     FlowNode* antecedent = expr->flowNode                               ? expr->flowNode
                            : expr->parent->is(Kind::ReturnStatement) ? expr->parent->flowNode
-                                                                        : nullptr;
+                                                                        : static_cast<FlowNode*>(nullptr);
     if (!antecedent)
         antecedent = createFlowNode(FlowFlags::Start, nullptr, nullptr);
     FlowNode* trueCondition = createFlowNode(FlowFlags::TrueCondition, expr, antecedent);

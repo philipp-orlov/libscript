@@ -63,7 +63,7 @@ Node* getTypeAnnotationOfAssignment(const Node* assignment)
     Node* tag = getJSDocTag(assignment, Kind::JSDocTypeTag);
     if (!tag && assignment->parent && assignment->parent->is(Kind::ExpressionStatement))
         tag = getJSDocTag(assignment->parent, Kind::JSDocTypeTag);
-    return tag && tag->type ? tag->type->type : nullptr;
+    return tag && tag->type ? tag->type->type : static_cast<Node*>(nullptr);
 }
 
 /// What Object.defineProperty(x, "name", descriptor) says of the type of the property.

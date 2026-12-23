@@ -1788,7 +1788,7 @@ bool Checker::elaborateObjectLiteral(Node* node, Type* source, Type* target, Rel
                 ? &D::Type_of_computed_property_s_value_is_0_which_is_not_assignable_to_type_1
                 : nullptr;
         if (elaborateElement(source, target, relation, prop->name,
-                             isAssignment ? prop->initializer : nullptr, type, message,
+                             isAssignment ? prop->initializer : static_cast<Node*>(nullptr), type, message,
                              containingMessageChain, errorOutput))
             reportedError = true;
     }

@@ -1438,7 +1438,7 @@ static bool relatedInformationOfReason(const Program& program, const FileInclude
     };
     const auto inOption = [&](const char* option, std::string_view value) -> const Node* {
         const Node* property = findProperty(getCompilerOptionsObject(file), option);
-        const Node* list = property ? property->initializer : nullptr;
+        const Node* list = property ? property->initializer : static_cast<Node*>(nullptr);
         if (list && list->is(Kind::ArrayLiteralExpression))
             for (const Node* e : list->list)
                 if (isStringLiteralLike(e) && toFileNameLowerCase(str(e->text)) == toFileNameLowerCase(value))

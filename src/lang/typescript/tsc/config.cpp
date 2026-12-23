@@ -144,7 +144,7 @@ Node* getCompilerOptionsObject(const SourceFile* configFile, Node** property)
     Node* p = findProperty(rootObject(configFile), "compilerOptions");
     if (property)
         *property = p;
-    return p && p->initializer && p->initializer->is(Kind::ObjectLiteralExpression) ? p->initializer : nullptr;
+    return p && p->initializer && p->initializer->is(Kind::ObjectLiteralExpression) ? p->initializer : static_cast<Node*>(nullptr);
 }
 
 Node* getConfigArrayElement(const SourceFile* configFile, std::string_view property, std::string_view value)
@@ -574,7 +574,7 @@ private:
             if (!element->is(Kind::ObjectLiteralExpression))
                 continue;
             const Node* path = findProperty(element, "path");
-            const Node* value = path ? path->initializer : nullptr;
+            const Node* value = path ? path->initializer : static_cast<Node*>(nullptr);
             if (!value || !isStringLiteral(value)) {
                 report(file, value ? value : element, Diagnostics::Compiler_option_0_requires_a_value_of_type_1, {"reference.path", "string"});
                 continue;

@@ -484,7 +484,7 @@ struct ContentMappers::Impl
                 const Node* next = nullptr;
                 if (step.isString() && at->is(Kind::ObjectLiteralExpression)) {
                     const Node* p = findProperty(at, step.string);
-                    next = p ? p->initializer : nullptr;
+                    next = p ? p->initializer : static_cast<Node*>(nullptr);
                 } else if (isOffset(step) && at->is(Kind::ArrayLiteralExpression) && step.number < double(at->list.size())) {
                     next = at->list[std::size_t(step.number)];
                 }

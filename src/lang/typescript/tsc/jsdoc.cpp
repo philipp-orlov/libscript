@@ -591,7 +591,7 @@ Node* Parser::JSDocParser::makeProperty(Node* tag)
     n->name = reparsed(tag->name->kind == Kind::QualifiedName ? tag->name->name : tag->name);
     if (isOptionalTag(tag))
         n->token = reparsed(finish(p_.make(Kind::QuestionToken), tag->pos, tag->end));
-    n->type = tag->type ? tag->type->type : nullptr;
+    n->type = tag->type ? tag->type->type : static_cast<Node*>(nullptr);
     return reparsed(finish(n, tag->pos, tag->end));
 }
 
@@ -601,7 +601,7 @@ Node* Parser::JSDocParser::makeParameter(Node* tag)
     n->name = reparsed(tag->name);
     if (tag->kind != Kind::JSDocThisTag && isOptionalTag(tag))
         n->body = reparsed(finish(p_.make(Kind::QuestionToken), tag->pos, tag->end));
-    n->type = tag->type ? tag->type->type : nullptr;
+    n->type = tag->type ? tag->type->type : static_cast<Node*>(nullptr);
     if (n->type && n->type->kind == Kind::JSDocVariadicType) {  // "...T" is "...name: T", so T must be an array type
         n->token = reparsed(finish(p_.make(Kind::DotDotDotToken), tag->pos, tag->end));
         n->type = n->type->type;
@@ -639,7 +639,7 @@ Node* Parser::JSDocParser::parseSignature(std::uint32_t tagStart, bool isCallbac
         next();
         Node* type = tryParseTypeExpression();
         skipComment();
-        n->type = type ? type->type : nullptr;
+        n->type = type ? type->type : static_cast<Node*>(nullptr);
         return true;
     });
     if (!n->type && isCallback)
@@ -906,7 +906,7 @@ bool sameHeritageName(const Node* a, const Node* b) noexcept
 Node* assignmentOf(const Node* n) noexcept
 {
     return n->kind == Kind::ExpressionStatement && n->expression->kind == Kind::BinaryExpression &&
-           n->expression->token->kind == Kind::EqualsToken ? n->expression : nullptr;
+           n->expression->token->kind == Kind::EqualsToken ? n->expression : static_cast<Node*>(nullptr);
 }
 
 Node* firstDeclarationOf(const Node* n) noexcept

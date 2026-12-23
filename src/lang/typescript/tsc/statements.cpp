@@ -822,7 +822,7 @@ Node* getArrayElementTypeNode(Node* node)
                     (node->list[0]->is(Kind::NamedTupleMember) && node->list[0]->token))) {
             node = node->list[0]->type;
         } else {
-            return node->is(Kind::ArrayType) ? node->type : nullptr;
+            return node->is(Kind::ArrayType) ? node->type : static_cast<Node*>(nullptr);
         }
     }
 }
@@ -1166,7 +1166,7 @@ void Checker::checkJSDocAugmentsTags(Node* classLike, Type* baseType)
     const auto rightmostName = [](const Node* expression) -> const Node* {
         return expression->is(Kind::Identifier)                 ? expression
                : expression->is(Kind::PropertyAccessExpression) ? expression->name
-                                                                : nullptr;
+                                                                : static_cast<Node*>(nullptr);
     };
     // A class that is no name, such as "mixin(A)", must only fit the comment.
     const bool isName = isEntityNameExpression(extend->expression);

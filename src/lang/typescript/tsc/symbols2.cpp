@@ -64,7 +64,7 @@ Node* propertyNameOrName(const Node* specifier)
 Node* getCommonJSPropertyAccess(const Node* node)
 {
     return node->is(Kind::VariableDeclaration) && node->initializer && node->initializer->is(Kind::PropertyAccessExpression) ? node->initializer
-                                                                                                                               : nullptr;
+                                                                                                                               : static_cast<Node*>(nullptr);
 }
 
 /// The "x" of "const a = require('x')" or "const a = require('x').y".
@@ -84,7 +84,7 @@ Node* getModuleSpecifierForImportOrExport(const Node* node)
     case Kind::NamespaceExport:
         return node->parent->expression;
     case Kind::ImportEqualsDeclaration:
-        return node->type->is(Kind::ExternalModuleReference) ? node->type->expression : nullptr;
+        return node->type->is(Kind::ExternalModuleReference) ? node->type->expression : static_cast<Node*>(nullptr);
     case Kind::NamespaceImport:
     case Kind::ExportSpecifier:
         return node->parent->parent->expression;
@@ -122,7 +122,7 @@ bool isSideEffectImport(const Node* node)
 /// The value of "resolution-mode" in the attributes of an import, an export or an import type.
 bool hasResolutionModeOverride(const Node* node)
 {
-    const Node* attributes = node ? node->initializer : nullptr;
+    const Node* attributes = node ? node->initializer : static_cast<Node*>(nullptr);
     if (!attributes)
         return false;
     for (const Node* attribute : attributes->list)
@@ -186,7 +186,7 @@ Node* getContextSpecifier(const Node* location)
         if (declaration->expression)
             return declaration->expression;
     const Node* importEquals = findAncestor(location, [](Node* n) { return isExternalModuleImportEqualsDeclaration(n); });
-    return importEquals ? importEquals->type->expression : nullptr;
+    return importEquals ? importEquals->type->expression : static_cast<Node*>(nullptr);
 }
 
 }  // namespace
@@ -394,7 +394,7 @@ Symbol* Checker::getTargetOfImportEqualsDeclaration(Node* node)
 /// "import a = b.c.d": an error when one of the names is there as a type only.
 void Checker::checkAndReportErrorForResolvingImportAliasToTypeOnlySymbol(Node* node)
 {
-    for (Node* name = node->type; name; name = name->is(Kind::QualifiedName) ? name->expression : nullptr) {
+    for (Node* name = node->type; name; name = name->is(Kind::QualifiedName) ? name->expression : static_cast<Node*>(nullptr)) {
         Symbol* const symbol = resolveEntityName(name, kAnyMeaning, true, true);
         const Node* const typeOnlyDeclaration = symbol ? getTypeOnlyAliasDeclaration(symbol) : nullptr;
         if (!typeOnlyDeclaration)

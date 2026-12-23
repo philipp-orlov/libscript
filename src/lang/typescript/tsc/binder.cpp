@@ -1054,7 +1054,7 @@ private:
         if ((declaration->is(Kind::VariableDeclaration) && (js || (declaration->parent->flags & NodeFlags::Const))) ||
             (js && declaration->is(Kind::BinaryExpression)))
             initializer = declaration->initializer;
-        return isExpandoInitializer(initializer) ? initializer->symbol : nullptr;
+        return isExpandoInitializer(initializer) ? initializer->symbol : static_cast<Symbol*>(nullptr);
     }
 
     // ------------------------------------------------------------------ strict mode ---

@@ -2208,7 +2208,7 @@ Printed NodeBuilder::serializeTypeForDeclaration(Type* type, Symbol* symbol, con
 {
     if (enclosingDeclaration) {
         const Node* declaration = parameter && parameter->type ? parameter : nullptr;
-        Node* existing = declaration ? declaration->type : nullptr;
+        Node* existing = declaration ? declaration->type : static_cast<Node*>(nullptr);
         if (!existing && !symbol->declarations.empty()) {
             declaration = symbol->valueDeclaration ? symbol->valueDeclaration : symbol->declarations[0];
             existing = isAccessor(declaration)             ? c.getAnnotatedAccessorTypeNode(declaration)
@@ -2952,7 +2952,7 @@ std::optional<Printed> NodeBuilder::visitExistingNodeWorker(Node* node)
             return Printed{std::move(text)};
         }
         case Kind::ImportType: {
-            Node* const literal = node->expression ? node->expression->expression : nullptr;
+            Node* const literal = node->expression ? node->expression->expression : static_cast<Node*>(nullptr);
             if (!literal || !isStringLiteralLike(literal))
                 return std::nullopt;
             std::string specifier(getTextOfNode(literal));

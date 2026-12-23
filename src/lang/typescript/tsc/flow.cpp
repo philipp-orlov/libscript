@@ -2437,7 +2437,7 @@ PoolVector<Atom>* Checker::getSwitchClauseTypeOfWitnesses(Node* switchStatement)
     for (const Node* const clause : switchStatement->body->list) {
         if (clause->is(Kind::CaseClause) && !isStringLiteralLike(clause->expression))
             return switchClauseWitnesses[switchStatement] = nullptr;
-        const Atom text = clause->is(Kind::CaseClause) && !str(clause->expression->text).empty() ? clause->expression->text : nullptr;
+        const Atom text = clause->is(Kind::CaseClause) && !str(clause->expression->text).empty() ? clause->expression->text : static_cast<Atom>(nullptr);
         const bool isNew = std::find(witnesses.begin(), witnesses.end(), text) == witnesses.end();
         witnesses.push_back(isNew ? text : nullptr);
     }

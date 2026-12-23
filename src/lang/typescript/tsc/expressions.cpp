@@ -1529,7 +1529,7 @@ Type* Checker::checkObjectLiteral(Node* node, std::uint32_t checkMode)
                 Type* declaredType = getTypeFromTypeNode(memberDecl->type);
                 checkTypeAssignableToAndOptionallyElaborate(
                     type, declaredType, memberDecl,
-                    memberDecl->kind == Kind::PropertyAssignment ? memberDecl->initializer : nullptr);
+                    memberDecl->kind == Kind::PropertyAssignment ? memberDecl->initializer : static_cast<Node*>(nullptr));
                 type = declaredType;
             }
             objectFlags |= type->objectFlags & ObjectFlags::PropagatingFlags;
@@ -2208,7 +2208,7 @@ void Checker::checkTestingKnownTruthyCallableOrAwaitableOrEnumMemberType(Node* c
                 return;
             Node* testedNode = isIdentifier(location)                             ? location
                                : location->kind == Kind::PropertyAccessExpression ? location->name
-                                                                                  : nullptr;
+                                                                                  : static_cast<Node*>(nullptr);
             Symbol* testedSymbol = testedNode ? getSymbolOfTestedName(testedNode) : nullptr;
             if (!testedSymbol && !isPromise)
                 return;
@@ -2603,7 +2603,7 @@ Type* Checker::checkBinaryLikeExpression(Node* left, Node* operatorToken, Node* 
         const bool inIfStatement = parent->kind == Kind::IfStatement;
         if (op == Kind::AmpersandAmpersandToken || inIfStatement)
             checkTestingKnownTruthyCallableOrAwaitableOrEnumMemberType(left, leftType,
-                                                                       inIfStatement ? parent->body : nullptr);
+                                                                       inIfStatement ? parent->body : static_cast<Node*>(nullptr));
         if (op != Kind::QuestionQuestionToken)
             checkTruthinessOfType(leftType, left);
     }

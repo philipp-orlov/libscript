@@ -483,7 +483,7 @@ Type* Checker::getContextualTypeForAssignmentExpression(Node* binary)
             // If "F" of "F.x = expr" is a variable with an annotation, that type can be asked without a cycle.
             Node* declaration = symbol->valueDeclaration;
             Node* typeNode =
-                declaration && declaration->is(Kind::VariableDeclaration) ? declaration->type : nullptr;
+                declaration && declaration->is(Kind::VariableDeclaration) ? declaration->type : static_cast<Node*>(nullptr);
             if (!typeNode)
                 return nullptr;
             if (left->is(Kind::PropertyAccessExpression))
@@ -741,14 +741,14 @@ Type* Checker::discriminateContextualTypeByObjectMembers(Node* node, UnionType* 
                 continue;
             Node* value = p->is(Kind::PropertyAssignment)            ? p->initializer
                           : p->is(Kind::ShorthandPropertyAssignment) ? p->name
-                                                                     : nullptr;
+                                                                     : static_cast<Node*>(nullptr);
             if (!value || (p->is(Kind::PropertyAssignment) && !isPossiblyDiscriminantValue(value)) ||
                 !isDiscriminantProperty(contextualType, p->symbol->escapedName))
                 continue;
             discriminators.emplace_back([this, value] { return getContextFreeTypeOfExpression(value); },
                                         p->symbol->escapedName);
         }
-        const SymbolTable* members = node->symbol ? node->symbol->members : nullptr;
+        const SymbolTable* members = node->symbol ? node->symbol->members : static_cast<SymbolTable*>(nullptr);
         for (Symbol* s : getPropertiesOfType(contextualType)) {
             // (A table that is not there is an empty one here: the binder makes none for "{}".)
             if ((s->flags & SymbolFlags::Optional) && node->symbol && !(members && members->has(s->escapedName)) &&
@@ -778,7 +778,7 @@ Type* Checker::discriminateContextualTypeByJSXAttributes(Node* node, UnionType* 
         discriminators.emplace_back([this, value] { return value ? getContextFreeTypeOfExpression(value) : trueType; },
                                     p->symbol->escapedName);
     }
-    const SymbolTable* members = node->symbol ? node->symbol->members : nullptr;
+    const SymbolTable* members = node->symbol ? node->symbol->members : static_cast<SymbolTable*>(nullptr);
     const Node* element = node->parent->parent;
     for (Symbol* s : getPropertiesOfType(contextualType)) {
         if (!(s->flags & SymbolFlags::Optional) || !node->symbol)

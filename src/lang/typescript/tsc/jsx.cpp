@@ -859,7 +859,7 @@ bool Checker::checkApplicableSignatureForJsxCallLikeElement(
                                                     !reportErrors ? nullptr
                                                     : isFragment  ? node
                                                                   : node->name,
-                                                    isFragment ? nullptr : node->body, nullptr, containingMessageChain,
+                                                    isFragment ? static_cast<Node*>(nullptr) : node->body, nullptr, containingMessageChain,
                                                     errorOutput);
 }
 

@@ -80,7 +80,7 @@ private:
         const Node* property = findProperty(compilerOptions_, option, other);
         if (property)
             return at(onKey || !property->initializer ? property->name : property->initializer, message, args);
-        return at(compilerOptionsProperty_ ? compilerOptionsProperty_->name : nullptr, message, args);
+        return at(compilerOptionsProperty_ ? compilerOptionsProperty_->name : static_cast<Node*>(nullptr), message, args);
     }
     void addForOption(const Message& message, const char* option, const char* other = "", const char* third = "")
     {
@@ -256,7 +256,7 @@ private:
             const Node* node = pattern ? (onKey ? pattern->name : pattern->initializer) : nullptr;
             if (node && element >= 0 && node->is(Kind::ArrayLiteralExpression) && std::size_t(element) < node->list.size())
                 node = node->list[std::size_t(element)];
-            add(node ? at(node, message, args) : at(compilerOptionsProperty_ ? compilerOptionsProperty_->name : nullptr, message, args));
+            add(node ? at(node, message, args) : at(compilerOptionsProperty_ ? compilerOptionsProperty_->name : static_cast<Node*>(nullptr), message, args));
         };
         for (const auto& m : paths->members) {
             if (!hasZeroOrOneAsterisk(m.first))
@@ -292,9 +292,9 @@ private:
     {
         const Node* list = nullptr;
         if (parent.file && parent.file->node) {
-            const Node* root = parent.file->node->list.empty() ? nullptr : parent.file->node->list[0]->expression;
+            const Node* root = parent.file->node->list.empty() ? static_cast<Node*>(nullptr) : parent.file->node->list[0]->expression;
             const Node* property = findProperty(root, "references");
-            list = property && property->initializer && property->initializer->is(Kind::ArrayLiteralExpression) ? property->initializer : nullptr;
+            list = property && property->initializer && property->initializer->is(Kind::ArrayLiteralExpression) ? property->initializer : static_cast<Node*>(nullptr);
         }
         for (std::size_t i = 0; i < parent.references.size(); ++i) {
             const ProjectReference& r = parent.references[i];

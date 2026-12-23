@@ -1776,7 +1776,7 @@ bool isExportsOfModule(const Node* n, bool allowExports) noexcept
     if (n->kind == Kind::Identifier)
         return allowExports && str(n->text) == "exports";
     const Node* name = n->kind == Kind::PropertyAccessExpression  ? n->name
-                       : n->kind == Kind::ElementAccessExpression ? n->initializer : nullptr;
+                       : n->kind == Kind::ElementAccessExpression ? n->initializer : static_cast<Node*>(nullptr);
     return name && str(name->text) == "exports" && n->expression->kind == Kind::Identifier && str(n->expression->text) == "module" &&
            (n->kind == Kind::PropertyAccessExpression || name->kind == Kind::StringLiteral || name->kind == Kind::NoSubstitutionTemplateLiteral);
 }

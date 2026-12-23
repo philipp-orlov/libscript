@@ -902,7 +902,7 @@ Node* Checker::getThisArgumentOfCall(Node* node)
         !(node->is(Kind::Decorator) && !legacyDecorators))
         return nullptr;
     const Node* callee = skipOuterExpressions(node->expression);
-    return isAccessExpression(callee) ? callee->expression : nullptr;
+    return isAccessExpression(callee) ? callee->expression : static_cast<Node*>(nullptr);
 }
 
 Type* Checker::getThisArgumentType(Node* thisArgumentNode)
@@ -1439,7 +1439,7 @@ void Checker::reportCallResolutionErrors(CallState& s, const SignatureVec& signa
 // Says so when the call would fit the implementation of an overloaded function, which cannot be called itself.
 void Checker::addImplementationSuccessElaboration(CallState& s, Signature* failed, Diagnostic& diagnostic)
 {
-    const Symbol* symbol = failed->declaration ? failed->declaration->symbol : nullptr;
+    const Symbol* symbol = failed->declaration ? failed->declaration->symbol : static_cast<Symbol*>(nullptr);
     if (!symbol || symbol->declarations.size() < 2)
         return;
     for (Node* declaration : symbol->declarations) {

@@ -89,6 +89,14 @@ const char* const kMonths[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", 
 
 double positiveMod(double a, double b)
 {
+    // (Whole numbers an int64 holds, as time values are: `fmod` takes ten times as long.)
+    if (std::fabs(a) < 9e15 && std::fabs(b) < 9e15) {
+        const auto n = std::int64_t(a), m = std::int64_t(b);
+        if (double(n) == a && double(m) == b && m > 0) {
+            const std::int64_t left = n % m;
+            return double(left < 0 ? left + m : left);
+        }
+    }
     const double r = std::fmod(a, b);
     return r < 0 ? r + b : r + 0.0;  // never -0, which prints as "-0"
 }
@@ -192,14 +200,16 @@ namespace {
 /// The C library's offset at the finite instant `utc`.
 double systemOffsetAt(double utc)
 {
-    // time_t covers every time value with room to spare; the C library may not, for years far from now, and then the
-    // offset of the same day of a year near 1970 with the same calendar stands in.
     double probe = utc;
+#if defined(_WIN32)
+    // The C library knows no years far from now: the offset of the same day of a year near 1970 with the same calendar
+    // stands in. (Elsewhere it knows every time value, those before the zones' standard times too.)
     const double year = yearFromTime(utc);
     if (year < 1900 || year > 9999) {
         const double near = year < 1900 ? 1972 + positiveMod(year, 28) : 2000 + positiveMod(year, 28);
         probe = makeDate(makeDay(near, monthFromTime(utc), dateFromTime(utc)), timeWithinDay(utc));
     }
+#endif
     const std::time_t seconds = std::time_t(std::floor(probe / 1000));
     std::tm local{};
 #if defined(_WIN32)
@@ -339,6 +349,32 @@ Split split(double t)
     f.year = yoe + era * 400 + (m <= 2 ? 1 : 0);
     return f;
 }
+
+}  // namespace
+
+double partOf(double t, bool local, unsigned part)
+{
+    // The parts of one date are mostly asked for one after the other: a time is split once for all of them.
+    thread_local double last = kNaN;
+    thread_local Split f;
+    const double at = local ? localTime(t) : t;
+    if (at != last) {
+        f = split(at);
+        last = at;
+    }
+    switch (part) {
+        case 0: return double(f.year);
+        case 1: return f.month;
+        case 2: return f.date;
+        case 3: return f.weekDay;
+        case 4: return f.hour;
+        case 5: return f.minute;
+        case 6: return f.second;
+        default: return f.ms;
+    }
+}
+
+namespace {
 
 inline char* put2(char* p, unsigned v)
 {

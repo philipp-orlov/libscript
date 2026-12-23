@@ -42,6 +42,13 @@ enum class BinaryOp : std::uint8_t
     Shr,
 };
 
+/// `a op b` of BigInts of at most `kQuickLimbs` limbs each, none of them zero: the limbs of the result go into `out` (room
+/// for `kQuickOut`), and their number comes back. Nothing is made and nothing fails: `kNotQuick` for what `binary` is to do;
+/// `kSameAsFirst` when the result is `a`.
+constexpr std::size_t kQuickLimbs = 64, kQuickOut = 2 * kQuickLimbs + 1;
+constexpr std::size_t kNotQuick = ~std::size_t(0), kSameAsFirst = kNotQuick - 1;
+std::size_t quick(BinaryOp op, const BigIntCell* a, const BigIntCell* b, std::uint64_t* out, bool* negative) noexcept;
+
 inline BigIntCell* cellOf(const Value& v) noexcept { return static_cast<BigIntCell*>(detail::Access::ptr(v)); }
 
 Value fromInt64(Env& rt, std::int64_t value);

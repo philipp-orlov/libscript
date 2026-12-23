@@ -33,22 +33,25 @@ ecmascript::BigIntCell* bigCell(JSValue v) noexcept { return static_cast<ecmascr
 
 namespace {
 
-/// A BigInt of magnitude `m` and sign `negative`, of one limb or none: owned.
-JSValue smallBigInt(VM& vm, std::uint64_t m, bool negative)
+/// A BigInt of the `n` limbs at `limbs`, no zero at the top: owned.
+JSValue bigIntOf(VM& vm, const std::uint64_t* limbs, std::size_t n, bool negative)
 {
     // `newCellSized` without its virtual `heapSize` (the size is known) and without the constructor's try.
     ContextImpl& ctx = vm.ctx;
     ctx.maybeCollect();
-    const std::uint32_t bytes = std::uint32_t(sizeof(ecmascript::BigIntCell) + (m ? sizeof(std::uint64_t) : 0));
+    const std::uint32_t bytes = std::uint32_t(sizeof(ecmascript::BigIntCell) + n * sizeof(std::uint64_t));
     ctx.reserve(bytes);
-    auto* cell = ::new (ctx.heap.allocate(bytes)) ecmascript::BigIntCell(m ? 1u : 0u);
+    auto* cell = ::new (ctx.heap.allocate(bytes)) ecmascript::BigIntCell(std::uint32_t(n));
     cell->cellBytes = bytes;
     ctx.linkKnown(cell, bytes);
-    if (m)
-        cell->limbs()[0] = m;
-    cell->negative = negative && m;
+    for (std::size_t i = 0; i < n; ++i)
+        cell->limbs()[i] = limbs[i];
+    cell->negative = negative;
     return JSValue::cell(cell);
 }
+
+/// A BigInt of magnitude `m` and sign `negative`, of one limb or none: owned.
+JSValue smallBigInt(VM& vm, std::uint64_t m, bool negative) { return bigIntOf(vm, &m, m ? 1 : 0, negative && m); }
 
 /// `a op b` for BigInts of at most one limb each whose result has at most one: owned, or the hole when it does not fit
 /// (or for another operator), for the general way. No vector, no handle, no exception frame.
@@ -116,6 +119,15 @@ JSValue bigintBinary(VM& vm, Op op, JSValue a, JSValue b)
         case Op::Shr: which = BinaryOp::Shr; break;
         default: return vm.throwError(ErrorCode::TypeError, "BigInts have no unsigned right shift, use >> instead");
     }
+    std::uint64_t limbs[ecmascript::bigint::kQuickOut];
+    bool negative;
+    const std::size_t n = ecmascript::bigint::quick(which, bigCell(a), bigCell(b), limbs, &negative);
+    if (n == ecmascript::bigint::kSameAsFirst) {
+        retain(a);
+        return a;
+    }
+    if (n != ecmascript::bigint::kNotQuick)
+        return bigIntOf(vm, limbs, n, negative);
     try {
         ecmascript::bigint::Env env = bigEnv(vm);
         return fromValue(vm, ecmascript::bigint::binary(env, which, bigCell(a), bigCell(b)));

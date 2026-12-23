@@ -2620,7 +2620,7 @@ L_GetGlobalOrUndef: {
     }
     std::uint8_t attrs = 0;
     Key own = key;
-    JSValue* slot = vm.globalVar(key, &attrs, &own);
+    JSValue* slot = vm.globalVar(*code, key, &attrs, &own);
     if (slot && !(attrs & attr::kAccessor)) {
         if (std::uint8_t at = 0; cacheId != kNoCache) {
             if (const std::int32_t place = cachedOwnIndex(vm, g, own, &at); place >= 0) {
@@ -2673,7 +2673,7 @@ L_PutGlobal: {
     }
     std::uint8_t attrs = 0;
     Key own = key;
-    JSValue* slot = vm.globalVar(key, &attrs, &own);
+    JSValue* slot = vm.globalVar(*code, key, &attrs, &own);
     if (own != key && !lexicalWritable(vm, key, attrs)) {
         fr->pc = pc;
         FAIL();
@@ -2889,6 +2889,16 @@ L_LoadCallee:
     NEXT();
 L_FnBox:
     COPY(ins->a, JSValue::cell(reinterpret_cast<CellPtr>(static_cast<JSFunction*>(asObject(R[ins->b]))->upvals()[ins->c])));
+    NEXT();
+L_ProxyPart:
+    COPY(ins->a, proxyPart(vm, R[ins->b], ins->c));
+    NEXT();
+L_TrapResult:
+    if (!trapAnswersFreely(vm, R[ins->b], code->atoms[ins->c])) {
+        fr->pc = pc;
+        if (!checkGetTrap(vm, asObject(R[ins->b]), code->atoms[ins->c], R[ins->a]))
+            FAIL();
+    }
     NEXT();
 L_ArgCount:
     COPY(ins->a, JSValue::int32(std::int32_t(fr->argc)));
@@ -5288,7 +5298,7 @@ int jitPutGlobal(VM& vm, std::uint32_t index)
     JSObject* g = vm.global;
     std::uint8_t attrs = 0;
     Key own = key;
-    JSValue* slot = vm.globalVar(key, &attrs, &own);
+    JSValue* slot = vm.globalVar(*c.code, key, &attrs, &own);
     if (own != key && !lexicalWritable(vm, key, attrs))
         return 0;
     if (slot && (attrs & attr::kWritable) && !(attrs & attr::kAccessor)) {
@@ -5320,7 +5330,7 @@ int jitGetGlobal(VM& vm, std::uint32_t index)
     JSObject* g = vm.global;
     std::uint8_t attrs = 0;
     Key own = key;
-    JSValue* slot = vm.globalVar(key, &attrs, &own);
+    JSValue* slot = vm.globalVar(*c.code, key, &attrs, &own);
     if (slot && !(attrs & attr::kAccessor)) {
         if (std::uint8_t at = 0; c.cacheId != kNoCache) {
             if (const std::int32_t place = cachedOwnIndex(vm, g, own, &at); place >= 0) {
@@ -5562,6 +5572,21 @@ JSValue getPropertyMega(VM& vm, JSValue base, Key key)
     return true;
 }
 
+/// The `get` trap a read of a proxy at `index` runs, for the merging inliner (`callProf`, as a call's callee): the one script
+/// function's code it has met, or ~0 once there were several.
+void noteTrap(CodeBlock* code, std::uint32_t index, JSValue trap)
+{
+    if (!isFunction(trap) || (static_cast<JSFunction*>(asObject(trap))->flags & JSFunction::kNative))
+        return;
+    const CodeBlock* const c = static_cast<JSFunction*>(asObject(trap))->code;
+    if (!c)
+        return;
+    if (code->callProf.empty())
+        code->callProf.assign(code->code.size(), 0);  // (compiled code holds its address only once it is made)
+    std::uint64_t& seen = code->callProf[index];
+    seen = !seen || seen == c->uid ? c->uid : ~std::uint64_t(0);
+}
+
 int jitGetProp(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, true);
@@ -5602,6 +5627,14 @@ int jitGetProp(VM& vm, std::uint32_t index)
             JSValue v;
             ~Hold() { release(v); }
         } hold{base};
+        if (o->cls() == ObjClass::Proxy) {  // (no cache holds what a trap answers)
+            noteTrap(c.code, index, proxyPart(vm, base, 0));
+            const JSValue v = proxyGet(vm, o, key, base);
+            if (v.isException())
+                return 0;
+            setReg(vm, R[ins->a], v);
+            return 1;
+        }
         // A site whose cache cannot hold the read, or has every entry taken: it reads through the megamorphic table.
         const bool full = ic.pad && c.code->poly[ic.pad - 1].n == 4;
         // (A marked site has done with the caches: no learning into them, only the table.)
@@ -5663,6 +5696,10 @@ int jitPutProp(VM& vm, std::uint32_t index)
     const bool strict = (c.code->flags & CodeBlock::kStrict) != 0;
     if (isObject(base)) {
         JSObject* o = asObject(base);
+        if (o->cls() == ObjClass::Proxy) {
+            const Handle hold = Handle::retained(base);
+            return proxySet(vm, o, key, R[ins->c], base, strict) || vm.exception.isUndefined();
+        }
         if (o->h.shape == ic.shape) {
             if (ic.next == 0) {
                 storeSlot(o, o->slotAt(ic.index), R[ins->c]);
@@ -6190,6 +6227,19 @@ JSValue jitNewThisValue(VM& vm, JSValue callee)
         release(pv);
     }
     return toJSValue(vm.newObject(root, newSlotsOf(vm, f, root)));
+}
+
+int jitProxyPart(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    copyReg(vm, c.R[c.ins->a], proxyPart(vm, c.R[c.ins->b], c.ins->c));
+    return 1;
+}
+
+int jitTrapResult(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    return checkGetTrap(vm, asObject(c.R[c.ins->b]), c.atoms[c.ins->c], c.R[c.ins->a]);
 }
 
 int jitNewThis(VM& vm, std::uint32_t index)
@@ -6803,7 +6853,8 @@ int jitGetElem(VM& vm, std::uint32_t index)
             release(JSValue::cell(key));
             return 1;
         }
-        learnElem(vm, c.code, index, asObject(base), key);
+        if (asObject(base)->cls() != ObjClass::Proxy)
+            learnElem(vm, c.code, index, asObject(base), key);
     }
     const JSValue v = getProperty(vm, base, key);
     if (!v.isException()) {
@@ -6962,35 +7013,38 @@ JSValue VM::call(JSValue callee, JSValue thisValue, const JSValue* args, std::ui
     return callInternal(callee, thisValue, args, argc, false);
 }
 
-JSValue VM::callReaction(JSValue callee, JSValue value)
+JSValue VM::callLight(JSValue callee, JSValue thisValue, const JSValue* args, std::uint32_t argc)
 {
     if (isFunction(callee) && !nativeStackLow()) [[likely]] {
         auto* f = static_cast<JSFunction*>(asObject(callee));
         CodeBlock* c = f->code;
         JSValue* R = stackTop;
         if (deferred && !(f->flags & JSFunction::kNative) && c && c->tier1 && !otherRealm(*this, f) && frameTop < frameLimit &&
-            R + c->nregs + 8 <= stackEnd && c->nparams >= 1 &&
-            (c->flags & (CodeBlock::kArrow | CodeBlock::kStrict | CodeBlock::kNoThis)) &&
+            R + c->nregs + 8 <= stackEnd &&
+            ((c->flags & (CodeBlock::kArrow | CodeBlock::kStrict | CodeBlock::kNoThis)) || isObject(thisValue)) &&
             !(c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
                           CodeBlock::kNeedsArgs))) [[likely]] {
-            // A compiled ordinary function in a deferred frame, which holds no counts: `this` is undefined, the value goes
-            // in, and the parameters there is no argument for are undefined.
+            // A compiled ordinary function in a deferred frame, which holds no counts: `this` and the arguments go in, and
+            // the parameters there is no argument for are undefined.
             if (R + c->nregs + 1 > stackInit)
                 fillStack(R + c->nregs + 1);
-            R[1] = value;
-            for (std::uint32_t i = 0; i <= c->nparams; ++i)
-                if (i != 1)
-                    R[i] = JSValue::undefined();
-            *frameTop++ = Frame{c, f, nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
+            const std::uint32_t n = argc < c->nparams ? argc : c->nparams;
+            R[0] = thisValue;
+            for (std::uint32_t i = 0; i < n; ++i)
+                R[1 + i] = args[i];
+            for (std::uint32_t i = 1 + n; i <= c->nparams; ++i)
+                R[i] = JSValue::undefined();
+            *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
             const JSValue result = enterTier1(*this, c->tier1, 0);
             stackTop = R;
-            R[1] = JSValue::undefined();
+            for (std::uint32_t i = 0; i <= n; ++i)
+                R[i] = JSValue::undefined();
             if (frameTop == frameBase)
                 atHost();
             return result;
         }
     }
-    return callInternal(callee, JSValue::undefined(), &value, 1, false);
+    return callInternal(callee, thisValue, args, argc, false);
 }
 
 VM::RepeatedCall VM::prepareCall(JSValue callee, JSValue thisValue)

@@ -111,6 +111,16 @@ struct NativeMatcher
     virtual ~NativeMatcher() = default;
 };
 
+/// What the first units of every match are, for a search of many places at a time (`findLead`): up to eight ways to begin
+/// (alternatives), one bit each. Unit `u` at place `d` fits the ways in `low[d][b & 15] & high[d][b >> 4]`, where `b` is `u`
+/// or, past 255, 255. A place that fits a way may begin a match; one that fits none does not.
+struct LeadScan
+{
+    static constexpr unsigned kMost = 6;
+    std::uint8_t low[kMost][16] = {}, high[kMost][16] = {};
+    unsigned units = 0;  ///< the places looked at, 2 to `kMost`; 0: no such search
+};
+
 struct Program
 {
     std::vector<std::uint32_t> code;
@@ -123,6 +133,9 @@ struct Program
     bool anchored = false;       ///< only the start of the input can begin a match
     std::int32_t firstSet = -1;  ///< every match begins with one of these units
     std::int32_t firstUnit = -1; ///< when that is one unit, the unit
+    bool leadWorth = false;      ///< that is a set of units often met: `lead` may tell more
+    std::u16string source;       ///< the pattern, when `leadWorth`
+    mutable LeadScan lead;       ///< made with the native matcher, its one reader (`noteLead`)
 
     /// The native matcher, once the program has run hot (vm/jit/regexp_jit.cpp): made once, by whichever thread gets there.
     mutable std::atomic<NativeMatcher*> native{nullptr};
@@ -153,6 +166,10 @@ std::int32_t findPair(const char16_t* s, std::int32_t at, std::int32_t length, c
 /// Where a unit of a set of units below 128 is first found in [at, length), or `length`. `rows[u & 15]` has bit
 /// `u >> 4` for each unit `u` of the set.
 std::int32_t findInRows(const char16_t* s, std::int32_t at, std::int32_t length, const std::uint8_t* rows) noexcept;
+/// Finds the `lead` of a program whose native matcher is about to be made.
+void noteLead(const Program& program);
+/// The first place in [at, length) that `lead` lets begin a match, or `length`.
+std::int32_t findLead(const char16_t* s, std::int32_t at, std::int32_t length, const LeadScan& lead) noexcept;
 
 }  // namespace regex
 }  // namespace ecmascript

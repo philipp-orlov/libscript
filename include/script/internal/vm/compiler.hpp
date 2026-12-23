@@ -15,7 +15,7 @@ namespace vm {
 /// language forbids and `Error(NotSupported)` for what this core does not compile yet.
 /// `typescript`: the tree came from TypeScript source (its types erased), so a stub's text is parsed again as TypeScript.
 CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_view file,
-                          std::shared_ptr<const std::string_view> source = nullptr, bool lazy = false, bool typescript = false);
+                          std::shared_ptr<const std::string_view> source = nullptr, bool lazy = false, bool typescript = false, bool hostScope = false);
 
 /// Compile the body of a stub (`CodeBlock::kLazy`) in place: the text is parsed again from `source` (as TypeScript, its
 /// types erased, when the program was TypeScript). Throws what `compileProgram` throws. `lazy` false compiles the functions

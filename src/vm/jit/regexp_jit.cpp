@@ -136,6 +136,11 @@ extern "C" SCRIPT_JIT_ABI std::uint32_t scriptRegexFindInRows(Ctx* c, std::uint3
     return std::uint32_t(findInRows(c->s, std::int32_t(at), std::int32_t(c->length), rows));
 }
 
+extern "C" SCRIPT_JIT_ABI std::uint32_t scriptRegexFindLead(Ctx* c, std::uint32_t at) noexcept
+{
+    return std::uint32_t(findLead(c->s, std::int32_t(at), std::int32_t(c->length), c->program->lead));
+}
+
 /// What can come first at an instruction: units below 256 by the bit, the others together.
 struct First
 {
@@ -929,6 +934,14 @@ private:
                 a_.jcc(CAE, none_);
                 a_.bind(found);
 #if defined(__ARM_NEON)
+            } else if (p_.lead.units) {
+                // Several units of each way a match can begin: the next place that has those of one way.
+                a_.mov(RDI, kCtx);
+                a_.mov(RSI, R12);
+                callOut(reinterpret_cast<const void*>(&scriptRegexFindLead));
+                a_.mov32(R12, RAX);
+                a_.alu32(7, R12, RBP);
+                a_.jcc(CAE, none_);
             } else if (const std::uint8_t* rows = rowsOf(p_.sets[std::size_t(p_.firstSet)])) {
                 // A set of units below 128: the place here when it has one of them, else the next that has, found
                 // sixteen units at a time.
@@ -1582,6 +1595,7 @@ const Code* nativeOf(const Program& program, std::size_t ahead)
     if (NativeMatcher* m = program.native.load(std::memory_order_acquire))
         return static_cast<const Code*>(m);
     (void)codeRoomRefused();
+    noteLead(program);
     Code* made = Compiler(program).compile();
     if (!made) {
         // No room now (the code limit): tried again after as much work again; anything else is for good.

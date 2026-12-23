@@ -56,7 +56,8 @@ struct Reaction
     Handle derived;  ///< the promise `then` made, or undefined for an internal reaction
     Handle onFulfilled, onRejected;  ///< functions, or undefined to pass the outcome on
     /// The job that runs it: 0 a `then`; for an `await`, 4 (`onFulfilled` is the generator of an async function that waits,
-    /// `derived` the promise of its function) or 6 (`onFulfilled` is the async generator object that waits).
+    /// `derived` the promise of its function) or 6 (`onFulfilled` is the async generator object that waits); 8 an element of
+    /// Promise.all (`combinatorValue`); 12 a `finally` (`onFulfilled` is its function, `finallyJob`).
     std::uint8_t job = 0;
     bool set = false;
 };
@@ -151,6 +152,8 @@ JSValue reactionContextOf(JSValue derived)
 /// `rootShapeFor(proto, 3)`, remembered for `Promise.prototype`.
 inline Shape* promiseRootFor(VM& vm, JSObject* proto)
 {
+    if (proto == vm.protos.promise && vm.promiseRoot) [[likely]]
+        return vm.promiseRoot;
     if (proto != vm.protos.promise)
         return vm.rootShapeFor(proto, JSObject::kPromiseSlots);
     if (!vm.promiseRoot)
@@ -231,7 +234,7 @@ void settle(VM& vm, JSValue promise, PromiseData::State state, JSValue value)
             run(r);
 }
 
-/// Whether `constructor`, `then` and the species of promises are as made.
+/// Whether `constructor` and `then` of promises, their species and `Promise.resolve` are as made.
 [[gnu::noinline]] bool promiseMethodsPristine(VM& vm)
 {
     JSObject* proto = vm.protos.promise;
@@ -246,10 +249,17 @@ void settle(VM& vm, JSValue promise, PromiseData::State state, JSValue value)
     slot = ctor->findOwn(vm, vm.atoms.symSpecies, &attrs);
     if (!slot || slot->bits != vm.promiseSpecies.bits)
         return false;
+    Key resolveKey = vm.internKey(std::string_view("resolve"));
+    slot = ctor->findOwn(vm, resolveKey, &attrs);
+    detail::decRef(resolveKey);
+    if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.promiseResolveFn.bits)
+        return false;
     if (vm.watchMethod(proto, proto) && vm.watchMethod(ctor, ctor))
         vm.promiseEpoch = vm.globalEpoch;
     return true;
 }
+
+inline bool methodsPristine(VM& vm) { return vm.promiseEpoch == vm.globalEpoch || promiseMethodsPristine(vm); }
 
 /// Whether `p` is a promise with nothing on it, its prototype or its constructor that a `then` could notice.
 inline bool promisePristine(VM& vm, JSValue p)
@@ -257,17 +267,17 @@ inline bool promisePristine(VM& vm, JSValue p)
     JSObject* proto = vm.protos.promise;
     if (!dataOf(p) || !proto || asObject(p)->h.shape != promiseRootFor(vm, proto)->id)
         return false;
-    return vm.promiseEpoch == vm.globalEpoch || promiseMethodsPristine(vm);
+    return methodsPristine(vm);
 }
 
 void rejectPromise(VM& vm, JSValue promise, JSValue reason) { settle(vm, promise, PromiseData::Rejected, reason); }
 
-/// Whether `o` is a plain object over `Object.prototype` with no `then` of its own or there (an iterator result, a record
-/// an async generator yields): what resolves to it is fulfilled with no lookup. The shapes found so are kept while
+/// Whether `o` is a plain object over `Object.prototype` (an iterator result, a record an async generator yields) or an
+/// array over `Array.prototype`, with no `then` of its own or there: what resolves to it is fulfilled with no lookup. The shapes found so are kept while
 /// `globalEpoch` stands.
 bool noThen(VM& vm, JSObject* o)
 {
-    if (o->cls() != ObjClass::Plain)
+    if (o->cls() != ObjClass::Plain && o->cls() != ObjClass::Array)
         return false;
     const std::uint32_t shape = o->h.shape;
     if (vm.noThenEpoch == vm.globalEpoch)
@@ -276,10 +286,13 @@ bool noThen(VM& vm, JSObject* o)
                 return true;
     Shape* sh = o->shapeOf(vm);
     JSObject* op = vm.protos.object;
-    if (sh->isDictionary() || sh->proto != op || o->findOwn(vm, vm.atoms.then) || op->findOwn(vm, vm.atoms.then))
+    JSObject* ap = vm.protos.array;
+    const bool array = o->cls() == ObjClass::Array;
+    if (sh->isDictionary() || sh->proto != (array ? ap : op) || o->findOwn(vm, vm.atoms.then) || op->findOwn(vm, vm.atoms.then) ||
+        (array && (ap->proto(vm) != op || ap->findOwn(vm, vm.atoms.then))))
         return false;
     if (vm.noThenEpoch != vm.globalEpoch) {
-        if (!vm.watchMethod(op, op))
+        if (!vm.watchMethod(ap, op))
             return true;
         vm.noThenEpoch = vm.globalEpoch;
         for (std::uint32_t& s : vm.noThenShapes)
@@ -526,6 +539,8 @@ void asyncResume(VM& vm, JSValue generator, JSValue promise, int mode, JSValue s
 void asyncGenStep(VM& vm, JSValue outer, int mode, JSValue sent);
 void combinatorValue(VM& vm, JSValue recordValue, std::uint32_t bits, bool fulfilled, JSValue x);
 
+void finallyJob(VM& vm, const MicroJob& job, bool rejected);
+
 void runJob(VM& vm, const MicroJob& job)
 {
     switch (job.kind) {
@@ -554,7 +569,12 @@ void runJob(VM& vm, const MicroJob& job)
                 settleDerived(isReject, job.c);
                 return;
             }
-            JSValue r = vm.callReaction(job.a, job.c);
+            JSValue r = vm.callLight(job.a, JSValue::undefined(), &job.c, 1);
+            if (!isObject(r) && !r.isException() && dataOf(job.b)) [[likely]] {  // (the usual answer)
+                settle(vm, job.b, PromiseData::Fulfilled, r);
+                release(r);
+                return;
+            }
             if (r.isException()) {
                 JSValue e = takeException(vm);
                 settleDerived(true, e);
@@ -605,6 +625,16 @@ void runJob(VM& vm, const MicroJob& job)
         case 10:
             // a: a FinalizationRegistry with values to call back with.
             runRegistryCleanup(vm, job.a);
+            return;
+        case 12:
+        case 13:
+            // a: what `finally` was given, b: the promise it made, c: what the promise it was called on settled with.
+            finallyJob(vm, job, job.kind == 13);
+            return;
+        case 14:
+        case 15:
+            // The second of the three jobs `finally` takes: the last passes the outcome on.
+            vm.enqueueJob(job.kind - 14, JSValue::undefined(), job.b, job.c);
             return;
         default: {
             JSValue r = vm.call(job.a, JSValue::undefined(), nullptr, 0);
@@ -733,6 +763,8 @@ JSValue invokeThen(VM& vm, JSValue target, JSValue onFulfilled, JSValue onReject
 NATIVE(promiseCatch)
 {
     UNUSED();
+    if (promisePristine(vm, self))
+        return promiseThenInPlace(vm, self, JSValue::undefined(), arg(args, argc, 0));
     return invokeThen(vm, self, JSValue::undefined(), arg(args, argc, 0), 2);
 }
 
@@ -786,6 +818,16 @@ NATIVE(finallyReturn)
     return r.boundTarget;
 }
 
+/// What a `finally` answers its reaction with once its function gave `res`: the promise of the outcome `value` after `res`.
+JSValue finallyAfter(VM& vm, JSValue ctor, JSValue res, JSValue value, bool rejected)
+{
+    Handle p = Handle::adopt(promiseResolveWith(vm, ctor, res));
+    if (p.get().isException())
+        return p.get();
+    Handle thunk = Handle::adopt(toJSValue(closureFn(vm, finallyReturn, value, JSValue::undefined(), rejected ? 1 : 0, 0)));
+    return invokeThen(vm, p.get(), thunk.get(), JSValue::undefined(), 1);
+}
+
 NATIVE(finallyStep)
 {
     UNUSED();
@@ -795,11 +837,30 @@ NATIVE(finallyStep)
     if (res.isException())
         return res;
     Handle resKeep = Handle::adopt(res);
-    Handle p = Handle::adopt(promiseResolveWith(vm, r.boundThis, res));
-    if (p.get().isException())
-        return p.get();
-    Handle thunk = Handle::adopt(toJSValue(closureFn(vm, finallyReturn, arg(args, argc, 0), JSValue::undefined(), r.fnState, 0)));
-    return invokeThen(vm, p.get(), thunk.get(), JSValue::undefined(), 1);
+    return finallyAfter(vm, r.boundThis, res, arg(args, argc, 0), r.fnState == 1);
+}
+
+/// The reaction of a `finally` on an ordinary promise: the steps of `finallyStep`. When its function gives a value that is no
+/// thenable, the two promises and the functions the specification has here are seen by nobody: what is left of them is the
+/// time they take, two jobs more (14 and 0, or 15 and 1), before the promise `finally` made settles.
+void finallyJob(VM& vm, const MicroJob& job, bool rejected)
+{
+    JSValue res = vm.callLight(job.a, JSValue::undefined(), nullptr, 0);
+    if (!res.isException()) {
+        Handle resKeep = Handle::adopt(res);
+        if (methodsPristine(vm) && fulfillsAsItIs(vm, res) && (rejected || fulfillsAsItIs(vm, job.c))) {
+            vm.enqueueJob(rejected ? 15 : 14, JSValue::undefined(), job.b, job.c);
+            return;
+        }
+        res = finallyAfter(vm, vm.promiseCtor, res, job.c, rejected);
+    }
+    if (res.isException()) {
+        Handle e = Handle::adopt(takeException(vm));
+        rejectPromise(vm, job.b, e.get());
+        return;
+    }
+    Handle outcome = Handle::adopt(res);
+    resolvePromise(vm, job.b, res);
 }
 
 NATIVE(promiseFinally)
@@ -807,6 +868,19 @@ NATIVE(promiseFinally)
     UNUSED();
     if (!isObject(self))
         return typeError(vm, "Promise.prototype.finally called on a non-object");
+    if (promisePristine(vm, self) && isFunction(arg(args, argc, 0))) {
+        JSValue derived = newPromiseObject(vm);
+        PromiseData* d = dataOf(self);
+        d->handled = true;
+        if (d->state == PromiseData::Pending) {
+            d->add(Reaction{Handle::retained(derived), Handle::retained(args[0]), Handle(), 12});
+            if (vm.asyncContextUsed)
+                keepReactionContext(vm, derived);
+        } else {
+            vm.enqueueJob(d->state == PromiseData::Fulfilled ? 12 : 13, args[0], derived, d->result);
+        }
+        return derived;
+    }
     Handle ctor = Handle::adopt(speciesConstructor(vm, self, vm.promiseCtor));
     if (ctor.get().isException())
         return ctor.get();
@@ -823,6 +897,15 @@ NATIVE(promiseResolveStatic)
     UNUSED();
     if (!isObject(self))
         return typeError(vm, "PromiseResolve called on non-object");
+    if (self.bits == vm.promiseCtor.bits && !isObject(arg(args, argc, 0))) {
+        const JSValue made = newPromiseObject(vm);
+        if (argc > 0) {
+            retain(args[0]);
+            dataOf(made)->result = args[0];
+        }
+        dataOf(made)->state = PromiseData::Fulfilled;
+        return made;
+    }
     return promiseResolveWith(vm, self, arg(args, argc, 0));
 }
 
@@ -919,8 +1002,8 @@ NATIVE(promiseCtor)
     Handle resolve, reject;
     const std::uint32_t pair = dataOf(promise)->pairsUsed + 1;
     makeResolvers(vm, promise, &resolve, &reject, resolversSeen(executor));
-    JSValue callArgs[2] = {resolve.get(), reject.get()};
-    JSValue r = vm.call(executor, JSValue::undefined(), callArgs, 2);
+    const JSValue callArgs[2] = {resolve.get(), reject.get()};
+    JSValue r = vm.callLight(executor, JSValue::undefined(), callArgs, 2);
     if (r.isException()) {
         // The reject function's steps, whether or not it was made.
         JSValue e = takeException(vm);
@@ -957,7 +1040,19 @@ void closeAfterThrow(VM& vm, JSValue iterator)
     vm.exceptionCode = ErrorCode::Exception;
 }
 
-/// What a combinator shares among the functions it hands out: `[values, remaining, capability record]`, a function per
+/// Settles the promise of a combinator with `x`: `capability` is the promise itself (one of %Promise%, `promiseCombinator`),
+/// whose functions may be seen too and settle it but once together, or a capability record. The exception sentinel when a
+/// function of the record threw, else undefined.
+JSValue settleCapability(VM& vm, JSValue capability, bool reject, JSValue x)
+{
+    if (!isArray(capability)) {
+        promiseSettleFirst(vm, capability, x, reject);
+        return JSValue::undefined();
+    }
+    return vm.call(static_cast<JSArray*>(asObject(capability))->at(reject ? 2 : 1), JSValue::undefined(), &x, 1);
+}
+
+/// What a combinator shares among the functions it hands out: `[values, remaining, capability]`, a function per
 /// element, and one flag per element (or per pair, for allSettled).
 /// What a value of Promise.all or allSettled does when it is in (`fulfilled` false: its rejection): the steps of the
 /// element function of `combinatorElement`, for an internal reaction (job 8 and 9), which runs once and needs no flag.
@@ -965,11 +1060,11 @@ void closeAfterThrow(VM& vm, JSValue iterator)
 void combinatorValue(VM& vm, JSValue recordValue, std::uint32_t bits, bool fulfilled, JSValue x)
 {
     auto* record = static_cast<JSArray*>(asObject(recordValue));
-    auto* cap = static_cast<JSArray*>(asObject(record->at(2)));
+    const JSValue cap = record->at(2);
     const int mode = int((bits >> 1) & 3);
     const std::uint32_t index = bits >> 3;
     if (mode == 0 && !fulfilled) {
-        JSValue r = vm.call(cap->at(2), JSValue::undefined(), &x, 1);
+        JSValue r = settleCapability(vm, cap, true, x);
         if (r.isException())
             release(takeException(vm));
         else
@@ -993,8 +1088,7 @@ void combinatorValue(VM& vm, JSValue recordValue, std::uint32_t bits, bool fulfi
     record->setAt(vm, 1, JSValue::boxNumber(remaining));
     if (remaining != 0)
         return;
-    const JSValue all = toJSValue(values);
-    JSValue r = vm.call(cap->at(1), JSValue::undefined(), &all, 1);
+    JSValue r = settleCapability(vm, cap, false, toJSValue(values));
     if (r.isException())
         release(takeException(vm));
     else
@@ -1033,14 +1127,12 @@ NATIVE(combinatorElement)
     record->setAt(vm, 1, JSValue::boxNumber(remaining));
     if (remaining != 0)
         return JSValue::undefined();
-    auto* cap = static_cast<JSArray*>(asObject(record->at(2)));
+    const JSValue cap = record->at(2);
     if (mode == 2) {
         Handle error = Handle::adopt(makeAggregateError(vm, toJSValue(values)));
-        const JSValue e = error.get();
-        return vm.call(cap->at(2), JSValue::undefined(), &e, 1);
+        return settleCapability(vm, cap, true, error.get());
     }
-    const JSValue all = toJSValue(values);
-    return vm.call(cap->at(1), JSValue::undefined(), &all, 1);
+    return settleCapability(vm, cap, false, toJSValue(values));
 }
 
 /// Promise.all, allSettled, any and race (data 0 to 3).
@@ -1050,22 +1142,40 @@ NATIVE(promiseCombinator)
     const int mode = int(reinterpret_cast<std::intptr_t>(data));
     if (!isObject(self))
         return typeError(vm, "Promise combinator called on a non-object");
+    // Of %Promise%: the promise alone, and its functions only once something may see them (`functions`).
+    const bool plain = self.bits == vm.promiseCtor.bits;
     Capability cap;
-    if (!newCapability(vm, self, &cap))
+    if (plain)
+        cap.promise = Handle::adopt(newPromiseObject(vm));
+    else if (!newCapability(vm, self, &cap))
         return JSValue::exception();
+    auto functions = [&] {
+        if (plain && cap.resolve.get().isUndefined())
+            makeResolvers(vm, cap.promise.get(), &cap.resolve, &cap.reject);
+    };
+    auto settleWith = [&](bool reject, JSValue x) {
+        if (!plain)
+            return vm.call(reject ? cap.reject.get() : cap.resolve.get(), JSValue::undefined(), &x, 1);
+        promiseSettleFirst(vm, cap.promise.get(), x, reject);
+        return JSValue::undefined();
+    };
     // Whatever goes wrong from here is the promise's rejection.
     auto rejectWith = [&]() -> JSValue {
         Handle reason = Handle::adopt(takeException(vm));
-        const JSValue reasonValue = reason.get();
-        JSValue r = vm.call(cap.reject.get(), JSValue::undefined(), &reasonValue, 1);
+        JSValue r = settleWith(true, reason.get());
         if (r.isException())
             return r;
         release(r);
         return cap.promise.take();
     };
-    Key resolveKey = vm.internKey(std::string_view("resolve"));
-    Handle promiseResolve = Handle::adopt(getProperty(vm, self, resolveKey));
-    detail::decRef(resolveKey);
+    Handle promiseResolve;
+    if (plain && methodsPristine(vm)) {
+        promiseResolve = Handle::retained(vm.promiseResolveFn);
+    } else {
+        Key resolveKey = vm.internKey(std::string_view("resolve"));
+        promiseResolve = Handle::adopt(getProperty(vm, self, resolveKey));
+        detail::decRef(resolveKey);
+    }
     if (promiseResolve.get().isException())
         return rejectWith();
     if (!isFunction(promiseResolve.get())) {
@@ -1078,9 +1188,9 @@ NATIVE(promiseCombinator)
 
     JSArray* values = vm.newArray(vm.protos.array);
     Handle valuesKeep = Handle::adopt(toJSValue(values));
-    JSArray* record = vm.newArray(vm.protos.array);
+    JSArray* record = vm.newArray(vm.protos.array, 0, 3);
     Handle recordKeep = Handle::adopt(toJSValue(record));
-    Handle capRecord = Handle::adopt(capabilityRecord(vm, cap));
+    Handle capRecord = plain ? cap.promise : Handle::adopt(capabilityRecord(vm, cap));
     retain(valuesKeep.get());
     record->append(vm, valuesKeep.get());
     record->append(vm, JSValue::int32(1));
@@ -1102,11 +1212,9 @@ NATIVE(promiseCombinator)
                 JSValue settled;
                 if (mode == 2) {
                     Handle err = Handle::adopt(makeAggregateError(vm, valuesKeep.get()));
-                    const JSValue e = err.get();
-                    settled = vm.call(cap.reject.get(), JSValue::undefined(), &e, 1);
+                    settled = settleWith(true, err.get());
                 } else {
-                    const JSValue all = valuesKeep.get();
-                    settled = vm.call(cap.resolve.get(), JSValue::undefined(), &all, 1);
+                    settled = settleWith(false, valuesKeep.get());
                 }
                 if (settled.isException())
                     return rejectWith();
@@ -1118,8 +1226,8 @@ NATIVE(promiseCombinator)
         // Promise.all and allSettled of %Promise%, with Promise.resolve and the element's `then` as made: nothing can see
         // the element functions, so none are made. The element's promise gets an internal reaction (jobs 8 and 9), and a
         // value that is no object is in at once (`Promise.resolve` of it is fulfilled, and its `then` queues the job).
-        if (mode <= 1 && self.bits == vm.promiseCtor.bits && promiseResolve.get().bits == vm.promiseResolveFn.bits &&
-            (!isObject(v) || promisePristine(vm, v))) {
+        if (mode <= 1 && plain && promiseResolve.get().bits == vm.promiseResolveFn.bits &&
+            (isObject(v) ? promisePristine(vm, v) : methodsPristine(vm))) {
             values->append(vm, JSValue::undefined());
             record->setAt(vm, 1, JSValue::boxNumber(record->at(1).asNumber() + 1));
             const JSValue bits = JSValue::int32(std::int32_t((index << 3) | (std::uint32_t(mode) << 1)));
@@ -1142,6 +1250,7 @@ NATIVE(promiseCombinator)
             return rejectWith();
         }
         Handle nextKeep = Handle::adopt(nextPromise);
+        functions();
         JSValue result;
         if (mode == 3) {
             result = invokeThen(vm, nextPromise, cap.resolve.get(), cap.reject.get(), 2);

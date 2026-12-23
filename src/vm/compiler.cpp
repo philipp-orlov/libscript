@@ -1021,8 +1021,9 @@ void executorUses(const Node& n, const String& name, unsigned& out, bool nested,
 class Compiler
 {
 public:
-    Compiler(VM& vm, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy = false, bool typescript = false)
-        : vm_(vm), ctx_(vm.ctx), file_(std::make_shared<const String>(fromUtf8(file))), source_(std::move(source)), lazy_(lazy), typescript_(typescript)
+    Compiler(VM& vm, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy = false, bool typescript = false,
+             bool hostScope = false)
+        : vm_(vm), ctx_(vm.ctx), file_(std::make_shared<const String>(fromUtf8(file))), source_(std::move(source)), lazy_(lazy), typescript_(typescript), hostScope_(hostScope)
     {
     }
 
@@ -1060,6 +1061,7 @@ private:
     bool looked_ = false;  ///< the variable about to be read is only looked at (`exprLooked`)
     bool lazy_ = false;                ///< functions that qualify are left as stubs (`lazyStub`)
     bool typescript_ = false;          ///< the source is TypeScript: what a stub records for its second parse
+    bool hostScope_ = false;           ///< `CodeBlock::kHostScope`
     std::unordered_set<const Node*> calledAtOnce_;  ///< function expressions called where they stand: compiled at once
     bool discard_ = false;  ///< the expression about to be compiled has its value thrown away
     CaptureCache captures_;  ///< what each nested function captures, by node, for the whole tree being compiled
@@ -6429,9 +6431,9 @@ CodeBlock* Compiler::functionHeader(const Node& n, const String& name, std::uint
         block->flags |= CodeBlock::kAsync;
     if (n.isAsync && n.isGenerator)
         block->flags |= CodeBlock::kAsyncGen;
-    // A function inside a function of the engine written in JavaScript is the engine's too.
-    if (fn_ && fn_->block && (fn_->block->flags & CodeBlock::kBuiltin))
-        block->flags |= CodeBlock::kBuiltin;
+    // A function inside a function of the engine written in JavaScript is the engine's too, and one of the host's the host's.
+    if (fn_ && fn_->block)
+        block->flags |= fn_->block->flags & (CodeBlock::kBuiltin | CodeBlock::kHostScope);
     if (nameKey)
         detail::decRef(nameKey);  // `newCodeBlock` took its own count
     block->flags |= extraFlags;
@@ -6658,7 +6660,7 @@ void Compiler::resume(const Node& n, CodeBlock* stub)
     for (;;) {
         // Into a block of its own: a function with a far jump is compiled again without fused jumps, from nothing.
         CodeBlock* made = functionHeader(n, String(), 0);
-        made->flags |= stub->flags & CodeBlock::kBuiltin;  // (the functions inside it take it from here)
+        made->flags |= stub->flags & (CodeBlock::kBuiltin | CodeBlock::kHostScope);  // (the functions inside it take it from here)
         for (const UpvalDesc& d : stub->upvals)
             made->upvals.push_back(d);
         const bool savedFuse = noFuse_;
@@ -6815,9 +6817,9 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
             emit(Op::NewBox, b.reg);
     }
     if (!fn_->strict) {
-        bool hasEval = containsDirectEval(*n.d);
+        bool hasEval = n.evalInside != 0 && containsDirectEval(*n.d);
         for (const ecmascript::NodePtr& p : n.list)
-            hasEval = hasEval || containsDirectEval(*p);
+            hasEval = hasEval || (n.evalInside != 0 && containsDirectEval(*p));
         if (hasEval) {
             // The variables a direct `eval` in here declares go to this object, which the code inside reaches by name.
             fn_->evalEnvName = u"%evalenv#" + fromUtf8(std::to_string(++vm_.evalEnvSerial));
@@ -7238,7 +7240,7 @@ CodeBlock* Compiler::programOnce(const Node& program)
     CodeBlock* block = vm_.newCodeBlock(nullptr, 0, false);
     block->file = file_;
     block->source = source_;  // shared with its functions; an error's message reads it (callText)
-    block->flags |= CodeBlock::kProgram;
+    block->flags |= CodeBlock::kProgram | (hostScope_ ? std::uint32_t(CodeBlock::kHostScope) : 0u);
     Fn top;
     top.block = block;
     top.isProgram = true;
@@ -7348,9 +7350,9 @@ CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view
 }
 
 CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy,
-                          bool typescript)
+                          bool typescript, bool hostScope)
 {
-    Compiler compiler(vm, file, std::move(source), lazy, typescript);
+    Compiler compiler(vm, file, std::move(source), lazy, typescript, hostScope);
     return compiler.program(program);
 }
 

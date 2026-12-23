@@ -2447,11 +2447,12 @@ Assembly Context::compileModule(std::string_view source, std::string_view name, 
     if (!front.compileModule)
         throw Error(ErrorCode::NotSupported, std::string(front.name) + " has no modules on this core");
     impl_->lastEngine = front.engine;
-    const bool twoStep = info.twoStep, jsx = info.jsx;
+    const bool twoStep = info.twoStep, jsx = info.jsx, hostScope = info.hostScope;
     const SourceReplacements* const replace = info.replace;
     info = ModuleInfo{};
     info.twoStep = twoStep;
     info.jsx = jsx;
+    info.hostScope = hostScope;
     info.replace = replace;
     std::shared_ptr<CompiledUnit> unit = front.compileModule(*impl_, source, name, scriptParams, info, lazy);
     unit->context = impl_.get();

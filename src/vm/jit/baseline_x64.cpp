@@ -243,6 +243,56 @@ inline std::uint64_t handOverStep(VM& vm, std::uint64_t r) noexcept
     return r == kStepFall || r == kStepJump ? r : handOver(vm, r);
 }
 
+/// Whether the comparing jump `op` (`JLt` to `JNotGeI`, or `JStrictEq` and its kin) jumps for these two values: 1 or 0, or
+/// -1 when that takes more than a look at them (an object, a symbol, a BigInt and a string). Nothing runs and nothing throws.
+int compareJump(VM& vm, Op op, JSValue a, JSValue b)
+{
+    Op base;
+    bool negated = false;
+    switch (op) {
+    case Op::JLt: case Op::JLtI: base = Op::Lt; break;
+    case Op::JLe: case Op::JLeI: base = Op::Le; break;
+    case Op::JGt: case Op::JGtI: base = Op::Gt; break;
+    case Op::JGe: case Op::JGeI: base = Op::Ge; break;
+    case Op::JNotLt: case Op::JNotLtI: base = Op::Lt; negated = true; break;
+    case Op::JNotLe: case Op::JNotLeI: base = Op::Le; negated = true; break;
+    case Op::JNotGt: case Op::JNotGtI: base = Op::Gt; negated = true; break;
+    case Op::JNotGe: case Op::JNotGeI: base = Op::Ge; negated = true; break;
+    case Op::JStrictEq: return strictEquals(a, b);
+    case Op::JStrictNe: return !strictEquals(a, b);
+    default: return -1;
+    }
+    auto number = [](JSValue v, double* out) {
+        if (v.isCell())
+            return false;
+        *out = v.isNumber() ? v.asNumber() : v.isUndefined() ? std::numeric_limits<double>::quiet_NaN() : v.isBool() && v.asBool() ? 1.0 : 0.0;
+        return true;
+    };
+    double x = 0, y = 0;
+    const bool numberA = number(a, &x), numberB = number(b, &y);
+    bool holds;
+    if (numberA && numberB) {
+        holds = base == Op::Lt ? x < y : base == Op::Le ? x <= y : base == Op::Gt ? x > y : x >= y;
+    } else if (isString(a) && isString(b)) {
+        const int c = compareStrings(a, b);
+        holds = base == Op::Lt ? c < 0 : base == Op::Le ? c <= 0 : base == Op::Gt ? c > 0 : c >= 0;
+    } else if ((numberA || isBigInt(a)) && (numberB || isBigInt(b))) {
+        const int r = relational(vm, base, a, b);
+        if (r < 0)
+            return -1;
+        holds = r != 0;
+    } else {
+        return -1;
+    }
+    return holds != negated;
+}
+/// The same for the SSA tier: `kStepJump`, `kStepFall`, or 0.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCompareJump(VM* vm, std::uint64_t a, std::uint64_t b, std::uint32_t op)
+{
+    const int taken = compareJump(*vm, Op(op), JSValue::raw(a), JSValue::raw(b));
+    return taken < 0 ? 0 : taken ? kStepJump : kStepFall;
+}
+
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitStep(VM* vm, std::uint32_t index)
 {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -254,19 +304,17 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitStep(VM* vm, std::uint32_t in
     }
 #endif
     {
-        // A forward jump on two strings compared: nothing runs and nothing throws, so the interpreter is not needed.
+        // A forward jump on two values compared that are no objects: the interpreter is not needed.
         Frame* fr = vm->frameTop - 1;
         const Ins& in = fr->code->code[index];
         const Op op = in.opcode();
-        const bool less = op == Op::JLt || op == Op::JNotLt, lessEq = op == Op::JLe || op == Op::JNotLe;
-        const bool greater = op == Op::JGt || op == Op::JNotGt, greaterEq = op == Op::JGe || op == Op::JNotGe;
-        if ((less || lessEq || greater || greaterEq) && in.jump16() >= 0 && isString(fr->R[in.a]) && isString(fr->R[in.b])) {
-            const int c = compareStrings(fr->R[in.a], fr->R[in.b]);
-            const bool holds = less ? c < 0 : lessEq ? c <= 0 : greater ? c > 0 : c >= 0;
-            const bool negated = op == Op::JNotLt || op == Op::JNotLe || op == Op::JNotGt || op == Op::JNotGe;
-            const bool taken = holds != negated;
-            fr->pc = &in + 1 + (taken ? in.jump16() : 0);  // where the baseline code goes on, as the interpreter leaves it
-            return taken ? kStepJump : kStepFall;
+        if (op >= Op::JLt && op <= Op::JNotGeI && in.jump16() >= 0) {
+            const bool imm = op >= Op::JLtI;
+            const int taken = compareJump(*vm, op, fr->R[in.a], imm ? JSValue::int32(std::int16_t(in.b)) : fr->R[in.b]);
+            if (taken >= 0) {
+                fr->pc = &in + 1 + (taken ? in.jump16() : 0);  // where the baseline code goes on, as the interpreter leaves it
+                return taken ? kStepJump : kStepFall;
+            }
         }
     }
     try {
@@ -451,6 +499,21 @@ void failFullReads(CodeBlock& code, std::uint32_t index, const JSValue* R) noexc
     }
 }
 
+/// The element read at `index` learned that its result can be of kind `bits` (`profBit`). When three reads through the same
+/// register have, the others through it learn it as well: each would leave for it after a compile of its own.
+void spreadElemKind(CodeBlock& code, std::uint32_t index, std::uint8_t bits) noexcept
+{
+    auto each = [&](auto&& f) {
+        for (std::uint32_t j = 0; j < code.code.size() && j < code.prof.size(); j = opt::nextOf(code, j))
+            if (code.code[j].opcode() == Op::GetElem && code.code[j].b == code.code[index].b)
+                f(code.prof[j]);
+    };
+    unsigned have = 0;
+    each([&](std::uint8_t p) { have += (p & bits) == bits; });
+    if (have >= 3)
+        each([&](std::uint8_t& p) { p |= p & 11 ? bits : 0; });  // (not where nothing has run)
+}
+
 /// A guard of optimized code failed at instruction `index` (kind 0: it has not run, kind 1: it has). Records that, so that
 /// the next compile does not guess there, and (kind 0) runs it in the interpreter.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t index, int kind)
@@ -458,6 +521,13 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t in
     try {
         Frame* fr = vm->frameTop - 1;
         CodeBlock* code = fr->code;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (kind != 0 && std::getenv("T2EXITS"))
+            std::fprintf(stderr, "tier2 leave %s @%u %s kind %d prof %d elem %d (n=%zu tries %d)\n",
+                         code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon", index, opName(code->code[index].opcode()),
+                         kind, index < code->prof.size() ? int(code->prof[index]) : -1, index < code->elemKinds.size() ? int(code->elemKinds[index]) : -1,
+                         code->code.size(), int(code->tier2Tries));
+#endif
         // An element access the code was made for before the site had run, guessing an array, meets something else: the
         // site now knows what it indexes, and a new compile will (no failure, as below).
         // The same when it meets a plain array of a kind the site had not met (`JSArray`).
@@ -495,6 +565,23 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t in
             if (tier2Current(code))
                 retireTier2(*vm, code);
             return kStepFall;
+        }
+        if (kind == 4 && code->code[index].opcode() == Op::GetElem && index < code->prof.size() && !(code->prof[index] & 8)) {
+            // An element read whose code took a number met a hole, the end or another value: it notes that, and the next
+            // compile keeps the result boxed. When it learns nothing new, that calls the runtime instead (below).
+            retireTier2(*vm, code);
+            if (code->tier2Tries)
+                --code->tier2Tries;
+            const std::uint8_t before = code->prof[index];
+            const std::uint64_t r = stepInstruction(*vm, index);
+            const std::uint8_t found = r == kStepFall ? profBit(fr->R[code->code[index].a]) : before;
+            if (before & found) {
+                code->prof[index] |= opt::kProfNoSpec;
+            } else {
+                code->prof[index] |= found;
+                spreadElemKind(*code, index, found);
+            }
+            return handOverStep(*vm, r);
         }
         if (kind == 4) {
             // A loaded value was not what its profile said (no failure). The step below notes what it is, so a value taken
@@ -899,6 +986,33 @@ static bool blameWriters(CodeBlock& code, std::uint32_t h, unsigned r, std::uint
     return changed;
 }
 
+/// The same for an array: the loop at `h` took register `r` for an array of one kind (`LoopGuards::kinds`), and `v` is of
+/// another. The loop's accesses through that register have not noted it, so they do now; those before the loop that have
+/// noted nothing do too (what they are taken to have met holds in the loop). True when one was new.
+static bool noteLoopElems(CodeBlock* code, std::uint32_t h, unsigned r, JSValue v)
+{
+    if (!isObject(v) || asObject(v)->cls() != ObjClass::Array)
+        return false;
+    const std::uint32_t n = std::uint32_t(std::min(code->code.size(), code->elemProf.size()));
+    std::uint32_t last = h;
+    for (std::uint32_t i = h; i < n; i = opt::nextOf(*code, i))
+        if (opt::jumpTarget(*code, i) == std::int64_t(h))
+            last = i;
+    bool changed = false;
+    for (std::uint32_t i = 0; i < n && i <= last; i = opt::nextOf(*code, i)) {
+        const Ins& in = code->code[i];
+        if ((in.opcode() != Op::GetElem || in.b != r) && (in.opcode() != Op::PutElem || in.a != r))
+            continue;
+        if (i < h && code->elemProf[i])
+            continue;
+        // (Nothing noted is taken for an array of values, `Baseline::ssaElemKinds`.)
+        const std::uint16_t before = code->elemProf[i];
+        noteElemBase(code, i, v);
+        changed = changed || code->elemProf[i] != before;
+    }
+    return changed;
+}
+
 /// The optimized code was entered (from a call, or into a loop) with a value of a kind it was not made for. The profile of
 /// the parameters is written only while there is no baseline code, and that of the instructions not by the baseline code
 /// at all, so this is where it learns: with a kind new to it, the code is taken out of use to be made again (no try is
@@ -925,9 +1039,14 @@ static void optEntryFail(VM* vm, std::uint32_t header)
     bool stale = false;
     if (blame && header != 0xFFFFFFFFu && blame - 1 < code->nregs) {
         try {
-            const bool learned = blameWriters(*code, header, unsigned(blame - 1), profBit(fr->R[blame - 1]));
-            widened = widened || learned;
-            stale = !learned;
+            const bool learned = blameWriters(*code, header, unsigned(blame - 1), profBit(fr->R[blame - 1])) |
+                                 noteLoopElems(code, header, unsigned(blame - 1), fr->R[blame - 1]);
+            // Every kind was known: the object is of another shape than the loop's code takes as checked. From now on this
+            // function's loops check shapes where they use them.
+            const bool shapes = !learned && !code->loopShapesVary && isObject(fr->R[blame - 1]);
+            code->loopShapesVary = code->loopShapesVary || shapes;
+            widened = widened || learned || shapes;
+            stale = !learned && !shapes;
         } catch (...) {
         }
     }
@@ -1635,6 +1754,23 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNewTyped(VM* vm, JSFunction* 
     }
 }
 
+/// `new Promise(executor)` from compiled code, as `callPrepare` makes it (`thisAndArgs`: the callee's two registers after it),
+/// the frame's `pc` and the stack top already set. Owned result handed over, or 0 with the exception pending.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNewPromise(VM* vm, JSValue* thisAndArgs)
+{
+    try {
+        const JSValue saved = std::exchange(vm->newTarget, vm->promiseCtor);
+        auto* const f = static_cast<JSFunction*>(asObject(vm->promiseCtor));
+        vm->nativeCallee = f;
+        const JSValue res = f->rare()->native(*vm, JSValue::undefined(), thisAndArgs + 1, 1, f->rare()->nativeData);
+        vm->newTarget = saved;
+        return handOver(*vm, res.bits);
+    } catch (...) {
+        pendingException = std::current_exception();
+        return 0;
+    }
+}
+
 /// The array a callee with `kNeedsArgs` finds in the register after its parameters (its `arguments`, or its rest
 /// parameter's array), made from the arguments in its frame-to-be: compiled code calls this before it pushes that frame.
 /// 1, or 0 with the exception parked.
@@ -1795,6 +1931,39 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaSearch(VM*, std::uint64_t sel
     }
 }
 
+/// `Op::ProxyPart` and `Op::TrapResult` for the SSA tier: a borrowed value; whether the trap's answer stands as it is.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaProxyPart(VM* vm, std::uint64_t v, std::uint32_t which) noexcept
+{
+    return proxyPart(*vm, JSValue::raw(v), which).bits;
+}
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTrapOpen(VM* vm, std::uint64_t proxy, CellPtr key) noexcept
+{
+    return trapAnswersFreely(*vm, JSValue::raw(proxy), key);
+}
+
+/// `Reflect.get(o, k)` (`how` 0), `Reflect.has(o, k)` (2) and `Reflect.getPrototypeOf(o)` (16) for the SSA tier, of a plain
+/// object and a name the megamorphic table knows on it: the answer (borrowed, as a property read's), or 0.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaReflect(VM* vm, std::uint64_t object, std::uint64_t key, std::uint32_t how) noexcept
+{
+    const JSValue o = JSValue::raw(object), k = JSValue::raw(key);
+    if (!isObject(o) || asObject(o)->cls() == ObjClass::Proxy || asObject(o)->cls() == ObjClass::Function)
+        return 0;
+    if (how == 16) {
+        JSObject* const p = asObject(o)->proto(*vm);
+        return p ? toJSValue(p).bits : JSValue::null().bits;
+    }
+    if (!k.isCell() || !(isSymbol(k) || (isString(k) && asString(k)->interned)))
+        return 0;
+    JSValue found;
+    if (how == 2) {
+        if (asObject(o)->cls() == ObjClass::Plain && asObject(o)->findOwn(*vm, k.asCell()))
+            return JSValue::boolean(true).bits;
+        const MegaEntry& e = vm->megaRead[VM::megaSlot(asObject(o)->h.shape, k.asCell())];
+        return megaGet(*vm, asObject(o), k.asCell(), &found) ? JSValue::boolean(e.index != VM::kMegaAbsent).bits : 0;
+    }
+    return megaGet(*vm, asObject(o), k.asCell(), &found) ? found.bits : 0;
+}
+
 /// `s.charAt(i)` for the SSA tier: the string the VM keeps for a unit below 256 (borrowed), or 0 when it is not that case.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCharAt(VM* vm, StringCell* s, std::uint32_t at) noexcept
 {
@@ -1864,6 +2033,13 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaDateTime(std::uint64_t self) 
 {
     JSValue out;
     return dateTimeQuick(JSValue::raw(self), &out) ? out.bits : 0;
+}
+
+/// The same for `date.getHours()` and its kind (`part` is the getter's native data).
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaDatePart(std::uint64_t self, std::uint64_t part) noexcept
+{
+    JSValue out;
+    return datePartQuick(JSValue::raw(self), std::uintptr_t(part), &out) ? out.bits : 0;
 }
 
 extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewObject(VM* vm, std::uint32_t shape, std::uint32_t aux, std::uint32_t site)
@@ -1966,6 +2142,8 @@ constexpr std::int32_t kTypedKind = std::int32_t(offsetof(JSTypedArray, kind));
 constexpr std::int32_t kTypedBuffer = std::int32_t(offsetof(JSTypedArray, buffer));
 constexpr std::int32_t kTypedByteOffset = std::int32_t(offsetof(JSTypedArray, byteOffset));
 constexpr std::int32_t kRareNative = std::int32_t(offsetof(Rare, native));
+constexpr std::int32_t kProxyTarget = std::int32_t(offsetof(ProxyState, target));
+constexpr std::int32_t kProxyHandler = std::int32_t(offsetof(ProxyState, handler));
 constexpr std::int32_t kRareBoundTarget = std::int32_t(offsetof(Rare, boundTarget));
 constexpr std::int32_t kRareBoundThis = std::int32_t(offsetof(Rare, boundThis));
 constexpr std::int32_t kRareBoundArgs = std::int32_t(offsetof(Rare, boundArgs));
@@ -2392,7 +2570,7 @@ private:
             if (in.opcode() == Op::GetGlobal && in.a == reg &&
                 !(j < skipDef_.size() && skipDef_[j] && !newWinDefs_.count(j))) {  // a `new`'s, read by the `new`
                 std::uint8_t attrs = 0;
-                JSValue* slot = vm_.globalVar(code_->atoms[in.b], &attrs);
+                JSValue* slot = vm_.globalVar(*code_, code_->atoms[in.b], &attrs);
                 return slot && !(attrs & attr::kAccessor) ? *slot : JSValue::undefined();
             }
             if (in.opcode() == Op::GetUpval && in.a == reg) {
@@ -2456,7 +2634,7 @@ private:
             }
             if (in.opcode() == Op::GetGlobal && in.a == reg) {
                 std::uint8_t attrs = 0;
-                JSValue* slot = vm_.globalVar(code_->atoms[in.b], &attrs);
+                JSValue* slot = vm_.globalVar(*code_, code_->atoms[in.b], &attrs);
                 return slot && !(attrs & attr::kAccessor) ? *slot : JSValue::undefined();
             }
             if (in.opcode() == Op::GetProp && in.a == reg && in.b != reg) {
@@ -2856,7 +3034,7 @@ private:
         JSObject* g = vm_.global;
         std::uint8_t attrs = 0;
         Key at = nullptr;
-        JSValue* slot = vm_.globalVar(name, &attrs, &at);
+        JSValue* slot = vm_.globalVar(*code_, name, &attrs, &at);
         if (!slot || (attrs & attr::kAccessor))
             return false;
         JSValue* inl = g->inl();
@@ -6179,6 +6357,8 @@ void Baseline::emit(std::uint32_t i)
         return;
     }
     case Op::NewThis: helperOp(i, &helperThunk<jitNewThis>); return;
+    case Op::ProxyPart: helperOp(i, &helperThunk<jitProxyPart>); return;
+    case Op::TrapResult: helperOp(i, &helperThunk<jitTrapResult>); return;
     case Op::CheckDerivedRet: {
         // An object result, or none with `super()` called: all that is looked at in line.
         Label& bad = slow(i);
@@ -8753,7 +8933,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     if (in.opcode() == Op::Call) {
         auto ownData = [&](JSObject* o, Key name) {
             std::uint8_t attrs = 0;
-            JSValue* slot = !o ? nullptr : o == vm_.global ? vm_.globalVar(name, &attrs) : o->findOwn(vm_, name, &attrs);
+            JSValue* slot = !o ? nullptr : o == vm_.global ? vm_.globalVar(*code_, name, &attrs) : o->findOwn(vm_, name, &attrs);
             return slot && !(attrs & attr::kAccessor) ? *slot : JSValue::undefined();
         };
         // (The instruction that last wrote a register, among the few before `before`: the callee is read just before its
@@ -8953,7 +9133,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         };
         auto dataOf = [&](JSObject* o, Key name) {
             std::uint8_t attrs = 0;
-            JSValue* slot = !o ? nullptr : o == vm_.global ? vm_.globalVar(name, &attrs) : o->findOwn(vm_, name, &attrs);
+            JSValue* slot = !o ? nullptr : o == vm_.global ? vm_.globalVar(*code_, name, &attrs) : o->findOwn(vm_, name, &attrs);
             return slot && !(attrs & attr::kAccessor) ? *slot : JSValue::undefined();
         };
         JSValue guess[2] = {JSValue::undefined(), JSValue::undefined()};
@@ -9514,10 +9694,24 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.bind(notNative);
     }
     if (in.opcode() == Op::New && argc == 1) {
-        // `new Uint8Array(n)` and its kind: the typed array, without the long way (`callPrepare` makes it the same).
-        Label generic;
+        // `new Uint8Array(n)` and its kind: the typed array, without the long way (`callPrepare` makes it the same). And
+        // `new Promise(f)`.
+        Label generic, other;
         a_.mov(RAX, R(base));
         needObject(RAX, generic);
+        a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&vm_.promiseCtor));
+        a_.cmp(RAX, mem(RCX, 0));
+        a_.jcc(CNE, other);
+        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
+        a_.mov(mem(R13, kFramePc), RDI);
+        a_.lea(RDI, R(code_->nregs));
+        a_.mov(mem(R12, kVmStackTop), RDI);
+        a_.mov(RDI, R12);
+        a_.lea(RSI, R(base + 1));
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitNewPromise));
+        a_.callC(RAX);
+        a_.jmp(native);
+        a_.bind(other);
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
         a_.jcc(CNE, generic);
         a_.mov32(RCX, mem(RAX, kFnFlags));

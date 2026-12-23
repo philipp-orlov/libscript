@@ -772,6 +772,15 @@ JSValue* VM::globalVar(Key name, std::uint8_t* attrs, Key* at)
     return global->findOwn(*this, name, attrs);
 }
 
+JSValue* VM::globalVar(const CodeBlock& reader, Key name, std::uint8_t* attrs, Key* at)
+{
+    if (!(reader.flags & (CodeBlock::kHostScope | CodeBlock::kBuiltin)))
+        return globalVar(name, attrs, at);
+    if (at)
+        *at = name;
+    return global->findOwn(*this, name, attrs);
+}
+
 Key VM::internKey(StringView text)
 {
     StringCell* s = ctx.intern(text);

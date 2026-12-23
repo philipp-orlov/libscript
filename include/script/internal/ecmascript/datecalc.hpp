@@ -36,6 +36,9 @@ double hourFromTime(double t);
 double minFromTime(double t);
 double secFromTime(double t);
 double msFromTime(double t);
+/// Part `part` (0 the year, then month, date, day of the week, hours, minutes, seconds, milliseconds) of the finite time value
+/// `t`, in local time or UTC.
+double partOf(double t, bool local, unsigned part);
 double makeTime(double hour, double min, double sec, double ms);
 double makeDay(double year, double month, double date);
 double makeDate(double dayCount, double time);

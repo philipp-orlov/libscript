@@ -81,7 +81,11 @@ if (!loaded)
    strings are in the image.
 8. A module's `ModuleInfo` is not in the image. Keep it with the image if the
    module has imports or exports.
-9. `SCRIPT_VM_IMAGE=1` (builds with `SCRIPT_JIT_ENV_OVERRIDE`) runs every
+9. Set `info.hostScope` before `compileModule` for a source of the host's own
+   library. Its global names are then the properties of the global object. A
+   `class Error` or a `let Map` at the top of a program's script does not
+   change them. The image keeps this.
+10. `SCRIPT_VM_IMAGE=1` (builds with `SCRIPT_JIT_ENV_OVERRIDE`) runs every
    program from an image written and read back at once, each function at its
    first call: the test suites and
    the fuzzers then run through `src/vm/image.cpp`.

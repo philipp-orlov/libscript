@@ -141,6 +141,11 @@ that instruction (an "exit"), and the next compile does not guess there. What it
   straight-line (property reads, arithmetic, up-values, `super.x`, nested calls two deep, stores into a fresh `this` for
   constructors); every guard comes before the body's first side effect, so a failed one runs the call again in the
   interpreter. Callees come from a constant (`f` a global) or the call site's profile (`CodeBlock::callProf`, by `uid`).
+- The `get` trap of a proxy runs in place too, as a call of the trap does (`merge_inline.cpp`, `Site::trap`). `ProxyPart`
+  reads the trap, the handler and the target. `TrapResult` checks the answer against the target's own property.
+- Code of the host and code of the program do not run in one copy when the callee reads a global: the two may mean
+  different things by one name (`CodeBlock::kHostScope`, `sameGlobals`).
+- A cell in native code: test byte 7 (`isVmCell`) before `GCObject::kind`. An object has values of its own at that place.
 - Direct calls of global functions: the callee is checked at the call and its frame pushed from constants; the registers
   that held the callee and `this` are never written.
 - Registers that only carry a value to its one reader are not written: read chains (`os[i & 3].x`), the window of an
@@ -835,6 +840,15 @@ code. No other test runs that way. A realm that `new ShadowRealm` makes gets the
 else (`Context::setShadowRealmHandler`).
 
 ## Speed against JavaScriptCore
+
+State on 2026-12-23, macOS (Apple silicon), against the JavaScriptCore in Bun 1.5.0, no core pinned: 51 programs of
+JetStream 3, best of three rounds. libscript's time over JSC's: later iterations 3.01x, first iteration 2.24x, whole run
+2.74x. In later iterations libscript is ahead in none of the 51, in the first iteration in two.
+
+The table below says 1.30x. That run pinned both engines to one core. JSC compiles on other threads, so on one core its
+compiler takes time from the program, and on a computer with free cores it does not. This is the probable cause of most of
+the difference; it was not measured apart. The machine, the version of JSC and the number of programs differ too. Use the
+figures above for a computer with free cores.
 
 State on 2026-11-26 (`92b4f1b`). JetStream 3, the 41 JavaScript workloads that `tools/probes/jetstream.py` writes, release
 build, arm64 (Cortex-X925, core 16), JavaScriptCore 2.52.6, best of two interleaved rounds. The ratio is libscript's time

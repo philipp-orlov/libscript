@@ -74,6 +74,7 @@ bool mergeOp(Op op)
     case Op::GetProp: case Op::PutProp: case Op::GetElem: case Op::PutElem: case Op::NewObject: case Op::NewArray:
     case Op::ArrayPush: case Op::InitProp: case Op::InitElem: case Op::Call: case Op::New: case Op::Ret: case Op::Throw:
     case Op::NewBox: case Op::GetBox: case Op::PutBox: case Op::Closure: case Op::FnBox:
+    case Op::ProxyPart: case Op::TrapResult:
         return true;
     default:
         return false;
@@ -337,6 +338,21 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
             return false;
     }
     return C->code[n - 1].opcode() == Op::Ret || C->code[n - 1].opcode() == Op::Throw;
+}
+
+/// Whether `C` can run in a copy of `c`: not when one of them is the host's code (`CodeBlock::kHostScope`), the other the
+/// program's, and `C` names a global: they may mean different ones.
+bool sameGlobals(const CodeBlock& c, const CodeBlock& C)
+{
+    constexpr std::uint32_t kOwn = CodeBlock::kHostScope | CodeBlock::kBuiltin;
+    if (!(c.flags & kOwn) == !(C.flags & kOwn))
+        return true;
+    for (std::uint32_t j = 0; j < C.code.size(); j = opt::nextOf(C, j)) {
+        const Op op = C.code[j].opcode();
+        if (op == Op::GetGlobal || op == Op::GetGlobalOrUndef || op == Op::PutGlobal || op == Op::DelGlobal || op == Op::Closure)
+            return false;
+    }
+    return true;
 }
 
 /// Whether `C` takes the function it runs as (`needsSelf`).
@@ -616,7 +632,7 @@ JSValue boundAt(VM& vm, const CodeBlock& c, std::uint32_t at, unsigned* nbound)
     JSValue v = JSValue::undefined();
     if (made.opcode() == Op::GetGlobal && made.b < c.atoms.size()) {
         std::uint8_t attrs = 0;
-        const JSValue* slot = vm.globalVar(c.atoms[made.b], &attrs);
+        const JSValue* slot = vm.globalVar(c, c.atoms[made.b], &attrs);
         if (!slot || (attrs & attr::kAccessor))
             return JSValue::undefined();
         v = *slot;
@@ -660,7 +676,7 @@ std::uint64_t callbackGiven(VM& vm, const CodeBlock& c, std::uint32_t at)
     JSValue held = JSValue::undefined();
     if (made->opcode() == Op::GetGlobal && made->b < c.atoms.size()) {
         std::uint8_t attrs = 0;
-        const JSValue* slot = vm.globalVar(c.atoms[made->b], &attrs);
+        const JSValue* slot = vm.globalVar(c, c.atoms[made->b], &attrs);
         if (slot && !(attrs & attr::kAccessor))
             held = *slot;
     } else if (made->opcode() == Op::GetUpval && c.made == 1 && c.only && made->b < c.only->nUpvals) {
@@ -898,6 +914,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         /// `this` is the receiver.
         bool getter = false;
         bool setter = false;  ///< (with `getter`) `o.name = v` of a setter: `v` its argument, its result let go
+        /// `p.name` of a proxy: its `get` trap, called as `trap.call(handler, target, "name", p)` would be in a window past the
+        /// caller's registers (`ProxyPart` fills it), its answer checked (`TrapResult`).
+        bool trap = false;
         /// `new f(...)`: `NewThis` makes `this` first, and every return gives it (`newResultIsThis`).
         bool construct = false;
         JSValue getterFn = JSValue::undefined();
@@ -952,7 +971,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             if (C && otherRealm(vm, static_cast<JSFunction*>(asObject(fn))))
                 C = nullptr;
             const std::uint32_t cost = C ? std::uint32_t(C->code.size()) + C->nregs + 6 : 0;
-            if (C && C != c && mergeable(vm, C, set ? 1u : 0u)) {
+            if (C && C != c && sameGlobals(*c, *C) && mergeable(vm, C, set ? 1u : 0u)) {
                 if (tiny(C) ? sites.size() < kMergeMaxTinySites && addedTiny + cost <= kMergeMaxTinyAdded
                             : normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
                     (tiny(C) ? addedTiny : added) += cost;
@@ -963,13 +982,26 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     sites.back().getterFn = fn;
                 }
             }
+            if (!C && !set && c->callProf[j]) {
+                const std::vector<CodeBlock*> traps = calleesAt(vm, *c, j);
+                CodeBlock* T = traps.size() == 1 ? traps[0] : nullptr;
+                const bool viaFn = T && (T->made != 1 || !T->only || T->only->code != T) && !restArray(T) && !argumentsObject(T) && takesSelf(T);
+                const std::uint32_t size = T ? std::uint32_t(T->code.size()) + T->nregs + 14 : 0;
+                if (T && T != c && sameGlobals(*c, *T) && mergeable(vm, T, 3u, true, false, viaFn ? 2 : 0) && normal < kMergeMaxSites && added + size <= kMergeMaxAdded) {
+                    added += size;
+                    ++normal;
+                    sites.push_back(Site{j, T});
+                    sites.back().trap = true;
+                    sites.back().viaFn = viaFn;
+                }
+            }
             continue;
         }
         // `new f(...)` of a constructor the optimizing tier does not run in place itself.
         if (ssaTier && in.opcode() == Op::New && in.a <= in.b && c->callProf[j] &&
             !(j < c->prof.size() && (c->prof[j] & opt::kProfFailed))) {
             for (CodeBlock* C : calleesAt(vm, *c, j)) {
-                if (C == c || !mergeable(vm, C, in.c, false, true) || plainConstructor(*C))
+                if (C == c || !sameGlobals(*c, *C) || !mergeable(vm, C, in.c, false, true) || plainConstructor(*C))
                     continue;
                 if (deeper) {
                     // (As for a call: in a function run in place, and none it is in is this one.)
@@ -1026,7 +1058,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             JSValue native = JSValue::undefined();
             CodeBlock* C = ssaTier && !deeper ? arrayLoopAt(vm, *c, j, &native) : nullptr;
             const std::uint32_t cost = C ? std::uint32_t(C->code.size()) + C->nregs + 4 : 0;
-            if (C && mergeable(vm, C, in.c) && normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
+            if (C && sameGlobals(*c, *C) && mergeable(vm, C, in.c) && normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
                 added += cost;
                 ++normal;
                 sites.push_back(Site{j, C, native});
@@ -1062,7 +1094,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             // One of several functions of its code that reads its variables: through the function the call names.
             const bool viaFn = ssaTier && closureAt < 0 && !inEngineLoop && !list && !via && !apply && bound.isUndefined() && C != c &&
                                (C->made != 1 || !C->only || C->only->code != C) && !restArray(C) && !argumentsObject(C) && takesSelf(C);
-            if (C == c || !mergeable(vm, C, list ? C->nparams : in.c - (via ? 1u : 0u) + nbound, inEngineLoop, false,
+            if (C == c || !sameGlobals(*c, *C) || !mergeable(vm, C, list ? C->nparams : in.c - (via ? 1u : 0u) + nbound, inEngineLoop, false,
                                      closureAt >= 0 ? 1 : viaFn ? 2 : 0)) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
                 // The audit of callees too large to run in place (docs/jit.md, "Inlining"): each named once.
@@ -1398,7 +1430,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
     std::vector<std::pair<std::uint32_t, std::uint32_t>> ownJumps;  // (new index, old target)
     for (std::uint32_t k = 0; k < n;) {
         moved[k] = std::uint32_t(d->code.size());
-        const Ins in = c->code[k];
+        Ins in = c->code[k];
         const std::uint32_t len = opt::nextOf(*c, k) - k;
         auto site = std::find_if(sites.begin(), sites.end(), [&](const Site& s) { return s.at == k; });
         if (site != sites.end()) {
@@ -1408,11 +1440,14 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             // so no value has to join the returns first. A return that a test of the same register jumps to (`a || b`)
             // gets copies that know the answer and go straight to where the caller's test would.
             const std::uint32_t testAt = k + len;
-            const bool tested = ssaTier && testAt < n && !site->setter && !site->construct &&
+            const bool tested = ssaTier && testAt < n && !site->setter && !site->construct && !site->trap &&
                                 (c->code[testAt].opcode() == Op::JTrue || c->code[testAt].opcode() == Op::JFalse) &&
                                 c->code[testAt].a == in.a;
             const std::uint32_t testTaken = tested ? std::uint32_t(opt::jumpTarget(*c, testAt)) : 0;
             const std::uint32_t testNext = tested ? opt::nextOf(*c, testAt) : 0;
+            const std::uint16_t proxy = in.b, trapName = in.c;
+            if (site->trap)  // (the one site here: the call it stands for)
+                in = Ins::make(Op::Call, in.a, std::uint16_t(c->nregs), 3);
             for (; site != sites.end() && site->at == k; ++site) {
                 CodeBlock* C = site->callee;
                 const unsigned via = site->viaCall || site->list == 2 ? 1u : 0u;
@@ -1435,7 +1470,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 const unsigned restCount = argc > restFrom ? argc - restFrom : 0u;
                 const bool inPlace = rest && restCount <= 16 && argsReadInPlace(vm, *C, reached, restCount);
                 const auto saveAt = std::uint16_t(inner + C->nregs + 1 + past + scratch);
-                const unsigned top = inner + C->nregs + 1 + past + scratch + (inPlace ? restCount + 1 : 0u);
+                const auto proxyAt = std::uint16_t(inner + C->nregs + 1 + past + scratch + (inPlace ? restCount + 1 : 0u));
+                const unsigned top = proxyAt + (site->trap ? 1u : 0u);  // (a trap's proxy, for the check)
                 d->nregs = std::max<std::uint32_t>(d->nregs, top);
                 if (top > 0xFFF0)
                     tooFar = true;
@@ -1447,6 +1483,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     retain(native);
                     d->consts.push_back(native);
                     d->code[std::size_t(guardCall)].b = std::uint16_t(d->consts.size() - 1);
+                }
+                if (site->trap) {
+                    put(Ins::make(Op::ProxyPart, in.b, proxy, 0), line, *c, n);
+                    put(Ins::make(Op::ProxyPart, std::uint16_t(inner), proxy, 1), line, *c, n);
                 }
                 std::uint32_t guard;
                 if (site->getter) {
@@ -1505,6 +1545,20 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                         tooFar = true;
                 }
                 }
+                }
+                if (site->trap) {
+                    const JSValue name = JSValue::cell(c->atoms[trapName]);
+                    retain(name);
+                    d->consts.push_back(name);
+                    Ins load = Ins::make(Op::LoadK, std::uint16_t(inner + 2));
+                    load.b = std::uint16_t((d->consts.size() - 1) & 0xFFFF);
+                    load.c = std::uint16_t((d->consts.size() - 1) >> 16);
+                    put(Ins::make(Op::Mov, proxyAt, proxy), line, *c, n);
+                    put(Ins::make(Op::ProxyPart, std::uint16_t(inner + 1), proxy, 2), line, *c, n);
+                    put(load, line, *c, n);
+                    put(Ins::make(Op::Mov, std::uint16_t(inner + 3), proxy), line, *c, n);
+                    if (d->consts.size() > 0xFFFFFFu)
+                        tooFar = true;
                 }
                 // `this`, as `new` makes it, in the callee's first register.
                 if (site->construct)
@@ -1658,6 +1712,11 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                         for (unsigned r = 0; r < C->nregs; ++r)
                             put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), C->lines[m], *C, m);
                         releaseSaved(m);
+                        if (site->trap) {
+                            put(Ins::make(Op::TrapResult, in.a, proxyAt, trapName), C->lines[m], *C, m);
+                            put(Ins::make(Op::LoadUndef, proxyAt), C->lines[m], *C, m);
+                            put(Ins::make(Op::LoadUndef, in.b), C->lines[m], *C, m);
+                        }
                         if (!tested) {
                             outs.push_back(put(Ins::make(Op::Jmp), C->lines[m], *C, m));
                             continue;

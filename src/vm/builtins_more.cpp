@@ -217,6 +217,10 @@ JSObject* objectArg(VM& vm, JSValue v, const char* who)
 /// A key from any value (an owned count), converting objects first.
 Key keyArg(VM& vm, JSValue v)
 {
+    if (v.isCell() && (isSymbol(v) || (isString(v) && asString(v)->interned))) {  // (its own key)
+        retain(v);
+        return static_cast<Key>(v.asCell());
+    }
     JSValue prim = toPrimitive(vm, v, true);
     if (prim.isException())
         return nullptr;
@@ -782,12 +786,25 @@ NATIVE(reflectOp)
     JSValue result;
     int status = 0;
     switch (mode) {
-        case 0: result = getPropertyFrom(vm, o, argc > 2 ? args[2] : args[0], k); break;
+        case 0:
+            // (A data property the caches may know: whoever the receiver is.)
+            if (megaGet(vm, o, k, &result)) {
+                retain(result);
+                break;
+            }
+            result = getPropertyFrom(vm, o, argc > 2 ? args[2] : args[0], k);
+            if (!result.isException() && o->cls() == ObjClass::Plain)
+                megaLearnRead(vm, o, k);
+            break;
         case 1:
             status = objSet(vm, o, k, arg(args, argc, 2), argc > 3 ? args[3] : args[0]);
             result = status < 0 ? JSValue::exception() : JSValue::boolean(status == 1);
             break;
         case 2:
+            if (o->cls() == ObjClass::Plain && o->findOwn(vm, k)) {
+                result = JSValue::boolean(true);
+                break;
+            }
             status = objHasProperty(vm, o, k);
             result = status < 0 ? JSValue::exception() : JSValue::boolean(status == 1);
             break;
@@ -821,6 +838,31 @@ NATIVE(reflectOwnKeys)
     JSObject* o = objectArg(vm, arg(args, argc, 0), "Reflect.ownKeys");
     if (!o)
         return JSValue::exception();
+    if (o->cls() == ObjClass::Plain && !(o->shapeOf(vm)->flags & (Shape::kDictionary | Shape::kIndexNames))) {
+        // The names its shape lists, none of them an index: the strings in their order, then the symbols (as `objectKeys`).
+        Key order[64];
+        std::uint32_t count = 0, symbols = 0;
+        const Shape* const shape = o->shapeOf(vm);
+        if (shape->count <= 64) {
+            for (const Shape* s = shape; s->count != 0; s = s->parent) {
+                if (s->key->kind == detail::CellKind::Symbol) {
+                    if (static_cast<ecmascript::SymbolCell*>(s->key)->isPrivate)
+                        continue;
+                    ++symbols;
+                }
+                order[count++] = s->key;
+            }
+            JSArray* out = vm.newArray(vm.protos.array, 0, count);
+            std::uint32_t name = 0, symbol = count - symbols;
+            for (std::uint32_t k = count; k-- > 0;) {
+                detail::incRef(order[k]);
+                out->store[order[k]->kind == detail::CellKind::Symbol ? symbol++ : name++] = JSValue::cell(order[k]);
+            }
+            out->length = count;
+            out->repack(0);
+            return toJSValue(out);
+        }
+    }
     Vec<Handle> keys;
     if (!objOwnKeys(vm, o, keys))
         return JSValue::exception();
@@ -1285,6 +1327,9 @@ FastNative stringCodePointNative() noexcept
 {
     return bi::stringCodePointAt;
 }
+FastNative reflectOpNative() noexcept { return bi::reflectOp; }
+FastNative reflectProtoNative() noexcept { return bi::reflectProto; }
+
 FastNative objectIsNative() noexcept
 {
     return bi::objectIs;

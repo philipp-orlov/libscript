@@ -350,7 +350,8 @@ struct Fifo
 struct MicroJob
 {
     int kind;  ///< 0 a reaction to a fulfilled promise, 1 to a rejected one, 2 a thenable to resolve, 3 a plain call;
-               ///< 4 to 9 async functions, generators and combinators; 10 a FinalizationRegistry's callbacks
+               ///< 4 to 9 async functions, generators and combinators; 10 a FinalizationRegistry's callbacks; 12 to 15
+               ///< a `finally`
     std::uint32_t realm;  ///< the realm whose code queued it (`VM::jobRealm`): a shadow realm with a job is not let go of
     JSValue a, b, c;
 };
@@ -956,8 +957,9 @@ struct VM : EngineRuntime, RealmState
     /// `callee(this, ...args)`. An owned result, or the exception sentinel with `exception` set. Runs script or native
     /// code; may be called from native code that script called.
     JSValue call(JSValue callee, JSValue thisValue, const JSValue* args, std::uint32_t argc);
-    /// `callee(value)` with no `this`, as a promise's reaction is called.
-    JSValue callReaction(JSValue callee, JSValue value);
+    /// The same, short for a compiled function whose arguments its caller holds until it is back (a promise's reaction, a
+    /// proxy's trap).
+    JSValue callLight(JSValue callee, JSValue thisValue, const JSValue* args, std::uint32_t argc);
     /// A callee that native code calls many times in a row (a sort's comparator, a `map` callback): what `callInternal`
     /// checks of it once, checked once. `fn` is set for a function of script; each call then takes the short way while its
     /// code is compiled and an ordinary function's, and is a `call` otherwise.
@@ -1191,6 +1193,8 @@ struct VM : EngineRuntime, RealmState
     /// What the global variable `name` is: the lexical binding's property if there is one, else the name's own property of
     /// the global object. `*at` is the key the property is under (not `name` for a lexical binding).
     JSValue* globalVar(Key name, std::uint8_t* attrs = nullptr, Key* at = nullptr);
+    /// What it is for the code of `reader` (`CodeBlock::kHostScope`).
+    JSValue* globalVar(const CodeBlock& reader, Key name, std::uint8_t* attrs = nullptr, Key* at = nullptr);
     /// `intern` for the text of a name; the cell is the table's and the caller's (a count is added).
     Key internKey(std::string_view ascii);
     Key internKey(StringView text);

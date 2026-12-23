@@ -32,29 +32,43 @@ JSValue keyValueOf(Key k) { return JSValue::cell(k); }
 
 JSValue fail(VM& vm, const std::string& message) { return vm.throwError(ErrorCode::TypeError, message); }
 
+/// The entry of the trap `name`, a literal of this file or of `builtins_proxy.cpp`: its key is made once and found by the
+/// literal's address. Null when there are more names than entries.
+VM::TrapKey* trapKeyOf(VM& vm, const char* name)
+{
+    for (VM::TrapKey& t : vm.trapKeys) {
+        if (!t.name) {
+            t.key = vm.internKey(std::string_view(name));
+            t.name = name;
+        }
+        if (t.name == name)
+            return &t;
+    }
+    return nullptr;
+}
+
+/// The trap of a handler the megamorphic table knows: a function (`*trap`, borrowed) or undefined. False when it has to be
+/// read (`trapOf`, after which the table may know it).
+bool knownTrap(VM& vm, ProxyState* ps, VM::TrapKey* t, JSValue* trap)
+{
+    return t && isObject(ps->handler) && megaGet(vm, asObject(ps->handler), t->key, trap) && (trap->isUndefined() || isFunction(*trap));
+}
+
 /// The trap `name` of the proxy's handler: a function, undefined for none, or the exception sentinel. A revoked proxy is a
 /// TypeError.
 JSValue trapOf(VM& vm, ProxyState* ps, const char* name)
 {
     if (!isObject(ps->handler))
         return fail(vm, std::string("Cannot perform '") + name + "' on a proxy that has been revoked");
-    // The name is a literal of this file: its key is made once and found by the literal's address.
-    Key k = nullptr;
-    for (VM::TrapKey& t : vm.trapKeys) {
-        if (!t.name) {
-            t.key = vm.internKey(std::string_view(name));
-            t.name = name;
-        }
-        if (t.name == name) {
-            k = t.key;
-            break;
-        }
+    VM::TrapKey* const t = trapKeyOf(vm, name);
+    JSValue trap;
+    if (knownTrap(vm, ps, t, &trap)) {
+        retain(trap);
+        return trap;
     }
-    const bool made = !k;
-    if (made)
-        k = vm.internKey(std::string_view(name));
-    JSValue trap = getProperty(vm, ps->handler, k);
-    if (made)
+    const Key k = t ? t->key : vm.internKey(std::string_view(name));
+    trap = t ? getPropertyMega(vm, ps->handler, k) : getProperty(vm, ps->handler, k);
+    if (!t)
         detail::decRef(k);
     if (trap.isException())
         return trap;
@@ -70,6 +84,27 @@ JSValue trapOf(VM& vm, ProxyState* ps, const char* name)
 }
 
 JSObject* targetOf(ProxyState* ps) { return asObject(ps->target); }
+
+/// Whether the target `o` of a proxy has no `key` of its own (`*has` false) or a configurable one, found with no descriptor
+/// made: then it does not limit what a `get` or `set` trap answers. False when that is not so or has to be asked in full.
+bool openProperty(VM& vm, JSObject* o, Key key, bool* has)
+{
+    if ((o->cls() != ObjClass::Plain && o->cls() != ObjClass::Array) || (o->h.flags & cellflags::kFrozen) || o == vm.global)
+        return false;
+    if (o->cls() == ObjClass::Array) {
+        if (key == vm.atoms.length)
+            return false;
+        std::uint32_t index;
+        if (arrayIndexOf(key, &index) && !static_cast<JSArray*>(o)->at(index).isHole()) {
+            *has = true;
+            return !elementsFrozen(o);
+        }
+    }
+    std::uint8_t attrs = 0;
+    *has = o->findOwn(vm, key, &attrs) != nullptr;
+    return !*has || (attrs & attr::kConfigurable);
+}
+bool isExtensible(const JSObject* o) { return !(o->h.flags & cellflags::kNotExtensible); }
 
 /// CompletePropertyDescriptor.
 void complete(PropDesc& d)
@@ -236,8 +271,8 @@ int proxyGetOwnProperty(VM& vm, JSObject* proxy, Key key, PropDesc* out)
     Handle trapKeep = Handle::adopt(trap);
     if (trap.isUndefined())
         return objGetOwnProperty(vm, targetOf(ps), key, out);
-    JSValue callArgs[2] = {ps->target, keyValueOf(key)};
-    JSValue r = vm.call(trap, ps->handler, callArgs, 2);
+    const JSValue callArgs[2] = {ps->target, keyValueOf(key)};
+    JSValue r = vm.callLight(trap, ps->handler, callArgs, 2);
     if (r.isException())
         return -1;
     Handle result = Handle::adopt(r);
@@ -331,13 +366,16 @@ int proxyHasProperty(VM& vm, JSObject* proxy, Key key)
     Handle trapKeep = Handle::adopt(trap);
     if (trap.isUndefined())
         return objHasProperty(vm, targetOf(ps), key);
-    JSValue callArgs[2] = {ps->target, keyValueOf(key)};
-    JSValue r = vm.call(trap, ps->handler, callArgs, 2);
+    const JSValue callArgs[2] = {ps->target, keyValueOf(key)};
+    JSValue r = vm.callLight(trap, ps->handler, callArgs, 2);
     if (r.isException())
         return -1;
     const bool result = toBoolean(r);
     release(r);
     if (!result) {
+        bool own;
+        if (openProperty(vm, targetOf(ps), key, &own) && (!own || isExtensible(targetOf(ps))))
+            return 0;
         PropDesc targetDesc;
         const int hasTarget = objGetOwnProperty(vm, targetOf(ps), key, &targetDesc);
         if (hasTarget < 0)
@@ -364,14 +402,17 @@ int proxyDeleteProperty(VM& vm, JSObject* proxy, Key key)
     Handle trapKeep = Handle::adopt(trap);
     if (trap.isUndefined())
         return objDelete(vm, targetOf(ps), key);
-    JSValue callArgs[2] = {ps->target, keyValueOf(key)};
-    JSValue r = vm.call(trap, ps->handler, callArgs, 2);
+    const JSValue callArgs[2] = {ps->target, keyValueOf(key)};
+    JSValue r = vm.callLight(trap, ps->handler, callArgs, 2);
     if (r.isException())
         return -1;
     const bool ok = toBoolean(r);
     release(r);
     if (!ok)
         return 0;
+    bool own;
+    if (openProperty(vm, targetOf(ps), key, &own) && (!own || isExtensible(targetOf(ps))))
+        return 1;
     PropDesc targetDesc;
     const int hasTarget = objGetOwnProperty(vm, targetOf(ps), key, &targetDesc);
     if (hasTarget < 0)
@@ -397,14 +438,17 @@ int proxySetProperty(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue re
     Handle trapKeep = Handle::adopt(trap);
     if (trap.isUndefined())
         return objSet(vm, targetOf(ps), key, value, receiver);
-    JSValue callArgs[4] = {ps->target, keyValueOf(key), value, receiver};
-    JSValue r = vm.call(trap, ps->handler, callArgs, 4);
+    const JSValue callArgs[4] = {ps->target, keyValueOf(key), value, receiver};
+    JSValue r = vm.callLight(trap, ps->handler, callArgs, 4);
     if (r.isException())
         return -1;
     const bool ok = toBoolean(r);
     release(r);
     if (!ok)
         return 0;
+    bool own;
+    if (openProperty(vm, targetOf(ps), key, &own))
+        return 1;
     PropDesc targetDesc;
     const int hasTarget = objGetOwnProperty(vm, targetOf(ps), key, &targetDesc);
     if (hasTarget < 0)
@@ -416,6 +460,17 @@ int proxySetProperty(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue re
             return fail(vm, "'set' on proxy: trap returned truish for a non-configurable accessor property without a setter"), -1;
     }
     return 1;
+}
+
+/// Whether `o` is an ordinary object each of whose properties is configurable, as its shape lists them.
+bool allConfigurable(VM& vm, JSObject* o)
+{
+    if (o->cls() != ObjClass::Plain || (o->h.flags & cellflags::kFrozen) || o->isDictionary(vm))
+        return false;
+    for (const Shape* s = o->shapeOf(vm); s->count != 0; s = s->parent)
+        if (!(s->attrs & attr::kConfigurable))
+            return false;
+    return true;
 }
 
 bool proxyOwnKeysChecked(VM& vm, JSObject* proxy, Vec<Handle>& out)
@@ -443,12 +498,18 @@ bool proxyOwnKeysChecked(VM& vm, JSObject* proxy, Vec<Handle>& out)
     n = n <= 0 ? 0 : std::min(n, 9007199254740991.0);
     Vec<Handle> trapResult;
     std::set<Key> seen;
+    // (A few keys are told apart one by one.)
+    const bool few = n <= 24;
+    auto twice = [&](Key key) {
+        if (!few)
+            return !seen.insert(key).second;
+        for (const Handle& h : trapResult)
+            if (h.get().asCell() == key)
+                return true;
+        return false;
+    };
     for (double i = 0; i < n; ++i) {
-        Key ik = toPropertyKey(vm, JSValue::boxNumber(i));
-        if (!ik)
-            return false;
-        JSValue k = getProperty(vm, r, ik);
-        detail::decRef(ik);
+        const JSValue k = getIndex(vm, r, std::uint32_t(i));
         if (k.isException())
             return false;
         Handle kk = Handle::adopt(k);
@@ -458,13 +519,20 @@ bool proxyOwnKeysChecked(VM& vm, JSObject* proxy, Vec<Handle>& out)
         if (!key)
             return false;
         Handle keyKeep = Handle::adopt(JSValue::cell(key));
-        if (!seen.insert(key).second)
+        if (twice(key))
             return fail(vm, "'ownKeys' on proxy: trap returned duplicate entries"), false;
         trapResult.push_back(std::move(keyKeep));
     }
     const int extensible = objIsExtensible(vm, targetOf(ps));
     if (extensible < 0)
         return false;
+    if (extensible && allConfigurable(vm, targetOf(ps))) {
+        out = std::move(trapResult);
+        return true;
+    }
+    if (few)
+        for (const Handle& h : trapResult)
+            seen.insert(static_cast<Key>(h.get().asCell()));
     Vec<Handle> targetKeys;
     if (!objOwnKeys(vm, targetOf(ps), targetKeys))
         return false;
@@ -718,9 +786,18 @@ bool objOwnKeysFiltered(VM& vm, JSObject* o, bool strings, bool symbols, bool on
     Vec<Handle> all;
     if (!proxyOwnKeysChecked(vm, o, all))
         return false;
+    ProxyState* const ps = proxyOf(o);
     for (Handle& k : all) {
         if (isSymbol(k.get()) ? !symbols : !strings)
             continue;
+        // (No trap for descriptors and an ordinary target: the target's say, with none made.)
+        if (JSValue trap; onlyEnumerable && targetOf(ps)->cls() == ObjClass::Plain &&
+                          knownTrap(vm, ps, trapKeyOf(vm, "getOwnPropertyDescriptor"), &trap) && trap.isUndefined()) {
+            std::uint8_t attrs = 0;
+            if (targetOf(ps)->findOwn(vm, static_cast<Key>(k.get().asCell()), &attrs) && (attrs & attr::kEnumerable))
+                out.push_back(std::move(k));
+            continue;
+        }
         if (onlyEnumerable) {
             PropDesc d;
             const int has = objGetOwnProperty(vm, o, static_cast<Key>(k.get().asCell()), &d);
@@ -878,22 +955,53 @@ JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver)
     Handle trapKeep = Handle::adopt(trap);
     if (trap.isUndefined())
         return getPropertyFrom(vm, targetOf(ps), receiver, key);
-    JSValue callArgs[3] = {ps->target, keyValueOf(key), receiver};
-    JSValue r = vm.call(trap, ps->handler, callArgs, 3);
+    const JSValue callArgs[3] = {ps->target, keyValueOf(key), receiver};
+    JSValue r = vm.callLight(trap, ps->handler, callArgs, 3);
     if (r.isException())
         return r;
     Handle result = Handle::adopt(r);
+    return checkGetTrap(vm, proxy, key, r) ? result.take() : JSValue::exception();
+}
+
+bool checkGetTrap(VM& vm, JSObject* proxy, Key key, JSValue result)
+{
+    JSObject* const target = targetOf(proxyOf(proxy));
+    bool own;
+    if (openProperty(vm, target, key, &own))
+        return true;
     PropDesc targetDesc;
-    const int has = objGetOwnProperty(vm, targetOf(ps), key, &targetDesc);
+    const int has = objGetOwnProperty(vm, target, key, &targetDesc);
     if (has < 0)
-        return JSValue::exception();
+        return false;
     if (has && !targetDesc.configurable) {
-        if (!targetDesc.isAccessor() && !targetDesc.writable && !sameValueOfPair(r, targetDesc.value.get()))
-            return fail(vm, "'get' on proxy: property is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value");
-        if (targetDesc.isAccessor() && targetDesc.get.get().isUndefined() && !r.isUndefined())
-            return fail(vm, "'get' on proxy: property is a non-configurable accessor property on the proxy target and does not have a getter function, but the trap did not return 'undefined'");
+        if (!targetDesc.isAccessor() && !targetDesc.writable && !sameValueOfPair(result, targetDesc.value.get()))
+            return fail(vm, "'get' on proxy: property is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value"), false;
+        if (targetDesc.isAccessor() && targetDesc.get.get().isUndefined() && !result.isUndefined())
+            return fail(vm, "'get' on proxy: property is a non-configurable accessor property on the proxy target and does not have a getter function, but the trap did not return 'undefined'"), false;
     }
-    return result.take();
+    return true;
+}
+
+JSValue proxyPart(VM& vm, JSValue v, unsigned which) noexcept
+{
+    if (!isObject(v) || asObject(v)->cls() != ObjClass::Proxy)
+        return JSValue::undefined();
+    ProxyState* ps = proxyOf(asObject(v));
+    if (which)
+        return which == 1 ? ps->handler : ps->target;
+    try {
+        JSValue trap;
+        return knownTrap(vm, ps, trapKeyOf(vm, "get"), &trap) ? trap : JSValue::undefined();
+    } catch (...) {
+        return JSValue::undefined();
+    }
+}
+
+bool trapAnswersFreely(VM& vm, JSValue proxy, Key key) noexcept
+{
+    bool own;
+    // (A function's own properties may be made at the first look: not here.)
+    return openProperty(vm, targetOf(proxyOf(asObject(proxy))), key, &own);
 }
 
 bool proxySet(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver, bool strict)

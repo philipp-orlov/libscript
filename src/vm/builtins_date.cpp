@@ -153,14 +153,9 @@ NATIVE(dateTimezoneOffset)
     DateState* d = thisDate(vm, self);
     if (!d)
         return JSValue::exception();
-    return JSValue::boxNumber(std::isnan(d->tv) ? dc::kNaN : (d->tv - dc::localTime(d->tv)) / dc::kMsPerMinute);
+    // In whole minutes, as the other engines give it: the local mean times before the standard ones have seconds. (+0: never -0.)
+    return JSValue::boxNumber(std::isnan(d->tv) ? dc::kNaN : std::trunc((d->tv - dc::localTime(d->tv)) / dc::kMsPerMinute) + 0.0);
 }
-
-using Part = double (*)(double);
-/// The parts the getters read, by the index their data holds. (An index, not the function: nothing keeps a function's
-/// address even, x86-64 code built without alignment least of all, so its low bit cannot carry a flag.)
-const Part kParts[] = {dc::yearFromTime, dc::monthFromTime, dc::dateFromTime, dc::weekDay,
-                       dc::hourFromTime, dc::minFromTime,   dc::secFromTime,  dc::msFromTime};
 
 NATIVE(dateGetter)
 {
@@ -170,11 +165,9 @@ NATIVE(dateGetter)
         return JSValue::exception();
     if (std::isnan(d->tv))
         return JSValue::boxNumber(dc::kNaN);
-    // data: the index of the part in kParts, times two, plus one for local time.
+    // data: the part (`datecalc::partOf`), times two, plus one for local time.
     const auto bits = reinterpret_cast<std::uintptr_t>(data);
-    const bool local = bits & 1;
-    const Part part = kParts[bits >> 1];
-    return JSValue::boxNumber(part(local ? dc::localTime(d->tv) : d->tv));
+    return JSValue::boxNumber(dc::partOf(d->tv, bits & 1, unsigned(bits >> 1)));
 }
 
 NATIVE(dateGetYear)
@@ -366,10 +359,9 @@ void installDate(VM& vm)
     method(vm, proto, "getTimezoneOffset", dateTimezoneOffset, 0);
     method(vm, proto, "getYear", dateGetYear, 0);
     method(vm, proto, "setYear", dateSetYear, 1);
-    // In the order of kParts.
+    // In the order of `datecalc::partOf`.
     static const char* const kGetNames[] = {"FullYear", "Month", "Date", "Day", "Hours", "Minutes", "Seconds", "Milliseconds"};
-    static_assert(sizeof(kGetNames) / sizeof(kGetNames[0]) == sizeof(kParts) / sizeof(kParts[0]), "a name per part");
-    for (std::uintptr_t i = 0; i < sizeof(kParts) / sizeof(kParts[0]); ++i) {
+    for (std::uintptr_t i = 0; i < sizeof(kGetNames) / sizeof(kGetNames[0]); ++i) {
         method(vm, proto, (std::string("get") + kGetNames[i]).c_str(), dateGetter, 0, reinterpret_cast<void*>(i * 2 + 1));
         method(vm, proto, (std::string("getUTC") + kGetNames[i]).c_str(), dateGetter, 0, reinterpret_cast<void*>(i * 2));
     }
@@ -447,6 +439,7 @@ JSObject* newNativeThis(VM& vm, JSFunction* f, Shape* root)
 
 FastNative dateCtorNative() noexcept { return bi::dateCtor; }
 FastNative dateGetTimeNative() noexcept { return bi::dateGetTime; }
+FastNative dateGetterNative() noexcept { return bi::dateGetter; }
 
 JSObject* newDateQuick(VM& vm, JSValue from, std::uint32_t argc)
 {
@@ -462,6 +455,15 @@ JSObject* newDateQuick(VM& vm, JSValue from, std::uint32_t argc)
     JSObject* o = bi::newDateCell(vm, vm.rootShapeFor(vm.protos.date, 3));
     static_cast<bi::DateState*>(o->embeddedState())->tv = tv;
     return o;
+}
+
+bool datePartQuick(JSValue self, std::uintptr_t part, JSValue* out)
+{
+    const bi::DateState* d = bi::stateOf(self);
+    if (!d)
+        return false;
+    *out = JSValue::boxNumber(std::isnan(d->tv) ? bi::dc::kNaN : bi::dc::partOf(d->tv, part & 1, unsigned(part >> 1)));
+    return true;
 }
 
 bool dateTimeQuick(JSValue self, JSValue* out) noexcept

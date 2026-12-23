@@ -102,6 +102,8 @@ JSValue stringSearchQuick(JSValue self, JSValue needle, JSValue from, int how);
 FastNative stringSliceNative() noexcept;
 /// `parseInt`: of a string (and a radix that is a number or absent) it runs no script, so compiled code calls it straight.
 FastNative parseIntNative() noexcept;
+FastNative reflectOpNative() noexcept;     ///< `Reflect.get` (native data 0), `set` (1), `has` (2) and others
+FastNative reflectProtoNative() noexcept;  ///< `Reflect.getPrototypeOf` (native data 0)
 /// `RegExp.prototype.test`, and its usual case without a call that may run script (`regexpTestQuick`: 1 or 0, -1 when
 /// it is not that case).
 FastNative regexpTestNative() noexcept;
@@ -125,7 +127,10 @@ FastNative dateCtorNative() noexcept;
 JSObject* newDateQuick(VM& vm, JSValue from, std::uint32_t argc);
 /// `Date.prototype.getTime` (and `valueOf`), and its answer for `self`: false when that is no Date.
 FastNative dateGetTimeNative() noexcept;
+FastNative dateGetterNative() noexcept;
 bool dateTimeQuick(JSValue self, JSValue* out) noexcept;
+/// Part `part` of `self` (the native data of `getHours` and its kind) into `out`; false when `self` is no Date.
+bool datePartQuick(JSValue self, std::uintptr_t part, JSValue* out);
 /// `DataView.prototype.getInt8` and the others: data is the element kind, and 256 for a set.
 FastNative dataViewAccessNative() noexcept;
 /// `%TypedArray%.prototype.set`, which optimized code does in place between two arrays of bytes.
@@ -329,6 +334,8 @@ int jitFreshThisIfBound(VM& vm, std::uint32_t index);
 /// `prototype` threw).
 JSValue jitNewThisValue(VM& vm, JSValue callee);
 int jitNewThis(VM& vm, std::uint32_t index);
+int jitProxyPart(VM& vm, std::uint32_t index);
+int jitTrapResult(VM& vm, std::uint32_t index);
 int jitCallSpread(VM& vm, std::uint32_t index);
 /// `IterNextPair` from compiled code: 1 done (the pair's elements in their registers, or the hole), 2 when the
 /// interpreter is to run it (another iterator: it takes the jump), 0 with an exception pending.

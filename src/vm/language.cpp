@@ -128,7 +128,7 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
     unit->context = &ctx;
     unit->alive = ctx.alive;
     unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, ownSource(source), lazy, typescript);
+    unit->code = compileProgram(vm, *tree, name, ownSource(source), lazy, typescript, info.hostScope);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     throughImage(vm, unit->code, name);
 #endif

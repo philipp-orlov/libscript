@@ -200,42 +200,21 @@ Limb divSmall(Digits& a, Limb by)
     return rem >> shift;
 }
 
-/// Knuth's algorithm D: the quotient comes back, and `rem` is set to the remainder.
-Digits divMagnitude(Env& rt, Limbs a, Limbs b, Digits& rem)
+/// The loop of Knuth's algorithm D: `u`, of m + n + 1 limbs, by `v`, of n (two at least), both shifted so that the top bit of
+/// `v` is set. The remainder is left in the low n limbs of `u`; the m + 1 limbs of the quotient go into `q`, when it is given.
+void divideLoop(Env* rt, Limb* u, std::size_t m, const Limb* v, std::size_t n, Limb* q)
 {
-    if (compareMagnitude(a, b) < 0) {
-        rem.assign(a.begin(), a.end());
-        return Digits();
-    }
-    if (b.size() == 1) {
-        Digits q(a.begin(), a.end());
-        const Limb r = divSmall(q, b[0]);
-        if (r)
-            rem.push_back(r);
-        return q;
-    }
-    const int shift = __builtin_clzll(b.back());
-    const auto shifted = [shift](Limbs d, std::size_t extra) {
-        Digits out(d.size() + extra);
-        Limb carry = 0;
-        for (std::size_t i = 0; i < d.size(); ++i) {
-            out[i] = (d[i] << shift) | carry;
-            carry = shift ? d[i] >> (kLimbBits - shift) : 0;
-        }
-        if (extra)
-            out[d.size()] = carry;
-        return out;
-    };
-    Digits u = shifted(a, 1);
-    const Digits v = shifted(b, 0);
-    const std::size_t n = v.size();
-    const std::size_t m = a.size() - n;
-    Digits q(m + 1);
     const Limb top = v[n - 1];
     const Limb next = v[n - 2];
     const Divisor byTop(top);
     for (std::size_t j = m + 1; j-- > 0;) {
-        rt.checkLoop(j, u.size() * sizeof(Limb));
+        if (rt)
+            rt->checkLoop(j, (m + n + 1) * sizeof(Limb));
+        if (u[j + n] == 0 && u[j + n - 1] < top) {
+            if (q)
+                q[j] = 0;
+            continue;
+        }
         Limb qhat, rhat;
         bool rhatTooBig = false;  // past a limb: the guess cannot be too large
         if (u[j + n] >= top) {
@@ -273,8 +252,43 @@ Digits divMagnitude(Env& rt, Limbs a, Limbs b, Digits& rem)
             }
             u[j + n] += add;
         }
-        q[j] = qhat;
+        if (q)
+            q[j] = qhat;
     }
+}
+
+/// Knuth's algorithm D: the quotient comes back, and `rem` is set to the remainder.
+Digits divMagnitude(Env& rt, Limbs a, Limbs b, Digits& rem)
+{
+    if (compareMagnitude(a, b) < 0) {
+        rem.assign(a.begin(), a.end());
+        return Digits();
+    }
+    if (b.size() == 1) {
+        Digits q(a.begin(), a.end());
+        const Limb r = divSmall(q, b[0]);
+        if (r)
+            rem.push_back(r);
+        return q;
+    }
+    const int shift = __builtin_clzll(b.back());
+    const auto shifted = [shift](Limbs d, std::size_t extra) {
+        Digits out(d.size() + extra);
+        Limb carry = 0;
+        for (std::size_t i = 0; i < d.size(); ++i) {
+            out[i] = (d[i] << shift) | carry;
+            carry = shift ? d[i] >> (kLimbBits - shift) : 0;
+        }
+        if (extra)
+            out[d.size()] = carry;
+        return out;
+    };
+    Digits u = shifted(a, 1);
+    const Digits v = shifted(b, 0);
+    const std::size_t n = v.size();
+    const std::size_t m = a.size() - n;
+    Digits q(m + 1);
+    divideLoop(&rt, u.data(), m, v.data(), n, q.data());
     // What is left in the low limbs of `u`, shifted back, in place.
     for (std::size_t i = 0; i < n; ++i)
         u[i] = shift ? (u[i] >> shift) | (u[i + 1] << (kLimbBits - shift)) : u[i];
@@ -632,6 +646,141 @@ std::uint64_t toUint64(const BigIntCell* a) noexcept
 {
     const std::uint64_t magnitude = a->digits().empty() ? 0 : a->digits()[0];
     return a->negative ? ~magnitude + 1 : magnitude;
+}
+
+std::size_t quick(BinaryOp op, const BigIntCell* a, const BigIntCell* b, std::uint64_t* out, bool* negative) noexcept
+{
+    const Limbs x = a->digits(), y = b->digits();
+    if (x.size() > kQuickLimbs || y.size() > kQuickLimbs || x.empty() || y.empty())
+        return kNotQuick;
+    std::size_t n = 0;
+    *negative = a->negative;
+    switch (op) {
+    case BinaryOp::Add:
+    case BinaryOp::Sub: {
+        const bool minusB = b->negative != (op == BinaryOp::Sub);
+        if (a->negative == minusB) {
+            addInto(x, y, out);
+            n = std::max(x.size(), y.size()) + 1;
+            break;
+        }
+        const int order = compareMagnitude(x, y);
+        if (order >= 0)
+            subInto(x, y, out);
+        else
+            subInto(y, x, out);
+        n = order >= 0 ? x.size() : y.size();
+        *negative = order >= 0 ? a->negative : minusB;
+        break;
+    }
+    case BinaryOp::Mul:
+        n = x.size() + y.size();
+        std::memset(out, 0, y.size() * sizeof(Limb));
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            const Limb by = x[i];
+            Limb carry = 0;
+            for (std::size_t j = 0; j < y.size(); ++j) {
+                const Wide cur = Wide(by) * y[j] + out[i + j] + carry;
+                out[i + j] = Limb(cur);
+                carry = Limb(cur >> kLimbBits);
+            }
+            out[i + y.size()] = carry;
+        }
+        *negative = a->negative != b->negative;
+        break;
+    case BinaryOp::Div:
+    case BinaryOp::Mod: {
+        const bool quotient = op == BinaryOp::Div;
+        if (compareMagnitude(x, y) < 0) {
+            if (!quotient)
+                return kSameAsFirst;
+            break;
+        }
+        n = y.size();
+        if (quotient)
+            *negative = a->negative != b->negative;
+        const int shift = __builtin_clzll(y.back());
+        const auto shifted = [shift](Limbs from, Limb* to) {
+            Limb carry = 0;
+            for (std::size_t i = 0; i < from.size(); ++i) {
+                to[i] = (from[i] << shift) | carry;
+                carry = shift ? from[i] >> (kLimbBits - shift) : 0;
+            }
+            return carry;
+        };
+        Limb u[kQuickLimbs + 1], v[kQuickLimbs];
+        u[x.size()] = shifted(x, u);
+        if (n == 1) {
+            const Divisor d(y[0] << shift);
+            Limb rem = u[x.size()];
+            for (std::size_t i = x.size(); i-- > 0;) {
+                const Limb q = d.divide(rem, u[i], &rem);
+                if (quotient)
+                    out[i] = q;
+            }
+            if (quotient)
+                n = x.size();
+            else
+                out[0] = rem >> shift;
+            break;
+        }
+        shifted(y, v);
+        const std::size_t m = x.size() - n;
+        divideLoop(nullptr, u, m, v, n, quotient ? out : nullptr);
+        if (quotient) {
+            n = m + 1;
+            break;
+        }
+        for (std::size_t i = 0; i < n; ++i)
+            out[i] = shift ? (u[i] >> shift) | (u[i + 1] << (kLimbBits - shift)) : u[i];
+        break;
+    }
+    case BinaryOp::And:
+    case BinaryOp::Or:
+    case BinaryOp::Xor: {
+        if (a->negative || b->negative)
+            return kNotQuick;
+        const Limbs& big = x.size() >= y.size() ? x : y;
+        const Limbs& small = x.size() >= y.size() ? y : x;
+        for (std::size_t i = 0; i < small.size(); ++i)
+            out[i] = op == BinaryOp::And ? big[i] & small[i] : op == BinaryOp::Or ? big[i] | small[i] : big[i] ^ small[i];
+        n = small.size();
+        if (op != BinaryOp::And)
+            for (; n < big.size(); ++n)
+                out[n] = big[n];
+        break;
+    }
+    case BinaryOp::Shl:
+    case BinaryOp::Shr: {
+        if (b->negative || y.size() != 1 || y[0] >= kQuickLimbs * kLimbBits)
+            return kNotQuick;
+        const std::size_t words = std::size_t(y[0] / kLimbBits);
+        const int bits = int(y[0] % kLimbBits);
+        if (op == BinaryOp::Shl) {
+            std::memset(out, 0, words * sizeof(Limb));
+            Limb carry = 0;
+            for (std::size_t i = 0; i < x.size(); ++i) {
+                out[words + i] = (x[i] << bits) | carry;
+                carry = bits ? x[i] >> (kLimbBits - bits) : 0;
+            }
+            n = words + x.size();
+            out[n++] = carry;
+            break;
+        }
+        if (a->negative)
+            return kNotQuick;
+        for (std::size_t i = words; i < x.size(); ++i)
+            out[n++] = bits ? (x[i] >> bits) | (i + 1 < x.size() ? x[i + 1] << (kLimbBits - bits) : 0) : x[i];
+        break;
+    }
+    default:
+        return kNotQuick;
+    }
+    while (n && out[n - 1] == 0)
+        --n;
+    if (!n)
+        *negative = false;
+    return n;
 }
 
 Value binary(Env& rt, BinaryOp op, const BigIntCell* a, const BigIntCell* b)

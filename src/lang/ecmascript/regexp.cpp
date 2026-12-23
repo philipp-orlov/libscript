@@ -9,8 +9,10 @@
 #elif defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
+#include <bitset>
 #include <cstring>
 #include <deque>
+#include <type_traits>
 
 #include "base/utf16.hpp"
 #include "script/config.hpp"
@@ -1304,6 +1306,36 @@ public:
         findStart(*root);
     }
 
+    /// `Program::lead`, of the pattern's tree.
+    void findLeads(const Node& root)
+    {
+        const std::vector<Lead> leads = leadsOf(root);
+        std::size_t units = LeadScan::kMost;
+        for (const Lead& l : leads)
+            units = std::min(units, l.at.size());
+        if (units < 2)
+            return;
+        // Worth it where the first unit alone passes many places and the others few of those.
+        double first = 0, all = 0;
+        for (const Lead& l : leads) {
+            double both = 1;
+            for (std::size_t d = 0; d < units; ++d)
+                both *= shareOf(l.at[d]);
+            first += shareOf(l.at[0]);
+            all += both;
+        }
+        if (first < kOften || all > first / 4)
+            return;
+        p_.lead.units = unsigned(units);
+        for (std::size_t w = 0; w < leads.size(); ++w)
+            for (std::size_t d = 0; d < units; ++d)
+                for (unsigned b = 0; b < 256; ++b)
+                    if (leads[w].at[d][b]) {
+                        p_.lead.low[d][b & 15] |= std::uint8_t(1u << w);
+                        p_.lead.high[d][b >> 4] |= std::uint8_t(1u << w);
+                    }
+    }
+
 private:
     std::uint32_t reg(std::uint32_t count = 1)
     {
@@ -1644,6 +1676,122 @@ private:
         }
         return true;
     }
+    /// A way for a match to begin: the units its first places can have, each 256 bits (255: that unit or any past it), and
+    /// whether what follows them is what follows the node.
+    struct Lead
+    {
+        std::vector<std::bitset<256>> at;
+        bool open = true;
+    };
+    static constexpr std::size_t kLeads = 8;
+
+    static std::bitset<256> unitBits(const Ranges& r)
+    {
+        std::bitset<256> bits;
+        for (const auto& [lo, hi] : r)
+            for (char32_t c = std::min<char32_t>(lo, 255); c <= std::min<char32_t>(hi, 255); ++c)
+                bits.set(c);
+        return bits;
+    }
+    /// The ways `n` can begin, no more than `kLeads`. What this does not follow ends a way early (which is always right: a
+    /// way says only what it knows). By units: not for patterns read by code points.
+    std::vector<Lead> leadsOf(const Node& n)
+    {
+        const Lead shut{{}, false};
+        switch (n.kind) {
+            case Kind::Empty:
+            case Kind::LineStart:
+            case Kind::LineEnd:
+            case Kind::WordBoundary:
+            case Kind::Look: return {Lead{}};
+            case Kind::Char: return {Lead{{unitBits(charSet(n))}, true}};
+            case Kind::Set: return {Lead{{unitBits(n.set)}, true}};
+            case Kind::Capture: return leadsOf(*n.kids[0]);
+            case Kind::Alt: {
+                std::vector<Lead> all;
+                for (const Node* kid : n.kids)
+                    for (Lead& l : leadsOf(*kid))
+                        all.push_back(std::move(l));
+                // More ways than bits: some share one, which then fits what any of them does.
+                while (all.size() > kLeads) {
+                    Lead& one = all[all.size() % kLeads];
+                    const Lead& last = all.back();
+                    one.open = false;
+                    one.at.resize(std::min(one.at.size(), last.at.size()));
+                    for (std::size_t d = 0; d < one.at.size(); ++d)
+                        one.at[d] |= last.at[d];
+                    all.pop_back();
+                }
+                return all;
+            }
+            case Kind::Seq: {
+                std::vector<Lead> all{Lead{}};
+                for (const Node* kid : n.kids)
+                    if (!append(all, leadsOf(*kid)))
+                        break;
+                return all;
+            }
+            case Kind::Repeat: {
+                if (n.max == 0)
+                    return {Lead{}};
+                const std::vector<Lead> once = leadsOf(*n.kids[0]);
+                std::vector<Lead> all{Lead{}};
+                for (std::uint32_t k = 0; k < n.min && k < LeadScan::kMost; ++k)
+                    if (!append(all, once))
+                        return all;
+                if (n.min == n.max)
+                    return all;
+                // Another round, or what follows the node.
+                std::vector<Lead> more = all;
+                if (!append(more, once))
+                    return shutAll(std::move(all));
+                for (Lead& l : more) {
+                    l.open = l.open && n.max == n.min + 1;
+                    all.push_back(std::move(l));
+                }
+                return all.size() <= kLeads ? all : std::vector<Lead>{shut};
+            }
+            case Kind::BackRef: return {shut};
+        }
+        return {shut};
+    }
+    static std::vector<Lead> shutAll(std::vector<Lead> all)
+    {
+        for (Lead& l : all)
+            l.open = false;
+        return all;
+    }
+    /// The ways `next` after those of `all`; false when that ends every way.
+    static bool append(std::vector<Lead>& all, const std::vector<Lead>& next)
+    {
+        std::vector<Lead> out;
+        for (const Lead& l : all) {
+            if (!l.open || l.at.size() >= LeadScan::kMost) {
+                out.push_back(l);
+                continue;
+            }
+            for (const Lead& k : next) {
+                Lead both{l.at, k.open};
+                both.at.insert(both.at.end(), k.at.begin(), k.at.end());
+                out.push_back(std::move(both));
+            }
+        }
+        if (out.size() > kLeads) {
+            all = shutAll(std::move(all));
+            return false;
+        }
+        all = std::move(out);
+        return std::any_of(all.begin(), all.end(), [](const Lead& l) { return l.open && l.at.size() < LeadScan::kMost; });
+    }
+    /// How often a unit of `bits` comes in a text, roughly: its share of the printable ASCII units, more for a small letter.
+    static double shareOf(const std::bitset<256>& bits)
+    {
+        double share = 0;
+        for (unsigned c = 32; c < 127; ++c)
+            share += bits[c] ? (c >= 'a' && c <= 'z' ? 0.03 : 0.004) : 0;
+        return std::min(1.0, share);
+    }
+    static constexpr double kOften = 0.02;  ///< a first unit rarer than this is searched for alone
     static bool startsAtStart(const Node& n)
     {
         switch (n.kind) {
@@ -1681,6 +1829,8 @@ private:
         p_.firstSet = std::int32_t(setIndex(units));
         if (units.size() == 1 && units[0].first == units[0].second)
             p_.firstUnit = std::int32_t(units[0].first);
+        else
+            p_.leadWorth = !unicode_ && !p_.anchored && shareOf(unitBits(units)) >= kOften;
     }
 
     Program& p_;
@@ -1771,6 +1921,84 @@ std::int32_t findInRows(const char16_t* s, std::int32_t at, std::int32_t length,
     for (; at < length; ++at) {
         const char16_t u = s[at];
         if (u < 128 && (rows[u & 15] >> (u >> 4) & 1))
+            return at;
+    }
+    return length;
+}
+
+namespace {
+
+#if defined(__ARM_NEON)
+/// `findLead` for `Units` places looked at: sixteen places at a time, from `*at` on, while a whole block is left. `*at` is
+/// then the place found (true), or the first not looked at.
+template <unsigned Units>
+bool leadBlocks(const char16_t* s, std::int32_t* at, std::int32_t length, const LeadScan& lead) noexcept
+{
+    uint8x16_t low[Units], high[Units], before[Units];
+    for (unsigned d = 0; d < Units; ++d) {
+        low[d] = vld1q_u8(lead.low[d]);
+        high[d] = vld1q_u8(lead.high[d]);
+        before[d] = vdupq_n_u8(0);
+    }
+    const uint8x16_t nibble = vdupq_n_u8(15);
+    std::int32_t i = *at;
+    for (; i + 16 <= length; i += 16) {
+        const uint8x16_t b = vcombine_u8(vqmovn_u16(vld1q_u16(reinterpret_cast<const std::uint16_t*>(s + i))),
+                                         vqmovn_u16(vld1q_u16(reinterpret_cast<const std::uint16_t*>(s + i + 8))));
+        const uint8x16_t lo = vandq_u8(b, nibble), hi = vshrq_n_u8(b, 4);
+        // The ways that fit each unit as the last place, and, moved on, those that fit the ones before it.
+        const auto fits = [&](unsigned d) { return vandq_u8(vqtbl1q_u8(low[d], lo), vqtbl1q_u8(high[d], hi)); };
+        uint8x16_t all = fits(Units - 1);
+        const auto with = [&](auto place) {
+            constexpr unsigned d = decltype(place)::value;
+            if constexpr (d + 1 < Units) {
+                const uint8x16_t here = fits(d);
+                all = vandq_u8(all, vextq_u8(before[d], here, 16 - (Units - 1 - d)));
+                before[d] = here;
+            }
+        };
+        with(std::integral_constant<unsigned, 0>());
+        with(std::integral_constant<unsigned, 1>());
+        with(std::integral_constant<unsigned, 2>());
+        with(std::integral_constant<unsigned, 3>());
+        with(std::integral_constant<unsigned, 4>());
+        static_assert(LeadScan::kMost == 6, "each place but the last is looked at");
+        // Four bits for each unit, in the order of the units.
+        const std::uint64_t mask =
+            vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(vtstq_u8(all, all)), 4)), 0);
+        if (mask) {
+            *at = i + (__builtin_ctzll(mask) >> 2) - std::int32_t(Units - 1);
+            return true;
+        }
+    }
+    *at = std::max(*at, i - std::int32_t(Units - 1));
+    return false;
+}
+#endif
+
+}  // namespace
+
+std::int32_t findLead(const char16_t* s, std::int32_t at, std::int32_t length, const LeadScan& lead) noexcept
+{
+#if defined(__ARM_NEON)
+    bool found = false;
+    switch (lead.units) {
+        case 2: found = leadBlocks<2>(s, &at, length, lead); break;
+        case 3: found = leadBlocks<3>(s, &at, length, lead); break;
+        case 4: found = leadBlocks<4>(s, &at, length, lead); break;
+        case 5: found = leadBlocks<5>(s, &at, length, lead); break;
+        default: found = leadBlocks<6>(s, &at, length, lead); break;
+    }
+    if (found)
+        return at;
+#endif
+    for (; at + std::int32_t(lead.units) <= length; ++at) {
+        unsigned ways = 255;
+        for (unsigned d = 0; d < lead.units && ways; ++d) {
+            const unsigned b = std::min<unsigned>(s[at + std::int32_t(d)], 255);
+            ways &= lead.low[d][b & 15] & lead.high[d][b >> 4];
+        }
+        if (ways)
             return at;
     }
     return length;
@@ -2295,11 +2523,24 @@ std::shared_ptr<const Program> compile(std::u16string_view pattern, unsigned fla
         Node* root = parser.parse();
         program->groups = parser.groupsSeen() + 1;
         Generator(*program, flags & (kUnicode | kUnicodeSets)).run(root);
+        if (program->leadWorth)
+            program->source = pattern;
     } catch (const BadPattern& failure) {
         error = failure.message;
         return nullptr;
     }
     return program;
+}
+
+void noteLead(const Program& program)
+{
+    if (!program.leadWorth)
+        return;
+    // The tree is made again: only a program that runs hot has a use for this, and few do.
+    Program scratch;
+    PatternParser parser(program.source, program.flags, scratch.names);
+    Generator(scratch, false).findLeads(*parser.parse());
+    program.lead = scratch.lead;
 }
 
 bool literalError(std::u16string_view pattern, std::u16string_view flags, std::string& error)

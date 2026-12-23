@@ -305,6 +305,9 @@ struct CodeHead
         /// A program that has run (`runProgram`): the bits of `JSFunction::kRealmMask` have the realm it ran in, which
         /// its caches and its compiled code have learned. It runs in no other realm.
         kRealmKnown = 1048576,
+        /// Code of the host (`ModuleInfo::hostScope`): its global names are the global object's properties, never the
+        /// `let`, `const` and `class` that a program's scripts declare. So are those of the engine's own (`kBuiltin`).
+        kHostScope = 2097152,
     };
 
     std::uint32_t refs = 1;
@@ -355,6 +358,7 @@ struct CodeHead
     std::uint32_t stubIndex = 0;
     /// Full collections since its compiled code was last entered (0 on each call into it): `VM::dropColdCode`.
     std::uint8_t codeAge = 0;
+    bool loopShapesVary = false;  ///< a loop of its optimized code was refused an object for its shape
 };
 
 struct CodeBlock : CodeHead

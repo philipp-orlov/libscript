@@ -348,6 +348,12 @@ inline ProxyState* proxyOf(JSObject* o) noexcept
 }
 JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver);
 bool proxySet(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver, bool strict);
+/// `Op::ProxyPart`: of the proxy `v` its `get` trap (`which` 0), handler (1) or target (2), borrowed; else undefined.
+JSValue proxyPart(VM& vm, JSValue v, unsigned which) noexcept;
+/// `Op::TrapResult`: whether the target of `proxy` lets a `get` trap answer anything for `key`, found with nothing run or made;
+/// and the check in full of its answer `result`, false with the TypeError pending.
+bool trapAnswersFreely(VM& vm, JSValue proxy, Key key) noexcept;
+bool checkGetTrap(VM& vm, JSObject* proxy, Key key, JSValue result);
 /// 1 yes, 0 no, -1 an exception is pending.
 int proxyHas(VM& vm, JSObject* proxy, Key key);
 int proxyDelete(VM& vm, JSObject* proxy, Key key, bool strict);
@@ -650,6 +656,9 @@ JSFunction* builtinUnderImplicit(VM& vm, JSFunction* f);
 JSTypedArray* typedViewOfInts(VM& vm, JSObject* proto, ElemKind kind, JSValue buffer, JSValue offset, JSValue length);
 /// The same by the megamorphic table where that knows: for a read the runtime makes often of few names.
 JSValue getPropertyMega(VM& vm, JSValue base, Key key);
+/// The value `key` reads on `o` by the megamorphic table, when it says (borrowed); and after a read, the table told of it.
+bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept;
+void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept;
 /// The message of a read of a property of null or undefined, naming the property as V8 does: "Cannot read properties of
 /// undefined (reading 'x')". `key` is a property key or the value an element read was given.
 std::string nullishReadMessage(JSValue base, JSValue key);

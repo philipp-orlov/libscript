@@ -276,3 +276,8 @@ OP(JNotArrayIter, "NJ")
 // JNotScriptFn a ->slow: jumps unless the register holds a function in JavaScript of this realm. `for...of` calls the `next`
 // of a program's iterator itself then (as `for await` does), so that the call can run in place; slow is right for any.
 OP(JNotScriptFn, "RJ")
+// The `get` trap of a proxy run in place (`mergeInline`). ProxyPart a b c: of the proxy in b its `get` trap (c 0), its handler
+// (1) or its target (2); undefined when b is no proxy, or one whose trap has to be looked up in full. TrapResult a b c: the
+// value in a, which the trap gave for the name c of the proxy in b, checked against the target's own property (a TypeError).
+OP(ProxyPart, "RRN")
+OP(TrapResult, "RRA")

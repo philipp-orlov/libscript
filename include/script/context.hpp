@@ -178,6 +178,9 @@ struct ModuleInfo
     const SourceReplacements* replace = nullptr;
     /// Set by the host before the call: read JSX, whatever the name of the source ends with.
     bool jsx = false;
+    /// Set by the host before the call, for a source of its own: the global names of the code are the properties of the
+    /// global object, never the `let`, `const` and `class` that a program's scripts declare. An image keeps it.
+    bool hostScope = false;
 };
 
 // ------------------------------------------------------------------ jit ---

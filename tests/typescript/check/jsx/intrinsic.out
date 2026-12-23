@@ -1,0 +1,16 @@
+intrinsic.tsx(11,16): error TS2322: Type 'number' is not assignable to type 'string'.
+intrinsic.tsx(11,23): error TS2322: Type 'string' is not assignable to type 'number'.
+intrinsic.tsx(12,11): error TS2339: Property 'spn' does not exist on type 'JSX.IntrinsicElements'.
+intrinsic.tsx(13,12): error TS2741: Property 'title' is missing in type '{}' but required in type '{ title: string; children?: string | undefined; }'.
+intrinsic.tsx(15,27): error TS2322: Type 'number' is not assignable to type 'string'.
+intrinsic.tsx(16,32): error TS2339: Property 'y' does not exist on type '{ x: number; }'.
+intrinsic.tsx(17,7): error TS2322: Type 'Element' is not assignable to type 'number'.
+intrinsic.tsx(18,15): error TS2322: Type '{ extra: true; }' is not assignable to type '{}'.
+  Property 'extra' does not exist on type '{}'.
+intrinsic.tsx(19,12): error TS2322: Type '{ id: number; }' is not assignable to type '{ id?: string | undefined; tabIndex?: number | undefined; onClick?: ((e: { x: number; }) => void) | undefined; children?: any; }'.
+  Types of property 'id' are incompatible.
+    Type 'number' is not assignable to type 'string'.
+intrinsic.tsx(21,23): error TS17001: JSX elements cannot have multiple attributes with the same name.
+intrinsic.tsx(24,16): error TS2322: Type '{ key: {}; }' is not assignable to type '{ id?: string | undefined; tabIndex?: number | undefined; onClick?: ((e: { x: number; }) => void) | undefined; children?: any; }'.
+  Property 'key' does not exist on type '{ id?: string | undefined; tabIndex?: number | undefined; onClick?: ((e: { x: number; }) => void) | undefined; children?: any; }'.
+exit 2

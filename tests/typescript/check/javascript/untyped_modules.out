@@ -1,0 +1,12 @@
+main.ts(1,15): error TS7016: Could not find a declaration file for module 'untyped'. '/test/node_modules/untyped/index.js' implicitly has an 'any' type.
+  Try `npm i --save-dev @types/untyped` if it exists or add a new declaration (.d.ts) file containing `declare module 'untyped';`
+main.ts(1,67): error TS7016: Could not find a declaration file for module './local'. '/test/local.js' implicitly has an 'any' type.
+main.ts(1,101): error TS6142: Module './local2' was resolved to '/test/local2.jsx', but '--jsx' is not set.
+main.ts(1,133): error TS7016: Could not find a declaration file for module './local.js'. '/test/local.js' implicitly has an 'any' type.
+main.ts(1,154): error TS7016: Could not find a declaration file for module 'untyped'. '/test/node_modules/untyped/index.js' implicitly has an 'any' type.
+  Try `npm i --save-dev @types/untyped` if it exists or add a new declaration (.d.ts) file containing `declare module 'untyped';`
+main.ts(1,192): error TS2591: Cannot find name 'require'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.
+main.ts(1,214): error TS2339: Property 'zz' does not exist on type 'number'.
+main.ts(1,268): error TS7016: Could not find a declaration file for module './local'. '/test/local.js' implicitly has an 'any' type.
+main.ts(2,16): error TS2665: Invalid module name in augmentation. Module 'untyped' resolves to an untyped module at '/test/node_modules/untyped/index.js', which cannot be augmented.
+exit 2

@@ -1,0 +1,35 @@
+call_non_callable.ts(10,1): error TS2349: This expression is not callable.
+  Type 'String' has no call signatures.
+call_non_callable.ts(11,1): error TS2349: This expression is not callable.
+  Type '{}' has no call signatures.
+call_non_callable.ts(12,1): error TS2348: Value of type 'new () => Date' is not callable. Did you mean to include 'new'?
+call_non_callable.ts(13,1): error TS18046: 'd' is of type 'unknown'.
+call_non_callable.ts(15,1): error TS2349: This expression is not callable.
+  Type 'never' has no call signatures.
+call_non_callable.ts(16,1): error TS2349: This expression is not callable.
+  Type 'void' has no call signatures.
+call_non_callable.ts(17,1): error TS2349: This expression is not callable.
+  Type '{ x: () => void; }' has no call signatures.
+call_non_callable.ts(18,1): error TS2349: This expression is not callable.
+  Type 'void' has no call signatures.
+call_non_callable.ts(19,1): error TS2349: This expression is not callable.
+  Not all constituents of type 'string | (() => void)' are callable.
+    Type 'string' has no call signatures.
+call_non_callable.ts(20,5): error TS2351: This expression is not constructable.
+  Type 'String' has no construct signatures.
+call_non_callable.ts(21,5): error TS2351: This expression is not constructable.
+  Type '{}' has no construct signatures.
+call_non_callable.ts(22,9): error TS2339: Property 'foo' does not exist on type 'Date'.
+call_non_callable.ts(23,5): error TS18046: 'd' is of type 'unknown'.
+call_non_callable.ts(24,1): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+call_non_callable.ts(25,47): error TS2345: Argument of type '2' is not assignable to parameter of type '1'.
+call_non_callable.ts(26,1): error TS2349: This expression is not callable.
+  Type 'String' has no call signatures.
+call_non_callable.ts(27,2): error TS2554: Expected 0 arguments, but got 1.
+call_non_callable.ts(28,1): error TS2349: This expression is not callable.
+  Type 'Number' has no call signatures.
+call_non_callable.ts(29,1): error TS2349: This expression is not callable.
+  Type 'String' has no call signatures.
+call_non_callable.ts(31,1): error TS2349: This expression is not callable.
+  Type 'number[]' has no call signatures.
+exit 2

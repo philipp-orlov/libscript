@@ -1,0 +1,19 @@
+class_components.tsx(11,86): error TS2339: Property 'c' does not exist on type '{ a: number; b?: string | undefined; }'.
+class_components.tsx(12,15): error TS2322: Type '{}' is not assignable to type 'IntrinsicAttributes & { a: number; b?: string | undefined; }'.
+  Property 'a' is missing in type '{}' but required in type '{ a: number; b?: string | undefined; }'.
+class_components.tsx(12,24): error TS2322: Type 'string' is not assignable to type 'number'.
+class_components.tsx(12,43): error TS2322: Type 'number' is not assignable to type 'string'.
+class_components.tsx(12,70): error TS2322: Type '{ a: number; z: number; }' is not assignable to type 'IntrinsicAttributes & { a: number; b?: string | undefined; }'.
+  Property 'z' does not exist on type 'IntrinsicAttributes & { a: number; b?: string | undefined; }'.
+class_components.tsx(13,33): error TS2786: 'NoRender' cannot be used as a JSX component.
+  Its instance type 'NoRender' is not a valid JSX element.
+    Property 'render' is missing in type 'NoRender' but required in type 'ElementClass'.
+class_components.tsx(14,67): error TS2786: 'Bad' cannot be used as a JSX component.
+  Its instance type 'Bad' is not a valid JSX element.
+    The types returned by 'render()' are incompatible between these types.
+      Type 'number' is not assignable to type 'Element'.
+class_components.tsx(15,102): error TS2322: Type 'number' is not assignable to type 'string'.
+class_components.tsx(16,20): error TS2551: Property 'toFixed' does not exist on type 'string'. Did you mean 'fixed'?
+class_components.tsx(17,79): error TS2339: Property 'inst' does not exist on type 'JSX.IntrinsicElements'.
+class_components.tsx(17,109): error TS2604: JSX element type 'Inst' does not have any construct or call signatures.
+exit 2

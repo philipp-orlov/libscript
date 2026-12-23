@@ -1,0 +1,12 @@
+initializers.ts(2,3): error TS2322: Type 'string' is not assignable to type 'number'.
+initializers.ts(2,15): error TS1246: An interface property cannot have an initializer.
+initializers.ts(3,12): error TS2322: Type '2' is not assignable to type '1'.
+initializers.ts(3,20): error TS1246: An interface property cannot have an initializer.
+initializers.ts(4,15): error TS1246: An interface property cannot have an initializer.
+initializers.ts(7,3): error TS2322: Type 'number' is not assignable to type 'string'.
+initializers.ts(7,15): error TS1247: A type literal property cannot have an initializer.
+initializers.ts(8,22): error TS1247: A type literal property cannot have an initializer.
+initializers.ts(8,24): error TS2322: Type '2' is not assignable to type '1'.
+initializers.ts(9,3): error TS2322: Type '2' is not assignable to type '1'.
+initializers.ts(9,17): error TS1247: A type literal property cannot have an initializer.
+exit 2

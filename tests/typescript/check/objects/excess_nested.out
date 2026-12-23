@@ -1,0 +1,12 @@
+excess_nested.ts(2,27): error TS2353: Object literal may only specify known properties, and 'x' does not exist in type '{ b: number; c?: { d: 1; } | undefined; }'.
+excess_nested.ts(3,38): error TS2353: Object literal may only specify known properties, and 'y' does not exist in type '{ d: 1; }'.
+excess_nested.ts(4,45): error TS2353: Object literal may only specify known properties, and 'h' does not exist in type '{ g: 1; }'.
+excess_nested.ts(5,32): error TS2353: Object literal may only specify known properties, and 'q' does not exist in type 'O'.
+excess_nested.ts(6,50): error TS2353: Object literal may only specify known properties, and 'w' does not exist in type '{ b: number; c?: { d: 1; } | undefined; }'.
+excess_nested.ts(7,39): error TS2353: Object literal may only specify known properties, and 'r' does not exist in type 'O'.
+excess_nested.ts(8,11): error TS2353: Object literal may only specify known properties, and 'r' does not exist in type 'O'.
+excess_nested.ts(9,19): error TS2353: Object literal may only specify known properties, and 'r' does not exist in type 'O'.
+excess_nested.ts(11,45): error TS2353: Object literal may only specify known properties, and 's' does not exist in type 'O'.
+excess_nested.ts(12,36): error TS2353: Object literal may only specify known properties, and 't' does not exist in type 'O'.
+excess_nested.ts(13,46): error TS2353: Object literal may only specify known properties, and 'v' does not exist in type 'O & { u: 1; }'.
+exit 2

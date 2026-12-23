@@ -1,0 +1,25 @@
+loops.ts(1,76): error TS2339: Property 'toFixed' does not exist on type 'string | number'.
+  Property 'toFixed' does not exist on type 'string'.
+loops.ts(1,100): error TS2339: Property 'length' does not exist on type 'string | number'.
+  Property 'length' does not exist on type 'number'.
+loops.ts(2,100): error TS2339: Property 'length' does not exist on type 'number'.
+loops.ts(2,119): error TS18047: 'x' is possibly 'null'.
+loops.ts(2,121): error TS2339: Property 'foo' does not exist on type 'number'.
+loops.ts(3,62): error TS2339: Property 'foo' does not exist on type 'number'.
+loops.ts(3,135): error TS2339: Property 'foo' does not exist on type 'number'.
+loops.ts(4,107): error TS18048: 'cur' is possibly 'undefined'.
+loops.ts(5,64): error TS7022: 'y' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+loops.ts(5,72): error TS2448: Block-scoped variable 'z' used before its declaration.
+loops.ts(5,81): error TS7022: 'z' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+loops.ts(7,70): error TS18047: 'n' is possibly 'null'.
+loops.ts(7,81): error TS2322: Type '"a" | "b"' is not assignable to type '"a"'.
+  Type '"b"' is not assignable to type '"a"'.
+loops.ts(8,35): error TS2339: Property 'foo' does not exist on type 'number'.
+loops.ts(8,65): error TS2588: Cannot assign to 'c' because it is a constant.
+loops.ts(8,97): error TS2365: Operator '<' cannot be applied to types 'number' and 'string'.
+loops.ts(9,31): error TS2339: Property 'foo' does not exist on type 'string'.
+loops.ts(10,17): error TS2407: The right-hand side of a 'for...in' statement must be of type 'any', an object type or a type parameter, but here has type '1'.
+loops.ts(11,17): error TS2407: The right-hand side of a 'for...in' statement must be of type 'any', an object type or a type parameter, but here has type 'never'.
+loops.ts(12,17): error TS2488: Type '1' must have a '[Symbol.iterator]()' method that returns an iterator.
+loops.ts(13,17): error TS2488: Type '{ a: number; }' must have a '[Symbol.iterator]()' method that returns an iterator.
+exit 2

@@ -1,0 +1,11 @@
+strict_off_all.ts(4,3): error TS2339: Property 'foo' does not exist on type 'string'.
+strict_off_all.ts(6,1): error TS2554: Expected 1-2 arguments, but got 0.
+strict_off_all.ts(12,1): error TS2322: Type 'number' is not assignable to type 'any[]'.
+strict_off_all.ts(20,70): error TS2339: Property 'foo' does not exist on type 'string'.
+strict_off_all.ts(23,1): error TS2365: Operator '+' cannot be applied to types 'null' and '1'.
+strict_off_all.ts(24,5): error TS2322: Type '1' is not assignable to type 'never'.
+strict_off_all.ts(28,28): error TS2322: Type 'number' is not assignable to type 'string'.
+strict_off_all.ts(31,3): error TS2339: Property 'foo' does not exist on type 'string'.
+strict_off_all.ts(34,3): error TS2339: Property 'foo' does not exist on type 'never'.
+strict_off_all.ts(38,1): error TS18050: The value 'undefined' cannot be used here.
+exit 2

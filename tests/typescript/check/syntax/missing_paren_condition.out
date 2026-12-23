@@ -1,0 +1,4 @@
+missing_paren_condition.ts(2,11): error TS1005: ')' expected.
+missing_paren_condition.ts(5,7): error TS1005: '(' expected.
+missing_paren_condition.ts(8,28): error TS1005: ')' expected.
+exit 2

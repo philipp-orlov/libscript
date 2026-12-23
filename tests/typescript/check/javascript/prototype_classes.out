@@ -1,0 +1,22 @@
+prototype_classes.js(2,16): error TS7006: Parameter 'x' implicitly has an 'any' type.
+prototype_classes.js(2,19): error TS7006: Parameter 'y' implicitly has an 'any' type.
+prototype_classes.js(2,24): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+prototype_classes.js(2,36): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+prototype_classes.js(2,54): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+prototype_classes.js(2,85): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+prototype_classes.js(3,16): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+prototype_classes.js(5,1): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+prototype_classes.js(6,1): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+prototype_classes.js(7,1): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+prototype_classes.js(8,59): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+prototype_classes.js(8,113): error TS2339: Property 'n' does not exist on type '{ get(): any; k: number; }'.
+prototype_classes.js(9,1): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+prototype_classes.js(10,1): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+prototype_classes.js(10,11): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+prototype_classes.js(11,1): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+prototype_classes.js(13,32): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+prototype_classes.js(14,19): error TS2507: Type '{ (): void; readonly z: number; }' is not a constructor function type.
+prototype_classes.js(14,55): error TS2339: Property 'a' does not exist on type 'New'.
+prototype_classes.js(15,13): error TS2339: Property 'foo' does not exist on type 'string'.
+prototype_classes.js(18,5): error TS7022: 'ns' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+exit 2

@@ -1,0 +1,8 @@
+for_in_key_of_type_parameter.ts(1,90): error TS2322: Type 'T[K]' is not assignable to type 'string'.
+  Type 'T[Extract<keyof T, string>]' is not assignable to type 'string'.
+    Type 'T[string]' is not assignable to type 'string'.
+for_in_key_of_type_parameter.ts(2,75): error TS2322: Type 'T[Extract<keyof T, string>]' is not assignable to type 'null'.
+  Type 'T[string]' is not assignable to type 'null'.
+for_in_key_of_type_parameter.ts(3,67): error TS2322: Type 'T[Extract<keyof T, string>]' is not assignable to type 'null'.
+  Type 'T[string]' is not assignable to type 'null'.
+exit 2

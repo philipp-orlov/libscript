@@ -1,0 +1,14 @@
+linked_types.ts(2,45): error TS2322: Type 'string' is not assignable to type 'number'.
+linked_types.ts(3,63): error TS2322: Type 'boolean' is not assignable to type 'number'.
+linked_types.ts(5,7): error TS2322: Type 'List<string>' is not assignable to type 'List<number>'.
+  Type 'string' is not assignable to type 'number'.
+linked_types.ts(7,1): error TS18048: 'c.next' is possibly 'undefined'.
+linked_types.ts(8,21): error TS2339: Property 'foo' does not exist on type 'string'.
+linked_types.ts(9,83): error TS2322: Type 'Nest<string>' is not assignable to type 'Nest<number>'.
+  Type 'string' is not assignable to type 'number'.
+linked_types.ts(10,99): error TS2322: Type 'string' is not assignable to type 'number'.
+linked_types.ts(16,7): error TS2322: Type 'X' is not assignable to type 'X2'.
+  The types of 'y.z' are incompatible between these types.
+    Type '1' is not assignable to type '2'.
+linked_types.ts(18,20): error TS2339: Property 'foo' does not exist on type 'Node1'.
+exit 2

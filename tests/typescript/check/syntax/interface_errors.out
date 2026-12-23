@@ -1,0 +1,4 @@
+interface_errors.ts(3,19): error TS1005: ';' expected.
+interface_errors.ts(3,23): error TS1128: Declaration or statement expected.
+interface_errors.ts(7,11): error TS1438: Interface must be given a name.
+exit 2

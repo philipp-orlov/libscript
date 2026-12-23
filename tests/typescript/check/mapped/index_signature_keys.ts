@@ -1,0 +1,24 @@
+type Known<T> = { [K in keyof T as string extends K ? never : number extends K ? never : K]: T[K] };
+interface M { [k: string]: unknown; a: 1; b: "x" }
+declare const k: Known<M>;
+k.a.foo;
+k.c;
+type Copy<T> = { [K in keyof T]: T[K] };
+declare const c: Copy<M>;
+c.a.foo;
+c.zz.foo;
+type Pk = Pick<M, "a">;
+declare const pk: Pk;
+pk.b;
+type Om = Omit<M, "a">;
+declare const om: Om;
+om.b.foo;
+om.a.foo;
+type Rm = { [K in string as `x${K}`]: 1 };
+declare const rm: Rm;
+rm.xa.foo;
+rm.a;
+type Rn = { [K in number]: K };
+declare const rn: Rn;
+rn[1].foo;
+rn.a;

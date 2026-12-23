@@ -1,0 +1,13 @@
+type Getters<T> = { [K in keyof T as `get${Capitalize<K & string>}`]: () => T[K] };
+declare const a: Getters<{ name: string; age?: number }>;
+a.getName().foo; a.getAge().foo; a.getAge?.().foo; a.name;
+type Omit2<T, U> = { [K in keyof T as K extends U ? never : K]: T[K] };
+declare const b: Omit2<{ x: 1; y: 2 }, "x">; b.x; b.y.foo;
+type ByKind<U extends { kind: string }> = { [E in U as E["kind"]]: E };
+declare const c: ByKind<{ kind: "a"; v: 1 } | { kind: "b"; w: 2 }>; c.a.w; c.c;
+type Funcs<T> = { [K in keyof T as T[K] extends Function ? K : never]: T[K] };
+declare const d: Funcs<{ a: 1; f(): void }>; d.a; d.f(1);
+type Dup<T> = { [K in keyof T as "z"]: T[K] }; declare const e: Dup<{ a: 1; b: 2 }>; e.foo; e.z.foo;
+type Bad<T> = { [K in keyof T as T[K]]: K };
+const f: Getters<{ name: string }> = { getName: () => 1 };
+const g: Getters<{ name: string }> = { getname: () => "a" };

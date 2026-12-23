@@ -1,0 +1,18 @@
+computed_keys.ts(3,29): error TS2339: Property 'bar' does not exist on type 'number'.
+computed_keys.ts(4,36): error TS2339: Property 'foo' does not exist on type 'number'.
+computed_keys.ts(4,43): error TS2339: Property 'y' does not exist on type '{ [x: number]: number; x: string; }'.
+computed_keys.ts(5,39): error TS2339: Property 'foo' does not exist on type 'number'.
+computed_keys.ts(5,51): error TS2339: Property 'foo' does not exist on type 'number'.
+computed_keys.ts(5,58): error TS2339: Property 'other' does not exist on type '{ key: number; [sym]: number; }'.
+computed_keys.ts(6,27): error TS2339: Property 'foo' does not exist on type 'number'.
+computed_keys.ts(7,28): error TS2339: Property 'foo' does not exist on type 'number'.
+computed_keys.ts(8,49): error TS2339: Property 'bar' does not exist on type 'number'.
+computed_keys.ts(8,59): error TS2339: Property 'foo' does not exist on type 'number'.
+computed_keys.ts(9,13): error TS2464: A computed property name must be of type 'string', 'number', 'symbol', or 'any'.
+computed_keys.ts(9,22): error TS2464: A computed property name must be of type 'string', 'number', 'symbol', or 'any'.
+computed_keys.ts(9,33): error TS2464: A computed property name must be of type 'string', 'number', 'symbol', or 'any'.
+computed_keys.ts(10,7): error TS2322: Type '{ [s]: string; }' is not assignable to type '{ [x: string]: number; }'.
+  'string' index signatures are incompatible.
+    Type 'string' is not assignable to type 'number'.
+computed_keys.ts(11,30): error TS2418: Type of computed property's value is 'number', which is not assignable to type 'string'.
+exit 2

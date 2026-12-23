@@ -1,0 +1,26 @@
+duplicate_identifiers.ts(1,5): error TS2451: Cannot redeclare block-scoped variable 'a'.
+duplicate_identifiers.ts(2,5): error TS2451: Cannot redeclare block-scoped variable 'a'.
+duplicate_identifiers.ts(3,7): error TS2300: Duplicate identifier 'b'.
+duplicate_identifiers.ts(4,10): error TS2300: Duplicate identifier 'b'.
+duplicate_identifiers.ts(5,7): error TS2300: Duplicate identifier 'C'.
+duplicate_identifiers.ts(6,7): error TS2300: Duplicate identifier 'C'.
+duplicate_identifiers.ts(7,6): error TS2300: Duplicate identifier 'T'.
+duplicate_identifiers.ts(8,6): error TS2300: Duplicate identifier 'T'.
+duplicate_identifiers.ts(9,11): error TS2300: Duplicate identifier 'I'.
+duplicate_identifiers.ts(10,6): error TS2300: Duplicate identifier 'I'.
+duplicate_identifiers.ts(12,10): error TS2432: In an enum with multiple declarations, only one declaration can omit an initializer for its first enum element.
+duplicate_identifiers.ts(13,11): error TS2300: Duplicate identifier 'x'.
+duplicate_identifiers.ts(14,11): error TS2300: Duplicate identifier 'x'.
+duplicate_identifiers.ts(14,11): error TS2432: In an enum with multiple declarations, only one declaration can omit an initializer for its first enum element.
+duplicate_identifiers.ts(15,11): error TS2300: Duplicate identifier 'x'.
+duplicate_identifiers.ts(15,18): error TS2300: Duplicate identifier 'x'.
+duplicate_identifiers.ts(15,25): error TS2393: Duplicate function implementation.
+duplicate_identifiers.ts(15,32): error TS2393: Duplicate function implementation.
+duplicate_identifiers.ts(16,15): error TS2300: Duplicate identifier 'x'.
+duplicate_identifiers.ts(16,21): error TS2300: Duplicate identifier 'x'.
+duplicate_identifiers.ts(16,21): error TS2717: Subsequent property declarations must have the same type.  Property 'x' must be of type '1', but here has type '2'.
+duplicate_identifiers.ts(18,5): error TS2403: Subsequent variable declarations must have the same type.  Variable 'v' must be of type 'number', but here has type 'string'.
+duplicate_identifiers.ts(19,10): error TS2300: Duplicate identifier 'f'.
+duplicate_identifiers.ts(20,5): error TS2300: Duplicate identifier 'f'.
+duplicate_identifiers.ts(21,19): error TS2307: Cannot find module './nothing' or its corresponding type declarations.
+exit 2

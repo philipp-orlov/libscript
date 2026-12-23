@@ -597,6 +597,21 @@ TEST(anObjectLiteralOfTensOfThousandsOfKeysLeavesNamesForTheCode)
     CHECK_EQ(got.text, std::string("70006,123,2,70000,function"));
 }
 
+// Two functions that call each other, compiled, then deeper than the memory the value stack has at first: optimized code
+// fills the stack itself, and only as far as there is memory (`VM::stackFillLimit`).
+TEST(compiledCodeRecursesPastTheFirstMemoryOfTheStack)
+{
+    script::Context::Options options;
+    options.language = script::Language::JavaScript;
+    options.stackLimit = 10000;
+    script::Context ctx(options);
+    CHECK_EQ(ctx.eval("function odd(n, a, b, c) { const p = [n, a, b]; return n === 0 ? c + p.length : even(n - 1, b, a, c + 1); }"
+                      "function even(n, a, b, c) { const o = { n, a }; return n === 0 ? c + o.n : odd(n - 1, b, a, c + 1); }"
+                      "let t = 0; for (let i = 0; i < 20000; i++) t += even(6, 1, 2, i);"
+                      "[t, even(100, 1, 2, 3), even(3000, 1, 2, 3), even(6000, 1, 2, 3)].join()").toString(),
+             std::string("200110000,103,3003,6003"));
+}
+
 TEST(consoleAssertIsThere)
 {
     // (JetStream's validatorjs calls it; a false value writes "Assertion failed: ..." to the error stream, as Node does.)

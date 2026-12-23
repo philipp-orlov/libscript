@@ -1,0 +1,7 @@
+enum_literal_widening.ts(5,1): error TS2322: Type '5' is not assignable to type 'E'.
+enum_literal_widening.ts(6,1): error TS2322: Type '"x"' is not assignable to type 'E'.
+enum_literal_widening.ts(7,7): error TS2322: Type 'E.A' is not assignable to type 'E.B'.
+enum_literal_widening.ts(12,1): error TS2322: Type '7' is not assignable to type 'E'.
+enum_literal_widening.ts(14,15): error TS2345: Argument of type '9' is not assignable to parameter of type 'E'.
+enum_literal_widening.ts(16,1): error TS2322: Type 'E.B' is not assignable to type 'E.A'.
+exit 2

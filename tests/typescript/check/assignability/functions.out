@@ -1,0 +1,45 @@
+functions.ts(2,1): error TS2322: Type '(x: string) => string' is not assignable to type '(x: number) => string'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Type 'number' is not assignable to type 'string'.
+functions.ts(3,1): error TS2322: Type '(x: number) => number' is not assignable to type '(x: number) => string'.
+  Type 'number' is not assignable to type 'string'.
+functions.ts(4,1): error TS2322: Type '(x: number, y: number) => string' is not assignable to type '(x: number) => string'.
+  Target signature provides too few arguments. Expected 2 or more, but got 1.
+functions.ts(8,1): error TS2322: Type '(...x: string[]) => string' is not assignable to type '(x: number) => string'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Type 'number' is not assignable to type 'string'.
+functions.ts(10,1): error TS2322: Type '(x: number, y: { p: number; }) => { q: number; }' is not assignable to type '(x: number, y: { p: string; }) => { q: number; }'.
+  Types of parameters 'y' and 'y' are incompatible.
+    Type '{ p: string; }' is not assignable to type '{ p: number; }'.
+      Types of property 'p' are incompatible.
+        Type 'string' is not assignable to type 'number'.
+functions.ts(11,1): error TS2322: Type '(x: number, y: { p: string; r: 1; }) => { q: number; }' is not assignable to type '(x: number, y: { p: string; }) => { q: number; }'.
+  Types of parameters 'y' and 'y' are incompatible.
+    Property 'r' is missing in type '{ p: string; }' but required in type '{ p: string; r: 1; }'.
+functions.ts(12,1): error TS2322: Type '(x: number) => { q: string; }' is not assignable to type '(x: number, y: { p: string; }) => { q: number; }'.
+  Type '{ q: string; }' is not assignable to type '{ q: number; }'.
+    Types of property 'q' are incompatible.
+      Type 'string' is not assignable to type 'number'.
+functions.ts(13,1): error TS2322: Type '(x: number) => {}' is not assignable to type '(x: number, y: { p: string; }) => { q: number; }'.
+  Property 'q' is missing in type '{}' but required in type '{ q: number; }'.
+functions.ts(16,1): error TS2322: Type '(x: string) => string' is not assignable to type '{ (x: string): string; (x: number): number; }'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Type 'number' is not assignable to type 'string'.
+functions.ts(17,1): error TS2322: Type '(x: string | number) => string | number' is not assignable to type '{ (x: string): string; (x: number): number; }'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+functions.ts(19,1): error TS2322: Type 'typeof d' is not assignable to type 'new (x: string) => { a: 1; }'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Type 'string' is not assignable to type 'number'.
+functions.ts(20,1): error TS2322: Type 'typeof d' is not assignable to type 'new (x: string) => { a: 1; }'.
+  Property 'a' is missing in type 'd' but required in type '{ a: 1; }'.
+functions.ts(21,1): error TS2322: Type '() => { a: number; }' is not assignable to type 'new (x: string) => { a: 1; }'.
+  Type '() => { a: number; }' provides no match for the signature 'new (x: string): { a: 1; }'.
+functions.ts(25,1): error TS2322: Type '(cb: (x: string) => void) => void' is not assignable to type '(cb: (x: number) => void) => void'.
+  Types of parameters 'cb' and 'cb' are incompatible.
+    Types of parameters 'x' and 'x' are incompatible.
+      Type 'string' is not assignable to type 'number'.
+functions.ts(26,1): error TS2322: Type '(cb: () => void) => void' is not assignable to type '(cb: (x: number) => void) => void'.
+  Types of parameters 'cb' and 'cb' are incompatible.
+    Target signature provides too few arguments. Expected 1 or more, but got 0.
+exit 2

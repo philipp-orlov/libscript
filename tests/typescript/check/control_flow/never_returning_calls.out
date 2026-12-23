@@ -1,0 +1,10 @@
+never_returning_calls.ts(4,53): error TS2339: Property 'foo' does not exist on type 'string'.
+never_returning_calls.ts(5,52): error TS2339: Property 'foo' does not exist on type 'string'.
+never_returning_calls.ts(6,56): error TS2339: Property 'foo' does not exist on type 'string'.
+never_returning_calls.ts(9,83): error TS18047: 'x' is possibly 'null'.
+never_returning_calls.ts(9,85): error TS2339: Property 'foo' does not exist on type 'string'.
+never_returning_calls.ts(10,48): error TS18047: 'x' is possibly 'null'.
+never_returning_calls.ts(10,50): error TS2339: Property 'foo' does not exist on type 'string'.
+never_returning_calls.ts(11,60): error TS2339: Property 'foo' does not exist on type 'string'.
+never_returning_calls.ts(12,48): error TS18047: 'x' is possibly 'null'.
+exit 2

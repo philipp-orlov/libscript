@@ -5,6 +5,8 @@
 // (strings, symbols and bigints stay the old family's cells).
 #pragma once
 
+#include <cmath>
+
 #include "script/internal/vm/object.hpp"
 
 namespace script {
@@ -40,6 +42,21 @@ Type typeOfCell(const detail::GCObject* cell) noexcept;
     if (v.isNull())
         return Value::null();
     return Value::undefined();
+}
+
+/// `x % y` of two numbers: what `std::fmod` gives. The quotient cut to a whole number q < 2^53 is the right one or, when the
+/// division rounded up to it, one too many; x - q * y has a double of its own then, and the fused operation gives it.
+inline double remainderOf(double x, double y) noexcept
+{
+#if defined(__aarch64__) || defined(_M_ARM64)
+    const double a = std::fabs(x), b = std::fabs(y), q = std::trunc(a / b);
+    if (q < 9007199254740992.0) [[likely]] {
+        const double r = std::fma(-q, b, a);
+        if (r == r) [[likely]]  // (not a % Infinity)
+            return std::copysign(r < 0 ? r + b : r, x);
+    }
+#endif
+    return std::fmod(x, y);
 }
 
 inline bool isString(JSValue v) noexcept

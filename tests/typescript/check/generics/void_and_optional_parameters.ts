@@ -1,0 +1,22 @@
+declare function f<T>(x: T): void;
+f<void>();
+f<undefined>();
+f<number | undefined>();
+f<any>();
+f<unknown>();
+declare function g(a: number, b: void): void;
+g(1);
+g(1, undefined);
+declare function h<A extends any[]>(cb: (...a: A) => void, ...a: A): void;
+h((x: number, y?: string) => {}, 1);
+h((x: number, y?: string) => {}, 1, 2);
+h((x: number) => {});
+h(() => {}, 1);
+h((...x: number[]) => {}, 1, 2, "s");
+class E<T extends Record<string, unknown[]>> { emit<K extends keyof T>(k: K, ...a: T[K]) {} }
+const e = new E<{ a: [number]; b: []; c: [string, number?] }>();
+e.emit("a", 1);
+e.emit("a");
+e.emit("b", 1);
+e.emit("c", "s");
+e.emit("d");

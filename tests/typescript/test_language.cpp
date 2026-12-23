@@ -122,6 +122,24 @@ TEST(classesAndInheritance)
              std::string("a circle of radius 2|CIRCLE|box|true"));
 }
 
+TEST(enumMembersNameOtherMembers)
+{
+    CHECK_EQ(run("enum F { R = 1 << 0, W = 1 << 1, RW = R | W, Next } JSON.stringify(F)"),
+             std::string("{\"1\":\"R\",\"2\":\"W\",\"3\":\"RW\",\"4\":\"Next\",\"R\":1,\"W\":2,\"RW\":3,\"Next\":4}"));
+    CHECK_EQ(run("enum S { A = 'a', B = `${A}b` } JSON.stringify(S)"), std::string("{\"A\":\"a\",\"B\":\"ab\"}"));
+}
+
+TEST(namespacesKeepWhatTheyExportLive)
+{
+    CHECK_EQ(run("namespace N { export let c = 0; export function inc() { c++ } } N.inc(); N.inc(); '' + N.c"), std::string("2"));
+    CHECK_EQ(run("function f() { return 1 } namespace f { export const v = 5 } typeof f + (f as any).v"), std::string("function5"));
+}
+
+TEST(parameterPropertiesAreFields)
+{
+    CHECK_EQ(run("class P { x = 1; constructor(public q: number) {} } Object.keys(new P(2)).join()"), std::string("q,x"));
+}
+
 TEST(controlFlow)
 {
     CHECK_EQ(num("let n = 0; outer: for (let i = 0; i < 5; i++) "

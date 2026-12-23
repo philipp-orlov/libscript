@@ -1,0 +1,26 @@
+instance_checks.ts(2,52): error TS2446: Property 'q' is protected and only accessible through an instance of class 'B'. This is an instance of class 'A'.
+instance_checks.ts(2,62): error TS2446: Property 'q' is protected and only accessible through an instance of class 'B'. This is an instance of class 'C'.
+instance_checks.ts(2,67): error TS2341: Property 'p' is private and only accessible within class 'A'.
+instance_checks.ts(2,75): error TS2341: Property 'p' is private and only accessible within class 'A'.
+instance_checks.ts(5,5): error TS2739: Type 'A' is missing the following properties from type 'B': y, f
+instance_checks.ts(6,1): error TS2739: Type 'C' is missing the following properties from type 'B': y, f
+instance_checks.ts(7,1): error TS2739: Type '{ x: number; m(): A; }' is missing the following properties from type 'A': p, q
+instance_checks.ts(8,15): error TS2339: Property 'foo' does not exist on type 'number'.
+instance_checks.ts(9,3): error TS2576: Property 's' does not exist on type 'A'. Did you mean to access the static member 'A.s' instead?
+instance_checks.ts(10,5): error TS2339: Property 'foo' does not exist on type 'number'.
+instance_checks.ts(11,3): error TS2339: Property 'x' does not exist on type 'typeof A'.
+instance_checks.ts(12,3): error TS2341: Property 'p' is private and only accessible within class 'A'.
+instance_checks.ts(13,3): error TS2445: Property 'q' is protected and only accessible within class 'A' and its subclasses.
+instance_checks.ts(16,9): error TS2341: Property 'p' is private and only accessible within class 'A'.
+instance_checks.ts(17,9): error TS2445: Property 'q' is protected and only accessible within class 'A' and its subclasses.
+instance_checks.ts(20,7): error TS2322: Type '"p"' is not assignable to type 'keyof A'.
+instance_checks.ts(22,10): error TS2341: Property 'x' is private and only accessible within class 'D'.
+instance_checks.ts(23,7): error TS2415: Class 'E' incorrectly extends base class 'D'.
+  Property 'x' is private in type 'D' but not in type 'E'.
+instance_checks.ts(25,1): error TS2674: Constructor of class 'F' is protected and only accessible within the class declaration.
+instance_checks.ts(27,1): error TS2674: Constructor of class 'F' is protected and only accessible within the class declaration.
+instance_checks.ts(29,18): error TS2675: Cannot extend a class 'H'. Class constructor is marked as private.
+instance_checks.ts(30,1): error TS2673: Constructor of class 'H' is private and only accessible within the class declaration.
+instance_checks.ts(32,7): error TS2420: Class 'K2' incorrectly implements interface 'J'.
+  Type 'K2' is missing the following properties from type 'A': p, q
+exit 2

@@ -1,0 +1,25 @@
+spread_more.ts(2,29): error TS2339: Property 'foo' does not exist on type '{ x: string | number; y: string; z: number; }'.
+spread_more.ts(2,38): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+spread_more.ts(3,13): error TS2783: 'x' is specified more than once, so this usage will be overwritten.
+spread_more.ts(4,33): error TS2339: Property 'foo' does not exist on type 'string'.
+spread_more.ts(5,29): error TS2339: Property 'foo' does not exist on type '{ p: 1; r: number; } | { q: 2; r: number; }'.
+  Property 'foo' does not exist on type '{ p: 1; r: number; }'.
+spread_more.ts(6,13): error TS2698: Spread types may only be created from object types.
+spread_more.ts(6,22): error TS2698: Spread types may only be created from object types.
+spread_more.ts(7,13): error TS2698: Spread types may only be created from object types.
+spread_more.ts(7,19): error TS2698: Spread types may only be created from object types.
+spread_more.ts(7,27): error TS2698: Spread types may only be created from object types.
+spread_more.ts(8,63): error TS2339: Property 'foo' does not exist on type '{ k?: number | undefined; }'.
+spread_more.ts(8,68): error TS18048: 'h.k' is possibly 'undefined'.
+spread_more.ts(8,72): error TS2339: Property 'foo' does not exist on type 'number'.
+spread_more.ts(9,78): error TS2339: Property 'm' does not exist on type '{ p: number; }'.
+spread_more.ts(9,85): error TS2339: Property 'foo' does not exist on type 'number'.
+spread_more.ts(9,92): error TS2339: Property 'q' does not exist on type '{ p: number; }'.
+spread_more.ts(10,28): error TS2339: Property 'foo' does not exist on type '{ [n: number]: number; length: number; toString(): string; toLocaleString(): string; toLocaleString(locales: string | string[], options?: (NumberFormatOptions & DateTimeFormatOptions) | undefined): string; ... 37 more ...; with(index: number, value: number): ...; }'.
+spread_more.ts(10,38): error TS2339: Property 'foo' does not exist on type 'number'.
+spread_more.ts(11,68): error TS2339: Property 'foo' does not exist on type 'T & { a: number; }'.
+spread_more.ts(11,73): error TS2322: Type 'string' is not assignable to type 'number'.
+spread_more.ts(11,112): error TS2339: Property 'foo' does not exist on type 'T & { a: 1; }'.
+spread_more.ts(12,40): error TS2698: Spread types may only be created from object types.
+exit 2

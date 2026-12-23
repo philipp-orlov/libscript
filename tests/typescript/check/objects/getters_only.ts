@@ -1,0 +1,15 @@
+const o = { get a() { return 1; }, get b() { return this.a; }, set c(x: string) { }, get d(): string { return 1; }, get e() { return "x"; }, set e(v) { v.foo; } };
+o.a = 2;
+o.b.foo;
+o.c.foo;
+o.c = 1;
+o.e = 1;
+o.d.foo;
+const { c } = o;
+const p: { a: number } = o;
+p.a = 1;
+const q: { readonly a: string } = o;
+const r = { ...o };
+r.a = 1;
+r.c;
+r.b.foo;

@@ -1,0 +1,11 @@
+type K = "alpha" | "beta" | "gamma" | "delta" | "epsilon" | "zeta" | "eta" | "theta" | "iota" | "kappa" | "lambda" | "mu";
+const a: K = "alhpa";
+const b: K = "omega";
+const c: K = 1;
+declare let d: K | undefined;
+d.foo;
+const e: { [P in K]: 1 } = {};
+const f: { [P in K]: 1 } = { alpha: 1, beta: 1, gamma: 1 };
+declare const n: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27;
+const g: string = n;
+const h: 28 = n;

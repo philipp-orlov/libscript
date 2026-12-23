@@ -1,0 +1,25 @@
+overloads.ts(6,3): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'boolean' is not assignable to parameter of type 'number'.
+overloads.ts(7,1): error TS2554: Expected 1 arguments, but got 0.
+overloads.ts(8,8): error TS2554: Expected 1 arguments, but got 2.
+overloads.ts(10,3): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'string | number' is not assignable to parameter of type 'number'.
+      Type 'string' is not assignable to type 'number'.
+overloads.ts(14,3): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+overloads.ts(15,3): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+overloads.ts(16,11): error TS2554: Expected 1-2 arguments, but got 3.
+overloads.ts(20,5): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Object literal may only specify known properties, and 'x' does not exist in type '{ z: number; w: string; }'.
+overloads.ts(21,3): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Property 'w' is missing in type '{ z: number; }' but required in type '{ z: number; w: string; }'.
+overloads.ts(22,3): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type '{}' is missing the following properties from type '{ z: number; w: string; }': z, w
+overloads.ts(24,10): error TS2391: Function implementation is missing or not immediately following the declaration.
+overloads.ts(25,10): error TS2394: This overload signature is not compatible with its implementation signature.
+overloads.ts(27,10): error TS2383: Overload signatures must all be exported or non-exported.
+exit 2

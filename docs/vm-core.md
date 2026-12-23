@@ -255,9 +255,10 @@ decimals in `Number.prototype.toString` have fast paths; `MulI` wraps when its r
 ## The SSA tier
 
 On arm64 the SSA tier (`ssa.hpp`, `ssa_build.cpp`, `ssa_emit.inc`) compiles a hot function first. Tier 2 compiles the functions
-it refuses: async functions, generators without a loop that does not yield, and `with` scopes. A generator's code is entered
-only at the head of a loop that does not yield, from the baseline code, which runs each resumption and looks again after 64
-back edges. A `yield` writes the frame and goes on in the baseline code at the `yield` (exit kind 3). `SCRIPT_VM_SSA` sets the mode: 0 off (tier 2 only), 1 every instruction through the baseline templates, 2 (the
+it refuses: generators and async functions without a loop that does not stop (at a `yield` or an `await`), and `with`
+scopes. The code of these is entered only at the head of a loop that does not stop, from the baseline code, which runs each
+resumption and looks again after 3 back edges. A `yield` or an `await` writes the frame and goes on in the baseline code at
+that instruction (exit kind 3). `SCRIPT_VM_SSA` sets the mode: 0 off (tier 2 only), 1 every instruction through the baseline templates, 2 (the
 default) with its own fast paths. On x86-64, whose code is not patched (`Asm::kPatches`), what arm64 writes over with a
 jump is checked against the VM's epoch, which moves instead (`VM::functionMade`).
 
@@ -363,7 +364,8 @@ has made a number past int32) when its operands are int32s or such sums: `(a + b
 it was three double adds with a conversion for each term.
 
 **A remainder of numbers.** `a % b` whose place has made a double (`n % 0` is NaN), or whose int32 code has left once,
-is done in place: the integer remainder for two int32s (the first not below zero, the second above it), else `fmod`.
+is done in place: the integer remainder for two int32s (the first not below zero, the second above it), else the
+remainder of two doubles (in place on arm64, `Asm::modsd`; a call of `remainderOf` on x86-64).
 `!x` in place takes doubles too (zero and NaN are false).
 
 **`x >>> 0`.** Where it has made numbers past int32, it is done in place: ToInt32 of the operand, read as unsigned,
@@ -454,6 +456,32 @@ step of the interpreter (`scriptVmJitStep`, counted by `SCRIPT_VM_STEPS`). A rel
 decided by `ssaStepJump`: two strings by `compareStrings`, any other value by `truth`, with the live registers saved.
 `charCodeAt` and `codePointAt` of a rope join it by a call (`scriptVmSsaFlatten`). `+` of two strings calls
 `scriptVmJitConcat` from the template directly.
+
+**Built-ins called straight** (`ssaLeafCall`, `ssaNewArray`): no call sequence, the live registers saved around one C call.
+They are `parseInt`, `re.test`, `charAt`, `indexOf` and its family of strings, `includes` and `indexOf` of arrays, `getTime`,
+`new Date` and `new` of a typed array. The C function answers only where no script can run. It gives 0 for the rest, and
+the instruction runs again in the interpreter.
+
+**Objects that are never made** (`ssaPlanVirtual`). A literal or a `new` whose object is read in place only, and is dead
+before the way through the code parts, is not made. An exit that finds it alive makes it. Two things help this:
+
+- `ssaDecide` decides a test of an object made here against undefined and null when the code is made. The other way is not
+  compiled, so `function f({ c = 3 } = {})` makes no object for the default.
+- A read of a name that a literal made here does not have is the constant undefined (`ssaAbsentConst`), while the
+  prototype chain is as it was.
+
+**Patterns and iterators as plain instructions.** The compiler writes these in steps the optimizer knows:
+
+- `[a, b] = [x, y]` moves the values (`Compiler::bindLiteral`). `JNotArrayIter` before it jumps to the general way when a
+  program has changed how arrays iterate.
+- `for...of` calls the `next` of a program's iterator itself, as `for await` does: `JNotScriptFn`, `Call`, `CheckObject`,
+  then reads of `done` and `value`. The call can run in place. The register of `next` is undefined during these steps, so
+  an error there does not close the iterator. A built-in iterator goes the general way (`IterNext`).
+
+**`Map` and `Set`** (`ssaTableCall`): `get` and `has` with an int32 or an atom look in the table in compiled code. Another
+key, or an entry whose key could be equal with other bits, goes to `scriptVmSsaTableFind`.
+
+**Numbers.** `x ** 2`, `x ** 0.5` and `Math.clz32` are done in place.
 
 **Switches** (builds with `SCRIPT_JIT_ENV_OVERRIDE`): `SSA_DUMP` (bytecode and graph), `SSA_REPS` (representations),
 `SSA_REFUSED`, `SSA_GENERIC` (each instruction compiled through a template, with its cache state), `SSA_SYNCALL`,
@@ -599,6 +627,7 @@ as those of `SlowArguments` are. `length` keeps the rules of an array (`setSpars
 - Runtime code that asks for an `Array` (`isArray`, `hasElems`) does not get a sparse one, and takes the steps the
   language has for any object. `isArrayExotic` and `isArrayValue` answer what the language calls IsArray.
 - A read of an index that is no name in any table makes no name (`readAbsentIndex`), so a walk over the gaps is cheap.
+  When no shape of the chain has an index name (`Shape::kIndexNames`), it does not look in the string table.
 - Compiled code takes the class `Array` for one that an object keeps, and does not look at it again. So `makeSparse`
   leaves the cell with no element, no room and no packed number: every read, store, `push` and `in` of compiled code
   finds the index past the end and goes to the runtime. A hole or an index past the end is `undefined` in place only
@@ -632,7 +661,12 @@ Compiled code:
 A read site has one inline cache (own property, prototype property with a validity cell, in the word after the instruction) and,
 when it sees more, a `PolyCache` of four entries reached through `InlineCache::pad`: own and inherited data properties and
 getters. The interpreter and the helper `jitGetProp` probe it; tier 1 compiles a guard chain over the entries it has at compile
-time (data entries only). Getters are not inline-cached in compiled code: they go to the helper, which calls them.
+time (data entries only). An accessor of the object itself, in JavaScript, runs in place in optimized code: the entry holds
+the id of its code (`PolyEntry::next`), and the call is guarded by that code. Other getters go to the helper, which calls them.
+
+`delete` of a property gives a plain object of up to 16 properties the shape that has the others (`shapeWithout`), so its reads
+stay cached. A program that makes more than 512 new shapes in this way gets dictionaries (`VM::cutShapes`), as larger
+objects do.
 
 A site that sees more shapes than that is marked megamorphic (`InlineCache::flags`) and reads through one table for the VM
 (2,048 entries, `VM::kMegaBits`), keyed by shape and name. Only marked sites use the table.
@@ -719,6 +753,10 @@ another realm takes about 140 ns. A context with one realm pays nothing: `bench/
 
 ## Rules the code keeps
 
+- A scan clears the registers past `stackTop`. Code that allocates while arguments sit past the caller's registers (a rest
+  array of a bound call, `scriptVmJitCaptureArgs`) moves `stackTop` over them first.
+- The window of a call that `unwrapBound` may shift starts at the callee's own register: the target goes there.
+- `Shape::keyBits` is a filter. It can say that a name is not there, and never that it is there.
 - Counts, not a tracing collector. A cell of the new family has a 16-byte header with the count at offset 8; byte 7 has
   its high bit set, which is how `detail::destroyUnreferenced` and the public API tell the families apart. Every register of
   a live frame owns its value, but for a borrowed register inside its loop (above), which the arrays it reads keep alive,

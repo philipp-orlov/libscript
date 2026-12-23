@@ -1,0 +1,23 @@
+interface S { [k: string]: number } interface N { [k: number]: string }
+declare let s: S;
+declare let n: N;
+s = { a: 1, b: "x" };
+s = n;
+n = s;
+n = ["a"];
+n = [1];
+n = { 1: 1 };
+s = {} as { a: 1; b: 2 };
+s = {} as { a: 1; b: "x" };
+interface I { a: 1 } s = {} as I; class C { a = 1; } s = new C(); s = {} as { a?: 1 }; s = {} as { a: undefined };
+declare let r: Record<string, unknown>; r = {} as I; r = { a: 1 }; r = []; r = () => 1; r = new Date(); r = 1;
+declare let t: { a: number; [k: string]: number | string };
+t = s;
+t = { a: 1, b: true };
+s = t;
+declare let o: { a: number };
+o = s;
+declare let p: { a?: number };
+p = s;
+p = r;
+declare let y: { [k: symbol]: 1 }; y = { [Symbol()]: 2 }; y = s; const e: { [k: `a${string}`]: 1 } = { ab: 2, b: 3 };

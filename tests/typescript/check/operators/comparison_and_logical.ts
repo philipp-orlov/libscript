@@ -1,0 +1,88 @@
+declare let s: string, n: number, b: boolean, bi: bigint, o: { x: 1 }, nu: number | null, a: any, unk: unknown, d: Date;
+s < n;
+n < n;
+s < s;
+b < b;
+o < o;
+bi < n;
+nu < 1;
+n < nu;
+unk < 1;
+d < d;
+d < 1;
+null < 1;
+undefined > n;
+n <= "1";
+a < o;
+[1] < [2];
+s === n;
+bi == n;
+bi === 1;
+o === null;
+nu === undefined;
+b == 1;
+d === "x";
+unk === 1;
+s == null;
+n === undefined;
+o == { x: 1 };
+[1] === [1];
+"a" === "b";
+1 === 1;
+true === false;
+typeof s === "x";
+void 0 === undefined;
+(s && n).foo;
+(s || n).foo;
+(nu ?? "d").foo;
+(n ?? "d").foo;
+(null ?? 1).foo;
+(o || n).foo;
+(o && n).foo;
+("" || 1).foo;
+(b && s).foo;
+(undefined || 1).foo;
+({} && 1);
+(1 && 2).foo;
+s ?? n || 1;
+s && n ?? 1;
+(s && n) ?? 1;
+!n === b;
+!s in o;
+"x" in o;
+1 in o;
+o in o;
+"x" in s;
+"x" in unk;
+null in o;
+s instanceof String;
+o instanceof Date;
+o instanceof (() => 1);
+n > 1 > 0;
+1 < n < 3;
+(n, s).foo;
+n, s;
+1, 2;
+(1, n);
+(0, eval)("x");
+void n;
+typeof n.foo;
+n ? s : n;
+(n ? s : n).foo;
+o ? 1 : 2;
+(() => 1) ? 1 : 2;
+f ? 1 : 2;
+function f() {}
+if (f) f();
+if (f) {}
+if ({}) {}
+while ([]) { break; }
+if ("") {}
+if (1) {}
+if (/a/) {} !{};
+if (n = 1) {}
+for (; "x";) { break; } null || 1;
+null && 1;
+undefined ?? 1;
+(() => {}) ?? 1;
+({}) ?? 1;

@@ -1,0 +1,10 @@
+escapes.ts(1,15): error TS1198: An extended Unicode escape value must be between 0x0 and 0x10FFFF inclusive.
+escapes.ts(2,15): error TS1125: Hexadecimal digit expected.
+escapes.ts(3,16): error TS1125: Hexadecimal digit expected.
+escapes.ts(4,15): error TS1125: Hexadecimal digit expected.
+escapes.ts(5,12): error TS1487: Octal escape sequences are not allowed. Use the syntax '\x01'.
+escapes.ts(6,12): error TS1488: Escape sequence '\8' is not allowed.
+escapes.ts(7,15): error TS1125: Hexadecimal digit expected.
+escapes.ts(8,12): error TS1487: Octal escape sequences are not allowed. Use the syntax '\x01'.
+escapes.ts(11,7): error TS1127: Invalid character.
+exit 2

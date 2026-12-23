@@ -1,0 +1,60 @@
+class_inheritance.js(3,7): error TS2417: Class static side 'typeof B' incorrectly extends base class static side 'typeof A'.
+  Types of property 'st' are incompatible.
+    Type 'string | undefined' is not assignable to type 'number'.
+      Type 'undefined' is not assignable to type 'number'.
+class_inheritance.js(3,57): error TS2322: Type 'string' is not assignable to type 'number'.
+class_inheritance.js(3,82): error TS2322: Type 'string' is not assignable to type 'number'.
+class_inheritance.js(3,101): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(3,114): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(3,169): error TS2339: Property 'zz' does not exist on type 'string'.
+class_inheritance.js(4,7): error TS2415: Class 'C' incorrectly extends base class 'A'.
+  Types of property 's' are incompatible.
+    Type 'string' is not assignable to type 'number'.
+class_inheritance.js(4,120): error TS2339: Property 'zz' does not exist on type 'string'.
+class_inheritance.js(5,1): error TS2532: Object is possibly 'undefined'.
+class_inheritance.js(5,12): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(5,16): error TS18048: 'B.ns' is possibly 'undefined'.
+class_inheritance.js(5,21): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(5,25): error TS18048: 'C.ns' is possibly 'undefined'.
+class_inheritance.js(5,30): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(5,46): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(5,62): error TS2339: Property 'zz' does not exist on type 'string'.
+class_inheritance.js(5,76): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(6,54): error TS7053: Element implicitly has an 'any' type because expression of type 'string' can't be used to index type 'D'.
+  No index signature with a parameter of type 'string' was found on type 'D'.
+class_inheritance.js(6,97): error TS2339: Property 'd' does not exist on type 'D'.
+class_inheritance.js(6,146): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+class_inheritance.js(7,24): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(7,32): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(7,38): error TS2339: Property 'c1' does not exist on type 'D'.
+class_inheritance.js(7,44): error TS2339: Property 'd' does not exist on type 'D'.
+class_inheritance.js(7,51): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(7,57): error TS2339: Property 'f' does not exist on type 'D'.
+class_inheritance.js(8,59): error TS7008: Member 'y' implicitly has an 'any' type.
+class_inheritance.js(8,79): error TS7008: Member 'z' implicitly has an 'any[]' type.
+class_inheritance.js(8,102): error TS2533: Object is possibly 'null' or 'undefined'.
+class_inheritance.js(8,109): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(8,124): error TS2532: Object is possibly 'undefined'.
+class_inheritance.js(8,131): error TS2339: Property 'zz' does not exist on type 'any[]'.
+class_inheritance.js(8,135): error TS2532: Object is possibly 'undefined'.
+class_inheritance.js(9,74): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(9,78): error TS2322: Type 'string' is not assignable to type 'number'.
+class_inheritance.js(10,34): error TS2322: Type 'string' is not assignable to type 'number'.
+class_inheritance.js(11,11): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(11,25): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(12,23): error TS7006: Parameter 'n' implicitly has an 'any' type.
+class_inheritance.js(12,113): error TS2339: Property 's' does not exist on type '{}'.
+class_inheritance.js(13,41): error TS2339: Property 'zz' does not exist on type 'string | number'.
+  Property 'zz' does not exist on type 'string'.
+class_inheritance.js(13,49): error TS2339: Property 'zz' does not exist on type 'number[]'.
+class_inheritance.js(13,57): error TS2339: Property 's' does not exist on type '{}'.
+class_inheritance.js(13,64): error TS2339: Property 'zz' does not exist on type 'Map<any, any>'.
+class_inheritance.js(14,111): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(14,127): error TS2339: Property 'zz' does not exist on type 'number'.
+class_inheritance.js(14,139): error TS18013: Property '#priv' is not accessible outside class 'I' because it has a private identifier.
+class_inheritance.js(15,17): error TS2304: Cannot find name 'Unknown'.
+class_inheritance.js(15,38): error TS2339: Property 'x' does not exist on type 'J'.
+class_inheritance.js(15,56): error TS2339: Property 'any' does not exist on type 'J'.
+class_inheritance.js(17,69): error TS7008: Member 'items' implicitly has an 'any[]' type.
+class_inheritance.js(17,113): error TS7006: Parameter 'x' implicitly has an 'any' type.
+exit 2

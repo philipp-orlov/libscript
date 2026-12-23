@@ -1,0 +1,5 @@
+growing_alias_cycle.ts(7,1): error TS2322: Type 'Foo<unknown>' is not assignable to type 'Foo<string>'.
+  Type 'unknown' is not assignable to type 'string'.
+growing_alias_cycle.ts(10,1): error TS2322: Type 'Bar<string>' is not assignable to type 'Bar<unknown>'.
+  Type 'unknown' is not assignable to type 'string'.
+exit 2

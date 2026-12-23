@@ -1,0 +1,18 @@
+well_known.ts(6,11): error TS2339: Property 'nope' does not exist on type 'SymbolConstructor'.
+well_known.ts(8,28): error TS2339: Property 'foo' does not exist on type 'number'.
+well_known.ts(9,29): error TS2339: Property 'foo' does not exist on type 'number'.
+well_known.ts(10,9): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+well_known.ts(11,17): error TS2339: Property 'foo' does not exist on type 'unique symbol'.
+well_known.ts(12,1): error TS18048: 'Symbol.iterator.description' is possibly 'undefined'.
+well_known.ts(12,29): error TS2339: Property 'foo' does not exist on type 'string'.
+well_known.ts(14,7): error TS2322: Type 'typeof t' is not assignable to type 'typeof Symbol.iterator'.
+well_known.ts(16,5): error TS1332: A variable whose type is a 'unique symbol' type must be 'const'.
+well_known.ts(18,6): error TS2339: Property 'foo' does not exist on type 'number'.
+well_known.ts(21,17): error TS2339: Property 'foo' does not exist on type 'symbol'.
+well_known.ts(22,15): error TS2345: Argument of type 'string' is not assignable to parameter of type 'symbol'.
+well_known.ts(23,1): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+well_known.ts(24,1): error TS2469: The '+' operator cannot be applied to type 'symbol'.
+well_known.ts(25,4): error TS2731: Implicit conversion of a 'symbol' to a 'string' will fail at runtime. Consider wrapping this expression in 'String(...)'.
+well_known.ts(26,38): error TS2418: Type of computed property's value is 'string', which is not assignable to type 'number'.
+well_known.ts(27,13): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

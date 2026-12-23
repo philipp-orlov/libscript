@@ -1,0 +1,5 @@
+error TS5083: Cannot read file '/test/missing.json'.
+error TS18000: Circularity detected while resolving configuration: /test/b.json -> /test/a.json -> /test/b.json
+b.json(1,47): error TS5023: Unknown compiler option 'noSuchOption'.
+main.ts(1,14): error TS2322: Type 'null' is not assignable to type 'number'.
+exit 2

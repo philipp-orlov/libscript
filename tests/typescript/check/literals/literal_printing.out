@@ -1,0 +1,14 @@
+literal_printing.ts(1,7): error TS2322: Type '0' is not assignable to type '"a"'.
+literal_printing.ts(2,7): error TS2322: Type '1e+21' is not assignable to type '"a"'.
+literal_printing.ts(3,7): error TS2322: Type '16' is not assignable to type '"a"'.
+literal_printing.ts(4,7): error TS2322: Type '1000.5' is not assignable to type '"a"'.
+literal_printing.ts(5,7): error TS2322: Type '"a\nb\"c'"' is not assignable to type '1'.
+literal_printing.ts(6,7): error TS2322: Type '"x\u0001y"' is not assignable to type '1'.
+literal_printing.ts(7,7): error TS2322: Type '"t"' is not assignable to type '1'.
+literal_printing.ts(8,7): error TS2322: Type '10n' is not assignable to type '1'.
+literal_printing.ts(9,7): error TS2322: Type '-5n' is not assignable to type '1'.
+literal_printing.ts(10,7): error TS2322: Type '"日本"' is not assignable to type '1'.
+literal_printing.ts(11,7): error TS2322: Type 'true' is not assignable to type '1'.
+literal_printing.ts(12,7): error TS2322: Type '5e-11' is not assignable to type '1'.
+literal_printing.ts(13,7): error TS2322: Type '"back\\slash\ttab"' is not assignable to type '1'.
+exit 2

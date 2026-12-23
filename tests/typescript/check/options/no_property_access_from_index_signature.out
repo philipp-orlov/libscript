@@ -1,0 +1,6 @@
+no_property_access_from_index_signature.ts(4,3): error TS4111: Property 'other' comes from an index signature, so it must be accessed with ['other'].
+no_property_access_from_index_signature.ts(6,4): error TS4111: Property 'other' comes from an index signature, so it must be accessed with ['other'].
+no_property_access_from_index_signature.ts(7,3): error TS4111: Property 'other' comes from an index signature, so it must be accessed with ['other'].
+no_property_access_from_index_signature.ts(8,10): error TS4111: Property 'other' comes from an index signature, so it must be accessed with ['other'].
+no_property_access_from_index_signature.ts(13,13): error TS4111: Property 'X' comes from an index signature, so it must be accessed with ['X'].
+exit 2

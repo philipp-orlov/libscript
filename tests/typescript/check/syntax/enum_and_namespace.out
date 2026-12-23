@@ -1,0 +1,9 @@
+enum_and_namespace.ts(1,12): error TS1357: An enum member name must be followed by a ',', '=', or '}'.
+enum_and_namespace.ts(3,14): error TS1109: Expression expected.
+enum_and_namespace.ts(4,11): error TS1357: An enum member name must be followed by a ',', '=', or '}'.
+enum_and_namespace.ts(6,6): error TS1003: Identifier expected.
+enum_and_namespace.ts(7,11): error TS1437: Namespace must be given a name.
+enum_and_namespace.ts(8,14): error TS1003: Identifier expected.
+enum_and_namespace.ts(9,11): error TS1003: Identifier expected.
+enum_and_namespace.ts(9,15): error TS1005: ';' expected.
+exit 2

@@ -1,0 +1,9 @@
+return_and_yield_places.ts(1,1): error TS1108: A 'return' statement can only be used within a function body.
+return_and_yield_places.ts(2,20): error TS18041: A 'return' statement cannot be used inside a class static block.
+return_and_yield_places.ts(2,34): error TS1163: A 'yield' expression is only allowed in a generator body.
+return_and_yield_places.ts(3,1): error TS1163: A 'yield' expression is only allowed in a generator body.
+return_and_yield_places.ts(4,16): error TS1163: A 'yield' expression is only allowed in a generator body.
+return_and_yield_places.ts(5,19): error TS1163: A 'yield' expression is only allowed in a generator body.
+return_and_yield_places.ts(6,35): error TS1163: A 'yield' expression is only allowed in a generator body.
+return_and_yield_places.ts(7,15): error TS1108: A 'return' statement can only be used within a function body.
+exit 2

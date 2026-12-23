@@ -1,0 +1,13 @@
+unreachable.ts(2,26): error TS7027: Unreachable code detected.
+unreachable.ts(3,25): error TS7027: Unreachable code detected.
+unreachable.ts(4,32): error TS7027: Unreachable code detected.
+unreachable.ts(5,34): error TS7027: Unreachable code detected.
+unreachable.ts(6,60): error TS7027: Unreachable code detected.
+unreachable.ts(8,71): error TS7027: Unreachable code detected.
+unreachable.ts(9,71): error TS7027: Unreachable code detected.
+unreachable.ts(10,34): error TS7027: Unreachable code detected.
+unreachable.ts(10,69): error TS7027: Unreachable code detected.
+unreachable.ts(10,91): error TS7027: Unreachable code detected.
+unreachable.ts(11,49): error TS7027: Unreachable code detected.
+unreachable.ts(11,80): error TS7027: Unreachable code detected.
+exit 2

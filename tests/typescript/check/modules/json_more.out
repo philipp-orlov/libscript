@@ -1,0 +1,20 @@
+main.ts(6,18): error TS2307: Cannot find module './none.json' or its corresponding type declarations.
+main.ts(7,19): error TS2307: Cannot find module './data' or its corresponding type declarations.
+main.ts(8,11): error TS2339: Property 'foo' does not exist on type 'string'.
+main.ts(9,1): error TS2531: Object is possibly 'null'.
+main.ts(9,21): error TS2339: Property 'foo' does not exist on type 'string | number | boolean'.
+  Property 'foo' does not exist on type 'string'.
+main.ts(10,19): error TS2339: Property 'foo' does not exist on type 'never[]'.
+main.ts(11,17): error TS2339: Property 'foo' does not exist on type '{}'.
+main.ts(12,13): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(13,1): error TS2532: Object is possibly 'undefined'.
+main.ts(13,15): error TS2339: Property 'foo' does not exist on type 'string'.
+main.ts(14,6): error TS2339: Property 'nope' does not exist on type '{ name: string; nested: { list: (string | number | boolean | null)[]; empty: never[]; obj: {}; }; "a-b": number; arr: ({ k: number; z?: undefined; } | { k: number; z: string; })[]; }'.
+main.ts(15,9): error TS2339: Property 'foo' does not exist on type 'string'.
+main.ts(16,4): error TS2339: Property 'default' does not exist on type '{ name: string; nested: { list: (string | number | boolean | null)[]; empty: never[]; obj: {}; }; "a-b": number; arr: ({ k: number; z?: undefined; } | { k: number; z: string; })[]; }'.
+main.ts(17,6): error TS2339: Property 'foo' does not exist on type 'string'.
+main.ts(18,13): error TS2339: Property 'foo' does not exist on type '(string | number | boolean | null)[]'.
+main.ts(19,9): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(20,6): error TS2339: Property 'foo' does not exist on type 'number[]'.
+main.ts(21,5): error TS2339: Property 'foo' does not exist on type 'string'.
+exit 2

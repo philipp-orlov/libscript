@@ -1,0 +1,32 @@
+accessor_and_property.ts(1,23): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(1,23): error TS2564: Property 'a' has no initializer and is not definitely assigned in the constructor.
+accessor_and_property.ts(1,38): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(2,23): error TS2339: Property 'foo' does not exist on type 'number'.
+accessor_and_property.ts(3,27): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(3,45): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(3,45): error TS2564: Property 'a' has no initializer and is not definitely assigned in the constructor.
+accessor_and_property.ts(3,45): error TS2717: Subsequent property declarations must have the same type.  Property 'a' must be of type 'number', but here has type 'string'.
+accessor_and_property.ts(4,23): error TS2339: Property 'foo' does not exist on type 'number'.
+accessor_and_property.ts(5,20): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(5,38): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(5,38): error TS2564: Property 'a' has no initializer and is not definitely assigned in the constructor.
+accessor_and_property.ts(5,38): error TS2717: Subsequent property declarations must have the same type.  Property 'a' must be of type 'number', but here has type 'any'.
+accessor_and_property.ts(6,21): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(6,21): error TS2322: Type 'string' is not assignable to type 'number'.
+accessor_and_property.ts(6,34): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(7,16): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(7,16): error TS2322: Type 'string' is not assignable to type 'number'.
+accessor_and_property.ts(7,36): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(8,1): error TS2322: Type 'string' is not assignable to type 'number'.
+accessor_and_property.ts(9,1): error TS2322: Type 'boolean' is not assignable to type 'number'.
+accessor_and_property.ts(10,14): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(10,14): error TS2564: Property 'a' has no initializer and is not definitely assigned in the constructor.
+accessor_and_property.ts(10,30): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(10,51): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(11,1): error TS2322: Type '5' is not assignable to type '1'.
+accessor_and_property.ts(12,23): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(12,37): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(13,15): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(13,30): error TS2300: Duplicate identifier 'a'.
+accessor_and_property.ts(15,5): error TS2339: Property 'foo' does not exist on type '1'.
+exit 2

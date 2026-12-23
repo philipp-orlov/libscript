@@ -1,0 +1,38 @@
+let a: string; a.length;
+let b: string; if (Math.random()) b = "x"; b.length;
+let c: string; if (Math.random()) c = "x"; else c = "y"; c.length;
+let d: string; for (const x of [1]) d = "x"; d.length;
+let e: string; while (true) { e = "x"; break; } e.length;
+let f: string; try { f = "x"; } catch { } f.length;
+let g: string; const h = () => g.length;
+let i: string | undefined; i?.length; i.length;
+let j: any;
+j.foo;
+let k: unknown;
+k;
+let l: number;
+l++;
+let m: number;
+m += 1;
+let n: string;
+[n] = ["a"];
+n.length;
+let o: string;
+({ o } = { o: "a" });
+o.length;
+let p: string;
+switch (1 as number) { case 1: p = "a"; break; default: p = "b"; } p.length;
+let q: string;
+Math.random() && (q = "x");
+q.length;
+let r!: string;
+r.length;
+var s: string;
+s.length;
+function t() { let x: number; function y() { x = 1; } y(); return x; }
+const u: string = u;
+class V { x = V.y; static y = 1; }
+let w = () => w;
+let z: string;
+typeof z;
+z = "a";

@@ -1,0 +1,6 @@
+commonjs_name_suggestions.js(3,1): error TS2552: Cannot find name 'exportsw'. Did you mean 'exports'?
+commonjs_name_suggestions.js(4,1): error TS2552: Cannot find name 'expors'. Did you mean 'exports'?
+commonjs_name_suggestions.js(5,1): error TS2552: Cannot find name 'modul'. Did you mean 'module'?
+commonjs_name_suggestions.js(6,1): error TS2552: Cannot find name 'moduleq'. Did you mean 'module'?
+commonjs_name_suggestions.js(7,1): error TS2304: Cannot find name 'requir'.
+exit 2

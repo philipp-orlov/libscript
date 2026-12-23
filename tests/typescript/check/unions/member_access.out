@@ -1,0 +1,14 @@
+member_access.ts(5,3): error TS2339: Property 'meow' does not exist on type 'Cat | Dog'.
+  Property 'meow' does not exist on type 'Dog'.
+member_access.ts(6,3): error TS2339: Property 'barks' does not exist on type 'Cat | Dog'.
+  Property 'barks' does not exist on type 'Cat'.
+member_access.ts(7,7): error TS2322: Type 'string | number' is not assignable to type 'string'.
+  Type 'number' is not assignable to type 'string'.
+member_access.ts(11,3): error TS2345: Argument of type '"a"' is not assignable to parameter of type 'never'.
+member_access.ts(12,3): error TS2345: Argument of type '1' is not assignable to parameter of type 'never'.
+member_access.ts(15,10): error TS2345: Argument of type '1' is not assignable to parameter of type 'never'.
+member_access.ts(17,7): error TS2322: Type 'string | number' is not assignable to type 'string'.
+  Type 'number' is not assignable to type 'string'.
+member_access.ts(19,1): error TS18048: 'maybe' is possibly 'undefined'.
+member_access.ts(20,10): error TS2339: Property 'c' does not exist on type '{ b: string; }'.
+exit 2

@@ -1,0 +1,14 @@
+late_type_texts.ts(1,30): error TS2339: Property 'zz' does not exist on type '() => { a: any; b: number; }'.
+late_type_texts.ts(2,32): error TS2339: Property 'zz' does not exist on type '{ m(): any[]; k: number; }'.
+late_type_texts.ts(3,25): error TS2339: Property 'zz' does not exist on type '() => { q: any; }'.
+late_type_texts.ts(4,19): error TS2339: Property 'zz' does not exist on type '(a?: any[]) => { a: any[]; b: any; }'.
+late_type_texts.ts(4,46): error TS2339: Property 'yy' does not exist on type '(a?: any[]) => { a: any[]; b: any; }'.
+late_type_texts.ts(5,40): error TS2339: Property 'zz' does not exist on type '() => { x: any; }'.
+late_type_texts.ts(5,73): error TS2339: Property 'zz' does not exist on type '() => { y: any; }'.
+late_type_texts.ts(6,40): error TS2339: Property 'zz' does not exist on type '{ readonly p: { z: any; }; t(): { u(): any; }; }'.
+late_type_texts.ts(6,82): error TS2339: Property 'zz' does not exist on type '{ u(): any; }'.
+late_type_texts.ts(7,22): error TS2322: Type '() => { x: number; y: any; }' is not assignable to type 'number'.
+late_type_texts.ts(7,54): error TS2339: Property 'zz' does not exist on type '() => { x: number; y: any; }'.
+late_type_texts.ts(8,22): error TS2339: Property 'zz' does not exist on type '() => 1 | { a: any; }'.
+late_type_texts.ts(8,50): error TS2339: Property 'yy' does not exist on type '() => 1 | { a: any; }'.
+exit 2

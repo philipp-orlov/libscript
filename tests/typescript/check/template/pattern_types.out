@@ -1,0 +1,21 @@
+pattern_types.ts(2,22): error TS2322: Type '"fff"' is not assignable to type '`#${string}`'.
+pattern_types.ts(3,33): error TS2322: Type '"px"' is not assignable to type '`${number}px`'.
+pattern_types.ts(4,22): error TS2322: Type '"v1.x"' is not assignable to type '`v${bigint}.${number}`'.
+pattern_types.ts(5,24): error TS2322: Type '"ismaybe"' is not assignable to type '"isfalse" | "istrue"'.
+pattern_types.ts(6,3): error TS2339: Property 'foo' does not exist on type '"isfalse" | "istrue"'.
+  Property 'foo' does not exist on type '"isfalse"'.
+pattern_types.ts(7,73): error TS2322: Type 'string' is not assignable to type 'number'.
+pattern_types.ts(8,13): error TS2339: Property 'foo' does not exist on type 'number'.
+pattern_types.ts(8,18): error TS7053: Element implicitly has an 'any' type because expression of type '"zz"' can't be used to index type 'Record<`data-${string}`, number>'.
+  Property 'zz' does not exist on type 'Record<`data-${string}`, number>'.
+pattern_types.ts(9,24): error TS2322: Type 'string' is not assignable to type '`#${string}`'.
+pattern_types.ts(10,51): error TS2339: Property 'foo' does not exist on type '"none"'.
+pattern_types.ts(10,63): error TS2339: Property 'foo' does not exist on type '`#${string}`'.
+pattern_types.ts(10,93): error TS2339: Property 'foo' does not exist on type '"none" | `#${string}`'.
+  Property 'foo' does not exist on type '"none"'.
+pattern_types.ts(11,5): error TS2322: Type '"a-3"' is not assignable to type '"a-1" | "a-2" | "b-1" | "b-2"'.
+pattern_types.ts(12,5): error TS2322: Type '"#a"' is not assignable to type '`#${string}!`'.
+pattern_types.ts(13,1): error TS2322: Type '`#${string}`' is not assignable to type '`#${string}!`'.
+pattern_types.ts(14,5): error TS2322: Type 'string' is not assignable to type 'Uppercase<string>'.
+pattern_types.ts(16,5): error TS2322: Type 'string' is not assignable to type 'Capitalize<Lowercase<string>>'.
+exit 2

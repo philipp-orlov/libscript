@@ -1,0 +1,18 @@
+plugin_host_errors.ts(62,7): error TS2322: Type 'string | null' is not assignable to type 'string'.
+  Type 'null' is not assignable to type 'string'.
+plugin_host_errors.ts(72,7): error TS2322: Type 'string | { code: string; map?: string | undefined; }' is not assignable to type 'string'.
+  Type '{ code: string; map?: string | undefined; }' is not assignable to type 'string'.
+plugin_host_errors.ts(87,33): error TS2339: Property 'error' does not exist on type 'PluginContext'.
+plugin_host_errors.ts(93,14): error TS2322: Type '"first"' is not assignable to type '"post" | "pre"'.
+plugin_host_errors.ts(94,3): error TS2322: Type '(code: any, id: any, map: any) => { code: string; } | null' is not assignable to type 'Ordered<(this: PluginContext, code: string, id: string) => string | { code: string; map?: string | undefined; } | null> | undefined'.
+  Type '(code: any, id: any, map: any) => { code: string; } | null' is not assignable to type '(this: PluginContext, code: string, id: string) => string | { code: string; map?: string | undefined; } | null'.
+    Target signature provides too few arguments. Expected 3 or more, but got 2.
+plugin_host_errors.ts(94,15): error TS7006: Parameter 'code' implicitly has an 'any' type.
+plugin_host_errors.ts(94,21): error TS7006: Parameter 'id' implicitly has an 'any' type.
+plugin_host_errors.ts(94,25): error TS7006: Parameter 'map' implicitly has an 'any' type.
+plugin_host_errors.ts(98,3): error TS2322: Type '"test"' is not assignable to type '"build" | "serve" | undefined'.
+plugin_host_errors.ts(100,24): error TS2540: Cannot assign to 'files' because it is a read-only property.
+plugin_host_errors.ts(104,73): error TS2322: Type '0 | HostPlugin' is not assignable to type 'PluginOption'.
+  Type '0' is not assignable to type 'PluginOption'.
+plugin_host_errors.ts(105,31): error TS2741: Property 'root' is missing in type '{ define: {}; }' but required in type 'Config'.
+exit 2

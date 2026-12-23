@@ -1,0 +1,12 @@
+this_and_properties.ts(4,26): error TS2339: Property 'foo' does not exist on type 'string'.
+this_and_properties.ts(4,48): error TS2339: Property 'foo' does not exist on type 'string'.
+this_and_properties.ts(4,71): error TS2531: Object is possibly 'null'.
+this_and_properties.ts(5,40): error TS2339: Property 'foo' does not exist on type 'number'.
+this_and_properties.ts(5,59): error TS2339: Property 'foo' does not exist on type 'number'.
+this_and_properties.ts(6,32): error TS2339: Property 'foo' does not exist on type '1'.
+this_and_properties.ts(6,50): error TS2339: Property 'foo' does not exist on type '"a"'.
+this_and_properties.ts(7,18): error TS2339: Property 'foo' does not exist on type 'string'.
+this_and_properties.ts(8,26): error TS2339: Property 'foo' does not exist on type 'string'.
+this_and_properties.ts(9,35): error TS2339: Property 'foo' does not exist on type 'number'.
+this_and_properties.ts(9,50): error TS2339: Property 'b' does not exist on type 'A'.
+exit 2

@@ -1,0 +1,19 @@
+strict_mode.ts(2,7): error TS1215: Invalid use of 'eval'. Modules are automatically in strict mode.
+strict_mode.ts(3,5): error TS1215: Invalid use of 'arguments'. Modules are automatically in strict mode.
+strict_mode.ts(4,12): error TS1215: Invalid use of 'eval'. Modules are automatically in strict mode.
+strict_mode.ts(5,5): error TS1214: Identifier expected. 'public' is a reserved word in strict mode. Modules are automatically in strict mode.
+strict_mode.ts(6,5): error TS1214: Identifier expected. 'yield' is a reserved word in strict mode. Modules are automatically in strict mode.
+strict_mode.ts(7,5): error TS1214: Identifier expected. 'static' is a reserved word in strict mode. Modules are automatically in strict mode.
+strict_mode.ts(9,8): error TS1102: 'delete' cannot be called on an identifier in strict mode.
+strict_mode.ts(9,8): error TS2703: The operand of a 'delete' operator must be a property reference.
+strict_mode.ts(10,1): error TS1101: 'with' statements are not allowed in strict mode.
+strict_mode.ts(10,1): error TS2410: The 'with' statement is not supported. All symbols in a 'with' block will have type 'any'.
+strict_mode.ts(11,19): error TS1117: An object literal cannot have multiple properties with the same name.
+strict_mode.ts(11,25): error TS1117: An object literal cannot have multiple properties with the same name.
+strict_mode.ts(12,14): error TS2300: Duplicate identifier 'a'.
+strict_mode.ts(12,14): error TS7006: Parameter 'a' implicitly has an 'any' type.
+strict_mode.ts(12,17): error TS2300: Duplicate identifier 'a'.
+strict_mode.ts(12,17): error TS7006: Parameter 'a' implicitly has an 'any' type.
+strict_mode.ts(13,11): error TS1214: Identifier expected. 'implements' is a reserved word in strict mode. Modules are automatically in strict mode.
+strict_mode.ts(14,5): error TS1262: Identifier expected. 'await' is a reserved word at the top-level of a module.
+exit 2

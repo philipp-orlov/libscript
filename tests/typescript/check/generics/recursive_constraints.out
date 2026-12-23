@@ -1,0 +1,15 @@
+recursive_constraints.ts(3,29): error TS2416: Property 'compare' in type 'M' is not assignable to the same property in base type 'Cmp<N>'.
+  Type '(o: string) => number' is not assignable to type '(o: N) => number'.
+    Types of parameters 'o' and 'o' are incompatible.
+      Type 'N' is not assignable to type 'string'.
+recursive_constraints.ts(4,24): error TS2741: Property 'compare' is missing in type 'Date' but required in type 'Cmp<Date>'.
+recursive_constraints.ts(6,19): error TS2339: Property 'foo' does not exist on type 'N'.
+recursive_constraints.ts(7,8): error TS2322: Type 'number' is not assignable to type 'Cmp<number>'.
+recursive_constraints.ts(7,11): error TS2322: Type 'number' is not assignable to type 'Cmp<number>'.
+recursive_constraints.ts(8,103): error TS2322: Type 'this' is not assignable to type 'S'.
+  'this' is assignable to the constraint of type 'S', but 'S' could be instantiated with a different subtype of constraint 'Base<S>'.
+recursive_constraints.ts(10,22): error TS2339: Property 'foo' does not exist on type 'number'.
+recursive_constraints.ts(11,27): error TS2416: Property 'clone' in type 'E' is not assignable to the same property in base type 'Base<D>'.
+  Type '() => E' is not assignable to type '() => D'.
+    Property 'z' is missing in type 'E' but required in type 'D'.
+exit 2

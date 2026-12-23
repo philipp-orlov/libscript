@@ -1,0 +1,28 @@
+closures_and_assignments.js(4,1): error TS2322: Type 'string' is not assignable to type 'number'.
+closures_and_assignments.js(4,12): error TS18048: 'o.b' is possibly 'undefined'.
+closures_and_assignments.js(4,26): error TS2339: Property 'c' does not exist on type '{ a: number; b?: string | undefined; }'.
+closures_and_assignments.js(5,28): error TS2339: Property 'foo' does not exist on type 'number'.
+closures_and_assignments.js(5,35): error TS2339: Property 'y' does not exist on type '{ x: number; }'.
+closures_and_assignments.js(6,17): error TS2339: Property 'foo' does not exist on type 'number'.
+closures_and_assignments.js(6,47): error TS2339: Property 'foo' does not exist on type 'string'.
+closures_and_assignments.js(7,35): error TS2339: Property 'foo' does not exist on type 'number'.
+closures_and_assignments.js(8,12): error TS7006: Parameter 'a' implicitly has an 'any' type.
+closures_and_assignments.js(8,15): error TS7006: Parameter 'b' implicitly has an 'any' type.
+closures_and_assignments.js(8,50): error TS2554: Expected 0-2 arguments, but got 3.
+closures_and_assignments.js(9,45): error TS2554: Expected 0 arguments, but got 2.
+closures_and_assignments.js(9,51): error TS2339: Property 'foo' does not exist on type 'number'.
+closures_and_assignments.js(10,44): error TS18048: 'x' is possibly 'undefined'.
+closures_and_assignments.js(10,63): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+closures_and_assignments.js(11,53): error TS2339: Property 'foo' does not exist on type 'number[]'.
+closures_and_assignments.js(11,65): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+closures_and_assignments.js(12,41): error TS2322: Type 'number' is not assignable to type 'string'.
+closures_and_assignments.js(13,20): error TS1005: '}' expected.
+closures_and_assignments.js(13,51): error TS7006: Parameter 'x' implicitly has an 'any' type.
+closures_and_assignments.js(14,53): error TS2322: Type 'string' is not assignable to type 'number'.
+closures_and_assignments.js(15,39): error TS7008: Member 'w' implicitly has an 'any' type.
+closures_and_assignments.js(15,69): error TS2339: Property 'foo' does not exist on type 'number'.
+closures_and_assignments.js(15,87): error TS2339: Property 'z' does not exist on type 'A'.
+closures_and_assignments.js(16,1): error TS2532: Object is possibly 'undefined'.
+closures_and_assignments.js(16,11): error TS2339: Property 'foo' does not exist on type 'number'.
+closures_and_assignments.js(17,1): error TS2322: Type 'string' is not assignable to type 'number'.
+exit 2

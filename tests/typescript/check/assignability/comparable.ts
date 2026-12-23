@@ -1,0 +1,43 @@
+declare const a: "x" | "y";
+declare const b: 1 | 2;
+declare const o: { p: string };
+declare const n: null;
+declare const u: string | undefined;
+declare const f: () => void;
+declare const t: { k: "a" } | { k: "b" };
+a === "z";
+a == "x";
+b !== 3;
+a === b;
+o === { p: "a" };
+o === n;
+o == undefined;
+u === null;
+u === 1;
+f === f;
+f === (() => { });
+[] === [];
+o === [];
+t.k === "c";
+NaN === b;
+b == NaN;
+NaN !== NaN;
+switch (a) { case "x": break; case "z": break; case 1: break; }
+switch (b) { case 1: case 3: } a as "z";
+a as string as "z";
+b as unknown as "x";
+o as { p: 1 };
+o as { p: string; q: 1 };
+o as { q: 1 };
+[1] as string[];
+<"x">"y";
+({}) as Date;
+null as string;
+u as string;
+f as () => string;
+f as (x: 1) => 1;
+class A { private x = 1; }
+class B { private x = 1; }
+new A() as B;
+new A() === new B();
+a < b; a < 1; o < o; 1n < 1; "a" < 1; u < "x"; f(); f() == undefined;

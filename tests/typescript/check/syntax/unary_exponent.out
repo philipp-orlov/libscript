@@ -1,0 +1,6 @@
+unary_exponent.ts(2,1): error TS17006: An unary expression with the '-' operator is not allowed in the left-hand side of an exponentiation expression. Consider enclosing the expression in parentheses.
+unary_exponent.ts(4,1): error TS17006: An unary expression with the 'typeof' operator is not allowed in the left-hand side of an exponentiation expression. Consider enclosing the expression in parentheses.
+unary_exponent.ts(5,1): error TS17007: A type assertion expression is not allowed in the left-hand side of an exponentiation expression. Consider enclosing the expression in parentheses.
+unary_exponent.ts(8,5): error TS1005: ';' expected.
+unary_exponent.ts(8,7): error TS1109: Expression expected.
+exit 2

@@ -1,0 +1,12 @@
+readonly.ts(3,3): error TS2540: Cannot assign to 'a' because it is a read-only property.
+readonly.ts(4,3): error TS2540: Cannot assign to 'a' because it is a read-only property.
+readonly.ts(5,5): error TS2540: Cannot assign to 'c' because it is a read-only property.
+readonly.ts(9,1): error TS2542: Index signature in type 'readonly number[]' only permits reading.
+readonly.ts(10,6): error TS2339: Property 'push' does not exist on type 'readonly number[]'.
+readonly.ts(11,6): error TS2540: Cannot assign to 'length' because it is a read-only property.
+readonly.ts(12,8): error TS2704: The operand of a 'delete' operator cannot be a read-only property.
+readonly.ts(15,7): error TS4104: The type 'readonly number[]' is 'readonly' and cannot be assigned to the mutable type 'number[]'.
+readonly.ts(17,3): error TS2540: Cannot assign to '0' because it is a read-only property.
+readonly.ts(18,7): error TS4104: The type 'readonly [number, string]' is 'readonly' and cannot be assigned to the mutable type '[number, string]'.
+readonly.ts(20,8): error TS2540: Cannot assign to 'z' because it is a read-only property.
+exit 2

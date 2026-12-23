@@ -1,0 +1,34 @@
+classes_private.ts(9,5): error TS2322: Type 'B' is not assignable to type 'A'.
+  Types have separate declarations of a private property 'x'.
+classes_private.ts(10,1): error TS2322: Type 'C' is not assignable to type 'A'.
+  Property 'x' is private in type 'A' but not in type 'C'.
+classes_private.ts(10,14): error TS2322: Type 'D' is not assignable to type 'A'.
+  Property 'x' is private in type 'A' but not in type 'D'.
+classes_private.ts(10,40): error TS2322: Type '{ x: number; y: number; }' is not assignable to type 'A'.
+  Property 'x' is private in type 'A' but not in type '{ x: number; y: number; }'.
+classes_private.ts(10,60): error TS2741: Property 'x' is missing in type '{ y: number; }' but required in type 'A'.
+classes_private.ts(11,5): error TS2322: Type 'A' is not assignable to type 'C'.
+  Property 'x' is private in type 'A' but not in type 'C'.
+classes_private.ts(11,21): error TS2322: Type 'D' is not assignable to type 'C'.
+  Property 'x' is protected in type 'D' but public in type 'C'.
+classes_private.ts(11,34): error TS2322: Type 'E' is not assignable to type 'C'.
+  Property 'x' is private in type 'E' but not in type 'C'.
+classes_private.ts(12,5): error TS2322: Type 'G' is not assignable to type 'F'.
+  Property '#p' in type 'G' refers to a different member that cannot be accessed from within type 'F'.
+classes_private.ts(12,21): error TS2741: Property '#p' is missing in type 'H' but required in type 'F'.
+classes_private.ts(12,34): error TS2741: Property '#p' is missing in type '{ y: number; }' but required in type 'F'.
+classes_private.ts(14,5): error TS2322: Type 'typeof B' is not assignable to type 'typeof A'.
+  Type 'B' is not assignable to type 'A'.
+    Types have separate declarations of a private property 'x'.
+classes_private.ts(15,11): error TS2322: Type 'typeof C' is not assignable to type 'typeof A'.
+  Type 'C' is not assignable to type 'A'.
+    Property 'x' is private in type 'A' but not in type 'C'.
+classes_private.ts(17,5): error TS2322: Type 'typeof P' is not assignable to type 'new () => object'.
+  Cannot assign a 'private' constructor type to a 'public' constructor type.
+classes_private.ts(17,30): error TS2322: Type 'typeof Q' is not assignable to type 'new () => object'.
+  Cannot assign a 'protected' constructor type to a 'public' constructor type.
+classes_private.ts(17,37): error TS2322: Type 'typeof R' is not assignable to type 'new () => object'.
+  Cannot assign an abstract constructor type to a non-abstract constructor type.
+classes_private.ts(18,40): error TS2322: Type 'typeof P' is not assignable to type 'abstract new () => object'.
+  Cannot assign a 'private' constructor type to a 'public' constructor type.
+exit 2

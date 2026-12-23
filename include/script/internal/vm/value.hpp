@@ -159,6 +159,8 @@ public:
         v_ = JSValue::undefined();
         return v;
     }
+    /// Into a handle that holds nothing counted: takes the count `v` carries.
+    void put(JSValue v) noexcept { v_ = v; }
     void swap(Handle& o) noexcept
     {
         const JSValue t = v_;

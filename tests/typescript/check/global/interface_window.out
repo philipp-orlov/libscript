@@ -1,0 +1,12 @@
+main.ts(1,14): error TS2339: Property 'foo' does not exist on type 'never'.
+main.ts(2,7): error TS2339: Property 'foo' does not exist on type 'string'.
+main.ts(3,1): error TS2532: Object is possibly 'undefined'.
+main.ts(3,12): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(4,13): error TS2339: Property 'foo' does not exist on type 'string'.
+main.ts(5,15): error TS2339: Property 'foo' does not exist on type 'number[]'.
+main.ts(6,16): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(7,7): error TS2740: Type '{}' is missing the following properties from type 'Window': clientInformation, closed, cookieStore, customElements, and 214 more.
+main.ts(8,5): error TS2339: Property 'lats' does not exist on type 'number[]'.
+main.ts(9,30): error TS2339: Property 'last' does not exist on type 'readonly string[]'.
+main.ts(10,18): error TS2339: Property 'foo' does not exist on type 'string'.
+exit 2

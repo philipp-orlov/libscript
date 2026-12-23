@@ -1,0 +1,5 @@
+a.js(4,9): error TS7008: Member 'y' implicitly has an 'any[]' type.
+a.js(5,9): error TS7008: Member 'z' implicitly has an 'any' type.
+a.js(7,25): error TS7008: Member 'w' implicitly has an 'any' type.
+a.js(9,1): error TS2532: Object is possibly 'undefined'.
+exit 2

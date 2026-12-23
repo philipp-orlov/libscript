@@ -1,0 +1,4 @@
+main.ts(1,5): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(1,14): error TS2339: Property 'foo' does not exist on type '2'.
+main.ts(1,19): error TS2304: Cannot find name 'THREE'.
+exit 2

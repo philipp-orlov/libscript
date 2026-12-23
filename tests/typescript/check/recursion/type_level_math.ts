@@ -1,0 +1,13 @@
+type Tup<N extends number, A extends 0[] = []> = A["length"] extends N ? A : Tup<N, [...A, 0]>;
+type Add<A extends number, B extends number> = [...Tup<A>, ...Tup<B>]["length"]; declare const a: Add<3, 4>; a.foo;
+type Sub<A extends number, B extends number> = Tup<A> extends [...Tup<B>, ...infer R] ? R["length"] : never;
+declare const b: Sub<7, 2>;
+b.foo;
+type Range1<N extends number, A extends number[] = []> = A["length"] extends N ? A[number] : Range1<N, [...A, A["length"]]>;
+declare const c: Range1<4>;
+c.foo;
+type Big = Tup<500>["length"]; declare const d: Big; d.foo;
+type Neg = Tup<-1>; type Many = Tup<5000>;
+type Rev<T extends unknown[]> = T extends [infer H, ...infer R] ? [...Rev<R>, H] : [];
+declare const e: Rev<[1, 2, 3]>;
+e.foo;

@@ -1,0 +1,15 @@
+module_commonjs_checks.ts(3,1): error TS1378: Top-level 'await' expressions are only allowed when the 'module' option is set to 'es2022', 'esnext', 'system', 'node16', 'node18', 'node20', 'nodenext', or 'preserve', and the 'target' option is set to 'es2017' or higher.
+module_commonjs_checks.ts(4,1): error TS1343: The 'import.meta' meta-property is only allowed when the '--module' option is 'es2020', 'es2022', 'esnext', 'system', 'node16', 'node18', 'node20', or 'nodenext'.
+module_commonjs_checks.ts(5,20): error TS2307: Cannot find module 'x' or its corresponding type declarations.
+module_commonjs_checks.ts(6,1): error TS2309: An export assignment cannot be used in a module with other exported elements.
+module_commonjs_checks.ts(7,18): error TS2307: Cannot find module './y' or its corresponding type declarations.
+module_commonjs_checks.ts(9,5): error TS1432: Top-level 'for await' loops are only allowed when the 'module' option is set to 'es2022', 'esnext', 'system', 'node16', 'node18', 'node20', 'nodenext', or 'preserve', and the 'target' option is set to 'es2017' or higher.
+module_commonjs_checks.ts(9,31): error TS2448: Block-scoped variable 'exports' used before its declaration.
+module_commonjs_checks.ts(9,31): error TS2454: Variable 'exports' is used before being assigned.
+module_commonjs_checks.ts(9,39): error TS2339: Property 'b' does not exist on type '2'.
+module_commonjs_checks.ts(10,1): error TS2591: Cannot find name 'module'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.
+module_commonjs_checks.ts(11,1): error TS2349: This expression is not callable.
+  Type 'Number' has no call signatures.
+module_commonjs_checks.ts(11,1): error TS2448: Block-scoped variable 'require' used before its declaration.
+module_commonjs_checks.ts(11,1): error TS2454: Variable 'require' is used before being assigned.
+exit 2

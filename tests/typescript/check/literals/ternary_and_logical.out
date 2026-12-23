@@ -1,0 +1,9 @@
+ternary_and_logical.ts(3,1): error TS2322: Type 'boolean' is not assignable to type 'string | number'.
+ternary_and_logical.ts(5,3): error TS2339: Property 'foo' does not exist on type '"x" | "y"'.
+  Property 'foo' does not exist on type '"x"'.
+ternary_and_logical.ts(8,1): error TS2322: Type '1' is not assignable to type 'string | false'.
+ternary_and_logical.ts(11,1): error TS2322: Type 'number' is not assignable to type 'string'.
+ternary_and_logical.ts(13,1): error TS2322: Type 'boolean' is not assignable to type 'string | number'.
+ternary_and_logical.ts(15,1): error TS2322: Type 'string' is not assignable to type 'number'.
+ternary_and_logical.ts(17,8): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+exit 2

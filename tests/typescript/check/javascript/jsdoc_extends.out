@@ -1,0 +1,21 @@
+jsdoc_extends.js(3,46): error TS7006: Parameter 'v' implicitly has an 'any' type.
+jsdoc_extends.js(8,15): error TS2304: Cannot find name 'Other'.
+jsdoc_extends.js(8,15): error TS8023: JSDoc '@extends Other' does not match the 'extends Base' clause.
+jsdoc_extends.js(9,17): error TS8026: Expected Base<T> type arguments; provide these with an '@extends' tag.
+jsdoc_extends.js(10,16): error TS2314: Generic type 'Base<T>' requires 1 type argument(s).
+jsdoc_extends.js(11,17): error TS8026: Expected Base<T> type arguments; provide these with an '@extends' tag.
+jsdoc_extends.js(12,15): error TS2314: Generic type 'Base<T>' requires 1 type argument(s).
+jsdoc_extends.js(13,17): error TS8026: Expected Base<T> type arguments; provide these with an '@extends' tag.
+jsdoc_extends.js(14,17): error TS8026: Expected Base<T> type arguments; provide these with an '@extends' tag.
+jsdoc_extends.js(16,39): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_extends.js(20,7): error TS2720: Class 'I' incorrectly implements class 'Base<number>'. Did you mean to extend 'Base<number>' and inherit its members as a subclass?
+  Property 'v' is missing in type 'I' but required in type 'Base<number>'.
+jsdoc_extends.js(22,7): error TS2420: Class 'J' incorrectly implements interface 'Iface'.
+  Property 'a' is missing in type 'J' but required in type 'Iface'.
+jsdoc_extends.js(25,7): error TS2420: Class 'K' incorrectly implements interface 'Iface'.
+  Property 'a' is missing in type 'K' but required in type 'Iface'.
+jsdoc_extends.js(26,55): error TS8026: Expected Base<T> type arguments; provide these with an '@extends' tag.
+jsdoc_extends.js(28,13): error TS8023: JSDoc '@extends ' does not match the 'extends Base' clause.
+jsdoc_extends.js(28,13): error TS1003: Identifier expected.
+jsdoc_extends.js(28,33): error TS8026: Expected Base<T> type arguments; provide these with an '@extends' tag.
+exit 2

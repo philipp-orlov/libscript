@@ -1,0 +1,5 @@
+jsdoc_see.js(5,15): error TS1003: Identifier expected.
+jsdoc_see.js(7,19): error TS1005: '}' expected.
+jsdoc_see.js(14,14): error TS1003: Identifier expected.
+jsdoc_see.js(24,6): error TS1003: Identifier expected.
+exit 2

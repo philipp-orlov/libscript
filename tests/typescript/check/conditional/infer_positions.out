@@ -1,0 +1,16 @@
+infer_positions.ts(2,49): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+infer_positions.ts(4,79): error TS2339: Property 'foo' does not exist on type '{ p: 1; } & { q: 2; }'.
+infer_positions.ts(6,56): error TS2339: Property 'foo' does not exist on type '[[x: string, y?: number | undefined], Date]'.
+infer_positions.ts(8,37): error TS2339: Property 'foo' does not exist on type '[[message?: string | undefined, options?: ErrorOptions | undefined], Error]'.
+infer_positions.ts(10,35): error TS2339: Property 'foo' does not exist on type '[1, [2, 3]]'.
+infer_positions.ts(10,67): error TS2339: Property 'foo' does not exist on type '0'.
+infer_positions.ts(10,105): error TS2339: Property 'foo' does not exist on type '0'.
+infer_positions.ts(11,94): error TS2339: Property 'foo' does not exist on type '[[1, 2], 3]'.
+infer_positions.ts(14,3): error TS2339: Property 'foo' does not exist on type '"x"'.
+infer_positions.ts(16,3): error TS2339: Property 'foo' does not exist on type '0'.
+infer_positions.ts(19,3): error TS2339: Property 'foo' does not exist on type '12'.
+infer_positions.ts(21,3): error TS2339: Property 'foo' does not exist on type '0'.
+infer_positions.ts(22,105): error TS2339: Property 'foo' does not exist on type '["a" | "b", 1 | 2]'.
+infer_positions.ts(23,104): error TS2339: Property 'foo' does not exist on type '[string, number]'.
+exit 2

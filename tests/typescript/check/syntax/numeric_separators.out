@@ -1,0 +1,15 @@
+numeric_separators.ts(2,13): error TS6189: Multiple consecutive numeric separators are not permitted.
+numeric_separators.ts(3,12): error TS6188: Numeric separators are not allowed here.
+numeric_separators.ts(4,12): error TS6188: Numeric separators are not allowed here.
+numeric_separators.ts(5,13): error TS6188: Numeric separators are not allowed here.
+numeric_separators.ts(6,13): error TS6188: Numeric separators are not allowed here.
+numeric_separators.ts(7,14): error TS6188: Numeric separators are not allowed here.
+numeric_separators.ts(8,13): error TS6188: Numeric separators are not allowed here.
+numeric_separators.ts(9,14): error TS1005: ',' expected.
+numeric_separators.ts(10,13): error TS1178: Octal digit expected.
+numeric_separators.ts(11,11): error TS1489: Decimals with leading zeros are not allowed.
+numeric_separators.ts(12,11): error TS1121: Octal literals are not allowed. Use the syntax '0o10'.
+numeric_separators.ts(13,13): error TS1351: An identifier or keyword cannot immediately follow a numeric literal.
+numeric_separators.ts(14,11): error TS1353: A bigint literal must be an integer.
+numeric_separators.ts(15,11): error TS1352: A bigint literal cannot use exponential notation.
+exit 2

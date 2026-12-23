@@ -1,0 +1,15 @@
+declare function one<T extends string>(...x: T[]): T;
+one("a", "b").foo;
+one("a", 1);
+declare function two<T extends string>(a: T, b: NoInfer<T>): T;
+two("a", "b");
+declare function three<T>(a: T, b: T): T;
+three("a", "b").foo;
+three("a", 1);
+three([1], ["a"]);
+three({ a: 1 }, { b: 2 }).foo;
+three<string | number>("a", 1).foo;
+three(null, 1).foo;
+three(undefined as undefined | 1, "a");
+declare function four<T extends number | boolean>(x: T): { v: T };
+four(1).v.foo; four(true).v.foo; let w = four(1); w = four(2);

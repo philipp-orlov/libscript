@@ -431,7 +431,7 @@ protection and must not outlive its context.
 ctx.setPrintHandler([](std::string_view text, bool isError) { ... });  // Console.*, console.*
 ctx.setReadLineHandler([](std::string& line) { ... });                // Console.ReadLine
 ctx.setInterruptHandler([deadline] { return past(deadline); });       // timeouts
-ctx.setUnhandledRejectionHandler([](const script::Value& reason) { ... });
+ctx.setUnhandledRejectionHandler([](const script::Value& reason) { ... });  // or (reason, promise)
 ```
 
 The print handler receives exactly what the program wrote: C# `Console.Write`

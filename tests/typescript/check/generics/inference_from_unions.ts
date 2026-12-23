@@ -1,0 +1,17 @@
+declare function nonNull<T>(x: T | null | undefined): T;
+declare const a: string | null;
+nonNull(a).foo;
+nonNull(null).foo;
+declare function unwrap<T>(x: T | T[]): T;
+unwrap([1, 2]).foo;
+unwrap("s").foo;
+unwrap([[1]]).foo;
+declare function either<L, R>(x: { l: L } | { r: R }): [L, R];
+either({ l: 1 })[1].foo;
+declare function lit<T extends string>(x: T | `${T}!`): T;
+lit("a!").foo;
+declare function pro<T>(x: T | Promise<T>): T;
+pro(Promise.resolve(1)).foo;
+declare function k<T>(x: keyof T, y: T): T;
+k("a", { a: 1, b: 2 }).foo;
+k("z", { a: 1 });

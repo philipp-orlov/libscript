@@ -1,0 +1,12 @@
+spread_of_intersection.ts(4,8): error TS2339: Property 'foo' does not exist on type '[...T & U]'.
+spread_of_intersection.ts(5,11): error TS2339: Property 'foo' does not exist on type '[...T & string[]]'.
+spread_of_intersection.ts(6,10): error TS2339: Property 'foo' does not exist on type '[1, ...T & { x: 1; }]'.
+spread_of_intersection.ts(7,9): error TS2339: Property 'foo' does not exist on type '[...T] | [...U]'.
+  Property 'foo' does not exist on type '[...T]'.
+spread_of_intersection.ts(8,17): error TS2339: Property 'foo' does not exist on type 'string[]'.
+spread_of_intersection.ts(9,9): error TS2339: Property 'foo' does not exist on type '(1 | 2)[]'.
+spread_of_intersection.ts(13,5): error TS2322: Type 'number' is not assignable to type '("a" | "b")[]'.
+spread_of_intersection.ts(14,5): error TS2322: Type 'number' is not assignable to type 'never[]'.
+spread_of_intersection.ts(15,5): error TS2322: Type 'number' is not assignable to type 'any[]'.
+spread_of_intersection.ts(16,5): error TS2322: Type '1' is not assignable to type 'never'.
+exit 2

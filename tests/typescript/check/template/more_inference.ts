@@ -1,0 +1,18 @@
+type Split<S extends string, D extends string> = S extends `${infer A}${D}${infer B}` ? [A, ...Split<B, D>] : [S];
+declare const a: Split<"a.b.c", ".">; a.foo;
+type Trim<S extends string> = S extends ` ${infer R}` | `${infer R} ` ? Trim<R> : S;
+declare const b: Trim<"  x y  ">; b.foo;
+type Get<T, P extends string> = P extends `${infer K}.${infer R}` ? (K extends keyof T ? Get<T[K], R> : undefined) : P extends keyof T ? T[P] : undefined;
+declare function get<T, P extends string>(o: T, p: P): Get<T, P>;
+get({ a: { b: { c: 1 } } }, "a.b.c").foo; get({ a: { b: 1 } }, "a.x").foo;
+type Chars<S extends string> = S extends `${infer C}${infer R}` ? C | Chars<R> : never;
+declare const c: Chars<"abca">;
+c.foo;
+type Join<T extends string[], D extends string> = T extends [infer H extends string, ...infer R extends string[]] ? (R extends [] ? H : `${H}${D}${Join<R, D>}`) : "";
+declare const d: Join<["a", "b", "c"], "-">; d.foo; type Bad = Join<[1], "-">;
+type Num<S> = S extends `${infer N extends number}` ? N : never;
+declare const e: Num<"1.5" | "x" | "01" | "1e3">;
+e.foo;
+type B2 = "true" extends `${infer B extends boolean}` ? B : 0;
+declare const f: B2;
+f.foo;

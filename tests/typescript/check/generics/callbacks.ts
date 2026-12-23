@@ -1,0 +1,18 @@
+declare function map<T, U>(xs: T[], f: (x: T, i: number) => U): U[];
+declare function compose<A, B, C>(f: (a: A) => B, g: (b: B) => C): (a: A) => C;
+map([1, 2], x => x.toFixed()).map(s => s.foo);
+map([1, 2], (x: string) => x);
+map([1, 2], (x, i, z) => x);
+const h = compose((x: number) => x + "", y => y.length);
+const s: string = h(1);
+compose((x: number) => x + "", (y: number) => y);
+const k = compose(x => x, y => y);
+declare function pipe<A, B>(a: A, ab: (a: A) => B): B;
+declare function pipe<A, B, C>(a: A, ab: (a: A) => B, bc: (b: B) => C): C;
+const r = pipe(1, x => [x], xs => xs.length);
+r.length;
+pipe("a", x => x.length, n => n.length);
+declare function reduce<T, U>(xs: T[], f: (acc: U, x: T) => U, init: U): U;
+reduce([1, 2], (acc, x) => acc + x, "").toFixed();
+reduce([1, 2], (acc, x) => [...acc, x], []);
+reduce([1, 2], (acc, x) => [...acc, x], [] as number[]).length;

@@ -1,0 +1,16 @@
+methods_and_this.ts(3,23): error TS2339: Property 'foo' does not exist on type 'number'.
+methods_and_this.ts(4,12): error TS7041: The containing arrow function captures the global value of 'this'.
+methods_and_this.ts(4,17): error TS7017: Element implicitly has an 'any' type because type 'typeof globalThis' has no index signature.
+methods_and_this.ts(6,22): error TS2322: Type 'string' is not assignable to type 'number'.
+methods_and_this.ts(7,25): error TS2339: Property 'w' does not exist on type '{ v: number; m(): any; n: () => any; readonly g: number; s: string; f: () => void; nested: { k(): void; }; }'.
+methods_and_this.ts(8,24): error TS2339: Property 'v' does not exist on type '{ k(): void; }'.
+methods_and_this.ts(10,3): error TS2540: Cannot assign to 'g' because it is a read-only property.
+methods_and_this.ts(11,1): error TS2322: Type 'number' is not assignable to type 'string'.
+methods_and_this.ts(12,7): error TS2322: Type 'string' is not assignable to type 'number'.
+methods_and_this.ts(13,5): error TS2554: Expected 0 arguments, but got 1.
+methods_and_this.ts(14,98): error TS2339: Property 'foo' does not exist on type '1'.
+methods_and_this.ts(16,57): error TS2339: Property 'foo' does not exist on type 'number'.
+methods_and_this.ts(16,78): error TS2339: Property 'q' does not exist on type '{ p: number; } & { up(): void; }'.
+methods_and_this.ts(17,13): error TS2339: Property 'foo' does not exist on type 'number'.
+methods_and_this.ts(17,20): error TS2339: Property 'r' does not exist on type '{ p: number; } & { up(): void; }'.
+exit 2

@@ -1,0 +1,12 @@
+optional_chaining.ts(2,1): error TS18048: 'a.b' is possibly 'undefined'.
+optional_chaining.ts(4,1): error TS2779: The left-hand side of an assignment expression may not be an optional property access.
+optional_chaining.ts(5,1): error TS2356: An arithmetic operand must be of type 'any', 'number', 'bigint' or an enum type.
+optional_chaining.ts(5,1): error TS18048: 'a.b' is possibly 'undefined'.
+optional_chaining.ts(7,1): error TS2349: This expression is not callable.
+  No constituent of type '{ c?: (() => number) | undefined; t?: any; } | undefined' is callable.
+optional_chaining.ts(7,5): error TS1358: Tagged template expressions are not permitted in an optional chain.
+optional_chaining.ts(9,2): error TS2779: The left-hand side of an assignment expression may not be an optional property access.
+optional_chaining.ts(10,7): error TS2779: The left-hand side of an assignment expression may not be an optional property access.
+optional_chaining.ts(11,6): error TS2405: The left-hand side of a 'for...in' statement must be of type 'string' or 'any'.
+optional_chaining.ts(12,6): error TS2781: The left-hand side of a 'for...of' statement may not be an optional property access.
+exit 2

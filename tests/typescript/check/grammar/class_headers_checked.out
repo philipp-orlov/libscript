@@ -1,0 +1,8 @@
+class_headers_checked.ts(3,20): error TS1174: Classes can only extend a single class.
+class_headers_checked.ts(4,19): error TS1172: 'extends' clause already seen.
+class_headers_checked.ts(5,22): error TS1173: 'extends' clause must precede 'implements' clause.
+class_headers_checked.ts(6,22): error TS1175: 'implements' clause already seen.
+class_headers_checked.ts(7,13): error TS1176: Interface declaration cannot have 'implements' clause.
+class_headers_checked.ts(8,23): error TS1172: 'extends' clause already seen.
+class_headers_checked.ts(9,1): error TS1211: A class declaration without the 'default' modifier must have a name.
+exit 2

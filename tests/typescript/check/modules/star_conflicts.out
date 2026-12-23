@@ -1,0 +1,10 @@
+both.ts(1,22): error TS2308: Module "./a" has already exported a member named 'T'. Consider explicitly re-exporting to resolve the ambiguity.
+both.ts(1,22): error TS2308: Module "./a" has already exported a member named 'x'. Consider explicitly re-exporting to resolve the ambiguity.
+main.ts(3,8): error TS1192: Module '"/test/both"' has no default export.
+main.ts(4,3): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(5,6): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(6,4): error TS2339: Property 'foo' does not exist on type 'true'.
+main.ts(9,5): error TS2339: Property 'default' does not exist on type 'typeof import("/test/both")'.
+main.ts(10,10): error TS2339: Property 'foo' does not exist on type '1'.
+own.ts(1,22): error TS2308: Module "./a" has already exported a member named 'T'. Consider explicitly re-exporting to resolve the ambiguity.
+exit 2

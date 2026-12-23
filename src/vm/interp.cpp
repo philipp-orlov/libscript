@@ -267,6 +267,10 @@ std::pair<std::string, std::string> callText(const CodeBlock* code, std::size_t 
 /// callee; else "<value> is not a function".
 JSValue notCallableAt(VM& vm, JSValue callee, const CodeBlock* code, std::size_t at)
 {
+    // (A call of `for await` is none the source writes: a CheckObject follows it, or the Await between.)
+    const auto checks = [&](std::size_t i) { return i < code->code.size() && code->code[i].opcode() == Op::CheckObject; };
+    if (checks(at + 1) || checks(at + 2))
+        return notCallable(vm, callee);
     const auto [name, call] = callText(code, at);
     if (name.empty())
         return notCallable(vm, callee);
@@ -939,6 +943,15 @@ bool learnAbsent(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, Key key,
     return true;
 }
 
+/// The code of an accessor's function `f` (`PolyEntry::next`), 0 for a function of the host or none.
+std::uint32_t accessorCode(JSValue f) noexcept
+{
+    if (!isFunction(f))
+        return 0;
+    const auto* fn = static_cast<const JSFunction*>(asObject(f));
+    return (fn->flags & JSFunction::kNative) || !fn->code ? 0 : std::uint32_t(fn->code->uid);
+}
+
 /// Remember where a read of `key` on `o` finds it in the site's `PolyCache`: a data property or an accessor, own or inherited.
 bool learnPoly(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, Key key)
 {
@@ -979,6 +992,8 @@ bool learnPoly(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, Key key)
     if (inherited) {
         entry.validity = vm.validityOf(o->proto(vm));
         vm.retainValidity(entry.validity);
+    } else if (accessor) {
+        entry.next = accessorCode(reinterpret_cast<const GetterSetter*>(o->slotAt(entry.index)->asCell())->getter);
     }
     entry.aux = std::uint8_t(o->h.aux + 1u);
     placePoly(vm, code, ic, entry);
@@ -998,9 +1013,10 @@ bool getterIs(const CodeBlock* code, std::uint16_t cacheId, JSValue v, JSValue w
     if (pc.n != 1)
         return false;
     const PolyEntry& e = pc.e[0];
-    if (e.kind != PolyEntry::ProtoAccessor || !e.validity || !e.validity->valid || !e.holder || e.shape != asObject(v)->h.shape)
+    const bool own = e.kind == PolyEntry::OwnAccessor;
+    if ((!own && (e.kind != PolyEntry::ProtoAccessor || !e.validity || !e.validity->valid || !e.holder)) || e.shape != asObject(v)->h.shape)
         return false;
-    const JSValue slot = e.holder->slotAt(e.index)[0];
+    const JSValue slot = (own ? asObject(v) : e.holder)->slotAt(e.index)[0];
     const auto* gs = reinterpret_cast<const GetterSetter*>(slot.asCell());
     return (set ? gs->setter : gs->getter).bits == want.bits;
 }
@@ -1374,6 +1390,8 @@ bool learnSetter(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, Key key)
     if (holder) {
         entry.validity = vm.validityOf(o->proto(vm));
         vm.retainValidity(entry.validity);
+    } else {
+        entry.next = accessorCode(gs->setter);
     }
     entry.aux = std::uint8_t(o->h.aux + 1u);
     placePoly(vm, code, ic, entry);
@@ -1560,6 +1578,32 @@ bool spreadHoles(const JSArray* list, std::uint32_t n) noexcept
         if (list->holeAt(i))
             return true;
     return false;
+}
+
+/// `[...src]` into the literal `to`: true when `src` is an array that nobody could see being iterated, copied at once.
+bool spreadArray(VM& vm, JSArray* to, JSValue src)
+{
+    if (!arrayIterationIntact(vm, src))
+        return false;
+    auto* list = static_cast<JSArray*>(asObject(src));
+    const std::uint32_t n = list->length;
+    if (spreadHoles(list, n))
+        return false;
+    // (Not `appendRange`: the literal stays an array of values, as compiled code pushes the elements that follow.)
+    const std::uint32_t at = to->length;
+    to->reserve(vm, at + n);
+    if (list->nums()) {
+        for (std::uint32_t i = 0; i < n; ++i)
+            to->store[at + i] = list->get(i);
+    } else if (n) {
+        std::memcpy(to->store + at, list->store, 8u * std::size_t(n));
+        for (std::uint32_t i = list->firstCell(); i < n; ++i)
+            retain(to->store[at + i]);
+    }
+    to->length = at + n;
+    if (to->packed == at)
+        to->packed = at + list->firstCell();
+    return true;
 }
 
 /// The elements of `list` (holes as undefined) over the registers from `window` on, where the list itself is the first of them.
@@ -2853,6 +2897,17 @@ L_JNotCallee:
     if (R[ins->a].bits != toJSValue(fn).bits)
         pc += ins->jump();
     NEXT();
+L_JNotArrayIter:
+    if (!arrayIterationProtosIntact(vm))
+        pc += ins->jump();
+    NEXT();
+L_JNotScriptFn:
+    if (const JSValue f = R[ins->a]; !isFunction(f) || (static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative) ||
+                                     otherRealm(vm, static_cast<JSFunction*>(asObject(f))))
+        pc += ins->jump();
+    else if (std::size_t(pc - codeStart) <= code->prof.size())
+        code->prof[std::size_t(pc - codeStart) - 1] |= opt::kProfFailed;  // (`Baseline::ssaDecide`)
+    NEXT();
 L_JNotPromise:
     if (R[ins->a].bits != vm.promiseCtor.bits)
         pc += ins->jump();
@@ -3417,6 +3472,9 @@ L_UShrI: {
     } else if (op == Op::MulI && a.isDouble()) {
         SETP(ins->a, JSValue::boxDouble(a.asDouble() * double(y)));
         NEXT();
+    } else if (op == Op::ModI && a.isDouble()) {
+        SETP(ins->a, JSValue::boxNumber(remainderOf(a.asDouble(), double(y))));
+        NEXT();
     }
     fr->pc = pc;
     const Op generic = op == Op::MulI ? Op::Mul : op == Op::ModI ? Op::Mod : op == Op::BitAndI ? Op::BitAnd : op == Op::BitOrI ? Op::BitOr
@@ -3931,6 +3989,11 @@ L_SpreadObj: {
     fr->pc = pc;
     if (!copyOwnProperties(vm, asObject(R[ins->a]), R[ins->b], nullptr))
         FAIL();
+    NEXT();
+}
+L_SpreadArr: {
+    const bool copied = spreadArray(vm, static_cast<JSArray*>(asObject(R[ins->b])), R[ins->c]);
+    SET(ins->a, copied ? JSValue::hole() : JSValue::undefined());
     NEXT();
 }
 L_ObjRest: {
@@ -4963,9 +5026,11 @@ L_AsyncIterInit: {
         vm.throwError(ErrorCode::TypeError, describe(vm, src) + " is not async iterable");
         FAIL();
     }
-    JSValue method = getProperty(vm, src, vm.atoms.symAsyncIterator);
+    JSValue method = ins->c ? R[ins->c] : getProperty(vm, src, vm.atoms.symAsyncIterator);
     if (method.isException())
         FAIL();
+    if (ins->c)
+        retain(method);
     JSValue iterator, next;
     if (isFunction(method)) {
         iterator = vm.call(method, src, nullptr, 0);
@@ -5006,39 +5071,14 @@ L_AsyncIterInit: {
     setReg<Def>(vm, R[ins->a], iterator);
     NEXT();
 }
-L_AsyncIterNext: {
-    fr->pc = pc;
-    const std::uint32_t it = ins->b;
-    JSValue r = vm.call(R[it + 1], R[it], nullptr, 0);
-    if (r.isException())
-        FAIL();
-    SET(ins->a, r);
-    NEXT();
-}
-L_IterUnpack: {
-    // The result of an awaited `next()`: the hole once it is done, else its value.
-    fr->pc = pc;
-    const JSValue res = R[ins->b];
-    if (!isObject(res)) {
-        vm.throwError(ErrorCode::TypeError, "Iterator result " + describe(vm, res) + " is not an object");
+L_CheckObject:
+    if (!isObject(R[ins->a])) [[unlikely]] {
+        fr->pc = pc;
+        vm.throwError(ErrorCode::TypeError, ins->b ? "Result of the Symbol.asyncIterator method is not an object"
+                                                   : "Iterator result " + describe(vm, R[ins->a]) + " is not an object");
         FAIL();
     }
-    JSValue d = getProperty(vm, res, vm.atoms.done);
-    if (d.isException())
-        FAIL();
-    const bool done = toBoolean(d);
-    release(d);
-    if (done) {
-        // The iterator is not to be closed afterwards; `it` is the pair before this instruction's operands.
-        COPY(ins->a, JSValue::hole());
-        NEXT();
-    }
-    JSValue v = getProperty(vm, res, vm.atoms.value);
-    if (v.isException())
-        FAIL();
-    SET(ins->a, v);
     NEXT();
-}
 L_IterClose: {
     const std::uint32_t it = ins->a;
     if (!isFunction(R[it + 1]) && R[it + 1] != vm.returnMarker)
@@ -5404,13 +5444,16 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
             for (JSObject* p = o; p; p = p->proto(vm))
                 if (answersForKeys(p))
                     return;
-            if (!(holder = o->proto(vm)))
+            // (An object without a prototype: its shape alone says so. The compiled code asks for a holder, which it does not
+            // read, and a cell.)
+            if (!(holder = o->proto(vm)) && !(holder = vm.protos.object))
                 return;
             index = std::int32_t(VM::kMegaAbsent);
             attrs = 0;
         }
         try {
-            cell = vm.validityOf(o->proto(vm));
+            JSObject* const first = o->proto(vm);
+            cell = first ? vm.validityOf(first) : vm.noProtoCell();
         } catch (...) {
             return;
         }
@@ -6011,6 +6054,14 @@ int jitSpreadObj(VM& vm, std::uint32_t index)
     return copyOwnProperties(vm, asObject(c.R[c.ins->a]), c.R[c.ins->b], nullptr) ? 1 : 0;
 }
 
+int jitSpreadArr(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    const bool copied = spreadArray(vm, static_cast<JSArray*>(asObject(c.R[c.ins->b])), c.R[c.ins->c]);
+    setReg(vm, c.R[c.ins->a], copied ? JSValue::hole() : JSValue::undefined());
+    return 1;
+}
+
 int jitKeysOf(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -6510,38 +6561,6 @@ int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits)
     return 1;
 }
 
-int jitAsyncIterNext(VM& vm, std::uint32_t index)
-{
-    JitCtx c = jitCtx(vm, index, false);
-    const std::uint32_t it = c.ins->b;
-    const JSValue r = vm.call(c.R[it + 1], c.R[it], nullptr, 0);
-    if (r.isException())
-        return 0;
-    setReg(vm, c.R[c.ins->a], r);
-    return 1;
-}
-
-int jitIterUnpack(VM& vm, std::uint32_t index)
-{
-    JitCtx c = jitCtx(vm, index, false);
-    const JSValue res = c.R[c.ins->b];
-    if (isObject(res) && vm.iterResultShape && asObject(res)->h.shape == vm.iterResultShape) {
-        // As `iterResult` made it: `value`, then `done`, in place (data properties, so nothing runs to read them).
-        const JSValue* inl = asObject(res)->inl();
-        copyReg(vm, c.R[c.ins->a], toBoolean(inl[1]) ? JSValue::hole() : inl[0]);
-        return 1;
-    }
-    JSValue value;
-    const int step = bi::iterResultStep(vm, res, &value);
-    if (step < 0)
-        return 0;
-    if (step == 0)
-        copyReg(vm, c.R[c.ins->a], JSValue::hole());
-    else
-        setReg(vm, c.R[c.ins->a], value);
-    return 1;
-}
-
 int jitIterClose(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -6941,6 +6960,37 @@ std::uint64_t stepThrow(VM& vm, std::uint32_t index)
 JSValue VM::call(JSValue callee, JSValue thisValue, const JSValue* args, std::uint32_t argc)
 {
     return callInternal(callee, thisValue, args, argc, false);
+}
+
+JSValue VM::callReaction(JSValue callee, JSValue value)
+{
+    if (isFunction(callee) && !nativeStackLow()) [[likely]] {
+        auto* f = static_cast<JSFunction*>(asObject(callee));
+        CodeBlock* c = f->code;
+        JSValue* R = stackTop;
+        if (deferred && !(f->flags & JSFunction::kNative) && c && c->tier1 && !otherRealm(*this, f) && frameTop < frameLimit &&
+            R + c->nregs + 8 <= stackEnd && c->nparams >= 1 &&
+            (c->flags & (CodeBlock::kArrow | CodeBlock::kStrict | CodeBlock::kNoThis)) &&
+            !(c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
+                          CodeBlock::kNeedsArgs))) [[likely]] {
+            // A compiled ordinary function in a deferred frame, which holds no counts: `this` is undefined, the value goes
+            // in, and the parameters there is no argument for are undefined.
+            if (R + c->nregs + 1 > stackInit)
+                fillStack(R + c->nregs + 1);
+            R[1] = value;
+            for (std::uint32_t i = 0; i <= c->nparams; ++i)
+                if (i != 1)
+                    R[i] = JSValue::undefined();
+            *frameTop++ = Frame{c, f, nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
+            const JSValue result = enterTier1(*this, c->tier1, 0);
+            stackTop = R;
+            R[1] = JSValue::undefined();
+            if (frameTop == frameBase)
+                atHost();
+            return result;
+        }
+    }
+    return callInternal(callee, JSValue::undefined(), &value, 1, false);
 }
 
 VM::RepeatedCall VM::prepareCall(JSValue callee, JSValue thisValue)

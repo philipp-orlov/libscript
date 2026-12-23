@@ -1,0 +1,7 @@
+exhaustiveness.ts(3,19): error TS2366: Function lacks ending return statement and return type does not include 'undefined'.
+exhaustiveness.ts(5,19): error TS2366: Function lacks ending return statement and return type does not include 'undefined'.
+exhaustiveness.ts(7,70): error TS2322: Type '{ t: 2; b: 2; }' is not assignable to type 'never'.
+exhaustiveness.ts(9,31): error TS2366: Function lacks ending return statement and return type does not include 'undefined'.
+exhaustiveness.ts(11,7): error TS2322: Type 'number | undefined' is not assignable to type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+exit 2

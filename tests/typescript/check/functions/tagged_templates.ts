@@ -1,0 +1,17 @@
+declare function tag(s: TemplateStringsArray, ...v: number[]): string;
+tag`a${1}b${2}`.foo;
+tag`a${"x"}`;
+declare function t0(s: TemplateStringsArray): void;
+t0`a${1}`;
+declare function t2(s: TemplateStringsArray, a: string, b: string): void;
+t2`a${"x"}`;
+declare function gen<T>(s: TemplateStringsArray, f: (x: T) => void, v: T): T;
+gen`${x => x.foo}${1}`.foo;
+gen<string>`${x => x.foo}${1}`;
+declare const o: { m(s: readonly string[]): 1 };
+o.m`x`.foo;
+o?.m`x`;
+declare function bad(s: string): void;
+bad`x`;
+declare function raw(s: { raw: readonly string[] }): void;
+raw`x`;

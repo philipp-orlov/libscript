@@ -1,0 +1,33 @@
+a.ts(1,54): error TS2339: Property 'foo' does not exist on type 'string'.
+a.ts(2,52): error TS2339: Property 'foo' does not exist on type 'number'.
+a.ts(3,31): error TS2339: Property 'foo' does not exist on type 'number'.
+a.ts(5,51): error TS2339: Property 'foo' does not exist on type '"anystring"'.
+a.ts(6,50): error TS2339: Property 'foo' does not exist on type '"union"'.
+a.ts(7,31): error TS2339: Property 'foo' does not exist on type '"optional"'.
+a.ts(8,21): error TS2307: Cannot find module 'x.o' or its corresponding type declarations.
+a.ts(9,20): error TS2307: Cannot find module 'x.m' or its corresponding type declarations.
+a.ts(10,31): error TS2339: Property 'foo' does not exist on type '"empty"'.
+a.ts(10,40): error TS2339: Property 'foo' does not exist on type '"e2"'.
+a.ts(11,32): error TS2339: Property 'foo' does not exist on type '"empty"'.
+a.ts(11,39): error TS2339: Property 'foo' does not exist on type 'typeof import("*.ee")'.
+a.ts(13,50): error TS2339: Property 'foo' does not exist on type '1'.
+a.ts(13,60): error TS2339: Property 'foo' does not exist on type '"x"'.
+a.ts(13,67): error TS2339: Property 'foo' does not exist on type 'typeof import("*.d", { with: { type: "x" } })'.
+a.ts(13,76): error TS2322: Type '{ g: typeof g; i: typeof i; f: typeof f; e: typeof e; }' is not assignable to type 'null'.
+a.ts(14,48): error TS2339: Property 'foo' does not exist on type 'typeof import("*.d", { with: { type: "x" } })'.
+a.ts(15,20): error TS2307: Cannot find module '*.d' or its corresponding type declarations.
+e.d.ts(1,53): error TS1555: An import attributes property must have a string literal type annotation.
+e.d.ts(1,84): error TS2451: Cannot redeclare block-scoped variable 'p'.
+e.d.ts(2,60): error TS2451: Cannot redeclare block-scoped variable 'p'.
+e.d.ts(3,16): error TS1550: An ambient module declaration with import attributes must use a pattern name with an '*' character.
+e.d.ts(4,16): error TS1550: An ambient module declaration with import attributes must use a pattern name with an '*' character.
+e.d.ts(5,35): error TS1555: An import attributes property must have a string literal type annotation.
+e.d.ts(6,35): error TS1555: An import attributes property must have a string literal type annotation.
+e.d.ts(7,29): error TS1556: An import attributes property cannot be optional.
+e.d.ts(8,27): error TS2322: Type '{ type(): "a"; }' is not assignable to type 'ImportAttributes'.
+  Property 'type' is incompatible with index signature.
+    Type '() => "a"' is not assignable to type 'string'.
+e.d.ts(8,29): error TS1552: An import attributes type may only contain property signatures.
+e.d.ts(13,56): error TS2451: Cannot redeclare block-scoped variable 'p'.
+f.d.ts(1,56): error TS2451: Cannot redeclare block-scoped variable 'p'.
+exit 2

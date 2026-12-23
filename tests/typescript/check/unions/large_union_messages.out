@@ -1,0 +1,13 @@
+large_union_messages.ts(2,7): error TS2820: Type '"alhpa"' is not assignable to type 'K'. Did you mean '"alpha"'?
+large_union_messages.ts(3,7): error TS2322: Type '"omega"' is not assignable to type 'K'.
+large_union_messages.ts(4,7): error TS2322: Type '1' is not assignable to type 'K'.
+large_union_messages.ts(6,1): error TS18048: 'd' is possibly 'undefined'.
+large_union_messages.ts(6,3): error TS2339: Property 'foo' does not exist on type 'K'.
+  Property 'foo' does not exist on type '"alpha"'.
+large_union_messages.ts(7,7): error TS2740: Type '{}' is missing the following properties from type '{ alpha: 1; beta: 1; delta: 1; epsilon: 1; eta: 1; gamma: 1; iota: 1; kappa: 1; lambda: 1; mu: 1; theta: 1; zeta: 1; }': alpha, beta, delta, epsilon, and 8 more.
+large_union_messages.ts(8,7): error TS2740: Type '{ alpha: 1; beta: 1; gamma: 1; }' is missing the following properties from type '{ alpha: 1; beta: 1; delta: 1; epsilon: 1; eta: 1; gamma: 1; iota: 1; kappa: 1; lambda: 1; mu: 1; theta: 1; zeta: 1; }': delta, epsilon, eta, iota, and 5 more.
+large_union_messages.ts(10,7): error TS2322: Type 'number' is not assignable to type 'string'.
+  Type 'number' is not assignable to type 'string'.
+large_union_messages.ts(11,7): error TS2322: Type '0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27' is not assignable to type '28'.
+  Type '0' is not assignable to type '28'.
+exit 2

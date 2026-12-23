@@ -1,0 +1,25 @@
+nullish_and_optional.ts(2,1): error TS18048: 'a' is possibly 'undefined'.
+nullish_and_optional.ts(3,1): error TS18049: 'a.b' is possibly 'null' or 'undefined'.
+nullish_and_optional.ts(4,9): error TS2339: Property 'foo' does not exist on type 'string'.
+nullish_and_optional.ts(5,13): error TS2339: Property 'foo' does not exist on type 'number'.
+nullish_and_optional.ts(6,1): error TS2722: Cannot invoke an object which is possibly 'undefined'.
+nullish_and_optional.ts(6,11): error TS2339: Property 'foo' does not exist on type 'number'.
+nullish_and_optional.ts(7,1): error TS2533: Object is possibly 'null' or 'undefined'.
+nullish_and_optional.ts(8,7): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+nullish_and_optional.ts(9,7): error TS2322: Type 'string | 1' is not assignable to type 'string'.
+  Type 'number' is not assignable to type 'string'.
+nullish_and_optional.ts(11,3): error TS2339: Property 'foo' does not exist on type 'string'.
+nullish_and_optional.ts(12,11): error TS2869: Right operand of ?? is unreachable because the left operand is never nullish.
+nullish_and_optional.ts(14,11): error TS2871: This expression is always nullish.
+nullish_and_optional.ts(15,1): error TS2779: The left-hand side of an assignment expression may not be an optional property access.
+nullish_and_optional.ts(16,17): error TS2339: Property 'foo' does not exist on type 'string'.
+nullish_and_optional.ts(17,1): error TS7053: Element implicitly has an 'any' type because expression of type '"q"' can't be used to index type '{ b?: { c: string; f?(): number; } | null | undefined; }'.
+  Property 'q' does not exist on type '{ b?: { c: string; f?(): number; } | null | undefined; }'.
+nullish_and_optional.ts(19,1): error TS18048: 't' is possibly 'undefined'.
+nullish_and_optional.ts(19,3): error TS2339: Property 'foo' does not exist on type 'string'.
+nullish_and_optional.ts(20,5): error TS2351: This expression is not constructable.
+  Type '{ c: string; f?(): number; }' has no construct signatures.
+nullish_and_optional.ts(20,5): error TS2533: Object is possibly 'null' or 'undefined'.
+nullish_and_optional.ts(23,3): error TS2339: Property 'foo' does not exist on type 'string'.
+exit 2

@@ -1,0 +1,4 @@
+error TS6053: File '/test/missing.ts' not found.
+  The file is in the program because:
+    Part of 'files' list in tsconfig.json
+exit 2

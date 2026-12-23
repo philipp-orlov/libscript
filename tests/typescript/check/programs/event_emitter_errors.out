@@ -1,0 +1,15 @@
+event_emitter_errors.ts(23,17): error TS2345: Argument of type 'unknown' is not assignable to parameter of type 'PromiseLike<E[K]> | E[K]'.
+event_emitter_errors.ts(58,29): error TS2345: Argument of type 'string' is not assignable to parameter of type 'Error'.
+event_emitter_errors.ts(73,71): error TS2339: Property 'trim' does not exist on type 'number'.
+event_emitter_errors.ts(74,56): error TS18048: 'reason' is possibly 'undefined'.
+event_emitter_errors.ts(76,7): error TS2345: Argument of type '"opened"' is not assignable to parameter of type 'keyof SocketEvents'.
+event_emitter_errors.ts(79,8): error TS2345: Argument of type '"message"' is not assignable to parameter of type '"ws:close" | "ws:error" | "ws:message" | "ws:open"'.
+event_emitter_errors.ts(79,35): error TS18048: 'data' is possibly 'undefined'.
+event_emitter_errors.ts(79,40): error TS2339: Property 'repeat' does not exist on type 'string | number | Error'.
+  Property 'repeat' does not exist on type 'number'.
+event_emitter_errors.ts(80,5): error TS2554: Expected 2-3 arguments, but got 1.
+event_emitter_errors.ts(85,3): error TS2322: Type 'number' is not assignable to type 'string'.
+event_emitter_errors.ts(90,16): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+event_emitter_errors.ts(90,27): error TS2341: Property 'handlers' is private and only accessible within class 'Emitter<E>'.
+event_emitter_errors.ts(90,44): error TS18013: Property '#open' is not accessible outside class 'Socket' because it has a private identifier.
+exit 2

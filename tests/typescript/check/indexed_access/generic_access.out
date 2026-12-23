@@ -1,0 +1,22 @@
+generic_access.ts(2,70): error TS2322: Type '(e: Ev[K]) => void' is not assignable to type '(e: { x: number; }) => void'.
+  Types of parameters 'e' and 'e' are incompatible.
+    Type '{ x: number; }' is not assignable to type 'Ev[K]'.
+      Type '{ x: number; }' is not assignable to type '{ x: number; } & { code: string; }'.
+        Property 'code' is missing in type '{ x: number; }' but required in type '{ code: string; }'.
+generic_access.ts(3,20): error TS2339: Property 'code' does not exist on type '{ x: number; }'.
+generic_access.ts(4,23): error TS2339: Property 'foo' does not exist on type 'string'.
+generic_access.ts(5,4): error TS2345: Argument of type '"drag"' is not assignable to parameter of type 'keyof Ev'.
+generic_access.ts(6,75): error TS2322: Type '{ x: number; }' is not assignable to type 'Ev[K]'.
+  Type '{ x: number; }' is not assignable to type '{ x: number; } & { code: string; }'.
+    Property 'code' is missing in type '{ x: number; }' but required in type '{ code: string; }'.
+generic_access.ts(7,55): error TS2339: Property 'x' does not exist on type '{ x: number; } | { code: string; }'.
+  Property 'x' does not exist on type '{ code: string; }'.
+generic_access.ts(7,60): error TS2339: Property 'code' does not exist on type '{ x: number; } | { code: string; }'.
+  Property 'code' does not exist on type '{ x: number; }'.
+generic_access.ts(10,29): error TS2345: Argument of type 'boolean' is not assignable to parameter of type 'string | number'.
+generic_access.ts(13,30): error TS2339: Property 'length' does not exist on type 'number'.
+generic_access.ts(14,30): error TS2339: Property 'foo' does not exist on type 'never'.
+generic_access.ts(16,1): error TS7053: Element implicitly has an 'any' type because expression of type '"b"' can't be used to index type '{ a: 1; } | { a: 2; b: 3; }'.
+  Property 'b' does not exist on type '{ a: 1; } | { a: 2; b: 3; }'.
+generic_access.ts(17,22): error TS2339: Property 'b' does not exist on type '{ a: 1; } | { a: 2; b: 3; }'.
+exit 2

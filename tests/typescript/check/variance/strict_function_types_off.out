@@ -1,0 +1,10 @@
+strict_function_types_off.ts(7,19): error TS2322: Type 'Contra<string>' is not assignable to type 'Contra<Animal>'.
+  Type 'string' is not assignable to type 'Animal'.
+strict_function_types_off.ts(8,5): error TS2322: Type '(x: number) => void' is not assignable to type '(x: string) => void'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Type 'string' is not assignable to type 'number'.
+strict_function_types_off.ts(10,48): error TS2322: Type '(f: (x: Animal) => void) => void' is not assignable to type '(f: (x: Dog) => void) => void'.
+  Types of parameters 'f' and 'f' are incompatible.
+    Types of parameters 'x' and 'x' are incompatible.
+      Property 'bark' is missing in type 'Animal' but required in type 'Dog'.
+exit 2

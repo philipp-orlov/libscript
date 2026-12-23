@@ -1,0 +1,18 @@
+untyped_arity_loose.js(3,51): error TS2554: Expected 0-2 arguments, but got 3.
+untyped_arity_loose.js(4,30): error TS2322: Type '(a: any) => number' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_loose.js(5,47): error TS2322: Type '(a: any, b: any) => number' is not assignable to type '(x: number) => any'.
+  Target signature provides too few arguments. Expected 2 or more, but got 1.
+untyped_arity_loose.js(7,9): error TS2345: Argument of type '(a: any, b: any, c: any, d: any) => number' is not assignable to parameter of type '(value: number, index: number, array: number[]) => number'.
+  Target signature provides too few arguments. Expected 4 or more, but got 3.
+untyped_arity_loose.js(7,53): error TS2345: Argument of type '(a: any, b: any, c: any, d: any) => void' is not assignable to parameter of type '(value: number, index: number, array: number[]) => void'.
+  Target signature provides too few arguments. Expected 4 or more, but got 3.
+untyped_arity_loose.js(9,46): error TS2554: Expected 2 arguments, but got 0.
+untyped_arity_loose.js(9,51): error TS2554: Expected 2 arguments, but got 1.
+untyped_arity_loose.js(10,45): error TS2554: Expected 0 arguments, but got 2.
+untyped_arity_loose.js(12,34): error TS2810: Expected 1 argument, but got 0. 'new Promise()' needs a JSDoc hint to produce a 'resolve' that can be called without arguments.
+untyped_arity_loose.js(14,59): error TS1016: A required parameter cannot follow an optional parameter.
+untyped_arity_loose.js(14,65): error TS2554: Expected 2 arguments, but got 0.
+untyped_arity_loose.js(14,70): error TS2554: Expected 2 arguments, but got 1.
+untyped_arity_loose.js(16,40): error TS2554: Expected 1 arguments, but got 0.
+exit 2

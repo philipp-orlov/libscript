@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
+#include "base/hash.hpp"
+
 #include "script/internal/ecmascript/bigint.hpp"
 #include "script/internal/stack_guard.hpp"
 #include "script/internal/vm/host.hpp"
@@ -688,6 +690,14 @@ struct HostState : NativeState
     Vec<Handle> held;
     Vec<Handle> places;        ///< what `holdAt` gave a place each
     Vec<std::uint32_t> spare;  ///< the places with nothing (room for every place: giving one back cannot fail)
+    /// The way in for compiled code (`Context::NumberEntry`), of a function that has one.
+    struct Entry
+    {
+        bool (*make)(void*, Context::NumberEntry&) = nullptr;  ///< asked once, then null
+        void* data = nullptr;
+        Context::NumberEntry entry;
+    };
+    std::unique_ptr<Entry> entry;
     void clear(VM&) noexcept override
     {
         held.clear();
@@ -972,12 +982,12 @@ void leaveRealm(ContextImpl& ctx, std::uint32_t realm) noexcept
     ctx.vm().leaveRealm(realm);
 }
 
-bool shadowRealmMade(VM& vm, std::uint32_t realm)
+/// Calls a handler of the host; what it throws becomes the VM's exception, and the result is then false.
+template <class F>
+static bool callHandler(VM& vm, F&& handler)
 {
-    if (!vm.ctx.shadowRealm)
-        return true;
     try {
-        vm.ctx.shadowRealm(realm);
+        handler();
         return true;
     } catch (const Exception& e) {
         vm.clearException();
@@ -989,6 +999,16 @@ bool shadowRealmMade(VM& vm, std::uint32_t realm)
         vm.throwError(ErrorCode::InternalError, e.what());
     }
     return false;
+}
+
+bool shadowRealmMade(VM& vm, std::uint32_t realm)
+{
+    return !vm.ctx.shadowRealm || callHandler(vm, [&] { vm.ctx.shadowRealm(realm); });
+}
+
+bool stackPrepared(VM& vm, JSValue error)
+{
+    return callHandler(vm, [&] { vm.ctx.prepareStack(toValue(vm, error)); });
 }
 
 Value makeSymbol(ContextImpl& ctx, std::string_view description)
@@ -1118,7 +1138,7 @@ Value makeFunction(ContextImpl& ctx, std::string_view name, NativeFunction fn, i
 }
 
 Value makeNumberFunction(ContextImpl& ctx, std::string_view name, Context::NumberFunction fn, void* data, int arity,
-                         bool returnsValue, void (*release)(void*))
+                         bool returnsValue, void (*release)(void*), bool (*entry)(void*, Context::NumberEntry&))
 {
     VM& vm = ctx.vm();
     Locked lock(ctx);
@@ -1128,12 +1148,39 @@ Value makeNumberFunction(ContextImpl& ctx, std::string_view name, Context::Numbe
     holder->release = release;
     holder->arity = std::uint32_t(arity < 0 ? 0 : arity);
     holder->returnsValue = returnsValue;
+    if (entry)
+        holder->entry.reset(new HostState::Entry{entry, data, {}});
     NumberHost* state = holder.get();
     Key key = vm.internKey(fromUtf8(name));
     JSFunction* f = vm.newNativeFunction(vm.protos.function, numberCall, state, key, state->arity);
     detail::decRef(key);
     f->rareOf(vm).ext = holder.release();
     return adopt(vm, toJSValue(f));
+}
+
+const Context::NumberEntry* numberEntry(JSFunction* f)
+{
+    const Rare* r = (f->flags & JSFunction::kNative) ? f->rare() : nullptr;
+    HostState* state = !r ? nullptr
+                       : r->native == numberCall ? static_cast<HostState*>(static_cast<NumberHost*>(r->nativeData))
+                       : r->native == hostCall   ? static_cast<HostState*>(static_cast<HostFunction*>(r->nativeData))
+                                                 : nullptr;
+    if (!state || !state->entry)
+        return nullptr;
+    HostState::Entry& e = *state->entry;
+    if (auto* make = std::exchange(e.make, nullptr))
+        if (!make(e.data, e.entry))
+            e.entry = {};
+    return e.entry.call || e.entry.function ? &e.entry : nullptr;
+}
+
+void setNumberEntry(const Value& fn, void* data, bool (*entry)(void*, Context::NumberEntry&))
+{
+    const JSValue v = fn.isFunction() ? JSValue::cell(detail::Access::ptr(fn)) : JSValue::undefined();
+    Rare* r = v.isCell() ? asObject(v)->rare() : nullptr;
+    if (!r || r->native != hostCall)
+        throw Error(ErrorCode::TypeError, "numberEntry needs a function the host made");
+    static_cast<HostFunction*>(r->nativeData)->entry.reset(new HostState::Entry{entry, data, {}});
 }
 
 Value makeException(ContextImpl& ctx, ErrorCode code, std::string_view message)
@@ -1604,15 +1651,53 @@ Value newUint8Array(ContextImpl& ctx, std::size_t length, const Value* prototype
 
 namespace {
 
+/// The objects that more than one path may lead to, with their copies.
 struct Cloned
 {
-    JSObject* from;
-    JSObject* to;
+    struct Pair
+    {
+        JSObject* from;
+        JSObject* to;
+    };
+    Vec<Pair> pairs;
+    Vec<std::uint32_t> index;  ///< where a pair is, by its object, plus one (0: empty): from the 17th pair on
+
+    std::uint32_t& slot(const JSObject* from) noexcept
+    {
+        const std::size_t mask = index.size() - 1;
+        std::size_t at = (reinterpret_cast<std::uintptr_t>(from) * base::kGoldenRatio64) >> 32 & mask;
+        while (index[at] && pairs[index[at] - 1].from != from)
+            at = (at + 1) & mask;
+        return index[at];
+    }
+    JSObject* find(const JSObject* from) noexcept
+    {
+        if (!index.empty()) {
+            const std::uint32_t at = slot(from);
+            return at ? pairs[at - 1].to : nullptr;
+        }
+        for (const Pair& p : pairs)
+            if (p.from == from)
+                return p.to;
+        return nullptr;
+    }
+    void add(JSObject* from, JSObject* to)
+    {
+        pairs.push_back(Pair{from, to});
+        if (pairs.size() <= 16)
+            return;
+        if (pairs.size() * 2 <= index.size()) {
+            slot(from) = std::uint32_t(pairs.size());
+            return;
+        }
+        index.assign(index.empty() ? 64 : index.size() * 2, 0);
+        for (std::size_t i = 0; i < pairs.size(); ++i)
+            slot(pairs[i].from) = std::uint32_t(i + 1);
+    }
 };
 
-/// A deep copy of `v`, owned, or a hole when something in it is not plain data (`Context::cloneData`). `seen`: the
-/// objects that more than one path may lead to, with their copies.
-JSValue cloneDataOf(VM& vm, JSValue v, Vec<Cloned>& seen, bool root)
+/// A deep copy of `v`, owned, or a hole when something in it is not plain data (`Context::cloneData`).
+JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen, bool root)
 {
     if (!v.isCell())
         return v;
@@ -1625,15 +1710,11 @@ JSValue cloneDataOf(VM& vm, JSValue v, Vec<Cloned>& seen, bool root)
     JSObject* o = asObject(v);
     // An object with one count is held by the place it was read from, and by nothing else: no other path leads to it.
     const bool shared = root || o->h.rc != 1;
-    if (shared) {
-        for (const Cloned& c : seen)
-            if (c.from == o) {
-                retain(toJSValue(c.to));
-                return toJSValue(c.to);
-            }
-        if (seen.size() >= 64)
-            return JSValue::hole();
-    }
+    if (shared)
+        if (JSObject* made = seen.find(o)) {
+            retain(toJSValue(made));
+            return toJSValue(made);
+        }
     Shape* shape = o->shapeOf(vm);
     if (shape->isDictionary())
         return JSValue::hole();
@@ -1645,7 +1726,7 @@ JSValue cloneDataOf(VM& vm, JSValue v, Vec<Cloned>& seen, bool root)
         JSArray* out = vm.newArray(vm.protos.array, 0, a->length);
         Handle keep = Handle::adopt(toJSValue(out));
         if (shared)
-            seen.push_back(Cloned{o, out});
+            seen.add(o, out);
         if (a->ints()) {
             // Integers only: all at once.
             for (std::uint32_t i = 0; i < a->length; ++i)
@@ -1663,6 +1744,25 @@ JSValue cloneDataOf(VM& vm, JSValue v, Vec<Cloned>& seen, bool root)
                 return copy;
             out->append(vm, copy);
         }
+        return keep.take();
+    }
+    if (o->cls() == ObjClass::Date || o->cls() == ObjClass::Map || o->cls() == ObjClass::Set) {
+        // One as it is made, with no property of its own.
+        const bool date = o->cls() == ObjClass::Date, map = o->cls() == ObjClass::Map;
+        if (shape->count != 0 || shape->proto != (date ? vm.protos.date : map ? vm.protos.map : vm.protos.set))
+            return JSValue::hole();
+        JSObject* out = date ? bi::cloneDate(vm, o) : bi::newMapOrSet(vm, map);
+        Handle keep = Handle::adopt(toJSValue(out));
+        if (shared)
+            seen.add(o, out);
+        struct With
+        {
+            VM& vm;
+            Cloned& seen;
+        } with{vm, seen};
+        const auto copy = [](void* w, JSValue x) { return cloneDataOf(static_cast<With*>(w)->vm, x, static_cast<With*>(w)->seen, false); };
+        if (!date && !bi::cloneEntries(o, out, copy, &with))
+            return JSValue::hole();
         return keep.take();
     }
     // A plain object whose properties are all ordinary data properties with names that are no index: the copy is of the
@@ -1683,7 +1783,7 @@ JSValue cloneDataOf(VM& vm, JSValue v, Vec<Cloned>& seen, bool root)
     JSObject* out = vm.newObject(s, o->h.aux);
     Handle keep = Handle::adopt(toJSValue(out));
     if (shared)
-        seen.push_back(Cloned{o, out});
+        seen.add(o, out);
     if (count > o->h.aux)
         out->reserveSlot(vm, count - 1);
     for (std::uint32_t i = 0; i < count; ++i) {
@@ -1705,7 +1805,7 @@ bool cloneData(ContextImpl& ctx, const Value& value, Value& copy)
     JSObject* o = objectOf(value);
     if (!o)
         return false;
-    Vec<Cloned> seen;
+    Cloned seen;
     const JSValue made = cloneDataOf(vm, toJSValue(o), seen, true);
     if (made.isHole())
         return false;
@@ -1731,6 +1831,18 @@ void settlePromise(ContextImpl& ctx, const Value& promise, bool reject, const Va
         throw Error(ErrorCode::TypeError, "not a promise");
     Handle v = Handle::adopt(fromValue(vm, value));
     bi::hostSettlePromise(vm, p.get(), reject, v.get());
+}
+
+void watchPromise(ContextImpl& ctx, const Value& promise, const Value& onFulfilled, const Value& onRejected)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    Handle p = Handle::adopt(fromValue(vm, promise));
+    if (bi::promiseStateOf(p.get(), nullptr) < 0)
+        throw Error(ErrorCode::TypeError, "not a promise");
+    Handle f = Handle::adopt(fromValue(vm, onFulfilled));
+    Handle r = Handle::adopt(fromValue(vm, onRejected));
+    bi::hostWatchPromise(vm, p.get(), f.get(), r.get());
 }
 
 int promiseState(const Value& promise, Value* result)

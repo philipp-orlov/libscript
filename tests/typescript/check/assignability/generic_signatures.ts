@@ -1,0 +1,21 @@
+let a: <T>(x: T) => T;
+let b: <T>(x: T) => T[];
+let c: (x: number) => number;
+let d: <T extends number>(x: T) => T;
+let e: <T, U>(x: T, y: U) => T;
+let f: <T>(x: T, y: T) => T;
+let g: <T>(x: { a: T }) => T;
+declare const ia: typeof a, ib: typeof b, ic: typeof c, id: typeof d, ie: typeof e, jf: typeof f, ig: typeof g;
+a = ib;
+a = ic;
+a = id;
+c = ia;
+c = ib;
+d = ia;
+e = jf;
+f = ie;
+g = ia;
+b = ia;
+interface S<T> { <U>(x: U): [T, U]; new <V>(v: V): T }
+declare let s1: S<string>; declare let s2: S<number>;
+s1 = s2;

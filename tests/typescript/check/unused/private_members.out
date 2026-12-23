@@ -1,0 +1,19 @@
+private_members.ts(2,56): error TS6133: 'c' is declared but its value is never read.
+private_members.ts(2,72): error TS6133: 'd' is declared but its value is never read.
+private_members.ts(2,98): error TS6133: 'e' is declared but its value is never read.
+private_members.ts(2,98): error TS7008: Member 'e' implicitly has an 'any' type.
+private_members.ts(2,118): error TS6133: 'f' is declared but its value is never read.
+private_members.ts(2,125): error TS6133: '#g' is declared but its value is never read.
+private_members.ts(2,133): error TS6133: '#h' is declared but its value is never read.
+private_members.ts(2,149): error TS6133: '#i' is declared but its value is never read.
+private_members.ts(2,172): error TS6133: 'j' is declared but its value is never read.
+private_members.ts(2,191): error TS6133: 'k' is declared but its value is never read.
+private_members.ts(2,221): error TS6133: 'l' is declared but its value is never read.
+private_members.ts(2,250): error TS6133: 'm' is declared but its value is never read.
+private_members.ts(2,292): error TS6138: Property 'o' is declared but its value is never read.
+private_members.ts(2,306): error TS6138: Property 'p' is declared but its value is never read.
+private_members.ts(2,374): error TS2532: Object is possibly 'undefined'.
+private_members.ts(4,35): error TS6133: 'a' is declared but its value is never read.
+private_members.ts(4,127): error TS6133: 'override' is declared but its value is never read.
+private_members.ts(4,127): error TS7008: Member 'override' implicitly has an 'any' type.
+exit 2

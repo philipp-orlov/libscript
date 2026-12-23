@@ -1,0 +1,13 @@
+typeof_queries.ts(3,7): error TS2322: Type 'string' is not assignable to type 'number'.
+typeof_queries.ts(5,7): error TS2322: Type '"y"' is not assignable to type '"x"'.
+typeof_queries.ts(7,7): error TS2322: Type 'string' is not assignable to type 'number'.
+typeof_queries.ts(8,22): error TS2339: Property 'missing' does not exist on type '{ a: { b: { c: number; }[]; }; d: "x"; f(x: number): { y: number; }; }'.
+typeof_queries.ts(9,17): error TS2304: Cannot find name 'nothing'.
+typeof_queries.ts(11,20): error TS2322: Type 'number' is not assignable to type '{ c: number; }'.
+typeof_queries.ts(12,5): error TS2502: 'me' is referenced directly or indirectly in its own type annotation.
+typeof_queries.ts(13,22): error TS2307: Cannot find module './none' or its corresponding type declarations.
+typeof_queries.ts(14,24): error TS2635: Type '(x: number) => { y: number; }' has no signatures for which the type argument list is applicable.
+typeof_queries.ts(18,7): error TS2322: Type '"root"' is not assignable to type '"admin" | "user"'.
+typeof_queries.ts(20,7): error TS2322: Type '3' is not assignable to type '2'.
+typeof_queries.ts(21,23): error TS2493: Tuple type 'readonly ["admin", "user"]' of length '2' has no element at index '2'.
+exit 2

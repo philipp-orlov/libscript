@@ -1,0 +1,21 @@
+mixins_more.ts(2,104): error TS2339: Property 'foo' does not exist on type 'number'.
+mixins_more.ts(3,119): error TS2339: Property 'foo' does not exist on type 'string'.
+mixins_more.ts(8,6): error TS2339: Property 'foo' does not exist on type 'number'.
+mixins_more.ts(9,8): error TS2339: Property 'foo' does not exist on type 'string'.
+mixins_more.ts(10,3): error TS2339: Property 'zip' does not exist on type 'Named.Named & Timed.(Anonymous class) & P'.
+mixins_more.ts(11,7): error TS2345: Argument of type 'typeof (Anonymous class)' is not assignable to parameter of type 'Ctor<{ name: string; }>'.
+  Property 'name' is missing in type '(Anonymous class)' but required in type '{ name: string; }'.
+mixins_more.ts(12,64): error TS2554: Expected 0 arguments, but got 1.
+mixins_more.ts(12,73): error TS2339: Property 'none' does not exist on type 'Q'.
+mixins_more.ts(13,1): error TS2554: Expected 1 arguments, but got 0.
+mixins_more.ts(13,9): error TS2339: Property 'foo' does not exist on type 'Q'.
+mixins_more.ts(14,28): error TS2416: Property 'name' in type 'R' is not assignable to the same property in base type 'Named.Named & P'.
+  Type 'number' is not assignable to type 'string'.
+mixins_more.ts(15,65): error TS2545: A mixin class must have a constructor with a single rest parameter of type 'any[]'.
+mixins_more.ts(17,1): error TS2554: Expected 1 arguments, but got 0.
+mixins_more.ts(17,17): error TS2341: Property 'p' is private and only accessible within class '(Anonymous class)'.
+mixins_more.ts(19,18): error TS2339: Property 'foo' does not exist on type 'string'.
+mixins_more.ts(20,8): error TS2339: Property 'foo' does not exist on type 'number'.
+mixins_more.ts(21,24): error TS2416: Property 'v' in type 'S' is not assignable to the same property in base type 'G.(Anonymous class)'.
+  Type 'string' is not assignable to type 'number'.
+exit 2

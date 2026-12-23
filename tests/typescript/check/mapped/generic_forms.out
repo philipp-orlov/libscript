@@ -1,0 +1,15 @@
+generic_forms.ts(4,48): error TS2339: Property 'foo' does not exist on type 'number'.
+generic_forms.ts(4,61): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+generic_forms.ts(4,67): error TS2339: Property 'c' does not exist on type 'Proxied<{ a: number; b: string; }>'.
+generic_forms.ts(4,98): error TS2339: Property 'foo' does not exist on type 'number'.
+generic_forms.ts(4,107): error TS2339: Property 'foo' does not exist on type 'string'.
+generic_forms.ts(4,114): error TS2339: Property 'c' does not exist on type '{ a: number; b: string; }'.
+generic_forms.ts(6,33): error TS2322: Type 'undefined' is not assignable to type '1 | null'.
+generic_forms.ts(8,7): error TS2741: Property 'b' is missing in type '{ a: true; }' but required in type 'Bool<{ a: 1; b?: 2 | undefined; }>'.
+generic_forms.ts(10,46): error TS2322: Type '"c"' is not assignable to type '"b"'.
+generic_forms.ts(12,7): error TS2322: Type '{ b: 2; }' is not assignable to type 'Opt<{ a: 1; b: 2; }, "b">'.
+  Property 'a' is missing in type '{ b: 2; }' but required in type 'Omit<{ a: 1; b: 2; }, "b">'.
+generic_forms.ts(13,7): error TS2322: Type '{}' is not assignable to type 'Opt<{ a: 1; }, "z">'.
+  Property 'a' is missing in type '{}' but required in type 'Omit<{ a: 1; }, "z">'.
+generic_forms.ts(13,25): error TS2344: Type '"z"' does not satisfy the constraint '"a"'.
+exit 2

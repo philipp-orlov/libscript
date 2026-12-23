@@ -154,6 +154,8 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
     atoms.return_ = internKey("return");
     atoms.join = internKey("join");
     atoms.callee = internKey("callee");
+    atoms.message = internKey("message");
+    atoms.stackTraceLimit = internKey("stackTraceLimit");
     atoms.flags = internKey("flags");
     atoms.exec = internKey("exec");
     atoms.add = internKey("add");
@@ -498,6 +500,7 @@ void VM::commitStack(JSValue* upTo) noexcept
     const std::size_t size = std::min(std::size_t(stackEnd - stackBase), (std::max(have * 2, want) + step - 1) / step * step);
     sys::vmCommit(stackCommitted_, (size - have) * sizeof(JSValue));
     stackCommitted_ = stackBase + size;
+    stackFillLimit = stackCommitted_ - (stackCommitted_ == stackEnd ? 8 : kStackSlack);
 }
 
 void VM::trimStack() noexcept

@@ -127,9 +127,9 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     e.rd.clear();
     e.wr.clear();
     e.ok = true;
-    if ((op == Op::GenStart || op == Op::Yield) && i + 1 < code.suspendAt.size()) {
-        // A generator stops here, in the baseline code: it reads every register the suspended frame keeps.
-        if (op == Op::Yield) {
+    if ((op == Op::GenStart || op == Op::Yield || op == Op::Await) && i + 1 < code.suspendAt.size()) {
+        // A generator (an async function is one) stops here, in the baseline code: it reads every register the suspended frame keeps.
+        if (op != Op::GenStart) {
             e.rd.push_back(in.b);
             e.wr.push_back(in.a);
         }
@@ -142,7 +142,7 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     switch (op) {
     case Op::GetSuperCtor: case Op::GetHome: case Op::NewTarget: e.wr = {in.a}; break;
     case Op::GetSuperCtorOf: e.rd = {in.b}; e.wr = {in.a}; break;
-    case Op::CheckBound: case Op::CheckUnbound: e.rd = {in.a}; break;
+    case Op::CheckBound: case Op::CheckUnbound: case Op::CheckObject: e.rd = {in.a}; break;
     case Op::CheckDerivedRet: case Op::SetFnName: e.rd = {in.a, in.b}; break;
     case Op::FreshThisIfBound: e.rd = {in.a, in.b}; e.wr = {in.a}; break;
     case Op::InitFields: e.rd = {0}; break;
@@ -150,9 +150,10 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     case Op::GetSuperElem: e.rd = {in.b, in.c}; e.wr = {in.a}; break;
     case Op::PutSuperElem: e.rd = {in.a, in.b, in.c}; break;
     case Op::RestSlice: e.rd = {in.b}; e.wr = {in.a}; break;  // (the arguments array: allocates, calls nothing)
-    // Run as the baseline code runs them, with everything synced around: `{...o}` into an object, an object's rest, `[...rest]`
+    // Run as the baseline code runs them, with everything synced around: `{...o}` into an object, `[...a]` of an array, an object's rest, `[...rest]`
     // of an iterator (whose position it writes), and `for (x of o)` of anything but an array.
     case Op::SpreadObj: e.rd = {in.a, in.b}; break;
+    case Op::SpreadArr: e.rd = {in.b, in.c}; e.wr = {in.a}; break;
     case Op::ObjRest: e.rd = {in.b, in.c}; e.wr = {in.a}; break;
     case Op::IterRest: e.rd = {in.b, std::uint16_t(in.b + 1u)}; e.wr = {in.a, std::uint16_t(in.b + 1u)}; break;
     case Op::GetIteratorObj: e.rd = {in.b}; e.wr = {in.a, std::uint16_t(in.a + 1u)}; break;
@@ -219,7 +220,7 @@ std::vector<Bits> Graph::liveAfter(const CodeBlock& code, std::uint32_t b) const
     return out;
 }
 
-Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known)
+Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known, const std::vector<std::uint8_t>* guessed)
 {
     Graph g;
     const std::uint32_t n = std::uint32_t(code.code.size());
@@ -230,7 +231,7 @@ Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known)
         g.why = "size";
         return g;
     }
-    if ((code.flags & (CodeBlock::kAsync | CodeBlock::kAsyncGen)) || ((code.flags & CodeBlock::kGenerator) && !code.suspendMax)) {
+    if ((code.flags & CodeBlock::kGenerator) && !code.suspendMax) {
         g.why = "kind";
         return g;
     }
@@ -336,6 +337,8 @@ Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known)
                 }
                 if (way != 1)
                     edge(g.blockOf[bl.end]);
+                if (way >= 0 && guessed && (*guessed)[b])
+                    bl.guessedAway = g.blockOf[way == 1 ? std::size_t(bl.end) : std::size_t(t)];
             }
             if (!guardExits(code, i) && way != 0)
                 edge(g.blockOf[std::size_t(t)]);
@@ -374,14 +377,14 @@ Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known)
         }
     }
     if (code.flags & CodeBlock::kGenerator) {
-        // Each resumption runs in the baseline code: only a loop that does not yield is worth entering, and without one the
+        // Each resumption runs in the baseline code: only a loop that does not stop is worth entering, and without one the
         // function stays there.
         bool any = false;
         for (Block& hb : g.blocks) {
             if (!hb.reached || !hb.loopHeader)
                 continue;
             for (std::uint32_t i = hb.start; i < hb.loopEnd && !hb.noEntry; i = opt::nextOf(code, i))
-                hb.noEntry = code.code[i].opcode() == Op::Yield || code.code[i].opcode() == Op::GenStart;
+                hb.noEntry = code.code[i].opcode() == Op::Yield || code.code[i].opcode() == Op::Await || code.code[i].opcode() == Op::GenStart;
             any = any || !hb.noEntry;
         }
         if (!any) {
@@ -412,12 +415,14 @@ Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known)
         changed = false;
         for (std::uint32_t b = nb; b-- > 0;) {
             Block& bl = g.blocks[b];
-            if (!bl.reached)
-                continue;
+            // (A block that is not reached too: a way guessed away may lead to it.)
             Bits out(words, 0);
             for (std::uint32_t s : bl.succs)
                 for (std::size_t k = 0; k < words; ++k)
                     out[k] |= g.blocks[s].liveIn[k];
+            if (bl.guessedAway != kNone)
+                for (std::size_t k = 0; k < words; ++k)
+                    out[k] |= g.blocks[bl.guessedAway].liveIn[k];
             Bits in(words, 0);
             for (std::size_t k = 0; k < words; ++k)
                 in[k] = use[b][k] | (out[k] & ~def[b][k]);

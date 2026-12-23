@@ -1,0 +1,5 @@
+bad.d.ts(1,18): error TS2304: Cannot find name 'Missing'.
+bad.d.ts(3,15): error TS2717: Subsequent property declarations must have the same type.  Property 'a' must be of type 'number', but here has type 'string'.
+bad.d.ts(4,19): error TS1254: A 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference.
+bad.d.ts(5,1): error TS1314: Global module exports may only appear in module files.
+exit 2

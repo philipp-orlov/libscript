@@ -1,0 +1,27 @@
+json_and_deep_paths.ts(3,7): error TS2322: Type '{ a: undefined; }' is not assignable to type 'Json'.
+  Type '{ a: undefined; }' is not assignable to type 'null'.
+json_and_deep_paths.ts(4,7): error TS2322: Type '{ a: (number | { b: () => number; })[]; }' is not assignable to type 'Json'.
+  Types of property 'a' are incompatible.
+    Type '(number | { b: () => number; })[]' is not assignable to type 'Json | undefined'.
+      Type '(number | { b: () => number; })[]' is not assignable to type 'Json[]'.
+        Type 'number | { b: () => number; }' is not assignable to type 'Json'.
+          Type '{ b: () => number; }' is not assignable to type 'Json'.
+            Types of property 'b' are incompatible.
+              Type '() => number' is not assignable to type 'Json | undefined'.
+json_and_deep_paths.ts(5,7): error TS2322: Type 'Date' is not assignable to type 'Json'.
+  Type 'Date' is not assignable to type '{ [k: string]: Json; }'.
+    Index signature for type 'string' is missing in type 'Date'.
+json_and_deep_paths.ts(8,7): error TS2322: Type 'Named' is not assignable to type 'Json'.
+  Type 'Named' is not assignable to type '{ [k: string]: Json; }'.
+    Index signature for type 'string' is missing in type 'Named'.
+json_and_deep_paths.ts(12,75): error TS2339: Property 'foo' does not exist on type 'string[]'.
+json_and_deep_paths.ts(12,154): error TS2322: Type 'string | number | boolean | null' is not assignable to type 'string'.
+  Type 'null' is not assignable to type 'string'.
+json_and_deep_paths.ts(14,39): error TS2322: Type 'string' is not assignable to type 'Nested<number>'.
+json_and_deep_paths.ts(16,76): error TS2322: Type 'string' is not assignable to type 'number'.
+json_and_deep_paths.ts(19,7): error TS2339: Property 'push' does not exist on type 'readonly number[]'.
+json_and_deep_paths.ts(20,5): error TS2540: Cannot assign to 'b' because it is a read-only property.
+json_and_deep_paths.ts(22,1): error TS2542: Index signature in type 'readonly number[]' only permits reading.
+json_and_deep_paths.ts(24,48): error TS2322: Type 'string' is not assignable to type 'number'.
+json_and_deep_paths.ts(25,1): error TS18048: 't.left' is possibly 'undefined'.
+exit 2

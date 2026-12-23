@@ -1,0 +1,14 @@
+tags_on_one_line.js(2,81): error TS2339: Property 'foo' does not exist on type '1'.
+tags_on_one_line.js(2,94): error TS2339: Property 'foo' does not exist on type '"a"'.
+tags_on_one_line.js(3,121): error TS2322: Type '{ [k]: V; }' is not assignable to type 'Record<K, V>'.
+tags_on_one_line.js(3,146): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+tags_on_one_line.js(4,15): error TS2339: Property 'foo' does not exist on type 'number'.
+tags_on_one_line.js(5,13): error TS2339: Property 'b' does not exist on type 'Record<"a", number>'.
+tags_on_one_line.js(6,64): error TS7006: Parameter 'v' implicitly has an 'any' type.
+tags_on_one_line.js(6,192): error TS7006: Parameter 'f' implicitly has an 'any' type.
+tags_on_one_line.js(8,18): error TS7006: Parameter 'x' implicitly has an 'any' type.
+tags_on_one_line.js(9,133): error TS8026: Expected Box<T> type arguments; provide these with an '@extends' tag.
+tags_on_one_line.js(11,20): error TS8026: Expected Box<T> type arguments; provide these with an '@extends' tag.
+tags_on_one_line.js(12,62): error TS2322: Type 'string' is not assignable to type 'number'.
+tags_on_one_line.js(12,79): error TS2339: Property 'c' does not exist on type '{ a: number; b: string; }'.
+exit 2

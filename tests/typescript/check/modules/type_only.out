@@ -1,0 +1,27 @@
+b.ts(4,8): error TS1363: A type-only import can specify a default import or named bindings, but not both.
+b.ts(5,15): error TS2206: The 'type' modifier cannot be used on a named import when 'import type' is used on its import statement.
+b.ts(6,5): error TS1361: 'C' cannot be used as a value because it was imported using 'import type'.
+b.ts(7,1): error TS1361: 'C' cannot be used as a value because it was imported using 'import type'.
+b.ts(8,1): error TS1361: 'v' cannot be used as a value because it was imported using 'import type'.
+b.ts(9,7): error TS2322: Type '2' is not assignable to type '1'.
+b.ts(10,5): error TS1361: 'ns' cannot be used as a value because it was imported using 'import type'.
+b.ts(11,17): error TS2322: Type 'string' is not assignable to type 'number'.
+b.ts(12,5): error TS1361: 'C2' cannot be used as a value because it was imported using 'import type'.
+b.ts(13,17): error TS1361: 'C' cannot be used as a value because it was imported using 'import type'.
+b.ts(15,24): error TS2416: Property 'p' in type 'G' is not assignable to the same property in base type 'C'.
+  Type 'string' is not assignable to type 'number'.
+b.ts(18,40): error TS1361: 'C' cannot be used as a value because it was imported using 'import type'.
+b.ts(18,52): error TS1361: 'v' cannot be used as a value because it was imported using 'import type'.
+b.ts(19,13): error TS1361: 'C' cannot be used as a value because it was imported using 'import type'.
+b.ts(19,17): error TS1361: 'v' cannot be used as a value because it was imported using 'import type'.
+c.ts(3,5): error TS1361: 'C' cannot be used as a value because it was imported using 'import type'.
+c.ts(4,1): error TS1361: 'v' cannot be used as a value because it was imported using 'import type'.
+c.ts(4,3): error TS2339: Property 'foo' does not exist on type '1'.
+c.ts(5,5): error TS1362: 'C2' cannot be used as a value because it was exported using 'export type'.
+c.ts(11,5): error TS1361: 'Q' cannot be used as a value because it was imported using 'import type'.
+d.ts(2,1): error TS1362: 'v' cannot be used as a value because it was exported using 'export type'.
+d.ts(3,5): error TS1362: 'C' cannot be used as a value because it was exported using 'export type'.
+d.ts(4,1): error TS1362: 'T' cannot be used as a value because it was exported using 'export type'.
+d.ts(7,8): error TS2300: Duplicate identifier 'type'.
+d.ts(9,8): error TS2300: Duplicate identifier 'type'.
+exit 2

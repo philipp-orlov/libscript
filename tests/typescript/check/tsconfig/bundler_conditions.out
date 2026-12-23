@@ -1,0 +1,4 @@
+main.ts(1,78): error TS2339: Property 'foo' does not exist on type '"mine"'.
+main.ts(1,85): error TS2339: Property 'foo' does not exist on type '"import"'.
+main.ts(1,94): error TS2339: Property 'foo' does not exist on type '"require"'.
+exit 2

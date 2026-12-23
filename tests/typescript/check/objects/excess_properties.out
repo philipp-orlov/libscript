@@ -1,0 +1,15 @@
+excess_properties.ts(2,35): error TS2353: Object literal may only specify known properties, and 'extra' does not exist in type 'P'.
+excess_properties.ts(3,27): error TS2561: Object literal may only specify known properties, but 'agee' does not exist in type 'P'. Did you mean to write 'age'?
+excess_properties.ts(5,16): error TS2561: Object literal may only specify known properties, but 'Name' does not exist in type 'P'. Did you mean to write 'name'?
+excess_properties.ts(9,43): error TS2353: Object literal may only specify known properties, and 'y' does not exist in type 'P | { x: number; }'.
+excess_properties.ts(10,45): error TS2353: Object literal may only specify known properties, and 'z' does not exist in type 'P'.
+excess_properties.ts(11,47): error TS2353: Object literal may only specify known properties, and 'w' does not exist in type 'P'.
+excess_properties.ts(14,45): error TS2322: Type 'string' is not assignable to type 'number'.
+excess_properties.ts(15,7): error TS2741: Property 'a' is missing in type '{ b: number; }' but required in type '{ [k: string]: number; a: number; }'.
+excess_properties.ts(16,24): error TS2353: Object literal may only specify known properties, and 'extra2' does not exist in type 'P'.
+excess_properties.ts(17,43): error TS2353: Object literal may only specify known properties, and 'r' does not exist in type 'P & { q: 1; }'.
+excess_properties.ts(18,25): error TS2561: Object literal may only specify known properties, but 'nam' does not exist in type 'Partial<P>'. Did you mean to write 'name'?
+excess_properties.ts(20,11): error TS2352: Conversion of type '{ foo: number; }' to type 'P' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Property 'name' is missing in type '{ foo: number; }' but required in type 'P'.
+excess_properties.ts(21,24): error TS2353: Object literal may only specify known properties, and 'foo' does not exist in type 'P'.
+exit 2

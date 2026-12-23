@@ -1,0 +1,29 @@
+nested_objects.ts(3,7): error TS2322: Type '{ server: { host: string; port: string; tls: { cert: string; keys: string[]; }; }; plugins: never[]; }' is not assignable to type 'Config'.
+  The types of 'server.port' are incompatible between these types.
+    Type 'string' is not assignable to type 'number'.
+nested_objects.ts(5,7): error TS2322: Type '{ server: { host: string; port: number; tls: { cert: string; keys: number[]; }; }; plugins: never[]; }' is not assignable to type 'Config'.
+  The types of 'server.tls.keys' are incompatible between these types.
+    Type 'number[]' is not assignable to type 'string[]'.
+      Type 'number' is not assignable to type 'string'.
+nested_objects.ts(7,7): error TS2322: Type '{ server: { host: string; port: number; tls: { cert: string; keys: never[]; }; }; plugins: { name: string; run: (x: string) => string; }[]; }' is not assignable to type 'Config'.
+  Types of property 'plugins' are incompatible.
+    Type '{ name: string; run: (x: string) => string; }[]' is not assignable to type '{ name: string; run(x: number): string; }[]'.
+      Type '{ name: string; run: (x: string) => string; }' is not assignable to type '{ name: string; run(x: number): string; }'.
+        Types of property 'run' are incompatible.
+          Type '(x: string) => string' is not assignable to type '(x: number) => string'.
+            Types of parameters 'x' and 'x' are incompatible.
+              Type 'number' is not assignable to type 'string'.
+nested_objects.ts(9,7): error TS2322: Type '{ server: { host: string; port: number; }; plugins: never[]; }' is not assignable to type 'Config'.
+  Types of property 'server' are incompatible.
+    Property 'tls' is missing in type '{ host: string; port: number; }' but required in type '{ host: string; port: number; tls: { cert: string; keys: string[]; }; }'.
+nested_objects.ts(11,7): error TS2322: Type '{ server: { host: string; port: number; tls: { cert: string; keys: never[]; }; }; plugins: { name: string; run: (x: number) => number; }[]; }' is not assignable to type 'Config'.
+  Types of property 'plugins' are incompatible.
+    Type '{ name: string; run: (x: number) => number; }[]' is not assignable to type '{ name: string; run(x: number): string; }[]'.
+      Type '{ name: string; run: (x: number) => number; }' is not assignable to type '{ name: string; run(x: number): string; }'.
+        The types returned by 'run(...)' are incompatible between these types.
+          Type 'number' is not assignable to type 'string'.
+nested_objects.ts(13,5): error TS2345: Argument of type '{ server: { host: string; port: string; tls: { cert: string; keys: string[]; }; }; plugins: never[]; }' is not assignable to parameter of type 'Config'.
+  The types of 'server.port' are incompatible between these types.
+    Type 'string' is not assignable to type 'number'.
+nested_objects.ts(14,16): error TS2322: Type 'null' is not assignable to type '{ name: string; run(x: number): string; }[]'.
+exit 2

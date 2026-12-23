@@ -1,0 +1,2 @@
+class_headers.ts(7,18): error TS1109: Expression expected.
+exit 2

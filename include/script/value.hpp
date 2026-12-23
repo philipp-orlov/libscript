@@ -263,6 +263,9 @@ public:
     /// A string's UTF-8 written at `out`, which has room for `utf8Length()` bytes; returns the end of what was written
     /// (`out` for a value that is no string). Makes nothing, and a rope is not joined.
     char* putUtf8(char* out) const noexcept;
+    /// A string's characters written at `out`, which has room for `stringLength()` bytes, while they are ASCII: whether all
+    /// are. For text that most likely is, in place of `utf8Length` and `putUtf8`.
+    bool putAscii(char* out) const noexcept;
     /// The length of a string's UTF-8, as `toString` makes it, counted without a copy; ~0 for a value that is no string.
     std::size_t utf8Length() const noexcept;
     /// A string's UTF-8 handed to `sink(context, data, size)` in one or more pieces, with nothing made: a rope is walked

@@ -1,0 +1,9 @@
+b.ts(1,10): error TS1205: Re-exporting a type when 'isolatedModules' is enabled requires using 'export type'.
+b.ts(2,15): error TS2300: Duplicate identifier 'I'.
+b.ts(4,10): error TS1205: Re-exporting a type when 'isolatedModules' is enabled requires using 'export type'.
+b.ts(4,10): error TS2300: Duplicate identifier 'I'.
+b.ts(7,1): error TS2748: Cannot access ambient const enums when 'isolatedModules' is enabled.
+b.ts(10,10): error TS1205: Re-exporting a type when 'isolatedModules' is enabled requires using 'export type'.
+b.ts(11,16): error TS1292: 'I' resolves to a type and must be marked type-only in this file before re-exporting when 'isolatedModules' is enabled. Consider using 'export type { I as default }'.
+b.ts(14,36): error TS1061: Enum member must have initializer.
+exit 2

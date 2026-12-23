@@ -71,6 +71,8 @@ void releaseRealm(ContextImpl& ctx, std::uint32_t realm);
 std::uint32_t currentRealm(ContextImpl& ctx);
 void enterRealm(ContextImpl& ctx, std::uint32_t realm);
 void leaveRealm(ContextImpl& ctx, std::uint32_t realm) noexcept;
+/// Calls the host's handler for prepared stacks with the error; false when it threw (the exception is then the VM's).
+bool stackPrepared(VM& vm, JSValue error);
 /// Tells the host of `realm`, which `new ShadowRealm` made and which runs (`Context::setShadowRealmHandler`). False with
 /// what the handler threw pending.
 bool shadowRealmMade(VM& vm, std::uint32_t realm);
@@ -91,7 +93,10 @@ Value makeRecord(ContextImpl& ctx, const Value* keys, const Value* values, std::
 Value makeRecordLike(ContextImpl& ctx, const Value& like, const Value* values, std::size_t count);
 Value makeFunction(ContextImpl& ctx, std::string_view name, NativeFunction fn, int arity);
 Value makeNumberFunction(ContextImpl& ctx, std::string_view name, Context::NumberFunction fn, void* data, int arity,
-                         bool returnsValue, void (*release)(void*));
+                         bool returnsValue, void (*release)(void*), bool (*entry)(void*, Context::NumberEntry&));
+/// The way in for compiled code of a function made so (`Context::NumberEntry`), or null when it has none.
+const Context::NumberEntry* numberEntry(JSFunction* f);
+void setNumberEntry(const Value& fn, void* data, bool (*entry)(void*, Context::NumberEntry&));
 Value makeException(ContextImpl& ctx, ErrorCode code, std::string_view message);
 Value parseJson(ContextImpl& ctx, std::string_view text);
 /// Make the script-side classes and members for host classes bound since the last time.
@@ -133,6 +138,7 @@ std::uint32_t holdAt(ContextImpl& ctx, const Value& holder, const Value& value);
 void unholdAt(ContextImpl& ctx, const Value& holder, std::uint32_t place) noexcept;
 Value newPromise(ContextImpl& ctx);
 void settlePromise(ContextImpl& ctx, const Value& promise, bool reject, const Value& value);
+void watchPromise(ContextImpl& ctx, const Value& promise, const Value& onFulfilled, const Value& onRejected);
 /// -1 not a promise, 0 pending, 1 fulfilled, 2 rejected; `*result` gets the outcome of a settled one.
 int promiseState(const Value& promise, Value* result);
 void enqueueMicrotask(ContextImpl& ctx, const Value& fn);

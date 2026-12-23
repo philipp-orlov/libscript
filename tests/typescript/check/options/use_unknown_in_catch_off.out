@@ -1,0 +1,2 @@
+use_unknown_in_catch_off.ts(3,29): error TS18046: 'e' is of type 'unknown'.
+exit 2

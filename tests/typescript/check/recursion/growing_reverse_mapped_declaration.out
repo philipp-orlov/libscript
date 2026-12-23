@@ -1,0 +1,3 @@
+growing_reverse_mapped_declaration.ts(10,14): error TS7056: The inferred type of this node exceeds the maximum length the compiler will serialize. An explicit type annotation is needed.
+growing_reverse_mapped_declaration.ts(13,14): error TS7056: The inferred type of this node exceeds the maximum length the compiler will serialize. An explicit type annotation is needed.
+exit 2

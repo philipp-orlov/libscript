@@ -1,0 +1,18 @@
+nested_and_ambient.ts(1,141): error TS2339: Property 'x' does not exist on type 'typeof B'.
+nested_and_ambient.ts(2,5): error TS2339: Property 'f' does not exist on type 'typeof B'.
+nested_and_ambient.ts(3,9): error TS2339: Property 'K' does not exist on type 'typeof B'.
+nested_and_ambient.ts(4,5): error TS2339: Property 'C' does not exist on type 'typeof B'.
+nested_and_ambient.ts(5,7): error TS2339: Property 'foo' does not exist on type '1'.
+nested_and_ambient.ts(6,12): error TS2694: Namespace 'A.B' has no exported member 'T'.
+nested_and_ambient.ts(7,5): error TS2339: Property 'C' does not exist on type 'typeof B'.
+nested_and_ambient.ts(8,104): error TS2322: Type '2' is not assignable to type '1'.
+nested_and_ambient.ts(9,20): error TS2322: Type '3' is not assignable to type '1'.
+nested_and_ambient.ts(10,3): error TS2339: Property 'E' does not exist on type 'typeof D'.
+nested_and_ambient.ts(11,1): error TS2511: Cannot create an instance of an abstract class.
+nested_and_ambient.ts(12,7): error TS2515: Non-abstract class 'S' does not implement inherited abstract member r from class 'Q'.
+nested_and_ambient.ts(13,68): error TS2339: Property 'foo' does not exist on type '1'.
+nested_and_ambient.ts(14,5): error TS2339: Property 'x' does not exist on type 'typeof B'.
+nested_and_ambient.ts(15,1): error TS2322: Type '3' is not assignable to type '2'.
+nested_and_ambient.ts(17,16): error TS1540: A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead.
+nested_and_ambient.ts(19,15): error TS1063: An export assignment cannot be used in a namespace.
+exit 2

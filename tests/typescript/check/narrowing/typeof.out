@@ -1,0 +1,23 @@
+typeof.ts(2,44): error TS2551: Property 'toFixed' does not exist on type 'string'. Did you mean 'fixed'?
+typeof.ts(3,52): error TS2339: Property 'length' does not exist on type 'number'.
+typeof.ts(4,37): error TS18047: 'x' is possibly 'null'.
+typeof.ts(4,57): error TS2322: Type 'object | null' is not assignable to type 'null'.
+  Type 'object' is not assignable to type 'null'.
+typeof.ts(5,46): error TS2339: Property 'foo' does not exist on type '() => void'.
+typeof.ts(6,64): error TS18048: 'x' is possibly 'undefined'.
+typeof.ts(8,16): error TS2322: Type 'bigint | boolean' is not assignable to type 'never'.
+  Type 'bigint' is not assignable to type 'never'.
+typeof.ts(11,32): error TS18047: 'x' is possibly 'null'.
+typeof.ts(11,34): error TS2339: Property 'foo' does not exist on type 'object'.
+typeof.ts(11,50): error TS2339: Property 'foo' does not exist on type 'object'.
+typeof.ts(12,41): error TS2339: Property 'foo' does not exist on type 'Function'.
+typeof.ts(13,32): error TS18046: 'x' is of type 'unknown'.
+typeof.ts(14,15): error TS2339: Property 'foo' does not exist on type 'string'.
+typeof.ts(16,92): error TS2322: Type 'string' is not assignable to type 'number'.
+typeof.ts(17,112): error TS2339: Property 'length' does not exist on type 'string | number'.
+  Property 'length' does not exist on type 'number'.
+typeof.ts(18,53): error TS2339: Property 'foo' does not exist on type 'string'.
+typeof.ts(19,101): error TS2339: Property 'length' does not exist on type 'number'.
+typeof.ts(20,73): error TS2339: Property 'push' does not exist on type 'string'.
+typeof.ts(20,137): error TS2339: Property 'foo' does not exist on type 'never'.
+exit 2

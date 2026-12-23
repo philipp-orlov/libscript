@@ -1,0 +1,31 @@
+jsdoc_type_braces.js(2,6): error TS1360: Type 'string' does not satisfy the expected type 'number'.
+jsdoc_type_braces.js(2,16): error TS1005: '{' expected.
+jsdoc_type_braces.js(3,15): error TS1005: '{' expected.
+jsdoc_type_braces.js(4,6): error TS1360: Type 'string' does not satisfy the expected type 'number'.
+jsdoc_type_braces.js(5,6): error TS1360: Type 'string' does not satisfy the expected type 'number'.
+jsdoc_type_braces.js(5,24): error TS1005: '}' expected.
+jsdoc_type_braces.js(6,17): error TS1110: Type expected.
+jsdoc_type_braces.js(6,18): error TS1005: '}' expected.
+jsdoc_type_braces.js(7,6): error TS1360: Type 'string' does not satisfy the expected type 'number'.
+jsdoc_type_braces.js(7,26): error TS1360: Type 'string' does not satisfy the expected type 'boolean'.
+jsdoc_type_braces.js(9,14): error TS1005: '{' expected.
+jsdoc_type_braces.js(13,5): error TS1360: Type 'string' does not satisfy the expected type 'number'.
+jsdoc_type_braces.js(17,10): error TS1110: Type expected.
+jsdoc_type_braces.js(18,12): error TS1110: Type expected.
+jsdoc_type_braces.js(19,12): error TS1110: Type expected.
+jsdoc_type_braces.js(19,13): error TS1005: '}' expected.
+jsdoc_type_braces.js(20,19): error TS1005: '}' expected.
+jsdoc_type_braces.js(20,28): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_type_braces.js(21,27): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_type_braces.js(22,21): error TS1223: 'type' tag already specified.
+jsdoc_type_braces.js(22,44): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_type_braces.js(24,14): error TS1110: Type expected.
+jsdoc_type_braces.js(24,15): error TS1005: '}' expected.
+jsdoc_type_braces.js(25,23): error TS1223: 'returns' tag already specified.
+jsdoc_type_braces.js(25,59): error TS2322: Type 'number' is not assignable to type 'string'.
+jsdoc_type_braces.js(26,10): error TS1110: Type expected.
+jsdoc_type_braces.js(27,12): error TS1110: Type expected.
+jsdoc_type_braces.js(27,13): error TS1005: '}' expected.
+jsdoc_type_braces.js(28,21): error TS1360: Type 'string' does not satisfy the expected type 'number'.
+jsdoc_type_braces.js(29,28): error TS1360: Type 'string' does not satisfy the expected type 'number'.
+exit 2

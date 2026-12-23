@@ -1,0 +1,16 @@
+array_methods_and_every.ts(2,30): error TS2339: Property 'foo' does not exist on type 'string'.
+array_methods_and_every.ts(3,46): error TS2339: Property 'foo' does not exist on type 'string'.
+array_methods_and_every.ts(4,1): error TS2531: Object is possibly 'null'.
+array_methods_and_every.ts(4,24): error TS2339: Property 'foo' does not exist on type 'string'.
+array_methods_and_every.ts(5,50): error TS2339: Property 'foo' does not exist on type 'string'.
+array_methods_and_every.ts(6,1): error TS2531: Object is possibly 'null'.
+array_methods_and_every.ts(6,38): error TS2339: Property 'foo' does not exist on type 'string'.
+array_methods_and_every.ts(7,38): error TS2339: Property 'foo' does not exist on type 'string'.
+array_methods_and_every.ts(8,57): error TS2339: Property 'foo' does not exist on type 'string'.
+array_methods_and_every.ts(11,1): error TS18048: 'f' is possibly 'undefined'.
+array_methods_and_every.ts(12,4): error TS2339: Property 'foo' does not exist on type 'string'.
+array_methods_and_every.ts(13,33): error TS2339: Property 'foo' does not exist on type 'string & any[]'.
+array_methods_and_every.ts(14,80): error TS2339: Property 'foo' does not exist on type 'string[]'.
+array_methods_and_every.ts(14,92): error TS2339: Property 'foo' does not exist on type 'string | readonly number[]'.
+  Property 'foo' does not exist on type 'string'.
+exit 2

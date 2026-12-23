@@ -1,0 +1,8 @@
+type_arguments_and_generic_arrow.tsx(12,6): error TS2339: Property 'foo' does not exist on type '1'.
+type_arguments_and_generic_arrow.tsx(13,8): error TS2339: Property 'foo' does not exist on type '"a"'.
+type_arguments_and_generic_arrow.tsx(14,52): error TS2339: Property 'foo' does not exist on type 'T'.
+type_arguments_and_generic_arrow.tsx(15,1): error TS2339: Property 'h' does not exist on type 'JSX.IntrinsicElements'.
+type_arguments_and_generic_arrow.tsx(17,25): error TS2322: Type 'number' is not assignable to type 'string'.
+type_arguments_and_generic_arrow.tsx(18,14): error TS2339: Property 'any' does not exist on type 'JSX.IntrinsicElements'.
+type_arguments_and_generic_arrow.tsx(18,21): error TS2339: Property 'any' does not exist on type 'JSX.IntrinsicElements'.
+exit 2

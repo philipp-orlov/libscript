@@ -1,0 +1,18 @@
+lru_cache_errors.ts(24,7): error TS2420: Class 'Lru<K, V>' incorrectly implements interface 'Cache2<K, V>'.
+  Property 'size' is missing in type 'Lru<K, V>' but required in type 'Cache2<K, V>'.
+lru_cache_errors.ts(38,26): error TS2345: Argument of type '"time"' is not assignable to parameter of type '"size" | "ttl"'.
+lru_cache_errors.ts(43,5): error TS2322: Type 'Entry<K, V>' is not assignable to type 'V'.
+  'V' could be instantiated with an arbitrary type which could be unrelated to 'Entry<K, V>'.
+lru_cache_errors.ts(49,11): error TS2739: Type '{ key: K; value: V; expires: number; }' is missing the following properties from type 'Entry<K, V>': newer, older
+lru_cache_errors.ts(52,17): error TS2339: Property 'size' does not exist on type 'Lru<K, V>'.
+lru_cache_errors.ts(63,5): error TS2531: Object is possibly 'null'.
+lru_cache_errors.ts(93,13): error TS2551: Property 'misses' does not exist on type '{ (...args: A): R; hits: number; missed: number; }'. Did you mean 'missed'?
+lru_cache_errors.ts(100,3): error TS2322: Type '{ (...args: A): R; hits: number; missed: number; }' is not assignable to type 'Fn<A, R> & { hits: number; misses: number; }'.
+  Property 'misses' is missing in type '{ (...args: A): R; hits: number; missed: number; }' but required in type '{ hits: number; misses: number; }'.
+lru_cache_errors.ts(103,37): error TS2741: Property 'max' is missing in type '{ onEvict: (k: string, v: number, why: "size" | "ttl") => void; }' but required in type 'LruOptions<string, number>'.
+lru_cache_errors.ts(104,80): error TS2741: Property 'size' is missing in type 'Lru<string, number>' but required in type 'Cache2<string, number>'.
+lru_cache_errors.ts(105,29): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+lru_cache_errors.ts(106,17): error TS2339: Property 'size' does not exist on type 'Lru<string, number>'.
+lru_cache_errors.ts(106,23): error TS2532: Object is possibly 'undefined'.
+lru_cache_errors.ts(106,31): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+exit 2

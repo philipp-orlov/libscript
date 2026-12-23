@@ -1,0 +1,10 @@
+type_arguments_on_keywords.ts(1,14): error TS1005: ',' expected.
+type_arguments_on_keywords.ts(1,17): error TS1109: Expression expected.
+type_arguments_on_keywords.ts(5,12): error TS1005: ',' expected.
+type_arguments_on_keywords.ts(6,12): error TS1005: ',' expected.
+type_arguments_on_keywords.ts(6,20): error TS1109: Expression expected.
+type_arguments_on_keywords.ts(7,13): error TS1005: ',' expected.
+type_arguments_on_keywords.ts(7,16): error TS1109: Expression expected.
+type_arguments_on_keywords.ts(8,17): error TS1005: ',' expected.
+type_arguments_on_keywords.ts(8,20): error TS1109: Expression expected.
+exit 2

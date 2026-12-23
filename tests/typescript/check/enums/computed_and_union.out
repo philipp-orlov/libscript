@@ -1,0 +1,34 @@
+computed_and_union.ts(3,7): error TS2322: Type '7' is not assignable to type 'A.c'.
+computed_and_union.ts(4,5): error TS2339: Property 'foo' does not exist on type 'A.c'.
+computed_and_union.ts(5,5): error TS2339: Property 'foo' does not exist on type 'A.e'.
+computed_and_union.ts(6,6): error TS2339: Property 'foo' does not exist on type 'string'.
+computed_and_union.ts(7,8): error TS2339: Property 'foo' does not exist on type 'A.a'.
+computed_and_union.ts(8,3): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+computed_and_union.ts(9,8): error TS2339: Property 'foo' does not exist on type 'string'.
+computed_and_union.ts(10,58): error TS18033: Type 'string' is not assignable to type 'number' as required for computed enum member values.
+computed_and_union.ts(10,82): error TS2339: Property 'foo' does not exist on type 'S.b'.
+computed_and_union.ts(11,5): error TS2339: Property 'foo' does not exist on type 'S.c'.
+computed_and_union.ts(12,3): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+computed_and_union.ts(13,3): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+computed_and_union.ts(14,7): error TS2322: Type '"x"' is not assignable to type 'S'.
+computed_and_union.ts(16,31): error TS2339: Property 'foo' does not exist on type 'M.a'.
+computed_and_union.ts(17,6): error TS2339: Property 'foo' does not exist on type 'string'.
+computed_and_union.ts(18,8): error TS2339: Property 'foo' does not exist on type 'M.b'.
+computed_and_union.ts(21,7): error TS2322: Type '"z"' is not assignable to type '"a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i" | "j" | "k" | "l"'.
+computed_and_union.ts(24,44): error TS2339: Property 'foo' does not exist on type 'S.a'.
+computed_and_union.ts(24,66): error TS2339: Property 'foo' does not exist on type 'S.c | S.e'.
+  Property 'foo' does not exist on type 'S.c'.
+computed_and_union.ts(24,96): error TS2339: Property 'foo' does not exist on type 'S.c'.
+computed_and_union.ts(24,106): error TS2678: Type '"x"' is not comparable to type 'S.b | S.c | S.e'.
+computed_and_union.ts(24,117): error TS2540: Cannot assign to 'a' because it is a read-only property.
+computed_and_union.ts(25,8): error TS2704: The operand of a 'delete' operator cannot be a read-only property.
+computed_and_union.ts(26,5): error TS2351: This expression is not constructable.
+  Type 'typeof A' has no construct signatures.
+computed_and_union.ts(27,10): error TS2694: Namespace 'A' has no exported member 'zz'.
+computed_and_union.ts(28,5): error TS2322: Type 'A.b' is not assignable to type 'A.a'.
+computed_and_union.ts(29,22): error TS2339: Property 'foo' does not exist on type 'string'.
+computed_and_union.ts(30,21): error TS2339: Property 'foo' does not exist on type 'string | S.e'.
+  Property 'foo' does not exist on type 'string'.
+computed_and_union.ts(31,21): error TS2339: Property 'foo' does not exist on type 'string | A'.
+  Property 'foo' does not exist on type 'string'.
+exit 2

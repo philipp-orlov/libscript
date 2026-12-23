@@ -1,0 +1,6 @@
+old_target.ts(2,1): error TS2737: BigInt literals are not available when targeting lower than ES2020.
+old_target.ts(2,5): error TS2583: Cannot find name 'BigInt'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2020' or later.
+old_target.ts(2,45): error TS2737: BigInt literals are not available when targeting lower than ES2020.
+old_target.ts(2,49): error TS2737: BigInt literals are not available when targeting lower than ES2020.
+old_target.ts(2,55): error TS2737: BigInt literals are not available when targeting lower than ES2020.
+exit 2

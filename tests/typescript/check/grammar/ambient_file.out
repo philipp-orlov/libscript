@@ -1,0 +1,4 @@
+ambient_file.d.ts(1,1): error TS1046: Top-level declarations in .d.ts files must start with either a 'declare' or 'export' modifier.
+ambient_file.d.ts(7,28): error TS1183: An implementation cannot be declared in ambient contexts.
+ambient_file.d.ts(8,1): error TS1036: Statements are not allowed in ambient contexts.
+exit 2

@@ -1,0 +1,13 @@
+switch.ts(3,103): error TS2345: Argument of type '"c"' is not assignable to parameter of type 'never'.
+switch.ts(4,19): error TS2366: Function lacks ending return statement and return type does not include 'undefined'.
+switch.ts(4,84): error TS2367: This comparison appears to be unintentional because the types '"b"' and '"c"' have no overlap.
+switch.ts(5,58): error TS2322: Type '"a"' is not assignable to type '"b"'.
+switch.ts(5,95): error TS2339: Property 'foo' does not exist on type '"b"'.
+switch.ts(5,122): error TS2322: Type '"c"' is not assignable to type '"a"'.
+switch.ts(6,106): error TS2339: Property 'length' does not exist on type 'string | number'.
+  Property 'length' does not exist on type 'number'.
+switch.ts(6,126): error TS2678: Type '"foo"' is not comparable to type '"bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"'.
+switch.ts(6,155): error TS2322: Type 'boolean' is not assignable to type 'string'.
+switch.ts(8,98): error TS2454: Variable 'r' is used before being assigned.
+switch.ts(10,71): error TS2454: Variable 'z' is used before being assigned.
+exit 2

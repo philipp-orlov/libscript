@@ -1,0 +1,15 @@
+declare let a: { x: any }; declare let b: { x: unknown }; declare let c: { x: never }; declare let d: { x: string };
+a = b; b = a; c = a; c = b; c = d; d = a; d = b; d = c; a = c;
+declare let e: any; declare let n: never; const f: string = e; const g: never = e; const h: { x: 1 } = n; n = e;
+declare let i: (x: never) => void;
+declare let j: (x: string) => void;
+declare let k: (x: unknown) => void;
+declare let l: (x: any) => void;
+i = j;
+j = i;
+j = k;
+k = j;
+l = j;
+j = l;
+k = l;
+i = k;

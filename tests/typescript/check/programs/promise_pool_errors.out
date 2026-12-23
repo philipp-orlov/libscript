@@ -1,0 +1,12 @@
+promise_pool_errors.ts(13,21): error TS2416: Property 'name' in type 'PoolError' is not assignable to the same property in base type 'Error'.
+  Type 'number' is not assignable to type 'string'.
+promise_pool_errors.ts(39,70): error TS2345: Argument of type 'number' is not assignable to parameter of type '() => void'.
+promise_pool_errors.ts(57,39): error TS2820: Type '"faild"' is not assignable to type '"canceled" | "done" | "failed"'. Did you mean '"failed"'?
+promise_pool_errors.ts(90,27): error TS2561: Object literal may only specify known properties, but 'limits' does not exist in type 'PoolOptions'. Did you mean to write 'limit'?
+promise_pool_errors.ts(92,48): error TS2339: Property 'toUpperCase' does not exist on type 'number'.
+promise_pool_errors.ts(92,65): error TS2339: Property 'reason' does not exist on type '{ status: "done"; value: number; tries: number; }'.
+promise_pool_errors.ts(93,46): error TS2339: Property 'value' does not exist on type '{ status: "done"; value: "early" | "late"; tries: number; } | { status: "failed"; reason: unknown; tries: number; }'.
+  Property 'value' does not exist on type '{ status: "failed"; reason: unknown; tries: number; }'.
+promise_pool_errors.ts(95,9): error TS2322: Type 'number' is not assignable to type 'string'.
+promise_pool_errors.ts(99,17): error TS18046: 'e' is of type 'unknown'.
+exit 2

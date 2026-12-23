@@ -1,0 +1,9 @@
+jsdoc_types.ts(1,8): error TS17020: '?' at the start of a type is not valid TypeScript syntax. Did you mean to write 'string | null | undefined'?
+jsdoc_types.ts(2,8): error TS17019: '?' at the end of a type is not valid TypeScript syntax. Did you mean to write 'string | undefined'?
+jsdoc_types.ts(3,8): error TS17020: '!' at the start of a type is not valid TypeScript syntax. Did you mean to write 'string'?
+jsdoc_types.ts(4,8): error TS17019: '!' at the end of a type is not valid TypeScript syntax. Did you mean to write 'string'?
+jsdoc_types.ts(5,8): error TS8020: JSDoc types can only be used inside documentation comments.
+jsdoc_types.ts(6,8): error TS17020: '?' at the start of a type is not valid TypeScript syntax. Did you mean to write 'string | number | null | undefined'?
+jsdoc_types.ts(7,15): error TS17020: '?' at the start of a type is not valid TypeScript syntax. Did you mean to write 'string | null | undefined'?
+jsdoc_types.ts(7,25): error TS17020: '?' at the start of a type is not valid TypeScript syntax. Did you mean to write 'string | null | undefined'?
+exit 2

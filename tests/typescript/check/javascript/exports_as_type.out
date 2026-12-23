@@ -1,0 +1,2 @@
+a.js(2,12): error TS2749: 'exports' refers to a value, but is being used as a type here. Did you mean 'typeof exports'?
+exit 2

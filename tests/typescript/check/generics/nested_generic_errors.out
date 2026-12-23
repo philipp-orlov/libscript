@@ -1,0 +1,28 @@
+nested_generic_errors.ts(3,7): error TS2322: Type 'Box<Box<number>>' is not assignable to type 'Box<Box<string>>'.
+  Type 'Box<number>' is not assignable to type 'Box<string>'.
+    Type 'number' is not assignable to type 'string'.
+nested_generic_errors.ts(4,7): error TS2322: Type 'Pair<Box<string>, string[]>' is not assignable to type 'Pair<Box<number>, string[]>'.
+  Type 'Box<string>' is not assignable to type 'Box<number>'.
+    Type 'string' is not assignable to type 'number'.
+nested_generic_errors.ts(6,7): error TS2322: Type 'Pair<Box<string>, string[]>' is not assignable to type 'Pair<Box<number>, string[]>'.
+  Type 'Box<string>' is not assignable to type 'Box<number>'.
+    Type 'string' is not assignable to type 'number'.
+nested_generic_errors.ts(7,7): error TS2322: Type 'Map<string, Box<string>[]>' is not assignable to type 'Map<string, Box<number>[]>'.
+  Type 'Box<string>[]' is not assignable to type 'Box<number>[]'.
+    Type 'Box<string>' is not assignable to type 'Box<number>'.
+      Type 'string' is not assignable to type 'number'.
+nested_generic_errors.ts(9,7): error TS2322: Type 'Map<string, Box<string>[]>' is not assignable to type 'Map<string, Box<number>[]>'.
+  Type 'Box<string>[]' is not assignable to type 'Box<number>[]'.
+    Type 'Box<string>' is not assignable to type 'Box<number>'.
+      Type 'string' is not assignable to type 'number'.
+nested_generic_errors.ts(10,7): error TS2322: Type 'Promise<Box<string>>' is not assignable to type 'Promise<Box<number>>'.
+  Type 'Box<string>' is not assignable to type 'Box<number>'.
+    Type 'string' is not assignable to type 'number'.
+nested_generic_errors.ts(11,43): error TS2322: Type 'Box<{ x: { y: string; }; }>' is not assignable to type 'Box<{ x: { y: number; }; }>'.
+  Type '{ x: { y: string; }; }' is not assignable to type '{ x: { y: number; }; }'.
+    The types of 'x.y' are incompatible between these types.
+      Type 'string' is not assignable to type 'number'.
+nested_generic_errors.ts(12,7): error TS2322: Type 'Box<() => string>' is not assignable to type 'Box<() => number>'.
+  Type '() => string' is not assignable to type '() => number'.
+    Type 'string' is not assignable to type 'number'.
+exit 2

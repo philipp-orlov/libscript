@@ -1,0 +1,6 @@
+a.tsx(4,16): error TS2322: Type '{ class: string; }' is not assignable to type 'HTMLAttributes<HTMLDivElement> & { ref?: Ref<HTMLDivElement> | undefined; }'.
+  Property 'class' does not exist on type 'HTMLAttributes<HTMLDivElement> & { ref?: Ref<HTMLDivElement> | undefined; }'. Did you mean 'className'?
+a.tsx(5,18): error TS2322: Type '"radio"' is not assignable to type '"checkbox" | "text" | undefined'.
+a.tsx(5,61): error TS2339: Property 'foo' does not exist on type 'string'.
+b.tsx(1,23): error TS2686: 'React' refers to a UMD global, but the current file is a module. Consider adding an import instead.
+exit 2

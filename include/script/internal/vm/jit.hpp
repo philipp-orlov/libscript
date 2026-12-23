@@ -84,7 +84,7 @@ SCRIPT_JIT_ABI double mathAtan2Of(double y, double x) noexcept;
 /// `Math.hypot` of two doubles, for compiled code.
 SCRIPT_JIT_ABI double mathHypotOf(double x, double y) noexcept;
 /// The functions of `Math` the SSA tier does itself (`Unary`: any other of one double).
-enum class MathOp : std::uint8_t { None, Unary, Floor, Ceil, Trunc, Round, Sqrt, Abs, Fround, Min, Max, Imul };
+enum class MathOp : std::uint8_t { None, Unary, Floor, Ceil, Trunc, Round, Sqrt, Abs, Fround, Clz32, Min, Max, Imul };
 MathOp mathOp(FastNative native, const void* data) noexcept;
 /// `String.prototype.charAt`, and with data 1 `charCodeAt`: compiled code reads a character itself.
 FastNative stringCharNative() noexcept;
@@ -95,6 +95,8 @@ FastNative stringCompareNative() noexcept;
 /// `String.prototype.indexOf` and its family (`startsWith` is data 3, `endsWith` 4): compiled code compares a short constant
 /// itself.
 FastNative stringIndexOfNative() noexcept;
+/// Its answer for two strings and a position that is an int32 or undefined.
+JSValue stringSearchQuick(JSValue self, JSValue needle, JSValue from, int how);
 /// `String.prototype.slice`, `substring` (data 1) and `substr` (2): compiled code compares a short range with a constant
 /// itself (`s.slice(a, b) === 'k'`).
 FastNative stringSliceNative() noexcept;
@@ -103,6 +105,10 @@ FastNative parseIntNative() noexcept;
 /// `RegExp.prototype.test`, and its usual case without a call that may run script (`regexpTestQuick`: 1 or 0, -1 when
 /// it is not that case).
 FastNative regexpTestNative() noexcept;
+/// `Array.prototype.includes` (data 0), `indexOf` (1) and `lastIndexOf` (2), and for the first two what they answer with no
+/// script run: `self` an array with no hole on the way, `from` an int32 or undefined; false for the rest.
+FastNative arrayIndexOfNative() noexcept;
+bool arraySearchQuick(JSValue self, JSValue needle, JSValue from, bool includes, JSValue* out) noexcept;
 int regexpTestQuick(VM& vm, JSValue self, JSValue str);
 /// The usual cases of `parseInt` (a number, a short decimal string), without a call: false for the rest.
 bool parseIntQuick(JSValue v, JSValue r, JSValue* out) noexcept;
@@ -113,6 +119,13 @@ JSObject* newTableObject(VM& vm, JSFunction* f);
 /// `this` for `new f(...)` of a native constructor `f` whose prototype's root shape (of three slots in place) is `root`,
 /// owned: a plain object, but for `Date` one with the state in its own cell.
 JSObject* newNativeThis(VM& vm, JSFunction* f, Shape* root);
+/// The constructor of `Date`, and `new Date()`, `new Date(number)` or `new Date(date)` with no script run: owned, or null
+/// for another argument.
+FastNative dateCtorNative() noexcept;
+JSObject* newDateQuick(VM& vm, JSValue from, std::uint32_t argc);
+/// `Date.prototype.getTime` (and `valueOf`), and its answer for `self`: false when that is no Date.
+FastNative dateGetTimeNative() noexcept;
+bool dateTimeQuick(JSValue self, JSValue* out) noexcept;
 /// `DataView.prototype.getInt8` and the others: data is the element kind, and 256 for a set.
 FastNative dataViewAccessNative() noexcept;
 /// `%TypedArray%.prototype.set`, which optimized code does in place between two arrays of bytes.
@@ -304,6 +317,7 @@ int jitPromiseNew(VM& vm, std::uint32_t index);
 int jitPromiseSettle(VM& vm, std::uint32_t index);
 int jitRestSlice(VM& vm, std::uint32_t index);
 int jitSpreadObj(VM& vm, std::uint32_t index);
+int jitSpreadArr(VM& vm, std::uint32_t index);
 int jitKeysOf(VM& vm, std::uint32_t index);
 int jitForInHas(VM& vm, std::uint32_t index);
 /// `a.push(v)` or `a.pop()` the optimized code did not finish in place: the native (checked by the caller) called.
@@ -346,8 +360,6 @@ int jitArgStore(VM& vm, std::uint32_t index);
 int jitDefPrivate(VM& vm, std::uint32_t index);
 int jitIterNext(VM& vm, std::uint32_t index);
 int jitIterClose(VM& vm, std::uint32_t index);
-int jitAsyncIterNext(VM& vm, std::uint32_t index);
-int jitIterUnpack(VM& vm, std::uint32_t index);
 int jitGetElem(VM& vm, std::uint32_t index);
 int jitGetSuperProp(VM& vm, std::uint32_t index);
 int jitPutElem(VM& vm, std::uint32_t index);

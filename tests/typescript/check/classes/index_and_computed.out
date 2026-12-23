@@ -1,0 +1,21 @@
+index_and_computed.ts(2,55): error TS1166: A computed property name in a class property declaration must have a simple literal type or a 'unique symbol' type.
+index_and_computed.ts(4,7): error TS2339: Property 'foo' does not exist on type 'number'.
+index_and_computed.ts(5,8): error TS2339: Property 'foo' does not exist on type 'number'.
+index_and_computed.ts(6,7): error TS2339: Property 'foo' does not exist on type 'string'.
+index_and_computed.ts(7,1): error TS18046: 'a.other' is of type 'unknown'.
+index_and_computed.ts(8,7): error TS2339: Property 'foo' does not exist on type 'string'.
+index_and_computed.ts(9,3): error TS2339: Property 'lit' does not exist on type 'typeof A'.
+index_and_computed.ts(10,39): error TS2411: Property 'b' of type 'string' is not assignable to 'string' index type 'number'.
+index_and_computed.ts(10,48): error TS2411: Property 'c' of type '() => void' is not assignable to 'string' index type 'number'.
+index_and_computed.ts(10,113): error TS2411: Property 'e' of type 'number' is not assignable to 'string' index type 'string'.
+index_and_computed.ts(10,128): error TS2339: Property 'foo' does not exist on type 'string'.
+index_and_computed.ts(11,13): error TS2339: Property 'foo' does not exist on type 'number'.
+index_and_computed.ts(12,41): error TS1071: 'private' modifier cannot appear on an index signature.
+index_and_computed.ts(13,1): error TS2542: Index signature in type 'C' only permits reading.
+index_and_computed.ts(15,16): error TS2339: Property 'foo' does not exist on type 'number'.
+index_and_computed.ts(16,12): error TS2339: Property 'foo' does not exist on type 'string'.
+index_and_computed.ts(17,9): error TS2339: Property 'a' does not exist on type 'D'.
+index_and_computed.ts(18,11): error TS2392: Multiple constructor implementations are not allowed.
+index_and_computed.ts(18,31): error TS2392: Multiple constructor implementations are not allowed.
+index_and_computed.ts(20,23): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

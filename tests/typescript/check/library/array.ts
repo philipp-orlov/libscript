@@ -1,0 +1,25 @@
+const a = [3, 1, 2];
+a.map(x => x + "").filter(s => s.length > 1).reduce((x, y) => x + y).toFixed();
+a.reduce((acc, x) => { acc[x] = "s"; return acc; }, {} as Record<number, string>)[1].foo;
+a.reduce((acc, x) => acc.concat(x), []);
+a.find(x => x > 1).toFixed();
+a.sort((x, y) => x > y);
+a.sort((x, y) => x - y).foo;
+a.indexOf("1"); a.includes("1"); a.join(1); a.slice("0");
+a.flatMap(x => [x, "s"]).foo;
+[[1], [2, "a"]].flat().foo;
+a.entries().next().value.foo;
+for (const [i, v] of a.entries()) { i.foo; v.foo; }
+Array.from({ length: 3 }, (_, i) => i).foo; Array.from("abc").foo; Array.from(new Set([1])).foo; Array.of(1, "a");
+Array.isArray(a) && a.foo; new Array(3).foo; new Array("a", "b").foo; Array<number>(3).foo;
+a.forEach((x, i, arr, extra) => {}); a.some(x => { x; }); a.every((x): x is 1 => x === 1);
+a.at(-1).toFixed();
+a.concat(["s"]);
+a.push(...["a"]);
+a.splice(0, 1, "x");
+a.fill("s");
+[...a, "s"].foo;
+a.toSorted().foo;
+a.with(0, "s");
+a.findLast(x => x)?.foo;
+Object.groupBy(a, x => x > 1 ? "big" : "small").big.foo;

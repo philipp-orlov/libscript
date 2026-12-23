@@ -1,0 +1,19 @@
+type_arguments.ts(3,9): error TS2314: Generic type 'A<T>' requires 1 type argument(s).
+type_arguments.ts(4,9): error TS2314: Generic type 'A<T>' requires 1 type argument(s).
+type_arguments.ts(5,9): error TS2707: Generic type 'B<T, U>' requires between 1 and 2 type arguments.
+type_arguments.ts(6,33): error TS2322: Type 'string' is not assignable to type 'number'.
+type_arguments.ts(7,9): error TS2707: Generic type 'B<T, U>' requires between 1 and 2 type arguments.
+type_arguments.ts(8,25): error TS2706: Required type parameters may not follow optional type parameters.
+type_arguments.ts(9,12): error TS2744: Type parameter defaults can only reference previously declared type parameters.
+type_arguments.ts(11,8): error TS2315: Type 'N' is not generic.
+type_arguments.ts(12,11): error TS2300: Duplicate identifier 'T'.
+type_arguments.ts(13,24): error TS2302: Static members cannot reference class type parameters.
+type_arguments.ts(13,39): error TS2302: Static members cannot reference class type parameters.
+type_arguments.ts(14,7): error TS2558: Expected 1 type arguments, but got 2.
+type_arguments.ts(16,8): error TS2314: Generic type 'Promise<T>' requires 1 type argument(s).
+type_arguments.ts(17,10): error TS2314: Generic type 'Array<T>' requires 1 type argument(s).
+type_arguments.ts(18,8): error TS2314: Generic type 'Map<K, V>' requires 2 type argument(s).
+type_arguments.ts(19,26): error TS2315: Type 'T' is not generic.
+type_arguments.ts(21,3): error TS2558: Expected 1 type arguments, but got 2.
+type_arguments.ts(22,35): error TS2314: Generic type 'Self' requires 1 type argument(s).
+exit 2

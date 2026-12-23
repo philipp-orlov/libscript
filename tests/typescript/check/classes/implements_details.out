@@ -1,0 +1,25 @@
+implements_details.ts(2,7): error TS2420: Class 'A' incorrectly implements interface 'I'.
+  Type 'A' is missing the following properties from type 'I': a, m, r
+implements_details.ts(3,24): error TS2416: Property 'a' in type 'B' is not assignable to the same property in base type 'I'.
+  Type 'number' is not assignable to type 'string'.
+implements_details.ts(3,31): error TS2416: Property 'm' in type 'B' is not assignable to the same property in base type 'I'.
+  Type '(x: number) => void' is not assignable to type '(x: string) => void'.
+    Types of parameters 'x' and 'x' are incompatible.
+      Type 'string' is not assignable to type 'number'.
+implements_details.ts(3,48): error TS2416: Property 'r' in type 'B' is not assignable to the same property in base type 'I'.
+  Type 'number' is not assignable to type '1'.
+implements_details.ts(4,33): error TS2416: Property 'b' in type 'C' is not assignable to the same property in base type 'I'.
+  Type 'string' is not assignable to type 'number'.
+implements_details.ts(5,7): error TS2420: Class 'D' incorrectly implements interface 'I'.
+  Property 'a' is private in type 'D' but not in type 'I'.
+implements_details.ts(6,24): error TS2564: Property 'a' has no initializer and is not definitely assigned in the constructor.
+implements_details.ts(6,37): error TS7006: Parameter 'x' implicitly has an 'any' type.
+implements_details.ts(7,20): error TS2864: A class cannot implement a primitive type like 'string'. It can only implement other named object types.
+implements_details.ts(10,7): error TS2720: Class 'J' incorrectly implements class 'H'. Did you mean to extend 'H' and inherit its members as a subclass?
+  Property 'p' is protected but type 'J' is not a class derived from 'H'.
+implements_details.ts(11,20): error TS2500: A class can only implement an identifier/qualified-name with optional type arguments.
+implements_details.ts(14,20): error TS2422: A class can only implement an object type or intersection of object types with statically known members.
+implements_details.ts(15,7): error TS2559: Type 'N' has no properties in common with type 'Partial<I>'.
+implements_details.ts(16,16): error TS2420: Class 'O' incorrectly implements interface 'I'.
+  Type 'O' is missing the following properties from type 'I': m, r
+exit 2

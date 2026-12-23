@@ -1,0 +1,4 @@
+a.ts(1,7): error TS2322: Type 'string' is not assignable to type 'number'.
+tsconfig.json(4,3): error TS1005: ',' expected.
+tsconfig.json(5,1): error TS1005: ',' expected.
+exit 2

@@ -1,0 +1,17 @@
+overload_return_union.ts(4,8): error TS2339: Property 'foo' does not exist on type 'string'.
+overload_return_union.ts(4,18): error TS2339: Property 'foo' does not exist on type 'number'.
+overload_return_union.ts(4,25): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'string | number' is not assignable to parameter of type 'number'.
+      Type 'string' is not assignable to type 'number'.
+overload_return_union.ts(5,10): error TS2394: This overload signature is not compatible with its implementation signature.
+overload_return_union.ts(9,10): error TS2394: This overload signature is not compatible with its implementation signature.
+overload_return_union.ts(11,10): error TS2394: This overload signature is not compatible with its implementation signature.
+overload_return_union.ts(15,8): error TS2339: Property 'foo' does not exist on type 'string'.
+overload_return_union.ts(17,7): error TS2322: Type '{ (x: string): string; (x: number): number; }' is not assignable to type '(x: number) => string'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Type 'number' is not assignable to type 'string'.
+overload_return_union.ts(18,7): error TS2322: Type '{ (x: string): string; (x: number): number; }' is not assignable to type '(x: boolean) => string'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Type 'boolean' is not assignable to type 'string'.
+exit 2

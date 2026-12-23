@@ -1,0 +1,16 @@
+literal_to_intersection.ts(6,11): error TS2339: Property 'foo' does not exist on type '"a"'.
+literal_to_intersection.ts(7,1): error TS2571: Object is of type 'unknown'.
+literal_to_intersection.ts(8,24): error TS2339: Property 'foo' does not exist on type '"a" | "b"'.
+  Property 'foo' does not exist on type '"a"'.
+literal_to_intersection.ts(9,31): error TS2339: Property 'foo' does not exist on type '"a" & { x: 1; }'.
+literal_to_intersection.ts(10,10): error TS2339: Property 'foo' does not exist on type '1'.
+literal_to_intersection.ts(12,12): error TS2339: Property 'foo' does not exist on type 'E.A'.
+literal_to_intersection.ts(13,25): error TS2339: Property 'foo' does not exist on type '{ a: string; b: number; }'.
+literal_to_intersection.ts(14,12): error TS2339: Property 'foo' does not exist on type '"a"'.
+literal_to_intersection.ts(16,13): error TS2339: Property 'foo' does not exist on type 'number | "a"'.
+  Property 'foo' does not exist on type 'number'.
+literal_to_intersection.ts(17,8): error TS2345: Argument of type '1' is not assignable to parameter of type 'never'.
+literal_to_intersection.ts(19,26): error TS2339: Property 'foo' does not exist on type 'string'.
+literal_to_intersection.ts(19,31): error TS2339: Property 'foo' does not exist on type 'number | "m"'.
+  Property 'foo' does not exist on type 'number'.
+exit 2

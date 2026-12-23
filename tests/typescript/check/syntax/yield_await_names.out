@@ -1,0 +1,2 @@
+yield_await_names.ts(1,39): error TS1005: ';' expected.
+exit 2

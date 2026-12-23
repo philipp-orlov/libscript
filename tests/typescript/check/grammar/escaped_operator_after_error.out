@@ -1,0 +1,4 @@
+a.ts(3,1): error TS1109: Expression expected.
+a.ts(3,8): error TS1109: Expression expected.
+b.ts(3,1): error TS1109: Expression expected.
+exit 2

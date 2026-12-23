@@ -1,0 +1,15 @@
+optional_calls.ts(3,1): error TS2722: Cannot invoke an object which is possibly 'undefined'.
+optional_calls.ts(4,5): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+optional_calls.ts(5,8): error TS2339: Property 'foo' does not exist on type 'string'.
+optional_calls.ts(7,1): error TS2722: Cannot invoke an object which is possibly 'undefined'.
+optional_calls.ts(8,10): error TS2339: Property 'foo' does not exist on type 'string'.
+optional_calls.ts(9,12): error TS2339: Property 'foo' does not exist on type 'Date'.
+optional_calls.ts(10,1): error TS2722: Cannot invoke an object which is possibly 'undefined'.
+optional_calls.ts(11,1): error TS2721: Cannot invoke an object which is possibly 'null'.
+optional_calls.ts(12,9): error TS2339: Property 'foo' does not exist on type '1'.
+optional_calls.ts(13,7): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+optional_calls.ts(15,13): error TS2339: Property 'foo' does not exist on type 'string'.
+optional_calls.ts(16,7): error TS2339: Property 'foo' does not exist on type 'string'.
+optional_calls.ts(17,32): error TS2339: Property 'foo' does not exist on type 'string'.
+exit 2

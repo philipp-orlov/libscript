@@ -1,0 +1,13 @@
+overloads.js(19,9): error TS2339: Property 'foo' does not exist on type 'string'.
+overloads.js(20,4): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+overloads.js(21,13): error TS2339: Property 'foo' does not exist on type 'number'.
+overloads.js(22,4): error TS2345: Argument of type 'boolean' is not assignable to parameter of type 'string'.
+overloads.js(28,19): error TS1005: '}' expected.
+overloads.js(28,20): error TS1223: 'type' tag already specified.
+overloads.js(29,19): error TS1005: ']' expected.
+overloads.js(30,20): error TS1005: '}' expected.
+overloads.js(32,22): error TS2339: Property 'foo' does not exist on type 'string'.
+overloads.js(34,18): error TS18048: 'x' is possibly 'undefined'.
+overloads.js(34,20): error TS2339: Property 'foo' does not exist on type 'string'.
+overloads.js(36,21): error TS2339: Property 'bar' does not exist on type 'string'.
+exit 2

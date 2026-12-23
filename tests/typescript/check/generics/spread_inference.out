@@ -1,0 +1,11 @@
+spread_inference.ts(2,31): error TS2339: Property 'foo' does not exist on type '[number, string, boolean, boolean]'.
+spread_inference.ts(3,25): error TS2339: Property 'foo' does not exist on type '[1, 2]'.
+spread_inference.ts(4,21): error TS2339: Property 'foo' does not exist on type '[number, string]'.
+spread_inference.ts(6,16): error TS2339: Property 'foo' does not exist on type '[number, 2]'.
+spread_inference.ts(7,7): error TS2556: A spread argument must either have a tuple type or be passed to a rest parameter.
+spread_inference.ts(9,20): error TS2339: Property 'foo' does not exist on type 'boolean'.
+spread_inference.ts(10,1): error TS2345: Argument of type '[]' is not assignable to parameter of type '[...unknown[], unknown]'.
+  Source has 0 element(s) but target requires 1.
+spread_inference.ts(12,26): error TS2339: Property 'foo' does not exist on type '[...number[], "a"]'.
+spread_inference.ts(13,5): error TS2345: Argument of type 'number' is not assignable to parameter of type 'readonly unknown[]'.
+exit 2

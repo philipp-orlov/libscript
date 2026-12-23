@@ -1,0 +1,15 @@
+errors.ts(1,18): error TS2304: Cannot find name 'Foo'.
+errors.ts(2,18): error TS2322: Type 'boolean' is not assignable to type 'string | number | symbol'.
+errors.ts(3,18): error TS2322: Type '{}' is not assignable to type 'string | number | symbol'.
+errors.ts(4,21): error TS2322: Type 'T' is not assignable to type 'string | number | symbol'.
+errors.ts(5,59): error TS2304: Cannot find name 'L'.
+errors.ts(6,33): error TS7061: A mapped type may not declare properties or methods.
+errors.ts(7,10): error TS7039: Mapped object type implicitly has an 'any' template type.
+errors.ts(9,73): error TS2339: Property 'b' does not exist on type '{ a: "a"; }'.
+errors.ts(9,82): error TS2339: Property 'foo' does not exist on type '"a"'.
+errors.ts(12,5): error TS2339: Property 'foo' does not exist on type 'string'.
+errors.ts(15,3): error TS2339: Property 'b' does not exist on type 'J'.
+errors.ts(16,6): error TS2339: Property 'foo' does not exist on type '1'.
+errors.ts(17,6): error TS2339: Property 'foo' does not exist on type '1'.
+errors.ts(18,16): error TS7061: A mapped type may not declare properties or methods.
+exit 2

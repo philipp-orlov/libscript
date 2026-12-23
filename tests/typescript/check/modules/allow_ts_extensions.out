@@ -1,0 +1,4 @@
+main.ts(2,19): error TS2846: A declaration file cannot be imported without 'import type'. Did you mean to import an implementation file './d.ts' instead?
+main.ts(4,3): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(5,15): error TS2307: Cannot find module './q.ts' or its corresponding type declarations.
+exit 2

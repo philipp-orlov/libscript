@@ -1,0 +1,11 @@
+abstract_and_declare.ts(1,1): error TS1242: 'abstract' modifier can only appear on a class, method, or property declaration.
+abstract_and_declare.ts(2,1): error TS1242: 'abstract' modifier can only appear on a class, method, or property declaration.
+abstract_and_declare.ts(3,1): error TS1242: 'abstract' modifier can only appear on a class, method, or property declaration.
+abstract_and_declare.ts(4,1): error TS1242: 'abstract' modifier can only appear on a class, method, or property declaration.
+abstract_and_declare.ts(5,9): error TS1030: 'declare' modifier already seen.
+abstract_and_declare.ts(5,23): error TS7005: Variable 'b' implicitly has an 'any' type.
+abstract_and_declare.ts(6,1): error TS1042: 'async' modifier cannot be used here.
+abstract_and_declare.ts(7,1): error TS1044: 'static' modifier cannot appear on a module or namespace element.
+abstract_and_declare.ts(8,1): error TS1044: 'public' modifier cannot appear on a module or namespace element.
+abstract_and_declare.ts(9,1): error TS1024: 'readonly' modifier can only appear on a property declaration or index signature.
+exit 2

@@ -1,0 +1,35 @@
+unique.ts(2,49): error TS2339: Property 'foo' does not exist on type 'number'.
+unique.ts(2,59): error TS2339: Property 'foo' does not exist on type 'string'.
+unique.ts(4,16): error TS2418: Type of computed property's value is 'string', which is not assignable to type 'number'.
+unique.ts(5,7): error TS2741: Property '[a]' is missing in type '{}' but required in type 'I'.
+unique.ts(6,1): error TS2532: Object is possibly 'undefined'.
+unique.ts(6,6): error TS2339: Property 'foo' does not exist on type 'string'.
+unique.ts(8,7): error TS2322: Type 'unique symbol' is not assignable to type 'keyof I'.
+unique.ts(9,7): error TS2322: Type 'typeof b' is not assignable to type 'typeof a'.
+unique.ts(11,7): error TS2322: Type 'typeof a' is not assignable to type 'typeof k4'.
+unique.ts(12,63): error TS1331: A property of a class whose type is a 'unique symbol' type must be both 'static' and 'readonly'.
+unique.ts(12,90): error TS1331: A property of a class whose type is a 'unique symbol' type must be both 'static' and 'readonly'.
+unique.ts(12,90): error TS2564: Property 'u' has no initializer and is not definitely assigned in the constructor.
+unique.ts(13,12): error TS2339: Property 'foo' does not exist on type 'number'.
+unique.ts(14,8): error TS2339: Property 'foo' does not exist on type 'number'.
+unique.ts(15,12): error TS2339: Property 'foo' does not exist on type 'string'.
+unique.ts(16,5): error TS2339: Property 'foo' does not exist on type 'unique symbol'.
+unique.ts(17,1): error TS18048: 'a.description' is possibly 'undefined'.
+unique.ts(18,14): error TS2339: Property 'foo' does not exist on type 'string'.
+unique.ts(19,1): error TS2469: The '+' operator cannot be applied to type 'symbol'.
+unique.ts(20,4): error TS2731: Implicit conversion of a 'symbol' to a 'string' will fail at runtime. Consider wrapping this expression in 'String(...)'.
+unique.ts(21,1): error TS2367: This comparison appears to be unintentional because the types 'typeof a' and 'typeof b' have no overlap.
+unique.ts(23,17): error TS2339: Property 'foo' does not exist on type 'unique symbol'.
+unique.ts(24,8): error TS2339: Property 'nope' does not exist on type 'SymbolConstructor'.
+unique.ts(26,1): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+unique.ts(27,11): error TS2554: Expected 0-1 arguments, but got 2.
+unique.ts(28,2): error TS2469: The '+' operator cannot be applied to type 'symbol'.
+unique.ts(29,23): error TS2339: Property 'foo' does not exist on type 'symbol'.
+unique.ts(30,19): error TS2678: Type 'typeof b' is not comparable to type 'typeof a'.
+unique.ts(31,46): error TS2322: Type 'symbol' is not assignable to type 'unique symbol'.
+unique.ts(31,69): error TS2322: Type 'symbol' is not assignable to type 'unique symbol'.
+unique.ts(37,7): error TS2322: Type 'symbol' is not assignable to type 'unique symbol'.
+unique.ts(38,25): error TS7006: Parameter 'h' implicitly has an 'any' type.
+unique.ts(41,4): error TS2339: Property 'foo' does not exist on type 'number'.
+unique.ts(42,4): error TS2339: Property 'foo' does not exist on type 'string'.
+exit 2

@@ -92,6 +92,7 @@ OP(InitSetterElem, "RRR")
 OP(SetProto, "RR-")
 OP(RestSlice, "RRN")
 OP(SpreadObj, "RR-")
+OP(SpreadArr, "RRR")
 OP(ObjRest, "RRR")
 OP(IterRest, "RR-")
 OP(NewClass, "RNN")
@@ -141,9 +142,11 @@ OP(IterInit, "RR-")
 OP(IterNext, "RRN")
 OP(Yield, "RR-")
 OP(Await, "RR-")
-OP(AsyncIterInit, "RR-")
-OP(AsyncIterNext, "RR-")
-OP(IterUnpack, "RR-")
+// AsyncIterInit a b c: b's async iterator into a and its `next` into a+1, or its sync one wrapped to look async; what
+// `b[Symbol.asyncIterator]` gave is in c already when c is not 0.
+OP(AsyncIterInit, "RRR")
+// CheckObject a b: a TypeError unless a holds an object, of what b says (0: an iterator's result, 1: an async iterator).
+OP(CheckObject, "RN-")
 OP(IterClose, "RN-")
 OP(NewRegExp, "RKK")
 OP(NewPrivateName, "RA-")
@@ -267,3 +270,9 @@ OP(InitLexical, "ARN")
 OP(WithStill, "RRA")
 // Decorator a b: the engine's function b for a class with decorators (builtins_script.cpp, `decoratorFunction`), into a.
 OP(Decorator, "RN-")
+// JNotArrayIter ->slow: jumps unless an array is iterated as the language made it, as far as the VM knows now (slow is right
+// either way, and finds out): `[a, b] = [x, y]` then takes the values without the array (`Compiler::bindLiteral`).
+OP(JNotArrayIter, "NJ")
+// JNotScriptFn a ->slow: jumps unless the register holds a function in JavaScript of this realm. `for...of` calls the `next`
+// of a program's iterator itself then (as `for await` does), so that the call can run in place; slow is right for any.
+OP(JNotScriptFn, "RJ")

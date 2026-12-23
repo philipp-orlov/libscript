@@ -1,0 +1,11 @@
+type A<T extends string> = T;
+type B<T> = T extends string ? A<T> : never;
+type C<T> = T extends string ? 1 : A<T>;
+type D<T> = T["x"];
+type E<T> = T extends { x: 1 } ? T["x"] : T["x"];
+type F<T> = T extends any[] ? T[number] : T[number];
+type G<T> = T extends (infer U)[] ? A<U> : never;
+type H<T> = T extends (infer U extends string)[] ? A<U> : never;
+type I = string extends Foo ? 1 : 2;
+type J<T> = T extends Record<infer K, 1> ? { [P in K]: 1 } : never;
+type K<T, U> = T extends U ? A<U> : never;

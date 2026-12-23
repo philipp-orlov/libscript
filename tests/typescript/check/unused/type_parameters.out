@@ -1,0 +1,9 @@
+type_parameters.ts(3,19): error TS6196: 'T' is declared but never used.
+type_parameters.ts(4,19): error TS6196: 'T' is declared but never used.
+type_parameters.ts(5,16): error TS6196: 'T' is declared but never used.
+type_parameters.ts(5,23): error TS6196: 'V' is declared but never used.
+type_parameters.ts(6,20): error TS6196: 'T' is declared but never used.
+type_parameters.ts(7,15): error TS6196: 'T' is declared but never used.
+type_parameters.ts(8,56): error TS6196: 'V' is declared but never used.
+type_parameters.ts(12,24): error TS6196: 'T' is declared but never used.
+exit 2

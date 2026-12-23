@@ -1174,9 +1174,10 @@ private:
         detail::decRef(key);
         return known;
     }
-    std::uint16_t atom(const String& name)
+    std::uint16_t atom(const String& name) { return atom(vm_.internKey(name)); }
+    /// The same of a name or a symbol whose count the block takes.
+    std::uint16_t atom(Key key)
     {
-        Key key = vm_.internKey(name);  // a count the block keeps
         // A name the source spells: there are only as many as the source has, so objects keyed by it may grow shapes
         // freely (Shape::after limits the transitions of names made at run time).
         if (key->kind == detail::CellKind::String)
@@ -1936,6 +1937,7 @@ private:
     void closeDisposal();
     void emitDispose(std::uint16_t scope, bool async);
     void bindPattern(const Node& target, std::uint16_t value, bool init, VarKind kind);
+    bool bindLiteral(const Node& target, const Node& literal, bool init, VarKind kind);
     void bindTarget(const Node& target, std::uint16_t value, bool init, VarKind kind, const std::uint16_t* ref = nullptr);
     /// Annex B: a call as the target of an assignment, an update or a `for` head is no early error in sloppy code. The
     /// call is made, and then a ReferenceError is thrown. (Not a call of `import`, and not a tagged template.)
@@ -2536,6 +2538,9 @@ std::uint16_t Compiler::arrayLit(const Node& n, int dst)
             const std::uint16_t it = temps(2);
             const std::uint16_t v = temp();
             Label top, done;
+            // (A plain array is copied at once, and says so with a hole.)
+            emit(Op::SpreadArr, v, t, src);
+            emitJump(Op::JHole, v, done);
             emit(Op::IterInit, it, src);
             bind(top);
             emit(Op::IterNext, v, it, 0);
@@ -4262,6 +4267,8 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
     if (target.kind == NK::ArrayPattern || target.kind == NK::ObjectPattern) {
         if (n.op != Tok::Assign)
             syntaxError(n, "Invalid destructuring assignment target");
+        if (unused && dst < 0 && bindLiteral(target, *n.b, false, VarKind::None))
+            return finish(mark);
         const std::uint16_t v = exprTemp(*n.b);
         bindPattern(target, v, false, VarKind::None);
         return finish(v);
@@ -5302,6 +5309,8 @@ void Compiler::varDecl(const Node& n)
         } else {
             if (!d->b)
                 syntaxError(*d, "Missing initializer in destructuring declaration");
+            if (bindLiteral(target, *d->b, lexical, n.varKind))
+                continue;
             const std::uint16_t mark = fn_->top;
             const std::uint16_t v = exprTemp(*d->b);
             bindPattern(target, v, lexical, n.varKind);
@@ -5343,6 +5352,77 @@ void Compiler::bindTarget(const Node& target, std::uint16_t value, bool init, Va
     } else {
         syntaxError(target, "Invalid destructuring assignment target");
     }
+}
+
+namespace {
+/// A target or a default a pattern may be compiled with twice: names and literals, members of such, sums of such.
+bool isPlain(const Node& n, int depth = 0)
+{
+    if (depth > 4)
+        return false;
+    switch (n.kind) {
+    case NK::Identifier: case NK::NumberLit: case NK::StringLit: case NK::BoolLit: case NK::NullLit: case NK::ThisExpr: return true;
+    case NK::Member: return !n.optional && isPlain(*n.a, depth + 1) && (!n.computed || isPlain(*n.b, depth + 1));
+    case NK::Binary: return isPlain(*n.a, depth + 1) && isPlain(*n.b, depth + 1);
+    default: return false;
+    }
+}
+}  // namespace
+
+/// `[a, b] = [x, y]` of a few values and plain targets, where nothing looks at the array: the values first, then each target
+/// takes its own, as long as arrays are iterated as the language made them; else the array is made and taken apart. False,
+/// with nothing done, for anything else.
+bool Compiler::bindLiteral(const Node& target, const Node& literal, bool init, VarKind kind)
+{
+    if (target.kind != NK::ArrayPattern || literal.kind != NK::ArrayLit || target.list.empty() || target.list.size() > 6 ||
+        literal.list.size() > 6)
+        return false;
+    for (const ecmascript::NodePtr& e : literal.list)
+        if (e->kind == NK::Hole || e->kind == NK::Spread)
+            return false;
+    for (const ecmascript::NodePtr& e : target.list) {
+        const Node& t = e->kind == NK::AssignPattern ? *e->a : *e;
+        if ((t.kind != NK::Identifier && t.kind != NK::Member) || !isPlain(t) || (e->kind == NK::AssignPattern && !isPlain(*e->b)))
+            return false;
+    }
+    const std::uint16_t mark = fn_->top;
+    std::uint16_t values[6];
+    for (std::size_t k = 0; k < literal.list.size(); ++k)
+        values[k] = exprTemp(*literal.list[k]);
+    Label slow, after;
+    emitJump(Op::JNotArrayIter, 0, slow);
+    for (std::size_t k = 0; k < target.list.size(); ++k) {
+        const std::uint16_t inner = fn_->top;
+        const Node* t = target.list[k].get();
+        std::uint16_t ref[2];
+        const bool hasRef = !init && targetRef(*t, ref);
+        std::uint16_t v;
+        if (k < literal.list.size()) {
+            v = values[k];
+        } else {
+            v = temp();
+            emit(Op::LoadUndef, v);
+        }
+        if (t->kind == NK::AssignPattern) {
+            Label has;
+            emitJump(Op::JNotUndefined, v, has);
+            exprNamed(*t->b, v, String());
+            bind(has);
+            t = t->a.get();
+        }
+        bindTarget(*t, v, init, kind, hasRef ? ref : nullptr);
+        fn_->top = inner;
+    }
+    jump(after);
+    bind(slow);
+    const std::uint16_t a = temp();
+    emit(Op::NewArray, a, std::uint32_t(literal.list.size()), literal.list.empty());
+    for (std::size_t k = 0; k < literal.list.size(); ++k)
+        emit(Op::ArrayPush, a, values[k]);
+    bindPattern(target, a, init, kind);
+    bind(after);
+    fn_->top = mark;
+    return true;
 }
 
 void Compiler::bindPattern(const Node& target, std::uint16_t value, bool init, VarKind kind)
@@ -5674,7 +5754,24 @@ void Compiler::forInOf(const Node& n, bool isOf)
     const std::uint16_t it = temps(2);
     std::uint16_t fi = 0;
     if (isOf && n.isAsync) {
-        emit(Op::AsyncIterInit, it, src);
+        // The method and `next` read through caches, as a program's own; what has no method goes to the sync iterator.
+        const std::uint16_t inner = fn_->top;
+        const std::uint16_t m = temps(2);
+        Label general, open;
+        emit(Op::LoadUndef, m);
+        emitJump(Op::JNullish, src, general);
+        emit(Op::Mov, m + 1u, src);
+        detail::incRef(vm_.atoms.symAsyncIterator);
+        emitCached(Op::GetProp, m, src, atom(vm_.atoms.symAsyncIterator));
+        emitJump(Op::JNullish, m, general);
+        emit(Op::Call, it, m, 0);
+        emit(Op::CheckObject, it, 1);
+        emitCached(Op::GetProp, it + 1u, it, atom(String(u"next")));
+        jump(open);
+        bind(general);
+        emit(Op::AsyncIterInit, it, src, m);
+        bind(open);
+        fn_->top = inner;
     } else if (isOf) {
         emit(Op::IterInit, it, src);
     } else {
@@ -5703,14 +5800,45 @@ void Compiler::forInOf(const Node& n, bool isOf)
         jump(unpacked);
         bind(general);
     }
+    Label native, stepped;
+    if (isOf && !n.isAsync) {
+        // An iterator of the program's: its `next` called as any function, so that the call can run in place and its result
+        // need not be made. (No `next` in the iterator's register while it runs: what it throws does not close the iterator.)
+        const std::uint16_t inner = fn_->top;
+        emitJump(Op::JNotScriptFn, it + 1u, native);
+        const std::uint16_t next = temp();
+        const std::uint16_t call = temps(2);
+        emit(Op::Mov, next, it + 1u);
+        emit(Op::Mov, call, next);
+        emit(Op::Mov, call + 1u, it);
+        emit(Op::LoadUndef, it + 1u);
+        emit(Op::Call, v, call, 0);
+        emit(Op::CheckObject, v, 0);
+        emitCached(Op::GetProp, call, v, atom(String(u"done")));
+        emitJump(Op::JTrue, call, end);
+        emitCached(Op::GetProp, v, v, atom(String(u"value")));
+        emit(Op::Mov, it + 1u, next);
+        jump(stepped);
+        fn_->top = inner;
+        bind(native);
+    }
     if (n.isAsync) {
-        emit(Op::AsyncIterNext, v, it);
+        const std::uint16_t inner = fn_->top;
+        const std::uint16_t call = temps(2);
+        emit(Op::Mov, call, it + 1u);
+        emit(Op::Mov, call + 1u, it);
+        emit(Op::Call, v, call, 0);
         emit(Op::Await, v, v);
-        emit(Op::IterUnpack, v, v);
+        emit(Op::CheckObject, v, 0);
+        emitCached(Op::GetProp, call, v, atom(String(u"done")));
+        emitJump(Op::JTrue, call, end);
+        emitCached(Op::GetProp, v, v, atom(String(u"value")));
+        fn_->top = inner;
     } else {
         emit(Op::IterNext, v, it, 0);
+        emitJump(Op::JHole, v, end);
     }
-    emitJump(Op::JHole, v, end);
+    bind(stepped);
     if (!isOf)
         emitFusedJump(Op::ForInHas, v, fi, top);  // (`top` is a few instructions back: the distance always fits)
     // From here an early way out (`break`, `return`, an exception) closes the iterator.

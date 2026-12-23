@@ -1,0 +1,6 @@
+symbol_names_of_own_class.ts(4,22): error TS2449: Class 'A' used before its declaration.
+symbol_names_of_own_class.ts(5,13): error TS2449: Class 'A' used before its declaration.
+symbol_names_of_own_class.ts(9,13): error TS2449: Class 'B' used before its declaration.
+symbol_names_of_own_class.ts(10,6): error TS2449: Class 'B' used before its declaration.
+symbol_names_of_own_class.ts(12,64): error TS2449: Class 'C' used before its declaration.
+exit 2

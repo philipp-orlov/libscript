@@ -1,0 +1,28 @@
+using.ts(4,26): error TS2339: Property 'foo' does not exist on type 'number'.
+using.ts(4,31): error TS2588: Cannot assign to 'r' because it is a constant.
+using.ts(5,13): error TS2850: The initializer of a 'using' declaration must be either an object with a '[Symbol.dispose]()' method, or be 'null' or 'undefined'.
+using.ts(5,26): error TS2741: Property '[Symbol.dispose]' is missing in type '{ x: number; }' but required in type 'Disposable'.
+using.ts(5,83): error TS2741: Property '[Symbol.dispose]' is missing in type 'AR' but required in type 'Disposable'.
+  This initializer has a '[Symbol.asyncDispose]()' method. Did you mean to use 'await using'?
+using.ts(6,70): error TS2851: The initializer of an 'await using' declaration must be either an object with a '[Symbol.asyncDispose]()' or '[Symbol.dispose]()' method, or be 'null' or 'undefined'.
+using.ts(6,77): error TS2339: Property 'foo' does not exist on type 'string'.
+using.ts(7,16): error TS2852: 'await using' statements are only allowed within async functions and at the top levels of modules.
+using.ts(8,96): error TS18047: 'y' is possibly 'null'.
+using.ts(9,32): error TS2339: Property 'foo' does not exist on type 'number'.
+using.ts(9,104): error TS1493: The left-hand side of a 'for...in' statement cannot be a 'using' declaration.
+using.ts(10,9): error TS1492: 'using' declarations may not have binding patterns.
+using.ts(10,26): error TS2448: Block-scoped variable 'using' used before its declaration.
+using.ts(10,26): error TS2454: Variable 'using' is used before being assigned.
+using.ts(10,26): error TS7053: Element implicitly has an 'any' type because expression of type 'any' can't be used to index type 'Number'.
+using.ts(10,33): error TS2304: Cannot find name 'q'.
+using.ts(10,52): error TS1155: 'using' declarations must be initialized.
+using.ts(10,52): error TS7005: Variable 'z' implicitly has an 'any' type.
+using.ts(11,1): error TS1491: 'export' modifier cannot appear on a 'using' declaration.
+using.ts(12,22): error TS1547: 'using' declarations are not allowed in 'case' or 'default' clauses unless contained within a block.
+using.ts(14,22): error TS2339: Property 'foo' does not exist on type 'number'.
+using.ts(15,11): error TS2345: Argument of type 'number' is not assignable to parameter of type 'Disposable'.
+using.ts(16,13): error TS2345: Argument of type 'number' is not assignable to parameter of type '() => void'.
+using.ts(17,11): error TS1156: 'using' declarations can only be declared inside a block.
+using.ts(18,1): error TS1491: 'declare' modifier cannot appear on a 'using' declaration.
+using.ts(20,7): error TS2339: Property 'foo' does not exist on type '1'.
+exit 2

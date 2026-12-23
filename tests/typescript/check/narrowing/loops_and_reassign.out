@@ -1,0 +1,26 @@
+loops_and_reassign.ts(2,43): error TS18047: 'n.next' is possibly 'null'.
+loops_and_reassign.ts(2,88): error TS2339: Property 'foo' does not exist on type 'string'.
+loops_and_reassign.ts(2,109): error TS18047: 'n' is possibly 'null'.
+loops_and_reassign.ts(3,82): error TS18048: 'x' is possibly 'undefined'.
+loops_and_reassign.ts(3,84): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+loops_and_reassign.ts(3,108): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+loops_and_reassign.ts(3,115): error TS18048: 'x' is possibly 'undefined'.
+loops_and_reassign.ts(3,117): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+loops_and_reassign.ts(4,71): error TS18047: 'x' is possibly 'null'.
+loops_and_reassign.ts(4,73): error TS2339: Property 'foo' does not exist on type 'string'.
+loops_and_reassign.ts(5,43): error TS2339: Property 'foo' does not exist on type 'number'.
+loops_and_reassign.ts(5,66): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+loops_and_reassign.ts(5,82): error TS2339: Property 'foo' does not exist on type 'string'.
+loops_and_reassign.ts(6,35): error TS18046: 'x' is of type 'unknown'.
+loops_and_reassign.ts(6,62): error TS18046: 'y' is of type 'unknown'.
+loops_and_reassign.ts(6,86): error TS2339: Property 'foo' does not exist on type '{}'.
+loops_and_reassign.ts(6,153): error TS2339: Property 'foo' does not exist on type 'string'.
+loops_and_reassign.ts(6,173): error TS18048: 'b' is possibly 'undefined'.
+loops_and_reassign.ts(7,39): error TS2339: Property 'foo' does not exist on type 'string'.
+loops_and_reassign.ts(7,103): error TS2339: Property 'foo' does not exist on type 'string'.
+loops_and_reassign.ts(7,157): error TS18047: 'z' is possibly 'null'.
+exit 2

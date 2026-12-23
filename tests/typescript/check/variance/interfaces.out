@@ -1,0 +1,19 @@
+interfaces.ts(8,12): error TS2322: Type 'Co<Animal>' is not assignable to type 'Co<Dog>'.
+  Property 'bark' is missing in type 'Animal' but required in type 'Dog'.
+interfaces.ts(9,1): error TS2322: Type 'Contra<Dog>' is not assignable to type 'Contra<Animal>'.
+  Property 'bark' is missing in type 'Animal' but required in type 'Dog'.
+interfaces.ts(10,1): error TS2322: Type 'Inv<Dog>' is not assignable to type 'Inv<Animal>'.
+  Types of property 'set' are incompatible.
+    Type '(x: Dog) => void' is not assignable to type '(x: Animal) => void'.
+      Types of parameters 'x' and 'x' are incompatible.
+        Property 'bark' is missing in type 'Animal' but required in type 'Dog'.
+interfaces.ts(10,12): error TS2322: Type 'Inv<Animal>' is not assignable to type 'Inv<Dog>'.
+  The types returned by 'get()' are incompatible between these types.
+    Property 'bark' is missing in type 'Animal' but required in type 'Dog'.
+interfaces.ts(14,1): error TS2322: Type 'Co<Contra<Dog>>' is not assignable to type 'Co<Contra<Animal>>'.
+  Type 'Contra<Dog>' is not assignable to type 'Contra<Animal>'.
+    Property 'bark' is missing in type 'Animal' but required in type 'Dog'.
+interfaces.ts(16,11): error TS2322: Type 'Contra<Contra<Animal>>' is not assignable to type 'Contra<Contra<Dog>>'.
+  Type 'Contra<Dog>' is not assignable to type 'Contra<Animal>'.
+    Property 'bark' is missing in type 'Animal' but required in type 'Dog'.
+exit 2

@@ -70,7 +70,7 @@ bool mergeOp(Op op)
     case Op::JNotUndefined: case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe:
     case Op::JNotGt: case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe: case Op::JLtI: case Op::JLeI: case Op::JGtI:
     case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI:
-    case Op::JStrictEqI: case Op::JNotCode:
+    case Op::JStrictEqI: case Op::JNotCode: case Op::JNotArrayIter:
     case Op::GetProp: case Op::PutProp: case Op::GetElem: case Op::PutElem: case Op::NewObject: case Op::NewArray:
     case Op::ArrayPush: case Op::InitProp: case Op::InitElem: case Op::Call: case Op::New: case Op::Ret: case Op::Throw:
     case Op::NewBox: case Op::GetBox: case Op::PutBox: case Op::Closure: case Op::FnBox:
@@ -531,9 +531,10 @@ std::vector<CodeBlock*> viaCallee(VM& vm, const CodeBlock& c, std::uint32_t at)
 }
 
 /// The script function a read at `at` (a `GetProp` and its cache word) calls: the one getter its cache has found, on a
-/// prototype while the chain to it is as it was (`getterIs` tests the same), into `fn`; with the block it runs. `set`: the
+/// prototype while the chain to it is as it was (`getterIs` tests the same), or on the object itself when its code has made
+/// one function only, into `fn`; with the block it runs. `set`: the
 /// setter a store (a `PutProp`) calls.
-CodeBlock* getterAt(const CodeBlock& c, std::uint32_t at, JSValue* fn, bool set = false)
+CodeBlock* getterAt(VM& vm, const CodeBlock& c, std::uint32_t at, JSValue* fn, bool set = false)
 {
     const std::uint16_t id = c.code[at + 1].a;
     if (id == kNoCache || id >= c.caches.size())
@@ -542,6 +543,13 @@ CodeBlock* getterAt(const CodeBlock& c, std::uint32_t at, JSValue* fn, bool set 
     if (ic.shape || !ic.pad || ic.pad > c.poly.size() || c.poly[ic.pad - 1].n != 1)
         return nullptr;
     const PolyEntry& e = c.poly[ic.pad - 1].e[0];
+    if (e.kind == PolyEntry::OwnAccessor && e.next) {
+        CodeBlock* own = vm.codeByUid(e.next);
+        if (!own || !own->only)
+            return nullptr;
+        *fn = toJSValue(own->only);
+        return own;
+    }
     if (e.kind != PolyEntry::ProtoAccessor || !e.validity || !e.validity->valid || !e.holder)
         return nullptr;
     const auto* gs = reinterpret_cast<const GetterSetter*>(e.holder->slotAt(e.index)[0].asCell());
@@ -632,7 +640,8 @@ JSValue boundAt(VM& vm, const CodeBlock& c, std::uint32_t at, unsigned* nbound)
 }
 
 /// The code of the function the caller gives a call at `at` as its first argument, when the caller makes it right there
-/// (`a.map(function (v) { ... })`); 0 when it is not known.
+/// (`a.map(function (v) { ... })`), or the function a global or a variable around the caller holds now (`a.reduce(add, 0)`;
+/// a guess, as all of the profile is: the copy tests the function's code). 0 when it is not known.
 std::uint64_t callbackGiven(VM& vm, const CodeBlock& c, std::uint32_t at)
 {
     const Ins& in = c.code[at];
@@ -647,6 +656,19 @@ std::uint64_t callbackGiven(VM& vm, const CodeBlock& c, std::uint32_t at)
         if (w2 < 0)
             return 0;
         made = &c.code[std::size_t(w2)];
+    }
+    JSValue held = JSValue::undefined();
+    if (made->opcode() == Op::GetGlobal && made->b < c.atoms.size()) {
+        std::uint8_t attrs = 0;
+        const JSValue* slot = vm.globalVar(c.atoms[made->b], &attrs);
+        if (slot && !(attrs & attr::kAccessor))
+            held = *slot;
+    } else if (made->opcode() == Op::GetUpval && c.made == 1 && c.only && made->b < c.only->nUpvals) {
+        held = c.only->upvals()[made->b]->value;
+    }
+    if (isFunction(held)) {
+        const auto* f = static_cast<JSFunction*>(asObject(held));
+        return (f->flags & JSFunction::kNative) || !f->code || otherRealm(vm, f) ? 0 : vm.fullCode(f->code)->uid;
     }
     if (made->opcode() != Op::Closure || made->b >= c.children.size())
         return 0;
@@ -926,7 +948,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             c->code[j + 1].opcode() == Op::Cache) {
             const bool set = in.opcode() == Op::PutProp;
             JSValue fn = JSValue::undefined();
-            CodeBlock* C = getterAt(*c, j, &fn, set);
+            CodeBlock* C = getterAt(vm, *c, j, &fn, set);
             if (C && otherRealm(vm, static_cast<JSFunction*>(asObject(fn))))
                 C = nullptr;
             const std::uint32_t cost = C ? std::uint32_t(C->code.size()) + C->nregs + 6 : 0;

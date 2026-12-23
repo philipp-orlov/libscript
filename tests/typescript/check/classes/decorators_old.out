@@ -1,0 +1,30 @@
+decorators_old.ts(9,30): error TS2554: Expected 2 arguments, but got 0.
+decorators_old.ts(9,30): error TS1240: Unable to resolve signature of property decorator when called as an expression.
+  This expression is not callable.
+    Type 'void' has no call signatures.
+decorators_old.ts(9,67): error TS1241: Unable to resolve signature of method decorator when called as an expression.
+  Argument of type 'TypedPropertyDescriptor<(x: number) => void>' is not assignable to parameter of type 'TypedPropertyDescriptor<(x: string) => void>'.
+    Types of property 'value' are incompatible.
+      Type '((x: number) => void) | undefined' is not assignable to type '((x: string) => void) | undefined'.
+        Type '(x: number) => void' is not assignable to type '(x: string) => void'.
+          Types of parameters 'x' and 'x' are incompatible.
+            Type 'string' is not assignable to type 'number'.
+decorators_old.ts(9,109): error TS1239: Unable to resolve signature of parameter decorator when called as an expression.
+  The runtime will invoke the decorator with 3 arguments, but the decorator expects 2.
+decorators_old.ts(9,128): error TS1329: 'zero' accepts too few arguments to be used as a decorator here. Did you mean to call it first and write '@zero()'?
+decorators_old.ts(9,142): error TS1241: Unable to resolve signature of method decorator when called as an expression.
+  Argument of type 'TypedPropertyDescriptor<() => void>' is not assignable to parameter of type 'number'.
+decorators_old.ts(9,156): error TS1240: Unable to resolve signature of property decorator when called as an expression.
+  The runtime will invoke the decorator with 2 arguments, but the decorator expects 1.
+decorators_old.ts(9,156): error TS1271: Decorator function return type is 'void | (new (...a: any[]) => object)' but is expected to be 'void' or 'any'.
+  Type 'new (...a: any[]) => object' is not assignable to type 'void'.
+decorators_old.ts(9,228): error TS1207: Decorators cannot be applied to multiple get/set accessors of the same name.
+decorators_old.ts(10,27): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+decorators_old.ts(10,44): error TS1238: Unable to resolve signature of class decorator when called as an expression.
+  Argument of type 'typeof D' is not assignable to parameter of type 'number'.
+decorators_old.ts(10,44): error TS1270: Decorator function return type 'ClassDecorator' is not assignable to type 'void | typeof D'.
+decorators_old.ts(10,60): error TS1238: Unable to resolve signature of class decorator when called as an expression.
+  The runtime will invoke the decorator with 1 arguments, but the decorator expects 2.
+decorators_old.ts(12,2): error TS1270: Decorator function return type 'string' is not assignable to type 'void | typeof F'.
+decorators_old.ts(14,12): error TS1270: Decorator function return type 'number' is not assignable to type 'void | TypedPropertyDescriptor<() => void>'.
+exit 2

@@ -1,0 +1,10 @@
+weak_types.ts(3,7): error TS2559: Type '{ c: number; }' has no properties in common with type 'Opts'.
+weak_types.ts(5,7): error TS2559: Type '"s"' has no properties in common with type 'Opts'.
+weak_types.ts(6,7): error TS2559: Type '1' has no properties in common with type 'Opts'.
+weak_types.ts(7,7): error TS2559: Type '() => number' has no properties in common with type 'Opts'.
+weak_types.ts(12,7): error TS2559: Type 'L' has no properties in common with type 'Opts'.
+weak_types.ts(14,3): error TS2559: Type 'typeof L' has no properties in common with type 'Opts'.
+weak_types.ts(15,3): error TS2559: Type 'number[]' has no properties in common with type 'Opts'.
+weak_types.ts(17,3): error TS2560: Value of type '() => Opts' has no properties in common with type 'Opts'. Did you mean to call it?
+weak_types.ts(18,7): error TS2322: Type 'string' is not assignable to type 'number | Opts'.
+exit 2

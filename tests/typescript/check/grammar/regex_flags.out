@@ -1,0 +1,14 @@
+regex_flags.ts(3,15): error TS1500: Duplicate regular expression flag.
+regex_flags.ts(4,14): error TS1499: Unknown regular expression flag.
+regex_flags.ts(5,14): error TS1501: This regular expression flag is only available when targeting 'es2022' or later.
+regex_flags.ts(6,15): error TS1502: The Unicode (u) flag and the Unicode Sets (v) flag cannot be set simultaneously.
+regex_flags.ts(7,23): error TS18063: Duplicate named capturing groups are only available when targeting 'es2025' or later.
+regex_flags.ts(8,15): error TS1532: There is no capturing group named 'missing' in this regular expression.
+regex_flags.ts(9,16): error TS1533: This backreference refers to a group that does not exist. There are only 1 capturing groups in this regular expression.
+regex_flags.ts(10,13): error TS1517: Range out of order in character class.
+regex_flags.ts(11,14): error TS1507: There is nothing available for repetition.
+regex_flags.ts(12,16): error TS1005: ')' expected.
+regex_flags.ts(13,15): error TS1529: Unknown Unicode property name or value.
+regex_flags.ts(14,12): error TS1530: Unicode property value expressions are only available when the Unicode (u) flag or the Unicode Sets (v) flag is set.
+regex_flags.ts(15,14): error TS1506: Numbers out of order in quantifier.
+exit 2

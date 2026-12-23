@@ -962,9 +962,12 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from)
 {
     Shape* const mine = shapeOf(vm);
     Shape* const theirs = from->shapeOf(vm);
+    // The pair of the last time: the shapes of ids that are alive do not change (`releaseShapeId` forgets the pair).
+    const bool known = vm.takenFrom == theirs->id && vm.takenRoot == mine->id;
     if (cls() != ObjClass::Plain || from->cls() != ObjClass::Plain || mine->count != 0 || theirs->isDictionary() ||
         (mine->flags & (Shape::kDictionary | Shape::kOwnRoot)) || (h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) ||
-        (theirs->keyBits & keyBit(vm.atoms.symHasInstance)))
+        // (Another name can have the same bit: `keyBits` alone does not tell.)
+        (!known && (theirs->keyBits & keyBit(vm.atoms.symHasInstance)) && theirs->indexOf(vm.atoms.symHasInstance) >= 0))
         return false;
     constexpr std::uint32_t kMost = 32;
     const std::uint32_t count = theirs->count;
@@ -973,8 +976,7 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from)
     if (count == 0)
         return true;
     Shape* last;
-    if (vm.takenFrom == theirs->id && vm.takenRoot == mine->id) {
-        // The pair of the last time: the shapes of ids that are alive do not change (`releaseShapeId` forgets the pair).
+    if (known) {
         last = vm.shapeById(vm.takenTo);
     } else {
         Key keys[kMost];
@@ -1090,6 +1092,29 @@ void JSObject::compactDictionary(VM& vm)
     (void)vm;
 }
 
+/// The shape of a plain object of shape `s` once property `i`, not its last, is gone: the properties after it added again
+/// without it. Null when the object is to become a dictionary: one of many properties, or a program whose deletes keep on
+/// making new shapes (`VM::cutShapes`: names that come and go in any order would give a shape to each order).
+static Shape* shapeWithout(VM& vm, Shape* s, std::uint32_t i)
+{
+    constexpr std::uint32_t kMost = 16, kNewShapes = 512;
+    if (s->count > kMost)
+        return nullptr;
+    Shape* t = s;
+    while (t->count > i)
+        t = t->parent;
+    for (std::uint32_t k = i + 1; t && k < s->count; ++k) {
+        const Entry e = s->entryAt(k);
+        Shape* next = t->findTransition(e.key, e.attrs);
+        if (!next && vm.cutShapes < kNewShapes) {
+            ++vm.cutShapes;
+            next = t->after(vm, e.key, e.attrs);
+        }
+        t = next;
+    }
+    return t;
+}
+
 bool JSObject::deleteOwn(VM& vm, Key key)
 {
     vm.makeOldIfYoung(this);
@@ -1124,6 +1149,12 @@ bool JSObject::deleteOwn(VM& vm, Key key)
             removed = *slotAt(std::uint32_t(i));
             *slotAt(std::uint32_t(i)) = JSValue::undefined();
             h.shape = s->parent->id;
+        } else if (Shape* t = cls() == ObjClass::Plain && !vm.isGlobal(this) ? shapeWithout(vm, s, std::uint32_t(i)) : nullptr) {
+            removed = *slotAt(std::uint32_t(i));
+            for (std::uint32_t k = std::uint32_t(i) + 1; k < s->count; ++k)
+                *slotAt(k - 1) = *slotAt(k);
+            *slotAt(s->count - 1) = JSValue::undefined();
+            h.shape = t->id;
         } else {
             toDictionary(vm);
             return deleteOwn(vm, key);

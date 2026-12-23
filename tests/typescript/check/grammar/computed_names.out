@@ -1,0 +1,4 @@
+computed_names.ts(3,58): error TS1169: A computed property name in an interface must refer to an expression whose type is a literal type or a 'unique symbol' type.
+computed_names.ts(11,10): error TS1164: Computed property names are not allowed in enums.
+computed_names.ts(13,29): error TS2464: A computed property name must be of type 'string', 'number', 'symbol', or 'any'.
+exit 2

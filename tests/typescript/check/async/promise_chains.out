@@ -1,0 +1,34 @@
+promise_chains.ts(2,15): error TS2339: Property 'foo' does not exist on type 'number'.
+promise_chains.ts(3,30): error TS2339: Property 'foo' does not exist on type 'string'.
+promise_chains.ts(4,49): error TS2339: Property 'foo' does not exist on type 'boolean'.
+promise_chains.ts(6,32): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+promise_chains.ts(7,32): error TS2339: Property 'foo' does not exist on type 'number'.
+promise_chains.ts(8,39): error TS2339: Property 'foo' does not exist on type 'never'.
+promise_chains.ts(9,8): error TS2345: Argument of type 'number' is not assignable to parameter of type '(value: number) => number | PromiseLike<number>'.
+promise_chains.ts(10,3): error TS2339: Property 'foo' does not exist on type 'Promise<number>'.
+promise_chains.ts(11,21): error TS2339: Property 'foo' does not exist on type 'number'.
+promise_chains.ts(12,53): error TS2339: Property 'foo' does not exist on type 'number'.
+promise_chains.ts(12,60): error TS2339: Property 'foo' does not exist on type 'string'.
+promise_chains.ts(12,65): error TS18047: 'c' is possibly 'null'.
+promise_chains.ts(13,33): error TS2339: Property 'foo' does not exist on type '[number, number]'.
+promise_chains.ts(14,53): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+promise_chains.ts(15,87): error TS2339: Property 'foo' does not exist on type 'number'.
+promise_chains.ts(15,113): error TS2339: Property 'value' does not exist on type 'PromiseSettledResult<string>'.
+  Property 'value' does not exist on type 'PromiseRejectedResult'.
+promise_chains.ts(16,30): error TS2339: Property 'foo' does not exist on type 'number'.
+promise_chains.ts(17,34): error TS18046: 'x' is of type 'unknown'.
+promise_chains.ts(18,28): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string | PromiseLike<string>'.
+promise_chains.ts(20,26): error TS2794: Expected 1 arguments, but got 0. Did you forget to include 'void' in your type argument to 'Promise'?
+promise_chains.ts(21,56): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number | PromiseLike<number>'.
+promise_chains.ts(22,32): error TS2339: Property 'foo' does not exist on type 'number'.
+promise_chains.ts(23,31): error TS2339: Property 'foo' does not exist on type 'never'.
+promise_chains.ts(24,41): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number | PromiseLike<number>'.
+promise_chains.ts(25,7): error TS2322: Type 'Promise<string | number>' is not assignable to type 'Promise<string>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+promise_chains.ts(26,7): error TS2322: Type 'Promise<number>' is not assignable to type 'Promise<void>'.
+  Type 'number' is not assignable to type 'void'.
+promise_chains.ts(27,1): error TS2348: Value of type 'PromiseConstructor' is not callable. Did you mean to include 'new'?
+exit 2

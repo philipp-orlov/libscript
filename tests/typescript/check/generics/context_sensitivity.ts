@@ -1,0 +1,15 @@
+declare function f<T>(o: { produce: (n: number) => T; consume: (t: T) => void }): T;
+f({ produce: n => n + "", consume: t => t.toFixed() });
+f({ consume: t => t.toFixed(), produce: n => n });
+f({ produce: () => 1, consume: t => { t.length; } });
+f({ consume(t) { t.foo; }, produce() { return 1; } });
+declare function g<T, U>(a: (x: T) => U, b: T, c: (u: U) => void): void;
+g(x => x.a, { a: 1 }, u => u.toFixed());
+g(x => x.b, { a: 1 }, u => u);
+declare function h<S>(init: () => S, act: { [k: string]: (s: S) => S }): S;
+h(() => ({ n: 0 }), { inc: s => ({ n: s.n + 1 }), bad: s => ({ n: s.m }), bad2: s => ({ m: 1 }) });
+const cb: (a: string, b: number) => void = (a, b) => { a.toFixed(); b.toFixed(); };
+const cbs: Array<(e: { t: string }) => void> = [e => e.t, e => e.x, (e, f) => 1];
+const u: ((x: string) => void) | number = x => x.foo;
+const v: ((x: string) => void) | ((x: number) => void) = x => x;
+let w: { m(x: number): string } = { m(x) { return x; } };

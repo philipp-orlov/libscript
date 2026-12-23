@@ -1,0 +1,32 @@
+equality_between_variables.ts(1,72): error TS2339: Property 'foo' does not exist on type 'string'.
+equality_between_variables.ts(1,79): error TS2339: Property 'foo' does not exist on type 'string'.
+equality_between_variables.ts(1,95): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+equality_between_variables.ts(1,116): error TS2339: Property 'foo' does not exist on type 'string'.
+equality_between_variables.ts(2,57): error TS2339: Property 'foo' does not exist on type '2 | 3'.
+  Property 'foo' does not exist on type '2'.
+equality_between_variables.ts(2,77): error TS2339: Property 'foo' does not exist on type '1'.
+equality_between_variables.ts(2,102): error TS2339: Property 'foo' does not exist on type '2'.
+equality_between_variables.ts(2,114): error TS2339: Property 'foo' does not exist on type '3'.
+equality_between_variables.ts(3,52): error TS2339: Property 'foo' does not exist on type 'string'.
+equality_between_variables.ts(3,78): error TS18048: 'x' is possibly 'undefined'.
+equality_between_variables.ts(3,113): error TS2339: Property 'foo' does not exist on type '"a" | 1'.
+  Property 'foo' does not exist on type '"a"'.
+equality_between_variables.ts(3,133): error TS2339: Property 'foo' does not exist on type 'string'.
+equality_between_variables.ts(4,59): error TS18049: 'x' is possibly 'null' or 'undefined'.
+equality_between_variables.ts(4,73): error TS2339: Property 'foo' does not exist on type 'string'.
+equality_between_variables.ts(4,107): error TS18047: 'x' is possibly 'null'.
+equality_between_variables.ts(4,135): error TS2339: Property 'foo' does not exist on type 'string'.
+equality_between_variables.ts(5,57): error TS2339: Property 'foo' does not exist on type '"s"'.
+equality_between_variables.ts(5,83): error TS18047: 'x' is possibly 'null'.
+equality_between_variables.ts(5,97): error TS2339: Property 'foo' does not exist on type '{ a: 1; }'.
+equality_between_variables.ts(6,54): error TS2339: Property 'foo' does not exist on type '"a" | "b"'.
+  Property 'foo' does not exist on type '"a"'.
+equality_between_variables.ts(6,76): error TS2339: Property 'foo' does not exist on type '"a"'.
+equality_between_variables.ts(6,88): error TS2339: Property 'foo' does not exist on type 'string'.
+equality_between_variables.ts(7,50): error TS2339: Property 'foo' does not exist on type 'true'.
+equality_between_variables.ts(7,62): error TS2339: Property 'foo' does not exist on type '"a" | false'.
+  Property 'foo' does not exist on type '"a"'.
+equality_between_variables.ts(7,83): error TS2339: Property 'foo' does not exist on type 'true'.
+equality_between_variables.ts(8,50): error TS2339: Property 'foo' does not exist on type '1n'.
+exit 2

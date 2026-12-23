@@ -1,0 +1,11 @@
+names_that_look_like_types.ts(2,45): error TS2842: 'boolean' is an unused renaming of 'a'. Did you intend to use it as a type annotation?
+names_that_look_like_types.ts(2,45): error TS7031: Binding element 'boolean' implicitly has an 'any' type.
+names_that_look_like_types.ts(3,19): error TS2842: 'string' is an unused renaming of 'b'. Did you intend to use it as a type annotation?
+names_that_look_like_types.ts(3,19): error TS7031: Binding element 'string' implicitly has an 'any' type.
+names_that_look_like_types.ts(4,29): error TS2842: 'number' is an unused renaming of 'c'. Did you intend to use it as a type annotation?
+names_that_look_like_types.ts(4,29): error TS7031: Binding element 'number' implicitly has an 'any' type.
+names_that_look_like_types.ts(5,29): error TS2842: 'number' is an unused renaming of 'd'. Did you intend to use it as a type annotation?
+names_that_look_like_types.ts(5,29): error TS7031: Binding element 'number' implicitly has an 'any' type.
+names_that_look_like_types.ts(6,21): error TS7031: Binding element 'number' implicitly has an 'any' type.
+names_that_look_like_types.ts(7,26): error TS7031: Binding element 'f' implicitly has an 'any' type.
+exit 2

@@ -1,0 +1,10 @@
+variadic_target_is_shorter.ts(4,9): error TS2322: Type '[string, number, ...T, ...U]' is not assignable to type '[...T, ...U]'.
+  Source provides no match for variadic element at position 0 in target.
+variadic_target_is_shorter.ts(5,9): error TS2322: Type '[...T, ...U, ...T, ...U, string]' is not assignable to type '[...T, ...U]'.
+  Target allows only 2 element(s) but source may have more.
+variadic_target_is_shorter.ts(6,9): error TS2322: Type '[string, number, ...T, ...U]' is not assignable to type '[string, ...T]'.
+  Source provides no match for variadic element at position 1 in target.
+variadic_target_is_shorter.ts(7,9): error TS2322: Type '[...T, ...U, number]' is not assignable to type '[...T, number]'.
+  Variadic element at position 1 in source does not match element at position 1 in target.
+variadic_target_is_shorter.ts(11,7): error TS2322: Type '1' is not assignable to type '2'.
+exit 2

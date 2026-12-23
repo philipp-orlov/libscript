@@ -1,0 +1,10 @@
+no_implicit_returns_more.ts(2,10): error TS7030: Not all code paths return a value.
+no_implicit_returns_more.ts(4,24): error TS7030: Not all code paths return a value.
+no_implicit_returns_more.ts(6,11): error TS7030: Not all code paths return a value.
+no_implicit_returns_more.ts(8,10): error TS7030: Not all code paths return a value.
+no_implicit_returns_more.ts(9,10): error TS7030: Not all code paths return a value.
+no_implicit_returns_more.ts(11,15): error TS7030: Not all code paths return a value.
+no_implicit_returns_more.ts(11,43): error TS7030: Not all code paths return a value.
+no_implicit_returns_more.ts(13,16): error TS7030: Not all code paths return a value.
+no_implicit_returns_more.ts(14,11): error TS7030: Not all code paths return a value.
+exit 2

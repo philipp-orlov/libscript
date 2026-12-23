@@ -1,0 +1,12 @@
+ambient_values.ts(3,27): error TS1039: Initializers are not allowed in ambient contexts.
+ambient_values.ts(4,17): error TS1039: Initializers are not allowed in ambient contexts.
+ambient_values.ts(5,19): error TS1254: A 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference.
+ambient_values.ts(7,32): error TS1066: In ambient enum declarations member initializer must be constant expression.
+ambient_values.ts(9,23): error TS1039: Initializers are not allowed in ambient contexts.
+ambient_values.ts(9,71): error TS1183: An implementation cannot be declared in ambient contexts.
+ambient_values.ts(10,22): error TS1183: An implementation cannot be declared in ambient contexts.
+ambient_values.ts(11,44): error TS1039: Initializers are not allowed in ambient contexts.
+ambient_values.ts(11,60): error TS1183: An implementation cannot be declared in ambient contexts.
+ambient_values.ts(11,64): error TS1036: Statements are not allowed in ambient contexts.
+ambient_values.ts(11,64): error TS2304: Cannot find name 'x'.
+exit 2

@@ -1,0 +1,7 @@
+a.tsx(3,104): error TS2322: Type '2' is not assignable to type '1'.
+a.tsx(4,1): error TS2339: Property 'q' does not exist on type 'JSX.IntrinsicElements'.
+a.tsx(5,1): error TS2874: This JSX tag requires 'Frag' to be in scope, but it could not be found.
+a.tsx(5,1): error TS2879: Using JSX fragments requires fragment factory 'Frag' to be in scope, but it could not be found.
+b.tsx(1,27): error TS7026: JSX element implicitly has type 'any' because no interface 'JSX.IntrinsicElements' exists.
+b.tsx(1,28): error TS2874: This JSX tag requires 'mk' to be in scope, but it could not be found.
+exit 2

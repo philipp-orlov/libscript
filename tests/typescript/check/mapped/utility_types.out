@@ -1,0 +1,24 @@
+utility_types.ts(2,7): error TS2741: Property 'nme' is missing in type '{ id: number; }' but required in type 'Pick<U, "id" | "nme">'.
+utility_types.ts(2,18): error TS2344: Type '"id" | "nme"' does not satisfy the constraint 'keyof U'.
+  Type '"nme"' is not assignable to type 'keyof U'. Did you mean '"name"'?
+utility_types.ts(3,28): error TS2353: Object literal may only specify known properties, and 'id' does not exist in type 'Omit<U, "id">'.
+utility_types.ts(4,7): error TS2741: Property 'y' is missing in type '{ x: number; }' but required in type 'Record<"x" | "y", number>'.
+utility_types.ts(5,7): error TS2741: Property 'email' is missing in type '{ id: number; name: string; }' but required in type 'Required<U>'.
+utility_types.ts(7,3): error TS2540: Cannot assign to 'id' because it is a read-only property.
+utility_types.ts(8,25): error TS2322: Type 'string' is not assignable to type 'number'.
+utility_types.ts(9,32): error TS2741: Property 'name' is missing in type '{ id: number; }' but required in type 'U'.
+utility_types.ts(10,17): error TS2344: Type 'U' does not satisfy the constraint 'string | number | symbol'.
+utility_types.ts(12,7): error TS2322: Type '"id"' is not assignable to type '"email" | "name"'.
+utility_types.ts(13,7): error TS2322: Type 'number' is not assignable to type 'string'.
+utility_types.ts(14,7): error TS2322: Type '"abc"' is not assignable to type '"ABC"'.
+utility_types.ts(15,7): error TS2322: Type '"ABC"' is not assignable to type '"aBC"'.
+utility_types.ts(16,7): error TS2322: Type 'string' is not assignable to type 'Lowercase<string>'.
+utility_types.ts(17,64): error TS2322: Type 'T' is not assignable to type 'Pick<U, keyof U>'.
+  Type 'Partial<U>' is not assignable to type 'Pick<U, keyof U>'.
+    Types of property 'id' are incompatible.
+      Type 'number | undefined' is not assignable to type 'number'.
+        Type 'undefined' is not assignable to type 'number'.
+utility_types.ts(17,71): error TS2322: Type 'Pick<U, keyof U>' is not assignable to type 'T'.
+  'Pick<U, keyof U>' is assignable to the constraint of type 'T', but 'T' could be instantiated with a different subtype of constraint 'Partial<U>'.
+utility_types.ts(18,48): error TS2322: Type 'string' is not assignable to type 'number'.
+exit 2

@@ -1,0 +1,21 @@
+type Concat<A extends readonly unknown[], B extends readonly unknown[]> = [...A, ...B];
+const a: Concat<[1, 2], [3]> = [1, 2, 4];
+declare function concat<A extends unknown[], B extends unknown[]>(a: [...A], b: [...B]): [...A, ...B];
+const c = concat([1, "a"], [true]);
+const d: [number, string, string] = c;
+declare function curry<A extends unknown[], B extends unknown[], R>(f: (...args: [...A, ...B]) => R, ...a: A): (...b: B) => R;
+const f = curry((a: number, b: string, c: boolean) => a, 1);
+f("a", true);
+f("a");
+f(1, true);
+type Tail<T extends unknown[]> = T extends [unknown, ...infer R] ? R : never;
+const t: Tail<[1, 2, 3]> = [2, 4];
+type Last<T extends unknown[]> = T extends [...unknown[], infer L] ? L : never;
+const l: Last<[1, "x"]> = 1;
+function rest<T extends unknown[]>(...args: [...T, number]) { const [a, ...b] = args; return args[0].x; }
+rest("a", 1);
+rest("a", "b");
+type M = [string, ...number[], boolean];
+const m: M = ["a", 1, 2, "x"];
+const m2: M = ["a", true];
+const m3: M = ["a"];

@@ -1,0 +1,16 @@
+new_target_super_meta.ts(2,1): error TS17013: Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.
+new_target_super_meta.ts(4,17): error TS17013: Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.
+new_target_super_meta.ts(6,7): error TS17013: Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.
+new_target_super_meta.ts(7,19): error TS2335: 'super' can only be referenced in a derived class.
+new_target_super_meta.ts(9,1): error TS2660: 'super' can only be referenced in members of derived classes or object literal expressions.
+new_target_super_meta.ts(10,16): error TS2337: Super calls are not permitted outside constructors or in nested functions inside constructors.
+new_target_super_meta.ts(12,9): error TS2337: Super calls are not permitted outside constructors or in nested functions inside constructors.
+new_target_super_meta.ts(12,24): error TS2339: Property 'm2' does not exist on type 'A'.
+new_target_super_meta.ts(14,3): error TS2377: Constructors for derived classes must contain a 'super' call.
+new_target_super_meta.ts(14,35): error TS2337: Super calls are not permitted outside constructors or in nested functions inside constructors.
+new_target_super_meta.ts(16,49): error TS2660: 'super' can only be referenced in members of derived classes or object literal expressions.
+new_target_super_meta.ts(16,84): error TS2660: 'super' can only be referenced in members of derived classes or object literal expressions.
+new_target_super_meta.ts(17,1): error TS1343: The 'import.meta' meta-property is only allowed when the '--module' option is 'es2020', 'es2022', 'esnext', 'system', 'node16', 'node18', 'node20', or 'nodenext'.
+new_target_super_meta.ts(18,1): error TS17013: Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.
+new_target_super_meta.ts(18,5): error TS17012: 'foo' is not a valid meta-property for keyword 'new'. Did you mean 'target'?
+exit 2

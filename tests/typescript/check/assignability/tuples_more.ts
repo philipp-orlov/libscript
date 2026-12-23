@@ -1,0 +1,14 @@
+declare let a: [string, number];
+declare let b: [string, number?];
+declare let c: [string, ...number[]];
+declare let d: [...string[], number];
+declare let e: (string | number)[];
+declare let f: [];
+a = ["x"];
+a = ["x", 1, 2];
+a = b; b = a; a = c; c = a; c = b; b = c;
+d = a; a = d; d = ["x", "y", 1]; d = [1]; d = ["x"];
+e = a; a = e; f = a; f = []; a = f;
+a = [1, "x"];
+const g: [x: string, y: number] = a; a.length = 3; const h: 2 = b.length; const i: 1 | 2 = b.length;
+const j: readonly [string, number] = a; const k: { 0: string; 1: string } = a; const l: { length: 3 } = a;

@@ -1,0 +1,14 @@
+main.ts(3,19): error TS2307: Cannot find module 'p/hidden' or its corresponding type declarations.
+main.ts(4,19): error TS2307: Cannot find module 'p/req' or its corresponding type declarations.
+main.ts(5,19): error TS7016: Could not find a declaration file for module 'p/jsonly'. '/test/node_modules/p/jsonly.js' implicitly has an 'any' type.
+main.ts(6,19): error TS2307: Cannot find module 'p/index.js' or its corresponding type declarations.
+main.ts(7,19): error TS2307: Cannot find module 'p/sub/b' or its corresponding type declarations.
+main.ts(10,19): error TS2307: Cannot find module '#bad' or its corresponding type declarations.
+main.ts(11,19): error TS2307: Cannot find module '#none' or its corresponding type declarations.
+main.ts(12,19): error TS2835: Relative import paths need explicit file extensions in ECMAScript imports when '--moduleResolution' is 'node16' or 'nodenext'. Did you mean './src/in.js'?
+main.ts(13,10): error TS2305: Module '"#in"' has no exported member 't'.
+main.ts(14,3): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(14,10): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(14,19): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(14,27): error TS2339: Property 'foo' does not exist on type '1'.
+exit 2

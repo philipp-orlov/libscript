@@ -1,0 +1,23 @@
+used_before_declaration.ts(1,1): error TS2448: Block-scoped variable 'x' used before its declaration.
+used_before_declaration.ts(1,1): error TS2454: Variable 'x' is used before being assigned.
+used_before_declaration.ts(3,5): error TS2449: Class 'A' used before its declaration.
+used_before_declaration.ts(4,13): error TS2450: Enum 'E' used before its declaration.
+used_before_declaration.ts(9,1): error TS2454: Variable 'g' is used before being assigned.
+used_before_declaration.ts(11,17): error TS2449: Class 'C' used before its declaration.
+used_before_declaration.ts(13,16): error TS2448: Block-scoped variable 'q' used before its declaration.
+used_before_declaration.ts(13,16): error TS2454: Variable 'q' is used before being assigned.
+used_before_declaration.ts(15,13): error TS2448: Block-scoped variable 's' used before its declaration.
+used_before_declaration.ts(16,12): error TS7022: 'i' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+used_before_declaration.ts(16,17): error TS2448: Block-scoped variable 'i' used before its declaration.
+used_before_declaration.ts(19,24): error TS2729: Property 'b' is used before its initialization.
+used_before_declaration.ts(19,57): error TS2729: Property 'd' is used before its initialization.
+used_before_declaration.ts(19,83): error TS2729: Property 'f1' is used before its initialization.
+used_before_declaration.ts(19,96): error TS2448: Block-scoped variable 'k1' used before its declaration.
+used_before_declaration.ts(23,3): error TS2448: Block-scoped variable 'inner' used before its declaration.
+used_before_declaration.ts(23,3): error TS2454: Variable 'inner' is used before being assigned.
+used_before_declaration.ts(24,22): error TS2448: Block-scoped variable 'sw' used before its declaration.
+used_before_declaration.ts(24,22): error TS2454: Variable 'sw' is used before being assigned.
+used_before_declaration.ts(25,19): error TS2373: Parameter 'a' cannot reference identifier 'b2' declared after it.
+used_before_declaration.ts(28,2): error TS2448: Block-scoped variable 'dec' used before its declaration.
+used_before_declaration.ts(28,2): error TS2454: Variable 'dec' is used before being assigned.
+exit 2

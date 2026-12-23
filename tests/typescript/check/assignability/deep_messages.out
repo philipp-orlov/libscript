@@ -1,0 +1,51 @@
+deep_messages.ts(2,37): error TS2322: Type 'B' is not assignable to type 'A'.
+  The types of 'p.q.r' are incompatible between these types.
+    Type '{ s: number[]; }[]' is not assignable to type '{ s: string[]; }[]'.
+      Type '{ s: number[]; }' is not assignable to type '{ s: string[]; }'.
+        Types of property 's' are incompatible.
+          Type 'number[]' is not assignable to type 'string[]'.
+            Type 'number' is not assignable to type 'string'.
+deep_messages.ts(3,85): error TS2322: Type '() => () => { x: number; }' is not assignable to type '() => () => { x: string; }'.
+  Type '() => { x: number; }' is not assignable to type '() => { x: string; }'.
+    Type '{ x: number; }' is not assignable to type '{ x: string; }'.
+      Types of property 'x' are incompatible.
+        Type 'number' is not assignable to type 'string'.
+deep_messages.ts(4,77): error TS2322: Type 'Map<string, { v: 2; }>' is not assignable to type 'Map<string, { v: 1; }>'.
+  Type '{ v: 2; }' is not assignable to type '{ v: 1; }'.
+    Types of property 'v' are incompatible.
+      Type '2' is not assignable to type '1'.
+deep_messages.ts(5,87): error TS2322: Type 'Promise<Promise<number>[]>' is not assignable to type 'Promise<Promise<string>[]>'.
+  Type 'Promise<number>[]' is not assignable to type 'Promise<string>[]'.
+    Type 'Promise<number>' is not assignable to type 'Promise<string>'.
+      Type 'number' is not assignable to type 'string'.
+deep_messages.ts(6,93): error TS2322: Type '{ m(x: { a: number; }): void; }' is not assignable to type '{ m(x: { a: string; }): void; }'.
+  Types of property 'm' are incompatible.
+    Type '(x: { a: number; }) => void' is not assignable to type '(x: { a: string; }) => void'.
+      Types of parameters 'x' and 'x' are incompatible.
+        Type '{ a: string; }' is not assignable to type '{ a: number; }'.
+          Types of property 'a' are incompatible.
+            Type 'string' is not assignable to type 'number'.
+deep_messages.ts(7,101): error TS2322: Type '{ f: (x: { a: number; }) => void; }' is not assignable to type '{ f: (x: { a: string; }) => void; }'.
+  Types of property 'f' are incompatible.
+    Type '(x: { a: number; }) => void' is not assignable to type '(x: { a: string; }) => void'.
+      Types of parameters 'x' and 'x' are incompatible.
+        Type '{ a: string; }' is not assignable to type '{ a: number; }'.
+          Types of property 'a' are incompatible.
+            Type 'string' is not assignable to type 'number'.
+deep_messages.ts(8,75): error TS2322: Type '[string, { a: [2]; }]' is not assignable to type '[string, { a: [1]; }]'.
+  Type at position 1 in source is not compatible with type at position 1 in target.
+    Type '{ a: [2]; }' is not assignable to type '{ a: [1]; }'.
+      Types of property 'a' are incompatible.
+        Type '[2]' is not assignable to type '[1]'.
+          Type '2' is not assignable to type '1'.
+deep_messages.ts(9,94): error TS2322: Type '{ a: { b: number; } | undefined; }' is not assignable to type '{ a: { b: string; } | null; }'.
+  Types of property 'a' are incompatible.
+    Type '{ b: number; } | undefined' is not assignable to type '{ b: string; } | null'.
+      Type 'undefined' is not assignable to type '{ b: string; } | null'.
+deep_messages.ts(10,83): error TS2322: Type '{ "a-b": { 1: number; }; }' is not assignable to type '{ "a-b": { 1: string; }; }'.
+  The types of '["a-b"].1' are incompatible between these types.
+    Type 'number' is not assignable to type 'string'.
+deep_messages.ts(11,81): error TS2322: Type 'K<K<number>>' is not assignable to type 'K<K<string>>'.
+  Type 'K<number>' is not assignable to type 'K<string>'.
+    Type 'number' is not assignable to type 'string'.
+exit 2

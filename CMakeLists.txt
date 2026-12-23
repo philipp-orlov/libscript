@@ -226,6 +226,9 @@ script_language(NAME lua OPTION SCRIPT_LANG_LUA ENGINE DYNAMIC
         src/lang/lua/lower.cpp
         src/lang/lua/prelude.cpp
         src/vm/lua.cpp)
+# The whole-program type checker: what "tsc --noEmit" does (script/typecheck.hpp). It stands on its own; the checker above is
+# the one that runs before a script.
+option(SCRIPT_TYPECHECK "The type checker for TypeScript projects, with TypeScript's library files: 4 MB of data" ON)
 # C and C++ share one front end: the lexer and parser carry a dialect flag,
 # the way the ECMAScript parser does for TypeScript and JavaScript. Each
 # language adds its registration; the shared sources are listed once.
@@ -306,6 +309,62 @@ if(SCRIPT_ENGINE_DYNAMIC)
     list(APPEND SCRIPT_SOURCES ${SCRIPT_DYNAMIC_SOURCES})
 endif()
 
+if(NOT SCRIPT_LANG_TYPESCRIPT)
+    set(SCRIPT_TYPECHECK OFF)
+endif()
+if(SCRIPT_TYPECHECK)
+    set(SCRIPT_TS_LIBS ${CMAKE_CURRENT_BINARY_DIR}/generated/ts_libs.inc)
+    file(GLOB SCRIPT_TS_LIB_FILES CONFIGURE_DEPENDS third_party/typescript/lib/lib*.d.ts)
+    add_custom_command(OUTPUT ${SCRIPT_TS_LIBS}
+        COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/third_party/typescript/lib -DOUTPUT=${SCRIPT_TS_LIBS}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedTsLibs.cmake
+        DEPENDS ${SCRIPT_TS_LIB_FILES} cmake/EmbedTsLibs.cmake VERBATIM)
+    list(APPEND SCRIPT_SOURCES ${SCRIPT_TS_LIBS}
+        src/lang/typescript/tsc/access.cpp
+        src/lang/typescript/tsc/binder.cpp
+        src/lang/typescript/tsc/calls.cpp
+        src/lang/typescript/tsc/check.cpp
+        src/lang/typescript/tsc/command.cpp
+        src/lang/typescript/tsc/config.cpp
+        src/lang/typescript/tsc/contextual.cpp
+        src/lang/typescript/tsc/declaration_types.cpp
+        src/lang/typescript/tsc/declarations.cpp
+        src/lang/typescript/tsc/declared.cpp
+        src/lang/typescript/tsc/declared2.cpp
+        src/lang/typescript/tsc/erase.cpp
+        src/lang/typescript/tsc/expressions.cpp
+        src/lang/typescript/tsc/flow.cpp
+        src/lang/typescript/tsc/functions.cpp
+        src/lang/typescript/tsc/grammar.cpp
+        src/lang/typescript/tsc/grammar_regexp.cpp
+        src/lang/typescript/tsc/inference.cpp
+        src/lang/typescript/tsc/instantiate.cpp
+        src/lang/typescript/tsc/jsdoc.cpp
+        src/lang/typescript/tsc/jsx.cpp
+        src/lang/typescript/tsc/libs.cpp
+        src/lang/typescript/tsc/mapper.cpp
+        src/lang/typescript/tsc/module_specifiers.cpp
+        src/lang/typescript/tsc/options.cpp
+        src/lang/typescript/tsc/parser.cpp
+        src/lang/typescript/tsc/parser_statements.cpp
+        src/lang/typescript/tsc/paths.cpp
+        src/lang/typescript/tsc/printing.cpp
+        src/lang/typescript/tsc/program.cpp
+        src/lang/typescript/tsc/relations.cpp
+        src/lang/typescript/tsc/relations2.cpp
+        src/lang/typescript/tsc/report.cpp
+        src/lang/typescript/tsc/resolver.cpp
+        src/lang/typescript/tsc/scanner.cpp
+        src/lang/typescript/tsc/statements.cpp
+        src/lang/typescript/tsc/statements2.cpp
+        src/lang/typescript/tsc/symbols.cpp
+        src/lang/typescript/tsc/symbols2.cpp
+        src/lang/typescript/tsc/syntax.cpp
+        src/lang/typescript/tsc/typenodes.cpp
+        src/lang/typescript/tsc/utilities.cpp
+        src/lang/typescript/tsc/verify.cpp)
+endif()
+
 # The code generators, and the whole optimizing tier with them: a build without them has interpreters and nothing else.
 if(SCRIPT_ENGINE_TYPED AND SCRIPT_ENABLE_JIT)
     list(APPEND SCRIPT_SOURCES
@@ -329,7 +388,7 @@ endif()
 # ---- the generated configuration header ---------------------------------------
 foreach(flag SCRIPT_LANG_CSHARP SCRIPT_LANG_TYPESCRIPT SCRIPT_LANG_JAVASCRIPT
              SCRIPT_LANG_PYTHON SCRIPT_LANG_C SCRIPT_LANG_CPP SCRIPT_LANG_LUA SCRIPT_ENGINE_TYPED
-             SCRIPT_ENGINE_DYNAMIC SCRIPT_ENABLE_JIT SCRIPT_UNICODE_PROPERTIES SCRIPT_INTL SCRIPT_TEMPORAL SCRIPT_VM)
+             SCRIPT_ENGINE_DYNAMIC SCRIPT_TYPECHECK SCRIPT_ENABLE_JIT SCRIPT_UNICODE_PROPERTIES SCRIPT_INTL SCRIPT_TEMPORAL SCRIPT_VM)
     if(${flag})
         set(${flag}_01 1)
     else()

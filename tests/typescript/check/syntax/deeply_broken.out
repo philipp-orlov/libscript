@@ -1,0 +1,17 @@
+deeply_broken.ts(1,18): error TS1005: ',' expected.
+deeply_broken.ts(1,19): error TS1005: ',' expected.
+deeply_broken.ts(1,22): error TS1005: '=>' expected.
+deeply_broken.ts(2,22): error TS1005: ':' expected.
+deeply_broken.ts(2,23): error TS1005: ':' expected.
+deeply_broken.ts(3,1): error TS1005: ',' expected.
+deeply_broken.ts(3,7): error TS1005: ',' expected.
+deeply_broken.ts(3,24): error TS1005: ',' expected.
+deeply_broken.ts(3,28): error TS1005: ',' expected.
+deeply_broken.ts(4,1): error TS1005: ',' expected.
+deeply_broken.ts(4,16): error TS1359: Identifier expected. 'function' is a reserved word that cannot be used here.
+deeply_broken.ts(4,25): error TS1003: Identifier expected.
+deeply_broken.ts(5,1): error TS1005: ',' expected.
+deeply_broken.ts(5,2): error TS1138: Parameter declaration expected.
+deeply_broken.ts(5,3): error TS1138: Parameter declaration expected.
+deeply_broken.ts(6,1): error TS1005: ')' expected.
+exit 2

@@ -1,0 +1,13 @@
+main.ts(3,3): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(4,3): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(5,7): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(6,3): error TS2339: Property 'foo' does not exist on type '"r"'.
+main.ts(7,1): error TS1309: The current file is a CommonJS module and cannot use 'await' at the top level.
+main.ts(8,1): error TS1470: The 'import.meta' meta-property is not allowed in files which will build into CommonJS output.
+main.ts(10,17): error TS2339: Property 'foo' does not exist on type '"i"'.
+main.ts(12,5): error TS2339: Property 'foo' does not exist on type 'number'.
+mod.mts(1,19): error TS2835: Relative import paths need explicit file extensions in ECMAScript imports when '--moduleResolution' is 'node16' or 'nodenext'. Did you mean './util.js'?
+mod.mts(4,6): error TS2339: Property 'foo' does not exist on type '1'.
+mod.mts(5,7): error TS2339: Property 'foo' does not exist on type '1'.
+mod.mts(7,3): error TS2339: Property 'foo' does not exist on type '"i"'.
+exit 2

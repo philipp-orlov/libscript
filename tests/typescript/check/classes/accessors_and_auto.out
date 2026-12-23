@@ -1,0 +1,23 @@
+accessors_and_auto.ts(5,33): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+accessors_and_auto.ts(7,19): error TS2322: Type 'number' is not assignable to type 'string'.
+accessors_and_auto.ts(9,7): error TS2378: A 'get' accessor must return a value.
+accessors_and_auto.ts(10,12): error TS2366: Function lacks ending return statement and return type does not include 'undefined'.
+accessors_and_auto.ts(11,15): error TS2808: A get accessor must be at least as accessible as the setter
+accessors_and_auto.ts(12,7): error TS2808: A get accessor must be at least as accessible as the setter
+accessors_and_auto.ts(13,7): error TS7023: 'j' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+accessors_and_auto.ts(14,17): error TS2339: Property 'foo' does not exist on type 'string'.
+accessors_and_auto.ts(14,22): error TS2322: Type 'number' is not assignable to type 'string'.
+accessors_and_auto.ts(17,3): error TS2540: Cannot assign to 'a' because it is a read-only property.
+accessors_and_auto.ts(18,5): error TS2339: Property 'foo' does not exist on type 'string'.
+accessors_and_auto.ts(19,1): error TS2322: Type 'number' is not assignable to type 'string'.
+accessors_and_auto.ts(20,5): error TS2339: Property 'foo' does not exist on type 'number'.
+accessors_and_auto.ts(22,1): error TS2322: Type 'boolean' is not assignable to type 'string | number'.
+accessors_and_auto.ts(23,5): error TS2339: Property 'foo' does not exist on type 'number'.
+accessors_and_auto.ts(24,5): error TS2339: Property 'foo' does not exist on type 'string'.
+accessors_and_auto.ts(25,3): error TS2341: Property 'i' is private and only accessible within class 'A'.
+accessors_and_auto.ts(26,21): error TS2610: 'd' is defined as an accessor in class 'A', but is overridden here in 'B' as an instance property.
+accessors_and_auto.ts(26,32): error TS2416: Property 'a' in type 'B' is not assignable to the same property in base type 'A'.
+  Type 'string' is not assignable to type 'number'.
+accessors_and_auto.ts(26,52): error TS2610: 'c' is defined as an accessor in class 'A', but is overridden here in 'B' as an instance property.
+exit 2

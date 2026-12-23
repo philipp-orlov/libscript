@@ -1,0 +1,5 @@
+identical_conditional_template.ts(6,1): error TS2322: Type '<T>() => T extends Lowercase<`${"a" & { a: 1; }}`> ? 1 : 2' is not assignable to type '<T>() => T extends Uppercase<`${"a" & { a: 1; }}`> ? 1 : 2'.
+  Type 'T extends Lowercase<`${"a" & { a: 1; }}`> ? 1 : 2' is not assignable to type 'T extends Uppercase<`${"a" & { a: 1; }}`> ? 1 : 2'.
+    Type '1 | 2' is not assignable to type 'T extends Uppercase<`${"a" & { a: 1; }}`> ? 1 : 2'.
+      Type '1' is not assignable to type 'T extends Uppercase<`${"a" & { a: 1; }}`> ? 1 : 2'.
+exit 2

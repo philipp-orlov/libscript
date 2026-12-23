@@ -1,0 +1,6 @@
+bigint_literals.ts(1,11): error TS1353: A bigint literal must be an integer.
+bigint_literals.ts(2,11): error TS1352: A bigint literal cannot use exponential notation.
+bigint_literals.ts(3,11): error TS1121: Octal literals are not allowed. Use the syntax '0o1'.
+bigint_literals.ts(3,13): error TS1005: ',' expected.
+bigint_literals.ts(7,13): error TS1351: An identifier or keyword cannot immediately follow a numeric literal.
+exit 2

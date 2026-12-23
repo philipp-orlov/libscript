@@ -1,0 +1,29 @@
+variance_annotations_uses.ts(4,15): error TS2636: Type 'Bad<sub-T>' is not assignable to type 'Bad<super-T>' as implied by variance annotation.
+  Types of property 'set' are incompatible.
+    Type '(x: sub-T) => void' is not assignable to type '(x: super-T) => void'.
+      Types of parameters 'x' and 'x' are incompatible.
+        Type 'super-T' is not assignable to type 'sub-T'.
+variance_annotations_uses.ts(5,16): error TS2636: Type 'Bad2<super-T>' is not assignable to type 'Bad2<sub-T>' as implied by variance annotation.
+  The types returned by 'get()' are incompatible between these types.
+    Type 'super-T' is not assignable to type 'sub-T'.
+variance_annotations_uses.ts(8,1): error TS2322: Type 'Out<string | number>' is not assignable to type 'Out<string>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+variance_annotations_uses.ts(11,1): error TS2322: Type 'In<string>' is not assignable to type 'In<string | number>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+variance_annotations_uses.ts(13,1): error TS2322: Type 'Both<string | number>' is not assignable to type 'Both<string>'.
+  Types of property 'v' are incompatible.
+    Type 'string | number' is not assignable to type 'string'.
+      Type 'number' is not assignable to type 'string'.
+variance_annotations_uses.ts(14,1): error TS2322: Type 'Both<string>' is not assignable to type 'Both<string | number>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+variance_annotations_uses.ts(16,8): error TS2637: Variance annotations are only supported in type aliases for object, function, constructor, and mapped types.
+variance_annotations_uses.ts(17,12): error TS1274: 'in' modifier can only appear on a type parameter of a class, interface or type alias
+variance_annotations_uses.ts(19,9): error TS2636: Type 'D<sub-T>' is not assignable to type 'D<super-T>' as implied by variance annotation.
+  Types of property 'w' are incompatible.
+    Type '(x: sub-T) => void' is not assignable to type '(x: super-T) => void'.
+      Types of parameters 'x' and 'x' are incompatible.
+        Type 'super-T' is not assignable to type 'sub-T'.
+exit 2

@@ -1,0 +1,11 @@
+c.ts(3,10): error TS2303: Circular definition of import alias 'd'.
+c.ts(3,10): error TS2459: Module '"./c"' declares 'd' locally, but it is not exported.
+d.ts(3,10): error TS2303: Circular definition of import alias 'c'.
+d.ts(3,10): error TS2459: Module '"./d"' declares 'c' locally, but it is not exported.
+d.ts(3,13): error TS2303: Circular definition of import alias 'zip'.
+d.ts(3,13): error TS2459: Module '"./d"' declares 'zip' locally, but it is not exported.
+e.ts(1,10): error TS2459: Module '"./e"' declares 'z' locally, but it is not exported.
+f.ts(1,10): error TS2303: Circular definition of import alias 'z'.
+f.ts(1,10): error TS2459: Module '"./f"' declares 'z' locally, but it is not exported.
+g.ts(1,10): error TS2459: Module '"./g"' declares 'z' locally, but it is not exported.
+exit 2

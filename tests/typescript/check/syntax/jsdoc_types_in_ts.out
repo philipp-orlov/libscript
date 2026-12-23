@@ -1,0 +1,4 @@
+jsdoc_types_in_ts.ts(6,16): error TS1005: ',' expected.
+jsdoc_types_in_ts.ts(6,24): error TS1005: ';' expected.
+jsdoc_types_in_ts.ts(8,8): error TS1110: Type expected.
+exit 2

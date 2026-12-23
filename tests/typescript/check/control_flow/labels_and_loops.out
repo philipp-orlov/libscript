@@ -1,0 +1,15 @@
+labels_and_loops.ts(5,3): error TS2339: Property 'foo' does not exist on type 'string'.
+labels_and_loops.ts(6,1): error TS7028: Unused label.
+labels_and_loops.ts(7,62): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+labels_and_loops.ts(8,21): error TS2339: Property 'foo' does not exist on type '1'.
+labels_and_loops.ts(9,27): error TS2339: Property 'foo' does not exist on type 'number'.
+labels_and_loops.ts(10,3): error TS2339: Property 'foo' does not exist on type 'number'.
+labels_and_loops.ts(12,1): error TS7027: Unreachable code detected.
+labels_and_loops.ts(13,72): error TS2339: Property 'foo' does not exist on type '1'.
+labels_and_loops.ts(13,91): error TS18048: 'n' is possibly 'undefined'.
+labels_and_loops.ts(14,110): error TS18047: 'last' is possibly 'null'.
+labels_and_loops.ts(14,129): error TS2339: Property 'foo' does not exist on type 'string'.
+labels_and_loops.ts(15,72): error TS18047: 'r' is possibly 'null'.
+labels_and_loops.ts(15,74): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

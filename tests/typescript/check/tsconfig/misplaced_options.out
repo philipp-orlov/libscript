@@ -1,0 +1,10 @@
+tsconfig.json(1,62): error TS5025: Unknown compiler option 'strct'. Did you mean 'strict'?
+tsconfig.json(1,77): error TS5025: Unknown compiler option 'NoImplicitAny'. Did you mean 'noImplicitAny'?
+tsconfig.json(1,100): error TS5023: Unknown compiler option 'files'.
+tsconfig.json(1,113): error TS6266: Option 'watch' can only be specified on command line.
+tsconfig.json(1,128): error TS5023: Unknown compiler option 'build'.
+tsconfig.json(1,143): error TS6266: Option 'help' can only be specified on command line.
+tsconfig.json(1,170): error TS5024: Compiler option 'include' requires a value of type Array.
+tsconfig.json(1,193): error TS5024: Compiler option 'exclude' requires a value of type string.
+tsconfig.json(1,206): error TS5024: Compiler option 'files' requires a value of type Array.
+exit 2

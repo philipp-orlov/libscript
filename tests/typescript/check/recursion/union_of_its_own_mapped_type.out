@@ -1,0 +1,2 @@
+union_of_its_own_mapped_type.ts(2,13): error TS2615: Type of property 'again' circularly references itself in mapped type '{ [P in "again"]: any; }'.
+exit 2

@@ -1,0 +1,15 @@
+overload_implementation.ts(2,10): error TS2394: This overload signature is not compatible with its implementation signature.
+overload_implementation.ts(4,10): error TS2394: This overload signature is not compatible with its implementation signature.
+overload_implementation.ts(10,3): error TS2391: Function implementation is missing or not immediately following the declaration.
+overload_implementation.ts(12,3): error TS2389: Function implementation name must be 'o'.
+overload_implementation.ts(17,3): error TS2387: Function overload must be static.
+overload_implementation.ts(18,11): error TS2385: Overload signatures must all be public, private or protected.
+overload_implementation.ts(20,3): error TS2386: Overload signatures must all be optional or required.
+overload_implementation.ts(24,7): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'boolean' is not assignable to parameter of type 'number'.
+overload_implementation.ts(25,14): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'boolean' is not assignable to parameter of type 'number'.
+overload_implementation.ts(26,18): error TS2384: Overload signatures must all be ambient or non-ambient.
+exit 2

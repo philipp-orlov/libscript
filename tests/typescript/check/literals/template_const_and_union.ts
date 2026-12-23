@@ -1,0 +1,27 @@
+const a = "a";
+const t1 = `${a}b`;
+t1.foo;
+let t2 = `${a}b`;
+t2 = "zz";
+const t3: "ab" = `${a}b`;
+const t4: "ac" = `${a}b`;
+declare const u: "x" | "y";
+const t5: "x1" | "y1" = `${u}1`;
+const t6: "x1" = `${u}1`;
+const t7 = `${u}1` as const;
+t7.foo;
+declare const n: number;
+const t8: `n${number}` = `n${n}`;
+const t9: `n${number}` = `n${u}`;
+const t10 = `${{}}`;
+const t11 = `${null}`;
+const t12 = "a" + "b";
+t12.foo;
+const t13: "ab" = "a" + "b";
+const t14 = `a\nb`;
+t14.foo;
+const t15 = ``;
+t15.foo;
+if (t15) { }
+const t16: string = `${1}`;
+t16 = "x";

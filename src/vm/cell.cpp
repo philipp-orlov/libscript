@@ -35,35 +35,6 @@ namespace {
 
 // ---------------------------------------------------------------- allocation ---
 
-void* VM::allocCell(std::size_t bytes, Kind kind, ObjClass cls, std::uint8_t aux)
-{
-    // Nothing is due (each test of `allocCellSlow` would do nothing): the cell and its counters only.
-    if (bytes - 1 < mem::LocalHeap::kMaxSmall && deferredFree_.empty() &&
-        !(deferred && ((zctCount() >= zctLimit_ && zctCount()) || (young && youngTop_ == youngEnd_))) &&
-        ctx.heapBytes < ctx.nextGcBytes && ctx.liveObjects + ctx.liveStrings < ctx.nextGcCells && !ctx.heldBackDue &&
-        !ctx.options.memoryLimit && liveCells < cellBudget_) [[likely]] {
-        void* memory = heap.allocate(bytes);
-        if (reinterpret_cast<std::uintptr_t>(memory) + bytes > kAddressLimit) [[unlikely]]
-            fatalAddress(memory);
-        auto* h = static_cast<CellHeader*>(memory);
-        h->shape = kNoShape;
-        h->cls = std::uint8_t(cls);
-        h->flags = cellflags::kYoung;
-        h->aux = aux;
-        h->kind = std::uint8_t(0x80 | std::uint8_t(kind));
-        h->rc = 1;
-        h->gc = 0;
-        ctx.heapBytes += bytes;
-        ownedBytes_ += bytes;
-        ctx.totalAllocated += bytes;
-        ++ctx.liveObjects;
-        ++liveCells;
-        SCRIPT_VM_CENSUS(OldCells);
-        return memory;
-    }
-    return allocCellSlow(bytes, kind, cls, aux);
-}
-
 void* VM::allocCellSlow(std::size_t bytes, Kind kind, ObjClass cls, std::uint8_t aux)
 {
     if (bytes > mem::LocalHeap::kMaxSmall) [[unlikely]]
@@ -595,6 +566,13 @@ inline void VM::destroyFrom(CellPtr cell, Freed& total) noexcept
             heap.deallocate(next, sizeof(JSTypedArray));
             total.bytes += sizeof(JSTypedArray);
             ++total.cells;
+        } else if (kind == Kind::Object && o->cls() == ObjClass::Date && !(hd->flags & cellflags::kHasRare) && !o->slots &&
+                   shapeById(hd->shape)->count == 0) {
+            // A Date with no property: its state is a number.
+            const std::size_t bytes = cellBytesOf(next);
+            heap.deallocate(next, bytes);
+            total.bytes += bytes;
+            ++total.cells;
         } else if (kind == Kind::Box) {
             // A variable a closure shares: its value, the one thing it holds.
             const JSValue v = reinterpret_cast<Box*>(next)->value;
@@ -803,6 +781,18 @@ void VM::noteZct() noexcept
         savedCellBudget_ = cellBudget_;
         cellBudget_ = 0;
     }
+}
+
+void VM::dueAtHost() noexcept
+{
+    if (!retiredCode_.empty())
+        releaseRetiredCode();
+    if (stackTrimDue_)
+        trimStack();
+    if (codeDropDue_)
+        dropColdCode();
+    if (shapeRecycleDue_)
+        recycleShapeIds();
 }
 
 bool VM::deferOld(detail::GCObject* cell) noexcept
@@ -1789,7 +1779,7 @@ void VM::releaseRealmRoots(RealmState& s) noexcept
     }
     for (JSObject** p : {&s.protos.object, &s.protos.function, &s.protos.array, &s.protos.number, &s.protos.string, &s.protos.boolean,
                          &s.protos.symbol, &s.protos.bigint, &s.protos.generator, &s.protos.iterator,
-                          &s.protos.nativeIterator, &s.protos.map, &s.protos.set, &s.protos.weakMap, &s.protos.weakSet, &s.protos.regexp, &s.protos.promise, &s.protos.arrayBuffer, &s.protos.asyncGenerator, &s.protos.sharedArrayBuffer, &s.protos.iteratorHelper,
+                          &s.protos.nativeIterator, &s.protos.map, &s.protos.set, &s.protos.weakMap, &s.protos.weakSet, &s.protos.regexp, &s.protos.date, &s.protos.promise, &s.protos.arrayBuffer, &s.protos.asyncGenerator, &s.protos.sharedArrayBuffer, &s.protos.iteratorHelper,
                          &s.protos.wrapForValidIterator, &s.protos.suppressedError, &s.protos.disposableStack, &s.protos.asyncDisposableStack, &s.protos.arguments, &s.protos.generatorFunction, &s.protos.asyncFunction,
                          &s.protos.asyncGeneratorFunction}) {
         if (*p)
@@ -1858,7 +1848,7 @@ void VM::releaseRoots() noexcept
                    &atoms.symIterator, &atoms.symAsyncIterator, &atoms.symToPrimitive, &atoms.symToStringTag,
                    &atoms.symHasInstance, &atoms.symSpecies, &atoms.lastIndex, &atoms.index, &atoms.input,
                    &atoms.groups, &atoms.indices, &atoms.symMatch, &atoms.symMatchAll, &atoms.symReplace, &atoms.symSearch,
-                   &atoms.symSplit, &atoms.symIsConcatSpreadable, &atoms.symUnscopables, &atoms.symDispose, &atoms.symAsyncDispose, &atoms.symMetadata, &atoms.errorStack, &atoms.then, &atoms.return_,
+                   &atoms.symSplit, &atoms.symIsConcatSpreadable, &atoms.symUnscopables, &atoms.symDispose, &atoms.symAsyncDispose, &atoms.symMetadata, &atoms.errorStack, &atoms.message, &atoms.stackTraceLimit, &atoms.then, &atoms.return_,
                    &atoms.join, &atoms.callee, &atoms.flags, &atoms.exec, &atoms.add, &atoms.set, &atoms.get, &atoms.enumerable,
                    &atoms.configurable, &atoms.writable, &atoms.undefined_, &atoms.null_, &atoms.true_,
                    &atoms.false_}) {

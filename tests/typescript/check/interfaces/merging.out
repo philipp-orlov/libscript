@@ -1,0 +1,18 @@
+merging.ts(3,15): error TS2717: Subsequent property declarations must have the same type.  Property 'x' must be of type 'number', but here has type 'string'.
+merging.ts(4,7): error TS2741: Property 'y' is missing in type '{ x: number; }' but required in type 'A'.
+merging.ts(8,7): error TS2322: Type '1' is not assignable to type '3'.
+merging.ts(8,28): error TS2322: Type '2' is not assignable to type '3'.
+merging.ts(8,50): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'boolean' is not assignable to parameter of type 'number'.
+merging.ts(9,11): error TS2428: All declarations of 'G' must have identical type parameters.
+merging.ts(10,11): error TS2428: All declarations of 'G' must have identical type parameters.
+merging.ts(11,11): error TS2428: All declarations of 'G' must have identical type parameters.
+merging.ts(12,11): error TS2428: All declarations of 'G' must have identical type parameters.
+merging.ts(15,27): error TS2339: Property 'c' does not exist on type 'C'.
+merging.ts(16,24): error TS2687: All declarations of 'p' must have identical modifiers.
+merging.ts(17,15): error TS2687: All declarations of 'p' must have identical modifiers.
+merging.ts(18,15): error TS2687: All declarations of 'p' must have identical modifiers.
+merging.ts(19,15): error TS2687: All declarations of 'p' must have identical modifiers.
+merging.ts(19,15): error TS2717: Subsequent property declarations must have the same type.  Property 'p' must be of type '1 | undefined', but here has type '1'.
+exit 2

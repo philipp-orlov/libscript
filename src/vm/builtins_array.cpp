@@ -457,6 +457,9 @@ bool finishLength(VM& vm, JSValue a, double n)
     return setProperty(vm, a, vm.atoms.length, JSValue::boxNumber(n), true);
 }
 
+JSValue scriptCallback(VM& vm, std::size_t index);
+bool worthScript(VM& vm, double length);
+
 NATIVE(arrayFrom)
 {
     UNUSED();
@@ -530,6 +533,10 @@ NATIVE(arrayFrom)
     double len = 0;
     if (!lengthOf(vm, arrayLike.get(), &len))
         return JSValue::exception();
+    if (!viaCtor && thisArg.isUndefined() && !mapFn.isUndefined() && isObject(items) && len <= 1 << 20 && worthScript(vm, len)) {
+        const JSValue given[3] = {items, mapFn, JSValue::int32(std::int32_t(len))};
+        return vm.call(scriptCallback(vm, 11), JSValue::undefined(), given, 3);
+    }
     if (viaCtor) {
         JSValue n = JSValue::boxNumber(len);
         out = Handle::adopt(vm.construct(self, &n, 1));
@@ -1299,6 +1306,16 @@ NATIVE(scriptOwnElements)
     return JSValue::boolean(argc > 0 && isArray(args[0]));
 }
 
+JSValue zeros(VM& vm, std::uint32_t n)
+{
+    JSArray* out = vm.newArray(vm.protos.array, 0, n);
+    for (std::uint32_t i = 0; i < n; ++i)
+        out->store[i] = JSValue::int32(0);
+    out->length = n;
+    out->repack();
+    return toJSValue(out);
+}
+
 /// A new array of as many zeros as the array `args[0]` has elements, when `map` or `filter` of it makes a plain
 /// array; else undefined. Every place is there, so a store to one is a store to an own element.
 NATIVE(scriptFilledLike)
@@ -1306,13 +1323,14 @@ NATIVE(scriptFilledLike)
     UNUSED();
     if (argc == 0 || !isArray(args[0]) || !arraySpeciesPristine(vm, args[0]))
         return JSValue::undefined();
-    const std::uint32_t n = static_cast<JSArray*>(asObject(args[0]))->length;
-    JSArray* out = vm.newArray(vm.protos.array, 0, n);
-    for (std::uint32_t i = 0; i < n; ++i)
-        out->store[i] = JSValue::int32(0);
-    out->length = n;
-    out->repack();
-    return toJSValue(out);
+    return zeros(vm, static_cast<JSArray*>(asObject(args[0]))->length);
+}
+
+/// A new array of `args[0]` zeros.
+NATIVE(scriptZeros)
+{
+    UNUSED();
+    return zeros(vm, std::uint32_t(args[0].asInt32()));
 }
 
 /// The array `args[0]` that `scriptFilledLike` made, cut to `args[1]` elements.
@@ -1362,13 +1380,13 @@ NATIVE(scriptReduceSlow)
 /// without a `this` of its own; anything else goes back to the native loop. An element is read before it is asked
 /// for (`v !== void 0 || k in this`): for an object that is no proxy that is the same. `map` and `filter` write to
 /// places that are there (zeros), so no setter of a prototype is asked; a place `map` has no element for is made
-/// a hole. The names `own`, `filled`, `cut`, `slow`, `slowReduce` and `hole` are the natives above. `reduce` is the
-/// call with a start value (two arguments); without one the native loop runs. (No `delete` and no `arguments`: the
+/// a hole. The names `own`, `filled`, `cut`, `slow`, `slowReduce` and `hole` are the natives above. `reduce` is there
+/// twice: with a start value (two arguments), and without one. (No `delete` and no `arguments`: the
 /// loops are run in place in their callers, merge_inline.cpp.)
 const struct
 {
     const char* name;
-    std::uint8_t helpers;  ///< a bit for each of own, filled, cut, slow, slowReduce, hole that the text names
+    std::uint8_t helpers;  ///< a bit for each of own, filled, cut, slow, slowReduce, hole, zeros that the text names
     std::string_view text;
 } kArrayCallbacks[] = {
     {"forEach", 9, R"JS(function (callback, thisArg = void 0) {
@@ -1480,6 +1498,28 @@ const struct
     }
     return acc;
 })JS"},
+    // (With no start value: the first element is it. An array that has none goes to the native loop.)
+    {"reduce", 17, R"JS(function (callback) {
+    if (typeof callback !== 'function' || !own(this) || this.length === 0)
+        return slowReduce(this, callback);
+    let acc = this[0];
+    if (acc === void 0)
+        return slowReduce(this, callback);
+    const len = this.length;
+    for (let k = 1; k < len; k++) {
+        const v = this[k];
+        if (v !== void 0 || k in this)
+            acc = callback(acc, v, k, this);
+    }
+    return acc;
+})JS"},
+    // `Array.from` of an object that is not iterable, with a function (`Array.from({ length: n }, f)`).
+    {"from", 64, R"JS(function (items, callback, len) {
+    const out = zeros(len);
+    for (let k = 0; k < len; k++)
+        out[k] = callback(items[k], k);
+    return out;
+})JS"},
 };
 
 /// Method `index` of `kArrayCallbacks` as a function the VM keeps. All are made at the first use of one, as stubs:
@@ -1487,22 +1527,22 @@ const struct
 JSValue scriptCallback(VM& vm, std::size_t index)
 {
     if (vm.scriptCallbacks[index].isUndefined()) {
-        static constexpr const char16_t* kNames[6] = {u"own", u"filled", u"cut", u"slow", u"slowReduce", u"hole"};
-        const FastNative natives[6] = {scriptOwnElements, scriptFilledLike, scriptCutTo, scriptIterateSlow, scriptReduceSlow, scriptHole};
-        Box* boxes[6];
-        for (int i = 0; i < 6; ++i)
+        static constexpr const char16_t* kNames[7] = {u"own", u"filled", u"cut", u"slow", u"slowReduce", u"hole", u"zeros"};
+        const FastNative natives[7] = {scriptOwnElements, scriptFilledLike, scriptCutTo, scriptIterateSlow, scriptReduceSlow, scriptHole, scriptZeros};
+        Box* boxes[7];
+        for (int i = 0; i < 7; ++i)
             boxes[i] = vm.newBox(toJSValue(vm.newNativeFunction(vm.protos.function, natives[i], nullptr, nullptr, 0)));
         const auto file = std::make_shared<const String>(u"<array>");
         for (std::size_t m = 0; m < std::size(kArrayCallbacks); ++m) {
             std::vector<std::u16string> names;
-            Box* given[6];
+            Box* given[7];
             std::uint32_t n = 0;
-            for (int i = 0; i < 6; ++i)
+            for (int i = 0; i < 7; ++i)
                 if (kArrayCallbacks[m].helpers & (1 << i)) {
                     names.emplace_back(kNames[i]);
                     given[n++] = boxes[i];
                 }
-            CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, 2, names);
+            CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, m == 10 ? 1 : m == 11 ? 3 : 2, names);
             vm.scriptCallbacks[m] = toJSValue(vm.newFunction(vm.protos.function, code, given, n));
             vm.releaseCode(code);  // the function has its own count
         }
@@ -1527,24 +1567,31 @@ int scriptLoopMode()
 #endif
 }
 
-/// Whether the JavaScript loop takes a call: `self` is an array of `kScriptFrom` elements or more, `args[0]` is a
-/// function, and the native loops of this VM have done `kScriptAfter` elements before (a program that does little
-/// compiles nothing). `plainResult`: `map` and `filter`, which the JavaScript loop does when the result is a plain array.
-bool takesScript(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, bool plainResult)
+/// Whether a loop over `length` elements is long enough for JavaScript, and the native loops have done enough before.
+bool worthScript(VM& vm, double length)
 {
     constexpr std::uint32_t kScriptFrom = 8, kScriptAfter = 4096;
+    if (scriptLoopMode() != 1)
+        return scriptLoopMode() == 2;
+    if (vm.callbackElements < kScriptAfter) {
+        vm.callbackElements += length < kScriptAfter ? std::uint32_t(length) : kScriptAfter;
+        return false;
+    }
+    return length >= kScriptFrom;
+}
+
+/// Whether the JavaScript loop takes a call: `self` is an array of `kScriptFrom` elements or more, `args[0]` is a
+/// function, and the native loops of this VM have done `kScriptAfter` elements before (`worthScript`: a program that
+/// does little compiles nothing). `plainResult`: `map` and `filter`, which the JavaScript loop does when the result is a plain array.
+bool takesScript(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, bool plainResult)
+{
     if (argc == 0 || !isArray(self) || !isFunction(args[0]))
         return false;
     if (scriptLoopMode() == 0)
         return false;
     if (scriptLoopMode() == 2)
         return !plainResult || arraySpeciesPristine(vm, self);
-    const std::uint32_t length = static_cast<JSArray*>(asObject(self))->length;
-    if (vm.callbackElements < kScriptAfter) {
-        vm.callbackElements += length < kScriptAfter ? length : kScriptAfter;
-        return false;
-    }
-    return length >= kScriptFrom && (!plainResult || arraySpeciesPristine(vm, self));
+    return worthScript(vm, static_cast<JSArray*>(asObject(self))->length) && (!plainResult || arraySpeciesPristine(vm, self));
 }
 
 /// forEach, map, filter, some, every, find, findIndex, findLast, findLastIndex: the kind is in `data`.
@@ -1559,8 +1606,8 @@ NATIVE(arrayIterate)
 /// reduce, and with `data` reduceRight.
 NATIVE(arrayReduce)
 {
-    if (!data && argc >= 2 && takesScript(vm, self, args, argc, false))
-        return vm.call(scriptCallback(vm, 9), self, args, 2);
+    if (!data && takesScript(vm, self, args, argc, false))
+        return argc >= 2 ? vm.call(scriptCallback(vm, 9), self, args, 2) : vm.call(scriptCallback(vm, 10), self, args, 1);
     return arrayReduceLoop(vm, self, args, argc, data);
 }
 
@@ -1598,6 +1645,48 @@ void installArrayCallbacks(VM& vm)
 
 }  // namespace bi
 
+FastNative arrayIndexOfNative() noexcept { return bi::arrayIndexOfGeneric; }
+
+bool arraySearchQuick(JSValue self, JSValue needle, JSValue from, bool includes, JSValue* out) noexcept
+{
+    if (!isObject(self) || !(from.isUndefined() || from.isInt32()))
+        return false;
+    const ObjClass cls = asObject(self)->cls();
+    if (cls != ObjClass::Array && cls != ObjClass::IntArray && cls != ObjClass::NumArray)
+        return false;
+    const auto* a = static_cast<const JSArray*>(asObject(self));
+    const std::int64_t n = a->length, given = from.isInt32() ? from.asInt32() : 0;
+    std::int64_t at = given < 0 ? std::max<std::int64_t>(n + given, 0) : given;
+    if (needle.isDouble() || (needle.isInt32() && a->nums()))
+        return false;  // (more than one form of a number, NaN)
+    if (needle.isCell() && !isObject(needle)) {
+        // A string, a BigInt or a symbol: compared by what it holds.
+        for (; at < n; ++at) {
+            const JSValue v = a->get(std::uint32_t(at));
+            if (v.isHole())
+                return false;
+            if (v == needle || (v.isCell() && strictEquals(v, needle)))
+                break;
+        }
+    } else if (needle.isInt32() && a->boxed()) {
+        // Among values a number can be a double too: -0, or a whole number.
+        for (; at < n; ++at) {
+            const JSValue v = a->store[at];
+            if (v.isHole())
+                return false;
+            if (v == needle || (v.isDouble() && v.asNumber() == needle.asInt32()))
+                break;
+        }
+    } else {
+        // Anything else is the same only with the same bits.
+        for (; at < n && a->store[at] != needle; ++at)
+            if (a->holeAt(std::uint32_t(at)))
+                return false;
+    }
+    *out = includes ? JSValue::boolean(at < n) : JSValue::int32(at < n ? std::int32_t(at) : -1);
+    return true;
+}
+
 JSFunction* arrayScriptLoop(VM& vm, JSValue method, unsigned argc)
 {
     if (!isFunction(method) || bi::scriptLoopMode() == 0)
@@ -1606,14 +1695,13 @@ JSFunction* arrayScriptLoop(VM& vm, JSValue method, unsigned argc)
     Rare* r = (f->flags & JSFunction::kNative) ? f->rare() : nullptr;
     if (!r || !r->boundTarget.isUndefined())
         return nullptr;
-    // (One argument, the callback: with a `thisArg` the loop would only go back to the native one. `reduce` with its
-    // start value.)
-    std::size_t index = 10;
+    // (One argument, the callback: with a `thisArg` the loop would only go back to the native one.)
+    std::size_t index = std::size(bi::kArrayCallbacks);
     if (r->native == bi::arrayIterate && argc == 1)
         index = std::size_t(reinterpret_cast<std::intptr_t>(r->nativeData));
-    else if (r->native == bi::arrayReduce && !r->nativeData && argc == 2)
-        index = 9;
-    return index <= 9 ? static_cast<JSFunction*>(asObject(bi::scriptCallback(vm, index))) : nullptr;
+    else if (r->native == bi::arrayReduce && !r->nativeData && (argc == 1 || argc == 2))
+        index = argc == 2 ? 9 : 10;
+    return index < std::size(bi::kArrayCallbacks) ? static_cast<JSFunction*>(asObject(bi::scriptCallback(vm, index))) : nullptr;
 }
 
 }  // namespace vm

@@ -1,0 +1,7 @@
+satisfies_and_as.ts(1,15): error TS1110: Type expected.
+satisfies_and_as.ts(2,22): error TS1110: Type expected.
+satisfies_and_as.ts(4,3): error TS1434: Unexpected keyword or identifier.
+satisfies_and_as.ts(5,19): error TS1005: '>' expected.
+satisfies_and_as.ts(6,12): error TS1110: Type expected.
+satisfies_and_as.ts(8,31): error TS1110: Type expected.
+exit 2

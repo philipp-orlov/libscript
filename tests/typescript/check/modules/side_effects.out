@@ -1,0 +1,2 @@
+side_effects.ts(2,69): error TS2307: Cannot find module './nothing2' or its corresponding type declarations.
+exit 2

@@ -1,0 +1,45 @@
+prototypes_and_this.js(2,16): error TS7006: Parameter 'x' implicitly has an 'any' type.
+prototypes_and_this.js(2,19): error TS7006: Parameter 'y' implicitly has an 'any' type.
+prototypes_and_this.js(2,24): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+prototypes_and_this.js(2,36): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+prototypes_and_this.js(4,1): error TS7022: 'prototype' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+prototypes_and_this.js(4,46): error TS7006: Parameter 'p' implicitly has an 'any' type.
+prototypes_and_this.js(5,16): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+prototypes_and_this.js(6,11): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+prototypes_and_this.js(6,86): error TS2339: Property 'zz' does not exist on type '{ (x: any, y: any): void; prototype: any; origin: any; }'.
+prototypes_and_this.js(7,54): error TS7008: Member 'c' implicitly has an 'any[]' type.
+prototypes_and_this.js(7,67): error TS7008: Member 'd' implicitly has an 'any' type.
+prototypes_and_this.js(7,121): error TS2322: Type 'string' is not assignable to type 'number'.
+prototypes_and_this.js(7,147): error TS2532: Object is possibly 'undefined'.
+prototypes_and_this.js(7,154): error TS2339: Property 'zz' does not exist on type 'string'.
+prototypes_and_this.js(8,24): error TS2339: Property 'zz' does not exist on type 'number'.
+prototypes_and_this.js(8,28): error TS18047: 'a.b' is possibly 'null'.
+prototypes_and_this.js(8,32): error TS2339: Property 'zz' does not exist on type 'number'.
+prototypes_and_this.js(8,40): error TS2339: Property 'zz' does not exist on type 'any[]'.
+prototypes_and_this.js(8,52): error TS18048: 'a.e' is possibly 'undefined'.
+prototypes_and_this.js(8,56): error TS2339: Property 'zz' does not exist on type 'string'.
+prototypes_and_this.js(8,60): error TS18048: 'a.f' is possibly 'undefined'.
+prototypes_and_this.js(8,64): error TS2339: Property 'zz' does not exist on type 'number'.
+prototypes_and_this.js(8,70): error TS2339: Property 'g' does not exist on type 'A'.
+prototypes_and_this.js(9,13): error TS2339: Property 'extra' does not exist on type 'A'.
+prototypes_and_this.js(9,26): error TS2339: Property 'extra' does not exist on type 'A'.
+prototypes_and_this.js(9,52): error TS2339: Property 'zz' does not exist on type 'number'.
+prototypes_and_this.js(10,53): error TS2339: Property 'zz' does not exist on type 'number'.
+prototypes_and_this.js(11,11): error TS2339: Property 'zz' does not exist on type 'number'.
+prototypes_and_this.js(12,5): error TS7022: 'ns' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+prototypes_and_this.js(13,72): error TS2339: Property 'zz' does not exist on type 'number'.
+prototypes_and_this.js(14,44): error TS2339: Property 'zz' does not exist on type 'string'.
+prototypes_and_this.js(14,51): error TS2339: Property 'nope' does not exist on type '{ (): number; meta: string; }'.
+prototypes_and_this.js(15,26): error TS2339: Property 'count' does not exist on type '() => any'.
+prototypes_and_this.js(15,41): error TS2339: Property 'count' does not exist on type '() => any'.
+prototypes_and_this.js(15,71): error TS2339: Property 'count' does not exist on type '() => any'.
+prototypes_and_this.js(15,86): error TS2339: Property 'count' does not exist on type '() => any'.
+prototypes_and_this.js(16,80): error TS2540: Cannot assign to 'ro' because it is a read-only property.
+prototypes_and_this.js(16,93): error TS2339: Property 'zz' does not exist on type 'number'.
+prototypes_and_this.js(17,79): error TS2339: Property 'zz' does not exist on type 'string | number'.
+  Property 'zz' does not exist on type 'string'.
+prototypes_and_this.js(19,17): error TS2339: Property 'zz' does not exist on type 'number'.
+prototypes_and_this.js(19,32): error TS2339: Property 'zz' does not exist on type 'string'.
+prototypes_and_this.js(20,32): error TS2339: Property 'zz' does not exist on type 'number[]'.
+prototypes_and_this.js(20,43): error TS2339: Property 'zz' does not exist on type 'number'.
+exit 2

@@ -1,0 +1,2 @@
+element_type_enum.tsx(6,15): error TS2874: This JSX tag requires 'React' to be in scope, but it could not be found.
+exit 2

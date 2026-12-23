@@ -1,0 +1,9 @@
+tsconfig.json(1,34): error TS5024: Compiler option 'strict' requires a value of type boolean.
+tsconfig.json(1,51): error TS5024: Compiler option 'target' requires a value of type enum.
+tsconfig.json(1,61): error TS5024: Compiler option 'lib' requires a value of type Array.
+tsconfig.json(1,78): error TS5024: Compiler option 'module' requires a value of type enum.
+tsconfig.json(1,93): error TS5024: Compiler option 'types' requires a value of type Array.
+tsconfig.json(1,110): error TS5024: Compiler option 'paths' requires a value of type object.
+tsconfig.json(1,132): error TS5024: Compiler option 'rootDirs' requires a value of type string.
+tsconfig.json(1,160): error TS5024: Compiler option 'maxNodeModuleJsDepth' requires a value of type number.
+exit 2

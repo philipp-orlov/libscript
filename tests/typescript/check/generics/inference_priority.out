@@ -1,0 +1,13 @@
+inference_priority.ts(2,12): error TS2322: Type 'string' is not assignable to type '1'.
+inference_priority.ts(6,11): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+inference_priority.ts(7,10): error TS2339: Property 'foo' does not exist on type '1'.
+inference_priority.ts(8,13): error TS2345: Argument of type 'boolean' is not assignable to parameter of type 'string | number'.
+inference_priority.ts(10,22): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+inference_priority.ts(11,12): error TS2339: Property 'foo' does not exist on type 'number'.
+inference_priority.ts(14,8): error TS2345: Argument of type '1' is not assignable to parameter of type '"a"'.
+inference_priority.ts(15,1): error TS2367: This comparison appears to be unintentional because the types '1 | 2' and '3' have no overlap.
+inference_priority.ts(17,15): error TS2339: Property 'foo' does not exist on type 'number'.
+inference_priority.ts(18,8): error TS2345: Argument of type '() => number' is not assignable to parameter of type '"a" | (() => "a")'.
+  Type '() => number' is not assignable to type '() => "a"'.
+    Type 'number' is not assignable to type '"a"'.
+exit 2

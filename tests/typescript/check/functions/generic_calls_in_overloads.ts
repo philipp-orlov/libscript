@@ -1,0 +1,14 @@
+declare function pipe<A, B>(a: A, f: (a: A) => B): B;
+declare function pipe<A, B, C>(a: A, f: (a: A) => B, g: (b: B) => C): C;
+pipe(1, x => x + 1).foo;
+pipe(1, x => `${x}`, y => y.length).foo;
+pipe(1, x => x.foo, y => y);
+pipe("a", x => x.length, y => y.bar);
+declare function on(e: "a", f: (x: 1) => void): void;
+declare function on(e: "b", f: (x: 2, y: 3) => void): void;
+declare function on(e: string, f: (...x: unknown[]) => void): void;
+on("a", x => x.foo);
+on("b", (x, y) => y.foo);
+on("c", x => x.foo);
+on("a", (x, y) => { });
+on(1, x => { });

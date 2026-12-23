@@ -1,0 +1,21 @@
+super_calls.ts(3,21): error TS2377: Constructors for derived classes must contain a 'super' call.
+super_calls.ts(4,37): error TS17009: 'super' must be called before accessing 'this' in the constructor of a derived class.
+super_calls.ts(5,37): error TS2554: Expected 1 arguments, but got 0.
+super_calls.ts(6,74): error TS2339: Property 'foo' does not exist on type 'number'.
+super_calls.ts(8,37): error TS2339: Property 'foo' does not exist on type 'number'.
+super_calls.ts(8,57): error TS2855: Class field 'p' defined by the parent class is not accessible in the child class via super.
+super_calls.ts(8,66): error TS2855: Class field 'f' defined by the parent class is not accessible in the child class via super.
+super_calls.ts(8,77): error TS2339: Property 'z' does not exist on type 'A'.
+super_calls.ts(8,128): error TS2339: Property 'foo' does not exist on type 'number'.
+super_calls.ts(9,27): error TS2335: 'super' can only be referenced in a derived class.
+super_calls.ts(9,44): error TS2335: 'super' can only be referenced in a derived class.
+super_calls.ts(10,52): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+super_calls.ts(10,108): error TS2339: Property 'foo' does not exist on type 'number'.
+super_calls.ts(10,133): error TS2660: 'super' can only be referenced in members of derived classes or object literal expressions.
+super_calls.ts(11,43): error TS17011: 'super' must be called before accessing a property of 'super' in the constructor of a derived class.
+super_calls.ts(13,1): error TS2554: Expected 1 arguments, but got 0.
+super_calls.ts(14,7): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+super_calls.ts(15,7): error TS2554: Expected 0 arguments, but got 1.
+super_calls.ts(16,16): error TS2660: 'super' can only be referenced in members of derived classes or object literal expressions.
+super_calls.ts(17,60): error TS2660: 'super' can only be referenced in members of derived classes or object literal expressions.
+exit 2

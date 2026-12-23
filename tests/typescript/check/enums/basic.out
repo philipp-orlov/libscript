@@ -1,0 +1,27 @@
+basic.ts(1,52): error TS1061: Enum member must have initializer.
+basic.ts(2,30): error TS1061: Enum member must have initializer.
+basic.ts(4,47): error TS2339: Property 'Z' does not exist on type 'typeof Num'.
+basic.ts(4,61): error TS2339: Property 'foo' does not exist on type 'string'.
+basic.ts(4,70): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+basic.ts(4,82): error TS2339: Property 'foo' does not exist on type 'Str.A'.
+basic.ts(5,25): error TS2322: Type 'Str.A' is not assignable to type 'Num'.
+basic.ts(5,40): error TS2322: Type '"a"' is not assignable to type 'Str'.
+basic.ts(6,7): error TS2322: Type '"Q"' is not assignable to type '"A" | "B" | "C" | "D" | "E" | "F"'.
+basic.ts(7,90): error TS2322: Type '1' is not assignable to type 'Num.B'.
+basic.ts(8,5): error TS2367: This comparison appears to be unintentional because the types 'Num.A' and 'Num.B' have no overlap.
+basic.ts(8,29): error TS2367: This comparison appears to be unintentional because the types 'Num' and 'Str' have no overlap.
+basic.ts(9,5): error TS2540: Cannot assign to 'A' because it is a read-only property.
+basic.ts(9,12): error TS2628: Cannot assign to 'Num' because it is an enum.
+basic.ts(9,25): error TS2351: This expression is not constructable.
+  Type 'typeof Num' has no construct signatures.
+basic.ts(9,32): error TS2349: This expression is not callable.
+  Type 'typeof Num' has no call signatures.
+basic.ts(9,46): error TS2704: The operand of a 'delete' operator cannot be a read-only property.
+basic.ts(10,12): error TS2300: Duplicate identifier 'A'.
+basic.ts(10,15): error TS2300: Duplicate identifier 'A'.
+basic.ts(10,54): error TS1061: Enum member must have initializer.
+basic.ts(11,41): error TS1061: Enum member must have initializer.
+basic.ts(11,69): error TS2452: An enum member cannot have a numeric name.
+basic.ts(11,76): error TS2452: An enum member cannot have a numeric name.
+basic.ts(12,7): error TS2739: Type '{ [Num.A]: string; }' is missing the following properties from type 'Record<Num, string>': 10, 5, 6
+exit 2

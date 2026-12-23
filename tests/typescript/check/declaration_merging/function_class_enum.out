@@ -1,0 +1,19 @@
+function_class_enum.ts(3,41): error TS2339: Property 'foo' does not exist on type '1'.
+function_class_enum.ts(4,5): error TS2339: Property 'foo' does not exist on type '1'.
+function_class_enum.ts(5,3): error TS2339: Property 'c' does not exist on type 'typeof f'.
+function_class_enum.ts(7,25): error TS2339: Property 'foo' does not exist on type 'E.a'.
+function_class_enum.ts(8,5): error TS2339: Property 'foo' does not exist on type 'E.b'.
+function_class_enum.ts(9,5): error TS2339: Property 'foo' does not exist on type 'E.c'.
+function_class_enum.ts(10,7): error TS2322: Type '5' is not assignable to type 'E'.
+function_class_enum.ts(11,41): error TS2339: Property 'foo' does not exist on type '1'.
+function_class_enum.ts(13,10): error TS2432: In an enum with multiple declarations, only one declaration can omit an initializer for its first enum element.
+function_class_enum.ts(15,61): error TS2339: Property 'foo' does not exist on type 'number'.
+function_class_enum.ts(16,6): error TS2339: Property 'foo' does not exist on type 'string'.
+function_class_enum.ts(17,5): error TS2322: Type '2' is not assignable to type '1'.
+function_class_enum.ts(19,26): error TS2339: Property 'foo' does not exist on type '1'.
+function_class_enum.ts(20,16): error TS2322: Type '2' is not assignable to type '1'.
+function_class_enum.ts(25,5): error TS2322: Type '2' is not assignable to type '1'.
+function_class_enum.ts(26,5): error TS2339: Property 'foo' does not exist on type '1'.
+function_class_enum.ts(29,5): error TS2322: Type '2' is not assignable to type '1'.
+function_class_enum.ts(30,3): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

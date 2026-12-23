@@ -1,0 +1,10 @@
+no_endless_checks.ts(7,14): error TS7022: 'item' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+no_endless_checks.ts(7,22): error TS2448: Block-scoped variable 'item' used before its declaration.
+no_endless_checks.ts(16,7): error TS7023: 'again' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+no_endless_checks.ts(16,24): error TS1360: Type 'number' does not satisfy the expected type '() => any'.
+no_endless_checks.ts(25,19): error TS2488: Type 'never' must have a '[Symbol.iterator]()' method that returns an iterator.
+no_endless_checks.ts(35,91): error TS2353: Object literal may only specify known properties, and '"home.town"' does not exist in type 'Paths<{ id: number; home: { street: string; }; }>'.
+no_endless_checks.ts(40,21): error TS2589: Type instantiation is excessively deep and possibly infinite.
+no_endless_checks.ts(52,11): error TS2310: Type 'Circle' recursively references itself as a base type.
+no_endless_checks.ts(56,60): error TS2554: Expected 3 arguments, but got 4.
+exit 2

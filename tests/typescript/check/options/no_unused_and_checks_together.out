@@ -1,0 +1,13 @@
+no_unused_and_checks_together.ts(11,13): error TS6133: 'x' is declared but its value is never read.
+no_unused_and_checks_together.ts(12,28): error TS4114: This member must have an 'override' modifier because it overrides a member in the base class 'A'.
+no_unused_and_checks_together.ts(12,30): error TS6133: 'y' is declared but its value is never read.
+no_unused_and_checks_together.ts(13,7): error TS6133: 'u' is declared but its value is never read.
+no_unused_and_checks_together.ts(14,70): error TS7028: Unused label.
+no_unused_and_checks_together.ts(14,85): error TS2412: Type 'undefined' is not assignable to type '1' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the type of the target.
+no_unused_and_checks_together.ts(14,104): error TS4111: Property 'q' comes from an index signature, so it must be accessed with ['q'].
+no_unused_and_checks_together.ts(14,127): error TS7029: Fallthrough case in switch.
+no_unused_and_checks_together.ts(14,162): error TS2532: Object is possibly 'undefined'.
+no_unused_and_checks_together.ts(14,183): error TS7027: Unreachable code detected.
+no_unused_and_checks_together.ts(15,10): error TS6133: 'unused' is declared but its value is never read.
+no_unused_and_checks_together.ts(15,24): error TS2307: Cannot find module './none' or its corresponding type declarations.
+exit 2

@@ -1,0 +1,11 @@
+graph_algorithms_errors.ts(44,11): error TS2322: Type 'T[]' is not assignable to type 'T'.
+  'T' could be instantiated with an arbitrary type which could be unrelated to 'T[]'.
+graph_algorithms_errors.ts(65,5): error TS2532: Object is possibly 'undefined'.
+graph_algorithms_errors.ts(76,63): error TS2367: This comparison appears to be unintentional because the types '"breadth" | "depth"' and '"deep"' have no overlap.
+graph_algorithms_errors.ts(90,22): error TS2741: Property 'via' is missing in type '{ cost: number; }' but required in type '{ cost: number; via: N | null; }'.
+graph_algorithms_errors.ts(97,20): error TS18048: 'end' is possibly 'undefined'.
+graph_algorithms_errors.ts(102,31): error TS2345: Argument of type '"d"' is not assignable to parameter of type '"a" | "b" | "c"'.
+graph_algorithms_errors.ts(103,36): error TS18047: 'found' is possibly 'null'.
+graph_algorithms_errors.ts(104,29): error TS2345: Argument of type '"deep"' is not assignable to parameter of type '"breadth" | "depth" | undefined'.
+graph_algorithms_errors.ts(105,40): error TS2322: Type 'boolean' is not assignable to type 'number'.
+exit 2

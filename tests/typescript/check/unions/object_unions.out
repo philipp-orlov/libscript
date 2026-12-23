@@ -1,0 +1,24 @@
+object_unions.ts(3,5): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+object_unions.ts(4,3): error TS2339: Property 'b' does not exist on type 'U'.
+  Property 'b' does not exist on type '{ a: number; c: boolean; }'.
+object_unions.ts(6,1): error TS2322: Type '{ a: number; }' is not assignable to type 'U'.
+  Property 'c' is missing in type '{ a: number; }' but required in type '{ a: number; c: boolean; }'.
+object_unions.ts(7,22): error TS2353: Object literal may only specify known properties, and 'd' does not exist in type 'U'.
+object_unions.ts(8,7): error TS2322: Type 'boolean' is not assignable to type 'string | number'.
+object_unions.ts(9,1): error TS2322: Type '{}' is not assignable to type 'U'.
+object_unions.ts(10,1): error TS2322: Type '{ a: string | number; c: true; }' is not assignable to type 'U'.
+  Type '{ a: string | number; c: true; }' is not assignable to type '{ a: number; c: boolean; }'.
+    Types of property 'a' are incompatible.
+      Type 'string | number' is not assignable to type 'number'.
+        Type 'string' is not assignable to type 'number'.
+object_unions.ts(12,10): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+object_unions.ts(13,31): error TS2322: Type 'number' is not assignable to type 'string'.
+object_unions.ts(14,7): error TS2322: Type '{ k: "a"; v: 2; }' is not assignable to type '{ k: "a"; v: 1; } | { k: "b"; v: 2; }'.
+  Types of property 'v' are incompatible.
+    Type '2' is not assignable to type '1'.
+object_unions.ts(15,50): error TS2322: Type '"c"' is not assignable to type '"a" | "b"'.
+object_unions.ts(16,7): error TS2322: Type '{ v: 2; }' is not assignable to type '{ k: "a"; v: 1; } | { k: "b"; v: 2; }'.
+  Property 'k' is missing in type '{ v: 2; }' but required in type '{ k: "b"; v: 2; }'.
+exit 2

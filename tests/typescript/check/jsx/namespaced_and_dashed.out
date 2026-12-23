@@ -1,0 +1,10 @@
+namespaced_and_dashed.tsx(3,23): error TS2322: Type 'string' is not assignable to type '1'.
+namespaced_and_dashed.tsx(4,6): error TS2322: Type '{ "f:g": string; }' is not assignable to type '{ "c:d"?: 1 | undefined; e?: 2 | undefined; }'.
+  Property 'f:g' does not exist on type '{ "c:d"?: 1 | undefined; e?: 2 | undefined; }'.
+namespaced_and_dashed.tsx(5,27): error TS2322: Type '{ "some-prop": string; }' is not assignable to type '{ "some-prop": number; }'.
+  Types of property '"some-prop"' are incompatible.
+    Type 'string' is not assignable to type 'number'.
+namespaced_and_dashed.tsx(6,2): error TS2741: Property '"some-prop"' is missing in type '{ "other-prop": number; }' but required in type '{ "some-prop": number; }'.
+namespaced_and_dashed.tsx(6,27): error TS2339: Property 'my-other' does not exist on type 'JSX.IntrinsicElements'.
+namespaced_and_dashed.tsx(7,1): error TS2339: Property 'x:y' does not exist on type 'JSX.IntrinsicElements'.
+exit 2

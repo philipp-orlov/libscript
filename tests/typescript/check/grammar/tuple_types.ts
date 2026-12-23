@@ -1,0 +1,11 @@
+type A = [a?: string, b: number];
+type B = [string?, number];
+type C = [...string[], ...number[]];
+type D = [...string[], number?];
+type E = [a: string, number];
+type F = [...a: string[]];
+type G = [a: string?];
+type H = [...a?: string[]];
+type I = [...string];
+type J<T> = [...T];
+type K<T extends unknown[]> = [...T, ...T];

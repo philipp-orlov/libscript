@@ -1,0 +1,22 @@
+interface R { readonly a: number; b: { readonly c: number }; readonly arr: number[]; readonly ro: readonly number[] }
+declare const r: R;
+r.a = 1;
+r.a++;
+r.b.c = 1;
+r.b = { c: 1 };
+r.arr.push(1);
+r.arr[0] = 1;
+r.ro[0] = 1;
+r.ro.push(1);
+r.ro.length = 0;
+delete r.a;
+const m: { a: number } = r;
+m.a = 2;
+const mut: number[] = r.ro;
+const t: readonly [number, string] = [1, "a"];
+t[0] = 2;
+const t2: [number, string] = t;
+const frozen = Object.freeze({ z: 1, s: "x" });
+frozen.z = 2;
+const { a, ...rest } = r;
+rest.arr = [];

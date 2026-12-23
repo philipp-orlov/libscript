@@ -1,0 +1,46 @@
+assertions_and_satisfies.ts(3,1): error TS2352: Conversion of type '{ a: string; }' to type 'A' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Types of property 'a' are incompatible.
+    Type 'string' is not comparable to type 'number'.
+assertions_and_satisfies.ts(5,1): error TS2352: Conversion of type 'string' to type 'number' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+assertions_and_satisfies.ts(9,1): error TS2352: Conversion of type 'null' to type 'string' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+assertions_and_satisfies.ts(10,1): error TS2352: Conversion of type 'undefined' to type 'number' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+assertions_and_satisfies.ts(13,1): error TS2352: Conversion of type 'number[]' to type 'string[]' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Type 'number' is not comparable to type 'string'.
+assertions_and_satisfies.ts(14,1): error TS2352: Conversion of type '[number]' to type '[number, number]' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Source has 1 element(s) but target requires 2.
+assertions_and_satisfies.ts(15,1): error TS2352: Conversion of type '() => number' to type '() => string' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Type 'number' is not comparable to type 'string'.
+assertions_and_satisfies.ts(16,1): error TS2352: Conversion of type 'number' to type 'string' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+assertions_and_satisfies.ts(17,1): error TS2352: Conversion of type 'A' to type '{ a: string; }' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Types of property 'a' are incompatible.
+    Type 'number' is not comparable to type 'string'.
+assertions_and_satisfies.ts(19,15): error TS2339: Property 'foo' does not exist on type 'string'.
+assertions_and_satisfies.ts(20,2): error TS2352: Conversion of type 'string | number' to type 'boolean' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Type 'number' is not comparable to type 'boolean'.
+assertions_and_satisfies.ts(22,11): error TS1355: A 'const' assertion can only be applied to references to enum members, or string, number, boolean, array, or object literals.
+assertions_and_satisfies.ts(25,5): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+assertions_and_satisfies.ts(27,1): error TS1355: A 'const' assertion can only be applied to references to enum members, or string, number, boolean, array, or object literals.
+assertions_and_satisfies.ts(28,1): error TS1355: A 'const' assertion can only be applied to references to enum members, or string, number, boolean, array, or object literals.
+assertions_and_satisfies.ts(31,1): error TS1355: A 'const' assertion can only be applied to references to enum members, or string, number, boolean, array, or object literals.
+assertions_and_satisfies.ts(32,17): error TS1355: A 'const' assertion can only be applied to references to enum members, or string, number, boolean, array, or object literals.
+assertions_and_satisfies.ts(32,17): error TS2693: 'A' only refers to a type, but is being used as a value here.
+assertions_and_satisfies.ts(33,1): error TS1355: A 'const' assertion can only be applied to references to enum members, or string, number, boolean, array, or object literals.
+assertions_and_satisfies.ts(35,10): error TS2353: Object literal may only specify known properties, and 'c' does not exist in type 'A'.
+assertions_and_satisfies.ts(36,6): error TS2741: Property 'a' is missing in type '{}' but required in type 'A'.
+assertions_and_satisfies.ts(40,5): error TS2339: Property 'foo' does not exist on type 'number[]'.
+assertions_and_satisfies.ts(41,5): error TS2339: Property 'foo' does not exist on type 'string'.
+assertions_and_satisfies.ts(42,3): error TS2339: Property 'zz' does not exist on type '{ r: number[]; g: string; }'.
+assertions_and_satisfies.ts(43,20): error TS2339: Property 'foo' does not exist on type 'string'.
+assertions_and_satisfies.ts(44,5): error TS2322: Type 'string' is not assignable to type 'number'.
+assertions_and_satisfies.ts(45,3): error TS1360: Type 'number' does not satisfy the expected type 'string'.
+assertions_and_satisfies.ts(49,4): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+assertions_and_satisfies.ts(51,12): error TS2339: Property 'x' does not exist on type 'never'.
+assertions_and_satisfies.ts(52,26): error TS2339: Property 'foo' does not exist on type 'string'.
+assertions_and_satisfies.ts(53,35): error TS2339: Property 'foo' does not exist on type '1'.
+assertions_and_satisfies.ts(54,1): error TS2352: Conversion of type 'number' to type 'string' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+assertions_and_satisfies.ts(54,1): error TS2352: Conversion of type 'string' to type 'number' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+assertions_and_satisfies.ts(57,30): error TS2352: Conversion of type 'T' to type 'string' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Type 'number' is not comparable to type 'string'.
+exit 2

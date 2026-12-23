@@ -1,0 +1,35 @@
+const r = /(?<y>\d+)-(\d+)/.exec("1-2");
+r[0];
+if (r) { r[0].foo; r.index.foo; r.groups.y; r.groups!.y.foo; r.input.foo; r[5].foo; } /a/.test(1);
+/a/g.flags.foo;
+new RegExp("a", "g").source.foo;
+new RegExp(1);
+r!.indices;
+/a/.lastIndex = "1";
+RegExp.escape("a").foo;
+const d = new Date();
+d.getTime().foo;
+d - 1;
+d - d;
++d;
+d < d;
+d + 1;
+new Date("a", "b");
+new Date(1, 2, 3).toISOString().foo;
+Date.now().foo;
+Date().foo;
+d.setFullYear("1");
+new Date(null);
+d.toLocaleDateString("en", { year: "numeric", month: "wrong" });
+const e = new Error("a", { cause: 1 });
+e.message.foo;
+e.cause.foo;
+e.stack.length;
+e.code;
+new Error(1);
+class MyE extends Error { code = 1; constructor(m: string) { super(m); this.name = 1; } }
+try { throw new MyE("a"); } catch (x) { x.code; if (x instanceof MyE) x.code.foo; }
+new AggregateError([1], "x").errors[0].foo;
+Error("x").message.foo;
+new TypeError() instanceof Error;
+Error.captureStackTrace(e);

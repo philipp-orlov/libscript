@@ -1,0 +1,3 @@
+literal_and_member_intersections.ts(9,7): error TS2322: Type '"high"' is not assignable to type 'Level.High'.
+literal_and_member_intersections.ts(11,7): error TS2322: Type 'Level.Low' is not assignable to type 'Level.High'.
+exit 2

@@ -25,6 +25,8 @@
 
 /// 1 when the tables behind `\p{...}` in a regular expression are compiled in.
 #define SCRIPT_UNICODE_PROPERTIES @SCRIPT_UNICODE_PROPERTIES_01@
+/// 1 when the type checker for whole TypeScript projects is built (script/typecheck.hpp).
+#define SCRIPT_TYPECHECK @SCRIPT_TYPECHECK_01@
 /// 1 when the JavaScript `Intl` is built: on the system's ICU, loaded at the first use.
 #define SCRIPT_INTL @SCRIPT_INTL_01@
 /// 1 when the JavaScript `Temporal` is built. Its named time zones and its calendars other than ISO 8601 need SCRIPT_INTL.

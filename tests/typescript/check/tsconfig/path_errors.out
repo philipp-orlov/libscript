@@ -1,0 +1,7 @@
+tsconfig.json(1,35): error TS5061: Pattern 'a*b*' can have at most one '*' character.
+tsconfig.json(1,57): error TS5063: Substitutions for pattern 'c' should be an array.
+tsconfig.json(1,67): error TS5066: Substitutions for pattern 'd' shouldn't be an empty array.
+tsconfig.json(1,79): error TS5062: Substitution './y*/*z*' in pattern 'e/*' can have at most one '*' character.
+tsconfig.json(1,97): error TS5066: Substitutions for pattern 'f' shouldn't be an empty array.
+tsconfig.json(1,108): error TS5090: Non-relative paths are not allowed. Did you forget a leading './'?
+exit 2

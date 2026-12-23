@@ -1,0 +1,16 @@
+basic.ts(2,7): error TS2322: Type '"no"' is not assignable to type '"yes"'.
+basic.ts(3,7): error TS2322: Type '"maybe"' is not assignable to type '"no" | "yes"'.
+basic.ts(4,7): error TS2322: Type '"yes"' is not assignable to type 'never'.
+basic.ts(5,7): error TS2322: Type '"maybe"' is not assignable to type '"no" | "yes"'.
+basic.ts(7,7): error TS2322: Type '1' is not assignable to type '2'.
+basic.ts(8,7): error TS2322: Type '2' is not assignable to type '1'.
+basic.ts(10,7): error TS2322: Type '"object"' is not assignable to type '"function"'.
+basic.ts(11,60): error TS2322: Type '"yes"' is not assignable to type 'IsStr<T>'.
+basic.ts(11,74): error TS2322: Type '"no"' is not assignable to type 'IsStr<T>'.
+basic.ts(14,7): error TS2322: Type '"no"' is not assignable to type '"yes"'.
+basic.ts(16,7): error TS2322: Type '"a"' is not assignable to type 'Ex'.
+basic.ts(17,7): error TS2322: Type 'string' is not assignable to type 'number'.
+basic.ts(18,7): error TS2322: Type 'null' is not assignable to type 'string'.
+basic.ts(19,57): error TS2322: Type 'string' is not assignable to type 'number'.
+  Type 'string' is not assignable to type 'number'.
+exit 2

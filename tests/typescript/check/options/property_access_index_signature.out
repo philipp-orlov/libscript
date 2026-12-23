@@ -1,0 +1,11 @@
+property_access_index_signature.ts(4,3): error TS4111: Property 'any' comes from an index signature, so it must be accessed with ['any'].
+property_access_index_signature.ts(6,3): error TS4111: Property 'any' comes from an index signature, so it must be accessed with ['any'].
+property_access_index_signature.ts(7,4): error TS4111: Property 'any' comes from an index signature, so it must be accessed with ['any'].
+property_access_index_signature.ts(11,13): error TS4111: Property 'HOME' comes from an index signature, so it must be accessed with ['HOME'].
+property_access_index_signature.ts(12,1): error TS2532: Object is possibly 'undefined'.
+property_access_index_signature.ts(13,59): error TS4111: Property 'b' comes from an index signature, so it must be accessed with ['b'].
+property_access_index_signature.ts(15,3): error TS4111: Property 'abc' comes from an index signature, so it must be accessed with ['abc'].
+property_access_index_signature.ts(16,3): error TS2339: Property 'b' does not exist on type '{ [k: `a${string}`]: 1; }'.
+property_access_index_signature.ts(19,3): error TS2339: Property 'x' does not exist on type '{ [n: number]: 1; }'.
+property_access_index_signature.ts(20,10): error TS4111: Property 'any' comes from an index signature, so it must be accessed with ['any'].
+exit 2

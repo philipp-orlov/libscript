@@ -1,0 +1,25 @@
+parameters.ts(1,24): error TS1016: A required parameter cannot follow an optional parameter.
+parameters.ts(2,12): error TS1014: A rest parameter must be last in a parameter list.
+parameters.ts(3,12): error TS1015: Parameter cannot have question mark and initializer.
+parameters.ts(4,12): error TS2370: A rest parameter must be of an array type.
+parameters.ts(4,19): error TS1047: A rest parameter cannot be optional.
+parameters.ts(5,15): error TS1048: A rest parameter cannot have an initializer.
+parameters.ts(6,12): error TS2369: A parameter property is only allowed in a constructor implementation.
+parameters.ts(7,12): error TS2463: A binding pattern parameter cannot be optional in an implementation signature.
+parameters.ts(8,12): error TS2300: Duplicate identifier 'x'.
+parameters.ts(8,23): error TS2300: Duplicate identifier 'x'.
+parameters.ts(10,15): error TS7006: Parameter 'x' implicitly has an 'any' type.
+parameters.ts(10,43): error TS1317: A parameter property cannot be declared using a rest parameter.
+parameters.ts(11,5): error TS2369: A parameter property is only allowed in a constructor implementation.
+parameters.ts(12,7): error TS1049: A 'set' accessor must have exactly one parameter.
+parameters.ts(12,7): error TS7032: Property 'v' implicitly has type 'any', because its set accessor lacks a parameter type annotation.
+parameters.ts(12,9): error TS7006: Parameter 'a' implicitly has an 'any' type.
+parameters.ts(12,12): error TS7006: Parameter 'b' implicitly has an 'any' type.
+parameters.ts(13,7): error TS1054: A 'get' accessor cannot have parameters.
+parameters.ts(13,9): error TS7006: Parameter 'q' implicitly has an 'any' type.
+parameters.ts(14,7): error TS1049: A 'set' accessor must have exactly one parameter.
+parameters.ts(14,7): error TS7032: Property 'u' implicitly has type 'any', because its set accessor lacks a parameter type annotation.
+parameters.ts(15,10): error TS1051: A 'set' accessor cannot have an optional parameter.
+parameters.ts(16,9): error TS1053: A 'set' accessor cannot have rest parameter.
+parameters.ts(17,7): error TS1095: A 'set' accessor cannot have a return type annotation.
+exit 2

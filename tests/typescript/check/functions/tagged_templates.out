@@ -1,0 +1,12 @@
+tagged_templates.ts(2,17): error TS2339: Property 'foo' does not exist on type 'string'.
+tagged_templates.ts(3,8): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+tagged_templates.ts(5,7): error TS2554: Expected 1 arguments, but got 2.
+tagged_templates.ts(7,1): error TS2554: Expected 3 arguments, but got 2.
+tagged_templates.ts(9,14): error TS2339: Property 'foo' does not exist on type 'number'.
+tagged_templates.ts(9,24): error TS2339: Property 'foo' does not exist on type 'number'.
+tagged_templates.ts(10,22): error TS2339: Property 'foo' does not exist on type 'string'.
+tagged_templates.ts(10,28): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+tagged_templates.ts(12,8): error TS2339: Property 'foo' does not exist on type '1'.
+tagged_templates.ts(13,5): error TS1358: Tagged template expressions are not permitted in an optional chain.
+tagged_templates.ts(15,4): error TS2345: Argument of type 'TemplateStringsArray' is not assignable to parameter of type 'string'.
+exit 2

@@ -1,0 +1,2 @@
+ts_nocheck.ts(2,33): error TS1110: Type expected.
+exit 2

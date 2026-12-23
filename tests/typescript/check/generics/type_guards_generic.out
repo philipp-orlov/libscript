@@ -1,0 +1,10 @@
+type_guards_generic.ts(3,12): error TS2339: Property 'foo' does not exist on type 'string'.
+type_guards_generic.ts(4,35): error TS2339: Property 'foo' does not exist on type 'number'.
+type_guards_generic.ts(7,23): error TS18046: 'o.a' is of type 'unknown'.
+type_guards_generic.ts(7,34): error TS2339: Property 'b' does not exist on type 'Record<"a", unknown>'.
+type_guards_generic.ts(8,39): error TS18046: 'o.b' is of type 'unknown'.
+type_guards_generic.ts(10,8): error TS2339: Property 'foo' does not exist on type 'number[]'.
+type_guards_generic.ts(10,22): error TS2339: Property 'foo' does not exist on type 'number[]'.
+type_guards_generic.ts(10,38): error TS2339: Property 'foo' does not exist on type 'number[][]'.
+type_guards_generic.ts(12,30): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

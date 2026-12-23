@@ -1,0 +1,4 @@
+react_classic.tsx(10,12): error TS2874: This JSX tag requires 'React' to be in scope, but it could not be found.
+react_classic.tsx(10,30): error TS2874: This JSX tag requires 'React' to be in scope, but it could not be found.
+react_classic.tsx(10,30): error TS2879: Using JSX fragments requires fragment factory 'React' to be in scope, but it could not be found.
+exit 2

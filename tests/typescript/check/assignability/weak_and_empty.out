@@ -1,0 +1,25 @@
+weak_and_empty.ts(3,1): error TS2322: Type 'null' is not assignable to type '{}'.
+weak_and_empty.ts(4,1): error TS2322: Type 'undefined' is not assignable to type '{}'.
+weak_and_empty.ts(7,1): error TS2322: Type 'number' is not assignable to type 'object'.
+weak_and_empty.ts(8,1): error TS2322: Type 'string' is not assignable to type 'object'.
+weak_and_empty.ts(14,1): error TS2322: Type 'null' is not assignable to type 'Object'.
+weak_and_empty.ts(15,7): error TS2322: Type '() => number' is not assignable to type '() => string'.
+  Type 'number' is not assignable to type 'string'.
+weak_and_empty.ts(17,7): error TS2353: Object literal may only specify known properties, and 'z' does not exist in type '{ x?: 1 | undefined; y?: 2 | undefined; }'.
+weak_and_empty.ts(19,1): error TS2559: Type '{ z: number; }' has no properties in common with type '{ x?: 1 | undefined; y?: 2 | undefined; }'.
+weak_and_empty.ts(20,1): error TS2559: Type '1' has no properties in common with type '{ x?: 1 | undefined; y?: 2 | undefined; }'.
+weak_and_empty.ts(21,1): error TS2559: Type '"x"' has no properties in common with type '{ x?: 1 | undefined; y?: 2 | undefined; }'.
+weak_and_empty.ts(22,1): error TS2559: Type '() => number' has no properties in common with type '{ x?: 1 | undefined; y?: 2 | undefined; }'.
+weak_and_empty.ts(23,1): error TS2559: Type 'never[]' has no properties in common with type '{ x?: 1 | undefined; y?: 2 | undefined; }'.
+weak_and_empty.ts(26,1): error TS2559: Type '{ z: number; }' has no properties in common with type '{ x?: 1 | undefined; } & { w?: 2 | undefined; }'.
+weak_and_empty.ts(28,1): error TS2322: Type 'unknown' is not assignable to type '{}'.
+weak_and_empty.ts(29,7): error TS2322: Type 'unknown' is not assignable to type 'string'.
+weak_and_empty.ts(33,1): error TS2322: Type 'null' is not assignable to type 'void'.
+weak_and_empty.ts(34,7): error TS2322: Type 'void' is not assignable to type 'undefined'.
+weak_and_empty.ts(36,1): error TS2322: Type '1' is not assignable to type 'never'.
+weak_and_empty.ts(40,7): error TS2322: Type 'String' is not assignable to type 'string'.
+  'string' is a primitive, but 'String' is a wrapper object. Prefer using 'string' when possible.
+weak_and_empty.ts(43,1): error TS2740: Type '{}' is missing the following properties from type 'Function': apply, call, bind, prototype, and 5 more.
+weak_and_empty.ts(44,7): error TS2322: Type 'Function' is not assignable to type '() => void'.
+  Type 'Function' provides no match for the signature '(): void'.
+exit 2

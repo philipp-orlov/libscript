@@ -1,0 +1,16 @@
+interface_members.ts(5,7): error TS1005: ';' expected.
+interface_members.ts(7,3): error TS1128: Declaration or statement expected.
+interface_members.ts(8,3): error TS1128: Declaration or statement expected.
+interface_members.ts(9,3): error TS1434: Unexpected keyword or identifier.
+interface_members.ts(9,10): error TS1005: ';' expected.
+interface_members.ts(10,9): error TS1109: Expression expected.
+interface_members.ts(11,14): error TS1005: ']' expected.
+interface_members.ts(11,16): error TS1434: Unexpected keyword or identifier.
+interface_members.ts(11,22): error TS1128: Declaration or statement expected.
+interface_members.ts(11,23): error TS1128: Declaration or statement expected.
+interface_members.ts(12,8): error TS1109: Expression expected.
+interface_members.ts(12,9): error TS1005: ';' expected.
+interface_members.ts(13,8): error TS1005: ',' expected.
+interface_members.ts(13,12): error TS1005: ';' expected.
+interface_members.ts(14,1): error TS1128: Declaration or statement expected.
+exit 2

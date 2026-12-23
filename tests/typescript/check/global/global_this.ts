@@ -1,0 +1,22 @@
+var gv = 1; let gl = 2; function gf() { return "x"; } class GC { } enum GE { a } namespace GN { export const x = 1; }
+globalThis.gv.foo;
+globalThis.gl;
+globalThis.gf().foo;
+globalThis.GC;
+globalThis.GE.a.foo;
+globalThis.GN.x.foo;
+globalThis.zz;
+globalThis["zz"];
+globalThis.gv = "x";
+globalThis.globalThis.gv.foo;
+this.gv.foo;
+window.gv.foo;
+window.zz;
+typeof globalThis;
+type G = typeof globalThis;
+declare const g: G;
+g.gv.foo;
+globalThis.Array.isArray(1).foo;
+const globalThis2 = globalThis;
+globalThis.undefined;
+let t: typeof globalThis.gv = "x";

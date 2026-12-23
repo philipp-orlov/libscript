@@ -1,0 +1,30 @@
+using_more.ts(6,5): error TS2339: Property 'foo' does not exist on type 'number'.
+using_more.ts(7,1): error TS2588: Cannot assign to 'a' because it is a constant.
+using_more.ts(8,11): error TS2741: Property '[Symbol.dispose]' is missing in type 'N' but required in type 'Disposable'.
+using_more.ts(11,11): error TS2741: Property '[Symbol.dispose]' is missing in type 'AD' but required in type 'Disposable'.
+  This initializer has a '[Symbol.asyncDispose]()' method. Did you mean to use 'await using'?
+using_more.ts(13,5): error TS2339: Property 'foo' does not exist on type 'number'.
+using_more.ts(15,17): error TS2851: The initializer of an 'await using' declaration must be either an object with a '[Symbol.asyncDispose]()' or '[Symbol.dispose]()' method, or be 'null' or 'undefined'.
+using_more.ts(16,11): error TS2850: The initializer of a 'using' declaration must be either an object with a '[Symbol.dispose]()' method, or be 'null' or 'undefined'.
+  Types of property '[Symbol.dispose]' are incompatible.
+    Type 'number' is not assignable to type '() => void'.
+using_more.ts(18,1): error TS18047: 'j' is possibly 'null'.
+using_more.ts(19,7): error TS1492: 'using' declarations may not have binding patterns.
+using_more.ts(20,7): error TS1155: 'using' declarations must be initialized.
+using_more.ts(20,7): error TS7005: Variable 'k' implicitly has an 'any' type.
+using_more.ts(21,1): error TS2454: Variable 'using' is used before being assigned.
+using_more.ts(21,8): error TS2304: Cannot find name 'l'.
+using_more.ts(22,32): error TS2339: Property 'foo' does not exist on type 'number'.
+using_more.ts(23,39): error TS2339: Property 'foo' does not exist on type 'number'.
+using_more.ts(24,6): error TS1493: The left-hand side of a 'for...in' statement cannot be a 'using' declaration.
+using_more.ts(24,48): error TS2741: Property '[Symbol.dispose]' is missing in type 'N' but required in type 'Disposable'.
+using_more.ts(25,16): error TS2852: 'await using' statements are only allowed within async functions and at the top levels of modules.
+using_more.ts(26,70): error TS2339: Property 'foo' does not exist on type 'number'.
+using_more.ts(26,87): error TS2345: Argument of type 'number' is not assignable to parameter of type 'Disposable'.
+using_more.ts(26,115): error TS2339: Property 'foo' does not exist on type 'number'.
+using_more.ts(26,135): error TS2345: Argument of type 'number' is not assignable to parameter of type '() => void'.
+using_more.ts(27,1): error TS1491: 'export' modifier cannot appear on a 'using' declaration.
+using_more.ts(28,1): error TS1491: 'declare' modifier cannot appear on a 'using' declaration.
+using_more.ts(29,22): error TS1547: 'using' declarations are not allowed in 'case' or 'default' clauses unless contained within a block.
+using_more.ts(33,7): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

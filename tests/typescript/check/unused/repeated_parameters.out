@@ -1,0 +1,35 @@
+repeated_parameters.ts(2,22): error TS2300: Duplicate identifier 'a'.
+repeated_parameters.ts(2,22): error TS6133: 'a' is declared but its value is never read.
+repeated_parameters.ts(2,33): error TS2300: Duplicate identifier 'a'.
+repeated_parameters.ts(2,33): error TS6133: 'a' is declared but its value is never read.
+repeated_parameters.ts(3,23): error TS2300: Duplicate identifier 'a'.
+repeated_parameters.ts(3,34): error TS2300: Duplicate identifier 'a'.
+repeated_parameters.ts(3,56): error TS2339: Property 'foo' does not exist on type 'number'.
+repeated_parameters.ts(4,22): error TS2300: Duplicate identifier 'a'.
+repeated_parameters.ts(4,22): error TS6133: 'a' is declared but its value is never read.
+repeated_parameters.ts(4,33): error TS2300: Duplicate identifier 'a'.
+repeated_parameters.ts(4,33): error TS6133: 'a' is declared but its value is never read.
+repeated_parameters.ts(4,46): error TS2300: Duplicate identifier 'a'.
+repeated_parameters.ts(4,46): error TS6133: 'a' is declared but its value is never read.
+repeated_parameters.ts(4,59): error TS2300: Duplicate identifier 'a'.
+repeated_parameters.ts(4,59): error TS6133: 'a' is declared but its value is never read.
+repeated_parameters.ts(5,25): error TS6133: 'a' is declared but its value is never read.
+repeated_parameters.ts(6,30): error TS2300: Duplicate identifier 'a'.
+repeated_parameters.ts(6,30): error TS6133: 'a' is declared but its value is never read.
+repeated_parameters.ts(6,36): error TS2300: Duplicate identifier 'a'.
+repeated_parameters.ts(6,36): error TS6133: 'a' is declared but its value is never read.
+repeated_parameters.ts(6,53): error TS2300: Duplicate identifier 'a'.
+repeated_parameters.ts(7,28): error TS2300: Duplicate identifier '_a'.
+repeated_parameters.ts(7,35): error TS2300: Duplicate identifier '_a'.
+repeated_parameters.ts(8,38): error TS2300: Duplicate identifier 'a'.
+repeated_parameters.ts(8,44): error TS2300: Duplicate identifier 'a'.
+repeated_parameters.ts(8,44): error TS6133: 'a' is declared but its value is never read.
+repeated_parameters.ts(8,56): error TS2300: Duplicate identifier 'b'.
+repeated_parameters.ts(8,56): error TS6133: 'b' is declared but its value is never read.
+repeated_parameters.ts(8,64): error TS2300: Duplicate identifier 'b'.
+repeated_parameters.ts(8,64): error TS6133: 'b' is declared but its value is never read.
+repeated_parameters.ts(9,23): error TS2300: Duplicate identifier 'b'.
+repeated_parameters.ts(9,23): error TS6133: 'b' is declared but its value is never read.
+repeated_parameters.ts(9,29): error TS2300: Duplicate identifier 'b'.
+repeated_parameters.ts(9,29): error TS6133: 'b' is declared but its value is never read.
+exit 2

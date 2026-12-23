@@ -1,0 +1,7 @@
+try_without_catch.ts(2,1): error TS1472: 'catch' or 'finally' expected.
+try_without_catch.ts(4,1): error TS1005: '{' expected.
+try_without_catch.ts(5,1): error TS1005: 'try' expected.
+try_without_catch.ts(7,25): error TS1005: ')' expected.
+try_without_catch.ts(7,27): error TS1434: Unexpected keyword or identifier.
+try_without_catch.ts(7,28): error TS1128: Declaration or statement expected.
+exit 2

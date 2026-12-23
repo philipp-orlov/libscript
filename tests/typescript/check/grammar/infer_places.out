@@ -1,0 +1,6 @@
+infer_places.ts(1,10): error TS1338: 'infer' declarations are only permitted in the 'extends' clause of a conditional type.
+infer_places.ts(2,33): error TS1338: 'infer' declarations are only permitted in the 'extends' clause of a conditional type.
+infer_places.ts(3,48): error TS2304: Cannot find name 'T'.
+infer_places.ts(4,34): error TS2838: All declarations of 'T' must have identical constraints.
+infer_places.ts(4,61): error TS2838: All declarations of 'T' must have identical constraints.
+exit 2

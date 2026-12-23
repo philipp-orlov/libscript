@@ -1,0 +1,17 @@
+no_unchecked_indexed_access.ts(6,1): error TS2532: Object is possibly 'undefined'.
+no_unchecked_indexed_access.ts(9,1): error TS18048: 'rec.foo' is possibly 'undefined'.
+no_unchecked_indexed_access.ts(10,1): error TS2532: Object is possibly 'undefined'.
+no_unchecked_indexed_access.ts(16,1): error TS2532: Object is possibly 'undefined'.
+no_unchecked_indexed_access.ts(18,1): error TS18048: 'a' is possibly 'undefined'.
+no_unchecked_indexed_access.ts(20,1): error TS2532: Object is possibly 'undefined'.
+no_unchecked_indexed_access.ts(22,1): error TS18048: 'k' is possibly 'undefined'.
+no_unchecked_indexed_access.ts(27,1): error TS2322: Type 'undefined' is not assignable to type 'number'.
+no_unchecked_indexed_access.ts(31,1): error TS2532: Object is possibly 'undefined'.
+no_unchecked_indexed_access.ts(32,19): error TS18048: 'rec.x' is possibly 'undefined'.
+no_unchecked_indexed_access.ts(35,12): error TS2339: Property 'foo' does not exist on type 'number'.
+no_unchecked_indexed_access.ts(36,1): error TS2532: Object is possibly 'undefined'.
+no_unchecked_indexed_access.ts(36,11): error TS2339: Property 'foo' does not exist on type 'number'.
+no_unchecked_indexed_access.ts(39,1): error TS18048: 'q.other' is possibly 'undefined'.
+no_unchecked_indexed_access.ts(41,1): error TS18048: 'other' is possibly 'undefined'.
+no_unchecked_indexed_access.ts(43,7): error TS2322: Type 'undefined' is not assignable to type 'number'.
+exit 2

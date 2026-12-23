@@ -64,6 +64,49 @@ String numberToStringRadix(double d, int radix)
 
     double integral = std::floor(d);
     double fraction = d - integral;
+    if (fraction == 0 && integral < 9007199254740992.0) {
+        Char text[56];
+        Char* const end = text + sizeof text / sizeof *text;
+        Char* p = end;
+        std::uint64_t n = std::uint64_t(integral);
+        const std::uint64_t base = std::uint64_t(radix);
+        if ((base & (base - 1)) == 0) {
+            const int shift = __builtin_ctzll(base);
+            do {
+                *--p = Char(kDigits[n & (base - 1)]);
+                n >>= shift;
+            } while (n);
+        } else {
+            do {
+                *--p = Char(kDigits[n % base]);
+                n /= base;
+            } while (n);
+        }
+        if (negative)
+            *--p = u'-';
+        return String(p, std::size_t(end - p));
+    }
+
+    // The digits after the point, as few as tell this double from the next one: `delta` is half the way to it, and the
+    // last digit is rounded (a carry goes as far as it has to, into the whole part too). V8 and JavaScriptCore do the same.
+    std::string after;
+    double delta = std::max(0.5 * (std::nextafter(d, HUGE_VAL) - d), std::numeric_limits<double>::denorm_min());
+    while (fraction >= delta) {
+        fraction *= radix;
+        delta *= radix;
+        const int digit = int(fraction);
+        after.push_back(kDigits[digit]);
+        fraction -= digit;
+        if ((fraction > 0.5 || (fraction == 0.5 && (digit & 1))) && fraction + delta > 1) {
+            while (!after.empty() && after.back() == kDigits[radix - 1])
+                after.pop_back();
+            if (after.empty())
+                integral += 1;
+            else
+                after.back() = *(std::strchr(kDigits, after.back()) + 1);
+            break;
+        }
+    }
 
     std::string whole;
     if (integral == 0) {
@@ -83,17 +126,8 @@ String numberToStringRadix(double d, int radix)
         std::reverse(whole.begin(), whole.end());
     }
 
-    // 52 digits is past the point where any binary double carries information
-    // in this radix; stop early once the remainder vanishes.
-    if (fraction > 0) {
-        whole.push_back('.');
-        for (int i = 0; i < 52 && fraction > 0; ++i) {
-            fraction *= radix;
-            const int digit = int(std::floor(fraction));
-            whole.push_back(kDigits[digit]);
-            fraction -= digit;
-        }
-    }
+    if (!after.empty())
+        whole += "." + after;
     return ascii(negative ? "-" + whole : whole);
 }
 
@@ -132,6 +166,24 @@ bool roundsUp(std::string_view rest, char lastKept, RoundTies ties)
 /// the exponent of the first digit.
 std::string significantDigits(double d, int count, int& exp10, RoundTies ties)
 {
+    // From the shortest digits that read back as |d|: a cut in them rounds as one in the exact value does, unless what is
+    // cut off is a 5 alone (the exact value may be on either side); and 15 digits or fewer that read back are the exact
+    // value's, zeros after them.
+    const base::ShortestDigits shortest = base::shortestDigits(std::fabs(d));
+    const bool cut = shortest.count > count;
+    if (cut ? shortest.count > count + 1 || shortest.digits[count] != '5' : count <= 15 && std::fabs(d) >= 1e-300) {
+        exp10 = shortest.pointPosition - 1;
+        std::string digits(shortest.digits, std::size_t(cut ? count : shortest.count));
+        digits.resize(std::size_t(count), '0');
+        if (cut && shortest.digits[count] >= '5') {
+            incrementDigits(digits);
+            if (digits.size() > std::size_t(count)) {
+                digits.pop_back();
+                ++exp10;
+            }
+        }
+        return digits;
+    }
     base::ClassicLocale classic;
     char buf[1024];
     std::snprintf(buf, sizeof buf, "%.800e", std::fabs(d));

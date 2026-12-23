@@ -1,0 +1,26 @@
+exact_optional_more.ts(3,7): error TS2375: Type '{ a: undefined; }' is not assignable to type 'A' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.
+  Types of property 'a' are incompatible.
+    Type 'undefined' is not assignable to type 'number'.
+exact_optional_more.ts(5,1): error TS2412: Type 'undefined' is not assignable to type 'number' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the type of the target.
+exact_optional_more.ts(7,1): error TS18048: 'x.a' is possibly 'undefined'.
+exact_optional_more.ts(10,1): error TS18048: 'z.b' is possibly 'undefined'.
+exact_optional_more.ts(10,5): error TS2339: Property 'foo' does not exist on type 'number'.
+exact_optional_more.ts(11,7): error TS2375: Type '{ q: undefined; }' is not assignable to type 'Partial<{ q: string; }>' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.
+  Types of property 'q' are incompatible.
+    Type 'undefined' is not assignable to type 'string'.
+exact_optional_more.ts(15,3): error TS2379: Argument of type '{ a: number | undefined; }' is not assignable to parameter of type '{ a?: number; }' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.
+  Types of property 'a' are incompatible.
+    Type 'number | undefined' is not assignable to type 'number'.
+      Type 'undefined' is not assignable to type 'number'.
+exact_optional_more.ts(17,3): error TS2379: Argument of type '{ a: number | undefined; }' is not assignable to parameter of type '{ a?: number; }' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.
+  Types of property 'a' are incompatible.
+    Type 'number | undefined' is not assignable to type 'number'.
+      Type 'undefined' is not assignable to type 'number'.
+exact_optional_more.ts(18,7): error TS2375: Type '{ b?: number | undefined; c?: string; a: undefined; }' is not assignable to type 'A' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.
+  Types of property 'a' are incompatible.
+    Type 'undefined' is not assignable to type 'number'.
+exact_optional_more.ts(19,7): error TS2322: Type '[undefined]' is not assignable to type '[number?]'.
+  Type 'undefined' is not assignable to type 'number'.
+exact_optional_more.ts(20,41): error TS2412: Type 'undefined' is not assignable to type 'string' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the type of the target.
+exact_optional_more.ts(21,19): error TS2339: Property 'foo' does not exist on type 'never'.
+exit 2

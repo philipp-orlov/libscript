@@ -1,0 +1,38 @@
+decorators_old_more.ts(6,73): error TS1241: Unable to resolve signature of method decorator when called as an expression.
+  Argument of type 'TypedPropertyDescriptor<() => string>' is not assignable to parameter of type 'TypedPropertyDescriptor<() => number>'.
+    Types of property 'value' are incompatible.
+      Type '(() => string) | undefined' is not assignable to type '(() => number) | undefined'.
+        Type '() => string' is not assignable to type '() => number'.
+          Type 'string' is not assignable to type 'number'.
+decorators_old_more.ts(6,98): error TS1240: Unable to resolve signature of property decorator when called as an expression.
+  The runtime will invoke the decorator with 2 arguments, but the decorator expects 3.
+decorators_old_more.ts(6,132): error TS1239: Unable to resolve signature of parameter decorator when called as an expression.
+  The runtime will invoke the decorator with 3 arguments, but the decorator expects 2.
+decorators_old_more.ts(6,207): error TS1240: Unable to resolve signature of property decorator when called as an expression.
+  Argument of type 'symbol' is not assignable to parameter of type 'string'.
+decorators_old_more.ts(6,212): error TS1166: A computed property name in a class property declaration must have a simple literal type or a 'unique symbol' type.
+decorators_old_more.ts(7,2): error TS1238: Unable to resolve signature of class decorator when called as an expression.
+  Argument of type 'typeof B' is not assignable to parameter of type 'string'.
+decorators_old_more.ts(7,2): error TS1270: Decorator function return type '<T extends new (...a: any[]) => object>(k: T) => { new (...a: any[]): (Anonymous class); prototype: (Anonymous function).(Anonymous class); } & T' is not assignable to type 'void | typeof B'.
+decorators_old_more.ts(8,1): error TS1238: Unable to resolve signature of class decorator when called as an expression.
+  The runtime will invoke the decorator with 1 arguments, but the decorator expects 2.
+decorators_old_more.ts(9,10): error TS2339: Property 'extra' does not exist on type 'A'.
+decorators_old_more.ts(10,2): error TS1238: Unable to resolve signature of class decorator when called as an expression.
+  Argument of type 'typeof D' is not assignable to parameter of type 'new (...a: any[]) => object'.
+    Cannot assign an abstract constructor type to a non-abstract constructor type.
+decorators_old_more.ts(10,2): error TS1270: Decorator function return type '{ new (...a: any[]): (Anonymous function).(Anonymous class); prototype: (Anonymous function).(Anonymous class); } & ...' is not assignable to type 'void | typeof D'.
+  Type '{ new (...a: any[]): (Anonymous function).(Anonymous class); prototype: (Anonymous function).(Anonymous class); } & ...' is not assignable to type 'typeof D'.
+    Type '(Anonymous function).(Anonymous class) & object' is not assignable to type 'D'.
+      Type '(Anonymous function).(Anonymous class)' is missing the following properties from type 'D': y, g, h, #p, z
+decorators_old_more.ts(10,93): error TS1241: Unable to resolve signature of method decorator when called as an expression.
+  Argument of type 'TypedPropertyDescriptor<() => void>' is not assignable to parameter of type 'number'.
+decorators_old_more.ts(10,107): error TS1206: Decorators are not valid here.
+decorators_old_more.ts(10,122): error TS1240: Unable to resolve signature of property decorator when called as an expression.
+  The runtime will invoke the decorator with 3 arguments, but the decorator expects 2.
+decorators_old_more.ts(11,42): error TS2554: Expected 3 arguments, but got 0.
+decorators_old_more.ts(11,42): error TS1241: Unable to resolve signature of method decorator when called as an expression.
+  This expression is not callable.
+    Type 'void' has no call signatures.
+decorators_old_more.ts(11,95): error TS1207: Decorators cannot be applied to multiple get/set accessors of the same name.
+decorators_old_more.ts(12,12): error TS1206: Decorators are not valid here.
+exit 2

@@ -1,0 +1,15 @@
+tail_recursion.ts(3,3): error TS2339: Property 'foo' does not exist on type '"ababab"'.
+tail_recursion.ts(6,3): error TS2339: Property 'foo' does not exist on type '11'.
+tail_recursion.ts(7,7): error TS2322: Type '199' is not assignable to type '200'.
+tail_recursion.ts(8,6): error TS2456: Type alias 'Inf' circularly references itself.
+tail_recursion.ts(8,17): error TS2502: 'x' is referenced directly or indirectly in its own type annotation.
+tail_recursion.ts(8,20): error TS2315: Type 'Inf' is not generic.
+tail_recursion.ts(10,19): error TS2589: Type instantiation is excessively deep and possibly infinite.
+tail_recursion.ts(12,6): error TS2456: Type alias 'Grow' circularly references itself.
+tail_recursion.ts(12,34): error TS2315: Type 'Grow' is not generic.
+tail_recursion.ts(13,10): error TS2315: Type 'Grow' is not generic.
+tail_recursion.ts(16,9): error TS2339: Property 'foo' does not exist on type 'Self'.
+tail_recursion.ts(17,6): error TS2456: Type alias 'Bad' circularly references itself.
+tail_recursion.ts(18,13): error TS4110: Tuple type arguments circularly reference themselves.
+tail_recursion.ts(18,19): error TS2339: Property 'x' does not exist on type 'Bad2'.
+exit 2

@@ -1,0 +1,7 @@
+computed_key_reads_itself.ts(1,13): error TS2448: Block-scoped variable 'a' used before its declaration.
+computed_key_reads_itself.ts(1,13): error TS2538: Type '{}' cannot be used as an index type.
+computed_key_reads_itself.ts(2,13): error TS2448: Block-scoped variable 'b' used before its declaration.
+computed_key_reads_itself.ts(2,13): error TS2538: Type '{}' cannot be used as an index type.
+computed_key_reads_itself.ts(3,8): error TS2448: Block-scoped variable 'c' used before its declaration.
+computed_key_reads_itself.ts(3,8): error TS2538: Type '{}' cannot be used as an index type.
+exit 2

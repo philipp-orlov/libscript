@@ -240,3 +240,65 @@ Two known imprecisions, both consequences of keeping the checker small:
   declarations are the same type;
 * a destructuring parameter with no annotation is `any` rather than a shape
   inferred from the pattern.
+
+## Modules and old decorators
+
+A TypeScript module (`Context::compileModule`, `script::transpile`) may use all of TypeScript's type syntax. Nothing
+checks its types. When the engine's parser does not know a piece of type syntax, the parser of the project checker reads
+the source, and the types become blanks. Lines and columns stay the same.
+
+An import whose names only types use is dropped, with the module it names. `import "x"` stays.
+
+Decorators are those of the TC39 proposal. A comment in the source asks for TypeScript's old ones:
+
+- `/* @experimentalDecorators */`: as the compiler option `experimentalDecorators`. Parameters may have decorators.
+- `/* @experimentalDecorators @emitDecoratorMetadata */`: also `emitDecoratorMetadata`, for `Reflect.metadata`.
+
+A decorated field is then assigned and not defined, after the other fields. A computed key is evaluated once.
+
+## Checking a whole project
+
+The checker above runs before a script and is small on purpose. For a project with modules and a `tsconfig.json` there
+is a second, separate checker: the one of TypeScript 7.1, written in C++ (`src/lang/typescript/tsc`). It reports the
+errors that `tsc` reports, with the same text, codes and places. It only checks: it writes no JavaScript and no
+`.d.ts` files. The two checkers share no state, and a script that runs in a `Context` never sees this one.
+
+```
+$ libscript typecheck                        # the project of the nearest tsconfig.json
+$ libscript typecheck -p packages/server
+$ libscript typecheck src/a.ts src/b.ts      # these files and what they import, with the options of their tsconfig.json
+$ libscript typecheck -b                     # follow "references", as tsc -b
+$ libscript typecheck --help
+```
+
+An error goes to standard output, the line with the number of errors to standard error. The exit code is 0 only when
+there is no error.
+
+A program calls it through `script/typecheck.hpp`:
+
+```cpp
+script::TypeCheckRequest request;
+request.entries = {"src/index.ts"};
+request.print = false;
+const script::TypeCheckResult result = script::typeCheck(request, script::TypeCheckHost{});
+for (const script::TypeCheckError& e : result.errors)
+    std::fprintf(stderr, "%s:%u: %s %s\n", e.file.c_str(), e.line, e.code.c_str(), e.message.c_str());
+```
+
+* `typeCheckCommand` runs a whole command line, `typeCheck` one request that comes from the program.
+* `TypeCheckRequest::sources` gives the text of files that are not on the disk.
+* Files are parsed and checked on all cores (`TypeCheckHost::threads`).
+* The library files of TypeScript (`lib.dom.d.ts` and the others) are inside the library.
+* `SCRIPT_TYPECHECK=OFF` leaves the checker and these files out of the build.
+
+The tests are in `tests/typescript/check`: each has the output of the real `tsc` 7.1.2 beside it, and
+`tests/typescript/run_check_tests.py <tsc> --update` writes that output again.
+
+What differs from `tsc`:
+
+* A project with `references` is checked from the sources of the projects it refers to. They need no build, so TS6305
+  is not reported.
+* `-p` together with file names is allowed (`tsc`: TS5042). File names alone use the nearest `tsconfig.json`.
+* A project whose `tsconfig.json` has nothing but `references` is checked as with `-b`.
+* Errors in a library file name it `bundled:///libs/lib.dom.d.ts`.
+* `--init`, `--showConfig` and `--locale` are accepted and do nothing.

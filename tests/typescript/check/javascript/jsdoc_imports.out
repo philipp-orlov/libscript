@@ -1,0 +1,8 @@
+a.js(9,37): error TS2339: Property 'foo' does not exist on type 'number'.
+a.js(9,46): error TS2339: Property 'foo' does not exist on type 'number'.
+a.js(9,55): error TS2339: Property 'foo' does not exist on type 'number'.
+a.js(9,65): error TS2339: Property 'foo' does not exist on type 'string'.
+a.js(12,20): error TS2322: Type 'string' is not assignable to type 'number'.
+b.ts(2,1): error TS2554: Expected 4 arguments, but got 1.
+b.ts(2,12): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

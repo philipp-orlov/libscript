@@ -1,0 +1,2 @@
+no_namespace.tsx(2,11): error TS7026: JSX element implicitly has type 'any' because no interface 'JSX.IntrinsicElements' exists.
+exit 2

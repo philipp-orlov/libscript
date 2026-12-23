@@ -1,0 +1,5 @@
+private_constructor_of_mixin.ts(11,19): error TS2510: Base constructors must all have the same return type.
+private_constructor_of_mixin.ts(11,19): error TS2675: Cannot extend a class 'Hidden'. Class constructor is marked as private.
+private_constructor_of_mixin.ts(13,1): error TS2673: Constructor of class 'Hidden' is private and only accessible within the class declaration.
+private_constructor_of_mixin.ts(14,1): error TS2674: Constructor of class 'Guarded' is protected and only accessible within the class declaration.
+exit 2

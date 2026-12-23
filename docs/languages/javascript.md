@@ -246,8 +246,8 @@ These are there, from proposals:
   `import` of text and bytes with `with { type: "text" }`.
 - An immutable `ArrayBuffer` (`transferToImmutable`, `sliceToImmutable`).
 - Decorators and `accessor` fields, with `Symbol.metadata`. A decorator is
-  called with the object of `@a.b` as `this`. TypeScript source has no
-  decorators and no `accessor` fields yet. A function that makes a class
+  called with the object of `@a.b` as `this`. TypeScript source has them
+  too. A function that makes a class
   with decorators, and the function that runs the decorated fields of an
   instance, do not get optimized code.
 

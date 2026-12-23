@@ -1,0 +1,6 @@
+labels_reported.ts(2,1): error TS7028: Unused label.
+labels_reported.ts(4,1): error TS7028: Unused label.
+labels_reported.ts(6,19): error TS7028: Unused label.
+labels_reported.ts(7,19): error TS7028: Unused label.
+labels_reported.ts(7,22): error TS2695: Left side of comma operator is unused and has no side effects.
+exit 2

@@ -1,0 +1,2 @@
+no_jsx_flag.tsx(9,11): error TS17004: Cannot use JSX unless the '--jsx' flag is provided.
+exit 2

@@ -1,0 +1,2 @@
+strict_bind_call_apply_off.ts(2,110): error TS2555: Expected at least 1 arguments, but got 0.
+exit 2

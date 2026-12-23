@@ -1,0 +1,14 @@
+generics_lt_ambiguity.ts(1,11): error TS2304: Cannot find name 'f'.
+generics_lt_ambiguity.ts(2,11): error TS2304: Cannot find name 'f'.
+generics_lt_ambiguity.ts(3,11): error TS2304: Cannot find name 'f'.
+generics_lt_ambiguity.ts(5,11): error TS2304: Cannot find name 'f'.
+generics_lt_ambiguity.ts(5,13): error TS2693: 'string' only refers to a type, but is being used as a value here.
+generics_lt_ambiguity.ts(5,20): error TS2304: Cannot find name 'x'.
+generics_lt_ambiguity.ts(8,11): error TS2304: Cannot find name 'f'.
+generics_lt_ambiguity.ts(9,11): error TS2304: Cannot find name 'f'.
+generics_lt_ambiguity.ts(10,11): error TS2304: Cannot find name 'f'.
+generics_lt_ambiguity.ts(11,11): error TS2304: Cannot find name 'f'.
+generics_lt_ambiguity.ts(11,13): error TS2304: Cannot find name 'A'.
+generics_lt_ambiguity.ts(11,15): error TS2304: Cannot find name 'B'.
+generics_lt_ambiguity.ts(11,17): error TS2304: Cannot find name 'C'.
+exit 2

@@ -38,6 +38,8 @@ struct Block
     std::uint32_t start = 0, end = 0;   ///< instruction indices [start, end)
     std::uint32_t last = 0;             ///< the index of its last instruction
     std::vector<std::uint32_t> preds, succs;  ///< block indices; succs[0] is the fall-through, when there is one
+    /// The way of its test that is not in the graph although an exit may go there (`build`), or ~0u.
+    std::uint32_t guessedAway = 0xFFFFFFFFu;
     bool loopHeader = false;
     bool reached = false;
     bool noEntry = false;  ///< a loop a generator yields in: the baseline code does not enter there (it resumes there)
@@ -91,8 +93,10 @@ bool constructs(const CodeBlock& code);
 bool supported(const CodeBlock& code, std::uint32_t i);
 
 /// `known`: for each block, the one way its conditional jump takes when that is decided before the code runs (0: it falls
-/// through, 1: it jumps; -1: either). The other way is not in the graph.
-Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known = nullptr);
+/// through, 1: it jumps; -1: either). The other way is not in the graph. `guessed`: for each block, whether a guard
+/// stands for that decision. When the guard fails, the baseline code may take the other way: what that way reads is live.
+Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known = nullptr,
+            const std::vector<std::uint8_t>* guessed = nullptr);
 
 /// Whether tier 2 should compile `code` instead: it uses there what the SSA tier does not have (a property a loop reads
 /// and writes on an object the loop does not change, which it keeps in a register, a tiny callee in a loop, which it runs

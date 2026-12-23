@@ -1,0 +1,9 @@
+comma_lists.ts(1,5): error TS1135: Argument expression expected.
+comma_lists.ts(2,3): error TS1135: Argument expression expected.
+comma_lists.ts(4,18): error TS1136: Property assignment expected.
+comma_lists.ts(5,14): error TS1138: Parameter declaration expected.
+comma_lists.ts(6,22): error TS1005: ',' expected.
+comma_lists.ts(7,8): error TS1134: Variable declaration expected.
+comma_lists.ts(9,18): error TS1110: Type expected.
+comma_lists.ts(10,5): error TS1005: ',' expected.
+exit 2

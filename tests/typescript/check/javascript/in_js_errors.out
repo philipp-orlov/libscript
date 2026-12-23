@@ -1,0 +1,29 @@
+in_js_errors.js(3,3): error TS2339: Property 'foo' does not exist on type '1'.
+in_js_errors.js(4,1): error TS2552: Cannot find name 'b'. Did you mean 'B'?
+in_js_errors.js(5,1): error TS18050: The value 'undefined' cannot be used here.
+in_js_errors.js(6,1): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+in_js_errors.js(7,5): error TS2367: This comparison appears to be unintentional because the types 'number' and 'string' have no overlap.
+in_js_errors.js(8,5): error TS2351: This expression is not constructable.
+  Type 'Number' has no construct signatures.
+in_js_errors.js(9,1): error TS2349: This expression is not callable.
+  Type 'Number' has no call signatures.
+in_js_errors.js(10,8): error TS2551: Property 'foreach' does not exist on type 'number[]'. Did you mean 'forEach'?
+in_js_errors.js(10,16): error TS7006: Parameter 'x' implicitly has an 'any' type.
+in_js_errors.js(11,9): error TS2339: Property 'q' does not exist on type '{ p: number; }'.
+in_js_errors.js(11,17): error TS2353: Object literal may only specify known properties, and 'p' does not exist in type '{ q: any; }'.
+in_js_errors.js(12,17): error TS2488: Type '1' must have a '[Symbol.iterator]()' method that returns an iterator.
+in_js_errors.js(13,9): error TS2448: Block-scoped variable 'd' used before its declaration.
+in_js_errors.js(13,9): error TS2454: Variable 'd' is used before being assigned.
+in_js_errors.js(16,19): error TS2678: Type '"x"' is not comparable to type '1'.
+in_js_errors.js(16,37): error TS2339: Property 'b' does not exist on type '{ a: number; }'.
+in_js_errors.js(17,6): error TS2551: Property 'prase' does not exist on type 'JSON'. Did you mean 'parse'?
+in_js_errors.js(18,8): error TS1102: 'delete' cannot be called on an identifier in strict mode.
+in_js_errors.js(18,8): error TS2703: The operand of a 'delete' operator must be a property reference.
+in_js_errors.js(19,21): error TS1117: An object literal cannot have multiple properties with the same name.
+in_js_errors.js(20,1): error TS1101: 'with' statements are not allowed in strict mode.
+in_js_errors.js(20,1): error TS2410: The 'with' statement is not supported. All symbols in a 'with' block will have type 'any'.
+in_js_errors.js(20,44): error TS2339: Property 'foo' does not exist on type 'number'.
+in_js_errors.js(21,44): error TS2339: Property 'foo' does not exist on type 'number'.
+in_js_errors.js(22,17): error TS2449: Class 'B' used before its declaration.
+in_js_errors.js(23,12): error TS2367: This comparison appears to be unintentional because the types '"bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"' and '"nmber"' have no overlap.
+exit 2

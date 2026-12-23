@@ -1,0 +1,16 @@
+property_initialization.ts(2,3): error TS2564: Property 'a' has no initializer and is not definitely assigned in the constructor.
+property_initialization.ts(9,3): error TS2564: Property 'h' has no initializer and is not definitely assigned in the constructor.
+property_initialization.ts(11,3): error TS2564: Property '#j' has no initializer and is not definitely assigned in the constructor.
+property_initialization.ts(13,3): error TS2564: Property '[1]' has no initializer and is not definitely assigned in the constructor.
+property_initialization.ts(14,71): error TS2565: Property '#j' is used before being assigned.
+property_initialization.ts(14,80): error TS2565: Property 'm' is used before being assigned.
+property_initialization.ts(15,3): error TS2564: Property 'm' has no initializer and is not definitely assigned in the constructor.
+property_initialization.ts(18,31): error TS2729: Property 'x' is used before its initialization.
+property_initialization.ts(18,55): error TS2565: Property 'x' is used before being assigned.
+property_initialization.ts(19,11): error TS2564: Property 'x' has no initializer and is not definitely assigned in the constructor.
+property_initialization.ts(21,11): error TS2564: Property 'x' has no initializer and is not definitely assigned in the constructor.
+property_initialization.ts(22,14): error TS2564: Property 't' has no initializer and is not definitely assigned in the constructor.
+property_initialization.ts(23,20): error TS2729: Property 'w' is used before its initialization.
+property_initialization.ts(23,43): error TS2729: Property 'q' is used before its initialization.
+property_initialization.ts(23,69): error TS2729: Property 'p2' is used before its initialization.
+exit 2

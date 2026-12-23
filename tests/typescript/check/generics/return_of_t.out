@@ -1,0 +1,18 @@
+return_of_t.ts(1,26): error TS2322: Type '{}' is not assignable to type 'T'.
+  'T' could be instantiated with an arbitrary type which could be unrelated to '{}'.
+return_of_t.ts(2,37): error TS2322: Type 'string' is not assignable to type 'T'.
+  'string' is assignable to the constraint of type 'T', but 'T' could be instantiated with a different subtype of constraint 'string'.
+return_of_t.ts(4,43): error TS2322: Type '{ k: 1; }' is not assignable to type 'T'.
+  '{ k: 1; }' is assignable to the constraint of type 'T', but 'T' could be instantiated with a different subtype of constraint '{ k: 1; }'.
+return_of_t.ts(5,39): error TS2322: Type 'number' is not assignable to type 'T'.
+  'T' could be instantiated with an arbitrary type which could be unrelated to 'number'.
+return_of_t.ts(7,45): error TS2322: Type 'T' is not assignable to type 'U'.
+  'U' could be instantiated with an arbitrary type which could be unrelated to 'T'.
+return_of_t.ts(9,41): error TS2322: Type 'number' is not assignable to type 'T'.
+  'number' is assignable to the constraint of type 'T', but 'T' could be instantiated with a different subtype of constraint 'number'.
+return_of_t.ts(10,67): error TS2322: Type '1' is not assignable to type 'T extends null ? 1 : 2'.
+return_of_t.ts(10,71): error TS2322: Type '2' is not assignable to type 'T extends null ? 1 : 2'.
+return_of_t.ts(11,58): error TS2322: Type '{ [x]: number; }' is not assignable to type '{ [K in T]: 1; }'.
+return_of_t.ts(12,39): error TS2322: Type 'T' is not assignable to type 'NonNullable<T>'.
+  Type 'T' is not assignable to type '{}'.
+exit 2

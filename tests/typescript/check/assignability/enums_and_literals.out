@@ -1,0 +1,15 @@
+enums_and_literals.ts(6,1): error TS2322: Type 'B' is not assignable to type 'A'.
+enums_and_literals.ts(7,1): error TS2322: Type 'M.A' is not assignable to type 'A'.
+  Property 'z' is missing in type 'A'.
+enums_and_literals.ts(9,1): error TS2322: Type 'C' is not assignable to type 'A'.
+enums_and_literals.ts(10,1): error TS2322: Type '"s"' is not assignable to type 'C'.
+enums_and_literals.ts(14,1): error TS2322: Type '2' is not assignable to type 'A'.
+enums_and_literals.ts(16,7): error TS2322: Type 'A' is not assignable to type 'A.x'.
+enums_and_literals.ts(22,7): error TS2741: Property '1' is missing in type '{ [A.x]: 1; }' but required in type '{ 0: 1; 1: 1; }'.
+enums_and_literals.ts(26,1): error TS2322: Type '"2"' is not assignable to type '"0" | "1"'.
+enums_and_literals.ts(30,1): error TS2322: Type '"t"' is not assignable to type '"s"'.
+enums_and_literals.ts(33,1): error TS2322: Type '"z"' is not assignable to type '"x" | "y"'.
+enums_and_literals.ts(34,7): error TS2322: Type 'typeof B' is not assignable to type 'typeof A'.
+  Types of property 'x' are incompatible.
+    Type 'B.x' is not assignable to type 'A.x'.
+exit 2

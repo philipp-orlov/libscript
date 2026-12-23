@@ -1,0 +1,19 @@
+yield_outside_generator.ts(1,16): error TS1163: A 'yield' expression is only allowed in a generator body.
+yield_outside_generator.ts(1,22): error TS1163: A 'yield' expression is only allowed in a generator body.
+yield_outside_generator.ts(2,16): error TS1163: A 'yield' expression is only allowed in a generator body.
+yield_outside_generator.ts(2,22): error TS2304: Cannot find name 'zz'.
+yield_outside_generator.ts(2,44): error TS1212: Identifier expected. 'yield' is a reserved word in strict mode.
+yield_outside_generator.ts(2,44): error TS2304: Cannot find name 'yield'.
+yield_outside_generator.ts(3,15): error TS1163: A 'yield' expression is only allowed in a generator body.
+yield_outside_generator.ts(3,21): error TS2304: Cannot find name 'yy'.
+yield_outside_generator.ts(3,34): error TS1163: A 'yield' expression is only allowed in a generator body.
+yield_outside_generator.ts(3,40): error TS1163: A 'yield' expression is only allowed in a generator body.
+yield_outside_generator.ts(3,57): error TS1163: A 'yield' expression is only allowed in a generator body.
+yield_outside_generator.ts(3,63): error TS1213: Identifier expected. 'yield' is a reserved word in strict mode. Class definitions are automatically in strict mode.
+yield_outside_generator.ts(3,63): error TS2304: Cannot find name 'yield'.
+yield_outside_generator.ts(4,22): error TS1163: A 'yield' expression is only allowed in a generator body.
+yield_outside_generator.ts(4,28): error TS2304: Cannot find name 'xx'.
+yield_outside_generator.ts(4,32): error TS1212: Identifier expected. 'yield' is a reserved word in strict mode.
+yield_outside_generator.ts(4,32): error TS2304: Cannot find name 'yield'.
+yield_outside_generator.ts(4,45): error TS2304: Cannot find name 'ww'.
+exit 2

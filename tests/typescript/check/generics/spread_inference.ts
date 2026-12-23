@@ -1,0 +1,13 @@
+declare function tup<T extends unknown[]>(...x: T): T;
+tup(1, "a", ...[true, false]).foo;
+tup(...[1, 2] as const).foo;
+tup(...tup(1, "a")).foo;
+declare function first<H, R extends unknown[]>(h: H, ...r: R): [H, R["length"]];
+first(1, 2, 3).foo;
+first(..."abc");
+declare function last<T extends unknown[], L>(...x: [...T, L]): L;
+last(1, "a", true).foo;
+last();
+declare function cat<A extends readonly unknown[], B extends readonly unknown[]>(a: A, b: B): [...A, ...B];
+cat([1], ["a"] as const).foo;
+cat(1, 2);

@@ -25,6 +25,10 @@ struct LocalZone
 /// Every context's local zone from now on, on every thread. A LocalZone{} gives the C library's zone back.
 void setLocalZone(const LocalZone& zone);
 
+/// To be called after `tzset`, or when the system's zone is another now: dates keep the C library's offsets they have
+/// looked up. (Without the call they look again after a few hundred uses.)
+void localZoneChanged() noexcept;
+
 /// A `LocalZone::name` (`data` is not read): the long English name of the local zone at `utc`, from the system's ICU, as
 /// JavaScriptCore writes it in Date's text ("Pacific Standard Time"). The zone is that of TZ, else the system's.
 /// With no ICU, or in a build without `Intl`: the C library's short name (none on Windows).

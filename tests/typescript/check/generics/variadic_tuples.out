@@ -1,0 +1,17 @@
+variadic_tuples.ts(2,39): error TS2322: Type '4' is not assignable to type '3'.
+variadic_tuples.ts(5,7): error TS2322: Type '[number, string, boolean]' is not assignable to type '[number, string, string]'.
+  Type at position 2 in source is not compatible with type at position 2 in target.
+    Type 'boolean' is not assignable to type 'string'.
+variadic_tuples.ts(9,1): error TS2554: Expected 2 arguments, but got 1.
+variadic_tuples.ts(10,3): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+variadic_tuples.ts(12,32): error TS2322: Type '4' is not assignable to type '3'.
+variadic_tuples.ts(14,7): error TS2322: Type '1' is not assignable to type '"x"'.
+variadic_tuples.ts(15,102): error TS2339: Property 'x' does not exist on type 'number | T[number]'.
+  Property 'x' does not exist on type 'number'.
+variadic_tuples.ts(17,11): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+variadic_tuples.ts(19,7): error TS2322: Type '[string, number, number, string]' is not assignable to type 'M'.
+  Type at position 3 in source is not compatible with type at position 2 in target.
+    Type 'string' is not assignable to type 'boolean'.
+variadic_tuples.ts(21,7): error TS2322: Type '[string]' is not assignable to type 'M'.
+  Source has 1 element(s) but target requires 2.
+exit 2

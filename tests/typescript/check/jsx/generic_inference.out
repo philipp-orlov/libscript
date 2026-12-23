@@ -1,0 +1,14 @@
+generic_inference.tsx(11,43): error TS2339: Property 'foo' does not exist on type 'number'.
+generic_inference.tsx(12,49): error TS2339: Property 'foo' does not exist on type 'number'.
+generic_inference.tsx(13,48): error TS2322: Type '"b"' is not assignable to type '"a"'.
+generic_inference.tsx(14,23): error TS2322: Type 'number' is not assignable to type 'string'.
+generic_inference.tsx(15,50): error TS2339: Property 'foo' does not exist on type 'string'.
+generic_inference.tsx(16,7): error TS2322: Type 'number' is not assignable to type 'unknown[]'.
+generic_inference.tsx(17,28): error TS2339: Property 'foo' does not exist on type 'string'.
+generic_inference.tsx(19,54): error TS2339: Property 'foo' does not exist on type '"a"'.
+generic_inference.tsx(20,27): error TS2353: Object literal may only specify known properties, and 'b' does not exist in type 'Record<"a", string>'.
+generic_inference.tsx(22,34): error TS2339: Property 'foo' does not exist on type 'number'.
+generic_inference.tsx(23,5): error TS2322: Type 'string' is not assignable to type 'number'.
+generic_inference.tsx(26,21): error TS2322: Type '{ a: string; }' is not assignable to type 'IntrinsicAttributes & { a: string; } & { w: 1; }'.
+  Property 'w' is missing in type '{ a: string; }' but required in type '{ w: 1; }'.
+exit 2

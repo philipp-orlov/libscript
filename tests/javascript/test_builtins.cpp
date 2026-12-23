@@ -1615,6 +1615,31 @@ TEST(aHostGivesTheEngineTheImagesOfItsIntlAndTemporalText)
     CHECK_EQ(run(number), numberBefore);
 }
 
+TEST(aHostCanPrepareTheStacksOfErrors)
+{
+    script::Context::Options options;
+    options.ownErrorStack = true;
+    script::Context context(options);
+    int calls = 0;
+    context.setPrepareStackHandler([&](const script::Value& error) {
+        ++calls;
+        if (error.get("message").toString() == "bad")
+            throw script::Error(script::ErrorCode::TypeError, "from the handler");
+        script::Value(error).set("stack", context.str("prepared"));
+    });
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    CHECK(js("new Error('x').stack") != "prepared");
+    CHECK_EQ(calls, 0);
+    CHECK_EQ(js("Error.prepareStackTrace = () => {}; [new Error('x').stack, RangeError('y').stack, new AggregateError([]).stack,"
+                " new (class E extends Error {})('z').stack].join()"),
+             "prepared,prepared,prepared,prepared");
+    CHECK_EQ(js("let r; try { new Error('bad'); } catch (e) { r = e.name + ' ' + e.message; } r"), "TypeError from the handler");
+    CHECK_EQ(js("delete Error.prepareStackTrace; new Error('x').stack === 'prepared'"), "false");
+    CHECK_EQ(calls, 5);
+    // A handler that holds a value of the context goes with it.
+    context.setPrepareStackHandler([kept = context.eval("({})", "<test>.js", script::Language::JavaScript)](const script::Value&) {});
+}
+
 TEST(aContextCanGiveEachErrorAStackOfItsOwn)
 {
     // `Context::Options::ownErrorStack`: the form of JavaScriptCore and V8. The property is the error's own, is not

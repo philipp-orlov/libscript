@@ -288,6 +288,7 @@ view to write and one to run, which the hardened runtime refuses. It leaves the 
 | `SCRIPT_LANG_LUA` | ON | the Lua front end and the vm core |
 | `SCRIPT_ENABLE_JIT` | ON | the arm64 and x86-64 code generators of the typed engine |
 | `SCRIPT_VM_TIERS` | 2 | the highest tier the vm core runs: 0 the interpreter only, 1 adds the baseline compiler, 2 adds the optimizing tier. With 0 the compilers and the regular-expression compiler are not built, so the vm core makes no machine code at run time and the binary is 1.2 MB to 1.5 MB smaller |
+| `SCRIPT_TYPECHECK` | ON | the type checker for TypeScript projects (`libscript typecheck`, `script/typecheck.hpp`), with TypeScript's library files: 4 MB of data. Needs `SCRIPT_LANG_TYPESCRIPT` |
 | `SCRIPT_UNICODE_PROPERTIES` | ON (OFF in Compact) | the 43 KB of tables behind `\p{...}` in regular expressions |
 | `SCRIPT_BUILD_TESTS` | ON | the test suites, one executable per suite |
 | `SCRIPT_BUILD_EXAMPLES` | ON | the examples |
@@ -310,6 +311,7 @@ least one language must stay on. The generated `script/config.hpp` tells the emb
 ```
 $ libscript program.cs                  # run a file; the extension picks the language (.cs .ts .js .py .lua .c .cpp)
 $ libscript rules.ts --strict           # TypeScript with strictNullChecks and noImplicitAny
+$ libscript typecheck                   # type check the TypeScript project of the nearest tsconfig.json, as tsc 7.1 does
 $ libscript --lang js -e '6 * 7'        # run a snippet
 $ libscript main.mjs                    # an ES module (--module for another extension); it imports from the file system
 $ libscript --lang py                   # a REPL for js, ts, py or lua

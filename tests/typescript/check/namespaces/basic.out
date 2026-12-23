@@ -1,0 +1,24 @@
+basic.ts(7,37): error TS2322: Type 'string' is not assignable to type 'number'.
+basic.ts(11,5): error TS2339: Property 'foo' does not exist on type '1'.
+basic.ts(11,12): error TS2339: Property 'hidden' does not exist on type 'typeof A'.
+basic.ts(11,33): error TS2339: Property 'foo' does not exist on type 'number'.
+basic.ts(11,40): error TS2339: Property 'notExported' does not exist on type 'typeof A'.
+basic.ts(12,18): error TS2353: Object literal may only specify known properties, and 'b' does not exist in type 'I'.
+basic.ts(13,5): error TS2322: Type 'string' is not assignable to type 'number'.
+basic.ts(13,28): error TS2694: Namespace 'A' has no exported member 'Missing'.
+basic.ts(13,44): error TS2709: Cannot use namespace 'A' as a type.
+basic.ts(13,54): error TS2503: Cannot find namespace 'B'.
+basic.ts(13,74): error TS2694: Namespace 'A.Inner' has no exported member 'Q'.
+basic.ts(14,1): error TS2631: Cannot assign to 'A' because it is a namespace.
+basic.ts(14,8): error TS2349: This expression is not callable.
+  Type 'typeof A' has no call signatures.
+basic.ts(15,37): error TS2339: Property 'foo' does not exist on type '1'.
+basic.ts(15,42): error TS2304: Cannot find name 'hidden'.
+basic.ts(17,7): error TS2322: Type '2' is not assignable to type '1'.
+basic.ts(18,36): error TS2339: Property 'foo' does not exist on type 'number'.
+basic.ts(18,56): error TS2694: Namespace 'A' has no exported member 'Nope'.
+basic.ts(18,76): error TS2503: Cannot find namespace 'Nothing'.
+basic.ts(19,43): error TS2708: Cannot use namespace 'Empty' as a value.
+basic.ts(19,60): error TS2708: Cannot use namespace 'Empty' as a value.
+basic.ts(20,8): error TS1540: A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead.
+exit 2

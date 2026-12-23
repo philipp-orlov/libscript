@@ -1,0 +1,4 @@
+src/main.ts(1,47): error TS2307: Cannot find module '@lib/b' or its corresponding type declarations.
+src/main.ts(1,75): error TS2307: Cannot find module '@bad/c' or its corresponding type declarations.
+src/main.ts(1,87): error TS2339: Property 'foo' does not exist on type '1'.
+exit 2

@@ -1,0 +1,13 @@
+main.ts(1,19): error TS1479: The current file is a CommonJS module whose imports will produce 'require' calls; however, the referenced file is an ECMAScript module and cannot be imported with 'require'. Consider writing a dynamic 'import("esm")' call instead.
+  To convert this file to an ECMAScript module, change its file extension to '.mts', or add the field `"type": "module"` to '/test/package.json'.
+main.ts(2,19): error TS1479: The current file is a CommonJS module whose imports will produce 'require' calls; however, the referenced file is an ECMAScript module and cannot be imported with 'require'. Consider writing a dynamic 'import("./a.mjs")' call instead.
+  To convert this file to an ECMAScript module, change its file extension to '.mts', or add the field `"type": "module"` to '/test/package.json'.
+main.ts(3,20): error TS1471: Module './a.mjs' cannot be imported using this construct. The specifier only resolves to an ES module, which cannot be imported with 'require'. Use an ECMAScript import instead.
+main.ts(4,3): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(5,3): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(6,29): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(7,18): error TS2732: Cannot find module './x.json'. Consider using '--resolveJsonModule' to import module with '.json' extension.
+main.ts(7,29): error TS2823: Import attributes are only supported when the '--module' option is set to 'esnext', 'node18', 'node20', 'nodenext', or 'preserve'.
+main.ts(8,29): error TS1541: Type-only import of an ECMAScript module from a CommonJS module must have a 'resolution-mode' attribute.
+  To convert this file to an ECMAScript module, change its file extension to '.mts', or add the field `"type": "module"` to '/test/package.json'.
+exit 2

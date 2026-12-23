@@ -1,0 +1,7 @@
+main.ts(1,22): error TS2305: Module '"./a"' has no exported member 'none'.
+main.ts(1,43): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(1,62): error TS2554: Expected 0-2 arguments, but got 3.
+main.ts(1,68): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(1,83): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(1,94): error TS2554: Expected 0 arguments, but got 1.
+exit 2

@@ -1,0 +1,17 @@
+declare const f: ((x: number) => string) | undefined;
+declare const o: { m?(x: number): string; n?: { k?: () => Date }; a: null | (() => 1) };
+f(1);
+f?.("a");
+f?.(1).foo;
+f?.(1)?.length;
+o.m(1);
+o.m?.(1).foo;
+o.n?.k?.().foo;
+o.n?.k().getTime();
+o.a();
+o.a?.().foo;
+const r: string = f?.(1);
+const s: string = f?.(1)!;
+if (f) f(1).foo;
+f!(1).foo;
+(f ?? ((x: number) => "a"))(1).foo;

@@ -1,0 +1,11 @@
+await_of_generic_awaited.ts(2,61): error TS2322: Type 'T' is not assignable to type 'Awaited<T>'.
+  Type 'number' is not assignable to type 'Awaited<T>'.
+await_of_generic_awaited.ts(3,61): error TS2322: Type 'T' is not assignable to type 'Awaited<T>'.
+  Type 'number' is not assignable to type 'Awaited<T>'.
+await_of_generic_awaited.ts(5,11): error TS2322: Type 'T' is not assignable to type 'Awaited<T>'.
+  Type 'number' is not assignable to type 'Awaited<T>'.
+await_of_generic_awaited.ts(7,11): error TS2322: Type 'Awaited<T>' is not assignable to type 'string'.
+  Type 'number' is not assignable to type 'string'.
+await_of_generic_awaited.ts(8,11): error TS2322: Type 'T' is not assignable to type 'string'.
+  Type 'number' is not assignable to type 'string'.
+exit 2

@@ -1,0 +1,5 @@
+inherited_members_after_own.ts(1,14): error TS2739: Type '{}' is missing the following properties from type 'C<string>': own, inherited
+inherited_members_after_own.ts(6,14): error TS2322: Type 'C<{ a: string; }>' is not assignable to type 'C<{ a: string; b?: number | undefined; }>'.
+  The types returned by 'own(...)' are incompatible between these types.
+    Property 'b' is missing in type 'Required<{ a: string; }>' but required in type 'Required<{ a: string; b?: number | undefined; }>'.
+exit 2

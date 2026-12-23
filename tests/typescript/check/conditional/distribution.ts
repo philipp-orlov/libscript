@@ -1,0 +1,17 @@
+type A<T> = T extends string ? "s" : "n";
+declare const a: A<string | number>; a.foo;
+type B<T> = [T] extends [string] ? "s" : "n";
+declare const b: B<string | number>; b.foo;
+declare const c: A<never>; c.foo;
+declare const d: B<never>; d.foo;
+declare const e: A<any>; e.foo;
+declare const f: A<unknown>; f.foo;
+type C<T, U> = T extends U ? [T, U] : never;
+declare const g: C<1 | 2, 1 | 3>; g.foo;
+type D<T> = T extends unknown ? T[] : never;
+declare const h: D<string | boolean>; h.foo;
+type F<T> = T extends boolean ? { v: T } : 0;
+declare const i: F<boolean>; i.foo;
+type G<T, K = T> = T extends unknown ? ([K] extends [T] ? false : true) : never;
+declare const j: G<1 | 2>; j.foo;
+declare const k: G<1>; k.foo;

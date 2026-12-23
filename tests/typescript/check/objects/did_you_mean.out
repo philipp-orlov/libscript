@@ -1,0 +1,23 @@
+did_you_mean.ts(2,5): error TS2551: Property 'firstname' does not exist on type '{ firstName: string; lastName: string; toStr: number; }'. Did you mean 'firstName'?
+did_you_mean.ts(3,5): error TS2551: Property 'lastNam' does not exist on type '{ firstName: string; lastName: string; toStr: number; }'. Did you mean 'lastName'?
+did_you_mean.ts(4,5): error TS2339: Property 'tostring' does not exist on type '{ firstName: string; lastName: string; toStr: number; }'.
+did_you_mean.ts(5,5): error TS2551: Property 'firstNme' does not exist on type '{ firstName: string; lastName: string; toStr: number; }'. Did you mean 'firstName'?
+did_you_mean.ts(6,5): error TS2339: Property 'xyz' does not exist on type '{ firstName: string; lastName: string; toStr: number; }'.
+did_you_mean.ts(7,9): error TS2339: Property 'lgo' does not exist on type 'Console'.
+did_you_mean.ts(8,6): error TS2551: Property 'sqr' does not exist on type 'Math'. Did you mean 'sqrt'?
+did_you_mean.ts(9,7): error TS2551: Property 'lenght' does not exist on type '"abc"'. Did you mean 'length'?
+did_you_mean.ts(10,5): error TS2551: Property 'forEech' does not exist on type 'number[]'. Did you mean 'forEach'?
+did_you_mean.ts(10,13): error TS7006: Parameter 'x' implicitly has an 'any' type.
+did_you_mean.ts(11,66): error TS2304: Cannot find name 'help'.
+did_you_mean.ts(12,9): error TS2339: Property 'secert' does not exist on type 'A'.
+did_you_mean.ts(13,9): error TS2576: Property 'make' does not exist on type 'A'. Did you mean to access the static member 'A.make' instead?
+did_you_mean.ts(14,3): error TS2339: Property 'helper' does not exist on type 'typeof A'.
+did_you_mean.ts(15,3): error TS2551: Property 'mak' does not exist on type 'typeof A'. Did you mean 'make'?
+did_you_mean.ts(16,9): error TS2339: Property 'firstNam' does not exist on type '{ firstName: string; lastName: string; toStr: number; }'.
+did_you_mean.ts(18,1): error TS2552: Cannot find name 'cout'. Did you mean 'count'?
+did_you_mean.ts(20,1): error TS2552: Cannot find name 'longFunctionNam'. Did you mean 'longFunctionName'?
+did_you_mean.ts(21,1): error TS2552: Cannot find name 'undefned'. Did you mean 'undefined'?
+did_you_mean.ts(22,8): error TS2552: Cannot find name 'Strng'. Did you mean 'String'?
+did_you_mean.ts(23,8): error TS2552: Cannot find name 'Arry'. Did you mean 'Array'?
+did_you_mean.ts(24,8): error TS2552: Cannot find name 'aray'. Did you mean 'Array'?
+exit 2

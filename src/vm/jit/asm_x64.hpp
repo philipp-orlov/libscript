@@ -406,6 +406,16 @@ public:
         opReg(false, 0x69, d, s);
         d32(std::uint32_t(imm));
     }
+    void clz32(Reg r)
+    {
+        // 32 less the highest bit of 2x + 1, which is never zero.
+        mov32(r, r);
+        add(r, r);
+        aluI(1, r, 1);
+        opReg(true, 0x0F, r, r, 0xBD);
+        neg32(r);
+        aluI32(0, r, 32);
+    }
     void imul32(Reg d, Reg s) { opReg(false, 0x0F, d, s, 0xAF); }
     void imul64(Reg d, Reg s) { opReg(true, 0x0F, d, s, 0xAF); }
     void mulWrap32(Reg d, Reg s) { imul32(d, s); }  ///< the low 32 bits; flags not to be read
@@ -589,6 +599,9 @@ public:
         sse(pick, x, y);
         bind(done);
     }
+    /// (No fused operation on every x86-64: `fmod` does it.)
+    void modsd(Label&) {}
+    static constexpr bool kModInline = false;
     /// `Math.round`: the ceiling, one less when that is more than a half above. `x` is not `y`; rax is used.
     void roundsd(int x, int y)
     {
@@ -678,6 +691,26 @@ public:
     void callC(Reg r) { callReg(r); }
     /// A jump to a function of the runtime that returns to whoever called the code this ends.
     void jmpC(Reg r) { jmp(r); }
+    /// The way from C++ into compiled code and back (`Stubs::run`): the registers it keeps fixed saved, the call, the end.
+    void hostEnter()
+    {
+        abiEnter();
+        push(RBP);
+        push(R12);
+        push(R14);
+        push(R15);
+        aluI(5, RSP, 8);
+    }
+    void hostCall(Reg r) { callReg(r); }
+    void hostLeave()
+    {
+        aluI(0, RSP, 8);
+        pop(R15);
+        pop(R14);
+        pop(R12);
+        pop(RBP);
+        abiLeave();
+    }
     /// What a function called from C++ does first and last beyond its pushes: nothing here.
     void abiEnter() {}
     void abiLeave() {}

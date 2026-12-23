@@ -1,0 +1,9 @@
+tuple_types.ts(1,23): error TS1257: A required element cannot follow an optional element.
+tuple_types.ts(2,20): error TS1257: A required element cannot follow an optional element.
+tuple_types.ts(3,24): error TS1265: A rest element cannot follow another rest element.
+tuple_types.ts(4,24): error TS1266: An optional element cannot follow a rest element.
+tuple_types.ts(7,14): error TS5086: A labeled tuple element is declared as optional with a question mark after the name and before the colon, rather than after the type.
+tuple_types.ts(8,11): error TS5085: A tuple member cannot be both optional and rest.
+tuple_types.ts(9,11): error TS2574: A rest element type must be an array type.
+tuple_types.ts(10,14): error TS2574: A rest element type must be an array type.
+exit 2

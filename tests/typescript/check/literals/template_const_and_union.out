@@ -1,0 +1,14 @@
+template_const_and_union.ts(3,4): error TS2339: Property 'foo' does not exist on type '"ab"'.
+template_const_and_union.ts(7,7): error TS2322: Type '"ab"' is not assignable to type '"ac"'.
+template_const_and_union.ts(10,7): error TS2322: Type '"x1" | "y1"' is not assignable to type '"x1"'.
+  Type '"y1"' is not assignable to type '"x1"'.
+template_const_and_union.ts(12,4): error TS2339: Property 'foo' does not exist on type '"x1" | "y1"'.
+  Property 'foo' does not exist on type '"x1"'.
+template_const_and_union.ts(15,7): error TS2322: Type '"nx" | "ny"' is not assignable to type '`n${number}`'.
+  Type '"nx"' is not assignable to type '`n${number}`'.
+template_const_and_union.ts(19,5): error TS2339: Property 'foo' does not exist on type 'string'.
+template_const_and_union.ts(20,7): error TS2322: Type 'string' is not assignable to type '"ab"'.
+template_const_and_union.ts(22,5): error TS2339: Property 'foo' does not exist on type '"a\nb"'.
+template_const_and_union.ts(24,5): error TS2339: Property 'foo' does not exist on type '""'.
+template_const_and_union.ts(27,1): error TS2588: Cannot assign to 't16' because it is a constant.
+exit 2

@@ -1,0 +1,18 @@
+comp.jsx(2,37): error TS2339: Property 'zz' does not exist on type '{ name: string; n?: number | undefined; }'.
+comp.jsx(2,53): error TS2322: Type 'number' is not assignable to type 'string'.
+comp.jsx(2,76): error TS2339: Property 'zz' does not exist on type 'number'.
+comp.jsx(3,83): error TS2339: Property 'zz' does not exist on type 'number'.
+comp.jsx(4,19): error TS2741: Property 'name' is missing in type '{}' but required in type '{ name: string; n?: number | undefined; }'.
+comp.jsx(4,60): error TS2322: Type 'string' is not assignable to type 'number'.
+comp.jsx(4,84): error TS2322: Type 'string' is not assignable to type 'number'.
+comp.jsx(4,94): error TS2339: Property 'span' does not exist on type 'JSX.IntrinsicElements'.
+comp.jsx(4,105): error TS2304: Cannot find name 'Unknown'.
+comp.jsx(5,15): error TS7031: Binding element 'q' implicitly has an 'any' type.
+comp.jsx(5,41): error TS2322: Type '{ nope: string; }' is not assignable to type '{ id?: string | undefined; onClick?: ((e: number) => void) | undefined; }'.
+  Property 'nope' does not exist on type '{ id?: string | undefined; onClick?: ((e: number) => void) | undefined; }'.
+comp.jsx(5,71): error TS2741: Property 'q' is missing in type '{}' but required in type '{ q: any; w?: number | undefined; }'.
+main.ts(1,69): error TS2741: Property 'name' is missing in type '{}' but required in type '{ name: string; n?: number | undefined; }'.
+main.ts(1,78): error TS2339: Property 'zz' does not exist on type '1'.
+main.ts(1,86): error TS2339: Property 'zz' does not exist on type '1'.
+nojsx.js(1,23): error TS2322: Type 'number' is not assignable to type 'string'.
+exit 2

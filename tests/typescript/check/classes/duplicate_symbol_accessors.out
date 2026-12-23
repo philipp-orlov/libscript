@@ -1,0 +1,3 @@
+duplicate_symbol_accessors.ts(2,9): error TS2300: Duplicate identifier '[Symbol.hasInstance]'.
+duplicate_symbol_accessors.ts(3,9): error TS2300: Duplicate identifier '[Symbol.hasInstance]'.
+exit 2

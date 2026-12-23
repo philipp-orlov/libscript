@@ -1,0 +1,5 @@
+error TS5083: Cannot read file '/test/missing.json'.
+error TS18000: Circularity detected while resolving configuration: /test/a.json -> /test/b.json -> /test/a.json
+a.ts(1,7): error TS2322: Type 'string' is not assignable to type 'number'.
+tsconfig.json(1,45): error TS6053: File 'nopkg/tsconfig.json' not found.
+exit 2

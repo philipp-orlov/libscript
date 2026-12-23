@@ -1,0 +1,21 @@
+empty_arrays.js(3,59): error TS2339: Property 'zz' does not exist on type 'any[]'.
+empty_arrays.js(3,138): error TS18047: 'q' is possibly 'null'.
+empty_arrays.js(3,145): error TS18048: 'r' is possibly 'undefined'.
+empty_arrays.js(3,159): error TS2322: Type '1' is not assignable to type 'null'.
+empty_arrays.js(3,175): error TS2345: Argument of type '1' is not assignable to parameter of type 'null | undefined'.
+empty_arrays.js(4,162): error TS2339: Property 'foo' does not exist on type 'number'.
+empty_arrays.js(4,219): error TS2531: Object is possibly 'null'.
+empty_arrays.js(4,231): error TS2532: Object is possibly 'undefined'.
+empty_arrays.js(4,329): error TS2339: Property 'foo' does not exist on type 'number'.
+empty_arrays.js(5,54): error TS2345: Argument of type '1' is not assignable to parameter of type 'never'.
+empty_arrays.js(5,65): error TS2339: Property 'foo' does not exist on type 'never'.
+empty_arrays.js(5,70): error TS2322: Type '1' is not assignable to type 'null'.
+empty_arrays.js(5,79): error TS18047: 'o.b' is possibly 'null'.
+empty_arrays.js(5,88): error TS2322: Type '1' is not assignable to type 'undefined'.
+empty_arrays.js(5,139): error TS18047: 'n' is possibly 'null'.
+empty_arrays.js(5,146): error TS2322: Type '1' is not assignable to type 'null'.
+empty_arrays.js(5,153): error TS18047: 'n' is possibly 'null'.
+empty_arrays.js(5,180): error TS18048: 'un' is possibly 'undefined'.
+empty_arrays.js(6,101): error TS2345: Argument of type '1' is not assignable to parameter of type 'never'.
+empty_arrays.js(6,127): error TS2531: Object is possibly 'null'.
+exit 2

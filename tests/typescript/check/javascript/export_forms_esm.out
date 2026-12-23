@@ -1,0 +1,15 @@
+b.js(1,22): error TS2614: Module '"./a"' has no exported member 'q'. Did you mean to use 'import q from "./a"' instead?
+b.js(4,3): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+b.js(4,6): error TS2339: Property 'foo' does not exist on type 'number'.
+b.js(5,5): error TS2339: Property 'foo' does not exist on type 'number'.
+b.js(6,1): error TS2322: Type 'string' is not assignable to type 'number'.
+b.js(7,13): error TS2339: Property 'foo' does not exist on type 'number'.
+b.js(8,11): error TS2339: Property 'foo' does not exist on type 'number'.
+b.js(9,4): error TS2339: Property 'zz' does not exist on type 'typeof import("/test/a")'.
+b.js(11,13): error TS2322: Type 'string' is not assignable to type 'number'.
+b.js(13,13): error TS2322: Type 'string' is not assignable to type 'number'.
+b.js(14,26): error TS2694: Namespace '"/test/a"' has no exported member 'Missing'.
+c.ts(2,3): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+c.ts(3,16): error TS2322: Type 'string' is not assignable to type 'number'.
+c.ts(4,13): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

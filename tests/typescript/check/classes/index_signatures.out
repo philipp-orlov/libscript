@@ -1,0 +1,19 @@
+index_signatures.ts(1,39): error TS2411: Property 'b' of type 'string' is not assignable to 'string' index type 'number'.
+index_signatures.ts(1,48): error TS2411: Property 'm' of type '() => void' is not assignable to 'string' index type 'number'.
+index_signatures.ts(1,90): error TS2411: Property 's' of type 'number' is not assignable to 'string' index type 'string'.
+index_signatures.ts(2,44): error TS2339: Property 'foo' does not exist on type 'string'.
+index_signatures.ts(2,49): error TS2322: Type 'string' is not assignable to type 'number'.
+index_signatures.ts(3,41): error TS2411: Property '1' of type 'number' is not assignable to 'number' index type 'string'.
+index_signatures.ts(4,31): error TS2339: Property 'foo' does not exist on type 'string'.
+index_signatures.ts(4,44): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+index_signatures.ts(4,50): error TS2542: Index signature in type 'B' only permits reading.
+index_signatures.ts(5,21): error TS2411: Property 'c' of type 'boolean' is not assignable to 'string' index type 'number'.
+index_signatures.ts(6,57): error TS2542: Index signature in type 'D' only permits reading.
+index_signatures.ts(6,69): error TS2542: Index signature in type 'D' only permits reading.
+index_signatures.ts(7,11): error TS1071: 'private' modifier cannot appear on an index signature.
+index_signatures.ts(7,11): error TS2374: Duplicate index signature for type 'string'.
+index_signatures.ts(7,72): error TS2374: Duplicate index signature for type 'string'.
+index_signatures.ts(7,74): error TS1019: An index signature parameter cannot have a question mark.
+index_signatures.ts(7,89): error TS2374: Duplicate index signature for type 'string'.
+index_signatures.ts(7,89): error TS7062: Index signature, which lacks type annotation, implicitly has an 'any' type.
+exit 2

@@ -1,0 +1,13 @@
+definite_method.ts(1,13): error TS1441: Cannot start a function call in a type annotation.
+definite_method.ts(1,14): error TS1068: Unexpected token. A constructor, method, accessor, or property was expected.
+definite_method.ts(1,16): error TS1068: Unexpected token. A constructor, method, accessor, or property was expected.
+definite_method.ts(1,20): error TS1128: Declaration or statement expected.
+definite_method.ts(2,11): error TS1434: Unexpected keyword or identifier.
+definite_method.ts(2,13): error TS1068: Unexpected token. A constructor, method, accessor, or property was expected.
+definite_method.ts(2,14): error TS1109: Expression expected.
+definite_method.ts(2,24): error TS1128: Declaration or statement expected.
+definite_method.ts(3,13): error TS1005: ',' expected.
+definite_method.ts(3,14): error TS1138: Parameter declaration expected.
+definite_method.ts(4,10): error TS1005: ',' expected.
+definite_method.ts(4,11): error TS1109: Expression expected.
+exit 2

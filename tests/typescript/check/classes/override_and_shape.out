@@ -1,0 +1,21 @@
+override_and_shape.ts(3,37): error TS4114: This member must have an 'override' modifier because it overrides a member in the base class 'A'.
+override_and_shape.ts(3,73): error TS4113: This member cannot have an 'override' modifier because it is not declared in the base class 'A'.
+override_and_shape.ts(3,84): error TS4114: This member must have an 'override' modifier because it overrides a member in the base class 'A'.
+override_and_shape.ts(3,109): error TS4114: This member must have an 'override' modifier because it overrides a member in the base class 'A'.
+override_and_shape.ts(3,133): error TS4113: This member cannot have an 'override' modifier because it is not declared in the base class 'A'.
+override_and_shape.ts(4,30): error TS2416: Property 'a' in type 'C' is not assignable to the same property in base type 'A'.
+  Type 'string' is not assignable to type 'number'.
+override_and_shape.ts(4,56): error TS2416: Property 'm' in type 'C' is not assignable to the same property in base type 'A'.
+  Type '(x: number) => number' is not assignable to type '(x: string) => number'.
+    Types of parameters 'x' and 'x' are incompatible.
+      Type 'string' is not assignable to type 'number'.
+override_and_shape.ts(4,92): error TS2610: 'g' is defined as an accessor in class 'A', but is overridden here in 'C' as an instance property.
+override_and_shape.ts(5,7): error TS2415: Class 'D' incorrectly extends base class 'A'.
+  Property 'p' is private in type 'D' but not in type 'A'.
+override_and_shape.ts(6,20): error TS4112: This member cannot have an 'override' modifier because its containing class 'E' does not extend another class.
+override_and_shape.ts(9,30): error TS4113: This member cannot have an 'override' modifier because it is not declared in the base class 'A'.
+override_and_shape.ts(9,48): error TS1029: 'static' modifier must precede 'override' modifier.
+override_and_shape.ts(10,55): error TS4114: This member must have an 'override' modifier because it overrides a member in the base class '{ x: 1; }'.
+override_and_shape.ts(10,80): error TS4113: This member cannot have an 'override' modifier because it is not declared in the base class '{ x: 1; }'.
+override_and_shape.ts(11,29): error TS4114: This member must have an 'override' modifier because it overrides a member in the base class 'A'.
+exit 2

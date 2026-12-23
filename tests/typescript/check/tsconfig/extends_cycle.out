@@ -1,0 +1,2 @@
+error TS18000: Circularity detected while resolving configuration: /test/tsconfig.json -> /test/a.json -> /test/tsconfig.json
+exit 2

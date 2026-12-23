@@ -1,0 +1,47 @@
+untyped_arity_contexts.js(5,1): error TS2322: Type '(a: any) => number' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(5,75): error TS2322: Type '(a: any) => number' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(5,81): error TS2695: Left side of comma operator is unused and has no side effects.
+untyped_arity_contexts.js(6,41): error TS2322: Type '(a: any) => number' is not assignable to type 'string | (() => any)'.
+  Type '(a: any) => number' is not assignable to type '() => any'.
+    Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(7,50): error TS2322: Type '(a: string) => number' is not assignable to type '{ (): any; (x: string): any; }'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(7,73): error TS2322: Type '(a: any, b: any) => number' is not assignable to type '{ (): any; (x: string): any; }'.
+  Target signature provides too few arguments. Expected 2 or more, but got 0.
+untyped_arity_contexts.js(9,25): error TS2554: Expected 1 arguments, but got 0.
+untyped_arity_contexts.js(9,30): error TS2322: Type '(a: any) => 1' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(9,71): error TS2322: Type '(a: any) => 1' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(11,62): error TS2339: Property 'foo' does not exist on type 'K'.
+untyped_arity_contexts.js(12,69): error TS2554: Expected 1 arguments, but got 0.
+untyped_arity_contexts.js(12,75): error TS2322: Type '(a: any) => number' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(13,56): error TS2322: Type '(a: any) => void' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(15,78): error TS2322: Type '(a: any) => number' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(15,102): error TS2322: Type '(a: any) => number' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(16,52): error TS2322: Type '(a: any) => any' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(16,60): error TS2554: Expected 1 arguments, but got 0.
+untyped_arity_contexts.js(16,65): error TS2322: Type '(a: any) => void' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(17,43): error TS2322: Type '(a: any) => number' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(17,70): error TS2345: Argument of type '(a: any) => number' is not assignable to parameter of type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(18,39): error TS2554: Expected 1 arguments, but got 0.
+untyped_arity_contexts.js(21,6): error TS1360: Type '(a: any) => number' does not satisfy the expected type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(21,52): error TS2554: Expected 1 arguments, but got 0.
+untyped_arity_contexts.js(21,58): error TS2322: Type '(a: any) => number' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity_contexts.js(23,45): error TS2345: Argument of type '(a: any, b: any) => number' is not assignable to parameter of type '(a: any) => number'.
+  Target signature provides too few arguments. Expected 2 or more, but got 1.
+untyped_arity_contexts.js(24,19): error TS2322: Type '(a: any, b: any) => number' is not assignable to type '(a: any) => number'.
+  Target signature provides too few arguments. Expected 2 or more, but got 1.
+exit 2

@@ -1,0 +1,7 @@
+a.ts(3,5): error TS2741: Property 'x' is missing in type '{ main: string; audio?: Date; }' but required in type '{ x: 1; }'.
+a.ts(5,1): error TS2741: Property 'x' is missing in type '{ [E.A]: number; c: number; [E.B]: number; }' but required in type '{ x: 1; }'.
+a.ts(6,1): error TS2741: Property 'x' is missing in type '{ [M.E.A]: number; c: number; [M.E.B]: number; }' but required in type '{ x: 1; }'.
+a.ts(8,1): error TS2741: Property 'x' is missing in type '{ a: number; }' but required in type '{ x: 1; }'.
+b.ts(4,5): error TS2741: Property 'x' is missing in type '{ [K.MAIN]: string; [K.AUDIO]?: Date; }' but required in type '{ x: 1; }'.
+b.ts(6,1): error TS2741: Property 'x' is missing in type '{ [K.AUDIO]: 1; [K.MAIN]: 1; }' but required in type '{ x: 1; }'.
+exit 2

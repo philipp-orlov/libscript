@@ -1,0 +1,31 @@
+discriminant_details.ts(2,31): error TS2339: Property 'foo' does not exist on type '{ k: 1; a: 1; } | { k: 2; b: 2; }'.
+  Property 'foo' does not exist on type '{ k: 1; a: 1; }'.
+discriminant_details.ts(2,43): error TS2339: Property 'foo' does not exist on type '{ k: undefined; c: 3; } | { k?: null | undefined; d: 4; }'.
+  Property 'foo' does not exist on type '{ k: undefined; c: 3; }'.
+discriminant_details.ts(2,67): error TS2339: Property 'foo' does not exist on type '1'.
+discriminant_details.ts(2,97): error TS2339: Property 'foo' does not exist on type '{ k: undefined; c: 3; } | { k?: null | undefined; d: 4; }'.
+  Property 'foo' does not exist on type '{ k: undefined; c: 3; }'.
+discriminant_details.ts(2,114): error TS2339: Property 'foo' does not exist on type '{ k: undefined; c: 3; } | { k?: null | undefined; d: 4; }'.
+  Property 'foo' does not exist on type '{ k: undefined; c: 3; }'.
+discriminant_details.ts(2,144): error TS2339: Property 'b' does not exist on type '{ k: 1; a: 1; }'.
+discriminant_details.ts(2,166): error TS2339: Property 'foo' does not exist on type '2'.
+discriminant_details.ts(4,33): error TS18048: 'x.data' is possibly 'undefined'.
+discriminant_details.ts(4,62): error TS2339: Property 'foo' does not exist on type 'string'.
+discriminant_details.ts(5,43): error TS18048: 'data' is possibly 'undefined'.
+discriminant_details.ts(5,68): error TS2339: Property 'foo' does not exist on type 'string'.
+discriminant_details.ts(7,39): error TS2339: Property 'foo' does not exist on type 'C'.
+  Property 'foo' does not exist on type '{ t: string; s: 1; }'.
+discriminant_details.ts(7,51): error TS2339: Property 'foo' does not exist on type 'C'.
+  Property 'foo' does not exist on type '{ t: string; s: 1; }'.
+discriminant_details.ts(9,41): error TS2339: Property 'p' does not exist on type 'D'.
+  Property 'p' does not exist on type '{ v: { t: "b"; }; q: 2; }'.
+discriminant_details.ts(11,41): error TS2339: Property 'foo' does not exist on type 'string'.
+discriminant_details.ts(11,56): error TS2339: Property 'foo' does not exist on type 'number'.
+discriminant_details.ts(13,33): error TS2339: Property 'v' does not exist on type '{ ok: false; e: 2; }'.
+discriminant_details.ts(13,57): error TS2339: Property 'e' does not exist on type '{ ok: true; v: 1; }'.
+discriminant_details.ts(13,81): error TS2339: Property 'foo' does not exist on type '1'.
+discriminant_details.ts(13,91): error TS2339: Property 'foo' does not exist on type '2'.
+discriminant_details.ts(13,108): error TS2339: Property 'foo' does not exist on type '1'.
+discriminant_details.ts(13,125): error TS2339: Property 'foo' does not exist on type '2'.
+discriminant_details.ts(13,146): error TS2339: Property 'e' does not exist on type '{ ok: true; v: 1; }'.
+exit 2

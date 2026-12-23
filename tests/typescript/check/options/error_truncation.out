@@ -1,0 +1,6 @@
+error_truncation.ts(3,7): error TS2322: Type '{ a1: string; a2: string; a3: string; a4: string; a5: string; a6: string; a7: string; a8: string; a9: string; b1: string; b2: string; b3: string; b4: string; b5: string; b6: string; b7: string; b8: string; b9: string; }' is not assignable to type 'number'.
+error_truncation.ts(5,7): error TS2322: Type '{ a1: string; a2: string; a3: string; a4: string; a5: string; a6: string; a7: string; a8: string; a9: string; b1: string; b2: string; b3: string; b4: string; b5: string; b6: string; b7: string; b8: string; b9: string; z: ...; w: ...; }' is not assignable to type 'number'.
+error_truncation.ts(6,7): error TS2322: Type '(x: typeof n2, y: typeof n2) => { a1: string; a2: string; a3: string; a4: string; a5: string; a6: string; a7: string; a8: string; a9: string; b1: string; b2: string; b3: string; b4: string; ... 6 more ...; w: ...; }' is not assignable to type 'number'.
+error_truncation.ts(9,7): error TS2322: Type '{ v: U; w: U; x: U; }' is not assignable to type 'number'.
+error_truncation.ts(10,7): error TS2322: Type 'readonly [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, ... 6 more ..., 50]' is not assignable to type 'number'.
+exit 2

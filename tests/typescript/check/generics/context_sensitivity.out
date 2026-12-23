@@ -1,0 +1,17 @@
+context_sensitivity.ts(2,43): error TS2551: Property 'toFixed' does not exist on type 'string'. Did you mean 'fixed'?
+context_sensitivity.ts(3,19): error TS18046: 't' is of type 'unknown'.
+context_sensitivity.ts(4,41): error TS2339: Property 'length' does not exist on type 'number'.
+context_sensitivity.ts(5,20): error TS2339: Property 'foo' does not exist on type 'number'.
+context_sensitivity.ts(8,10): error TS2339: Property 'b' does not exist on type '{ a: number; }'.
+context_sensitivity.ts(10,69): error TS2339: Property 'm' does not exist on type '{ n: number; }'.
+context_sensitivity.ts(10,86): error TS2741: Property 'n' is missing in type '{ m: number; }' but required in type '{ n: number; }'.
+context_sensitivity.ts(11,58): error TS2551: Property 'toFixed' does not exist on type 'string'. Did you mean 'fixed'?
+context_sensitivity.ts(12,66): error TS2339: Property 'x' does not exist on type '{ t: string; }'.
+context_sensitivity.ts(12,70): error TS7006: Parameter 'e' implicitly has an 'any' type.
+context_sensitivity.ts(12,73): error TS7006: Parameter 'f' implicitly has an 'any' type.
+context_sensitivity.ts(12,79): error TS2322: Type 'number' is not assignable to type 'void'.
+context_sensitivity.ts(13,50): error TS2339: Property 'foo' does not exist on type 'string'.
+context_sensitivity.ts(14,58): error TS7006: Parameter 'x' implicitly has an 'any' type.
+context_sensitivity.ts(15,37): error TS2322: Type '(x: number) => number' is not assignable to type '(x: number) => string'.
+  Type 'number' is not assignable to type 'string'.
+exit 2

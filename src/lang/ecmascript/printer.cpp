@@ -27,6 +27,7 @@
 #include "script/internal/ecmascript/parser.hpp"
 #if SCRIPT_LANG_TYPESCRIPT
 #include "script/internal/ecmascript/erase.hpp"
+#include "script/internal/tsc/erase.hpp"
 #endif
 
 namespace script {
@@ -374,6 +375,7 @@ private:
     void pattern(const Node& n);
     void args(const std::vector<NodePtr>& list, std::size_t from = 0);
     bool defined(const Node& n);
+    bool dropped(const Node& call);
 
     // ---- scopes: which imported names an inner declaration hides ----
     void pushNames(const std::vector<const String*>& names);
@@ -463,6 +465,8 @@ private:
 
 public:
     bool evalSeen() const noexcept { return evalSeen_; }
+    /// Where each node goes that a define or a drop replaces, with its new text (`replaceInTree`). Null: nowhere.
+    std::unordered_map<const Node*, std::string>* replaced = nullptr;
 
 private:
     NameMap<int> hidden_;
@@ -574,6 +578,8 @@ bool Printer::defined(const Node& n)
     if (found == defines_.end())
         return false;
     const std::string& text = found->second;
+    if (replaced)
+        replaced->emplace(&n, text);
     // A literal or a name stands as it is; anything else in parentheses.
     bool simple = !text.empty();
     if (simple && (text[0] == '"' || text[0] == '\'')) {
@@ -590,6 +596,34 @@ bool Printer::defined(const Node& n)
         out_ += text;
         put(")");
     }
+    return true;
+}
+
+/// When `call` calls a name of `options_.drop`, or a property under one, prints `void 0` and says so.
+bool Printer::dropped(const Node& call)
+{
+    const Node* at = call.a.get();
+    std::vector<const String*> parts;
+    while (at->kind == NK::Member && !at->computed && at->a) {
+        parts.push_back(&at->text);
+        at = at->a.get();
+    }
+    if (at->kind != NK::Identifier || !defineRoots_.count(at->text) || hidden(at->text) || moduleLocals_.count(at->text) ||
+        imports_.count(at->text))
+        return false;
+    std::string dotted = toUtf8(at->text);
+    const auto listed = [&] { return std::find(options_.drop.begin(), options_.drop.end(), dotted) != options_.drop.end(); };
+    bool found = listed();
+    for (auto it = parts.rbegin(); it != parts.rend() && !found; ++it) {
+        dotted += '.';
+        dotted += toUtf8(**it);
+        found = listed();
+    }
+    if (!found)
+        return false;
+    if (replaced)
+        replaced->emplace(&call, "void 0");
+    put("(void 0)");
     return true;
 }
 
@@ -1404,7 +1438,7 @@ void Printer::exprInner(const Node& n)
                 if (p.propKind == PropKind::Init) {
                     // `{ x }` stays short when x is a plain local read.
                     if (!p.computed && !p.setsProto && p.b && p.b->kind == NK::Identifier && p.b->text == p.text &&
-                        !(imports_.count(p.text) && !hidden(p.text)) && !importUseOf(*p.b) && isIdentifierName(p.text) &&
+                        !(imports_.count(p.text) && !hidden(p.text)) && !importUseOf(*p.b) && !defineRoots_.count(p.text) && isIdentifierName(p.text) &&
                         p.text[0] != u'%') {
                         noteTop(p.text);
                         name(p.text);
@@ -1537,6 +1571,8 @@ void Printer::exprInner(const Node& n)
             expr(*n.c, kAssign);
             return;
         case NK::Call: {
+            if (!options_.drop.empty() && dropped(n))
+                return;
             const Node& callee = *n.a;
             // import(x) of an ES module printed as one.
             if (callee.kind == NK::Member && !callee.computed && callee.a && callee.a->kind == NK::Identifier &&
@@ -1972,13 +2008,18 @@ void Printer::module(const Node& program, const ModuleSyntax& syntax)
     const Node& body = *fn.d;
     const bool isModule = syntax.hasModuleSyntax;
     tracked_.emplace(internal::ascii("require"), -1);
-    for (const auto& [name, text] : options_.defines) {
-        defines_[name] = text;
+    const auto addRoot = [&](const std::string& name) {
         const String root = internal::fromUtf8(name.substr(0, name.find('.')));
         defineRoots_.insert(root);
         tracked_.emplace(root, -1);
+    };
+    for (const auto& [name, text] : options_.defines) {
+        defines_[name] = text;
+        addRoot(name);
     }
-    if (!defines_.empty()) {
+    for (const std::string& name : options_.drop)
+        addRoot(name);
+    if (!defineRoots_.empty()) {
         // What the module's own top level declares hides a define of that name, as an inner declaration does.
         std::vector<const String*> names;
         for (const NodePtr& p : fn.list)
@@ -2158,11 +2199,14 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
     const bool large = bytes >= kFreeApartBytes;
     ModuleSyntax syntax;
     NodePtr tree;
-    {
-        Parser parser(source, std::string(name), options.typescript);
+    const auto parse = [&](std::string_view text) {
+        syntax = ModuleSyntax();
+        Parser parser(text, std::string(name), options.typescript);
         parser.skipRegExpChecks();
         if (!options.fixedExports)
             parser.skipFixedExports();
+        if (options.dropUnreadImports)
+            parser.dropUnreadImports(*options.dropUnreadImports);
         std::vector<String> params;
         if (options.form == TranspileOptions::Form::Function)
             for (const std::string& p : options.scriptParams)
@@ -2179,7 +2223,25 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
         }
         internal::payload_cache::treeArena(false);
         Node::largeTree(false);
+    };
+#if SCRIPT_TYPECHECK
+    // The parser knows the common type syntax. A source with other type syntax goes without its types.
+    std::optional<std::string> decorated;
+    if (options.typescript && internal::tsc::legacyDecorators(source))
+        decorated = internal::tsc::eraseTypes(source, name);
+    try {
+        parse(decorated ? *decorated : source);
+    } catch (const Error& e) {
+        const std::optional<std::string> plain = options.typescript && !decorated && e.code() == ErrorCode::SyntaxError
+                                                     ? internal::tsc::eraseTypes(source, name)
+                                                     : std::nullopt;
+        if (!plain)
+            throw;
+        parse(*plain);
     }
+#else
+    parse(source);
+#endif
     // The tree has its own copies of the names and the literals: the printer does not read the source.
     if (owned)
         std::string().swap(*owned);
@@ -2234,6 +2296,60 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
 }
 
 }  // namespace
+
+namespace {
+
+/// Puts each node of `replaced` in `at` and below it in place: the expression its text is, at the node's own line.
+void replaceNodes(NodePtr& at, std::unordered_map<const Node*, std::string>& replaced)
+{
+    for (NodePtr* p = &at; *p; p = &(*p)->a) {
+        if (const auto it = replaced.find(p->get()); it != replaced.end()) {
+            NodePtr program = Parser("(" + it->second + ")", "define", false).parseProgram();
+            if (program->list.size() != 1 || program->list[0]->kind != NK::ExprStatement)
+                throw Error(ErrorCode::SyntaxError, "a define is one expression: " + it->second);
+            NodePtr value = std::move(program->list[0]->a);
+            const std::uint32_t line = (*p)->line, col = (*p)->col;
+            for (Node* n = value.get(); n; n = n->a.get()) {
+                n->line = line;
+                n->col = col;
+            }
+            *p = std::move(value);
+            return;
+        }
+        for (NodePtr* child : {&(*p)->b, &(*p)->c, &(*p)->d})
+            if (*child)
+                replaceNodes(*child, replaced);
+        for (NodePtr& child : (*p)->list)
+            if (child)
+                replaceNodes(child, replaced);
+    }
+}
+
+}  // namespace
+
+bool internal::ecmascript::replaceInTree(NodePtr& tree, const ModuleSyntax& syntax, std::string_view source, const SourceReplacements& what)
+{
+    const auto named = [&](const std::string& name) { return source.find(name.substr(0, name.find('.'))) != std::string_view::npos; };
+    TranspileOptions options;
+    for (const auto& d : what.defines)
+        if (named(d.first))
+            options.defines.push_back(d);
+    for (const std::string& d : what.drop)
+        if (named(d))
+            options.drop.push_back(d);
+    if (options.defines.empty() && options.drop.empty())
+        return false;
+    // The printer knows which names are locals: it prints the module, and says what it would have replaced.
+    std::unordered_map<const Node*, std::string> replaced;
+    TranspileResult unused;
+    Printer printer(options, unused);
+    printer.replaced = &replaced;
+    printer.module(*tree, syntax);
+    if (replaced.empty())
+        return false;
+    replaceNodes(tree, replaced);
+    return true;
+}
 
 TranspileResult transpile(std::string_view source, std::string_view name, const TranspileOptions& options)
 {

@@ -1,0 +1,22 @@
+generic_narrowing.ts(1,39): error TS2339: Property 'foo' does not exist on type 'NonNullable<T>'.
+generic_narrowing.ts(1,84): error TS2322: Type 'T & ({} | undefined)' is not assignable to type '{}'.
+  Type 'T & undefined' is not assignable to type '{}'.
+generic_narrowing.ts(2,66): error TS2339: Property 'foo' does not exist on type 'number'.
+generic_narrowing.ts(2,76): error TS18048: 'x' is possibly 'undefined'.
+generic_narrowing.ts(2,78): error TS2339: Property 'foo' does not exist on type 'string'.
+generic_narrowing.ts(3,90): error TS2339: Property 'foo' does not exist on type '1'.
+generic_narrowing.ts(3,97): error TS2339: Property 'w' does not exist on type '{ k: "a"; v: 1; }'.
+generic_narrowing.ts(4,92): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+generic_narrowing.ts(4,129): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+generic_narrowing.ts(5,81): error TS2339: Property 'foo' does not exist on type 'number'.
+generic_narrowing.ts(5,93): error TS2339: Property 'foo' does not exist on type 'string'.
+generic_narrowing.ts(5,127): error TS2339: Property 'foo' does not exist on type 'string'.
+generic_narrowing.ts(6,76): error TS2339: Property 'foo' does not exist on type 'object'.
+generic_narrowing.ts(6,95): error TS2339: Property 'foo' does not exist on type 'number'.
+generic_narrowing.ts(7,80): error TS2339: Property 'foo' does not exist on type 'number'.
+generic_narrowing.ts(7,102): error TS2339: Property 'foo' does not exist on type 'string'.
+generic_narrowing.ts(8,74): error TS2322: Type '1' is not assignable to type 'T extends true ? 1 : 0'.
+generic_narrowing.ts(8,78): error TS2322: Type '0' is not assignable to type 'T extends true ? 1 : 0'.
+exit 2

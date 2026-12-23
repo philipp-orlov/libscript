@@ -1,0 +1,19 @@
+no_lib_dom.ts(2,1): error TS2584: Cannot find name 'document'. Do you need to change your target library? Try changing the 'lib' compiler option to include 'dom'.
+no_lib_dom.ts(3,1): error TS2304: Cannot find name 'window'.
+no_lib_dom.ts(4,8): error TS2304: Cannot find name 'HTMLElement'.
+no_lib_dom.ts(5,9): error TS2304: Cannot find name 'Event'.
+no_lib_dom.ts(6,1): error TS2584: Cannot find name 'console'. Do you need to change your target library? Try changing the 'lib' compiler option to include 'dom'.
+no_lib_dom.ts(7,1): error TS2304: Cannot find name 'alert'.
+no_lib_dom.ts(8,1): error TS2304: Cannot find name 'name'.
+no_lib_dom.ts(9,1): error TS2304: Cannot find name 'self'.
+no_lib_dom.ts(10,1): error TS2304: Cannot find name 'navigator'.
+no_lib_dom.ts(11,17): error TS2304: Cannot find name 'HTMLDivElement'.
+no_lib_dom.ts(11,35): error TS2304: Cannot find name 'performance'.
+no_lib_dom.ts(12,5): error TS2304: Cannot find name 'Worker'.
+no_lib_dom.ts(13,5): error TS2304: Cannot find name 'URL'.
+no_lib_dom.ts(14,5): error TS2304: Cannot find name 'TextEncoder'.
+no_lib_dom.ts(15,31): error TS2339: Property 'foo' does not exist on type 'number'.
+no_lib_dom.ts(15,41): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+no_lib_dom.ts(16,33): error TS2339: Property 'foo' does not exist on type 'IteratorObject<number, undefined, unknown>'.
+no_lib_dom.ts(18,25): error TS2345: Argument of type 'number' is not assignable to parameter of type 'ReadonlySetLike<unknown>'.
+exit 2

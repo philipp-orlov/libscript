@@ -1,0 +1,21 @@
+open_literals.js(4,33): error TS2339: Property 'foo' does not exist on type 'number'.
+open_literals.js(5,29): error TS2339: Property 'foo' does not exist on type '{ x: number; z: number; }'.
+open_literals.js(8,49): error TS2339: Property 'b' does not exist on type '{ a: number; }'.
+open_literals.js(8,64): error TS2353: Object literal may only specify known properties, and 'b' does not exist in type '{ a: number; }'.
+open_literals.js(8,75): error TS2741: Property 'a' is missing in type '{}' but required in type '{ a: number; }'.
+open_literals.js(8,82): error TS2741: Property 'a' is missing in type '{ x: number; }' but required in type '{ a: number; }'.
+open_literals.js(8,88): error TS2741: Property 'a' is missing in type '{ x: number; }' but required in type '{ a: number; }'.
+open_literals.js(9,45): error TS2532: Object is possibly 'undefined'.
+open_literals.js(9,54): error TS2339: Property 'foo' does not exist on type 'number'.
+open_literals.js(10,43): error TS2739: Type '{ x: number; }' is missing the following properties from type '{ a: number; b: string; }': a, b
+open_literals.js(10,50): error TS2741: Property 'b' is missing in type '{ a: number; }' but required in type '{ a: number; b: string; }'.
+open_literals.js(10,64): error TS2739: Type '{ x: number; }' is missing the following properties from type '{ a: number; b: string; }': a, b
+open_literals.js(11,48): error TS2339: Property 'foo' does not exist on type 'number'.
+open_literals.js(13,45): error TS2339: Property 'a' does not exist on type '1 | { a: number; }'.
+  Property 'a' does not exist on type '1'.
+open_literals.js(13,51): error TS2339: Property 'c' does not exist on type '1 | { a: number; }'.
+  Property 'c' does not exist on type '1'.
+open_literals.js(14,48): error TS2339: Property 'q' does not exist on type 'C'.
+open_literals.js(15,81): error TS2339: Property 'b' does not exist on type 'Readonly<{ a: 1; }>'.
+open_literals.js(17,48): error TS2339: Property 'foo' does not exist on type 'string'.
+exit 2

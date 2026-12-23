@@ -1,0 +1,13 @@
+arguments_and_calls.ts(1,4): error TS1005: ',' expected.
+arguments_and_calls.ts(2,13): error TS1109: Expression expected.
+arguments_and_calls.ts(3,6): error TS1109: Expression expected.
+arguments_and_calls.ts(4,7): error TS1005: ')' expected.
+arguments_and_calls.ts(5,12): error TS1005: '(' expected.
+arguments_and_calls.ts(6,4): error TS1005: ')' expected.
+arguments_and_calls.ts(6,7): error TS1005: ';' expected.
+arguments_and_calls.ts(7,3): error TS1003: Identifier expected.
+arguments_and_calls.ts(8,1): error TS1434: Unexpected keyword or identifier.
+arguments_and_calls.ts(9,4): error TS1003: Identifier expected.
+arguments_and_calls.ts(10,3): error TS1011: An element access expression should take an argument.
+arguments_and_calls.ts(11,4): error TS1005: ']' expected.
+exit 2

@@ -1,0 +1,32 @@
+jsdoc_template.js(6,14): error TS2706: Required type parameters may not follow optional type parameters.
+jsdoc_template.js(10,40): error TS2322: Type 'D | undefined' is not assignable to type 'D'.
+  'D' could be instantiated with an arbitrary type which could be unrelated to 'D | undefined'.
+jsdoc_template.js(10,43): error TS2322: Type 'C | undefined' is not assignable to type 'C'.
+  'C' could be instantiated with an arbitrary type which could be unrelated to 'C | undefined'.
+jsdoc_template.js(11,24): error TS2339: Property 'zz' does not exist on type '[number, "a", number, { readonly q: 1; }]'.
+jsdoc_template.js(11,33): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+jsdoc_template.js(12,105): error TS2345: Argument of type '"b"' is not assignable to parameter of type '"a"'.
+jsdoc_template.js(12,128): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_template.js(14,12): error TS2314: Generic type 'Pair' requires 2 type argument(s).
+jsdoc_template.js(16,33): error TS2322: Type '(x: string, y: number | undefined) => number' is not assignable to type 'Cb<string>'.
+  Type 'number' is not assignable to type 'string'.
+jsdoc_template.js(16,52): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_template.js(16,56): error TS18048: 'y' is possibly 'undefined'.
+jsdoc_template.js(16,58): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_template.js(17,84): error TS7006: Parameter 'v' implicitly has an 'any' type.
+jsdoc_template.js(17,168): error TS7006: Parameter 'fn' implicitly has an 'any' type.
+jsdoc_template.js(18,16): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_template.js(19,83): error TS2339: Property 'zz' does not exist on type 'T'.
+jsdoc_template.js(19,106): error TS2339: Property 'zz' does not exist on type '1'.
+jsdoc_template.js(20,60): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_template.js(21,68): error TS2339: Property 'zz' does not exist on type '1'.
+jsdoc_template.js(22,14): error TS1069: Unexpected token. A type parameter name was expected without curly braces.
+jsdoc_template.js(22,32): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_template.js(23,16): error TS2313: Type parameter 'T' has a circular constraint.
+jsdoc_template.js(23,38): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_template.js(24,27): error TS2300: Duplicate identifier 'T'.
+jsdoc_template.js(24,46): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_template.js(26,28): error TS2304: Cannot find name 'T'.
+jsdoc_template.js(26,34): error TS2304: Cannot find name 'T'.
+jsdoc_template.js(26,52): error TS7006: Parameter 'x' implicitly has an 'any' type.
+exit 2

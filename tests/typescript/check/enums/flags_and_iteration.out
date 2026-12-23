@@ -1,0 +1,17 @@
+flags_and_iteration.ts(3,3): error TS2339: Property 'foo' does not exist on type 'number'.
+flags_and_iteration.ts(5,1): error TS2322: Type 'string' is not assignable to type 'number'.
+flags_and_iteration.ts(8,16): error TS2339: Property 'foo' does not exist on type 'number'.
+flags_and_iteration.ts(11,7): error TS2339: Property 'foo' does not exist on type 'F.AB'.
+flags_and_iteration.ts(12,59): error TS2345: Argument of type '9' is not assignable to parameter of type 'F'.
+flags_and_iteration.ts(13,10): error TS2345: Argument of type '"A"' is not assignable to parameter of type 'F'.
+flags_and_iteration.ts(14,51): error TS2339: Property 'foo' does not exist on type 'F'.
+  Property 'foo' does not exist on type 'F.None'.
+flags_and_iteration.ts(16,7): error TS2339: Property 'foo' does not exist on type 'string[]'.
+flags_and_iteration.ts(17,7): error TS2322: Type '9' is not assignable to type 'F'.
+flags_and_iteration.ts(19,7): error TS2322: Type '"5"' is not assignable to type '"0" | "1" | "2" | "3"'.
+flags_and_iteration.ts(21,36): error TS2418: Type of computed property's value is 'number', which is not assignable to type 'string'.
+flags_and_iteration.ts(22,7): error TS2739: Type '{}' is missing the following properties from type 'Record<F, 1>': 0, 1, 2, 3
+flags_and_iteration.ts(23,26): error TS2339: Property 'foo' does not exist on type 'F.A'.
+flags_and_iteration.ts(23,49): error TS2367: This comparison appears to be unintentional because the types 'F.A' and 'F.B' have no overlap.
+flags_and_iteration.ts(26,3): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+exit 2

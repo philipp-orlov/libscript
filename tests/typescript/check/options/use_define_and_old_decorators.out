@@ -1,0 +1,9 @@
+use_define_and_old_decorators.ts(5,16): error TS2322: Type 'number' is not assignable to type 'string'.
+use_define_and_old_decorators.ts(5,39): error TS2304: Cannot find name 'Foo'.
+use_define_and_old_decorators.ts(5,49): error TS2564: Property 'z' has no initializer and is not definitely assigned in the constructor.
+use_define_and_old_decorators.ts(5,98): error TS2729: Property 'p' is used before its initialization.
+use_define_and_old_decorators.ts(5,110): error TS2729: Property 's' is used before its initialization.
+use_define_and_old_decorators.ts(7,21): error TS2564: Property 'x' has no initializer and is not definitely assigned in the constructor.
+use_define_and_old_decorators.ts(7,21): error TS2612: Property 'x' will overwrite the base property in 'A'. If this is intentional, add an initializer. Otherwise, add a 'declare' modifier or remove the redundant declaration.
+use_define_and_old_decorators.ts(8,24): error TS2307: Cannot find module './t' or its corresponding type declarations.
+exit 2

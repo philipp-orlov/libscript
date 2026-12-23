@@ -999,12 +999,6 @@ NATIVE(numberFormat)
 
 // --------------------------------------------------------------------- Math ---
 
-SCRIPT_JIT_ABI double clz32(double x)
-{
-    const std::uint32_t v = toUint32(x);
-    return v ? double(__builtin_clz(v)) : 32.0;
-}
-
 // ------------------------------------------------------------------- BigInt ---
 
 NATIVE(bigintCtor)
@@ -1277,7 +1271,7 @@ void installMore(VM& vm)
                     Unary{"tanh", [](double x) SCRIPT_JIT_ABI { return std::tanh(x); }}, Unary{"asinh", [](double x) SCRIPT_JIT_ABI { return std::asinh(x); }},
                     Unary{"acosh", [](double x) SCRIPT_JIT_ABI { return std::acosh(x); }}, Unary{"atanh", [](double x) SCRIPT_JIT_ABI { return std::atanh(x); }},
                     Unary{"expm1", [](double x) SCRIPT_JIT_ABI { return std::expm1(x); }}, Unary{"log1p", [](double x) SCRIPT_JIT_ABI { return std::log1p(x); }},
-                    Unary{"fround", bi::mathFround}, Unary{"clz32", clz32}})
+                    Unary{"fround", bi::mathFround}, Unary{"clz32", bi::mathClz32}})
         method(vm, math, u.name, mathUnaryNative(), 1, reinterpret_cast<void*>(u.fn));
     value(vm, math, "LOG2E", JSValue::boxDouble(1.4426950408889634), 0);
     value(vm, math, "LOG10E", JSValue::boxDouble(0.4342944819032518), 0);

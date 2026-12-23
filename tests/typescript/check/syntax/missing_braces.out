@@ -1,0 +1,2 @@
+missing_braces.ts(4,1): error TS1005: '}' expected.
+exit 2

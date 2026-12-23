@@ -1,0 +1,35 @@
+array_of_union_methods.ts(2,14): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+array_of_union_methods.ts(3,17): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+array_of_union_methods.ts(4,8): error TS2345: Argument of type '"x"' is not assignable to parameter of type 'never'.
+array_of_union_methods.ts(5,8): error TS2345: Argument of type '1' is not assignable to parameter of type 'never'.
+array_of_union_methods.ts(6,11): error TS2345: Argument of type '"x"' is not assignable to parameter of type 'never'.
+array_of_union_methods.ts(7,11): error TS2345: Argument of type '(x: string) => void' is not assignable to parameter of type '((value: string, index: number, array: string[]) => void) & ((value: number, index: number, array: number[]) => void)'.
+  Type '(x: string) => void' is not assignable to type '(value: number, index: number, array: number[]) => void'.
+    Types of parameters 'x' and 'value' are incompatible.
+      Type 'number' is not assignable to type 'string'.
+array_of_union_methods.ts(8,1): error TS2532: Object is possibly 'undefined'.
+array_of_union_methods.ts(8,19): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+array_of_union_methods.ts(10,10): error TS2339: Property 'foo' does not exist on type 'number'.
+array_of_union_methods.ts(11,6): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+array_of_union_methods.ts(12,11): error TS2339: Property 'foo' does not exist on type 'string[] | number[]'.
+  Property 'foo' does not exist on type 'string[]'.
+array_of_union_methods.ts(13,26): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+array_of_union_methods.ts(15,14): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+array_of_union_methods.ts(16,12): error TS2345: Argument of type '1' is not assignable to parameter of type 'never'.
+array_of_union_methods.ts(17,22): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+array_of_union_methods.ts(19,3): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+array_of_union_methods.ts(21,3): error TS2554: Expected 2 arguments, but got 1.
+array_of_union_methods.ts(22,22): error TS2339: Property 'foo' does not exist on type '1 | 2'.
+  Property 'foo' does not exist on type '1'.
+array_of_union_methods.ts(26,1): error TS2554: Expected 1 arguments, but got 0.
+array_of_union_methods.ts(27,10): error TS2339: Property 'foo' does not exist on type 'A | B'.
+  Property 'foo' does not exist on type 'A'.
+exit 2

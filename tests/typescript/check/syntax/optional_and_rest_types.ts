@@ -1,0 +1,11 @@
+type A = [string?, ...number[]];
+type B = [...];
+type C = [a?: ];
+type D = (a?, b?: string) => void;
+type E = (...) => void;
+type F = (a, ...b?) => void;
+type G = { a?: ; b };
+type H = (this) => void;
+type I = (this: string, a) => void;
+type J = [readonly string[]];
+type K = readonly string;

@@ -1,0 +1,35 @@
+function_components.tsx(11,53): error TS2339: Property 'foo' does not exist on type 'string'.
+function_components.tsx(13,2): error TS2322: Type '{}' is not assignable to type 'IntrinsicAttributes & P'.
+  Property 'name' is missing in type '{}' but required in type 'P'.
+function_components.tsx(14,4): error TS2322: Type 'number' is not assignable to type 'string'.
+function_components.tsx(14,29): error TS2322: Type '{ name: string; agee: number; }' is not assignable to type 'IntrinsicAttributes & P'.
+  Property 'agee' does not exist on type 'IntrinsicAttributes & P'. Did you mean 'age'?
+function_components.tsx(15,13): error TS2322: Type 'string' is not assignable to type 'number'.
+function_components.tsx(16,13): error TS2322: Type '(x: number) => number' is not assignable to type '(x: number) => string'.
+  Type 'number' is not assignable to type 'string'.
+function_components.tsx(16,30): error TS2322: Type '{ name: string; children: string; }' is not assignable to type 'IntrinsicAttributes & P'.
+  Property 'children' does not exist on type 'IntrinsicAttributes & P'.
+function_components.tsx(17,28): error TS2322: Type '{ nme: string; }' is not assignable to type 'IntrinsicAttributes & P'.
+  Property 'name' is missing in type '{ nme: string; }' but required in type 'P'.
+function_components.tsx(19,15): error TS2745: This JSX tag's 'children' prop expects type 'string' which requires multiple children, but only a single child was provided.
+function_components.tsx(19,30): error TS2322: Type '{ children: string[]; }' is not assignable to type 'IntrinsicAttributes & { children: string; }'.
+  Type '{ children: string[]; }' is not assignable to type '{ children: string; }'.
+    Types of property 'children' are incompatible.
+      Type 'string[]' is not assignable to type 'string'.
+function_components.tsx(19,49): error TS2322: Type '{}' is not assignable to type 'IntrinsicAttributes & { children: string; }'.
+  Property 'children' is missing in type '{}' but required in type '{ children: string; }'.
+function_components.tsx(19,78): error TS2710: 'children' are specified twice. The attribute named 'children' will be overwritten.
+function_components.tsx(20,56): error TS2745: This JSX tag's 'children' prop expects type 'Element[]' which requires multiple children, but only a single child was provided.
+function_components.tsx(20,94): error TS2747: 'C' components don't accept text as child elements. Text in JSX has the type 'string', but the expected type of 'children' is 'Element[]'.
+function_components.tsx(21,94): error TS2339: Property 'foo' does not exist on type 'number'.
+function_components.tsx(21,117): error TS2322: Type 'number' is not assignable to type 'Element'.
+function_components.tsx(21,126): error TS2746: This JSX tag's 'children' prop expects a single child of type '(x: number) => Element', but multiple children were provided.
+function_components.tsx(23,2): error TS2786: 'E' cannot be used as a JSX component.
+  Its return type 'number' is not a valid JSX element.
+function_components.tsx(27,2): error TS2604: JSX element type 'G' does not have any construct or call signatures.
+function_components.tsx(30,4): error TS2322: Type '{ x: number; }' is not assignable to type 'IntrinsicAttributes'.
+  Property 'x' does not exist on type 'IntrinsicAttributes'.
+function_components.tsx(30,15): error TS2304: Cannot find name 'Missing'.
+function_components.tsx(31,4): error TS2339: Property 'B' does not exist on type '(p: P) => Element'.
+function_components.tsx(34,5): error TS2339: Property 'Z' does not exist on type '{ A: (p: P) => Element; }'.
+exit 2

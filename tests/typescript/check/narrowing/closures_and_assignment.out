@@ -1,0 +1,20 @@
+closures_and_assignment.ts(1,121): error TS18047: 'x' is possibly 'null'.
+closures_and_assignment.ts(2,63): error TS18047: 'x' is possibly 'null'.
+closures_and_assignment.ts(3,66): error TS2339: Property 'length' does not exist on type 'number'.
+closures_and_assignment.ts(3,111): error TS2339: Property 'length' does not exist on type 'string | number'.
+  Property 'length' does not exist on type 'number'.
+closures_and_assignment.ts(4,40): error TS18048: 'y' is possibly 'undefined'.
+closures_and_assignment.ts(4,99): error TS2339: Property 'length' does not exist on type 'never'.
+closures_and_assignment.ts(5,107): error TS2339: Property 'length' does not exist on type 'string | number'.
+  Property 'length' does not exist on type 'number'.
+closures_and_assignment.ts(6,21): error TS18046: 'z' is of type 'unknown'.
+closures_and_assignment.ts(6,43): error TS18046: 'z' is of type 'unknown'.
+closures_and_assignment.ts(8,79): error TS18048: 'o.p' is possibly 'undefined'.
+closures_and_assignment.ts(9,108): error TS2531: Object is possibly 'null'.
+closures_and_assignment.ts(10,44): error TS2339: Property 'length' does not exist on type 'string | number'.
+  Property 'length' does not exist on type 'number'.
+closures_and_assignment.ts(10,92): error TS2339: Property 'length' does not exist on type 'string | number'.
+  Property 'length' does not exist on type 'number'.
+closures_and_assignment.ts(11,63): error TS2339: Property 'length' does not exist on type 'number'.
+closures_and_assignment.ts(11,94): error TS2551: Property 'toFixed' does not exist on type 'string'. Did you mean 'fixed'?
+exit 2

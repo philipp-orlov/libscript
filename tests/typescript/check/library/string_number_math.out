@@ -1,0 +1,48 @@
+string_number_math.ts(1,17): error TS2339: Property 'foo' does not exist on type 'string[]'.
+string_number_math.ts(2,14): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+string_number_math.ts(3,31): error TS2339: Property 'foo' does not exist on type 'string'.
+string_number_math.ts(4,18): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'number' is not assignable to parameter of type '(substring: string, ...args: any[]) => string'.
+string_number_math.ts(5,1): error TS2531: Object is possibly 'null'.
+string_number_math.ts(6,29): error TS2339: Property 'foo' does not exist on type 'string'.
+string_number_math.ts(7,33): error TS2339: Property 'foo' does not exist on type 'string'.
+string_number_math.ts(8,17): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+string_number_math.ts(9,1): error TS2532: Object is possibly 'undefined'.
+string_number_math.ts(10,8): error TS2339: Property 'foo' does not exist on type 'string'.
+string_number_math.ts(12,5): error TS2554: Expected 1 arguments, but got 0.
+string_number_math.ts(13,12): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+string_number_math.ts(14,1): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+string_number_math.ts(15,1): error TS2365: Operator '>' cannot be applied to types 'number' and 'string'.
+string_number_math.ts(16,20): error TS2339: Property 'foo' does not exist on type 'string'.
+string_number_math.ts(17,11): error TS2339: Property 'foo' does not exist on type 'string'.
+string_number_math.ts(18,24): error TS2339: Property 'foo' does not exist on type 'number'.
+string_number_math.ts(19,19): error TS2339: Property 'foo' does not exist on type 'string'.
+string_number_math.ts(21,12): error TS2339: Property 'foo' does not exist on type 'string'.
+string_number_math.ts(22,26): error TS2339: Property 'foo' does not exist on type 'string'.
+string_number_math.ts(23,14): error TS2345: Argument of type 'RegExp' is not assignable to parameter of type 'string'.
+string_number_math.ts(24,17): error TS2339: Property 'foo' does not exist on type 'number'.
+string_number_math.ts(25,13): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+string_number_math.ts(26,18): error TS2339: Property 'foo' does not exist on type 'string'.
+string_number_math.ts(27,13): error TS2339: Property 'foo' does not exist on type 'number'.
+string_number_math.ts(28,22): error TS2339: Property 'foo' does not exist on type 'number'.
+string_number_math.ts(29,10): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+string_number_math.ts(30,17): error TS2339: Property 'foo' does not exist on type 'number'.
+string_number_math.ts(32,7): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+string_number_math.ts(33,10): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+string_number_math.ts(34,10): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+string_number_math.ts(35,12): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+string_number_math.ts(36,21): error TS2339: Property 'foo' does not exist on type 'number'.
+string_number_math.ts(37,6): error TS2540: Cannot assign to 'PI' because it is a read-only property.
+string_number_math.ts(38,6): error TS2339: Property 'foo' does not exist on type 'Math'.
+string_number_math.ts(39,5): error TS2339: Property 'foo' does not exist on type '1'.
+string_number_math.ts(40,14): error TS2339: Property 'foo' does not exist on type 'string'.
+string_number_math.ts(41,25): error TS2339: Property 'foo' does not exist on type 'number'.
+string_number_math.ts(42,47): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Object literal may only specify known properties, but 'curency' does not exist in type 'NumberFormatOptions'. Did you mean to write 'currency'?
+string_number_math.ts(43,11): error TS2339: Property 'foo' does not exist on type 'bigint'.
+string_number_math.ts(44,1): error TS2365: Operator '+' cannot be applied to types 'bigint' and '1'.
+string_number_math.ts(47,14): error TS2339: Property 'foo' does not exist on type 'boolean'.
+string_number_math.ts(48,1): error TS2532: Object is possibly 'undefined'.
+exit 2

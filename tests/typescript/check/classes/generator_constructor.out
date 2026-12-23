@@ -1,0 +1,11 @@
+generator_constructor.ts(1,16): error TS1368: Class constructor may not be a generator.
+generator_constructor.ts(2,24): error TS1368: Class constructor may not be a generator.
+generator_constructor.ts(3,22): error TS1368: Class constructor may not be a generator.
+generator_constructor.ts(4,18): error TS1222: An overload signature cannot be declared as a generator.
+generator_constructor.ts(4,19): error TS2391: Function implementation is missing or not immediately following the declaration.
+generator_constructor.ts(5,32): error TS1014: A rest parameter must be last in a parameter list.
+generator_constructor.ts(5,32): error TS7019: Rest parameter 'a' implicitly has an 'any[]' type.
+generator_constructor.ts(5,38): error TS7006: Parameter 'b' implicitly has an 'any' type.
+generator_constructor.ts(6,25): error TS1221: Generators are not allowed in an ambient context.
+generator_constructor.ts(7,36): error TS1222: An overload signature cannot be declared as a generator.
+exit 2

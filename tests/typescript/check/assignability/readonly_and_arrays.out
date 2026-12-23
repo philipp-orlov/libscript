@@ -1,0 +1,48 @@
+readonly_and_arrays.ts(1,5): error TS4104: The type 'readonly number[]' is 'readonly' and cannot be assigned to the mutable type 'number[]'.
+readonly_and_arrays.ts(2,37): error TS2322: Type 'readonly number[]' is not assignable to type 'readonly string[]'.
+  Type 'number' is not assignable to type 'string'.
+readonly_and_arrays.ts(3,1): error TS4104: The type 'readonly number[]' is 'readonly' and cannot be assigned to the mutable type 'number[]'.
+readonly_and_arrays.ts(4,33): error TS2322: Type 'string' is not assignable to type 'number'.
+readonly_and_arrays.ts(5,39): error TS2322: Type 'string' is not assignable to type 'number'.
+readonly_and_arrays.ts(5,51): error TS2353: Object literal may only specify known properties, and 'y' does not exist in type '{ x: number; }'.
+readonly_and_arrays.ts(6,33): error TS2322: Type '{ x: string; }[]' is not assignable to type '{ x: number; }[]'.
+  Type '{ x: string; }' is not assignable to type '{ x: number; }'.
+    Types of property 'x' are incompatible.
+      Type 'string' is not assignable to type 'number'.
+readonly_and_arrays.ts(7,48): error TS2322: Type 'Map<string, { v: number; }>' is not assignable to type 'Map<string, { v: string; }>'.
+  Type '{ v: number; }' is not assignable to type '{ v: string; }'.
+    Types of property 'v' are incompatible.
+      Type 'number' is not assignable to type 'string'.
+readonly_and_arrays.ts(8,5): error TS2322: Type 'string[]' is not assignable to type 'Iterable<number>'.
+  The types returned by '[Symbol.iterator]().next(...)' are incompatible between these types.
+    Type 'IteratorResult<string, undefined>' is not assignable to type 'IteratorResult<number, any>'.
+      Type 'IteratorYieldResult<string>' is not assignable to type 'IteratorResult<number, any>'.
+        Type 'IteratorYieldResult<string>' is not assignable to type 'IteratorYieldResult<number>'.
+          Type 'string' is not assignable to type 'number'.
+readonly_and_arrays.ts(8,34): error TS2322: Type 'string' is not assignable to type 'Iterable<number>'.
+readonly_and_arrays.ts(8,63): error TS2741: Property '[Symbol.iterator]' is missing in type '{}' but required in type 'Iterable<number>'.
+readonly_and_arrays.ts(9,5): error TS2322: Type 'Set<string>' is not assignable to type 'Set<number>'.
+  Type 'string' is not assignable to type 'number'.
+readonly_and_arrays.ts(10,5): error TS2322: Type 'Map<string, boolean>' is not assignable to type 'ReadonlyMap<string, number>'.
+  Types of property 'forEach' are incompatible.
+    Type '(callbackfn: (value: boolean, key: string, map: Map<string, boolean>) => void, thisArg?: any) => void' is not assignable to type '(callbackfn: (value: number, key: string, map: ReadonlyMap<string, number>) => void, thisArg?: any) => void'.
+      Types of parameters 'callbackfn' and 'callbackfn' are incompatible.
+        Types of parameters 'value' and 'value' are incompatible.
+          Type 'boolean' is not assignable to type 'number'.
+readonly_and_arrays.ts(11,42): error TS4104: The type 'readonly T[]' is 'readonly' and cannot be assigned to the mutable type 'T[]'.
+readonly_and_arrays.ts(12,33): error TS2322: Type 'string' is not assignable to type 'number'.
+readonly_and_arrays.ts(13,29): error TS2322: Type 'number' is not assignable to type 'string'.
+readonly_and_arrays.ts(13,37): error TS2322: Type 'never[]' is not assignable to type '{ length: string; }'.
+  Types of property 'length' are incompatible.
+    Type 'number' is not assignable to type 'string'.
+readonly_and_arrays.ts(14,5): error TS2322: Type 'string' is not assignable to type 'number[]'.
+readonly_and_arrays.ts(14,30): error TS2740: Type '{ length: number; }' is missing the following properties from type 'number[]': pop, push, concat, join, and 34 more.
+readonly_and_arrays.ts(15,5): error TS2322: Type 'Promise<number>' is not assignable to type 'Promise<string>'.
+  Type 'number' is not assignable to type 'string'.
+readonly_and_arrays.ts(15,50): error TS2322: Type 'Promise<string>' is not assignable to type 'PromiseLike<number>'.
+  Types of property 'then' are incompatible.
+    Type '<TResult1 = string, TResult2 = never>(onfulfilled?: ((value: string) => TResult1 | PromiseLike<TResult1>) | null | undefined, onrejected?: ((reason: any) => TResult2 | PromiseLike<...>) | null | undefined) => Promise<...>' is not assignable to type '<TResult1 = number, TResult2 = never>(onfulfilled?: ((value: number) => TResult1 | PromiseLike<TResult1>) | null | undefined, onrejected?: ((reason: any) => TResult2 | PromiseLike<...>) | null | undefined) => PromiseLike<...>'.
+      Types of parameters 'onfulfilled' and 'onfulfilled' are incompatible.
+        Types of parameters 'value' and 'value' are incompatible.
+          Type 'string' is not assignable to type 'number'.
+exit 2

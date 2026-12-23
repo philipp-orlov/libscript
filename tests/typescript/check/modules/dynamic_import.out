@@ -1,0 +1,19 @@
+b.ts(2,38): error TS2339: Property 'foo' does not exist on type '1'.
+b.ts(2,61): error TS2339: Property 'foo' does not exist on type 'number'.
+b.ts(2,68): error TS2339: Property 'nope' does not exist on type 'typeof import("/test/a")'.
+b.ts(3,26): error TS2339: Property 'zz' does not exist on type 'typeof import("/test/a")'.
+b.ts(3,56): error TS2339: Property 'foo' does not exist on type '1'.
+b.ts(4,16): error TS2307: Cannot find module './missing' or its corresponding type declarations.
+b.ts(4,43): error TS2307: Cannot find module 'nopkg' or its corresponding type declarations.
+b.ts(4,66): error TS7036: Dynamic import's specifier must be of type 'string', but here has type '1'.
+b.ts(4,70): error TS1450: Dynamic imports can only accept a module specifier and an optional set of attributes as arguments
+b.ts(4,80): error TS1450: Dynamic imports can only accept a module specifier and an optional set of attributes as arguments
+b.ts(4,87): error TS2307: Cannot find module 'a' or its corresponding type declarations.
+b.ts(5,82): error TS2339: Property 'foo' does not exist on type '1'.
+b.ts(9,24): error TS2694: Namespace '"/test/a"' has no exported member 'Nope'.
+b.ts(10,10): error TS1340: Module './a' does not refer to a type, but is used as a type here. Did you mean 'typeof import('./a')'?
+b.ts(12,14): error TS2322: Type 'string' is not assignable to type 'number'.
+b.ts(12,39): error TS2339: Property 'foo' does not exist on type '1'.
+b.ts(12,48): error TS2322: Type '2' is not assignable to type '1'.
+b.ts(12,97): error TS2339: Property 'foo' does not exist on type '() => Promise<typeof import("/test/a")>'.
+exit 2

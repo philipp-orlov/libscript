@@ -1,0 +1,27 @@
+protocol.ts(7,28): error TS2339: Property 'foo' does not exist on type 'number'.
+protocol.ts(8,17): error TS2490: The type returned by the 'next()' method of an iterator must have a 'value' property.
+protocol.ts(9,17): error TS2488: Type 'C' must have a '[Symbol.iterator]()' method that returns an iterator.
+protocol.ts(10,17): error TS2488: Type 'D' must have a '[Symbol.iterator]()' method that returns an iterator.
+protocol.ts(11,17): error TS2488: Type 'E' must have a '[Symbol.iterator]()' method that returns an iterator.
+protocol.ts(12,28): error TS2339: Property 'foo' does not exist on type '"a" | 1'.
+  Property 'foo' does not exist on type '"a"'.
+protocol.ts(13,17): error TS2488: Type '{}' must have a '[Symbol.iterator]()' method that returns an iterator.
+protocol.ts(14,17): error TS2488: Type '1' must have a '[Symbol.iterator]()' method that returns an iterator.
+protocol.ts(15,17): error TS18050: The value 'null' cannot be used here.
+protocol.ts(16,17): error TS2532: Object is possibly 'undefined'.
+protocol.ts(17,26): error TS2339: Property 'foo' does not exist on type 'string'.
+protocol.ts(18,40): error TS2339: Property 'foo' does not exist on type '[string, number]'.
+protocol.ts(19,7): error TS2490: The type returned by the 'next()' method of an iterator must have a 'value' property.
+protocol.ts(21,3): error TS2339: Property 'foo' does not exist on type '"a" | 1'.
+  Property 'foo' does not exist on type '"a"'.
+protocol.ts(23,6): error TS2339: Property 'foo' does not exist on type '"a" | 1'.
+  Property 'foo' does not exist on type '"a"'.
+protocol.ts(24,15): error TS2488: Type 'C' must have a '[Symbol.iterator]()' method that returns an iterator.
+protocol.ts(25,21): error TS2339: Property 'foo' does not exist on type '("a" | 1)[]'.
+protocol.ts(26,18): error TS2339: Property 'foo' does not exist on type 'Set<"a" | 1>'.
+protocol.ts(27,10): error TS2345: Argument of type 'string | number' is not assignable to parameter of type 'number'.
+  Type 'string' is not assignable to type 'number'.
+protocol.ts(28,63): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+protocol.ts(28,75): error TS2339: Property 'foo' does not exist on type '(string | number)[]'.
+exit 2

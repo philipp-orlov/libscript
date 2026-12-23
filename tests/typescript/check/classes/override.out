@@ -1,0 +1,13 @@
+override.ts(4,3): error TS4114: This member must have an 'override' modifier because it overrides a member in the base class 'A'.
+override.ts(6,12): error TS4113: This member cannot have an 'override' modifier because it is not declared in the base class 'A'.
+override.ts(7,10): error TS4114: This member must have an 'override' modifier because it overrides a member in the base class 'A'.
+override.ts(8,7): error TS4114: This member must have an 'override' modifier because it overrides a member in the base class 'A'.
+override.ts(9,12): error TS4113: This member cannot have an 'override' modifier because it is not declared in the base class 'A'.
+override.ts(11,20): error TS4112: This member cannot have an 'override' modifier because its containing class 'C' does not extend another class.
+override.ts(12,33): error TS4115: This parameter property must have an 'override' modifier because it overrides a member in base class 'A'.
+override.ts(13,49): error TS4113: This member cannot have an 'override' modifier because it is not declared in the base class 'A'.
+override.ts(15,35): error TS4114: This member must have an 'override' modifier because it overrides a member in the base class 'F'.
+override.ts(16,78): error TS1029: 'static' modifier must precede 'override' modifier.
+override.ts(16,85): error TS4113: This member cannot have an 'override' modifier because it is not declared in the base class 'F'.
+override.ts(17,29): error TS4114: This member must have an 'override' modifier because it overrides a member in the base class 'A'.
+exit 2

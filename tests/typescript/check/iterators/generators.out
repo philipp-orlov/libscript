@@ -1,0 +1,22 @@
+generators.ts(3,7): error TS2322: Type 'string | number | boolean' is not assignable to type 'number'.
+  Type 'string' is not assignable to type 'number'.
+generators.ts(4,24): error TS2339: Property 'foo' does not exist on type '"s" | 1'.
+  Property 'foo' does not exist on type '"s"'.
+generators.ts(5,74): error TS2339: Property 'foo' does not exist on type 'boolean'.
+generators.ts(5,85): error TS2322: Type 'string' is not assignable to type 'number'.
+generators.ts(5,90): error TS2322: Type 'number' is not assignable to type 'string'.
+generators.ts(6,10): error TS2345: Argument of type '[1]' is not assignable to parameter of type '[] | [boolean]'.
+  Type '[1]' is not assignable to type '[boolean]'.
+    Type 'number' is not assignable to type 'boolean'.
+generators.ts(7,41): error TS2322: Type 'string' is not assignable to type 'number'.
+generators.ts(8,16): error TS2322: Type 'Generator<any, any, unknown>' is not assignable to type 'number'.
+generators.ts(9,27): error TS7057: 'yield' expression implicitly results in an 'any' type because its containing generator lacks a return-type annotation.
+generators.ts(9,100): error TS2339: Property 'foo' does not exist on type 'string'.
+generators.ts(9,112): error TS2488: Type '1' must have a '[Symbol.iterator]()' method that returns an iterator.
+generators.ts(11,22): error TS2339: Property 'foo' does not exist on type 'string'.
+generators.ts(12,14): error TS2339: Property 'foo' does not exist on type 'number[]'.
+generators.ts(14,11): error TS7023: 'h' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+generators.ts(15,42): error TS2322: Type 'string' is not assignable to type 'number'.
+generators.ts(17,3): error TS2339: Property 'foo' does not exist on type '"s" | 1'.
+  Property 'foo' does not exist on type '"s"'.
+exit 2

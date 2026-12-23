@@ -1,0 +1,20 @@
+e.ts(3,10): error TS2749: 'a' refers to a value, but is being used as a type here. Did you mean 'typeof a'?
+e.ts(5,1): error TS2322: Type 'number' is not assignable to type 'AbstractModuleSource'.
+e.ts(6,1): error TS2632: Cannot assign to 'a' because it is an import.
+e.ts(7,1): error TS2349: This expression is not callable.
+  Type 'AbstractModuleSource' has no call signatures.
+e.ts(8,5): error TS2351: This expression is not constructable.
+  Type 'AbstractModuleSource' has no construct signatures.
+e.ts(9,1): error TS7053: Element implicitly has an 'any' type because expression of type '1' can't be used to index type 'AbstractModuleSource'.
+  Property '1' does not exist on type 'AbstractModuleSource'.
+e.ts(10,23): error TS2339: Property 'foo' does not exist on type 'string'.
+e.ts(13,17): error TS2507: Type 'AbstractModuleSource' is not a constructor function type.
+f.ts(2,3): error TS2339: Property 'foo' does not exist on type 'AbstractModuleSource'.
+f.ts(3,5): error TS2322: Type 'AbstractModuleSource' is not assignable to type 'string'.
+g.ts(2,11): error TS2339: Property 'foo' does not exist on type 'AbstractModuleSource'.
+g.ts(3,15): error TS7036: Dynamic import's specifier must be of type 'string', but here has type '1'.
+g.ts(4,1): error TS1450: Dynamic imports can only accept a module specifier and an optional set of attributes as arguments
+g.ts(5,1): error TS1326: This use of 'import' is invalid. 'import()' calls can be written, but they must have parentheses and cannot have type arguments.
+lib.ts(1,5): error TS2322: Type 'string' is not assignable to type 'number'.
+lib2.ts(1,5): error TS2322: Type 'string' is not assignable to type 'number'.
+exit 2

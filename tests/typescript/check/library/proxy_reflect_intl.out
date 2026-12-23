@@ -1,0 +1,36 @@
+proxy_reflect_intl.ts(1,52): error TS2339: Property 'foo' does not exist on type 'number'.
+proxy_reflect_intl.ts(1,59): error TS2339: Property 'foo' does not exist on type 'string | symbol'.
+  Property 'foo' does not exist on type 'string'.
+proxy_reflect_intl.ts(1,77): error TS2322: Type '(t: { a: number; }, k: string | symbol, v: any) => number' is not assignable to type '(target: { a: number; }, p: string | symbol, newValue: any, receiver: any) => boolean'.
+  Type 'number' is not assignable to type 'boolean'.
+proxy_reflect_intl.ts(2,5): error TS2339: Property 'foo' does not exist on type 'number'.
+proxy_reflect_intl.ts(3,3): error TS2339: Property 'b' does not exist on type '{ a: number; }'.
+proxy_reflect_intl.ts(4,11): error TS2345: Argument of type 'number' is not assignable to parameter of type 'object'.
+proxy_reflect_intl.ts(5,1): error TS2348: Value of type 'ProxyConstructor' is not callable. Did you mean to include 'new'?
+proxy_reflect_intl.ts(6,28): error TS2339: Property 'foo' does not exist on type 'number'.
+proxy_reflect_intl.ts(7,32): error TS2339: Property 'foo' does not exist on type 'string | symbol'.
+  Property 'foo' does not exist on type 'string'.
+proxy_reflect_intl.ts(8,13): error TS2345: Argument of type 'number' is not assignable to parameter of type 'object'.
+proxy_reflect_intl.ts(11,50): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'string'.
+proxy_reflect_intl.ts(12,33): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type '"huge"' is not assignable to type '"full" | "long" | "medium" | "short" | undefined'.
+proxy_reflect_intl.ts(12,81): error TS2551: Property 'typ' does not exist on type 'DateTimeFormatPart'. Did you mean 'type'?
+proxy_reflect_intl.ts(13,38): error TS2339: Property 'foo' does not exist on type 'LDMLPluralRule'.
+  Property 'foo' does not exist on type '"few"'.
+proxy_reflect_intl.ts(14,59): error TS2345: Argument of type 'number[]' is not assignable to parameter of type 'Iterable<string>'.
+  The types returned by '[Symbol.iterator]().next(...)' are incompatible between these types.
+    Type 'IteratorResult<number, undefined>' is not assignable to type 'IteratorResult<string, any>'.
+      Type 'IteratorYieldResult<number>' is not assignable to type 'IteratorResult<string, any>'.
+        Type 'IteratorYieldResult<number>' is not assignable to type 'IteratorYieldResult<string>'.
+          Type 'number' is not assignable to type 'string'.
+proxy_reflect_intl.ts(15,45): error TS2345: Argument of type '"dya"' is not assignable to parameter of type 'RelativeTimeFormatUnit'.
+proxy_reflect_intl.ts(16,34): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+proxy_reflect_intl.ts(17,6): error TS2339: Property 'Foo' does not exist on type 'typeof Intl'.
+proxy_reflect_intl.ts(18,1): error TS2532: Object is possibly 'undefined'.
+proxy_reflect_intl.ts(18,104): error TS2339: Property 'foo' does not exist on type 'string'.
+proxy_reflect_intl.ts(19,31): error TS2741: Property 'type' is missing in type '{}' but required in type 'DisplayNamesOptions'.
+proxy_reflect_intl.ts(20,32): error TS2339: Property 'foo' does not exist on type 'string[]'.
+exit 2

@@ -1,0 +1,8 @@
+arrow_errors.ts(1,21): error TS1005: ')' expected.
+arrow_errors.ts(2,12): error TS1005: ',' expected.
+arrow_errors.ts(2,21): error TS1005: ';' expected.
+arrow_errors.ts(3,17): error TS1109: Expression expected.
+arrow_errors.ts(4,17): error TS1005: ',' expected.
+arrow_errors.ts(4,19): error TS1005: ',' expected.
+arrow_errors.ts(4,21): error TS1005: ';' expected.
+exit 2

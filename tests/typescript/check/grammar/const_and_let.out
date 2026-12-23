@@ -1,0 +1,20 @@
+const_and_let.ts(1,7): error TS1155: 'const' declarations must be initialized.
+const_and_let.ts(1,7): error TS7005: Variable 'a' implicitly has an 'any' type.
+const_and_let.ts(3,7): error TS1155: 'const' declarations must be initialized.
+const_and_let.ts(4,12): error TS1155: 'const' declarations must be initialized.
+const_and_let.ts(4,12): error TS7005: Variable 'i' implicitly has an 'any' type.
+const_and_let.ts(6,13): error TS1188: Only a single variable declaration is allowed in a 'for...of' statement.
+const_and_let.ts(7,10): error TS1190: The variable declaration of a 'for...of' statement cannot have an initializer.
+const_and_let.ts(7,10): error TS2322: Type '1' is not assignable to type 'never'.
+const_and_let.ts(8,10): error TS2404: The left-hand side of a 'for...in' statement cannot use a type annotation.
+const_and_let.ts(10,6): error TS1264: Declarations with definite assignment assertions must also have type annotations.
+const_and_let.ts(11,6): error TS1263: Declarations with initializers cannot also have definite assignment assertions.
+const_and_let.ts(12,7): error TS1182: A destructuring declaration must have an initializer.
+const_and_let.ts(12,9): error TS7031: Binding element 'g' implicitly has an 'any' type.
+const_and_let.ts(13,5): error TS1182: A destructuring declaration must have an initializer.
+const_and_let.ts(13,6): error TS7031: Binding element 'h' implicitly has an 'any' type.
+const_and_let.ts(14,5): error TS2451: Cannot redeclare block-scoped variable 'a1'.
+const_and_let.ts(14,13): error TS2451: Cannot redeclare block-scoped variable 'a1'.
+const_and_let.ts(15,11): error TS1156: 'let' declarations can only be declared inside a block.
+const_and_let.ts(16,11): error TS1156: 'const' declarations can only be declared inside a block.
+exit 2

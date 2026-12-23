@@ -1,0 +1,8 @@
+heritage_types.ts(3,23): error TS1005: ',' expected.
+heritage_types.ts(3,27): error TS1005: ';' expected.
+heritage_types.ts(4,23): error TS1005: ',' expected.
+heritage_types.ts(4,27): error TS1005: ';' expected.
+heritage_types.ts(6,23): error TS1011: An element access expression should take an argument.
+heritage_types.ts(14,8): error TS1005: '=' expected.
+heritage_types.ts(14,16): error TS1005: ';' expected.
+exit 2

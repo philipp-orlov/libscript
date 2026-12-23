@@ -1,0 +1,25 @@
+bank_events_errors.ts(34,24): error TS2322: Type '{ status: "none"; } | { status: "closed"; owner: string; } | { status: "open"; owner: string; balance: number; }' is not assignable to type 'Account'.
+  Type '{ status: "open"; owner: string; balance: number; }' is not assignable to type 'Account'.
+    Type '{ status: "open"; owner: string; balance: number; }' is not assignable to type '{ status: "open"; owner: string; balance: Cents; }'.
+      Types of property 'balance' are incompatible.
+        Type 'number' is not assignable to type 'Cents'.
+          Type 'number' is not assignable to type '{ readonly [brand]: "Cents"; }'.
+bank_events_errors.ts(35,46): error TS2339: Property 'owner' does not exist on type 'Account'.
+  Property 'owner' does not exist on type '{ status: "none"; }'.
+bank_events_errors.ts(58,34): error TS2353: Object literal may only specify known properties, and 'name' does not exist in type '{ owner: string; }'.
+bank_events_errors.ts(64,19): error TS2339: Property 'balance' does not exist on type 'Account'.
+  Property 'balance' does not exist on type '{ status: "none"; }'.
+bank_events_errors.ts(66,43): error TS2339: Property 'balance' does not exist on type 'Account'.
+  Property 'balance' does not exist on type '{ status: "none"; }'.
+bank_events_errors.ts(80,32): error TS2339: Property 'amount' does not exist on type '({ readonly kind: "deposited"; readonly account: AccountId; readonly at: Date; } & Readonly<{ amount: Cents; }>) | ({ readonly kind: "opened"; readonly account: AccountId; readonly at: Date; } & Readonly<...>) | (... & Readonly<...>)'.
+  Property 'amount' does not exist on type '{ readonly kind: "opened"; readonly account: AccountId; readonly at: Date; } & Readonly<{ owner: string; }>'.
+bank_events_errors.ts(91,13): error TS2345: Argument of type 'string' is not assignable to parameter of type 'AccountId'.
+  Type 'string' is not assignable to type '{ readonly [brand]: "AccountId"; }'.
+bank_events_errors.ts(92,32): error TS2345: Argument of type 'number' is not assignable to parameter of type 'Cents'.
+  Type 'number' is not assignable to type '{ readonly [brand]: "Cents"; }'.
+bank_events_errors.ts(93,32): error TS2345: Argument of type 'string' is not assignable to parameter of type 'AccountId'.
+  Type 'string' is not assignable to type '{ readonly [brand]: "AccountId"; }'.
+bank_events_errors.ts(95,18): error TS2367: This comparison appears to be unintentional because the types '"not-open" | "too-little"' and '"exists"' have no overlap.
+bank_events_errors.ts(96,32): error TS2345: Argument of type 'string' is not assignable to parameter of type 'AccountId'.
+  Type 'string' is not assignable to type '{ readonly [brand]: "AccountId"; }'.
+exit 2

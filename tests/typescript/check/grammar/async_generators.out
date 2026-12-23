@@ -1,0 +1,13 @@
+async_generators.ts(1,16): error TS1308: 'await' expressions are only allowed within async functions and at the top levels of modules.
+async_generators.ts(2,16): error TS1163: A 'yield' expression is only allowed in a generator body.
+async_generators.ts(3,22): error TS2524: 'await' expressions cannot be used in a parameter initializer.
+async_generators.ts(4,17): error TS2523: 'yield' expressions cannot be used in a parameter initializer.
+async_generators.ts(4,17): error TS7057: 'yield' expression implicitly results in an 'any' type because its containing generator lacks a return-type annotation.
+async_generators.ts(5,19): error TS1308: 'await' expressions are only allowed within async functions and at the top levels of modules.
+async_generators.ts(6,38): error TS1308: 'await' expressions are only allowed within async functions and at the top levels of modules.
+async_generators.ts(7,20): error TS1103: 'for await' loops are only allowed within async functions and at the top levels of modules.
+async_generators.ts(9,3): error TS1089: 'async' modifier cannot appear on a constructor declaration.
+async_generators.ts(11,3): error TS1042: 'async' modifier cannot be used here.
+async_generators.ts(12,12): error TS18037: 'await' expression cannot be used inside a class static block.
+async_generators.ts(13,7): error TS1308: 'await' expressions are only allowed within async functions and at the top levels of modules.
+exit 2

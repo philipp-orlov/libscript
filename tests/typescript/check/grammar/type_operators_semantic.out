@@ -1,0 +1,15 @@
+type_operators_semantic.ts(1,10): error TS1354: 'readonly' type modifier is only permitted on array and tuple literal types.
+type_operators_semantic.ts(3,10): error TS1335: 'unique symbol' types are not allowed here.
+type_operators_semantic.ts(4,5): error TS1332: A variable whose type is a 'unique symbol' type must be 'const'.
+type_operators_semantic.ts(6,29): error TS1225: Cannot find parameter 'y'.
+type_operators_semantic.ts(7,21): error TS1225: Cannot find parameter 'z'.
+type_operators_semantic.ts(9,23): error TS1257: A required element cannot follow an optional element.
+type_operators_semantic.ts(10,24): error TS1265: A rest element cannot follow another rest element.
+type_operators_semantic.ts(11,20): error TS1257: A required element cannot follow an optional element.
+type_operators_semantic.ts(12,24): error TS1266: An optional element cannot follow a rest element.
+type_operators_semantic.ts(13,10): error TS1338: 'infer' declarations are only permitted in the 'extends' clause of a conditional type.
+type_operators_semantic.ts(15,11): error TS5085: A tuple member cannot be both optional and rest.
+type_operators_semantic.ts(16,11): error TS2574: A rest element type must be an array type.
+type_operators_semantic.ts(17,10): error TS1354: 'readonly' type modifier is only permitted on array and tuple literal types.
+type_operators_semantic.ts(18,10): error TS1354: 'readonly' type modifier is only permitted on array and tuple literal types.
+exit 2

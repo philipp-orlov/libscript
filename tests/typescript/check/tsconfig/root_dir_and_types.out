@@ -1,0 +1,4 @@
+error TS6059: File '/test/b.ts' is not under 'rootDir' '/test/src'. 'rootDir' is expected to contain all source files.
+  The file is in the program because:
+    Matched by default include pattern '**/*'
+exit 2

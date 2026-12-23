@@ -1,0 +1,24 @@
+generator_types.ts(1,27): error TS7057: 'yield' expression implicitly results in an 'any' type because its containing generator lacks a return-type annotation.
+generator_types.ts(3,16): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+generator_types.ts(4,11): error TS2339: Property 'foo' does not exist on type 'IteratorResult<number, string>'.
+  Property 'foo' does not exist on type 'IteratorReturnResult<string>'.
+generator_types.ts(5,69): error TS2322: Type 'string' is not assignable to type 'number'.
+generator_types.ts(5,76): error TS2339: Property 'foo' does not exist on type 'boolean'.
+generator_types.ts(5,90): error TS2322: Type 'number' is not assignable to type 'string'.
+generator_types.ts(6,10): error TS2345: Argument of type '["x"]' is not assignable to parameter of type '[] | [boolean]'.
+  Type '["x"]' is not assignable to type '[boolean]'.
+    Type 'string' is not assignable to type 'boolean'.
+generator_types.ts(7,41): error TS2322: Type 'number' is not assignable to type 'string'.
+generator_types.ts(7,51): error TS2322: Type 'number' is not assignable to type 'string'.
+generator_types.ts(8,16): error TS2322: Type 'Generator<any, any, unknown>' is not assignable to type 'number'.
+generator_types.ts(10,24): error TS2339: Property 'foo' does not exist on type 'number'.
+generator_types.ts(11,41): error TS2339: Property 'foo' does not exist on type 'string'.
+generator_types.ts(12,31): error TS2322: Type 'undefined' is not assignable to type '1'.
+generator_types.ts(12,44): error TS2322: Type '2' is not assignable to type '1'.
+generator_types.ts(14,24): error TS2339: Property 'foo' does not exist on type 'Promise<number>'.
+generator_types.ts(15,67): error TS2322: Type 'T[]' is not assignable to type 'T'.
+  'T' could be instantiated with an arbitrary type which could be unrelated to 'T[]'.
+generator_types.ts(17,3): error TS2339: Property 'foo' does not exist on type 'string'.
+generator_types.ts(19,18): error TS2339: Property 'foo' does not exist on type 'void'.
+exit 2

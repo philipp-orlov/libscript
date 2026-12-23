@@ -1,0 +1,11 @@
+unique_symbol_places.ts(2,13): error TS1332: A variable whose type is a 'unique symbol' type must be 'const'.
+unique_symbol_places.ts(3,5): error TS1332: A variable whose type is a 'unique symbol' type must be 'const'.
+unique_symbol_places.ts(5,52): error TS1331: A property of a class whose type is a 'unique symbol' type must be both 'static' and 'readonly'.
+unique_symbol_places.ts(5,79): error TS1331: A property of a class whose type is a 'unique symbol' type must be both 'static' and 'readonly'.
+unique_symbol_places.ts(5,79): error TS2564: Property 'z' has no initializer and is not definitely assigned in the constructor.
+unique_symbol_places.ts(6,42): error TS1330: A property of an interface or type literal whose type is a 'unique symbol' type must be 'readonly'.
+unique_symbol_places.ts(7,10): error TS1335: 'unique symbol' types are not allowed here.
+unique_symbol_places.ts(8,15): error TS1335: 'unique symbol' types are not allowed here.
+unique_symbol_places.ts(8,31): error TS1335: 'unique symbol' types are not allowed here.
+unique_symbol_places.ts(9,16): error TS1330: A property of an interface or type literal whose type is a 'unique symbol' type must be 'readonly'.
+exit 2

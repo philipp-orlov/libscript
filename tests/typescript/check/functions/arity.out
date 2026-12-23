@@ -1,0 +1,14 @@
+arity.ts(2,1): error TS2554: Expected 2-3 arguments, but got 0.
+arity.ts(3,1): error TS2554: Expected 2-3 arguments, but got 1.
+arity.ts(4,17): error TS2554: Expected 2-3 arguments, but got 4.
+arity.ts(5,17): error TS2554: Expected 2-3 arguments, but got 5.
+arity.ts(7,6): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+arity.ts(11,3): error TS2554: Expected 2-3 arguments, but got 4.
+arity.ts(14,3): error TS2556: A spread argument must either have a tuple type or be passed to a rest parameter.
+arity.ts(16,1): error TS2554: Expected 2-3 arguments, but got 1.
+arity.ts(18,17): error TS2554: Expected 2-3 arguments, but got 4.
+arity.ts(20,3): error TS2554: Expected 0 arguments, but got 1.
+arity.ts(21,1): error TS2554: Expected 1 arguments, but got 0.
+arity.ts(22,1): error TS2684: The 'this' context of type 'void' is not assignable to method's 'this' of type '{ x: 1; }'.
+arity.ts(24,1): error TS2554: Expected 2 arguments, but got 0.
+exit 2

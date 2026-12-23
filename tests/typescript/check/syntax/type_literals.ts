@@ -1,0 +1,9 @@
+type A = { a: number, b: string; c };
+type B = { a: number b: string };
+type C = { a? number };
+type D = { ?a: number };
+type E = { readonly };
+type F = { [k: string] };
+type G = { [k: string]: number; [x]: 1 };
+type H = { (a): void; new (b); get x(): 1; set x(v) };
+type I = { a: };

@@ -1,0 +1,16 @@
+constraints.ts(1,80): error TS2339: Property 'size' does not exist on type 'T'.
+constraints.ts(2,25): error TS2345: Argument of type 'number' is not assignable to parameter of type '{ length: number; }'.
+constraints.ts(2,35): error TS2322: Type 'string' is not assignable to type 'number'.
+constraints.ts(4,23): error TS2345: Argument of type '"c"' is not assignable to parameter of type '"a" | "b"'.
+constraints.ts(5,7): error TS2322: Type 'string' is not assignable to type 'number'.
+constraints.ts(7,9): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+constraints.ts(8,12): error TS2344: Type 'number' does not satisfy the constraint 'string'.
+constraints.ts(10,10): error TS2344: Type 'string' does not satisfy the constraint 'number'.
+constraints.ts(12,21): error TS2313: Type parameter 'T' has a circular constraint.
+constraints.ts(13,22): error TS2313: Type parameter 'T' has a circular constraint.
+constraints.ts(13,35): error TS2313: Type parameter 'U' has a circular constraint.
+constraints.ts(15,17): error TS2345: Argument of type 'number' is not assignable to parameter of type 'object'.
+constraints.ts(16,27): error TS2339: Property 'c' does not exist on type '{ a: number; } & { b: number; }'.
+constraints.ts(17,53): error TS2322: Type '{ a: number; }' is not assignable to type 'T'.
+  '{ a: number; }' is assignable to the constraint of type 'T', but 'T' could be instantiated with a different subtype of constraint '{ a: number; }'.
+exit 2

@@ -1,0 +1,15 @@
+inference_basic.ts(6,7): error TS2322: Type 'string' is not assignable to type 'number'.
+inference_basic.ts(7,7): error TS2322: Type '[string, number]' is not assignable to type '[number, string]'.
+  Type at position 0 in source is not compatible with type at position 0 in target.
+    Type 'string' is not assignable to type 'number'.
+inference_basic.ts(8,9): error TS2345: Argument of type '"a"' is not assignable to parameter of type '1'.
+inference_basic.ts(13,18): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+inference_basic.ts(14,16): error TS2345: Argument of type '"y"' is not assignable to parameter of type '"x"'.
+inference_basic.ts(15,21): error TS2339: Property 'length' does not exist on type 'number'.
+inference_basic.ts(16,12): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+inference_basic.ts(17,4): error TS2558: Expected 1 type arguments, but got 2.
+inference_basic.ts(19,7): error TS2322: Type '<T>(x: T) => T' is not assignable to type '(x: string) => number'.
+  Type 'string' is not assignable to type 'number'.
+inference_basic.ts(21,7): error TS2551: Property 'toFixed' does not exist on type 'string'. Did you mean 'fixed'?
+exit 2

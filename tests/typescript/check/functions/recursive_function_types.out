@@ -1,0 +1,9 @@
+recursive_function_types.ts(2,5): error TS2339: Property 'foo' does not exist on type '() => typeof top'.
+recursive_function_types.ts(5,10): error TS2339: Property 'foo' does not exist on type '{ f: () => ...; }'.
+recursive_function_types.ts(6,5): error TS2322: Type '() => typeof top' is not assignable to type 'null'.
+recursive_function_types.ts(7,55): error TS2339: Property 'foo' does not exist on type '() => typeof inner'.
+recursive_function_types.ts(9,7): error TS2339: Property 'foo' does not exist on type '() => typeof named'.
+recursive_function_types.ts(12,9): error TS2339: Property 'foo' does not exist on type '() => ...'.
+recursive_function_types.ts(14,10): error TS2339: Property 'foo' does not exist on type '() => ...'.
+recursive_function_types.ts(18,8): error TS2339: Property 'foo' does not exist on type '() => typeof make'.
+exit 2

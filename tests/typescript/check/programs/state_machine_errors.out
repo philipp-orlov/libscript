@@ -1,0 +1,14 @@
+state_machine_errors.ts(70,3): error TS2322: Type '"ilde"' is not assignable to type '"broken" | "idle" | "loading" | "paused" | "playing"'.
+state_machine_errors.ts(73,80): error TS2339: Property 'uri' does not exist on type '{ type: "load"; url: string; }'.
+state_machine_errors.ts(76,36): error TS2322: Type '(c: PlayerContext, e: { type: "ready"; seconds: number; }) => { url: string | null; position: number; errors: readonly string[]; length: string; }' is not assignable to type '(ctx: PlayerContext, ev: { type: "ready"; seconds: number; }) => PlayerContext'.
+  Type '{ url: string | null; position: number; errors: readonly string[]; length: string; }' is not assignable to type 'PlayerContext'.
+    Types of property 'length' are incompatible.
+      Type 'string' is not assignable to type 'number'.
+state_machine_errors.ts(82,9): error TS2820: Type '"plying"' is not assignable to type '"broken" | "idle" | "loading" | "paused" | "playing" | { target: "broken" | "idle" | "loading" | "paused" | "playing"; guard?: ((ctx: PlayerContext, ev: { type: "play"; }) => boolean) | undefined; reduce?: ... | undefined; } | undefined'. Did you mean '"playing"'?
+state_machine_errors.ts(83,52): error TS2365: Operator '<=' cannot be applied to types 'number' and 'string'.
+state_machine_errors.ts(83,60): error TS18047: 'c.url' is possibly 'null'.
+state_machine_errors.ts(87,15): error TS2322: Type 'string' is not assignable to type 'boolean | undefined'.
+state_machine_errors.ts(94,20): error TS2561: Object literal may only specify known properties, but 'second' does not exist in type '{ type: "ready"; seconds: number; }'. Did you mean to write 'seconds'?
+state_machine_errors.ts(100,9): error TS2322: Type '"paused" | "playing"' is not assignable to type '"playing"'.
+  Type '"paused"' is not assignable to type '"playing"'.
+exit 2

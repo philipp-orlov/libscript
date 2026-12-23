@@ -1,0 +1,8 @@
+comment_after_statement.js(3,27): error TS2322: Type 'number' is not assignable to type 'string'.
+comment_after_statement.js(6,12): error TS2304: Cannot find name 'N'.
+comment_after_statement.js(9,5): error TS2322: Type 'string' is not assignable to type 'number'.
+comment_after_statement.js(10,66): error TS2339: Property 'foo' does not exist on type 'string'.
+comment_after_statement.js(10,73): error TS2339: Property 'foo' does not exist on type 'number'.
+comment_after_statement.js(11,3): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+comment_after_statement.js(15,5): error TS2322: Type 'number' is not assignable to type 'string'.
+exit 2

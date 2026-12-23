@@ -1,0 +1,74 @@
+binary_more.ts(2,9): error TS2339: Property 'foo' does not exist on type 'string'.
+binary_more.ts(3,9): error TS2339: Property 'foo' does not exist on type 'number'.
+binary_more.ts(4,1): error TS2365: Operator '+' cannot be applied to types 'number' and 'boolean'.
+binary_more.ts(5,1): error TS2365: Operator '+' cannot be applied to types 'boolean' and 'boolean'.
+binary_more.ts(8,1): error TS2365: Operator '+' cannot be applied to types '{}' and 'number'.
+binary_more.ts(9,1): error TS2365: Operator '+' cannot be applied to types '{}' and '{}'.
+binary_more.ts(10,5): error TS2469: The '+' operator cannot be applied to type 'symbol'.
+binary_more.ts(11,1): error TS2365: Operator '+' cannot be applied to types 'symbol' and 'symbol'.
+binary_more.ts(12,5): error TS18047: 'nu' is possibly 'null'.
+binary_more.ts(14,1): error TS18047: 'nu' is possibly 'null'.
+binary_more.ts(14,6): error TS18047: 'nu' is possibly 'null'.
+binary_more.ts(15,1): error TS18050: The value 'null' cannot be used here.
+binary_more.ts(15,8): error TS18050: The value 'null' cannot be used here.
+binary_more.ts(17,1): error TS18050: The value 'undefined' cannot be used here.
+binary_more.ts(19,1): error TS18046: 'u' is of type 'unknown'.
+binary_more.ts(21,9): error TS2339: Property 'foo' does not exist on type 'string'.
+binary_more.ts(23,1): error TS2365: Operator '+' cannot be applied to types 'Date' and 'number'.
+binary_more.ts(25,1): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+binary_more.ts(25,5): error TS2363: The right-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+binary_more.ts(26,1): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+binary_more.ts(28,1): error TS2365: Operator '+' cannot be applied to types 'string | number' and 'number'.
+binary_more.ts(29,12): error TS2339: Property 'foo' does not exist on type 'string'.
+binary_more.ts(30,1): error TS2365: Operator '+' cannot be applied to types 'string | number' and 'string | number'.
+binary_more.ts(31,1): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+binary_more.ts(32,5): error TS2363: The right-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+binary_more.ts(33,5): error TS2363: The right-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+binary_more.ts(34,5): error TS18047: 'nu' is possibly 'null'.
+binary_more.ts(35,5): error TS2363: The right-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+binary_more.ts(35,5): error TS18048: 'us' is possibly 'undefined'.
+binary_more.ts(36,1): error TS2365: Operator '**' cannot be applied to types 'number' and 'bigint'.
+binary_more.ts(38,1): error TS2365: Operator '+' cannot be applied to types 'bigint' and 'number'.
+binary_more.ts(40,1): error TS2365: Operator '/' cannot be applied to types 'bigint' and 'number'.
+binary_more.ts(41,1): error TS2365: Operator '>>>' cannot be applied to types 'bigint' and '1n'.
+binary_more.ts(42,1): error TS2365: Operator '&' cannot be applied to types 'number' and 'bigint'.
+binary_more.ts(43,5): error TS2363: The right-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+binary_more.ts(44,4): error TS2447: The '|' operator is not allowed for boolean types. Consider using '||' instead.
+binary_more.ts(45,1): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+binary_more.ts(46,4): error TS2447: The '^' operator is not allowed for boolean types. Consider using '!==' instead.
+binary_more.ts(47,1): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+binary_more.ts(48,6): error TS2363: The right-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+binary_more.ts(49,1): error TS2365: Operator '+' cannot be applied to types 'number' and 'void'.
+binary_more.ts(51,1): error TS2365: Operator '+' cannot be applied to types 'never[]' and 'never[]'.
+binary_more.ts(52,1): error TS2365: Operator '+' cannot be applied to types 'never[]' and 'number'.
+binary_more.ts(54,1): error TS2365: Operator '+' cannot be applied to types '() => number' and 'number'.
+binary_more.ts(55,1): error TS2322: Type 'string' is not assignable to type 'number'.
+binary_more.ts(56,1): error TS2322: Type 'string' is not assignable to type 'number'.
+binary_more.ts(59,6): error TS2469: The '+=' operator cannot be applied to type 'symbol'.
+binary_more.ts(60,1): error TS2365: Operator '+=' cannot be applied to types 'bigint' and '1'.
+binary_more.ts(62,1): error TS2365: Operator '+=' cannot be applied to types 'boolean' and 'number'.
+binary_more.ts(63,4): error TS2447: The '&=' operator is not allowed for boolean types. Consider using '&&' instead.
+binary_more.ts(64,6): error TS2363: The right-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+binary_more.ts(66,1): error TS18047: 'nu' is possibly 'null'.
+binary_more.ts(69,1): error TS2365: Operator '+=' cannot be applied to types 'string | number' and 'number'.
+binary_more.ts(70,1): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+binary_more.ts(71,2): error TS2695: Left side of comma operator is unused and has no side effects.
+binary_more.ts(71,8): error TS2339: Property 'foo' does not exist on type 'string'.
+binary_more.ts(72,1): error TS2695: Left side of comma operator is unused and has no side effects.
+binary_more.ts(73,1): error TS2695: Left side of comma operator is unused and has no side effects.
+binary_more.ts(75,1): error TS2365: Operator '<' cannot be applied to types 'string' and 'number'.
+binary_more.ts(80,1): error TS2365: Operator '>' cannot be applied to types 'Date' and 'number'.
+binary_more.ts(81,1): error TS18047: 'nu' is possibly 'null'.
+binary_more.ts(82,1): error TS18046: 'u' is of type 'unknown'.
+binary_more.ts(83,1): error TS2469: The '<' operator cannot be applied to type 'symbol'.
+binary_more.ts(84,1): error TS18048: 'us' is possibly 'undefined'.
+binary_more.ts(85,1): error TS18050: The value 'null' cannot be used here.
+binary_more.ts(87,1): error TS2365: Operator '<' cannot be applied to types 'string | number' and 'number'.
+binary_more.ts(92,1): error TS2322: Type '{}' is not assignable to type 'string | number | symbol'.
+binary_more.ts(93,8): error TS2322: Type 'string' is not assignable to type 'object'.
+binary_more.ts(94,8): error TS18046: 'u' is of type 'unknown'.
+binary_more.ts(95,8): error TS2322: Type 'number' is not assignable to type 'object'.
+binary_more.ts(95,8): error TS18047: 'nu' is possibly 'null'.
+binary_more.ts(96,1): error TS2358: The left-hand side of an 'instanceof' expression must be of type 'any', an object type or a type parameter.
+binary_more.ts(97,14): error TS2359: The right-hand side of an 'instanceof' expression must be either of type 'any', a class, function, or other type assignable to the 'Function' interface type, or an object type with a 'Symbol.hasInstance' method.
+exit 2

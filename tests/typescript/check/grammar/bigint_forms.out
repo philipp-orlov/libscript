@@ -1,0 +1,7 @@
+bigint_forms.ts(1,12): error TS1352: A bigint literal cannot use exponential notation.
+bigint_forms.ts(2,12): error TS1352: A bigint literal cannot use exponential notation.
+bigint_forms.ts(3,12): error TS1353: A bigint literal must be an integer.
+bigint_forms.ts(4,12): error TS1353: A bigint literal must be an integer.
+bigint_forms.ts(5,12): error TS1352: A bigint literal cannot use exponential notation.
+bigint_forms.ts(7,12): error TS1353: A bigint literal must be an integer.
+exit 2

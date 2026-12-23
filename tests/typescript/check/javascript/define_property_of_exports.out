@@ -1,0 +1,2 @@
+index.cjs(1,32): error TS4023: Exported variable '"api"' has or is using name 'Hidden' from external module "/test/node_modules/@types/pkg/index" but cannot be named.
+exit 2

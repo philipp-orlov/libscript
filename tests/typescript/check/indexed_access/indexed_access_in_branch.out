@@ -1,0 +1,11 @@
+indexed_access_in_branch.ts(1,34): error TS2536: Type 'K' cannot be used to index type 'T'.
+indexed_access_in_branch.ts(1,62): error TS2536: Type 'K' cannot be used to index type 'T'.
+indexed_access_in_branch.ts(2,34): error TS2536: Type 'K' cannot be used to index type 'T'.
+indexed_access_in_branch.ts(3,13): error TS2536: Type 'keyof T & string' cannot be used to index type '{ [K in T & string]: T[K] extends string ? { k: `${K}`; t: T[K]; } : 2; }'.
+indexed_access_in_branch.ts(3,34): error TS2536: Type 'K' cannot be used to index type 'T'.
+indexed_access_in_branch.ts(4,4): error TS2536: Type 'K' cannot be used to index type 'T'.
+indexed_access_in_branch.ts(5,13): error TS2536: Type 'keyof T & string' cannot be used to index type '{ [K in T & string]: T[K] extends string ? { t: T[K]; } : I<T[K]>; }'.
+indexed_access_in_branch.ts(5,35): error TS2536: Type 'K' cannot be used to index type 'T'.
+indexed_access_in_branch.ts(5,62): error TS2536: Type 'K' cannot be used to index type 'T'.
+indexed_access_in_branch.ts(5,73): error TS2536: Type 'K' cannot be used to index type 'T'.
+exit 2

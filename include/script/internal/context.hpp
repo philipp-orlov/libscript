@@ -354,9 +354,11 @@ struct ContextImpl
     }
     std::function<void(std::string_view, bool)> print;
     std::function<bool(std::string&)> readLine;
-    std::function<void(const Value&)> unhandledRejection;
+    std::function<void(const Value& reason, const Value& promise)> unhandledRejection;
     /// What a queued plain job (`queueMicrotask`, `Context::enqueueMicrotask`) threw; unset, the exception is dropped.
     std::function<void(const Value&)> jobError;
+    /// Called for an error that a program made while `Error.prepareStackTrace` is there (`Context::setPrepareStackHandler`).
+    std::function<void(const Value&)> prepareStack;
     /// Called for each realm that `new ShadowRealm` makes, while that realm runs (`Context::setShadowRealmHandler`).
     std::function<void(std::uint32_t)> shadowRealm;
 

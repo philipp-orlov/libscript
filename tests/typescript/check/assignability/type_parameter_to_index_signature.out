@@ -1,0 +1,17 @@
+type_parameter_to_index_signature.ts(2,11): error TS2322: Type 'T' is not assignable to type '{ [s: string]: unknown; } | { a: 1; }'.
+  Type 'object' is not assignable to type '{ [s: string]: unknown; } | { a: 1; }'.
+    Type 'T' is not assignable to type '{ [s: string]: unknown; }'.
+      Type 'object' is not assignable to type '{ [s: string]: unknown; }'.
+        Index signature for type 'string' is missing in type '{}'.
+type_parameter_to_index_signature.ts(3,11): error TS2322: Type 'T' is not assignable to type '{ [s: string]: number; } | { a: 1; }'.
+  Type 'object' is not assignable to type '{ [s: string]: number; } | { a: 1; }'.
+    Type 'T' is not assignable to type '{ [s: string]: number; }'.
+      Type 'object' is not assignable to type '{ [s: string]: number; }'.
+        Index signature for type 'string' is missing in type '{}'.
+type_parameter_to_index_signature.ts(4,11): error TS2322: Type 'object' is not assignable to type '{ [s: string]: unknown; } | { a: 1; }'.
+type_parameter_to_index_signature.ts(6,11): error TS2322: Type 'V & object' is not assignable to type '{ [s: string]: number; }'.
+  Index signature for type 'string' is missing in type '{}'.
+type_parameter_to_index_signature.ts(8,11): error TS2322: Type 'T' is not assignable to type '{ [s: string]: unknown; }'.
+  Type 'object' is not assignable to type '{ [s: string]: unknown; }'.
+    Index signature for type 'string' is missing in type '{}'.
+exit 2

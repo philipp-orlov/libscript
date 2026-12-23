@@ -1,0 +1,2 @@
+keyof_this_through_two_classes.ts(6,7): error TS5115: Instantiations of the following types appear infinitely circular: 'Record1', 'Own', 'Exclude'.
+exit 2

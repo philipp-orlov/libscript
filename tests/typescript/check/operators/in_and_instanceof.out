@@ -1,0 +1,17 @@
+in_and_instanceof.ts(6,8): error TS2322: Type 'string' is not assignable to type 'object'.
+in_and_instanceof.ts(7,8): error TS18046: 'x' is of type 'unknown'.
+in_and_instanceof.ts(9,1): error TS2322: Type 'boolean' is not assignable to type 'string | number | symbol'.
+in_and_instanceof.ts(10,1): error TS2322: Type '{}' is not assignable to type 'string | number | symbol'.
+in_and_instanceof.ts(13,1): error TS2358: The left-hand side of an 'instanceof' expression must be of type 'any', an object type or a type parameter.
+in_and_instanceof.ts(15,14): error TS2359: The right-hand side of an 'instanceof' expression must be either of type 'any', a class, function, or other type assignable to the 'Function' interface type, or an object type with a 'Symbol.hasInstance' method.
+in_and_instanceof.ts(16,14): error TS2359: The right-hand side of an 'instanceof' expression must be either of type 'any', a class, function, or other type assignable to the 'Function' interface type, or an object type with a 'Symbol.hasInstance' method.
+in_and_instanceof.ts(18,25): error TS2339: Property 'foo' does not exist on type 'number'.
+in_and_instanceof.ts(19,15): error TS18046: 'o.k' is of type 'unknown'.
+in_and_instanceof.ts(20,7): error TS2322: Type 'boolean' is not assignable to type 'string'.
+in_and_instanceof.ts(21,7): error TS2322: Type 'boolean' is not assignable to type 'number'.
+in_and_instanceof.ts(23,23): error TS2339: Property 'foo' does not exist on type 'string'.
+in_and_instanceof.ts(25,1): error TS2358: The left-hand side of an 'instanceof' expression must be of type 'any', an object type or a type parameter.
+in_and_instanceof.ts(25,1): error TS2860: The left-hand side of an 'instanceof' expression must be assignable to the first argument of the right-hand side's '[Symbol.hasInstance]' method.
+  Argument of type 'string' is not assignable to parameter of type 'number'.
+in_and_instanceof.ts(25,14): error TS2861: An object's '[Symbol.hasInstance]' method must return a boolean value for it to be used on the right-hand side of an 'instanceof' expression.
+exit 2

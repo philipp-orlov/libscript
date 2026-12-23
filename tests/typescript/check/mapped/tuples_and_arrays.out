@@ -1,0 +1,19 @@
+tuples_and_arrays.ts(2,40): error TS2339: Property 'foo' does not exist on type '"a"'.
+tuples_and_arrays.ts(2,47): error TS2493: Tuple type '[{ v: 1; }, { v: "a"; }]' of length '2' has no element at index '2'.
+tuples_and_arrays.ts(2,60): error TS2339: Property 'foo' does not exist on type '2'.
+tuples_and_arrays.ts(3,40): error TS2339: Property 'foo' does not exist on type 'string'.
+tuples_and_arrays.ts(3,58): error TS2339: Property 'foo' does not exist on type '{ v: string; }'.
+tuples_and_arrays.ts(4,47): error TS2532: Object is possibly 'undefined'.
+tuples_and_arrays.ts(4,57): error TS2339: Property 'foo' does not exist on type 'readonly [x: { v: 1; }, y?: { v: 2 | undefined; } | undefined]'.
+tuples_and_arrays.ts(5,48): error TS2339: Property 'foo' does not exist on type 'string'.
+tuples_and_arrays.ts(5,55): error TS2339: Property 'foo' does not exist on type '[{ v: 1; }, ...{ v: string; }[]]'.
+tuples_and_arrays.ts(6,64): error TS2339: Property 'foo' does not exist on type 'Bad'.
+tuples_and_arrays.ts(6,74): error TS2339: Property 'foo' does not exist on type '1'.
+tuples_and_arrays.ts(6,88): error TS2339: Property 'foo' does not exist on type '1'.
+tuples_and_arrays.ts(8,25): error TS2339: Property 'foo' does not exist on type '[number, string]'.
+tuples_and_arrays.ts(8,34): error TS2345: Argument of type 'number' is not assignable to parameter of type '() => unknown'.
+tuples_and_arrays.ts(9,33): error TS2339: Property 'foo' does not exist on type 'string'.
+tuples_and_arrays.ts(9,71): error TS2339: Property 'bar' does not exist on type '{ v: any; }'.
+tuples_and_arrays.ts(10,46): error TS2339: Property 'foo' does not exist on type 'Box<string[] | { p: 1; }>'.
+  Property 'foo' does not exist on type '{ v: string; }[]'.
+exit 2

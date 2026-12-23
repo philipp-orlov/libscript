@@ -1,0 +1,10 @@
+let a: `${number}` = "1"; a = "a"; a = "1.50"; a = "0x1"; a = ""; a = " 1"; a = 1;
+let b: `${bigint}` = "1"; b = "1.5";
+let c: `${boolean}` = "true"; c = "yes";
+let d: `a${string}b` = "ab"; d = "a"; d = "axb"; d = "axbc";
+let e: `${string}-${number}` = "a-1"; e = "a-b"; e = "-1"; e = `x-${1}`;
+declare const s: string, n: number; e = `${s}-${n}`; e = `${s}-${s}`; e = `${s}-${n}` as const;
+const f: `${null}|${undefined}` = "null|undefined"; f.foo;
+let g: `${"a" | "b"}${1 | 2}` = "a3"; g.foo;
+type H = `${{}}`; type I = `${symbol}`;
+let j: { [k: `data-${string}`]: string } = { "data-x": 1, "datax": "a" }; j["data-y"].foo; j["other"];

@@ -1,0 +1,25 @@
+object_literal_openness.js(2,23): error TS2339: Property 'y' does not exist on type '{ x: number; }'.
+object_literal_openness.js(2,32): error TS2339: Property 'y' does not exist on type '{ x: number; }'.
+object_literal_openness.js(2,35): error TS7053: Element implicitly has an 'any' type because expression of type '"z"' can't be used to index type '{ x: number; }'.
+  Property 'z' does not exist on type '{ x: number; }'.
+object_literal_openness.js(2,47): error TS2322: Type 'string' is not assignable to type 'number'.
+object_literal_openness.js(3,28): error TS2339: Property 'foo' does not exist on type 'number'.
+object_literal_openness.js(3,54): error TS2339: Property 'r' does not exist on type '{ p: number; q: string; }'.
+object_literal_openness.js(4,1): error TS2309: An export assignment cannot be used in a module with other exported elements.
+object_literal_openness.js(4,41): error TS7006: Parameter 'x' implicitly has an 'any' type.
+object_literal_openness.js(4,76): error TS2339: Property 'b' does not exist on type '{ a: { x: number; }; helper: (x: any) => any; }'.
+object_literal_openness.js(4,91): error TS2339: Property 'c' does not exist on type '{ a: { x: number; }; helper: (x: any) => any; }'.
+object_literal_openness.js(5,32): error TS2339: Property 'foo' does not exist on type 'number'.
+object_literal_openness.js(5,57): error TS2339: Property 'inner' does not exist on type '{ late: number; }'.
+object_literal_openness.js(5,72): error TS2339: Property 'inner' does not exist on type '{ late: number; }'.
+object_literal_openness.js(6,45): error TS2322: Type '1' is not assignable to type 'null'.
+object_literal_openness.js(6,54): error TS2322: Type '"a"' is not assignable to type 'undefined'.
+object_literal_openness.js(6,74): error TS2345: Argument of type '1' is not assignable to parameter of type 'never'.
+object_literal_openness.js(6,78): error TS18047: 'd.n' is possibly 'null'.
+object_literal_openness.js(6,94): error TS2339: Property 'foo' does not exist on type 'never'.
+object_literal_openness.js(14,11): error TS2493: Tuple type '[number]' of length '1' has no element at index '1'.
+object_literal_openness.js(15,9): error TS2339: Property 'k' does not exist on type '{}'.
+object_literal_openness.js(17,5): error TS2339: Property 'foo' does not exist on type 'number'.
+object_literal_openness.js(18,3): error TS2339: Property 'none' does not exist on type '{ x: number; } & { w: number; }'.
+object_literal_openness.js(20,7): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+exit 2

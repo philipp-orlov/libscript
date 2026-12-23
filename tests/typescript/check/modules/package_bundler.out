@@ -1,0 +1,17 @@
+main.ts(5,16): error TS7016: Could not find a declaration file for module 'exp/no-types'. '/test/node_modules/exp/nt.js' implicitly has an 'any' type.
+  If the 'exp' package actually exposes this module, try adding a new declaration (.d.ts) file containing `declare module 'exp/no-types';`
+main.ts(6,16): error TS2307: Cannot find module 'exp/blocked' or its corresponding type declarations.
+main.ts(7,16): error TS2307: Cannot find module 'exp/i.mjs' or its corresponding type declarations.
+main.ts(8,16): error TS7016: Could not find a declaration file for module 'js-only'. '/test/node_modules/js-only/index.js' implicitly has an 'any' type.
+  Try `npm i --save-dev @types/js-only` if it exists or add a new declaration (.d.ts) file containing `declare module 'js-only';`
+main.ts(11,16): error TS2307: Cannot find module 'not-here' or its corresponding type declarations.
+main.ts(12,16): error TS2307: Cannot find module '@scope/q' or its corresponding type declarations.
+main.ts(13,16): error TS2307: Cannot find module 'main-pkg/zzz' or its corresponding type declarations.
+main.ts(14,3): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+main.ts(14,9): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(14,18): error TS2339: Property 'foo' does not exist on type 'string'.
+main.ts(14,28): error TS2339: Property 'foo' does not exist on type '"import"'.
+main.ts(14,35): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(14,42): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(14,49): error TS2339: Property 'foo' does not exist on type '"scoped"'.
+exit 2

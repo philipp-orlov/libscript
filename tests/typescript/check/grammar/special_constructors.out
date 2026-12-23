@@ -1,0 +1,20 @@
+special_constructors.ts(1,15): error TS1341: Class constructor may not be an accessor.
+special_constructors.ts(2,12): error TS1368: Class constructor may not be a generator.
+special_constructors.ts(3,11): error TS1089: 'async' modifier cannot appear on a constructor declaration.
+special_constructors.ts(4,11): error TS2392: Multiple constructor implementations are not allowed.
+special_constructors.ts(4,29): error TS2392: Multiple constructor implementations are not allowed.
+special_constructors.ts(5,11): error TS2392: Multiple constructor implementations are not allowed.
+special_constructors.ts(5,31): error TS2392: Multiple constructor implementations are not allowed.
+special_constructors.ts(7,26): error TS1093: Type annotation cannot appear on a constructor declaration.
+special_constructors.ts(8,23): error TS1092: Type parameters cannot appear on a constructor declaration.
+special_constructors.ts(9,11): error TS1089: 'static' modifier cannot appear on a constructor declaration.
+special_constructors.ts(10,69): error TS7006: Parameter 'z' implicitly has an 'any' type.
+special_constructors.ts(10,76): error TS1016: A required parameter cannot follow an optional parameter.
+special_constructors.ts(11,23): error TS2369: A parameter property is only allowed in a constructor implementation.
+special_constructors.ts(11,31): error TS2300: Duplicate identifier 'x'.
+special_constructors.ts(11,63): error TS2300: Duplicate identifier 'x'.
+special_constructors.ts(11,63): error TS2403: Subsequent variable declarations must have the same type.  Variable 'x' must be of type 'number', but here has type 'any'.
+special_constructors.ts(12,13): error TS2369: A parameter property is only allowed in a constructor implementation.
+special_constructors.ts(13,23): error TS1317: A parameter property cannot be declared using a rest parameter.
+special_constructors.ts(14,23): error TS1187: A parameter property may not be declared using a binding pattern.
+exit 2

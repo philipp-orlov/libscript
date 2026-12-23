@@ -1,0 +1,9 @@
+keyof_of_keyof.ts(4,6): error TS2345: Argument of type '"zz"' is not assignable to parameter of type '"toString" | "valueOf"'.
+keyof_of_keyof.ts(5,7): error TS2322: Type '1' is not assignable to type '"toString" | "valueOf"'.
+keyof_of_keyof.ts(7,7): error TS2322: Type 'true' is not assignable to type '"toString" | "valueOf"'.
+keyof_of_keyof.ts(8,7): error TS2322: Type 'true' is not assignable to type 'number | "anchor" | "at" | "big" | "blink" | "bold" | "charAt" | "charCodeAt" | "codePointAt" | "concat" | "endsWith" | "fixed" | "fontcolor" | "fontsize" | "includes" | "indexOf" | ... 36 more ... | unique symbol'.
+keyof_of_keyof.ts(9,7): error TS2322: Type '1' is not assignable to type '"toString" | "valueOf"'.
+keyof_of_keyof.ts(12,35): error TS2322: Type '1' is not assignable to type '"toString" | "valueOf"'.
+keyof_of_keyof.ts(13,7): error TS2322: Type '"toString" | "valueOf"' is not assignable to type '1'.
+  Type '"toString"' is not assignable to type '1'.
+exit 2

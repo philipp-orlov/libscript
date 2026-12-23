@@ -1,0 +1,9 @@
+optional_and_definite.ts(2,6): error TS1263: Declarations with initializers cannot also have definite assignment assertions.
+optional_and_definite.ts(3,6): error TS1263: Declarations with initializers cannot also have definite assignment assertions.
+optional_and_definite.ts(4,7): error TS1155: 'const' declarations must be initialized.
+optional_and_definite.ts(5,23): error TS7008: Member 'y' implicitly has an 'any' type.
+optional_and_definite.ts(5,24): error TS1264: Declarations with definite assignment assertions must also have type annotations.
+optional_and_definite.ts(5,28): error TS1263: Declarations with initializers cannot also have definite assignment assertions.
+optional_and_definite.ts(5,51): error TS1255: A definite assignment assertion '!' is not permitted in this context.
+optional_and_definite.ts(6,14): error TS1255: A definite assignment assertion '!' is not permitted in this context.
+exit 2

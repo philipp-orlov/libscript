@@ -1,0 +1,5 @@
+constructor_property_of_private.ts(3,16): error TS2673: Constructor of class 'Hidden' is private and only accessible within the class declaration.
+constructor_property_of_private.ts(4,7): error TS2322: Type 'Hidden' is not assignable to type 'string'.
+constructor_property_of_private.ts(5,7): error TS2322: Type 'Function' is not assignable to type '() => void'.
+  Type 'Function' provides no match for the signature '(): void'.
+exit 2

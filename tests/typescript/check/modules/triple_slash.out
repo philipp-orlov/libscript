@@ -1,0 +1,7 @@
+main.ts(2,22): error TS6053: File './missing.d.ts' not found.
+main.ts(3,22): error TS1006: A file cannot have a reference to itself.
+main.ts(5,23): error TS2688: Cannot find type definition file for 'nope'.
+main.ts(6,21): error TS2727: Cannot find lib definition for 'es2099'. Did you mean 'es2019'?
+main.ts(8,10): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(9,11): error TS2339: Property 'foo' does not exist on type 'string'.
+exit 2

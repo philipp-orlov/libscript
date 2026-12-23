@@ -1,0 +1,23 @@
+call_construct.ts(3,34): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'boolean' is not assignable to parameter of type 'string'.
+call_construct.ts(3,48): error TS2339: Property 'foo' does not exist on type 'boolean'.
+call_construct.ts(3,79): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+call_construct.ts(3,98): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+call_construct.ts(4,7): error TS2322: Type '((x: any) => any) & { prop: boolean; }' is not assignable to type 'Fn'.
+  Type '((x: any) => any) & { prop: boolean; }' provides no match for the signature 'new (x: number): Date'.
+call_construct.ts(7,1): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+call_construct.ts(7,11): error TS2348: Value of type 'OnlyNew' is not callable. Did you mean to include 'new'?
+call_construct.ts(7,34): error TS2339: Property 'foo' does not exist on type 'string'.
+call_construct.ts(8,7): error TS2322: Type 'OnlyCall' is not assignable to type 'OnlyNew'.
+  Type 'OnlyCall' provides no match for the signature 'new (): object'.
+call_construct.ts(8,30): error TS2322: Type 'OnlyNew' is not assignable to type 'OnlyCall'.
+  Type 'OnlyNew' provides no match for the signature '(): void'.
+call_construct.ts(8,54): error TS2322: Type 'typeof z' is not assignable to type 'OnlyCall'.
+  Type 'typeof z' provides no match for the signature '(): void'.
+call_construct.ts(11,23): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+call_construct.ts(11,38): error TS2339: Property 'foo' does not exist on type '"a"'.
+call_construct.ts(12,65): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'boolean' is not assignable to parameter of type 'string'.
+exit 2

@@ -1,0 +1,11 @@
+inference_from_unions.ts(3,12): error TS2339: Property 'foo' does not exist on type 'string'.
+inference_from_unions.ts(4,1): error TS2531: Object is possibly 'null'.
+inference_from_unions.ts(6,16): error TS2339: Property 'foo' does not exist on type 'number'.
+inference_from_unions.ts(7,13): error TS2339: Property 'foo' does not exist on type '"s"'.
+inference_from_unions.ts(8,15): error TS2339: Property 'foo' does not exist on type 'number[]'.
+inference_from_unions.ts(10,1): error TS2571: Object is of type 'unknown'.
+inference_from_unions.ts(12,11): error TS2339: Property 'foo' does not exist on type '"a"'.
+inference_from_unions.ts(14,25): error TS2339: Property 'foo' does not exist on type 'number'.
+inference_from_unions.ts(16,24): error TS2339: Property 'foo' does not exist on type '{ a: number; b: number; }'.
+inference_from_unions.ts(17,3): error TS2345: Argument of type '"z"' is not assignable to parameter of type '"a"'.
+exit 2

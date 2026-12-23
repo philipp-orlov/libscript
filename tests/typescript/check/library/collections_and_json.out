@@ -1,0 +1,36 @@
+collections_and_json.ts(2,1): error TS2532: Object is possibly 'undefined'.
+collections_and_json.ts(3,7): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+collections_and_json.ts(4,25): error TS2339: Property 'foo' does not exist on type 'number'.
+collections_and_json.ts(4,32): error TS2339: Property 'foo' does not exist on type 'string'.
+collections_and_json.ts(5,21): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'string'.
+collections_and_json.ts(5,24): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'string' is not assignable to type 'number'.
+collections_and_json.ts(6,11): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Object literal may only specify known properties, and 'a' does not exist in type 'readonly (readonly [unknown, unknown])[]'.
+collections_and_json.ts(8,7): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+collections_and_json.ts(9,23): error TS2339: Property 'foo' does not exist on type 'Set<string | number>'.
+collections_and_json.ts(10,19): error TS2339: Property 'foo' does not exist on type 'string'.
+collections_and_json.ts(11,13): error TS2344: Type 'string' does not satisfy the constraint 'WeakKey'.
+collections_and_json.ts(12,14): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'WeakKey'.
+collections_and_json.ts(14,1): error TS18048: 'g.big' is possibly 'undefined'.
+collections_and_json.ts(14,17): error TS2339: Property 'none' does not exist on type 'Partial<Record<"big" | "small", number[]>>'.
+collections_and_json.ts(15,1): error TS2532: Object is possibly 'undefined'.
+collections_and_json.ts(15,40): error TS2339: Property 'foo' does not exist on type 'number[]'.
+collections_and_json.ts(16,12): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'number' is not assignable to parameter of type 'string'.
+collections_and_json.ts(18,39): error TS2339: Property 'foo' does not exist on type 'string'.
+collections_and_json.ts(19,31): error TS2339: Property 'foo' does not exist on type 'string'.
+collections_and_json.ts(20,29): error TS2339: Property 'foo' does not exist on type 'number'.
+collections_and_json.ts(21,34): error TS2339: Property 'foo' does not exist on type 'number'.
+collections_and_json.ts(22,52): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+collections_and_json.ts(23,37): error TS2339: Property 'c' does not exist on type '{ a: number; } & { b: string; }'.
+collections_and_json.ts(24,33): error TS2540: Cannot assign to 'a' because it is a read-only property.
+exit 2

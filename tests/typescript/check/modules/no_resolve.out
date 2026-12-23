@@ -1,0 +1,4 @@
+b.ts(1,44): error TS2307: Cannot find module './c' or its corresponding type declarations.
+b.ts(1,53): error TS2339: Property 'foo' does not exist on type '1'.
+b.ts(1,72): error TS2307: Cannot find module 'pkg' or its corresponding type declarations.
+exit 2

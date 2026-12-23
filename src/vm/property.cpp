@@ -144,20 +144,30 @@ bool validTypedIndex(const JSTypedArray* t, double n) noexcept
     return n == std::trunc(n) && !(n == 0 && std::signbit(n)) && n >= 0 && n < double(t->length);
 }
 
+/// Whether an object of the chain from `start` can have a property named by an index, by what the shapes say.
+static bool chainNamesIndexes(VM& vm, JSObject* start) noexcept
+{
+    for (JSObject* o = start; o; o = o->proto(vm))
+        if (o->shapeOf(vm)->flags & (Shape::kIndexNames | Shape::kDictionary))
+            return true;
+    return false;
+}
+
 bool readAbsentIndex(VM& vm, JSObject* start, std::uint32_t index, JSValue* out, bool* found)
 {
     if (index == 0xFFFFFFFFu)
         return false;
     if (found)
         *found = true;
+    const bool named = chainNamesIndexes(vm, start);
     // A name that is in the table may be some object's own property: the ordinary read finds it.
-    if (index < VM::kIndexKeys) {
+    if (named && index < VM::kIndexKeys) {
         const Key* chunk = index < VM::kSmallIndexKeys ? vm.smallIndexKeys : vm.indexKeyChunks[index / VM::kSmallIndexKeys];
         if (chunk && chunk[index % VM::kSmallIndexKeys])
             return false;
     }
     // Five digits or more, and no such name anywhere: nothing to look up.
-    if (index < 10000 || vm.ctx.stringTable.bigIndexNames() != 0) {
+    if (named && (index < 10000 || vm.ctx.stringTable.bigIndexNames() != 0)) {
         Char text[10];
         Char* p = text + 10;
         std::uint32_t n = index;

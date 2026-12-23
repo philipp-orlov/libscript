@@ -1,0 +1,26 @@
+object_keys_and_numbers.ts(2,6): error TS2339: Property 'foo' does not exist on type 'string'.
+object_keys_and_numbers.ts(3,8): error TS2339: Property 'foo' does not exist on type 'string'.
+object_keys_and_numbers.ts(4,6): error TS2339: Property 'foo' does not exist on type 'string'.
+object_keys_and_numbers.ts(5,6): error TS2339: Property 'foo' does not exist on type 'string'.
+object_keys_and_numbers.ts(6,1): error TS7053: Element implicitly has an 'any' type because expression of type '"0x3"' can't be used to index type '{ 1: string; "2": string; 3: string; 10: string; "a-b": number; t: number; }'.
+  Property '0x3' does not exist on type '{ 1: string; "2": string; 3: string; 10: string; "a-b": number; t: number; }'.
+object_keys_and_numbers.ts(7,7): error TS2339: Property 'foo' does not exist on type 'string'.
+object_keys_and_numbers.ts(8,9): error TS2339: Property 'foo' does not exist on type 'string'.
+object_keys_and_numbers.ts(9,10): error TS2339: Property 'foo' does not exist on type 'number'.
+object_keys_and_numbers.ts(10,5): error TS2339: Property 'foo' does not exist on type 'number'.
+object_keys_and_numbers.ts(11,1): error TS7053: Element implicitly has an 'any' type because expression of type '4' can't be used to index type '{ 1: string; "2": string; 3: string; 10: string; "a-b": number; t: number; }'.
+  Property '4' does not exist on type '{ 1: string; "2": string; 3: string; 10: string; "a-b": number; t: number; }'.
+object_keys_and_numbers.ts(12,1): error TS7053: Element implicitly has an 'any' type because expression of type '"01"' can't be used to index type '{ 1: string; "2": string; 3: string; 10: string; "a-b": number; t: number; }'.
+  Property '01' does not exist on type '{ 1: string; "2": string; 3: string; 10: string; "a-b": number; t: number; }'.
+object_keys_and_numbers.ts(13,19): error TS1117: An object literal cannot have multiple properties with the same name.
+object_keys_and_numbers.ts(14,19): error TS1117: An object literal cannot have multiple properties with the same name.
+object_keys_and_numbers.ts(14,27): error TS1117: An object literal cannot have multiple properties with the same name.
+object_keys_and_numbers.ts(15,21): error TS1117: An object literal cannot have multiple properties with the same name.
+object_keys_and_numbers.ts(17,7): error TS2322: Type '5' is not assignable to type '"2" | "a-b" | "t" | 1 | 3 | 10'.
+object_keys_and_numbers.ts(18,7): error TS2322: Type '"1"' is not assignable to type '"2" | "a-b" | "t" | 1 | 3 | 10'.
+object_keys_and_numbers.ts(20,12): error TS2339: Property 'foo' does not exist on type 'number'.
+object_keys_and_numbers.ts(21,14): error TS2339: Property 'foo' does not exist on type 'string'.
+object_keys_and_numbers.ts(22,18): error TS2339: Property 'foo' does not exist on type 'number'.
+object_keys_and_numbers.ts(23,1): error TS7053: Element implicitly has an 'any' type because expression of type '"a c"' can't be used to index type 'C'.
+  Property 'a c' does not exist on type 'C'.
+exit 2

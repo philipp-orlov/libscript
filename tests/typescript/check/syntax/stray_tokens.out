@@ -1,0 +1,7 @@
+stray_tokens.ts(2,1): error TS1128: Declaration or statement expected.
+stray_tokens.ts(4,1): error TS1128: Declaration or statement expected.
+stray_tokens.ts(6,1): error TS1128: Declaration or statement expected.
+stray_tokens.ts(7,10): error TS1109: Expression expected.
+stray_tokens.ts(8,9): error TS1127: Invalid character.
+stray_tokens.ts(9,11): error TS1005: ',' expected.
+exit 2

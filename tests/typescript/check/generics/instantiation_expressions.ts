@@ -1,0 +1,20 @@
+declare function f<T>(x: T): T;
+declare class Box<T> { constructor(x: T); v: T; static s: number }
+const fs = f<string>;
+fs(1);
+const Bs = Box<string>;
+new Bs(1);
+Bs.s;
+type F = typeof f<number>;
+const g: F = (x: string) => x;
+type R = ReturnType<typeof f<boolean>>;
+const r: R = 1;
+const h = f<string, number>;
+const z = [].concat<string>;
+declare const u: (<T>(x: T) => T) | (<T extends string>(x: T) => T);
+u<number>;
+u<"a">("b");
+declare const plain: () => void;
+plain<string>;
+declare const nonGeneric: { a: 1 };
+nonGeneric<string>;

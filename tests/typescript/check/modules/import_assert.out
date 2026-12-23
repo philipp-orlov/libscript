@@ -1,0 +1,2 @@
+main.ts(1,25): error TS2880: Import assertions have been replaced by import attributes. Use 'with' instead of 'assert'.
+exit 2

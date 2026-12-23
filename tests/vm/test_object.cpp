@@ -4,6 +4,8 @@
 // V-5: objects.
 #include "fixture.hpp"
 
+#include <algorithm>
+
 using namespace vmtest;
 
 namespace {
@@ -91,12 +93,78 @@ TEST(deleteTheLastAddedGoesBackToTheParentShape)
     release(toJSValue(o));
 }
 
-TEST(deleteAnyOtherMakesADictionaryAndKeepsTheOrder)
+TEST(deleteAnyOtherOfAFewGoesToTheShapeOfTheOthers)
+{
+    Fixture f;
+    JSObject* o = plain(f);
+    JSObject* same = plain(f);
+    int at = 0;
+    for (const char* n : {"a", "b", "c", "d", "e"}) {
+        o->putOwn(f.vm, f.key(n), num(++at));
+        if (at != 2)
+            same->putOwn(f.vm, f.key(n), num(at));
+    }
+    CHECK(o->deleteOwn(f.vm, f.key("b")));
+    CHECK(!o->isDictionary(f.vm));
+    CHECK(o->shapeOf(f.vm) == same->shapeOf(f.vm));
+    CHECK((keysOf(f, o) == std::vector<std::string>{"a", "c", "d", "e"}));
+    CHECK(o->findOwn(f.vm, f.key("b")) == nullptr);
+    CHECK_EQ(o->findOwn(f.vm, f.key("a"))->asInt32(), 1);
+    CHECK_EQ(o->findOwn(f.vm, f.key("c"))->asInt32(), 3);
+    CHECK_EQ(o->findOwn(f.vm, f.key("e"))->asInt32(), 5);
+    o->putOwn(f.vm, f.key("b"), num(9));
+    CHECK((keysOf(f, o) == std::vector<std::string>{"a", "c", "d", "e", "b"}));
+    release(toJSValue(same));
+    release(toJSValue(o));
+}
+
+// Names that come and go in any order would give a shape to each order: after some hundred, a dictionary.
+TEST(deletesThatKeepOnMakingShapesEndInADictionary)
+{
+    Fixture f;
+    const std::vector<std::string> names{"a", "b", "c", "d", "e", "f", "g", "h"};
+    std::vector<std::string> model;
+    JSObject* o = plain(f);
+    std::uint32_t random = 7;
+    for (int i = 0; i < 20000; ++i) {
+        random = random * 1664525u + 1013904223u;
+        const std::string& n = names[(random >> 16) % names.size()];
+        const auto it = std::find(model.begin(), model.end(), n);
+        if (it != model.end()) {
+            CHECK(o->deleteOwn(f.vm, f.key(n)));
+            model.erase(it);
+        } else {
+            o->putOwn(f.vm, f.key(n), num(i));
+            model.push_back(n);
+        }
+        if (i % 50 == 0)
+            CHECK(keysOf(f, o) == model);
+    }
+    CHECK(o->isDictionary(f.vm));
+    CHECK(f.vm.shapesAlive() < 5000);
+    release(toJSValue(o));
+}
+
+TEST(deleteAnyOtherOfManyMakesADictionaryAndKeepsTheOrder)
+{
+    Fixture f;
+    JSObject* o = plain(f);
+    for (int i = 0; i < 17; ++i)
+        o->putOwn(f.vm, f.key("k" + std::to_string(i)), num(i));
+    CHECK(o->deleteOwn(f.vm, f.key("k3")));
+    CHECK(o->isDictionary(f.vm));
+    CHECK_EQ(o->propertyCount(f.vm), std::uint32_t(16));
+    CHECK_EQ(o->findOwn(f.vm, f.key("k16"))->asInt32(), 16);
+    release(toJSValue(o));
+}
+
+TEST(aDictionaryKeepsTheOrder)
 {
     Fixture f;
     JSObject* o = plain(f);
     for (const char* n : {"a", "b", "c", "d"})
         o->putOwn(f.vm, f.key(n), num(1));
+    o->toDictionary(f.vm);
     CHECK(o->deleteOwn(f.vm, f.key("b")));
     CHECK(o->isDictionary(f.vm));
     CHECK((keysOf(f, o) == std::vector<std::string>{"a", "c", "d"}));

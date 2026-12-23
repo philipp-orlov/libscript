@@ -1,0 +1,28 @@
+no_unchecked_more.ts(3,1): error TS2532: Object is possibly 'undefined'.
+no_unchecked_more.ts(3,6): error TS2339: Property 'foo' does not exist on type 'number'.
+no_unchecked_more.ts(4,1): error TS2532: Object is possibly 'undefined'.
+no_unchecked_more.ts(5,1): error TS2532: Object is possibly 'undefined'.
+no_unchecked_more.ts(6,1): error TS2322: Type 'undefined' is not assignable to type 'number'.
+no_unchecked_more.ts(8,1): error TS18048: 'b' is possibly 'undefined'.
+no_unchecked_more.ts(9,3): error TS2339: Property 'foo' does not exist on type 'number[]'.
+no_unchecked_more.ts(11,1): error TS18048: 'd.x' is possibly 'undefined'.
+no_unchecked_more.ts(12,11): error TS2339: Property 'foo' does not exist on type 'number'.
+no_unchecked_more.ts(14,1): error TS18048: 'y' is possibly 'undefined'.
+no_unchecked_more.ts(16,6): error TS2339: Property 'foo' does not exist on type 'number'.
+no_unchecked_more.ts(18,6): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+no_unchecked_more.ts(19,22): error TS2339: Property 'foo' does not exist on type 'number'.
+no_unchecked_more.ts(20,36): error TS2532: Object is possibly 'undefined'.
+no_unchecked_more.ts(21,16): error TS2339: Property 'foo' does not exist on type 'never'.
+no_unchecked_more.ts(22,16): error TS2339: Property 'foo' does not exist on type 'number'.
+no_unchecked_more.ts(24,5): error TS2339: Property 'foo' does not exist on type 'number'.
+no_unchecked_more.ts(25,1): error TS2532: Object is possibly 'undefined'.
+no_unchecked_more.ts(25,10): error TS2339: Property 'foo' does not exist on type 'string'.
+no_unchecked_more.ts(27,9): error TS2339: Property 'foo' does not exist on type '1'.
+no_unchecked_more.ts(28,1): error TS18048: 's.other' is possibly 'undefined'.
+no_unchecked_more.ts(28,9): error TS2339: Property 'foo' does not exist on type 'number'.
+no_unchecked_more.ts(29,17): error TS2532: Object is possibly 'undefined'.
+no_unchecked_more.ts(29,22): error TS2339: Property 'foo' does not exist on type 'number'.
+no_unchecked_more.ts(31,7): error TS2322: Type 'number | undefined' is not assignable to type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+exit 2

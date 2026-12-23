@@ -1,0 +1,20 @@
+optional_chain.ts(3,35): error TS2339: Property 'foo' does not exist on type '1'.
+optional_chain.ts(3,42): error TS2339: Property 'foo' does not exist on type 'T'.
+optional_chain.ts(4,10): error TS18048: 't' is possibly 'undefined'.
+optional_chain.ts(5,22): error TS2339: Property 'foo' does not exist on type '"x" | "y"'.
+  Property 'foo' does not exist on type '"x"'.
+optional_chain.ts(6,31): error TS2339: Property 'v' does not exist on type '{ kind: "x"; v: 1; } | { kind: "y"; w: 2; }'.
+  Property 'v' does not exist on type '{ kind: "y"; w: 2; }'.
+optional_chain.ts(7,20): error TS2339: Property 'foo' does not exist on type 'string'.
+optional_chain.ts(8,26): error TS2339: Property 'foo' does not exist on type 'string'.
+optional_chain.ts(8,36): error TS18048: 's' is possibly 'undefined'.
+optional_chain.ts(9,34): error TS2339: Property 'foo' does not exist on type 'string'.
+optional_chain.ts(10,42): error TS2339: Property 'foo' does not exist on type '"x" | "y"'.
+  Property 'foo' does not exist on type '"x"'.
+optional_chain.ts(12,12): error TS2339: Property 'foo' does not exist on type '"x" | "y"'.
+  Property 'foo' does not exist on type '"x"'.
+optional_chain.ts(13,29): error TS2339: Property 'foo' does not exist on type 'string'.
+optional_chain.ts(14,26): error TS18048: 's' is possibly 'undefined'.
+optional_chain.ts(15,30): error TS2339: Property 'v' does not exist on type 'false | { kind: "x"; v: 1; }'.
+  Property 'v' does not exist on type 'false'.
+exit 2

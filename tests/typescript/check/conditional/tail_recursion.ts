@@ -1,0 +1,18 @@
+type Rep<S extends string, N extends number, A extends 0[] = [], R extends string = ""> = A["length"] extends N ? R : Rep<S, N, [...A, 0], `${R}${S}`>;
+declare const r: Rep<"ab", 3>;
+r.foo;
+type Len<S extends string, A extends 0[] = []> = S extends `${string}${infer R}` ? Len<R, [...A, 0]> : A["length"];
+declare const l: Len<"hello world">;
+l.foo;
+const l2: Len<Rep<"x", 200>> = 199;
+type Inf<T> = { x: Inf<T[]> }["x"];
+type Loop<T> = T extends string ? Loop<T> : 1;
+declare const lp: Loop<"a">;
+lp.foo;
+type Grow<T extends unknown[]> = Grow<[...T, 0]>;
+type G = Grow<[]>;
+type Self = Self[];
+declare const s: Self;
+s[0][0].foo;
+type Bad = Bad | 1;
+type Bad2 = [Bad2["x"]];

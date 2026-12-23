@@ -1,0 +1,23 @@
+const o = { 1: "a", "2": "b", 0x3: "c", 1e1: "d", "a-b": 1, [`t`]: 2 };
+o[1].foo;
+o["1"].foo;
+o[2].foo;
+o[3].foo;
+o["0x3"];
+o[10].foo;
+o["10"].foo;
+o["a-b"].foo;
+o.t.foo;
+o[4];
+o["01"];
+const p = { 1: 1, "1": 2 };
+const q = { a: 1, "a": 2, ["a"]: 3 };
+const r = { 1.0: 1, 1: 2 };
+type K = keyof typeof o;
+const k: K = 5;
+const l: K = "1";
+class C { 1 = 1; "2" = "x"; "a b"() { return 1; } }
+new C()[1].foo;
+new C()["2"].foo;
+new C()["a b"]().foo;
+new C()["a c"];

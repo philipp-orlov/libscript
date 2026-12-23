@@ -1,0 +1,32 @@
+hybrid_and_generic.ts(3,8): error TS2339: Property 'foo' does not exist on type 'string'.
+hybrid_and_generic.ts(4,11): error TS2339: Property 'foo' does not exist on type '1'.
+hybrid_and_generic.ts(5,3): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+hybrid_and_generic.ts(6,14): error TS2339: Property 'foo' does not exist on type 'string'.
+hybrid_and_generic.ts(7,7): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+hybrid_and_generic.ts(8,5): error TS2339: Property 'foo' does not exist on type 'string'.
+hybrid_and_generic.ts(9,6): error TS2339: Property 'foo' does not exist on type 'string'.
+hybrid_and_generic.ts(10,1): error TS2542: Index signature in type 'F<string>' only permits reading.
+hybrid_and_generic.ts(11,1): error TS2722: Cannot invoke an object which is possibly 'undefined'.
+hybrid_and_generic.ts(12,10): error TS2339: Property 'foo' does not exist on type '[string, number]'.
+hybrid_and_generic.ts(13,15): error TS2345: Argument of type 'number' is not assignable to parameter of type 'boolean'.
+hybrid_and_generic.ts(16,5): error TS2339: Property 'foo' does not exist on type '"x"'.
+hybrid_and_generic.ts(17,20): error TS2344: Type 'number' does not satisfy the constraint 'string'.
+hybrid_and_generic.ts(19,11): error TS2430: Interface 'D' incorrectly extends interface 'A<"x">'.
+  Types of property 'a' are incompatible.
+    Type '"z"' is not assignable to type '"x"'.
+hybrid_and_generic.ts(22,5): error TS2339: Property 'foo' does not exist on type '1[]'.
+hybrid_and_generic.ts(23,8): error TS2339: Property 'foo' does not exist on type '1[]'.
+hybrid_and_generic.ts(24,3): error TS2345: Argument of type 'number' is not assignable to parameter of type '1[]'.
+hybrid_and_generic.ts(27,5): error TS2339: Property 'foo' does not exist on type 'string'.
+hybrid_and_generic.ts(32,7): error TS2339: Property 'foo' does not exist on type '0'.
+hybrid_and_generic.ts(33,16): error TS2300: Duplicate identifier 'T'.
+hybrid_and_generic.ts(34,25): error TS2706: Required type parameters may not follow optional type parameters.
+hybrid_and_generic.ts(35,17): error TS2744: Type parameter defaults can only reference previously declared type parameters.
+hybrid_and_generic.ts(36,23): error TS2313: Type parameter 'T' has a circular constraint.
+hybrid_and_generic.ts(37,13): error TS2315: Type 'T' is not generic.
+hybrid_and_generic.ts(38,11): error TS2427: Interface name cannot be 'string'.
+hybrid_and_generic.ts(39,11): error TS2427: Interface name cannot be 'any'.
+hybrid_and_generic.ts(40,10): error TS2314: Generic type 'F<T>' requires 1 type argument(s).
+hybrid_and_generic.ts(41,10): error TS2314: Generic type 'F<T>' requires 1 type argument(s).
+hybrid_and_generic.ts(42,10): error TS2315: Type 'G' is not generic.
+exit 2

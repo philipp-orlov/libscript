@@ -1,0 +1,14 @@
+basic.ts(3,25): error TS2322: Type 'boolean' is not assignable to type 'boolean[]'.
+basic.ts(8,1): error TS2322: Type 'undefined' is not assignable to type 'string'.
+basic.ts(10,23): error TS2353: Object literal may only specify known properties, and 'z' does not exist in type 'M3'.
+basic.ts(11,3): error TS2540: Cannot assign to 'x' because it is a read-only property.
+basic.ts(13,17): error TS2322: Type 'string' is not assignable to type 'number'.
+basic.ts(16,10): error TS2339: Property 'length' does not exist on type 'number'.
+basic.ts(17,1): error TS2722: Cannot invoke an object which is possibly 'undefined'.
+basic.ts(17,1): error TS2532: Object is possibly 'undefined'.
+basic.ts(18,3): error TS2339: Property 'a' does not exist on type 'M5'.
+basic.ts(20,23): error TS2353: Object literal may only specify known properties, and 'c' does not exist in type 'M6'.
+basic.ts(21,19): error TS2322: Type 'P' is not assignable to type 'string | number | symbol'.
+basic.ts(22,28): error TS7061: A mapped type may not declare properties or methods.
+basic.ts(23,22): error TS2322: Type 'T' is not assignable to type 'string | number | symbol'.
+exit 2

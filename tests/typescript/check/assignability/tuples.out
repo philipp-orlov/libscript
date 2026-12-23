@@ -1,0 +1,39 @@
+tuples.ts(7,1): error TS2322: Type '[number, string, (boolean | undefined)?]' is not assignable to type '[number, string]'.
+  Target allows only 2 element(s) but source may have more.
+tuples.ts(7,15): error TS2322: Type '[number, ...string[]]' is not assignable to type '[number, string]'.
+  Target requires 2 element(s) but source may have fewer.
+tuples.ts(7,43): error TS4104: The type 'readonly [number, string]' is 'readonly' and cannot be assigned to the mutable type '[number, string]'.
+tuples.ts(7,64): error TS2322: Type '(string | number)[]' is not assignable to type '[number, string]'.
+  Target requires 2 element(s) but source may have fewer.
+tuples.ts(7,71): error TS2322: Type '(string | number)[]' is not assignable to type '[number, ...string[]]'.
+  Source provides no match for required element at position 0 in target.
+tuples.ts(7,85): error TS2322: Type '[number, ...string[]]' is not assignable to type '[number, string, (boolean | undefined)?]'.
+  Target requires 2 element(s) but source may have fewer.
+tuples.ts(7,92): error TS2322: Type '[number, string, (boolean | undefined)?]' is not assignable to type '[number, ...string[]]'.
+  Type at positions 1 through 2 in source is not compatible with type at position 1 in target.
+    Type 'boolean | undefined' is not assignable to type 'string'.
+      Type 'undefined' is not assignable to type 'string'.
+tuples.ts(9,8): error TS2322: Type '{ 0: number; 1: string; length: 2; }' is not assignable to type '[number, string]'.
+tuples.ts(11,1): error TS2322: Type '[number, string]' is not assignable to type '[]'.
+  Source has 2 element(s) but target allows only 0.
+tuples.ts(11,8): error TS2322: Type '[]' is not assignable to type '[number, string]'.
+  Source has 0 element(s) but target requires 2.
+tuples.ts(13,29): error TS2322: Type '[number]' is not assignable to type '[...number[], string]'.
+  Type at position 0 in source is not compatible with type at position 1 in target.
+    Type 'number' is not assignable to type 'string'.
+tuples.ts(13,38): error TS2322: Type '[string, number]' is not assignable to type '[...number[], string]'.
+  Type at position 0 in source is not compatible with type at position 0 in target.
+    Type 'string' is not assignable to type 'number'.
+tuples.ts(15,1): error TS2322: Type '[number, string, number, true]' is not assignable to type '[number, ...string[], boolean]'.
+  Type at positions 1 through 2 in source is not compatible with type at position 1 in target.
+    Type 'number' is not assignable to type 'string'.
+tuples.ts(15,39): error TS2322: Type '[number, string]' is not assignable to type '[number, ...string[], boolean]'.
+  Type at position 1 in source is not compatible with type at position 2 in target.
+    Type 'string' is not assignable to type 'boolean'.
+tuples.ts(16,3): error TS2493: Tuple type '[number, string]' of length '2' has no element at index '2'.
+tuples.ts(16,7): error TS2322: Type '3' is not assignable to type '2'.
+tuples.ts(16,23): error TS2493: Tuple type '[number, string]' of length '2' has no element at index '2'.
+tuples.ts(16,29): error TS2532: Object is possibly 'undefined'.
+tuples.ts(16,34): error TS2339: Property 'x' does not exist on type 'boolean'.
+tuples.ts(17,14): error TS2493: Tuple type '[number, string]' of length '2' has no element at index '2'.
+exit 2

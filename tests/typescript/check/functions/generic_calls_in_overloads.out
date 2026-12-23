@@ -1,0 +1,14 @@
+generic_calls_in_overloads.ts(3,21): error TS2339: Property 'foo' does not exist on type 'number'.
+generic_calls_in_overloads.ts(4,37): error TS2339: Property 'foo' does not exist on type 'number'.
+generic_calls_in_overloads.ts(5,16): error TS2339: Property 'foo' does not exist on type 'number'.
+generic_calls_in_overloads.ts(6,33): error TS2339: Property 'bar' does not exist on type 'number'.
+generic_calls_in_overloads.ts(10,16): error TS2339: Property 'foo' does not exist on type '1'.
+generic_calls_in_overloads.ts(11,21): error TS2339: Property 'foo' does not exist on type '3'.
+generic_calls_in_overloads.ts(12,14): error TS18046: 'x' is of type 'unknown'.
+generic_calls_in_overloads.ts(13,10): error TS7006: Parameter 'x' implicitly has an 'any' type.
+generic_calls_in_overloads.ts(13,13): error TS7006: Parameter 'y' implicitly has an 'any' type.
+generic_calls_in_overloads.ts(14,4): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'number' is not assignable to parameter of type 'string'.
+generic_calls_in_overloads.ts(14,7): error TS7006: Parameter 'x' implicitly has an 'any' type.
+exit 2

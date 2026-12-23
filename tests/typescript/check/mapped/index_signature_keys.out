@@ -1,0 +1,12 @@
+index_signature_keys.ts(4,5): error TS2339: Property 'foo' does not exist on type '1'.
+index_signature_keys.ts(5,3): error TS2339: Property 'c' does not exist on type 'Known<M>'.
+index_signature_keys.ts(8,5): error TS2339: Property 'foo' does not exist on type '1'.
+index_signature_keys.ts(9,1): error TS18046: 'c.zz' is of type 'unknown'.
+index_signature_keys.ts(12,4): error TS2339: Property 'b' does not exist on type 'Pk'.
+index_signature_keys.ts(15,1): error TS18046: 'om.b' is of type 'unknown'.
+index_signature_keys.ts(16,1): error TS18046: 'om.a' is of type 'unknown'.
+index_signature_keys.ts(19,7): error TS2339: Property 'foo' does not exist on type '1'.
+index_signature_keys.ts(20,4): error TS2339: Property 'a' does not exist on type 'Rm'.
+index_signature_keys.ts(23,7): error TS2339: Property 'foo' does not exist on type 'number'.
+index_signature_keys.ts(24,4): error TS2339: Property 'a' does not exist on type 'Rn'.
+exit 2

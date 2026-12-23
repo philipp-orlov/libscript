@@ -1,0 +1,63 @@
+logical_assignment_and_nullish.ts(2,12): error TS2339: Property 'foo' does not exist on type 'number | "x"'.
+  Property 'foo' does not exist on type 'number'.
+logical_assignment_and_nullish.ts(3,10): error TS2339: Property 'foo' does not exist on type 'string | 1'.
+  Property 'foo' does not exist on type 'string'.
+logical_assignment_and_nullish.ts(4,1): error TS2532: Object is possibly 'undefined'.
+logical_assignment_and_nullish.ts(4,10): error TS2339: Property 'foo' does not exist on type '"" | 1'.
+  Property 'foo' does not exist on type '""'.
+logical_assignment_and_nullish.ts(5,10): error TS2339: Property 'foo' does not exist on type 'string'.
+logical_assignment_and_nullish.ts(6,1): error TS2531: Object is possibly 'null'.
+logical_assignment_and_nullish.ts(6,10): error TS2339: Property 'foo' does not exist on type 'number | ""'.
+  Property 'foo' does not exist on type 'number'.
+logical_assignment_and_nullish.ts(7,1): error TS2531: Object is possibly 'null'.
+logical_assignment_and_nullish.ts(7,13): error TS2339: Property 'foo' does not exist on type 'number'.
+logical_assignment_and_nullish.ts(8,1): error TS2533: Object is possibly 'null' or 'undefined'.
+logical_assignment_and_nullish.ts(8,10): error TS2339: Property 'foo' does not exist on type 'string | 0'.
+  Property 'foo' does not exist on type 'string'.
+logical_assignment_and_nullish.ts(9,12): error TS2339: Property 'foo' does not exist on type '"x" | true'.
+  Property 'foo' does not exist on type '"x"'.
+logical_assignment_and_nullish.ts(10,12): error TS2339: Property 'foo' does not exist on type '"x" | false'.
+  Property 'foo' does not exist on type '"x"'.
+logical_assignment_and_nullish.ts(11,12): error TS2339: Property 'foo' does not exist on type '"f" | 1'.
+  Property 'foo' does not exist on type '"f"'.
+logical_assignment_and_nullish.ts(12,12): error TS2339: Property 'foo' does not exist on type '"t" | 0'.
+  Property 'foo' does not exist on type '"t"'.
+logical_assignment_and_nullish.ts(13,10): error TS2339: Property 'foo' does not exist on type '"a" | 1'.
+  Property 'foo' does not exist on type '"a"'.
+logical_assignment_and_nullish.ts(14,10): error TS2339: Property 'foo' does not exist on type '"" | 1'.
+  Property 'foo' does not exist on type '""'.
+logical_assignment_and_nullish.ts(15,14): error TS2339: Property 'foo' does not exist on type 'number | "d"'.
+  Property 'foo' does not exist on type 'number'.
+logical_assignment_and_nullish.ts(16,2): error TS2872: This kind of expression is always truthy.
+logical_assignment_and_nullish.ts(16,11): error TS2339: Property 'foo' does not exist on type '1 | {}'.
+  Property 'foo' does not exist on type '1'.
+logical_assignment_and_nullish.ts(17,2): error TS2869: Right operand of ?? is unreachable because the left operand is never nullish.
+logical_assignment_and_nullish.ts(18,1): error TS2869: Right operand of ?? is unreachable because the left operand is never nullish.
+logical_assignment_and_nullish.ts(19,1): error TS2871: This expression is always nullish.
+logical_assignment_and_nullish.ts(20,1): error TS2871: This expression is always nullish.
+logical_assignment_and_nullish.ts(21,2): error TS2869: Right operand of ?? is unreachable because the left operand is never nullish.
+logical_assignment_and_nullish.ts(22,1): error TS2869: Right operand of ?? is unreachable because the left operand is never nullish.
+logical_assignment_and_nullish.ts(23,1): error TS2322: Type 'number | "a"' is not assignable to type 'string'.
+  Type 'number' is not assignable to type 'string'.
+logical_assignment_and_nullish.ts(24,1): error TS2322: Type 'string' is not assignable to type 'number'.
+logical_assignment_and_nullish.ts(26,3): error TS2339: Property 'foo' does not exist on type 'number'.
+logical_assignment_and_nullish.ts(27,1): error TS2322: Type 'number' is not assignable to type 'string'.
+logical_assignment_and_nullish.ts(29,3): error TS2339: Property 'foo' does not exist on type 'string'.
+logical_assignment_and_nullish.ts(30,1): error TS2322: Type 'number' is not assignable to type 'string'.
+logical_assignment_and_nullish.ts(31,1): error TS2322: Type 'string' is not assignable to type 'number'.
+logical_assignment_and_nullish.ts(33,5): error TS2339: Property 'foo' does not exist on type 'number'.
+logical_assignment_and_nullish.ts(34,3): error TS2540: Cannot assign to 'r' because it is a read-only property.
+logical_assignment_and_nullish.ts(35,1): error TS2322: Type 'number' is not assignable to type 'boolean'.
+logical_assignment_and_nullish.ts(39,1): error TS2588: Cannot assign to 'c' because it is a constant.
+logical_assignment_and_nullish.ts(42,16): error TS2339: Property 'foo' does not exist on type '"x" | 1'.
+  Property 'foo' does not exist on type '"x"'.
+logical_assignment_and_nullish.ts(45,7): error TS2322: Type 'string | number' is not assignable to type 'string'.
+  Type 'number' is not assignable to type 'string'.
+logical_assignment_and_nullish.ts(46,7): error TS2322: Type '{ k: 1; } | { k: 2; }' is not assignable to type '{ k: 1; }'.
+  Type '{ k: 2; }' is not assignable to type '{ k: 1; }'.
+    Types of property 'k' are incompatible.
+      Type '2' is not assignable to type '1'.
+logical_assignment_and_nullish.ts(47,44): error TS2339: Property 'foo' does not exist on type 'string'.
+logical_assignment_and_nullish.ts(48,7): error TS2322: Type '"a" | "c"' is not assignable to type '"a" | "b"'.
+  Type '"c"' is not assignable to type '"a" | "b"'.
+exit 2

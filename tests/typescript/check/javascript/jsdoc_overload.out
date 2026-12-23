@@ -1,0 +1,22 @@
+jsdoc_overload.js(6,6): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_overload.js(6,17): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_overload.js(6,23): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'boolean' is not assignable to parameter of type 'number'.
+jsdoc_overload.js(22,37): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_overload.js(22,43): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_overload.js(22,57): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+jsdoc_overload.js(26,19): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_overload.js(26,29): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'boolean' is not assignable to parameter of type 'number'.
+jsdoc_overload.js(26,47): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'boolean' is not assignable to parameter of type 'number'.
+jsdoc_overload.js(28,6): error TS7010: 'i', which lacks return-type annotation, implicitly has an 'any' return type.
+jsdoc_overload.js(28,47): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_overload.js(28,66): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_overload.js(29,6): error TS7010: 'j', which lacks return-type annotation, implicitly has an 'any' return type.
+jsdoc_overload.js(29,36): error TS2554: Expected 0 arguments, but got 1.
+jsdoc_overload.js(30,65): error TS7006: Parameter 'x' implicitly has an 'any' type.
+exit 2

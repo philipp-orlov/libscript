@@ -1,0 +1,24 @@
+type_aliases.ts(3,10): error TS2322: Type 'Fn<string, number>' is not assignable to type 'Fn<string | number, 1>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+type_aliases.ts(3,19): error TS2322: Type 'Fn<string, string>' is not assignable to type 'Fn<string, number>'.
+  Type 'string' is not assignable to type 'number'.
+type_aliases.ts(6,1): error TS2322: Type 'Pair<number>' is not assignable to type 'Pair<string>'.
+  Type 'number' is not assignable to type 'string'.
+type_aliases.ts(6,19): error TS2322: Type 'Pair<string | number>' is not assignable to type 'Pair<string>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+type_aliases.ts(9,1): error TS2322: Type 'Cond<number>' is not assignable to type 'Cond<string>'.
+  Type 'number' is not assignable to type 'string'.
+type_aliases.ts(12,10): error TS2322: Type 'Key<{ a: 1; b: 2; }>' is not assignable to type 'Key<{ a: 1; }>'.
+  Property 'b' is missing in type '{ a: 1; }' but required in type '{ a: 1; b: 2; }'.
+type_aliases.ts(15,1): error TS2322: Type 'Box<{ x: { y: number; }; }>' is not assignable to type 'Box<{ x: { y: string; }; }>'.
+  Type '{ x: { y: number; }; }' is not assignable to type '{ x: { y: string; }; }'.
+    The types of 'x.y' are incompatible between these types.
+      Type 'number' is not assignable to type 'string'.
+type_aliases.ts(17,47): error TS2322: Type 'Rec<number>' is not assignable to type 'Rec<string>'.
+  Type 'number' is not assignable to type 'string'.
+type_aliases.ts(18,66): error TS2322: Type 'Box<string>' is not assignable to type 'Box<T>'.
+  Type 'string' is not assignable to type 'T'.
+    'string' is assignable to the constraint of type 'T', but 'T' could be instantiated with a different subtype of constraint 'string'.
+exit 2

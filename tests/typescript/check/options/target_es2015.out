@@ -1,0 +1,14 @@
+error TS2318: Cannot find global type 'AsyncIterableIterator'.
+error TS2318: Cannot find global type 'Disposable'.
+target_es2015.ts(11,11): error TS2737: BigInt literals are not available when targeting lower than ES2020.
+target_es2015.ts(13,4): error TS1503: Named capturing groups are only available when targeting 'ES2018' or later.
+target_es2015.ts(14,4): error TS1501: This regular expression flag is only available when targeting 'es2018' or later.
+target_es2015.ts(15,4): error TS1501: This regular expression flag is only available when targeting 'es2022' or later.
+target_es2015.ts(16,4): error TS1501: This regular expression flag is only available when targeting 'es2024' or later.
+target_es2015.ts(19,1): error TS1323: Dynamic imports are only supported when the '--module' flag is set to 'es2020', 'es2022', 'esnext', 'commonjs', 'amd', 'system', 'umd', 'node16', 'node18', 'node20', or 'nodenext'.
+target_es2015.ts(19,8): error TS2307: Cannot find module 'x' or its corresponding type declarations.
+target_es2015.ts(20,1): error TS1378: Top-level 'await' expressions are only allowed when the 'module' option is set to 'es2022', 'esnext', 'system', 'node16', 'node18', 'node20', 'nodenext', or 'preserve', and the 'target' option is set to 'es2017' or higher.
+target_es2015.ts(21,5): error TS1432: Top-level 'for await' loops are only allowed when the 'module' option is set to 'es2022', 'esnext', 'system', 'node16', 'node18', 'node20', 'nodenext', or 'preserve', and the 'target' option is set to 'es2017' or higher.
+target_es2015.ts(21,35): error TS2550: Property 'includes' does not exist on type 'number[]'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2016' or later.
+target_es2015.ts(22,1): error TS1343: The 'import.meta' meta-property is only allowed when the '--module' option is 'es2020', 'es2022', 'esnext', 'system', 'node16', 'node18', 'node20', or 'nodenext'.
+exit 2

@@ -1,0 +1,18 @@
+accessors.ts(3,19): error TS2322: Type 'number' is not assignable to type 'string'.
+accessors.ts(5,12): error TS1243: 'accessor' modifier cannot be used with 'readonly' modifier.
+accessors.ts(6,12): error TS2564: Property 'o' has no initializer and is not definitely assigned in the constructor.
+accessors.ts(6,13): error TS1276: An 'accessor' property cannot be declared optional.
+accessors.ts(7,3): error TS1275: 'accessor' modifier can only appear on a property declaration.
+accessors.ts(8,20): error TS2564: Property 'q' has no initializer and is not definitely assigned in the constructor.
+accessors.ts(14,17): error TS2808: A get accessor must be at least as accessible as the setter
+accessors.ts(15,14): error TS2808: A get accessor must be at least as accessible as the setter
+accessors.ts(19,1): error TS2322: Type 'string' is not assignable to type 'number'.
+accessors.ts(19,21): error TS2322: Type 'boolean' is not assignable to type 'string | number'.
+accessors.ts(19,47): error TS2445: Property 'c' is protected and only accessible within class 'A' and its subclasses.
+accessors.ts(19,50): error TS2322: Type 'string' is not assignable to type 'number'.
+accessors.ts(19,65): error TS2339: Property 'foo' does not exist on type 'string'.
+accessors.ts(20,15): error TS1070: 'accessor' modifier cannot appear on a type member.
+accessors.ts(21,43): error TS2610: 'a' is defined as an accessor in class 'A', but is overridden here in 'B' as an instance property.
+accessors.ts(22,25): error TS2416: Property 'a' in type 'C' is not assignable to the same property in base type 'A'.
+  Type 'string' is not assignable to type 'number'.
+exit 2

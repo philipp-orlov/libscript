@@ -1,0 +1,3 @@
+unary_and_update.ts(28,4): error TS1005: ';' expected.
+unary_and_update.ts(28,6): error TS1109: Expression expected.
+exit 2

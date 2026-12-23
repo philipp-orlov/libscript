@@ -261,7 +261,7 @@ NATIVE(shadowRealmEvaluate)
         return typeError(vm, "ShadowRealm.prototype.evaluate: the source text is not a string");
     if (!vm.ctx.options.runtimeCode)
         return vm.throwError(ErrorCode::EvalError,
-                             "ShadowRealm.prototype.evaluate is disabled: the engine runs only the source its host gives it");
+                             "Code generation from strings disallowed for this context");
     const std::string text = toUtf8(asString(source)->text());
     bool compiled = false;
     Handle result;

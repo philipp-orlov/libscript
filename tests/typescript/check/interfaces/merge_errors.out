@@ -1,0 +1,26 @@
+merge_errors.ts(2,15): error TS2717: Subsequent property declarations must have the same type.  Property 'x' must be of type '1', but here has type '2'.
+merge_errors.ts(4,10): error TS2339: Property 'foo' does not exist on type '1'.
+merge_errors.ts(5,8): error TS2339: Property 'foo' does not exist on type '2'.
+merge_errors.ts(6,5): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'boolean' is not assignable to parameter of type 'string'.
+merge_errors.ts(7,11): error TS2428: All declarations of 'B' must have identical type parameters.
+merge_errors.ts(8,11): error TS2428: All declarations of 'B' must have identical type parameters.
+merge_errors.ts(11,11): error TS2428: All declarations of 'D' must have identical type parameters.
+merge_errors.ts(12,11): error TS2428: All declarations of 'D' must have identical type parameters.
+merge_errors.ts(14,15): error TS2411: Property 'a' of type '2' is not assignable to 'string' index type '1'.
+merge_errors.ts(15,11): error TS2300: Duplicate identifier 'F'.
+merge_errors.ts(16,6): error TS2300: Duplicate identifier 'F'.
+merge_errors.ts(18,21): error TS2717: Subsequent property declarations must have the same type.  Property 'a' must be of type 'number', but here has type 'string'.
+merge_errors.ts(19,11): error TS2339: Property 'foo' does not exist on type '2'.
+merge_errors.ts(20,15): error TS2687: All declarations of 'p' must have identical modifiers.
+merge_errors.ts(21,15): error TS2687: All declarations of 'p' must have identical modifiers.
+merge_errors.ts(21,15): error TS2717: Subsequent property declarations must have the same type.  Property 'p' must be of type '1 | undefined', but here has type '1'.
+merge_errors.ts(22,24): error TS2687: All declarations of 'p' must have identical modifiers.
+merge_errors.ts(23,15): error TS2687: All declarations of 'p' must have identical modifiers.
+merge_errors.ts(24,18): error TS2395: Individual declarations in merged declaration 'J' must be all exported or all local.
+merge_errors.ts(25,11): error TS2395: Individual declarations in merged declaration 'J' must be all exported or all local.
+merge_errors.ts(29,7): error TS2339: Property 'foo' does not exist on type '"second"'.
+merge_errors.ts(33,8): error TS2339: Property 'foo' does not exist on type '1'.
+merge_errors.ts(34,8): error TS2339: Property 'foo' does not exist on type '2'.
+exit 2

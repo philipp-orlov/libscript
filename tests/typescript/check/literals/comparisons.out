@@ -1,0 +1,14 @@
+comparisons.ts(2,5): error TS2367: This comparison appears to be unintentional because the types '1' and '2' have no overlap.
+comparisons.ts(4,5): error TS2367: This comparison appears to be unintentional because the types '"x"' and '"z"' have no overlap.
+comparisons.ts(6,5): error TS2367: This comparison appears to be unintentional because the types '"x" | "y"' and '"z"' have no overlap.
+comparisons.ts(7,33): error TS2339: Property 'length' does not exist on type 'never'.
+comparisons.ts(8,36): error TS2678: Type '"w"' is not comparable to type '"x" | "y"'.
+comparisons.ts(10,5): error TS2367: This comparison appears to be unintentional because the types '1' and '2' have no overlap.
+comparisons.ts(11,5): error TS2367: This comparison appears to be unintentional because the types 'number' and 'string' have no overlap.
+comparisons.ts(12,5): error TS2839: This condition will always return 'false' since JavaScript compares objects by reference, not value.
+comparisons.ts(13,5): error TS2839: This condition will always return 'false' since JavaScript compares objects by reference, not value.
+comparisons.ts(14,5): error TS2845: This condition will always return 'false'.
+comparisons.ts(15,5): error TS2845: This condition will always return 'true'.
+comparisons.ts(18,5): error TS2367: This comparison appears to be unintentional because the types 'string | undefined' and 'number' have no overlap.
+comparisons.ts(19,5): error TS2367: This comparison appears to be unintentional because the types '"bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"' and '"strnig"' have no overlap.
+exit 2

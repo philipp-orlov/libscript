@@ -1,0 +1,7 @@
+function_types.ts(1,18): error TS1385: Function type notation must be parenthesized when used in a union type.
+function_types.ts(3,17): error TS1110: Type expected.
+function_types.ts(3,19): error TS1005: ';' expected.
+function_types.ts(3,26): error TS1109: Expression expected.
+function_types.ts(6,18): error TS1386: Constructor type notation must be parenthesized when used in a union type.
+function_types.ts(7,18): error TS1388: Constructor type notation must be parenthesized when used in an intersection type.
+exit 2

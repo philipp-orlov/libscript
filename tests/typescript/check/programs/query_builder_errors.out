@@ -1,0 +1,9 @@
+query_builder_errors.ts(68,27): error TS2345: Argument of type '"users.mail"' is not assignable to parameter of type '"users.created" | "users.email" | "users.id" | "users.name"'.
+query_builder_errors.ts(69,29): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+query_builder_errors.ts(70,26): error TS2345: Argument of type '"<"' is not assignable to parameter of type '"=" | "like"'.
+query_builder_errors.ts(74,37): error TS18047: 'email' is possibly 'null'.
+query_builder_errors.ts(76,35): error TS2345: Argument of type '"post"' is not assignable to parameter of type 'keyof Tables'.
+query_builder_errors.ts(77,11): error TS2345: Argument of type '"users"' is not assignable to parameter of type 'never'.
+query_builder_errors.ts(82,31): error TS2339: Property 'draft' does not exist on type 'Row<keyof Tables, "posts.title" | "users.created">'.
+query_builder_errors.ts(83,9): error TS2322: Type 'Date' is not assignable to type 'number'.
+exit 2

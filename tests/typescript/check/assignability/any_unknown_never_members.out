@@ -1,0 +1,21 @@
+any_unknown_never_members.ts(2,15): error TS2322: Type '{ x: any; }' is not assignable to type '{ x: never; }'.
+  Types of property 'x' are incompatible.
+    Type 'any' is not assignable to type 'never'.
+any_unknown_never_members.ts(2,22): error TS2322: Type '{ x: unknown; }' is not assignable to type '{ x: never; }'.
+  Types of property 'x' are incompatible.
+    Type 'unknown' is not assignable to type 'never'.
+any_unknown_never_members.ts(2,29): error TS2322: Type '{ x: string; }' is not assignable to type '{ x: never; }'.
+  Types of property 'x' are incompatible.
+    Type 'string' is not assignable to type 'never'.
+any_unknown_never_members.ts(2,43): error TS2322: Type '{ x: unknown; }' is not assignable to type '{ x: string; }'.
+  Types of property 'x' are incompatible.
+    Type 'unknown' is not assignable to type 'string'.
+any_unknown_never_members.ts(3,70): error TS2322: Type 'any' is not assignable to type 'never'.
+any_unknown_never_members.ts(3,107): error TS2322: Type 'any' is not assignable to type 'never'.
+any_unknown_never_members.ts(9,1): error TS2322: Type '(x: never) => void' is not assignable to type '(x: string) => void'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Type 'string' is not assignable to type 'never'.
+any_unknown_never_members.ts(11,1): error TS2322: Type '(x: string) => void' is not assignable to type '(x: unknown) => void'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Type 'unknown' is not assignable to type 'string'.
+exit 2

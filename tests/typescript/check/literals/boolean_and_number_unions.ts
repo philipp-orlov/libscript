@@ -1,0 +1,33 @@
+let a: true | 1 = true;
+a = false;
+a = 1;
+a = 2;
+let b: 0 | false | "" | null = null;
+b = undefined;
+if (b) b.foo;
+else b.foo;
+let c: boolean = 1;
+c = "true";
+c = !!1;
+let d: 1 | 2 = 1;
+d++;
+d = d + 1;
+d = 3 - 1;
+d += 1;
+const e = [1, 2] as const;
+for (const x of e) { const y: 1 = x; }
+let f = 1 as 1 | 2;
+f = 3;
+let g: -1 | 1 = -1;
+g = -2;
+g = +1;
+g = -(-1);
+let h: 0.1 = .1;
+h = 0.2;
+h = 1e-1;
+const i: 255 = 0xff;
+const j: 256 = 0xff;
+enum E { a = 1 }
+let k: 1 = E.a;
+let l: E.a = 1;
+let m: E = 2;

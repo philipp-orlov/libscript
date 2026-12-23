@@ -1,0 +1,6 @@
+commonjs_assign.js(3,50): error TS2304: Cannot find name 'y'.
+commonjs_assign.js(3,61): error TS2339: Property 'y' does not exist on type '1'.
+commonjs_assign.js(3,153): error TS2339: Property 'zz' does not exist on type '1'.
+commonjs_assign.js(3,164): error TS2339: Property 'zz' does not exist on type '{ exports: 1; }'.
+commonjs_assign.js(3,183): error TS2339: Property 'zz' does not exist on type '1'.
+exit 2

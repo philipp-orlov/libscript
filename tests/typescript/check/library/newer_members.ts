@@ -1,0 +1,24 @@
+// @target: es2015
+declare const text: string;
+[1].at(0);
+[1].includes(1);
+[[1]].flat();
+[3, 1].toSorted();
+text.replaceAll("a", "b");
+text.padStart(3);
+Object.entries({});
+Object.fromEntries([]);
+Object.hasOwn({}, "a");
+Promise.allSettled([]);
+Promise.any([]);
+Promise.withResolvers();
+new Intl.ListFormat("en");
+new Intl.RelativeTimeFormat("en");
+new Intl.Segmenter("en");
+new Float16Array(1);
+new WeakRef({});
+new Map().getOrInsert(1, 2);
+Symbol.asyncIterator;
+const e = new Error("x", { cause: 1 });
+e.cause;
+const big = 1n;

@@ -1,0 +1,5 @@
+comments_and_shebang.ts(2,32): error TS1109: Expression expected.
+comments_and_shebang.ts(2,33): error TS1161: Unterminated regular expression literal.
+comments_and_shebang.ts(5,3): error TS1110: Type expected.
+comments_and_shebang.ts(7,1): error TS1010: '*/' expected.
+exit 2

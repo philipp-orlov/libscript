@@ -1,0 +1,29 @@
+iterator_helpers.ts(1,52): error TS2339: Property 'foo' does not exist on type '1 | 2'.
+  Property 'foo' does not exist on type '1'.
+iterator_helpers.ts(2,30): error TS2339: Property 'foo' does not exist on type 'string'.
+iterator_helpers.ts(3,37): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+iterator_helpers.ts(4,41): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+iterator_helpers.ts(5,22): error TS2322: Type 'number' is not assignable to type '1 | 2'.
+iterator_helpers.ts(5,29): error TS2339: Property 'foo' does not exist on type '1 | 2'.
+  Property 'foo' does not exist on type '1'.
+iterator_helpers.ts(6,33): error TS2339: Property 'foo' does not exist on type 'string'.
+iterator_helpers.ts(7,17): error TS2339: Property 'foo' does not exist on type '1 | 2'.
+  Property 'foo' does not exist on type '1'.
+iterator_helpers.ts(8,1): error TS2532: Object is possibly 'undefined'.
+iterator_helpers.ts(8,24): error TS2339: Property 'foo' does not exist on type '2'.
+iterator_helpers.ts(9,31): error TS2339: Property 'foo' does not exist on type 'number'.
+iterator_helpers.ts(10,15): error TS2345: Argument of type 'number' is not assignable to parameter of type 'Iterable<unknown, unknown, undefined> | Iterator<unknown, unknown, undefined>'.
+iterator_helpers.ts(11,37): error TS2416: Property 'next' in type 'It' is not assignable to the same property in base type 'Iterator<number, undefined, unknown>'.
+  Type '() => { done: boolean; value: string; }' is not assignable to type '(value?: unknown) => IteratorResult<number, undefined>'.
+    Type '{ done: boolean; value: string; }' is not assignable to type 'IteratorResult<number, undefined>'.
+      Type '{ done: boolean; value: string; }' is not assignable to type 'IteratorYieldResult<number>'.
+        Types of property 'done' are incompatible.
+          Type 'boolean' is not assignable to type 'false'.
+iterator_helpers.ts(11,110): error TS2339: Property 'foo' does not exist on type 'number'.
+iterator_helpers.ts(12,50): error TS2339: Property 'foo' does not exist on type '[string, number]'.
+iterator_helpers.ts(13,1): error TS2532: Object is possibly 'undefined'.
+iterator_helpers.ts(13,36): error TS2339: Property 'foo' does not exist on type 'number'.
+iterator_helpers.ts(14,1): error TS2532: Object is possibly 'undefined'.
+iterator_helpers.ts(14,31): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

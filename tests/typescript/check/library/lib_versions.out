@@ -1,0 +1,33 @@
+error TS2318: Cannot find global type 'AsyncIterableIterator'.
+lib_versions.ts(2,5): error TS2550: Property 'includes' does not exist on type 'number[]'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2016' or later.
+lib_versions.ts(3,5): error TS2550: Property 'flat' does not exist on type 'number[]'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2019' or later.
+lib_versions.ts(4,5): error TS2550: Property 'at' does not exist on type 'number[]'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2022' or later.
+lib_versions.ts(5,5): error TS2550: Property 'padStart' does not exist on type '"a"'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2017' or later.
+lib_versions.ts(6,5): error TS2550: Property 'replaceAll' does not exist on type '"a"'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2021' or later.
+lib_versions.ts(7,5): error TS2550: Property 'at' does not exist on type '"a"'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2022' or later.
+lib_versions.ts(8,8): error TS2550: Property 'entries' does not exist on type 'ObjectConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2017' or later.
+lib_versions.ts(9,8): error TS2550: Property 'values' does not exist on type 'ObjectConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2017' or later.
+lib_versions.ts(10,8): error TS2550: Property 'fromEntries' does not exist on type 'ObjectConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2019' or later.
+lib_versions.ts(11,8): error TS2550: Property 'hasOwn' does not exist on type 'ObjectConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2022' or later.
+lib_versions.ts(12,9): error TS2550: Property 'allSettled' does not exist on type 'PromiseConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2020' or later.
+lib_versions.ts(13,9): error TS2550: Property 'any' does not exist on type 'PromiseConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2021' or later.
+lib_versions.ts(14,19): error TS2550: Property 'finally' does not exist on type 'Promise<void>'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2018' or later.
+lib_versions.ts(15,5): error TS2304: Cannot find name 'WeakRef'.
+lib_versions.ts(16,1): error TS2583: Cannot find name 'BigInt'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2020' or later.
+lib_versions.ts(18,8): error TS2339: Property 'asyncIterator' does not exist on type 'SymbolConstructor'.
+lib_versions.ts(20,11): error TS2550: Property 'union' does not exist on type 'Set<unknown>'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2025' or later.
+lib_versions.ts(21,5): error TS2550: Property 'toSorted' does not exist on type 'number[]'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2023' or later.
+lib_versions.ts(22,1): error TS2304: Cannot find name 'structuredClone'.
+lib_versions.ts(23,1): error TS2584: Cannot find name 'console'. Do you need to change your target library? Try changing the 'lib' compiler option to include 'dom'.
+lib_versions.ts(24,1): error TS2584: Cannot find name 'document'. Do you need to change your target library? Try changing the 'lib' compiler option to include 'dom'.
+lib_versions.ts(25,16): error TS2554: Expected 0-1 arguments, but got 2.
+lib_versions.ts(26,7): error TS2550: Property 'fromAsync' does not exist on type 'ArrayConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2026' or later.
+lib_versions.ts(27,5): error TS2550: Property 'matchAll' does not exist on type '"a"'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2020' or later.
+lib_versions.ts(28,1): error TS2583: Cannot find name 'Atomics'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2017' or later.
+lib_versions.ts(29,1): error TS2583: Cannot find name 'SharedArrayBuffer'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2017' or later.
+lib_versions.ts(30,5): error TS2304: Cannot find name 'AggregateError'.
+lib_versions.ts(31,1): error TS2693: 'Iterator' only refers to a type, but is being used as a value here.
+lib_versions.ts(35,5): error TS2322: Type '2' is not assignable to type '1'.
+lib_versions.ts(36,8): error TS2307: Cannot find module 'x' or its corresponding type declarations.
+lib_versions.ts(37,5): error TS1431: 'for await' loops are only allowed at the top level of a file when that file is a module, but this file has no imports or exports. Consider adding an empty 'export {}' to make this file a module.
+exit 2

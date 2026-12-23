@@ -1,0 +1,12 @@
+destructured_discriminants.ts(3,29): error TS2339: Property 'foo' does not exist on type 'string'.
+destructured_discriminants.ts(4,33): error TS2339: Property 'foo' does not exist on type 'number'.
+destructured_discriminants.ts(5,8): error TS18048: 'body' is possibly 'undefined'.
+destructured_discriminants.ts(11,22): error TS2339: Property 'length' does not exist on type 'number'.
+destructured_discriminants.ts(14,22): error TS18048: 'b2' is possibly 'undefined'.
+destructured_discriminants.ts(14,25): error TS2339: Property 'length' does not exist on type 'string | number'.
+  Property 'length' does not exist on type 'number'.
+destructured_discriminants.ts(17,60): error TS2339: Property 'foo' does not exist on type 'number'.
+destructured_discriminants.ts(17,72): error TS2339: Property 'foo' does not exist on type 'Error'.
+destructured_discriminants.ts(18,56): error TS2339: Property 'toFixed' does not exist on type 'Error'.
+destructured_discriminants.ts(21,33): error TS2339: Property 'toFixed' does not exist on type 'Error'.
+exit 2

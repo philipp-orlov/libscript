@@ -1,0 +1,35 @@
+param_forms.js(9,36): error TS2339: Property 'foo' does not exist on type 'string'.
+param_forms.js(9,41): error TS18048: 'opts.age' is possibly 'undefined'.
+param_forms.js(9,50): error TS2339: Property 'foo' does not exist on type 'number'.
+param_forms.js(9,55): error TS18048: 'opts.size' is possibly 'undefined'.
+param_forms.js(9,65): error TS2339: Property 'foo' does not exist on type 'number'.
+param_forms.js(9,70): error TS18048: 'list' is possibly 'undefined'.
+param_forms.js(9,75): error TS2339: Property 'foo' does not exist on type 'string[]'.
+param_forms.js(9,85): error TS2339: Property 'zip' does not exist on type '{ name: string; age?: number | undefined; size?: number | undefined; }'.
+param_forms.js(10,5): error TS2322: Type 'number' is not assignable to type 'string'.
+param_forms.js(10,19): error TS2741: Property 'name' is missing in type '{}' but required in type '{ name: string; age?: number | undefined; size?: number | undefined; }'.
+param_forms.js(10,39): error TS2322: Type 'string' is not assignable to type 'number'.
+param_forms.js(10,57): error TS2554: Expected 1-2 arguments, but got 0.
+param_forms.js(12,82): error TS1110: Type expected.
+param_forms.js(12,103): error TS1016: A required parameter cannot follow an optional parameter.
+param_forms.js(12,117): error TS18048: 'a' is possibly 'undefined'.
+param_forms.js(12,119): error TS2339: Property 'foo' does not exist on type 'number'.
+param_forms.js(12,124): error TS18047: 'b' is possibly 'null'.
+param_forms.js(12,126): error TS2339: Property 'foo' does not exist on type 'string'.
+param_forms.js(12,133): error TS2339: Property 'foo' does not exist on type 'Date'.
+param_forms.js(13,78): error TS2339: Property 'foo' does not exist on type 'string'.
+param_forms.js(13,90): error TS2339: Property 'foo' does not exist on type 'number'.
+param_forms.js(18,12): error TS2314: Generic type 'Promise<T>' requires 1 type argument(s).
+param_forms.js(20,12): error TS2314: Generic type 'Array<T>' requires 1 type argument(s).
+param_forms.js(21,42): error TS2339: Property 'foo' does not exist on type 'string'.
+param_forms.js(21,52): error TS2339: Property 'foo' does not exist on type 'number'.
+param_forms.js(21,61): error TS2339: Property 'foo' does not exist on type 'number'.
+param_forms.js(21,70): error TS2339: Property 'foo' does not exist on type 'boolean'.
+param_forms.js(22,21): error TS8024: JSDoc '@param' tag has name 'wrong', but there is no parameter with that name.
+param_forms.js(22,41): error TS7006: Parameter 'right' implicitly has an 'any' type.
+param_forms.js(24,20): error TS8024: JSDoc '@param' tag has name 'a2', but there is no parameter with that name.
+param_forms.js(24,40): error TS7006: Parameter 'b' implicitly has an 'any' type.
+param_forms.js(24,50): error TS2339: Property 'foo' does not exist on type 'string'.
+param_forms.js(25,52): error TS2339: Property 'foo' does not exist on type 'number'.
+param_forms.js(25,59): error TS2684: The 'this' context of type 'void' is not assignable to method's 'this' of type '{ q: number; }'.
+exit 2

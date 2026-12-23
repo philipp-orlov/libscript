@@ -1,0 +1,47 @@
+collections_more.ts(2,1): error TS2532: Object is possibly 'undefined'.
+collections_more.ts(3,13): error TS2322: Type 'string' is not assignable to type 'number'.
+collections_more.ts(4,7): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+collections_more.ts(5,25): error TS2345: Argument of type 'number' is not assignable to parameter of type 'number[]'.
+collections_more.ts(6,28): error TS2339: Property 'foo' does not exist on type 'number'.
+collections_more.ts(6,35): error TS2339: Property 'foo' does not exist on type 'string'.
+collections_more.ts(7,17): error TS2339: Property 'foo' does not exist on type 'number'.
+collections_more.ts(8,3): error TS2540: Cannot assign to 'size' because it is a read-only property.
+collections_more.ts(9,10): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+collections_more.ts(10,1): error TS2532: Object is possibly 'undefined'.
+collections_more.ts(10,38): error TS2339: Property 'foo' does not exist on type 'string'.
+collections_more.ts(11,11): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'string'.
+collections_more.ts(11,14): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'string' is not assignable to type 'number'.
+collections_more.ts(12,11): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Object literal may only specify known properties, and 'a' does not exist in type 'readonly (readonly [unknown, unknown])[]'.
+collections_more.ts(14,9): error TS2743: No overload expects 1 type arguments, but overloads do exist that expect either 0 or 2 type arguments.
+collections_more.ts(15,10): error TS2339: Property 'foo' does not exist on type 'MapIterator<string>'.
+collections_more.ts(16,1): error TS7052: Element implicitly has an 'any' type because type 'Map<string, number[]>' has no index signature. Did you mean to call 'm.get'?
+collections_more.ts(17,3): error TS2554: Expected 1 arguments, but got 0.
+collections_more.ts(19,7): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+collections_more.ts(20,7): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+collections_more.ts(21,25): error TS2339: Property 'foo' does not exist on type 'Set<string | number>'.
+collections_more.ts(22,16): error TS2739: Type 'number[]' is missing the following properties from type 'ReadonlySetLike<unknown>': has, size
+collections_more.ts(23,28): error TS2339: Property 'foo' does not exist on type 'boolean'.
+collections_more.ts(24,22): error TS2339: Property 'foo' does not exist on type 'number'.
+collections_more.ts(25,1): error TS7053: Element implicitly has an 'any' type because expression of type '0' can't be used to index type 'Set<number>'.
+  Property '0' does not exist on type 'Set<number>'.
+collections_more.ts(26,18): error TS2339: Property 'foo' does not exist on type 'number'.
+collections_more.ts(27,20): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+collections_more.ts(30,7): error TS2322: Type 'Set<number>' is not assignable to type 'Set<string>'.
+  Type 'number' is not assignable to type 'string'.
+collections_more.ts(33,7): error TS2345: Argument of type 'number' is not assignable to parameter of type 'WeakKey'.
+collections_more.ts(35,14): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'WeakKey'.
+collections_more.ts(36,27): error TS2345: Argument of type 'string' is not assignable to parameter of type 'object'.
+collections_more.ts(37,1): error TS2532: Object is possibly 'undefined'.
+collections_more.ts(38,39): error TS2322: Type '2' is not assignable to type '1'.
+collections_more.ts(39,43): error TS2339: Property 'foo' does not exist on type 'number'.
+collections_more.ts(39,61): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+collections_more.ts(40,20): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number[]'.
+exit 2

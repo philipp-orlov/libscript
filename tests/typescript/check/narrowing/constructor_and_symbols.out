@@ -1,0 +1,18 @@
+constructor_and_symbols.ts(2,33): error TS2339: Property 'foo' does not exist on type 'Date'.
+constructor_and_symbols.ts(3,34): error TS2339: Property 'foo' does not exist on type 'number[]'.
+constructor_and_symbols.ts(6,48): error TS2339: Property 'foo' does not exist on type 'string'.
+constructor_and_symbols.ts(8,46): error TS2339: Property 'foo' does not exist on type 'A'.
+constructor_and_symbols.ts(8,58): error TS2339: Property 'foo' does not exist on type 'B'.
+constructor_and_symbols.ts(8,85): error TS2339: Property 'foo' does not exist on type 'C'.
+constructor_and_symbols.ts(8,97): error TS2339: Property 'foo' does not exist on type 'A | B'.
+  Property 'foo' does not exist on type 'A'.
+constructor_and_symbols.ts(9,54): error TS2339: Property 'foo' does not exist on type 'A & B'.
+constructor_and_symbols.ts(9,83): error TS2339: Property 'foo' does not exist on type 'C'.
+constructor_and_symbols.ts(9,95): error TS2339: Property 'foo' does not exist on type 'A'.
+constructor_and_symbols.ts(10,108): error TS2339: Property 'foo' does not exist on type 'A'.
+constructor_and_symbols.ts(10,135): error TS2339: Property 'foo' does not exist on type 'B'.
+constructor_and_symbols.ts(10,162): error TS2339: Property 'foo' does not exist on type 'object'.
+constructor_and_symbols.ts(10,180): error TS2359: The right-hand side of an 'instanceof' expression must be either of type 'any', a class, function, or other type assignable to the 'Function' interface type, or an object type with a 'Symbol.hasInstance' method.
+constructor_and_symbols.ts(10,196): error TS2359: The right-hand side of an 'instanceof' expression must be either of type 'any', a class, function, or other type assignable to the 'Function' interface type, or an object type with a 'Symbol.hasInstance' method.
+constructor_and_symbols.ts(10,199): error TS2358: The left-hand side of an 'instanceof' expression must be of type 'any', an object type or a type parameter.
+exit 2

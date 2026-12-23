@@ -1,0 +1,14 @@
+class_interface_generic.ts(1,7): error TS2428: All declarations of 'Box' must have identical type parameters.
+class_interface_generic.ts(2,11): error TS2428: All declarations of 'Box' must have identical type parameters.
+class_interface_generic.ts(2,44): error TS2314: Generic type 'Box<T, U>' requires 2 type argument(s).
+class_interface_generic.ts(3,23): error TS2339: Property 'foo' does not exist on type 'number'.
+class_interface_generic.ts(5,11): error TS2428: All declarations of 'Box' must have identical type parameters.
+class_interface_generic.ts(6,14): error TS2339: Property 'foo' does not exist on type 'string'.
+class_interface_generic.ts(7,11): error TS2428: All declarations of 'Box' must have identical type parameters.
+class_interface_generic.ts(10,19): error TS2339: Property 'foo' does not exist on type 'number'.
+class_interface_generic.ts(11,21): error TS2416: Property 'getTime' in type 'Q' is not assignable to the same property in base type 'P'.
+  Type '() => string' is not assignable to type '() => number'.
+    Type 'string' is not assignable to type 'number'.
+class_interface_generic.ts(14,7): error TS2741: Property 'a' is missing in type '{ b: number; }' but required in type 'R'.
+class_interface_generic.ts(18,11): error TS2339: Property 'foo' does not exist on type '1'.
+exit 2

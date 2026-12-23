@@ -1,0 +1,18 @@
+type_predicates.ts(2,69): error TS2339: Property 'length' does not exist on type 'number'.
+type_predicates.ts(5,92): error TS2339: Property 'foo' does not exist on type 'number'.
+type_predicates.ts(7,26): error TS2775: Assertions require every name in the call target to be declared with an explicit type annotation.
+type_predicates.ts(7,38): error TS18046: 'x' is of type 'unknown'.
+type_predicates.ts(8,110): error TS2339: Property 'foo' does not exist on type 'number'.
+type_predicates.ts(11,37): error TS2339: Property 'foo' does not exist on type 'number'.
+type_predicates.ts(11,44): error TS2339: Property 'b' does not exist on type 'K'.
+type_predicates.ts(13,33): error TS2339: Property 'length' does not exist on type 'number'.
+type_predicates.ts(14,46): error TS2339: Property 'foo' does not exist on type 'number'.
+type_predicates.ts(15,36): error TS18047: 'x' is possibly 'null'.
+type_predicates.ts(16,31): error TS2677: A type predicate's type must be assignable to its parameter's type.
+  Type 'number' is not assignable to type 'string'.
+type_predicates.ts(16,94): error TS2677: A type predicate's type must be assignable to its parameter's type.
+  Type 'number' is not assignable to type 'string'.
+type_predicates.ts(17,7): error TS2322: Type '(x: any) => x is number' is not assignable to type '(x: any) => x is string'.
+  Type predicate 'x is number' is not assignable to 'x is string'.
+    Type 'number' is not assignable to type 'string'.
+exit 2

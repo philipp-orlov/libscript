@@ -1,0 +1,38 @@
+value_and_type_spaces.ts(3,7): error TS2322: Type '2' is not assignable to type '1'.
+value_and_type_spaces.ts(4,3): error TS2339: Property 'foo' does not exist on type '"x"'.
+value_and_type_spaces.ts(7,5): error TS2322: Type '{ b: number; }' is not assignable to type 'B'.
+  Types of property 'b' are incompatible.
+    Type 'number' is not assignable to type '1'.
+value_and_type_spaces.ts(8,7): error TS2300: Duplicate identifier 'C'.
+value_and_type_spaces.ts(9,6): error TS2300: Duplicate identifier 'C'.
+value_and_type_spaces.ts(10,6): error TS2300: Duplicate identifier 'D'.
+value_and_type_spaces.ts(11,6): error TS2300: Duplicate identifier 'D'.
+value_and_type_spaces.ts(12,5): error TS2451: Cannot redeclare block-scoped variable 'E'.
+value_and_type_spaces.ts(13,5): error TS2451: Cannot redeclare block-scoped variable 'E'.
+value_and_type_spaces.ts(14,7): error TS2300: Duplicate identifier 'F'.
+value_and_type_spaces.ts(15,10): error TS2300: Duplicate identifier 'F'.
+value_and_type_spaces.ts(16,7): error TS2300: Duplicate identifier 'G'.
+value_and_type_spaces.ts(17,7): error TS2300: Duplicate identifier 'G'.
+value_and_type_spaces.ts(18,10): error TS2814: Function with bodies can only merge with classes that are ambient.
+value_and_type_spaces.ts(19,7): error TS2813: Class declaration cannot implement overload list for 'H'.
+value_and_type_spaces.ts(21,5): error TS2403: Subsequent variable declarations must have the same type.  Variable 'I' must be of type 'number', but here has type 'string'.
+value_and_type_spaces.ts(23,5): error TS2403: Subsequent variable declarations must have the same type.  Variable 'J' must be of type 'string', but here has type 'number'.
+value_and_type_spaces.ts(24,10): error TS2394: This overload signature is not compatible with its implementation signature.
+value_and_type_spaces.ts(26,6): error TS2567: Enum declarations can only merge with namespace or other enum declarations.
+value_and_type_spaces.ts(27,11): error TS2567: Enum declarations can only merge with namespace or other enum declarations.
+value_and_type_spaces.ts(28,7): error TS2567: Enum declarations can only merge with namespace or other enum declarations.
+value_and_type_spaces.ts(29,6): error TS2567: Enum declarations can only merge with namespace or other enum declarations.
+value_and_type_spaces.ts(32,8): error TS2749: 'O' refers to a value, but is being used as a type here. Did you mean 'typeof O'?
+value_and_type_spaces.ts(33,5): error TS2502: 'P' is referenced directly or indirectly in its own type annotation.
+value_and_type_spaces.ts(34,8): error TS2749: 'a' refers to a value, but is being used as a type here. Did you mean 'typeof a'?
+value_and_type_spaces.ts(35,9): error TS2693: 'A2' only refers to a type, but is being used as a value here.
+value_and_type_spaces.ts(37,5): error TS2351: This expression is not constructable.
+  Type '{ b: number; }' has no construct signatures.
+value_and_type_spaces.ts(38,8): error TS2749: 'F' refers to a value, but is being used as a type here. Did you mean 'typeof F'?
+value_and_type_spaces.ts(39,12): error TS2702: 'A' only refers to a type, but is being used as a namespace here.
+value_and_type_spaces.ts(40,15): error TS2693: 'A2' only refers to a type, but is being used as a value here.
+value_and_type_spaces.ts(41,20): error TS2300: Duplicate identifier 'x'.
+value_and_type_spaces.ts(41,31): error TS2300: Duplicate identifier 'x'.
+value_and_type_spaces.ts(42,5): error TS2451: Cannot redeclare block-scoped variable 'W'.
+value_and_type_spaces.ts(43,7): error TS2451: Cannot redeclare block-scoped variable 'W'.
+exit 2

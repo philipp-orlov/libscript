@@ -1,0 +1,7 @@
+enum_errors.ts(1,15): error TS1357: An enum member name must be followed by a ',', '=', or '}'.
+enum_errors.ts(3,6): error TS1003: Identifier expected.
+enum_errors.ts(4,14): error TS1109: Expression expected.
+enum_errors.ts(5,11): error TS1357: An enum member name must be followed by a ',', '=', or '}'.
+enum_errors.ts(5,14): error TS1357: An enum member name must be followed by a ',', '=', or '}'.
+enum_errors.ts(6,11): error TS1003: Identifier expected.
+exit 2

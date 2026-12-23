@@ -1,0 +1,14 @@
+conditional_and_lists.tsx(14,30): error TS2741: Property 'title' is missing in type '{ children: any; }' but required in type '{ title: string; children?: string | undefined; }'.
+conditional_and_lists.tsx(14,38): error TS2339: Property 'foo' does not exist on type 'string'.
+conditional_and_lists.tsx(15,16): error TS2322: Type 'number' is not assignable to type 'false | Element[] | Element | null'.
+conditional_and_lists.tsx(16,16): error TS2322: Type 'string[]' is not assignable to type 'false | Element[] | Element | null'.
+  Type 'string[]' is not assignable to type 'Element[]'.
+    Type 'string' is not assignable to type 'Element'.
+conditional_and_lists.tsx(17,16): error TS2322: Type 'undefined' is not assignable to type 'false | Element[] | Element | null'.
+conditional_and_lists.tsx(18,7): error TS2322: Type 'Element' is not assignable to type 'string'.
+conditional_and_lists.tsx(19,36): error TS2322: Type 'number' is not assignable to type 'Element'.
+conditional_and_lists.tsx(20,33): error TS2339: Property 'foo' does not exist on type '"x" | Element'.
+  Property 'foo' does not exist on type '"x"'.
+conditional_and_lists.tsx(21,46): error TS2322: Type 'false | Element' is not assignable to type 'Element'.
+  Type 'boolean' is not assignable to type 'Element'.
+exit 2

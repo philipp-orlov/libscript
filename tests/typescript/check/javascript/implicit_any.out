@@ -1,0 +1,11 @@
+implicit_any.js(2,12): error TS7006: Parameter 'a' implicitly has an 'any' type.
+implicit_any.js(2,15): error TS7006: Parameter 'b' implicitly has an 'any' type.
+implicit_any.js(3,11): error TS7006: Parameter 'x' implicitly has an 'any' type.
+implicit_any.js(8,8): error TS2339: Property 'foo' does not exist on type 'number'.
+implicit_any.js(9,13): error TS7006: Parameter 'p' implicitly has an 'any' type.
+implicit_any.js(10,15): error TS7006: Parameter 'z' implicitly has an 'any' type.
+implicit_any.js(11,10): error TS2345: Argument of type '1' is not assignable to parameter of type 'never'.
+implicit_any.js(12,1): error TS2322: Type '1' is not assignable to type 'null'.
+implicit_any.js(14,1): error TS2304: Cannot find name 'arguments'.
+implicit_any.js(15,45): error TS2554: Expected 0 arguments, but got 2.
+exit 2

@@ -1,0 +1,9 @@
+a.tsx(1,7): error TS2322: Type 'string' is not assignable to type 'number'.
+a.tsx(1,39): error TS2322: Type '2' is not assignable to type '1'.
+a.tsx(1,69): error TS2322: Type '3' is not assignable to type '2'.
+a.tsx(1,99): error TS2786: 'C' cannot be used as a JSX component.
+  Its return type 'number' is not a valid JSX element.
+b.tsx(2,1): error TS2875: This JSX tag requires the module path 'other/jsx-runtime' to exist, but none could be found. Make sure you have types for the appropriate package installed.
+b.tsx(2,1): error TS7026: JSX element implicitly has type 'any' because no interface 'JSX.IntrinsicElements' exists.
+node_modules/my-jsx/jsx-runtime.d.ts(1,77): error TS2411: Property 'foo' of type '{ a: 1; }' is not assignable to 'string' index type '{ b?: 2 | undefined; }'.
+exit 2

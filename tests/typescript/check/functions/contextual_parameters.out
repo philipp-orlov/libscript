@@ -1,0 +1,28 @@
+contextual_parameters.ts(2,32): error TS2339: Property 'foo' does not exist on type 'string'.
+contextual_parameters.ts(2,37): error TS18048: 'b' is possibly 'undefined'.
+contextual_parameters.ts(2,39): error TS2339: Property 'foo' does not exist on type 'number'.
+contextual_parameters.ts(2,46): error TS2339: Property 'foo' does not exist on type 'boolean'.
+contextual_parameters.ts(3,38): error TS2339: Property 'foo' does not exist on type 'boolean[]'.
+contextual_parameters.ts(4,7): error TS2322: Type '(a: number) => void' is not assignable to type 'F'.
+  Types of parameters 'a' and 'a' are incompatible.
+    Type 'string' is not assignable to type 'number'.
+contextual_parameters.ts(5,7): error TS2322: Type '(a: string, b: number | undefined, c: boolean, d: string) => void' is not assignable to type 'F'.
+  Types of parameters 'd' and 'c' are incompatible.
+    Type 'boolean' is not assignable to type 'string'.
+contextual_parameters.ts(6,40): error TS2339: Property 'foo' does not exist on type 'IArguments'.
+contextual_parameters.ts(7,61): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+contextual_parameters.ts(8,59): error TS7006: Parameter 'x' implicitly has an 'any' type.
+contextual_parameters.ts(9,51): error TS2339: Property 'foo' does not exist on type 'string'.
+contextual_parameters.ts(10,7): error TS2322: Type '(x: any, y: any) => void' is not assignable to type '(x: string) => void'.
+  Target signature provides too few arguments. Expected 2 or more, but got 1.
+contextual_parameters.ts(10,34): error TS7006: Parameter 'x' implicitly has an 'any' type.
+contextual_parameters.ts(10,37): error TS7006: Parameter 'y' implicitly has an 'any' type.
+contextual_parameters.ts(11,23): error TS7006: Parameter 'x' implicitly has an 'any' type.
+contextual_parameters.ts(12,47): error TS2339: Property 'foo' does not exist on type '1'.
+contextual_parameters.ts(13,41): error TS2339: Property 'foo' does not exist on type '1'.
+contextual_parameters.ts(13,53): error TS2339: Property 'foo' does not exist on type '1'.
+contextual_parameters.ts(14,61): error TS2339: Property 'foo' does not exist on type 'Date'.
+contextual_parameters.ts(15,13): error TS2352: Conversion of type '(x: string) => string' to type '(x: string) => number' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Type 'string' is not comparable to type 'number'.
+exit 2

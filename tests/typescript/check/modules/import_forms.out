@@ -1,0 +1,38 @@
+b.ts(1,8): error TS2440: Import declaration conflicts with local declaration of 'def'.
+b.ts(1,15): error TS2300: Duplicate identifier 'x'.
+b.ts(5,10): error TS2614: Module '"./a"' has no exported member 'priv'. Did you mean to use 'import priv from "./a"' instead?
+b.ts(5,16): error TS2614: Module '"./a"' has no exported member 'missing'. Did you mean to use 'import missing from "./a"' instead?
+b.ts(5,25): error TS2724: '"./a"' has no exported member named 'X'. Did you mean 'x'?
+b.ts(8,8): error TS2882: Cannot find module or type declarations for side-effect import of './none'.
+b.ts(9,18): error TS2307: Cannot find module './none2' or its corresponding type declarations.
+b.ts(10,3): error TS2339: Property 'foo' does not exist on type '1'.
+b.ts(11,3): error TS2339: Property 'foo' does not exist on type '1'.
+b.ts(12,1): error TS2349: This expression is not callable.
+  Type 'Number' has no call signatures.
+b.ts(12,1): error TS2448: Block-scoped variable 'def' used before its declaration.
+b.ts(13,6): error TS2339: Property 'foo' does not exist on type '1'.
+b.ts(14,15): error TS2339: Property 'foo' does not exist on type 'number'.
+b.ts(15,4): error TS2339: Property 'priv' does not exist on type 'typeof import("/test/a")'.
+b.ts(16,14): error TS2339: Property 'foo' does not exist on type 'number'.
+b.ts(17,16): error TS2322: Type '2' is not assignable to type '1'.
+b.ts(18,16): error TS2322: Type '2' is not assignable to type '1'.
+b.ts(19,5): error TS1361: 'CT' cannot be used as a value because it was imported using 'import type'.
+b.ts(21,1): error TS1361: 'D' cannot be used as a value because it was imported using 'import type'.
+b.ts(22,1): error TS2632: Cannot assign to 'x' because it is an import.
+b.ts(23,4): error TS2540: Cannot assign to 'x' because it is a read-only property.
+b.ts(24,1): error TS2632: Cannot assign to 'ns' because it is an import.
+b.ts(25,8): error TS2704: The operand of a 'delete' operator cannot be a read-only property.
+b.ts(26,1): error TS2693: 'T' only refers to a type, but is being used as a value here.
+b.ts(27,5): error TS2693: 'I' only refers to a type, but is being used as a value here.
+b.ts(28,4): error TS2339: Property 'T' does not exist on type 'typeof import("/test/a")'.
+b.ts(30,11): error TS2694: Namespace '"/test/a"' has no exported member 'Z'.
+b.ts(31,4): error TS2554: Expected 0 arguments, but got 1.
+b.ts(32,16): error TS2339: Property 'foo' does not exist on type '1'.
+b.ts(33,10): error TS2300: Duplicate identifier 'x'.
+c.ts(3,3): error TS2345: Argument of type 'boolean' is not assignable to parameter of type 'number'.
+c.ts(4,4): error TS2345: Argument of type 'boolean' is not assignable to parameter of type 'number'.
+c.ts(5,9): error TS2339: Property 'foo' does not exist on type 'E.A'.
+c.ts(8,7): error TS2322: Type '1' is not assignable to type 'E'.
+c.ts(9,8): error TS1192: Module '"/test/b"' has no default export.
+c.ts(9,13): error TS2305: Module '"./b"' has no exported member 'b'.
+exit 2

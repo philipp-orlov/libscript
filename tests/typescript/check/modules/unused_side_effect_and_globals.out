@@ -1,0 +1,18 @@
+globals.d.ts(1,15): error TS2451: Cannot redeclare block-scoped variable 'VERSION'.
+mod.ts(3,8): error TS2339: Property 'foo' does not exist on type '"x"'.
+mod.ts(4,9): error TS2339: Property 'foo' does not exist on type 'string'.
+mod.ts(5,10): error TS2339: Property 'foo' does not exist on type 'void'.
+mod.ts(6,6): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+mod.ts(7,23): error TS2322: Type 'string' is not assignable to type 'number'.
+mod.ts(8,7): error TS2322: Type '"b"' is not assignable to type '"a"'.
+mod.ts(9,12): error TS2339: Property 'VERSION' does not exist on type 'typeof globalThis'.
+mod.ts(10,12): error TS2339: Property 'shared' does not exist on type 'typeof globalThis'.
+mod.ts(13,12): error TS7017: Element implicitly has an 'any' type because type 'typeof globalThis' has no index signature.
+mod.ts(15,6): error TS2339: Property 'nope' does not exist on type 'Window & typeof globalThis'.
+script.ts(1,7): error TS2451: Cannot redeclare block-scoped variable 'shared'.
+script.ts(1,28): error TS2393: Duplicate function implementation.
+script2.ts(1,7): error TS2451: Cannot redeclare block-scoped variable 'shared'.
+script2.ts(1,28): error TS2393: Duplicate function implementation.
+script2.ts(1,45): error TS2451: Cannot redeclare block-scoped variable 'VERSION'.
+script2.ts(1,58): error TS2304: Cannot find name 'inMod'.
+exit 2

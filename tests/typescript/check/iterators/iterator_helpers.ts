@@ -1,0 +1,14 @@
+function* n() { yield 1; yield 2; } n().map(x => x.foo).toArray();
+n().map(String).toArray()[0].foo;
+n().filter(x => x > 1).take(1).drop("a");
+n().flatMap(x => [x, "a"]).toArray()[0].foo;
+n().reduce((a, b) => a + b).foo;
+n().reduce((a, b) => a + b, "").foo;
+n().some(x => x.foo);
+n().find(x => x === 2).foo;
+Iterator.from([1]).map(x => x.foo);
+Iterator.from(1);
+class It extends Iterator<number> { next() { return { done: false, value: "x" }; } } [1].values().map(x => x.foo);
+new Map<string, number>().entries().toArray()[0].foo;
+new Set([1]).values().next().value.foo;
+[1].entries().next().value[1].foo;

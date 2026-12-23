@@ -1,0 +1,20 @@
+new_and_instances.ts(2,1): error TS2554: Expected 1-2 arguments, but got 0.
+new_and_instances.ts(3,10): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+new_and_instances.ts(4,7): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+new_and_instances.ts(5,12): error TS2339: Property 'foo' does not exist on type 'number'.
+new_and_instances.ts(6,10): error TS2339: Property 'y' does not exist on type 'A'.
+new_and_instances.ts(7,23): error TS2339: Property 'foo' does not exist on type 'A'.
+new_and_instances.ts(8,40): error TS2339: Property 'foo' does not exist on type 'number'.
+new_and_instances.ts(8,48): error TS2554: Expected 1-2 arguments, but got 0.
+new_and_instances.ts(9,18): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+new_and_instances.ts(10,22): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+new_and_instances.ts(12,12): error TS2339: Property 'foo' does not exist on type 'Date'.
+new_and_instances.ts(12,26): error TS2339: Property 'foo' does not exist on type 'string[]'.
+new_and_instances.ts(12,37): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'boolean' is not assignable to parameter of type 'number'.
+new_and_instances.ts(14,5): error TS2351: This expression is not constructable.
+  Type 'A' has no construct signatures.
+new_and_instances.ts(15,51): error TS2339: Property 'foo' does not exist on type 'A | Date'.
+  Property 'foo' does not exist on type 'A'.
+exit 2

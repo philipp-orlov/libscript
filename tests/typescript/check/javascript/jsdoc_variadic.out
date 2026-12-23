@@ -1,0 +1,60 @@
+jsdoc_variadic.js(3,24): error TS2322: Type '(a: any) => number' is not assignable to type 'CB3'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+jsdoc_variadic.js(3,30): error TS7006: Parameter 'a' implicitly has an 'any' type.
+jsdoc_variadic.js(4,24): error TS2322: Type '(a: any, b: any) => number' is not assignable to type 'CB3'.
+  Target signature provides too few arguments. Expected 2 or more, but got 0.
+jsdoc_variadic.js(4,31): error TS7006: Parameter 'a' implicitly has an 'any' type.
+jsdoc_variadic.js(4,34): error TS7006: Parameter 'b' implicitly has an 'any' type.
+jsdoc_variadic.js(4,46): error TS2554: Expected 0 arguments, but got 1.
+jsdoc_variadic.js(5,63): error TS2322: Type '(a: any) => number' is not assignable to type 'CB4'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+jsdoc_variadic.js(5,69): error TS7006: Parameter 'a' implicitly has an 'any' type.
+jsdoc_variadic.js(5,81): error TS2554: Expected 0 arguments, but got 1.
+jsdoc_variadic.js(5,84): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_variadic.js(5,93): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_variadic.js(6,30): error TS2322: Type '(a: any) => number' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+jsdoc_variadic.js(6,36): error TS7006: Parameter 'a' implicitly has an 'any' type.
+jsdoc_variadic.js(6,48): error TS2554: Expected 0 arguments, but got 1.
+jsdoc_variadic.js(7,30): error TS2322: Type '(a: any) => number' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+jsdoc_variadic.js(7,45): error TS7006: Parameter 'a' implicitly has an 'any' type.
+jsdoc_variadic.js(8,51): error TS2339: Property 'zz' does not exist on type 'number[]'.
+jsdoc_variadic.js(8,63): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_variadic.js(9,48): error TS2339: Property 'zz' does not exist on type 'number[]'.
+jsdoc_variadic.js(9,60): error TS2554: Expected 1 arguments, but got 2.
+jsdoc_variadic.js(10,72): error TS2339: Property 'zz' does not exist on type 'number[]'.
+jsdoc_variadic.js(10,78): error TS2339: Property 'zz' does not exist on type 'string[]'.
+jsdoc_variadic.js(10,87): error TS2345: Argument of type 'number' is not assignable to parameter of type 'number[]'.
+jsdoc_variadic.js(11,44): error TS7006: Parameter 'y' implicitly has an 'any' type.
+jsdoc_variadic.js(11,51): error TS2339: Property 'zz' does not exist on type 'number[]'.
+jsdoc_variadic.js(11,60): error TS2345: Argument of type 'number' is not assignable to parameter of type 'number[]'.
+jsdoc_variadic.js(12,53): error TS2339: Property 'zz' does not exist on type 'number[][]'.
+jsdoc_variadic.js(12,67): error TS2345: Argument of type 'number' is not assignable to parameter of type 'number[]'.
+jsdoc_variadic.js(13,46): error TS2339: Property 'zz' does not exist on type 'any[]'.
+jsdoc_variadic.js(14,48): error TS18048: 'x' is possibly 'undefined'.
+jsdoc_variadic.js(14,50): error TS2339: Property 'zz' does not exist on type 'number[]'.
+jsdoc_variadic.js(14,62): error TS2554: Expected 0-1 arguments, but got 2.
+jsdoc_variadic.js(15,18): error TS2370: A rest parameter must be of an array type.
+jsdoc_variadic.js(15,88): error TS2370: A rest parameter must be of an array type.
+jsdoc_variadic.js(15,99): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_variadic.js(15,106): error TS2345: Argument of type '[number, string]' is not assignable to parameter of type 'number'.
+jsdoc_variadic.js(16,101): error TS2339: Property 'zz' does not exist on type 'number[]'.
+jsdoc_variadic.js(16,111): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_variadic.js(17,96): error TS2339: Property 'zz' does not exist on type 'any[]'.
+jsdoc_variadic.js(18,15): error TS2370: A rest parameter must be of an array type.
+jsdoc_variadic.js(18,131): error TS2345: Argument of type '[number, number]' is not assignable to parameter of type 'number'.
+jsdoc_variadic.js(18,137): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_variadic.js(18,144): error TS2345: Argument of type '[string]' is not assignable to parameter of type 'number'.
+jsdoc_variadic.js(19,64): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_variadic.js(19,74): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_variadic.js(20,52): error TS2339: Property 'zz' does not exist on type 'number[]'.
+jsdoc_variadic.js(20,59): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_variadic.js(21,103): error TS2554: Expected 0 arguments, but got 2.
+jsdoc_variadic.js(22,21): error TS8029: JSDoc '@param' tag has name 'x', but there is no parameter with that name. It would match 'arguments' if it had an array type.
+jsdoc_variadic.js(22,70): error TS2554: Expected 0 arguments, but got 1.
+jsdoc_variadic.js(23,45): error TS2554: Expected 0 arguments, but got 2.
+jsdoc_variadic.js(24,21): error TS8029: JSDoc '@param' tag has name 'y', but there is no parameter with that name. It would match 'arguments' if it had an array type.
+jsdoc_variadic.js(24,39): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_variadic.js(24,74): error TS2554: Expected 0-1 arguments, but got 2.
+exit 2

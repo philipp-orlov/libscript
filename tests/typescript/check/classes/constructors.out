@@ -1,0 +1,28 @@
+constructors.ts(3,76): error TS2322: Type 'string' is not assignable to type 'number'.
+constructors.ts(3,85): error TS2322: Type 'string' is not assignable to type 'number'.
+constructors.ts(4,14): error TS2540: Cannot assign to 'b' because it is a read-only property.
+constructors.ts(7,3): error TS2341: Property 'a' is private and only accessible within class 'B'.
+constructors.ts(7,8): error TS2540: Cannot assign to 'b' because it is a read-only property.
+constructors.ts(7,17): error TS18048: 'b.c' is possibly 'undefined'.
+constructors.ts(8,1): error TS2554: Expected 2-3 arguments, but got 1.
+constructors.ts(8,11): error TS2554: Expected 2-3 arguments, but got 0.
+constructors.ts(8,18): error TS2348: Value of type 'typeof B' is not callable. Did you mean to include 'new'?
+constructors.ts(9,26): error TS1093: Type annotation cannot appear on a constructor declaration.
+constructors.ts(10,23): error TS1092: Type parameters cannot appear on a constructor declaration.
+constructors.ts(11,11): error TS2392: Multiple constructor implementations are not allowed.
+constructors.ts(11,28): error TS2392: Multiple constructor implementations are not allowed.
+constructors.ts(13,1): error TS2673: Constructor of class 'F' is private and only accessible within the class declaration.
+constructors.ts(13,26): error TS2675: Cannot extend a class 'F'. Class constructor is marked as private.
+constructors.ts(15,1): error TS2674: Constructor of class 'H' is protected and only accessible within the class declaration.
+constructors.ts(15,63): error TS2674: Constructor of class 'H' is protected and only accessible within the class declaration.
+constructors.ts(16,11): error TS2390: Constructor implementation is missing.
+constructors.ts(16,23): error TS7006: Parameter 'x' implicitly has an 'any' type.
+constructors.ts(17,31): error TS2369: A parameter property is only allowed in a constructor implementation.
+constructors.ts(18,15): error TS2351: This expression is not constructable.
+  Type 'Number' has no construct signatures.
+constructors.ts(18,22): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+constructors.ts(18,39): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+constructors.ts(19,15): error TS1341: Class constructor may not be an accessor.
+constructors.ts(20,18): error TS2300: Duplicate identifier 'prototype'.
+constructors.ts(20,18): error TS2699: Static property 'prototype' conflicts with built-in property 'Function.prototype' of constructor function 'P'.
+exit 2

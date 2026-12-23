@@ -1,0 +1,26 @@
+main.js(4,15): error TS2614: Module '"./types"' has no exported member 'Nope'. Did you mean to use 'import Nope from "./types"' instead?
+main.js(5,24): error TS2307: Cannot find module './missing' or its corresponding type declarations.
+main.js(7,33): error TS2322: Type 'string' is not assignable to type 'number'.
+main.js(7,42): error TS2322: Type 'number' is not assignable to type 'string'.
+main.js(8,26): error TS2322: Type 'boolean' is not assignable to type 'Id'.
+main.js(9,31): error TS2322: Type 'string' is not assignable to type 'number'.
+main.js(10,36): error TS2322: Type '2' is not assignable to type '1'.
+main.js(11,32): error TS2322: Type 'string' is not assignable to type 'number'.
+main.js(12,34): error TS2322: Type '"s"' is not assignable to type 'Maybe<number>'.
+main.js(13,24): error TS2322: Type 'number' is not assignable to type 'Foo'.
+main.js(14,5): error TS1361: 'Foo' cannot be used as a value because it was imported using 'import type'.
+main.js(15,1): error TS1361: 'Dflt' cannot be used as a value because it was imported using 'import type'.
+main.js(15,7): error TS2693: 'User' only refers to a type, but is being used as a value here.
+main.js(16,44): error TS2322: Type '(l: Local) => number' is not assignable to type 'Cb'.
+  Type 'number' is not assignable to type 'string'.
+main.js(16,60): error TS2339: Property 'zz' does not exist on type 'Local'.
+main.js(17,47): error TS2322: Type 'number' is not assignable to type 'Foo'.
+main.js(18,46): error TS2739: Type '{}' is missing the following properties from type 'typeof import("/test/lib")': v, Foo, Foo
+main.js(19,42): error TS2739: Type '{}' is missing the following properties from type 'User': id, name
+main.js(20,53): error TS2322: Type '1' is not assignable to type 'Maybe<string>'.
+main.js(21,60): error TS2339: Property 'zz' does not exist on type 'User'.
+main.js(22,10): error TS18042: 'User' is a type and cannot be imported in JavaScript files. Use 'import("./types").User' in a JSDoc type annotation.
+main.js(23,10): error TS18042: 'Local' is a type and cannot be imported in JavaScript files. Use 'import("./lib.js").Local' in a JSDoc type annotation.
+main.js(24,23): error TS2739: Type '{}' is missing the following properties from type 'User': id, name
+main.js(25,23): error TS2741: Property 'q' is missing in type '{}' but required in type 'Local'.
+exit 2

@@ -1,0 +1,17 @@
+keyof_unions.ts(3,7): error TS2322: Type '"a"' is not assignable to type '"b"'.
+keyof_unions.ts(5,7): error TS2322: Type '"c"' is not assignable to type '"a" | "b"'.
+keyof_unions.ts(7,7): error TS2322: Type '"d"' is not assignable to type '"a" | "b" | "c"'.
+keyof_unions.ts(9,7): error TS2322: Type '"a"' is not assignable to type 'never'.
+keyof_unions.ts(11,7): error TS2322: Type 'boolean' is not assignable to type 'string | number | symbol'.
+keyof_unions.ts(13,7): error TS2322: Type 'boolean' is not assignable to type 'string | number | symbol'.
+keyof_unions.ts(15,7): error TS2322: Type '"foo"' is not assignable to type 'number | "anchor" | "at" | "big" | "blink" | "bold" | "charAt" | "charCodeAt" | "codePointAt" | "concat" | "endsWith" | "fixed" | "fontcolor" | "fontsize" | "includes" | "indexOf" | ... 36 more ... | unique symbol'.
+keyof_unions.ts(17,7): error TS2322: Type '"2"' is not assignable to type 'keyof [1, 2]'.
+keyof_unions.ts(20,7): error TS2322: Type '"a"' is not assignable to type 'never'.
+keyof_unions.ts(22,7): error TS2322: Type '"puhs"' is not assignable to type 'keyof string[]'.
+keyof_unions.ts(24,7): error TS2322: Type 'boolean' is not assignable to type 'string | number'.
+keyof_unions.ts(26,7): error TS2322: Type '"1"' is not assignable to type '"2" | 1'.
+keyof_unions.ts(28,5): error TS2339: Property 'foo' does not exist on type '"x" | 2'.
+  Property 'foo' does not exist on type '"x"'.
+keyof_unions.ts(29,3): error TS2339: Property 'a' does not exist on type 'U'.
+  Property 'a' does not exist on type '{ b: "x"; c: 3; }'.
+exit 2

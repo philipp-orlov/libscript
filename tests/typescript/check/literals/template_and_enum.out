@@ -1,0 +1,8 @@
+template_and_enum.ts(6,1): error TS2322: Type '7' is not assignable to type 'Color'.
+template_and_enum.ts(7,1): error TS2322: Type '"g"' is not assignable to type 'Color'.
+template_and_enum.ts(8,7): error TS2322: Type 'Color.Blue' is not assignable to type 'Color.Red'.
+template_and_enum.ts(9,7): error TS2322: Type '"g"' is not assignable to type 'Color.Green'.
+template_and_enum.ts(12,7): error TS2322: Type 'Color' is not assignable to type 'number'.
+template_and_enum.ts(14,1): error TS2322: Type '"a-b"' is not assignable to type '`a-${number}`'.
+template_and_enum.ts(19,1): error TS2322: Type 'string' is not assignable to type '`a-${number}`'.
+exit 2

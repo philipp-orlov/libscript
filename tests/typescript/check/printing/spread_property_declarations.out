@@ -1,0 +1,4 @@
+spread_property_declarations.ts(6,5): error TS2741: Property 'x' is missing in type '{ v: Opt | undefined; n: number; }' but required in type '{ x: 1; }'.
+spread_property_declarations.ts(7,1): error TS2741: Property 'x' is missing in type '{ n?: number | undefined; v: Opt | undefined; }' but required in type '{ x: 1; }'.
+spread_property_declarations.ts(9,1): error TS2741: Property 'x' is missing in type '{ n?: number | undefined; v: Opt | undefined; }' but required in type '{ x: 1; }'.
+exit 2

@@ -1,0 +1,30 @@
+distribution_in_calls.ts(2,5): error TS2345: Argument of type '"x"' is not assignable to parameter of type 'never'.
+distribution_in_calls.ts(2,15): error TS2345: Argument of type '1' is not assignable to parameter of type 'never'.
+distribution_in_calls.ts(2,57): error TS2339: Property 'foo' does not exist on type '1'.
+distribution_in_calls.ts(2,74): error TS2339: Property 'foo' does not exist on type '2'.
+distribution_in_calls.ts(3,51): error TS2532: Object is possibly 'undefined'.
+distribution_in_calls.ts(3,62): error TS2339: Property 'foo' does not exist on type '1 | 2'.
+  Property 'foo' does not exist on type '1'.
+distribution_in_calls.ts(3,78): error TS2345: Argument of type '1' is not assignable to parameter of type 'never'.
+distribution_in_calls.ts(3,88): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+distribution_in_calls.ts(3,103): error TS2339: Property 'foo' does not exist on type 'boolean'.
+distribution_in_calls.ts(5,15): error TS2339: Property 'foo' does not exist on type '1 | 2'.
+  Property 'foo' does not exist on type '1'.
+distribution_in_calls.ts(6,11): error TS2339: Property 'foo' does not exist on type '1 | 2'.
+  Property 'foo' does not exist on type '1'.
+distribution_in_calls.ts(8,3): error TS2339: Property 'length' does not exist on type 'string[] | Set<string>'.
+  Property 'length' does not exist on type 'Set<string>'.
+distribution_in_calls.ts(9,18): error TS2339: Property 'foo' does not exist on type 'string'.
+distribution_in_calls.ts(10,22): error TS2339: Property 'foo' does not exist on type 'string'.
+distribution_in_calls.ts(12,1): error TS18049: 'g' is possibly 'null' or 'undefined'.
+distribution_in_calls.ts(13,6): error TS2339: Property 'foo' does not exist on type 'string'.
+distribution_in_calls.ts(14,9): error TS2339: Property 'x' does not exist on type '{ x: string; } | null | undefined'.
+distribution_in_calls.ts(16,1): error TS2349: This expression is not callable.
+  Not all constituents of type 'string | number | (() => void)' are callable.
+    Type 'string' has no call signatures.
+distribution_in_calls.ts(17,14): error TS2339: Property 'foo' does not exist on type 'string'.
+distribution_in_calls.ts(18,3): error TS2339: Property 'length' does not exist on type 'string | number | (() => void)'.
+  Property 'length' does not exist on type 'number'.
+distribution_in_calls.ts(19,1): error TS2365: Operator '+' cannot be applied to types 'string | number | (() => void)' and 'number'.
+distribution_in_calls.ts(20,1): error TS2365: Operator '>' cannot be applied to types 'string | number | (() => void)' and 'number'.
+exit 2

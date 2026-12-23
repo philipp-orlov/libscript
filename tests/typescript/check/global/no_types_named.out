@@ -1,0 +1,41 @@
+no_types_named.ts(1,8): error TS2304: Cannot find name 'Foo'.
+no_types_named.ts(2,8): error TS2314: Generic type 'Promise<T>' requires 1 type argument(s).
+no_types_named.ts(3,8): error TS2314: Generic type 'Array<T>' requires 1 type argument(s).
+no_types_named.ts(4,8): error TS2314: Generic type 'Map<K, V>' requires 2 type argument(s).
+no_types_named.ts(5,8): error TS2314: Generic type 'Record' requires 2 type argument(s).
+no_types_named.ts(6,8): error TS2503: Cannot find namespace 'Foo'.
+no_types_named.ts(8,8): error TS2315: Type 'Date' is not generic.
+no_types_named.ts(9,8): error TS2304: Cannot find name 'undefined2'.
+no_types_named.ts(10,8): error TS2552: Cannot find name 'Strng'. Did you mean 'String'?
+no_types_named.ts(11,8): error TS2552: Cannot find name 'node'. Did you mean 'Node'?
+no_types_named.ts(12,8): error TS2591: Cannot find name 'Buffer'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.
+no_types_named.ts(13,8): error TS2503: Cannot find namespace 'NodeJS'.
+no_types_named.ts(14,8): error TS2304: Cannot find name 'Int'.
+no_types_named.ts(15,8): error TS2552: Cannot find name 'boolen'. Did you mean 'boolean'?
+no_types_named.ts(16,8): error TS2503: Cannot find namespace 'React'.
+no_types_named.ts(17,1): error TS2591: Cannot find name 'process'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.
+no_types_named.ts(18,1): error TS2591: Cannot find name 'Buffer'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.
+no_types_named.ts(19,1): error TS2591: Cannot find name 'require'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.
+no_types_named.ts(20,1): error TS2591: Cannot find name 'module'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.
+no_types_named.ts(21,1): error TS2304: Cannot find name '__dirname'.
+no_types_named.ts(22,1): error TS2592: Cannot find name '$'. Do you need to install type definitions for jQuery? Try `npm i --save-dev @types/jquery` and then add 'jquery' to the types field in your tsconfig.
+no_types_named.ts(23,1): error TS2304: Cannot find name 'jQuery'.
+no_types_named.ts(24,1): error TS2593: Cannot find name 'describe'. Do you need to install type definitions for a test runner? Try `npm i --save-dev @types/jest` or `npm i --save-dev @types/mocha` and then add 'jest' or 'mocha' to the types field in your tsconfig.
+no_types_named.ts(25,1): error TS2593: Cannot find name 'it'. Do you need to install type definitions for a test runner? Try `npm i --save-dev @types/jest` or `npm i --save-dev @types/mocha` and then add 'jest' or 'mocha' to the types field in your tsconfig.
+no_types_named.ts(26,1): error TS2593: Cannot find name 'test'. Do you need to install type definitions for a test runner? Try `npm i --save-dev @types/jest` or `npm i --save-dev @types/mocha` and then add 'jest' or 'mocha' to the types field in your tsconfig.
+no_types_named.ts(27,1): error TS2304: Cannot find name 'expect'.
+no_types_named.ts(28,1): error TS2868: Cannot find name 'Bun'. Do you need to install type definitions for Bun? Try `npm i --save-dev @types/bun` and then add 'bun' to the types field in your tsconfig.
+no_types_named.ts(29,1): error TS2304: Cannot find name 'setImmediate'.
+no_types_named.ts(30,1): error TS2552: Cannot find name 'NaNn'. Did you mean 'NaN'?
+no_types_named.ts(31,1): error TS2552: Cannot find name 'undefinedd'. Did you mean 'undefined'?
+no_types_named.ts(32,1): error TS2552: Cannot find name 'consol'. Did you mean 'console'?
+no_types_named.ts(33,1): error TS2552: Cannot find name 'documnt'. Did you mean 'document'?
+no_types_named.ts(34,1): error TS2552: Cannot find name 'Promis'. Did you mean 'Promise'?
+no_types_named.ts(35,1): error TS2552: Cannot find name 'strng'. Did you mean 'String'?
+no_types_named.ts(36,1): error TS2693: 'number' only refers to a type, but is being used as a value here.
+no_types_named.ts(37,1): error TS2693: 'string' only refers to a type, but is being used as a value here.
+no_types_named.ts(38,1): error TS1212: Identifier expected. 'let' is a reserved word in strict mode.
+no_types_named.ts(38,1): error TS2304: Cannot find name 'let'.
+no_types_named.ts(39,1): error TS2304: Cannot find name 'T'.
+no_types_named.ts(40,1): error TS2304: Cannot find name 'exprts'.
+exit 2

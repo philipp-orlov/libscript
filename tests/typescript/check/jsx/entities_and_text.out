@@ -1,0 +1,10 @@
+entities_and_text.tsx(11,4): error TS2322: Type '"a&amp;b"' is not assignable to type '"a&b" | "x\"y"'.
+entities_and_text.tsx(13,4): error TS2322: Type '"x&quot;y"' is not assignable to type '"a&b" | "x\"y"'.
+entities_and_text.tsx(14,4): error TS2322: Type '"a&#38;b"' is not assignable to type '"a&b" | "x\"y"'.
+entities_and_text.tsx(15,4): error TS2820: Type '"x\\\"y"' is not assignable to type '"a&b" | "x\"y"'. Did you mean '"x\"y"'?
+entities_and_text.tsx(16,12): error TS2747: 'T' components don't accept text as child elements. Text in JSX has the type 'string', but the expected type of 'children' is '"a b" | undefined'.
+entities_and_text.tsx(17,12): error TS2747: 'T' components don't accept text as child elements. Text in JSX has the type 'string', but the expected type of 'children' is '"a b" | undefined'.
+entities_and_text.tsx(18,12): error TS2747: 'T' components don't accept text as child elements. Text in JSX has the type 'string', but the expected type of 'children' is '"a b" | undefined'.
+entities_and_text.tsx(21,12): error TS2747: 'T' components don't accept text as child elements. Text in JSX has the type 'string', but the expected type of 'children' is '"a b" | undefined'.
+entities_and_text.tsx(22,12): error TS2322: Type 'string' is not assignable to type '"a b"'.
+exit 2

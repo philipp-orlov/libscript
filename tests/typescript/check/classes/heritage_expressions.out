@@ -1,0 +1,24 @@
+heritage_expressions.ts(2,37): error TS2339: Property 'foo' does not exist on type 'number'.
+heritage_expressions.ts(4,18): error TS2352: Conversion of type 'typeof (Anonymous class)' to type 'new () => { q: "a"; }' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Property 'q' is missing in type '(Anonymous class)' but required in type '{ q: "a"; }'.
+heritage_expressions.ts(4,75): error TS2339: Property 'foo' does not exist on type '"a"'.
+heritage_expressions.ts(4,85): error TS2339: Property 'p' does not exist on type 'C'.
+heritage_expressions.ts(6,17): error TS2507: Type 'undefined' is not a constructor function type.
+heritage_expressions.ts(7,17): error TS2507: Type '1' is not a constructor function type.
+heritage_expressions.ts(8,17): error TS2507: Type '"x"' is not a constructor function type.
+heritage_expressions.ts(10,36): error TS2339: Property 'foo' does not exist on type 'number'.
+heritage_expressions.ts(11,19): error TS2339: Property 'Z' does not exist on type '{ K: typeof K; }'.
+heritage_expressions.ts(12,17): error TS2507: Type '{ K: typeof K; }' is not a constructor function type.
+heritage_expressions.ts(15,44): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type '2' is not assignable to parameter of type '"s"'.
+heritage_expressions.ts(15,55): error TS2339: Property 'foo' does not exist on type '1'.
+heritage_expressions.ts(17,7): error TS2554: Expected 0 arguments, but got 1.
+heritage_expressions.ts(18,7): error TS2506: 'N' is referenced directly or indirectly in its own base expression.
+heritage_expressions.ts(19,7): error TS2506: 'O' is referenced directly or indirectly in its own base expression.
+heritage_expressions.ts(19,17): error TS2449: Class 'P' used before its declaration.
+heritage_expressions.ts(20,7): error TS2506: 'P' is referenced directly or indirectly in its own base expression.
+heritage_expressions.ts(22,17): error TS2507: Type '() => void' is not a constructor function type.
+heritage_expressions.ts(26,17): error TS2693: 'T' only refers to a type, but is being used as a value here.
+heritage_expressions.ts(27,17): error TS2315: Type 'A' is not generic.
+exit 2

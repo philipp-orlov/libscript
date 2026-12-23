@@ -1,0 +1,6 @@
+strict_property_init_off.ts(2,34): error TS7008: Member 'z' implicitly has an 'any' type.
+strict_property_init_off.ts(2,102): error TS2339: Property 'foo' does not exist on type 'string'.
+strict_property_init_off.ts(2,116): error TS2339: Property 'foo' does not exist on type '1'.
+strict_property_init_off.ts(2,129): error TS2339: Property 'foo' does not exist on type 'string'.
+strict_property_init_off.ts(4,16): error TS2454: Variable 'v' is used before being assigned.
+exit 2

@@ -1,0 +1,19 @@
+parameters.ts(2,19): error TS6133: 'x' is declared but its value is never read.
+parameters.ts(3,33): error TS6133: 'p' is declared but its value is never read.
+parameters.ts(3,61): error TS6133: 's' is declared but its value is never read.
+parameters.ts(4,19): error TS6133: 'x' is declared but its value is never read.
+parameters.ts(5,19): error TS6133: 'x' is declared but its value is never read.
+parameters.ts(6,30): error TS6133: 'x' is declared but its value is never read.
+parameters.ts(6,64): error TS6133: 'z' is declared but its value is never read.
+parameters.ts(6,84): error TS6133: 'w' is declared but its value is never read.
+parameters.ts(6,116): error TS6133: 'n' is declared but its value is never read.
+parameters.ts(7,61): error TS6133: 'x' is declared but its value is never read.
+parameters.ts(8,59): error TS6133: 'x' is declared but its value is never read.
+parameters.ts(8,73): error TS6133: 'rest' is declared but its value is never read.
+parameters.ts(10,10): error TS6133: 'x' is declared but its value is never read.
+parameters.ts(10,13): error TS6133: 'i' is declared but its value is never read.
+parameters.ts(10,48): error TS6133: 'y' is declared but its value is never read.
+parameters.ts(10,96): error TS6133: 'a' is declared but its value is never read.
+parameters.ts(11,33): error TS6133: 'z' is declared but its value is never read.
+parameters.ts(11,65): error TS6133: 'x' is declared but its value is never read.
+exit 2

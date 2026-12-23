@@ -1,0 +1,17 @@
+private_identifiers.ts(1,11): error TS18012: '#constructor' is a reserved word.
+private_identifiers.ts(2,11): error TS2300: Duplicate identifier '#a'.
+private_identifiers.ts(2,19): error TS2300: Duplicate identifier '#a'.
+private_identifiers.ts(3,11): error TS2804: Duplicate identifier '#a'. Static and instance elements cannot share the same private name.
+private_identifiers.ts(3,26): error TS2804: Duplicate identifier '#a'. Static and instance elements cannot share the same private name.
+private_identifiers.ts(5,31): error TS2803: Cannot assign to private method '#m'. Private methods are not writable.
+private_identifiers.ts(5,54): error TS2790: The operand of a 'delete' operator must be optional.
+private_identifiers.ts(5,54): error TS18011: The operand of a 'delete' operator cannot be a private identifier.
+private_identifiers.ts(5,68): error TS2339: Property '#z' does not exist on type 'E'.
+private_identifiers.ts(6,11): error TS18010: An accessibility modifier cannot be used with a private identifier.
+private_identifiers.ts(6,27): error TS18010: An accessibility modifier cannot be used with a private identifier.
+private_identifiers.ts(6,42): error TS1253: Abstract properties can only appear within an abstract class.
+private_identifiers.ts(6,63): error TS18019: 'declare' modifier cannot be used with a private identifier.
+private_identifiers.ts(7,13): error TS18016: Private identifiers are not allowed outside class bodies.
+private_identifiers.ts(8,15): error TS18016: Private identifiers are not allowed outside class bodies.
+private_identifiers.ts(9,12): error TS18016: Private identifiers are not allowed outside class bodies.
+exit 2

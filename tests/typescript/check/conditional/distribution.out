@@ -1,0 +1,16 @@
+distribution.ts(2,40): error TS2339: Property 'foo' does not exist on type '"n" | "s"'.
+  Property 'foo' does not exist on type '"n"'.
+distribution.ts(4,40): error TS2339: Property 'foo' does not exist on type '"n"'.
+distribution.ts(5,30): error TS2339: Property 'foo' does not exist on type 'never'.
+distribution.ts(6,30): error TS2339: Property 'foo' does not exist on type '"s"'.
+distribution.ts(7,28): error TS2339: Property 'foo' does not exist on type '"n" | "s"'.
+  Property 'foo' does not exist on type '"n"'.
+distribution.ts(8,32): error TS2339: Property 'foo' does not exist on type '"n"'.
+distribution.ts(10,37): error TS2339: Property 'foo' does not exist on type '[1, 1 | 3]'.
+distribution.ts(12,41): error TS2339: Property 'foo' does not exist on type 'string[] | false[] | true[]'.
+  Property 'foo' does not exist on type 'string[]'.
+distribution.ts(14,32): error TS2339: Property 'foo' does not exist on type '{ v: false; } | { v: true; }'.
+  Property 'foo' does not exist on type '{ v: false; }'.
+distribution.ts(16,30): error TS2339: Property 'foo' does not exist on type 'true'.
+distribution.ts(17,26): error TS2339: Property 'foo' does not exist on type 'false'.
+exit 2

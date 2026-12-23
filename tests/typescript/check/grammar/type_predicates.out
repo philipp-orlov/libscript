@@ -1,0 +1,8 @@
+type_predicates.ts(1,25): error TS1225: Cannot find parameter 'y'.
+type_predicates.ts(2,25): error TS1230: A type predicate cannot reference element 'x' in a binding pattern.
+type_predicates.ts(3,30): error TS1229: A type predicate cannot reference a rest parameter.
+type_predicates.ts(6,40): error TS1228: A type predicate is only allowed in return type position for functions and methods.
+type_predicates.ts(8,36): error TS1093: Type annotation cannot appear on a constructor declaration.
+type_predicates.ts(8,36): error TS1228: A type predicate is only allowed in return type position for functions and methods.
+type_predicates.ts(8,61): error TS1228: A type predicate is only allowed in return type position for functions and methods.
+exit 2

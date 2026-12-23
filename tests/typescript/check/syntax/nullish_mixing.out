@@ -1,0 +1,16 @@
+nullish_mixing.ts(7,6): error TS1109: Expression expected.
+nullish_mixing.ts(8,6): error TS1005: ':' expected.
+nullish_mixing.ts(9,9): error TS1109: Expression expected.
+nullish_mixing.ts(10,5): error TS1109: Expression expected.
+nullish_mixing.ts(11,6): error TS1005: ':' expected.
+nullish_mixing.ts(11,10): error TS1005: ';' expected.
+nullish_mixing.ts(12,5): error TS1109: Expression expected.
+nullish_mixing.ts(13,1): error TS17006: An unary expression with the '-' operator is not allowed in the left-hand side of an exponentiation expression. Consider enclosing the expression in parentheses.
+nullish_mixing.ts(15,1): error TS17006: An unary expression with the 'typeof' operator is not allowed in the left-hand side of an exponentiation expression. Consider enclosing the expression in parentheses.
+nullish_mixing.ts(16,1): error TS17006: An unary expression with the 'await' operator is not allowed in the left-hand side of an exponentiation expression. Consider enclosing the expression in parentheses.
+nullish_mixing.ts(18,9): error TS1109: Expression expected.
+nullish_mixing.ts(19,7): error TS1109: Expression expected.
+nullish_mixing.ts(20,6): error TS1209: Invalid optional chain from new expression. Did you mean to call 'a()'?
+nullish_mixing.ts(21,6): error TS1209: Invalid optional chain from new expression. Did you mean to call 'a()'?
+nullish_mixing.ts(23,6): error TS1034: 'super' must be followed by an argument list or member access.
+exit 2

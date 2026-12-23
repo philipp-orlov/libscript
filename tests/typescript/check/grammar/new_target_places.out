@@ -1,0 +1,13 @@
+new_target_places.ts(1,1): error TS17013: Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.
+new_target_places.ts(2,60): error TS17012: 'foo' is not a valid meta-property for keyword 'new'. Did you mean 'target'?
+new_target_places.ts(3,15): error TS17013: Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.
+new_target_places.ts(3,36): error TS17013: Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.
+new_target_places.ts(3,63): error TS17013: Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.
+new_target_places.ts(3,110): error TS2339: Property 'bar' does not exist on type 'typeof A'.
+new_target_places.ts(4,17): error TS17013: Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.
+new_target_places.ts(5,1): error TS2364: The left-hand side of an assignment expression must be a variable or a property access.
+new_target_places.ts(5,1): error TS17013: Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.
+new_target_places.ts(6,19): error TS17013: Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.
+new_target_places.ts(6,51): error TS17013: Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.
+new_target_places.ts(8,8): error TS17012: 'foo' is not a valid meta-property for keyword 'import'. Did you mean 'meta'?
+exit 2

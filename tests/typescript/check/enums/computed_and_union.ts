@@ -1,0 +1,31 @@
+enum A { a, b = 5, c, d = b + 1, e = "x".length, f = 1 << 3, g = a | b, h = ~1, i = -b, j = (2 + 3) * 2, k = 7 % 4, l = 2 ** 3 }
+const a: A.d = 6;
+const b: A.d = 7;
+A.c.foo;
+A.e.foo;
+A[1].foo;
+A["a"].foo;
+A["zz"];
+A[A.a].foo;
+enum S { a = "x", b = "y" + "z", c = `${a}q`, d = a, e = "x".toUpperCase() } S.b.foo;
+S.c.foo;
+S["x"];
+S[S.a];
+const s: S = "x";
+const t: string = S.a;
+enum M { a = 1, b = "x" } M.a.foo;
+M[1].foo;
+M["b"].foo;
+enum N { a = 1 / 0, b = 0 / 0, c = 1.5, d }
+type K = keyof typeof A;
+const k: K = "z";
+type V = `${S}`;
+const v: V = "w";
+function f(x: S) { if (x === S.a) return x.foo; if (x !== S.b) x.foo; switch (x) { case S.c: x.foo; case "x": } } A.a = 1;
+delete A.a;
+new A();
+let e: A.zz;
+let g: A.a = A.b;
+for (const k in A) k.foo;
+Object.values(S)[0].foo;
+Object.values(A)[0].foo;

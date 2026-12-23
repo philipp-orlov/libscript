@@ -1,0 +1,21 @@
+missing_properties.ts(2,7): error TS2740: Type '{}' is missing the following properties from type 'A': a, b, c, d, and 2 more.
+missing_properties.ts(3,7): error TS2739: Type '{ a: number; }' is missing the following properties from type 'A': b, c, d, e, f
+missing_properties.ts(4,7): error TS2739: Type '{ a: number; b: number; c: number; d: number; }' is missing the following properties from type 'A': e, f
+missing_properties.ts(5,7): error TS2741: Property 'f' is missing in type '{ a: number; b: number; c: number; d: number; e: number; }' but required in type 'A'.
+missing_properties.ts(7,30): error TS2741: Property 'p' is missing in type '{}' but required in type '{ p: string; }'.
+missing_properties.ts(8,35): error TS2322: Type 'number' is not assignable to type 'string'.
+missing_properties.ts(10,7): error TS2322: Type '{ m(): void; n: { o: { p: number; }; }; }' is not assignable to type 'B'.
+  The types of 'n.o.p' are incompatible between these types.
+    Type 'number' is not assignable to type 'string'.
+missing_properties.ts(12,7): error TS2322: Type '{ m: number; n: { o: { p: string; }; }; }' is not assignable to type 'B'.
+  Types of property 'm' are incompatible.
+    Type 'number' is not assignable to type '() => void'.
+missing_properties.ts(13,7): error TS2740: Type '{}' is missing the following properties from type 'string[]': length, pop, push, concat, and 35 more.
+missing_properties.ts(14,7): error TS2322: Type '{}' is not assignable to type '() => void'.
+  Type '{}' provides no match for the signature '(): void'.
+missing_properties.ts(15,7): error TS2739: Type '{}' is missing the following properties from type 'Promise<number>': then, catch, finally, [Symbol.toStringTag]
+missing_properties.ts(17,7): error TS2322: Type '{ a?: number | undefined; }' is not assignable to type '{ a: number; }'.
+  Types of property 'a' are incompatible.
+    Type 'number | undefined' is not assignable to type 'number'.
+      Type 'undefined' is not assignable to type 'number'.
+exit 2

@@ -1,0 +1,37 @@
+object.ts(2,29): error TS7053: Element implicitly has an 'any' type because expression of type 'string' can't be used to index type '{ a: number; b: string; }'.
+  No index signature with a parameter of type 'string' was found on type '{ a: number; b: string; }'.
+object.ts(3,37): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+object.ts(4,21): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+object.ts(5,42): error TS2339: Property 'foo' does not exist on type 'number'.
+object.ts(6,34): error TS2339: Property 'foo' does not exist on type 'number'.
+object.ts(7,45): error TS2339: Property 'foo' does not exist on type 'string'.
+object.ts(8,37): error TS2339: Property 'foo' does not exist on type 'boolean'.
+object.ts(9,39): error TS2339: Property 'foo' does not exist on type 'never'.
+object.ts(10,23): error TS2339: Property 'push' does not exist on type 'readonly number[]'.
+object.ts(13,15): error TS2345: Argument of type 'number' is not assignable to parameter of type 'object'.
+object.ts(14,47): error TS2353: Object literal may only specify known properties, and 'foo' does not exist in type 'PropertyDescriptor & ThisType<any>'.
+object.ts(15,31): error TS2339: Property 'foo' does not exist on type 'string[]'.
+object.ts(20,14): error TS2339: Property 'foo' does not exist on type 'string'.
+object.ts(21,15): error TS2339: Property 'foo' does not exist on type 'Function'.
+object.ts(23,13): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'null' is not assignable to parameter of type 'object'.
+object.ts(24,16): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'undefined' is not assignable to parameter of type '{}'.
+object.ts(25,7): error TS2322: Type '"c"' is not assignable to type '"a" | "b"'.
+object.ts(26,54): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+object.ts(28,19): error TS2339: Property 'foo' does not exist on type 'string'.
+object.ts(30,26): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'true' is not assignable to parameter of type 'string | number | undefined'.
+object.ts(32,12): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'number' is not assignable to parameter of type 'string'.
+object.ts(33,20): error TS2339: Property 'foo' does not exist on type '{ a: number; b: string; }'.
+object.ts(35,3): error TS2339: Property 'a' does not exist on type '{ b: string; }'.
+object.ts(36,5): error TS2339: Property 'foo' does not exist on type 'string'.
+exit 2

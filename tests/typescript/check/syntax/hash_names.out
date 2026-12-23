@@ -1,0 +1,4 @@
+hash_names.ts(1,7): error TS18029: Private identifiers are not allowed in variable declarations.
+hash_names.ts(5,12): error TS18009: Private identifiers cannot be used as parameters.
+hash_names.ts(9,4): error TS18030: An optional chain cannot contain private identifiers.
+exit 2

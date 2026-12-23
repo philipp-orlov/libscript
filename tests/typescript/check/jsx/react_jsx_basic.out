@@ -1,0 +1,31 @@
+app.tsx(2,117): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+app.tsx(2,130): error TS2339: Property 'foo' does not exist on type 'string'.
+app.tsx(5,8): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number | ((p: number) => number)'.
+app.tsx(5,37): error TS2345: Argument of type '(p: number) => string' is not assignable to parameter of type 'number | ((p: number) => number)'.
+  Type '(p: number) => string' is not assignable to type '(p: number) => number'.
+    Type 'string' is not assignable to type 'number'.
+app.tsx(5,57): error TS2345: Argument of type '1' is not assignable to parameter of type 'string | ((p: string | null) => string | null) | null'.
+app.tsx(5,61): error TS18047: 'ref.current' is possibly 'null'.
+app.tsx(6,24): error TS2322: Type 'number' is not assignable to type 'string'.
+app.tsx(6,77): error TS2339: Property 'foo' does not exist on type 'number'.
+app.tsx(6,89): error TS2322: Type 'number' is not assignable to type 'string'.
+app.tsx(6,118): error TS2322: Type 'number' is not assignable to type 'string'.
+app.tsx(6,166): error TS2339: Property 'foo' does not exist on type 'number'.
+app.tsx(6,212): error TS2322: Type 'Date' is not assignable to type 'ReactNode'.
+  Type 'Date' is missing the following properties from type 'ReactNode[]': length, pop, push, concat, and 35 more.
+app.tsx(6,227): error TS2353: Object literal may only specify known properties, and 'a' does not exist in type 'ReactNode[] | ReactElement<any>'.
+app.tsx(8,59): error TS2416: Property 'state' in type 'C' is not assignable to the same property in base type 'Component<{ a: number; }, { b: string; }>'.
+  Type '{ b: number; }' is not assignable to type 'Readonly<{ b: string; }>'.
+    Types of property 'b' are incompatible.
+      Type 'number' is not assignable to type 'string'.
+app.tsx(8,104): error TS2353: Object literal may only specify known properties, and 'c' does not exist in type 'Partial<{ b: string; }>'.
+app.tsx(8,124): error TS2540: Cannot assign to 'a' because it is a read-only property.
+app.tsx(8,143): error TS2322: Type '{ x: number; }' is not assignable to type 'IntrinsicAttributes'.
+  Property 'x' does not exist on type 'IntrinsicAttributes'.
+app.tsx(9,31): error TS2339: Property 'foo' does not exist on type 'number'.
+app.tsx(9,41): error TS2741: Property 'a' is missing in type '{}' but required in type 'Readonly<{ a: number; }>'.
+app.tsx(11,4): error TS2322: Type 'string' is not assignable to type 'number'.
+app.tsx(13,27): error TS2322: Type '{ a: number; }' is not assignable to type 'ReactNode'.
+app.tsx(16,2): error TS2322: Type '{ label: string; onPress: () => void; children: string; }' is not assignable to type 'IntrinsicAttributes & { label: string; onPress(n: number): void; }'.
+  Property 'children' does not exist on type 'IntrinsicAttributes & { label: string; onPress(n: number): void; }'.
+exit 2

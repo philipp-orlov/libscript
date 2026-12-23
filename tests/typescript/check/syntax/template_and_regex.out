@@ -1,0 +1,4 @@
+template_and_regex.ts(1,15): error TS1109: Expression expected.
+template_and_regex.ts(2,11): error TS1161: Unterminated regular expression literal.
+template_and_regex.ts(3,11): error TS1161: Unterminated regular expression literal.
+exit 2

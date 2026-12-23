@@ -1,0 +1,12 @@
+optional_generic_objects.ts(3,18): error TS2339: Property 'foo' does not exist on type 'number'.
+optional_generic_objects.ts(4,36): error TS2339: Property 'foo' does not exist on type 'string'.
+optional_generic_objects.ts(5,28): error TS2339: Property 'foo' does not exist on type 'number'.
+optional_generic_objects.ts(6,46): error TS2339: Property 'foo' does not exist on type 'string'.
+optional_generic_objects.ts(7,31): error TS2339: Property 'foo' does not exist on type 'number'.
+optional_generic_objects.ts(8,15): error TS2322: Type 'number' is not assignable to type 'string'.
+optional_generic_objects.ts(9,34): error TS2322: Type '(x: string) => string' is not assignable to type '(x: string) => number'.
+  Type 'string' is not assignable to type 'number'.
+optional_generic_objects.ts(10,5): error TS2741: Property 'data' is missing in type '{ map: (x: number) => number; }' but required in type 'Opts<number, number>'.
+optional_generic_objects.ts(11,38): error TS2322: Type '(x: string) => number' is not assignable to type '(x: string) => string'.
+  Type 'number' is not assignable to type 'string'.
+exit 2

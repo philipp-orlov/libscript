@@ -1,0 +1,13 @@
+switch_errors.ts(2,3): error TS1130: 'case' or 'default' expected.
+switch_errors.ts(3,3): error TS1128: Declaration or statement expected.
+switch_errors.ts(3,9): error TS1005: ';' expected.
+switch_errors.ts(4,3): error TS1005: 'export' expected.
+switch_errors.ts(4,10): error TS1128: Declaration or statement expected.
+switch_errors.ts(6,1): error TS1128: Declaration or statement expected.
+switch_errors.ts(7,18): error TS1109: Expression expected.
+switch_errors.ts(7,35): error TS1005: ':' expected.
+switch_errors.ts(7,36): error TS1005: ';' expected.
+switch_errors.ts(8,8): error TS1005: '(' expected.
+switch_errors.ts(9,1): error TS1005: ')' expected.
+switch_errors.ts(9,21): error TS1005: ':' expected.
+exit 2

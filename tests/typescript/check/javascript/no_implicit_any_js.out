@@ -1,0 +1,3 @@
+no_implicit_any_js.js(3,76): error TS2739: Type '{}' is missing the following properties from type '{ b: any; c: any; }': b, c
+no_implicit_any_js.js(3,348): error TS2554: Expected 0-2 arguments, but got 3.
+exit 2

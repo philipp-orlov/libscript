@@ -1,0 +1,20 @@
+keys_and_access.ts(6,6): error TS2339: Property 'foo' does not exist on type 'string'.
+keys_and_access.ts(7,1): error TS2532: Object is possibly 'undefined'.
+keys_and_access.ts(7,6): error TS2339: Property 'foo' does not exist on type 'number'.
+keys_and_access.ts(8,3): error TS2540: Cannot assign to '[b]' because it is a read-only property.
+keys_and_access.ts(9,1): error TS7053: Element implicitly has an 'any' type because expression of type 'symbol' can't be used to index type 'I'.
+keys_and_access.ts(10,3): error TS2339: Property 'a' does not exist on type 'I'.
+keys_and_access.ts(11,16): error TS2418: Type of computed property's value is 'number', which is not assignable to type 'string'.
+keys_and_access.ts(12,7): error TS2741: Property '[b]' is missing in type '{ [a]: string; }' but required in type 'I'.
+keys_and_access.ts(15,7): error TS2322: Type '"a"' is not assignable to type 'keyof I'.
+keys_and_access.ts(16,7): error TS2322: Type 'unique symbol' is not assignable to type 'keyof I'.
+keys_and_access.ts(18,12): error TS2339: Property 'foo' does not exist on type 'number'.
+keys_and_access.ts(19,6): error TS2339: Property 'foo' does not exist on type 'string'.
+keys_and_access.ts(20,14): error TS2339: Property 'foo' does not exist on type 'number'.
+keys_and_access.ts(22,7): error TS2322: Type 'symbol' is not assignable to type 'unique symbol'.
+keys_and_access.ts(23,7): error TS2322: Type 'typeof b' is not assignable to type 'typeof a'.
+keys_and_access.ts(24,5): error TS2367: This comparison appears to be unintentional because the types 'typeof a' and 'typeof b' have no overlap.
+keys_and_access.ts(26,3): error TS2339: Property 'foo' does not exist on type 'string'.
+keys_and_access.ts(27,1): error TS7053: Element implicitly has an 'any' type because expression of type 'unique symbol' can't be used to index type '{ [c]?: number | undefined; [b]: boolean; }'.
+  Property '[a]' does not exist on type '{ [c]?: number | undefined; [b]: boolean; }'.
+exit 2

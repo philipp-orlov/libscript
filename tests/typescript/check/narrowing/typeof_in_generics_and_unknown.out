@@ -1,0 +1,21 @@
+typeof_in_generics_and_unknown.ts(2,30): error TS18047: 'x' is possibly 'null'.
+typeof_in_generics_and_unknown.ts(2,32): error TS2339: Property 'foo' does not exist on type 'object'.
+typeof_in_generics_and_unknown.ts(3,37): error TS2339: Property 'foo' does not exist on type 'object'.
+typeof_in_generics_and_unknown.ts(4,34): error TS2339: Property 'foo' does not exist on type 'Function'.
+typeof_in_generics_and_unknown.ts(5,55): error TS18046: 'x' is of type 'unknown'.
+typeof_in_generics_and_unknown.ts(5,69): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+typeof_in_generics_and_unknown.ts(6,12): error TS2339: Property 'foo' does not exist on type '{}'.
+typeof_in_generics_and_unknown.ts(6,22): error TS18046: 'x' is of type 'unknown'.
+typeof_in_generics_and_unknown.ts(7,19): error TS18047: 'x' is possibly 'null'.
+typeof_in_generics_and_unknown.ts(7,31): error TS18048: 'x' is possibly 'undefined'.
+typeof_in_generics_and_unknown.ts(7,33): error TS2339: Property 'foo' does not exist on type '{}'.
+typeof_in_generics_and_unknown.ts(8,18): error TS2339: Property 'foo' does not exist on type '1'.
+typeof_in_generics_and_unknown.ts(10,29): error TS2339: Property 'foo' does not exist on type 'Error'.
+typeof_in_generics_and_unknown.ts(12,5): error TS2339: Property 'foo' does not exist on type '{}'.
+typeof_in_generics_and_unknown.ts(14,50): error TS2339: Property 'foo' does not exist on type 'string'.
+typeof_in_generics_and_unknown.ts(14,84): error TS2339: Property 'foo' does not exist on type 'object'.
+typeof_in_generics_and_unknown.ts(15,51): error TS2339: Property 'foo' does not exist on type 'string'.
+typeof_in_generics_and_unknown.ts(15,81): error TS2339: Property 'foo' does not exist on type 'Date'.
+typeof_in_generics_and_unknown.ts(15,144): error TS2339: Property 'foo' does not exist on type 'any[]'.
+exit 2

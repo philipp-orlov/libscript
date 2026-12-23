@@ -1,0 +1,28 @@
+generics_and_static.ts(1,24): error TS2302: Static members cannot reference class type parameters.
+generics_and_static.ts(1,46): error TS2302: Static members cannot reference class type parameters.
+generics_and_static.ts(2,7): error TS2339: Property 'foo' does not exist on type 'string'.
+generics_and_static.ts(2,23): error TS2339: Property 'foo' does not exist on type 'number'.
+generics_and_static.ts(2,42): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+generics_and_static.ts(2,48): error TS2339: Property 'y' does not exist on type 'typeof A'.
+generics_and_static.ts(2,59): error TS2576: Property 'x' does not exist on type 'A<unknown>'. Did you mean to access the static member 'A<unknown>.x' instead?
+generics_and_static.ts(4,11): error TS2339: Property 'foo' does not exist on type '"x"'.
+generics_and_static.ts(5,16): error TS2339: Property 'foo' does not exist on type '"y"'.
+generics_and_static.ts(6,7): error TS2344: Type 'number' does not satisfy the constraint 'string'.
+generics_and_static.ts(8,6): error TS2339: Property 'foo' does not exist on type '"x"'.
+generics_and_static.ts(10,11): error TS2339: Property 'foo' does not exist on type '"x"'.
+generics_and_static.ts(11,19): error TS2344: Type 'number' does not satisfy the constraint 'string'.
+generics_and_static.ts(12,20): error TS2314: Generic type 'A<T>' requires 1 type argument(s).
+generics_and_static.ts(13,47): error TS2339: Property 'foo' does not exist on type 'T'.
+generics_and_static.ts(14,17): error TS2304: Cannot find name 'T'.
+generics_and_static.ts(15,20): error TS2304: Cannot find name 'T'.
+generics_and_static.ts(16,54): error TS2339: Property 'foo' does not exist on type 'number'.
+generics_and_static.ts(16,79): error TS2339: Property '#p' does not exist on type 'I'.
+generics_and_static.ts(16,94): error TS2322: Type 'string' is not assignable to type 'number'.
+generics_and_static.ts(16,121): error TS2339: Property 'r' does not exist on type 'typeof I'.
+generics_and_static.ts(16,171): error TS2322: Type 'number' is not assignable to type 'I'.
+generics_and_static.ts(16,171): error TS2699: Static property 'prototype' conflicts with built-in property 'Function.prototype' of constructor function 'I'.
+generics_and_static.ts(17,54): error TS2339: Property 'foo' does not exist on type 'string'.
+generics_and_static.ts(17,64): error TS2339: Property 'foo' does not exist on type 'number'.
+generics_and_static.ts(17,95): error TS2339: Property 'foo' does not exist on type 'number'.
+generics_and_static.ts(17,117): error TS2576: Property 'c' does not exist on type 'J'. Did you mean to access the static member 'J.c' instead?
+exit 2

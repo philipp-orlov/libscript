@@ -1,0 +1,23 @@
+async_and_generator_returns.ts(1,39): error TS2322: Type 'string' is not assignable to type 'number'.
+async_and_generator_returns.ts(2,21): error TS1064: The return type of an async function or method must be the global Promise<T> type. Did you mean to write 'Promise<number>'?
+async_and_generator_returns.ts(3,37): error TS2322: Type 'number' is not assignable to type 'void'.
+async_and_generator_returns.ts(4,21): error TS2355: A function whose declared type is neither 'undefined', 'void', nor 'any' must return a value.
+async_and_generator_returns.ts(5,74): error TS2339: Property 'foo' does not exist on type 'boolean'.
+async_and_generator_returns.ts(5,85): error TS2322: Type 'string' is not assignable to type 'number'.
+async_and_generator_returns.ts(5,90): error TS2322: Type 'number' is not assignable to type 'string'.
+async_and_generator_returns.ts(6,16): error TS2322: Type 'Generator<any, any, unknown>' is not assignable to type 'number'.
+async_and_generator_returns.ts(7,41): error TS2322: Type 'number' is not assignable to type 'string'.
+async_and_generator_returns.ts(8,53): error TS2322: Type 'string' is not assignable to type 'number'.
+async_and_generator_returns.ts(9,22): error TS2740: Type 'AsyncGenerator<number, any, any>' is missing the following properties from type 'Generator<number, any, any>': [Symbol.iterator], map, filter, take, and 9 more.
+async_and_generator_returns.ts(10,40): error TS2339: Property 'foo' does not exist on type 'Promise<number>'.
+async_and_generator_returns.ts(10,58): error TS2339: Property 'foo' does not exist on type 'number'.
+async_and_generator_returns.ts(11,46): error TS2322: Type 'Promise<number>' is not assignable to type 'Promise<string>'.
+  Type 'number' is not assignable to type 'string'.
+async_and_generator_returns.ts(12,7): error TS2322: Type '() => Generator<number, void, any>' is not assignable to type '() => Generator<string, any, any>'.
+  Type 'Generator<number, void, any>' is not assignable to type 'Generator<string, any, any>'.
+    The types returned by 'next(...)' are incompatible between these types.
+      Type 'IteratorResult<number, void>' is not assignable to type 'IteratorResult<string, any>'.
+        Type 'IteratorYieldResult<number>' is not assignable to type 'IteratorResult<string, any>'.
+          Type 'IteratorYieldResult<number>' is not assignable to type 'IteratorYieldResult<string>'.
+            Type 'number' is not assignable to type 'string'.
+exit 2

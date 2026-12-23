@@ -1,0 +1,15 @@
+intersections.ts(3,7): error TS2322: Type '{ x: number; }' is not assignable to type 'A'.
+  Property 'y' is missing in type '{ x: number; }' but required in type '{ y: string; }'.
+intersections.ts(4,16): error TS2322: Type 'string' is not assignable to type 'number'.
+intersections.ts(4,24): error TS2322: Type 'number' is not assignable to type 'string'.
+intersections.ts(6,7): error TS2322: Type '"s"' is not assignable to type 'never'.
+intersections.ts(8,21): error TS2322: Type 'string' is not assignable to type 'never'.
+intersections.ts(10,7): error TS2322: Type 'string' is not assignable to type 'Brand'.
+  Type 'string' is not assignable to type '{ __brand: "id"; }'.
+intersections.ts(15,5): error TS2339: Property 'foo' does not exist on type 'never'.
+intersections.ts(16,23): error TS2322: Type 'string' is not assignable to type 'never'.
+intersections.ts(20,7): error TS2322: Type 'number' is not assignable to type 'string'.
+intersections.ts(21,4): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'boolean' is not assignable to parameter of type 'number'.
+exit 2

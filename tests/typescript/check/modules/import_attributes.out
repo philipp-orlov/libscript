@@ -1,0 +1,15 @@
+main.ts(3,26): error TS2322: Type '{ type: 1; }' is not assignable to type 'ImportAttributes'.
+  Property 'type' is incompatible with index signature.
+    Type 'number' is not assignable to type 'string'.
+main.ts(3,39): error TS2858: Import attribute values must be string literal expressions.
+main.ts(6,44): error TS2304: Cannot find name 'x'.
+main.ts(6,44): error TS2858: Import attribute values must be string literal expressions.
+main.ts(7,70): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(8,20): error TS2322: Type '{ with: { readonly type: 1; }; }' is not assignable to type 'ImportCallOptions'.
+  Types of property 'with' are incompatible.
+    Type '{ readonly type: 1; }' is not assignable to type 'ImportAttributes'.
+      Property 'type' is incompatible with index signature.
+        Type 'number' is not assignable to type 'string'.
+main.ts(8,65): error TS2561: Object literal may only specify known properties, but 'wth' does not exist in type 'ImportCallOptions'. Did you mean to write 'with'?
+main.ts(9,5): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

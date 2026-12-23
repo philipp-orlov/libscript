@@ -1,0 +1,2 @@
+derived.ts(1,46): error TS2674: Constructor of class 'Base' is protected and only accessible within the class declaration.
+exit 2

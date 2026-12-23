@@ -1,0 +1,26 @@
+generic_components.tsx(11,99): error TS2322: Type 'string' is not assignable to type 'number'.
+generic_components.tsx(11,176): error TS2339: Property 'idd' does not exist on type '{ id: number; }'.
+generic_components.tsx(11,185): error TS2322: Type '"nope"' is not assignable to type '"id"'.
+generic_components.tsx(12,23): error TS2322: Type 'string' is not assignable to type 'number'.
+generic_components.tsx(12,60): error TS2558: Expected 1 type arguments, but got 2.
+generic_components.tsx(16,23): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type '{ a: number; }' is not assignable to type 'IntrinsicAttributes & { b: number; }'.
+      Property 'a' does not exist on type 'IntrinsicAttributes & { b: number; }'.
+generic_components.tsx(17,2): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type '{}' is not assignable to type 'IntrinsicAttributes & { b: number; }'.
+      Property 'b' is missing in type '{}' but required in type '{ b: number; }'.
+generic_components.tsx(18,84): error TS2322: Type '{ a: 1; }' is not assignable to type 'IntrinsicAttributes & { a: 1; } & { b: 2; }'.
+  Property 'b' is missing in type '{ a: 1; }' but required in type '{ b: 2; }'.
+generic_components.tsx(21,35): error TS2322: Type '{ kind: "a"; y: string; }' is not assignable to type 'IntrinsicAttributes & Props'.
+  Property 'y' does not exist on type 'IntrinsicAttributes & { kind: "a"; x: number; }'.
+generic_components.tsx(22,2): error TS2322: Type '{ kind: "b"; }' is not assignable to type 'IntrinsicAttributes & Props'.
+  Type '{ kind: "b"; }' is not assignable to type 'IntrinsicAttributes & { kind: "b"; y: string; }'.
+    Property 'y' is missing in type '{ kind: "b"; }' but required in type '{ kind: "b"; y: string; }'.
+generic_components.tsx(23,4): error TS2322: Type '"c"' is not assignable to type '"a" | "b"'.
+generic_components.tsx(24,125): error TS2322: Type 'string' is not assignable to type 'number'.
+generic_components.tsx(24,193): error TS2322: Type '{}' is not assignable to type 'IntrinsicAttributes & P'.
+  Type '{}' is not assignable to type 'P'.
+    'P' could be instantiated with an arbitrary type which could be unrelated to '{}'.
+exit 2

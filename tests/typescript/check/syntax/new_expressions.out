@@ -1,0 +1,4 @@
+new_expressions.ts(5,7): error TS1005: ')' expected.
+new_expressions.ts(6,7): error TS1005: ';' expected.
+new_expressions.ts(7,4): error TS1109: Expression expected.
+exit 2

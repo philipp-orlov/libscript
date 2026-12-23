@@ -1,0 +1,21 @@
+interface P { name: string; age?: number }
+const a: P = { name: "a", age: 1, extra: 1 };
+const b: P = { name: "a", agee: 1 };
+declare function f(p: P): void;
+f({ name: "a", Name: "b" });
+const tmp = { name: "a", extra: 1 };
+f(tmp);
+const c: P | { x: number } = { name: "a", x: 1 };
+const d: P | { x: number } = { name: "a", y: 1 };
+const e: P[] = [{ name: "a" }, { name: "b", z: 1 }];
+const g: { inner: P } = { inner: { name: "a", w: 2 } };
+const h: {} = { any: 1 };
+const i: object = { any: 1 };
+const j: Record<string, number> = { any: 1, s: "x" };
+const k: { [k: string]: number; a: number } = { b: 1 };
+const l: P = { ...tmp, extra2: 1 };
+const m: P & { q: 1 } = { name: "", q: 1, r: 2 };
+const n: Partial<P> = { nam: "x" };
+const o = <P>{ name: "a", foo: 1 };
+const p = { foo: 1 } as P;
+const q = { name: "a", foo: 1 } satisfies P;

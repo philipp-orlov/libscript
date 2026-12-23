@@ -1,0 +1,24 @@
+extends_conflicts.ts(3,11): error TS2320: Interface 'C' cannot simultaneously extend types 'A' and 'B'.
+  Named property 'x' of types 'A' and 'B' are not identical.
+extends_conflicts.ts(4,11): error TS2430: Interface 'D' incorrectly extends interface 'A'.
+  The types returned by 'm()' are incompatible between these types.
+    Type '1 | 2' is not assignable to type '1'.
+      Type '2' is not assignable to type '1'.
+extends_conflicts.ts(6,11): error TS2320: Interface 'F' cannot simultaneously extend types 'E' and 'D'.
+  Named property 'm' of types 'E' and 'D' are not identical.
+extends_conflicts.ts(7,11): error TS2310: Type 'G' recursively references itself as a base type.
+extends_conflicts.ts(8,11): error TS2310: Type 'H' recursively references itself as a base type.
+extends_conflicts.ts(9,11): error TS2310: Type 'I' recursively references itself as a base type.
+extends_conflicts.ts(10,21): error TS2499: An interface can only extend an identifier/qualified-name with optional type arguments.
+extends_conflicts.ts(11,21): error TS2304: Cannot find name 'Missing'.
+extends_conflicts.ts(14,21): error TS2312: An interface can only extend an object type or intersection of object types with statically known members.
+extends_conflicts.ts(16,24): error TS2312: An interface can only extend an object type or intersection of object types with statically known members.
+extends_conflicts.ts(18,1): error TS18048: 'o.x' is possibly 'undefined'.
+extends_conflicts.ts(18,5): error TS2339: Property 'foo' does not exist on type 'string'.
+extends_conflicts.ts(20,9): error TS2339: Property 'foo' does not exist on type 'string'.
+extends_conflicts.ts(21,6): error TS2339: Property 'foo' does not exist on type 'string'.
+extends_conflicts.ts(22,14): error TS2339: Property 'foo' does not exist on type 'string'.
+extends_conflicts.ts(23,36): error TS2411: Property 'a' of type 'string' is not assignable to 'string' index type 'number'.
+extends_conflicts.ts(23,47): error TS2411: Property 'b' of type '() => void' is not assignable to 'string' index type 'number'.
+extends_conflicts.ts(24,46): error TS2411: Property 'a' of type 'string' is not assignable to 'string' index type 'number'.
+exit 2

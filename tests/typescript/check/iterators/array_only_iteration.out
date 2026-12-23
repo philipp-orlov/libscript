@@ -1,0 +1,28 @@
+error TS2318: Cannot find global type 'IterableIterator'.
+array_only_iteration.ts(4,17): error TS2495: Type '{ a: number; }' is not an array type or a string type.
+array_only_iteration.ts(5,22): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+array_only_iteration.ts(6,17): error TS2488: Type 'never' must have a '[Symbol.iterator]()' method that returns an iterator.
+array_only_iteration.ts(7,22): error TS2339: Property 'foo' does not exist on type 'string'.
+array_only_iteration.ts(8,22): error TS2339: Property 'foo' does not exist on type '"a" | 1'.
+  Property 'foo' does not exist on type '"a"'.
+array_only_iteration.ts(9,17): error TS18048: 'maybe' is possibly 'undefined'.
+array_only_iteration.ts(10,17): error TS2495: Type '{ [i: number]: string; length: number; }' is not an array type or a string type.
+array_only_iteration.ts(11,7): error TS2461: Type '{ a: number; }' is not an array type.
+array_only_iteration.ts(12,7): error TS2461: Type 'string | number[]' is not an array type.
+array_only_iteration.ts(13,7): error TS2461: Type 'string' is not an array type.
+array_only_iteration.ts(14,14): error TS2493: Tuple type '[1, "a"]' of length '2' has no element at index '2'.
+array_only_iteration.ts(15,7): error TS2461: Type 'number[] | undefined' is not an array type.
+array_only_iteration.ts(16,7): error TS2461: Type '{ [i: number]: string; length: number; }' is not an array type.
+array_only_iteration.ts(17,20): error TS2461: Type '{ a: number; }' is not an array type.
+array_only_iteration.ts(17,26): error TS2461: Type 'string | number[]' is not an array type.
+array_only_iteration.ts(17,32): error TS2461: Type 'string' is not an array type.
+array_only_iteration.ts(18,8): error TS2339: Property 'foo' does not exist on type 'any[]'.
+array_only_iteration.ts(20,1): error TS2461: Type 'string' is not an array type.
+array_only_iteration.ts(21,6): error TS2322: Type 'string' is not assignable to type 'number'.
+array_only_iteration.ts(23,6): error TS2339: Property 'foo' does not exist on type '[1, "a"]'.
+array_only_iteration.ts(24,13): error TS2461: Type '{ a: number; }' is not an array type.
+array_only_iteration.ts(25,13): error TS2461: Type 'string' is not an array type.
+array_only_iteration.ts(26,29): error TS7057: 'yield' expression implicitly results in an 'any' type because its containing generator lacks a return-type annotation.
+array_only_iteration.ts(27,17): error TS2495: Type '{}' is not an array type or a string type.
+exit 2

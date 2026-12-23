@@ -1,0 +1,13 @@
+jsdoc_overload_errors.js(2,6): error TS7010: 'h', which lacks return-type annotation, implicitly has an 'any' return type.
+jsdoc_overload_errors.js(5,12): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_overload_errors.js(6,43): error TS2304: Cannot find name 'Missing'.
+jsdoc_overload_errors.js(9,15): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_overload_errors.js(13,8): error TS7010: 'm', which lacks return-type annotation, implicitly has an 'any' return type.
+jsdoc_overload_errors.js(14,17): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_overload_errors.js(17,8): error TS2394: This overload signature is not compatible with its implementation signature.
+jsdoc_overload_errors.js(20,8): error TS2394: This overload signature is not compatible with its implementation signature.
+jsdoc_overload_errors.js(20,45): error TS1064: The return type of an async function or method must be the global Promise<T> type. Did you mean to write 'Promise<boolean>'?
+jsdoc_overload_errors.js(21,45): error TS1064: The return type of an async function or method must be the global Promise<T> type. Did you mean to write 'Promise<boolean>'?
+jsdoc_overload_errors.js(22,18): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_overload_errors.js(24,94): error TS7006: Parameter 'x' implicitly has an 'any' type.
+exit 2

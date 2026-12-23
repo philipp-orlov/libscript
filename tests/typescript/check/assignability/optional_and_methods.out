@@ -1,0 +1,25 @@
+optional_and_methods.ts(3,35): error TS2322: Type 'null' is not assignable to type 'string | undefined'.
+optional_and_methods.ts(3,58): error TS2322: Type '() => string' is not assignable to type '() => number'.
+  Type 'string' is not assignable to type 'number'.
+optional_and_methods.ts(4,28): error TS2322: Type '{ a: number; r: number; }' is not assignable to type 'T'.
+  Types of property 'a' are incompatible.
+    Type 'number' is not assignable to type 'string'.
+optional_and_methods.ts(5,31): error TS2322: Type 'T' is not assignable to type 'U'.
+  Types of property 'a' are incompatible.
+    Type 'string | undefined' is not assignable to type 'string'.
+      Type 'undefined' is not assignable to type 'string'.
+optional_and_methods.ts(5,47): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+optional_and_methods.ts(6,1): error TS2722: Cannot invoke an object which is possibly 'undefined'.
+optional_and_methods.ts(6,34): error TS2339: Property 'x' does not exist on type 'number'.
+optional_and_methods.ts(8,5): error TS2741: Property 'prop' is missing in type '() => string' but required in type 'Get'.
+optional_and_methods.ts(9,44): error TS2322: Type '(() => 1) & { prop: number; }' is not assignable to type 'Get'.
+  Type 'number' is not assignable to type 'string'.
+optional_and_methods.ts(11,26): error TS2322: Type '(x: 1) => void' is not assignable to type '(x: number) => void'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Type 'number' is not assignable to type '1'.
+optional_and_methods.ts(12,5): error TS2741: Property 'k' is missing in type '{}' but required in type '{ k: string | undefined; }'.
+optional_and_methods.ts(12,67): error TS2322: Type 'number' is not assignable to type 'string'.
+optional_and_methods.ts(13,42): error TS2322: Type 'undefined' is not assignable to type 'number'.
+optional_and_methods.ts(14,42): error TS2322: Type 'string' is not assignable to type 'number'.
+exit 2

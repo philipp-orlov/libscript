@@ -1,0 +1,7 @@
+augmentation_type_parameters.ts(2,28): error TS2428: All declarations of 'WeakRef' must have identical type parameters.
+augmentation_type_parameters.ts(3,18): error TS2314: Generic type 'WeakRef<T, U>' requires 2 type argument(s).
+augmentation_type_parameters.ts(4,22): error TS2339: Property 'foo' does not exist on type 'string'.
+lib.es2021.weakref.d.ts(18,11): error TS2428: All declarations of 'WeakRef' must have identical type parameters.
+lib.es2021.weakref.d.ts(30,25): error TS2314: Generic type 'WeakRef<T, U>' requires 2 type argument(s).
+lib.es2021.weakref.d.ts(37,41): error TS2314: Generic type 'WeakRef<T, U>' requires 2 type argument(s).
+exit 2

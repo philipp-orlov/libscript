@@ -1,0 +1,17 @@
+no_implicit_this.ts(1,16): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+no_implicit_this.ts(2,32): error TS2339: Property 'foo' does not exist on type 'number'.
+no_implicit_this.ts(2,42): error TS2339: Property 'b' does not exist on type '{ a: number; f(): void; readonly g: number; p: () => any; n: { m(): void; }; }'.
+no_implicit_this.ts(2,69): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+no_implicit_this.ts(2,103): error TS2339: Property 'foo' does not exist on type 'number'.
+no_implicit_this.ts(2,170): error TS2339: Property 'foo' does not exist on type 'number'.
+no_implicit_this.ts(2,194): error TS2339: Property 'a' does not exist on type '{ m(): void; }'.
+no_implicit_this.ts(3,39): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+no_implicit_this.ts(3,80): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+no_implicit_this.ts(3,109): error TS2339: Property 'y' does not exist on type 'typeof C'.
+no_implicit_this.ts(7,26): error TS2339: Property 'foo' does not exist on type 'number'.
+no_implicit_this.ts(7,36): error TS2339: Property 'f' does not exist on type '{ zz: number; }'.
+no_implicit_this.ts(8,27): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+no_implicit_this.ts(9,60): error TS2339: Property 'foo' does not exist on type 'HTMLElement'.
+no_implicit_this.ts(10,12): error TS7006: Parameter 'this' implicitly has an 'any' type.
+no_implicit_this.ts(12,1): error TS2532: Object is possibly 'undefined'.
+exit 2

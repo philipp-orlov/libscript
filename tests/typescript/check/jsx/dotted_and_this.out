@@ -1,0 +1,16 @@
+dotted_and_this.tsx(12,12): error TS2322: Type 'number' is not assignable to type 'string'.
+dotted_and_this.tsx(14,17): error TS2322: Type '2' is not assignable to type '1'.
+dotted_and_this.tsx(16,5): error TS2339: Property 'Missing' does not exist on type 'typeof UI'.
+dotted_and_this.tsx(17,2): error TS2604: JSX element type 'UI' does not have any construct or call signatures.
+dotted_and_this.tsx(18,2): error TS2304: Cannot find name 'Nope'.
+dotted_and_this.tsx(19,1): error TS2339: Property 'nope' does not exist on type 'JSX.IntrinsicElements'.
+dotted_and_this.tsx(20,2): error TS2304: Cannot find name 'Nope'.
+dotted_and_this.tsx(21,62): error TS2322: Type '2' is not assignable to type '1'.
+dotted_and_this.tsx(21,93): error TS2339: Property 'Z' does not exist on type 'K'.
+dotted_and_this.tsx(22,52): error TS2322: Type '{ x: number; }' is not assignable to type 'IntrinsicAttributes'.
+  Property 'x' does not exist on type 'IntrinsicAttributes'.
+dotted_and_this.tsx(23,45): error TS2339: Property 'foo' does not exist on type 'Element'.
+dotted_and_this.tsx(24,19): error TS2339: Property 'nul' does not exist on type 'JSX.IntrinsicElements'.
+dotted_and_this.tsx(24,45): error TS2604: JSX element type 'X' does not have any construct or call signatures.
+dotted_and_this.tsx(24,111): error TS2604: JSX element type 'Y' does not have any construct or call signatures.
+exit 2

@@ -1,0 +1,24 @@
+visibility.ts(2,32): error TS2341: Property 'p' is private and only accessible within class 'A'.
+visibility.ts(2,49): error TS2341: Property 'm' is private and only accessible within class 'A'.
+visibility.ts(2,59): error TS2341: Property 'm' is private and only accessible within class 'A'.
+visibility.ts(2,90): error TS2446: Property 'q' is protected and only accessible through an instance of class 'B'. This is an instance of class 'A'.
+visibility.ts(2,100): error TS2446: Property 'q' is protected and only accessible through an instance of class 'B'. This is an instance of class 'C'.
+visibility.ts(2,120): error TS2341: Property 'ps' is private and only accessible within class 'A'.
+visibility.ts(4,9): error TS2341: Property 'p' is private and only accessible within class 'A'.
+visibility.ts(4,20): error TS2445: Property 'q' is protected and only accessible within class 'A' and its subclasses.
+visibility.ts(4,25): error TS2341: Property 'ps' is private and only accessible within class 'A'.
+visibility.ts(4,31): error TS2445: Property 'qs' is protected and only accessible within class 'A' and its subclasses.
+visibility.ts(4,57): error TS2341: Property 'p' is private and only accessible within class 'A'.
+visibility.ts(5,54): error TS2415: Class 'E' incorrectly extends base class 'A'.
+  Property 'r' is private in type 'E' but not in type 'A'.
+visibility.ts(5,91): error TS2415: Class 'F' incorrectly extends base class 'A'.
+  Property 'q' is private in type 'F' but not in type 'A'.
+visibility.ts(8,3): error TS2341: Property 'p' is private and only accessible within class 'A'.
+visibility.ts(9,42): error TS2341: Property 'p' is private and only accessible within class 'A'.
+visibility.ts(9,47): error TS2446: Property 'q' is protected and only accessible through an instance of class 'B'. This is an instance of class 'A'.
+visibility.ts(10,36): error TS2341: Property 'p' is private and only accessible within class 'A'.
+visibility.ts(10,41): error TS2445: Property 'q' is protected and only accessible within class 'A' and its subclasses.
+visibility.ts(12,7): error TS2322: Type '"p"' is not assignable to type 'keyof A'.
+visibility.ts(14,5): error TS2339: Property 'p' does not exist on type '{ r: number; }'.
+visibility.ts(17,6): error TS2341: Property 'p' is private and only accessible within class 'A'.
+exit 2

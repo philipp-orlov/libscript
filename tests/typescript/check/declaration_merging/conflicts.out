@@ -1,0 +1,24 @@
+conflicts.ts(1,66): error TS2322: Type '2' is not assignable to type '1'.
+conflicts.ts(2,7): error TS2300: Duplicate identifier 'C'.
+conflicts.ts(2,22): error TS2300: Duplicate identifier 'C'.
+conflicts.ts(2,32): error TS2300: Duplicate identifier 'C'.
+conflicts.ts(3,10): error TS2814: Function with bodies can only merge with classes that are ambient.
+conflicts.ts(4,7): error TS2813: Class declaration cannot implement overload list for 'f'.
+conflicts.ts(5,6): error TS2567: Enum declarations can only merge with namespace or other enum declarations.
+conflicts.ts(6,7): error TS2567: Enum declarations can only merge with namespace or other enum declarations.
+conflicts.ts(9,11): error TS2434: A namespace declaration cannot be located prior to a class or function with which it is merged.
+conflicts.ts(11,6): error TS2300: Duplicate identifier 'T'.
+conflicts.ts(11,23): error TS2300: Duplicate identifier 'T'.
+conflicts.ts(11,33): error TS2300: Duplicate identifier 'T2'.
+conflicts.ts(11,47): error TS2300: Duplicate identifier 'T2'.
+conflicts.ts(11,53): error TS2440: Import declaration conflicts with local declaration of 'I'.
+conflicts.ts(15,12): error TS2300: Duplicate identifier 'a'.
+conflicts.ts(15,24): error TS2300: Duplicate identifier 'a'.
+conflicts.ts(15,51): error TS2481: Cannot initialize outer scoped variable 'b' in the same scope as block scoped declaration 'b'.
+conflicts.ts(16,15): error TS2300: Duplicate identifier 'a'.
+conflicts.ts(16,25): error TS2300: Duplicate identifier 'a'.
+conflicts.ts(18,28): error TS2481: Cannot initialize outer scoped variable 'i' in the same scope as block scoped declaration 'i'.
+conflicts.ts(18,44): error TS2300: Duplicate identifier 'k'.
+conflicts.ts(18,55): error TS2300: Duplicate identifier 'k'.
+conflicts.ts(18,80): error TS2481: Cannot initialize outer scoped variable 'm2' in the same scope as block scoped declaration 'm2'.
+exit 2

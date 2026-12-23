@@ -576,6 +576,37 @@ TEST(definesReplaceGlobalReads)
     CHECK(own.find("const x = DEBUG;") != std::string::npos);
 }
 
+TEST(aModuleCompilesWithReplacements)
+{
+    // The compiler reads the replaced names; what is a local, and the lines, stay.
+    script::SourceReplacements what;
+    what.defines = {{"XX", "5"}, {"process.env.MODE", "\"on\""}, {"LIST", "[1, 2]"}};
+    what.drop = {"trace", "log.debug"};
+    const auto run = [&](const std::string& body) {
+        js::Context ctx;
+        script::ModuleInfo info;
+        info.replace = &what;
+        ctx.global().set("compiled", ctx.run(ctx.compileModule(body, "r.js", info, {"module"}, script::Language::JavaScript)));
+        return ctx.eval("var out = { exports: 0 }; compiled(out); String(out.exports)").toString();
+    };
+    CHECK_EQ(run("module.exports = XX + LIST.length;"), std::string("7"));
+    CHECK_EQ(run("module.exports = [process.env.MODE, typeof XX, { XX }.XX];"), std::string("on,number,5"));
+    CHECK_EQ(run("function f(XX) { return () => XX; } module.exports = f(9)() + (() => XX)();"), std::string("14"));
+    CHECK_EQ(run("var n = 0; const log = 1; trace(n++); trace.deep.er(n++); module.exports = n + ',' + trace(1);"), std::string("0,undefined"));
+    CHECK_EQ(run("var hit = 0; { let trace = () => hit++; trace(); } module.exports = hit;"), std::string("1"));
+    CHECK_EQ(run("\n\nfunction late() { return XX; }\nmodule.exports = late() + ',' + new Error('x').stack.includes('r.js:4');"), std::string("5,true"));
+}
+
+TEST(jsxIsReadWhenTheHostAsks)
+{
+    js::Context ctx;
+    script::ModuleInfo info;
+    info.jsx = true;
+    const std::string src = "/* @jsx h */ const h = (t, p, ...c) => t + c.join(); module.exports = <b>x</b>;";
+    ctx.global().set("compiled", ctx.run(ctx.compileModule(src, "j.js", info, {"module"}, script::Language::JavaScript)));
+    CHECK_EQ(ctx.eval("var out = {}; compiled(out); out.exports").toString(), std::string("bx"));
+}
+
 TEST(thePrinterKeepsDecoratorsAndAccessorFields)
 {
     const std::string src = "const d = (v) => v; @d export class C { @d.x() m() {} @d static accessor #a = 1; accessor b; }";

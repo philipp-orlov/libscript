@@ -1,0 +1,22 @@
+extends_more.ts(3,11): error TS2320: Interface 'C' cannot simultaneously extend types 'A' and 'B'.
+  Named property 'x' of types 'A' and 'B' are not identical.
+extends_more.ts(5,11): error TS2430: Interface 'E' incorrectly extends interface 'A'.
+  Types of property 'x' are incompatible.
+    Type 'string | number' is not assignable to type 'string'.
+      Type 'number' is not assignable to type 'string'.
+extends_more.ts(9,21): error TS2312: An interface can only extend an object type or intersection of object types with statically known members.
+extends_more.ts(12,7): error TS2420: Class 'L' incorrectly implements interface 'H'.
+  Property 'p' is missing in type 'L' but required in type 'K'.
+extends_more.ts(16,6): error TS2339: Property 'foo' does not exist on type 'string'.
+extends_more.ts(17,9): error TS2339: Property 'foo' does not exist on type '1'.
+extends_more.ts(18,14): error TS2339: Property 'foo' does not exist on type 'string'.
+extends_more.ts(19,7): error TS2741: Property 'extra' is missing in type 'string[]' but required in type 'I'.
+extends_more.ts(22,5): error TS2339: Property 'foo' does not exist on type 'string'.
+extends_more.ts(23,3): error TS2339: Property 'm' does not exist on type 'N'.
+extends_more.ts(25,21): error TS2304: Cannot find name 'Missing'.
+extends_more.ts(27,25): error TS2411: Property 'a' of type 'string' is not assignable to 'string' index type 'number'.
+extends_more.ts(28,31): error TS2411: Property 'f' of type '() => void' is not assignable to 'string' index type 'number'.
+extends_more.ts(29,11): error TS2310: Type 'X1' recursively references itself as a base type.
+extends_more.ts(30,11): error TS2310: Type 'X2' recursively references itself as a base type.
+extends_more.ts(31,24): error TS2312: An interface can only extend an object type or intersection of object types with statically known members.
+exit 2

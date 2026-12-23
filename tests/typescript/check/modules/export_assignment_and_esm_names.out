@@ -1,0 +1,22 @@
+b.ts(1,77): error TS1192: Module '"/test/a"' has no default export.
+b.ts(2,1): error TS2632: Cannot assign to 'count' because it is an import.
+b.ts(3,1): error TS2632: Cannot assign to 'count' because it is an import.
+b.ts(4,1): error TS2632: Cannot assign to 'fixed' because it is an import.
+b.ts(5,1): error TS2632: Cannot assign to 'f' because it is an import.
+b.ts(6,4): error TS2540: Cannot assign to 'count' because it is a read-only property.
+b.ts(7,4): error TS2540: Cannot assign to 'f' because it is a read-only property.
+b.ts(8,1): error TS2632: Cannot assign to 'ns' because it is an import.
+b.ts(9,8): error TS2790: The operand of a 'delete' operator must be optional.
+b.ts(11,1): error TS2632: Cannot assign to 'K' because it is an import.
+b.ts(12,4): error TS2632: Cannot assign to 'count' because it is an import.
+b.ts(13,2): error TS2632: Cannot assign to 'fixed' because it is an import.
+b.ts(14,6): error TS2632: Cannot assign to 'count' because it is an import.
+b.ts(14,27): error TS2540: Cannot assign to 'fixed' because it is a read-only property.
+b.ts(15,10): error TS2323: Cannot redeclare exported variable 'c1'.
+b.ts(15,10): error TS2484: Export declaration conflicts with exported declaration of 'c1'.
+b.ts(15,19): error TS2300: Duplicate identifier 'c1'.
+b.ts(15,32): error TS2300: Duplicate identifier 'c1'.
+b.ts(15,51): error TS2323: Cannot redeclare exported variable 'c1'.
+b.ts(15,68): error TS2300: Duplicate identifier 'f'.
+b.ts(15,82): error TS2300: Duplicate identifier 'f'.
+exit 2

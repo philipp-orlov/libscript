@@ -1,0 +1,22 @@
+this_and_static.ts(4,19): error TS2322: Type 'A' is not assignable to type 'this'.
+  'A' is assignable to the constraint of type 'this', but 'this' could be instantiated with a different subtype of constraint 'A'.
+this_and_static.ts(6,55): error TS2339: Property 'x' does not exist on type 'typeof A'.
+this_and_static.ts(6,67): error TS2662: Cannot find name 'count'. Did you mean the static member 'A.count'?
+this_and_static.ts(7,34): error TS2322: Type 'string' is not assignable to type 'number'.
+this_and_static.ts(7,56): error TS2322: Type 'number' is not assignable to type 'string'.
+this_and_static.ts(11,19): error TS2339: Property 'foo' does not exist on type 'string'.
+this_and_static.ts(11,44): error TS2339: Property 'foo' does not exist on type 'string'.
+this_and_static.ts(11,56): error TS2322: Type '(o: B) => number' is not assignable to type '(o: A) => number'.
+  Types of parameters 'o' and 'o' are incompatible.
+    Property 'y' is missing in type 'A' but required in type 'B'.
+this_and_static.ts(11,102): error TS2741: Property 'y' is missing in type 'A' but required in type 'B'.
+this_and_static.ts(12,10): error TS2339: Property 'y' does not exist on type 'A'.
+this_and_static.ts(12,30): error TS2576: Property 'make' does not exist on type 'B'. Did you mean to access the static member 'B.make' instead?
+this_and_static.ts(13,16): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+this_and_static.ts(13,81): error TS2699: Static property 'prototype' conflicts with built-in property 'Function.prototype' of constructor function 'C'.
+this_and_static.ts(14,8): error TS2526: A 'this' type is available only in a non-static member of a class or interface.
+this_and_static.ts(14,24): error TS2564: Property 'p' has no initializer and is not definitely assigned in the constructor.
+this_and_static.ts(14,43): error TS2526: A 'this' type is available only in a non-static member of a class or interface.
+this_and_static.ts(14,84): error TS2684: The 'this' context of type 'D' is not assignable to method's 'this' of type 'string'.
+this_and_static.ts(15,43): error TS2741: Property 'y' is missing in type 'A' but required in type 'B'.
+exit 2

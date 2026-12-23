@@ -1,0 +1,26 @@
+attributes_types.tsx(13,4): error TS2322: Type 'number' is not assignable to type 'string'.
+attributes_types.tsx(14,10): error TS2322: Type 'string' is not assignable to type 'number'.
+attributes_types.tsx(15,10): error TS2322: Type 'string' is not assignable to type 'boolean | undefined'.
+attributes_types.tsx(16,30): error TS2339: Property 'foo' does not exist on type 'string'.
+attributes_types.tsx(17,10): error TS2322: Type '"z"' is not assignable to type '"x" | "y" | undefined'.
+attributes_types.tsx(18,23): error TS2322: Type '2' is not assignable to type '1'.
+attributes_types.tsx(19,21): error TS2353: Object literal may only specify known properties, and 'z' does not exist in type '{ k: 1; }'.
+attributes_types.tsx(20,2): error TS2322: Type '{}' is not assignable to type 'IntrinsicAttributes & { s: string; n?: number | undefined; b?: boolean | undefined; f?: ((x: string) => void) | undefined; u?: "x" | "y" | undefined; o?: { k: 1; } | undefined; }'.
+  Property 's' is missing in type '{}' but required in type '{ s: string; n?: number | undefined; b?: boolean | undefined; f?: ((x: string) => void) | undefined; u?: "x" | "y" | undefined; o?: { k: 1; } | undefined; }'.
+attributes_types.tsx(21,4): error TS2322: Type '{ S: string; }' is not assignable to type 'IntrinsicAttributes & { s: string; n?: number | undefined; b?: boolean | undefined; f?: ((x: string) => void) | undefined; u?: "x" | "y" | undefined; o?: { k: 1; } | undefined; }'.
+  Property 'S' does not exist on type 'IntrinsicAttributes & { s: string; n?: number | undefined; b?: boolean | undefined; f?: ((x: string) => void) | undefined; u?: "x" | "y" | undefined; o?: { k: 1; } | undefined; }'. Did you mean 's'?
+attributes_types.tsx(22,10): error TS2322: Type '{ s: string; extra: true; }' is not assignable to type 'IntrinsicAttributes & { s: string; n?: number | undefined; b?: boolean | undefined; f?: ((x: string) => void) | undefined; u?: "x" | "y" | undefined; o?: { k: 1; } | undefined; }'.
+  Property 'extra' does not exist on type 'IntrinsicAttributes & { s: string; n?: number | undefined; b?: boolean | undefined; f?: ((x: string) => void) | undefined; u?: "x" | "y" | undefined; o?: { k: 1; } | undefined; }'.
+attributes_types.tsx(24,10): error TS17001: JSX elements cannot have multiple attributes with the same name.
+attributes_types.tsx(25,4): error TS2322: Type 'boolean' is not assignable to type 'string'.
+attributes_types.tsx(27,10): error TS2322: Type '(x: any, y: any) => number' is not assignable to type '(x: string) => void'.
+  Target signature provides too few arguments. Expected 2 or more, but got 1.
+attributes_types.tsx(27,14): error TS7006: Parameter 'x' implicitly has an 'any' type.
+attributes_types.tsx(27,17): error TS7006: Parameter 'y' implicitly has an 'any' type.
+attributes_types.tsx(28,4): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+attributes_types.tsx(30,2): error TS2322: Type '{ s: number; }' is not assignable to type 'IntrinsicAttributes & { s: string; n?: number | undefined; b?: boolean | undefined; f?: ((x: string) => void) | undefined; u?: "x" | "y" | undefined; o?: { k: 1; } | undefined; }'.
+  Type '{ s: number; }' is not assignable to type '{ s: string; n?: number | undefined; b?: boolean | undefined; f?: ((x: string) => void) | undefined; u?: "x" | "y" | undefined; o?: { k: 1; } | undefined; }'.
+    Types of property 's' are incompatible.
+      Type 'number' is not assignable to type 'string'.
+exit 2

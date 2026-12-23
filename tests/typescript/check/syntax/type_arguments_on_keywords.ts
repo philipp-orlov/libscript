@@ -1,0 +1,9 @@
+let a: string<1>;
+let b: number.x;
+let c: any[number];
+let d: void[];
+let e: null.x;
+let f: this<string>;
+let g: never<1>;
+let h: undefined<1>;
+let i: symbol.iterator;

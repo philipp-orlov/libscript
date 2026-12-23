@@ -1,0 +1,21 @@
+main.ts(5,19): error TS6142: Module './x' was resolved to '/test/x.tsx', but '--jsx' is not set.
+main.ts(6,25): error TS6142: Module './x.js' was resolved to '/test/x.tsx', but '--jsx' is not set.
+main.ts(7,25): error TS6142: Module './x.jsx' was resolved to '/test/x.tsx', but '--jsx' is not set.
+main.ts(9,19): error TS2307: Cannot find module './z' or its corresponding type declarations.
+main.ts(12,19): error TS2307: Cannot find module './dir/none' or its corresponding type declarations.
+main.ts(13,19): error TS2307: Cannot find module './Dir2' or its corresponding type declarations.
+main.ts(14,10): error TS2305: Module '"./y"' has no exported member 't'.
+main.ts(14,19): error TS2846: A declaration file cannot be imported without 'import type'. Did you mean to import an implementation file './y.js' instead?
+main.ts(15,10): error TS2305: Module '"./x"' has no exported member 'u'.
+main.ts(15,19): error TS5097: An import path can only end with a '.tsx' extension when 'allowImportingTsExtensions' is enabled.
+main.ts(15,19): error TS6142: Module './x.tsx' was resolved to '/test/x.tsx', but '--jsx' is not set.
+main.ts(16,16): error TS2307: Cannot find module '.' or its corresponding type declarations.
+main.ts(17,16): error TS2307: Cannot find module '..' or its corresponding type declarations.
+main.ts(18,3): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(18,14): error TS2339: Property 'foo' does not exist on type '"file"'.
+main.ts(18,22): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(18,30): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(18,37): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(18,45): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(18,52): error TS2339: Property 'foo' does not exist on type '1'.
+exit 2

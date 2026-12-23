@@ -246,6 +246,8 @@ Parser::Parser(std::string_view source, std::string sourceName, bool typescript)
     : lexer_(source, sourceName), name_(std::move(sourceName)), source_(source),
       typescript_(typescript)
 {
+    dropUnread_ = typescript;
+    legacyDecorators_ = typescript && source.find("/* @experimentalDecorators ") != std::string_view::npos;
     lookaheadLimit_ = 32 * source.size() + 100000;
     configureJsx();
     lexNext(false);
@@ -345,11 +347,25 @@ bool Parser::startsDeclaration(Tok keyword) const
                 case Tok::Interface:
                 case Tok::Type: return !after.newlineBefore;
                 case Tok::Declare: return keyword == Tok::Export && !after.newlineBefore;
+                case Tok::Identifier: return keyword == Tok::Export && after.text == u"import";
                 default: return false;
             }
         case Tok::Abstract: return after.type == Tok::Class && !after.newlineBefore;
         default: return identifierLike(after.type) && !after.newlineBefore;
     }
+}
+
+/// `module X {`, the old way to write `namespace X {`.
+bool Parser::oldNamespaceAhead() const
+{
+    if (!typescript_ || !at(Tok::Identifier) || cur_.text != u"module")
+        return false;
+    Lexer probe = lexer_;
+    const Token name = probe.next(false);
+    if (!identifierLike(name.type) || name.newlineBefore)
+        return false;
+    const Tok after = probe.next(false).type;
+    return after == Tok::LBrace || after == Tok::Dot;
 }
 
 String Parser::propertyName()
@@ -519,13 +535,61 @@ void Parser::checkModuleNames(const ModuleSyntax& out, const std::vector<NodePtr
     }
 }
 
-std::uint32_t Parser::moduleRequest(String specifier, String type, String phase)
+void Parser::dropImports(ModuleSyntax& out, const std::vector<NodePtr>& body) const
+{
+    std::vector<String> read;
+    for (const ModuleSyntax::LocalExport& e : out.locals)
+        read.push_back(e.local);
+    std::vector<const Node*> todo;
+    if (dropUnread_)
+        for (const NodePtr& st : body)
+            todo.push_back(st.get());
+    // (A name that something else declares counts too: the import then stays, which does no harm.)
+    while (!todo.empty()) {
+        const Node* n = todo.back();
+        todo.pop_back();
+        if (!n)
+            continue;
+        if (n->kind == NK::Identifier &&
+            std::any_of(out.imports.begin(), out.imports.end(), [&](const ModuleSyntax::Import& i) { return i.local == n->text; }) &&
+            std::find(read.begin(), read.end(), n->text) == read.end())
+            read.push_back(n->text);
+        for (const NodePtr* child : {&n->a, &n->b, &n->c, &n->d})
+            todo.push_back(child->get());
+        for (const NodePtr& child : n->list)
+            todo.push_back(child.get());
+    }
+    if (dropUnread_)
+        out.imports.erase(std::remove_if(out.imports.begin(), out.imports.end(),
+                                         [&](const ModuleSyntax::Import& i) { return std::find(read.begin(), read.end(), i.local) == read.end(); }),
+                          out.imports.end());
+    for (const ModuleSyntax::Import& i : out.imports)
+        out.requests[i.request].needed = true;
+    std::vector<std::uint32_t> place(out.requests.size());
+    std::vector<ModuleSyntax::Request> requests;
+    for (std::size_t i = 0; i < out.requests.size(); ++i) {
+        place[i] = std::uint32_t(requests.size());
+        if (out.requests[i].needed)
+            requests.push_back(std::move(out.requests[i]));
+    }
+    out.requests = std::move(requests);
+    for (ModuleSyntax::Import& i : out.imports)
+        i.request = place[i.request];
+    for (ModuleSyntax::IndirectExport& e : out.indirect)
+        e.request = place[e.request];
+    for (std::uint32_t& star : out.stars)
+        star = place[star];
+}
+
+std::uint32_t Parser::moduleRequest(String specifier, String type, String phase, bool needed)
 {
     std::vector<ModuleSyntax::Request>& requests = module_->requests;
     for (std::size_t i = 0; i < requests.size(); ++i)
-        if (requests[i].specifier == specifier && requests[i].type == type && requests[i].phase == phase)
+        if (requests[i].specifier == specifier && requests[i].type == type && requests[i].phase == phase) {
+            requests[i].needed = requests[i].needed || needed;
             return std::uint32_t(i);
-    requests.push_back(ModuleSyntax::Request{std::move(specifier), std::move(type), std::move(phase)});
+        }
+    requests.push_back(ModuleSyntax::Request{std::move(specifier), std::move(type), std::move(phase), needed});
     return std::uint32_t(requests.size() - 1);
 }
 
@@ -557,10 +621,29 @@ String Parser::importAttributes()
     return type;
 }
 
+/// `x = require("y")` and `x = A.B`, after `import`: TypeScript's names for a CommonJS module and for a part of a namespace.
+bool Parser::importEqualsAhead(Lexer probe) const { return typescript_ && probe.next(false).type == Tok::Assign; }
+
+NodePtr Parser::importEquals(std::uint32_t line)
+{
+    NodePtr decl = makeNode(NK::VarDecl, line);
+    decl->varKind = VarKind::Const;
+    NodePtr target = identifier(cur_.text, line);
+    advance();
+    advance();  // =
+    NodePtr d = makeNode(NK::Declarator, line);
+    d->a = std::move(target);
+    d->b = assignment();
+    decl->list.push_back(std::move(d));
+    semicolon();
+    return decl;
+}
+
 NodePtr Parser::importDeclaration()
 {
     const std::uint32_t line = cur_.line;
     advance();  // import
+    const bool hadModuleSyntax = module_->hasModuleSyntax;
     module_->hasModuleSyntax = true;
     struct Pending
     {
@@ -568,6 +651,7 @@ NodePtr Parser::importDeclaration()
     };
     std::vector<Pending> bindings;
     bool typeOnly = false;
+    bool hasType = false;  // `import { type X } from`
     if (typescript_ && at(Tok::Type)) {
         // `import type X from`, `import type { X } from`, `import type * as X from`; but `import type from "x"` imports
         // a default named `type`.
@@ -608,22 +692,9 @@ NodePtr Parser::importDeclaration()
         goto from;
     }
     if (identifierLike(cur_.type) && !at(Tok::LBrace)) {
-        if (typescript_) {
-            // `import x = require("y")` and `import x = A.B`.
-            Lexer probe = lexer_;
-            if (probe.next(false).type == Tok::Assign) {
-                NodePtr decl = makeNode(NK::VarDecl, line);
-                decl->varKind = VarKind::Const;
-                NodePtr target = identifier(cur_.text, line);
-                advance();
-                advance();  // =
-                NodePtr d = makeNode(NK::Declarator, line);
-                d->a = std::move(target);
-                d->b = assignment();
-                decl->list.push_back(std::move(d));
-                semicolon();
-                return decl;
-            }
+        if (importEqualsAhead(lexer_)) {
+            module_->hasModuleSyntax = hadModuleSyntax;
+            return importEquals(line);
         }
         bindings.push_back(Pending{cur_.text, ascii("default")});
         advance();
@@ -667,6 +738,7 @@ NodePtr Parser::importDeclaration()
             }
             if (!skip)
                 bindings.push_back(Pending{local, imported});
+            hasType = hasType || skip;
             if (!eat(Tok::Comma))
                 break;
         }
@@ -686,7 +758,7 @@ from:
     semicolon();
     if (typeOnly)
         return makeNode(NK::Empty, line);
-    const std::uint32_t request = moduleRequest(std::move(specifier), std::move(type), std::move(phase));
+    const std::uint32_t request = moduleRequest(std::move(specifier), std::move(type), std::move(phase), bindings.empty() && !hasType);
     for (Pending& b : bindings) {
         for (const ModuleSyntax::Import& i : module_->imports)
             if (i.local == b.local)
@@ -700,6 +772,7 @@ NodePtr Parser::exportDeclaration()
 {
     const std::uint32_t line = cur_.line;
     advance();  // export
+    const bool hadModuleSyntax = module_->hasModuleSyntax;
     module_->hasModuleSyntax = true;
     auto fromClause = [&]() -> std::uint32_t {
         advance();  // from
@@ -831,7 +904,20 @@ NodePtr Parser::exportDeclaration()
     }
     if (typescript_ && at(Tok::Assign)) {
         // `export = value`: what a CommonJS module sets `module.exports` to.
-        fail("'export =' is not supported in a module; use 'export default'");
+        advance();
+        module_->hasModuleSyntax = hadModuleSyntax;
+        NodePtr target = makeNode(NK::Member, line);
+        target->a = identifier(ascii("module"), line);
+        noteName(target->a->text);
+        target->text = ascii("exports");
+        NodePtr set = makeNode(NK::Assign, line);
+        set->op = Tok::Assign;
+        set->a = std::move(target);
+        set->b = assignment();
+        semicolon();
+        NodePtr statement = makeNode(NK::ExprStatement, line);
+        statement->a = std::move(set);
+        return statement;
     }
     if (typescript_ && isAs()) {
         // `export as namespace X`: a declaration for scripts that a module does not need.
@@ -844,10 +930,15 @@ NodePtr Parser::exportDeclaration()
     std::vector<String> names;
     boundNames(*decl, names);
     const bool isConst = decl->kind == NK::VarDecl && decl->varKind == VarKind::Const;
-    const bool fixedKind = isConst || decl->kind == NK::FunctionDecl || decl->kind == NK::ClassDecl;
+    const bool fixedKind = isConst || decl->kind == NK::FunctionDecl ||
+                           (decl->kind == NK::ClassDecl && !legacyDecorators_);  // (its decorators may give another class)
+    // (An enum or a namespace may go on with what an earlier declaration exports.)
+    const bool merges = decl->kind == NK::EnumDecl || decl->kind == NK::ModuleDecl;
     if (!decl->declared)
         for (String& name : names)
-            module_->locals.push_back(ModuleSyntax::LocalExport{name, name, fixedKind});
+            if (!merges || std::none_of(module_->locals.begin(), module_->locals.end(),
+                                        [&](const ModuleSyntax::LocalExport& e) { return e.exported == name; }))
+                module_->locals.push_back(ModuleSyntax::LocalExport{name, name, fixedKind});
     return decl;
 }
 
@@ -881,6 +972,8 @@ NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& script
             fail(moduleError_);
         if (!typescript_)
             checkModuleNames(out, body);
+        if ((typescript_ || dropUnread_) && !out.requests.empty())
+            dropImports(out, body);
     }
     if (!typescript_) {
         // A name is exported once.
@@ -1126,6 +1219,12 @@ NodePtr Parser::statement()
                     fail("decorators need a class");
                 return exportDeclaration();
             }
+            if (startsDeclaration(Tok::Export)) {  // in a namespace
+                advance();
+                NodePtr n = classDeclaration(false);
+                n->exported = true;
+                return n;
+            }
             if (!at(Tok::Class))
                 fail("decorators need a class");
             return classDeclaration(false);
@@ -1201,8 +1300,15 @@ NodePtr Parser::statement()
         return typeAliasDeclaration();
     if (startsDeclaration(Tok::Interface))
         return interfaceDeclaration();
-    if (startsDeclaration(Tok::Namespace))
+    if (startsDeclaration(Tok::Namespace) || oldNamespaceAhead())
         return namespaceDeclaration();
+    if (typescript_ && at(Tok::Identifier) && cur_.text == u"import") {
+        Lexer probe = lexer_;
+        if (identifierLike(probe.next(false).type) && importEqualsAhead(probe)) {
+            advance();
+            return importEquals(line);
+        }
+    }
     if (startsDeclaration(Tok::Declare))
         return ambientDeclaration();
     if (startsDeclaration(Tok::Abstract)) {
@@ -1685,6 +1791,16 @@ NodePtr Parser::namespaceDeclaration()
         innermost->list.push_back(statement());
     }
     advance();
+    // A namespace with nothing but types is no value.
+    const bool hasValue = std::any_of(innermost->list.begin(), innermost->list.end(), [](const NodePtr& s) {
+        return !s->declared && s->kind != NK::Empty && s->kind != NK::TypeAlias && s->kind != NK::InterfaceDecl;
+    });
+    if (!hasValue)
+        for (Node* m = outer.get();; m = m->list[0].get()) {
+            m->declared = true;
+            if (m == innermost)
+                break;
+        }
     return outer;
 }
 
@@ -2881,6 +2997,10 @@ std::vector<NodePtr> Parser::parameterList(bool allowModifiers)
             continue;
         }
 
+        NodePtr decorators;
+        if (legacyDecorators_ && at(Tok::At))
+            decorators = decoratorList();
+
         // `constructor(private readonly x: T)` declares a field as well as a
         // parameter. The modifiers are only legal where a constructor body can
         // receive the assignment.
@@ -2924,6 +3044,7 @@ std::vector<NodePtr> Parser::parameterList(bool allowModifiers)
         param->readOnly = readOnly;
         param->visibility = visibility;
         param->isParamProp = isParamProp;
+        param->d = std::move(decorators);
         params.push_back(std::move(param));
         if (!at(Tok::RParen))
             expect(Tok::Comma, "','");
@@ -2972,9 +3093,13 @@ NodePtr Parser::functionExpression(bool isDeclaration)
 /// `@a.b`, `@a.b(arguments)` and `@(expression)`, one after another: the decorators of a class or of a class element.
 NodePtr Parser::decoratorList()
 {
-    if (typescript_)
-        fail("decorators are not supported in TypeScript");
     NodePtr list = makeNode(NK::Decorators, cur_.line);
+    list->prefix = legacyDecorators_;
+    if (legacyDecorators_) {
+        // What `erase` calls (a function compiled later says here which names it reads).
+        noteName(ascii("__legacyDecorateClassTS"));
+        noteName(ascii("__legacyDecorateParamTS"));
+    }
     while (eat(Tok::At)) {
         if (at(Tok::LParen)) {
             list->list.push_back(primary());
@@ -3103,11 +3228,12 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
         }
         // `accessor name`: a field with a getter and a setter. Before a line end, `accessor` is the name of a field.
         bool isAccessor = false;
-        if (!typescript_ && at(Tok::Identifier) && cur_.text == u"accessor" && !cur_.escaped) {
+        if (at(Tok::Identifier) && cur_.text == u"accessor" && !cur_.escaped) {
             Lexer probe = lexer_;
             const Token after = probe.next(false);
             if (!after.newlineBefore && after.type != Tok::LParen && after.type != Tok::Assign && after.type != Tok::Semicolon &&
-                after.type != Tok::RBrace && after.type != Tok::Eof) {
+                after.type != Tok::RBrace && after.type != Tok::Eof &&
+                !(typescript_ && (after.type == Tok::Colon || after.type == Tok::Question || after.type == Tok::Bang || after.type == Tok::Lt))) {
                 isAccessor = true;
                 advance();
             }
@@ -3157,6 +3283,8 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
             key->text = propertyName();
         }
 
+        if (legacyDecorators_ && memberDecorators && (isPrivate || isAccessor))
+            fail("with experimentalDecorators, a private name or an accessor field takes no decorators");
         const bool optional = typescript_ && eat(Tok::Question);
         if (typescript_ && at(Tok::Bang) && !cur_.newlineBefore)
             advance();  // definite assignment; nothing to check here
@@ -3763,9 +3891,9 @@ std::string jsxPragma(std::string_view src, std::string_view tag)
 
 }  // namespace
 
-void Parser::configureJsx()
+void Parser::configureJsx(bool always)
 {
-    jsx_.enabled = endsWith(name_, ".jsx") || endsWith(name_, ".tsx");
+    jsx_.enabled = always || endsWith(name_, ".jsx") || endsWith(name_, ".tsx");
     if (!jsx_.enabled)
         return;
     jsx_.factory = ascii("React.createElement");

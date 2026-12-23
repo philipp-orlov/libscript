@@ -1,0 +1,19 @@
+const_enums.ts(3,5): error TS2339: Property 'foo' does not exist on type 'C.A'.
+const_enums.ts(3,20): error TS2476: A const enum member can only be accessed using a string literal.
+const_enums.ts(3,34): error TS2475: 'const' enums can only be used in property or index access expressions or the right hand side of an import declaration or export assignment or type query.
+const_enums.ts(3,51): error TS2475: 'const' enums can only be used in property or index access expressions or the right hand side of an import declaration or export assignment or type query.
+const_enums.ts(3,54): error TS2475: 'const' enums can only be used in property or index access expressions or the right hand side of an import declaration or export assignment or type query.
+const_enums.ts(4,22): error TS2474: const enum member initializers must be constant expressions.
+const_enums.ts(4,41): error TS2477: 'const' enum member initializer was evaluated to a non-finite value.
+const_enums.ts(4,52): error TS2478: 'const' enum member initializer was evaluated to disallowed value 'NaN'.
+const_enums.ts(4,63): error TS2474: const enum member initializers must be constant expressions.
+const_enums.ts(5,17): error TS2322: Type '2' is not assignable to type 'C'.
+const_enums.ts(5,24): error TS2322: Type '100' is not assignable to type 'C'.
+const_enums.ts(5,75): error TS2322: Type '2' is not assignable to type 'C.A'.
+const_enums.ts(5,85): error TS2475: 'const' enums can only be used in property or index access expressions or the right hand side of an import declaration or export assignment or type query.
+const_enums.ts(6,44): error TS2367: This comparison appears to be unintentional because the types 'Amb.Q' and '4' have no overlap.
+const_enums.ts(6,57): error TS2367: This comparison appears to be unintentional because the types 'Amb.P' and 'Amb.Q' have no overlap.
+const_enums.ts(7,6): error TS2567: Enum declarations can only merge with namespace or other enum declarations.
+const_enums.ts(8,12): error TS2567: Enum declarations can only merge with namespace or other enum declarations.
+const_enums.ts(9,7): error TS2322: Type '"Z"' is not assignable to type '"A" | "B" | "D" | "E"'.
+exit 2

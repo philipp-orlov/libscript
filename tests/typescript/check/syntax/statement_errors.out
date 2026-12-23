@@ -1,0 +1,10 @@
+statement_errors.ts(9,11): error TS1109: Expression expected.
+statement_errors.ts(10,14): error TS1005: '(' expected.
+statement_errors.ts(10,18): error TS1005: ')' expected.
+statement_errors.ts(12,14): error TS1130: 'case' or 'default' expected.
+statement_errors.ts(12,19): error TS1128: Declaration or statement expected.
+statement_errors.ts(12,25): error TS1005: ';' expected.
+statement_errors.ts(12,27): error TS1128: Declaration or statement expected.
+statement_errors.ts(14,1): error TS1472: 'catch' or 'finally' expected.
+statement_errors.ts(15,1): error TS1005: '{' expected.
+exit 2

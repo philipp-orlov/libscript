@@ -1,0 +1,20 @@
+private_names.ts(2,3): error TS2300: Duplicate identifier '#x'.
+private_names.ts(8,84): error TS2339: Property '#y' does not exist on type 'A'.
+private_names.ts(9,16): error TS2339: Property '#z' does not exist on type 'A'.
+private_names.ts(9,25): error TS2803: Cannot assign to private method '#m'. Private methods are not writable.
+private_names.ts(9,44): error TS2540: Cannot assign to '#acc' because it is a read-only property.
+private_names.ts(9,59): error TS2540: Cannot assign to '#ro' because it is a read-only property.
+private_names.ts(9,75): error TS2790: The operand of a 'delete' operator must be optional.
+private_names.ts(9,75): error TS18011: The operand of a 'delete' operator cannot be a private identifier.
+private_names.ts(10,3): error TS2300: Duplicate identifier '#x'.
+private_names.ts(11,3): error TS18012: '#constructor' is a reserved word.
+private_names.ts(12,3): error TS18010: An accessibility modifier cannot be used with a private identifier.
+private_names.ts(14,9): error TS18013: Property '#x' is not accessible outside class 'A' because it has a private identifier.
+private_names.ts(15,62): error TS18013: Property '#x' is not accessible outside class 'A' because it has a private identifier.
+private_names.ts(16,72): error TS2339: Property '#q' does not exist on type 'any'.
+private_names.ts(17,13): error TS18016: Private identifiers are not allowed outside class bodies.
+private_names.ts(18,1): error TS18016: Private identifiers are not allowed outside class bodies.
+private_names.ts(19,22): error TS18013: Property '#x' is not accessible outside class 'A' because it has a private identifier.
+private_names.ts(20,84): error TS2322: Type 'string' is not assignable to type 'T'.
+  'T' could be instantiated with an arbitrary type which could be unrelated to 'string'.
+exit 2

@@ -1,0 +1,8 @@
+break_continue.ts(1,1): error TS1105: A 'break' statement can only be used within an enclosing iteration or switch statement.
+break_continue.ts(2,1): error TS1104: A 'continue' statement can only be used within an enclosing iteration statement.
+break_continue.ts(10,12): error TS1107: Jump target cannot cross function boundary.
+break_continue.ts(11,3): error TS1116: A 'break' statement can only jump to a label of an enclosing statement.
+break_continue.ts(17,3): error TS1115: A 'continue' statement can only jump to a label of an enclosing iteration statement.
+break_continue.ts(20,24): error TS1107: Jump target cannot cross function boundary.
+break_continue.ts(22,21): error TS1114: Duplicate label 'dup'.
+exit 2

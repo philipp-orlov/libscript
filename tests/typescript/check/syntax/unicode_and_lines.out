@@ -1,0 +1,5 @@
+unicode_and_lines.ts(2,24): error TS1005: ',' expected.
+unicode_and_lines.ts(3,16): error TS1005: ',' expected.
+unicode_and_lines.ts(4,16): error TS1005: ',' expected.
+unicode_and_lines.ts(5,20): error TS1109: Expression expected.
+exit 2

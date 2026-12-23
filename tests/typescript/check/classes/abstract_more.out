@@ -1,0 +1,35 @@
+abstract_more.ts(1,127): error TS2339: Property 'foo' does not exist on type 'number'.
+abstract_more.ts(1,155): error TS2715: Abstract property 'a' in class 'A' cannot be accessed in the constructor.
+abstract_more.ts(1,179): error TS1267: Property 'x' cannot have an initializer because it is marked abstract.
+abstract_more.ts(1,195): error TS1245: Method 'y' cannot have an implementation because it is marked abstract.
+abstract_more.ts(1,211): error TS1243: 'private' modifier cannot be used with 'abstract' modifier.
+abstract_more.ts(1,238): error TS1243: 'static' modifier cannot be used with 'abstract' modifier.
+abstract_more.ts(1,258): error TS1243: 'async' modifier cannot be used with 'abstract' modifier.
+abstract_more.ts(1,278): error TS1064: The return type of an async function or method must be the global Promise<T> type. Did you mean to write 'Promise<void>'?
+abstract_more.ts(2,1): error TS2511: Cannot create an instance of an abstract class.
+abstract_more.ts(3,7): error TS2655: Non-abstract class 'B' is missing implementations for the following members of 'A': 'a', 'm', 'g', 's' and 4 more.
+abstract_more.ts(4,7): error TS2415: Class 'C' incorrectly extends base class 'A'.
+  Property 'z' is private in type 'A' but not in type 'C'.
+abstract_more.ts(4,83): error TS7032: Property 's' implicitly has type 'any', because its set accessor lacks a parameter type annotation.
+abstract_more.ts(4,85): error TS7006: Parameter 'x' implicitly has an 'any' type.
+abstract_more.ts(5,30): error TS2416: Property 'm' in type 'D' is not assignable to the same property in base type 'A'.
+  Type '() => string' is not assignable to type '() => number'.
+    Type 'string' is not assignable to type 'number'.
+abstract_more.ts(6,7): error TS2655: Non-abstract class 'E' is missing implementations for the following members of 'D': 'g', 's', 'x', 'y' and 2 more.
+abstract_more.ts(6,21): error TS2416: Property 'a' in type 'E' is not assignable to the same property in base type 'D'.
+  Type 'number' is not assignable to type 'string'.
+abstract_more.ts(7,11): error TS1244: Abstract methods can only appear within an abstract class.
+abstract_more.ts(8,7): error TS2322: Type 'typeof C' is not assignable to type 'typeof A'.
+  Type 'C' is not assignable to type 'A'.
+    Property 'z' is private in type 'A' but not in type 'C'.
+abstract_more.ts(9,1): error TS2511: Cannot create an instance of an abstract class.
+abstract_more.ts(10,7): error TS2322: Type 'typeof A' is not assignable to type 'new () => A'.
+  Cannot assign an abstract constructor type to a non-abstract constructor type.
+abstract_more.ts(11,11): error TS2650: Non-abstract class expression is missing implementations for the following members of 'A': 'a', 'm', 'g', 's' and 4 more.
+abstract_more.ts(12,28): error TS2511: Cannot create an instance of an abstract class.
+abstract_more.ts(12,43): error TS2655: Non-abstract class 'L' is missing implementations for the following members of 'A': 'a', 'm', 'g', 's' and 4 more.
+abstract_more.ts(13,98): error TS2512: Overload signatures must all be abstract or non-abstract.
+abstract_more.ts(14,56): error TS2339: Property 'foo' does not exist on type 'void'.
+abstract_more.ts(15,7): error TS2655: Non-abstract class 'O' is missing implementations for the following members of 'A': 'a', 'g', 's', 'x' and 3 more.
+abstract_more.ts(15,40): error TS2513: Abstract method 'm' in class 'A' cannot be accessed via super expression.
+exit 2

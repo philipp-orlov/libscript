@@ -1,0 +1,30 @@
+b.ts(1,1): error TS6192: All imports in import declaration are unused.
+b.ts(3,20): error TS6196: 'T2' is declared but never used.
+b.ts(4,8): error TS6133: 'dd' is declared but its value is never read.
+b.ts(7,5): error TS6133: 'k' is declared but its value is never read.
+b.ts(8,6): error TS6196: 'Local' is declared but never used.
+b.ts(9,11): error TS6196: 'Unused' is declared but never used.
+b.ts(10,7): error TS6196: 'C' is declared but never used.
+b.ts(10,19): error TS6133: 'x' is declared but its value is never read.
+b.ts(10,26): error TS6133: '#y' is declared but its value is never read.
+b.ts(10,42): error TS6133: 'm' is declared but its value is never read.
+b.ts(10,65): error TS6133: 's' is declared but its value is never read.
+b.ts(10,84): error TS6133: 'g' is declared but its value is never read.
+b.ts(10,122): error TS6138: Property 'p' is declared but its value is never read.
+b.ts(11,6): error TS6196: 'E' is declared but never used.
+b.ts(12,11): error TS6133: 'N' is declared but its value is never read.
+b.ts(12,21): error TS6133: 'inner' is declared but its value is never read.
+b.ts(13,10): error TS6133: 'f' is declared but its value is never read.
+b.ts(14,15): error TS6133: 'rest' is declared but its value is never read.
+b.ts(15,7): error TS6198: All destructured elements are unused.
+b.ts(16,12): error TS6133: 'i' is declared but its value is never read.
+b.ts(17,12): error TS6133: 'j' is declared but its value is never read.
+b.ts(18,10): error TS6133: 'q' is declared but its value is never read.
+b.ts(22,7): error TS6133: '_u' is declared but its value is never read.
+b.ts(23,12): error TS6133: 'z' is declared but its value is never read.
+b.ts(25,6): error TS6196: 'G' is declared but never used.
+b.ts(26,10): error TS6133: 'g' is declared but its value is never read.
+b.ts(26,41): error TS6133: 'r' is declared but its value is never read.
+b.ts(28,8): error TS6133: 'eq' is declared but its value is never read.
+b.ts(30,30): error TS6133: 'r' is declared but its value is never read.
+exit 2

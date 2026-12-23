@@ -1,0 +1,3 @@
+a.js(3,20): error TS8032: Qualified name 'xyz.bar.p' is not allowed without a leading '@param {object} xyz.bar'.
+a.js(6,16): error TS2339: Property 'bar' does not exist on type 'object'.
+exit 2

@@ -1,0 +1,49 @@
+decorators_new_more.ts(3,107): error TS18048: 'c.name' is possibly 'undefined'.
+decorators_new_more.ts(3,114): error TS2339: Property 'foo' does not exist on type 'string'.
+decorators_new_more.ts(3,126): error TS2339: Property 'foo' does not exist on type '"class"'.
+decorators_new_more.ts(4,62): error TS1240: Unable to resolve signature of property decorator when called as an expression.
+  Argument of type 'undefined' is not assignable to parameter of type '(this: A, ...a: unknown[]) => unknown'.
+decorators_new_more.ts(4,62): error TS1270: Decorator function return type '(this: A, ...a: unknown[]) => unknown' is not assignable to type 'void | ((this: A, value: number) => number)'.
+  Type '(this: A, ...a: unknown[]) => unknown' is not assignable to type '(this: A, value: number) => number'.
+    Type 'unknown' is not assignable to type 'number'.
+decorators_new_more.ts(4,72): error TS1270: Decorator function return type '(x: string) => string' is not assignable to type 'void | ((this: A, value: number) => number)'.
+  Type '(x: string) => string' is not assignable to type '(this: A, value: number) => number'.
+    Types of parameters 'x' and 'value' are incompatible.
+      Type 'number' is not assignable to type 'string'.
+decorators_new_more.ts(4,104): error TS1241: Unable to resolve signature of method decorator when called as an expression.
+  Argument of type 'ClassGetterDecoratorContext<A, number> & { name: "g"; private: false; static: false; }' is not assignable to parameter of type 'ClassMethodDecoratorContext<A, (this: A) => number>'.
+    Types of property 'kind' are incompatible.
+      Type '"getter"' is not assignable to type '"method"'.
+decorators_new_more.ts(5,2): error TS1238: Unable to resolve signature of class decorator when called as an expression.
+  Argument of type 'typeof B' is not assignable to parameter of type 'abstract new (...a: any[]) => { id: number; }'.
+    Property 'id' is missing in type 'B' but required in type '{ id: number; }'.
+decorators_new_more.ts(6,2): error TS1238: Unable to resolve signature of class decorator when called as an expression.
+  Argument of type 'typeof C' is not assignable to parameter of type '(this: typeof C, ...a: unknown[]) => unknown'.
+    Type 'typeof C' provides no match for the signature '(this: typeof C, ...a: unknown[]): unknown'.
+decorators_new_more.ts(6,2): error TS1270: Decorator function return type '(this: typeof C, ...a: unknown[]) => unknown' is not assignable to type 'void | typeof C'.
+decorators_new_more.ts(7,12): error TS2304: Cannot find name 'nope'.
+decorators_new_more.ts(7,25): error TS1240: Unable to resolve signature of property decorator when called as an expression.
+  This expression is not callable.
+    Type 'Number' has no call signatures.
+decorators_new_more.ts(7,25): error TS1497: Expression must be enclosed in parentheses to be used as a decorator.
+decorators_new_more.ts(7,35): error TS1241: Unable to resolve signature of method decorator when called as an expression.
+  The runtime will invoke the decorator with 2 arguments, but the decorator expects 0.
+decorators_new_more.ts(7,56): error TS2554: Expected 2 arguments, but got 0.
+decorators_new_more.ts(7,69): error TS1241: Unable to resolve signature of method decorator when called as an expression.
+  Argument of type 'ClassMethodDecoratorContext<D, () => void> & { name: "e"; private: false; static: false; }' is not assignable to parameter of type 'ClassGetterDecoratorContext<unknown, unknown>'.
+    Types of property 'kind' are incompatible.
+      Type '"method"' is not assignable to type '"getter"'.
+decorators_new_more.ts(7,144): error TS1206: Decorators are not valid here.
+decorators_new_more.ts(9,12): error TS1270: Decorator function return type '(x: string) => string' is not assignable to type 'void | (() => number)'.
+  Type '(x: string) => string' is not assignable to type '() => number'.
+    Target signature provides too few arguments. Expected 1 or more, but got 0.
+decorators_new_more.ts(9,35): error TS1241: Unable to resolve signature of method decorator when called as an expression.
+  Argument of type '(x: string) => number' is not assignable to parameter of type '() => number'.
+    Target signature provides too few arguments. Expected 1 or more, but got 0.
+decorators_new_more.ts(9,35): error TS1270: Decorator function return type '(x: string) => string' is not assignable to type 'void | ((x: string) => number)'.
+  Type '(x: string) => string' is not assignable to type '(x: string) => number'.
+    Type 'string' is not assignable to type 'number'.
+decorators_new_more.ts(11,143): error TS2339: Property 'foo' does not exist on type '(this: T) => V'.
+decorators_new_more.ts(11,184): error TS2339: Property 'foo' does not exist on type 'T'.
+decorators_new_more.ts(11,215): error TS2339: Property 'foo' does not exist on type 'V'.
+exit 2

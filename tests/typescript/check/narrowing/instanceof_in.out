@@ -1,0 +1,25 @@
+instanceof_in.ts(2,62): error TS2339: Property 'c' does not exist on type 'A'.
+instanceof_in.ts(2,76): error TS2339: Property 'c' does not exist on type 'string | C'.
+  Property 'c' does not exist on type 'string'.
+instanceof_in.ts(2,137): error TS2339: Property 'foo' does not exist on type 'number'.
+instanceof_in.ts(3,61): error TS2339: Property 'foo' does not exist on type 'number'.
+instanceof_in.ts(3,100): error TS2339: Property 'foo' does not exist on type 'number'.
+instanceof_in.ts(3,137): error TS18046: 'x' is of type 'unknown'.
+instanceof_in.ts(4,79): error TS2339: Property 'c' does not exist on type '{ b: 2; a?: 3 | undefined; }'.
+instanceof_in.ts(4,93): error TS2339: Property 'b' does not exist on type '{ a: 1; } | { c: 4; }'.
+  Property 'b' does not exist on type '{ a: 1; }'.
+instanceof_in.ts(4,114): error TS18046: 'x.z' is of type 'unknown'.
+instanceof_in.ts(5,41): error TS18046: 'x.k' is of type 'unknown'.
+instanceof_in.ts(5,56): error TS2322: Type 'unknown' is not assignable to type 'string'.
+instanceof_in.ts(5,77): error TS2339: Property 'k' does not exist on type 'object'.
+instanceof_in.ts(6,36): error TS2322: Type 'string | A' is not assignable to type 'object'.
+  Type 'string' is not assignable to type 'object'.
+instanceof_in.ts(6,56): error TS2359: The right-hand side of an 'instanceof' expression must be either of type 'any', a class, function, or other type assignable to the 'Function' interface type, or an object type with a 'Symbol.hasInstance' method.
+instanceof_in.ts(6,75): error TS2359: The right-hand side of an 'instanceof' expression must be either of type 'any', a class, function, or other type assignable to the 'Function' interface type, or an object type with a 'Symbol.hasInstance' method.
+instanceof_in.ts(6,80): error TS2358: The left-hand side of an 'instanceof' expression must be of type 'any', an object type or a type parameter.
+instanceof_in.ts(7,68): error TS2339: Property 'b' does not exist on type 'T & A'.
+instanceof_in.ts(7,80): error TS2322: Type 'T' is not assignable to type 'object'.
+instanceof_in.ts(9,38): error TS2358: The left-hand side of an 'instanceof' expression must be of type 'any', an object type or a type parameter.
+instanceof_in.ts(9,71): error TS2339: Property 'length' does not exist on type 'string | number'.
+  Property 'length' does not exist on type 'number'.
+exit 2

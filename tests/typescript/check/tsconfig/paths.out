@@ -1,0 +1,6 @@
+tsconfig.json(1,131): error TS5061: Pattern 'bad**' can have at most one '*' character.
+tsconfig.json(1,141): error TS5090: Non-relative paths are not allowed. Did you forget a leading './'?
+tsconfig.json(1,155): error TS5090: Non-relative paths are not allowed. Did you forget a leading './'?
+tsconfig.json(1,181): error TS5066: Substitutions for pattern 'empty' shouldn't be an empty array.
+tsconfig.json(1,195): error TS5063: Substitutions for pattern 'notarr' should be an array.
+exit 2

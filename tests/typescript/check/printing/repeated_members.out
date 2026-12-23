@@ -1,0 +1,20 @@
+a.ts(3,3): error TS2741: Property 'u' is missing in type '{ t: { k: number; b: number; }; }' but required in type '{ t: { k: number; b: number; }; u: string; }'.
+a.ts(3,22): error TS1117: An object literal cannot have multiple properties with the same name.
+a.ts(4,3): error TS2741: Property 'u' is missing in type '{ t: { k: number[]; b: number; }; }' but required in type '{ t: { k: number[]; b: number; }; u: string; }'.
+a.ts(4,23): error TS1117: An object literal cannot have multiple properties with the same name.
+a.ts(5,3): error TS2741: Property 'u' is missing in type '{ t: { k: number; b: number; }; }' but required in type '{ t: { k: number; b: number; }; u: string; }'.
+a.ts(5,27): error TS1117: An object literal cannot have multiple properties with the same name.
+a.ts(6,3): error TS2741: Property 'u' is missing in type '{ t: { a: number; b: number; k(): void; }; }' but required in type '{ t: { a: number; b: number; k(): void; }; u: string; }'.
+a.ts(6,16): error TS2300: Duplicate identifier 'k'.
+a.ts(6,29): error TS1117: An object literal cannot have multiple properties with the same name.
+a.ts(6,29): error TS2300: Duplicate identifier 'k'.
+a.ts(6,35): error TS1119: An object literal cannot have property and accessor with the same name.
+a.ts(6,35): error TS2300: Duplicate identifier 'k'.
+a.ts(7,3): error TS2741: Property 'u' is missing in type '{ t: { readonly k: string; }; }' but required in type '{ t: { readonly k: string; }; u: string; }'.
+a.ts(7,20): error TS1119: An object literal cannot have property and accessor with the same name.
+a.ts(8,3): error TS2741: Property 'u' is missing in type '{ t: { k: string; }; }' but required in type '{ t: { k: string; }; u: string; }'.
+a.ts(9,3): error TS2741: Property 'u' is missing in type '{ t: { readonly k: number; }; }' but required in type '{ t: { readonly k: number; }; u: string; }'.
+a.ts(9,14): error TS2300: Duplicate identifier 'k'.
+a.ts(9,37): error TS1118: An object literal cannot have multiple get/set accessors with the same name.
+a.ts(9,37): error TS2300: Duplicate identifier 'k'.
+exit 2

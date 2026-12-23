@@ -1,0 +1,7 @@
+const_never_context.ts(2,6): error TS2345: Argument of type 'readonly [1, 2]' is not assignable to parameter of type 'never'.
+const_never_context.ts(3,7): error TS2322: Type 'readonly [1, 2]' is not assignable to type 'never'.
+const_never_context.ts(4,7): error TS2322: Type '{ readonly a: readonly [1]; }' is not assignable to type 'never'.
+const_never_context.ts(5,7): error TS2322: Type '(string | number)[]' is not assignable to type 'never'.
+const_never_context.ts(7,9): error TS2345: Argument of type 'readonly [1]' is not assignable to parameter of type 'never'.
+const_never_context.ts(9,36): error TS2322: Type 'string' is not assignable to type 'number'.
+exit 2

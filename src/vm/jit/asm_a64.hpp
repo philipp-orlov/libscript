@@ -1126,6 +1126,7 @@ public:
         pendingTest(kTmp, true);
         pendingMul_ = 1;
     }
+    void clz32(Reg r) { ins(0x5AC01000u | (std::uint32_t(X(r)) << 5) | std::uint32_t(X(r))); }
     void imul32(Reg d, Reg s)
     {
         int n = X(d), m = X(s);
@@ -1416,6 +1417,40 @@ public:
         ins(0x910003FCu);  // mov x28, sp
         moveStack(true, 8);
     }
+    /// The way from C++ into compiled code and back (`Stubs::run`): one frame with all that C++ wants kept, so that no
+    /// save or load waits for the one before it to move the stack.
+    void hostEnter()
+    {
+        ins(0xD10243FFu);  // sub sp, sp, #144
+        ins(0xA90057F4u);  // stp x20, x21, [sp]
+        ins(0xA90163F7u);  // stp x23, x24, [sp, #16]
+        ins(0xA9026BF9u);  // stp x25, x26, [sp, #32]
+        ins(0xA90373FBu);  // stp x27, x28, [sp, #48]
+        ins(0xA9047BFDu);  // stp x29, x30, [sp, #64]
+        ins(0x6D0527E8u);  // stp d8, d9, [sp, #80]
+        ins(0x6D062FEAu);  // stp d10, d11, [sp, #96]
+        ins(0x6D0737ECu);  // stp d12, d13, [sp, #112]
+        ins(0x6D083FEEu);  // stp d14, d15, [sp, #128]
+        ins(0xD10023FCu);  // sub x28, sp, #8: as if a return address had been pushed
+        ins(0xD10023FFu);  // sub sp, sp, #8
+    }
+    void hostCall(Reg r) { ins(0xD63F0000u | (std::uint32_t(X(r)) << 5)); }
+    void hostLeave()
+    {
+        ins(0xAA0803E0u);  // mov x0, x8: the result, where C++ looks for it
+        ins(0x910023FFu);  // add sp, sp, #8
+        ins(0xA94057F4u);  // ldp x20, x21, [sp]
+        ins(0xA94163F7u);  // ldp x23, x24, [sp, #16]
+        ins(0xA9426BF9u);  // ldp x25, x26, [sp, #32]
+        ins(0xA94373FBu);  // ldp x27, x28, [sp, #48]
+        ins(0xA9447BFDu);  // ldp x29, x30, [sp, #64]
+        ins(0x6D4527E8u);  // ldp d8, d9, [sp, #80]
+        ins(0x6D462FEAu);  // ldp d10, d11, [sp, #96]
+        ins(0x6D4737ECu);  // ldp d12, d13, [sp, #112]
+        ins(0x6D483FEEu);  // ldp d14, d15, [sp, #128]
+        ins(0x910243FFu);  // add sp, sp, #144
+        flags_ = Flags::None;
+    }
     void abiLeave()
     {
         ins(0xAA0803E0u);  // mov x0, x8: the result, where C++ looks for it
@@ -1514,6 +1549,34 @@ public:
     void abssd(int x, int y) { ins(0x1E60C000u | (std::uint32_t(V(y)) << 5) | std::uint32_t(V(x))); }
     void minsd(int x, int y) { fp2(0x1E605800u, x, y); }
     void maxsd(int x, int y) { fp2(0x1E604800u, x, y); }
+    /// `remainderOf` in place: xmm0 = xmm0 % xmm1. To `slow` with both as they were (but for the sign of xmm1, which does
+    /// not count) when the quotient is too large, or one is no finite number.
+    void modsd(Label& slow)
+    {
+        Label done;
+        const std::uint32_t t = kVTmp, sign = kAddr, w = kVal;
+        ins(0x9E660000u | sign);                                       // fmov x16, d0
+        ins(0x1E60C000u);                                              // fabs d0, d0
+        ins(0x1E60C021u);                                              // fabs d1, d1
+        ins(0x1E611800u | t);                                          // fdiv t, d0, d1
+        ins(0x1E65C000u | (t << 5) | t);                               // frintz t, t
+        ins(0x9E790000u | (t << 5) | w);                               // fcvtzu x17, t
+        ins(0xD340FC00u | (53u << 16) | (w << 5) | w);                 // lsr x17, x17, #53
+        ins(0xB5000000u | (9u << 5) | w);                              // cbnz x17, back
+        ins(0x1F418000u | (t << 5));                                   // fmsub d0, t, d1, d0
+        ins(0x1E602008u);                                              // fcmp d0, #0
+        ins(0x54000000u | (6u << 5) | 6u);                             // b.vs back
+        ins(0x54000000u | (2u << 5) | 10u);                            // b.ge
+        ins(0x1E612800u);                                              // fadd d0, d0, d1
+        ins(0xB6F80000u | (2u << 5) | sign);                           // tbz x16, #63
+        ins(0x1E614000u);                                              // fneg d0, d0
+        jmp(done);
+        ins(0x9E670000u | (sign << 5));                                // back: fmov d0, x16
+        jmp(slow);
+        bind(done);
+        flags_ = Flags::None;
+    }
+    static constexpr bool kModInline = true;
     /// `Math.round`: the ceiling, one less when that is more than a half above. `x` is not `y`.
     void roundsd(int x, int y)
     {

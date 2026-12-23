@@ -1,0 +1,10 @@
+polymorphic_as.tsx(7,7): error TS2322: Type '{ href: string; }' is not assignable to type '{ as?: "button" | undefined; } & { disabled?: boolean | undefined; onClick?: ((e: { x: number; }) => void) | undefined; children?: unknown; }'.
+  Property 'href' does not exist on type '{ as?: "button" | undefined; } & { disabled?: boolean | undefined; onClick?: ((e: { x: number; }) => void) | undefined; children?: unknown; }'.
+polymorphic_as.tsx(9,2): error TS2322: Type '{ as: "a"; }' is not assignable to type '{ as?: "a" | undefined; } & { href: string; children?: unknown; }'.
+  Property 'href' is missing in type '{ as: "a"; }' but required in type '{ href: string; children?: unknown; }'.
+polymorphic_as.tsx(10,14): error TS2322: Type 'number' is not assignable to type 'string'.
+polymorphic_as.tsx(11,23): error TS2322: Type '{ as: "a"; href: string; disabled: true; }' is not assignable to type '{ as?: "a" | undefined; } & { href: string; children?: unknown; }'.
+  Property 'disabled' does not exist on type '{ as?: "a" | undefined; } & { href: string; children?: unknown; }'.
+polymorphic_as.tsx(12,7): error TS2322: Type '"b"' is not assignable to type 'keyof IntrinsicElements | undefined'.
+polymorphic_as.tsx(13,25): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

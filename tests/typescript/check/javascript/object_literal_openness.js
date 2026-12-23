@@ -1,0 +1,20 @@
+// @checkJs: true
+const a = { x: 1 }; a.y = 2; a.y; a["z"] = 1; a.x = "s";
+const b = {}; b.p = 1; b.p.foo; b["q"] = "a"; b.q; b.r;
+module.exports = { a, helper: function (x) { return x; } }; module.exports.b = b; exports.c = 1;
+let c = {}; c.late = 1; c.late.foo; function init() { c.inner = 2; } c.inner;
+const d = { n: null, u: undefined, e: [] }; d.n = 1; d.u = "a"; d.e.push(1); d.n.foo; d.e[0].foo;
+const f = Object.create(null);
+f.any.thing;
+const g = new Map();
+g.set("a", 1);
+g.get(1).foo;
+const h = JSON.parse("{}");
+h.a.b;
+const [i, j] = [1];
+const { k, l = 1 } = {};
+const m = Object.assign({}, a, { w: 1 });
+m.w.foo;
+m.none;
+const s = new Set([1]);
+s.add("a");

@@ -1,0 +1,16 @@
+type U = { a: string; b?: number } | { a: number; c: boolean };
+declare let u: U;
+u.a.foo;
+u.b;
+u = { a: "x", c: true };
+u = { a: 1 };
+u = { a: 1, c: true, d: 1 };
+u = { a: true, c: true };
+u = {};
+u = { a: 1 as string | number, c: true };
+declare const v: string | { length: string };
+v.length.foo;
+const w: string[] | string = [1];
+const x: { k: "a"; v: 1 } | { k: "b"; v: 2 } = { k: "a", v: 2 };
+const y: { k: "a"; v: 1 } | { k: "b"; v: 2 } = { k: "c", v: 2 };
+const z: { k: "a"; v: 1 } | { k: "b"; v: 2 } = { v: 2 };

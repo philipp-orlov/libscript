@@ -1,0 +1,13 @@
+function_composition.ts(3,9): error TS2339: Property 'foo' does not exist on type 'boolean'.
+function_composition.ts(4,4): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+function_composition.ts(5,27): error TS2345: Argument of type '(s: string) => number' is not assignable to parameter of type '(a: string) => string'.
+  Type 'number' is not assignable to type 'string'.
+function_composition.ts(7,40): error TS2339: Property 'foo' does not exist on type 'string'.
+function_composition.ts(8,27): error TS2339: Property 'foo' does not exist on type 'number[]'.
+function_composition.ts(10,55): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+function_composition.ts(10,59): error TS2532: Object is possibly 'undefined'.
+function_composition.ts(10,76): error TS2339: Property 'foo' does not exist on type 'string'.
+function_composition.ts(10,91): error TS2339: Property 'foo' does not exist on type 'string'.
+function_composition.ts(12,33): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+function_composition.ts(12,51): error TS18046: 'x' is of type 'unknown'.
+exit 2

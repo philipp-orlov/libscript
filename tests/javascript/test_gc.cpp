@@ -283,7 +283,8 @@ TEST(deferredGarbageIsBoundedAndGoneWhenTheHostIsBack)
     options.memory = script::Context::Options::Memory::Deferred;
     options.cycles = script::Context::Options::Cycles::Manual;
     script::Context ctx(options);
-    ctx.eval("0");
+    // (The texts of the numbers below 1024 are kept once a program writes many of them: all are made before the count.)
+    ctx.eval("for (let i = 0; i < 4096; i++) String(i & 1023);");
     const auto before = ctx.stats();
     ctx.eval("var s = 0; for (let i = 0; i < 200000; i++) { const o = { a: [i], b: 'k' + i + '-' }; s += o.a[0] + o.b.length; }");
     ctx.eval("function nest(n) { const o = { n, s: 'deep' + n }; return n ? nest(n - 1) + o.n + o.s.length : 0; } nest(300);");

@@ -1,0 +1,14 @@
+instantiation_expressions.ts(4,4): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+instantiation_expressions.ts(6,8): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+instantiation_expressions.ts(9,7): error TS2322: Type '(x: string) => string' is not assignable to type 'typeof f<number>'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Type 'number' is not assignable to type 'string'.
+instantiation_expressions.ts(11,7): error TS2322: Type 'number' is not assignable to type 'boolean'.
+instantiation_expressions.ts(12,13): error TS2635: Type '<T>(x: T) => T' has no signatures for which the type argument list is applicable.
+instantiation_expressions.ts(13,21): error TS2635: Type '{ (...items: ConcatArray<never>[]): never[]; (...items: ConcatArray<never>[]): never[]; }' has no signatures for which the type argument list is applicable.
+instantiation_expressions.ts(15,3): error TS2344: Type 'number' does not satisfy the constraint 'string'.
+instantiation_expressions.ts(16,1): error TS2349: This expression is not callable.
+  Each member of the union type '(<T>(x: T) => T) | (<T extends string>(x: T) => T)' has signatures, but none of those signatures are compatible with each other.
+instantiation_expressions.ts(18,7): error TS2635: Type '() => void' has no signatures for which the type argument list is applicable.
+instantiation_expressions.ts(20,12): error TS2635: Type '{ a: 1; }' has no signatures for which the type argument list is applicable.
+exit 2

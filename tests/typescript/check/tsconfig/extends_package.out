@@ -1,0 +1,5 @@
+a.ts(1,16): error TS2532: Object is possibly 'undefined'.
+a.ts(1,34): error TS2550: Property 'at' does not exist on type 'number[]'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2022' or later.
+a.ts(1,41): error TS2584: Cannot find name 'document'. Do you need to change your target library? Try changing the 'lib' compiler option to include 'dom'.
+a.ts(1,55): error TS2550: Property 'replaceAll' does not exist on type '"a"'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2021' or later.
+exit 2

@@ -1,0 +1,38 @@
+error TS2318: Cannot find global type 'AsyncIterableIterator'.
+lib_option.ts(3,5): error TS2550: Property 'includes' does not exist on type 'number[]'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2016' or later.
+lib_option.ts(4,8): error TS2550: Property 'entries' does not exist on type 'ObjectConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2017' or later.
+lib_option.ts(5,5): error TS2550: Property 'padStart' does not exist on type '"a"'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2017' or later.
+lib_option.ts(6,9): error TS2550: Property 'allSettled' does not exist on type 'PromiseConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2020' or later.
+lib_option.ts(7,5): error TS2550: Property 'flat' does not exist on type 'number[]'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2019' or later.
+lib_option.ts(8,8): error TS2550: Property 'fromEntries' does not exist on type 'ObjectConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2019' or later.
+lib_option.ts(9,5): error TS2550: Property 'at' does not exist on type '"a"'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2022' or later.
+lib_option.ts(10,5): error TS2550: Property 'findLast' does not exist on type 'number[]'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2023' or later.
+lib_option.ts(10,14): error TS7006: Parameter 'x' implicitly has an 'any' type.
+lib_option.ts(11,11): error TS2339: Property 'groupBy' does not exist on type 'Map<any, any>'.
+lib_option.ts(12,8): error TS2550: Property 'groupBy' does not exist on type 'ObjectConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2024' or later.
+lib_option.ts(12,21): error TS7006: Parameter 'x' implicitly has an 'any' type.
+lib_option.ts(13,1): error TS2737: BigInt literals are not available when targeting lower than ES2020.
+lib_option.ts(14,1): error TS2583: Cannot find name 'BigInt'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2020' or later.
+lib_option.ts(15,1): error TS2584: Cannot find name 'document'. Do you need to change your target library? Try changing the 'lib' compiler option to include 'dom'.
+lib_option.ts(16,1): error TS2584: Cannot find name 'console'. Do you need to change your target library? Try changing the 'lib' compiler option to include 'dom'.
+lib_option.ts(17,1): error TS2304: Cannot find name 'setTimeout'.
+lib_option.ts(19,14): error TS2550: Property 'union' does not exist on type 'Set<number>'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2025' or later.
+lib_option.ts(20,7): error TS2550: Property 'fromAsync' does not exist on type 'ArrayConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2026' or later.
+lib_option.ts(21,5): error TS2304: Cannot find name 'WeakRef'.
+lib_option.ts(23,5): error TS2550: Property 'replaceAll' does not exist on type '"a"'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2021' or later.
+lib_option.ts(24,8): error TS2550: Property 'hasOwn' does not exist on type 'ObjectConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2022' or later.
+lib_option.ts(25,1): error TS2304: Cannot find name 'structuredClone'.
+lib_option.ts(26,6): error TS2550: Property 'ListFormat' does not exist on type 'typeof Intl'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2021' or later.
+lib_option.ts(27,8): error TS2339: Property 'asyncIterator' does not exist on type 'SymbolConstructor'.
+lib_option.ts(28,16): error TS2554: Expected 0-1 arguments, but got 2.
+lib_option.ts(29,5): error TS2550: Property 'matchAll' does not exist on type '"a"'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2020' or later.
+lib_option.ts(30,17): error TS2550: Property 'toSorted' does not exist on type 'number[]'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2023' or later.
+lib_option.ts(31,9): error TS2550: Property 'any' does not exist on type 'PromiseConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2021' or later.
+lib_option.ts(32,9): error TS2550: Property 'withResolvers' does not exist on type 'PromiseConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2024' or later.
+lib_option.ts(33,1): error TS2304: Cannot find name 'fetch'.
+lib_option.ts(34,1): error TS2304: Cannot find name 'window'.
+lib_option.ts(35,1): error TS2304: Cannot find name 'HTMLElement'.
+lib_option.ts(37,8): error TS2583: Cannot find name 'AsyncIterable'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2018' or later.
+lib_option.ts(38,8): error TS2304: Cannot find name 'Disposable'.
+lib_option.ts(39,1): error TS2304: Cannot find name 'URL'.
+exit 2

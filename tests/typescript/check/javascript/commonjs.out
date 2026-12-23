@@ -1,0 +1,26 @@
+a.js(1,112): error TS2339: Property 'foo' does not exist on type '1'.
+b.js(1,43): error TS2309: An export assignment cannot be used in a module with other exported elements.
+b.js(1,78): error TS2339: Property 'stat' does not exist on type 'typeof K'.
+esm.js(4,3): error TS2339: Property 'foo' does not exist on type '1'.
+esm.js(5,11): error TS2339: Property 'foo' does not exist on type 'number'.
+esm.js(6,5): error TS2339: Property 'foo' does not exist on type 'number'.
+esm.js(8,1): error TS2591: Cannot find name 'module'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.
+main.js(2,15): error TS2305: Module '"./a"' has no exported member 'z'.
+main.js(5,22): error TS2307: Cannot find module './miss' or its corresponding type declarations.
+main.js(6,19): error TS2591: Cannot find name 'fs'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.
+main.js(7,5): error TS2339: Property 'foo' does not exist on type '1'.
+main.js(8,3): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+main.js(9,5): error TS2339: Property 'foo' does not exist on type '"s"'.
+main.js(10,3): error TS2339: Property 'nope' does not exist on type 'typeof import("/test/a")'.
+main.js(11,11): error TS2339: Property 'foo' does not exist on type 'number'.
+main.js(12,3): error TS2339: Property 'stat' does not exist on type 'typeof K'.
+main.js(13,5): error TS2339: Property 'foo' does not exist on type 'number'.
+main.js(14,7): error TS2339: Property 'foo' does not exist on type 'string'.
+main.js(15,13): error TS2339: Property 'foo' does not exist on type 'number'.
+main.js(16,1): error TS2304: Cannot find name '__filename'.
+main.js(18,8): error TS2339: Property 'id' does not exist on type '{ exports: typeof import("/test/main"); }'.
+t.ts(1,58): error TS2339: Property 'foo' does not exist on type '1'.
+t.ts(1,65): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+t.ts(1,81): error TS2339: Property 'foo' does not exist on type 'number'.
+t.ts(1,111): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

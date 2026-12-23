@@ -1,0 +1,4 @@
+main.ts(1,53): error TS2339: Property 'foo' does not exist on type '"ios"'.
+main.ts(1,60): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(1,83): error TS2307: Cannot find module './c' or its corresponding type declarations.
+exit 2

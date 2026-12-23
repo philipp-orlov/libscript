@@ -1,0 +1,12 @@
+private_names.ts(5,8): error TS18064: Private identifiers cannot be used in destructuring patterns.
+private_names.ts(6,8): error TS18064: Private identifiers cannot be used in destructuring patterns.
+private_names.ts(7,8): error TS18064: Private identifiers cannot be used in destructuring patterns.
+private_names.ts(8,8): error TS18064: Private identifiers cannot be used in destructuring patterns.
+private_names.ts(9,8): error TS18016: Private identifiers are not allowed outside class bodies.
+private_names.ts(10,8): error TS18016: Private identifiers are not allowed outside class bodies.
+private_names.ts(10,8): error TS18064: Private identifiers cannot be used in destructuring patterns.
+private_names.ts(11,13): error TS18064: Private identifiers cannot be used in destructuring patterns.
+private_names.ts(12,8): error TS18064: Private identifiers cannot be used in destructuring patterns.
+private_names.ts(13,12): error TS18064: Private identifiers cannot be used in destructuring patterns.
+private_names.ts(14,13): error TS18064: Private identifiers cannot be used in destructuring patterns.
+exit 2

@@ -1,0 +1,11 @@
+declare function mk<A, B = A[]>(a: A, b?: B): { a: A; b: B };
+mk(1).b.foo;
+mk<string>("a").b.foo;
+mk<string, 1>("a", 2);
+mk<string>("a", [1]);
+declare function need<T, U>(u: U): [T, U];
+need<string>(1);
+need(1)[0].foo;
+need<string, number>("x");
+const curried = <T>() => <U>(u: U): [T, U] => null!;
+curried<string>()(1).foo;

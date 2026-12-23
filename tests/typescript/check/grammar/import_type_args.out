@@ -1,0 +1,6 @@
+import_type_args.ts(1,17): error TS1141: String literal expected.
+import_type_args.ts(2,24): error TS2307: Cannot find module './a' or its corresponding type declarations.
+import_type_args.ts(3,17): error TS2307: Cannot find module './a' or its corresponding type declarations.
+import_type_args.ts(4,17): error TS2307: Cannot find module './a' or its corresponding type declarations.
+import_type_args.ts(5,17): error TS2307: Cannot find module './a' or its corresponding type declarations.
+exit 2

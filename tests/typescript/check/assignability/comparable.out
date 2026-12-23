@@ -1,0 +1,33 @@
+comparable.ts(8,1): error TS2367: This comparison appears to be unintentional because the types '"x" | "y"' and '"z"' have no overlap.
+comparable.ts(10,1): error TS2367: This comparison appears to be unintentional because the types '1 | 2' and '3' have no overlap.
+comparable.ts(11,1): error TS2367: This comparison appears to be unintentional because the types 'string' and 'number' have no overlap.
+comparable.ts(12,1): error TS2839: This condition will always return 'false' since JavaScript compares objects by reference, not value.
+comparable.ts(16,1): error TS2367: This comparison appears to be unintentional because the types 'string | undefined' and 'number' have no overlap.
+comparable.ts(19,1): error TS2839: This condition will always return 'false' since JavaScript compares objects by reference, not value.
+comparable.ts(20,1): error TS2367: This comparison appears to be unintentional because the types '{ p: string; }' and 'never[]' have no overlap.
+comparable.ts(20,1): error TS2839: This condition will always return 'false' since JavaScript compares objects by reference, not value.
+comparable.ts(21,1): error TS2367: This comparison appears to be unintentional because the types '"a" | "b"' and '"c"' have no overlap.
+comparable.ts(22,1): error TS2845: This condition will always return 'false'.
+comparable.ts(23,1): error TS2845: This condition will always return 'false'.
+comparable.ts(24,1): error TS2845: This condition will always return 'true'.
+comparable.ts(25,36): error TS2678: Type '"z"' is not comparable to type '"x" | "y"'.
+comparable.ts(25,53): error TS2678: Type '1' is not comparable to type '"x" | "y"'.
+comparable.ts(26,27): error TS2678: Type '3' is not comparable to type '1 | 2'.
+comparable.ts(29,1): error TS2352: Conversion of type '{ p: string; }' to type '{ p: 1; }' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Types of property 'p' are incompatible.
+    Type 'string' is not comparable to type '1'.
+comparable.ts(31,1): error TS2352: Conversion of type '{ p: string; }' to type '{ q: 1; }' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Property 'q' is missing in type '{ p: string; }' but required in type '{ q: 1; }'.
+comparable.ts(32,1): error TS2352: Conversion of type 'number[]' to type 'string[]' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Type 'number' is not comparable to type 'string'.
+comparable.ts(35,1): error TS2352: Conversion of type 'null' to type 'string' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+comparable.ts(38,1): error TS2352: Conversion of type '() => void' to type '(x: 1) => 1' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Type 'void' is not comparable to type '1'.
+comparable.ts(41,1): error TS2352: Conversion of type 'A' to type 'B' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Types have separate declarations of a private property 'x'.
+comparable.ts(42,1): error TS2367: This comparison appears to be unintentional because the types 'A' and 'B' have no overlap.
+comparable.ts(43,1): error TS2365: Operator '<' cannot be applied to types 'string' and 'number'.
+comparable.ts(43,8): error TS2365: Operator '<' cannot be applied to types 'string' and 'number'.
+comparable.ts(43,30): error TS2365: Operator '<' cannot be applied to types 'string' and 'number'.
+comparable.ts(43,39): error TS18048: 'u' is possibly 'undefined'.
+exit 2

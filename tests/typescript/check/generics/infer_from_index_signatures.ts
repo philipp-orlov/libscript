@@ -1,0 +1,20 @@
+declare function vals<V>(o: { [k: string]: V }): V[];
+vals({ a: 1, b: "s" })[0].foo;
+vals([1, 2])[0].foo;
+declare function nums<V>(o: { [k: number]: V }): V;
+nums(["a"]).foo;
+nums({ 1: true }).foo;
+declare function recf<K extends string, V>(o: Record<K, V>): [K, V];
+recf({ a: 1, b: 2 })[0].foo;
+recf({ a: 1, b: "x" });
+interface I { a: number }
+declare const i: I;
+vals(i)[0].foo;
+declare function part<T>(o: { a?: T }): T;
+part({}).foo;
+part({ a: 1 }).foo;
+part({ b: 1 });
+declare function fn<T>(o: { f(): T }): T;
+fn({ f: () => 1 }).foo;
+fn({ f() { return [1]; } }).foo;
+fn({ f: 1 });

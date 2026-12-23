@@ -1,0 +1,26 @@
+exports_and_aliases.ts(1,191): error TS2322: Type 'number' is not assignable to type 'string'.
+exports_and_aliases.ts(2,5): error TS2339: Property 'foo' does not exist on type '1'.
+exports_and_aliases.ts(3,3): error TS2339: Property 'hidden' does not exist on type 'typeof A'.
+exports_and_aliases.ts(4,9): error TS2339: Property 'foo' does not exist on type '"a"'.
+exports_and_aliases.ts(5,5): error TS2322: Type 'number' is not assignable to type 'string'.
+exports_and_aliases.ts(7,3): error TS2339: Property 'foo' does not exist on type 'K'.
+exports_and_aliases.ts(8,3): error TS2339: Property 'E' does not exist on type 'typeof A'.
+exports_and_aliases.ts(10,7): error TS2339: Property 'foo' does not exist on type '"a"'.
+exports_and_aliases.ts(11,14): error TS2694: Namespace 'A' has no exported member 'Q'.
+exports_and_aliases.ts(13,3): error TS2339: Property 'foo' does not exist on type '1'.
+exports_and_aliases.ts(15,5): error TS2322: Type 'number' is not assignable to type 'string'.
+exports_and_aliases.ts(16,3): error TS2540: Cannot assign to 'x' because it is a read-only property.
+exports_and_aliases.ts(17,8): error TS2709: Cannot use namespace 'A' as a type.
+exports_and_aliases.ts(18,5): error TS2339: Property 'foo' does not exist on type 'string'.
+exports_and_aliases.ts(19,8): error TS2749: 'A.x' refers to a value, but is being used as a type here. Did you mean 'typeof A.x'?
+exports_and_aliases.ts(20,7): error TS2339: Property 'T' does not exist on type 'typeof C'.
+exports_and_aliases.ts(21,45): error TS2708: Cannot use namespace 'M' as a value.
+exports_and_aliases.ts(22,16): error TS2322: Type '2' is not assignable to type '1'.
+exports_and_aliases.ts(23,11): error TS2708: Cannot use namespace 'M' as a value.
+exports_and_aliases.ts(24,86): error TS2339: Property 'foo' does not exist on type 'number'.
+exports_and_aliases.ts(25,15): error TS1319: A default export can only be used in an ECMAScript-style module.
+exports_and_aliases.ts(25,47): error TS1194: Export declarations are not permitted in a namespace.
+exports_and_aliases.ts(25,66): error TS1147: Import declarations in a namespace cannot reference a module.
+exports_and_aliases.ts(25,66): error TS2307: Cannot find module 'y' or its corresponding type declarations.
+exports_and_aliases.ts(25,71): error TS1194: Export declarations are not permitted in a namespace.
+exit 2

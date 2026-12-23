@@ -1,0 +1,12 @@
+const a = { x: 1, x: 2 };
+const b = { x: 1, get x() { return 1; } };
+const c = { get x() { return 1; }, set x(v) { } };
+const d = { get x() { return 1; }, get x() { return 2; } };
+const e = { "x": 1, x: 2, ["x"]: 3 };
+const f = { 1: 1, "1": 2, 1.0: 3 };
+const g = { __proto__: null, "__proto__": null };
+const h = { x() { }, x: 1 };
+const i = { a = 1 };
+const j = { x?: 1 };
+const k = { m?() { } };
+const l = { public x: 1, async y: 2, readonly z: 3 };

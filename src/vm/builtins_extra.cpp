@@ -483,7 +483,7 @@ NATIVE(functionKindCtor)
 {
     UNUSED();
     if (!vm.ctx.options.runtimeCode)
-        return vm.throwError(ErrorCode::EvalError, "the Function constructor is disabled: the engine runs only the source its host gives it");
+        return vm.throwError(ErrorCode::EvalError, "Code generation from strings disallowed for this context");
     static const char* const heads[] = {"", "function*", "async function", "async function*"};
     String params;
     for (std::uint32_t i = 0; i + 1 < argc; ++i) {

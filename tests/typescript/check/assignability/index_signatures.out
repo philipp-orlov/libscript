@@ -1,0 +1,41 @@
+index_signatures.ts(4,13): error TS2322: Type 'string' is not assignable to type 'number'.
+index_signatures.ts(5,1): error TS2322: Type 'N' is not assignable to type 'S'.
+  Index signature for type 'string' is missing in type 'N'.
+index_signatures.ts(6,1): error TS2322: Type 'S' is not assignable to type 'N'.
+  'string' and 'number' index signatures are incompatible.
+    Type 'number' is not assignable to type 'string'.
+index_signatures.ts(8,6): error TS2322: Type 'number' is not assignable to type 'string'.
+index_signatures.ts(9,7): error TS2322: Type 'number' is not assignable to type 'string'.
+index_signatures.ts(11,1): error TS2322: Type '{ a: 1; b: "x"; }' is not assignable to type 'S'.
+  Property 'b' is incompatible with index signature.
+    Type 'string' is not assignable to type 'number'.
+index_signatures.ts(12,22): error TS2322: Type 'I' is not assignable to type 'S'.
+  Index signature for type 'string' is missing in type 'I'.
+index_signatures.ts(12,54): error TS2322: Type 'C' is not assignable to type 'S'.
+  Index signature for type 'string' is missing in type 'C'.
+index_signatures.ts(12,88): error TS2322: Type '{ a: undefined; }' is not assignable to type 'S'.
+  Property 'a' is incompatible with index signature.
+    Type 'undefined' is not assignable to type 'number'.
+index_signatures.ts(13,41): error TS2322: Type 'I' is not assignable to type 'Record<string, unknown>'.
+  Index signature for type 'string' is missing in type 'I'.
+index_signatures.ts(13,68): error TS2322: Type 'never[]' is not assignable to type 'Record<string, unknown>'.
+  Index signature for type 'string' is missing in type 'never[]'.
+index_signatures.ts(13,76): error TS2322: Type '() => number' is not assignable to type 'Record<string, unknown>'.
+  Index signature for type 'string' is missing in type '() => number'.
+index_signatures.ts(13,89): error TS2322: Type 'Date' is not assignable to type 'Record<string, unknown>'.
+  Index signature for type 'string' is missing in type 'Date'.
+index_signatures.ts(13,105): error TS2322: Type 'number' is not assignable to type 'Record<string, unknown>'.
+index_signatures.ts(15,1): error TS2741: Property 'a' is missing in type 'S' but required in type '{ [k: string]: string | number; a: number; }'.
+index_signatures.ts(16,13): error TS2322: Type 'boolean' is not assignable to type 'string | number'.
+index_signatures.ts(17,1): error TS2322: Type '{ [k: string]: string | number; a: number; }' is not assignable to type 'S'.
+  'string' index signatures are incompatible.
+    Type 'string | number' is not assignable to type 'number'.
+      Type 'string' is not assignable to type 'number'.
+index_signatures.ts(19,1): error TS2741: Property 'a' is missing in type 'S' but required in type '{ a: number; }'.
+index_signatures.ts(23,36): error TS2322: Type '{ [x: symbol]: 2; }' is not assignable to type '{ [k: symbol]: 1; }'.
+  'symbol' index signatures are incompatible.
+    Type '2' is not assignable to type '1'.
+index_signatures.ts(23,59): error TS2322: Type 'S' is not assignable to type '{ [k: symbol]: 1; }'.
+  Index signature for type 'symbol' is missing in type 'S'.
+index_signatures.ts(23,104): error TS2322: Type '2' is not assignable to type '1'.
+exit 2

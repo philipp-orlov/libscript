@@ -1,0 +1,19 @@
+switch_exhaustive.ts(4,19): error TS2366: Function lacks ending return statement and return type does not include 'undefined'.
+switch_exhaustive.ts(5,85): error TS2345: Argument of type '{ k: "b"; y: 2; } | { k: "c"; z: 3; }' is not assignable to parameter of type 'never'.
+  Type '{ k: "b"; y: 2; }' is not assignable to type 'never'.
+switch_exhaustive.ts(6,57): error TS2339: Property 'foo' does not exist on type '{ k: "a"; x: 1; } | { k: "b"; y: 2; }'.
+  Property 'foo' does not exist on type '{ k: "a"; x: 1; }'.
+switch_exhaustive.ts(6,74): error TS2678: Type '"d"' is not comparable to type '"a" | "b" | "c"'.
+switch_exhaustive.ts(6,97): error TS2339: Property 'foo' does not exist on type '{ k: "c"; z: 3; }'.
+switch_exhaustive.ts(6,106): error TS2339: Property 'foo' does not exist on type 'S'.
+  Property 'foo' does not exist on type '{ k: "a"; x: 1; }'.
+switch_exhaustive.ts(7,56): error TS2339: Property 'foo' does not exist on type '{ k: "a"; x: 1; }'.
+switch_exhaustive.ts(7,88): error TS2339: Property 'foo' does not exist on type '{ k: "b"; y: 2; }'.
+switch_exhaustive.ts(7,111): error TS2339: Property 'foo' does not exist on type '{ k: "c"; z: 3; }'.
+switch_exhaustive.ts(8,27): error TS2366: Function lacks ending return statement and return type does not include 'undefined'.
+switch_exhaustive.ts(9,78): error TS2339: Property 'foo' does not exist on type 'string'.
+switch_exhaustive.ts(9,107): error TS2339: Property 'foo' does not exist on type 'number'.
+switch_exhaustive.ts(9,123): error TS2339: Property 'foo' does not exist on type 'never'.
+switch_exhaustive.ts(11,78): error TS2454: Variable 'r' is used before being assigned.
+switch_exhaustive.ts(12,86): error TS2339: Property 'foo' does not exist on type 'never'.
+exit 2

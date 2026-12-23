@@ -1,0 +1,15 @@
+main.ts(1,21): error TS2614: Module '"foo"' has no exported member 'c'. Did you mean to use 'import c from "foo"' instead?
+main.ts(4,15): error TS2305: Module '"*.svg"' has no exported member 'nope'.
+main.ts(6,19): error TS2459: Module '"outer"' declares 'hidden' locally, but it is not exported.
+main.ts(7,5): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+main.ts(7,11): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(7,18): error TS2339: Property 'foo' does not exist on type 'string'.
+main.ts(7,57): error TS2339: Property 'bar' does not exist on type 'string'.
+main.ts(7,66): error TS2339: Property 'foo' does not exist on type 'string'.
+main.ts(7,81): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(7,89): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(8,16): error TS2307: Cannot find module 'unknown-module' or its corresponding type declarations.
+main.ts(8,48): error TS2307: Cannot find module './x.txt' or its corresponding type declarations.
+main.ts(9,19): error TS2307: Cannot find module './relative' or its corresponding type declarations.
+types.d.ts(7,16): error TS2436: Ambient module declaration cannot specify relative module name.
+exit 2

@@ -1,0 +1,18 @@
+global_this.ts(2,15): error TS2339: Property 'foo' does not exist on type 'number'.
+global_this.ts(3,12): error TS2339: Property 'gl' does not exist on type 'typeof globalThis'.
+global_this.ts(4,17): error TS2339: Property 'foo' does not exist on type 'string'.
+global_this.ts(5,12): error TS2339: Property 'GC' does not exist on type 'typeof globalThis'.
+global_this.ts(6,12): error TS2339: Property 'GE' does not exist on type 'typeof globalThis'.
+global_this.ts(7,17): error TS2339: Property 'foo' does not exist on type '1'.
+global_this.ts(8,12): error TS7017: Element implicitly has an 'any' type because type 'typeof globalThis' has no index signature.
+global_this.ts(9,1): error TS7053: Element implicitly has an 'any' type because expression of type '"zz"' can't be used to index type 'typeof globalThis'.
+  Property 'zz' does not exist on type 'typeof globalThis'.
+global_this.ts(10,1): error TS2322: Type 'string' is not assignable to type 'number'.
+global_this.ts(11,26): error TS2339: Property 'foo' does not exist on type 'number'.
+global_this.ts(12,9): error TS2339: Property 'foo' does not exist on type 'number'.
+global_this.ts(13,11): error TS2339: Property 'foo' does not exist on type 'number'.
+global_this.ts(14,8): error TS2339: Property 'zz' does not exist on type 'Window & typeof globalThis'.
+global_this.ts(18,6): error TS2339: Property 'foo' does not exist on type 'number'.
+global_this.ts(19,29): error TS2339: Property 'foo' does not exist on type 'boolean'.
+global_this.ts(22,5): error TS2322: Type 'string' is not assignable to type 'number'.
+exit 2

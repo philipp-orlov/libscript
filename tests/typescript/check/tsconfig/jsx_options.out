@@ -1,0 +1,6 @@
+tsconfig.json(1,44): error TS5053: Option 'reactNamespace' cannot be specified with option 'jsxFactory'.
+tsconfig.json(1,44): error TS5089: Option 'jsxFactory' cannot be specified when option 'jsx' is 'react-jsx'.
+tsconfig.json(1,63): error TS5089: Option 'jsxFragmentFactory' cannot be specified when option 'jsx' is 'react-jsx'.
+tsconfig.json(1,85): error TS18035: Invalid value for 'jsxFragmentFactory'. '1x' is not a valid identifier or qualified-name.
+tsconfig.json(1,91): error TS5089: Option 'reactNamespace' cannot be specified when option 'jsx' is 'react-jsx'.
+exit 2

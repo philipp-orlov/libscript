@@ -1,0 +1,9 @@
+type_errors.ts(3,38): error TS2344: Type 'T' does not satisfy the constraint 'string'.
+  Type 'T' is not assignable to type 'string'.
+type_errors.ts(4,13): error TS2536: Type '"x"' cannot be used to index type 'T'.
+type_errors.ts(5,43): error TS2536: Type '"x"' cannot be used to index type 'T'.
+type_errors.ts(6,43): error TS2536: Type 'number' cannot be used to index type 'T'.
+type_errors.ts(7,39): error TS2344: Type 'U' does not satisfy the constraint 'string'.
+type_errors.ts(9,25): error TS2304: Cannot find name 'Foo'.
+type_errors.ts(11,32): error TS2344: Type 'U' does not satisfy the constraint 'string'.
+exit 2

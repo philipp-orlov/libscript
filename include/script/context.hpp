@@ -121,6 +121,13 @@ private:
 
 // --------------------------------------------------------------- module ---
 
+/// Names of the global scope that a module's code reads as something else (`ModuleInfo::replace`).
+struct SourceReplacements
+{
+    std::vector<std::pair<std::string, std::string>> defines;  ///< as `TranspileOptions::defines`
+    std::vector<std::string> drop;                             ///< as `TranspileOptions::drop`
+};
+
 /// What a JavaScript or TypeScript module needs from its host (`Context::compileModule`). The compiled program's value is a
 /// function. A module (`isModule`) is called as `f(module, ns0, ns1, ...)`: `module` is an object of the host's, and each
 /// `nsI` the namespace object of `requests[imports[I].request]`. The module first calls `module.export([name0, getter0,
@@ -166,6 +173,11 @@ struct ModuleInfo
     /// cycle can call its functions before this one has run. The first `next()` of the generator runs the module, to
     /// its end or, when `isAsync`, to its first `await` (the promise `next()` gave is settled at its end).
     bool twoStep = false;
+    /// Set by the host before the call: what the code reads in place of some global names. The rest of the source, its
+    /// lines and its columns stay as they are.
+    const SourceReplacements* replace = nullptr;
+    /// Set by the host before the call: read JSX, whatever the name of the source ends with.
+    bool jsx = false;
 };
 
 // ------------------------------------------------------------------ jit ---
@@ -481,8 +493,33 @@ public:
     /// `fn` may throw what a `NativeFunction` may. `returnsValue` false: the function gives `undefined`.
     /// `release(data)` is called when the function is collected.
     using NumberFunction = double (*)(void* data, const double* args, std::size_t count);
+    /// A second way into such a function, for compiled code: `call(target, slots)` with each argument in a slot of 8 bytes
+    /// as its kind says (an int32 in the low half, a float in the low half, a double), and the result in the first slot.
+    /// It runs no script, makes no value and throws nothing. Not 0: it failed; the engine then calls `fn`, which throws
+    /// what ended this call and does not run the function again.
+    struct NumberEntry
+    {
+        static constexpr std::size_t kMost = 8;
+        /// Bool: only a result, 0 or 1 in the low half. Address: only a parameter of `function`, a pointer.
+        enum Kind : std::uint8_t { None, Int32, Float, Double, Bool, Address };
+        int (*call)(void* target, std::uint64_t* slots) = nullptr;
+        void* target = nullptr;
+        /// In place of `call`: a C function with these parameters (at most `kMostWhole` that are no floating-point
+        /// numbers) and this result, called as it is while the int at `busy` is 0. It must not call back into the engine.
+        static constexpr std::size_t kMostWhole = 6;
+        void* function = nullptr;
+        const int* busy = nullptr;
+        std::uint8_t count = 0;
+        Kind params[kMost] = {};
+        Kind result = None;
+    };
+    /// `entry(data, out)`, when given, fills in the second way or returns false when there is none: asked once, for a
+    /// function that is called often.
     Value numberFunction(std::string_view name, NumberFunction fn, void* data, int arity, bool returnsValue = true,
-                         void (*release)(void* data) = nullptr);
+                         void (*release)(void* data) = nullptr, bool (*entry)(void* data, NumberEntry& out) = nullptr);
+    /// Gives a function made with `function` such a second way. Compiled code takes it when every argument is a number.
+    /// Its `call` may also return not 0 without having done anything: the function is then called the ordinary way.
+    void numberEntry(const Value& fn, void* data, bool (*entry)(void* data, NumberEntry& out));
     /// Wrap any C++ callable as a JavaScript function, converting arguments
     /// and results automatically. Defined in binding.hpp.
     template <class F>
@@ -536,7 +573,8 @@ public:
     double settleAsyncWaits(double waitMs = 0);
     /// A deep copy of the object `value` into `copy`, when it is plain data all the way down: plain objects (the usual
     /// prototype, enumerable data properties with names that are no index and no symbol), arrays as they are made (no
-    /// hole, no property besides the elements), strings, numbers, booleans, null, undefined and BigInts. An object
+    /// hole, no property besides the elements), Dates, Maps and Sets with no property of their own, strings, numbers,
+    /// booleans, null, undefined and BigInts. An object
     /// reached twice is copied once. False, with nothing copied, for anything else: the host copies that its own way
     /// (`structuredClone`).
     bool cloneData(const Value& value, Value& copy);
@@ -558,6 +596,9 @@ public:
     /// Resolve as the resolve function would: a thenable is followed. A promise settled already does not change.
     void resolvePromise(const Value& promise, const Value& value);
     void rejectPromise(const Value& promise, const Value& reason);
+    /// Calls one of the functions when the promise settles, as its `then` would, but a rejection that nothing else handles
+    /// is still reported as unhandled. Throws `Error(TypeError)` for a value that is not a promise.
+    void watchPromise(const Value& promise, const Value& onFulfilled, const Value& onRejected);
     /// `Promise.resolve(value)` for a value that is not a promise, and `Promise.reject(reason)`.
     Value resolvedPromise(const Value& value);
     Value rejectedPromise(const Value& reason);
@@ -642,6 +683,9 @@ public:
     /// `stats()` and otherwise leave the context alone: entering it for anything else also stops the program with
     /// `Interrupted`, whatever the handler returns.
     void setInterruptHandler(std::function<bool()> handler);
+    /// `Options::runtimeCode`, changed while the context lives: a host can start with it on, or allow it for one call.
+    void setRuntimeCode(bool on);
+    bool runtimeCode() const noexcept;
     /// Where `Console.Write`, `console.log` and friends go. Defaults to
     /// stdout/stderr.
     void setPrintHandler(std::function<void(std::string_view text, bool isError)> handler);
@@ -649,9 +693,15 @@ public:
     void setReadLineHandler(std::function<bool(std::string&)> handler);
     /// Reports a rejected promise that nothing ever handled.
     void setUnhandledRejectionHandler(std::function<void(const Value&)> handler);
+    /// The same, with the promise too.
+    void setUnhandledRejectionHandler(std::function<void(const Value& reason, const Value& promise)> handler);
     /// Receives what a queued plain job (`queueMicrotask`, `enqueueMicrotask`) threw. Without a handler the exception is
     /// dropped. What the handler throws is dropped too, as is what an unhandled-rejection handler throws.
     void setJobErrorHandler(std::function<void(const Value&)> handler);
+    /// JavaScript: called with each error that a program makes with `new Error` or one of its kind while `Error` has a
+    /// property `prepareStackTrace` of its own, after the error has its `stack`: the host can put another in its place.
+    /// What the handler throws, the constructor throws.
+    void setPrepareStackHandler(std::function<void(const Value& error)> handler);
     /// JavaScript: called for each realm that `new ShadowRealm` makes, while that realm runs: `global`, `eval` and
     /// `function` are that realm's. A shadow realm has the built-in objects of the language and nothing of the host. The
     /// handler adds what such a realm gets from the host; each property it adds to the global object must be

@@ -1,0 +1,21 @@
+discriminants.ts(3,29): error TS2339: Property 'y' does not exist on type '{ t: "a"; x: number; }'.
+discriminants.ts(3,65): error TS2339: Property 'x' does not exist on type '{ t: "b"; y: string; }'.
+discriminants.ts(3,118): error TS2339: Property 'foo' does not exist on type '3'.
+discriminants.ts(4,52): error TS2339: Property 'x' does not exist on type '{ t: "b"; y: string; }'.
+discriminants.ts(4,73): error TS2339: Property 'x' does not exist on type '{ t: 3; z: boolean; } | { t: null; w: 1; }'.
+  Property 'x' does not exist on type '{ t: 3; z: boolean; }'.
+discriminants.ts(5,16): error TS2339: Property 'w' does not exist on type '{ t: "a"; x: number; } | { t: "b"; y: string; } | { t: 3; z: boolean; }'.
+  Property 'w' does not exist on type '{ t: "a"; x: number; }'.
+discriminants.ts(7,36): error TS2339: Property 'x' does not exist on type '{ t: "a"; x: number; } | { t: "b"; y: string; }'.
+  Property 'x' does not exist on type '{ t: "b"; y: string; }'.
+discriminants.ts(7,41): error TS2339: Property 'z' does not exist on type '{ t: "a"; x: number; } | { t: "b"; y: string; }'.
+  Property 'z' does not exist on type '{ t: "a"; x: number; }'.
+discriminants.ts(10,41): error TS2339: Property 'err' does not exist on type '{ ok: true; val: string; }'.
+discriminants.ts(10,72): error TS2339: Property 'val' does not exist on type '{ ok: false; err: Error; }'.
+discriminants.ts(10,104): error TS2339: Property 'foo' does not exist on type 'string'.
+discriminants.ts(11,49): error TS2339: Property 'val' does not exist on type '{ val: string; } | { err: Error; }'.
+  Property 'val' does not exist on type '{ err: Error; }'.
+discriminants.ts(12,103): error TS2339: Property 'length' does not exist on type 'number'.
+discriminants.ts(14,33): error TS18048: 'e.data' is possibly 'undefined'.
+discriminants.ts(14,100): error TS18048: 'e.err' is possibly 'undefined'.
+exit 2

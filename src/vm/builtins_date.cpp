@@ -356,6 +356,7 @@ NATIVE(dateToTemporalInstant)
 void installDate(VM& vm)
 {
     JSObject* proto = vm.newObject(vm.protos.object);
+    vm.setIntrinsic(&vm.protos.date, proto);
     JSFunction* ctor = constructor(vm, "Date", dateCtor, 7, proto);
     method(vm, ctor, "now", dateNowFn, 0)->flags |= JSFunction::kLeaf;
     method(vm, ctor, "parse", dateParse, 1);
@@ -413,20 +414,62 @@ void installDate(VM& vm)
     release(toJSValue(proto));
 }
 
+namespace {
+
+/// A Date with its time value in its own cell, where `stateOf` finds it.
+JSObject* newDateCell(VM& vm, Shape* root)
+{
+    auto* o = static_cast<JSObject*>(vm.allocCell(JSObject::bytesFor(3) + sizeof(DateState), Kind::Object, ObjClass::Date, 3));
+    o->h.shape = root->id;
+    o->slots = nullptr;
+    ::new (static_cast<void*>(o->embeddedState())) DateState();
+    return o;
+}
+
+}  // namespace
+
+JSObject* cloneDate(VM& vm, JSObject* from)
+{
+    JSObject* o = newDateCell(vm, vm.rootShapeFor(vm.protos.date, 3));
+    stateOf(toJSValue(o))->tv = stateOf(toJSValue(from))->tv;
+    return o;
+}
+
 }  // namespace bi
 
 JSObject* newNativeThis(VM& vm, JSFunction* f, Shape* root)
 {
-    const std::size_t bytes = JSObject::bytesFor(3) + sizeof(bi::DateState);
     const Rare* r = f->rare();
-    if (!r || r->native != bi::dateCtor || bytes > mem::LocalHeap::kMaxSmall)
+    if (!r || r->native != bi::dateCtor)
         return vm.newObject(root, 3);
-    // A Date: its time value in its own cell, where the constructor finds it (`stateOf`).
-    auto* o = static_cast<JSObject*>(vm.allocCell(bytes, Kind::Object, ObjClass::Date, 3));
-    o->h.shape = root->id;
-    o->slots = nullptr;
-    ::new (static_cast<void*>(o->embeddedState())) bi::DateState();
+    return bi::newDateCell(vm, root);
+}
+
+FastNative dateCtorNative() noexcept { return bi::dateCtor; }
+FastNative dateGetTimeNative() noexcept { return bi::dateGetTime; }
+
+JSObject* newDateQuick(VM& vm, JSValue from, std::uint32_t argc)
+{
+    double tv;
+    if (argc == 0)
+        tv = bi::dc::timeClip(bi::dc::nowMillis());
+    else if (from.isNumber())
+        tv = bi::dc::timeClip(from.asNumber());
+    else if (const bi::DateState* other = bi::stateOf(from))
+        tv = other->tv;
+    else
+        return nullptr;
+    JSObject* o = bi::newDateCell(vm, vm.rootShapeFor(vm.protos.date, 3));
+    static_cast<bi::DateState*>(o->embeddedState())->tv = tv;
     return o;
+}
+
+bool dateTimeQuick(JSValue self, JSValue* out) noexcept
+{
+    const bi::DateState* d = bi::stateOf(self);
+    if (d)
+        *out = JSValue::boxNumber(d->tv);
+    return d != nullptr;
 }
 
 }  // namespace vm

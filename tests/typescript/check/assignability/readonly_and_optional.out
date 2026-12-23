@@ -1,0 +1,23 @@
+readonly_and_optional.ts(8,1): error TS4104: The type 'readonly string[]' is 'readonly' and cannot be assigned to the mutable type 'string[]'.
+readonly_and_optional.ts(12,1): error TS4104: The type 'readonly [1, 2]' is 'readonly' and cannot be assigned to the mutable type '[1, 2]'.
+readonly_and_optional.ts(13,1): error TS4104: The type 'readonly [1, 2]' is 'readonly' and cannot be assigned to the mutable type 'string[]'.
+readonly_and_optional.ts(14,1): error TS2322: Type 'readonly [1, 2]' is not assignable to type 'readonly string[]'.
+  Type 'number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+readonly_and_optional.ts(17,1): error TS2322: Type '{ x?: 1 | undefined; }' is not assignable to type '{ x: 1; }'.
+  Types of property 'x' are incompatible.
+    Type '1 | undefined' is not assignable to type '1'.
+      Type 'undefined' is not assignable to type '1'.
+readonly_and_optional.ts(21,1): error TS2322: Type '{ x?: 1 | undefined; }' is not assignable to type '{ x: 1 | undefined; }'.
+  Property 'x' is optional in type '{ x?: 1 | undefined; }' but required in type '{ x: 1 | undefined; }'.
+readonly_and_optional.ts(25,1): error TS2740: Type 'ReadonlyMap<string, 1>' is missing the following properties from type 'Map<string, 1>': clear, delete, set, getOrInsert, and 2 more.
+readonly_and_optional.ts(28,14): error TS1360: Type 'Set<1>' does not satisfy the expected type 'Set<2>'.
+  Type '1' is not assignable to type '2'.
+readonly_and_optional.ts(30,3): error TS4104: The type 'readonly string[]' is 'readonly' and cannot be assigned to the mutable type 'string[]'.
+readonly_and_optional.ts(33,3): error TS4104: The type 'readonly string[]' is 'readonly' and cannot be assigned to the mutable type 'unknown[]'.
+readonly_and_optional.ts(36,6): error TS2339: Property 'foo' does not exist on type 'readonly string[]'.
+readonly_and_optional.ts(37,20): error TS2339: Property 'foo' does not exist on type 'readonly [1, 2]'.
+readonly_and_optional.ts(38,3): error TS2339: Property 'push' does not exist on type 'readonly string[]'.
+readonly_and_optional.ts(39,1): error TS2542: Index signature in type 'readonly string[]' only permits reading.
+readonly_and_optional.ts(40,3): error TS2540: Cannot assign to 'length' because it is a read-only property.
+exit 2

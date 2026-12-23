@@ -1,0 +1,22 @@
+definite_assignment.ts(1,16): error TS2454: Variable 'a' is used before being assigned.
+definite_assignment.ts(2,64): error TS2454: Variable 'x' is used before being assigned.
+definite_assignment.ts(4,59): error TS2454: Variable 'x' is used before being assigned.
+definite_assignment.ts(5,54): error TS2454: Variable 'x' is used before being assigned.
+definite_assignment.ts(5,59): error TS2454: Variable 'x' is used before being assigned.
+definite_assignment.ts(5,102): error TS2454: Variable 'y' is used before being assigned.
+definite_assignment.ts(7,19): error TS2448: Block-scoped variable 'l' used before its declaration.
+definite_assignment.ts(7,19): error TS2454: Variable 'l' is used before being assigned.
+definite_assignment.ts(8,5): error TS2449: Class 'C1' used before its declaration.
+definite_assignment.ts(8,36): error TS2729: Property 't' is used before its initialization.
+definite_assignment.ts(8,72): error TS2449: Class 'C3' used before its declaration.
+definite_assignment.ts(9,5): error TS7022: 'o' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+definite_assignment.ts(9,9): error TS2448: Block-scoped variable 'o' used before its declaration.
+definite_assignment.ts(9,22): error TS7022: 'p' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+definite_assignment.ts(9,26): error TS2448: Block-scoped variable 'p' used before its declaration.
+definite_assignment.ts(9,40): error TS7022: 'q' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+definite_assignment.ts(9,45): error TS2448: Block-scoped variable 'q' used before its declaration.
+definite_assignment.ts(9,63): error TS2448: Block-scoped variable 'r' used before its declaration.
+definite_assignment.ts(9,91): error TS7022: 't' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+definite_assignment.ts(9,95): error TS2373: Parameter 't' cannot reference identifier 'u' declared after it.
+definite_assignment.ts(9,98): error TS7022: 'u' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+exit 2

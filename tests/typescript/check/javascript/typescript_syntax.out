@@ -1,0 +1,36 @@
+plain.js(2,8): error TS8010: Type annotations can only be used in TypeScript files.
+plain.js(2,32): error TS8009: The '?' modifier can only be used in TypeScript files.
+plain.js(2,35): error TS8010: Type annotations can only be used in TypeScript files.
+plain.js(2,46): error TS8010: Type annotations can only be used in TypeScript files.
+plain.js(2,55): error TS8010: Type annotations can only be used in TypeScript files.
+plain.js(2,73): error TS8006: 'interface' declarations can only be used in TypeScript files.
+plain.js(2,83): error TS8008: Type aliases can only be used in TypeScript files.
+plain.js(2,95): error TS8006: 'enum' declarations can only be used in TypeScript files.
+plain.js(2,110): error TS8006: 'namespace' declarations can only be used in TypeScript files.
+plain.js(3,9): error TS8004: Type parameter declarations can only be used in TypeScript files.
+plain.js(3,26): error TS8011: Type arguments can only be used in TypeScript files.
+plain.js(3,29): error TS8005: 'implements' clauses can only be used in TypeScript files.
+plain.js(3,44): error TS8009: The 'private' modifier can only be used in TypeScript files.
+plain.js(3,55): error TS8009: The 'readonly' modifier can only be used in TypeScript files.
+plain.js(3,67): error TS8010: Type annotations can only be used in TypeScript files.
+plain.js(3,83): error TS8009: The '?' modifier can only be used in TypeScript files.
+plain.js(3,86): error TS8009: The 'public' modifier can only be used in TypeScript files.
+plain.js(3,105): error TS8012: Parameter modifiers can only be used in TypeScript files.
+plain.js(3,130): error TS8009: The '?' modifier can only be used in TypeScript files.
+plain.js(3,137): error TS8009: The 'abstract' modifier can only be used in TypeScript files.
+plain.js(3,137): error TS8017: Signature declarations can only be used in TypeScript files.
+plain.js(3,151): error TS8009: The 'declare' modifier can only be used in TypeScript files.
+plain.js(3,162): error TS8009: The 'override' modifier can only be used in TypeScript files.
+plain.js(4,1): error TS8006: 'import type' declarations can only be used in TypeScript files.
+plain.js(4,31): error TS8006: 'export type' declarations can only be used in TypeScript files.
+plain.js(4,59): error TS8006: 'import...type' declarations can only be used in TypeScript files.
+plain.js(4,96): error TS8016: Type assertion expressions can only be used in TypeScript files.
+plain.js(4,115): error TS8013: Non-null assertions can only be used in TypeScript files.
+plain.js(4,143): error TS8037: Type satisfaction expressions can only be used in TypeScript files.
+plain.js(5,1): error TS8009: The 'abstract' modifier can only be used in TypeScript files.
+plain.js(5,24): error TS8003: 'export =' can only be used in TypeScript files.
+plain.js(5,36): error TS8002: 'import ... =' can only be used in TypeScript files.
+plain.js(5,61): error TS8017: Signature declarations can only be used in TypeScript files.
+plain.js(7,10): error TS17008: JSX element 'number' has no corresponding closing tag.
+plain.js(8,1): error TS1005: '</' expected.
+exit 2

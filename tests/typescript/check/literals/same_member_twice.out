@@ -1,0 +1,51 @@
+same_member_twice.ts(1,13): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(1,19): error TS1119: An object literal cannot have property and accessor with the same name.
+same_member_twice.ts(1,19): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(2,3): error TS2339: Property 'x' does not exist on type '{ f(): void; }'.
+same_member_twice.ts(3,13): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(3,22): error TS1119: An object literal cannot have property and accessor with the same name.
+same_member_twice.ts(3,22): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(4,3): error TS2339: Property 'x' does not exist on type '{ f: number; }'.
+same_member_twice.ts(5,13): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(5,31): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(6,3): error TS2339: Property 'x' does not exist on type '{ f(): string; }'.
+same_member_twice.ts(7,19): error TS1117: An object literal cannot have multiple properties with the same name.
+same_member_twice.ts(8,3): error TS2339: Property 'x' does not exist on type '{ f: string; }'.
+same_member_twice.ts(9,23): error TS1119: An object literal cannot have property and accessor with the same name.
+same_member_twice.ts(10,3): error TS2339: Property 'x' does not exist on type '{ readonly f: string; }'.
+same_member_twice.ts(11,17): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(11,36): error TS1119: An object literal cannot have property and accessor with the same name.
+same_member_twice.ts(11,36): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(12,3): error TS2339: Property 'x' does not exist on type '{ f(): void; }'.
+same_member_twice.ts(13,13): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(13,13): error TS18004: No value exists in scope for the shorthand property 'f'. Either declare one or provide an initializer.
+same_member_twice.ts(13,16): error TS1119: An object literal cannot have property and accessor with the same name.
+same_member_twice.ts(13,16): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(15,3): error TS2339: Property 'x' does not exist on type '{ readonly f: number; }'.
+same_member_twice.ts(16,13): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(16,26): error TS1119: An object literal cannot have property and accessor with the same name.
+same_member_twice.ts(16,26): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(18,3): error TS2339: Property 'x' does not exist on type '{ readonly f: number; }'.
+same_member_twice.ts(19,14): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(19,20): error TS1119: An object literal cannot have property and accessor with the same name.
+same_member_twice.ts(19,20): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(20,4): error TS2339: Property 'x' does not exist on type '{ f: string; }'.
+same_member_twice.ts(21,14): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(21,23): error TS1119: An object literal cannot have property and accessor with the same name.
+same_member_twice.ts(21,23): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(21,29): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(23,4): error TS2339: Property 'x' does not exist on type '{ f(): number; }'.
+same_member_twice.ts(24,14): error TS2300: Duplicate identifier '"f"'.
+same_member_twice.ts(24,34): error TS1119: An object literal cannot have property and accessor with the same name.
+same_member_twice.ts(24,34): error TS2300: Duplicate identifier '["f"]'.
+same_member_twice.ts(25,4): error TS2339: Property 'x' does not exist on type '{ f: number; }'.
+same_member_twice.ts(26,14): error TS2300: Duplicate identifier '["f"]'.
+same_member_twice.ts(26,24): error TS1119: An object literal cannot have property and accessor with the same name.
+same_member_twice.ts(26,24): error TS2300: Duplicate identifier 'f'.
+same_member_twice.ts(27,4): error TS2339: Property 'x' does not exist on type '{ f(): void; }'.
+same_member_twice.ts(28,14): error TS2300: Duplicate identifier '1'.
+same_member_twice.ts(28,20): error TS1119: An object literal cannot have property and accessor with the same name.
+same_member_twice.ts(28,20): error TS2300: Duplicate identifier '1'.
+same_member_twice.ts(29,4): error TS2300: Duplicate identifier '["1"]'.
+same_member_twice.ts(31,4): error TS2339: Property 'x' does not exist on type '{ "1"(): number; }'.
+exit 2

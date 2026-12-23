@@ -1,0 +1,22 @@
+generic_access.ts(1,61): error TS2322: Type 'Partial<T>' is not assignable to type 'T'.
+  'T' could be instantiated with an arbitrary type which could be unrelated to 'Partial<T>'.
+generic_access.ts(1,84): error TS2339: Property 'foo' does not exist on type 'Partial<T>'.
+generic_access.ts(2,70): error TS2322: Type 'Pick<T, K>' is not assignable to type 'T'.
+  'T' could be instantiated with an arbitrary type which could be unrelated to 'Pick<T, K>'.
+generic_access.ts(2,108): error TS2339: Property 'foo' does not exist on type 'Pick<T, K>[K]'.
+generic_access.ts(3,65): error TS18048: 'p.a' is possibly 'undefined'.
+generic_access.ts(3,69): error TS2339: Property 'foo' does not exist on type 'T["a"]'.
+generic_access.ts(3,78): error TS2339: Property 'foo' does not exist on type 'T["a"]'.
+generic_access.ts(3,89): error TS2322: Type '{ a: 1; }' is not assignable to type 'Partial<T>'.
+generic_access.ts(4,65): error TS2339: Property 'foo' does not exist on type 'Record<K, number>[K]'.
+generic_access.ts(4,72): error TS2339: Property 'foo' does not exist on type 'Record<K, number>'.
+generic_access.ts(4,77): error TS2322: Type 'string' is not assignable to type 'number'.
+generic_access.ts(4,89): error TS2322: Type '{}' is not assignable to type 'Record<K, number>'.
+generic_access.ts(5,70): error TS2345: Argument of type 'number' is not assignable to parameter of type 'T[keyof T]'.
+  'T[keyof T]' could be instantiated with an arbitrary type which could be unrelated to 'number'.
+generic_access.ts(5,79): error TS2339: Property 'foo' does not exist on type '{ [K in keyof T]: T[K][]; }[keyof T]'.
+generic_access.ts(5,108): error TS2339: Property 'foo' does not exist on type '{ [K in keyof T]: T[K][]; }[Extract<keyof T, string>]'.
+generic_access.ts(6,59): error TS2532: Object is possibly 'undefined'.
+generic_access.ts(6,64): error TS2339: Property 'foo' does not exist on type '1'.
+generic_access.ts(6,69): error TS2322: Type '2' is not assignable to type '1'.
+exit 2

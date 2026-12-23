@@ -1,0 +1,14 @@
+try_and_finally.ts(2,63): error TS2454: Variable 'x' is used before being assigned.
+try_and_finally.ts(4,67): error TS7027: Unreachable code detected.
+try_and_finally.ts(6,15): error TS2366: Function lacks ending return statement and return type does not include 'undefined'.
+try_and_finally.ts(10,57): error TS18047: 's' is possibly 'null'.
+try_and_finally.ts(10,59): error TS2339: Property 'foo' does not exist on type 'string'.
+try_and_finally.ts(10,76): error TS18047: 's' is possibly 'null'.
+try_and_finally.ts(10,78): error TS2339: Property 'foo' does not exist on type 'string'.
+try_and_finally.ts(10,85): error TS18047: 's' is possibly 'null'.
+try_and_finally.ts(10,87): error TS2339: Property 'foo' does not exist on type 'string'.
+try_and_finally.ts(12,61): error TS7027: Unreachable code detected.
+try_and_finally.ts(13,61): error TS2339: Property 'foo' does not exist on type 'string'.
+try_and_finally.ts(13,80): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+exit 2

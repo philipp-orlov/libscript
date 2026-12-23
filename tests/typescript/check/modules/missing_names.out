@@ -1,0 +1,21 @@
+b.ts(1,10): error TS2724: '"./a"' has no exported member named 'alhpa'. Did you mean 'alpha'?
+b.ts(2,10): error TS2614: Module '"./a"' has no exported member 'hidden'. Did you mean to use 'import hidden from "./a"' instead?
+b.ts(3,17): error TS2724: '"./a"' has no exported member named 'gamma'. Did you mean 'Gamma'?
+b.ts(4,16): error TS2614: Module '"./a"' has no exported member 'nope'. Did you mean to use 'import nope from "./a"' instead?
+b.ts(5,29): error TS2551: Property 'alhpa' does not exist on type 'typeof import("/test/a")'. Did you mean 'alpha'?
+b.ts(5,38): error TS2339: Property 'hidden' does not exist on type 'typeof import("/test/a")'.
+b.ts(5,56): error TS2339: Property 'foo' does not exist on type '5'.
+b.ts(5,70): error TS2724: '"/test/a"' has no exported member named 'Gama'. Did you mean 'Gamma'?
+b.ts(5,83): error TS2749: 'a.alpha' refers to a value, but is being used as a type here. Did you mean 'typeof a.alpha'?
+b.ts(6,10): error TS2614: Module '"./a"' has no exported member 'bata'. Did you mean to use 'import bata from "./a"' instead?
+b.ts(7,10): error TS2614: Module '"./a"' has no exported member 'zz'. Did you mean to use 'import zz from "./a"' instead?
+b.ts(8,10): error TS2304: Cannot find name 'q'.
+b.ts(9,24): error TS2307: Cannot find module './missing' or its corresponding type declarations.
+b.ts(10,8): error TS2882: Cannot find module or type declarations for side-effect import of './missing2'.
+b.ts(11,15): error TS2307: Cannot find module './missing3' or its corresponding type declarations.
+b.ts(12,1): error TS1202: Import assignment cannot be used when targeting ECMAScript modules. Consider using 'import * as ns from "mod"', 'import {a} from "mod"', 'import d from "mod"', or another module format instead.
+b.ts(12,20): error TS2307: Cannot find module './missing4' or its corresponding type declarations.
+b.ts(13,8): error TS2307: Cannot find module './missing5' or its corresponding type declarations.
+b.ts(14,22): error TS2694: Namespace '"/test/a"' has no exported member 'Nope'.
+b.ts(15,15): error TS2307: Cannot find module './missing6' or its corresponding type declarations.
+exit 2

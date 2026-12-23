@@ -1,0 +1,13 @@
+object_literal_missing_comma.ts(3,3): error TS1005: ',' expected.
+object_literal_missing_comma.ts(4,5): error TS1005: ',' expected.
+object_literal_missing_comma.ts(4,6): error TS1005: ':' expected.
+object_literal_missing_comma.ts(5,8): error TS1005: '(' expected.
+object_literal_missing_comma.ts(5,11): error TS1005: '{' expected.
+object_literal_missing_comma.ts(6,4): error TS1351: An identifier or keyword cannot immediately follow a numeric literal.
+object_literal_missing_comma.ts(6,5): error TS1005: ',' expected.
+object_literal_missing_comma.ts(6,8): error TS1005: ':' expected.
+object_literal_missing_comma.ts(8,17): error TS1005: ':' expected.
+object_literal_missing_comma.ts(9,15): error TS1005: ':' expected.
+object_literal_missing_comma.ts(10,17): error TS1005: ':' expected.
+object_literal_missing_comma.ts(11,16): error TS1005: ':' expected.
+exit 2

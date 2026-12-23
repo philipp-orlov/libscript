@@ -1,0 +1,14 @@
+jsdoc_satisfies.js(2,47): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_satisfies.js(3,54): error TS2353: Object literal may only specify known properties, and 'b' does not exist in type '{ a: number; }'.
+jsdoc_satisfies.js(4,6): error TS1360: Type 'string' does not satisfy the expected type 'number'.
+jsdoc_satisfies.js(7,16): error TS1360: Type 'string' does not satisfy the expected type 'number'.
+jsdoc_satisfies.js(8,90): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_satisfies.js(10,62): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_satisfies.js(12,66): error TS2339: Property 'zz' does not exist on type '{ a: number; }'.
+jsdoc_satisfies.js(12,74): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_satisfies.js(13,74): error TS2353: Object literal may only specify known properties, and 'a' does not exist in type '{ b: number; }'.
+jsdoc_satisfies.js(14,15): error TS1005: '{' expected.
+jsdoc_satisfies.js(15,24): error TS1360: Type '(x: number) => number' does not satisfy the expected type 'string'.
+jsdoc_satisfies.js(16,46): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_satisfies.js(17,63): error TS2339: Property 'zz' does not exist on type '1'.
+exit 2

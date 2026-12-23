@@ -1,0 +1,20 @@
+union_inference_literals.ts(2,15): error TS2339: Property 'foo' does not exist on type '"a" | "b"'.
+  Property 'foo' does not exist on type '"a"'.
+union_inference_literals.ts(3,10): error TS2345: Argument of type '1' is not assignable to parameter of type '"a"'.
+union_inference_literals.ts(5,10): error TS2345: Argument of type '"b"' is not assignable to parameter of type '"a"'.
+union_inference_literals.ts(7,17): error TS2339: Property 'foo' does not exist on type '"a" | "b"'.
+  Property 'foo' does not exist on type '"a"'.
+union_inference_literals.ts(8,12): error TS2345: Argument of type '1' is not assignable to parameter of type '"a"'.
+union_inference_literals.ts(10,27): error TS2339: Property 'foo' does not exist on type '{ a: number; b?: undefined; } | { a?: undefined; b: number; }'.
+  Property 'foo' does not exist on type '{ a: number; b?: undefined; }'.
+union_inference_literals.ts(11,32): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+union_inference_literals.ts(12,1): error TS2531: Object is possibly 'null'.
+union_inference_literals.ts(12,16): error TS2339: Property 'foo' does not exist on type '1'.
+union_inference_literals.ts(13,35): error TS2345: Argument of type '"a"' is not assignable to parameter of type '1'.
+union_inference_literals.ts(15,11): error TS2339: Property 'foo' does not exist on type '1'.
+union_inference_literals.ts(15,29): error TS2339: Property 'foo' does not exist on type 'true'.
+union_inference_literals.ts(15,51): error TS2322: Type '{ v: 2; }' is not assignable to type '{ v: 1; }'.
+  Types of property 'v' are incompatible.
+    Type '2' is not assignable to type '1'.
+exit 2

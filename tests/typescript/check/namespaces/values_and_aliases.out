@@ -1,0 +1,20 @@
+values_and_aliases.ts(10,3): error TS2339: Property 'hidden' does not exist on type 'typeof A'.
+values_and_aliases.ts(11,9): error TS2339: Property 'foo' does not exist on type 'number'.
+values_and_aliases.ts(12,7): error TS2322: Type 'number' is not assignable to type 'string'.
+values_and_aliases.ts(13,17): error TS2339: Property 'foo' does not exist on type 'string'.
+values_and_aliases.ts(14,10): error TS2694: Namespace 'A' has no exported member 'Private'.
+values_and_aliases.ts(15,10): error TS2339: Property 'foo' does not exist on type '1'.
+values_and_aliases.ts(17,14): error TS2694: Namespace 'A' has no exported member 'Missing'.
+values_and_aliases.ts(19,5): error TS2339: Property 'foo' does not exist on type 'number'.
+values_and_aliases.ts(20,3): error TS2339: Property 'foo' does not exist on type 'number'.
+values_and_aliases.ts(21,5): error TS2322: Type 'number' is not assignable to type 'string'.
+values_and_aliases.ts(22,10): error TS2709: Cannot use namespace 'D' as a type.
+values_and_aliases.ts(23,8): error TS2749: 'V' refers to a value, but is being used as a type here. Did you mean 'typeof V'?
+values_and_aliases.ts(26,8): error TS2503: Cannot find namespace 'copy'.
+values_and_aliases.ts(27,1): error TS2631: Cannot assign to 'A' because it is a namespace.
+values_and_aliases.ts(28,3): error TS2540: Cannot assign to 'shown' because it is a read-only property.
+values_and_aliases.ts(29,5): error TS2351: This expression is not constructable.
+  Type 'typeof A' has no construct signatures.
+values_and_aliases.ts(30,1): error TS2349: This expression is not callable.
+  Type 'typeof A' has no call signatures.
+exit 2

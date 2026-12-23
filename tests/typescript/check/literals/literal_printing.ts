@@ -1,0 +1,13 @@
+const n1: "a" = -0;
+const n2: "a" = 1e21;
+const n3: "a" = 0x10;
+const n4: "a" = 1_000.50;
+const n5: 1 = "a\nb\"c'";
+const n6: 1 = 'x\u0001y';
+const n7: 1 = `t`;
+const n8: 1 = 10n;
+const n9: 1 = -5n;
+const n10: 1 = "日本";
+const n11: 1 = true;
+const n12: 1 = .5e-10;
+const n13: 1 = "back\\slash	tab";

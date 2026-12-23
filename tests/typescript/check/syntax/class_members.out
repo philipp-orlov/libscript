@@ -1,0 +1,7 @@
+class_members.ts(3,8): error TS1005: ';' expected.
+class_members.ts(4,3): error TS1068: Unexpected token. A constructor, method, accessor, or property was expected.
+class_members.ts(6,3): error TS1434: Unexpected keyword or identifier.
+class_members.ts(6,11): error TS1005: ';' expected.
+class_members.ts(7,17): error TS1005: ';' expected.
+class_members.ts(8,1): error TS1128: Declaration or statement expected.
+exit 2

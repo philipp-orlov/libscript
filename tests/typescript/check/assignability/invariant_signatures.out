@@ -1,0 +1,46 @@
+invariant_signatures.ts(6,1): error TS2322: Type 'S<number>' is not assignable to type 'S<string>'.
+  Types of parameters 't' and 't' are incompatible.
+    Type 'string' is not assignable to type 'number'.
+invariant_signatures.ts(16,1): error TS2322: Type 'S<number>' is not assignable to type 'S<string>'.
+  Types of property 'v' are incompatible.
+    Type '(a: number) => void' is not assignable to type '(a: string) => void'.
+      Types of parameters 'a' and 'a' are incompatible.
+        Type 'string' is not assignable to type 'number'.
+invariant_signatures.ts(23,1): error TS2322: Type 'S<number>' is not assignable to type 'S<string>'.
+  Types of property 'm' are incompatible.
+    Type '<U>(x: U, t: number) => [number, U]' is not assignable to type '<U>(x: U, t: string) => [string, U]'.
+      Types of parameters 't' and 't' are incompatible.
+        Type 'string' is not assignable to type 'number'.
+invariant_signatures.ts(31,1): error TS2322: Type 'A<number>' is not assignable to type 'A<string>'.
+  Types of property 'p' are incompatible.
+    Type '<U>(x: U, t: number) => [number, U]' is not assignable to type '<U>(x: U, t: string) => [string, U]'.
+      Types of parameters 't' and 't' are incompatible.
+        Type 'string' is not assignable to type 'number'.
+invariant_signatures.ts(41,1): error TS2322: Type 'S<number>' is not assignable to type 'S<string>'.
+  Types of property 'a' are incompatible.
+    Type '(t: number) => number' is not assignable to type '(t: string) => string'.
+      Types of parameters 't' and 't' are incompatible.
+        Type 'string' is not assignable to type 'number'.
+invariant_signatures.ts(42,1): error TS2322: Type 'S<unknown>' is not assignable to type 'S<string>'.
+  The types returned by 'a(...)' are incompatible between these types.
+    Type 'unknown' is not assignable to type 'string'.
+invariant_signatures.ts(43,1): error TS2322: Type 'S<string>' is not assignable to type 'S<unknown>'.
+  Types of property 'a' are incompatible.
+    Type '(t: string) => string' is not assignable to type '(t: unknown) => unknown'.
+      Types of parameters 't' and 't' are incompatible.
+        Type 'unknown' is not assignable to type 'string'.
+invariant_signatures.ts(52,1): error TS2322: Type 'S<string | number>' is not assignable to type 'S<string>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+invariant_signatures.ts(53,1): error TS2322: Type 'S<string>' is not assignable to type 'S<string | number>'.
+  Types of parameters 't' and 't' are incompatible.
+    Type 'string | number' is not assignable to type 'string'.
+      Type 'number' is not assignable to type 'string'.
+invariant_signatures.ts(54,7): error TS2740: Type 'S<string>' is missing the following properties from type 'PromiseConstructor': all, race, reject, resolve, and 5 more.
+invariant_signatures.ts(55,7): error TS2322: Type 'PromiseConstructor' is not assignable to type 'S<1>'.
+  Type 'PromiseConstructor' provides no match for the signature '(t: 1): 1'.
+invariant_signatures.ts(60,1): error TS2322: Type 'S<number>' is not assignable to type 'S<string>'.
+  Type '[number, any]' is not assignable to type '[string, any]'.
+    Type at position 0 in source is not compatible with type at position 0 in target.
+      Type 'number' is not assignable to type 'string'.
+exit 2

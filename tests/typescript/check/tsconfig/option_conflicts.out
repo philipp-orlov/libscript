@@ -1,0 +1,11 @@
+tsconfig.json(1,24): error TS5052: Option 'strictPropertyInitialization' cannot be specified without specifying option 'strictNullChecks'.
+tsconfig.json(1,62): error TS5052: Option 'exactOptionalPropertyTypes' cannot be specified without specifying option 'strictNullChecks'.
+tsconfig.json(1,180): error TS5052: Option 'checkJs' cannot be specified without specifying option 'allowJs'.
+tsconfig.json(1,215): error TS5069: Option 'emitDeclarationOnly' cannot be specified without specifying option 'declaration' or option 'composite'.
+tsconfig.json(1,244): error TS5053: Option 'sourceMap' cannot be specified with option 'inlineSourceMap'.
+tsconfig.json(1,288): error TS5053: Option 'reactNamespace' cannot be specified with option 'jsxFactory'.
+tsconfig.json(1,288): error TS5089: Option 'jsxFactory' cannot be specified when option 'jsx' is 'react-jsx'.
+tsconfig.json(1,327): error TS5089: Option 'reactNamespace' cannot be specified when option 'jsx' is 'react-jsx'.
+tsconfig.json(1,360): error TS5110: Option 'module' must be set to 'NodeNext' when option 'moduleResolution' is set to 'NodeNext'.
+tsconfig.json(1,404): error TS5069: Option 'declarationMap' cannot be specified without specifying option 'declaration' or option 'composite'.
+exit 2

@@ -1,0 +1,17 @@
+reducer_store_errors.ts(26,5): error TS2322: Type '(action: A) => void' is not assignable to type '(action: A) => A'.
+  Type 'void' is not assignable to type 'A'.
+    'A' could be instantiated with an arbitrary type which could be unrelated to 'void'.
+reducer_store_errors.ts(49,19): error TS2554: Expected 2 arguments, but got 1.
+reducer_store_errors.ts(67,7): error TS2322: Type '(state: Todo[], action: TodoAction) => (Todo | { id: number; text: string; done: string; })[]' is not assignable to type 'Reducer<Todo[], TodoAction>'.
+  Type '(Todo | { id: number; text: string; done: string; })[]' is not assignable to type 'Todo[]'.
+    Type 'Todo | { id: number; text: string; done: string; }' is not assignable to type 'Todo'.
+      Type '{ id: number; text: string; done: string; }' is not assignable to type 'Todo'.
+        Types of property 'done' are incompatible.
+          Type 'string' is not assignable to type 'boolean'.
+reducer_store_errors.ts(74,26): error TS2345: Argument of type '{ type: "todo/clear"; }' is not assignable to parameter of type 'never'.
+reducer_store_errors.ts(98,39): error TS2322: Type 'string' is not assignable to type 'number'.
+reducer_store_errors.ts(99,18): error TS2820: Type '"todo/clera"' is not assignable to type '"filter/set" | "todo/add" | "todo/clear" | "todo/toggle"'. Did you mean '"todo/clear"'?
+reducer_store_errors.ts(100,38): error TS2322: Type '"closed"' is not assignable to type '"all" | "done" | "open"'.
+reducer_store_errors.ts(102,7): error TS2322: Type 'number[]' is not assignable to type 'string[]'.
+  Type 'number' is not assignable to type 'string'.
+exit 2

@@ -1,0 +1,4 @@
+const_type_parameter_in_reverse_mapped.ts(2,7): error TS2322: Type '{ ex: "text"; }' is not assignable to type 'null'.
+const_type_parameter_in_reverse_mapped.ts(4,7): error TS2322: Type '"text"' is not assignable to type 'null'.
+const_type_parameter_in_reverse_mapped.ts(6,7): error TS2322: Type '{ readonly mw: "text"; }' is not assignable to type 'null'.
+exit 2

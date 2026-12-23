@@ -1,0 +1,16 @@
+jsdoc_modifiers.js(12,9): error TS2322: Type '2' is not assignable to type '1'.
+jsdoc_modifiers.js(12,28): error TS2339: Property 'zz' does not exist on type '1'.
+jsdoc_modifiers.js(12,51): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_modifiers.js(12,55): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_modifiers.js(12,76): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_modifiers.js(14,7): error TS2415: Class 'C' incorrectly extends base class 'A'.
+  Types of property 'r' are incompatible.
+    Type 'number' is not assignable to type '1'.
+jsdoc_modifiers.js(15,71): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_modifiers.js(17,46): error TS2790: The operand of a 'delete' operator must be optional.
+jsdoc_modifiers.js(20,16): error TS1028: Accessibility modifier already seen.
+jsdoc_modifiers.js(27,16): error TS4121: This member cannot have a JSDoc comment with an '@override' tag because its containing class 'E' does not extend another class.
+jsdoc_modifiers.js(28,7): error TS1024: 'readonly' modifier can only appear on a property declaration or index signature.
+jsdoc_modifiers.js(30,7): error TS1024: 'readonly' modifier can only appear on a property declaration or index signature.
+jsdoc_modifiers.js(32,7): error TS18010: An accessibility modifier cannot be used with a private identifier.
+exit 2

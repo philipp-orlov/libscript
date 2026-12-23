@@ -1,0 +1,14 @@
+ambient.ts(2,19): error TS1254: A 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference.
+ambient.ts(3,17): error TS1039: Initializers are not allowed in ambient contexts.
+ambient.ts(4,22): error TS1183: An implementation cannot be declared in ambient contexts.
+ambient.ts(6,7): error TS1039: Initializers are not allowed in ambient contexts.
+ambient.ts(7,7): error TS1183: An implementation cannot be declared in ambient contexts.
+ambient.ts(8,17): error TS1183: An implementation cannot be declared in ambient contexts.
+ambient.ts(9,11): error TS1183: An implementation cannot be declared in ambient contexts.
+ambient.ts(13,11): error TS1039: Initializers are not allowed in ambient contexts.
+ambient.ts(14,3): error TS1036: Statements are not allowed in ambient contexts.
+ambient.ts(17,29): error TS1066: In ambient enum declarations member initializer must be constant expression.
+ambient.ts(18,9): error TS1040: 'async' modifier cannot be used in an ambient context.
+ambient.ts(19,17): error TS1221: Generators are not allowed in an ambient context.
+ambient.ts(20,23): error TS1038: A 'declare' modifier cannot be used in an already ambient context.
+exit 2

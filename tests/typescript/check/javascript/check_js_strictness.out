@@ -1,0 +1,33 @@
+check_js_strictness.js(5,9): error TS2554: Expected 0-2 arguments, but got 3.
+check_js_strictness.js(18,1): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+check_js_strictness.js(19,1): error TS2365: Operator '+' cannot be applied to types 'number' and '{}'.
+check_js_strictness.js(20,1): error TS18050: The value 'null' cannot be used here.
+check_js_strictness.js(21,1): error TS18050: The value 'undefined' cannot be used here.
+check_js_strictness.js(22,5): error TS2588: Cannot assign to 'o' because it is a constant.
+check_js_strictness.js(24,1): error TS2588: Cannot assign to 'c' because it is a constant.
+check_js_strictness.js(25,1): error TS2304: Cannot find name 'x'.
+check_js_strictness.js(26,1): error TS2304: Cannot find name 'x'.
+check_js_strictness.js(28,1): error TS2304: Cannot find name 'y'.
+check_js_strictness.js(30,5): error TS2339: Property 'foo' does not exist on type 'number'.
+check_js_strictness.js(31,3): error TS2339: Property 'w' does not exist on type '{ (a: any, b: any): any; z: number; }'.
+check_js_strictness.js(32,12): error TS2339: Property 'foo' does not exist on type 'Date'.
+check_js_strictness.js(33,10): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+check_js_strictness.js(34,10): error TS2339: Property 'foo' does not exist on type 'Document'.
+check_js_strictness.js(36,9): error TS2307: Cannot find module 'x' or its corresponding type declarations.
+check_js_strictness.js(37,1): error TS2591: Cannot find name 'process'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.
+check_js_strictness.js(38,29): error TS2339: Property 'q' does not exist on type 'A'.
+check_js_strictness.js(40,9): error TS2339: Property 'r' does not exist on type 'A'.
+check_js_strictness.js(41,19): error TS2678: Type '"a"' is not comparable to type '1'.
+check_js_strictness.js(41,26): error TS2304: Cannot find name 'return1'.
+check_js_strictness.js(42,5): error TS2339: Property 'foo' does not exist on type '"a"'.
+check_js_strictness.js(43,12): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'number' is not assignable to parameter of type 'string'.
+check_js_strictness.js(44,10): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+check_js_strictness.js(45,17): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+check_js_strictness.js(46,15): error TS2407: The right-hand side of a 'for...in' statement must be of type 'any', an object type or a type parameter, but here has type '1'.
+check_js_strictness.js(46,29): error TS1102: 'delete' cannot be called on an identifier in strict mode.
+check_js_strictness.js(46,29): error TS2703: The operand of a 'delete' operator must be a property reference.
+check_js_strictness.js(47,1): error TS1101: 'with' statements are not allowed in strict mode.
+check_js_strictness.js(47,1): error TS2410: The 'with' statement is not supported. All symbols in a 'with' block will have type 'any'.
+exit 2

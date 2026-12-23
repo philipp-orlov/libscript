@@ -1,0 +1,22 @@
+json_type.ts(3,7): error TS2322: Type '{ x: undefined; }' is not assignable to type 'Json'.
+  Type '{ x: undefined; }' is not assignable to type 'null'.
+json_type.ts(4,7): error TS2322: Type '{ x: (() => number)[]; }' is not assignable to type 'Json'.
+  Types of property 'x' are incompatible.
+    Type '(() => number)[]' is not assignable to type 'Json | undefined'.
+      Type '(() => number)[]' is not assignable to type 'Json[]'.
+        Type '() => number' is not assignable to type 'Json'.
+json_type.ts(5,7): error TS2322: Type 'Date' is not assignable to type 'Json'.
+  Type 'Date' is not assignable to type '{ [k: string]: Json; }'.
+    Index signature for type 'string' is missing in type 'Date'.
+json_type.ts(6,30): error TS2322: Type 'symbol' is not assignable to type 'Json'.
+json_type.ts(9,7): error TS2322: Type 'I' is not assignable to type 'Json'.
+  Type 'I' is not assignable to type '{ [k: string]: Json; }'.
+    Index signature for type 'string' is missing in type 'I'.
+json_type.ts(13,70): error TS2339: Property 'foo' does not exist on type 'string'.
+json_type.ts(13,116): error TS2339: Property 'foo' does not exist on type 'number[]'.
+json_type.ts(13,160): error TS18047: 'j.k' is possibly 'null'.
+json_type.ts(13,164): error TS2339: Property 'foo' does not exist on type 'string | number | boolean | Json[] | { [k: string]: Json; }'.
+  Property 'foo' does not exist on type 'string'.
+json_type.ts(13,169): error TS2322: Type 'number | boolean | null' is not assignable to type 'number'.
+  Type 'null' is not assignable to type 'number'.
+exit 2

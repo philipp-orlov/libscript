@@ -395,7 +395,7 @@ bool stringsEqual(JSValue a, JSValue b) noexcept
         return false;  // two atoms of one text are one cell
     if (x->hash_ && y->hash_ && x->hash_ != y->hash_)
         return false;
-    return x->text() == y->text();
+    return sameChars(x->text().data(), y->text().data(), x->length);
 }
 
 }  // namespace vm

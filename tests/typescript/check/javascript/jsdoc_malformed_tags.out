@@ -1,0 +1,44 @@
+jsdoc_malformed_tags.js(3,50): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_malformed_tags.js(4,62): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_malformed_tags.js(4,68): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_malformed_tags.js(5,27): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_malformed_tags.js(9,27): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_malformed_tags.js(14,27): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_malformed_tags.js(15,68): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_malformed_tags.js(16,23): error TS1005: ']' expected.
+jsdoc_malformed_tags.js(16,51): error TS18048: 'x' is possibly 'undefined'.
+jsdoc_malformed_tags.js(16,53): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_malformed_tags.js(17,24): error TS1109: Expression expected.
+jsdoc_malformed_tags.js(17,25): error TS1005: ']' expected.
+jsdoc_malformed_tags.js(17,52): error TS18048: 'x' is possibly 'undefined'.
+jsdoc_malformed_tags.js(17,54): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_malformed_tags.js(18,26): error TS1005: ']' expected.
+jsdoc_malformed_tags.js(18,53): error TS18048: 'x' is possibly 'undefined'.
+jsdoc_malformed_tags.js(18,55): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_malformed_tags.js(19,52): error TS18048: 'x' is possibly 'undefined'.
+jsdoc_malformed_tags.js(19,54): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_malformed_tags.js(20,20): error TS1005: '}' expected.
+jsdoc_malformed_tags.js(20,50): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_malformed_tags.js(21,53): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_malformed_tags.js(22,53): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_malformed_tags.js(23,21): error TS8032: Qualified name 'x.y' is not allowed without a leading '@param {object} x'.
+jsdoc_malformed_tags.js(23,41): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_malformed_tags.js(24,14): error TS1003: Identifier expected.
+jsdoc_malformed_tags.js(25,13): error TS1003: Identifier expected.
+jsdoc_malformed_tags.js(26,14): error TS1069: Unexpected token. A type parameter name was expected without curly braces.
+jsdoc_malformed_tags.js(27,23): error TS1069: Unexpected token. A type parameter name was expected without curly braces.
+jsdoc_malformed_tags.js(28,17): error TS1069: Unexpected token. A type parameter name was expected without curly braces.
+jsdoc_malformed_tags.js(29,17): error TS1005: '=' expected.
+jsdoc_malformed_tags.js(30,18): error TS1110: Type expected.
+jsdoc_malformed_tags.js(31,12): error TS1109: Expression expected.
+jsdoc_malformed_tags.js(32,14): error TS1109: Expression expected.
+jsdoc_malformed_tags.js(32,15): error TS1005: '}' expected.
+jsdoc_malformed_tags.js(33,16): error TS1109: Expression expected.
+jsdoc_malformed_tags.js(33,17): error TS1005: 'from' expected.
+jsdoc_malformed_tags.js(34,13): error TS1003: Identifier expected.
+jsdoc_malformed_tags.js(35,16): error TS1003: Identifier expected.
+jsdoc_malformed_tags.js(36,18): error TS1003: Identifier expected.
+jsdoc_malformed_tags.js(37,16): error TS1003: Identifier expected.
+jsdoc_malformed_tags.js(38,18): error TS1003: Identifier expected.
+jsdoc_malformed_tags.js(39,17): error TS1005: '>' expected.
+exit 2

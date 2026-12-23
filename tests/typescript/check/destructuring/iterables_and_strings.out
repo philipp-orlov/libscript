@@ -1,0 +1,19 @@
+iterables_and_strings.ts(2,3): error TS2339: Property 'foo' does not exist on type 'string'.
+iterables_and_strings.ts(4,3): error TS2339: Property 'foo' does not exist on type 'number'.
+iterables_and_strings.ts(6,3): error TS2339: Property 'foo' does not exist on type 'string'.
+iterables_and_strings.ts(7,3): error TS2339: Property 'foo' does not exist on type 'number'.
+iterables_and_strings.ts(8,7): error TS2488: Type '1' must have a '[Symbol.iterator]()' method that returns an iterator.
+iterables_and_strings.ts(9,7): error TS2488: Type '{ 0: number; }' must have a '[Symbol.iterator]()' method that returns an iterator.
+iterables_and_strings.ts(10,9): error TS2451: Cannot redeclare block-scoped variable 'length'.
+iterables_and_strings.ts(11,8): error TS2339: Property 'foo' does not exist on type 'number'.
+iterables_and_strings.ts(12,9): error TS2339: Property 'x' does not exist on type 'Number'.
+iterables_and_strings.ts(14,11): error TS2339: Property 'foo' does not exist on type 'string'.
+iterables_and_strings.ts(16,3): error TS2339: Property 'foo' does not exist on type 'string[]'.
+iterables_and_strings.ts(17,9): error TS2339: Property 'a' does not exist on type 'null'.
+iterables_and_strings.ts(18,9): error TS2339: Property 'h' does not exist on type 'undefined'.
+iterables_and_strings.ts(20,3): error TS2339: Property 'foo' does not exist on type 'string'.
+iterables_and_strings.ts(21,14): error TS2493: Tuple type '[number, number]' of length '2' has no element at index '2'.
+iterables_and_strings.ts(22,10): error TS2537: Type '{ k1: number; }' has no matching index signature for type 'string'.
+iterables_and_strings.ts(24,3): error TS2339: Property 'foo' does not exist on type '() => ArrayIterator<number>'.
+lib.dom.d.ts(44352,13): error TS2451: Cannot redeclare block-scoped variable 'length'.
+exit 2

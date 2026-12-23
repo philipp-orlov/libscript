@@ -1,0 +1,17 @@
+predicate_parameters.ts(3,7): error TS2322: Type '(x: any) => x is number' is not assignable to type '1'.
+predicate_parameters.ts(6,7): error TS2322: Type '{ m(x: any): x is number; }' is not assignable to type '1'.
+predicate_parameters.ts(9,7): error TS2322: Type '(x: any) => x is number' is not assignable to type '1'.
+predicate_parameters.ts(10,7): error TS2322: Type '(x: any) => x is number' is not assignable to type '1'.
+predicate_parameters.ts(13,7): error TS2322: Type '{ ff: (x: any) => x is number; }' is not assignable to type '1'.
+predicate_parameters.ts(14,4): error TS2339: Property 'foo' does not exist on type '(x: any) => x is number'.
+predicate_parameters.ts(15,13): error TS6133: 'x' is declared but its value is never read.
+predicate_parameters.ts(16,4): error TS2339: Property 'foo' does not exist on type '(x: any) => x is number'.
+predicate_parameters.ts(17,13): error TS6133: 'x' is declared but its value is never read.
+predicate_parameters.ts(18,7): error TS2339: Property 'foo' does not exist on type 'boolean'.
+predicate_parameters.ts(20,7): error TS2322: Type 'number' is not assignable to type '(x: any) => x is number'.
+predicate_parameters.ts(21,16): error TS6133: 'x' is declared but its value is never read.
+predicate_parameters.ts(21,45): error TS2322: Type '(x: any) => x is string' is not assignable to type '1'.
+predicate_parameters.ts(24,13): error TS6133: 'x' is declared but its value is never read.
+predicate_parameters.ts(24,42): error TS2322: Type '(x: any) => x is string' is not assignable to type '1'.
+predicate_parameters.ts(27,45): error TS2322: Type '(x: any) => x is number' is not assignable to type '1'.
+exit 2

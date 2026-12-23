@@ -1,0 +1,36 @@
+annotation_errors.ts(1,8): error TS2636: Type 'A<super-T>' is not assignable to type 'A<sub-T>' as implied by variance annotation.
+  Types of property 'v' are incompatible.
+    Type 'super-T' is not assignable to type 'sub-T'.
+annotation_errors.ts(2,8): error TS2636: Type 'B<sub-T>' is not assignable to type 'B<super-T>' as implied by variance annotation.
+  Types of property 'f' are incompatible.
+    Type '(x: sub-T) => void' is not assignable to type '(x: super-T) => void'.
+      Types of parameters 'x' and 'x' are incompatible.
+        Type 'super-T' is not assignable to type 'sub-T'.
+annotation_errors.ts(8,1): error TS2322: Type 'C<string | number>' is not assignable to type 'C<string>'.
+  Types of property 'v' are incompatible.
+    Type 'string | number' is not assignable to type 'string'.
+      Type 'number' is not assignable to type 'string'.
+annotation_errors.ts(9,1): error TS2322: Type 'C<string>' is not assignable to type 'C<string | number>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+annotation_errors.ts(13,1): error TS2322: Type 'D<string | number>' is not assignable to type 'D<string>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+annotation_errors.ts(17,1): error TS2322: Type 'E<string>' is not assignable to type 'E<string | number>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+annotation_errors.ts(19,13): error TS2636: Type 'J<super-T>' is not assignable to type 'J<sub-T>' as implied by variance annotation.
+  The types returned by 'get()' are incompatible between these types.
+    Type 'super-T' is not assignable to type 'sub-T'.
+annotation_errors.ts(20,9): error TS2636: Type 'K<sub-T>' is not assignable to type 'K<super-T>' as implied by variance annotation.
+  Types of property 'f' are incompatible.
+    Type '(x: sub-T) => sub-T' is not assignable to type '(x: super-T) => super-T'.
+      Types of parameters 'x' and 'x' are incompatible.
+        Type 'super-T' is not assignable to type 'sub-T'.
+annotation_errors.ts(21,8): error TS2637: Variance annotations are only supported in type aliases for object, function, constructor, and mapped types.
+annotation_errors.ts(22,8): error TS2637: Variance annotations are only supported in type aliases for object, function, constructor, and mapped types.
+annotation_errors.ts(23,12): error TS1274: 'in' modifier can only appear on a type parameter of a class, interface or type alias
+annotation_errors.ts(24,17): error TS1030: 'out' modifier already seen.
+annotation_errors.ts(25,17): error TS1029: 'in' modifier must precede 'out' modifier.
+annotation_errors.ts(26,8): error TS1277: 'const' modifier can only appear on a type parameter of a function, method or class
+exit 2

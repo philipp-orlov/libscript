@@ -1497,7 +1497,7 @@ JSValue fillError(VM& vm, JSObject* o, JSValue message, JSValue options = JSValu
         JSValue text = toStringValue(vm, message);
         if (text.isException())
             return text;
-        value(vm, o, "message", text);
+        o->putOwn(vm, vm.atoms.message, text, attr::kWritable | attr::kConfigurable);
     }
     if (isObject(options)) {
         Key causeKey = vm.internKey(std::string_view("cause"));
@@ -1517,6 +1517,14 @@ JSValue fillError(VM& vm, JSObject* o, JSValue message, JSValue options = JSValu
         detail::decRef(causeKey);
     }
     vm.attachStack(o);
+    if (vm.ctx.prepareStack) {
+        const JSValue* ctor = vm.errorProtos[std::size_t(ErrorCode::Exception)]->findOwn(vm, vm.atoms.constructor);
+        Key k = vm.internKey(std::string_view("prepareStackTrace"));
+        const bool prepares = ctor && isObject(*ctor) && asObject(*ctor)->findOwn(vm, k);
+        detail::decRef(k);
+        if (prepares && !host::stackPrepared(vm, toJSValue(o)))
+            return JSValue::exception();
+    }
     return JSValue::undefined();
 }
 
@@ -1526,7 +1534,7 @@ NATIVE(errorCaptureStackTrace)
 {
     UNUSED();
     const JSValue target = arg(args, argc, 0);
-    if (!isObject(target))
+    if (!isObject(target) || proxyOf(asObject(target)))
         return typeError(vm, "Invalid argument");
     JSValue header = errorToString(vm, target, nullptr, 0, nullptr);
     if (header.isException())
@@ -1637,35 +1645,35 @@ NATIVE(errorToString)
     UNUSED();
     if (!isObject(self))
         return typeError(vm, "Error.prototype.toString requires that 'this' be an Object");
-    Key nameKey = vm.internKey(std::string_view("name")), messageKey = vm.internKey(std::string_view("message"));
-    JSValue name = getProperty(vm, self, nameKey), message = getProperty(vm, self, messageKey);
-    detail::decRef(nameKey);
-    detail::decRef(messageKey);
+    JSValue name = getProperty(vm, self, vm.atoms.name), message = getProperty(vm, self, vm.atoms.message);
     if (name.isException() || message.isException()) {
         release(name.isException() ? JSValue::undefined() : name);
         return JSValue::exception();
     }
     Handle nameKeep = Handle::adopt(name), messageKeep = Handle::adopt(message);
-    std::string n = "Error", m;
-    if (!name.isUndefined()) {
-        JSValue text = toStringValue(vm, name);
-        if (text.isException())
-            return text;
-        n = toUtf8(asString(text)->text());
-        release(text);
+    Handle n = Handle::adopt(name.isUndefined() ? makeString(vm, std::string_view("Error")) : toStringValue(vm, name));
+    if (n.get().isException())
+        return n.get();
+    Handle m = Handle::adopt(message.isUndefined() ? makeString(vm, StringView()) : toStringValue(vm, message));
+    if (m.get().isException())
+        return m.get();
+    const StringView head = asString(n.get())->text(), rest = asString(m.get())->text();
+    if (head.empty())
+        return m.take();
+    if (rest.empty())
+        return n.take();
+    Char few[64];
+    if (head.size() + 2 + rest.size() > std::size(few)) {
+        String all(head);
+        all += u": ";
+        all += rest;
+        return makeString(vm, StringView(all));
     }
-    if (!message.isUndefined()) {
-        JSValue text = toStringValue(vm, message);
-        if (text.isException())
-            return text;
-        m = toUtf8(asString(text)->text());
-        release(text);
-    }
-    if (n.empty())
-        return str(vm, m);
-    if (m.empty())
-        return str(vm, n);
-    return str(vm, n + ": " + m);
+    Char* at = std::copy(head.begin(), head.end(), few);
+    *at++ = u':';
+    *at++ = u' ';
+    at = std::copy(rest.begin(), rest.end(), at);
+    return makeString(vm, StringView(few, std::size_t(at - few)));
 }
 
 // -------------------------------------------------------------------- Array ---
@@ -2630,7 +2638,7 @@ static std::size_t findUnits(StringView text, StringView sub, std::size_t start)
         // Eight places at a time: where the first unit of `sub` is, and its last one at the distance it has in `sub`. Few
         // places pass both; what is between them is compared only there.
         const std::size_t last = sub.size() - 1;
-        const std::size_t middleBytes = sub.size() > 2 ? (sub.size() - 2) * sizeof(Char) : 0;
+        const std::size_t middle = sub.size() > 2 ? sub.size() - 2 : 0;
 #if defined(__x86_64__)
         static const bool avx2 = __builtin_cpu_supports("avx2");
         if (avx2 && end - p >= 64) {
@@ -2673,7 +2681,7 @@ static std::size_t findUnits(StringView text, StringView sub, std::size_t start)
             for (int step = 0; step < 2 && end - p >= 8; ++step, p += 8) {
                 for (std::uint64_t m = bits(places(p)); m;) {
                     const unsigned k = unsigned(__builtin_ctzll(m)) >> kShift;
-                    if (middleBytes == 0 || std::memcmp(p + k + 1, sub.data() + 1, middleBytes) == 0)
+                    if (middle == 0 || sameChars(p + k + 1, sub.data() + 1, middle))
                         return std::size_t(p + k - text.data());
                     m &= ~(kUnit << (k << kShift));
                 }
@@ -2704,7 +2712,30 @@ static std::size_t findUnits(StringView text, StringView sub, std::size_t start)
 
 static bool sameUnits(StringView a, StringView b) noexcept
 {
-    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(Char)) == 0);
+    return a.size() == b.size() && sameChars(a.data(), b.data(), a.size());
+}
+
+/// `indexOf` and its family (`how`: their data) of a string in a string, from `from` or (with `at` false) from where each
+/// starts by itself.
+static inline JSValue searchString(JSValue self, JSValue needle, bool at, std::int32_t from, int how)
+{
+    const StringView text = asString(self)->text(), sub = asString(needle)->text();
+    const std::int64_t n = std::int64_t(text.size());
+    const std::int64_t p = at ? from : how == 1 || how == 4 ? n : 0;
+    const std::size_t start = std::size_t(std::min(std::max<std::int64_t>(p, 0), n));
+    switch (how) {
+        case 0: {
+            const std::size_t found = findUnits(text, sub, start);
+            return JSValue::int32(found == StringView::npos ? -1 : std::int32_t(found));
+        }
+        case 1: {
+            const std::size_t found = text.rfind(sub, start);
+            return JSValue::int32(found == StringView::npos ? -1 : std::int32_t(found));
+        }
+        case 2: return JSValue::boolean(findUnits(text, sub, start) != StringView::npos);
+        case 3: return JSValue::boolean(start + sub.size() <= text.size() && sameUnits(text.substr(start, sub.size()), sub));
+        default: return JSValue::boolean(sub.size() <= start && sameUnits(text.substr(start - sub.size(), sub.size()), sub));
+    }
 }
 
 NATIVE(stringIndexOf)
@@ -2713,25 +2744,8 @@ NATIVE(stringIndexOf)
     // A string looked for in a string, at an integer or no position: no conversion, no RegExp check (a string is never
     // one), no counts taken; `startsWith` and `endsWith` compare at their one place.
     if (isString(self) && argc >= 1 && isString(args[0]) && (argc < 2 || args[1].isUndefined() || args[1].isInt32())) {
-        const int how = int(reinterpret_cast<std::intptr_t>(data));
-        const StringView text = asString(self)->text(), sub = asString(args[0])->text();
         const bool at = argc >= 2 && args[1].isInt32();
-        const std::int64_t n = std::int64_t(text.size());
-        const std::int64_t p = at ? args[1].asInt32() : how == 1 || how == 4 ? n : 0;
-        const std::size_t start = std::size_t(std::min(std::max<std::int64_t>(p, 0), n));
-        switch (how) {
-            case 0: {
-                const std::size_t found = findUnits(text, sub, start);
-                return JSValue::int32(found == StringView::npos ? -1 : std::int32_t(found));
-            }
-            case 1: {
-                const std::size_t found = text.rfind(sub, start);
-                return JSValue::int32(found == StringView::npos ? -1 : std::int32_t(found));
-            }
-            case 2: return JSValue::boolean(findUnits(text, sub, start) != StringView::npos);
-            case 3: return JSValue::boolean(start + sub.size() <= text.size() && sameUnits(text.substr(start, sub.size()), sub));
-            default: return JSValue::boolean(sub.size() <= start && sameUnits(text.substr(start - sub.size(), sub.size()), sub));
-        }
+        return searchString(self, args[0], at, at ? args[1].asInt32() : 0, int(reinterpret_cast<std::intptr_t>(data)));
     }
     Handle s;
     if (!thisString(vm, self, &s))
@@ -3123,7 +3137,7 @@ NATIVE(stringSplit)
     }
     std::size_t from = 0;
     for (;;) {
-        const std::size_t at = text.find(sep, from);
+        const std::size_t at = findUnits(text, sep, from);
         if (at == StringView::npos) {
             if (from == 0) {
                 if (double(out->length) < limit)
@@ -3272,19 +3286,23 @@ JSValue stringReplaceText(VM& vm, const Handle& s, JSValue pat, JSValue replacem
         replacement = replKeep.get();
     }
     StringView text = asString(s.get())->text(), sub = asString(pat)->text();
-    if (text.find(sub) == StringView::npos) {
+    std::size_t at = findUnits(text, sub, 0);
+    if (at == StringView::npos) {
         retain(s.get());
         return s.get();  // no match (and nothing to convert that could be seen): the string itself
     }
     String out;
     std::size_t from = 0;
     const VM::RepeatedCall call = vm.prepareCall(replacement, JSValue::undefined());
-    for (;;) {
-        const std::size_t at = text.find(sub, from);
-        if (at == StringView::npos)
-            break;
+    // (A text with no `$` in it, the usual one: put in as it is.)
+    const StringView whole = isString(replacement) ? asString(replacement)->text() : StringView();
+    const bool plain = isString(replacement) && whole.find(u'$') == StringView::npos;
+    out.reserve(text.size());
+    for (; at != StringView::npos; at = findUnits(text, sub, from)) {
         out += text.substr(from, at - from);
-        if (isFunction(replacement)) {
+        if (plain) {
+            out += whole;
+        } else if (isFunction(replacement)) {
             JSValue callArgs[3] = {pat, JSValue::int32(std::int32_t(at)), s.get()};
             JSValue r = vm.callRepeated(call, callArgs, 3);
             if (r.isException())
@@ -5642,6 +5660,11 @@ NATIVE(performanceNow)
 namespace bi {
 
 SCRIPT_JIT_ABI double mathFround(double x) { return double(float(x)); }
+SCRIPT_JIT_ABI double mathClz32(double x)
+{
+    const std::uint32_t v = toUint32(x);
+    return v ? double(__builtin_clz(v)) : 32.0;
+}
 
 JSValue sortDenseArray(VM& vm, JSValue array, JSValue compare)
 {
@@ -5684,7 +5707,15 @@ JSObject* VM::errorProto(ErrorCode code) const noexcept
 
 void VM::attachStack(JSObject* o)
 {
-    JSValue head = toStringValue(*this, toJSValue(o));
+    // (`toString` of the language itself, unless the error has its own way to a string.)
+    const Handle own = Handle::adopt(getProperty(*this, toJSValue(o), atoms.toString_));
+    const Handle prim = Handle::adopt(getProperty(*this, toJSValue(o), atoms.symToPrimitive));
+    const JSValue f = own.get();
+    const bool usual = prim.get().isUndefined() && isFunction(f) && (static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative) &&
+                       static_cast<JSFunction*>(asObject(f))->rare()->native == errorToString;
+    if (own.get().isException() || prim.get().isException())
+        clearException();
+    JSValue head = usual ? errorToString(*this, toJSValue(o), nullptr, 0, nullptr) : toStringValue(*this, toJSValue(o));
     if (head.isException()) {
         clearException();
         head = makeString(*this, std::string_view("Error"));
@@ -5734,9 +5765,7 @@ std::size_t VM::stackTraceLimit()
     const JSValue* ctor = proto ? proto->findOwn(*this, atoms.constructor) : nullptr;
     if (!ctor || !isObject(*ctor))
         return 10;
-    Key k = internKey(std::string_view("stackTraceLimit"));
-    const JSValue* limit = asObject(*ctor)->findOwn(*this, k);
-    detail::decRef(k);
+    const JSValue* limit = asObject(*ctor)->findOwn(*this, atoms.stackTraceLimit);
     if (!limit || !limit->isNumber())
         return 0;
     const double n = limit->asNumber();
@@ -5833,7 +5862,7 @@ void VM::installBuiltins()
         JSFunction* f = newNativeFunction(functionProto, [](VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, void*) -> JSValue {
             if (!vm.ctx.options.runtimeCode)
                 return vm.throwError(ErrorCode::EvalError,
-                                     "the Function constructor is disabled: the engine runs only the source its host gives it");
+                                     "Code generation from strings disallowed for this context");
             String params;
             for (std::uint32_t i = 0; i + 1 < argc; ++i) {
                 JSValue p = toStringValue(vm, args[i]);
@@ -5866,13 +5895,13 @@ void VM::installBuiltins()
             // `SetEvalScope` marks a call that is a direct `eval` of the function running.
             const bool direct = vm.evalCode && vm.frameCount() == vm.evalFrames && (vm.frameTop - 1)->code == vm.evalCode;
             vm.evalCode = nullptr;
-            if (!vm.ctx.options.runtimeCode)
-                return vm.throwError(ErrorCode::EvalError, "eval is disabled: the engine runs only the source its host gives it");
             const JSValue x = arg(args, argc, 0);
             if (!isString(x)) {
                 retain(x);
                 return x;
             }
+            if (!vm.ctx.options.runtimeCode)
+                return vm.throwError(ErrorCode::EvalError, "Code generation from strings disallowed for this context");
             if (const JSValue literal = evalLiteral(vm, asString(x)->text()); !literal.isHole())
                 return literal;
             if (direct)
@@ -6262,6 +6291,7 @@ MathOp mathOp(FastNative native, const void* data) noexcept
            : fn == mathSqrt        ? MathOp::Sqrt
            : fn == mathAbs         ? MathOp::Abs
            : fn == bi::mathFround  ? MathOp::Fround
+           : fn == bi::mathClz32       ? MathOp::Clz32
                                    : MathOp::Unary;
 }
 
@@ -6273,6 +6303,11 @@ FastNative stringCharNative() noexcept
 FastNative stringCompareNative() noexcept
 {
     return stringLocaleCompare;
+}
+
+JSValue stringSearchQuick(JSValue self, JSValue needle, JSValue from, int how)
+{
+    return searchString(self, needle, from.isInt32(), from.isInt32() ? from.asInt32() : 0, how);
 }
 
 FastNative stringIndexOfNative() noexcept

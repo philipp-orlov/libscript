@@ -1,0 +1,18 @@
+recursion_implicit_any.ts(1,10): error TS7023: 'a' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+recursion_implicit_any.ts(2,10): error TS7023: 'b' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+recursion_implicit_any.ts(3,7): error TS7023: 'c' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+recursion_implicit_any.ts(4,13): error TS7023: 'm' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+recursion_implicit_any.ts(5,11): error TS7022: 'x' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+recursion_implicit_any.ts(5,20): error TS2729: Property 'y' is used before its initialization.
+recursion_implicit_any.ts(5,23): error TS7022: 'y' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+recursion_implicit_any.ts(5,35): error TS7023: 'f' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+recursion_implicit_any.ts(5,60): error TS7023: 'g' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+recursion_implicit_any.ts(6,5): error TS7022: 'h' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+recursion_implicit_any.ts(6,9): error TS2448: Block-scoped variable 'h' used before its declaration.
+recursion_implicit_any.ts(7,7): error TS7022: 'i' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+recursion_implicit_any.ts(7,11): error TS2448: Block-scoped variable 'i' used before its declaration.
+recursion_implicit_any.ts(8,8): error TS7022: 'j' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+recursion_implicit_any.ts(8,14): error TS2448: Block-scoped variable 'j' used before its declaration.
+recursion_implicit_any.ts(9,10): error TS7023: 'k' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+recursion_implicit_any.ts(11,7): error TS7023: 'l' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+exit 2

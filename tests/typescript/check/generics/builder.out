@@ -1,0 +1,10 @@
+builder.ts(8,5): error TS2339: Property 'foo' does not exist on type 'number'.
+builder.ts(9,5): error TS2339: Property 'foo' does not exist on type 'string'.
+builder.ts(10,3): error TS2339: Property 'c' does not exist on type 'Record<"a", number> & Record<"b", string>'.
+builder.ts(11,7): error TS2322: Type 'Record<"a", number> & Record<"b", string>' is not assignable to type '{ a: string; }'.
+  Types of property 'a' are incompatible.
+    Type 'number' is not assignable to type 'string'.
+builder.ts(12,1): error TS2673: Constructor of class 'Builder<T>' is private and only accessible within the class declaration.
+builder.ts(16,9): error TS2339: Property 'x' does not exist on type 'Fluent<"y">'.
+builder.ts(17,6): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+exit 2

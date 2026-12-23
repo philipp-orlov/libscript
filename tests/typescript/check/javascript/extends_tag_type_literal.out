@@ -1,0 +1,7 @@
+main.js(8,15): error TS8023: JSDoc '@extends Base' does not match the 'extends Base' clause.
+main.js(11,14): error TS8023: JSDoc '@extends Base' does not match the 'extends Base' clause.
+main.js(11,19): error TS2344: Type '{ a: boolean; }' does not satisfy the constraint '{ a: string | number; }'.
+  Types of property 'a' are incompatible.
+    Type 'boolean' is not assignable to type 'string | number'.
+main.js(17,14): error TS2322: Type 'string[]' is not assignable to type 'number'.
+exit 2

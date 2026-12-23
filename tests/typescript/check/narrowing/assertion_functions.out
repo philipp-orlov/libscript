@@ -1,0 +1,16 @@
+assertion_functions.ts(7,34): error TS2339: Property 'foo' does not exist on type 'string'.
+assertion_functions.ts(11,5): error TS2339: Property 'foo' does not exist on type 'string'.
+assertion_functions.ts(13,9): error TS2339: Property 'foo' does not exist on type '1'.
+assertion_functions.ts(15,7): error TS2339: Property 'foo' does not exist on type 'string'.
+assertion_functions.ts(17,5): error TS2339: Property 'foo' does not exist on type 'never'.
+assertion_functions.ts(20,26): error TS2775: Assertions require every name in the call target to be declared with an explicit type annotation.
+assertion_functions.ts(20,47): error TS18046: 'a' is of type 'unknown'.
+assertion_functions.ts(21,26): error TS2775: Assertions require every name in the call target to be declared with an explicit type annotation.
+assertion_functions.ts(21,36): error TS18046: 'a' is of type 'unknown'.
+assertion_functions.ts(22,37): error TS2677: A type predicate's type must be assignable to its parameter's type.
+  Type 'number' is not assignable to type 'string'.
+assertion_functions.ts(23,32): error TS1225: Cannot find parameter 'y'.
+assertion_functions.ts(25,32): error TS2775: Assertions require every name in the call target to be declared with an explicit type annotation.
+assertion_functions.ts(25,40): error TS18047: 'x' is possibly 'null'.
+assertion_functions.ts(25,54): error TS1345: An expression of type 'void' cannot be tested for truthiness.
+exit 2

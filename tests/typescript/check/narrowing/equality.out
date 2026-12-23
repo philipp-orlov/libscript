@@ -1,0 +1,24 @@
+equality.ts(1,107): error TS2339: Property 'toFixed' does not exist on type 'string | number'.
+  Property 'toFixed' does not exist on type 'string'.
+equality.ts(2,70): error TS2322: Type '"a" | "b"' is not assignable to type '"c"'.
+  Type '"a"' is not assignable to type '"c"'.
+equality.ts(2,97): error TS2322: Type '"c"' is not assignable to type '"a"'.
+equality.ts(2,141): error TS2322: Type '"a"' is not assignable to type '"b"'.
+equality.ts(3,50): error TS2339: Property 'foo' does not exist on type 'number'.
+equality.ts(3,71): error TS18047: 'x' is possibly 'null'.
+equality.ts(3,93): error TS18049: 'x' is possibly 'null' or 'undefined'.
+equality.ts(3,107): error TS2339: Property 'foo' does not exist on type '{}'.
+equality.ts(4,67): error TS2322: Type 'null | undefined' is not assignable to type 'undefined'.
+  Type 'null' is not assignable to type 'undefined'.
+equality.ts(4,109): error TS2339: Property 'foo' does not exist on type 'string'.
+equality.ts(4,135): error TS18047: 'x' is possibly 'null'.
+equality.ts(5,114): error TS18047: 'x' is possibly 'null'.
+equality.ts(6,56): error TS2322: Type 'false' is not assignable to type 'true'.
+equality.ts(6,78): error TS2339: Property 'foo' does not exist on type 'never'.
+equality.ts(8,72): error TS2322: Type 'E.C' is not assignable to type 'E.B'.
+equality.ts(8,88): error TS2367: This comparison appears to be unintentional because the types 'E.C' and 'E.A' have no overlap.
+equality.ts(9,55): error TS2322: Type '2' is not assignable to type '1'.
+equality.ts(9,71): error TS2322: Type '2' is not assignable to type '3'.
+equality.ts(9,106): error TS2339: Property 'foo' does not exist on type '2'.
+equality.ts(10,152): error TS18048: 'o.b.c' is possibly 'undefined'.
+exit 2

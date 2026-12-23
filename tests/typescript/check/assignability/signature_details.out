@@ -1,0 +1,39 @@
+signature_details.ts(5,1): error TS2322: Type '(x: string, y: number) => void' is not assignable to type '(x: string) => void'.
+  Target signature provides too few arguments. Expected 2 or more, but got 1.
+signature_details.ts(5,22): error TS2322: Type '(x: string) => void' is not assignable to type '(x?: string | undefined) => void'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Type 'string | undefined' is not assignable to type 'string'.
+      Type 'undefined' is not assignable to type 'string'.
+signature_details.ts(5,43): error TS2322: Type '(...x: string[]) => void' is not assignable to type '(x?: string | undefined) => void'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Type 'string | undefined' is not assignable to type 'string'.
+      Type 'undefined' is not assignable to type 'string'.
+signature_details.ts(5,57): error TS2322: Type '(x: string, y: number) => void' is not assignable to type '(...x: string[]) => void'.
+  Types of parameters 'y' and 'x' are incompatible.
+    Type 'string' is not assignable to type 'number'.
+signature_details.ts(6,81): error TS2322: Type '(x: { p: 1; q: 2; }) => 1 | 2' is not assignable to type '(x: { p: 1; }) => 1'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Property 'q' is missing in type '{ p: 1; }' but required in type '{ p: 1; q: 2; }'.
+signature_details.ts(7,77): error TS2322: Type '() => Promise<number>' is not assignable to type '() => Promise<string>'.
+  Type 'Promise<number>' is not assignable to type 'Promise<string>'.
+    Type 'number' is not assignable to type 'string'.
+signature_details.ts(8,94): error TS2322: Type '(x: string | number) => 1' is not assignable to type '{ (x: string): 1; (x: number): 2; }'.
+  Type '1' is not assignable to type '2'.
+signature_details.ts(8,101): error TS2322: Type '{ (x: string): 1; (x: number): 2; }' is not assignable to type '(x: string | number) => 1'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Type 'string | number' is not assignable to type 'string'.
+      Type 'number' is not assignable to type 'string'.
+signature_details.ts(9,59): error TS2322: Type '() => Date' is not assignable to type 'new () => Date'.
+  Type '() => Date' provides no match for the signature 'new (): Date'.
+signature_details.ts(9,66): error TS2322: Type 'new () => Date' is not assignable to type '() => Date'.
+  Type 'new () => Date' provides no match for the signature '(): Date'.
+signature_details.ts(9,83): error TS2322: Type 'DateConstructor' is not assignable to type '() => Date'.
+  Type 'string' is not assignable to type 'Date'.
+signature_details.ts(10,41): error TS2322: Type 'abstract new () => Date' is not assignable to type 'new () => Date'.
+  Cannot assign an abstract constructor type to a non-abstract constructor type.
+signature_details.ts(13,1): error TS2322: Type '(this: string) => void' is not assignable to type '(this: Date) => void'.
+  The 'this' types of each signature are incompatible.
+    Type 'Date' is not assignable to type 'string'.
+signature_details.ts(16,1): error TS2322: Type '(x: unknown) => boolean' is not assignable to type '(x: unknown) => x is string'.
+  Signature '(x: unknown): boolean' must be a type predicate.
+exit 2

@@ -1,0 +1,22 @@
+interface A { x: string; y?: number; z: { w: boolean[] }; m(): Date }
+type P1 = A["x"];
+type P2 = A["y"];
+type P3 = A["z"]["w"][number];
+type P4 = A["x" | "y"];
+type P5 = A["q"];
+type P6 = A[keyof A];
+declare const p1: P1; p1.foo; declare const p2: P2; p2.foo; declare const p3: P3; p3.foo; declare const p6: P6; p6.foo;
+type T = [1, "a", ...boolean[]];
+type T1 = T[0];
+type T2 = T[5];
+type T3 = T[number];
+type T4 = T["length"];
+type T5 = T[-1];
+declare const t2: T2; t2.foo; declare const t3: T3; t3.foo; declare const t4: T4; t4.foo;
+type U = [1, 2][2];
+type V = [1, 2]["2"];
+type W = string[]["foo"];
+type X = string["length"];
+type Y = string[number];
+type Z = A[string];
+type R = ReturnType<A["m"]>["getTime"]; declare const r: R; r().foo;

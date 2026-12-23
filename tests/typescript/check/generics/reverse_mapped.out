@@ -1,0 +1,11 @@
+reverse_mapped.ts(6,5): error TS2551: Property 'toFixed' does not exist on type 'string'. Did you mean 'fixed'?
+reverse_mapped.ts(7,9): error TS2322: Type 'number' is not assignable to type 'Box<unknown>'.
+reverse_mapped.ts(9,68): error TS18046: 'x' is of type 'unknown'.
+reverse_mapped.ts(10,7): error TS2322: Type '{ n: number; s: string; z: any; }' is not assignable to type '{ n: string; }'.
+  Types of property 'n' are incompatible.
+    Type 'number' is not assignable to type 'string'.
+reverse_mapped.ts(12,18): error TS2339: Property 'length' does not exist on type 'number'.
+reverse_mapped.ts(15,1): error TS2322: Type '2' is not assignable to type '1'.
+reverse_mapped.ts(17,78): error TS2551: Property 'toFixed' does not exist on type 'string'. Did you mean 'fixed'?
+reverse_mapped.ts(20,6): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

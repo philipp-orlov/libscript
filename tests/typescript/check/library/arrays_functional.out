@@ -1,0 +1,43 @@
+arrays_functional.ts(2,31): error TS2339: Property 'foo' does not exist on type 'string'.
+arrays_functional.ts(3,21): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'never'.
+arrays_functional.ts(3,27): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'never'.
+arrays_functional.ts(4,44): error TS2339: Property 'foo' does not exist on type '{}'.
+arrays_functional.ts(5,39): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+arrays_functional.ts(6,1): error TS2532: Object is possibly 'undefined'.
+arrays_functional.ts(7,19): error TS2339: Property 'foo' does not exist on type 'number[]'.
+arrays_functional.ts(8,34): error TS2339: Property 'foo' does not exist on type '(string | undefined)[]'.
+arrays_functional.ts(9,47): error TS2339: Property 'foo' does not exist on type 'string[]'.
+arrays_functional.ts(10,8): error TS2345: Argument of type '(x: number, y: number) => boolean' is not assignable to parameter of type '(a: number, b: number) => number'.
+  Type 'boolean' is not assignable to type 'number'.
+arrays_functional.ts(11,15): error TS2339: Property 'foo' does not exist on type 'string[]'.
+arrays_functional.ts(12,21): error TS2339: Property 'foo' does not exist on type 'number[]'.
+arrays_functional.ts(13,7): error TS2345: Argument of type '(x: any, i: any, all: any, extra: any) => any' is not assignable to parameter of type '(value: number, index: number, array: number[]) => any'.
+  Target signature provides too few arguments. Expected 4 or more, but got 3.
+arrays_functional.ts(13,8): error TS7006: Parameter 'x' implicitly has an 'any' type.
+arrays_functional.ts(13,11): error TS7006: Parameter 'i' implicitly has an 'any' type.
+arrays_functional.ts(13,14): error TS7006: Parameter 'all' implicitly has an 'any' type.
+arrays_functional.ts(13,19): error TS7006: Parameter 'extra' implicitly has an 'any' type.
+arrays_functional.ts(14,26): error TS2339: Property 'foo' does not exist on type '(string | number)[]'.
+arrays_functional.ts(15,19): error TS2339: Property 'foo' does not exist on type 'number[]'.
+arrays_functional.ts(16,30): error TS2339: Property 'foo' does not exist on type 'FlatArray<number | (number | number[])[], -1 | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20>[]'.
+arrays_functional.ts(17,1): error TS2532: Object is possibly 'undefined'.
+arrays_functional.ts(17,10): error TS2339: Property 'foo' does not exist on type 'number'.
+arrays_functional.ts(18,10): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'string' is not assignable to parameter of type 'number | ConcatArray<number>'.
+arrays_functional.ts(19,18): error TS2339: Property 'foo' does not exist on type 'number[]'.
+arrays_functional.ts(20,12): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+arrays_functional.ts(21,11): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+arrays_functional.ts(22,1): error TS2532: Object is possibly 'undefined'.
+arrays_functional.ts(22,26): error TS2339: Property 'foo' does not exist on type '[number, number]'.
+arrays_functional.ts(23,39): error TS2339: Property 'foo' does not exist on type 'number'.
+arrays_functional.ts(24,18): error TS2339: Property 'foo' does not exist on type 'any[]'.
+arrays_functional.ts(25,27): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+arrays_functional.ts(26,14): error TS2339: Property 'foo' does not exist on type 'number[]'.
+arrays_functional.ts(26,29): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+arrays_functional.ts(26,55): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

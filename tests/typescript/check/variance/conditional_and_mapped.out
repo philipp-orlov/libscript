@@ -1,0 +1,28 @@
+conditional_and_mapped.ts(5,1): error TS2741: Property 'y' is missing in type 'M<{ x: 1; }>' but required in type 'M<{ x: 1; y: 2; }>'.
+conditional_and_mapped.ts(8,1): error TS2322: Type 'F<number>' is not assignable to type 'F<string>'.
+  Type 'number' is not assignable to type 'string'.
+conditional_and_mapped.ts(11,1): error TS2322: Type 'P<{ x: 2; }>' is not assignable to type 'P<{ x: 1; }>'.
+  Types of property 'p' are incompatible.
+    Type 'Partial<{ x: 2; }> | undefined' is not assignable to type 'Partial<{ x: 1; }> | undefined'.
+      Type 'Partial<{ x: 2; }>' is not assignable to type 'Partial<{ x: 1; }>'.
+        Types of property 'x' are incompatible.
+          Type '2 | undefined' is not assignable to type '1 | undefined'.
+            Type '2' is not assignable to type '1'.
+conditional_and_mapped.ts(12,91): error TS2322: Type 'M<T>' is not assignable to type 'M<U>'.
+  Type 'keyof U' is not assignable to type 'keyof T'.
+    Type 'string | number | symbol' is not assignable to type 'keyof T'.
+      Type 'string' is not assignable to type 'keyof T'.
+conditional_and_mapped.ts(12,119): error TS2322: Type 'P<T>' is not assignable to type 'P<U>'.
+  Types of property 'p' are incompatible.
+    Type 'Partial<T> | undefined' is not assignable to type 'Partial<U> | undefined'.
+      Type 'Partial<T>' is not assignable to type 'Partial<U>'.
+        Type 'keyof U' is not assignable to type 'keyof T'.
+          Type 'string | number | symbol' is not assignable to type 'keyof T'.
+            Type 'string' is not assignable to type 'keyof T'.
+conditional_and_mapped.ts(16,1): error TS2322: Type 'K<{ a: 1; b: 2; }>' is not assignable to type 'K<{ a: 1; }>'.
+  Property 'b' is missing in type '{ a: 1; }' but required in type '{ a: 1; b: 2; }'.
+conditional_and_mapped.ts(21,1): error TS2322: Type 'R<number>' is not assignable to type 'R<string>'.
+  Type 'number' is not assignable to type 'string'.
+conditional_and_mapped.ts(25,1): error TS2322: Type 'U<1>' is not assignable to type 'U<string>'.
+  Type 'number' is not assignable to type 'U<string>'.
+exit 2

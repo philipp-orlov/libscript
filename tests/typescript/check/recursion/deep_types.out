@@ -1,0 +1,13 @@
+deep_types.ts(4,1): error TS2322: Type 'List<number>' is not assignable to type 'List<string>'.
+  Type 'number' is not assignable to type 'string'.
+deep_types.ts(11,1): error TS2322: Type 'Tree2<string>' is not assignable to type 'Tree<number>'.
+  Types of property 'v' are incompatible.
+    Type 'string' is not assignable to type 'number'.
+deep_types.ts(18,1): error TS2322: Type 'Expand2<string>' is not assignable to type 'Expand<number>'.
+  Types of property 'v' are incompatible.
+    Type 'string' is not assignable to type 'number'.
+deep_types.ts(21,25): error TS2322: Type 'C' is not assignable to type 'A'.
+  The types of 'x.y' are incompatible between these types.
+    Type 'number | undefined' is not assignable to type 'string | undefined'.
+      Type 'number' is not assignable to type 'string'.
+exit 2

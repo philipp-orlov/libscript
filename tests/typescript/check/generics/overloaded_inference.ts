@@ -1,0 +1,17 @@
+declare function over(x: string): number;
+declare function over(x: number): string;
+declare function call<A, R>(f: (a: A) => R, a: A): R;
+call(over, 1).foo;
+call(over, "s");
+["a"].map(over).foo;
+[1].map(over).foo;
+["1", "2"].map(parseInt);
+["1", "2"].map(Number).foo;
+[1, 2].map(String).foo;
+["a"].map(x => over(x)).foo;
+declare function both<T>(f: { (x: string): T; (x: number): T }): T;
+both(over);
+type P = Parameters<typeof over>;
+const p: P = ["s"];
+type R = ReturnType<typeof over>;
+const r: R = 1;

@@ -1,0 +1,16 @@
+reduction.ts(1,32): error TS2339: Property 'foo' does not exist on type 'string'.
+reduction.ts(2,34): error TS2339: Property 'foo' does not exist on type 'number'.
+reduction.ts(3,32): error TS2339: Property 'foo' does not exist on type 'boolean'.
+reduction.ts(4,34): error TS2339: Property 'foo' does not exist on type 'string'.
+reduction.ts(5,35): error TS2339: Property 'foo' does not exist on type 'never'.
+reduction.ts(7,34): error TS18046: 'g' is of type 'unknown'.
+reduction.ts(8,32): error TS2339: Property 'foo' does not exist on type '"a"'.
+reduction.ts(9,58): error TS2339: Property 'foo' does not exist on type 'number'.
+reduction.ts(10,39): error TS2339: Property 'foo' does not exist on type 'never'.
+  The intersection '{ k: 1; } & { k: 2; }' was reduced to 'never' because property 'k' has conflicting types in some constituents.
+reduction.ts(11,31): error TS2339: Property 'foo' does not exist on type 'string & {}'.
+reduction.ts(12,34): error TS2339: Property 'foo' does not exist on type 'never'.
+reduction.ts(13,32): error TS18047: 'm' is possibly 'null'.
+reduction.ts(15,45): error TS2339: Property 'foo' does not exist on type '"b"'.
+reduction.ts(16,39): error TS2339: Property 'foo' does not exist on type '`a${string}`'.
+exit 2

@@ -1,0 +1,15 @@
+deep_partial.ts(4,39): error TS2322: Type 'string' is not assignable to type 'number'.
+deep_partial.ts(5,39): error TS2353: Object literal may only specify known properties, and 'e' does not exist in type '{ c?: number | undefined; d?: (string | undefined)[] | undefined; }'.
+deep_partial.ts(6,1): error TS18048: 'x.a' is possibly 'undefined'.
+deep_partial.ts(7,1): error TS2532: Object is possibly 'undefined'.
+deep_partial.ts(7,16): error TS2339: Property 'foo' does not exist on type 'string'.
+deep_partial.ts(8,41): error TS2540: Cannot assign to 'c' because it is a read-only property.
+deep_partial.ts(8,56): error TS2339: Property 'push' does not exist on type 'readonly string[]'.
+deep_partial.ts(8,67): error TS2542: Index signature in type 'readonly string[]' only permits reading.
+deep_partial.ts(8,87): error TS2339: Property 'foo' does not exist on type 'DeepReadonly<C>'.
+deep_partial.ts(10,72): error TS2322: Type '"a.d"' is not assignable to type 'Paths<{ a: { b: 1; c: { d: 2; }; }; e: 3; }>'.
+deep_partial.ts(10,85): error TS2339: Property 'foo' does not exist on type 'Paths<{ a: { b: 1; c: { d: 2; }; }; e: 3; }>'.
+  Property 'foo' does not exist on type '"a"'.
+deep_partial.ts(11,103): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+exit 2

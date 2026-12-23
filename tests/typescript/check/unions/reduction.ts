@@ -1,0 +1,16 @@
+declare let a: string | "x"; a.foo;
+declare let b: 1 | 2 | number; b.foo;
+declare let c: true | false; c.foo;
+declare let d: string | never; d.foo;
+declare let e: string & number; e.foo;
+declare let f: string | any; f.foo;
+declare let g: string | unknown; g.foo;
+declare let h: "a" & string; h.foo;
+declare let i: (string | number) & (number | boolean); i.foo;
+declare let j: { k: 1 } & { k: 2 }; j.foo;
+declare let k: string & {}; k.foo;
+declare let l: undefined & {}; l.foo;
+declare let m: unknown & null; m.foo;
+declare let n: any & string; n.foo;
+declare let o: ("a" | "b") & ("b" | "c"); o.foo;
+declare let p: `a${string}` | "ab"; p.foo;

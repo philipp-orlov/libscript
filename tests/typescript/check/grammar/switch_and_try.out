@@ -1,0 +1,9 @@
+switch_and_try.ts(1,41): error TS1113: A 'default' clause cannot appear more than once in a 'switch' statement.
+switch_and_try.ts(2,19): error TS1196: Catch clause variable type annotation must be 'any' or 'unknown' if specified.
+switch_and_try.ts(5,21): error TS18046: 'e' is of type 'unknown'.
+switch_and_try.ts(6,18): error TS2339: Property 'message' does not exist on type 'unknown'.
+switch_and_try.ts(7,25): error TS2492: Cannot redeclare identifier 'e' in catch clause.
+switch_and_try.ts(8,20): error TS1197: Catch clause variable cannot have an initializer.
+switch_and_try.ts(9,6): error TS1142: Line break not permitted here.
+switch_and_try.ts(11,1): error TS1344: A label is not allowed here.
+exit 2

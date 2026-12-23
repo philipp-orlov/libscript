@@ -1,0 +1,16 @@
+infer.ts(5,7): error TS2322: Type 'number' is not assignable to type 'string'.
+infer.ts(6,54): error TS2322: Type 'number' is not assignable to type 'string'.
+infer.ts(7,7): error TS2322: Type 'number' is not assignable to type 'string'.
+infer.ts(8,7): error TS2322: Type 'string' is not assignable to type 'number'.
+infer.ts(10,7): error TS2322: Type 'boolean' is not assignable to type 'string | number'.
+infer.ts(12,7): error TS2322: Type '{ p: 1; }' is not assignable to type '{ p: 1; } & { q: 2; }'.
+  Property 'q' is missing in type '{ p: 1; }' but required in type '{ q: 2; }'.
+infer.ts(14,7): error TS2322: Type '13' is not assignable to type '12'.
+infer.ts(16,7): error TS2322: Type '"b"' is not assignable to type '"a"'.
+infer.ts(17,7): error TS2322: Type '"b"' is not assignable to type 'never'.
+infer.ts(18,7): error TS2322: Type 'number' is not assignable to type 'string'.
+infer.ts(19,7): error TS2322: Type '{}' is not assignable to type 'string | number | Date'.
+infer.ts(20,7): error TS2322: Type 'number' is not assignable to type 'Map<unknown, unknown>'.
+infer.ts(21,21): error TS2344: Type 'string' does not satisfy the constraint '(...args: any) => any'.
+infer.ts(23,7): error TS2322: Type '"a"' is not assignable to type '"b"'.
+exit 2

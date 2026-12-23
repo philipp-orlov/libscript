@@ -1,0 +1,32 @@
+implements_more.ts(4,35): error TS7006: Parameter 'x' implicitly has an 'any' type.
+implements_more.ts(4,56): error TS2416: Property 'r' in type 'A' is not assignable to the same property in base type 'I'.
+  Type 'number' is not assignable to type '1'.
+implements_more.ts(5,24): error TS2416: Property 'a' in type 'B' is not assignable to the same property in base type 'I'.
+  Type 'number' is not assignable to type 'string'.
+implements_more.ts(5,31): error TS2416: Property 'm' in type 'B' is not assignable to the same property in base type 'I'.
+  Type '(x: string) => string' is not assignable to type '(x: number) => string'.
+    Types of parameters 'x' and 'x' are incompatible.
+      Type 'number' is not assignable to type 'string'.
+implements_more.ts(6,77): error TS2416: Property 'b' in type 'C' is not assignable to the same property in base type 'I'.
+  Type 'string' is not assignable to type 'number'.
+implements_more.ts(7,7): error TS2420: Class 'D' incorrectly implements interface 'T'.
+  Property 't' is missing in type 'D' but required in type '{ t: 1; }'.
+implements_more.ts(8,20): error TS2422: A class can only implement an object type or intersection of object types with statically known members.
+implements_more.ts(9,20): error TS2864: A class cannot implement a primitive type like 'string'. It can only implement other named object types.
+implements_more.ts(10,7): error TS2720: Class 'G' incorrectly implements class 'A2'. Did you mean to extend 'A2' and inherit its members as a subclass?
+  Property 'p' is private in type 'A2' but not in type 'G'.
+implements_more.ts(12,7): error TS2420: Class 'H' incorrectly implements interface 'Date'.
+  Type 'H' is missing the following properties from type 'Date': toDateString, toTimeString, toLocaleDateString, toLocaleTimeString, and 38 more.
+implements_more.ts(13,23): error TS2422: A class can only implement an object type or intersection of object types with statically known members.
+implements_more.ts(14,33): error TS2416: Property 'a' in type 'K' is not assignable to the same property in base type 'Partial<I>'.
+  Type 'number' is not assignable to type 'string'.
+implements_more.ts(15,40): error TS2416: Property '[Symbol.iterator]' in type 'L' is not assignable to the same property in base type 'Iterable<number>'.
+  Type '() => Generator<string, void, unknown>' is not assignable to type '() => Iterator<number, any, any>'.
+    Type 'Generator<string, void, unknown>' is not assignable to type 'Iterator<number, any, any>'.
+      The types returned by 'next(...)' are incompatible between these types.
+        Type 'IteratorResult<string, void>' is not assignable to type 'IteratorResult<number, any>'.
+          Type 'IteratorYieldResult<string>' is not assignable to type 'IteratorResult<number, any>'.
+            Type 'IteratorYieldResult<string>' is not assignable to type 'IteratorYieldResult<number>'.
+              Type 'string' is not assignable to type 'number'.
+implements_more.ts(16,20): error TS2500: A class can only implement an identifier/qualified-name with optional type arguments.
+exit 2

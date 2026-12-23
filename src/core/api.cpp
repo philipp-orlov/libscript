@@ -11,6 +11,7 @@
 #include <tmmintrin.h>
 #endif
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -610,6 +611,17 @@ inline bool asciiWord(const std::uint8_t* p) noexcept
     return !(w & 0x8080808080808080ull);
 }
 
+#if defined(__aarch64__)
+/// Sixty-four units at `p` that are all ASCII. (The wide steps of the loops below: a test of one register for them all.)
+inline bool asciiUnits64(const std::uint16_t* p) noexcept
+{
+    const uint16x8x4_t a = vld1q_u16_x4(p), b = vld1q_u16_x4(p + 32);
+    const uint16x8_t x = vorrq_u16(vorrq_u16(a.val[0], a.val[1]), vorrq_u16(a.val[2], a.val[3]));
+    const uint16x8_t y = vorrq_u16(vorrq_u16(b.val[0], b.val[1]), vorrq_u16(b.val[2], b.val[3]));
+    return vmaxvq_u16(vorrq_u16(x, y)) < 0x80;
+}
+#endif
+
 /// Sixteen units at `p` narrowed to bytes at `out` (written whatever they are): whether all are ASCII.
 inline bool narrowAscii16(const Char* p, char* out) noexcept
 {
@@ -632,6 +644,22 @@ inline bool narrowAscii16(const Char* p, char* out) noexcept
     }
     return all < 0x80;
 #endif
+}
+
+/// Units from `p` narrowed to bytes at `o`, sixty-four at a time while they are ASCII: how many (0 where there are no wide
+/// steps).
+inline std::size_t narrowAsciiBlocks(const Char* p, std::size_t n, char*& o) noexcept
+{
+    std::size_t i = 0;
+#if defined(__aarch64__)
+    for (const auto* q = reinterpret_cast<const std::uint16_t*>(p); i + 64 <= n && asciiUnits64(q + i); i += 64, o += 64) {
+        const uint16x8x4_t a = vld1q_u16_x4(q + i), b = vld1q_u16_x4(q + i + 32);
+        const auto low = [](uint16x8_t x, uint16x8_t y) { return vuzp1q_u8(vreinterpretq_u8_u16(x), vreinterpretq_u8_u16(y)); };
+        const uint8x16x4_t bytes{{low(a.val[0], a.val[1]), low(a.val[2], a.val[3]), low(b.val[0], b.val[1]), low(b.val[2], b.val[3])}};
+        vst1q_u8_x4(reinterpret_cast<std::uint8_t*>(o), bytes);
+    }
+#endif
+    return i;
 }
 
 /// Where the run of ASCII units that starts at `i` ends: sixteen units at a time, then four units a word.
@@ -681,6 +709,18 @@ inline std::size_t countHighBytes(const std::uint8_t* p, std::size_t n) noexcept
 {
     std::size_t count = 0, i = 0;
 #if defined(__aarch64__)
+    while (i + 128 <= n) {
+        // (four a step in each byte of the two sums)
+        uint8x16_t s = vdupq_n_u8(0), t = s;
+        for (const std::size_t end = i + 128 * std::min<std::size_t>((n - i) / 128, 63); i < end; i += 128) {
+            const uint8x16x4_t a = vld1q_u8_x4(p + i), b = vld1q_u8_x4(p + i + 64);
+            s = vaddq_u8(s, vsraq_n_u8(vshrq_n_u8(a.val[0], 7), a.val[1], 7));
+            s = vaddq_u8(s, vsraq_n_u8(vshrq_n_u8(a.val[2], 7), a.val[3], 7));
+            t = vaddq_u8(t, vsraq_n_u8(vshrq_n_u8(b.val[0], 7), b.val[1], 7));
+            t = vaddq_u8(t, vsraq_n_u8(vshrq_n_u8(b.val[2], 7), b.val[3], 7));
+        }
+        count += vaddlvq_u8(s) + vaddlvq_u8(t);
+    }
     while (i + 16 <= n) {
         // (a byte of the sum holds 255 at most: that many vectors, then the sum is taken out)
         std::size_t blocks = (n - i) / 16;
@@ -916,22 +956,10 @@ inline std::size_t pack12Units(const Char*, std::size_t i, std::size_t, std::uin
 }
 #endif
 
-#if !defined(__x86_64__)
+#if !defined(__x86_64__) && !defined(__aarch64__)
 /// The bytes sixteen units at `p` take in UTF-8, when none of them is a surrogate; -1 when one is.
 inline int utf8More16(const Char* p) noexcept
 {
-#if defined(__aarch64__)
-    const uint16x8_t a = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p));
-    const uint16x8_t b = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p + 8));
-    const uint16x8_t top = vdupq_n_u16(0xF800), sur = vdupq_n_u16(std::uint16_t(base::kFirstSurrogate));
-    if (vmaxvq_u16(vorrq_u16(vceqq_u16(vandq_u16(a, top), sur), vceqq_u16(vandq_u16(b, top), sur))))
-        return -1;
-    const uint16x8_t two = vdupq_n_u16(0x80), three = vdupq_n_u16(0x800);
-    // (each compare is 0 or 0xFFFF: the sum, negated, is the count)
-    const uint16x8_t sum = vaddq_u16(vaddq_u16(vcgeq_u16(a, two), vcgeq_u16(a, three)),
-                                     vaddq_u16(vcgeq_u16(b, two), vcgeq_u16(b, three)));
-    return 16 + int(std::uint16_t(0 - vaddvq_u16(sum)));
-#else
     int n = 16;
     for (int k = 0; k < 16; ++k) {
         const std::uint32_t c = p[k];
@@ -940,12 +968,11 @@ inline int utf8More16(const Char* p) noexcept
         n += (c >= 0x80) + (c >= 0x800);
     }
     return n;
-#endif
 }
 #endif
 
-/// From unit `i` of `n` at `p`, sixteen units at a time while none of them is a surrogate: where that stopped, with the
-/// bytes those units take in UTF-8 added to `bytes`.
+/// From unit `i` of `n` at `p`, sixteen units or more at a time: where that stopped, with the bytes those units take in
+/// UTF-8 added to `bytes`. It may stop at any step with a surrogate.
 inline std::size_t utf8CountRun(const Char* p, std::size_t i, std::size_t n, std::size_t& bytes) noexcept
 {
 #if defined(__x86_64__)
@@ -988,12 +1015,56 @@ inline std::size_t utf8CountRun(const Char* p, std::size_t i, std::size_t n, std
             break;
     }
 #else
+#if defined(__aarch64__)
+    const auto* q = reinterpret_cast<const std::uint16_t*>(p);
+    // Of each unit: one byte, one more from 0x80 on, one more from 0x800 on: the top bits of the unit, and of its sixteenth,
+    // as bytes that stop at 255. A surrogate is below 0x800 once 0xD800 is taken out of it.
+    const uint16x8_t half = vdupq_n_u16(base::kFirstSurrogate);
+    const auto sixteen = [&](uint8x16_t more, uint16x8_t a, uint16x8_t b) {
+        more = vsraq_n_u8(more, vqmovn_high_u16(vqmovn_u16(a), b), 7);
+        return vsraq_n_u8(more, vqshrn_high_n_u16(vqshrn_n_u16(a, 4), b, 4), 7);
+    };
+    while (i + 32 <= n) {
+        uint8x16_t more = vdupq_n_u8(0);  // (four a step in a lane at most)
+        const std::size_t from = i, end = i + 32 * std::min<std::size_t>((n - i) / 32, 63);
+        for (; i < end; i += 32) {
+            const uint16x8x4_t v = vld1q_u16_x4(q + i);
+            const uint16x8_t least = vminq_u16(vminq_u16(veorq_u16(v.val[0], half), veorq_u16(v.val[1], half)),
+                                               vminq_u16(veorq_u16(v.val[2], half), veorq_u16(v.val[3], half)));
+            if (vminvq_u16(least) < 0x800)
+                break;
+            more = sixteen(sixteen(more, v.val[0], v.val[1]), v.val[2], v.val[3]);
+        }
+        bytes += i - from + vaddlvq_u8(more);
+        if (i == end)
+            continue;
+        if (i + 33 > n)
+            break;
+        // Some are surrogates: three bytes each as any other unit, and two less for a high one with a low one behind it.
+        uint16x8_t pairs = vdupq_n_u16(0);  // (less one for each)
+        for (std::size_t k = i; k < i + 32; k += 8) {
+            const uint16x8_t top = vdupq_n_u16(0xFC00), v = vandq_u16(vld1q_u16(q + k), top), next = vandq_u16(vld1q_u16(q + k + 1), top);
+            pairs = vaddq_u16(pairs, vandq_u16(vceqq_u16(v, half), vceqq_u16(next, vdupq_n_u16(0xDC00))));
+        }
+        const uint16x8x4_t v = vld1q_u16_x4(q + i);
+        more = sixteen(sixteen(vdupq_n_u8(0), v.val[0], v.val[1]), v.val[2], v.val[3]);
+        bytes += 32 + vaddlvq_u8(more) - 2 * std::size_t(vaddvq_u16(vsubq_u16(vdupq_n_u16(0), pairs)));
+        i += 32;
+    }
+    for (; i + 16 <= n; i += 16) {
+        const uint16x8_t a = vld1q_u16(q + i), b = vld1q_u16(q + i + 8);
+        if (vminvq_u16(vminq_u16(veorq_u16(a, half), veorq_u16(b, half))) < 0x800)
+            break;
+        bytes += 16 + vaddlvq_u8(sixteen(vdupq_n_u8(0), a, b));
+    }
+#else
     for (; i + 16 <= n; i += 16) {
         const int k = utf8More16(p + i);
         if (k < 0)
             break;
         bytes += std::size_t(k);
     }
+#endif
 #endif
     return i;
 }
@@ -1140,32 +1211,75 @@ struct Utf8Count
     void units(const Char* p, std::size_t count)
     {
         for (std::size_t i = 0; i < count;) {
-            if (!high) {
-                // sixteen units at a time while none is a surrogate: a byte each, one more for 0x80 and up, one more
-                // for 0x800 and up
+            // sixteen units at a time while none is a surrogate: a byte each, one more for 0x80 and up, one more for 0x800
+            // and up
+            if (!high)
                 i = utf8CountRun(p, i, count, n);
-                const std::size_t j = asciiUnitsEnd(p, i, count);  // a run of ASCII: a byte each
-                n += j - i;
-                i = j;
-                if (i == count)
-                    break;
-            }
-            const std::uint32_t c = p[i++];
-            if (high) {
-                high = false;
-                if (isLowSurrogate(c)) {
-                    n += 4;  // (the pair)
-                    continue;
+            // then one by one the sixteen that have one, or the last ones
+            for (const std::size_t stop = std::min(count, i + 16); i < stop;) {
+                const std::uint32_t c = p[i++];
+                if (high) {
+                    high = false;
+                    if (isLowSurrogate(c)) {
+                        n += 4;  // (the pair)
+                        continue;
+                    }
+                    n += 3;
                 }
-                n += 3;
+                if (isHighSurrogate(c))
+                    high = true;
+                else
+                    n += 1 + (c >= 0x80) + (c >= 0x800);
             }
-            if (isHighSurrogate(c))
-                high = true;
-            else
-                n += c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
         }
     }
 };
+
+#if defined(__aarch64__)
+/// For the lengths less one of four units in UTF-8 (two bits each, the first unit lowest): where their bytes come from in
+/// the 16 bytes of the four, in which each unit has its three bytes at the front of its place.
+constexpr auto kPack123 = [] {
+    std::array<std::array<std::uint8_t, 16>, 256> t{};
+    for (unsigned m = 0; m < 256; ++m) {
+        unsigned k = 0;
+        for (unsigned u = 0; u < 4; ++u)
+            for (unsigned b = 0; b <= ((m >> (2 * u)) & 3) && b < 3; ++b)
+                t[m][k++] = std::uint8_t(4 * u + b);
+        while (k < 16)
+            t[m][k++] = 255;
+    }
+    return t;
+}();
+
+/// Units from `i` on as UTF-8 at `o`, eight in a step, up to a step with a surrogate or after one without a unit of three
+/// bytes; gives where it stopped. (A step writes at most 32 bytes: 32 units are left, which take a byte each at least.)
+[[gnu::noinline]] std::size_t pack123Units(const Char* p, std::size_t i, std::size_t n, char*& o) noexcept
+{
+    auto* out = reinterpret_cast<std::uint8_t*>(o);
+    for (bool more = true; more && i + 32 <= n; i += 8) {
+        const uint16x8_t v = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p + i));
+        if (vmaxvq_u16(vceqq_u16(vandq_u16(v, vdupq_n_u16(0xF800)), vdupq_n_u16(0xD800))))
+            break;
+        const uint8x8_t low = vmovn_u16(v), is1 = vmovn_u16(vcltq_u16(v, vdupq_n_u16(0x80))), is12 = vmovn_u16(vcltq_u16(v, vdupq_n_u16(0x800)));
+        const uint8x8_t last = vorr_u8(vand_u8(low, vdup_n_u8(0x3F)), vdup_n_u8(0x80)), six = vand_u8(vshrn_n_u16(v, 6), vdup_n_u8(0x3F));
+        const uint8x8_t top = vorr_u8(vmovn_u16(vshrq_n_u16(v, 12)), vdup_n_u8(0xE0));
+        const uint8x8_t b0 = vbsl_u8(is1, low, vbsl_u8(is12, vorr_u8(six, vdup_n_u8(0xC0)), top));
+        const uint8x8_t b1 = vbsl_u8(is12, last, vorr_u8(six, vdup_n_u8(0x80)));
+        const uint16x8_t firsts = vreinterpretq_u16_u8(vzip1q_u8(vcombine_u8(b0, b0), vcombine_u8(b1, b1)));
+        const uint16x8_t thirds = vreinterpretq_u16_u8(vzip1q_u8(vcombine_u8(last, last), vcombine_u8(last, last)));
+        const std::uint64_t lengths = vget_lane_u64(vreinterpret_u64_u8(vadd_u8(vadd_u8(is1, is12), vdup_n_u8(2))), 0);  // less one
+        const auto four = [&](uint16x8_t bytes, std::uint32_t w) {
+            vst1q_u8(out, vqtbl1q_u8(vreinterpretq_u8_u16(bytes), vld1q_u8(kPack123[(w | (w >> 6) | (w >> 12) | (w >> 18)) & 0xFF].data())));
+            out += 4 + ((w * 0x01010101u) >> 24);
+        };
+        more = vget_lane_u64(vreinterpret_u64_u8(is12), 0) != ~std::uint64_t(0);
+        four(vzip1q_u16(firsts, thirds), std::uint32_t(lengths));
+        four(vzip2q_u16(firsts, thirds), std::uint32_t(lengths >> 32));
+    }
+    o = reinterpret_cast<char*>(out);
+    return i;
+}
+#endif
 
 /// What `Utf8Out` writes, straight into memory that has room for it (`Utf8Count` says how much).
 struct Utf8Direct
@@ -1231,8 +1345,12 @@ struct Utf8Direct
         while (i < n) {
             // a run of ASCII narrowed sixteen units at a time (the sixteen bytes are written whatever they are: there
             // is room, the units take a byte each at least)
+            const std::size_t from = i;
             for (; i + 16 <= n && narrowAscii16(p + i, o); i += 16)
-                o += 16;
+                if (o += 16; i - from == 32) {  // a long one
+                    const std::size_t more = narrowAsciiBlocks(p + i + 16, n - i - 16, o);
+                    i += more;
+                }
             // then blocks of units below 0x800, packed by the table
             {
                 auto* to = reinterpret_cast<std::uint8_t*>(o);
@@ -1244,6 +1362,14 @@ struct Utf8Direct
                     continue;
                 }
             }
+#if defined(__aarch64__)
+            // then blocks of units of any length but surrogates
+            if (const std::size_t j = pack123Units(p, i, n, o); j != i) {
+                i = j;
+                slow = 8;
+                continue;
+            }
+#endif
             // then unit by unit: to the end when fewer than sixteen are left
             for (const std::size_t stop = n - i < 16 + slow ? n : i + slow; i < stop;) {
                 const std::uint32_t c = p[i++];
@@ -1273,6 +1399,38 @@ struct Utf8Direct
         if (high)
             put(high);
         high = 0;
+    }
+};
+
+/// What of a string is ASCII, written straight into memory with room for a byte a character; it stops at the first that is
+/// not.
+struct AsciiDirect
+{
+    char* o;
+    bool all = true;
+    void bytes(const std::uint8_t* p, std::size_t n) noexcept
+    {
+        std::size_t i = 0;
+#if defined(__aarch64__)
+        for (; all && i + 64 <= n; i += 64, o += 64) {
+            const uint8x16x4_t v = vld1q_u8_x4(p + i);
+            vst1q_u8_x4(reinterpret_cast<std::uint8_t*>(o), v);
+            all = vmaxvq_u8(vorrq_u8(vorrq_u8(v.val[0], v.val[1]), vorrq_u8(v.val[2], v.val[3]))) < 0x80;
+        }
+#endif
+        all = all && asciiBytesEnd(p, i, n) == n;
+        if (all && i < n)
+            std::memcpy(o, p + i, n - i);
+        o += n - i;
+    }
+    void units(const Char* p, std::size_t n) noexcept
+    {
+        std::size_t i = narrowAsciiBlocks(p, n, o);
+        for (; i + 16 <= n && narrowAscii16(p + i, o); i += 16)
+            o += 16;
+        for (; i < n && p[i] < 0x80; ++i)
+            *o++ = char(p[i]);
+        all = i == n;
     }
 };
 
@@ -1321,6 +1479,25 @@ std::size_t Value::copyUtf8(char* out, std::size_t room) const noexcept
         return n;
     putUtf8(out);
     return n;
+}
+
+bool Value::putAscii(char* out) const noexcept
+{
+    const StringCell* text = stringCellOf(*this);
+    if (!text)
+        return false;
+    AsciiDirect to{out};
+    text->eachPiece(
+        [](void* context, const Char* units, const std::uint8_t* bytes, std::size_t count) {
+            auto* w = static_cast<AsciiDirect*>(context);
+            if (bytes)
+                w->bytes(bytes, count);
+            else
+                w->units(units, count);
+            return w->all;
+        },
+        &to);
+    return to.all;
 }
 
 char* Value::putUtf8(char* out) const noexcept
@@ -2147,7 +2324,7 @@ Context::Context(const Options& options) : impl_(std::make_unique<ContextImpl>(*
         std::FILE* out = isError ? stderr : stdout;
         std::fwrite(text.data(), 1, text.size(), out);
     };
-    impl_->unhandledRejection = [impl = impl_.get()](const Value& reason) {
+    impl_->unhandledRejection = [impl = impl_.get()](const Value& reason, const Value&) {
         std::string text;
         try {
             text = reason.inspect();
@@ -2270,9 +2447,12 @@ Assembly Context::compileModule(std::string_view source, std::string_view name, 
     if (!front.compileModule)
         throw Error(ErrorCode::NotSupported, std::string(front.name) + " has no modules on this core");
     impl_->lastEngine = front.engine;
-    const bool twoStep = info.twoStep;
+    const bool twoStep = info.twoStep, jsx = info.jsx;
+    const SourceReplacements* const replace = info.replace;
     info = ModuleInfo{};
     info.twoStep = twoStep;
+    info.jsx = jsx;
+    info.replace = replace;
     std::shared_ptr<CompiledUnit> unit = front.compileModule(*impl_, source, name, scriptParams, info, lazy);
     unit->context = impl_.get();
     unit->alive = impl_->alive;
@@ -2674,11 +2854,19 @@ Value Context::function(std::string_view name, NativeFunction fn, int arity)
 #endif
 }
 
-Value Context::numberFunction(std::string_view name, NumberFunction fn, void* data, int arity, bool returnsValue,
-                              void (*release)(void* data))
+void Context::numberEntry([[maybe_unused]] const Value& fn, [[maybe_unused]] void* data,
+                          [[maybe_unused]] bool (*entry)(void* data, NumberEntry& out))
 {
 #if SCRIPT_VM
-    return vm::host::makeNumberFunction(*impl_, name, fn, data, arity, returnsValue, release);
+    vm::host::setNumberEntry(fn, data, entry);
+#endif
+}
+
+Value Context::numberFunction(std::string_view name, NumberFunction fn, void* data, int arity, bool returnsValue,
+                              void (*release)(void* data), [[maybe_unused]] bool (*entry)(void* data, NumberEntry& out))
+{
+#if SCRIPT_VM
+    return vm::host::makeNumberFunction(*impl_, name, fn, data, arity, returnsValue, release, entry);
 #else
     // Without the vm core: the same function through the general call.
     struct Holder
@@ -2861,6 +3049,11 @@ void Context::resolvePromise(const Value& promise, const Value& value)
 void Context::rejectPromise(const Value& promise, const Value& reason)
 {
     SCRIPT_VM_ONLY("rejectPromise", vm::host::settlePromise(*impl_, promise, true, reason))
+}
+
+void Context::watchPromise(const Value& promise, const Value& onFulfilled, const Value& onRejected)
+{
+    SCRIPT_VM_ONLY("watchPromise", vm::host::watchPromise(*impl_, promise, onFulfilled, onRejected))
 }
 
 Value Context::resolvedPromise(const Value& value)
@@ -3145,6 +3338,17 @@ const char* Context::jitBackend() const noexcept
 #endif
 }
 
+void Context::setRuntimeCode(bool on)
+{
+    Lock lock(*this);
+    impl_->options.runtimeCode = on;
+}
+
+bool Context::runtimeCode() const noexcept
+{
+    return impl_->options.runtimeCode;
+}
+
 void Context::setInterruptHandler(std::function<bool()> handler)
 {
     Lock lock(*this);
@@ -3168,6 +3372,14 @@ void Context::setReadLineHandler(std::function<bool(std::string&)> handler)
 
 void Context::setUnhandledRejectionHandler(std::function<void(const Value&)> handler)
 {
+    std::function<void(const Value&, const Value&)> both;
+    if (handler)
+        both = [handler = std::move(handler)](const Value& reason, const Value&) { handler(reason); };
+    setUnhandledRejectionHandler(std::move(both));
+}
+
+void Context::setUnhandledRejectionHandler(std::function<void(const Value&, const Value&)> handler)
+{
     Lock lock(*this);
     impl_->unhandledRejection = std::move(handler);
 }
@@ -3176,6 +3388,12 @@ void Context::setJobErrorHandler(std::function<void(const Value&)> handler)
 {
     Lock lock(*this);
     impl_->jobError = std::move(handler);
+}
+
+void Context::setPrepareStackHandler(std::function<void(const Value&)> handler)
+{
+    Lock lock(*this);
+    impl_->prepareStack = std::move(handler);
 }
 
 void Context::setShadowRealmHandler(std::function<void(Realm)> handler)

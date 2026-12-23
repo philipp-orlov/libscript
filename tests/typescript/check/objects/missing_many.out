@@ -1,0 +1,17 @@
+missing_many.ts(2,7): error TS2740: Type '{}' is missing the following properties from type 'Big': a, b, c, d, and 2 more.
+missing_many.ts(3,7): error TS2741: Property 'f' is missing in type '{ a: 1; b: 2; c: 3; d: 4; e: 5; }' but required in type 'Big'.
+missing_many.ts(4,7): error TS2739: Type '{ a: 1; b: 2; c: 3; }' is missing the following properties from type 'Big': d, e, f
+missing_many.ts(5,7): error TS2739: Type '{ a: 1; }' is missing the following properties from type 'Big': b, c, d, e, f
+missing_many.ts(6,19): error TS2740: Type '{}' is missing the following properties from type 'Big': a, b, c, d, and 2 more.
+missing_many.ts(7,25): error TS2739: Type '{ a: 1; }' is missing the following properties from type 'Big': b, c, d, e, f
+missing_many.ts(8,21): error TS2739: Type '{ a: 1; b: 2; }' is missing the following properties from type 'Big': c, d, e, f
+missing_many.ts(9,7): error TS2420: Class 'K' incorrectly implements interface 'Big'.
+  Type 'K' is missing the following properties from type 'Big': b, c, d, e, f
+missing_many.ts(10,7): error TS2741: Property 'k' is missing in type 'typeof K' but required in type '{ new (): Big; k: 1; }'.
+missing_many.ts(11,7): error TS2740: Type '{}' is missing the following properties from type 'Date': toDateString, toTimeString, toLocaleDateString, toLocaleTimeString, and 38 more.
+missing_many.ts(12,7): error TS2740: Type '{}' is missing the following properties from type 'string[]': length, pop, push, concat, and 35 more.
+missing_many.ts(13,7): error TS2739: Type 'Set<string>' is missing the following properties from type 'Map<string, number>': get, set, getOrInsert, getOrInsertComputed
+missing_many.ts(14,7): error TS2322: Type '{}' is not assignable to type '() => void'.
+  Type '{}' provides no match for the signature '(): void'.
+missing_many.ts(15,7): error TS2741: Property 'p' is missing in type '() => void' but required in type '{ (): void; p: 1; }'.
+exit 2

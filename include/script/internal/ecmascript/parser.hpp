@@ -13,6 +13,7 @@
 #include "script/internal/ecmascript/lexer.hpp"
 
 namespace script {
+struct SourceReplacements;
 namespace internal {
 namespace ecmascript {
 
@@ -34,6 +35,8 @@ struct ModuleSyntax
         /// `import defer * as ns from` gives "defer" and `import source x from` gives "source"; empty for the others.
         /// The import of such a request has `*` as its name: the deferred namespace, or the source of the module.
         String phase;
+        /// More than the bindings of an import asks for it (`import "x"`, `export * from "x"`): it stays without them.
+        bool needed = false;
     };
     struct Import
     {
@@ -69,6 +72,8 @@ class Parser
 public:
     Parser(std::string_view source, std::string sourceName, bool typescript = true);
 
+    /// Read JSX, whatever the name of the source ends with.
+    void readJsx() { configureJsx(true); }
     NodePtr parseProgram();
     /// A source as a module, made into a program whose value is one function. With module syntax (`out.hasModuleSyntax`)
     /// it is strict, async when the top level awaits, and takes `(%module, <each import binding>)`; it calls
@@ -93,6 +98,8 @@ public:
     /// `parseModule` then does not look for the exports that never change (`ModuleSyntax::LocalExport::fixed`): none
     /// is marked. For a caller that does not ask (the bundler): the look walks the whole tree once more.
     void skipFixedExports() noexcept { findFixed_ = false; }
+    /// Whether `parseModule` takes out the imports whose names no code reads. If not called: in TypeScript only.
+    void dropUnreadImports(bool drop) noexcept { dropUnread_ = drop; }
     /// `parseModule` then makes the function of a module a generator function (`ModuleInfo::twoStep`): the compiler has
     /// it stop after its call of `%module.export`.
     void twoStepModule() noexcept { twoStep_ = true; }
@@ -100,6 +107,8 @@ public:
 private:
     bool checkRegExps_ = true;
     bool findFixed_ = true;
+    bool dropUnread_ = false;
+    bool legacyDecorators_ = false;  ///< TypeScript's old decorators: "/* @experimentalDecorators " is in the source
     bool twoStep_ = false;
     // ---- token plumbing ----
     void advance();
@@ -202,7 +211,7 @@ private:
     /// Where reading by hand is inside an element: a byte offset and its line.
     std::size_t jsxPos_ = 0;
     std::uint32_t jsxLine_ = 1;
-    void configureJsx();
+    void configureJsx(bool always = false);
     /// An element or fragment; `cur_` is its `<`. Leaves `cur_` at the token after it.
     NodePtr jsxElement();
     /// The element whose `<` is just before `jsxPos_`; leaves `jsxPos_` after its last `>`.
@@ -312,11 +321,16 @@ private:
             if ((*scriptNames_)[i] == name)
                 scriptNamesUsed_ |= 1u << i;
     }
-    std::uint32_t moduleRequest(String specifier, String type, String phase = {});
+    bool importEqualsAhead(Lexer probe) const;
+    NodePtr importEquals(std::uint32_t line);
+    bool oldNamespaceAhead() const;
+    std::uint32_t moduleRequest(String specifier, String type, String phase = {}, bool needed = true);
     /// A string that names an import or an export: fails for a lone surrogate.
     void checkModuleName(const String& name);
     /// What only a module's whole body tells: its functions are declared once, and what it exports is declared.
     void checkModuleNames(const ModuleSyntax& out, const std::vector<NodePtr>& body);
+    /// Takes out the imports whose names no code reads (`dropUnread_`), and the modules nothing asks for then.
+    void dropImports(ModuleSyntax& out, const std::vector<NodePtr>& body) const;
     /// `with { type: "json" }` after a module specifier: the type, or empty.
     String importAttributes();
     NodePtr importDeclaration();
@@ -381,6 +395,10 @@ private:
     bool asyncArrowAhead();
     bool typescript_ = true; ///< accept the TypeScript syntax on top of JavaScript
 };
+
+/// Replaces in the tree of a module (`Parser::parseModule` of `source`) the names that `what` says, where they are no
+/// locals. Whether there was one. (In printer.cpp, which knows the scopes.)
+bool replaceInTree(NodePtr& tree, const ModuleSyntax& syntax, std::string_view source, const SourceReplacements& what);
 
 }  // namespace ecmascript
 }  // namespace internal

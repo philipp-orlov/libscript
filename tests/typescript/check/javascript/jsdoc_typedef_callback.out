@@ -1,0 +1,41 @@
+jsdoc_typedef_callback.js(7,14): error TS7008: Member 'd' implicitly has an 'any' type.
+jsdoc_typedef_callback.js(12,22): error TS1003: Identifier expected.
+jsdoc_typedef_callback.js(14,49): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_typedef_callback.js(14,65): error TS2322: Type 'number' is not assignable to type 'string'.
+jsdoc_typedef_callback.js(15,1): error TS18048: 'v1.b' is possibly 'undefined'.
+jsdoc_typedef_callback.js(15,6): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_typedef_callback.js(15,10): error TS18048: 'v1.c' is possibly 'undefined'.
+jsdoc_typedef_callback.js(15,15): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_typedef_callback.js(15,38): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_typedef_callback.js(17,23): error TS2322: Type 'boolean' is not assignable to type 'T2'.
+jsdoc_typedef_callback.js(19,23): error TS2322: Type 'boolean' is not assignable to type 'number'.
+jsdoc_typedef_callback.js(21,23): error TS2322: Type 'boolean' is not assignable to type 'number'.
+jsdoc_typedef_callback.js(22,31): error TS2304: Cannot find name 'T5'.
+jsdoc_typedef_callback.js(24,79): error TS2322: Type 'number' is not assignable to type 'T7'.
+jsdoc_typedef_callback.js(25,74): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_typedef_callback.js(26,64): error TS2322: Type 'number' is not assignable to type 'T9'.
+jsdoc_typedef_callback.js(27,59): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_typedef_callback.js(28,23): error TS2300: Duplicate identifier 'Dup'.
+jsdoc_typedef_callback.js(28,52): error TS2300: Duplicate identifier 'Dup'.
+jsdoc_typedef_callback.js(28,82): error TS2322: Type 'boolean' is not assignable to type 'number'.
+jsdoc_typedef_callback.js(29,57): error TS2370: A rest parameter must be of an array type.
+jsdoc_typedef_callback.js(30,24): error TS2322: Type '(a: string, b: number | undefined, c: unknown, d: unknown) => void' is not assignable to type 'CB1'.
+  Types of parameters 'c' and 'c' are incompatible.
+    Type 'boolean' is not assignable to type '[c: unknown, d: unknown]'.
+jsdoc_typedef_callback.js(30,49): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_typedef_callback.js(30,53): error TS18048: 'b' is possibly 'undefined'.
+jsdoc_typedef_callback.js(30,55): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_typedef_callback.js(30,59): error TS18046: 'c' is of type 'unknown'.
+jsdoc_typedef_callback.js(30,65): error TS18046: 'd' is of type 'unknown'.
+jsdoc_typedef_callback.js(31,19): error TS7006: Parameter 'a' implicitly has an 'any' type.
+jsdoc_typedef_callback.js(32,42): error TS2322: Type 'Promise<string>' is not assignable to type 'Promise<number>'.
+  Type 'string' is not assignable to type 'number'.
+jsdoc_typedef_callback.js(33,45): error TS2322: Type '(a: any) => number' is not assignable to type 'CB3'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+jsdoc_typedef_callback.js(33,51): error TS7006: Parameter 'a' implicitly has an 'any' type.
+jsdoc_typedef_callback.js(34,101): error TS2339: Property 'zz' does not exist on type 'Date'.
+jsdoc_typedef_callback.js(35,85): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_typedef_callback.js(37,12): error TS2304: Cannot find name 'Inner'.
+jsdoc_typedef_callback.js(39,12): error TS2304: Cannot find name 'InClass'.
+jsdoc_typedef_callback.js(41,12): error TS2304: Cannot find name 'InObj'.
+exit 2

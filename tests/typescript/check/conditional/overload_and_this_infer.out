@@ -1,0 +1,11 @@
+overload_and_this_infer.ts(4,7): error TS2322: Type '1' is not assignable to type '2'.
+overload_and_this_infer.ts(6,15): error TS2322: Type 'string' is not assignable to type 'number'.
+overload_and_this_infer.ts(10,4): error TS2339: Property 'foo' does not exist on type 'A'.
+overload_and_this_infer.ts(12,17): error TS2322: Type '2' is not assignable to type '1'.
+overload_and_this_infer.ts(15,3): error TS2339: Property 'foo' does not exist on type 'string[]'.
+overload_and_this_infer.ts(21,4): error TS2339: Property 'foo' does not exist on type 'never'.
+overload_and_this_infer.ts(24,4): error TS2339: Property 'foo' does not exist on type 'any[]'.
+overload_and_this_infer.ts(27,4): error TS2339: Property 'foo' does not exist on type '"a" | 1'.
+  Property 'foo' does not exist on type '"a"'.
+overload_and_this_infer.ts(30,3): error TS2339: Property 'foo' does not exist on type 'Date'.
+exit 2

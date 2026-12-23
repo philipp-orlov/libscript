@@ -1,0 +1,15 @@
+both.ts(2,1): error TS2309: An export assignment cannot be used in a module with other exported elements.
+main.ts(4,22): error TS2305: Module '"./fn"' has no exported member 'nope'.
+main.ts(8,23): error TS2307: Cannot find module './miss' or its corresponding type declarations.
+main.ts(9,4): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+main.ts(9,18): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(9,23): error TS2349: This expression is not callable.
+  Type 'typeof fn' has no call signatures.
+main.ts(9,38): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(9,47): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+main.ts(9,58): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(10,19): error TS2322: Type '2' is not assignable to type '1'.
+main.ts(11,7): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(11,19): error TS2339: Property 'foo' does not exist on type 'string'.
+main.ts(11,29): error TS2339: Property 'default' does not exist on type '{ a: number; b: string; }'.
+exit 2

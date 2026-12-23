@@ -1,0 +1,7 @@
+heritage_expressions.ts(2,27): error TS1005: ',' expected.
+heritage_expressions.ts(3,21): error TS1109: Expression expected.
+heritage_expressions.ts(3,30): error TS1005: ';' expected.
+heritage_expressions.ts(7,13): error TS1136: Property assignment expected.
+heritage_expressions.ts(7,18): error TS1146: Declaration expected.
+heritage_expressions.ts(7,24): error TS1128: Declaration or statement expected.
+exit 2

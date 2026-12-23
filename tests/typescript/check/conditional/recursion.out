@@ -1,0 +1,21 @@
+recursion.ts(2,7): error TS2322: Type 'string' is not assignable to type 'number'.
+recursion.ts(3,35): error TS5114: Instantiations of type 'Inf' appear infinitely circular.
+recursion.ts(6,7): error TS2322: Type '[0, 0]' is not assignable to type '[0, 0, 0]'.
+  Source has 2 element(s) but target requires 3.
+recursion.ts(7,7): error TS2322: Type '1' is not assignable to type '500'.
+recursion.ts(8,12): error TS2589: Type instantiation is excessively deep and possibly infinite.
+recursion.ts(11,1): error TS2542: Index signature in type 'readonly number[]' only permits reading.
+recursion.ts(12,5): error TS2540: Cannot assign to 'b' because it is a read-only property.
+recursion.ts(14,7): error TS2322: Type '{ a: (number | { b: undefined; })[]; }' is not assignable to type 'Json'.
+  Types of property 'a' are incompatible.
+    Type '(number | { b: undefined; })[]' is not assignable to type 'Json | undefined'.
+      Type '(number | { b: undefined; })[]' is not assignable to type 'Json[]'.
+        Type 'number | { b: undefined; }' is not assignable to type 'Json'.
+          Type '{ b: undefined; }' is not assignable to type 'Json'.
+            Type '{ b: undefined; }' is not assignable to type 'null'.
+recursion.ts(16,34): error TS2322: Type '2' is not assignable to type '1'.
+recursion.ts(17,6): error TS2456: Type alias 'Circ' circularly references itself.
+recursion.ts(18,6): error TS2456: Type alias 'Circ2' circularly references itself.
+recursion.ts(18,22): error TS2313: Type parameter 'K' has a circular constraint.
+recursion.ts(19,6): error TS2456: Type alias 'Circ3' circularly references itself.
+exit 2

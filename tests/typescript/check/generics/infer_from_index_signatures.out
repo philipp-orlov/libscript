@@ -1,0 +1,19 @@
+infer_from_index_signatures.ts(2,27): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+infer_from_index_signatures.ts(3,1): error TS2571: Object is of type 'unknown'.
+infer_from_index_signatures.ts(3,6): error TS2345: Argument of type 'number[]' is not assignable to parameter of type '{ [k: string]: unknown; }'.
+  Index signature for type 'string' is missing in type 'number[]'.
+infer_from_index_signatures.ts(5,13): error TS2339: Property 'foo' does not exist on type 'string'.
+infer_from_index_signatures.ts(6,19): error TS2339: Property 'foo' does not exist on type 'boolean'.
+infer_from_index_signatures.ts(8,25): error TS2339: Property 'foo' does not exist on type '"a" | "b"'.
+  Property 'foo' does not exist on type '"a"'.
+infer_from_index_signatures.ts(12,1): error TS2571: Object is of type 'unknown'.
+infer_from_index_signatures.ts(12,6): error TS2345: Argument of type 'I' is not assignable to parameter of type '{ [k: string]: unknown; }'.
+  Index signature for type 'string' is missing in type 'I'.
+infer_from_index_signatures.ts(14,1): error TS2571: Object is of type 'unknown'.
+infer_from_index_signatures.ts(15,16): error TS2339: Property 'foo' does not exist on type 'number'.
+infer_from_index_signatures.ts(16,8): error TS2353: Object literal may only specify known properties, and 'b' does not exist in type '{ a?: unknown; }'.
+infer_from_index_signatures.ts(18,20): error TS2339: Property 'foo' does not exist on type 'number'.
+infer_from_index_signatures.ts(19,29): error TS2339: Property 'foo' does not exist on type 'number[]'.
+infer_from_index_signatures.ts(20,6): error TS2322: Type 'number' is not assignable to type '() => unknown'.
+exit 2

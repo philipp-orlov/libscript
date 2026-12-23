@@ -1,0 +1,17 @@
+discriminated_assign.ts(6,36): error TS2353: Object literal may only specify known properties, and 'size' does not exist in type '{ kind: "circle"; radius: number; }'.
+discriminated_assign.ts(7,7): error TS2322: Type '{ kind: "square"; }' is not assignable to type 'Shape'.
+  Property 'size' is missing in type '{ kind: "square"; }' but required in type '{ kind: "square"; size: number; }'.
+discriminated_assign.ts(8,20): error TS2322: Type '"triangle"' is not assignable to type '"circle" | "rect" | "square"'.
+discriminated_assign.ts(9,40): error TS2322: Type 'string' is not assignable to type 'number'.
+discriminated_assign.ts(10,7): error TS2322: Type '{ radius: number; }' is not assignable to type 'Shape'.
+  Property 'kind' is missing in type '{ radius: number; }' but required in type '{ kind: "circle"; radius: number; }'.
+discriminated_assign.ts(11,47): error TS2353: Object literal may only specify known properties, and 'size' does not exist in type '{ kind: "circle"; radius: number; }'.
+discriminated_assign.ts(14,7): error TS2322: Type '{ kind: "circle" | "square"; radius: number; }' is not assignable to type 'Shape'.
+  Type '{ kind: "circle" | "square"; radius: number; }' is not assignable to type '{ kind: "circle"; radius: number; } | { kind: "square"; size: number; }'.
+    Type '{ kind: "circle" | "square"; radius: number; }' is not assignable to type '{ kind: "circle"; radius: number; }'.
+      Types of property 'kind' are incompatible.
+        Type '"circle" | "square"' is not assignable to type '"circle"'.
+          Type '"square"' is not assignable to type '"circle"'.
+discriminated_assign.ts(15,26): error TS2366: Function lacks ending return statement and return type does not include 'undefined'.
+discriminated_assign.ts(18,29): error TS2339: Property 'w' does not exist on type '{ kind: "square"; size: number; }'.
+exit 2

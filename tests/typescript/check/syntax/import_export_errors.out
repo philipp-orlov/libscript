@@ -1,0 +1,11 @@
+import_export_errors.ts(1,13): error TS1005: '=' expected.
+import_export_errors.ts(2,11): error TS1005: '{' expected.
+import_export_errors.ts(2,13): error TS1005: ';' expected.
+import_export_errors.ts(3,15): error TS1003: Identifier expected.
+import_export_errors.ts(4,10): error TS1005: 'as' expected.
+import_export_errors.ts(4,15): error TS1005: 'from' expected.
+import_export_errors.ts(5,18): error TS1005: 'from' expected.
+import_export_errors.ts(6,15): error TS1003: Identifier expected.
+import_export_errors.ts(7,9): error TS1005: 'from' expected.
+import_export_errors.ts(8,15): error TS1109: Expression expected.
+exit 2

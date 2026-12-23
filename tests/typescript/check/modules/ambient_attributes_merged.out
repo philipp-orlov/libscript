@@ -1,0 +1,18 @@
+a.ts(1,54): error TS2339: Property 'foo' does not exist on type '1'.
+a.ts(1,63): error TS2339: Property 'foo' does not exist on type 'string'.
+a.ts(2,57): error TS2339: Property 'foo' does not exist on type '1'.
+a.ts(2,66): error TS2339: Property 'foo' does not exist on type '1'.
+a.ts(3,33): error TS2339: Property 'foo' does not exist on type '5'.
+a.ts(3,42): error TS2322: Type 'typeof import("*.css", { with: { type: "css" } })' is not assignable to type 'null'.
+a.ts(3,55): error TS2322: Type 'typeof import("*.two", { with: { a: "1", b: "2" } })' is not assignable to type 'null'.
+a.ts(3,62): error TS2322: Type 'typeof import("*.css")' is not assignable to type 'null'.
+e.ts(1,90): error TS2451: Cannot redeclare block-scoped variable 'p'.
+e.ts(2,60): error TS2323: Cannot redeclare exported variable 'q'.
+e.ts(2,79): error TS2451: Cannot redeclare block-scoped variable 'p'.
+e.ts(3,68): error TS2323: Cannot redeclare exported variable 'q'.
+e.ts(3,68): error TS2484: Export declaration conflicts with exported declaration of 'q'.
+e.ts(4,63): error TS2451: Cannot redeclare block-scoped variable 'q'.
+e.ts(5,63): error TS2451: Cannot redeclare block-scoped variable 'q'.
+e.ts(6,39): error TS2451: Cannot redeclare block-scoped variable 'q'.
+e.ts(7,47): error TS2451: Cannot redeclare block-scoped variable 'q'.
+exit 2

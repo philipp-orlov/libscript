@@ -1,0 +1,11 @@
+enums_and_constants.js(3,12): error TS2749: 'E' refers to a value, but is being used as a type here. Did you mean 'typeof E'?
+enums_and_constants.js(3,35): error TS2339: Property 'foo' does not exist on type 'number'.
+enums_and_constants.js(3,42): error TS2339: Property 'D' does not exist on type '{ A: number; B: string; C: number; }'.
+enums_and_constants.js(5,166): error TS7008: Member 'u' implicitly has an 'any' type.
+enums_and_constants.js(6,30): error TS2339: Property 'foo' does not exist on type '1'.
+enums_and_constants.js(6,116): error TS2339: Property 'foo' does not exist on type 'readonly ["a", 1]'.
+enums_and_constants.js(6,142): error TS2352: Conversion of type 'number' to type 'string' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+enums_and_constants.js(6,222): error TS2339: Property 'foo' does not exist on type 'string'.
+enums_and_constants.js(6,274): error TS2322: Type 'string' is not assignable to type 'number'.
+enums_and_constants.js(7,111): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

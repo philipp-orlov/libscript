@@ -1,0 +1,22 @@
+ts_syntax_in_js.js(2,8): error TS8010: Type annotations can only be used in TypeScript files.
+ts_syntax_in_js.js(3,11): error TS8006: 'interface' declarations can only be used in TypeScript files.
+ts_syntax_in_js.js(4,6): error TS8008: Type aliases can only be used in TypeScript files.
+ts_syntax_in_js.js(5,6): error TS8006: 'enum' declarations can only be used in TypeScript files.
+ts_syntax_in_js.js(6,13): error TS8009: The '?' modifier can only be used in TypeScript files.
+ts_syntax_in_js.js(6,16): error TS8010: Type annotations can only be used in TypeScript files.
+ts_syntax_in_js.js(6,25): error TS8010: Type annotations can only be used in TypeScript files.
+ts_syntax_in_js.js(7,11): error TS8009: The 'private' modifier can only be used in TypeScript files.
+ts_syntax_in_js.js(7,22): error TS8009: The 'readonly' modifier can only be used in TypeScript files.
+ts_syntax_in_js.js(7,35): error TS8009: The '?' modifier can only be used in TypeScript files.
+ts_syntax_in_js.js(7,38): error TS8009: The 'abstract' modifier can only be used in TypeScript files.
+ts_syntax_in_js.js(7,38): error TS8017: Signature declarations can only be used in TypeScript files.
+ts_syntax_in_js.js(8,16): error TS8016: Type assertion expressions can only be used in TypeScript files.
+ts_syntax_in_js.js(9,11): error TS8013: Non-null assertions can only be used in TypeScript files.
+ts_syntax_in_js.js(10,1): error TS8006: 'import type' declarations can only be used in TypeScript files.
+ts_syntax_in_js.js(11,9): error TS8005: 'implements' clauses can only be used in TypeScript files.
+ts_syntax_in_js.js(12,12): error TS8004: Type parameter declarations can only be used in TypeScript files.
+ts_syntax_in_js.js(12,30): error TS1109: Expression expected.
+ts_syntax_in_js.js(13,11): error TS8006: 'namespace' declarations can only be used in TypeScript files.
+ts_syntax_in_js.js(14,10): error TS17008: JSX element 'any' has no corresponding closing tag.
+ts_syntax_in_js.js(20,1): error TS1005: '</' expected.
+exit 2

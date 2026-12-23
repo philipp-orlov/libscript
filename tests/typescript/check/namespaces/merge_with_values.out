@@ -1,0 +1,26 @@
+merge_with_values.ts(2,75): error TS2339: Property 'foo' does not exist on type 'number'.
+merge_with_values.ts(3,6): error TS2339: Property 'foo' does not exist on type 'number'.
+merge_with_values.ts(4,20): error TS2322: Type '2' is not assignable to type '1'.
+merge_with_values.ts(5,3): error TS2339: Property 'nope' does not exist on type 'typeof f'.
+merge_with_values.ts(6,42): error TS2339: Property 'foo' does not exist on type '"x"'.
+merge_with_values.ts(7,89): error TS2339: Property 'foo' does not exist on type 'number'.
+merge_with_values.ts(8,5): error TS2339: Property 'foo' does not exist on type '"x"'.
+merge_with_values.ts(9,15): error TS2339: Property 'foo' does not exist on type 'Inner'.
+merge_with_values.ts(10,18): error TS2300: Duplicate identifier 'x'.
+merge_with_values.ts(11,28): error TS2300: Duplicate identifier 'x'.
+merge_with_values.ts(13,53): error TS2322: Type 'string' is not assignable to type 'E'.
+merge_with_values.ts(13,80): error TS2339: Property 'foo' does not exist on type 'E'.
+merge_with_values.ts(14,5): error TS2339: Property 'foo' does not exist on type 'E.a'.
+merge_with_values.ts(15,3): error TS2339: Property 'c' does not exist on type 'typeof E'.
+merge_with_values.ts(16,28): error TS2451: Cannot redeclare block-scoped variable 'x'.
+merge_with_values.ts(17,32): error TS2448: Block-scoped variable 'x' used before its declaration.
+merge_with_values.ts(17,32): error TS2454: Variable 'x' is used before being assigned.
+merge_with_values.ts(17,48): error TS2451: Cannot redeclare block-scoped variable 'x'.
+merge_with_values.ts(17,61): error TS2339: Property 'foo' does not exist on type '2'.
+merge_with_values.ts(18,11): error TS2434: A namespace declaration cannot be located prior to a class or function with which it is merged.
+merge_with_values.ts(18,15): error TS2304: Cannot find name 'x'.
+merge_with_values.ts(20,11): error TS2434: A namespace declaration cannot be located prior to a class or function with which it is merged.
+merge_with_values.ts(24,11): error TS2300: Duplicate identifier 'K'.
+merge_with_values.ts(25,7): error TS2300: Duplicate identifier 'K'.
+merge_with_values.ts(27,15): error TS2304: Cannot find name 'p'.
+exit 2

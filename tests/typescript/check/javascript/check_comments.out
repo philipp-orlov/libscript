@@ -1,0 +1,5 @@
+ig.js(5,1): error TS2578: Unused '@ts-expect-error' directive.
+ig.js(7,29): error TS2339: Property 'zz' does not exist on type '1'.
+many2.js(3,4): error TS2339: Property 'zz' does not exist on type '1'.
+use.js(1,35): error TS2339: Property 'zz' does not exist on type 'number'.
+exit 2

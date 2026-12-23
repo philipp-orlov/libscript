@@ -1,0 +1,19 @@
+symbol_and_private_brands.ts(3,5): error TS2322: Type 'B' is not assignable to type 'A'.
+  Property '#x' in type 'B' refers to a different member that cannot be accessed from within type 'A'.
+symbol_and_private_brands.ts(4,1): error TS2741: Property '#x' is missing in type '{ y: number; }' but required in type 'A'.
+symbol_and_private_brands.ts(9,5): error TS2322: Type 'Q' is not assignable to type 'P'.
+  Property 'p' is protected but type 'Q' is not a class derived from 'P'.
+symbol_and_private_brands.ts(11,11): error TS2339: Property 'foo' does not exist on type 'number'.
+symbol_and_private_brands.ts(12,20): error TS2322: Type 'S' is not assignable to type 'P'.
+  Property 'p' is protected but type 'S' is not a class derived from 'P'.
+symbol_and_private_brands.ts(13,7): error TS2322: Type 'P' is not assignable to type 'S'.
+  Property 'p' is protected in type 'P' but public in type 'S'.
+symbol_and_private_brands.ts(19,1): error TS2322: Type 'T2' is not assignable to type 'T1'.
+  Type 'T2' is not assignable to type '{ [tag]: "a"; }'.
+    Types of property '[tag]' are incompatible.
+      Type '"b"' is not assignable to type '"a"'.
+symbol_and_private_brands.ts(20,1): error TS2322: Type 'string' is not assignable to type 'T1'.
+  Type 'string' is not assignable to type '{ [tag]: "a"; }'.
+symbol_and_private_brands.ts(22,11): error TS2339: Property 'foo' does not exist on type 'number'.
+symbol_and_private_brands.ts(23,4): error TS2339: Property 'foo' does not exist on type 'T1'.
+exit 2

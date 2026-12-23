@@ -1,0 +1,11 @@
+rest_elements.ts(1,12): error TS1014: A rest parameter must be last in a parameter list.
+rest_elements.ts(2,12): error TS2370: A rest parameter must be of an array type.
+rest_elements.ts(2,16): error TS1047: A rest parameter cannot be optional.
+rest_elements.ts(3,15): error TS1048: A rest parameter cannot have an initializer.
+rest_elements.ts(4,12): error TS2370: A rest parameter must be of an array type.
+rest_elements.ts(5,15): error TS2370: A rest parameter must be of an array type.
+rest_elements.ts(7,11): error TS2462: A rest element must be last in a destructuring pattern.
+rest_elements.ts(8,12): error TS2462: A rest element must be last in a destructuring pattern.
+rest_elements.ts(9,13): error TS1186: A rest element cannot have an initializer.
+rest_elements.ts(11,22): error TS2462: A rest element must be last in a destructuring pattern.
+exit 2

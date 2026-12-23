@@ -1,0 +1,5 @@
+accessors_syntax.ts(9,10): error TS1434: Unexpected keyword or identifier.
+accessors_syntax.ts(9,14): error TS1068: Unexpected token. A constructor, method, accessor, or property was expected.
+accessors_syntax.ts(12,3): error TS1434: Unexpected keyword or identifier.
+accessors_syntax.ts(13,1): error TS1128: Declaration or statement expected.
+exit 2

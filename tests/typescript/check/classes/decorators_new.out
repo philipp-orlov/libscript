@@ -1,0 +1,45 @@
+decorators_new.ts(7,41): error TS1270: Decorator function return type '(x: number) => number' is not assignable to type 'void | ((this: A, value: string) => string)'.
+  Type '(x: number) => number' is not assignable to type '(this: A, value: string) => string'.
+    Types of parameters 'x' and 'value' are incompatible.
+      Type 'string' is not assignable to type 'number'.
+decorators_new.ts(7,78): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+decorators_new.ts(7,89): error TS1241: Unable to resolve signature of method decorator when called as an expression.
+  Argument of type '() => void' is not assignable to parameter of type 'string'.
+decorators_new.ts(7,89): error TS1270: Decorator function return type '(v: any, c: DecoratorContext) => void' is not assignable to type 'void | (() => void)'.
+  Type '(v: any, c: DecoratorContext) => void' is not assignable to type '() => void'.
+    Target signature provides too few arguments. Expected 2 or more, but got 0.
+decorators_new.ts(7,101): error TS1241: Unable to resolve signature of method decorator when called as an expression.
+  This expression is not callable.
+    Type 'Number' has no call signatures.
+decorators_new.ts(7,149): error TS1241: Unable to resolve signature of method decorator when called as an expression.
+  Argument of type '(x: number) => void' is not assignable to parameter of type '(this: A, x: string) => void'.
+    Types of parameters 'x' and 'x' are incompatible.
+      Type 'string' is not assignable to type 'number'.
+decorators_new.ts(7,149): error TS1270: Decorator function return type '(this: A, x: string) => void' is not assignable to type 'void | ((x: number) => void)'.
+  Type '(this: A, x: string) => void' is not assignable to type '(x: number) => void'.
+    Types of parameters 'x' and 'x' are incompatible.
+      Type 'number' is not assignable to type 'string'.
+decorators_new.ts(8,2): error TS1238: Unable to resolve signature of class decorator when called as an expression.
+  Type 'ClassDecoratorContext<typeof B>' is missing the following properties from type 'ClassMethodDecoratorContext<unknown, (this: unknown, ...args: any) => any>': static, private, access
+decorators_new.ts(9,12): error TS1240: Unable to resolve signature of property decorator when called as an expression.
+  Argument of type 'undefined' is not assignable to parameter of type 'Function'.
+decorators_new.ts(9,22): error TS1241: Unable to resolve signature of method decorator when called as an expression.
+  Argument of type '() => void' is not assignable to parameter of type 'new () => any'.
+    Type '() => void' provides no match for the signature 'new (): any'.
+decorators_new.ts(9,34): error TS1241: Unable to resolve signature of method decorator when called as an expression.
+  Argument of type '() => number' is not assignable to parameter of type 'undefined'.
+decorators_new.ts(9,34): error TS1270: Decorator function return type '(x: number) => number' is not assignable to type 'void | (() => number)'.
+  Type '(x: number) => number' is not assignable to type '() => number'.
+    Target signature provides too few arguments. Expected 1 or more, but got 0.
+decorators_new.ts(9,80): error TS2304: Cannot find name 'missing'.
+decorators_new.ts(9,97): error TS1206: Decorators are not valid here.
+decorators_new.ts(9,115): error TS1240: Unable to resolve signature of property decorator when called as an expression.
+  Type 'ClassAccessorDecoratorTarget<C, number>' is missing the following properties from type 'Function': apply, call, bind, prototype, and 5 more.
+decorators_new.ts(9,133): error TS1206: Decorators are not valid here.
+decorators_new.ts(9,153): error TS1206: Decorators are not valid here.
+decorators_new.ts(10,2): error TS1238: Unable to resolve signature of class decorator when called as an expression.
+  Argument of type 'typeof D' is not assignable to parameter of type 'new () => any'.
+    Target signature provides too few arguments. Expected 1 or more, but got 0.
+decorators_new.ts(11,25): error TS1497: Expression must be enclosed in parentheses to be used as a decorator.
+decorators_new.ts(11,34): error TS2339: Property 'foo' does not exist on type '(v: any, c: DecoratorContext) => void'.
+exit 2

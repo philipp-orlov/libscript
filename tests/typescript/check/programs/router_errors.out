@@ -1,0 +1,11 @@
+router_errors.ts(70,28): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+router_errors.ts(73,55): error TS18048: 'req.params.file' is possibly 'undefined'.
+router_errors.ts(74,9): error TS2345: Argument of type '"users"' is not assignable to parameter of type '`/${string}`'.
+router_errors.ts(76,25): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+router_errors.ts(79,38): error TS2339: Property 'uid' does not exist on type 'Params<"/users/:id">'.
+router_errors.ts(79,53): error TS2322: Type 'string | number' is not assignable to type 'number'.
+  Type 'string' is not assignable to type 'number'.
+router_errors.ts(81,12): error TS2345: Argument of type '"PUT"' is not assignable to parameter of type 'Method'.
+router_errors.ts(81,79): error TS2339: Property 'headers' does not exist on type '{ status: number; body: string; }'.
+exit 2

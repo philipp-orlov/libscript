@@ -1,0 +1,17 @@
+this_types.ts(2,51): error TS2339: Property 'y' does not exist on type 'T'.
+this_types.ts(4,1): error TS2684: The 'this' context of type 'void' is not assignable to method's 'this' of type 'T'.
+this_types.ts(5,12): error TS2741: Property 'get' is missing in type '{ x: number; }' but required in type 'T'.
+this_types.ts(6,59): error TS2339: Property 'm' does not exist on type '{ n: number; }'.
+this_types.ts(7,1): error TS2684: The 'this' context of type 'void' is not assignable to method's 'this' of type '{ n: number; }'.
+this_types.ts(9,10): error TS2322: Type 'string' is not assignable to type 'number'.
+this_types.ts(10,18): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+this_types.ts(13,7): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+this_types.ts(14,19): error TS2345: Argument of type '[string, string]' is not assignable to parameter of type '[a: string]'.
+  Source has 2 element(s) but target allows only 1.
+this_types.ts(15,28): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+this_types.ts(16,45): error TS2339: Property 'foo' does not exist on type 'number'.
+this_types.ts(16,62): error TS7041: The containing arrow function captures the global value of 'this'.
+this_types.ts(19,50): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+this_types.ts(20,16): error TS2730: An arrow function cannot have a 'this' parameter.
+this_types.ts(21,26): error TS2680: A 'this' parameter must be the first parameter.
+exit 2

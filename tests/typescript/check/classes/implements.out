@@ -1,0 +1,31 @@
+implements.ts(2,7): error TS2420: Class 'A' incorrectly implements interface 'I'.
+  Type 'A' is missing the following properties from type 'I': a, m, r
+implements.ts(3,24): error TS2416: Property 'a' in type 'B' is not assignable to the same property in base type 'I'.
+  Type 'string' is not assignable to type 'number'.
+implements.ts(3,33): error TS2416: Property 'm' in type 'B' is not assignable to the same property in base type 'I'.
+  Type '(x: number) => number' is not assignable to type '(x: string) => number'.
+    Types of parameters 'x' and 'x' are incompatible.
+      Type 'string' is not assignable to type 'number'.
+implements.ts(4,59): error TS2416: Property 'o' in type 'C' is not assignable to the same property in base type 'I'.
+  Type 'number' is not assignable to type 'string'.
+implements.ts(5,7): error TS2420: Class 'D' incorrectly implements interface 'I'.
+  Property 'm' is private in type 'D' but not in type 'I'.
+implements.ts(6,33): error TS7006: Parameter 'x' implicitly has an 'any' type.
+implements.ts(8,20): error TS2422: A class can only implement an object type or intersection of object types with statically known members.
+implements.ts(9,20): error TS2864: A class cannot implement a primitive type like 'string'. It can only implement other named object types.
+implements.ts(11,7): error TS2720: Class 'H' incorrectly implements class 'Base'. Did you mean to extend 'Base' and inherit its members as a subclass?
+  Property 'q' is missing in type 'H' but required in type 'Base'.
+implements.ts(12,7): error TS2720: Class 'J' incorrectly implements class 'Base'. Did you mean to extend 'Base' and inherit its members as a subclass?
+  Types have separate declarations of a private property 'q'.
+implements.ts(14,7): error TS2420: Class 'L' incorrectly implements interface 'K'.
+  Property 'q' is missing in type 'L' but required in type 'K'.
+implements.ts(16,23): error TS2304: Cannot find name 'Missing'.
+implements.ts(18,32): error TS2416: Property 'v' in type 'Q' is not assignable to the same property in base type 'P<string>'.
+  Type 'number' is not assignable to type 'string'.
+implements.ts(18,39): error TS2416: Property 'f' in type 'Q' is not assignable to the same property in base type 'P<string>'.
+  Type '(x: number) => number' is not assignable to type '(x: string) => string'.
+    Types of parameters 'x' and 'x' are incompatible.
+      Type 'string' is not assignable to type 'number'.
+implements.ts(19,33): error TS2416: Property 'a' in type 'R' is not assignable to the same property in base type 'Partial<I>'.
+  Type 'string' is not assignable to type 'number'.
+exit 2

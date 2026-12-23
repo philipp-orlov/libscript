@@ -1,0 +1,2 @@
+lone_surrogates.ts(3,7): error TS2322: Type '"\uDC00"' is not assignable to type '"\uD800"'.
+exit 2

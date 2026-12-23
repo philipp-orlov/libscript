@@ -1,0 +1,10 @@
+properties_and_expando.ts(4,5): error TS2339: Property 'foo' does not exist on type 'number'.
+properties_and_expando.ts(5,5): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+properties_and_expando.ts(6,3): error TS2339: Property 'c' does not exist on type '{ (): void; a: number; b: (x: string) => string; name: string; }'.
+properties_and_expando.ts(9,5): error TS2339: Property 'foo' does not exist on type 'string'.
+properties_and_expando.ts(12,3): error TS2339: Property 'x' does not exist on type '() => void'.
+properties_and_expando.ts(14,3): error TS2339: Property 'x' does not exist on type '() => void'.
+properties_and_expando.ts(16,10): error TS2339: Property 'foo' does not exist on type 'number'.
+properties_and_expando.ts(19,3): error TS2339: Property 'y' does not exist on type 'typeof A'.
+properties_and_expando.ts(20,5): error TS2339: Property 'z' does not exist on type '() => void'.
+exit 2

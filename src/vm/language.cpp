@@ -11,6 +11,7 @@
 #if SCRIPT_LANG_TYPESCRIPT
 #include "script/internal/ecmascript/checker.hpp"
 #include "script/internal/ecmascript/erase.hpp"
+#include "script/internal/tsc/erase.hpp"
 #include "script/internal/context.hpp"
 #endif
 #include "../vm/builtins_util.hpp"
@@ -100,11 +101,16 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
     ecmascript::ModuleSyntax syntax;
     if (info.twoStep)
         parser.twoStepModule();
+    if (info.jsx)
+        parser.readJsx();
     ecmascript::NodePtr tree = parser.parseModule(syntax, params);
 #if SCRIPT_LANG_TYPESCRIPT
     if (typescript)
         ecmascript::erase(*tree);
 #endif
+    // (A function compiled later is parsed from the source again, which has none of the replacements.)
+    if (info.replace && ecmascript::replaceInTree(tree, syntax, source, *info.replace))
+        lazy = false;
     for (const ecmascript::ModuleSyntax::Request& r : syntax.requests)
         info.requests.push_back(ModuleInfo::Request{toUtf8(r.specifier), toUtf8(r.type), toUtf8(r.phase)});
     for (const ecmascript::ModuleSyntax::Import& i : syntax.imports)
@@ -190,7 +196,25 @@ std::string hostDeclarationsOf(const ContextImpl& ctx)
 std::shared_ptr<CompiledUnit> compileTypeScriptModule(ContextImpl& ctx, std::string_view source, std::string_view name,
                                                       const std::vector<std::string>& scriptParams, ModuleInfo& info, bool lazy)
 {
+#if SCRIPT_TYPECHECK
+    // The parser knows the common type syntax. A source with other type syntax goes without its types.
+    const ModuleInfo asked = info;
+    std::optional<std::string> decorated;
+    if (tsc::legacyDecorators(source) && (decorated = tsc::eraseTypes(source, name)))
+        source = *decorated;
+    try {
+        return compileModuleIn(ctx, source, name, scriptParams, info, true, lazy);
+    } catch (const Error& e) {
+        const std::optional<std::string> plain =
+            e.code() == ErrorCode::SyntaxError && !decorated ? tsc::eraseTypes(source, name) : std::nullopt;
+        if (!plain)
+            throw;
+        info = asked;
+        return compileModuleIn(ctx, *plain, name, scriptParams, info, true, lazy);
+    }
+#else
     return compileModuleIn(ctx, source, name, scriptParams, info, true, lazy);
+#endif
 }
 #endif
 

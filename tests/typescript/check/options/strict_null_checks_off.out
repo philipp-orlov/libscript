@@ -1,0 +1,15 @@
+strict_null_checks_off.ts(8,1): error TS18048: 'u' is possibly 'undefined'.
+strict_null_checks_off.ts(10,7): error TS2339: Property 'foo' does not exist on type 'number'.
+strict_null_checks_off.ts(15,6): error TS2339: Property 'foo' does not exist on type 'number'.
+strict_null_checks_off.ts(16,7): error TS2322: Type 'null' is not assignable to type 'never'.
+strict_null_checks_off.ts(17,15): error TS2355: A function whose declared type is neither 'undefined', 'void', nor 'any' must return a value.
+strict_null_checks_off.ts(19,19): error TS2339: Property 'foo' does not exist on type 'number'.
+strict_null_checks_off.ts(20,5): error TS2322: Type '1' is not assignable to type 'null'.
+strict_null_checks_off.ts(21,5): error TS2322: Type '"s"' is not assignable to type 'undefined'.
+strict_null_checks_off.ts(23,7): error TS2322: Type 'number' is not assignable to type 'string'.
+strict_null_checks_off.ts(30,1): error TS18047: 'w' is possibly 'null'.
+strict_null_checks_off.ts(34,9): error TS7031: Binding element 'q' implicitly has an 'any' type.
+strict_null_checks_off.ts(36,1): error TS2365: Operator '+' cannot be applied to types 'null' and '1'.
+strict_null_checks_off.ts(37,1): error TS18050: The value 'undefined' cannot be used here.
+strict_null_checks_off.ts(38,1): error TS18050: The value 'null' cannot be used here.
+exit 2

@@ -15,6 +15,7 @@
 #include "mem/local_heap.hpp"
 #include "script/internal/context.hpp"
 #include "script/internal/vm/cell.hpp"
+#include "script/internal/vm/census.hpp"
 #include "script/internal/vm/shape.hpp"
 #include "script/internal/vm/value.hpp"
 
@@ -99,6 +100,8 @@ struct Atoms
     Key return_ = nullptr;
     Key join = nullptr;
     Key callee = nullptr;
+    Key message = nullptr;
+    Key stackTraceLimit = nullptr;
     Key flags = nullptr;
     Key exec = nullptr;
     Key add = nullptr;
@@ -151,6 +154,7 @@ struct Intrinsics
     JSObject* weakMap = nullptr;
     JSObject* weakSet = nullptr;
     JSObject* regexp = nullptr;
+    JSObject* date = nullptr;
     JSObject* promise = nullptr;
     JSObject* asyncGenerator = nullptr;
     JSObject* arguments = nullptr;       ///< what the `arguments` of a call inherits from
@@ -433,7 +437,7 @@ struct RealmState
     /// The array methods that call back, written in JavaScript (builtins_array.cpp): made at the first use, undefined
     /// before. `callbackElements`: the elements the native loops of those methods have done, up to where the
     /// JavaScript loops take over.
-    JSValue scriptCallbacks[10];
+    JSValue scriptCallbacks[12];
     /// The built-in functions written in JavaScript (builtins_script.cpp): made at the first use, undefined before.
     JSValue scriptBuiltins[16];
     /// What intl.js exports (builtins_intl.cpp): undefined before the first use of Intl, null with no ICU on the system.
@@ -531,6 +535,7 @@ struct RealmState
     std::uint32_t iterResultShape = 0;
     /// `VM::holeValidity`: the cell of Array.prototype and Object.prototype with no element, and whether that holds.
     ValidityCell* holeCell_ = nullptr;
+    ValidityCell* noProtoCell_ = nullptr;
     bool holePlain_ = false;
 };
 
@@ -570,8 +575,38 @@ struct VM : EngineRuntime, RealmState
 
     /// A zeroed header and room after it; `rc` is 1. `bytes` includes the header and is at most `kMaxSmall`. Throws
     /// `Error(OutOfMemory)` before taking anything when the context's limit would be passed.
-    void* allocCell(std::size_t bytes, Kind kind, ObjClass cls, std::uint8_t aux = 0);
-    /// The same when a scan, a collection or a limit may be due.
+    /// Inline, as most callers know the size: its class in the heap is then a constant.
+    BASE_ALWAYS_INLINE void* allocCell(std::size_t bytes, Kind kind, ObjClass cls, std::uint8_t aux = 0)
+    {
+        // Nothing is due (each test of `allocCellSlow` would do nothing) and the heap's current block has a slot: the cell
+        // and its counters only. (A zero-count table that is full has set the cell budget to 0, `noteZct`.)
+        if (mem::LocalHeap::kCanPopInline && bytes - 1 < mem::LocalHeap::kMaxSmall && liveCells < cellBudget_ &&
+            ctx.heapBytes < ctx.nextGcBytes && ctx.liveObjects + ctx.liveStrings < ctx.nextGcCells && !ctx.heldBackDue &&
+            !ctx.options.memoryLimit && deferredFree_.empty() && !(young && youngTop_ == youngEnd_)) [[likely]] {
+            auto* const block = *heap.currentBlockOf(bytes);
+            void* memory = block->free;
+            if (memory)
+                block->free = block->free->next;
+            else if (block->bump != block->end) {
+                memory = block->bump;
+                block->bump += block->slotBytes;
+            }
+            if (memory) [[likely]] {
+                ++block->live;
+                auto* h = static_cast<CellHeader*>(memory);
+                *h = CellHeader{kNoShape, std::uint8_t(cls), cellflags::kYoung, aux, std::uint8_t(0x80 | std::uint8_t(kind)), 1, 0};
+                ctx.heapBytes += bytes;
+                ownedBytes_ += bytes;
+                ctx.totalAllocated += bytes;
+                ++ctx.liveObjects;
+                ++liveCells;
+                SCRIPT_VM_CENSUS(OldCells);
+                return memory;
+            }
+        }
+        return allocCellSlow(bytes, kind, cls, aux);
+    }
+    /// The same when a scan, a collection or a limit may be due, or the heap needs another block.
     [[gnu::noinline]] void* allocCellSlow(std::size_t bytes, Kind kind, ObjClass cls, std::uint8_t aux);
     /// Out-of-line storage: property slots, elements, tables. 16-byte aligned.
     void* allocPayload(std::size_t bytes);
@@ -615,15 +650,11 @@ struct VM : EngineRuntime, RealmState
             stackPeak_ = stackInit;
         if (deferred)
             scanAtHost();
-        if (!retiredCode_.empty()) [[unlikely]]
-            releaseRetiredCode();
-        if (stackTrimDue_) [[unlikely]]
-            trimStack();
-        if (codeDropDue_) [[unlikely]]
-            dropColdCode();
-        if (shapeRecycleDue_) [[unlikely]]
-            recycleShapeIds();
+        if (!retiredCode_.empty() || stackTrimDue_ || codeDropDue_ || shapeRecycleDue_) [[unlikely]]
+            dueAtHost();
     }
+    /// What `atHost` seldom has to do.
+    void dueAtHost() noexcept;
     /// Worn-out shape indexes made new (generation 0) once everything that can hold a shape id has forgotten them
     /// (`forgetShapeIds`): with no frame left, so that no compiled code is running.
     void recycleShapeIds() noexcept;
@@ -726,6 +757,7 @@ struct VM : EngineRuntime, RealmState
     std::uint32_t shapeIndexLimit = 0;
     /// Times worn-out shape indexes were made new again (`recycleShapeIds`).
     std::uint32_t shapeRecycles = 0;
+    std::uint32_t cutShapes = 0;  ///< shapes made because a property went from the middle of an object (`JSObject::deleteOwn`)
     /// Dictionary shapes inline caches were let hold: their ids are reused only after every cache forgets them, so there is a budget.
     std::uint32_t cachedDictionaries = 0;
     std::uint32_t shapesAlive() const noexcept
@@ -808,6 +840,9 @@ struct VM : EngineRuntime, RealmState
     /// cannot be intercepted: neither `Array.prototype` nor `Object.prototype` has a property named by an index. Null when
     /// one has. `Array.prototype`'s own elements do not move the cell: the caller also checks that its length is 0.
     ValidityCell* holeStoreCell();
+    /// The cell of objects without a prototype, which is valid as long as the VM lives (what such an object lacks is
+    /// `undefined` whatever changes elsewhere).
+    ValidityCell* noProtoCell() { return noProtoCell_ ? noProtoCell_ : (noProtoCell_ = allocValidity()); }
     /// The record of element site `index` of `code` (`CodeBlock::holeRecs`), made on first need.
     HoleRec* holeRecAt(CodeBlock* code, std::uint32_t index);
     /// After `plainHoles(a)` held at element site `index` of `code`: the site's record names `a`'s shape and its cell.
@@ -822,7 +857,8 @@ struct VM : EngineRuntime, RealmState
     /// shapes it was made for do not match (`megaSlot` places an entry). Filled by the runtime after a read it could cache.
     static constexpr unsigned kMegaBits = 11;
     MegaEntry* megaRead = nullptr;
-    /// `MegaEntry::index` of a key that no object of the shape has, nor its prototypes (`holder` is the first of them).
+    /// `MegaEntry::index` of a key that no object of the shape has, nor its prototypes (`holder` is the first of them, or
+    /// `Object.prototype` when there are none).
     static constexpr std::uint32_t kMegaAbsent = 0xFFFFFFFFu;
     static std::uint32_t megaKeyMix(const void* key) noexcept
     {
@@ -859,6 +895,7 @@ struct VM : EngineRuntime, RealmState
     /// The call stack: registers of every live frame, in one reserved range.
     JSValue* stackBase = nullptr;
     JSValue* stackEnd = nullptr;
+    std::uint64_t numberSlots[8] = {};  ///< the arguments and the result of a direct call (`Context::NumberEntry`)
     /// First register nobody uses: what a call from C++ puts its frame at.
     JSValue* stackTop = nullptr;
     /// One past the highest register a spread call's arguments have reached (they may reach past the caller's own): once
@@ -900,28 +937,27 @@ struct VM : EngineRuntime, RealmState
     /// Every filler has made sure of 8 registers past what it fills, so this stays 8 short of `stackEnd`, and compiled
     /// code that finds a frame (and one more) below it needs no other test of the stack's end.
     JSValue* stackInit = nullptr;
+    /// The stack may be filled up to here with the memory it has (`commitStack` gives it more); compiled code that fills
+    /// it itself tests this.
+    JSValue* stackFillLimit = nullptr;
     void fillStack(JSValue* upTo) noexcept
     {
-        // Four at a time, which the compiler stores in pairs.
+        // (Volatile: a frame has a few registers, and the compiler would make the loop a call of the system's fill.)
         JSValue* p = stackInit;
         if (p >= upTo)
             return;
-        if (upTo + kStackSlack > stackCommitted_ && stackCommitted_ < stackEnd) [[unlikely]]
+        if (upTo > stackFillLimit) [[unlikely]]
             commitStack(upTo);
         const std::uint64_t undefined = JSValue::undefined().bits;
-        for (; p + 4 <= upTo; p += 4) {
-            p[0].bits = undefined;
-            p[1].bits = undefined;
-            p[2].bits = undefined;
-            p[3].bits = undefined;
-        }
         for (; p < upTo; ++p)
-            p->bits = undefined;
+            const_cast<volatile std::uint64_t&>(p->bits) = undefined;
         stackInit = upTo;
     }
     /// `callee(this, ...args)`. An owned result, or the exception sentinel with `exception` set. Runs script or native
     /// code; may be called from native code that script called.
     JSValue call(JSValue callee, JSValue thisValue, const JSValue* args, std::uint32_t argc);
+    /// `callee(value)` with no `this`, as a promise's reaction is called.
+    JSValue callReaction(JSValue callee, JSValue value);
     /// A callee that native code calls many times in a row (a sort's comparator, a `map` callback): what `callInternal`
     /// checks of it once, checked once. `fn` is set for a function of script; each call then takes the short way while its
     /// code is compiled and an ordinary function's, and is a `call` otherwise.
@@ -1362,6 +1398,7 @@ struct VM : EngineRuntime, RealmState
     };
     static constexpr std::size_t kNumberTexts = 32;
     std::vector<NumberText> numberTexts = std::vector<NumberText>(kNumberTexts);
+    std::uint32_t smallNumberTexts = 0;  ///< texts made of numbers below `kSmallIndexKeys`
     /// The last shape `JSObject::takeAllFrom` made in another tree: the ids of the source's shape, of the empty one and
     /// of the result. Looked at again before it is used.
     std::uint32_t takenFrom = 0, takenRoot = 0, takenTo = 0;
@@ -1383,8 +1420,8 @@ struct VM : EngineRuntime, RealmState
     Vec<JSValue> rejectedUnhandled;
     /// Queue a job; it runs in the current async context.
     void enqueueJob(int kind, JSValue a, JSValue b, JSValue c);
-    /// The same, in `context` (a reaction's, kept since its `then` or `await`).
-    void enqueueJobIn(JSValue context, int kind, JSValue a, JSValue b, JSValue c);
+    /// The same, in `context` (a reaction's, kept since its `then` or `await`), and the counts of `a`, `b` and `c` taken.
+    void enqueueOwned(JSValue context, int kind, JSValue a, JSValue b, JSValue c);
     /// Run queued jobs, and those they queue, until none are left; how many ran.
     std::size_t runJobs();
     /// `resumeGenerator` without the result object: `*out` is the value (owned), `*done` whether it returned.

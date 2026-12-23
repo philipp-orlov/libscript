@@ -1,0 +1,21 @@
+element_access.ts(6,14): error TS2339: Property 'foo' does not exist on type 'string'.
+element_access.ts(7,17): error TS2339: Property 'foo' does not exist on type 'string'.
+element_access.ts(8,16): error TS2339: Property 'foo' does not exist on type 'string'.
+element_access.ts(9,11): error TS2532: Object is possibly 'undefined'.
+element_access.ts(9,16): error TS2339: Property 'foo' does not exist on type 'string'.
+element_access.ts(10,16): error TS2339: Property 'foo' does not exist on type 'string'.
+element_access.ts(11,36): error TS18048: 'o.a' is possibly 'undefined'.
+element_access.ts(11,52): error TS2339: Property 'foo' does not exist on type 'string'.
+element_access.ts(12,47): error TS2339: Property 'foo' does not exist on type 'string'.
+element_access.ts(13,66): error TS2339: Property 'foo' does not exist on type 'string'.
+element_access.ts(13,90): error TS18047: 'n.a.b' is possibly 'null'.
+element_access.ts(13,96): error TS2339: Property 'foo' does not exist on type 'string'.
+element_access.ts(14,70): error TS2531: Object is possibly 'null'.
+element_access.ts(14,76): error TS2339: Property 'foo' does not exist on type 'string'.
+element_access.ts(14,86): error TS2531: Object is possibly 'null'.
+element_access.ts(14,92): error TS2339: Property 'foo' does not exist on type 'string'.
+element_access.ts(14,116): error TS2339: Property 'foo' does not exist on type 'string'.
+element_access.ts(15,61): error TS2339: Property 'foo' does not exist on type 'string'.
+element_access.ts(15,66): error TS2532: Object is possibly 'undefined'.
+element_access.ts(15,75): error TS2339: Property 'foo' does not exist on type 'string'.
+exit 2

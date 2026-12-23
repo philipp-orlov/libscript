@@ -1,0 +1,2 @@
+enum_computed_names.ts(4,3): error TS1164: Computed property names are not allowed in enums.
+exit 2

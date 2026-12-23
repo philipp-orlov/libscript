@@ -1,0 +1,13 @@
+1.toFixed();
+1..toFixed();
+1.0.toFixed();
+1 .toFixed();
+0x1.toFixed();
+1e.x;
+1e+;
+.5.x;
+..5;
+a..b;
+a...b;
+0b;
+0xg;

@@ -1,0 +1,3 @@
+legacy.ts(2,1): error TS2354: This syntax requires an imported helper but module 'tslib' cannot be found.
+private.ts(4,16): error TS2354: This syntax requires an imported helper but module 'tslib' cannot be found.
+exit 2

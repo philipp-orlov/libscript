@@ -1,0 +1,8 @@
+equality.ts(5,10): error TS2344: Type 'false' does not satisfy the constraint 'true'.
+equality.ts(6,10): error TS2344: Type 'false' does not satisfy the constraint 'true'.
+equality.ts(7,10): error TS2344: Type 'false' does not satisfy the constraint 'true'.
+equality.ts(8,10): error TS2344: Type 'false' does not satisfy the constraint 'true'.
+equality.ts(15,7): error TS2322: Type 'false' is not assignable to type 'true'.
+equality.ts(15,36): error TS2322: Type 'true' is not assignable to type 'false'.
+equality.ts(15,68): error TS2322: Type 'true' is not assignable to type 'false'.
+exit 2

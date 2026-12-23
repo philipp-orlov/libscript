@@ -1,0 +1,29 @@
+circular_errors.ts(1,6): error TS2456: Type alias 'A' circularly references itself.
+circular_errors.ts(1,18): error TS2456: Type alias 'B' circularly references itself.
+circular_errors.ts(5,11): error TS2310: Type 'F' recursively references itself as a base type.
+circular_errors.ts(6,11): error TS2310: Type 'G' recursively references itself as a base type.
+circular_errors.ts(6,36): error TS2310: Type 'H' recursively references itself as a base type.
+circular_errors.ts(7,7): error TS2506: 'I' is referenced directly or indirectly in its own base expression.
+circular_errors.ts(8,7): error TS2506: 'J' is referenced directly or indirectly in its own base expression.
+circular_errors.ts(8,17): error TS2449: Class 'K' used before its declaration.
+circular_errors.ts(8,28): error TS2506: 'K' is referenced directly or indirectly in its own base expression.
+circular_errors.ts(9,6): error TS2456: Type alias 'L' circularly references itself.
+circular_errors.ts(9,34): error TS2502: 'l' is referenced directly or indirectly in its own type annotation.
+circular_errors.ts(10,7): error TS7022: 'm' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+circular_errors.ts(10,16): error TS2448: Block-scoped variable 'm' used before its declaration.
+circular_errors.ts(11,7): error TS7023: 'n' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+circular_errors.ts(12,6): error TS2456: Type alias 'O' circularly references itself.
+circular_errors.ts(13,6): error TS2456: Type alias 'P' circularly references itself.
+circular_errors.ts(14,6): error TS2456: Type alias 'Q' circularly references itself.
+circular_errors.ts(15,5): error TS7022: 'r' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+circular_errors.ts(15,9): error TS2448: Block-scoped variable 's' used before its declaration.
+circular_errors.ts(15,16): error TS7022: 's' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+circular_errors.ts(16,10): error TS7023: 't' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+circular_errors.ts(16,39): error TS7023: 'u' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+circular_errors.ts(17,11): error TS7022: 'x' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+circular_errors.ts(17,20): error TS2729: Property 'y' is used before its initialization.
+circular_errors.ts(17,23): error TS7022: 'y' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+circular_errors.ts(18,14): error TS2651: A member initializer in a enum declaration cannot reference members declared after it, including members defined in other enums.
+circular_errors.ts(19,6): error TS2456: Type alias 'X' circularly references itself.
+circular_errors.ts(19,13): error TS2315: Type 'X' is not generic.
+exit 2

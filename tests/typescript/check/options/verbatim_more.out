@@ -1,0 +1,11 @@
+b.ts(1,10): error TS1484: 'T' is a type and must be imported using a type-only import when 'verbatimModuleSyntax' is enabled.
+b.ts(3,8): error TS1484: 'D' is a type and must be imported using a type-only import when 'verbatimModuleSyntax' is enabled.
+b.ts(6,10): error TS1205: Re-exporting a type when 'verbatimModuleSyntax' is enabled requires using 'export type'.
+b.ts(13,16): error TS1284: An 'export default' must reference a value when 'verbatimModuleSyntax' is enabled, but 'T' only refers to a type.
+b.ts(13,16): error TS1292: 'T' resolves to a type and must be marked type-only in this file before re-exporting when 'verbatimModuleSyntax' is enabled. Consider using 'export type { T as default }'.
+b.ts(14,1): error TS1202: Import assignment cannot be used when targeting ECMAScript modules. Consider using 'import * as ns from "mod"', 'import {a} from "mod"', 'import d from "mod"', or another module format instead.
+b.ts(15,1): error TS1203: Export assignment cannot be used when targeting ECMAScript modules. Consider using 'export default' or another module format instead.
+b.ts(15,1): error TS2309: An export assignment cannot be used in a module with other exported elements.
+b.ts(17,5): error TS1361: 'K2' cannot be used as a value because it was imported using 'import type'.
+b.ts(18,10): error TS1205: Re-exporting a type when 'verbatimModuleSyntax' is enabled requires using 'export type'.
+exit 2

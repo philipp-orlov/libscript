@@ -1,0 +1,5 @@
+unclosed_object.ts(1,23): error TS1005: ',' expected.
+unclosed_object.ts(2,7): error TS1005: ':' expected.
+unclosed_object.ts(2,16): error TS1005: ',' expected.
+unclosed_object.ts(3,1): error TS1005: '}' expected.
+exit 2

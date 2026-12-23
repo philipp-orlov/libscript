@@ -1,0 +1,12 @@
+mapped_tuple_inference.ts(3,6): error TS2339: Property 'foo' does not exist on type 'number'.
+mapped_tuple_inference.ts(4,6): error TS2339: Property 'foo' does not exist on type 'string'.
+mapped_tuple_inference.ts(5,6): error TS2339: Property 'foo' does not exist on type 'boolean'.
+mapped_tuple_inference.ts(6,3): error TS2493: Tuple type '[number, string, boolean]' of length '3' has no element at index '3'.
+mapped_tuple_inference.ts(8,23): error TS2339: Property 'foo' does not exist on type 'string'.
+mapped_tuple_inference.ts(10,53): error TS2339: Property 'foo' does not exist on type '"a" | "b"'.
+  Property 'foo' does not exist on type '"a"'.
+mapped_tuple_inference.ts(10,60): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+mapped_tuple_inference.ts(12,40): error TS2339: Property 'foo' does not exist on type '"a"'.
+mapped_tuple_inference.ts(13,30): error TS2339: Property 'z' does not exist on type '{ readonly x: "a"; }'.
+exit 2

@@ -1,0 +1,24 @@
+basic.ts(2,7): error TS2322: Type 'Promise<number>' is not assignable to type 'number'.
+basic.ts(3,7): error TS2322: Type 'Promise<number>' is not assignable to type 'Promise<string>'.
+  Type 'number' is not assignable to type 'string'.
+basic.ts(4,21): error TS1064: The return type of an async function or method must be the global Promise<T> type. Did you mean to write 'Promise<number>'?
+basic.ts(5,39): error TS2322: Type 'string' is not assignable to type 'number'.
+basic.ts(6,37): error TS2322: Type 'number' is not assignable to type 'void'.
+basic.ts(7,45): error TS2339: Property 'foo' does not exist on type 'number'.
+basic.ts(7,54): error TS2801: This condition will always return true since this 'Promise<number>' is always defined.
+basic.ts(7,84): error TS2339: Property 'toFixed' does not exist on type 'Promise<number>'.
+basic.ts(7,95): error TS2365: Operator '+' cannot be applied to types 'Promise<number>' and '1'.
+basic.ts(8,60): error TS2339: Property 'foo' does not exist on type 'number'.
+basic.ts(9,70): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+basic.ts(10,73): error TS2339: Property 'foo' does not exist on type 'number'.
+basic.ts(14,46): error TS2322: Type 'Promise<string>' is not assignable to type 'Promise<number>'.
+  Type 'string' is not assignable to type 'number'.
+basic.ts(14,87): error TS2322: Type 'Promise<number>' is not assignable to type 'number'.
+basic.ts(15,21): error TS1064: The return type of an async function or method must be the global Promise<T> type. Did you mean to write 'Promise<number>'?
+basic.ts(15,75): error TS2314: Generic type 'Promise<T>' requires 1 type argument(s).
+basic.ts(17,17): error TS2488: Type 'AsyncGenerator<number, void, unknown>' must have a '[Symbol.iterator]()' method that returns an iterator.
+basic.ts(18,51): error TS2339: Property 'foo' does not exist on type 'number'.
+basic.ts(18,78): error TS2504: Type '1' must have a '[Symbol.asyncIterator]()' method that returns an async iterator.
+basic.ts(18,132): error TS2339: Property 'foo' does not exist on type 'string'.
+exit 2

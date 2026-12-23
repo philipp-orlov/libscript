@@ -1,0 +1,21 @@
+rest_and_spread_args.ts(3,3): error TS2556: A spread argument must either have a tuple type or be passed to a rest parameter.
+rest_and_spread_args.ts(6,16): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+rest_and_spread_args.ts(7,3): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+rest_and_spread_args.ts(10,3): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+rest_and_spread_args.ts(11,3): error TS2556: A spread argument must either have a tuple type or be passed to a rest parameter.
+rest_and_spread_args.ts(16,1): error TS2555: Expected at least 1 arguments, but got 0.
+rest_and_spread_args.ts(17,6): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+rest_and_spread_args.ts(18,17): error TS2345: Argument of type 'number' is not assignable to parameter of type 'boolean'.
+rest_and_spread_args.ts(22,3): error TS2345: Argument of type '[1]' is not assignable to parameter of type '[string] | [number, boolean]'.
+  Type '[1]' is not assignable to type '[string]'.
+    Type 'number' is not assignable to type 'string'.
+rest_and_spread_args.ts(23,3): error TS2345: Argument of type '["a", true]' is not assignable to parameter of type '[string] | [number, boolean]'.
+  Type '["a", true]' is not assignable to type '[number, boolean]'.
+    Type at position 0 in source is not compatible with type at position 0 in target.
+      Type 'string' is not assignable to type 'number'.
+rest_and_spread_args.ts(24,3): error TS2345: Argument of type '[1, true, 2]' is not assignable to parameter of type '[string] | [number, boolean]'.
+  Type '[1, true, 2]' is not assignable to type '[number, boolean]'.
+    Source has 3 element(s) but target allows only 2.
+exit 2

@@ -1,0 +1,15 @@
+definite_assignment_more.ts(1,16): error TS2454: Variable 'a' is used before being assigned.
+definite_assignment_more.ts(2,44): error TS2454: Variable 'b' is used before being assigned.
+definite_assignment_more.ts(4,46): error TS2454: Variable 'd' is used before being assigned.
+definite_assignment_more.ts(6,43): error TS2454: Variable 'f' is used before being assigned.
+definite_assignment_more.ts(8,39): error TS18048: 'i' is possibly 'undefined'.
+definite_assignment_more.ts(14,1): error TS2454: Variable 'l' is used before being assigned.
+definite_assignment_more.ts(16,1): error TS2454: Variable 'm' is used before being assigned.
+definite_assignment_more.ts(27,1): error TS2454: Variable 'q' is used before being assigned.
+definite_assignment_more.ts(31,1): error TS2454: Variable 's' is used before being assigned.
+definite_assignment_more.ts(32,67): error TS2454: Variable 'x' is used before being assigned.
+definite_assignment_more.ts(33,19): error TS2448: Block-scoped variable 'u' used before its declaration.
+definite_assignment_more.ts(33,19): error TS2454: Variable 'u' is used before being assigned.
+definite_assignment_more.ts(34,17): error TS2729: Property 'y' is used before its initialization.
+definite_assignment_more.ts(37,8): error TS2454: Variable 'z' is used before being assigned.
+exit 2

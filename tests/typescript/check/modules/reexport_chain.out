@@ -1,0 +1,19 @@
+c.ts(2,8): error TS1192: Module '"/test/b"' has no default export.
+c.ts(4,3): error TS2339: Property 'foo' does not exist on type '1'.
+c.ts(4,18): error TS2339: Property 'foo' does not exist on type 'number'.
+c.ts(4,31): error TS2339: Property 'foo' does not exist on type '1'.
+c.ts(4,41): error TS2339: Property 'foo' does not exist on type '1'.
+c.ts(4,65): error TS2339: Property 'foo' does not exist on type 'number'.
+c.ts(4,77): error TS2339: Property 'foo' does not exist on type '1'.
+c.ts(4,86): error TS2339: Property 'foo' does not exist on type 'typeof K'.
+c.ts(4,93): error TS2339: Property 'default' does not exist on type 'typeof import("/test/b")'.
+c.ts(4,104): error TS2339: Property 'T' does not exist on type 'typeof import("/test/b")'.
+c.ts(4,109): error TS2339: Property 'zip' does not exist on type 'typeof import("/test/b")'.
+c.ts(5,16): error TS2322: Type '2' is not assignable to type '1'.
+c.ts(6,16): error TS2322: Type '2' is not assignable to type '1'.
+c.ts(7,19): error TS2322: Type '2' is not assignable to type '1'.
+c.ts(8,21): error TS2322: Type '3' is not assignable to type '1'.
+c.ts(9,1): error TS2693: 'U' only refers to a type, but is being used as a value here.
+c.ts(10,11): error TS2694: Namespace '"/test/a"' has no exported member 'Q'.
+c.ts(11,5): error TS2322: Type 'number' is not assignable to type 'K'.
+exit 2

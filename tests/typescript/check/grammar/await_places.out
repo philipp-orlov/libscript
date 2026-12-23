@@ -1,0 +1,11 @@
+await_places.ts(2,16): error TS1308: 'await' expressions are only allowed within async functions and at the top levels of modules.
+await_places.ts(2,29): error TS1103: 'for await' loops are only allowed within async functions and at the top levels of modules.
+await_places.ts(3,19): error TS1308: 'await' expressions are only allowed within async functions and at the top levels of modules.
+await_places.ts(4,15): error TS1308: 'await' expressions are only allowed within async functions and at the top levels of modules.
+await_places.ts(4,33): error TS18037: 'await' expression cannot be used inside a class static block.
+await_places.ts(4,50): error TS1308: 'await' expressions are only allowed within async functions and at the top levels of modules.
+await_places.ts(4,50): error TS2524: 'await' expressions cannot be used in a parameter initializer.
+await_places.ts(6,22): error TS2524: 'await' expressions cannot be used in a parameter initializer.
+await_places.ts(6,49): error TS1308: 'await' expressions are only allowed within async functions and at the top levels of modules.
+await_places.ts(7,15): error TS1308: 'await' expressions are only allowed within async functions and at the top levels of modules.
+exit 2

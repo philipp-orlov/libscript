@@ -1,0 +1,14 @@
+rest_parameter_variance.ts(7,8): error TS2322: Type 'I1<FIn>' is not assignable to type 'I1<ZT<[1], [1]>>'.
+  Types of parameters 'args' and 'args_0' are incompatible.
+    Type '1' is not assignable to type 'never'.
+rest_parameter_variance.ts(7,22): error TS2322: Type 'I1<FIn>' is not assignable to type 'I1<Tup>'.
+  Types of parameters 'args' and 'args' are incompatible.
+    Type 'any[] | []' is not assignable to type 'never[]'.
+      Type 'any[]' is not assignable to type 'never[]'.
+        Type 'any' is not assignable to type 'never'.
+rest_parameter_variance.ts(7,36): error TS2322: Type 'I1<ZT<[1], [1]>>' is not assignable to type 'I1<Tup>'.
+  Types of parameters 'args_0' and 'args' are incompatible.
+    Type 'any[] | []' is not assignable to type '[1]'.
+      Type 'any[]' is not assignable to type '[1]'.
+        Target requires 1 element(s) but source may have fewer.
+exit 2

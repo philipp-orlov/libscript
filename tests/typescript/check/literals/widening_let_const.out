@@ -1,0 +1,7 @@
+widening_let_const.ts(8,1): error TS2322: Type '"y"' is not assignable to type '"x"'.
+widening_let_const.ts(11,7): error TS2322: Type 'string' is not assignable to type '"v"'.
+widening_let_const.ts(13,8): error TS2540: Cannot assign to 'n' because it is a read-only property.
+widening_let_const.ts(18,7): error TS2322: Type '"left" | "right"' is not assignable to type '"left"'.
+  Type '"right"' is not assignable to type '"left"'.
+widening_let_const.ts(20,7): error TS2322: Type 'string' is not assignable to type '"lit"'.
+exit 2

@@ -1,0 +1,2 @@
+error TS5108: Option 'esModuleInterop=false' has been removed. Please remove it from your configuration.
+exit 2

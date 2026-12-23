@@ -1,0 +1,23 @@
+member_with_fewest_properties.ts(1,59): error TS2551: Property 'toLocaleStrin' does not exist on type 'symbol | { toLocaleString(): string; }'. Did you mean 'toLocaleString'?
+  Property 'toLocaleStrin' does not exist on type 'symbol'.
+member_with_fewest_properties.ts(1,152): error TS2551: Property 'toLocaleStrin' does not exist on type 'symbol | I1'. Did you mean 'toLocaleString'?
+  Property 'toLocaleStrin' does not exist on type 'symbol'.
+member_with_fewest_properties.ts(1,247): error TS2551: Property 'toLocaleStrin' does not exist on type 'symbol | I2'. Did you mean 'toLocaleString'?
+  Property 'toLocaleStrin' does not exist on type 'symbol'.
+member_with_fewest_properties.ts(1,296): error TS2339: Property 'toLocaleStrin' does not exist on type 'I2 | { a: 1; }'.
+  Property 'toLocaleStrin' does not exist on type 'I2'.
+member_with_fewest_properties.ts(1,361): error TS2339: Property 'toLocaleStrin' does not exist on type 'I2 | I3'.
+  Property 'toLocaleStrin' does not exist on type 'I2'.
+member_with_fewest_properties.ts(1,404): error TS2339: Property 'toLocaleStrin' does not exist on type 'I2 | I3'.
+  Property 'toLocaleStrin' does not exist on type 'I2'.
+member_with_fewest_properties.ts(1,451): error TS2551: Property 'toLocaleStrin' does not exist on type 'number | I2'. Did you mean 'toLocaleString'?
+  Property 'toLocaleStrin' does not exist on type 'number'.
+member_with_fewest_properties.ts(1,499): error TS2339: Property 'toLocaleStrin' does not exist on type 'boolean | I2'.
+  Property 'toLocaleStrin' does not exist on type 'false'.
+member_with_fewest_properties.ts(1,598): error TS2551: Property 'toLocaleStrin' does not exist on type 'symbol | I4'. Did you mean 'toLocaleString'?
+  Property 'toLocaleStrin' does not exist on type 'symbol'.
+member_with_fewest_properties.ts(1,645): error TS2339: Property 'toLocaleStrin' does not exist on type 'number | I3'.
+  Property 'toLocaleStrin' does not exist on type 'number'.
+member_with_fewest_properties.ts(1,722): error TS2551: Property 'toLocaleStrin' does not exist on type 'symbol | { toLocaleString(a: 1): string; }'. Did you mean 'toLocaleString'?
+  Property 'toLocaleStrin' does not exist on type 'symbol'.
+exit 2

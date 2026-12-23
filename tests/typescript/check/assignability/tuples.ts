@@ -1,0 +1,17 @@
+declare let a: [number, string];
+declare let b: [number, string, boolean?];
+declare let c: [number, ...string[]];
+declare let d: [x: number, y: string];
+declare let e: readonly [number, string];
+declare let f: (number | string)[];
+a = b; b = a; a = c; c = a; a = d; d = a; a = e; e = a; f = a; a = f; c = f; f = c; b = c; c = b;
+declare let g: { 0: number; 1: string; length: 2 };
+g = a; a = g;
+declare let h: [];
+h = a; a = h;
+declare let i: [...number[], string];
+i = [1, 2, "s"]; i = ["s"]; i = [1]; i = ["s", 1];
+declare let j: [number, ...string[], boolean];
+j = [1, "a", 1, true]; j = [1, true]; j = [1, "a"];
+a[2]; a.length = 3; a["2"]; b[2].x;
+const [x, y, z] = a;

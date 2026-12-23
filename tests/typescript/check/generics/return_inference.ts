@@ -1,0 +1,22 @@
+declare function make<T>(): T;
+declare function arr<T>(...x: T[]): T[];
+const a: string = make();
+const b: number = make<string>();
+const c = make();
+c.foo;
+const d: ("a" | "b")[] = arr("a", "b");
+const e: ("a" | "b")[] = arr("a", "c");
+declare function deferred<T>(f: (resolve: (v: T) => void) => void): Promise<T>;
+const p: Promise<number> = deferred(r => r("s"));
+const q = deferred(r => r(1));
+q.then(x => x.foo);
+const s = new Set();
+s.add(1);
+const s2: Set<string> = new Set();
+s2.add(1);
+const s3: Set<string> = new Set([1]);
+const m = new Map([["a", 1], ["b", 2]]);
+m.get("a").toFixed();
+const m2 = new Map([["a", 1], ["b", "x"]]);
+function ret<T>(x: T): T extends string ? 1 : 2 { return x === 1 ? 1 : 2; }
+const o: { f: (x: number) => string } = { f: x => x };

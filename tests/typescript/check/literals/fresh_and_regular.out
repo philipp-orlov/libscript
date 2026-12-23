@@ -1,0 +1,5 @@
+fresh_and_regular.ts(6,1): error TS2322: Type '"y"' is not assignable to type '"x"'.
+fresh_and_regular.ts(16,1): error TS2322: Type '"r"' is not assignable to type '"q"'.
+fresh_and_regular.ts(18,10): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+fresh_and_regular.ts(20,1): error TS2322: Type '2' is not assignable to type '1'.
+exit 2

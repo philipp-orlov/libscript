@@ -1,0 +1,38 @@
+a.ts(2,5): error TS2403: Subsequent variable declarations must have the same type.  Variable 'a' must be of type '{ a?: undefined; }', but here has type '{ a?: never; }'.
+a.ts(4,5): error TS2403: Subsequent variable declarations must have the same type.  Variable 'b' must be of type '{ a?: 1 | undefined; }', but here has type '{ a: 1 | undefined; }'.
+a.ts(15,5): error TS2403: Subsequent variable declarations must have the same type.  Variable 'g' must be of type '[1?]', but here has type '[(1 | undefined)?]'.
+a.ts(17,11): error TS2430: Interface 'B' incorrectly extends interface 'A'.
+  Types of property 'x' are incompatible.
+    Type '1 | undefined' is not assignable to type '1'.
+      Type 'undefined' is not assignable to type '1'.
+a.ts(19,11): error TS2320: Interface 'E' cannot simultaneously extend types 'A' and 'D'.
+  Named property 'x' of types 'A' and 'D' are not identical.
+b.ts(8,1): error TS2717: Subsequent property declarations must have the same type.  Property 'b' must be of type '{ c?: 1; }', but here has type '{ c?: 1 | undefined; }'.
+b.ts(8,44): error TS2687: All declarations of 'a' must have identical modifiers.
+b.ts(9,16): error TS2687: All declarations of 'a' must have identical modifiers.
+b.ts(15,1): error TS18048: 'q' is possibly 'undefined'.
+b.ts(15,3): error TS2339: Property 'foo' does not exist on type '1'.
+b.ts(17,1): error TS18048: 'q1.a' is possibly 'undefined'.
+b.ts(17,6): error TS2339: Property 'foo' does not exist on type '1'.
+b.ts(19,1): error TS18048: 'r.a' is possibly 'undefined'.
+c.ts(5,7): error TS2322: Type '0' is not assignable to type 'true'.
+c.ts(6,7): error TS2322: Type '0' is not assignable to type 'false'.
+c.ts(7,7): error TS2322: Type '0' is not assignable to type 'false'.
+c.ts(8,7): error TS2322: Type '0' is not assignable to type 'true'.
+c.ts(9,7): error TS2322: Type '0' is not assignable to type 'true'.
+c.ts(10,7): error TS2322: Type '0' is not assignable to type 'true'.
+c.ts(12,7): error TS2322: Type '0' is not assignable to type 'false'.
+c.ts(14,7): error TS2322: Type '0' is not assignable to type 'false'.
+c.ts(16,7): error TS2322: Type '{ a?: 1; } | { a?: 1 | undefined; }' is not assignable to type 'null'.
+  Type '{ a?: 1; }' is not assignable to type 'null'.
+c.ts(18,7): error TS2322: Type '{ a?: 1 | undefined; }[]' is not assignable to type 'null'.
+c.ts(20,7): error TS2322: Type '{ a?: 1 | undefined; }' is not assignable to type 'null'.
+c.ts(22,7): error TS2322: Type '{ a?: 1; }' is not assignable to type 'null'.
+c.ts(23,23): error TS2375: Type '{ a: undefined; }' is not assignable to type '{ a?: 1; }' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.
+  Types of property 'a' are incompatible.
+    Type 'undefined' is not assignable to type '1'.
+c.ts(24,6): error TS2375: Type '{ a?: 1 | undefined; }' is not assignable to type '{ a?: 1; }' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.
+  Types of property 'a' are incompatible.
+    Type '1 | undefined' is not assignable to type '1'.
+      Type 'undefined' is not assignable to type '1'.
+exit 2

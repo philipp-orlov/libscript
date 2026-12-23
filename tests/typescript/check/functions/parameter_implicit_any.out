@@ -1,0 +1,34 @@
+parameter_implicit_any.ts(1,12): error TS7006: Parameter 'x' implicitly has an 'any' type.
+parameter_implicit_any.ts(1,15): error TS7006: Parameter 'y' implicitly has an 'any' type.
+parameter_implicit_any.ts(1,19): error TS7019: Rest parameter 'z' implicitly has an 'any[]' type.
+parameter_implicit_any.ts(2,12): error TS7006: Parameter 'x' implicitly has an 'any' type.
+parameter_implicit_any.ts(3,15): error TS7006: Parameter 'x' implicitly has an 'any' type.
+parameter_implicit_any.ts(3,27): error TS7032: Property 'p' implicitly has type 'any', because its set accessor lacks a parameter type annotation.
+parameter_implicit_any.ts(3,29): error TS7006: Parameter 'v' implicitly has an 'any' type.
+parameter_implicit_any.ts(3,50): error TS7006: Parameter 'q' implicitly has an 'any' type.
+parameter_implicit_any.ts(4,23): error TS7006: Parameter 'x' implicitly has an 'any' type.
+parameter_implicit_any.ts(4,26): error TS7006: Parameter 'y' implicitly has an 'any' type.
+parameter_implicit_any.ts(4,44): error TS7031: Binding element 'a' implicitly has an 'any' type.
+parameter_implicit_any.ts(4,51): error TS7031: Binding element 'c' implicitly has an 'any' type.
+parameter_implicit_any.ts(4,58): error TS7031: Binding element 'd' implicitly has an 'any' type.
+parameter_implicit_any.ts(4,70): error TS7032: Property 's' implicitly has type 'any', because its set accessor lacks a parameter type annotation.
+parameter_implicit_any.ts(4,72): error TS7006: Parameter 'v' implicitly has an 'any' type.
+parameter_implicit_any.ts(5,14): error TS7031: Binding element 'x' implicitly has an 'any' type.
+parameter_implicit_any.ts(6,13): error TS7031: Binding element 'x' implicitly has an 'any' type.
+parameter_implicit_any.ts(6,18): error TS7031: Binding element 'y' implicitly has an 'any' type.
+parameter_implicit_any.ts(8,11): error TS7006: Parameter 'x' implicitly has an 'any' type.
+parameter_implicit_any.ts(8,14): error TS7051: Parameter has a name but no type. Did you mean 'arg1: string'?
+parameter_implicit_any.ts(9,16): error TS7006: Parameter 'x' implicitly has an 'any' type.
+parameter_implicit_any.ts(9,26): error TS7010: 'm', which lacks return-type annotation, implicitly has an 'any' return type.
+parameter_implicit_any.ts(9,28): error TS7006: Parameter 'x' implicitly has an 'any' type.
+parameter_implicit_any.ts(9,32): error TS7008: Member 'p' implicitly has an 'any' type.
+parameter_implicit_any.ts(10,18): error TS7010: 'j', which lacks return-type annotation, implicitly has an 'any' return type.
+parameter_implicit_any.ts(10,20): error TS7006: Parameter 'x' implicitly has an 'any' type.
+parameter_implicit_any.ts(11,13): error TS7005: Variable 'k' implicitly has an 'any' type.
+parameter_implicit_any.ts(11,16): error TS7005: Variable 'l' implicitly has an 'any' type.
+parameter_implicit_any.ts(12,5): error TS7034: Variable 'm' implicitly has type 'any' in some locations where its type cannot be determined.
+parameter_implicit_any.ts(12,17): error TS2339: Property 'foo' does not exist on type 'number'.
+parameter_implicit_any.ts(12,44): error TS7005: Variable 'm' implicitly has an 'any' type.
+parameter_implicit_any.ts(13,5): error TS7034: Variable 'o' implicitly has type 'any[]' in some locations where its type cannot be determined.
+parameter_implicit_any.ts(13,35): error TS7005: Variable 'o' implicitly has an 'any[]' type.
+exit 2

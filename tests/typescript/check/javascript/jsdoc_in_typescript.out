@@ -1,0 +1,6 @@
+jsdoc_in_typescript.ts(1,38): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_in_typescript.ts(2,44): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_in_typescript.ts(3,35): error TS2304: Cannot find name 'T'.
+jsdoc_in_typescript.ts(5,82): error TS2304: Cannot find name 'x'.
+jsdoc_in_typescript.ts(6,47): error TS7006: Parameter 'a' implicitly has an 'any' type.
+exit 2

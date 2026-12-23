@@ -1,0 +1,14 @@
+return_types.ts(2,15): error TS2355: A function whose declared type is neither 'undefined', 'void', nor 'any' must return a value.
+return_types.ts(3,25): error TS2366: Function lacks ending return statement and return type does not include 'undefined'.
+return_types.ts(4,10): error TS7030: Not all code paths return a value.
+return_types.ts(5,22): error TS2322: Type 'number' is not assignable to type 'void'.
+return_types.ts(8,24): error TS2322: Type 'undefined' is not assignable to type 'string'.
+return_types.ts(9,15): error TS2534: A function returning 'never' cannot have a reachable end point.
+return_types.ts(11,7): error TS2322: Type '() => void' is not assignable to type '() => number'.
+  Type 'void' is not assignable to type 'number'.
+return_types.ts(12,31): error TS2322: Type 'string' is not assignable to type 'number'.
+return_types.ts(13,41): error TS2322: Type 'string' is not assignable to type 'number'.
+return_types.ts(14,41): error TS2353: Object literal may only specify known properties, and 'b' does not exist in type '{ a: number; }'.
+return_types.ts(19,21): error TS2355: A function whose declared type is neither 'undefined', 'void', nor 'any' must return a value.
+return_types.ts(20,42): error TS2322: Type 'string' is not assignable to type 'number'.
+exit 2

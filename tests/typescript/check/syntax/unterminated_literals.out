@@ -1,0 +1,4 @@
+unterminated_literals.ts(1,19): error TS1002: Unterminated string literal.
+unterminated_literals.ts(2,23): error TS1002: Unterminated string literal.
+unterminated_literals.ts(6,1): error TS1160: Unterminated template literal.
+exit 2

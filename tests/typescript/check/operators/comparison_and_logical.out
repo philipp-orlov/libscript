@@ -1,0 +1,70 @@
+comparison_and_logical.ts(2,1): error TS2365: Operator '<' cannot be applied to types 'string' and 'number'.
+comparison_and_logical.ts(8,1): error TS18047: 'nu' is possibly 'null'.
+comparison_and_logical.ts(9,5): error TS18047: 'nu' is possibly 'null'.
+comparison_and_logical.ts(10,1): error TS18046: 'unk' is of type 'unknown'.
+comparison_and_logical.ts(12,1): error TS2365: Operator '<' cannot be applied to types 'Date' and 'number'.
+comparison_and_logical.ts(13,1): error TS18050: The value 'null' cannot be used here.
+comparison_and_logical.ts(14,1): error TS18050: The value 'undefined' cannot be used here.
+comparison_and_logical.ts(15,1): error TS2365: Operator '<=' cannot be applied to types 'number' and 'string'.
+comparison_and_logical.ts(18,1): error TS2367: This comparison appears to be unintentional because the types 'string' and 'number' have no overlap.
+comparison_and_logical.ts(19,1): error TS2367: This comparison appears to be unintentional because the types 'bigint' and 'number' have no overlap.
+comparison_and_logical.ts(20,1): error TS2367: This comparison appears to be unintentional because the types 'bigint' and 'number' have no overlap.
+comparison_and_logical.ts(23,1): error TS2367: This comparison appears to be unintentional because the types 'boolean' and 'number' have no overlap.
+comparison_and_logical.ts(24,1): error TS2367: This comparison appears to be unintentional because the types 'Date' and 'string' have no overlap.
+comparison_and_logical.ts(28,1): error TS2839: This condition will always return 'false' since JavaScript compares objects by reference, not value.
+comparison_and_logical.ts(29,1): error TS2839: This condition will always return 'false' since JavaScript compares objects by reference, not value.
+comparison_and_logical.ts(30,1): error TS2367: This comparison appears to be unintentional because the types '"a"' and '"b"' have no overlap.
+comparison_and_logical.ts(32,1): error TS2367: This comparison appears to be unintentional because the types 'true' and 'false' have no overlap.
+comparison_and_logical.ts(33,1): error TS2367: This comparison appears to be unintentional because the types '"bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"' and '"x"' have no overlap.
+comparison_and_logical.ts(35,10): error TS2339: Property 'foo' does not exist on type 'number | ""'.
+  Property 'foo' does not exist on type 'number'.
+comparison_and_logical.ts(36,10): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+comparison_and_logical.ts(37,13): error TS2339: Property 'foo' does not exist on type 'number | "d"'.
+  Property 'foo' does not exist on type 'number'.
+comparison_and_logical.ts(38,12): error TS2339: Property 'foo' does not exist on type 'number'.
+comparison_and_logical.ts(39,2): error TS2871: This expression is always nullish.
+comparison_and_logical.ts(39,13): error TS2339: Property 'foo' does not exist on type '1'.
+comparison_and_logical.ts(40,10): error TS2339: Property 'foo' does not exist on type '{ x: 1; }'.
+comparison_and_logical.ts(41,10): error TS2339: Property 'foo' does not exist on type 'number'.
+comparison_and_logical.ts(42,2): error TS2873: This kind of expression is always falsy.
+comparison_and_logical.ts(42,11): error TS2339: Property 'foo' does not exist on type '1'.
+comparison_and_logical.ts(43,10): error TS2339: Property 'foo' does not exist on type 'string | false'.
+  Property 'foo' does not exist on type 'string'.
+comparison_and_logical.ts(44,2): error TS2873: This kind of expression is always falsy.
+comparison_and_logical.ts(44,18): error TS2339: Property 'foo' does not exist on type '1'.
+comparison_and_logical.ts(45,2): error TS2872: This kind of expression is always truthy.
+comparison_and_logical.ts(46,10): error TS2339: Property 'foo' does not exist on type '2'.
+comparison_and_logical.ts(47,1): error TS5076: '??' and '||' operations cannot be mixed without parentheses.
+comparison_and_logical.ts(48,1): error TS5076: '&&' and '??' operations cannot be mixed without parentheses.
+comparison_and_logical.ts(51,1): error TS2322: Type 'boolean' is not assignable to type 'string | number | symbol'.
+comparison_and_logical.ts(54,1): error TS2322: Type '{ x: 1; }' is not assignable to type 'string | number | symbol'.
+comparison_and_logical.ts(55,8): error TS2322: Type 'string' is not assignable to type 'object'.
+comparison_and_logical.ts(56,8): error TS18046: 'unk' is of type 'unknown'.
+comparison_and_logical.ts(57,1): error TS18050: The value 'null' cannot be used here.
+comparison_and_logical.ts(58,1): error TS2358: The left-hand side of an 'instanceof' expression must be of type 'any', an object type or a type parameter.
+comparison_and_logical.ts(61,1): error TS2365: Operator '>' cannot be applied to types 'boolean' and 'number'.
+comparison_and_logical.ts(62,1): error TS2365: Operator '<' cannot be applied to types 'boolean' and 'number'.
+comparison_and_logical.ts(63,2): error TS2695: Left side of comma operator is unused and has no side effects.
+comparison_and_logical.ts(63,8): error TS2339: Property 'foo' does not exist on type 'string'.
+comparison_and_logical.ts(64,1): error TS2695: Left side of comma operator is unused and has no side effects.
+comparison_and_logical.ts(65,1): error TS2695: Left side of comma operator is unused and has no side effects.
+comparison_and_logical.ts(66,2): error TS2695: Left side of comma operator is unused and has no side effects.
+comparison_and_logical.ts(69,10): error TS2339: Property 'foo' does not exist on type 'number'.
+comparison_and_logical.ts(71,13): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+comparison_and_logical.ts(73,1): error TS2872: This kind of expression is always truthy.
+comparison_and_logical.ts(74,1): error TS2774: This condition will always return true since this function is always defined. Did you mean to call it instead?
+comparison_and_logical.ts(77,5): error TS2774: This condition will always return true since this function is always defined. Did you mean to call it instead?
+comparison_and_logical.ts(78,5): error TS2872: This kind of expression is always truthy.
+comparison_and_logical.ts(79,8): error TS2872: This kind of expression is always truthy.
+comparison_and_logical.ts(80,5): error TS2873: This kind of expression is always falsy.
+comparison_and_logical.ts(82,5): error TS2872: This kind of expression is always truthy.
+comparison_and_logical.ts(82,14): error TS2872: This kind of expression is always truthy.
+comparison_and_logical.ts(84,8): error TS2872: This kind of expression is always truthy.
+comparison_and_logical.ts(84,25): error TS2873: This kind of expression is always falsy.
+comparison_and_logical.ts(85,1): error TS2873: This kind of expression is always falsy.
+comparison_and_logical.ts(86,1): error TS2871: This expression is always nullish.
+comparison_and_logical.ts(87,2): error TS2869: Right operand of ?? is unreachable because the left operand is never nullish.
+comparison_and_logical.ts(88,2): error TS2869: Right operand of ?? is unreachable because the left operand is never nullish.
+exit 2

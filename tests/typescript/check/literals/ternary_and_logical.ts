@@ -1,0 +1,17 @@
+declare const c: boolean;
+let a = c ? "x" : 1;
+a = true;
+const b = c ? "x" : "y";
+b.foo;
+let d = c && "x";
+d = "y";
+d = 1;
+let e = b || null;
+e = "z";
+e = 2;
+const f = { k: c ? 1 : "s" };
+f.k = false;
+let g = c ? undefined : 1;
+g = "x";
+let h = c ? [] : ["a"];
+h.push(1);

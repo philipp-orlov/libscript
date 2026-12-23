@@ -1,0 +1,25 @@
+promise_flow.ts(2,39): error TS2322: Type 'number' is not assignable to type 'string'.
+promise_flow.ts(3,21): error TS1064: The return type of an async function or method must be the global Promise<T> type. Did you mean to write 'Promise<number>'?
+promise_flow.ts(4,39): error TS2339: Property 'toFixed' does not exist on type 'Promise<number>'.
+promise_flow.ts(4,60): error TS2339: Property 'foo' does not exist on type 'number'.
+promise_flow.ts(6,5): error TS2339: Property 'foo' does not exist on type 'Promise<never>'.
+promise_flow.ts(7,17): error TS2339: Property 'foo' does not exist on type 'number'.
+promise_flow.ts(7,57): error TS2339: Property 'foo' does not exist on type 'Promise<any>'.
+promise_flow.ts(8,32): error TS2339: Property 'foo' does not exist on type 'string'.
+promise_flow.ts(9,10): error TS2345: Argument of type 'number' is not assignable to parameter of type '(value: number) => number | PromiseLike<number>'.
+promise_flow.ts(10,54): error TS2339: Property 'foo' does not exist on type 'number'.
+promise_flow.ts(10,61): error TS2339: Property 'foo' does not exist on type 'string'.
+promise_flow.ts(10,68): error TS2339: Property 'foo' does not exist on type 'string'.
+promise_flow.ts(11,38): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+promise_flow.ts(12,81): error TS2339: Property 'foo' does not exist on type 'number'.
+promise_flow.ts(13,41): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number | PromiseLike<number>'.
+promise_flow.ts(13,47): error TS2794: Expected 1 arguments, but got 0. Did you forget to include 'void' in your type argument to 'Promise'?
+promise_flow.ts(14,20): error TS2794: Expected 1 arguments, but got 0. Did you forget to include 'void' in your type argument to 'Promise'?
+promise_flow.ts(14,37): error TS18046: 'x' is of type 'unknown'.
+promise_flow.ts(15,5): error TS2801: This condition will always return true since this 'Promise<number>' is always defined.
+promise_flow.ts(16,1): error TS2365: Operator '+' cannot be applied to types 'Promise<number>' and '1'.
+promise_flow.ts(17,17): error TS2488: Type 'Promise<number>' must have a '[Symbol.iterator]()' method that returns an iterator.
+promise_flow.ts(18,59): error TS2339: Property 'foo' does not exist on type 'number'.
+promise_flow.ts(19,1): error TS1375: 'await' expressions are only allowed at the top level of a file when that file is a module, but this file has no imports or exports. Consider adding an empty 'export {}' to make this file a module.
+exit 2

@@ -1,0 +1,7 @@
+for_headers.ts(1,22): error TS1005: ';' expected.
+for_headers.ts(2,12): error TS1005: ',' expected.
+for_headers.ts(7,6): error TS1109: Expression expected.
+for_headers.ts(8,16): error TS1005: ')' expected.
+for_headers.ts(8,19): error TS1005: ';' expected.
+for_headers.ts(9,21): error TS1005: 'of' expected.
+exit 2

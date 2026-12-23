@@ -1,0 +1,29 @@
+a.ts(2,10): error TS2300: Duplicate identifier 'a'.
+a.ts(2,18): error TS2528: A module cannot have multiple default exports.
+a.ts(3,10): error TS2300: Duplicate identifier 'a'.
+a.ts(4,10): error TS2304: Cannot find name 'nope'.
+a.ts(5,15): error TS2300: Duplicate identifier 'c'.
+a.ts(5,23): error TS2300: Duplicate identifier 'c'.
+a.ts(6,1): error TS2528: A module cannot have multiple default exports.
+a.ts(7,52): error TS7005: Variable 'd' implicitly has an 'any' type.
+a.ts(7,113): error TS2661: Cannot export 'Array'. Only local declarations can be exported from a module.
+b.ts(2,19): error TS2614: Module '"./a"' has no exported member 'zz'. Did you mean to use 'import zz from "./a"' instead?
+b.ts(7,15): error TS2307: Cannot find module './missing' or its corresponding type declarations.
+c.ts(2,4): error TS2339: Property 'foo' does not exist on type '1'.
+c.ts(3,6): error TS2339: Property 'foo' does not exist on type 'number'.
+c.ts(4,7): error TS2322: Type '2' is not assignable to type '1'.
+c.ts(5,7): error TS2339: Property 'foo' does not exist on type '2'.
+c.ts(6,3): error TS2339: Property 'foo' does not exist on type 'number'.
+c.ts(7,3): error TS2339: Property 'foo' does not exist on type 'string'.
+c.ts(8,5): error TS2339: Property 'foo' does not exist on type '2'.
+d.ts(1,1): error TS2323: Cannot redeclare exported variable 'default'.
+d.ts(1,1): error TS2813: Class declaration cannot implement overload list for 'default'.
+d.ts(1,57): error TS2323: Cannot redeclare exported variable 'default'.
+d.ts(1,68): error TS2323: Cannot redeclare exported variable 'default'.
+d.ts(1,68): error TS2814: Function with bodies can only merge with classes that are ambient.
+e.ts(3,11): error TS2339: Property 'foo' does not exist on type 'number'.
+e.ts(4,1): error TS2511: Cannot create an instance of an abstract class.
+e.ts(5,3): error TS1184: Modifiers cannot appear here.
+e.ts(6,16): error TS1232: An import declaration can only be used at the top level of a namespace or module.
+e.ts(6,28): error TS1233: An export declaration can only be used at the top level of a namespace or module.
+exit 2

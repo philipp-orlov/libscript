@@ -1,0 +1,24 @@
+evolving_arrays.ts(1,60): error TS2322: Type '(string | number)[]' is not assignable to type 'null'.
+evolving_arrays.ts(2,20): error TS7034: Variable 'a' implicitly has type 'any[]' in some locations where its type cannot be determined.
+evolving_arrays.ts(2,44): error TS2322: Type 'number[]' is not assignable to type 'null'.
+evolving_arrays.ts(2,65): error TS7005: Variable 'a' implicitly has an 'any[]' type.
+evolving_arrays.ts(3,22): error TS7034: Variable 'a' implicitly has type 'any[]' in some locations where its type cannot be determined.
+evolving_arrays.ts(3,37): error TS7005: Variable 'a' implicitly has an 'any[]' type.
+evolving_arrays.ts(3,63): error TS7034: Variable 'a' implicitly has type 'any[]' in some locations where its type cannot be determined.
+evolving_arrays.ts(3,87): error TS7005: Variable 'a' implicitly has an 'any[]' type.
+evolving_arrays.ts(4,36): error TS2322: Type 'number' is not assignable to type 'null'.
+evolving_arrays.ts(4,64): error TS2322: Type 'string' is not assignable to type 'null'.
+evolving_arrays.ts(4,102): error TS2322: Type 'string | boolean' is not assignable to type 'null'.
+  Type 'string' is not assignable to type 'null'.
+evolving_arrays.ts(5,39): error TS2339: Property 'foo' does not exist on type 'number'.
+evolving_arrays.ts(5,74): error TS2339: Property 'foo' does not exist on type 'string'.
+evolving_arrays.ts(5,86): error TS18048: 'z' is possibly 'undefined'.
+evolving_arrays.ts(6,53): error TS2322: Type 'number | undefined' is not assignable to type 'null'.
+  Type 'undefined' is not assignable to type 'null'.
+evolving_arrays.ts(6,66): error TS18048: 'x' is possibly 'undefined'.
+evolving_arrays.ts(9,8): error TS2339: Property 'b' does not exist on type '{ a: number; }'.
+evolving_arrays.ts(10,86): error TS2339: Property 'length' does not exist on type 'number'.
+evolving_arrays.ts(10,111): error TS2339: Property 'foo' does not exist on type 'number[]'.
+evolving_arrays.ts(11,12): error TS7005: Variable 'exported' implicitly has an 'any' type.
+evolving_arrays.ts(11,80): error TS2345: Argument of type '1' is not assignable to parameter of type 'never'.
+exit 2

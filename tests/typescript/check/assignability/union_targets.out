@@ -1,0 +1,44 @@
+union_targets.ts(3,7): error TS2322: Type '{ a: string; b: string; }' is not assignable to type 'T1'.
+  Type '{ a: string; b: string; }' is not assignable to type '{ a: string; b: number; }'.
+    Types of property 'b' are incompatible.
+      Type 'string' is not assignable to type 'number'.
+union_targets.ts(5,7): error TS2322: Type '{ a: string | number; b: number; c: boolean; }' is not assignable to type 'T1'.
+  Type '{ a: string | number; b: number; c: boolean; }' is not assignable to type '{ a: number; c: boolean; }'.
+    Types of property 'a' are incompatible.
+      Type 'string | number' is not assignable to type 'number'.
+        Type 'string' is not assignable to type 'number'.
+union_targets.ts(7,7): error TS2322: Type '{ x: 1; }' is not assignable to type 'T1'.
+union_targets.ts(8,7): error TS2322: Type 'boolean' is not assignable to type 'string | number'.
+union_targets.ts(9,32): error TS2322: Type '2' is not assignable to type '1'.
+union_targets.ts(10,7): error TS2322: Type '(string | number)[]' is not assignable to type 'string[] | number[]'.
+  Type '(string | number)[]' is not assignable to type 'string[]'.
+    Type 'string | number' is not assignable to type 'string'.
+      Type 'number' is not assignable to type 'string'.
+union_targets.ts(11,50): error TS2322: Type 'boolean' is not assignable to type 'string | number'.
+union_targets.ts(12,7): error TS2322: Type 'Promise<number>' is not assignable to type 'string | Promise<string>'.
+  Type 'Promise<number>' is not assignable to type 'Promise<string>'.
+    Type 'number' is not assignable to type 'string'.
+union_targets.ts(15,7): error TS2322: Type '{ t: "a" | "b"; v: 1; }' is not assignable to type 'Big'.
+  Type '{ t: "a" | "b"; v: 1; }' is not assignable to type '{ t: "a"; v: 1; }'.
+    Types of property 't' are incompatible.
+      Type '"a" | "b"' is not assignable to type '"a"'.
+        Type '"b"' is not assignable to type '"a"'.
+union_targets.ts(17,7): error TS2322: Type '{ t: "a" | "b"; v: 1 | 2; }' is not assignable to type 'Big'.
+  Type '{ t: "a" | "b"; v: 1 | 2; }' is not assignable to type '{ t: "a"; v: 1; } | { t: "b"; v: 2; }'.
+    Type '{ t: "a" | "b"; v: 1 | 2; }' is not assignable to type '{ t: "b"; v: 2; }'.
+      Types of property 't' are incompatible.
+        Type '"a" | "b"' is not assignable to type '"b"'.
+          Type '"a"' is not assignable to type '"b"'.
+union_targets.ts(19,7): error TS2322: Type '{ t: "d"; v: 1; }' is not assignable to type 'Big'.
+  Type '{ t: "d"; v: 1; }' is not assignable to type '{ t: "a"; v: 1; }'.
+    Types of property 't' are incompatible.
+      Type '"d"' is not assignable to type '"a"'.
+union_targets.ts(20,25): error TS2322: Type '{ t: "d"; v: 1; }' is not assignable to type 'Big'.
+  Type '{ t: "d"; v: 1; }' is not assignable to type '{ t: "a"; v: 1; }'.
+    Types of property 't' are incompatible.
+      Type '"d"' is not assignable to type '"a"'.
+union_targets.ts(22,7): error TS2322: Type 'Big' is not assignable to type '{ t: "a"; }'.
+  Type '{ t: "b"; v: 2; }' is not assignable to type '{ t: "a"; }'.
+    Types of property 't' are incompatible.
+      Type '"b"' is not assignable to type '"a"'.
+exit 2

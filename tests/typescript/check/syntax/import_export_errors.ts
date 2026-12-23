@@ -1,0 +1,10 @@
+import from "a";
+import a, b from "a";
+import { a as } from "a";
+import * from "a";
+import * as from "a";
+export { a as };
+export *;
+export default;
+export { default };
+export const;

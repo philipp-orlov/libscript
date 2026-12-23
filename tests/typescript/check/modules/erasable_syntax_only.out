@@ -1,0 +1,9 @@
+erasable_syntax_only.ts(2,6): error TS1294: This syntax is not allowed when 'erasableSyntaxOnly' is enabled.
+erasable_syntax_only.ts(4,11): error TS1294: This syntax is not allowed when 'erasableSyntaxOnly' is enabled.
+erasable_syntax_only.ts(7,23): error TS1294: This syntax is not allowed when 'erasableSyntaxOnly' is enabled.
+erasable_syntax_only.ts(7,42): error TS1294: This syntax is not allowed when 'erasableSyntaxOnly' is enabled.
+erasable_syntax_only.ts(8,11): error TS1294: This syntax is not allowed when 'erasableSyntaxOnly' is enabled.
+erasable_syntax_only.ts(11,1): error TS1294: This syntax is not allowed when 'erasableSyntaxOnly' is enabled.
+erasable_syntax_only.ts(11,18): error TS1203: Export assignment cannot be used when targeting ECMAScript modules. Consider using 'export default' or another module format instead.
+erasable_syntax_only.ts(11,18): error TS1294: This syntax is not allowed when 'erasableSyntaxOnly' is enabled.
+exit 2

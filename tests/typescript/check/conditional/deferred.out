@@ -1,0 +1,14 @@
+deferred.ts(3,10): error TS2322: Type 'string' is not assignable to type 'If<C, string, number>'.
+deferred.ts(6,9): error TS2339: Property 'foo' does not exist on type 'string'.
+deferred.ts(7,10): error TS2339: Property 'foo' does not exist on type 'number'.
+deferred.ts(8,22): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+deferred.ts(9,48): error TS2339: Property 'foo' does not exist on type '1 | 2'.
+  Property 'foo' does not exist on type '1'.
+deferred.ts(9,79): error TS2322: Type '1 | 2' is not assignable to type '1'.
+  Type '2' is not assignable to type '1'.
+deferred.ts(12,53): error TS2322: Type '"a"' is not assignable to type 'T extends string ? "a" : "b"'.
+deferred.ts(13,44): error TS2322: Type 'T' is not assignable to type 'Exclude<T, null>'.
+deferred.ts(14,68): error TS2339: Property 'foo' does not exist on type '1'.
+deferred.ts(14,75): error TS2339: Property 'b' does not exist on type 'Extract<T, object>'.
+exit 2

@@ -1,0 +1,15 @@
+index_signature_shape.ts(1,16): error TS1096: An index signature must have exactly one parameter.
+index_signature_shape.ts(2,17): error TS1019: An index signature parameter cannot have a question mark.
+index_signature_shape.ts(3,16): error TS1017: An index signature cannot have a rest parameter.
+index_signature_shape.ts(4,16): error TS1020: An index signature parameter cannot have an initializer.
+index_signature_shape.ts(4,16): error TS2371: A parameter initializer is only allowed in a function or constructor implementation.
+index_signature_shape.ts(5,16): error TS2369: A parameter property is only allowed in a constructor implementation.
+index_signature_shape.ts(5,23): error TS1018: An index signature parameter cannot have an accessibility modifier.
+index_signature_shape.ts(6,15): error TS7062: Index signature, which lacks type annotation, implicitly has an 'any' type.
+index_signature_shape.ts(7,16): error TS2304: Cannot find name 'a'.
+index_signature_shape.ts(8,16): error TS1337: An index signature parameter type cannot be a literal type or generic type. Consider using a mapped object type instead.
+index_signature_shape.ts(9,16): error TS1268: An index signature parameter type must be 'string', 'number', 'symbol', or a template literal type.
+index_signature_shape.ts(10,34): error TS1337: An index signature parameter type cannot be a literal type or generic type. Consider using a mapped object type instead.
+index_signature_shape.ts(11,15): error TS2374: Duplicate index signature for type 'string'.
+index_signature_shape.ts(11,36): error TS2374: Duplicate index signature for type 'string'.
+exit 2

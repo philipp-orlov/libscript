@@ -1,0 +1,10 @@
+type Big = { a1: string; a2: string; a3: string; a4: string; a5: string; a6: string; a7: string; a8: string; a9: string; b1: string; b2: string; b3: string; b4: string; b5: string; b6: string; b7: string; b8: string; b9: string };
+declare const b: Big;
+const n: number = { ...b };
+const n2 = { ...b, z: { ...b }, w: [{ ...b }] };
+const f: number = n2;
+const g: number = (x: typeof n2, y: typeof n2) => x;
+type U = "aaaaaaaaaaaaaaaaaaaa" | "bbbbbbbbbbbbbbbbbbbbbbb" | "cccccccccccccccccccccc" | "dddddddddddddddddddd" | "eeeeeeeeeeeeeeeeeeeeee" | "ffffffffffffffffffff" | "gggggggggggggggg";
+declare const u: { v: U; w: U; x: U };
+const h: number = { ...u };
+const tup: number = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50] as const;

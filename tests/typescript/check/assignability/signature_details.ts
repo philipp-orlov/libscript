@@ -1,0 +1,17 @@
+declare let a: (x: string) => void;
+declare let b: (x: string, y: number) => void;
+declare let c: (x?: string) => void;
+declare let d: (...x: string[]) => void;
+a = b; b = a; a = c; c = a; a = d; d = a; c = d; d = c; d = b;
+declare let e: (x: { p: 1 }) => 1; declare let f: (x: { p: 1; q: 2 }) => 1 | 2; e = f; f = e;
+declare let g: () => Promise<string>; declare let h: () => Promise<number>; g = h;
+declare let i: { (x: string): 1; (x: number): 2 }; declare let j: (x: string | number) => 1; i = j; j = i;
+declare let k: new () => Date; declare let l: () => Date; k = l; l = k; k = Date; l = Date;
+declare let m: abstract new () => Date; k = m; m = k;
+declare let n: (this: Date) => void;
+declare let o: (this: string) => void;
+n = o;
+declare let p: (x: unknown) => x is string;
+declare let q: (x: unknown) => boolean;
+p = q;
+q = p;

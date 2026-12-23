@@ -1,0 +1,20 @@
+inheritance.ts(10,19): error TS17009: 'super' must be called before accessing 'this' in the constructor of a derived class.
+inheritance.ts(10,30): error TS2554: Expected 2-3 arguments, but got 1.
+inheritance.ts(10,57): error TS2341: Property 'secret' is private and only accessible within class 'Base'.
+inheritance.ts(11,3): error TS2416: Property 'greet' in type 'Derived' is not assignable to the same property in base type 'Base'.
+  Type '(x: number) => string' is not assignable to type '(x: string) => string'.
+    Types of parameters 'x' and 'x' are incompatible.
+      Type 'string' is not assignable to type 'number'.
+inheritance.ts(11,62): error TS2855: Class field 'prop' defined by the parent class is not accessible in the child class via super.
+inheritance.ts(13,7): error TS2611: 'prop' is defined as a property in class 'Base', but is overridden here in 'Derived' as an accessor.
+inheritance.ts(15,3): error TS2610: 'g' is defined as an accessor in class 'Base', but is overridden here in 'Derived' as an instance property.
+inheritance.ts(18,1): error TS2554: Expected 2-3 arguments, but got 1.
+inheritance.ts(19,20): error TS2445: Property 'age' is protected and only accessible within class 'Base' and its subclasses.
+inheritance.ts(20,20): error TS2341: Property 'secret' is private and only accessible within class 'Base'.
+inheritance.ts(21,47): error TS2416: Property 'name' in type 'Priv' is not assignable to the same property in base type 'Base'.
+  Type 'number' is not assignable to type 'string'.
+inheritance.ts(22,27): error TS2377: Constructors for derived classes must contain a 'super' call.
+inheritance.ts(24,19): error TS2507: Type '1' is not a constructor function type.
+inheritance.ts(25,20): error TS2304: Cannot find name 'undefinedThing'.
+inheritance.ts(26,20): error TS2507: Type '{ a: 1; }' is not a constructor function type.
+exit 2

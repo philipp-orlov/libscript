@@ -1,0 +1,9 @@
+children_text.tsx(10,52): error TS2745: This JSX tag's 'children' prop expects type '"a" | "b"' which requires multiple children, but only a single child was provided.
+children_text.tsx(10,62): error TS2745: This JSX tag's 'children' prop expects type '"a" | "b"' which requires multiple children, but only a single child was provided.
+children_text.tsx(10,72): error TS2745: This JSX tag's 'children' prop expects type '"a" | "b"' which requires multiple children, but only a single child was provided.
+children_text.tsx(15,4): error TS2322: Type 'Element' is not assignable to type 'string'.
+children_text.tsx(15,10): error TS2747: 'T' components don't accept text as child elements. Text in JSX has the type 'string', but the expected type of 'children' is '[string, Element]'.
+children_text.tsx(18,4): error TS2322: Type 'number' is not assignable to type 'string'.
+children_text.tsx(21,80): error TS2747: 'N' components don't accept text as child elements. Text in JSX has the type 'string', but the expected type of 'children' is 'number'.
+children_text.tsx(21,88): error TS2746: This JSX tag's 'children' prop expects a single child of type 'number', but multiple children were provided.
+exit 2

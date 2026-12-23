@@ -1,0 +1,27 @@
+check.js(2,16): error TS2339: Property 'zz' does not exist on type 'number'.
+check.js(2,31): error TS7006: Parameter 'x' implicitly has an 'any' type.
+script.js(1,58): error TS1102: 'delete' cannot be called on an identifier in strict mode.
+script.js(1,72): error TS1100: Invalid use of 'eval' in strict mode.
+script.js(1,81): error TS1101: 'with' statements are not allowed in strict mode.
+sloppy.js(1,24): error TS1102: 'delete' cannot be called on an identifier in strict mode.
+sloppy.js(1,47): error TS1101: 'with' statements are not allowed in strict mode.
+syn.js(1,5): error TS2451: Cannot redeclare block-scoped variable 'a'.
+syn.js(1,16): error TS2451: Cannot redeclare block-scoped variable 'a'.
+syn.js(3,79): error TS18016: Private identifiers are not allowed outside class bodies.
+syn.js(4,1): error TS1105: A 'break' statement can only be used within an enclosing iteration or switch statement.
+syn.js(4,15): error TS1114: Duplicate label 'label'.
+syn.js(4,39): error TS1215: Invalid use of 'arguments'. Modules are automatically in strict mode.
+syn.js(4,54): error TS1215: Invalid use of 'eval'. Modules are automatically in strict mode.
+syn.js(5,52): error TS1113: A 'default' clause cannot appear more than once in a 'switch' statement.
+syn.js(5,63): error TS1104: A 'continue' statement can only be used within an enclosing iteration statement.
+syn.js(6,8): error TS1102: 'delete' cannot be called on an identifier in strict mode.
+syn.js(6,54): error TS2492: Cannot redeclare identifier 'e' in catch clause.
+syn.js(7,35): error TS2528: A module cannot have multiple default exports.
+syn.js(7,53): error TS2528: A module cannot have multiple default exports.
+syn.js(7,105): error TS1312: Did you mean to use a ':'? An '=' can only follow a property name when the containing object literal is part of a destructuring pattern.
+use.ts(1,36): error TS2339: Property 'zz' does not exist on type 'number'.
+use.ts(1,44): error TS2339: Property 'zz' does not exist on type '{ x: number; }'.
+use.ts(1,55): error TS2554: Expected 0-1 arguments, but got 3.
+use.ts(1,74): error TS2339: Property 'nope' does not exist on type 'typeof import("/test/exp")'.
+use.ts(1,94): error TS2339: Property 'zz' does not exist on type 'string'.
+exit 2

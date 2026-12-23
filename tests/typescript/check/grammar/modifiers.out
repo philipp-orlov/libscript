@@ -1,0 +1,23 @@
+modifiers.ts(2,10): error TS1028: Accessibility modifier already seen.
+modifiers.ts(3,12): error TS1029: 'public' modifier must precede 'readonly' modifier.
+modifiers.ts(4,9): error TS1029: 'static' modifier must precede 'async' modifier.
+modifiers.ts(5,3): error TS1244: Abstract methods can only appear within an abstract class.
+modifiers.ts(6,3): error TS1031: 'declare' modifier cannot appear on class elements of this kind.
+modifiers.ts(7,3): error TS1031: 'export' modifier cannot appear on class elements of this kind.
+modifiers.ts(8,3): error TS1024: 'readonly' modifier can only appear on a property declaration or index signature.
+modifiers.ts(9,3): error TS1089: 'static' modifier cannot appear on a constructor declaration.
+modifiers.ts(10,10): error TS1028: Accessibility modifier already seen.
+modifiers.ts(11,12): error TS1029: 'static' modifier must precede 'readonly' modifier.
+modifiers.ts(12,12): error TS1029: 'public' modifier must precede 'override' modifier.
+modifiers.ts(12,19): error TS4112: This member cannot have an 'override' modifier because its containing class 'A' does not extend another class.
+modifiers.ts(15,11): error TS1243: 'private' modifier cannot be used with 'abstract' modifier.
+modifiers.ts(16,10): error TS1243: 'static' modifier cannot be used with 'abstract' modifier.
+modifiers.ts(17,12): error TS1243: 'async' modifier cannot be used with 'abstract' modifier.
+modifiers.ts(18,12): error TS1245: Method 'd' cannot have an implementation because it is marked abstract.
+modifiers.ts(19,12): error TS1267: Property 'e' cannot have an initializer because it is marked abstract.
+modifiers.ts(21,1): error TS1042: 'async' modifier cannot be used here.
+modifiers.ts(22,1): error TS1242: 'abstract' modifier can only appear on a class, method, or property declaration.
+modifiers.ts(23,1): error TS1024: 'readonly' modifier can only appear on a property declaration or index signature.
+modifiers.ts(25,10): error TS1029: 'export' modifier must precede 'abstract' modifier.
+modifiers.ts(27,1): error TS1044: 'public' modifier cannot appear on a module or namespace element.
+exit 2

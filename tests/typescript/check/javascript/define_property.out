@@ -1,0 +1,22 @@
+a.js(1,1): error TS2323: Cannot redeclare exported variable 'd'.
+a.js(1,176): error TS2323: Cannot redeclare exported variable 'd'.
+a.js(2,83): error TS2339: Property 'zz' does not exist on type 'boolean'.
+c.js(1,29): error TS2540: Cannot assign to 'd' because it is a read-only property.
+c.js(1,45): error TS2322: Type 'string' is not assignable to type 'number'.
+c.js(1,60): error TS2339: Property 'zz' does not exist on type 'number'.
+c.js(1,96): error TS2339: Property 'zz' does not exist on type 'typeof import("/test/a")'.
+e.js(1,47): error TS2339: Property 'zz' does not exist on type '{ a: number; }'.
+e.js(1,66): error TS2339: Property 'zz' does not exist on type '{ a: number; }'.
+f.js(1,81): error TS2339: Property 'zz' does not exist on type '{ a: string | number; }'.
+f.js(1,100): error TS2339: Property 'zz' does not exist on type '{ a: number; }'.
+f.js(1,121): error TS2339: Property 'zz' does not exist on type 'number'.
+g.js(1,44): error TS2339: Property 'zz' does not exist on type '1'.
+g.js(1,92): error TS2339: Property 'zz' does not exist on type '{ u: number; }'.
+g.js(1,106): error TS2339: Property 'zz' does not exist on type '{ u: number; }'.
+h.js(1,34): error TS2339: Property 'zz' does not exist on type 'number'.
+h.js(1,40): error TS2339: Property 'zz' does not exist on type '{ a: number; b: number; c: number; }'.
+h.js(1,66): error TS2339: Property 'zz' does not exist on type '{ a: number; b: number; c: number; }'.
+h.js(1,96): error TS7008: Member 'x' implicitly has an 'any' type.
+h.js(1,105): error TS7008: Member 'y' implicitly has an 'any' type.
+h.js(1,175): error TS2339: Property 'zz' does not exist on type 'number'.
+exit 2

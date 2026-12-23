@@ -1,0 +1,9 @@
+never_and_exhaustive.ts(3,105): error TS2345: Argument of type '{ k: "t"; b: number; h: number; }' is not assignable to parameter of type 'never'.
+never_and_exhaustive.ts(4,107): error TS2339: Property 'foo' does not exist on type 'never'.
+never_and_exhaustive.ts(5,95): error TS7053: Element implicitly has an 'any' type because expression of type '"c" | "s" | "t"' can't be used to index type '{ c: (s: { r: number; }) => number; s: () => number; }'.
+  Property 't' does not exist on type '{ c: (s: { r: number; }) => number; s: () => number; }'.
+never_and_exhaustive.ts(6,106): error TS2339: Property 'foo' does not exist on type 'never'.
+never_and_exhaustive.ts(7,28): error TS2367: This comparison appears to be unintentional because the types '"c" | "s" | "t"' and '"z"' have no overlap.
+never_and_exhaustive.ts(7,43): error TS2339: Property 'foo' does not exist on type 'never'.
+never_and_exhaustive.ts(7,97): error TS2339: Property 'k' does not exist on type 'never'.
+exit 2

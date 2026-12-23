@@ -1,0 +1,14 @@
+this_type_in_generics.ts(3,47): error TS2339: Property 'foo' does not exist on type 'number'.
+this_type_in_generics.ts(4,35): error TS2339: Property 'foo' does not exist on type 'number'.
+this_type_in_generics.ts(4,42): error TS2339: Property 'foo' does not exist on type 'number'.
+this_type_in_generics.ts(4,58): error TS2339: Property 'foo' does not exist on type 'number'.
+this_type_in_generics.ts(7,30): error TS2339: Property 'foo' does not exist on type 'number'.
+this_type_in_generics.ts(8,32): error TS2344: Type 'UserRepo' does not satisfy the constraint 'Repo<string, UserRepo>'.
+  The types returned by 'find()' are incompatible between these types.
+    Type '{ id: number; }' is not assignable to type 'string'.
+this_type_in_generics.ts(8,44): error TS2416: Property 'self' in type 'Bad' is not assignable to the same property in base type 'Repo<string, UserRepo>'.
+  Type '() => this' is not assignable to type '() => UserRepo'.
+    Type 'this' is not assignable to type 'UserRepo'.
+      Property 'byId' is missing in type 'Bad' but required in type 'UserRepo'.
+this_type_in_generics.ts(11,24): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

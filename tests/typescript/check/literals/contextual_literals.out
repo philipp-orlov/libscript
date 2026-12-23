@@ -1,0 +1,12 @@
+contextual_literals.ts(4,4): error TS2345: Argument of type 'string' is not assignable to parameter of type 'Dir'.
+contextual_literals.ts(8,4): error TS2345: Argument of type 'string' is not assignable to parameter of type 'Dir'.
+contextual_literals.ts(12,13): error TS2345: Argument of type '(d: Dir) => void' is not assignable to parameter of type '(value: string, index: number, array: string[]) => void'.
+  Types of parameters 'd' and 'value' are incompatible.
+    Type 'string' is not assignable to type 'Dir'.
+contextual_literals.ts(13,28): error TS2322: Type '"left"' is not assignable to type 'Dir'.
+contextual_literals.ts(15,4): error TS2345: Argument of type 'string' is not assignable to parameter of type 'Dir'.
+contextual_literals.ts(17,7): error TS2322: Type 'Promise<"left">' is not assignable to type 'Promise<Dir>'.
+  Type '"left"' is not assignable to type 'Dir'.
+contextual_literals.ts(19,28): error TS2322: Type '"lef"' is not assignable to type 'Dir'.
+contextual_literals.ts(20,37): error TS2322: Type '"x"' is not assignable to type 'Dir'.
+exit 2

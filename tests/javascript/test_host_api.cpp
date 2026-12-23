@@ -111,13 +111,30 @@ TEST(hostCloneDataCopiesPlainDataAndRefusesTheRest)
     CHECK_EQ(ctx.eval("[copy !== top, copy.self === copy, copy.a === copy.b[0], copy.b[1] === copy.a, copy.n.s === copy.a, copy.a !== s, "
                       "copy.b[2] === copy.b, copy.b !== top.b, copy.a.v].join()", "<test>").toString(),
              std::string("true,true,true,true,true,true,true,true,1"));
+    // Date, Map and Set, in each other, with keys that are objects, in cycles, and after deletes.
+    ctx.eval("var k = { k: 1 }, m = new Map([[k, new Set([k, 2, 'three'])], ['at', new Date(5)], [NaN, -0], ['gone', 1]]);"
+             "m.delete('gone'); m.set('self', m); m.set(m, k); var src2 = { m, k, none: new Map(), bad: new Date(NaN) };", "<test>");
+    CHECK(ctx.cloneData(ctx.global().get("src2"), copy));
+    ctx.global().set("c", copy);
+    CHECK_EQ(ctx.eval("var ks = [...c.m.keys()]; [c.m !== m, c.m instanceof Map, c.m.size, ks[0] === c.k, c.k !== k, c.m.get(c.k).has(c.k), c.m.has(k),"
+                      "[...c.m.get(c.k)].length, c.m.get(c.k) instanceof Set, c.m.get('at').getTime(), c.m.get('at') instanceof Date, c.m.get(NaN),"
+                      "c.m.get('self') === c.m, c.m.get(c.m) === c.k, c.none.size, c.bad.getTime(), m.size].join()", "<test>").toString(),
+             std::string("true,true,5,true,true,true,false,3,true,5,true,0,true,true,0,NaN,5"));
+    CHECK_EQ(ctx.eval("c.m.set('new', 1).delete(NaN); c.none.set(1, 2); c.m.get('at').setTime(9);"
+                      "[c.m.get('new'), c.m.has(NaN), c.m.size, m.has('new'), c.none.get(1), m.get('at').getTime(), src2.none.size].join()", "<test>").toString(),
+             std::string("1,false,5,false,2,5,0"));
+    // Many objects that are reached twice.
+    ctx.eval("var all = Array.from({ length: 1000 }, (_, i) => ({ i })), twice = { a: all, b: all.slice().reverse(), s: new Set(all) };", "<test>");
+    CHECK(ctx.cloneData(ctx.global().get("twice"), copy));
+    ctx.global().set("c", copy);
+    CHECK_EQ(ctx.eval("[c.a.every((x, i) => x !== all[i] && x.i === i && c.b[999 - i] === x && c.s.has(x)), c.s.size].join()", "<test>").toString(), std::string("true,1000"));
     // 'undefined' as a value stays a property.
     CHECK_EQ(clone("({ u: undefined })") == "{}true" && ctx.eval("'u' in copy", "<test>").toBool(), true);
     for (const char* refused :
          {"[1, , 3]", "(() => { const a = [1]; a.x = 1; return a; })()", "({ get g() { return 1; } })", "({ [Symbol('s')]: 1 })", "({ 0: 'a', b: 1 })",
-          "({ s: Symbol('v') })", "({ f() {} })", "({ d: new Date(0) })", "new Map()", "Object.create(null)", "Object.create({ inherited: 1 })",
+          "({ s: Symbol('v') })", "({ f() {} })", "Object.assign(new Date(0), { x: 1 })", "new (class M extends Map {})()", "new Map([[1, () => 1]])", "new Set([Symbol()])", "/a/", "Object.create(null)", "Object.create({ inherited: 1 })",
           "Object.freeze({ a: 1 })", "Object.defineProperty({}, 'h', { value: 1 })", "new (class X { constructor() { this.p = 1; } })()",
-          "new Proxy({}, {})", "(function () { return arguments; })(1)", "Math", "new Uint8Array(2)", "({ a: { b: [new Set()] } })",
+          "new Proxy({}, {})", "(function () { return arguments; })(1)", "Math", "new Uint8Array(2)", "({ a: { b: [new WeakSet()] } })",
           "(() => { const o = {}; for (let i = 0; i < 700; i++) o['k' + i] = i; for (let i = 0; i < 690; i++) delete o['k' + i]; return o; })()"})
         CHECK_EQ(clone(refused), std::string("refused"));
     js::Value none;
@@ -391,6 +408,25 @@ TEST(unhandledRejectionReported)
     CHECK_EQ(reported.size(), std::size_t(3));
 }
 
+TEST(watchedPromiseStaysUnhandled)
+{
+    js::Context ctx;
+    std::vector<js::Value> reported;
+    ctx.setUnhandledRejectionHandler([&](const js::Value&, const js::Value& promise) { reported.push_back(promise); });
+    ctx.eval("var log = [], settle; const later = new Promise((_, reject) => { settle = reject; });"
+             "const list = [Promise.resolve(1), Promise.reject(2), later, Promise.reject(4)]; list[3].catch(() => {});");
+    const js::Value list = ctx.eval("list");
+    for (std::uint32_t i = 0; i < 4; ++i)
+        ctx.watchPromise(list.get(i), ctx.eval("v => log.push('ok ' + v)"), ctx.eval("e => log.push('no ' + e)"));
+    ctx.runJobs();
+    ctx.eval("settle(3)");
+    ctx.runJobs();
+    CHECK_EQ(ctx.eval("log.join()").toString(), std::string("ok 1,no 2,no 4,no 3"));
+    CHECK_EQ(reported.size(), std::size_t(2));
+    ctx.global().set("reported", ctx.array({reported.at(0), reported.at(1)}));
+    CHECK(ctx.eval("reported[0] === list[1] && reported[1] === later").toBool());
+}
+
 TEST(microtasksInOrder)
 {
     js::Context ctx;
@@ -515,7 +551,12 @@ TEST(stringUtf8IsWrittenPieceByPieceWithNothingMade)
         CHECK(copy[0] == '#' || !length);
         CHECK_EQ(v.copyUtf8(copy.data(), length), length);
         CHECK(copy[length] == '#');
+        std::vector<char> ascii(v.stringLength() + 1, '#');
+        const bool isAscii = v.putAscii(ascii.data());
+        CHECK_EQ(isAscii, length == v.stringLength());
+        CHECK(ascii.back() == '#');
         const std::string whole = v.toString();  // (joins a rope, so last)
+        CHECK(!isAscii || std::string(ascii.data(), length) == whole);
         CHECK_EQ(written, whole);
         CHECK_EQ(length, whole.size());
         CHECK(std::string(copy.data(), length) == whole);
@@ -526,6 +567,7 @@ TEST(stringUtf8IsWrittenPieceByPieceWithNothingMade)
     CHECK(!n.writeUtf8([](const char*, std::size_t) {}));
     CHECK_EQ(n.utf8Length(), ~std::size_t(0));
     char room[4];
+    CHECK(!n.putAscii(room));
     CHECK_EQ(n.copyUtf8(room, sizeof room), ~std::size_t(0));
 }
 
@@ -734,6 +776,91 @@ TEST(aFunctionOfNumbers)
         CHECK_EQ(seen.released, 0);
     }
     CHECK_EQ(seen.released, 1);
+}
+
+// What `aFunctionsSecondWayIn` counts: calls of each way, and the C function's `busy`.
+int gSlow = 0, gFast = 0, gAsked = 0, gBusy = 0;
+int plainC(int a, double b, const char* p) { ++gFast; return a + int(b) + p[0]; }
+
+TEST(aFunctionsSecondWayIn)
+{
+    using Entry = js::Context::NumberEntry;
+    js::Context ctx;
+    // Fails for a negative number without doing anything: the ordinary way is called then, once for each call.
+    const auto entry = [](void* data, Entry& out) {
+        ++gAsked;
+        out.call = [](void*, std::uint64_t* slots) {
+            if (std::int32_t(slots[0]) < 0)
+                return 1;
+            ++gFast;
+            float f;
+            std::memcpy(&f, &slots[1], 4);
+            const double r = double(std::int32_t(slots[0])) + double(f);
+            std::memcpy(slots, &r, 8);
+            return 0;
+        };
+        out.target = data;
+        out.count = 2;
+        out.params[0] = Entry::Int32;
+        out.params[1] = Entry::Float;
+        out.result = Entry::Double;
+        return true;
+    };
+    ctx.global().set("add", ctx.numberFunction("add", [](void*, const double* a, std::size_t) {
+        ++gSlow;
+        if (a[0] == -5)
+            throw js::Error(js::ErrorCode::RangeError, "five");
+        return a[0] + a[1];
+    }, nullptr, 2, true, nullptr, entry));
+    ctx.eval("function run(n, from) { let s = 0; for (let i = 0; i < n; i++) s += add(i + from, 0.5); return s; }");
+    CHECK_EQ(ctx.eval("let t = 0; for (let k = 0; k < 20; k++) t += run(1000, 0); t").toDouble(), 20 * (499500.0 + 500));
+    CHECK_EQ(gSlow + gFast, 20000);
+#if defined(__aarch64__) || defined(_M_ARM64)
+    CHECK(gAsked <= 1);
+#endif
+    gSlow = gFast = 0;
+    CHECK_EQ(ctx.eval("run(10, -4)").toDouble(), 10.0);
+    CHECK_EQ(gSlow + gFast, 10);
+    CHECK_EQ(ctx.eval("try { run(10, -8); } catch (e) { e.name + e.message }").toString(), std::string("RangeErrorfive"));
+    CHECK_EQ(ctx.eval("add('4', { valueOf() { return 6; } })").toDouble(), 10.0);
+
+    // A C function that compiled code calls itself, and leaves alone while `busy` is not 0.
+    static const char text[] = "A";
+    gSlow = gFast = 0;
+    js::Value f = ctx.function("plain", [](js::CallInfo& ci) -> js::Value {
+        ++gSlow;
+        const int r = plainC(ci.arg(0).toInt(), ci.arg(1).toDouble(), text);
+        --gFast;
+        return js::Value(r);
+    }, 3);
+    ctx.numberEntry(f, nullptr, [](void*, Entry& out) {
+        out.function = reinterpret_cast<void*>(&plainC);
+        out.busy = &gBusy;
+        out.count = 3;
+        out.params[0] = Entry::Int32;
+        out.params[1] = Entry::Double;
+        out.params[2] = Entry::Address;
+        out.result = Entry::Int32;
+        return true;
+    });
+    ctx.global().set("plain", f);
+    ctx.global().set("at", js::Value(double(reinterpret_cast<std::uintptr_t>(text))));
+    ctx.eval("function runPlain(n) { let s = 0; for (let i = 0; i < n; i++) s += plain(-i, 2.75, at); return s; }");
+    for (int busy : {0, 1, 0}) {
+        gBusy = busy;
+        gSlow = gFast = 0;
+        CHECK_EQ(ctx.eval("runPlain(20000)").toDouble(), 20000 * 67.0 - 199990000.0);
+        CHECK_EQ(gSlow + gFast, 20000);
+        if (busy)
+            CHECK_EQ(gFast, 0);
+    }
+    bool refused = false;
+    try {
+        ctx.numberEntry(ctx.eval("Math.max"), nullptr, entry);
+    } catch (const js::Error&) {
+        refused = true;
+    }
+    CHECK(refused);
 }
 
 TEST(numberFunctionDataReleasedWhileTheCellsAreThere)

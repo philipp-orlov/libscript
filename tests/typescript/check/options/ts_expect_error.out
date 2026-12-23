@@ -1,0 +1,5 @@
+ts_expect_error.ts(1,7): error TS2322: Type 'string' is not assignable to type 'number'.
+ts_expect_error.ts(4,1): error TS2578: Unused '@ts-expect-error' directive.
+ts_expect_error.ts(10,1): error TS2578: Unused '@ts-expect-error' directive.
+ts_expect_error.ts(21,6): error TS2304: Cannot find name 'undefinedName2'.
+exit 2

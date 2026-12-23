@@ -1,0 +1,38 @@
+element_access.ts(7,8): error TS2339: Property 'foo' does not exist on type '1'.
+element_access.ts(7,15): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+element_access.ts(7,21): error TS2532: Object is possibly 'undefined'.
+element_access.ts(7,26): error TS2339: Property 'foo' does not exist on type '"x" | 1'.
+  Property 'foo' does not exist on type '"x"'.
+element_access.ts(7,33): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+element_access.ts(7,42): error TS2339: Property 'foo' does not exist on type 'Date'.
+element_access.ts(7,54): error TS2339: Property 'foo' does not exist on type 'Date'.
+element_access.ts(7,64): error TS2339: Property 'foo' does not exist on type 'Date'.
+element_access.ts(7,71): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+element_access.ts(7,80): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+element_access.ts(7,88): error TS2538: Type '{}' cannot be used as an index type.
+element_access.ts(7,95): error TS2538: Type 'null' cannot be used as an index type.
+element_access.ts(8,46): error TS2339: Property 'foo' does not exist on type 'number'.
+element_access.ts(8,58): error TS2339: Property 'foo' does not exist on type 'number'.
+element_access.ts(8,68): error TS2339: Property 'foo' does not exist on type 'number'.
+element_access.ts(8,75): error TS2538: Type 'unique symbol' cannot be used as an index type.
+element_access.ts(8,83): error TS2538: Type 'unique symbol' cannot be used as an index type.
+element_access.ts(9,32): error TS2339: Property 'foo' does not exist on type '1'.
+element_access.ts(9,39): error TS2493: Tuple type '[1, 2]' of length '2' has no element at index '2'.
+element_access.ts(9,50): error TS2339: Property 'foo' does not exist on type '2'.
+element_access.ts(9,57): error TS2493: Tuple type '[1, 2]' of length '2' has no element at index '2'.
+element_access.ts(9,68): error TS2339: Property 'foo' does not exist on type '1 | 2'.
+  Property 'foo' does not exist on type '1'.
+element_access.ts(9,75): error TS2514: A tuple type cannot be indexed with a negative value.
+element_access.ts(9,82): error TS2493: Tuple type '[1, 2]' of length '2' has no element at index '0.5'.
+element_access.ts(10,48): error TS2339: Property 'foo' does not exist on type '"s" | 1'.
+  Property 'foo' does not exist on type '"s"'.
+element_access.ts(10,53): error TS7053: Element implicitly has an 'any' type because expression of type '"a" | "b"' can't be used to index type '{ a: 1; } | { a: "s"; }'.
+  Property 'b' does not exist on type '{ a: 1; } | { a: "s"; }'.
+element_access.ts(11,35): error TS2339: Property 'foo' does not exist on type 'string'.
+element_access.ts(11,42): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+element_access.ts(11,52): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+element_access.ts(11,65): error TS2339: Property 'foo' does not exist on type 'number'.
+element_access.ts(11,79): error TS2339: Property 'foo' does not exist on type 'string'.
+element_access.ts(11,90): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+element_access.ts(11,102): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+exit 2

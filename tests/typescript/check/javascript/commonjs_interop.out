@@ -1,0 +1,50 @@
+cls.js(1,67): error TS2309: An export assignment cannot be used in a module with other exported elements.
+cls.js(1,104): error TS2339: Property 'Bar' does not exist on type 'typeof Foo'.
+esm.mjs(1,85): error TS2305: Module '"./lib.js"' has no exported member 'nope'.
+esm.mjs(1,152): error TS2339: Property 'zz' does not exist on type 'number'.
+esm.mjs(1,161): error TS2339: Property 'zz' does not exist on type '1'.
+esm.mjs(1,178): error TS2339: Property 'zz' does not exist on type '1'.
+esm.mjs(1,190): error TS2307: Cannot find module './x' or its corresponding type declarations.
+esm.mjs(1,198): error TS2304: Cannot find name 'exports'.
+esm.mjs(1,227): error TS2305: Module '"./cls.js"' has no exported member 'Bar'.
+esm.mjs(1,262): error TS2339: Property 'zz' does not exist on type 'number'.
+esm.mjs(1,301): error TS2339: Property 'prop' does not exist on type '(x: any) => any'.
+func.js(1,1): error TS2309: An export assignment cannot be used in a module with other exported elements.
+func.js(1,28): error TS7006: Parameter 'x' implicitly has an 'any' type.
+func.js(1,61): error TS2339: Property 'prop' does not exist on type '(x: any) => any'.
+func.js(1,86): error TS2339: Property 'zz' does not exist on type '(x: any) => any'.
+helper.js(1,141): error TS2532: Object is possibly 'undefined'.
+lib.js(1,48): error TS2305: Module '"./helper"' has no exported member 'missing'.
+lib.js(2,10): error TS2339: Property 'zz' does not exist on type '1'.
+lib.js(2,16): error TS2339: Property 'zz' does not exist on type '1'.
+lib.js(2,30): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+lib.js(2,55): error TS2339: Property 'zz' does not exist on type 'number'.
+lib.js(2,66): error TS2339: Property 'nope' does not exist on type 'typeof import("/test/helper")'.
+lib.js(2,78): error TS2339: Property 'zz' does not exist on type 'number'.
+lib.js(2,86): error TS2339: Property 'nope' does not exist on type 'typeof import("/test/typed")'.
+lib.js(2,104): error TS2339: Property 'zz' does not exist on type '1'.
+lib.js(2,118): error TS2339: Property 'zz' does not exist on type '1'.
+lib.js(3,1): error TS2309: An export assignment cannot be used in a module with other exported elements.
+lib.js(3,39): error TS7006: Parameter 'a' implicitly has an 'any' type.
+lib.js(3,74): error TS2339: Property 'later' does not exist on type '{ helper: typeof import("/test/helper"); own: number; fn(a: any): any; }'.
+lib.js(3,95): error TS2339: Property 'ignored' does not exist on type '{ helper: typeof import("/test/helper"); own: number; fn(a: any): any; }'.
+lib.js(4,20): error TS2339: Property 'zz' does not exist on type 'number'.
+lib.js(5,20): error TS2591: Cannot find name 'fs'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.
+lib.js(5,46): error TS2307: Cannot find module './nf' or its corresponding type declarations.
+lib.js(5,99): error TS2339: Property 'zz' does not exist on type 'number'.
+lib.js(5,108): error TS2339: Property 'nope' does not exist on type '{ k: number; }'.
+main.ts(2,9): error TS2339: Property 'zz' does not exist on type 'number'.
+main.ts(2,17): error TS2339: Property 'later' does not exist on type '{ helper: typeof import("/test/helper"); own: number; fn(a: any): any; }'.
+main.ts(2,37): error TS2554: Expected 0-1 arguments, but got 2.
+main.ts(2,45): error TS2339: Property 'zz' does not exist on type '1'.
+main.ts(2,55): error TS2339: Property 'zz' does not exist on type 'number'.
+main.ts(2,65): error TS2339: Property 'zz' does not exist on type '1'.
+main.ts(2,71): error TS2339: Property 'q' does not exist on type 'typeof import("/test/helper")'.
+main.ts(2,76): error TS2339: Property 'c' does not exist on type 'typeof import("/test/helper")'.
+main.ts(2,113): error TS2339: Property 'zz' does not exist on type 'number'.
+main.ts(2,125): error TS2339: Property 'Bar' does not exist on type 'typeof Foo'.
+main.ts(2,139): error TS2339: Property 'zz' does not exist on type 'number'.
+main.ts(2,148): error TS2339: Property 'prop' does not exist on type '(x: any) => any'.
+main.ts(2,170): error TS2339: Property 'zz' does not exist on type 'number'.
+main.ts(2,203): error TS2322: Type '2' is not assignable to type '1'.
+exit 2

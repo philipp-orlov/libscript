@@ -1,0 +1,7 @@
+e.d.ts(17,13): error TS1005: '{' expected.
+e.d.ts(17,18): error TS1005: '(' expected.
+e.d.ts(17,32): error TS1005: ')' expected.
+e.d.ts(18,9): error TS1434: Unexpected keyword or identifier.
+e.d.ts(18,21): error TS1005: '(' expected.
+e.d.ts(18,35): error TS1005: ')' expected.
+exit 2

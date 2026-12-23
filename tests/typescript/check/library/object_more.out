@@ -1,0 +1,44 @@
+object_more.ts(2,19): error TS2339: Property 'foo' does not exist on type 'string'.
+object_more.ts(3,25): error TS7053: Element implicitly has an 'any' type because expression of type 'string' can't be used to index type '{ a: number; b: string; }'.
+  No index signature with a parameter of type 'string' was found on type '{ a: number; b: string; }'.
+object_more.ts(4,21): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+object_more.ts(5,25): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+object_more.ts(6,37): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+object_more.ts(7,34): error TS2339: Property 'foo' does not exist on type 'number'.
+object_more.ts(8,41): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+object_more.ts(9,20): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'number[]' is not assignable to parameter of type 'Iterable<readonly any[]>'.
+      The types returned by '[Symbol.iterator]().next(...)' are incompatible between these types.
+        Type 'IteratorResult<number, undefined>' is not assignable to type 'IteratorResult<readonly any[], any>'.
+          Type 'IteratorYieldResult<number>' is not assignable to type 'IteratorResult<readonly any[], any>'.
+            Type 'IteratorYieldResult<number>' is not assignable to type 'IteratorYieldResult<readonly any[]>'.
+              Type 'number' is not assignable to type 'readonly any[]'.
+object_more.ts(10,30): error TS2339: Property 'foo' does not exist on type 'number'.
+object_more.ts(11,24): error TS2339: Property 'foo' does not exist on type 'string'.
+object_more.ts(12,21): error TS2339: Property 'foo' does not exist on type '1 & { a: number; b: string; }'.
+object_more.ts(13,18): error TS2540: Cannot assign to 'a' because it is a read-only property.
+object_more.ts(14,20): error TS2339: Property 'push' does not exist on type 'readonly number[]'.
+object_more.ts(15,29): error TS2339: Property 'foo' does not exist on type '"x"'.
+object_more.ts(17,15): error TS2345: Argument of type 'number' is not assignable to parameter of type 'object'.
+object_more.ts(18,45): error TS2339: Property 'z' does not exist on type '{ a: number; b: string; }'.
+object_more.ts(21,19): error TS2339: Property 'foo' does not exist on type 'boolean'.
+object_more.ts(22,23): error TS2339: Property 'foo' does not exist on type 'boolean'.
+object_more.ts(24,14): error TS2339: Property 'foo' does not exist on type 'string'.
+object_more.ts(25,15): error TS2339: Property 'foo' does not exist on type 'Function'.
+object_more.ts(26,13): error TS2339: Property 'foo' does not exist on type 'Object'.
+object_more.ts(27,1): error TS2532: Object is possibly 'undefined'.
+object_more.ts(29,13): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'null' is not assignable to parameter of type 'object'.
+object_more.ts(30,26): error TS2322: Type 'string' is not assignable to type 'number'.
+object_more.ts(31,14): error TS2339: Property 'foo' does not exist on type 'Object'.
+object_more.ts(35,3): error TS2339: Property 'foo' does not exist on type 'Object'.
+object_more.ts(36,14): error TS2339: Property 'foo' does not exist on type 'string'.
+object_more.ts(37,18): error TS2339: Property 'foo' does not exist on type 'string'.
+object_more.ts(38,8): error TS2339: Property 'nope' does not exist on type 'ObjectConstructor'.
+exit 2

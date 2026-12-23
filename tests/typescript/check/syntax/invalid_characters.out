@@ -1,0 +1,11 @@
+invalid_characters.ts(1,13): error TS1127: Invalid character.
+invalid_characters.ts(1,15): error TS1005: ',' expected.
+invalid_characters.ts(2,13): error TS1127: Invalid character.
+invalid_characters.ts(2,15): error TS1134: Variable declaration expected.
+invalid_characters.ts(3,11): error TS1127: Invalid character.
+invalid_characters.ts(3,16): error TS1127: Invalid character.
+invalid_characters.ts(4,13): error TS1127: Invalid character.
+invalid_characters.ts(4,15): error TS1134: Variable declaration expected.
+invalid_characters.ts(5,12): error TS1109: Expression expected.
+invalid_characters.ts(6,10): error TS1127: Invalid character.
+exit 2

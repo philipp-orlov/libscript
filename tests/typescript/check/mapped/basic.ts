@@ -1,0 +1,23 @@
+interface P { a: number; b?: string; readonly c: boolean }
+type M1 = { [K in keyof P]: P[K][] };
+const a: M1 = { a: [1], c: true };
+type M2 = { -readonly [K in keyof P]-?: P[K] };
+declare let b: M2;
+b.c = false;
+b.b.length;
+b.b = undefined;
+type M3 = { +readonly [K in "x" | "y"]+?: number };
+const c: M3 = { x: 1, z: 1 };
+c.x = 1;
+type M4 = { [K in string]: number };
+const d: M4 = { q: "s" };
+type M5 = { [K in keyof P as `get${Capitalize<K>}`]: () => P[K] };
+declare const e: M5;
+e.getA().length;
+e.getB().length;
+e.a;
+type M6 = { [K in keyof P as P[K] extends number ? K : never]: P[K] };
+const f: M6 = { a: 1, c: true };
+type M7 = { [K in P]: 1 };
+type M8 = { [K in "a"]: 1; b: 2 };
+type M9<T> = { [K in T]: 1 };

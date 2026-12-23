@@ -1,0 +1,46 @@
+fetch_and_streams.ts(2,46): error TS2322: Type '{ a: number; }' is not assignable to type 'HeadersInit | undefined'.
+  Types of property 'a' are incompatible.
+    Type 'number' is not assignable to type 'string'.
+fetch_and_streams.ts(2,73): error TS2353: Object literal may only specify known properties, and 'a' does not exist in type 'ArrayBuffer | ArrayBufferView<ArrayBuffer> | Blob | FormData | ReadableStream<any> | URLSearchParams'.
+fetch_and_streams.ts(3,6): error TS2339: Property 'foo' does not exist on type 'boolean'.
+fetch_and_streams.ts(4,10): error TS2339: Property 'foo' does not exist on type 'number'.
+fetch_and_streams.ts(6,18): error TS2339: Property 'foo' does not exist on type 'string'.
+fetch_and_streams.ts(7,1): error TS2531: Object is possibly 'null'.
+fetch_and_streams.ts(7,20): error TS2339: Property 'foo' does not exist on type 'string'.
+fetch_and_streams.ts(8,1): error TS18047: 'r.body' is possibly 'null'.
+fetch_and_streams.ts(9,7): error TS2345: Argument of type 'number' is not assignable to parameter of type 'URL | RequestInfo'.
+fetch_and_streams.ts(10,1): error TS2554: Expected 1-2 arguments, but got 0.
+fetch_and_streams.ts(12,14): error TS2561: Object literal may only specify known properties, but 'metod' does not exist in type 'RequestInit'. Did you mean to write 'method'?
+fetch_and_streams.ts(13,14): error TS2322: Type '"x"' is not assignable to type 'RequestMode | undefined'.
+fetch_and_streams.ts(14,22): error TS2339: Property 'foo' does not exist on type 'string'.
+fetch_and_streams.ts(15,21): error TS2322: Type 'string' is not assignable to type 'number'.
+fetch_and_streams.ts(16,31): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+fetch_and_streams.ts(17,14): error TS2322: Type '[string]' is not assignable to type '[string, string]'.
+  Source has 1 element(s) but target requires 2.
+fetch_and_streams.ts(18,1): error TS2531: Object is possibly 'null'.
+fetch_and_streams.ts(18,36): error TS2339: Property 'foo' does not exist on type 'string'.
+fetch_and_streams.ts(19,19): error TS2339: Property 'foo' does not exist on type 'string'.
+fetch_and_streams.ts(20,1): error TS2554: Expected 1-2 arguments, but got 0.
+fetch_and_streams.ts(21,21): error TS2345: Argument of type '{ a: number; }' is not assignable to parameter of type 'string | string[][] | Record<string, string> | URLSearchParams | undefined'.
+  Types of property 'a' are incompatible.
+    Type 'number' is not assignable to type 'string'.
+fetch_and_streams.ts(22,50): error TS2339: Property 'foo' does not exist on type 'string'.
+fetch_and_streams.ts(23,38): error TS2339: Property 'foo' does not exist on type 'boolean'.
+fetch_and_streams.ts(24,26): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+fetch_and_streams.ts(25,44): error TS2339: Property 'foo' does not exist on type 'string'.
+fetch_and_streams.ts(26,11): error TS2322: Type 'number' is not assignable to type 'BlobPart'.
+fetch_and_streams.ts(27,39): error TS2339: Property 'foo' does not exist on type 'ArrayBuffer'.
+fetch_and_streams.ts(29,1): error TS2531: Object is possibly 'null'.
+fetch_and_streams.ts(29,12): error TS2339: Property 'name' does not exist on type 'FormDataEntryValue'.
+  Property 'name' does not exist on type 'string'.
+fetch_and_streams.ts(30,51): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+fetch_and_streams.ts(30,119): error TS18048: 'value' is possibly 'undefined'.
+fetch_and_streams.ts(30,125): error TS2339: Property 'foo' does not exist on type 'number'.
+fetch_and_streams.ts(30,141): error TS2339: Property 'foo' does not exist on type 'number'.
+fetch_and_streams.ts(31,21): error TS2339: Property 'foo' does not exist on type '`${string}-${string}-${string}-${string}-${string}`'.
+fetch_and_streams.ts(33,6): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+fetch_and_streams.ts(34,16): error TS2345: Argument of type 'number' is not assignable to parameter of type 'VoidFunction'.
+fetch_and_streams.ts(35,19): error TS2339: Property 'foo' does not exist on type 'number'.
+fetch_and_streams.ts(36,9): error TS2339: Property 'lgo' does not exist on type 'Console'.
+fetch_and_streams.ts(37,13): error TS2339: Property 'foo' does not exist on type '(...data: any[]) => void'.
+exit 2

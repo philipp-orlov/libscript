@@ -1,0 +1,19 @@
+container_errors.ts(46,19): error TS18046: 'value' is of type 'unknown'.
+container_errors.ts(63,76): error TS2339: Property 'port' does not exist on type 'string'.
+container_errors.ts(68,9): error TS2416: Property 'dispose' in type 'Database' is not assignable to the same property in base type 'Disposable1'.
+  Type '() => Promise<number>' is not assignable to type '() => void | Promise<void>'.
+    Type 'Promise<number>' is not assignable to type 'void | Promise<void>'.
+      Type 'Promise<number>' is not assignable to type 'Promise<void>'.
+        Type 'number' is not assignable to type 'void'.
+container_errors.ts(77,28): error TS2551: Property 'nme' does not exist on type '{ name: string; }'. Did you mean 'name'?
+container_errors.ts(83,25): error TS2339: Property 'logger' does not exist on type 'Services<{ config: { url: string; debug: boolean; }; }>'.
+container_errors.ts(84,45): error TS2345: Argument of type 'boolean' is not assignable to parameter of type 'string'.
+container_errors.ts(86,33): error TS2345: Argument of type '"scoped"' is not assignable to parameter of type 'Lifetime | undefined'.
+container_errors.ts(89,8): error TS2345: Argument of type '"user"' is not assignable to parameter of type '"config" | "db" | "logger" | "now" | "users"'.
+container_errors.ts(90,4): error TS2339: Property 'names' does not exist on type 'Database | Date | Logger | UserService | { url: string; debug: boolean; }'.
+  Property 'names' does not exist on type 'Database'.
+container_errors.ts(91,9): error TS7006: Parameter 'names' implicitly has an 'any' type.
+container_errors.ts(91,28): error TS7006: Parameter 'n' implicitly has an 'any' type.
+container_errors.ts(92,7): error TS2322: Type 'number' is not assignable to type 'Date'.
+container_errors.ts(92,62): error TS2341: Property 'cache' is private and only accessible within class 'Container<R>'.
+exit 2

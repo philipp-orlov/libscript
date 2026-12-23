@@ -1,0 +1,22 @@
+default_parameters.ts(1,30): error TS2373: Parameter 'c' cannot reference identifier 'd' declared after it.
+default_parameters.ts(1,44): error TS2339: Property 'foo' does not exist on type 'number'.
+default_parameters.ts(2,3): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+default_parameters.ts(4,12): error TS2322: Type 'number' is not assignable to type 'string'.
+default_parameters.ts(4,64): error TS18048: 'b' is possibly 'undefined'.
+default_parameters.ts(4,66): error TS2339: Property 'foo' does not exist on type 'number'.
+default_parameters.ts(5,12): error TS2741: Property 'b' is missing in type '{}' but required in type '{ a?: number | undefined; b: string; }'.
+default_parameters.ts(5,62): error TS2339: Property 'foo' does not exist on type 'number'.
+default_parameters.ts(7,5): error TS2322: Type 'number' is not assignable to type 'string'.
+default_parameters.ts(8,45): error TS2339: Property 'foo' does not exist on type 'number'.
+default_parameters.ts(8,52): error TS2339: Property 'foo' does not exist on type 'string'.
+default_parameters.ts(9,3): error TS2741: Property 'b' is missing in type '{ a: number; }' but required in type '{ a: number; b: string; }'.
+default_parameters.ts(10,5): error TS2322: Type 'string' is not assignable to type 'number'.
+default_parameters.ts(10,13): error TS2322: Type 'number' is not assignable to type 'string'.
+default_parameters.ts(11,12): error TS1015: Parameter cannot have question mark and initializer.
+default_parameters.ts(12,16): error TS2373: Parameter 'a' cannot reference identifier 'k2' declared after it.
+default_parameters.ts(13,29): error TS2339: Property 'foo' does not exist on type 'number'.
+default_parameters.ts(14,35): error TS2339: Property 'foo' does not exist on type 'number'.
+default_parameters.ts(14,42): error TS2339: Property 'foo' does not exist on type 'string'.
+default_parameters.ts(15,3): error TS2345: Argument of type '[number]' is not assignable to parameter of type '[number, string]'.
+  Source has 1 element(s) but target requires 2.
+exit 2

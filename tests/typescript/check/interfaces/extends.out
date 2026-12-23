@@ -1,0 +1,23 @@
+extends.ts(3,11): error TS2430: Interface 'C' incorrectly extends interface 'A'.
+  Types of property 'x' are incompatible.
+    Type 'string' is not assignable to type 'number'.
+extends.ts(4,11): error TS2320: Interface 'D' cannot simultaneously extend types 'A' and 'B'.
+  Named property 'x' of types 'A' and 'B' are not identical.
+extends.ts(5,11): error TS2430: Interface 'E' incorrectly extends interface 'A'.
+  Types of property 'm' are incompatible.
+    Type '(a: number) => void' is not assignable to type '(a: string) => void'.
+      Types of parameters 'a' and 'a' are incompatible.
+        Type 'string' is not assignable to type 'number'.
+extends.ts(7,21): error TS2304: Cannot find name 'Missing'.
+extends.ts(8,21): error TS2315: Type 'A' is not generic.
+extends.ts(10,21): error TS2312: An interface can only extend an object type or intersection of object types with statically known members.
+extends.ts(13,22): error TS2339: Property 'foo' does not exist on type '1'.
+extends.ts(13,40): error TS2339: Property 'foo' does not exist on type 'string'.
+extends.ts(15,11): error TS2320: Interface 'L' cannot simultaneously extend types 'K<string>' and 'K<number>'.
+  Named property 'v' of types 'K<string>' and 'K<number>' are not identical.
+extends.ts(17,11): error TS2430: Interface 'M' incorrectly extends interface 'Obj'.
+  Types of property 'q' are incompatible.
+    Type 'string' is not assignable to type 'number'.
+extends.ts(18,21): error TS2840: An interface cannot extend a primitive type like 'string'. It can only extend other named object types.
+extends.ts(22,7): error TS2741: Property 'x' is missing in type '{ y: 1; }' but required in type 'P'.
+exit 2

@@ -3,3 +3,8 @@ Copyright (c) 2026 Philipp Orlov
 
 This product includes software developed by Philipp Orlov.
 Licensed under the Apache License, Version 2.0.
+
+The type checker for TypeScript projects (src/lang/typescript/tsc) is derived from
+TypeScript, and third_party/typescript/lib has TypeScript's library files.
+Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 2.0
+(third_party/typescript/LICENSE, third_party/typescript/NOTICE.txt).

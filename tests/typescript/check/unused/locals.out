@@ -1,0 +1,29 @@
+locals.ts(4,5): error TS6133: 'y' is declared but its value is never read.
+locals.ts(5,10): error TS6133: 'f' is declared but its value is never read.
+locals.ts(5,22): error TS6133: 'inner' is declared but its value is never read.
+locals.ts(5,37): error TS6133: 'z' is declared but its value is never read.
+locals.ts(6,7): error TS6196: 'C' is declared but never used.
+locals.ts(6,19): error TS6133: 'p' is declared but its value is never read.
+locals.ts(6,34): error TS6133: 'm' is declared but its value is never read.
+locals.ts(6,41): error TS6133: '#h' is declared but its value is never read.
+locals.ts(6,110): error TS6133: 's' is declared but its value is never read.
+locals.ts(6,129): error TS6133: 'w' is declared but its value is never read.
+locals.ts(6,157): error TS6133: 'r' is declared but its value is never read.
+locals.ts(6,195): error TS6138: Property 'q' is declared but its value is never read.
+locals.ts(6,223): error TS6138: Property 'r2' is declared but its value is never read.
+locals.ts(7,11): error TS6196: 'I' is declared but never used.
+locals.ts(7,21): error TS6196: 'A' is declared but never used.
+locals.ts(7,33): error TS6196: 'E' is declared but never used.
+locals.ts(7,51): error TS6133: 'N' is declared but its value is never read.
+locals.ts(7,61): error TS6133: 'hidden' is declared but its value is never read.
+locals.ts(8,18): error TS6133: 'rest' is declared but its value is never read.
+locals.ts(9,7): error TS6198: All destructured elements are unused.
+locals.ts(10,14): error TS6133: 'k' is declared but its value is never read.
+locals.ts(11,9): error TS6133: 'only' is declared but its value is never read.
+locals.ts(12,12): error TS6133: 'l' is declared but its value is never read.
+locals.ts(12,36): error TS6133: 'm' is declared but its value is never read.
+locals.ts(12,57): error TS6133: 'n' is declared but its value is never read.
+locals.ts(13,7): error TS6133: '_ignored' is declared but its value is never read.
+locals.ts(14,10): error TS6133: 'rec' is declared but its value is never read.
+locals.ts(20,7): error TS6133: 'obj' is declared but its value is never read.
+exit 2

@@ -60,7 +60,8 @@ enum class NK : std::uint8_t
     StaticBlock,   // d=block
     FieldInit,     // a=computed key or private name  b=value  text, computed, propKind: what a field or private method does to `this`
     Hole,          // elision in an array literal
-    Decorators,    //                                        list = the expression after each `@`: the d of a ClassExpr, MethodDef or FieldDef
+    Decorators,    //                                        list = the expression after each `@`: the d of a ClassExpr, MethodDef or FieldDef;
+                   // prefix = TypeScript's old decorators, which a parameter may have too: `erase` makes them calls
 
     // ---- patterns ----------------------------------------------------------
     ArrayPattern,   //                                        list

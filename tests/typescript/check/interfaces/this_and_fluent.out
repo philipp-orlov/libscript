@@ -1,0 +1,12 @@
+this_and_fluent.ts(3,82): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+this_and_fluent.ts(4,40): error TS2339: Property 'foo' does not exist on type 'string'.
+this_and_fluent.ts(4,79): error TS2339: Property 'foo' does not exist on type 'string[]'.
+this_and_fluent.ts(5,24): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'boolean'.
+this_and_fluent.ts(6,12): error TS2554: Expected 1 arguments, but got 0.
+this_and_fluent.ts(10,15): error TS2339: Property 'foo' does not exist on type '1'.
+this_and_fluent.ts(11,7): error TS2741: Property 'leaf' is missing in type 'Node2' but required in type 'Leaf'.
+this_and_fluent.ts(12,15): error TS2339: Property 'foo' does not exist on type '1'.
+exit 2

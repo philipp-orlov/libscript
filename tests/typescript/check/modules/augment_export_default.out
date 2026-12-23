@@ -1,0 +1,8 @@
+main.ts(2,50): error TS2666: Exports and export assignments are not permitted in module augmentations.
+main.ts(2,65): error TS2714: The expression of an export assignment must be an identifier or qualified name in an ambient context.
+main.ts(4,5): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(5,3): error TS2339: Property 'b' does not exist on type 'Opts'.
+main.ts(6,57): error TS2666: Exports and export assignments are not permitted in module augmentations.
+main.ts(6,71): error TS2666: Exports and export assignments are not permitted in module augmentations.
+main.ts(7,5): error TS2339: Property 'foo' does not exist on type '3'.
+exit 2

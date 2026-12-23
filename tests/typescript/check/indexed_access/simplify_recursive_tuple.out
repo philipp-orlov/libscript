@@ -1,0 +1,8 @@
+simplify_recursive_tuple.ts(3,9): error TS2536: Type 'number' cannot be used to index type 'Deep<T>'.
+simplify_recursive_tuple.ts(5,5): error TS2322: Type '[string, ...Deep<T>[]]' is not assignable to type 'Deep<T>'.
+  Type '[string, ...Deep<T>[]]' is not assignable to type 'Deep<T>[number][]'.
+    Type 'string | Deep<T>' is not assignable to type 'Deep<T>[number] & (T extends unknown[] ? {} : { [K in keyof T]?: Deep<T[K]> | undefined; })[number]'.
+      Type 'string' is not assignable to type 'Deep<T>[number] & (T extends unknown[] ? {} : { [K in keyof T]?: Deep<T[K]> | undefined; })[number]'.
+        Type 'string' is not assignable to type 'Deep<T>[number] & (T extends unknown[] ? {} : { [K in keyof T]?: Deep<T[K]> | undefined; })[number]'.
+          Type 'string' is not assignable to type '(T extends unknown[] ? {} : { [K in keyof T]?: Deep<T[K]> | undefined; })[number]'.
+exit 2

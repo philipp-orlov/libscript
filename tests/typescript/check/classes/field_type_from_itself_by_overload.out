@@ -1,0 +1,2 @@
+field_type_from_itself_by_overload.ts(4,5): error TS7022: 'Inferred' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+exit 2

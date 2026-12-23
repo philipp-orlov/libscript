@@ -1,0 +1,9 @@
+src/main.ts(4,19): error TS2307: Cannot find module 'bad' or its corresponding type declarations.
+src/main.ts(5,19): error TS2307: Cannot find module '@/none' or its corresponding type declarations.
+src/main.ts(7,3): error TS2339: Property 'foo' does not exist on type '1'.
+src/main.ts(8,5): error TS2339: Property 'foo' does not exist on type '"x"'.
+src/main.ts(9,3): error TS2339: Property 'foo' does not exist on type 'boolean'.
+src/main.ts(10,4): error TS2339: Property 'bar' does not exist on type '1'.
+src/main.ts(11,40): error TS2322: Type '2' is not assignable to type '1'.
+vendor/lib.ts(1,31): error TS2322: Type 'string' is not assignable to type 'number'.
+exit 2

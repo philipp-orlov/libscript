@@ -34,7 +34,11 @@ ZoneRecord* g_zoneRecords = nullptr;  // (only under `g_zoneWriters`)
 std::mutex g_zoneWriters;
 /// The host's zone, or null for the C library's.
 std::atomic<const LocalZone*> g_zone{nullptr};
+/// Counts what makes an offset kept by a thread stale (`localZoneChanged`).
+std::atomic<std::uint32_t> g_zoneEpoch{1};
 }  // namespace
+
+void localZoneChanged() noexcept { g_zoneEpoch.fetch_add(1, std::memory_order_relaxed); }
 
 void setLocalZone(const LocalZone& zone)
 {
@@ -183,13 +187,11 @@ double timeClip(double time)
     return integerOrInfinity(time);
 }
 
-/// The host's offset from UTC at the instant `utc`, in milliseconds.
-double offsetAt(double utc)
+namespace {
+
+/// The C library's offset at the finite instant `utc`.
+double systemOffsetAt(double utc)
 {
-    if (!std::isfinite(utc))
-        return 0;
-    if (const LocalZone* zone = g_zone.load(std::memory_order_acquire); zone && zone->offset)
-        return zone->offset(utc, zone->data);
     // time_t covers every time value with room to spare; the C library may not, for years far from now, and then the
     // offset of the same day of a year near 1970 with the same calendar stands in.
     double probe = utc;
@@ -213,15 +215,63 @@ double offsetAt(double utc)
 #endif
 }
 
+/// The instants from `from` to `to` have one offset, as far as a thread has looked.
+struct OffsetSpan
+{
+    double from = 1, to = 0, offset = 0;
+    std::uint32_t epoch = 0;
+    std::uint32_t uses = 0;  ///< left before the C library is asked again
+};
+/// No zone changes its offset twice within this time (V8 takes the same).
+constexpr double kOneChange = 19 * kMsPerDay;
+
+}  // namespace
+
+/// The host's offset from UTC at the instant `utc`, in milliseconds.
+double offsetAt(double utc)
+{
+    if (!std::isfinite(utc))
+        return 0;
+    if (const LocalZone* zone = g_zone.load(std::memory_order_acquire); zone && zone->offset)
+        return zone->offset(utc, zone->data);
+    thread_local OffsetSpan span;
+    const std::uint32_t epoch = g_zoneEpoch.load(std::memory_order_relaxed);
+    if (span.epoch == epoch && span.uses != 0) {
+        --span.uses;
+        if (utc >= span.from && utc <= span.to)
+            return span.offset;
+        // Just past an end: when the offset is the same one step further on, no change lies between.
+        if (utc > span.to && utc <= span.to + kOneChange) {
+            const double next = span.to + kOneChange;
+            if (systemOffsetAt(next) == span.offset) {
+                span.to = next;
+                return span.offset;
+            }
+        } else if (utc < span.from && utc >= span.from - kOneChange) {
+            const double next = span.from - kOneChange;
+            if (systemOffsetAt(next) == span.offset) {
+                span.from = next;
+                return span.offset;
+            }
+        }
+    }
+    const double offset = systemOffsetAt(utc);
+    span = OffsetSpan{utc, utc, offset, epoch, 500};
+    return offset;
+}
+
 double localTime(double t) { return t + offsetAt(t); }
 
-/// UTC(t) for a local time `t`: the offset of the instant it most likely names.
+/// UTC(t) for a local time `t`. A time that a change of the offset repeats is the first of the two, and one that it
+/// skips is read with the offset before the change (ECMA-262, GetNamedTimeZoneEpochNanoseconds and UTC).
 double utcOf(double local)
 {
     if (!std::isfinite(local))
         return kNaN;
-    const double guess = local - offsetAt(local);
-    return local - offsetAt(guess);
+    const double before = offsetAt(local - kMsPerDay), after = offsetAt(local + kMsPerDay);
+    if (before == after || offsetAt(local - before) == before || offsetAt(local - after) != after)
+        return local - before;
+    return local - after;
 }
 
 std::string zoneName(double utc)

@@ -1,0 +1,18 @@
+declare function f<T>(a: T, b: () => T): T;
+f(1, () => "s");
+f("a", () => "b");
+f(null, () => 1);
+declare function g<T>(a: T[], b: T): T;
+g([1, 2], "s");
+g([], 1).foo;
+g(["a", 1], true);
+declare function h<T>(cb: (x: T) => void, v: T): void;
+h((x: string) => {}, 1);
+h(x => { x.foo; }, 1);
+declare function k<T extends string | number>(a: T, b: T): T;
+k("a", "b");
+k("a", 1);
+k(1, 2) === 3;
+declare function m<T>(...xs: (T | (() => T))[]): T;
+m(1, () => 2).foo;
+m("a", () => 2);

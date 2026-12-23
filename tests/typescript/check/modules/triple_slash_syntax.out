@@ -1,0 +1,3 @@
+triple_slash_syntax.ts(2,1): error TS1084: Invalid 'reference' directive syntax.
+triple_slash_syntax.ts(5,1): error TS1084: Invalid 'reference' directive syntax.
+exit 2

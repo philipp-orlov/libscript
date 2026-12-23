@@ -1,0 +1,60 @@
+dates_and_intl.ts(2,13): error TS2339: Property 'foo' does not exist on type 'number'.
+dates_and_intl.ts(3,15): error TS2554: Expected 0 arguments, but got 1.
+dates_and_intl.ts(4,12): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+dates_and_intl.ts(5,17): error TS2339: Property 'foo' does not exist on type 'string'.
+dates_and_intl.ts(6,1): error TS2362: The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+dates_and_intl.ts(6,5): error TS2363: The right-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+dates_and_intl.ts(7,1): error TS2365: Operator '+' cannot be applied to types 'Date' and 'number'.
+dates_and_intl.ts(9,30): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type '"x"' is not assignable to type '"long" | "narrow" | "short" | undefined'.
+dates_and_intl.ts(10,47): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Object literal may only specify known properties, and 'foo' does not exist in type 'DateTimeFormatOptions'.
+dates_and_intl.ts(11,19): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+dates_and_intl.ts(12,10): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type '{}' is not assignable to parameter of type 'string | number'.
+dates_and_intl.ts(13,10): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'null' is not assignable to parameter of type 'string | number'.
+dates_and_intl.ts(14,10): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'undefined' is not assignable to parameter of type 'string | number'.
+dates_and_intl.ts(15,12): error TS2339: Property 'foo' does not exist on type 'number'.
+dates_and_intl.ts(16,12): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+dates_and_intl.ts(17,16): error TS2339: Property 'foo' does not exist on type 'number'.
+dates_and_intl.ts(18,8): error TS2339: Property 'foo' does not exist on type 'string'.
+dates_and_intl.ts(19,6): error TS2339: Property 'foo' does not exist on type 'DateConstructor'.
+dates_and_intl.ts(20,7): error TS2322: Type 'string' is not assignable to type 'Date'.
+dates_and_intl.ts(21,7): error TS2322: Type 'number' is not assignable to type 'Date'.
+dates_and_intl.ts(22,22): error TS2339: Property 'foo' does not exist on type 'number'.
+dates_and_intl.ts(23,50): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'string'.
+dates_and_intl.ts(23,72): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'string' is not assignable to parameter of type 'number'.
+dates_and_intl.ts(23,77): error TS2339: Property 'foo' does not exist on type 'string'.
+dates_and_intl.ts(24,54): error TS2339: Property 'foo' does not exist on type 'keyof NumberFormatPartTypeRegistry'.
+  Property 'foo' does not exist on type '"compact"'.
+dates_and_intl.ts(25,33): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type '"x"' is not assignable to type '"full" | "long" | "medium" | "short" | undefined'.
+dates_and_intl.ts(25,61): error TS2339: Property 'foo' does not exist on type 'string'.
+dates_and_intl.ts(26,38): error TS2339: Property 'foo' does not exist on type 'LDMLPluralRule'.
+  Property 'foo' does not exist on type '"few"'.
+dates_and_intl.ts(27,45): error TS2345: Argument of type '"dayz"' is not assignable to parameter of type 'RelativeTimeFormatUnit'.
+dates_and_intl.ts(28,59): error TS2345: Argument of type 'number[]' is not assignable to parameter of type 'Iterable<string>'.
+  The types returned by '[Symbol.iterator]().next(...)' are incompatible between these types.
+    Type 'IteratorResult<number, undefined>' is not assignable to type 'IteratorResult<string, any>'.
+      Type 'IteratorYieldResult<number>' is not assignable to type 'IteratorResult<string, any>'.
+        Type 'IteratorYieldResult<number>' is not assignable to type 'IteratorYieldResult<string>'.
+          Type 'number' is not assignable to type 'string'.
+dates_and_intl.ts(29,34): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+dates_and_intl.ts(30,6): error TS2339: Property 'foo' does not exist on type 'typeof Intl'.
+dates_and_intl.ts(31,1): error TS2532: Object is possibly 'undefined'.
+dates_and_intl.ts(31,104): error TS2339: Property 'foo' does not exist on type 'string'.
+dates_and_intl.ts(32,24): error TS2345: Argument of type '"x"' is not assignable to parameter of type '"calendar" | "collation" | "currency" | "numberingSystem" | "timeZone" | "unit"'.
+dates_and_intl.ts(33,32): error TS2339: Property 'foo' does not exist on type 'string'.
+exit 2

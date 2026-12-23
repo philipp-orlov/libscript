@@ -1,0 +1,21 @@
+main.ts(5,8): error TS1192: Module '"/test/none"' has no default export.
+main.ts(6,24): error TS2614: Module '"./fn"' has no exported member 'x'. Did you mean to use 'import x from "./fn"' instead?
+main.ts(8,3): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+main.ts(8,6): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(8,21): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(8,30): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(8,37): error TS2339: Property 'c' does not exist on type '{ a: number; b: string; }'.
+main.ts(8,55): error TS2322: Type '2' is not assignable to type '1'.
+main.ts(8,63): error TS2693: 'I' only refers to a type, but is being used as a value here.
+main.ts(8,76): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(8,100): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(8,105): error TS2349: This expression is not callable.
+  Type 'typeof import("/test/cls")' has no call signatures.
+main.ts(8,115): error TS2351: This expression is not constructable.
+  Type 'typeof import("/test/cls")' has no construct signatures.
+two.ts(1,1): error TS2323: Cannot redeclare exported variable 'default'.
+two.ts(1,1): error TS2528: A module cannot have multiple default exports.
+two.ts(1,19): error TS2528: A module cannot have multiple default exports.
+two.ts(1,59): error TS2323: Cannot redeclare exported variable 'default'.
+two.ts(1,59): error TS2484: Export declaration conflicts with exported declaration of 'default'.
+exit 2

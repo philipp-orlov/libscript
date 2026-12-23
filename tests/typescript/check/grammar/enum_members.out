@@ -1,0 +1,8 @@
+enum_members.ts(2,10): error TS2452: An enum member cannot have a numeric name.
+enum_members.ts(2,13): error TS2452: An enum member cannot have a numeric name.
+enum_members.ts(4,10): error TS1164: Computed property names are not allowed in enums.
+enum_members.ts(5,10): error TS2300: Duplicate identifier 'a'.
+enum_members.ts(5,13): error TS2300: Duplicate identifier 'a'.
+enum_members.ts(6,19): error TS1061: Enum member must have initializer.
+enum_members.ts(8,44): error TS1061: Enum member must have initializer.
+exit 2

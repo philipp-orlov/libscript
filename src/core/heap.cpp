@@ -393,6 +393,7 @@ ContextImpl::ContextImpl(Context& ownerContext, const Context::Options& opts)
 
 ContextImpl::~ContextImpl()
 {
+    prepareStack = nullptr;  // (it can hold values of the program)
     tearingDown = true;
     for (std::size_t i = 0; i < runtimeCount_; ++i)
         runtimes_[i]->releaseRoots();

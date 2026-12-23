@@ -1,0 +1,6 @@
+fallthrough_and_labels.ts(4,40): error TS7029: Fallthrough case in switch.
+fallthrough_and_labels.ts(4,51): error TS7029: Fallthrough case in switch.
+fallthrough_and_labels.ts(5,14): error TS7029: Fallthrough case in switch.
+fallthrough_and_labels.ts(6,65): error TS7029: Fallthrough case in switch.
+fallthrough_and_labels.ts(7,1): error TS7028: Unused label.
+exit 2

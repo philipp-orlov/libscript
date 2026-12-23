@@ -1,0 +1,23 @@
+app.tsx(3,19): error TS2322: Type 'number' is not assignable to type 'string'.
+app.tsx(5,24): error TS2322: Type 'number' is not assignable to type 'string'.
+app.tsx(6,28): error TS2339: Property 'foo' does not exist on type 'string'.
+app.tsx(8,16): error TS2322: Type '{ as: "div"; value: string; }' is not assignable to type 'IntrinsicAttributes & { as: "div"; } & HTMLAttributes<HTMLDivElement> & { ref?: Ref<HTMLDivElement> | undefined; }'.
+  Property 'value' does not exist on type 'IntrinsicAttributes & { as: "div"; } & HTMLAttributes<HTMLDivElement> & { ref?: Ref<HTMLDivElement> | undefined; }'.
+app.tsx(9,7): error TS2322: Type '"ul"' is not assignable to type '"div" | "input"'.
+app.tsx(10,17): error TS2345: Argument of type '() => number' is not assignable to parameter of type '() => void | (() => void)'.
+  Type 'number' is not assignable to type 'void | (() => void)'.
+app.tsx(11,17): error TS2345: Argument of type '() => Promise<void>' is not assignable to parameter of type '() => void | (() => void)'.
+  Type 'Promise<void>' is not assignable to type 'void | (() => void)'.
+app.tsx(15,46): error TS2786: 'Server' cannot be used as a JSX component.
+  Its type '() => Promise<Element>' is not a valid JSX element type.
+    Type '() => Promise<Element>' is not assignable to type 'FC<any>'.
+      Type 'Promise<Element>' is not assignable to type 'ReactNode'.
+app.tsx(16,49): error TS2339: Property 'br' does not exist on type 'JSX.IntrinsicElements'.
+app.tsx(17,60): error TS2322: Type '1 & { id: string; "aria-label": number; }' is not assignable to type 'HTMLAttributes<HTMLDivElement> & { ref?: Ref<HTMLDivElement> | undefined; }'.
+  Type '1 & { id: string; "aria-label": number; }' is not assignable to type 'HTMLAttributes<HTMLDivElement>'.
+    Types of property '"aria-label"' are incompatible.
+      Type 'number' is not assignable to type 'string'.
+app.tsx(17,75): error TS2698: Spread types may only be created from object types.
+app.tsx(17,165): error TS2322: Type '{ foo: string; }' is not assignable to type 'IntrinsicAttributes & { children?: ReactNode; }'.
+  Property 'foo' does not exist on type 'IntrinsicAttributes & { children?: ReactNode; }'.
+exit 2

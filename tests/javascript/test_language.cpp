@@ -6649,3 +6649,64 @@ TEST(anObjectWithTheIsHTMLDDASlotIsUndefinedToTypeofFalseAsABooleanAndLooselyEqu
     }
     CHECK(refused);
 }
+
+TEST(aFailedGuardFindsWhatTheOtherWayReads)
+{
+    // The optimized code decides `typeof p === "number"`, or a string in a global, a captured variable or a property, by what
+    // it has seen, and leaves when it is something else: the other way then reads variables nothing else needed.
+    script::Context context;
+    const auto js = [&](const char* source) { return context.eval(source, "<test>.js", script::Language::JavaScript).toString(); };
+    CHECK_EQ(js(R"JS(
+let bad = '';
+const T = (name, want, got) => { if (String(want) !== String(got)) bad += name + ': ' + got + '; '; };
+var mode = 'a';
+function viaGlobal(p) { const o = p + 1, q = [p, 4]; if (mode === 'a') return p; return o + ':' + q[1]; }
+for (let i = 0; i < 1e5; i++) viaGlobal(i); mode = 'b'; T('global', '6:4', viaGlobal(5));
+let um = 'a'; function viaUp(p) { const o = p + 1, q = { z: 4 }; if (um === 'a') return p; return o + ':' + q.z; }
+for (let i = 0; i < 1e5; i++) viaUp(i); um = 'b'; T('upvalue', '6:4', viaUp(5));
+const cfg = { mode: 'a' }; function viaProp(p) { const o = p + 1, q = { z: 4 }; if (cfg.mode === 'a') return p; return o + ':' + q.z; }
+for (let i = 0; i < 1e5; i++) viaProp(i); cfg.mode = 'b'; T('property', '6:4', viaProp(5));
+class K { kind() { return 'k' } } K.prototype.tag = 'a'; function viaProto(k, p) { const o = p + 1, q = { z: 4 }; if (k.tag === 'a') return p; return o + ':' + q.z; }
+const k = new K(); for (let i = 0; i < 1e5; i++) viaProto(k, i); K.prototype.tag = 'b'; T('prototype', '6:4', viaProto(k, 5));
+let g = (a, b) => a; function callee(p) { const x = p + 1, y = { z: p }; return g(x, y); }
+for (let i = 0; i < 1e5; i++) callee(i); g = (a, b) => a + ':' + b.z; T('unused argument', '6:5', callee(5));
+let h = (a) => a; function callee2(p) { const x = p + 1; return h(p, x, 'lit'); }
+for (let i = 0; i < 1e5; i++) callee2(i); h = function (a) { return arguments.length + ':' + arguments[1] + arguments[2] }; T('extra argument', '3:6lit', callee2(5));
+class M { m(a, b) { return a } } const m = new M(); function method(p) { const x = p + 1, y = { z: p }; return m.m(x, y); }
+for (let i = 0; i < 1e5; i++) method(i); M.prototype.m = (a, b) => a + ':' + b.z; T('method argument', '6:5', method(5));
+function loop(arr) { let s = ''; for (let i = 0; i < arr.length; i++) { const x = arr[i], half = { v: i }; if (typeof x === 'number') { s = x; continue; } s += '|' + x + half.v; } return s; }
+const nums = Array.from({ length: 1000 }, (_, i) => i); for (let i = 0; i < 200; i++) loop(nums); T('loop', '1|z2', loop([0, 1, 'z']));
+function sw(p, q) { const o = q * 2; switch (typeof p) { case 'number': return 1; case 'string': return p + o; default: return 'd' + o; } }
+for (let i = 0; i < 1e5; i++) sw(i, 3); T('switch', 'x6 d6 1', [sw('x', 3), sw(null, 3), sw(1.5, 3)].join(' '));
+function neg(p) { const o = { z: 4 }; if (typeof p !== 'number') return p + o.z; return 1; }
+for (let i = 0; i < 1e5; i++) neg(i); T('not equal', 'x4', neg('x'));
+function inner(v, d) { return typeof v === 'number' ? v : d.z + v; } function outer(p) { const d = { z: 4 }; const r = inner(p, d); return r; }
+for (let i = 0; i < 1e5; i++) outer(i); T('inlined', '4x', outer('x'));
+function tr(p) { const o = p; let r = 0; try { if (typeof p === 'number') return 1; r = o.length; throw r; } catch (e) { return 'c' + e + r; } finally { r = 0; } }
+for (let i = 0; i < 1e5; i++) tr(i); T('try', 'c22', tr('xy'));
+bad;
+)JS"),
+             std::string());
+}
+
+TEST(aKeyedReadOfAnAbsentKeyWithoutAPrototypeSeesWhatComesLater)
+{
+    // The keyed read remembers that a key is absent. It must see a key that comes later, and a prototype that does.
+    CHECK_EQ(run(R"JS(
+let bad = '';
+const T = (name, want, got) => { if (String(want) !== String(got)) bad += name + ': ' + got + '; '; };
+const read = (o, k) => o[k];
+const keys = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+const o = Object.create(null); o.x = 1; o.y = 2;
+let n = 0; for (let i = 0; i < 2e4; i++) if (read(o, keys[i & 7]) !== undefined) n++; T('absent', 0, n);
+o.c = 3; T('added', '3,undefined,1', [read(o, 'c'), String(read(o, 'd')), read(o, 'x')]);
+delete o.c; T('deleted', 'undefined', read(o, 'c'));
+const p = Object.create(null); p.x = 1; for (let i = 0; i < 2e4; i++) read(p, keys[i & 7]);
+Object.setPrototypeOf(p, { d: 4 }); T('prototype', '4,undefined', [read(p, 'd'), String(read(p, 'e'))]);
+const q = Object.create(null); q.x = 1; for (let i = 0; i < 2e4; i++) read(q, keys[i & 7]);
+Object.prototype.a = 'leak'; T('not from Object.prototype', 'undefined', read(q, 'a')); T('ordinary', 'leak', read({ x: 1 }, 'a')); delete Object.prototype.a;
+Object.defineProperty(q, 'b', { get() { return 'got'; } }); T('getter', 'got', read(q, 'b'));
+bad;
+)JS"),
+             std::string());
+}

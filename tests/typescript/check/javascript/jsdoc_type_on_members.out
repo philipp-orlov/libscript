@@ -1,0 +1,36 @@
+jsdoc_type_on_members.js(5,3): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_type_on_members.js(7,3): error TS2322: Type '(x: number) => number' is not assignable to type 'Fn'.
+  Type 'number' is not assignable to type 'string'.
+jsdoc_type_on_members.js(7,17): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_type_on_members.js(9,12): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_type_on_members.js(9,16): error TS2322: Type 'number' is not assignable to type 'string'.
+jsdoc_type_on_members.js(11,3): error TS2322: Type '(x: any, y: any) => string' is not assignable to type 'Fn'.
+  Target signature provides too few arguments. Expected 2 or more, but got 1.
+jsdoc_type_on_members.js(11,16): error TS7006: Parameter 'x' implicitly has an 'any' type.
+jsdoc_type_on_members.js(11,19): error TS7006: Parameter 'y' implicitly has an 'any' type.
+jsdoc_type_on_members.js(13,3): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_type_on_members.js(15,3): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_type_on_members.js(19,13): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_type_on_members.js(24,14): error TS2304: Cannot find name 'Missing'.
+jsdoc_type_on_members.js(31,3): error TS2322: Type 'number' is not assignable to type 'string'.
+jsdoc_type_on_members.js(33,15): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_type_on_members.js(35,21): error TS2322: Type 'number' is not assignable to type 'string'.
+jsdoc_type_on_members.js(41,3): error TS2322: Type 'number' is not assignable to type 'string'.
+jsdoc_type_on_members.js(43,5): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_type_on_members.js(43,13): error TS2339: Property 'zz' does not exist on type 'Fn'.
+jsdoc_type_on_members.js(43,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_type_on_members.js(43,26): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_type_on_members.js(43,34): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_type_on_members.js(43,54): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_type_on_members.js(43,63): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_type_on_members.js(43,73): error TS2339: Property 'zz' does not exist on type 'string[]'.
+jsdoc_type_on_members.js(43,86): error TS2339: Property 'zz' does not exist on type '{ a: number; }'.
+jsdoc_type_on_members.js(43,95): error TS2339: Property 'zz' does not exist on type 'string | number'.
+  Property 'zz' does not exist on type 'string'.
+jsdoc_type_on_members.js(43,112): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_type_on_members.js(43,120): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_type_on_members.js(43,130): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_type_on_members.js(43,135): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_type_on_members.js(43,146): error TS2339: Property 'zz' does not exist on type '1'.
+jsdoc_type_on_members.js(47,3): error TS2322: Type 'number' is not assignable to type 'string'.
+exit 2

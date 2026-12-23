@@ -1,0 +1,4 @@
+extra_close.ts(4,1): error TS1128: Declaration or statement expected.
+extra_close.ts(5,17): error TS1005: ',' expected.
+extra_close.ts(6,18): error TS1005: ',' expected.
+exit 2

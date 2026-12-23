@@ -1,0 +1,26 @@
+a.ts(2,21): error TS1005: ';' expected.
+a.ts(2,25): error TS1109: Expression expected.
+a.ts(2,32): error TS1109: Expression expected.
+b.ts(2,29): error TS1128: Declaration or statement expected.
+c.ts(2,26): error TS1128: Declaration or statement expected.
+d.ts(2,17): error TS1434: Unexpected keyword or identifier.
+d.ts(2,36): error TS1128: Declaration or statement expected.
+e.ts(2,17): error TS1005: ';' expected.
+e.ts(2,26): error TS1109: Expression expected.
+e.ts(2,35): error TS1128: Declaration or statement expected.
+f.ts(2,27): error TS1109: Expression expected.
+f.ts(2,40): error TS1128: Declaration or statement expected.
+f.ts(2,52): error TS1128: Declaration or statement expected.
+g.ts(2,11): error TS1109: Expression expected.
+g.ts(2,25): error TS1109: Expression expected.
+g.ts(2,34): error TS1128: Declaration or statement expected.
+h.ts(2,20): error TS1357: An enum member name must be followed by a ',', '=', or '}'.
+h.ts(2,23): error TS1128: Declaration or statement expected.
+h.ts(2,30): error TS1128: Declaration or statement expected.
+i.ts(2,14): error TS1109: Expression expected.
+i.ts(2,31): error TS1109: Expression expected.
+i.ts(2,46): error TS1109: Expression expected.
+i.ts(2,55): error TS1128: Declaration or statement expected.
+i.ts(2,62): error TS1109: Expression expected.
+i.ts(2,69): error TS1128: Declaration or statement expected.
+exit 2

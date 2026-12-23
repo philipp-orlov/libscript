@@ -505,7 +505,12 @@ JSValue toStringValue(VM& vm, JSValue v)
                 return atom;
             }
         }
-        return numberText(vm, v, [&] { return freshNumberText(vm, v); });
+        return numberText(vm, v, [&] {
+            // (A program that writes many small numbers: an atom of each, which it finds again.)
+            if (i >= 0 && i < std::int32_t(VM::kSmallIndexKeys) && ++vm.smallNumberTexts > 256)
+                return JSValue::cell(toPropertyKey(vm, v));
+            return freshNumberText(vm, v);
+        });
     }
     if (v.isDouble())
         return numberText(vm, v, [&] { return freshNumberText(vm, v); });
@@ -990,6 +995,8 @@ double power(double x, double y) noexcept
         return 1;
     if ((x == 1 || x == -1) && std::isinf(y))
         return std::nan("");
+    if (y == 0.5 && !std::isinf(x))
+        return std::sqrt(x + 0.0);  // (-0 gives 0)
     return std::pow(x, y);
 }
 
@@ -1056,7 +1063,7 @@ JSValue arithmetic(VM& vm, Op op, JSValue a, JSValue b)
         case Op::Sub: return JSValue::boxNumber(x - y);
         case Op::Mul: return JSValue::boxNumber(x * y);
         case Op::Div: return JSValue::boxNumber(x / y);
-        case Op::Mod: return JSValue::boxNumber(std::fmod(x, y));
+        case Op::Mod: return JSValue::boxNumber(remainderOf(x, y));
         case Op::Exp: return JSValue::boxNumber(power(x, y));
         case Op::BitAnd: return JSValue::int32(toInt32(x) & toInt32(y));
         case Op::BitOr: return JSValue::int32(toInt32(x) | toInt32(y));

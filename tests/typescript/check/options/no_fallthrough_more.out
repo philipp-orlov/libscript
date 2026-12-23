@@ -1,0 +1,5 @@
+no_fallthrough_more.ts(5,5): error TS7029: Fallthrough case in switch.
+no_fallthrough_more.ts(10,5): error TS7029: Fallthrough case in switch.
+no_fallthrough_more.ts(12,5): error TS7029: Fallthrough case in switch.
+no_fallthrough_more.ts(13,5): error TS7029: Fallthrough case in switch.
+exit 2

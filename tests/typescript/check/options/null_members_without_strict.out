@@ -1,0 +1,8 @@
+null_members_without_strict.ts(3,3): error TS2339: Property 'x' does not exist on type '{ b: { c: any; d: any; e: any[]; f: any[]; g: any[]; }; h: any; }'.
+null_members_without_strict.ts(4,5): error TS2339: Property 'x' does not exist on type '{ c: any; d: any; e: any[]; f: any[]; g: any[]; }'.
+null_members_without_strict.ts(5,7): error TS2322: Type '{ b: { c: any; d: any; e: any[]; f: any[]; g: any[]; }; h: any; }' is not assignable to type 'string'.
+null_members_without_strict.ts(6,7): error TS2322: Type '{ c: any; d: any; e: any[]; f: any[]; g: any[]; }' is not assignable to type 'string'.
+null_members_without_strict.ts(8,7): error TS2322: Type '() => { p: { q: any; r: any[]; }; s: any; }' is not assignable to type 'string'.
+null_members_without_strict.ts(9,5): error TS2339: Property 'x' does not exist on type '{ p: { q: any; r: any[]; }; s: any; }'.
+null_members_without_strict.ts(11,7): error TS2322: Type '{ a: { b: any; c: any[]; }; }' is not assignable to type 'number'.
+exit 2

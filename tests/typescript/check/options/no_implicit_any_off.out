@@ -1,0 +1,9 @@
+no_implicit_any_off.ts(13,10): error TS2345: Argument of type '1' is not assignable to parameter of type 'never'.
+no_implicit_any_off.ts(14,10): error TS2345: Argument of type '"s"' is not assignable to parameter of type 'never'.
+no_implicit_any_off.ts(15,5): error TS2339: Property 'foo' does not exist on type 'never[]'.
+no_implicit_any_off.ts(16,26): error TS2339: Property 'zz' does not exist on type 'K'.
+no_implicit_any_off.ts(17,15): error TS2307: Cannot find module 'nope' or its corresponding type declarations.
+no_implicit_any_off.ts(19,16): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+no_implicit_any_off.ts(20,10): error TS2741: Property 'b' is missing in type '{}' but required in type '{ b: any; }'.
+no_implicit_any_off.ts(22,1): error TS2322: Type '1' is not assignable to type 'null'.
+exit 2

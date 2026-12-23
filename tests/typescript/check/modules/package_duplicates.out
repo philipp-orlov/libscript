@@ -1,0 +1,5 @@
+main.ts(5,1): error TS2322: Type 'import("/test/node_modules/two/node_modules/shared/index").Box' is not assignable to type 'import("/test/node_modules/one/node_modules/shared/index").Box'.
+  Types have separate declarations of a private property 'secret'.
+node_modules/one/node_modules/shared/index.d.ts(2,22): error TS2304: Cannot find name 'Missing'.
+node_modules/two/node_modules/shared/index.d.ts(2,26): error TS2304: Cannot find name 'Missing'.
+exit 2

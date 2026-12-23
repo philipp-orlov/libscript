@@ -1,0 +1,48 @@
+strings_more.ts(2,14): error TS2339: Property 'foo' does not exist on type 'string[]'.
+strings_more.ts(3,9): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'number' is not assignable to parameter of type 'string | RegExp'.
+strings_more.ts(4,38): error TS2339: Property 'foo' does not exist on type 'string'.
+strings_more.ts(5,16): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'number' is not assignable to parameter of type '(substring: string, ...args: any[]) => string'.
+strings_more.ts(6,24): error TS2339: Property 'foo' does not exist on type 'string'.
+strings_more.ts(7,1): error TS2531: Object is possibly 'null'.
+strings_more.ts(8,1): error TS2532: Object is possibly 'undefined'.
+strings_more.ts(8,21): error TS2339: Property 'foo' does not exist on type 'number'.
+strings_more.ts(9,1): error TS2532: Object is possibly 'undefined'.
+strings_more.ts(10,32): error TS2339: Property 'foo' does not exist on type 'number'.
+strings_more.ts(11,1): error TS2532: Object is possibly 'undefined'.
+strings_more.ts(11,9): error TS2339: Property 'foo' does not exist on type 'string'.
+strings_more.ts(12,6): error TS2339: Property 'foo' does not exist on type 'string'.
+strings_more.ts(13,14): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+strings_more.ts(14,1): error TS2532: Object is possibly 'undefined'.
+strings_more.ts(14,18): error TS2339: Property 'foo' does not exist on type 'number'.
+strings_more.ts(15,12): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+strings_more.ts(16,10): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+strings_more.ts(17,8): error TS2554: Expected 0 arguments, but got 1.
+strings_more.ts(18,16): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+strings_more.ts(19,12): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+strings_more.ts(20,14): error TS2345: Argument of type 'RegExp' is not assignable to parameter of type 'string'.
+strings_more.ts(21,17): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'number' is not assignable to parameter of type 'string'.
+strings_more.ts(23,10): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+strings_more.ts(24,3): error TS2540: Cannot assign to 'length' because it is a read-only property.
+strings_more.ts(25,1): error TS2542: Index signature in type 'String' only permits reading.
+strings_more.ts(26,3): error TS2339: Property 'foo' does not exist on type '"abc"'.
+strings_more.ts(28,3): error TS2551: Property 'toUppercase' does not exist on type '"abc"'. Did you mean 'toUpperCase'?
+strings_more.ts(29,3): error TS2551: Property 'endswith' does not exist on type '"abc"'. Did you mean 'endsWith'?
+strings_more.ts(30,11): error TS2339: Property 'foo' does not exist on type 'string'.
+strings_more.ts(31,15): error TS2339: Property 'foo' does not exist on type 'string'.
+strings_more.ts(32,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+strings_more.ts(33,17): error TS2339: Property 'foo' does not exist on type 'String'.
+strings_more.ts(34,15): error TS2339: Property 'foo' does not exist on type 'number'.
+strings_more.ts(35,18): error TS2339: Property 'foo' does not exist on type 'boolean'.
+strings_more.ts(36,8): error TS2339: Property 'foo' does not exist on type '"abc"'.
+strings_more.ts(37,24): error TS2339: Property 'foo' does not exist on type 'string'.
+strings_more.ts(38,22): error TS2339: Property 'foo' does not exist on type 'string'.
+strings_more.ts(40,15): error TS2339: Property 'foo' does not exist on type '() => string'.
+strings_more.ts(41,3): error TS2349: This expression is not callable.
+  Type 'Number' has no call signatures.
+exit 2

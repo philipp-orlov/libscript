@@ -65,6 +65,27 @@ JSValue makeSubstring(VM& vm, JSValue whole, std::size_t start, std::size_t coun
 JSValue typeOf(VM& vm, JSValue v);
 
 bool strictEquals(JSValue a, JSValue b) noexcept;
+/// Whether `n` units at `a` and `b` are the same: up to 32 with no call.
+inline bool sameChars(const Char* a, const Char* b, std::size_t n) noexcept
+{
+    const auto differ = [&](std::size_t at, auto word) noexcept {
+        auto x = word, y = word;
+        std::memcpy(&x, a + at, sizeof x);
+        std::memcpy(&y, b + at, sizeof y);
+        return x ^ y;
+    };
+    if (n >= 4) {
+        if (n > 32)
+            return std::memcmp(a, b, n * sizeof(Char)) == 0;
+        for (std::size_t at = 0; at + 4 < n; at += 4)
+            if (differ(at, std::uint64_t(0)))
+                return false;
+        return !differ(n - 4, std::uint64_t(0));
+    }
+    if (n >= 2)
+        return !(differ(0, std::uint32_t(0)) | differ(n - 2, std::uint32_t(0)));
+    return n == 0 || *a == *b;
+}
 bool sameValueZero(JSValue a, JSValue b) noexcept;
 /// `a == b`; `*ok` is false with an exception pending.
 bool looseEquals(VM& vm, JSValue a, JSValue b, bool* ok);

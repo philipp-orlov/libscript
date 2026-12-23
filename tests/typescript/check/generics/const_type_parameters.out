@@ -1,0 +1,9 @@
+const_type_parameters.ts(3,3): error TS2540: Cannot assign to 'a' because it is a read-only property.
+const_type_parameters.ts(4,5): error TS2339: Property 'push' does not exist on type 'readonly ["x", "y"]'.
+const_type_parameters.ts(5,7): error TS2322: Type '"x"' is not assignable to type '"y"'.
+const_type_parameters.ts(8,6): error TS2540: Cannot assign to 'q' because it is a read-only property.
+const_type_parameters.ts(9,3): error TS2493: Tuple type 'readonly [1, "a", { readonly q: true; }]' of length '3' has no element at index '3'.
+const_type_parameters.ts(16,14): error TS2339: Property 'push' does not exist on type 'readonly [1]'.
+const_type_parameters.ts(17,10): error TS1277: 'const' modifier can only appear on a type parameter of a function, method or class
+const_type_parameters.ts(18,16): error TS1277: 'const' modifier can only appear on a type parameter of a function, method or class
+exit 2

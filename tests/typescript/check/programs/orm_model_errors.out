@@ -1,0 +1,10 @@
+orm_model_errors.ts(76,40): error TS2345: Argument of type '"posts"' is not assignable to parameter of type '"post" | "user"'.
+orm_model_errors.ts(77,50): error TS2322: Type '"root"' is not assignable to type '"admin" | "member"'.
+orm_model_errors.ts(78,23): error TS18047: 'u.bio' is possibly 'null'.
+orm_model_errors.ts(79,24): error TS2353: Object literal may only specify known properties, and 'title' does not exist in type 'Insert<{ id: ColumnDef<number, false, true>; email: ColumnDef<string, false, false>; bio: ColumnDef<string, true, false>; role: ColumnDef<"admin" | "member", false, false>; posts: ...; } | ...>'.
+orm_model_errors.ts(80,92): error TS2322: Type 'string' is not assignable to type 'number'.
+orm_model_errors.ts(81,46): error TS2339: Property 'title' does not exist on type 'Entity<{ id: ColumnDef<number, false, true>; email: ColumnDef<string, false, false>; bio: ColumnDef<string, true, false>; role: ColumnDef<"admin" | "member", false, false>; posts: ...; } | ...>'.
+orm_model_errors.ts(82,36): error TS2345: Argument of type '"email"' is not assignable to parameter of type '"posts"'.
+orm_model_errors.ts(83,46): error TS2345: Argument of type '"author"' is not assignable to parameter of type 'never'.
+orm_model_errors.ts(84,83): error TS2339: Property 'role' does not exist on type 'never'.
+exit 2

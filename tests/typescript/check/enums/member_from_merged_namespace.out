@@ -1,0 +1,2 @@
+member_from_merged_namespace.ts(3,22): error TS18033: Type 'typeof Circle' is not assignable to type 'number' as required for computed enum member values.
+exit 2

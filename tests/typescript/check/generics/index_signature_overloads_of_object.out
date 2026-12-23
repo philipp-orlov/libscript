@@ -1,0 +1,9 @@
+index_signature_overloads_of_object.ts(4,9): error TS2322: Type '[string, any][]' is not assignable to type 'null'.
+index_signature_overloads_of_object.ts(5,5): error TS2322: Type '[string, unknown][]' is not assignable to type 'null'.
+index_signature_overloads_of_object.ts(5,17): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'U' is not assignable to parameter of type '{}'.
+index_signature_overloads_of_object.ts(6,5): error TS2322: Type '[string, unknown][]' is not assignable to type 'null'.
+index_signature_overloads_of_object.ts(7,5): error TS2322: Type '[string, any][]' is not assignable to type 'null'.
+index_signature_overloads_of_object.ts(8,5): error TS2322: Type '[string, unknown][]' is not assignable to type 'null'.
+exit 2

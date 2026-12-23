@@ -1,0 +1,16 @@
+this_property_types.js(3,15): error TS7006: Parameter 'x' implicitly has an 'any' type.
+this_property_types.js(6,5): error TS7008: Member 'b' implicitly has an 'any[]' type.
+this_property_types.js(13,5): error TS2532: Object is possibly 'undefined'.
+this_property_types.js(13,12): error TS2339: Property 'foo' does not exist on type 'number'.
+this_property_types.js(13,67): error TS2339: Property 'z' does not exist on type '{}'.
+this_property_types.js(13,70): error TS2532: Object is possibly 'undefined'.
+this_property_types.js(13,77): error TS2339: Property 'foo' does not exist on type 'number'.
+this_property_types.js(13,103): error TS2339: Property 'foo' does not exist on type 'string'.
+this_property_types.js(15,35): error TS2339: Property 'foo' does not exist on type 'number'.
+this_property_types.js(17,1): error TS2532: Object is possibly 'undefined'.
+this_property_types.js(17,11): error TS2339: Property 'foo' does not exist on type 'string'.
+this_property_types.js(17,16): error TS18048: 'A.t' is possibly 'undefined'.
+this_property_types.js(17,20): error TS2339: Property 'foo' does not exist on type 'number'.
+this_property_types.js(17,25): error TS2322: Type 'string' is not assignable to type 'number'.
+this_property_types.js(17,45): error TS2339: Property 'u' does not exist on type 'typeof A'.
+exit 2

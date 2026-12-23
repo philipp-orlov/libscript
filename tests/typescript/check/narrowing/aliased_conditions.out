@@ -1,0 +1,14 @@
+aliased_conditions.ts(3,16): error TS2339: Property 'foo' does not exist on type 'string'.
+aliased_conditions.ts(3,28): error TS2339: Property 'foo' does not exist on type 'number'.
+aliased_conditions.ts(5,16): error TS2339: Property 'toFixed' does not exist on type 'string | number'.
+  Property 'toFixed' does not exist on type 'string'.
+aliased_conditions.ts(7,83): error TS2339: Property 'foo' does not exist on type 'number'.
+aliased_conditions.ts(10,27): error TS2339: Property 'foo' does not exist on type 'string'.
+aliased_conditions.ts(10,32): error TS18047: 'o.b' is possibly 'null'.
+aliased_conditions.ts(10,36): error TS2339: Property 'foo' does not exist on type 'string'.
+aliased_conditions.ts(12,107): error TS2339: Property 'foo' does not exist on type '1'.
+aliased_conditions.ts(12,119): error TS2339: Property 'v' does not exist on type '{ k: "b"; w: 2; }'.
+aliased_conditions.ts(12,167): error TS2339: Property 'foo' does not exist on type '1'.
+aliased_conditions.ts(13,72): error TS2339: Property 'foo' does not exist on type 'string'.
+aliased_conditions.ts(13,78): error TS18048: 'x' is possibly 'undefined'.
+exit 2

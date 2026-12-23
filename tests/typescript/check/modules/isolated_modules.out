@@ -1,0 +1,10 @@
+b.ts(2,10): error TS1205: Re-exporting a type when 'isolatedModules' is enabled requires using 'export type'.
+b.ts(4,10): error TS1205: Re-exporting a type when 'isolatedModules' is enabled requires using 'export type'.
+b.ts(8,29): error TS2748: Cannot access ambient const enums when 'isolatedModules' is enabled.
+b.ts(9,17): error TS18056: Enum member following a non-literal numeric member must have an initializer when 'isolatedModules' is enabled.
+b.ts(9,36): error TS1061: Enum member must have initializer.
+b.ts(10,1): error TS1202: Import assignment cannot be used when targeting ECMAScript modules. Consider using 'import * as ns from "mod"', 'import {a} from "mod"', 'import d from "mod"', or another module format instead.
+b.ts(11,1): error TS1269: Cannot use 'export import' on a type or type-only namespace when 'isolatedModules' is enabled.
+b.ts(12,16): error TS1292: 'T' resolves to a type and must be marked type-only in this file before re-exporting when 'isolatedModules' is enabled. Consider using 'export type { T as default }'.
+script.ts(1,24): error TS1280: Namespaces are not allowed in global script files when 'isolatedModules' is enabled. If this file is not intended to be a global script, set 'moduleDetection' to 'force' or add an empty 'export {}' statement.
+exit 2

@@ -1,0 +1,12 @@
+main.ts(5,22): error TS7016: Could not find a declaration file for module 'four'. '/test/node_modules/four/four.js' implicitly has an 'any' type.
+main.ts(6,10): error TS2305: Module '"one/lib/part"' has no exported member 'p'.
+main.ts(7,15): error TS2307: Cannot find module 'one/lib/none' or its corresponding type declarations.
+main.ts(8,15): error TS2307: Cannot find module 'five' or its corresponding type declarations.
+main.ts(9,15): error TS2307: Cannot find module '@scope/none' or its corresponding type declarations.
+main.ts(10,5): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+main.ts(10,8): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(10,31): error TS2322: Type '2' is not assignable to type '1'.
+main.ts(10,47): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(10,58): error TS2339: Property 'foo' does not exist on type '3'.
+main.ts(10,65): error TS2339: Property 'foo' does not exist on type '"s"'.
+exit 2

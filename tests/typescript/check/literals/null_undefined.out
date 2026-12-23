@@ -1,0 +1,14 @@
+null_undefined.ts(3,3): error TS2339: Property 'foo' does not exist on type 'number'.
+null_undefined.ts(6,3): error TS2339: Property 'foo' does not exist on type 'string'.
+null_undefined.ts(8,1): error TS18047: 'c' is possibly 'null'.
+null_undefined.ts(10,8): error TS2345: Argument of type '1' is not assignable to parameter of type 'null | undefined'.
+null_undefined.ts(12,1): error TS2322: Type '1' is not assignable to type 'null'.
+null_undefined.ts(13,1): error TS2322: Type '2' is not assignable to type 'undefined'.
+null_undefined.ts(15,1): error TS2531: Object is possibly 'null'.
+null_undefined.ts(16,39): error TS2322: Type '1' is not assignable to type 'null'.
+null_undefined.ts(16,46): error TS2322: Type '1' is not assignable to type 'undefined'.
+null_undefined.ts(17,3): error TS2345: Argument of type '1' is not assignable to parameter of type 'null | undefined'.
+null_undefined.ts(20,1): error TS18047: 'h' is possibly 'null'.
+null_undefined.ts(21,21): error TS7008: Member 'y' implicitly has an 'any' type.
+null_undefined.ts(21,60): error TS2322: Type '1' is not assignable to type 'null'.
+exit 2

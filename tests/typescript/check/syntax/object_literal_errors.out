@@ -1,0 +1,7 @@
+object_literal_errors.ts(2,16): error TS1109: Expression expected.
+object_literal_errors.ts(3,17): error TS1005: ':' expected.
+object_literal_errors.ts(4,15): error TS1005: ':' expected.
+object_literal_errors.ts(5,19): error TS1005: '(' expected.
+object_literal_errors.ts(6,18): error TS1109: Expression expected.
+object_literal_errors.ts(7,18): error TS1005: ',' expected.
+exit 2

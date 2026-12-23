@@ -1,0 +1,12 @@
+const a = f<string>(1);
+const b = f<string>;
+const c = f < string > (1);
+const d = a < b > c;
+const e = f<string>x;
+const g = new Map<string, number>;
+const h = a < b, i = c > d;
+const j = f<<T>(x: T) => T>(1);
+const k = f<string>?.(1);
+const l = f?.<string>(1);
+const m = f<A<B<C>>>(1);
+const n = 1 >> 2 >>> 3 >= 4;

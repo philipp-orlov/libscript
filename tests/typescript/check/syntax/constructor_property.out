@@ -1,0 +1,7 @@
+constructor_property.ts(1,23): error TS1005: '(' expected.
+constructor_property.ts(2,22): error TS1005: '(' expected.
+constructor_property.ts(3,22): error TS1005: '(' expected.
+constructor_property.ts(3,23): error TS1068: Unexpected token. A constructor, method, accessor, or property was expected.
+constructor_property.ts(3,26): error TS1005: '=>' expected.
+constructor_property.ts(3,30): error TS1128: Declaration or statement expected.
+exit 2

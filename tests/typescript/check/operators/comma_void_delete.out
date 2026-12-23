@@ -1,0 +1,21 @@
+comma_void_delete.ts(1,12): error TS2695: Left side of comma operator is unused and has no side effects.
+comma_void_delete.ts(2,3): error TS2339: Property 'foo' does not exist on type '"x"'.
+comma_void_delete.ts(4,3): error TS2339: Property 'foo' does not exist on type '2'.
+comma_void_delete.ts(7,1): error TS18048: 'c' is possibly 'undefined'.
+comma_void_delete.ts(10,8): error TS2790: The operand of a 'delete' operator must be optional.
+comma_void_delete.ts(11,8): error TS2704: The operand of a 'delete' operator cannot be a read-only property.
+comma_void_delete.ts(12,8): error TS1102: 'delete' cannot be called on an identifier in strict mode.
+comma_void_delete.ts(12,8): error TS2703: The operand of a 'delete' operator must be a property reference.
+comma_void_delete.ts(13,12): error TS2339: Property 'x' does not exist on type 'number'.
+comma_void_delete.ts(14,8): error TS2703: The operand of a 'delete' operator must be a property reference.
+comma_void_delete.ts(15,7): error TS2322: Type 'boolean' is not assignable to type 'string'.
+comma_void_delete.ts(16,7): error TS2322: Type 'undefined' is not assignable to type 'number'.
+comma_void_delete.ts(18,3): error TS2339: Property 'foo' does not exist on type '"bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"'.
+  Property 'foo' does not exist on type '"bigint"'.
+comma_void_delete.ts(19,7): error TS2322: Type '"bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"' is not assignable to type '"number"'.
+  Type '"bigint"' is not assignable to type '"number"'.
+comma_void_delete.ts(21,5): error TS2367: This comparison appears to be unintentional because the types '"bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"' and '"nubmer"' have no overlap.
+comma_void_delete.ts(23,3): error TS2339: Property 'foo' does not exist on type 'false'.
+comma_void_delete.ts(26,3): error TS2339: Property 'foo' does not exist on type 'number'.
+comma_void_delete.ts(29,2): error TS2469: The '-' operator cannot be applied to type 'symbol'.
+exit 2

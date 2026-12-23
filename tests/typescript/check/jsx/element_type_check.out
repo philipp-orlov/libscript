@@ -1,0 +1,27 @@
+element_type_check.tsx(13,2): error TS2786: 'C' cannot be used as a JSX component.
+  Its type '() => { x: number; }' is not a valid JSX element type.
+    Type '() => { x: number; }' is not assignable to type '(p: any) => Promise<Element> | Element | null'.
+      Type '{ x: number; }' is not assignable to type 'Promise<Element> | Element | null'.
+element_type_check.tsx(15,2): error TS2786: 'E' cannot be used as a JSX component.
+  Its type 'typeof E' is not a valid JSX element type.
+element_type_check.tsx(17,2): error TS2786: 'span' cannot be used as a JSX component.
+  Its type '"span"' is not a valid JSX element type.
+element_type_check.tsx(18,1): error TS2339: Property 's' does not exist on type 'JSX.IntrinsicElements'.
+element_type_check.tsx(18,2): error TS2786: 's' cannot be used as a JSX component.
+  Its type '"s"' is not a valid JSX element type.
+element_type_check.tsx(19,1): error TS2339: Property 't' does not exist on type 'JSX.IntrinsicElements'.
+element_type_check.tsx(19,2): error TS2786: 't' cannot be used as a JSX component.
+  Its type '"t"' is not a valid JSX element type.
+element_type_check.tsx(20,1): error TS2339: Property 'n' does not exist on type 'JSX.IntrinsicElements'.
+element_type_check.tsx(20,2): error TS2786: 'n' cannot be used as a JSX component.
+  Its type '"n"' is not a valid JSX element type.
+element_type_check.tsx(21,21): error TS2322: Type 'number' is not assignable to type 'string'.
+element_type_check.tsx(22,15): error TS2786: 'U' cannot be used as a JSX component.
+  Its type 'string' is not a valid JSX element type.
+element_type_check.tsx(23,15): error TS2604: JSX element type 'V' does not have any construct or call signatures.
+element_type_check.tsx(23,15): error TS2786: 'V' cannot be used as a JSX component.
+  Its type '1' is not a valid JSX element type.
+element_type_check.tsx(24,53): error TS2786: 'W' cannot be used as a JSX component.
+  Its type '"div" | "span"' is not a valid JSX element type.
+    Type '"span"' is not assignable to type 'ElementType'.
+exit 2

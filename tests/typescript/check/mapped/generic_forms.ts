@@ -1,0 +1,13 @@
+type Proxied<T> = { [K in keyof T]: { get(): T[K]; set(v: T[K]): void } };
+declare function proxify<T>(o: T): Proxied<T>;
+declare function unproxify<T>(p: Proxied<T>): T;
+const p = proxify({ a: 1, b: "x" }); p.a.get().foo; p.b.set(1); p.c; const u = unproxify(p); u.a.foo; u.b.foo; u.c;
+type Nullable<T> = { [K in keyof T]: T[K] | null };
+const n: Nullable<{ a: 1 }> = { a: undefined };
+type Bool<T> = Record<keyof T, boolean>;
+const b: Bool<{ a: 1; b?: 2 }> = { a: true };
+type Inv<T extends Record<string, string>> = { [K in keyof T as T[K]]: K };
+const i: Inv<{ a: "x"; b: "y" }> = { x: "a", y: "c" };
+type Opt<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
+const o: Opt<{ a: 1; b: 2 }, "b"> = { b: 2 };
+const o2: Opt<{ a: 1 }, "z"> = {};

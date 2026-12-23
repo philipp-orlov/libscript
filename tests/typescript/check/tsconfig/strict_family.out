@@ -1,0 +1,6 @@
+main.ts(6,1): error TS2322: Type '(x: { a: 1; b: 2; }) => void' is not assignable to type '(x: { a: 1; }) => void'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Property 'b' is missing in type '{ a: 1; }' but required in type '{ a: 1; b: 2; }'.
+main.ts(7,3): error TS2554: Expected 2 arguments, but got 1.
+main.ts(8,23): error TS2339: Property 'foo' does not exist on type 'unknown'.
+exit 2

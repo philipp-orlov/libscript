@@ -1,0 +1,5 @@
+type_literals.ts(2,22): error TS1005: ';' expected.
+type_literals.ts(3,15): error TS1005: ';' expected.
+type_literals.ts(4,12): error TS1131: Property or signature expected.
+type_literals.ts(9,15): error TS1110: Type expected.
+exit 2

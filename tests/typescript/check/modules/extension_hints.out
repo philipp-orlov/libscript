@@ -1,0 +1,16 @@
+main.ts(1,19): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.
+main.ts(3,19): error TS5097: An import path can only end with a '.tsx' extension when 'allowImportingTsExtensions' is enabled.
+main.ts(3,19): error TS6142: Module './b.tsx' was resolved to '/test/b.tsx', but '--jsx' is not set.
+main.ts(4,25): error TS6142: Module './b.jsx' was resolved to '/test/b.tsx', but '--jsx' is not set.
+main.ts(5,25): error TS6142: Module './b.js' was resolved to '/test/b.tsx', but '--jsx' is not set.
+main.ts(6,19): error TS2846: A declaration file cannot be imported without 'import type'. Did you mean to import an implementation file './d.js' instead?
+main.ts(11,15): error TS2307: Cannot find module './a.mjs' or its corresponding type declarations.
+main.ts(12,15): error TS2307: Cannot find module './a.json' or its corresponding type declarations.
+main.ts(13,15): error TS2307: Cannot find module '.' or its corresponding type declarations.
+main.ts(14,15): error TS2307: Cannot find module './dir/a' or its corresponding type declarations.
+main.ts(16,4): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(16,12): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(16,20): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(16,27): error TS2339: Property 'foo' does not exist on type '1'.
+main.ts(16,34): error TS2339: Property 'foo' does not exist on type '1'.
+exit 2

@@ -1,0 +1,3 @@
+main.ts(1,17): error TS6133: 'a' is declared but its value is never read.
+main.ts(1,41): error TS6133: 'b' is declared but its value is never read.
+exit 2

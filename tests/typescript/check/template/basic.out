@@ -1,0 +1,13 @@
+basic.ts(2,7): error TS2322: Type '"s-green"' is not assignable to type '"m-blue" | "m-red" | "s-blue" | "s-red"'.
+basic.ts(3,7): error TS2322: Type '"12em"' is not assignable to type '`${number}px`'.
+basic.ts(5,7): error TS2322: Type '"maybe"' is not assignable to type '"false" | "true"'.
+basic.ts(6,7): error TS2322: Type '"1.5n"' is not assignable to type '`${bigint}n`'.
+basic.ts(8,7): error TS2322: Type '["a", "b"]' is not assignable to type '["a", "b", "c"]'.
+  Source has 2 element(s) but target requires 3.
+basic.ts(10,7): error TS2322: Type '"x"' is not assignable to type '"id" | "pid"'.
+basic.ts(12,32): error TS2322: Type '"name"' is not assignable to type '"nme"'.
+basic.ts(13,4): error TS2345: Argument of type '"name"' is not assignable to parameter of type '`${string}Changed`'.
+basic.ts(17,7): error TS2322: Type '`y${string}`' is not assignable to type '`x${string}`'.
+basic.ts(18,15): error TS2322: Type '{ a: 1; }' is not assignable to type 'string | number | bigint | boolean | null | undefined'.
+basic.ts(20,7): error TS2322: Type '"s"' is not assignable to type '"mundefinednull1" | "sundefinednull1"'.
+exit 2

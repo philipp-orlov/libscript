@@ -1,0 +1,4 @@
+conflict_markers.ts(2,1): error TS1185: Merge conflict marker encountered.
+conflict_markers.ts(4,1): error TS1185: Merge conflict marker encountered.
+conflict_markers.ts(6,1): error TS1185: Merge conflict marker encountered.
+exit 2

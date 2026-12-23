@@ -1,0 +1,43 @@
+numbers_and_math.ts(2,11): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+numbers_and_math.ts(2,16): error TS2339: Property 'foo' does not exist on type 'string'.
+numbers_and_math.ts(3,15): error TS2339: Property 'foo' does not exist on type 'string'.
+numbers_and_math.ts(4,18): error TS2339: Property 'foo' does not exist on type 'string'.
+numbers_and_math.ts(5,26): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type '"x"' is not assignable to type 'keyof NumberFormatOptionsStyleRegistry | undefined'.
+numbers_and_math.ts(6,3): error TS2339: Property 'foo' does not exist on type '1.5'.
+numbers_and_math.ts(7,15): error TS2339: Property 'foo' does not exist on type 'string'.
+numbers_and_math.ts(8,13): error TS2339: Property 'foo' does not exist on type 'number'.
+numbers_and_math.ts(9,19): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+numbers_and_math.ts(10,23): error TS2339: Property 'foo' does not exist on type 'boolean'.
+numbers_and_math.ts(11,8): error TS2540: Cannot assign to 'MAX_SAFE_INTEGER' because it is a read-only property.
+numbers_and_math.ts(12,16): error TS2339: Property 'foo' does not exist on type 'number'.
+numbers_and_math.ts(13,15): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+numbers_and_math.ts(13,20): error TS2339: Property 'foo' does not exist on type 'number'.
+numbers_and_math.ts(14,17): error TS2339: Property 'foo' does not exist on type 'number'.
+numbers_and_math.ts(15,7): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+numbers_and_math.ts(16,13): error TS2339: Property 'foo' does not exist on type 'boolean'.
+numbers_and_math.ts(17,10): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+numbers_and_math.ts(18,21): error TS2339: Property 'foo' does not exist on type 'number'.
+numbers_and_math.ts(19,10): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+numbers_and_math.ts(20,6): error TS2540: Cannot assign to 'PI' because it is a read-only property.
+numbers_and_math.ts(21,9): error TS2339: Property 'foo' does not exist on type 'number'.
+numbers_and_math.ts(22,6): error TS2554: Expected 1 arguments, but got 0.
+numbers_and_math.ts(22,14): error TS2339: Property 'foo' does not exist on type 'number'.
+numbers_and_math.ts(23,6): error TS2339: Property 'foo' does not exist on type 'Math'.
+numbers_and_math.ts(24,18): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+numbers_and_math.ts(25,11): error TS2345: Argument of type 'bigint' is not assignable to parameter of type 'number'.
+numbers_and_math.ts(26,13): error TS2554: Expected 0 arguments, but got 1.
+numbers_and_math.ts(27,5): error TS2339: Property 'foo' does not exist on type 'number'.
+numbers_and_math.ts(28,10): error TS2339: Property 'foo' does not exist on type 'number'.
+numbers_and_math.ts(30,1): error TS2539: Cannot assign to 'undefined' because it is not a variable.
+numbers_and_math.ts(31,1): error TS2365: Operator '+' cannot be applied to types 'Number' and 'number'.
+numbers_and_math.ts(32,7): error TS2322: Type 'Number' is not assignable to type 'number'.
+  'number' is a primitive, but 'Number' is a wrapper object. Prefer using 'number' when possible.
+numbers_and_math.ts(33,12): error TS2339: Property 'foo' does not exist on type 'boolean'.
+numbers_and_math.ts(34,26): error TS2339: Property 'foo' does not exist on type 'boolean'.
+numbers_and_math.ts(36,1): error TS2349: This expression is not callable.
+  Type 'Math' has no call signatures.
+numbers_and_math.ts(37,5): error TS2351: This expression is not constructable.
+  Type 'Math' has no construct signatures.
+exit 2

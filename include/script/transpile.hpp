@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -40,6 +41,9 @@ struct TranspileOptions
     /// Reads of these names print as the given source text instead: a global name, or a dotted chain of property reads
     /// on one (`process.env.NODE_ENV` -> `"production"`). Not where the name is a local, nor as an assignment's target.
     std::vector<std::pair<std::string, std::string>> defines;
+    /// Calls of these names, or of a property under one, print as `void 0`, with none of their arguments run
+    /// (`console` -> every `console.log(...)`). Not where the name is a local.
+    std::vector<std::string> drop;
     /// The level the printer's own line breaks start at, two spaces each: for code that goes inside other code (a
     /// bundle's list of modules). Line breaks inside literals stay as they are. Not used with `minify`. -1: the code of
     /// the function form starts at the left margin, as the function does.
@@ -47,6 +51,9 @@ struct TranspileOptions
     /// False: `info.exports` does not say which local exports never change (`fixed` is false for all). To find them
     /// takes one more walk of the whole tree.
     bool fixedExports = true;
+    /// Whether the imports whose names no code reads go, and with them the modules nothing else asks for. Not set: in
+    /// TypeScript only, where they are types.
+    std::optional<bool> dropUnreadImports;
 };
 
 struct TranspileResult

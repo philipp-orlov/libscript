@@ -1,0 +1,4 @@
+a.d.ts(1,64): error TS2451: Cannot redeclare block-scoped variable 'part'.
+b.d.ts(1,38): error TS2451: Cannot redeclare block-scoped variable 'part'.
+main.ts(2,7): error TS2322: Type 'string' is not assignable to type 'number'.
+exit 2

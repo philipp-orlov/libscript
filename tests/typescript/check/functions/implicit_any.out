@@ -1,0 +1,29 @@
+implicit_any.ts(1,12): error TS7006: Parameter 'x' implicitly has an 'any' type.
+implicit_any.ts(1,17): error TS7031: Binding element 'y' implicitly has an 'any' type.
+implicit_any.ts(1,23): error TS7031: Binding element 'z' implicitly has an 'any' type.
+implicit_any.ts(1,27): error TS7019: Rest parameter 'r' implicitly has an 'any[]' type.
+implicit_any.ts(2,12): error TS7006: Parameter 'x' implicitly has an 'any' type.
+implicit_any.ts(7,5): error TS7034: Variable 'e' implicitly has type 'any' in some locations where its type cannot be determined.
+implicit_any.ts(8,26): error TS7005: Variable 'e' implicitly has an 'any' type.
+implicit_any.ts(10,18): error TS7010: 'f', which lacks return-type annotation, implicitly has an 'any' return type.
+implicit_any.ts(10,20): error TS7006: Parameter 'x' implicitly has an 'any' type.
+implicit_any.ts(11,18): error TS7010: 'g', which lacks return-type annotation, implicitly has an 'any' return type.
+implicit_any.ts(12,15): error TS7010: 'm', which lacks return-type annotation, implicitly has an 'any' return type.
+implicit_any.ts(12,17): error TS7006: Parameter 'x' implicitly has an 'any' type.
+implicit_any.ts(12,21): error TS7008: Member 'n' implicitly has an 'any' type.
+implicit_any.ts(12,25): error TS7006: Parameter 'a' implicitly has an 'any' type.
+implicit_any.ts(12,35): error TS7013: Construct signature, which lacks return-type annotation, implicitly has an 'any' return type.
+implicit_any.ts(12,40): error TS7006: Parameter 'b' implicitly has an 'any' type.
+implicit_any.ts(13,15): error TS7006: Parameter 'x' implicitly has an 'any' type.
+implicit_any.ts(15,11): error TS7008: Member 'p' implicitly has an 'any' type.
+implicit_any.ts(15,23): error TS7006: Parameter 'z' implicitly has an 'any' type.
+implicit_any.ts(17,7): error TS7022: 'k' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+implicit_any.ts(17,26): error TS7023: 'k2' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+implicit_any.ts(18,5): error TS7022: 'l' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+implicit_any.ts(19,12): error TS7008: Member '[k]' implicitly has an 'any' type.
+implicit_any.ts(21,11): error TS7006: Parameter 'a' implicitly has an 'any' type.
+implicit_any.ts(22,17): error TS7053: Element implicitly has an 'any' type because expression of type '"foo"' can't be used to index type '{}'.
+  Property 'foo' does not exist on type '{}'.
+implicit_any.ts(22,29): error TS7053: Element implicitly has an 'any' type because expression of type '1' can't be used to index type '{}'.
+  Property '1' does not exist on type '{}'.
+exit 2

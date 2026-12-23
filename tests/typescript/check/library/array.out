@@ -1,0 +1,47 @@
+array.ts(2,70): error TS2551: Property 'toFixed' does not exist on type 'string'. Did you mean 'fixed'?
+array.ts(3,86): error TS2339: Property 'foo' does not exist on type 'string'.
+array.ts(4,33): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'number' is not assignable to parameter of type 'ConcatArray<never>'.
+array.ts(5,1): error TS2532: Object is possibly 'undefined'.
+array.ts(6,8): error TS2345: Argument of type '(x: number, y: number) => boolean' is not assignable to parameter of type '(a: number, b: number) => number'.
+  Type 'boolean' is not assignable to type 'number'.
+array.ts(7,25): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array.ts(8,11): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array.ts(8,28): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array.ts(8,41): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+array.ts(8,53): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array.ts(9,26): error TS2339: Property 'foo' does not exist on type '(string | number)[]'.
+array.ts(10,24): error TS2339: Property 'foo' does not exist on type '(string | number)[]'.
+array.ts(11,1): error TS2532: Object is possibly 'undefined'.
+array.ts(11,26): error TS2339: Property 'foo' does not exist on type '[number, number]'.
+array.ts(12,39): error TS2339: Property 'foo' does not exist on type 'number'.
+array.ts(12,46): error TS2339: Property 'foo' does not exist on type 'number'.
+array.ts(13,40): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array.ts(13,63): error TS2339: Property 'foo' does not exist on type 'string[]'.
+array.ts(13,93): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array.ts(13,110): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array.ts(14,23): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array.ts(14,41): error TS2339: Property 'foo' does not exist on type 'any[]'.
+array.ts(14,66): error TS2339: Property 'foo' does not exist on type 'string[]'.
+array.ts(14,88): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array.ts(15,11): error TS2345: Argument of type '(x: any, i: any, arr: any, extra: any) => void' is not assignable to parameter of type '(value: number, index: number, array: number[]) => void'.
+  Target signature provides too few arguments. Expected 4 or more, but got 3.
+array.ts(15,12): error TS7006: Parameter 'x' implicitly has an 'any' type.
+array.ts(15,15): error TS7006: Parameter 'i' implicitly has an 'any' type.
+array.ts(15,18): error TS7006: Parameter 'arr' implicitly has an 'any' type.
+array.ts(15,23): error TS7006: Parameter 'extra' implicitly has an 'any' type.
+array.ts(16,1): error TS2532: Object is possibly 'undefined'.
+array.ts(17,11): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'string' is not assignable to type 'number'.
+array.ts(18,8): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array.ts(19,16): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array.ts(20,8): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array.ts(21,13): error TS2339: Property 'foo' does not exist on type '(string | number)[]'.
+array.ts(22,14): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array.ts(23,11): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array.ts(24,21): error TS2339: Property 'foo' does not exist on type 'number'.
+array.ts(25,1): error TS2532: Object is possibly 'undefined'.
+array.ts(25,53): error TS2339: Property 'foo' does not exist on type 'number[]'.
+exit 2

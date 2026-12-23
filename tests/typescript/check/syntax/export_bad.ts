@@ -1,0 +1,10 @@
+export { a b };
+export * as from "x";
+export a;
+export default;
+export default const x = 1;
+export let;
+export { "a" };
+export { if };
+export * "x";
+export = ;

@@ -1,0 +1,18 @@
+basic.ts(6,13): error TS2339: Property 'q' does not exist on type 'A'.
+basic.ts(8,26): error TS2339: Property 'foo' does not exist on type 'string'.
+basic.ts(8,53): error TS18048: 'p2' is possibly 'undefined'.
+basic.ts(8,56): error TS2339: Property 'foo' does not exist on type 'number'.
+basic.ts(8,86): error TS2339: Property 'foo' does not exist on type 'boolean'.
+basic.ts(8,113): error TS18048: 'p6' is possibly 'undefined'.
+basic.ts(8,116): error TS2339: Property 'foo' does not exist on type 'string | number | { w: boolean[]; } | (() => Date)'.
+  Property 'foo' does not exist on type 'string'.
+basic.ts(15,26): error TS2339: Property 'foo' does not exist on type 'boolean'.
+basic.ts(15,56): error TS2339: Property 'foo' does not exist on type '"a" | 1 | boolean'.
+  Property 'foo' does not exist on type '"a"'.
+basic.ts(15,86): error TS2339: Property 'foo' does not exist on type 'number'.
+basic.ts(16,17): error TS2493: Tuple type '[1, 2]' of length '2' has no element at index '2'.
+basic.ts(17,17): error TS2493: Tuple type '[1, 2]' of length '2' has no element at index '2'.
+basic.ts(18,19): error TS2339: Property 'foo' does not exist on type 'string[]'.
+basic.ts(21,12): error TS2537: Type 'A' has no matching index signature for type 'string'.
+basic.ts(22,65): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

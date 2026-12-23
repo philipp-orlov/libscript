@@ -1,0 +1,61 @@
+jsdoc_extends_names.js(3,46): error TS7006: Parameter 'v' implicitly has an 'any' type.
+jsdoc_extends_names.js(8,18): error TS2304: Cannot find name 'v'.
+jsdoc_extends_names.js(10,18): error TS2304: Cannot find name 'v'.
+jsdoc_extends_names.js(16,18): error TS8026: Expected Base<T> type arguments; provide these with an '@extends' tag.
+jsdoc_extends_names.js(18,18): error TS8026: Expected Base<T> type arguments; provide these with an '@extends' tag.
+jsdoc_extends_names.js(19,15): error TS2503: Cannot find namespace 'w'.
+jsdoc_extends_names.js(19,17): error TS8023: JSDoc '@extends Base' does not match the 'extends Base' clause.
+jsdoc_extends_names.js(20,18): error TS8026: Expected Base<T> type arguments; provide these with an '@extends' tag.
+jsdoc_extends_names.js(21,15): error TS2503: Cannot find namespace 'x'.
+jsdoc_extends_names.js(21,17): error TS8023: JSDoc '@extends Base' does not match the 'extends Base' clause.
+jsdoc_extends_names.js(22,18): error TS8026: Expected Base<T> type arguments; provide these with an '@extends' tag.
+jsdoc_extends_names.js(24,18): error TS2863: A class cannot extend a primitive type like 'any'. Classes can only extend constructable values.
+jsdoc_extends_names.js(26,20): error TS2339: Property 'v' does not exist on type '{ Base: typeof Base; Other: typeof Other; P: typeof P; }'.
+jsdoc_extends_names.js(29,15): error TS2304: Cannot find name 'Q'.
+jsdoc_extends_names.js(29,15): error TS8023: JSDoc '@extends Q' does not match the 'extends Other' clause.
+jsdoc_extends_names.js(32,19): error TS2304: Cannot find name 'v'.
+jsdoc_extends_names.js(34,19): error TS2304: Cannot find name 'v'.
+jsdoc_extends_names.js(35,15): error TS2314: Generic type 'Base<T>' requires 1 type argument(s).
+jsdoc_extends_names.js(36,19): error TS8026: Expected Base<T> type arguments; provide these with an '@extends' tag.
+jsdoc_extends_names.js(38,19): error TS2304: Cannot find name 'v'.
+jsdoc_extends_names.js(39,15): error TS8023: JSDoc '@extends Array' does not match the 'extends Other' clause.
+jsdoc_extends_names.js(39,21): error TS2304: Cannot find name 'Zz'.
+jsdoc_extends_names.js(44,19): error TS2315: Type 'Other' is not generic.
+jsdoc_extends_names.js(48,24): error TS2339: Property 'Other' does not exist on type 'typeof Other'.
+jsdoc_extends_names.js(54,19): error TS2508: No base constructor has the specified number of type arguments.
+jsdoc_extends_names.js(62,19): error TS2552: Cannot find name 'Base2'. Did you mean 'Base'?
+jsdoc_extends_names.js(63,15): error TS2304: Cannot find name 'T'.
+jsdoc_extends_names.js(63,15): error TS8023: JSDoc '@extends T' does not match the 'extends Base' clause.
+jsdoc_extends_names.js(64,19): error TS8026: Expected Base<T> type arguments; provide these with an '@extends' tag.
+jsdoc_extends_names.js(65,15): error TS8023: JSDoc '@extends Array' does not match the 'extends (Base)' clause.
+jsdoc_extends_names.js(68,19): error TS2315: Type 'Other' is not generic.
+jsdoc_extends_names.js(69,15): error TS8023: JSDoc '@extends Array' does not match the 'extends w["Base"]' clause.
+jsdoc_extends_names.js(71,15): error TS8023: JSDoc '@extends Array' does not match the 'extends (w).Base' clause.
+jsdoc_extends_names.js(73,15): error TS2503: Cannot find namespace 'x'.
+jsdoc_extends_names.js(75,15): error TS2503: Cannot find namespace 'x'.
+jsdoc_extends_names.js(78,20): error TS2304: Cannot find name 'x'.
+jsdoc_extends_names.js(79,15): error TS2503: Cannot find namespace 'x'.
+jsdoc_extends_names.js(82,19): error TS2315: Type 'Other' is not generic.
+jsdoc_extends_names.js(83,15): error TS8023: JSDoc '@extends Array' does not match the 'extends (w.Base)' clause.
+jsdoc_extends_names.js(86,21): error TS2339: Property 'w' does not exist on type '{ Base: typeof Base; Other: typeof Other; P: typeof P; }'.
+jsdoc_extends_names.js(87,15): error TS2749: 'w' refers to a value, but is being used as a type here. Did you mean 'typeof w'?
+jsdoc_extends_names.js(87,15): error TS8023: JSDoc '@extends w' does not match the 'extends Base' clause.
+jsdoc_extends_names.js(87,16): error TS1005: '}' expected.
+jsdoc_extends_names.js(88,19): error TS8026: Expected Base<T> type arguments; provide these with an '@extends' tag.
+jsdoc_extends_names.js(90,19): error TS2507: Type '() => typeof Other' is not a constructor function type.
+jsdoc_extends_names.js(91,15): error TS2503: Cannot find namespace 'zz'.
+jsdoc_extends_names.js(93,15): error TS2304: Cannot find name 'zz'.
+jsdoc_extends_names.js(95,15): error TS2304: Cannot find name 'zz'.
+jsdoc_extends_names.js(97,15): error TS2304: Cannot find name 'zz'.
+jsdoc_extends_names.js(97,15): error TS8023: JSDoc '@extends zz' does not match the 'extends Other' clause.
+jsdoc_extends_names.js(99,15): error TS2304: Cannot find name 'zz'.
+jsdoc_extends_names.js(101,15): error TS2304: Cannot find name 'zz'.
+jsdoc_extends_names.js(103,15): error TS2314: Generic type 'Base<T>' requires 1 type argument(s).
+jsdoc_extends_names.js(103,15): error TS8023: JSDoc '@extends Base' does not match the 'extends (Other)' clause.
+jsdoc_extends_names.js(106,19): error TS2315: Type 'Other' is not generic.
+jsdoc_extends_names.js(107,15): error TS2304: Cannot find name 'zz'.
+jsdoc_extends_names.js(109,15): error TS2304: Cannot find name 'zz'.
+jsdoc_extends_names.js(109,15): error TS8023: JSDoc '@extends zz' does not match the 'extends Array' clause.
+jsdoc_extends_names.js(111,15): error TS8023: JSDoc '@extends Array' does not match the 'extends (Base)' clause.
+jsdoc_extends_names.js(111,21): error TS2304: Cannot find name 'zz'.
+exit 2

@@ -1,0 +1,3 @@
+type_argument_from_own_base.ts(2,11): error TS2310: Type 'Node1' recursively references itself as a base type.
+type_argument_from_own_base.ts(2,11): error TS5115: Instantiations of the following types appear infinitely circular: 'Holder', 'Tag'.
+exit 2

@@ -1,0 +1,15 @@
+class_factories.ts(4,16): error TS2339: Property 'foo' does not exist on type 'number'.
+class_factories.ts(5,1): error TS2554: Expected 2-3 arguments, but got 1.
+class_factories.ts(6,11): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+class_factories.ts(7,19): error TS2554: Expected 2-3 arguments, but got 4.
+class_factories.ts(8,1): error TS2554: Expected 2 arguments, but got 1.
+class_factories.ts(8,14): error TS2339: Property 'foo' does not exist on type 'Date'.
+class_factories.ts(10,8): error TS2345: Argument of type 'typeof Q' is not assignable to parameter of type 'Ctor<Q, []>'.
+  Cannot assign an abstract constructor type to a non-abstract constructor type.
+class_factories.ts(12,8): error TS2345: Argument of type 'typeof R' is not assignable to parameter of type 'Ctor<R, []>'.
+  Cannot assign a 'private' constructor type to a 'public' constructor type.
+class_factories.ts(13,52): error TS2554: Expected 0 arguments, but got 1.
+class_factories.ts(14,6): error TS2345: Argument of type 'typeof P' is not assignable to parameter of type 'new () => P'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+class_factories.ts(15,21): error TS2339: Property 'foo' does not exist on type 'Map<unknown, unknown>'.
+exit 2

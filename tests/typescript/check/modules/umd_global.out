@@ -1,0 +1,6 @@
+mod.ts(1,12): error TS2686: 'Umd' refers to a UMD global, but the current file is a module. Consider adding an import instead.
+mod.ts(1,65): error TS2339: Property 'foo' does not exist on type 'number'.
+mod.ts(1,70): error TS1315: Global module exports may only appear in declaration files.
+script.ts(1,7): error TS2339: Property 'foo' does not exist on type 'number'.
+script.ts(1,29): error TS2322: Type '2' is not assignable to type '1'.
+exit 2

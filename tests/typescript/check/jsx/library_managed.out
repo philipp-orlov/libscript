@@ -1,0 +1,10 @@
+library_managed.tsx(6,2): error TS2322: Type '{ b: number; }' is not assignable to type 'IntrinsicClassAttributes<A> & Omit<{ a: string; b: number; }, "b"> & Partial<Pick<{ a: string; b: number; }, "b">>'.
+  Property 'a' is missing in type '{ b: number; }' but required in type 'Omit<{ a: string; b: number; }, "b">'.
+library_managed.tsx(7,4): error TS2322: Type 'number' is not assignable to type 'string'.
+library_managed.tsx(8,10): error TS2322: Type 'string' is not assignable to type 'number'.
+library_managed.tsx(9,28): error TS2339: Property 'foo' does not exist on type 'string'.
+library_managed.tsx(10,10): error TS2322: Type 'number' is not assignable to type '(x: A) => void'.
+library_managed.tsx(11,10): error TS2322: Type '{ a: string; c: number; }' is not assignable to type 'IntrinsicClassAttributes<A> & Omit<{ a: string; b: number; }, "b"> & Partial<Pick<{ a: string; b: number; }, "b">>'.
+  Property 'c' does not exist on type 'IntrinsicClassAttributes<A> & Omit<{ a: string; b: number; }, "b"> & Partial<Pick<{ a: string; b: number; }, "b">>'.
+library_managed.tsx(12,36): error TS2339: Property 'foo' does not exist on type '1'.
+exit 2

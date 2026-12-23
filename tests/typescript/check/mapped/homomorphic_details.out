@@ -1,0 +1,16 @@
+homomorphic_details.ts(2,30): error TS2322: Type '"y"' is not assignable to type '"x"'.
+homomorphic_details.ts(3,7): error TS2322: Type 'number' is not assignable to type 'string'.
+homomorphic_details.ts(5,3): error TS2339: Property 'push' does not exist on type 'readonly number[]'.
+homomorphic_details.ts(7,3): error TS2540: Cannot assign to 'b' because it is a read-only property.
+homomorphic_details.ts(8,1): error TS18048: 'd.a' is possibly 'undefined'.
+homomorphic_details.ts(8,5): error TS2339: Property 'foo' does not exist on type '1'.
+homomorphic_details.ts(10,7): error TS2741: Property 'a' is missing in type '{ b: 2; }' but required in type 'Mut<{ a?: 1 | undefined; readonly b: 2; }>'.
+homomorphic_details.ts(11,1): error TS2322: Type '3' is not assignable to type '2'.
+homomorphic_details.ts(12,37): error TS2322: Type '3' is not assignable to type '2'.
+homomorphic_details.ts(14,51): error TS2322: Type 'string' is not assignable to type 'number'.
+homomorphic_details.ts(15,8): error TS2339: Property 'foo' does not exist on type 'string'.
+homomorphic_details.ts(18,3): error TS2339: Property 'a' does not exist on type 'Un<{ a: 1; } | { b: 2; }>'.
+  Property 'a' does not exist on type 'Un<{ b: 2; }>'.
+homomorphic_details.ts(20,41): error TS2353: Object literal may only specify known properties, and 'b' does not exist in type 'Keys<{ a?: 1 | undefined; b: 2; }, "a">'.
+homomorphic_details.ts(21,62): error TS2322: Type '"x"' is not assignable to type '"y"'.
+exit 2

@@ -1,0 +1,12 @@
+declare function compose<A, B, C>(f: (b: B) => C, g: (a: A) => B): (a: A) => C;
+const f1 = compose((x: number) => x > 1, (s: string) => s.length);
+f1("a").foo;
+f1(1);
+compose((x: string) => x, (s: string) => s.length);
+declare function flow<T extends unknown[], U>(f: (...a: T) => U): (...a: T) => U;
+flow((a: string, b = 1) => a + b)("x").foo;
+flow(<T>(x: T) => [x])(1).foo;
+declare function memo<F extends (...a: any[]) => any>(f: F): F & { cache: Map<string, ReturnType<F>> };
+const m = memo((a: number, b: string) => a + b); m(1, 2); m.cache.get("x").foo; m(1, "x").foo;
+declare function debounce<A extends unknown[]>(f: (...a: A) => void, ms: number): (...a: A) => void;
+debounce((x: string) => { }, 1)(1); debounce(x => x.foo, 1);

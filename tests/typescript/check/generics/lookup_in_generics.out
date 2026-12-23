@@ -1,0 +1,10 @@
+lookup_in_generics.ts(4,18): error TS2339: Property 'foo' does not exist on type 'string'.
+lookup_in_generics.ts(5,20): error TS2339: Property 'foo' does not exist on type 'number'.
+lookup_in_generics.ts(6,6): error TS2345: Argument of type '"c"' is not assignable to parameter of type 'keyof Events'.
+lookup_in_generics.ts(7,13): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+lookup_in_generics.ts(8,3): error TS2554: Expected 2 arguments, but got 1.
+lookup_in_generics.ts(9,15): error TS2322: Type 'string' is not assignable to type 'number'.
+lookup_in_generics.ts(10,60): error TS2554: Expected 1 arguments, but got 2.
+lookup_in_generics.ts(11,66): error TS2345: Argument of type '["x"]' is not assignable to parameter of type 'E["a"] extends void ? [] : [E["a"]]'.
+lookup_in_generics.ts(11,89): error TS2339: Property 'foo' does not exist on type 'E["a"]'.
+exit 2

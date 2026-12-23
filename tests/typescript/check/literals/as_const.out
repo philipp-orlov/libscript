@@ -1,0 +1,15 @@
+as_const.ts(2,3): error TS2339: Property 'foo' does not exist on type 'readonly [1, "a", { readonly k: readonly [true]; }]'.
+as_const.ts(3,8): error TS2540: Cannot assign to '0' because it is a read-only property.
+as_const.ts(4,3): error TS2339: Property 'push' does not exist on type 'readonly [1, "a", { readonly k: readonly [true]; }]'.
+as_const.ts(6,3): error TS2540: Cannot assign to 'x' because it is a read-only property.
+as_const.ts(7,5): error TS2540: Cannot assign to 'z' because it is a read-only property.
+as_const.ts(8,3): error TS2339: Property 'foo' does not exist on type '{ readonly x: 1; readonly y: { readonly z: "a"; }; readonly f: () => number; }'.
+as_const.ts(9,31): error TS2339: Property 'foo' does not exist on type '"a1"'.
+as_const.ts(10,26): error TS2339: Property 'foo' does not exist on type '-1'.
+as_const.ts(11,11): error TS1355: A 'const' assertion can only be applied to references to enum members, or string, number, boolean, array, or object literals.
+as_const.ts(12,11): error TS1355: A 'const' assertion can only be applied to references to enum members, or string, number, boolean, array, or object literals.
+as_const.ts(16,1): error TS2322: Type '"y"' is not assignable to type '"x"'.
+as_const.ts(17,33): error TS2339: Property 'foo' does not exist on type 'readonly [1, "a", { readonly k: readonly [true]; }, 3]'.
+as_const.ts(18,11): error TS1355: A 'const' assertion can only be applied to references to enum members, or string, number, boolean, array, or object literals.
+as_const.ts(19,26): error TS2540: Cannot assign to 'length' because it is a read-only property.
+exit 2

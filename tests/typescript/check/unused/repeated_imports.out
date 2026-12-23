@@ -1,0 +1,22 @@
+d.ts(1,8): error TS2300: Duplicate identifier 'type'.
+d.ts(3,8): error TS2300: Duplicate identifier 'type'.
+d.ts(3,21): error TS6133: 'v2' is declared but its value is never read.
+d.ts(4,10): error TS2300: Duplicate identifier 'v'.
+d.ts(4,10): error TS6133: 'v' is declared but its value is never read.
+d.ts(5,10): error TS2300: Duplicate identifier 'v'.
+d.ts(5,13): error TS6133: 'w' is declared but its value is never read.
+d.ts(6,13): error TS2300: Duplicate identifier 'v'.
+d.ts(7,8): error TS2300: Duplicate identifier 'x'.
+d.ts(7,8): error TS6133: 'x' is declared but its value is never read.
+d.ts(8,8): error TS2300: Duplicate identifier 'x'.
+e.ts(1,22): error TS2439: Import or export declaration in an ambient module declaration cannot reference module through relative module name.
+e.ts(1,29): error TS2300: Duplicate identifier 'z'.
+e.ts(2,1): error TS2439: Import or export declaration in an ambient module declaration cannot reference module through relative module name.
+e.ts(2,15): error TS2300: Duplicate identifier 'z'.
+e.ts(4,22): error TS2300: Duplicate identifier 'q'.
+e.ts(4,22): error TS6133: 'q' is declared but its value is never read.
+e.ts(5,8): error TS2300: Duplicate identifier 'q'.
+e.ts(6,8): error TS6133: 'r' is declared but its value is never read.
+e.ts(10,22): error TS2439: Import or export declaration in an ambient module declaration cannot reference module through relative module name.
+e.ts(10,40): error TS2307: Cannot find module './a' or its corresponding type declarations.
+exit 2

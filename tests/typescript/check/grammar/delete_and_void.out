@@ -1,0 +1,10 @@
+delete_and_void.ts(3,8): error TS2790: The operand of a 'delete' operator must be optional.
+delete_and_void.ts(4,8): error TS2704: The operand of a 'delete' operator cannot be a read-only property.
+delete_and_void.ts(5,8): error TS1102: 'delete' cannot be called on an identifier in strict mode.
+delete_and_void.ts(5,8): error TS2703: The operand of a 'delete' operator must be a property reference.
+delete_and_void.ts(7,8): error TS2703: The operand of a 'delete' operator must be a property reference.
+delete_and_void.ts(8,8): error TS2703: The operand of a 'delete' operator must be a property reference.
+delete_and_void.ts(10,49): error TS18011: The operand of a 'delete' operator cannot be a private identifier.
+delete_and_void.ts(10,80): error TS2703: The operand of a 'delete' operator must be a property reference.
+delete_and_void.ts(12,8): error TS2704: The operand of a 'delete' operator cannot be a read-only property.
+exit 2

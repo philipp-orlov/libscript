@@ -1,0 +1,13 @@
+return_widening.ts(3,15): error TS2322: Type 'number' is not assignable to type 'string'.
+return_widening.ts(7,15): error TS2322: Type 'boolean' is not assignable to type 'string | number'.
+return_widening.ts(8,31): error TS2322: Type 'number' is not assignable to type 'string'.
+return_widening.ts(9,45): error TS2322: Type '"y"' is not assignable to type '"x"'.
+return_widening.ts(10,22): error TS2322: Type '"y"' is not assignable to type '"x"'.
+return_widening.ts(11,56): error TS2322: Type 'number' is not assignable to type 'string'.
+return_widening.ts(12,46): error TS2322: Type 'Generator<string, number, unknown>' is not assignable to type 'Generator<number, any, any>'.
+  The types returned by 'next(...)' are incompatible between these types.
+    Type 'IteratorResult<string, number>' is not assignable to type 'IteratorResult<number, any>'.
+      Type 'IteratorYieldResult<string>' is not assignable to type 'IteratorResult<number, any>'.
+        Type 'IteratorYieldResult<string>' is not assignable to type 'IteratorYieldResult<number>'.
+          Type 'string' is not assignable to type 'number'.
+exit 2

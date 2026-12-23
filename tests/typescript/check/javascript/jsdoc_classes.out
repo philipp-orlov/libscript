@@ -1,0 +1,41 @@
+jsdoc_classes.js(23,10): error TS2339: Property 'w' does not exist on type 'Base'.
+jsdoc_classes.js(25,5): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_classes.js(26,5): error TS2322: Type '3' is not assignable to type '1'.
+jsdoc_classes.js(31,3): error TS4121: This member cannot have a JSDoc comment with an '@override' tag because its containing class 'Base' does not extend another class.
+jsdoc_classes.js(33,7): error TS2415: Class 'Der' incorrectly extends base class 'Base'.
+  Property 's' is private in type 'Der' but not in type 'Base'.
+jsdoc_classes.js(34,23): error TS2341: Property 'q' is private and only accessible within class 'Base'.
+jsdoc_classes.js(34,26): error TS2322: Type '2' is not assignable to type '1'.
+jsdoc_classes.js(34,55): error TS2341: Property 'u' is private and only accessible within class 'Base'.
+jsdoc_classes.js(34,65): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_classes.js(34,74): error TS2339: Property 'w' does not exist on type 'Der'.
+jsdoc_classes.js(38,3): error TS4122: This member cannot have a JSDoc comment with an '@override' tag because it is not declared in the base class 'Base'.
+jsdoc_classes.js(45,20): error TS2322: Type 'number' is not assignable to type 'string'.
+jsdoc_classes.js(49,24): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_classes.js(51,15): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_classes.js(52,18): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_classes.js(54,19): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_classes.js(56,16): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_classes.js(58,25): error TS2445: Property 'p' is protected and only accessible within class 'Base' and its subclasses.
+jsdoc_classes.js(58,30): error TS2341: Property 'q' is private and only accessible within class 'Base'.
+jsdoc_classes.js(58,35): error TS2540: Cannot assign to 'r' because it is a read-only property.
+jsdoc_classes.js(58,44): error TS2540: Cannot assign to 't' because it is a read-only property.
+jsdoc_classes.js(58,53): error TS2341: Property 'u' is private and only accessible within class 'Base'.
+jsdoc_classes.js(58,58): error TS2445: Property 'm' is protected and only accessible within class 'Base' and its subclasses.
+jsdoc_classes.js(58,65): error TS2445: Property 'v' is protected and only accessible within class 'Base' and its subclasses.
+jsdoc_classes.js(58,70): error TS2341: Property 'pr' is private and only accessible within class 'Base'.
+jsdoc_classes.js(58,70): error TS2540: Cannot assign to 'pr' because it is a read-only property.
+jsdoc_classes.js(58,83): error TS2341: Property 'ps' is private and only accessible within class 'Base'.
+jsdoc_classes.js(59,10): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_classes.js(59,15): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_classes.js(59,27): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_classes.js(66,3): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_classes.js(68,12): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_classes.js(68,23): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_classes.js(70,12): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_classes.js(72,13): error TS2322: Type 'number' is not assignable to type 'string'.
+jsdoc_classes.js(74,19): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_classes.js(74,27): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_classes.js(74,39): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_classes.js(74,47): error TS2339: Property 'zz' does not exist on type 'string'.
+exit 2

@@ -1,0 +1,6 @@
+jsx_errors.tsx(2,12): error TS17008: JSX element 'div' has no corresponding closing tag.
+jsx_errors.tsx(4,16): error TS17002: Expected corresponding JSX closing tag for 'a'.
+jsx_errors.tsx(5,16): error TS1145: '{' or JSX element expected.
+jsx_errors.tsx(5,19): error TS1382: Unexpected token. Did you mean `{'>'}` or `&gt;`?
+jsx_errors.tsx(7,1): error TS1005: '</' expected.
+exit 2

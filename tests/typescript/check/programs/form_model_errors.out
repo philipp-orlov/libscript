@@ -1,0 +1,10 @@
+form_model_errors.ts(61,17): error TS2540: Cannot assign to 'values' because it is a read-only property.
+form_model_errors.ts(78,29): error TS2322: Type '(string | undefined)[]' is not assignable to type 'string[]'.
+  Type 'string | undefined' is not assignable to type 'string'.
+    Type 'undefined' is not assignable to type 'string'.
+form_model_errors.ts(91,51): error TS2741: Property 'count' is missing in type '{ sku: string; }' but required in type '{ sku: string; count: number; }'.
+form_model_errors.ts(98,83): error TS2339: Property 'age' does not exist on type '{ name: string; email: string; }'.
+form_model_errors.ts(99,10): error TS2345: Argument of type '"customer.nam"' is not assignable to parameter of type '"customer" | "customer.email" | "customer.name" | "gift" | "lines" | `lines.${number}` | `lines.${number}.count` | `lines.${number}.sku`'.
+form_model_errors.ts(99,69): error TS2345: Argument of type 'string' is not assignable to parameter of type 'boolean'.
+form_model_errors.ts(100,7): error TS2322: Type 'number' is not assignable to type 'string'.
+exit 2

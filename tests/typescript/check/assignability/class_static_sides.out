@@ -1,0 +1,16 @@
+class_static_sides.ts(2,5): error TS2322: Type 'typeof B' is not assignable to type 'typeof A'.
+  The types returned by 'make()' are incompatible between these types.
+    Property 'a' is missing in type 'B' but required in type 'A'.
+class_static_sides.ts(4,1): error TS2322: Type 'typeof B' is not assignable to type '{ make(): { a: number; }; }'.
+  The types returned by 'make()' are incompatible between these types.
+    Property 'a' is missing in type 'B' but required in type '{ a: number; }'.
+class_static_sides.ts(6,1): error TS2322: Type 'typeof B' is not assignable to type 'new () => A'.
+  Property 'a' is missing in type 'B' but required in type 'A'.
+class_static_sides.ts(9,5): error TS2322: Type 'typeof A' is not assignable to type 'typeof C'.
+  Property 'c' is missing in type 'A' but required in type 'C'.
+class_static_sides.ts(11,7): error TS2322: Type 'typeof C' is not assignable to type '{ prototype: B; }'.
+  Types of property 'prototype' are incompatible.
+    Property 'b' is missing in type 'C' but required in type 'B'.
+class_static_sides.ts(13,7): error TS2322: Type 'typeof A' is not assignable to type '() => A'.
+  Type 'typeof A' provides no match for the signature '(): A'.
+exit 2

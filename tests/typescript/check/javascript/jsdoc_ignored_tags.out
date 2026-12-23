@@ -1,0 +1,9 @@
+jsdoc_ignored_tags.js(6,18): error TS1005: '}' expected.
+jsdoc_ignored_tags.js(8,14): error TS1110: Type expected.
+jsdoc_ignored_tags.js(8,15): error TS1005: '}' expected.
+jsdoc_ignored_tags.js(9,21): error TS1003: Identifier expected.
+jsdoc_ignored_tags.js(10,30): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+jsdoc_ignored_tags.js(10,44): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+jsdoc_ignored_tags.js(11,25): error TS2749: 'K' refers to a value, but is being used as a type here. Did you mean 'typeof K'?
+jsdoc_ignored_tags.js(12,15): error TS1005: '}' expected.
+exit 2

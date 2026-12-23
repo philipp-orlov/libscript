@@ -1,0 +1,29 @@
+commonjs_exports.js(2,106): error TS7008: Member 'g' implicitly has an 'any' type.
+commonjs_exports.js(3,11): error TS2339: Property 'zz' does not exist on type '1'.
+commonjs_exports.js(3,25): error TS2339: Property 'zz' does not exist on type '"s"'.
+commonjs_exports.js(3,39): error TS2339: Property 'zz' does not exist on type 'true'.
+commonjs_exports.js(3,53): error TS2339: Property 'zz' does not exist on type '1n'.
+commonjs_exports.js(3,67): error TS2339: Property 'zz' does not exist on type 'number[]'.
+commonjs_exports.js(3,81): error TS2339: Property 'zz' does not exist on type '{ x: number; }'.
+commonjs_exports.js(3,99): error TS18048: 'exports.h' is possibly 'undefined'.
+commonjs_exports.js(3,123): error TS2339: Property 'zz' does not exist on type '-1'.
+commonjs_exports.js(3,137): error TS2339: Property 'zz' does not exist on type '"t"'.
+commonjs_exports.js(3,141): error TS7008: Member 'k' implicitly has an 'any[]' type.
+commonjs_exports.js(4,136): error TS2339: Property 'zz' does not exist on type '1'.
+commonjs_exports.js(4,150): error TS2339: Property 'zz' does not exist on type 'number'.
+commonjs_exports.js(4,164): error TS2339: Property 'zz' does not exist on type '{ q: number; }'.
+commonjs_exports.js(4,178): error TS2339: Property 'zz' does not exist on type 'number'.
+commonjs_exports.js(4,192): error TS2339: Property 'zz' does not exist on type 'number'.
+commonjs_exports.js(5,41): error TS2339: Property 'zz' does not exist on type '2'.
+commonjs_exports.js(5,87): error TS2339: Property 'zz' does not exist on type '"x"'.
+commonjs_exports.js(5,106): error TS2339: Property 'zz' does not exist on type 'typeof import("/test/commonjs_exports")'.
+commonjs_exports.js(5,147): error TS2339: Property 'zz' does not exist on type '1'.
+commonjs_exports.js(5,161): error TS2339: Property 'zz' does not exist on type '1'.
+commonjs_exports.js(6,41): error TS2339: Property 'zz' does not exist on type '1'.
+commonjs_exports.js(6,57): error TS2339: Property 'zz' does not exist on type '1'.
+commonjs_exports.js(6,93): error TS2339: Property 'zz' does not exist on type 'symbol'.
+commonjs_exports.js(6,148): error TS2339: Property 'zz' does not exist on type 'number'.
+commonjs_exports.js(7,50): error TS2339: Property 'zz' does not exist on type 'number'.
+commonjs_exports.js(7,89): error TS2339: Property 'zz' does not exist on type '1'.
+commonjs_exports.js(7,130): error TS2339: Property 'zz' does not exist on type '1'.
+exit 2

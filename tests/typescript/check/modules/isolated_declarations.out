@@ -1,0 +1,17 @@
+isolated_declarations.ts(4,18): error TS9017: Only const arrays can be inferred with --isolatedDeclarations.
+isolated_declarations.ts(5,37): error TS9017: Only const arrays can be inferred with --isolatedDeclarations.
+isolated_declarations.ts(6,39): error TS9039: Type containing private name 'x' can't be used with --isolatedDeclarations.
+isolated_declarations.ts(8,18): error TS9007: Function must have an explicit return type annotation with --isolatedDeclarations.
+isolated_declarations.ts(10,10): error TS9012: Property must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations.ts(14,19): error TS9011: Parameter must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations.ts(15,10): error TS9012: Property must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations.ts(17,12): error TS9010: Variable must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations.ts(18,16): error TS9037: Default exports can't be inferred with --isolatedDeclarations.
+isolated_declarations.ts(21,7): error TS9010: Variable must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations.ts(23,17): error TS9007: Function must have an explicit return type annotation with --isolatedDeclarations.
+isolated_declarations.ts(24,1): error TS9023: Assigning properties to functions without declaring them is not supported with --isolatedDeclarations. Add an explicit declaration for the properties assigned to this function.
+isolated_declarations.ts(25,14): error TS9010: Variable must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations.ts(25,40): error TS9010: Variable must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations.ts(25,89): error TS9010: Variable must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations.ts(26,107): error TS9015: Objects that contain spread assignments can't be inferred with --isolatedDeclarations.
+exit 2

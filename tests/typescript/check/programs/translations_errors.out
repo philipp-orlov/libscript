@@ -1,0 +1,9 @@
+translations_errors.ts(25,3): error TS2741: Property 'empty' is missing in type '{ items: string; ship: { on: string; }; }' but required in type 'SameShape<{ readonly empty: "Your cart is empty"; readonly items: "{count:number} items for {user}"; readonly ship: { readonly on: "Ships on {day:date}"; }; }>'.
+translations_errors.ts(37,47): error TS18047: 'node' is possibly 'null'.
+translations_errors.ts(53,22): error TS2345: Argument of type '"fr"' is not assignable to parameter of type '"de" | "en"'.
+translations_errors.ts(54,24): error TS2554: Expected 1 arguments, but got 2.
+translations_errors.ts(54,29): error TS2554: Expected 2 arguments, but got 1.
+translations_errors.ts(55,31): error TS2322: Type 'string' is not assignable to type 'number'.
+translations_errors.ts(56,33): error TS2353: Object literal may only specify known properties, and 'date' does not exist in type 'ArgsOf<"Ships on {day:date}">'.
+translations_errors.ts(57,59): error TS2820: Type '"cart.ship"' is not assignable to type '"cart.empty" | "cart.items" | "cart.ship.on" | "title"'. Did you mean '"cart.ship.on"'?
+exit 2

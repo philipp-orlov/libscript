@@ -40,6 +40,7 @@
 #include "script/internal/vm/bytecode.hpp"
 #include "script/internal/vm/census.hpp"
 #include "script/internal/vm/convert.hpp"
+#include "script/internal/vm/host.hpp"
 #include "script/internal/vm/object.hpp"
 #include "script/internal/vm/operators.hpp"
 #include "opt_analysis.hpp"
@@ -111,25 +112,15 @@ const Stubs& stubs()
     static Stubs result = [] {
         Stubs st;
         Asm a;
-        a.abiEnter();
-        a.push(RBP);
-        a.push(R12);
-        a.push(R14);
-        a.push(R15);
-        a.aluI(5, RSP, 8);
+        a.hostEnter();
         a.mov(R12, RDI);
         a.movImm(R14, kNumberTag);
         a.movImm(R15, kNotCellMask);
         a.movImm(RBP, kDoubleOffset);
         a.mov(RAX, RCX);
         a.mov(RDI, mem(RSI, std::int32_t(offsetof(Frame, R))));
-        a.callReg(RAX);
-        a.aluI(0, RSP, 8);
-        a.pop(R15);
-        a.pop(R14);
-        a.pop(R12);
-        a.pop(RBP);
-        a.abiLeave();
+        a.hostCall(RAX);
+        a.hostLeave();
         a.ret();
         a.align(16);
         const std::int32_t osr = a.here();
@@ -287,7 +278,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitStep(VM* vm, std::uint32_t in
 }
 
 extern "C" SCRIPT_JIT_ABI double scriptVmJitPower(double x, double y) noexcept { return power(x, y); }
-extern "C" SCRIPT_JIT_ABI double scriptVmJitMod(double x, double y) noexcept { return std::fmod(x, y); }
+extern "C" SCRIPT_JIT_ABI double scriptVmJitMod(double x, double y) noexcept { return remainderOf(x, y); }
 
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitSuspend(VM* vm, std::uint32_t index)
 {
@@ -967,7 +958,15 @@ extern "C" SCRIPT_JIT_ABI void scriptVmOptLoopEntryFail(VM* vm, std::uint32_t he
     optEntryFail(vm, header);
 }
 
-Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code);
+/// The frame that waits for optimized code: its registers, and the loop head it is at (~0u: at the function's entry, with
+/// `args` arguments given). The compiler may read what is live there, for a guess that its code checks.
+struct WaitingFrame
+{
+    const JSValue* R = nullptr;
+    std::uint32_t at = ~0u;
+    std::uint32_t args = 0;
+};
+Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& frame);
 
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
 /// SCRIPT_VM_PERFMAP=1: name the code for `perf report` in /tmp/perf-<pid>.map (`tier` is js for the baseline code,
@@ -1003,12 +1002,12 @@ int tier2Compiles = 0;
 #endif
 
 /// Compile `code`'s optimized code and make it the function's entry; false when it could not be made.
-bool installTier2(VM* vm, CodeBlock* code)
+bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame)
 {
     const VM::CodeWork busy(*vm);
     const std::uint32_t epoch = vm->globalEpoch;
     const CodeLimit within(vm->ctx.options.jit.codeCacheLimit);
-    Tier2Code* t = compileOptimizedCode(*vm, code);
+    Tier2Code* t = compileOptimizedCode(*vm, code, frame);
     if (!t)
         return false;
     t->epoch = epoch;
@@ -1084,7 +1083,7 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header)
     if (at == ~0u || fr->R + d->nregs + 16 > vm->stackEnd)
         return nullptr;
     if (!d->tier2 || d->tier2->retired) {
-        if (d->tier2Tries >= 16 || !installTier2(vm, d)) {
+        if (d->tier2Tries >= 16 || !installTier2(vm, d, {fr->R, at})) {
             if (d->tier2Tries < 255)
                 ++d->tier2Tries;
             return nullptr;
@@ -1192,7 +1191,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         if (header != 0xFFFFFFFFu)
             if (void* to = enterCopiedLoop(vm, fr, code, header))
                 return to;
-        if (!active && !installTier2(vm, code)) {
+        if (!active && !installTier2(vm, code, {fr->R, header, fr->argc})) {
             // No room now, or a branch out of reach, or something it does not model: not for good, but each time later.
             if (code->tier2Tries < 255)
                 ++code->tier2Tries;
@@ -1206,7 +1205,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             return fr->construct && !code->tier2->ctor ? nullptr : code->tier2->osrAddress(header);
         }
         // A generator resumes in the baseline code: a loop of it is entered from there again after a few rounds.
-        code->tier2Counter = (code->flags & CodeBlock::kGenerator) ? 64 : 0x40000000;
+        code->tier2Counter = (code->flags & CodeBlock::kGenerator) ? 3 : 0x40000000;
         // A frame `new` made stays in the baseline code, unless the optimized code was made for those too.
         return header == 0xFFFFFFFFu || (fr->construct && !code->tier2->ctor) ? nullptr : code->tier2->osrAddress(header);
     } catch (...) {
@@ -1641,11 +1640,16 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNewTyped(VM* vm, JSFunction* 
 /// 1, or 0 with the exception parked.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitCaptureArgs(VM* vm, const CodeBlock* c, JSValue* newR, std::uint32_t argc)
 {
+    JSValue* const top = vm->stackTop;
     try {
+        // (A scan clears the registers past the top, and bound arguments may sit past the caller's own.)
+        vm->stackTop = std::max(top, newR + 1 + argc);
         JSArray* a = jitCaptureArguments(*vm, c, newR + 1, argc);
+        vm->stackTop = top;
         setRegister(*vm, newR[1 + c->nparams], toJSValue(a));
         return 1;
     } catch (...) {
+        vm->stackTop = top;
         pendingException = std::current_exception();
         return 0;
     }
@@ -1771,6 +1775,40 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaParseInt(VM* vm, std::uint64_
 }
 
 
+/// `s.includes(k, from)` and its family (`how`: their data) for the SSA tier, of strings and a `from` that is an int32 or
+/// undefined, or `a.includes(v, from)` and `a.indexOf` (`how` 16 and 17): the answer, no cell, or 0 when it is not that case.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaSearch(VM*, std::uint64_t self, std::uint64_t needle, std::uint64_t from,
+                                                          std::uintptr_t how) noexcept
+{
+    const JSValue args[2] = {JSValue::raw(needle), JSValue::raw(from)};
+    const JSValue in = JSValue::raw(self);
+    if (!args[1].isUndefined() && !args[1].isInt32())
+        return 0;
+    try {
+        if (how >= 16) {
+            JSValue out;
+            return arraySearchQuick(in, args[0], args[1], how == 16, &out) ? out.bits : 0;
+        }
+        return isString(in) && isString(args[0]) ? stringSearchQuick(in, args[0], args[1], int(how)).bits : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
+/// `s.charAt(i)` for the SSA tier: the string the VM keeps for a unit below 256 (borrowed), or 0 when it is not that case.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCharAt(VM* vm, StringCell* s, std::uint32_t at) noexcept
+{
+    try {
+        const StringView text = s->text();
+        if (at >= text.size() || text[at] > 255)
+            return 0;
+        const JSValue v = vm->smallStrings[text[at]];
+        return v.isUndefined() ? 0 : v.bits;
+    } catch (...) {
+        return 0;
+    }
+}
+
 /// `new Array(n)` for the SSA tier: owned, or null (out of memory; the instruction runs again in the interpreter).
 extern "C" SCRIPT_JIT_ABI JSArray* scriptVmSsaNewArray(VM* vm, std::uint32_t n, CodeBlock* code, std::uint32_t index)
 {
@@ -1793,6 +1831,39 @@ extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewTable(VM* vm, JSFunction* f)
     } catch (...) {
         return nullptr;
     }
+}
+
+/// `new Date()`, `new Date(number)` or `new Uint8Array(length)` (and the other kinds), by the constructor `f`, for the SSA
+/// tier: owned, or null for another argument and when it cannot be made (the instruction runs again in the interpreter).
+extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewNative(VM* vm, JSFunction* f, std::uint64_t arg, std::uint32_t argc)
+{
+    const JSValue v = JSValue::raw(arg);
+    try {
+        JSObject* made;
+        if (f->flags & JSFunction::kTypedCtor) {
+            if (!v.isInt32() || std::uint32_t(v.asInt32()) > (1u << 24))
+                return nullptr;
+            const std::size_t kind = std::size_t(reinterpret_cast<std::intptr_t>(f->rare()->nativeData) - 1);
+            const std::uint32_t n = std::uint32_t(v.asInt32());
+            made = vm->newTypedArray(vm->protos.typedArrays[kind], ElemKind(kind), n);
+            if (!made)
+                vm->clearException();
+        } else {
+            made = newDateQuick(*vm, v, argc);
+        }
+        if (made)
+            handOver(*vm, toJSValue(made).bits);
+        return made;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+/// `date.getTime()` for the SSA tier: a number, or 0 when `self` is no Date.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaDateTime(std::uint64_t self) noexcept
+{
+    JSValue out;
+    return dateTimeQuick(JSValue::raw(self), &out) ? out.bits : 0;
 }
 
 extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewObject(VM* vm, std::uint32_t shape, std::uint32_t aux, std::uint32_t site)
@@ -1846,7 +1917,8 @@ constexpr std::int32_t kFrameNewTarget = std::int32_t(offsetof(Frame, newTarget)
 constexpr std::int32_t kFrameGen = std::int32_t(offsetof(Frame, gen));
 static_assert(offsetof(Frame, argc) == offsetof(Frame, retDst) + 4, "retDst and argc are stored together");
 static_assert(offsetof(Frame, entry) == offsetof(Frame, construct) + 1, "construct and entry are stored together");
-constexpr std::int32_t kVmStackEnd = std::int32_t(offsetof(VM, stackEnd));
+constexpr std::int32_t kVmStackFillLimit = std::int32_t(offsetof(VM, stackFillLimit));
+constexpr std::int32_t kVmNumberSlots = std::int32_t(offsetof(VM, numberSlots));
 constexpr std::int32_t kVmStackTop = std::int32_t(offsetof(VM, stackTop));
 constexpr std::int32_t kVmArgsHigh = std::int32_t(offsetof(VM, argsHigh));
 constexpr std::int32_t kVmStackInit = std::int32_t(offsetof(VM, stackInit));
@@ -1903,6 +1975,7 @@ constexpr std::int32_t kRareFieldInit = std::int32_t(offsetof(Rare, fieldInit));
 constexpr std::int32_t kGcKind = std::int32_t(offsetof(detail::GCObject, kind));
 constexpr std::int32_t kStrBits = std::int32_t(offsetof(StringCell, bits));
 constexpr std::int32_t kStrLength = std::int32_t(offsetof(StringCell, length));
+constexpr std::int32_t kStrHash = std::int32_t(offsetof(StringCell, hash_));
 constexpr std::int32_t kStrInterned = std::int32_t(offsetof(StringCell, interned));
 constexpr std::int32_t kStrChars = std::int32_t(sizeof(StringCell));
 constexpr std::int32_t kRareChildRoot = std::int32_t(offsetof(Rare, childRoot));
@@ -3987,6 +4060,8 @@ private:
         const PolyEntry* e = ic && !ic->shape && ic->pad && ic->pad <= code_->poly.size() && code_->poly[ic->pad - 1].n == 1
                                  ? &code_->poly[ic->pad - 1].e[0]
                                  : nullptr;
+        if (e && e->kind == PolyEntry::OwnAccessor)
+            return liveShape(e->shape) ? e : nullptr;
         if (!e || e->kind != PolyEntry::ProtoAccessor || !e->validity || !e->validity->valid || !e->holder)
             return nullptr;
         return e;
@@ -4003,6 +4078,16 @@ private:
         a_.jcc(CNE, no);
         a_.cmpI32(mem(v, 0), std::int32_t(e->shape));
         a_.jcc(CNE, no);
+        const auto accessorIs = [&]() {
+            a_.mov(RAX, mem(RAX, in.opcode() == Op::JNotSetter ? kGsSetter : kGsGetter));
+            a_.movImm(RDX, code_->consts[in.b].bits);
+            a_.cmp(RAX, RDX);
+            a_.jcc(CNE, no);
+        };
+        if (e->kind == PolyEntry::OwnAccessor) {
+            a_.mov(RAX, slotMem(e->shape, e->index, v));
+            return accessorIs();
+        }
         hold(e->validity);
         a_.movImm(RDX, reinterpret_cast<std::uint64_t>(e->validity));
         a_.cmpI32(mem(RDX, kValidityValid), 0);
@@ -4016,10 +4101,7 @@ private:
             a_.mov(RDX, mem(RDX, kObjSlots));
             a_.mov(RAX, mem(RDX, std::int32_t(8 * (e->index - inl))));
         }
-        a_.mov(RAX, mem(RAX, in.opcode() == Op::JNotSetter ? kGsSetter : kGsGetter));
-        a_.movImm(RDX, code_->consts[in.b].bits);
-        a_.cmp(RAX, RDX);
-        a_.jcc(CNE, no);
+        accessorIs();
     }
     void needArray(Reg v, Label& bad)
     {
@@ -4464,6 +4546,16 @@ private:
         a_.aluI32(4, scratch, std::int32_t(JSFunction::kNative | JSFunction::kRealmMask));
         a_.aluI32(7, scratch, std::int32_t(vm_.realmBits));
     }
+    /// To `no` unless `r` holds a function in JavaScript of this realm (`JNotScriptFn`). Uses rdi.
+    void scriptFnTest(Reg r, Label& no)
+    {
+        needObject(r, no);
+        a_.cmpI8(mem(r, kHdrCls), std::uint8_t(ObjClass::Function));
+        a_.jcc(CNE, no);
+        testScriptHere(mem(r, kFnFlags), RDI);
+        a_.jcc(CNE, no);
+    }
+
     /// The callee in register `base` (in rax) a bound function whose target is a script function and which has `k` bound
     /// arguments: the target, the bound `this` and the bound arguments put in the window (the call's `argc` arguments moved
     /// up by `k`), as `unwrapBound` does. Anything else goes to `bad` with the window as it was. Clobbers every
@@ -4672,6 +4764,7 @@ public:
     bool ssaElemQuiet(std::uint32_t i) const;
     bool ssaElemMixed(std::uint32_t i) const;
     const char* ssaWhy_ = "";
+    WaitingFrame waiting_;
     int ssaOn_ = 2;  ///< SCRIPT_VM_SSA: 1 every instruction through the frame, 2 the fast paths too
 
 private:
@@ -4973,7 +5066,11 @@ private:
     std::vector<std::uint8_t> typeofTaken_;
     /// Per block: the one way its conditional jump takes, decided before the code runs (`ssa::build`); -1: either.
     std::vector<std::int8_t> ssaWay_;
+    /// The blocks whose way a guard stands for: where it fails, the baseline code may take the other one (`ssaDecide`).
+    std::vector<std::uint8_t> ssaGuessed_;
     bool ssaDecide(const ssa::Graph& g);
+    bool ssaMadeObject(const ssa::Graph& g, std::uint32_t v) const;
+    bool ssaAbsentConst(const ssa::Graph& g, std::uint32_t i, std::uint64_t* bits);
     void ssaTypeofGuard(std::uint32_t i);
     bool ssaConstStrings(std::uint32_t va, std::uint32_t vb, bool* same) const;
     bool ssaStringConst(std::uint32_t v) const;
@@ -5208,6 +5305,7 @@ private:
     static constexpr std::uint32_t kMostMinMax = 8;
     /// The most arguments of a leaf native the SSA code calls itself.
     static constexpr std::uint32_t kMostLeafArgs = 4;
+    void ssaNumberCall(std::uint32_t i, const Context::NumberEntry& entry, Label& bad);
     JSFunction* ssaMathCallee(std::uint32_t i, std::uint32_t callee);
     /// `x.length` with an empty cache: of a string or an array, read here.
     bool ssaLengthSite(std::uint32_t i) const;
@@ -5233,6 +5331,7 @@ private:
     std::vector<std::uint32_t> subEqBy_;  ///< per compare: the call (+1) whose answer is whether the two are equal
     std::vector<std::uint64_t> subEqK_;   ///< per such call: the constant it is compared with
     void ssaMathCall(std::uint32_t i, JSFunction* f);
+    void ssaPower(std::uint32_t va, std::uint32_t vb, Label& bad);
     /// A property added in place (`PutProp`, `InitProp`): the cache saw the transition, into an inline slot.
     bool ssaAddFast(std::uint32_t i) const;
     void ssaPutAdd(std::uint32_t i);
@@ -5585,6 +5684,7 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::RestSlice: helperOp(i, &helperThunk<jitRestSlice>); return;
     case Op::SpreadObj: helperOp(i, &helperThunk<jitSpreadObj>); return;
+    case Op::SpreadArr: helperOp(i, &helperThunk<jitSpreadArr>); return;
     case Op::KeysOf: keysOf(i, in); return;
     case Op::LoadCallee:
         // The frame's function, as a register copy is written (`JNotCallee` compares the same word).
@@ -5725,8 +5825,6 @@ void Baseline::emit(std::uint32_t i)
         helperOrStep(i, &helperThunk<jitDelegateCall>);
         return;
     case Op::DelegateCallAsync: helperOrStep(i, &helperThunk<jitDelegateCall>); return;
-    case Op::AsyncIterNext: helperOp(i, &helperThunk<jitAsyncIterNext>); return;
-    case Op::IterUnpack: helperOp(i, &helperThunk<jitIterUnpack>); return;
     case Op::DelegateDone: helperOrStep(i, &helperThunk<jitDelegateDone>); return;
     case Op::GetIteratorObj: helperOrStep(i, &helperThunk<jitGetIteratorObj>); return;
     case Op::IterInit: {
@@ -5788,6 +5886,10 @@ void Baseline::emit(std::uint32_t i)
         a_.bind(done);
         return;
     }
+    case Op::CheckObject:
+        a_.mov(RAX, R(in.a));
+        needObject(RAX, slow(i));
+        return;
     case Op::CheckInit: case Op::CheckBound: case Op::CheckUnbound: {
         // A compare; the interpreter throws, from the step the out-of-line path runs.
         Label& bad = slow(i);
@@ -5874,9 +5976,13 @@ void Baseline::emit(std::uint32_t i)
         needNumber(RCX, bad);
         loadNumber(0, RAX, RDX);
         loadNumber(1, RCX, RDX);
-        savePool(i);
-        a_.callAbs(reinterpret_cast<const void*>(&scriptVmJitMod));
-        restorePool(i);
+        if (Asm::kModInline) {
+            a_.modsd(bad);
+        } else {
+            savePool(i);
+            a_.callAbs(reinterpret_cast<const void*>(&scriptVmJitMod));
+            restorePool(i);
+        }
         boxNumber0();
         write(in.a, RAX, in.a == in.b || in.a == in.c);
         a_.bind(done);
@@ -5909,7 +6015,7 @@ void Baseline::emit(std::uint32_t i)
         compare(i, in);
         return;
     case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
-    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
+    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
     case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
     case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe:
     case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI:
@@ -6453,7 +6559,7 @@ void Baseline::arithImm(std::uint32_t i, const Ins& in)
     Label& bad = slow(i, isRR ? nullptr : &helperThunk<jitBinaryImm>);
     const bool bitwise = op == Op::BitAndI || op == Op::BitOrI || op == Op::BitXorI || op == Op::ShlI || op == Op::ShrI ||
                          op == Op::UShrI;
-    const bool dblOk = op == Op::AddI || op == Op::SubI || op == Op::MulI;
+    const bool dblOk = op == Op::AddI || op == Op::SubI || op == Op::MulI || (op == Op::ModI && Asm::kModInline);
     Label dbl, done;
     a_.mov(RAX, R(in.b));
     if (bitwise)
@@ -6473,7 +6579,7 @@ void Baseline::arithImm(std::uint32_t i, const Ins& in)
         break;
     case Op::ModI:
         a_.test32(RAX, RAX);
-        a_.jcc(CS, bad);
+        a_.jcc(CS, dblOk ? dbl : bad);  // (its remainder may be -0)
         if ((imm & (imm - 1)) == 0) {
             a_.aluI32(4, RAX, imm - 1);
         } else {
@@ -6508,10 +6614,12 @@ void Baseline::arithImm(std::uint32_t i, const Ins& in)
             a_.addsd(0, 1);
         else if (op == Op::SubI)
             a_.subsd(0, 1);
+        else if (op == Op::ModI)
+            a_.modsd(bad);
         else
             a_.mulsd(0, 1);
         // An int32 times the immediate comes here when the product is zero: an int32 zero unless it is -0.
-        if (op == Op::MulI)
+        if (op == Op::MulI || op == Op::ModI)
             boxNumber0();
         else
             boxDouble0();
@@ -7169,6 +7277,23 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         a_.mov(RAX, R(in.a));
         a_.cmp(RAX, mem(R13, kFrameFn));
         goIf(CNE, i, target);
+        return;
+    }
+    case Op::JNotArrayIter:
+        a_.mov32(RAX, mem(R12, kVmGlobalEpoch));
+        a_.mov32(RDX, mem(R12, kVmArrayIterEpoch));
+        a_.cmp(RAX, RDX);
+        goIf(CNE, i, i + 1 + std::uint32_t(in.jump()));
+        return;
+    case Op::JNotScriptFn: {
+        const std::uint32_t target = i + 1 + std::uint32_t(in.jump());
+        Label no, yes;
+        a_.mov(RAX, R(in.a));
+        scriptFnTest(RAX, no);
+        a_.jmp(yes);
+        a_.bind(no);
+        go(i, target);
+        a_.bind(yes);
         return;
     }
     case Op::JNotPromise:
@@ -9893,7 +10018,7 @@ void Baseline::ret(std::uint32_t i, const Ins& in, bool numberInRax, const std::
 #include "ssa_emit.inc"
 #include "lir_build.inc"
 
-Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code)
+Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& frame)
 {
     if (!code->tier1)
         return nullptr;
@@ -9911,6 +10036,8 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code)
         }
     }
 #endif
+    if ((code->flags & CodeBlock::kGenerator) && !code->suspendMax)
+        opt::planSuspends(*code);  // (an async function that has not waited yet)
     // The SSA tier first; tier 2 compiles what it refuses (`ssaTierMode`).
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool noPrefer = std::getenv("SSA_NOPREFER") != nullptr;
@@ -9938,6 +10065,7 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code)
             Baseline compiler(vm, code);
             Asm::longBranchDefault() = false;
             compiler.ssaOn_ = ssaTierMode();
+            compiler.waiting_ = frame;
             if (Tier2Code* t = compiler.compileSsa(g, code->tier1))
                 return t;
             why = compiler.ssaWhy_;

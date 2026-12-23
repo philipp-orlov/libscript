@@ -1,0 +1,15 @@
+number_literals.ts(1,14): error TS1005: ',' expected.
+number_literals.ts(2,14): error TS1005: ',' expected.
+number_literals.ts(3,13): error TS1125: Hexadecimal digit expected.
+number_literals.ts(4,16): error TS6188: Numeric separators are not allowed here.
+number_literals.ts(5,13): error TS6189: Multiple consecutive numeric separators are not permitted.
+number_literals.ts(6,13): error TS1124: Digit expected.
+number_literals.ts(7,11): error TS1121: Octal literals are not allowed. Use the syntax '0o10'.
+number_literals.ts(8,11): error TS1489: Decimals with leading zeros are not allowed.
+number_literals.ts(9,12): error TS1351: An identifier or keyword cannot immediately follow a numeric literal.
+number_literals.ts(9,14): error TS1109: Expression expected.
+number_literals.ts(10,13): error TS1125: Hexadecimal digit expected.
+number_literals.ts(11,12): error TS6188: Numeric separators are not allowed here.
+number_literals.ts(12,11): error TS1353: A bigint literal must be an integer.
+number_literals.ts(13,11): error TS1352: A bigint literal cannot use exponential notation.
+exit 2

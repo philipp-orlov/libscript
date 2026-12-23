@@ -1,0 +1,47 @@
+operations.ts(2,3): error TS2339: Property 'foo' does not exist on type 'bigint'.
+operations.ts(4,3): error TS2339: Property 'foo' does not exist on type '2n'.
+operations.ts(5,1): error TS2365: Operator '+' cannot be applied to types 'bigint' and '1'.
+operations.ts(7,1): error TS2365: Operator '*' cannot be applied to types 'bigint' and 'number'.
+operations.ts(9,1): error TS2367: This comparison appears to be unintentional because the types 'bigint' and 'number' have no overlap.
+operations.ts(10,1): error TS2367: This comparison appears to be unintentional because the types 'bigint' and 'number' have no overlap.
+operations.ts(13,2): error TS2736: Operator '+' cannot be applied to type 'bigint'.
+operations.ts(16,1): error TS2365: Operator '>>>' cannot be applied to types 'bigint' and '1n'.
+operations.ts(19,11): error TS2339: Property 'foo' does not exist on type 'number'.
+operations.ts(20,11): error TS2339: Property 'foo' does not exist on type 'bigint'.
+operations.ts(23,8): error TS2345: Argument of type '{}' is not assignable to parameter of type 'string | number | bigint | boolean'.
+operations.ts(24,1): error TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.
+operations.ts(25,23): error TS2339: Property 'foo' does not exist on type 'bigint'.
+operations.ts(26,15): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+operations.ts(27,16): error TS2339: Property 'foo' does not exist on type 'string'.
+operations.ts(29,1): error TS2322: Type 'number' is not assignable to type 'bigint'.
+operations.ts(30,1): error TS2322: Type 'string' is not assignable to type 'bigint'.
+operations.ts(31,5): error TS2322: Type '3n' is not assignable to type '1n | 2n'.
+operations.ts(32,1): error TS2322: Type 'bigint' is not assignable to type '1n | 2n'.
+operations.ts(33,5): error TS2322: Type 'bigint' is not assignable to type 'number'.
+operations.ts(34,5): error TS2322: Type 'number' is not assignable to type 'bigint'.
+operations.ts(35,10): error TS2345: Argument of type 'bigint' is not assignable to parameter of type 'number'.
+operations.ts(36,10): error TS2345: Argument of type 'bigint' is not assignable to parameter of type 'number'.
+operations.ts(37,10): error TS2345: Argument of type 'bigint' is not assignable to parameter of type 'string'.
+operations.ts(38,15): error TS2345: Argument of type '(x: bigint, y: bigint) => bigint' is not assignable to parameter of type '(a: bigint, b: bigint) => number'.
+  Type 'bigint' is not assignable to type 'number'.
+operations.ts(39,15): error TS2345: Argument of type 'number' is not assignable to parameter of type 'bigint'.
+operations.ts(42,7): error TS2345: Argument of type 'bigint' is not assignable to parameter of type 'number'.
+operations.ts(44,3): error TS2538: Type 'bigint' cannot be used as an index type.
+operations.ts(45,5): error TS2538: Type 'bigint' cannot be used as an index type.
+operations.ts(46,19): error TS2678: Type 'number' is not comparable to type 'bigint'.
+operations.ts(48,3): error TS2339: Property 'foo' does not exist on type '255n'.
+operations.ts(50,3): error TS2339: Property 'foo' does not exist on type '1000n'.
+operations.ts(52,7): error TS2322: Type '"x"' is not assignable to type '"1"'.
+operations.ts(53,24): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'bigint'.
+operations.ts(54,25): error TS2339: Property 'foo' does not exist on type 'bigint'.
+operations.ts(55,21): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'bigint'.
+operations.ts(56,1): error TS2365: Operator '+=' cannot be applied to types 'bigint' and '1'.
+operations.ts(58,1): error TS2322: Type 'number' is not assignable to type 'bigint'.
+operations.ts(59,27): error TS2339: Property 'foo' does not exist on type 'bigint'.
+operations.ts(59,35): error TS2339: Property 'foo' does not exist on type 'never'.
+operations.ts(60,13): error TS1539: A 'bigint' literal cannot be used as a property name.
+exit 2

@@ -1,0 +1,17 @@
+import_equals_unresolved.ts(1,33): error TS2304: Cannot find name 'B'.
+import_equals_unresolved.ts(1,33): error TS2503: Cannot find namespace 'B'.
+import_equals_unresolved.ts(2,12): error TS2503: Cannot find namespace 'B2'.
+import_equals_unresolved.ts(3,19): error TS2304: Cannot find name 'B3'.
+import_equals_unresolved.ts(3,19): error TS2503: Cannot find namespace 'B3'.
+import_equals_unresolved.ts(5,19): error TS2304: Cannot find name 'Z'.
+import_equals_unresolved.ts(5,19): error TS2503: Cannot find namespace 'Z'.
+import_equals_unresolved.ts(6,12): error TS2304: Cannot find name 'Z2'.
+import_equals_unresolved.ts(6,12): error TS2503: Cannot find namespace 'Z2'.
+import_equals_unresolved.ts(8,12): error TS2304: Cannot find name 'Z3'.
+import_equals_unresolved.ts(8,12): error TS2503: Cannot find namespace 'Z3'.
+import_equals_unresolved.ts(13,14): error TS2694: Namespace 'M' has no exported member 'n'.
+import_equals_unresolved.ts(15,21): error TS2694: Namespace 'M' has no exported member 'n'.
+import_equals_unresolved.ts(17,21): error TS2694: Namespace 'M' has no exported member 'n'.
+import_equals_unresolved.ts(18,1): error TS1392: An import alias cannot use 'import type'
+import_equals_unresolved.ts(18,17): error TS2503: Cannot find namespace 'Z'.
+exit 2

@@ -1,0 +1,35 @@
+annotations.ts(4,17): error TS2636: Type 'BadCo<sub-T>' is not assignable to type 'BadCo<super-T>' as implied by variance annotation.
+  Types of property 'set' are incompatible.
+    Type '(x: sub-T) => void' is not assignable to type '(x: super-T) => void'.
+      Types of parameters 'x' and 'x' are incompatible.
+        Type 'super-T' is not assignable to type 'sub-T'.
+annotations.ts(5,21): error TS2636: Type 'BadContra<super-T>' is not assignable to type 'BadContra<sub-T>' as implied by variance annotation.
+  The types returned by 'get()' are incompatible between these types.
+    Type 'super-T' is not assignable to type 'sub-T'.
+annotations.ts(6,15): error TS2636: Type 'AliasBad<super-T>' is not assignable to type 'AliasBad<sub-T>' as implied by variance annotation.
+  The types returned by 'get()' are incompatible between these types.
+    Type 'super-T' is not assignable to type 'sub-T'.
+annotations.ts(7,11): error TS2637: Variance annotations are only supported in type aliases for object, function, constructor, and mapped types.
+annotations.ts(8,9): error TS2637: Variance annotations are only supported in type aliases for object, function, constructor, and mapped types.
+annotations.ts(9,9): error TS2636: Type 'K<sub-T>' is not assignable to type 'K<super-T>' as implied by variance annotation.
+  Types of property 'set' are incompatible.
+    Type '(x: sub-T) => void' is not assignable to type '(x: super-T) => void'.
+      Types of parameters 'x' and 'x' are incompatible.
+        Type 'super-T' is not assignable to type 'sub-T'.
+annotations.ts(10,12): error TS1274: 'in' modifier can only appear on a type parameter of a class, interface or type alias
+annotations.ts(11,18): error TS1030: 'in' modifier already seen.
+annotations.ts(11,47): error TS1029: 'in' modifier must precede 'out' modifier.
+annotations.ts(13,1): error TS2322: Type 'Inv<string>' is not assignable to type 'Inv<string | number>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+annotations.ts(13,8): error TS2322: Type 'Inv<string | number>' is not assignable to type 'Inv<string>'.
+  Types of property 'x' are incompatible.
+    Type 'string | number' is not assignable to type 'string'.
+      Type 'number' is not assignable to type 'string'.
+annotations.ts(14,59): error TS2322: Type 'Co<string | number>' is not assignable to type 'Co<string>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+annotations.ts(15,60): error TS2322: Type 'Contra<string>' is not assignable to type 'Contra<string | number>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+exit 2

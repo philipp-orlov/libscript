@@ -1,0 +1,14 @@
+inference_and_relations.ts(4,1): error TS2322: Type '`a${string}`' is not assignable to type '`ab${string}`'.
+inference_and_relations.ts(7,1): error TS2322: Type 'string' is not assignable to type '`${number}`'.
+inference_and_relations.ts(8,44): error TS2322: Type '""' is not assignable to type '`${number}`'.
+inference_and_relations.ts(10,7): error TS2322: Type '"abd"' is not assignable to type '"abc"'.
+inference_and_relations.ts(11,7): error TS2345: Argument of type '"abc"' is not assignable to parameter of type '`-${string}`'.
+inference_and_relations.ts(13,7): error TS2322: Type '"ho"' is not assignable to type '"hi"'.
+inference_and_relations.ts(15,7): error TS2322: Type '"d"' is not assignable to type '"a" | "b" | "c"'.
+inference_and_relations.ts(17,1): error TS2322: Type 'string' is not assignable to type 'Uppercase<string>'.
+inference_and_relations.ts(17,23): error TS2322: Type 'string' is not assignable to type 'Uppercase<string>'.
+inference_and_relations.ts(19,1): error TS2322: Type '"Xy"' is not assignable to type '`X${Uppercase<string>}`'.
+inference_and_relations.ts(21,28): error TS2353: Object literal may only specify known properties, and 'k3' does not exist in type 'Obj'.
+inference_and_relations.ts(22,10): error TS2339: Property 'foo' does not exist on type 'number'.
+inference_and_relations.ts(22,17): error TS2551: Property 'toFixed' does not exist on type '`${number}`'. Did you mean 'fixed'?
+exit 2

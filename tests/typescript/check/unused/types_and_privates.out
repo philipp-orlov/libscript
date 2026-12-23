@@ -1,0 +1,22 @@
+types_and_privates.ts(3,15): error TS6196: 'A' is declared but never used.
+types_and_privates.ts(3,24): error TS2307: Cannot find module './types_none' or its corresponding type declarations.
+types_and_privates.ts(4,19): error TS6196: 'U' is declared but never used.
+types_and_privates.ts(5,11): error TS6133: 'a' is declared but its value is never read.
+types_and_privates.ts(7,3): error TS6133: '#c' is declared but its value is never read.
+types_and_privates.ts(8,3): error TS6133: '#d' is declared but its value is never read.
+types_and_privates.ts(9,18): error TS6133: 'e' is declared but its value is never read.
+types_and_privates.ts(10,15): error TS6133: 'f' is declared but its value is never read.
+types_and_privates.ts(11,17): error TS6133: 'v' is declared but its value is never read.
+types_and_privates.ts(12,23): error TS6138: Property 'g' is declared but its value is never read.
+types_and_privates.ts(12,54): error TS6133: 'i' is declared but its value is never read.
+types_and_privates.ts(13,5): error TS6133: 'x' is declared but its value is never read.
+types_and_privates.ts(16,18): error TS6196: 'U' is declared but never used.
+types_and_privates.ts(17,37): error TS6196: 'V' is declared but never used.
+types_and_privates.ts(19,22): error TS6196: 'U' is declared but never used.
+types_and_privates.ts(20,6): error TS6196: 'P' is declared but never used.
+types_and_privates.ts(21,11): error TS6196: 'Q' is declared but never used.
+types_and_privates.ts(21,13): error TS6196: 'T' is declared but never used.
+types_and_privates.ts(22,6): error TS6196: 'R' is declared but never used.
+types_and_privates.ts(23,11): error TS6133: 'S' is declared but its value is never read.
+types_and_privates.ts(23,41): error TS6133: 'y' is declared but its value is never read.
+exit 2

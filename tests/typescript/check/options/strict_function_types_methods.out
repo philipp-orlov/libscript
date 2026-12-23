@@ -1,0 +1,21 @@
+strict_function_types_methods.ts(1,107): error TS2322: Type 'G' is not assignable to type 'F'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Property 'b' is missing in type '{ a: 1; }' but required in type '{ a: 1; b: 2; }'.
+strict_function_types_methods.ts(12,1): error TS2322: Type 'Q' is not assignable to type 'P'.
+  Types of property 'm' are incompatible.
+    Type '(x: { a: 1; b: 2; }) => void' is not assignable to type '(x: { a: 1; }) => void'.
+      Types of parameters 'x' and 'x' are incompatible.
+        Property 'b' is missing in type '{ a: 1; }' but required in type '{ a: 1; b: 2; }'.
+strict_function_types_methods.ts(15,1): error TS2322: Type 'N' is not assignable to type 'P'.
+  Types of property 'm' are incompatible.
+    Type '(x: { a: 1; b: 2; }) => void' is not assignable to type '(x: { a: 1; }) => void'.
+      Types of parameters 'x' and 'x' are incompatible.
+        Property 'b' is missing in type '{ a: 1; }' but required in type '{ a: 1; b: 2; }'.
+strict_function_types_methods.ts(19,1): error TS2322: Type '(cb: F) => void' is not assignable to type '(cb: G) => void'.
+  Types of parameters 'cb' and 'cb' are incompatible.
+    Types of parameters 'x' and 'x' are incompatible.
+      Property 'b' is missing in type '{ a: 1; }' but required in type '{ a: 1; b: 2; }'.
+strict_function_types_methods.ts(24,1): error TS2322: Type 'D' is not assignable to type 'C'.
+  Types of parameters 'x' and 'x' are incompatible.
+    Property 'b' is missing in type '{ a: 1; }' but required in type '{ a: 1; b: 2; }'.
+exit 2

@@ -1,0 +1,12 @@
+type_operators_missing.ts(1,15): error TS1110: Type expected.
+type_operators_missing.ts(2,18): error TS1110: Type expected.
+type_operators_missing.ts(4,19): error TS1110: Type expected.
+type_operators_missing.ts(5,16): error TS1003: Identifier expected.
+type_operators_missing.ts(6,25): error TS1005: ':' expected.
+type_operators_missing.ts(7,28): error TS1110: Type expected.
+type_operators_missing.ts(8,22): error TS1005: '=>' expected.
+type_operators_missing.ts(8,24): error TS1109: Expression expected.
+type_operators_missing.ts(8,30): error TS1109: Expression expected.
+type_operators_missing.ts(9,28): error TS1005: ',' expected.
+type_operators_missing.ts(10,1): error TS1005: ']' expected.
+exit 2

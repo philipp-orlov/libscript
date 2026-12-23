@@ -1,0 +1,13 @@
+reserved_words.ts(1,7): error TS1389: 'class' is not allowed as a variable declaration name.
+reserved_words.ts(1,13): error TS1005: '{' expected.
+reserved_words.ts(2,1): error TS1440: Variable declaration not allowed at this location.
+reserved_words.ts(2,10): error TS1003: Identifier expected.
+reserved_words.ts(3,5): error TS1389: 'with' is not allowed as a variable declaration name.
+reserved_words.ts(3,10): error TS1005: '(' expected.
+reserved_words.ts(3,13): error TS1005: ')' expected.
+reserved_words.ts(4,10): error TS1359: Identifier expected. 'delete' is a reserved word that cannot be used here.
+reserved_words.ts(4,17): error TS1109: Expression expected.
+reserved_words.ts(4,19): error TS1005: ';' expected.
+reserved_words.ts(5,11): error TS2427: Interface name cannot be 'void'.
+reserved_words.ts(7,17): error TS1005: ':' expected.
+exit 2

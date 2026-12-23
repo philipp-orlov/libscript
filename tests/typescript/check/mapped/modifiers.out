@@ -1,0 +1,16 @@
+modifiers.ts(5,36): error TS2322: Type 'number' is not assignable to type 'string'.
+modifiers.ts(5,45): error TS18048: 'x.b' is possibly 'undefined'.
+modifiers.ts(5,49): error TS2339: Property 'foo' does not exist on type 'number'.
+modifiers.ts(5,54): error TS2322: Type '1' is not assignable to type 'boolean | undefined'.
+modifiers.ts(6,28): error TS2540: Cannot assign to 'a' because it is a read-only property.
+modifiers.ts(6,41): error TS2339: Property 'foo' does not exist on type 'number'.
+modifiers.ts(6,50): error TS2339: Property 'foo' does not exist on type 'boolean'.
+modifiers.ts(7,27): error TS2540: Cannot assign to 'a' because it is a read-only property.
+modifiers.ts(7,38): error TS2540: Cannot assign to 'b' because it is a read-only property.
+modifiers.ts(7,49): error TS2339: Property 'foo' does not exist on type 'string'.
+modifiers.ts(8,32): error TS2540: Cannot assign to '0' because it is a read-only property.
+modifiers.ts(8,42): error TS2339: Property 'foo' does not exist on type 'readonly [(1 | undefined)?, (2 | undefined)?]'.
+modifiers.ts(9,48): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+modifiers.ts(10,35): error TS2339: Property 'foo' does not exist on type '[1, 2]'.
+modifiers.ts(11,7): error TS2739: Type '{ a: string; }' is missing the following properties from type 'Req<A>': b, c
+exit 2

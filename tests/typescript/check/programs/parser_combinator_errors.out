@@ -1,0 +1,21 @@
+parser_combinator_errors.ts(16,23): error TS2345: Argument of type 'State' is not assignable to parameter of type 'T'.
+  'T' could be instantiated with an arbitrary type which could be unrelated to 'State'.
+parser_combinator_errors.ts(46,51): error TS2339: Property 'expected' does not exist on type '{ ok: true; value: T; next: State; }'.
+parser_combinator_errors.ts(46,68): error TS2339: Property 'at' does not exist on type '{ ok: true; value: T; next: State; }'.
+parser_combinator_errors.ts(47,11): error TS2339: Property 'next' does not exist on type '{ ok: false; expected: string; at: number; }'.
+parser_combinator_errors.ts(47,79): error TS2339: Property 'next' does not exist on type '{ ok: false; expected: string; at: number; }'.
+parser_combinator_errors.ts(48,14): error TS2339: Property 'value' does not exist on type '{ ok: false; expected: string; at: number; }'.
+parser_combinator_errors.ts(89,7): error TS2322: Type 'Parser<{ kind: "num"; value: string; }>' is not assignable to type 'Parser<Expr>'.
+  Type '{ kind: "num"; value: string; }' is not assignable to type 'Expr'.
+    Type '{ kind: "num"; value: string; }' is not assignable to type '{ kind: "num"; value: number; }'.
+      Types of property 'value' are incompatible.
+        Type 'string' is not assignable to type 'number'.
+parser_combinator_errors.ts(89,33): error TS2345: Argument of type 'string' is not assignable to parameter of type 'RegExp'.
+parser_combinator_errors.ts(90,7): error TS2322: Type 'Parser<"(">' is not assignable to type 'Parser<Expr>'.
+  Type 'string' is not assignable to type 'Expr'.
+parser_combinator_errors.ts(99,29): error TS2345: Argument of type 'Parser<"%" | "*">' is not assignable to parameter of type 'Parser<BinaryOp>'.
+  Type '"%" | "*"' is not assignable to type 'BinaryOp'.
+    Type '"%"' is not assignable to type 'BinaryOp'.
+parser_combinator_errors.ts(102,29): error TS2366: Function lacks ending return statement and return type does not include 'undefined'.
+parser_combinator_errors.ts(108,14): error TS2367: This comparison appears to be unintentional because the types 'BinaryOp' and '"**"' have no overlap.
+exit 2

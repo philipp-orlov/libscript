@@ -1,0 +1,2 @@
+b.ts(1,18): error TS6196: 'B' is declared but never used.
+exit 2

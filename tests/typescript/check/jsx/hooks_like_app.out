@@ -1,0 +1,15 @@
+app.tsx(12,12): error TS2345: Argument of type '(old: Item[]) => { label: string; done?: boolean | undefined; id: string; }[]' is not assignable to parameter of type 'Item[] | ((old: Item[]) => Item[])'.
+  Type '(old: Item[]) => { label: string; done?: boolean | undefined; id: string; }[]' is not assignable to type '(old: Item[]) => Item[]'.
+    Type '{ label: string; done?: boolean | undefined; id: string; }[]' is not assignable to type 'Item[]'.
+      Type '{ label: string; done?: boolean; id: string; }' is not assignable to type 'Item'.
+        Types of property 'id' are incompatible.
+          Type 'string' is not assignable to type 'number'.
+app.tsx(13,13): error TS2345: Argument of type '"closed"' is not assignable to parameter of type '"all" | "open" | ((old: "all" | "open") => "all" | "open")'.
+app.tsx(15,21): error TS18048: 'props.title' is possibly 'undefined'.
+app.tsx(16,67): error TS2339: Property 'foo' does not exist on type 'number'.
+app.tsx(17,39): error TS2322: Type 'number' is not assignable to type 'Item'.
+app.tsx(18,12): error TS2741: Property 'label' is missing in type '{ id: number; }' but required in type 'Item'.
+app.tsx(19,25): error TS2322: Type '{ initial: never[]; titel: string; }' is not assignable to type 'IntrinsicAttributes & { initial: Item[]; title?: string | undefined; }'.
+  Property 'titel' does not exist on type 'IntrinsicAttributes & { initial: Item[]; title?: string | undefined; }'. Did you mean 'title'?
+app.tsx(20,27): error TS2339: Property 'foo' does not exist on type 'number'.
+exit 2

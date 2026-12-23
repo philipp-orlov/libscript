@@ -1,0 +1,18 @@
+boolean_and_number_unions.ts(2,1): error TS2322: Type 'false' is not assignable to type '1 | true'.
+boolean_and_number_unions.ts(4,1): error TS2322: Type '2' is not assignable to type '1 | true'.
+boolean_and_number_unions.ts(6,1): error TS2322: Type 'undefined' is not assignable to type '"" | 0 | false | null'.
+boolean_and_number_unions.ts(7,10): error TS2339: Property 'foo' does not exist on type 'never'.
+boolean_and_number_unions.ts(8,6): error TS18047: 'b' is possibly 'null'.
+boolean_and_number_unions.ts(8,8): error TS2339: Property 'foo' does not exist on type '"" | 0 | false'.
+  Property 'foo' does not exist on type '""'.
+boolean_and_number_unions.ts(9,5): error TS2322: Type 'number' is not assignable to type 'boolean'.
+boolean_and_number_unions.ts(10,1): error TS2322: Type 'string' is not assignable to type 'boolean'.
+boolean_and_number_unions.ts(18,28): error TS2322: Type '1 | 2' is not assignable to type '1'.
+  Type '2' is not assignable to type '1'.
+boolean_and_number_unions.ts(20,1): error TS2322: Type '3' is not assignable to type '1 | 2'.
+boolean_and_number_unions.ts(22,1): error TS2322: Type '-2' is not assignable to type '-1 | 1'.
+boolean_and_number_unions.ts(24,1): error TS2322: Type 'number' is not assignable to type '-1 | 1'.
+boolean_and_number_unions.ts(26,1): error TS2322: Type '0.2' is not assignable to type '0.1'.
+boolean_and_number_unions.ts(29,7): error TS2322: Type '255' is not assignable to type '256'.
+boolean_and_number_unions.ts(33,5): error TS2322: Type '2' is not assignable to type 'E'.
+exit 2

@@ -1,0 +1,15 @@
+type F = (a: string, b?: number, ...c: boolean[]) => void;
+const f1: F = (a, b, c) => { a.foo; b.foo; c.foo; };
+const f2: F = (a, b, c, ...d) => { d.foo; };
+const f3: F = (a: number) => { };
+const f4: F = (a, b, c, d: string) => { };
+const f5: F = function (a) { arguments.foo; return 1; };
+const f6: { (x: string): void; (x: number): void } = x => x.foo;
+const f7: ((x: string) => void) | ((x: number) => void) = x => x.foo;
+const f8: ((x: string) => void) | string = x => x.foo;
+const f9: (x: string) => void = (x, y) => { };
+const f10: Function = x => x;
+const f11: { a: (x: 1) => void } = { a(x) { x.foo; } };
+const f12: ((x: 1) => void)[] = [x => x.foo, y => y.foo];
+const f13: (this: Date, x: 1) => void = function (x) { this.foo; };
+const f14 = ((x) => x) as (x: string) => number;

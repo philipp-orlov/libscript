@@ -1,0 +1,17 @@
+record_lookup.ts(2,32): error TS7053: Element implicitly has an 'any' type because expression of type 'string' can't be used to index type '{ red: number; green: number; }'.
+  No index signature with a parameter of type 'string' was found on type '{ red: number; green: number; }'.
+record_lookup.ts(3,55): error TS2339: Property 'foo' does not exist on type 'number'.
+record_lookup.ts(4,90): error TS7053: Element implicitly has an 'any' type because expression of type '"blue"' can't be used to index type '{ red: number; green: number; }'.
+  Property 'blue' does not exist on type '{ red: number; green: number; }'.
+record_lookup.ts(6,8): error TS2339: Property 'foo' does not exist on type 'number'.
+record_lookup.ts(7,7): error TS2741: Property 'blue' is missing in type '{ red: number; green: number; }' but required in type 'Record<"blue" | "red", number>'.
+record_lookup.ts(9,1): error TS18048: 'o.blue' is possibly 'undefined'.
+record_lookup.ts(9,8): error TS2339: Property 'foo' does not exist on type 'number'.
+record_lookup.ts(10,50): error TS2353: Object literal may only specify known properties, and 'c' does not exist in type '{ a?: number | undefined; b?: number | undefined; }'.
+record_lookup.ts(11,25): error TS2339: Property 'foo' does not exist on type 'number'.
+record_lookup.ts(12,11): error TS7053: Element implicitly has an 'any' type because expression of type '"blue"' can't be used to index type '{ red: number; green: number; }'.
+  Property 'blue' does not exist on type '{ red: number; green: number; }'.
+record_lookup.ts(13,11): error TS7053: Element implicitly has an 'any' type because expression of type '"rde"' can't be used to index type '{ red: number; green: number; }'.
+  Property 'rde' does not exist on type '{ red: number; green: number; }'.
+record_lookup.ts(14,18): error TS2551: Property 'gren' does not exist on type '{ red: number; green: number; }'. Did you mean 'green'?
+exit 2

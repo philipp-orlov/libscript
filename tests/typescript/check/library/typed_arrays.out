@@ -1,0 +1,34 @@
+typed_arrays.ts(2,6): error TS2339: Property 'foo' does not exist on type 'number'.
+typed_arrays.ts(3,1): error TS2322: Type 'string' is not assignable to type 'number'.
+typed_arrays.ts(4,12): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+typed_arrays.ts(5,12): error TS2322: Type 'string' is not assignable to type 'number'.
+typed_arrays.ts(6,12): error TS2339: Property 'foo' does not exist on type 'Uint8Array<ArrayBuffer>'.
+typed_arrays.ts(7,10): error TS2339: Property 'foo' does not exist on type 'ArrayBuffer'.
+typed_arrays.ts(8,20): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'string' is not assignable to type 'number'.
+typed_arrays.ts(9,16): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'string' is not assignable to parameter of type 'ArrayBuffer | ArrayLike<number>'.
+typed_arrays.ts(10,21): error TS2339: Property 'foo' does not exist on type 'Float32Array<ArrayBuffer>'.
+typed_arrays.ts(11,7): error TS2739: Type 'Uint16Array<ArrayBuffer>' is missing the following properties from type 'Uint8Array<ArrayBufferLike>': toBase64, setFromBase64, toHex, setFromHex
+typed_arrays.ts(13,14): error TS2339: Property 'foo' does not exist on type 'number'.
+typed_arrays.ts(14,25): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+typed_arrays.ts(15,14): error TS2345: Argument of type 'Uint8Array<ArrayBuffer>' is not assignable to parameter of type 'ArrayBufferLike & { BYTES_PER_ELEMENT?: undefined; }'.
+  Type 'Uint8Array<ArrayBuffer>' is not assignable to type 'SharedArrayBuffer & { BYTES_PER_ELEMENT?: undefined; }'.
+    Type 'Uint8Array<ArrayBuffer>' is missing the following properties from type 'SharedArrayBuffer': growable, maxByteLength, grow
+typed_arrays.ts(16,7): error TS2740: Type 'Uint8Array<ArrayBuffer>' is missing the following properties from type 'ArrayBuffer': maxByteLength, resizable, resize, detached, and 2 more.
+typed_arrays.ts(18,49): error TS2339: Property 'foo' does not exist on type 'SharedArrayBuffer'.
+typed_arrays.ts(19,38): error TS2339: Property 'foo' does not exist on type 'ArrayBufferLike'.
+  Property 'foo' does not exist on type 'ArrayBuffer'.
+typed_arrays.ts(20,3): error TS2740: Type 'number[]' is missing the following properties from type 'Uint8Array<ArrayBufferLike>': BYTES_PER_ELEMENT, buffer, byteLength, byteOffset, and 7 more.
+typed_arrays.ts(21,3): error TS2339: Property 'push' does not exist on type 'Uint8Array<ArrayBuffer>'.
+typed_arrays.ts(22,3): error TS2540: Cannot assign to 'length' because it is a read-only property.
+typed_arrays.ts(23,22): error TS2339: Property 'foo' does not exist on type 'Uint8Array<ArrayBuffer>'.
+typed_arrays.ts(25,18): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+typed_arrays.ts(26,8): error TS2339: Property 'foo' does not exist on type 'number[]'.
+typed_arrays.ts(27,22): error TS2339: Property 'foo' does not exist on type 'number'.
+typed_arrays.ts(28,19): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'string' is not assignable to parameter of type 'number'.
+exit 2

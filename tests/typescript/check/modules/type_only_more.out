@@ -1,0 +1,21 @@
+b.ts(4,13): error TS1192: Module '"/test/a"' has no default export.
+b.ts(5,5): error TS1361: 'C' cannot be used as a value because it was imported using 'import type'.
+b.ts(6,1): error TS1361: 'C' cannot be used as a value because it was imported using 'import type'.
+b.ts(8,6): error TS2339: Property 'foo' does not exist on type 'number'.
+b.ts(9,5): error TS2322: Type '2' is not assignable to type '1'.
+b.ts(10,1): error TS1361: 'E' cannot be used as a value because it was imported using 'import type'.
+b.ts(12,17): error TS1361: 'C' cannot be used as a value because it was imported using 'import type'.
+b.ts(13,24): error TS2416: Property 'a' in type 'Y' is not assignable to the same property in base type 'C'.
+  Type 'string' is not assignable to type 'number'.
+b.ts(14,5): error TS1361: 'D' cannot be used as a value because it was imported using 'import type'.
+b.ts(15,1): error TS1361: 'N' cannot be used as a value because it was imported using 'import type'.
+b.ts(16,5): error TS2322: Type '1' is not assignable to type '2'.
+b.ts(17,1): error TS1361: 'ns' cannot be used as a value because it was imported using 'import type'.
+b.ts(19,8): error TS1361: 'C' cannot be used as a value because it was imported using 'import type'.
+b.ts(21,7): error TS2339: Property 'foo' does not exist on type 'number'.
+c.ts(1,38): error TS1361: 'C' cannot be used as a value because it was imported using 'import type'.
+c.ts(1,43): error TS2693: 'T2' only refers to a type, but is being used as a value here.
+c.ts(1,47): error TS1361: 'E2' cannot be used as a value because it was imported using 'import type'.
+c.ts(1,78): error TS1361: 'd' cannot be used as a value because it was imported using 'import type'.
+c.ts(1,117): error TS1361: 'C' cannot be used as a value because it was imported using 'import type'.
+exit 2

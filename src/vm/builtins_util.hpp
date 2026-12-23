@@ -324,6 +324,7 @@ bool isJsonParse(JSValue fn) noexcept;
 /// The built-in JSON.stringify.
 bool isJsonStringify(JSValue fn) noexcept;
 SCRIPT_JIT_ABI double mathFround(double x);
+SCRIPT_JIT_ABI double mathClz32(double x);
 /// `ArraySpeciesCreate(original, length)`, owned; the exception sentinel on a failure.
 JSValue arraySpeciesCreate(VM& vm, JSValue original, double length);
 /// Note what a plain RegExp counts on staying as it is; once all that goes on the prototype and the constructor is there.
@@ -345,9 +346,17 @@ JSValue callSymbolMethod(VM& vm, JSValue pattern, Key symbol, JSValue string, co
 /// without one (`generator` undefined) to its result or the pending exception, `out`. Both are owned.
 JSValue asyncStarted(VM& vm, JSValue generator, JSValue out);
 void installPromise(VM& vm);
+/// For `Context::cloneData`: a new Date with the time value of the Date `from`, and a new, empty Map or Set. Owned.
+JSObject* cloneDate(VM& vm, JSObject* from);
+JSObject* newMapOrSet(VM& vm, bool map);
+/// Fills the new Map or Set `to` with what `copy` makes of each key and value of `from`: false when that was a hole.
+/// `copy` gives an owned value and runs no script.
+bool cloneEntries(JSObject* from, JSObject* to, JSValue (*copy)(void* context, JSValue v), void* context);
 /// For the host: a new pending promise (owned), and its settling (a resolution that is a thenable is followed).
 JSValue hostNewPromise(VM& vm);
 void hostSettlePromise(VM& vm, JSValue promise, bool reject, JSValue value);
+/// For the host: `then` on a promise that leaves it as handled, or not, as it was.
+void hostWatchPromise(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRejected);
 /// PerformPromiseThen on `promise`, a promise of the engine's own class: the promise of %Promise% that the reactions
 /// settle. Owned.
 JSValue promiseThenInPlace(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRejected);

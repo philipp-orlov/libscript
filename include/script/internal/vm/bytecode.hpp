@@ -174,7 +174,7 @@ struct PolyEntry
     ValidityCell* validity = nullptr;  ///< holds a count (inherited kinds, an add)
     Kind kind = OwnData;
     std::uint8_t aux = 0;  ///< the inline slot count of the receiver it learned on, + 1 (0: not known or not one)
-    std::uint32_t next = 0;  ///< the shape after an add
+    std::uint32_t next = 0;  ///< the shape after an add; the code (`CodeBlock::uid`) of an own accessor's function, 0 for none
 };
 struct PolyCache
 {

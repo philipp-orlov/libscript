@@ -1,0 +1,32 @@
+declare const a: string;
+declare const b: {};
+declare const c: { new(): Date };
+declare const d: unknown;
+declare const e: any;
+declare const f: never;
+declare const g: () => () => void;
+declare const h: { x: () => void };
+declare const i: string | (() => void);
+a();
+b();
+c();
+d();
+e().foo.bar();
+f();
+g()()();
+h();
+h.x()();
+i();
+new a();
+new b();
+new c().foo;
+new d();
+new g();
+new (class { constructor(private x: 1) { } })(2);
+a`x`;
+g`x`;
+(1)();
+"a"
+(2);
+[1]
+(3);

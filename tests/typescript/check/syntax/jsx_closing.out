@@ -1,0 +1,9 @@
+jsx_closing.tsx(2,17): error TS17008: JSX element 'span' has no corresponding closing tag.
+jsx_closing.tsx(3,18): error TS17002: Expected corresponding JSX closing tag for 'div'.
+jsx_closing.tsx(4,15): error TS17015: Expected corresponding closing tag for JSX fragment.
+jsx_closing.tsx(4,18): error TS1005: ',' expected.
+jsx_closing.tsx(4,19): error TS1109: Expression expected.
+jsx_closing.tsx(6,14): error TS1382: Unexpected token. Did you mean `{'>'}` or `&gt;`?
+jsx_closing.tsx(7,14): error TS1381: Unexpected token. Did you mean `{'}'}` or `&rbrace;`?
+jsx_closing.tsx(8,15): error TS1005: '...' expected.
+exit 2

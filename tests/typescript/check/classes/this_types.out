@@ -1,0 +1,16 @@
+this_types.ts(2,62): error TS2339: Property 'foo' does not exist on type 'number'.
+this_types.ts(4,17): error TS2339: Property 'foo' does not exist on type 'number'.
+this_types.ts(5,10): error TS2339: Property 'foo' does not exist on type 'number'.
+this_types.ts(6,6): error TS2739: Type 'A' is missing the following properties from type 'B': b, sub
+this_types.ts(7,8): error TS2339: Property 'b' does not exist on type 'A'.
+this_types.ts(8,9): error TS2339: Property 'foo' does not exist on type 'number'.
+this_types.ts(10,17): error TS2339: Property 'foo' does not exist on type 'number'.
+this_types.ts(11,8): error TS2339: Property 'b' does not exist on type 'A'.
+this_types.ts(14,7): error TS2345: Argument of type '"z"' is not assignable to parameter of type '"a"'.
+this_types.ts(15,30): error TS2339: Property 'foo' does not exist on type 'number'.
+this_types.ts(15,37): error TS2684: The 'this' context of type 'void' is not assignable to method's 'this' of type 'A'.
+this_types.ts(17,31): error TS2339: Property 'foo' does not exist on type 'number'.
+this_types.ts(18,1): error TS2740: Type 'C' is missing the following properties from type 'B': b, sub, eq, a, and 4 more.
+this_types.ts(19,49): error TS2322: Type 'D' is not assignable to type 'this'.
+  'D' is assignable to the constraint of type 'this', but 'this' could be instantiated with a different subtype of constraint 'D'.
+exit 2

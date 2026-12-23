@@ -1,0 +1,21 @@
+no_implicit_this_more.ts(1,23): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+no_implicit_this_more.ts(2,37): error TS2339: Property 'foo' does not exist on type '1'.
+no_implicit_this_more.ts(3,39): error TS2339: Property 'foo' does not exist on type 'number'.
+no_implicit_this_more.ts(3,92): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+no_implicit_this_more.ts(3,113): error TS7041: The containing arrow function captures the global value of 'this'.
+no_implicit_this_more.ts(4,52): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+no_implicit_this_more.ts(4,91): error TS2339: Property 'foo' does not exist on type 'number'.
+no_implicit_this_more.ts(4,122): error TS2684: The 'this' context of type 'void' is not assignable to method's 'this' of type '{ x: 1; }'.
+no_implicit_this_more.ts(8,55): error TS2339: Property 'foo' does not exist on type '1'.
+no_implicit_this_more.ts(9,1): error TS2741: Property 'q' is missing in type '{ f(this: { q: 1; }): void; }' but required in type '{ q: 1; }'.
+no_implicit_this_more.ts(10,6): error TS7017: Element implicitly has an 'any' type because type 'typeof globalThis' has no index signature.
+no_implicit_this_more.ts(11,63): error TS2339: Property 'foo' does not exist on type 'Date'.
+no_implicit_this_more.ts(12,9): error TS7041: The containing arrow function captures the global value of 'this'.
+no_implicit_this_more.ts(13,26): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+no_implicit_this_more.ts(14,15): error TS2331: 'this' cannot be referenced in a module or namespace body.
+no_implicit_this_more.ts(14,15): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+no_implicit_this_more.ts(15,14): error TS2332: 'this' cannot be referenced in current location.
+no_implicit_this_more.ts(15,14): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+no_implicit_this_more.ts(16,16): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+no_implicit_this_more.ts(16,57): error TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.
+exit 2

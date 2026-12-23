@@ -1,0 +1,17 @@
+printing.ts(3,7): error TS2322: Type 'S' is not assignable to type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+printing.ts(6,7): error TS2322: Type 'F' is not assignable to type 'number'.
+  Type 'string' is not assignable to type 'number'.
+printing.ts(9,7): error TS2322: Type 'B' is not assignable to type 'null'.
+  Type '"x"' is not assignable to type 'null'.
+printing.ts(12,7): error TS2322: Type 'T' is not assignable to type 'null'.
+  Type '"x"' is not assignable to type 'null'.
+printing.ts(15,7): error TS2322: Type 'A' is not assignable to type 'null'.
+  Type '(string | number)[]' is not assignable to type 'null'.
+printing.ts(18,7): error TS2322: Type 'Fn' is not assignable to type 'null'.
+printing.ts(21,7): error TS2322: Type 'I' is not assignable to type 'null'.
+printing.ts(24,7): error TS2322: Type 'M' is not assignable to type 'null'.
+  Type '{ a: 1; } & { b: 2; }' is not assignable to type 'null'.
+printing.ts(26,7): error TS2322: Type '"aaaaaaaaaa" | "bbbbbbbbbbb" | "cccccccccccc" | "dddddddddddd" | "eeeeeeeeeeee" | "ffffffffffff" | "gggggggggggg" | "hhhhhhhhhhh" | "iiiiiiiiii"' is not assignable to type 'null'.
+  Type '"aaaaaaaaaa"' is not assignable to type 'null'.
+exit 2

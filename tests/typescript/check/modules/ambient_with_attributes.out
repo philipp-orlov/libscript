@@ -1,0 +1,17 @@
+a.ts(6,15): error TS2307: Cannot find module './x.b' or its corresponding type declarations.
+a.ts(10,15): error TS2307: Cannot find module './x.b' or its corresponding type declarations.
+a.ts(11,15): error TS2307: Cannot find module './x.txt' or its corresponding type declarations.
+a.ts(13,3): error TS2339: Property 'x' does not exist on type 'CSSStyleSheet'.
+a.ts(13,8): error TS2339: Property 'x' does not exist on type 'string'.
+a.ts(13,13): error TS2339: Property 'x' does not exist on type 'number'.
+a.ts(13,18): error TS2339: Property 'x' does not exist on type '"any text"'.
+a.ts(13,23): error TS2339: Property 'x' does not exist on type 'number'.
+a.ts(13,33): error TS2339: Property 'x' does not exist on type '"b"'.
+a.ts(13,39): error TS2339: Property 'x' does not exist on type '"b"'.
+a.ts(13,45): error TS2339: Property 'x' does not exist on type '"b"'.
+a.ts(14,67): error TS2339: Property 'foo' does not exist on type 'string'.
+a.ts(15,66): error TS2339: Property 'foo' does not exist on type 'CSSStyleSheet'.
+a.ts(16,39): error TS2339: Property 'foo' does not exist on type 'number'.
+a.ts(17,79): error TS2322: Type 'number' is not assignable to type 'string'.
+a.ts(18,51): error TS2322: Type 'string' is not assignable to type 'number'.
+exit 2

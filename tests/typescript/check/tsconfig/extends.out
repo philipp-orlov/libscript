@@ -1,0 +1,4 @@
+src/a.ts(1,10): error TS7030: Not all code paths return a value.
+src/a.ts(1,12): error TS7006: Parameter 'x' implicitly has an 'any' type.
+src/a.ts(1,15): error TS6133: 'y' is declared but its value is never read.
+exit 2

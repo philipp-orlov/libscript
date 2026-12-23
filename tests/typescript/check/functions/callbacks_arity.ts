@@ -1,0 +1,14 @@
+declare function run(cb: (err: Error | null, data?: string) => void): void;
+run(() => { });
+run(e => e.message);
+run((e, d) => d.length);
+run((e, d, x) => { });
+run((e: Error) => { });
+run((e: Error | null, d: string) => { });
+run(async e => { });
+run(function (e) { return e; });
+declare function each<T>(xs: T[], cb: (x: T, i: number) => boolean | void): void;
+each([1], x => x > 1);
+each([1], x => x);
+each([1], (x, i) => { i.foo; });
+each(["a"], (x: number) => { });

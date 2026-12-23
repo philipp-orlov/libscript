@@ -1,0 +1,6 @@
+required_keeps_written_undefined.ts(3,39): error TS2322: Type 'undefined' is not assignable to type 'string'.
+required_keeps_written_undefined.ts(5,6): error TS2300: Duplicate identifier 'Text'.
+required_keeps_written_undefined.ts(6,10): error TS2315: Type 'Text' is not generic.
+lib.dom.d.ts(37166,11): error TS2300: Duplicate identifier 'Text'.
+lib.dom.d.ts(37181,13): error TS2300: Duplicate identifier 'Text'.
+exit 2

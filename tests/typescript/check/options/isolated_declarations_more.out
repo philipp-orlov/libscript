@@ -1,0 +1,19 @@
+isolated_declarations_more.ts(4,14): error TS9010: Variable must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations_more.ts(5,18): error TS9017: Only const arrays can be inferred with --isolatedDeclarations.
+isolated_declarations_more.ts(7,48): error TS9007: Function must have an explicit return type annotation with --isolatedDeclarations.
+isolated_declarations_more.ts(7,72): error TS9015: Objects that contain spread assignments can't be inferred with --isolatedDeclarations.
+isolated_declarations_more.ts(9,30): error TS9011: Parameter must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations_more.ts(9,41): error TS9011: Parameter must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations_more.ts(10,25): error TS9012: Property must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations_more.ts(10,49): error TS9008: Method must have an explicit return type annotation with --isolatedDeclarations.
+isolated_declarations_more.ts(10,135): error TS9011: Parameter must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations_more.ts(10,165): error TS9038: Computed property names on class or object literals cannot be inferred with --isolatedDeclarations.
+isolated_declarations_more.ts(11,16): error TS9037: Default exports can't be inferred with --isolatedDeclarations.
+isolated_declarations_more.ts(12,12): error TS9010: Variable must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations_more.ts(15,14): error TS9010: Variable must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations_more.ts(20,18): error TS9022: Inference from class expressions is not supported with --isolatedDeclarations.
+isolated_declarations_more.ts(21,14): error TS9010: Variable must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations_more.ts(25,39): error TS9010: Variable must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations_more.ts(25,48): error TS9010: Variable must have an explicit type annotation with --isolatedDeclarations.
+isolated_declarations_more.ts(26,24): error TS9021: Extends clause can't contain an expression with --isolatedDeclarations.
+exit 2

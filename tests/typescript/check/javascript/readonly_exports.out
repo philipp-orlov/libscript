@@ -1,0 +1,27 @@
+b.js(1,1): error TS2323: Cannot redeclare exported variable 'd'.
+b.js(1,52): error TS2323: Cannot redeclare exported variable 'd'.
+c.js(1,1): error TS2323: Cannot redeclare exported variable 'd'.
+c.js(1,52): error TS2323: Cannot redeclare exported variable 'd'.
+c.js(1,67): error TS2540: Cannot assign to 'd' because it is a read-only property.
+c.js(1,89): error TS2540: Cannot assign to 'd' because it is a read-only property.
+d.js(1,80): error TS2540: Cannot assign to 'd' because it is a read-only property.
+d.js(1,89): error TS2540: Cannot assign to 'd' because it is a read-only property.
+d.js(1,117): error TS2704: The operand of a 'delete' operator cannot be a read-only property.
+d.js(1,149): error TS2540: Cannot assign to 'd' because it is a read-only property.
+d.js(1,158): error TS2540: Cannot assign to 'd' because it is a read-only property.
+e.js(1,1): error TS2323: Cannot redeclare exported variable 'd'.
+e.js(1,83): error TS2323: Cannot redeclare exported variable 'd'.
+e.js(1,113): error TS2540: Cannot assign to 'd' because it is a read-only property.
+f.js(1,7): error TS2451: Cannot redeclare block-scoped variable 'x'.
+f.js(1,62): error TS2540: Cannot assign to 'd' because it is a read-only property.
+f.js(1,69): error TS2540: Cannot assign to 'd' because it is a read-only property.
+f.js(1,78): error TS2540: Cannot assign to '"d"' because it is a read-only property.
+f.js(1,105): error TS2540: Cannot assign to 'd' because it is a read-only property.
+f.js(1,129): error TS2540: Cannot assign to 'd' because it is a read-only property.
+g.js(1,7): error TS2451: Cannot redeclare block-scoped variable 'x'.
+g.js(1,68): error TS2540: Cannot assign to 'd' because it is a read-only property.
+g.js(1,120): error TS2339: Property 'e' does not exist on type '{ readonly d: number; }'.
+g.js(1,181): error TS2540: Cannot assign to 'q' because it is a read-only property.
+g.js(1,190): error TS2540: Cannot assign to 'q' because it is a read-only property.
+g.js(1,258): error TS2339: Property 'r' does not exist on type 'C'.
+exit 2

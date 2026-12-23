@@ -1,0 +1,67 @@
+array_more.ts(2,8): error TS2345: Argument of type '(x: number, y: number) => boolean' is not assignable to parameter of type '(a: number, b: number) => number'.
+  Type 'boolean' is not assignable to type 'number'.
+array_more.ts(3,25): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array_more.ts(4,8): error TS2345: Argument of type 'string' is not assignable to parameter of type '(a: number, b: number) => number'.
+array_more.ts(5,31): error TS2339: Property 'foo' does not exist on type 'string'.
+array_more.ts(6,44): error TS2339: Property 'foo' does not exist on type '{}'.
+array_more.ts(7,45): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array_more.ts(8,21): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'never'.
+array_more.ts(8,27): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'never'.
+array_more.ts(9,11): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array_more.ts(10,12): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array_more.ts(11,8): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+array_more.ts(12,10): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'string' is not assignable to parameter of type 'number | ConcatArray<number>'.
+array_more.ts(13,18): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array_more.ts(14,10): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array_more.ts(15,27): error TS2339: Property 'foo' does not exist on type '(string | number)[]'.
+array_more.ts(16,29): error TS2339: Property 'foo' does not exist on type '(string | number)[]'.
+array_more.ts(17,8): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array_more.ts(18,16): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array_more.ts(19,9): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array_more.ts(20,1): error TS2532: Object is possibly 'undefined'.
+array_more.ts(20,10): error TS2339: Property 'foo' does not exist on type 'number'.
+array_more.ts(21,1): error TS2532: Object is possibly 'undefined'.
+array_more.ts(22,21): error TS2339: Property 'foo' does not exist on type 'number'.
+array_more.ts(23,21): error TS2339: Property 'foo' does not exist on type 'number'.
+array_more.ts(25,39): error TS2339: Property 'foo' does not exist on type 'number'.
+array_more.ts(25,46): error TS2339: Property 'foo' does not exist on type 'number'.
+array_more.ts(26,22): error TS2339: Property 'foo' does not exist on type 'string'.
+array_more.ts(27,22): error TS2339: Property 'foo' does not exist on type 'number'.
+array_more.ts(28,16): error TS2339: Property 'foo' does not exist on type 'number'.
+array_more.ts(29,7): error TS2345: Argument of type '(string: string, radix?: number | undefined) => number' is not assignable to parameter of type '(value: number, index: number, array: number[]) => number'.
+  Types of parameters 'string' and 'value' are incompatible.
+    Type 'number' is not assignable to type 'string'.
+array_more.ts(31,19): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array_more.ts(32,26): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array_more.ts(33,19): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array_more.ts(34,1): error TS2531: Object is possibly 'null'.
+array_more.ts(35,1): error TS2322: Type 'string' is not assignable to type 'number'.
+array_more.ts(36,3): error TS7015: Element implicitly has an 'any' type because index expression is not of type 'number'.
+array_more.ts(37,3): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array_more.ts(39,8): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array_more.ts(40,11): error TS2345: Argument of type 'boolean' is not assignable to parameter of type 'number'.
+array_more.ts(41,14): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array_more.ts(42,19): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array_more.ts(43,11): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array_more.ts(44,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array_more.ts(45,18): error TS2339: Property 'foo' does not exist on type 'boolean'.
+array_more.ts(46,13): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+array_more.ts(46,18): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array_more.ts(47,40): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array_more.ts(48,19): error TS2339: Property 'foo' does not exist on type 'string[]'.
+array_more.ts(49,27): error TS2339: Property 'foo' does not exist on type 'unknown[]'.
+array_more.ts(50,39): error TS2339: Property 'foo' does not exist on type 'string[]'.
+array_more.ts(51,14): error TS2339: Property 'foo' does not exist on type 'any[]'.
+array_more.ts(52,31): error TS2339: Property 'foo' does not exist on type 'string[]'.
+array_more.ts(53,17): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array_more.ts(54,10): error TS2339: Property 'foo' does not exist on type 'any[]'.
+array_more.ts(55,1): error TS2532: Object is possibly 'undefined'.
+array_more.ts(55,53): error TS2339: Property 'foo' does not exist on type 'number[]'.
+array_more.ts(56,32): error TS2345: Argument of type 'number' is not assignable to parameter of type 'boolean'.
+exit 2

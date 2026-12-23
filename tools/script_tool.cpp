@@ -28,6 +28,9 @@
 #include "base/status.hpp"
 #include "script/script.hpp"
 #include "script/transpile.hpp"
+#if SCRIPT_TYPECHECK
+#include "script/typecheck.hpp"
+#endif
 #include "sys/file.hpp"
 #if SCRIPT_ENGINE_TYPED
 #include "script/internal/typed/bytecode.hpp"
@@ -49,6 +52,9 @@ void usage()
     std::puts("usage: libscript [options] <file> [args...]");
     std::puts("       libscript [options] -e <source>");
     std::puts("       libscript --lang <l>            a REPL for a dynamic language (Ctrl-D to leave)");
+#if SCRIPT_TYPECHECK
+    std::puts("       libscript typecheck [options] [files]   type check a TypeScript project (--help for its options)");
+#endif
     std::puts("");
     std::puts("  --lang <cs|ts|js|py|c|cpp|lua>  the language, when the file name does not say");
     std::puts("  -e <source>        run the source given on the command line");
@@ -991,6 +997,15 @@ int runTool(int argc, char** argv)
     std::vector<std::string> preload;
     int transpileMode = 0;  // 1: --transpile, 2: --transpile-min
 
+#if SCRIPT_TYPECHECK
+    if (argc > 1 && std::strcmp(argv[1], "typecheck") == 0) {
+        script::TypeCheckHost host;
+        host.commandName = "libscript typecheck";
+        host.version = script::version();
+        host.processEnds = true;
+        return script::typeCheckCommand(std::vector<std::string>(argv + 2, argv + argc), host);
+    }
+#endif
     // Options may come in any order; everything after the program's file name
     // belongs to the program.
     bool fileGiven = false;

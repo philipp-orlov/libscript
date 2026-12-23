@@ -1,0 +1,8 @@
+export_bad.ts(1,12): error TS1005: ',' expected.
+export_bad.ts(2,18): error TS1005: 'from' expected.
+export_bad.ts(3,1): error TS1128: Declaration or statement expected.
+export_bad.ts(4,15): error TS1109: Expression expected.
+export_bad.ts(5,16): error TS1109: Expression expected.
+export_bad.ts(9,10): error TS1005: 'from' expected.
+export_bad.ts(10,10): error TS1109: Expression expected.
+exit 2

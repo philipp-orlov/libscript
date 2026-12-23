@@ -21,7 +21,7 @@ bool isConditionalJump(Op op)
 {
     switch (op) {
     case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined:
-    case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::IterNextPair: case Op::ForInHas: case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
+    case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::IterNextPair: case Op::ForInHas: case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
     case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI:
     case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI: case Op::JStrictEqI:
         return true;
@@ -35,7 +35,7 @@ std::int64_t jumpTarget(const CodeBlock& code, std::uint32_t i)
     const Ins& in = code.code[i];
     switch (in.opcode()) {
     case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
-    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotPromise:
+    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise:
         return std::int64_t(i) + 1 + in.jump();
     case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt: case Op::JNotGe:
     case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI:
@@ -136,9 +136,11 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
         rd(in.b); wr(in.a);
         break;
     case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined:
-    case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI:
+    case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI:
     case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI: case Op::JStrictEqI: case Op::Ret: case Op::Throw:
         rd(in.a);
+        break;
+    case Op::JNotArrayIter:
         break;
     case Op::PromiseNew:
         wr(in.a); wr(in.a + 1u); wr(in.a + 2u);
@@ -274,15 +276,20 @@ Effects suspendEffects(const CodeBlock& code, std::uint32_t i)
     const Ins& in = code.code[i];
     e = Effects{};
     switch (in.opcode()) {
-    case Op::AsyncIterInit: case Op::GetIteratorObj:
+    case Op::AsyncIterInit:
+        e.rd = {in.b};
+        if (in.c)
+            e.rd.push_back(in.c);
+        e.wr = {in.a, std::uint16_t(in.a + 1u)};
+        break;
+    case Op::GetIteratorObj:
         e.rd = {in.b};
         e.wr = {in.a, std::uint16_t(in.a + 1u)};
         break;
-    case Op::AsyncIterNext:
-        e.rd = {in.b, std::uint16_t(in.b + 1u)};
-        e.wr = {in.a};
+    case Op::CheckObject:
+        e.rd = {in.a};
         break;
-    case Op::IterUnpack: case Op::DelegateDone:
+    case Op::DelegateDone:
         e.rd = {in.b};
         e.wr = {in.a};
         break;

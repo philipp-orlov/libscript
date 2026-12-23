@@ -1,0 +1,12 @@
+overload_and_tags.js(14,9): error TS2339: Property 'foo' does not exist on type 'string'.
+overload_and_tags.js(14,20): error TS2339: Property 'foo' does not exist on type 'number'.
+overload_and_tags.js(14,28): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'boolean' is not assignable to parameter of type 'number'.
+overload_and_tags.js(16,19): error TS1005: '}' expected.
+overload_and_tags.js(16,20): error TS1223: 'type' tag already specified.
+overload_and_tags.js(17,20): error TS1005: '}' expected.
+overload_and_tags.js(19,1): error TS2454: Variable 'pr' is used before being assigned.
+overload_and_tags.js(19,16): error TS2339: Property 'foo' does not exist on type 'number'.
+overload_and_tags.js(20,19): error TS2307: Cannot find module 'nope' or its corresponding type declarations.
+exit 2

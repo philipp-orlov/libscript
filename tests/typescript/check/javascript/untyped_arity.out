@@ -1,0 +1,37 @@
+untyped_arity.js(2,12): error TS7006: Parameter 'a' implicitly has an 'any' type.
+untyped_arity.js(2,15): error TS7006: Parameter 'b' implicitly has an 'any' type.
+untyped_arity.js(2,51): error TS2554: Expected 0-2 arguments, but got 3.
+untyped_arity.js(3,30): error TS2322: Type '(a: any) => number' is not assignable to type '() => any'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+untyped_arity.js(3,36): error TS7006: Parameter 'a' implicitly has an 'any' type.
+untyped_arity.js(4,47): error TS2322: Type '(a: any, b: any) => number' is not assignable to type '(x: number) => any'.
+  Target signature provides too few arguments. Expected 2 or more, but got 1.
+untyped_arity.js(4,53): error TS7006: Parameter 'a' implicitly has an 'any' type.
+untyped_arity.js(4,56): error TS7006: Parameter 'b' implicitly has an 'any' type.
+untyped_arity.js(5,23): error TS7006: Parameter 'a' implicitly has an 'any' type.
+untyped_arity.js(5,31): error TS7006: Parameter 'a' implicitly has an 'any' type.
+untyped_arity.js(5,34): error TS7006: Parameter 'b' implicitly has an 'any' type.
+untyped_arity.js(6,9): error TS2345: Argument of type '(a: any, b: any, c: any, d: any) => number' is not assignable to parameter of type '(value: number, index: number, array: number[]) => number'.
+  Target signature provides too few arguments. Expected 4 or more, but got 3.
+untyped_arity.js(6,10): error TS7006: Parameter 'a' implicitly has an 'any' type.
+untyped_arity.js(6,13): error TS7006: Parameter 'b' implicitly has an 'any' type.
+untyped_arity.js(6,16): error TS7006: Parameter 'c' implicitly has an 'any' type.
+untyped_arity.js(6,19): error TS7006: Parameter 'd' implicitly has an 'any' type.
+untyped_arity.js(6,53): error TS2345: Argument of type '(a: any, b: any, c: any, d: any) => void' is not assignable to parameter of type '(value: number, index: number, array: number[]) => void'.
+  Target signature provides too few arguments. Expected 4 or more, but got 3.
+untyped_arity.js(6,63): error TS7006: Parameter 'a' implicitly has an 'any' type.
+untyped_arity.js(6,66): error TS7006: Parameter 'b' implicitly has an 'any' type.
+untyped_arity.js(6,69): error TS7006: Parameter 'c' implicitly has an 'any' type.
+untyped_arity.js(6,72): error TS7006: Parameter 'd' implicitly has an 'any' type.
+untyped_arity.js(7,15): error TS7006: Parameter 'a' implicitly has an 'any' type.
+untyped_arity.js(8,40): error TS7006: Parameter 'b' implicitly has an 'any' type.
+untyped_arity.js(8,46): error TS2554: Expected 2 arguments, but got 0.
+untyped_arity.js(8,51): error TS2554: Expected 2 arguments, but got 1.
+untyped_arity.js(9,45): error TS2554: Expected 0 arguments, but got 2.
+untyped_arity.js(10,37): error TS7006: Parameter 'a' implicitly has an 'any' type.
+untyped_arity.js(11,34): error TS2810: Expected 1 argument, but got 0. 'new Promise()' needs a JSDoc hint to produce a 'resolve' that can be called without arguments.
+untyped_arity.js(13,59): error TS1016: A required parameter cannot follow an optional parameter.
+untyped_arity.js(13,65): error TS2554: Expected 2 arguments, but got 0.
+untyped_arity.js(13,70): error TS2554: Expected 2 arguments, but got 1.
+untyped_arity.js(15,40): error TS2554: Expected 1 arguments, but got 0.
+exit 2

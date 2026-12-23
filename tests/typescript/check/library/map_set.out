@@ -1,0 +1,36 @@
+map_set.ts(2,1): error TS2532: Object is possibly 'undefined'.
+map_set.ts(2,29): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+map_set.ts(2,47): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+map_set.ts(2,77): error TS2339: Property 'foo' does not exist on type 'number'.
+map_set.ts(2,84): error TS2339: Property 'foo' does not exist on type 'string'.
+map_set.ts(2,99): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+map_set.ts(2,105): error TS2540: Cannot assign to 'size' because it is a read-only property.
+map_set.ts(3,29): error TS2339: Property 'foo' does not exist on type 'string'.
+map_set.ts(3,36): error TS2339: Property 'foo' does not exist on type 'number'.
+map_set.ts(3,57): error TS2339: Property 'foo' does not exist on type 'string[]'.
+map_set.ts(3,87): error TS2339: Property 'foo' does not exist on type 'string'.
+map_set.ts(4,20): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type '[string]' is not assignable to type 'readonly [string, number]'.
+      Source has 1 element(s) but target requires 2.
+map_set.ts(5,29): error TS2339: Property 'foo' does not exist on type 'string'.
+map_set.ts(6,11): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Object literal may only specify known properties, and 'a' does not exist in type 'readonly (readonly [unknown, unknown])[]'.
+map_set.ts(10,7): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+map_set.ts(11,7): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+map_set.ts(12,8): error TS2339: Property 'foo' does not exist on type 'number[]'.
+map_set.ts(13,18): error TS2339: Property 'foo' does not exist on type 'number'.
+map_set.ts(14,20): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+map_set.ts(15,25): error TS2339: Property 'foo' does not exist on type 'Set<string | number>'.
+map_set.ts(16,39): error TS2339: Property 'foo' does not exist on type 'string[]'.
+map_set.ts(18,18): error TS2345: Argument of type 'number' is not assignable to parameter of type 'object'.
+map_set.ts(19,1): error TS2532: Object is possibly 'undefined'.
+map_set.ts(19,11): error TS2339: Property 'foo' does not exist on type 'number'.
+map_set.ts(20,14): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'WeakKey'.
+map_set.ts(21,1): error TS2532: Object is possibly 'undefined'.
+map_set.ts(22,47): error TS2339: Property 'set' does not exist on type 'ReadonlyMap<string, number>'.
+map_set.ts(22,98): error TS2339: Property 'add' does not exist on type 'ReadonlySet<number>'.
+exit 2

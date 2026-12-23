@@ -1,0 +1,2 @@
+tsconfig.json(1,12): error TS18002: The 'files' list in config file '/test/tsconfig.json' is empty.
+exit 2

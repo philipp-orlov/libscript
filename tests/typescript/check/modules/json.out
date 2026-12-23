@@ -1,0 +1,18 @@
+main.ts(3,16): error TS2305: Module '"/test/data"' has no exported member 'missing'.
+main.ts(5,18): error TS2307: Cannot find module './nope.json' or its corresponding type declarations.
+main.ts(6,11): error TS2339: Property 'foo' does not exist on type 'string'.
+main.ts(6,23): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(6,28): error TS2531: Object is possibly 'null'.
+main.ts(6,41): error TS2339: Property 'foo' does not exist on type 'string | number'.
+  Property 'foo' does not exist on type 'string'.
+main.ts(6,63): error TS2339: Property 'foo' does not exist on type 'boolean'.
+main.ts(6,73): error TS2339: Property 'other' does not exist on type '{ name: string; n: number; list: (string | number | null)[]; nested: { deep: boolean; }; default: number; }'.
+main.ts(7,15): error TS2339: Property 'foo' does not exist on type 'string'.
+main.ts(7,20): error TS2532: Object is possibly 'undefined'.
+main.ts(7,29): error TS2339: Property 'foo' does not exist on type 'number'.
+main.ts(7,41): error TS2339: Property 'c' does not exist on type '{ a: number; b?: undefined; } | { a?: undefined; b: string; }'.
+  Property 'c' does not exist on type '{ a: number; b?: undefined; }'.
+main.ts(8,7): error TS2322: Type '{ name: string; n: number; list: (string | number | null)[]; nested: { deep: boolean; }; default: number; }' is not assignable to type '{ name: number; }'.
+  Types of property 'name' are incompatible.
+    Type 'string' is not assignable to type 'number'.
+exit 2

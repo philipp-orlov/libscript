@@ -1,0 +1,3 @@
+class_heritage_assigns.ts(4,31): error TS2339: Property 'length' does not exist on type 'string | number'.
+  Property 'length' does not exist on type 'number'.
+exit 2

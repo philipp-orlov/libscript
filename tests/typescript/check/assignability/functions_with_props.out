@@ -1,0 +1,13 @@
+functions_with_props.ts(2,7): error TS2741: Property 'tag' is missing in type '(x: number) => string' but required in type 'F'.
+functions_with_props.ts(3,7): error TS2322: Type '((x: number) => string) & { tag: number; }' is not assignable to type 'F'.
+  Types of property 'tag' are incompatible.
+    Type 'number' is not assignable to type 'string'.
+functions_with_props.ts(6,56): error TS2322: Type '{ (x: number): number; tag: string; }' is not assignable to type 'F'.
+  Type 'number' is not assignable to type 'string'.
+functions_with_props.ts(9,7): error TS2322: Type 'F' is not assignable to type '{ tag: number; }'.
+  Types of property 'tag' are incompatible.
+    Type 'string' is not assignable to type 'number'.
+functions_with_props.ts(11,7): error TS2322: Type 'F' is not assignable to type '{ call: 1; }'.
+  Types of property 'call' are incompatible.
+    Type '<T, A extends any[], R>(this: (this: T, ...args: A) => R, thisArg: T, ...args: A) => R' is not assignable to type '1'.
+exit 2

@@ -1,0 +1,36 @@
+generic_containers.ts(4,1): error TS2322: Type '(string | number)[]' is not assignable to type 'string[]'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+generic_containers.ts(6,1): error TS2322: Type '(string | number)[]' is not assignable to type 'readonly string[]'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+generic_containers.ts(9,1): error TS2322: Type 'Set<string | number>' is not assignable to type 'Set<string>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+generic_containers.ts(13,1): error TS2322: Type 'Promise<string | number>' is not assignable to type 'Promise<string>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+generic_containers.ts(17,1): error TS2322: Type 'Map<string | number, 1>' is not assignable to type 'Map<string, 1>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+generic_containers.ts(22,1): error TS2322: Type 'Box<number>' is not assignable to type 'Box<string>'.
+  Type 'number' is not assignable to type 'string'.
+generic_containers.ts(23,1): error TS2322: Type 'Box<string | number>' is not assignable to type 'Box<number>'.
+  Type 'string | number' is not assignable to type 'number'.
+    Type 'string' is not assignable to type 'number'.
+generic_containers.ts(29,1): error TS2322: Type 'Sink<string>' is not assignable to type 'Sink<string | number>'.
+  Type 'string | number' is not assignable to type 'string'.
+    Type 'number' is not assignable to type 'string'.
+generic_containers.ts(33,1): error TS2322: Type 'Both<string | number>' is not assignable to type 'Both<string>'.
+  The types returned by 'f(...)' are incompatible between these types.
+    Type 'string | number' is not assignable to type 'string'.
+      Type 'number' is not assignable to type 'string'.
+generic_containers.ts(34,1): error TS2322: Type 'Both<string>' is not assignable to type 'Both<string | number>'.
+  Types of property 'f' are incompatible.
+    Type '(x: string) => string' is not assignable to type '(x: string | number) => string | number'.
+      Types of parameters 'x' and 'x' are incompatible.
+        Type 'string | number' is not assignable to type 'string'.
+          Type 'number' is not assignable to type 'string'.
+generic_containers.ts(44,1): error TS2322: Type 'Meth<boolean>' is not assignable to type 'Meth<string | number>'.
+  Type 'boolean' is not assignable to type 'string | number'.
+exit 2

@@ -1,0 +1,11 @@
+declare const s: string; declare const n: number; declare const u: "a" | "b"; declare const y: symbol;
+const k = "key"; const sym = Symbol();
+const a = { [s]: 1 }; a.foo.bar;
+const b = { [n]: 1, x: "a" }; b[0].foo; b.y;
+const c = { [k]: 1, [sym]: 2 }; c.key.foo; c[sym].foo; c.other;
+const d = { [u]: 1 }; d.a.foo; d.c;
+const e = { [y]: 1 }; e[y].foo;
+const f = { ["a" + "b"]: 1, [1 + 1]: 2 }; f.foo.bar; f[3].foo;
+const g = { [{}]: 1, [true]: 2, [null]: 3 };
+const h: { [x: string]: number } = { [s]: "a" };
+const i: { key: string } = { [k]: 1 };

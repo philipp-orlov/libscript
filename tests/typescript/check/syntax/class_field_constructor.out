@@ -1,0 +1,6 @@
+class_field_constructor.ts(1,23): error TS1005: '(' expected.
+class_field_constructor.ts(2,17): error TS1005: ';' expected.
+class_field_constructor.ts(4,16): error TS1005: '(' expected.
+class_field_constructor.ts(4,23): error TS1005: '(' expected.
+class_field_constructor.ts(5,14): error TS1005: '(' expected.
+exit 2

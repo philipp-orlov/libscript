@@ -1,0 +1,61 @@
+jsdoc_program.js(20,44): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_program.js(20,57): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_program.js(20,66): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_program.js(20,73): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_program.js(20,82): error TS2322: Type 'number' is not assignable to type 'string'.
+jsdoc_program.js(31,14): error TS2322: Type '(ev: { type: string; code?: number | undefined; target: { id: string; }; }) => string' is not assignable to type 'Handler'.
+  Type 'string' is not assignable to type 'boolean'.
+jsdoc_program.js(31,36): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_program.js(31,40): error TS18048: 'ev.code' is possibly 'undefined'.
+jsdoc_program.js(31,48): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_program.js(31,65): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_program.js(42,20): error TS2322: Type 'number' is not assignable to type 'string'.
+jsdoc_program.js(42,40): error TS2739: Type '{ name: string; }' is missing the following properties from type 'Tree': meta, map, kind
+jsdoc_program.js(42,64): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_program.js(42,92): error TS2339: Property 'zz' does not exist on type 'Tree'.
+jsdoc_program.js(42,96): error TS2322: Type '"c"' is not assignable to type '"a" | "b"'.
+jsdoc_program.js(44,39): error TS2339: Property 'zz' does not exist on type 'Tree'.
+jsdoc_program.js(44,66): error TS2339: Property 'zz' does not exist on type 'Tree'.
+jsdoc_program.js(53,9): error TS2345: Argument of type '"nope"' is not assignable to parameter of type 'keyof Tree'.
+jsdoc_program.js(53,34): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_program.js(53,43): error TS2345: Argument of type 'number' is not assignable to parameter of type 'Tree'.
+jsdoc_program.js(55,19): error TS7006: Parameter 'a' implicitly has an 'any' type.
+jsdoc_program.js(55,38): error TS2339: Property 'zz' does not exist on type 'string[]'.
+jsdoc_program.js(55,55): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+jsdoc_program.js(63,26): error TS7006: Parameter 'b' implicitly has an 'any' type.
+jsdoc_program.js(63,45): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_program.js(63,55): error TS18048: 'c' is possibly 'undefined'.
+jsdoc_program.js(63,57): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_program.js(63,61): error TS18048: 'd' is possibly 'undefined'.
+jsdoc_program.js(63,63): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_program.js(63,67): error TS18049: 'e' is possibly 'null' or 'undefined'.
+jsdoc_program.js(63,69): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_program.js(63,76): error TS2554: Expected 2-5 arguments, but got 0.
+jsdoc_program.js(63,99): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_program.js(63,122): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_program.js(69,59): error TS2532: Object is possibly 'undefined'.
+jsdoc_program.js(80,21): error TS2307: Cannot find module './n1' or its corresponding type declarations.
+jsdoc_program.js(83,7): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+jsdoc_program.js(83,34): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_program.js(83,50): error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.
+jsdoc_program.js(83,70): error TS2339: Property 'zz' does not exist on type 'Q'.
+jsdoc_program.js(83,74): error TS2531: Object is possibly 'null'.
+jsdoc_program.js(83,86): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_program.js(85,28): error TS2322: Type 'string' is not assignable to type 'number'.
+jsdoc_program.js(85,70): error TS2339: Property 'zz' does not exist on type '{ a: number; }'.
+jsdoc_program.js(87,14): error TS2741: Property 'cache' is missing in type 'typeof QQ' but required in type 'typeof Q'.
+jsdoc_program.js(89,12): error TS2322: Type 'number' is not assignable to type 'Q'.
+jsdoc_program.js(91,12): error TS2322: Type '{ name: string; }' is not assignable to type 'Partial<Tree> & { extra: number; }'.
+  Property 'extra' is missing in type '{ name: string; }' but required in type '{ extra: number; }'.
+jsdoc_program.js(92,12): error TS2304: Cannot find name 'T'.
+jsdoc_program.js(97,12): error TS2322: Type '"z"' is not assignable to type '"a" | "b"'.
+jsdoc_program.js(98,74): error TS1196: Catch clause variable type annotation must be 'any' or 'unknown' if specified.
+jsdoc_program.js(98,118): error TS18046: 'e' is of type 'unknown'.
+jsdoc_program.js(99,46): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_program.js(101,26): error TS2339: Property 'zz' does not exist on type 'string'.
+jsdoc_program.js(102,53): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_program.js(104,29): error TS2322: Type 'number' is not assignable to type 'string'.
+jsdoc_program.js(104,36): error TS2339: Property 'zz' does not exist on type 'number'.
+jsdoc_program.js(106,28): error TS2322: Type 'number' is not assignable to type 'string'.
+jsdoc_program.js(106,39): error TS2339: Property 'zz' does not exist on type 'string'.
+exit 2

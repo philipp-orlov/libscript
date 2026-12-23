@@ -112,7 +112,7 @@ struct KeyIndex
             const std::uint64_t h = std::uint64_t(std::int64_t(key.asInt32())) * base::kGoldenRatio64;
             return std::size_t(h ^ (h >> 32));
         }
-        std::uint64_t h = KeyHash()(KeyBox{key});
+        std::uint64_t h = isString(key) ? const_cast<StringCell*>(asString(key))->hash() : KeyHash()(KeyBox{key});
         if (key.isNumber())
             return std::size_t(h);
         h *= base::kGoldenRatio64;
@@ -127,6 +127,18 @@ struct KeyIndex
         if (slots.empty())
             return -1;
         const std::size_t mask = slots.size() - 1;
+        if (isString(key) && asString(key)->interned) {
+            // An atom, the usual string key: another atom is another key, by its bits.
+            const auto* text = asString(key);
+            for (std::size_t at = spread(key) & mask;; at = (at + 1) & mask) {
+                const std::uint32_t s = slots[at];
+                if (!s)
+                    return -1;
+                const auto& e = entries[s - 1];
+                if (e.key.bits == key.bits ? e.live : e.live && isString(e.key) && sameKeySlow(e.key, key, text))
+                    return int(s - 1);
+            }
+        }
         // An object, a symbol, a boolean, null or undefined is the same key only as the same value: no call to compare.
         const bool same = !(key.isNumber() || isString(key) || isBigInt(key));
         const bool small = key.isInt32();  // two small integers with other bits are other numbers
@@ -250,6 +262,8 @@ struct TableState : NativeState
         if (key.isDouble() && key.asDouble() == 0)
             key = JSValue::int32(0);
         if (Entry_* e = find(key)) {
+            if (e->value.bits == value.bits)
+                return;
             retain(value);
             release(e->value);
             e->value = value;
@@ -1283,6 +1297,56 @@ void installCollections(VM& vm)
     }
 }
 
+namespace {
+
+/// A new, empty table of the kind `k`: a Map or Set keeps its state in its own cell.
+JSObject* newTable(VM& vm, Shape* root, const Kind& k)
+{
+    const std::size_t bytes = JSObject::bytesFor(3) + sizeof(TableState);
+    if (k.weak || bytes > mem::LocalHeap::kMaxSmall) {
+        JSObject* o = vm.newObject(root, 3);
+        Handle keep = Handle::adopt(toJSValue(o));
+        auto* t = new TableState(k.isMap, k.weak);
+        o->rareOf(vm).ext = t;
+        o->h.cls = std::uint8_t(k.cls);
+        return asObject(keep.take());
+    }
+    auto* o = static_cast<JSObject*>(vm.allocCell(bytes, vm::Kind::Object, k.cls, 3));
+    o->h.shape = root->id;
+    o->slots = nullptr;
+    ::new (static_cast<void*>(o->embeddedState())) TableState(k.isMap, false);
+    return o;
+}
+
+}  // namespace
+
+JSObject* newMapOrSet(VM& vm, bool map)
+{
+    return newTable(vm, vm.rootShapeFor(map ? vm.protos.map : vm.protos.set, 3), kKinds[map ? 0 : 1]);
+}
+
+bool cloneEntries(JSObject* from, JSObject* to, JSValue (*copy)(void* context, JSValue v), void* context)
+{
+    const TableState& source = *tableOf(from);
+    TableState& t = *tableOf(to);
+    t.entries.reserve(source.size());
+    // (`copy` runs no script: the source stays as it is. The keys stay different, so none is looked up.)
+    for (const Entry_& e : source.entries) {
+        if (!e.live)
+            continue;
+        Handle key = Handle::adopt(copy(context, e.key));
+        if (key.get().isHole())
+            return false;
+        Handle value = Handle::adopt(copy(context, e.value));
+        if (value.get().isHole())
+            return false;
+        t.entries.push_back(Entry_{key.take(), value.take(), t.nextSeq++, true});
+    }
+    if (!t.entries.empty())
+        t.index.rebuild(t.entries);
+    return true;
+}
+
 }  // namespace bi
 
 FastNative tableGetNative() noexcept
@@ -1324,20 +1388,7 @@ JSObject* newTableObject(VM& vm, JSFunction* f)
     const bi::Kind& k = bi::kindOf(f->rare()->nativeData);
     const JSValue pv = *f->slotAt(2);
     Shape* root = vm.rootShapeFor(isObject(pv) ? asObject(pv) : vm.protos.object, 3);
-    const std::size_t bytes = JSObject::bytesFor(3) + sizeof(bi::TableState);
-    if (k.weak || bytes > mem::LocalHeap::kMaxSmall) {
-        JSObject* o = vm.newObject(root, 3);
-        Handle keep = Handle::adopt(toJSValue(o));
-        auto* t = new bi::TableState(k.isMap, k.weak);
-        o->rareOf(vm).ext = t;
-        o->h.cls = std::uint8_t(k.cls);
-        return asObject(keep.take());
-    }
-    auto* o = static_cast<JSObject*>(vm.allocCell(bytes, Kind::Object, k.cls, 3));
-    o->h.shape = root->id;
-    o->slots = nullptr;
-    ::new (static_cast<void*>(o->embeddedState())) bi::TableState(k.isMap, false);
-    return o;
+    return bi::newTable(vm, root, k);
 }
 
 FastNative tableCtorNative() noexcept

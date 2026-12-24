@@ -155,14 +155,17 @@ struct Divisor
     Limb d, inverse;
     explicit Divisor(Limb by) noexcept : d(by)
     {
-        // The reciprocal takes a division of two limbs by one, which no instruction of arm64 does: the last divisor's
-        // is kept (a program that reduces by one modulus divides by the same top limb every time).
-        thread_local Limb lastBy = 0, lastInverse = 0;
-        if (by != lastBy) {
-            lastInverse = Limb(~Wide(0) / by - (Wide(1) << kLimbBits));
-            lastBy = by;
-        }
-        inverse = lastInverse;
+        // The reciprocal takes a division of two limbs by one, which no instruction of arm64 does: the last divisors'
+        // are kept (a program that reduces by a few moduli divides by the same top limbs every time).
+        struct Known
+        {
+            Limb by, inverse;
+        };
+        thread_local Known known[8] = {};
+        Known& k = known[(by * 0x9E3779B97F4A7C15u) >> 61];
+        if (by != k.by)
+            k = {by, Limb(~Wide(0) / by - (Wide(1) << kLimbBits))};
+        inverse = k.inverse;
     }
     /// (`high`, `low`) / d, with `high` below d: two multiplications (Moeller and Granlund, "Improved division by
     /// invariant integers", algorithm 4).
@@ -202,8 +205,16 @@ Limb divSmall(Digits& a, Limb by)
 
 /// The loop of Knuth's algorithm D: `u`, of m + n + 1 limbs, by `v`, of n (two at least), both shifted so that the top bit of
 /// `v` is set. The remainder is left in the low n limbs of `u`; the m + 1 limbs of the quotient go into `q`, when it is given.
-void divideLoop(Env* rt, Limb* u, std::size_t m, const Limb* v, std::size_t n, Limb* q)
+/// `w` has room for n limbs.
+void divideLoop(Env* rt, Limb* u, std::size_t m, const Limb* v, std::size_t n, Limb* q, Limb* w)
 {
+    // A multiple of `v` is taken away by adding the multiple of w = 2^(64 n) - v and taking the factor off the limb above:
+    // the loop then has one carry to wait for, not a carry and a borrow.
+    Limb one = 1;
+    for (std::size_t i = 0; i < n; ++i) {
+        w[i] = ~v[i] + one;
+        one &= w[i] == 0;
+    }
     const Limb top = v[n - 1];
     const Limb next = v[n - 2];
     const Divisor byTop(top);
@@ -230,18 +241,15 @@ void divideLoop(Env* rt, Limb* u, std::size_t m, const Limb* v, std::size_t n, L
             rhat += top;
             rhatTooBig = rhat < top;
         }
-        Limb borrow = 0, carry = 0;
+        Limb carry = 0;
         for (std::size_t i = 0; i < n; ++i) {
-            const Wide p = Wide(qhat) * v[i] + carry;
-            carry = Limb(p >> kLimbBits);
-            const Limb x = u[i + j], y = Limb(p);
-            const Limb diff = x - y;
-            u[i + j] = diff - borrow;
-            borrow = (x < y) | (diff < borrow);
+            const Wide sum = Wide(qhat) * w[i] + u[i + j] + carry;
+            u[i + j] = Limb(sum);
+            carry = Limb(sum >> kLimbBits);
         }
-        const Wide owed = Wide(carry) + borrow;
-        const bool negative = Wide(u[j + n]) < owed;
-        u[j + n] = Limb(Wide(u[j + n]) - owed);
+        const Wide above = Wide(u[j + n]) + carry;
+        const bool negative = above < qhat;
+        u[j + n] = Limb(above) - qhat;
         if (negative) {
             --qhat;
             Limb add = 0;
@@ -254,6 +262,45 @@ void divideLoop(Env* rt, Limb* u, std::size_t m, const Limb* v, std::size_t n, L
         }
         if (q)
             q[j] = qhat;
+    }
+}
+
+/// Whether `v`, of n limbs (two at least), is 2^(64 n) less one limb that is not zero: a modulus such as 2^255 - 19, shifted.
+bool nearPower(const Limb* v, std::size_t n) noexcept
+{
+    for (std::size_t i = n; --i > 0;)
+        if (v[i] != ~Limb(0))
+            return false;
+    return v[0] != 0;
+}
+
+/// The remainder of `u`, of `len` limbs (more than n), by such a `v`, in the low n limbs of `u`, and zero in the one above.
+/// With c = 2^(64 n) - v, what lies above n limbs counts c for each v taken away: it is multiplied by c and added below.
+void foldRemainder(Limb* u, std::size_t len, const Limb* v, std::size_t n) noexcept
+{
+    const Limb c = Limb(0) - v[0];
+    for (;;) {
+        while (len > n && u[len - 1] == 0)
+            --len;
+        if (len == n)
+            break;
+        const std::size_t high = len - n;
+        Limb carry = 0;
+        for (std::size_t i = 0; i < high; ++i) {
+            const Wide sum = Wide(u[n + i]) * c + (i < n ? u[i] : 0) + carry;
+            u[i] = Limb(sum);
+            carry = Limb(sum >> kLimbBits);
+        }
+        for (std::size_t i = high; i < n; ++i) {
+            u[i] += carry;
+            carry = u[i] < carry;
+        }
+        len = std::max(high, n) + 1;
+        u[len - 1] = carry;
+    }
+    if (u[0] >= v[0] && nearPower(u, n)) {  // v or more, and less than 2^(64 n)
+        u[0] -= v[0];
+        std::fill(u + 1, u + n, Limb(0));
     }
 }
 
@@ -288,7 +335,8 @@ Digits divMagnitude(Env& rt, Limbs a, Limbs b, Digits& rem)
     const std::size_t n = v.size();
     const std::size_t m = a.size() - n;
     Digits q(m + 1);
-    divideLoop(&rt, u.data(), m, v.data(), n, q.data());
+    Digits w(n);
+    divideLoop(&rt, u.data(), m, v.data(), n, q.data(), w.data());
     // What is left in the low limbs of `u`, shifted back, in place.
     for (std::size_t i = 0; i < n; ++i)
         u[i] = shift ? (u[i] >> shift) | (u[i + 1] << (kLimbBits - shift)) : u[i];
@@ -675,8 +723,16 @@ std::size_t quick(BinaryOp op, const BigIntCell* a, const BigIntCell* b, std::ui
     }
     case BinaryOp::Mul:
         n = x.size() + y.size();
-        std::memset(out, 0, y.size() * sizeof(Limb));
-        for (std::size_t i = 0; i < x.size(); ++i) {
+        {
+            Limb carry = 0;
+            for (std::size_t j = 0; j < y.size(); ++j) {
+                const Wide cur = Wide(x[0]) * y[j] + carry;
+                out[j] = Limb(cur);
+                carry = Limb(cur >> kLimbBits);
+            }
+            out[y.size()] = carry;
+        }
+        for (std::size_t i = 1; i < x.size(); ++i) {
             const Limb by = x[i];
             Limb carry = 0;
             for (std::size_t j = 0; j < y.size(); ++j) {
@@ -708,7 +764,7 @@ std::size_t quick(BinaryOp op, const BigIntCell* a, const BigIntCell* b, std::ui
             }
             return carry;
         };
-        Limb u[kQuickLimbs + 1], v[kQuickLimbs];
+        Limb u[kQuickLimbs + 1], v[kQuickLimbs], w[kQuickLimbs];
         u[x.size()] = shifted(x, u);
         if (n == 1) {
             const Divisor d(y[0] << shift);
@@ -726,7 +782,10 @@ std::size_t quick(BinaryOp op, const BigIntCell* a, const BigIntCell* b, std::ui
         }
         shifted(y, v);
         const std::size_t m = x.size() - n;
-        divideLoop(nullptr, u, m, v, n, quotient ? out : nullptr);
+        if (!quotient && nearPower(v, n))
+            foldRemainder(u, x.size() + 1, v, n);
+        else
+            divideLoop(nullptr, u, m, v, n, quotient ? out : nullptr, w);
         if (quotient) {
             n = m + 1;
             break;

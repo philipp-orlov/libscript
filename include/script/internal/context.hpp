@@ -210,7 +210,10 @@ struct ContextImpl
             return;
         collectIfDue();
     }
+    /// The cells that may be made between two cycle collections, however small the heap (`Options::gcThreshold`).
+    std::uint64_t gcCellRoom() const noexcept { return options.gcThreshold / 64; }
     void collectIfDue();
+    void armBudgets() noexcept;
     void shrinkAfterBurst() noexcept;
     /// Refuse, with `Error(OutOfMemory)`, memory that would take the heap past `Options::memoryLimit`. Call it before
     /// building anything whose size a program chooses -- a cell, an array of a given length, a joined string -- so the

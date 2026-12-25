@@ -249,7 +249,7 @@ public:
     {
         std::size_t memoryLimit = 0;         ///< bytes; 0 means unbounded
         std::size_t stackLimit = 512;        ///< maximum call depth
-        std::size_t gcThreshold = 4u << 20;  ///< heap growth between cycle collections
+        std::size_t gcThreshold = 16u << 20;  ///< heap growth between cycle collections, or a cell for each 64 bytes of it
         bool threadSafe = true;              ///< take the lock on every entry point
         /// The language of a source whose name has no telling extension.
         /// `Auto` means the first language this build contains, in the order

@@ -595,22 +595,31 @@ void ContextImpl::collectIfDue()
         return;
 
     // Mostly the cells made since the last time: cycles of a closure and its own cell die young. All of it when the heap
-    // has doubled since it last was looked at whole, or is over its limit. A host that collects itself: nothing here.
+    // has doubled since it last was looked at whole (and grown by four times what a collection waits for: a walk of all
+    // costs as much as what is alive, however little is found), or is over its limit. A host that collects itself: nothing here.
     if (options.cycles == Context::Options::Cycles::Auto) {
-        const bool full = overBudget || heapBytes > std::max<std::uint64_t>(bytesAfterFull * 2, 4u << 20);
+        const bool full = overBudget ||
+                          heapBytes > std::max<std::uint64_t>({bytesAfterFull * 2, 4u << 20, bytesAfterFull + options.gcThreshold * 4});
         collectCycles(!full, true);
+    } else {
+        armBudgets();
     }
-
-    // Both budgets are re-armed from the size that survived, so a program that
-    // legitimately grows is not punished with ever more frequent collections.
-    const std::uint64_t baseBytes = options.gcThreshold ? options.gcThreshold : (1u << 20);
-    nextGcBytes = std::max<std::uint64_t>(baseBytes, heapBytes * 2);
-    nextGcCells = std::max<std::uint64_t>(kMinCellBudget, (liveObjects + liveStrings) * 2);
-    lowGcBytes = nextGcBytes >= kBurstBytes ? nextGcBytes / 16 : 0;
-    burstCheckAt_ = lowGcBytes ? totalAllocated + kBurstCheckBytes : ~std::uint64_t{0};
-    burstLowSinceNs_ = 0;
     if (options.memoryLimit && heapBytes > options.memoryLimit)
         throw Error(ErrorCode::OutOfMemory, "the context exceeded its memory limit");
+}
+
+/// Both budgets are re-armed from the size that survived, so a program that legitimately grows is not punished with ever
+/// more frequent collections. After each collection, whoever asked for it: an engine has a budget of its own.
+void ContextImpl::armBudgets() noexcept
+{
+    const std::uint64_t baseBytes = options.gcThreshold ? options.gcThreshold : (1u << 20);
+    // What survived is walked each time, so a small heap waits for a fixed growth: twice a small number comes too soon.
+    nextGcBytes = std::max<std::uint64_t>(heapBytes + baseBytes, heapBytes * 2);
+    const std::uint64_t alive = liveObjects + liveStrings;
+    nextGcCells = std::max<std::uint64_t>({kMinCellBudget, alive * 2, alive + gcCellRoom()});
+    lowGcBytes = heapBytes * 2 >= kBurstBytes ? heapBytes / 8 : 0;
+    burstCheckAt_ = lowGcBytes ? totalAllocated + kBurstCheckBytes : ~std::uint64_t{0};
+    burstLowSinceNs_ = 0;
 }
 
 void ContextImpl::collectCycles(bool minor, bool paced)
@@ -736,6 +745,7 @@ void ContextImpl::collectCycles(bool minor, bool paced)
         heap.trim();
     payloadPool().trim();
     compilePool().trim();
+    armBudgets();
 }
 
 /// An interned string whose only reference is the table itself is not spelled

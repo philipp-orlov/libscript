@@ -71,6 +71,10 @@ libscript frees an object the moment it dies, so a script's footprint is what it
 | `pdfjs` | **59 MiB** | 379 MiB | 6× less |
 | `pdfjs`, 1,000 iterations | **396 MiB** | 1,246 MiB | 3× less |
 
+Since this measurement a small heap waits longer for a collection (`Options::gcThreshold`, 16 MiB). A program that makes
+many cycles of objects has a higher peak: `cdjs` and `pdfjs` take 16 MiB
+more, `regexp-octane` 1.5 MiB more, `raytrace`, `js-tokens` and `ML` the same.
+
 And it stays there: over 300 and 1,000 iterations of every workload, the resident size after warm-up grows only where
 the program itself keeps data.
 

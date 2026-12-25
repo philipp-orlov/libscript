@@ -311,7 +311,8 @@ TEST(mixedWorkloadStaysFlatOverManyRounds)
         CHECK_EQ(ctx.run(ts).toInt(), 50);
         CHECK_EQ(ctx.run(js).toInt(), 50);
     };
-    for (int i = 0; i < 200; ++i)
+    // Long enough for the collector to have run at its budget (`Options::gcThreshold`).
+    for (int i = 0; i < 1000; ++i)
         round();
     ctx.collectGarbage();
     const script::Context::Stats before = ctx.stats();
@@ -323,7 +324,7 @@ TEST(mixedWorkloadStaysFlatOverManyRounds)
     const script::Context::Stats after = ctx.stats();
     const std::size_t rssAfter = residentKb();
 
-    CHECK_EQ(counter.n, 3 * 3200);
+    CHECK_EQ(counter.n, 3 * 4000);
     CHECK(after.liveObjects <= before.liveObjects + 4);
     CHECK(after.heapBytes <= before.heapBytes + 4096);
     CHECK(after.strings <= before.strings + 4);

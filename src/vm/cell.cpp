@@ -56,7 +56,7 @@ void* VM::allocCellSlow(std::size_t bytes, Kind kind, ObjClass cls, std::uint8_t
     if (liveCells >= cellBudget_ && deferredFree_.empty() && !ctx.tearingDown && !ctx.destroying &&
         !(freeHeldBack() && liveCells < cellBudget_)) [[unlikely]] {
         // A minor collection frees young cycles only; once the cells have more than doubled since a whole look, take one.
-        const bool full = liveCells > cellsAfterFull_ * 2 + kMinCellBudget;
+        const bool full = liveCells > cellsAfterFull_ * 2 + std::max(kMinCellBudget, ctx.gcCellRoom() * 4);
         if (ctx.options.cycles == Context::Options::Cycles::Auto)
             ctx.collectCycles(!full, true);
         if (liveCells >= cellBudget_)  // the collection did not run its engine's part
@@ -1714,11 +1714,11 @@ void VM::collectCycles(bool minor) noexcept
         retireShapeTree(root);
     // Re-arm the budget of cells from what is alive now, whoever asked for the collection. One that found little to free
     // is a heap growing with what it keeps: the next look waits until there are four times as many cells. A small heap
-    // waits for 32768 more: each look walks the whole heap, and one that makes cycles fast (a tree with parent links)
-    // would pay that walk every few thousand cells.
+    // waits for a fixed number more (`Options::gcThreshold`): each look walks the whole heap, and one that makes cycles
+    // fast (a tree with parent links) would pay that walk every few thousand cells.
     if (!minor)
         cellsAfterFull_ = liveCells;
-    std::uint64_t room = std::max<std::uint64_t>(2 * kMinCellBudget, cellsAfterFull_);
+    std::uint64_t room = std::max<std::uint64_t>({2 * kMinCellBudget, ctx.gcCellRoom(), cellsAfterFull_});
     if (garbage.size() * 8 < set.size())
         room = std::max<std::uint64_t>(room, liveCells * 3);
     cellBudget_ = liveCells + room;

@@ -790,10 +790,12 @@ another realm takes about 140 ns. A context with one realm pays nothing: `bench/
   loop itself, the counters summed and set once, and the first value it frees is freed next; the rest wait in `pending_`.
   The cycle collector reads such an object's values in place too.
 - Cycles are found by a collector that runs when the context's heap budget is passed, and also when the cells alive pass
-  a budget of their own (`VM::cellBudget_`: 131,072 to begin with, then what survived plus at least 32,768, or four times
-  as many when the collection found little), because the heap budget does not see the buffers of arrays and strings. A minor
-  collection looks at the young cells; a whole one runs when the cells have doubled since the last. The collector's own vectors come from the payload pool, so a steady-state workload
-  makes no call to the general allocator (`core.steady_state`).
+  a budget of their own (`VM::cellBudget_`: 131,072 to begin with, then what survived plus at least one cell for each 64
+  bytes of `Options::gcThreshold`, or four times as many when the collection found little), because the heap budget does not
+  see the buffers of arrays and strings. Each collection sets both budgets again (`ContextImpl::armBudgets`). A minor
+  collection looks at the young cells. A whole one costs as much as what is alive, so it runs only when the heap has doubled
+  since the last and has grown by four times `gcThreshold`. The collector's own vectors come from the payload pool, so a
+  steady-state workload makes no call to the general allocator (`core.steady_state`).
 - Storage out of line (array elements, typed-array bytes, long strings) comes from the payload pool (`payloadPool`,
   libmem `SizeClassPool`). A block of 2 MiB or more asks the kernel for transparent huge pages (`hugeLargeBytes`): its
   first writes take one page fault for each 2 MiB, and it can hold up to 2 MiB resident past what was written. A freed

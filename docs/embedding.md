@@ -27,7 +27,7 @@ across several operations.
 script::Context::Options options;
 options.memoryLimit = 64u << 20;         // bytes; 0 means unbounded
 options.stackLimit  = 512;               // maximum call depth, across every language
-options.gcThreshold = 4u << 20;          // heap growth between cycle collections
+options.gcThreshold = 16u << 20;         // heap growth between cycle collections
 options.threadSafe  = true;              // take the lock on every entry point
 options.language    = script::Language::TypeScript;   // when a source name does not say
 options.compile.checkedArithmetic = true;              // C#

@@ -48,14 +48,16 @@ heap or the age of the process, and it runs when a budget is crossed:
 `Options::gcThreshold` bytes of growth, or a cell count, whichever comes first.
 Both budgets are re-armed from what survived, so a program that legitimately
 grows is not punished with ever more frequent collections, and one that churns
-in place collects at a fixed rate however long it runs.
+in place collects at a fixed rate however long it runs. The cell budget leaves
+room for one cell for each 64 bytes of `gcThreshold`: 262,144 by default.
 
 Most collections are **minor**: they look only at the cells made since the last
 collection. Trial deletion is sound on any subset of the heap -- a reference
 from outside the subset simply counts as one from outside -- so a cycle among
 young cells that nothing older refers to is found and freed, and the old part
 of the heap is not walked. A full collection runs when the heap has doubled
-since the last one, when it is over `memoryLimit`, and whenever the host asks.
+since the last one and has grown by four times `gcThreshold`, when it is over
+`memoryLimit`, and whenever the host asks.
 
 Two cycles the engine itself used to make are gone at the source. A function's
 `prototype` object, whose `constructor` points back at it, is made only when
@@ -221,7 +223,7 @@ cell whichever language reads it.
 script::Context::Options options;
 options.memoryLimit = 64u << 20;   // bytes; 0 means unbounded
 options.stackLimit  = 512;         // maximum call depth, across every language
-options.gcThreshold = 4u << 20;    // heap growth between collections
+options.gcThreshold = 16u << 20;   // heap growth between collections
 script::Context ctx(options);
 ```
 

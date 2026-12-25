@@ -612,6 +612,13 @@ it sound:
 10. A young cell is not in the live-cell counts and does not compare the cell budgets when it is made (`uncountYoung`).
    It is counted when it lives on (`makeOld`, or a survivor of `collectYoung`). A dead young cell was never counted.
    `Context::stats()` adds the young cells that are still in the list (`VM::youngLive`).
+11. An old cell and a young array count the young cells they hold. When such a holder is garbage, rule 5 alone would keep what
+   it holds, and that would become an old cycle: `this.items = new Array(6)` whose items refer back to `this`. So a scan can
+   first take back the counts of each cell that nothing counts (`trial_` in `collectYoung`). It gives them back when the
+   marking finds that cell. What stays on trial is dead. The scan looks at no more than four places for each of its cells.
+   This runs only after a scan that kept seven in eight of many young cells, because it costs up to 8% elsewhere. When it
+   frees few, the next 64 scans do without. Without it, such a program turns its allocation sites old (rule 9) and stays slow:
+   60 iterations of richards take 14% less time with it, and the last ones 20% less.
 
 What young cells do not cover yet: arrays the runtime makes, typed array views, iterators, strings, generator and promise cells, and every cell that the runtime makes
 (closures and boxes of the interpreter too). Those are counted from birth, go into the zero-count table at zero, and are

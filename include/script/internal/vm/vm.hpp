@@ -1541,7 +1541,7 @@ public:
     /// makes them old, and frees the others without looking at what they hold. Compiled code adds a cell it makes while
     /// `youngTop_` is below `youngEnd_` and its site makes young cells.
     bool young = false;  ///< on with `deferred`
-    static constexpr std::uint32_t kYoungGc = 2, kYoungMarked = 4, kSiteShift = 8;
+    static constexpr std::uint32_t kYoungGc = 2, kYoungMarked = 4, kTrial = 8, kTrialAll = 16, kSiteShift = 8;
     static constexpr std::size_t kYoungCells = 16384;  ///< the list's room: a scan when it is full
     CellPtr* youngBase_ = nullptr;
     CellPtr* youngTop_ = nullptr;
@@ -1773,6 +1773,12 @@ public:
     Fifo<JSValue> jobContexts;
     bool resetContextAfterJobs = false;
     void setAsyncContext(JSValue owned);
+
+    /// A scan's cells that nothing counts, whose own counts are taken back until something alive holds them (`collectYoung`).
+    Vec<CellPtr> trial_, trialWork_;
+    static constexpr std::uint32_t kTrialWait = 64;
+    std::uint32_t trialWait_ = 0;
+    bool trialDue_ = false;
 };
 
 // A frame register written by the runtime in either mode (`VM::deferred`: frames hold values without counts).

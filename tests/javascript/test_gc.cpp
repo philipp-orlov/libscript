@@ -345,3 +345,34 @@ TEST(deferredGarbageIsBoundedAndGoneWhenTheHostIsBack)
     }
     CHECK(ctx.stats().liveObjects < after.liveObjects + 200);
 }
+
+TEST(garbageHeldThroughAnArrayDiesYoung)
+{
+    // Objects that an array holds and that hold the array's owner: the array counts them, and is garbage itself. A scan
+    // must free them all, and not keep them as an old cycle for the collector (which does not run here).
+    script::Context::Options options;
+    options.language = script::Language::JavaScript;
+    options.memory = script::Context::Options::Memory::Deferred;
+    options.cycles = script::Context::Options::Cycles::Manual;
+    script::Context ctx(options);
+    const char* program =
+        "function Item(owner, n) { this.owner = owner; this.n = n; } "
+        "function Owner() { this.items = new Array(6); this.sum = 0; } "
+        "function one(k) { const o = new Owner(); for (let i = 0; i < 6; i++) o.items[i] = new Item(o, k + i); "
+        "  for (let i = 0; i < 6; i++) o.sum += o.items[i].n + o.items[i].owner.items.length; return o; } "
+        // What is alive through such an array, new or old, stays whole.
+        "var kept = [], bad = 0; "
+        "for (let k = 0; k < 60000; k++) { const o = one(k); if (o.sum !== 6 * k + 51) bad++; "
+        "  if (k % 1000 === 0) kept.push({ list: o.items, more: [[o]] }); "
+        "  if (k % 7000 === 0) kept = kept.map(e => ({ list: e.list, more: e.more })); } "
+        "for (const e of kept) for (let i = 0; i < 6; i++) "
+        "  if (e.list[i].owner !== e.more[0][0] || e.list[i].n !== e.list[0].n + i) bad++; "
+        "bad + ' ' + kept.length";
+    const auto before = ctx.stats();
+    CHECK_EQ(ctx.eval(program).toString(), std::string("0 60"));
+    const auto after = ctx.stats();
+    CHECK(after.gcRuns == before.gcRuns);
+#if defined(__aarch64__)
+    CHECK(after.liveObjects < before.liveObjects + 60000);  // of 480,000 made
+#endif
+}

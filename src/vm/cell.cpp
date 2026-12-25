@@ -874,6 +874,61 @@ inline void forEachYoungValue(VM& vm, CellPtr cell, F&& f) noexcept
         f(more[i]);
 }
 
+/// The places of `cell` that `forEachCounted` looks at.
+inline std::size_t countedPlaces(VM& vm, CellPtr cell) noexcept
+{
+    if (kindOf(cell) != Kind::Object)
+        return 1;
+    auto* o = reinterpret_cast<JSObject*>(cell);
+    std::size_t n = headerOf(cell)->gc & VM::kYoungGc ? 0 : usedSlots(vm, o);
+    if (o->cls() == ObjClass::Function)
+        n += static_cast<JSFunction*>(o)->nUpvals;
+    else if (o->cls() == ObjClass::Array)
+        n += static_cast<JSArray*>(o)->length - static_cast<JSArray*>(o)->firstCell();
+    return n;
+}
+
+/// Calls `f` with each cell of this family that `cell` counts, the young ones only unless it is `VM::kTrialAll`: its elements,
+/// and for an old cell its properties, a closure's variables and a box's value too (a young cell counts only its elements).
+/// `f` returns whether to clear the place.
+template <class F>
+inline void forEachCounted(VM& vm, CellPtr cell, F&& f) noexcept
+{
+    const std::uint32_t gc = headerOf(cell)->gc;
+    const bool old = !(gc & VM::kYoungGc), all = gc & VM::kTrialAll;
+    auto wanted = [all](CellPtr c) {
+        return isVmCell(c) && ((headerOf(c)->gc & VM::kYoungGc) || (all && !(headerOf(c)->flags & cellflags::kImmortal)));
+    };
+    auto visit = [&](JSValue& v) {
+        if (v.isCell() && wanted(v.asCell()) && f(v.asCell()))
+            v = JSValue::undefined();
+    };
+    if (kindOf(cell) == Kind::Box) {
+        if (old)
+            visit(reinterpret_cast<Box*>(cell)->value);
+        return;
+    }
+    if (kindOf(cell) != Kind::Object)
+        return;
+    auto* o = reinterpret_cast<JSObject*>(cell);
+    if (old) {
+        const std::uint32_t n = usedSlots(vm, o);
+        for (std::uint32_t i = 0; i < n; ++i)
+            visit(*o->slotAt(i));
+        if (o->cls() == ObjClass::Function) {
+            auto* fn = static_cast<JSFunction*>(o);
+            for (std::uint32_t i = 0; i < fn->nUpvals; ++i)
+                if (auto* b = reinterpret_cast<CellPtr>(fn->upvals()[i]); b && wanted(b) && f(b))
+                    fn->upvals()[i] = nullptr;
+        }
+    }
+    if (o->cls() == ObjClass::Array) {
+        auto* a = static_cast<JSArray*>(o);
+        for (std::uint32_t i = a->firstCell(); i < a->length; ++i)
+            visit(a->store[i]);
+    }
+}
+
 }  // namespace
 
 void VM::makeOld(CellPtr cell) noexcept
@@ -896,14 +951,91 @@ void VM::collectYoung(bool registers) noexcept
     // Mark: what a register holds, and what has a count (an old cell, a handle, the runtime holds it), and what these refer
     // to among the young. A marked cell becomes old as its values are read: each cell it refers to takes a count.
     youngWork_.clear();
-    auto mark = [this](JSValue v) {
-        if (!v.isCell())
-            return;
-        CellPtr c = v.asCell();
-        if (isVmCell(c) && (headerOf(c)->gc & (kYoungGc | kYoungMarked)) == kYoungGc) {
+    // What only dead cells count must not live on: an array that is garbage would keep its elements, those the object that
+    // holds the array, and all of it would become an old cycle. So the counts of each cell that nothing counts (in the
+    // zero-count table, a young array, or an old cell only such cells count) are taken back first, and given again when the
+    // marking finds that cell. This looks at a few places for each cell of the scan at most: a large structure that a new
+    // object takes over is not walked at every scan. (Without the frames' counts, a cell at zero may be alive: not then.)
+    // Where most young cells die anyway this finds little, so it is done only after a scan that kept seven in eight of
+    // many young cells (as the sites judge them), and for as long as it frees many. Once it frees few, the next `kTrialWait` scans do without.
+    trial_.clear();
+    std::size_t trialFreed = 0;
+    const bool trial = trialDue_ && !registers;
+    const std::size_t looked = std::size_t((zctTop_ - zctBase_) + (youngTop_ - youngBase_));
+    if (trial) {
+        std::size_t places = 4 * looked + 256;
+        auto begin = [&](CellPtr c) {
+            CellHeader* h = headerOf(c);
+            if (h->rc != 0 || (h->gc & kTrial))
+                return;
+            const std::size_t n = countedPlaces(*this, c);
+            if (n > places)
+                return;
+            try {
+                if (trialWork_.capacity() <= trial_.size())  // (`giveBack` has each of them there once at most)
+                    trialWork_.reserve(2 * trial_.size() + 256);
+                trial_.push_back(c);
+            } catch (...) {
+                return;
+            }
+            places -= n;
+            h->gc |= kTrial | kTrialAll;
+        };
+        auto isYoungArray = [](CellPtr c) {
+            return headerOf(c)->cls == std::uint8_t(ObjClass::Array) && kindOf(c) == Kind::Object;
+        };
+        std::size_t done = 0;
+        auto takeBack = [&] {
+            for (; done < trial_.size(); ++done)
+                forEachCounted(*this, trial_[done], [&](CellPtr k) noexcept {
+                    if (--headerOf(k)->rc == 0 && (!(headerOf(k)->gc & kYoungGc) || isYoungArray(k)))
+                        begin(k);
+                    return false;
+                });
+        };
+        for (CellPtr* p = zctBase_; p < zctTop_; ++p) {
+            begin(*p);
+            takeBack();
+        }
+        for (CellPtr* p = youngBase_; p < youngTop_; ++p)
+            if ((headerOf(*p)->gc & kYoungGc) && isYoungArray(*p)) {
+                begin(*p);
+                takeBack();
+            }
+    }
+    auto markYoung = [this](CellPtr c) {
+        if (!(headerOf(c)->gc & kYoungMarked)) {
             headerOf(c)->gc |= kYoungMarked;
             youngWork_.push_back(c);  // within its capacity, the list's
         }
+    };
+    auto giveBack = [&](CellPtr cell) {
+        trialWork_.push_back(cell);
+        headerOf(cell)->gc &= ~kTrial;
+        while (!trialWork_.empty()) {
+            const CellPtr c = trialWork_.back();
+            trialWork_.pop_back();
+            forEachCounted(*this, c, [&](CellPtr k) noexcept {
+                ++headerOf(k)->rc;
+                if (headerOf(k)->gc & kYoungGc) {
+                    markYoung(k);
+                } else if (headerOf(k)->gc & kTrial) {
+                    headerOf(k)->gc &= ~kTrial;
+                    trialWork_.push_back(k);
+                }
+                return false;
+            });
+            headerOf(c)->gc &= ~kTrialAll;
+        }
+    };
+    auto mark = [&](JSValue v) {
+        if (!v.isCell() || !isVmCell(v.asCell()))
+            return;
+        const CellPtr c = v.asCell();
+        if (headerOf(c)->gc & kYoungGc)
+            markYoung(c);
+        else if (headerOf(c)->gc & kTrial)
+            giveBack(c);
     };
     // What a register holds, unless the frames' cells are counted already (a scan). A register above the live ones may name
     // what goes now: it holds undefined from here on, as after any scan.
@@ -929,12 +1061,29 @@ void VM::collectYoung(bool registers) noexcept
     while (!youngWork_.empty()) {
         const CellPtr c = youngWork_.back();
         youngWork_.pop_back();
+        if (headerOf(c)->gc & kTrial)
+            giveBack(c);
         forEachYoungValue(*this, c, [&](JSValue v) noexcept {
             if (v.isCell()) {
                 mark(v);
                 ++detail::cellCount(v.asCell());
             }
         });
+    }
+    // A cell still on trial is dead: it lets go of the young cells that are freed here, and counts the others again (its own
+    // free lets go of those).
+    for (const CellPtr c : trial_) {
+        if (!(headerOf(c)->gc & kTrial))
+            continue;
+        forEachCounted(*this, c, [&](CellPtr k) noexcept {
+            if ((headerOf(k)->gc & (kYoungGc | kYoungMarked)) == kYoungGc) {
+                ++trialFreed;
+                return true;
+            }
+            ++headerOf(k)->rc;
+            return false;
+        });
+        headerOf(c)->gc &= ~(kTrial | kTrialAll);
     }
     // Sweep: a marked cell is old now (held by nothing but a frame, it goes into the zero-count table); one not marked is
     // freed. A cell made old before is no longer young. Each site learns how many of its cells lived.
@@ -1028,6 +1177,14 @@ void VM::collectYoung(bool registers) noexcept
     dead.flush();
     assert(youngTop_ == youngEnd && "nothing is made young while the young list is collected");
     countOld(keptBytes, keptCells);
+    if (!registers) {
+        if (trial && trialFreed <= looked / 16)
+            trialWait_ = kTrialWait;
+        else if (trialWait_)
+            --trialWait_;
+        const std::size_t made = std::size_t(youngTop_ - youngBase_);
+        trialDue_ = !trialWait_ && (trial || (keptCells >= made - made / 8 && keptCells > looked / 4));
+    }
     SCRIPT_VM_CENSUS_ADD(YoungCells, std::size_t(youngTop_ - youngBase_));
     SCRIPT_VM_CENSUS_ADD(YoungKept, keptCells);
     youngTop_ = youngBase_;

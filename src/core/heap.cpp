@@ -649,21 +649,39 @@ void ContextImpl::collectCycles(bool minor, bool paced)
         runtimes_[i]->collectCycles(minor);
     GcList kids;
 
-    GcList all;
-    allCells(all);
     // A minor collection's world is the young cells. What an old one refers to counts as a reference from outside, which
     // keeps it -- sound, since what is found is still only what nothing outside the set refers to.
-    if (minor) {
-        std::size_t kept = 0;
-        for (GCObject* cell : all) {
-            if (cell->young)
-                all[kept++] = cell;
+    // A string, a BigInt or a symbol holds no cell a cycle could go through: it is weighed here, and stays out.
+    struct World
+    {
+        GcList all;
+        std::uint64_t leafBytes = 0, leafWas = 0;
+        bool minor;
+        void add(GCObject* cell)
+        {
+            if (minor && !cell->young)
+                return;
+            if (cell->kind != CellKind::String && cell->kind != CellKind::BigInt && cell->kind != CellKind::Symbol) {
+                cell->young = 1;
+                all.push_back(cell);
+                return;
+            }
+            leafWas += cell->gcBytes;
+            cell->gcBytes = std::uint32_t(cell->kind == CellKind::String ? static_cast<StringCell*>(cell)->StringCell::heapSize()
+                                                                        : cell->heapSize());
+            leafBytes += cell->gcBytes;
+            cell->young = 0;
         }
-        all.resize(kept);
-    } else {
-        for (GCObject* cell : all)
-            cell->young = 1;
+    } world;
+    world.minor = minor;
+    // Without the typed engine there is no other cell than those: they are weighed again once a second at most.
+    const bool walk = trimsNow || typedIfAny();
+    if (walk) {
+        heap.forEachSlot([](void* w, void* slot) { static_cast<World*>(w)->add(static_cast<GCObject*>(slot)); }, &world);
+        for (GCObject* cell : largeCells)
+            world.add(cell);
     }
+    GcList& all = world.all;
 
     // 1. Assume every reference is internal, then subtract the ones we can see.
     for (GCObject* cell : all) {
@@ -706,7 +724,7 @@ void ContextImpl::collectCycles(bool minor, bool paced)
 
     // 3. The rest is a cycle nothing can reach. Pin it, cut its edges, release.
     GcList garbage;
-    std::uint64_t bytes = 0;
+    std::uint64_t bytes = world.leafBytes;
     for (GCObject* cell : all) {
         const std::uint32_t was = cell->gcBytes;
         cell->gcBytes = std::uint32_t(cell->heapSize());
@@ -722,10 +740,15 @@ void ContextImpl::collectCycles(bool minor, bool paced)
             heapBytes -= std::min<std::uint64_t>(heapBytes, was);
         }
     }
-    if (!minor) {
+    if (!walk) {
+        // (Nothing was looked at: what the heap holds is known as it was counted.)
+    } else if (!minor) {
         heapBytes = bytes;
         for (std::size_t i = 0; i < runtimeCount_; ++i)
             heapBytes += runtimes_[i]->ownedBytes();
+    } else {
+        heapBytes += world.leafBytes;
+        heapBytes -= std::min<std::uint64_t>(heapBytes, world.leafWas);
     }
     gcFreed += garbage.size();
     GcList().swap(all);

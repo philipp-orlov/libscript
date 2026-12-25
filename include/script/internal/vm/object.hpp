@@ -289,6 +289,13 @@ struct JSArray : JSObject
     /// `store` on at some time, so `front` may be above zero. Without it nothing is in front, and `freeStore` does not
     /// read the buffer, which is seldom in the cache when an old array dies.
     static constexpr std::uint32_t kFronted = 0x80000000u;
+    /// The memory of an owned buffer.
+    struct StoreBlock
+    {
+        void* at;
+        std::size_t bytes;
+    };
+    StoreBlock storeBlock() const noexcept;
     /// Give back an owned buffer.
     void freeStore(VM& vm) noexcept;
 

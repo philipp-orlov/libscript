@@ -66,6 +66,32 @@ a closure that is the only value its variable ever has -- `loop = function ()
 { ... loop(...) ... }` -- calls itself as the callee rather than through the
 variable's cell, so the closure and the cell do not hold each other.
 
+### Helper threads
+
+The program waits for a collection, and on a large heap most of that wait is
+memory traffic. So the vm core's part (`src/vm/collect.cpp`) works like this:
+
+- What it learns of a cell goes into a table of its own, one word for each cell.
+  A cell is read once to see what it holds, and a dead one once more to be freed.
+- The steps are cut into parts, one for each 64 KiB block of the heap. Threads
+  that belong to the process (`runWithHelpers`) take parts next to the thread of
+  the context: one for each 65,536 cells, at most `Options::helperThreads`
+  (4 by default; 0 starts none). They sleep between collections and take no
+  signal.
+- A worker walks every kind of cell, but frees only plain objects, arrays,
+  closures and shared variables, and the strings and BigInts that they alone
+  held. The thread of the context frees the rest.
+
+A full collection of 1.3 million cells, 1.1 million of them dead
+(typescript-octane), takes 28 ms with four helpers and 52 ms with none.
+
+**Long-lived cells keep their counts.** It was built and measured (2026-12-25)
+to take a cell that lives past a collection out of reference counting, and to
+let a full collection find its end. Over 48 JetStream programs that was slower
+than counting (doxbee-promise by 22%, splay by 5%, with 436 MiB in place of
+146 MiB). A dead cell must be read all the same, because it holds counts of
+strings and of cells that live on, and it waits in memory until then.
+
 `Context::collectGarbage()` forces a collection. Most programs never need to
 call it; a host with an idle point may call it there to hand back arenas after
 a spike.

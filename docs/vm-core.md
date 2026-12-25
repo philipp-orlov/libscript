@@ -575,8 +575,8 @@ it sound:
    (`mem::LocalHeap::FreeRun`: one update of a block for a row of dead cells in it). Then it counts the frames' cells and
    frees the table as before.
 6. While a young cell exists, no free is immediate: a young cell may hold a cell without a count. A collection and the
-   context's end see no young cell (`rootsBegin`, `releaseRoots`). A collection writes the `gc` word of the cells it looks
-   at, so the runtime takes a cell for young only while the list holds any (`VM::youngHeader`).
+   context's end see no young cell (`rootsBegin`, `releaseRoots`). The runtime takes a cell
+   for young only while the list holds any (`VM::youngHeader`).
 7. The list has room for `VM::kYoungCells` cells. When it is full, compiled code makes old cells (into the zero-count table)
    until the next scan.
 8. Between jobs, with no frame, the young cells are collected without a scan of the table (`collectYoungAtHost`): what no

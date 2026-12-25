@@ -677,8 +677,7 @@ struct VM : EngineRuntime, RealmState
     void noteRetiredCode(CodeBlock* code) noexcept;
     /// Bytes of optimized code taken out of use and not yet freed.
     std::size_t retiredCodeBytes() const noexcept;
-    /// The `gc` word of a cell in the zero-count table. A collection rewrites the word of every cell it looks at, and
-    /// leaves 0 behind; it never runs with cells in the table.
+    /// The `gc` word of a cell in the zero-count table. A collection never runs with cells in the table.
     static constexpr std::uint32_t kInZct = 1;
     /// What a deferred frame does with a count that reached zero: the cell into the table (the interpreter's way, in line).
     [[gnu::always_inline]] void zeroCount(detail::GCObject* cell) noexcept
@@ -1527,6 +1526,7 @@ private:
     Vec<CellPtr> deferredFree_;
     std::uint64_t savedCellBudget_ = 0;
     void freeDeferred(std::size_t max) noexcept;
+    struct Collector;  ///< collect.cpp
 public:
     /// The zero-count table (`deferred`): cells of this family in [zctBase_, zctTop_), each marked by `gc == kInZct`.
     /// Compiled code adds a cell it makes while `zctTop_` is below `zctEnd_`, the table's limit; past that, an
@@ -1594,8 +1594,7 @@ public:
         std::uint64_t shapesAlive, shapeIdsUsed, shapeIdsRetired, shapeIdsLimit, codeRetiredBytes, codeDroppedBytes, tableBytes, valueStackBytes;
     };
     MemoryFigures memoryFigures() const noexcept;
-    /// Whether the cell with header `h` is young. Only while the list holds any: a collection, which runs with none, writes
-    /// the `gc` word of every cell it looks at.
+    /// Whether the cell with header `h` is young. Only while the list holds any.
     bool youngHeader(const CellHeader* h) const noexcept { return youngTop_ != youngBase_ && (h->gc & kYoungGc); }
     /// Whether a new plain object may be young now.
     bool youngAllowed() const noexcept { return young && !immediate_ && !destroying_ && youngTop_ != youngEnd_; }
@@ -1822,6 +1821,8 @@ std::size_t cellBytesOf(const detail::GCObject* cell) noexcept;
 /// Every cell the cell holds a count of, appended to `out`.
 /// With `tracing`, what a weak table holds is left out: the collector follows it by its keys.
 void children(const detail::GCObject* cell, detail::GcList& out, bool tracing = false);
+/// Let go of everything a cell holds a count of, leaving it holding nothing. Frees nothing.
+void clearReferences(VM& vm, CellPtr cell) noexcept;
 /// Bytes the cell and its out-of-line storage hold.
 std::size_t heapSizeOf(const detail::GCObject* cell) noexcept;
 

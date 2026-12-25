@@ -94,7 +94,7 @@ struct CellHeader
     std::uint8_t aux;     ///<  6  objects: the number of inline slots
     std::uint8_t kind;    ///<  7  0x80 | Kind. Never zero.
     std::uint32_t rc;     ///<  8  the count
-    std::uint32_t gc;     ///< 12  cycle collector scratch: bits 0..29 trial count, bits 30..31 colour
+    std::uint32_t gc;     ///< 12  whether the cell is young or in the zero-count table (`VM::kYoungGc`, `VM::kInZct`)
 };
 static_assert(sizeof(CellHeader) == 16, "a cell header is sixteen bytes");
 static_assert(offsetof(CellHeader, rc) == detail::kCellCountOffset, "the count sits where script::Value counts");

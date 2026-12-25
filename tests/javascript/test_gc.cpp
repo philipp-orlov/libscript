@@ -218,6 +218,51 @@ TEST(manualCyclesWaitForTheHost)
     CHECK(after.liveObjects < before.liveObjects);
 }
 
+TEST(aLargeHeapIsCollectedAlikeWithAndWithoutHelpers)
+{
+    // Enough cells for helper threads (`Options::helperThreads`). Among what dies: cycles that hold strings, arrays, closures
+    // and maps, some shared with what lives; values of a weak table whose keys die; and old cells that only a dead map holds,
+    // which a minor collection frees by their count.
+    const char* setup =
+        "var kept = [], weak = new WeakMap(), shared = [], old = null; "
+        "for (var i = 0; i < 1000; i++) shared.push({ s: 'shared' + i }); "
+        "function group(i) { var a = { i: i, name: 'n' + i, list: [i, 'x' + i, shared[i % 1000]] }, b = { a: a }; a.b = b; "
+        "  a.f = function () { return a.i + b.a.i; }; if (i % 7 == 0) { a.m = new Map([[a, b], ['k' + i, shared[i % 1000]]]); } return a; } "
+        "function round() { for (var i = 0; i < 40000; i++) { var g = group(i); if (i % 10 == 0) kept.push(g); "
+        "  if (i % 5 == 0) weak.set(g, { v: 'w' + i, back: g }); } } "
+        "function chain(n) { var l = null; for (var i = 0; i < n; i++) l = { l: l, s: 'c' + i }; return l; } "
+        "var bad = 0; "
+        "function check() { for (var g of kept) { if (g.f() !== 2 * g.i || g.list[1] !== 'x' + g.i || g.list[2] !== shared[g.i % 1000] || "
+        "  g.list[2].s !== 'shared' + g.i % 1000 || g.b.a !== g || (g.i % 7 == 0 && g.m.get(g) !== g.b) || weak.get(g).v !== 'w' + g.i || "
+        "  weak.get(g).back !== g) bad++; } return kept.length + ':' + bad; } ";
+    std::uint64_t alive[2] = {0, 0};
+    for (const auto memory : {js::Context::Options::Memory::Counted, js::Context::Options::Memory::Deferred}) {
+        for (const unsigned helpers : {0u, 4u}) {
+            js::Context::Options options;
+            options.memory = memory;
+            options.helperThreads = helpers;
+            js::Context ctx(options);
+            ctx.eval(setup);
+            std::string seen;
+            for (int r = 0; r < 3; ++r) {
+                ctx.eval("old = chain(20000); round();");
+                ctx.collectGarbage();
+                // The old chain is held by a map in a cycle, made after the collection: a minor one finds the map dead.
+                ctx.eval("(function () { var o = {}; o.m = new Map([[o, old]]); old = null; })(); round();");
+                ctx.collectGarbage();
+                seen += ctx.eval("check()").toString() + " ";
+                if (r < 2)
+                    ctx.eval("kept = []");
+            }
+            CHECK_EQ(seen, std::string("8000:0 8000:0 8000:0 "));
+            CHECK(ctx.stats().gcRuns >= 6);
+            alive[helpers ? 1 : 0] = ctx.stats().liveObjects + ctx.stats().liveStrings;
+        }
+        CHECK_EQ(alive[0], alive[1]);
+        CHECK(alive[0] < 200000);
+    }
+}
+
 TEST(spreadArgumentsLiveUntilTheirCallIsOver)
 {
     // Their registers reach past the caller's, and the list they came from has lost its own: a native that runs other

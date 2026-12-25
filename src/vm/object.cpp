@@ -1335,11 +1335,17 @@ void JSArray::reserve(VM& vm, std::uint32_t wanted)
         vm.noteYoungStore(reinterpret_cast<CellPtr>(this), 8u * std::size_t(grown + 1));
 }
 
-void JSArray::freeStore(VM& vm) noexcept
+JSArray::StoreBlock JSArray::storeBlock() const noexcept
 {
     const bool plain = h.cls == std::uint8_t(ObjClass::Array) || ints() || nums();
     const std::uint32_t f = plain && !(site & kFronted) ? 0 : front();
-    vm.freePayload(store - 1 - f, 8u * (std::size_t(capacity) + 1 + f));
+    return {store - 1 - f, 8u * (std::size_t(capacity) + 1 + f)};
+}
+
+void JSArray::freeStore(VM& vm) noexcept
+{
+    const StoreBlock b = storeBlock();
+    vm.freePayload(b.at, b.bytes);
 }
 
 void JSArray::toValues() noexcept

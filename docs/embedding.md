@@ -452,6 +452,11 @@ sequence atomic; `Options::threadSafe = false` drops the locking for a context
 confined to one thread. Contexts share nothing, so one per thread scales
 linearly.
 
+A full collection of a large heap is helped by up to `Options::helperThreads`
+threads (4 by default). They belong to the process, start at the first such
+collection, sleep between uses and block every signal. While they help one
+context, another collects alone. Set 0 and the engine starts no thread.
+
 Values and assemblies belong to their Context and are not locked on their own:
 copying or dropping a `Value`, or dropping an `Assembly`, touches the heap.
 Do it on the thread that owns the Context, or inside a `Context::Lock`.

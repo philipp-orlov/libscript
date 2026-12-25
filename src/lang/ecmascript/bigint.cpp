@@ -83,6 +83,32 @@ void addInto(Limbs a, Limbs b, Limb* out) noexcept
 {
     const Limbs big = a.size() >= b.size() ? a : b;
     const Limbs small = a.size() >= b.size() ? b : a;
+#if defined(__aarch64__)
+    // The carry stays in the flag, which the compiler does not do for a loop: the limbs both have, then the others.
+    if (small.size()) {
+        const Limb *p = big.begin(), *q = small.begin();
+        Limb *to = out, x, y, both = small.size(), more = big.size() - small.size();
+        __asm__ __volatile__("adds xzr, xzr, xzr\n"
+                "1: ldr %[x], [%[p]], #8\n"
+                "ldr %[y], [%[q]], #8\n"
+                "sub %[both], %[both], #1\n"
+                "adcs %[x], %[x], %[y]\n"
+                "str %[x], [%[to]], #8\n"
+                "cbnz %[both], 1b\n"
+                "cbz %[more], 3f\n"
+                "2: ldr %[x], [%[p]], #8\n"
+                "sub %[more], %[more], #1\n"
+                "adcs %[x], %[x], xzr\n"
+                "str %[x], [%[to]], #8\n"
+                "cbnz %[more], 2b\n"
+                "3: cset %[x], cs\n"
+                "str %[x], [%[to]]"
+                : [p] "+r"(p), [q] "+r"(q), [to] "+r"(to), [both] "+r"(both), [more] "+r"(more), [x] "=&r"(x), [y] "=&r"(y)
+                :
+                : "cc", "memory");
+        return;
+    }
+#endif
     Limb carry = 0;
     for (std::size_t i = 0; i < big.size(); ++i) {
         const Wide sum = Wide(big[i]) + (i < small.size() ? small[i] : 0) + carry;
@@ -103,6 +129,30 @@ Digits addMagnitude(Limbs a, Limbs b)
 /// `a` - `b` into `out`, with `a` the larger and `out` as long.
 void subInto(Limbs a, Limbs b, Limb* out) noexcept
 {
+#if defined(__aarch64__)
+    if (b.size()) {  // (as `addInto`; the flag is set when nothing is borrowed)
+        const Limb *p = a.begin(), *q = b.begin();
+        Limb *to = out, x, y, both = b.size(), more = a.size() - b.size();
+        __asm__ __volatile__("subs xzr, xzr, xzr\n"
+                "1: ldr %[x], [%[p]], #8\n"
+                "ldr %[y], [%[q]], #8\n"
+                "sub %[both], %[both], #1\n"
+                "sbcs %[x], %[x], %[y]\n"
+                "str %[x], [%[to]], #8\n"
+                "cbnz %[both], 1b\n"
+                "cbz %[more], 3f\n"
+                "2: ldr %[x], [%[p]], #8\n"
+                "sub %[more], %[more], #1\n"
+                "sbcs %[x], %[x], xzr\n"
+                "str %[x], [%[to]], #8\n"
+                "cbnz %[more], 2b\n"
+                "3:"
+                : [p] "+r"(p), [q] "+r"(q), [to] "+r"(to), [both] "+r"(both), [more] "+r"(more), [x] "=&r"(x), [y] "=&r"(y)
+                :
+                : "cc", "memory");
+        return;
+    }
+#endif
     Limb borrow = 0;
     for (std::size_t i = 0; i < a.size(); ++i) {
         const Limb x = a[i], y = i < b.size() ? b[i] : 0;
@@ -121,19 +171,56 @@ Digits subMagnitude(Limbs a, Limbs b)
     return out;
 }
 
+/// `out` += `by` * `y`, both of `n` limbs: the limb carried out.
+inline Limb addMul(Limb* out, const Limb* y, std::size_t n, Limb by) noexcept
+{
+    Limb carry = 0;
+#if defined(__aarch64__)
+    // Four limbs at a time in two chains of carries: the compiler makes one of both, which waits on itself at each limb.
+    for (; n >= 4; n -= 4, y += 4, out += 4) {
+        Limb y0 = y[0], y1 = y[1], y2 = y[2], y3 = y[3], h0, h1, h2, h3;
+        Limb o0 = out[0], o1 = out[1], o2 = out[2], o3 = out[3];
+        __asm__("umulh %[h0], %[y0], %[by]\n"
+                "mul %[y0], %[y0], %[by]\n"
+                "umulh %[h1], %[y1], %[by]\n"
+                "mul %[y1], %[y1], %[by]\n"
+                "umulh %[h2], %[y2], %[by]\n"
+                "mul %[y2], %[y2], %[by]\n"
+                "umulh %[h3], %[y3], %[by]\n"
+                "mul %[y3], %[y3], %[by]\n"
+                "adds %[y0], %[y0], %[carry]\n"
+                "adcs %[y1], %[y1], %[h0]\n"
+                "adcs %[y2], %[y2], %[h1]\n"
+                "adcs %[y3], %[y3], %[h2]\n"
+                "adc %[carry], %[h3], xzr\n"
+                "adds %[o0], %[o0], %[y0]\n"
+                "adcs %[o1], %[o1], %[y1]\n"
+                "adcs %[o2], %[o2], %[y2]\n"
+                "adcs %[o3], %[o3], %[y3]\n"
+                "adc %[carry], %[carry], xzr"
+                : [y0] "+&r"(y0), [y1] "+&r"(y1), [y2] "+&r"(y2), [y3] "+&r"(y3), [h0] "=&r"(h0), [h1] "=&r"(h1),
+                  [h2] "=&r"(h2), [h3] "=&r"(h3), [o0] "+&r"(o0), [o1] "+&r"(o1), [o2] "+&r"(o2), [o3] "+&r"(o3),
+                  [carry] "+&r"(carry)
+                : [by] "r"(by)
+                : "cc");
+        out[0] = o0, out[1] = o1, out[2] = o2, out[3] = o3;
+    }
+#endif
+    for (std::size_t i = 0; i < n; ++i) {
+        const Wide sum = Wide(by) * y[i] + out[i] + carry;
+        out[i] = Limb(sum);
+        carry = Limb(sum >> kLimbBits);
+    }
+    return carry;
+}
+
 /// `a` * `b` into `out`, which has room for both their limbs; neither is zero.
 void mulInto(Env& rt, Limbs a, Limbs b, Limb* out)
 {
     std::memset(out, 0, (a.size() + b.size()) * sizeof(Limb));
     for (std::size_t i = 0; i < a.size(); ++i) {
         rt.checkLoop(i, (a.size() + b.size()) * sizeof(Limb));
-        Limb carry = 0;
-        for (std::size_t j = 0; j < b.size(); ++j) {
-            const Wide cur = Wide(a[i]) * b[j] + out[i + j] + carry;
-            out[i + j] = Limb(cur);
-            carry = Limb(cur >> kLimbBits);
-        }
-        out[i + b.size()] = carry;
+        out[i + b.size()] = addMul(out + i, b.begin(), b.size(), a[i]);
     }
 }
 
@@ -241,12 +328,7 @@ void divideLoop(Env* rt, Limb* u, std::size_t m, const Limb* v, std::size_t n, L
             rhat += top;
             rhatTooBig = rhat < top;
         }
-        Limb carry = 0;
-        for (std::size_t i = 0; i < n; ++i) {
-            const Wide sum = Wide(qhat) * w[i] + u[i + j] + carry;
-            u[i + j] = Limb(sum);
-            carry = Limb(sum >> kLimbBits);
-        }
+        const Limb carry = addMul(u + j, w, n, qhat);
         const Wide above = Wide(u[j + n]) + carry;
         const bool negative = above < qhat;
         u[j + n] = Limb(above) - qhat;
@@ -285,9 +367,11 @@ void foldRemainder(Limb* u, std::size_t len, const Limb* v, std::size_t n) noexc
         if (len == n)
             break;
         const std::size_t high = len - n;
-        Limb carry = 0;
-        for (std::size_t i = 0; i < high; ++i) {
-            const Wide sum = Wide(u[n + i]) * c + (i < n ? u[i] : 0) + carry;
+        // (Limbs above the second n are added to none below: the way for more than twice n, which a product never is.)
+        const std::size_t both = std::min(high, n);
+        Limb carry = addMul(u, u + n, both, c);
+        for (std::size_t i = both; i < high; ++i) {
+            const Wide sum = Wide(u[n + i]) * c + carry;
             u[i] = Limb(sum);
             carry = Limb(sum >> kLimbBits);
         }
@@ -732,16 +816,8 @@ std::size_t quick(BinaryOp op, const BigIntCell* a, const BigIntCell* b, std::ui
             }
             out[y.size()] = carry;
         }
-        for (std::size_t i = 1; i < x.size(); ++i) {
-            const Limb by = x[i];
-            Limb carry = 0;
-            for (std::size_t j = 0; j < y.size(); ++j) {
-                const Wide cur = Wide(by) * y[j] + out[i + j] + carry;
-                out[i + j] = Limb(cur);
-                carry = Limb(cur >> kLimbBits);
-            }
-            out[i + y.size()] = carry;
-        }
+        for (std::size_t i = 1; i < x.size(); ++i)
+            out[i + y.size()] = addMul(out + i, y.begin(), y.size(), x[i]);
         *negative = a->negative != b->negative;
         break;
     case BinaryOp::Div:

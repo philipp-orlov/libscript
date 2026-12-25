@@ -619,3 +619,19 @@ TEST(consoleAssertIsThere)
     CHECK(!got.threw);
     CHECK_EQ(got.text, std::string("function,undefined,0"));
 }
+
+// Sums, products, quotients and remainders of up to 24 limbs, with limbs of all zeros and all ones for the carries, in
+// compiled code: `bad` counts the identities that do not hold, and `h` is what Bun 1.5.0 makes of the same source.
+TEST(wideBigIntsKeepTheirCarriesInCompiledCode)
+{
+    const Outcome got = runOn(R"(let s=88172645463325252n; const M=(1n<<64n)-1n; const rnd=()=>{s^=(s<<13n)&M;s^=s>>7n;s^=(s<<17n)&M;return s};
+const wide=n=>{let r=0n;for(let i=0;i<n;i++)r=(r<<64n)|(rnd()%5n==0n?0n:rnd()%7n==0n?M:rnd());return r};
+let bad=0,h=0n; const P=[(1n<<255n)-19n,(1n<<256n)-(1n<<32n)-977n,(1n<<64n)-59n,(1n<<128n)-159n];
+for(let i=0;i<3000;i++){const a=wide(1+i%23)*(i&1?1n:-1n),b=wide(1+(i*7)%19)+1n,c=wide(1+i%5);
+ const q=a/b,r=a%b; if(q*b+r!==a)bad++; if((a+c)*b!==a*b+c*b)bad++; if((a-c)*b!==a*b-c*b)bad++; if((r<0n?-r:r)>=b)bad++;
+ for(const p of P){const x=a*c; const m=x%p; if((x-m)%p!==0n||(m<0n?-m:m)>=p)bad++; h=(h*31n+m)&M}
+ h=(h^(q&M)^(b<<5n&M)^(a>>9n&M)^((a^b)&M)^((a|c)&M))&M}
+[bad,h].join())");
+    CHECK(!got.threw);
+    CHECK_EQ(got.text, std::string("0,7196720106260451395"));
+}

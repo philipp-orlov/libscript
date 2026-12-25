@@ -143,6 +143,10 @@ bool argsListIs(VM& vm, JSValue v, std::uint32_t want);
 void wrapPrimitive(VM& vm, JSObject* o, ObjClass cls, JSValue v);
 /// BigInt arithmetic; both operands are BigInts. Owned results, or the exception sentinel.
 JSValue bigintBinary(VM& vm, Op op, JSValue a, JSValue b);
+/// `a op b` of two BigInts (`Add` to `Shr`) into a frame's register; false with the exception set.
+bool bigintBinaryInto(VM& vm, Op op, JSValue a, JSValue b, JSValue& slot);
+/// Two BigInts in order: -1, 0 or 1.
+int bigintOrder(JSValue a, JSValue b) noexcept;
 /// 0 negation, 1 `~`, 2 `++`, 3 `--`.
 JSValue bigintUnary(VM& vm, int kind, JSValue a);
 JSValue bigintFromText(VM& vm, StringView text, bool* ok);

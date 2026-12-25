@@ -1400,17 +1400,15 @@ bool Baseline::emitTyped(std::uint32_t i)
     case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictEq: case Op::JStrictNe: case Op::JStrictEqI:
     case Op::JStrictNeI: case Op::JEq: case Op::JNe:
         if ((op == Op::JTrue || op == Op::JFalse) && !uw.empty() && uw[0] < 0) {
-            // A value in the frame: booleans, int32s, undefined and null here; anything else in the interpreter, so the
-            // variables need not be written back on the way.
+            // A value in the frame: nothing is called, so the variables need not be written back on the way.
             const std::uint32_t target = i + 1 + std::uint32_t(in.jump());
-            Label& bad = exitBefore(i);
             Label taken, notTaken;
             const bool jt = op == Op::JTrue;
             a_.mov(RAX, R(in.a));
             if (jt)
-                truth(RAX, taken, notTaken, bad);
+                truth(RAX, taken, notTaken);
             else
-                truth(RAX, notTaken, taken, bad);
+                truth(RAX, notTaken, taken);
             a_.bind(taken);
             go(i, target);
             a_.bind(notTaken);

@@ -1448,18 +1448,16 @@ void Baseline::ssaStepJump(std::uint32_t b, std::uint32_t i)
         a_.test(RAX, RAX);
         a_.jcc(CNE, decided);
     } else if (in.opcode() == Op::JTrue || in.opcode() == Op::JFalse) {
-        // A value that is no boolean: its truth here, as the baseline code takes it (a BigInt is stepped).
-        Label step, yes, no;
+        // A value that is no boolean: its truth here, as the baseline code takes it.
+        Label yes, no;
         const bool onTrue = in.opcode() == Op::JTrue;
         a_.mov(RAX, R(in.a));
-        truth(RAX, yes, no, step);
+        truth(RAX, yes, no);
         a_.bind(yes);
         a_.movImm(RAX, std::uint64_t(onTrue ? kStepJump : kStepFall));
         a_.jmp(decided);
         a_.bind(no);
         a_.movImm(RAX, std::uint64_t(onTrue ? kStepFall : kStepJump));
-        a_.jmp(decided);
-        a_.bind(step);
     } else if (in.opcode() == Op::ForInHas) {
         // The object's shape as `KeysOf` found it: every key is still there (else the step looks).
         Label step;
@@ -1475,7 +1473,8 @@ void Baseline::ssaStepJump(std::uint32_t b, std::uint32_t i)
         a_.jmp(decided);
         a_.bind(step);
     }
-    callStep(i);
+    if (in.opcode() != Op::JTrue && in.opcode() != Op::JFalse)
+        callStep(i);
     a_.bind(decided);
     ssaKeepsDrop(usePos_[i] + 1);
     const std::vector<std::uint32_t> after = frame_;
@@ -13094,7 +13093,6 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
     }
     case Op::Not: {
         const std::uint32_t v = name_[in.b];
-        Label& bad = ssaExit(i);
         loadValue(v, RAX);
         Label t, f, done;
         if (known(v, kVBool)) {
@@ -13102,9 +13100,8 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
             ssaDef(i, kVBool | kVNotCell);
             return true;
         }
-        // A boolean, a number (a double too: zero and NaN are false), null, undefined, an object; a string or a BigInt
-        // leaves.
-        truth(RAX, t, f, bad);
+        // A boolean, a number (a double too: zero and NaN are false), null, undefined, any cell.
+        truth(RAX, t, f);
         a_.bind(t);
         a_.movImm(RAX, kFalse);
         a_.jmp(done);

@@ -311,7 +311,9 @@ bool numberLiteralPush(const CodeBlock& code, std::uint32_t i) noexcept;
 int jitNewArrayFilled(VM& vm, std::uint32_t index);
 int jitArrayPush(VM& vm, std::uint32_t index);
 int jitBinary(VM& vm, std::uint32_t index);
+int jitArith(VM& vm, std::uint32_t index);  ///< `Add` to `UShr`: `jitBinary`, after two BigInts
 int jitBinaryImm(VM& vm, std::uint32_t index);
+int jitStepOne(VM& vm, std::uint32_t index);  ///< `Inc` and `Dec`
 int jitInstanceOf(VM& vm, std::uint32_t index);
 /// Replace a bound function (without bound arguments) in a call's window by its target and `this`.
 void jitUnwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc);

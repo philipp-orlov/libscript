@@ -10,6 +10,7 @@
 // Every instruction either has a template with the interpreter's fast path in machine code, whose failure cases jump to
 // a stub that runs the whole instruction in the interpreter (`stepInstruction`), or is run that way from the start.
 // A template changes nothing before it knows it will not fall back.
+#include "script/internal/ecmascript/object.hpp"
 #include "script/internal/vm/jit.hpp"
 
 #include <cmath>
@@ -308,10 +309,17 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitStep(VM* vm, std::uint32_t in
         Frame* fr = vm->frameTop - 1;
         const Ins& in = fr->code->code[index];
         const Op op = in.opcode();
-        if (op >= Op::JLt && op <= Op::JNotGeI && in.jump16() >= 0) {
+        // (A back edge counts here as in compiled code; when a count is up, the interpreter takes it.)
+        CodeBlock* const code = fr->code;
+        const bool back = in.jump16() < 0;
+        if (op >= Op::JLt && op <= Op::JNotGeI && (!back || (vm->ticks > 1 && code->tier2Counter > 1))) {
             const bool imm = op >= Op::JLtI;
             const int taken = compareJump(*vm, op, fr->R[in.a], imm ? JSValue::int32(std::int16_t(in.b)) : fr->R[in.b]);
             if (taken >= 0) {
+                if (back && taken) {
+                    --vm->ticks;
+                    --code->tier2Counter;
+                }
                 fr->pc = &in + 1 + (taken ? in.jump16() : 0);  // where the baseline code goes on, as the interpreter leaves it
                 return taken ? kStepJump : kStepFall;
             }
@@ -2165,6 +2173,7 @@ constexpr std::int32_t kRareHome = std::int32_t(offsetof(Rare, home));
 constexpr std::int32_t kRareFieldInit = std::int32_t(offsetof(Rare, fieldInit));
 constexpr std::int32_t kGcKind = std::int32_t(offsetof(detail::GCObject, kind));
 constexpr std::int32_t kStrBits = std::int32_t(offsetof(StringCell, bits));
+constexpr std::int32_t kBigCount = std::int32_t(offsetof(ecmascript::BigIntCell, count));
 constexpr std::int32_t kStrLength = std::int32_t(offsetof(StringCell, length));
 constexpr std::int32_t kStrHash = std::int32_t(offsetof(StringCell, hash_));
 constexpr std::int32_t kStrInterned = std::int32_t(offsetof(StringCell, interned));
@@ -4934,7 +4943,7 @@ private:
     void strictCore(Label& eq, Label& neq, Label& bad);
     void strictJump(std::uint32_t i, const Ins& in);
     void looseCore(Label& eq, Label& neq, Label& bad);
-    void truth(Reg v, Label& yes, Label& no, Label& bad);
+    void truth(Reg v, Label& yes, Label& no);
     void typeOf(std::uint32_t i, const Ins& in);
     void strictValue(std::uint32_t i, const Ins& in);
     void instanceOfOp(std::uint32_t i, const Ins& in);
@@ -5746,7 +5755,8 @@ void Baseline::emitTails()
 void Baseline::emit(std::uint32_t i)
 {
     const Ins& in = code_->code[i];
-    if (const char* off = std::getenv("JT_OFF")) {
+    static const char* const off = std::getenv("JT_OFF");
+    if (off) {
         if (std::strstr(off, opName(in.opcode()))) {
             emitStep(i);
             return;
@@ -6181,7 +6191,7 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::Mod: {
         // Two int32s, the first not below zero (its remainder may be -0) and the second above.
-        Label& bad = slow(i, &helperThunk<jitBinary>);
+        Label& bad = slow(i, &helperThunk<jitArith>);
         Label general, done;
         a_.mov(RAX, R(in.b));
         a_.mov(RCX, R(in.c));
@@ -6254,19 +6264,26 @@ void Baseline::emit(std::uint32_t i)
         deliver(i, in.a);
         return;
     case Op::ToNumeric: {
-        // A number is itself; anything else converts in the interpreter.
+        // A number and a BigInt are themselves; anything else converts in the interpreter.
         Label& bad = slow(i);
+        Label numeric;
         a_.mov(RAX, R(in.b));
         a_.cmp(RAX, RBP);
-        a_.jcc(CB, bad);
+        a_.jcc(CAE, numeric);
+        a_.test(RAX, R15);
+        a_.jcc(CNE, bad);
+        a_.testI8(mem(RAX, 7), 0x80);
+        a_.jcc(CNE, bad);
+        a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::BigInt));
+        a_.jcc(CNE, bad);
+        a_.bind(numeric);
         write(in.a, RAX, false);
         return;
     }
     case Op::Not: {
-        Label& bad = slow(i);
         Label yes, no, done;
         a_.mov(RAX, R(in.b));
-        truth(RAX, yes, no, bad);
+        truth(RAX, yes, no);
         a_.bind(yes);
         a_.movImm(RAX, kFalse);
         write(in.a, RAX, false);
@@ -6662,7 +6679,7 @@ void Baseline::arith(std::uint32_t i, const Ins& in)
 {
     const Op op = in.opcode();
     const bool wrap = (op == Op::Add || op == Op::Sub) && truncatedUse(i);
-    Label& bad = slow(i, &helperThunk<jitBinary>);
+    Label& bad = slow(i, &helperThunk<jitArith>);
     Label dbl, done;
     const bool numeric = op == Op::Add || op == Op::Sub || op == Op::Mul;
     const bool bitwise = !numeric && op != Op::Div;
@@ -6784,7 +6801,7 @@ void Baseline::arithImm(std::uint32_t i, const Ins& in)
         helperOp(i, &helperThunk<jitBinaryImm>);
         return;
     }
-    Label& bad = slow(i, isRR ? nullptr : &helperThunk<jitBinaryImm>);
+    Label& bad = slow(i, isRR ? &helperThunk<jitStepOne> : &helperThunk<jitBinaryImm>);
     const bool bitwise = op == Op::BitAndI || op == Op::BitOrI || op == Op::BitXorI || op == Op::ShlI || op == Op::ShrI ||
                          op == Op::UShrI;
     const bool dblOk = op == Op::AddI || op == Op::SubI || op == Op::MulI || (op == Op::ModI && Asm::kModInline);
@@ -7019,9 +7036,8 @@ void Baseline::looseCore(Label& eq, Label& neq, Label& bad)
     a_.jmp(neq);
 }
 
-/// The value in `v` as the language's `ToBoolean` has it: to `yes` or `no`, or `bad` for a bigint (clobbers rdx, xmm0-1;
-/// `v` may be rax).
-void Baseline::truth(Reg v, Label& yes, Label& no, Label& bad)
+/// The value in `v` as the language's `ToBoolean` has it: to `yes` or `no` (clobbers rdx, xmm0-1; `v` may be rax).
+void Baseline::truth(Reg v, Label& yes, Label& no)
 {
     Label notInt, cell, notString;
     a_.cmpI(v, std::int32_t(kTrue));
@@ -7059,8 +7075,10 @@ void Baseline::truth(Reg v, Label& yes, Label& no, Label& bad)
     a_.jmp(no);
     a_.bind(notString);
     a_.cmpI8(mem(v, kGcKind), std::uint8_t(detail::CellKind::BigInt));
-    a_.jcc(CE, bad);
-    a_.jmp(yes);  // a symbol
+    a_.jcc(CNE, yes);  // a symbol
+    a_.cmpI32(mem(v, kBigCount), 0);
+    a_.jcc(CNE, yes);
+    a_.jmp(no);
 }
 
 /// `typeof`: the VM's kept answer for numbers, undefined, null, booleans, objects and strings; the rest in the interpreter.
@@ -7381,13 +7399,12 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
     case Op::JTrue:
     case Op::JFalse: {
         const std::uint32_t target = i + 1 + std::uint32_t(in.jump());
-        Label& bad = slow(i);
         Label taken, notTaken;
         a_.mov(RAX, R(in.a));
         if (op == Op::JTrue)
-            truth(RAX, taken, notTaken, bad);
+            truth(RAX, taken, notTaken);
         else
-            truth(RAX, notTaken, taken, bad);
+            truth(RAX, notTaken, taken);
         a_.bind(taken);
         go(i, target);
         a_.bind(notTaken);

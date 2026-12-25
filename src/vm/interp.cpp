@@ -5922,6 +5922,16 @@ JSValue jitSuspend(VM& vm, std::uint32_t index)
     return vm.deferred ? suspendFrame<true>(vm, fr, ins) : suspendFrame<false>(vm, fr, ins);
 }
 
+int jitArith(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    const JSValue a = c.R[c.ins->b], b = c.R[c.ins->c];
+    const Op op = c.ins->opcode();
+    if (isBigInt(a) && isBigInt(b) && op != Op::UShr)
+        return bigintBinaryInto(vm, op, a, b, c.R[c.ins->a]);
+    return jitBinary(vm, index);
+}
+
 int jitBinary(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -6068,6 +6078,43 @@ int jitUnary(VM& vm, std::uint32_t index)
         return 1;
     }
     setReg(vm, c.R[ins->a], neg ? JSValue::boxNumber(-n.asNumber()) : JSValue::int32(~toInt32(n.asNumber())));
+    return 1;
+}
+
+int jitStepOne(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    const Ins* ins = c.ins;
+    const JSValue a = c.R[ins->b];
+    const int delta = ins->opcode() == Op::Inc ? 1 : -1;
+    // What it makes, as the interpreter notes it (some code has no profile).
+    const auto note = [&](JSValue r) {
+        if (index < c.code->prof.size())
+            c.code->prof[index] |= profBit(r);
+    };
+    if (isBigInt(a)) {
+        const JSValue r = bigintUnary(vm, delta > 0 ? 2 : 3, a);
+        if (r.isException())
+            return 0;
+        note(r);
+        setReg(vm, c.R[ins->a], r);
+        return 1;
+    }
+    const JSValue n = toNumeric(vm, a);
+    if (n.isException())
+        return 0;
+    if (isBigInt(n)) {  // (what an object converted to)
+        const JSValue r = bigintUnary(vm, delta > 0 ? 2 : 3, n);
+        release(n);
+        if (r.isException())
+            return 0;
+        note(r);
+        setReg(vm, c.R[ins->a], r);
+        return 1;
+    }
+    const JSValue r = JSValue::boxNumber(n.asNumber() + delta);
+    note(r);
+    setReg(vm, c.R[ins->a], r);
     return 1;
 }
 

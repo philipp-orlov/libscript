@@ -50,6 +50,30 @@ JSValue bigIntOf(VM& vm, const std::uint64_t* limbs, std::size_t n, bool negativ
     return JSValue::cell(cell);
 }
 
+/// The same into the register `slot` of a deferred frame, which holds it without a count: made as it would be once its first
+/// count is let go of (`VM::zeroCount`), in the zero-count table. False, with nothing done, when it has to go the long way.
+bool bigIntHeld(VM& vm, JSValue& slot, const std::uint64_t* limbs, std::size_t n, bool negative)
+{
+    ContextImpl& ctx = vm.ctx;
+    ctx.maybeCollect();
+    if (!vm.canHoldOld())
+        return false;
+    const std::uint32_t bytes = std::uint32_t(sizeof(ecmascript::BigIntCell) + n * sizeof(std::uint64_t));
+    ctx.reserve(bytes);
+    auto* cell = ::new (ctx.heap.allocate(bytes)) ecmascript::BigIntCell(std::uint32_t(n));
+    cell->rc = 0;
+    cell->inZct = 1;
+    cell->cellBytes = bytes;
+    ctx.linkKnown(cell, bytes);
+    std::uint64_t* to = cell->limbs();
+    for (std::size_t i = 0; i < n; ++i)
+        to[i] = limbs[i];
+    cell->negative = negative;
+    vm.holdOld(cell);
+    slot = JSValue::cell(cell);
+    return true;
+}
+
 /// A BigInt of magnitude `m` and sign `negative`, of one limb or none: owned.
 JSValue smallBigInt(VM& vm, std::uint64_t m, bool negative) { return bigIntOf(vm, &m, m ? 1 : 0, negative && m); }
 
@@ -134,6 +158,48 @@ JSValue bigintBinary(VM& vm, Op op, JSValue a, JSValue b)
     } catch (const Error& e) {
         return vm.throwError(e.code(), e.what());
     }
+}
+
+bool bigintBinaryInto(VM& vm, Op op, JSValue a, JSValue b, JSValue& slot)
+{
+    using ecmascript::bigint::BinaryOp;
+    static_assert(int(Op::Shr) - int(Op::Add) == 10 && int(Op::Exp) - int(Op::Add) == int(BinaryOp::Pow) &&
+                      int(Op::Shr) - int(Op::Add) == int(BinaryOp::Shr), "the operators lie in one order in both");
+    std::uint64_t limbs[ecmascript::bigint::kQuickOut];
+    bool negative;
+    if (vm.deferred) {
+        const std::size_t n = ecmascript::bigint::quick(BinaryOp(int(op) - int(Op::Add)), bigCell(a), bigCell(b), limbs, &negative);
+        if (n == ecmascript::bigint::kSameAsFirst) {
+            slot = a;
+            return true;
+        }
+        if (n != ecmascript::bigint::kNotQuick && bigIntHeld(vm, slot, limbs, n, negative))
+            return true;
+    }
+    const JSValue r = bigintBinary(vm, op, a, b);
+    if (r.isException())
+        return false;
+    setRegister(vm, slot, r);
+    return true;
+}
+
+int bigintOrder(JSValue a, JSValue b) noexcept
+{
+    const ecmascript::BigIntCell *x = bigCell(a), *y = bigCell(b);
+    if (x->negative != y->negative)
+        return x->negative ? -1 : 1;
+    int order = 0;
+    if (x->count != y->count) {
+        order = x->count < y->count ? -1 : 1;
+    } else {
+        const std::uint64_t *p = x->digits().p, *q = y->digits().p;
+        for (std::uint32_t i = x->count; i-- > 0;)
+            if (p[i] != q[i]) {
+                order = p[i] < q[i] ? -1 : 1;
+                break;
+            }
+    }
+    return x->negative ? -order : order;
 }
 
 JSValue bigintUnary(VM& vm, int kind, JSValue a)
@@ -1097,6 +1163,10 @@ int relational(VM& vm, Op op, JSValue a, JSValue b)
             case Op::Gt: return x > y;
             default: return x >= y;
         }
+    }
+    if (isBigInt(a) && isBigInt(b)) {
+        const int c = bigintOrder(a, b);
+        return op == Op::Lt ? c < 0 : op == Op::Le ? c <= 0 : op == Op::Gt ? c > 0 : c >= 0;
     }
     JSValue pa = toPrimitive(vm, a, false);
     if (pa.isException())

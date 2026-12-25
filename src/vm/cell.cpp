@@ -1405,11 +1405,24 @@ void VM::freeZct() noexcept
     zctTop_ = zctBase_;
     // The old-family part keeps its room, for `zeroCount` to add to in line.
     std::size_t keptOld = 0;
+    std::uint64_t bigBytes = 0, bigCells = 0;
     for (detail::GCObject* c : zctOld_) {
         c->inZct = 0;
-        if (detail::cellCount(c) == 0)
-            zctOld_[keptOld++] = c;
+        if (detail::cellCount(c) != 0)
+            continue;
+        // A BigInt holds its limbs in its cell, and nothing else: it goes back at once, while it is at hand. (It is in
+        // the table once: `inZct` was set.)
+        if (c->kind == detail::CellKind::BigInt && !c->pinned && !ctx.tearingDown &&
+            c->cellBytes - 1 < mem::LocalHeap::kMaxSmall) {
+            bigBytes += c->gcBytes;
+            ++bigCells;
+            ctx.heap.deallocate(c, c->cellBytes);
+            continue;
+        }
+        zctOld_[keptOld++] = c;
     }
+    ctx.heapBytes -= std::min<std::uint64_t>(ctx.heapBytes, bigBytes);
+    ctx.liveObjects -= bigCells;
     if (kept && !destroying_ && !tearingDown) {
         destroying_ = true;
         Freed freed;

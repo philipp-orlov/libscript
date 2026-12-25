@@ -703,6 +703,9 @@ struct VM : EngineRuntime, RealmState
         detail::destroyUnreferenced(cell);
         parking_ = false;
     }
+    /// Whether a new old-family cell may start in the zero-count table, held by a deferred frame only (`holdOld`).
+    bool canHoldOld() const noexcept { return deferred && !immediate_ && zctOld_.hasRoom() && zctCount() < zctLimit_; }
+    void holdOld(detail::GCObject* cell) noexcept { zctOld_.pushInRoom(cell); }
     /// `release` of a value a deferred frame let go of.
     [[gnu::always_inline]] void releaseDeferred(JSValue v) noexcept
     {

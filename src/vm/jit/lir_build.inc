@@ -80,7 +80,7 @@ void Baseline::lirBuild(const ssa::Graph& g, lir::Func& f)
                 continue;
             }
             const std::uint32_t def = g.defBase[i];
-            const opt::Effects e = ssa::effects(*code_, i);
+            const opt::Effects& e = ssa_->eff[i];
             auto defined = [&](std::uint32_t id) {
                 for (std::size_t w = 0; w < e.wr.size(); ++w) {
                     names[e.wr[w]] = def + std::uint32_t(w);

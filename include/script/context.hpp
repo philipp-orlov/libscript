@@ -298,8 +298,9 @@ public:
             Manual,
         };
         Cycles cycles = Cycles::Auto;
-        /// Threads that may help this one with a full collection of a large heap, which waits for them. They belong to the
-        /// process and sleep between uses. 0: the engine starts no thread. (The vm core's values.)
+        /// Threads that may help this one with a full collection of a large heap, which waits for them; one of them also
+        /// makes the pages ready that compiled code will go to. They belong to the process and sleep between uses. 0: the
+        /// engine starts no thread. (The vm core's values.)
         unsigned helperThreads = 4;
     };
 

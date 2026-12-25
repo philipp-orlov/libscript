@@ -3,6 +3,8 @@
 
 #include "code_region.hpp"
 
+#include "script/internal/helpers.hpp"
+
 #include <algorithm>
 #include <cstring>
 #include <mutex>
@@ -63,6 +65,8 @@ struct Region
     std::size_t holeBytes = 0;  ///< bytes in `holes`
     std::size_t lost = 0;       ///< bytes freed when `holes` was full: not used again
     std::size_t nholes = 0;
+    std::size_t prepared = 0;  ///< pages before this have been touched, or a helper is at them (`prepareCode`)
+    std::size_t wanted = 0;    ///< ... and are to be, before this
     Hole holes[kMaxHoles];  // by offset, never touching
 
     bool fresh() const noexcept { return holeBytes < kFresh && nholes < kMaxHoles / 2; }
@@ -282,6 +286,44 @@ void releaseCode(const CodeSpan& span) noexcept
     r.holeBytes += joined.bytes;
 }
 
+#if defined(__linux__)
+namespace {
+
+/// A helper's part of `prepareCode`. (A kernel before 5.14 knows neither advice: the pages come at their first touch.)
+void touchCodePages()
+{
+    constexpr int kPopulateRead = 22, kPopulateWrite = 23;
+    Region& r = region();
+    std::unique_lock<std::mutex> guard(r.lock);
+    const std::size_t from = r.prepared, to = r.wanted;
+    r.prepared = to;
+    guard.unlock();
+    if (from < to && madvise(r.rw + from, to - from, kPopulateWrite) == 0)
+        madvise(r.rx + from, to - from, kPopulateRead);
+}
+
+}  // namespace
+
+void prepareCode() noexcept
+{
+    constexpr std::size_t kLeast = std::size_t(64) << 10, kMost = std::size_t(512) << 10;
+    Region& r = region();
+    {
+        std::lock_guard<std::mutex> guard(r.lock);
+        // As much again as there is, so that a small program takes little.
+        const std::size_t ahead = std::min(std::max(r.filled, kLeast), kMost);
+        if (r.wanted >= r.filled + ahead / 2 || r.filled + ahead + kLeast > kReservation || !r.open())
+            return;
+        // (By 64 KiB: whole pages, whatever their size.)
+        r.prepared = std::max(r.prepared, r.filled & ~(kLeast - 1));
+        r.wanted = (r.filled + ahead + kLeast - 1) & ~(kLeast - 1);
+    }
+    askHelper(touchCodePages);
+}
+#else
+void prepareCode() noexcept {}
+#endif
+
 void commitCode(const CodeSpan& span, const void* code, std::size_t bytes) noexcept
 {
 #if defined(__APPLE__)
@@ -365,6 +407,7 @@ CodeRegionStats codeRegionStats() noexcept
 bool codeRoomRefused() noexcept { return false; }
 CodeSpan allocateCode(std::size_t) noexcept { return {}; }
 void releaseCode(const CodeSpan&) noexcept {}
+void prepareCode() noexcept {}
 void commitCode(const CodeSpan&, const void*, std::size_t) noexcept {}
 void patchCode(std::uint8_t*, std::uint32_t) noexcept {}
 void patchJump(std::uint8_t*, const std::uint8_t*) noexcept {}

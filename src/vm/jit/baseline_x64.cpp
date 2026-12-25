@@ -1145,6 +1145,8 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame)
     const VM::CodeWork busy(*vm);
     const std::uint32_t epoch = vm->globalEpoch;
     const CodeLimit within(vm->ctx.options.jit.codeCacheLimit);
+    if (vm->ctx.options.helperThreads)
+        prepareCode();
     Tier2Code* t = compileOptimizedCode(*vm, code, frame);
     if (!t)
         return false;
@@ -10700,6 +10702,8 @@ void compileTier1(VM& vm, CodeBlock* code)
         return;
     }
     const CodeLimit within(limit);
+    if (vm.ctx.options.helperThreads)
+        prepareCode();
     (void)codeRoomRefused();
     // A conditional branch that did not reach (a very large function) is made long, and only that one: the compile goes again
     // until none is out of reach. If a round finds none to name, every branch is made long.

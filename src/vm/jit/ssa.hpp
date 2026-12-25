@@ -20,7 +20,7 @@ namespace ssa {
 
 inline constexpr std::uint32_t kNone = ~0u;
 
-using Bits = std::vector<std::uint64_t>;
+using Bits = opt::SmallList<std::uint64_t, 2>;  ///< a set of registers, 64 to a word
 inline bool bitTest(const Bits& b, std::size_t i) { return (b[i >> 6] >> (i & 63)) & 1; }
 inline void bitSet(Bits& b, std::size_t i) { b[i >> 6] |= std::uint64_t(1) << (i & 63); }
 inline void bitClear(Bits& b, std::size_t i) { b[i >> 6] &= ~(std::uint64_t(1) << (i & 63)); }
@@ -62,6 +62,7 @@ struct Graph
     std::vector<std::uint32_t> blockOf;  ///< per instruction start: its block (kNone elsewhere)
     std::vector<std::uint32_t> defBase;  ///< per instruction: the value of its first register written (kNone: none)
     std::vector<std::uint8_t> isIns;
+    std::vector<opt::Effects> eff;       ///< per instruction: `effects`
     /// Per loop header block: registers some instruction of the loop writes, or whose frame slot a call there covers.
     std::vector<Bits> loopWrites;
     /// What a handler that covers an instruction finds live there (one that throws goes on in the baseline code, at the
@@ -92,9 +93,6 @@ bool guardExits(const CodeBlock& code, std::uint32_t i);
 
 /// Whether frames that `new` made run the function often: its returns look at `this` then.
 bool constructs(const CodeBlock& code);
-
-/// Whether the SSA tier can take the instruction at all (its registers are modelled, it has a way to be compiled).
-bool supported(const CodeBlock& code, std::uint32_t i);
 
 /// `known`: for each block, the one way its conditional jump takes when that is decided before the code runs (0: it falls
 /// through, 1: it jumps; -1: either). The other way is not in the graph. `guessed`: for each block, whether a guard

@@ -29,13 +29,22 @@ struct Pool
     unsigned threads = 0;
     void (*work)(void*, bool) = nullptr;
     void* context = nullptr;
+    void (*asked)() = nullptr;  ///< `askHelper`: not started yet
 };
 
 void helper(Pool& p) noexcept
 {
     std::unique_lock<std::mutex> lock(p.mutex);
     for (std::uint64_t seen = 0;;) {
-        p.wake.wait(lock, [&] { return p.places && p.job != seen; });
+        p.wake.wait(lock, [&] { return (p.places && p.job != seen) || p.asked; });
+        if (!p.places || p.job == seen) {
+            auto* const asked = p.asked;
+            p.asked = nullptr;
+            lock.unlock();
+            asked();
+            lock.lock();
+            continue;
+        }
         seen = p.job;
         --p.places;
         ++p.running;
@@ -69,14 +78,43 @@ bool startHelper(Pool& p) noexcept
     return started;
 }
 
+/// Never destroyed: the threads sleep in it when the process ends.
+Pool& pool()
+{
+    static Pool& p = *new Pool;
+    return p;
+}
+
+/// As many helpers as may run next to the caller on the processors this process may use.
+unsigned most() noexcept
+{
+    static const unsigned n = std::thread::hardware_concurrency();
+    return n > 1 ? n - 1 : 0;
+}
+
 }  // namespace
+
+bool askHelper(void (*work)()) noexcept
+{
+    if (!most())
+        return false;
+    Pool& p = pool();
+    {
+        std::lock_guard<std::mutex> lock(p.mutex);
+        if (!p.threads && startHelper(p))
+            ++p.threads;
+        if (!p.threads)
+            return false;
+        p.asked = work;
+    }
+    p.wake.notify_one();
+    return true;
+}
 
 void runWithHelpers(unsigned helpers, void (*work)(void* context, bool first), void* context) noexcept
 {
-    // Never destroyed: the threads sleep in it when the process ends.
-    static Pool& p = *new Pool;
-    static const unsigned most = std::thread::hardware_concurrency();  // the processors this process may use
-    helpers = most > 1 ? (helpers < most - 1 ? helpers : most - 1) : 0;
+    Pool& p = pool();
+    helpers = helpers < most() ? helpers : most();
     std::unique_lock<std::mutex> mine(p.inUse, std::defer_lock);
     if (!helpers || !mine.try_lock()) {
         work(context, true);

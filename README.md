@@ -148,7 +148,7 @@ The known limits of the JavaScript engine:
   (`Context::setShadowRealmHandler`).
 - **No threads in a program.** A context has one thread. A host shares the bytes of a `SharedArrayBuffer` between
   contexts and runs each context on a thread of its own. (The engine itself uses a few threads for a full collection of a
-  large heap: `Options::helperThreads`.)
+  large heap and to make memory ready for compiled code: `Options::helperThreads`.)
 - **Sparse arrays are correct but slow.** An index or a `length` more than 2^24 past the end makes the array sparse.
   A sparse array keeps its elements by name, never becomes dense again, and is an object to `Value::isArray`.
 - **`document.all`** (the `[[IsHTMLDDA]]` object of Annex B) works only in a context made with

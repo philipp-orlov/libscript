@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #if defined(__linux__)
 #include <sys/auxv.h>
 #endif
@@ -153,10 +154,39 @@ struct Label
     bool bound() const noexcept { return pos >= 0; }
 };
 
+/// The code as it is made: bytes that `resize` adds are not filled (each instruction is four of them, written at once).
+class CodeBuffer
+{
+public:
+    std::size_t size() const noexcept { return size_; }
+    const std::uint8_t* data() const noexcept { return data_.get(); }
+    std::uint8_t& operator[](std::size_t i) noexcept { return data_[i]; }
+    void resize(std::size_t n)
+    {
+        if (n > room_)
+            grow(n);
+        size_ = n;
+    }
+
+private:
+    void grow(std::size_t n)
+    {
+        const std::size_t room = std::max<std::size_t>(n, room_ ? room_ * 2 : 4096);
+        std::unique_ptr<std::uint8_t[]> p(new std::uint8_t[room]);
+        if (size_)
+            std::memcpy(p.get(), data_.get(), size_);
+        data_ = std::move(p);
+        room_ = room;
+    }
+
+    std::unique_ptr<std::uint8_t[]> data_;
+    std::size_t size_ = 0, room_ = 0;
+};
+
 class A64
 {
 public:
-    std::vector<std::uint8_t> buf;
+    CodeBuffer buf;
     /// A conditional branch reaches a megabyte. With this set, one to a label not yet bound is a branch over a jump.
     bool longBranches = longBranchDefault();
     /// What `longBranches` starts as for an assembler made on this thread, and whether one made on it found a branch

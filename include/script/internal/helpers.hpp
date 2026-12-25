@@ -14,5 +14,9 @@ namespace internal {
 /// left, and does not throw.
 void runWithHelpers(unsigned helpers, void (*work)(void* context, bool first), void* context) noexcept;
 
+/// Has a helper run `work` at some time after this, and does not wait for it. Asked again before it has started, it runs
+/// once. False, and nothing will run, when there is no helper to be had. There is one such work for the process.
+bool askHelper(void (*work)()) noexcept;
+
 }  // namespace internal
 }  // namespace script

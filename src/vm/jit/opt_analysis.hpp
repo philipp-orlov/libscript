@@ -40,33 +40,33 @@ inline constexpr std::uint8_t kProfLoopGuard = 128;
 
 /// The registers an instruction reads and writes. `ok` is false for an instruction the optimizing compiler does not model:
 /// a function with one is left to the baseline compiler.
-/// A short list of registers: the first `kInline` in place (an instruction reads one to three, a call its window),
-/// the rest on the heap. `effectsOf` is asked for every instruction many times in one compile; a vector for each
-/// answer was two calls of the general allocator.
-class RegList
+/// A short list: the first `kInline` in place, the rest on the heap. A compile makes tens of thousands of them, and a
+/// vector for each was as many calls of the general allocator.
+template <class T, std::uint32_t kInline>
+class SmallList
 {
 public:
-    using value_type = std::uint16_t;
-    using iterator = std::uint16_t*;
-    using const_iterator = const std::uint16_t*;
-    static constexpr std::uint32_t kInline = 12;
+    using value_type = T;
+    using iterator = T*;
+    using const_iterator = const T*;
 
-    RegList() noexcept = default;
-    RegList(std::initializer_list<std::uint16_t> l) { assign(l.begin(), l.end()); }
-    RegList& operator=(std::initializer_list<std::uint16_t> l)
+    SmallList() noexcept = default;
+    SmallList(std::size_t n, T v) { assign(n, v); }
+    SmallList(std::initializer_list<T> l) { assign(l.begin(), l.end()); }
+    SmallList& operator=(std::initializer_list<T> l)
     {
         assign(l.begin(), l.end());
         return *this;
     }
-    RegList(const RegList& o) { assign(o.begin(), o.end()); }
-    RegList(RegList&& o) noexcept { take(o); }
-    RegList& operator=(const RegList& o)
+    SmallList(const SmallList& o) { assign(o.begin(), o.end()); }
+    SmallList(SmallList&& o) noexcept { take(o); }
+    SmallList& operator=(const SmallList& o)
     {
         if (this != &o)
             assign(o.begin(), o.end());
         return *this;
     }
-    RegList& operator=(RegList&& o) noexcept
+    SmallList& operator=(SmallList&& o) noexcept
     {
         if (this != &o) {
             release();
@@ -74,9 +74,9 @@ public:
         }
         return *this;
     }
-    ~RegList() { release(); }
+    ~SmallList() { release(); }
 
-    void push_back(std::uint16_t r)
+    void push_back(T r)
     {
         if (size_ == cap_)
             grow(cap_ * 2 + 1);  // odd: never 0, so the compiler sees no empty array written
@@ -89,23 +89,32 @@ public:
     iterator end() noexcept { return data_ + size_; }
     const_iterator begin() const noexcept { return data_; }
     const_iterator end() const noexcept { return data_ + size_; }
-    std::uint16_t& operator[](std::size_t i) noexcept { return data_[i]; }
-    const std::uint16_t& operator[](std::size_t i) const noexcept { return data_[i]; }
-    std::uint16_t& back() noexcept { return data_[size_ - 1]; }
-    const std::uint16_t& back() const noexcept { return data_[size_ - 1]; }
-    const std::uint16_t* data() const noexcept { return data_; }
+    T& operator[](std::size_t i) noexcept { return data_[i]; }
+    const T& operator[](std::size_t i) const noexcept { return data_[i]; }
+    T& back() noexcept { return data_[size_ - 1]; }
+    const T& back() const noexcept { return data_[size_ - 1]; }
+    const T* data() const noexcept { return data_; }
     template <class It>
     void assign(It first, It last)
     {
         size_ = 0;
         for (; first != last; ++first)
-            push_back(std::uint16_t(*first));
+            push_back(T(*first));
     }
+
+    void assign(std::size_t n, T v)
+    {
+        size_ = 0;
+        while (size_ < n)
+            push_back(v);
+    }
+    bool operator==(const SmallList& o) const noexcept { return size_ == o.size_ && std::equal(begin(), end(), o.begin()); }
+    bool operator!=(const SmallList& o) const noexcept { return !(*this == o); }
 
 private:
     void grow(std::uint32_t cap)
     {
-        auto* next = new std::uint16_t[cap];
+        auto* next = new T[cap];
         for (std::uint32_t i = 0; i < size_; ++i)
             next[i] = data_[i];
         release();
@@ -119,7 +128,7 @@ private:
         data_ = inline_;
         cap_ = kInline;
     }
-    void take(RegList& o) noexcept
+    void take(SmallList& o) noexcept
     {
         size_ = o.size_;
         if (o.data_ == o.inline_) {
@@ -135,10 +144,12 @@ private:
         }
         o.size_ = 0;
     }
-    std::uint16_t* data_ = inline_;
+    T* data_ = inline_;
     std::uint32_t size_ = 0, cap_ = kInline;
-    std::uint16_t inline_[kInline];
+    T inline_[kInline];
 };
+/// Registers (an instruction reads one to three, a call its window).
+using RegList = SmallList<std::uint16_t, 12>;
 
 struct Effects
 {

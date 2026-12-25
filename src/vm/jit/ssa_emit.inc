@@ -249,7 +249,7 @@ void Baseline::ssaAddHeld(std::uint32_t i, std::vector<unsigned>& regs) const
 /// whose value (boxed) is taken into the instruction's value.
 void Baseline::ssaColdCall(std::uint32_t i, HelperFn helper, const ssa::Bits& liveAfter, Label& entry, Label& join)
 {
-    const opt::Effects e = ssa::effects(*code_, i);
+    const opt::Effects& e = ssa_->eff[i];
     std::vector<std::uint8_t> clobber(code_->nregs, 0);
     for (std::uint16_t r : e.wr)
         clobber[r] = 1;
@@ -383,7 +383,7 @@ void Baseline::ssaGeneric(std::uint32_t i, const ssa::Bits& liveAfter)
                      opName(in.opcode()), i < code_->prof.size() ? int(code_->prof[i]) : -1, ic.c_str());
     }
 #endif
-    const opt::Effects e = ssa::effects(*code_, i);
+    const opt::Effects& e = ssa_->eff[i];
     const unsigned nregs = code_->nregs;
     std::vector<std::uint8_t> clobber(nregs, 0);
     for (std::uint16_t r : e.wr)
@@ -1006,7 +1006,7 @@ std::uint32_t Baseline::ssaValueBefore(std::uint32_t j, unsigned r) const
                 r = in.b;  // (a copy names the value it copies)
             continue;
         }
-        const opt::Effects e = ssa::effects(*code_, i);
+        const opt::Effects& e = ssa_->eff[i];
         for (std::size_t k = 0; k < e.wr.size(); ++k)
             if (e.wr[k] == r)
                 return g.defBase[i] == ssa::kNone ? ssa::kNone : g.defBase[i] + std::uint32_t(k);
@@ -1390,7 +1390,7 @@ void Baseline::ssaStepJump(std::uint32_t b, std::uint32_t i)
         a_.jmp(ssaExit(i));
         return;
     }
-    const opt::Effects e = ssa::effects(*code_, i);
+    const opt::Effects& e = ssa_->eff[i];
     std::vector<unsigned> reads(e.rd.begin(), e.rd.end());
     ssaAddHeld(i, reads);
     ssaSync(reads, bl.liveOut, std::vector<std::uint8_t>(code_->nregs, 0));
@@ -1921,7 +1921,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             curLiveAfter_ = liveAfter[b][k];
             ssaKeepsAt(usePos_[i]);
             {
-                const opt::Effects e = ssa::effects(*code_, i);
+                const opt::Effects& e = ssa_->eff[i];
                 liveBefore_ = liveAfter[b][k];
                 for (std::uint16_t r : e.wr)
                     ssa::bitClear(liveBefore_, r);
@@ -2007,7 +2007,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 // The generator stops in the baseline code, which enters the block after this one when it is resumed. The
                 // way there from here never runs: it says what holds there, with every register in the frame and nothing known.
                 a_.jmp(ssaGoOn(i));
-                const opt::Effects e = ssa::effects(*code_, i);
+                const opt::Effects& e = ssa_->eff[i];
                 for (std::size_t w = 0; w < e.wr.size(); ++w)
                     name_[e.wr[w]] = g.defBase[i] + std::uint32_t(w);
                 for (unsigned r = 0; r < nregs; ++r)
@@ -2182,7 +2182,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             // An instruction whose emitter gave up (the code leaves there every time) has named no value. What comes
             // after it in the block never runs, and is compiled with the value the instruction would have made.
             if (g.defBase[i] != ssa::kNone) {
-                const opt::Effects e = ssa::effects(*code_, i);
+                const opt::Effects& e = ssa_->eff[i];
                 for (std::size_t w = 0; w < e.wr.size(); ++w)
                     if (name_[e.wr[w]] == ssa::kNone)
                         name_[e.wr[w]] = g.defBase[i] + std::uint32_t(w);
@@ -2926,7 +2926,7 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
         for (std::uint32_t i = bl.start; i < bl.end; i = opt::nextOf(*code_, i)) {
             const Ins& in = code_->code[i];
             const Op op = in.opcode();
-            const opt::Effects e = ssa::effects(*code_, i);
+            const opt::Effects& e = ssa_->eff[i];
             ElemKind kind;
             // Whatever could run other code, or write what is not known here: all of it is forgotten. (An element of a plain
             // array may be the runtime's to find.)
@@ -5013,7 +5013,7 @@ bool Baseline::ssaPlanVirtual(const ssa::Graph& g, const std::vector<std::vector
                     ok = false;
                     break;
                 }
-                const opt::Effects e = ssa::effects(*code_, j);
+                const opt::Effects& e = ssa_->eff[j];
                 bool reads = false;
                 for (std::uint16_t r : e.rd)
                     reads = reads || held(r);
@@ -5197,7 +5197,7 @@ bool Baseline::ssaPlanVirtualClosures(const ssa::Graph& g, const std::vector<std
                 const std::uint32_t j = cat[kk];
                 const Ins& ij = code_->code[j];
                 const Op op = ij.opcode();
-                const opt::Effects e = ssa::effects(*code_, j);
+                const opt::Effects& e = ssa_->eff[j];
                 // One of its own boxes, or the function itself: made here.
                 int makes = -1;
                 if (cb == b && j == i)
@@ -5492,7 +5492,7 @@ bool Baseline::ssaPlanLoopVirtual(ssa::Graph& g)
         std::vector<std::uint32_t> names = bl.nameIn;
         for (std::uint32_t i = bl.start; i < bl.end; i = opt::nextOf(*code_, i)) {
             const Ins& in = code_->code[i];
-            const opt::Effects e = ssa::effects(*code_, i);
+            const opt::Effects& e = ssa_->eff[i];
             for (std::uint16_t r : e.rd)
                 if (r < names.size() && names[r] != ssa::kNone && watched[names[r]])
                     reads.push_back({i, names[r]});
@@ -9264,7 +9264,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 names[in.a] = names[in.b];
                 continue;
             }
-            const opt::Effects e = ssa::effects(*code_, i);
+            const opt::Effects& e = ssa_->eff[i];
             for (std::size_t w = 0; w < e.wr.size(); ++w)
                 names[e.wr[w]] = g.defBase[i] + std::uint32_t(w);
         }
@@ -9319,7 +9319,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 names[in.a] = names[in.b];
                 continue;
             }
-            const opt::Effects e = ssa::effects(*code_, i);
+            const opt::Effects& e = ssa_->eff[i];
             for (std::size_t w = 0; w < e.wr.size(); ++w)
                 names[e.wr[w]] = g.defBase[i] + std::uint32_t(w);
         }
@@ -9340,7 +9340,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             for (std::uint32_t i = bl.start; i < bl.end; i = opt::nextOf(*code_, i)) {
                 const Ins& in = code_->code[i];
                 const Op op = in.opcode();
-                const opt::Effects e = ssa::effects(*code_, i);
+                const opt::Effects& e = ssa_->eff[i];
                 const bool arith = op == Op::Add || op == Op::Sub || op == Op::Mul || op == Op::AddI || op == Op::SubI ||
                                    op == Op::MulI || op == Op::Inc || op == Op::Dec || op == Op::ModI || op == Op::Mod ||
                                    op == Op::Neg || op == Op::Div;
@@ -9627,7 +9627,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                         names[in.a] = names[in.b];
                         continue;
                     }
-                    const opt::Effects e = ssa::effects(*code_, i);
+                    const opt::Effects& e = ssa_->eff[i];
                     const std::uint32_t d = g.defBase[i];
                     if (d != ssa::kNone && e.wr.size() == 1 && !sval_[d].isConst && sval_[d].rep == kRepF64 && dblArith_[i] &&
                         (op == Op::Add || op == Op::Sub || op == Op::AddI || op == Op::SubI || op == Op::Mul || op == Op::MulI)) {
@@ -9747,7 +9747,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             std::vector<std::uint32_t> names = bl.nameIn;
             for (std::uint32_t i = bl.start; i < bl.end; i = opt::nextOf(*code_, i)) {
                 const Ins& in = code_->code[i];
-                const opt::Effects e = ssa::effects(*code_, i);
+                const opt::Effects& e = ssa_->eff[i];
                 const Op op = in.opcode();
                 // The value a store into an integer typed array takes is truncated by the store.
                 ElemKind kind = ElemKind::Float64;
@@ -9952,7 +9952,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                     names[in.a] = names[in.b];
                     continue;
                 }
-                const opt::Effects e = ssa::effects(*code_, i);
+                const opt::Effects& e = ssa_->eff[i];
                 const std::uint32_t d = g.defBase[i];
                 if ((op == Op::Inc || op == Op::Dec) && d != ssa::kNone && !sval_[d].isConst && sval_[d].rep == kRepI32 &&
                     intArith_[i]) {
@@ -9994,7 +9994,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             for (std::uint32_t i = bl.start; i < bl.end; i = opt::nextOf(*code_, i)) {
                 const Ins& in = code_->code[i];
                 const Op op = in.opcode();
-                const opt::Effects e = ssa::effects(*code_, i);
+                const opt::Effects& e = ssa_->eff[i];
                 const std::uint32_t d = g.defBase[i];
                 if (d != ssa::kNone && sval_[d].rep == kRepI32) {
                     const std::int32_t imm = std::int32_t(std::int16_t(in.c));
@@ -10119,7 +10119,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                     names[pi.a] = names[pi.b];
                     continue;
                 }
-                const opt::Effects e = ssa::effects(*code_, i);
+                const opt::Effects& e = ssa_->eff[i];
                 for (std::size_t w = 0; w < e.wr.size(); ++w)
                     if (g.defBase[i] != ssa::kNone)
                         names[e.wr[w]] = g.defBase[i] + std::uint32_t(w);
@@ -10167,7 +10167,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                             noBound_[i] = 1;
                     }
                 }
-                const opt::Effects e = ssa::effects(*code_, i);
+                const opt::Effects& e = ssa_->eff[i];
                 for (std::size_t w = 0; w < e.wr.size(); ++w)
                     if (g.defBase[i] != ssa::kNone)
                         names[e.wr[w]] = g.defBase[i] + std::uint32_t(w);
@@ -10193,7 +10193,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         if (op == Op::Call || op == Op::New || op == Op::SuperCall || op == Op::CallSpread || op == Op::NewSpread)
             for (unsigned r = in.b + 1u; r <= in.b + 1u + in.c && r < code_->nregs; ++r)
                 neverCell_[r] = 0;
-        const opt::Effects e = ssa::effects(*code_, i);
+        const opt::Effects& e = ssa_->eff[i];
         if (!e.ok)
             std::fill(neverCell_.begin(), neverCell_.end(), std::uint8_t(0));
     }
@@ -10264,7 +10264,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
             const Ins& in = code_->code[i];
             const std::int32_t use = pos++, def = pos++;
             usePos_[i] = use;
-            const opt::Effects e = ssa::effects(*code_, i);
+            const opt::Effects& e = ssa_->eff[i];
             for (std::uint16_t r : g.held(i))
                 touch(name_[r], use);
             for (std::uint16_t r : e.rd)

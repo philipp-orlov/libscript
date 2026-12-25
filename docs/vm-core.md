@@ -99,6 +99,30 @@ resolve or reject function without the destructor and the size switch. On arm64 
 thrown in such a body has no frame for the executor and the constructor. A loop's fresh binding of a captured variable
 (`CopyBox`) is made in line too: a closure made in a loop 22 to 13 ns.
 
+## What a compile costs
+
+Measured on 48 JetStream programs (2026-12-25), as a share of the time of an iteration:
+
+| Compiler | First iteration | Later ones |
+| --- | --- | --- |
+| Baseline | 13.4% | 1.2% |
+| Optimizing | 19.5% | 2.9% |
+
+- **The pages of new code.** The system clears a page at its first touch and maps it twice. This was a quarter of the
+  baseline compiler's time. A helper thread touches the pages before the code gets there (`prepareCode`): as much again
+  as the region holds, from 64 KiB to 512 KiB. `Options::helperThreads` = 0 turns this off.
+- **The assembler's buffer** (`CodeBuffer`) does not fill the bytes that it adds.
+- **The graph keeps the effects of each instruction** (`ssa::Graph::eff`).
+- **Short lists** (`opt::SmallList`) hold register sets and register lists in place.
+
+Two ways to compile on more threads were simulated:
+
+- **At one stop, helpers also compile the functions that are nearly hot.** Slower: the total rose 1.6% to 2.2%, and
+  raytrace-private-class-fields took 50% longer. The profiles of those functions are not complete, so their code is worse.
+- **The program goes on while a helper compiles.** With one helper, first iterations took 15% less time, the worst four
+  5% less, later ones 1.6% less and the whole run 4% less. The compilers read caches, shapes, prototypes and profiles
+  as they emit, and take counts that are not atomic, so this needs a copy of all they read. It is not built.
+
 ## arm64
 
 Both compilers are written against the interface of `asm_x64.hpp`. On arm64 the same templates are assembled by

@@ -43,6 +43,7 @@ struct Block
     bool loopHeader = false;
     bool reached = false;
     bool noEntry = false;  ///< a loop a generator yields in: the baseline code does not enter there (it resumes there)
+    bool resume = false;   ///< starts where a generator goes on after a stop: the baseline code enters there, and nothing else leads from the stop
     std::uint32_t loopEnd = 0;          ///< a header: the end of the last block that jumps back to it
     std::vector<std::uint32_t> phis;    ///< values
     std::vector<std::uint32_t> nameIn;  ///< per register: the value it holds at the start (kNone when not live)
@@ -77,6 +78,9 @@ struct Graph
     /// For each instruction of block `b`, in order: the registers live after it.
     std::vector<Bits> liveAfter(const CodeBlock& code, std::uint32_t b) const;
 };
+
+/// Whether a generator (or an async function) stops at the instruction, to be resumed at the one after it.
+bool stops(Op op) noexcept;
 
 /// The registers instruction `i` reads and writes, as `opt::effectsOf` says, and also those it reads that it does not
 /// name (`JNotCode` looks at the `this` after the callee).

@@ -69,6 +69,11 @@ std::int64_t guardCall(const CodeBlock& code, std::uint32_t i, std::uint32_t* st
 
 }  // namespace
 
+bool stops(Op op) noexcept
+{
+    return op == Op::GenStart || op == Op::Yield || op == Op::Await || op == Op::YieldDelegate;
+}
+
 bool guardExits(const CodeBlock& code, std::uint32_t i)
 {
     return code.code[i].opcode() == Op::JNotCode && guardCall(code, i) >= 0 &&
@@ -127,11 +132,13 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     e.rd.clear();
     e.wr.clear();
     e.ok = true;
-    if ((op == Op::GenStart || op == Op::Yield || op == Op::Await) && i + 1 < code.suspendAt.size()) {
+    if (stops(op) && i + 1 < code.suspendAt.size()) {
         // A generator (an async function is one) stops here, in the baseline code: it reads every register the suspended frame keeps.
         if (op != Op::GenStart) {
             e.rd.push_back(in.b);
             e.wr.push_back(in.a);
+            if (op == Op::YieldDelegate)
+                e.wr.push_back(std::uint16_t(in.a + 1u));  // how it was resumed
         }
         const std::uint16_t* live = code.suspendRegs.data() + code.suspendAt[i + 1];
         for (std::uint32_t k = 1; k <= live[0]; ++k)
@@ -157,6 +164,14 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     case Op::ObjRest: e.rd = {in.b, in.c}; e.wr = {in.a}; break;
     case Op::IterRest: e.rd = {in.b, std::uint16_t(in.b + 1u)}; e.wr = {in.a, std::uint16_t(in.b + 1u)}; break;
     case Op::GetIteratorObj: e.rd = {in.b}; e.wr = {in.a, std::uint16_t(in.a + 1u)}; break;
+    // A step of `yield*` (of an async generator: it may write how the generator was resumed).
+    case Op::DelegateCall: case Op::DelegateCallAsync:
+        e.rd = {in.b, std::uint16_t(in.b + 1u), in.c, std::uint16_t(in.c + 1u)};
+        e.wr = {in.a};
+        if (op == Op::DelegateCallAsync)
+            e.wr.push_back(std::uint16_t(in.c + 1u));
+        break;
+    case Op::DelegateDone: e.rd = {in.b}; e.wr = {in.a}; break;
     // A class made in a function that runs often (a factory, a module's body run again): the constructor with its captured
     // variables (as `Closure`), its superclass, then its methods and accessors on the prototype or the class.
     case Op::NewClass: {
@@ -301,7 +316,7 @@ Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known, const 
             leader[std::size_t(t)] = 1;
             if (nx <= n)
                 leader[nx] = 1;
-        } else if (isTerminator(code.code[i].opcode()) && nx <= n) {
+        } else if ((isTerminator(code.code[i].opcode()) || stops(code.code[i].opcode())) && nx <= n) {
             leader[nx] = 1;
         }
     }
@@ -377,19 +392,16 @@ Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known, const 
         }
     }
     if (code.flags & CodeBlock::kGenerator) {
-        // Each resumption runs in the baseline code: only a loop that does not stop is worth entering, and without one the
-        // function stays there.
-        bool any = false;
+        // A stop leaves for the baseline code, and the generator goes on at the block after it. A loop that stops is not
+        // entered at its head besides.
+        for (Block& bl : g.blocks)
+            if (bl.reached && bl.end > bl.start && stops(code.code[bl.last].opcode()))
+                g.blocks[g.blockOf[bl.end]].resume = true;
         for (Block& hb : g.blocks) {
             if (!hb.reached || !hb.loopHeader)
                 continue;
             for (std::uint32_t i = hb.start; i < hb.loopEnd && !hb.noEntry; i = opt::nextOf(code, i))
-                hb.noEntry = code.code[i].opcode() == Op::Yield || code.code[i].opcode() == Op::Await || code.code[i].opcode() == Op::GenStart;
-            any = any || !hb.noEntry;
-        }
-        if (!any) {
-            g.why = "kind";
-            return g;
+                hb.noEntry = stops(code.code[i].opcode());
         }
     }
 
@@ -432,6 +444,23 @@ Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known, const 
                 changed = true;
             }
         }
+    }
+
+    // What a resumed frame holds is what the stop kept (`opt::planSuspends`): nothing else may be read there.
+    for (std::uint32_t b = 1; b < nb; ++b) {
+        const Block& bl = g.blocks[b];
+        if (!bl.reached || bl.end == bl.start || !stops(code.code[bl.last].opcode()))
+            continue;
+        Bits kept(words, 0);
+        for (std::uint16_t r : eff[bl.last].rd)
+            bitSet(kept, r);
+        for (std::uint16_t r : eff[bl.last].wr)
+            bitSet(kept, r);
+        for (std::size_t k = 0; k < words; ++k)
+            if (g.blocks[g.blockOf[bl.end]].liveIn[k] & ~kept[k]) {
+                g.why = "kept";
+                return g;
+            }
     }
 
     // ---- what each loop writes ----

@@ -433,6 +433,16 @@ inline bool tier2Current(const CodeBlock* code) noexcept
            (code->tier1->entry == code->tier2->entry || code->mergedCopy);
 }
 
+/// Where the baseline code of a generator goes on after each stop: in the optimized code in use, if there is one.
+void setResumes(CodeBlock* code) noexcept
+{
+    Tier1Code* t1 = code->tier1;
+    const Tier2Code* t2 = code->tier2;
+    if (t1)
+        for (std::size_t k = 0; k < t1->resumes.size(); ++k)
+            t1->resumes[k] = t2 && !t2->retired ? t2->osrAddress(t1->resumeIndex[k]) : nullptr;
+}
+
 /// Take optimized code out of use for new calls and entries: what it was told is no longer true. Frames already in it
 /// finish there.
 void retireTier2(VM& vm, CodeBlock* code) noexcept
@@ -447,6 +457,7 @@ void retireTier2(VM& vm, CodeBlock* code) noexcept
         for (const Frame* f = vm.frameBase; f + 1 < vm.frameTop && !others; ++f)
             others = f->code == code;
         code->tier2->frameless = !others;
+        setResumes(code);
     }
     if (code->tier2 && code->tier2->borrow)
         code->tier2->borrow->retired = 1;
@@ -1166,6 +1177,7 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame)
         }
     }
 #endif
+    setResumes(code);
     code->tier1->entry = t->entry;
     code->tier1->argsEntry = t->argsEntry ? t->argsEntry : t->entry;
     code->tier1->ctorEntry = t->ctor ? t->entry : code->tier1->rx;
@@ -1323,10 +1335,11 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             code->tier2Counter = 1;
             return fr->construct && !code->tier2->ctor ? nullptr : code->tier2->osrAddress(header);
         }
-        // A generator resumes in the baseline code: a loop of it is entered from there again after a few rounds.
-        code->tier2Counter = (code->flags & CodeBlock::kGenerator) ? 3 : 0x40000000;
         // A frame `new` made stays in the baseline code, unless the optimized code was made for those too.
-        return header == 0xFFFFFFFFu || (fr->construct && !code->tier2->ctor) ? nullptr : code->tier2->osrAddress(header);
+        void* const to = header == 0xFFFFFFFFu || (fr->construct && !code->tier2->ctor) ? nullptr : code->tier2->osrAddress(header);
+        // A generator may go on in the baseline code (a guard failed, or it threw): a loop is entered again after a few rounds.
+        code->tier2Counter = !(code->flags & CodeBlock::kGenerator) ? 0x40000000 : to ? 3 : 1000;
+        return to;
     } catch (...) {
         return nullptr;
     }
@@ -2489,6 +2502,13 @@ public:
     static constexpr std::size_t kMaxFunctionCode = std::size_t(2) << 20;
     Tier1Code* compile()
     {
+        if (code_->flags & CodeBlock::kGenerator)
+            for (std::uint32_t i = 0; i < n_; i += length(i))
+                if (ssa::stops(code_->code[i].opcode()) && i + 1 < n_)
+                    resumeIndex_.push_back(i + 1);
+        Vec<void*> resumes(resumeIndex_.size(), nullptr);
+        resumeStubs_.resize(resumeIndex_.size());
+        std::vector<std::uint32_t> resumeStarts;
         emitPrologue(a_);
         emitEntryUndefs();
         if (vm_.tier2Threshold > 0)
@@ -2507,6 +2527,21 @@ public:
         }
         a_.bind(at_[n_]);
         a_.int3();  // the code never falls off its end
+        for (std::size_t k = 0; k < resumeIndex_.size(); ++k) {
+            // A frame goes on after a stop: in the optimized code, if that has a way in there.
+            Label none;
+            a_.bind(resumeStubs_[k]);
+            resumeStarts.push_back(std::uint32_t(resumeStubs_[k].pos));
+            a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&resumes[k]));
+            a_.mov(RAX, mem(RAX, 0));
+            a_.test(RAX, RAX);
+            a_.jcc(CE, none);
+            a_.jmp(RAX);
+            a_.bind(none);
+            if (vm_.tier2Threshold > 0)
+                emitCounter(resumeIndex_[k], resumeIndex_[k]);
+            a_.jmp(at_[resumeIndex_[k]]);
+        }
         emitTails();
         CodeSpan span = a_.failed() || a_.buf.size() > kMaxFunctionCode ? CodeSpan{} : allocateCode(a_.buf.size());
         if (!span) {
@@ -2521,7 +2556,15 @@ public:
         t->entry = t->ctorEntry = t->argsEntry = t->rx;
         t->validities.assign(validities_.begin(), validities_.end()); validities_.clear();
         t->labels.assign(offsets_.begin(), offsets_.end()); offsets_.clear();
-        t->labelAt = t->labels.data();
+        t->startAt = t->labels.data();
+        if (!resumeIndex_.empty()) {
+            t->starts = t->labels;
+            for (std::size_t k = 0; k < resumeIndex_.size(); ++k)
+                t->starts[resumeIndex_[k]] = resumeStarts[k];
+            t->startAt = t->starts.data();
+            t->resumeIndex.assign(resumeIndex_.begin(), resumeIndex_.end());
+            t->resumes = std::move(resumes);  // (its elements stay where the code reads them)
+        }
         return t;
     }
 
@@ -2534,6 +2577,8 @@ private:
     std::uint32_t n_;
     Asm a_;
     std::vector<Label> at_;
+    std::vector<std::uint32_t> resumeIndex_;  ///< the instruction after each stop of a generator
+    std::deque<Label> resumeStubs_;  ///< for each stop of a generator, where it goes on (`Tier1Code::starts`)
     std::vector<std::uint32_t> offsets_;
     std::vector<ValidityCell*> validities_;
     std::vector<JSValue> held_;  ///< values optimized code compares against, each counted (moved into its Tier2Code)
@@ -6094,6 +6139,9 @@ void Baseline::emit(std::uint32_t i)
             a_.jmp(tail_);
             a_.bind(on);
             restorePool(i);
+            const auto at = std::lower_bound(resumeIndex_.begin(), resumeIndex_.end(), i + 1);
+            if (at != resumeIndex_.end() && *at == i + 1)
+                a_.jmp(resumeStubs_[std::size_t(at - resumeIndex_.begin())]);
             return;
         }
         a_.jmp(tail_);
@@ -10024,9 +10072,9 @@ void Baseline::genEnterInLine(std::uint32_t i, const Ins& in, Label& viaRuntime,
     a_.mov(mem(R11, kFrameNewTarget), std::int32_t(kUndefined));
     a_.mov(RAX, R(in.b));
     a_.mov(mem(R11, kFrameGen), RAX);
-    // Where its code goes on: rx + labels[pcIndex].
+    // Where its code goes on: rx + startAt[pcIndex].
     a_.mov32(RDI, mem(RDX, L.pcIndex));
-    a_.mov(RAX, mem(R8, std::int32_t(offsetof(Tier1Code, labelAt))));
+    a_.mov(RAX, mem(R8, std::int32_t(offsetof(Tier1Code, startAt))));
     a_.mov32(RDX, mem(RAX, RDI, 4, 0));
     a_.alu(0, RDX, mem(R8, std::int32_t(offsetof(Tier1Code, rx))));
     a_.mov(RSI, R11);
@@ -10245,7 +10293,7 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& fra
     static const bool noPrefer = false;
 #endif
     const char* preferWhy = "";
-    if (ssaTierMode() != 0 && !noPrefer && ssa::preferTier2(*code, vm, &preferWhy)) {
+    if (ssaTierMode() != 0 && !noPrefer && !(code->flags & CodeBlock::kGenerator) && ssa::preferTier2(*code, vm, &preferWhy)) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (std::getenv("SSA_REFUSED"))
             std::fprintf(stderr, "ssa leaves to tier 2 %s: %s\n",
@@ -10752,7 +10800,7 @@ JSValue enterTier1(VM& vm, Tier1Code* code, std::uint32_t index)
     const Stubs& st = *made;
     // `new` runs the baseline code: optimized code is made for calls only.
     const std::uint64_t bits = index == 0 ? st.run(&vm, fr, nullptr, fr->construct ? code->ctorEntry : code->entry)
-                                          : st.run(&vm, fr, code->addressFor(index), st.osrEnter);
+                                          : st.run(&vm, fr, code->startFor(index), st.osrEnter);
     if (bits == 0 && pendingException) [[unlikely]] {
         std::exception_ptr e = std::move(pendingException);
         pendingException = nullptr;

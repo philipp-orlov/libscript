@@ -69,6 +69,8 @@ includes what it calls), and an exception handler is entered by looking its labe
 - Not compiled: functions of more than 20,000 instructions, and functions past `jit.codeCacheLimit` (tried again later).
 - A C++ exception cannot cross compiled frames (they carry no unwind information), so it is parked in a thread-local and the
   compiled frames leave as for a script exception; `enterTier1` throws it again.
+- Code goes to addresses that have held none while the freed ranges add up to less than 1 MiB (`kFresh`, Linux). The branch predictor of a
+  Cortex-X925 did not learn code written over older code: the same instructions took up to twice the time.
 - Code lives in one dual-mapped region (`memfd`, a read-write view for the compiler and a read-execute view for running);
   where that is not available the function stays interpreted. `SCRIPT_VM_STEPS=1` counts what compiled code still runs in the
   interpreter, `=2` adds the sites.
@@ -260,10 +262,16 @@ decimals in `Number.prototype.toString` have fast paths; `MulI` wraps when its r
 ## The SSA tier
 
 On arm64 the SSA tier (`ssa.hpp`, `ssa_build.cpp`, `ssa_emit.inc`) compiles a hot function first. Tier 2 compiles the functions
-it refuses: generators and async functions without a loop that does not stop (at a `yield` or an `await`), and `with`
-scopes. The code of these is entered only at the head of a loop that does not stop, from the baseline code, which runs each
-resumption and looks again after 3 back edges. A `yield` or an `await` writes the frame and goes on in the baseline code at
-that instruction (exit kind 3). `SCRIPT_VM_SSA` sets the mode: 0 off (tier 2 only), 1 every instruction through the baseline templates, 2 (the
+it refuses (`with` scopes).
+
+**Generators and async functions.** A `yield` or an `await` writes the frame and goes on in the baseline code at that
+instruction (exit kind 3), which makes the stop. The instruction after a stop starts a block of its own (`Block::resume`)
+that the baseline code enters: a stub for each stop reads the address from `Tier1Code::resumes`, and goes on in the baseline
+code when it is null. A way in reads every value from the frame, so no register, fact or loaded value is kept across a
+stop. A stop is a barrier for every loop analysis. A function whose way in would need a register that the stop does not
+keep is refused. `Tier1Code::starts` holds the addresses a resumption jumps to. An exit goes to the plain address of its
+instruction, so a guard that fails right after a way in cannot come back to the same way in. Calls in the body of a
+generator are not merged (`mergeInline` refuses generators). `SCRIPT_VM_SSA` sets the mode: 0 off (tier 2 only), 1 every instruction through the baseline templates, 2 (the
 default) with its own fast paths. On x86-64, whose code is not patched (`Asm::kPatches`), what arm64 writes over with a
 jump is checked against the VM's epoch, which moves instead (`VM::functionMade`).
 

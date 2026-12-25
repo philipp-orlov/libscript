@@ -2004,12 +2004,19 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 else if (!ssaSmall(i, liveAfter[b][k]))
                     a_.jmp(ssaExit(i));
                 break;
-            case Op::GenStart: case Op::Yield: case Op::Await:
-                // The generator stops in the baseline code, which takes it on from there when it is resumed.
+            case Op::GenStart: case Op::Yield: case Op::Await: case Op::YieldDelegate: {
+                // The generator stops in the baseline code, which enters the block after this one when it is resumed. The
+                // way there from here never runs: it says what holds there, with every register in the frame and nothing known.
                 a_.jmp(ssaGoOn(i));
-                if (op != Op::GenStart)
-                    name_[in.a] = g.defBase[i];
+                const opt::Effects e = ssa::effects(*code_, i);
+                for (std::size_t w = 0; w < e.wr.size(); ++w)
+                    name_[e.wr[w]] = g.defBase[i] + std::uint32_t(w);
+                for (unsigned r = 0; r < nregs; ++r)
+                    frame_[r] = ssa::bitTest(liveAfter[b][k], r) ? name_[r] : ssa::kNone;
+                ssaResetFacts();
+                epochSeen_ = false;
                 break;
+            }
             case Op::IterInit: case Op::IterNext: case Op::IterClose:
                 if (!native_[i])
                     ssaGeneric(i, liveAfter[b][k]);
@@ -2201,13 +2208,13 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         return fail();
     a_.int3();
 
-    // ---- ways in from the baseline code at loop heads: the frame is all written there ----
+    // ---- ways in from the baseline code at loop heads and where a generator goes on: the frame is all written there ----
     std::vector<std::pair<std::uint32_t, std::uint32_t>> osr;
     // The label each way in leaves by. They live until the epoch sites are written below: `ssaEpochSite` keeps the address.
     std::vector<std::unique_ptr<Label>> entryBad;
     for (std::uint32_t b = 1; b < nb; ++b) {
         const ssa::Block& bl = g.blocks[b];
-        if (!bl.reached || !bl.loopHeader || bl.noEntry)
+        if (!bl.reached || !((bl.loopHeader && !bl.noEntry) || bl.resume))
             continue;
         osr.emplace_back(bl.start, std::uint32_t(a_.here()));
         a_.reserveStack(spill_);
@@ -2853,7 +2860,7 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
             continue;
         std::vector<Known> k;
         bool first = true;
-        if (!bl.loopHeader)
+        if (!bl.loopHeader && !bl.resume)
             for (std::uint32_t p : bl.preds) {
                 if (!g.blocks[p].reached)
                     continue;  // (not in this code: a guard's call the long way)
@@ -9120,8 +9127,8 @@ bool Baseline::ssaNative(std::uint32_t i)
         return true;
     case Op::IterNextPair: case Op::ForInHas:
         return !failed;
-    case Op::GenStart: case Op::Yield: case Op::Await:
-        return true;
+    case Op::GenStart: case Op::Yield: case Op::Await: case Op::YieldDelegate:
+        return false;  // (whatever runs before the generator goes on may change anything)
     case Op::IterInit:
         return !failed && ssaArrayIterPristine();
     case Op::IterNext: case Op::IterClose:
@@ -10269,7 +10276,7 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                     uses[name_[r]].push_back(use);
             }
             native_[i] = ssaNative(i);
-            if (!native_[i])
+            if (!native_[i] && !ssa::stops(in.opcode()))  // (after a stop every value is read from the frame again)
                 clob.push_back(use);
             if (in.opcode() == Op::Mov) {
                 name_[in.a] = name_[in.b];

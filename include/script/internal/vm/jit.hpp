@@ -43,9 +43,15 @@ struct Tier1Code
     void* argsEntry = nullptr;
     std::size_t bytes = 0;
     Vec<std::uint32_t> labels;        ///< per instruction index: offset from `rx` of its code, or ~0u
-    const std::uint32_t* labelAt = nullptr;   ///< `labels.data()`, for compiled code
     Vec<ValidityCell*> validities;    ///< cells the code reads, each held with a count of its own
     void* addressFor(std::uint32_t index) const noexcept { return rx + labels[index]; }
+    /// Where a frame that stopped at a `yield` or an `await` goes on, per instruction index as `labels`: after a stop, code
+    /// that enters the optimized code there when `resumes` has a way in. Elsewhere, and in a function that never stops, `labels`.
+    Vec<std::uint32_t> starts;
+    const std::uint32_t* startAt = nullptr;   ///< `starts.data()` or `labels.data()`
+    void* startFor(std::uint32_t index) const noexcept { return rx + startAt[index]; }
+    Vec<std::uint32_t> resumeIndex;   ///< the instruction after each stop
+    Vec<void*> resumes;               ///< for each of them, the way into the optimized code in use, or null
     /// Calls whose callee, run in place by the optimized code, kept leaving that code: the call's instruction in the low 24
     /// bits, in how many compiles that happened above them. After the second the call is made (`inlineRefused`).
     Vec<std::uint32_t> inlineLeft;

@@ -37,6 +37,15 @@ constexpr std::size_t kReservation = std::size_t(128) << 20;
 /// Free ranges kept between pieces of code in use. A fixed table, made once with the region: freeing code never asks the
 /// general allocator for memory. Past it, a freed range is counted as lost (`lost`) rather than remembered.
 constexpr std::size_t kMaxHoles = 4096;
+/// Code goes to addresses that have held none until the free ranges add up to this much, and into the free ranges after.
+/// The branch predictor of a Cortex-X925 keeps what it learned of an address: code written over other code there had tens
+/// of its branches mispredicted at every run, for as long as it ran (twice the time). Only where the pages of freed code
+/// go back to the system (`releaseCode`).
+#if !defined(_WIN32) && !defined(__APPLE__)
+constexpr std::size_t kFresh = std::size_t(1) << 20;
+#else
+constexpr std::size_t kFresh = 0;
+#endif
 
 struct Hole
 {
@@ -55,6 +64,8 @@ struct Region
     std::size_t lost = 0;       ///< bytes freed when `holes` was full: not used again
     std::size_t nholes = 0;
     Hole holes[kMaxHoles];  // by offset, never touching
+
+    bool fresh() const noexcept { return holeBytes < kFresh && nholes < kMaxHoles / 2; }
 
     void eraseHole(std::size_t i) noexcept
     {
@@ -198,7 +209,7 @@ CodeSpan allocateCode(std::size_t bytes) noexcept
         refused = true;
         return {};
     }
-    for (std::size_t i = 0; i < r.nholes; ++i) {
+    for (std::size_t i = r.fresh() ? r.nholes : 0; i < r.nholes; ++i) {
         Hole& h = r.holes[i];
         if (h.bytes < need)
             continue;
@@ -257,7 +268,7 @@ void releaseCode(const CodeSpan& span) noexcept
     if (hi > lo)
         madvise(r.rw + lo, hi - lo, MADV_REMOVE);
 #endif
-    if (joined.offset + joined.bytes == r.filled) {
+    if (joined.offset + joined.bytes == r.filled && !r.fresh()) {
         r.filled = joined.offset;
         return;
     }

@@ -6559,6 +6559,9 @@ void* jitGenEnter(VM& vm, std::uint32_t index)
     auto* f = static_cast<JSFunction*>(asObject(g->callee));
     CodeBlock* c = f->code;
     JSValue* R = fr->R + fr->code->nregs;
+    // (Optimized loops count nothing down while the host has no interrupt handler: the steps they make count again here.)
+    if (vm.ticks <= 1 && !*vm.interruptSet)
+        vm.ticks = 4096;
     if (!c->tier1 || vm.ticks <= 1 || vm.frameTop >= vm.frameLimit || R + c->nregs + 8 > vm.stackEnd || nativeStackLow() ||
         otherRealm(vm, f))
         return nullptr;
@@ -6577,7 +6580,7 @@ void* jitGenEnter(VM& vm, std::uint32_t index)
     }
     g->state = GenState::Running;
     *vm.frameTop++ = Frame{c, f, c->code.data() + g->pcIndex, R, 0, 0, 0, false, true, 0, JSValue::undefined(), generator};
-    return c->tier1->addressFor(g->pcIndex);
+    return c->tier1->startFor(g->pcIndex);
 }
 
 int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits)

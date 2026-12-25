@@ -58,7 +58,7 @@ void Baseline::lirBuild(const ssa::Graph& g, lir::Func& f)
         if (b == 0 || !bl.reached)
             continue;
         lb.reached = true;
-        lb.entered = bl.loopHeader && !bl.noEntry;  // the baseline code comes in there
+        lb.entered = (bl.loopHeader && !bl.noEntry) || bl.resume;  // the baseline code comes in there
         for (std::uint32_t p : bl.phis) {
             lir::Node n;
             n.op = lir::Op::Phi;

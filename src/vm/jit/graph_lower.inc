@@ -59,8 +59,6 @@ struct GraphLower
     std::vector<std::uint8_t>& notes;
     const WaitingFrame& waiting;
     graph::Graph G;
-    /// The shapes of a read of several (`LdPoly`), by `aux`.
-    std::vector<std::vector<Baseline::ReadEntry>> polys;
 
     std::vector<std::uint16_t> guess_;
     std::vector<Id> nodeOf_;            // per value of the front
@@ -908,20 +906,6 @@ struct GraphLower
         def(konst(f));
         return true;
     }
-    /// What `o` reads by the megamorphic table: under `name`, or (0) under the key `k`.
-    Id readTable(Id o, Id k, Id tok, std::uint64_t name)
-    {
-        using namespace graph;
-        const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, k, tok);
-        const std::vector<Baseline::ReadEntry> none;
-        const auto same = std::find(polys.begin(), polys.end(), none);
-        at(v).aux = std::uint32_t(same - polys.begin());
-        if (same == polys.end())
-            polys.push_back(none);
-        at(v).flag |= kFTable;
-        at(v).imm = name;
-        return v;
-    }
     bool getProp()
     {
         using namespace graph;
@@ -1018,24 +1002,35 @@ struct GraphLower
         }
         if (watched)
             ckEpoch();
-        const std::uint16_t id = code.code[i_ + 1].opcode() == Op::Cache ? code.code[i_ + 1].a : kNoCache;
-        if (!one && id != kNoCache && (code.caches[id].flags & InlineCache::kMegaSite) && B.megaTable()) {
-            // More shapes than its cache holds: the table at once.
-            def(readTable(o, kNo, ckType(o, ty::Cell), reinterpret_cast<std::uint64_t>(code.atoms[in.c])));
-            return true;
-        }
-        const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, ckType(o, ty::Cell));
-        const auto same = std::find(polys.begin(), polys.end(), es);
-        at(v).aux = std::uint32_t(same - polys.begin());
-        if (same == polys.end())
-            polys.push_back(es);
         if (one) {
-            at(v).cond = 1;  // (the shapes only)
+            std::vector<std::uint32_t> shapes;
+            for (const Baseline::ReadEntry& e : es)
+                shapes.push_back(e.shape);
+            std::sort(shapes.begin(), shapes.end());
+            shapes.erase(std::unique(shapes.begin(), shapes.end()), shapes.end());
+            make1(NOp::CkShapes, 0, o, 0, std::uint32_t(G.sets.size()), ckType(o, ty::Cell));
+            G.sets.push_back(std::move(shapes));
             def(konst(JSValue::raw(bits)));
             return true;
         }
+        std::vector<GetEntry> gets;
+        for (const Baseline::ReadEntry& e : es) {
+            GetEntry t{e.shape, e.index, e.holder ? e.holder->h.aux : B.liveShape(e.shape)->aux,
+                       e.holder ? toJSValue(e.holder).bits : 0, e.validity, e.absent ? JSValue::undefined().bits : e.constant, nullptr, nullptr};
+            if (e.constant && !e.absent)
+                if (const CodeBlock* c = static_cast<JSFunction*>(asObject(JSValue::raw(e.constant)))->code)
+                    t.fn = c, t.from = c->mergedFrom;
+            if (std::none_of(gets.begin(), gets.end(), [&](const GetEntry& x) { return x.shape == t.shape; }))
+                gets.push_back(t);
+        }
+        const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, ckType(o, ty::Cell));
+        const auto same = std::find(G.gets.begin(), G.gets.end(), gets);
+        at(v).aux = std::uint32_t(same - G.gets.begin());
+        if (same == G.gets.end())
+            G.gets.push_back(std::move(gets));
         if (B.megaTable()) {
-            at(v).flag |= kFTable;
+            const std::uint16_t id = code.code[i_ + 1].opcode() == Op::Cache ? code.code[i_ + 1].a : kNoCache;
+            at(v).flag |= id != kNoCache && (code.caches[id].flags & InlineCache::kMegaSite) ? kFTable | kFMega : kFTable;
             at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[in.c]);
         }
         def(v);
@@ -1338,7 +1333,13 @@ struct GraphLower
             const Id tok = ckObj(o);
             const Id k = asTag(reg(in.c));
             ckType(k, ty::Cell);
-            def(readTable(o, k, tok, 0));
+            const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, k, tok);
+            const auto none = std::find_if(G.gets.begin(), G.gets.end(), [](const std::vector<GetEntry>& e) { return e.empty(); });
+            at(v).aux = std::uint32_t(none - G.gets.begin());
+            if (none == G.gets.end())
+                G.gets.emplace_back();
+            at(v).flag |= kFTable | kFMega;  // (`imm` 0: by the key)
+            def(v);
             return true;
         }
         const std::uint16_t numbers = elemprof::kFloat64 | elemprof::kInt32 | elemprof::kUint8 | elemprof::kOtherTyped;
@@ -2177,16 +2178,12 @@ struct GraphLower
             }
         }
         // One of the functions known of the shapes read: it is that very one, or none of this code.
-        if (const Node& r = at(v); r.op == NOp::LdPoly && !r.cond) {
+        if (const Node& r = at(v); r.op == NOp::LdPoly) {
             std::uint64_t found = 0;
             bool plain = !(r.flag & kFTable);
-            for (const Baseline::ReadEntry& e : polys[r.aux]) {
-                if (!e.constant) {
-                    plain = plain && e.absent;
-                    continue;
-                }
-                const CodeBlock* now = static_cast<JSFunction*>(asObject(JSValue::raw(e.constant)))->code;
-                if (!now || (now != C && now->mergedFrom != C))
+            for (const GetEntry& e : G.gets[r.aux]) {
+                plain = plain && e.constant;
+                if (!e.fn || (e.fn != C && e.from != C))
                     continue;
                 plain = plain && (!found || found == e.constant);
                 found = e.constant;

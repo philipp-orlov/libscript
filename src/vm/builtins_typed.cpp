@@ -625,10 +625,9 @@ NATIVE(dataViewGetter)
         retain(v->buffer);
         return v->buffer;
     }
-    // A view that is out of bounds, or whose buffer is detached, has the length 0 and the offset 0.
     std::size_t length = 0;
     if (!viewBounds(v, &length))
-        return JSValue::int32(0);
+        return typeError(vm, "the DataView is out of bounds");
     return JSValue::boxNumber(which == 1 ? double(length) : double(v->offset));
 }
 

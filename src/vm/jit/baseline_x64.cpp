@@ -4979,7 +4979,8 @@ private:
     MegaEntry* megaTable();
     void megaFind(const std::uint32_t* mix, Label& bad);
     void megaLoad();
-    void cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& bad);
+    void cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& done, Label& bad);
+    void megaPut(const Ins& in, Label& bad);
     void putPropKnown(const Ins& in, std::uint32_t shape, std::uint32_t index, std::uint32_t next, ValidityCell* validity, Label& bad);
     void addSlot(std::uint32_t shape, std::uint32_t index, Label& bad);
     void ret(std::uint32_t i, const Ins& in, bool numberInRax = false, const std::vector<std::uint64_t>* dirty = nullptr);
@@ -8195,6 +8196,124 @@ const ReadStubs& readStubs()
     return result;
 }
 
+/// A named store that the shapes compiled into its place do not cover, by the megamorphic store cache of the VM in r12: the
+/// object in rax, the value in rcx, the key in rdx. 1 into rdx when it is done, else 0, and the runtime does it (which lets
+/// go of the last count of an old value). Keeps rax and rcx. Uses rsi, rdi, r8.
+void* storeStub()
+{
+    static void* const result = []() -> void* {
+        Asm a;
+        Label miss, write, room, out, put, young, noCell, noOld;
+        const Mem isYoung = mem(RAX, kHdrGc);
+        a.mov32(RSI, mem(RAX, 0));
+        a.imulI32(R8, RSI, std::int32_t(0x9E3779B1u));
+        a.mov(RDI, RDX);
+        a.shiftI(5, RDI, 4);
+        a.imulI32(RDI, RDI, std::int32_t(0x85EBCA6Bu));
+        a.alu32(6, R8, RDI);
+        a.shiftI32(5, R8, 32 - int(VM::kMegaBits));
+        static_assert(sizeof(MegaStore) == 32, "an entry is 32 bytes");
+        a.shiftI(4, R8, 5);
+        a.mov(RDI, mem(R12, std::int32_t(offsetof(VM, megaStores))));
+        a.test(RDI, RDI);
+        a.jcc(CE, miss);
+        a.add(R8, RDI);
+        a.alu32(7, RSI, mem(R8, std::int32_t(offsetof(MegaStore, shape))));
+        a.jcc(CNE, miss);
+        a.cmp(RDX, mem(R8, std::int32_t(offsetof(MegaStore, key))));
+        a.jcc(CNE, miss);
+        a.mov32(RSI, mem(R8, std::int32_t(offsetof(MegaStore, index))));
+        a.movzx8(RDI, mem(RAX, kHdrAux));
+        a.cmpI32(mem(R8, std::int32_t(offsetof(MegaStore, next))), 0);
+        a.jcc(CE, write);
+        // An add: the prototypes as they were, an object that may grow, a slot it has.
+        Label chain;
+        a.mov(RDX, mem(R8, std::int32_t(offsetof(MegaStore, validity))));
+        a.test(RDX, RDX);
+        a.jcc(CE, chain);
+        a.cmpI32(mem(RDX, kValidityValid), 0);
+        a.jcc(CE, miss);
+        a.bind(chain);
+        a.testI8(mem(RAX, kHdrFlags), std::uint8_t(cellflags::kIsProto | cellflags::kNotExtensible));
+        a.jcc(CNE, miss);
+        a.lea(RDX, mem(RAX, RSI, 8, kObjInline));
+        a.alu32(7, RSI, RDI);
+        a.jcc(CB, room);
+        a.alu32(5, RSI, RDI);
+        a.mov(RDX, mem(RAX, kObjSlots));
+        a.test(RDX, RDX);
+        a.jcc(CE, miss);
+        a.alu32(7, RSI, mem(RDX, -8));
+        a.jcc(CAE, miss);
+        a.lea(RDX, mem(RDX, RSI, 8));
+        a.bind(room);
+        a.mov32(R8, mem(R8, std::int32_t(offsetof(MegaStore, next))));
+        a.mov32(mem(RAX, 0), R8);
+        // The value counted, unless the object is young, which counts nothing (docs/vm-core.md, "Young cells").
+        a.testI8(isYoung, std::uint8_t(VM::kYoungGc));
+        a.jcc(CNE, put);
+        a.test(RCX, R15);
+        a.jcc(CNE, put);
+        a.inc32(mem(RCX, kHdrRc));
+        a.bind(put);
+        a.mov(mem(RDX, 0), RCX);
+        a.movImm(RDX, 1);
+        a.ret();
+        a.bind(write);
+        a.lea(RDX, mem(RAX, RSI, 8, kObjInline));
+        a.alu32(7, RSI, RDI);
+        a.jcc(CB, out);
+        a.alu32(5, RSI, RDI);
+        a.mov(RDX, mem(RAX, kObjSlots));
+        a.lea(RDX, mem(RDX, RSI, 8));
+        a.bind(out);
+        a.testI8(isYoung, std::uint8_t(VM::kYoungGc));
+        a.jcc(CNE, young);
+        a.mov(RSI, mem(RDX, 0));
+        a.test(RSI, R15);
+        a.jcc(CNE, noOld);
+        a.cmpI32(mem(RSI, kHdrRc), 1);
+        a.jcc(CE, miss);
+        a.dec32(mem(RSI, kHdrRc));
+        a.bind(noOld);
+        a.test(RCX, R15);
+        a.jcc(CNE, noCell);
+        a.inc32(mem(RCX, kHdrRc));
+        a.bind(noCell);
+        a.bind(young);
+        a.mov(mem(RDX, 0), RCX);
+        a.movImm(RDX, 1);
+        a.ret();
+        a.bind(miss);
+        a.movImm(RDX, 0);
+        a.ret();
+        const CodeSpan span = allocateCode(a.buf.size());
+        if (!span)
+            return nullptr;
+        commitCode(span, a.buf.data(), a.buf.size());
+        return span.rx;
+    }();
+    return result;
+}
+
+/// `R[in.a].key = R[in.c]`, the object in rax, as `storeStub` does it, else `bad`.
+void Baseline::megaPut(const Ins& in, Label& bad)
+{
+    void* const stub = youngStores() ? storeStub() : nullptr;
+    if (!stub) {
+        a_.jmp(bad);
+        return;
+    }
+    a_.mov(RCX, R(in.c));
+    a_.movImm(RDX, reinterpret_cast<std::uint64_t>(code_->atoms[in.b]));
+    a_.movImm(RDI, reinterpret_cast<std::uint64_t>(stub));
+    a_.callReg(RDI);
+    Label after;
+    a_.bind(after);  // (what the assembler knew of the registers the routine uses is gone)
+    a_.test(RDX, RDX);
+    a_.jcc(CE, bad);
+}
+
 /// The object in rax: its property `key` as `readStubs` finds it (`cached`: what the place's cache holds now first),
 /// else `bad`.
 void Baseline::megaProbe(std::uint32_t i, const Ins& in, const InlineCache* ic, Key key, Label& bad, bool cached)
@@ -8437,15 +8556,21 @@ void Baseline::putProp(std::uint32_t i, const Ins& in)
         }
         // Nothing seen yet when this code was made: a write where the site's cache says when it runs.
         Label& bad = slow(i, &helperThunk<jitPutProp>);
+        Label done;
         a_.mov(RAX, R(in.a));
         needObject(RAX, bad);
-        cachedWrite(i, in, ic, bad);
+        cachedWrite(i, in, ic, done, bad);
+        a_.bind(done);
         return;
     }
     Label& bad = slow(i, &helperThunk<jitPutProp>);
     Label done;
     a_.mov(RAX, R(in.a));
     needObject(RAX, bad);
+    if (ic->flags & InlineCache::kMegaSite) {
+        megaPut(in, bad);
+        return;
+    }
     // The shapes the site has seen: its inline cache, then the entries of its `PolyCache`.
     struct Seen
     {
@@ -8473,18 +8598,27 @@ void Baseline::putProp(std::uint32_t i, const Ins& in)
     a_.jmp(probeIn);
     deferCold(i, [this, i, in, ic, &probeIn, &back, &bad]() {
         a_.bind(probeIn);
-        cachedWrite(i, in, ic, bad);
+        cachedWrite(i, in, ic, back, bad);
         a_.jmp(back);
     });
     a_.bind(done);
     a_.bind(back);
 }
 
-void Baseline::cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& bad)
+void Baseline::cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& done, Label& bad)
 {
-    // The object in rax: an own writable data property where the site's cache says, as the cache is now.
+    // The object in rax: an own writable data property where the site's cache says, as the cache is now, or a store by the
+    // megamorphic cache, to which the site may have gone since. Jumps to `done`, or falls through.
     (void)i;
     a_.movImm(RCX, reinterpret_cast<std::uint64_t>(ic));
+    if (youngStores()) {
+        Label one;
+        a_.testI8(mem(RCX, kIcFlags), InlineCache::kMegaSite);
+        a_.jcc(CE, one);
+        megaPut(in, bad);
+        a_.jmp(done);
+        a_.bind(one);
+    }
     a_.mov32(RSI, mem(RCX, kIcShape));
     a_.alu32(7, RSI, mem(RAX, 0));
     a_.jcc(CNE, bad);

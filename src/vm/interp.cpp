@@ -1310,11 +1310,32 @@ inline JSValue* roomForAdd(VM& vm, JSObject* o, std::uint32_t index)
     return o->slotAt(index);
 }
 
-/// A store through the site's `PolyCache`: true when an entry applied and the store is done.
-int storePoly(VM& vm, CodeBlock* code, const InlineCache& ic, JSObject* o, JSValue v)
+/// `o.key = v` as the megamorphic store cache says: true when it did.
+bool megaStore(VM& vm, JSObject* o, Key key, JSValue v)
+{
+    const MegaStore& e = vm.megaStores[VM::megaSlot(o->h.shape, key)];
+    if (e.shape != o->h.shape || e.key != key)
+        return false;
+    if (e.next == 0) {
+        storeSlot(o, o->slotAt(e.index), v);
+        return true;
+    }
+    if ((e.validity && !e.validity->valid) || (o->h.flags & (cellflags::kIsProto | cellflags::kNotExtensible)))
+        return false;
+    const std::uint32_t next = e.next;
+    storeNewSlot(o, roomForAdd(vm, o, e.index), v);
+    o->h.shape = next;
+    return true;
+}
+
+/// A store through the site's `PolyCache`, or the megamorphic cache of a site marked for it: true when an entry applied and
+/// the store is done.
+int storePoly(VM& vm, CodeBlock* code, const InlineCache& ic, JSObject* o, Key key, JSValue v)
 {
     if (!ic.pad)
         return 0;
+    if (ic.flags & InlineCache::kMegaSite)
+        return megaStore(vm, o, key, v);
     const PolyCache& pc = code->poly[ic.pad - 1];
     for (std::uint8_t i = 0; i < pc.n; ++i) {
         const PolyEntry& e = pc.e[i];
@@ -1498,6 +1519,41 @@ void learnAdd(VM& vm, InlineCache& ic, JSObject* o, std::uint32_t before, Key ke
     ic.holder = nullptr;
 }
 
+/// A store of `key` to `o`, whose shape was `before`, is done: remember it, at the site while that has room for its shape,
+/// else in the megamorphic cache, to which the site then goes at once.
+void learnStore(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, std::uint32_t before, Key key)
+{
+    bool mega = (ic.flags & InlineCache::kMegaSite) != 0;
+    if (!mega && ic.pad && ic.shape != 0 && ic.shape != before) {
+        const PolyCache& pc = code->poly[ic.pad - 1];
+        mega = pc.n == 4;
+        for (const PolyEntry& e : pc.e)
+            mega = mega && e.shape != before && (e.kind == PolyEntry::Write || e.kind == PolyEntry::Add);
+        if (mega && !vm.megaStores)
+            vm.megaStores = static_cast<MegaStore*>(std::calloc(std::size_t(1) << VM::kMegaBits, sizeof(MegaStore)));
+        mega = mega && vm.megaStores;
+    }
+    InlineCache found;
+    InlineCache& to = mega ? found : ic;
+    if (mega && o->isDictionary(vm))
+        return;
+    if (o->h.shape == before)
+        learnOwnWrite(vm, to, o, key, code);
+    else
+        learnAdd(vm, to, o, before, key, true, code);
+    if (!mega)
+        return;
+    ic.flags |= InlineCache::kMegaSite;
+    if (!found.shape)
+        return;
+    MegaStore& e = vm.megaStores[VM::megaSlot(before, key)];
+    if (e.validity)
+        vm.releaseValidity(e.validity);
+    detail::incRef(key);
+    if (e.key)
+        detail::decRef(e.key);
+    e = MegaStore{before, found.index, key, found.next, 0, found.validity};
+}
 
 /// A store by a computed key that is a symbol or a name (`this[kState] = v`), done from the site's `ElemCache` ways as
 /// `jitPutProp` does a named store from its inline cache: a write to an own data property, or an add. True when a way
@@ -3666,7 +3722,7 @@ L_PutProp: {
             }
         }
         fr->pc = pc;
-        if (const int r = storePoly(vm, code, ic, o, R[ins->c])) {
+        if (const int r = storePoly(vm, code, ic, o, key, R[ins->c])) {
             if (r < 0)
                 FAIL();
             ++pc;
@@ -3681,12 +3737,8 @@ L_PutProp: {
             ++pc;
             NEXT();
         }
-        if (cacheId != kNoCache && !setter) {
-            if (o->h.shape == before)
-                learnOwnWrite(vm, ic, o, key, code);
-            else
-                learnAdd(vm, ic, o, before, key, true, code);
-        }
+        if (cacheId != kNoCache && !setter)
+            learnStore(vm, code, ic, o, before, key);
         ++pc;
         NEXT();
     }
@@ -5739,10 +5791,11 @@ int jitPutProp(VM& vm, std::uint32_t index)
                 return 1;
             }
         }
-        if (const std::uint32_t was = o->h.shape; const int r = storePoly(vm, c.code, ic, o, R[ins->c])) {
+        if (const std::uint32_t was = o->h.shape; const int r = storePoly(vm, c.code, ic, o, key, R[ins->c])) {
             if (r < 0)
                 return 0;
-            promoteStore(c.code, ic, was);
+            if (!(ic.flags & InlineCache::kMegaSite))
+                promoteStore(c.code, ic, was);
             return 1;
         }
         const std::uint32_t before = o->h.shape;
@@ -5752,12 +5805,8 @@ int jitPutProp(VM& vm, std::uint32_t index)
                 return 0;
             return 1;
         }
-        if (c.cacheId != kNoCache && !setter) {
-            if (o->h.shape == before)
-                learnOwnWrite(vm, ic, o, key, c.code);
-            else
-                learnAdd(vm, ic, o, before, key, true, c.code);
-        }
+        if (c.cacheId != kNoCache && !setter)
+            learnStore(vm, c.code, ic, o, before, key);
         return 1;
     }
     if (!setProperty(vm, base, key, R[ins->c], strict) && !vm.exception.isUndefined())

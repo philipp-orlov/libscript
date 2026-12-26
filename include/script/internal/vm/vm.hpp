@@ -72,6 +72,19 @@ struct MegaEntry
     std::uint64_t spare[3];
 };
 
+/// An entry of the megamorphic store cache (`VM::megaStores`): `o.key = v` on objects of shape `shape` writes slot `index`,
+/// and (`next`, while `validity` holds) adds the property, after which the shape is `next`. Holds a count of `key` and of
+/// `validity`.
+struct MegaStore
+{
+    std::uint32_t shape;
+    std::uint32_t index;
+    Key key;
+    std::uint32_t next;
+    std::uint32_t pad;
+    ValidityCell* validity;
+};
+
 /// A call into script from the runtime: the interpreter installs it; accessors and native callbacks go through it.
 /// Returns an owned value, or the exception sentinel with `VM::exception` set.
 using CallHook = JSValue (*)(struct VM&, JSValue callee, JSValue thisValue, const JSValue* args, std::uint32_t argc,
@@ -876,6 +889,8 @@ struct VM : EngineRuntime, RealmState
             megaRead = static_cast<MegaEntry*>(std::calloc(std::size_t(1) << kMegaBits, sizeof(MegaEntry)));
         return megaRead;
     }
+    /// The same for stores: what a store site that saw more shapes than its cache holds (`InlineCache::kMegaSite`) does.
+    MegaStore* megaStores = nullptr;
     /// `MegaEntry::index` of a key that no object of the shape has, nor its prototypes (`holder` is the first of them, or
     /// `Object.prototype` when there are none).
     static constexpr std::uint32_t kMegaAbsent = 0xFFFFFFFFu;

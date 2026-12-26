@@ -6765,3 +6765,48 @@ TEST(aProgramOfMegabytesCompilesAndASyntaxErrorInOneIsReported)
     CHECK(threw);
     CHECK_EQ(run("[1, 2, 3].map(x => x * 2).join();"), std::string("2,4,6"));
 }
+
+TEST(storesOnManyShapesGoTheMegamorphicWay)
+{
+    // One store site and objects of more shapes than its cache holds: adds and writes, then what the prototypes and the
+    // objects say otherwise (a setter, a read-only property, an object that takes no more).
+    CHECK_EQ(run(R"js(
+"use strict";
+class Base{constructor(v){this.one=v;this.two=v+1;this.three={v};this.four=null;this.five=v+4;}}
+const kinds=[];
+for(let k=0;k<12;k++)kinds.push(class extends Base{constructor(v){super(v);this["own"+k]=k;}});
+function set(o,v){o.one=v;}
+function add(o,v){o.extra=v;}
+let bad=0;const kept=[];
+for(let round=0;round<400;round++)for(let k=0;k<12;k++){
+  const o=new kinds[k](round);
+  if(round%50===0)kept.push(o);
+  set(o,{round});
+  if(o.one.round!==round||o.two!==round+1||o.three.v!==round||o.four!==null||o.five!==round+4||o["own"+k]!==k)bad++;
+  set(o,round);add(o,[round]);
+  if(o.one!==round||o.extra[0]!==round||Object.keys(o).join()!=="one,two,three,four,five,own"+k+",extra")bad++;
+}
+for(const o of kept)set(o,"kept");
+for(const o of kept)if(o.one!=="kept"||o.three.v!==o.two-1)bad++;
+let said=[];
+const fresh=()=>new kinds[3](7);
+const frozen=Object.freeze(fresh());
+try{set(frozen,1);said.push("no")}catch(e){said.push(e.name+frozen.one)}
+try{add(frozen,1);said.push("no")}catch(e){said.push(e.name+("extra" in frozen))}
+const sealed=Object.preventExtensions(fresh());
+set(sealed,5);said.push(sealed.one);
+try{add(sealed,1);said.push("no")}catch(e){said.push(e.name)}
+const before=fresh();let got=0;
+Object.defineProperty(kinds[3].prototype,"extra",{set(v){got+=v},configurable:true});
+add(before,2);add(fresh(),3);said.push(got,Object.hasOwn(before,"extra"));
+Object.defineProperty(Base.prototype,"extra",{value:0,writable:false,configurable:true});
+try{add(new kinds[5](1),1);said.push("no")}catch(e){said.push(e.name)}
+delete Base.prototype.extra;delete kinds[3].prototype.extra;
+const last=new kinds[5](1);add(last,9);add(before,8);said.push(last.extra,before.extra);
+const ro=fresh();Object.defineProperty(ro,"one",{writable:false});
+try{set(ro,1);said.push("no")}catch(e){said.push(e.name+ro.one)}
+const acc=fresh();let seen=0;Object.defineProperty(acc,"one",{set(v){seen=v}});set(acc,4);said.push(seen);
+bad+":"+said.join();
+)js"),
+             std::string("0:TypeError7,TypeErrorfalse,5,TypeError,5,false,TypeError,9,8,TypeError7,4"));
+}

@@ -729,6 +729,9 @@ objects do.
 
 A site that sees more shapes than that is marked megamorphic (`InlineCache::flags`) and reads through one table for the VM
 (2,048 entries, `VM::kMegaBits`), keyed by shape and name. Only marked sites use the table.
+A store site is marked in the same way and stores through a table of its own (`VM::megaStores`): a write to an own slot, or
+an add with the shape after it and the validity cell of the chain. Compiled code calls one routine for it (`storeStub`),
+which leaves the last count of an old value to the runtime. A constructor that many classes extend is such a site.
 
 `o[k]` with a key that is no index has an element cache of four ways (`ElemCache`): key, shape, slot, holder, validity
 cell, and whether the slot is an accessor. A getter entry calls the getter (`jitGetElem` through `VM::callHook`).

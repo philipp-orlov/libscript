@@ -9023,7 +9023,7 @@ bool Baseline::ssaPutFast(std::uint32_t i) const
     if (cacheId == kNoCache || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
         return false;
     const InlineCache& ic = code_->caches[cacheId];
-    if (ic.shape == 0 || ic.next != 0 || ic.holder)
+    if (ic.shape == 0 || ic.next != 0 || ic.holder || (ic.flags & InlineCache::kMegaSite))
         return false;
     // More shapes (`PolyCache`): each a write to an own data property.
     if (ic.pad) {

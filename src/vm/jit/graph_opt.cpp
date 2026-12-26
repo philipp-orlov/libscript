@@ -275,15 +275,14 @@ struct Pass
         default: return INFINITY;
         }
     }
-    /// The int32 that number is modulo 2^32, made where `at` is.
-    Id wrapped(Id v, const Node& at)
+    /// The int32 that number is modulo 2^32, made in `block`.
+    Id wrapped(Id v, std::uint32_t block, std::uint32_t bc)
     {
-        const std::uint32_t block = at.block, bc = at.bc;
         const Node n = g.nodes[v];
         if (n.op == NOp::I2F || n.op == NOp::U2F)
             return n.in[0];
         const bool sum = n.op != NOp::KF64;
-        const Id p = sum ? wrapped(n.in[0], g.nodes[v]) : kNo, q = sum ? wrapped(n.in[1], g.nodes[v]) : kNo;
+        const Id p = sum ? wrapped(n.in[0], block, bc) : kNo, q = sum ? wrapped(n.in[1], block, bc) : kNo;
         const Id r = newNode(!sum ? NOp::KI32 : n.op == NOp::AddF ? NOp::AddI : NOp::SubI, block, bc);
         Node& m = g.nodes[r];
         m.type = ty::Int;
@@ -391,7 +390,7 @@ struct Pass
             if (x->op == NOp::I2F || x->op == NOp::U2F) return x->in[0];
             // ToInt32 of a sum of whole numbers that went through doubles is the int32 sum, while no sum is rounded.
             if ((x->op == NOp::AddF || x->op == NOp::SubF) && wholeBelow(a, 0) <= 9007199254740992.0) {
-                const Id sum = wrapped(a, n);
+                const Id sum = wrapped(a, n.block, n.bc);
                 g.nodes[v] = Node(g.nodes[sum]);
                 return fold(v);
             }

@@ -695,6 +695,10 @@ changed nothing then. The first step at a place is the runtime's, which notes wh
 **`Map`, `Set` and the weak ones** (`ssaTableCall`): `get` and `has` with an int32, an object or an atom look in the table in
 compiled code. Another key, or an entry whose key could be equal with other bits, goes to `scriptVmSsaTableFind`. `set`, `add`
 and `delete` are plain C calls (`scriptVmSsaTablePut`), with the registers kept.
+The graph tier splits a lookup in two nodes. `TabFind` gives the end of the entry, or 0; `TabVal` reads the value. `has` is a
+comparison of the first with 0, so `has(k)` and a `get(k)` after it search once, as long as nothing between them can change a
+table (`mm::Glob` in `readsOf` and `writesOf`). An int32 or an object is looked for in place. Other keys go to a shared routine
+(`GraphStubs::find`), which also compares the texts of strings that are no atoms. What that leaves goes to `scriptVmTableEntry`.
 
 **Numbers.** `x ** 2`, `x ** 0.5` and `Math.clz32` are done in place.
 

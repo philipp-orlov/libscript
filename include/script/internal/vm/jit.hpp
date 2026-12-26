@@ -167,6 +167,11 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t 
 /// `o[k]` of a dictionary object and an atom or symbol key, for compiled code whose megamorphic table missed: the value's
 /// bits, or 0 (not that case, or no data property: the general read runs).
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept;
+/// What the plain object `object` has under `key`, a value of any kind but an object: borrowed, undefined for nothing, and 0 when
+/// that is no plain read.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept;
+/// `object[key] = v` where that is a plain store to a plain object: 0 with nothing done when it is not.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits, std::uint64_t v) noexcept;
 /// The getters of `DataView.prototype`: data 0 `buffer`, 1 `byteLength`, 2 `byteOffset`.
 FastNative dataViewGetterNative() noexcept;
 /// The getters of `%TypedArray%.prototype`: data 0 `length`, 1 `byteLength`, 2 `byteOffset`, 3 `buffer`.

@@ -130,6 +130,9 @@ struct JSObject
     std::uint32_t propertyCount(VM& vm) noexcept;
     /// The slot of an own property, or null; `attrs` receives its attributes.
     JSValue* findOwn(VM& vm, Key key, std::uint8_t* attrs = nullptr);
+    /// This object, of shape `s`, gains a property: past the slots in place, `new` gives the next objects of this tree more
+    /// (an add then stays a cached one).
+    void wantsRoom(Shape* s) noexcept;
     /// Define an own data property, taking the count `value` carries: adds it, or replaces the value and attributes.
     void putOwn(VM& vm, Key key, JSValue value, std::uint8_t attrs = attr::kDefault);
     /// Remove an own property. False when it is not configurable; true when it is gone or was never there.

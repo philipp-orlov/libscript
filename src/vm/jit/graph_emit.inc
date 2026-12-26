@@ -564,6 +564,7 @@ struct GraphEmit
         case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
+        case NOp::CallC: return note::Shape | note::Miss;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
@@ -1601,10 +1602,17 @@ struct GraphEmit
             if ((n.flag & (graph::kFMega | graph::kFAll)) == graph::kFMega) {
                 // The table at once.
                 Label& slow = labels.emplace_back();
+                const bool byKey = !n.imm;
                 movX(kT2, value(n.in[1], kT2));
+                if (byKey)
+                    movX(kT1, value(n.in[3], kT1));
+                else
+                    a.rawImm(kT1, putKey(n));
                 movX(kT0, o);
-                a.rawImm(kT1, putKey(n));
-                tableCall(graphStubs().store, slow);
+                if (byKey && !(nd(n.in[3]).type & ty::Cell))
+                    a.rawBranch(slow);
+                else
+                    tableCall(graphStubs().store, slow);
                 a.bind(end);
                 putSlow(v, slow, end);
                 return;
@@ -2292,9 +2300,12 @@ struct GraphEmit
             if (n.imm)
                 a.rawImm(kT1, n.imm);
             else
-                movX(kT1, gpr(n.in[1], kT1));
+                movX(kT1, value(n.in[1], kT1));
             movX(kT0, o);
-            tableCall(graphStubs().read, slow);
+            if (!n.imm && !(nd(n.in[1]).type & ty::Cell))
+                a.rawBranch(slow);
+            else
+                tableCall(graphStubs().read, slow);
             movX(d, kT3);
             a.bind(end);
             askTable(v, d, slow, end);
@@ -2389,7 +2400,7 @@ struct GraphEmit
         const std::vector<int> r = kept(keptFor(v));
         const Node& n = nd(v);
         Label& leave = out(v);
-        later.push_back([this, r, run = n.flag & graph::kFRun ? n.imm : 0, &slow, &end, &leave] {
+        later.push_back([this, r, byKey = !n.imm, run = n.flag & graph::kFRun ? n.imm : 0, &slow, &end, &leave] {
             a.bind(slow);
             const std::int32_t room = save(r);
             movX(0, kVm);
@@ -2400,7 +2411,7 @@ struct GraphEmit
                 a.rawImm(2, run);
                 cCall(reinterpret_cast<std::uint64_t>(&graphPutRun));
             } else {
-                cCall(reinterpret_cast<std::uint64_t>(&graphPutAny));
+                cCall(byKey ? reinterpret_cast<std::uint64_t>(&scriptVmJitKeyedPut) : reinterpret_cast<std::uint64_t>(&graphPutAny));
             }
             cAnswer(r, room);
             a.rawZero(false, false, kT3, leave);

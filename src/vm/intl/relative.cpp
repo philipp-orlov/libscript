@@ -11,8 +11,10 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -262,6 +264,16 @@ int unitOf(StringView name) noexcept
     return -1;
 }
 
+/// How a locale writes numbers, which is the same in each style.
+struct Numbers
+{
+    PluralRules rules;
+    char16_t digits[10] = {};
+    std::u16string group, point;
+    int primary = 0, secondary = 0;  ///< the digits of the last group and of the others; no groups when zero
+    int minimum = 1;                 ///< the digits there are before the first separator at least
+};
+
 // ---------------------------------------------------------------- the formatter ---
 
 class RelativeFormat : public NativeState
@@ -281,7 +293,7 @@ public:
         f->position_ = u.ucfpos_open(st);
         if (failed(*st))
             return nullptr;
-        f->short_ = f->rules_.load(id) && f->learnNumbers() && f->agrees();
+        f->short_ = f->knowNumbers(id);
         f->makeObjects(vm);
         return f;
     }
@@ -314,7 +326,7 @@ public:
             const bool past = std::signbit(value);
             char digits[24];
             const int whole = decimalOf(std::fabs(value), digits, &x);
-            Frame& frame = frames_[unit][past][rules_.select(x)];
+            Frame& frame = frames_[unit][past][n_.rules.select(x)];
             if (frame.known || learn(frame, value, unit)) {
                 if (frame.number) {
                     write(text, frame, digits, whole, x.places);
@@ -439,23 +451,44 @@ private:
         const auto run = [&](Part part, int from, int to) {
             char16_t units[24];
             for (int k = from; k < to; ++k)
-                units[k - from] = digits_[int(digits[k])];
+                units[k - from] = n_.digits[int(digits[k])];
             text.put(part, std::u16string_view(units, std::size_t(to - from)));
         };
-        const bool grouped = primary_ && whole >= primary_ + minimum_;
+        const bool grouped = n_.primary && whole >= n_.primary + n_.minimum;
         for (int from = 0; from < whole;) {
             const int left = whole - from;
-            const int size = !grouped ? left : left <= primary_ ? left : left == primary_ ? primary_ : (left - primary_ - 1) % secondary_ + 1;
+            const int size = !grouped ? left : left <= n_.primary ? left : left == n_.primary ? n_.primary : (left - n_.primary - 1) % n_.secondary + 1;
             run(kInteger, from, from + size);
             from += size;
             if (from < whole)
-                text.put(kGroup, group_);
+                text.put(kGroup, n_.group);
         }
         if (places) {
-            text.put(kDecimal, point_);
+            text.put(kDecimal, n_.point);
             run(kFraction, whole, whole + places);
         }
         text.put(kLiteral, frame.after);
+    }
+
+    /// The numbers of ICU's locale `id`, learned by the first formatter of it in the process. False when they are not for here.
+    bool knowNumbers(const std::string& id)
+    {
+        static std::mutex mutex;
+        static std::unordered_map<std::string, std::unique_ptr<const Numbers>>& known = *new std::unordered_map<std::string, std::unique_ptr<const Numbers>>;
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            if (const auto it = known.find(id); it != known.end()) {
+                if (it->second)
+                    n_ = *it->second;
+                return it->second != nullptr;
+            }
+        }
+        const bool good = n_.rules.load(id) && learnNumbers() && agrees();
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (known.size() >= 100)
+            known.clear();
+        known[id] = good ? std::make_unique<const Numbers>(n_) : nullptr;
+        return good;
     }
 
     /// The locale's digits, separators and sizes of groups, from two numbers that ICU formats. False when they are of a
@@ -477,22 +510,22 @@ private:
                 for (const char16_t c : units) {
                     if (digit == 10)
                         return false;
-                    digits_[++digit % 10] = c;
+                    n_.digits[++digit % 10] = c;
                 }
             } else if (s.part == kGroup) {
-                group_ = units;
+                n_.group = units;
             } else if (s.part == kDecimal) {
-                point_ = units;
+                n_.point = units;
             }
         }
-        if (digit != 10 || point_.empty() || group_.size() > 2 || point_.size() > 2)
+        if (digit != 10 || n_.point.empty() || n_.group.size() > 2 || n_.point.size() > 2)
             return false;
         if (groups.size() > 1) {
-            primary_ = groups.back();
-            secondary_ = groups.size() > 2 ? groups[groups.size() - 2] : primary_;
+            n_.primary = groups.back();
+            n_.secondary = groups.size() > 2 ? groups[groups.size() - 2] : n_.primary;
         }
         // How many digits there are before the first separator at least.
-        for (double v = 1234; primary_ && minimum_ < 4; v *= 10, ++minimum_) {
+        for (double v = 1234; n_.primary && n_.minimum < 4; v *= 10, ++n_.minimum) {
             spans.clear();
             if (!ask(v, 4, true, &text, &spans, &st))
                 return false;
@@ -502,10 +535,10 @@ private:
             if (separated)
                 break;
         }
-        return !primary_ || primary_ == 3;
+        return !n_.primary || n_.primary == 3;
     }
 
-    /// Keep the text around the number of `value`.
+    /// Keep the text around the number of `value`. False when the text written here is not ICU's.
     bool learn(Frame& frame, double value, int unit)
     {
         std::u16string_view text;
@@ -524,6 +557,15 @@ private:
         frame.number = to != from;
         frame.before = text.substr(0, from);
         frame.after = text.substr(to);
+        if (frame.number) {
+            Operands x;
+            Text mine;
+            char digits[24];
+            const int whole = decimalOf(std::fabs(value), digits, &x);
+            write(mine, frame, digits, whole, x.places);
+            if (text != std::u16string_view(mine.units, mine.size))
+                return false;
+        }
         frame.known = true;
         return true;
     }
@@ -539,7 +581,7 @@ private:
             Operands x;
             char digits[24];
             const int whole = decimalOf(v, digits, &x);
-            Frame& frame = frames_[4][0][rules_.select(x)];
+            Frame& frame = frames_[4][0][n_.rules.select(x)];
             if ((!frame.known && !learn(frame, v, 4)) || !ask(v, 4, true, &text, &spans, &st))
                 return false;
             if (!frame.number) {
@@ -609,11 +651,7 @@ private:
     UFormattedRelativeDateTime* result_ = nullptr;
     UConstrainedFieldPosition* position_ = nullptr;
     bool short_ = false;  ///< numbers are written here
-    PluralRules rules_;
-    char16_t digits_[10] = {};
-    std::u16string group_, point_;
-    int primary_ = 0, secondary_ = 0;  ///< the digits of the last group and of the others; no groups when zero
-    int minimum_ = 1;                  ///< the digits there are before the first separator at least
+    Numbers n_;
     Frame frames_[kUnitCount][2][kPlurals];
     JSValue objects_[kObjects] = {};
 };

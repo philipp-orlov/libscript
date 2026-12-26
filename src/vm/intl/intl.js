@@ -358,7 +358,18 @@ function bestAvailableLocale(set, locale) {
 // The values each Unicode extension key takes in a locale; the first is the default.
 const allNumberingSystems = () => numberingSystems || (numberingSystems = N.supportedValues('numberingSystem'));
 let numberingSystems = null;
+/// The same for each use of a key in a locale: no caller changes the array.
+const keyLocaleCache = new Map();
 function keyLocaleData(key, locale) {
+    const name = key + ' ' + locale;
+    let data = keyLocaleCache.get(name);
+    if (data === undefined) {
+        if (keyLocaleCache.size >= 200) keyLocaleCache.clear();
+        keyLocaleCache.set(name, data = makeKeyLocaleData(key, locale));
+    }
+    return data;
+}
+function makeKeyLocaleData(key, locale) {
     switch (key) {
         case 'nu': return [N.numberingSystem(locale), ...allNumberingSystems()];
         case 'ca': return N.keywordValues('ca', locale).filter(c => c !== 'islamic' && c !== 'islamic-rgsa');

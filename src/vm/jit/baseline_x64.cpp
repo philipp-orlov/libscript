@@ -1532,8 +1532,19 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         // It has to have run for as long as a compile takes, more so with each made.
         if (wanted && !code->tier2->retired) {
             constexpr std::uint32_t kRounds = 300;
-            code->tier1->graphWait += kRounds;
-            if (code->tier1->graphWait < 4 * code->code.size() * (code->tier1->graphHeads.size() + 1)) {
+            // (The rounds of one loop, which those of others take from, so that it has to have a fifth of them all: a call goes
+            // round many short loops once.)
+            constexpr std::uint32_t kOthers = kRounds / 4;
+            Tier1Code& t = *code->tier1;
+            if (t.waitHead == header) {
+                t.graphWait += kRounds;
+            } else if (t.graphWait > kOthers) {
+                t.graphWait -= kOthers;
+            } else {
+                t.waitHead = header;
+                t.graphWait = kRounds;
+            }
+            if (t.waitHead != header || t.graphWait < 4 * code->code.size() * (t.graphHeads.size() + 1)) {
                 code->tier2Counter = kRounds;
                 return nullptr;
             }

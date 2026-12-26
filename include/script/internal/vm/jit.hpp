@@ -44,6 +44,7 @@ struct Tier1Code
     LeanVec<std::uint32_t> graphHeads;  ///< the loop heads that code is wanted from, the last asked for last (two at most)
     std::uint32_t graphUses[2] = {};    ///< how often a frame went in at each
     std::uint32_t graphWait = 0;        ///< rounds of loops it has no way into, since it was made
+    std::uint32_t waitHead = ~0u;  ///< the loop head most of those rounds were at
     void* graphJob = nullptr;           ///< a compile of the graph tier a helper is at (`GraphJob`)
     std::uint8_t graphDrops = 0;        ///< how many of them came too late: what they had taken for constant had moved
     // One per compiled function, freed when its code is: from the payload pool, as are its tables (`Vec`).

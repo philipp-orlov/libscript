@@ -2,6 +2,18 @@ add_executable(script_cli script_tool.cpp)
 set_target_properties(script_cli PROPERTIES OUTPUT_NAME libscript)
 target_link_libraries(script_cli PRIVATE script)
 script_set_warnings(script_cli)
+# The tool has the images of the engine's own texts in it: they are made by a program of this build, so not when that is one
+# for another machine. The engine compiles the texts then.
+if(NOT CMAKE_CROSSCOMPILING)
+    add_executable(script_make_images make_images.cpp)
+    target_link_libraries(script_make_images PRIVATE script)
+    script_set_warnings(script_make_images)
+    set(SCRIPT_IMAGES ${CMAKE_CURRENT_BINARY_DIR}/images.inc)
+    add_custom_command(OUTPUT ${SCRIPT_IMAGES} COMMAND script_make_images ${SCRIPT_IMAGES} DEPENDS script_make_images VERBATIM)
+    target_sources(script_cli PRIVATE ${SCRIPT_IMAGES})
+    target_include_directories(script_cli PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+    target_compile_definitions(script_cli PRIVATE SCRIPT_TOOL_IMAGES=1)
+endif()
 install(TARGETS script_cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 # The engine is static: leave out what this tool does not reach.
 if(NOT MSVC AND NOT APPLE)

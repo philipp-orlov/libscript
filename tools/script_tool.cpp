@@ -1279,9 +1279,19 @@ void roomyHeap()
 #endif
 }
 
+#if SCRIPT_TOOL_IMAGES
+/// The engine's own texts, compiled when this tool was built (make_images.cpp).
+#include "images.inc"
+#endif
+
 int main(int argc, char** argv)
 {
     roomyHeap();
+#if SCRIPT_TOOL_IMAGES
+    for (const auto& image : kImages)
+        if (image.name)
+            script::setBuiltinImage(image.name, image.data, image.size);
+#endif
     const int code = runTool(argc, argv);
     if (gAgents.started) {
         // An agent's thread may still run, or wait for good: the process ends without it.

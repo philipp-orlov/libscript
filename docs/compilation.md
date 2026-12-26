@@ -115,6 +115,8 @@ script::setBuiltinImage("temporal", kTemporalImage, sizeof kTemporalImage);
    `SCRIPT_TEMPORAL=OFF`).
 5. pechka (Linux arm64): a process that makes one `Intl.NumberFormat` takes
    4.2 ms with the image and 12.1 ms without it.
+6. The `libscript` tool has both images in it. The build makes them with
+   `tools/make_images.cpp`, but not when it compiles for another machine.
 
 ## What a C# assembly is
 

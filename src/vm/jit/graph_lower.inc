@@ -62,8 +62,6 @@ struct GraphLower
     std::vector<std::uint8_t>& notes;
     const WaitingFrame& waiting;
     graph::Graph G;
-    /// The shapes of a read of several (`LdPoly`), by `aux`.
-    std::vector<std::vector<Baseline::ReadEntry>> polys;
 
     std::vector<std::uint16_t> guess_;
     std::vector<Id> nodeOf_;            // per value of the front
@@ -105,6 +103,13 @@ struct GraphLower
         return graph::ty::Any;
     }
     enum Arith : std::uint8_t { kGeneric, kInt, kDouble };
+    /// Whether the sum at `i`, of int32s, is wanted for its low 32 bits only: it is an int32 sum whatever it comes to.
+    bool lowHalf(std::uint32_t i, Op op, std::uint16_t ta, std::uint16_t tb) const
+    {
+        using namespace graph;
+        return (op == Op::Add || op == Op::Sub || op == Op::AddI || op == Op::SubI) && !(F.wants[i] & want::Exact) && within(ta, ty::Int) &&
+               within(tb, ty::Int) && !noted(i, note::NotInt);
+    }
     /// How a sum, a product... of two values is made. `ta`, `tb`: what they are taken to be.
     Arith arith(std::uint32_t i, Op op, std::uint16_t ta, std::uint16_t tb) const
     {
@@ -120,6 +125,8 @@ struct GraphLower
             if (i < code.prof.size() && (code.prof[i] & opt::kProfFailed))
                 return kGeneric;
         }
+        if (lowHalf(i, op, ta, tb))
+            return kInt;
         if (noted(i, note::NotInt | note::Overflow) || (p & 2))
             return kDouble;
         if ((ta & ty::Dbl && !open(ta)) || (tb & ty::Dbl && !open(tb)))
@@ -181,7 +188,7 @@ struct GraphLower
         case Op::UShr: case Op::UShrI:
             if (noted(i, note::NotNum) || (prof(i) & 8))
                 return ty::Any;
-            return noted(i, note::Overflow) || (prof(i) & 2) ? ty::Num : ty::Int;
+            return (noted(i, note::Overflow) || (prof(i) & 2)) && (F.wants[i] & want::Exact) ? ty::Num : ty::Int;
         case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge: case Op::Eq: case Op::Ne: case Op::StrictEq: case Op::StrictNe: case Op::In:
         case Op::InstanceOf: case Op::Not: case Op::DelProp: case Op::DelElem: case Op::WithHas: case Op::WithStill: case Op::EnvHas:
             return ty::Bool;
@@ -619,6 +626,40 @@ struct GraphLower
     Id ckType(Id o, std::uint16_t set) { return make1(NOp::CkType, 0, o, 0, set); }
     Id ckObj(Id o) { return ckType(o, graph::ty::Obj); }
     Id ckShape(Id o, std::uint32_t shape) { return make1(NOp::CkShape, 0, o, shape, 0, ckType(o, graph::ty::Cell)); }
+    template <class E>
+    Id ckShapes(Id o, const std::vector<E>& es)
+    {
+        std::vector<std::uint32_t> shapes;
+        for (const E& e : es)
+            shapes.push_back(e.shape);
+        std::sort(shapes.begin(), shapes.end());
+        shapes.erase(std::unique(shapes.begin(), shapes.end()), shapes.end());
+        const auto same = std::find(G.sets.begin(), G.sets.end(), shapes);
+        const std::uint32_t k = std::uint32_t(same - G.sets.begin());
+        if (same == G.sets.end())
+            G.sets.push_back(std::move(shapes));
+        return make1(NOp::CkShapes, 0, o, 0, k, ckType(o, graph::ty::Cell));
+    }
+    /// Leave out the shapes of objects with fewer slots in them than `new` gives under their prototype now. Whether there were some.
+    template <class E>
+    bool dropOutgrown(std::vector<E>& es) const
+    {
+        const auto rest = std::remove_if(es.begin(), es.end(), [&](const E& e) {
+            const Shape* s = B.liveShape(e.shape);
+            return s->proto && s->root && s->root->base && s->root->base->slotHint > s->aux;
+        });
+        if (rest == es.end() || rest == es.begin())
+            return false;
+        es.erase(rest, es.end());
+        return true;
+    }
+    /// Whether the cache of the property site `i` has all the shapes it has room for: there may be more.
+    bool cacheFull(std::uint32_t i) const
+    {
+        const std::uint16_t id = code.code[i + 1].opcode() == Op::Cache ? code.code[i + 1].a : kNoCache;
+        const std::uint16_t pad = id == kNoCache ? 0 : code.caches[id].pad;
+        return pad && pad <= code.poly.size() && code.poly[pad - 1].n == sizeof(PolyCache::e) / sizeof(PolyEntry);
+    }
     Id ckCls(Id o, ObjClass cls) { return make1(NOp::CkCls, 0, o, 0, std::uint32_t(cls), ckObj(o)); }
     Id ckBits(Id v, std::uint64_t bits) { return make1(NOp::CkBits, 0, v, bits); }
     Id ckEpoch() { return make(NOp::CkEpoch, 0); }
@@ -762,10 +803,15 @@ struct GraphLower
         const Id va = reg(ra), vb = imm ? kint(k) : reg(rb);
         if (how == kInt) {
             const Id a = asI32(va), b = asI32(vb);
+            const std::uint8_t wants = F.wants[i_];
             if (op == Op::Mul) {
-                def(make(NOp::MulIO, ty::Int, a, b));
+                const Id v = make(NOp::MulIO, ty::Int, a, b);
+                at(v).flag |= std::uint8_t((wants & want::Zero ? 0 : kFDirty) | (wants & want::Exact ? 0 : kFLow));
+                def(v);
                 return;
             }
+            if ((op == Op::Add || op == Op::Sub) && !(wants & want::Exact))
+                return def(make(op == Op::Add ? NOp::AddI : NOp::SubI, ty::Int, a, b));
             def(make(op == Op::Add ? NOp::AddIO : op == Op::Sub ? NOp::SubIO : op == Op::Div ? NOp::DivIO : NOp::ModIO, ty::Int, a, b));
             return;
         }
@@ -916,8 +962,8 @@ struct GraphLower
         const Id o = asTag(reg(in.b));
         if (!(at(o).type & ty::Cell))
             return false;
-        // Where checks of shapes go on failing, a read of one shape takes others too.
-        if (es.size() == 1 && !(shapeLessons() && !es[0].view && !es[0].absent && !es[0].watched && !B.ssaMethodConst(i_, &bits))) {
+        // Where checks of shapes go on failing, a read of one shape that failed takes others too.
+        if (es.size() == 1 && !(noted(i_, note::Shape) && shapeLessons() && !es[0].view && !es[0].absent && !es[0].watched && !B.ssaMethodConst(i_, &bits))) {
             const Baseline::ReadEntry& e = es[0];
             const std::uint32_t aux = B.liveShape(e.shape)->aux;
             if (e.view) {
@@ -994,16 +1040,57 @@ struct GraphLower
         }
         if (watched)
             ckEpoch();
-        const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, ckType(o, ty::Cell));
-        const auto same = std::find(polys.begin(), polys.end(), es);
-        at(v).aux = std::uint32_t(same - polys.begin());
-        if (same == polys.end())
-            polys.push_back(es);
         if (one) {
-            at(v).cond = 1;  // (the shapes only)
+            ckShapes(o, es);
             def(konst(JSValue::raw(bits)));
             return true;
         }
+        std::vector<GetEntry> gets;
+        for (const Baseline::ReadEntry& e : es) {
+            GetEntry t{e.shape, e.index, e.holder ? e.holder->h.aux : B.liveShape(e.shape)->aux,
+                       e.holder ? toJSValue(e.holder).bits : 0, e.validity, e.absent ? JSValue::undefined().bits : e.constant, 0};
+            if (e.constant && !e.absent)
+                if (const CodeBlock* c = static_cast<JSFunction*>(asObject(JSValue::raw(e.constant)))->code)
+                    t.code = c->rootUid;
+            if (std::none_of(gets.begin(), gets.end(), [&](const GetEntry& x) { return x.shape == t.shape; }))
+                gets.push_back(t);
+        }
+        // Objects of one class, some of which have gained more: one place for all.
+        const GetEntry& a = gets[0];
+        if (gets.size() > 1 && !noted(i_, note::Miss) && !cacheFull(i_) && std::all_of(gets.begin(), gets.end(), [&](const GetEntry& e) {
+                return !e.constant && !e.holder && !e.valid && e.index == a.index && (e.index < e.aux ? a.index < a.aux : e.aux == a.aux);
+            })) {
+            def(ldSlot(o, 0, a.index, a.aux, ckShapes(o, gets)));
+            return true;
+        }
+        // Objects made before their class had grown are taken to be gone.
+        if (std::vector<GetEntry> now = gets; !noted(i_, note::Miss) && !cacheFull(i_) && dropOutgrown(now)) {
+            const Id tok = ckShapes(o, now);
+            if (const GetEntry& e = now[0]; now.size() == 1 && !e.valid && !e.holder) {
+                def(e.constant ? konst(JSValue::raw(e.constant)) : ldSlot(o, e.shape, e.index, e.aux, tok));
+                return true;
+            }
+            gets = std::move(now);
+        }
+        const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, ckType(o, ty::Cell));
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (std::getenv("GRAPH_GETS")) {
+            auto text = [](Key k) { return k && k->kind == script::detail::CellKind::String ? toUtf8(static_cast<StringCell*>(k)->text()) : std::string("$"); };
+            std::fprintf(stderr, "GET %s@%u .%s:", mapName(&code).c_str(), i_, text(code.atoms[in.c]).c_str());
+            for (const GetEntry& e : gets) {
+                const Shape* sh = B.liveShape(e.shape);
+                std::string keys;
+                for (const Shape* q = sh; q && q->count; q = q->parent)
+                    keys = text(q->key) + "," + keys;
+                std::fprintf(stderr, " [%x i%u a%u fl%x root%x proto%p {%s}%s]", e.shape, e.index, e.aux, sh->flags, sh->root->id, (void*)sh->proto, keys.c_str(), e.holder ? " H" : e.constant ? " K" : "");
+            }
+            std::fprintf(stderr, "\n");
+        }
+#endif
+        const auto same = std::find(G.gets.begin(), G.gets.end(), gets);
+        at(v).aux = std::uint32_t(same - G.gets.begin());
+        if (same == G.gets.end())
+            G.gets.push_back(std::move(gets));
         if (B.megaTable()) {
             at(v).flag |= kFTable;
             at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[in.c]);
@@ -1128,6 +1215,21 @@ struct GraphLower
         for (std::uint8_t k = 0; ic.pad && k < code.poly[ic.pad - 1].n; ++k) {
             const PolyEntry& e = code.poly[ic.pad - 1].e[k];
             take(e.shape, e.index, e.kind == PolyEntry::Add ? e.next : 0, e.validity);
+        }
+        const bool many = es.size() > 1;
+        if (many && !noted(i_, note::Other) && !cacheFull(i_))
+            dropOutgrown(es);
+        if (many && !noted(i_, note::Other) && !cacheFull(i_) && std::all_of(es.begin(), es.end(), [&](const PutEntry& e) {
+                return !e.next && e.index == es[0].index && (e.index < e.aux ? es[0].index < es[0].aux : e.aux == es[0].aux);
+            })) {
+            const Id tok = ckShapes(o, es);
+            const Id x = asTag(reg(code.code[i_].c));
+            const Id s = make(NOp::StSlot, 0, o, x, tok);
+            const Id out = es[0].index >= es[0].aux ? ldOut(o, tok, s) : kNo;
+            at(s).in[3] = out;
+            at(s).imm = es[0].index;
+            at(s).aux = es[0].aux;
+            return true;
         }
         const Id v = make(NOp::StPoly, 0, o, asTag(reg(code.code[i_].c)), ckType(o, ty::Cell));
         at(v).aux = std::uint32_t(G.puts.size());
@@ -2265,16 +2367,12 @@ struct GraphLower
             }
         }
         // One of the functions known of the shapes read: it is that very one, or none of this code.
-        if (const Node& r = at(v); r.op == NOp::LdPoly && !r.cond) {
+        if (const Node& r = at(v); r.op == NOp::LdPoly) {
             std::uint64_t found = 0;
             bool plain = !(r.flag & kFTable);
-            for (const Baseline::ReadEntry& e : polys[r.aux]) {
-                if (!e.constant) {
-                    plain = plain && e.absent;
-                    continue;
-                }
-                const CodeBlock* now = static_cast<JSFunction*>(asObject(JSValue::raw(e.constant)))->code;
-                if (!now || now->rootUid != C->rootUid)
+            for (const GetEntry& e : G.gets[r.aux]) {
+                plain = plain && e.constant;
+                if (e.code != C->rootUid)
                     continue;
                 plain = plain && (!found || found == e.constant);
                 found = e.constant;
@@ -2400,7 +2498,7 @@ struct GraphLower
             default: break;
             }
             const Id v = make(what, ty::Int, a, b);
-            if (what != NOp::UShrI)
+            if (what != NOp::UShrI || !(F.wants[i_] & want::Exact))
                 return def(v);
             const bool wide = noted(i_, note::Overflow) || (prof(i_) & 2);
             def(wide ? make(NOp::U2F, ty::Num, v) : make(NOp::NonNeg, ty::Int, v));

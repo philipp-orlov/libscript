@@ -314,6 +314,7 @@ void VM::releaseRoots() noexcept
         finalize(*this, reinterpret_cast<JSObject*>(c));
     finalizable_.clear();
     deadRoots_.clear();
+    settling_.clear();
     releaseDeadStates();
     freeOrphanCode(true);
     realms_.clear();

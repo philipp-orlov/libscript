@@ -25,7 +25,7 @@ namespace {
 bool isConst(NOp op) { return op == NOp::KTag || op == NOp::KI32 || op == NOp::KF64 || op == NOp::KPtr; }
 
 struct Range { std::uint32_t from, to; };
-struct Use { std::uint32_t pos; bool reg; };
+struct Use { std::uint32_t pos; bool reg; bool again = false; };  // `again`: a loop wants it in its next round
 
 struct Interval
 {
@@ -47,6 +47,14 @@ struct Interval
     {
         for (const Use& u : uses)
             if (u.reg && u.pos >= p)
+                return u.pos;
+        return kNo;
+    }
+    /// The same, the end of a loop that goes on with it counted.
+    std::uint32_t nextWant(std::uint32_t p) const
+    {
+        for (const Use& u : uses)
+            if ((u.reg || u.again) && u.pos >= p)
                 return u.pos;
         return kNo;
     }
@@ -242,7 +250,7 @@ struct Scan
         liveIn.resize(g.blocks.size());
         std::vector<std::uint32_t> mark(nn, kNo), inThere(nn, kNo);
         // The last block of each loop, in layout order.
-        std::vector<std::uint32_t> loopEnd(g.blocks.size(), 0);
+        loopEnd.assign(g.blocks.size(), 0);
         for (std::uint32_t b : live)
             for (std::uint32_t s : g.blocks[b].succs)
                 if (s <= b)
@@ -320,8 +328,15 @@ struct Scan
                 if (mark[v] == b)
                     liveIn[b].push_back(v);
             if (bl.header) {
-                for (Id v : liveIn[b])
-                    addRange(v, blockFrom[b], blockTo[loopEnd[b]]);
+                const std::uint32_t end = blockTo[loopEnd[b]];
+                for (Id v : liveIn[b]) {
+                    addRange(v, blockFrom[b], end);
+                    bool in = false;
+                    for (std::size_t k = backUses[v].size(); !in && k-- > 0 && backUses[v][k].pos < end;)
+                        in = backUses[v][k].reg;
+                    if (in)
+                        backUses[v].push_back({end - 1, false, true});
+                }
                 // (Live in every block of the loop, those after its last use there too.)
                 for (std::size_t k = lk + 1; k < live.size() && live[k] <= loopEnd[b]; ++k) {
                     std::vector<Id>& in = liveIn[live[k]];
@@ -548,6 +563,7 @@ struct Scan
                 hint[p] = r;
     }
     std::vector<std::vector<Id>> phisOf;
+    std::vector<std::uint32_t> loopEnd;  // per head: the last block of its loop
 
     bool free(std::uint32_t cur)
     {
@@ -609,7 +625,7 @@ struct Scan
             use[r] = block[r] = cls >> r & 1 ? kNo : 0;
         auto note = [&](std::uint32_t a) {
             const Loc r = all[a].loc;
-            use[r] = std::min(use[r], all[a].nextReg(from));
+            use[r] = std::min(use[r], all[a].nextWant(from));
             // (One made or wanted at this very place cannot go.)
             for (const Use& u : all[a].uses)
                 if (u.reg && (u.pos >> 2) == (from >> 2) && u.pos >= (from & ~3u))
@@ -629,7 +645,7 @@ struct Scan
         for (int r = 0; r < 64; ++r)
             if ((cls >> r & 1) && (best < 0 || use[r] > use[best]))
                 best = r;
-        const std::uint32_t mine = all[cur].nextReg(from + (all[cur].first ? 1 : 0));
+        const std::uint32_t after = from + (all[cur].first ? 1 : 0), mine = all[cur].nextReg(after) == kNo ? kNo : all[cur].nextWant(after);
         const bool must = all[cur].nextReg(from) != kNo && (all[cur].nextReg(from) >> 2) == (from >> 2);
         if (!must && (best < 0 || mine == kNo || use[best] <= mine)) {
             toMemory(cur);
@@ -652,7 +668,19 @@ struct Scan
                 toMemory(a);  // (it has just come, and is wanted by nothing here)
                 continue;
             }
-            const std::uint32_t rest = split(a, from);
+            // One that the loop here does not want has left before the loop: it is not brought back for each round.
+            std::uint32_t before = from;
+            for (std::uint32_t h = g.blocks[blockAt(from)].loop; h != kNo; h = g.blocks[g.blocks[h].idom].loop) {
+                const std::uint32_t head = blockFrom[h], next = all[a].nextReg(head);
+                if (all[a].from() >= head || (next != kNo && next < blockTo[loopEnd[h]]))
+                    break;
+                before = head;
+            }
+            const std::uint32_t rest = split(a, before);
+            if (before != from && !all[rest].ranges.empty()) {
+                toMemory(rest);
+                continue;
+            }
             if (!all[rest].ranges.empty())
                 push(rest);
         }

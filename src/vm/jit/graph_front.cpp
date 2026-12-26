@@ -192,11 +192,194 @@ bool neverRan(const CodeBlock& code, std::uint32_t i)
         if (prof || c >= code.caches.size())
             return false;
         const InlineCache& ic = code.caches[c];
-        return !ic.shape && !ic.pad && !ic.flags && in.opcode() == Op::GetProp && i < code.prof.size();
+        // (The length of an array or a string is read before the cache is asked: an empty one says nothing.)
+        const JSValue name = JSValue::cell(reinterpret_cast<CellPtr>(code.atoms[in.opcode() == Op::GetProp ? in.c : in.b]));
+        return !ic.shape && !ic.pad && !ic.flags && in.opcode() == Op::GetProp && i < code.prof.size() &&
+               !(isString(name) && asString(name)->text() == u"length");
     }
     default:
         return false;
     }
+}
+
+/// Per instruction that computes a number: what the code after it wants to know of the number (`want`), whichever way it goes on
+/// from there, in this tier or in the baseline code. An instruction the walk does not know wants all of what it reads.
+std::vector<std::uint8_t> wantsOf(const CodeBlock& code, const std::vector<opt::Effects>& known)
+{
+    const std::uint32_t n = std::uint32_t(code.code.size()), nregs = code.nregs;
+    std::vector<std::uint8_t> out(n, want::All);
+    std::vector<std::uint32_t> starts;
+    std::vector<std::uint8_t> leader(n + 1, 0);
+    leader[0] = 1;
+    bool any = false;
+    for (std::uint32_t i = 0; i < n; i = opt::nextOf(code, i)) {
+        const std::int64_t t = opt::jumpTarget(code, i);
+        const Op op = code.code[i].opcode();
+        any = any || op == Op::Add || op == Op::Sub || op == Op::Mul || op == Op::MulI || op == Op::AddI || op == Op::SubI || op == Op::UShr || op == Op::UShrI;
+        if (t >= 0)
+            leader[std::size_t(t)] = 1;
+        if (t >= 0 || terminates(op))
+            leader[opt::nextOf(code, i)] = 1;
+    }
+    for (const Handler& h : code.handlers)
+        leader[h.target] = leader[h.start] = leader[h.end] = 1;
+    if (!any)
+        return out;
+    std::vector<std::uint32_t> blockOf(n, kNo);
+    for (std::uint32_t i = 0; i < n; i = opt::nextOf(code, i))
+        if (leader[i]) {
+            blockOf[i] = std::uint32_t(starts.size());
+            starts.push_back(i);
+        }
+    const std::uint32_t nb = std::uint32_t(starts.size());
+    starts.push_back(n);
+    // Per register: `want` bits, and above them through how many sums of the block the low half is wanted.
+    constexpr std::uint8_t kStep = 4;
+    std::vector<std::uint8_t> in(std::size_t(nb) * nregs, 0), at(nregs), whole(nregs);
+    std::vector<std::uint32_t> ins;
+    // What handlers find is wanted whole: the code of a `try` is left as it is.
+    auto guarded = [&](std::uint32_t i) {
+        for (const Handler& h : code.handlers)
+            if (i >= h.start && i < h.end)
+                return true;
+        return false;
+    };
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (std::uint32_t b = nb; b-- > 0;) {
+            ins.clear();
+            for (std::uint32_t i = starts[b]; i < starts[b + 1]; i = opt::nextOf(code, i))
+                ins.push_back(i);
+            std::fill(at.begin(), at.end(), 0);
+            const std::uint32_t last = ins.back();
+            auto from = [&](std::uint32_t t) {
+                if (t < n)
+                    for (std::uint32_t r = 0; r < nregs; ++r)
+                        at[r] |= in[std::size_t(blockOf[t]) * nregs + r];
+            };
+            if (!terminates(code.code[last].opcode()))
+                from(opt::nextOf(code, last));
+            if (const std::int64_t t = opt::jumpTarget(code, last); t >= 0)
+                from(std::uint32_t(t));
+            const bool held = !code.handlers.empty() && guarded(starts[b]);
+            // (Which registers hold a whole number below 2^32, no minus zero, before each instruction: made on the way down.)
+            std::vector<std::uint8_t> sums(ins.size(), 0);  // 1: `b` is such a number, 2: `c`
+            std::fill(whole.begin(), whole.end(), 0);
+            for (std::size_t k = 0; k < ins.size(); ++k) {
+                const Ins& x = code.code[ins[k]];
+                const Op op = x.opcode();
+                std::uint8_t w = 0;
+                switch (op) {
+                case Op::Mov: w = whole[x.b]; break;
+                case Op::LoadInt: w = 1; break;
+                case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr: case Op::UShr: case Op::BitAndI: case Op::BitOrI:
+                case Op::BitXorI: case Op::ShlI: case Op::ShrI: case Op::UShrI: case Op::BitNot:
+                    // (Of a BigInt a BigInt.)
+                    w = !(ins[k] < code.prof.size() && (code.prof[ins[k]] & 8));
+                    break;
+                case Op::Add: case Op::Sub:
+                    sums[k] = std::uint8_t((whole[x.b] ? 1 : 0) | (whole[x.c] ? 2 : 0));
+                    w = sums[k] == 3 && whole[x.b] + whole[x.c] < 16 ? std::uint8_t(whole[x.b] + whole[x.c]) : 0;
+                    break;
+                default: break;
+                }
+                if (op == Op::Cache)
+                    continue;
+                if (known[ins[k]].ok)
+                    for (std::uint16_t r : known[ins[k]].wr)
+                        whole[r] = 0;
+                else
+                    std::fill(whole.begin(), whole.end(), 0);
+                if (w)
+                    whole[x.a] = w;
+            }
+            for (std::size_t k = ins.size(); k-- > 0;) {
+                const std::uint32_t i = ins[k];
+                const Ins& x = code.code[i];
+                const Op op = x.opcode();
+                const opt::Effects& e = known[i];
+                if (!e.ok) {
+                    std::fill(at.begin(), at.end(), std::uint8_t(want::All));
+                    continue;
+                }
+                const std::uint8_t r = e.wr.empty() ? 0 : at[e.wr[0]];
+                for (std::uint16_t w : e.wr)
+                    at[w] = 0;
+                // The bits of `r` as an operand of a sum has them, `other`: whether the other operand is such a whole number.
+                auto sum = [&](unsigned reg, bool other) {
+                    std::uint8_t w = other ? 0 : r & want::Zero;
+                    if ((r & want::Exact) || !other || r / kStep >= 6)
+                        w |= want::Exact;
+                    else
+                        w |= std::uint8_t(r / kStep * kStep + kStep);
+                    at[reg] = std::uint8_t(std::max<unsigned>(at[reg] / kStep, w / kStep) * kStep | ((at[reg] | w) & want::All));
+                };
+                switch (op) {
+                case Op::Mov: at[x.b] = std::uint8_t(std::max<unsigned>(at[x.b] / kStep, r / kStep) * kStep | ((at[x.b] | r) & want::All)); break;
+                case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr: case Op::UShr: case Op::BitAndI: case Op::BitOrI:
+                case Op::BitXorI: case Op::ShlI: case Op::ShrI: case Op::UShrI: case Op::BitNot:
+                    out[i] = r & want::All;
+                    break;
+                case Op::Add:
+                    out[i] = r & want::All;
+                    sum(x.b, (sums[k] & 2) != 0);
+                    sum(x.c, (sums[k] & 1) != 0);
+                    break;
+                case Op::Sub:
+                    out[i] = r & want::All;
+                    sum(x.b, (sums[k] & 2) != 0);
+                    if (sums[k] & 2)
+                        at[x.b] |= r & want::Zero;  // (minus zero less zero is minus zero)
+                    sum(x.c, (sums[k] & 1) != 0);
+                    break;
+                case Op::AddI: case Op::SubI:
+                    out[i] = r & want::All;
+                    sum(x.b, true);
+                    if (!std::int16_t(x.c))
+                        at[x.b] |= r & want::Zero;
+                    break;
+                case Op::Mul: case Op::MulI:
+                    out[i] = r & want::All;
+                    at[x.b] |= want::Exact | (r & want::Zero);
+                    if (op == Op::Mul)
+                        at[x.c] |= want::Exact | (r & want::Zero);
+                    break;
+                case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge: case Op::Eq: case Op::Ne: case Op::StrictEq: case Op::StrictNe: case Op::Not:
+                case Op::JTrue: case Op::JFalse: case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe:
+                case Op::JNotGt: case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe: case Op::JLtI: case Op::JLeI:
+                case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI:
+                case Op::JStrictEqI:
+                    for (std::uint16_t w : e.rd)
+                        at[w] |= want::Exact;
+                    break;
+                case Op::GetElem:
+                    at[x.b] |= want::All;
+                    at[x.c] |= want::Exact;
+                    break;
+                case Op::PutElem:
+                    at[x.b] |= want::Exact;
+                    at[x.a] |= want::All;
+                    at[x.c] |= want::All;
+                    break;
+                default:
+                    for (std::uint16_t w : e.rd)
+                        at[w] |= want::All;
+                    break;
+                }
+                if (held)
+                    std::fill(at.begin(), at.end(), std::uint8_t(want::All));
+            }
+            for (std::uint32_t r = 0; r < nregs; ++r) {
+                const std::uint8_t v = std::uint8_t((at[r] & want::All) | (at[r] / kStep ? want::Exact : 0));
+                std::uint8_t& had = in[std::size_t(b) * nregs + r];
+                if ((v | had) != had) {
+                    had |= v;
+                    changed = true;
+                }
+            }
+        }
+    }
+    return out;
 }
 
 }  // namespace
@@ -408,6 +591,12 @@ Front buildFront(const CodeBlock& code, std::uint32_t root, const std::vector<st
             f.heldAt[i] = it->second;
         }
     }
+    // (The blocks no way here leads to run after a way out.)
+    for (std::uint32_t b = 0; b < bbs.size(); ++b)
+        if (whole.placeOf[b] == kNo)
+            for (std::uint32_t i = bbs[b].start; i < bbs[b].end; i = opt::nextOf(code, i))
+                f.eff[i] = ssa::effects(code, i);
+    f.wants = wantsOf(code, f.eff);
     std::vector<ssa::Bits> bbIn(bbs.size(), ssa::Bits(words, 0)), bbOut = bbIn;
     {
         std::vector<ssa::Bits> use = bbIn, def = bbIn;

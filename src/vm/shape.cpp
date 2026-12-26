@@ -389,6 +389,8 @@ Shape* VM::rootShapeSlow(JSObject* proto, std::uint8_t aux)
     Shape** first = &nullRoot_;
     if (proto)
         first = &proto->rareOf(*this).childRoot;
+    if (const int k = Shape::auxIndex(aux); *first && k >= 0 && (*first)->auxIds[k])
+        return shapeById((*first)->auxIds[k]);
     for (Shape* s = *first; s; s = s->nextAux)
         if (s->aux == aux && !(s->flags & Shape::kOwnRoot))
             return s;
@@ -406,6 +408,7 @@ Shape* VM::rootShapeSlow(JSObject* proto, std::uint8_t aux)
         (*first)->nextAux = root;
     } else {
         root->base = root;
+        root->slotHint = Shape::kUnsettled;
         if (proto) {
             proto->h.flags |= cellflags::kIsProto;
             noteProtoChain(proto->proto(*this));  // a proxy as `proto` itself is met by the walks that fill the cache

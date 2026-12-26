@@ -827,6 +827,10 @@ struct VM : EngineRuntime, RealmState
     /// A plain object with `aux` inline slots, with the shapes of `root`.
     JSObject* newObject(Shape* root, std::uint8_t aux = 3);
     JSObject* newObject(JSObject* proto, std::uint8_t aux = 3);
+    /// `this` for `new f`, whose prototype has the root `root`.
+    JSObject* newThis(JSFunction* f, Shape* root);
+    /// Give the first objects made under the prototype of the first root `base`, and all to come, the slots those had use for.
+    void settleSlots(JSFunction* f, Shape* base);
     JSArray* newArray(JSObject* proto, std::uint32_t length = 0, std::uint32_t capacity = 0);
     /// An array a program makes with nothing in it (`[]`, `new Array(n)`) at instruction `index` of `code` (null: not
     /// known). When `arrayKinds`: one of int32s to start with, unless arrays made at that place turned into doubles or
@@ -1634,6 +1638,7 @@ private:
 
     GcList finalizable_;  ///< `needsFinalizer`
     GcList foreign_;      ///< `holdForeign`
+    std::unordered_map<Shape*, Shape::FirstMade> settling_;  ///< by first root
     internal::Vec<Shape*> deadRoots_;         ///< of prototypes that a collection found dead: their trees go at its end
     internal::Vec<NativeState*> deadStates_;  ///< of objects found dead: deleted at the end of the collection, as a host's may call back
     void releaseDeadStates() noexcept;

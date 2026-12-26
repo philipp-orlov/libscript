@@ -1875,7 +1875,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
     if (isNew) {
         const JSValue pv = *f->slotAt(2);
         Shape* root = vm.rootShapeFor(isObject(pv) ? asObject(pv) : vm.protos.object, 3);
-        JSObject* made = vm.newObject(root, newSlotsOf(vm, f, root));
+        JSObject* made = vm.newThis(f, root);
         setRegister(vm, R[base + 1], toJSValue(made));
     }
     if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) && !isObject(newR[0])) {
@@ -1923,7 +1923,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNewThis(VM* vm, JSFunction* f
     try {
         const JSValue pv = *f->slotAt(2);
         Shape* root = vm->rootShapeFor(isObject(pv) ? asObject(pv) : vm->protos.object, 3);
-        return toJSValue(vm->newObject(root, newSlotsOf(*vm, f, root))).bits;
+        return toJSValue(vm->newThis(f, root)).bits;
     } catch (...) {
         pendingException = std::current_exception();
         return 0;

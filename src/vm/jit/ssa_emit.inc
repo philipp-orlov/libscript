@@ -4516,6 +4516,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
     const JSValue pv = *f->slotAt(2);
     if (!isObject(pv))
         return false;
+    vm_.settleSlots(f, vm_.rootShapeFor(asObject(pv), 3)->base);
     const Shape* root = vm_.rootShapeFor(asObject(pv), 3);
     SsaNew p;
     p.fn = known;

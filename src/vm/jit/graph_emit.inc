@@ -5131,6 +5131,7 @@ Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
     t->argsEntry = t->rx + job->argsAt;
     t->osr.assign(job->osr.begin(), job->osr.end());
     t->ctor = B.ssaCtor_;
+    t->patched = true;
     for (const auto& [at, bad] : B.epochSites_)
         t->epochSites.emplace_back(std::uint32_t(at), std::uint32_t(bad->pos));
     for (const auto& [at, out] : B.pollSites_)

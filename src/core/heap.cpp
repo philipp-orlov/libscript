@@ -8,6 +8,7 @@
 #include "sys/proc.hpp"
 
 #include <algorithm>
+#include <ctime>
 
 #if SCRIPT_ENGINE_TYPED
 #include "script/internal/typed/runtime.hpp"
@@ -459,6 +460,10 @@ constexpr std::uint64_t kTimeCheckBytes = 1u << 20;  ///< made between two looks
 /// How much is made between two looks at whether the heap has fallen that far.
 constexpr std::uint64_t kBurstCheckBytes = 1u << 20;
 
+/// The time this process has computed. What a collection costs is told by it: the clock on the wall counts what other
+/// processes ran in between as well.
+std::uint64_t computedNs() noexcept { return std::uint64_t(std::clock()) * (1000000000u / CLOCKS_PER_SEC); }
+
 }  // namespace
 
 ContextImpl::ContextImpl(Context& ownerContext, const Context::Options& opts)
@@ -865,12 +870,16 @@ void ContextImpl::collectCycles(bool minor, bool paced)
         if (trimsNow || !lastTrimNs_)
             lastTrimNs_ = now;
         ++gcRuns;
+        const std::uint64_t computed = computedNs();
         vm().collect(paced);
-        const std::uint64_t end = sys::monotonicNs();
+        const std::uint64_t end = sys::monotonicNs(), computedEnd = computedNs();
+        // (Threads at the same time compute more than passes.)
+        const std::uint64_t took = std::min(end - now, computedEnd - computed);
         if (paced && lastCollectNs_)
-            paceBudget(end - now, now - lastCollectNs_);
+            paceBudget(took, std::min(now - lastCollectNs_, computed - lastCollectComputed_));
         lastCollectNs_ = end;
-        lastCollectTook_ = end - now;
+        lastCollectComputed_ = computedEnd;
+        lastCollectTook_ = took;
         if (!typedIfAny()) {
             if (trimsNow) {
                 trimBuffers();

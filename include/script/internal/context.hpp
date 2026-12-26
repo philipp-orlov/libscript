@@ -220,7 +220,8 @@ struct ContextImpl
     /// A heap that has become small again waits long for its budget: `collectTracedIfDue` looks at the time as well.
     std::uint64_t timeCheckAt_ = 0;      ///< the `totalAllocated` of the next look
     std::uint64_t lastCollectNs_ = 0;    ///< when the last collection ended
-    std::uint64_t lastCollectTook_ = 0;  ///< and how long it took
+    std::uint64_t lastCollectComputed_ = 0;  ///< and what the process had computed by then
+    std::uint64_t lastCollectTook_ = 0;  ///< the computing it took
     void useTracedHeap();
 
     /// Allocate a cell from the pool and register it with the heap. Budgets

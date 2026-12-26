@@ -309,7 +309,7 @@ void VM::retireShapeTree(Shape* root) noexcept
         try {
             for (const Transition& t : s->transitions)
                 pending.push_back(t.next);
-            if (s->dictShape)
+            if ((s->flags & Shape::kRoot) && s->dictShape)
                 pending.push_back(s->dictShape);
         } catch (...) {
             // What cannot be listed stays, as it did.

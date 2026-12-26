@@ -62,6 +62,7 @@ struct ProgramFunctions
 {
     NameTable names;
     std::unordered_map<std::uint32_t, FunctionSummary> functions;
+    std::size_t least = 0;  ///< the bytes of a function that is left to compile
 };
 
 /// Told of each function that a parser has read and that may be left to compile (`Parser::useSink`).
@@ -90,9 +91,12 @@ class FunctionTexts
 public:
     static constexpr std::size_t kProgramBytes = 64 * 1024;  ///< a smaller program is compiled at once
     static constexpr std::size_t kFunctionBytes = 128;       ///< likewise a smaller function
+    static constexpr std::size_t kKnownBytes = 32;           ///< but this when programs come again: reading it costs more than a look
 
     /// A program of at least `kProgramBytes` is about to be parsed. Forgets what the last few programs did not have.
     void begin();
+    /// Whether functions of the last few programs came again.
+    bool repeats() const noexcept { return count_ != 0; }
     /// It is compiled: other programs (another language, a part of one) are not to be kept.
     void end() noexcept { open_ = false; }
     /// The function that `rest`, the text from a `function` or `async function` on, starts with, if it is known.
@@ -103,7 +107,7 @@ public:
     void add(std::unique_ptr<FunctionText> function);
 
 private:
-    static constexpr std::size_t kHashed = 64;     ///< the bytes of a text that name its list
+    static constexpr std::size_t kHashed = kKnownBytes;  ///< the bytes of a text that name its list
     static constexpr std::size_t kAlike = 16;      ///< the longest list
     static constexpr std::size_t kMost = 1 << 15;  ///< the most functions kept
     static constexpr std::uint32_t kKept = 4;      ///< the programs without it that a function outlives

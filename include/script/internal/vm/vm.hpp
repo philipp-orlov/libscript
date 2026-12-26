@@ -691,6 +691,7 @@ struct VM : EngineRuntime, RealmState
     /// The code that the baseline code of all functions shares (jit/site_stubs.inc), set with the first of it.
     void* siteCode[104] = {};
     void* siteHeap = nullptr;  ///< `ctx.traced`, for that code
+    internal::ContextImpl* siteContext = nullptr;  ///< `&ctx`
     explicit VM(ContextImpl& context);
     ~VM() override;
     VM(const VM&) = delete;
@@ -1567,8 +1568,19 @@ struct VM : EngineRuntime, RealmState
         StringCell* tail = nullptr;
         StringCell* joined = nullptr;
     };
-    static constexpr std::size_t kJoinsSeen = 256;
+    static constexpr std::size_t kJoinsSeen = 1024;
     JoinSeen joinsSeen[kJoinsSeen];
+    /// The last count of one character in a long text (`text.match(/\n/g)`): the beginning of a program is asked about again and
+    /// again, each time a little longer. The collector reads `whole` here, so its characters stay.
+    struct UnitCount
+    {
+        StringCell* whole = nullptr;
+        const Char* chars = nullptr;
+        std::size_t length = 0, last = 0;
+        std::uint32_t count = 0;
+        Char unit = 0;
+    };
+    UnitCount unitCount;
     std::size_t jsonRoom = 0;  ///< how many characters the next JSON.stringify starts with room for
     /// Where the next call of the built-in JSON.stringify writes its text as UTF-8, a piece at a time, instead of making a
     /// string (`Value::writeJson`); taken, and cleared, as that call starts.
@@ -1578,14 +1590,15 @@ struct VM : EngineRuntime, RealmState
         void* context;
     };
     JsonSink* jsonSink = nullptr;
-    /// JSON.stringify's names of a plain object's shape, read off the shape once and kept from call to call (shape ids are
-    /// not used twice): each name (counted), its slot, and its text quoted with the colon. `busy` while objects of the
-    /// shape are being written, when the entry is not to be replaced.
+    /// JSON.stringify's names of a plain object's shape, read off the shape once and kept from call to call in an entry
+    /// that `Shape::jsonKeys` points to: each name (counted), its slot, and its text quoted with the colon. `busy` while
+    /// objects of the shape are being written, when the entry is not to be replaced.
     struct JsonShapeKeys
     {
         std::uint32_t shape = 0;
         int busy = 0;
         bool clean = false;  ///< the prototype is Object.prototype and no name is `toJSON`
+        bool bytewise = false;  ///< `clean`, and no unit of a name is past 255
         internal::Vec<Key> names;
         Vec<std::uint32_t> slots;
         String quoted;  ///< the names one after the other, each in quotes with its colon; eight units of room after them
@@ -1595,15 +1608,16 @@ struct VM : EngineRuntime, RealmState
         {
             std::uint8_t start[16];  ///< the first 16 of its bytes
             std::uint32_t length;
-            std::uint32_t slot;
-            std::uint32_t from;      ///< where all of them are in `bytes`
+            std::int32_t at;     ///< where the value is: so many bytes from the start of the cell, or slot ~at of `slots`
+            std::uint32_t from;  ///< where all of them are in `bytes`
         };
-        Vec<Name> written;        ///< empty when a unit of a name is past 255 (or there is none)
+        Vec<Name> written;        ///< when `bytewise`
         Vec<std::uint8_t> bytes;  ///< with 16 bytes of room at the end
     };
-    static constexpr std::size_t kJsonShapes = 128;  ///< two for a shape
-    JsonShapeKeys jsonShapes[kJsonShapes];
-    std::uint32_t jsonShapeTurn = 0;  ///< which of two taken entries the next shape replaces
+    static constexpr std::size_t kJsonShapes = 512;  ///< the most entries: past them a new shape takes the place of another
+    std::vector<std::unique_ptr<JsonShapeKeys>> jsonShapes;
+    JsonShapeKeys jsonNoKeys[2];  ///< of every root (`{}`), which has no names: the second when it is `clean`
+    std::uint32_t jsonShapeTurn = 0;  ///< whose place the next one takes, modulo `kJsonShapes`
     /// JSON.parse's steps from the shape of a plain object to the next: the name added (counted) and the shape after
     /// it, kept from call to call (shape ids are not used twice), two for a shape and the start of a name. An object like one read before
     /// is built with no lookup of a name.
@@ -1622,6 +1636,19 @@ struct VM : EngineRuntime, RealmState
     static constexpr std::size_t kJsonStepBits = 8;  ///< two steps in each of 2^bits buckets
     static constexpr std::size_t kJsonSteps = std::size_t{2} << kJsonStepBits;
     JsonStep jsonSteps[kJsonSteps];
+    /// A text made by JSON.parse, by what the source has at its place: one met again in the same parse (`turn`) is the same
+    /// string. Not held: what is being read holds each of them, until a property is given a value a second time (then all are
+    /// forgotten).
+    struct JsonText
+    {
+        std::uint64_t first = 0, last = 0;  ///< its first and its last eight bytes in the source (both the whole of a shorter one)
+        const void* at = nullptr;
+        std::uint32_t length = 0, turn = 0;
+        JSValue value;
+    };
+    static constexpr std::size_t kJsonTexts = 512;  ///< two in each of 256 buckets
+    JsonText jsonTexts[kJsonTexts];
+    std::uint32_t jsonTurn = 0;
     /// A shape of JSON.parse's steps, and the shape of the same names whose objects have room in place for all of them.
     /// (An id of a shape that is gone is no shape's: the reader looks.)
     struct JsonFinal

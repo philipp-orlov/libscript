@@ -194,6 +194,14 @@ struct GraphLower
                 return ty::Str;
             return typeOfArith(arith(i, op, a, b));
         }
+        case Op::Append: {
+            const std::uint16_t a = g(in.a), b = g(in.b);
+            return !a || !b ? 0 : within(a, ty::Str) || within(b, ty::Str) ? ty::Str : ty::Any;
+        }
+        case Op::AppendAll: {
+            const std::uint16_t a = g(in.a);
+            return !a || within(a, ty::Str) ? a : std::uint16_t(ty::Any);
+        }
         case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod: case Op::Exp: {
             const std::uint16_t a = g(in.b), b = g(in.c);
             return a && b ? typeOfArith(arith(i, op, a, b)) : 0;
@@ -825,6 +833,9 @@ struct GraphLower
         if (!prim(ra) || (!one && !prim(rb)))
             return generic();
         const bool text = op == Op::Add && (within(typeReg(ra), ty::Str) || (!one && within(typeReg(rb), ty::Str)));
+        // (BigInts have an entry of their own in the template.)
+        if (op == Op::Add && !one && !noted(i_, note::Shape) && (text || i_ >= code.prof.size() || !(code.prof[i_] & kProfBig)))
+            return def(make(NOp::Join, text ? ty::Str : ty::Prim, asTag(reg(ra)), asTag(reg(rb))));
         quiet(text ? ty::Str : ty::Prim);
     }
     /// The registers the instruction wrote, from `k` on, read from the frame.
@@ -1536,6 +1547,40 @@ struct GraphLower
         ObjClass cls;
         return !(ep & ~(elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray)) && !oneClass(ep, &cls);
     }
+    /// What the place in hand found last under a private name, while objects of that shape live; null for no such place.
+    const PrivateCache* privateSite()
+    {
+        if (!(code.flags & CodeBlock::kPrivate) || i_ >= code.privCaches.size())
+            return nullptr;
+        const PrivateCache& pc = code.privCaches[i_];
+        return pc.key && pc.shape && B.liveShape(pc.shape) ? &pc : nullptr;
+    }
+    /// The object of a private name's place, its name and shape looked at; the check of the shape goes to `tok`.
+    Id privateBase(const PrivateCache& pc, unsigned object, unsigned name, Id* tok)
+    {
+        const JSValue key = JSValue::cell(reinterpret_cast<CellPtr>(const_cast<void*>(pc.key)));
+        B.holdValue(key);
+        ckBits(asTag(reg(name)), key.bits);
+        const Id o = asTag(reg(object));
+        *tok = ckShape(o, pc.shape);
+        return o;
+    }
+    /// `#x = v` of a class body, and a private method: the field added the way the place added it last.
+    bool defPrivate()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const PrivateCache* pc = noted(i_, note::Shape | note::Other | note::Miss) ? nullptr : privateSite();
+        if (!pc || !pc->next || !B.liveShape(pc->next) || pc->index >= B.liveShape(pc->shape)->aux)
+            return false;
+        Id tok;
+        const Id o = privateBase(*pc, in.a, in.b, &tok);
+        make1(NOp::CkFlags, 0, o, 0, cellflags::kIsProto | cellflags::kNotExtensible, tok);
+        const Id v = make(NOp::StAdd, 0, o, asTag(reg(in.c)), tok);
+        at(v).imm = std::uint64_t(pc->shape) << 32 | pc->index;
+        at(v).aux = pc->next;
+        return true;
+    }
     bool getElem()
     {
         using namespace graph;
@@ -1547,20 +1592,20 @@ struct GraphLower
             def(callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadKeyed), {CCallee::kVm, 0, 1}, asTag(reg(in.b)), asTag(reg(in.c))));
             return true;
         }
-        if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses()))
-            return false;
-        if (B.ssaPrivateSite(i_)) {
-            const PrivateCache& pc = code.privCaches[i_];
-            const Shape* s = B.liveShape(pc.shape);
-            if (!s || noted(i_, note::Shape))
-                return false;
-            const JSValue key = JSValue::cell(reinterpret_cast<CellPtr>(const_cast<void*>(pc.key)));
-            B.holdValue(key);
-            ckBits(asTag(reg(in.c)), key.bits);
-            const Id o = asTag(reg(in.b));
-            def(ldSlot(o, pc.shape, pc.index, s->aux, ckShape(o, pc.shape)));
+        if (const PrivateCache* pc = noted(i_, note::Other | note::Miss) ? nullptr : privateSite()) {
+            if (noted(i_, note::Shape)) {
+                // Objects of several shapes (of classes that extend the one with the name): by the table.
+                const Id o = asTag(reg(in.b));
+                def(readTable(o, asTag(reg(in.c)), ckObj(o), 0));
+                return true;
+            }
+            Id tok;
+            const Id o = privateBase(*pc, in.b, in.c, &tok);
+            def(ldSlot(o, pc->shape, pc->index, B.liveShape(pc->shape)->aux, tok));
             return true;
         }
+        if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses()))
+            return false;
         const Id o = asTag(reg(in.b));
         if (ep == elemprof::kString) {
             if (noted(i_, note::Miss))
@@ -1643,6 +1688,20 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
+        if (const PrivateCache* pc = noted(i_, note::Other | note::Miss) ? nullptr : privateSite()) {
+            if (noted(i_, note::Shape))
+                return false;
+            Id tok;
+            const Id o = privateBase(*pc, in.a, in.b, &tok);
+            const std::uint32_t inside = B.liveShape(pc->shape)->aux;
+            const Id x = asTag(reg(in.c));
+            const Id out = pc->index >= inside ? make(NOp::LdOut, 0, o, tok) : kNo;
+            const Id v = make(NOp::StSlot, 0, o, x, tok);
+            at(v).in[3] = out;
+            at(v).imm = std::uint64_t(pc->shape) << 32 | pc->index;
+            at(v).aux = inside;
+            return true;
+        }
         if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses()))
             return false;
         const std::uint16_t ep = elemKinds();
@@ -1929,6 +1988,15 @@ struct GraphLower
             if (m == MathOp::None || m >= MathOp::Min || m == MathOp::Imul)
                 f = nullptr;
         }
+        if (!f && in.c == 1 && !noted(i_, note::Shape | note::NotNum) && !nativeGuess() && i_ < code.callProf.size() && !code.callProf[i_] &&
+            (think(in.b) & ty::Obj) && (think(in.b + 2u) & ty::Num)) {
+            // A variable's, never a script function so far: the functions of `Math` are the ones worth a guess.
+            const Id fn = make(NOp::MathFn, 0, asTag(reg(in.b)));
+            const Id v = make(NOp::CallF1, ty::Num, asF64(reg(in.b + 2u)), fn);
+            at(v).flag |= kFDirty | kFImm;
+            def(v);
+            return true;
+        }
         if (!f)
             return false;
         const MathOp m = mathOp(f->rare()->native, f->rare()->nativeData);
@@ -2177,13 +2245,20 @@ struct GraphLower
                 // `Number.isInteger(x)` (0), `isNaN` (1), `isFinite` (2) of a number: a whole one says all.
                 const int mode = int(reinterpret_cast<std::intptr_t>(f->rare()->nativeData));
                 const std::uint16_t tx = think(in.b + 2u);
-                const bool whole = within(tx, ty::Int) && !noted(i_, note::NotInt);
-                if (mode > 2 || (!whole && !within(tx, ty::Num)) || noted(i_, note::NotNum))
-                    return false;
+                const Id v = reg(in.b + 2u);
+                const bool whole = at(v).rep == Rep::I32 || (at(v).rep == Rep::Tag && (tx & ty::Int) && !noted(i_, note::NotInt));
                 callee(f);
+                if (mode > 2 || !(tx & ty::Num) || noted(i_, note::NotNum)) {
+                    def(pureC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphNumberIs), {0, kImm + std::int64_t(mode)}, asTag(v)));
+                    return true;
+                }
                 if (whole) {
-                    asI32(reg(in.b + 2u), false);
-                    def(konst(JSValue::boolean(mode != 1)));
+                    if (at(v).rep == Rep::Tag) {
+                        make(NOp::CkInt, 0, v);
+                        def(konst(JSValue::boolean(mode != 1)));
+                    } else {
+                        def(cmp(NOp::CmpI, mode != 1 ? EQ : NE, v, v));  // (what is made of this holds the checks behind `v`)
+                    }
                     return true;
                 }
                 const Id x = asF64(reg(in.b + 2u));
@@ -2264,7 +2339,10 @@ struct GraphLower
         if (nat == stringFromCharCodeNative()) {
             callee(f);
             B.ssaSmallStrings();
-            def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphFromCharCode), {kVm, 0}, arg(1)));
+            if (within(at(arg(1)).type, ty::Int) && !noted(i_, note::Miss))
+                def(make(NOp::CharStr, ty::Str, asI32(arg(1))));
+            else
+                def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphFromCharCode), {kVm, 0}, arg(1)));
             return true;
         }
         if (nat == stringIndexOfNative() || nat == arrayIndexOfNative()) {
@@ -2950,6 +3028,10 @@ struct GraphLower
                 generic();
             }
             return;
+        case Op::DefPrivate: case Op::DefPrivMethod:
+            if (!defPrivate())
+                generic();
+            return;
         case Op::PutProp: case Op::InitProp:
             if (!putProp()) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -3054,6 +3136,16 @@ struct GraphLower
         case Op::Append: case Op::Unshare:
             // (`s += x` in place; or the array a spread goes into: a new one's, but what it takes may run script.)
             literals_.erase(in.a);
+            if (!noted(i_, note::Shape) && within(think(in.a), ty::Str) && (op == Op::Unshare || prim(in.b))) {
+                const Id s = asTag(reg(in.a));
+                ckType(s, ty::Str);
+                if (op == Op::Unshare) {
+                    make(NOp::Unshare, 0, s);
+                    return;
+                }
+                const Id t = asTag(reg(in.b));
+                return def(make(NOp::Append, ty::Str, s, t));
+            }
             return !noted(i_, note::Shape) && within(think(in.a), ty::Str) && prim(in.a) && (op == Op::Unshare || prim(in.b)) ? quiet() : generic();
         case Op::ToString: case Op::ToConcat: return prim(in.b) ? quiet(op == Op::ToString ? ty::Str | ty::Num : ty::Any) : generic();
         case Op::StrCat: return quiet(ty::Str);

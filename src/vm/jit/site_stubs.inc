@@ -73,6 +73,7 @@ bool Baseline::sitesReady()
             vm::release(vm_.typeofName(k));  // (kept by the VM)
         megaTable();
         vm_.siteHeap = vm_.ctx.traced;
+        vm_.siteContext = &vm_.ctx;
     }
     if (!vm_.arrayRootShape)
         vm_.arrayRootShape = vm_.rootShapeFor(vm_.protos.array, 0)->id;

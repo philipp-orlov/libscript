@@ -51,6 +51,8 @@ TEST(aBuiltStringThatIsStoredKeepsLittleRoom)
     js::Context ctx;
     ctx.eval("0");
     ctx.eval("globalThis.kept = []; function build(n) { let s = ''; for (let i = 0; i < n; i++) s += 'abcdefg'; kept.push(s); }");
+    ctx.eval("for (let i = 0; i < 20000; i++) build(20); kept.length = 0");  // (the optimized code stores strings too)
+    ctx.collectGarbage();
     for (const int pieces : {32113, 108523, 244408}) {
         const auto before = ctx.stats().heapBytes;
         ctx.eval(("build(" + std::to_string(pieces) + ")").c_str());

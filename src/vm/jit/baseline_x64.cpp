@@ -291,16 +291,18 @@ int compareJump(VM& vm, Op op, JSValue a, JSValue b)
     }
     return holds != negated;
 }
-/// The same for the SSA tier: `kStepJump`, `kStepFall`, or 0.
+/// Which comparing jumps are taken by how the two compare (bit 0 less, 1 the same, 2 greater): JLt, JLe, JGt, JGe, then those
+/// negated. `JLtI` to `JNotGeI` lie in the same order.
+constexpr std::uint8_t kTakenByOrder[8] = {1, 3, 4, 6, 6, 4, 3, 1};
+static_assert(int(Op::JLe) == int(Op::JLt) + 1 && int(Op::JGt) == int(Op::JLt) + 2 && int(Op::JGe) == int(Op::JLt) + 3 &&
+              int(Op::JNotLt) == int(Op::JLt) + 4 && int(Op::JNotGe) == int(Op::JLt) + 7 && int(Op::JNotGeI) == int(Op::JLtI) + 7 &&
+              int(Op::JNotGe) < int(Op::JStrictEq) && int(Op::JNotGe) < int(Op::JStrictNe));
+/// `compareJump` for the SSA tier: `kStepJump`, `kStepFall`, or 0.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCompareJump(VM* vm, std::uint64_t a, std::uint64_t b, std::uint32_t op)
 {
     if (isString(JSValue::raw(a)) && isString(JSValue::raw(b)) && Op(op) >= Op::JLt && Op(op) <= Op::JNotGe) {
-        // By how the texts compare (bit 0 less, 1 the same, 2 greater): JLt, JLe, JGt, JGe, then those negated.
-        static_assert(int(Op::JLe) == int(Op::JLt) + 1 && int(Op::JGt) == int(Op::JLt) + 2 && int(Op::JGe) == int(Op::JLt) + 3 &&
-                      int(Op::JNotLt) == int(Op::JLt) + 4 && int(Op::JNotGe) == int(Op::JLt) + 7);
-        static constexpr std::uint8_t kTaken[8] = {1, 3, 4, 6, 6, 4, 3, 1};
         const int c = compareStrings(JSValue::raw(a), JSValue::raw(b));
-        const std::uint64_t taken = kTaken[op - std::uint32_t(Op::JLt)] >> (c + 1) & 1u;  // (`c` is -1, 0 or 1)
+        const std::uint64_t taken = kTakenByOrder[op - std::uint32_t(Op::JLt)] >> (c + 1) & 1u;  // (`c` is -1, 0 or 1)
         return kStepFall ^ ((kStepFall ^ kStepJump) & (0 - taken));
     }
     const int taken = compareJump(*vm, Op(op), JSValue::raw(a), JSValue::raw(b));
@@ -327,7 +329,12 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitStep(VM* vm, std::uint32_t in
         const bool back = in.jump16() < 0;
         if (op >= Op::JLt && op <= Op::JNotGeI && (!back || (vm->ticks > 1 && code->tier2Counter > 1))) {
             const bool imm = op >= Op::JLtI;
-            const int taken = compareJump(*vm, op, fr->R[in.a], imm ? JSValue::int32(std::int16_t(in.b)) : fr->R[in.b]);
+            const JSValue a = fr->R[in.a], b = imm ? JSValue::int32(std::int16_t(in.b)) : fr->R[in.b];
+            int taken;
+            if (isBigInt(a) && (imm || (op <= Op::JNotGe && isBigInt(b))))
+                taken = kTakenByOrder[int(op) - int(imm ? Op::JLtI : Op::JLt)] >> ((b.isInt32() ? bigintOrderInt(a, b.asInt32()) : bigintOrder(a, b)) + 1) & 1;
+            else
+                taken = compareJump(*vm, op, a, b);
             if (taken >= 0) {
                 if (back && taken) {
                     --vm->ticks;
@@ -1468,6 +1475,13 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header, 
     return to;
 }
 
+/// How many calls and rounds until `code` looks whether a helper is done with its optimized code. A long block gets there seldom,
+/// and each time is worth more of them.
+std::int32_t lookAgain(const VM& vm, const CodeBlock& code) noexcept
+{
+    return std::min(std::max(1, vm.tier2Threshold / 8), std::max(25, 8000 / std::int32_t(code.code.size() + 1)));
+}
+
 /// The baseline code's counter ran out at the function's entry (`header` is ~0u) or a loop's back edge: compile the
 /// optimizing tier if it is not there, and return the way into it from the loop, if there is one.
 extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
@@ -1536,6 +1550,12 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             CodeBlock* code;
             ~Entered() { code->hotness = std::uint32_t(std::max(0, code->tier2Counter)); }
         } const entered{code};
+#if defined(__aarch64__)
+        if (!copied && code->tier1->graphJob && !graphJobDone(code->tier1->graphJob)) {
+            code->tier2Counter = lookAgain(*vm, *code);
+            return nullptr;
+        }
+#endif
         const bool active = code->tier2 && !code->tier2->retired && !wanted && (copied || code->tier1->entry == code->tier2->entry);
         code->constructed = code->constructed || fr->construct;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -1594,7 +1614,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
                 return to;
         const bool failed = !later && !active && !installTier2(vm, code, {fr->R, header, fr->argc, brief}, &later);
         if (later) {
-            code->tier2Counter = std::max(1, vm->tier2Threshold / 8);
+            code->tier2Counter = lookAgain(*vm, code->mergedCopy ? *code->mergedCopy : *code);
             return nullptr;
         }
         if (failed) {
@@ -1897,6 +1917,16 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
             vm.stackTop = R + code->nregs;
             const std::uint32_t n = argc ? std::uint32_t(R[base + 2].asInt32()) : 0;
             return {handOver(vm, toJSValue(vm.newFreshArray(code, index, n)).bits), 1};
+        }
+        if (isSuper && toJSValue(f).bits == vm.arrayConstructor.bits && isObject(R[base + 1]) &&
+            (argc == 0 || (argc == 1 && R[base + 2].isInt32() && std::uint32_t(R[base + 2].asInt32()) <= JSArray::kMaxDenseGap))) {
+            // `super(n)` of a class of arrays: the array at once, with the prototype `this` was made with.
+            vm.stackTop = R + code->nregs;
+            JSObject* proto = asObject(R[base + 1])->proto(vm);
+            JSArray* a = vm.newFreshArray(nullptr, 0, argc ? std::uint32_t(R[base + 2].asInt32()) : 0);
+            if (proto && proto != vm.protos.array)
+                a->h.shape = vm.rootShapeFor(proto, 0)->id;
+            return {handOver(vm, toJSValue(a).bits), 1};
         }
         Rare* r = f->rare();
         if (isNew && (f->flags & JSFunction::kTypedCtor) && argc == 1 && R[base + 2].isInt32() &&
@@ -11922,6 +11952,7 @@ void Baseline::ret(std::uint32_t i, const Ins& in, bool numberInRax, const std::
 #include "site_stubs.inc"
 #include "lir_build.inc"
 #if defined(__aarch64__)
+#include "text_stubs.inc"
 #include "graph_lower.inc"
 #include "graph_emit.inc"
 #endif
@@ -12325,11 +12356,13 @@ bool VM::forgetShapeIds() noexcept
         release(entry.keys);
         entry = ForInNames{};
     }
-    for (JsonShapeKeys& entry : jsonShapes) {
-        for (Key k : entry.names)
+    for (const auto& entry : jsonShapes) {
+        for (Key k : entry->names)
             release(JSValue::cell(k));
-        entry = JsonShapeKeys{};
+        if (Shape* shape = shapeById(entry->shape); shape && shape->jsonKeys == entry.get())
+            shape->jsonKeys = nullptr;
     }
+    jsonShapes.clear();
     jsonShapeTurn = 0;
     for (JsonStep& step : jsonSteps) {
         if (step.key)

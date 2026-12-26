@@ -3265,7 +3265,7 @@ struct Pass
         }
     }
     /// A comparison only a branch wants is the branch's.
-    void fuse()
+    void countUses()
     {
         for (Node& n : g.nodes)
             n.uses = 0;
@@ -3274,6 +3274,10 @@ struct Pass
                 g.eachIn(g.nodes[v], [&](Id x) { g.nodes[x].uses = std::uint16_t(std::min(0xFFFF, g.nodes[x].uses + 1)); });
                 g.eachState(g.nodes[v], [&](std::uint16_t, Id x) { g.nodes[x].uses = std::uint16_t(std::min(0xFFFF, g.nodes[x].uses + 1)); });
             }
+    }
+    void fuse()
+    {
+        countUses();
         for (GBlock& b : g.blocks) {
             if (b.code.empty())
                 continue;
@@ -3321,6 +3325,263 @@ struct Pass
             t.in[0] = c.in[0];
         }
         dead();
+    }
+
+    /// Two operations on int32s that are one instruction: a product added or taken away, an operand shifted, some of the bits.
+    void combine()
+    {
+        countUses();
+        auto part = [&](Id x, const Node& n) { return x != kNo && g.nodes[x].uses == 1 && g.nodes[x].block == n.block; };
+        auto shifted = [&](Id x, const Node& n) {
+            const NOp op = x == kNo ? NOp::Dead : g.nodes[x].op;
+            return (op == NOp::ShlI || op == NOp::ShrI || op == NOp::UShrI) && (g.nodes[x].flag & kFImm) && (g.nodes[x].imm & 31) && part(x, n);
+        };
+        for (GBlock& b : g.blocks)
+            for (Id v : b.code) {
+                Node& n = g.nodes[v];
+                const int k = n.op == NOp::AddI ? 0 : n.op == NOp::SubI ? 1 : n.op == NOp::AndI ? 2 : n.op == NOp::OrI ? 3 : n.op == NOp::XorI ? 4 : -1;
+                if (k < 0)
+                    continue;
+                if (n.flag & kFImm) {
+                    // `x >> s & 0xff`
+                    const std::uint32_t mask = std::uint32_t(n.imm), s = shifted(n.in[0], n) ? std::uint32_t(g.nodes[n.in[0]].imm & 31) : 0;
+                    const std::uint32_t width = mask && !(mask & (mask + 1)) ? std::uint32_t(__builtin_popcount(mask)) : 0;
+                    if (k != 2 || !s || g.nodes[n.in[0]].op == NOp::ShlI || !width || s + width > 32)
+                        continue;
+                    n.op = NOp::Bits;
+                    n.flag = 0;
+                    n.aux = s | width << 5;
+                    n.in[0] = g.nodes[n.in[0]].in[0];
+                    continue;
+                }
+                auto product = [&](Id x) { return x != kNo && g.nodes[x].op == NOp::MulI && part(x, n); };
+                if (k < 2 && (product(n.in[1]) || (!k && product(n.in[0])))) {
+                    if (!product(n.in[1]))
+                        std::swap(n.in[0], n.in[1]);
+                    const Node& m = g.nodes[n.in[1]];
+                    n.op = k ? NOp::MSubI : NOp::MAddI;
+                    n.in[2] = n.in[0];
+                    n.in[0] = m.in[0];
+                    n.in[1] = m.in[1];
+                    n.flag = m.flag & kFImm;
+                    n.imm = m.imm;
+                    continue;
+                }
+                if (k != 1 && !shifted(n.in[1], n))
+                    std::swap(n.in[0], n.in[1]);
+                if (!shifted(n.in[1], n))
+                    continue;
+                const Node& m = g.nodes[n.in[1]];
+                n.op = NOp::ShArith;
+                n.cond = std::uint8_t(k);
+                n.aux = std::uint32_t(m.imm & 31) | (m.op == NOp::ShlI ? 0u : m.op == NOp::UShrI ? 1u : 2u) << 5;
+                n.in[1] = m.in[0];
+            }
+        dead();
+    }
+    /// Whole numbers that go round a loop only to be made doubles in it go round as those doubles, where that makes fewer of them:
+    /// each on its own, or those that hand their values on to one another (`before = now; now = next`) together.
+    void doublesAround()
+    {
+        List<Id> made(g.nodes.size(), kNo);            // its `I2F`, the first
+        List<std::uint32_t> asked(g.nodes.size(), 0);  // how many there are of it
+        List<std::uint8_t> other(g.nodes.size(), 0);   // something else wants it: no way out, and no phi (2: one of another block)
+        for (std::uint32_t b = 0; b < g.blocks.size(); ++b)
+            for (Id v : g.blocks[b].code) {
+                const Node& n = g.nodes[v];
+                g.eachIn(n, [&](Id x) {
+                    if (n.op == NOp::I2F) {
+                        ++asked[x];
+                        if (made[x] == kNo)
+                            made[x] = v;
+                    } else if (n.op != NOp::Phi || g.nodes[x].block != b) {
+                        other[x] = 1;
+                    }
+                });
+            }
+        List<Id> of(g.nodes.size(), kNo);  // of a phi that may be one: another of its group, or itself
+        auto group = [&](Id p) {
+            while (of[p] != p)
+                p = of[p];
+            return p;
+        };
+        List<std::uint8_t> now(g.nodes.size(), 0);  // it is one
+        List<int> saved(g.nodes.size(), 0);         // per group
+        List<Id> phis;
+        bool any = false;
+        for (std::uint32_t h = 0; h < g.blocks.size(); ++h) {
+            if (g.blocks[h].gone || !g.blocks[h].header)
+                continue;
+            const List<std::uint32_t> preds = g.blocks[h].preds;
+            phis.clear();
+            for (Id p : g.blocks[h].code) {
+                if (g.nodes[p].op != NOp::Phi)
+                    break;
+                if (g.nodes[p].rep == Rep::I32 && g.nodes[p].type == ty::Int && !other[p])
+                    phis.push_back(p), of[p] = p;
+            }
+            // A phi that hands its value to one that stays whole stays whole too.
+            for (bool more = true; more;) {
+                more = false;
+                for (Id p : g.blocks[h].code) {
+                    if (g.nodes[p].op != NOp::Phi)
+                        break;
+                    if (of[p] == kNo)
+                        for (Id x : g.lists[g.nodes[p].ext])
+                            if (g.nodes[x].op == NOp::Phi && g.nodes[x].block == h && of[x] != kNo)
+                                of[x] = kNo, more = true;
+                }
+            }
+            phis.erase(std::remove_if(phis.begin(), phis.end(), [&](Id p) { return of[p] == kNo; }), phis.end());
+            auto ready = [&](Id x, std::uint32_t pred) { return made[x] != kNo && dominates(g.nodes[made[x]].block, pred); };
+            for (Id p : phis)
+                for (Id x : g.lists[g.nodes[p].ext])
+                    if (of[x] != kNo)
+                        of[group(x)] = group(p);
+            for (Id p : phis) {
+                int& s = saved[group(p)];
+                s += int(asked[p]);
+                for (std::size_t j = 0; j < preds.size(); ++j)
+                    if (const Id x = g.lists[g.nodes[p].ext][j]; preds[j] >= h && of[x] == kNo && !ready(x, preds[j]))
+                        --s;
+            }
+            for (Id p : phis) {
+                if (saved[group(p)] <= 0)
+                    continue;
+                List<Id> in = g.lists[g.nodes[p].ext];
+                for (std::size_t j = 0; j < in.size(); ++j) {
+                    if (of[in[j]] != kNo)
+                        continue;
+                    if (ready(in[j], preds[j])) {
+                        in[j] = made[in[j]];
+                        continue;
+                    }
+                    const Id d = newNode(NOp::I2F, preds[j], g.nodes[p].bc);
+                    g.nodes[d].in[0] = in[j];
+                    g.nodes[d].type = ty::Num;
+                    List<Id>& code = g.blocks[preds[j]].code;
+                    code.insert(code.end() - 1, d);
+                    in[j] = d;
+                }
+                g.lists[g.nodes[p].ext] = in;
+                g.nodes[p].rep = Rep::F64;
+                g.nodes[p].type = ty::Num;
+                now[p] = 1;
+                any = true;
+            }
+            for (Id p : phis)
+                of[p] = kNo;
+        }
+        if (!any)
+            return;
+        // The doubles made of those are those.
+        for (GBlock& b : g.blocks)
+            for (Id v : b.code)
+                if (Node& n = g.nodes[v]; n.op == NOp::I2F && n.in[0] < now.size() && now[n.in[0]])
+                    n.alias = n.in[0];
+        settle();
+        dead();
+    }
+
+    /// A double that each round of a loop makes from that of the round before is made where the next round looks for it: a move on
+    /// that way would cost it half of an addition and more. What still wants the old one then has a copy, made just before.
+    void recurrences()
+    {
+        List<Id> phis;
+        for (std::uint32_t h = 0; h < g.blocks.size(); ++h) {
+            if (g.blocks[h].gone || !g.blocks[h].header)
+                continue;
+            const auto& preds = g.blocks[h].preds;
+            if (preds.size() != 2 || preds[1] < h)
+                continue;
+            phis.clear();
+            for (Id p : g.blocks[h].code) {
+                if (g.nodes[p].op != NOp::Phi)
+                    break;
+                if (g.nodes[p].rep == Rep::F64)
+                    phis.push_back(p);
+            }
+            for (Id p : phis) {
+                const Id x = g.lists[g.nodes[p].ext][1];
+                if (kOps[int(g.nodes[x].op)].rep != Rep::F64 || !(g.flags(x) & nf::Pure) || isConst(g.nodes[x].op) || !inLoop(g.nodes[x].block, h))
+                    continue;
+                const std::uint32_t at = g.nodes[x].block;
+                if (!dominates(at, preds[1]))
+                    continue;
+                // Who wants the old one after that: each must come by here.
+                List<Id> users;
+                List<std::uint32_t> states;
+                List<std::pair<Id, std::size_t>> on;  // (phis, and which way)
+                bool ok = true;
+                for (std::uint32_t b = h; ok && b < g.blocks.size(); ++b) {
+                    bool after = b > at;
+                    for (Id v : g.blocks[b].code) {
+                        const Node& n = g.nodes[v];
+                        if (n.op == NOp::Phi) {
+                            for (std::size_t j = 0; j < g.blocks[b].preds.size(); ++j)
+                                if (g.lists[n.ext][j] == p && g.blocks[b].preds[j] >= at) {
+                                    ok = ok && dominates(at, g.blocks[b].preds[j]);
+                                    on.push_back({v, j});
+                                }
+                            continue;
+                        }
+                        if (v == x) {
+                            after = true;
+                            continue;
+                        }
+                        bool in = false, way = false;
+                        g.eachIn(n, [&](Id y) { in = in || y == p; });
+                        g.eachState(n, [&](std::uint16_t, Id y) { way = way || y == p; });
+                        if (!after) {
+                            continue;
+                        }
+                        if (in)
+                            users.push_back(v);
+                        if (way && std::find(states.begin(), states.end(), n.state) == states.end())
+                            states.push_back(n.state);
+                        ok = ok && (!(in || way) || (dominates(at, b) && (!way || !g.states[n.state].makes)));
+                    }
+                }
+                if (!ok || (users.empty() && states.empty() && on.empty()))
+                    continue;
+                const Id c = newNode(NOp::CopyF, at, g.nodes[x].bc);
+                g.nodes[c].in[0] = p;
+                g.nodes[c].type = g.nodes[p].type;
+                auto& code = g.blocks[at].code;
+                code.insert(std::find(code.begin(), code.end(), x), c);
+                for (Id u : users) {
+                    for (Id& y : g.nodes[u].in)
+                        y = y == p ? c : y;
+                    if (g.nodes[u].ext != kNo)
+                        for (Id& y : g.lists[g.nodes[u].ext])
+                            y = y == p ? c : y;
+                }
+                for (auto& [q, j] : on)
+                    g.lists[g.nodes[q].ext][j] = c;
+                // (What came before keeps its ways out as they are.)
+                for (std::uint32_t s : states) {
+                    State t = g.states[s];
+                    const std::uint32_t first = std::uint32_t(g.regs.size());
+                    for (std::uint32_t k = 0; k < t.count; ++k) {
+                        auto r = g.regs[t.first + k];
+                        if (r.second == p)
+                            r.second = c;
+                        g.regs.push_back(r);
+                    }
+                    t.first = first;
+                    const std::uint32_t copy = std::uint32_t(g.states.size());
+                    g.states.push_back(t);
+                    for (std::uint32_t b = at; b < g.blocks.size(); ++b) {
+                        bool after = b > at;
+                        for (Id v : g.blocks[b].code) {
+                            after = after || v == x;
+                            if (after && v != x && g.nodes[v].state == s)
+                                g.nodes[v].state = copy;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The comparison with a constant that ends block `b`: `hit` and `miss` are places in its `succs`.
@@ -3374,6 +3635,10 @@ struct Pass
             const bool dense = !s.cells && std::int64_t(std::int32_t(most)) - std::int32_t(least) >= 0 && most - least < 4 * s.keys.size() + 8;
             if (s.keys.size() < (dense ? 5u : 8u))
                 continue;
+            for (std::uint64_t k : s.keys) {
+                const std::uint32_t n = s.strings && isString(JSValue::raw(k)) ? asString(JSValue::raw(k))->length : 64;
+                s.lengths = n < 64 && (s.lengths || k == s.keys[0]) ? s.lengths | std::uint64_t(1) << n : 0;
+            }
             GBlock& from = g.blocks[b];
             const Id t = from.code.back();
             from.code.pop_back();
@@ -3642,6 +3907,76 @@ static void oddNaNs(Graph& g)
     });
 }
 
+/// A double goes between memory and the registers of doubles without a way through the others: such a move takes as long there as
+/// six additions. What a load gives becomes `Rep::Raw` when its block does nothing with it but take it for a number, with nothing in
+/// between that may collect garbage (a cell in that form is known to nobody); a store takes the double itself.
+static void floats(Graph& g)
+{
+    List<std::uint32_t> uses(g.nodes.size(), 0);  // but for those of states
+    for (const GBlock& b : g.blocks)
+        for (Id v : b.code)
+            g.eachIn(g.nodes[v], [&](Id x) { ++uses[x]; });
+    Id off = kNo;
+    auto offset = [&] {
+        if (off == kNo) {
+            Node n;
+            n.op = NOp::KF64;
+            n.rep = Rep::F64;
+            n.type = ty::Num;
+            n.imm = kDoubleOffset;
+            off = Id(g.nodes.size());
+            g.nodes.push_back(n);
+        }
+        return off;
+    };
+    struct Open { Id load; std::uint32_t seen; };
+    List<Open> open;
+    List<Id> to(g.nodes.size(), kNo);  // of a boxed double no node wants: the double
+    bool boxes = false;
+    for (GBlock& b : g.blocks) {
+        open.clear();
+        for (Id v : b.code) {
+            const NOp op = g.nodes[v].op;
+            if (op == NOp::LdSlot || op == NOp::LdElem || op == NOp::LdBox || op == NOp::LdFrame) {
+                open.push_back({v, 0});
+                continue;
+            }
+            if (op == NOp::UnboxNum || op == NOp::CkNotBits) {
+                const Id x = g.nodes[v].in[0];
+                const auto o = std::find_if(open.begin(), open.end(), [&](const Open& p) { return p.load == x; });
+                if (o != open.end() && ++o->seen == uses[x] && op == NOp::UnboxNum) {
+                    const Id k = offset();
+                    g.nodes[x].rep = Rep::Raw;
+                    g.nodes[x].in[2] = k;
+                }
+            } else if (op == NOp::StSlot || op == NOp::StBox || op == NOp::StFrame) {
+                const int at = op == NOp::StFrame ? 0 : 1;
+                const Id x = g.nodes[v].in[at];
+                if (g.nodes[x].op == NOp::BoxF64 && !(g.nodes[x].flag & kFDirty)) {
+                    const Id k = offset();
+                    g.nodes[v].in[at] = g.nodes[x].in[0];
+                    g.nodes[v].in[at + 1] = k;
+                    if (!--uses[x])
+                        to[x] = g.nodes[x].in[0], boxes = true;
+                }
+            }
+            // (A C function in line may make a string; those of doubles alone make nothing.)
+            if ((g.flags(v) & (nf::Call | nf::Cold | nf::JsCall)) || ((g.flags(v) & nf::CCall) && op != NOp::CallF1 && op != NOp::CallF2))
+                open.clear();
+        }
+    }
+    if (off == kNo)
+        return;
+    g.blocks[0].code.insert(g.blocks[0].code.end() - 1, off);
+    if (!boxes)
+        return;
+    for (auto& r : g.regs)
+        if (!unmade(r.second) && r.second != kNo && to[r.second] != kNo)
+            r.second = to[r.second];
+    for (GBlock& b : g.blocks)
+        b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return v < to.size() && to[v] != kNo; }), b.code.end());
+}
+
 void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
 {
     Pass p{g, notes, {}};
@@ -3717,13 +4052,29 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
     checked("objects");
     p.stores();
     p.dead();
+    if (on('d')) {
+        p.doublesAround();
+        checked("doubles around loops");
+    }
     p.fuse();
     checked("fuse");
+    if (on('i')) {
+        p.combine();
+        checked("combine");
+    }
+    if (on('c')) {
+        p.recurrences();
+        checked("recurrences");
+    }
     if (on('s')) {
         p.switches();
         checked("switches");
     }
     oddNaNs(g);
+    if (on('l')) {
+        floats(g);
+        checked("floats");
+    }
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("ESC")) {
         for (const GBlock& b : g.blocks)

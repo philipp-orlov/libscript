@@ -2261,6 +2261,17 @@ for(let i=0;i<9000;i++){
  one(r32()%3?a:-a,r32()%4?b:-b)}
 bad.join("; ")||"ok"
 )js", "<test>").toString(), std::string("ok"));
+    // Powers of one limb, of which compiled code keeps the last ones: against the products one by one. And BigInts against
+    // numbers, small ones and others.
+    CHECK_EQ(ctx.eval(R"js(
+{const pow=(b,e)=>b**e,less=(a,b)=>a<b,wrong=[];
+for(let round=0;round<60;round++)for(const b of [0n,1n,-1n,2n,-3n,10n,-10n,0xffffffffffffffffn,-0xffffffffffffffffn,1n<<64n]){
+ let want=1n;for(let e=0;e<(round%20?30:300);e++){const got=pow(b,BigInt(e));if(got!==want)wrong.push(b+"**"+e);want*=b}}
+for(let i=0;i<3000;i++)for(const a of [-(1n<<70n),-5n,0n,5n,1n<<70n])for(const b of [-2147483648,-5,0,5,2147483647,1.5,"7",null])
+ if(less(a,b)!==(Number(a)<Number(b)))wrong.push(a+"<"+b);
+try{pow(2n,-1n);wrong.push("no error")}catch(e){if(!(e instanceof RangeError))wrong.push(String(e))}
+wrong.slice(0,5).join("; ")||"ok"}
+)js", "<test>").toString(), std::string("ok"));
 }
 
 TEST(aCoroutinesLoopsRunInNativeCodeInItsOwnFrame)
@@ -7243,9 +7254,9 @@ TEST(aLargeScriptThatComesAgainIsTheSameProgram)
     options.runtimeCode = true;  // (`eval`)
     js::Context ctx(options);
     CHECK_EQ(ctx.eval(R"js(
-const pad = "/* " + "wide ".repeat(30) + "*/";
+let pad = "/* " + "wide ".repeat(30) + "*/", more = "";
 function program(salt) {
-  let s = "var salt" + salt + " = " + salt + "; var out = [];\n";
+  let s = more + "var salt" + salt + " = " + salt + "; var out = [];\n";
   s += "function declared(a, b, c) { " + pad + "\n\n return a + (b || 0) + salt" + salt + " - " + salt + " }\n";
   s += "function same(a, b = 2, ...rest) { " + pad + "\n return [a, b, rest.length, same.length, typeof outer].join() }\n";
   s += "var expr = function named(n) { " + pad + " return n ? n * named(n - 1) : 1 }; out.push(expr(5), expr.name, expr.length);\n";
@@ -7271,9 +7282,20 @@ function program(salt) {
   return s + "out.join('|')";
 }
 const seen = [];
-for (let salt = 1; salt <= 6; salt++) seen.push((0, eval)(program(salt)));
 let bad = 0;
-for (const s of seen) if (s !== seen[0]) bad++;
+function again() {
+  const now = [];
+  for (let salt = 1; salt <= 6; salt++) now.push((0, eval)(program(salt)));
+  for (const s of now) if (s !== now[0]) bad++;
+  seen.push(now[0]);
+}
+again();
+// Smaller functions, which are known only once a program came again: 330 of them in one line.
+const wide = pad;
+pad = "/* small */"; more = "/* " + "wide ".repeat(16000) + "*/";
+again();
+if (seen[1].replace("40|/ return 8 }", "184|/ return 8 }") !== seen[0]) bad += "; " + seen[1];
+pad = wide; more = "";
 // A text that is known where a function of it cannot stand, or stands for something else.
 const known = "(function () { " + pad + " return this === undefined })";
 let errors = [];

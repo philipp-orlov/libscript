@@ -172,6 +172,9 @@ struct StringCell : GCObject
         /// only passed along (base64, hex, a file's ASCII text). The first look at its UTF-16 units widens them into a
         /// buffer of units once (`kFlattened` from then on) and lets the bytes go.
         kLatin1 = 64,
+        /// The characters are after the cell and stay as they are: units below 256, none of which JSON.stringify writes as an
+        /// escape. It says so the first time.
+        kPlainJson = 128,
         kOutOfLine = kRope | kFlattened | kSlice | kLatin1,  ///< the characters are not after the cell: what native code tests
     };
     bool interned = false;  ///< also present in the context's string table

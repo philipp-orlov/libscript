@@ -37,7 +37,10 @@ using Id = std::uint32_t;
 inline constexpr Id kNo = ~0u;
 
 /// How a value is held: a boxed value, an int32 (a truth value too: 0 or 1), a double, an address that is no cell.
-enum class Rep : std::uint8_t { None, Tag, I32, F64, Ptr, I64 };  // (I64: a whole number a double holds)
+// (I64: a whole number a double holds. Raw: any value, its bits less `kDoubleOffset`, in a register of doubles: a double as it is,
+// everything else some NaN, which the offset makes what it was again. No collection knows a cell by it: `floats`.)
+enum class Rep : std::uint8_t { None, Tag, I32, F64, Ptr, I64, Raw };
+inline bool inFloats(Rep r) noexcept { return r == Rep::F64 || r == Rep::Raw; }
 
 /// What a value can be: a set of these.
 namespace ty {
@@ -361,7 +364,7 @@ enum : std::uint16_t {
     Call = 32,      ///< machine registers a call does not keep are gone after it
     Cold = 64,      ///< may call the runtime out of line, with the registers kept (`state`: the frame it needs)
     JsCall = 128,   ///< runs script: no register but those of `kKeptJs` lives across it
-    CCall = 256,    ///< calls a C function in line that makes no cell and runs no script
+    CCall = 256,    ///< calls a C function in line that runs no script (it may make a string, and so collect)
 };
 }
 
@@ -398,6 +401,10 @@ enum : std::uint16_t {
     X(AddL, I64, nf::Pure)                                        \
     X(SubL, I64, nf::Pure)                                        \
     X(AddI, I32, nf::Pure)                                        \
+    X(MAddI, I32, nf::Pure)                                       \
+    X(MSubI, I32, nf::Pure)                                       \
+    X(ShArith, I32, nf::Pure)                                     \
+    X(Bits, I32, nf::Pure)                                        \
     X(SubI, I32, nf::Pure)                                        \
     X(MulI, I32, nf::Pure)                                        \
     X(AndI, I32, nf::Pure)                                        \
@@ -420,6 +427,7 @@ enum : std::uint16_t {
     X(SubF, F64, nf::Pure)                                        \
     X(MulF, F64, nf::Pure)                                        \
     X(DivF, F64, nf::Pure)                                        \
+    X(CopyF, F64, nf::Pure)                                       \
     X(NegF, F64, nf::Pure)                                        \
     X(AbsF, F64, nf::Pure)                                        \
     X(SqrtF, F64, nf::Pure)                                       \
@@ -430,6 +438,7 @@ enum : std::uint16_t {
     X(FroundF, F64, nf::Pure)                                     \
     X(MinF, F64, nf::Pure)                                        \
     X(MaxF, F64, nf::Pure)                                        \
+    X(MathFn, Ptr, nf::Pure | nf::Guard)                          \
     X(CallF1, F64, nf::Pure | nf::CCall)                          \
     X(CallF2, F64, nf::Pure | nf::CCall)                          \
     X(CmpI, I32, nf::Pure)                                        \
@@ -482,6 +491,9 @@ enum : std::uint16_t {
     X(LdStrLen, I32, nf::Pure)                                    \
     X(LdChar, I32, nf::Pure | nf::Guard)                          \
     X(CharStr, Tag, nf::Pure | nf::Guard)                         \
+    X(Join, Tag, nf::Pure | nf::Guard | nf::Cold)                 \
+    X(Append, Tag, nf::Effect | nf::Guard | nf::Cold)             \
+    X(Unshare, None, nf::Effect | nf::Cold)                       \
     X(LdUpBox, Tag, nf::Pure)                                     \
     X(LdFnBox, Tag, nf::Pure)                                     \
     X(LdFn, Tag, nf::Pure)                                        \
@@ -694,6 +706,7 @@ struct SwitchTable
 {
     List<std::uint64_t> keys;
     bool cells = false, strings = false;
+    std::uint64_t lengths = 0;  ///< a bit for each length its strings have; 0 when one has more than 63 units
 };
 
 struct Graph

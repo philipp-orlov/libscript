@@ -2152,8 +2152,20 @@ struct GraphLower
         std::uint32_t n;
         bool numbers;
         std::uint32_t end;
+        std::uint32_t room;
+        Id last = kNo;  ///< the store of the element before
     };
     std::map<unsigned, Literal> literals_;
+    /// Whether nothing between two nodes of a block can ask what an object holds, or leave.
+    bool quietBetween(Id from, Id to)
+    {
+        if (at(from).block != at(to).block)
+            return false;
+        for (Id v = from + 1; v < to; ++v)
+            if (graph::kOps[std::size_t(at(v).op)].flags & ~graph::nf::Pure)
+                return false;
+        return true;
+    }
     /// `new Array(n)`.
     bool newNative()
     {
@@ -2561,7 +2573,7 @@ struct GraphLower
         }
         case Op::NewArray: {
             literals_.erase(in.a);
-            if (!inPlace() || in.b > JSArray::kSmall || numberLiteralAt(code, i_))
+            if (!inPlace() || in.b > (in.c ? JSArray::kSmall : numberLiteralAt(code, i_) ? 16u : JSArray::kMostSmall))
                 return quiet(ty::Obj);
             const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
             const bool grows = in.c == 1 && B.vm_.arrayKinds;
@@ -2571,6 +2583,7 @@ struct GraphLower
                                                                  : ObjClass::IntArray;
             const Id v = make(NOp::NewArr, ty::Obj);
             at(v).aux = std::uint32_t(cls);
+            at(v).imm = std::max<std::uint32_t>(in.b, JSArray::kSmall);
             at(v).state = here();
             def(v);
             if (in.c == 0 || in.c == 2) {
@@ -2579,23 +2592,28 @@ struct GraphLower
                 for (const FBlock& f : F.blocks)
                     if (f.header && f.start > i_)
                         end = std::min(end, f.start);
-                literals_[in.a] = Literal{v, 0, true, end};
+                literals_[in.a] = Literal{v, 0, true, end, std::uint32_t(at(v).imm)};
             }
             return;
         }
         case Op::ArrayPush: {
-            if (numberLiteralPush(code, i_))
-                return;
             const auto it = literals_.find(in.a);
-            if (it == literals_.end() || it->second.array != reg(in.a) || i_ >= it->second.end || it->second.n >= JSArray::kSmall)
+            if (it == literals_.end() || it->second.array != reg(in.a) || i_ >= it->second.end || it->second.n >= it->second.room) {
+                if (numberLiteralPush(code, i_))
+                    return;  // (the array was made with it: `jitNewArrayFilled`)
                 return quiet(ty::Any, mm::Elem | mm::Len);
+            }
             Literal& l = it->second;
             const Id x = asTag(reg(in.b));
             const Id v = make(NOp::StLit, 0, l.array, x);
             at(v).aux = l.n++;
             at(v).cond = l.numbers;
             at(v).imm = 1;
-            l.numbers = l.numbers && within(at(x).type, ty::Num);
+            const bool number = within(at(x).type, ty::Num);
+            if (l.last != kNo && quietBetween(l.last, v))
+                at(l.last).imm |= number && l.numbers ? 6 : 2;
+            l.last = v;
+            l.numbers = l.numbers && number;
             return;
         }
         case Op::Append: case Op::Unshare:

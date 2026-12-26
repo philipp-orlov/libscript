@@ -167,6 +167,17 @@ std::size_t TraceHeap::refill(Space space, std::size_t bytes)
     return n;
 }
 
+std::size_t TraceHeap::cutRuns() noexcept
+{
+    std::size_t n = 0;
+    for (Class& c : classes_[std::size_t(Space::Cells)]) {
+        n += std::size_t(c.room.end - c.room.bump);
+        c.room.end = c.room.bump;
+    }
+    takenBytes_ -= n;
+    return n;
+}
+
 void TraceHeap::freeBuffer(void* p, std::size_t bytes) noexcept
 {
     const std::size_t cls = classOf(bytes);

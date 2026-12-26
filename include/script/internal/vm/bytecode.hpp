@@ -88,6 +88,7 @@ const char* opName(Op op) noexcept;
 
 namespace elemprof {
 inline constexpr std::uint8_t kArray = 1;
+inline constexpr std::uint8_t kRead = 1;  ///< of a `StrCat`: the characters of a string it made were looked at
 inline constexpr std::uint8_t kFloat64 = 2;
 inline constexpr std::uint8_t kInt32 = 4;
 inline constexpr std::uint8_t kUint8 = 8;

@@ -836,6 +836,8 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
   slow path, which widens it. No engine operation makes such a string, so a program that uses none sees no change.
 - `String.prototype.repeat` writes the result once into its own cell (the text, then what is written so far again).
 - `String(i)` of an integer in [0, 65536) gives the existing atom of that index, when one exists.
+- A sum of strings in one expression (`concatAll`) of 33 to 255 units is a rope that has all its parts (`StringCell::parts`).
+  The first look at the characters of such a rope tells the place that made it (`VM::noteSite`), which copies from then on.
 - `s += t` on a local that only strings reach appends in place (`Append`, `Unshare`; "Registers of frames", rule 5).
 - `s += a + b + c` with a string among the pieces is one instruction (`AppendAll`): it writes the pieces at the end of
   `s`, and makes no string of them first. A chain of `+` keeps its numbers as numbers until the text is written

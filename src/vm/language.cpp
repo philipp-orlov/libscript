@@ -432,7 +432,7 @@ JSValue VM::evalDirect(JSValue sourceValue)
     // `super.x` in the eval code looks up from the caller's home object, as an arrow there would.
     if (const Rare* home = fr->fn->rare(); home && isObject(home->home)) {
         retain(home->home);
-        f->rareOf(*this).home = home->home;
+        f->leafRareOf(*this).home = home->home;
     }
     return call(keep.get(), JSValue::undefined(), nullptr, 0);
 }

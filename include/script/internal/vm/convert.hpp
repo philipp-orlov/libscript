@@ -120,8 +120,9 @@ Key toPropertyKey(VM& vm, JSValue v);
 JSValue concatStrings(VM& vm, JSValue a, JSValue b);
 /// `((v[0] + v[1]) + v[2]) ...` for `n` values, strings and numbers with a string first (`Op::StrCat`): one string of the whole length when
 /// that is short, the sums one after another when a piece is long (a long sum is a rope, not a copy). Owned, or the
-/// exception sentinel.
-JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n);
+/// exception sentinel. `code`, `index`: the instruction. Of strings only, it makes a rope of them until a program looks at
+/// the characters of one made there.
+JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code = nullptr, std::uint32_t index = 0);
 /// `slot += concatAll(v)` for a register that owns its string as in `Op::Append` (`Op::AppendAll`): undefined when the pieces
 /// were written after the string's text, or else the sum, owned, for the caller to put there; or the exception sentinel.
 JSValue appendAll(VM& vm, JSValue& slot, const JSValue* v, std::uint32_t n);

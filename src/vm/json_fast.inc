@@ -1084,7 +1084,8 @@ struct JsonFastWriter
     JSValue text()
     {
         const std::size_t n = std::size_t(to - data);
-        vm.jsonRoom = n >= 4096 && n <= (std::size_t(16) << 20) ? n + n / 16 : 0;
+        // (The whole block that this text stays in: the next one takes the one of a text that died.)
+        vm.jsonRoom = n >= 4096 && n <= (std::size_t(16) << 20) ? payload_cache::blockBytes(n + kSlack) - kSlack : 0;
         if (n < ContextImpl::kLatin1Length) {
             if (n <= 1) {
                 const char16_t one = n ? char16_t(*data) : 0;

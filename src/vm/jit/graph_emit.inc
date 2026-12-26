@@ -2664,7 +2664,7 @@ struct GraphEmit
             cond(graph::HI, slow);
         }
         const std::uint32_t site = cls == ObjClass::Array || cls == ObjClass::Arguments ? 0 : B.vm_.arraySiteOf(B.code_, n.bc);
-        B.allocArray(slow, cls, site);
+        B.allocArray(slow, cls, site, sized || !literal ? JSArray::kSmall : std::uint32_t(n.imm));
         if (sized) {
             a.rawImm(kT3, cls == ObjClass::NumArray ? JSArray::kNumHole : kHole);
             for (std::uint32_t k = 0; k < JSArray::kSmall; ++k)
@@ -2754,7 +2754,7 @@ struct GraphEmit
         const int o = gpr(n.in[0], kT0), x = value(n.in[1], kT2);
         const std::uint16_t t = nd(n.in[1]).type;
         const std::uint32_t k = n.aux;
-        if (t & ty::Num) {
+        if (t & ty::Num && !(n.imm & 4)) {
             // One more number when all before are numbers.
             Label no;
             if (t & ~ty::Num) {
@@ -2770,12 +2770,14 @@ struct GraphEmit
             ld(At::StrW, kT3, o, kArrayPacked);
             a.bind(no);
         }
-        if (n.imm) {
+        if (n.imm & 1) {
             ld(At::StrX, x, o, std::int32_t(offsetof(JSArray, small) + 8 * k));
         } else {
             ld(At::LdrX, kT1, o, kArrayElems);
             ld(At::StrX, x, kT1, std::int32_t(8 * k));
         }
+        if (n.imm & 2)
+            return;
         a.rawImm(kT3, k + 1);
         ld(At::StrW, kT3, o, kArrayLength);
     }

@@ -190,7 +190,7 @@ DIRECT(scriptVmFromCharCode)
         std::memcpy(units, &both, sizeof both);
     }
     try {
-        return directResult(*vm, makeString(*vm, StringView(units, argc)));
+        return directResult(*vm, JSValue::cell(vm->ctx.newString(StringView(units, argc))));  // (rarely a name: not looked up)
     } catch (...) {
         return 0;
     }

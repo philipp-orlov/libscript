@@ -193,6 +193,14 @@ struct GraphLower
                 return ty::Str;
             return typeOfArith(arith(i, op, a, b));
         }
+        case Op::Append: {
+            const std::uint16_t a = g(in.a), b = g(in.b);
+            return !a || !b ? 0 : within(a, ty::Str) || within(b, ty::Str) ? ty::Str : ty::Any;
+        }
+        case Op::AppendAll: {
+            const std::uint16_t a = g(in.a);
+            return !a || within(a, ty::Str) ? a : std::uint16_t(ty::Any);
+        }
         case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod: case Op::Exp: {
             const std::uint16_t a = g(in.b), b = g(in.c);
             return a && b ? typeOfArith(arith(i, op, a, b)) : 0;
@@ -824,6 +832,9 @@ struct GraphLower
         if (!prim(ra) || (!one && !prim(rb)))
             return generic();
         const bool text = op == Op::Add && (within(typeReg(ra), ty::Str) || (!one && within(typeReg(rb), ty::Str)));
+        // (BigInts have an entry of their own in the template.)
+        if (op == Op::Add && !one && !noted(i_, note::Shape) && (text || i_ >= code.prof.size() || !(code.prof[i_] & kProfBig)))
+            return def(make(NOp::Join, text ? ty::Str : ty::Prim, asTag(reg(ra)), asTag(reg(rb))));
         quiet(text ? ty::Str : ty::Prim);
     }
     /// The registers the instruction wrote, from `k` on, read from the frame.
@@ -2296,7 +2307,10 @@ struct GraphLower
         if (nat == stringFromCharCodeNative()) {
             callee(f);
             B.ssaSmallStrings();
-            def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphFromCharCode), {kVm, 0}, arg(1)));
+            if (within(at(arg(1)).type, ty::Int) && !noted(i_, note::Miss))
+                def(make(NOp::CharStr, ty::Str, asI32(arg(1))));
+            else
+                def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphFromCharCode), {kVm, 0}, arg(1)));
             return true;
         }
         if (nat == stringIndexOfNative() || nat == arrayIndexOfNative()) {
@@ -3090,6 +3104,16 @@ struct GraphLower
         case Op::Append: case Op::Unshare:
             // (`s += x` in place; or the array a spread goes into: a new one's, but what it takes may run script.)
             literals_.erase(in.a);
+            if (!noted(i_, note::Shape) && within(think(in.a), ty::Str) && (op == Op::Unshare || prim(in.b))) {
+                const Id s = asTag(reg(in.a));
+                ckType(s, ty::Str);
+                if (op == Op::Unshare) {
+                    make(NOp::Unshare, 0, s);
+                    return;
+                }
+                const Id t = asTag(reg(in.b));
+                return def(make(NOp::Append, ty::Str, s, t));
+            }
             return !noted(i_, note::Shape) && within(think(in.a), ty::Str) && prim(in.a) && (op == Op::Unshare || prim(in.b)) ? quiet() : generic();
         case Op::ToString: case Op::ToConcat: return prim(in.b) ? quiet(op == Op::ToString ? ty::Str | ty::Num : ty::Any) : generic();
         case Op::StrCat: return quiet(ty::Str);

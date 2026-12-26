@@ -253,7 +253,7 @@ matcher polls the interrupt hook and charges its stack to `memoryLimit`, so a ho
   shows its source text.
 - **A big program compiles a function when it is first called.** Past 64 KiB of
   source, a plain function or an arrow with a body in braces, of 128 bytes or
-  more (not a method or anything in a class, and not next to a direct `eval`), is parsed again from its
+  more (32 when the program is one that comes again; not a method or anything in a class, and not next to a direct `eval`), is parsed again from its
   text on its first call and compiled then: loading a library costs little more
   than parsing it. A mistake that only compiling finds -- a name declared twice,
   `break` outside a loop, strict-mode rules -- is then a `SyntaxError` of that

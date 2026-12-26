@@ -1,0 +1,295 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// Strings joined in the graph tier's code (part of baseline_x64.cpp; arm64 only): routines that all its code shares, and the
+// runtime's functions for what they leave.
+
+/// The joins of short strings, called with two strings in x14 and x15, whose cells they keep. x17: the string, or 0 when the
+/// routine has not done it. They use x0-x3, x8 and x16.
+struct TextStubs
+{
+    void* join = nullptr;    ///< `x14 + x15`
+    void* append = nullptr;  ///< the same for a register that builds a string (`Op::Append`): its own string may grow in place
+};
+
+/// `x + y` of two that are no objects; 0 when it throws (the baseline code does it again).
+static std::uint64_t graphJoin(VM* vm, std::uint64_t x, std::uint64_t y) noexcept
+{
+    try {
+        const JSValue r = add(*vm, JSValue::raw(x), JSValue::raw(y));
+        if (!r.isException())
+            return r.bits;
+        vm->clearException();
+    } catch (...) {
+    }
+    return 0;
+}
+static std::uint64_t graphAppend(VM* vm, std::uint64_t x, std::uint64_t y) noexcept
+{
+    JSValue slot = JSValue::raw(x);
+    try {
+        if (appendInPlace(*vm, slot, JSValue::raw(y), true))
+            return slot.bits;
+    } catch (...) {
+        return 0;
+    }
+    return graphJoin(vm, x, y);
+}
+
+/// A large string that grew in its register, and is held by more now (`Op::Unshare`).
+static void graphTrim(VM* vm, std::uint64_t s) noexcept { vm->ctx.trimString(asString(JSValue::raw(s))); }
+
+const TextStubs& textStubs(VM& vm)
+{
+    static const TextStubs result = [&vm] {
+        static_assert(sizeof(StringCell) == 48 && offsetof(StringCell, cellBytes) == 16 && offsetof(StringCell, gcBytes) == 20 &&
+                          offsetof(StringCell, rt) == 24 && offsetof(StringCell, length) == 36 && offsetof(StringCell, hash_) == 40,
+                      "the six words of a string cell");
+        TextStubs st;
+        A64 a;
+        using At = A64::At;
+        constexpr int kX = 14, kY = 15, kT = 16, kOut = 17, kVm = 21;
+        constexpr int EQ = 0, NE = 1, HS = 2, LO = 3, HI = 8;
+        const auto rrr = [&a](std::uint32_t op, int d, int n, int m) { a.raw(op | unsigned(m) << 16 | unsigned(n) << 5 | unsigned(d)); };
+        const auto any = [&a](int r, std::uint32_t bits) {  // tst (`bits`: ones side by side)
+            std::uint32_t f = 0;
+            A64::rawLogical(bits, false, &f);
+            a.raw(0x72000000u | f | unsigned(r) << 5 | 31u);
+        };
+        const auto cmpWI = [&a](int r, unsigned v) { a.raw(0x7100001Fu | v << 10 | unsigned(r) << 5); };
+        const auto cmpX = [&](int n, int m) { rrr(0xEB000000u, 31, n, m); };
+        const auto wordX2 = [&](int d, int n, int m) { a.raw(0x8B204400u | unsigned(m) << 16 | unsigned(n) << 5 | unsigned(d)); };  // add d, n, m, uxtw #1
+        const auto notFlat = [&](int r, Label& slow) {  // (of the bits in `r`)
+            any(r, StringCell::kRope);
+            a.rawCond(NE, slow);
+            any(r, StringCell::kLatin1);
+            a.rawCond(NE, slow);
+        };
+        // Where the units of the string in `s` are, whose bits are in `bits`.
+        const auto units = [&](int d, int s, int bits) {
+            Label done;
+            a.rawAdd(d, s, sizeof(StringCell));
+            static_assert(StringCell::kFlattened == 4 && StringCell::kSlice == 8);
+            any(bits, StringCell::kFlattened | StringCell::kSlice);
+            a.rawCond(EQ, done);
+            a.rawMem(At::LdrX, d, s, sizeof(StringCell));
+            a.bind(done);
+        };
+        // `n` units from `from` on to `to`: all three move on, and `t` is used.
+        const auto copy = [&](int to, int from, int n, int t) {
+            Label four, last, two, one, done;
+            const auto step = [&](std::uint32_t load, std::uint32_t store) {
+                a.raw(load | unsigned(from) << 5 | unsigned(t));
+                a.raw(store | unsigned(to) << 5 | unsigned(t));
+            };
+            a.bind(four);
+            a.raw(0x71001000u | unsigned(n) << 5 | unsigned(n));  // subs n, n, #4
+            a.rawCond(LO, last);
+            step(0xF8408400u, 0xF8008400u);
+            a.rawBranch(four);
+            a.bind(last);
+            any(n, 2);
+            a.rawCond(EQ, one);
+            step(0xB8404400u, 0xB8004400u);
+            a.bind(one);
+            any(n, 1);
+            a.rawCond(EQ, done);
+            step(0x78402400u, 0x78002400u);
+            a.bind(done);
+        };
+        // A string cell as `ContextImpl::newTraced` leaves it: what is not its size, its context or its length.
+        alignas(StringCell) char like[sizeof(StringCell)];
+        StringCell* const sample = new (like) StringCell(StringView());
+        sample->rc = 0;
+        sample->traced = 1;
+        sample->young = 0;
+        std::uint64_t words[6];
+        std::memcpy(words, like, sizeof words);
+        TraceHeap& heap = *vm.ctx.traced;
+        const auto at = [&heap](TraceHeap::Space s, std::size_t bytes) {
+            return std::int64_t(reinterpret_cast<char*>(heap.room(s, bytes)) - reinterpret_cast<char*>(&heap));
+        };
+        constexpr auto Leaves = TraceHeap::Space::Leaves, Links = TraceHeap::Space::Links;
+        const std::int64_t stride = at(Leaves, 32) - at(Leaves, 16);
+        // The room whose address is in `t` gives a slot, to x17; `past` makes of it where the next one is, in `u`.
+        const auto take = [&](int t, int u, Label& slow, auto&& past) {
+            a.rawMem(At::LdrX, kOut, t, std::int32_t(offsetof(TraceHeap::Room, bump)));
+            a.rawMem(At::LdrX, u, t, std::int32_t(offsetof(TraceHeap::Room, end)));
+            cmpX(kOut, u);
+            a.rawCond(EQ, slow);
+            past();
+            a.rawMem(At::StrX, u, t, std::int32_t(offsetof(TraceHeap::Room, bump)));
+        };
+        // The cell's words: `bytes` and `length` are registers, `t` is free.
+        const auto head = [&](std::uint8_t bits, int bytes, int length, int t) {
+            a.rawImm(t, words[0]);
+            a.rawMem(At::StrX, t, kOut, 0);
+            a.rawMem(At::StrX, 31, kOut, 8);
+            a.rawMem(At::StrW, bytes, kOut, 16);
+            a.rawMem(At::StrW, bytes, kOut, 20);
+            a.rawMem(At::LdrX, t, kVm, std::int32_t(offsetof(VM, siteContext)));
+            a.rawMem(At::StrX, t, kOut, 24);
+            std::uint64_t flags = words[4] & 0xFFFFFFFFu;
+            reinterpret_cast<char*>(&flags)[offsetof(StringCell, bits) - 32] = char(bits);
+            a.rawImm(t, flags);
+            a.rawMem(At::StrW, t, kOut, 32);
+            a.rawMem(At::StrW, length, kOut, 36);
+            a.rawMem(At::StrX, 31, kOut, 40);
+        };
+        constexpr std::int32_t kBits = std::int32_t(offsetof(StringCell, bits)), kNamed = std::int32_t(offsetof(StringCell, interned));
+        std::int32_t starts[2];
+        for (const bool append : {false, true}) {
+            a.align(16);
+            starts[append] = a.here();
+            Label slow, first, second, plain, make, other, shared;
+            a.rawMem(At::LdrW, 0, kX, 36);
+            a.rawMem(At::LdrW, 1, kY, 36);
+            a.rawZero(false, false, 0, second);
+            a.rawZero(false, false, 1, first);
+            a.rawMem(At::LdrB, 2, kX, kBits);
+            a.rawMem(At::LdrB, 3, kY, kBits);
+            notFlat(3, slow);
+            rrr(0x8B000000u, 8, 0, 1);  // the length
+            if (append) {
+                // The register's own string, with room: the units go past its end.
+                any(2, StringCell::kSole);
+                a.rawCond(EQ, plain);
+                cmpX(kX, kY);
+                a.rawCond(EQ, slow);
+                a.rawMem(At::LdrW, kT, kX, std::int32_t(detail::kCellCountOffset));
+                a.rawMem(At::LdrB, kOut, kX, kNamed);
+                rrr(0x2A000000u, kT, kT, kOut);
+                a.rawZero(true, false, kT, slow);
+                cmpWI(1, 256);  // (the library's copy is the faster one from about there on)
+                a.rawCond(HS, slow);
+                a.rawMem(At::LdrW, kT, kX, 16);
+                a.rawImm(kOut, sizeof(StringCell));
+                wordX2(kOut, kOut, 8);
+                cmpX(kT, kOut);
+                a.rawCond(LO, slow);
+                units(kT, kY, 3);
+                a.rawAdd(2, kX, sizeof(StringCell));
+                wordX2(2, 2, 0);
+                copy(2, kT, 1, kOut);
+                a.rawMem(At::StrW, 8, kX, 36);
+                a.rawMem(At::StrX, 31, kX, 40);
+                a.rawBranch(first);
+                a.bind(plain);
+            }
+            notFlat(2, slow);
+            cmpWI(8, append ? 32 : ContextImpl::kRopeLength);  // (what is appended to is made with room from there on)
+            a.rawCond(HS, shared);
+            cmpWI(8, ContextImpl::kInternedLength);
+            a.rawCond(HI, make);
+            a.rawMem(At::LdrB, kT, kX, kNamed);
+            a.rawMem(At::LdrB, kOut, kY, kNamed);
+            rrr(0x0A000000u, kT, kT, kOut);
+            a.rawZero(false, false, kT, make);
+            // Two names: `VM::joinsSeen`.
+            static_assert(VM::kJoinsSeen == 1024 && sizeof(VM::JoinSeen) == 24);
+            a.raw(0xD344FC00u | unsigned(kX) << 5 | unsigned(kT));  // lsr kT, kX, #4
+            a.rawImm(kOut, 31);
+            rrr(0x9B007C00u, kT, kT, kOut);
+            a.raw(0x8B401000u | unsigned(kY) << 16 | unsigned(kT) << 5 | unsigned(kT));  // add kT, kT, kY, lsr #4
+            a.raw(0x92402400u | unsigned(kT) << 5 | unsigned(kT));                       // and kT, kT, #1023
+            a.raw(0x8B000400u | unsigned(kT) << 16 | unsigned(kT) << 5 | unsigned(kT));  // add kT, kT, kT, lsl #1
+            a.rawImm(kOut, offsetof(VM, joinsSeen));
+            rrr(0x8B000000u, kOut, kOut, kVm);
+            a.raw(0x8B000C00u | unsigned(kT) << 16 | unsigned(kOut) << 5 | unsigned(kT));  // add kT, kOut, kT, lsl #3
+            a.rawMem(At::LdrX, kOut, kT, 0);
+            cmpX(kOut, kX);
+            a.rawCond(NE, other);
+            a.rawMem(At::LdrX, kOut, kT, 8);
+            cmpX(kOut, kY);
+            a.rawCond(NE, other);
+            a.rawMem(At::LdrX, kOut, kT, 16);  // (none while the pair was met once)
+            a.ret();
+            a.bind(other);  // noted, and joined as any two
+            a.rawMem(At::StrX, kX, kT, 0);
+            a.rawMem(At::StrX, kY, kT, 8);
+            a.rawMem(At::StrX, 31, kT, 16);
+
+            a.bind(make);
+            a.rawImm(kT, sizeof(StringCell) - 1);
+            wordX2(kT, kT, 8);
+            a.raw(0xD344FC00u | unsigned(kT) << 5 | unsigned(kT));  // the class of its size
+            a.rawAdd(3, kT, 1);
+            a.raw(0xD37CEC00u | 3u << 5 | 3u);  // lsl x3, x3, #4
+            a.rawImm(2, std::uint64_t(stride));
+            rrr(0x9B007C00u, 2, kT, 2);
+            a.rawMem(At::LdrX, kT, kVm, std::int32_t(offsetof(VM, siteHeap)));
+            rrr(0x8B000000u, kT, kT, 2);
+            a.rawImm(2, std::uint64_t(at(Leaves, 16)));
+            rrr(0x8B000000u, kT, kT, 2);
+            take(kT, 2, slow, [&] { rrr(0x8B000000u, 2, kOut, 3); });
+            a.rawImm(kT, sizeof(StringCell));
+            wordX2(kT, kT, 8);
+            head(0, kT, 8, 2);
+            a.rawAdd(3, kOut, sizeof(StringCell));
+            a.rawMem(At::LdrB, 2, kX, kBits);
+            units(kT, kX, 2);
+            copy(3, kT, 0, 2);
+            a.rawMem(At::LdrB, 2, kY, kBits);
+            units(kT, kY, 2);
+            copy(3, kT, 1, 2);
+            a.ret();
+
+            // Past the end of a slice that ends where its buffer is written to (`StringCell::kAppendable`).
+            a.bind(shared);
+            any(2, StringCell::kSlice);
+            a.rawCond(EQ, slow);
+            cmpWI(1, 64);
+            a.rawCond(HI, slow);
+            a.rawMem(At::LdrX, 3, kX, sizeof(StringCell) + 8);
+            a.rawMem(At::LdrB, kT, 3, kBits);
+            any(kT, StringCell::kAppendable);
+            a.rawCond(EQ, slow);
+            a.rawMem(At::LdrW, kT, 3, 36);
+            cmpX(kT, 0);
+            a.rawCond(NE, slow);
+            a.rawAdd(kT, 3, sizeof(StringCell));
+            a.rawMem(At::LdrX, kOut, kX, sizeof(StringCell));
+            cmpX(kT, kOut);
+            a.rawCond(NE, slow);
+            a.rawImm(kT, sizeof(StringCell));
+            wordX2(kT, kT, 8);
+            a.rawMem(At::LdrW, kOut, 3, 16);
+            cmpX(kOut, kT);
+            a.rawCond(LO, slow);
+            constexpr std::size_t kSliceBytes = sizeof(StringCell) + StringCell::kRopeBytes;
+            a.rawMem(At::LdrX, kT, kVm, std::int32_t(offsetof(VM, siteHeap)));
+            a.rawImm(kOut, std::uint64_t(at(Links, kSliceBytes)));
+            rrr(0x8B000000u, kT, kT, kOut);
+            take(kT, 2, slow, [&] { a.rawAdd(2, kOut, std::int64_t(TraceHeap::usableSize(kSliceBytes))); });
+            a.rawAdd(kT, 3, sizeof(StringCell));
+            a.rawMem(At::StrX, kT, kOut, sizeof(StringCell));
+            a.rawMem(At::StrX, 3, kOut, sizeof(StringCell) + 8);
+            wordX2(kT, kT, 0);
+            a.rawMem(At::LdrB, 2, kY, kBits);
+            units(0, kY, 2);
+            copy(kT, 0, 1, 2);
+            a.rawMem(At::StrW, 8, 3, 36);
+            a.rawImm(0, kSliceBytes);
+            head(StringCell::kSlice, 0, 8, 2);
+            a.ret();
+
+            a.bind(slow);
+            a.rawImm(kOut, 0);
+            a.ret();
+            a.bind(first);
+            a.raw(0xAA0003E0u | unsigned(kX) << 16 | unsigned(kOut));
+            a.ret();
+            a.bind(second);
+            a.raw(0xAA0003E0u | unsigned(kY) << 16 | unsigned(kOut));
+            a.ret();
+        }
+        const CodeSpan span = allocateCode(a.buf.size());
+        if (!span)
+            return st;
+        commitCode(span, a.buf.data(), a.buf.size());
+        st.join = span.rx + starts[0];
+        st.append = span.rx + starts[1];
+        return st;
+    }();
+    return result;
+}

@@ -1098,8 +1098,8 @@ int relational(VM& vm, Op op, JSValue a, JSValue b)
             default: return x >= y;
         }
     }
-    if (isBigInt(a) && isBigInt(b)) {
-        const int c = bigintOrder(a, b);
+    if (isBigInt(a) && (b.isInt32() || isBigInt(b))) {
+        const int c = b.isInt32() ? bigintOrderInt(a, b.asInt32()) : bigintOrder(a, b);
         return op == Op::Lt ? c < 0 : op == Op::Le ? c <= 0 : op == Op::Gt ? c > 0 : c >= 0;
     }
     JSValue pa = toPrimitive(vm, a, false);

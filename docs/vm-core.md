@@ -21,7 +21,7 @@ stubs of one program share its summaries, so a stub that is parsed at its first 
 A large script often comes again with small changes. `FunctionTexts` keeps what a stub needs, by the function's text, once two
 scripts in a row had a function that starts alike. The parser then compares the text and steps over it
 (`NodeExtra::known` is its summary), with no tokens and no tree. A function that has to be compiled at once after all is parsed then
-(`Compiler::whole`). Only an indirect `eval` and `VM::evalSource` use it, and a function is forgotten after four large
+(`Compiler::whole`). Once functions came again, smaller ones are left to compile too (`ProgramFunctions::least`). Only an indirect `eval` and `VM::evalSource` use it, and a function is forgotten after four large
 scripts without it.
 
 ## Using it
@@ -676,8 +676,9 @@ collector does not see counts, with `hold` and `unhold` (`script::Value` does it
 
 ### Allocating a cell
 
-`Baseline::allocCellHere(bytes, header, slow, shapeInR8)` is the only place in compiled code that knows how a cell is made. C++
-code uses `VM::allocCell`. Compiled code does this:
+`Baseline::allocCellHere(bytes, header, slow, shapeInR8)` is the only place in compiled code that knows how a cell of the vm core
+is made. The routines that join strings (text_stubs.inc) make string cells in the same way, with the words that
+`ContextImpl::newTraced` writes. C++ code uses `VM::allocCell`. Compiled code does this:
 
 1. Load `bump` of the `TraceHeap::Room` for the size (`TraceHeap::room(Space::Cells, bytes)`). Its address is a constant for
    as long as the context lives.

@@ -491,6 +491,9 @@ enum : std::uint16_t {
     X(LdStrLen, I32, nf::Pure)                                    \
     X(LdChar, I32, nf::Pure | nf::Guard)                          \
     X(CharStr, Tag, nf::Pure | nf::Guard)                         \
+    X(Join, Tag, nf::Pure | nf::Guard | nf::Cold)                 \
+    X(Append, Tag, nf::Effect | nf::Guard | nf::Cold)             \
+    X(Unshare, None, nf::Effect | nf::Cold)                       \
     X(LdUpBox, Tag, nf::Pure)                                     \
     X(LdFnBox, Tag, nf::Pure)                                     \
     X(LdFn, Tag, nf::Pure)                                        \
@@ -703,6 +706,7 @@ struct SwitchTable
 {
     List<std::uint64_t> keys;
     bool cells = false, strings = false;
+    std::uint64_t lengths = 0;  ///< a bit for each length its strings have; 0 when one has more than 63 units
 };
 
 struct Graph

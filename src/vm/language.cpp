@@ -311,7 +311,7 @@ JSValue VM::evalSource(std::string_view source, std::string_view name)
         const ScriptTexts known(*this, source);
         ecmascript::Parser parser(source, std::string(name), /*typescript=*/false);
         parser.useTexts(known.texts);
-        const FunctionNotes notes(parser, source);
+        const FunctionNotes notes(parser, source, known.texts);
         ecmascript::NodePtr tree = parser.parseProgram();
         code = compileProgram(*this, *tree, name, ownSource(source), /*lazy=*/true, false, false, notes.functions());
     } catch (const Error& e) {
@@ -370,7 +370,7 @@ JSValue VM::evalIndirect(std::string_view source, bool* compiled)
         const ScriptTexts known(*this, source);
         ecmascript::Parser parser(source, "<eval>", /*typescript=*/false);
         parser.useTexts(known.texts);
-        const FunctionNotes notes(parser, source);
+        const FunctionNotes notes(parser, source, known.texts);
         ecmascript::NodePtr tree = parser.parseProgram();
         code = compileEval(*this, *tree, "<eval>", ownSource(source), {}, false, 0, {}, {}, {}, /*lazy=*/true, {}, notes.functions());
     } catch (const Error& e) {

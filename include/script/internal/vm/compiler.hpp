@@ -12,6 +12,7 @@ namespace script {
 namespace internal {
 namespace ecmascript {
 class Parser;
+class FunctionTexts;
 }
 namespace vm {
 
@@ -20,8 +21,9 @@ namespace vm {
 class FunctionNotes final : public ecmascript::FunctionSink
 {
 public:
-    /// Watches `parser`, about to read `source`; not when the source is too small to leave functions to compile.
-    FunctionNotes(ecmascript::Parser& parser, std::string_view source);
+    /// Watches `parser`, about to read `source`; not when the source is too small to leave functions to compile. `texts`: the
+    /// functions of the programs before it, if they are kept.
+    FunctionNotes(ecmascript::Parser& parser, std::string_view source, const ecmascript::FunctionTexts* texts = nullptr);
     explicit FunctionNotes(std::shared_ptr<ecmascript::ProgramFunctions> functions) : functions_(std::move(functions)) {}
     const ecmascript::FunctionSummary* functionRead(const ecmascript::Node& n) override;
     const std::shared_ptr<ecmascript::ProgramFunctions>& functions() const noexcept { return functions_; }

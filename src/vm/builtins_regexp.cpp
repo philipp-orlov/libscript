@@ -2157,6 +2157,32 @@ std::uint32_t countUnit(StringView s, Char unit, std::size_t* last) noexcept
     return n;
 }
 
+/// The same of the string `cell`, whose units are `s`: of another beginning of the text counted last only the difference is counted.
+std::uint32_t countAgain(VM& vm, StringCell* cell, StringView s, Char unit, std::size_t* last) noexcept
+{
+    if (s.size() < 256)
+        return countUnit(s, unit, last);
+    VM::UnitCount& seen = vm.unitCount;
+    if (seen.chars != s.data() || seen.unit != unit || seen.length > 2 * s.size() || seen.whole != cell->whole())
+        seen = {cell->whole(), s.data(), 0, 0, 0, unit};
+    if (seen.length > s.size()) {
+        std::size_t at = 0;
+        seen.count -= countUnit(StringView(seen.chars + s.size(), seen.length - s.size()), unit, &at);
+        seen.length = s.size();
+        if (seen.count)
+            for (seen.last = std::min(seen.last, s.size() - 1); s[seen.last] != unit;)
+                --seen.last;
+    }
+    std::size_t at = 0;
+    if (const std::uint32_t n = countUnit(s.substr(seen.length), unit, &at)) {
+        seen.count += n;
+        seen.last = seen.length + at;
+    }
+    seen.length = s.size();
+    *last = seen.last;
+    return seen.count;
+}
+
 JSValue globalMatch(VM& vm, JSValue re, JSValue text)
 {
     RegExpData* d = dataOf(re);
@@ -2170,7 +2196,7 @@ JSValue globalMatch(VM& vm, JSValue re, JSValue text)
     if (const int c = groups == 1 ? literalChar(StringView(d->source()), d->flags()) : -1; c >= 0) {
         // One character: each match is that character, so their number says it all.
         std::size_t at = 0;
-        const std::uint32_t n = countUnit(s, Char(c), &at);
+        const std::uint32_t n = countAgain(vm, asString(text), s, Char(c), &at);
         if (n) {
             const std::int32_t bounds[2] = {std::int32_t(at), std::int32_t(at) + 1};
             lastMatch.assign(bounds, 2);

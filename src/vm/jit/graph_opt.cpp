@@ -3635,6 +3635,10 @@ struct Pass
             const bool dense = !s.cells && std::int64_t(std::int32_t(most)) - std::int32_t(least) >= 0 && most - least < 4 * s.keys.size() + 8;
             if (s.keys.size() < (dense ? 5u : 8u))
                 continue;
+            for (std::uint64_t k : s.keys) {
+                const std::uint32_t n = s.strings && isString(JSValue::raw(k)) ? asString(JSValue::raw(k))->length : 64;
+                s.lengths = n < 64 && (s.lengths || k == s.keys[0]) ? s.lengths | std::uint64_t(1) << n : 0;
+            }
             GBlock& from = g.blocks[b];
             const Id t = from.code.back();
             from.code.pop_back();

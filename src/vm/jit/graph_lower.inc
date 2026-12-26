@@ -880,12 +880,6 @@ struct GraphLower
         def(v);
     }
 
-    /// How two strings compare: -1, 0 or 1.
-    static std::uint64_t graphStringOrder(std::uint64_t a, std::uint64_t b) noexcept
-    {
-        const int c = compareStrings(JSValue::raw(a), JSValue::raw(b));
-        return JSValue::int32((c > 0) - (c < 0)).bits;
-    }
     /// What `v` is as a number, if no string has to be read and no script run for it; else 0.
     static std::uint64_t graphPlainNumber(std::uint64_t v) noexcept
     {
@@ -926,7 +920,7 @@ struct GraphLower
             if (!imm && (within(ta, ty::Str) || within(tb, ty::Str))) {
                 ckType(asTag(a()), ty::Str);
                 ckType(asTag(b()), ty::Str);
-                return cmp(NOp::CmpI, cc, asI32(pureC(ty::Int, reinterpret_cast<std::uint64_t>(&graphStringOrder), {0, 1}, asTag(a()), asTag(b()))), kint(0));
+                return cmp(NOp::CmpI, cc, make(NOp::StrOrder, ty::Int, asTag(a()), asTag(b())), kint(0));
             }
             if (!big && within(fa, ty::Num) != within(fb, ty::Num)) {
                 const auto number = [&](Id v) {

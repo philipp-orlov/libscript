@@ -907,7 +907,8 @@ until another read has missed in its place. Stores are learned at the second mis
 Where other accessors are is kept apart (`VM::accessors`, `accessorOf`): for `Reflect.get`, `Reflect.has`, and the getters that
 a marked site calls. When all objects at a site have the same getter, optimized code runs it in place, also for several shapes
 (`getterAt`, `JNotGetter`). `super()` that reaches a constructor with nothing to do gives `this` with no call
-(`doesNothing`, `VM::emptySupers`). A call of
+(`doesNothing`, `VM::emptySupers`). `super()` and `super(n)` that reach `Array` make the array in place in optimized code
+(`superArray`), when `new.target` is the class that the code was made with. A call of
 `Reflect.get` that a getter in script answers, or of `f.apply(that, list)`, becomes the call of that function: the runtime puts
 it into the window of the native (`scriptVmJitCallThrough`), and compiled code enters it with no C++ frame below it.
 In optimized code, a read (`LdPoly`) or a store (`StPoly`) of more shapes than its cases goes on in the tables. A marked site

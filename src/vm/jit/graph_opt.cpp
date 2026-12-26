@@ -59,7 +59,7 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::CkView: case NOp::LdViewLen: case NOp::LdViewData: return mm::TyHdr;
     case NOp::LdTyped: case NOp::LdView: return mm::Typed;
     case NOp::LdBox: return mm::Box;
-    case NOp::LdFrame: return mm::Frame;
+    case NOp::LdFrame: case NOp::LdNew: return mm::Frame;
     default: return 0;
     }
 }

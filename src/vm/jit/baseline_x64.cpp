@@ -5377,6 +5377,19 @@ private:
         a_.jcc(CNE, no);
     }
 
+    /// To `no` unless `r` holds an ordinary object or a proxy (`JNotPlainIter`). Uses rdi.
+    void plainIterTest(Reg r, Label& no)
+    {
+        needObject(r, no);
+        Label yes;
+        a_.movzx8(RDI, mem(r, kHdrCls));
+        a_.aluI32(7, RDI, std::int32_t(ObjClass::Plain));
+        a_.jcc(CE, yes);
+        a_.aluI32(7, RDI, std::int32_t(ObjClass::Proxy));
+        a_.jcc(CNE, no);
+        a_.bind(yes);
+    }
+
     /// The callee in register `base` (in rax) a bound function whose target is a script function and which has `k` bound
     /// arguments: the target, the bound `this` and the bound arguments put in the window (the call's `argc` arguments moved
     /// up by `k`), as `unwrapBound` does. Anything else goes to `bad` with the window as it was. Clobbers every
@@ -6765,6 +6778,7 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::DelegateCallAsync: helperOrStep(i, &helperThunk<jitDelegateCall>); return;
     case Op::DelegateDone: helperOrStep(i, &helperThunk<jitDelegateDone>); return;
+    case Op::IterBegin: helperOrStep(i, &helperThunk<jitIterBegin>); return;
     case Op::GetIteratorObj: {
         Label done;
         if (def_)
@@ -7034,7 +7048,7 @@ void Baseline::emit(std::uint32_t i)
         compare(i, in);
         return;
     case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
-    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JNotGen: case Op::JNotPairs: case Op::JNotAwaited:
+    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPlainIter: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JNotGen: case Op::JNotPairs: case Op::JNotAwaited:
     case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
     case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe:
     case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI:
@@ -8467,11 +8481,19 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         a_.cmp(RAX, RDX);
         goIf(CNE, i, i + 1 + std::uint32_t(in.jump()));
         return;
-    case Op::JNotScriptFn: {
+    case Op::JNotScriptFn: case Op::JNotPlainIter: {
         const std::uint32_t target = i + 1 + std::uint32_t(in.jump());
         Label no, yes;
         a_.mov(RAX, R(in.a));
-        scriptFnTest(RAX, no);
+        if (op == Op::JNotPlainIter) {
+            plainIterTest(RAX, no);
+            if (i < code_->prof.size()) {
+                a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+                a_.orI8(mem(RDI, 0), opt::kProfFailed);  // (as the interpreter notes it)
+            }
+        } else {
+            scriptFnTest(RAX, no);
+        }
         a_.jmp(yes);
         a_.bind(no);
         go(i, target);

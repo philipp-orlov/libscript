@@ -2684,7 +2684,7 @@ struct GraphLower
                 return;
             }
         }
-        const Id c = make1(NOp::IsTest, ty::Bool, v, kind == 0 ? i_ : kind == 1 ? 0 : in.b, kind);
+        const Id c = make1(NOp::IsTest, ty::Bool, v, kind == 0 ? i_ : kind == 2 ? in.b : 0, kind);
         branch(c, false);
     }
     /// Whether block `d` runs before the block in hand each time.
@@ -3136,6 +3136,7 @@ struct GraphLower
         case Op::JNotGetter: case Op::JNotSetter: testJump(0); return;
         case Op::JNotScriptFn: testJump(1); return;
         case Op::JNotArgs: testJump(2); return;
+        case Op::JNotPlainIter: testJump(3); return;
         case Op::JLt: compareJump(Op::Lt, in.a, in.b, false, 0, true); return;
         case Op::JLe: compareJump(Op::Le, in.a, in.b, false, 0, true); return;
         case Op::JGt: compareJump(Op::Gt, in.a, in.b, false, 0, true); return;

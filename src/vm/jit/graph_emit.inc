@@ -1925,6 +1925,8 @@ struct GraphEmit
                 });
             } else if (n.aux == 1)
                 B.scriptFnTest(RAX, no);
+            else if (n.aux == 3)
+                B.plainIterTest(RAX, no);
             else
                 B.argsListTest(RAX, std::uint32_t(n.imm), no);
             return kAlways;

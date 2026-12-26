@@ -97,8 +97,8 @@ bool stepOp(Op op)
     switch (op) {
     case Op::GenAt: case Op::GenGet: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw: case Op::GenEnd:
     case Op::GenFn: case Op::GenStep: case Op::JNotAwaited: case Op::AwaitVal: case Op::JNotGen: case Op::JHole: case Op::IterInit:
-    case Op::IterNext: case Op::JNotPairs: case Op::IterPair: case Op::IterClose: case Op::JNotScriptFn: case Op::CheckObject:
-    case Op::GetIteratorObj: case Op::CallSpread: case Op::CopyBox: case Op::GenNew: case Op::AsyncStop: case Op::AsyncRet:
+    case Op::IterNext: case Op::JNotPairs: case Op::IterPair: case Op::IterClose: case Op::JNotScriptFn: case Op::JNotPlainIter: case Op::CheckObject:
+    case Op::IterBegin: case Op::GetIteratorObj: case Op::CallSpread: case Op::CopyBox: case Op::GenNew: case Op::AsyncStop: case Op::AsyncRet:
     case Op::AsyncFail: case Op::AsyncEnter: case Op::AsyncLeave: case Op::AsyncIterInit:
     case Op::AsyncGenNext:
         return true;

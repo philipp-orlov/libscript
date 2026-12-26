@@ -469,6 +469,8 @@ bool finishLength(VM& vm, JSValue a, double n)
     return setProperty(vm, a, vm.atoms.length, JSValue::boxNumber(n), true);
 }
 
+/// Where in `kArrayCallbacks` the loops of a proxy and those of `Array.from` begin.
+constexpr std::size_t kOfProxy = 12, kFromIterable = 20;
 JSValue scriptCallback(VM& vm, std::size_t index);
 bool worthScript(VM& vm, double length);
 
@@ -529,12 +531,30 @@ NATIVE(arrayFrom)
         if (appendTable(vm, static_cast<JSArray*>(asObject(out.get())), items))
             return out.take();
     }
+    const bool plain = !viaCtor && thisArg.isUndefined() && worthScript(vm, 8);
+    if (JSValue state; plain && !mapFn.isUndefined() && (arrayIterationIntact(vm, items) || tableWalk(vm, items, &state))) {
+        const JSValue given[2] = {items, mapFn};
+        return vm.call(scriptCallback(vm, kFromIterable), JSValue::undefined(), given, 2);
+    }
     Handle method = Handle::adopt(getProperty(vm, items, vm.atoms.symIterator));
     if (method.get().isException())
         return method.get();
     if (!method.get().isNullish()) {
         if (!isFunction(method.get()))
             return typeError(vm, "Symbol.iterator is not a function");
+        if (plain) {
+            JSValue given[3] = {vm.call(method.get(), items, nullptr, 0), JSValue::undefined(), mapFn};
+            if (given[0].isException())
+                return given[0];
+            if (!isObject(given[0]))
+                return typeError(vm, "Result of the Symbol.iterator method is not an object");
+            given[1] = getProperty(vm, given[0], vm.atoms.next);
+            if (given[1].isException())
+                return given[1];
+            if (!isFunction(given[1]))
+                return typeError(vm, "iterator.next is not a function");
+            return vm.call(scriptCallback(vm, kFromIterable + 1), JSValue::undefined(), given, 3);
+        }
         out = Handle::adopt(viaCtor ? vm.construct(self, nullptr, 0) : toJSValue(vm.newArray(vm.protos.array)));
         if (out.get().isException())
             return out.get();
@@ -1750,8 +1770,24 @@ const struct
     }
     return acc;
 })JS"},
+    // Of `Array.from`: of what iterates as made, and of an iterator with its `next`.
+    {"from", 2048, R"JS(function (items, callback) {
+    const out = [];
+    let k = 0;
+    for (const v of items)
+        put(out, k, callback(v, k++));
+    return out;
+})JS"},
+    {"from", 2048, R"JS(function (iterator, next, callback) {
+    const out = [];
+    let k = 0;
+    for (const v of given(iterator, next)) {
+        put(out, k, callback === void 0 ? v : callback(v, k));
+        k++;
+    }
+    return out;
+})JS"},
 };
-constexpr std::size_t kOfProxy = 12;
 static_assert(std::size(kArrayCallbacks) == std::extent_v<decltype(VM::scriptCallbacks)>);
 
 /// Method `index` of `kArrayCallbacks` as a function the VM keeps. All are made at the first use of one, as stubs:
@@ -1781,7 +1817,7 @@ JSValue scriptCallback(VM& vm, std::size_t index)
                     names.emplace_back(kNames[i]);
                     given[n++] = boxes[i];
                 }
-            CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, m == 10 ? 1 : m == 11 ? 3 : 2, names);
+            CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, m == 10 ? 1 : m == 11 || m == kFromIterable + 1 ? 3 : 2, names);
             vm.scriptCallbacks[m] = toJSValue(vm.newFunction(vm.protos.function, code, given, n));
             vm.releaseCode(code);  // the function has its own count
         }

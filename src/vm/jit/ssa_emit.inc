@@ -3744,10 +3744,13 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         a_.cmpI32(mem(R13, kFrameArgc), std::int32_t(restFrom(code_) + in.a));
         ssaCondEdges(b, in.a ? CNE : CA);
         return true;
-    case Op::JNotScriptFn: {
+    case Op::JNotScriptFn: case Op::JNotPlainIter: {
         Label no;
         loadValue(name_[in.a], RAX);
-        scriptFnTest(RAX, no);
+        if (op == Op::JNotScriptFn)
+            scriptFnTest(RAX, no);
+        else
+            plainIterTest(RAX, no);
         ssaEdge(b, bl.succs[0], false);
         a_.bind(no);
         ssaEdge(b, bl.succs[1], true);
@@ -9308,7 +9311,7 @@ bool Baseline::ssaNative(std::uint32_t i)
     case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge:
         return !failed;
     case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined: case Op::JHole:
-    case Op::JNotCode: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
+    case Op::JNotCode: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPlainIter: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
         return true;
     case Op::ForInHas:
         return !failed;
@@ -13908,9 +13911,9 @@ bool Baseline::ssaDecide(const ssa::Graph& g)
             any = true;
             continue;
         }
-        if (op == Op::JNotScriptFn) {
+        if (op == Op::JNotScriptFn || op == Op::JNotPlainIter) {
             // A `for...of` that has met no iterator of a program's: the way that takes any (`IterNext` there tells an array by
-            // itself, and leaves when it is none).
+            // itself, and leaves when it is none; `IterInit` likewise).
             const std::uint32_t next = std::uint32_t(opt::jumpTarget(*code_, bl.last));
             auto noted = [&](std::uint32_t j) { return j < code_->prof.size() && (code_->prof[j] & opt::kProfFailed); };
             if (noted(bl.last) || noted(next))

@@ -177,6 +177,7 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     case Op::ObjRest: e.rd = {in.b, in.c}; e.wr = {in.a}; break;
     case Op::IterRest: e.rd = {in.b, std::uint16_t(in.b + 1u)}; e.wr = {in.a, std::uint16_t(in.b + 1u)}; break;
     case Op::GetIteratorObj: e.rd = {in.b}; e.wr = {in.a, std::uint16_t(in.a + 1u)}; break;
+    case Op::IterBegin: e.rd = {in.b, std::uint16_t(in.b + 1u)}; e.wr = {in.a, std::uint16_t(in.a + 1u)}; break;
     // A step of `yield*`.
     case Op::DelegateCall: case Op::DelegateCallAsync:
         e.rd = {in.b, std::uint16_t(in.b + 1u), in.c, std::uint16_t(in.c + 1u)};

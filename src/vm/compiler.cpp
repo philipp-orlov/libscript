@@ -2038,6 +2038,9 @@ private:
     void ifStatement(const Node& n);
     void forStatement(const Node& n);
     void forInOf(const Node& n, bool isOf);
+    void iterBegin(std::uint16_t it, std::uint16_t src);
+    void iterStep(std::uint16_t v, std::uint16_t it, Label& end);
+    void iterEnd(std::uint16_t it);
     void whileStatement(const Node& n);
     void doWhile(const Node& n);
     void returnStatement(const Node& n);
@@ -2736,10 +2739,9 @@ std::uint16_t Compiler::arrayLit(const Node& n, int dst)
             // (A plain array is copied at once, and says so with a hole.)
             emit(Op::SpreadArr, v, t, src);
             emitJump(Op::JHole, v, done);
-            emit(Op::IterInit, it, src);
+            iterBegin(it, src);
             bind(top);
-            emit(Op::IterNext, v, it, 0);
-            emitJump(Op::JHole, v, done);
+            iterStep(v, it, done);
             emit(Op::ArrayPush, t, v);
             jump(top);
             bind(done);
@@ -5138,10 +5140,9 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
                 const std::uint16_t it = temps(2);
                 const std::uint16_t v = temp();
                 Label top, done;
-                emit(Op::IterInit, it, src);
+                iterBegin(it, src);
                 bind(top);
-                emit(Op::IterNext, v, it, 0);
-                emitJump(Op::JHole, v, done);
+                iterStep(v, it, done);
                 emit(Op::ArrayPush, arr, v);
                 jump(top);
                 bind(done);
@@ -6000,6 +6001,80 @@ void Compiler::forStatement(const Node& n)
     popScope();
 }
 
+/// `IterInit`, with the functions of a program's own iterable called as any other, so that they can run in place.
+void Compiler::iterBegin(std::uint16_t it, std::uint16_t src)
+{
+    const std::uint16_t m = temps(2);
+    Label native, method, mark, begun;
+    emitJump(Op::JNotPlainIter, src, native);
+    detail::incRef(vm_.atoms.symIterator);
+    emitCached(Op::GetProp, m, src, atom(vm_.atoms.symIterator));
+    emit(Op::Mov, m + 1u, src);
+    emitJump(Op::JNotScriptFn, m, method);
+    emit(Op::Call, it, m, 0);
+    emit(Op::CheckObject, it, 2);
+    emitCached(Op::GetProp, it + 1u, it, atom(String(u"next")));
+    emitJump(Op::JNotScriptFn, it + 1u, mark);
+    jump(begun);
+    bind(mark);
+    emit(Op::IterBegin, it, it, 1);
+    jump(begun);
+    bind(method);
+    emit(Op::IterBegin, it, m, 0);
+    jump(begun);
+    bind(native);
+    emit(Op::IterInit, it, src);
+    bind(begun);
+    fn_->top = m;
+}
+
+/// The next item into `v`, or on at `end`.
+void Compiler::iterStep(std::uint16_t v, std::uint16_t it, Label& end)
+{
+    // An iterator of the program's: its `next` called as any function, so that the call can run in place and its result
+    // need not be made. (No `next` in the iterator's register while it runs: what it throws does not close the iterator.)
+    Label native, stepped;
+    const std::uint16_t inner = fn_->top;
+    emitJump(Op::JNotScriptFn, it + 1u, native);
+    const std::uint16_t next = temp();
+    const std::uint16_t call = temps(2);
+    emit(Op::Mov, next, it + 1u);
+    emit(Op::Mov, call, next);
+    emit(Op::Mov, call + 1u, it);
+    emit(Op::LoadUndef, it + 1u);
+    emit(Op::Call, v, call, 0);
+    emit(Op::CheckObject, v, 0);
+    emitCached(Op::GetProp, call, v, atom(String(u"done")));
+    emitJump(Op::JTrue, call, end);
+    emitCached(Op::GetProp, v, v, atom(String(u"value")));
+    emit(Op::Mov, it + 1u, next);
+    jump(stepped);
+    fn_->top = inner;
+    bind(native);
+    emit(Op::IterNext, v, it, 0);
+    emitJump(Op::JHole, v, end);
+    bind(stepped);
+}
+
+/// `IterClose` where a jump leaves the iteration: `return` called as any function.
+void Compiler::iterEnd(std::uint16_t it)
+{
+    const std::uint16_t r = temps(2);
+    Label native, closed;
+    emitJump(Op::JNotScriptFn, it + 1u, native);
+    emit(Op::LoadUndef, it + 1u);
+    emitCached(Op::GetProp, r, it, atom(String(u"return")));
+    emitJump(Op::JNullish, r, closed);
+    emit(Op::Mov, r + 1u, it);
+    emit(Op::Call, r, r, 0);
+    emit(Op::CheckObject, r, 3);
+    jump(closed);
+    bind(native);
+    emit(Op::IterClose, it, 0);
+    bind(closed);
+    fn_->top = r;
+}
+
 void Compiler::forInOf(const Node& n, bool isOf)
 {
     checkNativeStack();
@@ -6008,8 +6083,10 @@ void Compiler::forInOf(const Node& n, bool isOf)
     std::vector<String> labels;
     labels.swap(pendingLabels_);
     const std::uint16_t mark = fn_->top;
+    // `for (const x of given(iterator, next))` in a built-in function: an iteration begun already.
+    const bool given = isOf && (fn_->block->flags & CodeBlock::kBuiltin) && n.b->kind == NK::Call && n.b->a->kind == NK::Identifier && n.b->a->text == u"given";
     const std::uint16_t src = temp();
-    {
+    if (!given) {
         // A name the head declares is declared, and not yet readable, where the collection is evaluated:
         // `for (let x of [x])` is a ReferenceError and reads no `x` from around the loop.
         std::vector<String> names;
@@ -6051,8 +6128,11 @@ void Compiler::forInOf(const Node& n, bool isOf)
         emit(Op::AsyncIterInit, it, src, m);
         bind(open);
         fn_->top = inner;
+    } else if (given) {
+        expr(*n.b->list[0], it);
+        expr(*n.b->list[1], it + 1);
     } else if (isOf) {
-        emit(Op::IterInit, it, src);
+        iterBegin(it, src);
     } else {
         // The keys into the iterator's register and the index 0: an engine array no program sees, walked by index (not by
         // the iteration protocol, which a program may replace). (`fi`, `fi + 1`: the object and its shape id, which
@@ -6080,28 +6160,7 @@ void Compiler::forInOf(const Node& n, bool isOf)
         jump(unpacked);
         bind(general);
     }
-    Label native, stepped;
-    if (isOf && !n.isAsync) {
-        // An iterator of the program's: its `next` called as any function, so that the call can run in place and its result
-        // need not be made. (No `next` in the iterator's register while it runs: what it throws does not close the iterator.)
-        const std::uint16_t inner = fn_->top;
-        emitJump(Op::JNotScriptFn, it + 1u, native);
-        const std::uint16_t next = temp();
-        const std::uint16_t call = temps(2);
-        emit(Op::Mov, next, it + 1u);
-        emit(Op::Mov, call, next);
-        emit(Op::Mov, call + 1u, it);
-        emit(Op::LoadUndef, it + 1u);
-        emit(Op::Call, v, call, 0);
-        emit(Op::CheckObject, v, 0);
-        emitCached(Op::GetProp, call, v, atom(String(u"done")));
-        emitJump(Op::JTrue, call, end);
-        emitCached(Op::GetProp, v, v, atom(String(u"value")));
-        emit(Op::Mov, it + 1u, next);
-        jump(stepped);
-        fn_->top = inner;
-        bind(native);
-    }
+    Label stepped;
     if (n.isAsync) {
         const std::uint16_t inner = fn_->top;
         const std::uint16_t call = temps(2);
@@ -6120,6 +6179,8 @@ void Compiler::forInOf(const Node& n, bool isOf)
         emitJump(Op::JTrue, call, end);
         emitCached(Op::GetProp, v, v, atom(String(u"value")));
         fn_->top = inner;
+    } else if (isOf) {
+        iterStep(v, it, end);
     } else {
         emit(Op::IterNext, v, it, 0);
         emitJump(Op::JHole, v, end);
@@ -6233,7 +6294,7 @@ void Compiler::emitFinallyFor(std::size_t fromDepth)
             } else if (saved[i].disposes) {
                 emitDispose(saved[i].iterReg, saved[i].disposesAsync);
             } else {
-                emit(Op::IterClose, saved[i].iterReg, 0);
+                iterEnd(saved[i].iterReg);
             }
             const std::uint32_t endPc = pc();
             for (std::size_t j = i; j < saved.size(); ++j)

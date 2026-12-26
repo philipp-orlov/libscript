@@ -39,7 +39,7 @@ constexpr HelperFn kSiteHelpers[] = {
     &helperThunk<jitGenStep>, &helperThunk<jitAsyncGenNext>, &helperThunk<jitDelegateDone>,
     &helperThunk<jitGetIteratorObj>, &helperThunk<jitNewRegExp>, &helperThunk<jitSharedRegExp>,
     &helperThunk<jitEnvHas>, &helperThunk<jitArgMap>, &helperThunk<jitArgLoad>, &helperThunk<jitArgStore>,
-    &helperThunk<jitDefPrivMethod>, &helperThunk<jitIterClose>, &helperThunk<jitUnary>,
+    &helperThunk<jitDefPrivMethod>, &helperThunk<jitIterBegin>, &helperThunk<jitIterClose>, &helperThunk<jitUnary>,
     &helperThunk<jitFreshThisIfBound>, &helperThunk<jitNewThis>, &helperThunk<jitProxyPart>,
     &helperThunk<jitTrapResult>, &helperThunk<jitNewBox>, &helperThunk<jitNewObject>, &helperThunk<jitNewArrayFilled>,
     &helperThunk<jitArrayPush>, &helperThunk<jitAppend>, &helperThunk<jitStepOne>, &helperThunk<jitInstanceOf>,

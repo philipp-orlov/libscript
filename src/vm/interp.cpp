@@ -2649,6 +2649,9 @@ static bool nextMissing(VM& vm, JSValue next)
     return true;
 }
 
+/// The rest of it with the `Symbol.iterator` method read.
+static bool iteratorBy(VM& vm, JSValue src, JSValue method, JSValue* iterator, JSValue* next);
+
 bool iteratorOf(VM& vm, JSValue src, JSValue* iterator, JSValue* next)
 {
     if (src.isNullish()) {
@@ -2664,9 +2667,12 @@ bool iteratorOf(VM& vm, JSValue src, JSValue* iterator, JSValue* next)
     }
     if (isObject(src) && bi::tableIterate(vm, src, iterator, next))
         return true;
-    JSValue method = getPropertyMega(vm, src, vm.atoms.symIterator);
-    if (method.isException())
-        return false;
+    const JSValue method = getPropertyMega(vm, src, vm.atoms.symIterator);
+    return !method.isException() && iteratorBy(vm, src, method, iterator, next);
+}
+
+bool iteratorBy(VM& vm, JSValue src, JSValue method, JSValue* iterator, JSValue* next)
+{
     if (!isFunction(method)) {
         release(method);
         vm.throwError(ErrorCode::TypeError, describe(vm, src) + " is not iterable");
@@ -2688,6 +2694,17 @@ bool iteratorOf(VM& vm, JSValue src, JSValue* iterator, JSValue* next)
     }
     *iterator = it;
     *next = n;
+    return true;
+}
+
+/// `IterBegin`: false with an exception pending.
+static bool iterBegin(VM& vm, JSValue* R, const Ins& in)
+{
+    JSValue iterator = R[in.b], next = R[in.b + 1u];
+    if (!in.c && !iteratorBy(vm, next, iterator, &iterator, &next))
+        return false;
+    R[in.a] = iterator;
+    R[in.a + 1u] = keptNext(vm, next);
     return true;
 }
 
@@ -3374,6 +3391,12 @@ L_RestList:
 L_JNotScriptFn:
     if (const JSValue f = R[ins->a]; !isFunction(f) || (static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative) ||
                                      otherRealm(vm, static_cast<JSFunction*>(asObject(f))))
+        pc += ins->jump();
+    else if (std::size_t(pc - codeStart) <= code->prof.size())
+        code->prof[std::size_t(pc - codeStart) - 1] |= opt::kProfFailed;  // (`Baseline::ssaDecide`)
+    NEXT();
+L_JNotPlainIter:
+    if (const JSValue v = R[ins->a]; !isObject(v) || (asObject(v)->cls() != ObjClass::Plain && asObject(v)->cls() != ObjClass::Proxy))
         pc += ins->jump();
     else if (std::size_t(pc - codeStart) <= code->prof.size())
         code->prof[std::size_t(pc - codeStart) - 1] |= opt::kProfFailed;  // (`Baseline::ssaDecide`)
@@ -4822,6 +4845,11 @@ L_SetEvalScope:
     vm.evalIndex = ins->a;
     vm.evalFrames = vm.frameCount();
     NEXT();
+L_IterBegin:
+    fr->pc = pc;
+    if (!iterBegin(vm, R, *ins))
+        FAIL();
+    NEXT();
 L_GetIteratorObj: {
     fr->pc = pc;
     JSValue iterator, next;
@@ -5602,8 +5630,10 @@ L_AsyncIterInit: {
 L_CheckObject:
     if (!isObject(R[ins->a])) [[unlikely]] {
         fr->pc = pc;
-        vm.throwError(ErrorCode::TypeError, ins->b ? "Result of the Symbol.asyncIterator method is not an object"
-                                                   : "Iterator result " + describe(vm, R[ins->a]) + " is not an object");
+        vm.throwError(ErrorCode::TypeError, ins->b == 1   ? "Result of the Symbol.asyncIterator method is not an object"
+                                            : ins->b == 2 ? "Result of the Symbol.iterator method is not an object"
+                                            : ins->b == 3 ? "iterator.return() did not return an object"
+                                                          : "Iterator result " + describe(vm, R[ins->a]) + " is not an object");
         FAIL();
     }
     NEXT();
@@ -6571,6 +6601,12 @@ int jitDelegateDone(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
     return delegateDone(vm, vm.frameTop - 1, c.ins);
+}
+
+int jitIterBegin(VM& vm, std::uint32_t index)
+{
+    const JitCtx c = jitCtx(vm, index, false);
+    return iterBegin(vm, c.R, *c.ins);
 }
 
 int jitGetIteratorObj(VM& vm, std::uint32_t index)

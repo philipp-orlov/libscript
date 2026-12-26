@@ -526,12 +526,12 @@ void endEarly(VM& vm, CodeBlock* code, bool over) noexcept
     retireTier2(vm, code);
     code->tier2Tries = tries;
     code->optExits = 0;
-    if (!over && code->earlyMade < kEarlyMost && code->tier2Budget > kEarlyRest) {
-        code->early = CodeBlock::Early::Wanted;
+    if (!over && code->tries.earlyMade < kEarlyMost && code->tier2Budget > kEarlyRest) {
+        code->tries.early = CodeBlock::Early::Wanted;
         code->tier2Counter = kEarlyAgain;
     } else {
         // (The baseline code sees for a while what runs now.)
-        code->early = CodeBlock::Early::Done;
+        code->tries.early = CodeBlock::Early::Done;
         code->tier2Counter = std::max(code->tier2Budget, kEarlyRest);
     }
 }
@@ -1180,8 +1180,8 @@ static void optEntryFail(VM* vm, std::uint32_t header)
                                  noteLoopElems(code, header, unsigned(blame - 1), fr->R[blame - 1]);
             // Every kind was known: the object is of another shape than the loop's code takes as checked. From now on this
             // function's loops check shapes where they use them.
-            const bool shapes = !learned && !code->loopShapesVary && isObject(fr->R[blame - 1]);
-            code->loopShapesVary = code->loopShapesVary || shapes;
+            const bool shapes = !learned && !code->tries.loopShapesVary && isObject(fr->R[blame - 1]);
+            code->tries.loopShapesVary = code->tries.loopShapesVary || shapes;
             widened = widened || learned || shapes;
             stale = !learned && !shapes;
         } catch (...) {
@@ -1642,16 +1642,16 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         }
 #endif
         // For the time until the block is hot: what its calls run is taken in then, when more is known of them.
-        if (code->early == CodeBlock::Early::Wanted || code->early == CodeBlock::Early::Asked || (code->early == CodeBlock::Early::Used && wanted)) {
-            if (code->early == CodeBlock::Early::Wanted) {
-                if (!code->earlyMade)
+        if (code->tries.early == CodeBlock::Early::Wanted || code->tries.early == CodeBlock::Early::Asked || (code->tries.early == CodeBlock::Early::Used && wanted)) {
+            if (code->tries.early == CodeBlock::Early::Wanted) {
+                if (!code->tries.earlyMade)
                     code->tier2Budget = vm->tier2Threshold - kEarlyAt - kEarlyRest;
-                ++code->earlyMade;
+                ++code->tries.earlyMade;
             }
-            code->early = CodeBlock::Early::Asked;
+            code->tries.early = CodeBlock::Early::Asked;
             bool later = false;
             if (installTier2(vm, code, {fr->R, header, fr->argc, brief, true}, &later)) {
-                code->early = CodeBlock::Early::Used;
+                code->tries.early = CodeBlock::Early::Used;
                 void* const to = header == 0xFFFFFFFFu || (fr->construct && !code->tier2->ctor) ? nullptr : code->tier2->osrAddress(header);
                 if (to)
                     noteLoopEntered(*code->tier1, header);
@@ -1662,7 +1662,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
                 code->tier2Counter = std::min(lookAgain(*vm, *code), kEarlyLook);
                 code->tier2Budget -= code->tier2Counter;
             } else {
-                code->early = CodeBlock::Early::Done;
+                code->tries.early = CodeBlock::Early::Done;
                 code->tier2Counter = std::max(code->tier2Budget, kEarlyRest);
             }
             return nullptr;
@@ -12502,6 +12502,7 @@ void VM::dropColdCode() noexcept
         dropped += code->tier1->bytes;
         releaseTier1(code->tier1, this);
         code->tier1 = nullptr;
+        code->flags &= ~std::uint32_t(CodeBlock::kPlain);
         code->hotness = 0;
         code->tier1Failed = false;
         code->tier2Counter = 0x40000000;
@@ -12557,6 +12558,7 @@ bool VM::forgetShapeIds() noexcept
             codeDropped_ += code->tier1->bytes;
             releaseTier1(code->tier1, this);
             code->tier1 = nullptr;
+            code->flags &= ~std::uint32_t(CodeBlock::kPlain);
             code->hotness = 0;
             code->tier1Failed = false;
             code->tier2Counter = 0x40000000;
@@ -12732,13 +12734,14 @@ void compileTier1(VM& vm, CodeBlock* code)
         return;
     }
     code->tier1 = t;
+    vm.plainCall(code);
     thisSlotsOf(code);
     code->tier1Failed = false;
     code->tier2Counter = vm.tier2Threshold > 0 ? vm.tier2Threshold : 0x40000000;
 #if defined(__aarch64__)
     if (graphTierOn() && vm.tier2Threshold >= 4 * kEarlyAt && vm.deferred && vm.ctx.options.helperThreads && !*vm.interruptSet && !code->mergedFrom &&
         !(code->flags & CodeBlock::kGenerator) && code->code.size() >= kEarlyLeast && code->code.size() <= kEarlyLargest) {
-        code->early = CodeBlock::Early::Wanted;
+        code->tries.early = CodeBlock::Early::Wanted;
         code->tier2Counter = kEarlyAt;
     }
 #endif

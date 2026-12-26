@@ -243,11 +243,22 @@ void VM::releaseIdleShadowRealms()
             releaseRealm(std::uint32_t(t));
 }
 
+/// `CodeBlock::kPlain` of a block that has got its baseline code. (With more than one realm a call looks at the callee's.)
+void VM::plainCall(CodeBlock* code) const noexcept
+{
+    constexpr std::uint32_t kMore = CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
+                                    CodeBlock::kNeedsArgs | CodeBlock::kRestRegs | CodeBlock::kProgram | CodeBlock::kRealmKnown;
+    const bool anyThis = code->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis);
+    if (!(code->flags & kMore) && realms_.empty())
+        code->flags |= CodeBlock::kPlain | (anyThis ? 0u : CodeBlock::kPlainThis);
+}
+
 std::uint32_t VM::createRealm()
 {
     releaseIdleShadowRealms();
     if (realms_.empty()) {
         realms_.emplace_back();
+        codeByUid_.forEach([](std::uint64_t, CodeBlock* code) { code->flags &= ~std::uint32_t(CodeBlock::kPlain); });
         // (A realm's global object is written by the runtime only, as a prototype is: `slotWritten` sees every write.)
         global->h.flags |= cellflags::kIsProto;
     }

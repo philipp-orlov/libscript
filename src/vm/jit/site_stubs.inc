@@ -175,6 +175,11 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
     switch (op) {
     case Op::Call:
         needCallTables();
+        if (code_->prof.empty())  // (code that nobody has interpreted yet)
+            code_->prof.assign(code_->code.size() + code_->nparams + 2, 0);
+        a_.mov(RAX, R(in.b));
+        a_.lea(R9, R(in.b + 1u));
+        a_.movImm(RDI, std::uint64_t(in.c) << 32 | in.a);
         site(Site::Call, i);
         result(in.a);
         return true;
@@ -1373,6 +1378,116 @@ void Baseline::writeCallSite(std::int32_t* at, Label& interpreter, bool spread)
     };
     a.align(16);
     at[unsigned(spread ? Site::CallSpread : Site::Call)] = a.here();
+    if (!spread) {
+        // A call of a function that wants no more than its frame (`CodeBlock::kPlain`), with rax, r9 and rdi as `operands` has
+        // them. Whatever else it is starts anew below.
+        Label general, other, known, someThis, thisOk, fewer, filled, next, isInt, out, failed;
+        a.test(RAX, R15);
+        a.jcc(CNE, general);
+        static_assert(kHdrKind == kHdrCls + 1);
+        a.movzx16(RDX, mem(RAX, kHdrCls));
+        a.aluI32(7, RDX, std::int32_t(kObjectKind << 8 | unsigned(ObjClass::Function)));
+        a.jcc(CNE, general);
+        a.mov(RCX, mem(RAX, kFnCode));
+        a.mov(R10, mem(R13, kFrameCode));
+        a.jz(RCX, general);
+        a.mov(R11, mem(R10, kCbCallProf));
+        a.mov32(RDX, mem(RCX, kCbFlags));
+        a.mov(R8, mem(RCX, kCbUid));
+        a.testI(RDX, CodeBlock::kPlain);
+        a.jcc(CE, general);
+        a.cmp(R8, mem(R11, RSI, 8));
+        a.jcc(CNE, other);
+        a.bind(known);
+        a.movI8(mem(RCX, kCbAge), 0);
+        // Room, as `roomForFrame` asks for it.
+        a.mov32(R8, mem(RCX, kCbNregs));
+        a.lea(R8, mem(R9, R8, 8, 8));
+        a.alu(7, R8, mem(R12, kVmStackInit));
+        a.jcc(CA, general);
+        topFrame();
+        a.alu(7, R11, mem(R12, kVmFrameLimit));
+        a.jcc(CAE, general);
+        a.alu(7, RSP, mem(R12, kVmStackFloor));
+        a.jcc(CB, general);
+        a.testI(RDX, CodeBlock::kPlainThis);
+        a.jcc(CNE, someThis);
+        a.bind(thisOk);
+        a.mov32(R8, mem(R12, kVmTicks));
+        a.aluI32(5, R8, 1);
+        a.jcc(CBE, general);
+        a.mov32(mem(R12, kVmTicks), R8);
+        a.mov(R8, RDI);
+        a.shiftI(5, R8, 32);
+        a.movzx16(RCX, mem(RCX, kCbNparams));
+        a.alu32(7, RCX, R8);
+        a.jcc(CA, fewer);
+        a.bind(filled);
+        a.mov(RCX, mem(RAX, kFnCode));
+        a.mov(RDX, mem(RCX, kCbTier1));
+        a.mov(R8, mem(R10, kCbCode));
+        a.lea(R8, mem(R8, RSI, 8, 8));
+        a.mov(mem(R13, kFramePc), R8);
+        a.lea(R8, mem(R11, std::int32_t(sizeof(Frame))));
+        a.mov(mem(R12, kVmFrameTop), R8);
+        a.mov(mem(R11, kFrameCode), RCX);
+        a.mov(mem(R11, kFrameFn), RAX);
+        a.mov(mem(R11, kFramePc), 0);
+        a.mov(mem(R11, kFrameR), R9);
+        a.mov(mem(R11, kFrameRetDst), RDI);
+        a.mov(mem(R11, kFrameEntry - 1), 0x100);
+        a.mov(mem(R11, kFrameNewTarget), std::int32_t(kUndefined));
+        a.mov(mem(R11, kFrameGen), std::int32_t(kUndefined));
+        a.mov(RCX, RSI);
+        a.mov(RSI, R11);
+        a.mov(RDI, R9);
+        a.mov(RDX, mem(RDX, kTierEntry));
+        a.siteCallReg(RDX, RCX);
+        a.jz(RAX, failed);
+        // What it gave to the profile (`noteMade`).
+        a.mov(R10, mem(R13, kFrameCode));
+        a.mov(R10, mem(R10, std::int32_t(offsetof(CodeBlock, prof))));
+        a.movImm(RSI, 1);
+        a.cmp(RAX, R14);
+        a.jcc(CAE, isInt);
+        a.movImm(RSI, 2);
+        a.test(RAX, R14);
+        a.jcc(CNE, isInt);
+        a.movImm(RSI, 8);
+        a.bind(isInt);
+        a.movzx8(RDX, mem(R10, RCX, 1));
+        a.test32(RDX, RSI);
+        a.jcc(CNE, out);
+        a.or_(RDX, RSI);
+        a.mov8(mem(R10, RCX, 1), RDX);
+        a.bind(out);
+        a.movImm(RDX, 0);
+        a.siteBack();
+        a.bind(failed);
+        a.mov(RSI, RCX);  // (which instruction threw)
+        a.movImm(RDX, 1);
+        a.siteBack();
+        // `this` must be an object, as it nearly always is.
+        a.bind(someThis);
+        a.mov(R8, mem(R9, 0));
+        needObject(R8, general);
+        a.jmp(thisOk);
+        // Another callee than the site's first: one call in four is counted (`noteCallee`), and the first.
+        a.bind(other);
+        a.cmpI(mem(R11, RSI, 8), 0);
+        a.jcc(CE, general);
+        a.testI32(mem(R12, kVmTicks), 3);
+        a.jcc(CNE, known);
+        a.jmp(general);
+        a.bind(fewer);
+        a.bind(next);
+        a.mov(mem(R9, RCX, 8), std::int32_t(kUndefined));
+        a.aluI32(5, RCX, 1);
+        a.alu32(7, RCX, R8);
+        a.jcc(CA, next);
+        a.jmp(filled);
+        a.bind(general);
+    }
     a.siteEnter();
     operands();
     Label runtime;

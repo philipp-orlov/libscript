@@ -1266,6 +1266,7 @@ struct VM : EngineRuntime, RealmState
     /// The realms by number; empty while the first one is the only one.
     std::vector<RealmSlot> realms_;
     static constexpr std::uint32_t kMaxRealms = 256;
+    void plainCall(CodeBlock* code) const noexcept;
     /// A new realm: a global object and built-in objects of its own. Its number, or 0 when none is free.
     std::uint32_t createRealm();
     /// The number of a realm that is gone and has left no function, to be used again; 0 when there is none.

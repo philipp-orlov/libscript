@@ -104,6 +104,13 @@ struct GraphLower
         return graph::ty::Any;
     }
     enum Arith : std::uint8_t { kGeneric, kInt, kDouble };
+    /// Whether the sum at `i`, of int32s, is wanted for its low 32 bits only: it is an int32 sum whatever it comes to.
+    bool lowHalf(std::uint32_t i, Op op, std::uint16_t ta, std::uint16_t tb) const
+    {
+        using namespace graph;
+        return (op == Op::Add || op == Op::Sub || op == Op::AddI || op == Op::SubI) && !(F.wants[i] & want::Exact) && within(ta, ty::Int) &&
+               within(tb, ty::Int) && !noted(i, note::NotInt);
+    }
     /// How a sum, a product... of two values is made. `ta`, `tb`: what they are taken to be.
     Arith arith(std::uint32_t i, Op op, std::uint16_t ta, std::uint16_t tb) const
     {
@@ -119,6 +126,8 @@ struct GraphLower
             if (i < code.prof.size() && (code.prof[i] & opt::kProfFailed))
                 return kGeneric;
         }
+        if (lowHalf(i, op, ta, tb))
+            return kInt;
         if (noted(i, note::NotInt | note::Overflow) || (p & 2))
             return kDouble;
         if ((ta & ty::Dbl && !open(ta)) || (tb & ty::Dbl && !open(tb)))
@@ -180,7 +189,7 @@ struct GraphLower
         case Op::UShr: case Op::UShrI:
             if (noted(i, note::NotNum) || (prof(i) & 8))
                 return ty::Any;
-            return noted(i, note::Overflow) || (prof(i) & 2) ? ty::Num : ty::Int;
+            return (noted(i, note::Overflow) || (prof(i) & 2)) && (F.wants[i] & want::Exact) ? ty::Num : ty::Int;
         case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge: case Op::Eq: case Op::Ne: case Op::StrictEq: case Op::StrictNe: case Op::In:
         case Op::InstanceOf: case Op::Not: case Op::DelProp: case Op::DelElem: case Op::WithHas: case Op::WithStill: case Op::EnvHas:
             return ty::Bool;
@@ -761,10 +770,15 @@ struct GraphLower
         const Id va = reg(ra), vb = imm ? kint(k) : reg(rb);
         if (how == kInt) {
             const Id a = asI32(va), b = asI32(vb);
+            const std::uint8_t wants = F.wants[i_];
             if (op == Op::Mul) {
-                def(make(NOp::MulIO, ty::Int, a, b));
+                const Id v = make(NOp::MulIO, ty::Int, a, b);
+                at(v).flag |= std::uint8_t((wants & want::Zero ? 0 : kFDirty) | (wants & want::Exact ? 0 : kFLow));
+                def(v);
                 return;
             }
+            if ((op == Op::Add || op == Op::Sub) && !(wants & want::Exact))
+                return def(make(op == Op::Add ? NOp::AddI : NOp::SubI, ty::Int, a, b));
             def(make(op == Op::Add ? NOp::AddIO : op == Op::Sub ? NOp::SubIO : op == Op::Div ? NOp::DivIO : NOp::ModIO, ty::Int, a, b));
             return;
         }
@@ -2287,7 +2301,7 @@ struct GraphLower
             default: break;
             }
             const Id v = make(what, ty::Int, a, b);
-            if (what != NOp::UShrI)
+            if (what != NOp::UShrI || !(F.wants[i_] & want::Exact))
                 return def(v);
             const bool wide = noted(i_, note::Overflow) || (prof(i_) & 2);
             def(wide ? make(NOp::U2F, ty::Num, v) : make(NOp::NonNeg, ty::Int, v));

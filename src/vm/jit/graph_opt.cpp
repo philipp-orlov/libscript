@@ -542,7 +542,7 @@ struct Pass
     static Key keyOf(const Node& n)
     {
         // (A truth value and the whole number 1 are of one representation, and not one value.)
-        return {std::uint64_t(n.op) | std::uint64_t(n.rep) << 8 | std::uint64_t(n.type == ty::Bool) << 12 | std::uint64_t(n.cond) << 16 | std::uint64_t(n.flag & (kFImm | kFDirty)) << 24 |
+        return {std::uint64_t(n.op) | std::uint64_t(n.rep) << 8 | std::uint64_t(n.type == ty::Bool) << 12 | std::uint64_t(n.cond) << 16 | std::uint64_t(n.flag & (kFImm | kFDirty | kFLow)) << 24 |
                     std::uint64_t(n.aux) << 32,
                 std::uint64_t(n.in[0]) | std::uint64_t(n.in[1]) << 32, n.imm ^ (std::uint64_t(n.in[2]) << 32 | n.in[3])};
     }
@@ -1646,7 +1646,7 @@ struct Pass
                     const Id v = code[k];
                     Node& n = g.nodes[v];
                     const std::uint16_t f = kOps[int(n.op)].flags;
-                    if (!(f & (nf::Pure | nf::Load)) || isConst(n.op) || (n.flag & kFPin) || n.op == NOp::LdPoly)
+                    if (!(f & (nf::Pure | nf::Load)) || isConst(n.op) || (n.flag & kFPin))
                         continue;
                     bool ok = true;
                     for (Id x : n.in)
@@ -1701,6 +1701,385 @@ struct Pass
                     }
                 }
         }
+    }
+
+    // ---- ranges ----
+    /// Between which numbers each int32 is, from what makes it and from the branches and the checks passed on the way to a use:
+    /// a sum that fits needs no check, an index below the length known to be so needs none either.
+    struct Range { std::int64_t lo, hi; };
+    static constexpr std::int64_t kLeast = INT32_MIN, kMost = INT32_MAX;
+    static constexpr Range kAll{kLeast, kMost};
+    /// `x` compares with `y` (kNo: with `k`) as `cond` says.
+    struct Bound { Id x, y; std::int64_t k; std::uint8_t cond; std::uint32_t block = 0, next = kNo; };
+    std::vector<Range> range_;
+    std::vector<Bound> bounds_;         ///< what holds from a block on, those of the checks as they are passed
+    std::vector<std::uint32_t> ofX_;    ///< per node: the last of `bounds_` about it
+
+    static std::uint8_t turned(std::uint8_t c)
+    {
+        switch (c) {
+        case LT: return GT;
+        case LE: return GE;
+        case GT: return LT;
+        case GE: return LE;
+        case LO: return HI;
+        case HI: return LO;
+        case HS: return LS;
+        case LS: return HS;
+        default: return c;
+        }
+    }
+    static void meet(Range& r, std::uint8_t cond, Range y)
+    {
+        switch (cond) {
+        case EQ: r.lo = std::max(r.lo, y.lo); r.hi = std::min(r.hi, y.hi); break;
+        case NE:
+            if (y.lo == y.hi && r.lo == y.lo) ++r.lo;
+            if (y.lo == y.hi && r.hi == y.lo) --r.hi;
+            break;
+        case LT: r.hi = std::min(r.hi, y.hi - 1); break;
+        case LE: r.hi = std::min(r.hi, y.hi); break;
+        case GT: r.lo = std::max(r.lo, y.lo + 1); break;
+        case GE: r.lo = std::max(r.lo, y.lo); break;
+        // (Unsigned, below a number that is not negative: neither is it.)
+        case LO: if (y.lo >= 0) { r.lo = std::max<std::int64_t>(r.lo, 0); r.hi = std::min(r.hi, y.hi - 1); } break;
+        case LS: if (y.lo >= 0) { r.lo = std::max<std::int64_t>(r.lo, 0); r.hi = std::min(r.hi, y.hi); } break;
+        default: break;
+        }
+    }
+    template <class F>
+    void eachBound(Id x, std::uint32_t b, F&& f) const
+    {
+        int left = 32;
+        for (std::uint32_t e = ofX_[x]; e != kNo && left-- > 0; e = bounds_[e].next)
+            if (dominates(bounds_[e].block, b))
+                f(bounds_[e]);
+    }
+    void holds(std::vector<Bound>& some, std::uint32_t b)
+    {
+        for (Bound& t : some) {
+            t.block = b;
+            t.next = ofX_[t.x];
+            ofX_[t.x] = std::uint32_t(bounds_.size());
+            bounds_.push_back(t);
+        }
+        some.clear();
+    }
+    Range rangeAt(Id x, std::uint32_t b) const
+    {
+        const Node& n = g.nodes[x];
+        if (n.op == NOp::KI32)
+            return {std::int32_t(n.imm), std::int32_t(n.imm)};
+        const Range all = range_[x];
+        Range r = all;
+        eachBound(x, b, [&](const Bound& t) { meet(r, t.cond, t.y == kNo ? Range{t.k, t.k} : g.nodes[t.y].op == NOp::KI32 ? Range{std::int32_t(g.nodes[t.y].imm), std::int32_t(g.nodes[t.y].imm)} : range_[t.y]); });
+        return r.lo <= r.hi ? r : all;  // (nothing left: a way nothing takes)
+    }
+    static void addBound(std::vector<Bound>& to, const Node& c, std::uint8_t cond)
+    {
+        if (c.flag & kFImm) {
+            to.push_back({c.in[0], kNo, std::int32_t(c.imm), cond});
+        } else {
+            to.push_back({c.in[0], c.in[1], 0, cond});
+            to.push_back({c.in[1], c.in[0], 0, turned(cond)});
+        }
+    }
+    /// What the truth value `c` says when it is `is`.
+    void boundsOf(Id c, bool is, std::vector<Bound>& to) const
+    {
+        const Node& n = g.nodes[c];
+        if (n.op == NOp::NotB)
+            boundsOf(n.in[0], !is, to);
+        else if (n.op == NOp::AndI && is && n.type == ty::Bool && n.in[1] != kNo)
+            boundsOf(n.in[0], true, to), boundsOf(n.in[1], true, to);
+        else if (n.op == NOp::CmpI)
+            addBound(to, n, is ? n.cond : std::uint8_t(n.cond ^ 1));
+    }
+    /// What holds on the way from `p` to its successor `b`.
+    void boundsOnWay(std::uint32_t p, std::uint32_t b, std::vector<Bound>& to) const
+    {
+        const GBlock& pb = g.blocks[p];
+        if (pb.succs.size() != 2 || pb.succs[0] == pb.succs[1] || pb.code.empty())
+            return;
+        const Node& t = g.nodes[pb.code.back()];
+        if (t.op == NOp::Br)
+            boundsOf(t.in[0], (pb.succs[0] == b) != (t.cond != 0), to);
+    }
+    static Range made(std::int64_t lo, std::int64_t hi) { return lo >= kLeast && hi <= kMost ? Range{lo, hi} : kAll; }
+    static Range sumOf(Range a, Range b, bool less) { return less ? Range{a.lo - b.hi, a.hi - b.lo} : Range{a.lo + b.lo, a.hi + b.hi}; }
+    static Range productOf(Range a, Range b)
+    {
+        const std::int64_t p[4] = {a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi};
+        return {*std::min_element(p, p + 4), *std::max_element(p, p + 4)};
+    }
+    Range second(const Node& n, std::uint32_t b) const
+    {
+        return n.flag & kFImm ? Range{std::int32_t(n.imm), std::int32_t(n.imm)} : rangeAt(n.in[1], b);
+    }
+    static std::int64_t onesOver(std::int64_t v)
+    {
+        std::int64_t m = 0;
+        while (m < v)
+            m = m << 1 | 1;
+        return m;
+    }
+    Range rangeOf(const Node& n, std::uint32_t b) const
+    {
+        const auto clamp = [](Range r) { return Range{std::max(r.lo, kLeast), std::min(r.hi, kMost)}; };
+        auto first = [&]() { return rangeAt(n.in[0], b); };
+        switch (n.op) {
+        case NOp::KI32: return {std::int32_t(n.imm), std::int32_t(n.imm)};
+        case NOp::AddI: case NOp::SubI: { const Range r = sumOf(first(), second(n, b), n.op == NOp::SubI); return made(r.lo, r.hi); }
+        case NOp::AddIO: case NOp::SubIO: return clamp(sumOf(first(), second(n, b), n.op == NOp::SubIO));
+        case NOp::MulI: { const Range r = productOf(first(), second(n, b)); return made(r.lo, r.hi); }
+        case NOp::MulIO: return n.flag & kFLow ? kAll : clamp(productOf(first(), second(n, b)));
+        case NOp::AndI: {
+            const Range x = first(), y = second(n, b);
+            if (x.lo >= 0 && y.lo >= 0) return {0, std::min(x.hi, y.hi)};
+            if (x.lo >= 0) return {0, x.hi};
+            if (y.lo >= 0) return {0, y.hi};
+            return {kLeast, std::max(x.hi, y.hi) < 0 ? -1 : kMost};
+        }
+        case NOp::OrI: case NOp::XorI: {
+            const Range x = first(), y = second(n, b);
+            if (x.lo >= 0 && y.lo >= 0) return {n.op == NOp::OrI ? std::max(x.lo, y.lo) : 0, onesOver(std::max(x.hi, y.hi))};
+            return kAll;
+        }
+        case NOp::ShlI:
+            if (n.flag & kFImm) {
+                const Range x = first();
+                return made(x.lo * (std::int64_t(1) << (n.imm & 31)), x.hi * (std::int64_t(1) << (n.imm & 31)));
+            }
+            return kAll;
+        case NOp::ShrI: {
+            const Range x = first();
+            if (n.flag & kFImm) return {x.lo >> (n.imm & 31), x.hi >> (n.imm & 31)};
+            return {std::min<std::int64_t>(x.lo, 0), std::max<std::int64_t>(x.hi, x.lo < 0 ? -1 : 0)};
+        }
+        case NOp::UShrI: {
+            const Range x = first();
+            if (n.flag & kFImm) {
+                const unsigned k = n.imm & 31;
+                return x.lo >= 0 ? Range{x.lo >> k, x.hi >> k} : k ? Range{0, std::int64_t(0xFFFFFFFFu >> k)} : kAll;
+            }
+            return x.lo >= 0 ? Range{0, x.hi} : kAll;
+        }
+        case NOp::MinI: { const Range x = first(), y = second(n, b); return {std::min(x.lo, y.lo), std::min(x.hi, y.hi)}; }
+        case NOp::MaxI: { const Range x = first(), y = second(n, b); return {std::max(x.lo, y.lo), std::max(x.hi, y.hi)}; }
+        case NOp::AbsIO: return {0, kMost};
+        case NOp::NonNeg: { const Range x = first(); return {std::max<std::int64_t>(x.lo, 0), std::max<std::int64_t>(x.hi, 0)}; }
+        case NOp::ModIO: {
+            const Range x = first(), y = second(n, b);
+            const std::int64_t m = std::max(std::abs(y.lo), std::abs(y.hi)) - 1;
+            return {x.lo >= 0 ? 0 : std::max(x.lo, -m), x.hi <= 0 ? 0 : std::min(x.hi, m)};
+        }
+        case NOp::DivIO: {
+            const Range x = first(), y = second(n, b);
+            const std::int64_t m = std::max(std::abs(x.lo), std::abs(x.hi));
+            return x.lo >= 0 && y.lo >= 0 ? Range{0, x.hi} : Range{std::max(-m, kLeast), std::min(m, kMost)};
+        }
+        case NOp::ClzI: return {0, 32};
+        case NOp::LdLen: case NOp::LdPacked: case NOp::LdTyLen: case NOp::LdViewLen: case NOp::LdLenAny: case NOp::LdStrLen: case NOp::LdArgc: return {0, kMost};
+        case NOp::LdChar: return {0, 0xFFFF};
+        case NOp::LdTyped: case NOp::LdView:
+            switch (ElemKind(n.op == NOp::LdTyped ? n.aux : 99)) {
+            case ElemKind::Int8: return {-128, 127};
+            case ElemKind::Uint8: case ElemKind::Uint8Clamped: return {0, 255};
+            case ElemKind::Int16: return {-32768, 32767};
+            case ElemKind::Uint16: return {0, 65535};
+            default: return kAll;
+            }
+        default: return n.type == ty::Bool ? Range{0, 1} : kAll;
+        }
+    }
+    void findRanges()
+    {
+        const std::uint32_t nb = std::uint32_t(g.blocks.size());
+        range_.assign(g.nodes.size(), Range{1, 0});  // (not seen)
+        std::vector<Bound> way;
+        int less = 0;  // rounds since it settled: what was let grow too far comes back
+        for (int round = 0; round < 10; ++round) {
+            bool changed = false;
+            bounds_.clear();
+            ofX_.assign(g.nodes.size(), kNo);
+            for (std::uint32_t b = 0; b < nb; ++b) {
+                const GBlock& bl = g.blocks[b];
+                if (bl.gone)
+                    continue;
+                if (bl.preds.size() == 1) {
+                    boundsOnWay(bl.preds[0], b, way);
+                    holds(way, b);
+                }
+                for (Id v : bl.code) {
+                    const Node& n = g.nodes[v];
+                    if (n.op == NOp::CkBound) {
+                        way.push_back({n.in[0], n.in[1], 0, LO});
+                        holds(way, b);
+                        continue;
+                    }
+                    if (n.op == NOp::CkI) {
+                        addBound(way, n, n.cond);
+                        holds(way, b);
+                        continue;
+                    }
+                    if (n.rep != Rep::I32)
+                        continue;
+                    Range r{1, 0};
+                    if (n.op == NOp::Phi) {
+                        const auto& in = g.lists[n.ext];
+                        for (std::size_t k = 0; k < in.size(); ++k) {
+                            const std::uint32_t p = bl.preds[k];
+                            if (g.nodes[in[k]].op != NOp::KI32 && range_[in[k]].lo > range_[in[k]].hi)
+                                continue;  // (a way back not seen yet)
+                            Range x = rangeAt(in[k], p);
+                            way.clear();
+                            boundsOnWay(p, b, way);
+                            const Range had = x;
+                            for (const Bound& t : way)
+                                if (t.x == in[k])
+                                    meet(x, t.cond, t.y == kNo ? Range{t.k, t.k} : rangeAt(t.y, p));
+                            way.clear();
+                            if (x.lo > x.hi)
+                                x = had;
+                            r = r.lo > r.hi ? x : Range{std::min(r.lo, x.lo), std::max(r.hi, x.hi)};
+                        }
+                        if (r.lo > r.hi)
+                            r = kAll;
+                        // What still grows after two rounds goes all the way.
+                        const Range& had2 = range_[v];
+                        if (had2.lo <= had2.hi && !less) {
+                            if (r.lo < had2.lo) r.lo = round >= 2 ? kLeast : r.lo;
+                            else r.lo = had2.lo;
+                            if (r.hi > had2.hi) r.hi = round >= 2 ? kMost : r.hi;
+                            else r.hi = had2.hi;
+                        }
+                    } else {
+                        r = rangeOf(n, b);
+                    }
+                    Range& at = range_[v];
+                    if (at.lo != r.lo || at.hi != r.hi) {
+                        at = r;
+                        changed = true;
+                    }
+                }
+            }
+            if (less ? !changed || ++less > 2 : false)
+                return;
+            if (!changed)
+                less = 1;
+        }
+        if (less)
+            return;
+        // (Not settled: nothing is known.)
+        for (Id v = 0; v < range_.size(); ++v)
+            range_[v] = kAll;
+    }
+    void narrow()
+    {
+        findRanges();
+        const std::uint32_t nb = std::uint32_t(g.blocks.size());
+        bounds_.clear();
+        ofX_.assign(g.nodes.size(), kNo);
+        std::vector<Bound> way;
+        std::vector<Id> out;
+        std::vector<std::pair<std::uint32_t, Id>> made;  // proofs, to be put where they hold from
+        for (std::uint32_t b = 0; b < nb; ++b) {
+            if (g.blocks[b].gone)
+                continue;
+            if (g.blocks[b].preds.size() == 1) {
+                boundsOnWay(g.blocks[b].preds[0], b, way);
+                holds(way, b);
+            }
+            out.clear();
+            for (std::size_t at = 0; at < g.blocks[b].code.size(); ++at) {
+                const Id v = g.blocks[b].code[at];
+                Node& n = g.nodes[v];
+                bool keep = true;
+                switch (n.op) {
+                case NOp::AddIO: case NOp::SubIO: {
+                    const Range r = sumOf(rangeAt(n.in[0], b), second(n, b), n.op == NOp::SubIO);
+                    if (r.lo >= kLeast && r.hi <= kMost) {
+                        n.op = n.op == NOp::AddIO ? NOp::AddI : NOp::SubI;
+                        n.state = kNo;
+                    }
+                    break;
+                }
+                case NOp::MulIO: {
+                    const Range x = rangeAt(n.in[0], b), y = second(n, b), r = productOf(x, y);
+                    // (Minus zero comes of a zero and a negative number.)
+                    if (x.lo > 0 || y.lo > 0 || (x.lo >= 0 && y.lo >= 0) || ((x.hi < 0 || x.lo > 0) && (y.hi < 0 || y.lo > 0)))
+                        n.flag |= kFDirty;
+                    if (n.flag & kFLow ? std::max(std::abs(r.lo), std::abs(r.hi)) <= (std::int64_t(1) << 53) : (n.flag & kFDirty) && r.lo >= kLeast && r.hi <= kMost) {
+                        n.op = NOp::MulI;
+                        n.flag &= kFImm;
+                        n.state = kNo;
+                    }
+                    break;
+                }
+                case NOp::NonNeg: case NOp::AbsIO:
+                    if (rangeAt(n.in[0], b).lo >= 0) {
+                        replace(v, n.in[0]);
+                        keep = false;
+                    }
+                    break;
+                case NOp::CkBound: {
+                    const Range x = rangeAt(n.in[0], b), y = rangeAt(n.in[1], b);
+                    // (Whoever reads the element stays behind what says so: it names a node there.)
+                    std::uint32_t where = x.hi < y.lo ? b : kNo;
+                    if (x.lo >= 0 && where == kNo) {
+                        eachBound(n.in[0], b, [&](const Bound& t) { if (t.y == n.in[1] && (t.cond == LT || t.cond == LO)) where = t.block; });
+                        if (where != kNo && (g.nodes[n.in[0]].op == NOp::KI32 ? false : range_[n.in[0]].lo < 0))
+                            where = b;
+                    }
+                    if (x.lo >= 0 && where != kNo) {
+                        const std::uint32_t bc = n.bc;
+                        const Id p = newNode(NOp::Proof, where, bc);  // (`n` is no more)
+                        if (where == b)
+                            out.push_back(p);
+                        else
+                            made.emplace_back(where, p);
+                        ofX_.push_back(kNo);
+                        range_.push_back(kAll);
+                        replace(v, p);
+                        keep = false;
+                    } else {
+                        way.push_back({n.in[0], n.in[1], 0, LO});
+                        holds(way, b);
+                    }
+                    break;
+                }
+                case NOp::CmpI: case NOp::CkI: {
+                    Range x = rangeAt(n.in[0], b);
+                    const Range y = second(n, b);
+                    auto never = [&](std::uint8_t cond) {
+                        Range r = x;
+                        if (cond == EQ || cond == NE || (cond >= GE && cond <= LE))
+                            meet(r, cond, y);
+                        return r.lo > r.hi;
+                    };
+                    const bool yes = never(std::uint8_t(n.cond ^ 1));
+                    if (n.op == NOp::CkI) {
+                        if (yes)
+                            n.op = NOp::Dead, keep = false;
+                        else
+                            addBound(way, n, n.cond), holds(way, b);
+                    } else if (yes || never(n.cond)) {
+                        toBool(n, yes);
+                    }
+                    break;
+                }
+                default: break;
+                }
+                if (keep)
+                    out.push_back(v);
+            }
+            g.blocks[b].code = out;
+        }
+        for (const auto& [b, p] : made) {
+            auto& code = g.blocks[b].code;
+            code.insert(std::find_if_not(code.begin(), code.end(), [&](Id v) { return g.nodes[v].op == NOp::Phi; }), p);
+        }
+        settle();
     }
 
     // ---- branches ----
@@ -2070,6 +2449,10 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
         if (!on('m') || !p.memory())
             break;
         checked("memory");
+    }
+    if (on('r')) {
+        p.narrow();
+        checked("ranges");
     }
     if (on('h')) {
         p.hoist();

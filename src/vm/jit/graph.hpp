@@ -73,6 +73,15 @@ struct FBlock
     ssa::Bits liveIn, liveOut;
 };
 
+/// What the code after an instruction wants of the number it makes (`Front::wants`).
+namespace want {
+enum : std::uint8_t {
+    Exact = 1,  ///< the number; without it: its low 32 bits only, as the bitwise operators take them
+    Zero = 2,   ///< whether a zero is minus zero
+    All = 3,
+};
+}
+
 struct Front
 {
     const CodeBlock* code = nullptr;
@@ -82,6 +91,7 @@ struct Front
     std::vector<FBlock> blocks;  ///< in the order the code is laid out: a block after its dominator
     std::vector<FVal> vals;
     std::vector<opt::Effects> eff;       ///< per instruction
+    std::vector<std::uint8_t> wants;     ///< per instruction that computes a number: `want`
     std::vector<Id> defOf;               ///< per instruction: the value of the first register it writes
     std::vector<std::vector<std::uint16_t>> heldSets;
     std::vector<std::uint32_t> heldAt;   ///< as `ssa::Graph::heldAt`
@@ -342,6 +352,7 @@ inline constexpr std::uint8_t kFKnown = 2;    ///< the input is known to be a ce
 inline constexpr std::uint8_t kFDirty = 4;    ///< BoxF64: may be a NaN of another kind than the canonical one; MulIO: a zero may be negative
 inline constexpr std::uint8_t kFTable = 128;  ///< LdPoly: another shape asks the megamorphic table (`imm`: the name)
 inline constexpr std::uint8_t kFNum = 8;      ///< a store: the old value is a number (nothing to let go of)
+inline constexpr std::uint8_t kFLow = 16;     ///< MulIO: only the low 32 bits of the product are wanted
 inline constexpr std::uint8_t kFHoisted = 32; ///< a guard made before the loop it was in
 inline constexpr std::uint8_t kFPin = 64;     ///< stays in its block
 

@@ -6154,20 +6154,31 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
     megaKeepRead(vm, now);
 }
 
+static std::uint64_t megaReadOf(const JSObject* o, Key key) noexcept
+{
+    return std::uint64_t(o->h.shape) << 32 | std::uint32_t(reinterpret_cast<std::uintptr_t>(key));
+}
+
 /// Whether the read the table did not know missed there before, with no other in its place since. A shape that is read once
 /// (of a class made for one object) is not worth an entry.
 static bool megaMissedAgain(VM& vm, const JSObject* o, Key key) noexcept
 {
-    MegaEntry& e = vm.megaRead[VM::megaSlot(o->h.shape, key)];
-    const std::uint64_t now = std::uint64_t(o->h.shape) << 32 | std::uint32_t(reinterpret_cast<std::uintptr_t>(key));
-    return std::exchange(e.missed, now) == now;
+    const std::uint64_t now = megaReadOf(o, key);
+    return std::exchange(vm.megaRead[VM::megaSlot(o->h.shape, key)].missed, now) == now;
 }
 
-/// `megaLearnRead` once the read has come twice.
+/// `megaLearnRead` once the read has come twice; not again when the table cannot hold it (a getter that does more than read a
+/// field), until another read has missed there.
 static void megaLearnAgain(VM& vm, JSObject* o, Key key) noexcept
 {
-    if (vm.megaRead && megaMissedAgain(vm, o, key))
-        megaLearnRead(vm, o, key);
+    if (!vm.megaRead)
+        return;
+    MegaEntry& e = vm.megaRead[VM::megaSlot(o->h.shape, key)];
+    if (e.missed == ~megaReadOf(o, key) || !megaMissedAgain(vm, o, key))
+        return;
+    megaLearnRead(vm, o, key);
+    if (e.shape != o->h.shape || e.key != key)
+        e.missed = ~megaReadOf(o, key);
 }
 
 bool megaReadPlain(VM& vm, JSObject* o, Key key, JSValue* out) noexcept

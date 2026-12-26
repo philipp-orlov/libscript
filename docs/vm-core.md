@@ -868,6 +868,10 @@ an object it inherits from, or nowhere. It also answers for an inherited getter 
 (`plainGetter`): `MegaEntry::getter` marks it, because the answer is not the same for another receiver
 (`Reflect.get(o, k, receiver)`, `megaByGetter`). An entry with a validity cell holds while the cell is valid. A new getter
 on a prototype ends the validity of its chain.
+The table learns a read that needs a validity cell when it misses for the second time (`MegaEntry::missed`): the shapes of a
+class made for one object are read once and get no entry. The first miss is answered by a lookup (`megaReadPlain`). A data
+property of the object itself needs no cell, and is learned at once. A read that the table cannot hold is not tried again
+until another read has missed in its place. Stores are learned at the second miss too (`MegaStore::missed`).
 Where other accessors are is kept apart, for `Reflect.get` and `Reflect.has` (`VM::accessors`, `accessorOf`). A call of
 `Reflect.get` that a getter in script answers, or of `f.apply(that, list)`, becomes the call of that function: the runtime puts
 it into the window of the native (`scriptVmJitCallThrough`), and compiled code enters it with no C++ frame below it.
@@ -879,6 +883,13 @@ arrays and other objects under names call `graphReadKeyed`, which the optimizer 
 A store site is marked in the same way and stores through a table of its own (`VM::megaStores`): a write to an own slot, or
 an add with the shape after it and the validity cell of the chain. Compiled code calls one routine for it (`storeStub`),
 which leaves the last count of an old value to the runtime. A constructor that many classes extend is such a site.
+
+The first eight objects of a class are made with 24 inline slots, in a tree of shapes of their own, which shows how many slots
+the class takes (`VM::newThis`, `settleSlots`). A class or function made again from the same code takes the slots of the one
+made first (`VM::slotsOfKin`, `CodeHead::kin`) and has no such tree. A class made again also gives its constructor the shape
+with `length`, `name` and `prototype` at once (`makeClass`, `CodeBlock::classShape`). `NewClass`, `DefMethod`, `DefGetter` and
+`DefSetter` have helpers of their own for compiled code. A method keeps its home object only when its code reads it (`usesHome`).
+Up to 4,096 blocks of shapes that are gone are kept for the next shapes (`VM::ShapeBlocks`).
 
 `o[k]` with a key that is no index has an element cache of four ways (`ElemCache`): key, shape, slot, holder, validity
 cell, and whether the slot is an accessor. A getter entry calls the getter (`jitGetElem` through `VM::callHook`).

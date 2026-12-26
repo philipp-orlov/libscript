@@ -1760,12 +1760,15 @@ struct GraphLower
     bool writesUpval(std::uint32_t k)
     {
         if (written_.empty()) {
-            written_.assign(0x10000, 0);
+            written_.assign(1, 0);
             for (std::uint32_t i = 0; i < code.code.size(); i = opt::nextOf(code, i))
-                if (code.code[i].opcode() == Op::PutUpval)
-                    written_[code.code[i].a & 0xFFFF] = 1;
+                if (code.code[i].opcode() == Op::PutUpval) {
+                    const std::size_t at = code.code[i].a & 0xFFFF;
+                    written_.resize(std::max(written_.size(), at + 1));
+                    written_[at] = 1;
+                }
         }
-        return written_[k & 0xFFFF] != 0;
+        return (k & 0xFFFF) < written_.size() && written_[k & 0xFFFF];
     }
     bool getBox()
     {

@@ -258,6 +258,9 @@ enum : std::uint16_t {
     X(PutElem, None, nf::Effect | nf::Cold)                       \
     X(ArrCall, Tag, nf::Effect | nf::Cold)                        \
     X(TabFind, Tag, nf::Effect | nf::Guard | nf::CCall)           \
+    X(IsGen, I32, nf::Effect)                                     \
+    X(LdGen, Tag, nf::Effect)                                     \
+    X(StGen, None, nf::Effect)                                    \
     X(CallC, Tag, nf::Effect | nf::Guard | nf::CCall)             \
     X(NewObj, Tag, nf::Effect | nf::Cold)                         \
     X(NewArr, Tag, nf::Effect | nf::Cold)                         \

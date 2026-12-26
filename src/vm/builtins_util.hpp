@@ -589,9 +589,6 @@ struct PromiseLayout
     std::int32_t state, pairsUsed, result, firstSet;
 };
 PromiseLayout promiseLayout();
-/// A promise's state that holds nothing but its result and its async context (no reaction, no list of them): those two
-/// into `out`, to let go of, and true; the state then needs no destructor (`VM::destroyFrom`).
-bool promiseLetGo(NativeState* state, JSValue out[2]) noexcept;
 /// The resolve or reject function of the constructor's pair of the new promise `promise`, owned.
 JSValue resolverCellOf(VM& vm, JSValue promise, int which);
 /// Whether a promise resolved with `v` is fulfilled with it and nothing of the program's runs: `v` is no object, or a

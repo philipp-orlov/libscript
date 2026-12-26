@@ -1447,6 +1447,38 @@ struct GraphLower
         at(v).state = here();
         return true;
     }
+    /// Reads and writes of a generator's state. They stay where they are, in their order: nothing else in the graph knows it.
+    void generatorState()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const GenLayout& L = genLayout();
+        const Op op = in.opcode();
+        const bool reads = op == Op::GenAt || op == Op::GenGet || op == Op::GenFn;
+        const Id gen = asTag(reg(reads ? in.b : in.a));
+        const auto store = [&](std::int32_t field, unsigned bytes, std::uint64_t word, Id v = kNo) {
+            const Id s = make1(NOp::StGen, 0, gen, word, std::uint32_t(field), v);
+            at(s).cond = std::uint8_t(bytes);
+        };
+        switch (op) {
+        case Op::GenAt: {
+            const Id v = make1(NOp::LdGen, ty::Int, gen, 0, std::uint32_t(L.pcIndex));
+            at(v).cond = 1;
+            def(v);
+            return;
+        }
+        case Op::GenGet: def(make1(NOp::LdGen, ty::Any, gen, 0, std::uint32_t(L.regs + 8 * in.c))); return;
+        case Op::GenFn: def(make1(NOp::LdGen, ty::Any, gen, 0, std::uint32_t(L.callee))); return;
+        case Op::GenPut: store(L.regs + 8 * in.b, 8, 0, asTag(reg(in.c))); return;
+        case Op::GenRun: store(L.state, 1, L.running); return;
+        case Op::GenRaw: store(L.raw, 1, 0, cmpBits(EQ, asTag(reg(in.b)), JSValue::int32(2).bits)); return;
+        case Op::GenStop: store(L.pcIndex, 8, genStopWord(in.b, in.c & 0x7FFF, (in.c & 0x8000) != 0)); return;
+        default:
+            store(L.count, 4, 0);
+            store(L.callee, 8, kUndefined);
+            store(L.state, 1, L.done);
+        }
+    }
     bool getGlobal()
     {
         using namespace graph;
@@ -2474,6 +2506,10 @@ struct GraphLower
             def(box);
             return;
         }
+        case Op::GenAt: case Op::GenGet: case Op::GenFn: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw:
+        case Op::GenEnd:
+            generatorState();
+            return;
         case Op::LoadCallee: def(make(NOp::LdFn, ty::Obj)); return;
         case Op::GetGlobal:
             if (!getGlobal())
@@ -2503,6 +2539,9 @@ struct GraphLower
         case Op::JHole: branch(cmpBits(EQ, asTag(reg(in.a)), kHole), true); return;
         case Op::JNotCallee: branch(cmp(NOp::CmpT, EQ, asTag(reg(in.a)), make(NOp::LdFn, ty::Obj)), false); return;
         case Op::JNotCode: codeTest(); return;
+        case Op::JNotGen:
+            branch(make1(NOp::IsGen, ty::Bool, asTag(reg(in.a)), std::uint32_t(code.consts[in.b].asInt32()), 0, asTag(reg(in.a + 1u))), false);
+            return;
         case Op::JNotGetter: case Op::JNotSetter: testJump(0); return;
         case Op::JNotScriptFn: testJump(1); return;
         case Op::JNotArgs: testJump(2); return;

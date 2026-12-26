@@ -1328,7 +1328,7 @@ struct VM : EngineRuntime, RealmState
     bool savedArgument(const JSArray* a, std::uint32_t index, JSValue* out) const noexcept;
     /// The parameter `index` of `a` was stored: what was kept of its mapping is let go of.
     void forgetSavedArgument(JSArray* a, std::uint32_t index) noexcept;
-    /// `a` dies: what was kept for it is let go of (`deferred`: through the zero-count table).
+    /// `a` dies: what was kept for it is let go of.
     /// What `Symbol.for` made, found by description: open addressing over a power-of-two table, null for a free slot. Each
     /// holds a count; after a collection the ones nothing else holds go (`sweepSymbolRegistry`): nobody can tell.
     internal::Vec<Key> symbolRegistry;

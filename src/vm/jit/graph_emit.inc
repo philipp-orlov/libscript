@@ -1133,7 +1133,7 @@ struct GraphEmit
         }
         case NOp::NotB: a.raw(0x52000000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;  // eor w, w, 1
         case NOp::Nullish: case NOp::Truth: case NOp::IsType: case NOp::StrictEq: case NOp::LooseEq: case NOp::IsTypeOf: case NOp::IsTest:
-        case NOp::IsFn: case NOp::InstOf: testValue(v); break;
+        case NOp::IsFn: case NOp::InstOf: case NOp::IsGen: testValue(v); break;
         case NOp::TypeOf: typeOfValue(v); break;
         case NOp::CkType: {
             const std::uint16_t t = nd(n.in[0]).type;
@@ -1407,6 +1407,13 @@ struct GraphEmit
         case NOp::LdFnBox: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kFnUpvals + std::int32_t(8 * n.imm)); break;
         case NOp::LdFn: ld(At::LdrX, outG(v), kFr, kFrameFn); break;
         case NOp::LdBox: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kBoxValue); break;
+        case NOp::LdGen: {  // (`cond`: a number of 32 bits, made a value)
+            const std::int32_t field = std::int32_t(JSObject::kHeaderBytes) + std::int32_t(n.aux);
+            ld(n.cond ? At::LdrW : At::LdrX, outG(v), gpr(n.in[0], kT0), field);
+            if (n.cond)
+                rrr(0xAA000000u, outG(v), outG(v), kTag);
+            break;
+        }
         case NOp::LdPoly: loadPoly(v); break;
         case NOp::LdLenAny: lengthAny(v); break;
         case NOp::LdElemAny: elemAny(v); break;
@@ -1503,6 +1510,17 @@ struct GraphEmit
             ld(At::StrX, x, o, kObjInline + std::int32_t(8 * std::uint32_t(n.imm)));
             a.rawImm(kT3, n.aux);
             ld(At::StrW, kT3, o, 0);
+            return;
+        }
+        case NOp::StGen: {  // (`cond`: how many bytes)
+            const std::int32_t field = std::int32_t(JSObject::kHeaderBytes) + std::int32_t(n.aux);
+            const int o = gpr(n.in[0], kT0);
+            int x = kT2;
+            if (n.in[1] != kNo)
+                x = value(n.in[1], kT2);
+            else
+                a.rawImm(kT2, n.imm);
+            ld(n.cond == 1 ? At::StrB : n.cond == 4 ? At::StrW : At::StrX, x, o, field);
             return;
         }
         case NOp::StBox: {
@@ -1640,6 +1658,30 @@ struct GraphEmit
             checkFn(x, n.imm, no);
             return kAlways;
         case NOp::InstOf: return instOf(v, x, no);
+        case NOp::IsGen: {  // (`Baseline::generatorTest`)
+            const GenLayout& L = genLayout();
+            const std::int32_t at = std::int32_t(JSObject::kHeaderBytes);
+            a.rawImm(kT2, B.vm_.origGeneratorNext.bits);
+            cmpX(value(n.in[1], kT1), kT2);
+            cond(NE, no);
+            if (t != ty::Obj)
+                checkType(x, ty::Obj, t && !(t & ~ty::Cell), no);
+            ld(At::LdrB, kT3, x, kHdrCls);
+            cmpWI(kT3, std::int32_t(ObjClass::Generator));
+            cond(NE, no);
+            ld(At::LdrB, kT3, x, kHdrFlags);
+            a.rawImm(kT2, cellflags::kHasRare);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+            cond(NE, no);
+            ld(At::LdrB, kT3, x, at + L.state);
+            cmpWI(kT3, L.suspended);  // (or not started)
+            cond(HI, no);
+            ld(At::LdrX, kT3, x, at + L.resumeCode);
+            ld(At::LdrX, kT3, kT3, kCbUid);
+            a.rawImm(kT2, n.imm);
+            cmpX(kT3, kT2);
+            return EQ;
+        }
         default: return equal(v, op == NOp::LooseEq, x, yes, no);
         }
     }

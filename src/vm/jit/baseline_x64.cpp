@@ -2744,6 +2744,15 @@ std::uint64_t genStopWord(std::uint32_t pc, std::uint32_t dst, bool delegating) 
     return std::uint64_t(pc) | std::uint64_t(dst) << 32 | std::uint64_t(genLayout().suspended) << 48 | std::uint64_t(delegating) << 56;
 }
 
+/// The one function made of block `c`, or of a copy of it, that runs it now; null when there are more, or none.
+static JSFunction* onlyFunctionOf(const CodeBlock* c) noexcept
+{
+    for (; c; c = c->mergedCopy)
+        if (c->made == 1 && c->only && c->only->code == c)
+            return c->only;
+    return nullptr;
+}
+
 /// A value of an inlined function (opt_inline.inc): a typed variable of the caller, a register of the caller's frame, a
 /// slot of the inline area, or a constant.
 struct IVal
@@ -2922,6 +2931,16 @@ private:
             if (in.opcode() == Op::GetBox && in.a == reg)
                 if (const Box* box = namedBox(j))
                     return box->value;
+            if (in.opcode() == Op::GetBox && j && code_->code[j - 1].opcode() == Op::FnBox && code_->code[j - 1].a == in.b) {
+                // A variable of the function run in place there: what it is for the only one of its code.
+                const InlineSite* const s = code_->siteAt(j);
+                const CodeBlock* c = s ? s->callee : nullptr;
+                if (c && c->gen && c->gen->of)  // a step: the function runs the generator's block, or what starts it
+                    c = c->gen->of->gen->start ? c->gen->of->gen->start : c->gen->of;
+                JSFunction* const f = onlyFunctionOf(c);
+                if (f && code_->code[j - 1].c < f->nUpvals)
+                    return reinterpret_cast<Box*>(f->upvals()[code_->code[j - 1].c])->value;
+            }
             return JSValue::undefined();
         }
         return JSValue::undefined();

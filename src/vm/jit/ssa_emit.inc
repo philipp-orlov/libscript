@@ -3855,15 +3855,6 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
     }
 }
 
-/// The one function made of block `c`, or of a copy of it, that runs it now; null when there are more, or none.
-static JSFunction* onlyFunctionOf(const CodeBlock* c) noexcept
-{
-    for (; c; c = c->mergedCopy)
-        if (c->made == 1 && c->only && c->only->code == c)
-            return c->only;
-    return nullptr;
-}
-
 /// Whether value `vf` is a function of block `callee` (or of a copy of it run now; of the code with uid `uid` when `callee`
 /// is not there): to `no` if not. Clobbers rax, rcx, rdx.
 void Baseline::ssaCodeIs(std::uint32_t vf, CodeBlock* callee, std::uint64_t uid, Label& no)

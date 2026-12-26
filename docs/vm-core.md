@@ -110,8 +110,7 @@ the whole function (no `var`, no function declaration, no direct `eval`, no `"us
 `Promise.withResolvers()` is compiled the same way (`withResolversInPlace`): `JNotBuiltin` tests the method, and the
 object is made as the literal `{promise, resolve, reject}` is. The baseline code makes the promise and its functions
 in line (`promiseNew`: the heap's current block, the state's words written as constants) and fulfills a promise that
-nothing waits on with a value that is not an object in line. `destroyFrom` frees a promise with no reaction and a
-resolve or reject function without the destructor and the size switch. On arm64 (Cortex-X925): `new Promise` 60 to
+nothing waits on with a value that is not an object in line. On arm64 (Cortex-X925): `new Promise` 60 to
 17 ns, with `r(i)` in the body 89 to 15 ns, `withResolvers` 58 to 31 ns (JSC 13, 13, 11 ns). A stack trace of an error
 thrown in such a body has no frame for the executor and the constructor. A loop's fresh binding of a captured variable
 (`CopyBox`) is made in line too: a closure made in a loop 22 to 13 ns.
@@ -854,8 +853,7 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
 
 A BigInt keeps its limbs in its cell. Where an operator has met BigInts (`kProfBig` in `CodeBlock::prof`), compiled code
 calls an entry of the runtime for that operator (`bigEntry`) with the two values and the address of the result's register. The
-entry writes a new cell straight into the zero-count table, with no buffer between. It runs nothing, throws nothing and
-collects nothing: for another type, a large value or a collection that is due it answers 0, and `jitArith` does the
+entry runs nothing, throws nothing and collects nothing: for another type, a large value or a collection that is due it answers 0, and `jitArith` does the
 operation. Comparisons look at the sign, the number of limbs and the top limb in line (`bigOrder`, `bigEqual`).
 
 A program that computes in a field takes remainders by the same few moduli. The second time a modulus is met, `BigModuli`

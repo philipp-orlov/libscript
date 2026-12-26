@@ -1801,16 +1801,6 @@ PromiseLayout promiseLayout()
 #pragma GCC diagnostic pop
 }
 
-bool promiseLetGo(NativeState* state, JSValue out[2]) noexcept
-{
-    auto* d = static_cast<PromiseData*>(state);
-    if (d->first.set || d->more)
-        return false;
-    out[0] = d->result;
-    out[1] = d->reactionContext;
-    return true;
-}
-
 std::uint32_t resolverCellImage(VM& vm, int which, void** slots)
 {
     if (!vm.resolverShared[0])

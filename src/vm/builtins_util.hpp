@@ -95,6 +95,14 @@ inline JSFunction* method(VM& vm, JSObject* target, const char* name, FastNative
     return f;
 }
 
+/// The answer of a `DirectNative`: owned here, and compiled code takes it without a count in a deferred frame.
+inline std::uint64_t directResult(VM& vm, JSValue v) noexcept
+{
+    if (vm.deferred)
+        vm.releaseDeferred(v);
+    return v.bits;
+}
+
 inline void value(VM& vm, JSObject* target, const char* name, JSValue v, std::uint8_t attrs = attr::kWritable | attr::kConfigurable)
 {
     Key key = vm.internKey(std::string_view(name));

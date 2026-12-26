@@ -79,6 +79,9 @@ using CallHook = JSValue (*)(struct VM&, JSValue callee, JSValue thisValue, cons
 
 /// A function written in C++, called without making an argument vector. Returns an owned value or the exception sentinel.
 using FastNative = JSValue (*)(struct VM&, JSValue thisValue, const JSValue* args, std::uint32_t argc, void* data);
+/// The usual case of a native for compiled code, which calls it with nothing around it: it runs no script and throws nothing.
+/// Its answer is handed over (`VM::handOver`), or 0: not that case, and nothing has happened, so the native itself is called.
+using DirectNative = std::uint64_t(SCRIPT_JIT_ABI*)(struct VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept;
 
 /// Names the runtime itself looks up, interned once and held for the VM's life.
 struct Atoms
@@ -436,6 +439,7 @@ struct RealmState
     /// The RegExp constructor and `RegExp.prototype.exec` as made, and the slots a plain RegExp counts on staying as they are.
     JSValue regexpCtor = JSValue::undefined();
     JSValue regexpExec = JSValue::undefined();
+    JSValue stringMatch = JSValue::undefined();  ///< `String.prototype.match` as made
     JSValue promiseCtor = JSValue::undefined();  ///< the Promise constructor as made
     JSValue arrayConstructor = JSValue::undefined();    ///< the Array constructor as made
     /// What `RegExp.$1`, `RegExp.lastMatch` and the like read: the last successful match of a RegExp made by the constructor.
@@ -530,6 +534,10 @@ struct RealmState
     /// 512 entries: a program with many literals (a lexer, an assembler's parser) keeps them all. Out of the VM, whose
     /// other fields keep their places.
     std::vector<RegExpLiteral> regexpLiterals = std::vector<RegExpLiteral>(512);
+    RegExpLiteral& regexpLiteral(JSValue pattern, JSValue flags) noexcept
+    {
+        return regexpLiterals[((pattern.bits >> 4) ^ (flags.bits >> 6)) & 511];
+    }
     std::uint32_t arrayRootShape = 0;
     std::uint32_t argumentsCalleeShape = 0;  ///< of one with `callee` and nothing else (a sloppy function's)
     std::uint32_t argumentsRootShape = 0;  ///< of an arguments object with no property of its own (0: not known yet)
@@ -1556,6 +1564,10 @@ public:
     static constexpr std::uint32_t kSiteWindow = 4096;  ///< cells of a site looked at before it is judged
     /// The site of instruction `index` of `code`, made on first use (0, which is no site, when there is no room).
     std::uint32_t allocSiteFor(CodeBlock* code, std::uint32_t index);
+    /// The sites of the cells that natives make for compiled code.
+    enum NativeSite : std::uint32_t { kMatchSite, kSliceSite, kNativeSites };
+    std::uint32_t nativeSite(NativeSite which) { return nativeSites_[which] ? nativeSites_[which] : nativeSiteSlow(which); }
+    std::uint32_t nativeSiteSlow(NativeSite which);
     AllocSite& allocSite(std::uint32_t id) noexcept { return siteChunks_[id >> 10][id & 1023]; }
     /// A young cell into the list, made at `site`; false when it must be old (the list is full, or the site makes old ones).
     /// The element stores young arrays took since the last scan, in bytes: past `kYoungStoreBytes` the list reads as full
@@ -1611,6 +1623,8 @@ private:
     Vec<CellPtr> youngWork_;
     Vec<AllocSite*> siteChunks_;
     std::uint32_t siteCount_ = 1;  ///< 0 is no site
+    std::uint32_t nativeSites_[kNativeSites] = {};
+    std::uint32_t newAllocSite();
     /// The sites of code that is gone, for the next code: a host that compiles new programs for ever keeps as many site
     /// records as its live code has allocation instructions. (A young cell may still name such a site: the scan then
     /// counts it for the site's next owner, which only moves a statistic.)

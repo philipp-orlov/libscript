@@ -1211,15 +1211,10 @@ void VM::youngLive(std::size_t& cells, std::size_t& bytes) const noexcept
         }
 }
 
-std::uint32_t VM::allocSiteFor(CodeBlock* code, std::uint32_t index)
+std::uint32_t VM::newAllocSite()
 {
-    if (code->allocSites.size() < code->code.size())  // (merged inlining makes the code longer)
-        code->allocSites.resize(code->code.size(), 0u);
-    std::uint32_t& id = code->allocSites[index];
-    if (id)
-        return id;
     if (!freeSites_.empty()) {
-        id = freeSites_.back();
+        const std::uint32_t id = freeSites_.back();
         freeSites_.pop_back();
         allocSite(id) = AllocSite();
         return id;
@@ -1232,9 +1227,20 @@ std::uint32_t VM::allocSiteFor(CodeBlock* code, std::uint32_t index)
         for (std::uint32_t k = 0; k < 1024; ++k)
             ::new (static_cast<void*>(siteChunks_.back() + k)) AllocSite();
     }
-    id = siteCount_++;
+    return siteCount_++;
+}
+
+std::uint32_t VM::allocSiteFor(CodeBlock* code, std::uint32_t index)
+{
+    if (code->allocSites.size() < code->code.size())  // (merged inlining makes the code longer)
+        code->allocSites.resize(code->code.size(), 0u);
+    std::uint32_t& id = code->allocSites[index];
+    if (!id)
+        id = newAllocSite();
     return id;
 }
+
+std::uint32_t VM::nativeSiteSlow(NativeSite which) { return nativeSites_[which] = newAllocSite(); }
 
 void VM::collectYoungAtHost() noexcept
 {
@@ -1683,6 +1689,7 @@ void VM::releaseRealmRoots(RealmState& s) noexcept
     }
     release(s.regexpCtor);
     release(s.regexpExec);
+    release(s.stringMatch);
     release(s.promiseCtor);
     release(s.promiseThen);
     for (JSValue& v : s.tableIterators) {
@@ -1704,7 +1711,7 @@ void VM::releaseRealmRoots(RealmState& s) noexcept
         release(c);
         c = JSValue::undefined();
     }
-    s.regexpCtor = s.regexpExec = s.promiseCtor = s.arrayConstructor = JSValue::undefined();
+    s.regexpCtor = s.regexpExec = s.stringMatch = s.promiseCtor = s.arrayConstructor = JSValue::undefined();
     if (s.global) {
         detail::decRef(reinterpret_cast<CellPtr>(s.global));
         s.global = nullptr;

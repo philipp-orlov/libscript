@@ -2171,6 +2171,7 @@ constexpr std::int32_t kRareBoundTarget = std::int32_t(offsetof(Rare, boundTarge
 constexpr std::int32_t kRareBoundThis = std::int32_t(offsetof(Rare, boundThis));
 constexpr std::int32_t kRareBoundArgs = std::int32_t(offsetof(Rare, boundArgs));
 constexpr std::int32_t kRareData = std::int32_t(offsetof(Rare, nativeData));
+constexpr std::int32_t kRareDirect = std::int32_t(offsetof(Rare, direct));
 constexpr std::int32_t kRareHome = std::int32_t(offsetof(Rare, home));
 constexpr std::int32_t kRareFieldInit = std::int32_t(offsetof(Rare, fieldInit));
 constexpr std::int32_t kGcKind = std::int32_t(offsetof(detail::GCObject, kind));
@@ -6103,8 +6104,45 @@ void Baseline::emit(std::uint32_t i)
         a_.bind(done);
         return;
     }
-    case Op::NewRegExp: helperOp(i, &helperThunk<jitNewRegExp>); return;
-    case Op::SharedRegExp: helperOp(i, &helperThunk<jitSharedRegExp>); return;
+    case Op::NewRegExp: case Op::SharedRegExp: {
+        const HelperFn helper = in.opcode() == Op::NewRegExp ? &helperThunk<jitNewRegExp> : &helperThunk<jitSharedRegExp>;
+        if (in.opcode() == Op::NewRegExp) {
+            const StringView flags = asString(code_->consts[in.c])->text();
+            if (!vm_.shareMatchLiterals || !regExpArgument(&in) || flags.find(u'g') != StringView::npos || flags.find(u'y') != StringView::npos) {
+                helperOp(i, helper);
+                return;
+            }
+        }
+        // The one RegExp of the literal's site, while it is there and `RegExp.prototype` is as made (`bi::sharedRegExpLiteral`,
+        // `bi::argRegExpLiteral`).
+        Label& other = slow(i, helper);
+        if (in.opcode() == Op::NewRegExp) {
+            a_.mov(RAX, R(in.a - 2u));
+            a_.movImm(RCX, vm_.stringMatch.bits);
+            a_.cmp(RAX, RCX);
+            a_.jcc(CNE, other);
+            a_.mov(RAX, R(in.a - 1u));
+            needString(RAX, other);
+        }
+        a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&vm_.regexpEpoch));
+        a_.mov32(RAX, mem(RCX, 0));
+        a_.alu32(7, RAX, mem(R12, kVmGlobalEpoch));
+        a_.jcc(CNE, other);
+        const JSValue pattern = code_->consts[in.b], flags = code_->consts[in.c];
+        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&vm_.regexpLiteral(pattern, flags)));
+        a_.movImm(RAX, pattern.bits);
+        a_.cmp(RAX, mem(RDX, std::int32_t(offsetof(VM::RegExpLiteral, pattern))));
+        a_.jcc(CNE, other);
+        a_.movImm(RAX, flags.bits);
+        a_.cmp(RAX, mem(RDX, std::int32_t(offsetof(VM::RegExpLiteral, flags))));
+        a_.jcc(CNE, other);
+        a_.mov(RAX, mem(RDX, std::int32_t(offsetof(VM::RegExpLiteral, shared))));
+        a_.test(RAX, RAX);
+        a_.jcc(CE, other);
+        retainF(RAX);
+        write(in.a, RAX);
+        return;
+    }
     case Op::EnvHas: helperOp(i, &helperThunk<jitEnvHas>); return;
     case Op::ArgMap: helperOp(i, &helperThunk<jitArgMap>); return;
     case Op::ArgLoad: helperOp(i, &helperThunk<jitArgLoad>); return;
@@ -9181,7 +9219,23 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             }
     
     };
-    Label nativeBody;
+    Label nativeBody, viaTrampoline;
+    // What the runtime reads of this frame while it runs: where it is, and how far its registers go.
+    auto tellFrame = [&] {
+        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
+        a_.mov(mem(R13, kFramePc), RDI);
+        a_.lea(RDI, R(code_->nregs));
+        a_.mov(mem(R12, kVmStackTop), RDI);
+    };
+    // The usual case of a native (`Rare::direct`): `fn`, or what is in r8 when there is none.
+    auto callDirect = [&](DirectNative fn) {
+        a_.mov(RDI, R12);
+        a_.lea(RSI, R(base + 1));
+        a_.movImm(RDX, argc);
+        if (fn)
+            a_.movImm(R8, reinterpret_cast<std::uint64_t>(fn));
+        a_.callC(R8);
+    };
     if (in.opcode() == Op::Call && (optimizing() || ssa_)) {
         // The native function the callee most likely is (a constant, or the method of that name of a built-in
         // prototype), when nothing is done in place for it: one compare, then its call. Any other callee goes on below.
@@ -9257,6 +9311,18 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                 continue;
             }
 #endif
+            if (const DirectNative direct = otherRealm(vm_, f) ? nullptr : f->rare()->direct) {
+                Label other;
+                a_.jcc(CNE, other);
+                tellFrame();
+                callDirect(direct);
+                a_.test(RAX, RAX);
+                a_.jcc(CNE, native);
+                a_.mov(RAX, R(base));
+                a_.jmp(viaTrampoline);
+                a_.bind(other);
+                continue;
+            }
             a_.jcc(CE, nativeBody);
         }
     }
@@ -9726,10 +9792,22 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.bind(notCall);
         }
         a_.bind(nativeBody);
-        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
-        a_.mov(mem(R13, kFramePc), RDI);
-        a_.lea(RDI, R(code_->nregs));
-        a_.mov(mem(R12, kVmStackTop), RDI);
+        tellFrame();
+        if (!vm_.realmBits) {
+            // A native with a direct way in, and of this realm (the first): that way first.
+            a_.testI32(mem(RAX, kFnFlags), std::int32_t(JSFunction::kRealmMask));
+            a_.jcc(CNE, viaTrampoline);
+            a_.mov(RCX, mem(RAX, kObjSlots));
+            a_.mov(RCX, mem(RCX, -16));
+            a_.mov(R8, mem(RCX, kRareDirect));
+            a_.test(R8, R8);
+            a_.jcc(CE, viaTrampoline);
+            callDirect(nullptr);
+            a_.test(RAX, RAX);
+            a_.jcc(CNE, native);
+            a_.mov(RAX, R(base));
+        }
+        a_.bind(viaTrampoline);
 #if !defined(_WIN32)
         {
             // A leaf (`JSFunction::kLeaf`): its function called here, with what the trampoline would give it.

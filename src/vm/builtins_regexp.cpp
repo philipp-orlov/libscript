@@ -16,6 +16,7 @@
 #include "builtins_util.hpp"
 #include "jit/code_region.hpp"
 #include "jit/regexp_jit.hpp"
+#include "parts.hpp"
 
 namespace script {
 namespace internal {
@@ -79,13 +80,24 @@ bool execProgram(VM& vm, const regex::Program& program, StringView s, std::size_
 
 /// What matches run in: its registers are read before anything else can match. Shared, since a literal in a loop makes a
 /// RegExp every time round.
-[[gnu::always_inline]] inline regex::Matcher& scratch()
+regex::Matcher& scratch();
+/// `scratch()` of this thread once it has been asked for: read without the test whether it is made.
+thread_local regex::Matcher* scratchNow = nullptr;
+
+regex::Matcher& scratch()
 {
-    thread_local regex::Matcher matcher;
+    thread_local struct Owner
+    {
+        regex::Matcher matcher;
+        ~Owner() { scratchNow = nullptr; }
+    } owner;
+    regex::Matcher& matcher = owner.matcher;
+    scratchNow = &matcher;
     constexpr std::size_t kKept = std::size_t(1) << 18;
     if (matcher.stack.size() > kKept) {
         matcher.stack.resize(kKept);  // what one hard match needed is not kept for good
         matcher.stack.shrink_to_fit();
+        matcher.room = 0;
     }
     return matcher;
 }
@@ -339,55 +351,6 @@ bool runExec(VM& vm, RegExpData* d, StringView s, std::size_t start, Match* out)
     return true;
 }
 
-/// `count` units from `from` of the string `whole`, whose text is `s`. Owned. All of it is `whole` itself. A part
-/// is copied and not looked up among the interned strings: the look costs more than the copy. A short part that was
-/// cut twice running (a method, a flag, a small number) is kept (`VM::recentParts`) and the same cell given from then
-/// on. A long part that is a good share of the text points into it (`makeSubstring`), so a small part never keeps a
-/// large text alive.
-inline JSValue partOf(VM& vm, JSValue whole, StringView s, std::size_t from, std::size_t count)
-{
-    if (count == s.size()) {
-        retain(whole);
-        return whole;
-    }
-    if (count <= 1)
-        return makeString(vm, s.substr(from, count));
-    if (count <= ContextImpl::kInternedLength && !vm.tearingDown) {
-        // Its hash: of its length and its first and last four units (all of them, of two or three).
-        const Char* const units = s.data() + from;
-        std::uint64_t head = 0, tail = 0;
-        if (count >= 4) {
-            std::memcpy(&head, units, 8);
-            std::memcpy(&tail, units + count - 4, 8);
-        } else {
-            head = units[0] | std::uint64_t(units[1]) << 16;
-            tail = units[count - 1];
-        }
-        const std::uint64_t hash = ((head * base::kGoldenRatio64) ^ (tail + count)) * 0xC2B2AE3D27D4EB4Full;
-        const std::size_t at = std::size_t(hash >> 54);
-        const std::uint32_t tag = std::uint32_t(hash >> 16) | 1;
-        if (vm.recentTags[at] != tag) {
-            vm.recentTags[at] = tag;  // the first time, or another part's place: only noted
-            return JSValue::cell(vm.ctx.newString(StringView(units, count)));
-        }
-        JSValue& kept = vm.recentParts[at];
-        if (!kept.isUndefined() && asString(kept)->length == count &&
-            std::memcmp(asString(kept)->text().data(), units, count * sizeof(Char)) == 0) {
-            retain(kept);
-            return kept;
-        }
-        const JSValue made = JSValue::cell(vm.ctx.newString(StringView(units, count)));  // (its one count is the caller's)
-        const JSValue old = kept;
-        kept = made;
-        retain(made);
-        release(old);
-        return made;
-    }
-    if (count < ContextImpl::kSliceLength || count * 4 < s.size())
-        return JSValue::cell(vm.ctx.newString(s.substr(from, count)));  // (a new cell has the one count the value carries)
-    return makeSubstring(vm, whole, from, count);
-}
-
 JSValue captureString(VM& vm, JSValue whole, StringView s, const Match& m, std::size_t g)
 {
     if (m.bounds[2 * g] < 0)
@@ -419,46 +382,85 @@ JSValue namedGroupsObject(VM& vm, RegExpData* d, JSValue whole, StringView s, co
 
 JSValue matchArray(VM& vm, RegExpData* d, JSValue input, StringView s, const Match& m);
 
-/// The array a match makes, from the matcher's registers (two for each of `groups`), for a pattern without named
-/// groups and without the `d` flag, once the shape of such an array is known (`VM::matchShape`, which the first
-/// match of a VM finds the long way). Owned. Nothing matches while it is made, so the registers stay as they are.
-JSValue matchArrayPlain(VM& vm, JSValue input, StringView s, const std::int32_t* bounds, std::size_t groups)
+/// The three properties of a match array, which takes the count of `groups`; the first such array says what shape they make.
+void noteMatchProperties(VM& vm, JSArray* a, std::int32_t index, JSValue input, JSValue groups)
 {
-    JSArray* a;
-    if (groups <= JSArray::kSmall && vm.matchRoot) [[likely]] {
-        // `VM::newArray` for an array of the usual prototype with its elements in the cell (the shape is `matchRoot`).
-        a = static_cast<JSArray*>(vm.allocCell(sizeof(JSArray), Kind::Object, ObjClass::Array, 0));
-        a->h.shape = vm.matchRoot;
-        a->slots = nullptr;
-        a->store = a->small;
-        a->length = 0;
-        a->packed = 0;
-        a->site = 0;
-        a->capacity = JSArray::kSmall;
-    } else {
-        a = vm.newArray(vm.protos.array, 0, std::uint32_t(groups));
-    }
-    Handle keep = Handle::adopt(toJSValue(a));
-    for (std::size_t g = 0; g < groups; ++g) {
-        const std::int32_t from = bounds[2 * g], to = bounds[2 * g + 1];
-        // (The length goes up with each element: the array is whole whenever the next string is made.)
-        a->store[g] = from < 0 ? JSValue::undefined() : partOf(vm, input, s, std::size_t(from), std::size_t(to - from));
-        a->length = std::uint32_t(g + 1);
-    }
     retain(input);
-    if (a->h.shape == vm.matchRoot) [[likely]] {
+    const std::uint32_t root = a->h.shape;
+    if (root == vm.matchRoot) {
         // The same three properties in the same order: the shape they made before.
         a->reserveSlot(vm, 2);
-        a->slots[0] = JSValue::int32(bounds[0]);
+        a->slots[0] = JSValue::int32(index);
         a->slots[1] = input;
-        a->slots[2] = JSValue::undefined();
+        a->slots[2] = groups;
         a->h.shape = vm.matchShape;
-    } else {
-        a->putOwn(vm, vm.atoms.index, JSValue::int32(bounds[0]), attr::kDefault);
-        a->putOwn(vm, vm.atoms.input, input, attr::kDefault);
-        a->putOwn(vm, vm.atoms.groups, JSValue::undefined(), attr::kDefault);
+        return;
     }
-    return keep.take();
+    a->putOwn(vm, vm.atoms.index, JSValue::int32(index), attr::kDefault);
+    a->putOwn(vm, vm.atoms.input, input, attr::kDefault);
+    a->putOwn(vm, vm.atoms.groups, groups, attr::kDefault);
+    if (a->h.aux == 0 && !a->isDictionary(vm)) {
+        vm.matchRoot = root;
+        vm.matchShape = a->h.shape;
+    }
+}
+
+/// The array a match makes, from the matcher's registers (two for each of `groups`), for a pattern without named
+/// groups and without the `d` flag. Nothing matches while it is made, so the registers stay as they are. Owned; or
+/// (`Direct`) handed over to compiled code (`directResult`), young when it can be.
+template <bool Direct = false>
+JSValue matchArrayPlain(VM& vm, JSValue input, StringView s, const std::int32_t* bounds, std::size_t groups)
+{
+    constexpr std::uint32_t kProperties = 4;  // (`JSObject::growSlots` gives no fewer)
+    if (groups > JSArray::kSmall || !vm.matchRoot) [[unlikely]] {
+        JSArray* a = vm.newArray(vm.protos.array, 0, std::uint32_t(groups));
+        Handle keep = Handle::adopt(toJSValue(a));
+        for (std::size_t g = 0; g < groups; ++g)
+            a->append(vm, bounds[2 * g] < 0 ? JSValue::undefined()
+                                            : partOf(vm, input, s, std::size_t(bounds[2 * g]), std::size_t(bounds[2 * g + 1] - bounds[2 * g])));
+        noteMatchProperties(vm, a, bounds[0], input, JSValue::undefined());
+        if (Direct)
+            return JSValue::raw(directResult(vm, keep.take()));
+        return keep.take();
+    }
+    // `VM::newArray` for an array of the usual prototype with its elements in the cell (its shape is `matchRoot`), and the
+    // three properties in the order that made `matchShape`.
+    const std::uint32_t site = Direct ? vm.nativeSite(VM::kMatchSite) : 0;
+    auto* a = static_cast<JSArray*>(vm.allocCell(sizeof(JSArray), Kind::Object, ObjClass::Array, 0));
+    a->h.shape = vm.matchRoot;
+    a->slots = nullptr;
+    a->store = a->small;
+    a->length = 0;
+    a->packed = 0;
+    a->site = 0;
+    a->capacity = JSArray::kSmall;
+    try {
+        for (std::size_t g = 0; g < groups; ++g) {
+            const std::int32_t from = bounds[2 * g], to = bounds[2 * g + 1];
+            // (The length goes up with each element: the array is whole whenever the next string is made.)
+            a->store[g] = from < 0 ? JSValue::undefined() : partOf(vm, input, s, std::size_t(from), std::size_t(to - from));
+            a->length = std::uint32_t(g + 1);
+        }
+        auto* const header = static_cast<SlotsHeader*>(vm.allocPayload(sizeof(SlotsHeader) + 8u * kProperties));
+        header->rare = nullptr;
+        header->capacity = kProperties;
+        header->pad = 0;
+        a->slots = reinterpret_cast<JSValue*>(header + 1);
+    } catch (...) {
+        release(toJSValue(a));
+        throw;
+    }
+    a->slots[0] = JSValue::int32(bounds[0]);
+    a->slots[1] = input;
+    a->slots[2] = a->slots[3] = JSValue::undefined();
+    a->h.shape = vm.matchShape;
+    if (Direct && vm.youngAllowed() && vm.addYoung(reinterpret_cast<CellPtr>(a), site)) {
+        // (Its properties count nothing while it is young.)
+        vm.noteYoungStore(reinterpret_cast<CellPtr>(a), sizeof(SlotsHeader) + 8u * kProperties);
+        return toJSValue(a);
+    }
+    retain(input);
+    return Direct ? JSValue::raw(directResult(vm, toJSValue(a))) : toJSValue(a);
 }
 
 /// The array a match makes. Owned.
@@ -469,24 +471,7 @@ JSValue matchArray(VM& vm, RegExpData* d, JSValue input, StringView s, const Mat
     for (std::size_t g = 0; g < m.groups(); ++g)
         a->append(vm, captureString(vm, input, s, m, g));
     Handle groupsObject = Handle::adopt(namedGroupsObject(vm, d, input, s, m));
-    retain(input);
-    const std::uint32_t root = a->h.shape;
-    if (root == vm.matchRoot) {
-        // The same three properties in the same order: the shape they made before.
-        a->reserveSlot(vm, 2);
-        a->slots[0] = JSValue::int32(m.start());
-        a->slots[1] = input;
-        a->slots[2] = groupsObject.take();
-        a->h.shape = vm.matchShape;
-    } else {
-        a->putOwn(vm, vm.atoms.index, JSValue::int32(m.start()), attr::kDefault);
-        a->putOwn(vm, vm.atoms.input, input, attr::kDefault);
-        a->putOwn(vm, vm.atoms.groups, groupsObject.take(), attr::kDefault);
-        if (a->h.aux == 0 && !a->isDictionary(vm)) {
-            vm.matchRoot = root;
-            vm.matchShape = a->h.shape;
-        }
-    }
+    noteMatchProperties(vm, a, m.start(), input, groupsObject.take());
     if (d->flags() & regex::kHasIndices) {
         JSArray* idx = vm.newArray(vm.protos.array, 0, std::uint32_t(m.groups()));
         Handle idxKeep = Handle::adopt(toJSValue(idx));
@@ -544,6 +529,16 @@ JSValue matchArray(VM& vm, RegExpData* d, JSValue input, StringView s, const Mat
         vm.legacyBounds[i] = bounds[i];
 }
 
+/// The same from the registers of a native matcher, which are 20 or more: all that fit are copied, with no loop.
+[[gnu::always_inline]] inline void noteLegacyRegisters(VM& vm, const RegExpData* d, JSValue text, const std::int32_t* registers, std::uint32_t groups)
+{
+    if (!d->legacy || vm.legacyInput.bits != text.bits) [[unlikely]]
+        return noteLegacyBounds(vm, d, text, registers, groups);
+    vm.legacyInvalid = false;
+    vm.legacyGroups = std::uint8_t(std::min<std::uint32_t>(groups, 10));
+    std::memcpy(vm.legacyBounds, registers, sizeof vm.legacyBounds);
+}
+
 void noteLegacyMatch(VM& vm, const RegExpData* d, JSValue text, const Match& m)
 {
     noteLegacyBounds(vm, d, text, m.bounds.data(), m.groups());
@@ -558,7 +553,7 @@ JSValue builtinExec(VM& vm, JSValue re, JSValue input)
     // first slot) that holds an int32, a string to look in, and a match array of the shape such arrays have. The
     // steps are the ones below, with no conversion and no count taken of the string: the caller holds it.
     if (isString(input) && vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id &&
-        o->cls() == ObjClass::RegExpCell && o->slotAt(0)->isInt32() && vm.matchShape) [[likely]] {
+        o->cls() == ObjClass::RegExpCell && o->slotAt(0)->isInt32()) [[likely]] {
         const regex::Program& program = d->program();
         const unsigned flags = d->flags();
         if (!(flags & regex::kHasIndices) && program.names.empty()) {
@@ -1100,15 +1095,71 @@ NATIVE(regexpExec)
     return builtinExec(vm, self, arg(args, argc, 0));
 }
 
+/// `re.exec(s)`, `s.match(re)` or (`TestOnly`) `re.test(s)` of a RegExp as a literal makes it and a string, once the pattern
+/// has a native matcher: the steps of `builtinExec` with nothing between them. 0: not that case.
+template <bool TestOnly>
+[[gnu::always_inline]] inline std::uint64_t execDirect(VM& vm, JSValue re, JSValue input) noexcept
+{
+    if (!isObject(re) || !isString(input)) [[unlikely]]
+        return 0;
+    JSObject* const o = asObject(re);
+    if (!(vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id && o->cls() == ObjClass::RegExpCell) || !scratchNow) [[unlikely]]
+        return 0;
+    // (Its state is right after its slots in place, `embeddedState` without the class tests.)
+    const RegExpData* const d = reinterpret_cast<RegExpData*>(reinterpret_cast<char*>(o) + JSObject::bytesFor(o->h.aux));
+    const regex::Program* const program = d->text->program.get();
+    JSValue* const lastIndex = o->slotAt(0);
+    const unsigned flags = d->flags();
+    if (!program || !lastIndex->isInt32() || (!TestOnly && ((flags & regex::kHasIndices) || !program->names.empty()))) [[unlikely]]
+        return 0;
+    const bool useIndex = (flags & (regex::kGlobal | regex::kSticky)) != 0;
+    StringCell* const text = asString(input);
+    if (text->bits & StringCell::kOutOfLine) [[unlikely]] {
+        try {
+            (void)text->text();
+        } catch (...) {
+            return 0;
+        }
+    }
+    const StringView s = text->text();
+    const std::uint32_t at = useIndex ? std::uint32_t(std::max(lastIndex->asInt32(), 0)) : 0;
+    regex::Matcher& matcher = *scratchNow;
+    const int found = at > s.size() ? 0 : jit::regexRun(*program, s, at, matcher);
+    if (found <= 0) {
+        if (found < 0) [[unlikely]]
+            return 0;
+        if (useIndex)
+            *lastIndex = JSValue::int32(0);
+        return TestOnly ? JSValue::boolean(false).bits : JSValue::null().bits;
+    }
+    const std::int32_t* const bounds = matcher.registers.data();
+    if (useIndex)
+        *lastIndex = JSValue::int32(bounds[1]);
+    noteLegacyRegisters(vm, d, input, bounds, program->groups);
+    if (TestOnly)
+        return JSValue::boolean(true).bits;
+    try {
+        return matchArrayPlain<true>(vm, input, s, bounds, program->groups).bits;
+    } catch (...) {
+        if (useIndex)
+            *lastIndex = JSValue::int32(std::int32_t(at));  // (no memory: the native does it all again, and throws)
+        return 0;
+    }
+}
+
 /// `re.test(s)` of a RegExp made by a literal (its shape as made, `exec` the original) and a string, as in `builtinExec`:
 /// the steps of `builtinTest` in line. 1 or 0 for its answer, -1 when it is not that case.
 int regexpTestQuick(VM& vm, JSValue self, JSValue str)
 {
+    if (vm.regexpEpoch != vm.globalEpoch)
+        return -1;
+    if (const std::uint64_t quick = execDirect<true>(vm, self, str)) [[likely]]
+        return quick == JSValue::boolean(true).bits;
     if (!isObject(self) || !isString(str))
         return -1;
     JSObject* const o = asObject(self);
     if (!(vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id && o->cls() == ObjClass::RegExpCell &&
-          o->slotAt(0)->isInt32() && vm.regexpEpoch == vm.globalEpoch)) [[unlikely]]
+          o->slotAt(0)->isInt32())) [[unlikely]]
         return -1;
     // (A RegExp cell: its state right after its slots in place, `embeddedState` without the class tests.)
     const RegExpData* const d = reinterpret_cast<RegExpData*>(reinterpret_cast<char*>(o) + JSObject::bytesFor(o->h.aux));
@@ -1127,6 +1178,24 @@ int regexpTestQuick(VM& vm, JSValue self, JSValue str)
         *lastIndex = JSValue::int32(matcher.registers[1]);
     noteLegacyBounds(vm, d, str, matcher.registers.data(), program.groups);
     return 1;
+}
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmRegexpExec(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    return argc ? execDirect<false>(*vm, thisAndArgs[0], thisAndArgs[1]) : 0;
+}
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmRegexpTest(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    return argc && vm->regexpEpoch == vm->globalEpoch ? execDirect<true>(*vm, thisAndArgs[0], thisAndArgs[1]) : 0;
+}
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmStringMatch(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    if (!argc || vm->regexpEpoch != vm->globalEpoch || !isObject(thisAndArgs[1]) || asObject(thisAndArgs[1])->cls() != ObjClass::RegExpCell)
+        return 0;
+    const auto* const d = static_cast<const RegExpData*>(asObject(thisAndArgs[1])->embeddedState());
+    return d->flags() & regex::kGlobal ? 0 : execDirect<false>(*vm, thisAndArgs[1], thisAndArgs[0]);
 }
 
 NATIVE(regexpTest)
@@ -2173,7 +2242,7 @@ JSValue newRegExp(VM& vm, StringView pattern, StringView flags)
 
 JSValue newRegExpLiteral(VM& vm, JSValue pattern, JSValue flags)
 {
-    VM::RegExpLiteral& l = vm.regexpLiterals[((pattern.bits >> 4) ^ (flags.bits >> 6)) & 511];
+    VM::RegExpLiteral& l = vm.regexpLiteral(pattern, flags);
     if (l.pattern.bits != pattern.bits || l.flags.bits != flags.bits) {
         unsigned bits = 0;
         if (!regex::parseFlags(asString(flags)->text(), bits))
@@ -2209,7 +2278,7 @@ JSValue newRegExpLiteral(VM& vm, JSValue pattern, JSValue flags)
 
 JSValue sharedRegExpLiteral(VM& vm, JSValue pattern, JSValue flags)
 {
-    VM::RegExpLiteral& l = vm.regexpLiterals[((pattern.bits >> 4) ^ (flags.bits >> 6)) & 511];
+    VM::RegExpLiteral& l = vm.regexpLiteral(pattern, flags);
     // The instruction after this one reads `test` or `exec` from the object: with the originals there, the object goes to
     // the runtime only. (`regexpTest` lets go of the shared objects before a replaced `exec` can see one.)
     const bool intact = methodsPristine(vm);
@@ -2254,10 +2323,11 @@ void installRegExp(VM& vm)
     vm.regexpCtor = toJSValue(ctor);
     retain(vm.regexpCtor);
     JSFunction* exec = method(vm, proto, "exec", regexpExec, 1);
+    exec->rare()->direct = scriptVmRegexpExec;
     vm.regexpExec = toJSValue(exec);
     retain(vm.regexpExec);
     method(vm, proto, "compile", regexpCompile, 2);
-    method(vm, proto, "test", regexpTest, 1);
+    method(vm, proto, "test", regexpTest, 1)->rare()->direct = scriptVmRegexpTest;
     method(vm, proto, "toString", regexpToString, 0);
     symbolMethod(vm, proto, vm.atoms.symMatch, "[Symbol.match]", regexpMatch, 1);
     symbolMethod(vm, proto, vm.atoms.symMatchAll, "[Symbol.matchAll]", regexpMatchAll, 1);
@@ -2282,7 +2352,10 @@ void installRegExp(VM& vm)
         detail::decRef(fnName);
     }
     JSObject* sp = vm.protos.string;
-    method(vm, sp, "match", stringMatchOrSearch, 1, reinterpret_cast<void*>(0));
+    JSFunction* match = method(vm, sp, "match", stringMatchOrSearch, 1, reinterpret_cast<void*>(0));
+    match->rare()->direct = scriptVmStringMatch;
+    vm.stringMatch = toJSValue(match);
+    retain(vm.stringMatch);
     method(vm, sp, "search", stringMatchOrSearch, 1, reinterpret_cast<void*>(1));
     method(vm, sp, "matchAll", stringMatchOrSearch, 1, reinterpret_cast<void*>(2));
 }

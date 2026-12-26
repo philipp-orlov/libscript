@@ -3152,7 +3152,7 @@ L_ToConcat: {
 }
 L_StrCat: {
     fr->pc = pc;
-    const JSValue r = concatAll(vm, &R[ins->b], ins->c);
+    const JSValue r = concatAll(vm, &R[ins->b], ins->c, code, std::uint32_t(ins - codeStart));
     if (r.isException())
         FAIL();
     SET(ins->a, r);
@@ -6214,7 +6214,7 @@ int jitToConcat(VM& vm, std::uint32_t index)
 int jitStrCat(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    const JSValue r = concatAll(vm, &c.R[c.ins->b], c.ins->c);
+    const JSValue r = concatAll(vm, &c.R[c.ins->b], c.ins->c, c.code, index);
     if (r.isException())
         return 0;
     setReg(vm, c.R[c.ins->a], r);

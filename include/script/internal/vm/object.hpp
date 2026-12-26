@@ -180,7 +180,7 @@ static_assert(sizeof(JSObject) == JSObject::kHeaderBytes, "");
 
 struct JSArray : JSObject
 {
-    /// The elements, `capacity` of them: `small` until there are more than it holds. What a place holds goes by the
+    /// The elements, `capacity` of them: `small` until there are more than the cell has room for. What a place holds goes by the
     /// header's class byte. `Array` (and `Arguments`): a value or a hole. `IntArray`: an int32 value or a hole, so no
     /// cell. `NumArray`: a double as it is, and `kNumHole` for a hole. A program sees no difference: a whole number
     /// read from a `NumArray` is an int32 again (`get`). An array a program makes starts with int32s, changes to
@@ -190,8 +190,6 @@ struct JSArray : JSObject
     JSValue* store;
     std::uint32_t length;
     std::uint32_t capacity;
-    static constexpr std::uint32_t kSmall = 6;
-    JSValue small[kSmall];  ///< the first elements of an array that has never had more
     /// Of an array of values: the elements below `packed` are numbers, with no hole and no cell among them, so a store
     /// of a number over one of them has nothing to look at or let go of, and nothing below it needs a look when the
     /// array is freed or traced. A lower bound (zero is always right, and is what the other kinds have) and never
@@ -201,6 +199,12 @@ struct JSArray : JSObject
     /// The place in a program that made it, when it made it with nothing in it (`VM::arraySites_`); else 0. A change of
     /// kind tells that place, which makes its arrays that way from then on (`VM::noteKindChange`).
     std::uint32_t site;
+    /// The first elements of an array that has never had more than its cell was made for: `kSmall`, or as many as its maker
+    /// asked for (`VM::newArray`).
+    static constexpr std::uint32_t kSmall = 6;
+    static constexpr std::uint32_t kMostSmall = 58;  ///< a cell of 512 bytes
+    JSValue small[kSmall];
+    static constexpr std::size_t bytesFor(std::uint32_t places) noexcept { return offsetof(JSArray, small) + 8u * std::size_t(places); }
 
     /// A hole among doubles: a NaN that no store leaves there (`rawOf` makes every NaN the canonical one).
     static constexpr std::uint64_t kNumHole = 0x7FF8000000000001ull;

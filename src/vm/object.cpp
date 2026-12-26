@@ -260,14 +260,15 @@ JSArray* VM::newArray(JSObject* proto, std::uint32_t length, std::uint32_t capac
     Shape* root = rootShapeFor(proto, 0);
     if (capacity < length)
         capacity = length;
-    auto* a = static_cast<JSArray*>(allocCell(sizeof(JSArray), Kind::Object, ObjClass::Array, 0));
+    const std::uint32_t inCell = capacity > JSArray::kSmall && capacity <= JSArray::kMostSmall ? capacity : JSArray::kSmall;
+    auto* a = static_cast<JSArray*>(allocCell(JSArray::bytesFor(inCell), Kind::Object, ObjClass::Array, 0));
     a->h.shape = root->id;
     a->slots = nullptr;
     a->store = a->small;
     a->length = 0;
     a->packed = 0;
     a->site = 0;
-    a->capacity = JSArray::kSmall;
+    a->capacity = inCell;
     a->reserve(*this, capacity);
     if (length) {
         for (std::uint32_t i = 0; i < length; ++i)
@@ -1324,9 +1325,10 @@ std::uint32_t VM::arraySiteOf(CodeBlock* code, std::uint32_t index)
     return id;
 }
 
-void VM::noteKindChange(const JSArray* a, std::uint8_t to) noexcept
+void VM::noteKindChange(const JSArray* a, std::uint8_t to) noexcept { noteSite(a->site & ~JSArray::kFronted, to); }
+
+void VM::noteSite(std::uint32_t site, std::uint8_t to) noexcept
 {
-    const std::uint32_t site = a->site & ~JSArray::kFronted;
     if (!site || site >= arraySites_.size())
         return;
     const ArraySite& s = arraySites_[site];

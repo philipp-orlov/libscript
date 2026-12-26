@@ -753,7 +753,9 @@ struct VM : EngineRuntime, RealmState
     /// Array `a` changed its kind (`elemprof::kArray`: to values, `kNumArray`: to doubles) by what a program stored: the
     /// place that made it (`JSArray::site`) makes its arrays that way from now on.
     void noteKindChange(const JSArray* a, std::uint8_t to) noexcept;
-    /// The number of instruction `index` of `code` as a place that makes arrays (`JSArray::site`), given at first use;
+    /// `to` in the element profile of place `site` (`arraySiteOf`).
+    void noteSite(std::uint32_t site, std::uint8_t to) noexcept;
+    /// The number of instruction `index` of `code` as a place that makes arrays (`JSArray::site`) or ropes, given at first use;
     /// 0 when there are too many.
     std::uint32_t arraySiteOf(CodeBlock* code, std::uint32_t index);
     struct ArraySite

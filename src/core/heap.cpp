@@ -13,6 +13,7 @@
 #include "script/internal/typed/runtime.hpp"
 #endif
 #if SCRIPT_VM
+#include "script/internal/vm/bytecode.hpp"
 #include "script/internal/vm/vm.hpp"
 #endif
 
@@ -247,16 +248,16 @@ StringView StringCell::outOfLine() noexcept
         for (;;) {
             if (piece->bits & kRope) {
                 auto* const* parts = reinterpret_cast<StringCell* const*>(piece + 1);
-                if (parts[1]->bits & kRope) {
-                    pending.push(parts[0]);
-                    piece = parts[1];
-                    continue;
+                std::uint32_t last = piece->parts() - 1;
+                for (; last && !(parts[last]->bits & kRope); --last) {
+                    const StringView right = parts[last]->text();
+                    at -= right.size();
+                    if (!right.empty())
+                        std::memcpy(chars + at, right.data(), right.size() * sizeof(Char));
                 }
-                const StringView right = parts[1]->text();
-                at -= right.size();
-                if (!right.empty())
-                    std::memcpy(chars + at, right.data(), right.size() * sizeof(Char));
-                piece = parts[0];
+                for (std::uint32_t i = 0; i < last; ++i)
+                    pending.push(parts[i]);
+                piece = parts[last];
                 continue;
             }
             const StringView text = piece->text();
@@ -269,6 +270,13 @@ StringView StringCell::outOfLine() noexcept
         }
         StringCell* head = halves()[0];
         StringCell* tail = halves()[1];
+#if SCRIPT_VM
+        if ((cellBytes - sizeof(*this)) % sizeof(void*)) {
+            std::uint32_t site;
+            std::memcpy(&site, static_cast<const void*>(halves() + parts()), sizeof site);
+            rt->vmIfAny()->noteSite(site, vm::elemprof::kRead);
+        }
+#endif
         buffer() = chars;
         halves()[1] = nullptr;
         bits = std::uint8_t((bits & ~kRope) | kFlattened);
@@ -292,8 +300,8 @@ bool StringCell::eachPiece(bool (*piece)(void* context, const Char* units, const
         const StringCell* s = pending.pop();
         if (s->bits & kRope) {
             auto* const* parts = reinterpret_cast<StringCell* const*>(s + 1);
-            pending.push(parts[1]);
-            pending.push(parts[0]);
+            for (std::uint32_t i = s->parts(); i-- > 0;)
+                pending.push(parts[i]);
             continue;
         }
         if (!s->length)

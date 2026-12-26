@@ -126,7 +126,7 @@ std::size_t cellBytesOf(const detail::GCObject* cell) noexcept
                 case ObjClass::Array:
                 case ObjClass::Arguments:
                 case ObjClass::SlowArguments:
-                case ObjClass::SparseArray: return sizeof(JSArray);
+                case ObjClass::SparseArray: return TraceHeap::slotBytesAt(cell);
                 case ObjClass::TypedArray: return sizeof(JSTypedArray);
                 case ObjClass::Function: return JSFunction::bytesFor(static_cast<const JSFunction*>(o)->nUpvals);
                 case ObjClass::Promise: return JSObject::bytesFor(o->h.aux) + JSObject::kPromiseStateBytes;
@@ -157,7 +157,7 @@ std::size_t heapSizeOf(const detail::GCObject* cell) noexcept
         bytes += sizeof(SlotsHeader) + 8u * o->slotCapacity();
     if (Rare* r = o->rare())
         bytes += sizeof(Rare) + (r->dict ? sizeof(Dictionary) + r->dict->entries.capacity() * sizeof(Entry) : 0);
-    if (hasElems(o))
+    if (hasElems(o) && static_cast<JSArray*>(o)->ownsElems())
         bytes += 8u * static_cast<JSArray*>(o)->capacity;
     return bytes;
 }

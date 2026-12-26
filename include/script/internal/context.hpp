@@ -64,9 +64,6 @@ struct EngineRuntime
     /// Break the reference cycles among the cells this engine owns that nothing outside them refers to. `minor`: only
     /// the cells made since the last collection are looked at.
     virtual void collectCycles(bool minor) noexcept { (void)minor; }
-    /// Free garbage the engine holds back (a zero-count table): true when there was some. A budget that is crossed asks
-    /// this first, and collects only if it is crossed still.
-    virtual bool freeHeldBack() noexcept { return false; }
     /// The heap fell far below what a burst made of it, with no collection (`ContextImpl::shrinkAfterBurst`): give the
     /// engine's own pools back as a collection's end would.
     virtual void trimAfterBurst() noexcept {}
@@ -143,8 +140,6 @@ struct ContextImpl
     /// rather than a recursion deep enough to overflow the C++ stack.
     GCObject* pendingFree = nullptr;
     bool destroying = false;
-    /// An engine holds back as much garbage as it means to (`EngineRuntime::freeHeldBack`).
-    bool heldBackDue = false;
 
     // ---- the traced heap (docs/memory.md) ----
     /// Made with the vm core: its cells, and from then on every string, bigint and symbol of the context. A collector finds
@@ -304,7 +299,7 @@ struct ContextImpl
     void maybeCollect()
     {
         // Nothing here for a program whose garbage reference counting already took care of.
-        if (heapBytes < nextGcBytes && totalAllocated < burstCheckAt_ && liveObjects + liveStrings < nextGcCells && !heldBackDue &&
+        if (heapBytes < nextGcBytes && totalAllocated < burstCheckAt_ && liveObjects + liveStrings < nextGcCells &&
             !(options.memoryLimit && heapBytes > options.memoryLimit))
             return;
         collectIfDue();

@@ -626,14 +626,6 @@ void ContextImpl::reserveSlow(std::size_t bytes)
             throw Error(ErrorCode::OutOfMemory, "the context exceeded its memory limit");
         return;
     }
-    // Garbage an engine holds back first, which costs no collection.
-    if (!tearingDown && !destroying && bytes <= options.memoryLimit) {
-        bool heldBack = false;
-        for (std::size_t i = 0; i < runtimeCount_; ++i)
-            heldBack = runtimes_[i]->freeHeldBack() || heldBack;
-        if (heldBack && heapBytes + bytes <= options.memoryLimit)
-            return;
-    }
     // Garbage in unreachable cycles may be what stands in the way (unless the host collects them itself).
     if (!tearingDown && !destroying && bytes <= options.memoryLimit && options.cycles == Context::Options::Cycles::Auto)
         collectCycles();
@@ -649,21 +641,13 @@ void ContextImpl::collectIfDue()
         collectTracedIfDue();
         return;
     }
-    std::uint64_t cells = liveObjects + liveStrings;
-    bool overBudget = options.memoryLimit && heapBytes > options.memoryLimit;
-    if (!overBudget && heapBytes < nextGcBytes && cells < nextGcCells && !heldBackDue) {
+    const std::uint64_t cells = liveObjects + liveStrings;
+    const bool overBudget = options.memoryLimit && heapBytes > options.memoryLimit;
+    if (!overBudget && heapBytes < nextGcBytes && cells < nextGcCells) {
         if (totalAllocated >= burstCheckAt_)
             shrinkAfterBurst();
         return;
     }
-    // What an engine holds back may be all that is over.
-    heldBackDue = false;
-    for (std::size_t i = 0; i < runtimeCount_; ++i)
-        runtimes_[i]->freeHeldBack();
-    cells = liveObjects + liveStrings;
-    overBudget = options.memoryLimit && heapBytes > options.memoryLimit;
-    if (!overBudget && heapBytes < nextGcBytes && cells < nextGcCells)
-        return;
 
     // Mostly the cells made since the last time: cycles of a closure and its own cell die young. All of it when the heap
     // has doubled since it last was looked at whole (and grown by four times what a collection waits for: a walk of all

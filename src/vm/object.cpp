@@ -602,13 +602,13 @@ std::uint8_t VM::slotsOfKin(JSFunction* f, Shape* base)
         if (s->flags & Shape::kOwnRoot)
             return 0;
     CodeBlock* const c = f->code;
-    if (!c->kinSlots && c->firstTree) {
+    if (!c->kin.slots && c->constructor && c->firstTree) {
         Vec<Shape*> all;
         if (Shape* const t = shapeById(c->firstTree); t && t->id == c->firstTree)
             all.push_back(t);
-        c->kinSlots = std::max(newSlotsOf(*this, f, base), slotsFor(mostOf(all)));
+        c->kin.slots = std::max(newSlotsOf(*this, f, base), slotsFor(mostOf(all)));
     }
-    return c->kinSlots;
+    return c->kin.slots;
 }
 
 // The first objects of a class are made with 24 slots, in a tree of shapes of their own, as nothing tells yet how many it takes
@@ -643,7 +643,7 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
         t->base = base;
         t->nextAux = base->nextAux;
         base->nextAux = t;
-        if (!f->code->firstTree)
+        if (f->code->constructor && !(f->code->flags & CodeBlock::kSmall) && !f->code->firstTree)
             f->code->firstTree = t->id;
     }
     if (first.n == Shape::FirstMade::kMost) {
@@ -1118,8 +1118,8 @@ void JSObject::wantsRoom(VM& vm, Shape* s) noexcept
             std::uint8_t attrs = 0;
             const JSValue* const c = s->proto ? s->proto->findOwn(vm, vm.atoms.constructor, &attrs) : nullptr;
             if (c && !(attrs & attr::kAccessor) && isFunction(*c) && !(static_cast<JSFunction*>(asObject(*c))->flags & JSFunction::kNative))
-                if (CodeBlock* const code = static_cast<JSFunction*>(asObject(*c))->code; !(code->flags & CodeBlock::kSmall) && code->kinSlots && code->kinSlots < hint)
-                    code->kinSlots = hint;
+                if (CodeBlock* const code = static_cast<JSFunction*>(asObject(*c))->code; !(code->flags & CodeBlock::kSmall) && code->kin.slots && code->kin.slots < hint)
+                    code->kin.slots = hint;
         }
     }
 }

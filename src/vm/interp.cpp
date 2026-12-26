@@ -337,15 +337,15 @@ bool usesHome(const JSFunction* f) noexcept
         c = c->mergedFrom ? c->mergedFrom : c->inlinedFrom;  // (what it goes back to)
     if ((c->flags & (CodeBlock::kSmall | CodeBlock::kLazy)) || (kindFlags(c) & (CodeBlock::kGenerator | CodeBlock::kAsync)) || c->gen || !c->evalScopes.empty())
         return true;
-    if (!c->homeUse) {
-        c->homeUse = 1;
+    if (!c->kin.home) {
+        c->kin.home = 1;
         for (std::size_t i = 0; i < c->code.size(); ++i) {
             const Op op = c->code[i].opcode();
             if (op == Op::GetSuperProp || op == Op::GetSuperElem || op == Op::PutSuperElem || op == Op::GetHome)
-                c->homeUse = 2;
+                c->kin.home = 2;
         }
     }
-    return c->homeUse == 2;
+    return c->kin.home == 2;
 }
 
 void setHome(VM& vm, JSFunction* f, JSValue home)
@@ -447,7 +447,7 @@ bool makeClass(VM& vm, CodeBlock* code, JSFunction* fn, JSValue* R, const Ins* i
     const Shape* const as = whole && ctor->classShape ? vm.shapeById(ctor->classShape) : nullptr;
     if (as && as->id == ctor->classShape && as->proto == above && !otherRealm(vm, f)) {
         // As the class made from it before: `length`, `name` and `prototype` at once.
-        JSObject* const proto = vm.newObject(parentProto, ctor->protoSlots);
+        JSObject* const proto = vm.newObject(parentProto, ctor->kin.manyMembers ? 24 : 8);
         const Handle protoKeep = Handle::retained(toJSValue(proto));
         readImageName(vm, f->code);
         const Key name = f->code->name ? f->code->name : vm.internKey(StringView());
@@ -477,7 +477,7 @@ bool makeClass(VM& vm, CodeBlock* code, JSFunction* fn, JSValue* R, const Ins* i
             for (const Ins* i = ins + 1; i != code->code.data() + code->code.size() && i->opcode() != Op::NewClass; ++i)
                 n += i->opcode() == Op::DefMethod || i->opcode() == Op::DefGetter || i->opcode() == Op::DefSetter;
             ctor->classShape = s->id;
-            ctor->protoSlots = n <= 3 ? 3 : n <= 8 ? 8 : n <= 16 ? 16 : 24;
+            ctor->kin.manyMembers = n > 8;
         }
     }
     setReg(vm, R[ins->a], keep.get());
@@ -6123,6 +6123,23 @@ static bool megaFindRead(VM& vm, JSObject* o, Key key, bool lasting, MegaEntry* 
     return true;
 }
 
+static void megaKeepRead(VM& vm, const MegaEntry& now) noexcept
+{
+    MegaEntry& e = vm.megaRead[VM::megaSlot(now.shape, now.key)];
+    if (now.validity)
+        vm.retainValidity(now.validity);
+    if (now.absent)
+        vm.retainValidity(now.absent);
+    if (e.validity)
+        vm.releaseValidity(e.validity);
+    if (e.absent)
+        vm.releaseValidity(e.absent);
+    detail::incRef(now.key);
+    if (e.key)
+        detail::decRef(e.key);
+    e = now;
+}
+
 /// After a read of `key` on `o` found a data property where a cache may say so: remember it in the megamorphic table.
 void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
 {
@@ -6134,18 +6151,7 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
     MegaEntry now;
     if (!megaFindRead(vm, o, key, true, &now))
         return;
-    if (now.validity)
-        vm.retainValidity(now.validity);
-    if (now.absent)
-        vm.retainValidity(now.absent);
-    if (e.validity)
-        vm.releaseValidity(e.validity);
-    if (e.absent)
-        vm.releaseValidity(e.absent);
-    detail::incRef(key);
-    if (e.key)
-        detail::decRef(e.key);
-    e = now;
+    megaKeepRead(vm, now);
 }
 
 /// Whether the read the table did not know missed there before, with no other in its place since. A shape that is read once
@@ -6177,6 +6183,8 @@ bool megaReadPlain(VM& vm, JSObject* o, Key key, JSValue* out) noexcept
     MegaEntry e;
     if (!megaFindRead(vm, o, key, false, &e))
         return false;
+    if (!e.holder && !e.getter)  // its own: no cell to make
+        megaKeepRead(vm, e);
     *out = e.index >= VM::kMegaValue ? e.value : *(e.holder ? e.holder : o)->slotAt(e.index);
     return true;
 }

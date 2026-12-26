@@ -118,6 +118,55 @@ bool Baseline::siteOf(HelperFn helper, Site& s)
     return at != std::end(kSiteHelpers);
 }
 
+/// The operands of an instruction, in rax, rcx and r8; one of them may be what the last instruction made (`have_`).
+void Baseline::operands(unsigned x, unsigned y, unsigned z)
+{
+    if (have_ != kNoReg && have_ == y)
+        a_.mov(RCX, haveIn_);
+    if (have_ != kNoReg && have_ == z)
+        a_.mov(R8, haveIn_);
+    if (have_ != x)
+        a_.mov(RAX, R(x));
+    else if (haveIn_ != RAX)
+        a_.mov(RAX, haveIn_);
+    if (y != kNoReg && have_ != y)
+        a_.mov(RCX, R(y));
+    if (z != kNoReg && have_ != z)
+        a_.mov(R8, R(z));
+}
+
+/// What instruction `i` made, in `v`: to its register, and the next instruction may find it where it is.
+void Baseline::result(unsigned dst, Reg v)
+{
+    a_.mov(R(dst), v);
+    made_ = dst;
+    madeIn_ = v;
+}
+
+/// Whether instruction `i` takes register `r` by `operands`.
+bool Baseline::takes(std::uint32_t i, unsigned r) const
+{
+    const Ins& in = code_->code[i];
+    switch (in.opcode()) {
+    case Op::GetProp: case Op::TypeOf: case Op::Not: case Op::Mov: case Op::Inc: case Op::Dec: case Op::AddI: case Op::SubI:
+    case Op::MulI: case Op::ModI: case Op::BitAndI: case Op::BitOrI: case Op::BitXorI: case Op::ShlI: case Op::ShrI: case Op::UShrI:
+        return in.b == r;
+    case Op::GetElem: case Op::InstanceOf: case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge: case Op::Eq: case Op::Ne:
+    case Op::StrictEq: case Op::StrictNe: case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod: case Op::BitAnd:
+    case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr: case Op::UShr:
+        return in.b == r || in.c == r;
+    case Op::PutElem: return in.a == r || in.b == r || in.c == r;
+    case Op::PutProp: return in.a == r || in.c == r;
+    case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
+    case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe:
+        return in.a == r || in.b == r;
+    case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI:
+    case Op::JNotGeI: case Op::JTrue: case Op::JFalse: case Op::Ret:
+        return in.a == r;
+    default: return false;
+    }
+}
+
 /// Instruction `i` with the common case in line at most and the rest in the shared code; false when the general templates
 /// are to make it.
 bool Baseline::shortSite(std::uint32_t i, const Ins& in)
@@ -126,8 +175,13 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
     switch (op) {
     case Op::Call:
         needCallTables();
+        if (code_->prof.empty())  // (code that nobody has interpreted yet)
+            code_->prof.assign(code_->code.size() + code_->nparams + 2, 0);
+        a_.mov(RAX, R(in.b));
+        a_.lea(R9, R(in.b + 1u));
+        a_.movImm(RDI, std::uint64_t(in.c) << 32 | in.a);
         site(Site::Call, i);
-        write(in.a, RAX);
+        result(in.a);
         return true;
     case Op::CallSpread:
         needCallTables();
@@ -139,7 +193,7 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
     case Op::New:
         needCallTables();
         site(Site::New, i);
-        write(in.a, RAX);
+        result(in.a);
         return true;
     case Op::GetElem: case Op::PutElem:
         if (code_->flags & CodeBlock::kPrivate)
@@ -150,60 +204,92 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
             code_->elemKinds.assign(code_->code.size(), 0);
         if (code_->prof.empty())  // (code that nobody has interpreted yet)
             code_->prof.assign(code_->code.size() + code_->nparams + 2, 0);
-        a_.mov(RAX, R(op == Op::GetElem ? in.b : in.a));
-        a_.mov(RCX, R(op == Op::GetElem ? in.c : in.b));
-        if (op == Op::PutElem)
-            a_.mov(R8, R(in.c));
+        if (op == Op::GetElem)
+            operands(in.b, in.c);
+        else
+            operands(in.a, in.b, in.c);
+        if (shortElem(i, in))
+            return true;
         site(op == Op::GetElem ? Site::GetElem : Site::PutElem, i);
         if (op == Op::GetElem)
-            write(in.a, RAX);
+            result(in.a);
         return true;
     case Op::GetGlobal: case Op::GetGlobalOrUndef:
         if (code_->globalRecs.empty())
             code_->globalRecs.assign(code_->code.size(), CodeBlock::GlobalRec{});
         // (Read often in code that runs little else: the place's record is given, and its register written here.)
         a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&code_->globalRecs[i]));
+        if (const CodeBlock::GlobalRec rec = code_->globalRecs[i]; rec.epoch == vm_.globalEpoch && rec.index >= vm_.global->h.aux) {
+            // Where it was when this was made, as long as the record says so.
+            Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
+            static_assert(offsetof(CodeBlock::GlobalRec, epoch) == 0 && offsetof(CodeBlock::GlobalRec, index) == 4);
+            a_.mov32(RAX, mem(RCX, 0));
+            a_.alu32(7, RAX, mem(R12, kVmGlobalEpoch));
+            a_.jcc(CNE, other);
+            a_.cmpI32(mem(RCX, 4), std::int32_t(rec.index));
+            a_.jcc(CNE, other);
+            a_.mov(RDX, mem(R12, vmOffset(&vm_.global)));
+            a_.mov(RDX, mem(RDX, kObjSlots));
+            a_.mov(RAX, mem(RDX, std::int32_t(8 * (rec.index - vm_.global->h.aux))));
+            a_.bind(done);
+            result(in.a);
+            cold_.push_back([this, i, &other, &done] {
+                a_.bind(other);
+                site(Site::GetGlobal, i);
+                a_.jmp(done);
+            });
+            return true;
+        }
         site(Site::GetGlobal, i);
-        write(in.a, RAX);
+        result(in.a);
         return true;
     case Op::GetProp: return shortGet(i, in);
     case Op::PutProp: return shortPut(i, in);
     case Op::TypeOf:
-        a_.mov(RAX, R(in.b));
+        operands(in.b);
         site(Site::TypeOf, i);
-        write(in.a, RAX);
+        result(in.a);
         return true;
     case Op::InstanceOf:
-        a_.mov(RAX, R(in.b));
-        a_.mov(RCX, R(in.c));
+        operands(in.b, in.c);
         site(Site::InstanceOf, i);
-        write(in.a, RAX);
+        result(in.a);
         return true;
     case Op::Not: case Op::JTrue: case Op::JFalse: {
         // A boolean here; what is true of the rest there.
-        Label yes, no, done;
-        a_.mov(RAX, R(op == Op::Not ? in.b : in.a));
-        a_.cmpI(RAX, std::int32_t(kTrue));
-        a_.jcc(CE, yes);
-        a_.cmpI(RAX, std::int32_t(kFalse));
-        a_.jcc(CE, no);
-        siteCall(Site::Truth);
+        Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back(), &yes = coldLabels_.emplace_back();
+        operands(op == Op::Not ? in.b : in.a);
         if (op == Op::Not) {
-            a_.jz32(RAX, no);
-            a_.bind(yes);
-            a_.movImm(RAX, kFalse);
-            a_.jmp(done);
-            a_.bind(no);
-            a_.movImm(RAX, kTrue);
+            static_assert(kTrue == (kFalse ^ 1));
+            a_.lea(RDX, mem(RAX, -std::int32_t(kFalse)));
+            a_.cmpI(RDX, 1);
+            a_.jcc(CA, other);
+            a_.aluI(6, RAX, 1);
             a_.bind(done);
-            write(in.a, RAX);
-        } else {
-            const std::uint32_t target = i + 1 + std::uint32_t(in.jump());
-            a_.jz32(RAX, op == Op::JTrue ? no : yes, op != Op::JTrue);
-            a_.bind(op == Op::JTrue ? yes : no);
-            go(i, target);
-            a_.bind(op == Op::JTrue ? no : yes);
+            result(in.a);
+            cold_.push_back([this, &other, &done] {
+                a_.bind(other);
+                siteCall(Site::Truth);
+                a_.aluI32(5, RAX, -std::int32_t(kFalse));
+                a_.aluI(6, RAX, 1);
+                a_.jmp(done);
+            });
+            return true;
         }
+        const std::uint32_t target = i + 1 + std::uint32_t(in.jump());
+        a_.cmpI(RAX, std::int32_t(op == Op::JTrue ? kFalse : kTrue));
+        a_.jcc(CE, done);
+        a_.cmpI(RAX, std::int32_t(op == Op::JTrue ? kTrue : kFalse));
+        a_.jcc(CNE, other);
+        a_.bind(yes);
+        go(i, target);
+        a_.bind(done);
+        cold_.push_back([this, &other, &done, &yes, jumps = op == Op::JTrue] {
+            a_.bind(other);
+            siteCall(Site::Truth);
+            a_.jz32(RAX, yes, jumps);
+            a_.jmp(done);
+        });
         return true;
     }
     case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge: case Op::Eq: case Op::Ne: case Op::StrictEq: case Op::StrictNe:
@@ -220,6 +306,132 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
     default:
         return false;
     }
+}
+
+/// An element of the one kind of array the site has met so far, with the operands as `Site::GetElem` and `PutElem` have them.
+bool Baseline::shortElem(std::uint32_t i, const Ins& in)
+{
+    using E = ElemKind;
+    using namespace elemprof;
+    const bool get = in.opcode() == Op::GetElem;
+    const std::uint16_t met = code_->elemProf[i];
+    ObjClass cls = ObjClass::TypedArray;
+    E kind = E::Count;
+    switch (met) {
+    case kArray: cls = ObjClass::Array; break;
+    case kIntArray:
+        if (!get)
+            return false;
+        cls = ObjClass::IntArray;
+        break;
+    case kFloat64: kind = E::Float64; break;
+    case kInt32: kind = E::Int32; break;
+    case kUint8: kind = E::Uint8; break;
+    case kOtherTyped:
+        for (const E k : {E::Int8, E::Uint8Clamped, E::Int16, E::Uint16, E::Float32})
+            if (code_->elemKinds[i] == 1u << std::uint8_t(k))
+                kind = k;
+        if (kind == E::Count || (!get && kind == E::Uint8Clamped))
+            return false;
+        break;
+    default: return false;
+    }
+    Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
+    needInt(RCX, other);
+    a_.test(RAX, R15);
+    a_.jcc(CNE, other);
+    a_.movzx16(RDX, mem(RAX, kHdrCls));
+    a_.aluI32(7, RDX, std::int32_t(kObjectKind << 8 | unsigned(cls)));
+    a_.jcc(CNE, other);
+    if (cls == ObjClass::TypedArray) {
+        a_.cmpI8(mem(RAX, kTypedKind), std::uint8_t(kind));
+        a_.jcc(CNE, other);
+    }
+    // (An index below zero is above every length.)
+    a_.alu32(7, RCX, mem(RAX, cls == ObjClass::TypedArray ? kTypedLength : kArrayLength));
+    a_.jcc(CAE, other);
+    const bool fraction = kind == E::Float64 || kind == E::Float32;
+    if (get)
+        a_.mov(RDX, mem(RAX, cls == ObjClass::TypedArray ? kTypedData : kArrayElems));
+    // (`other` finds the operands as they were.)
+    a_.mov32(RDI, RCX);
+    if (cls != ObjClass::TypedArray && get) {
+        a_.mov(RDX, mem(RDX, RDI, 8));
+        a_.cmpI(RDX, std::int32_t(kHole));
+        a_.jcc(CE, other);
+        a_.mov(RAX, RDX);
+    } else if (get) {
+        const Mem at = mem(RDX, RDI, int(kElemSize[std::size_t(kind)]));
+        switch (kind) {
+        case E::Float64: a_.movsdLoad(0, at); break;
+        case E::Float32:
+            a_.movssLoad(0, at);
+            a_.cvtss2sd(0, 0);
+            break;
+        case E::Int32: a_.mov32(RAX, at); break;
+        case E::Int8:
+            a_.movsx8(RAX, at);
+            a_.mov32(RAX, RAX);
+            break;
+        case E::Int16:
+            a_.movsx16(RAX, at);
+            a_.mov32(RAX, RAX);
+            break;
+        case E::Uint16: a_.movzx16(RAX, at); break;
+        default: a_.movzx8(RAX, at); break;
+        }
+        if (fraction)
+            boxDouble0();
+        else
+            a_.or_(RAX, R14);
+    } else if (cls == ObjClass::Array) {
+        a_.testI8(mem(RAX, kHdrFlags), std::uint8_t(cellflags::kFrozen | cellflags::kNotExtensible));
+        a_.jcc(CNE, other);
+        a_.mov(RDX, mem(RAX, kArrayElems));
+        a_.lea(RDX, mem(RDX, RDI, 8));
+        a_.cmpI(mem(RDX, 0), std::int32_t(kHole));
+        a_.jcc(CE, other);
+        Label number, stored;
+        a_.test(R8, R14);
+        a_.jcc(CNE, number);
+        unpackAt(RAX, RDI);
+        a_.jmp(stored);
+        a_.bind(number);
+        packAt(RAX, RDI);
+        a_.bind(stored);
+        a_.mov(mem(RDX, 0), R8);
+    } else {
+        if (fraction) {
+            needNumber(R8, other);
+            loadNumber(0, R8, RDX);
+        } else {
+            needInt(R8, other);
+        }
+        a_.mov(RDX, mem(RAX, kTypedData));
+        const Mem at = mem(RDX, RDI, int(kElemSize[std::size_t(kind)]));
+        switch (kElemSize[std::size_t(kind)]) {
+        case 8: a_.movsdStore(at, 0); break;
+        case 4:
+            if (fraction) {
+                a_.cvtsd2ss(0, 0);
+                a_.movssStore(at, 0);
+            } else {
+                a_.mov32(at, R8);
+            }
+            break;
+        case 2: a_.mov16(at, R8); break;
+        default: a_.mov8(at, R8); break;
+        }
+    }
+    a_.bind(done);
+    if (get)
+        result(in.a);
+    cold_.push_back([this, i, get, &other, &done] {
+        a_.bind(other);
+        site(get ? Site::GetElem : Site::PutElem, i);
+        a_.jmp(done);
+    });
+    return true;
 }
 
 /// `R[a] = R[b].name`: an object of the shape the site has found first here.
@@ -239,13 +451,44 @@ bool Baseline::shortGet(std::uint32_t i, const Ins& in)
     const bool known = ic.shape != 0 && ic.next == 0 && !(ic.flags & InlineCache::kMegaSite) && (!ic.holder || ic.validity) &&
                        !(vm_.protos.string && ic.shape == vm_.protos.string->h.shape) &&
                        !(vm_.protos.number && ic.shape == vm_.protos.number->h.shape);
-    Label other, done;
-    a_.mov(RAX, R(in.b));
-    if (!isLength && !known) {
+    // Up to five shapes, of which the first is in line and the others are behind the function's code.
+    struct Way
+    {
+        std::uint32_t shape, index;
+        JSObject* holder;
+        ValidityCell* validity;
+    };
+    Way ways[5];
+    unsigned n = 0;
+    if (known)
+        ways[n++] = {ic.shape, ic.index, ic.holder, ic.validity};
+    if (!isLength && !(ic.flags & InlineCache::kMegaSite) && ic.pad && ic.pad <= code_->poly.size()) {
+        const PolyCache& pc = code_->poly[ic.pad - 1];
+        for (unsigned k = 0; k < pc.n; ++k) {
+            const PolyEntry& e = pc.e[k];
+            if ((e.kind == PolyEntry::OwnData || (e.kind == PolyEntry::ProtoData && e.holder && e.validity && e.validity->valid)) &&
+                liveShape(e.shape) && !(known && e.shape == ic.shape))
+                ways[n++] = {e.shape, e.index, e.kind == PolyEntry::OwnData ? nullptr : e.holder, e.validity};
+        }
+    }
+    operands(in.b);
+    if (!isLength && !n) {
         site(Site::GetProp, i);
-        write(in.a, RAX);
+        result(in.a);
         return true;
     }
+    auto read = [this](const Way& w, Label& miss) {
+        if (w.holder) {
+            hold(w.validity);
+            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(w.validity));
+            a_.cmpI32(mem(RCX, kValidityValid), 0);
+            a_.jcc(CE, miss);
+            holderRead(w.holder, w.index);
+        } else {
+            a_.mov(RAX, slotMem(w.shape, w.index));
+        }
+    };
+    Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
     needObject(RAX, other);
     if (isLength) {
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
@@ -256,23 +499,31 @@ bool Baseline::shortGet(std::uint32_t i, const Ins& in)
         a_.mov(RAX, RDX);
         a_.or_(RAX, R14);
     } else {
-        a_.cmpI32(mem(RAX, 0), std::int32_t(ic.shape));
-        a_.jcc(CNE, other);
-        if (ic.holder) {
-            hold(ic.validity);
-            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(ic.validity));
-            a_.cmpI32(mem(RCX, kValidityValid), 0);
-            a_.jcc(CE, other);
-            holderRead(ic.holder, ic.index);
-        } else {
-            a_.mov(RAX, slotMem(ic.shape, ic.index));
-        }
+        Label& more = n > 1 ? coldLabels_.emplace_back() : other;
+        a_.mov32(RDI, mem(RAX, 0));
+        a_.aluI32(7, RDI, std::int32_t(ways[0].shape));
+        a_.jcc(CNE, more);
+        read(ways[0], other);
+        if (n > 1)
+            cold_.push_back([this, ways, n, read, &more, &other, &done] {
+                a_.bind(more);
+                for (unsigned k = 1; k < n; ++k) {
+                    Label next;
+                    a_.aluI32(7, RDI, std::int32_t(ways[k].shape));
+                    a_.jcc(CNE, k + 1 < n ? next : other);
+                    read(ways[k], other);
+                    a_.jmp(done);
+                    a_.bind(next);
+                }
+            });
     }
-    a_.jmp(done);
-    a_.bind(other);
-    site(Site::GetProp, i);
     a_.bind(done);
-    write(in.a, RAX);
+    result(in.a);
+    cold_.push_back([this, i, &other, &done] {
+        a_.bind(other);
+        site(Site::GetProp, i);
+        a_.jmp(done);
+    });
     return true;
 }
 
@@ -288,22 +539,48 @@ bool Baseline::shortPut(std::uint32_t i, const Ins& in)
         if (pc.n && (pc.e[0].kind == PolyEntry::OwnAccessor || pc.e[0].kind == PolyEntry::ProtoAccessor))
             return false;  // setters are called from here
     }
-    Label other, done;
-    a_.mov(RAX, R(in.a));
-    a_.mov(RCX, R(in.c));
+    operands(in.a, in.c);
+    if (ic.shape != 0 && ic.next != 0 && !ic.holder && !(ic.flags & InlineCache::kMegaSite) && liveShape(ic.shape) && liveShape(ic.next)) {
+        // A property the site has added to objects of one shape.
+        Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
+        needObject(RAX, other);
+        a_.cmpI32(mem(RAX, 0), std::int32_t(ic.shape));
+        a_.jcc(CNE, other);
+        if (ic.validity) {
+            hold(ic.validity);
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(ic.validity));
+            a_.cmpI32(mem(RDX, kValidityValid), 0);
+            a_.jcc(CE, other);
+        }
+        a_.testI8(mem(RAX, kHdrFlags), std::uint8_t(cellflags::kIsProto | cellflags::kNotExtensible));
+        a_.jcc(CNE, other);
+        addSlot(ic.shape, ic.index, other);
+        storeSlot();
+        a_.mov32(mem(RAX, 0), std::int32_t(ic.next));
+        a_.bind(done);
+        cold_.push_back([this, i, &other, &done] {
+            a_.bind(other);
+            site(Site::PutProp, i);
+            a_.jmp(done);
+        });
+        return true;
+    }
     if (ic.shape == 0 || ic.holder || ic.next != 0 || (ic.flags & InlineCache::kMegaSite)) {
         site(Site::PutProp, i);
         return true;
     }
+    Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
     needObject(RAX, other);
     a_.cmpI32(mem(RAX, 0), std::int32_t(ic.shape));
     a_.jcc(CNE, other);
     slotAddress(ic.shape, ic.index);
     storeSlot();
-    a_.jmp(done);
-    a_.bind(other);
-    site(Site::PutProp, i);
     a_.bind(done);
+    cold_.push_back([this, i, &other, &done] {
+        a_.bind(other);
+        site(Site::PutProp, i);
+        a_.jmp(done);
+    });
     return true;
 }
 
@@ -327,21 +604,22 @@ bool Baseline::shortCompare(std::uint32_t i, const Ins& in)
         s = Site(unsigned(Site::Lt) + k % 4);
         negated = k >= 4;
     }
-    Label other, done, yes;
-    a_.mov(RAX, R(jump ? in.a : in.b));
+    Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
     if (imm) {
+        operands(in.a);
         needInt(RAX, other);
         a_.aluI32(7, RAX, std::int32_t(std::int16_t(in.b)));
     } else {
-        a_.mov(RCX, R(jump ? in.b : in.c));
+        operands(jump ? in.a : in.b, jump ? in.b : in.c);
         needInts(RAX, RCX, other);
         a_.alu32(7, RAX, RCX);
     }
     const Cond holds = relationOf(op).ic;
-    auto ask = [&] {
+    // The rest, whose answer is in eax.
+    auto ask = [this, i, s, imm, jump, &other, k = std::int16_t(in.b)] {
         a_.bind(other);
         if (imm)
-            a_.movImm(RCX, kNumberTag | std::uint32_t(std::int32_t(std::int16_t(in.b))));
+            a_.movImm(RCX, kNumberTag | std::uint32_t(std::int32_t(k)));
         siteCall(s);
         if (s != Site::Strict) {
             a_.aluI32(7, RAX, 1);
@@ -350,24 +628,33 @@ bool Baseline::shortCompare(std::uint32_t i, const Ins& in)
     };
     if (jump) {
         const std::uint32_t target = i + 1 + std::uint32_t(std::int32_t(in.jump16()));
-        a_.jcc(holds, yes);
-        a_.jmp(done);
-        ask();
-        a_.jz32(RAX, done, negated);
-        a_.bind(yes);
-        go(i, target);
+        Label& yes = target > i ? at_[target] : coldLabels_.emplace_back();
+        if (target > i) {
+            a_.jcc(holds, yes);
+        } else {
+            a_.jcc(Cond(holds ^ 1), done);
+            a_.bind(yes);
+            go(i, target);
+        }
         a_.bind(done);
+        cold_.push_back([this, ask, negated, &yes, &done] {
+            ask();
+            a_.jz32(RAX, yes, !negated);
+            a_.jmp(done);
+        });
         return true;
     }
     a_.setccZx(holds, RAX);
-    a_.jmp(done);
-    ask();
-    if (negated)
-        a_.aluI32(6, RAX, 1);
     a_.bind(done);
     static_assert(kTrue == kFalse + 1);
     a_.aluI32(0, RAX, std::int32_t(kFalse));
-    write(in.a, RAX);
+    result(in.a);
+    cold_.push_back([this, ask, negated, &done] {
+        ask();
+        if (negated)
+            a_.aluI32(6, RAX, 1);
+        a_.jmp(done);
+    });
     return true;
 }
 
@@ -381,11 +668,62 @@ bool Baseline::shortArith(std::uint32_t i, const Ins& in)
     const Op kind = kArithSites[arithKind(at)];
     if (kind == Op::Mod && imm && k <= 0)
         return false;
-    Label other, done;
-    a_.mov(RAX, R(in.b));
-    if (!imm)
-        a_.mov(RCX, R(in.c));
-    if (kind != Op::Div) {
+    if (imm)
+        operands(in.b);
+    else
+        operands(in.b, in.c);
+    auto rest = [this, i, imm, k, at] {
+        if (imm)
+            a_.movImm(RCX, kNumberTag | std::uint32_t(k));
+        site(Site(unsigned(Site::Arith) + at), i);
+    };
+    if (kind == Op::Div || (kind == Op::Mod && !(imm && (k & (k - 1)) == 0))) {
+        rest();
+        result(in.a);
+        return true;
+    }
+    Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
+#if defined(__aarch64__)
+    // Doubles only so far.
+    const std::uint8_t made = i < code_->prof.size() ? code_->prof[i] : 0;
+    const bool fraction = made & 2, sum = kind == Op::Add || kind == Op::Sub || kind == Op::Mul;
+    auto doubles = [this, kind, imm, k](Label& no) {
+        a_.needDoubles(RAX, imm ? RAX : RCX, RBP, R14, no);
+        a_.mov(RDX, RAX);
+        a_.sub(RDX, RBP);
+        a_.movqToX(0, RDX);
+        if (imm) {
+            const double d = k;
+            std::uint64_t bits;
+            std::memcpy(&bits, &d, 8);
+            a_.movImm(RDX, bits);
+        } else {
+            a_.mov(RDX, RCX);
+            a_.sub(RDX, RBP);
+        }
+        a_.movqToX(1, RDX);
+        if (kind == Op::Add)
+            a_.addsd(0, 1);
+        else if (kind == Op::Sub)
+            a_.subsd(0, 1);
+        else
+            a_.mulsd(0, 1);
+        boxDoubleTo(RDX, 0, true);  // (a NaN made of canonical ones is one)
+    };
+    if (fraction && sum && !(made & 1)) {
+        doubles(other);
+        a_.bind(done);
+        result(in.a, RDX);
+        cold_.push_back([this, rest, &other, &done] {
+            a_.bind(other);
+            rest();
+            a_.mov(RDX, RAX);
+            a_.jmp(done);
+        });
+        return true;
+    }
+#endif
+    {
         if (imm)
             needInt(RAX, other);
         else
@@ -412,14 +750,10 @@ bool Baseline::shortArith(std::uint32_t i, const Ins& in)
             a_.jcc(CE, other);
             break;
         case Op::Mod:
-            if (imm && (k & (k - 1)) == 0) {
-                a_.test32(RAX, RAX);
-                a_.jcc(CS, other);  // (its remainder may be -0)
-                a_.mov32(RDX, RAX);
-                a_.aluI32(4, RDX, k - 1);
-                break;
-            }
-            a_.jmp(other);
+            a_.test32(RAX, RAX);
+            a_.jcc(CS, other);  // (its remainder may be -0)
+            a_.mov32(RDX, RAX);
+            a_.aluI32(4, RDX, k - 1);
             break;
         default: {
             const int alu = kind == Op::BitAnd ? 4 : kind == Op::BitOr ? 1 : kind == Op::BitXor ? 6 : 0;
@@ -444,15 +778,30 @@ bool Baseline::shortArith(std::uint32_t i, const Ins& in)
         }
         }
         a_.or_(RDX, R14);
-        write(in.a, RDX);
-        a_.jmp(done);
     }
-    a_.bind(other);
-    if (imm)
-        a_.movImm(RCX, kNumberTag | std::uint32_t(k));
-    site(Site(unsigned(Site::Arith) + at), i);
-    write(in.a, RAX);
     a_.bind(done);
+    result(in.a, RDX);
+#if defined(__aarch64__)
+    if (fraction && sum) {
+        cold_.push_back([this, rest, doubles, &other, &done] {
+            Label neither;
+            a_.bind(other);
+            doubles(neither);
+            a_.jmp(done);
+            a_.bind(neither);
+            rest();
+            a_.mov(RDX, RAX);
+            a_.jmp(done);
+        });
+        return true;
+    }
+#endif
+    cold_.push_back([this, rest, &other, &done] {
+        a_.bind(other);
+        rest();
+        a_.mov(RDX, RAX);
+        a_.jmp(done);
+    });
     return true;
 }
 
@@ -1167,6 +1516,13 @@ void Baseline::writeSites(void** table)
     for (unsigned k = 0; k < unsigned(Site::Count); ++k)
         table[k] = at[k] || k == 0 ? span.rx + at[k] : nullptr;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    if (const char* dir = std::getenv("SCRIPT_VM_CODEDUMP")) {
+        char at2[32]; std::snprintf(at2, sizeof at2, "%p", static_cast<void*>(span.rx));
+        if (std::FILE* f = std::fopen((std::string(dir) + "/sites@" + at2 + ".bin").c_str(), "wb")) {
+            std::fwrite(span.rx, 1, a.buf.size(), f);
+            std::fclose(f);
+        }
+    }
     if (std::getenv("SCRIPT_VM_PERFMAP")) {
         std::FILE* const map = std::fopen(("/tmp/perf-" + std::to_string(getpid()) + ".map").c_str(), "a");
         static constexpr const char* kNames[] = {"Call", "New", "GetElem", "PutElem", "GetProp", "PutProp", "GetGlobal", "TypeOf",
@@ -1288,6 +1644,116 @@ void Baseline::writeCallSite(std::int32_t* at, Label& interpreter, bool spread)
     };
     a.align(16);
     at[unsigned(spread ? Site::CallSpread : Site::Call)] = a.here();
+    if (!spread) {
+        // A call of a function that wants no more than its frame (`CodeBlock::kPlain`), with rax, r9 and rdi as `operands` has
+        // them. Whatever else it is starts anew below.
+        Label general, other, known, someThis, thisOk, fewer, filled, next, isInt, out, failed;
+        a.test(RAX, R15);
+        a.jcc(CNE, general);
+        static_assert(kHdrKind == kHdrCls + 1);
+        a.movzx16(RDX, mem(RAX, kHdrCls));
+        a.aluI32(7, RDX, std::int32_t(kObjectKind << 8 | unsigned(ObjClass::Function)));
+        a.jcc(CNE, general);
+        a.mov(RCX, mem(RAX, kFnCode));
+        a.mov(R10, mem(R13, kFrameCode));
+        a.jz(RCX, general);
+        a.mov(R11, mem(R10, kCbCallProf));
+        a.mov32(RDX, mem(RCX, kCbFlags));
+        a.mov(R8, mem(RCX, kCbUid));
+        a.testI(RDX, CodeBlock::kPlain);
+        a.jcc(CE, general);
+        a.cmp(R8, mem(R11, RSI, 8));
+        a.jcc(CNE, other);
+        a.bind(known);
+        a.movI8(mem(RCX, kCbAge), 0);
+        // Room, as `roomForFrame` asks for it.
+        a.mov32(R8, mem(RCX, kCbNregs));
+        a.lea(R8, mem(R9, R8, 8, 8));
+        a.alu(7, R8, mem(R12, kVmStackInit));
+        a.jcc(CA, general);
+        topFrame();
+        a.alu(7, R11, mem(R12, kVmFrameLimit));
+        a.jcc(CAE, general);
+        a.alu(7, RSP, mem(R12, kVmStackFloor));
+        a.jcc(CB, general);
+        a.testI(RDX, CodeBlock::kPlainThis);
+        a.jcc(CNE, someThis);
+        a.bind(thisOk);
+        a.mov32(R8, mem(R12, kVmTicks));
+        a.aluI32(5, R8, 1);
+        a.jcc(CBE, general);
+        a.mov32(mem(R12, kVmTicks), R8);
+        a.mov(R8, RDI);
+        a.shiftI(5, R8, 32);
+        a.movzx16(RCX, mem(RCX, kCbNparams));
+        a.alu32(7, RCX, R8);
+        a.jcc(CA, fewer);
+        a.bind(filled);
+        a.mov(RCX, mem(RAX, kFnCode));
+        a.mov(RDX, mem(RCX, kCbTier1));
+        a.mov(R8, mem(R10, kCbCode));
+        a.lea(R8, mem(R8, RSI, 8, 8));
+        a.mov(mem(R13, kFramePc), R8);
+        a.lea(R8, mem(R11, std::int32_t(sizeof(Frame))));
+        a.mov(mem(R12, kVmFrameTop), R8);
+        a.mov(mem(R11, kFrameCode), RCX);
+        a.mov(mem(R11, kFrameFn), RAX);
+        a.mov(mem(R11, kFramePc), 0);
+        a.mov(mem(R11, kFrameR), R9);
+        a.mov(mem(R11, kFrameRetDst), RDI);
+        a.mov(mem(R11, kFrameEntry - 1), 0x100);
+        a.mov(mem(R11, kFrameNewTarget), std::int32_t(kUndefined));
+        a.mov(mem(R11, kFrameGen), std::int32_t(kUndefined));
+        a.mov(RCX, RSI);
+        a.mov(RSI, R11);
+        a.mov(RDI, R9);
+        a.mov(RDX, mem(RDX, kTierEntry));
+        a.siteCallReg(RDX, RCX);
+        a.jz(RAX, failed);
+        // What it gave to the profile (`noteMade`).
+        a.mov(R10, mem(R13, kFrameCode));
+        a.mov(R10, mem(R10, std::int32_t(offsetof(CodeBlock, prof))));
+        a.movImm(RSI, 1);
+        a.cmp(RAX, R14);
+        a.jcc(CAE, isInt);
+        a.movImm(RSI, 2);
+        a.test(RAX, R14);
+        a.jcc(CNE, isInt);
+        a.movImm(RSI, 8);
+        a.bind(isInt);
+        a.movzx8(RDX, mem(R10, RCX, 1));
+        a.test32(RDX, RSI);
+        a.jcc(CNE, out);
+        a.or_(RDX, RSI);
+        a.mov8(mem(R10, RCX, 1), RDX);
+        a.bind(out);
+        a.movImm(RDX, 0);
+        a.siteBack();
+        a.bind(failed);
+        a.mov(RSI, RCX);  // (which instruction threw)
+        a.movImm(RDX, 1);
+        a.siteBack();
+        // `this` must be an object, as it nearly always is.
+        a.bind(someThis);
+        a.mov(R8, mem(R9, 0));
+        needObject(R8, general);
+        a.jmp(thisOk);
+        // Another callee than the site's first: one call in four is counted (`noteCallee`), and the first.
+        a.bind(other);
+        a.cmpI(mem(R11, RSI, 8), 0);
+        a.jcc(CE, general);
+        a.testI32(mem(R12, kVmTicks), 3);
+        a.jcc(CNE, known);
+        a.jmp(general);
+        a.bind(fewer);
+        a.bind(next);
+        a.mov(mem(R9, RCX, 8), std::int32_t(kUndefined));
+        a.aluI32(5, RCX, 1);
+        a.alu32(7, RCX, R8);
+        a.jcc(CA, next);
+        a.jmp(filled);
+        a.bind(general);
+    }
     a.siteEnter();
     operands();
     Label runtime;

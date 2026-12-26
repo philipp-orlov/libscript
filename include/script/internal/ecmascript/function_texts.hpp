@@ -9,7 +9,6 @@
 #include "script/internal/ecmascript/ast.hpp"
 
 #include <cstdint>
-#include <deque>
 #include <list>
 #include <memory>
 #include <string_view>
@@ -20,28 +19,6 @@ namespace script {
 namespace internal {
 namespace ecmascript {
 
-/// A name that functions of a program mention: one for each text.
-struct MentionedName
-{
-    const String text;
-    std::uint32_t mark = 0;  ///< the last list that took it (`NameTable::unique`)
-};
-using MentionedNames = std::vector<MentionedName*>;
-
-class NameTable
-{
-public:
-    /// The one `MentionedName` of this text. It stays where it is.
-    MentionedName* name(StringView text);
-    /// Leaves each name of `list` from `from` on once, and none of `gone`.
-    void unique(MentionedNames& list, const std::vector<String>& gone, std::size_t from = 0);
-
-private:
-    std::deque<MentionedName> names_;
-    std::vector<MentionedName*> slots_;  ///< a power of two of them
-    std::uint32_t mark_ = 0;
-};
-
 /// What the code around a function needs to know of it: its text is stepped over, or its tree dropped, until it is first
 /// called. A function of a program in JavaScript, outside classes and with no direct `eval` inside.
 struct FunctionSummary
@@ -49,12 +26,14 @@ struct FunctionSummary
     const NameTable* names = nullptr;  ///< the table of its names
     std::uint32_t start = 0, size = 0;  ///< where its text is
     std::uint32_t lines = 0;            ///< the line breaks in it
-    String name;
+    Name* name = nullptr;
     bool isArrow = false, isDeclaration = false, namedExpr = false, isAsync = false, isGenerator = false;
+    bool checked = false;       ///< it has no error that compiling it would find
+    bool known = false;         ///< an earlier program has it too, and `FunctionTexts` knows it from there
     std::uint16_t nparams = 0;  ///< the parameters before a rest parameter
     std::uint16_t length = 0;   ///< the function's `length`
     /// The names it mentions and does not declare, and those that code in it binds or stores to.
-    MentionedNames mentioned, stored;
+    Names mentioned, stored;
 };
 
 /// The functions of a program that are left to compile, by where they start. The text of one is parsed again when it is first
@@ -81,22 +60,22 @@ protected:
 class FunctionTexts
 {
 public:
-    static constexpr std::size_t kProgramBytes = 64 * 1024;  ///< a smaller program is compiled at once
-    static constexpr std::size_t kFunctionBytes = 128;       ///< likewise a smaller function
-    static constexpr std::size_t kKnownBytes = 32;           ///< but this when programs come again: reading it costs more than a look
+    static constexpr std::size_t kProgramBytes = 4 * 1024;   ///< a smaller program is compiled at once
+    /// So is a smaller one that the host loads: it comes once, and its functions mostly run. One from here on reports some errors
+    /// when the function that has them is called.
+    static constexpr std::size_t kLateBytes = 64 * 1024;
+    static constexpr std::size_t kFunctionBytes = 32;        ///< likewise a smaller function
 
-    /// A program of at least `kProgramBytes` is about to be parsed: looks through the one before it. (Most programs come
-    /// once: those cost nothing.) Forgets the programs that the last few had nothing of.
-    void begin();
-    /// Whether the last few programs, or this one so far, had functions of those before them.
-    bool repeats() const noexcept { return lastFound_ && lastFound_ + kKept >= program_; }
+    /// A program of `bytes`, at least `kProgramBytes`, is about to be parsed: looks through the one before it. (Most programs
+    /// come once: those cost nothing.) Forgets the programs that the last few had nothing of.
+    void begin(std::size_t bytes);
     /// The function that `rest`, the text from a `function` or `async function` on, starts with, if it is known.
     const FunctionSummary* find(std::string_view rest, bool isDeclaration);
     /// The program that `begin` was called for is compiled, of these functions besides those that were found.
     void keep(std::shared_ptr<const std::string_view> source, std::shared_ptr<const ProgramFunctions> functions);
 
 private:
-    static constexpr std::size_t kHashed = kKnownBytes;  ///< the bytes of a text that name its list
+    static constexpr std::size_t kHashed = kFunctionBytes;  ///< the bytes of a text that name its list
     static constexpr std::size_t kAlike = 16;            ///< the longest list
     static constexpr std::size_t kMost = 1 << 15;        ///< the most functions kept
     static constexpr std::uint32_t kKept = 4;            ///< the programs that a program they have nothing of outlives
@@ -120,7 +99,8 @@ private:
     std::unordered_map<std::uint64_t, std::vector<Known>> functions_;
     std::size_t count_ = 0;
     std::list<Program> programs_;
-    std::uint32_t program_ = 0, lastFound_ = 0;
+    std::uint32_t program_ = 0;
+    bool late_ = false;  ///< it is one of `kLateBytes`
 };
 
 }  // namespace ecmascript

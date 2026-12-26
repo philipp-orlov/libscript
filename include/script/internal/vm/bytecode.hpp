@@ -305,7 +305,7 @@ inline std::shared_ptr<const std::string_view> ownSource(std::string_view text)
 
 struct CodeBlock;
 
-/// What a function that has not run yet needs of its code: a stub of an image (`kSmall`) is this much of a block and no
+/// What a function that has not run yet needs of its code: a stub (`kSmall`) is this much of a block and no
 /// more, and `VM::fullCode` puts a whole `CodeBlock` in its place at the first call. Everything read of the code of a
 /// function before `VM::ensureCompiled` is here.
 struct CodeHead
@@ -328,7 +328,7 @@ struct CodeHead
         kImplicit = 16384,  ///< the constructor a class with `extends` gets without writing one: it passes its arguments on
         kLazy = 8192,     ///< a stub: the header and the upvalues are made, `code` is empty until `ensureCompiled` compiles it
         kInferredName = 65536,  ///< a class without a name of its own: `name` is what it was assigned to, and the error of a call without `new` leaves it out
-        kSmall = 131072,  ///< the memory is a `CodeHead` only (a stub of an image that has had one function at most)
+        kSmall = 131072,  ///< the memory is a `CodeHead` only (a stub that has had one function at most)
         kArgCount = 32768,  ///< reads `arguments.length` and nothing else of `arguments`: the frame's count (`Op::ArgCount`)
         /// Part of the engine, written in JavaScript (the loop of an array method that calls back): a stack shows no
         /// frame for it, and the optimizing tiers take no one callee for its calls.
@@ -338,6 +338,10 @@ struct CodeHead
         /// A program that has run (`runProgram`): the bits of `JSFunction::kRealmMask` have the realm it ran in, which
         /// its caches and its compiled code have learned. It runs in no other realm.
         kRealmKnown = 1048576,
+        /// While there is baseline code (`VM::plainCall`): a call does nothing but push the frame and enter it, `kPlainThis` when
+        /// `this` is an object. (Of no program, whose bits here are its realm's.)
+        kPlain = 16777216,
+        kPlainThis = 33554432,
         /// Code of the host (`ModuleInfo::hostScope`): its global names are the global object's properties, never the
         /// `let`, `const` and `class` that a program's scripts declare. So are those of the engine's own (`kBuiltin`).
         kHostScope = 2097152,
@@ -401,7 +405,14 @@ struct CodeHead
     std::uint32_t stubIndex = 0;
     /// Full collections since its compiled code was last entered (0 on each call into it): `VM::dropColdCode`.
     std::uint8_t codeAge = 0;
-    bool loopShapesVary = false;  ///< a loop of its optimized code was refused an object for its shape
+    /// The optimized code made soon after the baseline code, with no calls run in place, which `tier2Budget` ends (`Tier2Code::early`):
+    enum class Early : std::uint8_t { Wanted, Asked, Used, Done };
+    struct Tries
+    {
+        Early early : 2;
+        std::uint8_t earlyMade : 5;  ///< how many of them there were
+        bool loopShapesVary : 1;     ///< a loop of its optimized code was refused an object for its shape
+    } tries{Early::Done, 0, false};
     std::uint8_t remerged = 0;  ///< how often merging took in a callee found hot later (`noteHot`)
     struct Kin
     {

@@ -4427,7 +4427,7 @@ static void matchCounts(Graph& g)
     }
 }
 
-void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
+void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
 {
     Pass p{g, notes, {}};
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -4473,7 +4473,7 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
         p.hoist();
         checked("hoist");
         // (What one loop's checks were in the way of is seen once they are out of it.)
-        for (int round = 0; round < 3 && on('u') && p.unswitch(); ++round) {
+        for (int round = 0; round < 3 && !early && on('u') && p.unswitch(); ++round) {
             checked("unswitch");
             p.types();
             if (on('v'))
@@ -4494,7 +4494,7 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
             p.values();
         checked("memory after hoist");
     }
-    if (on('n') && p.unroll()) {
+    if (!early && on('n') && p.unroll()) {
         checked("unroll");
         p.types();
         p.values();

@@ -439,6 +439,18 @@ extern "C" SCRIPT_JIT_ABI int scriptVmJitFillStack(VM* vm, JSValue* upTo)
     return 1;
 }
 
+/// Code made early (`Tier2Code::early`): after how many entries and rounds of the baseline code; how many of those the baseline code has
+/// after it, before the block is hot; when it is made again; how soon it is asked for whether a helper is done; and for blocks of what size.
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+std::int32_t earlyKnob(const char* name, std::int32_t v) { const char* const s = std::getenv(name); return s ? std::atoi(s) : v; }
+const std::int32_t kEarlyAt = earlyKnob("EARLY_AT", 100000), kEarlyRest = earlyKnob("EARLY_REST", 200), kEarlyAgain = earlyKnob("EARLY_AGAIN", 60),
+                   kEarlyLook = earlyKnob("EARLY_LOOK", 30), kEarlyMost = earlyKnob("EARLY_MOST", 3);
+const std::size_t kEarlyLeast = std::size_t(earlyKnob("EARLY_LEAST", 24)), kEarlyLargest = std::size_t(earlyKnob("EARLY_LARGEST", 3000));
+#else
+constexpr std::int32_t kEarlyAt = 100000, kEarlyRest = 200, kEarlyAgain = 60, kEarlyLook = 30, kEarlyMost = 3;
+constexpr std::size_t kEarlyLeast = 24, kEarlyLargest = 3000;
+#endif
+
 /// The entries and back edges to wait before the optimizing compiler is asked again: the threshold, doubled for each time
 /// optimized code has been taken out of use or could not be made, so that a function it cannot settle on is looked at ever
 /// more rarely, and never after the sixteenth.
@@ -504,6 +516,24 @@ void retireTier2(VM& vm, CodeBlock* code) noexcept
     if (code->tier2Tries < 255)
         ++code->tier2Tries;
     code->tier2Counter = tier2Backoff(vm, code);
+}
+
+/// Code made early (`Tier2Code::early`) goes out of use: it has had its time (`over`), or what it took for granted does not hold.
+/// Then another is made, a few times, for the time that is left.
+void endEarly(VM& vm, CodeBlock* code, bool over) noexcept
+{
+    const std::uint8_t tries = code->tier2Tries;
+    retireTier2(vm, code);
+    code->tier2Tries = tries;
+    code->optExits = 0;
+    if (!over && code->tries.earlyMade < kEarlyMost && code->tier2Budget > kEarlyRest) {
+        code->tries.early = CodeBlock::Early::Wanted;
+        code->tier2Counter = kEarlyAgain;
+    } else {
+        // (The baseline code sees for a while what runs now.)
+        code->tries.early = CodeBlock::Early::Done;
+        code->tier2Counter = std::max(code->tier2Budget, kEarlyRest);
+    }
 }
 
 /// How often optimized code of `code` may leave at one instruction before it makes way for a new compile. An exit costs a
@@ -1150,8 +1180,8 @@ static void optEntryFail(VM* vm, std::uint32_t header)
                                  noteLoopElems(code, header, unsigned(blame - 1), fr->R[blame - 1]);
             // Every kind was known: the object is of another shape than the loop's code takes as checked. From now on this
             // function's loops check shapes where they use them.
-            const bool shapes = !learned && !code->loopShapesVary && isObject(fr->R[blame - 1]);
-            code->loopShapesVary = code->loopShapesVary || shapes;
+            const bool shapes = !learned && !code->tries.loopShapesVary && isObject(fr->R[blame - 1]);
+            code->tries.loopShapesVary = code->tries.loopShapesVary || shapes;
             widened = widened || learned || shapes;
             stale = !learned && !shapes;
         } catch (...) {
@@ -1192,6 +1222,7 @@ struct WaitingFrame
     std::uint32_t at = ~0u;
     std::uint32_t args = 0;
     bool brief = false;  ///< the frame will not be in the loop long enough for a way in there to pay
+    bool early = false;  ///< `Tier2Code::early` is asked for
 };
 /// What code written by a helper needs of the VM, looked up before by the VM's own thread (graph_emit.inc).
 struct GraphSeen
@@ -1216,6 +1247,7 @@ struct GraphSeen
         std::uint32_t bc, shape;  ///< of a store that has met arrays of a class (`VM::noteHoleShape`)
         ValidityCell* cell;
     };
+    bool early = false;       ///< `Tier2Code::early`
     std::vector<Site> sites;  ///< by `bc`
     std::vector<Holes> holes;
     std::vector<Callee> callees;
@@ -1393,6 +1425,8 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame, bool* late
     // Optimized code may have been made before parts of the function had run: it makes way after those have run
     // a while, a few times, each given longer.
     // (A larger one longer: its compile costs more.)
+    if (t->early)
+        return true;
     code->tier2Budget = code->tier2Matured < 4 ? std::max(20000, 64 * std::int32_t(code->code.size())) << (2 * code->tier2Matured) : 0x7fffffff;
     if (code->tier2Matured < 4)
         ++code->tier2Matured;
@@ -1494,7 +1528,7 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header, 
 /// and each time is worth more of them.
 std::int32_t lookAgain(const VM& vm, const CodeBlock& code) noexcept
 {
-    return std::min(std::max(1, vm.tier2Threshold / 8), std::max(3, 8000 / std::int32_t(code.code.size() + 1)));
+    return std::min(std::max(1, vm.tier2Threshold / 4), std::max(3, 32000 / std::int32_t(code.code.size() + 1)));
 }
 
 /// The rounds of a loop in the baseline code, after optimized code was left there, until it is looked at again for a way in: a
@@ -1544,6 +1578,10 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
                 code->tier2Counter = taken ? 1 : (vm->tier2Threshold > 0 ? vm->tier2Threshold : 0x40000000);
                 return nullptr;
             }
+        }
+        if (code->tier2 && code->tier2->early && !code->tier2->retired && code->tier2Budget < 0) {
+            endEarly(*vm, code, true);
+            return nullptr;
         }
         // (Code of the graph tier has a way in at the loops asked for: one more is made for a loop that turns out hot.)
         const bool wanted = code->tier2 && code->tier2->graph && header != 0xFFFFFFFFu && !code->tier2->osrAddress(header);
@@ -1603,10 +1641,36 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             }
         }
 #endif
+        // For the time until the block is hot: what its calls run is taken in then, when more is known of them.
+        if (code->tries.early == CodeBlock::Early::Wanted || code->tries.early == CodeBlock::Early::Asked || (code->tries.early == CodeBlock::Early::Used && wanted)) {
+            if (code->tries.early == CodeBlock::Early::Wanted) {
+                if (!code->tries.earlyMade)
+                    code->tier2Budget = vm->tier2Threshold - kEarlyAt - kEarlyRest;
+                ++code->tries.earlyMade;
+            }
+            code->tries.early = CodeBlock::Early::Asked;
+            bool later = false;
+            if (installTier2(vm, code, {fr->R, header, fr->argc, brief, true}, &later)) {
+                code->tries.early = CodeBlock::Early::Used;
+                void* const to = header == 0xFFFFFFFFu || (fr->construct && !code->tier2->ctor) ? nullptr : code->tier2->osrAddress(header);
+                if (to)
+                    noteLoopEntered(*code->tier1, header);
+                code->tier2Counter = kBackAfter;
+                return to;
+            }
+            if (later) {
+                code->tier2Counter = std::min(lookAgain(*vm, *code), kEarlyLook);
+                code->tier2Budget -= code->tier2Counter;
+            } else {
+                code->tries.early = CodeBlock::Early::Done;
+                code->tier2Counter = std::max(code->tier2Budget, kEarlyRest);
+            }
+            return nullptr;
+        }
         // A function turning hot for the first time takes in the code of the functions its calls reached; its function runs
         // the new block from its next call on. Entered hot, this call finishes in the baseline code it is in; a loop that
         // turned hot is compiled below for this call as usual.
-        if (!active && vm->mergeInlining && !code->mergeTried && !code->tier2 && !fr->construct && owner &&
+        if (!active && vm->mergeInlining && !code->mergeTried && (!code->tier2 || code->tier2->early) && !fr->construct && owner &&
             *owner == code) {
             const bool atStop = header != 0xFFFFFFFFu && (code->flags & CodeBlock::kGenerator) && header > 0 &&
                                 ssa::stops(code->code[header - 1].opcode());
@@ -3052,6 +3116,18 @@ struct IVal
     std::uint32_t epoch = 0;               ///< Box: side effects before it was read (a later one may have let it go)
 };
 
+/// A step of a native iterator in rsi, an object, as `bi::IteratorState::step` does it for one along a plain array or a table
+/// (process-wide; the VM in r12). Into rdx: 1, 2 at its end, or 0 when the runtime has to do it, and then nothing has
+/// happened. `value`: its `next` in rcx is compared with the one it was made with; the value into rax. `pair`: the
+/// iterator is one of pairs (`pairIterator`); the two into rax and rcx. Uses rdi.
+struct IterStubs
+{
+    void* value = nullptr;
+    void* pair = nullptr;
+};
+
+const IterStubs& iterStubs();
+
 /// A std::deque that takes no memory before something goes in: most of those a compile has stay empty.
 template <class T>
 class LazyDeque
@@ -3133,6 +3209,11 @@ public:
         const bool readsThis = emitEntryUndefs();
         if (vm_.tier2Threshold > 0)
             emitCounter(0, -1);
+        std::vector<bool> joins(n_ + 1);  // jumped to
+        if (sites_)
+            for (std::uint32_t i = 0; i < n_; i += length(i))
+                if (const std::int64_t t = opt::jumpTarget(*code_, i); t >= 0)
+                    joins[std::size_t(t)] = true;
         for (std::uint32_t i = 0; i < n_;) {
             if (std::size_t(a_.here()) > kMaxFunctionCode) {
                 for (ValidityCell* v : validities_)
@@ -3140,10 +3221,25 @@ public:
                 validities_.clear();
                 return nullptr;  // too large to be worth its room (below): left to the interpreter
             }
-            a_.bind(at_[i]);
+            have_ = made_ != kNoReg && !joins[i] && takes(i, made_) ? made_ : kNoReg;
+            haveIn_ = madeIn_;
+            made_ = kNoReg;
+            if (have_ != kNoReg) {
+                // (Whoever comes here from elsewhere has it in the frame only.)
+                Label& on = coldLabels_.emplace_back();
+                a_.bind(on);
+                cold_.push_back([this, i, r = have_, v = haveIn_, &on] {
+                    a_.bind(at_[i]);
+                    a_.mov(v, R(r));
+                    a_.jmp(on);
+                });
+            } else {
+                a_.bind(at_[i]);
+            }
             emit(i);
             i += length(i);
         }
+        have_ = kNoReg;
         a_.bind(at_[n_]);
         a_.int3();  // the code never falls off its end
         for (std::size_t k = 0; k < resumeIndex_.size(); ++k) {
@@ -3472,6 +3568,8 @@ private:
         a_.jcc(CNE, cold);
         a_.or_(RCX, R14);
     }
+    /// The step of the iterator in rsi by one of `iterStubs`: on with what it gave, at its end to `end`, to `no` when it did nothing.
+    void nativeStep(void* stub, Label& no, Label& end);
     /// To `table` when an iterator's two registers, with a state that is no cell, are the walk of a Map or a Set.
     void ifTable(Reg state, Reg src, Label& table)
     {
@@ -5742,9 +5840,22 @@ private:
     void returnCode(bool constructs, bool numberInRax);
     static bool siteOf(HelperFn helper, Site& s);
     bool shortSite(std::uint32_t i, const Ins& in);
+    static constexpr unsigned kNoReg = ~0u;
+    unsigned have_ = kNoReg, made_ = kNoReg;  ///< the frame register whose value is in `haveIn_` too; what this instruction leaves so
+    Reg haveIn_ = RAX, madeIn_ = RAX;
+    void operands(unsigned x, unsigned y = kNoReg, unsigned z = kNoReg);
+    void result(unsigned dst, Reg v = RAX);
+    /// Register `dst` was written from rax.
+    void makes(unsigned dst)
+    {
+        if (sites_)
+            made_ = dst, madeIn_ = RAX;
+    }
+    bool takes(std::uint32_t i, unsigned r) const;
     bool spreadSite(std::uint32_t i, Label& exc);
     bool shortGet(std::uint32_t i, const Ins& in);
     bool shortPut(std::uint32_t i, const Ins& in);
+    bool shortElem(std::uint32_t i, const Ins& in);
     bool shortCompare(std::uint32_t i, const Ins& in);
     bool shortArith(std::uint32_t i, const Ins& in);
     void emitLeft();
@@ -6588,6 +6699,11 @@ void Baseline::emit(std::uint32_t i)
     case Op::Nop:
         return;
     case Op::Mov:
+        if (sites_) {
+            operands(in.b);
+            result(in.a);
+            return;
+        }
         a_.mov(RAX, R(in.b));
         writeCounting(in.a);
         return;
@@ -6595,11 +6711,13 @@ void Baseline::emit(std::uint32_t i)
         const JSValue k = code_->consts[in.kIndex()];
         a_.movImm(RAX, k.bits);
         write(in.a, RAX);
+        makes(in.a);
         return;
     }
     case Op::LoadInt:
         a_.movImm(RAX, kNumberTag | std::uint32_t(std::int32_t(in.imm())));
         write(in.a, RAX);
+        makes(in.a);
         return;
     case Op::LoadUndef:
     case Op::LoadNull:
@@ -6820,10 +6938,10 @@ void Baseline::emit(std::uint32_t i)
         }
         // Along a Map: in line.
         Label& bad = slow(i, &helperThunk<jitIterPair>);
-        Label end, done;
+        Label end, over, native, done;
         const TableLayout T = tableLayout();
         a_.mov(RCX, R(in.b + 1u));
-        needInt(RCX, bad);
+        needInt(RCX, iterStubs().pair ? native : bad);
         a_.mov(RSI, R(in.b));
         tableWalkStep(end, bad);
         a_.mov(R(in.b + 1u), RCX);
@@ -6832,9 +6950,20 @@ void Baseline::emit(std::uint32_t i)
         a_.mov(RAX, mem(RDX, T.key));
         write(in.a, RAX);
         a_.jmp(done);
+        if (iterStubs().pair) {
+            a_.bind(native);
+            a_.mov(RSI, R(in.b));
+            nativeStep(iterStubs().pair, bad, over);
+            a_.mov(RDX, RAX);
+            write(in.a + 1u, RCX);
+            write(in.a, RDX);
+            a_.jmp(done);
+        }
         a_.bind(end);
         a_.movImm(RAX, kUndefined);
         a_.mov(R(in.b + 1u), RAX);
+        a_.bind(over);
+        a_.movImm(RAX, kUndefined);
         write(in.a + 1u, RAX);
         a_.movImm(RAX, kHole);
         write(in.a, RAX);
@@ -6885,7 +7014,21 @@ void Baseline::emit(std::uint32_t i)
             a_.jmp(end);
             a_.jmp(done);
             a_.bind(gen);
-            Label notGen;
+            Label notGen, notNative;
+            if (iterStubs().value && i < code_->prof.size()) {
+                // (The first step is the runtime's, which notes what the place walks.)
+                a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+                a_.testI8(mem(RAX, 0), opt::kProfFailed);
+                a_.jcc(CE, notNative);
+                a_.mov(RSI, R(in.b));
+                needObject(RSI, notNative);
+                a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Iterator));
+                a_.jcc(CNE, notNative);
+                nativeStep(iterStubs().value, bad, ended);
+                write(in.a, RAX);
+                a_.jmp(done);
+            }
+            a_.bind(notNative);
             genStep(i, in, notGen, done);
             a_.bind(notGen);
             a_.jmp(bad);
@@ -7212,6 +7355,7 @@ void Baseline::emit(std::uint32_t i)
         a_.mov(RAX, R(in.b));
         a_.mov(RAX, mem(RAX, kBoxValue));
         deliver(i, in.a);
+        makes(in.a);
         return;
     case Op::ToNumeric: {
         // A number and a BigInt are themselves; anything else converts in the interpreter.
@@ -7308,6 +7452,7 @@ void Baseline::emit(std::uint32_t i)
         a_.mov(RAX, mem(RAX, kFnUpvals + std::int32_t(8 * in.b)));
         a_.mov(RAX, mem(RAX, kBoxValue));
         deliver(i, in.a);
+        makes(in.a);
         return;
     case Op::PutUpval:
         a_.mov(RAX, mem(R13, kFrameFn));
@@ -9024,6 +9169,145 @@ static void megaAt(Asm& a)
     a.shiftI(4, RDX, 4);
     a.mov(RDI, mem(R12, std::int32_t(offsetof(VM, megaRead))));
     a.add(RDX, RDI);
+}
+
+const IterStubs& iterStubs()
+{
+    static const IterStubs result = [] {
+        IterStubs st;
+        const IterLayout L = iterLayout();
+        const ArrayIterLayout A = bi::arrayIterLayout();
+        const TableLayout T = tableLayout();
+        if (!T.ok)
+            return st;
+        Asm a;
+        const auto step = [&](bool pair) {
+            Label no, table, end, first, finish;
+            a.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Iterator));
+            a.jcc(CNE, no);
+            a.testI8(mem(RSI, kHdrFlags), cellflags::kHasRare);  // (the state may be there: `JSObject::embeddedState`)
+            a.jcc(CNE, no);
+            a.cmpI8(mem(RSI, kHdrAux), 0);
+            a.jcc(CNE, no);
+            a.aluI(0, RSI, std::int32_t(JSObject::kHeaderBytes));
+            if (!pair) {
+                a.mov32(RAX, mem(RSI, L.family));
+                a.mov(RAX, mem(R12, RAX, 8, kVmNativeNext));
+                a.cmp(RAX, RCX);
+                a.jcc(CNE, no);
+            }
+            a.cmpI8(mem(RSI, L.how), pair ? L.tablePairs : L.tableValues);
+            a.jcc(CE, table);
+            a.cmpI8(mem(RSI, L.how), pair ? A.arrayPairs : A.arrayValues);
+            a.jcc(CNE, no);
+            // Along an array.
+            a.cmpI8(mem(RSI, A.finished), 0);
+            a.jcc(CNE, end);
+            a.mov(RDX, mem(RSI, A.target));
+            a.test(RDX, R15);
+            a.jcc(CNE, no);
+            Label boxed;
+            a.cmpI8(mem(RDX, kHdrCls), std::uint8_t(ObjClass::Array));
+            a.jcc(CE, boxed);
+            a.cmpI8(mem(RDX, kHdrCls), std::uint8_t(ObjClass::IntArray));
+            a.jcc(CNE, no);
+            a.bind(boxed);
+            a.mov32(RDI, mem(RSI, A.index));
+            a.alu32(7, RDI, mem(RDX, kArrayLength));
+            a.jcc(CAE, finish);
+            a.mov(RDX, mem(RDX, kArrayElems));
+            a.mov(RAX, mem(RDX, RDI, 8));
+            a.cmpI(RAX, std::int32_t(kHole));
+            a.jcc(CE, no);
+            if (pair) {
+                a.mov(RCX, RAX);
+                a.mov32(RAX, RDI);
+                a.or_(RAX, R14);
+            }
+            a.aluI32(0, RDI, 1);
+            a.mov32(mem(RSI, A.index), RDI);
+            a.movImm(RDX, 1);
+            a.ret();
+            a.bind(finish);
+            a.movI8(mem(RSI, A.finished), 1);
+            a.bind(end);
+            a.movImm(RDX, 2);
+            a.ret();
+            // Along a Map or a Set (`TableState::after`): the entry after the one it gave last, while that is where it was.
+            a.bind(table);
+            Label done;
+            a.mov(RAX, mem(RSI, L.table));
+            a.test(RAX, R15);
+            a.jcc(CNE, end);
+            a.mov(RDI, mem(RSI, L.state));
+            a.mov(RDX, mem(RDI, T.entries));
+            a.mov(RDI, mem(RDI, T.entries + 8));
+            a.mov32(RAX, mem(RSI, L.at));
+            a.aluI32(7, RAX, -1);
+            a.jcc(CE, first);
+            a.mov(RCX, RAX);
+            a.shiftI(4, RCX, 5);
+            a.add(RDX, RCX);
+            a.cmp(RDX, RDI);
+            a.jcc(CAE, no);
+            a.mov(RCX, mem(RDX, L.seq));
+            a.cmp(RCX, mem(RSI, L.last));
+            a.jcc(CNE, no);
+            a.aluI(0, RDX, 32);
+            a.bind(first);
+            a.cmp(RDX, RDI);
+            a.jcc(CAE, done);
+            a.cmpI8(mem(RDX, T.live), 0);
+            a.jcc(CE, no);
+            a.aluI32(0, RAX, 1);
+            a.mov32(mem(RSI, L.at), RAX);
+            a.mov(RCX, mem(RDX, L.seq));
+            a.mov(mem(RSI, L.last), RCX);
+            if (pair) {
+                a.mov32(RCX, mem(RSI, L.second));
+                a.mov(RAX, mem(RDX, T.key));
+                a.mov(RCX, mem(RDX, RCX, 1));
+            } else {
+                a.mov32(RCX, mem(RSI, L.first));
+                a.mov(RAX, mem(RDX, RCX, 1));
+            }
+            a.movImm(RDX, 1);
+            a.ret();
+            a.bind(done);
+            a.movImm(RAX, kUndefined);
+            a.mov(mem(RSI, L.table), RAX);
+            a.movImm(RDX, 2);
+            a.ret();
+            a.bind(no);
+            a.movImm(RDX, 0);
+            a.ret();
+        };
+        step(false);
+        a.align(16);
+        const std::int32_t pairAt = a.here();
+        step(true);
+        CodeSpan span = allocateCode(a.buf.size());
+        if (!span)
+            return st;
+        commitCode(span, a.buf.data(), a.buf.size());
+        st.value = span.rx;
+        st.pair = span.rx + pairAt;
+        perfMapStub(st.value, std::size_t(pairAt), "iterValue");
+        perfMapStub(st.pair, a.buf.size() - std::size_t(pairAt), "iterPair");
+        return st;
+    }();
+    return result;
+}
+
+void Baseline::nativeStep(void* stub, Label& no, Label& end)
+{
+    a_.movImm(RDI, reinterpret_cast<std::uint64_t>(stub));
+    a_.callReg(RDI);
+    Label after;
+    a_.bind(after);  // (what the assembler knew of the registers the routine uses is gone)
+    a_.aluI32(7, RDX, 1);
+    a_.jcc(CB, no);
+    a_.jcc(CNE, end);
 }
 
 /// The value at the place in rdx, of the object in rax: into rax. Uses rdx.
@@ -11902,11 +12186,14 @@ void Baseline::retDeferred(std::uint32_t i, const Ins& in, bool numberInRax, boo
 {
     (void)i;
     (void)dirty;
-    if (!numberInRax)
-        a_.mov(RAX, R(in.a));
     if (sites_) {
-        a_.jmpSite(unsigned(constructs ? Site::RetNew : Site::Ret));
-        return;
+        operands(in.a);
+        if (constructs) {
+            a_.jmpSite(unsigned(Site::RetNew));
+            return;
+        }
+    } else if (!numberInRax) {
+        a_.mov(RAX, R(in.a));
     }
     returnCode(constructs, numberInRax);
 }
@@ -12133,6 +12420,8 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& fra
 #endif
     }
 #endif
+    if (frame.early)
+        return nullptr;
     // A read that has filled its cache will meet yet another shape: the runtime reads that one, and nothing leaves there.
     // (The graph tier has the table for those.)
     for (std::uint32_t j = 0, out[5]; j < code->code.size() && j < code->prof.size(); j = opt::nextOf(*code, j))
@@ -12392,6 +12681,7 @@ void VM::dropColdCode() noexcept
         dropped += code->tier1->bytes;
         releaseTier1(code->tier1, this);
         code->tier1 = nullptr;
+        code->flags &= ~std::uint32_t(CodeBlock::kPlain);
         code->hotness = 0;
         code->tier1Failed = false;
         code->tier2Counter = 0x40000000;
@@ -12447,6 +12737,7 @@ bool VM::forgetShapeIds() noexcept
             codeDropped_ += code->tier1->bytes;
             releaseTier1(code->tier1, this);
             code->tier1 = nullptr;
+            code->flags &= ~std::uint32_t(CodeBlock::kPlain);
             code->hotness = 0;
             code->tier1Failed = false;
             code->tier2Counter = 0x40000000;
@@ -12622,9 +12913,17 @@ void compileTier1(VM& vm, CodeBlock* code)
         return;
     }
     code->tier1 = t;
+    vm.plainCall(code);
     thisSlotsOf(code);
     code->tier1Failed = false;
     code->tier2Counter = vm.tier2Threshold > 0 ? vm.tier2Threshold : 0x40000000;
+#if defined(__aarch64__)
+    if (graphTierOn() && vm.tier2Threshold >= 4 * kEarlyAt && vm.deferred && vm.ctx.options.helperThreads && !*vm.interruptSet && !code->mergedFrom &&
+        !(code->flags & CodeBlock::kGenerator) && code->code.size() >= kEarlyLeast && code->code.size() <= kEarlyLargest) {
+        code->tries.early = CodeBlock::Early::Wanted;
+        code->tier2Counter = kEarlyAt;
+    }
+#endif
     SCRIPT_VM_CENSUS(Tier1Compiled);
     SCRIPT_VM_CENSUS_ADD(Tier1Bytes, t->bytes);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)

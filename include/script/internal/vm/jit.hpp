@@ -265,6 +265,15 @@ struct IterLayout
     std::uint8_t tableValues, tablePairs;
 };
 IterLayout iterLayout() noexcept;
+/// The rest of an array's iterator: the array, the index of the next element, and whether it came to its end.
+struct ArrayIterLayout
+{
+    std::int32_t target, index, finished;
+    std::uint8_t arrayValues, arrayPairs;
+};
+namespace bi {
+ArrayIterLayout arrayIterLayout() noexcept;
+}
 /// `Array.prototype.push` and `pop`: compiled code does the usual case itself.
 FastNative objectCtorNative() noexcept;
 FastNative arrayPushNative() noexcept;
@@ -316,6 +325,7 @@ struct Tier2Code
     /// Calls whose callee it runs in place and whose guards leave before another instruction: (that one, the call).
     Vec<std::pair<std::uint32_t, std::uint32_t>> inlined;
     bool ctor = false;                                            ///< a frame `new` made may run it
+    bool early = false;                                           ///< made before the block was hot, for the time until then (`CodeBlock::early`)
     bool retired = false;                                         ///< taken out of use (`retireTier2`): made again when next asked for
     bool frameless = false;  ///< retired as the one frame of its block left it: none can be in it (none enters retired code)
     std::uint16_t leaving = 0;  ///< exits of it that run an instruction: the way out goes back through it (`scriptVmOptExit`)

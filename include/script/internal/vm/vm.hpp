@@ -611,6 +611,7 @@ struct RealmState
     /// `[Symbol.iterator]` of Set's and Map's prototypes as made, and where `globalEpoch` was when they were found so.
     JSValue tableIterators[2] = {JSValue::undefined(), JSValue::undefined()};
     std::uint32_t tableEpoch[2] = {~0u, ~0u};
+    std::uint32_t tableNextEpoch[2] = {~0u, ~0u};  ///< the same for the iterators of Sets and Maps (`bi::appendTable`)
     std::uint32_t tableShapes[2][2] = {};  ///< the shapes of such tables, for compiled code (`bi::tableWalk`)
     /// The slot of `Array[Symbol.species]` as made, and where `globalEpoch` was when arrays were found to make plain arrays.
     JSValue arraySpecies = JSValue::undefined();
@@ -677,6 +678,7 @@ struct RealmState
         return regexpLiterals[((pattern.bits ^ (flags.bits << 9)) * 0x9E3779B97F4A7C15u) >> 55];
     }
     std::uint32_t arrayRootShape = 0;
+    std::uint32_t arrayTextEpoch = ~0u;  ///< where `globalEpoch` was when `bi::arrayTextPristine` found its methods as made
     std::uint32_t argumentsCalleeShape = 0;  ///< of one with `callee` and nothing else (a sloppy function's)
     std::uint32_t argumentsRootShape = 0;  ///< of an arguments object with no property of its own (0: not known yet)
     /// `Object.assign` onto an empty object: a source's shape none of whose names `Object.prototype` has, with the shape
@@ -936,9 +938,9 @@ struct VM : EngineRuntime, RealmState
     /// `listed` false: `codeByUid` does not find the block until `listCode` (a stub of an image, before it first runs).
     CodeBlock* newCodeBlock(Key name, std::uint32_t length, bool constructor, bool listed = true);
     void listCode(CodeBlock* code);
-    /// A stub of an image: a `CodeHead` and no more (`CodeBlock::kSmall`), not in the list of blocks by number. It has one
+    /// A stub, of an image or left to compile: a `CodeHead` and no more (`CodeBlock::kSmall`), not in the list of blocks by number. It has one
     /// function at most; `fullCode` puts a whole block in its place before a second one or the first call.
-    CodeBlock* newCodeStub();
+    CodeBlock* newCodeStub(Key name = nullptr, bool constructor = false);
     /// The whole block for `code`: itself, or for a `kSmall` stub a new block with what the stub had, which takes the stub's
     /// place in its parent's `children` and in its one function. The stub is gone: no other pointer to it may be kept.
     CodeBlock* fullCode(CodeBlock* code);
@@ -1266,6 +1268,7 @@ struct VM : EngineRuntime, RealmState
     /// The realms by number; empty while the first one is the only one.
     std::vector<RealmSlot> realms_;
     static constexpr std::uint32_t kMaxRealms = 256;
+    void plainCall(CodeBlock* code) const noexcept;
     /// A new realm: a global object and built-in objects of its own. Its number, or 0 when none is free.
     std::uint32_t createRealm();
     /// The number of a realm that is gone and has left no function, to be used again; 0 when there is none.
@@ -1574,6 +1577,9 @@ struct VM : EngineRuntime, RealmState
     LazyLine lazyLines[8];
     /// The functions of large scripts compiled before, for the next one (made by the first large script).
     std::shared_ptr<ecmascript::FunctionTexts> functionTexts;
+    /// Empty arrays for the code of the functions being compiled, with the memory of those before them (`Compiler::beginCode`).
+    struct CodeArrays;
+    std::shared_ptr<std::vector<CodeArrays>> spareArrays;
     std::uint32_t lazyLineNext = 0;  ///< the entry of `lazyLines` written next
     /// Image bytes that stubs read at their first call (`readImage` with `lazy`) and that the VM keeps; bytes the host
     /// keeps for as long as the VM lives are not here.
@@ -1816,7 +1822,13 @@ private:
     internal::Vec<CodeBlock*> orphanCode_;
     void freeOrphanCode(bool all) noexcept;
     std::uint16_t nextMarkEpoch() noexcept;
-    void destroyCode(CodeBlock* code) noexcept;
+    /// What a collection has cut off (`cutCode`) and not freed: a program that brings its code again and again leaves tens of
+    /// thousands of blocks to one collection. Each new block frees a few, the next collection what is left.
+    internal::Vec<CodeBlock*> deadCode_;
+    static constexpr std::size_t kDeadPerNew = 2;
+    void freeDeadCode(std::size_t most) noexcept;
+    void cutCode(CodeBlock* code) noexcept;
+    void freeCode(CodeBlock* code) noexcept;
     friend void finalize(VM& vm, JSObject* o) noexcept;
     /// Uids of blocks with optimized code no longer in use (`noteRetiredCode`); a block that dies first is not found.
     Vec<std::uint64_t> retiredCode_;

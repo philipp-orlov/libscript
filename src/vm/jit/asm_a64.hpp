@@ -893,6 +893,11 @@ public:
         rawZero(nz, false, X(r), l);
         flags_ = Flags::None;
     }
+    void jz(Reg r, Label& l, bool nz = false)
+    {
+        rawZero(nz, true, X(r), l);
+        flags_ = Flags::None;
+    }
 
     void jmp(Label& l) { branch(0x14000000u, l); }
     void jcc(Cond c, Label& l)
@@ -1417,6 +1422,35 @@ public:
         ins(0x14000000u);
     }
     void siteEnter() { pushX(kAddr); }
+    /// In a shared piece of code that was not entered so: a call of code at `r`, with `keep` as it was after it. The place
+    /// that called the piece is in x16 then (`siteBack`).
+    void siteCallReg(Reg r, Reg keep)
+    {
+        addImm(31, 31, -24);
+        ins(0xA9800000u | ((std::uint32_t(-3) & 0x7F) << 15) | (16u << 10) | (std::uint32_t(kStack) << 5) | 30u);  // stp x30, x16, [x28, #-24]!
+        ins(0xF9000000u | (2u << 10) | (std::uint32_t(kStack) << 5) | std::uint32_t(X(keep)));                   // str keep, [x28, #16]
+        ins(0xD63F0000u | (std::uint32_t(X(r)) << 5));
+        ins(0xF9400000u | (2u << 10) | (std::uint32_t(kStack) << 5) | std::uint32_t(X(keep)));  // ldr keep, [x28, #16]
+        ins(0xA8C00000u | (3u << 15) | (30u << 10) | (std::uint32_t(kStack) << 5) | 16u);       // ldp x16, x30, [x28], #24
+        addImm(31, 31, 24);
+        flags_ = Flags::None;
+    }
+    void siteBack() { ins(0xD65F0200u); }  // ret x16
+    /// To `no` unless `v` is a boxed double, or `v` and `w` both: from `least` on, below `ints`.
+    void needDoubles(Reg v, Reg w, Reg least, Reg ints, Label& no)
+    {
+        const auto test = [&](Reg r, bool first) {
+            const std::uint32_t n = std::uint32_t(X(r)) << 5;
+            // cmp r, least; or ccmp r, least, #0 (lower), lo
+            ins((first ? 0xEB00001Fu : 0xFA403000u) | (std::uint32_t(X(least)) << 16) | n);
+            ins(0xFA402002u | (std::uint32_t(X(ints)) << 16) | n);  // ccmp r, ints, #C (not lower), hs
+        };
+        test(v, true);
+        if (w != v)
+            test(w, false);
+        branchCond(HS, no);
+        flags_ = Flags::None;
+    }
     void siteRet()
     {
         ins(0xAA1E03F0u);  // mov x16, x30

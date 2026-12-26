@@ -1852,7 +1852,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         {
             // What every edge in knows (a loop's head: not the shapes, which its body may change, unless it changes none:
             // then those of values made before the loop hold all through it).
-            const bool keepShapes = bl.loopHeader && !code_->loopShapesVary && ssaLoopKeepsShapes(b, true);
+            const bool keepShapes = bl.loopHeader && !code_->tries.loopShapesVary && ssaLoopKeepsShapes(b, true);
             auto madeBefore = [&](std::uint32_t v) {
                 const ssa::Value& sv = g.values[v];
                 return sv.kind == ssa::Value::Entry ||

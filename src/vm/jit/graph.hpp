@@ -794,7 +794,8 @@ std::uint16_t readsOf(const Node& n) noexcept;
 std::uint16_t writesOf(const Node& n) noexcept;
 
 /// The passes, in their order. `trace`: a name printed with each pass (debug builds).
-void optimize(Graph& g, const std::vector<std::uint8_t>& notes);
+/// `early`: for code that is used a short time only (`Tier2Code::early`).
+void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early);
 /// The last step before registers: an int32 read of a boxed value is that value (whoever uses it takes the low half), its
 /// check a node of its own; the root's parameters first.
 void prepare(Graph& g);

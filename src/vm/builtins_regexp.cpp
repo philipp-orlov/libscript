@@ -42,8 +42,8 @@ struct RegExpText
 {
     std::uint32_t refs = 1;
     unsigned flags = 0;
-    /// Null for a literal's until it is first matched (`compile`): the parser has compiled the pattern once already, and a
-    /// program makes many literals that it never uses at its start.
+    /// Null until it is first matched (`compile`): the pattern has been checked, and a program makes many at its start that it
+    /// never uses.
     std::shared_ptr<const regex::Program> program;
     /// `program`, when it is there and a match of it is an array of texts only: no named groups, no flag d.
     const regex::Program* plain = nullptr;
@@ -137,28 +137,41 @@ regex::Matcher& scratch()
 
 std::shared_ptr<const regex::Program> programForShared(StringView source, unsigned flags, std::string& error);
 
+/// A program this thread asked for lately.
+struct Recent
+{
+    static constexpr std::size_t kLongest = 256;
+    String source;
+    unsigned flags = 0;
+    std::shared_ptr<const regex::Program> program;
+    bool is(StringView s, unsigned f) const noexcept { return program && flags == f && StringView(source) == s; }
+};
+Recent& recentFor(StringView source, unsigned flags)
+{
+    static constexpr std::size_t kRecent = 64;
+    thread_local Recent recent[kRecent];
+    return recent[(std::hash<StringView>()(source) ^ flags * 0x9E3779B1u) & (kRecent - 1)];
+}
+
 /// The compiled program for a pattern: a literal in a loop makes a RegExp every time round, so a small direct-mapped cache of
 /// this thread's answers is looked at first, which neither allocates nor locks.
 std::shared_ptr<const regex::Program> programFor(StringView source, unsigned flags, std::string& error)
 {
-    struct Recent
-    {
-        String source;
-        unsigned flags = 0;
-        std::shared_ptr<const regex::Program> program;
-    };
-    static constexpr std::size_t kRecent = 64;
-    thread_local Recent recent[kRecent];
-    Recent& r = recent[(std::hash<StringView>()(source) ^ flags * 0x9E3779B1u) & (kRecent - 1)];
-    if (r.program && r.flags == flags && StringView(r.source) == source)
+    Recent& r = recentFor(source, flags);
+    if (r.is(source, flags))
         return r.program;
     auto program = programForShared(source, flags, error);
-    if (program && source.size() <= 256) {
+    if (program && source.size() <= Recent::kLongest) {
         r.source.assign(source);
         r.flags = flags;
         r.program = program;
     }
     return program;
+}
+
+std::size_t chargeOf(const regex::Program& program) noexcept
+{
+    return sizeof(regex::Program) + 4 * program.code.capacity() + sizeof(regex::CodeSet) * program.sets.capacity();
 }
 
 void RegExpText::compile()
@@ -167,6 +180,11 @@ void RegExpText::compile()
     setProgram(programFor(StringView(source), flags, error));
     if (!program)  // (a pattern the parser took: this does not happen) one that matches nothing
         setProgram(programFor(StringView(u"(?!)"), 0, error));
+    if (vm) {  // (no `chargeExternal`: a collection or an error has no place in the middle of a match)
+        const std::size_t more = chargeOf(*program);
+        charge += more;
+        vm->ctx.charge(more);
+    }
 }
 
 std::shared_ptr<const regex::Program> programForShared(StringView source, unsigned flags, std::string& error)
@@ -237,20 +255,26 @@ RegExpText* textFor(VM& vm, StringView pattern, StringView flagText)
         vm.throwError(ErrorCode::SyntaxError, "Invalid regular expression flags");
         return nullptr;
     }
+    // A pattern is only checked here, unless its program is there: many are made that nothing is matched with.
     std::string error;
-    auto program = programFor(pattern, bits, error);
-    if (!program) {
+    std::shared_ptr<const regex::Program> program;
+    if (const Recent& r = recentFor(pattern, bits); r.is(pattern, bits))
+        program = r.program;
+    else if (pattern.size() > Recent::kLongest)
+        program = programFor(pattern, bits, error);
+    if (!program && (!error.empty() || regex::literalError(pattern, flagText, error))) {
         vm.throwError(ErrorCode::SyntaxError, "Invalid regular expression: /" + toUtf8(pattern) + "/: " + error);
         return nullptr;
     }
-    const std::size_t charge = sizeof(regex::Program) + 4 * program->code.capacity() + sizeof(regex::CodeSet) * program->sets.capacity() + 256;
+    const std::size_t charge = 256 + sizeof(Char) * pattern.size() + (program ? chargeOf(*program) : 0);
     vm.chargeExternal(charge);
     auto* text = new RegExpText();
     text->vm = &vm;
     text->charge = charge;
     text->source = String(pattern);
     text->flags = bits;
-    text->setProgram(std::move(program));
+    if (program)
+        text->setProgram(std::move(program));
     return text;
 }
 

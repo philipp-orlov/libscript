@@ -210,7 +210,17 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         const std::uint32_t pay = std::uint32_t(code->code.size() / (note & graph::note::Ran ? 64 : 8));
         table->news += news;
         const bool enough = news ? table->news >= std::max<std::uint32_t>(fresh ? 2 : 1, pay) : x.taken >= std::max<std::uint32_t>(8, pay);
-        if (current && x.kind != 2 && code->tier1->graphJob) {
+        if (current && code->tier2->early) {
+            if (code->tier2Budget < 0) {
+                endEarly(*vm, code, true);
+            } else if (x.kind == 2 || enough || table->total > 40 + 4 * pay) {
+                if (!news && note && x.teach < code->prof.size())
+                    code->prof[x.teach] |= opt::kProfFailed;
+                endEarly(*vm, code, false);
+            } else {
+                code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
+            }
+        } else if (current && x.kind != 2 && code->tier1->graphJob) {
             // What replaces it is being made, or ready.
             if (!graphJobDone(code->tier1->graphJob))
                 code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
@@ -3472,11 +3482,44 @@ struct GraphEmit
     }
     /// A store into a plain array of the class checked: over an element, into a hole or behind the last one here; the
     /// rest is the runtime's.
+    /// Room for one more element in the array, full, that `v` stores behind the last of: then `v` from its start (`again`), or
+    /// `cold`.
+    static std::uint64_t graphMoreRoom(VM* vm, JSArray* to) noexcept
+    {
+        try {
+            to->reserve(*vm, to->length + 1);
+            return 1;
+        } catch (...) {
+            return 0;  // (the long way says so)
+        }
+    }
+    void moreRoom(Id v, Label& again, Label& cold)
+    {
+        const Node& n = nd(v);
+        const int inputs = n.op == graph::NOp::PutElem ? 3 : 2;  // (then the token)
+        std::uint64_t live = keptFor(v);
+        for (int k = 0; k < inputs; ++k)
+            if (const Loc l = A.in(n.in[k], place_); l >= 0)  // (a constant's too)
+                live |= 1ull << l;
+        const int o = gpr(n.in[0], kT0);
+        const graph::List<int> r = kept(live);
+        const std::int32_t room = save(r);
+        movX(1, o);
+        movX(0, kVm);
+        cCall(reinterpret_cast<std::uint64_t>(&graphMoreRoom));
+        cAnswer(r, room);
+        a.rawZero(true, true, kT3, again);
+        for (int k = 0; k < inputs; ++k)
+            (void)gpr(n.in[k], k == 0 ? kT0 : k == 1 ? kT1 : 1);  // (what was in no register of its own, as `putElem` has it)
+        a.rawBranch(cold);
+    }
     void putElem(Id v)
     {
         using namespace graph;
         const Node& n = nd(v);
         const ObjClass cls = ObjClass(n.cond);
+        Label& again = labels.emplace_back();
+        a.bind(again);
         const int o = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1), x = gpr(n.in[2], 1);
         const std::uint16_t type = nd(n.in[2]).type;
         const bool values = cls == ObjClass::Array, dbl = cls == ObjClass::NumArray;
@@ -3586,7 +3629,8 @@ struct GraphEmit
         a.bind(done);
         const std::uint64_t live = A.across[place_];
         const std::uint32_t place = place_, bc = n.bc;
-        later.push_back([this, v, o, i, x, values, dbl, type, live, place, bc, &bad, &cold, &hole, &append, &done] {
+        later.push_back([this, v, o, i, x, values, dbl, type, live, place, bc, &again, &bad, &cold, &hole, &append, &done] {
+            Label full;
             a.bind(hole);
             holes(o, bc, bad);
             if (values) {
@@ -3602,7 +3646,7 @@ struct GraphEmit
             cond(NE, cold);
             ld(At::LdrW, 3, o, kArrayCapacity);
             cmpW(i, 3);
-            cond(HS, cold);
+            cond(HS, full);
             holes(o, bc, bad);
             if (values) {
                 packed(o, i, x, type);
@@ -3613,13 +3657,15 @@ struct GraphEmit
             a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);
             ld(At::StrW, kT3, o, kArrayLength);
             a.rawBranch(done);
+            const std::uint32_t was = place_;
+            place_ = place;
+            a.bind(full);
+            moreRoom(v, again, cold);
             // The runtime's: nothing it does there runs script, with the prototypes as they are.
             a.bind(cold);
             cmpWI(i, 0);
             cond(LT, bad);
             holes(o, bc, bad);
-            const std::uint32_t was = place_;
-            place_ = place;
             frameOf(v, true);
             place_ = was;
             const graph::List<int> r = kept(live);
@@ -4070,6 +4116,8 @@ struct GraphEmit
         using namespace graph;
         const Node& n = nd(v);
         const bool push = n.aux != 0;
+        Label& again = labels.emplace_back();
+        a.bind(again);
         const int o = gpr(n.in[0], kT0), x = push ? gpr(n.in[1], kT1) : 0, d = outG(v);
         const Loc ol = A.out(v);
         Label& cold = labels.emplace_back();
@@ -4082,10 +4130,27 @@ struct GraphEmit
         a.bind(back);
         const std::uint64_t live = A.across[place_] & ~(ol >= 0 ? 1ull << ol : 0);
         const std::uint32_t place = place_, bc = n.bc;
-        later.push_back([this, v, live, place, bc, d, &cold, &back] {
+        later.push_back([this, v, push, live, place, bc, d, &again, &cold, &back] {
             a.bind(cold);
             const std::uint32_t was = place_;
             place_ = place;
+            if (push) {
+                // A plain array that is full: more room, and the same again.
+                Label no;
+                const int full = gpr(nd(v).in[0], kT0);
+                std::uint32_t f = 0;
+                ld(At::LdrB, kT3, full, kHdrCls);
+                A64::rawLogical(0x3F, false, &f);
+                a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT3);
+                cmpWI(kT3, int(ObjClass::Array));
+                cond(graph::NE, no);
+                ld(At::LdrW, kT3, full, kArrayLength);
+                ld(At::LdrW, kT2, full, kArrayCapacity);
+                cmpW(kT3, kT2);
+                cond(graph::NE, no);
+                moreRoom(v, again, no);
+                a.bind(no);
+            }
             frameOf(v, true);
             place_ = was;
             // (The instruction's register may be the place of a value that lives on: as it was after.)
@@ -4135,6 +4200,8 @@ struct GraphEmit
     }
     void countRun(std::uint32_t i, const char* how)
     {
+        if (maps())
+            marks.emplace_back(std::uint32_t(a.here()), std::string("T_") + opName(code.code[i].opcode()));
         static const bool on = std::getenv("GRAPH_COUNT") != nullptr;
         if (!on)
             return;
@@ -4484,11 +4551,15 @@ struct GraphEmit
         const GBlock& bl = G.blocks[b];
         switch (n.op) {
         case NOp::Jump:
-            moves(A.atEnd[b]);
             if (n.state != kNo) {
-                // Round again: the host may want a word. The registers are where the loop's head wants them by now.
-                pollAt(v, b);
+                // Round again: the host may want a word. (Not behind the moves: what only the way out wants may be written over.)
+                Label& leave = outWith(v, 0, 2);
+                B.pollSites_.emplace_back(a.patchSite(), &leave);
+                a.nop();
+                if (seen.early)
+                    countDown(leave);
             }
+            moves(A.atEnd[b]);
             jumpTo(bl.succs[0], next);
             return;
         case NOp::Br: {
@@ -4585,41 +4656,14 @@ struct GraphEmit
         default: why = kOps[std::size_t(n.op)].name; return;
         }
     }
-    void pollAt(Id v, std::uint32_t b)
+    /// One entry or round less of those that code made early has (`CodeBlock::tier2Budget`); to `out` with none left.
+    void countDown(Label& out)
     {
-        // (The registers as they are at the head: a phi's value is where the phi is.)
-        const Node& n = nd(v);
-        const graph::State& s = G.states[n.state];
-        const std::uint32_t head = G.blocks[b].succs[0];
-        const std::uint32_t from = 4 * A.placeOf[G.blocks[head].code.front()];
-        const std::size_t way = std::size_t(std::find(G.blocks[head].preds.begin(), G.blocks[head].preds.end(), b) - G.blocks[head].preds.begin());
-        GraphExit e;
-        e.bc = s.bc;
-        e.kind = 2;
-        e.undoBy = 1;
-        e.teach = s.bc;
-        e.first = std::uint32_t(X.slots.size());
-        slotsOf(s, e, [&](std::uint16_t r, Id x) {
-            Loc l = graph::kNowhere;
-            if (!isK(nd(x).op)) {
-                for (Id p : G.blocks[head].code) {
-                    if (nd(p).op != NOp::Phi)
-                        break;
-                    if (G.lists[nd(p).ext][way] == x)
-                        l = A.out(p);
-                }
-                if (l == graph::kNowhere)
-                    l = A.at(x, from);
-                if (l == graph::kNowhere)
-                    l = A.at(x, 4 * place_ + 1);  // (lives no longer than here: no move has written over it)
-            }
-            slot(r, x, l);
-        });
-        e.count = std::uint32_t(X.slots.size()) - e.first;
-        X.exits.push_back(e);
-        outs.push_back(Out{std::uint32_t(X.exits.size() - 1), {}});
-        B.pollSites_.emplace_back(a.patchSite(), &outs.back().label);
-        a.nop();
+        a.rawImm(kT0, reinterpret_cast<std::uint64_t>(&code.tier2Budget));
+        a.rawMem(A64::At::LdrW, kT1, kT0, 0);
+        a.raw(0x71000400u | std::uint32_t(kT1) << 5 | std::uint32_t(kT1));  // subs
+        a.rawMem(A64::At::StrW, kT1, kT0, 0);
+        a.rawCond(4, out);  // mi
     }
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static std::string locName(Loc l)
@@ -4870,7 +4914,7 @@ struct GraphJob
 #endif
         for (auto& p : pieces) {
             graph::Graph& g = p->lower->G;
-            graph::optimize(g, notes);
+            graph::optimize(g, notes, seen.early);
             if ((why = g.why))
                 return;
             graph::prepare(g);
@@ -5032,6 +5076,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     B.base_ = code->tier1;
     B.graph_ = true;
     B.ssaCtor_ = ssa::constructs(*code);
+    job->seen.early = frame.early;
     auto fail = [&](const char* w) -> Tier2Code* {
         *why = w;
         job->drop(&vm);
@@ -5210,6 +5255,8 @@ void GraphEmit::write(GraphJob& job)
                 if (e.G.nodes[v].op == graph::NOp::Param && e.G.nodes[v].aux < 3 && e.A.out(v) >= 0)
                     wanted.push_back(e.G.nodes[v].aux);
             Label common;
+            if (job.seen.early)
+                e.countDown(p->toBase);
             if (B.limitNeed_)
                 B.ssaEntryLimits(RDI, RSI, 16 + 8 + B.spill_, p->toBase);
             a.enter(RBX, R13, 8 + B.spill_);
@@ -5221,6 +5268,8 @@ void GraphEmit::write(GraphJob& job)
                 a.rawMem(A64::At::LdrX, int(r), GraphEmit::kRegs, std::int32_t(8 * r));
             a.rawBranch(common);
             job.argsAt = std::uint32_t(a.here());
+            if (job.seen.early)
+                e.countDown(p->toBase);
             a.enter(RBX, R13, 8 + B.spill_);
             B.ssaKeptSave();
             e.markStack();
@@ -5353,6 +5402,7 @@ Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
     t->osr.assign(job->osr.begin(), job->osr.end());
     t->ctor = B.ssaCtor_;
     t->patched = true;
+    t->early = job->seen.early;
     for (const auto& [at, bad] : B.epochSites_)
         t->epochSites.emplace_back(std::uint32_t(at), std::uint32_t(bad->pos));
     for (const auto& [at, out] : B.pollSites_)

@@ -3060,6 +3060,26 @@ int delegateDone(VM& vm, Frame* fr, const Ins* ins)
     return 1;
 }
 
+/// An element of `o` accessed by instruction `at`: what the baseline code of the site is made for (as `noteElem`).
+inline void metElems(CodeBlock* code, std::size_t at, const JSObject* o)
+{
+    if (code->elemProf.empty()) [[unlikely]] {
+        code->elemProf.assign(code->code.size(), 0);
+        code->elemKinds.assign(code->code.size(), 0);
+    }
+    const auto cls = ObjClass(o->h.cls);
+    std::uint16_t bit = cls == ObjClass::Array ? elemprof::kArray : cls == ObjClass::IntArray ? elemprof::kIntArray
+                        : cls == ObjClass::NumArray ? elemprof::kNumArray : elemprof::kArguments;
+    if (cls == ObjClass::TypedArray) {
+        const ElemKind k = static_cast<const JSTypedArray*>(o)->kind;
+        bit = k == ElemKind::Float64 ? elemprof::kFloat64 : k == ElemKind::Int32 ? elemprof::kInt32
+              : k == ElemKind::Uint8 ? elemprof::kUint8 : elemprof::kOtherTyped;
+        if (bit == elemprof::kOtherTyped && std::uint8_t(k) < 8 && at < code->elemKinds.size())
+            code->elemKinds[at] |= std::uint8_t(1u << std::uint8_t(k));
+    }
+    code->elemProf[at] |= bit;
+}
+
 /// The interpreter. With `Step`, it runs the top frame's one instruction (and whatever that calls) and then returns
 /// `kStepFall` or `kStepJump` instead of going on; see jit.hpp.
 template <bool Step, bool Def>
@@ -4378,6 +4398,7 @@ L_GetElem: {
             auto* a = static_cast<JSArray*>(asObject(base));
             const std::uint32_t i = std::uint32_t(k.asInt32());
             if (i < a->length && !a->holeAt(i)) {
+                metElems(code, std::size_t(ins - codeStart), a);
                 COPYP(ins->a, a->get(i));
                 NEXT();
             }
@@ -4389,6 +4410,7 @@ L_GetElem: {
             auto* t = static_cast<JSTypedArray*>(asObject(base));
             const std::uint32_t i = std::uint32_t(k.asInt32());
             if (i < t->length && !isBigKind(t->kind)) {
+                metElems(code, std::size_t(ins - codeStart), t);
                 SETP(ins->a, loadNumber(t->kind, t->data + std::size_t(i) * kElemSize[std::size_t(t->kind)]));
                 NEXT();
             }
@@ -4462,6 +4484,7 @@ L_PutElem: {
         auto* t = static_cast<JSTypedArray*>(asObject(base));
         const std::uint32_t i = std::uint32_t(k.asInt32());
         if (!isBigKind(t->kind)) {
+            metElems(code, std::size_t(ins - codeStart), t);
             if (i < t->length)
                 storeNumber(t->kind, t->data + std::size_t(i) * kElemSize[std::size_t(t->kind)], R[ins->c].asNumber());
             NEXT();
@@ -4472,6 +4495,7 @@ L_PutElem: {
         auto* a = static_cast<JSArray*>(asObject(base));
         const std::uint32_t i = std::uint32_t(k.asInt32());
         if (i < a->length && !a->holeAt(i)) {
+            metElems(code, std::size_t(ins - codeStart), a);
             retain(R[ins->c]);
             a->put(vm, i, R[ins->c]);
             NEXT();

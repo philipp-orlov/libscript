@@ -700,6 +700,7 @@ struct VM::Tracer
         vm.finalizable_.resize(kept);
         vm.sweepSymbolRegistry();
         ctx.sweepTraced();
+        vm.freeDeadCode(vm.deadCode_.size());
         vm.freeOrphanCode(false);
         for (Shape* first : vm.deadRoots_)
             for (Shape* s = first; s;) {

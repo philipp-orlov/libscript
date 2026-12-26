@@ -12,40 +12,6 @@ namespace script {
 namespace internal {
 namespace ecmascript {
 
-MentionedName* NameTable::name(StringView text)
-{
-    if (names_.size() * 2 >= slots_.size()) {
-        std::vector<MentionedName*> old(slots_.empty() ? 64 : slots_.size() * 4);
-        old.swap(slots_);
-        for (MentionedName* n : old)
-            if (n) {
-                std::size_t i = std::hash<StringView>()(n->text);
-                while (slots_[i & (slots_.size() - 1)])
-                    ++i;
-                slots_[i & (slots_.size() - 1)] = n;
-            }
-    }
-    for (std::size_t i = std::hash<StringView>()(text);; ++i) {
-        MentionedName*& slot = slots_[i & (slots_.size() - 1)];
-        if (!slot) {
-            names_.push_back(MentionedName{String(text)});
-            return slot = &names_.back();
-        }
-        if (slot->text == text)
-            return slot;
-    }
-}
-
-void NameTable::unique(MentionedNames& list, const std::vector<String>& gone, std::size_t from)
-{
-    ++mark_;
-    for (const String& text : gone)
-        name(text)->mark = mark_;
-    list.erase(std::remove_if(list.begin() + std::ptrdiff_t(from), list.end(),
-                              [&](MentionedName* n) { return std::exchange(n->mark, mark_) == mark_; }),
-               list.end());
-}
-
 std::uint64_t FunctionTexts::hashOf(std::string_view text) noexcept
 {
     std::uint64_t h = 0;
@@ -58,9 +24,10 @@ std::uint64_t FunctionTexts::hashOf(std::string_view text) noexcept
     return h;
 }
 
-void FunctionTexts::begin()
+void FunctionTexts::begin(std::size_t bytes)
 {
     ++program_;
+    late_ = bytes >= kLateBytes;
     for (auto p = programs_.begin(); p != programs_.end();) {
         if (p->used + kKept >= program_) {
             ++p;
@@ -85,7 +52,7 @@ void FunctionTexts::list(Program& program)
 {
     program.listed = true;
     for (const auto& [start, f] : program.functions->functions) {
-        if (f.isArrow || f.size < kKnownBytes || count_ >= kMost)
+        if (f.isArrow || f.known || f.size < kFunctionBytes || count_ >= kMost)
             continue;
         auto& list = functions_[hashOf(program.source->substr(start))];
         if (list.size() < kAlike) {
@@ -97,15 +64,16 @@ void FunctionTexts::list(Program& program)
 
 const FunctionSummary* FunctionTexts::find(std::string_view rest, bool isDeclaration)
 {
-    if (!count_ || rest.size() < kKnownBytes)
+    if (!count_ || rest.size() < kFunctionBytes)
         return nullptr;
     const auto it = functions_.find(hashOf(rest));
     if (it == functions_.end())
         return nullptr;
     for (const Known& k : it->second) {
         const FunctionSummary& f = *k.function;
-        if (f.isDeclaration == isDeclaration && f.size <= rest.size() && std::memcmp(k.program->source->data() + f.start, rest.data(), f.size) == 0) {
-            k.program->used = lastFound_ = program_;
+        if (f.isDeclaration == isDeclaration && (late_ || f.checked) && f.size <= rest.size() &&
+            std::memcmp(k.program->source->data() + f.start, rest.data(), f.size) == 0) {
+            k.program->used = program_;
             return &f;
         }
     }

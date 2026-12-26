@@ -469,6 +469,16 @@ struct CodeBlock : CodeHead
     CodeBlock* inlinedFrom = nullptr;
     CodeBlock* selfInlined = nullptr;  ///< the block `selfInline` made from this one, while it lives
     LeanVec<InlineSite> inlineSites;
+    /// Whether the code of instruction `index` is strict: that of the function run in place there (the innermost), or the
+    /// block's own.
+    bool strictAt(std::size_t index) const noexcept
+    {
+        const InlineSite* in = nullptr;
+        for (const InlineSite& s : inlineSites)
+            if (index >= s.start && index < s.end && (!in || s.start > in->start))
+                in = &s;
+        return ((in && in->callee ? in->callee->flags : flags) & kStrict) != 0;
+    }
     struct GenPlan* gen = nullptr;  ///< what a suspended frame of a generator keeps (`planSuspends`); owned
     std::uint32_t suspendMax = 0;   ///< how many values that is; 0 until planned
     std::uint32_t generatorShape = 0;  ///< the root shape of its generators' prototype, when last made (`VM::rootShapeIdFor`)

@@ -2788,7 +2788,7 @@ Frame* fr = vm.frameTop - 1;
         fr->pc = pc; \
         goto throw_; \
     } while (0)
-#define STRICT() ((code->flags & CodeBlock::kStrict) != 0)
+#define STRICT() (code->strictAt(std::size_t(ins - codeStart)))
 
     LOAD_FRAME();
     if (code->prof.empty()) [[unlikely]]
@@ -5615,7 +5615,7 @@ int jitPutGlobal(VM& vm, std::uint32_t index)
         release(old);
         return 1;
     }
-    const bool strict = (c.code->flags & CodeBlock::kStrict) != 0;
+    const bool strict = c.code->strictAt(index);
     if (!slot && strict && !hasProperty(vm, toJSValue(g), key)) {
         vm.throwError(ErrorCode::ReferenceError, toUtf8(static_cast<StringCell*>(key)->text()) + " is not defined");
         return 0;
@@ -5995,7 +5995,7 @@ int jitPutProp(VM& vm, std::uint32_t index)
     Key key = c.atoms[ins->b];
     InlineCache scratch;
     InlineCache& ic = *c.ic(scratch);
-    const bool strict = (c.code->flags & CodeBlock::kStrict) != 0;
+    const bool strict = c.code->strictAt(index);
     if (isObject(base)) {
         JSObject* o = asObject(base);
         if (o->cls() == ObjClass::Proxy) {
@@ -7334,7 +7334,7 @@ int jitPutElem(VM& vm, std::uint32_t index)
             return 0;
     }
     const std::uint32_t before = named ? asObject(base)->h.shape : 0;
-    const bool ok = setProperty(vm, base, key, R[ins->c], (c.code->flags & CodeBlock::kStrict) != 0);
+    const bool ok = setProperty(vm, base, key, R[ins->c], c.code->strictAt(index));
     // (A setter may have let go of the object.)
     if (ok && named && isObject(R[ins->a]) && R[ins->a] == base)
         learnElemStore(vm, c.code, index, asObject(base), before, key);

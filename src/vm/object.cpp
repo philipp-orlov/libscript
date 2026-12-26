@@ -696,9 +696,36 @@ void patchEpochSites(Tier2Code* t) noexcept
 
 }  // namespace
 
+void VM::noteMoved(const void* what) noexcept
+{
+    if (!moved.compiles || moved.all)
+        return;
+    try {
+        if (what)
+            moved.what.push_back(what);
+        else
+            moved.all = true;
+    } catch (...) {
+        moved.all = true;
+    }
+}
+
+bool VM::compileEnds(const Vec<const void*>& rests) noexcept
+{
+    const bool holds = !moved.all && std::none_of(moved.what.begin(), moved.what.end(), [&](const void* m) {
+        return std::binary_search(rests.begin(), rests.end(), m, std::less<const void*>());
+    });
+    if (--moved.compiles == 0) {
+        moved.all = false;
+        moved.what.clear();
+    }
+    return holds;
+}
+
 void VM::epochMoved(const void* what) noexcept
 {
     ++globalEpoch;
+    noteMoved(what);
     std::size_t kept = 0;
     for (Tier2Code* t : epochCodes) {
         if (what && !std::binary_search(t->rests.begin(), t->rests.end(), what, std::less<const void*>())) {
@@ -744,6 +771,7 @@ void VM::functionMade(CodeBlock* code, JSFunction* f) noexcept
     }
     code->made = 2;
     code->only = nullptr;
+    noteMoved(code);
     if (code->singleAssumed) {
         code->singleAssumed = false;
 #if !defined(__aarch64__)

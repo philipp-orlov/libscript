@@ -4024,6 +4024,9 @@ bool Baseline::ssaGetProp(std::uint32_t i)
     const std::uint32_t v = name_[in.b];
     ssaConstShape(i, v);
     if (coldRead) {
+        // (A getter's slot read in place holds while nothing on the way to the getter has changed.)
+        if (std::any_of(es.begin(), es.end(), [](const ReadEntry& e) { return e.watched; }))
+            ssaEpochCheck(i);
         // The shapes of the cache in place; any other receiver, and a holder that has changed, is the runtime's, out of
         // line. What is known after holds on both ways back.
         Label& cold = coldLabels_.emplace_back();

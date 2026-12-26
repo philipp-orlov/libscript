@@ -1022,6 +1022,21 @@ struct VM : EngineRuntime, RealmState
     /// While optimized code is compiled, the watched things it rests on go here: the byte of a global's slot in a
     /// `globalWatch`, a `Box`, the `Rare` of a prototype.
     Vec<const void*>* compileRests = nullptr;
+    /// What has moved since a compile that is not installed yet began. Such code is in no list of `epochMoved`: it is
+    /// thrown away when it rests on one of these. Only the thread of the VM reads and writes this, so that a compile may
+    /// run on another. The change of a block that got a second function is noted by the block (`functionMade`).
+    struct Moved
+    {
+        std::uint32_t compiles = 0;  ///< compiles that have begun and are not installed; the list is empty at 0
+        bool all = false;            ///< a change that names nothing
+        Vec<const void*> what;
+    };
+    Moved moved;
+    void compileBegins() noexcept { ++moved.compiles; }
+    /// The compile is over. `rests`, sorted, are what its code rests on. False when one of them has moved meanwhile. With
+    /// several compiles in flight a change before this one began counts too: its code is thrown away for nothing.
+    bool compileEnds(const Vec<const void*>& rests) noexcept;
+    void noteMoved(const void* what) noexcept;
     void restOn(const void* what)
     {
         if (compileRests)

@@ -1223,20 +1223,28 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame)
     const CompileTime timed("optimize", code);
 #endif
     Vec<const void*> rests;
+    rests.push_back(code);  // (it has one function, or none of its variables is a constant)
+    vm->compileBegins();
     vm->compileRests = &rests;
     Tier2Code* t = nullptr;
     try {
         t = compileOptimizedCode(*vm, code, frame);
     } catch (...) {
         vm->compileRests = nullptr;
+        vm->compileEnds(rests);
         throw;
     }
     vm->compileRests = nullptr;
-    if (!t)
-        return false;
-    t->epoch = epoch;
     std::sort(rests.begin(), rests.end(), std::less<const void*>());
     rests.erase(std::unique(rests.begin(), rests.end()), rests.end());
+    const bool holds = vm->compileEnds(rests);
+    if (!t)
+        return false;
+    if (!holds) {
+        releaseTier2(t, vm);
+        return false;
+    }
+    t->epoch = epoch;
     t->rests = std::move(rests);
     if (!t->epochSites.empty()) {
         try {

@@ -6869,6 +6869,65 @@ said.join("; ");
              std::string("plain3 lexical4 box5 method14 getter4 other21 iterate6 length8 instance1 absent0 test1 ; plain:plain13; lexical:lexical14; box:box15; method:method100; other:other200; getter:getter300; absent:absent-1500.5; absent back:absent0; instance:instance0; iterate:iterate60; iterate back:iterate6; length:length1000; test:test0; plain again:plain23; method again:method1; true; -6284170; 85500; 1800; 1295; 597"));
 }
 
+TEST(whatOptimizedCodeRestsOnChangesWhileItRuns)
+{
+    // A global (written, made an accessor, deleted), a method, a getter, a variable and others change in the middle of a loop
+    // that is optimized with them, by a call, a getter, a `valueOf`, a trap or a callback. The interpreter tells what is right.
+    const char* const program = R"js(
+// Each `use` is optimized with something constant in it; `hook` changes that thing in the middle of the loop.
+const said=[];let when=-1,change=null;
+function hook(i){if(i===when){when=-1;change()}return 0}
+const viaGetter={get x(){return hook(cur)}},viaValue={valueOf(){return hook(cur)}};let cur=0;
+const viaProxy=new Proxy({},{get(){return hook(cur)}});
+const ways={call:i=>hook(i),getter:i=>{cur=i;return viaGetter.x},value:i=>{cur=i;return +viaValue},proxy:i=>{cur=i;return viaProxy.y},
+ sort:i=>{let r=0;[2,1].sort((a,b)=>{r=hook(i);return a-b});return r},replace:i=>{let r=0;"a".replace(/a/,()=>{r=hook(i);return ""});return r},
+ json:i=>{let r=0;JSON.stringify({toJSON(){r=hook(i);return 1}});return r}};
+function make(name){
+  const way=ways[name];
+  globalThis.gv=3;
+  class P{constructor(v){this.v=v}m(){return this.v}get g(){return this.v}}
+  class Q extends P{}
+  let box=5;const setBox=v=>{box=v},readBox=()=>box;const q=new Q(7);
+  const arr=[1,2,3];const typed=new Float64Array(4);
+  return {
+    global:[n=>{let s=0;for(let i=0;i<n;i++){s+=gv;way(i);s+=gv}return s},()=>{gv=11},()=>{gv=3}],
+    accessor:[n=>{let s=0;for(let i=0;i<n;i++){s+=gv;way(i);s+=gv}return s},()=>{let k=0;Object.defineProperty(globalThis,"gv",{get(){return ++k%5},set(){},configurable:true})},()=>{delete globalThis.gv;globalThis.gv=3}],
+    gone:[n=>{let s=0;for(let i=0;i<n;i++){s+=gv;way(i);s+=typeof gv==="undefined"?100:gv;if(typeof gv==="undefined")globalThis.gv=4}return s},()=>{delete globalThis.gv},()=>{globalThis.gv=3}],
+    method:[n=>{let s=0;for(let i=0;i<n;i++){s+=q.m();way(i);s+=q.m()}return s},()=>{P.prototype.m=()=>1000},()=>{P.prototype.m=function(){return this.v}}],
+    shadow:[n=>{let s=0;for(let i=0;i<n;i++){s+=q.m();way(i);s+=q.m()}return s},()=>{Q.prototype.m=()=>2000},()=>{delete Q.prototype.m}],
+    proto:[n=>{let s=0;for(let i=0;i<n;i++){s+=q.m();way(i);s+=q.m()}return s},()=>{Object.setPrototypeOf(Q.prototype,{m(){return 3000}})},()=>{Object.setPrototypeOf(Q.prototype,P.prototype)}],
+    getter:[n=>{let s=0;for(let i=0;i<n;i++){s+=q.g;way(i);s+=q.g}return s},()=>{Object.defineProperty(P.prototype,"g",{get(){return 77},configurable:true})},()=>{Object.defineProperty(P.prototype,"g",{get(){return this.v},configurable:true})}],
+    box:[n=>{let s=0;for(let i=0;i<n;i++){s+=box;way(i);s+=box}return s},()=>{setBox(50)},()=>{setBox(5)}],
+    boxCall:[n=>{let s=0;for(let i=0;i<n;i++){s+=readBox();way(i);s+=readBox()}return s},()=>{setBox(51)},()=>{setBox(5)}],
+    iterate:[n=>{let s=0;for(let i=0;i<n;i++){for(const x of arr)s+=x;way(i);for(const x of arr)s+=x}return s},()=>{Array.prototype[Symbol.iterator]=function*(){yield 9}},()=>{Object.defineProperty(Array.prototype,Symbol.iterator,{value:Array.prototype.values,writable:true,configurable:true})}],
+    length:[n=>{let s=0;for(let i=0;i<n;i++){s+=typed.length;way(i);s+=typed.length}return s},()=>{Object.defineProperty(Float64Array.prototype,"length",{get(){return 123},configurable:true})},()=>{delete Float64Array.prototype.length}],
+    // several optimized frames of the same code on the stack when it changes
+    deep:[n=>{const down=(d,i)=>{const a=gv+q.m()+box;const r=d?down(d-1,i):way(i);return a+r+gv+q.m()+box};let s=0;for(let i=0;i<n/8;i++)s+=down(6,i);return s},()=>{gv=9;P.prototype.m=()=>10;setBox(11)},()=>{gv=3;P.prototype.m=function(){return this.v};setBox(5)}],
+  };
+}
+for(const name of Object.keys(ways)){
+  const all=make(name);
+  for(const k of Object.keys(all)){
+    const [use,brk,fix]=all[k],n=k==="iterate"||name==="replace"||name==="json"||name==="sort"?1500:4000,out=[];
+    for(let r=0;r<4;r++)use(n);
+    for(let r=0;r<3;r++){change=brk;when=k==="deep"?n>>4:(n>>1)+r;out.push(use(n));out.push(use(n));fix();out.push(use(n))}
+    said.push(name+"/"+k+":"+out.join());
+  }
+}
+said.join("\n");
+)js";
+    std::string got[2];
+    for (int k = 0; k < 2; ++k) {
+        js::Context::Options options;
+        if (k == 0)
+            options.jit.mode = script::JitOptions::Mode::Off;
+        js::Context ctx(options);
+        got[k] = ctx.eval(program, "<test>").toString();
+    }
+    CHECK(got[0].size() > 4000);
+    CHECK_EQ(got[1], got[0]);
+}
+
 TEST(aProxyTrapRunInPlaceMakesACall)
 {
     // The frame of a call that the trap makes lies over the registers past the trap's own.

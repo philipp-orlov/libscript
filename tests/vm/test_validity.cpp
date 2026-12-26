@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // V-11: validity cells.
+#include <algorithm>
+
 #include "fixture.hpp"
 
 using namespace vmtest;
@@ -168,4 +170,45 @@ TEST(cellsOfGonePrototypesLeaveEveryListOfALongChain)
     release(toJSValue(low));
     release(toJSValue(mid));
     release(toJSValue(top));
+}
+
+TEST(aCompileInFlightIsRefusedWhenWhatItRestsOnMoves)
+{
+    Chain t;
+    VM& vm = t.f.vm;
+    // What a compile rests on: a method of a prototype, and a variable.
+    vm::Box box{};
+    box.value = num(1);
+    Vec<const void*> rests;
+    vm.compileRests = &rests;
+    CHECK(vm.watchMethod(t.b, t.a));
+    vm.watchBox(&box);
+    vm.compileRests = nullptr;
+    std::sort(rests.begin(), rests.end(), std::less<const void*>());
+    CHECK_EQ(rests.size(), std::size_t(3));
+
+    vm.compileBegins();
+    CHECK(vm.compileEnds(rests));  // nothing moved
+    vm.compileBegins();
+    int other = 0;
+    vm.epochMoved(&other);
+    CHECK(vm.compileEnds(rests));  // something else moved
+    vm.compileBegins();
+    vm.epochMoved();
+    CHECK(!vm.compileEnds(rests));  // a change that names nothing
+    vm.compileBegins();
+    vm.boxWritten(&box);
+    CHECK(!vm.compileEnds(rests));
+    vm.compileBegins();
+    t.a->putOwn(vm, t.f.key("m"), num(2));
+    CHECK(!vm.compileEnds(rests));
+
+    // Two in flight: the change counts for both, and is forgotten with the last.
+    vm.compileBegins();
+    vm.compileBegins();
+    vm.epochMoved(rests[0]);
+    CHECK(!vm.compileEnds(rests));
+    CHECK(!vm.compileEnds(rests));
+    vm.compileBegins();
+    CHECK(vm.compileEnds(rests));
 }

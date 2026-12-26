@@ -6703,7 +6703,7 @@ void Baseline::append(std::uint32_t i, const Ins& in)
 /// `done` with the result, and on when it had none; true when that is all the code of the instruction.
 bool Baseline::bigCall(std::uint32_t i, const Ins& in, Label& bad, Label& done)
 {
-    const BigEntry entry = def_ && i < code_->prof.size() && (code_->prof[i] & kProfBig) ? bigEntry(in.opcode()) : nullptr;
+    const BigEntry entry = def_ && !vm_.ctx.options.memoryLimit && i < code_->prof.size() && (code_->prof[i] & kProfBig) ? bigEntry(in.opcode()) : nullptr;
     if (!entry)
         return false;
     savePool(i);

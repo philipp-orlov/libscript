@@ -29,6 +29,9 @@ namespace limbs = ecmascript::limbs;
 constexpr std::uint32_t kMaxLimbs = 64;  ///< of an operand
 constexpr std::uint32_t kMaxModulus = 32;
 
+/// A function with buffers on the stack that no text or length of a program's reaches: without the compiler's guard of them.
+#define SCRIPT_KERNEL [[gnu::noinline, gnu::no_stack_protector]]
+
 /// The BigInt in `v`, or null.
 [[gnu::always_inline]] inline const BigIntCell* bigIn(JSValue v) noexcept
 {
@@ -37,13 +40,13 @@ constexpr std::uint32_t kMaxModulus = 32;
 [[gnu::always_inline]] inline const Limb* limbsOf(const BigIntCell* c) noexcept { return reinterpret_cast<const Limb*>(c + 1); }
 
 /// A new BigInt with room for `n` limbs, which are to be written, in the zero-count table: a register of a deferred frame
-/// holds it, without a count (`VM::zeroCount`). Null when it has to go the long way.
+/// holds it, without a count (`VM::zeroCount`). Null when it has to go the long way. That is so when the table is full, at the
+/// latest: so whether a collection is due is asked there, and not here for each one.
 [[gnu::always_inline]] inline BigIntCell* make(VM& vm, std::uint32_t n) noexcept
 {
     ContextImpl& ctx = vm.ctx;
     const std::uint32_t bytes = std::uint32_t(sizeof(BigIntCell) + n * sizeof(Limb));
-    if (ctx.heapBytes >= ctx.nextGcBytes || ctx.totalAllocated >= ctx.burstCheckAt_ || ctx.liveObjects + ctx.liveStrings >= ctx.nextGcCells ||
-        ctx.heldBackDue || ctx.options.memoryLimit || !vm.canHoldOld()) [[unlikely]]
+    if (!vm.canHoldOld()) [[unlikely]]
         return nullptr;
     void* memory;
     try {
@@ -81,7 +84,7 @@ constexpr std::uint32_t kMaxModulus = 32;
 }
 
 /// The sum of what is larger than one limb each.
-[[gnu::noinline]] std::uint64_t addLarge(VM& vm, const BigIntCell* a, const BigIntCell* b, bool minus, JSValue* slot) noexcept
+SCRIPT_KERNEL std::uint64_t addLarge(VM& vm, const BigIntCell* a, const BigIntCell* b, bool minus, JSValue* slot) noexcept
 {
     const Limb *x = limbsOf(a), *y = limbsOf(b);
     std::uint32_t n = a->count, m = b->count;
@@ -178,7 +181,7 @@ SCRIPT_JIT_ABI std::uint64_t bigNeg(VM* vm, std::uint64_t aBits, std::uint64_t, 
     return done(cell, n, 1, !a->negative, slot);
 }
 
-[[gnu::noinline]] std::uint64_t mulLarge(VM& vm, const BigIntCell* a, const BigIntCell* b, JSValue* slot) noexcept
+SCRIPT_KERNEL std::uint64_t mulLarge(VM& vm, const BigIntCell* a, const BigIntCell* b, JSValue* slot) noexcept
 {
     const Limb *x = limbsOf(a), *y = limbsOf(b);
     const std::uint32_t n = a->count, m = b->count;
@@ -264,34 +267,17 @@ struct Modulus
 
 /// `out` = `x` mod `k.m` when 2^(64 n) is `c` more than a multiple of the modulus: what is above n limbs counts `c` for
 /// each. `x` has `len` limbs, more than n and at most 2 n.
-template <std::uint32_t N>
-[[gnu::always_inline]] inline void foldNearPower(const Modulus& k, const Limb* x, std::uint32_t len, Limb* to) noexcept
+inline void foldNearPower(const Modulus& k, const Limb* x, std::uint32_t len, Limb* out) noexcept
 {
-    const std::uint32_t n = N ? N : k.n;
-    Limb room[N ? N + 2 : 1];
-    Limb* const out = N ? room : to;
+    const std::uint32_t n = k.n, above = len - n;
+    Limb high[kMaxModulus];
+    const Limb carry = limbs::mulRow<false>(high, x + n, above, k.c);
     Limb over;
-    if constexpr (N != 0) {
-#pragma GCC unroll 8
-        for (std::uint32_t i = 0; i < N + 2; ++i)
-            out[i] = i < N ? x[i] : 0;
-        limbs::addRow<N>(out, x + N, k.c);
-        over = out[N];
-        // (`over` is at most `c`: `c` times it, the sum is below 2^(64 n) but for a sum just past that.)
-        out[N] = 0;
-        const Limb one[N] = {k.c};
-        limbs::addRow<N>(out, one, over);
-        over = out[N];
+    if (above == n) {
+        over = carry + limbs::add(out, high, n, x, n);
     } else {
-        const std::uint32_t above = len - n;
-        Limb high[kMaxModulus];
-        const Limb carry = limbs::mulRow<false>(high, x + n, above, k.c);
-        if (above == n) {
-            over = carry + limbs::add(out, high, n, x, n);
-        } else {
-            high[above] = carry;
-            over = limbs::add(out, x, n, high, above + 1);
-        }
+        high[above] = carry;
+        over = limbs::add(out, x, n, high, above + 1);
     }
     while (over) [[unlikely]] {
         const Wide more = Wide(over) * k.c;
@@ -300,15 +286,10 @@ template <std::uint32_t N>
     }
     // Now below 2^(64 n): `q` times 2^L plus the rest, with 2^L the power of two above the modulus, `d` more than it.
     const Limb d = k.c >> k.shift, mask = ~Limb(0) >> k.shift;
-    for (;;) {
-        const Limb q = k.shift ? out[n - 1] >> (64 - k.shift) : 0;
-        if (q) {
-            out[n - 1] &= mask;
-            const Limb by = q * d;  // (below `c`)
-            limbs::add(out, out, n, &by, 1);
-            continue;
-        }
-        break;
+    while (const Limb q = k.shift ? out[n - 1] >> (64 - k.shift) : 0) {
+        out[n - 1] &= mask;
+        const Limb by = q * d;  // (below `c`)
+        limbs::add(out, out, n, &by, 1);
     }
     // At most one more: when the sum with `d` reaches 2^L.
     if (out[n - 1] == mask) {
@@ -319,8 +300,46 @@ template <std::uint32_t N>
             copy(out, sum, n);
         }
     }
-    if (N)
-        copy(to, out, N);
+}
+
+/// `foldNearPower` of 8 limbs for a modulus of 4 (the fields of the common elliptic curves), in registers.
+[[gnu::always_inline]] inline void foldNearPower4(const Modulus& k, const Limb* x, Limb* out) noexcept
+{
+    const auto plus = [](Limb* w, Limb low, Limb high) {
+        Wide s = Wide(w[0]) + low;
+        w[0] = Limb(s);
+        s = Wide(w[1]) + high + Limb(s >> 64);
+        w[1] = Limb(s);
+        s = Wide(w[2]) + Limb(s >> 64);
+        w[2] = Limb(s);
+        s = Wide(w[3]) + Limb(s >> 64);
+        w[3] = Limb(s);
+        return Limb(s >> 64);
+    };
+    Limb w[6] = {x[0], x[1], x[2], x[3], 0, 0};
+    limbs::addRow<4>(w, x + 4, k.c);
+    Limb over = w[4];
+    do {
+        const Wide more = Wide(over) * k.c;
+        over = plus(w, Limb(more), Limb(more >> 64));
+    } while (over);
+    // (As in `foldNearPower` from here.)
+    const Limb mask = ~Limb(0) >> k.shift, d = k.c >> k.shift;
+    if (k.shift)
+        do {
+            const Limb q = w[3] >> (64 - k.shift);
+            w[3] &= mask;
+            plus(w, q * d, 0);
+        } while (w[3] > mask);
+    if (w[3] == mask) [[unlikely]] {
+        Limb sum[4] = {w[0], w[1], w[2], w[3]};
+        const Limb all = plus(sum, d, 0);
+        if (all || sum[3] > mask) {
+            sum[3] &= mask;
+            copy(w, sum, 4);
+        }
+    }
+    copy(out, w, 4);
 }
 
 /// The same by the reciprocal, after N. Moeller and T. Granlund, "Improved division by invariant integers", with "words" of n
@@ -513,6 +532,42 @@ Modulus* modulusOf(VM& vm, const Limb* m, std::uint32_t n) noexcept
     return true;
 }
 
+/// `a` mod the modulus, for `a` of more limbs than it has, up to twice as many. Each way in a function of its own: they need
+/// much more of the stack than the rest of `bigMod`.
+template <class F>
+[[gnu::always_inline]] inline std::uint64_t modInto(VM& vm, std::uint32_t n, bool negative, JSValue* slot, F f) noexcept
+{
+    BigIntCell* const cell = make(vm, n);
+    if (!cell) [[unlikely]]
+        return 0;
+    if (!f(cell->limbs())) [[unlikely]] {
+        cell->count = 0;
+        return 0;
+    }
+    return done(cell, n, cell->limbs()[n - 1], negative, slot);
+}
+SCRIPT_KERNEL std::uint64_t modNearPower(VM& vm, const Modulus& k, const BigIntCell* a, JSValue* slot) noexcept
+{
+    return modInto(vm, k.n, a->negative, slot, [&](Limb* out) {
+        if (k.n == 4 && a->count == 8)
+            foldNearPower4(k, limbsOf(a), out);
+        else
+            foldNearPower(k, limbsOf(a), a->count, out);
+        return true;
+    });
+}
+SCRIPT_KERNEL std::uint64_t modReciprocal(VM& vm, const Modulus& k, const BigIntCell* a, JSValue* slot) noexcept
+{
+    return modInto(vm, k.n, a->negative, slot, [&](Limb* out) { return byReciprocal(k, limbsOf(a), a->count, out); });
+}
+SCRIPT_KERNEL std::uint64_t modFold(VM& vm, const Modulus& k, const BigIntCell* a, JSValue* slot) noexcept
+{
+    return modInto(vm, k.n, a->negative, slot, [&](Limb* out) {
+        withLimbs(k.n, [&](auto of) { limbs::fold<of.value>(k.folds, limbsOf(a), a->count, out); });
+        return true;
+    });
+}
+
 SCRIPT_JIT_ABI std::uint64_t bigMod(VM* vm, std::uint64_t aBits, std::uint64_t bBits, JSValue* slot) noexcept
 {
     const BigIntCell *a = bigIn(JSValue::raw(aBits)), *b = bigIn(JSValue::raw(bBits));
@@ -571,22 +626,7 @@ SCRIPT_JIT_ABI std::uint64_t bigMod(VM* vm, std::uint64_t aBits, std::uint64_t b
     const Modulus* const k = modulusOf(*vm, y, n);
     if (!k)
         return 0;
-    BigIntCell* const cell = make(*vm, n);
-    if (!cell) [[unlikely]]
-        return 0;
-    Limb* const out = cell->limbs();
-    if (k->way == Modulus::NearPower) {
-        if (n == 4 && len == 8)
-            foldNearPower<4>(*k, x, 8, out);
-        else
-            foldNearPower<0>(*k, x, len, out);
-    } else if (k->way == Modulus::Fold) {
-        withLimbs(n, [&](auto of) { limbs::fold<of.value>(k->folds, x, len, out); });
-    } else if (!byReciprocal(*k, x, len, out)) {
-        cell->count = 0;
-        return 0;
-    }
-    return done(cell, n, out[n - 1], a->negative, slot);
+    return k->way == Modulus::Reciprocal ? modReciprocal(*vm, *k, a, slot) : k->way == Modulus::Fold ? modFold(*vm, *k, a, slot) : modNearPower(*vm, *k, a, slot);
 }
 
 SCRIPT_JIT_ABI std::uint64_t bigDiv(VM* vm, std::uint64_t aBits, std::uint64_t bBits, JSValue* slot) noexcept

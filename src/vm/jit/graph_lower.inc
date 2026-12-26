@@ -50,6 +50,28 @@ static std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t na
     return scriptVmJitKeyedRead(vm, cell, name);
 }
 
+/// `Reflect.has(o, k)` of a name: true or false, or 0 for what the native has to say.
+static std::uint64_t graphReflectHas(VM* vm, std::uint64_t o, std::uint64_t key) noexcept
+{
+    const JSValue k = JSValue::raw(key);
+    if (const std::uint64_t known = scriptVmSsaReflect(vm, o, key, 2); known || !isObject(JSValue::raw(o)) || !k.isCell() || !(isSymbol(k) || (isString(k) && asString(k)->interned)))
+        return known;
+    megaLearnRead(*vm, asObject(JSValue::raw(o)), k.asCell());
+    return scriptVmSsaReflect(vm, o, key, 2);
+}
+/// `Array.isArray(v)`: true or false, or 0 for a proxy that has been revoked.
+static std::uint64_t graphIsArray(std::uint64_t value) noexcept
+{
+    JSValue v = JSValue::raw(value);
+    while (isObject(v) && proxyOf(asObject(v))) {
+        const ProxyState* const p = proxyOf(asObject(v));
+        if (!isObject(p->handler))
+            return 0;
+        v = p->target;
+    }
+    return JSValue::boolean(isArrayExotic(v)).bits;
+}
+
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
 int graphCount = 0;  ///< compiles so far, for the switches that name one
 #endif
@@ -1362,11 +1384,18 @@ struct GraphLower
         *cls = ep == elemprof::kIntArray ? ObjClass::IntArray : ep == elemprof::kNumArray ? ObjClass::NumArray : ObjClass::Array;
         return ep == 0 || ep == elemprof::kArray || ep == elemprof::kIntArray || ep == elemprof::kNumArray;
     }
+    /// Whether an element's place has seen arrays of several classes and nothing else: a check that failed for one of them is learned from.
+    bool severalClasses() const
+    {
+        const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
+        ObjClass cls;
+        return !(ep & ~(elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray)) && !oneClass(ep, &cls);
+    }
     bool getElem()
     {
         using namespace graph;
         const Ins& in = code.code[i_];
-        if (noted(i_, note::Shape | note::NotNum | note::Other))
+        if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses()))
             return false;
         const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
         if (B.ssaPrivateSite(i_)) {
@@ -1465,7 +1494,7 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
-        if (noted(i_, note::Shape | note::NotNum | note::Other))
+        if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses()))
             return false;
         const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
         const Id o = asTag(reg(in.a));
@@ -1845,6 +1874,18 @@ struct GraphLower
             ckObj(o);
             def(callC(ty::Num, nat == dateGetterNative() ? reinterpret_cast<std::uint64_t>(&scriptVmSsaDatePart) : reinterpret_cast<std::uint64_t>(&scriptVmSsaDateTime),
                       {0, kImm + std::int64_t(data)}, o));
+            return true;
+        }
+        if (nat == arrayIsArrayNative() && in.c >= 1) {
+            callee(f);
+            def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphIsArray), {0}, arg(1)));
+            return true;
+        }
+        if (nat == reflectOpNative()) {
+            // (A data property is the same whatever the receiver of `Reflect.get(o, k, receiver)` is; anything else leaves.)
+            callee(f);
+            def(callC(data ? std::uint16_t(ty::Bool) : std::uint16_t(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)),
+                      data ? reinterpret_cast<std::uint64_t>(&graphReflectHas) : reinterpret_cast<std::uint64_t>(&graphReadNamed), {kVm, 0, 1}, arg(1), arg(2)));
             return true;
         }
         if (nat == parseIntNative()) {

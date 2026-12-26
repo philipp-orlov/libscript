@@ -565,6 +565,7 @@ struct GraphEmit
         case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::CallC: return note::Shape | note::Miss;
+        case NOp::PutElem: return n.aux & 2 ? note::Shape | note::Miss : note::Shape;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;

@@ -5660,9 +5660,12 @@ static bool plainAdd(VM& vm, JSObject* o, Key key)
     if (key == vm.atoms.length || key == vm.atoms.symHasInstance || (o->h.flags & cellflags::kNotExtensible))
         return false;
     for (JSObject* p = o->proto(vm); p; p = p->proto(vm)) {
-        if (answersFor(vm, p, key) || proxyOf(p) || (p->cls() == ObjClass::Function && (static_cast<JSFunction*>(p)->flags & JSFunction::kLazyProps)) ||
-            p->findOwn(vm, key))
+        if (answersFor(vm, p, key) || proxyOf(p) || (p->cls() == ObjClass::Function && (static_cast<JSFunction*>(p)->flags & JSFunction::kLazyProps)))
             return false;
+        // (One it could write there does not stop it: that becomes something else only with a word to the chain.)
+        std::uint8_t attrs = 0;
+        if (p->findOwn(vm, key, &attrs))
+            return (attrs & (attr::kWritable | attr::kAccessor)) == attr::kWritable;
     }
     return true;
 }

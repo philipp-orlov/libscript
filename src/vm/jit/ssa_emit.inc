@@ -6851,7 +6851,8 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
         if (fv.isUndefined()) {
             const JSValue base = guessBefore(j, r.b);
             if (!isObject(base) || (asObject(base)->cls() != ObjClass::DataView && asObject(base)->cls() != ObjClass::Map &&
-                                    asObject(base)->cls() != ObjClass::Set))
+                                    asObject(base)->cls() != ObjClass::Set && asObject(base)->cls() != ObjClass::WeakMap &&
+                                    asObject(base)->cls() != ObjClass::WeakSet))
                 return nullptr;
             JSObject* p = asObject(base)->proto(vm_);
             std::uint8_t attrs = 0;
@@ -6870,9 +6871,8 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
         if (f->rare()->native == typedArraySetNative())
             return in.c <= 2 ? f : nullptr;  // `to.set(from)`, `to.set(from, at)`: `ssaTypedSetCall`
         if (f->rare()->native == tableGetNative() || f->rare()->native == tableHasNative()) {
-            // `map.get(k)`, `map.has(k)`, `set.has(k)`: `ssaTableCall` (not the weak ones: their keys are objects only).
-            const ObjClass cls = tableClassOf(f->rare()->nativeData);
-            return in.c == 1 && (cls == ObjClass::Map || cls == ObjClass::Set) ? f : nullptr;
+            // `map.get(k)`, `map.has(k)`, `set.has(k)`, and the weak ones: `ssaTableCall`.
+            return in.c == 1 ? f : nullptr;
         }
         if (f->rare()->native == hasOwnPropertyNative())
             return in.c == 1 ? f : nullptr;  // `o.hasOwnProperty(k)`: `ssaHasOwnCall`

@@ -518,6 +518,8 @@ struct Access
         Value v;
         v.tag_ = t;
         v.obj_ = o;
+        if (o && cellCount(o) == 0)
+            incRef(o);  // (a new cell of a traced heap: nobody had a count)
         return v;
     }
 

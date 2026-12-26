@@ -118,8 +118,8 @@ template <bool Def>
 [[gnu::always_inline]] inline void setReg(VM& vm, JSValue& slot, JSValue value) noexcept
 {
     if constexpr (Def) {
+        (void)vm;
         slot = value;
-        vm.releaseDeferred(value);
     } else {
         (void)vm;
         const JSValue old = slot;
@@ -179,19 +179,19 @@ inline void retainReg(VM& vm, JSValue v) noexcept
 // The same, for code that runs in either mode.
 inline void setReg(VM& vm, JSValue& slot, JSValue value) noexcept
 {
-    vm.deferred ? setReg<true>(vm, slot, value) : setReg<false>(vm, slot, value);
+    setReg<true>(vm, slot, value);
 }
-inline void copyReg(VM& vm, JSValue& slot, JSValue value) noexcept
+inline void copyReg(VM&, JSValue& slot, JSValue value) noexcept
 {
-    vm.deferred ? copyReg<true>(slot, value) : copyReg<false>(slot, value);
+    copyReg<true>(slot, value);
 }
-inline void clearReg(VM& vm, JSValue& slot) noexcept
+inline void clearReg(VM&, JSValue& slot) noexcept
 {
-    vm.deferred ? clearReg<true>(slot) : clearReg<false>(slot);
+    clearReg<true>(slot);
 }
-inline void clearRegs(VM& vm, JSValue* R, std::uint32_t from, std::uint32_t to) noexcept
+inline void clearRegs(VM&, JSValue* R, std::uint32_t from, std::uint32_t to) noexcept
 {
-    vm.deferred ? clearRegs<true>(R, from, to) : clearRegs<false>(R, from, to);
+    clearRegs<true>(R, from, to);
 }
 
 /// A sloppy function's `this` as its frame gets it (OrdinaryCallBindThis): the global object for none, and for a primitive
@@ -1285,23 +1285,15 @@ JSValue* stringMethodRead(VM& vm, InlineCache& ic, Key key)
 }
 
 /// The slot a cached add stores into: one in place, or an out-of-line one (the buffer is made or grown to hold it).
-/// `*slot = v` for a slot of `o`: counted and the old value let go, unless `o` is young and counts nothing (docs/vm-core.md,
-/// "Young cells").
-inline void storeSlot(JSObject* o, JSValue* slot, JSValue v) noexcept
+/// `*slot = v` for a slot of `o`.
+inline void storeSlot(JSObject*, JSValue* slot, JSValue v) noexcept
 {
-    const JSValue old = *slot;
     *slot = v;
-    if (headerOf(reinterpret_cast<CellPtr>(o))->gc & VM::kYoungGc)
-        return;
-    retain(v);
-    release(old);
 }
-/// `*slot = v` for a new slot of `o`: counted unless `o` is young.
-inline void storeNewSlot(JSObject* o, JSValue* slot, JSValue v) noexcept
+/// `*slot = v` for a new slot of `o`.
+inline void storeNewSlot(JSObject*, JSValue* slot, JSValue v) noexcept
 {
     *slot = v;
-    if (!(headerOf(reinterpret_cast<CellPtr>(o))->gc & VM::kYoungGc))
-        retain(v);
 }
 inline JSValue* roomForAdd(VM& vm, JSObject* o, std::uint32_t index)
 {
@@ -2867,12 +2859,7 @@ L_DefEnv: {
 }
 
 L_NewBox: {
-    if constexpr (Def)
-        retain(R[ins->a]);  // the box's own count, where the register held none
-    Box* box = vm.newBox(R[ins->a]);  // takes the register's count
-    R[ins->a] = JSValue::cell(reinterpret_cast<CellPtr>(box));
-    if constexpr (Def)
-        release(R[ins->a]);
+    R[ins->a] = JSValue::cell(reinterpret_cast<CellPtr>(vm.newBox(R[ins->a])));
     NEXT();
 }
 L_GetBox:
@@ -2880,13 +2867,8 @@ L_GetBox:
     NEXT();
 L_PutBox: {
     Box* box = reinterpret_cast<Box*>(R[ins->a].asCell());
-    const JSValue old = box->value;
     vm.boxWritten(box);
     box->value = R[ins->b];
-    if (!vm.youngHeader(&box->h)) [[likely]] {  // (a young box counts nothing)
-        retain(box->value);
-        release(old);
-    }
     NEXT();
 }
 L_CopyBox: {
@@ -2901,13 +2883,8 @@ L_GetUpval:
     NEXT();
 L_PutUpval: {
     Box* box = fn->upvals()[ins->a];
-    const JSValue old = box->value;
     vm.boxWritten(box);
     box->value = R[ins->b];
-    if (!vm.youngHeader(&box->h)) [[likely]] {  // (a young box counts nothing)
-        retain(box->value);
-        release(old);
-    }
     NEXT();
 }
 L_LoadCallee:
@@ -3057,7 +3034,7 @@ L_Unshare:
         StringCell* s = asString(R[ins->a]);
         if (s->bits & StringCell::kSole) {
             s->bits &= std::uint8_t(~StringCell::kSole);
-            if (s->cellBytes > mem::LocalHeap::kMaxSmall) [[unlikely]]
+            if (s->cellBytes > TraceHeap::kMaxSmall) [[unlikely]]
                 vm.ctx.trimString(s);
         }
     }
@@ -5217,7 +5194,7 @@ throw_: {
 
 JSValue run(VM& vm)
 {
-    return vm.deferred ? runImpl<false, true>(vm, nullptr) : runImpl<false, false>(vm, nullptr);
+    return runImpl<false, true>(vm, nullptr);
 }
 
 }  // namespace
@@ -5246,7 +5223,7 @@ std::uint64_t stepInstruction(VM& vm, std::uint32_t index)
         return holds == negated ? kStepFall : kStepJump;
     }
     fr->pc = at;
-    return (vm.deferred ? runImpl<true, true>(vm, fall) : runImpl<true, false>(vm, fall)).bits;
+    return runImpl<true, true>(vm, fall).bits;
 }
 
 
@@ -5917,9 +5894,9 @@ JSValue jitSuspend(VM& vm, std::uint32_t index)
 {
     Frame* fr = vm.frameTop - 1;
     const Ins* ins = fr->code->code.data() + index;
-    if (ins->opcode() == Op::Await && (vm.deferred ? awaitInPlace<true>(vm, fr, ins) : awaitInPlace<false>(vm, fr, ins)))
+    if (ins->opcode() == Op::Await && awaitInPlace<true>(vm, fr, ins))
         return JSValue::raw(kStepFall);
-    return vm.deferred ? suspendFrame<true>(vm, fr, ins) : suspendFrame<false>(vm, fr, ins);
+    return suspendFrame<true>(vm, fr, ins);
 }
 
 int jitArith(VM& vm, std::uint32_t index)
@@ -7079,7 +7056,7 @@ std::uint64_t stepThrow(VM& vm, std::uint32_t index)
     const Ins* at = fr->code->code.data() + index;
     fr->pc = at + ((index + 1 < fr->code->code.size() && at[1].opcode() == Op::Cache) ? 2 : 1);
     vm.resumeThrow = true;
-    return (vm.deferred ? runImpl<true, true>(vm, nullptr) : runImpl<true, false>(vm, nullptr)).bits;
+    return runImpl<true, true>(vm, nullptr).bits;
 }
 
 // ----------------------------------------------------------------- calling ---
@@ -7460,19 +7437,6 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
         throwError(ErrorCode::TypeError, "Generator is already running");
         return false;
     }
-    // A count on the generator while it runs. Most often only frames hold it, so its count goes back to zero with it
-    // already in the zero-count table: then nothing is left to do, and `destroy` is not called.
-    struct KeepGenerator
-    {
-        VM& vm;
-        CellPtr cell;
-        ~KeepGenerator()
-        {
-            if (--detail::cellCount(cell) == 0 && !(vm.deferred && headerOf(cell)->gc == kInZct))
-                detail::destroyUnreferenced(cell);
-        }
-    } keepGenerator{*this, generator.asCell()};
-    ++detail::cellCount(keepGenerator.cell);
     Handle keepSent = Handle::retained(sent);
     if (g->state == GenState::Start && mode != 0) {
         g->state = GenState::Done;
@@ -7718,26 +7682,6 @@ void VM::forgetSavedArgument(JSArray* a, std::uint32_t index) noexcept
     }
     if (!more)
         a->site &= 0x7FFFFFFFu;
-}
-
-void VM::dropSavedArguments(JSArray* a, bool deferred) noexcept
-{
-    for (std::size_t k = 0; k < savedArgs_.size();) {
-        if (savedArgs_[k].args == a) {
-            const JSValue v = savedArgs_[k].value;
-            savedArgs_[k] = savedArgs_.back();
-            savedArgs_.pop_back();
-            if (!tearingDown) {
-                if (deferred)
-                    releaseDeferred(v);
-                else
-                    release(v);
-            }
-            continue;
-        }
-        ++k;
-    }
-    a->site &= 0x7FFFFFFFu;
 }
 
 }  // namespace vm

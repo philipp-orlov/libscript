@@ -201,8 +201,8 @@ namespace {
 class Guard
 {
 public:
-    explicit Guard(ContextImpl* impl)
-        : mtx_(impl && impl->options.threadSafe ? &impl->mtx : nullptr)
+    BASE_ALWAYS_INLINE explicit Guard(ContextImpl* impl)
+        : stack_(impl), mtx_(impl && impl->options.threadSafe ? &impl->mtx : nullptr)
     {
         if (mtx_)
             mtx_->lock();
@@ -218,6 +218,7 @@ public:
     Guard& operator=(const Guard&) = delete;
 
 private:
+    internal::EngineStack stack_;
     std::recursive_mutex* mtx_;
 };
 
@@ -3273,7 +3274,9 @@ std::size_t Context::runJobs()
 void Context::collectGarbage()
 {
     Lock lock(*this);
+    impl_->askedByHost = !impl_->apiDepth;
     impl_->collectCycles();
+    impl_->askedByHost = false;
     // Asked for by the host: hand back what this thread keeps for the next small buffers too.
     internal::payload_cache::flushThisThread();
 }
@@ -3285,16 +3288,16 @@ Context::Stats Context::stats() const
     Stats out;
     out.liveObjects = impl_->liveObjects;
     out.liveStrings = impl_->liveStrings;
-    out.heapBytes = impl_->heapBytes;
+    out.heapBytes = impl_->usedBytes();
     out.reservedBytes = impl_->heap.stats().committedBytes;
 #if SCRIPT_VM
     if (vm::VM* vm = impl_->vmIfAny()) {
-        out.reservedBytes += vm->heap.stats().committedBytes;
+        const TraceHeap& traced = *impl_->traced;
+        out.reservedBytes += traced.reservedBytes();
         out.pendingJobs = vm->jobs.size();
-        std::size_t cells, bytes;
-        vm->youngLive(cells, bytes);  // counted when they live on
-        out.liveObjects += cells;
-        out.heapBytes += bytes;
+        out.liveObjects += traced.countCells(TraceHeap::Space::Cells);
+        out.liveStrings += traced.countCells(TraceHeap::Space::Leaves) + traced.countCells(TraceHeap::Space::Links) +
+                           impl_->largeTraced_.size();
         const vm::VM::MemoryFigures f = vm->memoryFigures();
         out.shapesAlive = f.shapesAlive;
         out.shapeIdsUsed = f.shapeIdsUsed;

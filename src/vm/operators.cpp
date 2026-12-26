@@ -37,41 +37,12 @@ namespace {
 JSValue bigIntOf(VM& vm, const std::uint64_t* limbs, std::size_t n, bool negative)
 {
     // `newCellSized` without its virtual `heapSize` (the size is known) and without the constructor's try.
-    ContextImpl& ctx = vm.ctx;
-    ctx.maybeCollect();
-    const std::uint32_t bytes = std::uint32_t(sizeof(ecmascript::BigIntCell) + n * sizeof(std::uint64_t));
-    ctx.reserve(bytes);
-    auto* cell = ::new (ctx.heap.allocate(bytes)) ecmascript::BigIntCell(std::uint32_t(n));
-    cell->cellBytes = bytes;
-    ctx.linkKnown(cell, bytes);
+    vm.ctx.maybeCollect();
+    auto* cell = vm.ctx.newTraced<ecmascript::BigIntCell>(TraceHeap::Space::Leaves, sizeof(ecmascript::BigIntCell) + n * sizeof(std::uint64_t), std::uint32_t(n));
     for (std::size_t i = 0; i < n; ++i)
         cell->limbs()[i] = limbs[i];
     cell->negative = negative;
     return JSValue::cell(cell);
-}
-
-/// The same into the register `slot` of a deferred frame, which holds it without a count: made as it would be once its first
-/// count is let go of (`VM::zeroCount`), in the zero-count table. False, with nothing done, when it has to go the long way.
-bool bigIntHeld(VM& vm, JSValue& slot, const std::uint64_t* limbs, std::size_t n, bool negative)
-{
-    ContextImpl& ctx = vm.ctx;
-    ctx.maybeCollect();
-    if (!vm.canHoldOld())
-        return false;
-    const std::uint32_t bytes = std::uint32_t(sizeof(ecmascript::BigIntCell) + n * sizeof(std::uint64_t));
-    ctx.reserve(bytes);
-    auto* cell = ::new (ctx.heap.allocate(bytes)) ecmascript::BigIntCell(std::uint32_t(n));
-    cell->rc = 0;
-    cell->inZct = 1;
-    cell->cellBytes = bytes;
-    ctx.linkKnown(cell, bytes);
-    std::uint64_t* to = cell->limbs();
-    for (std::size_t i = 0; i < n; ++i)
-        to[i] = limbs[i];
-    cell->negative = negative;
-    vm.holdOld(cell);
-    slot = JSValue::cell(cell);
-    return true;
 }
 
 /// A BigInt of magnitude `m` and sign `negative`, of one limb or none: owned.
@@ -167,14 +138,14 @@ bool bigintBinaryInto(VM& vm, Op op, JSValue a, JSValue b, JSValue& slot)
                       int(Op::Shr) - int(Op::Add) == int(BinaryOp::Shr), "the operators lie in one order in both");
     std::uint64_t limbs[ecmascript::bigint::kQuickOut];
     bool negative;
-    if (vm.deferred) {
-        const std::size_t n = ecmascript::bigint::quick(BinaryOp(int(op) - int(Op::Add)), bigCell(a), bigCell(b), limbs, &negative);
-        if (n == ecmascript::bigint::kSameAsFirst) {
-            slot = a;
-            return true;
-        }
-        if (n != ecmascript::bigint::kNotQuick && bigIntHeld(vm, slot, limbs, n, negative))
-            return true;
+    const std::size_t n = ecmascript::bigint::quick(BinaryOp(int(op) - int(Op::Add)), bigCell(a), bigCell(b), limbs, &negative);
+    if (n == ecmascript::bigint::kSameAsFirst) {
+        slot = a;
+        return true;
+    }
+    if (n != ecmascript::bigint::kNotQuick) {
+        slot = bigIntOf(vm, limbs, n, negative);
+        return true;
     }
     const JSValue r = bigintBinary(vm, op, a, b);
     if (r.isException())
@@ -917,7 +888,7 @@ inline std::size_t appendRoom(std::size_t length) noexcept
     return length < (std::size_t(32) << 10) ? length * 2 : length + length / 2;
 }
 
-/// `s += tail` in a deferred frame, which cannot tell whether one register holds `s`: the characters go into a buffer
+/// `s += tail` where nothing says that one register alone holds `s`: the characters go into a buffer
 /// that only slices show, past the slice that ends where the buffer's written part does (`StringCell::kAppendable`).
 /// The register gets a new slice; `s` stays what it was.
 bool appendShared(VM& vm, JSValue& slot, StringCell* s, StringView tail, std::size_t length)
@@ -936,18 +907,10 @@ bool appendShared(VM& vm, JSValue& slot, StringCell* s, StringView tail, std::si
         base = vm.ctx.newStringRoom(s->text(), tail, appendRoom(length));
         base->bits |= StringCell::kAppendable;
         slice = vm.ctx.newCellSized<StringCell>(StringCell::kRopeBytes, base, base->mutableChars(), std::uint32_t(length));
-        detail::decRef(base);  // the slice holds it
     } else {
         return false;
     }
-    if (vm.deferred) {
-        slot = JSValue::cell(slice);
-        vm.releaseDeferred(slot);  // a register holds it without a count
-    } else {
-        const JSValue old = slot;  // (counted: the slice's count is the register's)
-        slot = JSValue::cell(slice);
-        release(old);
-    }
+    slot = JSValue::cell(slice);
     return true;
 }
 
@@ -974,7 +937,6 @@ JSValue appendShort(VM& vm, StringCell* s, StringView tail)
     base = vm.ctx.newStringRoom(s->text(), tail, appendRoom(length));
     base->bits |= StringCell::kAppendable;
     StringCell* slice = vm.ctx.newCellSized<StringCell>(StringCell::kRopeBytes, base, base->mutableChars(), std::uint32_t(length));
-    detail::decRef(base);  // the slice holds it
     return JSValue::cell(slice);
 }
 
@@ -994,15 +956,14 @@ bool appendInPlace(VM& vm, JSValue& slot, JSValue y, bool owned)
     } else if (y.isNumber()) {
         // The register's own cell with room for any number after its text (as the in-room copies below ask): the
         // digits go straight there, with no copy. (An out-of-line string's capacity is its length.)
-        if ((owned || !vm.deferred) && !s->interned && (vm.deferred ? (s->bits & StringCell::kSole) && s->rc == 0 : s->rc == 1)
-            && s->capacity() >= std::size_t(s->length) + kMaxNumberText) {
+        if (owned && !s->interned && (s->bits & StringCell::kSole) && s->rc == 0 && s->capacity() >= std::size_t(s->length) + kMaxNumberText) {
             s->length += std::uint32_t(formatNumberInto(y, s->mutableChars() + s->length));
             s->hash_ = 0;
             return true;
         }
         // Not made into text when nothing can be appended (`appendShared` takes a slice of a buffer that grows, or
         // a sum of `kSharedLength`): the caller makes the sum, and makes the text once.
-        if (vm.deferred && !owned) {
+        if (!owned) {
             const StringCell* base = s->whole();
             if (!(base != s && (base->bits & StringCell::kAppendable)) && std::size_t(s->length) + kMaxNumberText < kSharedLength)
                 return false;
@@ -1012,55 +973,28 @@ bool appendInPlace(VM& vm, JSValue& slot, JSValue y, bool owned)
         return false;
     }
     const std::size_t length = std::size_t(s->length) + tail.size();
-    if (vm.deferred) {
-        if (!owned)
-            return appendShared(vm, slot, s, tail, length);
-        if (length > 0xFFFFFFF0u)
-            return false;
-        const bool sole = (s->bits & StringCell::kSole) && s->rc == 0 && !s->interned;
-        if (sole && s->capacity() >= length) {
-            std::memmove(s->mutableChars() + s->length, tail.data(), tail.size() * sizeof(Char));
-            s->length = std::uint32_t(length);
-            s->hash_ = 0;
-            return true;
-        }
-        // A copy that is this register's own, where it stays so or is short; what is looked at between one piece and the
-        // next grows in a shared buffer.
-        if (!sole && length >= kSharedLength)
-            return appendShared(vm, slot, s, tail, length);
-        if (length < 32)
-            return false;
-        vm.ctx.reserve(appendRoom(length) * sizeof(Char));
-        StringCell* grown = vm.ctx.newStringRoom(s->text(), tail, appendRoom(length));
-        grown->bits |= StringCell::kSole;
-        slot = JSValue::cell(grown);
-        vm.releaseDeferred(slot);  // a register holds it without a count
-        return true;
-    }
+    if (!owned)
+        return appendShared(vm, slot, s, tail, length);
     if (length > 0xFFFFFFF0u)
         return false;
-    // Held elsewhere too (`g += s` on a global: the global and the register), or a slice of a buffer that grows: a slice of
-    // a shared buffer that grows, as in a deferred frame. A copy each time made such a loop quadratic.
-    if ((s->rc != 1 || s->whole() != s) && length >= kSharedLength && appendShared(vm, slot, s, tail, length))
-        return true;
-    if (s->bits & StringCell::kOutOfLine)
-        return false;
-    // Only this register holds the cell, so nothing sees the old text.
-    if (!s->interned && s->rc == 1 && s->capacity() >= length) {
+    const bool sole = (s->bits & StringCell::kSole) && s->rc == 0 && !s->interned;
+    if (sole && s->capacity() >= length) {
         std::memmove(s->mutableChars() + s->length, tail.data(), tail.size() * sizeof(Char));
         s->length = std::uint32_t(length);
         s->hash_ = 0;
         return true;
     }
-    if (length >= 32) {
-        vm.ctx.reserve(appendRoom(length) * sizeof(Char));
-        StringCell* grown = vm.ctx.newStringRoom(s->text(), tail, appendRoom(length));
-        const JSValue old = slot;
-        slot = JSValue::cell(grown);
-        release(old);
-        return true;
-    }
-    return false;
+    // A copy that is this register's own, where it stays so or is short; what is looked at between one piece and the
+    // next grows in a shared buffer.
+    if (!sole && length >= kSharedLength)
+        return appendShared(vm, slot, s, tail, length);
+    if (length < 32)
+        return false;
+    vm.ctx.reserve(appendRoom(length) * sizeof(Char));
+    StringCell* grown = vm.ctx.newStringRoom(s->text(), tail, appendRoom(length));
+    grown->bits |= StringCell::kSole;
+    slot = JSValue::cell(grown);
+    return true;
 }
 
 double power(double x, double y) noexcept

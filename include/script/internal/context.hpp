@@ -24,6 +24,7 @@
 #include "script/internal/common.hpp"
 #include "script/internal/heap.hpp"
 #include "script/internal/language.hpp"
+#include "script/internal/trace_heap.hpp"
 
 namespace script {
 namespace internal {
@@ -34,6 +35,21 @@ struct Runtime;
 namespace vm {
 struct VM;
 }
+
+struct ContextImpl;
+
+/// In the frame of each function of the public API that enters the engine: the collector looks at the machine stack from
+/// there on, when the host has put the thread on a stack of its own making (a fiber).
+struct EngineStack
+{
+    BASE_ALWAYS_INLINE explicit EngineStack(ContextImpl* ctx) noexcept;
+    ~EngineStack();
+    EngineStack(const EngineStack&) = delete;
+    EngineStack& operator=(const EngineStack&) = delete;
+
+private:
+    ContextImpl* ctx_;
+};
 
 /// What an engine's runtime owes the shared heap.
 struct EngineRuntime
@@ -129,8 +145,88 @@ struct ContextImpl
     bool destroying = false;
     /// An engine holds back as much garbage as it means to (`EngineRuntime::freeHeldBack`).
     bool heldBackDue = false;
-    /// The vm core's runtime when its frames hold values without counts: a string whose count reaches zero waits there.
-    vm::VM* deferredVm = nullptr;
+
+    // ---- the traced heap (docs/memory.md) ----
+    /// Made with the vm core: its cells, and from then on every string, bigint and symbol of the context. A collector finds
+    /// what of them is in use (`vm::Tracer`); their counts are of the holders it does not see, a `Value` above all.
+    std::unique_ptr<TraceHeap> tracedHeap;
+    TraceHeap* traced = nullptr;
+    /// The traced cells that had such a holder at some time since the last collection. A collection starts from those of them
+    /// that still have one.
+    GcList held;
+    /// The traced cells of the core that own something outside `traced`: symbols, and strings with a large buffer.
+    GcList owners;
+    std::uint32_t noCollect = 0;  ///< above zero: nothing may be collected now
+    /// No collection while there is one of these: for code that keeps cells where the collector does not look.
+    struct NoCollectScope
+    {
+        ContextImpl& ctx;
+        explicit NoCollectScope(ContextImpl& c) noexcept : ctx(c) { ++ctx.noCollect; }
+        ~NoCollectScope() { --ctx.noCollect; }
+        NoCollectScope(const NoCollectScope&) = delete;
+        NoCollectScope& operator=(const NoCollectScope&) = delete;
+    };
+    bool askedByHost = false;    ///< `Context::collectGarbage` collects, with no other call of the API under way
+    std::uint32_t apiDepth = 0;  ///< how many calls of the public API are under way (`EngineStack`)
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    std::uint32_t gcStress = 0;  ///< testing (`SCRIPT_GC_STRESS`): a collection each time this many runs of cells are used up
+    std::uint32_t stressed = 0;
+#endif
+    /// The end of the part of the machine stack that the engine uses, on a stack that is not the thread's own (`EngineStack`).
+    void* stackTop = nullptr;
+    /// Room for a cell of the traced heap: may collect first. Throws `Error(OutOfMemory)`, with nothing taken, for a context
+    /// over its limit.
+    BASE_ALWAYS_INLINE void* allocateTraced(TraceHeap::Space space, std::size_t bytes)
+    {
+        if (void* p = traced->tryAllocate(space, bytes)) [[likely]]
+            return p;
+        return allocateTracedSlow(space, bytes);
+    }
+    [[gnu::noinline]] void* allocateTracedSlow(TraceHeap::Space space, std::size_t bytes);
+    /// Storage of at most `TraceHeap::kMaxSmall` bytes for a cell, which has to be in the cell before the next cell is made.
+    /// Never collects.
+    void* allocateBuffer(std::size_t bytes);
+    /// Room for the characters of `s`, a string that gets a buffer of its own; `s` is accounted for it.
+    void* allocateText(std::size_t bytes);
+    void freeText(void* p, std::size_t bytes) noexcept;
+    /// A cell of `bytes` in the traced world, made by `make(memory)`: in `traced`, or alone when it is too large.
+    template <class T, class... Args>
+    T* newTraced(TraceHeap::Space space, std::size_t bytes, Args&&... args)
+    {
+        const bool small = bytes <= TraceHeap::kMaxSmall;
+        void* memory = small ? allocateTraced(space, bytes) : allocateTracedLarge(bytes);
+        T* cell = new (memory) T(std::forward<Args>(args)...);
+        cell->rc = 0;
+        cell->traced = 1;
+        cell->young = 0;
+        cell->rt = this;
+        cell->cellBytes = std::uint32_t(bytes);
+        cell->gcBytes = std::uint32_t(bytes);
+        if (!small) [[unlikely]]
+            noteLarge(cell);
+        return cell;
+    }
+    [[gnu::noinline]] void* allocateTracedLarge(std::size_t bytes);
+    /// Collect when the heap has grown to `nextGcBytes`. For the places that make a traced cell.
+    void collectTracedIfDue();
+    /// Whether the last mark found a traced cell of the core (between `beginMark` and `endMark`).
+    static bool markedCell(const GCObject* cell) noexcept
+    {
+        return TraceHeap::holds(cell) ? TraceHeap::marked(cell) : cell->gcColor != 0;
+    }
+    /// The ends of a collection for what this class keeps: strings nothing names leave the table (before `endMark`), large
+    /// cells and buffers go back.
+    void sweepTraced() noexcept;
+    /// What the heap weighs, to the byte: `heapBytes` counts room for cells when it is taken, a run at a time.
+    std::uint64_t usedBytes() const noexcept { return traced ? heapBytes - (tracedBytes_ - traced->liveBytes()) : heapBytes; }
+    std::uint64_t tracedBytes_ = 0;  ///< the part of `heapBytes` that is room taken in `traced`
+    /// Memory that `heapBytes` leaves out and only a collection frees (code, compiled or not): the next one comes sooner.
+    void hastenCollection(std::uint64_t bytes) noexcept { nextGcBytes -= std::min(nextGcBytes, bytes); }
+    /// A heap that has become small again waits long for its budget: `collectTracedIfDue` looks at the time as well.
+    std::uint64_t timeCheckAt_ = 0;      ///< the `totalAllocated` of the next look
+    std::uint64_t lastCollectNs_ = 0;    ///< when the last collection ended
+    std::uint64_t lastCollectTook_ = 0;  ///< and how long it took
+    void useTracedHeap();
 
     /// Allocate a cell from the pool and register it with the heap. Budgets
     /// are checked first, so a refused allocation leaves nothing half-made.
@@ -144,8 +240,12 @@ struct ContextImpl
     template <class T, class... Args>
     T* newCellSized(std::size_t extra, Args&&... args)
     {
-        maybeCollect();
         const std::size_t bytes = sizeof(T) + extra;
+        if constexpr (T::kTraced) {
+            if (traced)
+                return newTraced<T>(T::kLeaf ? TraceHeap::Space::Leaves : TraceHeap::Space::Links, bytes, std::forward<Args>(args)...);
+        }
+        maybeCollect();
         reserve(bytes);  // a cell that would not fit is refused before any memory is taken
         void* memory = heap.allocate(bytes);
         T* cell;
@@ -186,6 +286,7 @@ struct ContextImpl
     void allCells(GcList& out) const;
     /// Cells too big for the blocks `heap` can enumerate, each knowing its place here by its `gcRef`.
     GcList largeCells;
+    GcList largeTraced_;  ///< the same for the traced cells of the core that are too large for `traced`
     void noteLarge(GCObject* cell);
     void forgetLarge(GCObject* cell) noexcept;
     /// Break unreachable reference cycles. Everything else is freed eagerly.
@@ -386,6 +487,9 @@ struct ContextImpl
     /// The vm core's runtime; `Error(NotSupported)` in a build without it.
     vm::VM& vm();
     vm::VM* vmIfAny() const noexcept;
+    /// `vmIfAny` where there is one, without the way through `EngineRuntime`.
+    vm::VM* vmPointer() const noexcept { return vmPointer_; }
+    vm::VM* vmPointer_ = nullptr;
     /// `interrupt` has been set: tells the vm core, whose optimized loops look at `interruptSet` only when they were
     /// made while it was set.
     void interruptArmed() noexcept;
@@ -446,6 +550,20 @@ private:
     EngineRuntime* runtimes_[2] = {nullptr, nullptr};
     std::size_t runtimeCount_ = 0;
 };
+
+BASE_ALWAYS_INLINE EngineStack::EngineStack(ContextImpl* ctx) noexcept : ctx_(ctx)
+{
+    if (!ctx || ctx->apiDepth++)
+        return;
+#if defined(__GNUC__)
+    ctx->stackTop = __builtin_dwarf_cfa();
+#endif
+}
+inline EngineStack::~EngineStack()
+{
+    if (ctx_ && !--ctx_->apiDepth)
+        ctx_->stackTop = nullptr;
+}
 
 }  // namespace internal
 }  // namespace script

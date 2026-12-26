@@ -20,11 +20,25 @@
 #include <cstdint>
 #include <cstring>
 
+#include "script/internal/common.hpp"
 #include "script/value.hpp"
 
 namespace script {
 namespace internal {
 namespace vm {
+
+/// In the vm core a cell is not counted by the places that hold it: a collector finds what is in use (`VM::collect`). A count
+/// is for the holders the collector does not see, a `script::Value` above all, and those use `::script::detail`.
+namespace detail {
+using namespace ::script::detail;
+inline void incRef(GCObject*) noexcept {}
+inline void decRef(GCObject*) noexcept {}
+struct Access : ::script::detail::Access
+{
+    /// (The value takes a count of its own: there is none to take over.)
+    static Value adopt(Type t, GCObject* o) noexcept { return make(t, o); }
+};
+}  // namespace detail
 
 inline constexpr std::uint64_t kNumberTag = 0xFFFE000000000000ull;  // all set: int32; any set: number
 inline constexpr std::uint64_t kDoubleOffset = 0x0002000000000000ull;
@@ -36,6 +50,8 @@ inline constexpr std::uint64_t kCanonicalNaN = 0x7FF8000000000000ull;
 inline constexpr std::uint64_t kAddressLimit = 1ull << 47;
 
 using CellPtr = detail::GCObject*;
+
+struct JSObject;
 
 struct JSValue
 {
@@ -105,17 +121,20 @@ struct JSValue
 };
 static_assert(sizeof(JSValue) == 8, "a value is eight bytes");
 
-/// One more count for the cell a value holds, if it holds one.
-[[gnu::always_inline]] inline void retain(JSValue v) noexcept
+/// A place that keeps a value says so with these, which cost nothing: the collector finds what is in use by going through
+/// the places it knows. They stay in the code as a record of who owns a value.
+[[gnu::always_inline]] inline void retain(JSValue) noexcept {}
+[[gnu::always_inline]] inline void release(JSValue) noexcept {}
+/// A holder the collector does not see (memory of the general allocator, another thread's list) counts instead.
+inline void hold(JSValue v) noexcept
 {
     if (v.isCell())
-        detail::incRef(v.asCell());
+        ::script::detail::incRef(v.asCell());
 }
-/// One count fewer; the cell is destroyed at zero.
-[[gnu::always_inline]] inline void release(JSValue v) noexcept
+inline void unhold(JSValue v) noexcept
 {
     if (v.isCell())
-        detail::decRef(v.asCell());
+        ::script::detail::decRef(v.asCell());
 }
 
 /// Owns one count of what it holds.
@@ -171,6 +190,85 @@ public:
 private:
     JSValue v_;
 };
+
+/// The storage of a vector of values that is a local of C++ code: on a list of this thread, where the collector finds it and
+/// takes whatever is in it for in use. Not for a vector in a cell or in the VM, whose values the collector gets from the
+/// owner (`internal::Vec`).
+struct LocalStorage
+{
+    LocalStorage *prev, *next;
+    std::size_t bytes;  ///< of the storage that follows
+    std::size_t pad;
+};
+extern thread_local LocalStorage* localStorage;
+template <class T>
+class LocalAlloc
+{
+public:
+    using value_type = T;
+    using is_always_equal = std::true_type;
+    using propagate_on_container_move_assignment = std::true_type;
+    template <class U>
+    struct rebind
+    {
+        using other = LocalAlloc<U>;
+    };
+    LocalAlloc() noexcept = default;
+    template <class U>
+    LocalAlloc(const LocalAlloc<U>&) noexcept
+    {}
+    static std::size_t bytesFor(std::size_t n) { return sizeof(LocalStorage) + n * sizeof(T); }
+    T* allocate(std::size_t n)
+    {
+        if (n > (~std::size_t(0) >> 1) / sizeof(T))
+            throw std::bad_alloc();
+        auto* s = reinterpret_cast<LocalStorage*>(PoolAlloc<char>().allocate(bytesFor(n)));
+        s->bytes = n * sizeof(T);
+        s->prev = nullptr;
+        s->next = localStorage;
+        if (s->next)
+            s->next->prev = s;
+        localStorage = s;
+        // (What is not written yet is looked at too.)
+        return static_cast<T*>(std::memset(static_cast<void*>(s + 1), 0, n * sizeof(T)));
+    }
+    void deallocate(T* p, std::size_t n) noexcept
+    {
+        LocalStorage* const s = reinterpret_cast<LocalStorage*>(p) - 1;
+        (s->prev ? s->prev->next : localStorage) = s->next;
+        if (s->next)
+            s->next->prev = s->prev;
+        PoolAlloc<char>().deallocate(reinterpret_cast<char*>(s), bytesFor(n));
+    }
+    friend bool operator==(const LocalAlloc&, const LocalAlloc&) noexcept { return true; }
+    friend bool operator!=(const LocalAlloc&, const LocalAlloc&) noexcept { return false; }
+};
+/// Whether a `T` refers to cells, for `Vec`: a value, a pointer to a cell, a pair with one of them, and a struct that says so
+/// (`using HoldsCells = void`).
+template <class T, class = void>
+struct HoldsCells : std::false_type
+{};
+template <>
+struct HoldsCells<JSValue> : std::true_type
+{};
+template <>
+struct HoldsCells<Handle> : std::true_type
+{};
+template <>
+struct HoldsCells<detail::GCObject*> : std::true_type
+{};
+template <>
+struct HoldsCells<JSObject*> : std::true_type
+{};
+template <class A, class B>
+struct HoldsCells<std::pair<A, B>> : std::bool_constant<HoldsCells<A>::value || HoldsCells<B>::value>
+{};
+template <class T>
+struct HoldsCells<T, typename T::HoldsCells> : std::true_type
+{};
+/// A vector that is a local of C++ code. One that is a member of something that lives longer is an `internal::Vec`.
+template <class T>
+using Vec = std::vector<T, std::conditional_t<HoldsCells<T>::value, LocalAlloc<T>, PoolAlloc<T>>>;
 
 }  // namespace vm
 }  // namespace internal

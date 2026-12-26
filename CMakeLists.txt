@@ -160,6 +160,7 @@ set(SCRIPT_CORE_SOURCES
     src/core/strings.cpp
     src/core/payload.cpp
     src/core/heap.cpp
+    src/core/trace_heap.cpp
     src/core/helpers.cpp
     src/core/stack_guard.cpp
     src/core/language.cpp

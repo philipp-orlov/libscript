@@ -208,7 +208,7 @@ TEST(externalBufferReleasedOnDetach)
 TEST(takeBytesWithoutCopy)
 {
     js::Context ctx;
-    js::Value ab = ctx.eval("globalThis.u = new Uint8Array(4096); u.fill(7); u[4095] = 9; u.buffer");
+    js::Value ab = ctx.eval("globalThis.u = new Uint8Array(65536); u.fill(7); u[65535] = 9; u.buffer");
     const std::uint8_t* before = ab.bytes().data;
     void* data = nullptr;
     std::size_t size = 0;
@@ -216,9 +216,9 @@ TEST(takeBytesWithoutCopy)
     void* owner = nullptr;
     ab.takeBytes(&data, &size, &release, &owner);
     CHECK(data == before);
-    CHECK_EQ(size, std::size_t(4096));
+    CHECK_EQ(size, std::size_t(65536));
     CHECK(release != nullptr);
-    CHECK_EQ(int(static_cast<std::uint8_t*>(data)[4095]), 9);
+    CHECK_EQ(int(static_cast<std::uint8_t*>(data)[65535]), 9);
     CHECK_EQ(ctx.eval("u.buffer.detached && u.length === 0 && u.buffer.byteLength === 0").toBool(), true);
     bool threw = false;
     try {
@@ -231,6 +231,15 @@ TEST(takeBytesWithoutCopy)
     ctx.eval("u = undefined");
     ctx.collectGarbage();
     release(data, owner);  // after the buffer is gone: the bytes were the host's
+
+    // A small one lives in the heap of cells: the host gets a copy.
+    js::Value small = ctx.eval("new Uint8Array([1, 2, 3]).buffer");
+    small.takeBytes(&data, &size, &release, &owner);
+    CHECK_EQ(size, std::size_t(3));
+    CHECK_EQ(int(static_cast<std::uint8_t*>(data)[2]), 3);
+    small = js::Value();
+    ctx.collectGarbage();
+    release(data, owner);
 
     // Lent by a host: the same bytes and release function come back.
     Released r;
@@ -1338,7 +1347,8 @@ TEST(aShadowRealmThatNothingHoldsIsLetGoOf)
     ctx.runJobs();
     CHECK_EQ(ctx.eval("got.join()").toString(), std::string("7"));
     // All at once there is room for 255.
-    CHECK_EQ(ctx.eval("keep = []; outer = null; var all = []; try { for (;;) all.push(new ShadowRealm()); } catch (e) { e.name + all.length; }").toString(),
+    ctx.eval("keep = []; outer = null;");
+    CHECK_EQ(ctx.eval("var all = []; try { for (;;) all.push(new ShadowRealm()); } catch (e) { e.name + all.length; }").toString(),
              std::string("RangeError255"));
 }
 

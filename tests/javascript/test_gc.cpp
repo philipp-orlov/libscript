@@ -1,24 +1,23 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Reference counting reclaims immediately; the cycle collector picks up the
-// rest. These tests watch the heap counters rather than the wall clock.
+// A tracing collector frees what nothing reaches. These tests watch the heap counters rather than the wall clock.
 
-#include <cstdlib>
 #include <string>
 
 #include "lang.hpp"
 #include "tests/test_util.hpp"
 
-TEST(acyclicGarbageGoesAwayWithoutCollecting)
+TEST(garbageGoesOnceEnoughOfItIsMade)
 {
+    // The engine collects when the heap has grown by its budget: garbage does not pile up past that.
     js::Context ctx;
     ctx.eval("0");  // the first evaluation creates the engine's intrinsics
     const auto before = ctx.stats();
-    ctx.eval("for (let i = 0; i < 2000; i++) { const o = { a: i, b: [i, i] }; o.a; }");
+    ctx.eval("for (let i = 0; i < 2000000; i++) { const o = { a: i, b: [i, i] }; o.a; }");
     const auto after = ctx.stats();
-    CHECK(after.liveObjects < before.liveObjects + 200);
-    CHECK(after.gcRuns == before.gcRuns);
+    CHECK(after.gcRuns > before.gcRuns);
+    CHECK(after.heapBytes < before.heapBytes + (32u << 20));  // of 200 MiB made; a budget is 16 MiB
 }
 
 TEST(whatThingsWeighStaysWhatItIs)
@@ -48,16 +47,14 @@ TEST(whatThingsWeighStaysWhatItIs)
 TEST(aBuiltStringThatIsStoredKeepsLittleRoom)
 {
     // `+=` grows a string in a buffer with room (1.5x its length past 32K units); once it is stored, what it does not use
-    // goes back: at most a quarter of its text to spare. (In frames with counts, `Memory::Counted`, a string one
-    // register holds is appended to in place after any read, so its room stays.)
-    if (const char* d = std::getenv("SCRIPT_VM_DEFERRED"); d && std::atoi(d) == 0)
-        return;
+    // goes back: at most a quarter of its text to spare.
     js::Context ctx;
     ctx.eval("0");
     ctx.eval("globalThis.kept = []; function build(n) { let s = ''; for (let i = 0; i < n; i++) s += 'abcdefg'; kept.push(s); }");
     for (const int pieces : {32113, 108523, 244408}) {
         const auto before = ctx.stats().heapBytes;
         ctx.eval(("build(" + std::to_string(pieces) + ")").c_str());
+        ctx.collectGarbage();
         const double text = 2.0 * 7 * pieces;
         CHECK(double(ctx.stats().heapBytes - before) <= 1.25 * text + 4096);
     }
@@ -67,7 +64,6 @@ TEST(aBuiltStringThatIsStoredKeepsLittleRoom)
 TEST(cyclesAreReclaimedByTheCollector)
 {
     js::Context ctx;
-    // Held by an array until the cycles are old: a cycle that dies young goes without the collector.
     ctx.eval("function makeCycle() { const a = {}; const b = { a }; a.b = b; return a; }"
              "(function () { const keep = []; for (let i = 0; i < 500; i++) keep.push(makeCycle()); })();");
     const auto leaked = ctx.stats();
@@ -79,8 +75,7 @@ TEST(cyclesAreReclaimedByTheCollector)
 
 TEST(deepFramesKeepWhatTheyHoldAcrossScans)
 {
-    // Scans count only the registers that changed since the last one; what a deep frame holds keeps its count in between,
-    // a register it overwrites after a return lets go of the old cell, and all of it goes once no frame is left.
+    // What a deep frame holds stays through the collections under it, and all of it goes once no frame is left.
     js::Context ctx;
     ctx.eval("0");
     const auto base = ctx.stats().liveObjects;
@@ -90,6 +85,7 @@ TEST(deepFramesKeepWhatTheyHoldAcrossScans)
                       " return r + before + mine.d; }"
                       "let total = 0; for (let k = 0; k < 5; k++) total += deep(300); total").toDouble(),
              5.0 * (19999.0 + 300.0 * 49.0 + 3.0 * (300.0 * 301.0 / 2.0)));
+    ctx.collectGarbage();
     CHECK(ctx.stats().liveObjects < base + 200);
 }
 
@@ -177,35 +173,11 @@ TEST(nativeInstancesAreFinalized)
     CHECK_EQ(destroyed, 10);
 }
 
-TEST(aBoundedFreeLeavesTheRestForLater)
-{
-    // `freeBudget`: letting go of a long list frees a part of it at a time; the rest goes as the program allocates, and
-    // all of it when the host collects.
-    js::Context::Options options;
-    options.memory = js::Context::Options::Memory::Counted;
-    options.freeBudget = 1000;
-    js::Context ctx(options);
-    ctx.eval("0");
-    const auto base = ctx.stats().liveObjects;
-    ctx.eval("globalThis.l = null; for (let i = 0; i < 200000; i++) l = { next: l };");
-    CHECK(ctx.stats().liveObjects >= base + 200000);
-    ctx.eval("l = null");
-    CHECK(ctx.stats().liveObjects >= base + 150000);  // most of it waits
-    ctx.eval("for (let i = 0; i < 50; i++) ({ i });");  // each allocation frees a part
-    const auto after = ctx.stats().liveObjects;
-    CHECK(after < base + 200000);
-    ctx.collectGarbage();
-    CHECK(ctx.stats().liveObjects < base + 100);
-    // Still correct afterwards: what is made and dropped again goes the same way.
-    CHECK_EQ(ctx.eval("let s = 0; for (let k = 0; k < 3; k++) { let m = null; for (let i = 0; i < 20000; i++) m = { v: i, n: m };"
-                      " for (let p = m; p; p = p.n) s += p.v; m = null; } s").toDouble(), 3.0 * 199990000.0);
-}
-
 TEST(manualCyclesWaitForTheHost)
 {
     js::Context::Options options;
     options.cycles = js::Context::Options::Cycles::Manual;
-    options.gcThreshold = 1u << 12;
+    options.gcThreshold = 4u << 20;  // (the engine collects by itself only after four of these)
     js::Context ctx(options);
     ctx.eval("function makeCycle() { const a = {}; const b = { a }; a.b = b; return a; }"
              "(function () { const keep = []; for (let i = 0; i < 20000; i++) keep.push(makeCycle()); })();");
@@ -221,8 +193,7 @@ TEST(manualCyclesWaitForTheHost)
 TEST(aLargeHeapIsCollectedAlikeWithAndWithoutHelpers)
 {
     // Enough cells for helper threads (`Options::helperThreads`). Among what dies: cycles that hold strings, arrays, closures
-    // and maps, some shared with what lives; values of a weak table whose keys die; and old cells that only a dead map holds,
-    // which a minor collection frees by their count.
+    // and maps, some shared with what lives; values of a weak table whose keys die; and cells that only a dead map holds.
     const char* setup =
         "var kept = [], weak = new WeakMap(), shared = [], old = null; "
         "for (var i = 0; i < 1000; i++) shared.push({ s: 'shared' + i }); "
@@ -247,7 +218,7 @@ TEST(aLargeHeapIsCollectedAlikeWithAndWithoutHelpers)
             for (int r = 0; r < 3; ++r) {
                 ctx.eval("old = chain(20000); round();");
                 ctx.collectGarbage();
-                // The old chain is held by a map in a cycle, made after the collection: a minor one finds the map dead.
+                // The old chain is held by a map in a cycle, made after the collection.
                 ctx.eval("(function () { var o = {}; o.m = new Map([[o, old]]); old = null; })(); round();");
                 ctx.collectGarbage();
                 seen += ctx.eval("check()").toString() + " ";
@@ -319,10 +290,10 @@ TEST(tailCallArgumentsLiveUntilTheCalleeHasThem)
     CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("0,0,0"));
 }
 
-TEST(deferredGarbageIsBoundedAndGoneWhenTheHostIsBack)
+TEST(garbageIsBoundedAndGoneWhenTheHostCollects)
 {
-    // Frames hold values without counts: garbage waits for a scan, but not for a collection, and none waits once no script
-    // runs. Values the host drops then go at once.
+    // With `Cycles::Manual` the engine collects by itself only after four budgets; the host's collection finds all of it,
+    // and what the host's own values held.
     script::Context::Options options;
     options.language = script::Language::JavaScript;
     options.memory = script::Context::Options::Memory::Deferred;
@@ -331,25 +302,28 @@ TEST(deferredGarbageIsBoundedAndGoneWhenTheHostIsBack)
     // (The texts of the numbers below 1024 are kept once a program writes many of them: all are made before the count.)
     ctx.eval("for (let i = 0; i < 4096; i++) String(i & 1023);");
     const auto before = ctx.stats();
-    ctx.eval("var s = 0; for (let i = 0; i < 200000; i++) { const o = { a: [i], b: 'k' + i + '-' }; s += o.a[0] + o.b.length; }");
+    ctx.eval("var s = 0; for (let i = 0; i < 2000000; i++) { const o = { a: [i], b: 'k' + i + '-' }; s += o.a[0] + o.b.length; }");
     ctx.eval("function nest(n) { const o = { n, s: 'deep' + n }; return n ? nest(n - 1) + o.n + o.s.length : 0; } nest(300);");
+    CHECK(ctx.stats().gcRuns > before.gcRuns);
+    CHECK(ctx.stats().heapBytes < before.heapBytes + (80u << 20));  // of 300 MiB made; a budget is 16 MiB
+    ctx.collectGarbage();
     const auto after = ctx.stats();
-    CHECK(after.gcRuns == before.gcRuns);
     CHECK(after.liveObjects < before.liveObjects + 200);
     CHECK(after.liveStrings < before.liveStrings + 200);
     {
         std::vector<script::Value> held;
         for (int i = 0; i < 5000; ++i)
             held.push_back(ctx.eval("({ x: [1, 2, 3] })"));
+        ctx.collectGarbage();
         CHECK(ctx.stats().liveObjects > after.liveObjects + 9000);
     }
+    ctx.collectGarbage();
     CHECK(ctx.stats().liveObjects < after.liveObjects + 200);
 }
 
-TEST(garbageHeldThroughAnArrayDiesYoung)
+TEST(garbageHeldThroughAnArrayGoes)
 {
-    // Objects that an array holds and that hold the array's owner: the array counts them, and is garbage itself. A scan
-    // must free them all, and not keep them as an old cycle for the collector (which does not run here).
+    // Objects that an array holds and that hold the array's owner.
     script::Context::Options options;
     options.language = script::Language::JavaScript;
     options.memory = script::Context::Options::Memory::Deferred;
@@ -370,9 +344,6 @@ TEST(garbageHeldThroughAnArrayDiesYoung)
         "bad + ' ' + kept.length";
     const auto before = ctx.stats();
     CHECK_EQ(ctx.eval(program).toString(), std::string("0 60"));
-    const auto after = ctx.stats();
-    CHECK(after.gcRuns == before.gcRuns);
-#if defined(__aarch64__)
-    CHECK(after.liveObjects < before.liveObjects + 60000);  // of 480,000 made
-#endif
+    ctx.collectGarbage();
+    CHECK(ctx.stats().liveObjects < before.liveObjects + 2000);  // of 480,000 made; 60 of the owners are kept
 }

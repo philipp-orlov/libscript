@@ -1,21 +1,21 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Reference counting reclaims immediately; the cycle collector picks up the
-// rest. These tests watch the heap counters rather than the wall clock.
+// A tracing collector frees what nothing reaches. These tests watch the heap counters rather than the wall clock.
 
 #include "lang.hpp"
 #include "tests/test_util.hpp"
 
-TEST(acyclicGarbageGoesAwayWithoutCollecting)
+TEST(garbageGoesOnceEnoughOfItIsMade)
 {
+    // The engine collects when the heap has grown by its budget: garbage does not pile up past that.
     ts::Context ctx;
     ctx.eval("0");  // the first evaluation creates the engine's intrinsics
     const auto before = ctx.stats();
-    ctx.eval("for (let i = 0; i < 2000; i++) { const o = { a: i, b: [i, i] }; o.a; }");
+    ctx.eval("for (let i = 0; i < 2000000; i++) { const o = { a: i, b: [i, i] }; o.a; }");
     const auto after = ctx.stats();
-    CHECK(after.liveObjects < before.liveObjects + 200);
-    CHECK(after.gcRuns == before.gcRuns);
+    CHECK(after.gcRuns > before.gcRuns);
+    CHECK(after.heapBytes < before.heapBytes + (32u << 20));  // of 200 MiB made; a budget is 16 MiB
 }
 
 TEST(cyclesAreReclaimedByTheCollector)

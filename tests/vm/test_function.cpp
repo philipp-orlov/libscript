@@ -19,12 +19,13 @@ TEST(aClosureWithNoUpvaluesIsFortyEightBytes)
 {
     Fixture f;
     CodeBlock* code = f.vm.newCodeBlock(f.key("f"), 2, false);
+    f.vm.newFunction(nullptr, code, nullptr, 0);
     const std::uint64_t before = f.heapBytes();
     JSFunction* fn = f.vm.newFunction(nullptr, code, nullptr, 0);
-    f.vm.releaseCode(code);  // the function holds its own count
+    f.vm.releaseCode(code);  // the functions keep it
     CHECK_EQ(cellBytesOf(reinterpret_cast<CellPtr>(fn)), std::size_t(40));
-    CHECK_EQ(f.heapBytes() - before, std::uint64_t(40));
-    CHECK_EQ(mem::LocalHeap::usableSize(40), std::size_t(48));
+    CHECK_EQ(f.heapBytes() - before, std::uint64_t(48));
+    CHECK_EQ(TraceHeap::usableSize(40), std::size_t(48));
     release(toJSValue(fn));
 }
 
@@ -42,12 +43,10 @@ TEST(closuresHoldTheirBoxes)
         CHECK_EQ(cellBytesOf(reinterpret_cast<CellPtr>(fn)), sizeof(JSFunction) + 8u * n);
         for (std::uint32_t i = 0; i < n; ++i) {
             CHECK(fn->upvals()[i] == boxes[i]);
-            CHECK_EQ(headerOf(reinterpret_cast<CellPtr>(boxes[i]))->rc, std::uint32_t(2));
         }
-        for (vm::Box* b : boxes)
-            release(JSValue::cell(reinterpret_cast<CellPtr>(b)));
+        hold(toJSValue(fn));
         CHECK_EQ(f.cells(), std::uint64_t(n + 1));  // the boxes live on in the closure
-        release(toJSValue(fn));
+        unhold(toJSValue(fn));
         CHECK_EQ(f.cells(), std::uint64_t(0));
     }
 }
@@ -57,14 +56,13 @@ TEST(lengthNameAndPrototypeAppearOnDemand)
     Fixture f;
     JSObject* objectProto = f.vm.newObject(static_cast<JSObject*>(nullptr));
     f.vm.setIntrinsic(&f.vm.protos.object, objectProto);
-    release(toJSValue(objectProto));
+    const std::uint64_t before = f.cells();
     CodeBlock* code = f.vm.newCodeBlock(f.key("add"), 2, true);
     JSFunction* fn = f.vm.newFunction(nullptr, code, nullptr, 0);
     f.vm.releaseCode(code);
     // Nothing yet: a function that is only called costs no property storage.
     CHECK(fn->slots == nullptr);
     CHECK(fn->flags & JSFunction::kLazyProps);
-    CHECK_EQ(headerOf(reinterpret_cast<CellPtr>(fn))->rc, std::uint32_t(1));
 
     JSValue len = getProperty(f.vm, toJSValue(fn), f.vm.atoms.length);
     CHECK(len.isInt32() && len.asInt32() == 2);
@@ -83,9 +81,11 @@ TEST(lengthNameAndPrototypeAppearOnDemand)
     std::vector<std::string> names;
     fn->forEachOwn(f.vm, [&](Key k, std::uint8_t, JSValue) { names.push_back(toUtf8(static_cast<StringCell*>(k)->text())); });
     CHECK((names == std::vector<std::string>{"length", "name", "prototype"}));
-    // The prototype made a cycle: the function and its prototype outlive the last handle (until a collection).
-    release(toJSValue(fn));
-    CHECK(f.cells() >= 2);
+    // The prototype made a cycle: both go when nothing outside holds one of them.
+    hold(proto);
+    CHECK_EQ(f.cells(), before + 2);
+    unhold(proto);
+    CHECK_EQ(f.cells(), before);
 }
 
 TEST(aFunctionThatIsNotAConstructorHasNoPrototype)
@@ -98,7 +98,6 @@ TEST(aFunctionThatIsNotAConstructorHasNoPrototype)
     JSValue name = getProperty(f.vm, toJSValue(fn), f.vm.atoms.name);
     CHECK(isString(name) && asString(name)->length == 0);
     release(name);
-    CHECK_EQ(headerOf(reinterpret_cast<CellPtr>(fn))->rc, std::uint32_t(1));
     release(toJSValue(fn));
     CHECK_EQ(f.cells(), std::uint64_t(0));
 }

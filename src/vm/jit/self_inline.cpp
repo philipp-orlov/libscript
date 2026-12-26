@@ -132,6 +132,7 @@ std::vector<std::uint16_t> entryUndefs(const CodeBlock& c)
 
 CodeBlock* selfInline(VM& vm, CodeBlock* c, JSFunction* f)
 {
+    const VM::NoCollect noCollect(vm.ctx);
     // A very small function (`fib`) goes one level deeper: its copy stays small, and its calls are most of what it does.
     const int depth = vm.selfInlining == 2 && !vm.selfInliningSet && c->code.size() <= 20 ? 3 : vm.selfInlining;
     if (c->selfInlined)
@@ -343,8 +344,7 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c, JSFunction* f)
     d->inlinedFrom = c;
     ++c->refs;
     c->selfInlined = d;
-    // No count of its own: each function that takes it holds one (`tierUpBlock`).
-    --d->refs;
+    vm.releaseCode(d);  // (no count of its own: the functions that take it have it, `tierUpBlock`)
     return d;
 }
 
@@ -355,12 +355,10 @@ CodeBlock* tierUpBlock(VM& vm, JSFunction* f, CodeBlock* c)
     CodeBlock* d = selfInline(vm, c, f);
     if (!d)
         return c;
-    ++d->refs;
     if (c->only == f)
         c->only = nullptr;
     vm.functionMade(d, f);
     f->code = d;
-    vm.releaseCode(c);
     return d;
 }
 

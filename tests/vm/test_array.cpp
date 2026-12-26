@@ -26,30 +26,21 @@ TEST(anArrayIsNinetySixBytesWithSixElementsInPlaceAndHoldsEightByteElements)
     release(toJSValue(a));
 }
 
-TEST(elementsAreCountedAndReleased)
+TEST(anArrayKeepsItsElementsAndNoOthers)
 {
     Fixture f;
     JSArray* a = f.vm.newArray(nullptr);
-    std::vector<CellPtr> boxes;
-    for (int i = 0; i < 10; ++i) {
-        vm::Box* b = f.vm.newBox(num(i));
-        boxes.push_back(reinterpret_cast<CellPtr>(b));
-        retain(JSValue::cell(boxes.back()));
-        a->append(f.vm, JSValue::cell(boxes.back()));
-    }
-    for (CellPtr c : boxes)
-        CHECK_EQ(headerOf(c)->rc, std::uint32_t(2));
+    hold(toJSValue(a));
+    for (int i = 0; i < 10; ++i)
+        a->append(f.vm, JSValue::cell(reinterpret_cast<CellPtr>(f.vm.newBox(num(i)))));
+    CHECK_EQ(f.cells(), std::uint64_t(11));
     a->removeRange(f.vm, 2, 3);
     CHECK_EQ(a->length, std::uint32_t(7));
-    for (int i = 2; i < 5; ++i)
-        CHECK_EQ(headerOf(boxes[i])->rc, std::uint32_t(1));
+    CHECK_EQ(f.cells(), std::uint64_t(8));
     a->resize(f.vm, 5);
-    CHECK_EQ(headerOf(boxes[9])->rc, std::uint32_t(1));
-    release(toJSValue(a));
-    CHECK_EQ(headerOf(boxes[0])->rc, std::uint32_t(1));
-    CHECK_EQ(headerOf(boxes[5])->rc, std::uint32_t(1));
-    for (CellPtr c : boxes)
-        release(JSValue::cell(c));
+    CHECK_EQ(f.cells(), std::uint64_t(6));
+    CHECK_EQ(reinterpret_cast<vm::Box*>(a->at(4).asCell())->value.asInt32(), 7);
+    unhold(toJSValue(a));
     CHECK_EQ(f.cells(), std::uint64_t(0));
 }
 
@@ -69,7 +60,9 @@ TEST(setAtGrowsWithHolesAndMakesTheArraySparseForAHugeGap)
     CHECK(a->cls() == ObjClass::SparseArray);
     CHECK_EQ(a->length, std::uint32_t(0));
     CHECK_EQ(sparseLength(f.vm, a), std::uint32_t(0x7FFFFFF1u));
-    CHECK_EQ(headerOf(reinterpret_cast<CellPtr>(b))->rc, std::uint32_t(2));
+    hold(toJSValue(a));
+    CHECK_EQ(f.cells(), std::uint64_t(2));
+    unhold(toJSValue(a));
     release(JSValue::cell(reinterpret_cast<CellPtr>(b)));
     release(toJSValue(a));
 }

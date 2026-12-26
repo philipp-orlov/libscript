@@ -221,21 +221,11 @@ const bool stepCensus = [] {
 }();
 #endif
 
-/// What compiled code is handed in a deferred frame: a value it does not own. The runtime's answer, owned, loses its count
-/// (and waits in the zero-count table if that was the last); nothing runs before compiled code stores it in a frame.
+/// What the runtime hands compiled code: nothing runs before compiled code stores it in a frame or a register.
 inline std::uint64_t handOver(VM& vm, std::uint64_t bits) noexcept
 {
-    if (vm.deferred && bits)
-        vm.releaseDeferred(JSValue::raw(bits));
+    (void)vm;
     return bits;
-}
-
-/// `handOver` of a new plain object (owned, with no slot buffer) the runtime just made: young when it can be.
-inline std::uint64_t handOverNew(VM& vm, JSObject* o, std::uint32_t site) noexcept
-{
-    if (vm.youngAllowed() && vm.addYoung(reinterpret_cast<CellPtr>(o), site))
-        return toJSValue(o).bits;  // (its count is gone, as `handOver` would take it)
-    return handOver(vm, toJSValue(o).bits);
 }
 
 /// `handOver` of a step's answer: the result of a frame the interpreter returned from, or a step code.
@@ -914,10 +904,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, c
                     const std::uint64_t* q = p + 3;
                     for (std::uint32_t f = 0; f < n; ++f, q += wordsOf(q))
                         inl[*q & 0xFFFF] = valueOf(q);
-                    // (Young when it can be: its count is gone then, as `handOver` would take it.)
                     m = note(value, reinterpret_cast<CellPtr>(o));
-                    if (deferred && m >= 0 && vm->youngAllowed() && vm->addYoung(reinterpret_cast<CellPtr>(o), std::uint32_t(p[2])))
-                        mine[m] = false;
                 }
                 if (m < 0)
                     throw Error(ErrorCode::RangeError, "too many objects to make at once");
@@ -1273,10 +1260,8 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             if (!fr->construct && fr->fn && fr->fn->code == code) {
                 if (code->only == fr->fn)
                     code->only = nullptr;
-                ++copy->refs;
                 fr->fn->code = copy;
                 vm->functionMade(copy, fr->fn);
-                vm->releaseCode(code);  // the function's count of it; the copy holds one more
                 taken = true;
             }
             if (header == 0xFFFFFFFFu) {
@@ -1312,7 +1297,9 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
                     vm->functionMade(d, fr->fn);
                     code->mergedInto = d->uid;
                     code->mergedCopy = d;
-                    fr->fn->code = d;  // the function's count of `code` is now `d`'s
+                    fr->fn->code = d;
+                    ++code->refs;  // `d->mergedFrom`
+                    vm->releaseCode(d);  // (its functions have it)
                     // A small one, with the profile of what was hot already, is optimized soon.
                     if (vm->tier2Threshold > 0 && d->code.size() <= 200)
                         d->tier2Counter = vm->tier2Threshold / 8 + 1;
@@ -1398,10 +1385,8 @@ CodeBlock* mergedBlock(VM& vm, JSFunction* f) noexcept
         return c;
     if (c->only == f)
         c->only = nullptr;
-    ++d->refs;
     f->code = d;
     vm.functionMade(d, f);
-    vm.releaseCode(c);  // (`d` holds it on)
     return d;
 }
 
@@ -1681,12 +1666,12 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
 
 /// `this` for `new f(...)` from compiled code: an object inheriting from `f.prototype` (an ordinary function: the property
 /// is its third slot). Owned; 0 with the exception parked.
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNewThis(VM* vm, JSFunction* f, std::uint32_t site)
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNewThis(VM* vm, JSFunction* f)
 {
     try {
         const JSValue pv = *f->slotAt(2);
         Shape* root = vm->rootShapeFor(isObject(pv) ? asObject(pv) : vm->protos.object, 3);
-        return handOverNew(*vm, vm->newObject(root, newSlotsOf(*vm, f, root)), site);
+        return toJSValue(vm->newObject(root, newSlotsOf(*vm, f, root))).bits;
     } catch (...) {
         pendingException = std::current_exception();
         return 0;
@@ -1718,8 +1703,8 @@ extern "C" SCRIPT_JIT_ABI bool scriptVmJitAppendInPlace(JSValue* slot, std::uint
         return false;
     StringCell* s = asString(*slot);
     StringCell* t = asString(y);
-    if (s->rt && s->rt->deferredVm)
-        return false;  // a deferred frame holds it without a count: one count says nothing
+    if (s->traced)
+        return false;  // no count says who holds it
     if (s->interned || s->rc != 1 || (s->bits & StringCell::kOutOfLine) || (t->bits & StringCell::kOutOfLine))
         return false;
     const std::size_t length = std::size_t(s->length) + t->length;
@@ -2065,14 +2050,13 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaDatePart(std::uint64_t self, 
     return datePartQuick(JSValue::raw(self), std::uintptr_t(part), &out) ? out.bits : 0;
 }
 
-extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewObject(VM* vm, std::uint32_t shape, std::uint32_t aux, std::uint32_t site)
+extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewObject(VM* vm, std::uint32_t shape, std::uint32_t aux)
 {
     try {
         auto* o = static_cast<JSObject*>(vm->allocCell(JSObject::bytesFor(std::uint8_t(aux)), Kind::Object, ObjClass::Plain,
                                                        std::uint8_t(aux)));
         o->h.shape = shape;
         o->slots = nullptr;
-        handOverNew(*vm, o, site);
         return o;
     } catch (...) {
         return nullptr;
@@ -2131,7 +2115,6 @@ constexpr std::int32_t kVmPairOut = std::int32_t(offsetof(VM, pairOut));
 constexpr std::int32_t kVmStackFloor = std::int32_t(offsetof(VM, jitStackFloor));
 constexpr std::int32_t kCbMade = std::int32_t(offsetof(CodeBlock, made));
 constexpr std::int32_t kCbMergedCopy = std::int32_t(offsetof(CodeBlock, mergedCopy));
-constexpr std::int32_t kCbRefs = std::int32_t(offsetof(CodeBlock, refs));
 constexpr std::int32_t kFnCode = std::int32_t(offsetof(JSFunction, code));
 constexpr std::int32_t kFnFlags = std::int32_t(offsetof(JSFunction, flags));
 constexpr std::int32_t kCbTier1 = std::int32_t(offsetof(CodeBlock, tier1));
@@ -2219,7 +2202,7 @@ constexpr std::int32_t kObjInline = 24;
 constexpr std::int32_t kBoxValue = 16;
 constexpr std::int32_t kFnUpvals = std::int32_t(sizeof(JSFunction));
 constexpr std::uint8_t kObjectKind = 0x80 | std::uint8_t(Kind::Object);
-constexpr std::int32_t kHdrCls = 4, kHdrFlags = 5, kHdrAux = 6, kHdrKind = 7, kHdrRc = 8, kHdrGc = 12;
+constexpr std::int32_t kHdrCls = 4, kHdrFlags = 5, kHdrAux = 6, kHdrKind = 7;
 constexpr std::int32_t kValidityValid = 4;
 
 /// What the baseline code does with an array of int32s or of doubles (`JSArray`), once for all code: an element read
@@ -2562,6 +2545,7 @@ public:
         }
         commitCode(span, a_.buf.data(), a_.buf.size());
         auto* t = new Tier1Code;
+        vm_.ctx.hastenCollection(span.bytes);
         t->rx = span.rx;
         t->bytes = span.bytes;
         t->entry = t->ctorEntry = t->argsEntry = t->rx;
@@ -2809,19 +2793,18 @@ private:
     /// Whether `allocObject` can make an object with `aux` inline slots here.
     bool canAllocObject(std::uint8_t aux) const
     {
-        return mem::LocalHeap::kCanPopInline && !vm_.ctx.options.memoryLimit && JSObject::bytesFor(aux) <= 256;
+        return JSObject::bytesFor(aux) <= 256;
     }
-    bool allocObject(std::uint32_t shape, std::uint8_t aux, Label& slow, bool shapeInR8 = false, std::uint32_t site = 0)
+    bool allocObject(std::uint32_t shape, std::uint8_t aux, Label& slow, bool shapeInR8 = false)
     {
         if (!canAllocObject(aux))
             return false;
         CellHeader h{};
         h.shape = shape;
         h.cls = std::uint8_t(ObjClass::Plain);
-        h.flags = cellflags::kYoung;
         h.aux = aux;
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
-        allocCellHere(JSObject::bytesFor(aux), h, slow, shapeInR8, site);
+        allocCellHere(JSObject::bytesFor(aux), h, slow, shapeInR8);
         a_.mov(mem(RAX, kObjSlots), 0);
         return true;
     }
@@ -2830,7 +2813,7 @@ private:
     void promiseNew(std::uint32_t i, const Ins& in)
     {
         const std::size_t promiseBytes = JSObject::bytesFor(JSObject::kPromiseSlots) + JSObject::kPromiseStateBytes;
-        if (!mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit || promiseBytes > mem::LocalHeap::kMaxSmall) {
+        if (promiseBytes > TraceHeap::kMaxSmall) {
             helperOp(i, &helperThunk<jitPromiseNew>);
             return;
         }
@@ -2839,7 +2822,6 @@ private:
         CellHeader h{};
         h.shape = bi::promiseCellImage(vm_, words);
         h.cls = std::uint8_t(ObjClass::Promise);
-        h.flags = cellflags::kYoung;
         h.aux = JSObject::kPromiseSlots;
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
         allocCellHere(promiseBytes, h, bad, false);
@@ -2865,7 +2847,7 @@ private:
             CellHeader f{};
             f.shape = bi::resolverCellImage(vm_, which, &shared);
             f.cls = std::uint8_t(ObjClass::Function);
-            f.flags = cellflags::kYoung | cellflags::kHasRare;
+            f.flags = cellflags::kHasRare;
             f.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
             allocCellHere(JSFunction::bytesFor(1), f, bad, false);
             a_.movImm(RCX, reinterpret_cast<std::uint64_t>(shared));
@@ -2876,7 +2858,6 @@ private:
                                (std::uint64_t(1) << 32));
             a_.mov(mem(RAX, std::int32_t(offsetof(JSFunction, flags))), RCX);
             a_.mov(RCX, R(in.a));
-            retain(RCX);
             a_.mov(mem(RAX, std::int32_t(sizeof(JSFunction))), RCX);
             write(in.a + 1u + unsigned(which), RAX);
         }
@@ -2884,16 +2865,13 @@ private:
     /// An empty array of `Array.prototype`, its elements in place, made as `VM::newArray` does; else `slow`. The array,
     /// owned, in rax; clobbers rcx, rdx, rsi. False when it cannot be done here at all. `cls`: its kind, and `site`:
     /// the place that makes it (`JSArray::site`).
-    bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0, std::uint32_t youngSite = 0)
+    bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0)
     {
-        if (!mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit)
-            return false;
         CellHeader h{};
         h.shape = vm_.rootShapeFor(cls == ObjClass::Arguments ? vm_.protos.arguments : vm_.protos.array, 0)->id;
         h.cls = std::uint8_t(cls);
-        h.flags = cellflags::kYoung;
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
-        allocCellHere(sizeof(JSArray), h, slow, false, youngSite);
+        allocCellHere(sizeof(JSArray), h, slow, false);
         static_assert(offsetof(JSArray, capacity) == offsetof(JSArray, length) + 4, "length and capacity in one store");
         a_.mov(mem(RAX, kObjSlots), 0);
         a_.lea(RDX, mem(RAX, std::int32_t(offsetof(JSArray, small))));
@@ -2951,111 +2929,26 @@ private:
         a_.inc32(mem(array, kArrayPacked));
         a_.bind(keep);
     }
-    /// A cell of `bytes` with header `h` (its shape or-ed with r8 when `shapeInR8`) and a count of one, made here as
-    /// `VM::allocCell` does, counters and all, when the heap's current block has room and no collection is due; else
-    /// `slow`. The cell in rax; clobbers rcx, rdx, rsi.
-    void allocCellHere(std::size_t bytes, const CellHeader& h, Label& slow, bool shapeInR8, std::uint32_t site = 0)
+    /// A cell of `bytes` with header `h` (its shape or-ed with r8 when `shapeInR8`), made here as `VM::allocCell` does, when
+    /// the heap has a run of free slots for its size; else `slow`. The cell in rax; clobbers rcx, rdx, rsi. The only place
+    /// that knows how a cell is made; what is in the cell is the caller's to write, before anything can collect
+    /// (docs/vm-core.md, "Allocating a cell").
+    void allocCellHere(std::size_t bytes, const CellHeader& h, Label& slow, bool shapeInR8)
     {
-        const bool youngCell = site && def_ && vm_.young;
-        Label counted;
-        auto& ctx = vm_.ctx;
-        auto at = [&](const void* field) {
-            return std::int32_t(reinterpret_cast<const char*>(field) - reinterpret_cast<const char*>(&ctx));
-        };
-        auto atVm = [&](const void* field) {
-            return std::int32_t(reinterpret_cast<const char*>(field) - reinterpret_cast<const char*>(&vm_));
-        };
-        a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&ctx));
-        // A collection due: the runtime's way. (Not looked at for a young cell until the young list is full: the
-        // budgets are then up to that many cells late.)
-        auto budgets = [&]() {
-            a_.mov(RAX, mem(RCX, at(&ctx.heapBytes)));
-            a_.cmp(RAX, mem(RCX, at(&ctx.nextGcBytes)));
-            a_.jcc(CAE, slow);
-            a_.mov(RAX, mem(RCX, at(&ctx.liveObjects)));
-            a_.alu(0, RAX, mem(RCX, at(&ctx.liveStrings)));
-            a_.cmp(RAX, mem(RCX, at(&ctx.nextGcCells)));
-            a_.jcc(CAE, slow);
-            a_.mov(RAX, mem(R12, atVm(&vm_.liveCells)));
-            a_.cmp(RAX, mem(R12, atVm(&vm_.cellBudget_)));
-            a_.jcc(CAE, slow);
-        };
-        if (!youngCell)
-            budgets();
-        // A slot of the current block, a free one or one not carved yet, into rax, its header's first word written.
-        auto pop = [&]() {
-            Label carve, got;
-            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(vm_.heap.currentBlockOf(bytes)));
-            a_.mov(RDX, mem(RDX, 0));
-            a_.mov(RAX, mem(RDX, std::int32_t(mem::LocalHeap::kBlockFreeOffset)));
-            a_.test(RAX, RAX);
-            a_.jcc(CE, carve);
-            a_.mov(RSI, mem(RAX, 0));
-            a_.mov(mem(RDX, std::int32_t(mem::LocalHeap::kBlockFreeOffset)), RSI);
-            a_.jmp(got);
-            a_.bind(carve);
-            a_.mov(RAX, mem(RDX, std::int32_t(mem::LocalHeap::kBlockBumpOffset)));
-            a_.cmp(RAX, mem(RDX, std::int32_t(mem::LocalHeap::kBlockEndOffset)));
-            a_.jcc(CE, slow);
-            a_.mov32(RSI, mem(RDX, std::int32_t(mem::LocalHeap::kBlockSlotBytesOffset)));
-            a_.alu(0, mem(RDX, std::int32_t(mem::LocalHeap::kBlockBumpOffset)), RSI);
-            a_.bind(got);
-            a_.inc32(mem(RDX, std::int32_t(mem::LocalHeap::kBlockLiveOffset)));
-            std::uint64_t word;
-            std::memcpy(&word, &h, sizeof word);
-            a_.movImm(RSI, word);
-            if (shapeInR8)
-                a_.or_(RSI, R8);
-            a_.mov(mem(RAX, 0), RSI);
-        };
-        // The cell, held by a frame only and with no count, into the list at `top` (`gcWord` in its header).
-        auto push = [&](CellPtr* const* top, std::uint32_t gcWord) {
-            a_.movImm(RSI, std::uint64_t(gcWord) << 32);
-            a_.mov(mem(RAX, 8), RSI);
-            a_.mov(RSI, mem(R12, atVm(top)));
-            a_.mov(mem(RSI, 0), RAX);
-            a_.aluI(0, RSI, 8);
-            a_.mov(mem(R12, atVm(top)), RSI);
-        };
-        if (youngCell) {
-            // Young, into the young list, unless that is full or the site makes old cells: then as below.
-            Label tableWay, made;
-            a_.movImm(RSI, reinterpret_cast<std::uint64_t>(&vm_.allocSite(site).old));
-            a_.cmpI8(mem(RSI, 0), 0);
-            a_.jcc(CNE, tableWay);
-            a_.mov(RSI, mem(R12, atVm(&vm_.youngTop_)));
-            a_.cmp(RSI, mem(R12, atVm(&vm_.youngEnd_)));
-            a_.jcc(CAE, tableWay);
-            pop();
-            push(&vm_.youngTop_, VM::kYoungGc | (site << VM::kSiteShift));
-            // Counted when it lives on (`VM::makeOld`, `collectYoung`), not now.
-            a_.aluI(0, mem(RCX, at(&ctx.totalAllocated)), std::int32_t(bytes));
-            a_.jmp(counted);
-            a_.bind(tableWay);
-            budgets();
-            a_.mov(RSI, mem(R12, atVm(&vm_.zctTop_)));
-            a_.cmp(RSI, mem(R12, atVm(&vm_.zctEnd_)));
-            a_.jcc(CAE, slow);
-            pop();
-            push(&vm_.zctTop_, VM::kInZct);
-            a_.bind(made);
-        } else if (def_) {
-            // Held by a frame only, the cell goes into the zero-count table: the runtime's way when that is full.
-            a_.mov(RSI, mem(R12, atVm(&vm_.zctTop_)));
-            a_.cmp(RSI, mem(R12, atVm(&vm_.zctEnd_)));
-            a_.jcc(CAE, slow);
-            pop();
-            push(&vm_.zctTop_, VM::kInZct);
-        } else {
-            pop();
-            a_.mov(mem(RAX, 8), 1);
-        }
-        a_.aluI(0, mem(RCX, at(&ctx.heapBytes)), std::int32_t(bytes));
-        a_.aluI(0, mem(RCX, at(&ctx.totalAllocated)), std::int32_t(bytes));
-        a_.aluI(0, mem(RCX, at(&ctx.liveObjects)), 1);
-        a_.aluI(0, mem(R12, atVm(&vm_.ownedBytes_)), std::int32_t(bytes));
-        a_.aluI(0, mem(R12, atVm(&vm_.liveCells)), 1);
-        a_.bind(counted);
+        TraceHeap::Room& room = *vm_.ctx.traced->room(TraceHeap::Space::Cells, bytes);
+        a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&room));
+        a_.mov(RAX, mem(RCX, std::int32_t(offsetof(TraceHeap::Room, bump))));
+        a_.cmp(RAX, mem(RCX, std::int32_t(offsetof(TraceHeap::Room, end))));
+        a_.jcc(CE, slow);
+        a_.lea(RSI, mem(RAX, std::int32_t(TraceHeap::usableSize(bytes))));
+        a_.mov(mem(RCX, std::int32_t(offsetof(TraceHeap::Room, bump))), RSI);
+        std::uint64_t word;
+        std::memcpy(&word, &h, sizeof word);
+        a_.movImm(RSI, word);
+        if (shapeInR8)
+            a_.or_(RSI, R8);
+        a_.mov(mem(RAX, 0), RSI);
+        a_.mov(mem(RAX, 8), 0);
     }
     /// The value in `v` is a string (a cell of the core's own kind String), else `bad`.
     void needString(Reg v, Label& bad)
@@ -3996,101 +3889,15 @@ private:
         afterGeneric(i);
     }
 
-    // ---- counting ----
-    /// One more count for the value in `r`, if it is a cell.
-    void retain(Reg r)
-    {
-        Label done;
-        a_.test(r, R15);
-        a_.jcc(CNE, done);
-        a_.inc32(mem(r, kHdrRc));
-        a_.bind(done);
-    }
-    /// One count fewer for the value in `r`; the cell is destroyed at zero. Clobbers rdi and, through the call, every
-    /// caller-saved register.
-    void release(Reg r)
-    {
-        Label done;
-        a_.test(r, R15);
-        a_.jcc(CNE, done);
-        a_.dec32(mem(r, kHdrRc));
-        a_.jcc(CNE, done);
-        if (def_ && r != RDI) {
-            // Deferred: a cell of this family into the zero-count table in line, unless it is there or the table is full.
-            Label slowFree;
-            a_.testI8(mem(r, kHdrKind), 0x80);
-            a_.jcc(CE, slowFree);
-            a_.cmpI32(mem(r, kHdrGc), 0);  // in the table already, or young (freed by the scan)
-            a_.jcc(CNE, done);
-            a_.mov(RDI, mem(R12, vmOffset(&vm_.zctTop_)));
-            a_.cmp(RDI, mem(R12, vmOffset(&vm_.zctEnd_)));
-            a_.jcc(CAE, slowFree);
-            a_.mov(mem(RDI, 0), r);
-            a_.aluI(0, RDI, 8);
-            a_.mov(mem(R12, vmOffset(&vm_.zctTop_)), RDI);
-            a_.mov32(mem(r, kHdrGc), std::int32_t(VM::kInZct));
-            a_.jmp(done);
-            a_.bind(slowFree);
-        }
-        if (r != RDI)
-            a_.mov(RDI, r);
-        a_.call(free_);
-        a_.bind(done);
-    }
-    /// Whether stores into objects look for a young one (docs/vm-core.md, "Young cells"), which counts nothing.
-    bool youngStores() const { return vm_.young && def_; }
-    /// Jumps to `yng` when the object in `obj` is young. Emits nothing without young cells.
-    void ifYoung(Reg obj, Label& yng)
-    {
-        if (!youngStores())
-            return;
-        a_.testI8(mem(obj, kHdrGc), std::uint8_t(VM::kYoungGc));
-        a_.jcc(CNE, yng);
-    }
-    /// One more count for the value in `v`, about to go into the object in `obj`, unless that is young.
-    void retainInto(Reg obj, Reg v)
-    {
-        Label yng;
-        ifYoung(obj, yng);
-        retain(v);
-        a_.bind(yng);
-    }
-    /// [rdx] = rcx, a slot of the object in rax: counted and the old value let go, unless the object is young. Clobbers rsi,
-    /// rdi and, through `release`, the caller-saved registers.
-    void storeSlotCounted()
-    {
-        Label yng, done;
-        ifYoung(RAX, yng);
-        retain(RCX);
-        a_.mov(RSI, mem(RDX, 0));
-        a_.mov(mem(RDX, 0), RCX);
-        release(RSI);
-        if (youngStores()) {
-            a_.jmp(done);
-            a_.bind(yng);
-            a_.mov(mem(RDX, 0), RCX);
-            a_.bind(done);
-        }
-    }
-    /// The value of the box in rax = rcx: counted and the old value let go, unless the box is young (it counts nothing).
-    /// `mayBeCell`: whether the new value may be a cell. Clobbers rsi, rdi and, through `release`, the caller-saved
-    /// registers.
-    void storeBoxCounted(bool mayBeCell = true)
-    {
-        Label yng, done;
-        ifYoung(RAX, yng);
-        if (mayBeCell)
-            retain(RCX);
-        a_.mov(RSI, mem(RAX, kBoxValue));
-        a_.mov(mem(RAX, kBoxValue), RCX);
-        release(RSI);
-        if (youngStores()) {
-            a_.jmp(done);
-            a_.bind(yng);
-            a_.mov(mem(RAX, kBoxValue), RCX);
-            a_.bind(done);
-        }
-    }
+    // ---- storing references ----
+    // A reference from cell to cell, or from a frame, is not counted, and the old value of a slot needs nothing: these say
+    // where a barrier would go (docs/vm-core.md, "Storing a reference").
+    void retain(Reg) {}
+    void release(Reg) {}
+    /// [rdx] = rcx, a slot of the object in rax.
+    void storeSlot() { a_.mov(mem(RDX, 0), RCX); }
+    /// The value of the box in rax = rcx.
+    void storeBox() { a_.mov(mem(RAX, kBoxValue), RCX); }
     /// Where a field of the VM is from r12.
     std::int32_t vmOffset(const void* field) const
     {
@@ -4883,45 +4690,20 @@ private:
     }
     /// The SSA tier, at a call: the frame registers whose slots hold no cell (`windowPlain`).
     std::vector<std::uint8_t> ssaPlainWin_;
-    /// The caller registers past a call's arguments, `r9` the callee's registers and `rsi` its register count: those it
-    /// covers made undefined, a cell in one taking the long way. A plain one (dead, never a cell) is written whether
-    /// covered or not.
-    void clearWindow(std::uint32_t i, unsigned base, unsigned argc, unsigned window, Label& helper)
+    /// The registers of a call's parameters that it has no argument for, `r9` the callee's registers.
+    void clearWindow(unsigned argc)
     {
-        if (def_) {
-            // Dead temporaries of the caller: nothing counted to let go of. The parameters there is no argument for (`rcx`
-            // the callee's block) become undefined; its code sees to its other registers.
-            Label next, done;
-            a_.movzx16(RDI, mem(RCX, kCbNparams));
-            a_.bind(next);
-            a_.aluI32(7, RDI, std::int32_t(argc));
-            a_.jcc(CBE, done);
-            a_.mov(mem(R9, RDI, 8), std::int32_t(kUndefined));
-            a_.aluI32(5, RDI, 1);
-            a_.jmp(next);
-            a_.bind(done);
-            return;
-        }
-        for (unsigned r = 1 + argc; r < window; ++r) {
-            if (windowPlain(i, base + 1 + r)) {
-                a_.mov(mem(R9, std::int32_t(8 * r)), std::int32_t(kUndefined));
-                continue;
-            }
-            // A cell there (a dead temporary of the caller) is let go of here unless this is its last count, which the long
-            // way frees.
-            Label skip, plain;
-            a_.aluI32(7, RSI, std::int32_t(r));
-            a_.jcc(CBE, skip);
-            a_.mov(RDI, mem(R9, std::int32_t(8 * r)));
-            a_.test(RDI, R15);
-            a_.jcc(CNE, plain);
-            a_.cmpI32(mem(RDI, kHdrRc), 1);
-            a_.jcc(CBE, helper);
-            a_.dec32(mem(RDI, kHdrRc));
-            a_.bind(plain);
-            a_.mov(mem(R9, std::int32_t(8 * r)), std::int32_t(kUndefined));
-            a_.bind(skip);
-        }
+        // Dead temporaries of the caller: nothing counted to let go of. The parameters there is no argument for (`rcx`
+        // the callee's block) become undefined; its code sees to its other registers.
+        Label next, done;
+        a_.movzx16(RDI, mem(RCX, kCbNparams));
+        a_.bind(next);
+        a_.aluI32(7, RDI, std::int32_t(argc));
+        a_.jcc(CBE, done);
+        a_.mov(mem(R9, RDI, 8), std::int32_t(kUndefined));
+        a_.aluI32(5, RDI, 1);
+        a_.jmp(next);
+        a_.bind(done);
     }
     void clearReg(unsigned r)
     {
@@ -5774,8 +5556,6 @@ void Baseline::emit(std::uint32_t i)
     case Op::LoadK: {
         const JSValue k = code_->consts[in.kIndex()];
         a_.movImm(RAX, k.bits);
-        if (k.isCell() && !def_)
-            a_.inc32(mem(RAX, kHdrRc));
         write(in.a, RAX);
         return;
     }
@@ -5871,17 +5651,11 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::CopyBox: {
         // A loop's fresh binding: a box made here with the value of the one in the register, which it takes the place of.
-        if (!mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit) {
-            helperOp(i, &helperThunk<jitCopyBox>);
-            return;
-        }
         CellHeader h{};
-        h.flags = cellflags::kYoung;
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Box));
-        allocCellHere(sizeof(Box), h, slow(i, &helperThunk<jitCopyBox>), false, vm_.allocSiteFor(code_, i));
+        allocCellHere(sizeof(Box), h, slow(i, &helperThunk<jitCopyBox>), false);
         a_.mov(RCX, R(in.a));
         a_.mov(RCX, mem(RCX, std::int32_t(offsetof(Box, value))));
-        retainInto(RAX, RCX);  // the box's own, unless it is young: the old box keeps its own
         a_.mov(mem(RAX, std::int32_t(offsetof(Box, value))), RCX);
         write(in.a, RAX);
         return;
@@ -6236,7 +6010,7 @@ void Baseline::emit(std::uint32_t i)
         a_.testI8(mem(RAX, kStrBits), StringCell::kSole);
         a_.jcc(CE, done);
         a_.andI8(mem(RAX, kStrBits), std::uint8_t(~StringCell::kSole));
-        a_.cmpI32(mem(RAX, std::int32_t(offsetof(detail::GCObject, cellBytes))), std::int32_t(mem::LocalHeap::kMaxSmall));
+        a_.cmpI32(mem(RAX, std::int32_t(offsetof(detail::GCObject, cellBytes))), std::int32_t(TraceHeap::kMaxSmall));
         a_.jcc(CA, slow(i, &helperThunk<jitBinary>));
         a_.bind(done);
         return;
@@ -6349,7 +6123,7 @@ void Baseline::emit(std::uint32_t i)
         a_.mov(RAX, R(in.a));
         boxWrite(RAX);
         a_.mov(RCX, R(in.b));
-        storeBoxCounted();
+        storeBox();
         return;
     case Op::GetUpval:
         a_.mov(RAX, mem(R13, kFrameFn));
@@ -6362,7 +6136,7 @@ void Baseline::emit(std::uint32_t i)
         a_.mov(RAX, mem(RAX, kFnUpvals + std::int32_t(8 * in.a)));
         boxWrite(RAX);
         a_.mov(RCX, R(in.b));
-        storeBoxCounted();
+        storeBox();
         return;
     case Op::GetProp:
         getProp(i, in);
@@ -6408,8 +6182,6 @@ void Baseline::emit(std::uint32_t i)
         a_.cmpI32(mem(RAX, 0), std::int32_t(only->h.shape));
         a_.jcc(CNE, other);
         a_.movImm(RAX, toJSValue(parent).bits);
-        if (!def_)
-            a_.inc32(mem(RAX, kHdrRc));
         write(in.a, RAX);
         return;
     }
@@ -6459,7 +6231,7 @@ void Baseline::emit(std::uint32_t i)
         const CodeBlock* child = code_->children[in.b];
         const std::uint32_t n = std::uint32_t(child->upvals.size());
         const std::size_t bytes = JSFunction::bytesFor(n);
-        if (!mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit || bytes > 128 || JSFunction::outOfLine(n) ||
+        if (bytes > 128 || JSFunction::outOfLine(n) ||
             (child->flags & CodeBlock::kGenerator)) {
             helperOp(i, &helperThunk<jitClosure>);
             return;
@@ -6481,14 +6253,11 @@ void Baseline::emit(std::uint32_t i)
         CellHeader h{};
         h.shape = vm_.rootShapeFor(vm_.protos.function, 0)->id;
         h.cls = std::uint8_t(ObjClass::Function);
-        h.flags = cellflags::kYoung;
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
-        // Young where the frames are deferred (docs/vm-core.md, "Young cells"): it then holds no count of its variables.
-        allocCellHere(bytes, h, slow(i, &helperThunk<jitClosure>), false, vm_.allocSiteFor(code_, i));
+        allocCellHere(bytes, h, slow(i, &helperThunk<jitClosure>), false);
         a_.mov(mem(RAX, kObjSlots), 0);
         childOrCopy();
         a_.mov(mem(RAX, kFnCode), RCX);
-        a_.inc32(mem(RCX, kCbRefs));
         a_.movImm(RCX, (JSFunction::kLazyProps | (child->constructor ? JSFunction::kConstructor : 0u) | vm_.realmBits) | (std::uint64_t(n) << 32));
         static_assert(offsetof(JSFunction, nUpvals) == offsetof(JSFunction, flags) + 4, "written together");
         a_.mov(mem(RAX, kFnFlags), RCX);
@@ -6505,38 +6274,21 @@ void Baseline::emit(std::uint32_t i)
             }
             a_.mov(mem(RAX, std::int32_t(sizeof(JSFunction) + 8 * k)), RCX);
         }
-        if (n) {
-            Label yng;
-            ifYoung(RAX, yng);
-            for (std::uint32_t k = 0; k < n; ++k) {
-                a_.mov(RCX, mem(RAX, std::int32_t(sizeof(JSFunction) + 8 * k)));
-                a_.inc32(mem(RCX, std::int32_t(detail::kCellCountOffset)));
-            }
-            a_.bind(yng);
-        }
         write(in.a, RAX);
         return;
     }
     case Op::NewBox: {
-        if (!mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit) {
-            helperOp(i, &helperThunk<jitNewBox>);
-            return;
-        }
         CellHeader h{};
-        h.flags = cellflags::kYoung;
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Box));
-        allocCellHere(sizeof(Box), h, slow(i, &helperThunk<jitNewBox>), false, vm_.allocSiteFor(code_, i));
+        allocCellHere(sizeof(Box), h, slow(i, &helperThunk<jitNewBox>), false);
         a_.mov(RCX, R(in.a));
-        if (def_)
-            retainInto(RAX, RCX);  // the box's own, unless it is young; a counted register's count becomes the box's
         a_.mov(mem(RAX, std::int32_t(offsetof(Box, value))), RCX);
         a_.mov(R(in.a), RAX);
         return;
     }
     case Op::NewObject: {
         Label& bad = slow(i, &helperThunk<jitNewObject>);
-        if (!allocObject(vm_.rootShapeFor(vm_.protos.object, std::uint8_t(in.b))->id, std::uint8_t(in.b), bad, false,
-                         vm_.allocSiteFor(code_, i))) {
+        if (!allocObject(vm_.rootShapeFor(vm_.protos.object, std::uint8_t(in.b))->id, std::uint8_t(in.b), bad)) {
             a_.jmp(bad);
             return;
         }
@@ -6550,20 +6302,20 @@ void Baseline::emit(std::uint32_t i)
             break;
         }
         // A literal of a few elements: the array made here, its elements in place.
-        if (in.b > JSArray::kSmall || !mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit) {
+        if (in.b > JSArray::kSmall) {
             helperOp(i, &helperThunk<jitNewArray>);
             break;
         }
         Label& sl = slow(i, &helperThunk<jitNewArray>);
         if (in.c == 2) {
             // A function's `arguments` object, made where the function runs in place (merge_inline.cpp).
-            allocArray(sl, ObjClass::Arguments, 0, vm_.allocSiteFor(code_, i));
+            allocArray(sl, ObjClass::Arguments);
         } else if (in.c && vm_.arrayKinds) {
             // A program's empty array: of the kind that arrays made at this place turned into (`VM::newFreshArray`), else
             // of int32s. The place is asked each time: it may learn after this code is made.
             if (code_->elemProf.empty())
                 code_->elemProf.assign(code_->code.size(), 0);
-            allocArray(sl, ObjClass::Array, vm_.arraySiteOf(code_, i), vm_.allocSiteFor(code_, i));
+            allocArray(sl, ObjClass::Array, vm_.arraySiteOf(code_, i));
             Label made, ints;
             a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->elemProf[i]));
             a_.testI8(mem(RDX, 0), elemprof::kArray);
@@ -6576,7 +6328,7 @@ void Baseline::emit(std::uint32_t i)
             a_.mov8(mem(RAX, kHdrCls), RCX);
             a_.bind(made);
         } else {
-            allocArray(sl, ObjClass::Array, 0, vm_.allocSiteFor(code_, i));
+            allocArray(sl);
         }
         write(in.a, RAX);
         break;
@@ -8361,7 +8113,7 @@ void Baseline::cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic
     a_.lea(RDX, mem(RDX, RSI, 8));
     a_.bind(have);
     a_.mov(RCX, R(in.c));
-    storeSlotCounted();
+    storeSlot();
 }
 
 /// The store of `in` to the object in rax, whose shape is known: to its slot `index`, or (`next`) as the property that moves it
@@ -8375,7 +8127,7 @@ void Baseline::putPropKnown(const Ins& in, std::uint32_t shape, std::uint32_t in
         a_.mov(RCX, R(in.c));
         a_.cmp(RCX, mem(RDX, 0));
         a_.jcc(CE, same);
-        storeSlotCounted();
+        storeSlot();
         a_.bind(same);
         return;
     }
@@ -8389,7 +8141,6 @@ void Baseline::putPropKnown(const Ins& in, std::uint32_t shape, std::uint32_t in
     a_.jcc(CNE, bad);
     addSlot(shape, index, bad);
     a_.mov(RCX, R(in.c));
-    retainInto(RAX, RCX);
     a_.mov(mem(RDX, 0), RCX);
     a_.mov32(mem(RAX, 0), std::int32_t(next));
 }
@@ -8649,7 +8400,6 @@ void Baseline::defPrivate(std::uint32_t i, const Ins& in)
     a_.alu32(7, RSI, RDI);
     a_.jcc(CAE, bad);
     a_.mov(RCX, R(in.c));
-    retainInto(RAX, RCX);
     a_.mov(mem(RAX, RSI, 8, kObjInline), RCX);
     a_.mov32(RSI, mem(RDX, kPrivNext));
     a_.mov32(mem(RAX, 0), RSI);
@@ -8771,7 +8521,7 @@ void Baseline::putElem(std::uint32_t i, const Ins& in)
         a_.bind(notInt);
         privateSlot(i, bad);
         a_.mov(RCX, R(in.c));
-        storeSlotCounted();
+        storeSlot();
     }
     a_.jmp(done);
     // An array of int32s or of doubles (never frozen, always extensible) takes what it holds, with nothing to count or
@@ -8836,7 +8586,6 @@ void Baseline::initProp(std::uint32_t i, const Ins& in)
         a_.jcc(CAE, bad);
         a_.lea(RDX, mem(RAX, RCX, 8, kObjInline));
         a_.mov(RCX, R(in.c));
-        retainInto(RAX, RCX);
         a_.mov(mem(RDX, 0), RCX);
         a_.movImm(RSI, reinterpret_cast<std::uint64_t>(ic));
         a_.mov32(RCX, mem(RSI, std::int32_t(offsetof(InlineCache, next))));
@@ -8849,7 +8598,6 @@ void Baseline::initProp(std::uint32_t i, const Ins& in)
     a_.jcc(CNE, bad);
     addSlot(ic->shape, ic->index, bad);
     a_.mov(RCX, R(in.c));
-    retainInto(RAX, RCX);
     a_.mov(mem(RDX, 0), RCX);
     a_.mov32(mem(RAX, 0), std::int32_t(ic->next));
 }
@@ -9047,7 +8795,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     }
     // The sequence for a callee in `calleeReg` with `nargs` arguments; a native callee goes to `isNative`. `note`: the callee is
     // noted in the site's profile.
-    auto fastCall = [&](unsigned calleeReg, unsigned nargs, unsigned frameWindow, bool note, Label& isNative, Label& miss) {
+    auto fastCall = [&](unsigned calleeReg, unsigned nargs, bool note, Label& isNative, Label& miss) {
             // A script function that is compiled, takes at least as many parameters as there are arguments and needs nothing
             // the interpreter's call sequence does on the side: its frame is pushed here.
             a_.mov(RAX, R(calleeReg));
@@ -9123,7 +8871,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                 a_.jcc(CB, miss);
                 // What the frame sits on: caller registers above the arguments hold stale values; the call sequence of the
                 // interpreter lets them go. Plain values are overwritten here; a cell takes the long way.
-                clearWindow(i, calleeReg, nargs, frameWindow, miss);
+                clearWindow(nargs);
                 if (!isSuper) {
                     // A sloppy function called with no `this` gets the global object; with a primitive one, an object of
                     // it, which the long way makes.
@@ -9135,8 +8883,6 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                     a_.cmpI(RDI, std::int32_t(kNull));
                     a_.jcc(CNE, someThis);
                     a_.movImm(RDI, reinterpret_cast<std::uint64_t>(vm_.global));
-                    if (!def_)
-                        a_.inc32(mem(RDI, kHdrRc));
                     a_.mov(R(calleeReg + 1), RDI);
                     a_.jmp(thisOk);
                     a_.bind(someThis);
@@ -9277,7 +9023,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         const bool viaBound = vb && vb <= 5 && (def_ || base + 2 + argc + bk <= code_->nregs);
         Label shifted, bound;
         Label& notPlain = viaBound ? bound : helper;
-        fastCall(base, argc, window, !isSuper, viaCall && roomy2 ? shifted : notPlain, helper);
+        fastCall(base, argc, !isSuper, viaCall && roomy2 ? shifted : notPlain, helper);
         if (viaCall && roomy2) {
             a_.bind(shifted);
             a_.mov(RCX, mem(RAX, kObjSlots));
@@ -9285,14 +9031,14 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.movImm(RDX, reinterpret_cast<std::uint64_t>(vm_.functionCallNative));
             a_.cmp(RDX, mem(RCX, kRareNative));
             a_.jcc(CNE, notPlain);
-            fastCall(base + 1, argc - 1, window2, false, helper, helper);
+            fastCall(base + 1, argc - 1, false, helper, helper);
         }
         if (viaBound) {
             a_.bind(bound);
             boundIntoWindow(i, base, argc, bk, helper);
             // (The window holds the call of the target now: the long way from here is told how many arguments it has.)
             Label boundMiss;
-            fastCall(base, argc + bk, window, false, boundMiss, boundMiss);
+            fastCall(base, argc + bk, false, boundMiss, boundMiss);
             a_.bind(boundMiss);
             a_.mov(RDI, R12);
             a_.movImm(RSI, i);
@@ -9354,13 +9100,12 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.jcc(CBE, helper);
         a_.alu(7, RSP, mem(R12, kVmStackFloor));
         a_.jcc(CB, helper);
-        clearWindow(i, base, argc, window, helper);
+        clearWindow(argc);
         a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
         a_.mov(mem(R13, kFramePc), RDI);
         {
             // `this` made here when `f.prototype` is an object that is already some shape tree's prototype.
             Label viaRuntime, made;
-            const std::uint32_t site = vm_.allocSiteFor(code_, i);
             a_.mov(RSI, mem(RAX, kObjSlots));
             a_.test(RSI, RSI);
             a_.jcc(CE, viaRuntime);
@@ -9382,7 +9127,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.mov32(R8, mem(RSI, kShapeAuxIds + 0));
             a_.test32(R8, R8);
             a_.jcc(CE, viaRuntime);
-            if (allocObject(0, 3, viaRuntime, true, site))
+            if (allocObject(0, 3, viaRuntime, true))
                 a_.jmp(made);
             else
                 a_.jmp(viaRuntime);
@@ -9393,7 +9138,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.mov32(R8, mem(RSI, kShapeAuxIds + 4));
             a_.test32(R8, R8);
             a_.jcc(CE, viaRuntime);
-            if (allocObject(0, 8, viaRuntime, true, site))
+            if (allocObject(0, 8, viaRuntime, true))
                 a_.jmp(made);
             else
                 a_.jmp(viaRuntime);
@@ -9403,7 +9148,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.mov32(R8, mem(RSI, kShapeAuxIds + 8));
             a_.test32(R8, R8);
             a_.jcc(CE, viaRuntime);
-            if (allocObject(0, 16, viaRuntime, true, site))
+            if (allocObject(0, 16, viaRuntime, true))
                 a_.jmp(made);
             else
                 a_.jmp(viaRuntime);
@@ -9411,13 +9156,12 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.mov32(R8, mem(RSI, kShapeAuxIds + 12));
             a_.test32(R8, R8);
             a_.jcc(CE, viaRuntime);
-            if (allocObject(0, 24, viaRuntime, true, site))
+            if (allocObject(0, 24, viaRuntime, true))
                 a_.jmp(made);
             a_.bind(viaRuntime);
             a_.mov(RAX, R(base));
             a_.mov(RDI, R12);
             a_.mov(RSI, RAX);
-            a_.movImm(RDX, site);
             a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitNewThis));
             a_.callC(RAX);
             a_.test(RAX, RAX);

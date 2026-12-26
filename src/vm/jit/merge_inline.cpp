@@ -1993,6 +1993,7 @@ CodeBlock* mergeInline(VM& vm, CodeBlock* c, std::uint32_t loop)
     if (c->mergeTried)
         return nullptr;
     c->mergeTried = true;
+    const VM::NoCollect noCollect(vm.ctx);
     CodeBlock* d = mergeOnce(vm, c, loop, false);
     for (unsigned level = 1; d && level < kMergeMaxLevels && ssaTierMode() >= 2; ++level) {
         CodeBlock* e = mergeOnce(vm, d, ~0u, true);

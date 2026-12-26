@@ -1050,6 +1050,7 @@ public:
 private:
     VM& vm_;
     ContextImpl& ctx_;
+    ContextImpl::NoCollectScope noCollect_{ctx_};  ///< the names and constants of the blocks being made are in tables of this
     std::shared_ptr<const String> file_;
     std::shared_ptr<const std::string_view> source_;
     Fn* fn_ = nullptr;

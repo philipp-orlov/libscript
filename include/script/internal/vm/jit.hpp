@@ -211,7 +211,7 @@ struct Tier2Code
     void* argsEntry = nullptr;                                    ///< `Tier1Code::argsEntry` of this code (null: `entry`)
     Vec<std::pair<std::uint32_t, std::uint32_t>> osr;     ///< (loop header, offset from `rx` of the way in)
     Vec<ValidityCell*> validities;
-    Vec<JSValue> held;                                    ///< values the code compares against, each counted
+    internal::Vec<JSValue> held;                                    ///< values the code compares against, each counted
     Vec<std::uint8_t> siteExits;                          ///< exits so far at each instruction
     /// Calls whose callee it runs in place and whose guards leave before another instruction: (that one, the call).
     Vec<std::pair<std::uint32_t, std::uint32_t>> inlined;

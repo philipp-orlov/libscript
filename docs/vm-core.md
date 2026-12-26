@@ -632,6 +632,8 @@ Not done yet: property access and arithmetic as nodes, loop-invariant motion, ra
 **What leaves for the runtime.** An instruction the code does not do in place runs as the baseline template, or as one
 step of the interpreter (`scriptVmJitStep`, counted by `SCRIPT_VM_STEPS`). A relational or truth jump whose site failed is
 decided by `ssaStepJump`: two strings by `compareStrings`, any other value by `truth`, with the live registers saved.
+The baseline code orders two strings, and values that are numbers without a string being read, by `siteOrder`; the graph
+tier does so with `graphStringOrder` and `graphPlainNumber` where a comparison has met something that is no number.
 `charCodeAt` and `codePointAt` of a rope join it by a call (`scriptVmSsaFlatten`). `+` of two strings calls
 `scriptVmJitConcat` from the template directly.
 

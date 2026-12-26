@@ -60,6 +60,22 @@ void* const* siteTable(VM& vm, CodeBlock* code)
     return table.data();
 }
 
+/// `x < y`, `<=`, `>`, `>=` (`k`) of two strings, or of values that are numbers without a string being read or a script run
+/// for it: 0 or 1; 2 for others, which the interpreter compares.
+SCRIPT_JIT_ABI std::uint64_t siteOrder(std::uint64_t x, std::uint64_t y, std::uint64_t k) noexcept
+{
+    const JSValue a = JSValue::raw(x), b = JSValue::raw(y);
+    if (isString(a) && isString(b)) {
+        const int c = compareStrings(a, b);
+        return k == 0 ? c < 0 : k == 1 ? c <= 0 : k == 2 ? c > 0 : c >= 0;
+    }
+    if (a.isCell() || b.isCell() || a.isHole() || b.isHole())
+        return 2;
+    const auto number = [](JSValue v) { return v.isNumber() ? v.asNumber() : v.isUndefined() ? std::nan("") : v.isBool() ? double(v.asBool()) : 0.0; };
+    const double p = number(a), q = number(b);
+    return k == 0 ? p < q : k == 1 ? p <= q : k == 2 ? p > q : p >= q;
+}
+
 /// Whether the sites of the code made here call the shared code; with what that needs of the VM made.
 bool Baseline::sitesReady()
 {
@@ -966,7 +982,13 @@ void Baseline::writeSites(void** table)
         a.setccZx(rel.dc, RAX);
         a.ret();
         a.bind(bad);
-        a.movImm(RAX, 2);
+        a.push(RSI);
+        a.mov(RDI, RAX);
+        a.mov(RSI, RCX);
+        a.movImm(RDX, k);
+        a.movImm(RAX, reinterpret_cast<std::uint64_t>(&siteOrder));
+        a.callC(RAX);
+        a.pop(RSI);
         a.ret();
     }
     for (unsigned k = 0; k < std::size(kArithSites); ++k) {

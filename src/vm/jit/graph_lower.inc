@@ -887,6 +887,19 @@ struct GraphLower
         def(v);
     }
 
+    /// How two strings compare: -1, 0 or 1.
+    static std::uint64_t graphStringOrder(std::uint64_t a, std::uint64_t b) noexcept
+    {
+        const int c = compareStrings(JSValue::raw(a), JSValue::raw(b));
+        return JSValue::int32((c > 0) - (c < 0)).bits;
+    }
+    /// What `v` is as a number, if no string has to be read and no script run for it; else 0.
+    static std::uint64_t graphPlainNumber(std::uint64_t v) noexcept
+    {
+        const JSValue x = JSValue::raw(v);
+        return x.isNumber() ? v : x.isUndefined() ? JSValue::boxDouble(std::nan("")).bits : x.isNull() ? JSValue::int32(0).bits
+             : x.isBool() ? JSValue::int32(x.asBool()).bits : 0;
+    }
     /// The test a comparison makes of two registers (or a register and `k`): a truth value, or kNo when the runtime has to say.
     /// `op`: Lt, Le, Gt, Ge, Eq, Ne, StrictEq, StrictNe; for the last three the caller turns the answer round.
     Id compare(Op op, unsigned ra, unsigned rb, bool imm, std::int32_t k)
@@ -898,18 +911,36 @@ struct GraphLower
         auto b = [&]() { return imm ? kint(k) : reg(rb); };
         const bool order = op == Op::Lt || op == Op::Le || op == Op::Gt || op == Op::Ge;
         const bool failed = noted(i_, note::NotNum);
-        // A BigInt against zero (against the number only where something that is no number was met): its sign.
+        const bool big = failed && order && i_ < code.prof.size() && (code.prof[i_] & kProfBig);
+        // A BigInt against zero (against the number only where a BigInt was met): its sign.
         if (!noted(i_, note::Shape)) {
             const auto zero = [&](Id v) {
                 const JSValue* const c = constant(v);
-                return c && (isBigInt(*c) ? bigintIsZero(*c) : failed && order && c->isInt32() && !c->asInt32());
+                return c && (isBigInt(*c) ? bigintIsZero(*c) : big && c->isInt32() && !c->asInt32());
             };
-            const bool right = imm ? failed && order && !k : zero(reg(rb));
+            const bool right = imm ? big && !k : zero(reg(rb));
             if ((right && (fa & ty::Big)) || (!imm && (fb & ty::Big) && zero(reg(ra)))) {
                 const Id x = right ? reg(ra) : reg(rb);
                 ckType(asTag(x), ty::Big);
                 const Id sign = make(NOp::BigSign, ty::Int, asTag(x)), none = kint(0);
                 return cmp(NOp::CmpI, !order ? EQ : op == Op::Lt ? LT : op == Op::Le ? LE : op == Op::Gt ? GT : GE, right ? sign : none, right ? none : sign);
+            }
+        }
+        // Where something that is no number was met: two strings, or a number against undefined and the like. Others make the
+        // code leave once.
+        if (order && (failed || !(ta & ty::Num) || !(tb & ty::Num)) && !noted(i_, note::Shape)) {
+            const Cc cc = op == Op::Lt ? LT : op == Op::Le ? LE : op == Op::Gt ? GT : GE;
+            if (!imm && (within(ta, ty::Str) || within(tb, ty::Str))) {
+                ckType(asTag(a()), ty::Str);
+                ckType(asTag(b()), ty::Str);
+                return cmp(NOp::CmpI, cc, asI32(pureC(ty::Int, reinterpret_cast<std::uint64_t>(&graphStringOrder), {0, 1}, asTag(a()), asTag(b()))), kint(0));
+            }
+            if (!big && within(fa, ty::Num) != within(fb, ty::Num)) {
+                const auto number = [&](Id v) {
+                    return asF64(within(at(v).type, ty::Num) ? v : pureC(ty::Num, reinterpret_cast<std::uint64_t>(&graphPlainNumber), {0}, asTag(v)));
+                };
+                const Id x = number(a()), y = number(b());
+                return cmp(NOp::CmpF, op == Op::Lt ? MI : op == Op::Le ? LS : cc, x, y);
             }
         }
         if (order) {

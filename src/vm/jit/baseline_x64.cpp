@@ -3036,8 +3036,9 @@ public:
         : vm_(vm), code_(code), n_(std::uint32_t(code->code.size())), at_(n_ + 1), offsets_(n_ + 1, ~0u)
     {
         def_ = vm.deferred;
-        for (const std::uint8_t p : code->prof)
-            big_ = big_ || (p & kProfBig);
+        // (Of a store of an element the bit says another thing: `opt::kProfAppends`.)
+        for (std::size_t i = 0; i < code->prof.size(); ++i)
+            big_ = big_ || ((code->prof[i] & kProfBig) && !(i < n_ && code->code[i].opcode() == Op::PutElem));
     }
 
     /// The optimizing tier for the function this was made for, given the analysis of it; null when there is no room.

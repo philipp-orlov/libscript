@@ -2708,6 +2708,12 @@ std::size_t bi::findUnits(StringView text, StringView sub, std::size_t start) no
         const auto bits = [](uint16x8_t v) noexcept { return vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(v)), 0); };
 #endif
         while (end - p >= 8) {
+#if defined(__aarch64__)
+            // Thirty-two places a step, then sixteen, while none passes.
+            for (; end - p >= 32; p += 32)
+                if (vmaxvq_u16(vorrq_u16(vorrq_u16(places(p), places(p + 8)), vorrq_u16(places(p + 16), places(p + 24)))))
+                    break;
+#endif
             // Sixteen places a step while none passes: one branch for two vectors.
             for (; end - p >= 16; p += 16) {
 #if defined(__x86_64__)

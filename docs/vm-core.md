@@ -891,7 +891,7 @@ keeps what makes the next remainders quick:
   is a string of its own.
 - When every match begins with a unit of a set, or at the start or the end of the input (`^\s+|\s+$`), the search goes
   from one such place to the next (`Program::edges`, `edgeSet`).
-- `s.replace(re, text)` with no `$` in the text makes no match object (`replaceQuick`), while the RegExp is as it was made.
+- `s.replace(re, text)` with no `$` in the text makes no match object (`replaceMade`), while the RegExp is as it was made.
 - A lookaround whose inside only tests runs in place, with a position register of its own (`peekEnd`).
 - With `SCRIPT_JIT_ENV_OVERRIDE`, `SCRIPT_VM_REGEXDUMP=<dir>` writes the code of each matcher to a file.
 - Start search: the first unit by a SIMD scan; without one, a unit that every match has at a fixed distance from its

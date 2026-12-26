@@ -303,6 +303,8 @@ bool initializeWith(VM& vm, JSObject* o, RegExpText* text)
     if (o->cls() == ObjClass::RegExpCell) {
         auto* data = static_cast<RegExpData*>(o->embeddedState());
         // (The last match may have been one of the pattern that goes.)
+        if (vm.replaceHits)
+            std::fill_n(vm.replaceHits.get(), VM::kReplaceHits, VM::ReplaceHit{});
         settleLegacy(vm, vm);
         for (VM::RealmSlot& slot : vm.realms_)
             if (slot.state)
@@ -1739,31 +1741,20 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
     return makeString(vm, StringView(out));
 }
 
-/// `input.replace(re, with)` handed over (`directResult`), for a RegExp as a literal makes it (`asMade`) that is not sticky
-/// and has a native matcher, and a text with no `$`. 0: not that case, with nothing done that a second try would not do.
-std::uint64_t replaceQuick(VM& vm, JSValue re, JSValue input, JSValue with)
+/// The rest of `replaceMade` for a text `s` where a first match was just found, and one, `w`, with no `$`; `*where` gets where
+/// the last match began to look. 0: a match failed, with nothing done that a second try would not do.
+[[gnu::noinline]] std::uint64_t replaceFound(VM& vm, JSValue re, const RegExpData* d, const regex::Program* program, JSValue input, StringView s,
+                                             StringView w, std::uint32_t* where)
 {
-    JSObject* const o = asObject(re);
-    const RegExpData* const d = reinterpret_cast<RegExpData*>(reinterpret_cast<char*>(o) + JSObject::bytesFor(o->h.aux));
-    const regex::Program* const program = d->text->program.get();
-    const unsigned flags = d->flags();
-    if (!program || !scratchNow || (flags & regex::kSticky))
-        return 0;
-    const StringView s = asString(input)->text(), w = asString(with)->text();
     regex::Matcher& matcher = *scratchNow;
-    int found = jit::regexRun(*program, s, 0, matcher);
-    if (found < 0 || (found && w.find(u'$') != StringView::npos))
-        return 0;
+    const unsigned flags = d->flags();
     const bool global = flags & regex::kGlobal;
-    if (global)
-        *o->slotAt(0) = JSValue::int32(0);
+    int found = 1;
     const auto same = [&] {
         if (!vm.deferred)
             retain(input);
         return input.bits;
     };
-    if (!found)
-        return same();
     // What stays: the pieces between the matches. Each is noted, then all are written at once.
     struct Piece
     {
@@ -1799,6 +1790,7 @@ std::uint64_t replaceQuick(VM& vm, JSValue re, JSValue input, JSValue with)
         if (found < 0)
             return 0;
     } while (found);
+    *where = lastAt;
     noteLegacyLate(vm, d, re, input, lastAt);
     note(std::uint32_t(s.size()));
     if (w.empty()) {
@@ -1831,6 +1823,49 @@ std::uint64_t replaceQuick(VM& vm, JSValue re, JSValue input, JSValue with)
     return directResult(vm, cell ? JSValue::cell(cell) : textOnce(vm, StringView(small, total)));
 }
 
+/// `input.replace(re, with)` of a RegExp that is `asMade` and two strings: 0 when that failed. `hot`: a call of optimized code.
+std::uint64_t replaceMade(VM& vm, JSValue re, JSValue input, JSValue with, bool hot)
+{
+    JSObject* const o = asObject(re);
+    const RegExpData* const d = reinterpret_cast<RegExpData*>(reinterpret_cast<char*>(o) + JSObject::bytesFor(o->h.aux));
+    const unsigned flags = d->flags();
+    if (hot && !vm.replaceHits)
+        vm.replaceHits = std::make_unique<VM::ReplaceHit[]>(VM::kReplaceHits);
+    VM::ReplaceHit* hit = nullptr;
+    if (vm.replaceHits) {
+        hit = &vm.replaceHits[((input.bits ^ re.bits << 13 ^ with.bits << 27) * base::kGoldenRatio64) >> 55];
+        if (hit->text == input.bits && hit->re == re.bits && hit->with == with.bits) {
+            if (flags & regex::kGlobal)
+                *o->slotAt(0) = JSValue::int32(0);
+            if (hit->at != VM::ReplaceHit::kNoMatch)
+                noteLegacyLate(vm, d, re, input, hit->at);
+            return directResult(vm, JSValue::raw(hit->result));
+        }
+    }
+    const regex::Program* const program = d->text->program.get();
+    if (program && scratchNow && !(flags & regex::kSticky)) [[likely]] {
+        const StringView s = asString(input)->text(), w = asString(with)->text();
+        const int found = jit::regexRun(*program, s, 0, *scratchNow);
+        if (found == 0 || (found > 0 && w.find(u'$') == StringView::npos)) {
+            if (flags & regex::kGlobal)
+                *o->slotAt(0) = JSValue::int32(0);
+            std::uint32_t at = VM::ReplaceHit::kNoMatch;
+            const std::uint64_t result = found ? replaceFound(vm, re, d, program, input, s, w, &at) : directResult(vm, input);
+            if (result) {
+                // (Making the result may have emptied the table; it is never made anew.)
+                if (hit)
+                    *hit = {input.bits, re.bits, with.bits, result, at};
+                return result;
+            }
+        }
+    }
+    const JSValue r = fastReplace(vm, re, dataOf(re), input, with, false, with);
+    if (!r.isException())
+        return directResult(vm, r);
+    vm.clearException();  // (too long a text: the native throws it)
+    return 0;
+}
+
 /// `s.replace(re, text)` of strings and a RegExp as a literal makes it.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmStringReplace(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
 {
@@ -1859,12 +1894,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmStringReplace(VM* vm, const JSVa
         }
         if (!asMade(*vm, thisAndArgs[1]))
             return 0;
-        if (const std::uint64_t quick = replaceQuick(*vm, thisAndArgs[1], thisAndArgs[0], thisAndArgs[2])) [[likely]]
-            return quick;
-        const JSValue r = fastReplace(*vm, thisAndArgs[1], dataOf(thisAndArgs[1]), thisAndArgs[0], thisAndArgs[2], false, thisAndArgs[2]);
-        if (!r.isException())
-            return directResult(*vm, r);
-        vm->clearException();  // (too long a text: the native throws it)
+        return replaceMade(*vm, thisAndArgs[1], thisAndArgs[0], thisAndArgs[2], false);
     } catch (...) {
     }
     return 0;
@@ -1936,8 +1966,15 @@ std::uint64_t wholeMatch(VM* vm, std::uint64_t s, std::uint64_t re, std::uint64_
 std::uint64_t wholeReplace(VM* vm, std::uint64_t s, std::uint64_t what, std::uint64_t with) noexcept
 {
     const JSValue args[3] = {JSValue::raw(s), JSValue::raw(what), JSValue::raw(with)};
-    if (!isString(args[1]) && !quietRegExp(*vm, args[1])) [[unlikely]]
-        return 0;
+    if (!isString(args[1])) {
+        if (!quietRegExp(*vm, args[1]) || !isString(args[0]) || !isString(args[2])) [[unlikely]]
+            return 0;
+        try {
+            return replaceMade(*vm, args[1], args[0], args[2], true);
+        } catch (...) {
+            return 0;
+        }
+    }
     return scriptVmStringReplace(vm, args, 2);
 }
 

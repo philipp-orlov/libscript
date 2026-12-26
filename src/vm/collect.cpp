@@ -472,6 +472,8 @@ struct VM::Tracer
 
         // The VM itself: whatever it keeps in a field of its own. Not the views made lately, which it does not keep alive.
         std::fill(std::begin(vm.rootHits_), std::end(vm.rootHits_), RootHit{});
+        if (vm.replaceHits)
+            std::fill_n(vm.replaceHits.get(), kReplaceHits, ReplaceHit{});
         for (TrapSet& s : vm.trapSets)
             vm.clearTrapSet(s);
         std::fill(std::begin(vm.pristineGenerators), std::end(vm.pristineGenerators), PristineGenerator{});

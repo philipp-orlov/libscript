@@ -73,6 +73,7 @@ JSValue makeProxy(VM& vm, JSValue target, JSValue handler)
     retain(handler);
     state->target = target;
     state->handler = handler;
+    state->traps = vm.trapSetFor(asObject(handler)->h.shape, false);
     JSObject* proto = asObject(target)->proto(vm);
     JSObject* o;
     if (isFunction(target)) {

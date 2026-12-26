@@ -74,11 +74,7 @@ void learnTrap(VM& vm, ProxyState* ps, TrapSet::Which which, Key key) noexcept
     const MegaEntry& e = vm.megaRead[VM::megaSlot(shape, key)];
     if (e.absent)  // (a dictionary's)
         return;
-    TrapSet& set = vm.trapSets[shape % std::size(vm.trapSets)];
-    if (set.shape != shape) {
-        vm.clearTrapSet(set);
-        set.shape = shape;
-    }
+    TrapSet& set = *vm.trapSetFor(shape, true);
     TrapSet::Slot& s = set.slot[which];
     if (e.validity)
         vm.retainValidity(e.validity);

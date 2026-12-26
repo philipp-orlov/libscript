@@ -1267,9 +1267,27 @@ struct VM : EngineRuntime, RealmState
         Key key = nullptr;
     };
     TrapKey trapKeys[16];
-    /// By the low bits of the handler's shape. A set is made over when a shape with the same bits needs it: proxies point to
-    /// it, and look at its shape.
+    /// From the low bits of the handler's shape on, within `kTrapProbe` places. A set is made over when a shape finds these
+    /// taken: proxies point to it, and look at its shape.
     TrapSet trapSets[32];
+    static constexpr std::uint32_t kTrapProbe = 8;
+    /// The set for handlers of `shape`; `make`: else a free one, or one made over, which is `shape`'s from now on. Null: none.
+    TrapSet* trapSetFor(std::uint32_t shape, bool make) noexcept
+    {
+        TrapSet* free = nullptr;
+        for (std::uint32_t k = 0; k < kTrapProbe; ++k) {
+            TrapSet& s = trapSets[(shape + k) % 32];
+            if (s.shape == shape)
+                return &s;
+            free = free || s.shape ? free : &s;
+        }
+        if (!make)
+            return nullptr;
+        TrapSet& s = free ? *free : trapSets[shape % 32];
+        clearTrapSet(s);
+        s.shape = shape;
+        return &s;
+    }
     /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
     /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).
     std::uint64_t openTargets[64] = {};

@@ -194,39 +194,18 @@ TEST(boxNumberAgreesWithAnIntegerLoop)
     }
 }
 
-TEST(handleCountsCells)
+TEST(aHandleGivesUpWhatItHolds)
 {
-    // A cell of the old family: a box, whose count lives at offset 8 like every cell's.
-    struct Counted
-    {
-        std::uint32_t pad0[2];
-        std::uint32_t rc;
-        std::uint32_t pad1;
-    };
-    // Not destroyed: the count is made to stay above zero.
-    alignas(16) static Counted cell = {{0, 0}, 5, 0};
+    alignas(16) static std::uint32_t cell[4] = {0, 0, 5, 0};
     const JSValue v = JSValue::cell(reinterpret_cast<script::detail::GCObject*>(&cell));
-    {
-        Handle a = Handle::retained(v);
-        CHECK_EQ(cell.rc, std::uint32_t(6));
-        Handle b = a;
-        CHECK_EQ(cell.rc, std::uint32_t(7));
-        Handle c = std::move(b);
-        CHECK_EQ(cell.rc, std::uint32_t(7));
-        CHECK(b.get().isUndefined());
-        a = Handle();
-        CHECK_EQ(cell.rc, std::uint32_t(6));
-        JSValue taken = c.take();
-        CHECK(taken == v);
-        CHECK_EQ(cell.rc, std::uint32_t(6));
-        release(taken);
-    }
-    CHECK_EQ(cell.rc, std::uint32_t(5));
-    // Numbers and immediates are never counted.
-    retain(JSValue::int32(3));
-    release(JSValue::boxDouble(1.5));
-    release(JSValue::undefined());
-    release(JSValue::exception());
+    Handle a = Handle::retained(v);
+    Handle b = a;
+    Handle c = std::move(b);
+    CHECK(b.get().isUndefined());
+    CHECK(a.get() == v);
+    JSValue taken = c.take();
+    CHECK(taken == v && c.get().isUndefined());
+    CHECK_EQ(cell[2], std::uint32_t(5));  // (the machine stack is looked at: a handle counts nothing)
 }
 
 TEST(aBufferListsEachViewOnce)

@@ -14,45 +14,189 @@
 #include "script/internal/vm/operators.hpp"
 
 namespace script::internal::vm {
-/// A stable sort that takes its scratch space from the payload pool; `std::stable_sort` asks the general allocator.
+/// The end of the elements at the front of [lo, hi) that `in` holds for, looked for in steps that double.
+template <class T, class In>
+T* frontOf(T* lo, T* hi, In in)
+{
+    for (std::ptrdiff_t step = 1; lo < hi; step *= 2) {
+        T* const at = lo + std::min<std::ptrdiff_t>(step, hi - lo) - 1;
+        if (!in(*at)) {
+            hi = at;
+            break;
+        }
+        lo = at + 1;
+    }
+    while (lo < hi) {
+        T* const half = lo + (hi - lo) / 2;
+        if (in(*half))
+            lo = half + 1;
+        else
+            hi = half;
+    }
+    return lo;
+}
+/// The start of those at the back.
+template <class T, class In>
+T* backOf(T* lo, T* hi, In in)
+{
+    for (std::ptrdiff_t step = 1; lo < hi; step *= 2) {
+        T* const at = hi - std::min<std::ptrdiff_t>(step, hi - lo);
+        if (!in(*at)) {
+            lo = at + 1;
+            break;
+        }
+        hi = at;
+    }
+    while (lo < hi) {
+        T* const half = lo + (hi - lo) / 2;
+        if (in(*half))
+            hi = half;
+        else
+            lo = half + 1;
+    }
+    return lo;
+}
+
+/// Merges the sorted [first, mid) and [mid, last), equal elements of the first part first. `scratch` takes the shorter part.
+template <class T, class Less>
+void mergeRuns(T* first, T* mid, T* last, Vec<T>& scratch, Less& less)
+{
+    // So many from one part in a row, and how many more is searched for.
+    static constexpr int kMany = 7;
+    // What is in its place at the two ends stays there: nothing is left of parts that are in order as they are.
+    first = frontOf(first, mid, [&](const T& x) { return !less(*mid, x); });
+    if (first == mid)
+        return;
+    last = backOf(mid, last, [&](const T& x) { return !less(x, mid[-1]); });
+    const std::size_t left = std::size_t(mid - first), right = std::size_t(last - mid);
+    if (scratch.size() < std::min(left, right))
+        scratch.resize(std::min(left, right));
+    int many = 0;  // (from the part of the last one: `was`)
+    bool was = false;
+    if (left <= right) {
+        std::copy(first, mid, scratch.data());
+        T *a = scratch.data(), *const aEnd = a + left, *b = mid, *to = first;
+        while (a < aEnd && b < last) {
+            const bool second = less(*b, *a);
+            *to++ = second ? *b++ : *a++;
+            many = second == was ? many + 1 : 1;
+            was = second;
+            if (many < kMany) [[likely]]
+                continue;
+            many = 0;
+            if (second && b < last) {
+                T* const end = frontOf(b, last, [&](const T& x) { return less(x, *a); });
+                to = std::copy(b, end, to);
+                b = end;
+            } else if (!second && a < aEnd) {
+                T* const end = frontOf(a, aEnd, [&](const T& x) { return !less(*b, x); });
+                to = std::copy(a, end, to);
+                a = end;
+            }
+        }
+        std::copy(a, aEnd, to);
+    } else {
+        std::copy(mid, last, scratch.data());
+        T *a = mid, *const bFirst = scratch.data(), *b = bFirst + right, *to = last;
+        while (a > first && b > bFirst) {
+            const bool front = less(b[-1], a[-1]);
+            *--to = front ? *--a : *--b;
+            many = front == was ? many + 1 : 1;
+            was = front;
+            if (many < kMany) [[likely]]
+                continue;
+            many = 0;
+            if (front && a > first) {
+                T* const from = backOf(first, a, [&](const T& x) { return less(b[-1], x); });
+                to = std::copy_backward(from, a, to);
+                a = from;
+            } else if (!front && b > bFirst) {
+                T* const from = backOf(bFirst, b, [&](const T& x) { return !less(x, a[-1]); });
+                to = std::copy_backward(from, b, to);
+                b = from;
+            }
+        }
+        std::copy(bFirst, b, to - (b - bFirst));
+    }
+}
+
+/// A stable merge sort of the runs that are there (a descending one turned round), short ones made longer by insertion,
+/// merged in the order of the "powersort" of J. Ian Munro and S. Wild: few calls of `less`, which may be the program's, and
+/// about one for each element of an array in order. In memory of the payload pool (`std::stable_sort` asks the general
+/// allocator). `less` may give any answers.
 template <class T, class Less>
 void mergeSort(T* first, T* last, Less less)
 {
+    static constexpr std::size_t kRun = 24;
     const std::size_t n = std::size_t(last - first);
     if (n < 2)
         return;
-    for (T* run = first; run < last; run += 8) {  // insertion sort on short runs
-        T* end = std::min(run + 8, last);
-        for (T* i = run + 1; i < end; ++i) {
-            T v = *i;
-            T* j = i;
-            while (j > run && less(v, *(j - 1))) {
-                *j = *(j - 1);
-                --j;
+    struct Run
+    {
+        T* first;
+        std::size_t size;
+        int power;  ///< how deep in a balanced tree of merges the place between this run and the next is
+    };
+    Run runs[8 * sizeof(std::size_t) + 2];
+    std::size_t count = 0;
+    Vec<T> scratch;
+    const auto mergeLast = [&] {
+        Run &a = runs[count - 2], &b = runs[count - 1];
+        mergeRuns(a.first, b.first, b.first + b.size, scratch, less);
+        a.size += b.size;
+        --count;
+    };
+    for (T* at = first; at < last;) {
+        T* end = at + 1;
+        if (end < last) {
+            if (less(*end, *at)) {
+                for (++end; end < last && less(*end, end[-1]);)
+                    ++end;
+                std::reverse(at, end);
+            } else {
+                for (++end; end < last && !less(*end, end[-1]);)
+                    ++end;
             }
-            *j = v;
         }
-    }
-    if (n <= 8)
-        return;
-    Vec<T> scratch(n);
-    T* from = first;
-    T* to = scratch.data();
-    for (std::size_t width = 8; width < n; width *= 2) {
-        for (std::size_t lo = 0; lo < n; lo += 2 * width) {
-            const std::size_t mid = std::min(lo + width, n), hi = std::min(lo + 2 * width, n);
-            std::size_t a = lo, b = mid, o = lo;
-            while (a < mid && b < hi)
-                to[o++] = less(from[b], from[a]) ? from[b++] : from[a++];
-            while (a < mid)
-                to[o++] = from[a++];
-            while (b < hi)
-                to[o++] = from[b++];
+        // Each more by a search in what is sorted.
+        for (T* const to = at + std::min<std::size_t>(kRun, last - at); end < to; ++end) {
+            T v = *end;
+            T *low = at, *high = end;
+            while (low < high) {
+                T* const half = low + (high - low) / 2;
+                if (less(v, *half))
+                    high = half;
+                else
+                    low = half + 1;
+            }
+            std::copy_backward(low, end, end + 1);
+            *low = v;
         }
-        std::swap(from, to);
+        const std::size_t size = std::size_t(end - at);
+        if (count) {
+            // Twice the middles of the two runs, as parts of twice `n`: the first binary digit they differ in.
+            int power = 0;
+            std::size_t a = 2 * std::size_t(runs[count - 1].first - first) + runs[count - 1].size, b = a + runs[count - 1].size + size;
+            for (;;) {
+                ++power;
+                if (a >= n) {
+                    a -= n;
+                    b -= n;
+                } else if (b >= n) {
+                    break;
+                }
+                a *= 2;
+                b *= 2;
+            }
+            while (count > 1 && runs[count - 2].power > power)
+                mergeLast();
+            runs[count - 1].power = power;
+        }
+        runs[count++] = Run{at, size, 0};
+        at = end;
     }
-    if (from != first)
-        std::copy(from, from + n, first);
+    while (count > 1)
+        mergeLast();
 }
 }  // namespace script::internal::vm
 
@@ -93,6 +237,26 @@ inline JSFunction* method(VM& vm, JSObject* target, const char* name, FastNative
     target->putOwn(vm, key, toJSValue(f), attr::kWritable | attr::kConfigurable);
     detail::decRef(key);
     return f;
+}
+
+/// Sorts `items` as the comparison `compare` says, without calling it, when it only compares one part of each side
+/// (`a.x - b.x`) and every item has that part, numbers all or strings all. False, with nothing changed, when not.
+bool sortByParts(VM& vm, Vec<JSValue>& items, JSValue compare);
+/// The order of a sort without a comparison: that of the texts. False, with nothing changed, when an item is neither a
+/// string nor a number.
+bool sortAsTexts(VM& vm, Vec<JSValue>& items);
+/// 1 for a comparison that is `(a, b) => a - b` in effect, -1 for `b - a`, else 0: on numbers it is pure arithmetic, which the
+/// sort can do itself with the same results.
+int numericComparator(JSValue compare);
+/// Sorts words by value: many by their digits, a few bits each from the lowest on.
+void sortWords(Vec<std::uint32_t>& keys);
+void sortWords(Vec<std::uint64_t>& keys);
+
+/// The answer of a `DirectNative`: owned here, and compiled code takes it without a count in a deferred frame.
+inline std::uint64_t directResult(VM& vm, JSValue v) noexcept
+{
+    (void)vm;
+    return v.bits;
 }
 
 inline void value(VM& vm, JSObject* target, const char* name, JSValue v, std::uint8_t attrs = attr::kWritable | attr::kConfigurable)
@@ -258,6 +422,10 @@ JSValue argRegExpLiteral(VM& vm, JSValue callee, JSValue self, JSValue pattern, 
 JSValue sharedRegExpLiteral(VM& vm, JSValue pattern, JSValue flags);
 void installRegExp(VM& vm);
 void installArrayCallbacks(VM& vm);
+/// The direct ways into methods of strings and arrays (`Rare::direct`), after the methods are there.
+void installDirect(VM& vm);
+/// Where `sub` starts in `text` at or after `start` (not past the end of `text`), or `npos`.
+std::size_t findUnits(StringView text, StringView sub, std::size_t start) noexcept;
 /// What the typed array methods share with the constructors and the array iterators.
 /// The `this` of a constructor that `VM::construct` gave none (`JSFunction::kLateThis`): a new object with the
 /// `prototype` of the new target, read now, or with that of `callee`, the constructor itself (`VM::nativeCallee` as the

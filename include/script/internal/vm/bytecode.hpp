@@ -59,11 +59,27 @@ struct Ins
     }
 };
 
-/// Whether the `NewRegExp` at `in` makes the first argument of the call that follows it (`s.match(/a/)`): the literal is
-/// then made by `bi::argRegExpLiteral`, which looks at the callee and at `this`. (No `NewRegExp` ends a function.)
+/// Whether the `NewRegExp` at `in` makes the first argument of the call that follows it (`s.match(/a/)`), with nothing but
+/// loads of the other arguments between them (`s.replace(/a/g, "b")`): the literal is then made by `bi::argRegExpLiteral`,
+/// which looks at the callee and at `this`. (No `NewRegExp` ends a function, and neither does a load.)
 inline bool regExpArgument(const Ins* in) noexcept
 {
-    return in[1].opcode() == Op::Call && in[1].b + 2u == in->a && in[1].c >= 1;
+    const Ins* next = in + 1;
+    for (;; ++next) {
+        switch (next->opcode()) {
+        case Op::LoadK: case Op::LoadInt: case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse:
+        case Op::GetUpval: case Op::Closure:
+            break;
+        case Op::Mov: case Op::GetBox:
+            if (next->b == in->a)
+                return false;
+            break;
+        case Op::Call: return next->b + 2u == in->a && next->c >= 1;
+        default: return false;
+        }
+        if (next->a <= in->a)
+            return false;
+    }
 }
 static_assert(sizeof(Ins) == 8, "an instruction is eight bytes");
 
@@ -308,10 +324,12 @@ struct CodeHead
         /// Code of the host (`ModuleInfo::hostScope`): its global names are the global object's properties, never the
         /// `let`, `const` and `class` that a program's scripts declare. So are those of the engine's own (`kBuiltin`).
         kHostScope = 2097152,
+        kOrphan = 4194304,  ///< nothing counts it: in `VM::orphanCode_` until a collection finds no function of it
     };
 
-    std::uint32_t refs = 1;
-    std::uint32_t length = 0;  ///< the `length` property: parameters before the first default
+    std::uint32_t refs = 1;  ///< holders of the block; its functions are not counted (a collection marks their blocks)
+    std::uint16_t length = 0;  ///< the `length` property: parameters before the first default
+    std::uint16_t markedAt = 0;  ///< the collection (`VM::markEpoch_`) that found it in use
     Key name = nullptr;        ///< holds a count; null for an anonymous function
     JSValue sourceText = JSValue::undefined();  ///< what `Function.prototype.toString` gave, made once; holds a count
     // (The one-byte members are next to each other in the gaps of the wider ones: a block is 48 bytes smaller.)

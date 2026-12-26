@@ -160,6 +160,7 @@ set(SCRIPT_CORE_SOURCES
     src/core/strings.cpp
     src/core/payload.cpp
     src/core/heap.cpp
+    src/core/trace_heap.cpp
     src/core/helpers.cpp
     src/core/stack_guard.cpp
     src/core/language.cpp
@@ -264,7 +265,7 @@ if(SCRIPT_VM)
     set(SCRIPT_VM_TIER_MAX ${SCRIPT_VM_TIERS})
     list(APPEND SCRIPT_CORE_SOURCES src/vm/vm.cpp src/vm/language.cpp src/vm/cell.cpp src/vm/collect.cpp src/vm/shape.cpp src/vm/object.cpp src/vm/property.cpp
         src/vm/validity.cpp src/vm/convert.cpp src/vm/bytecode.cpp src/vm/operators.cpp
-        src/vm/compiler.cpp src/vm/image.cpp src/vm/interp.cpp src/vm/builtins.cpp src/vm/builtins_symbol.cpp src/vm/builtins_more.cpp src/vm/builtins_collections.cpp src/vm/builtins_regexp.cpp src/vm/builtins_promise.cpp src/vm/builtins_date.cpp src/vm/typed.cpp src/vm/builtins_typed.cpp src/vm/builtins_proxy.cpp src/vm/builtins_shadowrealm.cpp src/vm/objmodel.cpp src/vm/builtins_extra.cpp src/vm/builtins_script.cpp src/vm/builtins_dispose.cpp src/vm/builtins_iterator.cpp src/vm/builtins_atomics.cpp src/vm/builtins_array.cpp src/vm/builtins_typedarray.cpp src/vm/host.cpp src/vm/jit/baseline_x64.cpp src/vm/jit/opt_analysis.cpp src/vm/jit/self_inline.cpp src/vm/jit/regexp_jit.cpp src/vm/jit/code_region.cpp)
+        src/vm/compiler.cpp src/vm/image.cpp src/vm/interp.cpp src/vm/builtins.cpp src/vm/builtins_symbol.cpp src/vm/builtins_more.cpp src/vm/builtins_collections.cpp src/vm/builtins_regexp.cpp src/vm/builtins_promise.cpp src/vm/builtins_date.cpp src/vm/typed.cpp src/vm/builtins_typed.cpp src/vm/builtins_proxy.cpp src/vm/builtins_shadowrealm.cpp src/vm/objmodel.cpp src/vm/builtins_direct.cpp src/vm/sort_keys.cpp src/vm/builtins_extra.cpp src/vm/builtins_script.cpp src/vm/builtins_dispose.cpp src/vm/builtins_iterator.cpp src/vm/builtins_atomics.cpp src/vm/builtins_array.cpp src/vm/builtins_typedarray.cpp src/vm/host.cpp src/vm/jit/baseline_x64.cpp src/vm/jit/opt_analysis.cpp src/vm/jit/self_inline.cpp src/vm/jit/regexp_jit.cpp src/vm/jit/code_region.cpp)
     # SCRIPT_VM_TIERS=0 builds an interpreter only: baseline_x64.cpp and regexp_jit.cpp then compile their stand-ins, and
     # the optimizing compiler is left out. (opt_analysis.cpp plans generators, self_inline.cpp works on bytecode.)
     # Intl: the text of intl.js goes into the library as string literals.

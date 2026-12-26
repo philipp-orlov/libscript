@@ -38,8 +38,7 @@ TEST(anObjectWithTwoPropertiesIsFortyEightBytes)
     CHECK(o->slots == nullptr);
     CHECK_EQ(o->slotAt(0)->asInt32(), 1);
     CHECK_EQ(o->slotAt(1)->asInt32(), 2);
-    release(toJSValue(o));
-    CHECK_EQ(f.heapBytes(), before);
+    CHECK_EQ(f.cells(), std::uint64_t(0));
 }
 
 TEST(addOverwriteAndReadBack)
@@ -287,19 +286,18 @@ TEST(aBigObjectMovingPrototypeBecomesADictionary)
     release(toJSValue(o));
 }
 
-TEST(valuesAreCountedAndReleasedWhenReplacedOrDeleted)
+TEST(anObjectKeepsAValueUntilItIsReplacedOrDeleted)
 {
     Fixture f;
     JSObject* o = plain(f);
-    vm::Box* box = f.vm.newBox(num(1));
-    CellPtr cell = reinterpret_cast<CellPtr>(box);
-    retain(JSValue::cell(cell));  // ours; the object gets the creation count
-    o->putOwn(f.vm, f.key("b"), JSValue::cell(cell));
-    CHECK_EQ(headerOf(cell)->rc, std::uint32_t(2));
+    hold(toJSValue(o));
+    for (const char* name : {"b", "c"})
+        o->putOwn(f.vm, f.key(name), JSValue::cell(reinterpret_cast<CellPtr>(f.vm.newBox(num(1)))));
+    CHECK_EQ(f.cells(), std::uint64_t(3));
     o->putOwn(f.vm, f.key("b"), num(0));
-    CHECK_EQ(headerOf(cell)->rc, std::uint32_t(1));
-    release(JSValue::cell(cell));
+    CHECK_EQ(f.cells(), std::uint64_t(2));
+    o->deleteOwn(f.vm, f.key("c"));
     CHECK_EQ(f.cells(), std::uint64_t(1));
-    release(toJSValue(o));
+    unhold(toJSValue(o));
     CHECK_EQ(f.cells(), std::uint64_t(0));
 }

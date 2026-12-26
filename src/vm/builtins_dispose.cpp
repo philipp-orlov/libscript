@@ -50,13 +50,8 @@ struct DisposeState final : NativeState
     }
     void drop() noexcept
     {
-        Vec<Resource> gone;
-        gone.swap(list);
-        for (const Resource& r : gone) {
-            release(r.value);
-            release(r.method);
-        }
-        release(std::exchange(error, JSValue::undefined()));
+        list.clear();
+        error = JSValue::undefined();
     }
 };
 

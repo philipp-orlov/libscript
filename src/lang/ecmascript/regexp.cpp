@@ -1646,9 +1646,13 @@ private:
     bool firstOf(const Node& n, Ranges& first, bool& open)
     {
         switch (n.kind) {
-            case Kind::Empty:
             case Kind::LineStart:
             case Kind::LineEnd:
+                if (!edges_ || n.flag)
+                    return true;
+                *edges_ |= n.kind == Kind::LineStart ? 1 : 2;  // (what follows is at an edge too)
+                return false;
+            case Kind::Empty:
             case Kind::WordBoundary:
             case Kind::Look: return true;
             case Kind::Char: addAll(first, charSet(n)); return false;
@@ -1812,8 +1816,21 @@ private:
         p_.anchored = startsAtStart(root);
         Ranges first;
         bool open = false;
-        if (firstOf(root, first, open) || open)
+        if (firstOf(root, first, open) || open) {
+            if (open || p_.anchored || unicode_ || (p_.flags & kSticky))
+                return;
+            first.clear();
+            std::uint8_t edges = 0;
+            edges_ = &edges;
+            const bool anywhere = firstOf(root, first, open);
+            edges_ = nullptr;
+            if (!anywhere) {
+                normalize(first);
+                p_.edgeSet = std::int32_t(setIndex(first));
+                p_.edges = edges;
+            }
             return;
+        }
         normalize(first);
         // By units: what starts a pair is what the scan looks for.
         Ranges units;
@@ -1827,6 +1844,8 @@ private:
         }
         normalize(units);
         p_.firstSet = std::int32_t(setIndex(units));
+        p_.oneStart = (p_.flags & kSticky) || (p_.anchored && !(p_.flags & kMultiline));
+        std::copy(std::begin(p_.sets[std::size_t(p_.firstSet)].low), std::end(p_.sets[std::size_t(p_.firstSet)].low), p_.starts);
         if (units.size() == 1 && units[0].first == units[0].second)
             p_.firstUnit = std::int32_t(units[0].first);
         else
@@ -1835,6 +1854,7 @@ private:
 
     Program& p_;
     bool unicode_;
+    std::uint8_t* edges_ = nullptr;  ///< where `firstOf` notes that a way begins at an edge of the input (`Program::edges`)
 };
 
 // ---- the matcher ----------------------------------------------------------------------------------------------------
@@ -1877,50 +1897,33 @@ std::int32_t findUnit(const char16_t* s, std::int32_t at, std::int32_t length, c
     return at;
 }
 
-std::int32_t findPair(const char16_t* s, std::int32_t at, std::int32_t length, char16_t unit, char16_t unit2) noexcept
+std::int32_t findInSet(const char16_t* s, std::int32_t at, std::int32_t length, const SetScan& scan) noexcept
 {
 #if defined(__ARM_NEON)
-    const uint16x8_t want = vdupq_n_u16(unit), want2 = vdupq_n_u16(unit2);
-    for (; at + 9 <= length; at += 8) {
-        const uint16x8_t same = vandq_u16(vceqq_u16(vld1q_u16(reinterpret_cast<const std::uint16_t*>(s + at)), want),
-                                          vceqq_u16(vld1q_u16(reinterpret_cast<const std::uint16_t*>(s + at + 1)), want2));
-        if (vmaxvq_u16(same))
-            break;  // found below
-    }
-#elif defined(__SSE2__)
-    const __m128i want = _mm_set1_epi16(static_cast<short>(unit)), want2 = _mm_set1_epi16(static_cast<short>(unit2));
-    for (; at + 9 <= length; at += 8) {
-        const __m128i same = _mm_and_si128(_mm_cmpeq_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(s + at)), want),
-                                           _mm_cmpeq_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(s + at + 1)), want2));
-        if (_mm_movemask_epi8(same))
-            break;  // found below
-    }
-#endif
-    for (; at + 1 < length; ++at)
-        if (s[at] == unit && s[at + 1] == unit2)
-            return at;
-    return length;
-}
-
-std::int32_t findInRows(const char16_t* s, std::int32_t at, std::int32_t length, const std::uint8_t* rows) noexcept
-{
-#if defined(__ARM_NEON)
-    // Sixteen units at a time, each narrowed to a byte (one past 255 becomes 255, which no set here has): the row of
-    // its low four bits has the bit of its high four.
+    // Sixteen units at a time, each narrowed to a byte (one past 255 becomes 255): the row of its low four bits has the bit
+    // of its high four. One past 127 is asked for by itself.
     static const std::uint8_t kBit[16] = {1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0};
-    const uint8x16_t table = vld1q_u8(rows), bits = vld1q_u8(kBit), low = vdupq_n_u8(15);
+    const uint8x16_t table = vld1q_u8(scan.rows), bits = vld1q_u8(kBit), low = vdupq_n_u8(15);
+    const uint8x16_t others = vdupq_n_u8(scan.set ? 0x80 : 0);
     for (; at + 16 <= length; at += 16) {
         const uint8x16_t b = vcombine_u8(vqmovn_u16(vld1q_u16(reinterpret_cast<const std::uint16_t*>(s + at))),
                                          vqmovn_u16(vld1q_u16(reinterpret_cast<const std::uint16_t*>(s + at + 8))));
-        const uint8x16_t hit = vtstq_u8(vqtbl1q_u8(table, vandq_u8(b, low)), vqtbl1q_u8(bits, vshrq_n_u8(b, 4)));
+        const uint8x16_t hit = vorrq_u8(vtstq_u8(vqtbl1q_u8(table, vandq_u8(b, low)), vqtbl1q_u8(bits, vshrq_n_u8(b, 4))),
+                                        vtstq_u8(b, others));
         // Four bits for each unit, in the order of the units.
-        if (const std::uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(hit), 4)), 0))
-            return at + (__builtin_ctzll(mask) >> 2);
+        std::uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(hit), 4)), 0);
+        while (mask) {
+            const int bit = __builtin_ctzll(mask);
+            const std::int32_t found = at + (bit >> 2);
+            if (s[found] < 128 || scan.set->has(s[found]))
+                return found;
+            mask &= ~(15ull << bit);
+        }
     }
 #endif
     for (; at < length; ++at) {
         const char16_t u = s[at];
-        if (u < 128 && (rows[u & 15] >> (u >> 4) & 1))
+        if (u < 128 ? scan.rows[u & 15] >> (u >> 4) & 1 : scan.set && scan.set->has(u))
             return at;
     }
     return length;
@@ -2523,7 +2526,9 @@ std::shared_ptr<const Program> compile(std::u16string_view pattern, unsigned fla
         Node* root = parser.parse();
         program->groups = parser.groupsSeen() + 1;
         Generator(*program, flags & (kUnicode | kUnicodeSets)).run(root);
+#if !defined(SCRIPT_JIT_ENV_OVERRIDE)  // (such a build names the native matchers by their patterns)
         if (program->leadWorth)
+#endif
             program->source = pattern;
     } catch (const BadPattern& failure) {
         error = failure.message;
@@ -2565,6 +2570,7 @@ bool exec(const Program& program, std::u16string_view input, std::size_t start, 
     if (matcher.stack.size() < 256)
         matcher.stack.resize(256);
     matcher.registers.resize(program.registers);
+    matcher.room = 0;
     std::int32_t* const regs = matcher.registers.data();
     Run run{program, matcher, s, length, pairs, matcher.stack.data(), matcher.stack.size()};
     // `^` without `m` can only match where it starts: one try, with no scan ahead for a likely first character, which

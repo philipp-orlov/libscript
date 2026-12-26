@@ -50,11 +50,9 @@ void GCObject::reserveGrowth(std::size_t bytes)
 void destroyUnreferenced(GCObject* cell) noexcept
 {
 #if SCRIPT_VM
-    // A cell of the vm core: its heap is found from the block it sits in, and it has no virtual functions.
-    if (internal::vm::isVmCell(cell)) [[unlikely]] {
-        internal::vm::vmOf(cell).destroy(cell);
+    // A cell of the vm core, whose collector finds it.
+    if (internal::vm::isVmCell(cell)) [[unlikely]]
         return;
-    }
 #endif
     // A pinned cell stays until its context ends, which frees it with everything else. Not every holder of one keeps a
     // count of it -- native code writes it into the objects it makes without one -- so its count says nothing.
@@ -62,6 +60,8 @@ void destroyUnreferenced(GCObject* cell) noexcept
         cellCount(cell) = 1;
         return;
     }
+    if (cell->traced)
+        return;
     internal::ContextImpl* rt = cell->rt;
     if (!rt) {
         cell->~GCObject();
@@ -70,11 +70,6 @@ void destroyUnreferenced(GCObject* cell) noexcept
     }
     if (rt->tearingDown)
         return;  // the teardown loop owns every remaining cell
-#if SCRIPT_VM
-    // A frame of the vm core may hold it without a count: it waits for the next scan of the frames.
-    if (rt->deferredVm && rt->deferredVm->deferOld(cell))
-        return;
-#endif
     // A string with its characters in its cell, in no table: nothing to let go of and no destructor that does anything.
     // What programs make by the million (a key, a joined label) goes back to the heap here.
     if (cell->kind == CellKind::String && cell->cellBytes) {
@@ -110,6 +105,27 @@ void destroyUnreferenced(GCObject* cell) noexcept
     rt->destroying = false;
 }
 
+void noteHeld(GCObject* cell) noexcept
+{
+    internal::ContextImpl* rt;
+#if SCRIPT_VM
+    if (internal::vm::isVmCell(cell)) {
+        internal::vm::CellHeader* h = internal::vm::headerOf(cell);
+        if (h->gc)
+            return;
+        h->gc = internal::vm::kHeldGc;
+        rt = static_cast<internal::ContextImpl*>(internal::TraceHeap::contextOf(cell));
+    } else
+#endif
+    {
+        if (!cell->traced || cell->listed)
+            return;
+        cell->listed = 1;
+        rt = cell->rt;
+    }
+    rt->held.push_back(cell);
+}
+
 }  // namespace detail
 
 namespace internal {
@@ -118,6 +134,8 @@ namespace internal {
 
 StringCell::~StringCell()
 {
+    if (traced)
+        return;  // (its context sees to what it owns, and the collector to what it refers to)
     if (interned && rt)
         rt->stringTable.erase(this);
     if (bits & kRope) {
@@ -131,6 +149,8 @@ StringCell::~StringCell()
 
 void StringCell::clearReferences()
 {
+    if (traced)
+        return;
     if (bits & kSlice) {
         StringCell* of = halves()[1];
         halves()[1] = nullptr;
@@ -181,22 +201,35 @@ private:
 
 }  // namespace
 
+/// A buffer for the characters of this string, whose context accounts for it when the string is traced.
+void* StringCell::allocateText(std::size_t bytes)
+{
+    if (!traced)
+        return bytes <= payload_cache::kMaxBytes ? payload_cache::take(bytes) : payload_cache::takeLarge(bytes);
+    if (bytes > TraceHeap::kMaxSmall && !(textBytes() > TraceHeap::kMaxSmall))
+        rt->owners.push_back(this);
+    return rt->allocateText(bytes);
+}
+
 StringView StringCell::outOfLine() noexcept
 {
     if (bits & kLatin1) {
         // Widened once into a buffer of units, as a rope is joined once; the bytes go back to the pool.
         auto* narrow = reinterpret_cast<std::uint8_t*>(buffer());
         const std::size_t bytes = std::size_t(length) * sizeof(Char);
-        auto* chars = static_cast<Char*>(bytes <= payload_cache::kMaxBytes ? payload_cache::take(bytes)
-                                                                            : payload_cache::takeLarge(bytes));
+        auto* chars = static_cast<Char*>(allocateText(bytes));
         for (std::size_t i = 0; i < length; ++i)
             chars[i] = narrow[i];
-        if (length <= payload_cache::kMaxBytes)
+        if (traced)
+            rt->freeText(narrow, length);
+        else if (length <= payload_cache::kMaxBytes)
             payload_cache::give(narrow, length);
         else
             payload_cache::giveLarge(narrow, length);
         buffer() = chars;
         bits = std::uint8_t((bits & ~kLatin1) | kFlattened);
+        if (traced)
+            return StringView(chars, length);
         const std::uint32_t was = gcBytes;
         gcBytes = std::uint32_t(heapSize());
         rt->heapBytes += gcBytes - was;
@@ -205,8 +238,7 @@ StringView StringCell::outOfLine() noexcept
     if (bits & kRope) {
         // From the payload pool, not the cell heap, whose slots are all taken for cells.
         const std::size_t bytes = std::size_t(length) * sizeof(Char);
-        auto* chars = static_cast<Char*>(bytes <= payload_cache::kMaxBytes ? payload_cache::take(bytes)
-                                                                            : payload_cache::takeLarge(bytes));
+        auto* chars = static_cast<Char*>(allocateText(bytes));
         // From the end, right to left: a rope built by appending (as deep as it is long, on its left) needs no stack; only
         // a left half whose right half is a rope waits on one.
         RopeStack pending;
@@ -240,6 +272,8 @@ StringView StringCell::outOfLine() noexcept
         buffer() = chars;
         halves()[1] = nullptr;
         bits = std::uint8_t((bits & ~kRope) | kFlattened);
+        if (traced)
+            return StringView(chars, length);
         const std::uint32_t was = gcBytes;
         gcBytes = std::uint32_t(heapSize());
         rt->heapBytes += gcBytes - was;
@@ -379,6 +413,16 @@ namespace {
 constexpr std::uint64_t kMinCellBudget = 1u << 17;
 /// A budget at least this big was armed by a burst: the heap falling to a sixteenth of it trims the pools (`shrinkAfterBurst`).
 constexpr std::uint64_t kBurstBytes = 4u << 20;
+/// The traced heap is collected after this time too, if that costs no more than one part in `kCollectShare` of it: what a
+/// burst left goes although the program makes little since.
+constexpr std::uint64_t kCollectIntervalNs = 1000000000u;
+constexpr std::uint64_t kCollectShare = 32;
+/// `Cycles::Manual`: the host collects. The engine does it only once the heap has grown by this many budgets.
+constexpr std::uint64_t kManualShare = 4;
+/// Collections that take more than one part in this of the time are dear: the heap may grow further between them (`paceBudget`).
+constexpr std::uint64_t kDearShare = 20;
+constexpr unsigned kMaxBudgetShare = 2;  ///< at most by this many times `Options::gcThreshold`
+constexpr std::uint64_t kTimeCheckBytes = 1u << 20;  ///< made between two looks at the time
 /// How much is made between two looks at whether the heap has fallen that far.
 constexpr std::uint64_t kBurstCheckBytes = 1u << 20;
 
@@ -388,6 +432,8 @@ ContextImpl::ContextImpl(Context& ownerContext, const Context::Options& opts)
     : owner(&ownerContext), options(opts)
 {
     nextGcBytes = std::max<std::uint64_t>(options.gcThreshold, 1u << 20);
+    if (options.cycles == Context::Options::Cycles::Manual)
+        nextGcBytes *= kManualShare;
     nextGcCells = kMinCellBudget;
 }
 
@@ -397,6 +443,7 @@ ContextImpl::~ContextImpl()
     tearingDown = true;
     for (std::size_t i = 0; i < runtimeCount_; ++i)
         runtimes_[i]->releaseRoots();
+    sweepTraced();
 
     // Everything still linked is either garbage in a cycle or held by a Value
     // the embedder forgot. Pin it all first: cutting one cell's edges can free
@@ -412,6 +459,8 @@ ContextImpl::~ContextImpl()
     for (GCObject* cell : all)
         destroyCell(cell);
     stringTable.clear();
+    for (GCObject* cell : largeTraced_)
+        heap.deallocate(cell, cell->cellBytes);
 
     typed_.reset();
     vm_.reset();
@@ -434,6 +483,10 @@ void ContextImpl::releaseAll(const Value* values, std::size_t count) noexcept
         GCObject* child = detail::Access::ptr(values[i]);
         if (!child || --child->rc != 0 || inTeardown)
             continue;
+#if SCRIPT_VM
+        if (vm::isVmCell(child) || child->traced)
+            continue;
+#endif
         if (!child->rt || !destroying) {
             detail::destroyUnreferenced(child);
             continue;
@@ -518,6 +571,10 @@ void ContextImpl::unlink(GCObject* cell) noexcept
 
 void ContextImpl::noteLarge(GCObject* cell)
 {
+    if (cell->traced) {
+        largeTraced_.push_back(cell);
+        return;
+    }
     cell->gcRef = std::int32_t(largeCells.size());
     largeCells.push_back(cell);
 }
@@ -559,13 +616,15 @@ void ContextImpl::recharge(GCObject* cell) noexcept
 
 void ContextImpl::reserveSlow(std::size_t bytes)
 {
-    // Garbage an engine holds back first, which costs no collection.
-    if (!tearingDown && !destroying && bytes <= options.memoryLimit) {
-        bool heldBack = false;
-        for (std::size_t i = 0; i < runtimeCount_; ++i)
-            heldBack = runtimes_[i]->freeHeldBack() || heldBack;
-        if (heldBack && heapBytes + bytes <= options.memoryLimit)
+    if (traced) {
+        if (bytes <= options.memoryLimit && usedBytes() + bytes <= options.memoryLimit)
             return;
+        // Garbage may be what stands in the way.
+        if (bytes <= options.memoryLimit && !tearingDown)
+            collectCycles(false, true);
+        if (bytes > options.memoryLimit || usedBytes() + bytes > options.memoryLimit)
+            throw Error(ErrorCode::OutOfMemory, "the context exceeded its memory limit");
+        return;
     }
     // Garbage in unreachable cycles may be what stands in the way (unless the host collects them itself).
     if (!tearingDown && !destroying && bytes <= options.memoryLimit && options.cycles == Context::Options::Cycles::Auto)
@@ -578,21 +637,17 @@ void ContextImpl::collectIfDue()
 {
     if (tearingDown || destroying)
         return;
-    std::uint64_t cells = liveObjects + liveStrings;
-    bool overBudget = options.memoryLimit && heapBytes > options.memoryLimit;
-    if (!overBudget && heapBytes < nextGcBytes && cells < nextGcCells && !heldBackDue) {
+    if (traced) {
+        collectTracedIfDue();
+        return;
+    }
+    const std::uint64_t cells = liveObjects + liveStrings;
+    const bool overBudget = options.memoryLimit && heapBytes > options.memoryLimit;
+    if (!overBudget && heapBytes < nextGcBytes && cells < nextGcCells) {
         if (totalAllocated >= burstCheckAt_)
             shrinkAfterBurst();
         return;
     }
-    // What an engine holds back may be all that is over.
-    heldBackDue = false;
-    for (std::size_t i = 0; i < runtimeCount_; ++i)
-        runtimes_[i]->freeHeldBack();
-    cells = liveObjects + liveStrings;
-    overBudget = options.memoryLimit && heapBytes > options.memoryLimit;
-    if (!overBudget && heapBytes < nextGcBytes && cells < nextGcCells)
-        return;
 
     // Mostly the cells made since the last time: cycles of a closure and its own cell die young. All of it when the heap
     // has doubled since it last was looked at whole (and grown by four times what a collection waits for: a walk of all
@@ -608,11 +663,23 @@ void ContextImpl::collectIfDue()
         throw Error(ErrorCode::OutOfMemory, "the context exceeded its memory limit");
 }
 
+/// A program that makes a lot and keeps little spends its time collecting a small heap again and again: twice the budget
+/// halves that. It goes back once collections are rare or cheap.
+void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
+{
+    if (took * kDearShare > ran && budgetShare_ < kMaxBudgetShare)
+        budgetShare_ *= 2;
+    else if (took * kDearShare * 4 < ran && budgetShare_ > 1)
+        budgetShare_ /= 2;
+}
+
 /// Both budgets are re-armed from the size that survived, so a program that legitimately grows is not punished with ever
 /// more frequent collections. After each collection, whoever asked for it: an engine has a budget of its own.
 void ContextImpl::armBudgets() noexcept
 {
-    const std::uint64_t baseBytes = options.gcThreshold ? options.gcThreshold : (1u << 20);
+    std::uint64_t baseBytes = options.gcThreshold ? options.gcThreshold : (1u << 20);
+    if (traced)
+        baseBytes *= options.cycles == Context::Options::Cycles::Manual ? kManualShare : budgetShare_;
     // What survived is walked each time, so a small heap waits for a fixed growth: twice a small number comes too soon.
     nextGcBytes = std::max<std::uint64_t>(heapBytes + baseBytes, heapBytes * 2);
     const std::uint64_t alive = liveObjects + liveStrings;
@@ -622,8 +689,159 @@ void ContextImpl::armBudgets() noexcept
     burstLowSinceNs_ = 0;
 }
 
+// ------------------------------------------------------ the traced heap ---
+
+void ContextImpl::useTracedHeap()
+{
+    // What there is already is counted, and the vm core counts nothing: these cells stay for as long as the context.
+    GcList all;
+    allCells(all);
+    for (GCObject* cell : all)
+        if (cell->kind == CellKind::String || cell->kind == CellKind::BigInt || cell->kind == CellKind::Symbol)
+            ++cell->rc;
+    tracedHeap = std::make_unique<TraceHeap>();
+    tracedHeap->context = this;
+    traced = tracedHeap.get();
+}
+
+void ContextImpl::collectTracedIfDue()
+{
+    bool due = heapBytes >= nextGcBytes;
+    if (!due && totalAllocated >= timeCheckAt_) {
+        timeCheckAt_ = totalAllocated + kTimeCheckBytes;
+        const std::uint64_t now = sys::monotonicNs();
+        if (!lastCollectNs_)
+            lastCollectNs_ = now;
+        due = options.cycles == Context::Options::Cycles::Auto &&
+              now - lastCollectNs_ >= std::max(kCollectIntervalNs, lastCollectTook_ * kCollectShare);
+    }
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    due = due || (gcStress && ++stressed % gcStress == 0);
+#endif
+    if (due && !tearingDown && !noCollect)
+        collectCycles(false, true);
+}
+
+void* ContextImpl::allocateTracedSlow(TraceHeap::Space space, std::size_t bytes)
+{
+    collectTracedIfDue();
+    if (void* p = traced->tryAllocate(space, bytes))
+        return p;
+    reserve(bytes);
+    const std::size_t taken = traced->refill(space, bytes);
+    heapBytes += taken;
+    tracedBytes_ += taken;
+    totalAllocated += taken;
+    return traced->tryAllocate(space, bytes);
+}
+
+void* ContextImpl::allocateTracedLarge(std::size_t bytes)
+{
+    collectTracedIfDue();
+    reserve(bytes);
+    void* p = heap.allocate(bytes);
+    charge(bytes);
+    return p;
+}
+
+void* ContextImpl::allocateBuffer(std::size_t bytes)
+{
+    if (void* p = traced->takeFreed(bytes))
+        return p;
+    if (void* p = traced->tryAllocate(TraceHeap::Space::Buffers, bytes)) [[likely]]
+        return p;
+    const std::size_t taken = traced->refill(TraceHeap::Space::Buffers, bytes);
+    heapBytes += taken;
+    tracedBytes_ += taken;
+    totalAllocated += taken;
+    return traced->tryAllocate(TraceHeap::Space::Buffers, bytes);
+}
+
+void* ContextImpl::allocateText(std::size_t bytes)
+{
+    if (bytes <= TraceHeap::kMaxSmall)
+        return allocateBuffer(bytes);
+    void* p = payload_cache::takeLarge(bytes);
+    charge(bytes);
+    return p;
+}
+
+void ContextImpl::freeText(void* p, std::size_t bytes) noexcept
+{
+    if (bytes <= TraceHeap::kMaxSmall) {
+        traced->freeBuffer(p, bytes);
+        return;
+    }
+    payload_cache::giveLarge(p, bytes);
+    heapBytes -= bytes;
+}
+
+void ContextImpl::sweepTraced() noexcept
+{
+    if (!traced)
+        return;
+    std::fill(std::begin(recentAtoms_), std::end(recentAtoms_), nullptr);
+    const bool all = tearingDown;
+    if (!all)
+        stringTable.sweep([](StringCell* text) { return text->traced && !markedCell(text); },
+                          [](StringCell* text) { text->interned = false; });
+    std::size_t kept = 0;
+    for (GCObject* cell : owners) {
+        if (!all && markedCell(cell)) {
+            owners[kept++] = cell;
+            continue;
+        }
+        if (cell->kind == CellKind::Symbol) {
+            cell->~GCObject();
+            continue;
+        }
+        auto* text = static_cast<StringCell*>(cell);
+        if (const std::size_t bytes = text->textBytes(); bytes > TraceHeap::kMaxSmall)
+            text->trace([](StringCell*) {}, [&](void* buffer, std::size_t n) { freeText(buffer, n); });
+    }
+    owners.resize(kept);
+    // (A large cell may be in `owners` as well, so after them.)
+    kept = 0;
+    for (GCObject* cell : largeTraced_) {
+        if (!all && cell->gcColor) {
+            cell->gcColor = 0;
+            largeTraced_[kept++] = cell;
+            continue;
+        }
+        heapBytes -= cell->cellBytes;
+        heap.deallocate(cell, cell->cellBytes);
+    }
+    largeTraced_.resize(kept);
+}
+
 void ContextImpl::collectCycles(bool minor, bool paced)
 {
+#if SCRIPT_VM
+    if (traced) {
+        const std::uint64_t now = sys::monotonicNs();
+        trimsNow = !paced || (lastTrimNs_ && now - lastTrimNs_ >= 1000000000u);
+        if (trimsNow || !lastTrimNs_)
+            lastTrimNs_ = now;
+        ++gcRuns;
+        vm().collect(paced);
+        const std::uint64_t end = sys::monotonicNs();
+        if (paced && lastCollectNs_)
+            paceBudget(end - now, now - lastCollectNs_);
+        lastCollectNs_ = end;
+        lastCollectTook_ = end - now;
+        if (!typedIfAny()) {
+            if (trimsNow) {
+                trimBuffers();
+                heap.trim();
+                payloadPool().trim();
+                compilePool().trim();
+            }
+            armBudgets();
+            return;
+        }
+        minor = false;
+    }
+#endif
     const std::uint64_t now = sys::monotonicNs();
     trimsNow = !paced || !lastTrimNs_ || now - lastTrimNs_ >= 1000000000u;
     if (trimsNow)
@@ -659,7 +877,7 @@ void ContextImpl::collectCycles(bool minor, bool paced)
         bool minor;
         void add(GCObject* cell)
         {
-            if (minor && !cell->young)
+            if ((minor && !cell->young) || cell->traced)
                 return;
             if (cell->kind != CellKind::String && cell->kind != CellKind::BigInt && cell->kind != CellKind::Symbol) {
                 cell->young = 1;
@@ -743,7 +961,7 @@ void ContextImpl::collectCycles(bool minor, bool paced)
     if (!walk) {
         // (Nothing was looked at: what the heap holds is known as it was counted.)
     } else if (!minor) {
-        heapBytes = bytes;
+        heapBytes = bytes + tracedBytes_;
         for (std::size_t i = 0; i < runtimeCount_; ++i)
             heapBytes += runtimes_[i]->ownedBytes();
     } else {
@@ -779,6 +997,8 @@ void ContextImpl::sweepStrings()
 {
     // (Some of these may go now.)
     std::fill(std::begin(recentAtoms_), std::end(recentAtoms_), nullptr);
+    if (traced)
+        return;  // (`sweepTraced`)
     stringTable.sweep([](StringCell* text) { return text->rc <= 1; },
                       [](StringCell* text) {
                           // Clear the flag first: the destructor would otherwise look
@@ -799,9 +1019,11 @@ StringCell* ContextImpl::newString(StringView text)
 [[gnu::always_inline]] inline StringCell* ContextImpl::newStringRoomImpl(StringView head, StringView tail, std::size_t room)
 {
     // `newCellSized` and `link` without the virtual call: a new string weighs what its cell does.
-    maybeCollect();
     room = std::max(room, head.size() + tail.size());
     const std::size_t bytes = sizeof(StringCell) + room * sizeof(Char);
+    if (traced)
+        return newTraced<StringCell>(TraceHeap::Space::Leaves, bytes, head, tail);
+    maybeCollect();
     reserve(bytes);
     auto* cell = new (heap.allocate(bytes)) StringCell(head, tail);
     cell->cellBytes = std::uint32_t(bytes);
@@ -827,8 +1049,13 @@ StringCell* ContextImpl::newStringRoom(StringView head, StringView tail, std::si
 
 StringCell* ContextImpl::newStringUnset(std::size_t length)
 {
-    maybeCollect();
     const std::size_t bytes = sizeof(StringCell) + length * sizeof(Char);
+    if (traced) {
+        StringCell* made = newTraced<StringCell>(TraceHeap::Space::Leaves, bytes, StringView());
+        made->length = std::uint32_t(length);
+        return made;
+    }
+    maybeCollect();
     reserve(bytes);
     auto* cell = new (heap.allocate(bytes)) StringCell(StringView());
     cell->length = std::uint32_t(length);
@@ -848,6 +1075,16 @@ StringCell* ContextImpl::newStringLatin1(std::size_t length)
     if (length > 0xFFFFFFF0u)
         throw Error(ErrorCode::OutOfMemory, "string too long");
     reserve(length);
+    if (traced) {
+        // The cell first: making it may collect, and the bytes are found through it.
+        auto* made = newCellSized<StringCell>(StringCell::kRopeBytes, StringCell::Latin1{}, nullptr, 0u);
+        const std::size_t room = std::max<std::size_t>(length, 1);
+        if (room > TraceHeap::kMaxSmall)
+            owners.push_back(made);
+        *reinterpret_cast<void**>(made + 1) = allocateText(room);
+        made->length = std::uint32_t(length);
+        return made;
+    }
     auto* bytes = static_cast<std::uint8_t*>(length <= payload_cache::kMaxBytes ? payload_cache::take(length)
                                                                                  : payload_cache::takeLarge(length));
     try {
@@ -927,7 +1164,8 @@ StringCell* ContextImpl::atomize(StringCell* s)
         // finds it marked. The table's count is added to the holder's.
         s->hash_ = hash;
         s->interned = true;
-        detail::incRef(s);
+        if (!s->traced)
+            detail::incRef(s);
         stringTable.insert(s);
         return s;
     }
@@ -967,8 +1205,10 @@ Value ContextImpl::substring(StringCell* s, std::size_t start, std::size_t count
     // a long string alive.
     if (count < kSliceLength || count * 4 < std::size_t(s->whole()->length))
         return detail::Access::adopt(Type::String, newString(text.substr(start, count)));
-    return detail::Access::adopt(Type::String,
-                                 newCellSized<StringCell>(StringCell::kRopeBytes, s->whole(), text.data() + start, std::uint32_t(count)));
+    StringCell* part = newCellSized<StringCell>(StringCell::kRopeBytes, s->whole(), text.data() + start, std::uint32_t(count));
+    if (!traced)
+        detail::incRef(s->whole());
+    return detail::Access::adopt(Type::String, part);
 }
 
 Value ContextImpl::concat(StringCell* head, StringCell* tail)
@@ -979,7 +1219,12 @@ Value ContextImpl::concat(StringCell* head, StringCell* tail)
         return concat(head->text(), tail->text());
     if (total > 0xFFFFFFF0u)
         throw Error(ErrorCode::OutOfMemory, "string too long");
-    return detail::Access::adopt(Type::String, newCellSized<StringCell>(StringCell::kRopeBytes, head, tail));
+    StringCell* rope = newCellSized<StringCell>(StringCell::kRopeBytes, head, tail);
+    if (!traced) {
+        detail::incRef(head);
+        detail::incRef(tail);
+    }
+    return detail::Access::adopt(Type::String, rope);
 }
 
 Value ContextImpl::concat(StringView head, StringView tail)
@@ -1096,6 +1341,8 @@ vm::VM& ContextImpl::vm()
 {
 #if SCRIPT_VM
     if (!vm_) {
+        useTracedHeap();
+        const NoCollectScope building(*this);
         vm_ = std::make_unique<vm::VM>(*this);
         runtimes_[runtimeCount_++] = vm_.get();
     }

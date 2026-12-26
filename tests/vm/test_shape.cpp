@@ -58,10 +58,15 @@ TEST(shapesAreFoundByIdAndHoldThePrototype)
     Shape* child = root->after(f.vm, f.key("x"), attr::kDefault);
     CHECK(child->proto == proto);
     CHECK(f.vm.shapeById(child->id) == child);
-    // The root holds a count of its prototype.
-    CHECK_EQ(headerOf(reinterpret_cast<CellPtr>(proto))->rc, std::uint32_t(2));
-    release(toJSValue(proto));
+    // An object of the shape keeps the prototype; with none left, both go.
+    JSObject* o = f.vm.newObject(proto);
+    const std::uint32_t shapes = f.vm.shapesAlive();
+    hold(toJSValue(o));
+    CHECK_EQ(f.cells(), std::uint64_t(2));
     CHECK(f.vm.rootShapeFor(proto, 3) == root);
+    unhold(toJSValue(o));
+    CHECK_EQ(f.cells(), std::uint64_t(0));
+    CHECK(f.vm.shapesAlive() < shapes);
 }
 
 TEST(indexOfAgreesWithABruteForceScanForOneTo300Properties)
@@ -150,7 +155,7 @@ TEST(shapeIdsOfDictionariesAreReused)
         o->putOwn(f.vm, f.key("x"), num(1));
         o->toDictionary(f.vm);
         CHECK(o->isDictionary(f.vm));
-        release(toJSValue(o));
+        f.ctx.collectGarbage();
     }
     CHECK(f.vm.shapesAlive() <= before + 3);
 }

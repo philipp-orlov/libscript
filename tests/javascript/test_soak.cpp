@@ -244,6 +244,7 @@ TEST(deepStructuresFreeWithoutOverflowingTheStack)
     // Dropping the head releases the whole chain in one go. Freeing that
     // recursively would run the C++ stack out well before the end.
     ctx.eval("head = null");
+    ctx.collectGarbage();
     const js::Context::Stats released = ctx.stats();
     CHECK(released.liveObjects < 1000);
 }

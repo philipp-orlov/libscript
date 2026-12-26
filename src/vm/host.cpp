@@ -29,7 +29,7 @@ namespace {
 class Locked
 {
 public:
-    explicit Locked(ContextImpl& rt) : mtx_(rt.options.threadSafe ? &rt.mtx : nullptr)
+    BASE_ALWAYS_INLINE explicit Locked(ContextImpl& rt) : stack_(&rt), mtx_(rt.options.threadSafe ? &rt.mtx : nullptr)
     {
         if (mtx_)
             mtx_->lock();
@@ -43,6 +43,7 @@ public:
     Locked& operator=(const Locked&) = delete;
 
 private:
+    EngineStack stack_;
     std::recursive_mutex* mtx_;
 };
 
@@ -158,7 +159,7 @@ public:
         JSValue* values = inlineValues_;
         if (count > kInline) {
             if (vm.hostArgDepth == vm.hostArgs.size())
-                vm.hostArgs.push_back(std::make_unique<Vec<JSValue>>());
+                vm.hostArgs.push_back(std::make_unique<internal::Vec<JSValue>>());
             more_ = vm.hostArgs[vm.hostArgDepth].get();
             more_->resize(count);
             ++vm.hostArgDepth;
@@ -196,7 +197,7 @@ private:
     VM& vm_;
     std::uint32_t count_;
     JSValue* data_ = nullptr;
-    Vec<JSValue>* more_ = nullptr;
+    internal::Vec<JSValue>* more_ = nullptr;
     JSValue inlineValues_[kInline];
 };
 
@@ -687,8 +688,8 @@ namespace {
 /// collector walks, which a value kept in the host's own data is not.
 struct HostState : NativeState
 {
-    Vec<Handle> held;
-    Vec<Handle> places;        ///< what `holdAt` gave a place each
+    internal::Vec<Handle> held;
+    internal::Vec<Handle> places;        ///< what `holdAt` gave a place each
     Vec<std::uint32_t> spare;  ///< the places with nothing (room for every place: giving one back cannot fail)
     /// The way in for compiled code (`Context::NumberEntry`), of a function that has one.
     struct Entry
@@ -1438,8 +1439,21 @@ int takeBytes(const Value& v, void** data, std::size_t* size, void (**release)(v
         *release = nullptr;
         *owner = nullptr;
     } else {
-        b->vm->disownPayload(b->capacity);
-        *data = std::exchange(b->data, nullptr);
+        if (b->capacity <= TraceHeap::kMaxSmall) {
+            // (In the traced heap: the host gets a copy.)
+            void* copy;
+            try {
+                copy = PoolAlloc<std::uint8_t>().allocate(b->capacity);
+            } catch (...) {
+                return -1;
+            }
+            std::memcpy(copy, b->data, b->size);
+            *data = copy;
+            b->data = nullptr;
+        } else {
+            b->vm->disownPayload(b->capacity);
+            *data = std::exchange(b->data, nullptr);
+        }
         *release = &releasePooled;
         *owner = reinterpret_cast<void*>(std::uintptr_t(b->capacity));
     }
@@ -1656,6 +1670,7 @@ struct Cloned
 {
     struct Pair
     {
+        using HoldsCells = void;
         JSObject* from;
         JSObject* to;
     };
@@ -1697,7 +1712,7 @@ struct Cloned
 };
 
 /// A deep copy of `v`, owned, or a hole when something in it is not plain data (`Context::cloneData`).
-JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen, bool root)
+JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen)
 {
     if (!v.isCell())
         return v;
@@ -1708,13 +1723,8 @@ JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen, bool root)
     if (!isObject(v) || nativeStackLow())
         return JSValue::hole();
     JSObject* o = asObject(v);
-    // An object with one count is held by the place it was read from, and by nothing else: no other path leads to it.
-    const bool shared = root || o->h.rc != 1;
-    if (shared)
-        if (JSObject* made = seen.find(o)) {
-            retain(toJSValue(made));
-            return toJSValue(made);
-        }
+    if (JSObject* made = seen.find(o))
+        return toJSValue(made);
     Shape* shape = o->shapeOf(vm);
     if (shape->isDictionary())
         return JSValue::hole();
@@ -1725,8 +1735,7 @@ JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen, bool root)
             return JSValue::hole();
         JSArray* out = vm.newArray(vm.protos.array, 0, a->length);
         Handle keep = Handle::adopt(toJSValue(out));
-        if (shared)
-            seen.add(o, out);
+        seen.add(o, out);
         if (a->ints()) {
             // Integers only: all at once.
             for (std::uint32_t i = 0; i < a->length; ++i)
@@ -1739,7 +1748,7 @@ JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen, bool root)
             const JSValue element = a->get(i);
             if (element.isHole())
                 return element;
-            const JSValue copy = cloneDataOf(vm, element, seen, false);
+            const JSValue copy = cloneDataOf(vm, element, seen);
             if (copy.isHole())
                 return copy;
             out->append(vm, copy);
@@ -1753,14 +1762,13 @@ JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen, bool root)
             return JSValue::hole();
         JSObject* out = date ? bi::cloneDate(vm, o) : bi::newMapOrSet(vm, map);
         Handle keep = Handle::adopt(toJSValue(out));
-        if (shared)
-            seen.add(o, out);
+        seen.add(o, out);
         struct With
         {
             VM& vm;
             Cloned& seen;
         } with{vm, seen};
-        const auto copy = [](void* w, JSValue x) { return cloneDataOf(static_cast<With*>(w)->vm, x, static_cast<With*>(w)->seen, false); };
+        const auto copy = [](void* w, JSValue x) { return cloneDataOf(static_cast<With*>(w)->vm, x, static_cast<With*>(w)->seen); };
         if (!date && !bi::cloneEntries(o, out, copy, &with))
             return JSValue::hole();
         return keep.take();
@@ -1782,12 +1790,11 @@ JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen, bool root)
         return JSValue::hole();
     JSObject* out = vm.newObject(s, o->h.aux);
     Handle keep = Handle::adopt(toJSValue(out));
-    if (shared)
-        seen.add(o, out);
+    seen.add(o, out);
     if (count > o->h.aux)
         out->reserveSlot(vm, count - 1);
     for (std::uint32_t i = 0; i < count; ++i) {
-        const JSValue copy = cloneDataOf(vm, *o->slotAt(i), seen, false);
+        const JSValue copy = cloneDataOf(vm, *o->slotAt(i), seen);
         if (copy.isHole())
             return copy;
         *out->slotAt(i) = copy;
@@ -1806,7 +1813,7 @@ bool cloneData(ContextImpl& ctx, const Value& value, Value& copy)
     if (!o)
         return false;
     Cloned seen;
-    const JSValue made = cloneDataOf(vm, toJSValue(o), seen, true);
+    const JSValue made = cloneDataOf(vm, toJSValue(o), seen);
     if (made.isHole())
         return false;
     copy = adopt(vm, made);

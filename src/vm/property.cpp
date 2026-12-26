@@ -541,7 +541,7 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
             const bool named = index < a->length && a->holeAt(index) && receiver->findOwn(vm, key);
             const bool absent = index >= a->length || a->holeAt(index);
             if (!named && !(absent && chainIntercepts(vm, receiver, key))) {
-                if (index >= a->length && (receiver->h.flags & cellflags::kNotExtensible))
+                if (absent && (receiver->h.flags & cellflags::kNotExtensible))
                     return refuse(vm, strict, "Cannot add property, object is not extensible");
                 retain(value);
                 if (a->setAt(vm, index, value))
@@ -730,7 +730,6 @@ bool argumentsWriteGoesSlow(VM& vm, const JSArray* a, Key key) noexcept
 
 void makeSparse(VM& vm, JSArray* a)
 {
-    vm.makeOldIfYoung(a);  // a class change: counted as any other cell from here on
     const std::uint32_t n = a->length;
     JSValue* elems = a->vals();
     // Out of the elements first, so that no element and no named index property stand for the same name. Compiled code
@@ -824,7 +823,6 @@ bool slowArguments(VM& vm, JSArray* a)
 {
     if (a->h.flags & cellflags::kFrozen)
         return false;
-    vm.makeOldIfYoung(a);  // a class change: counted as any other cell from here on
     if (a->site & 0x7FFFFFFFu)
         vm.unmapArguments(a, 0);  // the parameters keep their values (`VM::savedArgument`); bit 31 stays
     const std::uint32_t n = a->length;

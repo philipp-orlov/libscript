@@ -75,7 +75,7 @@ static_assert(std::uint8_t(ObjClass::SparseArray) <= kClassMask, "");
 
 namespace cellflags {
 inline constexpr std::uint8_t kImmortal = 1;      ///< never freed: the count starts at 0x40000000
-inline constexpr std::uint8_t kYoung = 2;         ///< made since the last collection
+inline constexpr std::uint8_t kFinalizer = 2;     ///< in the list of `VM::needsFinalizer`
 inline constexpr std::uint8_t kIsProto = 4;       ///< some shape tree's prototype
 inline constexpr std::uint8_t kHasRare = 8;       ///< `slots[-2]` holds a `Rare*`
 inline constexpr std::uint8_t kNotExtensible = 16;
@@ -93,11 +93,14 @@ struct CellHeader
     std::uint8_t flags;   ///<  5  `cellflags`
     std::uint8_t aux;     ///<  6  objects: the number of inline slots
     std::uint8_t kind;    ///<  7  0x80 | Kind. Never zero.
-    std::uint32_t rc;     ///<  8  the count
-    std::uint32_t gc;     ///< 12  whether the cell is young or in the zero-count table (`VM::kYoungGc`, `VM::kInZct`)
+    std::uint32_t rc;     ///<  8  how many holders there are that the collector does not see (`script::Value`)
+    std::uint32_t gc;     ///< 12  `kHeldGc`, or 0
 };
 static_assert(sizeof(CellHeader) == 16, "a cell header is sixteen bytes");
 static_assert(offsetof(CellHeader, rc) == detail::kCellCountOffset, "the count sits where script::Value counts");
+
+/// `CellHeader::gc` of a cell in `ContextImpl::held`.
+inline constexpr std::uint32_t kHeldGc = 1;
 
 /// Whether a cell belongs to the new family.
 inline bool isVmCell(const detail::GCObject* cell) noexcept

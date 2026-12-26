@@ -331,7 +331,6 @@ inline constexpr std::uint8_t kFKnown = 2;    ///< the input is known to be a ce
 inline constexpr std::uint8_t kFDirty = 4;    ///< BoxF64: may be a NaN of another kind than the canonical one; MulIO: a zero may be negative
 inline constexpr std::uint8_t kFTable = 128;  ///< LdPoly: another shape asks the megamorphic table (`imm`: the name)
 inline constexpr std::uint8_t kFNum = 8;      ///< a store: the old value is a number (nothing to let go of)
-inline constexpr std::uint8_t kFYoung = 16;   ///< a store into an object made here with no scan since: young, or in the table
 inline constexpr std::uint8_t kFHoisted = 32; ///< a guard made before the loop it was in
 inline constexpr std::uint8_t kFPin = 64;     ///< stays in its block
 

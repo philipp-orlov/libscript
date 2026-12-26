@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <new>
 
 #include "script/internal/vm/census.hpp"
 #include "script/internal/vm/bytecode.hpp"
@@ -18,23 +19,20 @@ namespace script {
 namespace internal {
 namespace vm {
 
-namespace {
-
-mem::LocalHeap::Options heapOptionsFor(VM* owner)
+void* RealmState::operator new(std::size_t bytes)
 {
-    mem::LocalHeap::Options options = payloadHeapOptions();
-    options.owner = owner;
-    return options;
+    void* const p = std::calloc(1, bytes);
+    if (!p)
+        throw std::bad_alloc();
+    return p;
 }
+void RealmState::operator delete(void* p) noexcept { std::free(p); }
 
-}  // namespace
-
-VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
+VM::VM(ContextImpl& context) : ctx(context)
 {
+    ctx.vmPointer_ = this;
     interruptSet = &ctx.interruptSet;
     for (JSValue& v : smallStrings)
-        v = JSValue::undefined();
-    for (JSValue& v : recentParts)
         v = JSValue::undefined();
     // 2^23 ids, eight bytes each, reserved once so that the table never moves.
     const sys::VmRegion region = sys::vmReserve(std::size_t(kShapeIdSpace) * sizeof(Shape*));
@@ -96,35 +94,9 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
 #endif
 
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    // Testing: every cascade of frees bounded (`Options::freeBudget`), in programs that do not ask for it.
-    if (const char* t = std::getenv("SCRIPT_VM_FREE_BUDGET"))
-        ctx.options.freeBudget = std::size_t(std::atoi(t));
+    if (const char* t = std::getenv("SCRIPT_GC_STRESS"))
+        ctx.gcStress = std::uint32_t(std::atoi(t));
 #endif
-
-    // Frames without counts.
-    deferred = ctx.options.memory == Context::Options::Memory::Deferred;
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    // Testing: the mode of every context that does not ask for `Counted`, and the zero-count table's least limit (0: every
-    // allocation scans).
-    if (const char* t = std::getenv("SCRIPT_VM_DEFERRED"); t && ctx.options.memory == Context::Options::Memory::Deferred)
-        deferred = std::atoi(t) != 0;
-    if (const char* z = std::getenv("SCRIPT_VM_ZCT"))
-        zctMin_ = std::size_t(std::atoi(z));
-#endif
-    if (deferred) {
-        ctx.deferredVm = this;
-        setZctLimit();
-        young = true;
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-        if (const char* y = std::getenv("SCRIPT_VM_YOUNG"))
-            young = std::atoi(y) != 0;
-#endif
-        if (young) {
-            youngBase_ = youngTop_ = static_cast<CellPtr*>(allocPayload(kYoungCells * sizeof(CellPtr)));
-            youngEnd_ = youngBase_ + kYoungCells;
-            youngWork_.reserve(kYoungCells);
-        }
-    }
 
     mergeInlining = tier2Threshold > 0;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -213,7 +185,8 @@ std::uint32_t VM::freeRealmNumber()
 {
     // A number is free when its realm is gone and no function or program of it is left: every cell is looked at.
     bool live[kMaxRealms] = {};
-    heap.forEachSlot(
+    ctx.traced->forEachSlot(
+        TraceHeap::Space::Cells,
         [](void* context, void* slot) {
             const CellPtr cell = static_cast<CellPtr>(slot);
             if (kindOf(cell) == Kind::Object && headerOf(cell)->cls == std::uint8_t(ObjClass::Function))
@@ -458,14 +431,6 @@ VM::~VM()
         releaseRoots();
     for (void* chunk : validityChunks_)
         freePayload(chunk, kValidityChunkBytes);
-    if (zctBase_)
-        freePayload(zctBase_, std::size_t(zctCap_ - zctBase_) * sizeof(CellPtr));
-    if (youngBase_)
-        freePayload(youngBase_, kYoungCells * sizeof(CellPtr));
-    if (shadow_)
-        freePayload(shadow_, shadowCap_ * sizeof(JSValue));
-    for (AllocSite* chunk : siteChunks_)
-        freePayload(chunk, 1024 * sizeof(AllocSite));
     if (shapeRegionBase_)
         sys::vmUnmap(shapeRegionBase_, shapeRegionBytes_);
     if (stackRegionBase_)
@@ -483,23 +448,18 @@ VM::~VM()
 
 void VM::afterCollect() noexcept
 {
-    sweepSymbolRegistry();
     if (!retiredCode_.empty()) [[unlikely]]
         releaseRetiredCodeOffStack();
     JSValue* const peak = std::max(stackInit, stackPeak_);
     if (std::size_t(peak - stackBase) * sizeof(JSValue) > 2 * kStackKeepBytes) [[unlikely]]
         stackTrimDue_ = true;
-    if (!lastCollectMinor_)
-        ageCode();
+    ageCode();
     shrinkIdleBuffers();
-    if (ctx.trimsNow)
-        heap.trim();
 }
 
 void VM::trimAfterBurst() noexcept
 {
     shrinkIdleBuffers();
-    heap.trim();
 }
 
 void VM::commitStack(JSValue* upTo) noexcept
@@ -527,12 +487,6 @@ void VM::trimStack() noexcept
     if (from >= to)
         return;
     if (stackInit > from) {
-        if (!deferred)
-            for (JSValue* r = from; r < stackInit; ++r) {
-                const JSValue v = *r;
-                *r = JSValue::undefined();
-                release(v);
-            }
         stackInit = from;
     }
     const std::uintptr_t end = (reinterpret_cast<std::uintptr_t>(to) + page - 1) & ~(page - 1);
@@ -564,11 +518,9 @@ void VM::shrinkIdleBuffers() noexcept
         hostArgs.resize(hostArgDepth + 4);  // what a deep nesting of host calls left
     for (std::size_t i = hostArgDepth; i < hostArgs.size(); ++i)
         if (hostArgs[i]->capacity() > 256)
-            Vec<JSValue>().swap(*hostArgs[i]);
-    shrinkIfIdle(pending_, 64);
-    shrinkIfIdle(deferredFree_, 64);
-    shrinkIfIdle(transient_, 64);
-    zctOld_.shrinkIfIdle(256);
+            internal::Vec<JSValue>().swap(*hostArgs[i]);
+    shrinkIfIdle(finalizable_, 64);
+    shrinkIfIdle(ctx.held, 64);
     shrinkIfIdle(arraySitesFree_, 64);
     shrinkIfIdle(epochCodes, 64);
     shrinkIfIdle(pollCodes, 64);
@@ -578,35 +530,6 @@ void VM::shrinkIdleBuffers() noexcept
     jobs.shrinkIfIdle(256);
     jobContexts.shrinkIfIdle(64);
     codeByUid_.shrinkIfIdle();
-    // The zero-count table: its room follows the limit the last scan set (`setZctLimit`); a burst leaves far more.
-    const std::size_t zctRoom = std::size_t(zctCap_ - zctBase_), zctUsed = std::size_t(zctTop_ - zctBase_);
-    const std::size_t zctWant = std::max<std::size_t>({zctLimit_, 2 * zctUsed, 1024});
-    if (zctBase_ && zctRoom > 4 * zctWant) {
-        try {
-            auto* fresh = static_cast<CellPtr*>(allocPayload(zctWant * sizeof(CellPtr)));
-            if (zctUsed)
-                std::memcpy(fresh, zctBase_, zctUsed * sizeof(CellPtr));
-            freePayload(zctBase_, zctRoom * sizeof(CellPtr));
-            zctBase_ = fresh;
-            zctTop_ = fresh + zctUsed;
-            zctCap_ = fresh + zctWant;
-            zctEnd_ = zctBase_ + std::min(zctLimit_, zctWant);
-        } catch (...) {
-        }
-    }
-    // The shadow of the register stack: as deep as the deepest scan went.
-    const std::size_t shadowWant = std::max<std::size_t>(256, 2 * shadowLen_);
-    if (shadow_ && shadowCap_ > 4 * shadowWant) {
-        try {
-            auto* fresh = static_cast<JSValue*>(allocPayload(shadowWant * sizeof(JSValue)));
-            if (shadowLen_)
-                std::memcpy(fresh, shadow_, shadowLen_ * sizeof(JSValue));
-            freePayload(shadow_, shadowCap_ * sizeof(JSValue));
-            shadow_ = fresh;
-            shadowCap_ = shadowWant;
-        } catch (...) {
-        }
-    }
 }
 
 void VM::addCodeRoot(CodeBlock** slot)
@@ -885,9 +808,7 @@ VM::MemoryFigures VM::memoryFigures() const noexcept
     f.codeRetiredBytes = retiredCodeBytes();
     f.codeDroppedBytes = codeDropped_;
     f.valueStackBytes = std::uint64_t(std::max(stackInit, stackPeak_) - stackBase) * sizeof(JSValue);
-    f.tableBytes = (std::size_t(zctCap_ - zctBase_) + zctOld_.capacity() + pending_.capacity() + deferredFree_.capacity() +
-                    transient_.capacity()) * sizeof(CellPtr) +
-                   shadowCap_ * sizeof(JSValue) + jobs.items.capacity() * sizeof(MicroJob) +
+    f.tableBytes = (finalizable_.capacity() + ctx.held.capacity()) * sizeof(CellPtr) + jobs.items.capacity() * sizeof(MicroJob) +
                    jobContexts.items.capacity() * sizeof(JSValue);
     return f;
 }

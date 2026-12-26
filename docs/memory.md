@@ -1,104 +1,142 @@
 # Memory
 
 The engine is built for processes that run for weeks. That rules out two
-things: a stop-the-world pause proportional to the heap, and an allocator whose
-free list slowly shreds. Neither happens here, and it happens once: both
-engines allocate from one heap, hang their cells on one list, and are swept by
-one collector.
+things: a pause that grows with the age of the process, and an allocator whose
+free list slowly shreds.
 
-## Reference counting first
+Two kinds of memory management live here:
 
-Every heap cell -- a string, a C# instance or array, a JavaScript object,
-function or symbol, a box a closure captured -- carries a count, and
-`script::Value` maintains it on copy and destruction. When the last handle
-goes away the cell is freed immediately: no pause, no delay, no growth in the
-meantime. That covers the overwhelming majority of what a program allocates.
-The vm core frees later by default: see "Memory modes" below.
+- A context whose languages run on the vm core (JavaScript, TypeScript, Python,
+  Lua) has a **traced heap**. A collector finds what is in use, and the rest is
+  free. References between cells are not counted.
+- A context that runs only C# has a **counted heap**, with a cycle collector.
 
-This is also what makes the C++ API safe without a handle scope. A `Value`
-held in a member variable, a `std::vector` or a lambda capture is a real
-reference; nothing can collect what it points at.
+A context that runs both has both. The first use of the vm core makes the traced
+heap. From then on its strings, BigInts and symbols are in the traced heap too.
+
+## The traced heap
+
+`TraceHeap` (`src/core/trace_heap.cpp`) holds the cells. The collector is in
+`src/vm/collect.cpp`.
+
+**Blocks.** Segments of 2 MiB are cut into blocks of 64 KiB. The first block holds
+the mark bits and the records of the other 31. A block serves one
+size of slot and one kind of content: cells of the vm core, cells that refer to
+nothing (flat strings, BigInts), cells of the core that refer to others (ropes,
+slices, symbols), and buffers. A cell never moves. Segments after the first ask
+for huge pages.
+
+**Allocation.** The free slots between two cells in use are a run. An allocation
+takes the start of the run: a load, a compare and a store, which compiled code
+does itself. Only a used-up run calls C++, and only there can a collection start.
+
+**Buffers.** Property slots, array elements and the characters of built strings
+are in the traced heap up to 8 KiB. The collector marks them from their owner,
+and nobody frees them. Larger ones come from the payload pool. The collector
+gives them back when it finds the owner dead.
+
+**What a collection starts from:**
+
+1. Traced cells that something outside holds: a `script::Value`, a C# object, a
+   state of the runtime in C++. Only these holders count (`rc`), and a cell that
+   gets its first count goes on a list (`ContextImpl::held`).
+2. The fields and tables of the VM and its realms, and the queue of jobs.
+3. The registers of all frames.
+4. The machine stack and the saved registers. A word there that points into a
+   slot in use keeps that slot, whatever the word is. This is why C++ code of the
+   engine needs no handles.
+5. Code that something other than code holds.
+
+**A collection** marks from there. Then it finalizes the dead cells that own
+something outside the heap (a native state, a large buffer), and drops dead names
+from the string table. It does not touch the other dead cells: the marks say
+where the free runs are. So its cost follows what is alive, not what is dead.
+
+**Weak holders.** `WeakRef`, `WeakMap`, `WeakSet` and `FinalizationRegistry` do
+not mark their targets. A value in a weak table is marked when its key is in use.
+
+**Garbage waits.** An object goes at the first collection that finds it dead, not
+at its last release. A word on the machine stack, or a register that a frame has
+not written again, can keep a dead object for one more collection.
+`Context::collectGarbage()` with no script running does not look at the machine
+stack, so nothing stale keeps an object then.
+
+### When a collection runs
+
+A collection runs in an allocation, when one of these is true:
+
+- The heap grew by `Options::gcThreshold` (16 MiB by default) since the last
+  collection, and it doubled if it was larger than that. If collections take more
+  than a twentieth of the time, the growth is twice as much, until they take less
+  than an eightieth.
+- A second has passed since the last collection, and the last collection took
+  less than a thirty-second part of that time. So a program that makes little
+  still lets go of its garbage.
+- The heap is over `Options::memoryLimit`.
+
+New compiled code brings the next collection nearer, because dead code goes at a
+collection too.
+
+### Helper threads
+
+When the last collection left 8 MiB or more, threads that belong to the process
+(`runWithHelpers`) mark next to the thread of the context, at most
+`Options::helperThreads` (4 by default; 0 starts none). They sleep between
+collections and take no signal. The program waits while they mark.
+
+### What goes back to the system
+
+At most once a second, and whenever the host calls `collectGarbage`, a collection
+gives idle blocks back. It keeps the largest of these: 1 MiB, a quarter of the
+blocks in use, and, when the growth of the heap brought the collection, as many
+blocks as the program filled since the last one.
+
+### Why not generations
+
+A collector that looks mostly at new cells needs a barrier at each store of a
+reference. It was not built. In splay, which spends the most on marking, nearly
+all new cells live on, so there is nothing to win. In the other programs it could
+win about 2%. The place for a barrier is prepared
+([vm-core.md](vm-core.md), "Storing a reference").
+
+## The counted heap of C#
+
+Every cell -- a C# instance or array, a string, a box that a closure captured --
+carries a count, and `script::Value` maintains it on copy and destruction. When
+the last holder goes away the cell is freed immediately.
 
 Releasing a long chain would recurse as deep as the chain, so it does not: a
 cell whose count hits zero while another is being destroyed is threaded onto a
 pending list and freed by the loop that is already running. Dropping a
 300,000-node chain is a loop and costs no extra memory.
 
-## A cycle collector for the rest
-
 Object graphs have cycles -- a parent pointing at a child pointing back, a
-delegate holding the object that holds the delegate, `state.fn = () => state`
--- and refcounting cannot see them. `ContextImpl::collectCycles` does, with
-trial deletion over the one intrusive list every cell hangs on:
+delegate holding the object that holds the delegate -- and counts cannot see
+them. `ContextImpl::collectCycles` does, with trial deletion:
 
 1. copy each cell's count, then subtract every reference the heap itself
    holds;
 2. anything with a count left over is reachable from outside -- a `Value` on
-   the C++ stack, the global object, a live frame of either engine, the job
-   queue, an assembly's literals; mark from there;
+   the C++ stack, a live frame, an assembly's literals; mark from there;
 3. what is unmarked is a cycle nothing can reach -- pin it, cut its edges, and
-   let refcounting finish the job;
-4. sweep the string table, then let each engine sweep its own: the dynamic
-   engine drops registered symbols nothing holds, and both trim their frame
-   pools;
+   let the counts finish the job;
+4. sweep the string table, then let the engine trim its frame pool;
 5. return pool arenas that no longer hold a live cell.
 
-The walk is proportional to the number of live cells, not to the size of the
-heap or the age of the process, and it runs when a budget is crossed:
-`Options::gcThreshold` bytes of growth, or a cell count, whichever comes first.
-Both budgets are re-armed from what survived, so a program that legitimately
-grows is not punished with ever more frequent collections, and one that churns
-in place collects at a fixed rate however long it runs. The cell budget leaves
-room for one cell for each 64 bytes of `gcThreshold`: 262,144 by default.
+It runs when a budget is crossed: `Options::gcThreshold` bytes of growth, or a
+cell count, whichever comes first. Both budgets are set again from what survived.
+The cell budget leaves room for one cell for each 64 bytes of `gcThreshold`:
+262,144 by default.
 
 Most collections are **minor**: they look only at the cells made since the last
-collection. Trial deletion is sound on any subset of the heap -- a reference
-from outside the subset simply counts as one from outside -- so a cycle among
-young cells that nothing older refers to is found and freed, and the old part
-of the heap is not walked. A full collection runs when the heap has doubled
-since the last one and has grown by four times `gcThreshold`, when it is over
-`memoryLimit`, and whenever the host asks.
+collection. Trial deletion is sound on any subset of the heap, because a
+reference from outside the subset counts as one from outside. A full collection
+runs when the heap has doubled since the last one and has grown by four times
+`gcThreshold`, when it is over `memoryLimit`, and whenever the host asks.
 
-Two cycles the engine itself used to make are gone at the source. A function's
-`prototype` object, whose `constructor` points back at it, is made only when
-something first asks for it, so a closure that is never `new`ed makes none. And
-a closure that is the only value its variable ever has -- `loop = function ()
-{ ... loop(...) ... }` -- calls itself as the callee rather than through the
-variable's cell, so the closure and the cell do not hold each other.
+## The blocks of the counted heap
 
-### Helper threads
-
-The program waits for a collection, and on a large heap most of that wait is
-memory traffic. So the vm core's part (`src/vm/collect.cpp`) works like this:
-
-- What it learns of a cell goes into a table of its own, one word for each cell.
-  A cell is read once to see what it holds, and a dead one once more to be freed.
-- The steps are cut into parts, one for each 64 KiB block of the heap. Threads
-  that belong to the process (`runWithHelpers`) take parts next to the thread of
-  the context: one for each 65,536 cells, at most `Options::helperThreads`
-  (4 by default; 0 starts none). They sleep between collections and take no
-  signal.
-- A worker walks every kind of cell, but frees only plain objects, arrays,
-  closures and shared variables, and the strings and BigInts that they alone
-  held. The thread of the context frees the rest.
-
-A full collection of 1.3 million cells, 1.1 million of them dead
-(typescript-octane), takes 28 ms with four helpers and 52 ms with none.
-
-**Long-lived cells keep their counts.** It was built and measured (2026-12-25)
-to take a cell that lives past a collection out of reference counting, and to
-let a full collection find its end. Over 48 JetStream programs that was slower
-than counting (doxbee-promise by 22%, splay by 5%, with 436 MiB in place of
-146 MiB). A dead cell must be read all the same, because it holds counts of
-strings and of cells that live on, and it waits in memory until then.
-
-`Context::collectGarbage()` forces a collection. Most programs never need to
-call it; a host with an idle point may call it there to hand back arenas after
-a spike.
-
-## Cells come from a heap of their own
-
-Each context allocates its cells from one `mem::LocalHeap` (libcore). Mappings
+A context allocates its counted cells from one `mem::LocalHeap` (libcore). Mappings
 of 2 MiB are cut into 64 KiB blocks, a block serves one size class -- 16-byte
 steps up to 512 bytes, four steps per doubling up to 8 KiB -- and the block a
 cell belongs to is a mask away. Each block has its own free list and a class
@@ -106,6 +144,8 @@ fills one block at a time, so allocation concentrates on blocks already in use
 while the rest drain. A block that drains goes back at once, for any size class
 to take. That is the property a free list threaded across blocks cannot have,
 and it is why a burst of which a little survives does not shred the heap.
+
+Vm-core cells and strings above 8 KiB are in it too.
 
 Freeing never makes a system call. After a collection `LocalHeap::trim` hands
 memory to the OS: mappings with nothing live in them go, and idle blocks past a
@@ -123,8 +163,8 @@ where they started.
 
 ## Buffers stay out of the process heap
 
-Everything variable-length a cell or an interpreter holds -- a property table,
-an array's elements, a `List<T>`'s items, a `Map`'s index, a frame's stack, a
+Everything variable-length that is not in the traced heap -- a large property
+table or array, a `List<T>`'s items, a `Map`'s index, a frame's stack, a
 collector's worklist, a temporary `String` -- comes from `internal::payloadPool`,
 through `Vec<T>` and `String`: a `mem::SizeClassPool` of slabs per size class,
 with a cache per thread, shared by the contexts of a process. Those buffers are
@@ -138,7 +178,7 @@ to the OS; a collection ages them out.
 
 The bytes of an `ArrayBuffer` come from the same pool and count as heap bytes
 (`VM::newArrayBuffer`), so a program that drops large typed arrays reaches the
-next scan and the collector by them. Only the bytes in use are zeroed; a resize
+next collection by them. Only the bytes in use are zeroed; a resize
 zeroes what it adds.
 
 A native function reads its arguments as a `std::vector`, because that is the
@@ -163,7 +203,8 @@ afterwards -- an array being pushed to in a loop, a property table filling up,
 a `StringBuilder` -- charges the difference as it reallocates
 (`GCObject::chargeGrowth`), so a loop that only ever grows one object still
 reaches the collector and the memory limit. The accounting is recomputed
-exactly during each collection, so it cannot drift.
+exactly during each collection, so it cannot drift. The traced heap charges a
+whole run of slots when an allocation takes it.
 
 ## Strings
 
@@ -172,9 +213,8 @@ header in the cell. The typed engine interns short ones (32 characters or fewer)
 which is most names and most keys; the vm core interns property names and
 leaves other strings uninterned, because it compares them by content. Both use
 the one table, a flat open-addressed array of cell pointers looked up by content
-without building a key, with no node per entry and no tombstones. It holds one
-reference; a string nothing else names has a count of exactly one, and
-`sweepStrings` drops it during collection and sizes the table down. That is what
+without building a key, with no node per entry and no tombstones. A collection
+drops the strings that nothing else names, and sizes the table down. That is what
 stops a program building strings or property names at run time from growing the
 table for the life of the process.
 
@@ -260,40 +300,22 @@ Neither can be caught by a program -- a `catch` around a runaway loop would
 otherwise swallow the very thing trying to stop it -- so both unwind straight
 to the host.
 
+`gcThreshold` is also the least growth of the traced heap between two
+collections (see "When a collection runs").
+
 ## Memory modes
 
-The vm core takes three more options. They are fixed when the context is made.
-
 ```cpp
-options.memory     = script::Context::Options::Memory::Counted;   // or Deferred (the default)
-options.freeBudget = 1000;                                       // Counted: cells freed at a time; 0 means all
-options.cycles     = script::Context::Options::Cycles::Manual;   // or Auto (the default)
+options.cycles = script::Context::Options::Cycles::Manual;   // or Auto (the default)
 ```
 
-* **`memory`.** `Counted` frees a cell at its last release. In `Deferred` (the
-  default on arm64), the registers of script frames hold values without counts. A cell whose count
-  reaches zero waits in a zero-count table. A scan of the frames frees the cells
-  in the table that no frame holds. Scans run when the table is full (at least
-  256 cells) at an allocation, before a collection, before a budget or
-  `memoryLimit` is found crossed, and when a call from the host returns with no
-  script running. `Deferred` runs compiled code faster. A dead cell is freed
-  later, and a generator keeps what its registers held at its last suspension
-  until the next one.
-  With `Deferred`, new plain objects that compiled code makes are young: they hold
-  no counts and are not in `liveObjects` until a scan finds them alive. A scan
-  frees the young cells that nothing holds. `stats()` adds the young cells that
-  no scan has looked at yet. [vm-core.md](vm-core.md) has the rules.
-* **`freeBudget`.** A release that frees a large structure frees at most this
-  many cells. The rest go on a list, and each later allocation frees up to this
-  many more from it. A cycle collection frees all of the list. A real-time host
-  uses this to bound the pause of one release.
-* **`cycles`.** `Auto` collects cycles when a budget is crossed. `Manual`
-  collects only when the host calls `collectGarbage`. Over `memoryLimit`, an
-  allocation then raises `ErrorCode::OutOfMemory` without a collection.
+`Auto` collects as described above. With `Manual` the host collects, at a moment it
+chooses, with `collectGarbage`. A traced heap must not grow for ever, so an
+allocation still starts a collection after four times `gcThreshold` of growth
+(64 MiB by default), and never because of time.
 
-`SCRIPT_VM_FREE_BUDGET` sets `freeBudget` in a build with
-`SCRIPT_JIT_ENV_OVERRIDE`, for tests. Tests that expect a structure to be freed
-at its last release fail under it, by design.
+`Options::memory` and `Options::freeBudget` belong to the time when the vm core
+counted references. They are accepted and change nothing.
 
 ## What to expect
 
@@ -303,9 +325,9 @@ at its last release fail under it, by design.
 | C# virtual call | one vtable indirection |
 | C# interface call | a cached lookup on (concrete type, interface method) |
 | JavaScript property read | a pointer-compared scan of a small table, or one hash probe, per prototype level |
-| `new` | a free-list pop, plus zeroing the slots |
-| acyclic garbage | freed at the last release |
-| cyclic garbage | one walk of the live set, when a budget is crossed |
+| `new` | the next slot of a run (vm core) or a free-list pop (C#), plus writing the slots |
+| garbage of the vm core | nothing for each dead cell; one walk of the live set for each 16 MiB made |
+| garbage of C# | freed at the last release; a cycle at a collection |
 | a call, either engine | no allocation in steady state |
 
 ## Native code

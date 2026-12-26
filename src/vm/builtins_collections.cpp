@@ -997,7 +997,7 @@ struct RegistryState : NativeState
     JSValue self = JSValue::undefined();  ///< the registry's object (not counted: it owns this)
     VM* vm = nullptr;
     Vec<Cell> cells;
-    Vec<JSValue> ready;
+    internal::Vec<JSValue> ready;
     bool queued = false;
     ~RegistryState() override { clear_(); }
     void clear(VM&) noexcept override { clear_(); }

@@ -169,8 +169,6 @@ struct GraphEmit
     std::deque<std::function<void()>>& later;
     std::deque<Label>& labels;
     Label& exit;
-    Label& freeCell;
-    bool& usesFree;
 
     static graph::Wants wants(const graph::Graph& g, const Node& n)
     {
@@ -542,78 +540,6 @@ struct GraphEmit
         for (std::size_t k = 0; k < r.size(); ++k)
             a.rawMem(r[k] >= 32 ? At::LdrD : At::LdrX, r[k] & 31, kSp, std::int32_t(8 * k));
         a.aluI(0, RSP, room);
-    }
-
-    // ---- stores that count ----
-    /// `[base + disp] = x`, a slot of the cell `cell`: the new value counted and the old let go, unless the cell is young.
-    void countedStore(int cell, int base, std::int32_t disp, int x, bool mayBeCell, bool oldNumber, bool always = false)
-    {
-        Label& store = labels.emplace_back();
-        Label& done = labels.emplace_back();
-        if (!mayBeCell && oldNumber) {
-            ld(At::StrX, x, base, disp);
-            return;
-        }
-        if (B.youngStores() && !always) {
-            ld(At::LdrB, kT3, cell, kHdrGc);
-            std::uint32_t f = 0;
-            A64::rawLogical(VM::kYoungGc & 0xFF, false, &f);
-            a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);  // tst
-            cond(graph::NE, store);
-        }
-        if (mayBeCell) {
-            Label no;
-            tstX(x, kNotCell);
-            cond(graph::NE, no);
-            ld(At::LdrW, kT3, x, kHdrRc);
-            a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);  // add w, w, 1
-            ld(At::StrW, kT3, x, kHdrRc);
-            a.bind(no);
-        }
-        if (!oldNumber) {
-            Label& gone = labels.emplace_back();
-            ld(At::LdrX, kT1, base, disp);
-            tstX(kT1, kNotCell);
-            cond(graph::NE, store);
-            ld(At::LdrW, kT3, kT1, kHdrRc);
-            a.raw(0x71000400u | unsigned(kT3) << 5 | kT3);  // subs w, w, 1
-            ld(At::StrW, kT3, kT1, kHdrRc);
-            cond(graph::EQ, gone);
-            later.push_back([this, base, disp, x, &gone, &done] {
-                a.bind(gone);
-                ld(At::StrX, x, base, disp);
-                letGo(done);
-            });
-        }
-        a.bind(store);
-        ld(At::StrX, x, base, disp);
-        a.bind(done);
-    }
-    /// The cell in x15 has no count left: into the table of those, or freed.
-    void letGo(Label& done)
-    {
-        Label far;
-        ld(At::LdrB, kT3, kT1, kHdrKind);
-        std::uint32_t f = 0;
-        A64::rawLogical(0x80, false, &f);
-        a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
-        cond(graph::EQ, far);
-        ld(At::LdrW, kT3, kT1, kHdrGc);
-        a.rawZero(true, false, kT3, done);
-        ld(At::LdrX, kT0, kVm, B.vmOffset(&B.vm_.zctTop_));
-        ld(At::LdrX, kT3, kVm, B.vmOffset(&B.vm_.zctEnd_));
-        cmpX(kT0, kT3);
-        cond(graph::HS, far);
-        ld(At::StrX, kT1, kT0, 0);
-        a.raw(0x91002000u | unsigned(kT0) << 5 | kT0);  // add x14, x14, 8
-        ld(At::StrX, kT0, kVm, B.vmOffset(&B.vm_.zctTop_));
-        a.rawImm(kT3, VM::kInZct);
-        ld(At::StrW, kT3, kT1, kHdrGc);
-        a.rawBranch(done);
-        a.bind(far);
-        usesFree = true;
-        a.call(freeCell);
-        a.rawBranch(done);
     }
 
     // ---- nodes ----
@@ -1469,8 +1395,7 @@ struct GraphEmit
                 why = "no register for a store";
                 return;
             }
-            countedStore(o, base, outside ? std::int32_t(8 * (index - n.aux)) : kObjInline + std::int32_t(8 * index), x, (t & ty::Cell) != 0 && !plain(n.in[1]),
-                         (n.flag & kFNum) != 0);
+            ld(At::StrX, x, base, outside ? std::int32_t(8 * (index - n.aux)) : kObjInline + std::int32_t(8 * index));
             return;
         }
         case NOp::StPoly: {
@@ -1520,7 +1445,7 @@ struct GraphEmit
                 a.rawBranch(other);
             a.bind(found);
             const int x = value(n.in[1], kT2);
-            countedStore(o, 1, 0, x, (nd(n.in[1]).type & ty::Cell) != 0 && !plain(n.in[1]), false);
+            ld(At::StrX, x, 1, 0);
             a.bind(end);
             const std::vector<int> r = kept(keptFor(v));
             Label& leave = out(v);
@@ -1549,23 +1474,6 @@ struct GraphEmit
         }
         case NOp::StAdd: {
             const int o = gpr(n.in[0], kT0), x = value(n.in[1], kT2);
-            // (Nothing was in the slot.)
-            if ((nd(n.in[1]).type & ty::Cell) && !plain(n.in[1])) {
-                Label no;
-                if (B.youngStores()) {
-                    ld(At::LdrB, kT3, o, kHdrGc);
-                    std::uint32_t f = 0;
-                    A64::rawLogical(VM::kYoungGc & 0xFF, false, &f);
-                    a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
-                    cond(NE, no);
-                }
-                tstX(x, kNotCell);
-                cond(NE, no);
-                ld(At::LdrW, kT3, x, kHdrRc);
-                a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);
-                ld(At::StrW, kT3, x, kHdrRc);
-                a.bind(no);
-            }
             ld(At::StrX, x, o, kObjInline + std::int32_t(8 * std::uint32_t(n.imm)));
             a.rawImm(kT3, n.aux);
             ld(At::StrW, kT3, o, 0);
@@ -1596,7 +1504,7 @@ struct GraphEmit
                 a.aluI(0, RSP, 8 * 48);
                 a.rawBranch(back);
             });
-            countedStore(box, box, kBoxValue, x, (nd(n.in[1]).type & ty::Cell) != 0 && !plain(n.in[1]), (n.flag & kFNum) != 0);
+            ld(At::StrX, x, box, kBoxValue);
             return;
         }
         case NOp::NewObj: newObj(v); break;
@@ -1742,9 +1650,7 @@ struct GraphEmit
         const Node& n = nd(v);
         const int x = gpr(n.in[0], kT0), d = outG(v);
         const auto name = [&](unsigned k) {
-            const JSValue s = B.vm_.typeofName(k);  // (kept by the VM for its life)
-            release(s);
-            a.rawImm(d, s.bits);
+            a.rawImm(d, B.vm_.typeofName(k).bits);  // (kept by the VM for its life)
         };
         Label end, notNumber, notCell, notObject;
         name(3);
@@ -1798,9 +1704,7 @@ struct GraphEmit
     }
     static std::uint64_t graphTypeOf(VM* vm, std::uint64_t v) noexcept
     {
-        const JSValue s = typeOf(*vm, JSValue::raw(v));
-        release(s);  // (the VM keeps it)
-        return s.bits;
+        return typeOf(*vm, JSValue::raw(v)).bits;
     }
     void isTypeOf(Id v)
     {
@@ -2329,10 +2233,10 @@ struct GraphEmit
     void newObj(Id v)
     {
         const Node& n = nd(v);
-        const std::uint32_t shape = std::uint32_t(n.imm), aux = n.aux & 0xFF, stored = n.aux >> 8, site = B.vm_.allocSiteFor(B.code_, n.bc);
+        const std::uint32_t shape = std::uint32_t(n.imm), aux = n.aux & 0xFF, stored = n.aux >> 8;
         Label& slow = labels.emplace_back();
         Label& made = labels.emplace_back();
-        if (!B.allocObject(shape, std::uint8_t(aux), slow, false, site)) {
+        if (!B.allocObject(shape, std::uint8_t(aux), slow)) {
             why = "no object made in place";
             return;
         }
@@ -2342,11 +2246,10 @@ struct GraphEmit
             if (k >= 24 || !(stored >> k & 1))
                 ld(At::StrX, kT3, 8, kObjInline + std::int32_t(8 * k));
         const int d = outG(v);
-        coldWays(v, slow, [this, shape, aux, site](Label& bad) {
+        coldWays(v, slow, [this, shape, aux](Label& bad) {
             movX(0, kVm);
             a.rawImm(1, shape);
             a.rawImm(2, aux);
-            a.rawImm(3, site);
             cCall(reinterpret_cast<std::uint64_t>(&scriptVmSsaNewObject));
             movX(kT3, 8);
             (void)bad;
@@ -2396,39 +2299,14 @@ struct GraphEmit
         Label& slow = labels.emplace_back();
         Label& back = labels.emplace_back();
         CellHeader h{};
-        h.flags = cellflags::kYoung;
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Box));
-        B.allocCellHere(sizeof(Box), h, slow, false, B.vm_.allocSiteFor(B.code_, n.bc));
+        B.allocCellHere(sizeof(Box), h, slow, false);
         const int x = value(n.in[0], kT0);
-        retainNew(8, x, n.in[0]);
         ld(At::StrX, x, 8, kBoxValue);
         const int d = outG(v);
         movX(d, 8);
         a.bind(back);
         coldHelper(v, slow, reinterpret_cast<std::uint64_t>(&helperThunk<jitNewBox>), back, d);
-    }
-    /// One more count for `x`, about to go into the cell `cell` just made, unless that is young.
-    void retainNew(int cell, int x, Id v)
-    {
-        if (!(nd(v).type & graph::ty::Cell) || plain(v))
-            return;
-        Label no;
-        if (B.youngStores())
-            young(cell, no);
-        tstX(x, kNotCell);
-        cond(graph::NE, no);
-        ld(At::LdrW, kT3, x, kHdrRc);
-        a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);
-        ld(At::StrW, kT3, x, kHdrRc);
-        a.bind(no);
-    }
-    void young(int cell, Label& yes)
-    {
-        ld(At::LdrB, kT3, cell, kHdrGc);
-        std::uint32_t f = 0;
-        A64::rawLogical(VM::kYoungGc & 0xFF, false, &f);
-        a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
-        cond(graph::NE, yes);
     }
     void newArr(Id v)
     {
@@ -2443,7 +2321,7 @@ struct GraphEmit
             cond(graph::HI, slow);
         }
         const std::uint32_t site = cls == ObjClass::Array || cls == ObjClass::Arguments ? 0 : B.vm_.arraySiteOf(B.code_, n.bc);
-        B.allocArray(slow, cls, site, B.vm_.allocSiteFor(B.code_, n.bc));
+        B.allocArray(slow, cls, site);
         if (sized) {
             a.rawImm(kT3, cls == ObjClass::NumArray ? JSArray::kNumHole : kHole);
             for (std::uint32_t k = 0; k < JSArray::kSmall; ++k)
@@ -2507,20 +2385,15 @@ struct GraphEmit
         CellHeader h{};
         h.shape = vm.rootShapeFor(vm.protos.function, 0)->id;
         h.cls = std::uint8_t(ObjClass::Function);
-        h.flags = cellflags::kYoung;
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
-        B.allocCellHere(JSFunction::bytesFor(count), h, slow, false, vm.allocSiteFor(B.code_, n.bc));
+        B.allocCellHere(JSFunction::bytesFor(count), h, slow, false);
         ld(At::StrX, kZ, 8, kObjSlots);
         block(3);
         ld(At::StrX, 3, 8, kFnCode);
-        ld(At::LdrW, kT3, 3, kCbRefs);
-        a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);
-        ld(At::StrW, kT3, 3, kCbRefs);
         a.rawImm(kT3, (JSFunction::kLazyProps | (child->constructor ? JSFunction::kConstructor : 0u) | vm.realmBits) | (std::uint64_t(count) << 32));
         ld(At::StrX, kT3, 8, kFnFlags);
         for (std::uint32_t k = 0; k < count; ++k) {
             const int x = value(G.lists[n.ext][k], kT0);
-            retainNew(8, x, G.lists[n.ext][k]);
             ld(At::StrX, x, 8, std::int32_t(sizeof(JSFunction) + 8 * k));
         }
         const int d = outG(v);
@@ -2536,8 +2409,6 @@ struct GraphEmit
         const int o = gpr(n.in[0], kT0), x = value(n.in[1], kT2);
         const std::uint16_t t = nd(n.in[1]).type;
         const std::uint32_t k = n.aux;
-        if ((t & ty::Cell) && !plain(n.in[1]))
-            retain(x);  // (arrays count what they hold, young or not)
         if (t & ty::Num) {
             // One more number when all before are numbers.
             Label no;
@@ -2685,18 +2556,6 @@ struct GraphEmit
             ld(At::StrX, g, kRegs, 8 * r);
         });
     }
-
-    /// `x`, taken for a cell if it is one: counted.
-    void retain(int x)
-    {
-        Label no;
-        tstX(x, kNotCell);
-        cond(graph::NE, no);
-        ld(At::LdrW, kT3, x, kHdrRc);
-        a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);
-        ld(At::StrW, kT3, x, kHdrRc);
-        a.bind(no);
-    }
     /// The array's count of numbers from its start on, for `x` stored at `i`.
     void packed(int o, int i, int x, std::uint16_t type)
     {
@@ -2799,50 +2658,31 @@ struct GraphEmit
                 ld(At::StrX, x, 2, 0);
         } else {
             Label& other = labels.emplace_back();
-            Label& gone = labels.emplace_back();
             if (num) {
                 // A number over a number: the count of them stays right.
                 cmpX(3, kOff);
                 cond(LO, other);
                 ld(At::StrX, x, 2, 0);
             } else {
-                if (cell)
-                    retain(x);
                 packed(o, i, x, type);
                 ld(At::StrX, x, 2, 0);
-                tstX(3, kNotCell);
-                cond(NE, done);
-                ld(At::LdrW, kT3, 3, kHdrRc);
-                a.raw(0x71000400u | unsigned(kT3) << 5 | kT3);
-                ld(At::StrW, kT3, 3, kHdrRc);
-                cond(EQ, gone);
             }
-            later.push_back([this, o, i, x, num, type, &other, &gone, &done] {
+            later.push_back([this, o, i, x, num, type, &other, &done] {
                 if (num) {
                     a.bind(other);
                     packed(o, i, x, type);
                     ld(At::StrX, x, 2, 0);
-                    tstX(3, kNotCell);
-                    cond(NE, done);
-                    ld(At::LdrW, kT3, 3, kHdrRc);
-                    a.raw(0x71000400u | unsigned(kT3) << 5 | kT3);
-                    ld(At::StrW, kT3, 3, kHdrRc);
-                    cond(NE, done);
+                    a.rawBranch(done);
                 }
-                a.bind(gone);
-                movX(kT1, 3);
-                letGo(done);
             });
         }
         a.bind(done);
         const std::uint64_t live = A.across[place_];
         const std::uint32_t place = place_, bc = n.bc;
-        later.push_back([this, v, o, i, x, values, dbl, cell, type, live, place, bc, &bad, &cold, &hole, &append, &done] {
+        later.push_back([this, v, o, i, x, values, dbl, type, live, place, bc, &bad, &cold, &hole, &append, &done] {
             a.bind(hole);
             holes(o, bc, bad);
             if (values) {
-                if (cell)
-                    retain(x);
                 packed(o, i, x, type);
             }
             if (dbl)
@@ -2858,8 +2698,6 @@ struct GraphEmit
             cond(HS, cold);
             holes(o, bc, bad);
             if (values) {
-                if (cell)
-                    retain(x);
                 packed(o, i, x, type);
             }
             ld(At::LdrX, 2, o, kArrayElems);
@@ -3461,16 +3299,13 @@ struct GraphJob
     {
         Asm::longBranchDefault() = false;
     }
+    const std::vector<JSValue>& held() const noexcept { return B.held_; }
     /// Lets go of what the graphs hold. (`vm` null: the heap is gone already.)
     void drop(VM* vm)
     {
-        if (vm) {
+        if (vm)
             for (ValidityCell* v : B.validities_)
                 vm->releaseValidity(v);
-            if (!vm->tearingDown)
-                for (JSValue v : B.held_)
-                    vm::release(v);
-        }
         B.validities_.clear();
         B.held_.clear();
     }
@@ -3643,8 +3478,7 @@ Tier2Code* GraphEmit::finish(VM& vm, std::unique_ptr<GraphJob> job, const char**
     std::deque<GraphEmit::Out> outs;
     std::deque<std::function<void()>> later;
     std::deque<Label> labels;
-    Label exit, freeCell;
-    bool usesFree = false;
+    Label exit;
     std::uint32_t slots = 0;
     std::uint64_t used = 0;
     B.limitNeed_ = 0;
@@ -3652,7 +3486,7 @@ Tier2Code* GraphEmit::finish(VM& vm, std::unique_ptr<GraphJob> job, const char**
     for (auto& p : pieces) {
         graph::Graph& g = p->lower->G;
         p->emit.reset(new GraphEmit{B, B.a_, *code, g, *table, p->lower->polys, p->root, std::move(p->regs), {}, 0,
-                                    nullptr, outs, later, labels, exit, freeCell, usesFree, false, {}});
+                                    nullptr, outs, later, labels, exit, false, {}});
         p->emit->at_ = std::vector<Label>(g.blocks.size());
         slots = std::max(slots, p->emit->A.slots);
         used |= p->emit->A.used;
@@ -3770,17 +3604,6 @@ Tier2Code* GraphEmit::finish(VM& vm, std::unique_ptr<GraphJob> job, const char**
         a.test(RDX, RDX);
         a.jcc(CE, B.tailBase_);
         a.jmp(RDX);
-    }
-    if (usesFree) {
-        // The cell in x15, with no count left, freed: every register kept.
-        a.bind(freeCell);
-        a.reserveStack(8 * 48 + 8);
-        pieces[0]->emit->saveCaller(true);
-        pieces[0]->emit->movX(0, GraphEmit::kT1);
-        a.callAbs(reinterpret_cast<const void*>(&scriptVmJitFree));
-        pieces[0]->emit->saveCaller(false);
-        a.aluI(0, RSP, 8 * 48 + 8);
-        a.ret();
     }
     B.emitTails();
     a.finishPool();

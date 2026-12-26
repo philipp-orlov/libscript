@@ -239,9 +239,12 @@ matcher polls the interrupt hook and charges its stack to `memoryLimit`, so a ho
   its key and goes with it, even when it refers back to the key; the target
   of a `WeakRef` stays for the job that made the reference or read it; a
   registry is called back, in a job, with what it held for each target that
-  went. All of this happens when the cycle collector next looks at the
-  object, where an object with no weak holder is freed the moment its last
-  reference goes.
+  went. All of this happens at a collection that finds the object dead. A word
+  on the machine stack that looks like its address can keep it for longer. A
+  host that needs a certain moment calls `collectGarbage` with no script running.
+- **An object of a dynamic language is not freed at its last release.** It goes
+  at a collection, so a native object that a script owned (a file, a socket)
+  is destroyed then too. A program that cares closes it itself.
 - **`arguments`** is an Arguments object to the program, but its prototype is
   one that holds only `Symbol.iterator` rather than `Object.prototype` itself,
   and `arguments.callee` is not the function.

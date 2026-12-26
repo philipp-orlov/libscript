@@ -379,3 +379,22 @@ TEST(whatAnOldFrameLeftIsNotTakenForACell)
         CHECK_EQ(ctx.eval("outer(60000, 5)").toDouble(), 60000.0 * 59999.0 / 2.0 + 60000.0);
     }
 }
+
+// The end of a context frees the cells in the order they were made: a buffer goes before the views of it.
+TEST(aBufferGoesBeforeItsViewsAtTheEnd)
+{
+    for (int round = 0; round < 3; ++round) {
+        script::Context::Options options;
+        options.language = script::Language::JavaScript;
+        script::Context ctx(options);
+        // (More views than the ring of those made lately holds; buffers in the traced heap and outside it.)
+        CHECK_EQ(ctx.eval("var keep = []; for (let i = 0; i < 40; i++) {"
+                          "  const b = new ArrayBuffer(i % 2 ? 64 : 100000);"
+                          "  for (let k = 0; k < 20; k++) keep.push(new Uint8Array(b, k, 8), new DataView(b));"
+                          "} keep.length")
+                     .toDouble(),
+                 1600.0);
+        if (round)
+            ctx.collectGarbage();
+    }
+}

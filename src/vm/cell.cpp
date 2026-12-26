@@ -297,6 +297,11 @@ void VM::releaseRoots() noexcept
     for (RealmSlot& slot : realms_)
         if (slot.state && slot.global)
             releaseRealmRoots(*slot.state);
+    // (A buffer may go before its views: they do not look at it.)
+    for (CellPtr c : finalizable_)
+        if (auto* o = reinterpret_cast<JSObject*>(c); o->cls() == ObjClass::TypedArray)
+            if (auto* t = static_cast<JSTypedArray*>(o); !t->ownsBytes())
+                t->buffer = JSValue::undefined(), t->data = nullptr;
     for (CellPtr c : finalizable_)
         finalize(*this, reinterpret_cast<JSObject*>(c));
     finalizable_.clear();

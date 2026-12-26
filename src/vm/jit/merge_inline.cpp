@@ -1443,6 +1443,13 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     };
     const bool hasElemProf = has(&CodeBlock::elemProf), hasElemKinds = has(&CodeBlock::elemKinds),
                hasGlobalRecs = has(&CodeBlock::globalRecs), hasElemSite = has(&CodeBlock::elemSite);
+    // (Room for what the sites add at most, so that the tables do not move as they grow.)
+    const std::size_t room = n + added + addedTiny;
+    d->code.reserve(room);
+    d->lines.reserve(room);
+    d->prof.reserve(room + c->nparams + 2);
+    d->callProf.reserve(room);
+    d->callTargetAt.reserve(room);
     // The side tables are kept one entry to an instruction as the code grows.
     auto putSide = [&](const CodeBlock& from, std::uint32_t at, bool call) {
         d->prof.push_back(at < from.prof.size() ? from.prof[at] : std::uint8_t(0));

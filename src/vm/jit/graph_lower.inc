@@ -463,39 +463,35 @@ struct GraphLower
     }
 
     // ---- ways out ----
-    std::uint32_t addState(std::uint32_t bc, std::uint8_t kind, const graph::List<std::pair<std::uint16_t, Id>>& regs)
-    {
-        graph::State s;
-        s.bc = bc;
-        s.kind = kind;
-        s.first = std::uint32_t(G.regs.size());
-        s.count = std::uint32_t(regs.size());
-        G.regs.insert(G.regs.end(), regs.begin(), regs.end());
-        G.states.push_back(s);
-        return std::uint32_t(G.states.size() - 1);
-    }
     /// The registers live after instruction `k` of the block.
     const std::uint64_t* afterOf(std::uint32_t k) const
     {
         const std::size_t at = std::size_t(k) * words_;
         return at < after_.size() ? &after_[at] : F.blocks[b_].liveOut;
     }
-    /// Into `regs`: each register of the set `live` that has a value in `name`, with that value.
-    void eachLive(const std::uint64_t* live, const Id* name, graph::List<std::pair<std::uint16_t, Id>>& regs)
+    /// A state of each register of the set `live` that has a value in `name`, with that value.
+    std::uint32_t liveState(std::uint32_t bc, std::uint8_t kind, const std::uint64_t* live, const Id* name)
     {
+        const std::size_t first = G.regs.size();
         for (std::uint32_t w = 0; w < words_; ++w)
             for (std::uint64_t bits = live[w]; bits; bits &= bits - 1) {
                 const std::uint32_t r = w * 64 + std::uint32_t(__builtin_ctzll(bits));
                 if (name[r] != kNo)
-                    regs.emplace_back(std::uint16_t(r), val(name[r]));
+                    G.regs.emplace_back(std::uint16_t(r), val(name[r]));
             }
+        graph::State s;
+        s.bc = bc;
+        s.kind = kind;
+        s.first = std::uint32_t(first);
+        s.count = std::uint32_t(G.regs.size() - first);
+        G.states.push_back(s);
+        return std::uint32_t(G.states.size() - 1);
     }
     /// The registers as they are before the instruction in hand.
     std::uint32_t here()
     {
         if (state_ != kNo)
             return state_;
-        graph::List<std::pair<std::uint16_t, Id>> regs;
         const std::uint64_t* const after = afterOf(k_);
         live_.assign(after, after + words_);
         for (std::uint16_t r : F.eff[i_].wr)
@@ -504,23 +500,20 @@ struct GraphLower
             ssa::bitSet(live_.data(), r);
         for (std::uint16_t r : F.held(i_))
             ssa::bitSet(live_.data(), r);
-        eachLive(live_.data(), name_.data(), regs);
-        return state_ = addState(i_, 0, regs);
+        return state_ = liveState(i_, 0, live_.data(), name_.data());
     }
     /// The registers at the start of block `s`, come from block `p`: `with` stands for the phis' own.
     std::uint32_t edgeState(std::uint32_t s, std::uint32_t p, const graph::List<std::pair<std::uint16_t, Id>>& with)
     {
-        graph::List<std::pair<std::uint16_t, Id>> regs;
-        for (std::uint32_t r = 0; r < code.nregs; ++r) {
-            if (!ssa::bitTest(F.blocks[s].liveIn, r) || F.blocks[p].nameOut[r] == kNo)
-                continue;
-            Id v = kNo;
-            for (const auto& w : with)
-                if (w.first == r)
-                    v = w.second;
-            regs.emplace_back(std::uint16_t(r), v != kNo ? v : val(F.blocks[p].nameOut[r]));
+        const std::uint32_t state = liveState(F.blocks[s].start, 1, F.blocks[s].liveIn, F.blocks[p].nameOut);
+        // (Both are in the order of the registers.)
+        std::size_t k = G.states[state].first;
+        for (const auto& w : with) {
+            while (G.regs[k].first != w.first)
+                ++k;
+            G.regs[k].second = w.second;
         }
-        return addState(F.blocks[s].start, 1, regs);
+        return state;
     }
 
     // ---- values ----
@@ -1011,13 +1004,15 @@ struct GraphLower
         if (!holder)
             return false;
         for (JSObject* p = o;; p = p->proto(vm)) {
-            bool table = true;
-            if (!(p->rare() && p->rare()->watched))
-                p->forEachOwn(vm, [&](Key, std::uint8_t attrs, JSValue v) {
-                    table = table && ((attrs & attr::kAccessor) || !(attrs & attr::kWritable) || isFunction(v));
-                });
-            if ((!table || !isFunction(f)) && p->rare() && p->rare()->watchBroken)
-                return false;
+            if (p->rare() && p->rare()->watchBroken) {
+                bool table = isFunction(f);
+                if (!p->rare()->watched)
+                    p->forEachOwn(vm, [&](Key, std::uint8_t attrs, JSValue v) {
+                        table = table && ((attrs & attr::kAccessor) || !(attrs & attr::kWritable) || isFunction(v));
+                    });
+                if (!table)
+                    return false;
+            }
             if (p == holder)
                 break;
         }
@@ -3439,9 +3434,7 @@ struct GraphLower
                 Node n;
                 n.op = NOp::Leave;
                 n.aux = note::Ran;
-                graph::List<std::pair<std::uint16_t, Id>> regs;
-                eachLive(f.liveIn, f.nameIn, regs);
-                n.state = addState(f.start, 1, regs);
+                n.state = liveState(f.start, 1, f.liveIn, f.nameIn);
                 put(n);
                 G.blocks[b].succs.clear();
                 continue;
@@ -3460,11 +3453,8 @@ struct GraphLower
                 const Id made = defAt_;
                 for (std::uint16_t r : F.eff[i].wr)
                     name_[r] = defAt_++;
-                if (!ended_ && defAt_ != made && asked_[F.real(made)] && within(guessOf(made), ty::Num)) {
-                    graph::List<std::pair<std::uint16_t, Id>> regs;
-                    eachLive(afterOf(k_), name_.data(), regs);
-                    settleKind(made, i, addState(opt::nextOf(code, i), 1, regs));
-                }
+                if (!ended_ && defAt_ != made && asked_[F.real(made)] && within(guessOf(made), ty::Num))
+                    settleKind(made, i, liveState(opt::nextOf(code, i), 1, afterOf(k_), name_.data()));
             }
             if (ended_)
                 continue;

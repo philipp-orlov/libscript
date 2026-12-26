@@ -57,85 +57,42 @@ bool inPlaceOp(Op op)
     }
 }
 
-}  // namespace
-
-/// The registers of `c` some path from the entry reads before writing, past `this` and the parameters; `reached` gets which
-/// instructions a path from the entry reaches.
-std::vector<bool> readBeforeWritten(const CodeBlock& c, std::vector<bool>& reached)
+/// The registers of a block, from one on, that some path from the entry reads before one has written them.
+struct Unwritten
 {
-    const std::uint32_t n = std::uint32_t(c.code.size());
-    const unsigned nregs = c.nregs;
-    std::vector<bool> need(nregs, false);
-    // For each instruction, the registers written on every path to it (empty: not reached yet).
-    std::vector<std::vector<bool>> written(n);
-    std::vector<std::uint32_t> work{0};
-    written[0].assign(nregs, false);
-    for (unsigned r = 0; r <= c.nparams && r < nregs; ++r)
-        written[0][r] = true;
-    auto flow = [&](std::uint32_t to, const std::vector<bool>& w) {
-        if (to >= n)
-            return;
-        if (written[to].empty()) {
-            written[to] = w;
-            work.push_back(to);
-            return;
-        }
-        bool changed = false;
-        for (unsigned r = 0; r < nregs; ++r)
-            if (written[to][r] && !w[r]) {
-                written[to][r] = false;
-                changed = true;
-            }
-        if (changed)
-            work.push_back(to);
-    };
-    while (!work.empty()) {
-        const std::uint32_t j = work.back();
-        work.pop_back();
-        std::vector<bool> w = written[j];
-        const opt::Effects e = opt::effectsOf(c, j);
-        for (std::uint16_t r : e.rd)
-            if (r < nregs && !w[r])
-                need[r] = true;
-        for (std::uint16_t r : e.wr)
-            if (r < nregs)
-                w[r] = true;
-        const Op op = c.code[j].opcode();
-        const std::int64_t t = opt::jumpTarget(c, j);
-        if (t >= 0)
-            flow(std::uint32_t(t), w);
-        for (const Handler& h : c.handlers)
-            if (j >= h.start && j < h.end)
-                flow(h.target, written[j]);
-        if (op != Op::Jmp && op != Op::Ret && op != Op::Throw && op != Op::ThrowError)
-            flow(opt::nextOf(c, j), w);
-    }
-    reached.assign(n, false);
-    for (std::uint32_t j = 0; j < n; ++j)
-        reached[j] = !written[j].empty();
-    return need;
-}
-
-std::vector<std::uint16_t> entryUndefs(const CodeBlock& c, bool* readsThis)
+    std::vector<bool> need;
+    std::vector<bool> reached;  ///< per instruction: a path from the entry gets there
+    bool readsThis = false;     ///< an instruction reads register 0
+    bool known = true;          ///< `effects` knows every instruction
+};
+Unwritten unwrittenOf(const CodeBlock& c, unsigned first, opt::Effects (*effects)(const CodeBlock&, std::uint32_t))
 {
-    const unsigned first = 1u + c.nparams + ((c.flags & CodeBlock::kNeedsArgs) ? 1 : 0);
     const std::uint32_t n = std::uint32_t(c.code.size());
     const std::size_t words = (c.nregs + 63) / 64;
+    Unwritten u;
+    u.need.assign(c.nregs, false);
+    u.reached.assign(n, false);
     // The registers written on every way to an instruction, as the pass over the code in its order has found them so far:
     // all of them where no way is known. A jump back into fewer than it found there makes another pass, which is rare.
-    std::vector<std::uint64_t> written(words * n, ~std::uint64_t(0)), w(words), need(words);
-    for (unsigned r = 0; r < c.nregs && n; ++r)
-        if (r >= first)
-            written[r / 64] &= ~(std::uint64_t(1) << (r % 64));
-    bool known = true;
+    std::vector<std::uint64_t> written(words * n, ~std::uint64_t(0)), w(words);
+    for (unsigned r = first; r < c.nregs && n; ++r)
+        written[r / 64] &= ~(std::uint64_t(1) << (r % 64));
     for (bool again = n != 0; again;) {
         again = false;
         std::fill(w.begin(), w.end(), ~std::uint64_t(0));
+        bool here = true;
         for (std::uint32_t j = 0; j < n; j = opt::nextOf(c, j)) {
             for (std::size_t x = 0; x < words; ++x)
                 w[x] = written[words * j + x] &= w[x];
+            u.reached[j] = here = here || u.reached[j];
             const auto to = [&](std::uint32_t t, unsigned also) {
-                for (std::size_t x = 0; t < n && x < words; ++x) {
+                if (t >= n)
+                    return;
+                if (here && !u.reached[t]) {
+                    u.reached[t] = true;
+                    again = again || t <= j;
+                }
+                for (std::size_t x = 0; x < words; ++x) {
                     std::uint64_t& there = written[words * t + x];
                     const std::uint64_t v = there & (x == also / 64 ? w[x] | std::uint64_t(1) << (also % 64) : w[x]);
                     again = again || (t <= j && v != there);
@@ -145,12 +102,12 @@ std::vector<std::uint16_t> entryUndefs(const CodeBlock& c, bool* readsThis)
             for (const Handler& h : c.handlers)
                 if (j >= h.start && j < h.end)
                     to(h.target, h.reg);  // (its own register is written on the way there)
-            const opt::Effects e = ssa::effects(c, j);
-            known = known && e.ok;
+            const opt::Effects e = effects(c, j);
+            u.known = u.known && e.ok;
             for (const std::uint16_t r : e.rd) {
-                *readsThis = *readsThis || r == 0;
-                if (r < c.nregs)
-                    need[r / 64] |= ~w[r / 64] & std::uint64_t(1) << (r % 64);
+                u.readsThis = u.readsThis || r == 0;
+                if (r < c.nregs && !(w[r / 64] >> (r % 64) & 1))
+                    u.need[r] = true;
             }
             for (const std::uint16_t r : e.wr)
                 if (r < c.nregs)
@@ -158,14 +115,32 @@ std::vector<std::uint16_t> entryUndefs(const CodeBlock& c, bool* readsThis)
             if (const std::int64_t t = opt::jumpTarget(c, j); t >= 0)
                 to(std::uint32_t(t), ~0u);
             const Op op = c.code[j].opcode();
-            if (op == Op::Jmp || op == Op::Ret || op == Op::Throw || op == Op::ThrowError)
+            if (op == Op::Jmp || op == Op::Ret || op == Op::Throw || op == Op::ThrowError) {
                 std::fill(w.begin(), w.end(), ~std::uint64_t(0));
+                here = false;
+            }
         }
     }
-    *readsThis = *readsThis || !known;
+    return u;
+}
+
+}  // namespace
+
+std::vector<bool> readBeforeWritten(const CodeBlock& c, std::vector<bool>& reached)
+{
+    Unwritten u = unwrittenOf(c, 1u + c.nparams, opt::effectsOf);
+    reached = std::move(u.reached);
+    return std::move(u.need);
+}
+
+std::vector<std::uint16_t> entryUndefs(const CodeBlock& c, bool* readsThis)
+{
+    const unsigned first = 1u + c.nparams + ((c.flags & CodeBlock::kNeedsArgs) ? 1 : 0);
+    const Unwritten u = unwrittenOf(c, first, ssa::effects);
+    *readsThis = *readsThis || u.readsThis || !u.known;
     std::vector<std::uint16_t> out;
     for (unsigned r = first; r < c.nregs; ++r)
-        if (!known || (need[r / 64] >> (r % 64) & 1))
+        if (!u.known || u.need[r])
             out.push_back(std::uint16_t(r));
     return out;
 }

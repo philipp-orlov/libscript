@@ -3014,7 +3014,7 @@ struct GraphEmit
         Label& bad = out(v);
         Label end;
         if (c.regexp)
-            refuses(v, c.regexp == 2, end);
+            refuses(v, c.regexp, end);
         const std::int32_t room = save(r);
         std::vector<Move> m;
         for (std::size_t k = 0; k < c.args.size(); ++k) {
@@ -3034,55 +3034,76 @@ struct GraphEmit
             else if (c.args[k] >= CCallee::kImm)
                 a.rawImm(int(k), std::uint64_t(c.args[k] - CCallee::kImm));
         }
+        if (c.regexp)
+            movX(3, 8);
         cCall(c.fn);
         cAnswer(r, room);
         a.rawZero(false, true, kT3, bad);
         movX(outG(v), kT3);
         a.bind(end);
     }
-    /// `Program::refuses` in line, for `exec` or `test` of an object and a string: null or false and on to `end` when the unit
-    /// at `lastIndex` (at 0, for an expression that has no use for it) can begin no match. All else goes on to the call.
-    void refuses(Id v, bool test, Label& end)
+    /// `Program::refuses` in line, for a call of a `CCallee::regexp` with an object and a string: null or false and on to `end`
+    /// when the unit at `lastIndex` (at 0, for an expression that has no use for it) can begin no match. All else goes on to
+    /// the call: with x8 not zero when the RegExp is as a literal makes it, with an int32 in `lastIndex` and a `plain`
+    /// program, the string has its units, and the first unit fits.
+    void refuses(Id v, unsigned kind, Label& end)
     {
         using namespace graph;
         RegExpPlaces p;
-        if (!regexpPlaces(B.vm_, &p))
+        if (!regexpPlaces(B.vm_, &p)) {
+            a.rawImm(8, 0);
             return;
+        }
         const Node& n = nd(v);
-        const int o = gpr(n.in[0], kT0), s = gpr(n.in[1], kT1), x = 8;
-        Label call, still;
+        const int o = gpr(n.in[kind == 3], kT0), s = gpr(n.in[kind != 3], kT1), x = 8;
+        Label slow, call, still, inside;
         std::uint32_t f = 0;
-        if (test) {
+        const auto any = [&](int r, unsigned bits) {  // (`bits`: ones side by side)
+            A64::rawLogical(bits, false, &f);
+            a.raw(0x72000000u | f | unsigned(r) << 5 | kZ);
+        };
+        if (kind != 1) {
             ld(At::LdrW, kT2, kVm, std::int32_t(offsetof(VM, regexpEpoch)));
             ld(At::LdrW, kT3, kVm, kVmGlobalEpoch);
             cmpW(kT2, kT3);
-            cond(NE, call);
+            cond(NE, slow);
         }
         ld(At::LdrX, kT2, o, 0);
         A64::rawLogical(~(std::uint64_t(0xFF) << 40), true, &f);  // (but for its flags)
         a.raw(0x92000000u | f | unsigned(kT2) << 5 | kT2);
         a.rawImm(kT3, p.header);
         cmpX(kT2, kT3);
-        cond(NE, call);
+        cond(NE, slow);
         ld(At::LdrB, kT2, s, kStrBits);
-        a.rawImm(kT3, StringCell::kOutOfLine);
-        rrr(0x6A000000u, kZ, kT2, kT3);
-        cond(NE, call);
+        any(kT2, StringCell::kRope);
+        cond(NE, slow);
+        any(kT2, StringCell::kLatin1);
+        cond(NE, slow);
         ld(At::LdrX, kT2, o, p.lastIndex);
         cmpX(kT2, kTag);
-        cond(LO, call);
+        cond(LO, slow);
         ld(At::LdrX, x, o, p.text);
         ld(At::LdrB, kT3, x, p.moves);
         ld(At::LdrX, x, x, p.plain);
         a.rawZero(false, true, x, call);
-        cmpWI(kT3, 0);
-        a.raw(0x1A800000u | unsigned(kT2) << 16 | std::uint32_t(EQ) << 12 | unsigned(kZ) << 5 | kT2);  // csel w16, wzr, w16, eq
+        if (kind == 3) {
+            a.rawZero(true, false, kT3, slow);
+            a.rawImm(kT2, 0);
+        } else {
+            cmpWI(kT3, 0);
+            a.raw(0x1A800000u | unsigned(kT2) << 16 | std::uint32_t(EQ) << 12 | unsigned(kZ) << 5 | kT2);  // csel w16, wzr, w16, eq
+        }
         ld(At::LdrB, kT3, x, p.oneStart);
         a.rawZero(false, false, kT3, call);
         ld(At::LdrW, kT3, s, kStrLength);
         cmpW(kT2, kT3);
-        cond(HS, call);
+        cond(HS, slow);
+        ld(At::LdrB, kT3, s, kStrBits);
+        any(kT3, StringCell::kFlattened | StringCell::kSlice);
         a.rawAdd(kT3, s, kStrChars);
+        cond(EQ, inside);
+        ld(At::LdrX, kT3, s, kStrChars);
+        a.bind(inside);
         a.rawMemAt(At::LdrH, kT3, kT3, kT2);
         cmpWI(kT3, 256);
         cond(HS, call);
@@ -3091,15 +3112,18 @@ struct GraphEmit
         A64::rawLogical(7, false, &f);
         a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT3);
         rrr(0x1AC02400u, x, x, kT3);  // lsr
-        A64::rawLogical(1, false, &f);
-        a.raw(0x72000000u | f | unsigned(x) << 5 | kZ);
+        any(x, 1);
         cond(NE, call);
         // (No match: a `lastIndex` that counts is 0 again.)
-        a.rawZero(false, false, kT2, still);
-        ld(At::StrX, kTag, o, p.lastIndex);
-        a.bind(still);
-        a.rawImm(outG(v), test ? kFalse : kNull);
+        if (kind != 3) {
+            a.rawZero(false, false, kT2, still);
+            ld(At::StrX, kTag, o, p.lastIndex);
+            a.bind(still);
+        }
+        a.rawImm(outG(v), kind == 2 ? kFalse : kNull);
         a.rawBranch(end);
+        a.bind(slow);
+        a.rawImm(x, 0);
         a.bind(call);
     }
     void tabFind(Id v)

@@ -1202,6 +1202,35 @@ NATIVE(regexpExec)
     return builtinExec(vm, self, arg(args, argc, 0));
 }
 
+/// The match itself, for `execDirect` and `execKnown`. `looked`: the first unit at `at` was found to fit.
+template <bool TestOnly>
+[[gnu::always_inline]] inline std::uint64_t matchDirect(VM& vm, const RegExpData* d, const regex::Program* program, JSValue* lastIndex,
+                                                       JSValue input, StringView s, std::uint32_t at, bool useIndex, bool looked) noexcept
+{
+    regex::Matcher& matcher = *scratchNow;
+    const int found = at > s.size() ? 0 : looked ? jit::regexRunAt(*program, s, at, matcher) : jit::regexRun(*program, s, at, matcher);
+    if (found <= 0) {
+        if (found < 0) [[unlikely]]
+            return 0;
+        if (useIndex)
+            *lastIndex = JSValue::int32(0);
+        return TestOnly ? JSValue::boolean(false).bits : JSValue::null().bits;
+    }
+    const std::int32_t* const bounds = matcher.registers.data();
+    if (useIndex)
+        *lastIndex = JSValue::int32(bounds[1]);
+    noteLegacyRegisters(vm, d, input, bounds, program->groups);
+    if (TestOnly)
+        return JSValue::boolean(true).bits;
+    try {
+        return matchArrayPlain<true>(vm, input, s, bounds, program->groups).bits;
+    } catch (...) {
+        if (useIndex)
+            *lastIndex = JSValue::int32(std::int32_t(at));  // (no memory: the native does it all again, and throws)
+        return 0;
+    }
+}
+
 /// `re.exec(s)`, `s.match(re)` or (`TestOnly`) `re.test(s)` of a RegExp as a literal makes it and a string, once the pattern
 /// has a native matcher: the steps of `builtinExec` with nothing between them. 0: not that case.
 /// `Match`: for `match`, whose steps are other ones with the flag g.
@@ -1231,28 +1260,22 @@ template <bool TestOnly, bool Match = false>
     }
     const StringView s = text->text();
     const std::uint32_t at = useIndex ? std::uint32_t(std::max(lastIndex->asInt32(), 0)) : 0;
-    regex::Matcher& matcher = *scratchNow;
-    const int found = at > s.size() ? 0 : jit::regexRun(*program, s, at, matcher);
-    if (found <= 0) {
-        if (found < 0) [[unlikely]]
-            return 0;
-        if (useIndex)
-            *lastIndex = JSValue::int32(0);
-        return TestOnly ? JSValue::boolean(false).bits : JSValue::null().bits;
-    }
-    const std::int32_t* const bounds = matcher.registers.data();
-    if (useIndex)
-        *lastIndex = JSValue::int32(bounds[1]);
-    noteLegacyRegisters(vm, d, input, bounds, program->groups);
-    if (TestOnly)
-        return JSValue::boolean(true).bits;
-    try {
-        return matchArrayPlain<true>(vm, input, s, bounds, program->groups).bits;
-    } catch (...) {
-        if (useIndex)
-            *lastIndex = JSValue::int32(std::int32_t(at));  // (no memory: the native does it all again, and throws)
+    return matchDirect<TestOnly>(vm, d, program, lastIndex, input, s, at, useIndex, false);
+}
+
+/// `execDirect` when compiled code has made its checks (`GraphEmit::refuses`): a RegExp as a literal makes it, with an int32
+/// in `lastIndex` and a program that is `plain`, and a string whose units are there.
+template <bool TestOnly>
+[[gnu::always_inline]] inline std::uint64_t execKnown(VM& vm, JSValue re, JSValue input) noexcept
+{
+    if (!scratchNow) [[unlikely]]
         return 0;
-    }
+    JSObject* const o = asObject(re);
+    const auto* const d = reinterpret_cast<const RegExpData*>(reinterpret_cast<char*>(o) + JSObject::bytesFor(kRegExpSlots));
+    JSValue* const lastIndex = o->inl();
+    const RegExpText* const t = d->text;
+    const std::uint32_t at = t->moves ? std::uint32_t(std::max(lastIndex->asInt32(), 0)) : 0;
+    return matchDirect<TestOnly>(vm, d, t->plain, lastIndex, input, asString(input)->text(), at, t->moves, true);
 }
 
 /// `re.test(s)` of a RegExp made by a literal (its shape as made, `exec` the original) and a string, as in `builtinExec`:
@@ -1841,9 +1864,12 @@ inline bool quietRegExp(VM& vm, JSValue rx)
                               asObject(rx)->cls() == ObjClass::RegExpCell && methodsPristine(vm) && asMade(vm, rx));
 }
 
-std::uint64_t wholeExec(VM* vm, std::uint64_t re, std::uint64_t s, std::uint64_t) noexcept
+std::uint64_t wholeExec(VM* vm, std::uint64_t re, std::uint64_t s, std::uint64_t known) noexcept
 {
     const JSValue rx = JSValue::raw(re), text = JSValue::raw(s);
+    if (known) [[likely]]
+        if (const std::uint64_t quick = execKnown<false>(*vm, rx, text)) [[likely]]
+            return quick;
     if (const std::uint64_t quick = execDirect<false>(*vm, rx, text)) [[likely]]
         return quick;
     if (!isObject(rx) || !isString(text) || !vm->regexpLiteralShape || asObject(rx)->h.shape != vm->regexpLiteralShape->id ||
@@ -1852,9 +1878,25 @@ std::uint64_t wholeExec(VM* vm, std::uint64_t re, std::uint64_t s, std::uint64_t
     return wholeCall(vm, [&] { return builtinExec(*vm, rx, text); });
 }
 
-std::uint64_t wholeMatch(VM* vm, std::uint64_t s, std::uint64_t re, std::uint64_t) noexcept
+std::uint64_t wholeTest(VM* vm, std::uint64_t re, std::uint64_t s, std::uint64_t known) noexcept
+{
+    if (known) [[likely]]
+        if (const std::uint64_t quick = execKnown<true>(*vm, JSValue::raw(re), JSValue::raw(s))) [[likely]]
+            return quick;
+    try {
+        const int r = bi::regexpTestQuick(*vm, JSValue::raw(re), JSValue::raw(s));
+        return r < 0 ? 0 : JSValue::boolean(r != 0).bits;
+    } catch (...) {
+        return 0;
+    }
+}
+
+std::uint64_t wholeMatch(VM* vm, std::uint64_t s, std::uint64_t re, std::uint64_t known) noexcept
 {
     const JSValue rx = JSValue::raw(re), text = JSValue::raw(s);
+    if (known)
+        if (const std::uint64_t quick = execKnown<false>(*vm, rx, text)) [[likely]]
+            return quick;
     if (!quietRegExp(*vm, rx) || !isString(text)) [[unlikely]]
         return 0;
     if (const std::uint64_t quick = execDirect<false, true>(*vm, rx, text)) [[likely]]
@@ -2880,6 +2922,8 @@ WholeCall regexpCallOf(JSFunction* f, std::uint32_t argc) noexcept
     const FastNative nat = f->rare()->native;
     if (nat == bi::regexpExec && argc == 1)
         return bi::wholeExec;
+    if (nat == bi::regexpTest && argc == 1)
+        return bi::wholeTest;
     if (nat == bi::stringMatchOrSearch && !f->rare()->nativeData && argc == 1)
         return bi::wholeMatch;
     return f->rare()->direct == bi::scriptVmStringReplace && argc == 2 ? bi::wholeReplace : nullptr;

@@ -135,8 +135,9 @@ int regexpTestQuick(VM& vm, JSValue self, JSValue str);
 /// `(vm, this, first argument, second argument)`: the result of a call that runs no script, or 0: nothing was done that a
 /// second try would not do.
 using WholeCall = std::uint64_t (*)(VM*, std::uint64_t, std::uint64_t, std::uint64_t) noexcept;
-/// The function that does the usual calls of `f` with `argc` arguments, for `RegExp.prototype.exec` and `match` and `replace`
-/// of strings; null for any other native.
+/// The function that does the usual calls of `f` with `argc` arguments, for `RegExp.prototype.exec` and `test` and `match` and
+/// `replace` of strings; null for any other native. (With one argument, the last parameter says that compiled code has looked
+/// at both: see `GraphEmit::refuses`.)
 WholeCall regexpCallOf(JSFunction* f, std::uint32_t argc) noexcept;
 /// Where compiled code finds what `Program::refuses` reads, from a RegExp as a literal makes it: such an object has `header`
 /// in its first eight bytes, but for its flags. `text`, `plain`: pointers, one from the other; `moves`: a byte of the text,

@@ -19,15 +19,19 @@ bool regexExec(const ecmascript::regex::Program& program, std::u16string_view in
 
 /// The same by the native matcher alone, for a caller with no `CodeLimit`: 1 a match, 0 none, -1 when there is no such
 /// matcher (yet) or no memory for its stack. `at` is no more than the length.
-inline int regexRun(const ecmascript::regex::Program& program, std::u16string_view input, std::uint32_t at, ecmascript::regex::Matcher& matcher)
+[[gnu::always_inline]] inline int regexRunAt(const ecmascript::regex::Program& program, std::u16string_view input, std::uint32_t at,
+                                             ecmascript::regex::Matcher& matcher)
 {
-    if (program.refuses(input, at))
-        return 0;
     const ecmascript::regex::NativeMatcher* const m = program.native.load(std::memory_order_acquire);
     if (!m || matcher.poll || matcher.room < program.registers) [[unlikely]]
         return -1;
     const std::uint32_t r = m->run(&matcher.frame, input.data(), std::uint32_t(input.size()), at);
     return r > 1 ? -1 : int(r);
+}
+/// `regexRunAt` for a caller that has not looked at the first unit.
+inline int regexRun(const ecmascript::regex::Program& program, std::u16string_view input, std::uint32_t at, ecmascript::regex::Matcher& matcher)
+{
+    return program.refuses(input, at) ? 0 : regexRunAt(program, input, at, matcher);
 }
 
 }  // namespace jit

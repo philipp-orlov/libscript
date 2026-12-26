@@ -1820,16 +1820,15 @@ struct GraphLower
             const std::uint16_t two = think(in.b + 1u) | think(in.b + 2u);  // (the text and the expression)
             if (whole && (two & ty::Str) && (in.c == 1 ? two & ty::Obj : think(in.b + 3u) & ty::Str)) {
                 callee(f);
-                const bool exec = f->rare()->native == regexpExecNative();
-                if (exec) {
-                    ckObj(arg(0));
-                    ckType(arg(1), ty::Str);
+                const std::uint8_t kind = in.c != 1 ? 0 : f->rare()->native == regexpExecNative() ? 1 : f->rare()->native == regexpTestNative() ? 2 : 3;
+                if (kind) {
+                    ckObj(arg(kind == 3));
+                    ckType(arg(kind != 3), ty::Str);
                 }
-                const Id v = callC(in.c == 1 ? ty::Obj | ty::Null : ty::Str, reinterpret_cast<std::uint64_t>(whole),
-                                   in.c == 1 ? std::vector<std::int64_t>{kVm, 0, 1} : std::vector<std::int64_t>{kVm, 0, 1, 2}, arg(0), arg(1),
-                                   in.c == 1 ? kNo : arg(2));
+                const Id v = callC(kind == 2 ? ty::Bool : kind ? ty::Obj | ty::Null : ty::Str, reinterpret_cast<std::uint64_t>(whole),
+                                   kind ? std::vector<std::int64_t>{kVm, 0, 1} : std::vector<std::int64_t>{kVm, 0, 1, 2}, arg(0), arg(1), kind ? kNo : arg(2));
                 at(v).cond = 1;
-                G.callees[at(v).aux].regexp = exec;
+                G.callees[at(v).aux].regexp = kind;
                 def(v);
                 return true;
             }
@@ -1844,7 +1843,7 @@ struct GraphLower
             const Id o = arg(0), s = arg(1);
             ckObj(o);
             ckType(s, ty::Str);
-            const Id v = callC(ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaRegexpTest), {kVm, 0, 1}, o, s);
+            const Id v = callC(ty::Bool, reinterpret_cast<std::uint64_t>(regexpCallOf(f, 1)), {kVm, 0, 1}, o, s);
             at(v).cond = 1;
             G.callees[at(v).aux].regexp = 2;
             def(v);

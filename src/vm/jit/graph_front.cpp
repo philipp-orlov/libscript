@@ -200,7 +200,10 @@ bool neverRan(const CodeBlock& code, std::uint32_t i)
         if (prof || c >= code.caches.size())
             return false;
         const InlineCache& ic = code.caches[c];
-        return !ic.shape && !ic.pad && !ic.flags && in.opcode() == Op::GetProp && i < code.prof.size();
+        // (The length of an array or a string is read before the cache is asked: an empty one says nothing.)
+        const JSValue name = JSValue::cell(reinterpret_cast<CellPtr>(code.atoms[in.opcode() == Op::GetProp ? in.c : in.b]));
+        return !ic.shape && !ic.pad && !ic.flags && in.opcode() == Op::GetProp && i < code.prof.size() &&
+               !(isString(name) && asString(name)->text() == u"length");
     }
     default:
         return false;

@@ -54,15 +54,51 @@ bool knownTrap(VM& vm, ProxyState* ps, VM::TrapKey* t, JSValue* trap)
     return t && isObject(ps->handler) && megaGet(vm, asObject(ps->handler), t->key, trap) && (trap->isUndefined() || isFunction(*trap));
 }
 
+/// The trap of a handler its `TrapSet` knows (`*trap`, borrowed): a function or undefined.
+[[gnu::always_inline]] inline bool quickTrap(const ProxyState* ps, TrapSet::Which which, JSValue* trap) noexcept
+{
+    if (!ps->traps)
+        return false;
+    const TrapSet::Slot& s = ps->traps->slot[which];
+    JSObject* const handler = asObject(ps->handler);
+    if (ps->traps->shape != handler->h.shape || !s.known || (s.validity && !s.validity->valid))
+        return false;
+    *trap = s.index == VM::kMegaAbsent ? JSValue::undefined() : *(s.holder ? s.holder : handler)->slotAt(s.index);
+    return trap->isUndefined() || isFunction(*trap);
+}
+
+/// Take over what the megamorphic table has of the trap `key` (`knownTrap` has just found it there).
+void learnTrap(VM& vm, ProxyState* ps, TrapSet::Which which, Key key) noexcept
+{
+    const std::uint32_t shape = asObject(ps->handler)->h.shape;
+    const MegaEntry& e = vm.megaRead[VM::megaSlot(shape, key)];
+    if (e.absent)  // (a dictionary's)
+        return;
+    TrapSet& set = vm.trapSets[shape % std::size(vm.trapSets)];
+    if (set.shape != shape) {
+        vm.clearTrapSet(set);
+        set.shape = shape;
+    }
+    TrapSet::Slot& s = set.slot[which];
+    if (e.validity)
+        vm.retainValidity(e.validity);
+    if (s.validity)
+        vm.releaseValidity(s.validity);
+    s = TrapSet::Slot{true, e.index, e.holder, e.validity};
+    ps->traps = &set;
+}
+
 /// The trap `name` of the proxy's handler: a function, undefined for none, or the exception sentinel. A revoked proxy is a
 /// TypeError.
-JSValue trapOf(VM& vm, ProxyState* ps, const char* name)
+[[gnu::noinline]] JSValue trapAsked(VM& vm, ProxyState* ps, const char* name, TrapSet::Which which)
 {
+    JSValue trap;
     if (!isObject(ps->handler))
         return fail(vm, std::string("Cannot perform '") + name + "' on a proxy that has been revoked");
     VM::TrapKey* const t = trapKeyOf(vm, name);
-    JSValue trap;
     if (knownTrap(vm, ps, t, &trap)) {
+        if (which != TrapSet::kCount)
+            learnTrap(vm, ps, which, t->key);
         retain(trap);
         return trap;
     }
@@ -81,6 +117,15 @@ JSValue trapOf(VM& vm, ProxyState* ps, const char* name)
         release(trap);
         return fail(vm, std::string("proxy trap '") + name + "' is not a function");
     }
+    return trap;
+}
+
+inline JSValue trapOf(VM& vm, ProxyState* ps, const char* name, TrapSet::Which which = TrapSet::kCount)
+{
+    JSValue trap;
+    if (which == TrapSet::kCount || !quickTrap(ps, which, &trap))
+        return trapAsked(vm, ps, name, which);
+    retain(trap);
     return trap;
 }
 
@@ -104,6 +149,15 @@ bool openProperty(VM& vm, JSObject* o, Key key, bool* has)
     std::uint8_t attrs = 0;
     *has = o->findOwn(vm, key, &attrs) != nullptr;
     return !*has || (attrs & attr::kConfigurable);
+}
+/// Whether no property of the target `o` limits what a `get` or `set` trap answers, as its shape says. (The `length` of an
+/// array that is not frozen is writable.)
+[[gnu::always_inline]] inline bool unpinned(VM& vm, JSObject* o) noexcept
+{
+    if ((o->cls() != ObjClass::Plain && o->cls() != ObjClass::Array) || (o->h.flags & cellflags::kFrozen) || o == vm.global)
+        return false;
+    const Shape* s = o->shapeOf(vm);
+    return !s->isDictionary() && !s->pinned;
 }
 bool isExtensible(const JSObject* o) { return !(o->h.flags & cellflags::kNotExtensible); }
 
@@ -361,7 +415,7 @@ int proxyDefineOwnProperty(VM& vm, JSObject* proxy, Key key, const PropDesc& des
 int proxyHasProperty(VM& vm, JSObject* proxy, Key key)
 {
     ProxyState* ps = proxyOf(proxy);
-    JSValue trap = trapOf(vm, ps, "has");
+    JSValue trap = trapOf(vm, ps, "has", TrapSet::kHas);
     if (trap.isException())
         return -1;
     Handle trapKeep = Handle::adopt(trap);
@@ -433,7 +487,7 @@ int proxyDeleteProperty(VM& vm, JSObject* proxy, Key key)
 int proxySetProperty(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver)
 {
     ProxyState* ps = proxyOf(proxy);
-    JSValue trap = trapOf(vm, ps, "set");
+    JSValue trap = trapOf(vm, ps, "set", TrapSet::kSet);
     if (trap.isException())
         return -1;
     Handle trapKeep = Handle::adopt(trap);
@@ -448,7 +502,7 @@ int proxySetProperty(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue re
     if (!ok)
         return 0;
     bool own;
-    if (openProperty(vm, targetOf(ps), key, &own))
+    if (unpinned(vm, targetOf(ps)) || openProperty(vm, targetOf(ps), key, &own))
         return 1;
     PropDesc targetDesc;
     const int hasTarget = objGetOwnProperty(vm, targetOf(ps), key, &targetDesc);
@@ -947,18 +1001,22 @@ bool functionRealm(VM& vm, JSValue fn)
     return true;
 }
 
-JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver)
+JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver, CodeBlock* site, std::uint32_t index)
 {
     ProxyState* ps = proxyOf(proxy);
-    JSValue trap = trapOf(vm, ps, "get");
+    JSValue trap = trapOf(vm, ps, "get", TrapSet::kGet);
     if (trap.isException())
         return trap;
+    if (site)
+        noteTrap(site, index, trap);
     Handle trapKeep = Handle::adopt(trap);
     if (trap.isUndefined())
         return getPropertyFrom(vm, targetOf(ps), receiver, key);
     const JSValue callArgs[3] = {ps->target, keyValueOf(key), receiver};
     JSValue r = vm.callLight(trap, ps->handler, callArgs, 3);
     if (r.isException())
+        return r;
+    if (unpinned(vm, targetOf(ps)))
         return r;
     Handle result = Handle::adopt(r);
     return checkGetTrap(vm, proxy, key, r) ? result.take() : JSValue::exception();
@@ -992,7 +1050,7 @@ JSValue proxyPart(VM& vm, JSValue v, unsigned which) noexcept
         return which == 1 ? ps->handler : ps->target;
     try {
         JSValue trap;
-        return knownTrap(vm, ps, trapKeyOf(vm, "get"), &trap) ? trap : JSValue::undefined();
+        return quickTrap(ps, TrapSet::kGet, &trap) || knownTrap(vm, ps, trapKeyOf(vm, "get"), &trap) ? trap : JSValue::undefined();
     } catch (...) {
         return JSValue::undefined();
     }
@@ -1002,7 +1060,8 @@ bool trapAnswersFreely(VM& vm, JSValue proxy, Key key) noexcept
 {
     bool own;
     // (A function's own properties may be made at the first look: not here.)
-    return openProperty(vm, targetOf(proxyOf(asObject(proxy))), key, &own);
+    JSObject* const target = targetOf(proxyOf(asObject(proxy)));
+    return unpinned(vm, target) || openProperty(vm, target, key, &own);
 }
 
 bool proxySet(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver, bool strict)

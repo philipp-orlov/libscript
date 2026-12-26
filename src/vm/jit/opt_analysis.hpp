@@ -163,7 +163,9 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i);
 /// counted; false when `effects` does not know an instruction.
 bool liveBefore(const CodeBlock& code, Effects (*effects)(const CodeBlock&, std::uint32_t), std::vector<std::uint64_t>& live,
                 std::size_t& words);
-/// Fills in `CodeBlock::suspendAt` and the rest of a generator's block: which registers each suspension has to keep.
+/// The same for a generator's block, with the instructions that only a generator has (not its stops).
+Effects suspendEffects(const CodeBlock& code, std::uint32_t i);
+/// Makes the `GenPlan` of a generator's block: which registers each suspension has to keep.
 void planSuspends(CodeBlock& code);
 /// Instruction index after `i` (skips the cache word).
 inline std::uint32_t nextOf(const CodeBlock& code, std::uint32_t i)
@@ -175,12 +177,12 @@ constexpr std::uint8_t jumpKind(Op op)
 {
     switch (op) {
     case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
-    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPromise:
+    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotPairs:
         return 1;
     case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt: case Op::JNotGe:
     case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI:
     case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI: case Op::JStrictEqI: case Op::JNotCode:
-    case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::IterNextPair: case Op::ForInHas:
+    case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::ForInHas: case Op::JNotGen: case Op::JNotAwaited:
         return 2;
     default:
         return 0;

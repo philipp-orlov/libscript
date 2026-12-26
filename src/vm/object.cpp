@@ -300,7 +300,7 @@ CodeBlock* VM::newCodeBlock(Key name, std::uint32_t length, bool constructor, bo
     code->name = name;
     if (name)
         detail::incRef(name);
-    code->uid = nextCodeUid_++;
+    code->rootUid = code->uid = nextCodeUid_++;
     if (listed)
         codeByUid_.insert(code->uid, code);
     ctx.hastenCollection(sizeof(CodeBlock));
@@ -351,7 +351,7 @@ CodeBlock* VM::newCodeStub()
     static_assert(sizeof(CodeHead) % alignof(CodeBlock) == 0 && sizeof(CodeHead) <= 192, "a stub is one block of 192 bytes");
     auto* head = ::new (allocStub()) CodeHead();
     head->flags = CodeBlock::kSmall;
-    head->uid = nextCodeUid_++;
+    head->rootUid = head->uid = nextCodeUid_++;
     return static_cast<CodeBlock*>(head);
 }
 
@@ -459,6 +459,16 @@ void VM::destroyCode(CodeBlock* code) noexcept
     for (const InlineSite& s : code->inlineSites)
         if (s.callee)
             releaseCode(s.callee);
+    if (code->gen && code->gen->of) {
+        if (code->gen->of->gen->step == code)
+            code->gen->of->gen->step = nullptr;
+        releaseCode(code->gen->of);
+    }
+    if (code->gen && code->gen->starts) {
+        if (code->gen->starts->gen->start == code)
+            code->gen->starts->gen->start = nullptr;
+        releaseCode(code->gen->starts);
+    }
     if (code->tier2) {
         releaseTier2(code->tier2, this);
         code->tier2 = nullptr;
@@ -476,13 +486,9 @@ void VM::destroyCode(CodeBlock* code) noexcept
         }
     }
     delete code->lazy;
-    for (CodeBlock* from : {code->mergedFrom, code->mergedBefore}) {
-        if (!from)
-            continue;
-        if (from->mergedInto == code->uid) {
-            from->mergedInto = 0;
+    if (CodeBlock* from = code->mergedFrom) {
+        if (from->mergedCopy == code)
             from->mergedCopy = nullptr;
-        }
         releaseCode(from);
     }
     if (CodeBlock* from = code->inlinedFrom) {
@@ -521,11 +527,13 @@ JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalu
             freeStorage(outside, 8u * n);
         throw;
     }
-    // The copy of the block with its calls run in place, when a function of it has one (asked now: making the cell may have
-    // freed a copy that no function was left of).
-    if (code->mergedInto) [[unlikely]]
-        if (CodeBlock* d = codeByUid(code->mergedInto))
-            code = d;
+    // What a call of a generator or an async function runs, when that is a block of its own by now (asked now: making the
+    // cell may have freed one).
+    if (!(code->flags & CodeBlock::kSmall) && code->gen && code->gen->start) [[unlikely]]
+        code = code->gen->start;
+    // The copy of the block with its calls run in place, when a function of it has one.
+    while (code->mergedCopy) [[unlikely]]
+        code = code->mergedCopy;
     f->slots = nullptr;
     f->code = code;
     f->flags = JSFunction::kLazyProps | (code->constructor ? JSFunction::kConstructor : 0u) | realmBits;
@@ -569,6 +577,76 @@ std::uint8_t newSlotsOf(VM& vm, JSFunction* f, Shape* root) noexcept
             base->slotHint = hint;
     }
     return newSlotsOf(f->code, root);
+}
+
+// The first objects of a class are made with 24 slots, in a tree of shapes of their own, as nothing tells yet how many it takes
+// (what a constructor calls may add most of them). When some are made, the tree is one of objects with the 3, 8, 16 or 24 slots
+// they had use for: a slot in place stays where it is, and none past those was used. So one class has one tree; with a guess
+// that grows, every cache would meet the objects made before under another shape.
+JSObject* VM::newThis(JSFunction* f, Shape* root)
+{
+    Shape* const base = root->base;
+    if (base->settled) [[likely]]
+        return newObject(root, newSlotsOf(*this, f, root));
+    Shape::FirstMade& first = settling_[base];
+    if (!first.root) {
+        Shape* const t = newShape();
+        first.root = t;
+        t->root = t;
+        t->flags = Shape::kRoot | Shape::kOwnRoot;
+        t->aux = 24;
+        if (base->proto) {
+            t->proto = base->proto;
+            detail::incRef(reinterpret_cast<CellPtr>(base->proto));
+        }
+        t->base = base;
+        t->nextAux = base->nextAux;
+        base->nextAux = t;
+    }
+    if (first.n == Shape::FirstMade::kMost) {
+        settleSlots(f, base);
+        return newThis(f, rootShapeFor(base->proto, 3));
+    }
+    JSObject* o = newObject(first.root, 24);
+    first.made[first.n++] = o;
+    return o;
+}
+
+void VM::settleSlots(JSFunction* f, Shape* base)
+{
+    if (base->settled)
+        return;
+    // (All shapes of the first objects' tree: one is made when an object gets there.)
+    const auto at = settling_.find(base);
+    Shape::FirstMade* const first = at == settling_.end() ? nullptr : &at->second;
+    Vec<Shape*> all;
+    if (first && first->root)
+        all.push_back(first->root);
+    std::uint32_t most = 0;
+    for (std::size_t k = 0; k < all.size(); ++k) {
+        most = std::max(most, all[k]->count);
+        for (const Transition& t : all[k]->transitions)
+            all.push_back(t.next);
+    }
+    base->settled = true;
+    if (base->slotHint == Shape::kUnsettled)
+        base->slotHint = 0;
+    std::uint8_t aux = newSlotsOf(*this, f, base);
+    if (all.empty())
+        return;
+    const std::uint8_t used = most <= 3 ? 3 : most <= 8 ? 8 : most <= 16 ? 16 : 24;
+    aux = std::max(aux, used);
+    for (Shape* s : all)
+        s->aux = aux;
+    for (JSObject* o : first->made)
+        if (o && o->shapeOf(*this)->root == first->root)
+            o->h.aux = aux;
+    first->root->flags &= std::uint8_t(~Shape::kOwnRoot);
+    base->auxIds[Shape::auxIndex(aux)] = first->root->id;
+    if (aux > 3)
+        base->slotHint = aux;
+    std::fill(std::begin(rootHits_), std::end(rootHits_), RootHit{});
+    settling_.erase(at);
 }
 
 JSFunction* VM::newNativeFunction(JSObject* proto, FastNative fn, void* data, Key name, std::uint32_t length)
@@ -1261,10 +1339,11 @@ void JSObject::materialize(VM& vm)
         detail::incRef(text);
     putOwn(vm, vm.atoms.name, JSValue::cell(text), kReadOnlyConfigurable);
     const bool script = !(f->flags & JSFunction::kNative);
-    const bool plainAsync = script && (f->code->flags & CodeBlock::kAsync) && !(f->code->flags & CodeBlock::kAsyncGen);
-    if (script && (f->code->flags & CodeBlock::kGenerator) && !plainAsync) {
+    const std::uint32_t kind = script ? kindFlags(f->code) : 0;
+    const bool plainAsync = (kind & CodeBlock::kAsync) && !(kind & CodeBlock::kAsyncGen);
+    if ((kind & CodeBlock::kGenerator) && !plainAsync) {
         // A generator function's `prototype` is what its generators inherit from; it has no `constructor`.
-        JSObject* prototype = vm.newObject((f->code->flags & CodeBlock::kAsyncGen) ? vm.protos.asyncGenerator : vm.protos.generator);
+        JSObject* prototype = vm.newObject((kind & CodeBlock::kAsyncGen) ? vm.protos.asyncGenerator : vm.protos.generator);
         putOwn(vm, vm.atoms.prototype, toJSValue(prototype), attr::kWritable);
     } else if ((f->flags & JSFunction::kConstructor) && !(f->flags & JSFunction::kNative)) {
         JSObject* prototype = vm.newObject(vm.protos.object);

@@ -2343,6 +2343,7 @@ bool Baseline::inlineNew(std::uint32_t i, bool decideOnly)
     std::vector<std::int8_t> selfReg(C->nregs, 0);
     std::vector<JSValue*> ownReg(C->nregs, nullptr);
     std::vector<std::uint16_t> selfUpvals;
+    vm_.settleSlots(f, vm_.rootShapeFor(proto, 3)->base);
     const std::uint8_t aux = newSlotsOf(C, vm_.rootShapeFor(proto, 3));
     std::uint32_t shape = vm_.rootShapeFor(proto, aux)->id;
     std::vector<std::int8_t> constReg(C->nregs, 0);

@@ -2128,9 +2128,11 @@ namespace {
 /// A suspended generator: the registers of its frame, and where to go on.
 struct GenState : NativeState
 {
-    enum State : std::uint8_t { Start, Suspended, Running, Done };
-    /// What a suspended frame keeps of its registers, in the same allocation as the state (`new (room) GenState`): the first
-    /// `count` values are those of the registers that `planSuspends` lists for where it resumes; at the start, of the first
+    /// `Returning`: suspended in a `finally` block that its `return` runs. Only its own code goes on from there: a step does not
+    /// know the marker that block throws on (`isReturnMarker`).
+    enum State : std::uint8_t { Start, Suspended, Returning, Running, Done };
+    /// What a suspended frame keeps of its registers, in the same allocation as the state (`new (room) GenState`): `count`
+    /// values, each of the register that `planSuspends` gives the slot where it resumes; before `GenStart`, of the first
     /// registers. A running generator of a deferred frame keeps them, with the counts its registers do not have.
     std::uint32_t count = 0;
     JSValue* regs() noexcept { return reinterpret_cast<JSValue*>(this + 1); }
@@ -2151,37 +2153,29 @@ struct GenState : NativeState
     static void operator delete(void* p, std::uint32_t) noexcept { operator delete(p); }
     /// Keep the live registers `R` of the frame, which stops before instruction `pc` of `code`; the registers are undefined then.
     template <bool Def>
-    void suspend(const CodeBlock* code, JSValue* R, std::uint32_t pc) noexcept
+    void suspend(CodeBlock* code, JSValue* R, std::uint32_t pc) noexcept
     {
-        const std::uint16_t* live = code->suspendRegs.data() + code->suspendAt[pc];
-        const std::uint32_t n = *live++;
-        const std::uint32_t had = count;
+        const std::uint16_t* live = code->gen->liveAt(pc);
+        const std::uint32_t n = code->suspendMax, had = count;
         JSValue* kept = regs();
+        count = n;
         for (std::uint32_t k = 0; k < n; ++k) {
-            JSValue& slot = R[live[k]];
-            const JSValue v = slot, old = k < had ? kept[k] : JSValue::undefined();
-            if constexpr (!Def)
-                slot = JSValue::undefined();
+            const JSValue old = k < had ? kept[k] : JSValue::undefined();
+            JSValue v = JSValue::undefined();
+            if (live[k] != GenPlan::kDead) {
+                v = R[live[k]];
+                if constexpr (!Def)
+                    R[live[k]] = JSValue::undefined();
+            }
+            kept[k] = v;
             if constexpr (Def) {
-                kept[k] = v;
                 if (v == old)
                     continue;
                 retain(v);
-                release(old);
-            } else {
-                kept[k] = v;
             }
-        }
-        count = std::max(n, had);
-        for (std::uint32_t k = n; k < had; ++k) {
-            const JSValue old = kept[k];
-            kept[k] = JSValue::undefined();
             release(old);
         }
-        count = n;
         resumeCode = code;
-        resumePc = code->code.data() + pc;
-        resumeLive = live;
         if constexpr (!Def)  // (a deferred frame's registers stay as they are)
             for (std::uint32_t r = 0; r < code->nregs; ++r) {
                 const JSValue old = R[r];
@@ -2190,19 +2184,29 @@ struct GenState : NativeState
             }
         pcIndex = pc;
     }
+    /// The first values a new generator keeps: the `n` from `values`, for instruction `pc` where it goes on.
+    void keep(const JSValue* values, std::uint32_t n, std::uint32_t pc) noexcept
+    {
+        for (std::uint32_t k = 0; k < n; ++k) {
+            regs()[k] = values[k];
+            retain(values[k]);
+        }
+        count = n;
+        pcIndex = pc;
+    }
     JSValue callee = JSValue::undefined();
-    /// Where it stopped, as compiled code finds it (`suspend`): the code, its instruction, the registers `count` lists.
-    const CodeBlock* resumeCode = nullptr;
-    const Ins* resumePc = nullptr;
-    const std::uint16_t* resumeLive = nullptr;
-    std::uint32_t pcIndex = 0;
+    /// The code it runs, which `pcIndex` is an index in: the callee's, or the one a merged copy in the callee now was made
+    /// from (`generatorCode` for the collector).
+    CodeBlock* resumeCode = nullptr;
+    // (These four in eight bytes: compiled code writes them at once, `Op::GenStop`.)
+    alignas(8) std::uint32_t pcIndex = 0;
     std::uint16_t resumeDst = 0;
     State state = Start;
-    bool prologue = false;  ///< running the parameters and declarations, up to `GenStart`
     bool delegating = false;  ///< suspended at a `yield*`: a resumption is handed to the inner iterator
+    bool prologue = false;  ///< running the parameters and declarations, up to `GenStart`
     bool raw = false;         ///< what it yielded is an inner iterator result, to be given out as it is
-    bool unboxed = false;     ///< what a `yield*` got is an inner generator's value, with no result object made for it
     std::uint32_t room = 0;   ///< registers there is room for, where the state is in the generator's cell
+    std::unique_ptr<bi::AsyncGenRequests> requests;  ///< an async generator's
     std::size_t cellBytes() const override { return sizeof(GenState) + 8u * std::size_t(room); }
 
     ~GenState() override { clear_(); }
@@ -2210,20 +2214,33 @@ struct GenState : NativeState
     {
         out.push_back(callee);
         out.insert(out.end(), regs(), regs() + count);
+        if (requests)
+            for (const bi::AsyncGenRequest& r : requests->queue) {
+                out.push_back(r.value.get());
+                out.push_back(r.promise.get());
+            }
     }
-    void clear(VM&) noexcept override { clear_(); }
+    void clear(VM&) noexcept override
+    {
+        clear_();
+        requests.reset();
+    }
+    /// The body has ended (requests may still wait).
     void clear_() noexcept
     {
-        for (std::uint32_t i = 0; i < count; ++i) {
-            release(regs()[i]);
-            regs()[i] = JSValue::undefined();
-        }
-        release(callee);
+        count = 0;
         callee = JSValue::undefined();
     }
 };
 
 using bi::iteratorStep;
+
+/// Whether `v`, an exception, is what a generator's `return(v)` throws at the `yield` it waits in: a box of that value, which
+/// no program can throw. `finally` blocks see it, and `catch` blocks do not.
+bool isReturnMarker(JSValue v) noexcept
+{
+    return v.isCell() && kindOf(v.asCell()) == Kind::Box;
+}
 
 }  // namespace
 
@@ -2233,9 +2250,8 @@ const GenLayout& genLayout() noexcept
         GenState g;
         auto at = [&](const void* field) { return std::int32_t(static_cast<const char*>(field) - reinterpret_cast<const char*>(&g)); };
         return GenLayout{at(&g.count), std::int32_t(sizeof(GenState)), at(&g.pcIndex), at(&g.resumeDst), at(&g.state),
-                         at(&g.delegating), at(&g.raw), at(&g.unboxed), at(&g.callee), at(&g.resumeCode), at(&g.resumePc),
-                         at(&g.resumeLive), at(&g.room), std::uint8_t(GenState::Start), std::uint8_t(GenState::Suspended),
-                         std::uint8_t(GenState::Running)};
+                         at(&g.delegating), at(&g.raw), at(&g.callee), at(&g.resumeCode), at(&g.room), at(&g.requests), std::uint8_t(GenState::Start), std::uint8_t(GenState::Suspended),
+                         std::uint8_t(GenState::Running), std::uint8_t(GenState::Done)};
     }();
     return layout;
 }
@@ -2248,19 +2264,26 @@ GenState* genStateOf(JSObject* o) noexcept
     return static_cast<GenState*>(r && r->ext ? r->ext : o->embeddedState());
 }
 
+std::size_t generatorBytes(const CodeBlock* c) noexcept
+{
+    return JSObject::bytesFor(0) + sizeof(GenState) + 8u * std::size_t(c->suspendMax);
+}
+
 /// A generator object, owned, whose state keeps no registers yet.
 JSValue newGenerator(VM& vm, JSFunction* f, CodeBlock* c, JSObject* proto)
 {
     if (!c->suspendMax)
         opt::planSuspends(*c);
-    const std::size_t bytes = JSObject::bytesFor(0) + sizeof(GenState) + 8u * std::size_t(c->suspendMax);
-    if (bytes <= mem::LocalHeap::kMaxSmall) {
+    const std::size_t bytes = generatorBytes(c);
+    const ObjClass cls = (c->flags & CodeBlock::kAsyncGen) ? ObjClass::AsyncGenerator : ObjClass::Generator;
+    if (bytes <= TraceHeap::kMaxSmall) {
         const std::uint32_t shape = vm.rootShapeIdFor(proto, c->generatorShape);
-        auto* o = static_cast<JSObject*>(vm.allocCell(bytes, Kind::Object, ObjClass::Generator, 0));
+        auto* o = static_cast<JSObject*>(vm.allocCell(bytes, Kind::Object, cls, 0));
         o->h.shape = shape;
         o->slots = nullptr;
         auto* g = ::new (static_cast<void*>(o->embeddedState())) GenState();
         g->room = c->suspendMax;
+        g->resumeCode = c;
         g->callee = toJSValue(f);
         retain(g->callee);
         return toJSValue(o);
@@ -2269,8 +2292,10 @@ JSValue newGenerator(VM& vm, JSFunction* f, CodeBlock* c, JSObject* proto)
     JSObject* o = asObject(keep.get());
     Rare& r = o->rareOf(vm);
     auto* g = new (c->suspendMax) GenState();
-    o->h.cls = std::uint8_t(ObjClass::Generator);
+    o->h.cls = std::uint8_t(cls);
     r.ext = g;
+    g->room = c->suspendMax;
+    g->resumeCode = c;
     g->callee = toJSValue(f);
     retain(g->callee);
     return keep.take();
@@ -2278,7 +2303,75 @@ JSValue newGenerator(VM& vm, JSFunction* f, CodeBlock* c, JSObject* proto)
 
 }  // namespace
 
-bool awaitsResult(const Ins* next, std::uint32_t dst) noexcept { return next->opcode() == Op::Await && next->b == dst; }
+CodeBlock* generatorCode(JSObject* generator) noexcept { return genStateOf(generator)->resumeCode; }
+
+std::unique_ptr<bi::AsyncGenRequests>* bi::asyncGenRequestsOf(JSValue v) noexcept
+{
+    return isObject(v) && asObject(v)->cls() == ObjClass::AsyncGenerator ? &genStateOf(asObject(v))->requests : nullptr;
+}
+
+bool bi::generatorRuns(JSValue v) noexcept { return genStateOf(asObject(v))->state == GenState::Running; }
+
+bool awaitsResult(const Ins* next, std::uint32_t dst) noexcept
+{
+    // (A variable that holds the promise is read again.)
+    if (next->opcode() == Op::JNotAwaited)
+        return next->a == dst && next->b;
+    return next->opcode() == Op::Await && next->b == dst && (next->a == dst || next->c);
+}
+
+/// Whether the top frame was called by the one below it, which awaits its result next.
+static bool callerAwaits(const VM& vm) noexcept
+{
+    const Frame* fr = vm.frameTop - 1;
+    if (fr == vm.frameBase || !fr[-1].pc || fr[-1].pc == fr[-1].code->code.data())
+        return false;
+    // (The registers of a frame that a native made lie elsewhere.)
+    const Ins* call = fr[-1].pc - 1;
+    return call->opcode() == Op::Call && fr->R == fr[-1].R + call->b + 1 && awaitsResult(fr[-1].pc, call->a);
+}
+
+/// What `AsyncRet` and `AsyncFail` give for `result`, owned.
+static JSValue asyncEnd(VM& vm, const Ins& in, JSValue result)
+{
+    if (in.opcode() == Op::AsyncFail) {
+        vm.exception = result;
+        vm.exceptionCode = ErrorCode::Exception;
+        retain(result);
+        return bi::asyncStarted(vm, JSValue::undefined(), JSValue::exception());
+    }
+    retain(result);
+    const bool awaited = in.c == 2 ? callerAwaits(vm) : in.c != 0;
+    return awaited && bi::fulfillsAsItIs(vm, result) ? result : bi::asyncStarted(vm, JSValue::undefined(), result);
+}
+
+void generatorImage(CodeBlock* code, std::uint32_t count, std::uint32_t pc, std::uint64_t words[kGenStateWords])
+{
+    static_assert(sizeof(GenState) == 8 * kGenStateWords, "a generator's state in words");
+    alignas(GenState) unsigned char buffer[sizeof(GenState)] = {};
+    auto* g = ::new (static_cast<void*>(buffer)) GenState();
+    g->room = code->suspendMax;
+    g->resumeCode = code;
+    g->pcIndex = pc;
+    g->count = count;
+    std::memcpy(words, buffer, sizeof buffer);
+    g->count = 0;
+    g->~GenState();
+}
+
+/// `GenNew` and `AsyncStop`.
+static JSValue startStopped(VM& vm, const CodeBlock* code, const JSValue* R, const Ins& in)
+{
+    const auto key = std::uint64_t(code->consts[in.c].asNumber());
+    CodeBlock* of = vm.codeByUid(key / 4096);
+    return (in.opcode() == Op::GenNew ? generatorStarted : asyncStopped)(vm, R + in.a, in.b, of, key % 4096);
+}
+
+void jitAsyncEnter(VM* vm) noexcept
+{
+    if (callerAwaits(*vm))
+        vm->jobFrame = vm->frameTop - 1;
+}
 
 bool resultAwaited(const VM& vm, const JSValue* args) noexcept
 {
@@ -2294,14 +2387,19 @@ bool resultAwaited(const VM& vm, const JSValue* args) noexcept
 
 namespace {
 
-/// An `await` that goes on at once: a job resumed this frame with no frame under it, no other job waits, and what it
+/// An `await` that goes on at once: a job resumed the frame `fr` with no frame under it, no other job waits, and what it
 /// awaits needs nothing of the program's to be fulfilled (`awaitedAtOnce`). The job that would resume the frame would be
 /// the next to run, with nothing between that the program could see, so the value goes to its register here.
+bool awaitedHere(VM& vm, const Frame* fr, JSValue awaited, JSValue* result)
+{
+    return fr == vm.jobFrame && vm.jobs.empty() && !vm.asyncContextUsed && bi::awaitedAtOnce(vm, awaited, result);
+}
+
 template <bool Def>
 bool awaitInPlace(VM& vm, Frame* fr, const Ins* ins)
 {
     JSValue v;
-    if (fr != vm.jobFrame || !vm.jobs.empty() || vm.asyncContextUsed || !bi::awaitedAtOnce(vm, fr->R[ins->b], &v))
+    if (!awaitedHere(vm, fr, fr->R[ins->b], &v))
         return false;
     copyReg<Def>(fr->R[ins->a], v);
     return true;
@@ -2316,8 +2414,8 @@ JSValue suspendFrame(VM& vm, Frame* fr, const Ins* ins)
         fr->gen = vm.becameGenerator = newGenerator(vm, fr->fn, fr->code, vm.protos.generator);
     GenState* g = genStateOf(asObject(fr->gen));
     g->delegating = ins->opcode() == Op::YieldDelegate;
-    g->raw = g->delegating && ins->c == 0 && !g->unboxed;  // an async generator's `yield*` yields the value, not the inner result
-    g->unboxed = false;
+    // (`DelegateCall` said what it got; an async generator's `yield*` yields the value, not the inner result.)
+    g->raw = g->delegating && ins->c == 0 && fr->R[ins->a + 1].bits == JSValue::int32(2).bits;
     const JSValue out = fr->R[ins->b];
     retain(out);
     g->resumeDst = ins->a;
@@ -2327,14 +2425,13 @@ JSValue suspendFrame(VM& vm, Frame* fr, const Ins* ins)
     return out;
 }
 
-/// Whether `o` is a generator whose `Symbol.iterator` and `next` are the language's own, as made.
+/// Whether `o` is a generator whose `Symbol.iterator`, `next` and `return` are the language's own, as made.
 bool generatorPristine(VM& vm, JSObject* o)
 {
     JSObject* gp = vm.protos.generator;
-    if (o->cls() == ObjClass::Generator && vm.generatorEpoch == vm.globalEpoch)
-        for (const auto& e : vm.pristineGenerators)
-            if (e.shape == o->h.shape && e.proto->h.shape == e.protoShape)
-                return true;
+    auto& e = vm.pristineGenerators[o->h.shape % std::size(vm.pristineGenerators)];
+    if (o->cls() == ObjClass::Generator && vm.generatorEpoch == vm.globalEpoch && e.shape == o->h.shape && e.proto->h.shape == e.protoShape)
+        return true;
     auto bare = [&](JSObject* x) {
         const Shape* shape = x->shapeOf(vm);
         return !shape->isDictionary() && shape->count == 0;
@@ -2345,7 +2442,7 @@ bool generatorPristine(VM& vm, JSObject* o)
     if (p != gp && (!p || !bare(p) || p->cls() != ObjClass::Plain || proxyOf(p) || p->proto(vm) != gp))
         return false;
     auto found = [&] {
-        vm.pristineGenerators[vm.pristineNext++ % 4] = {o->h.shape, p->h.shape, p};
+        e = {o->h.shape, p->h.shape, p};
         return true;
     };
     if (vm.generatorEpoch == vm.globalEpoch)
@@ -2355,16 +2452,100 @@ bool generatorPristine(VM& vm, JSObject* o)
     const JSValue* slot = gp->findOwn(vm, vm.atoms.next, &attrs);
     if (!ip || !slot || (attrs & attr::kAccessor) || slot->bits != vm.origGeneratorNext.bits || gp->findOwn(vm, vm.atoms.symIterator))
         return false;
+    slot = gp->findOwn(vm, vm.atoms.return_, &attrs);
+    if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origGeneratorReturn.bits)
+        return false;
     slot = ip->findOwn(vm, vm.atoms.symIterator, &attrs);
     if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origIteratorSelf.bits)
         return false;
     if (vm.watchMethod(gp, gp) && vm.watchMethod(ip, ip)) {
         vm.generatorEpoch = vm.globalEpoch;
-        for (auto& e : vm.pristineGenerators)
-            e = {};
+        for (auto& old : vm.pristineGenerators)
+            old = {};
         return found();
     }
     return true;
+}
+
+bool closeIterator(VM& vm, JSValue iterator);
+
+/// `o.return()` for a generator as made, with no frame, where what is left of its body is known: nothing, or closing what one
+/// `for…of` walks. 1 done, 0 not that case (nothing done), -1 an exception is pending.
+int closeGenerator(VM& vm, JSObject* o)
+{
+    if (!generatorPristine(vm, o) || nativeStackLow())
+        return 0;
+    GenState* g = genStateOf(o);
+    if (g->state == GenState::Done)
+        return 1;
+    JSValue inner = JSValue::undefined();
+    if (g->state == GenState::Suspended) {
+        const CodeBlock* c = g->resumeCode;
+        if (g->delegating || !g->pcIndex || otherRealm(vm, static_cast<JSFunction*>(asObject(g->callee))))
+            return 0;
+        // (As the unwinding does: the first that covers the instruction, a `catch` clause not.)
+        auto around = [&](std::uint32_t at, bool any) -> const Handler* {
+            for (const Handler& h : c->handlers)
+                if (at >= h.start && at < h.end && (any || !h.isCatch))
+                    return &h;
+            return nullptr;
+        };
+        if (const Handler* h = around(g->pcIndex - 1, false)) {
+            const Ins& close = c->code[h->target];
+            if (close.opcode() != Op::IterClose || close.b || c->code[h->target + 1].opcode() != Op::Throw ||
+                c->code[h->target + 1].a != h->reg || around(h->target, true) || around(h->target + 1, true))
+                return 0;
+            JSValue it = JSValue::hole(), state = JSValue::hole();
+            const std::uint16_t* live = c->gen->liveAt(g->pcIndex);
+            for (std::uint32_t k = 0; k < g->count; ++k) {
+                if (live[k] == close.a)
+                    it = g->regs()[k];
+                else if (live[k] == close.a + 1u)
+                    state = g->regs()[k];
+            }
+            if (it.isHole() || state.isHole() || bi::walksTable(it, state))
+                return 0;
+            if (isFunction(state) || state == vm.noNext)
+                inner = it;
+        }
+    } else if (g->state != GenState::Start) {
+        return 0;
+    }
+    bool ok = true;
+    if (!inner.isUndefined()) {
+        const Handle keep = Handle::retained(inner), self = Handle::retained(toJSValue(o));
+        g->state = GenState::Running;
+        ok = closeIterator(vm, inner);
+    }
+    g->state = GenState::Done;
+    g->clear_();
+    return ok ? 1 : -1;
+}
+
+/// IteratorClose at an end that is no exception: false with one pending.
+bool closeIterator(VM& vm, JSValue iterator)
+{
+    if (isObject(iterator) && asObject(iterator)->cls() == ObjClass::Generator)
+        if (const int closed = closeGenerator(vm, asObject(iterator)))
+            return closed > 0;
+    const JSValue f = getProperty(vm, iterator, vm.atoms.return_);
+    if (f.isException())
+        return false;
+    const Handle keep = Handle::adopt(f);
+    if (f.isNullish())
+        return true;
+    if (!isFunction(f)) {
+        vm.throwError(ErrorCode::TypeError, "iterator.return is not a function");
+        return false;
+    }
+    const JSValue r = vm.call(f, iterator, nullptr, 0);
+    if (r.isException())
+        return false;
+    const bool object = isObject(r);
+    release(r);
+    if (!object)
+        vm.throwError(ErrorCode::TypeError, "iterator.return() did not return an object");
+    return object;
 }
 
 /// Whether `o` is an async generator whose `Symbol.asyncIterator` and `next` are the language's own, as made.
@@ -2375,7 +2556,7 @@ bool asyncGeneratorPristine(VM& vm, JSObject* o)
         const Shape* shape = x->shapeOf(vm);
         return !shape->isDictionary() && shape->count == 0;
     };
-    if (o->cls() != ObjClass::Native || !agp || !bare(o) || !bi::isAsyncGenerator(toJSValue(o)))
+    if (o->cls() != ObjClass::AsyncGenerator || !agp || !bare(o))
         return false;
     JSObject* p = o->proto(vm);
     if (p != agp && (!p || !bare(p) || p->cls() != ObjClass::Plain || proxyOf(p) || p->proto(vm) != agp))
@@ -2396,34 +2577,55 @@ bool asyncGeneratorPristine(VM& vm, JSObject* o)
     return true;
 }
 
-/// The state of a native iterator of `[key, value]` pairs with its own `next`, whose pairs `IterNextPair` may take apart
-/// without making them (arrays iterate as made); null for any other.
-bi::IteratorState* pairIterator(VM& vm, JSValue iterator, JSValue next)
+/// Whether the registers of an iteration are the walk of a Map (`bi::tableWalk`) or a native iterator of `[key, value]`
+/// pairs with its own `next`, which `IterPair` steps without making them (arrays iterate as made).
+bool pairIterator(VM& vm, JSValue iterator, JSValue next) noexcept
 {
+    if (bi::walksTable(iterator, next))
+        return asObject(iterator)->cls() == ObjClass::Map && arrayIterationProtosIntact(vm);
     if (!isFunction(next) || !isObject(iterator) || asObject(iterator)->cls() != ObjClass::Iterator)
-        return nullptr;
+        return false;
     bi::IteratorState* st = bi::iteratorStateOf(asObject(iterator));
-    if (!st || st->family <= 0 || st->family >= 8 || next.bits != vm.origNativeNext[st->family].bits)
-        return nullptr;
-    return arrayIterationProtosIntact(vm) ? st : nullptr;
+    if (!st || st->how < bi::IteratorState::kTablePairs || next.bits != vm.origNativeNext[st->family].bits)
+        return false;
+    return arrayIterationProtosIntact(vm);
+}
+
+/// `IterPair`: false with an exception pending.
+bool iterPair(VM& vm, JSValue* R, const Ins& in)
+{
+    JSValue first = JSValue::undefined(), second = JSValue::undefined();
+    int r;
+    if (R[in.b + 1u].isNumber()) {
+        r = bi::tableWalkPair(R[in.b], &R[in.b + 1u], &first, &second);
+        if (!r)
+            R[in.b + 1u] = JSValue::undefined();
+    } else {
+        r = bi::iteratorStateOf(asObject(R[in.b]))->stepPair(vm, &first, &second);
+    }
+    if (r < 0)
+        return false;
+    setReg(vm, R[in.a], r ? first : JSValue::hole());
+    setReg(vm, R[in.a + 1], second);
+    return true;
 }
 
 /// GetIterator(src): the iterator and its `next`, owned; false with an exception pending.
-/// The `next` an iterator opcode keeps beside its iterator: one that cannot be called is kept as `returnMarker` (a cell
+/// The `next` an iterator opcode keeps beside its iterator: one that cannot be called is kept as `noNext` (a cell
 /// that is no function), so that the iterator, not yet finished, is still closed; a step then throws (`nextMissing`).
 static JSValue keptNext(VM& vm, JSValue next) noexcept
 {
     if (isFunction(next))
         return next;
     release(next);
-    retain(vm.returnMarker);
-    return vm.returnMarker;
+    retain(vm.noNext);
+    return vm.noNext;
 }
 
 /// (The caller clears the register first: the iterator then counts as finished, and nothing closes it.)
 static bool nextMissing(VM& vm, JSValue next)
 {
-    if (next != vm.returnMarker)
+    if (next != vm.noNext)
         return false;
     vm.throwError(ErrorCode::TypeError, "iterator.next is not a function");
     return true;
@@ -2471,6 +2673,97 @@ bool iteratorOf(VM& vm, JSValue src, JSValue* iterator, JSValue* next)
     return true;
 }
 
+/// `GenAt` to `GenFn`, of a deferred frame: its registers hold no counts, the generator's slots do.
+void genOp(JSValue* R, const Ins& in)
+{
+    const Op op = in.opcode();
+    const bool reads = op == Op::GenAt || op == Op::GenGet || op == Op::GenFn;
+    GenState* g = genStateOf(asObject(R[reads ? in.b : in.a]));
+    switch (op) {
+    case Op::GenAt: R[in.a] = JSValue::int32(std::int32_t(g->pcIndex)); break;
+    case Op::GenGet: R[in.a] = g->regs()[in.c]; break;
+    case Op::GenFn: R[in.a] = g->callee; break;
+    case Op::GenPut: g->regs()[in.b] = R[in.c]; break;
+    case Op::GenRun: g->state = GenState::Running; break;
+    case Op::GenRaw: g->raw = R[in.b].bits == JSValue::int32(2).bits; break;
+    case Op::GenStop:
+        g->pcIndex = in.b;
+        g->resumeDst = in.c & 0x7FFF;
+        g->delegating = (in.c & 0x8000) != 0;
+        g->state = GenState::Suspended;
+        break;
+    default:
+        g->state = GenState::Done;
+        g->clear_();
+        break;
+    }
+}
+
+/// What a `yield*` got from an inner iterator, `res` (owned): 2 and that object as it is, or 1 and its value when it says it is
+/// done. -1 for an exception.
+int delegated(VM& vm, JSValue res, JSValue* out)
+{
+    Handle result = Handle::adopt(res);
+    if (!isObject(res)) {
+        vm.throwError(ErrorCode::TypeError, "Iterator result " + describe(vm, res) + " is not an object");
+        return -1;
+    }
+    const JSValue done = getProperty(vm, res, vm.atoms.done);
+    if (done.isException())
+        return -1;
+    const bool last = toBoolean(done);
+    release(done);
+    *out = last ? getProperty(vm, res, vm.atoms.value) : result.take();
+    return out->isException() ? -1 : last ? 1 : 2;
+}
+
+/// `GenStep`, and `DelegateCall` for a `next`: false for an exception.
+bool genStepOp(VM& vm, JSValue* R, const Ins& in)
+{
+    const JSValue iterator = R[in.b], nextFn = R[in.b + 1];
+    JSValue sent = R[in.c], out;
+    int what = 0;
+    if (!isFunction(nextFn)) {
+        vm.throwError(ErrorCode::TypeError, describe(vm, nextFn) + " is not a function");
+        return false;
+    }
+    if (nextFn.bits == vm.origGeneratorNext.bits && isObject(iterator) && asObject(iterator)->cls() == ObjClass::Generator) {
+        JSValue raw = JSValue::undefined();
+        bool done = false;
+        if (!vm.resumeRaw(iterator, 0, sent, &out, &done, &raw))
+            return false;
+        what = isObject(raw) ? delegated(vm, raw, &out) : done ? 1 : 0;
+    } else {
+        const JSValue res = vm.call(nextFn, iterator, &sent, 1);
+        if (res.isException())
+            return false;
+        what = delegated(vm, res, &out);
+    }
+    if (what < 0)
+        return false;
+    setReg(vm, R[in.a], out);
+    R[in.c + 1] = JSValue::int32(what);
+    return true;
+}
+
+bool yielded(VM& vm, GenState* g, JSValue result, bool finished, JSValue* out, bool* done, JSValue* rawResult);
+
+/// `AsyncGenNext`: false for an exception.
+bool asyncGenNextOp(VM& vm, Frame* fr, const Ins& in)
+{
+    JSValue* R = fr->R;
+    int what = 2;
+    if (fr == vm.jobFrame && R[in.b + 1].bits == vm.origAsyncGenNext.bits) {
+        JSValue out = JSValue::undefined();
+        what = bi::asyncGenNextHere(vm, R[in.b], &out);
+        if (what < 0)
+            return false;
+        setReg(vm, R[in.a], out);
+    }
+    setReg(vm, R[in.c], JSValue::int32(what));
+    return true;
+}
+
 int delegateCall(VM& vm, Frame* fr, const Ins* ins)
 {
     JSValue* R = fr->R;
@@ -2482,24 +2775,13 @@ int delegateCall(VM& vm, Frame* fr, const Ins* ins)
     JSValue sent = R[ins->c];
     JSValue res;
     if (mode == 0) {
+        if (!asyncDelegate)
+            return genStepOp(vm, R, *ins);
         if (!isFunction(nextFn)) {
             vm.throwError(ErrorCode::TypeError, describe(vm, nextFn) + " is not a function");
             return 0;
         }
-        if (!asyncDelegate && nextFn.bits == vm.origGeneratorNext.bits && isObject(iterator) &&
-            asObject(iterator)->cls() == ObjClass::Generator && !fr->gen.isUndefined()) {
-            // A generator's own `next`: its value as it is, with no result object that the `yield` would give out to be read.
-            JSValue value, raw = JSValue::undefined();
-            bool done = false;
-            if (!vm.resumeRaw(iterator, 0, sent, &value, &done, &raw))
-                return 0;
-            if (!isObject(raw) && !done) {
-                genStateOf(asObject(fr->gen))->unboxed = true;
-                setReg(vm, R[ins->a], value);
-                return 1;
-            }
-            res = isObject(raw) ? raw : bi::iterResult(vm, value, true);
-        } else if (asyncDelegate && nextFn.bits == vm.origAsyncGenNext.bits && bi::asyncGenIdle(iterator)) {
+        if (nextFn.bits == vm.origAsyncGenNext.bits && bi::asyncGenIdle(iterator)) {
             res = bi::asyncGenNextAwaited(vm, iterator, sent);
         } else {
             res = vm.call(nextFn, iterator, &sent, 1);
@@ -2514,7 +2796,13 @@ int delegateCall(VM& vm, Frame* fr, const Ins* ins)
             release(m);
             if (mode == 2) {
                 // No `return` there: the generator returns what it was given.
-                setReg(vm, R[ins->a], JSValue::hole());
+                if (asyncDelegate) {
+                    setReg(vm, R[ins->a], JSValue::hole());
+                } else {
+                    retain(sent);
+                    setReg(vm, R[ins->a], sent);
+                    R[ins->c + 1] = JSValue::int32(3);
+                }
                 return 1;
             }
             // No `throw`: the iterator is closed, and that is a TypeError.
@@ -2549,24 +2837,20 @@ int delegateCall(VM& vm, Frame* fr, const Ins* ins)
     }
     if (res.isException())
         return 0;
-    if (!asyncDelegate && !isObject(res)) {
-        const std::string text = describe(vm, res);
-        release(res);
-        vm.throwError(ErrorCode::TypeError, "Iterator result " + text + " is not an object");
-        return 0;
+    if (!asyncDelegate) {
+        const int what = delegated(vm, res, &res);
+        if (what < 0)
+            return 0;
+        R[ins->c + 1] = JSValue::int32(what == 1 && mode == 2 ? 3 : what);
     }
     setReg(vm, R[ins->a], res);
     return 1;
 }
 
-/// Whether the result a `yield*` got says it is done.
+/// Whether the result a `yield*` of an async generator got says it is done.
 int delegateDone(VM& vm, Frame* fr, const Ins* ins)
 {
     JSValue* R = fr->R;
-    if (!fr->gen.isUndefined() && genStateOf(asObject(fr->gen))->unboxed) {
-        setReg(vm, R[ins->a], JSValue::boolean(false));
-        return 1;
-    }
     if (!isObject(R[ins->b])) {
         vm.throwError(ErrorCode::TypeError, "Iterator result " + describe(vm, R[ins->b]) + " is not an object");
         return 0;
@@ -2705,7 +2989,7 @@ Frame* fr = vm.frameTop - 1;
         fr->pc = pc; \
         goto throw_; \
     } while (0)
-#define STRICT() ((code->flags & CodeBlock::kStrict) != 0)
+#define STRICT() (code->strictAt(std::size_t(ins - codeStart)))
 
     LOAD_FRAME();
     if (code->prof.empty()) [[unlikely]]
@@ -3034,6 +3318,19 @@ L_TrapResult:
             FAIL();
     }
     NEXT();
+L_GenAt: L_GenGet: L_GenPut: L_GenRun: L_GenStop: L_GenRaw: L_GenEnd: L_GenFn:
+    genOp(R, *ins);
+    NEXT();
+L_GenStep:
+    fr->pc = pc;
+    if (!genStepOp(vm, R, *ins))
+        FAIL();
+    NEXT();
+L_AsyncGenNext:
+    fr->pc = pc;
+    if (!asyncGenNextOp(vm, fr, *ins))
+        FAIL();
+    NEXT();
 L_ArgCount:
     COPY(ins->a, JSValue::int32(std::int32_t(fr->argc)));
     NEXT();
@@ -3071,6 +3368,18 @@ L_JNotBuiltin:
     if (R[ins->a].bits != vm.builtinFor(ins->b).bits)
         pc += ins->jump16();
     NEXT();
+L_JNotGen: {
+    const JSValue v = R[ins->a];
+    bool same = isObject(v) && asObject(v)->cls() == ObjClass::Generator && !(asObject(v)->h.flags & cellflags::kHasRare) &&
+                R[ins->a + 1] == vm.origGeneratorNext;
+    if (same) {
+        const GenState* g = genStateOf(asObject(v));
+        same = g->state <= GenState::Suspended && g->resumeCode->uid == std::uint64_t(K[ins->b].asInt32());
+    }
+    if (!same)
+        pc += ins->jump16();
+    NEXT();
+}
 L_JNotGetter:
 L_JNotSetter:
     if (!getterIs(code, pc->a, R[ins->a], K[ins->b], ins->opcode() == Op::JNotSetter))
@@ -3102,9 +3411,8 @@ L_JNotCode: {
     if (isFunction(v)) {
         const CodeBlock* callee = static_cast<JSFunction*>(asObject(v))->code;
         // (A native function as the constant: a loop of the engine stands for it, on a `this` that is an object.)
-        same = callee ? (want.isInt32() ? callee->uid == std::uint64_t(want.asInt32()) ||
-                                              (callee->mergedFrom && callee->mergedFrom->uid == std::uint64_t(want.asInt32()))
-                                        : v.bits == want.bits) &&
+        const CodeBlock* named = callee && want.isInt32() ? vm.codeByUid(std::uint64_t(want.asInt32())) : nullptr;
+        same = callee ? (want.isInt32() ? named && named->rootUid == callee->rootUid : v.bits == want.bits) &&
                             ((callee->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) || isObject(R[ins->a + 1]))
                       : v.bits == want.bits && isObject(R[ins->a + 1]);
     }
@@ -4172,6 +4480,12 @@ L_IterRest: {
     std::int32_t index = R[it + 1].isInt32() ? R[it + 1].asInt32() : 0;
     JSArray* out = vm.newArray(vm.protos.array);
     SET(ins->a, toJSValue(out));
+    if (bi::walksTable(src, R[it + 1])) {
+        for (JSValue item; !(item = bi::tableWalkItem(vm, src, &R[it + 1])).isHole();)
+            out->append(vm, item);
+        R[it + 1] = JSValue::undefined();
+        NEXT();
+    }
     if (!R[it + 1].isInt32()) {
         fr->pc = pc;
         if (nextMissing(vm, R[it + 1])) {
@@ -4687,7 +5001,7 @@ do_call: {
             // Every ordinary function once its `prototype` is made, and every class: `length`, `name`, `prototype`, ...
             const JSValue pv = *f->slotAt(2);
             Shape* root = vm.rootShapeFor(isObject(pv) ? asObject(pv) : vm.protos.object, 3);
-            made = (f->flags & JSFunction::kNative) ? newNativeThis(vm, f, root) : vm.newObject(root, newSlotsOf(vm, f, root));
+            made = (f->flags & JSFunction::kNative) ? newNativeThis(vm, f, root) : vm.newThis(f, root);
         } else if (proxyOf(f)) {
             // A proxy makes no object: its trap or its target does, and that reads the `prototype`.
             made = nullptr;
@@ -4696,7 +5010,7 @@ do_call: {
             if (protoValue.isException())
                 FAIL();
             Shape* root = vm.rootShapeFor(isObject(protoValue) ? asObject(protoValue) : vm.protos.object, 3);
-            made = (f->flags & JSFunction::kNative) ? newNativeThis(vm, f, root) : vm.newObject(root, newSlotsOf(vm, f, root));
+            made = (f->flags & JSFunction::kNative) ? newNativeThis(vm, f, root) : vm.newThis(f, root);
             release(protoValue);
         }
         setReg<Def>(vm, R[base + 1], made ? toJSValue(made) : JSValue::undefined());
@@ -4921,6 +5235,13 @@ L_IterInit: {
     if (!arrayIterationIntact(vm, src) && !isString(src)) {
         fr->pc = pc;
         JSValue iterator, next;
+        if (bi::tableWalk(vm, src, &next)) {
+            retain(src);
+            iterator = src;
+            setReg<Def>(vm, R[ins->a + 1], next);
+            setReg<Def>(vm, R[ins->a], iterator);
+            NEXT();
+        }
         if (!iteratorOf(vm, src, &iterator, &next))
             FAIL();
         // Registers a and a+1: the iterator and its `next`; the pair is an index for an array or a string.
@@ -4944,33 +5265,59 @@ L_NewThis: {
     setReg<Def>(vm, R[ins->a], made);
     NEXT();
 }
-L_IterNextPair: {
-    const std::uint32_t it = ins->b;
-    if (bi::IteratorState* st = pairIterator(vm, R[it], R[it + 1])) {
-        fr->pc = pc;
-        JSValue first = JSValue::undefined(), second = JSValue::undefined();
-        const int r = st->stepPair(vm, &first, &second);
-        if (r != -2) {
-            if (!code->prof.empty())
-                code->prof[std::size_t(pc - codeStart) - 1] |= opt::kProfFailed;  // pairs here: not the SSA tier's way
-            if (r <= 0) {
-                // Done, or the step failed: either way the iterator is not closed afterwards (as `IterNext`).
-                clearReg<Def>(R[it + 1]);
-                if (r < 0)
-                    FAIL();
-                COPY(ins->a, JSValue::hole());
-                NEXT();
-            }
-            SET(ins->a, first);
-            SET(ins->a + 1, second);
-            NEXT();
-        }
-    }
-    pc += ins->jump16();
+L_JNotPairs: {
+    const bool pairs = pairIterator(vm, R[ins->a], R[ins->a + 1]);
+    if (!code->prof.empty())
+        code->prof[std::size_t(pc - codeStart) - 1] |= pairs ? kPairsSeen : kOthersSeen;
+    if (!pairs)
+        pc += ins->jump();
     NEXT();
 }
+L_JNotAwaited: {
+    JSValue v;
+    if (!awaitedHere(vm, fr, R[ins->a], &v))
+        pc += ins->jump16();
+    NEXT();
+}
+L_AsyncEnter:
+    if (vm.jobFrame && vm.jobFrame == fr - 1)
+        jitAsyncEnter(&vm);
+    NEXT();
+L_AsyncLeave:
+    if (vm.jobFrame == fr)
+        vm.jobFrame = fr - 1;
+    NEXT();
+L_GenNew: L_AsyncStop:
+    fr->pc = pc;
+    setReg<Def>(vm, R[ins->a], startStopped(vm, code, R, *ins));
+    NEXT();
+L_AsyncRet: L_AsyncFail:
+    fr->pc = pc;
+    setReg<Def>(vm, R[ins->a], asyncEnd(vm, *ins, R[ins->b]));
+    NEXT();
+L_AwaitVal: {
+    JSValue v;
+    bi::awaitedAtOnce(vm, R[ins->b], &v);
+    copyReg<Def>(R[ins->a], v);
+    NEXT();
+}
+L_IterPair:
+    fr->pc = pc;
+    if (!iterPair(vm, R, *ins))
+        FAIL();
+    NEXT();
 L_IterNext: {
     const std::uint32_t it = ins->b;
+    if (bi::walksTable(R[it], R[it + 1])) {
+        JSValue item = bi::tableWalkItem(vm, R[it], &R[it + 1]);
+        if (item.isHole()) {
+            R[it + 1] = JSValue::undefined();
+            if (ins->c)
+                item = JSValue::undefined();
+        }
+        SET(ins->a, item);
+        NEXT();
+    }
     if (!R[it + 1].isInt32()) [[unlikely]] {
         fr->pc = pc;
         if (nextMissing(vm, R[it + 1])) {
@@ -5244,7 +5591,17 @@ L_CheckObject:
     NEXT();
 L_IterClose: {
     const std::uint32_t it = ins->a;
-    if (!isFunction(R[it + 1]) && R[it + 1] != vm.returnMarker)
+    if (bi::walksTable(R[it], R[it + 1])) [[unlikely]] {
+        const JSValue iterator = bi::tableWalkIterator(vm, R[it], R[it + 1]);
+        R[it + 1] = JSValue::undefined();
+        if (iterator.isUndefined())
+            NEXT();
+        setReg<Def>(vm, R[it], iterator);
+        R[it + 1] = vm.noNext;  // (it is still to be closed)
+        if constexpr (!Def)
+            retain(vm.noNext);
+    }
+    if (!isFunction(R[it + 1]) && R[it + 1] != vm.noNext)
         NEXT();
     const bool quiet = ins->b != 0;
     const JSValue iterator = R[it];
@@ -5252,37 +5609,10 @@ L_IterClose: {
         clearReg<Def>(R[it + 1]);
     }
     fr->pc = pc;
-    JSValue f = getProperty(vm, iterator, vm.atoms.return_);
-    if (f.isException()) {
+    if (!closeIterator(vm, iterator)) {
         if (!quiet)
             FAIL();
         vm.clearException();
-        NEXT();
-    }
-    if (f.isNullish()) {
-        NEXT();
-    }
-    if (!isFunction(f)) {
-        release(f);
-        if (!quiet) {
-            vm.throwError(ErrorCode::TypeError, "iterator.return is not a function");
-            FAIL();
-        }
-        NEXT();
-    }
-    JSValue r = vm.call(f, iterator, nullptr, 0);
-    release(f);
-    if (r.isException()) {
-        if (!quiet)
-            FAIL();
-        vm.clearException();
-        NEXT();
-    }
-    const bool object = isObject(r);
-    release(r);
-    if (!quiet && !object) {
-        vm.throwError(ErrorCode::TypeError, "iterator.return() did not return an object");
-        FAIL();
     }
     NEXT();
 }
@@ -5299,7 +5629,7 @@ throw_: {
         const std::size_t at = std::size_t(fr->pc - code->code.data()) - 1;
         const Handler* found = nullptr;
         for (const Handler& h : code->handlers)
-            if (at >= h.start && at < h.end && !(h.isCatch && vm.exception == vm.returnMarker)) {
+            if (at >= h.start && at < h.end && !(h.isCatch && isReturnMarker(vm.exception))) {
                 found = &h;
                 break;
             }
@@ -5463,7 +5793,7 @@ int jitPutGlobal(VM& vm, std::uint32_t index)
         release(old);
         return 1;
     }
-    const bool strict = (c.code->flags & CodeBlock::kStrict) != 0;
+    const bool strict = c.code->strictAt(index);
     if (!slot && strict && !hasProperty(vm, toJSValue(g), key)) {
         vm.throwError(ErrorCode::ReferenceError, toUtf8(static_cast<StringCell*>(key)->text()) + " is not defined");
         return 0;
@@ -5791,8 +6121,6 @@ JSValue getPropertyMega(VM& vm, JSValue base, Key key)
     return true;
 }
 
-/// The `get` trap a read of a proxy at `index` runs, for the merging inliner (`callProf`, as a call's callee): the one script
-/// function's code it has met, or ~0 once there were several.
 void noteTrap(CodeBlock* code, std::uint32_t index, JSValue trap)
 {
     if (!isFunction(trap) || (static_cast<JSFunction*>(asObject(trap))->flags & JSFunction::kNative))
@@ -5847,8 +6175,7 @@ int jitGetProp(VM& vm, std::uint32_t index)
             ~Hold() { release(v); }
         } hold{base};
         if (o->cls() == ObjClass::Proxy) {  // (no cache holds what a trap answers)
-            noteTrap(c.code, index, proxyPart(vm, base, 0));
-            const JSValue v = proxyGet(vm, o, key, base);
+            const JSValue v = proxyGet(vm, o, key, base, c.code, index);
             if (v.isException())
                 return 0;
             setReg(vm, R[ins->a], v);
@@ -5887,6 +6214,9 @@ int jitGetProp(VM& vm, std::uint32_t index)
             copyReg(vm, R[ins->a], *slot);
             return 1;
         }
+    } else if (JSValue found; base.isNumber() && megaGet(vm, vm.protos.number, key, &found)) {
+        copyReg(vm, R[ins->a], found);
+        return 1;
     } else if (base.isNumber() && c.cacheId != kNoCache) {
         // (`n.toString()`, `n.toFixed(2)`: the method from `Number.prototype` through the site's cache, as for a string.)
         if (JSValue* slot = primitiveMethodRead(vm, vm.protos.number, ic, key)) {
@@ -5898,6 +6228,8 @@ int jitGetProp(VM& vm, std::uint32_t index)
     if (v.isException())
         return 0;
     setReg(vm, R[ins->a], v);
+    if (base.isNumber() && vm.megaTable())  // (`v.isColor` of a number: found, or not, by the table from now on)
+        megaLearnRead(vm, vm.protos.number, key);
     return 1;
 }
 
@@ -5912,12 +6244,11 @@ int jitPutProp(VM& vm, std::uint32_t index)
     Key key = c.atoms[ins->b];
     InlineCache scratch;
     InlineCache& ic = *c.ic(scratch);
-    const bool strict = (c.code->flags & CodeBlock::kStrict) != 0;
     if (isObject(base)) {
         JSObject* o = asObject(base);
         if (o->cls() == ObjClass::Proxy) {
             const Handle hold = Handle::retained(base);
-            return proxySet(vm, o, key, R[ins->c], base, strict) || vm.exception.isUndefined();
+            return proxySet(vm, o, key, R[ins->c], base, c.code->strictAt(index)) || vm.exception.isUndefined();
         }
         if (o->h.shape == ic.shape) {
             if (ic.next == 0) {
@@ -5941,7 +6272,7 @@ int jitPutProp(VM& vm, std::uint32_t index)
         }
         const std::uint32_t before = o->h.shape;
         const bool setter = c.cacheId != kNoCache && learnSetter(vm, c.code, ic, o, key);
-        if (!setProperty(vm, base, key, R[ins->c], strict)) {
+        if (!setProperty(vm, base, key, R[ins->c], c.code->strictAt(index))) {
             if (!vm.exception.isUndefined())
                 return 0;
             return 1;
@@ -5950,7 +6281,7 @@ int jitPutProp(VM& vm, std::uint32_t index)
             learnStore(vm, c.code, ic, o, before, key);
         return 1;
     }
-    if (!setProperty(vm, base, key, R[ins->c], strict) && !vm.exception.isUndefined())
+    if (!setProperty(vm, base, key, R[ins->c], c.code->strictAt(index)) && !vm.exception.isUndefined())
         return 0;
     return 1;
 }
@@ -6494,17 +6825,20 @@ std::int64_t jitSpreadArgs(VM& vm, std::uint32_t index)
     return n;
 }
 
-int jitPairStep(VM* vm, JSValue iterator, JSValue next) noexcept
+int jitIsPairs(VM* vm, JSValue iterator, JSValue next) noexcept
 {
-    if (!isObject(iterator) || asObject(iterator)->cls() != ObjClass::Iterator)
-        return 0;
-    bi::IteratorState* st = bi::iteratorStateOf(asObject(iterator));
-    if (!st || st->family <= 0 || st->family >= 8 || next.bits != vm->origNativeNext[st->family].bits ||
-        !arrayIterationProtosIntact(*vm))
-        return 0;
-    if (st->family == bi::kMapIterator || st->family == bi::kSetIterator)
-        return bi::tablePairStep(st, vm->pairOut);
-    return st->family == bi::kArrayIterator ? bi::arrayPairStep(st, vm->pairOut) : 0;
+    return pairIterator(*vm, iterator, next);
+}
+
+int jitAwaited(VM* vm, JSValue v) noexcept
+{
+    JSValue result;
+    return bi::awaitedAtOnce(*vm, v, &result);
+}
+
+int jitArraysIterate(VM* vm) noexcept
+{
+    return arrayIterationProtosIntact(*vm);
 }
 
 JSValue jitNewThisValue(VM& vm, JSValue callee)
@@ -6521,7 +6855,7 @@ JSValue jitNewThisValue(VM& vm, JSValue callee)
         root = vm.rootShapeFor(isObject(pv) ? asObject(pv) : vm.protos.object, 3);
         release(pv);
     }
-    return toJSValue(vm.newObject(root, newSlotsOf(vm, f, root)));
+    return toJSValue(vm.newThis(f, root));
 }
 
 int jitProxyPart(VM& vm, std::uint32_t index)
@@ -6547,31 +6881,10 @@ int jitNewThis(VM& vm, std::uint32_t index)
     return 1;
 }
 
-int jitIterNextPair(VM& vm, std::uint32_t index)
+int jitIterPair(VM& vm, std::uint32_t index)
 {
-    JitCtx c = jitCtx(vm, index, true);
-    const Ins* ins = c.ins;
-    JSValue* R = c.R;
-    const std::uint32_t it = ins->b;
-    bi::IteratorState* st = pairIterator(vm, R[it], R[it + 1]);
-    if (!st)
-        return 2;
-    JSValue first = JSValue::undefined(), second = JSValue::undefined();
-    const int r = st->stepPair(vm, &first, &second);
-    if (r == -2)
-        return 2;
-    if (index < c.code->prof.size())
-        c.code->prof[index] |= opt::kProfFailed;
-    if (r <= 0) {
-        clearReg(vm, R[it + 1]);
-        if (r < 0)
-            return 0;
-        copyReg(vm, R[ins->a], JSValue::hole());
-        return 1;
-    }
-    setReg(vm, R[ins->a], first);
-    setReg(vm, R[ins->a + 1], second);
-    return 1;
+    JitCtx c = jitCtx(vm, index, false);
+    return iterPair(vm, c.R, *c.ins);
 }
 
 int jitCallSpread(VM& vm, std::uint32_t index)
@@ -6611,6 +6924,13 @@ static void noteNotArray(CodeBlock* code, std::uint32_t index)
         code->prof[index] |= opt::kProfFailed;
 }
 
+static void noteIter(CodeBlock* code, std::uint32_t index, std::uint8_t what)
+{
+    if (code->elemProf.empty())
+        code->elemProf.assign(code->code.size(), 0);
+    code->elemProf[index] |= what;
+}
+
 int jitIterInit(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -6623,6 +6943,14 @@ int jitIterInit(VM& vm, std::uint32_t index)
     if (!array && !isString(src)) {
         // Any other iterable.
         JSValue iterator, next;
+        const bool walk = bi::tableWalk(vm, src, &next);
+        noteIter(c.code, index, walk ? elemprof::kTableIter : elemprof::kOtherIter);
+        if (walk) {
+            retain(src);
+            setReg(vm, R[ins->a + 1], next);
+            setReg(vm, R[ins->a], src);
+            return 1;
+        }
         if (!iteratorOf(vm, src, &iterator, &next))
             return 0;
         setReg(vm, R[ins->a + 1], keptNext(vm, next));
@@ -6743,6 +7071,17 @@ int jitIterNext(VM& vm, std::uint32_t index)
     const std::uint32_t it = ins->b;
     if (!R[it + 1].isInt32() || !isArray(R[it]))
         noteNotArray(c.code, index);
+    if (bi::walksTable(R[it], R[it + 1])) {
+        noteIter(c.code, index, asObject(R[it])->cls() == ObjClass::Set ? elemprof::kTableIter : elemprof::kOtherIter);
+        JSValue item = bi::tableWalkItem(vm, R[it], &R[it + 1]);
+        if (item.isHole()) {
+            R[it + 1] = JSValue::undefined();
+            if (ins->c)
+                item = JSValue::undefined();
+        }
+        setReg(vm, R[ins->a], item);
+        return 1;
+    }
     if (!R[it + 1].isInt32()) {
         if (nextMissing(vm, R[it + 1])) {
             clearReg(vm, R[it + 1]);
@@ -6752,6 +7091,15 @@ int jitIterNext(VM& vm, std::uint32_t index)
             copyReg(vm, R[ins->a], ins->c ? JSValue::undefined() : JSValue::hole());
             return 1;
         }
+        const JSObject* o = isObject(R[it]) ? asObject(R[it]) : nullptr;
+        const bool table = o && o->cls() == ObjClass::Iterator && bi::iteratorStateOf(asObject(R[it])) &&
+                           bi::iteratorStateOf(asObject(R[it]))->how == bi::IteratorState::kTableValues;
+        noteIter(c.code, index, table ? elemprof::kTableIter : elemprof::kOtherIter);
+#if SCRIPT_VM_TIERS
+        if (vm.ticks <= 1 && o && o->cls() == ObjClass::Generator)
+            if (const GenPlan* plan = genStateOf(asObject(R[it]))->resumeCode->gen; plan && plan->step)
+                noteHot(vm, c.code, index, plan->step->uid);
+#endif
         JSValue value;
         const int step = iteratorStep(vm, R[it], R[it + 1], &value);
         if (step <= 0) {
@@ -6812,50 +7160,50 @@ int jitIterNext(VM& vm, std::uint32_t index)
     return 1;
 }
 
-void* jitGenEnter(VM& vm, std::uint32_t index)
+bool generatorInCell(const CodeBlock* c) noexcept { return generatorBytes(c) <= TraceHeap::kMaxSmall; }
+
+std::size_t generatorCellBytes(const CodeBlock* c) noexcept { return generatorBytes(c); }
+
+bool generatorTakes(VM&, const Frame* fr, CodeBlock* d)
 {
-    // Only a deferred frame: its registers hold no counts, so the values go in and out as they are.
-    if (!vm.deferred)
-        return nullptr;
+    if (!(d->flags & CodeBlock::kGenerator) || fr->gen.isUndefined())
+        return true;
+    if (!d->suspendMax)
+        opt::planSuspends(*d);
+    return genStateOf(asObject(fr->gen))->room >= d->suspendMax;
+}
+
+int jitGenOp(VM& vm, std::uint32_t index)
+{
     Frame* fr = vm.frameTop - 1;
-    const Ins* ins = fr->code->code.data() + index;
-    const JSValue generator = fr->R[ins->b];
-    if (fr->R[ins->b + 1u] != vm.origGeneratorNext || !isObject(generator) || asObject(generator)->cls() != ObjClass::Generator)
-        return nullptr;
-    // A `yield*`'s step goes on with what its own generator was resumed with, when that was a `next`.
-    const bool delegate = ins->opcode() == Op::DelegateCall;
-    if (delegate && (fr->gen.isUndefined() || fr->R[ins->c + 1u] != JSValue::int32(0)))
-        return nullptr;
-    if (!delegate)
-        noteNotArray(fr->code, index);  // (as `jitIterNext` notes it: optimized code takes this way too)
-    GenState* g = genStateOf(asObject(generator));
-    if (g->state != GenState::Suspended && g->state != GenState::Start)
-        return nullptr;
-    auto* f = static_cast<JSFunction*>(asObject(g->callee));
-    CodeBlock* c = f->code;
-    JSValue* R = fr->R + fr->code->nregs;
-    // (Optimized loops count nothing down while the host has no interrupt handler: the steps they make count again here.)
-    if (vm.ticks <= 1 && !*vm.interruptSet)
-        vm.ticks = 4096;
-    if (!c->tier1 || vm.ticks <= 1 || vm.frameTop >= vm.frameLimit || R + c->nregs + 8 > vm.stackEnd || nativeStackLow() ||
-        otherRealm(vm, f))
-        return nullptr;
-    --vm.ticks;
-    fr->pc = ins + 1;
-    vm.stackTop = R;
-    vm.fillStack(R + c->nregs + 1);
-    // (The caller's register keeps the generator while it runs.)
-    const std::uint16_t* live = c->suspendRegs.data() + c->suspendAt[g->pcIndex] + 1;
-    for (std::uint32_t k = 0; k < g->count; ++k)
-        R[live[k]] = g->regs()[k];
-    if (g->state == GenState::Suspended) {
-        R[g->resumeDst] = delegate ? fr->R[ins->c] : JSValue::undefined();
-        if (g->delegating)
-            R[g->resumeDst + 1] = JSValue::int32(0);  // at a `yield*`: a `next` for the inner iterator
-    }
-    g->state = GenState::Running;
-    *vm.frameTop++ = Frame{c, f, c->code.data() + g->pcIndex, R, 0, 0, 0, false, true, 0, JSValue::undefined(), generator};
-    return c->tier1->startFor(g->pcIndex);
+    genOp(fr->R, fr->code->code[index]);
+    return 1;
+}
+
+int jitAsyncEnd(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    setReg(vm, c.R[c.ins->a], asyncEnd(vm, *c.ins, c.R[c.ins->b]));
+    return 1;
+}
+
+int jitStartStopped(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    setReg(vm, c.R[c.ins->a], startStopped(vm, c.code, c.R, *c.ins));
+    return 1;
+}
+
+int jitGenStep(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    return genStepOp(vm, c.R, *c.ins);
+}
+
+int jitAsyncGenNext(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    return asyncGenNextOp(vm, vm.frameTop - 1, *c.ins);
 }
 
 int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits)
@@ -6865,25 +7213,44 @@ int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits)
     JSValue* R = fr->R;
     GenState* g = genStateOf(asObject(R[ins->b]));
     vm.stackTop = R + fr->code->nregs;
-    const bool finished = g->state == GenState::Running;
-    if (finished) {
+    const bool finished = g->state != GenState::Suspended;
+    if (g->state == GenState::Running) {  // it threw
         g->state = GenState::Done;
-        g->clear(vm);
+        g->clear_();
     }
-    if (ins->opcode() == Op::DelegateCall) {
-        // As `delegateCall`: a value with no result object around it, or the inner iterator's own, or the last.
+    if (ins->opcode() == Op::AsyncGenNext) {
+        JSValue out = JSValue::undefined();
+        bool done = false, ok = bits != 0;
+        if (ok) {
+            retain(JSValue::raw(bits));
+            if (!finished)
+                vm.suspendedOnAwait = g->resumeCode->code[g->pcIndex - 1].opcode() == Op::Await;
+            ok = yielded(vm, g, JSValue::raw(bits), finished, &out, &done, nullptr);
+        }
+        const int what = bi::asyncGenSteppedHere(vm, R[ins->b], ok, &out, done);
+        if (what < 0)
+            return 0;
+        setReg(vm, R[ins->a], out);
+        R[ins->c] = JSValue::int32(what);
+        return 1;
+    }
+    if (ins->opcode() != Op::IterNext) {
         if (!bits)
             return 0;
-        if (finished) {
-            retain(JSValue::raw(bits));
-            setReg(vm, R[ins->a], bi::iterResult(vm, JSValue::raw(bits), true));
-        } else if (g->raw) {
-            g->raw = false;
-            R[ins->a] = JSValue::raw(bits);
+        const bool raw = g->raw && !finished;
+        g->raw = false;
+        JSValue out = JSValue::raw(bits);
+        int what = finished ? 1 : 0;
+        if (raw) {
+            retain(out);
+            what = delegated(vm, out, &out);
+            if (what < 0)
+                return 0;
+            setReg(vm, R[ins->a], out);
         } else {
-            genStateOf(asObject(fr->gen))->unboxed = true;
-            R[ins->a] = JSValue::raw(bits);
+            R[ins->a] = out;
         }
+        R[ins->c + 1] = JSValue::int32(what);
         return 1;
     }
     if (!bits) {
@@ -6915,13 +7282,34 @@ int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits)
     return 1;
 }
 
+int jitWalkCloses(VM* vm, JSValue src) noexcept
+{
+    const JSValue iterator = bi::tableWalkIterator(*vm, src, JSValue::int32(0));
+    release(iterator);
+    return !iterator.isUndefined();
+}
+
 int jitIterClose(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    if (!isFunction(c.R[c.ins->a + 1]) && c.R[c.ins->a + 1] != vm.returnMarker)
+    if (bi::walksTable(c.R[c.ins->a], c.R[c.ins->a + 1]))
+        return jitWalkCloses(&vm, c.R[c.ins->a]) ? 2 : 1;
+    if (!isFunction(c.R[c.ins->a + 1]) && c.R[c.ins->a + 1] != vm.noNext)
         return 1;
     noteNotArray(c.code, index);
-    return 2;
+    const JSValue iterator = c.R[c.ins->a];
+    if (!isObject(iterator) || asObject(iterator)->cls() != ObjClass::Generator)
+        return 2;
+    const int closed = closeGenerator(vm, asObject(iterator));
+    if (!closed)
+        return 2;
+    setReg(vm, c.R[c.ins->a + 1], JSValue::undefined());
+    if (closed < 0) {
+        if (!c.ins->b)
+            return 0;
+        vm.clearException();
+    }
+    return 1;
 }
 
 bool jitUnwrapCall(VM& vm, JSValue* R, std::uint32_t* base, std::uint32_t* argc) noexcept
@@ -7008,6 +7396,21 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_
     return o->slotAt(std::uint32_t(i))->bits;
 }
 
+/// The name `k` reads and writes on the plain object `o`, held by the VM, where finding it at once is worth it: of `true`,
+/// `false`, `null` and `undefined`; of a small integer on a dictionary (a map by ids), once it has been made. Else `k`.
+JSValue nameAtOnce(VM& vm, JSObject* o, JSValue k) noexcept
+{
+    if (o->cls() != ObjClass::Plain)
+        return k;
+    if (k.bits <= kUndefined)
+        return JSValue::cell(vm.wordNames[k.bits]);
+    if (!k.isInt32() || std::uint32_t(k.asInt32()) >= VM::kIndexKeys || !o->isDictionary(vm))
+        return k;
+    const auto n = std::uint32_t(k.asInt32());
+    const Key* chunk = n < VM::kSmallIndexKeys ? vm.smallIndexKeys : vm.indexKeyChunks[n / VM::kSmallIndexKeys];
+    return chunk && chunk[n % VM::kSmallIndexKeys] ? JSValue::cell(chunk[n % VM::kSmallIndexKeys]) : k;
+}
+
 /// A key that is the text of an index, of something that has elements (`for (i in a) a[i]`): the index as an int32, which
 /// names the same property. Any other key as it is.
 static inline JSValue indexOfElems(JSValue base, JSValue k) noexcept
@@ -7025,6 +7428,8 @@ int jitGetElem(VM& vm, std::uint32_t index)
     JSValue* R = c.R;
     const JSValue base = R[ins->b];
     JSValue k = R[ins->c];
+    if (!k.isCell() && isObject(base))
+        k = nameAtOnce(vm, asObject(base), k);
     if (isString(k) && isObject(base) && !hasElems(asObject(base)) && asObject(base)->cls() != ObjClass::TypedArray &&
         asObject(base)->cls() != ObjClass::Arguments && index < c.code->elemProf.size())
         c.code->elemProf[index] |= elemprof::kNamed;  // (what the megamorphic table answers: `ssaGetElem`)
@@ -7220,6 +7625,8 @@ int jitPutElem(VM& vm, std::uint32_t index)
     JSValue* R = c.R;
     const JSValue base = R[ins->a];
     JSValue k = indexOfElems(base, R[ins->b]);
+    if (!k.isCell() && isObject(base))
+        k = nameAtOnce(vm, asObject(base), k);
     // A symbol or a name as the key: the site's cache, as a named store's.
     const bool named = isObject(base) && k.isCell() && (isSymbol(k) || (isString(k) && asString(k)->interned));
     if (named && elemStore(vm, c.code, index, asObject(base), k.asCell(), R[ins->c]))
@@ -7299,7 +7706,7 @@ int jitPutElem(VM& vm, std::uint32_t index)
             return 0;
     }
     const std::uint32_t before = named ? asObject(base)->h.shape : 0;
-    const bool ok = setProperty(vm, base, key, R[ins->c], (c.code->flags & CodeBlock::kStrict) != 0);
+    const bool ok = setProperty(vm, base, key, R[ins->c], c.code->strictAt(index));
     // (A setter may have let go of the object.)
     if (ok && named && isObject(R[ins->a]) && R[ins->a] == base)
         learnElemStore(vm, c.code, index, asObject(base), before, key);
@@ -7602,9 +8009,103 @@ bool VM::ensureCompiled(JSFunction* f)
     return true;
 }
 
+namespace {
+
+/// The new state `g` of a call of `f`: what is live of its first registers where it goes on, before instruction `pc`.
+void keepArguments(VM& vm, JSFunction* f, GenState* g, JSValue self, const JSValue* args, std::uint32_t argc, std::uint32_t pc)
+{
+    CodeBlock* c = f->code;
+    const std::uint16_t* live = c->gen->liveAt(pc);
+    for (std::uint32_t k = 0; k < c->suspendMax; ++k) {
+        const std::uint32_t r = live[k];
+        JSValue v = JSValue::undefined();
+        if (r == 0)
+            v = self;
+        else if (r <= c->nparams)
+            v = r <= argc ? args[r - 1] : v;
+        else if (r == 1u + c->nparams && (c->flags & CodeBlock::kNeedsArgs))
+            v = toJSValue(captureArgumentsFor(vm, c, args, argc, toJSValue(f)));
+        if (r <= c->nparams)
+            retain(v);
+        g->regs()[k] = v;
+        g->count = k + 1;
+    }
+    g->pcIndex = pc;
+}
+
+/// The step `step` of the generator `g`, which is suspended: what it yields, awaits or returns (owned), or the exception
+/// sentinel. `g` is held by the caller.
+JSValue runStep(VM& vm, JSValue generator, GenState* g, CodeBlock* step, JSValue sent)
+{
+    JSValue* R = vm.stackTop;
+    if (vm.frameTop >= vm.frameLimit || R + step->nregs + 8 > vm.stackEnd)
+        return vm.throwError(ErrorCode::StackOverflow, "Maximum call stack size exceeded");
+    vm.fillStack(R + step->nregs + 1);
+    // (Optimized loops count nothing down while the host has no interrupt handler: the steps they make count again here.)
+    if (vm.ticks <= 1 && !*vm.interruptSet)
+        vm.ticks = 4096;
+    R[0] = generator;
+    R[1] = sent;
+    if (!step->tier1)
+        for (std::uint32_t i = 2; i < step->nregs; ++i)
+            R[i] = JSValue::undefined();
+    *vm.frameTop++ = Frame{step, static_cast<JSFunction*>(asObject(g->callee)), nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
+    const JSValue result = step->tier1 ? enterTier1(vm, step->tier1, 0) : run(vm);
+    vm.stackTop = R;
+    if (vm.frameTop == vm.frameBase)
+        vm.atHost();
+    if (g->state == GenState::Running) {  // it threw
+        g->state = GenState::Done;
+        g->clear_();
+    }
+    return result;
+}
+
+}  // namespace
+
+JSValue generatorStarted(VM& vm, const JSValue* window, std::uint32_t n, CodeBlock* code, std::uint32_t pc)
+{
+    auto* f = static_cast<JSFunction*>(asObject(window[0]));
+    JSObject* proto = (code->flags & CodeBlock::kAsyncGen) ? vm.protos.asyncGenerator : vm.protos.generator;
+    Handle read;
+    if (vm.prototypeAt2(f)) {
+        if (isObject(*f->slotAt(2)))
+            proto = asObject(*f->slotAt(2));
+    } else {
+        read = Handle::adopt(getProperty(vm, toJSValue(f), vm.atoms.prototype));
+        if (isObject(read.get()))
+            proto = asObject(read.get());
+    }
+    const JSValue made = newGenerator(vm, f, code, proto);
+    genStateOf(asObject(made))->keep(window + 2, n - 2, pc);
+    return made;
+}
+
+JSValue asyncStopped(VM& vm, const JSValue* window, std::uint32_t n, CodeBlock* code, std::uint32_t pc)
+{
+    const JSValue made = newGenerator(vm, static_cast<JSFunction*>(asObject(window[0])), code, vm.protos.generator);
+    GenState* g = genStateOf(asObject(made));
+    g->keep(window + 2, n - 2, pc);
+    g->resumeDst = code->code[pc - 1].a;
+    g->state = GenState::Suspended;
+    retain(window[1]);
+    return bi::asyncStarted(vm, made, window[1]);
+}
+
 JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args, std::uint32_t argc, bool awaited)
 {
     CodeBlock* c = f->code;
+#if SCRIPT_VM_TIERS
+    if (c->gen && c->gen->start ? true : deferred && tier1Threshold && !(c->gen && c->gen->startTried) && ++c->hotness >= tier1Threshold)
+        if (CodeBlock* d = startBlock(*this, c)) {
+            // Its functions run the block that starts it from now on, as an ordinary function.
+            if (c->only == f)
+                c->only = nullptr;
+            f->code = d;
+            functionMade(d, f);
+            return call(toJSValue(f), thisValue, args, argc);
+        }
+#endif
     if ((c->flags & CodeBlock::kAsync) && !(c->flags & CodeBlock::kAsyncGen))
         return startAsync(f, thisValue, args, argc, awaited);
     // The generator's prototype is read once the parameters have been worked out, and falls back to its realm's.
@@ -7628,28 +8129,7 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
         }
         Handle keep = Handle::adopt(newGenerator(*this, f, c, proto));
         GenState* g = genStateOf(asObject(keep.get()));
-        const std::uint16_t* live = c->suspendRegs.data() + c->suspendAt[1];
-        const std::uint32_t n = *live++;
-        for (std::uint32_t k = 0; k < n; ++k) {
-            const std::uint32_t r = live[k];
-            JSValue v = JSValue::undefined();
-            if (r == 0)
-                v = self0;
-            else if (r <= c->nparams)
-                v = r <= argc ? args[r - 1] : v;
-            else if (r == 1u + c->nparams && (c->flags & CodeBlock::kNeedsArgs))
-                v = toJSValue(captureArgumentsFor(*this, c, args, argc, toJSValue(f)));
-            if (r <= c->nparams)
-                retain(v);
-            g->regs()[k] = v;
-            g->count = k + 1;
-        }
-        g->pcIndex = 1;
-        g->resumeCode = c;
-        g->resumePc = c->code.data() + 1;
-        g->resumeLive = live;
-        if (c->flags & CodeBlock::kAsyncGen)
-            return bi::asyncGeneratorStart(*this, keep.take(), proto);
+        keepArguments(*this, f, g, self0, args, argc, 1);
         return keep.take();
     }
     Handle keep = Handle::adopt(newGenerator(*this, f, c, fallback));
@@ -7681,8 +8161,6 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
     if (proto != fallback)
         o->setProto(*this, proto);
     release(protoValue);
-    if (c->flags & CodeBlock::kAsyncGen)
-        return bi::asyncGeneratorStart(*this, keep.take(), proto);
     return keep.take();
 }
 
@@ -7744,10 +8222,129 @@ JSValue VM::resumeGenerator(JSValue generator, int mode, JSValue sent)
     return bi::iterResult(*this, value, done);
 }
 
+namespace {
+
+/// `c`'s step (`stepBlock`), compiled, once the generator has gone on as often as another function is called before it is
+/// compiled; null before.
+CodeBlock* stepOf([[maybe_unused]] VM& vm, [[maybe_unused]] CodeBlock* c)
+{
+#if SCRIPT_VM_TIERS
+    if (c->gen->stepTried) {
+        CodeBlock* step = c->gen->step;
+        if (step && !step->tier1 && !step->tier1Failed && vm.tier1Threshold && ++step->hotness >= vm.tier1Threshold)
+            compileTier1(vm, step);  // (its code went cold and was let go of)
+        return step;
+    }
+    if (!vm.tier1Threshold || ++c->hotness < vm.tier1Threshold)
+        return nullptr;
+    CodeBlock* step = stepBlock(vm, c);
+    if (step)
+        compileTier1(vm, step);
+    return step;
+#else
+    return nullptr;
+#endif
+}
+
+/// What `resumeRaw` returns when the generator stopped, or ended, with `result` (owned).
+bool yielded(VM& vm, GenState* g, JSValue result, bool finished, JSValue* out, bool* done, JSValue* rawResult)
+{
+    if (g->raw && !finished) {
+        // What a `yield*` passes on is the inner iterator's own result object.
+        g->raw = false;
+        *done = false;
+        if (rawResult) {
+            *rawResult = result;
+            *out = JSValue::undefined();
+            return true;
+        }
+        JSValue v = getProperty(vm, result, vm.atoms.value);
+        release(result);
+        if (v.isException())
+            return false;
+        *out = v;
+        return true;
+    }
+    g->raw = false;
+    *out = result;
+    *done = finished;
+    return true;
+}
+
+/// `resumeRaw` for a `next`, or for what an `await` gave: by the generator's step.
+bool stepGenerator(VM& vm, JSValue generator, GenState* g, CodeBlock* step, JSValue sent, JSValue* out, bool* done, JSValue* rawResult)
+{
+    const JSValue result = runStep(vm, generator, g, step, sent);
+    if (result.isException())
+        return false;
+    const bool finished = g->state != GenState::Suspended;
+    if (!finished)
+        vm.suspendedOnAwait = g->resumeCode->code[g->pcIndex - 1].opcode() == Op::Await;
+    return yielded(vm, g, result, finished, out, done, rawResult);
+}
+
+}  // namespace
+
+std::size_t VM::runAwaits()
+{
+    std::size_t ran = 0;
+    if (frameTop != frameBase || !deferred)
+        return 0;
+    struct JobFrame
+    {
+        VM& vm;
+        Frame* const outer;
+        ~JobFrame() { vm.jobFrame = outer; }
+    } keep{*this, jobFrame};
+    JSValue* const R = stackTop;
+    while (!jobs.empty() && jobs.front().kind == 4 && !asyncContextUsed && realms_.empty()) {
+        const MicroJob job = jobs.front();
+        GenState* g = genStateOf(asObject(job.a));
+        CodeBlock* step = g->resumeCode->gen->step;
+        if (!step || !step->tier1 || g->state != GenState::Suspended || R + step->nregs + 8 > stackEnd)
+            break;
+        jobs.pop_front();
+        // (Of many functions that wait at once, the generator of a job a few turns away has left the caches.)
+        if (jobs.size() > 6)
+            if (const MicroJob& soon = jobs.begin()[5]; soon.kind == 4) {
+                const char* const at = reinterpret_cast<const char*>(asObject(soon.a));
+                __builtin_prefetch(at);
+                __builtin_prefetch(at + 64);
+                __builtin_prefetch(at + 128);
+            }
+        fillStack(R + step->nregs + 1);
+        if (ticks <= 1 && !*interruptSet)  // (as `runStep`)
+            ticks = 4096;
+        R[0] = job.a;
+        R[1] = job.c;
+        jobFrame = frameTop;
+        *frameTop++ = Frame{step, static_cast<JSFunction*>(asObject(g->callee)), nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
+        const JSValue out = ran++ ? JSValue::raw(enterTier1Again(*this, frameTop - 1, step->tier1)) : enterTier1(*this, step->tier1, 0);
+        jobFrame = keep.outer;
+        stackTop = R;
+        atHost();
+        if (g->state == GenState::Suspended && !isObject(out) && !out.isException()) {
+            // It awaits a value that is fulfilled as it is: the counts of its generator and its promise go on into that job.
+            jobs.push_back(MicroJob{4, 0, job.a, job.b, out});
+        } else {
+            if (g->state == GenState::Running) {  // it threw
+                g->state = GenState::Done;
+                g->clear_();
+            }
+            bi::asyncStopped(*this, job.a, job.b, out, g->state != GenState::Suspended);
+            release(job.a);
+            release(job.b);
+        }
+        release(job.c);
+        ++keptEpoch;
+    }
+    return ran;
+}
+
 bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool* done, JSValue* rawResult)
 {
     GenState* g = nullptr;
-    if (isObject(generator) && asObject(generator)->cls() == ObjClass::Generator)
+    if (isObject(generator) && (asObject(generator)->cls() == ObjClass::Generator || asObject(generator)->cls() == ObjClass::AsyncGenerator))
         g = genStateOf(asObject(generator));
     if (!g) {
         throwError(ErrorCode::TypeError, "next method called on an incompatible receiver");
@@ -7760,7 +8357,7 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
     Handle keepSent = Handle::retained(sent);
     if (g->state == GenState::Start && mode != 0) {
         g->state = GenState::Done;
-        g->clear(*this);
+        g->clear_();
     }
     if (g->state == GenState::Done) {
         if (mode == 1) {
@@ -7785,13 +8382,22 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
         RealmBack back{*this, from};
         return resumeRaw(generator, mode, sent, out, done, rawResult);
     }
-    CodeBlock* c = f->code;
+    CodeBlock* c = g->resumeCode;
+    if (mode == 0 && g->pcIndex && g->state <= GenState::Suspended)
+        if (CodeBlock* step = stepOf(*this, c))
+            return stepGenerator(*this, generator, g, step, sent, out, done, rawResult);
     JSValue* R = stackTop;
     if (frameTop >= frameLimit || R + c->nregs + 8 > stackEnd) {
         throwError(ErrorCode::StackOverflow, "Maximum call stack size exceeded");
         return false;
     }
     fillStack(R + c->nregs + 1);
+    // (Made before the registers are filled: a collection clears what lies above the frames, and this one has no frame yet.)
+    Box* marker = nullptr;
+    if (mode == 2 && g->state != GenState::Start && !g->delegating) {
+        retain(sent);
+        marker = newBox(sent);
+    }
     // (A deferred frame that goes on: only what is live there is read.)
     if (!deferred || !g->pcIndex)
         for (std::uint32_t i = 0; i < c->nregs; ++i) {
@@ -7802,21 +8408,23 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
         }
     {
         // A deferred register has no count: the generator keeps the value with its own (`GenState::suspend`).
-        const std::uint16_t* live = g->pcIndex ? c->suspendRegs.data() + c->suspendAt[g->pcIndex] + 1 : nullptr;
+        const std::uint16_t* live = g->pcIndex ? c->gen->liveAt(g->pcIndex) : nullptr;
         for (std::uint32_t k = 0; k < g->count; ++k) {
-            R[live ? live[k] : k] = g->regs()[k];
+            if (const std::uint32_t r = live ? live[k] : k; r != GenPlan::kDead)
+                R[r] = g->regs()[k];
             if (!deferred)
                 g->regs()[k] = JSValue::undefined();
         }
         if (!deferred)
             g->count = 0;
     }
-    if (g->state == GenState::Suspended && g->delegating) {
+    const bool returning = g->state == GenState::Returning || (mode == 2 && g->state == GenState::Suspended);
+    if (g->state != GenState::Start && g->delegating) {
         // At a `yield*`: what came in goes to the inner iterator, with what kind of resumption it was.
         setReg(*this, R[g->resumeDst], sent);
         retain(sent);
         setReg(*this, R[g->resumeDst + 1], JSValue::int32(mode));
-    } else if (g->state == GenState::Suspended) {
+    } else if (g->state != GenState::Start) {
         if (mode == 0) {
             setReg(*this, R[g->resumeDst], sent);
             retain(sent);
@@ -7829,12 +8437,8 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
         } else {
             // `return(v)`: a throw only `finally` blocks see; what it ends in is `v`.
             release(exception);
-            exception = returnMarker;
-            retain(exception);
+            exception = JSValue::cell(reinterpret_cast<CellPtr>(marker));
             exceptionCode = ErrorCode::Exception;
-            release(returnValue);
-            returnValue = sent;
-            retain(returnValue);
             resumeThrow = true;
         }
     }
@@ -7853,40 +8457,23 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
     g->prologue = false;
     if (finished) {
         g->state = GenState::Done;
-        g->clear(*this);
+        g->clear_();
         clearRegs(*this, R, 0, 1);
+    } else if (returning) {
+        g->state = GenState::Returning;
     }
     if (result.isException()) {
-        if (finished && exception == returnMarker) {
+        if (finished && isReturnMarker(exception)) {
+            const JSValue v = reinterpret_cast<Box*>(exception.asCell())->value;
+            retain(v);
             clearException();
-            *out = returnValue;
-            returnValue = JSValue::undefined();
+            *out = v;
             *done = true;
             return true;
         }
         return false;
     }
-    if (g->raw && !finished) {
-        // What a `yield*` passes on is the inner iterator's own result object.
-        g->raw = false;
-        if (rawResult) {
-            *rawResult = result;
-            *out = JSValue::undefined();
-            *done = false;
-            return true;
-        }
-        JSValue v = getProperty(*this, result, atoms.value);
-        release(result);
-        if (v.isException())
-            return false;
-        *out = v;
-        *done = false;
-        return true;
-    }
-    g->raw = false;
-    *out = result;
-    *done = finished;
-    return true;
+    return yielded(*this, g, result, finished, out, done, rawResult);
 }
 
 JSValue VM::construct(JSValue callee, const JSValue* args, std::uint32_t argc, JSValue target)

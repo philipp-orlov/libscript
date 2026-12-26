@@ -16,7 +16,7 @@ bool isConditionalJump(Op op)
 {
     switch (op) {
     case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined:
-    case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::IterNextPair: case Op::ForInHas: case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
+    case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JNotPairs: case Op::JNotAwaited: case Op::ForInHas: case Op::JNotGen: case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
     case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI:
     case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI: case Op::JStrictEqI:
         return true;
@@ -64,11 +64,39 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     case Op::NewBox: case Op::CopyBox:
         rd(in.a); wr(in.a);
         break;
-    case Op::GetBox: case Op::NewThis: case Op::FnBox: case Op::ProxyPart:
+    case Op::GetBox: case Op::NewThis: case Op::FnBox: case Op::ProxyPart: case Op::AwaitVal: case Op::AsyncRet: case Op::AsyncFail:
         rd(in.b); wr(in.a);
         break;
-    case Op::TrapResult:
+    case Op::JNotAwaited:
+        rd(in.a);
+        break;
+    case Op::JNotGen: case Op::JNotPairs:
+        rd(in.a); rd(in.a + 1u);
+        break;
+    case Op::AsyncEnter: case Op::AsyncLeave:
+        break;
+    case Op::GenNew: case Op::AsyncStop:
+        for (unsigned r = in.a; r < in.a + unsigned(in.b); ++r)
+            rd(r);
+        wr(in.a);
+        break;
+    case Op::TrapResult: case Op::GenRaw:
         rd(in.a); rd(in.b);
+        break;
+    case Op::GenAt: case Op::GenGet: case Op::GenFn:
+        rd(in.b); wr(in.a);
+        break;
+    case Op::GenPut:
+        rd(in.a); rd(in.c);
+        break;
+    case Op::GenRun: case Op::GenStop: case Op::GenEnd:
+        rd(in.a);
+        break;
+    case Op::AsyncGenNext:
+        rd(in.b); rd(in.b + 1u); wr(in.a); wr(in.c);
+        break;
+    case Op::GenStep:
+        rd(in.b); rd(in.b + 1u); rd(in.c); wr(in.a); wr(in.c + 1u);
         break;
     case Op::PutBox:
         rd(in.a); rd(in.b);
@@ -169,7 +197,7 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     case Op::IterNext:
         rd(in.b); rd(in.b + 1u); wr(in.a); wr(in.b + 1u);
         break;
-    case Op::IterNextPair:
+    case Op::IterPair:
         rd(in.b); rd(in.b + 1u); wr(in.a); wr(in.a + 1u); wr(in.b + 1u);
         break;
     case Op::IterClose:
@@ -276,14 +304,13 @@ Effects suspendEffects(const CodeBlock& code, std::uint32_t i)
     case Op::CheckObject:
         e.rd = {in.a};
         break;
-    case Op::DelegateDone:
+    case Op::Await: case Op::DelegateDone:
         e.rd = {in.b};
         e.wr = {in.a};
         break;
     case Op::DelegateCall: case Op::DelegateCallAsync:
-        // (The mode in `c + 1` is read, and may be written: it stays live.)
         e.rd = {in.b, std::uint16_t(in.b + 1u), in.c, std::uint16_t(in.c + 1u)};
-        e.wr = {in.a};
+        e.wr = {in.a, std::uint16_t(in.c + 1u)};
         break;
     default:
         e.ok = false;
@@ -337,6 +364,8 @@ void planSuspends(CodeBlock& code)
                 bitClear(b, in.a);
                 bitClear(b, in.a + 1u);
                 bitSet(b, in.b);
+                if (in.c == 0)
+                    bitSet(b, in.a + 1u);  // what it gives out
             } else if (op != Op::GenStart) {
                 const Effects& e = effects[i];
                 if (e.ok) {
@@ -352,8 +381,9 @@ void planSuspends(CodeBlock& code)
             changed |= orInto(live[i], b);
         }
     }
-    code.suspendAt.assign(n + 1, 0);
-    std::uint32_t most = 1u + code.nparams + (code.flags & CodeBlock::kNeedsArgs ? 1 : 0);
+    // What each stop keeps, and a slot for each register that one of them keeps.
+    std::vector<std::pair<std::uint32_t, Bits>> stops;
+    Bits any(words, 0);
     for (std::uint32_t i = 0; i < n; ++i) {
         const Ins& in = code.code[i];
         const Op op = in.opcode();
@@ -365,16 +395,26 @@ void planSuspends(CodeBlock& code)
         if (op == Op::YieldDelegate)
             bitClear(b, in.a + 1u);
         intoHandlers(i, b);
-        code.suspendAt[i + 1] = std::uint32_t(code.suspendRegs.size());
-        const std::size_t count = code.suspendRegs.size();
-        code.suspendRegs.push_back(0);
-        for (std::uint32_t r = 0; r < nregs; ++r)
-            if (bitTest(b, r))
-                code.suspendRegs.push_back(std::uint16_t(r));
-        const std::size_t kept = code.suspendRegs.size() - count - 1;
-        code.suspendRegs[count] = std::uint16_t(kept);
-        most = std::max(most, std::uint32_t(kept));
+        orInto(any, b);
+        stops.emplace_back(i + 1, std::move(b));
     }
+    auto plan = std::make_unique<GenPlan>();
+    plan->at.assign(n + 1, 0);
+    std::uint32_t most = 1u + code.nparams + (code.flags & CodeBlock::kNeedsArgs ? 1 : 0);  // (before `GenStart` it keeps these)
+    std::uint32_t slots = 0;
+    for (std::uint32_t r = 0; r < nregs; ++r)
+        slots += bitTest(any, r);
+    most = std::max(most, slots);
+    for (const auto& [at, b] : stops) {
+        plan->at[at] = std::uint32_t(plan->regs.size());
+        for (std::uint32_t r = 0; r < nregs; ++r)
+            if (bitTest(any, r))
+                plan->regs.push_back(bitTest(b, r) ? std::uint16_t(r) : GenPlan::kDead);
+        for (std::uint32_t k = slots; k < most; ++k)
+            plan->regs.push_back(GenPlan::kDead);
+    }
+    delete code.gen;
+    code.gen = plan.release();
     code.suspendMax = most;
 }
 

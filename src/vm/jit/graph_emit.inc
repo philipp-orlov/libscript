@@ -239,7 +239,7 @@ const GraphStubs& graphStubs()
             a.raw(0x8B000000u | 12u << 16 | unsigned(log2) << 10 | unsigned(t) << 5 | 12);  // add x12, t, x12, lsl #log2
         };
         {
-            Label miss, own, held, slots, out, absent;
+            Label miss, own, held, slots, out, absent, same;
             enter();
             a.rawMem(At::LdrW, kVal, kObj, 0);
             entry(kVal, kOut, std::int32_t(offsetof(VM, megaRead)), 6, miss);
@@ -250,18 +250,21 @@ const GraphStubs& graphStubs()
             rrr(0xEB000000u, 31, 13, kKey);
             a.rawCond(NE, miss);
             a.rawMem(At::LdrW, 13, 12, kMegaIndex);
-            a.rawMem(At::LdrX, kOut, 12, kMegaHolder);
-            a.rawZero(false, true, kOut, own);
-            a.rawMem(At::LdrX, kVal, 12, kMegaValid);
+            a.rawMem(At::LdrX, kVal, 12, kMegaValid);  // (none for what the shape alone says)
+            a.rawZero(false, true, kVal, same);
             a.rawMem(At::LdrW, kVal, kVal, kValidityValid);
             a.rawZero(false, false, kVal, miss);
+            a.bind(same);
+            a.rawMem(At::LdrX, kOut, 12, kMegaHolder);
+            a.rawZero(false, true, kOut, own);
             a.rawMem(At::LdrX, kVal, 12, kMegaNoKey);
             a.rawZero(false, true, kVal, held);
             a.rawMem(At::LdrW, kVal, kVal, kValidityValid);
             a.rawZero(false, false, kVal, miss);
             a.bind(held);
-            a.raw(0x3100041Fu | 13u << 5);  // cmn w13, #1
-            a.rawCond(EQ, absent);
+            static_assert(VM::kMegaValue == 0xFFFFFFFEu, "no slot from there on");
+            a.raw(0x3100081Fu | 13u << 5);  // cmn w13, #2
+            a.rawCond(HS, absent);
             a.rawBranch(slots);
             a.bind(own);
             rrr(0xAA0003E0u, kOut, 0, kObj);  // mov
@@ -277,7 +280,7 @@ const GraphStubs& graphStubs()
             a.rawMemAt(At::LdrX, kOut, kOut, kVal);
             leave();
             a.bind(absent);
-            a.rawImm(kOut, kUndefined);
+            a.rawMem(At::LdrX, kOut, 12, kMegaVal);
             leave();
             a.bind(miss);
             a.rawImm(kOut, 0);
@@ -566,6 +569,7 @@ struct GraphEmit
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::CallC: return note::Shape | note::Miss;
         case NOp::PutElem: return n.aux & 2 ? note::Shape | note::Miss : note::Shape;
+        case NOp::LdPoly: return n.flag & kFMega ? note::Shape | note::Miss : note::Shape;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;

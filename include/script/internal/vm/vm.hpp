@@ -74,7 +74,9 @@ struct MegaEntry
     JSObject* holder;
     ValidityCell* validity;
     ValidityCell* absent;  ///< a dictionary receiver's (`Dictionary::absent`): it has not gained a key since
-    std::uint64_t spare[3];
+    JSValue value;         ///< what a read finds where `index` is no slot (`VM::kMegaValue`, `kMegaAbsent`)
+    std::uint64_t getter;  ///< a getter of the prototypes answers so (a slot of the receiver, or `value`): no property of the object's own
+    std::uint64_t spare;
 };
 
 /// An entry of the megamorphic store cache (`VM::megaStores`): `o.key = v` on objects of shape `shape` writes slot `index`,
@@ -850,6 +852,8 @@ struct VM : EngineRuntime, RealmState
     /// `MegaEntry::index` of a key that no object of the shape has, nor its prototypes (`holder` is the first of them, or
     /// `Object.prototype` when there are none).
     static constexpr std::uint32_t kMegaAbsent = 0xFFFFFFFFu;
+    /// The same of a getter that has one answer.
+    static constexpr std::uint32_t kMegaValue = 0xFFFFFFFEu;
     static std::uint32_t megaKeyMix(const void* key) noexcept
     {
         return std::uint32_t((reinterpret_cast<std::uintptr_t>(key) >> 4) * 0x85EBCA6Bu);

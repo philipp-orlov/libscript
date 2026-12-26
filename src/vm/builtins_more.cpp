@@ -788,7 +788,7 @@ NATIVE(reflectOp)
     switch (mode) {
         case 0:
             // (A data property the caches may know: whoever the receiver is.)
-            if (megaGet(vm, o, k, &result)) {
+            if (!megaByGetter(vm, o, k) && megaGet(vm, o, k, &result)) {
                 retain(result);
                 break;
             }

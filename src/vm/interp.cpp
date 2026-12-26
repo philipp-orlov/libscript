@@ -5625,8 +5625,21 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
             }
         }
     }
-    if (attrs & attr::kAccessor)
-        return;
+    JSValue value = JSValue::undefined();
+    const bool getter = (attrs & attr::kAccessor) != 0;
+    if (getter) {
+        // (An own one may be replaced with no word to the shape; what replaces an inherited one ends the validity of the chain.)
+        Key name = nullptr;
+        if (!holder || !cacheable(vm, o) || !plainGetter(vm, *holder->slotAt(std::uint32_t(index)), &name, &value))
+            return;
+        index = std::int32_t(VM::kMegaValue);
+        if (name) {
+            index = o->shapeOf(vm)->indexOf(name, &attrs);
+            if (index < 0 || (attrs & attr::kAccessor))
+                return;
+            holder = nullptr;
+        }
+    }
     MegaEntry& e = vm.megaRead[VM::megaSlot(o->h.shape, key)];
     if (cell)
         vm.retainValidity(cell);
@@ -5639,7 +5652,40 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
     detail::incRef(key);
     if (e.key)
         detail::decRef(e.key);
-    e = MegaEntry{o->h.shape, std::uint32_t(index), key, holder, cell, absent, {}};
+    e = MegaEntry{o->h.shape, std::uint32_t(index), key, holder, cell, absent, value, getter, 0};
+}
+
+bool plainGetter(VM& vm, JSValue pair, Key* name, JSValue* value) noexcept
+{
+    const JSValue g = reinterpret_cast<const GetterSetter*>(pair.asCell())->getter;
+    if (!isFunction(g))
+        return false;
+    const auto* const f = static_cast<const JSFunction*>(asObject(g));
+    const CodeBlock* const c = f->code;
+    if ((f->flags & JSFunction::kNative) || otherRealm(vm, f) || !c || (c->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync)))
+        return false;
+    const Ins* const in = c->code.data();
+    if (c->code.size() >= 3 && in[0].opcode() == Op::GetProp && in[0].b == 0 && in[1].opcode() == Op::Cache && in[2].opcode() == Op::Ret &&
+        in[2].a == in[0].a) {
+        *name = c->atoms[in[0].c];
+        return true;
+    }
+    if (c->code.size() < 2 || in[1].opcode() != Op::Ret || in[1].a != in[0].a)
+        return false;
+    switch (in[0].opcode()) {
+    case Op::LoadInt: *value = JSValue::int32(in[0].imm()); return true;
+    case Op::LoadUndef: *value = JSValue::undefined(); return true;
+    case Op::LoadNull: *value = JSValue::null(); return true;
+    case Op::LoadTrue: *value = JSValue::boolean(true); return true;
+    case Op::LoadFalse: *value = JSValue::boolean(false); return true;
+    default: return false;
+    }
+}
+
+bool megaByGetter(const VM& vm, const JSObject* o, Key key) noexcept
+{
+    const MegaEntry* const e = vm.megaRead ? &vm.megaRead[VM::megaSlot(o->h.shape, key)] : nullptr;
+    return e && e->shape == o->h.shape && e->key == key && e->getter;
 }
 
 /// The value `key` reads on `o` by the megamorphic table, when it says.
@@ -5650,7 +5696,7 @@ bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept
     const MegaEntry& e = vm.megaRead[VM::megaSlot(o->h.shape, key)];
     if (e.shape != o->h.shape || e.key != key || (e.validity && !e.validity->valid) || (e.absent && !e.absent->valid))
         return false;
-    *out = e.index == VM::kMegaAbsent ? JSValue::undefined() : *(e.holder ? e.holder : o)->slotAt(e.index);
+    *out = e.index >= VM::kMegaValue ? e.value : *(e.holder ? e.holder : o)->slotAt(e.index);
     return true;
 }
 

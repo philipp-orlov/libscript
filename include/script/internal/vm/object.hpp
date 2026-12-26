@@ -674,6 +674,10 @@ bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept;
 /// `o.key = v` when that writes a data property of `o`'s own or adds one, with nothing of the program's run: by the megamorphic
 /// table, which learns it. False with nothing done otherwise.
 bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept;
+/// Whether the table's answer for `key` on `o` is that of a getter: with another receiver it may be another.
+bool megaByGetter(const VM& vm, const JSObject* o, Key key) noexcept;
+/// Whether the accessor `pair` has a getter the table can answer for: `get x() { return this.name; }` (`name`), or one constant (`value`).
+bool plainGetter(VM& vm, JSValue pair, Key* name, JSValue* value) noexcept;
 /// `o` gains the `n` properties `names`, from slot `first` on, all of them in place: the megamorphic store cache keeps the step
 /// under `key`. `v` is the value of the first; the caller stores the others next. False with nothing done when an add is no plain one.
 bool megaPutRun(VM& vm, JSObject* o, Key key, const Key* names, std::uint32_t n, std::uint32_t first, JSValue v) noexcept;

@@ -64,6 +64,12 @@ static std::uint64_t graphReadKeyed(VM* vm, std::uint64_t cell, std::uint64_t na
     }
     return isString(k) && k.asCell() == vm->atoms.length ? JSValue::boxNumber(double(a->length)).bits : graphReadNamed(vm, cell, name);
 }
+/// `Reflect.get(o, k, receiver)`, which a getter answers for the receiver.
+static std::uint64_t graphReflectGet(VM* vm, std::uint64_t o, std::uint64_t key) noexcept
+{
+    const std::uint64_t found = graphReadKeyed(vm, o, key);
+    return found && JSValue::raw(key).isCell() && megaByGetter(*vm, asObject(JSValue::raw(o)), JSValue::raw(key).asCell()) ? 0 : found;
+}
 /// `Reflect.has(o, k)` of a name: true or false, or 0 for what the native has to say.
 static std::uint64_t graphReflectHas(VM* vm, std::uint64_t o, std::uint64_t key) noexcept
 {
@@ -951,6 +957,32 @@ struct GraphLower
         def(konst(f));
         return true;
     }
+    /// What `o` reads by the megamorphic table: under `name`, or (0) under the key `k`.
+    Id readTable(Id o, Id k, Id tok, std::uint64_t name)
+    {
+        using namespace graph;
+        const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, k, tok);
+        const auto none = std::find_if(G.gets.begin(), G.gets.end(), [](const std::vector<GetEntry>& e) { return e.empty(); });
+        at(v).aux = std::uint32_t(none - G.gets.begin());
+        if (none == G.gets.end())
+            G.gets.emplace_back();
+        at(v).flag |= kFTable | kFMega;
+        at(v).imm = name;
+        return v;
+    }
+    /// Whether the table can hold what a place with the cache `ic` reads: no getter that runs.
+    bool tableAnswers(const InlineCache& ic) const
+    {
+        for (std::uint8_t k = 0; ic.pad && k < code.poly[ic.pad - 1].n; ++k) {
+            const PolyEntry& e = code.poly[ic.pad - 1].e[k];
+            Key name;
+            JSValue value;
+            if (e.kind == PolyEntry::OwnAccessor ||
+                (e.kind == PolyEntry::ProtoAccessor && (!B.liveShape(e.shape) || !e.validity || !e.validity->valid || !plainGetter(B.vm_, *e.holder->slotAt(e.index), &name, &value))))
+                return false;
+        }
+        return true;
+    }
     bool getProp()
     {
         using namespace graph;
@@ -970,16 +1002,21 @@ struct GraphLower
                       {CCallee::kVm, 0, CCallee::kImm + std::int64_t(reinterpret_cast<std::uint64_t>(code.atoms[in.c]))}, asTag(reg(in.b))));
             return true;
         }
-        if (es.empty())
-            return false;
-        for (const Baseline::ReadEntry& e : es)
-            if (!B.liveShape(e.shape))
-                return false;
         const Id o = asTag(reg(in.b));
         if (!(at(o).type & ty::Cell))
             return false;
+        const bool mega = id != kNoCache && (code.caches[id].flags & InlineCache::kMegaSite) && B.megaTable();
+        if (mega && noted(i_, note::Miss))
+            return false;  // (the table could not say either)
+        es.erase(std::remove_if(es.begin(), es.end(), [&](const Baseline::ReadEntry& e) { return !B.liveShape(e.shape); }), es.end());
+        if (es.empty()) {
+            if (!mega || !tableAnswers(code.caches[id]))
+                return false;
+            def(readTable(o, kNo, ckType(o, ty::Cell), reinterpret_cast<std::uint64_t>(code.atoms[in.c])));
+            return true;
+        }
         // Where checks of shapes go on failing, a read of one shape takes others too.
-        if (es.size() == 1 && !(shapeLessons() && !es[0].view && !es[0].absent && !es[0].watched && !B.ssaMethodConst(i_, &bits))) {
+        if (es.size() == 1 && !mega && !(shapeLessons() && !es[0].view && !es[0].absent && !es[0].watched && !B.ssaMethodConst(i_, &bits))) {
             const Baseline::ReadEntry& e = es[0];
             const std::uint32_t aux = B.liveShape(e.shape)->aux;
             if (e.view) {
@@ -1035,7 +1072,7 @@ struct GraphLower
             if (e.view)
                 return false;
         // One function whatever the shape.
-        const bool one = B.ssaMethodConst(i_, &bits);
+        const bool one = !(mega && noted(i_, note::Shape)) && B.ssaMethodConst(i_, &bits);
         bool watched = one;
         for (Baseline::ReadEntry& e : es) {
             if (!one && e.holder && !e.absent) {
@@ -1083,7 +1120,7 @@ struct GraphLower
         if (same == G.gets.end())
             G.gets.push_back(std::move(gets));
         if (B.megaTable()) {
-            at(v).flag |= id != kNoCache && (code.caches[id].flags & InlineCache::kMegaSite) ? kFTable | kFMega : kFTable;
+            at(v).flag |= mega ? kFTable | kFMega : kFTable;
             at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[in.c]);
         }
         def(v);
@@ -1467,14 +1504,7 @@ struct GraphLower
             if (noted(i_, note::Miss))
                 return false;
             const Id tok = ckObj(o);
-            const Id k = asTag(reg(in.c));
-            const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, k, tok);
-            const auto none = std::find_if(G.gets.begin(), G.gets.end(), [](const std::vector<GetEntry>& e) { return e.empty(); });
-            at(v).aux = std::uint32_t(none - G.gets.begin());
-            if (none == G.gets.end())
-                G.gets.emplace_back();
-            at(v).flag |= kFTable | kFMega;  // (`imm` 0: by the key)
-            def(v);
+            def(readTable(o, asTag(reg(in.c)), tok, 0));
             return true;
         }
         const std::uint16_t numbers = elemprof::kFloat64 | elemprof::kInt32 | elemprof::kUint8 | elemprof::kOtherTyped;
@@ -1905,7 +1935,7 @@ struct GraphLower
             // (A data property is the same whatever the receiver of `Reflect.get(o, k, receiver)` is; anything else leaves.)
             callee(f);
             def(callC(data ? std::uint16_t(ty::Bool) : std::uint16_t(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)),
-                      data ? reinterpret_cast<std::uint64_t>(&graphReflectHas) : reinterpret_cast<std::uint64_t>(&graphReadKeyed), {kVm, 0, 1}, arg(1), arg(2)));
+                      data ? reinterpret_cast<std::uint64_t>(&graphReflectHas) : reinterpret_cast<std::uint64_t>(&graphReflectGet), {kVm, 0, 1}, arg(1), arg(2)));
             return true;
         }
         if (nat == parseIntNative()) {

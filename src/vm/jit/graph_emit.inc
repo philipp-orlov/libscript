@@ -1276,6 +1276,95 @@ struct GraphEmit
             default: why = "a kind of element"; return;
             }
             break;
+        case NOp::CkView: {
+            // A DataView that does not follow its buffer's size, on a buffer that is there and holds it.
+            const int o = gpr(n.in[0], kT0);
+            Label& bad = out(v);
+            ld(At::LdrB, kT3, o, kHdrCls);
+            cmpWI(kT3, int(ObjClass::DataView));
+            cond(NE, bad);
+            ld(At::LdrB, kT3, o, kHdrFlags);
+            a.rawImm(kT2, cellflags::kHasRare);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+            cond(EQ, bad);
+            viewState(kT1, o);
+            ld(At::LdrB, kT3, kT1, kViewTracking);
+            a.rawZero(true, false, kT3, bad);
+            ld(At::LdrX, kT2, kT1, kViewBuffer);
+            tstX(kT2, kNotCell);
+            cond(NE, bad);
+            viewState(kT2, kT2);
+            ld(At::LdrB, kT3, kT2, kBufferDetached);
+            a.rawZero(true, false, kT3, bad);
+            ld(At::LdrW, kT3, kT1, kViewLength);
+            ld(At::LdrW, kT1, kT1, kViewOffset);
+            rrr(0x8B000000u, kT3, kT3, kT1);
+            ld(At::LdrX, kT2, kT2, kBufferSize);
+            cmpX(kT3, kT2);
+            cond(HI, bad);
+            return;
+        }
+        case NOp::LdViewLen: {
+            // At how many indexes an element of `aux` bytes begins.
+            const int d = outG(v);
+            viewState(kT1, gpr(n.in[0], kT0));
+            ld(At::LdrW, kT3, kT1, kViewLength);
+            a.rawImm(kT2, n.aux - 1);
+            rrr(0xEB000000u, kT3, kT3, kT2);  // subs
+            a.raw(0x9A800000u | unsigned(kT3) << 16 | std::uint32_t(LT) << 12 | unsigned(kZ) << 5 | unsigned(d));  // csel d, xzr, x17, lt
+            a.raw(0x7100001Fu | unsigned(d) << 5);  // cmp w, 0
+            cond(LT, out(v));  // (past int32)
+            break;
+        }
+        case NOp::LdViewData: {
+            const int d = outG(v);
+            viewState(kT1, gpr(n.in[0], kT0));
+            ld(At::LdrW, kT3, kT1, kViewOffset);
+            ld(At::LdrX, kT2, kT1, kViewBuffer);
+            viewState(kT2, kT2);
+            ld(At::LdrX, kT2, kT2, kBufferData);
+            rrr(0x8B000000u, d, kT2, kT3);
+            break;
+        }
+        case NOp::LdView: {
+            const ElemKind kind = ElemKind(n.aux);
+            const int size = int(kElemSize[std::size_t(kind)]), data = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1);
+            const bool flt = n.rep == Rep::F64;
+            const int d = flt ? kT2 : outG(v);
+            static constexpr std::uint32_t load[] = {0x38604800u, 0x78604800u, 0, 0xB8604800u, 0, 0, 0, 0xF8604800u};  // ldr[bh] rt, [rn, wm, uxtw]
+            a.raw((load[size - 1] & ~0x6000u) | 0x4000u | unsigned(i) << 16 | unsigned(data) << 5 | unsigned(kT2));
+            viewOrder(kT2, size, n);
+            if (kind == ElemKind::Float64) {
+                fmovDX(outF(v), kT2);
+            } else if (kind == ElemKind::Float32) {
+                a.raw(0x1E270000u | unsigned(kT2) << 5 | kVT);  // fmov s31, w16
+                a.raw(0x1E22C000u | unsigned(kVT) << 5 | unsigned(outF(v)));
+            } else if (kind == ElemKind::Int8) {
+                a.raw(0x13001C00u | unsigned(kT2) << 5 | unsigned(d));  // sxtb
+            } else if (kind == ElemKind::Int16) {
+                a.raw(0x13003C00u | unsigned(kT2) << 5 | unsigned(d));  // sxth
+            } else {
+                a.raw(0x2A0003E0u | unsigned(kT2) << 16 | unsigned(d));  // mov w, w
+            }
+            break;
+        }
+        case NOp::StView: {
+            const ElemKind kind = ElemKind(n.aux);
+            const int size = int(kElemSize[std::size_t(kind)]);
+            if (kind == ElemKind::Float64) {
+                fmovXD(kT2, fpr(n.in[2]));
+            } else if (kind == ElemKind::Float32) {
+                a.raw(0x1E624000u | unsigned(fpr(n.in[2])) << 5 | kVT);
+                a.raw(0x1E260000u | unsigned(kVT) << 5 | unsigned(kT2));  // fmov w16, s31
+            } else {
+                a.raw(0x2A0003E0u | unsigned(gpr(n.in[2], kT2)) << 16 | unsigned(kT2));
+            }
+            viewOrder(kT2, size, n);
+            const int data = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1);
+            static constexpr std::uint32_t store[] = {0x38204800u, 0x78204800u, 0, 0xB8204800u, 0, 0, 0, 0xF8204800u};
+            a.raw(store[size - 1] | unsigned(i) << 16 | unsigned(data) << 5 | unsigned(kT2));
+            return;
+        }
         case NOp::StTyped: {
             const At w = [&] {
                 switch (ElemKind(n.aux)) {
@@ -1507,6 +1596,29 @@ struct GraphEmit
     /// A constant that is no cell.
     bool plain(Id v) const { return nd(v).op == NOp::KTag && !JSValue::raw(nd(v).imm).isCell(); }
     int value(Id v, int tmp) { return gpr(v, tmp); }
+    /// The native state (`Rare::ext`) of the object `o`, which has one.
+    void viewState(int d, int o)
+    {
+        ld(At::LdrX, d, o, kObjSlots);
+        ld(At::LdrX, d, d, -16);
+        ld(At::LdrX, d, d, kRareExt);
+    }
+    /// The bytes of `r` in the order a DataView's read or write asks for.
+    void viewOrder(int r, int size, const Node& n)
+    {
+        if (size == 1 || n.cond == 1)
+            return;
+        const std::uint32_t rev = size == 2 ? 0x5AC00400u : size == 4 ? 0x5AC00800u : 0xDAC00C00u;
+        a.raw(rev | unsigned(r) << 5 | unsigned(kT3));
+        if (n.cond == 2) {
+            movX(r, kT3);
+            return;
+        }
+        // (True and false differ in the lowest bit.)
+        const int l = gpr(n.in[3], kT0);
+        a.raw(0xF2400000u | unsigned(l) << 5 | kZ);  // tst l, 1
+        a.raw(0x9A800000u | unsigned(kT3) << 16 | std::uint32_t(graph::NE) << 12 | unsigned(r) << 5 | unsigned(r));  // csel r, r, x17, ne
+    }
     void elem(At w, int t, const Node& n)
     {
         const int base = gpr(n.in[0], kT0);
@@ -1809,7 +1921,15 @@ struct GraphEmit
                 Label call;
                 ld(At::LdrB, kT3, x, kGcKind);
                 cmpWI(kT3, int(detail::CellKind::String));
-                cond(NE, call);
+                {
+                    // (Of other kinds only a BigInt has equals: a symbol is itself.)
+                    Label text;
+                    cond(EQ, text);
+                    cmpWI(kT3, int(detail::CellKind::BigInt));
+                    cond(NE, end);
+                    a.rawBranch(call);
+                    a.bind(text);
+                }
                 ld(At::LdrB, kT3, y, kGcKind);
                 cmpWI(kT3, int(detail::CellKind::String));
                 cond(NE, end);

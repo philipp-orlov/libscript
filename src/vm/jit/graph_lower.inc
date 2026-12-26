@@ -755,8 +755,29 @@ struct GraphLower
         if (es.size() == 1 && !(shapeLessons() && !es[0].view && !es[0].absent && !es[0].watched && !B.ssaMethodConst(i_, &bits))) {
             const Baseline::ReadEntry& e = es[0];
             const std::uint32_t aux = B.liveShape(e.shape)->aux;
-            if (e.view)
-                return false;
+            if (e.view) {
+                if (noted(i_, note::Shape) || (e.view != 1 && e.view != 2 && (e.view < 5 || e.view > 7)))
+                    return false;
+                if (e.validity)
+                    ckValid(e.validity);
+                ckEpoch();
+                const Id tok = ckShape(o, e.shape);
+                if (e.view == 1) {
+                    const Id len = make(NOp::LdViewLen, ty::Int, o, make(NOp::CkView, 0, o, tok));
+                    at(len).aux = 1;
+                    def(len);
+                    return true;
+                }
+                std::uint64_t fn = 0;
+                switch (e.view) {
+                case 2: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<2>); break;
+                case 5: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<5>); break;
+                case 6: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<6>); break;
+                default: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<7>); break;
+                }
+                def(callC(ty::Num, fn, {CCallee::kVm, 0}, o));
+                return true;
+            }
             if (e.absent) {
                 if (e.validity)
                     ckValid(e.validity);
@@ -1348,6 +1369,8 @@ struct GraphLower
                 def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaHasOwn), {kVm, 0, 1}, arg(from), arg(from + 1)));
                 return true;
             }
+            if (nat == dataViewAccessNative())
+                return viewCall(f);
             return false;
         }
         JSFunction* f = B.ssaLeafCallee(i_, ssa::kNone);
@@ -1402,6 +1425,79 @@ struct GraphLower
             return true;
         }
         return false;
+    }
+    /// `view.getFloat64(i, little)` and the others: the bytes read or written here.
+    bool viewCall(JSFunction* f)
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const auto bits = reinterpret_cast<std::intptr_t>(f->rare()->nativeData);
+        const ElemKind kind = ElemKind(bits & 255);
+        const bool set = (bits & 256) != 0, flt = kind == ElemKind::Float32 || kind == ElemKind::Float64;
+        const int size = int(kElemSize[std::size_t(kind)]);
+        const unsigned most = set ? 3 : 2;
+        if (kind >= ElemKind::BigInt64 || in.c + 1u < most || in.c > most)
+            return false;
+        if (set && !(think(in.b + 3u) & ty::Num))
+            return false;
+        // The order: known here, or a boolean.
+        const Id l = in.c == most ? asTag(reg(in.b + 1u + most)) : kNo;
+        std::uint8_t little = l == kNo ? 2 : 0;  // (1 little, 2 big, 0 as `l` says)
+        if (l != kNo && at(l).op == NOp::KTag) {
+            const JSValue k = JSValue::raw(at(l).imm);
+            if (!k.isBool() && !k.isUndefined())
+                return false;
+            little = k.isBool() && k.asBool() ? 1 : 2;
+        }
+        B.holdValue(toJSValue(f));
+        ckBits(asTag(reg(in.b)), toJSValue(f).bits);
+        if (!little)
+            ckType(l, ty::Bool);
+        const Id o = asTag(reg(in.b + 1u));
+        const Id idx = index(in.b + 2u);
+        const Id x = !set ? kNo : flt ? asF64(reg(in.b + 3u)) : asBits(reg(in.b + 3u));
+        const Id tok = make(NOp::CkView, 0, o, ckObj(o));
+        const Id len = make(NOp::LdViewLen, ty::Int, o, tok);
+        at(len).aux = std::uint32_t(size);
+        const Id in1 = make(NOp::CkBound, 0, idx, len);
+        const Id data = make(NOp::LdViewData, 0, o, tok);
+        Node n;
+        n.op = set ? NOp::StView : NOp::LdView;
+        n.aux = std::uint32_t(kind);
+        n.cond = little;
+        n.in[0] = data;
+        n.in[1] = idx;
+        n.in[2] = set ? x : in1;
+        n.in[3] = little ? kNo : l;
+        n.imm = little ? little : std::uint64_t(l) << 8;  // (tells one read from another: `placeOf`)
+        if (!set) {
+            n.rep = flt ? Rep::F64 : Rep::I32;
+            n.type = flt ? ty::Num : ty::Int;
+            n.flag = flt ? kFDirty : 0;
+        }
+        const Id v = put(n);
+        def(set ? konst(JSValue::undefined()) : kind == ElemKind::Uint32 ? make(NOp::U2F, ty::Num, v) : v);
+        return true;
+    }
+    /// What the native getter `view` (`Baseline::ssaViewGetter`) says of a cell of its class: 0 when it has to say more.
+    template <std::uint32_t view>
+    static std::uint64_t graphViewGet(VM* vm, std::uint64_t cell) noexcept
+    {
+        JSObject* const o = asObject(JSValue::raw(cell));
+        const ObjClass cls = o->cls();
+        if (view == 2 && cls == ObjClass::DataView) {
+            const auto* s = (o->h.flags & cellflags::kHasRare) ? static_cast<const ViewState*>(o->rare()->ext) : nullptr;
+            const auto* b = s && !s->tracking && s->buffer.isCell() ? static_cast<const BufferState*>(asObject(s->buffer)->rare()->ext) : nullptr;
+            return b && !b->detached && std::size_t(s->offset) + s->length <= b->size ? JSValue::boxNumber(double(s->offset)).bits : 0;
+        }
+        if (view == 7 && cls == ObjClass::ArrayBuffer) {
+            const auto* b = (o->h.flags & cellflags::kHasRare) ? static_cast<const BufferState*>(o->rare()->ext) : nullptr;
+            return b && !b->shared ? JSValue::boxNumber(double(b->size)).bits : 0;
+        }
+        if ((view == 5 && cls == ObjClass::Map) || (view == 6 && cls == ObjClass::Set))
+            return JSValue::boxNumber(double(tableSizeOf(o))).bits;
+        (void)vm;
+        return 0;
     }
     static std::uint64_t graphLocaleCompare(std::uint64_t a, std::uint64_t b) noexcept
     {

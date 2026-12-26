@@ -1406,6 +1406,12 @@ ObjClass tableSizeClass(void* data) noexcept
     return bi::kindOf(data).cls;
 }
 
+std::uint32_t tableSizeOf(JSObject* table) noexcept
+{
+    const bi::TableState* t = bi::tableOf(table);
+    return t ? std::uint32_t(t->size()) : 0;
+}
+
 TableLayout tableLayout() noexcept
 {
     static const TableLayout layout = [] {

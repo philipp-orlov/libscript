@@ -167,6 +167,8 @@ FastNative arrayBufferGetterNative() noexcept;
 /// The getter of `size` of `Map.prototype` and `Set.prototype`, and the class its data says.
 FastNative tableSizeNative() noexcept;
 ObjClass tableSizeClass(void* data) noexcept;
+/// How many entries a Map or a Set has.
+std::uint32_t tableSizeOf(JSObject* table) noexcept;
 /// Where compiled code reads the size of a Map or Set in its state: the first and the last entry (`entries` and the
 /// word after it), 32 bytes each, and how many of them are deleted. Not `ok` when the entries are not kept so.
 /// Also where optimized code probes the key index (`slots`, its begin and end) and an entry's `key`, `value` and `live`.

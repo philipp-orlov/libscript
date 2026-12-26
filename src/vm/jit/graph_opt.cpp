@@ -53,7 +53,8 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::LdLen: case NOp::LdElems: case NOp::LdPacked: return mm::Len;
     case NOp::LdElem: case NOp::LdElemF: return mm::Elem;
     case NOp::LdTyLen: case NOp::LdTyData: return mm::TyHdr;
-    case NOp::LdTyped: return mm::Typed;
+    case NOp::CkView: case NOp::LdViewLen: case NOp::LdViewData: return mm::TyHdr;
+    case NOp::LdTyped: case NOp::LdView: return mm::Typed;
     case NOp::LdBox: return mm::Box;
     case NOp::LdFrame: return mm::Frame;
     default: return 0;
@@ -67,7 +68,7 @@ std::uint16_t writesOf(const Node& n) noexcept
     case NOp::StPoly: return n.cond ? mm::Slot | mm::Shape : mm::Slot;  // (`cond`: one of them gains the property)
     case NOp::StAdd: return mm::Slot | mm::Shape;
     case NOp::StBox: return mm::Box;
-    case NOp::StTyped: return mm::Typed;
+    case NOp::StTyped: case NOp::StView: return mm::Typed;
     case NOp::StElemI: case NOp::StElemF: case NOp::StElemN: return mm::Elem;
     case NOp::PutElem: return mm::Elem | mm::Len | (n.aux ? mm::Shape : 0);
     case NOp::ArrCall: return mm::Elem | mm::Len;

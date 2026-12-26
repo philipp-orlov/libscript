@@ -124,12 +124,36 @@ void noteHeld(GCObject* cell) noexcept
         cell->listed = 1;
         rt = cell->rt;
     }
+    if (rt->held.size() >= rt->heldRoom_)
+        rt->dropHeld();
     rt->held.push_back(cell);
 }
 
 }  // namespace detail
 
 namespace internal {
+
+/// Most counts are taken for the length of a call. Their cells are still in the caches when this comes every few hundred,
+/// and in none when a collection does it for all.
+void ContextImpl::dropHeld() noexcept
+{
+    std::size_t kept = 0;
+    for (GCObject* c : held) {
+        if (detail::cellCount(c)) {
+            held[kept++] = c;
+            continue;
+        }
+#if SCRIPT_VM
+        if (vm::isVmCell(c)) {
+            vm::headerOf(c)->gc = 0;
+            continue;
+        }
+#endif
+        c->listed = 0;
+    }
+    held.resize(kept);
+    heldRoom_ = std::max<std::size_t>(512, kept * 2);
+}
 
 // --------------------------------------------------------- shared cells ---
 

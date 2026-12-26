@@ -445,18 +445,9 @@ struct VM::Tracer
     template <class M>
     void roots(M& m)
     {
-        std::size_t kept = 0;
-        for (detail::GCObject* c : ctx.held) {
-            if (detail::cellCount(c)) {
-                ctx.held[kept++] = c;
-                m.cell(c);
-            } else if (isVmCell(c)) {
-                headerOf(c)->gc = 0;
-            } else {
-                c->listed = 0;
-            }
-        }
-        ctx.held.resize(kept);
+        ctx.dropHeld();
+        for (detail::GCObject* c : ctx.held)
+            m.cell(c);
 
         // The VM itself: whatever it keeps in a field of its own. Not the views made lately, which it does not keep alive.
         std::fill(std::begin(vm.rootHits_), std::end(vm.rootHits_), RootHit{});

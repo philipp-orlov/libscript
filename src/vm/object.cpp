@@ -269,7 +269,8 @@ JSArray* VM::newArray(JSObject* proto, std::uint32_t length, std::uint32_t capac
     a->packed = 0;
     a->site = 0;
     a->capacity = inCell;
-    a->reserve(*this, capacity);
+    if (capacity > inCell)
+        a->reserve(*this, capacity);
     if (length) {
         for (std::uint32_t i = 0; i < length; ++i)
             a->store[i] = JSValue::hole();

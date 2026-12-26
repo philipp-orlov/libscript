@@ -3050,19 +3050,19 @@ private:
     }
     /// An empty array of `Array.prototype`, its elements in place, made as `VM::newArray` does; else `slow`. The array,
     /// owned, in rax; clobbers rcx, rdx, rsi. False when it cannot be done here at all. `cls`: its kind, and `site`:
-    /// the place that makes it (`JSArray::site`).
-    bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0)
+    /// the place that makes it (`JSArray::site`). `places`: for how many elements, `kSmall` to `kMostSmall`.
+    bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0, std::uint32_t places = JSArray::kSmall)
     {
         CellHeader h{};
         h.shape = vm_.rootShapeFor(cls == ObjClass::Arguments ? vm_.protos.arguments : vm_.protos.array, 0)->id;
         h.cls = std::uint8_t(cls);
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
-        allocCellHere(sizeof(JSArray), h, slow, false);
+        allocCellHere(JSArray::bytesFor(places), h, slow, false);
         static_assert(offsetof(JSArray, capacity) == offsetof(JSArray, length) + 4, "length and capacity in one store");
         a_.mov(mem(RAX, kObjSlots), 0);
         a_.lea(RDX, mem(RAX, std::int32_t(offsetof(JSArray, small))));
         a_.mov(mem(RAX, kArrayElems), RDX);
-        a_.movImm(RDX, std::uint64_t(JSArray::kSmall) << 32);
+        a_.movImm(RDX, std::uint64_t(places) << 32);
         a_.mov(mem(RAX, kArrayLength), RDX);
         static_assert(offsetof(JSArray, site) == offsetof(JSArray, packed) + 4, "packed and site in one store");
         a_.movImm(RDX, std::uint64_t(site) << 32);
@@ -6587,7 +6587,7 @@ void Baseline::emit(std::uint32_t i)
             break;
         }
         // A literal of a few elements: the array made here, its elements in place.
-        if (in.b > JSArray::kSmall) {
+        if (in.b > (in.c ? JSArray::kSmall : JSArray::kMostSmall)) {
             helperOp(i, &helperThunk<jitNewArray>);
             break;
         }
@@ -6613,7 +6613,7 @@ void Baseline::emit(std::uint32_t i)
             a_.mov8(mem(RAX, kHdrCls), RCX);
             a_.bind(made);
         } else {
-            allocArray(sl);
+            allocArray(sl, ObjClass::Array, 0, std::max<std::uint32_t>(in.b, JSArray::kSmall));
         }
         write(in.a, RAX);
         break;

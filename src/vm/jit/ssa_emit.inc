@@ -3744,10 +3744,13 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         a_.cmpI32(mem(R13, kFrameArgc), std::int32_t(restFrom(code_) + in.a));
         ssaCondEdges(b, in.a ? CNE : CA);
         return true;
-    case Op::JNotScriptFn: {
+    case Op::JNotScriptFn: case Op::JNotPlainIter: {
         Label no;
         loadValue(name_[in.a], RAX);
-        scriptFnTest(RAX, no);
+        if (op == Op::JNotScriptFn)
+            scriptFnTest(RAX, no);
+        else
+            plainIterTest(RAX, no);
         ssaEdge(b, bl.succs[0], false);
         a_.bind(no);
         ssaEdge(b, bl.succs[1], true);
@@ -9273,7 +9276,7 @@ bool Baseline::ssaNative(std::uint32_t i)
     case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge:
         return !failed;
     case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined: case Op::JHole:
-    case Op::JNotCode: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
+    case Op::JNotCode: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPlainIter: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
         return true;
     case Op::ForInHas:
         return !failed;
@@ -13433,12 +13436,9 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
             Label none;
             loadValue(name_[in.b], RDX);
             a_.movImm(RAX, kUndefined);
-            needObjV(name_[in.b], RDX, none);
+            needObject(RDX, none);  // (what comes after hears of nothing: both ways go on there)
             a_.cmpI8(mem(RDX, kHdrCls), std::uint8_t(ObjClass::Proxy));
             a_.jcc(CNE, none);
-            a_.mov(RDX, mem(RDX, kObjSlots));
-            a_.mov(RDX, mem(RDX, -16));
-            a_.mov(RDX, mem(RDX, kRareExt));
             a_.mov(RAX, mem(RDX, in.c == 1 ? kProxyHandler : kProxyTarget));
             a_.bind(none);
             ssaDef(i, 0);
@@ -13447,15 +13447,12 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
         Label have;
         if (part) {
             // Its trap, where the handler's `TrapSet` says it is (`quickTrap`; what is no function goes no further).
-            Label ask, ok;
+            Label ask, ok, some;
             loadValue(name_[in.b], RDX);
             a_.movImm(RAX, kUndefined);
-            needObjV(name_[in.b], RDX, have);
+            needObject(RDX, have);
             a_.cmpI8(mem(RDX, kHdrCls), std::uint8_t(ObjClass::Proxy));
             a_.jcc(CNE, have);
-            a_.mov(RDX, mem(RDX, kObjSlots));
-            a_.mov(RDX, mem(RDX, -16));
-            a_.mov(RDX, mem(RDX, kRareExt));
             a_.mov(RCX, mem(RDX, kProxyTraps));
             a_.test(RCX, RCX);
             a_.jcc(CE, ask);
@@ -13472,6 +13469,11 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
             a_.cmpI32(mem(RSI, kValidityValid), 0);
             a_.jcc(CE, ask);
             a_.bind(ok);
+            a_.cmpI32(mem(RDX, std::int32_t(offsetof(TrapSet::Slot, index))), std::int32_t(VM::kMegaAbsent));
+            a_.jcc(CNE, some);
+            a_.movImm(RAX, kUndefined);
+            a_.jmp(have);
+            a_.bind(some);
             a_.mov(RDI, mem(RDX, kTrapHolder));
             megaLoad();
             a_.jmp(have);
@@ -13482,10 +13484,7 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
         if (!part) {
             // The usual target, as `unpinned` has it: a plain object or an array with nothing that limits the answer.
             Label ask;
-            a_.mov(RDX, mem(RSI, kObjSlots));
-            a_.mov(RDX, mem(RDX, -16));
-            a_.mov(RDX, mem(RDX, kRareExt));
-            a_.mov(RDX, mem(RDX, kProxyTarget));
+            a_.mov(RDX, mem(RSI, kProxyTarget));
             a_.movImm(RCX, reinterpret_cast<std::uint64_t>(vm_.global));
             a_.cmp(RDX, RCX);
             a_.jcc(CE, ask);
@@ -13873,9 +13872,9 @@ bool Baseline::ssaDecide(const ssa::Graph& g)
             any = true;
             continue;
         }
-        if (op == Op::JNotScriptFn) {
+        if (op == Op::JNotScriptFn || op == Op::JNotPlainIter) {
             // A `for...of` that has met no iterator of a program's: the way that takes any (`IterNext` there tells an array by
-            // itself, and leaves when it is none).
+            // itself, and leaves when it is none; `IterInit` likewise).
             const std::uint32_t next = std::uint32_t(opt::jumpTarget(*code_, bl.last));
             auto noted = [&](std::uint32_t j) { return j < code_->prof.size() && (code_->prof[j] & opt::kProfFailed); };
             if (noted(bl.last) || noted(next))

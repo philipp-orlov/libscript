@@ -55,126 +55,98 @@ namespace {
 
 struct Reaction
 {
-    Handle derived;  ///< the promise `then` made, or undefined for an internal reaction
-    Handle onFulfilled, onRejected;  ///< functions, or undefined to pass the outcome on
+    JSValue derived;  ///< the promise `then` made, or undefined for an internal reaction
+    JSValue onFulfilled, onRejected;  ///< functions, or undefined to pass the outcome on
     /// The job that runs it: 0 a `then`; for an `await`, 4 (`onFulfilled` is the generator of an async function that waits,
     /// `derived` the promise of its function) or 6 (`onFulfilled` is the async generator object that waits); 8 an element of
     /// Promise.all (`combinatorValue`); 12 a `finally` (`onFulfilled` is its function, `finallyJob`).
     std::uint8_t job = 0;
-    bool set = false;
 };
 
-/// The reactions of a promise after its first: the list and its room from the payload pool, not the general allocator.
-struct MoreReactions : Vec<Reaction>
+/// The reactions of a promise after its first, in its `Rare`.
+struct PromiseMore : NativeState
 {
-    static void* operator new(std::size_t bytes) { return payload_cache::take(bytes); }
-    static void operator delete(void* p, std::size_t bytes) noexcept { payload_cache::give(p, bytes); }
-};
-
-struct PromiseData : NativeState
-{
-    enum State : std::uint8_t { Pending, Fulfilled, Rejected };
-    State state = Pending;
-    bool handled = false;
-    /// The last pair of resolve and reject functions that ran (each pair has the next number, from 1). A pair is made
-    /// only after the one before it ran (the constructor's, then one for each thenable it is resolved with), so a pair
-    /// whose number is this or below has run: the "already resolved" record of the specification, with no cell.
-    std::uint32_t pairsUsed = 0;
-    JSValue result = JSValue::undefined();
-    Reaction first;  ///< most promises have one; the ones after it are in `more`
-    MoreReactions* more = nullptr;  ///< made for the second reaction; gone when they run
-    /// The async context of the reaction that settles this promise (the `then` that made it, or the last `await` of
-    /// the async function it is the result of), owned; set only once a host has set a context (`asyncContextUsed`).
-    /// Here rather than in the reaction: the cell has room, and the reaction stays small.
-    JSValue reactionContext = JSValue::undefined();
-
-    /// `self`: the promise whose state this is.
-    void add(VM& vm, JSValue self, Reaction r)
-    {
-        r.set = true;
-        if (first.set) {
-            if (!more) {
-                more = new MoreReactions();
-                vm.needsFinalizer(asObject(self));
-            }
-            more->push_back(std::move(r));
-        } else
-            first = std::move(r);
-    }
-    /// (The reactions' handles let go of their values as members; `clear_` is for an object that stays.)
-    ~PromiseData() override
-    {
-        release(result);
-        release(reactionContext);
-        delete more;
-    }
-    void clear(VM&) noexcept override { clear_(); }
-    void clear_() noexcept
-    {
-        release(result);
-        result = JSValue::undefined();
-        release(reactionContext);
-        reactionContext = JSValue::undefined();
-        first = Reaction();
-        delete more;
-        more = nullptr;
-    }
+    Vec<Reaction> list;
     void values(Vec<JSValue>& out) const override
     {
-        out.push_back(result);
-        if (!reactionContext.isUndefined())
-            out.push_back(reactionContext);
-        auto push = [&](const Reaction& r) {
-            out.push_back(r.derived.get());
-            out.push_back(r.onFulfilled.get());
-            out.push_back(r.onRejected.get());
-        };
-        push(first);
-        if (more)
-            for (const Reaction& r : *more)
-                push(r);
+        for (const Reaction& r : list) {
+            out.push_back(r.derived);
+            out.push_back(r.onFulfilled);
+            out.push_back(r.onRejected);
+        }
     }
+    void clear(VM&) noexcept override { list.clear(); }
 };
 
-static_assert(sizeof(PromiseData) <= JSObject::kPromiseStateBytes && alignof(PromiseData) <= 8,
-              "a promise's state fits in its cell");
-
-/// A promise's state, in its own cell after its slots in place: no allocation of its own, and no load to find it.
-inline PromiseData* dataOf(JSValue v)
+inline JSPromise* promiseOf(JSValue v)
 {
-    if (isObject(v) && asObject(v)->cls() == ObjClass::Promise)
-        return static_cast<PromiseData*>(asObject(v)->embeddedState());
-    return nullptr;
+    return isObject(v) && asObject(v)->cls() == ObjClass::Promise ? static_cast<JSPromise*>(asObject(v)) : nullptr;
 }
 
-/// The async context kept on `derived` for the reaction that settles it, or undefined.
-JSValue reactionContextOf(JSValue derived)
+inline PromiseMore* moreOf(JSPromise* p)
 {
-    const PromiseData* d = dataOf(derived);
-    return d ? d->reactionContext : JSValue::undefined();
+    Rare* const r = p->rare();
+    return r ? static_cast<PromiseMore*>(r->ext) : nullptr;
 }
 
-/// `rootShapeFor(proto, 3)`, remembered for `Promise.prototype`.
+/// A reaction of the pending promise `p`, which is handled from now on. Its job runs in the async context of now: once a
+/// host has set one, a pair in place of `derived` keeps it (`takeDerived`), where that is a promise.
+void addReaction(VM& vm, JSPromise* p, Reaction r)
+{
+    if (vm.asyncContextUsed && !vm.asyncContext.isUndefined() && promiseOf(r.derived))
+        r.derived = JSValue::cell(reinterpret_cast<CellPtr>(vm.newGetterSetter(r.derived, vm.asyncContext)));
+    p->h.own8 |= JSPromise::kHandled;
+    if (!(p->h.own8 & JSPromise::kReaction)) {
+        p->first = r.derived;
+        p->onFulfilled = r.onFulfilled;
+        p->onRejected = r.onRejected;
+        p->h.own8 |= std::uint8_t(JSPromise::kReaction | r.job << JSPromise::kJobShift);
+        return;
+    }
+    Rare& rare = p->rareOf(vm);
+    if (!rare.ext)
+        rare.ext = new PromiseMore();
+    static_cast<PromiseMore*>(rare.ext)->list.push_back(r);
+}
+
+/// What `addReaction` was given as `derived`; the context goes to `context` (undefined for none).
+JSValue takeDerived(VM& vm, JSValue kept, JSValue* context)
+{
+    *context = JSValue::undefined();
+    if (!vm.asyncContextUsed || !kept.isCell() || !isVmCell(kept.asCell()) || kindOf(kept.asCell()) != Kind::GetterSetter)
+        return kept;
+    const auto* const pair = reinterpret_cast<const GetterSetter*>(kept.asCell());
+    *context = pair->setter;
+    return pair->getter;
+}
+
+/// `rootShapeFor(proto, 0)`, remembered for `Promise.prototype`.
 inline Shape* promiseRootFor(VM& vm, JSObject* proto)
 {
     if (proto == vm.protos.promise && vm.promiseRoot) [[likely]]
         return vm.promiseRoot;
     if (proto != vm.protos.promise)
-        return vm.rootShapeFor(proto, JSObject::kPromiseSlots);
+        return vm.rootShapeFor(proto, 0);
     if (!vm.promiseRoot)
-        vm.promiseRoot = vm.rootShapeFor(proto, JSObject::kPromiseSlots);
+        vm.promiseRoot = vm.rootShapeFor(proto, 0);
     return vm.promiseRoot;
 }
 
 JSValue newPromiseObject(VM& vm, JSObject* proto = nullptr)
 {
-    constexpr std::uint8_t aux = JSObject::kPromiseSlots;
-    auto* o = static_cast<JSObject*>(
-        vm.allocCell(JSObject::bytesFor(aux) + JSObject::kPromiseStateBytes, Kind::Object, ObjClass::Promise, aux));
-    o->h.shape = promiseRootFor(vm, proto ? proto : vm.protos.promise)->id;
-    o->slots = nullptr;
-    ::new (static_cast<void*>(o->embeddedState())) PromiseData();
-    return toJSValue(o);
+    auto* p = static_cast<JSPromise*>(vm.allocCell(sizeof(JSPromise), Kind::Object, ObjClass::Promise));
+    p->h.shape = promiseRootFor(vm, proto ? proto : vm.protos.promise)->id;
+    p->slots = nullptr;
+    p->first = p->onFulfilled = p->onRejected = JSValue::undefined();
+    return toJSValue(p);
+}
+
+/// A promise fulfilled with `value`, which is no thenable.
+JSValue newFulfilled(VM& vm, JSValue value)
+{
+    const JSValue made = newPromiseObject(vm);
+    promiseOf(made)->settled(JSPromise::Fulfilled, value);
+    return made;
 }
 
 /// An `AggregateError` for the reasons `results` holds, owned.
@@ -208,35 +180,31 @@ JSValue takeException(VM& vm)
     return e;
 }
 
-void settle(VM& vm, JSValue promise, PromiseData::State state, JSValue value)
+void settle(VM& vm, JSValue promise, JSPromise::State state, JSValue value)
 {
-    PromiseData* d = dataOf(promise);
-    if (!d || d->state != PromiseData::Pending)
+    JSPromise* const p = promiseOf(promise);
+    if (!p || p->state() != JSPromise::Pending)
         return;
-    retain(value);
-    d->result = value;
-    d->state = state;
+    const Reaction first{p->first, p->onFulfilled, p->onRejected, std::uint8_t(p->h.own8 >> JSPromise::kJobShift)};
+    const bool reaction = (p->h.own8 & JSPromise::kReaction) != 0;
+    p->settled(state, value);
     // (A promise that is only watched has reactions and is not handled.)
-    if (state == PromiseData::Rejected && !d->handled) {
-        retain(promise);
+    if (state == JSPromise::Rejected && !p->handled())
         vm.rejectedUnhandled.push_back(promise);
-    }
-    if (!d->first.set)
+    if (!reaction)
         return;
-    // (The job takes over what the reaction holds.)
-    auto run = [&](Reaction& r) {
-        const bool fulfilled = state == PromiseData::Fulfilled;
-        const JSValue context = vm.asyncContextUsed ? reactionContextOf(r.derived.get()) : JSValue::undefined();
-        retain(value);
-        vm.enqueueOwned(context, r.job + (fulfilled ? 0 : 1), (r.job || fulfilled ? r.onFulfilled : r.onRejected).take(),
-                        r.derived.take(), value);
-        r = Reaction();
+    const auto run = [&](const Reaction& r) {
+        const bool fulfilled = state == JSPromise::Fulfilled;
+        JSValue context;
+        const JSValue derived = takeDerived(vm, r.derived, &context);
+        vm.enqueueOwned(context, r.job + (fulfilled ? 0 : 1), r.job || fulfilled ? r.onFulfilled : r.onRejected, derived, value);
     };
-    const std::unique_ptr<MoreReactions> more(std::exchange(d->more, nullptr));
-    run(d->first);
-    if (more)
-        for (Reaction& r : *more)
+    run(first);
+    if (PromiseMore* const more = moreOf(p)) {
+        for (const Reaction& r : more->list)
             run(r);
+        more->list.clear();
+    }
 }
 
 /// Whether `constructor` and `then` of promises, their species and `Promise.resolve` are as made.
@@ -270,12 +238,12 @@ inline bool methodsPristine(VM& vm) { return vm.promiseEpoch == vm.globalEpoch |
 inline bool promisePristine(VM& vm, JSValue p)
 {
     JSObject* proto = vm.protos.promise;
-    if (!dataOf(p) || !proto || asObject(p)->h.shape != promiseRootFor(vm, proto)->id)
+    if (!promiseOf(p) || !proto || asObject(p)->h.shape != promiseRootFor(vm, proto)->id)
         return false;
     return methodsPristine(vm);
 }
 
-void rejectPromise(VM& vm, JSValue promise, JSValue reason) { settle(vm, promise, PromiseData::Rejected, reason); }
+void rejectPromise(VM& vm, JSValue promise, JSValue reason) { settle(vm, promise, JSPromise::Rejected, reason); }
 
 /// Whether `o` is a plain object or an array with no `then` of its own or on its prototypes, all of them ordinary objects:
 /// what resolves to it is fulfilled with no lookup. The shapes found so are kept while `globalEpoch` stands, which also says
@@ -321,7 +289,7 @@ void resolvePromise(VM& vm, JSValue promise, JSValue resolution)
         return;
     }
     if (!isObject(resolution) || noThen(vm, asObject(resolution))) {
-        settle(vm, promise, PromiseData::Fulfilled, resolution);
+        settle(vm, promise, JSPromise::Fulfilled, resolution);
         return;
     }
     if (promisePristine(vm, resolution)) {
@@ -337,7 +305,7 @@ void resolvePromise(VM& vm, JSValue promise, JSValue resolution)
     }
     Handle thenKeep = Handle::adopt(then);
     if (!isFunction(then)) {
-        settle(vm, promise, PromiseData::Fulfilled, resolution);
+        settle(vm, promise, JSPromise::Fulfilled, resolution);
         return;
     }
     vm.enqueueJob(2, promise, resolution, then);
@@ -360,18 +328,18 @@ JSFunction* closureFn(VM& vm, FastNative fn, JSValue a, JSValue b, std::uint32_t
 Rare& carried(void* data) { return *static_cast<JSFunction*>(data)->rare(); }
 
 /// A resolve (`which` 0) or reject function of `promise`: one cell, with the promise in its one variable and the
-/// number of its pair in its flags (`PromiseData::pairsUsed`), and the slot header and `Rare` all of its kind share
+/// number of its pair in its flags (`JSPromise`), and the slot header and `Rare` all of its kind share
 /// (`VM::resolverShared`).
 NATIVE(sharedResolverFn)
 {
     UNUSED();
     JSFunction* f = vm.nativeCallee;
     const JSValue promise = JSValue::cell(reinterpret_cast<CellPtr>(f->upvals()[0]));
-    PromiseData* d = dataOf(promise);
+    JSPromise* d = promiseOf(promise);
     const std::uint32_t pair = (f->flags >> JSFunction::kPairShift) & JSFunction::kPairMask;
-    if (pair <= d->pairsUsed)
+    if (pair <= d->h.own16)
         return JSValue::undefined();
-    d->pairsUsed = pair;
+    d->h.own16 = std::uint16_t(pair);
     if (f->rare()->fnState == 0)
         resolvePromise(vm, promise, arg(args, argc, 0));
     else
@@ -422,10 +390,10 @@ void makeResolvers(VM& vm, JSValue promise, Handle* resolve, Handle* reject, int
     if (!vm.resolverShape) [[unlikely]]  // (of each realm: its functions' root)
         vm.resolverShape = vm.rootShapeFor(vm.protos.function, 0)->id;
     if (count == 3) {  // only the reject function (`promiseNewInPlace`)
-        *reject = Handle::adopt(toJSValue(resolverCell(vm, 1, promise, dataOf(promise)->pairsUsed + 1, vm.resolverShape)));
+        *reject = Handle::adopt(toJSValue(resolverCell(vm, 1, promise, promiseOf(promise)->h.own16 + 1, vm.resolverShape)));
         return;
     }
-    const std::uint32_t pair = dataOf(promise)->pairsUsed + 1;
+    const std::uint32_t pair = promiseOf(promise)->h.own16 + 1;
     if (count >= 1)
         *resolve = Handle::adopt(toJSValue(resolverCell(vm, 0, promise, pair, vm.resolverShape)));
     if (count >= 2)
@@ -446,56 +414,30 @@ int resolversSeen(JSValue executor)
     return c->nparams < 2 ? int(c->nparams) : 2;
 }
 
-/// The current async context, kept on `derived` (a promise; anything else keeps none) for the reaction that settles it.
-void keepReactionContext(VM& vm, JSValue derived)
-{
-    if (PromiseData* d = dataOf(derived)) {
-        retain(vm.asyncContext);
-        release(d->reactionContext);
-        d->reactionContext = vm.asyncContext;
-    }
-}
-
 void performThen(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRejected, JSValue derived)
 {
-    PromiseData* d = dataOf(promise);
+    JSPromise* d = promiseOf(promise);
     const JSValue f = isFunction(onFulfilled) ? onFulfilled : JSValue::undefined();
     const JSValue r = isFunction(onRejected) ? onRejected : JSValue::undefined();
-    d->handled = true;
-    if (d->state == PromiseData::Pending) {
-        if (!d->first.set) {
-            // (Its handles hold undefined: no count is let go of.)
-            retain(derived);
-            retain(f);
-            retain(r);
-            d->first.derived.put(derived);
-            d->first.onFulfilled.put(f);
-            d->first.onRejected.put(r);
-            d->first.job = 0;
-            d->first.set = true;
-        } else
-            d->add(vm, promise, Reaction{Handle::retained(derived), Handle::retained(f), Handle::retained(r)});
-        if (vm.asyncContextUsed)
-            keepReactionContext(vm, derived);
-    } else if (d->state == PromiseData::Fulfilled)
-        vm.enqueueJob(0, f, derived, d->result);
+    d->h.own8 |= JSPromise::kHandled;
+    if (d->state() == JSPromise::Pending)
+        addReaction(vm, d, Reaction{derived, f, r});
+    else if (d->state() == JSPromise::Fulfilled)
+        vm.enqueueJob(0, f, derived, d->result());
     else
-        vm.enqueueJob(1, r, derived, d->result);
+        vm.enqueueJob(1, r, derived, d->result());
 }
 
 /// An `await` of `promise`: the generator goes on when it settles, with no function made for it. `job` is 4 for an
 /// async function, 6 for an async generator (see `Reaction::job`).
 void performAwait(VM& vm, JSValue promise, JSValue generator, JSValue result, std::uint8_t job = 4)
 {
-    PromiseData* d = dataOf(promise);
-    d->handled = true;
-    if (d->state == PromiseData::Pending) {
-        d->add(vm, promise, Reaction{Handle::retained(result), Handle::retained(generator), Handle(), job});
-        if (vm.asyncContextUsed)
-            keepReactionContext(vm, result);
-    } else {
-        vm.enqueueJob(job + (d->state == PromiseData::Fulfilled ? 0 : 1), generator, result, d->result);
-    }
+    JSPromise* d = promiseOf(promise);
+    d->h.own8 |= JSPromise::kHandled;
+    if (d->state() == JSPromise::Pending)
+        addReaction(vm, d, Reaction{result, generator, JSValue::undefined(), job});
+    else
+        vm.enqueueJob(job + (d->state() == JSPromise::Fulfilled ? 0 : 1), generator, result, d->result());
 }
 
 }  // namespace
@@ -508,10 +450,10 @@ bool awaitedAtOnce(VM& vm, JSValue v, JSValue* result)
         *result = v;
         return true;
     }
-    PromiseData* d = dataOf(v);
-    if (!d || d->state != PromiseData::Fulfilled || !promisePristine(vm, v))
+    JSPromise* d = promiseOf(v);
+    if (!d || d->state() != JSPromise::Fulfilled || !promisePristine(vm, v))
         return false;
-    *result = d->result;
+    *result = d->result();
     return true;
 }
 
@@ -522,7 +464,7 @@ JSValue promiseResolve(VM& vm, JSValue v)
 {
     // PromiseResolve(%Promise%, v): a promise is taken as it is only when its constructor is %Promise% (an ordinary
     // promise: the shape check); a subclass's, whose `then` may do more, is followed as a thenable.
-    if (dataOf(v)) {
+    if (promiseOf(v)) {
         bool same = promisePristine(vm, v);
         if (!same) {
             JSValue c = getProperty(vm, v, vm.atoms.constructor);
@@ -578,8 +520,8 @@ void runJob(VM& vm, const MicroJob& job)
                 return;
             }
             JSValue r = vm.callLight(job.a, JSValue::undefined(), &job.c, 1);
-            if (!isObject(r) && !r.isException() && dataOf(job.b)) [[likely]] {  // (the usual answer)
-                settle(vm, job.b, PromiseData::Fulfilled, r);
+            if (!isObject(r) && !r.isException() && promiseOf(job.b)) [[likely]] {  // (the usual answer)
+                settle(vm, job.b, JSPromise::Fulfilled, r);
                 release(r);
                 return;
             }
@@ -616,7 +558,13 @@ void runJob(VM& vm, const MicroJob& job)
                 return;
             }
             Handle resolve, reject;
-            makeResolvers(vm, job.a, &resolve, &reject);
+            JSValue of = job.a;
+            if (promiseOf(of)->h.own16 == JSFunction::kPairMask) {
+                // Its pairs have no number left: it follows a new promise, which the functions settle.
+                of = newPromiseObject(vm);
+                performThen(vm, of, JSValue::undefined(), JSValue::undefined(), job.a);
+            }
+            makeResolvers(vm, of, &resolve, &reject);
             JSValue callArgs[2] = {resolve.get(), reject.get()};
             JSValue r = vm.call(job.c, job.b, callArgs, 2);
             if (r.isException()) {
@@ -734,7 +682,7 @@ JSValue capabilityRecord(VM& vm, const Capability& c)
 NATIVE(promiseThen)
 {
     UNUSED();
-    if (!dataOf(self))
+    if (!promiseOf(self))
         return typeError(vm, "Promise.prototype.then called on incompatible receiver " + describe(vm, self));
     if (promisePristine(vm, self))
         return promiseThenInPlace(vm, self, arg(args, argc, 0), arg(args, argc, 1));
@@ -779,7 +727,7 @@ NATIVE(promiseCatch)
 /// PromiseResolve(C, x), owned; the exception sentinel on a failure.
 JSValue promiseResolveWith(VM& vm, JSValue c, JSValue x)
 {
-    if (dataOf(x)) {
+    if (promiseOf(x)) {
         if (c.bits == vm.promiseCtor.bits && promisePristine(vm, x)) {
             retain(x);
             return x;
@@ -878,15 +826,12 @@ NATIVE(promiseFinally)
         return typeError(vm, "Promise.prototype.finally called on a non-object");
     if (promisePristine(vm, self) && isFunction(arg(args, argc, 0))) {
         JSValue derived = newPromiseObject(vm);
-        PromiseData* d = dataOf(self);
-        d->handled = true;
-        if (d->state == PromiseData::Pending) {
-            d->add(vm, self, Reaction{Handle::retained(derived), Handle::retained(args[0]), Handle(), 12});
-            if (vm.asyncContextUsed)
-                keepReactionContext(vm, derived);
-        } else {
-            vm.enqueueJob(d->state == PromiseData::Fulfilled ? 12 : 13, args[0], derived, d->result);
-        }
+        JSPromise* d = promiseOf(self);
+        d->h.own8 |= JSPromise::kHandled;
+        if (d->state() == JSPromise::Pending)
+            addReaction(vm, d, Reaction{derived, args[0], JSValue::undefined(), 12});
+        else
+            vm.enqueueJob(d->state() == JSPromise::Fulfilled ? 12 : 13, args[0], derived, d->result());
         return derived;
     }
     Handle ctor = Handle::adopt(speciesConstructor(vm, self, vm.promiseCtor));
@@ -905,15 +850,8 @@ NATIVE(promiseResolveStatic)
     UNUSED();
     if (!isObject(self))
         return typeError(vm, "PromiseResolve called on non-object");
-    if (self.bits == vm.promiseCtor.bits && !isObject(arg(args, argc, 0))) {
-        const JSValue made = newPromiseObject(vm);
-        if (argc > 0) {
-            retain(args[0]);
-            dataOf(made)->result = args[0];
-        }
-        dataOf(made)->state = PromiseData::Fulfilled;
-        return made;
-    }
+    if (self.bits == vm.promiseCtor.bits && !isObject(arg(args, argc, 0)))
+        return newFulfilled(vm, arg(args, argc, 0));
     return promiseResolveWith(vm, self, arg(args, argc, 0));
 }
 
@@ -1008,16 +946,16 @@ NATIVE(promiseCtor)
     Handle made = Handle::adopt(newPromiseObject(vm, plain ? vm.protos.promise : asObject(self)->proto(vm)));
     const JSValue promise = made.get();
     Handle resolve, reject;
-    const std::uint32_t pair = dataOf(promise)->pairsUsed + 1;
+    const std::uint32_t pair = promiseOf(promise)->h.own16 + 1;
     makeResolvers(vm, promise, &resolve, &reject, resolversSeen(executor));
     const JSValue callArgs[2] = {resolve.get(), reject.get()};
     JSValue r = vm.callLight(executor, JSValue::undefined(), callArgs, 2);
     if (r.isException()) {
         // The reject function's steps, whether or not it was made.
         JSValue e = takeException(vm);
-        PromiseData* d = dataOf(promise);
-        if (pair > d->pairsUsed) {
-            d->pairsUsed = pair;
+        JSPromise* d = promiseOf(promise);
+        if (pair > d->h.own16) {
+            d->h.own16 = std::uint16_t(pair);
             rejectPromise(vm, promise, e);
         }
         release(e);
@@ -1240,13 +1178,12 @@ NATIVE(promiseCombinator)
             record->setAt(vm, 1, JSValue::boxNumber(record->at(1).asNumber() + 1));
             const JSValue bits = JSValue::int32(std::int32_t((index << 3) | (std::uint32_t(mode) << 1)));
             ++index;
-            PromiseData* d = isObject(v) ? dataOf(v) : nullptr;
-            if (d && d->state == PromiseData::Pending) {
-                d->handled = true;
-                d->add(vm, v, Reaction{Handle::retained(bits), Handle::retained(recordKeep.get()), Handle(), 8});
+            JSPromise* d = isObject(v) ? promiseOf(v) : nullptr;
+            if (d && d->state() == JSPromise::Pending) {
+                addReaction(vm, d, Reaction{bits, recordKeep.get(), JSValue::undefined(), 8});
             } else if (d) {
-                d->handled = true;
-                vm.enqueueJob(d->state == PromiseData::Fulfilled ? 8 : 9, recordKeep.get(), bits, d->result);
+                d->h.own8 |= JSPromise::kHandled;
+                vm.enqueueJob(d->state() == JSPromise::Fulfilled ? 8 : 9, recordKeep.get(), bits, d->result());
             } else {
                 vm.enqueueJob(8, recordKeep.get(), bits, v);
             }
@@ -1778,28 +1715,7 @@ void promiseNewInPlace(VM& vm, JSValue out[3], unsigned mask)
     out[2] = reject.take();
 }
 
-std::uint32_t promiseCellImage(VM& vm, std::uint64_t words[kPromiseStateWords])
-{
-    static_assert(JSObject::kPromiseStateBytes == 8 * kPromiseStateWords, "a promise's state in words");
-    alignas(PromiseData) unsigned char buffer[JSObject::kPromiseStateBytes] = {};
-    auto* d = ::new (static_cast<void*>(buffer)) PromiseData();
-    std::memcpy(words, buffer, sizeof buffer);
-    d->~PromiseData();
-    return promiseRootFor(vm, vm.protos.promise)->id;
-}
-
-PromiseLayout promiseLayout()
-{
-    static_assert(sizeof(PromiseData::State) == 1 && sizeof(PromiseData::pairsUsed) == 4 && sizeof(bool) == 1, "the sizes compiled code writes");
-    // PromiseData is not standard-layout (it has constructors), so offsetof is conditionally supported: GCC and Clang
-    // support it, and the code above reads these fields the same way.
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Winvalid-offsetof"
-    return PromiseLayout{std::int32_t(offsetof(PromiseData, state)), std::int32_t(offsetof(PromiseData, pairsUsed)),
-                         std::int32_t(offsetof(PromiseData, result)),
-                         std::int32_t(offsetof(PromiseData, first) + offsetof(Reaction, set))};
-#pragma GCC diagnostic pop
-}
+std::uint32_t promiseCellShape(VM& vm) { return promiseRootFor(vm, vm.protos.promise)->id; }
 
 std::uint32_t resolverCellImage(VM& vm, int which, void** slots)
 {
@@ -1820,10 +1736,10 @@ JSValue resolverCellOf(VM& vm, JSValue promise, int which)
 
 void promiseSettleFirst(VM& vm, JSValue promise, JSValue value, bool reject)
 {
-    PromiseData* d = dataOf(promise);
-    if (!d || d->pairsUsed >= 1)
+    JSPromise* d = promiseOf(promise);
+    if (!d || d->h.own16 >= 1)
         return;
-    d->pairsUsed = 1;
+    d->h.own16 = 1;
     if (reject)
         rejectPromise(vm, promise, value);
     else
@@ -1835,13 +1751,8 @@ JSValue promiseCallQuick(VM& vm, FastNative f, JSValue self, JSValue a, JSValue 
     if (f == promiseResolveStatic) {
         if (self.bits != vm.promiseCtor.bits)
             return JSValue::hole();
-        if (fulfillsAsItIs(vm, a)) {
-            const JSValue made = newPromiseObject(vm);
-            retain(a);
-            dataOf(made)->result = a;
-            dataOf(made)->state = PromiseData::Fulfilled;
-            return made;
-        }
+        if (fulfillsAsItIs(vm, a))
+            return newFulfilled(vm, a);
         if (!promisePristine(vm, a))
             return JSValue::hole();
         retain(a);
@@ -1861,10 +1772,11 @@ JSValue promiseThenInPlace(VM& vm, JSValue promise, JSValue onFulfilled, JSValue
 
 void hostWatchPromise(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRejected)
 {
-    PromiseData* d = dataOf(promise);
-    const bool handled = d->handled;
+    JSPromise* d = promiseOf(promise);
+    const bool handled = d->handled();
     release(promiseThenInPlace(vm, promise, onFulfilled, onRejected));
-    d->handled = handled;
+    if (!handled)
+        d->h.own8 &= std::uint8_t(~JSPromise::kHandled);
 }
 
 void hostSettlePromise(VM& vm, JSValue promise, bool reject, JSValue value)
@@ -1877,18 +1789,18 @@ void hostSettlePromise(VM& vm, JSValue promise, bool reject, JSValue value)
 
 int promiseStateOf(JSValue promise, JSValue* result)
 {
-    const PromiseData* d = dataOf(promise);
+    const JSPromise* d = promiseOf(promise);
     if (!d)
         return -1;
     if (result)
-        *result = d->result;
-    return int(d->state);
+        *result = d->result();
+    return int(d->state());
 }
 
 bool promiseHandled(JSValue promise)
 {
-    const PromiseData* d = dataOf(promise);
-    return !d || d->handled;
+    const JSPromise* d = promiseOf(promise);
+    return !d || d->handled();
 }
 
 void installPromise(VM& vm)
@@ -1957,38 +1869,22 @@ void installPromise(VM& vm)
 
 }  // namespace bi
 
-std::int32_t promiseResultOffset() noexcept
-{
-    static const std::int32_t offset = [] {
-        alignas(bi::PromiseData) char room[sizeof(bi::PromiseData)] = {};
-        auto* d = reinterpret_cast<bi::PromiseData*>(room);
-        return std::int32_t(JSObject::bytesFor(JSObject::kPromiseSlots)) +
-               std::int32_t(reinterpret_cast<const char*>(&d->result) - reinterpret_cast<const char*>(static_cast<NativeState*>(d)));
-    }();
-    return offset;
-}
-
 namespace bi {
 namespace {
 
 /// `settle` of a promise that is fulfilled with `value`, whose count goes along.
 void fulfillOwned(VM& vm, JSValue promise, JSValue value)
 {
-    PromiseData* d = dataOf(promise);
-    if (d->state != PromiseData::Pending || d->more || vm.asyncContextUsed) [[unlikely]] {
-        settle(vm, promise, PromiseData::Fulfilled, value);
-        release(value);
+    JSPromise* const p = promiseOf(promise);
+    const std::uint8_t was = p->h.own8;
+    if ((was & 3) != JSPromise::Pending || (p->h.flags & cellflags::kHasRare) || vm.asyncContextUsed) [[unlikely]] {
+        settle(vm, promise, JSPromise::Fulfilled, value);
         return;
     }
-    d->result = value;
-    d->state = PromiseData::Fulfilled;
-    if (!d->first.set)
-        return;
-    retain(value);
-    d->first.set = false;
-    vm.enqueueOwned(JSValue::undefined(), d->first.job, d->first.onFulfilled.take(), d->first.derived.take(), value);
-    if (!d->first.onRejected.get().isUndefined())
-        release(d->first.onRejected.take());
+    const JSValue derived = p->first, onFulfilled = p->onFulfilled;
+    p->settled(JSPromise::Fulfilled, value);
+    if (was & JSPromise::kReaction)
+        vm.enqueueOwned(JSValue::undefined(), was >> JSPromise::kJobShift, onFulfilled, derived, value);
 }
 
 }  // namespace
@@ -2009,7 +1905,7 @@ std::size_t VM::runThens()
                     __builtin_prefetch(reinterpret_cast<const char*>(v.asCell()) + at);
             };
             fetch(jobs.begin()[24].b, 0);
-            fetch(jobs.begin()[24].b, 64);
+            fetch(jobs.begin()[24].b, sizeof(JSPromise) - 1);
             fetch(jobs.begin()[12].a, 0);
             fetch(jobs.begin()[12].c, 0);
         }
@@ -2020,7 +1916,7 @@ std::size_t VM::runThens()
             jobs.pop_front();
             bi::performThen(*this, job.b, JSValue::undefined(), JSValue::undefined(), job.a);
             release(job.a);
-        } else if (job.kind == 0 && bi::dataOf(job.b)) {
+        } else if (job.kind == 0 && bi::promiseOf(job.b)) {
             JSValue result = job.c;
             if (job.a.isUndefined()) {
                 jobs.pop_front();

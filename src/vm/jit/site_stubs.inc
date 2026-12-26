@@ -39,7 +39,7 @@ constexpr HelperFn kSiteHelpers[] = {
     &helperThunk<jitGenStep>, &helperThunk<jitAsyncGenNext>, &helperThunk<jitDelegateDone>,
     &helperThunk<jitGetIteratorObj>, &helperThunk<jitNewRegExp>, &helperThunk<jitSharedRegExp>,
     &helperThunk<jitEnvHas>, &helperThunk<jitArgMap>, &helperThunk<jitArgLoad>, &helperThunk<jitArgStore>,
-    &helperThunk<jitDefPrivMethod>, &helperThunk<jitIterClose>, &helperThunk<jitUnary>,
+    &helperThunk<jitDefPrivMethod>, &helperThunk<jitIterBegin>, &helperThunk<jitIterClose>, &helperThunk<jitUnary>,
     &helperThunk<jitFreshThisIfBound>, &helperThunk<jitNewThis>, &helperThunk<jitProxyPart>,
     &helperThunk<jitTrapResult>, &helperThunk<jitNewBox>, &helperThunk<jitNewObject>, &helperThunk<jitNewArrayFilled>,
     &helperThunk<jitArrayPush>, &helperThunk<jitAppend>, &helperThunk<jitStepOne>, &helperThunk<jitInstanceOf>,
@@ -129,6 +129,8 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
             code_->elemProf.assign(code_->code.size(), 0);
         if (code_->elemKinds.empty())
             code_->elemKinds.assign(code_->code.size(), 0);
+        if (code_->prof.empty())  // (code that nobody has interpreted yet)
+            code_->prof.assign(code_->code.size() + code_->nparams + 2, 0);
         a_.mov(RAX, R(op == Op::GetElem ? in.b : in.a));
         a_.mov(RCX, R(op == Op::GetElem ? in.c : in.b));
         if (op == Op::PutElem)
@@ -1106,6 +1108,26 @@ void Baseline::writeSites(void** table)
     commitCode(span, a.buf.data(), a.buf.size());
     for (unsigned k = 0; k < unsigned(Site::Count); ++k)
         table[k] = at[k] || k == 0 ? span.rx + at[k] : nullptr;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    if (std::getenv("SCRIPT_VM_PERFMAP")) {
+        std::FILE* const map = std::fopen(("/tmp/perf-" + std::to_string(getpid()) + ".map").c_str(), "a");
+        static constexpr const char* kNames[] = {"Call", "New", "GetElem", "PutElem", "GetProp", "PutProp", "GetGlobal", "TypeOf",
+                                                 "InstanceOf", "Truth", "Strict", "Loose", "Lt", "Le", "Gt", "Ge"};
+        for (unsigned k = 0; map && k < unsigned(Site::Count); ++k) {
+            if (!table[k])
+                continue;
+            std::int32_t end = std::int32_t(a.buf.size());
+            for (unsigned j = 0; j < unsigned(Site::Count); ++j)
+                end = at[j] > at[k] ? std::min(end, at[j]) : end;
+            const std::string name = k < 16 ? kNames[k] : k < unsigned(Site::Helper) ? opName(kArithSites[k - unsigned(Site::Arith)])
+                                                                                       : "helper" + std::to_string(k - unsigned(Site::Helper));
+            std::fprintf(map, "%llx %x site:%s\n", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(table[k])),
+                         unsigned(end - at[k]), name.c_str());
+        }
+        if (map)
+            std::fclose(map);
+    }
+#endif
 }
 
 /// `Site::Call` and `Site::New`: the call run to its end, its callee and its result noted in the profile.
@@ -2000,6 +2022,10 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
             a.alu32(7, RCX, mem(RAX, kArrayLength));
             a.jcc(CB, within);
             plainHoles(RDX, bad);
+            a.mov(R10, mem(R13, kFrameCode));
+            a.mov(R10, mem(R10, std::int32_t(offsetof(CodeBlock, prof))));
+            a.add(R10, RSI);
+            a.orI8(mem(R10, 0), opt::kProfAppends);
             a.bind(within);
             a.push(RSI);
             a.mov(RSI, R8);

@@ -1262,11 +1262,6 @@ int runTool(int argc, char** argv)
     }
 }
 
-#if SCRIPT_TOOL_IMAGES
-/// The engine's own texts, compiled when this tool was built (make_images.cpp).
-#include "images.inc"
-#endif
-
 /// The heap of `malloc` grows by huge pages, and keeps them: a program that starts takes some megabytes page by page, and
 /// each of these faults costs as much as a thousand instructions.
 void roomyHeap()
@@ -1283,6 +1278,11 @@ void roomyHeap()
     sys::vmAdviseHuge(reinterpret_cast<void*>(from), kRoom - kHuge);
 #endif
 }
+
+#if SCRIPT_TOOL_IMAGES
+/// The engine's own texts, compiled when this tool was built (make_images.cpp).
+#include "images.inc"
+#endif
 
 int main(int argc, char** argv)
 {

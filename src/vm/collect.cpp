@@ -282,6 +282,17 @@ struct VM::Tracer
                         storage(a->data, a->ownBytes());
                     break;
                 }
+                case ObjClass::Proxy:
+                    value(static_cast<const JSProxy*>(o)->state.target);
+                    value(static_cast<const JSProxy*>(o)->state.handler);
+                    break;
+                case ObjClass::Promise: {
+                    const auto* const p = static_cast<const JSPromise*>(o);
+                    value(p->first);
+                    value(p->onFulfilled);
+                    value(p->onRejected);
+                    break;
+                }
                 case ObjClass::Generator:
                 case ObjClass::AsyncGenerator:
                     if (CodeBlock* c = generatorCode(o))

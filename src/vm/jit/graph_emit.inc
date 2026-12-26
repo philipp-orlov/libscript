@@ -206,7 +206,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         if (current && x.kind != 2 && code->tier1->graphJob) {
             // What replaces it is being made, or ready.
             if (!graphJobDone(code->tier1->graphJob))
-                code->tier2Counter = std::min(code->tier2Counter, 300);
+                code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
             else if (!replaceTier2(*vm, code, fr))
                 retireTier2(*vm, code);
         } else if (current && (x.kind == 2 || enough || table->total > 40 + 4 * pay)) {
@@ -220,9 +220,9 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
                 retireTier2(*vm, code);
             if ((news || x.kind == 2) && code->tier2Tries)
                 --code->tier2Tries;
-            code->tier2Counter = std::min(code->tier2Counter, 300);
-        } else if (code->tier2Counter > 60) {
-            code->tier2Counter = 60;  // a loop goes back in soon
+            code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
+        } else if (code->tier2Counter > kBackAfter) {
+            code->tier2Counter = kBackAfter;  // a loop goes back in soon
         }
         if (x.kind == 0 || (x.kind == 2 && x.undoBy == 0)) {
             const std::uint64_t step = handOverStep(*vm, stepInstruction(*vm, x.bc));
@@ -419,6 +419,7 @@ struct GraphEmit
     static constexpr Id kNo = graph::kNo;
     static constexpr int kT0 = 14, kT1 = 15, kT2 = 16, kT3 = 17, kRegs = 19, kOff = 20, kVm = 21, kFr = 22, kTag = 23, kNotCell = 24, kSp = 28, kZ = 31;
     static constexpr int kVT = 31;
+    static constexpr int kMod = 28;  ///< the first of three registers `ModF` works in
     static constexpr std::uint64_t kFree = 0x7FFFFFFF00000000ull | 0x3FFFu | (1u << 18) | (1u << 25) | (1u << 26);
     static constexpr std::uint64_t kKept = (1u << 25) | (1u << 26);
 
@@ -454,6 +455,7 @@ struct GraphEmit
         case NOp::Generic: case NOp::BrGen: w.early = caller; w.regIn = 0; break;
         case NOp::CallJs: w.late = caller; w.regIn = 0; w.out = 8; break;
         case NOp::CallF1: case NOp::CallF2: w.regIn = 0; w.out = 32; break;
+        case NOp::ModF: w.early = bit(32 + kMod) | bit(33 + kMod) | bit(34 + kMod); break;
         case NOp::TypeOf: w.outEarly = true; break;
         case NOp::LooseEq: w.outEarly = true; break;  // (its way out is taken after the call: what it was given is still there)
         case NOp::ArrCall: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0) | bit(32) | bit(33); w.outEarly = true; break;
@@ -1455,6 +1457,7 @@ struct GraphEmit
             a.raw(0x1E600C00u | unsigned(d) << 16 | 12u << 12 | unsigned(kVT) << 5 | unsigned(d));  // fcsel d, v31, d, gt
             break;
         }
+        case NOp::ModF: remainder(v); break;
         case NOp::FroundF: {
             const int d = outF(v);
             a.raw(0x1E624000u | unsigned(fpr(n.in[0])) << 5 | unsigned(d));
@@ -1527,24 +1530,11 @@ struct GraphEmit
         case NOp::NotB: a.raw(0x52000000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;  // eor w, w, 1
         case NOp::Nullish: case NOp::Truth: case NOp::IsType: case NOp::StrictEq: case NOp::LooseEq: case NOp::IsTypeOf: case NOp::IsTest:
         case NOp::IsFn: case NOp::InstOf: case NOp::IsShape: case NOp::IsGen: testValue(v); break;
-        case NOp::LdFnId: {
-            // (`checkFn`; 0 for what is no function of a script, and for a number that does not fit.)
-            const int x = gpr(n.in[0], kT0), d = outG(v);
-            const std::uint16_t t = nd(n.in[0]).type;
-            Label& end = labels.emplace_back();
-            a.rawImm(d, 0);
-            if (t != ty::Obj)
-                checkType(x, ty::Obj, t && !(t & ~ty::Cell), end);
-            ld(At::LdrB, kT3, x, kHdrCls);
-            cmpWI(kT3, int(ObjClass::Function));
-            cond(NE, end);
-            ld(At::LdrX, kT1, x, kFnCode);
-            a.rawZero(false, true, kT1, end);
-            ld(At::LdrX, kT1, kT1, kCbRootUid);
-            a.raw(0xD35FFC00u | unsigned(kT1) << 5 | unsigned(kT3));  // lsr x17, x15, #31
+        case NOp::LdFnId: {  // (`functionUid`; 0 for a number that does not fit)
+            const int x = gpr(n.in[0], kT1), d = outG(v);
+            a.raw(0xD35FFC00u | unsigned(x) << 5 | unsigned(kT3));  // lsr x17, x, #31
             cmpXI(kT3, 0);
-            a.raw(0x1A800000u | unsigned(kZ) << 16 | unsigned(kT1) << 5 | unsigned(d));  // csel w, w15, wzr, eq
-            a.bind(end);
+            a.raw(0x1A800000u | unsigned(kZ) << 16 | unsigned(x) << 5 | unsigned(d));  // csel w, w, wzr, eq
             break;
         }
         case NOp::TypeOf: typeOfValue(v); break;
@@ -2083,6 +2073,7 @@ struct GraphEmit
         case NOp::ArrCall: arrCall(v); break;
         case NOp::TabFind: tabFind(v); break;
         case NOp::CallC: case NOp::PureC: callC(v); break;
+        case NOp::FnUid: functionUid(v); break;
         case NOp::PxPart: proxyPartOf(v); break;
         case NOp::PxOpen: proxyOpen(v); return;
         case NOp::PutElem: putElem(v); return;
@@ -2179,6 +2170,8 @@ struct GraphEmit
                 });
             } else if (n.aux == 1)
                 B.scriptFnTest(RAX, no);
+            else if (n.aux == 3)
+                B.plainIterTest(RAX, no);
             else
                 B.argsListTest(RAX, std::uint32_t(n.imm), no);
             return kAlways;
@@ -3818,6 +3811,76 @@ struct GraphEmit
         a.bind(done);
         movX(d, 8);
     }
+    /// `remainderOf` of a dividend that has no sign: in place where the quotient is exact enough.
+    void remainder(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int x = fpr(n.in[0], kMod), y = fpr(n.in[1], kMod + 1), d = outF(v);
+        Label &slow = labels.emplace_back(), &end = labels.emplace_back();
+        fmovXD(kT3, x);
+        cmpXI(kT3, 0);
+        cond(LT, slow);
+        a.raw(0x1E60C000u | unsigned(x) << 5 | unsigned(kMod));      // fabs
+        a.raw(0x1E60C000u | unsigned(y) << 5 | unsigned(kMod + 1));
+        rrr(0x1E601800u, kMod + 2, kMod, kMod + 1);                  // fdiv
+        a.raw(0x1E65C000u | unsigned(kMod + 2) << 5 | unsigned(kMod + 2));  // frintz
+        fmovXD(kT3, kMod + 2);
+        a.rawImm(kT2, 0x4340000000000000ull);  // (2^53)
+        cmpX(kT3, kT2);
+        cond(HS, slow);
+        a.raw(0x1F408000u | unsigned(kMod + 1) << 16 | unsigned(kMod) << 10 | unsigned(kMod + 2) << 5 | kVT);  // fmsub
+        fcmp0(kVT);
+        cond(LT, slow);  // (or no number)
+        movD(d, kVT);
+        a.bind(end);
+        const std::uint32_t place = place_;
+        later.push_back([this, v, d, place, &slow, &end] {
+            a.bind(slow);
+            const std::uint32_t was = place_;
+            place_ = place;
+            const graph::List<int> r = kept(keptFor(v));
+            const std::int32_t room = save(r);
+            graph::List<Move> m;
+            for (int k = 0; k < 2; ++k) {
+                Loc l = A.in(nd(v).in[k], place_);
+                if (l < 0 && l > kFrameLoc && l != kNowhere)
+                    l -= room / 8;  // (the stack has moved)
+                if (l != 32 + k)
+                    m.push_back({l, 32 + k, nd(v).in[k]});
+            }
+            moves(m);
+            place_ = was;
+            cCall(reinterpret_cast<std::uint64_t>(&graphRemainder));
+            movD(kVT, 0);
+            restore(r, room);
+            movD(d, kVT);
+            a.rawBranch(end);
+        });
+    }
+    /// The root uid of the code the value runs when it is called, 0 for what is no script function.
+    void functionUid(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int f = gpr(n.in[0], kT0), d = outG(v);
+        const std::uint16_t t = nd(n.in[0]).type;
+        Label &none = labels.emplace_back(), &end = labels.emplace_back();
+        if (t != ty::Obj)
+            checkType(f, ty::Obj, t && !(t & ~ty::Cell), none);
+        ld(At::LdrB, kT3, f, kHdrCls);
+        cmpWI(kT3, int(ObjClass::Function));
+        cond(NE, none);
+        ld(At::LdrX, kT1, f, kFnCode);
+        a.rawZero(false, true, kT1, none);
+        ld(At::LdrX, d, kT1, kCbRootUid);
+        a.bind(end);
+        later.push_back([this, d, &none, &end] {
+            a.bind(none);
+            a.rawImm(d, 0);
+            a.rawBranch(end);
+        });
+    }
     /// `Op::ProxyPart`: `aux` 0 the `get` trap, where the handler's `TrapSet` says it is, 1 the handler, 2 the target.
     void proxyPartOf(Id v)
     {
@@ -3831,18 +3894,15 @@ struct GraphEmit
         ld(At::LdrB, kT3, o, kHdrCls);
         cmpWI(kT3, std::int32_t(ObjClass::Proxy));
         cond(NE, none);
-        ld(At::LdrX, kT3, o, kObjSlots);
-        ld(At::LdrX, kT3, kT3, -16);
-        ld(At::LdrX, kT3, kT3, kRareExt);
         if (n.aux) {
-            ld(At::LdrX, d, kT3, n.aux == 1 ? kProxyHandler : kProxyTarget);
+            ld(At::LdrX, d, o, n.aux == 1 ? kProxyHandler : kProxyTarget);
         } else {
             // (`d`: who has the trap. What is no function goes no further.)
             constexpr std::int32_t slot = std::int32_t(offsetof(TrapSet, slot) + TrapSet::kGet * sizeof(TrapSet::Slot));
             Label valid, own, slots, have;
-            ld(At::LdrX, kT2, kT3, kProxyTraps);
+            ld(At::LdrX, kT2, o, kProxyTraps);
             a.rawZero(false, true, kT2, ask);
-            ld(At::LdrX, d, kT3, kProxyHandler);
+            ld(At::LdrX, d, o, kProxyHandler);
             ld(At::LdrW, kT3, d, 0);
             ld(At::LdrW, kT0, kT2, std::int32_t(offsetof(TrapSet, shape)));  // (the proxy is not wanted any more)
             cmpW(kT3, kT0);
@@ -3905,10 +3965,7 @@ struct GraphEmit
         const Node& n = nd(v);
         const int o = gpr(n.in[0], kT0);
         Label &ask = labels.emplace_back(), &end = labels.emplace_back();
-        ld(At::LdrX, kT3, o, kObjSlots);
-        ld(At::LdrX, kT3, kT3, -16);
-        ld(At::LdrX, kT3, kT3, kRareExt);
-        ld(At::LdrX, kT3, kT3, kProxyTarget);
+        ld(At::LdrX, kT3, o, kProxyTarget);
         ld(At::LdrX, kT3, kT3, 0);
         // (A target known to limit none: `VM::openTargets`.)
         std::uint32_t f = 0;
@@ -4086,6 +4143,7 @@ struct GraphEmit
         Label& end = labels.emplace_back();
         B.pollSites_.emplace_back(a.patchSite(), &outWith(v, 0, 2));
         a.nop();
+        const bool counts = std::find(seen.counted.begin(), seen.counted.end(), i) != seen.counted.end();
         // The function in x8, `this` in x4, two arguments in x5 and x10.
         const Node& f = nd(n.in[0]);
         const bool sure = f.op == NOp::KTag && isFunction(JSValue::raw(f.imm)) &&
@@ -4116,6 +4174,13 @@ struct GraphEmit
             a.movImm(RDX, c.uid);
             a.cmp(RDX, mem(RCX, kCbUid));
             a.jcc(CNE, slow);
+        }
+        if (counts) {
+            // (One call in 4096 goes the long way, which may find the callee worth taking in.)
+            a.mov32(RDX, mem(R12, kVmTicks));
+            a.aluI32(5, RDX, 1);
+            a.jcc(CBE, slow);
+            a.mov32(mem(R12, kVmTicks), RDX);
         }
         a.mov(RDX, mem(RCX, kCbTier1));
         a.test(RDX, RDX);
@@ -4999,6 +5064,8 @@ void GraphEmit::look(VM& vm, GraphJob& job)
             }
             case NOp::CallJs: {
                 CodeBlock* const C = vm.codeByUid(n.imm);
+                if (mayMergeLater(code, n.bc, n.imm))
+                    s.counted.push_back(n.bc);
                 if (!C || std::any_of(s.callees.begin(), s.callees.end(), [&](const GraphSeen::Callee& c) { return c.uid == n.imm; }))
                     break;
                 s.callees.push_back({n.imm, C, C->nparams, !(C->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)),

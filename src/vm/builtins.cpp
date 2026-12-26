@@ -810,6 +810,20 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
         if (!(attrs & attr::kWritable) && index >= sparseLength(vm, o))
             return reject();
     }
+    // A dense element is enumerable, and writable and configurable unless the array is frozen: a descriptor that agrees with
+    // that gives it a value at most.
+    if (hasElems(o) && indexKey && index < static_cast<JSArray*>(o)->length && !static_cast<JSArray*>(o)->holeAt(index)) {
+        auto* const a = static_cast<JSArray*>(o);
+        const bool open = !elementsFrozen(a);
+        if (!desc.isAccessor() && (!desc.hasWritable || desc.writable == open) && (!desc.hasEnumerable || desc.enumerable) &&
+            (!desc.hasConfigurable || desc.configurable == open) && (open || !desc.hasValue || sameValueOf(vv, a->get(index)))) {
+            if (open && desc.hasValue) {
+                retain(vv);
+                a->setAt(vm, index, vv);
+            }
+            return JSValue::undefined();
+        }
+    }
     // An element of an array with attributes to be changed becomes a property of its own, which the generic steps below handle.
     if (hasElems(o) && indexKey && !demoteIndexElement(vm, static_cast<JSArray*>(o), index, key))
         return reject();
@@ -6190,15 +6204,29 @@ FastNative hasOwnPropertyNative() noexcept
 /// `o.hasOwnProperty(k)` from the optimizing tier, as the native's own first test answers it: an object whose own
 /// properties are all in its shape or dictionary, and a name that is a key already. Anything else is the exception
 /// marker, and the code leaves for the native before anything has happened. Makes nothing, runs no script.
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key)
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key) noexcept
 {
     const JSValue o = JSValue::raw(self), k = JSValue::raw(key);
     if (!isObject(o) || !((isString(k) && asString(k)->interned) || isSymbol(k)))
         return JSValue::exception().bits;
     JSObject* obj = asObject(o);
-    if (hasElems(obj) || obj->cls() == ObjClass::String || proxyOf(obj))
+    if (hasElems(obj) || obj->cls() == ObjClass::String || obj->cls() == ObjClass::TypedArray || proxyOf(obj))
         return JSValue::exception().bits;
-    return JSValue::boolean(obj->findOwn(*vm, k.asCell()) != nullptr).bits;
+    // (What reads of the name have learned says where objects of this shape have it. It learns no name that is an index.)
+    if (vm->megaRead && !(isString(k) && startsAsIndex(k.asCell()))) {
+        const MegaEntry& e = vm->megaRead[VM::megaSlot(obj->h.shape, k.asCell())];
+        if (e.shape == obj->h.shape && e.key == k.asCell() && (!e.absent || e.absent->valid)) {
+            if (e.holder || (e.index < VM::kMegaValue && !e.getter))
+                return JSValue::boolean(!e.holder).bits;
+        } else {
+            megaLearnRead(*vm, obj, k.asCell());
+        }
+    }
+    try {
+        return JSValue::boolean(obj->findOwn(*vm, k.asCell()) != nullptr).bits;
+    } catch (...) {
+        return JSValue::exception().bits;
+    }
 }
 
 FastNative numberIsNative() noexcept

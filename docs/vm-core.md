@@ -112,7 +112,7 @@ the whole function (no `var`, no function declaration, no direct `eval`, no `"us
 
 `Promise.withResolvers()` is compiled the same way (`withResolversInPlace`): `JNotBuiltin` tests the method, and the
 object is made as the literal `{promise, resolve, reject}` is. The baseline code makes the promise and its functions
-in line (`promiseNew`: the heap's current block, the state's words written as constants) and fulfills a promise that
+in line (`promiseNew`, from the heap's current block) and fulfills a promise that
 nothing waits on with a value that is not an object in line. On arm64 (Cortex-X925): `new Promise` 60 to
 17 ns, with `r(i)` in the body 89 to 15 ns, `withResolvers` 58 to 31 ns (JSC 13, 13, 11 ns). A stack trace of an error
 thrown in such a body has no frame for the executor and the constructor. A loop's fresh binding of a captured variable
@@ -217,6 +217,8 @@ that instruction (an "exit"), and the next compile does not guess there. What it
   (`trapStub`). It finds the trap in the `TrapSet` and pushes the frame, as a call of a getter does. The runtime checks the
   answer (`trapAnswered`) unless the target is known to limit none (`VM::openTargets`).
   Optimized code does both checks in place: the trap it knows (`Op::PxPart`) and the target of the answer (`Op::PxOpen`).
+- The array methods that call back have loops in JavaScript for a proxy too (`kArrayCallbacks` from `kOfProxy`): `k in this`
+  and `this[k]` in the order of the language, so that `trapStub` calls the traps.
 - A method of strings or numbers that runs no script for values that are no objects (`JSFunction::kTame`: `toLowerCase`, `slice`,
   `trim`, `toFixed`) reads nothing a program can change. Optimized code calls it from a node with no effect (`Op::PureC`): two
   calls with the same values are one, and a call whose values a loop does not change goes before the loop.
@@ -368,6 +370,10 @@ with one frame, and a step that awaits a plain value puts its own next job in th
 result goes into the promise. Both loops prefetch the cells of a job a few turns away: when many functions wait at once,
 those cells have left the caches. In optimized code `p.then(f, r)`, `p.catch(r)` and `Promise.resolve(v)` are one
 C call (`ssaPromiseCall`), which answers only while nothing the program changed could be seen (`promisePristine`).
+
+A promise is a cell of 48 bytes (`JSPromise`): its state is in the header, and its result, once it is settled, is where its
+first reaction was. More reactions are on the side (`PromiseMore`). Once a host sets an async context, a reaction keeps it in
+a pair with the promise that `then` made.
 
 **Starts of generators and async functions.** The call of a generator or an async function that is hot runs an ordinary
 function that `startBlock` (gen_step.cpp) makes, and its function objects have that block (`GenPlan::start`; `kindFlags` tells
@@ -649,6 +655,9 @@ before the way through the code parts, is not made. An exit that finds it alive 
 - `for...of` calls the `next` of a program's iterator itself, as `for await` does: `JNotScriptFn`, `Call`, `CheckObject`,
   then reads of `done` and `value`. The call can run in place. The register of `next` is undefined during these steps, so
   an error there does not close the iterator. A built-in iterator goes the general way (`IterNext`).
+- The start and the early end of an iteration are the same: `iterBegin` calls the `Symbol.iterator` method of an ordinary object
+  or a proxy (`JNotPlainIter`), and `iterEnd` calls `return`. An error in the body closes the iterator by `IterClose`.
+  `[...a]`, the spread of a call and `yield*` take the same steps. `Array.from` does so in a loop in JavaScript (`given`).
 
 **The walk of a Map or a Set** (`bi::tableWalk`): `IterInit` of one that iterates as made makes no iterator. The two registers
 hold the table and, as a number, the sequence of the entry given last. The sequences of a table's entries have no gaps until
@@ -1024,7 +1033,8 @@ another realm takes about 140 ns. A context with one realm pays nothing: `bench/
   limit on the size of a block kept so (`retainBlockMaxBytes`, 8 MiB) was tried and taken out: json-stringify-inspector
   makes and frees larger strings in every iteration, and ran 10% slower.
 - A proxy is an object in dictionary mode whose class is `Proxy` (or a function, for a callable target): no inline cache
-  can match it, so every read and write of one reaches its traps. The caches also refuse a prototype chain with a proxy in it.
+  can match it, so every read and write of one reaches its traps. A proxy that is no function is a cell of 48 bytes
+  with its target and handler in it (`JSProxy`); until it has a property of its own it shares an empty `Rare` with the others. The caches also refuse a prototype chain with a proxy in it.
 - Cells are below 2^47. The first heap of the process asks libcore (`sys::vmSetAddressCeiling`) to map below that limit
   (LC-1), from a window the kernel's own placement leaves alone, so it holds on aarch64 Linux too. If the window is full
   the kernel chooses and a cell above the limit aborts with a message.

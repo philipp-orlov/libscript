@@ -50,7 +50,8 @@ static std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t na
     if (isString(k) ? asString(k)->interned : isSymbol(k) && !static_cast<ecmascript::SymbolCell*>(k.asCell())->isPrivate) {
         if (const std::uint64_t found = scriptVmJitDictRead(vm, cell, name))
             return found;
-        if (const std::uint64_t found = graphReadAny(vm, cell, k.asCell()))
+        // (The table learns no name that is an index.)
+        if (const std::uint64_t found = isString(k) && startsAsIndex(k.asCell()) ? 0 : graphReadAny(vm, cell, k.asCell()))
             return found;
     }
     return scriptVmJitKeyedRead(vm, cell, name);
@@ -877,10 +878,11 @@ struct GraphLower
         case Op::Sub: def(make(NOp::SubF, ty::Num, a, b)); return;
         case Op::Mul: def(make(NOp::MulF, ty::Num, a, b)); return;
         case Op::Div: def(make(NOp::DivF, ty::Num, a, b)); return;
+        case Op::Mod: def(make(NOp::ModF, ty::Num, a, b)); return;
         default: break;
         }
         const Id v = make(NOp::CallF2, ty::Num, a, b);
-        at(v).imm = op == Op::Mod ? reinterpret_cast<std::uint64_t>(&graphRemainder) : reinterpret_cast<std::uint64_t>(&graphPower);
+        at(v).imm = reinterpret_cast<std::uint64_t>(&graphPower);
         def(v);
     }
 
@@ -967,8 +969,21 @@ struct GraphLower
         return shapeLessons_ != 0;
     }
     int shapeLessons_ = -1;
-    /// The function a known object has under a name (a static method, `Math.floor`, a table of functions), taken for a
-    /// constant and watched. Not of an object that holds anything but functions: a write to any of it ends the watch.
+    /// Whether `v`, which `holder` has under the name `atom` and which is no function, is likely to stay. (The watch gives the
+    /// holder a shape of its own: not an object of a class, which others of the class are read together with.)
+    bool constantValue(const JSObject* holder, JSValue v, std::uint32_t atom) const
+    {
+        if (v.isCell() && !isObject(v) && !isString(v))
+            return false;
+        if (holder->cls() != ObjClass::Function && const_cast<JSObject*>(holder)->proto(B.vm_) != B.vm_.protos.object)
+            return false;
+        for (std::uint32_t i = 0; i < code.code.size(); i = opt::nextOf(code, i))
+            if (code.code[i].opcode() == Op::PutProp && code.code[i].b == atom)
+                return false;
+        return true;
+    }
+    /// What a known object has under a name (a static method, `Math.floor`, `Color.RED`), taken for a constant and watched. A
+    /// write to any of the object ends the watch: one that holds more than functions gets no second one.
     bool constantRead()
     {
         using namespace graph;
@@ -988,7 +1003,7 @@ struct GraphLower
                 return false;
             std::uint8_t attrs = 0;
             if (const JSValue* slot = holder->findOwn(vm, key, &attrs)) {
-                if ((attrs & attr::kAccessor) || !isFunction(*slot))
+                if ((attrs & attr::kAccessor) || (!isFunction(*slot) && !constantValue(holder, *slot, in.c)))
                     return false;
                 f = *slot;
                 break;
@@ -1002,14 +1017,15 @@ struct GraphLower
                 p->forEachOwn(vm, [&](Key, std::uint8_t attrs, JSValue v) {
                     table = table && ((attrs & attr::kAccessor) || !(attrs & attr::kWritable) || isFunction(v));
                 });
-            if (!table)
+            if ((!table || !isFunction(f)) && p->rare() && p->rare()->watchBroken)
                 return false;
             if (p == holder)
                 break;
         }
         if (!vm.watchMethod(o, holder))
             return false;
-        B.holdValue(f);
+        if (f.isCell())
+            B.holdValue(f);
         ckEpoch();
         def(konst(f));
         return true;
@@ -1789,7 +1805,7 @@ struct GraphLower
             at(v).state = here();
             return true;
         }
-        if (cls != ObjClass::Array && !noted(i_, note::Miss)) {
+        if (cls != ObjClass::Array && !noted(i_, note::Miss) && !(i_ < code.prof.size() && (code.prof[i_] & opt::kProfAppends))) {
             // A number over a number: no more than the store.
             const bool dbl = cls == ObjClass::NumArray;
             if (within(tx, dbl ? ty::Num : ty::Int)) {
@@ -1954,6 +1970,37 @@ struct GraphLower
             return nullptr;
         auto* f = static_cast<JSFunction*>(asObject(g));
         return (f->flags & JSFunction::kNative) && !otherRealm(B.vm_, f) && f->rare() && f->rare()->boundTarget.isUndefined() ? f : nullptr;
+    }
+    static std::uint64_t graphObjectToString(VM* vm, std::uint64_t self) noexcept
+    {
+        const JSValue w[1] = {JSValue::raw(self)};
+        return scriptVmObjectToString(vm, w, 0);
+    }
+    /// `f.call(that, ...)` of a native `f` that is asked in place: `hasOwnProperty` and `toString` of `Object.prototype`.
+    bool viaCall()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if (noted(i_, note::Shape | note::Miss) || in.c < 1 || in.c > 2 || !B.vm_.protos.function)
+            return false;
+        const JSValue g = B.guessBefore(i_, in.b + 1u);
+        if (!isFunction(g) || !(static_cast<JSFunction*>(asObject(g))->flags & JSFunction::kNative) || otherRealm(B.vm_, static_cast<JSFunction*>(asObject(g))))
+            return false;
+        const Rare* const r = static_cast<JSFunction*>(asObject(g))->rare();
+        const bool own = r && r->direct == scriptVmHasOwnProperty && in.c == 2;
+        if (!own && !(r && r->direct == scriptVmObjectToString && in.c == 1))
+            return false;
+        const JSValue* const call = B.vm_.protos.function->findOwn(B.vm_, B.vm_.ctx.intern(StringView(u"call")));
+        if (!call || !isFunction(*call) || !asObject(*call)->rare() || asObject(*call)->rare()->native != B.vm_.functionCallNative)
+            return false;
+        B.holdValue(*call);
+        B.holdValue(g);
+        ckBits(asTag(reg(in.b)), call->bits);
+        ckBits(asTag(reg(in.b + 1u)), g.bits);
+        const Id self = asTag(reg(in.b + 2u));
+        def(own ? callC(ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaHasOwn), {CCallee::kVm, 0, 1}, self, asTag(reg(in.b + 3u)))
+                : callC(ty::Str, reinterpret_cast<std::uint64_t>(&graphObjectToString), {CCallee::kVm, 0}, self));
+        return true;
     }
     /// A native that runs no script here: what is known of memory stays.
     bool tameCall()
@@ -2515,7 +2562,7 @@ struct GraphLower
     bool call()
     {
         using namespace graph;
-        if (mathCall() || nativeCall() || tameCall())
+        if (mathCall() || nativeCall() || tameCall() || viaCall())
             return true;
         const Ins& in = code.code[i_];
         CodeBlock* C = B.ssaDirectCallee(i_);
@@ -2588,9 +2635,14 @@ struct GraphLower
         const bool fixed = proto.key == B.vm_.atoms.prototype && !(proto.attrs & (attr::kWritable | attr::kConfigurable)) &&
                            !(static_cast<JSFunction*>(asObject(p.fn))->code->flags & CodeBlock::kDerived);
         const bool own = std::any_of(p.stores.begin(), p.stores.end(), [](const auto& st) { return st.own != nullptr; });
-        const Id tok = fixed && !own ? kNo : ckShape(f, p.fnShape);
-        if (!fixed)
-            ckBits(ldSlot(f, p.fnShape, 2, asObject(p.fn)->h.aux, tok), p.proto.bits);
+        // (Another function's is watched, while nobody has written to a property of the function.)
+        JSObject* const fn = asObject(p.fn);
+        const bool watched = !fixed && !own && !fn->rareOf(B.vm_).watchBroken && B.vm_.watchMethod(fn, fn);
+        if (watched)
+            ckEpoch();
+        const Id tok = (fixed || watched) && !own ? kNo : ckShape(f, p.fnShape);
+        if (!fixed && !watched)
+            ckBits(ldSlot(f, p.fnShape, 2, fn->h.aux, tok), p.proto.bits);
         std::sort(p.cells.begin(), p.cells.end());
         p.cells.erase(std::unique(p.cells.begin(), p.cells.end()), p.cells.end());
         for (ValidityCell* c : p.cells)
@@ -2850,7 +2902,7 @@ struct GraphLower
                 return;
             }
         }
-        const Id c = make1(NOp::IsTest, ty::Bool, v, kind == 0 ? i_ : kind == 1 ? 0 : in.b, kind);
+        const Id c = make1(NOp::IsTest, ty::Bool, v, kind == 0 ? i_ : kind == 2 ? in.b : 0, kind);
         branch(c, false);
     }
     /// Whether block `d` runs before the block in hand each time.
@@ -3316,6 +3368,7 @@ struct GraphLower
         case Op::JNotGetter: case Op::JNotSetter: testJump(0); return;
         case Op::JNotScriptFn: testJump(1); return;
         case Op::JNotArgs: testJump(2); return;
+        case Op::JNotPlainIter: testJump(3); return;
         case Op::JLt: compareJump(Op::Lt, in.a, in.b, false, 0, true); return;
         case Op::JLe: compareJump(Op::Le, in.a, in.b, false, 0, true); return;
         case Op::JGt: compareJump(Op::Gt, in.a, in.b, false, 0, true); return;

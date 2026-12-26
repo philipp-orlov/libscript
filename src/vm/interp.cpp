@@ -57,17 +57,25 @@ void setFunctionName(VM& vm, JSValue fnv, Key key, const char* prefix)
     const bool hasName = f->code->name && !static_cast<StringCell*>(f->code->name)->text().empty();
     if (hasName)
         return;
-    String text;
-    if (key->kind == detail::CellKind::Symbol) {
-        const auto* sym = static_cast<const ecmascript::SymbolCell*>(key);
-        if (sym->hasDescription)
-            text = u"[" + sym->description + u"]";
+    Key name;
+    if (key == vm.namingSymbol && !*prefix) {
+        name = vm.symbolsName;
+        detail::incRef(name);
     } else {
-        text = String(static_cast<StringCell*>(key)->text());
+        String text;
+        if (key->kind == detail::CellKind::Symbol) {
+            const auto* sym = static_cast<const ecmascript::SymbolCell*>(key);
+            if (sym->hasDescription)
+                text = u"[" + sym->description + u"]";
+        } else {
+            text = String(static_cast<StringCell*>(key)->text());
+        }
+        if (*prefix)
+            text = fromUtf8(prefix) + text;
+        name = vm.internKey(StringView(text));
+        if (key->kind == detail::CellKind::Symbol && !*prefix)
+            vm.namingSymbol = key, vm.symbolsName = name;
     }
-    if (*prefix)
-        text = fromUtf8(prefix) + text;
-    Key name = vm.internKey(StringView(text));
     if (f->flags & JSFunction::kLazyProps) {
         Rare& r = f->leafRareOf(vm);
         if (r.fnName)
@@ -7906,7 +7914,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64
         if (plain && readAbsentIndex(*vm, asObject(base), std::uint32_t(k.asInt32()), &none))
             return none.bits;
     }
-    const Key key = nameOf(*vm, k);
+    const bool name = isString(k) && asString(k)->interned;
+    const Key key = name ? k.asCell() : nameOf(*vm, k);
     if (!key)
         return 0;
     std::uint64_t found = JSValue::undefined().bits;
@@ -7921,7 +7930,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64
             break;
         }
     }
-    detail::decRef(key);
+    if (!name)
+        detail::decRef(key);
     return found;
 }
 

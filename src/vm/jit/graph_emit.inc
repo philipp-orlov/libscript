@@ -477,7 +477,7 @@ struct GraphEmit
                 w.early = bit(8);
             break;
         case NOp::PureC: w.outEarly = true; w.regIn = 0; break;
-        case NOp::PxPart: w.outEarly = true; break;
+        case NOp::PxPart: case NOp::IsArray: w.outEarly = true; break;
         case NOp::IsTest: case NOp::BrTest: w.early = bit(8) | bit(2) | bit(0); break;
         case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
         case NOp::NewBox: case NOp::NewArr: case NOp::NewClos: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.outEarly = true; w.regIn = n.op == NOp::NewArr ? 1 : 0; break;
@@ -1549,6 +1549,7 @@ struct GraphEmit
             cmpWI(kT3, std::int32_t(n.aux));
             cset(outG(v), EQ);
             break;
+        case NOp::IsArray: isArray(v); break;
         case NOp::NotB: a.raw(0x52000000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;  // eor w, w, 1
         case NOp::Nullish: case NOp::Truth: case NOp::IsType: case NOp::StrictEq: case NOp::LooseEq: case NOp::IsTypeOf: case NOp::IsTest:
         case NOp::IsFn: case NOp::InstOf: case NOp::IsShape: case NOp::IsGen: testValue(v); break;
@@ -2444,6 +2445,39 @@ struct GraphEmit
             return which == 1 ? NE : EQ;
         }
     }
+    /// `Array.isArray(x)`: of a proxy the runtime says what its target is.
+    void isArray(Id v)
+    {
+        using namespace graph;
+        const int x = gpr(nd(v).in[0], kT0), d = outG(v);
+        Label& end = labels.emplace_back();
+        Label& other = labels.emplace_back();
+        a.rawImm(d, 0);
+        checkType(x, ty::Cell, false, end);
+        ld(At::LdrB, kT3, x, kHdrCls);
+        std::uint32_t f = 0;
+        A64::rawLogical(kClassMask, false, &f);
+        a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT3);
+        cmpWI(kT3, int(ObjClass::Proxy));
+        cond(EQ, other);
+        cmpWI(kT3, int(ObjClass::SparseArray));
+        cond(EQ, other);
+        cmpWI(kT3, int(ObjClass::Array));
+        cset(d, EQ);
+        a.bind(end);
+        const graph::List<int> r = kept(keptFor(v));
+        later.push_back([this, x, d, r, &end, &other, &leave = out(v)] {
+            a.bind(other);
+            const std::int32_t room = save(r);
+            movX(0, x);
+            cCall(reinterpret_cast<std::uint64_t>(&GraphLower::graphIsArray));
+            cAnswer(r, room);
+            a.rawZero(false, true, kT3, leave);
+            cmpXI(kT3, std::int32_t(kTrue));
+            cset(d, EQ);
+            a.rawBranch(end);
+        });
+    }
     int equal(Id v, bool loose, int x, Label& yes, Label& no)
     {
         using namespace graph;
@@ -2756,6 +2790,8 @@ struct GraphEmit
             const int key = n.imm ? -1 : value(n.in[1], kT1);
             if (!n.imm && !(nd(n.in[1]).type & ty::Cell))
                 a.rawBranch(slow);
+            else if (n.cond == kAnyValue)
+                readTable(v, d, readFrom(o, slow), key, slow, end);
             else
                 readTable(v, d, o, key, slow, end);
             a.bind(end);
@@ -2806,6 +2842,29 @@ struct GraphEmit
         });
         askTable(v, d, o, -1, labels.back(), end);
     }
+    /// Into x15 the object that has the properties of `x`: itself, or what a number, a string and a truth value inherit from.
+    int readFrom(int x, Label& slow)
+    {
+        using namespace graph;
+        Label cell, have;
+        tstX(x, kNotCell);
+        cond(EQ, cell);
+        a.rawImm(kT1, seen.protos[0]);
+        cmpX(x, kOff);
+        cond(HS, have);
+        a.rawImm(kT1, seen.protos[1]);
+        cmpXI(x, kTrue);
+        cond(EQ, have);
+        cmpXI(x, kFalse);
+        cond(NE, slow);
+        a.rawBranch(have);
+        a.bind(cell);
+        movX(kT1, x);
+        checkType(x, ty::Str, true, have);
+        a.rawImm(kT1, seen.protos[2]);
+        a.bind(have);
+        return kT1;
+    }
     /// What `o` reads by the megamorphic table under the name of `v`, or under the key in `key`: into `d`, or on to `slow`. It
     /// goes on behind for what is in a slot in place, and at `end` for the rest.
     void readTable(Id v, int d, int o, int key, Label& slow, Label& end)
@@ -2835,9 +2894,23 @@ struct GraphEmit
         ld(At::LdrX, kT4, kVm, std::int32_t(offsetof(VM, megaRead)));
         a.raw(0xD37C0000u | (VM::kMegaBits - 1) << 10 | unsigned(kT3) << 5 | kT3);  // ubfiz x17, x17, #4, #kMegaBits
         rrr(0x8B000000u, kT3, kT4, kT3);
-        a.raw(0xA9400000u | unsigned(kT3) << 10 | unsigned(kT3) << 5 | kT4);  // ldp x27, x17, [x17]
-        rrr(0xEB000000u, kZ, kT4, kT2);
-        cond(NE, slow);
+        if (n.cond == kReflects) {
+            // (The getter of an entry answered for the object itself, not for the receiver.)
+            ld(At::LdrX, kT4, kT3, 0);
+            rrr(0xEB000000u, kZ, kT4, kT2);
+            cond(NE, slow);
+            ld(At::LdrX, kT4, kVm, std::int32_t(offsetof(VM, megaRead)));
+            rrr(0xCB000000u, kT2, kT3, kT4);
+            shifted(0x8B000000u, kT4, kT4, kT2, 2);
+            a.rawAdd(kT4, kT4, kMegaEntries + kMegaGetter);
+            ld(At::LdrW, kT4, kT4, 0);
+            a.rawZero(true, false, kT4, slow);
+            ld(At::LdrX, kT3, kT3, kMegaWhere);
+        } else {
+            a.raw(0xA9400000u | unsigned(kT3) << 10 | unsigned(kT3) << 5 | kT4);  // ldp x27, x17, [x17]
+            rrr(0xEB000000u, kZ, kT4, kT2);
+            cond(NE, slow);
+        }
         a.raw(0xF1000000u | unsigned(MegaPlace::kInPlace) << 10 | unsigned(kT3) << 5 | kZ);  // cmp x17, #kInPlace
         Label& other = labels.emplace_back();
         cond(HI, other);
@@ -2860,7 +2933,7 @@ struct GraphEmit
     {
         const graph::List<int> r = kept(keptFor(v));
         Label& leave = out(v);
-        later.push_back([this, d, r, o, key, name = nd(v).imm, &slow, &end, &leave] {
+        later.push_back([this, d, r, o, key, name = nd(v).imm, how = nd(v).cond, &slow, &end, &leave] {
             a.bind(slow);
             const bool named = name == 0;
             movX(kT0, o);
@@ -2872,7 +2945,10 @@ struct GraphEmit
             movX(0, kVm);
             movX(1, kT0);
             movX(2, kT1);
-            cCall(reinterpret_cast<std::uint64_t>(named ? &graphReadNamed : reinterpret_cast<decltype(&graphReadNamed)>(&graphReadAny)));
+            if (how == graph::kReflects)
+                movX(3, 31);
+            cCall(how == graph::kReflects ? reinterpret_cast<std::uint64_t>(&scriptVmReflect) : how ? reinterpret_cast<std::uint64_t>(&graphReadValue)
+                  : named ? reinterpret_cast<std::uint64_t>(&graphReadNamed) : reinterpret_cast<std::uint64_t>(&graphReadAny));
             cAnswer(r, room);
             a.rawZero(false, true, kT3, leave);
             movX(d, kT3);
@@ -3794,6 +3870,20 @@ struct GraphEmit
         Label& end = labels.emplace_back();
         movX(kT0, gpr(n.in[0], kT0));
         movX(kT1, gpr(n.in[1], kT1));
+        for (int k = 0; k < 2; ++k) {
+            // `i + ""`: the name the VM keeps for a small number, once it has been made.
+            const Node& none = nd(n.in[1 - k]);
+            if (none.op != graph::NOp::KTag || !isString(JSValue::raw(none.imm)) || asString(JSValue::raw(none.imm))->length)
+                continue;
+            Label text;
+            rrr(0xCB000000u, kT2, kT0 + k, kTag);
+            cmpXI(kT2, std::int32_t(VM::kSmallIndexKeys));
+            cond(graph::HS, text);
+            rrr(0x8B000C00u, kT2, kVm, kT2);  // add x16, x21, x16, lsl 3
+            ld(At::LdrX, d, kT2, std::int32_t(offsetof(VM, smallIndexKeys)));
+            a.rawZero(true, true, d, end);
+            a.bind(text);
+        }
         for (int k = 0; k < 2; ++k)
             if (const std::uint16_t t = nd(n.in[k]).type; !(t && !(t & ~graph::ty::Str)))
                 checkType(k ? kT1 : kT0, graph::ty::Str, false, slow);
@@ -5285,6 +5375,7 @@ void GraphEmit::look(VM& vm, GraphJob& job)
     s.realmBits = vm.realmBits;
     s.global = vm.global;
     s.generatorNext = vm.origGeneratorNext.bits;
+    s.protos = {toJSValue(vm.protos.number).bits, toJSValue(vm.protos.boolean).bits, toJSValue(vm.protos.string).bits};
     s.holeCell = vm.holeStoreCell();
     if (s.holeCell)
         B.hold(s.holeCell);

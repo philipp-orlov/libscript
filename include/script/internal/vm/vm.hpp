@@ -1417,10 +1417,12 @@ struct VM : EngineRuntime, RealmState
     /// forgotten when a function gets another prototype or a class its fields, and at each collection.
     JSObject* emptySupers[64] = {};
     static std::uint32_t superSlot(std::uint64_t uid, std::uint32_t at) noexcept { return std::uint32_t(uid * 7 + at) % 64; }
+    /// The symbol a function without a name was called by last (`{ [Symbol.iterator]() {} }`), and the name made of it.
+    Key namingSymbol = nullptr, symbolsName = nullptr;
     void forgetSupers() noexcept { std::fill(std::begin(emptySupers), std::end(emptySupers), nullptr); }
     /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
     /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).
-    std::uint64_t openTargets[64] = {};
+    std::uint64_t openTargets[256] = {};
     void clearTrapSet(TrapSet& s) noexcept
     {
         for (TrapSet::Slot& t : s.slot)

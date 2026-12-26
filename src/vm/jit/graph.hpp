@@ -492,6 +492,7 @@ enum : std::uint16_t {
     X(FnUid, Ptr, nf::Pure)                                       \
     X(IsShape, I32, nf::Load)                                     \
     X(IsCls, I32, nf::Load)                                       \
+    X(IsArray, I32, nf::Load | nf::Guard | nf::CCall)             \
     X(IsTest, I32, nf::Load)                                      \
     X(LdStrLen, I32, nf::Pure)                                    \
     X(BigSign, I32, nf::Pure)                                     \
@@ -615,6 +616,8 @@ inline constexpr std::uint8_t kFImm = 1;      ///< the second operand is `imm`
 inline constexpr std::uint8_t kFKnown = 2;    ///< the input is known to be a cell (an object): no test of it
 inline constexpr std::uint8_t kFDirty = 4;    ///< BoxF64: may be a NaN of another kind than the canonical one; MulIO: a zero may be negative
 inline constexpr std::uint8_t kFTable = 128;  ///< LdPoly: another shape asks the megamorphic table (`imm`: the name)
+inline constexpr std::uint8_t kReflects = 1;  ///< LdPoly's `cond`: `Reflect.get` of the object `in[0]`, where no getter answers
+inline constexpr std::uint8_t kAnyValue = 2;  ///< LdPoly's `cond`: a number, a string or a truth value is read too
 inline constexpr std::uint8_t kFRun = 128;    ///< StPoly: `imm` is a `PutRun`
 inline constexpr std::uint8_t kFAll = 16;     ///< LdPoly, StPoly: the shape is surely one of those listed
 inline constexpr std::uint8_t kFMega = 8;     ///< LdPoly, StPoly without `kFAll`: a place of more shapes than are listed: the table at once

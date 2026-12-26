@@ -918,7 +918,10 @@ it into the window of the native (`scriptVmJitCallThrough`), and compiled code e
 In optimized code, a read (`LdPoly`) or a store (`StPoly`) of more shapes than its cases goes on in the tables. A marked site
 goes to the table at once (`kFMega`). `o[k]` under names uses the same nodes, with the key from a register.
 Stores one after another that give an object new names are one step (`megaPutRun`).
-`LdPoly` never answers for elements or the length of an array, because it does not say that it reads them. Sites that see
+`Reflect.get(o, k)` is such a read too (`kReflects`). It takes no answer that a getter gave for the object itself, and it leaves
+the code where a getter answers. A name read on numbers, strings and truth values goes to the table with the object they inherit
+from (`kAnyValue`).
+Every other `LdPoly` never answers for elements or the length of an array, because it does not say that it reads them. Sites that see
 arrays and other objects under names call `graphReadKeyed`, which the optimizer does not move.
 A store site is marked in the same way and stores through a table of its own (`VM::megaStores`): a write to an own slot, or
 an add with the shape after it and the validity cell of the chain. Compiled code calls one routine for it (`storeStub`),

@@ -834,7 +834,9 @@ JSValue add(VM& vm, JSValue a, JSValue b)
     if ((isString(a) && b.isInt32()) || (a.isInt32() && isString(b))) {
         const bool numberLast = b.isInt32();
         StringCell* text = asString(numberLast ? a : b);
-        if (text->length && text->length <= ContextImpl::kInternedLength - 11) {
+        if (!text->length)
+            return toStringValue(vm, numberLast ? b : a);
+        if (text->length <= ContextImpl::kInternedLength - 11) {
             char16_t buffer[11];
             char16_t* end = buffer + 11;
             char16_t* p = end;

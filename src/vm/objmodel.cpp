@@ -1122,10 +1122,11 @@ static void noteOpenTarget(VM& vm, const JSObject* target) noexcept
 JSValue trapAnswered(VM& vm, JSObject* proxy, Key key, JSValue answer, JSValue value, TrapSet::Which which)
 {
     JSObject* const target = targetOf(proxyOf(proxy));
-    if (unpinned(vm, target))
+    const bool open = unpinned(vm, target);
+    if (open)
         noteOpenTarget(vm, target);
     if (which == TrapSet::kGet)
-        return checkGetTrap(vm, proxy, key, answer) ? answer : JSValue::exception();
+        return open || checkGetTrap(vm, proxy, key, answer) ? answer : JSValue::exception();
     const bool yes = toBoolean(answer);
     const int r = which == TrapSet::kSet ? (yes ? setChecked(vm, target, key, value) : 0) : yes ? 1 : lacksChecked(vm, target, key);
     return r < 0 ? JSValue::exception() : JSValue::boolean(r != 0);

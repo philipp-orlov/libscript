@@ -1259,6 +1259,7 @@ struct GraphSeen
     JSObject* arrayProto = nullptr;
     JSObject* global = nullptr;
     std::uint64_t generatorNext = 0;
+    std::array<std::uint64_t, 3> protos{};  ///< of numbers, truth values and strings
     const Site* at(std::uint32_t bc) const noexcept
     {
         const auto s = std::lower_bound(sites.begin(), sites.end(), bc, [](const Site& x, std::uint32_t i) { return x.bc < i; });
@@ -9865,6 +9866,7 @@ void* makeTrapStub(TrapSet::Which which, bool any)
     if (!span)
         return nullptr;
     commitCode(span, a.buf.data(), a.buf.size());
+    perfMapStub(span.rx, a.buf.size(), "trap");
     return span.rx;
 }
 void* trapStub(TrapSet::Which which, bool any)

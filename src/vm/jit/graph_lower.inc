@@ -47,8 +47,8 @@ static std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t na
     if (isString(k) ? asString(k)->interned : isSymbol(k) && !static_cast<ecmascript::SymbolCell*>(k.asCell())->isPrivate) {
         if (const std::uint64_t found = scriptVmJitDictRead(vm, cell, name))
             return found;
-        // (The table learns no name that is an index.)
-        if (const std::uint64_t found = isString(k) && startsAsIndex(k.asCell()) ? 0 : graphReadAny(vm, cell, k.asCell()))
+        // (The table learns no name that is an index, and not `length`.)
+        if (const std::uint64_t found = k.asCell() == vm->atoms.length || (isString(k) && startsAsIndex(k.asCell())) ? 0 : graphReadAny(vm, cell, k.asCell()))
             return found;
     }
     return scriptVmJitKeyedRead(vm, cell, name);
@@ -1142,8 +1142,9 @@ struct GraphLower
         if (id != kNoCache && (code.caches[id].flags & InlineCache::kPrimitive) && !noted(i_, note::Miss) && B.megaTable() &&
             (noted(i_, note::Shape) || std::find(primitives_.begin(), primitives_.end(), reg(in.b)) != primitives_.end())) {
             primitives_.push_back(reg(in.b));
-            def(callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadValue),
-                      {CCallee::kVm, 0, CCallee::kImm + std::int64_t(reinterpret_cast<std::uint64_t>(code.atoms[in.c]))}, asTag(reg(in.b))));
+            const Id v = readTable(asTag(reg(in.b)), kNo, kNo, reinterpret_cast<std::uint64_t>(code.atoms[in.c]));
+            at(v).cond = kAnyValue;
+            def(v);
             return true;
         }
         const Id o = asTag(reg(in.b));
@@ -2599,6 +2600,13 @@ struct GraphLower
             return false;
         const FastNative nat = f->rare()->native;
         const auto data = reinterpret_cast<std::uintptr_t>(f->rare()->nativeData);
+        if (nat == reflectOpNative() && !data && in.c > 1 && B.megaTable()) {
+            callee(f);
+            const Id o = arg(1), v = readTable(o, arg(2), ckObj(o), 0);
+            at(v).cond = kReflects;
+            def(v);
+            return true;
+        }
         if (nat == reflectOpNative() || nat == reflectProtoNative()) {
             callee(f);
             const std::int64_t how = nat == reflectOpNative() ? std::int64_t(data) : 16;
@@ -2609,7 +2617,7 @@ struct GraphLower
         }
         if (nat == arrayIsArrayNative()) {
             callee(f);
-            def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphIsArray), {0}, arg(1)));
+            def(make(NOp::IsArray, ty::Bool, arg(1)));
             return true;
         }
         if (nat == objectIsNative() && in.c == 2) {

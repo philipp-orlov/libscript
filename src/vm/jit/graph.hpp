@@ -37,7 +37,10 @@ using Id = std::uint32_t;
 inline constexpr Id kNo = ~0u;
 
 /// How a value is held: a boxed value, an int32 (a truth value too: 0 or 1), a double, an address that is no cell.
-enum class Rep : std::uint8_t { None, Tag, I32, F64, Ptr, I64 };  // (I64: a whole number a double holds)
+// (I64: a whole number a double holds. Raw: any value, its bits less `kDoubleOffset`, in a register of doubles: a double as it is,
+// everything else some NaN, which the offset makes what it was again. No collection knows a cell by it: `floats`.)
+enum class Rep : std::uint8_t { None, Tag, I32, F64, Ptr, I64, Raw };
+inline bool inFloats(Rep r) noexcept { return r == Rep::F64 || r == Rep::Raw; }
 
 /// What a value can be: a set of these.
 namespace ty {
@@ -398,6 +401,10 @@ enum : std::uint16_t {
     X(AddL, I64, nf::Pure)                                        \
     X(SubL, I64, nf::Pure)                                        \
     X(AddI, I32, nf::Pure)                                        \
+    X(MAddI, I32, nf::Pure)                                       \
+    X(MSubI, I32, nf::Pure)                                       \
+    X(ShArith, I32, nf::Pure)                                     \
+    X(Bits, I32, nf::Pure)                                        \
     X(SubI, I32, nf::Pure)                                        \
     X(MulI, I32, nf::Pure)                                        \
     X(AndI, I32, nf::Pure)                                        \
@@ -420,6 +427,7 @@ enum : std::uint16_t {
     X(SubF, F64, nf::Pure)                                        \
     X(MulF, F64, nf::Pure)                                        \
     X(DivF, F64, nf::Pure)                                        \
+    X(CopyF, F64, nf::Pure)                                       \
     X(NegF, F64, nf::Pure)                                        \
     X(AbsF, F64, nf::Pure)                                        \
     X(SqrtF, F64, nf::Pure)                                       \

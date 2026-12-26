@@ -25,6 +25,7 @@
 #endif
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <functional>
 #include <map>
@@ -1319,6 +1320,15 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         }
         // (Code of the graph tier has a way in at the loops asked for: one more is made for a loop that turns out hot.)
         const bool wanted = code->tier2 && code->tier2->graph && header != 0xFFFFFFFFu && !code->tier2->osrAddress(header);
+        // It has to have run for as long as a compile takes, more so with each made.
+        if (wanted && !code->tier2->retired) {
+            constexpr std::uint32_t kRounds = 300;
+            code->tier1->graphWait += kRounds;
+            if (code->tier1->graphWait < 4 * code->code.size() * (code->tier1->graphHeads.size() + 1)) {
+                code->tier2Counter = kRounds;
+                return nullptr;
+            }
+        }
         const bool active = code->tier2 && !code->tier2->retired && !wanted && (copied || code->tier1->entry == code->tier2->entry);
         code->constructed = code->constructed || fr->construct;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)

@@ -107,7 +107,8 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         // What the code was not made with: made again the second time, whichever copy of the check failed the first.
         const bool news = (note & ~(x.teach < table->notes.size() ? table->notes[x.teach] : 0)) != 0;
         // A compile costs as much as many ways out, by the size of the code: those a large function takes are heard together.
-        const std::uint32_t pay = std::uint32_t(code->code.size() / 8);
+        // (A way that had not run is taken from now on, and all that follows it is in the baseline code.)
+        const std::uint32_t pay = std::uint32_t(code->code.size() / (note & graph::note::Ran ? 64 : 8));
         table->news += news;
         const bool enough = news ? table->news >= std::max<std::uint32_t>(fresh ? 2 : 1, pay) : x.taken >= std::max<std::uint32_t>(8, pay);
         if (current && (x.kind == 2 || enough || table->total > 40 + 4 * pay)) {
@@ -3433,12 +3434,22 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         return nullptr;
     }
     if (std::getenv("GRAPH_MAX") || std::getenv("GRAPH_LIST"))
-        std::fprintf(stderr, "graph #%d %s:%u from %d n %zu\n", count, mapName(code).c_str(), code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])),
-                     int(frame.at), code->code.size());
+        std::fprintf(stderr, "graph #%d %s:%u from %d n %zu t %.3f\n", count, mapName(code).c_str(), code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])),
+                     int(frame.at), code->code.size(), double(std::clock()) / CLOCKS_PER_SEC);
     const bool dumps = std::getenv("GRAPH_DUMP") != nullptr;
 #endif
-    if (frame.at != ~0u && std::find(code->tier1->graphHeads.begin(), code->tier1->graphHeads.end(), frame.at) == code->tier1->graphHeads.end())
-        code->tier1->graphHeads.push_back(frame.at);
+    // Each way in is a graph of its own of all that follows it: from the entry, from the loop that waits and from the one before.
+    auto& heads = code->tier1->graphHeads;
+    if (frame.at == ~0u) {
+        heads.clear();
+    } else {
+        if (const auto had = std::find(heads.begin(), heads.end(), frame.at); had != heads.end())
+            heads.erase(had);
+        heads.push_back(frame.at);
+        if (heads.size() > 2)
+            heads.erase(heads.begin());
+    }
+    code->tier1->graphWait = 0;
     auto job = std::make_unique<GraphJob>(vm, code);
     Baseline& B = job->B;
     B.ssaOn_ = 2;
@@ -3483,7 +3494,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     job->single = code->singleAssumed;
     bool later = vm.ctx.options.helperThreads && vm.tier1Threshold > 1 && code->tier1->graphDrops < 2;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    static const bool here = std::getenv("GRAPH_SYNC") || std::getenv("GRAPH_MAX") || std::getenv("GRAPH_MIN") || std::getenv("GRAPH_DUMP") || std::getenv("GRAPH_LIST");
+    static const bool here = std::getenv("GRAPH_SYNC") || std::getenv("GRAPH_MAX") || std::getenv("GRAPH_MIN") || std::getenv("GRAPH_DUMP");
     later = later && !here;
 #endif
     if (later && giveHelper(&GraphJob::run, job.get())) {

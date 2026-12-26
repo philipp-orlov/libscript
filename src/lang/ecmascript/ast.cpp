@@ -95,15 +95,16 @@ constexpr std::size_t kBlockBytes = std::size_t(128) << 10;
 constexpr std::size_t kLargeBytes = std::size_t(8) << 20;
 constexpr std::size_t kHugePage = std::size_t(2) << 20;
 
-/// One freed block a thread keeps for its next one: the memory of the last small compile, still in the cache.
+/// The freed blocks a thread keeps for its next trees: the memory of the last small compiles, which has its pages already.
 struct Spare
 {
-    void* data = nullptr;
-    std::size_t capacity = 0;
+    static constexpr std::size_t kMost = 4;
+    mem::SizeClassPool::Block blocks[kMost];
+    std::size_t count = 0;
     ~Spare()
     {
-        if (data)
-            compilePool().release(mem::SizeClassPool::Block{data, capacity});
+        while (count)
+            compilePool().release(blocks[--count]);
     }
 };
 thread_local Spare t_spare;
@@ -136,8 +137,8 @@ void TreeMemory::more(std::size_t bytes)
     const std::size_t least = bytes + sizeof(Block);
     if (large_ && least <= kLargeBytes - 2 * kHugePage)
         raw = compilePool().acquire(kLargeBytes);  // throws std::bad_alloc
-    else if (Spare& s = t_spare; s.data && s.capacity >= least)
-        raw = mem::SizeClassPool::Block{std::exchange(s.data, nullptr), s.capacity};
+    else if (Spare& s = t_spare; s.count && s.blocks[s.count - 1].capacity >= least)
+        raw = s.blocks[--s.count];
     else
         raw = compilePool().acquire(std::max(least, kBlockBytes));
     auto* block = ::new (raw.data) Block{block_, raw.capacity};
@@ -165,12 +166,11 @@ void TreeMemory::rewind(const Mark& mark) noexcept
         block_ = b->before;
         const std::size_t capacity = b->capacity;
         used(b, capacity);
-        if (Spare& s = t_spare; !s.data && capacity <= kBlockBytes) {
-            s.data = b;
-            s.capacity = capacity;
-        } else {
-            compilePool().release(mem::SizeClassPool::Block{b, capacity});
-        }
+        const mem::SizeClassPool::Block raw{b, capacity};
+        if (Spare& s = t_spare; s.count < Spare::kMost && capacity <= kBlockBytes)
+            s.blocks[s.count++] = raw;
+        else
+            compilePool().release(raw);
         end_ = block_ ? reinterpret_cast<char*>(block_) + block_->capacity : nullptr;
     }
     at_ = mark.at;

@@ -866,6 +866,8 @@ void VM::functionMade(CodeBlock* code, JSFunction* f) noexcept
         code->only = f;
         return;
     }
+    if (code->made == 2 && !code->only && !code->singleAssumed)
+        return;  // (no news: no code takes it for the only one, and a compile under way does not either)
     code->made = 2;
     code->only = nullptr;
     noteMoved(code);

@@ -231,7 +231,8 @@ struct GraphLower
         case Op::NewObject: case Op::NewArray: case Op::Closure: case Op::New: case Op::LoadCallee: case Op::NewThis: case Op::NewRegExp:
             return op == Op::New && k != 0 ? ty::Any : ty::Obj;
         case Op::NewBox: case Op::CopyBox: case Op::FnBox: return ty::Box;
-        case Op::IterInit: case Op::IterNext: return k == 1 && alongArray(i) ? ty::Int : ty::Any;
+        case Op::IterInit: case Op::IterNext: return k == 1 && (alongArray(i) || iterates(i) == elemprof::kTableIter) ? ty::Int : ty::Any;
+        case Op::IterPair: return k == 2 && !noted(i, note::Shape) && (within(g(in.b + 1u), ty::Int) || walksMap(i - 1)) ? ty::Int : ty::Any;
         case Op::GetElem: {
             const std::uint16_t ep = i < code.elemProf.size() ? code.elemProf[i] : 0;
             if (noted(i, note::NotNum | note::Miss))
@@ -1636,7 +1637,37 @@ struct GraphLower
         return !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed)) &&
                !noted(i, graph::note::Shape | graph::note::NotInt | graph::note::NotNum | graph::note::Miss | graph::note::Other);
     }
-    /// `for...of` and patterns along an array: the array and the index of the next element, in two registers.
+    /// What the iteration at `i` has met, when it is of one kind and no array (`elemprof::kTableIter`, `kGenIter`), else 0.
+    std::uint8_t iterates(std::uint32_t i) const
+    {
+        const std::uint16_t met = i < code.elemProf.size() ? code.elemProf[i] : 0;
+        return (met == elemprof::kTableIter || met == elemprof::kGenIter) && !noted(i, graph::note::Shape) && tableLayout().ok ? std::uint8_t(met) : 0;
+    }
+    /// Whether the `JNotPairs` at `i` has met pairs only. Its state is taken for the number of a Map's walk, where nothing says
+    /// so (it comes out of a generator), until it is not.
+    bool walksMap(std::uint32_t i) const
+    {
+        return i < code.prof.size() && code.code[i].opcode() == Op::JNotPairs && code.prof[i] == kPairsSeen &&
+               !noted(i, graph::note::Shape | graph::note::NotInt | graph::note::NotNum | graph::note::Miss | graph::note::Other);
+    }
+    /// One step of the walk of a Map or a Set, whose class is checked: the end of the next entry, 0 without one. `state`: the
+    /// number of that entry, or the one there was.
+    Id walkStep(unsigned r, Id* state)
+    {
+        const Id o = asTag(reg(r)), at0 = asI32(reg(r + 1u), false);
+        const Id e = make(NOp::TabStep, 0, o, at0, ckCell(o));
+        *state = make(NOp::TabSeq, graph::ty::Int, e, at0, o);
+        return e;
+    }
+    /// Of the entry that ends at `e`: its key, a hole without one, or its value, undefined without one.
+    Id ofEntry(Id e, Id o, bool key)
+    {
+        const Id v = make(NOp::TabVal, graph::ty::Any & ~(graph::ty::Uninit | graph::ty::Box | (key ? 0 : graph::ty::Hole)), e, o);
+        at(v).aux = key;
+        return v;
+    }
+    /// `for...of` and patterns along an array: the array and the index of the next element, in two registers. Along a Map or a
+    /// Set, the number of the entry given last stands there instead of the index (`bi::tableWalk`).
     bool iterate(Op op)
     {
         using namespace graph;
@@ -1648,9 +1679,33 @@ struct GraphLower
             def(reg(in.a + 1u));
             return true;
         }
-        if (!alongArray(i_))
-            return false;
         const Id o = asTag(reg(in.b));
+        if (op == Op::GetIteratorObj || !alongArray(i_)) {
+            const std::uint8_t met = iterates(i_);
+            if (op == Op::IterNext) {
+                // (The entry of a Map would be an array. In a pattern an iterator that came to its end stays there.)
+                if (met != elemprof::kTableIter || in.c || !within(typeReg(in.b + 1u), ty::Int))
+                    return false;
+                ckCls(o, ObjClass::Set);
+                Id state;
+                def(ofEntry(walkStep(in.b, &state), o, true), 0);
+                def(state, 1);
+                return true;
+            }
+            if (met == elemprof::kGenIter) {
+                make(NOp::CkGenIter, 0, o, kNo, ckCell(o));
+                B.holdValue(B.vm_.origGeneratorNext);
+                def(o, 0);
+                def(konst(B.vm_.origGeneratorNext), 1);
+                return true;
+            }
+            if (met != elemprof::kTableIter || op != Op::IterInit)
+                return false;
+            const Id state = make(NOp::TabWalk, ty::Int, o, kNo, ckCell(o));
+            def(o, 0);
+            def(state, 1);
+            return true;
+        }
         if (op == Op::IterNext) {
             const Id at0 = asI32(reg(in.b + 1u), false);
             const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box | (in.c ? ty::Hole : 0)), o, at0, ckCell(o));
@@ -3646,6 +3701,41 @@ struct GraphLower
         case Op::IterInit: case Op::IterNext: case Op::IterClose:
             if (!iterate(op))
                 generic();
+            return;
+        case Op::GetIteratorObj:
+            if (!iterate(op))
+                generic();
+            return;
+        case Op::JNotPairs: {
+            // The walk of a Map, while arrays iterate as made; an array's has a number for its state too.
+            if (!(within(typeReg(in.a + 1u), ty::Int) || walksMap(i_)) || noted(i_, note::Shape) || !arrayIterationProtosIntact(B.vm_))
+                return branchGeneric();
+            ckEpoch();
+            asI32(reg(in.a + 1u), false);
+            const Id o = asTag(reg(in.a));
+            branch(make1(NOp::IsCls, ty::Bool, o, 0, std::uint32_t(ObjClass::Map), ckCell(o)), false);
+            return;
+        }
+        case Op::IterPair: {
+            if (!(within(typeReg(in.b + 1u), ty::Int) || walksMap(i_ - 1)) || noted(i_, note::Shape) || !tableLayout().ok)
+                return generic();
+            const Id o = asTag(reg(in.b));
+            ckCls(o, ObjClass::Map);
+            Id state;
+            const Id e = walkStep(in.b, &state);
+            def(ofEntry(e, o, true), 0);
+            def(ofEntry(e, o, false), 1);
+            def(state, 2);
+            return;
+        }
+        case Op::JNotArrayIter:
+            if (!arrayIterationProtosIntact(B.vm_))
+                return branchGeneric();
+            ckEpoch();
+            branch(kint(1), false);
+            return;
+        case Op::JNotRest:
+            branch(cmp(NOp::CmpI, in.a ? EQ : LE, make(NOp::LdArgc, ty::Int), kint(std::int32_t(restFrom(&code) + in.a))), false);
             return;
         case Op::JHole: branch(cmpBits(EQ, asTag(reg(in.a)), kHole), true); return;
         case Op::JNotCallee: branch(cmp(NOp::CmpT, EQ, asTag(reg(in.a)), make(NOp::LdFn, ty::Obj)), false); return;

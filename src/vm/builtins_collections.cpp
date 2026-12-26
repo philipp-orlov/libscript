@@ -1613,6 +1613,19 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableEntry(std::uint64_t self, s
     return e ? reinterpret_cast<std::uint64_t>(e + 1) : 0;
 }
 
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableWalk(VM* vm, std::uint64_t self) noexcept
+{
+    JSValue state;
+    return bi::tableWalk(*vm, JSValue::raw(self), &state) && state.isInt32() ? std::uint64_t(state.asInt32()) : ~std::uint64_t(0);
+}
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableStep(std::uint64_t self, std::uint64_t state) noexcept
+{
+    JSValue at = JSValue::int32(std::int32_t(state));
+    const bi::Entry_* e = bi::walkStep(JSValue::raw(self), &at);
+    return !e ? 0 : at.isInt32() ? reinterpret_cast<std::uint64_t>(e + 1) : 1;
+}
+
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self, std::uint64_t key, std::uint64_t clsAndHas)
 {
     const JSValue o = JSValue::raw(self), k = JSValue::raw(key);

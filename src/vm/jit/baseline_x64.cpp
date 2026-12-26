@@ -7122,10 +7122,15 @@ void Baseline::emit(std::uint32_t i)
     case Op::DelegateDone: helperOrStep(i, &helperThunk<jitDelegateDone>); return;
     case Op::IterBegin: helperOrStep(i, &helperThunk<jitIterBegin>); return;
     case Op::GetIteratorObj: {
-        Label done;
+        Label done, gen;
         if (def_)
-            generatorIterates(in, done);
+            generatorIterates(in, gen);
         helperOrStep(i, &helperThunk<jitGetIteratorObj>);
+        if (def_) {
+            a_.jmp(done);
+            a_.bind(gen);
+            noteElem(i, elemprof::kGenIter, RAX);
+        }
         a_.bind(done);
         return;
     }

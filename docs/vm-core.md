@@ -700,6 +700,11 @@ comparison of the first with 0, so `has(k)` and a `get(k)` after it search once,
 table (`mm::Glob` in `readsOf` and `writesOf`). An int32 or an object is looked for in place. Other keys go to a shared routine
 (`GraphStubs::find`), which also compares the texts of strings that are no atoms. What that leaves goes to `scriptVmTableEntry`.
 
+**Iteration in the graph tier.** `IterInit` of a Map or a Set (`TabWalk`) and of a generator that iterates as made (`CkGenIter`),
+and each step along a Map or a Set (`TabStep`, with the number of the entry from `TabSeq`), use shared routines of `GraphStubs`.
+A table with missing numbers goes to the runtime (`scriptVmTableWalk`, `scriptVmTableStep`). The profile says what an `IterInit`
+has met (`elemprof::kTableIter`, `kGenIter`). `JNotArrayIter` is a check of the epoch, which costs no instruction (`CkEpoch`).
+
 **Numbers.** `x ** 2`, `x ** 0.5` and `Math.clz32` are done in place.
 
 **Switches** (builds with `SCRIPT_JIT_ENV_OVERRIDE`): `SSA_DUMP` (bytecode and graph), `SSA_REPS` (representations),

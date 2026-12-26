@@ -264,6 +264,11 @@ void VM::releaseRealmRoots(RealmState& s) noexcept
 void VM::releaseRoots() noexcept
 {
     tearingDown = true;
+    // (A helper that compiles looks at cells.)
+    codeByUid_.forEach([&](std::uint64_t, CodeBlock* code) {
+        code->only = nullptr;
+        dropGraphJobOf(code->tier1, this);
+    });
     bi::dropAsyncWaits(*this);
     megaClear();
     // (Views go without leaving their lists from here on.)
@@ -285,7 +290,6 @@ void VM::releaseRoots() noexcept
             *slot = nullptr;
         }
     codeRoots_.clear();
-    codeByUid_.forEach([](std::uint64_t, CodeBlock* code) { code->only = nullptr; });
     releaseImageStrings(*this);
     for (Key*& chunk : indexKeyChunks) {
         if (chunk)

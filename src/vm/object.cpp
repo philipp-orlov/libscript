@@ -476,7 +476,9 @@ void VM::destroyCode(CodeBlock* code) noexcept
         }
     }
     delete code->lazy;
-    if (CodeBlock* from = code->mergedFrom) {
+    for (CodeBlock* from : {code->mergedFrom, code->mergedBefore}) {
+        if (!from)
+            continue;
         if (from->mergedInto == code->uid) {
             from->mergedInto = 0;
             from->mergedCopy = nullptr;

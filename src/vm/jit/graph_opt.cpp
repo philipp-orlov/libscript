@@ -233,6 +233,37 @@ struct Pass
         default: return false;
         }
     }
+    /// A bound of the whole number that double `v` is (sums and differences of int32s and of constants); infinity: not one.
+    double wholeBelow(Id v, unsigned depth) const
+    {
+        const Node& n = g.nodes[v];
+        switch (n.op) {
+        case NOp::I2F: return 2147483648.0;
+        case NOp::U2F: return 4294967296.0;
+        case NOp::KF64: return std::floor(dbl(n.imm)) == dbl(n.imm) ? std::fabs(dbl(n.imm)) : INFINITY;
+        case NOp::AddF: case NOp::SubF: return depth > 6 ? INFINITY : wholeBelow(n.in[0], depth + 1) + wholeBelow(n.in[1], depth + 1);
+        default: return INFINITY;
+        }
+    }
+    /// The int32 that number is modulo 2^32, made where `at` is.
+    Id wrapped(Id v, const Node& at)
+    {
+        const std::uint32_t block = at.block, bc = at.bc;
+        const Node n = g.nodes[v];
+        if (n.op == NOp::I2F || n.op == NOp::U2F)
+            return n.in[0];
+        const bool sum = n.op != NOp::KF64;
+        const Id p = sum ? wrapped(n.in[0], g.nodes[v]) : kNo, q = sum ? wrapped(n.in[1], g.nodes[v]) : kNo;
+        const Id r = newNode(!sum ? NOp::KI32 : n.op == NOp::AddF ? NOp::AddI : NOp::SubI, block, bc);
+        Node& m = g.nodes[r];
+        m.type = ty::Int;
+        m.in[0] = p;
+        m.in[1] = q;
+        if (!sum)
+            m.imm = std::uint32_t(std::int64_t(dbl(n.imm)));
+        fresh.push_back(r);
+        return r;
+    }
     /// Folded in place, or the node that `v` is (kNo: itself).
     Id fold(Id v)
     {
@@ -328,13 +359,10 @@ struct Pass
             break;
         case NOp::TruncF:
             if (x->op == NOp::I2F || x->op == NOp::U2F) return x->in[0];
-            // ToInt32 of a sum of two int32s that went through doubles is the int32 sum.
-            if ((x->op == NOp::AddF || x->op == NOp::SubF) && g.nodes[x->in[0]].op == NOp::I2F && g.nodes[x->in[1]].op == NOp::I2F) {
-                const Id p = g.nodes[x->in[0]].in[0], q = g.nodes[x->in[1]].in[0];
-                n.op = x->op == NOp::AddF ? NOp::AddI : NOp::SubI;
-                n.in[0] = p;
-                n.in[1] = q;
-                n.type = ty::Int;
+            // ToInt32 of a sum of whole numbers that went through doubles is the int32 sum, while no sum is rounded.
+            if ((x->op == NOp::AddF || x->op == NOp::SubF) && wholeBelow(a, 0) <= 9007199254740992.0) {
+                const Id sum = wrapped(a, n);
+                g.nodes[v] = Node(g.nodes[sum]);
                 return fold(v);
             }
             break;
@@ -1700,15 +1728,15 @@ struct Pass
             bool some = false;
             for (std::size_t k = b.code.size(); k-- > 0;) {
                 Node& n = g.nodes[b.code[k]];
-                if (n.op == NOp::StSlot) {
-                    const std::pair<Id, std::uint32_t> at{n.in[0], std::uint32_t(n.imm)};
+                if (n.op == NOp::StSlot || n.op == NOp::StBox) {
+                    const std::pair<Id, std::uint32_t> at{n.in[0], n.op == NOp::StBox ? ~0u : std::uint32_t(n.imm)};
                     if (std::find(over.begin(), over.end(), at) != over.end()) {
                         n = Node{};
                         some = true;
                     } else {
                         over.push_back(at);
                     }
-                } else if ((kOps[int(n.op)].flags & (nf::Guard | nf::Effect | nf::Term | nf::Call | nf::Cold | nf::CCall)) || (readsOf(n) & mm::Slot)) {
+                } else if ((kOps[int(n.op)].flags & (nf::Guard | nf::Effect | nf::Term | nf::Call | nf::Cold | nf::CCall)) || (readsOf(n) & (mm::Slot | mm::Box))) {
                     over.clear();
                 }
             }

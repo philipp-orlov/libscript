@@ -1350,9 +1350,10 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header, 
         d->nregs < code->nregs || (code->flags & CodeBlock::kGenerator))
         return nullptr;
     std::uint32_t at = ~0u;
-    for (std::size_t k = 0; k + 1 < d->suspendAt.size(); k += 2)
-        if (d->suspendAt[k] == header)
-            at = d->suspendAt[k + 1];
+    const LeanVec<std::uint32_t>& heads = d->mergedBefore == code ? code->movedHeads : d->suspendAt;
+    for (std::size_t k = 0; k + 1 < heads.size(); k += 2)
+        if (heads[k] == header)
+            at = heads[k + 1];
     if (at == ~0u || fr->R + d->nregs + 16 > vm->stackEnd)
         return nullptr;
     if (!d->tier2 || d->tier2->retired) {
@@ -1446,18 +1447,20 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         // A function turning hot for the first time takes in the code of the functions its calls reached; its function runs
         // the new block from its next call on. Entered hot, this call finishes in the baseline code it is in; a loop that
         // turned hot is compiled below for this call as usual.
-        if (!active && vm->mergeInlining && !code->mergeTried && !code->tier2 && !fr->construct && fr->fn &&
-            fr->fn->code == code) {
+        if (!active && vm->mergeInlining && (code->mergeTries ? header != 0xFFFFFFFFu && !code->mergedCopy : !code->tier2) &&
+            !fr->construct && fr->fn && fr->fn->code == code) {
             if (CodeBlock* d = mergeInline(*vm, code, header)) {
                 compileTier1(*vm, d);
                 if (d->tier1) {
                     if (code->only == fr->fn)
                         code->only = nullptr;
                     vm->functionMade(d, fr->fn);
-                    code->mergedInto = d->uid;
-                    code->mergedCopy = d;
+                    code->mergedInto = d->mergedFrom->mergedInto = d->uid;
+                    code->mergedCopy = d->mergedFrom->mergedCopy = d;
                     fr->fn->code = d;
-                    ++code->refs;  // `d->mergedFrom`
+                    ++code->refs;  // `d->mergedFrom`, or `d->mergedBefore`
+                    if (d->mergedBefore)
+                        ++d->mergedFrom->refs;
                     vm->releaseCode(d);  // (its functions have it)
                     // A small one, with the profile of what was hot already, is optimized soon.
                     if (vm->tier2Threshold > 0 && d->code.size() <= 200)
@@ -1467,7 +1470,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
                         return nullptr;
                     }
                 } else {
-                    d->mergedFrom = nullptr;
+                    d->mergedFrom = d->mergedBefore = nullptr;
                     vm->releaseCode(d);
                 }
             }
@@ -11136,14 +11139,19 @@ void compileTier1(VM& vm, CodeBlock* code)
 const std::vector<JSValue>& graphJobHeld(const void* job) noexcept { return static_cast<const GraphJob*>(job)->held(); }
 #endif
 
+void dropGraphJobOf([[maybe_unused]] Tier1Code* code, [[maybe_unused]] VM* vm) noexcept
+{
+#if defined(__aarch64__)
+    if (code && code->graphJob)
+        dropGraphJob(std::exchange(code->graphJob, nullptr), vm);
+#endif
+}
+
 void releaseTier1(Tier1Code* code, VM* vm) noexcept
 {
     if (!code)
         return;
-#if defined(__aarch64__)
-    if (code->graphJob)
-        dropGraphJob(code->graphJob, vm);
-#endif
+    dropGraphJobOf(code, vm);
     if (vm)
         for (ValidityCell* v : code->validities)
             vm->releaseValidity(v);
@@ -11201,6 +11209,7 @@ std::uint64_t enterTier1Again(VM&, Frame*, const Tier1Code*) { return 0; }
 bool tier1Available() noexcept { return false; }
 void compileTier1(VM&, CodeBlock* code) { code->tier1Failed = true; }
 void releaseTier1(Tier1Code*, VM*) noexcept {}
+void dropGraphJobOf(Tier1Code*, VM*) noexcept {}
 void releaseTier2(Tier2Code*, VM*) noexcept {}
 // (No optimized code is made without the baseline compiler: nothing is ever retired.)
 void VM::noteRetiredCode(CodeBlock*) noexcept {}

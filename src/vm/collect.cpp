@@ -170,6 +170,8 @@ struct VM::Tracer
                     visit(s.callee);
             if (c->mergedFrom)
                 visit(c->mergedFrom);
+            if (c->mergedBefore)
+                visit(c->mergedBefore);
             if (c->inlinedFrom)
                 visit(c->inlinedFrom);
         }

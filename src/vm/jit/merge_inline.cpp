@@ -887,7 +887,7 @@ void forwardFreshArrays(VM& vm, CodeBlock& d, Append&& append, JumpTo&& jumpTo, 
 
 /// A copy of `c` with its calls of small functions run in place; with `deeper`, the calls in what `c` itself already runs in
 /// place. Null when there are none.
-CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
+CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool more = false)
 {
     const std::uint32_t n = std::uint32_t(c->code.size());
     // (A block with no call has no call profile yet; its reads of getters may still be taken in. Compiled code holds the
@@ -895,7 +895,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
     if (n && c->callProf.empty() && ssaTierMode() >= 2)
         c->callProf.assign(n, 0);
     if (!n || c->callProf.size() != n || c->prof.empty() || c->lines.size() != n || !c->evalScopes.empty() ||
-        c->inlinedFrom || c->mergedFrom || c->inlineSites.empty() == deeper)
+        c->inlinedFrom || (c->mergedFrom && !more) || (!more && c->inlineSites.empty() == deeper))
         return nullptr;
     // (A method of the engine written in JavaScript calls what every program gives it: no one callee to take in.)
     if (c->flags & CodeBlock::kBuiltin)
@@ -968,7 +968,18 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         }
         argsListIs(vm, JSValue::undefined(), 0);
     }
+    // Once more (`mergeAgain`): the calls of the loop that turned hot, but none in a function run in place already, nor the
+    // long way of one.
+    std::int64_t loopEnd = -1;
+    for (std::uint32_t j = 0; more && j < n; j = opt::nextOf(*c, j))
+        if (opt::jumpTarget(*c, j) == std::int64_t(loop))
+            loopEnd = std::max<std::int64_t>(loopEnd, j);
     for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j)) {
+        if (more && (j < loop || std::int64_t(j) > loopEnd ||
+                      std::any_of(c->inlineSites.begin(), c->inlineSites.end(), [&](const InlineSite& s) {
+                          return (j >= s.start && j < s.end) || s.end == j || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
+                      })))
+            continue;
         const Ins& in = c->code[j];
         // `o.name` of a getter the site's cache has found on a prototype: its body run in place behind a test of the receiver.
         // A store to a setter's property likewise, the value its argument.
@@ -2017,22 +2028,26 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
     }
     // The loop heads of the first block, where they are now (`CodeBlock::suspendAt` of a copy): through `c`'s own pairs
     // when `c` is a copy already.
-    if (!c->inlineSites.empty()) {
-        for (std::size_t k = 0; k + 1 < c->suspendAt.size(); k += 2) {
-            d->suspendAt.push_back(c->suspendAt[k]);
-            d->suspendAt.push_back(moved[c->suspendAt[k + 1]]);
-        }
-    } else {
+    for (std::size_t k = 0; !c->inlineSites.empty() && k + 1 < c->suspendAt.size(); k += 2) {
+        d->suspendAt.push_back(c->suspendAt[k]);
+        d->suspendAt.push_back(moved[c->suspendAt[k + 1]]);
+    }
+    for (std::size_t k = 0; deeper && k + 1 < c->movedHeads.size(); k += 2) {
+        d->movedHeads.push_back(c->movedHeads[k]);
+        d->movedHeads.push_back(moved[c->movedHeads[k + 1]]);
+    }
+    if (more || c->inlineSites.empty()) {
+        LeanVec<std::uint32_t>& heads = more ? d->movedHeads : d->suspendAt;
         for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j)) {
             const std::int64_t t = opt::jumpTarget(*c, j);
             if (t < 0 || t > std::int64_t(j))
                 continue;
             bool seen = false;
-            for (std::size_t k = 0; k < d->suspendAt.size(); k += 2)
-                seen = seen || d->suspendAt[k] == std::uint32_t(t);
+            for (std::size_t k = 0; k < heads.size(); k += 2)
+                seen = seen || heads[k] == std::uint32_t(t);
             if (!seen) {
-                d->suspendAt.push_back(std::uint32_t(t));
-                d->suspendAt.push_back(moved[std::size_t(t)]);
+                heads.push_back(std::uint32_t(t));
+                heads.push_back(moved[std::size_t(t)]);
             }
         }
     }
@@ -2055,11 +2070,20 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
 
 CodeBlock* mergeInline(VM& vm, CodeBlock* c, std::uint32_t loop)
 {
-    if (c->mergeTried)
+    // Once; and up to `kMergeAgain` times more for a loop that turns hot when `c` has code for others: the calls in it had
+    // not run then.
+    constexpr std::uint8_t kMergeAgain = 3;
+    const bool again = c->mergeTries != 0;
+    if (again && (c->mergeTries > kMergeAgain || loop == ~0u || ssaTierMode() < 2))
         return nullptr;
-    c->mergeTried = true;
+    if (!again)
+        c->mergeTries = 1;
     const VM::NoCollect noCollect(vm.ctx);
-    CodeBlock* d = mergeOnce(vm, c, loop, false);
+    CodeBlock* d = mergeOnce(vm, c, loop, false, again);
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    if (again && std::getenv("T2INL"))
+        std::fprintf(stderr, "merge again %s loop %u: %s\n", c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()).c_str() : "anon", loop, d ? "done" : "nothing");
+#endif
     for (unsigned level = 1; d && level < kMergeMaxLevels && ssaTierMode() >= 2; ++level) {
         CodeBlock* e = mergeOnce(vm, d, ~0u, true);
         if (!e)
@@ -2067,8 +2091,13 @@ CodeBlock* mergeInline(VM& vm, CodeBlock* c, std::uint32_t loop)
         vm.releaseCode(d);
         d = e;
     }
-    if (d)
-        d->mergedFrom = c;
+    if (d) {
+        // (A copy of a copy takes its place: it is the copy of the first block.)
+        d->mergeTries = std::uint8_t(c->mergeTries + again);
+        d->mergedFrom = c->mergedFrom ? c->mergedFrom : c;
+        d->mergedBefore = c->mergedFrom ? c : nullptr;
+        c->movedHeads.swap(d->movedHeads);
+    }
     return d;
 }
 

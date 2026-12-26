@@ -32,6 +32,8 @@ struct CodeSpan;
 
 /// The values that the code of a `Tier1Code::graphJob` will compare against: they live until it is dropped or its code is.
 const std::vector<JSValue>& graphJobHeld(const void* job) noexcept;
+/// The compile a helper has of the block of `code` (may be null) ends, or never begins.
+void dropGraphJobOf(Tier1Code* code, VM* vm) noexcept;
 
 /// What `compileTier1` makes. Owned by its code block.
 struct Tier1Code

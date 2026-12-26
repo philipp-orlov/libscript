@@ -1245,7 +1245,7 @@ Value ContextImpl::substring(StringCell* s, std::size_t start, std::size_t count
     // Shared only when it is long and a good part of the string it would keep alive (the root of a slice, not the slice:
     // `t = t.slice(k)` over and over would otherwise keep a huge text for a short tail), so that a short piece never keeps
     // a long string alive.
-    if (count < kSliceLength || count * 4 < std::size_t(s->whole()->length))
+    if (count < kSliceLength || count * kSliceShare < std::size_t(s->whole()->length))
         return detail::Access::adopt(Type::String, newString(text.substr(start, count)));
     StringCell* part = newCellSized<StringCell>(StringCell::kRopeBytes, s->whole(), text.data() + start, std::uint32_t(count));
     if (!traced)

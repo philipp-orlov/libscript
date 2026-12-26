@@ -63,14 +63,14 @@ struct GraphLower
     const WaitingFrame& waiting;
     graph::Graph G;
 
-    std::vector<std::uint16_t> guess_;
-    std::vector<Id> nodeOf_;            // per value of the front
-    std::vector<Id> name_;              // per register: its value now
+    graph::List<std::uint16_t> guess_;
+    graph::List<Id> nodeOf_;            // per value of the front
+    graph::List<Id> name_;              // per register: its value now
     std::unordered_map<std::uint16_t, std::uint8_t> propKinds_;  // per name: the same of what is read under it
-    std::vector<std::uint8_t> asked_;   // per value: whether an instruction asks for its kind (`typeof`, `===`, a truth test)
-    std::vector<std::uint8_t> baseKinds_;  // per value: the kinds of array (`elemprof`, low byte) its element sites met
-    std::vector<std::uint64_t> after_;  // per instruction of the block: the registers live after it (`words_` each)
-    std::vector<std::uint64_t> live_;
+    graph::List<std::uint8_t> asked_;   // per value: whether an instruction asks for its kind (`typeof`, `===`, a truth test)
+    graph::List<std::uint8_t> baseKinds_;  // per value: the kinds of array (`elemprof`, low byte) its element sites met
+    graph::List<std::uint64_t> after_;  // per instruction of the block: the registers live after it (`words_` each)
+    graph::List<std::uint64_t> live_;
     std::uint32_t words_ = 0;
     std::uint32_t b_ = 0, i_ = 0, k_ = 0;
     std::uint32_t state_ = kNo;
@@ -143,7 +143,7 @@ struct GraphLower
     std::uint16_t guessOf(Id v) const { return guess_[F.real(v)]; }
 
     /// What instruction `i` makes, by what goes in. `k`: which of the registers it writes.
-    std::uint16_t predict(std::uint32_t i, std::size_t k, const std::vector<Id>& name) const
+    std::uint16_t predict(std::uint32_t i, std::size_t k, const graph::List<Id>& name) const
     {
         using namespace graph;
         const Ins& in = code.code[i];
@@ -284,7 +284,7 @@ struct GraphLower
                 t = ty::Num;
             guess_[v] = t;
         }
-        std::vector<Id> name;
+        graph::List<Id> name;
         for (int round = 0;; ++round) {
             bool changed = false;
             auto join = [&](Id v, std::uint16_t t) {
@@ -346,7 +346,7 @@ struct GraphLower
                 t = ty::Any;
         (void)nregs;
     }
-    std::vector<Id> strBase_;
+    graph::List<Id> strBase_;
 
     // ---- nodes ----
     Id put(Node n)
@@ -426,7 +426,7 @@ struct GraphLower
     }
 
     // ---- ways out ----
-    std::uint32_t addState(std::uint32_t bc, std::uint8_t kind, const std::vector<std::pair<std::uint16_t, Id>>& regs)
+    std::uint32_t addState(std::uint32_t bc, std::uint8_t kind, const graph::List<std::pair<std::uint16_t, Id>>& regs)
     {
         graph::State s;
         s.bc = bc;
@@ -444,7 +444,7 @@ struct GraphLower
         return at < after_.size() ? &after_[at] : F.blocks[b_].liveOut;
     }
     /// Into `regs`: each register of the set `live` that has a value in `name`, with that value.
-    void eachLive(const std::uint64_t* live, const Id* name, std::vector<std::pair<std::uint16_t, Id>>& regs)
+    void eachLive(const std::uint64_t* live, const Id* name, graph::List<std::pair<std::uint16_t, Id>>& regs)
     {
         for (std::uint32_t w = 0; w < words_; ++w)
             for (std::uint64_t bits = live[w]; bits; bits &= bits - 1) {
@@ -458,7 +458,7 @@ struct GraphLower
     {
         if (state_ != kNo)
             return state_;
-        std::vector<std::pair<std::uint16_t, Id>> regs;
+        graph::List<std::pair<std::uint16_t, Id>> regs;
         const std::uint64_t* const after = afterOf(k_);
         live_.assign(after, after + words_);
         for (std::uint16_t r : F.eff[i_].wr)
@@ -471,9 +471,9 @@ struct GraphLower
         return state_ = addState(i_, 0, regs);
     }
     /// The registers at the start of block `s`, come from block `p`: `with` stands for the phis' own.
-    std::uint32_t edgeState(std::uint32_t s, std::uint32_t p, const std::vector<std::pair<std::uint16_t, Id>>& with)
+    std::uint32_t edgeState(std::uint32_t s, std::uint32_t p, const graph::List<std::pair<std::uint16_t, Id>>& with)
     {
-        std::vector<std::pair<std::uint16_t, Id>> regs;
+        graph::List<std::pair<std::uint16_t, Id>> regs;
         for (std::uint32_t r = 0; r < code.nregs; ++r) {
             if (!ssa::bitTest(F.blocks[s].liveIn, r) || F.blocks[p].nameOut[r] == kNo)
                 continue;
@@ -684,7 +684,7 @@ struct GraphLower
         using namespace graph;
         CallFrame f;
         const graph::Eff& e = F.eff[i_];
-        std::vector<std::uint8_t> want(code.nregs, 0);
+        graph::List<std::uint8_t> want(code.nregs, 0);
         for (std::uint16_t r : e.rd)
             want[r] = 1;
         for (std::uint16_t r : F.held(i_))
@@ -1023,7 +1023,7 @@ struct GraphLower
         if (watched)
             ckEpoch();
         if (one) {
-            std::vector<std::uint32_t> shapes;
+            graph::List<std::uint32_t> shapes;
             for (const Baseline::ReadEntry& e : es)
                 shapes.push_back(e.shape);
             std::sort(shapes.begin(), shapes.end());
@@ -1033,7 +1033,7 @@ struct GraphLower
             def(konst(JSValue::raw(bits)));
             return true;
         }
-        std::vector<GetEntry> gets;
+        graph::List<GetEntry> gets;
         for (const Baseline::ReadEntry& e : es) {
             GetEntry t{e.shape, e.index, e.holder ? e.holder->h.aux : B.liveShape(e.shape)->aux,
                        e.holder ? toJSValue(e.holder).bits : 0, e.validity, e.absent ? JSValue::undefined().bits : e.constant, nullptr, nullptr};
@@ -1155,7 +1155,7 @@ struct GraphLower
         if (!ic.pad && !(only && ic.next && ic.index >= only->aux) && !noted(i_, note::Shape) &&
             !(i_ < code.prof.size() && (code.prof[i_] & opt::kProfFailed)))
             return false;
-        std::vector<PutEntry> es;
+        graph::List<PutEntry> es;
         auto take = [&](std::uint32_t shape, std::uint32_t index, std::uint32_t next, ValidityCell* valid) {
             const Shape* s = B.liveShape(shape);
             // (What is not taken goes by the table: `megaPut`.)
@@ -1639,7 +1639,7 @@ struct GraphLower
         def(v);
         return true;
     }
-    Id callC(std::uint16_t type, std::uint64_t fn, std::vector<std::int64_t> args, Id a, Id b = kNo, Id c = kNo)
+    Id callC(std::uint16_t type, std::uint64_t fn, graph::List<std::int64_t> args, Id a, Id b = kNo, Id c = kNo)
     {
         using namespace graph;
         const Id v = make(NOp::CallC, type, a, b, c);
@@ -1971,7 +1971,7 @@ struct GraphLower
             return false;
         const auto [f, tok] = newGuards(asTag(reg(in.b)), p);
         auto* const fn = static_cast<JSFunction*>(asObject(p.fn));
-        std::vector<Id> xs;
+        graph::List<Id> xs;
         std::uint32_t mask = 0;  // the slots stored just after: not made undefined first
         for (const Baseline::SsaNew::Store& st : p.stores) {
             if (st.index < 24)
@@ -2393,7 +2393,7 @@ struct GraphLower
             const std::uint32_t n = std::uint32_t(child->upvals.size());
             if (!inPlace() || JSFunction::bytesFor(n) > 128 || JSFunction::outOfLine(n) || (child->flags & CodeBlock::kGenerator))
                 return quiet(ty::Obj);
-            std::vector<Id> boxes;
+            graph::List<Id> boxes;
             for (const UpvalDesc& d : child->upvals)
                 boxes.push_back(d.fromParentLocal ? asTag(reg(d.index + in.c)) : make1(NOp::LdUpBox, ty::Box, kNo, d.index));
             const Id v = make(NOp::NewClos, ty::Obj);
@@ -2616,7 +2616,7 @@ struct GraphLower
             g.header = f.header;
             g.bc = f.start;
         }
-        std::vector<Id> phiNode(F.vals.size(), kNo);
+        graph::List<Id> phiNode(F.vals.size(), kNo);
         for (std::uint32_t b = 0; b < nb; ++b) {
             const FBlock& f = F.blocks[b];
             b_ = b;
@@ -2643,7 +2643,7 @@ struct GraphLower
                 Node n;
                 n.op = NOp::Leave;
                 n.aux = note::Ran;
-                std::vector<std::pair<std::uint16_t, Id>> regs;
+                graph::List<std::pair<std::uint16_t, Id>> regs;
                 eachLive(f.liveIn, f.nameIn, regs);
                 n.state = addState(f.start, 1, regs);
                 put(n);
@@ -2665,7 +2665,7 @@ struct GraphLower
                 for (std::uint16_t r : F.eff[i].wr)
                     name_[r] = defAt_++;
                 if (!ended_ && defAt_ != made && asked_[F.real(made)] && within(guessOf(made), ty::Num)) {
-                    std::vector<std::pair<std::uint16_t, Id>> regs;
+                    graph::List<std::pair<std::uint16_t, Id>> regs;
                     eachLive(afterOf(k_), name_.data(), regs);
                     settleKind(made, i, addState(opt::nextOf(code, i), 1, regs));
                 }
@@ -2684,7 +2684,7 @@ struct GraphLower
                     if (const Id v = f.nameOut[r]; v != kNo && F.vals[F.real(v)].kind == FVal::Entry && ssa::bitTest(to.liveIn, r))
                         settleKind(v, std::uint32_t(code.code.size() + F.vals[F.real(v)].reg), state_);
             const std::size_t way = std::size_t(std::find(to.preds.begin(), to.preds.end(), b) - to.preds.begin());
-            std::vector<std::pair<std::uint16_t, Id>> fixed;
+            graph::List<std::pair<std::uint16_t, Id>> fixed;
             for (Id v : to.phis) {
                 if (F.vals[v].alias != kNo)
                     continue;
@@ -2721,5 +2721,5 @@ struct GraphLower
         return G.why;
     }
     struct Input { Id phi; std::size_t way; Id value; };
-    std::vector<Input> inputs_;
+    graph::List<Input> inputs_;
 };

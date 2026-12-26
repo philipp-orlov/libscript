@@ -225,7 +225,7 @@ struct GraphEmit
     GraphExits& X;
     std::uint32_t root;
     graph::Allocation A;
-    std::vector<Label> at_;
+    graph::List<Label> at_;
     std::uint32_t place_ = 0;
     const char* why = nullptr;
     struct Out { std::uint32_t exit; Label label; };
@@ -470,7 +470,7 @@ struct GraphEmit
     {
         e.made = std::uint32_t(X.unmade.size());
         e.makes = s.makes;
-        std::vector<std::uint32_t> at(s.count + 1);
+        graph::List<std::uint32_t> at(s.count + 1);
         for (std::uint32_t k = 0; k < s.count; ++k) {
             at[k] = std::uint32_t(X.slots.size());
             const auto [r, x] = G.regs[s.first + k];
@@ -546,10 +546,10 @@ struct GraphEmit
             storeLoc(to, kT3, false);
         }
     }
-    void moves(std::vector<Move> m)
+    void moves(graph::List<Move> m)
     {
         // Those of a register first, each once nothing wants what it overwrites; a ring goes through a spare one.
-        std::vector<Move> last;
+        graph::List<Move> last;
         for (std::size_t k = 0; k < m.size();) {
             if (m[k].from == graph::kNowhere) {
                 last.push_back(m[k]);
@@ -589,9 +589,9 @@ struct GraphEmit
     }
 
     // ---- calls of C with registers kept ----
-    std::vector<int> kept(std::uint64_t mask) const
+    graph::List<int> kept(std::uint64_t mask) const
     {
-        std::vector<int> r;
+        graph::List<int> r;
         for (int k = 0; k < 63; ++k)
             if ((mask >> k & 1) && !(k == 25 || k == 26))
                 r.push_back(k);
@@ -610,7 +610,7 @@ struct GraphEmit
         const Loc o = A.out(v);
         return o >= 0 ? live & ~(1ull << o) : live;
     }
-    std::int32_t save(const std::vector<int>& r)
+    std::int32_t save(const graph::List<int>& r)
     {
         const std::int32_t room = std::int32_t((8 * r.size() + 15) & ~std::size_t(15));
         if (room) {
@@ -620,7 +620,7 @@ struct GraphEmit
         }
         return room;
     }
-    void restore(const std::vector<int>& r, std::int32_t room)
+    void restore(const graph::List<int>& r, std::int32_t room)
     {
         if (!room)
             return;
@@ -1113,9 +1113,9 @@ struct GraphEmit
             break;
         }
         case NOp::CallF1: case NOp::CallF2: {
-            const std::vector<int> r = kept(A.across[place_] & ~(1ull << (A.out(v) >= 0 ? A.out(v) : 63)));
+            const graph::List<int> r = kept(A.across[place_] & ~(1ull << (A.out(v) >= 0 ? A.out(v) : 63)));
             const std::int32_t room = save(r);
-            std::vector<Move> m;
+            graph::List<Move> m;
             for (int k = 0; k < (n.op == NOp::CallF2 ? 2 : 1); ++k) {
                 Loc l = A.in(n.in[k], place_);
                 if (l < 0 && l > kFrameLoc && l != kNowhere)
@@ -1443,7 +1443,7 @@ struct GraphEmit
         case NOp::StPoly: {
             // The slot's address by the shape, in x1; one store.
             const int o = gpr(n.in[0], kT0);
-            const std::vector<graph::PutEntry>& es = G.puts[n.aux];
+            const graph::List<graph::PutEntry>& es = G.puts[n.aux];
             Label found;
             Label& other = labels.emplace_back();
             Label& end = labels.emplace_back();
@@ -1491,7 +1491,7 @@ struct GraphEmit
             const int x = value(n.in[1], kT2);
             ld(At::StrX, x, 1, 0);
             a.bind(end);
-            const std::vector<int> r = kept(keptFor(v));
+            const graph::List<int> r = kept(keptFor(v));
             Label& leave = out(v);
             const std::uint64_t key = n.imm;
             const Id in1 = n.in[1];
@@ -1663,7 +1663,7 @@ struct GraphEmit
         }
     }
     /// Whether the shape of the cell in `x` is one of `set`: off to `yes`, or the condition left.
-    int oneOf(int x, const std::vector<std::uint32_t>& set, Label& yes)
+    int oneOf(int x, const graph::List<std::uint32_t>& set, Label& yes)
     {
         ld(At::LdrW, kT1, x, 0);
         for (std::size_t k = 0; k < set.size(); ++k) {
@@ -1805,7 +1805,7 @@ struct GraphEmit
             name(4);
             cond(EQ, end);
             a.bind(other);
-            const std::vector<int> r = kept(keptFor(v));
+            const graph::List<int> r = kept(keptFor(v));
             movX(kT0, x);
             const std::int32_t room = save(r);
             movX(0, kVm);
@@ -1978,7 +1978,7 @@ struct GraphEmit
                 cond(NE, no);
                 a.bind(call);
             }
-            const std::vector<int> r = kept(live & ~(ol >= 0 ? 1ull << ol : 0));
+            const graph::List<int> r = kept(live & ~(ol >= 0 ? 1ull << ol : 0));
             const std::int32_t room = save(r);
             movX(kT0, x);
             movX(kT1, y);
@@ -2129,7 +2129,7 @@ struct GraphEmit
     {
         using namespace graph;
         const Node& n = nd(v);
-        const std::vector<graph::GetEntry>& es = G.gets[n.aux];
+        const graph::List<graph::GetEntry>& es = G.gets[n.aux];
         const int o = gpr(n.in[0], kT0), d = outG(v);
         const bool table = n.flag & kFTable;
         Label& bad = table ? labels.emplace_back() : out(v);
@@ -2171,7 +2171,7 @@ struct GraphEmit
         a.bind(end);
         if (!table)
             return;
-        const std::vector<int> r = kept(keptFor(v));
+        const graph::List<int> r = kept(keptFor(v));
         Label& leave = out(v);
         const std::uint64_t key = n.imm;
         later.push_back([this, o, d, r, key, &bad, &end, &leave] {
@@ -2280,7 +2280,7 @@ struct GraphEmit
                 a.rawBranch(end);
         }
         if (&typed != &bad) {
-            const std::vector<int> r = kept(keptFor(v));
+            const graph::List<int> r = kept(keptFor(v));
             later.push_back([this, o, i, d, r, &typed, &bad, &end] {
                 a.bind(typed);
                 cmpWI(kT3, int(ObjClass::TypedArray));
@@ -2371,7 +2371,7 @@ struct GraphEmit
             frameOf(v, true);
             place_ = was;
             const std::int32_t slot = 8 * code.code[bc].a;
-            const std::vector<int> r = kept(live);
+            const graph::List<int> r = kept(live);
             const std::int32_t room = save(r);
             a.reserveStack(16);
             ld(At::LdrX, kT3, kRegs, slot);
@@ -2575,7 +2575,7 @@ struct GraphEmit
             const std::uint32_t was = place_;
             place_ = place;
             frameOf(v);
-            const std::vector<int> r = kept(live & ~(1ull << result));
+            const graph::List<int> r = kept(live & ~(1ull << result));
             const std::int32_t room = save(r);
             call(bad);
             restore(r, room);
@@ -2812,7 +2812,7 @@ struct GraphEmit
             place_ = place;
             frameOf(v, true);
             place_ = was;
-            const std::vector<int> r = kept(live);
+            const graph::List<int> r = kept(live);
             const std::int32_t room = save(r);
             movX(0, kVm);
             a.rawImm(1, bc);
@@ -2826,7 +2826,7 @@ struct GraphEmit
     }
 
     /// The answer of a C call (x8) in x17, the registers as they were.
-    void cAnswer(const std::vector<int>& r, std::int32_t room)
+    void cAnswer(const graph::List<int>& r, std::int32_t room)
     {
         movX(kT3, 8);
         restore(r, room);
@@ -2836,10 +2836,10 @@ struct GraphEmit
         using namespace graph;
         const Node& n = nd(v);
         const CCallee& c = G.callees[n.aux];
-        const std::vector<int> r = kept(keptFor(v));
+        const graph::List<int> r = kept(keptFor(v));
         Label& bad = out(v);
         const std::int32_t room = save(r);
-        std::vector<Move> m;
+        graph::List<Move> m;
         for (std::size_t k = 0; k < c.args.size(); ++k) {
             if (c.args[k] >= CCallee::kVm)
                 continue;
@@ -2876,7 +2876,7 @@ struct GraphEmit
         B.tableProbe(has, ObjClass(n.aux >> 1), call, done);
         a.bind(call);
         // (The object and the key where they were: no register of the probe's holds either.)
-        const std::vector<int> r = kept(keptFor(v));
+        const graph::List<int> r = kept(keptFor(v));
         movX(0, o);
         movX(1, key);
         const std::int32_t room = save(r);
@@ -2914,7 +2914,7 @@ struct GraphEmit
             place_ = was;
             // (The instruction's register may be the place of a value that lives on: as it was after.)
             const std::int32_t slot = 8 * code.code[bc].a;
-            const std::vector<int> r = kept(live);
+            const graph::List<int> r = kept(live);
             const std::int32_t room = save(r);
             a.reserveStack(16);
             ld(At::LdrX, kT3, kRegs, slot);
@@ -3028,7 +3028,7 @@ struct GraphEmit
         const bool sure = f.op == NOp::KTag && isFunction(JSValue::raw(f.imm)) && static_cast<JSFunction*>(asObject(JSValue::raw(f.imm)))->code == C;
         {
             static constexpr int to[4] = {8, 4, 5, 10};
-            std::vector<Move> m;
+            graph::List<Move> m;
             for (int k = 0; k < 4; ++k) {
                 const Loc l = isK(nd(n.in[k]).op) ? kNowhere : A.in(n.in[k], place_);
                 if (l != to[k])
@@ -3124,8 +3124,8 @@ struct GraphEmit
     /// A jump the runtime decides: what it is, as `kStepJump` or `kStepFall`, in x8.
     // ---- blocks ----
     bool argsInRegs = false;
-    std::vector<std::uint32_t> order_;
-    std::vector<std::uint32_t> go_;  ///< per block: where a jump to it goes (past blocks with nothing in them)
+    graph::List<std::uint32_t> order_;
+    graph::List<std::uint32_t> go_;  ///< per block: where a jump to it goes (past blocks with nothing in them)
     Label& way(std::uint32_t s) { return at_[go_[s]]; }
     /// Where a jump to `s` goes in the end.
     std::uint32_t past(std::uint32_t s) const
@@ -3232,7 +3232,7 @@ struct GraphEmit
             return;
         }
         case NOp::Ret: {
-            std::vector<Move> m;
+            graph::List<Move> m;
             const Loc l = isK(nd(n.in[0]).op) ? kNowhere : A.in(n.in[0], place_);
             if (l != 8)
                 m.push_back({l, 8, n.in[0]});
@@ -3467,7 +3467,7 @@ struct GraphJob
     graph::Facts facts;
     Vec<const void*> rests;  ///< the watched things that the graphs rest on (`VM::compileRests`)
     Baseline B;
-    std::vector<std::unique_ptr<Piece>> pieces;
+    graph::List<std::unique_ptr<Piece>> pieces;
     const char* why = nullptr;
     bool begun = false;
     std::size_t since = 0;  ///< `VM::compileBegins`
@@ -3484,7 +3484,13 @@ struct GraphJob
     {
         waiting.store(0, std::memory_order_relaxed);
         for (GraphJob* j = dead.exchange(nullptr, std::memory_order_acquire); j;)
-            delete std::exchange(j, j->next);
+            end(std::exchange(j, j->next));
+    }
+    /// (Its lists go with its arena: none is given back to the arena in use.)
+    static void end(GraphJob* j) noexcept
+    {
+        const graph::Arena::Use none(nullptr);
+        delete j;
     }
 
     GraphJob(VM& vm, CodeBlock* c)
@@ -3547,6 +3553,7 @@ struct GraphJob
     {
         auto* const j = static_cast<GraphJob*>(job);
         try {
+            const graph::Arena::Use use(&j->arena);
             j->passes();
         } catch (...) {
             j->why = "memory";
@@ -3563,7 +3570,7 @@ std::atomic<unsigned> GraphJob::waiting{0};
 void EndGraphJob::operator()(GraphJob* j) const noexcept
 {
     if (!helpers) {
-        delete j;
+        GraphJob::end(j);
         return;
     }
     j->next = GraphJob::dead.load(std::memory_order_relaxed);
@@ -3581,7 +3588,7 @@ void dropGraphJob(void* job, VM* vm) noexcept
         while (!j->done.load(std::memory_order_acquire))
             std::this_thread::yield();
     j->drop(vm);
-    delete j;
+    GraphJob::end(j);
 }
 
 /// The graph tier's code of `code`: its entry, and a way in at each loop head asked for. Null when refused (`why`);
@@ -3643,6 +3650,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     }
     code->tier1->graphWait = 0;
     GraphJobPtr job(new GraphJob(vm, code), {vm.ctx.options.helperThreads});
+    const graph::Arena::Use use(&job->arena);
     Baseline& B = job->B;
     B.ssaOn_ = 2;
     B.waiting_ = frame;
@@ -3654,7 +3662,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         job->drop(&vm);
         return nullptr;
     };
-    std::vector<std::uint32_t> roots{0};
+    graph::List<std::uint32_t> roots{0};
     for (std::uint32_t h : code->tier1->graphHeads)
         if (h != 0)
             roots.push_back(h);
@@ -3716,6 +3724,7 @@ Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
     };
     if (job->why)
         return fail(job->why);
+    const graph::Arena::Use use(&job->arena);
     auto table = std::make_unique<GraphExits>();
     table->code = code;
     table->notes = job->notes;
@@ -3731,7 +3740,7 @@ Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
         graph::Graph& g = p->lower->G;
         p->emit.reset(new GraphEmit{B, B.a_, *code, g, *table, p->root, std::move(p->regs), {}, 0,
                                     nullptr, outs, later, labels, exit, false, {}});
-        p->emit->at_ = std::vector<Label>(g.blocks.size());
+        p->emit->at_ = graph::List<Label>(g.blocks.size());
         slots = std::max(slots, p->emit->A.slots);
         used |= p->emit->A.used;
         B.limitNeed_ = std::max(B.limitNeed_, p->lower->need);
@@ -3748,7 +3757,7 @@ Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
         stackMark = std::int32_t(8 + 8 * (slots + 2));
 #endif
     B.spill_ = std::int32_t((8 * (slots + 2 + (stackMark ? 1 : 0)) + 15) & ~15u);
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> osr;
+    graph::List<std::pair<std::uint32_t, std::uint32_t>> osr;
     std::uint32_t argsAt = 0;
     std::deque<Label> bads;
     for (auto& p : pieces) {
@@ -3764,7 +3773,7 @@ Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
 #endif
         if (p->root == 0) {
             // The function's entry, and the one with `this` and two arguments in registers: all of them in x0, x1, x2 first.
-            std::vector<unsigned> wanted;
+            graph::List<unsigned> wanted;
             for (graph::Id v : e.G.blocks[0].code)
                 if (e.G.nodes[v].op == graph::NOp::Param && e.G.nodes[v].aux < 3 && e.A.out(v) >= 0)
                     wanted.push_back(e.G.nodes[v].aux);

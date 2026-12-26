@@ -397,7 +397,7 @@ std::uint16_t typeOf(JSValue v) noexcept
     return ty::Sym | ty::Big | ty::Box;
 }
 
-void Front::liveAfter(std::uint32_t b, std::vector<std::uint64_t>& out) const
+void Front::liveAfter(std::uint32_t b, List<std::uint64_t>& out) const
 {
     const FBlock& bl = blocks[b];
     const std::uint32_t words = facts->words;

@@ -1185,7 +1185,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         continue;
                 }
                 const std::uint32_t cost = std::uint32_t(C->code.size()) + 8;
-                if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded || c->code.size() + added + cost > (hot ? 2 * kMergeMaxStepped : kMergeMaxStepped))
+                if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded || c->code.size() + added + cost > (hot ? 3 * kMergeMaxStepped : kMergeMaxStepped))
                     continue;
                 added += cost;
                 ++normal;

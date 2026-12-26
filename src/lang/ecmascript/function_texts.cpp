@@ -12,40 +12,6 @@ namespace script {
 namespace internal {
 namespace ecmascript {
 
-MentionedName* NameTable::name(StringView text)
-{
-    if (names_.size() * 2 >= slots_.size()) {
-        std::vector<MentionedName*> old(slots_.empty() ? 64 : slots_.size() * 4);
-        old.swap(slots_);
-        for (MentionedName* n : old)
-            if (n) {
-                std::size_t i = std::hash<StringView>()(n->text);
-                while (slots_[i & (slots_.size() - 1)])
-                    ++i;
-                slots_[i & (slots_.size() - 1)] = n;
-            }
-    }
-    for (std::size_t i = std::hash<StringView>()(text);; ++i) {
-        MentionedName*& slot = slots_[i & (slots_.size() - 1)];
-        if (!slot) {
-            names_.push_back(MentionedName{String(text)});
-            return slot = &names_.back();
-        }
-        if (slot->text == text)
-            return slot;
-    }
-}
-
-void NameTable::unique(MentionedNames& list, const std::vector<String>& gone, std::size_t from)
-{
-    ++mark_;
-    for (const String& text : gone)
-        name(text)->mark = mark_;
-    list.erase(std::remove_if(list.begin() + std::ptrdiff_t(from), list.end(),
-                              [&](MentionedName* n) { return std::exchange(n->mark, mark_) == mark_; }),
-               list.end());
-}
-
 std::uint64_t FunctionTexts::hashOf(std::string_view text) noexcept
 {
     std::uint64_t h = 0;

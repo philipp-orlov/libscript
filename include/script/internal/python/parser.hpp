@@ -43,6 +43,7 @@ public:
 private:
     using Node = ecmascript::Node;
     using NodePtr = ecmascript::NodePtr;
+    using NodeList = ecmascript::NodeList;
     using NK = ecmascript::NK;
     using JTok = ecmascript::Tok;
 
@@ -101,9 +102,9 @@ private:
     NodePtr declarations(Scope& s, ecmascript::VarKind kind, std::uint32_t at);
 
     // ---- statements ----
-    void statement(std::vector<NodePtr>& out);
-    void simpleStatement(std::vector<NodePtr>& out);
-    void expressionOrAssignment(std::vector<NodePtr>& out);
+    void statement(NodeList& out);
+    void simpleStatement(NodeList& out);
+    void expressionOrAssignment(NodeList& out);
     NodePtr block();  ///< `:` NEWLINE INDENT ... DEDENT, or `:` simple statements
     NodePtr ifStatement();
     NodePtr whileStatement();
@@ -111,14 +112,14 @@ private:
     NodePtr tryStatement();
     NodePtr functionDef(std::vector<String> decorators, bool inClass, ecmascript::PropKind& kind,
                         bool& isStatic);
-    void classDef(std::vector<NodePtr>& out);
-    void decorated(std::vector<NodePtr>& out);
+    void classDef(NodeList& out);
+    void decorated(NodeList& out);
     NodePtr importStatement();
     NodePtr assignTo(NodePtr target, NodePtr value, std::uint32_t at);
     NodePtr augmentedAssign(NodePtr target, Tok op, NodePtr value, std::uint32_t at);
     /// Turn an expression that was parsed as a value into an assignment target.
     NodePtr toTarget(NodePtr expr, bool declare);
-    std::vector<NodePtr> parameters(bool isMethod, String* selfName);
+    NodeList parameters(bool isMethod, String* selfName);
 
     // ---- expressions ----
     NodePtr expression();       ///< anything, `a if c else b` and `lambda` included
@@ -157,9 +158,9 @@ private:
     static NodePtr make(NK kind, std::uint32_t at) { return ecmascript::makeNode(kind, at); }
     NodePtr ident(StringView name, std::uint32_t at);
     NodePtr member(NodePtr object, StringView name, std::uint32_t at);
-    NodePtr call(NodePtr callee, std::vector<NodePtr> args, std::uint32_t at);
+    NodePtr call(NodePtr callee, NodeList args, std::uint32_t at);
     /// `__py.<name>(args...)`.
-    NodePtr helper(const char* name, std::vector<NodePtr> args, std::uint32_t at);
+    NodePtr helper(const char* name, NodeList args, std::uint32_t at);
     NodePtr number(double value, std::uint32_t at);
     NodePtr string(const String& text, std::uint32_t at);
     NodePtr undefinedValue(std::uint32_t at);
@@ -168,7 +169,7 @@ private:
     NodePtr unary(JTok op, NodePtr a, std::uint32_t at);
     NodePtr assign(NodePtr target, NodePtr value, std::uint32_t at);
     NodePtr exprStatement(NodePtr e);
-    NodePtr blockOf(std::vector<NodePtr> statements, std::uint32_t at);
+    NodePtr blockOf(NodeList statements, std::uint32_t at);
     NodePtr constDecl(const String& name, NodePtr init, std::uint32_t at);
     /// Wrap a condition in `__py.truthy` unless it is already a boolean.
     NodePtr truth(NodePtr e);

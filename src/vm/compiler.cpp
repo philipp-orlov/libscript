@@ -206,6 +206,14 @@ struct Fn
     std::unordered_map<std::uint64_t, std::uint32_t> constIndex;
 };
 
+/// A node that stands at no column.
+ecmascript::NodePtr newNode(NK kind, std::uint32_t line)
+{
+    ecmascript::NodePtr n = ecmascript::makeNode(kind, line);
+    n->col = 0;
+    return n;
+}
+
 bool isFunctionNode(const Node& n) noexcept
 {
     return n.kind == NK::FunctionExpr || n.kind == NK::ArrowExpr;
@@ -216,20 +224,29 @@ bool isFunctionNode(const Node& n) noexcept
 ///
 /// Every function's compile asks this of its body, so what a nested function contributes is kept (`CaptureCache`, by node,
 /// as names of one table) and a function nested d deep is walked a few times, not d times.
-using ecmascript::MentionedName;
-using ecmascript::MentionedNames;
+using ecmascript::Name;
+using ecmascript::Names;
 
 struct CaptureCache
 {
     explicit CaptureCache(ecmascript::NameTable& table) : names(table) {}
-    MentionedName* name(std::u16string_view text) { return names.name(text); }
+    Name* name(std::u16string_view text) { return names.name(text); }
+    Name* name(const ecmascript::NameRef& text) { return text.name() && text.name()->only ? text.name() : names.name(text); }
 
-    std::unordered_map<const Node*, MentionedNames> below[2];  ///< by the arrow chain the node is reached with
+    void unique(Names& list, const std::vector<String>& gone, std::size_t from = 0)
+    {
+        Names out;
+        for (const String& g : gone)
+            out.push_back(names.name(g));
+        names.unique(list, out, from);
+    }
+
+    std::unordered_map<const Node*, Names> below[2];  ///< by the arrow chain the node is reached with
     ecmascript::NameTable& names;
 };
 
 struct FunctionNames;
-void capturedWalk(const Node& n, MentionedNames& out, bool nested, bool arrowChain, CaptureCache& cache, bool self, FunctionNames* stores = nullptr);
+void capturedWalk(const Node& n, Names& out, bool nested, bool arrowChain, CaptureCache& cache, bool self, FunctionNames* stores = nullptr);
 
 void collectPatternNames(const Node& n, std::vector<String>& out);
 void collectVars(const Node& n, std::vector<String>& out);
@@ -262,7 +279,7 @@ bool declaredByFunction(const Node& n, std::vector<String>& out)
 }
 
 /// The names a node at nested depth contributes, with everything inside it.
-const MentionedNames& capturedBelow(const Node& n, bool arrowChain, CaptureCache& cache)
+const Names& capturedBelow(const Node& n, bool arrowChain, CaptureCache& cache)
 {
     // Only an arrow passes the arrow chain on to its body: any other boundary has one summary.
     auto& slot = cache.below[arrowChain && n.kind == NK::ArrowExpr ? 1 : 0];
@@ -270,9 +287,9 @@ const MentionedNames& capturedBelow(const Node& n, bool arrowChain, CaptureCache
         return it->second;
     if (const ecmascript::FunctionSummary* known = n.extra().known; known && known->names == &cache.names)
         return known->mentioned;
-    MentionedNames names;
+    Names names;
     if (const ecmascript::FunctionSummary* known = n.extra().known) {
-        for (const MentionedName* name : known->mentioned)
+        for (const Name* name : known->mentioned)
             names.push_back(cache.name(name->text));
         return slot.emplace(&n, std::move(names)).first->second;
     }
@@ -281,7 +298,7 @@ const MentionedNames& capturedBelow(const Node& n, bool arrowChain, CaptureCache
     std::vector<String> own;
     if (isFunctionNode(n) && !declaredByFunction(n, own))
         own.clear();
-    cache.names.unique(names, own);
+    cache.unique(names, own);
     names.shrink_to_fit();
     return slot.emplace(&n, std::move(names)).first->second;  // references into an unordered_map survive rehashing
 }
@@ -289,22 +306,22 @@ const MentionedNames& capturedBelow(const Node& n, bool arrowChain, CaptureCache
 /// What `capturedWalk` finds besides for a function whose tree is to go: the names that code in it stores to (`storesToAny`).
 struct FunctionNames
 {
-    MentionedNames stored;
+    Names stored;
     bool any = false;  ///< that may be any name
     std::vector<String> bound;
 };
 
 bool storesHere(const Node& n, std::vector<String>& bound);
 
-void capturedWalk(const Node& n, MentionedNames& out, bool nested, bool arrowChain, CaptureCache& cache, bool self, FunctionNames* stores)
+void capturedWalk(const Node& n, Names& out, bool nested, bool arrowChain, CaptureCache& cache, bool self, FunctionNames* stores)
 {
     checkNativeStack();
     if (stores) {
         if (const ecmascript::FunctionSummary* known = n.hasExtra() ? n.extra().known : nullptr) {
             const bool same = known->names == &cache.names;
-            for (MentionedName* name : known->mentioned)
+            for (Name* name : known->mentioned)
                 out.push_back(same ? name : cache.name(name->text));
-            for (MentionedName* name : known->stored)
+            for (Name* name : known->stored)
                 stores->stored.push_back(same ? name : cache.name(name->text));
             return;
         }
@@ -324,11 +341,11 @@ void capturedWalk(const Node& n, MentionedNames& out, bool nested, bool arrowCha
         std::vector<String> own;
         if (isFunctionNode(n) && !declaredByFunction(n, own))
             own.clear();
-        cache.names.unique(out, own, from);
+        cache.unique(out, own, from);
         return;
     }
     if (boundary && !self) {
-        const MentionedNames& names = capturedBelow(n, arrowChain, cache);
+        const Names& names = capturedBelow(n, arrowChain, cache);
         out.insert(out.end(), names.begin(), names.end());
         return;
     }
@@ -369,10 +386,10 @@ void capturedWalk(const Node& n, MentionedNames& out, bool nested, bool arrowCha
 
 void collectCaptured(const Node& n, std::set<String>& out, CaptureCache& cache)
 {
-    MentionedNames names;
+    Names names;
     capturedWalk(n, names, false, true, cache, false);
-    cache.names.unique(names, {});
-    for (const MentionedName* name : names)
+    cache.unique(names, {});
+    for (const Name* name : names)
         out.insert(name->text);
 }
 
@@ -477,7 +494,7 @@ bool containsArguments(const Node& n)
 // `const` or class of an enclosing block (or the top of the function) would clash with that `var`.
 void annexBScan(const Node& s, const std::set<String>& lexical, std::set<String>& out);
 
-void annexBList(const std::vector<ecmascript::NodePtr>& list, const std::set<String>& outer, std::set<String>& out, bool top)
+void annexBList(const ecmascript::NodeList& list, const std::set<String>& outer, std::set<String>& out, bool top)
 {
     std::set<String> inner = outer;
     for (const ecmascript::NodePtr& s : list) {
@@ -577,7 +594,7 @@ void annexBScan(const Node& s, const std::set<String>& lexical, std::set<String>
 }
 
 /// The names of the functions in blocks of `body` that are `var`s too, for sloppy code.
-void annexBNames(const std::vector<ecmascript::NodePtr>& body, std::set<String>& out)
+void annexBNames(const ecmascript::NodeList& body, std::set<String>& out)
 {
     std::set<String> top;
     annexBList(body, top, out, true);
@@ -691,7 +708,7 @@ void markEarlyReads(const Node& n, std::size_t at, bool hoisted,
             early.insert(it->first);
     };
     if (isFunctionNode(n) || n.kind == NK::FieldDef || n.kind == NK::StaticBlock) {
-        for (const MentionedName* name : capturedBelow(n, true, cache))
+        for (const Name* name : capturedBelow(n, true, cache))
             mark(name->text);
         return;
     }
@@ -708,7 +725,7 @@ void markEarlyReads(const Node& n, std::size_t at, bool hoisted,
 /// The `let` and `const` names of a statement list that need a hole at scope entry because something can read them before
 /// they are initialised: text before the declaration, its own initialiser, or a function declaration, which is made at scope
 /// entry. One walk over the list, however many names it declares.
-std::unordered_set<std::u16string_view> earlyReadNames(const std::vector<ecmascript::NodePtr>& statements,
+std::unordered_set<std::u16string_view> earlyReadNames(const ecmascript::NodeList& statements,
                                                        const std::vector<std::pair<String, std::size_t>>& names,
                                                        CaptureCache& cache)
 {
@@ -902,7 +919,7 @@ bool storesToAny(const Node& n, const Hit& hit)
 {
     checkNativeStack();
     if (const ecmascript::FunctionSummary* known = n.extra().known)
-        return std::any_of(known->stored.begin(), known->stored.end(), [&](const MentionedName* name) { return hit(name->text); });
+        return std::any_of(known->stored.begin(), known->stored.end(), [&](const Name* name) { return hit(name->text); });
     std::vector<String> bound;
     if (storesHere(n, bound))
         return true;
@@ -1135,8 +1152,8 @@ void executorUses(const Node& n, const String& name, unsigned& out, bool nested,
         n.text == name)
         out |= 4u;
     if (const ecmascript::FunctionSummary* known = n.extra().known) {
-        const auto in = [&](const MentionedNames& names) {
-            return std::any_of(names.begin(), names.end(), [&](const MentionedName* m) { return m->text == name; });
+        const auto in = [&](const Names& names) {
+            return std::any_of(names.begin(), names.end(), [&](const Name* m) { return m->text == name; });
         };
         out |= (in(known->mentioned) ? 2u : 0u) | (in(known->stored) ? 4u : 0u);
         return;
@@ -1200,7 +1217,7 @@ std::shared_ptr<ecmascript::ProgramFunctions> programFunctions(bool again = fals
 
 /// Whether `n`, with the names `names` it and what it contains mention, can be parsed again by itself and mean the same, and
 /// has `least` bytes.
-bool mayWait(const Node& n, const MentionedNames& names, std::size_t least)
+bool mayWait(const Node& n, const Names& names, std::size_t least)
 {
     const bool arrow = n.kind == NK::ArrowExpr;
     // An arrow with a body in braces is parsed again from its text; one with an expression for a body can end where the
@@ -1210,7 +1227,7 @@ bool mayWait(const Node& n, const MentionedNames& names, std::size_t least)
         return false;
     if (n.srcEnd <= n.srcStart || n.srcEnd < n.srcStart + least)
         return false;
-    for (const MentionedName* name : names)
+    for (const Name* name : names)
         if (!name->text.empty() && name->text[0] == u'%' && name->text != u"%newtarget")
             return false;  // `%all` (a direct `eval` inside), `%callee` and the hidden names of classes and derived constructors
     return true;
@@ -1267,7 +1284,7 @@ private:
     std::unordered_set<const Node*> calledAtOnce_;  ///< function expressions called where they stand: compiled at once
     bool discard_ = false;  ///< the expression about to be compiled has its value thrown away
     std::shared_ptr<ecmascript::ProgramFunctions> functions_;  ///< `LazyInfo::functions`
-    CaptureCache captures_{functions_->names};  ///< what each nested function captures, by node, for the whole tree being compiled
+    CaptureCache captures_{ecmascript::TreeMemory::current().names()};  ///< what each nested function captures, by node, for the whole tree being compiled
 
     // ---------------------------------------------------------------- emit ---
     std::uint32_t pc() const noexcept { return std::uint32_t(fn_->block->code.size()); }
@@ -2053,11 +2070,11 @@ private:
 
     // ------------------------------------------------------------ statements ---
     void statement(const Node& n);
-    void statements(const std::vector<ecmascript::NodePtr>& list);
-    void blockScoped(const std::vector<ecmascript::NodePtr>& list, bool newScope);
-    void declareLexical(const std::vector<ecmascript::NodePtr>& list);
+    void statements(const ecmascript::NodeList& list);
+    void blockScoped(const ecmascript::NodeList& list, bool newScope);
+    void declareLexical(const ecmascript::NodeList& list);
     void declareHead(const std::vector<String>& names, BKind kind, bool early);
-    void hoistFunctions(const std::vector<ecmascript::NodePtr>& list);
+    void hoistFunctions(const ecmascript::NodeList& list);
     void annexBCopy(const Node& n);
     void branch(const Node& n);
     void varDecl(const Node& n);
@@ -2155,7 +2172,7 @@ private:
     void loopBody(const Node& body, Label& breakL, Label& continueL, std::vector<String> labels);
     void emitFinallyFor(std::size_t fromDepth);
     /// A list of statements with `using` declarations of its own: 0 for none, 2 when one is an `await using`, else 1.
-    static int usingsIn(const std::vector<ecmascript::NodePtr>& list)
+    static int usingsIn(const ecmascript::NodeList& list)
     {
         int found = 0;
         for (const ecmascript::NodePtr& s : list)
@@ -2237,11 +2254,11 @@ private:
     CodeBlock* compileFunctionOnce(const Node& n, const String& name, std::uint32_t extraFlags);
     CodeBlock* functionHeader(const Node& n, const String& name, std::uint32_t extraFlags);
     void functionCode(const Node& n, CodeBlock* block, std::uint32_t extraFlags, const LazyInfo* resuming = nullptr);
-    bool lazyEligible(const Node& n, const MentionedNames& names) const;
+    bool lazyEligible(const Node& n, const Names& names) const;
     void keepText(const Node& n);
     /// `n`, or what the parser makes of its text when it stepped over it (`NodeExtra::known`).
     const Node& whole(const Node& n);
-    std::vector<ecmascript::NodePtr> parsedAgain_;
+    ecmascript::NodeList parsedAgain_;
     CodeBlock* lazyStub(const Node& n, const String& name);
     std::uint32_t pendingFlags_ = 0;  ///< flags for the next function compiled: a class constructor's
     std::uint16_t classExpr(const Node& cls, int dst, const String& inferredName, bool innerBinding = true);
@@ -2266,7 +2283,7 @@ private:
         std::map<const Node*, std::uint16_t> inits;     ///< the boxed register with the initializers of a field or accessor
         std::map<const Node*, String> storage;          ///< the private name of the slot of an accessor
         std::map<const Node*, std::pair<const Node*, const Node*>> accessors;  ///< its getter and its setter, in `made`
-        std::vector<ecmascript::NodePtr> made;
+        ecmascript::NodeList made;
         std::vector<const Node*> elements;  ///< the methods and accessors: defined after all keys, static ones first
         std::vector<const Node*> fields;    ///< the fields with decorators
         explicit Decorated(Decorated*& s) : slot(s), outer(s) { slot = this; }
@@ -2358,7 +2375,7 @@ private:
         emit(Op::Ret, r);
     }
     // ---------------------------------------------------------- early errors ---
-    void checkDeclarations(const std::vector<ecmascript::NodePtr>& statements, bool functionTop, const std::vector<String>* params = nullptr);
+    void checkDeclarations(const ecmascript::NodeList& statements, bool functionTop, const std::vector<String>* params = nullptr);
     void checkDeclarations(const std::vector<const Node*>& statements, bool functionTop, const std::vector<String>* params = nullptr);
     void checkBindingName(const String& name, const Node& at);
     void checkPatternNames(const Node& target);  ///< checkBindingName for every name a declaration's target binds
@@ -3066,22 +3083,22 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
     if (ctor) {
         ctorFn = ctor->b.get();
     } else {
-        made = std::make_unique<Node>(NK::FunctionExpr, cls.line);
+        made = newNode(NK::FunctionExpr, cls.line);
         made->isMethod = true;
-        made->d = std::make_unique<Node>(NK::Block, cls.line);
+        made->d = newNode(NK::Block, cls.line);
         if (derived) {
-            ecmascript::NodePtr rest = std::make_unique<Node>(NK::RestElement, cls.line);
-            rest->a = std::make_unique<Node>(NK::Identifier, cls.line);
+            ecmascript::NodePtr rest = newNode(NK::RestElement, cls.line);
+            rest->a = newNode(NK::Identifier, cls.line);
             rest->a->text = u"args";
             made->list.push_back(std::move(rest));
-            ecmascript::NodePtr call = std::make_unique<Node>(NK::Call, cls.line);
-            call->a = std::make_unique<Node>(NK::SuperExpr, cls.line);
-            ecmascript::NodePtr spread = std::make_unique<Node>(NK::Spread, cls.line);
-            spread->a = std::make_unique<Node>(NK::Identifier, cls.line);
+            ecmascript::NodePtr call = newNode(NK::Call, cls.line);
+            call->a = newNode(NK::SuperExpr, cls.line);
+            ecmascript::NodePtr spread = newNode(NK::Spread, cls.line);
+            spread->a = newNode(NK::Identifier, cls.line);
             spread->a->text = u"args";
             spread->declared = true;  // the rest array is passed on as it is, not iterated
             call->list.push_back(std::move(spread));
-            ecmascript::NodePtr stmt = std::make_unique<Node>(NK::ExprStatement, cls.line);
+            ecmascript::NodePtr stmt = newNode(NK::ExprStatement, cls.line);
             stmt->a = std::move(call);
             made->d->list.push_back(std::move(stmt));
         }
@@ -3527,40 +3544,40 @@ bool Compiler::decoratedMember(const Node& m, Decorated& dec, std::uint16_t f, s
 void Compiler::makeAccessor(const Node& m, Decorated& dec)
 {
     const auto slot = [&] {
-        ecmascript::NodePtr member = std::make_unique<Node>(NK::Member, m.line);
-        member->a = std::make_unique<Node>(NK::ThisExpr, m.line);
+        ecmascript::NodePtr member = newNode(NK::Member, m.line);
+        member->a = newNode(NK::ThisExpr, m.line);
         member->computed = true;
-        member->b = std::make_unique<Node>(NK::Identifier, m.line);
+        member->b = newNode(NK::Identifier, m.line);
         member->b->text = dec.storage.at(&m);
         member->b->isPrivate = true;
         return member;
     };
     const auto method = [&](PropKind kind) {
-        ecmascript::NodePtr fn = std::make_unique<Node>(NK::FunctionExpr, m.line);
+        ecmascript::NodePtr fn = newNode(NK::FunctionExpr, m.line);
         fn->isMethod = true;
-        fn->d = std::make_unique<Node>(NK::Block, m.line);
+        fn->d = newNode(NK::Block, m.line);
         ecmascript::NodePtr statement;
         if (kind == PropKind::Getter) {
-            statement = std::make_unique<Node>(NK::ReturnStmt, m.line);
+            statement = newNode(NK::ReturnStmt, m.line);
             statement->a = slot();
         } else {
-            fn->list.push_back(std::make_unique<Node>(NK::Identifier, m.line));
+            fn->list.push_back(newNode(NK::Identifier, m.line));
             fn->list.back()->text = u"value";
-            ecmascript::NodePtr assign = std::make_unique<Node>(NK::Assign, m.line);
+            ecmascript::NodePtr assign = newNode(NK::Assign, m.line);
             assign->op = Tok::Assign;
             assign->a = slot();
-            assign->b = std::make_unique<Node>(NK::Identifier, m.line);
+            assign->b = newNode(NK::Identifier, m.line);
             assign->b->text = u"value";
-            statement = std::make_unique<Node>(NK::ExprStatement, m.line);
+            statement = newNode(NK::ExprStatement, m.line);
             statement->a = std::move(assign);
         }
         fn->d->list.push_back(std::move(statement));
-        ecmascript::NodePtr def = std::make_unique<Node>(NK::MethodDef, m.line);
+        ecmascript::NodePtr def = newNode(NK::MethodDef, m.line);
         def->propKind = kind;
         def->isStatic = m.isStatic;
         def->isPrivate = m.isPrivate;
         if (m.isPrivate) {
-            def->a = std::make_unique<Node>(NK::StringLit, m.line);
+            def->a = newNode(NK::StringLit, m.line);
             def->a->text = m.a->text;
         }
         def->b = std::move(fn);
@@ -3914,7 +3931,7 @@ std::uint16_t Compiler::unary(const Node& n, int dst)
             }
             // A name that the object of a `with` around it has is deleted from that object.
             const std::vector<Ref> withs = target.kind == NK::Identifier && openWiths_ ? withRefs(target.text) : std::vector<Ref>();
-            const std::vector<Ref> hiders = target.kind == NK::Identifier && resolve(target.text).kind == Ref::Upval ? evalEnvRefs(&target.text) : std::vector<Ref>();
+            const std::vector<Ref> hiders = target.kind == NK::Identifier && resolve(target.text).kind == Ref::Upval ? evalEnvRefs(&target.text.str()) : std::vector<Ref>();
             if (target.kind == NK::Identifier && (!withs.empty() || !hiders.empty() || resolve(target.text).kind == Ref::Global)) {
                 // An eval-declared variable can be deleted; so can a configurable property of the global object.
                 const bool global = resolve(target.text).kind == Ref::Global;
@@ -5251,7 +5268,7 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
 
 // ======================================================================= statements ===
 
-void Compiler::statements(const std::vector<ecmascript::NodePtr>& list)
+void Compiler::statements(const ecmascript::NodeList& list)
 {
     for (const ecmascript::NodePtr& s : list)
         statement(*s);
@@ -5259,7 +5276,7 @@ void Compiler::statements(const std::vector<ecmascript::NodePtr>& list)
 
 /// Declare the `let`, `const` and `class` names of a statement list in the current scope, and emit what a binding needs at
 /// scope entry: a hole where a read can precede the declaration, and a fresh box where a closure captures it.
-void Compiler::declareLexical(const std::vector<ecmascript::NodePtr>& list)
+void Compiler::declareLexical(const ecmascript::NodeList& list)
 {
     std::vector<std::pair<String, std::size_t>> lexical;
     for (std::size_t i = 0; i < list.size(); ++i)
@@ -5317,7 +5334,7 @@ void Compiler::declareHead(const std::vector<String>& names, BKind kind, bool ea
 }
 
 /// Function declarations are made when their scope is entered.
-void Compiler::hoistFunctions(const std::vector<ecmascript::NodePtr>& list)
+void Compiler::hoistFunctions(const ecmascript::NodeList& list)
 {
     const bool global = (fn_->isProgram && fn_->scopes.size() == 1) || (fn_->dynamicVars && fn_->scopes.size() == 1);
     // Declare every name first, so that a function can see its siblings; then make each closure.
@@ -5344,7 +5361,7 @@ void Compiler::hoistFunctions(const std::vector<ecmascript::NodePtr>& list)
 /// A name declared twice in one scope, or both lexically and by a `var` that passes through it. At the top of a function or
 /// program a function declaration counts as a `var`; in a block it is lexical, and only plain ones may repeat in code that
 /// is not strict.
-void Compiler::checkDeclarations(const std::vector<ecmascript::NodePtr>& statements, bool functionTop, const std::vector<String>* params)
+void Compiler::checkDeclarations(const ecmascript::NodeList& statements, bool functionTop, const std::vector<String>* params)
 {
     std::vector<const Node*> plain;
     plain.reserve(statements.size());
@@ -5491,7 +5508,7 @@ void Compiler::annexBCopy(const Node& n)
     fn_->top = mark;
 }
 
-void Compiler::blockScoped(const std::vector<ecmascript::NodePtr>& list, bool newScope)
+void Compiler::blockScoped(const ecmascript::NodeList& list, bool newScope)
 {
     if (newScope) {
         if (!list.empty())
@@ -5972,7 +5989,7 @@ void Compiler::forStatement(const Node& n)
     if (usings)
         openDisposal(n.a->varKind == VarKind::AwaitUsing);
     if (lexical) {
-        std::vector<ecmascript::NodePtr> holder;  // declareLexical wants a statement list; this is one statement
+        ecmascript::NodeList holder;  // declareLexical wants a statement list; this is one statement
         std::vector<String> names;
         for (const ecmascript::NodePtr& d : n.a->list)
             collectPatternNames(*d->a, names);
@@ -6544,7 +6561,7 @@ void Compiler::switchStatement(const Node& n)
     const std::uint16_t mark = fn_->top;
     const std::uint16_t disc = exprTemp(*n.a);
     pushScope();
-    std::vector<ecmascript::NodePtr> all;
+    ecmascript::NodeList all;
     // The cases share one block scope: gather their declarations the way a block's are.
     std::vector<const Node*> bodies;
     for (const ecmascript::NodePtr& c : n.list)
@@ -6874,7 +6891,7 @@ void Compiler::functionCode(const Node& n, CodeBlock* block, std::uint32_t extra
 /// as now. Nothing in a class, which brings private names and `super`, and nothing near a direct `eval`. Compiling later also
 /// reports what the language forbids later, so a small function (and every program of the conformance suites) is compiled at
 /// once.
-bool Compiler::lazyEligible(const Node& n, const MentionedNames& names) const
+bool Compiler::lazyEligible(const Node& n, const Names& names) const
 {
     if (!lazy_ || classDepth_ != 0 || pendingFlags_ != 0)
         return false;
@@ -6894,14 +6911,14 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
     if (!lazy_)
         return nullptr;
     // An arrow's `this`, `arguments` and `new.target` are those of the function around it.
-    const MentionedNames& names = capturedBelow(n, n.kind == NK::ArrowExpr, captures_);
+    const Names& names = capturedBelow(n, n.kind == NK::ArrowExpr, captures_);
     if (!lazyEligible(n, names))
         return nullptr;
     std::vector<UpvalDesc> descs;
     auto info = std::make_unique<LazyInfo>();
     const String* margs = nullptr;  // the arguments object of the mapped parameters it captures, if any
     std::vector<std::u16string_view> all;
-    for (const MentionedName* name : names)
+    for (const Name* name : names)
         all.push_back(name->text);
     for (std::size_t k = 0; k < all.size(); ++k) {
         const std::u16string_view view = all[k];
@@ -6966,7 +6983,7 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
 void Compiler::keepText(const Node& n)
 {
     const ecmascript::FunctionSummary* known = n.extra().known;
-    if (!vm_.functionTexts || !known || known->names != &functions_->names || known->isArrow ||
+    if (!vm_.functionTexts || !known || known->names != &captures_.names || known->isArrow ||
         !vm_.functionTexts->wanted(source_->substr(n.srcStart, n.srcEnd - n.srcStart)))
         return;
     auto f = std::make_unique<ecmascript::FunctionText>();
@@ -7747,12 +7764,16 @@ CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_v
     return compiler.program(program);
 }
 
-FunctionNotes::FunctionNotes(ecmascript::Parser& parser, std::string_view source, const ecmascript::FunctionTexts* texts)
+FunctionNotes::FunctionNotes(std::string_view source, const ecmascript::FunctionTexts* texts)
 {
-    if (source.size() < lazyProgramBytes())
-        return;
-    functions_ = programFunctions(texts && texts->repeats());
-    parser.useSink(this);
+    if (source.size() >= lazyProgramBytes())
+        functions_ = programFunctions(texts && texts->repeats());
+}
+
+void FunctionNotes::watch(ecmascript::Parser& parser)
+{
+    if (functions_)
+        parser.useSink(this);
 }
 
 const ecmascript::FunctionSummary* FunctionNotes::functionRead(const Node& n)
@@ -7761,25 +7782,25 @@ const ecmascript::FunctionSummary* FunctionNotes::functionRead(const Node& n)
         return nullptr;  // (a name that some code around it cannot have is checked where the parser reads it)
     const bool arrow = n.kind == NK::ArrowExpr;
     CaptureCache cache(functions_->names);
-    MentionedNames names;
+    Names names;
     FunctionNames stores;
     capturedWalk(n, names, true, arrow, cache, true, &stores);
     std::vector<String> own;
     if (!declaredByFunction(n, own))
         own.clear();
-    cache.names.unique(names, own);
-    if (!mayWait(n, names, functions_->least) || (arrow && std::any_of(names.begin(), names.end(), [](const MentionedName* m) { return m->text == u"arguments"; })))
+    cache.unique(names, own);
+    if (!mayWait(n, names, functions_->least) || (arrow && std::any_of(names.begin(), names.end(), [](const Name* m) { return m->text == u"arguments"; })))
         return nullptr;
     if (stores.any)
         return nullptr;
     ecmascript::FunctionSummary s;
-    cache.names.unique(stores.stored, {});
+    cache.unique(stores.stored, {});
     s.stored = std::move(stores.stored);
     s.names = &functions_->names;
     s.start = n.srcStart;
     s.size = n.srcEnd - n.srcStart;
     s.lines = n.nameCol;
-    s.name = n.text;
+    s.name = n.text.name();
     s.isArrow = arrow;
     s.isDeclaration = !arrow && !n.namedExpr && !n.text.empty();
     s.namedExpr = n.namedExpr;
@@ -7793,6 +7814,10 @@ const ecmascript::FunctionSummary* FunctionNotes::functionRead(const Node& n)
 void compileLazy(VM& vm, CodeBlock* stub, bool lazy)
 {
     const bool typescript = stub->lazy->typescript;
+    if (!stub->lazy->functions)
+        stub->lazy->functions = programFunctions();
+    const std::shared_ptr<ecmascript::ProgramFunctions> functions = stub->lazy->functions;
+    ecmascript::TreeMemory memory(&functions->names);
     ecmascript::Parser parser(*stub->source, toUtf8(*stub->file), typescript);
     const std::uint32_t line = stub->lazy->line;
     std::size_t lineStart = std::size_t(-1);
@@ -7801,9 +7826,6 @@ void compileLazy(VM& vm, CodeBlock* stub, bool lazy)
             lineStart = hint.start;
             break;
         }
-    if (!stub->lazy->functions)
-        stub->lazy->functions = programFunctions();
-    const std::shared_ptr<ecmascript::ProgramFunctions> functions = stub->lazy->functions;
     FunctionNotes notes(functions);
     if (lazy && !typescript) {
         parser.useKnown(functions.get());

@@ -9,7 +9,6 @@
 #include "script/internal/ecmascript/ast.hpp"
 
 #include <cstdint>
-#include <deque>
 #include <memory>
 #include <string_view>
 #include <unordered_map>
@@ -19,28 +18,6 @@ namespace script {
 namespace internal {
 namespace ecmascript {
 
-/// A name that functions of a program mention: one for each text.
-struct MentionedName
-{
-    const String text;
-    std::uint32_t mark = 0;  ///< the last list that took it (`NameTable::unique`)
-};
-using MentionedNames = std::vector<MentionedName*>;
-
-class NameTable
-{
-public:
-    /// The one `MentionedName` of this text. It stays where it is.
-    MentionedName* name(StringView text);
-    /// Leaves each name of `list` from `from` on once, and none of `gone`.
-    void unique(MentionedNames& list, const std::vector<String>& gone, std::size_t from = 0);
-
-private:
-    std::deque<MentionedName> names_;
-    std::vector<MentionedName*> slots_;  ///< a power of two of them
-    std::uint32_t mark_ = 0;
-};
-
 /// What the code around a function needs to know of it: its text is stepped over, or its tree dropped, until it is first
 /// called. A function of a program in JavaScript, outside classes and with no direct `eval` inside.
 struct FunctionSummary
@@ -48,12 +25,12 @@ struct FunctionSummary
     const NameTable* names = nullptr;  ///< the table of its names
     std::uint32_t start = 0, size = 0;  ///< where its text is
     std::uint32_t lines = 0;            ///< the line breaks in it
-    String name;
+    Name* name = nullptr;
     bool isArrow = false, isDeclaration = false, namedExpr = false, isAsync = false, isGenerator = false;
     std::uint16_t nparams = 0;  ///< the parameters before a rest parameter
     std::uint16_t length = 0;   ///< the function's `length`
     /// The names it mentions and does not declare, and those that code in it binds or stores to.
-    MentionedNames mentioned, stored;
+    Names mentioned, stored;
 };
 
 /// The functions of a program that are left to compile, by where they start. The text of one is parsed again when it is first

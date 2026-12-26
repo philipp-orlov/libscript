@@ -68,25 +68,19 @@ void throughImage(VM& vm, CodeBlock*& code, std::string_view name)
 }
 #endif
 
-/// While a large source is parsed: its tree in blocks of huge pages (`Node::largeTree`).
-struct LargeTree
-{
-    static constexpr std::size_t kSourceBytes = std::size_t(1) << 20;
-    explicit LargeTree(std::string_view source) noexcept
-    {
-        if (source.size() >= kSourceBytes)
-            ecmascript::Node::largeTree(true);
-    }
-    ~LargeTree() { ecmascript::Node::largeTree(false); }
-};
+/// A source from here on has its tree in blocks of huge pages (`TreeMemory::large`).
+constexpr std::size_t kLargeSourceBytes = std::size_t(1) << 20;
 
 std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_view source, std::string_view name,
                                                 std::vector<Diagnostic>&)
 {
     VM& vm = ctx.vm();
+    FunctionNotes notes(source);
+    ecmascript::TreeMemory memory(notes.names());
+    memory.large(source.size() >= kLargeSourceBytes);
     ecmascript::Parser parser(source, std::string(name), /*typescript=*/false);
-    const FunctionNotes notes(parser, source);
-    ecmascript::NodePtr tree = (LargeTree(source), parser.parseProgram());
+    notes.watch(parser);
+    ecmascript::NodePtr tree = parser.parseProgram();
     auto unit = std::make_shared<Program>();
     unit->language = Language::JavaScript;
     unit->name = std::string(name);
@@ -109,6 +103,12 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
                                               bool lazy)
 {
     VM& vm = ctx.vm();
+    // (`replaceInTree` and an image of the whole text want the whole tree.)
+    std::optional<FunctionNotes> notes;
+    if (lazy && !typescript && !info.replace)
+        notes.emplace(source);
+    ecmascript::TreeMemory memory(notes ? notes->names() : nullptr);
+    memory.large(source.size() >= kLargeSourceBytes);
     ecmascript::Parser parser(source, std::string(name), typescript);
     std::vector<String> params;
     for (const std::string& p : scriptParams)
@@ -118,11 +118,9 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
         parser.twoStepModule();
     if (info.jsx)
         parser.readJsx();
-    // (`replaceInTree` and an image of the whole text want the whole tree.)
-    std::optional<FunctionNotes> notes;
-    if (lazy && !typescript && !info.replace)
-        notes.emplace(parser, source);
-    ecmascript::NodePtr tree = (LargeTree(source), parser.parseModule(syntax, params));
+    if (notes)
+        notes->watch(parser);
+    ecmascript::NodePtr tree = parser.parseModule(syntax, params);
 #if SCRIPT_LANG_TYPESCRIPT
     if (typescript)
         ecmascript::erase(*tree);
@@ -309,9 +307,11 @@ JSValue VM::evalSource(std::string_view source, std::string_view name)
     CodeBlock* code = nullptr;
     try {
         const ScriptTexts known(*this, source);
+        FunctionNotes notes(source, known.texts);
+        ecmascript::TreeMemory memory(notes.names());
         ecmascript::Parser parser(source, std::string(name), /*typescript=*/false);
         parser.useTexts(known.texts);
-        const FunctionNotes notes(parser, source, known.texts);
+        notes.watch(parser);
         ecmascript::NodePtr tree = parser.parseProgram();
         code = compileProgram(*this, *tree, name, ownSource(source), /*lazy=*/true, false, false, notes.functions());
     } catch (const Error& e) {
@@ -336,6 +336,7 @@ JSValue VM::functionFromSource(std::string_view text, std::string_view emptyBody
     };
     CodeBlock* code = nullptr;
     try {
+        ecmascript::TreeMemory memory;
         if (!emptyBody.empty()) {
             // The parameters with an empty body: when this is one function with nothing in it, the parameters end where
             // the text says, and the parser comes to the body of `text` in the same state.
@@ -368,9 +369,11 @@ JSValue VM::evalIndirect(std::string_view source, bool* compiled)
     CodeBlock* code = nullptr;
     try {
         const ScriptTexts known(*this, source);
+        FunctionNotes notes(source, known.texts);
+        ecmascript::TreeMemory memory(notes.names());
         ecmascript::Parser parser(source, "<eval>", /*typescript=*/false);
         parser.useTexts(known.texts);
-        const FunctionNotes notes(parser, source, known.texts);
+        notes.watch(parser);
         ecmascript::NodePtr tree = parser.parseProgram();
         code = compileEval(*this, *tree, "<eval>", ownSource(source), {}, false, 0, {}, {}, {}, /*lazy=*/true, {}, notes.functions());
     } catch (const Error& e) {
@@ -410,6 +413,7 @@ JSValue VM::evalDirect(JSValue sourceValue)
     const std::string text = toUtf8(asString(sourceValue)->text());
     CodeBlock* code = nullptr;
     try {
+        ecmascript::TreeMemory memory;
         ecmascript::Parser parser(text, "<eval>", /*typescript=*/false);
         ecmascript::NodePtr tree = parser.parseProgram();
         code = compileEval(*this, *tree, "<eval>", ownSource(text), names,
@@ -457,6 +461,7 @@ std::shared_ptr<CompiledUnit> compileTypeScript(ContextImpl& ctx, std::string_vi
 {
     VM& vm = ctx.vm();
     host::syncHostClasses(ctx);
+    ecmascript::TreeMemory memory;
     ecmascript::Parser parser(source, std::string(name), /*typescript=*/true);
     ecmascript::NodePtr tree = parser.parseProgram();
     if (ctx.options.check.enabled) {
@@ -480,6 +485,7 @@ std::shared_ptr<CompiledUnit> compileTypeScript(ContextImpl& ctx, std::string_vi
 void declareTypeScript(ContextImpl& ctx, std::string_view declarations)
 {
     // Parsed here so a malformed declaration is reported where it was added.
+    ecmascript::TreeMemory memory;
     ecmascript::Parser parser(declarations, "<declare>", /*typescript=*/true);
     parser.parseProgram();
     ctx.vm().ambient += std::string(declarations);

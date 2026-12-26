@@ -277,7 +277,7 @@ std::string numberText(double x)
 void patternNames(const Node& n, std::vector<const String*>& out)
 {
     switch (n.kind) {
-        case NK::Identifier: out.push_back(&n.text); break;
+        case NK::Identifier: out.push_back(&n.text.str()); break;
         case NK::ArrayPattern:
         case NK::ObjectPattern:
             for (const NodePtr& e : n.list)
@@ -365,7 +365,7 @@ private:
     void function(const Node& fn, StringView bindingName, bool isDeclaration);
     void cls(const Node& c, StringView bindingName);
     void decorators(const Node& n);
-    void params(const std::vector<NodePtr>& list);
+    void params(const NodeList& list);
     void defaultName(const Node& decl);
 
     // ---- expressions ----
@@ -373,14 +373,14 @@ private:
     void expr(const Node& n, int min);
     void exprInner(const Node& n);
     void pattern(const Node& n);
-    void args(const std::vector<NodePtr>& list, std::size_t from = 0);
+    void args(const NodeList& list, std::size_t from = 0);
     bool defined(const Node& n);
     bool dropped(const Node& call);
 
     // ---- scopes: which imported names an inner declaration hides ----
     void pushNames(const std::vector<const String*>& names);
     void popNames(std::size_t count);
-    void lexicalNames(const std::vector<NodePtr>& statements, std::vector<const String*>& out) const;
+    void lexicalNames(const NodeList& statements, std::vector<const String*>& out) const;
     void varNames(const Node& n, std::vector<const String*>& out) const;
     bool hidden(const String& name) const
     {
@@ -563,7 +563,7 @@ bool Printer::defined(const Node& n)
     while (at->kind == NK::Member) {
         if (at->computed || at->optional || !at->a)
             return false;
-        parts.push_back(&at->text);
+        parts.push_back(&at->text.str());
         at = at->a.get();
     }
     if (at->kind != NK::Identifier || !defineRoots_.count(at->text) || hidden(at->text) || moduleLocals_.count(at->text) ||
@@ -605,7 +605,7 @@ bool Printer::dropped(const Node& call)
     const Node* at = call.a.get();
     std::vector<const String*> parts;
     while (at->kind == NK::Member && !at->computed && at->a) {
-        parts.push_back(&at->text);
+        parts.push_back(&at->text.str());
         at = at->a.get();
     }
     if (at->kind != NK::Identifier || !defineRoots_.count(at->text) || hidden(at->text) || moduleLocals_.count(at->text) ||
@@ -660,7 +660,7 @@ void Printer::popNames(std::size_t count)
     }
 }
 
-void Printer::lexicalNames(const std::vector<NodePtr>& statements, std::vector<const String*>& out) const
+void Printer::lexicalNames(const NodeList& statements, std::vector<const String*>& out) const
 {
     for (const NodePtr& s : statements) {
         if (!s)
@@ -670,7 +670,7 @@ void Printer::lexicalNames(const std::vector<NodePtr>& statements, std::vector<c
                 if (d && d->a)
                     patternNames(*d->a, out);
         } else if ((s->kind == NK::ClassDecl || s->kind == NK::FunctionDecl) && !s->text.empty()) {
-            out.push_back(&s->text);
+            out.push_back(&s->text.str());
         }
     }
 }
@@ -1117,7 +1117,7 @@ void Printer::defaultName(const Node& decl)
     put("});");
 }
 
-void Printer::params(const std::vector<NodePtr>& list)
+void Printer::params(const NodeList& list)
 {
     put("(");
     bool first = true;
@@ -1141,7 +1141,7 @@ void Printer::function(const Node& fn, StringView bindingName, bool isDeclaratio
             if (p)
                 patternNames(*p, names);
         if (fn.kind == NK::FunctionExpr && fn.namedExpr && !fn.text.empty())
-            names.push_back(&fn.text);
+            names.push_back(&fn.text.str());
         if (fn.d) {
             varNames(*fn.d, names);
             lexicalNames(fn.d->list, names);
@@ -1213,7 +1213,7 @@ void Printer::cls(const Node& c, StringView bindingName)
         out_ += ' ';
         name(own);
         if (!tracked_.empty() && tracked_.count(String(own))) {
-            std::vector<const String*> names{&c.text};
+            std::vector<const String*> names{&c.text.str()};
             pushNames(names);
             pushed = 1;
         }
@@ -1339,7 +1339,7 @@ void Printer::expr(const Node& n, int min)
     }
 }
 
-void Printer::args(const std::vector<NodePtr>& list, std::size_t from)
+void Printer::args(const NodeList& list, std::size_t from)
 {
     const bool saved = noIn_;
     noIn_ = false;
@@ -1948,7 +1948,7 @@ void Printer::moduleParts(const Node& body)
             expr(*call->a, kCall);
             put("([");
             close(Part{});
-            const std::vector<NodePtr>& entries = call->list[0]->list;
+            const NodeList& entries = call->list[0]->list;
             for (std::size_t k = 0; k + 1 < entries.size(); k += 2) {
                 Part part;
                 part.kind = Part::Kind::Export;
@@ -2198,6 +2198,8 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
     const std::size_t bytes = source.size();
     const bool large = bytes >= kFreeApartBytes;
     ModuleSyntax syntax;
+    std::optional<TreeMemory> memory(std::in_place);
+    memory->large(large);
     NodePtr tree;
     const auto parse = [&](std::string_view text) {
         syntax = ModuleSyntax();
@@ -2211,18 +2213,14 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
         if (options.form == TranspileOptions::Form::Function)
             for (const std::string& p : options.scriptParams)
                 params.push_back(internal::fromUtf8(p));
-        if (large)
-            Node::largeTree(true);
         internal::payload_cache::treeArena(true);
         try {
             tree = parser.parseModule(syntax, params);
         } catch (...) {
             internal::payload_cache::treeArena(false);
-            Node::largeTree(false);
             throw;
         }
         internal::payload_cache::treeArena(false);
-        Node::largeTree(false);
     };
 #if SCRIPT_TYPECHECK
     // The parser knows the common type syntax. A source with other type syntax goes without its types.
@@ -2274,24 +2272,23 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
         result.parts.clear();  // what `eval` reads is not known
     if (!result.parts.empty())
         result.parts.back().end = std::uint32_t(result.code.size());
-    // The tree of a large source is freed on a thread of its own: the caller has what it asked for, and freeing a
-    // million nodes one by one takes a sixth of the time of the whole call (typescript.js: 31 ms of 180 ms). Nodes
-    // may be freed on any thread (`Node::operator delete`).
-    if (large)
-        std::thread([doomed = std::move(tree)]() mutable {
+    // What the tree of a large source held goes back to the system on a thread of its own: the caller has what it asked for.
+    if (large) {
+        memory.reset();
+        std::thread([] {
 #if defined(__linux__)
             // Only when no other thread wants the core: on a machine of one core the caller goes on first.
             sched_param idle{};
             ::pthread_setschedparam(::pthread_self(), SCHED_IDLE, &idle);
 #endif
-            doomed.reset();
-            // What the tree held goes back to the system now, not at the next compile or collection: its blocks (the
-            // pool keeps some mapped for the next tree, without their pages) and what the allocator holds free.
+            // Now, not at the next compile or collection: its blocks (the pool keeps some mapped for the next tree, without
+            // their pages) and what the allocator holds free.
             internal::compilePool().trim();
 #if defined(__GLIBC__)
             ::malloc_trim(0);
 #endif
         }).detach();
+    }
     return result;
 }
 

@@ -21,10 +21,14 @@ namespace vm {
 class FunctionNotes final : public ecmascript::FunctionSink
 {
 public:
-    /// Watches `parser`, about to read `source`; not when the source is too small to leave functions to compile. `texts`: the
-    /// functions of the programs before it, if they are kept.
-    FunctionNotes(ecmascript::Parser& parser, std::string_view source, const ecmascript::FunctionTexts* texts = nullptr);
+    /// For `source`; there are none when it is too small to leave functions to compile. `texts`: the functions of the programs
+    /// before it, if they are kept.
+    explicit FunctionNotes(std::string_view source, const ecmascript::FunctionTexts* texts = nullptr);
     explicit FunctionNotes(std::shared_ptr<ecmascript::ProgramFunctions> functions) : functions_(std::move(functions)) {}
+    /// The table for the names of the program's tree (`TreeMemory`), as its functions are parsed again later. Null: any.
+    ecmascript::NameTable* names() const noexcept { return functions_ ? &functions_->names : nullptr; }
+    /// Watches `parser`, about to read the source.
+    void watch(ecmascript::Parser& parser);
     const ecmascript::FunctionSummary* functionRead(const ecmascript::Node& n) override;
     const std::shared_ptr<ecmascript::ProgramFunctions>& functions() const noexcept { return functions_; }
 

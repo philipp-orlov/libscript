@@ -225,8 +225,6 @@ Tok keywordOf(StringView word) noexcept
     return Tok::Identifier;
 }
 
-Lexer::Lexer(std::string_view source, std::string name) : src_(source), name_(std::make_shared<const std::string>(std::move(name))) {}
-
 void Lexer::fail(const std::string& message) const
 {
     fail(*name_, line_, message);
@@ -261,9 +259,8 @@ bool Lexer::unicodeSpace(bool& sawNewline)
     return space;
 }
 
-bool Lexer::skipSpace()
+bool Lexer::skipSpace(bool sawNewline)
 {
-    bool sawNewline = false;
     // A hashbang line (`#!/usr/bin/env node`) at the very start is a comment.
     if (pos_ == 0 && peek() == '#' && peek(1) == '!')
         while (pos_ < src_.size() && src_[pos_] != '\n' && src_[pos_] != '\r' &&
@@ -436,8 +433,18 @@ void Lexer::readEscape(String& out)
 void Lexer::readString(Token& t, char quote)
 {
     t.type = Tok::StringLit;
-    t.line = line_;
     ++pos_;
+    // Most literals are ASCII as it stands.
+    static const auto kPlain = [] {
+        std::array<bool, 256> plain{};
+        for (std::size_t c = 0; c < 0x80; ++c)
+            plain[c] = c != '"' && c != '\'' && c != '\\' && c != '\n' && c != '\r';
+        return plain;
+    }();
+    const std::size_t first = pos_;
+    while (pos_ < src_.size() && (kPlain[static_cast<unsigned char>(src_[pos_])] || (src_[pos_] != quote && (src_[pos_] == '"' || src_[pos_] == '\''))))
+        ++pos_;
+    String text(src_.data() + first, src_.data() + pos_);
     for (;;) {
         if (pos_ >= src_.size())
             fail("unterminated string");
@@ -451,7 +458,7 @@ void Lexer::readString(Token& t, char quote)
         if (c == '\\') {
             ++pos_;
             t.escaped = true;
-            readEscape(t.text);
+            readEscape(text);
             if (sawLegacyEscape_) {
                 t.legacyOctal = true;
                 sawLegacyEscape_ = false;
@@ -462,8 +469,9 @@ void Lexer::readString(Token& t, char quote)
         while (pos_ < src_.size() && src_[pos_] != quote && src_[pos_] != '\\' &&
                src_[pos_] != '\n' && src_[pos_] != '\r')
             ++pos_;
-        t.text += fromUtf8(src_.substr(start, pos_ - start));
+        text += fromUtf8(src_.substr(start, pos_ - start));
     }
+    t.text = tree_->literal(std::move(text));
 }
 
 void Lexer::skipSubstitution()
@@ -541,9 +549,9 @@ void Lexer::skipTemplateText()
 
 void Lexer::readTemplate(Token& t)
 {
-    t.isTemplate = true;
     t.type = Tok::Template;
-    t.line = line_;
+    TemplateText& parts = *tree_->own<TemplateText>();
+    t.parts = &parts;
     ++pos_;  // opening backtick
     String chunk;
     std::size_t rawStart = pos_;
@@ -560,12 +568,12 @@ void Lexer::readTemplate(Token& t)
                 plain.push_back(raw[i]);
             }
         }
-        t.raws.push_back(fromUtf8(plain));
+        parts.raws.push_back(fromUtf8(plain));
     };
     bool bad = false;  // the chunk being read has an escape that is none
     const auto closeChunk = [&] {
         if (bad)
-            t.badParts.resize(t.parts.size(), 0), t.badParts.back() = 1;
+            parts.badParts.resize(parts.parts.size(), 0), parts.badParts.back() = 1;
         bad = false;
     };
     for (;;) {
@@ -575,7 +583,7 @@ void Lexer::readTemplate(Token& t)
         if (c == '`') {
             keepRaw(pos_);
             ++pos_;
-            t.parts.push_back(chunk);
+            parts.parts.push_back(chunk);
             closeChunk();
             break;
         }
@@ -590,13 +598,13 @@ void Lexer::readTemplate(Token& t)
             } catch (const Error& e) {
                 // Not an error yet: a tag may take the chunk as written.
                 bad = true;
-                if (t.badEscape.empty())
-                    t.badEscape = e.what();
+                if (parts.badEscape.empty())
+                    parts.badEscape = e.what();
             }
             continue;
         }
         if (c == '$' && peek(1) == '{') {
-            t.parts.push_back(chunk);
+            parts.parts.push_back(chunk);
             closeChunk();
             keepRaw(pos_);
             chunk.clear();
@@ -605,7 +613,7 @@ void Lexer::readTemplate(Token& t)
             skipSubstitution();
             if (pos_ >= src_.size())
                 fail("unterminated template substitution");
-            t.exprs.emplace_back(src_.substr(start, pos_ - start));
+            parts.exprs.emplace_back(src_.substr(start, pos_ - start));
             ++pos_;  // closing brace
             rawStart = pos_;
             continue;
@@ -642,8 +650,28 @@ void Lexer::readTemplate(Token& t)
 void Lexer::readNumber(Token& t)
 {
     t.type = Tok::Number;
-    t.line = line_;
     const std::size_t start = pos_;
+    {
+        // Most numbers: a few digits, with a point in them or not. (A whole number below 2^53 and a power of ten up to 10^22
+        // are exact doubles, so that one division rounds as it should.)
+        static constexpr double kTen[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+        std::uint64_t value = 0;
+        std::size_t at = start;
+        for (; at < src_.size() && isDigit(src_[at]); ++at)
+            value = value * 10 + std::uint64_t(src_[at] - '0');
+        const std::size_t whole = at - start;
+        std::size_t fraction = 0;
+        if (whole && at < src_.size() && src_[at] == '.') {
+            for (++at; at < src_.size() && isDigit(src_[at]); ++at, ++fraction)
+                value = value * 10 + std::uint64_t(src_[at] - '0');
+        }
+        const char next = at < src_.size() ? src_[at] : '\0';
+        if (whole && whole + fraction <= 15 && (whole == 1 || src_[start] != '0') && !isIdPart(static_cast<unsigned char>(next)) && next != '.') {
+            t.number = double(value) / kTen[fraction];
+            pos_ = at;
+            return;
+        }
+    }
 
     auto digits = [&](bool (*ok)(char)) {
         while (pos_ < src_.size() && (ok(src_[pos_]) || src_[pos_] == '_'))
@@ -737,7 +765,7 @@ void Lexer::readNumber(Token& t)
             fail("a BigInt literal has no leading zero");
         ++pos_;
         t.type = Tok::BigIntLit;
-        t.text = fromUtf8(text);
+        t.text = tree_->literal(fromUtf8(text));
     }
     // A byte past ASCII begins a name only when its code point may: a no-break space or a line separator does not.
     if (static_cast<unsigned char>(peek()) >= 0x80 ? idSequenceAt(src_, pos_, true) != 0 : isIdStart(static_cast<unsigned char>(peek())))
@@ -746,15 +774,16 @@ void Lexer::readNumber(Token& t)
 
 void Lexer::readIdentifier(Token& t)
 {
-    t.line = line_;
     const std::size_t start = pos_;
     bool ascii = true;
     pos_ = idRunEnd(src_, pos_, true, ascii);
-    // Nearly every name is ASCII, each byte a character as it is.
-    if (ascii)
-        t.text.assign(src_.begin() + std::ptrdiff_t(start), src_.begin() + std::ptrdiff_t(pos_));
-    else
-        t.text = fromUtf8(src_.substr(start, pos_ - start));
+    if (ascii && peek() != '\\') {
+        // Nearly every name is ASCII, each byte a character as it is.
+        t.text = tree_->names().ascii(src_.data() + start, pos_ - start, src_.data() + src_.size());
+        t.type = t.text.name()->keyword;
+        return;
+    }
+    String text = fromUtf8(src_.substr(start, pos_ - start));
     // `\u0061` and `\u{61}` are the letter they name, in any part of a name.
     bool escaped = false;
     while (peek() == '\\') {
@@ -783,17 +812,18 @@ void Lexer::readIdentifier(Token& t)
                 code = code * 16 + std::uint32_t(d);
             }
         }
-        const bool fits = code >= 0x80 ? isIdCodePoint(code, t.text.empty())
-                          : t.text.empty() ? isIdStart(static_cast<unsigned char>(code)) : isIdPart(static_cast<unsigned char>(code));
+        const bool fits = code >= 0x80 ? isIdCodePoint(code, text.empty())
+                          : text.empty() ? isIdStart(static_cast<unsigned char>(code)) : isIdPart(static_cast<unsigned char>(code));
         if (!fits)
             fail("that escape does not name a letter of a name");
-        base::appendCodePointUtf16(t.text, code);
+        base::appendCodePointUtf16(text, code);
         escaped = true;
         const std::size_t more = pos_;
         pos_ = idRunEnd(src_, pos_, false, ascii);
-        t.text += fromUtf8(src_.substr(more, pos_ - more));
+        text += fromUtf8(src_.substr(more, pos_ - more));
     }
-    t.type = keywordOf(t.text);
+    t.text = tree_->names().name(text);
+    t.type = t.text.name()->keyword;
     t.escaped = escaped;
     // A word spelled with an escape is a name, and not the keyword: a property may be called that, a variable may not.
     if (escaped && t.type != Tok::Identifier) {
@@ -802,26 +832,12 @@ void Lexer::readIdentifier(Token& t)
     }
 }
 
-Token Lexer::rescanAsRegex(const Token& slash)
-{
-    Token t = slash;
-    rescanAsRegex(t);
-    return t;
-}
-
 void Lexer::rescanAsRegex(Token& slash)
 {
     pos_ -= slash.type == Tok::SlashAssign ? 2 : 1;
     const bool newlineBefore = slash.newlineBefore;
     next(slash, true);
     slash.newlineBefore = newlineBefore;
-}
-
-Token Lexer::next(bool regexAllowed)
-{
-    Token t;
-    next(t, regexAllowed);
-    return t;
 }
 
 std::uint32_t Lexer::columnAt(std::size_t at)
@@ -843,90 +859,87 @@ std::uint32_t Lexer::columnAt(std::size_t at)
     return std::uint32_t(at - lineStart_ + 1);
 }
 
-bool Lexer::nextPlain(Token& out)
+namespace {
+
+/// What a byte is to `Lexer::next`.
+enum : std::uint8_t { kDigit = 1, kLetter = 2, kOther = 4, kMark = 8 };  // (a digit is in a name but does not start it)
+struct ByteTable
 {
-    enum : std::uint8_t { kDigit = 1, kLetter = 2, kOther = 4 };  // (a digit is in a name but does not start it)
-    struct Table
+    std::uint8_t kind[256] = {};
+    Tok mark[256] = {};  ///< of a mark that starts no longer one
+    ByteTable()
     {
-        std::uint8_t kind[256] = {};
-        Tok mark[256] = {};
-        std::uint16_t keywords[256] = {};  ///< by first letter: a bit for each length that a keyword has
-        Table()
-        {
-            for (int c = 0; c < 256; ++c)
-                kind[c] = c >= 0x80 || c == '\\' ? kOther : isIdStart(static_cast<unsigned char>(c)) ? kLetter : isDigit(char(c)) ? kDigit : 0;
-            constexpr std::pair<char, Tok> kMarks[] = {{'{', Tok::LBrace}, {'}', Tok::RBrace}, {'(', Tok::LParen}, {')', Tok::RParen},
-                {'[', Tok::LBracket}, {']', Tok::RBracket}, {';', Tok::Semicolon}, {',', Tok::Comma}, {':', Tok::Colon}, {'~', Tok::Tilde}};
-            for (const auto& [c, tok] : kMarks)
-                mark[std::size_t(c)] = tok;
-            for (const auto& [text, tok] : keywordTable())
-                keywords[std::size_t(text[0])] |= std::uint16_t(1u << text.size());
+        for (int c = 0; c < 256; ++c)
+            kind[c] = c >= 0x80 || c == '\\' ? kOther : isIdStart(static_cast<unsigned char>(c)) ? kLetter : isDigit(char(c)) ? kDigit : 0;
+        constexpr std::pair<char, Tok> kMarks[] = {{'{', Tok::LBrace}, {'}', Tok::RBrace}, {'(', Tok::LParen}, {')', Tok::RParen},
+            {'[', Tok::LBracket}, {']', Tok::RBracket}, {';', Tok::Semicolon}, {',', Tok::Comma}, {':', Tok::Colon}, {'~', Tok::Tilde}};
+        for (const auto& [c, tok] : kMarks) {
+            kind[std::size_t(c)] = kMark;
+            mark[std::size_t(c)] = tok;
         }
-    };
-    static const Table table;
-    constexpr std::size_t kLongest = 48;
-    const auto* const src = reinterpret_cast<const unsigned char*>(src_.data());
-    const std::size_t size = src_.size();
-    std::size_t at = pos_;
-    std::uint32_t lines = 0;
-    for (; at < size && (src[at] == ' ' || src[at] == '\n'); ++at)
-        lines += src[at] == '\n';
-    if (at == size)
-        return false;
-    const unsigned char c = src[at];
-    std::size_t end = at + 1;
-    Tok type = table.mark[c];
-    Char text[kLongest];
-    if (table.kind[c] == kLetter) {
-        text[0] = c;
-        for (; end < size && (table.kind[src[end]] & (kLetter | kDigit)); ++end) {
-            if (end - at == kLongest)
-                return false;
-            text[end - at] = src[end];
-        }
-        if (end < size && table.kind[src[end]] == kOther)
-            return false;
-    } else if (type == Tok::Eof) {
-        return false;
     }
-    line_ += lines;
-    out.reset();
-    out.line = line_;
-    out.col = columnAt(at);
-    if (type == Tok::Eof) {
-        const std::size_t n = end - at;
-        out.text.assign(text, n);
-        type = n < 16 && (table.keywords[c] >> n & 1) ? keywordOf(StringView(text, n)) : Tok::Identifier;
-    }
-    out.type = type;
-    out.newlineBefore = lines != 0;
-    out.start = std::uint32_t(at);
-    out.end = std::uint32_t(end);
-    pos_ = end;
-    return true;
-}
+};
+const ByteTable kBytes;
+
+}  // namespace
 
 void Lexer::next(Token& out, bool regexAllowed)
 {
-    if (anyToken_ && !pureNext_ && nextPlain(out))
-        return;
-    const bool newlineBefore = skipSpace();
+    const auto* const src = reinterpret_cast<const unsigned char*>(src_.data());
+    const std::size_t size = src_.size();
+    std::size_t at = pos_;
+    bool newline = false;
+    for (; at < size; ++at) {
+        if (src[at] == '\n') {
+            colLine_ = ++line_;
+            lineStart_ = at + 1;
+            newline = true;
+        } else if (src[at] != ' ' && src[at] != '\t') {
+            break;
+        }
+    }
+    unsigned char c = at < size ? src[at] : 0;
+    pos_ = at;
+    // A comment, or another blank.
+    if (!(kBytes.kind[c] & (kDigit | kLetter | kMark)) && at < size) {
+        newline = skipSpace(newline);
+        at = pos_;
+        c = at < size ? src[at] : 0;
+    }
     anyToken_ = true;
-    out.reset();
-    const auto start = std::uint32_t(pos_);
-    const std::uint32_t col = columnAt(start);  // before the token: it may span lines
-    readToken(out, regexAllowed);
-    out.newlineBefore = newlineBefore;
+    out.newlineBefore = newline;
+    out.escapedKeyword = out.escaped = out.legacyOctal = false;
     out.pureBefore = pureNext_;
     pureNext_ = false;
-    out.start = start;
+    out.line = line_;
+    out.start = std::uint32_t(at);
+    out.col = columnAt(at);  // (before the token: it may span lines)
+    out.text = NameRef();
+    if (kBytes.kind[c] == kLetter && at < size) {
+        std::size_t end = at + 1;
+        while (end < size && (kBytes.kind[src[end]] & (kLetter | kDigit)))
+            ++end;
+        if (end == size || kBytes.kind[src[end]] != kOther) {
+            Name* const name = tree_->names().ascii(src_.data() + at, end - at, src_.data() + size);
+            out.text = name;
+            out.type = name->keyword;
+            out.end = std::uint32_t(end);
+            pos_ = end;
+            return;
+        }
+    } else if (kBytes.kind[c] == kMark) {
+        out.type = kBytes.mark[c];
+        out.end = std::uint32_t(at + 1);
+        pos_ = at + 1;
+        return;
+    }
+    out.type = Tok::Eof;
+    readToken(out, regexAllowed);
     out.end = std::uint32_t(pos_);
-    out.col = col;
 }
 
 void Lexer::readToken(Token& t, bool regexAllowed)
 {
-    t.line = line_;
     if (pos_ >= src_.size())
         return;
 
@@ -980,7 +993,7 @@ void Lexer::readToken(Token& t, bool regexAllowed)
         }
         if (ok) {
             t.type = Tok::Regex;
-            t.text = fromUtf8(src_.substr(save, pos_ - save));
+            t.text = tree_->literal(fromUtf8(src_.substr(save, pos_ - save)));
             return;
         }
         pos_ = save;

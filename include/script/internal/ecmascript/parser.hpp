@@ -136,10 +136,10 @@ private:
     /// What a function read may change: the state before it.
     struct BeforeFunction
     {
-        Node::Mark nodes;
+        TreeMemory::Mark memory;
         std::size_t patterns;
     };
-    BeforeFunction beforeFunction() const { return {Node::mark(), patternOnly_.size()}; }
+    BeforeFunction beforeFunction() const { return {TreeMemory::current().mark(), patternOnly_.size()}; }
     /// `n`, a function just read, or what stands for it when the sink has made its summary.
     NodePtr functionDone(NodePtr n, const BeforeFunction& before);
     std::uint32_t blockEndLine_ = 0;  ///< the line of the last block's closing brace
@@ -157,7 +157,7 @@ private:
     /// Tokens that may stand in for an identifier: contextual keywords.
     static bool identifierLike(Tok t) noexcept;
     /// After a `.` or in a property key, every keyword is just a name.
-    String propertyName();
+    NameRef propertyName();
 
     // ---- statements ----
     NodePtr statement();
@@ -186,7 +186,7 @@ private:
     NodePtr ambientDeclaration();
     /// True when the current contextual keyword really does open a declaration
     /// rather than name a variable -- `type x = 1` against `type = 1`.
-    bool startsDeclaration(Tok keyword) const;
+    bool startsDeclaration(Tok keyword);
 
     // ---- types ----
     /// `: T` if one is written, else null.
@@ -201,8 +201,8 @@ private:
     /// A parenthesised type or a function type; told apart the same way an
     /// arrow function is.
     NodePtr parenOrFunctionType();
-    std::vector<NodePtr> typeParameterList();  ///< `<T extends C = D, ...>`
-    std::vector<NodePtr> typeArguments();      ///< `<A, B>`
+    NodeList typeParameterList();  ///< `<T extends C = D, ...>`
+    NodeList typeArguments();      ///< `<A, B>`
     /// True when the `<` at the cursor opens type arguments to a call rather
     /// than a less-than. Implemented by scanning to the matching `>`.
     bool looksLikeTypeArguments();
@@ -220,7 +220,7 @@ private:
     NodePtr primary();
     NodePtr objectLiteral();
     NodePtr arrayLiteral();
-    NodePtr templateLiteral();
+    NodePtr templateLiteral(bool tagged = false);
 
     // ---- JSX (sources named .jsx or .tsx) ----
     /// How JSX is lowered. Automatic (the default): `jsx`, `jsxs` and `Fragment` from `<importSource>/jsx-runtime`,
@@ -258,10 +258,10 @@ private:
     NodePtr classExpression(bool isDeclaration, bool isAbstract);
     NodePtr decoratorList();
     /// `evalBefore` is the count of `eval` calls when the arrow's text began, its parameters included.
-    NodePtr arrowFromParams(std::vector<NodePtr> params, NodePtr returnType, std::uint32_t line, std::uint32_t evalBefore);
-    std::vector<NodePtr> argumentList(bool executor = false);  ///< `executor`: of `new Promise`
+    NodePtr arrowFromParams(NodeList params, NodePtr returnType, std::uint32_t line, std::uint32_t evalBefore);
+    NodeList argumentList(bool executor = false);  ///< `executor`: of `new Promise`
     /// `allowModifiers` admits `private x: T` constructor parameter properties.
-    std::vector<NodePtr> parameterList(bool allowModifiers = false);
+    NodeList parameterList(bool allowModifiers = false);
 
     // ---- patterns ----
     NodePtr bindingTarget();
@@ -275,15 +275,42 @@ private:
     /// parameter list. Implemented by scanning to the matching `)`.
     bool looksLikeArrow();
 
+    std::string name_;
     Lexer lexer_;
     Token cur_;
+    /// The token after `cur_`, once `peek` has read it, and the lexer after that.
+    Token next_;
+    Lexer ahead_;
+    bool peeked_ = false;
+    /// The token after `cur_`, read as `lexNext(false)` will.
+    const Token& peek()
+    {
+        if (!peeked_) {
+            ahead_ = lexer_;
+            ahead_.next(next_, false);
+            peeked_ = true;
+        }
+        return next_;
+    }
+    void seek(std::size_t pos, std::uint32_t line, std::size_t lineStart = std::size_t(-1))
+    {
+        lexer_.seek(pos, line, lineStart);
+        peeked_ = false;
+    }
     std::size_t seekLineStart_ = std::size_t(-1);
     /// The next token into `cur_`; nodes made from now on take its column.
     void lexNext(bool regexAllowed)
     {
-        lexer_.next(cur_, regexAllowed);
-        t_nodeColumn = cur_.col;
-        argumentsNames_ += cur_.type == Tok::Identifier && cur_.text.size() == 9 && cur_.text == u"arguments";
+        if (peeked_) {
+            cur_ = next_;
+            lexer_ = ahead_;
+            peeked_ = false;
+        } else {
+            lexer_.next(cur_, regexAllowed);
+        }
+        TreeMemory& tree = TreeMemory::current();
+        tree.column = cur_.col;
+        argumentsNames_ += cur_.text.is(tree.names().arguments);
     }
     /// Where a call of `callee` is reported: a method's name, else where the callee starts.
     static std::uint32_t calleeColumn(const Node& callee)
@@ -303,7 +330,6 @@ private:
         }
         return n;
     }
-    std::string name_;
     std::string_view source_;
     std::size_t depth_ = 0;  ///< guards against pathological nesting
     std::size_t exprDepth_ = 0;  ///< the same for expressions
@@ -323,7 +349,7 @@ private:
     std::uint32_t functions_ = 0, argumentsNames_ = 0, appends_ = 0;
     void noteCallee(const Node& callee)
     {
-        if (callee.kind == NK::Identifier && callee.text == u"eval")
+        if (callee.kind == NK::Identifier && callee.text.is(TreeMemory::current().names().eval))
             ++evalCalls_;
     }
     bool arrowIsAsync_ = false;  ///< the arrow function about to be parsed was written `async`
@@ -359,14 +385,14 @@ private:
     }
     bool importEqualsAhead(Lexer probe) const;
     NodePtr importEquals(std::uint32_t line);
-    bool oldNamespaceAhead() const;
+    bool oldNamespaceAhead();
     std::uint32_t moduleRequest(String specifier, String type, String phase = {}, bool needed = true);
     /// A string that names an import or an export: fails for a lone surrogate.
     void checkModuleName(const String& name);
     /// What only a module's whole body tells: its functions are declared once, and what it exports is declared.
-    void checkModuleNames(const ModuleSyntax& out, const std::vector<NodePtr>& body);
+    void checkModuleNames(const ModuleSyntax& out, const NodeList& body);
     /// Takes out the imports whose names no code reads (`dropUnread_`), and the modules nothing asks for then.
-    void dropImports(ModuleSyntax& out, const std::vector<NodePtr>& body) const;
+    void dropImports(ModuleSyntax& out, const NodeList& body) const;
     /// `with { type: "json" }` after a module specifier: the type, or empty.
     String importAttributes();
     NodePtr importDeclaration();

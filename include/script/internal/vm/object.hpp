@@ -344,15 +344,9 @@ enum class ElemKind : std::uint8_t
 inline constexpr std::uint32_t kElemSize[] = {1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8, 2};
 
 struct ProxyState;
-/// The proxy state of an object that is a proxy, else null.
+/// The proxy state of a function that is a proxy, else null.
 ProxyState* proxyOfRare(JSObject* o) noexcept;
-/// (Asked of every object a property is looked for in: the test of the class is in place, the rest out of line.)
-inline ProxyState* proxyOf(JSObject* o) noexcept
-{
-    if (o->cls() == ObjClass::Proxy || (o->cls() == ObjClass::Function && (o->h.flags & cellflags::kHasRare)))
-        return proxyOfRare(o);
-    return nullptr;
-}
+inline ProxyState* proxyOf(JSObject* o) noexcept;
 /// (Instruction `index` of `site` reads: its profile learns of the trap, `noteTrap`.)
 JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver, CodeBlock* site = nullptr, std::uint32_t index = 0);
 /// The `get` trap a read of a proxy at `index` runs, for the merging inliner (`callProf`, as a call's callee): the one script
@@ -421,6 +415,8 @@ struct ProxyState : NativeState
 {
     JSValue target = JSValue::undefined();
     JSValue handler = JSValue::undefined();
+    /// Where the handler has its traps, good while the handler has the shape it names. Null: not known. (Owned by the VM.)
+    const TrapSet* traps = nullptr;
     ~ProxyState() override
     {
         release(target);
@@ -431,6 +427,7 @@ struct ProxyState : NativeState
         release(target);
         release(handler);
         target = handler = JSValue::undefined();
+        traps = nullptr;
     }
     void values(Vec<JSValue>& out) const override
     {
@@ -438,6 +435,15 @@ struct ProxyState : NativeState
         out.push_back(handler);
     }
 };
+/// (Asked of every object a property is looked for in.)
+inline ProxyState* proxyOf(JSObject* o) noexcept
+{
+    if (o->cls() == ObjClass::Proxy)
+        return static_cast<ProxyState*>(o->rare()->ext);
+    if (o->cls() == ObjClass::Function && (o->h.flags & cellflags::kHasRare))
+        return proxyOfRare(o);
+    return nullptr;
+}
 
 /// What an ArrayBuffer's object keeps (in its `Rare::ext`).
 /// The typed arrays on a buffer: the first two are kept in place, since a buffer almost always has one.

@@ -2267,6 +2267,11 @@ constexpr std::int32_t kTypedByteOffset = std::int32_t(offsetof(JSTypedArray, by
 constexpr std::int32_t kRareNative = std::int32_t(offsetof(Rare, native));
 constexpr std::int32_t kProxyTarget = std::int32_t(offsetof(ProxyState, target));
 constexpr std::int32_t kProxyHandler = std::int32_t(offsetof(ProxyState, handler));
+constexpr std::int32_t kProxyTraps = std::int32_t(offsetof(ProxyState, traps));
+constexpr std::int32_t kTrapKnown = std::int32_t(offsetof(TrapSet::Slot, known));
+constexpr std::int32_t kTrapHolder = std::int32_t(offsetof(TrapSet::Slot, holder));
+constexpr std::int32_t kTrapValidity = std::int32_t(offsetof(TrapSet::Slot, validity));
+static_assert(offsetof(TrapSet::Slot, index) == offsetof(MegaEntry, index), "Baseline::megaLoad");
 constexpr std::int32_t kRareBoundTarget = std::int32_t(offsetof(Rare, boundTarget));
 constexpr std::int32_t kRareBoundThis = std::int32_t(offsetof(Rare, boundThis));
 constexpr std::int32_t kRareBoundArgs = std::int32_t(offsetof(Rare, boundArgs));
@@ -5311,6 +5316,7 @@ private:
     void megaProbe(std::uint32_t i, const Ins& in, const InlineCache* ic, Key key, Label& bad, bool cached = false);
     MegaEntry* megaTable();
     void megaFind(const std::uint32_t* mix, Label& bad);
+    void wordName();
     void megaLoad();
     void cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& bad);
     void putPropKnown(const Ins& in, std::uint32_t shape, std::uint32_t index, std::uint32_t next, ValidityCell* validity, Label& bad);
@@ -8419,6 +8425,17 @@ void Baseline::megaFind(const std::uint32_t* mix, Label& bad)
     a_.bind(own);
 }
 
+/// The key in rcx, when it is `null`, `undefined`, `true` or `false`: its name (`VM::wordNames`). Uses rdx.
+void Baseline::wordName()
+{
+    Label not_;
+    a_.cmpI(RCX, std::int32_t(kUndefined));
+    a_.jcc(CA, not_);
+    a_.movImm(RDX, reinterpret_cast<std::uint64_t>(vm_.wordNames));
+    a_.mov(RCX, mem(RDX, RCX, 8));
+    a_.bind(not_);
+}
+
 /// What the entry `megaFind` found says the object in rax has, into rax. Uses rcx, rdx, rsi, rdi.
 void Baseline::megaLoad()
 {
@@ -9078,6 +9095,7 @@ void Baseline::getElem(std::uint32_t i, const Ins& in)
         // By a name or a symbol: where the table says objects of the shape find it (its keys are atoms, compared by address).
         needObject(RAX, bad);
         Label dict;
+        wordName();
         megaFind(nullptr, dict);
         megaLoad();
         deliver(i, in.a);
@@ -11209,6 +11227,8 @@ bool VM::forgetShapeIds() noexcept
     // The VM's tables.
     megaClear();
     clearInstanceCache();
+    for (TrapSet& s : trapSets)
+        clearTrapSet(s);
     for (PlainIndexRead& r : plainIndexReads)
         r = PlainIndexRead{};
     for (std::uint32_t& id : noThenShapes)

@@ -168,6 +168,10 @@ VM::VM(ContextImpl& context) : ctx(context), heap(heapOptionsFor(this))
     atoms.null_ = internKey("null");
     atoms.true_ = internKey("true");
     atoms.false_ = internKey("false");
+    wordNames[kNull] = atoms.null_;
+    wordNames[kUndefined] = atoms.undefined_;
+    wordNames[kTrue] = atoms.true_;
+    wordNames[kFalse] = atoms.false_;
     {
         struct Well
         {

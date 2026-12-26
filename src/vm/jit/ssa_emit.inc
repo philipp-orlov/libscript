@@ -12759,6 +12759,7 @@ bool Baseline::ssaGetElem(std::uint32_t i)
             a_.cmpI8(mem(RAX, kHdrKind), kObjectKind);
             a_.jcc(CNE, cold);
         }
+        wordName();
         megaFind(nullptr, cold);
         megaLoad();
         if (sval_[def].rep == kRepI32) {
@@ -13572,6 +13573,39 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
             ssaDef(i, 0);
             return true;
         }
+        Label have;
+        if (part) {
+            // Its trap, where the handler's `TrapSet` says it is (`quickTrap`; what is no function goes no further).
+            Label ask, ok;
+            loadValue(name_[in.b], RDX);
+            a_.movImm(RAX, kUndefined);
+            needObjV(name_[in.b], RDX, have);
+            a_.cmpI8(mem(RDX, kHdrCls), std::uint8_t(ObjClass::Proxy));
+            a_.jcc(CNE, have);
+            a_.mov(RDX, mem(RDX, kObjSlots));
+            a_.mov(RDX, mem(RDX, -16));
+            a_.mov(RDX, mem(RDX, kRareExt));
+            a_.mov(RCX, mem(RDX, kProxyTraps));
+            a_.test(RCX, RCX);
+            a_.jcc(CE, ask);
+            a_.mov(RAX, mem(RDX, kProxyHandler));
+            a_.mov32(RSI, mem(RAX, 0));
+            a_.alu32(7, RSI, mem(RCX, std::int32_t(offsetof(TrapSet, shape))));
+            a_.jcc(CNE, ask);
+            a_.lea(RDX, mem(RCX, std::int32_t(offsetof(TrapSet, slot) + TrapSet::kGet * sizeof(TrapSet::Slot))));
+            a_.cmpI8(mem(RDX, kTrapKnown), 0);
+            a_.jcc(CE, ask);
+            a_.mov(RSI, mem(RDX, kTrapValidity));
+            a_.test(RSI, RSI);
+            a_.jcc(CE, ok);
+            a_.cmpI32(mem(RSI, kValidityValid), 0);
+            a_.jcc(CE, ask);
+            a_.bind(ok);
+            a_.mov(RDI, mem(RDX, kTrapHolder));
+            megaLoad();
+            a_.jmp(have);
+            a_.bind(ask);
+        }
         loadValue(name_[in.b], RSI);
         Label open;
         if (!part) {
@@ -13608,6 +13642,7 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
         a_.callC(RAX);
         ssaRestoreRegs(keep);
         if (part) {
+            a_.bind(have);
             ssaDef(i, 0);
         } else {
             a_.test(RAX, RAX);

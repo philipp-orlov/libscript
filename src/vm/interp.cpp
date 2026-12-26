@@ -5970,6 +5970,9 @@ int jitGetProp(VM& vm, std::uint32_t index)
             copyReg(vm, R[ins->a], *slot);
             return 1;
         }
+    } else if (JSValue found; base.isNumber() && megaGet(vm, vm.protos.number, key, &found)) {
+        copyReg(vm, R[ins->a], found);
+        return 1;
     } else if (base.isNumber() && c.cacheId != kNoCache) {
         // (`n.toString()`, `n.toFixed(2)`: the method from `Number.prototype` through the site's cache, as for a string.)
         if (JSValue* slot = primitiveMethodRead(vm, vm.protos.number, ic, key)) {
@@ -5981,6 +5984,8 @@ int jitGetProp(VM& vm, std::uint32_t index)
     if (v.isException())
         return 0;
     setReg(vm, R[ins->a], v);
+    if (base.isNumber() && vm.megaTable())  // (`v.isColor` of a number: found, or not, by the table from now on)
+        megaLearnRead(vm, vm.protos.number, key);
     return 1;
 }
 
@@ -7069,6 +7074,21 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_
     return o->slotAt(std::uint32_t(i))->bits;
 }
 
+/// The name `k` reads and writes on the plain object `o`, held by the VM, where finding it at once is worth it: of `true`,
+/// `false`, `null` and `undefined`; of a small integer on a dictionary (a map by ids), once it has been made. Else `k`.
+JSValue nameAtOnce(VM& vm, JSObject* o, JSValue k) noexcept
+{
+    if (o->cls() != ObjClass::Plain)
+        return k;
+    if (k.bits <= kUndefined)
+        return JSValue::cell(vm.wordNames[k.bits]);
+    if (!k.isInt32() || std::uint32_t(k.asInt32()) >= VM::kIndexKeys || !o->isDictionary(vm))
+        return k;
+    const auto n = std::uint32_t(k.asInt32());
+    const Key* chunk = n < VM::kSmallIndexKeys ? vm.smallIndexKeys : vm.indexKeyChunks[n / VM::kSmallIndexKeys];
+    return chunk && chunk[n % VM::kSmallIndexKeys] ? JSValue::cell(chunk[n % VM::kSmallIndexKeys]) : k;
+}
+
 int jitGetElem(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -7076,6 +7096,8 @@ int jitGetElem(VM& vm, std::uint32_t index)
     JSValue* R = c.R;
     const JSValue base = R[ins->b];
     JSValue k = R[ins->c];
+    if (!k.isCell() && isObject(base))
+        k = nameAtOnce(vm, asObject(base), k);
     if (isString(k) && isObject(base) && !hasElems(asObject(base)) && asObject(base)->cls() != ObjClass::TypedArray &&
         asObject(base)->cls() != ObjClass::Arguments && index < c.code->elemProf.size())
         c.code->elemProf[index] |= elemprof::kNamed;  // (what the megamorphic table answers: `ssaGetElem`)
@@ -7255,6 +7277,8 @@ int jitPutElem(VM& vm, std::uint32_t index)
     JSValue* R = c.R;
     const JSValue base = R[ins->a];
     JSValue k = R[ins->b];
+    if (!k.isCell() && isObject(base))
+        k = nameAtOnce(vm, asObject(base), k);
     // A symbol or a name as the key: the site's cache, as a named store's.
     const bool named = isObject(base) && k.isCell() && (isSymbol(k) || (isString(k) && asString(k)->interned));
     if (named && elemStore(vm, c.code, index, asObject(base), k.asCell(), R[ins->c]))

@@ -1821,6 +1821,8 @@ void VM::releaseRoots() noexcept
             detail::decRef(t.key);
         t = TrapKey{};
     }
+    for (TrapSet& s : trapSets)
+        clearTrapSet(s);
     for (KeyOnce& k : keyOnce)
         detail::decRef(k.key);
     keyOnce.clear();

@@ -72,6 +72,21 @@ struct MegaEntry
     std::uint64_t spare[3];
 };
 
+/// Where the handlers of one shape have the traps most asked for (`VM::trapSets`).
+struct TrapSet
+{
+    enum Which : unsigned { kGet, kSet, kHas, kCount };
+    struct Slot
+    {
+        bool known = false;
+        std::uint32_t index = 0;             ///< of the slot, or `VM::kMegaAbsent` for no trap (where a `MegaEntry` has it)
+        JSObject* holder = nullptr;          ///< a prototype that has it; null: the handler itself
+        ValidityCell* validity = nullptr;    ///< holds a count: while it is valid, the prototypes are as they were
+    };
+    std::uint32_t shape = 0;
+    Slot slot[kCount];
+};
+
 /// A call into script from the runtime: the interpreter installs it; accessors and native callbacks go through it.
 /// Returns an owned value, or the exception sentinel with `VM::exception` set.
 using CallHook = JSValue (*)(struct VM&, JSValue callee, JSValue thisValue, const JSValue* args, std::uint32_t argc,
@@ -1250,6 +1265,18 @@ struct VM : EngineRuntime, RealmState
         Key key = nullptr;
     };
     TrapKey trapKeys[16];
+    /// By the low bits of the handler's shape. A set is made over when a shape with the same bits needs it: proxies point to
+    /// it, and look at its shape.
+    TrapSet trapSets[32];
+    void clearTrapSet(TrapSet& s) noexcept
+    {
+        for (TrapSet::Slot& t : s.slot)
+            if (t.validity)
+                releaseValidity(t.validity);
+        s = TrapSet{};
+    }
+    /// The property names of `null`, `undefined`, `true` and `false`, by the value's bits.
+    Key wordNames[kUndefined + 1] = {};
     static constexpr std::size_t kSmallIndexKeys = 1024;
     Key smallIndexKeys[kSmallIndexKeys] = {};
     /// The same for the integers below `kIndexKeys` (an object used as a map by ids): 1024 to a chunk, each chunk made when

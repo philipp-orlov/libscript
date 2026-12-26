@@ -39,7 +39,7 @@ const OpInfo kOps[std::size_t(NOp::Count)] = {
 std::uint16_t readsOf(const Node& n) noexcept
 {
     switch (n.op) {
-    case NOp::CkShape: case NOp::CkCls: case NOp::CkFlags: case NOp::LdOut: return mm::Shape;
+    case NOp::CkShape: case NOp::CkShapes: case NOp::IsShape: case NOp::CkCls: case NOp::CkFlags: case NOp::LdOut: return mm::Shape;
     case NOp::CkFn: case NOp::IsFn: case NOp::InstOf: case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob;
     case NOp::CkPair: case NOp::CkMem: return mm::Slot | mm::Glob;
     case NOp::StPoly: return mm::Shape | mm::Glob;
@@ -583,7 +583,7 @@ struct Pass
         case NOp::CkType: learn(n.in[0], v, n.block, std::uint16_t(n.aux)); break;
         case NOp::UnboxI32: learn(n.in[0], v, n.block, ty::Int); break;
         case NOp::UnboxNum: learn(n.in[0], v, n.block, ty::Num); break;
-        case NOp::LdPoly: case NOp::CkShape: case NOp::CkCls: case NOp::CkFn: learn(n.in[0], v, n.block, ty::Obj); break;
+        case NOp::LdPoly: case NOp::CkShape: case NOp::CkShapes: case NOp::CkCls: case NOp::CkFn: learn(n.in[0], v, n.block, ty::Obj); break;
         case NOp::CkBits: learn(n.in[0], v, n.block, typeOf(JSValue::raw(n.imm))); break;
         default: break;
         }
@@ -1552,6 +1552,507 @@ struct Pass
         default: return 0;
         }
     }
+    // ---- shapes known by the way taken ----
+    // Of an object read under several shapes: those it can have, by checks and by the branches gone. A call of the method of one
+    // of several classes asks for the shape once, and what it runs reads that shape's slots.
+    using Set = std::vector<std::uint32_t>;
+    struct Shapes
+    {
+        std::vector<std::pair<Id, Set>> sets;  // by object
+        std::vector<Id> reads;                 // the `LdPoly` whose object has the shape still under which it was read
+        bool operator==(const Shapes& o) const { return sets == o.sets && reads == o.reads; }
+        Set* of(Id x)
+        {
+            for (auto& s : sets)
+                if (s.first == x)
+                    return &s.second;
+            return nullptr;
+        }
+        const Set* of(Id x) const { return const_cast<Shapes*>(this)->of(x); }
+        bool read(Id v) const { return std::find(reads.begin(), reads.end(), v) != reads.end(); }
+        void put(Id x, Set s)
+        {
+            if (Set* have = of(x))
+                *have = std::move(s);
+            else
+                sets.insert(std::upper_bound(sets.begin(), sets.end(), x, [](Id a, const auto& b) { return a < b.first; }), {x, std::move(s)});
+        }
+        void only(Id x, const Set& s)  // it is one of `s`, too
+        {
+            Set both;
+            if (const Set* have = of(x))
+                std::set_intersection(have->begin(), have->end(), s.begin(), s.end(), std::back_inserter(both));
+            put(x, both.empty() ? s : std::move(both));
+        }
+    };
+    static constexpr std::size_t kMostShapes = 16;
+    static bool has(const Set& s, std::uint32_t x) { return std::binary_search(s.begin(), s.end(), x); }
+    static bool within(const Set& a, const Set& b) { return std::includes(b.begin(), b.end(), a.begin(), a.end()); }
+    template <class E>
+    static Set shapesOf(const std::vector<E>& es)
+    {
+        Set s;
+        for (const E& e : es)
+            s.push_back(e.shape);
+        std::sort(s.begin(), s.end());
+        s.erase(std::unique(s.begin(), s.end()), s.end());
+        return s;
+    }
+    std::uint32_t setNumber(Set s)
+    {
+        const auto it = std::find(g.sets.begin(), g.sets.end(), s);
+        const std::uint32_t k = std::uint32_t(it - g.sets.begin());
+        if (it == g.sets.end())
+            g.sets.push_back(std::move(s));
+        return k;
+    }
+    std::vector<std::uint8_t> several_;  // per node: an object read under several shapes
+    void shapesAfter(Shapes& f, Id v) const
+    {
+        const Node& n = g.nodes[v];
+        const Id o = n.in[0];
+        if (n.op == NOp::StAdd) {
+            const std::uint32_t from = std::uint32_t(n.imm >> 32);
+            auto keeps = [&](Id x) {
+                const Set* s = f.of(x);
+                return x != o && (distinct(x, o) || (s && !has(*s, from)));
+            };
+            f.reads.erase(std::remove_if(f.reads.begin(), f.reads.end(), [&](Id r) { return !keeps(g.nodes[r].in[0]); }), f.reads.end());
+            Shapes left;
+            for (auto& s : f.sets)
+                if (keeps(s.first))
+                    left.sets.push_back(s);
+            f.sets = std::move(left.sets);
+            if (several_[o])
+                f.put(o, {n.aux});
+            return;
+        }
+        if (writesOf(n) & mm::Shape) {
+            f.reads.clear();
+            f.sets.erase(std::remove_if(f.sets.begin(), f.sets.end(), [&](const auto& s) { return !isOwn(s.first); }), f.sets.end());
+            return;
+        }
+        if (n.op == NOp::NewObj && several_[v])
+            f.put(v, {std::uint32_t(n.imm)});
+        if (o == kNo || !several_[o])
+            return;
+        if (n.op == NOp::CkShape) {
+            f.put(o, {std::uint32_t(n.imm)});
+        } else if (n.op == NOp::CkShapes) {
+            f.only(o, g.sets[n.aux]);
+        } else if (n.op == NOp::LdPoly) {
+            f.reads.push_back(v);
+            if (!(n.flag & kFTable))
+                f.only(o, shapesOf(g.gets[n.aux]));
+        }
+    }
+    /// The test of the shape that ends `b`, if nothing after it changes one.
+    const Node* shapeTest(std::uint32_t b) const
+    {
+        const GBlock& bl = g.blocks[b];
+        const Node& t = g.nodes[bl.code.back()];
+        if (t.op != NOp::Br || bl.succs[0] == bl.succs[1])
+            return nullptr;
+        const Id c = g.real(t.in[0]);
+        if (g.nodes[c].op != NOp::IsShape || g.nodes[c].block != b)
+            return nullptr;
+        for (std::size_t k = bl.code.size(); k-- > 0 && bl.code[k] != c;)
+            if (writesOf(g.nodes[bl.code[k]]) & mm::Shape)
+                return nullptr;
+        return &g.nodes[c];
+    }
+    /// The block `b` goes to when its test holds (`is`), or does not.
+    std::uint32_t wayOf(std::uint32_t b, bool is) const { return g.blocks[b].succs[is == !g.nodes[g.blocks[b].code.back()].cond ? 0 : 1]; }
+    /// In what `block` dominates, and in `rest`, `v` is `by`.
+    void knownAs(Id v, Id by, std::uint32_t block, const std::vector<Id>* rest)
+    {
+        std::map<std::uint32_t, std::uint32_t> made;  // states other ways out may share
+        auto state = [&](std::uint32_t& s) {
+            if (s == kNo)
+                return;
+            if (const auto it = made.find(s); it != made.end()) {
+                s = it->second;
+                return;
+            }
+            State t = g.states[s];
+            bool some = false;
+            for (std::uint32_t k = t.first; k < t.first + t.count; ++k)
+                some = some || g.regs[k].second == v;
+            if (!some)
+                return;
+            const std::uint32_t first = std::uint32_t(g.regs.size());
+            for (std::uint32_t k = t.first; k < t.first + t.count; ++k) {
+                auto r = g.regs[k];
+                r.second = r.second == v ? by : r.second;
+                g.regs.push_back(r);
+            }
+            t.first = first;
+            made[s] = std::uint32_t(g.states.size());
+            s = std::uint32_t(g.states.size());
+            g.states.push_back(t);
+        };
+        auto node = [&](Id x) {
+            Node& n = g.nodes[x];
+            if (n.op == NOp::Phi || n.op == NOp::Dead)
+                return;
+            for (Id& i : n.in)
+                i = i == v ? by : i;
+            if (n.ext != kNo)
+                for (Id& i : g.lists[n.ext])
+                    i = i == v ? by : i;
+            state(n.state);
+        };
+        if (rest)
+            for (Id x : *rest)
+                node(x);
+        for (std::uint32_t b = block; b < g.blocks.size(); ++b) {
+            GBlock& bl = g.blocks[b];
+            if (bl.gone || !dominates(block, b))
+                continue;
+            if (b != block || !rest) {
+                for (Id x : bl.code)
+                    node(x);
+            }
+            state(bl.state);
+            for (std::uint32_t s : bl.succs)
+                for (Id x : g.blocks[s].code) {
+                    if (g.nodes[x].op != NOp::Phi)
+                        break;
+                    auto& l = g.lists[g.nodes[x].ext];
+                    for (std::size_t k = 0; k < l.size(); ++k)
+                        if (g.blocks[s].preds[k] == b && l[k] == v)
+                            l[k] = by;
+                }
+        }
+    }
+    /// Whether every use of `v` is in what `block` dominates.
+    bool usedIn(Id v, std::uint32_t block) const
+    {
+        for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
+            const GBlock& bl = g.blocks[b];
+            if (bl.gone || dominates(block, b))
+                continue;
+            bool used = false;
+            for (Id x : bl.code) {
+                const Node& n = g.nodes[x];
+                if (n.op != NOp::Phi)
+                    g.eachIn(n, [&](Id i) { used = used || i == v; });
+                g.eachState(n, [&](std::uint16_t, Id i) { used = used || i == v; });
+            }
+            if (bl.state != kNo)
+                for (std::uint32_t k = g.states[bl.state].first, e = k + g.states[bl.state].count; k < e; ++k)
+                    used = used || g.regs[k].second == v;
+            for (std::uint32_t s : bl.succs)
+                for (Id x : g.blocks[s].code) {
+                    if (g.nodes[x].op != NOp::Phi)
+                        break;
+                    const auto& l = g.lists[g.nodes[x].ext];
+                    for (std::size_t k = 0; k < l.size(); ++k)
+                        used = used || (g.blocks[s].preds[k] == b && l[k] == v);
+                }
+            if (used)
+                return false;
+        }
+        return true;
+    }
+    /// A read of a method that only the way past the tests of its object's shape wants is made there.
+    void sink(Id v, const std::vector<Id>& tested)
+    {
+        std::uint32_t b = g.nodes[v].block, to = kNo;
+        for (bool first = true;; first = false) {
+            const auto& code = g.blocks[b].code;
+            const auto from = first ? std::find(code.begin(), code.end(), v) : code.begin();
+            const bool test = tested[b] == v;
+            if (std::any_of(from, code.end() - 1, [&](Id x) { return (g.flags(x) & nf::Effect) != 0; }) || (!test && g.blocks[b].succs.size() != 1))
+                break;
+            b = test ? wayOf(b, false) : g.blocks[b].succs[0];
+            if (g.blocks[b].preds.size() != 1)
+                break;
+            to = test ? b : to;
+        }
+        if (to == kNo || !usedIn(v, to))
+            return;
+        auto& from = g.blocks[g.nodes[v].block].code;
+        from.erase(std::find(from.begin(), from.end(), v));
+        g.nodes[v].block = to;
+        g.blocks[to].code.insert(g.blocks[to].code.begin(), v);
+    }
+    /// The shapes known at the start of each block.
+    std::vector<Shapes> shapesAt() const
+    {
+        const std::uint32_t nb = std::uint32_t(g.blocks.size());
+        std::vector<Shapes> in(nb), out(nb);
+        std::vector<std::uint8_t> done(nb, 0);
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (std::uint32_t b = 0; b < nb; ++b) {
+                if (g.blocks[b].gone)
+                    continue;
+                Shapes f;
+                bool first = true;
+                for (std::uint32_t p : g.blocks[b].preds) {
+                    if (!done[p])
+                        continue;
+                    Shapes w = out[p];
+                    if (const Node* t = shapeTest(p)) {
+                        const Set& s = g.sets[t->aux];
+                        if (b == wayOf(p, true)) {
+                            w.only(t->in[0], s);
+                        } else if (const Set* have = w.of(t->in[0])) {
+                            Set left;
+                            std::set_difference(have->begin(), have->end(), s.begin(), s.end(), std::back_inserter(left));
+                            if (!left.empty())
+                                w.put(t->in[0], std::move(left));
+                        }
+                    }
+                    if (first) {
+                        f = std::move(w);
+                        first = false;
+                        continue;
+                    }
+                    Shapes both;
+                    for (auto& [x, s] : f.sets)
+                        if (const Set* o = w.of(x)) {
+                            Set u;
+                            std::set_union(s.begin(), s.end(), o->begin(), o->end(), std::back_inserter(u));
+                            if (u.size() <= kMostShapes)
+                                both.sets.emplace_back(x, std::move(u));
+                        }
+                    for (Id r : f.reads)
+                        if (w.read(r))
+                            both.reads.push_back(r);
+                    f = std::move(both);
+                }
+                in[b] = f;
+                for (Id v : g.blocks[b].code)
+                    shapesAfter(f, v);
+                if (!done[b] || !(f == out[b])) {
+                    done[b] = 1;
+                    out[b] = std::move(f);
+                    changed = true;
+                }
+            }
+        }
+        return in;
+    }
+    /// The shapes of the objects whose read found the function `n` asks for, and that function if it is one (else 0).
+    bool shapesOfFn(const Node& n, const Node& read, Set& to, std::uint64_t& fn) const
+    {
+        const bool code = n.op == NOp::IsFn || n.op == NOp::CkFn;
+        if ((read.flag & kFTable) && n.op != NOp::IsFn)
+            return false;  // (by the table too another shape's may be it)
+        fn = 0;
+        bool one = true;
+        const void* const c = reinterpret_cast<const void*>(n.imm);
+        for (const GetEntry& e : g.gets[read.aux]) {
+            if (!e.constant || e.valid)
+                return false;
+            if (code ? !e.fn || (e.fn != c && e.from != c) : e.constant != n.imm)
+                continue;
+            one = one && (!fn || fn == e.constant);
+            fn = e.constant;
+            to.push_back(e.shape);
+        }
+        fn = one ? fn : 0;
+        std::sort(to.begin(), to.end());
+        return !to.empty();
+    }
+    bool kinds()
+    {
+        several_.assign(g.nodes.size(), 0);
+        bool some = false;
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code) {
+                const NOp op = g.nodes[v].op;
+                if (op == NOp::LdPoly || op == NOp::StPoly || op == NOp::CkShapes || op == NOp::IsShape)
+                    several_[g.nodes[v].in[0]] = some = true;
+            }
+        if (!some)
+            return false;
+        findOwn(false);
+        bool any = false;
+        auto constant = [&](std::uint32_t block, std::uint64_t bits) {
+            const Id k = newNode(NOp::KTag, block, g.blocks[block].bc);
+            g.nodes[k].imm = bits;
+            g.nodes[k].type = typeOf(JSValue::raw(bits));
+            several_.push_back(0);
+            return k;
+        };
+        // Tests of the function read become tests of the shape.
+        std::vector<Shapes> in = shapesAt();
+        std::vector<Id> tested(g.blocks.size(), kNo);  // the read whose function each block's end asked for
+        std::vector<Id> reads;
+        for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
+            if (g.blocks[b].gone)
+                continue;
+            Shapes f = in[b];
+            const std::vector<Id> code = g.blocks[b].code;
+            const Node t = g.nodes[code.back()];
+            for (std::size_t k = 0; k < code.size(); ++k) {
+                const Id v = code[k];
+                const Node n = g.nodes[v];
+                const bool check = n.op == NOp::CkFn || n.op == NOp::CkBits;
+                const bool test = (n.op == NOp::IsFn || (n.op == NOp::CmpT && n.cond == EQ && (n.flag & kFImm))) && t.op == NOp::Br && t.in[0] == v;
+                Set shapes;
+                std::uint64_t fn = 0;
+                if ((check || test) && g.nodes[n.in[0]].op == NOp::LdPoly && f.read(n.in[0]) && shapesOfFn(n, g.nodes[n.in[0]], shapes, fn)) {
+                    const Id r = n.in[0];
+                    Node& m = g.nodes[v];
+                    m = Node{};
+                    m.op = check ? NOp::CkShapes : NOp::IsShape;
+                    m.rep = kOps[int(m.op)].rep;
+                    m.type = check ? 0 : ty::Bool;
+                    m.in[0] = g.nodes[r].in[0];
+                    m.in[1] = g.nodes[r].in[1];
+                    m.aux = setNumber(std::move(shapes));
+                    m.state = n.state;
+                    m.bc = n.bc;
+                    m.block = b;
+                    any = true;
+                    if (check && fn) {
+                        const Id by = constant(b, fn);
+                        const std::vector<Id> rest(code.begin() + std::ptrdiff_t(k) + 1, code.end());
+                        auto& now = g.blocks[b].code;
+                        now.insert(std::find(now.begin(), now.end(), v) + 1, by);
+                        knownAs(r, by, b, &rest);
+                    } else if (test) {
+                        const std::uint32_t to = wayOf(b, true);
+                        if (fn && g.blocks[to].preds.size() == 1 && g.blocks[b].succs[0] != g.blocks[b].succs[1]) {
+                            tested[b] = r;
+                            reads.push_back(r);
+                            const Id by = constant(to, fn);
+                            g.blocks[to].code.insert(g.blocks[to].code.begin(), by);
+                            knownAs(r, by, to, nullptr);
+                        }
+                    }
+                }
+                shapesAfter(f, v);
+            }
+        }
+        std::sort(reads.begin(), reads.end());
+        reads.erase(std::unique(reads.begin(), reads.end()), reads.end());
+        for (Id r : reads)
+            sink(r, tested);
+        // What the shapes known decide.
+        in = shapesAt();
+        for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
+            if (g.blocks[b].gone)
+                continue;
+            Shapes f = in[b];
+            const std::vector<Id> code = g.blocks[b].code;
+            std::vector<Id> now;
+            for (Id v : code) {
+                const Node n = g.nodes[v];
+                const Set* const s = n.in[0] == kNo ? nullptr : f.of(n.in[0]);
+                auto proof = [&](Id at) {
+                    Node& m = g.nodes[at];
+                    m = Node{};
+                    m.op = NOp::Proof;
+                    m.imm = s->size() == 1 ? s->front() : 0;
+                    m.bc = n.bc;
+                    m.block = b;
+                };
+                auto proved = [&] {
+                    const Id p = newNode(NOp::Proof, b, n.bc);
+                    several_.push_back(0);
+                    proof(p);
+                    now.push_back(p);
+                    return p;
+                };
+                auto outsideOf = [&](Id tok) {
+                    const Id p = newNode(NOp::LdOut, b, n.bc);
+                    several_.push_back(0);
+                    g.nodes[p].in[0] = n.in[0];
+                    g.nodes[p].in[1] = tok;
+                    now.push_back(p);
+                    return p;
+                };
+                auto slotOf = [&](Id at, NOp op, Id tok, Id outside, std::uint32_t index, std::uint32_t aux) {
+                    Node& m = g.nodes[at];
+                    m = Node{};
+                    m.op = op;
+                    m.rep = kOps[int(op)].rep;
+                    m.in[0] = n.in[0];
+                    m.in[2] = tok;
+                    m.in[3] = outside;
+                    m.imm = std::uint64_t(s->size() == 1 ? s->front() : 0) << 32 | index;
+                    m.aux = aux;
+                    m.bc = n.bc;
+                    m.block = b;
+                };
+                if (!s) {
+                } else if ((n.op == NOp::CkShape && s->size() == 1 && s->front() == n.imm) || (n.op == NOp::CkShapes && within(*s, g.sets[n.aux]))) {
+                    proof(v);
+                    any = true;
+                } else if (n.op == NOp::IsShape) {
+                    Set both;
+                    const Set& is = g.sets[n.aux];
+                    std::set_intersection(s->begin(), s->end(), is.begin(), is.end(), std::back_inserter(both));
+                    if (both.empty() || both.size() == s->size())
+                        any |= toBool(g.nodes[v], !both.empty());
+                    else if (both.size() < is.size())
+                        g.nodes[v].aux = setNumber(std::move(both)), any = true;
+                } else if (n.op == NOp::LdPoly && !(n.flag & kFAll)) {
+                    std::vector<GetEntry> es;
+                    for (const GetEntry& e : g.gets[n.aux])
+                        if (has(*s, e.shape))
+                            es.push_back(e);
+                    if (!es.empty() && es.size() == s->size()) {
+                        const GetEntry& a = es[0];
+                        bool sameValue = true, sameSlot = true;
+                        for (const GetEntry& e : es) {
+                            sameValue = sameValue && a.constant && e.constant == a.constant && !e.valid;
+                            sameSlot = sameSlot && !e.constant && !e.holder && !e.valid && e.index == a.index &&
+                                       (e.index < e.aux ? a.index < a.aux : e.aux == a.aux);
+                        }
+                        any = true;
+                        if (sameValue) {
+                            toConst(g.nodes[v], NOp::KTag, a.constant, typeOf(JSValue::raw(a.constant)));
+                        } else if (sameSlot) {
+                            const Id tok = proved();
+                            slotOf(v, NOp::LdSlot, tok, a.index >= a.aux ? outsideOf(tok) : kNo, a.index, a.aux);
+                            g.nodes[v].type = n.type;
+                        } else {
+                            Node& m = g.nodes[v];
+                            m.flag = std::uint8_t((m.flag & ~kFTable) | kFAll);
+                            m.aux = std::uint32_t(g.gets.size());
+                            g.gets.push_back(std::move(es));
+                        }
+                    }
+                } else if (n.op == NOp::StPoly && !(n.flag & kFAll)) {
+                    std::vector<PutEntry> es;
+                    bool grows = false, sameSlot = true;
+                    for (const PutEntry& e : g.puts[n.aux])
+                        if (has(*s, e.shape)) {
+                            es.push_back(e);
+                            grows = grows || e.next;
+                            sameSlot = sameSlot && !e.next && e.index == es[0].index && (e.index < e.aux ? es[0].index < es[0].aux : e.aux == es[0].aux);
+                        }
+                    if (!es.empty() && shapesOf(es) == *s && es.size() == s->size()) {
+                        any = true;
+                        if (sameSlot) {
+                            const Id tok = proved();
+                            const Id outside = es[0].index >= es[0].aux ? outsideOf(tok) : kNo;
+                            slotOf(v, NOp::StSlot, tok, outside, es[0].index, es[0].aux);
+                            g.nodes[v].in[1] = n.in[1];
+                        } else {
+                            Node& m = g.nodes[v];
+                            m.flag |= kFAll;
+                            m.cond = grows;
+                            m.aux = std::uint32_t(g.puts.size());
+                            g.puts.push_back(std::move(es));
+                        }
+                    }
+                }
+                now.push_back(v);
+                shapesAfter(f, v);
+            }
+            g.blocks[b].code = std::move(now);
+        }
+        settle();
+        return any;
+    }
+
     // ---- dead ----
     /// A guard that only its value needs: its input is a number (a string) already, so nothing would have run at it.
     static bool onlyValue(NOp op)
@@ -2112,6 +2613,7 @@ struct Pass
         case NOp::IsType: return NOp::BrType;
         case NOp::IsTypeOf: return NOp::BrTypeOf;
         case NOp::IsFn: return NOp::BrFn;
+        case NOp::IsShape: return NOp::BrShape;
         case NOp::IsTest: return NOp::BrTest;
         case NOp::InstOf: return NOp::BrInst;
         case NOp::StrictEq: return NOp::BrStrict;
@@ -2467,7 +2969,9 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
         if (on('v'))
             p.values();
         checked("values");
-        if (!on('m') || !p.memory())
+        const bool more = on('k') && p.kinds();
+        checked("shapes known");
+        if ((!on('m') || !p.memory()) && !more)
             break;
         checked("memory");
     }

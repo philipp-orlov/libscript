@@ -94,7 +94,7 @@ struct JSObject
     /// The native state an object keeps in its own cell, after its slots in place (a promise's, a RegExp's), or null.
     NativeState* embeddedState() noexcept
     {
-        if (cls() == ObjClass::Generator || cls() == ObjClass::Iterator || cls() == ObjClass::Map || cls() == ObjClass::Set ||
+        if (cls() == ObjClass::Generator || cls() == ObjClass::AsyncGenerator || cls() == ObjClass::Iterator || cls() == ObjClass::Map || cls() == ObjClass::Set ||
             cls() == ObjClass::Date) {
             // (A generator with too many registers for a cell, an iterator helper, a Map or Set made by its constructor
             // and a Date of a subclass have their state on the side.)
@@ -353,7 +353,11 @@ inline ProxyState* proxyOf(JSObject* o) noexcept
         return proxyOfRare(o);
     return nullptr;
 }
-JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver);
+/// (Instruction `index` of `site` reads: its profile learns of the trap, `noteTrap`.)
+JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver, CodeBlock* site = nullptr, std::uint32_t index = 0);
+/// The `get` trap a read of a proxy at `index` runs, for the merging inliner (`callProf`, as a call's callee): the one script
+/// function's code it has met, or ~0 once there were several.
+void noteTrap(CodeBlock* code, std::uint32_t index, JSValue trap);
 bool proxySet(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver, bool strict);
 /// `Op::ProxyPart`: of the proxy `v` its `get` trap (`which` 0), handler (1) or target (2), borrowed; else undefined.
 JSValue proxyPart(VM& vm, JSValue v, unsigned which) noexcept;

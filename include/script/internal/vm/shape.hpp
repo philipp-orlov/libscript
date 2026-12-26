@@ -192,6 +192,9 @@ struct Shape
     /// A root's: the first root made for its prototype (`Rare::childRoot`, which has the hint and the ids for all), and the
     /// next one of that prototype.
     bool hintTried = false;  ///< a first root's: `newSlotsOf` has looked at the text
+    /// One of its properties limits what a proxy's `get` or `set` trap may answer: not configurable, and an accessor or not
+    /// writable.
+    bool pinned = false;
     Shape* base = nullptr;
     Shape* nextAux = nullptr;
     /// A first root's: the ids of the roots for 3, 8, 16 and 24 inline slots (0: none yet), where `new` finds them.

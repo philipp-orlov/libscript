@@ -309,6 +309,8 @@ NATIVE(stringIterator)
 NATIVE(generatorResume)
 {
     UNUSED();
+    if (asyncGenRequestsOf(self))
+        return typeError(vm, "next method called on an incompatible receiver");
     return vm.resumeGenerator(self, int(reinterpret_cast<std::intptr_t>(data)), arg(args, argc, 0));
 }
 

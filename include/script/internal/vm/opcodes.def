@@ -300,6 +300,9 @@ OP(GenEnd, "RN-")
 OP(GenFn, "RR-")
 // GenStep a b c: `DelegateCall` for a `next`.
 OP(GenStep, "RRR")
+// AsyncGenNext a b c: a step of `for await` along the iterator in b (its `next` in b + 1). Into c what it did: 0 the value is
+// in a, 1 it was done, 3 what the `await` that follows waits for is in a; 2 nothing, and the call of `next` is still to do.
+OP(AsyncGenNext, "RRR")
 // Where a step comes to an `await`. JNotAwaited a b ->stop: jumps unless what a holds is awaited at once, with no other job
 // between (`awaitInPlace`); b as `Await`'s c. AwaitVal a b: a <- what the `await` of b gives, for which JNotAwaited did
 // not jump.

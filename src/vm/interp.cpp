@@ -2083,6 +2083,7 @@ struct GenState : NativeState
     bool prologue = false;  ///< running the parameters and declarations, up to `GenStart`
     bool raw = false;         ///< what it yielded is an inner iterator result, to be given out as it is
     std::uint32_t room = 0;   ///< registers there is room for, where the state is in the generator's cell
+    std::unique_ptr<bi::AsyncGenRequests> requests;  ///< an async generator's
     std::size_t cellBytes() const override { return sizeof(GenState) + 8u * std::size_t(room); }
 
     ~GenState() override { clear_(); }
@@ -2090,8 +2091,18 @@ struct GenState : NativeState
     {
         out.push_back(callee);
         out.insert(out.end(), regs(), regs() + count);
+        if (requests)
+            for (const bi::AsyncGenRequest& r : requests->queue) {
+                out.push_back(r.value.get());
+                out.push_back(r.promise.get());
+            }
     }
-    void clear(VM&) noexcept override { clear_(); }
+    void clear(VM&) noexcept override
+    {
+        clear_();
+        requests.reset();
+    }
+    /// The body has ended (requests may still wait).
     void clear_() noexcept
     {
         for (std::uint32_t i = 0; i < count; ++i) {
@@ -2120,7 +2131,7 @@ const GenLayout& genLayout() noexcept
         GenState g;
         auto at = [&](const void* field) { return std::int32_t(static_cast<const char*>(field) - reinterpret_cast<const char*>(&g)); };
         return GenLayout{at(&g.count), std::int32_t(sizeof(GenState)), at(&g.pcIndex), at(&g.resumeDst), at(&g.state),
-                         at(&g.delegating), at(&g.raw), at(&g.callee), at(&g.resumeCode), at(&g.room), std::uint8_t(GenState::Start), std::uint8_t(GenState::Suspended),
+                         at(&g.delegating), at(&g.raw), at(&g.callee), at(&g.resumeCode), at(&g.room), at(&g.requests), std::uint8_t(GenState::Start), std::uint8_t(GenState::Suspended),
                          std::uint8_t(GenState::Running), std::uint8_t(GenState::Done)};
     }();
     return layout;
@@ -2145,9 +2156,10 @@ JSValue newGenerator(VM& vm, JSFunction* f, CodeBlock* c, JSObject* proto)
     if (!c->suspendMax)
         opt::planSuspends(*c);
     const std::size_t bytes = generatorBytes(c);
+    const ObjClass cls = (c->flags & CodeBlock::kAsyncGen) ? ObjClass::AsyncGenerator : ObjClass::Generator;
     if (bytes <= mem::LocalHeap::kMaxSmall) {
         const std::uint32_t shape = vm.rootShapeIdFor(proto, c->generatorShape);
-        auto* o = static_cast<JSObject*>(vm.allocCell(bytes, Kind::Object, ObjClass::Generator, 0));
+        auto* o = static_cast<JSObject*>(vm.allocCell(bytes, Kind::Object, cls, 0));
         o->h.shape = shape;
         o->slots = nullptr;
         auto* g = ::new (static_cast<void*>(o->embeddedState())) GenState();
@@ -2161,7 +2173,7 @@ JSValue newGenerator(VM& vm, JSFunction* f, CodeBlock* c, JSObject* proto)
     JSObject* o = asObject(keep.get());
     Rare& r = o->rareOf(vm);
     auto* g = new (c->suspendMax) GenState();
-    o->h.cls = std::uint8_t(ObjClass::Generator);
+    o->h.cls = std::uint8_t(cls);
     r.ext = g;
     g->room = c->suspendMax;
     g->resumeCode = c;
@@ -2171,6 +2183,13 @@ JSValue newGenerator(VM& vm, JSFunction* f, CodeBlock* c, JSObject* proto)
 }
 
 }  // namespace
+
+std::unique_ptr<bi::AsyncGenRequests>* bi::asyncGenRequestsOf(JSValue v) noexcept
+{
+    return isObject(v) && asObject(v)->cls() == ObjClass::AsyncGenerator ? &genStateOf(asObject(v))->requests : nullptr;
+}
+
+bool bi::generatorRuns(JSValue v) noexcept { return genStateOf(asObject(v))->state == GenState::Running; }
 
 bool awaitsResult(const Ins* next, std::uint32_t dst) noexcept
 {
@@ -2332,7 +2351,7 @@ bool asyncGeneratorPristine(VM& vm, JSObject* o)
         const Shape* shape = x->shapeOf(vm);
         return !shape->isDictionary() && shape->count == 0;
     };
-    if (o->cls() != ObjClass::Native || !agp || !bare(o) || !bi::isAsyncGenerator(toJSValue(o)))
+    if (o->cls() != ObjClass::AsyncGenerator || !agp || !bare(o))
         return false;
     JSObject* p = o->proto(vm);
     if (p != agp && (!p || !bare(p) || p->cls() != ObjClass::Plain || proxyOf(p) || p->proto(vm) != agp))
@@ -2476,7 +2495,7 @@ void genOp(VM& vm, JSValue* R, const Ins& in)
         break;
     default:
         g->state = GenState::Done;
-        g->clear(vm);
+        g->clear_();
         break;
     }
 }
@@ -2525,6 +2544,22 @@ bool genStepOp(VM& vm, JSValue* R, const Ins& in)
         return false;
     setReg(vm, R[in.a], out);
     R[in.c + 1] = JSValue::int32(what);
+    return true;
+}
+
+/// `AsyncGenNext`: false for an exception.
+bool asyncGenNextOp(VM& vm, Frame* fr, const Ins& in)
+{
+    JSValue* R = fr->R;
+    int what = 2;
+    if (fr == vm.jobFrame && R[in.b + 1].bits == vm.origAsyncGenNext.bits) {
+        JSValue out = JSValue::undefined();
+        what = bi::asyncGenNextHere(vm, R[in.b], &out);
+        if (what < 0)
+            return false;
+        setReg(vm, R[in.a], out);
+    }
+    setReg(vm, R[in.c], JSValue::int32(what));
     return true;
 }
 
@@ -3103,6 +3138,11 @@ L_GenAt: L_GenGet: L_GenPut: L_GenRun: L_GenStop: L_GenRaw: L_GenEnd: L_GenFn:
 L_GenStep:
     fr->pc = pc;
     if (!genStepOp(vm, R, *ins))
+        FAIL();
+    NEXT();
+L_AsyncGenNext:
+    fr->pc = pc;
+    if (!asyncGenNextOp(vm, fr, *ins))
         FAIL();
     NEXT();
 L_ArgCount:
@@ -5837,8 +5877,6 @@ JSValue getPropertyMega(VM& vm, JSValue base, Key key)
     return true;
 }
 
-/// The `get` trap a read of a proxy at `index` runs, for the merging inliner (`callProf`, as a call's callee): the one script
-/// function's code it has met, or ~0 once there were several.
 void noteTrap(CodeBlock* code, std::uint32_t index, JSValue trap)
 {
     if (!isFunction(trap) || (static_cast<JSFunction*>(asObject(trap))->flags & JSFunction::kNative))
@@ -5893,8 +5931,7 @@ int jitGetProp(VM& vm, std::uint32_t index)
             ~Hold() { release(v); }
         } hold{base};
         if (o->cls() == ObjClass::Proxy) {  // (no cache holds what a trap answers)
-            noteTrap(c.code, index, proxyPart(vm, base, 0));
-            const JSValue v = proxyGet(vm, o, key, base);
+            const JSValue v = proxyGet(vm, o, key, base, c.code, index);
             if (v.isException())
                 return 0;
             setReg(vm, R[ins->a], v);
@@ -6880,6 +6917,12 @@ int jitGenStep(VM& vm, std::uint32_t index)
     return genStepOp(vm, c.R, *c.ins);
 }
 
+int jitAsyncGenNext(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    return asyncGenNextOp(vm, vm.frameTop - 1, *c.ins);
+}
+
 int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits)
 {
     Frame* fr = vm.frameTop - 1;
@@ -6890,7 +6933,7 @@ int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits)
     const bool finished = g->state != GenState::Suspended;
     if (g->state == GenState::Running) {  // it threw
         g->state = GenState::Done;
-        g->clear(vm);
+        g->clear_();
     }
     if (ins->opcode() != Op::IterNext) {
         if (!bits)
@@ -7614,7 +7657,7 @@ JSValue runStep(VM& vm, JSValue generator, GenState* g, CodeBlock* step, JSValue
         vm.atHost();
     if (g->state == GenState::Running) {  // it threw
         g->state = GenState::Done;
-        g->clear(vm);
+        g->clear_();
     }
     return result;
 }
@@ -7636,7 +7679,7 @@ JSValue generatorStarted(VM& vm, const JSValue* window, std::uint32_t n, CodeBlo
     }
     const JSValue made = newGenerator(vm, f, code, proto);
     genStateOf(asObject(made))->keep(window + 2, n - 2, pc);
-    return (code->flags & CodeBlock::kAsyncGen) ? bi::asyncGeneratorStart(vm, made, proto) : made;
+    return made;
 }
 
 JSValue asyncStopped(VM& vm, const JSValue* window, std::uint32_t n, CodeBlock* code, std::uint32_t pc)
@@ -7690,8 +7733,6 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
         Handle keep = Handle::adopt(newGenerator(*this, f, c, proto));
         GenState* g = genStateOf(asObject(keep.get()));
         keepArguments(*this, f, g, self0, args, argc, 1);
-        if (c->flags & CodeBlock::kAsyncGen)
-            return bi::asyncGeneratorStart(*this, keep.take(), proto);
         return keep.take();
     }
     Handle keep = Handle::adopt(newGenerator(*this, f, c, fallback));
@@ -7723,8 +7764,6 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
     if (proto != fallback)
         o->setProto(*this, proto);
     release(protoValue);
-    if (c->flags & CodeBlock::kAsyncGen)
-        return bi::asyncGeneratorStart(*this, keep.take(), proto);
     return keep.take();
 }
 
@@ -7893,7 +7932,7 @@ std::size_t VM::runAwaits()
         } else {
             if (g->state == GenState::Running) {  // it threw
                 g->state = GenState::Done;
-                g->clear(*this);
+                g->clear_();
             }
             bi::asyncStopped(*this, job.a, job.b, out, g->state != GenState::Suspended);
             release(job.a);
@@ -7908,7 +7947,7 @@ std::size_t VM::runAwaits()
 bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool* done, JSValue* rawResult)
 {
     GenState* g = nullptr;
-    if (isObject(generator) && asObject(generator)->cls() == ObjClass::Generator)
+    if (isObject(generator) && (asObject(generator)->cls() == ObjClass::Generator || asObject(generator)->cls() == ObjClass::AsyncGenerator))
         g = genStateOf(asObject(generator));
     if (!g) {
         throwError(ErrorCode::TypeError, "next method called on an incompatible receiver");
@@ -7934,7 +7973,7 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
     Handle keepSent = Handle::retained(sent);
     if (g->state == GenState::Start && mode != 0) {
         g->state = GenState::Done;
-        g->clear(*this);
+        g->clear_();
     }
     if (g->state == GenState::Done) {
         if (mode == 1) {
@@ -8030,7 +8069,7 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
     g->prologue = false;
     if (finished) {
         g->state = GenState::Done;
-        g->clear(*this);
+        g->clear_();
         clearRegs(*this, R, 0, 1);
     } else if (returning) {
         g->state = GenState::Returning;

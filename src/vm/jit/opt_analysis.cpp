@@ -114,6 +114,9 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     case Op::GenRun: case Op::GenStop: case Op::GenEnd:
         rd(in.a);
         break;
+    case Op::AsyncGenNext:
+        rd(in.b); rd(in.b + 1u); wr(in.a); wr(in.c);
+        break;
     case Op::GenStep:
         rd(in.b); rd(in.b + 1u); rd(in.c); wr(in.a); wr(in.c + 1u);
         break;

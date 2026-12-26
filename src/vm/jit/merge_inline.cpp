@@ -100,6 +100,7 @@ bool stepOp(Op op)
     case Op::IterNext: case Op::JNotPairs: case Op::IterPair: case Op::IterClose: case Op::JNotScriptFn: case Op::CheckObject:
     case Op::GetIteratorObj: case Op::CallSpread: case Op::CopyBox: case Op::GenNew: case Op::AsyncStop: case Op::AsyncRet:
     case Op::AsyncFail: case Op::AsyncEnter: case Op::AsyncLeave: case Op::AsyncIterInit:
+    case Op::AsyncGenNext:
         return true;
     default:
         return false;

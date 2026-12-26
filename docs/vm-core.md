@@ -409,7 +409,12 @@ such product, an int32 difference it is taken from, relations, and uses that tru
 the generator in the call (`bi::asyncGenNextAwaited`). A native knows such a call by the frame's `pc` and by where its
 arguments lie (`resultAwaited`). The result is the iterator result itself; a promise is made only when the generator has to
 wait. The `await` of either takes one job, so the order of jobs does not change. Called from the job's frame, the generator's
-own awaits go on in place (`awaitInPlace`) while no other job waits. A step of `for await` took 141 ns and takes 57 ns.
+own awaits go on in place (`awaitInPlace`) while no other job waits.
+
+An async generator is one cell, as a generator is (`ObjClass::AsyncGenerator`). Its requests (`bi::AsyncGenRequests`) are made
+only when one has to wait. `for await` steps it with `AsyncGenNext`: in the job's frame, while no other job waits, the value
+goes into the loop's register with no result object. Everything else is left to the call of `next` that follows. A step of
+`for await` took 57 ns and takes 29 ns.
 
 **`a.pop()` of a cell** takes the cell out in place in a deferred frame: the cell loses the array's count, and at zero it goes
 into the zero-count table. The native does it in a counted frame, when the table is full, and for a string that nothing

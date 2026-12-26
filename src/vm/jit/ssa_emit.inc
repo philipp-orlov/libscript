@@ -13573,6 +13573,33 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
             return true;
         }
         loadValue(name_[in.b], RSI);
+        Label open;
+        if (!part) {
+            // The usual target, as `unpinned` has it: a plain object or an array with nothing that limits the answer.
+            Label ask;
+            a_.mov(RDX, mem(RSI, kObjSlots));
+            a_.mov(RDX, mem(RDX, -16));
+            a_.mov(RDX, mem(RDX, kRareExt));
+            a_.mov(RDX, mem(RDX, kProxyTarget));
+            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(vm_.global));
+            a_.cmp(RDX, RCX);
+            a_.jcc(CE, ask);
+            a_.movzx8(RAX, mem(RDX, kHdrCls));
+            a_.aluI32(4, RAX, kClassMask);
+            a_.aluI32(7, RAX, std::int32_t(ObjClass::Array));
+            a_.jcc(CA, ask);
+            a_.testI8(mem(RDX, kHdrFlags), cellflags::kFrozen);
+            a_.jcc(CNE, ask);
+            a_.mov32(RAX, mem(RDX, 0));
+            a_.aluI32(4, RAX, std::int32_t(kShapeIndexMask));
+            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(vm_.shapeTable()));
+            a_.mov(RAX, mem(RCX, RAX, 8));
+            a_.testI8(mem(RAX, kShapeFlags), Shape::kDictionary);
+            a_.jcc(CNE, ask);
+            a_.cmpI8(mem(RAX, kShapePinned), 0);
+            a_.jcc(CE, open);
+            a_.bind(ask);
+        }
         const std::vector<int> keep = ssaLiveRegs();
         ssaSaveRegs(keep);
         a_.mov(RDI, R12);
@@ -13585,6 +13612,7 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
         } else {
             a_.test(RAX, RAX);
             a_.jcc(CE, ssaExit(i));
+            a_.bind(open);
         }
         return true;
     }

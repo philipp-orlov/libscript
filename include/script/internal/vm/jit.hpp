@@ -314,13 +314,13 @@ JSValue jitSuspend(VM& vm, std::uint32_t index);
 /// the state, `regs` that of the kept registers, and the value of `state` for a suspended one.
 struct GenLayout
 {
-    std::int32_t count, regs, pcIndex, resumeDst, state, delegating, raw, callee, resumeCode, room;
+    std::int32_t count, regs, pcIndex, resumeDst, state, delegating, raw, callee, resumeCode, room, requests;
     std::uint8_t start, suspended, running, done;
 };
 const GenLayout& genLayout() noexcept;
 /// The state of a new generator of `code` that goes on at `pc` with `count` values kept, before its callee and those values
 /// are stored: `kGenStateWords` words, for `Op::GenNew` in compiled code.
-inline constexpr unsigned kGenStateWords = 6;
+inline constexpr unsigned kGenStateWords = 7;
 void generatorImage(CodeBlock* code, std::uint32_t count, std::uint32_t pc, std::uint64_t words[kGenStateWords]);
 /// Whether the generators of `c` have their state in their own cells, after the header.
 bool generatorInCell(const CodeBlock* c) noexcept;
@@ -393,6 +393,7 @@ int jitNewThis(VM& vm, std::uint32_t index);
 int jitProxyPart(VM& vm, std::uint32_t index);
 int jitGenOp(VM& vm, std::uint32_t index);  ///< `GenAt` to `GenFn`
 int jitGenStep(VM& vm, std::uint32_t index);
+int jitAsyncGenNext(VM& vm, std::uint32_t index);
 int jitTrapResult(VM& vm, std::uint32_t index);
 int jitCallSpread(VM& vm, std::uint32_t index);
 /// Which ways `JNotPairs` has gone, in its profile.

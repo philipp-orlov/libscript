@@ -161,7 +161,7 @@ std::size_t cellBytesOf(const detail::GCObject* cell) noexcept
                 case ObjClass::Function: return JSFunction::bytesFor(static_cast<const JSFunction*>(o)->nUpvals);
                 case ObjClass::Promise: return JSObject::bytesFor(o->h.aux) + JSObject::kPromiseStateBytes;
                 case ObjClass::RegExpCell: return JSObject::bytesFor(o->h.aux) + JSObject::kRegExpStateBytes;
-                case ObjClass::Generator: case ObjClass::Iterator: case ObjClass::Map: case ObjClass::Set:
+                case ObjClass::Generator: case ObjClass::AsyncGenerator: case ObjClass::Iterator: case ObjClass::Map: case ObjClass::Set:
                 case ObjClass::Date: {
                     const NativeState* st = const_cast<JSObject*>(o)->embeddedState();
                     return JSObject::bytesFor(o->h.aux) + (st ? st->cellBytes() : 0);
@@ -583,7 +583,9 @@ inline void VM::destroyFrom(CellPtr cell, Freed& total) noexcept
             heap.deallocate(next, bytes);
             total.bytes += bytes;
             ++total.cells;
-        } else if (kind == Kind::Object && o->cls() == ObjClass::Generator && !(hd->flags & cellflags::kHasRare) && !o->slots) {
+        } else if (kind == Kind::Object && (o->cls() == ObjClass::Generator || o->cls() == ObjClass::AsyncGenerator) &&
+                   !(hd->flags & cellflags::kHasRare) && !o->slots &&
+                   !*reinterpret_cast<void* const*>(reinterpret_cast<const char*>(o->embeddedState()) + genLayout().requests)) {
             // A generator with its state in its cell: its properties, the registers it keeps, its function (as `GenState`
             // lets go of them).
             const GenLayout& L = genLayout();

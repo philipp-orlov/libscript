@@ -358,11 +358,31 @@ JSValue asyncStarted(VM& vm, JSValue generator, JSValue out);
 /// The async function that `generator` and `promise` are of came to an `await` of `out` (owned), or it is `done` with `out`,
 /// or threw.
 void asyncStopped(VM& vm, JSValue generator, JSValue promise, JSValue out, bool done);
+/// A `next` (mode 0), `throw` (1) or `return` (2) of an async generator, and the promise it gave.
+struct AsyncGenRequest
+{
+    int mode;
+    Handle value;
+    Handle promise;
+};
+/// What an async generator does and has to do, made when a request has to wait. A `next` that is done in its call has none.
+struct AsyncGenRequests
+{
+    Fifo<AsyncGenRequest> queue;  ///< the front one is the one it runs
+    bool running = false;
+    bool awaitingReturn = false;  ///< the value of a `return(value)` request is awaited: fulfilled, the generator returns it
+};
+/// Where the async generator `v` keeps them (null: none), or null for anything else.
+std::unique_ptr<AsyncGenRequests>* asyncGenRequestsOf(JSValue v) noexcept;
+/// Whether the frame of the generator `v` runs now.
+bool generatorRuns(JSValue v) noexcept;
 /// Whether `v` is an async generator that runs nothing and has no request.
 bool asyncGenIdle(JSValue v);
 /// `next(sent)` of an idle async generator whose result (owned) only an `await` sees: the iterator result itself when the
 /// generator gives one before it has to wait, and a promise otherwise. The `await` of either takes one job.
 JSValue asyncGenNextAwaited(VM& vm, JSValue self, JSValue sent);
+/// `Op::AsyncGenNext` of the async generator `self` in the job's frame: what it did, -1 for an exception.
+int asyncGenNextHere(VM& vm, JSValue self, JSValue* out);
 void installPromise(VM& vm);
 /// For `Context::cloneData`: a new Date with the time value of the Date `from`, and a new, empty Map or Set. Owned.
 JSObject* cloneDate(VM& vm, JSObject* from);
@@ -414,11 +434,6 @@ bool awaitedAtOnce(VM& vm, JSValue v, JSValue* result);
 int promiseStateOf(JSValue promise, JSValue* result);
 /// Whether a reaction was ever put on the promise (true for a value that is not one).
 bool promiseHandled(JSValue promise);
-/// The object an async generator function's call makes: it queues `next`, `throw` and `return` and drives the frame in
-/// `generator` (which it takes). Owned.
-JSValue asyncGeneratorStart(VM& vm, JSValue generator, JSObject* proto);
-/// Whether `v` is an async generator object (made by `asyncGeneratorStart`).
-bool isAsyncGenerator(JSValue v);
 /// `await`: the promise to wait on for `value`, owned.
 /// The async-from-sync wrapper `for await` puts around a sync iterator: owned iterator and its `next`.
 JSValue asyncFromSyncIterator(VM& vm, JSValue iterator, JSValue next);

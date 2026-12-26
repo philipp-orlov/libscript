@@ -495,8 +495,7 @@ struct RealmState
     /// Where `globalEpoch` was when `Object.prototype` was found with no `then`, and plain objects' shapes over it found
     /// with none of their own since (`bi::noThen`): such an object is no thenable while it stands.
     std::uint32_t noThenEpoch = ~0u;
-    std::uint32_t noThenShapes[4] = {};
-    std::uint32_t noThenNext = 0;
+    std::uint32_t noThenShapes[16] = {};  // (each at the low bits of its id)
     /// The `next` of each family of built-in iterators (array, string, map, set, regexp) as installed, indexed by `IteratorFamily`.
     JSValue origNativeNext[8] = {};
     /// The RegExp constructor and `RegExp.prototype.exec` as made, and the slots a plain RegExp counts on staying as they are.

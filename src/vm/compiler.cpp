@@ -5853,9 +5853,15 @@ void Compiler::forInOf(const Node& n, bool isOf)
     if (n.isAsync) {
         const std::uint16_t inner = fn_->top;
         const std::uint16_t call = temps(2);
+        Label waits;
+        emit(Op::AsyncGenNext, v, it, call);
+        emitFusedJump(Op::JStrictEqI, call, 0, stepped);
+        emitFusedJump(Op::JStrictEqI, call, 1, end);
+        emitFusedJump(Op::JStrictEqI, call, 3, waits);
         emit(Op::Mov, call, it + 1u);
         emit(Op::Mov, call + 1u, it);
         emit(Op::Call, v, call, 0);
+        bind(waits);
         emit(Op::Await, v, v);
         emit(Op::CheckObject, v, 0);
         emitCached(Op::GetProp, call, v, atom(String(u"done")));

@@ -2293,6 +2293,7 @@ constexpr std::int32_t kBufferShared = std::int32_t(offsetof(BufferState, shared
 constexpr std::int32_t kShapeId = std::int32_t(offsetof(Shape, id));
 constexpr std::int32_t kShapeAuxIds = std::int32_t(offsetof(Shape, auxIds));
 constexpr std::int32_t kShapeSlotHint = std::int32_t(offsetof(Shape, slotHint));
+constexpr std::int32_t kShapePinned = std::int32_t(offsetof(Shape, pinned));
 constexpr std::int32_t kShapeFlags = std::int32_t(offsetof(Shape, flags));
 constexpr std::int32_t kShapeCount = std::int32_t(offsetof(Shape, count));
 constexpr std::int32_t kShapeProto = std::int32_t(offsetof(Shape, proto));
@@ -3100,7 +3101,7 @@ private:
         const auto key = std::uint64_t(code_->consts[in.c].asNumber());
         CodeBlock* of = vm_.codeByUid(key / 4096);
         const std::size_t bytes = of ? generatorCellBytes(of) : 0;
-        if (!def_ || !mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit || !of || (of->flags & CodeBlock::kAsyncGen) ||
+        if (!def_ || !mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit || !of ||
             !generatorInCell(of) || in.b != 2u + of->suspendMax) {
             helperOrStep(i, &helperThunk<jitStartStopped>);
             return;
@@ -3142,7 +3143,7 @@ private:
         a_.testI8(mem(RSI, kShapeFlags), Shape::kOwnRoot);
         a_.jcc(CNE, bad);
         CellHeader h{};
-        h.cls = std::uint8_t(ObjClass::Generator);
+        h.cls = std::uint8_t((of->flags & CodeBlock::kAsyncGen) ? ObjClass::AsyncGenerator : ObjClass::Generator);
         h.flags = cellflags::kYoung;
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
         allocCellHere(bytes, h, bad, true);
@@ -6466,6 +6467,7 @@ void Baseline::emit(std::uint32_t i)
         a_.bind(done);
         return;
     }
+    case Op::AsyncGenNext: helperOrStep(i, &helperThunk<jitAsyncGenNext>); return;
     case Op::DelegateCall: {
         Label other, done;
         if (def_) {

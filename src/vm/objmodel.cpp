@@ -105,6 +105,15 @@ bool openProperty(VM& vm, JSObject* o, Key key, bool* has)
     *has = o->findOwn(vm, key, &attrs) != nullptr;
     return !*has || (attrs & attr::kConfigurable);
 }
+/// Whether no property of the target `o` limits what a `get` or `set` trap answers, as its shape says. (The `length` of an
+/// array that is not frozen is writable.)
+bool unpinned(VM& vm, JSObject* o) noexcept
+{
+    if ((o->cls() != ObjClass::Plain && o->cls() != ObjClass::Array) || (o->h.flags & cellflags::kFrozen) || o == vm.global)
+        return false;
+    const Shape* s = o->shapeOf(vm);
+    return !s->isDictionary() && !s->pinned;
+}
 bool isExtensible(const JSObject* o) { return !(o->h.flags & cellflags::kNotExtensible); }
 
 /// CompletePropertyDescriptor.
@@ -448,7 +457,7 @@ int proxySetProperty(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue re
     if (!ok)
         return 0;
     bool own;
-    if (openProperty(vm, targetOf(ps), key, &own))
+    if (unpinned(vm, targetOf(ps)) || openProperty(vm, targetOf(ps), key, &own))
         return 1;
     PropDesc targetDesc;
     const int hasTarget = objGetOwnProperty(vm, targetOf(ps), key, &targetDesc);
@@ -947,12 +956,14 @@ bool functionRealm(VM& vm, JSValue fn)
     return true;
 }
 
-JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver)
+JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver, CodeBlock* site, std::uint32_t index)
 {
     ProxyState* ps = proxyOf(proxy);
     JSValue trap = trapOf(vm, ps, "get");
     if (trap.isException())
         return trap;
+    if (site)
+        noteTrap(site, index, trap);
     Handle trapKeep = Handle::adopt(trap);
     if (trap.isUndefined())
         return getPropertyFrom(vm, targetOf(ps), receiver, key);
@@ -968,7 +979,7 @@ bool checkGetTrap(VM& vm, JSObject* proxy, Key key, JSValue result)
 {
     JSObject* const target = targetOf(proxyOf(proxy));
     bool own;
-    if (openProperty(vm, target, key, &own))
+    if (unpinned(vm, target) || openProperty(vm, target, key, &own))
         return true;
     PropDesc targetDesc;
     const int has = objGetOwnProperty(vm, target, key, &targetDesc);
@@ -1002,7 +1013,8 @@ bool trapAnswersFreely(VM& vm, JSValue proxy, Key key) noexcept
 {
     bool own;
     // (A function's own properties may be made at the first look: not here.)
-    return openProperty(vm, targetOf(proxyOf(asObject(proxy))), key, &own);
+    JSObject* const target = targetOf(proxyOf(asObject(proxy)));
+    return unpinned(vm, target) || openProperty(vm, target, key, &own);
 }
 
 bool proxySet(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver, bool strict)

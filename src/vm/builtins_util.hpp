@@ -293,11 +293,13 @@ inline JSFunction* constructor(VM& vm, const char* name, FastNative fn, std::uin
 struct IteratorState : NativeState
 {
     int family = 0;  ///< an `IteratorFamily`, set by `newNativeIterator`
+    /// What compiled code knows of its steps (`iterLayout`): nothing, or the values or the pairs of a table, or other pairs.
+    enum How : std::uint8_t { kAny, kTableValues, kTablePairs, kPairs };
+    How how = kAny;
     /// 1: `*out` is the next value; 0: finished; -1: an exception is pending.
     virtual int step(VM& vm, JSValue* out) = 0;
-    /// As `step` for an iterator of `[key, value]` pairs: the two elements, owned, with no pair made. -2 with nothing done
-    /// for an iterator of other values.
-    virtual int stepPair(VM&, JSValue*, JSValue*) { return -2; }
+    /// As `step` for an iterator of `[key, value]` pairs (`how` says so): the two elements, owned, with no pair made.
+    virtual int stepPair(VM&, JSValue*, JSValue*) { return 0; }
 };
 /// Which prototype a native iterator has: its own for each of these, `next` checking the receiver is of its kind.
 enum IteratorFamily : int { kPlainIterator = 0, kArrayIterator, kStringIterator, kMapIterator, kSetIterator, kRegExpStringIterator, kIteratorFamilies };
@@ -319,11 +321,19 @@ inline IteratorState* iteratorStateOf(JSObject* o) noexcept
 }
 /// See builtins_collections.cpp.
 bool tableIterate(VM& vm, JSValue src, JSValue* iterator, JSValue* next);
-/// The next pair of a Map's or a Set's entries iterator (`st`, of either family): 1 with the key and the value in `out`, not
-/// counted (the table's entry holds them); -2 at the end or for another iterator, with nothing done.
-int tablePairStep(IteratorState* st, JSValue* out) noexcept;
-/// `tablePairStep` for an array's entries iterator (`st`, of the array family) over a plain array of values.
-int arrayPairStep(IteratorState* st, JSValue* out) noexcept;
+/// The walk of a Map or a Set that iterates as made, with no iterator (`IterInit`): two registers hold the table and, as a
+/// number, the sequence of the entry given last. `tableWalk` begins one: false when `src` is walked another way.
+bool tableWalk(VM& vm, JSValue src, JSValue* state);
+/// Whether an iterator's two registers are such a walk.
+bool walksTable(JSValue src, JSValue state) noexcept;
+/// One step: the key and the value of the next entry (a Set's key twice), owned; false at the end, which the caller marks by
+/// an undefined state.
+bool tableWalkPair(JSValue src, JSValue* state, JSValue* first, JSValue* second);
+/// The same step as `next()` gives it: a Set's value, a pair of a Map's made for it. Owned; a hole at the end.
+JSValue tableWalkItem(VM& vm, JSValue src, JSValue* state);
+/// For the end of a walk before its last entry: the iterator it stands for, when something gave its prototypes a `return`;
+/// undefined otherwise.
+JSValue tableWalkIterator(VM& vm, JSValue src, JSValue state);
 /// `{ value, done }`, taking the count of `value`. Owned.
 JSValue iterResult(VM& vm, JSValue value, bool done);
 /// Install `Symbol`, the iterator prototypes and the generator prototype; the array and string iterators.
@@ -513,11 +523,36 @@ JSValue callSymbolMethod(VM& vm, JSValue pattern, Key symbol, JSValue string, co
 /// The promise of an async function that has run to its first `await`, where it suspended as `generator` and awaits `out`, or
 /// without one (`generator` undefined) to its result or the pending exception, `out`. Both are owned.
 JSValue asyncStarted(VM& vm, JSValue generator, JSValue out);
+/// The async function that `generator` and `promise` are of came to an `await` of `out` (owned), or it is `done` with `out`,
+/// or threw.
+void asyncStopped(VM& vm, JSValue generator, JSValue promise, JSValue out, bool done);
+/// A `next` (mode 0), `throw` (1) or `return` (2) of an async generator, and the promise it gave.
+struct AsyncGenRequest
+{
+    int mode;
+    Handle value;
+    Handle promise;
+};
+/// What an async generator does and has to do, made when a request has to wait. A `next` that is done in its call has none.
+struct AsyncGenRequests
+{
+    Fifo<AsyncGenRequest> queue;  ///< the front one is the one it runs
+    bool running = false;
+    bool awaitingReturn = false;  ///< the value of a `return(value)` request is awaited: fulfilled, the generator returns it
+};
+/// Where the async generator `v` keeps them (null: none), or null for anything else.
+std::unique_ptr<AsyncGenRequests>* asyncGenRequestsOf(JSValue v) noexcept;
+/// Whether the frame of the generator `v` runs now.
+bool generatorRuns(JSValue v) noexcept;
 /// Whether `v` is an async generator that runs nothing and has no request.
 bool asyncGenIdle(JSValue v);
 /// `next(sent)` of an idle async generator whose result (owned) only an `await` sees: the iterator result itself when the
 /// generator gives one before it has to wait, and a promise otherwise. The `await` of either takes one job.
 JSValue asyncGenNextAwaited(VM& vm, JSValue self, JSValue sent);
+/// `Op::AsyncGenNext` of the async generator `self` in the job's frame: what it did, -1 for an exception.
+int asyncGenNextHere(VM& vm, JSValue self, JSValue* out);
+/// The rest of it, when the step it takes gave `out` (owned), or threw (not `ok`).
+int asyncGenSteppedHere(VM& vm, JSValue self, bool ok, JSValue* out, bool done);
 void installPromise(VM& vm);
 /// For `Context::cloneData`: a new Date with the time value of the Date `from`, and a new, empty Map or Set. Owned.
 JSObject* cloneDate(VM& vm, JSObject* from);
@@ -533,6 +568,9 @@ void hostWatchPromise(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRe
 /// PerformPromiseThen on `promise`, a promise of the engine's own class: the promise of %Promise% that the reactions
 /// settle. Owned.
 JSValue promiseThenInPlace(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRejected);
+/// `self.then(a, b)`, `self.catch(a)` or `Promise.resolve(a)` (`self` is `Promise`), by the native `f`, when nothing the
+/// program has changed could be seen: the promise, owned. Else a hole, with nothing done.
+JSValue promiseCallQuick(VM& vm, FastNative f, JSValue self, JSValue a, JSValue b);
 /// `new Promise` whose executor runs in place (`Op::PromiseNew`): a pending promise of %Promise% in `out[0]`, and its
 /// resolve and reject functions in `out[1]` and `out[2]` where `mask` asks for them (bit 0, bit 1), else undefined. Owned.
 void promiseNewInPlace(VM& vm, JSValue out[3], unsigned mask);
@@ -551,9 +589,6 @@ struct PromiseLayout
     std::int32_t state, pairsUsed, result, firstSet;
 };
 PromiseLayout promiseLayout();
-/// A promise's state that holds nothing but its result and its async context (no reaction, no list of them): those two
-/// into `out`, to let go of, and true; the state then needs no destructor (`VM::destroyFrom`).
-bool promiseLetGo(NativeState* state, JSValue out[2]) noexcept;
 /// The resolve or reject function of the constructor's pair of the new promise `promise`, owned.
 JSValue resolverCellOf(VM& vm, JSValue promise, int which);
 /// Whether a promise resolved with `v` is fulfilled with it and nothing of the program's runs: `v` is no object, or a
@@ -566,11 +601,6 @@ bool awaitedAtOnce(VM& vm, JSValue v, JSValue* result);
 int promiseStateOf(JSValue promise, JSValue* result);
 /// Whether a reaction was ever put on the promise (true for a value that is not one).
 bool promiseHandled(JSValue promise);
-/// The object an async generator function's call makes: it queues `next`, `throw` and `return` and drives the frame in
-/// `generator` (which it takes). Owned.
-JSValue asyncGeneratorStart(VM& vm, JSValue generator, JSObject* proto);
-/// Whether `v` is an async generator object (made by `asyncGeneratorStart`).
-bool isAsyncGenerator(JSValue v);
 /// `await`: the promise to wait on for `value`, owned.
 /// The async-from-sync wrapper `for await` puts around a sync iterator: owned iterator and its `next`.
 JSValue asyncFromSyncIterator(VM& vm, JSValue iterator, JSValue next);

@@ -98,6 +98,9 @@ inline constexpr std::uint8_t kNumArray = 128;  ///< an array of doubles (`ObjCl
 inline constexpr std::uint16_t kString = 256;   ///< a string (a character read): in the second byte
 inline constexpr std::uint16_t kArguments = 512;  ///< an `arguments` object: in the second byte
 inline constexpr std::uint16_t kNamed = 1024;  ///< an object without elements read by a name (`o[k]` of a string k)
+/// Of an `IterNext`, which reads no element: the iterator was one of a Map's or a Set's keys or values, or another. Of an
+/// `IterInit`: a Map or a Set began to be walked (`bi::tableWalk`), or something else that is no array.
+inline constexpr std::uint8_t kTableIter = 1, kOtherIter = 2;
 }  // namespace elemprof
 
 /// `CodeBlock::thisSlots`, counted on first use from the properties the code stores into `this`.
@@ -351,7 +354,7 @@ struct CodeHead
     // (The one-byte members are next to each other in the gaps of the wider ones: a block is 48 bytes smaller.)
     bool constructor = false;
     bool selfInlineTried = false;  ///< see `selfInlined`
-    std::uint8_t mergeTries = 0;   ///< 0 until `mergeInline` looked at this block; how many copies it is the last of
+    bool mergeTried = false;       ///< see `mergedFrom`
     bool constructed = false;      ///< a frame `new` made of it has turned hot
     std::uint32_t flags = 0;
     std::uint16_t nparams = 0;
@@ -377,10 +380,12 @@ struct CodeHead
     struct ImageStrings* imageStrings = nullptr;  ///< the image's strings, which the body names by number (the VM's)
     /// Baseline machine code for this function, once it has run hot enough (jit.hpp); owned.
     struct Tier1Code* tier1 = nullptr;
-    std::uint64_t mergedInto = 0;  ///< the uid of the block a function of this one runs instead (`mergeInline`)
-    CodeBlock* mergedCopy = nullptr;  ///< that block while it lives (it holds a count of this one): compiled code reads it
-    /// The block `mergeInline` made this one from, taking the place of it in the function that was running it (holds a count).
+    /// The block a function of this one runs instead (`mergeInline`), or null. This one keeps the copy in use, with no count
+    /// of it, so that the copy outlives the functions that run it (closures, each made for one call): `VM::dropCopies` cuts it off.
+    CodeBlock* mergedCopy = nullptr;
+    /// The block `mergeInline` made this one from, taking the place of it in the function that was running it; holds a count.
     CodeBlock* mergedFrom = nullptr;
+    std::uint64_t rootUid = 0;  ///< the uid of the first block this one was made from by merging, its own when there is none
     std::uint64_t uid = 0;  ///< never reused; `VM::codeByUid` finds the block while it lives
     std::shared_ptr<const String> file;  ///< the name of the program's file, shared by the functions of it
     /// The program text, shared by every function of it, and where this function's own text lies in it (bytes).
@@ -393,6 +398,27 @@ struct CodeHead
     /// Full collections since its compiled code was last entered (0 on each call into it): `VM::dropColdCode`.
     std::uint8_t codeAge = 0;
     bool loopShapesVary = false;  ///< a loop of its optimized code was refused an object for its shape
+    std::uint8_t remerged = 0;  ///< how often merging took in a callee found hot later (`noteHot`)
+};
+
+struct CodeBlock;
+/// A generator's suspensions. Each register that is live at some stop has a slot of its own in the generator's state.
+struct GenPlan
+{
+    static constexpr std::uint16_t kDead = 0xFFFF;
+    LeanVec<std::uint32_t> at;    ///< for the instruction it resumes at, where in `regs` that stop's list is
+    LeanVec<std::uint16_t> regs;  ///< lists of `CodeBlock::suspendMax` entries: the register of each slot, `kDead` where it is not live
+    /// One step of the generator as an ordinary function (`stepBlock`), or null. In that block's own plan, `of` is the
+    /// generator's block, and holds a count of it. (The generator's block keeps the step in use, with no count: `mergedCopy`.)
+    CodeBlock* step = nullptr;
+    CodeBlock* of = nullptr;
+    bool stepTried = false;
+    /// What a call of the generator or async function runs, an ordinary function (`startBlock`), or null; kept as `step` is.
+    /// That block's own plan names in `starts` the block it was made from, and holds a count of it.
+    CodeBlock* start = nullptr;
+    CodeBlock* starts = nullptr;
+    bool startTried = false;
+    const std::uint16_t* liveAt(std::uint32_t pc) const noexcept { return regs.data() + at[pc]; }
 };
 
 struct CodeBlock : CodeHead
@@ -439,6 +465,10 @@ struct CodeBlock : CodeHead
         /// merging inliner runs in place behind a test of `call` or `apply`. Apart from `uid`, whose first entry the call templates take for the callee
         /// register's guess.
         std::uint64_t viaUid = 0;
+        /// What one call in 4096 ran here (`noteHot`): the block that most of the last ones ran, and by how many more.
+        std::uint64_t hot = 0;
+        std::uint64_t refused = 0;  ///< a block that merging did not take here: not asked for again
+        std::uint8_t hits = 0;
     };
     LeanVec<CallTargets> callTargets;
     LeanVec<std::uint32_t> callTargetAt;
@@ -473,25 +503,40 @@ struct CodeBlock : CodeHead
     CodeBlock* inlinedFrom = nullptr;
     CodeBlock* selfInlined = nullptr;  ///< the block `selfInline` made from this one, while it lives
     LeanVec<InlineSite> inlineSites;
-    /// A generator's suspensions (`planSuspends`): for the instruction it resumes at, where in `suspendRegs` its live registers
-    /// are: how many, then which. `suspendMax`: the most values a suspended frame keeps; 0 until planned.
-    /// A block `mergeInline` made is no generator: there it holds pairs instead, each loop head of the block it was made
-    /// from (`mergedFrom`) and where that loop head is in this one, so that a frame running a loop of the other moves here
-    /// (`enterCopiedLoop`).
-    LeanVec<std::uint32_t> suspendAt;
-    /// The copy of the same block that this copy took the place of, when a loop of it turned hot whose calls had not run before
-    /// (holds a count); and in a block that made way for its `mergedCopy`, where its loop heads are there, in pairs.
-    CodeBlock* mergedBefore = nullptr;
-    LeanVec<std::uint32_t> movedHeads;
-    LeanVec<std::uint16_t> suspendRegs;
-    std::uint32_t suspendMax = 0;
+    /// The function run in place, the innermost, that instruction `index` is of; null for the block's own.
+    const InlineSite* siteAt(std::size_t index) const noexcept
+    {
+        const InlineSite* in = nullptr;
+        for (const InlineSite& s : inlineSites)
+            if (index >= s.start && index < s.end && (!in || s.start > in->start))
+                in = &s;
+        return in;
+    }
+    /// Whether the code of instruction `index` is strict: that of the function run in place there, or the block's own.
+    bool strictAt(std::size_t index) const noexcept
+    {
+        const InlineSite* const in = siteAt(index);
+        return ((in && in->callee ? in->callee->flags : flags) & kStrict) != 0;
+    }
+    struct GenPlan* gen = nullptr;  ///< what a suspended frame of a generator keeps (`planSuspends`); owned
+    std::uint32_t suspendMax = 0;   ///< how many values that is; 0 until planned
     std::uint32_t generatorShape = 0;  ///< the root shape of its generators' prototype, when last made (`VM::rootShapeIdFor`)
+    /// Of a block `mergeInline` made: pairs, each loop head of the block it was made from (`mergedFrom`) and where that loop
+    /// head is in this one, so that a frame running a loop of the other moves here (`enterCopiedLoop`).
+    LeanVec<std::uint32_t> loopHeads;
 
     CodeBlock() = default;
     ~CodeBlock();
     CodeBlock(const CodeBlock&) = delete;
     CodeBlock& operator=(const CodeBlock&) = delete;
 };
+
+/// The flags of the function that `c` is the code of, which say what kind it is: a generator's or an async function's own
+/// block has them, not the one that starts it (`GenPlan::start`).
+inline std::uint32_t kindFlags(const CodeBlock* c) noexcept
+{
+    return !(c->flags & CodeBlock::kSmall) && c->gen && c->gen->starts ? static_cast<const CodeBlock*>(c->gen->starts)->flags : c->flags;
+}
 
 /// Whether a call of `c` with `argc` arguments puts an array of them in register `capturedAt(c)`.
 inline bool capturesArgs(const CodeHead* c, std::uint32_t argc) noexcept

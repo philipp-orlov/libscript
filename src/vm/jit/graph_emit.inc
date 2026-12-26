@@ -26,7 +26,7 @@ struct GraphExit
     std::uint8_t undoReg = 0;
     std::int32_t undoBy = 0;
     std::uint32_t teach = 0;   ///< whose note
-    std::uint32_t probe = ~0u; ///< the slot whose value says which note (an int32 was wanted)
+    std::uint32_t probe = ~0u; ///< the slot whose value says which note (an int32 was wanted, or without a note an array of a certain kind)
     std::uint32_t first = 0, count = 0;
     std::uint32_t made = 0, makes = 0;  ///< in `GraphExits::unmade`
     std::uint32_t taken = 0;
@@ -98,9 +98,11 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
             std::memcpy(&bits, sp + (-1 - s.loc), 8);
         if (graph::Rep(s.rep) == graph::Rep::I32)
             return s.truth ? JSValue::boolean((bits & 1) != 0) : JSValue::int32(std::int32_t(std::uint32_t(bits)));
-        if (graph::Rep(s.rep) == graph::Rep::F64) {
+        if (graph::Rep(s.rep) == graph::Rep::F64 || graph::Rep(s.rep) == graph::Rep::I64) {
             double d;
             std::memcpy(&d, &bits, 8);
+            if (graph::Rep(s.rep) == graph::Rep::I64)
+                d = double(std::int64_t(bits)), std::memcpy(&bits, &d, 8);
             return JSValue::raw((d != d ? kCanonicalNaN : bits) + kDoubleOffset);
         }
         return JSValue::raw(bits);
@@ -127,9 +129,16 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         }
     }
     std::uint8_t note = x.note;
+    bool kind = false;  // a site that reads or writes elements has met another kind of array
     if (x.probe != ~0u) {
         const JSValue v = valueOf(table->slots[x.probe]);
-        if (note != graph::note::Miss)
+        if (!note) {
+            kind = isObject(v) && (asObject(v)->cls() == ObjClass::Array || asObject(v)->cls() == ObjClass::TypedArray);
+            if (kind)
+                noteElemBase(code, x.teach, v);
+            else
+                note = graph::note::Shape;
+        } else if (note != graph::note::Miss)
             note = v.isNumber() ? graph::note::NotInt : graph::note::NotNum;
         else if (v.isInt32() && v.asInt32() < 0)
             note |= graph::note::Overflow;  // (a negative index: a name, which no read of an element finds)
@@ -149,7 +158,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
                      int(note), x.teach, x.teach < code->code.size() ? opName(code->code[x.teach].opcode()) : "entry");
 #endif
     try {
-        bool fresh = false;  // it taught something
+        bool fresh = kind;  // it taught something
         if (note) {
             if (code->tier1->graphNotes.empty())
                 code->tier1->graphNotes.assign(code->code.size() + code->nregs, 0);
@@ -163,7 +172,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         ++table->total;
         const bool current = tier2Current(code) && code->tier2->graph == table;
         // What the code was not made with: made again the second time, whichever copy of the check failed the first.
-        const bool news = (note & ~(x.teach < table->notes.size() ? table->notes[x.teach] : 0)) != 0;
+        const bool news = kind || (note & ~(x.teach < table->notes.size() ? table->notes[x.teach] : 0)) != 0;
         // A compile costs as much as many ways out, by the size of the code: those a large function takes are heard together.
         // (A way that had not run is taken from now on, and all that follows it is in the baseline code.)
         const std::uint32_t pay = std::uint32_t(code->code.size() / (note & graph::note::Ran ? 64 : 8));
@@ -397,7 +406,7 @@ struct GraphEmit
         switch (n.op) {
         case NOp::AddIO: case NOp::SubIO: w.stateLate = true; break;
         case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::AbsIO: w.outEarly = true; break;
-        case NOp::TruncTag: w.outEarly = true; break;
+        case NOp::TruncTag: case NOp::WholeTag: case NOp::WholeL: w.outEarly = true; break;
         case NOp::StFrame: w.regIn = 1; break;
         case NOp::Generic: case NOp::BrGen: w.early = caller; w.regIn = 0; break;
         case NOp::CallJs: w.late = caller; w.regIn = 0; w.out = 8; break;
@@ -564,6 +573,7 @@ struct GraphEmit
             return op == Op::GetElem || op == Op::PutElem ? note::NotInt | note::Other : note::NotInt;  // (a fraction is no index)
         }
         case NOp::UnboxNum: case NOp::TruncTag: return note::NotNum;
+        case NOp::WholeTag: case NOp::WholeL: return note::Miss;
         case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
@@ -571,6 +581,7 @@ struct GraphEmit
         case NOp::PutElem: return n.aux & 2 ? note::Shape | note::Miss : note::Shape;
         case NOp::LdPoly: return n.flag & kFMega ? note::Shape | note::Miss : note::Shape;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
+        case NOp::CkShapes: return note::Shape | (n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::PutProp ? note::Other : note::Miss);
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
         case NOp::LdLenAny: return n.cond ? note::Miss : note::Shape;
@@ -579,6 +590,7 @@ struct GraphEmit
         }
     }
     Label& out(Id v) { return outWith(v, noteOf(G, nd(v)), 0xFF); }
+    static bool isElem(Op op) { return op == Op::GetElem || op == Op::PutElem; }
     Label& outWith(Id v, std::uint8_t what, std::uint8_t kind)
     {
         const Node& n = nd(v);
@@ -614,6 +626,13 @@ struct GraphEmit
         });
         e.count = std::uint32_t(X.slots.size()) - e.first;
         if ((n.op == NOp::UnboxI32 || n.op == NOp::CkInt || (n.op == NOp::CkBound && what == graph::note::Miss)) && !(n.flag & graph::kFHoisted)) {
+            e.probe = std::uint32_t(X.slots.size());
+            slot(0, n.in[0], A.at(n.in[0], 4 * place_ + 1), true);
+        }
+        if ((n.op == NOp::CkCls || n.op == NOp::CkTyped) && n.bc < code.elemProf.size() && isElem(code.code[n.bc].opcode())) {
+            // (Of a check before a loop too: the kind says more than that it failed there.)
+            e.note = 0;
+            e.teach = n.bc;
             e.probe = std::uint32_t(X.slots.size());
             slot(0, n.in[0], A.at(n.in[0], 4 * place_ + 1), true);
         }
@@ -794,15 +813,11 @@ struct GraphEmit
         cmpWI(kT3, int(ObjClass::Function));
         cond(graph::NE, no);
         ld(At::LdrX, kT1, f, kFnCode);
+        a.rawZero(false, true, kT1, no);  // (a native function has no block)
+        ld(At::LdrX, kT1, kT1, kCbRootUid);
         a.rawImm(kT2, want);
-        Label same;
-        cmpX(kT1, kT2);
-        cond(graph::EQ, same);
-        a.rawZero(false, true, kT1, no);
-        ld(At::LdrX, kT1, kT1, kCbMergedFrom);
         cmpX(kT1, kT2);
         cond(graph::NE, no);
-        a.bind(same);
     }
     void checkType(int r, std::uint16_t set, bool cellKnown, Label& bad)
     {
@@ -1096,6 +1111,41 @@ struct GraphEmit
             });
             break;
         }
+        case NOp::SxL: a.raw(0x93407C00u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;
+        case NOp::UxL: a.raw(0x2A0003E0u | unsigned(gpr(n.in[0], kT0)) << 16 | unsigned(outG(v))); break;
+        case NOp::TruncL: movX(outG(v), gpr(n.in[0], kT0)); break;
+        case NOp::AddL: rrr(0x8B000000u, outG(v), gpr(n.in[0], kT0), gpr(n.in[1], kT1)); break;
+        case NOp::SubL: rrr(0xCB000000u, outG(v), gpr(n.in[0], kT0), gpr(n.in[1], kT1)); break;
+        case NOp::WholeTag: case NOp::WholeL: {
+            // The low bits of a number that is whole and below 2^47.
+            const int x = gpr(n.in[0], kT0), d = outG(v);
+            Label& dbl = labels.emplace_back();
+            Label& back = labels.emplace_back();
+            Label& bad = out(v);
+            cmpX(x, kTag);
+            cond(LO, dbl);
+            if (n.op == NOp::WholeL)
+                a.raw(0x93407C00u | unsigned(x) << 5 | unsigned(d));  // sxtw
+            else
+                movX(d, x);
+            a.bind(back);
+            later.push_back([this, x, d, &bad, &dbl, &back] {
+                a.bind(dbl);
+                rrr(0xEB000000u, kT3, x, kOff);
+                cond(LO, bad);
+                fmovDX(kVT, kT3);
+                a.raw(0x9E780000u | unsigned(kVT) << 5 | unsigned(d));  // fcvtzs x, d
+                a.raw(0x9E620000u | unsigned(d) << 5 | unsigned(kVT));  // scvtf d, x
+                fmovXD(kT2, kVT);
+                cmpX(kT2, kT3);
+                cond(NE, bad);
+                a.raw(0x9340BC00u | unsigned(d) << 5 | kT3);  // sbfx x17, x, 0, 48
+                cmpX(d, kT3);
+                cond(NE, bad);
+                a.rawBranch(back);
+            });
+            break;
+        }
         case NOp::AddI: A3(0x0B000000u, 0, false); break;
         case NOp::SubI: A3(0x4B000000u, 0, true); break;
         case NOp::AddIO: A3(0x2B000000u, 0x20000000u, false); cond(VS, out(v)); break;
@@ -1301,7 +1351,7 @@ struct GraphEmit
         }
         case NOp::NotB: a.raw(0x52000000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;  // eor w, w, 1
         case NOp::Nullish: case NOp::Truth: case NOp::IsType: case NOp::StrictEq: case NOp::LooseEq: case NOp::IsTypeOf: case NOp::IsTest:
-        case NOp::IsFn: case NOp::InstOf: case NOp::IsShape: testValue(v); break;
+        case NOp::IsFn: case NOp::InstOf: case NOp::IsShape: case NOp::IsGen: testValue(v); break;
         case NOp::TypeOf: typeOfValue(v); break;
         case NOp::CkType: {
             const std::uint16_t t = nd(n.in[0]).type;
@@ -1581,6 +1631,13 @@ struct GraphEmit
         case NOp::LdFnBox: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kFnUpvals + std::int32_t(8 * n.imm)); break;
         case NOp::LdFn: ld(At::LdrX, outG(v), kFr, kFrameFn); break;
         case NOp::LdBox: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kBoxValue); break;
+        case NOp::LdGen: {  // (`cond`: a number of 32 bits, made a value)
+            const std::int32_t field = std::int32_t(JSObject::kHeaderBytes) + std::int32_t(n.aux);
+            ld(n.cond ? At::LdrW : At::LdrX, outG(v), gpr(n.in[0], kT0), field);
+            if (n.cond)
+                rrr(0xAA000000u, outG(v), outG(v), kTag);
+            break;
+        }
         case NOp::LdPoly: loadPoly(v); break;
         case NOp::LdLenAny: lengthAny(v); break;
         case NOp::LdElemAny: elemAny(v); break;
@@ -1686,6 +1743,17 @@ struct GraphEmit
             ld(At::StrX, x, o, kObjInline + std::int32_t(8 * std::uint32_t(n.imm)));
             a.rawImm(kT3, n.aux);
             ld(At::StrW, kT3, o, 0);
+            return;
+        }
+        case NOp::StGen: {  // (`cond`: how many bytes)
+            const std::int32_t field = std::int32_t(JSObject::kHeaderBytes) + std::int32_t(n.aux);
+            const int o = gpr(n.in[0], kT0);
+            int x = kT2;
+            if (n.in[1] != kNo)
+                x = value(n.in[1], kT2);
+            else
+                a.rawImm(kT2, n.imm);
+            ld(n.cond == 1 ? At::StrB : n.cond == 4 ? At::StrW : At::StrX, x, o, field);
             return;
         }
         case NOp::StBox: {
@@ -1824,6 +1892,30 @@ struct GraphEmit
             return kAlways;
         case NOp::IsShape: return oneOf(x, G.sets[n.aux], yes);
         case NOp::InstOf: return instOf(v, x, no);
+        case NOp::IsGen: {  // (`Baseline::generatorTest`)
+            const GenLayout& L = genLayout();
+            const std::int32_t at = std::int32_t(JSObject::kHeaderBytes);
+            a.rawImm(kT2, B.vm_.origGeneratorNext.bits);
+            cmpX(value(n.in[1], kT1), kT2);
+            cond(NE, no);
+            if (t != ty::Obj)
+                checkType(x, ty::Obj, t && !(t & ~ty::Cell), no);
+            ld(At::LdrB, kT3, x, kHdrCls);
+            cmpWI(kT3, std::int32_t(ObjClass::Generator));
+            cond(NE, no);
+            ld(At::LdrB, kT3, x, kHdrFlags);
+            a.rawImm(kT2, cellflags::kHasRare);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+            cond(NE, no);
+            ld(At::LdrB, kT3, x, at + L.state);
+            cmpWI(kT3, L.suspended);  // (or not started)
+            cond(HI, no);
+            ld(At::LdrX, kT3, x, at + L.resumeCode);
+            ld(At::LdrX, kT3, kT3, kCbUid);
+            a.rawImm(kT2, n.imm);
+            cmpX(kT3, kT2);
+            return EQ;
+        }
         default: return equal(v, op == NOp::LooseEq, x, yes, no);
         }
     }
@@ -2482,6 +2574,33 @@ struct GraphEmit
         });
     }
     /// An element of a plain array, whatever its kind; undefined where it has none.
+    /// The kind of typed array among those the site `bc` has met, or -1 for none or several.
+    int typedAmong(std::uint32_t bc) const
+    {
+        using namespace elemprof;
+        switch (code.elemProf[bc] & (kFloat64 | kInt32 | kUint8 | kOtherTyped)) {
+        case kFloat64: return int(ElemKind::Float64);
+        case kInt32: return int(ElemKind::Int32);
+        case kUint8: return int(ElemKind::Uint8);
+        case kOtherTyped: break;
+        default: return -1;
+        }
+        const std::uint8_t seen = bc < code.elemKinds.size() ? code.elemKinds[bc] : 0;
+        return seen && !(seen & (seen - 1)) ? __builtin_ctz(seen) : -1;
+    }
+    /// The class of `o` in x17: on at `bad` unless a typed array of `kind` with an element `i`, whose place comes in x16.
+    void typedPlace(int o, int i, int kind, Label& bad)
+    {
+        cmpWI(kT3, int(ObjClass::TypedArray));
+        cond(graph::NE, bad);
+        ld(At::LdrB, kT3, o, kTypedKind);
+        cmpWI(kT3, kind);
+        cond(graph::NE, bad);
+        ld(At::LdrW, kT3, o, kTypedLength);
+        cmpW(i, kT3);
+        cond(graph::HS, bad);
+        ld(At::LdrX, kT2, o, kTypedData);
+    }
     void elemAny(Id v)
     {
         using namespace graph;
@@ -2520,8 +2639,43 @@ struct GraphEmit
         }
         if (&typed != &bad) {
             const std::vector<int> r = kept(keptFor(v));
-            later.push_back([this, o, i, d, r, &typed, &bad, &end] {
+            const int kind = typedAmong(n.bc);
+            later.push_back([this, o, i, d, r, kind, &typed, &bad, &end] {
                 a.bind(typed);
+                Label other;
+                if (kind >= 0) {
+                    typedPlace(o, i, kind, other);
+                    switch (ElemKind(kind)) {
+                    case ElemKind::Int8: a.rawMemAt(At::LdrSB, d, kT2, i); break;
+                    case ElemKind::Uint8: case ElemKind::Uint8Clamped: a.rawMemAt(At::LdrB, d, kT2, i); break;
+                    case ElemKind::Int16: a.rawMemAt(At::LdrSH, d, kT2, i); break;
+                    case ElemKind::Uint16: a.rawMemAt(At::LdrH, d, kT2, i); break;
+                    case ElemKind::Int32: case ElemKind::Uint32: a.rawMemAt(At::LdrW, d, kT2, i); break;
+                    case ElemKind::Float64: a.rawMemAt(At::LdrD, kVT, kT2, i); break;
+                    default:
+                        a.rawMemAt(At::LdrS, kVT, kT2, i);
+                        a.raw(0x1E22C000u | unsigned(kVT) << 5 | unsigned(kVT));
+                    }
+                    Label& fraction = labels.emplace_back();
+                    if (ElemKind(kind) == ElemKind::Uint32) {
+                        cmpWI(d, 0);
+                        cond(LT, fraction);
+                    }
+                    if (kind < int(ElemKind::Float32)) {
+                        rrr(0xAA000000u, d, d, kTag);
+                        a.rawBranch(end);
+                    }
+                    if (ElemKind(kind) == ElemKind::Uint32) {
+                        a.bind(fraction);
+                        a.raw(0x1E630000u | unsigned(d) << 5 | unsigned(kVT));  // ucvtf d, w
+                    }
+                    if (kind >= int(ElemKind::Float32) || ElemKind(kind) == ElemKind::Uint32) {
+                        boxF64(d, kVT, kind >= int(ElemKind::Float32));
+                        a.rawBranch(end);
+                    }
+                    a.bind(other);
+                    ld(At::LdrB, kT3, o, kHdrCls);
+                }
                 cmpWI(kT3, int(ObjClass::TypedArray));
                 cond(NE, bad);
                 const std::int32_t room = save(r);
@@ -2709,13 +2863,15 @@ struct GraphEmit
         Label& back = labels.emplace_back();
         // (Read from the block's list: a whole block, or its copy with its calls in place, takes its place there.)
         const auto block = [&](int r) {
-            Label own;
+            Label last, more;
             a.rawImm(kT3, reinterpret_cast<std::uint64_t>(&code.children[in.b]));
             ld(At::LdrX, r, kT3, 0);
+            a.bind(more);
             ld(At::LdrX, kT3, r, kCbMergedCopy);
-            a.rawZero(false, true, kT3, own);
+            a.rawZero(false, true, kT3, last);
             movX(r, kT3);
-            a.bind(own);
+            a.jmp(more);
+            a.bind(last);
         };
         block(3);
         ld(At::LdrB, kT3, 3, kCbMade);
@@ -2941,8 +3097,28 @@ struct GraphEmit
             ld(At::LdrB, kT3, o, kHdrCls);
             cmpWI(kT3, int(cls));
             cond(NE, other);
-            later.push_back([this, type, &other, &cold, &bad] {
+            const int kind = typedAmong(n.bc);
+            later.push_back([this, type, o, i, x, kind, &other, &cold, &bad, &done] {
                 a.bind(other);
+                if (kind >= 0 && ElemKind(kind) != ElemKind::Uint8Clamped && kind != int(ElemKind::Float32) && (type & (kind < int(ElemKind::Float32) ? ty::Int : ty::Num))) {
+                    Label no;
+                    typedPlace(o, i, kind, no);
+                    if (ElemKind(kind) == ElemKind::Float64) {
+                        const bool number = !(type & ~ty::Num);
+                        unboxNum(kVT, x, type, number ? nullptr : &no);
+                        a.rawMemAt(At::StrD, kVT, kT2, i);
+                    } else {
+                        if (type != ty::Int) {
+                            cmpX(x, kTag);
+                            cond(LO, no);
+                        }
+                        const int size = ElemKind(kind) == ElemKind::Int8 || ElemKind(kind) == ElemKind::Uint8 ? 0 : ElemKind(kind) == ElemKind::Int16 || ElemKind(kind) == ElemKind::Uint16 ? 1 : 2;
+                        a.rawMemAt(size == 0 ? At::StrB : size == 1 ? At::StrH : At::StrW, x, kT2, i);
+                    }
+                    a.rawBranch(done);
+                    a.bind(no);
+                    ld(At::LdrB, kT3, o, kHdrCls);
+                }
                 std::uint32_t f = 0;
                 A64::rawLogical(0x3F, false, &f);
                 a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT2);

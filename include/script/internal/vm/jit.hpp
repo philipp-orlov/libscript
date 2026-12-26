@@ -157,12 +157,23 @@ FastNative typedArraySetNative() noexcept;
 /// `Map.prototype.get` and the `has` of Map and Set (and of the weak ones: data says which class, `tableClassOf`), which
 /// optimized code calls straight through `scriptVmSsaTableFind`.
 FastNative tableGetNative() noexcept;
+/// `then` and `catch` of promises, and `Promise.resolve`, which optimized code calls through `scriptVmSsaPromiseCall`.
+FastNative promiseThenNative() noexcept;
+FastNative promiseCatchNative() noexcept;
+FastNative promiseResolveNative() noexcept;
 FastNative tableHasNative() noexcept;
+/// `set` or `add`, and `delete`, of all four, which optimized code calls through `scriptVmSsaTablePut`.
+FastNative tableSetNative() noexcept;
+FastNative tableDeleteNative() noexcept;
 ObjClass tableClassOf(void* data) noexcept;
 /// For optimized code, which calls it with the registers it keeps saved: `self.get(key)` (bit 0 of `clsAndHas`: `has`,
 /// true or false) where self is a Map or Set of class `clsAndHas >> 1`; the value is borrowed from the table. Nothing is
 /// made or let go of. The bits of `JSValue::exception()` when that cannot be answered so.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self, std::uint64_t key, std::uint64_t clsAndHas);
+/// The same for `self.set(key, value)` or `self.add(key)` (what it returns: self), and with bit 0 of `clsAndDelete` for
+/// `self.delete(key)`. No script runs and no cell is made; a key or a table for which one would be is not answered.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTablePut(std::uint64_t self, std::uint64_t key, std::uint64_t value,
+                                                            std::uint64_t clsAndDelete);
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key);
 /// `o[k]` of a dictionary object and an atom or symbol key, for compiled code whose megamorphic table missed: the value's
 /// bits, or 0 (not that case, or no data property: the general read runs).
@@ -189,10 +200,20 @@ std::uint32_t tableSizeOf(JSObject* table) noexcept;
 struct TableLayout
 {
     std::int32_t entries = 0, dead = 0;
-    std::int32_t slots = 0, key = 0, value = 0, live = 0;
+    std::int32_t slots = 0, key = 0, value = 0, live = 0, seq = 0;
+    std::int32_t nextSeq = 0;  ///< in the state: the number of the next entry to come
     bool ok = false;
 };
 TableLayout tableLayout() noexcept;
+/// The state of a native iterator, in its cell after the header: its family and how it steps, and of a Map's or a Set's the
+/// table, the table's state, the sequence number and the position of the entry it gave last, and where in an entry a step
+/// finds what it gives. `seq`: an entry's number.
+struct IterLayout
+{
+    std::int32_t family, how, table, state, last, at, first, second, seq;
+    std::uint8_t tableValues, tablePairs;
+};
+IterLayout iterLayout() noexcept;
 /// `Array.prototype.push` and `pop`: compiled code does the usual case itself.
 FastNative arrayPushNative() noexcept;
 FastNative arrayPopNative() noexcept;
@@ -267,6 +288,21 @@ void releaseTier1(Tier1Code* code, VM* vm) noexcept;
 /// A copy of `code` that runs the function's calls of itself in place one level deep, made once and kept while a function
 /// holds it (null when the function is not one for it); it comes with no count of its own. See self_inline.cpp.
 CodeBlock* selfInline(VM& vm, CodeBlock* code);
+/// One step of the generator whose code is `code` as an ordinary function, made once; null when it is not one for it. See
+/// gen_step.cpp.
+CodeBlock* stepBlock(VM& vm, CodeBlock* code);
+/// The block that a call of `code`, a generator's or an async function's, runs as an ordinary function (`GenPlan::start`),
+/// compiled; null when it cannot be made.
+CodeBlock* startBlock(VM& vm, CodeBlock* code);
+/// The constant of `GenNew` and `AsyncStop`: the uid of a block and one of its first 4096 instructions.
+inline JSValue startKey(std::uint64_t uid, std::uint32_t pc) noexcept { return JSValue::boxNumber(double(uid * 4096 + pc)); }
+/// `GenNew` and `AsyncStop`: `window` has the `n` registers from their a, `code` and `pc` are of their constant. Owned.
+JSValue generatorStarted(VM& vm, const JSValue* window, std::uint32_t n, CodeBlock* code, std::uint32_t pc);
+JSValue asyncStopped(VM& vm, const JSValue* window, std::uint32_t n, CodeBlock* code, std::uint32_t pc);
+/// `AsyncEnter`, where the frame below is the job's.
+void jitAsyncEnter(VM* vm) noexcept;
+/// The block that a generator, or an async function that waits, goes on in.
+CodeBlock* generatorCode(JSObject* generator) noexcept;
 /// The registers of `c` some path from the entry reads before writing, past `this` and the parameters; `reached` gets which
 /// instructions a path from the entry reaches.
 std::vector<bool> readBeforeWritten(const CodeBlock& c, std::vector<bool>& reached);
@@ -281,6 +317,10 @@ std::vector<std::uint16_t> entryUndefs(const CodeBlock& c);
 int ssaTierMode() noexcept;
 /// From a loop that turned hot (`loop`, its header): only when a call in that loop is one to take in.
 CodeBlock* mergeInline(VM& vm, CodeBlock* code, std::uint32_t loop = ~0u);
+/// The same in a block looked at already, which may be a copy: for the callees found hot since (`noteHot`), or for the calls of
+/// the loop at `loop`, when it is not ~0u.
+CodeBlock* mergeAgain(VM& vm, CodeBlock* code, std::uint32_t loop);
+void noteHot(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t uid);
 /// The block `f` (whose block is `code`, turning hot) runs from now on: `selfInline`'s copy when there is one, which `f` then
 /// holds in place of `code`. The copy starts cold, in the interpreter, which learns what its instructions make.
 CodeBlock* tierUpBlock(VM& vm, struct JSFunction* f, CodeBlock* code);
@@ -307,15 +347,22 @@ JSValue jitSuspend(VM& vm, std::uint32_t index);
 /// the state, `regs` that of the kept registers, and the value of `state` for a suspended one.
 struct GenLayout
 {
-    std::int32_t count, regs, pcIndex, resumeDst, state, delegating, raw, unboxed, callee, resumeCode, resumePc, resumeLive, room;
-    std::uint8_t start, suspended, running;
+    std::int32_t count, regs, pcIndex, resumeDst, state, delegating, raw, callee, resumeCode, room, requests;
+    std::uint8_t start, suspended, running, done;
 };
 const GenLayout& genLayout() noexcept;
-/// `IterNext` at `index` of the top frame along a suspended generator with its own `next`: the generator's frame pushed,
-/// with its registers, and the address of its compiled code to go on at. Null, with nothing done, when it is not such a step.
-void* jitGenEnter(VM& vm, std::uint32_t index);
-/// After `jitGenEnter`: the generator's code came back with `bits` (0 on an exception). The step's result written; 0 on an
-/// exception.
+/// The state of a new generator of `code` that goes on at `pc` with `count` values kept, before its callee and those values
+/// are stored: `kGenStateWords` words, for `Op::GenNew` in compiled code.
+inline constexpr unsigned kGenStateWords = 7;
+void generatorImage(CodeBlock* code, std::uint32_t count, std::uint32_t pc, std::uint64_t words[kGenStateWords]);
+/// Whether the generators of `c` have their state in their own cells, after the header.
+bool generatorInCell(const CodeBlock* c) noexcept;
+std::size_t generatorCellBytes(const CodeBlock* c) noexcept;  ///< the bytes of such a cell
+/// Whether frame `fr` may go on in block `d`, a copy of its own with more registers: the state of its generator, when it has
+/// one, must have room for what `d` keeps at a stop.
+bool generatorTakes(VM& vm, const Frame* fr, CodeBlock* d);
+/// `IterNext` or `GenStep` at `index` of the top frame stepped a generator (`GenPlan::step`), which came back with `bits` (0
+/// on an exception) and is not simply suspended with a value. The step's result written; 0 on an exception.
 int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits);
 /// Records in the element profile of instruction `index` (elemprof, and the typed kind) what `base` is.
 void noteElemBase(CodeBlock* code, std::uint32_t index, JSValue base);
@@ -384,14 +431,26 @@ int jitFreshThisIfBound(VM& vm, std::uint32_t index);
 JSValue jitNewThisValue(VM& vm, JSValue callee);
 int jitNewThis(VM& vm, std::uint32_t index);
 int jitProxyPart(VM& vm, std::uint32_t index);
+int jitGenOp(VM& vm, std::uint32_t index);  ///< `GenAt` to `GenFn`
+int jitGenStep(VM& vm, std::uint32_t index);
+int jitAsyncGenNext(VM& vm, std::uint32_t index);
 int jitTrapResult(VM& vm, std::uint32_t index);
 int jitCallSpread(VM& vm, std::uint32_t index);
-/// `IterNextPair` from compiled code: 1 done (the pair's elements in their registers, or the hole), 2 when the
-/// interpreter is to run it (another iterator: it takes the jump), 0 with an exception pending.
-int jitIterNextPair(VM& vm, std::uint32_t index);
-/// `jitIterNextPair`'s common case, called by compiled code with the iterator and its `next`: 1 with the pair in
-/// `VM::pairOut` (not counted), anything else for the general step.
-int jitPairStep(VM* vm, JSValue iterator, JSValue next) noexcept;
+/// Which ways `JNotPairs` has gone, in its profile.
+constexpr std::uint8_t kPairsSeen = 1, kOthersSeen = 2;
+/// The test of `JNotPairs` on the iterator and its `next`.
+int jitIsPairs(VM* vm, JSValue iterator, JSValue next) noexcept;
+/// Whether arrays iterate as made, which moves `VM::arrayIterationEpoch` on.
+int jitArraysIterate(VM* vm) noexcept;
+int jitIterPair(VM& vm, std::uint32_t index);
+/// Whether the walk of the Map or Set `src` has to be closed when it ends early (`bi::tableWalkIterator`).
+int jitWalkCloses(VM* vm, JSValue src) noexcept;
+int jitAsyncEnd(VM& vm, std::uint32_t index);
+int jitStartStopped(VM& vm, std::uint32_t index);
+/// The test of `JNotAwaited` on what is awaited, where no job is between (`awaitedTest`).
+int jitAwaited(VM* vm, JSValue v) noexcept;
+/// Where in the cell of a promise its outcome is.
+std::int32_t promiseResultOffset() noexcept;
 /// A spread call's arguments, from the array in its window's first register, over the window from there (`CallSpread`):
 /// their count, or -1 with nothing done when the window would not fit or the callee is not a function.
 /// A call is over and the caller's registers end at `end`: what a spread call's arguments left past them is let go of

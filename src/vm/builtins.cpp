@@ -1416,7 +1416,7 @@ NATIVE(functionRestricted)
         const auto* f = static_cast<const JSFunction*>(asObject(self));
         constexpr std::uint32_t kNotSloppy = CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kClassConstructor |
                                              CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen;
-        if (f->code && !(f->flags & JSFunction::kBound) && (f->flags & JSFunction::kConstructor) && !(f->code->flags & kNotSloppy))
+        if (f->code && !(f->flags & JSFunction::kBound) && (f->flags & JSFunction::kConstructor) && !(kindFlags(f->code) & kNotSloppy))
             return JSValue::undefined();
     }
     return typeError(vm, "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them");
@@ -6018,7 +6018,7 @@ void VM::installBuiltins()
 #if SCRIPT_TEMPORAL
     installTemporal(*this);
 #endif
-    returnMarker = toJSValue(newObject(static_cast<JSObject*>(nullptr)));
+    noNext = toJSValue(newObject(static_cast<JSObject*>(nullptr)));
     // (Compiled code takes the methods of strings for constants: watched before a cache has seen the prototype.)
     watchMethod(protos.string, protos.string);
 }

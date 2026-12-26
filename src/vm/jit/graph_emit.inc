@@ -445,6 +445,11 @@ struct GraphEmit
         *k = std::uint32_t(l.imm);
         return l.op == NOp::KI32 && *k > 1 && (!(*k & (*k - 1)) || *k < 4096 || (!(*k & 4095) && *k >> 24 == 0));
     }
+    /// Its index is a constant such a comparison takes.
+    static bool indexImm(const graph::Graph& g, const Node& n)
+    {
+        return g.nodes[n.in[0]].op == NOp::KI32 && g.nodes[n.in[0]].imm < 4096;
+    }
     static graph::Wants wants(const graph::Graph& g, const Node& n)
     {
         using namespace graph;
@@ -460,6 +465,8 @@ struct GraphEmit
             std::uint32_t k;
             if (boundImm(g, n, &k))
                 w.regIn &= ~2u;
+            else if (indexImm(g, n))
+                w.regIn &= ~1u;
             break;
         }
         case NOp::Generic: case NOp::BrGen: w.early = caller; w.regIn = 0; break;
@@ -1643,6 +1650,11 @@ struct GraphEmit
                     a.raw(0x72000000u | f | unsigned(x) << 5 | kZ);  // tst w, the bits past it
                     cond(NE, out(v));
                 }
+                return;
+            }
+            if (indexImm(G, n)) {
+                cmpWI(gpr(n.in[1], kT1), std::int32_t(nd(n.in[0]).imm));
+                cond(LS, out(v));
                 return;
             }
             cmpW(gpr(n.in[0], kT0), gpr(n.in[1], kT1));

@@ -315,7 +315,8 @@ value and the step goes on. `VM::runAwaits` runs the jobs that resume an async f
 with one frame, and a step that awaits a plain value puts its own next job in the queue.
 
 `VM::runThens` is the same loop for the reactions of `then`: a compiled handler is called with no layer between, and its
-result goes into the promise with its count. In optimized code `p.then(f, r)`, `p.catch(r)` and `Promise.resolve(v)` are one
+result goes into the promise with its count. Both loops prefetch the cells of
+a job a few turns away: when many functions wait at once, those cells have left the caches. In optimized code `p.then(f, r)`, `p.catch(r)` and `Promise.resolve(v)` are one
 C call (`ssaPromiseCall`), which answers only while nothing the program changed could be seen (`promisePristine`).
 
 **Starts of generators and async functions.** The call of a generator or an async function that is hot runs an ordinary
@@ -416,8 +417,9 @@ own awaits go on in place (`awaitInPlace`) while no other job waits.
 
 An async generator is one cell, as a generator is (`ObjClass::AsyncGenerator`). Its requests (`bi::AsyncGenRequests`) are made
 only when one has to wait. `for await` steps it with `AsyncGenNext`: in the job's frame, while no other job waits, the value
-goes into the loop's register with no result object. Everything else is left to the call of `next` that follows. A step of
-`for await` took 57 ns and takes 29 ns.
+goes into the loop's register with no result object. Everything else is left to the call of `next` that follows. Compiled
+code calls the generator's step itself (`genStep`); `asyncGenSteppedHere` does the rest when the step threw, ended, or stopped
+at an `await`. A step of `for await` took 57 ns and takes 8 ns.
 
 **`a.pop()` of a cell** takes the cell out in place in a deferred frame: the cell loses the array's count, and at zero it goes
 into the zero-count table. The native does it in a counted frame, when the table is full, and for a string that nothing
@@ -917,7 +919,9 @@ The host API (`Value`, `Context`, `Object`, `call`, `construct`, wrappers, `decl
 `StackOverflow`, memory limits) works on it; `javascript.*`, `typescript.*`, `python.*`, `lua.*`, `core.*` and `vm.*` pass.
 
 Generators keep their registers in a copy and resume through a nested `run`; an async function is a generator that a promise
-drives; a generator's `return(v)` throws a marker (a box of `v`) that `finally` blocks see and `catch` blocks do not.
+drives; a generator's `return(v)` throws a marker (a box of `v`) that `finally` blocks see and `catch` blocks do not. A loop
+that ends early closes a generator as made with no frame when no `finally` is around its stop: `closeGenerator` ends it, and
+closes the iterator of the one `for...of` around the stop.
 
 ## test262
 

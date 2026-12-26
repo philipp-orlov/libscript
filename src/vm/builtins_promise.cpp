@@ -1456,16 +1456,16 @@ AsyncGenRequests& asyncGenRequestMade(JSValue self)
 
 enum class AsyncGenDid { Threw, Waits, Gave };
 
-/// `next(sent)` of the idle async generator `self`: what it threw, the promise of what it gives after its `await`, or what it
-/// gave, into `out` (owned). `jobFrame`: whether its awaits may go on in place.
-AsyncGenDid asyncGenAdvance(VM& vm, JSValue self, JSValue sent, bool jobFrame, JSValue* out, bool* done)
+/// What a step of the async generator `self` with no request did, which gave `out` and `done`, or threw (not `ok`): `out` is
+/// (owned) what it threw, the promise of what it gives after its `await`, or what it gave.
+AsyncGenDid asyncGenStepped(VM& vm, JSValue self, bool ok, JSValue* out, bool done)
 {
     Handle keep = Handle::retained(self);
     AsyncGenDid did = AsyncGenDid::Gave;
-    if (!resumeAsJob(vm, jobFrame ? vm.frameTop : nullptr, self, 0, sent, out, done)) {
+    if (!ok) {
         did = AsyncGenDid::Threw;
         *out = takeException(vm);
-    } else if (!*done && vm.suspendedOnAwait) {
+    } else if (!done && vm.suspendedOnAwait) {
         const Handle awaited = Handle::adopt(*out);
         *out = newPromiseObject(vm);
         asyncGenRequestMade(self).queue.front().promise = Handle::retained(*out);
@@ -1480,6 +1480,18 @@ AsyncGenDid asyncGenAdvance(VM& vm, JSValue self, JSValue sent, bool jobFrame, J
     }
     return did;
 }
+
+/// `next(sent)` of the idle async generator `self`: what `asyncGenStepped` says of its step. `jobFrame`: whether its awaits
+/// may go on in place.
+AsyncGenDid asyncGenAdvance(VM& vm, JSValue self, JSValue sent, bool jobFrame, JSValue* out, bool* done)
+{
+    Handle keep = Handle::retained(self);
+    const bool ok = resumeAsJob(vm, jobFrame ? vm.frameTop : nullptr, self, 0, sent, out, done);
+    return asyncGenStepped(vm, self, ok, out, ok && *done);
+}
+
+/// Whether the `await` of a result goes on in place (`awaitInPlace`), with no `then` of the program's there to see the result.
+bool resultAtOnce(const VM& vm) { return vm.jobs.empty() && !vm.asyncContextUsed && vm.noThenEpoch == vm.globalEpoch; }
 
 /// What the `await` of an async generator's `next` waits for, when that gave or threw `out` (which it takes): owned.
 JSValue asyncGenAnswer(VM& vm, AsyncGenDid did, JSValue out, bool done)
@@ -1510,15 +1522,20 @@ JSValue asyncGenNextAwaited(VM& vm, JSValue self, JSValue sent)
 
 int asyncGenNextHere(VM& vm, JSValue self, JSValue* out)
 {
-    // The `await` of a result goes on in place (`awaitInPlace`), and no `then` of the program's is there to see the result.
-    auto atOnce = [&] { return vm.jobs.empty() && !vm.asyncContextUsed && vm.noThenEpoch == vm.globalEpoch; };
-    if (!asyncGenIdle(self) || !atOnce())
+    if (!asyncGenIdle(self) || !resultAtOnce(vm))
         return 2;
+    Handle keep = Handle::retained(self);
     bool done = false;
-    const AsyncGenDid did = asyncGenAdvance(vm, self, JSValue::undefined(), true, out, &done);
-    if (did == AsyncGenDid::Gave && atOnce())
+    const bool ok = resumeAsJob(vm, vm.frameTop, self, 0, JSValue::undefined(), out, &done);
+    return asyncGenSteppedHere(vm, self, ok, out, ok && done);
+}
+
+int asyncGenSteppedHere(VM& vm, JSValue self, bool ok, JSValue* out, bool done)
+{
+    const AsyncGenDid did = asyncGenStepped(vm, self, ok, out, done);
+    if (did == AsyncGenDid::Gave && resultAtOnce(vm))
         return done ? 1 : 0;
-    if (did == AsyncGenDid::Threw && atOnce()) {
+    if (did == AsyncGenDid::Threw && resultAtOnce(vm)) {
         vm.exception = std::exchange(*out, JSValue::undefined());
         vm.exceptionCode = ErrorCode::Exception;
         return -1;

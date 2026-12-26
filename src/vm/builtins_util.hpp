@@ -383,6 +383,8 @@ bool asyncGenIdle(JSValue v);
 JSValue asyncGenNextAwaited(VM& vm, JSValue self, JSValue sent);
 /// `Op::AsyncGenNext` of the async generator `self` in the job's frame: what it did, -1 for an exception.
 int asyncGenNextHere(VM& vm, JSValue self, JSValue* out);
+/// The rest of it, when the step it takes gave `out` (owned), or threw (not `ok`).
+int asyncGenSteppedHere(VM& vm, JSValue self, bool ok, JSValue* out, bool done);
 void installPromise(VM& vm);
 /// For `Context::cloneData`: a new Date with the time value of the Date `from`, and a new, empty Map or Set. Owned.
 JSObject* cloneDate(VM& vm, JSObject* from);

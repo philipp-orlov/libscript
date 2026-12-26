@@ -2631,6 +2631,8 @@ bool genStepOp(VM& vm, JSValue* R, const Ins& in)
     return true;
 }
 
+bool yielded(VM& vm, GenState* g, JSValue result, bool finished, JSValue* out, bool* done, JSValue* rawResult);
+
 /// `AsyncGenNext`: false for an exception.
 bool asyncGenNextOp(VM& vm, Frame* fr, const Ins& in)
 {
@@ -6995,6 +6997,22 @@ int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits)
     if (g->state == GenState::Running) {  // it threw
         g->state = GenState::Done;
         g->clear_();
+    }
+    if (ins->opcode() == Op::AsyncGenNext) {
+        JSValue out = JSValue::undefined();
+        bool done = false, ok = bits != 0;
+        if (ok) {
+            retain(JSValue::raw(bits));
+            if (!finished)
+                vm.suspendedOnAwait = g->resumeCode->code[g->pcIndex - 1].opcode() == Op::Await;
+            ok = yielded(vm, g, JSValue::raw(bits), finished, &out, &done, nullptr);
+        }
+        const int what = bi::asyncGenSteppedHere(vm, R[ins->b], ok, &out, done);
+        if (what < 0)
+            return 0;
+        setReg(vm, R[ins->a], out);
+        R[ins->c] = JSValue::int32(what);
+        return 1;
     }
     if (ins->opcode() != Op::IterNext) {
         if (!bits)

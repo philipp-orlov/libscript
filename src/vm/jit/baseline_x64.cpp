@@ -349,6 +349,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitSuspend(VM* vm, std::uint32_t
 
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitGenLeave(VM* vm, std::uint32_t index, std::uint64_t bits)
 {
+    if (!bits && pendingException)
+        return 0;
     try {
         return std::uint64_t(jitGenLeave(*vm, index, bits));
     } catch (...) {
@@ -2238,6 +2240,7 @@ constexpr std::int32_t kCbConstructor = std::int32_t(offsetof(CodeBlock, constru
 constexpr std::int32_t kCbThisSlots = std::int32_t(offsetof(CodeBlock, thisSlots));
 constexpr std::int32_t kCbFlags = std::int32_t(offsetof(CodeBlock, flags));
 constexpr std::int32_t kCbNparams = std::int32_t(offsetof(CodeBlock, nparams));
+constexpr std::int32_t kCbCode = std::int32_t(offsetof(CodeBlock, code));  // (its first word: where the instructions are)
 constexpr std::int32_t kCbNregs = std::int32_t(offsetof(CodeBlock, nregs));
 constexpr std::int32_t kTierEntry = std::int32_t(offsetof(Tier1Code, entry));
 constexpr std::int32_t kTierArgsEntry = std::int32_t(offsetof(Tier1Code, argsEntry));
@@ -2248,6 +2251,7 @@ static_assert(offsetof(Frame, entry) == offsetof(Frame, construct) + 1, "a frame
 constexpr std::int32_t kVmJobsAt = std::int32_t(offsetof(VM, jobs) + offsetof(JobQueue, at));
 constexpr std::int32_t kVmJobsPast = std::int32_t(offsetof(VM, jobs) + offsetof(JobQueue, past));
 constexpr std::int32_t kVmAsyncContextUsed = std::int32_t(offsetof(VM, asyncContextUsed));
+constexpr std::int32_t kVmNoThenEpoch = std::int32_t(offsetof(VM, noThenEpoch));
 constexpr std::int32_t kVmJobFrame = std::int32_t(offsetof(VM, jobFrame));
 constexpr std::int32_t kVmTicks = std::int32_t(offsetof(VM, ticks));
 constexpr std::int32_t kVmEntryBlame = std::int32_t(offsetof(VM, entryBlame));
@@ -5343,6 +5347,7 @@ private:
     void asyncEntered(Label& on);
     void asyncLeft();
     void awaitedTest(Reg v, Label& no, Label& yes);
+    void resultAtOnce(Label& no);
     void call(std::uint32_t i, const Ins& in);
     void getGlobal(std::uint32_t i, const Ins& in);
     void putGlobal(std::uint32_t i, const Ins& in);
@@ -6473,7 +6478,15 @@ void Baseline::emit(std::uint32_t i)
         a_.bind(done);
         return;
     }
-    case Op::AsyncGenNext: helperOrStep(i, &helperThunk<jitAsyncGenNext>); return;
+    case Op::AsyncGenNext: {
+        Label other, done;
+        if (def_)
+            genStep(i, in, other, done);
+        a_.bind(other);
+        helperOrStep(i, &helperThunk<jitAsyncGenNext>);
+        a_.bind(done);
+        return;
+    }
     case Op::DelegateCall: {
         Label other, done;
         if (def_) {
@@ -10395,6 +10408,20 @@ void Baseline::awaitedTest(Reg v, Label& no, Label& yes)
     needObject(v, yes);
 }
 
+/// To `no` unless the result of a generator's `next` that the job's frame awaits is there at once (`bi::asyncGenNextHere`).
+/// Clobbers rax.
+void Baseline::resultAtOnce(Label& no)
+{
+    a_.mov(RAX, mem(R12, kVmJobsAt));
+    a_.cmp(RAX, mem(R12, kVmJobsPast));
+    a_.jcc(CNE, no);
+    a_.cmpI8(mem(R12, kVmAsyncContextUsed), 0);
+    a_.jcc(CNE, no);
+    a_.mov32(RAX, mem(R12, kVmNoThenEpoch));
+    a_.alu32(7, RAX, mem(R12, kVmGlobalEpoch));
+    a_.jcc(CNE, no);
+}
+
 /// `AsyncEnter`: to `on` unless the frame below is the job's (`jitAsyncEnter`). Clobbers rax.
 void Baseline::asyncEntered(Label& on)
 {
@@ -10554,23 +10581,34 @@ void Baseline::genOp(std::uint32_t i, const Ins& in)
 
 /// `IterNext`, `GenStep` or the `next` of a `DelegateCall` along a generator with its own `next`: its step (`GenPlan::step`) is called from here, and `done`
 /// reached with the result written. Another iterator, and a generator that has no compiled step, go to `other`, with nothing
-/// done.
+/// done. `AsyncGenNext` in the job's frame does the same: the frame of the step is the job's while it runs, so that its awaits
+/// go on in place.
 void Baseline::genStep(std::uint32_t i, const Ins& in, Label& other, Label& done)
 {
     const GenLayout& L = genLayout();
-    const bool delegate = in.opcode() != Op::IterNext;
-    Label no, leave;
+    const bool isAsync = in.opcode() == Op::AsyncGenNext;
+    const bool delegate = in.opcode() != Op::IterNext && !isAsync;
+    Label no, leave, leaveMoved;
     savePool(i);
     a_.mov(RSI, R(in.b));
-    a_.movImm(RAX, vm_.origGeneratorNext.bits);
+    a_.movImm(RAX, isAsync ? vm_.origAsyncGenNext.bits : vm_.origGeneratorNext.bits);
     a_.cmp(RAX, R(in.b + 1u));
     a_.jcc(CNE, no);
+    if (isAsync) {
+        a_.cmp(R13, mem(R12, kVmJobFrame));
+        a_.jcc(CNE, no);
+        resultAtOnce(no);
+    }
     a_.test(RSI, R15);
     a_.jcc(CNE, no);
-    a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Generator));
+    a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(isAsync ? ObjClass::AsyncGenerator : ObjClass::Generator));
     a_.jcc(CNE, no);
     a_.testI8(mem(RSI, kHdrFlags), cellflags::kHasRare);
     a_.jcc(CNE, no);
+    if (isAsync) {
+        a_.cmpI(genField(RSI, L.requests), 0);
+        a_.jcc(CNE, no);
+    }
     a_.cmpI8(genField(RSI, L.state), L.suspended);  // (or not started)
     a_.jcc(CA, no);
     // rcx its step, r8 the step's compiled code. (A plan is there from the generator's making on.)
@@ -10621,6 +10659,8 @@ void Baseline::genStep(std::uint32_t i, const Ins& in, Label& other, Label& done
     a_.mov(mem(R9, 8), RDX);
     a_.lea(RDI, mem(R11, std::int32_t(sizeof(Frame))));
     a_.mov(mem(R12, kVmFrameTop), RDI);
+    if (isAsync)
+        a_.mov(mem(R12, kVmJobFrame), R11);
     a_.mov(mem(R11, kFrameCode), RCX);
     a_.mov(mem(R11, kFrameFn), RAX);
     a_.mov(mem(R11, kFrameR), R9);
@@ -10634,6 +10674,8 @@ void Baseline::genStep(std::uint32_t i, const Ins& in, Label& other, Label& done
     a_.mov(RSI, R11);
     a_.mov(RDI, R9);
     a_.callReg(RAX);
+    if (isAsync)
+        a_.mov(mem(R12, kVmJobFrame), R13);
     // Back with a value and suspended, nothing else to look at: written here.
     a_.test(RAX, RAX);
     a_.jcc(CE, leave);
@@ -10642,15 +10684,34 @@ void Baseline::genStep(std::uint32_t i, const Ins& in, Label& other, Label& done
     a_.jcc(CNE, leave);
     a_.cmpI8(genField(RSI, L.raw), 0);
     a_.jcc(CNE, leave);
+    if (isAsync) {
+        // (At a `yield`, not an `await`, and with no request made on the way.)
+        a_.cmpI(genField(RSI, L.requests), 0);
+        a_.jcc(CNE, leave);
+        a_.mov(RCX, genField(RSI, L.resumeCode));
+        a_.mov(RCX, mem(RCX, kCbCode));
+        a_.mov32(RDX, genField(RSI, L.pcIndex));
+        a_.movzx16(RCX, mem(RCX, RDX, 8, -std::int32_t(sizeof(Ins))));
+        a_.aluI32(7, RCX, std::int32_t(Op::Await));
+        a_.jcc(CE, leave);
+        a_.mov(RDX, RAX);
+        resultAtOnce(leaveMoved);
+        a_.mov(RAX, RDX);
+    }
     write(in.a, RAX);
     if (delegate) {
         a_.movImm(RAX, JSValue::int32(0).bits);
         write(in.c + 1u, RAX);
     }
+    if (isAsync) {
+        a_.movImm(RAX, JSValue::int32(0).bits);
+        write(in.c, RAX);
+    }
     restorePool(i);
     a_.jmp(done);
     a_.bind(leave);
     a_.mov(RDX, RAX);
+    a_.bind(leaveMoved);
     a_.mov(RDI, R12);
     a_.movImm(RSI, i);
     a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitGenLeave));

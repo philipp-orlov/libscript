@@ -6640,7 +6640,7 @@ TEST(sourceNestedTooDeeplyIsRefused)
     // program, very much of it an error: with every function compiled at once, and in one that is read ahead only.
     const char* const source =
         "const kinds = [['2 ** ', '2', ''], ['`${', '1', '}`'], ['new ', 'Object', ''], ['let [', 'x', ']', ' = 1']];"
-        "const wrap = [s => '(function () { ' + s + ' })', s => 'function f() { ' + s + ' } /*' + 'x'.repeat(5000) + '*/'];"
+        "const wrap = [s => '(function () { ' + s + ' })', s => 'function f() { ' + s + ' } /*' + 'x'.repeat(70000) + '*/'];"
         "const r = []; for (const [a, b, c, d = ''] of kinds) for (const w of wrap) for (const n of [100, 200000]) {"
         "  const text = a.startsWith('let') ? 'let ' + '['.repeat(n) + b + c.repeat(n) + d : a.repeat(n) + b + c.repeat(n);"
         "  try { (0, eval)(w(text)); r.push('ok'); } catch (e) { r.push(e.name); } } r.join()";

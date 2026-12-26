@@ -269,6 +269,16 @@ enum : std::uint16_t {
     X(BrI, None, nf::Term)                                        \
     X(BrF, None, nf::Term)                                        \
     X(BrT, None, nf::Term)                                        \
+    X(BrBits, None, nf::Term)                                     \
+    X(BrNull, None, nf::Term)                                     \
+    X(BrTruth, None, nf::Term)                                    \
+    X(BrType, None, nf::Term)                                     \
+    X(BrTypeOf, None, nf::Term)                                   \
+    X(BrFn, None, nf::Term)                                       \
+    X(BrTest, None, nf::Term)                                     \
+    X(BrInst, None, nf::Term | nf::Guard)                         \
+    X(BrStrict, None, nf::Term | nf::CCall)                       \
+    X(BrLoose, None, nf::Term | nf::CCall | nf::Guard)            \
     X(BrGen, None, nf::Term | nf::Effect | nf::Call | nf::JsCall) \
     X(Ret, None, nf::Term)                                        \
     X(Leave, None, nf::Term | nf::Guard)                          \
@@ -423,6 +433,22 @@ inline bool runsCode(NOp op) noexcept { return op == NOp::Generic || op == NOp::
 inline bool writesFrame(NOp op) noexcept
 {
     return op == NOp::NewObj || op == NOp::NewArr || op == NOp::NewClos || op == NOp::NewBox || op == NOp::PutElem || op == NOp::ArrCall;
+}
+/// The test that ends a block, as an operation of its own (a truth value); `Dead` for one that has none.
+inline NOp testOf(NOp op) noexcept
+{
+    switch (op) {
+    case NOp::BrNull: return NOp::Nullish;
+    case NOp::BrTruth: return NOp::Truth;
+    case NOp::BrType: return NOp::IsType;
+    case NOp::BrTypeOf: return NOp::IsTypeOf;
+    case NOp::BrFn: return NOp::IsFn;
+    case NOp::BrTest: return NOp::IsTest;
+    case NOp::BrInst: return NOp::InstOf;
+    case NOp::BrStrict: return NOp::StrictEq;
+    case NOp::BrLoose: return NOp::LooseEq;
+    default: return NOp::Dead;
+    }
 }
 /// The memory a node reads (a load, a check) and writes.
 std::uint16_t readsOf(const Node& n) noexcept;

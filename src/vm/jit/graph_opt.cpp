@@ -239,6 +239,8 @@ struct Pass
         const Id a = n.in[0], b = n.in[1];
         const Node* x = a != kNo ? &g.nodes[a] : nullptr;
         const Node* y = b != kNo ? &g.nodes[b] : nullptr;
+        // What the first input can be, with what the checks and the branches before say of it.
+        const std::uint16_t tx = x ? known(a) : 0;
         // A constant on the right becomes an immediate; one on the left of what commutes goes right.
         switch (n.op) {
         case NOp::AddI: case NOp::MulI: case NOp::AndI: case NOp::OrI: case NOp::XorI: case NOp::AddIO: case NOp::MulIO: case NOp::MinI: case NOp::MaxI:
@@ -281,6 +283,7 @@ struct Pass
             break;
         case NOp::BoxF64:
             if (x->op == NOp::KF64) { toConst(n, NOp::KTag, JSValue::boxDouble(dbl(x->imm)).bits, ty::Dbl); break; }
+            if (x->op == NOp::UnboxNum) return x->in[0];
             break;
         case NOp::UntagBool:
             if (x->op == NOp::BoxBool) return x->in[0];
@@ -293,7 +296,7 @@ struct Pass
         case NOp::UnboxI32:
             if (x->op == NOp::BoxI32) return x->in[0];
             if (x->op == NOp::KTag && JSValue::raw(x->imm).isInt32()) { toInt(n, JSValue::raw(x->imm).asInt32()); break; }
-            if (x->type == ty::Int) {
+            if (tx == ty::Int) {
                 n.op = NOp::UntagI32;
                 n.state = kNo;
             }
@@ -351,7 +354,7 @@ struct Pass
         case NOp::AddI: if (ki) toInt(n, std::int32_t(std::uint32_t(i) + std::uint32_t(k))); else if (imm && !k) return a; break;
         case NOp::SubI: if (ki) toInt(n, std::int32_t(std::uint32_t(i) - std::uint32_t(k))); else if (imm && !k) return a; break;
         case NOp::MulI: if (ki) toInt(n, std::int32_t(std::uint32_t(i) * std::uint32_t(k))); else if (imm && k == 1) return a; break;
-        case NOp::AndI: if (ki) toInt(n, i & k); else if (imm && k == -1) return a; else if (imm && !k) toInt(n, 0); break;
+        case NOp::AndI: if (ki) toInt(n, i & k); else if (imm && k == -1) return a; else if (imm && k == 1 && x->type == ty::Bool) return a; else if (imm && !k) toInt(n, 0); break;
         case NOp::OrI: if (ki) toInt(n, i | k); else if (imm && !k) return a; break;
         case NOp::XorI: if (ki) toInt(n, i ^ k); else if (imm && !k) return a; break;
         case NOp::ShlI: if (ki) toInt(n, std::int32_t(std::uint32_t(i) << (k & 31))); else if (imm && !(k & 31)) return a; break;
@@ -393,16 +396,22 @@ struct Pass
         case NOp::CmpT:
             if (x->op == NOp::KTag && imm) toBool(n, (x->imm == n.imm) == (n.cond == EQ));
             else if (!imm && a == b) toBool(n, n.cond == EQ);
-            else if (imm && x->type && !(x->type & typeOf(JSValue::raw(n.imm)))) toBool(n, n.cond == NE);
+            else if (imm && tx && !(tx & typeOf(JSValue::raw(n.imm)))) toBool(n, n.cond == NE);
             break;
         case NOp::Nullish:
             if (x->op == NOp::KTag) toBool(n, JSValue::raw(x->imm).isNullish());
-            else if (x->type && !(x->type & (ty::Undef | ty::Null))) toBool(n, false);
+            else if (tx && !(tx & (ty::Undef | ty::Null))) toBool(n, false);
+            else if (tx && !(tx & ~(ty::Undef | ty::Null))) toBool(n, true);
             break;
         case NOp::StrictEq: {
             // `typeof v === "number"`: a look at v. (The names, by `VM::typeofName`'s numbers; symbols and BigInts are left.)
-            if (!y || x->op != NOp::TypeOf || y->op != NOp::KTag || !isString(JSValue::raw(y->imm)))
+            if (!y || x->op != NOp::TypeOf || y->op != NOp::KTag || !isString(JSValue::raw(y->imm))) {
+                // Of two that share no kind (a number is one kind, whatever holds it).
+                const std::uint16_t ta = std::uint16_t(tx & ty::Num ? tx | ty::Num : tx), tb = y ? known(b) : std::uint16_t(ty::Any);
+                if (y && ta && tb && !(ta & (tb & ty::Num ? tb | ty::Num : tb)))
+                    toBool(n, false);
                 break;
+            }
             static constexpr const char16_t* names[8] = {u"undefined", u"object", u"boolean", u"number", u"string", nullptr, nullptr, u"function"};
             const StringView want = asString(JSValue::raw(y->imm))->text();
             for (std::uint32_t which = 0; which < 8; ++which)
@@ -417,19 +426,22 @@ struct Pass
         }
         case NOp::IsTypeOf: {
             static constexpr std::uint16_t of[8] = {ty::Undef | ty::Hole | ty::Uninit, ty::Null | ty::Obj, ty::Bool, ty::Num, ty::Str, 0, 0, ty::Obj};
-            if (x->type && !(x->type & of[n.aux])) toBool(n, false);
-            else if (x->type && !(x->type & ~of[n.aux]) && !(x->type & ty::Obj)) toBool(n, true);
+            if (tx && !(tx & of[n.aux])) toBool(n, false);
+            else if (tx && !(tx & ~of[n.aux]) && !(tx & ty::Obj)) toBool(n, true);
             break;
         }
         case NOp::IsType:
-            if (x->type && !(x->type & n.aux)) toBool(n, false);
-            else if (x->type && !(x->type & ~n.aux)) toBool(n, true);
+            if (tx && !(tx & n.aux)) toBool(n, false);
+            else if (tx && !(tx & ~n.aux)) toBool(n, true);
             break;
         case NOp::Truth:
             if (x->op == NOp::BoxBool) return x->in[0];
-            if (x->type == ty::Bool) { n.op = NOp::UntagBool; break; }
-            if (x->type == ty::Obj) { toBool(n, true); break; }
-            if (x->type && !(x->type & ~(ty::Undef | ty::Null))) { toBool(n, false); break; }
+            if (tx == ty::Bool) { n.op = NOp::UntagBool; break; }
+            if (tx && !(tx & ~(ty::Obj | ty::Sym))) { toBool(n, true); break; }
+            if (tx && !(tx & ~(ty::Undef | ty::Null))) { toBool(n, false); break; }
+            // (What it may be, for the test: true only behind what says so.)
+            n.aux = tx;
+            if (tx != x->type) n.flag |= kFPin;
             if (x->op == NOp::BoxI32) {
                 n.op = NOp::CmpI;
                 n.cond = NE;
@@ -446,7 +458,7 @@ struct Pass
             if (x->op == NOp::KTag && x->imm == n.imm) n.op = NOp::Dead;
             break;
         case NOp::CkNotBits:
-            if (x->type && !(x->type & typeOf(JSValue::raw(n.imm)))) n.op = NOp::Dead;
+            if (tx && !(tx & typeOf(JSValue::raw(n.imm)))) n.op = NOp::Dead;
             break;
         case NOp::NegF: if (x->op == NOp::KF64) toDbl(n, -dbl(x->imm)); break;
         case NOp::AddF: if (x->op == NOp::KF64 && y->op == NOp::KF64) toDbl(n, dbl(x->imm) + dbl(y->imm)); break;
@@ -505,17 +517,137 @@ struct Pass
                     std::uint64_t(n.aux) << 32,
                 std::uint64_t(n.in[0]) | std::uint64_t(n.in[1]) << 32, n.imm ^ (std::uint64_t(n.in[2]) << 32 | n.in[3])};
     }
+    // ---- facts of types ----
+    /// What a check, or the way a branch went, says of a value from there on.
+    struct Fact
+    {
+        Id node;  ///< the check; kNo: the way into `block`
+        std::uint32_t block;
+        std::uint16_t type;
+    };
+    std::unordered_map<Id, std::vector<Fact>> facts;
+    std::vector<std::pair<std::uint32_t, Id>> proofs;  ///< nodes to be put at the start of their blocks
+    std::uint32_t cur = 0;                             ///< the block in hand
+    /// What `x` can be in the block in hand (0: not known).
+    std::uint16_t known(Id x) const
+    {
+        const Node& n = g.nodes[x];
+        if (n.rep != Rep::Tag || !n.type)
+            return n.type;
+        std::uint16_t t = n.type;
+        if (const auto it = facts.find(x); it != facts.end())
+            for (const Fact& f : it->second)
+                if (dominates(f.block, cur))
+                    t &= f.type;
+        return t ? t : n.type;  // (nothing left: a way nothing takes)
+    }
+    void learn(Id x, Id node, std::uint32_t block, std::uint16_t type)
+    {
+        if (g.nodes[x].rep == Rep::Tag && type)
+            facts[x].push_back({node, block, type});
+    }
+    /// The check `v`, which holds: what the blocks after it know.
+    void learnCheck(Id v)
+    {
+        const Node& n = g.nodes[v];
+        switch (n.op) {
+        case NOp::CkType: learn(n.in[0], v, n.block, std::uint16_t(n.aux)); break;
+        case NOp::UnboxI32: learn(n.in[0], v, n.block, ty::Int); break;
+        case NOp::UnboxNum: learn(n.in[0], v, n.block, ty::Num); break;
+        case NOp::CkShape: case NOp::CkCls: case NOp::CkFn: learn(n.in[0], v, n.block, ty::Obj); break;
+        case NOp::CkBits: learn(n.in[0], v, n.block, typeOf(JSValue::raw(n.imm))); break;
+        default: break;
+        }
+    }
+    /// The truth value `c` is `is` in the block `s`, which has one way in.
+    void learnTruth(Id c, bool is, std::uint32_t s)
+    {
+        const Node& n = g.nodes[c];
+        constexpr std::uint16_t all = ty::Any, nil = ty::Undef | ty::Null, odd = ty::Hole | ty::Uninit;
+        const auto say = [&](std::uint16_t yes, std::uint16_t no) { learn(n.in[0], kNo, s, is ? yes : no); };
+        const auto same = [&](std::uint64_t bits) {
+            const std::uint16_t t = typeOf(JSValue::raw(bits));
+            const bool only = !(t & ~(nil | odd));
+            say(t & ty::Num ? std::uint16_t(ty::Num) : t, only ? std::uint16_t(all & ~t) : all);
+        };
+        switch (n.op) {
+        case NOp::NotB: learnTruth(n.in[0], !is, s); break;
+        case NOp::AndI:
+            if (is && n.type == ty::Bool && n.in[1] != kNo) {
+                learnTruth(n.in[0], true, s);
+                learnTruth(n.in[1], true, s);
+            }
+            break;
+        case NOp::Nullish: say(nil, all & ~nil); break;
+        case NOp::CmpT:
+            if (n.flag & kFImm) {
+                is = is == (n.cond == EQ);
+                same(n.imm);
+            }
+            break;
+        case NOp::StrictEq:
+            if (n.in[1] != kNo && g.nodes[n.in[1]].op == NOp::KTag)
+                same(g.nodes[n.in[1]].imm);
+            break;
+        case NOp::Truth: say(all & ~(nil | odd), all & ~(ty::Obj | ty::Sym | ty::Box)); break;
+        case NOp::IsType: say(std::uint16_t(n.aux), std::uint16_t(all & ~n.aux)); break;
+        case NOp::IsTypeOf:
+            switch (n.aux) {
+            case 0: say(ty::Undef, all & ~ty::Undef); break;
+            case 1: say(ty::Null | ty::Obj, all & ~ty::Null); break;
+            case 2: say(ty::Bool, all & ~ty::Bool); break;
+            case 3: say(ty::Num, all & ~ty::Num); break;
+            case 4: say(ty::Str, all & ~ty::Str); break;
+            default: say(ty::Obj, all); break;
+            }
+            break;
+        case NOp::IsFn: case NOp::InstOf: say(ty::Obj, all); break;
+        default: break;
+        }
+    }
+    /// A node that stands for what is known: `v`, a check of a type, holds. kNo: it does not follow.
+    Id proofOf(Id v)
+    {
+        const Node n = g.nodes[v];
+        if (known(n.in[0]) & ~n.aux)
+            return kNo;
+        const std::uint16_t type = g.nodes[n.in[0]].type;
+        Fact* way = nullptr;
+        for (Fact& f : facts[n.in[0]]) {
+            if ((type & f.type & ~n.aux) || !dominates(f.block, cur))
+                continue;
+            if (f.node != kNo)
+                return f.node;
+            way = way ? way : &f;
+        }
+        // (What reads the cell stays behind the branch: it names a node there.)
+        if (way) {
+            const std::uint32_t block = way->block;
+            const Id p = newNode(NOp::Proof, block, g.blocks[block].bc);
+            proofs.emplace_back(block, p);
+            for (Fact& f : facts[n.in[0]])
+                if (f.node == kNo && f.block == block)
+                    f.node = p;
+            return p;
+        }
+        Node& c = g.nodes[v];
+        c = Node{};
+        c.op = NOp::Proof;
+        c.bc = n.bc;
+        c.block = n.block;
+        return v;
+    }
     void values()
     {
+        facts.clear();
         std::unordered_map<Key, std::vector<Id>, KeyHash> table;
         table.reserve(g.nodes.size());
-        // What a guard that dominates says of a value: its type is that from there on.
-        std::unordered_map<Id, std::vector<std::pair<Id, std::uint16_t>>> narrowed;
         std::vector<Id> out;
         for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
             GBlock& bl = g.blocks[b];
             if (bl.gone)
                 continue;
+            cur = b;
             out.clear();
             for (std::size_t at = 0; at < bl.code.size(); ++at) {
                 const Id v = bl.code[at];
@@ -535,6 +667,10 @@ struct Pass
                 Node& n = g.nodes[v];
                 if (n.op == NOp::Dead)
                     continue;
+                if (n.op == NOp::Br && g.nodes[n.in[0]].op == NOp::NotB && bl.succs.size() == 2) {
+                    n.in[0] = g.nodes[n.in[0]].in[0];
+                    std::swap(bl.succs[0], bl.succs[1]);
+                }
                 if (n.op == NOp::Br && g.nodes[n.in[0]].op == NOp::KI32 && bl.succs.size() == 2) {
                     const int keep = g.nodes[n.in[0]].imm ? 0 : 1;
                     cutEdge(b, bl.succs[std::size_t(1 - keep)]);
@@ -542,20 +678,25 @@ struct Pass
                     n.op = NOp::Jump;
                     n.in[0] = kNo;
                 }
+                if (n.op == NOp::Br && bl.succs.size() == 2)
+                    for (int k = 0; k < 2; ++k)
+                        if (g.blocks[bl.succs[std::size_t(k)]].preds.size() == 1)
+                            learnTruth(n.in[0], k == 0, bl.succs[std::size_t(k)]);
                 if (n.op == NOp::CkType) {
-                    Id by = kNo;
-                    if (auto it = narrowed.find(n.in[0]); it != narrowed.end())
-                        for (const auto& [x, t] : it->second)
-                            if (!(t & ~n.aux) && dominates(g.nodes[x].block, b))
-                                by = x;
+                    const Id by = proofOf(v);
+                    if (by == v) {
+                        out.push_back(v);
+                        continue;
+                    }
                     if (by != kNo) {
                         replace(v, by);
                         continue;
                     }
                 }
-                const std::uint16_t fl = kOps[int(n.op)].flags;
+                Node& n2 = g.nodes[v];  // (`proofOf` makes nodes)
+                const std::uint16_t fl = kOps[int(n2.op)].flags;
                 if (fl & nf::Pure) {
-                    std::vector<Id>& same = table[keyOf(n)];
+                    std::vector<Id>& same = table[keyOf(n2)];
                     Id by = kNo;
                     for (Id x : same)
                         if (dominates(g.nodes[x].block, b)) {
@@ -563,20 +704,22 @@ struct Pass
                             break;
                         }
                     if (by != kNo) {
-                        g.nodes[by].type &= n.type ? n.type : std::uint16_t(0xFFFF);
+                        g.nodes[by].type &= n2.type ? n2.type : std::uint16_t(0xFFFF);
                         replace(v, by);
                         continue;
                     }
                     same.push_back(v);
                 }
-                if (n.op == NOp::CkType)
-                    narrowed[n.in[0]].emplace_back(v, std::uint16_t(n.aux));
-                else if (n.op == NOp::UnboxI32)
-                    narrowed[n.in[0]].emplace_back(v, std::uint16_t(ty::Int));
+                learnCheck(v);
                 out.push_back(v);
             }
             bl.code = out;
         }
+        for (const auto& [b, p] : proofs) {
+            auto& code = g.blocks[b].code;
+            code.insert(std::find_if_not(code.begin(), code.end(), [&](Id v) { return g.nodes[v].op == NOp::Phi; }), p);
+        }
+        proofs.clear();
         settle();
         sweep();
     }
@@ -1267,6 +1410,21 @@ struct Pass
     }
 
     // ---- branches ----
+    static NOp branchOf(NOp op)
+    {
+        switch (op) {
+        case NOp::Nullish: return NOp::BrNull;
+        case NOp::Truth: return NOp::BrTruth;
+        case NOp::IsType: return NOp::BrType;
+        case NOp::IsTypeOf: return NOp::BrTypeOf;
+        case NOp::IsFn: return NOp::BrFn;
+        case NOp::IsTest: return NOp::BrTest;
+        case NOp::InstOf: return NOp::BrInst;
+        case NOp::StrictEq: return NOp::BrStrict;
+        case NOp::LooseEq: return NOp::BrLoose;
+        default: return NOp::Dead;
+        }
+    }
     /// A comparison only a branch wants is the branch's.
     void fuse()
     {
@@ -1284,8 +1442,38 @@ struct Pass
             if (t.op != NOp::Br)
                 continue;
             const Node& c = g.nodes[t.in[0]];
-            if (c.uses != 1 || (c.op != NOp::CmpI && c.op != NOp::CmpF && c.op != NOp::CmpT))
+            if (c.uses != 1)
                 continue;
+            if (const NOp op = branchOf(c.op); op != NOp::Dead) {
+                // Made at the end of the block: nothing in between may change what it reads, nor come before its way out.
+                bool ok = c.block == t.block;
+                const std::uint16_t f = kOps[int(c.op)].flags, reads = readsOf(c);
+                for (std::size_t k = b.code.size() - 1; ok && k-- > 0 && b.code[k] != t.in[0];) {
+                    const Node& m = g.nodes[b.code[k]];
+                    ok = !(writesOf(m) & reads) && !((f & nf::Guard) && (kOps[int(m.op)].flags & nf::Effect));
+                }
+                if (!ok)
+                    continue;
+                if (t.cond)
+                    std::swap(b.succs[0], b.succs[1]);
+                const std::uint32_t block = t.block;
+                t = Node(c);
+                t.op = op;
+                t.rep = Rep::None;
+                t.type = 0;
+                t.block = block;
+                continue;
+            }
+            if (c.op != NOp::CmpI && c.op != NOp::CmpF && c.op != NOp::CmpT)
+                continue;
+            if (const Node& m = g.nodes[c.in[0]]; c.op == NOp::CmpI && (c.flag & kFImm) && !c.imm && (c.cond == EQ || c.cond == NE) &&
+                                                  m.op == NOp::AndI && (m.flag & kFImm) && m.uses == 1) {
+                t.op = NOp::BrBits;
+                t.cond = std::uint8_t(c.cond ^ t.cond);
+                t.imm = m.imm;
+                t.in[0] = m.in[0];
+                continue;
+            }
             t.op = c.op == NOp::CmpI ? NOp::BrI : c.op == NOp::CmpF ? NOp::BrF : NOp::BrT;
             t.cond = std::uint8_t(c.cond ^ t.cond);
             t.flag |= c.flag & kFImm;

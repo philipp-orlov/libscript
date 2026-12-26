@@ -68,6 +68,7 @@ struct GraphLower
     std::vector<std::uint16_t> guess_;
     std::vector<Id> nodeOf_;            // per value of the front
     std::vector<Id> name_;              // per register: its value now
+    std::vector<std::uint8_t> asked_;   // per value: whether an instruction asks for its kind (`typeof`, `===`, a truth test)
     std::vector<std::uint8_t> baseKinds_;  // per value: the kinds of array (`elemprof`, low byte) its element sites met
     std::vector<ssa::Bits> after_;
     std::uint32_t b_ = 0, i_ = 0, k_ = 0;
@@ -216,12 +217,23 @@ struct GraphLower
         }
     }
 
+    /// What makes a test of what kind of value it is given.
+    static bool asksKind(Op op)
+    {
+        switch (op) {
+        case Op::TypeOf: case Op::Not: case Op::Eq: case Op::Ne: case Op::StrictEq: case Op::StrictNe: case Op::JTrue: case Op::JFalse:
+        case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined: case Op::JEq: case Op::JNe:
+        case Op::JStrictEq: case Op::JStrictNe: return true;
+        default: return false;
+        }
+    }
     void guess()
     {
         using namespace graph;
         const std::uint32_t nregs = code.nregs;
         guess_.assign(F.vals.size(), 0);
         baseKinds_.assign(F.vals.size(), 0);
+        asked_.assign(F.vals.size(), 0);
         for (Id v = 0; v < F.vals.size(); ++v) {
             const FVal& x = F.vals[v];
             if (x.kind == FVal::Undef)
@@ -270,6 +282,10 @@ struct GraphLower
                         name[in.a] = name[in.b];
                         continue;
                     }
+                    if (round == 0 && asksKind(in.opcode()))
+                        for (std::uint16_t r : F.eff[i].rd)
+                            if (name[r] != kNo)
+                                asked_[F.real(name[r])] = 1;
                     if (round == 0 && (in.opcode() == Op::GetElem || in.opcode() == Op::PutElem) && i < code.elemProf.size()) {
                         const Id base = name[in.opcode() == Op::GetElem ? in.b : in.a];
                         if (base != kNo) {
@@ -2376,6 +2392,25 @@ struct GraphLower
     }
 
     /// The whole of it: null, or why not.
+    /// Checked at once, a value taken for a number of which some instruction asks the kind: all of them have the answer then.
+    /// `teach`: whose note a failed check is; `state`: the registers with the value in its own.
+    void settleKind(Id fv, std::uint32_t teach, std::uint32_t state)
+    {
+        using namespace graph;
+        fv = F.real(fv);
+        const Id v = nodeOf_[fv];
+        if (v == kNo || !asked_[fv] || !within(guess_[fv], ty::Num) || at(v).rep != Rep::Tag || within(at(v).type, ty::Num) || at(v).op == NOp::KTag)
+            return;
+        Node n;
+        n.op = guess_[fv] == ty::Int ? NOp::UnboxI32 : NOp::UnboxNum;
+        n.type = guess_[fv];
+        n.in[0] = v;
+        n.state = state;
+        const std::uint32_t i = i_;
+        i_ = teach;
+        nodeOf_[fv] = put(n);
+        i_ = i;
+    }
     const char* run()
     {
         using namespace graph;
@@ -2441,8 +2476,16 @@ struct GraphLower
                     continue;
                 }
                 instruction();
+                const Id made = defAt_;
                 for (std::uint16_t r : F.eff[i].wr)
                     name_[r] = defAt_++;
+                if (!ended_ && defAt_ != made && asked_[F.real(made)] && within(guessOf(made), ty::Num)) {
+                    std::vector<std::pair<std::uint16_t, Id>> regs;
+                    for (std::uint32_t r = 0; r < code.nregs; ++r)
+                        if (ssa::bitTest(after_[k_], r) && name_[r] != kNo)
+                            regs.emplace_back(std::uint16_t(r), val(name_[r]));
+                    settleKind(made, i, addState(opt::nextOf(code, i), 1, regs));
+                }
             }
             if (ended_)
                 continue;
@@ -2453,6 +2496,10 @@ struct GraphLower
             const FBlock& to = F.blocks[s];
             i_ = to.start;
             state_ = edgeState(s, b, {});
+            if (b == 0)
+                for (std::uint32_t r = 0; r < code.nregs; ++r)
+                    if (const Id v = f.nameOut[r]; v != kNo && F.vals[F.real(v)].kind == FVal::Entry && ssa::bitTest(to.liveIn, r))
+                        settleKind(v, std::uint32_t(code.code.size() + F.vals[F.real(v)].reg), state_);
             const std::size_t way = std::size_t(std::find(to.preds.begin(), to.preds.end(), b) - to.preds.begin());
             std::vector<std::pair<std::uint16_t, Id>> fixed;
             for (Id v : to.phis) {

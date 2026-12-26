@@ -184,17 +184,17 @@ struct GraphEmit
         case NOp::Generic: case NOp::BrGen: w.early = caller; w.regIn = 0; break;
         case NOp::CallJs: w.late = caller; w.regIn = 0; w.out = 8; break;
         case NOp::CallF1: case NOp::CallF2: w.regIn = 0; w.out = 32; break;
-        case NOp::StrictEq: case NOp::LooseEq: case NOp::TypeOf: case NOp::IsTypeOf: w.outEarly = true; break;
+        case NOp::TypeOf: w.outEarly = true; break;
         case NOp::ArrCall: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0) | bit(32) | bit(33); w.outEarly = true; break;
         case NOp::TabFind: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; break;
         case NOp::CallC: w.outEarly = true; w.regIn = 0; break;
-        case NOp::IsTest: w.early = bit(8) | bit(2) | bit(0); w.outEarly = true; break;
+        case NOp::IsTest: case NOp::BrTest: w.early = bit(8) | bit(2) | bit(0); break;
         case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
         case NOp::NewBox: case NOp::NewArr: case NOp::NewClos: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.outEarly = true; w.regIn = n.op == NOp::NewArr ? 1 : 0; break;
         case NOp::PutElem: w.early = bit(1) | bit(2) | bit(3); break;
         case NOp::StPoly: w.early = bit(1); break;
-        case NOp::LdElemAny: case NOp::LdPoly: case NOp::LdChar: case NOp::MinF: case NOp::MaxF: case NOp::RoundF: case NOp::Truth: case NOp::IsFn:
-        case NOp::LdLenAny: case NOp::InstOf: w.outEarly = true; break;
+        case NOp::LdElemAny: case NOp::LdPoly: case NOp::LdChar: case NOp::MinF: case NOp::MaxF: case NOp::RoundF:
+        case NOp::LdLenAny: w.outEarly = true; break;
         case NOp::Ret: w.regIn = 0; break;
         default: break;
         }
@@ -1055,29 +1055,9 @@ struct GraphEmit
             break;
         }
         case NOp::NotB: a.raw(0x52000000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;  // eor w, w, 1
-        case NOp::Nullish: {
-            std::uint32_t f = 0;
-            A64::rawLogical(~std::uint64_t(8), true, &f);
-            a.raw(0x92000000u | f | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(kT3));
-            a.raw(0xF1000000u | unsigned(kNull) << 10 | unsigned(kT3) << 5 | kZ);
-            cset(outG(v), EQ);
-            break;
-        }
-        case NOp::Truth: truth(v); break;
-        case NOp::IsType: {
-            Label no, end;
-            const int d = outG(v);
-            checkType(gpr(n.in[0], kT0), std::uint16_t(n.aux), false, no);
-            a.rawImm(d, 1);
-            a.rawBranch(end);
-            a.bind(no);
-            a.rawImm(d, 0);
-            a.bind(end);
-            break;
-        }
-        case NOp::StrictEq: case NOp::LooseEq: strictEq(v); break;
+        case NOp::Nullish: case NOp::Truth: case NOp::IsType: case NOp::StrictEq: case NOp::LooseEq: case NOp::IsTypeOf: case NOp::IsTest:
+        case NOp::IsFn: case NOp::InstOf: testValue(v); break;
         case NOp::TypeOf: typeOfValue(v); break;
-        case NOp::IsTypeOf: isTypeOf(v); break;
         case NOp::CkType: {
             const std::uint16_t t = nd(n.in[0]).type;
             checkType(gpr(n.in[0], kT0), std::uint16_t(n.aux), t && !(t & ~ty::Cell), out(v));
@@ -1116,37 +1096,6 @@ struct GraphEmit
             cmpXI(kT2, G.callees[n.aux].fn);
             cond(NE, out(v));
             return;
-        case NOp::IsTest: {
-            Label no, end;
-            const int x = gpr(n.in[0], kT0), d = outG(v);
-            movX(8, x);
-            if (n.aux == 0)
-                B.getterTest(RAX, n.bc, no);
-            else if (n.aux == 1)
-                B.scriptFnTest(RAX, no);
-            else
-                B.argsListTest(RAX, std::uint32_t(n.imm), no);
-            a.rawImm(d, 1);
-            a.rawBranch(end);
-            a.bind(no);
-            a.rawImm(d, 0);
-            a.bind(end);
-            break;
-        }
-        case NOp::IsFn: {
-            Label no, end;
-            const int x = gpr(n.in[0], kT0), d = outG(v);
-            const std::uint16_t t = nd(n.in[0]).type;
-            if (t != ty::Obj)
-                checkType(x, ty::Obj, t && !(t & ~ty::Cell), no);
-            checkFn(x, n.imm, no);
-            a.rawImm(d, 1);
-            a.rawBranch(end);
-            a.bind(no);
-            a.rawImm(d, 0);
-            a.bind(end);
-            break;
-        }
         case NOp::CkValid:
             a.rawImm(kT2, n.imm);
             ld(At::LdrW, kT3, kT2, kValidityValid);
@@ -1512,7 +1461,6 @@ struct GraphEmit
         case NOp::NewArr: newArr(v); break;
         case NOp::NewClos: newClos(v); break;
         case NOp::StLit: stLit(v); return;
-        case NOp::InstOf: instOf(v); break;
         case NOp::LdArgc: ld(At::LdrW, outG(v), kFr, kFrameArgc); break;
         case NOp::ArrCall: arrCall(v); break;
         case NOp::TabFind: tabFind(v); break;
@@ -1577,71 +1525,140 @@ struct GraphEmit
                 a.rawMem(out ? At::StrD : At::LdrD, r, kSp, 8 * k++);
     }
 
-    void truth(Id v)
+    // ---- tests ----
+    // A test ends in the flags, or has gone to `yes` or `no`: the condition under which it holds here (`kAlways`: it does).
+    // Both labels live as long as the code does.
+    static constexpr int kAlways = 14;
+    int test(Id v, Label& yes, Label& no)
     {
         using namespace graph;
         const Node& n = nd(v);
-        const int x = gpr(n.in[0], kT0), d = outG(v);
-        // True, false; then undefined and null; then numbers and cells, out of line.
-        Label& other = labels.emplace_back();
+        const NOp op = testOf(n.op) != NOp::Dead ? testOf(n.op) : n.op;
+        const int x = gpr(n.in[0], kT0);
+        const std::uint16_t t = nd(n.in[0]).type;
+        switch (op) {
+        case NOp::Nullish: {
+            std::uint32_t f = 0;
+            A64::rawLogical(~std::uint64_t(8), true, &f);
+            a.raw(0x92000000u | f | unsigned(x) << 5 | unsigned(kT3));
+            a.raw(0xF1000000u | unsigned(kNull) << 10 | unsigned(kT3) << 5 | kZ);
+            return EQ;
+        }
+        case NOp::Truth: return truth(x, std::uint16_t(n.aux), yes, no);
+        case NOp::IsType: checkType(x, std::uint16_t(n.aux), t && !(t & ~ty::Cell), no); return kAlways;
+        case NOp::IsTypeOf: return isTypeOf(x, n.aux, yes, no);
+        case NOp::IsTest:
+            movX(8, x);
+            if (n.aux == 0)
+                B.getterTest(RAX, n.bc, no);
+            else if (n.aux == 1)
+                B.scriptFnTest(RAX, no);
+            else
+                B.argsListTest(RAX, std::uint32_t(n.imm), no);
+            return kAlways;
+        case NOp::IsFn:
+            if (t != ty::Obj)
+                checkType(x, ty::Obj, t && !(t & ~ty::Cell), no);
+            checkFn(x, n.imm, no);
+            return kAlways;
+        case NOp::InstOf: return instOf(v, x, no);
+        default: return equal(v, op == NOp::LooseEq, x, yes, no);
+        }
+    }
+    /// A test whose answer is wanted as a value: 1 or 0.
+    void testValue(Id v)
+    {
+        Label& yes = labels.emplace_back();
+        Label& no = labels.emplace_back();
         Label& end = labels.emplace_back();
-        a.raw(0xD1001800u | unsigned(x) << 5 | unsigned(kT3));  // sub x17, x, 6
-        a.raw(0xF1000400u | unsigned(kT3) << 5 | kZ);           // cmp x17, 1
-        cond(HI, other);
-        movX(d, kT3);
+        const int c = test(v, yes, no), d = outG(v);
+        if (c == kAlways)
+            a.rawImm(d, 1);
+        else
+            cset(d, c);
         a.bind(end);
-        later.push_back([this, x, d, &other, &end] {
-            Label cell, no, number, dbl;
-            a.bind(other);
-            tstX(x, kNotCell);
-            cond(EQ, cell);
-            cmpX(x, kOff);
-            cond(HS, number);
+        later.push_back([this, d, &yes, &no, &end] {
+            a.bind(yes);
+            a.rawImm(d, 1);
+            a.rawBranch(end);
             a.bind(no);
             a.rawImm(d, 0);
             a.rawBranch(end);
-            a.bind(number);
+        });
+    }
+    /// Whether `x` counts as true. `t`: what it may be (0: anything).
+    int truth(int x, std::uint16_t t, Label& yes, Label& no)
+    {
+        using namespace graph;
+        t = t ? std::uint16_t(t & ~(ty::Hole | ty::Uninit)) : std::uint16_t(ty::Any);
+        static_assert(kNull < 10 && kFalse < 10 && kTrue < 10 && kUndefined == 10, "false or no address up to undefined");
+        const bool big = (t & (ty::Num | ty::Str | ty::Big)) != 0;
+        if (!(t & ~ty::Num)) {
+            Label& dbl = labels.emplace_back();
             cmpX(x, kTag);
             cond(LO, dbl);
             cmpWI(x, 0);
-            cset(d, NE);
-            a.rawBranch(end);
-            a.bind(dbl);
-            rrr(0xCB000000u, kT3, x, kOff);
-            fmovDX(kVT, kT3);
-            a.raw(0x1E60C000u | unsigned(kVT) << 5 | kVT);  // fabs
-            fcmp0(kVT);
-            cset(d, GT);
-            a.rawBranch(end);
-            a.bind(cell);
-            Label notVm, str;
-            ld(At::LdrB, kT3, x, kHdrKind);
-            std::uint32_t f = 0;
-            A64::rawLogical(0x80, false, &f);
-            a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
-            cond(EQ, notVm);
-            a.rawImm(d, 1);
-            a.rawBranch(end);
-            a.bind(notVm);
-            ld(At::LdrB, kT3, x, kGcKind);
-            cmpWI(kT3, int(detail::CellKind::String));
-            cond(EQ, str);
-            cmpWI(kT3, int(detail::CellKind::BigInt));
-            Label sym;
-            cond(NE, sym);
-            ld(At::LdrW, kT3, x, kBigCount);
-            cmpWI(kT3, 0);
-            cset(d, NE);
-            a.rawBranch(end);
-            a.bind(sym);
-            a.rawImm(d, 1);
-            a.rawBranch(end);
-            a.bind(str);
-            ld(At::LdrW, kT3, x, kStrLength);
-            cmpWI(kT3, 0);
-            cset(d, NE);
-            a.rawBranch(end);
-        });
+            later.push_back([this, x, &dbl, &yes, &no] {
+                a.bind(dbl);
+                truthOfDouble(x, yes, no);
+            });
+            return NE;
+        }
+        cmpXI(x, kUndefined);
+        if (!big && !(t & ty::Bool))
+            return HI;
+        if (!big) {
+            cond(HI, yes);
+        } else {
+            Label& more = labels.emplace_back();
+            cond(HI, more);
+            later.push_back([this, x, t, &more, &yes, &no] {
+                Label number, str;
+                a.bind(more);
+                if (t & ty::Num) {
+                    cmpX(x, kOff);
+                    cond(HS, number);
+                }
+                ld(At::LdrB, kT3, x, kHdrKind);
+                std::uint32_t f = 0;
+                A64::rawLogical(0x80, false, &f);
+                a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
+                cond(NE, yes);
+                ld(At::LdrB, kT3, x, kGcKind);
+                cmpWI(kT3, int(detail::CellKind::String));
+                cond(EQ, str);
+                cmpWI(kT3, int(detail::CellKind::BigInt));
+                cond(NE, yes);
+                ld(At::LdrW, kT3, x, kBigCount);
+                a.rawZero(false, false, kT3, no);
+                a.rawBranch(yes);
+                a.bind(str);
+                ld(At::LdrW, kT3, x, kStrLength);
+                a.rawZero(false, false, kT3, no);
+                a.rawBranch(yes);
+                a.bind(number);
+                if (t & ty::Num) {
+                    Label dbl;
+                    cmpX(x, kTag);
+                    cond(LO, dbl);
+                    a.rawZero(false, false, x, no);
+                    a.rawBranch(yes);
+                    a.bind(dbl);
+                    truthOfDouble(x, yes, no);
+                }
+            });
+        }
+        cmpXI(x, kTrue);
+        return EQ;
+    }
+    void truthOfDouble(int x, Label& yes, Label& no)
+    {
+        rrr(0xCB000000u, kT3, x, kOff);
+        fmovDX(kVT, kT3);
+        a.raw(0x1E60C000u | unsigned(kVT) << 5 | kVT);  // fabs
+        fcmp0(kVT);
+        cond(graph::GT, yes);
+        a.rawBranch(no);
     }
     /// `typeof v`: the VM's own string for it.
     void typeOfValue(Id v)
@@ -1706,48 +1723,34 @@ struct GraphEmit
     {
         return typeOf(*vm, JSValue::raw(v)).bits;
     }
-    void isTypeOf(Id v)
+    int isTypeOf(int x, std::uint32_t which, Label& yes, Label& no)
     {
         using namespace graph;
-        const Node& n = nd(v);
-        const int x = gpr(n.in[0], kT0), d = outG(v);
         std::uint32_t f = 0;
-        Label no, yes, end;
-        switch (n.aux) {
-        case 0: cmpXI(x, kUndefined); cset(d, EQ); return;
+        switch (which) {
+        case 0: cmpXI(x, kUndefined); return EQ;
         case 2:
             A64::rawLogical(~std::uint64_t(1), true, &f);
             a.raw(0x92000000u | f | unsigned(x) << 5 | unsigned(kT3));
             cmpXI(kT3, kFalse);
-            cset(d, EQ);
-            return;
-        case 3: cmpX(x, kOff); cset(d, HS); return;
-        case 4: checkType(x, ty::Str, false, no); break;
-        default: {
-            if (n.aux == 1) {
+            return EQ;
+        case 3: cmpX(x, kOff); return HS;
+        case 4: checkType(x, ty::Str, false, no); return kAlways;
+        default:
+            if (which == 1) {
                 cmpXI(x, kNull);
                 cond(EQ, yes);
             }
             checkType(x, ty::Obj, false, no);
             ld(At::LdrB, kT3, x, kHdrCls);
             cmpWI(kT3, int(ObjClass::Function));
-            cset(d, n.aux == 1 ? NE : EQ);
-            a.rawBranch(end);
-            break;
+            return which == 1 ? NE : EQ;
         }
-        }
-        a.bind(yes);
-        a.rawImm(d, 1);
-        a.rawBranch(end);
-        a.bind(no);
-        a.rawImm(d, 0);
-        a.bind(end);
     }
-    void strictEq(Id v)
+    int equal(Id v, bool loose, int x, Label& yes, Label& no)
     {
         using namespace graph;
         const Node& n = nd(v);
-        const int x = gpr(n.in[0], kT0), d = outG(v);
         const bool imm = n.flag & kFImm;
         const Node* ky = !imm && nd(n.in[1]).op == NOp::KTag ? &nd(n.in[1]) : nullptr;
         const std::uint64_t bits = imm ? n.imm : ky ? ky->imm : 0;
@@ -1759,39 +1762,33 @@ struct GraphEmit
             a.rawImm(kT1, bits);
         else
             y = gpr(n.in[1], kT1);
-        Label& same = labels.emplace_back();
-        Label& differ = labels.emplace_back();
-        Label& end = labels.emplace_back();
         cmpX(x, y);
         const bool nan = (nd(n.in[0]).type & ty::Dbl) && (ty2 & ty::Dbl);
         const bool numbers = (nd(n.in[0]).type & ty::Num) && (ty2 & ty::Num);
-        const bool loose = n.op == NOp::LooseEq;
         const bool cells = !loose && (both & (ty::Str | ty::Big)) != 0;
+        if (!loose && !numbers && !cells)
+            return EQ;
+        Label& same = labels.emplace_back();
+        Label& differ = labels.emplace_back();
         Label* const bad = loose ? &out(v) : nullptr;
-        if (!loose && !numbers && !cells) {
-            cset(d, EQ);
-            return;
-        }
-        cset(d, EQ);
         cond(NE, differ);
         if (nan)
             a.rawBranch(same);
-        a.bind(end);
         const std::uint64_t live = loose ? keptFor(v) : A.across[place_];
         const Loc ol = A.out(v);
-        later.push_back([this, x, y, d, nan, numbers, loose, bad, cells, live, ol, &same, &differ, &end] {
+        later.push_back([this, x, y, nan, numbers, loose, bad, cells, live, ol, &same, &differ, &yes, &no] {
             if (nan) {
                 // The same bits are equal, but for a double that is no number.
                 a.bind(same);
                 cmpX(x, kOff);
-                cond(LO, end);
+                cond(LO, yes);
                 cmpX(x, kTag);
-                cond(HS, end);
+                cond(HS, yes);
                 rrr(0xCB000000u, kT3, x, kOff);
                 fmovDX(kVT, kT3);
                 fcmp(kVT, kVT);
-                cset(d, EQ);
-                a.rawBranch(end);
+                cond(EQ, yes);
+                a.rawBranch(no);
             }
             a.bind(differ);
             Label notNumbers;
@@ -1800,11 +1797,11 @@ struct GraphEmit
                 cmpX(x, kOff);
                 cond(LO, notNumbers);
                 cmpX(y, kOff);
-                cond(LO, loose ? notNumbers : end);
+                cond(LO, loose ? notNumbers : no);
                 // (Two int32s that differ in their bits differ.)
                 rrr(0x8A000000u, kT3, x, y);
                 cmpX(kT3, kTag);
-                cond(HS, end);
+                cond(HS, no);
                 a.reserveStack(16);
                 a.rawMem(At::StrD, 0, kSp, 0);
                 cmpX(x, kTag);
@@ -1824,79 +1821,77 @@ struct GraphEmit
                 a.raw(0x1E620000u | unsigned(y) << 5 | 0u);
                 a.bind(yd);
                 fcmp(kVT, 0);
-                cset(d, EQ);
                 a.rawMem(At::LdrD, 0, kSp, 0);
                 a.aluI(0, RSP, 16);
-                a.rawBranch(end);
+                cond(EQ, yes);
+                a.rawBranch(no);
             }
             a.bind(notNumbers);
             if (loose)
-                looseDiffer(x, y, d, *bad, end);
-            if (cells || loose) {
-                // Two cells, neither an object: their contents. (Any two primitives, for `==`.)
-                if (!loose) {
+                looseDiffer(x, y, *bad, yes, no);
+            if (!cells && !loose) {
+                a.rawBranch(no);
+                return;
+            }
+            // Two cells, neither an object: their contents. (Any two primitives, for `==`.)
+            if (!loose) {
                 rrr(0xAA000000u, kT3, x, y);
                 tstX(kT3, kNotCell);
-                cond(NE, end);
+                cond(NE, no);
                 ld(At::LdrB, kT3, x, kHdrKind);
                 std::uint32_t f = 0;
                 A64::rawLogical(0x80, false, &f);
                 a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
-                cond(NE, end);
+                cond(NE, no);
                 ld(At::LdrB, kT3, y, kHdrKind);
                 a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
-                cond(NE, end);
+                cond(NE, no);
                 // Two strings of different lengths, or both in the table of names: they differ.
-                Label call;
+                Label call, text;
                 ld(At::LdrB, kT3, x, kGcKind);
                 cmpWI(kT3, int(detail::CellKind::String));
-                {
-                    // (Of other kinds only a BigInt has equals: a symbol is itself.)
-                    Label text;
-                    cond(EQ, text);
-                    cmpWI(kT3, int(detail::CellKind::BigInt));
-                    cond(NE, end);
-                    a.rawBranch(call);
-                    a.bind(text);
-                }
+                // (Of other kinds only a BigInt has equals: a symbol is itself.)
+                cond(EQ, text);
+                cmpWI(kT3, int(detail::CellKind::BigInt));
+                cond(NE, no);
+                a.rawBranch(call);
+                a.bind(text);
                 ld(At::LdrB, kT3, y, kGcKind);
                 cmpWI(kT3, int(detail::CellKind::String));
-                cond(NE, end);
+                cond(NE, no);
                 ld(At::LdrW, kT3, x, kStrLength);
                 ld(At::LdrW, kT2, y, kStrLength);
                 cmpW(kT3, kT2);
-                cond(NE, end);
+                cond(NE, no);
                 ld(At::LdrB, kT3, x, kStrInterned);
                 ld(At::LdrB, kT2, y, kStrInterned);
                 rrr(0x6A000000u, kZ, kT3, kT2);
-                cond(NE, end);
+                cond(NE, no);
                 a.bind(call);
-                }
-                const std::vector<int> r = kept(live & ~(ol >= 0 ? 1ull << ol : 0));
-                const std::int32_t room = save(r);
-                movX(kT0, x);
-                movX(kT1, y);
-                movX(0, kT0);
-                movX(1, kT1);
-                if (loose)
-                    movX(2, kVm);
-                cCall(loose ? reinterpret_cast<std::uint64_t>(&graphLooseEquals) : reinterpret_cast<std::uint64_t>(&graphStrictEquals));
-                movX(kT3, 8);
-                restore(r, room);
-                if (loose) {
-                    cmpXI(kT3, 2);
-                    cond(EQ, *bad);
-                }
-                movX(d, kT3);
-                a.rawBranch(end);
-            } else {
-                a.rawBranch(end);
             }
+            const std::vector<int> r = kept(live & ~(ol >= 0 ? 1ull << ol : 0));
+            const std::int32_t room = save(r);
+            movX(kT0, x);
+            movX(kT1, y);
+            movX(0, kT0);
+            movX(1, kT1);
+            if (loose)
+                movX(2, kVm);
+            cCall(loose ? reinterpret_cast<std::uint64_t>(&graphLooseEquals) : reinterpret_cast<std::uint64_t>(&graphStrictEquals));
+            movX(kT3, 8);
+            restore(r, room);
+            if (loose) {
+                cmpXI(kT3, 2);
+                cond(EQ, *bad);
+            }
+            a.rawZero(false, false, kT3, no);
+            a.rawBranch(yes);
         });
+        return kAlways;
     }
-    /// `x == y` of two that differ in their bits, not two numbers: d is 0 as this begins. Undefined and null, and two
+    /// `x == y` of two that differ in their bits, not two numbers. Undefined and null, and two
     /// objects, are done here; an object and another primitive leaves; two primitives go on.
-    void looseDiffer(int x, int y, int d, Label& bad, Label& end)
+    void looseDiffer(int x, int y, Label& bad, Label& yes, Label& no)
     {
         using namespace graph;
         std::uint32_t f = 0;
@@ -1909,22 +1904,22 @@ struct GraphEmit
         nullish(x);
         cond(NE, xNot);
         nullish(y);
-        cset(d, EQ);
-        a.rawBranch(end);
+        cond(EQ, yes);
+        a.rawBranch(no);
         a.bind(xNot);
         nullish(y);
-        cond(EQ, end);
-        const auto isObject = [&](int r, Label& no) {
+        cond(EQ, no);
+        const auto isObject = [&](int r, Label& other) {
             tstX(r, kNotCell);
-            cond(NE, no);
+            cond(NE, other);
             ld(At::LdrB, kT3, r, kHdrKind);
             A64::rawLogical(0x80, false, &f);
             a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
-            cond(EQ, no);
+            cond(EQ, other);
         };
         isObject(x, xPrim);
         isObject(y, bad);
-        a.rawBranch(end);
+        a.rawBranch(no);
         a.bind(xPrim);
         isObject(y, prims);
         a.rawBranch(bad);
@@ -2435,14 +2430,13 @@ struct GraphEmit
         ld(At::StrW, kT3, o, kArrayLength);
     }
     /// Whether the prototype `imm` is on the chain of a value.
-    void instOf(Id v)
+    int instOf(Id v, int o, Label& no)
     {
         using namespace graph;
         const Node& n = nd(v);
-        const int o = gpr(n.in[0], kT0), d = outG(v);
         const std::uint16_t t = nd(n.in[0]).type;
         Label& bad = out(v);
-        Label no, walk, end;
+        Label walk;
         if (t != ty::Obj)
             checkType(o, ty::Obj, t && !(t & ~ty::Cell), no);
         ld(At::LdrB, kT3, o, kHdrCls);
@@ -2463,11 +2457,7 @@ struct GraphEmit
         a.rawImm(kT3, n.imm);
         cmpX(kT1, kT3);
         cond(NE, walk);
-        a.rawImm(d, 1);
-        a.rawBranch(end);
-        a.bind(no);
-        a.rawImm(d, 0);
-        a.bind(end);
+        return kAlways;
     }
     template <class F>
     void coldWays(Id v, Label& entry, F call, Label& back, int result)
@@ -3028,17 +3018,35 @@ struct GraphEmit
     // ---- blocks ----
     bool argsInRegs = false;
     std::vector<std::uint32_t> order_;
+    std::vector<std::uint32_t> go_;  ///< per block: where a jump to it goes (past blocks with nothing in them)
+    Label& way(std::uint32_t s) { return at_[go_[s]]; }
+    /// Where a jump to `s` goes in the end.
+    std::uint32_t past(std::uint32_t s) const
+    {
+        for (int k = 0; k < 64; ++k) {
+            const graph::GBlock& b = G.blocks[s];
+            const Id last = b.code.back();
+            if (s == 0 || b.header || nd(last).op != NOp::Jump || nd(last).state != kNo || !A.atStart[s].empty() || !A.atEnd[s].empty() ||
+                !A.before[A.placeOf[last]].empty())
+                return s;
+            for (Id v : b.code)
+                if (v != last && nd(v).op != NOp::Proof)
+                    return s;
+            s = b.succs[0];
+        }
+        return s;
+    }
     void jumpTo(std::uint32_t s, std::uint32_t next)
     {
-        if (s != next)
-            a.rawBranch(at_[s]);
+        if (go_[s] != next)
+            a.rawBranch(way(s));
     }
     void branchTo(int c, const graph::GBlock& b, std::uint32_t next)
     {
-        if (b.succs[0] == next) {
-            cond(c ^ 1, at_[b.succs[1]]);
+        if (go_[b.succs[0]] == next) {
+            cond(c ^ 1, way(b.succs[1]));
         } else {
-            cond(c, at_[b.succs[0]]);
+            cond(c, way(b.succs[0]));
             jumpTo(b.succs[1], next);
         }
     }
@@ -3059,10 +3067,10 @@ struct GraphEmit
             return;
         case NOp::Br: {
             const int x = gpr(n.in[0], kT0);
-            if (bl.succs[0] == next) {
-                a.rawZero(false, false, x, at_[bl.succs[1]]);
+            if (go_[bl.succs[0]] == next) {
+                a.rawZero(false, false, x, way(bl.succs[1]));
             } else {
-                a.rawZero(true, false, x, at_[bl.succs[0]]);
+                a.rawZero(true, false, x, way(bl.succs[0]));
                 jumpTo(bl.succs[1], next);
             }
             return;
@@ -3072,10 +3080,10 @@ struct GraphEmit
             if (!wide && (n.flag & kFImm) && n.imm == 0 && (n.cond == EQ || n.cond == NE)) {
                 const int x = gpr(n.in[0], kT0);
                 const bool nz = n.cond == NE;
-                if (bl.succs[0] == next) {
-                    a.rawZero(!nz, false, x, at_[bl.succs[1]]);
+                if (go_[bl.succs[0]] == next) {
+                    a.rawZero(!nz, false, x, way(bl.succs[1]));
                 } else {
-                    a.rawZero(nz, false, x, at_[bl.succs[0]]);
+                    a.rawZero(nz, false, x, way(bl.succs[0]));
                     jumpTo(bl.succs[1], next);
                 }
                 return;
@@ -3084,11 +3092,32 @@ struct GraphEmit
             return;
         }
         case NOp::BrF: branchTo(compare(n), bl, next); return;
+        case NOp::BrBits: {
+            std::uint32_t f = 0;
+            const int x = gpr(n.in[0], kT0);
+            if (A64::rawLogical(std::uint32_t(n.imm), false, &f)) {
+                a.raw(0x72000000u | f | unsigned(x) << 5 | kZ);  // tst w, k
+            } else {
+                a.rawImm(kT3, std::uint32_t(n.imm));
+                rrr(0x6A000000u, kZ, x, kT3);
+            }
+            branchTo(n.cond, bl, next);
+            return;
+        }
+        case NOp::BrNull: case NOp::BrTruth: case NOp::BrType: case NOp::BrTypeOf: case NOp::BrFn: case NOp::BrTest: case NOp::BrInst:
+        case NOp::BrStrict: case NOp::BrLoose: {
+            const int c = test(v, way(bl.succs[0]), way(bl.succs[1]));
+            if (c == kAlways)
+                jumpTo(bl.succs[0], next);
+            else
+                branchTo(c, bl, next);
+            return;
+        }
         case NOp::BrGen: {
             countRun(n.bc, "");
             Label& back = labels.emplace_back();
             B.back_ = &back;
-            B.way_ = &at_[bl.succs[0]];
+            B.way_ = &way(bl.succs[0]);
             B.emit(n.bc);
             B.back_ = B.way_ = nullptr;
             a.bind(back);
@@ -3202,9 +3231,12 @@ struct GraphEmit
     {
         using namespace graph;
         const std::uint32_t nb = std::uint32_t(G.blocks.size());
+        go_.resize(nb);
+        for (std::uint32_t b = 0; b < nb; ++b)
+            go_[b] = G.blocks[b].gone ? b : past(b);
         for (int cold = 0; cold < 2; ++cold)
             for (std::uint32_t b = 0; b < nb; ++b)
-                if (!G.blocks[b].gone && (nd(G.blocks[b].code.back()).op == NOp::Leave && b != 0) == (cold != 0))
+                if (!G.blocks[b].gone && go_[b] == b && (nd(G.blocks[b].code.back()).op == NOp::Leave && b != 0) == (cold != 0))
                     order_.push_back(b);
         for (std::size_t k = 0; k < order_.size() && !why; ++k) {
             const std::uint32_t b = order_[k], next = k + 1 < order_.size() ? order_[k + 1] : kNo;

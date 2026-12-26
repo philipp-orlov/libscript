@@ -1005,6 +1005,8 @@ void JSObject::setProto(VM& vm, JSObject* next)
 {
     if (next == proto(vm))
         return;
+    if (cls() == ObjClass::Function)
+        vm.forgetSupers();
     materialize(vm);
     Shape* s = shapeOf(vm);
     if (!s->isDictionary() && s->count > kMaxReplayedProperties) {

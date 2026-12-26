@@ -1360,8 +1360,14 @@ struct VM : EngineRuntime, RealmState
         s.shape = shape;
         return &s;
     }
-    /// The accessors `accessorOf` found last, by shape and key.
-    AccessorEntry accessors[64];
+    /// The accessors `accessorOf` found last, by shape and key: forgotten at each collection, which would keep the prototypes.
+    AccessorEntry accessors[256];
+    void forgetAccessors() noexcept;
+    /// The classes whose `super()` was found to do nothing (`doesNothing`), by the place of the call (`superSlot`): not counted,
+    /// forgotten when a function gets another prototype or a class its fields, and at each collection.
+    JSObject* emptySupers[64] = {};
+    static std::uint32_t superSlot(std::uint64_t uid, std::uint32_t at) noexcept { return std::uint32_t(uid * 7 + at) % 64; }
+    void forgetSupers() noexcept { std::fill(std::begin(emptySupers), std::end(emptySupers), nullptr); }
     /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
     /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).
     std::uint64_t openTargets[64] = {};
@@ -1483,10 +1489,15 @@ struct VM : EngineRuntime, RealmState
     /// `makeString`'s strings of one character below 256 (and, last, the empty one), each counted; undefined until made.
     JSValue smallStrings[257];
     std::uint32_t callbackElements = 0;
-    /// The frames `attachStack` described last (the limit, then the uid of the code and the place in it for each) and
-    /// the text for them: an error made again in the same place takes that text, joined to its own first line.
-    Vec<std::uint64_t> stackSeen;
-    JSValue stackSeenText = JSValue::undefined();
+    /// The frames `attachStack` described (the limit, then the uid of the code and the place in it for each) and the text
+    /// for them: an error made again in the same place takes that text, joined to its own first line.
+    struct StackSeen
+    {
+        Vec<std::uint64_t> frames;
+        JSValue text = JSValue::undefined();
+    };
+    static constexpr std::size_t kStacksSeen = 64;
+    Vec<StackSeen> stacksSeen;  ///< by a hash of the frames: none until there is an error, then `kStacksSeen`
     bool typedLengthKnown(const JSObject* proto) const noexcept
     {
         return typedLengthEpoch == globalEpoch && proto && (proto == typedLengthProto[0] || proto == typedLengthProto[1]);

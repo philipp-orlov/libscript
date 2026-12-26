@@ -181,6 +181,9 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
 #endif
     try {
         bool fresh = kind;  // it taught something
+        if (const Ins& in = code->code[x.bc]; note == graph::note::Shape && x.teach == x.bc && in.opcode() == Op::GetProp && !isObject(fr->R[in.b]))
+            if ((&in)[1].opcode() == Op::Cache && !fr->R[in.b].isNullish())
+                code->caches[(&in)[1].a].flags |= InlineCache::kPrimitive;
         if (note) {
             if (code->tier1->graphNotes.empty())
                 code->tier1->graphNotes.assign(code->code.size() + code->nregs, 0);
@@ -2537,7 +2540,8 @@ struct GraphEmit
                 return;
             }
             if (loose) {
-                // True and false, two strings of different lengths, or both in the table of names: they differ.
+                // True and false differ, and a symbol is itself. Two strings of different lengths, or both in the table of names:
+                // they differ.
                 Label call;
                 rrr(0xAA000000u, kT3, x, y);
                 cmpXI(kT3, kTrue);
@@ -2546,6 +2550,10 @@ struct GraphEmit
                 cond(NE, call);
                 ld(At::LdrB, kT3, x, kGcKind);
                 ld(At::LdrB, kT2, y, kGcKind);
+                cmpWI(kT3, int(detail::CellKind::Symbol));
+                cond(EQ, no);
+                cmpWI(kT2, int(detail::CellKind::Symbol));
+                cond(EQ, no);
                 cmpWI(kT3, int(detail::CellKind::String));
                 cond(NE, call);
                 cmpWI(kT2, int(detail::CellKind::String));
@@ -2899,13 +2907,17 @@ struct GraphEmit
         a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT2);
         cmpWI(kT2, int(ObjClass::Array));
         cond(NE, other);
+        Label& array = labels.emplace_back();
+        a.bind(array);
         ld(At::LdrW, d, o, kArrayLength);
         cmpWI(d, 0);
         cond(LT, bad);
         a.bind(end);
-        later.push_back([this, o, d, shapes = std::array<std::uint32_t, 2>{n.aux, std::uint32_t(n.imm)}, &bad, &other, &end] {
+        later.push_back([this, o, d, shapes = std::array<std::uint32_t, 2>{n.aux, std::uint32_t(n.imm)}, &bad, &other, &array, &end] {
             Label typed;
             a.bind(other);
+            cmpWI(kT2, int(ObjClass::Arguments));
+            cond(EQ, array);
             checkType(o, ty::Str, true, shapes[0] ? typed : bad);
             ld(At::LdrW, d, o, kStrLength);
             a.rawBranch(end);

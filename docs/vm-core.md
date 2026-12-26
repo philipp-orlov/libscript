@@ -18,11 +18,11 @@ until then it is a stub that knows its header and the variables it captures. The
 when it has read it. A summary stands for it (`FunctionSummary`: place, name, parameters, the names it mentions). All
 stubs of one program share its summaries, so a stub that is parsed at its first call steps over the functions inside it.
 
-A large script often comes again with small changes. `FunctionTexts` keeps what a stub needs, by the function's text, once two
-scripts in a row had a function that starts alike. The parser then compares the text and steps over it
-(`NodeExtra::known` is its summary), with no tokens and no tree. A function that has to be compiled at once after all is parsed then
-(`Compiler::whole`). Once functions came again, smaller ones are left to compile too (`ProgramFunctions::least`). Only an indirect `eval` and `VM::evalSource` use it, and a function is forgotten after four large
-scripts without it.
+A large script often comes again with small changes. `FunctionTexts` keeps the summaries and the text of the last few large
+scripts. When the next one begins, it lists their functions by the start of the text. The parser then compares the text and steps
+over it (`NodeExtra::known` is its summary), with no tokens and no tree. A function that has to be compiled at once after all is parsed then
+(`Compiler::whole`). Once functions came again, smaller ones are left to compile too (`ProgramFunctions::least`). Only an indirect `eval` and `VM::evalSource` use it, and a script is forgotten after four large
+scripts that had nothing of it.
 
 ## Using it
 
@@ -868,7 +868,10 @@ an object it inherits from, or nowhere. It also answers for an inherited getter 
 (`plainGetter`): `MegaEntry::getter` marks it, because the answer is not the same for another receiver
 (`Reflect.get(o, k, receiver)`, `megaByGetter`). An entry with a validity cell holds while the cell is valid. A new getter
 on a prototype ends the validity of its chain.
-Where other accessors are is kept apart, for `Reflect.get` and `Reflect.has` (`VM::accessors`, `accessorOf`). A call of
+Where other accessors are is kept apart (`VM::accessors`, `accessorOf`): for `Reflect.get`, `Reflect.has`, and the getters that
+a marked site calls. When all objects at a site have the same getter, optimized code runs it in place, also for several shapes
+(`getterAt`, `JNotGetter`). `super()` that reaches a constructor with nothing to do gives `this` with no call
+(`doesNothing`, `VM::emptySupers`). A call of
 `Reflect.get` that a getter in script answers, or of `f.apply(that, list)`, becomes the call of that function: the runtime puts
 it into the window of the native (`scriptVmJitCallThrough`), and compiled code enters it with no C++ frame below it.
 In optimized code, a read (`LdPoly`) or a store (`StPoly`) of more shapes than its cases goes on in the tables. A marked site

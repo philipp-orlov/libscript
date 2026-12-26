@@ -3650,7 +3650,6 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     }
     code->tier1->graphWait = 0;
     GraphJobPtr job(new GraphJob(vm, code), {vm.ctx.options.helperThreads});
-    const graph::Arena::Use use(&job->arena);
     Baseline& B = job->B;
     B.ssaOn_ = 2;
     B.waiting_ = frame;
@@ -3662,7 +3661,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         job->drop(&vm);
         return nullptr;
     };
-    graph::List<std::uint32_t> roots{0};
+    std::vector<std::uint32_t> roots{0};
     for (std::uint32_t h : code->tier1->graphHeads)
         if (h != 0)
             roots.push_back(h);
@@ -3670,6 +3669,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     if (job->facts.why)
         return fail(job->facts.why);
     for (std::uint32_t root : roots) {
+        const graph::Arena::Use use(&job->arena);  // (for as long as no helper has the job)
         auto p = std::make_unique<GraphJob::Piece>();
         p->root = root;
         p->front = graph::buildFront(job->facts, root, job->arena);

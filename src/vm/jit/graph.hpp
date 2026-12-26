@@ -142,12 +142,18 @@ struct ListAlloc
     template <class U>
     ListAlloc(const ListAlloc<U>&) noexcept
     {}
+#if defined(__SANITIZE_ADDRESS__)
+    // (Each a buffer of its own, for the sanitizer to watch.)
+    T* allocate(std::size_t n) { return std::allocator<T>().allocate(n); }
+    void deallocate(T* p, std::size_t n) noexcept { std::allocator<T>().deallocate(p, n); }
+#else
     T* allocate(std::size_t n) { return static_cast<T*>(Arena::current()->take(n * sizeof(T))); }
     void deallocate(T* p, std::size_t n) noexcept
     {
         if (Arena* const a = Arena::current())
             a->give(p, n * sizeof(T));
     }
+#endif
     friend bool operator==(const ListAlloc&, const ListAlloc&) noexcept { return true; }
     friend bool operator!=(const ListAlloc&, const ListAlloc&) noexcept { return false; }
 };

@@ -462,7 +462,12 @@ TEST(aBurstGivesItsBlocksBackToAProgramThatMakesLittle)
         CHECK_EQ(round.call({Value(300.0)}).toInt(), 300);
     // Not at once: a program ending just after its burst would pay for it for nothing.
     const std::uint64_t soon = ctx.stats().reservedBytes;
+    // (Later when the last collection took long, which it does with the checks of a sanitizer.)
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    std::this_thread::sleep_for(std::chrono::milliseconds(4000));
+#else
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+#endif
     for (int i = 0; i < 50; ++i)
         CHECK_EQ(round.call({Value(300.0)}).toInt(), 300);
     const std::uint64_t after = ctx.stats().reservedBytes;

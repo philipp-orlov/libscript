@@ -2036,6 +2036,7 @@ struct GraphLower
                 f = nullptr;
         }
         if (!f && in.c == 1 && !noted(i_, note::Shape | note::NotNum) && !nativeGuess() && i_ < code.callProf.size() && !code.callProf[i_] &&
+            (prof(i_) & 3) &&  // (it has given a number)
             (think(in.b) & ty::Obj) && (think(in.b + 2u) & ty::Num)) {
             // A variable's, never a script function so far: the functions of `Math` are the ones worth a guess.
             const Id fn = make(NOp::MathFn, 0, asTag(reg(in.b)));

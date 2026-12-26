@@ -1289,7 +1289,7 @@ struct CompileTime
         if (!on)
             return;
         const auto now = std::chrono::steady_clock::now();
-        std::fprintf(stderr, "%10.2f ms at %10.2f  %s %s, %zu instructions, block %llu tries %d matured %d\n", std::chrono::duration<double, std::milli>(now - start).count(),
+        std::fprintf(stderr, "%10.4f ms at %10.2f  %s %s, %zu instructions, block %llu tries %d matured %d\n", std::chrono::duration<double, std::milli>(now - start).count(),
                      std::chrono::duration<double, std::milli>(now.time_since_epoch()).count(), what, mapName(code).c_str(), code->code.size(),
                      static_cast<unsigned long long>(code->uid), int(code->tier2Tries), int(code->tier2Matured));
     }

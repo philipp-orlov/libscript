@@ -1513,6 +1513,25 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTablePut(std::uint64_t self, 
     return self;
 }
 
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTablePut(VM* vm, std::uint64_t self, std::uint64_t key, std::uint64_t value,
+                                                         std::uint64_t clsAndDelete) noexcept
+{
+    const JSValue o = JSValue::raw(self), k = JSValue::raw(key);
+    if (!isObject(o) || asObject(o)->cls() != ObjClass(clsAndDelete >> 1))
+        return 0;
+    bi::TableState* t = bi::tableOf(asObject(o));
+    if (!t || (t->weak && !isObject(k)))
+        return 0;
+    try {
+        if (clsAndDelete & 1)
+            return JSValue::boolean(t->remove(k)).bits;
+        t->set(bi::storedKey(*vm, k), t->isMap ? JSValue::raw(value) : JSValue::undefined());
+        return self;
+    } catch (...) {
+        return 0;
+    }
+}
+
 JSObject* newTableObject(VM& vm, JSFunction* f)
 {
     const bi::Kind& k = bi::kindOf(f->rare()->nativeData);

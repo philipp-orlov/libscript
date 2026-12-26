@@ -682,6 +682,9 @@ int objGetOwnProperty(VM& vm, JSObject* o, Key key, PropDesc* out);
 int objDefineOwnProperty(VM& vm, JSObject* o, Key key, const PropDesc& desc);
 int objHasProperty(VM& vm, JSObject* o, Key key);
 int objSet(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver);
+/// The same where that stores or adds a data property of `o` itself, with `o` or a proxy of it as the receiver whose handler
+/// has no trap for it: with no code run. False: nothing has happened.
+bool setThrough(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver) noexcept;
 int objDelete(VM& vm, JSObject* o, Key key);
 /// The prototype as an owned value, an object or null.
 int objGetPrototypeOf(VM& vm, JSObject* o, Handle* out);

@@ -174,6 +174,14 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self,
 /// `self.delete(key)`. No script runs and no cell is made; a key or a table for which one would be is not answered.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTablePut(std::uint64_t self, std::uint64_t key, std::uint64_t value,
                                                             std::uint64_t clsAndDelete);
+/// The same with any key, for code that may make cells here: self, the boolean, or 0 (nothing has happened).
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTablePut(VM* vm, std::uint64_t self, std::uint64_t key, std::uint64_t value,
+                                                         std::uint64_t clsAndDelete) noexcept;
+/// `Reflect.get(target, key)` (`how` 0), `Reflect.has(target, key)` (2), `Reflect.getPrototypeOf(target)` (16) and
+/// `Reflect.set`: the answer, borrowed, or 0 where nothing has happened and the function itself has to be called.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t target, std::uint64_t key, std::uint32_t how) noexcept;
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflectSet(VM* vm, std::uint64_t target, std::uint64_t key, std::uint64_t value,
+                                                           std::uint64_t receiver) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key);
 /// `o[k]` of a dictionary object and an atom or symbol key, for compiled code whose megamorphic table missed: the value's
 /// bits, or 0 (not that case, or no data property: the general read runs).

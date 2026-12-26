@@ -5880,7 +5880,7 @@ int jitGetSuperProp(VM& vm, std::uint32_t index)
 /// After a read of `key` on `o` found a data property where a cache may say so: remember it in the megamorphic table.
 void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
 {
-    if (!vm.megaRead || key == vm.atoms.length || hasElems(o))
+    if (!vm.megaRead || key == vm.atoms.length || o->cls() == ObjClass::Arguments)
         return;
     // (A name that is an index, or a typed array's, is answered by elements on objects of the same shape.)
     double numeric;
@@ -5926,7 +5926,7 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
         if (!holder) {
             // Nowhere: undefined, as long as the prototypes stay as they are.
             for (JSObject* p = o; p; p = p->proto(vm))
-                if (answersForKeys(p))
+                if (answersForKeys(p) && p->cls() != ObjClass::Array)  // (no index gets here)
                     return;
             // (An object without a prototype: its shape alone says so. The compiled code asks for a holder, which it does not
             // read, and a cell.)

@@ -797,7 +797,9 @@ NATIVE(reflectOp)
                 megaLearnRead(vm, o, k);
             break;
         case 1:
-            status = objSet(vm, o, k, arg(args, argc, 2), argc > 3 ? args[3] : args[0]);
+            status = setThrough(vm, o, k, arg(args, argc, 2), argc > 3 ? args[3] : args[0])
+                         ? 1
+                         : objSet(vm, o, k, arg(args, argc, 2), argc > 3 ? args[3] : args[0]);
             result = status < 0 ? JSValue::exception() : JSValue::boolean(status == 1);
             break;
         case 2:
@@ -830,6 +832,66 @@ NATIVE(reflectOp)
     }
     detail::decRef(k);
     return result;
+}
+
+/// What `Reflect.get` (`how` 0, whoever the receiver is), `Reflect.has` (2) and `Reflect.getPrototypeOf` (16) answer of a data
+/// property, borrowed; 0 where code of the program would run, or an error is thrown.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t target, std::uint64_t key, std::uint32_t how) noexcept
+{
+    const JSValue t = JSValue::raw(target), k = JSValue::raw(key);
+    if (!isObject(t) || asObject(t)->cls() == ObjClass::Proxy || asObject(t)->cls() == ObjClass::Function)
+        return 0;
+    JSObject* const o = asObject(t);
+    if (how == 16) {
+        JSObject* const p = o->proto(*vm);
+        return p ? toJSValue(p).bits : JSValue::null().bits;
+    }
+    if (hasElems(o)) {
+        const auto* const a = static_cast<const JSArray*>(o);
+        std::uint32_t at = k.isInt32() ? std::uint32_t(k.asInt32()) : ~0u;
+        if (k.isInt32() || (isString(k) && asString(k)->interned && arrayIndexOf(k.asCell(), &at)))
+            return at >= a->length || a->holeAt(at) ? 0 : how ? JSValue::boolean(true).bits : a->get(at).bits;
+        if (o->cls() == ObjClass::Array && k.bits == JSValue::cell(vm->atoms.length).bits)
+            return how ? JSValue::boolean(true).bits : JSValue::boxNumber(double(a->length)).bits;
+    }
+    if (!isSymbol(k) && !(isString(k) && asString(k)->interned))
+        return 0;
+    try {
+        if (how && o->cls() == ObjClass::Plain && o->findOwn(*vm, k.asCell()))
+            return JSValue::boolean(true).bits;
+        JSValue found;
+        if (!megaGet(*vm, o, k.asCell(), &found)) {
+            (void)vm->megaTable();
+            megaLearnRead(*vm, o, k.asCell());
+            if (!megaGet(*vm, o, k.asCell(), &found))
+                return 0;
+        }
+        return how ? JSValue::boolean(vm->megaRead[VM::megaSlot(o->h.shape, k.asCell())].index != VM::kMegaAbsent).bits : found.bits;
+    } catch (...) {
+        return 0;
+    }
+}
+/// `Reflect.set(target, key, value, receiver)`: true where `setThrough` stored it, else 0.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflectSet(VM* vm, std::uint64_t target, std::uint64_t key, std::uint64_t value,
+                                                           std::uint64_t receiver) noexcept
+{
+    const JSValue t = JSValue::raw(target), k = JSValue::raw(key);
+    return isObject(t) && (isSymbol(k) || (isString(k) && asString(k)->interned)) &&
+                   setThrough(*vm, asObject(t), k.asCell(), JSValue::raw(value), JSValue::raw(receiver))
+               ? JSValue::boolean(true).bits
+               : 0;
+}
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflectGetDirect(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    return argc < 2 ? 0 : scriptVmReflect(vm, thisAndArgs[1].bits, thisAndArgs[2].bits, 0);
+}
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflectHasDirect(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    return argc < 2 ? 0 : scriptVmReflect(vm, thisAndArgs[1].bits, thisAndArgs[2].bits, 2);
+}
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflectSetDirect(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    return argc < 3 ? 0 : scriptVmReflectSet(vm, thisAndArgs[1].bits, thisAndArgs[2].bits, thisAndArgs[3].bits, thisAndArgs[argc > 3 ? 4 : 1].bits);
 }
 
 NATIVE(reflectOwnKeys)
@@ -1204,9 +1266,9 @@ void installMore(VM& vm)
     defineGlobal(vm, "Reflect", toJSValue(reflect));
     method(vm, reflect, "apply", reflectApply, 3);
     method(vm, reflect, "construct", reflectConstruct, 2);
-    method(vm, reflect, "get", reflectOp, 2, reinterpret_cast<void*>(0));
-    method(vm, reflect, "set", reflectOp, 3, reinterpret_cast<void*>(1));
-    method(vm, reflect, "has", reflectOp, 2, reinterpret_cast<void*>(2));
+    method(vm, reflect, "get", reflectOp, 2, reinterpret_cast<void*>(0))->rare()->direct = scriptVmReflectGetDirect;
+    method(vm, reflect, "set", reflectOp, 3, reinterpret_cast<void*>(1))->rare()->direct = scriptVmReflectSetDirect;
+    method(vm, reflect, "has", reflectOp, 2, reinterpret_cast<void*>(2))->rare()->direct = scriptVmReflectHasDirect;
     method(vm, reflect, "deleteProperty", reflectOp, 2, reinterpret_cast<void*>(3));
     method(vm, reflect, "defineProperty", reflectOp, 3, reinterpret_cast<void*>(4));
     method(vm, reflect, "getOwnPropertyDescriptor", reflectOp, 2, reinterpret_cast<void*>(5));

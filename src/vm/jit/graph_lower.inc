@@ -1641,13 +1641,24 @@ struct GraphLower
         using namespace graph;
         constexpr std::int64_t kVm = CCallee::kVm, kImm = CCallee::kImm;
         const Ins& in = code.code[i_];
-        if (noted(i_, note::Shape | note::Miss) || in.c > 3)
+        if (noted(i_, note::Shape | note::Miss) || in.c > 4)
             return false;
         const auto arg = [&](unsigned k) { return asTag(reg(in.b + 1u + k)); };  // (0: the receiver)
         const auto callee = [&](JSFunction* f) {
             B.holdValue(toJSValue(f));
             ckBits(asTag(reg(in.b)), toJSValue(f).bits);
         };
+        if (in.c >= 3)
+            if (JSFunction* f = nativeGuess(); f && f->rare()->native == reflectOpNative() && f->rare()->nativeData == reinterpret_cast<void*>(1)) {
+                callee(f);
+                const Id v = callC(ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmReflectSet), {kVm, 0, 1, 2, 3}, arg(1), arg(2), arg(3));
+                at(v).in[3] = arg(in.c == 4 ? 4 : 1);
+                at(v).cond = 2;
+                def(v);
+                return true;
+            }
+        if (in.c > 3)
+            return false;
         if (JSFunction* f = B.ssaArrayCallee(i_)) {
             callee(f);
             const Id o = arg(0);
@@ -1701,6 +1712,15 @@ struct GraphLower
                 def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaHasOwn), {kVm, 0, 1}, arg(from), arg(from + 1)));
                 return true;
             }
+            if (nat == tableSetNative() || nat == tableDeleteNative()) {
+                callee(f);
+                const bool pair = nat == tableSetNative() && in.c == 2;
+                const Id v = callC(nat == tableSetNative() ? ty::Obj : ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmTablePut),
+                                   {kVm, 0, 1, pair ? 2 : kImm, kImm + (std::int64_t(tableClassOf(f->rare()->nativeData)) << 1 | (nat == tableDeleteNative()))},
+                                   arg(0), arg(1), pair ? arg(2) : kNo);
+                def(v);
+                return true;
+            }
             if (nat == dataViewAccessNative())
                 return viewCall(f);
             return false;
@@ -1710,6 +1730,29 @@ struct GraphLower
             return false;
         const FastNative nat = f->rare()->native;
         const auto data = reinterpret_cast<std::uintptr_t>(f->rare()->nativeData);
+        if (nat == reflectOpNative() || nat == reflectProtoNative()) {
+            callee(f);
+            const std::int64_t how = nat == reflectOpNative() ? std::int64_t(data) : 16;
+            def(callC(how == 2 ? ty::Bool : how ? ty::Obj | ty::Null : ty::Any & ~(ty::Hole | ty::Uninit | ty::Box),
+                      reinterpret_cast<std::uint64_t>(&scriptVmReflect), {kVm, 0, 1, kImm + how}, arg(1),
+                      in.c > 1 ? arg(2) : konst(JSValue::undefined())));
+            return true;
+        }
+        if (nat == arrayIsArrayNative()) {
+            callee(f);
+            def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphIsArray), {0}, arg(1)));
+            return true;
+        }
+        if (nat == objectIsNative() && in.c == 2) {
+            callee(f);
+            def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphObjectIs), {0, 1}, arg(1), arg(2)));
+            return true;
+        }
+        if (nat == numberIsNative() && in.c == 1) {
+            callee(f);
+            def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphNumberIs), {0, kImm + std::int64_t(data)}, arg(1)));
+            return true;
+        }
         if (nat == regexpTestNative()) {
             callee(f);
             const Id o = arg(0), s = arg(1);
@@ -1830,6 +1873,40 @@ struct GraphLower
             return JSValue::boxNumber(double(tableSizeOf(o))).bits;
         (void)vm;
         return 0;
+    }
+    static std::uint64_t graphIsArray(std::uint64_t x) noexcept
+    {
+        JSValue v = JSValue::raw(x);
+        while (isObject(v) && proxyOf(asObject(v))) {
+            const ProxyState* const ps = proxyOf(asObject(v));
+            if (!isObject(ps->handler))
+                return 0;
+            v = ps->target;
+        }
+        return JSValue::boolean(isArrayExotic(v)).bits;
+    }
+    static std::uint64_t graphObjectIs(std::uint64_t a, std::uint64_t b) noexcept
+    {
+        const JSValue x = JSValue::raw(a), y = JSValue::raw(b);
+        if (x.isNumber() && y.isNumber()) {
+            const double d = x.asNumber(), e = y.asNumber();
+            return JSValue::boolean(d != d ? e != e : d == e && std::signbit(d) == std::signbit(e)).bits;
+        }
+        try {
+            return JSValue::boolean(strictEquals(x, y)).bits;
+        } catch (...) {
+            return 0;
+        }
+    }
+    /// `Number.isInteger` (0), `isNaN` (1), `isFinite` (2), `isSafeInteger` (3).
+    static std::uint64_t graphNumberIs(std::uint64_t x, std::uint64_t mode) noexcept
+    {
+        const JSValue v = JSValue::raw(x);
+        const double d = v.isNumber() ? v.asNumber() : 0;
+        return JSValue::boolean(v.isNumber() && (mode == 1   ? d != d
+                                                 : mode == 2 ? std::isfinite(d)
+                                                             : std::isfinite(d) && std::trunc(d) == d && (!mode || std::fabs(d) <= 9007199254740991.0)))
+            .bits;
     }
     static std::uint64_t graphLocaleCompare(std::uint64_t a, std::uint64_t b) noexcept
     {

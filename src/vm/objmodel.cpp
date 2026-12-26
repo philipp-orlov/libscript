@@ -713,6 +713,22 @@ int objHasProperty(VM& vm, JSObject* o, Key key)
     return vm.exception.isUndefined() ? 0 : -1;
 }
 
+bool setThrough(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver) noexcept
+{
+    if (o->cls() != ObjClass::Plain || !isObject(receiver))
+        return false;
+    if (asObject(receiver) != o) {
+        ProxyState* const ps = asObject(receiver)->cls() == ObjClass::Proxy ? proxyOf(asObject(receiver)) : nullptr;
+        if (!ps || ps->target != toJSValue(o))
+            return false;
+        JSValue trap;
+        for (VM::TrapKey* t : {trapKeyOf(vm, "getOwnPropertyDescriptor"), trapKeyOf(vm, "defineProperty")})
+            if (!knownTrap(vm, ps, t, &trap) || !trap.isUndefined())
+                return false;
+    }
+    return megaPut(vm, o, key, value);
+}
+
 int objSet(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver)
 {
     if (proxyOf(o))

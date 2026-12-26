@@ -2212,29 +2212,6 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTrapOpen(VM* vm, std::uint64_
     return trapAnswersFreely(*vm, JSValue::raw(proxy), key);
 }
 
-/// `Reflect.get(o, k)` (`how` 0), `Reflect.has(o, k)` (2) and `Reflect.getPrototypeOf(o)` (16) for the SSA tier, of a plain
-/// object and a name the megamorphic table knows on it: the answer (borrowed, as a property read's), or 0.
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaReflect(VM* vm, std::uint64_t object, std::uint64_t key, std::uint32_t how) noexcept
-{
-    const JSValue o = JSValue::raw(object), k = JSValue::raw(key);
-    if (!isObject(o) || asObject(o)->cls() == ObjClass::Proxy || asObject(o)->cls() == ObjClass::Function)
-        return 0;
-    if (how == 16) {
-        JSObject* const p = asObject(o)->proto(*vm);
-        return p ? toJSValue(p).bits : JSValue::null().bits;
-    }
-    if (!k.isCell() || !(isSymbol(k) || (isString(k) && asString(k)->interned)))
-        return 0;
-    JSValue found;
-    if (how == 2) {
-        if (asObject(o)->cls() == ObjClass::Plain && asObject(o)->findOwn(*vm, k.asCell()))
-            return JSValue::boolean(true).bits;
-        const MegaEntry& e = vm->megaRead[VM::megaSlot(asObject(o)->h.shape, k.asCell())];
-        return megaGet(*vm, asObject(o), k.asCell(), &found) ? JSValue::boolean(e.index != VM::kMegaAbsent).bits : 0;
-    }
-    return megaGet(*vm, asObject(o), k.asCell(), &found) ? found.bits : 0;
-}
-
 /// `s.charAt(i)` for the SSA tier: the string the VM keeps for a unit below 256 (borrowed), or 0 when it is not that case.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCharAt(VM* vm, StringCell* s, std::uint32_t at) noexcept
 {

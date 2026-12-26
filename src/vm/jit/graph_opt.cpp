@@ -74,7 +74,7 @@ std::uint16_t writesOf(const Node& n) noexcept
     case NOp::StLit: return mm::Elem | mm::Len;
     case NOp::ArrCall: return mm::Elem | mm::Len;
     case NOp::StFrame: return mm::Frame;
-    case NOp::CallC: return n.cond ? mm::Slot : 0;  // (a regular expression's `lastIndex`)
+    case NOp::CallC: return n.cond == 1 ? mm::Slot : n.cond ? mm::All : 0;  // (1: a regular expression's `lastIndex`)
     // (What a cold allocation runs is a scan at most: nothing the code has looked at changes.)
     case NOp::NewObj: case NOp::NewArr: case NOp::NewClos: case NOp::NewBox: return 0;
     // (`cond`: it runs no script, and changes what `imm` says.)

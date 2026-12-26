@@ -541,7 +541,7 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
             const bool named = index < a->length && a->holeAt(index) && receiver->findOwn(vm, key);
             const bool absent = index >= a->length || a->holeAt(index);
             if (!named && !(absent && chainIntercepts(vm, receiver, key))) {
-                if (index >= a->length && (receiver->h.flags & cellflags::kNotExtensible))
+                if (absent && (receiver->h.flags & cellflags::kNotExtensible))
                     return refuse(vm, strict, "Cannot add property, object is not extensible");
                 retain(value);
                 if (a->setAt(vm, index, value))

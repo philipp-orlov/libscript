@@ -280,6 +280,15 @@ int compareJump(VM& vm, Op op, JSValue a, JSValue b)
 /// The same for the SSA tier: `kStepJump`, `kStepFall`, or 0.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCompareJump(VM* vm, std::uint64_t a, std::uint64_t b, std::uint32_t op)
 {
+    if (isString(JSValue::raw(a)) && isString(JSValue::raw(b)) && Op(op) >= Op::JLt && Op(op) <= Op::JNotGe) {
+        // By how the texts compare (bit 0 less, 1 the same, 2 greater): JLt, JLe, JGt, JGe, then those negated.
+        static_assert(int(Op::JLe) == int(Op::JLt) + 1 && int(Op::JGt) == int(Op::JLt) + 2 && int(Op::JGe) == int(Op::JLt) + 3 &&
+                      int(Op::JNotLt) == int(Op::JLt) + 4 && int(Op::JNotGe) == int(Op::JLt) + 7);
+        static constexpr std::uint8_t kTaken[8] = {1, 3, 4, 6, 6, 4, 3, 1};
+        const int c = compareStrings(JSValue::raw(a), JSValue::raw(b));
+        const std::uint64_t taken = kTaken[op - std::uint32_t(Op::JLt)] >> (c + 1) & 1u;  // (`c` is -1, 0 or 1)
+        return kStepFall ^ ((kStepFall ^ kStepJump) & (0 - taken));
+    }
     const int taken = compareJump(*vm, Op(op), JSValue::raw(a), JSValue::raw(b));
     return taken < 0 ? 0 : taken ? kStepJump : kStepFall;
 }
@@ -1762,6 +1771,14 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNative(VM* vm, JSFunction* f,
         return 0;
     }
 }
+/// The same for `f.call(that, ...)`: the direct way first, when `f` has one.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNativeOf(VM* vm, JSFunction* f, JSValue* thisAndArgs, std::uint32_t argc)
+{
+    if (const DirectNative direct = otherRealm(*vm, f) ? nullptr : f->rare()->direct)
+        if (const std::uint64_t answer = direct(vm, thisAndArgs, argc))
+            return answer;
+    return scriptVmJitNative(vm, f, thisAndArgs, argc);
+}
 
 /// `new Uint8Array(n)` (or another kind's constructor `f`) from compiled code, as `callPrepare` makes it, the frame's
 /// `pc` and the stack top already set. Owned result handed over, or 0 with the exception pending.
@@ -1940,7 +1957,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaParseInt(VM* vm, std::uint64_
 
 /// `s.includes(k, from)` and its family (`how`: their data) for the SSA tier, of strings and a `from` that is an int32 or
 /// undefined, or `a.includes(v, from)` and `a.indexOf` (`how` 16 and 17): the answer, no cell, or 0 when it is not that case.
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaSearch(VM*, std::uint64_t self, std::uint64_t needle, std::uint64_t from,
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaSearch(VM* vm, std::uint64_t self, std::uint64_t needle, std::uint64_t from,
                                                           std::uintptr_t how) noexcept
 {
     const JSValue args[2] = {JSValue::raw(needle), JSValue::raw(from)};
@@ -1950,7 +1967,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaSearch(VM*, std::uint64_t sel
     try {
         if (how >= 16) {
             JSValue out;
-            return arraySearchQuick(in, args[0], args[1], how == 16, &out) ? out.bits : 0;
+            return arraySearchQuick(*vm, in, args[0], args[1], how == 16, &out) ? out.bits : 0;
         }
         return isString(in) && isString(args[0]) ? stringSearchQuick(in, args[0], args[1], int(how)).bits : 0;
     } catch (...) {
@@ -2173,6 +2190,7 @@ constexpr std::int32_t kRareBoundTarget = std::int32_t(offsetof(Rare, boundTarge
 constexpr std::int32_t kRareBoundThis = std::int32_t(offsetof(Rare, boundThis));
 constexpr std::int32_t kRareBoundArgs = std::int32_t(offsetof(Rare, boundArgs));
 constexpr std::int32_t kRareData = std::int32_t(offsetof(Rare, nativeData));
+constexpr std::int32_t kRareDirect = std::int32_t(offsetof(Rare, direct));
 constexpr std::int32_t kRareHome = std::int32_t(offsetof(Rare, home));
 constexpr std::int32_t kRareFieldInit = std::int32_t(offsetof(Rare, fieldInit));
 constexpr std::int32_t kGcKind = std::int32_t(offsetof(detail::GCObject, kind));
@@ -5633,17 +5651,22 @@ void Baseline::emit(std::uint32_t i)
         return;
     }
     case Op::ToConcat: {
-        // A string already, most often: nothing to do when it stays in its register.
+        // A string already, most often, or a number: nothing to do when it stays in its register.
         if (in.a != in.b) {
             helperOp(i, &helperThunk<jitToConcat>);
             return;
         }
         Label& other = slow(i, &helperThunk<jitToConcat>);
+        Label done;
         a_.mov(RAX, R(in.b));
+        a_.test(RAX, R14);
+        a_.jcc(CNE, done);
         needString(RAX, other);
+        a_.bind(done);
         return;
     }
     case Op::StrCat: helperOp(i, &helperThunk<jitStrCat>); return;
+    case Op::AppendAll: helperOp(i, &helperThunk<jitAppendAll>); return;
     case Op::ToNumber: helperOp(i, &helperThunk<jitToNumber>); return;
     case Op::Exp: {
         Label& bad = slow(i, &helperThunk<jitBinary>);
@@ -5896,8 +5919,55 @@ void Baseline::emit(std::uint32_t i)
         a_.bind(done);
         return;
     }
-    case Op::NewRegExp: helperOp(i, &helperThunk<jitNewRegExp>); return;
-    case Op::SharedRegExp: helperOp(i, &helperThunk<jitSharedRegExp>); return;
+    case Op::NewRegExp: case Op::SharedRegExp: {
+        const HelperFn helper = in.opcode() == Op::NewRegExp ? &helperThunk<jitNewRegExp> : &helperThunk<jitSharedRegExp>;
+        if (in.opcode() == Op::NewRegExp) {
+            const StringView flags = asString(code_->consts[in.c])->text();
+            if (!vm_.shareMatchLiterals || !regExpArgument(&in) || flags.find(u'y') != StringView::npos) {
+                helperOp(i, helper);
+                return;
+            }
+        }
+        // The one RegExp of the literal's site, while it is there and `RegExp.prototype` is as made (`bi::sharedRegExpLiteral`,
+        // `bi::argRegExpLiteral`).
+        Label& other = slow(i, helper);
+        if (in.opcode() == Op::NewRegExp) {
+            // (Which of them it is goes by the name it was read by, a little before; the callee is compared.)
+            JSValue taker = vm_.regexpTakers[0];
+            for (std::uint32_t j = i; j-- > 0 && i - j < 16;)
+                if (const Ins& read = code_->code[j]; read.opcode() == Op::GetProp && read.a == in.a - 2u) {
+                    const JSValue* const named = vm_.protos.string->findOwn(vm_, code_->atoms[read.c]);
+                    for (const JSValue v : vm_.regexpTakers)
+                        if (named && v == *named)
+                            taker = v;
+                    break;
+                }
+            a_.mov(RAX, R(in.a - 2u));
+            a_.movImm(RCX, taker.bits);
+            a_.cmp(RAX, RCX);
+            a_.jcc(CNE, other);
+            a_.mov(RAX, R(in.a - 1u));
+            needString(RAX, other);
+        }
+        a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&vm_.regexpEpoch));
+        a_.mov32(RAX, mem(RCX, 0));
+        a_.alu32(7, RAX, mem(R12, kVmGlobalEpoch));
+        a_.jcc(CNE, other);
+        const JSValue pattern = code_->consts[in.b], flags = code_->consts[in.c];
+        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&vm_.regexpLiteral(pattern, flags)));
+        a_.movImm(RAX, pattern.bits);
+        a_.cmp(RAX, mem(RDX, std::int32_t(offsetof(VM::RegExpLiteral, pattern))));
+        a_.jcc(CNE, other);
+        a_.movImm(RAX, flags.bits);
+        a_.cmp(RAX, mem(RDX, std::int32_t(offsetof(VM::RegExpLiteral, flags))));
+        a_.jcc(CNE, other);
+        a_.mov(RAX, mem(RDX, std::int32_t(offsetof(VM::RegExpLiteral, shared))));
+        a_.test(RAX, RAX);
+        a_.jcc(CE, other);
+        retainF(RAX);
+        write(in.a, RAX);
+        return;
+    }
     case Op::EnvHas: helperOp(i, &helperThunk<jitEnvHas>); return;
     case Op::ArgMap: helperOp(i, &helperThunk<jitArgMap>); return;
     case Op::ArgLoad: helperOp(i, &helperThunk<jitArgLoad>); return;
@@ -6415,7 +6485,7 @@ bool Baseline::truncatedUse(std::uint32_t i)
 /// `s += t` where `s` builds a string: one character to a string that is this register's own and has room, in line.
 void Baseline::append(std::uint32_t i, const Ins& in)
 {
-    Label& bad = slow(i, &helperThunk<jitBinary>);
+    Label& bad = slow(i, &helperThunk<jitAppend>);
     a_.mov(RAX, R(in.a));
     needString(RAX, bad);
     if (def_) {
@@ -6498,7 +6568,7 @@ void Baseline::arith(std::uint32_t i, const Ins& in)
         if (op != Op::Div)
             a_.jmp(done);
         a_.bind(dbl);
-        if (op == Op::Add && in.a == in.b) {
+        if (op == Op::Add && in.a == in.b && !def_) {
             // `s += t` into a string only this register holds, with room: the characters copied in place.
             Label notCell;
             needString(RAX, notCell);  // (a BigInt, an object: not a string to append to)
@@ -8946,7 +9016,23 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             }
     
     };
-    Label nativeBody;
+    Label nativeBody, viaTrampoline;
+    // What the runtime reads of this frame while it runs: where it is, and how far its registers go.
+    auto tellFrame = [&] {
+        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
+        a_.mov(mem(R13, kFramePc), RDI);
+        a_.lea(RDI, R(code_->nregs));
+        a_.mov(mem(R12, kVmStackTop), RDI);
+    };
+    // The usual case of a native (`Rare::direct`): `fn`, or what is in r8 when there is none.
+    auto callDirect = [&](DirectNative fn) {
+        a_.mov(RDI, R12);
+        a_.lea(RSI, R(base + 1));
+        a_.movImm(RDX, argc);
+        if (fn)
+            a_.movImm(R8, reinterpret_cast<std::uint64_t>(fn));
+        a_.callC(R8);
+    };
     if (in.opcode() == Op::Call && (optimizing() || ssa_)) {
         // The native function the callee most likely is (a constant, or the method of that name of a built-in
         // prototype), when nothing is done in place for it: one compare, then its call. Any other callee goes on below.
@@ -9022,6 +9108,18 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                 continue;
             }
 #endif
+            if (const DirectNative direct = otherRealm(vm_, f) ? nullptr : f->rare()->direct) {
+                Label other;
+                a_.jcc(CNE, other);
+                tellFrame();
+                callDirect(direct);
+                a_.test(RAX, RAX);
+                a_.jcc(CNE, native);
+                a_.mov(RAX, R(base));
+                a_.jmp(viaTrampoline);
+                a_.bind(other);
+                continue;
+            }
             a_.jcc(CE, nativeBody);
         }
     }
@@ -9483,16 +9581,28 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.mov(RSI, RAX);
             a_.lea(RDX, R(base + 2));
             a_.movImm(RCX, argc - 1);
-            a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitNative));
+            a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitNativeOf));
             a_.callC(RAX);
             a_.jmp(native);
             a_.bind(notCall);
         }
         a_.bind(nativeBody);
-        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
-        a_.mov(mem(R13, kFramePc), RDI);
-        a_.lea(RDI, R(code_->nregs));
-        a_.mov(mem(R12, kVmStackTop), RDI);
+        tellFrame();
+        if (!vm_.realmBits) {
+            // A native with a direct way in, and of this realm (the first): that way first.
+            a_.testI32(mem(RAX, kFnFlags), std::int32_t(JSFunction::kRealmMask));
+            a_.jcc(CNE, viaTrampoline);
+            a_.mov(RCX, mem(RAX, kObjSlots));
+            a_.mov(RCX, mem(RCX, -16));
+            a_.mov(R8, mem(RCX, kRareDirect));
+            a_.test(R8, R8);
+            a_.jcc(CE, viaTrampoline);
+            callDirect(nullptr);
+            a_.test(RAX, RAX);
+            a_.jcc(CNE, native);
+            a_.mov(RAX, R(base));
+        }
+        a_.bind(viaTrampoline);
 #if !defined(_WIN32)
         {
             // A leaf (`JSFunction::kLeaf`): its function called here, with what the trampoline would give it.
@@ -10596,8 +10706,17 @@ JSValue enterTier1(VM& vm, Tier1Code* code, std::uint32_t index)
     return JSValue::raw(bits);
 }
 
+std::uint64_t enterTier1Again(VM& vm, Frame* fr, const Tier1Code* code)
+{
+    const std::uint64_t bits = stubsMade.load(std::memory_order_relaxed)->run(&vm, fr, nullptr, code->entry);
+    if (bits == 0 && pendingException) [[unlikely]]
+        std::rethrow_exception(std::exchange(pendingException, nullptr));
+    return bits;
+}
+
 #else
 
+std::uint64_t enterTier1Again(VM&, Frame*, const Tier1Code*) { return 0; }
 bool tier1Available() noexcept { return false; }
 void compileTier1(VM&, CodeBlock* code) { code->tier1Failed = true; }
 void releaseTier1(Tier1Code*, VM*) noexcept {}

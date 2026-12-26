@@ -80,6 +80,9 @@ using CallHook = JSValue (*)(struct VM&, JSValue callee, JSValue thisValue, cons
 
 /// A function written in C++, called without making an argument vector. Returns an owned value or the exception sentinel.
 using FastNative = JSValue (*)(struct VM&, JSValue thisValue, const JSValue* args, std::uint32_t argc, void* data);
+/// The usual case of a native for compiled code, which calls it with nothing around it: it runs no script and throws nothing.
+/// Its answer is handed over (`VM::handOver`), or 0: not that case, and nothing has happened, so the native itself is called.
+using DirectNative = std::uint64_t(SCRIPT_JIT_ABI*)(struct VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept;
 
 /// Names the runtime itself looks up, interned once and held for the VM's life.
 struct Atoms
@@ -441,6 +444,10 @@ struct RealmState
     /// The RegExp constructor and `RegExp.prototype.exec` as made, and the slots a plain RegExp counts on staying as they are.
     JSValue regexpCtor = JSValue::undefined();
     JSValue regexpExec = JSValue::undefined();
+    /// `match`, `search`, `matchAll`, `replace`, `replaceAll` and `split` of `String.prototype` as made: what they are given
+    /// a RegExp for, none of them shows it to the program while `RegExp.prototype` is as made.
+    JSValue regexpTakers[6] = {JSValue::undefined(), JSValue::undefined(), JSValue::undefined(),
+                               JSValue::undefined(), JSValue::undefined(), JSValue::undefined()};
     JSValue promiseCtor = JSValue::undefined();  ///< the Promise constructor as made
     JSValue arrayConstructor = JSValue::undefined();    ///< the Array constructor as made
     /// What `RegExp.$1`, `RegExp.lastMatch` and the like read: the last successful match of a RegExp made by the constructor.
@@ -535,6 +542,11 @@ struct RealmState
     /// 512 entries: a program with many literals (a lexer, an assembler's parser) keeps them all. Out of the VM, whose
     /// other fields keep their places.
     std::vector<RegExpLiteral> regexpLiterals = std::vector<RegExpLiteral>(512);
+    /// The one entry a literal can have. All bits of the addresses count: large texts lie at multiples of their size.
+    RegExpLiteral& regexpLiteral(JSValue pattern, JSValue flags) noexcept
+    {
+        return regexpLiterals[((pattern.bits ^ (flags.bits << 9)) * 0x9E3779B97F4A7C15u) >> 55];
+    }
     std::uint32_t arrayRootShape = 0;
     std::uint32_t argumentsCalleeShape = 0;  ///< of one with `callee` and nothing else (a sloppy function's)
     std::uint32_t argumentsRootShape = 0;  ///< of an arguments object with no property of its own (0: not known yet)
@@ -793,6 +805,8 @@ struct VM : EngineRuntime, RealmState
     void noteHoleShape(CodeBlock* code, std::uint32_t index, JSArray* a);
     /// `holeStoreCell` and an `Array.prototype` with no elements: whether a hole store into a plain array is plain now.
     bool plainHoleStores();
+    /// What `holeStoreCell` found, while it holds; false also when it has to be asked.
+    bool holeCellPlain() const noexcept { return holeCell_ && holeCell_->valid && holePlain_; }
     /// Whether a hole of `a`, or an index past its end, is met by nothing: no index among its own names, no element and no
     /// proxy above it.
     bool plainHoles(JSArray* a);
@@ -918,6 +932,9 @@ struct VM : EngineRuntime, RealmState
         JSValue callee = JSValue::undefined();
         JSValue self = JSValue::undefined();
         JSFunction* fn = nullptr;
+        /// After a call in a deferred frame: the compiled code whose function was found fit, and `this` as it gets it.
+        mutable const struct Tier1Code* fit = nullptr;
+        mutable JSValue bound = JSValue::undefined();
     };
     RepeatedCall prepareCall(JSValue callee, JSValue thisValue);
     /// One call of what `prepareCall` set up, from the same native frame.
@@ -1216,14 +1233,6 @@ struct VM : EngineRuntime, RealmState
     /// the text for them: an error made again in the same place takes that text, joined to its own first line.
     Vec<std::uint64_t> stackSeen;
     JSValue stackSeenText = JSValue::undefined();
-    /// Short strings a match cut out of a text twice running (`bi::partOf`), each where a hash of its units puts it,
-    /// so that the same text cut again is the same cell: no cell made, and one text held once. `recentTags` has the
-    /// hash of the last part that came to each place, kept or not: a part is kept when it comes a second time, so
-    /// parts that are all different (ids) cost a compare and make no traffic here. Each kept string holds a count; let
-    /// go of with the roots.
-    static constexpr std::size_t kRecentParts = 1024;
-    JSValue recentParts[kRecentParts];
-    std::uint32_t recentTags[kRecentParts] = {};
     bool typedLengthKnown(const JSObject* proto) const noexcept
     {
         return typedLengthEpoch == globalEpoch && proto && (proto == typedLengthProto[0] || proto == typedLengthProto[1]);

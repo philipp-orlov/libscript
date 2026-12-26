@@ -59,11 +59,27 @@ struct Ins
     }
 };
 
-/// Whether the `NewRegExp` at `in` makes the first argument of the call that follows it (`s.match(/a/)`): the literal is
-/// then made by `bi::argRegExpLiteral`, which looks at the callee and at `this`. (No `NewRegExp` ends a function.)
+/// Whether the `NewRegExp` at `in` makes the first argument of the call that follows it (`s.match(/a/)`), with nothing but
+/// loads of the other arguments between them (`s.replace(/a/g, "b")`): the literal is then made by `bi::argRegExpLiteral`,
+/// which looks at the callee and at `this`. (No `NewRegExp` ends a function, and neither does a load.)
 inline bool regExpArgument(const Ins* in) noexcept
 {
-    return in[1].opcode() == Op::Call && in[1].b + 2u == in->a && in[1].c >= 1;
+    const Ins* next = in + 1;
+    for (;; ++next) {
+        switch (next->opcode()) {
+        case Op::LoadK: case Op::LoadInt: case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse:
+        case Op::GetUpval: case Op::Closure:
+            break;
+        case Op::Mov: case Op::GetBox:
+            if (next->b == in->a)
+                return false;
+            break;
+        case Op::Call: return next->b + 2u == in->a && next->c >= 1;
+        default: return false;
+        }
+        if (next->a <= in->a)
+            return false;
+    }
 }
 static_assert(sizeof(Ins) == 8, "an instruction is eight bytes");
 

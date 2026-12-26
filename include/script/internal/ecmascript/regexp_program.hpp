@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "script/internal/common.hpp"
 #include "script/internal/ecmascript/regexp.hpp"
 
 namespace script {
@@ -109,6 +110,9 @@ struct CodeSet
 struct NativeMatcher
 {
     virtual ~NativeMatcher() = default;
+    /// Looks for a match in the `length` units at `s`, at `at` or after it: 1 with the bounds in the frame's registers,
+    /// 0 for none, 2 when there is no memory for its stack.
+    std::uint32_t (SCRIPT_JIT_ABI* run)(NativeFrame* frame, const char16_t* s, std::uint32_t length, std::uint32_t at) = nullptr;
 };
 
 /// What the first units of every match are, for a search of many places at a time (`findLead`): up to eight ways to begin
@@ -119,6 +123,14 @@ struct LeadScan
     static constexpr unsigned kMost = 6;
     std::uint8_t low[kMost][16] = {}, high[kMost][16] = {};
     unsigned units = 0;  ///< the places looked at, 2 to `kMost`; 0: no such search
+};
+
+/// A set of units to look for sixteen at a time (`findInSet`): `rows[u & 15]` has bit `u >> 4` for each unit `u` below 128;
+/// `set` says which of the others are in it (null: none).
+struct SetScan
+{
+    std::uint8_t rows[16] = {};
+    const CodeSet* set = nullptr;
 };
 
 struct Program
@@ -133,6 +145,12 @@ struct Program
     bool anchored = false;       ///< only the start of the input can begin a match
     std::int32_t firstSet = -1;  ///< every match begins with one of these units
     std::int32_t firstUnit = -1; ///< when that is one unit, the unit
+    bool oneStart = false;       ///< a match begins where the search does (sticky, or `anchored`), with a unit of `starts`
+    std::uint32_t starts[8] = {};  ///< those below 256
+    /// With no `firstSet`, a program not `anchored`: a match begins with a unit of `edgeSet`, or at the start of the input
+    /// (`edges & 1`), or at its end (`edges & 2`). 0: not known to.
+    std::uint8_t edges = 0;
+    std::int32_t edgeSet = -1;
     bool leadWorth = false;      ///< that is a set of units often met: `lead` may tell more
     std::u16string source;       ///< the pattern, when `leadWorth`
     mutable LeadScan lead;       ///< made with the native matcher, its one reader (`noteLead`)
@@ -140,6 +158,17 @@ struct Program
     /// The native matcher, once the program has run hot (vm/jit/regexp_jit.cpp): made once, by whichever thread gets there.
     mutable std::atomic<NativeMatcher*> native{nullptr};
     mutable std::atomic<std::uint32_t> heat{0};  ///< matches tried; past `kNoNative` there is none to be had
+
+    /// Whether a look at the first unit says there is no match at `at`, no more than the length, or after it.
+    bool refuses(std::u16string_view s, std::size_t at) const noexcept
+    {
+        if (!oneStart)
+            return false;
+        if (at == s.size())
+            return true;
+        const char16_t c = s[at];
+        return c < 256 && !(starts[c >> 5] >> (c & 31) & 1);
+    }
 
     Program() = default;
     ~Program();
@@ -161,11 +190,8 @@ struct StepState
 bool step(StepState& state, std::uint32_t pc);
 /// Where `unit` is first found in [at, length), or `length`.
 std::int32_t findUnit(const char16_t* s, std::int32_t at, std::int32_t length, char16_t unit) noexcept;
-/// Where `unit` with `unit2` after it is first found in [at, length), or `length`.
-std::int32_t findPair(const char16_t* s, std::int32_t at, std::int32_t length, char16_t unit, char16_t unit2) noexcept;
-/// Where a unit of a set of units below 128 is first found in [at, length), or `length`. `rows[u & 15]` has bit
-/// `u >> 4` for each unit `u` of the set.
-std::int32_t findInRows(const char16_t* s, std::int32_t at, std::int32_t length, const std::uint8_t* rows) noexcept;
+/// Where a unit of the set is first found in [at, length), or `length`.
+std::int32_t findInSet(const char16_t* s, std::int32_t at, std::int32_t length, const SetScan& scan) noexcept;
 /// Finds the `lead` of a program whose native matcher is about to be made.
 void noteLead(const Program& program);
 /// The first place in [at, length) that `lead` lets begin a match, or `length`.

@@ -4352,7 +4352,7 @@ static void floats(Graph& g)
             } else if (op == NOp::StSlot || op == NOp::StBox || op == NOp::StFrame) {
                 const int at = op == NOp::StFrame ? 0 : 1;
                 const Id x = g.nodes[v].in[at];
-                if (g.nodes[x].op == NOp::BoxF64 && !(g.nodes[x].flag & kFDirty)) {
+                if (g.nodes[x].op == NOp::BoxF64 && !(g.nodes[x].flag & (kFDirty | kFWhole))) {
                     const Id k = offset();
                     g.nodes[v].in[at] = g.nodes[x].in[0];
                     g.nodes[v].in[at + 1] = k;

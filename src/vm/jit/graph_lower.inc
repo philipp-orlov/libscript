@@ -571,6 +571,9 @@ struct GraphLower
             return make(n.type == graph::ty::Bool ? NOp::BoxBool : NOp::BoxI32, n.type, v);
         const Id x = make(NOp::BoxF64, graph::ty::Num, v);
         at(x).flag = n.flag & graph::kFDirty;
+        // (Code that finds whole numbers in doubles where it has met int32s leaves at each of them.)
+        if (n.op != NOp::Phi && !(prof(n.bc) & 2))
+            at(x).flag |= graph::kFWhole;
         return x;
     }
     /// An int32; a truth value counts as 0 or 1 when `bools`.

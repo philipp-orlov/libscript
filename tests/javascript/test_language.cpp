@@ -6931,6 +6931,27 @@ TEST(anObjectWithTheIsHTMLDDASlotIsUndefinedToTypeofFalseAsABooleanAndLooselyEqu
     CHECK(refused);
 }
 
+TEST(aHoleOfAnArrayOfDoublesIsReadInBaselineCode)
+{
+    // The code that all functions share for an element read has the hole's bits where the array was.
+    script::Context context;
+    CHECK_EQ(context.eval(R"JS(
+function at(a, i) { return a[i]; }
+const made = new Array(8); made[0] = 0.5; made[1] = 1.5;
+const grown = []; grown[0] = 0.5; grown[1] = 1.5; grown[4] = 2.5;
+const ints = []; ints[0] = 1; ints[1] = 2; ints[4] = 3;
+let n = 0, s = 0;
+for (let i = 0; i < 300; i++) {
+    for (const a of [made, grown, ints]) if (at(a, 2) === undefined && at(a, 9) === undefined) n++;
+    s += at(made, i & 1);
+}
+Object.prototype[2] = 'proto';
+const p = [at(made, 2), at(grown, 2), at(ints, 2), at(grown, 4)].join();
+delete Object.prototype[2];
+[n, s, p, at(made, 2)].join())JS", "<test>.js", script::Language::JavaScript).toString(),
+             std::string("900,300,proto,proto,proto,2.5,"));
+}
+
 TEST(aFailedGuardFindsWhatTheOtherWayReads)
 {
     // The optimized code decides `typeof p === "number"`, or a string in a global, a captured variable or a property, by what

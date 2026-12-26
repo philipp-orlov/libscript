@@ -1788,12 +1788,17 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
         a.jmp(anInt);
         a.bind(doubles);
         if (Asm::kStubs && kindStubs().get) {
+            Label some;
+            a.mov(R8, RAX);
             a.push(RSI);
             a.callStub(kindStubs().get);
             a.pop(RSI);
             a.aluI32(7, RDX, 1);
-            a.jcc(CB, hole);
             a.jcc(CE, bad);
+            a.jcc(CA, some);
+            a.mov(RAX, R8);  // (the bits of the hole are in rax)
+            a.jmp(hole);
+            a.bind(some);
             a.mov(RDI, RDX);
             a.mov(RDX, RAX);
             a.jmp(given);

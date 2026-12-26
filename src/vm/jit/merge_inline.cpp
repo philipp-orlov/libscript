@@ -1447,7 +1447,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
             const std::uint32_t testNext = tested ? opt::nextOf(*c, testAt) : 0;
             const std::uint16_t proxy = in.b, trapName = in.c;
             if (site->trap)  // (the one site here: the call it stands for)
-                in = Ins::make(Op::Call, in.a, std::uint16_t(c->nregs), 3);
+                in = Ins::make(Op::Call, in.a, std::uint16_t(c->nregs + 1), 3);
             for (; site != sites.end() && site->at == k; ++site) {
                 CodeBlock* C = site->callee;
                 const unsigned via = site->viaCall || site->list == 2 ? 1u : 0u;
@@ -1470,8 +1470,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 const unsigned restCount = argc > restFrom ? argc - restFrom : 0u;
                 const bool inPlace = rest && restCount <= 16 && argsReadInPlace(vm, *C, reached, restCount);
                 const auto saveAt = std::uint16_t(inner + C->nregs + 1 + past + scratch);
-                const auto proxyAt = std::uint16_t(inner + C->nregs + 1 + past + scratch + (inPlace ? restCount + 1 : 0u));
-                const unsigned top = proxyAt + (site->trap ? 1u : 0u);  // (a trap's proxy, for the check)
+                const unsigned top = inner + C->nregs + 1 + past + scratch + (inPlace ? restCount + 1 : 0u);
+                // (A trap's proxy, for the check: before the call's registers, as the frame of a call the trap makes runs over all past its own.)
+                const auto proxyAt = std::uint16_t(c->nregs);
                 d->nregs = std::max<std::uint32_t>(d->nregs, top);
                 if (top > 0xFFF0)
                     tooFar = true;

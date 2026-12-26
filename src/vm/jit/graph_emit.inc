@@ -3534,7 +3534,8 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         if (!j->done.load(std::memory_order_acquire))
             return kCompileLater;
         code->tier1->graphJob = nullptr;
-        if (j->epoch == vm.globalEpoch && (!j->single || code->singleAssumed))
+        // (Its loops do not look at the host's flag: of no use once a handler is set, which changed only the code made by then.)
+        if (j->epoch == vm.globalEpoch && (!j->single || code->singleAssumed) && !*vm.interruptSet)
             return finish(vm, std::unique_ptr<GraphJob>(j), why);
         j->drop(&vm);
         delete j;

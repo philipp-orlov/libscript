@@ -2701,10 +2701,10 @@ bool iteratorBy(VM& vm, JSValue src, JSValue method, JSValue* iterator, JSValue*
 static bool iterBegin(VM& vm, JSValue* R, const Ins& in)
 {
     JSValue iterator = R[in.b], next = R[in.b + 1u];
-    if (!in.c && !iteratorBy(vm, next, iterator, &iterator, &next))
+    if (in.c != 1 && !iteratorBy(vm, next, iterator, &iterator, &next))
         return false;
     R[in.a] = iterator;
-    R[in.a + 1u] = keptNext(vm, next);
+    R[in.a + 1u] = in.c == 2 ? next : keptNext(vm, next);
     return true;
 }
 

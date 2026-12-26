@@ -657,7 +657,7 @@ before the way through the code parts, is not made. An exit that finds it alive 
   an error there does not close the iterator. A built-in iterator goes the general way (`IterNext`).
 - The start and the early end of an iteration are the same: `iterBegin` calls the `Symbol.iterator` method of an ordinary object
   or a proxy (`JNotPlainIter`), and `iterEnd` calls `return`. An error in the body closes the iterator by `IterClose`.
-  `[...a]` and the spread of a call take the same steps. `Array.from` does so in a loop in JavaScript (`given`).
+  `[...a]`, the spread of a call and `yield*` take the same steps. `Array.from` does so in a loop in JavaScript (`given`).
 
 **The walk of a Map or a Set** (`bi::tableWalk`): `IterInit` of one that iterates as made makes no iterator. The two registers
 hold the table and, as a number, the sequence of the entry given last. The sequences of a table's entries have no gaps until

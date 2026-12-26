@@ -1668,7 +1668,9 @@ struct Pass
                 const Set* s = f.of(x);
                 return x != o && (distinct(x, o) || (s && !has(*s, from)));
             };
-            f.reads.erase(std::remove_if(f.reads.begin(), f.reads.end(), [&](Id r) { return !keeps(g.nodes[r].in[0]); }), f.reads.end());
+            // (A read that `kinds` has decided is one no more.)
+            f.reads.erase(std::remove_if(f.reads.begin(), f.reads.end(), [&](Id r) { return g.nodes[r].in[0] == kNo || !keeps(g.nodes[r].in[0]); }),
+                          f.reads.end());
             Shapes left;
             for (auto& s : f.sets)
                 if (keeps(s.first))

@@ -2053,7 +2053,7 @@ private:
     void ifStatement(const Node& n);
     void forStatement(const Node& n);
     void forInOf(const Node& n, bool isOf);
-    void iterBegin(std::uint16_t it, std::uint16_t src);
+    void iterBegin(std::uint16_t it, std::uint16_t src, bool delegate = false);
     void iterStep(std::uint16_t v, std::uint16_t it, Label& end);
     void iterEnd(std::uint16_t it);
     void whileStatement(const Node& n);
@@ -2576,7 +2576,7 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
                 const std::uint16_t recv = temps(2);
                 const std::uint16_t res = temp();
                 Label top, finished, returned;
-                emit(Op::GetIteratorObj, it, src);
+                iterBegin(it, src, true);
                 emit(Op::LoadUndef, recv);
                 loadNumber(std::uint16_t(recv + 1), 0);
                 bind(top);
@@ -6016,8 +6016,9 @@ void Compiler::forStatement(const Node& n)
     popScope();
 }
 
-/// `IterInit`, with the functions of a program's own iterable called as any other, so that they can run in place.
-void Compiler::iterBegin(std::uint16_t it, std::uint16_t src)
+/// `IterInit` (for a `yield*`, `GetIteratorObj`), with the functions of a program's own iterable called as any other, so that
+/// they can run in place.
+void Compiler::iterBegin(std::uint16_t it, std::uint16_t src, bool delegate)
 {
     const std::uint16_t m = temps(2);
     Label native, method, mark, begun;
@@ -6029,16 +6030,18 @@ void Compiler::iterBegin(std::uint16_t it, std::uint16_t src)
     emit(Op::Call, it, m, 0);
     emit(Op::CheckObject, it, 2);
     emitCached(Op::GetProp, it + 1u, it, atom(String(u"next")));
-    emitJump(Op::JNotScriptFn, it + 1u, mark);
-    jump(begun);
-    bind(mark);
-    emit(Op::IterBegin, it, it, 1);
+    if (!delegate) {
+        emitJump(Op::JNotScriptFn, it + 1u, mark);
+        jump(begun);
+        bind(mark);
+        emit(Op::IterBegin, it, it, 1);
+    }
     jump(begun);
     bind(method);
-    emit(Op::IterBegin, it, m, 0);
+    emit(Op::IterBegin, it, m, delegate ? 2 : 0);
     jump(begun);
     bind(native);
-    emit(Op::IterInit, it, src);
+    emit(delegate ? Op::GetIteratorObj : Op::IterInit, it, src);
     bind(begun);
     fn_->top = m;
 }

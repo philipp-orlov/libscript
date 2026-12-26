@@ -154,7 +154,7 @@ OP(CheckObject, "RN-")
 // The start of an iteration spelled out (`Compiler::iterBegin`). JNotPlainIter a ->native: jumps unless the register holds an
 // ordinary object or a proxy: what IterInit does by itself it does not need the program's functions for. IterBegin a b c: the
 // iterator into a and its `next` into a+1. c 0: from the method in b, called on what is in b+1; c 1: from the iterator in b and
-// what its `next` gave, in b+1.
+// what its `next` gave, in b+1; c 2: as 0, for a `yield*`, which keeps `next` as it is.
 OP(JNotPlainIter, "RJ")
 OP(IterBegin, "RRN")
 OP(IterClose, "RN-")

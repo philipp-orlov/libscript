@@ -447,7 +447,7 @@ const std::int32_t kEarlyAt = earlyKnob("EARLY_AT", 200), kEarlyRest = earlyKnob
                    kEarlyLook = earlyKnob("EARLY_LOOK", 30), kEarlyMost = earlyKnob("EARLY_MOST", 3);
 const std::size_t kEarlyLeast = std::size_t(earlyKnob("EARLY_LEAST", 24)), kEarlyLargest = std::size_t(earlyKnob("EARLY_LARGEST", 3000));
 #else
-constexpr std::int32_t kEarlyAt = 200, kEarlyRest = 200, kEarlyAgain = 60, kEarlyLook = 30, kEarlyMost = 3;
+constexpr std::int32_t kEarlyAt = 100000, kEarlyRest = 200, kEarlyAgain = 60, kEarlyLook = 30, kEarlyMost = 3;
 constexpr std::size_t kEarlyLeast = 24, kEarlyLargest = 3000;
 #endif
 
@@ -5841,6 +5841,7 @@ private:
     bool spreadSite(std::uint32_t i, Label& exc);
     bool shortGet(std::uint32_t i, const Ins& in);
     bool shortPut(std::uint32_t i, const Ins& in);
+    bool shortElem(std::uint32_t i, const Ins& in);
     bool shortCompare(std::uint32_t i, const Ins& in);
     bool shortArith(std::uint32_t i, const Ins& in);
     void emitLeft();

@@ -1436,6 +1436,21 @@ public:
         flags_ = Flags::None;
     }
     void siteBack() { ins(0xD65F0200u); }  // ret x16
+    /// To `no` unless `v` is a boxed double, or `v` and `w` both: from `least` on, below `ints`.
+    void needDoubles(Reg v, Reg w, Reg least, Reg ints, Label& no)
+    {
+        const auto test = [&](Reg r, bool first) {
+            const std::uint32_t n = std::uint32_t(X(r)) << 5;
+            // cmp r, least; or ccmp r, least, #0 (lower), lo
+            ins((first ? 0xEB00001Fu : 0xFA403000u) | (std::uint32_t(X(least)) << 16) | n);
+            ins(0xFA402002u | (std::uint32_t(X(ints)) << 16) | n);  // ccmp r, ints, #C (not lower), hs
+        };
+        test(v, true);
+        if (w != v)
+            test(w, false);
+        branchCond(HS, no);
+        flags_ = Flags::None;
+    }
     void siteRet()
     {
         ins(0xAA1E03F0u);  // mov x16, x30

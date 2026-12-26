@@ -757,14 +757,17 @@ public:
         if (literals_.empty())
             return;
         align(8);
-        std::unordered_map<std::uint64_t, std::size_t> places;
-        for (const auto& [at, v] : literals_) {
-            auto [it, fresh] = places.emplace(v, buf.size());
-            if (fresh) {
-                buf.resize(buf.size() + 8);
-                std::memcpy(&buf[it->second], &v, 8);
+        // (By their value: each is there once.)
+        std::sort(literals_.begin(), literals_.end(), [](const auto& x, const auto& y) { return x.second < y.second; });
+        std::size_t place = 0;
+        for (std::size_t k = 0; k < literals_.size(); ++k) {
+            const auto [at, v] = literals_[k];
+            if (!k || v != literals_[k - 1].second) {
+                place = buf.size();
+                buf.resize(place + 8);
+                std::memcpy(&buf[place], &v, 8);
             }
-            const std::size_t delta = (it->second - at) >> 2;
+            const std::size_t delta = (place - at) >> 2;
             if (delta >= (std::size_t(1) << 18)) {
                 failed_ = true;
                 return;

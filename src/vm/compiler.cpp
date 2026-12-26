@@ -1140,7 +1140,7 @@ void executorUses(const Node& n, const String& name, unsigned& out, bool nested,
                              binding && (n.kind == NK::ArrayPattern || n.kind == NK::ObjectPattern));
 }
 
-/// The bytes of a program that leaves functions to compile, and of a function that is worth it.
+/// The bytes of a program that leaves functions to compile.
 std::size_t lazyProgramBytes() noexcept
 {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -1152,17 +1152,21 @@ std::size_t lazyProgramBytes() noexcept
     return 64 * 1024;
 }
 
-std::size_t lazyBytes() noexcept
+/// The table for the functions of a program. `again`: programs come again, and most of its functions are known.
+std::shared_ptr<ecmascript::ProgramFunctions> programFunctions(bool again = false)
 {
+    auto functions = std::make_shared<ecmascript::ProgramFunctions>();
+    functions->least = again ? ecmascript::FunctionTexts::kKnownBytes : ecmascript::FunctionTexts::kFunctionBytes;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (const char* t = std::getenv("SCRIPT_VM_LAZY"); t && *t == '1')
-        return 0;
+        functions->least = 0;
 #endif
-    return 128;
+    return functions;
 }
 
-/// Whether `n`, with the names `names` it and what it contains mention, can be parsed again by itself and mean the same.
-bool mayWait(const Node& n, const MentionedNames& names)
+/// Whether `n`, with the names `names` it and what it contains mention, can be parsed again by itself and mean the same, and
+/// has `least` bytes.
+bool mayWait(const Node& n, const MentionedNames& names, std::size_t least)
 {
     const bool arrow = n.kind == NK::ArrowExpr;
     // An arrow with a body in braces is parsed again from its text; one with an expression for a body can end where the
@@ -1170,7 +1174,7 @@ bool mayWait(const Node& n, const MentionedNames& names)
     if ((n.kind != NK::FunctionExpr && !arrow) || (arrow && (n.arrowExprBody || functionUsesSuper(n))) || n.isMethod ||
         n.propKind == PropKind::Constructor || n.propKind == PropKind::Getter || n.propKind == PropKind::Setter || (!n.d && !n.extra().known))
         return false;
-    if (n.srcEnd <= n.srcStart || n.srcEnd < n.srcStart + lazyBytes())
+    if (n.srcEnd <= n.srcStart || n.srcEnd < n.srcStart + least)
         return false;
     for (const MentionedName* name : names)
         if (!name->text.empty() && name->text[0] == u'%' && name->text != u"%newtarget")
@@ -1207,7 +1211,7 @@ public:
     Compiler(VM& vm, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy = false, bool typescript = false,
              bool hostScope = false, std::shared_ptr<ecmascript::ProgramFunctions> functions = nullptr)
         : vm_(vm), ctx_(vm.ctx), file_(std::make_shared<const String>(fromUtf8(file))), source_(std::move(source)), lazy_(lazy), typescript_(typescript), hostScope_(hostScope),
-          functions_(functions ? std::move(functions) : std::make_shared<ecmascript::ProgramFunctions>())
+          functions_(functions ? std::move(functions) : programFunctions())
     {
     }
 
@@ -6794,7 +6798,7 @@ bool Compiler::lazyEligible(const Node& n, const MentionedNames& names) const
     for (const Fn* f = fn_; f; f = f->parent)
         if (f->isEval ? n.kind == NK::ArrowExpr && inEvalThroughArrows() : (!f->evalOuter && (f->dynamicVars || !f->evalEnvName.empty())))
             return false;
-    return mayWait(n, names);
+    return mayWait(n, names, functions_->least);
 }
 
 /// A function left to compile: its header and what makes a closure of it. It captures every variable around it that its
@@ -7657,22 +7661,22 @@ CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_v
     return compiler.program(program);
 }
 
-FunctionNotes::FunctionNotes(ecmascript::Parser& parser, std::string_view source)
+FunctionNotes::FunctionNotes(ecmascript::Parser& parser, std::string_view source, const ecmascript::FunctionTexts* texts)
 {
     if (source.size() < lazyProgramBytes())
         return;
-    functions_ = std::make_shared<ecmascript::ProgramFunctions>();
+    functions_ = programFunctions(texts && texts->repeats());
     parser.useSink(this);
 }
 
 const ecmascript::FunctionSummary* FunctionNotes::functionRead(const Node& n)
 {
-    if (n.srcEnd < n.srcStart + lazyBytes() || n.evalInside || n.text == u"yield" || n.text == u"await")
+    if (n.srcEnd < n.srcStart + functions_->least || n.evalInside || n.text == u"yield" || n.text == u"await")
         return nullptr;  // (a name that some code around it cannot have is checked where the parser reads it)
     const bool arrow = n.kind == NK::ArrowExpr;
     CaptureCache cache(functions_->names);
     const MentionedNames& names = capturedBelow(n, arrow, cache);
-    if (!mayWait(n, names) || (arrow && std::any_of(names.begin(), names.end(), [](const MentionedName* m) { return m->text == u"arguments"; })))
+    if (!mayWait(n, names, functions_->least) || (arrow && std::any_of(names.begin(), names.end(), [](const MentionedName* m) { return m->text == u"arguments"; })))
         return nullptr;
     ecmascript::FunctionSummary s;
     if (!storedNames(n, s.stored, cache))
@@ -7705,7 +7709,7 @@ void compileLazy(VM& vm, CodeBlock* stub, bool lazy)
             break;
         }
     if (!stub->lazy->functions)
-        stub->lazy->functions = std::make_shared<ecmascript::ProgramFunctions>();
+        stub->lazy->functions = programFunctions();
     const std::shared_ptr<ecmascript::ProgramFunctions> functions = stub->lazy->functions;
     FunctionNotes notes(functions);
     if (lazy && !typescript) {

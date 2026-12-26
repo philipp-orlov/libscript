@@ -419,6 +419,7 @@ struct GraphEmit
         case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: case NOp::StPoly: return note::Miss;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
+        case NOp::LdPoly: return note::Shape | (n.flag & kFTable ? note::Other : 0);
         case NOp::CkShapes: return note::Shape | (n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::PutProp ? note::Other : note::Miss);
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
@@ -2213,6 +2214,84 @@ struct GraphEmit
             a.rawBranch(have);
         });
     }
+    /// What the object in kT0 has under the name in kT1, by the megamorphic table of the VM: into kT1, 0 when the table does not
+    /// know. Keeps every other register but the scratch ones and the link.
+    static void* readStub()
+    {
+        static void* const result = []() -> void* {
+            using namespace graph;
+            Asm a;
+            Label miss, own, held, slot, out, absent, done;
+            const auto ld = [&a](At what, int r, int base, std::int32_t disp) { a.rawMem(what, r, base, disp); };
+            const auto cond = [&a](int c, Label& l) { a.rawCond(c, l); };
+            a.raw(0xA9BF07E0u);  // stp x0, x1, [sp, #-16]!
+            ld(At::LdrB, 0, kT0, kHdrKind);
+            std::uint32_t f = 0;
+            A64::rawLogical(0x80, false, &f);
+            a.raw(0x72000000u | f | kZ);  // tst w0, #0x80
+            cond(EQ, miss);
+            ld(At::LdrW, 0, kT0, 0);
+            a.rawImm(kT2, 0x9E3779B1u);
+            a.raw(0x1B007C00u | unsigned(kT2) << 16 | 0u << 5 | kT2);  // mul
+            a.raw(0xD344FC00u | unsigned(kT1) << 5 | kT3);             // lsr x, #4
+            a.rawImm(1, 0x85EBCA6Bu);
+            a.raw(0x1B007C00u | 1u << 16 | unsigned(kT3) << 5 | kT3);
+            a.raw(0x4A000000u | unsigned(kT3) << 16 | unsigned(kT2) << 5 | kT2);  // eor w
+            a.raw(0x53007C00u | (32 - VM::kMegaBits) << 16 | unsigned(kT2) << 5 | kT2);  // lsr w
+            ld(At::LdrX, kT3, kVm, std::int32_t(offsetof(VM, megaRead)));
+            static_assert(sizeof(MegaEntry) == 64, "an entry is 64 bytes");
+            a.raw(0x8B001800u | unsigned(kT2) << 16 | unsigned(kT3) << 5 | kT3);  // add x, x, x, lsl #6
+            ld(At::LdrW, 1, kT3, std::int32_t(offsetof(MegaEntry, shape)));
+            a.raw(0x6B00001Fu | 0u << 16 | 1u << 5);  // cmp w1, w0
+            cond(NE, miss);
+            ld(At::LdrX, 1, kT3, std::int32_t(offsetof(MegaEntry, key)));
+            a.raw(0xEB00001Fu | unsigned(kT1) << 16 | 1u << 5);  // cmp x1, key
+            cond(NE, miss);
+            a.raw(0xAA0003E0u | unsigned(kT0) << 16);  // mov x0, the object
+            ld(At::LdrX, 1, kT3, std::int32_t(offsetof(MegaEntry, holder)));
+            ld(At::LdrW, kT1, kT3, std::int32_t(offsetof(MegaEntry, index)));
+            a.rawZero(false, true, 1, slot);
+            ld(At::LdrX, kT2, kT3, std::int32_t(offsetof(MegaEntry, validity)));
+            a.rawZero(false, true, kT2, miss);
+            ld(At::LdrW, kT2, kT2, kValidityValid);
+            a.rawZero(false, false, kT2, miss);
+            ld(At::LdrX, kT2, kT3, std::int32_t(offsetof(MegaEntry, absent)));
+            a.rawZero(false, true, kT2, held);
+            ld(At::LdrW, kT2, kT2, kValidityValid);
+            a.rawZero(false, false, kT2, miss);
+            a.bind(held);
+            a.raw(0x3100041Fu | unsigned(kT1) << 5);  // cmn w, #1
+            static_assert(VM::kMegaAbsent == 0xFFFFFFFFu, "-1");
+            cond(EQ, absent);
+            a.raw(0xAA0103E0u);  // mov x0, x1
+            a.bind(slot);
+            ld(At::LdrB, kT2, 0, kHdrAux);
+            a.raw(0x6B00001Fu | unsigned(kT2) << 16 | unsigned(kT1) << 5);
+            cond(HS, out);
+            a.raw(0x8B000C00u | unsigned(kT1) << 16 | 0u << 5 | 0u);  // add x0, x0, index, lsl #3
+            ld(At::LdrX, kT1, 0, kObjInline);
+            a.bind(done);
+            a.raw(0xA8C107E0u);  // ldp x0, x1, [sp], #16
+            a.raw(0xD65F03C0u);  // ret
+            a.bind(out);
+            a.raw(0x4B000000u | unsigned(kT2) << 16 | unsigned(kT1) << 5 | kT1);
+            ld(At::LdrX, 0, 0, kObjSlots);
+            a.rawMemAt(At::LdrX, kT1, 0, kT1);
+            a.rawBranch(done);
+            a.bind(absent);
+            a.rawImm(kT1, kUndefined);
+            a.rawBranch(done);
+            a.bind(miss);
+            a.rawImm(kT1, 0);
+            a.rawBranch(done);
+            const CodeSpan span = allocateCode(a.buf.size());
+            if (!span)
+                return nullptr;
+            commitCode(span, a.buf.data(), a.buf.size());
+            return span.rx;
+        }();
+        return result;
+    }
     void loadPoly(Id v)
     {
         using namespace graph;
@@ -2256,6 +2335,8 @@ struct GraphEmit
                 a.rawBranch(end);
             a.bind(next);
         }
+        if (es.empty())
+            a.rawBranch(bad);
         a.bind(end);
         if (!table)
             return;
@@ -2265,6 +2346,18 @@ struct GraphEmit
         later.push_back([this, o, d, r, key, &bad, &end, &leave] {
             a.bind(bad);
             movX(kT0, o);
+            if (void* const stub = readStub()) {
+                Label miss;
+                a.rawImm(kT1, key);
+                a.rawImm(kT3, reinterpret_cast<std::uint64_t>(stub));
+                a.raw(0xAA1E03FBu);  // mov x27, x30
+                a.raw(0xD63F0000u | unsigned(kT3) << 5);  // blr
+                a.raw(0xAA1B03FEu);  // mov x30, x27
+                a.rawZero(false, true, kT1, miss);
+                movX(d, kT1);
+                a.rawBranch(end);
+                a.bind(miss);
+            }
             const std::int32_t room = save(r);
             movX(0, kVm);
             movX(1, kT0);

@@ -961,10 +961,10 @@ struct GraphLower
         std::uint64_t bits = 0;
         std::vector<Baseline::ReadEntry> es = B.ssaReadEntries(i_);
         if (es.empty())
-            return stringMethod();
+            return stringMethod() || readByTable();
         for (const Baseline::ReadEntry& e : es)
             if (!B.liveShape(e.shape))
-                return false;
+                return readByTable();
         const Id o = asTag(reg(in.b));
         if (!(at(o).type & ty::Cell))
             return false;
@@ -1079,6 +1079,7 @@ struct GraphLower
             gets = std::move(now);
         }
         const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, ckType(o, ty::Cell));
+        const bool table = B.megaTable() && !noted(i_, note::Other);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (std::getenv("GRAPH_GETS")) {
             auto text = [](Key k) { return k && k->kind == script::detail::CellKind::String ? toUtf8(static_cast<StringCell*>(k)->text()) : std::string("$"); };
@@ -1097,10 +1098,37 @@ struct GraphLower
         at(v).aux = std::uint32_t(same - G.gets.begin());
         if (same == G.gets.end())
             G.gets.push_back(std::move(gets));
-        if (B.megaTable()) {
+        if (table) {
             at(v).flag |= kFTable;
             at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[in.c]);
         }
+        def(v);
+        return true;
+    }
+    /// A read that met data properties alone, of shapes that are gone or on prototypes that have changed since: by the megamorphic
+    /// table only, until that finds something else (noted Other).
+    bool readByTable()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const std::uint16_t id = code.code[i_ + 1].opcode() == Op::Cache ? code.code[i_ + 1].a : kNoCache;
+        if (id == kNoCache || noted(i_, note::Other) || !B.megaTable())
+            return false;
+        const InlineCache& ic = code.caches[id];
+        const PolyCache* pc = ic.pad && ic.pad <= code.poly.size() ? &code.poly[ic.pad - 1] : nullptr;
+        if (ic.next || (!ic.shape && !(pc && pc->n)) || code.atoms[in.c] == B.vm_.atoms.length)
+            return false;
+        for (unsigned k = 0; pc && k < pc->n; ++k)
+            if (pc->e[k].kind != PolyEntry::OwnData && pc->e[k].kind != PolyEntry::ProtoData && pc->e[k].kind != PolyEntry::Absent)
+                return false;
+        const Id o = asTag(reg(in.b));
+        if (!(at(o).type & ty::Obj))
+            return false;
+        const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, ckType(o, ty::Cell));
+        at(v).aux = std::uint32_t(G.gets.size());
+        G.gets.emplace_back();
+        at(v).flag |= kFTable;
+        at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[in.c]);
         def(v);
         return true;
     }
@@ -2454,8 +2482,26 @@ struct GraphLower
         }
         case Op::Not: def(make(NOp::NotB, ty::Bool, asBool(reg(in.b)))); return;
         case Op::GetProp:
-            if (!getProp())
+            if (!getProp()) {
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+                static const bool reads = std::getenv("GRAPH_READS") != nullptr;
+                if (reads) {
+                    const std::uint16_t id = code.code[i_ + 1].opcode() == Op::Cache ? code.code[i_ + 1].a : kNoCache;
+                    const InlineCache* ic = id == kNoCache ? nullptr : &code.caches[id];
+                    std::string kinds;
+                    bool dead = false;
+                    if (ic && ic->pad && ic->pad <= code.poly.size())
+                        for (std::uint8_t k = 0; k < code.poly[ic->pad - 1].n; ++k) {
+                            kinds += std::to_string(int(code.poly[ic->pad - 1].e[k].kind)) + (code.poly[ic->pad - 1].e[k].validity && !code.poly[ic->pad - 1].e[k].validity->valid ? "x " : " ");
+                            dead = dead || !B.liveShape(code.poly[ic->pad - 1].e[k].shape);
+                        }
+                    std::fprintf(stderr, "generic read %s@%u .%s depth %u prof %u notes %u entries %zu%s: shape %u next %u holder %d poly %s\n", mapName(&code).c_str(), i_,
+                                 toUtf8(static_cast<StringCell*>(code.atoms[in.c])->text()).c_str(), G.blocks[b_].depth, unsigned(i_ < code.prof.size() ? code.prof[i_] : 0),
+                                 unsigned(i_ < notes.size() ? notes[i_] : 0), B.ssaReadEntries(i_).size(), dead ? " dead" : "", ic ? ic->shape : 0, ic ? ic->next : 0, ic && ic->holder ? 1 : 0, kinds.c_str());
+                }
+#endif
                 generic();
+            }
             return;
         case Op::PutProp: case Op::InitProp:
             if (!putProp()) {

@@ -348,6 +348,8 @@ void commitCode(const CodeSpan& span, const void* code, std::size_t bytes) noexc
         for (std::uintptr_t p = reinterpret_cast<std::uintptr_t>(span.rw) & ~(line - 1); p < end; p += line)
             __asm__ volatile("dc cvau, %0" : : "r"(p) : "memory");
         __asm__ volatile("dsb ish" : : : "memory");
+    } else {
+        __asm__ volatile("dsb ishst" : : : "memory");  // (the bytes are there for the fetches that follow)
     }
     if (!(ctr & (std::uint64_t(1) << 29))) {
         const std::uintptr_t line = std::uintptr_t(4) << (ctr & 15);

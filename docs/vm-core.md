@@ -134,6 +134,9 @@ The rules of this code:
 - The site loads the operands into registers and writes the result to its register. When the shared code decoded the
   register and wrote it, the first iteration of mandreel was 25% slower.
 - The answer is in rdx: 0 done, 1 thrown, 2 the frame goes on elsewhere (`left_`).
+- The end of a function is shared too: `Tail`, `Ret` and `RetNew` are jumped to. A function has a jump for each.
+- The code region is 128 MiB, so one branch instruction reaches the shared code. `linkSites` writes the distances when the
+  place of the function's code is known.
 - The code that the graph tier takes from the general templates does not use it: its later iterations became 5% slower.
 
 ## What a compile costs
@@ -148,6 +151,10 @@ Measured on 48 JetStream programs (2026-12-25), as a share of the time of an ite
 - **The pages of new code.** The system clears a page at its first touch and maps it twice. This was a quarter of the
   baseline compiler's time. A helper thread touches the pages before the code gets there (`prepareCode`): as much again
   as the region holds, from 64 KiB to 512 KiB. `Options::helperThreads` = 0 turns this off.
+- **The time follows the bytes.** The baseline compiler writes 24 to 32 bytes for an instruction. The instruction cache is
+  told of each line of 64 bytes, which costs 30 ns for a line on a Cortex-X925.
+- **Which registers a function may read before it writes them** is found in one pass over the code in its order
+  (`entryUndefs`). A liveness analysis took 8% of the compile. The same pass finds whether the function reads `this`.
 - **The assembler's buffer** (`CodeBuffer`) does not fill the bytes that it adds.
 - **The graph keeps the effects of each instruction** (`ssa::Graph::eff`).
 - **Short lists** (`opt::SmallList`) hold register sets and register lists in place.

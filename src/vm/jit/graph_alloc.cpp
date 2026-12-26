@@ -93,7 +93,7 @@ struct Scan
     List<Wants> wants;
 
     bool constant(Id v) const { return isConst(g.nodes[v].op); }
-    bool dbl(Id v) const { return g.nodes[v].rep == Rep::F64; }
+    bool dbl(Id v) const { return inFloats(g.nodes[v].rep); }
     std::uint64_t classOf(Id v) const { return registers & (dbl(v) ? 0xFFFFFFFF00000000ull : 0xFFFFFFFFull); }
 
     /// A constant that some node wants in a register is made before the outermost loop around its uses that calls nothing.
@@ -486,6 +486,7 @@ struct Scan
         return kNowhere;
     }
     List<Loc> hint;
+    List<List<std::uint32_t>> asked;  // per register: where values are made that would like to be there, for a loop's next round
 
     void walk()
     {
@@ -556,8 +557,11 @@ struct Scan
         const Node& n = g.nodes[v];
         if (n.op == NOp::Phi && all[cur].first)
             for (Id x : g.lists[n.ext])
-                if (hint[x] == kNowhere)
+                if (hint[x] == kNowhere) {
                     hint[x] = r;
+                    if (!constant(x) && 4 * out.placeOf[x] + 2 > all[cur].from())
+                        asked[std::size_t(r)].push_back(4 * out.placeOf[x] + 2);
+                }
         for (Id p : phisOf[v])
             if (hint[p] == kNowhere)
                 hint[p] = r;
@@ -585,6 +589,9 @@ struct Scan
             best = h;
         if (best < 0) {
             // One that is free to the end and wanted by nothing soon; else the one free longest.
+            auto later = [&](int r) {
+                return until[r] >= to && std::any_of(asked[std::size_t(r)].begin(), asked[std::size_t(r)].end(), [&](std::uint32_t p) { return p > from && p < to; });
+            };
             for (int r = 0; r < 64; ++r) {
                 if (!(cls >> r & 1))
                     continue;
@@ -592,7 +599,7 @@ struct Scan
                     best = r;
                 else if (until[best] >= to && until[r] >= to) {
                     // (the one whose freedom ends first leaves the others for longer ranges)
-                    if (until[r] < until[best])
+                    if (const bool a = later(r), b = later(best); a != b ? b : until[r] < until[best])
                         best = r;
                 } else if (until[r] > until[best])
                     best = r;
@@ -821,10 +828,12 @@ struct Scan
         phisOf.resize(g.nodes.size());
         for (std::uint32_t b : live)
             for (Id p : g.blocks[b].code) {
-                if (g.nodes[p].op != NOp::Phi)
-                    break;
-                for (Id x : g.lists[g.nodes[p].ext])
-                    phisOf[x].push_back(p);
+                const Node& n = g.nodes[p];
+                if (n.op == NOp::Phi)
+                    for (Id x : g.lists[n.ext])
+                        phisOf[x].push_back(p);
+                else if (n.op == NOp::UnboxNum && dbl(n.in[0]))
+                    phisOf[n.in[0]].push_back(p);  // (it is the same double)
             }
         homes();
         out.spill.assign(g.nodes.size(), kNowhere);
@@ -838,7 +847,8 @@ struct Scan
 
 Allocation allocate(Graph& g, WantsFn wants, std::uint64_t registers)
 {
-    Scan s{g, wants, registers, {}, {}, {}, {}, {}, List<List<Range>>(64), {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}};
+    Scan s{g, wants, registers, {}, {}, {}, {}, {}, List<List<Range>>(64), {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}};
+    s.asked.resize(64);
     s.run();
     return std::move(s.out);
 }

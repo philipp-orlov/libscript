@@ -96,6 +96,8 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
             return fr->R[kGraphFrame - s.loc];
         else
             std::memcpy(&bits, sp + (-1 - s.loc), 8);
+        if (graph::Rep(s.rep) == graph::Rep::Raw)
+            return JSValue::raw(bits + kDoubleOffset);
         if (graph::Rep(s.rep) == graph::Rep::I32)
             return s.truth ? JSValue::boolean((bits & 1) != 0) : JSValue::int32(std::int32_t(std::uint32_t(bits)));
         if (graph::Rep(s.rep) == graph::Rep::F64 || graph::Rep(s.rep) == graph::Rep::I64) {
@@ -419,7 +421,7 @@ struct GraphEmit
         case NOp::AddIO: case NOp::SubIO: w.stateLate = true; break;
         case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::AbsIO: w.outEarly = true; break;
         case NOp::TruncTag: case NOp::WholeTag: case NOp::WholeL: w.outEarly = true; break;
-        case NOp::StFrame: w.regIn = 1; break;
+        case NOp::StFrame: w.regIn = 3; break;
         case NOp::Generic: case NOp::BrGen: w.early = caller; w.regIn = 0; break;
         case NOp::CallJs: w.late = caller; w.regIn = 0; w.out = 8; break;
         case NOp::CallF1: case NOp::CallF2: w.regIn = 0; w.out = 32; break;
@@ -512,6 +514,10 @@ struct GraphEmit
             a.raw(0x1E601000u | (imm8 << 13) | unsigned(d));
             return;
         }
+        if (bits == kDoubleOffset) {
+            fmovDX(d, kOff);
+            return;
+        }
         a.rawImm(kT3, bits);
         a.raw(0x9E670000u | (kT3 << 5) | unsigned(d));
     }
@@ -525,6 +531,17 @@ struct GraphEmit
     {
         const Loc l = A.out(v);
         return l >= 32 ? l - 32 : kVT;
+    }
+
+    /// `Pass::floats`: the value of the double `x` as it is kept in memory, and back (`off`: the offset as a double's bits).
+    void boxTo(int d, Id x, Id off) { a.raw(0x5EE08400u | unsigned(offsetIn(off)) << 16 | unsigned(fpr(x)) << 5 | unsigned(d)); }  // add d, d, d
+    void unoffset(int d, Id off) { a.raw(0x7EE08400u | unsigned(offsetIn(off)) << 16 | unsigned(kVT) << 5 | unsigned(d)); }         // sub d, d31, d
+    int offsetIn(Id off)
+    {
+        const Loc l = A.in(off, place_);
+        if (l < 32)
+            why = "no register for the offset";
+        return l - 32;
     }
 
     // ---- instructions ----
@@ -777,7 +794,7 @@ struct GraphEmit
             if (some || m.empty())
                 continue;
             const Loc from = m[0].from;
-            const Loc spare = dreg(from) || (from < 0 && nd(m[0].value).rep == Rep::F64) ? 32 + kVT : kT2;
+            const Loc spare = dreg(from) || (from < 0 && graph::inFloats(nd(m[0].value).rep)) ? 32 + kVT : kT2;
             one(spare, from, m[0].value);
             for (Move& x : m)
                 if (x.from == from)
@@ -1004,7 +1021,7 @@ struct GraphEmit
             return;
         const Loc l = A.out(v);
         const Loc s = A.spill[v];
-        const bool dbl = n.rep == Rep::F64;
+        const bool dbl = graph::inFloats(n.rep);
         if (l < 0 && l != graph::kNowhere && l > graph::kFrameLoc)
             storeLoc(l, dbl ? kVT : kT3, dbl);
         else if (l >= 0 && s != graph::kNowhere && s > graph::kFrameLoc)
@@ -1066,12 +1083,22 @@ struct GraphEmit
             return;
         }
         case NOp::Proof: case NOp::Phi: case NOp::Dead: return;
-        case NOp::LdFrame: ld(At::LdrX, outG(v), kRegs, std::int32_t(8 * n.aux)); break;
+        case NOp::LdFrame:
+            if (n.rep == Rep::Raw) {
+                ld(At::LdrD, kVT, kRegs, std::int32_t(8 * n.aux));
+                unoffset(outF(v), n.in[2]);
+                break;
+            }
+            ld(At::LdrX, outG(v), kRegs, std::int32_t(8 * n.aux));
+            break;
         case NOp::StFrame: {
             const Node& x = nd(n.in[0]);
             const std::int32_t to = std::int32_t(8 * n.aux);
             if (x.op == NOp::KTag && x.imm == 0) {
                 ld(At::StrX, kZ, kRegs, to);
+            } else if (x.rep == Rep::F64) {
+                boxTo(kVT, n.in[0], n.in[1]);
+                ld(At::StrD, kVT, kRegs, to);
             } else {
                 ld(At::StrX, gpr(n.in[0], kT0), kRegs, to);
             }
@@ -1101,7 +1128,40 @@ struct GraphEmit
         }
         case NOp::UntagI32: movX(outG(v), gpr(n.in[0], kT0)); break;
         case NOp::UntagBool: a.raw(0x12000000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;  // and w, w, 1
-        case NOp::UnboxNum: unboxNum(outF(v), gpr(n.in[0], kT0), nd(n.in[0]).type, (nd(n.in[0]).type & ~ty::Num) ? &out(v) : nullptr); break;
+        case NOp::UnboxNum:
+            if (nd(n.in[0]).rep == Rep::Raw) {
+                const int x = fpr(n.in[0]), d = outF(v);
+                const std::uint16_t type = nd(n.in[0]).type;
+                Label* const bad = type & ~ty::Num ? &out(v) : nullptr;
+                Label& odd = labels.emplace_back();
+                Label& back = labels.emplace_back();
+                fcmp(x, x);
+                cond(VS, odd);
+                if (d != x)
+                    a.raw(0x1E604000u | unsigned(x) << 5 | unsigned(d));
+                a.bind(back);
+                later.push_back([this, d, x, bad, &odd, &back] {
+                    // An int32, no number, or a NaN.
+                    a.bind(odd);
+                    Label nan;
+                    fmovXD(kT3, x);
+                    rrr(0x8B000000u, kT3, kT3, kOff);
+                    if (bad) {
+                        cmpX(kT3, kOff);
+                        cond(LO, *bad);
+                    }
+                    cmpX(kT3, kTag);
+                    cond(LO, nan);
+                    a.raw(0x1E620000u | unsigned(kT3) << 5 | unsigned(d));  // scvtf d, w
+                    a.rawBranch(back);
+                    a.bind(nan);
+                    if (d != x)
+                        a.raw(0x1E604000u | unsigned(x) << 5 | unsigned(d));
+                    a.rawBranch(back);
+                });
+                break;
+            }
+            unboxNum(outF(v), gpr(n.in[0], kT0), nd(n.in[0]).type, (nd(n.in[0]).type & ~ty::Num) ? &out(v) : nullptr); break;
         case NOp::I2F: a.raw(0x1E620000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outF(v))); break;
         case NOp::U2F: a.raw(0x1E630000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outF(v))); break;
         case NOp::F2I: {
@@ -1295,6 +1355,22 @@ struct GraphEmit
             movX(d, kT3);
             break;
         }
+        case NOp::MAddI: case NOp::MSubI: {
+            const int x = gpr(n.in[0], kT0);
+            if (imm)
+                a.rawImm(kT1, std::uint32_t(ik));
+            a.raw((n.op == NOp::MAddI ? 0x1B000000u : 0x1B008000u) | unsigned(imm ? kT1 : gpr(n.in[1], kT1)) << 16 | unsigned(gpr(n.in[2], kT2)) << 10 |
+                  unsigned(x) << 5 | unsigned(outG(v)));
+            break;
+        }
+        case NOp::ShArith: {
+            // `cond`: which; `aux`: the shift of the second, and how far.
+            static constexpr std::uint32_t ops[] = {0x0B000000u, 0x4B000000u, 0x0A000000u, 0x2A000000u, 0x4A000000u};
+            const int x = gpr(n.in[0], kT0);
+            rrr(ops[n.cond] | (n.aux >> 5) << 22 | (n.aux & 31) << 10, outG(v), x, gpr(n.in[1], kT1));
+            break;
+        }
+        case NOp::Bits: a.raw(0x53000000u | (n.aux & 31) << 16 | ((n.aux & 31) + (n.aux >> 5) - 1) << 10 | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;  // ubfx
         case NOp::AndI: logic(0x0A000000u, 0x12000000u); break;
         case NOp::OrI: logic(0x2A000000u, 0x32000000u); break;
         case NOp::XorI: logic(0x4A000000u, 0x52000000u); break;
@@ -1326,6 +1402,7 @@ struct GraphEmit
         case NOp::MinF: f3(0x1E605800u); break;
         case NOp::MaxF: f3(0x1E604800u); break;
         case NOp::NegF: f1(0x1E614000u); break;
+        case NOp::CopyF: f1(0x1E604000u); break;
         case NOp::AbsF: f1(0x1E60C000u); break;
         case NOp::SqrtF: f1(0x1E61C000u); break;
         case NOp::FloorF: f1(0x1E654000u); break;
@@ -1353,6 +1430,28 @@ struct GraphEmit
             a.raw(0x1E22C000u | unsigned(d) << 5 | unsigned(d));
             break;
         }
+        case NOp::MathFn: {
+            // Of a function of `Math` that takes a number (`mathUnaryNative`): the C function behind it.
+            const int f = gpr(n.in[0], kT0);
+            Label& bad = out(v);
+            tstX(f, kNotCell);
+            cond(NE, bad);
+            ld(At::LdrB, kT3, f, kHdrCls);
+            cmpWI(kT3, int(ObjClass::Function));
+            cond(NE, bad);
+            ld(At::LdrB, kT3, f, kHdrFlags);
+            a.rawImm(kT2, cellflags::kHasRare);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+            cond(EQ, bad);
+            ld(At::LdrX, kT1, f, kObjSlots);
+            ld(At::LdrX, kT1, kT1, -16);
+            ld(At::LdrX, kT2, kT1, kRareNative);
+            a.rawImm(kT3, reinterpret_cast<std::uint64_t>(mathUnaryNative()));
+            cmpX(kT2, kT3);
+            cond(NE, bad);
+            ld(At::LdrX, outG(v), kT1, kRareData);
+            break;
+        }
         case NOp::CallF1: case NOp::CallF2: {
             const graph::List<int> r = kept(A.across[place_] & ~(1ull << (A.out(v) >= 0 ? A.out(v) : 63)));
             const std::int32_t room = save(r);
@@ -1364,8 +1463,15 @@ struct GraphEmit
                 if (l != 32 + k)
                     m.push_back({l, 32 + k, n.in[k]});
             }
+            if (n.flag & kFImm) {
+                Loc l = A.in(n.in[1], place_);
+                if (l < 0 && l > kFrameLoc && l != kNowhere)
+                    l -= room / 8;
+                m.push_back({l, kT3, n.in[1]});
+            }
             moves(m);
-            a.rawImm(kT3, n.imm);
+            if (!(n.flag & kFImm))
+                a.rawImm(kT3, n.imm);
             a.raw(0xAA1E03FBu);  // mov x27, x30
             a.raw(0xD63F0000u | unsigned(kT3) << 5);
             a.raw(0xAA1B03FEu);
@@ -1420,6 +1526,24 @@ struct GraphEmit
             cond(NE, out(v));
             return;
         case NOp::CkBits: case NOp::CkNotBits:
+            if (nd(n.in[0]).rep == Rep::Raw) {
+                const int x = fpr(n.in[0]);
+                Label& bad = out(v);
+                Label& odd = labels.emplace_back();
+                Label& back = labels.emplace_back();
+                fcmp(x, x);
+                cond(VS, odd);
+                a.bind(back);
+                later.push_back([this, x, bits = n.imm, &bad, &odd, &back] {
+                    a.bind(odd);
+                    fmovXD(kT3, x);
+                    rrr(0x8B000000u, kT3, kT3, kOff);
+                    cmpXI(kT3, bits);
+                    cond(EQ, bad);
+                    a.rawBranch(back);
+                });
+                return;
+            }
             cmpXI(gpr(n.in[0], kT0), n.imm);
             cond(n.op == NOp::CkBits ? NE : EQ, out(v));
             return;
@@ -1479,16 +1603,26 @@ struct GraphEmit
         }
         case NOp::LdSlot: {
             const std::uint32_t index = std::uint32_t(n.imm);
+            const bool raw = n.rep == Rep::Raw;
             if (n.in[3] != kNo)
-                ld(At::LdrX, outG(v), gpr(n.in[3], kT0), std::int32_t(8 * (index - n.aux)));
+                ld(raw ? At::LdrD : At::LdrX, raw ? kVT : outG(v), gpr(n.in[3], kT0), std::int32_t(8 * (index - n.aux)));
             else
-                ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kObjInline + std::int32_t(8 * index));
+                ld(raw ? At::LdrD : At::LdrX, raw ? kVT : outG(v), gpr(n.in[0], kT0), kObjInline + std::int32_t(8 * index));
+            if (raw)
+                unoffset(outF(v), n.in[2]);
             break;
         }
         case NOp::LdOut: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kObjSlots); break;
         case NOp::LdLen: ld(At::LdrW, outG(v), gpr(n.in[0], kT0), kArrayLength); break;
         case NOp::LdElems: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kArrayElems); break;
-        case NOp::LdElem: elem(At::LdrX, outG(v), n); break;
+        case NOp::LdElem:
+            if (n.rep == Rep::Raw) {
+                elem(At::LdrD, kVT, n);
+                unoffset(outF(v), n.in[2]);
+                break;
+            }
+            elem(At::LdrX, outG(v), n);
+            break;
         case NOp::LdElemF: elem(At::LdrD, outF(v), n); break;
         case NOp::LdTyLen: ld(At::LdrW, outG(v), gpr(n.in[0], kT0), kTypedLength); break;
         case NOp::LdTyData: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kTypedData); break;
@@ -1633,11 +1767,14 @@ struct GraphEmit
                 cond(VS, nan);
                 elem(At::StrD, x, n);
                 a.bind(back);
-                later.push_back([this, v, &nan, &back] {
+                later.push_back([this, v, place = place_, &nan, &back] {
+                    const std::uint32_t was = place_;
+                    place_ = place;
                     a.bind(nan);
                     a.rawImm(kT3, kCanonicalNaN);
                     fmovDX(kVT, kT3);
                     elem(At::StrD, kVT, nd(v));
+                    place_ = was;
                     a.rawBranch(back);
                 });
                 return;
@@ -1697,7 +1834,14 @@ struct GraphEmit
             break;
         case NOp::LdFnBox: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kFnUpvals + std::int32_t(8 * n.imm)); break;
         case NOp::LdFn: ld(At::LdrX, outG(v), kFr, kFrameFn); break;
-        case NOp::LdBox: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kBoxValue); break;
+        case NOp::LdBox:
+            if (n.rep == Rep::Raw) {
+                ld(At::LdrD, kVT, gpr(n.in[0], kT0), kBoxValue);
+                unoffset(outF(v), n.in[2]);
+                break;
+            }
+            ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kBoxValue);
+            break;
         case NOp::LdGen: {  // (`cond`: a number of 32 bits, made a value)
             const std::int32_t field = std::int32_t(JSObject::kHeaderBytes) + std::int32_t(n.aux);
             ld(n.cond ? At::LdrW : At::LdrX, outG(v), gpr(n.in[0], kT0), field);
@@ -1711,15 +1855,16 @@ struct GraphEmit
         case NOp::StSlot: {
             const std::uint32_t index = std::uint32_t(n.imm);
             const int o = gpr(n.in[0], kT0);
-            const bool outside = n.in[3] != kNo;
-            const int x = value(n.in[1], kT2);
-            const std::uint16_t t = nd(n.in[1]).type;
+            const bool outside = n.in[3] != kNo, dbl = nd(n.in[1]).rep == Rep::F64;
+            const int x = dbl ? kVT : value(n.in[1], kT2);
             const int base = outside ? gpr(n.in[3], kT0) : o;
             if (outside && base == kT0 && o == kT0) {
                 why = "no register for a store";
                 return;
             }
-            ld(At::StrX, x, base, outside ? std::int32_t(8 * (index - n.aux)) : kObjInline + std::int32_t(8 * index));
+            if (dbl)
+                boxTo(kVT, n.in[1], n.in[2]);
+            ld(dbl ? At::StrD : At::StrX, x, base, outside ? std::int32_t(8 * (index - n.aux)) : kObjInline + std::int32_t(8 * index));
             return;
         }
         case NOp::StPoly: {
@@ -1824,7 +1969,8 @@ struct GraphEmit
             return;
         }
         case NOp::StBox: {
-            const int box = gpr(n.in[0], kT0), x = value(n.in[1], kT2);
+            const bool dbl = nd(n.in[1]).rep == Rep::F64;
+            const int box = gpr(n.in[0], kT0), x = dbl ? kVT : value(n.in[1], kT2);
             // One the code somewhere takes for constant: that code goes.
             Label& watched = labels.emplace_back();
             Label& back = labels.emplace_back();
@@ -1849,7 +1995,9 @@ struct GraphEmit
                 a.aluI(0, RSP, 8 * 48);
                 a.rawBranch(back);
             });
-            ld(At::StrX, x, box, kBoxValue);
+            if (dbl)
+                boxTo(kVT, n.in[1], n.in[2]);
+            ld(dbl ? At::StrD : At::StrX, x, box, kBoxValue);
             return;
         }
         case NOp::NewObj: newObj(v); break;
@@ -3101,7 +3249,7 @@ struct GraphEmit
                     ld(At::StrX, kT3, kRegs, 8 * r);
                     return;
                 }
-                if (k.rep == Rep::F64) {
+                if (graph::inFloats(k.rep)) {
                     int d = kVT;
                     if (l >= 32)
                         d = l - 32;
@@ -3109,8 +3257,12 @@ struct GraphEmit
                         loadLoc(kVT, l, true);
                     Label fine;
                     fmovXD(kT3, d);
-                    fcmp(d, d);
-                    cond(VC, fine);
+                    if (k.rep == Rep::Raw) {
+                        a.rawBranch(fine);
+                    } else {
+                        fcmp(d, d);
+                        cond(VC, fine);
+                    }
                     a.rawImm(kT3, kCanonicalNaN);
                     a.bind(fine);
                     rrr(0x8B000000u, kT3, kT3, kOff);

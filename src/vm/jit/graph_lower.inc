@@ -1908,6 +1908,15 @@ struct GraphLower
             if (m == MathOp::None || m >= MathOp::Min || m == MathOp::Imul)
                 f = nullptr;
         }
+        if (!f && in.c == 1 && !noted(i_, note::Shape | note::NotNum) && !nativeGuess() && i_ < code.callProf.size() && !code.callProf[i_] &&
+            (think(in.b) & ty::Obj) && (think(in.b + 2u) & ty::Num)) {
+            // A variable's, never a script function so far: the functions of `Math` are the ones worth a guess.
+            const Id fn = make(NOp::MathFn, 0, asTag(reg(in.b)));
+            const Id v = make(NOp::CallF1, ty::Num, asF64(reg(in.b + 2u)), fn);
+            at(v).flag |= kFDirty | kFImm;
+            def(v);
+            return true;
+        }
         if (!f)
             return false;
         const MathOp m = mathOp(f->rare()->native, f->rare()->nativeData);
@@ -2156,13 +2165,20 @@ struct GraphLower
                 // `Number.isInteger(x)` (0), `isNaN` (1), `isFinite` (2) of a number: a whole one says all.
                 const int mode = int(reinterpret_cast<std::intptr_t>(f->rare()->nativeData));
                 const std::uint16_t tx = think(in.b + 2u);
-                const bool whole = within(tx, ty::Int) && !noted(i_, note::NotInt);
-                if (mode > 2 || (!whole && !within(tx, ty::Num)) || noted(i_, note::NotNum))
-                    return false;
+                const Id v = reg(in.b + 2u);
+                const bool whole = at(v).rep == Rep::I32 || (at(v).rep == Rep::Tag && (tx & ty::Int) && !noted(i_, note::NotInt));
                 callee(f);
+                if (mode > 2 || !(tx & ty::Num) || noted(i_, note::NotNum)) {
+                    def(pureC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphNumberIs), {0, kImm + std::int64_t(mode)}, asTag(v)));
+                    return true;
+                }
                 if (whole) {
-                    asI32(reg(in.b + 2u), false);
-                    def(konst(JSValue::boolean(mode != 1)));
+                    if (at(v).rep == Rep::Tag) {
+                        make(NOp::CkInt, 0, v);
+                        def(konst(JSValue::boolean(mode != 1)));
+                    } else {
+                        def(cmp(NOp::CmpI, mode != 1 ? EQ : NE, v, v));  // (what is made of this holds the checks behind `v`)
+                    }
                     return true;
                 }
                 const Id x = asF64(reg(in.b + 2u));

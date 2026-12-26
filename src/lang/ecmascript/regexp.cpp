@@ -99,13 +99,14 @@ void closeOverCase(Ranges& r, bool foldMode)
     normalize(r);
     if (r.size() == 1 && r[0].first == 0 && r[0].second >= 0xffff)
         return;
+    // Without folding, no character from 128 on has the case of one below: a set that has all of those closes as ASCII does.
     bool ascii = !foldMode;
     for (const auto& range : r)
-        ascii = ascii && range.second < 128;
+        ascii = ascii && (range.second < 128 || (range.first <= 128 && range.second >= 0xffff));
     if (ascii) {
         Ranges more;
         for (const auto& [lo, hi] : r) {
-            for (char32_t c = lo; c <= hi; ++c) {
+            for (char32_t c = lo; c <= std::min<char32_t>(hi, 127); ++c) {
                 if (c >= 'a' && c <= 'z')
                     more.emplace_back(c - 32, c - 32);
                 else if (c >= 'A' && c <= 'Z')
@@ -357,6 +358,10 @@ private:
             const std::int32_t c = peek();
             if (c == '|' || c == ')')
                 break;
+            if (onlyChecks_ && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) && !quantifierAt(p_ + 1)) {
+                ++p_;
+                continue;
+            }
             seq->kids.push_back(term());
         }
         if (seq->kids.size() == 1)
@@ -433,6 +438,11 @@ private:
         return quantifier(atom, quantifiable, groupsBefore);
     }
 
+    bool quantifierAt(std::size_t at) const noexcept
+    {
+        const std::int32_t c = unitAt(at);
+        return c == '*' || c == '+' || c == '?' || c == '{';
+    }
     Node* quantifier(Node* atom, bool quantifiable, std::uint32_t groupsBefore)
     {
         std::uint32_t lo, hi;

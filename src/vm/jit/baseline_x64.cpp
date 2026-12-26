@@ -2728,7 +2728,7 @@ constexpr std::int32_t kObjInline = 24;
 constexpr std::int32_t kBoxValue = 16;
 constexpr std::int32_t kFnUpvals = std::int32_t(sizeof(JSFunction));
 constexpr std::uint8_t kObjectKind = 0x80 | std::uint8_t(Kind::Object);
-constexpr std::int32_t kHdrCls = 4, kHdrFlags = 5, kHdrAux = 6, kHdrKind = 7;
+constexpr std::int32_t kHdrAux = 4, kHdrFlags = 5, kHdrCls = 6, kHdrKind = 7;
 constexpr std::int32_t kValidityValid = 4;
 
 /// What the baseline code does with an array of int32s or of doubles (`JSArray`), once for all code: an element read

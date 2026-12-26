@@ -726,7 +726,7 @@ struct VM : EngineRuntime, RealmState
         void* memory = ctx.traced->tryAllocate(TraceHeap::Space::Cells, bytes);
         if (!memory) [[unlikely]]
             memory = allocCellSlow(bytes);
-        *static_cast<CellHeader*>(memory) = CellHeader{kNoShape, std::uint8_t(cls), 0, aux, std::uint8_t(0x80 | std::uint8_t(kind)), 0, 0};
+        *static_cast<CellHeader*>(memory) = CellHeader{kNoShape, aux, 0, std::uint8_t(cls), std::uint8_t(0x80 | std::uint8_t(kind)), 0, 0};
         SCRIPT_VM_CENSUS(OldCells);
         return memory;
     }

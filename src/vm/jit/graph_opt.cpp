@@ -646,7 +646,8 @@ struct Pass
         case NOp::CkType: learn(n.in[0], v, n.block, std::uint16_t(n.aux)); break;
         case NOp::UnboxI32: learn(n.in[0], v, n.block, ty::Int); break;
         case NOp::UnboxNum: case NOp::WholeTag: case NOp::WholeL: learn(n.in[0], v, n.block, ty::Num); break;
-        case NOp::LdPoly: case NOp::CkShape: case NOp::CkShapes: case NOp::CkCls: case NOp::CkFn: learn(n.in[0], v, n.block, ty::Obj); break;
+        case NOp::LdPoly: case NOp::CkShape: case NOp::CkShapes: case NOp::CkFn: case NOp::CkTyped: case NOp::CkView: learn(n.in[0], v, n.block, ty::Obj); break;
+        case NOp::CkCls: if (n.aux) learn(n.in[0], v, n.block, ty::Obj); break;
         case NOp::CkBits: learn(n.in[0], v, n.block, typeOf(JSValue::raw(n.imm))); break;
         default: break;
         }

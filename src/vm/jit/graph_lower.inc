@@ -678,6 +678,8 @@ struct GraphLower
     // ---- checks ----
     Id ckType(Id o, std::uint16_t set) { return make1(NOp::CkType, 0, o, 0, set); }
     Id ckObj(Id o) { return ckType(o, graph::ty::Obj); }
+    /// Before a check for a class other than `Plain`, which only objects have (`CellHeader::cls`).
+    Id ckCell(Id o) { return ckType(o, graph::ty::Cell); }
     Id ckShape(Id o, std::uint32_t shape) { return make1(NOp::CkShape, 0, o, shape, 0, ckType(o, graph::ty::Cell)); }
     template <class Es>
     Id ckShapes(Id o, const Es& es)
@@ -713,7 +715,7 @@ struct GraphLower
         const std::uint16_t pad = id == kNoCache ? 0 : code.caches[id].pad;
         return pad && pad <= code.poly.size() && code.poly[pad - 1].n == sizeof(PolyCache::e) / sizeof(PolyEntry);
     }
-    Id ckCls(Id o, ObjClass cls) { return make1(NOp::CkCls, 0, o, 0, std::uint32_t(cls), ckObj(o)); }
+    Id ckCls(Id o, ObjClass cls) { return make1(NOp::CkCls, 0, o, 0, std::uint32_t(cls), cls == ObjClass::Plain ? ckObj(o) : ckCell(o)); }
     Id ckBits(Id v, std::uint64_t bits) { return make1(NOp::CkBits, 0, v, bits); }
     Id ckEpoch() { return make(NOp::CkEpoch, 0); }
     Id ckValid(ValidityCell* c)
@@ -996,7 +998,7 @@ struct GraphLower
                 return make(NOp::CkBound, 0, idx, kint(std::int32_t(t->length)));
             }
         }
-        const Id tok = make1(NOp::CkTyped, 0, o, 0, std::uint32_t(kind), ckObj(o));
+        const Id tok = make1(NOp::CkTyped, 0, o, 0, std::uint32_t(kind), ckCell(o));
         const Id len = make(NOp::LdTyLen, ty::Int, o, tok);
         const Id in = make(NOp::CkBound, 0, idx, len);
         *data = make(NOp::LdTyData, 0, o, tok);
@@ -1538,11 +1540,11 @@ struct GraphLower
         const Id o = asTag(reg(in.b));
         if (op == Op::IterNext) {
             const Id at0 = asI32(reg(in.b + 1u), false);
-            const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box | (in.c ? ty::Hole : 0)), o, at0, ckObj(o));
+            const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box | (in.c ? ty::Hole : 0)), o, at0, ckCell(o));
             at(v).aux = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
             at(v).cond = in.c ? 2 : 1;  // (past the end: undefined, or the mark of the end)
             // Past the end the index stays, which only a pattern asks for again.
-            const Id one = in.c ? cmp(NOp::CmpI, GT, make(NOp::LdLenAny, ty::Int, o, ckObj(o)), at0) : kint(1);
+            const Id one = in.c ? cmp(NOp::CmpI, GT, make(NOp::LdLenAny, ty::Int, o, ckCell(o)), at0) : kint(1);
             def(v, 0);
             def(make(NOp::AddI, ty::Int, at0, one), 1);
             return true;
@@ -1713,7 +1715,7 @@ struct GraphLower
             if (noted(i_, note::Miss) && noted(i_, note::Overflow))
                 return false;
             // Of several classes, or with places nothing is at: one node looks at it all.
-            const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, index(in.c), ckObj(o));
+            const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, index(in.c), ckCell(o));
             at(v).aux = ep & plain ? std::uint32_t(ep) : ep | std::uint32_t(elemprof::kArray);
             def(v);
             return true;
@@ -1795,7 +1797,7 @@ struct GraphLower
         if (ep == (elemprof::kInt32 | elemprof::kUint8) && !noted(i_, note::Miss) && (think(in.c) & ty::Num)) {
             const Id idx = index(in.b);
             const Id x = asBits(reg(in.c));
-            const Id tok = ckObj(o);
+            const Id tok = ckCell(o);
             const Id v = make(NOp::StTypedAny, 0, o, idx, x);
             at(v).in[3] = tok;
             at(v).state = here();
@@ -1810,7 +1812,7 @@ struct GraphLower
                 return false;
             const Id idx = index(in.b);
             const Id x = asTag(reg(in.c));
-            const Id tok = ckObj(o);
+            const Id tok = ckCell(o);
             const Id v = make(NOp::PutElem, 0, o, idx, x);
             at(v).in[3] = tok;
             at(v).aux = 3;
@@ -2507,7 +2509,7 @@ struct GraphLower
         const Id o = asTag(reg(in.b + 1u));
         const Id idx = index(in.b + 2u);
         const Id x = !set ? kNo : flt ? asF64(reg(in.b + 3u)) : asBits(reg(in.b + 3u));
-        const Id tok = make(NOp::CkView, 0, o, ckObj(o));
+        const Id tok = make(NOp::CkView, 0, o, ckCell(o));
         const Id len = make(NOp::LdViewLen, ty::Int, o, tok);
         at(len).aux = std::uint32_t(size);
         const Id in1 = make(NOp::CkBound, 0, idx, len);
@@ -3003,7 +3005,7 @@ struct GraphLower
             }
         }
         if (exits) {
-            fnChecks_.push_back(make1(NOp::CkFn, 0, v, C->rootUid, 0, ckObj(v)));
+            fnChecks_.push_back(make1(NOp::CkFn, 0, v, C->rootUid, 0, ckCell(v)));
             return true;
         }
         const Id c = make1(NOp::IsFn, ty::Bool, v, C->rootUid);

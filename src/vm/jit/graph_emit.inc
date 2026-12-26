@@ -2212,7 +2212,7 @@ struct GraphEmit
             return kAlways;
         case NOp::IsFn:
             if (t != ty::Obj)
-                checkType(x, ty::Obj, t && !(t & ~ty::Cell), no);
+                checkType(x, ty::Cell, t && !(t & ~ty::Cell), no);
             checkFn(x, n.imm, no);
             return kAlways;
         case NOp::IsShape: return oneOf(x, G.sets[n.aux], yes);
@@ -2224,7 +2224,7 @@ struct GraphEmit
             cmpX(value(n.in[1], kT1), kT2);
             cond(NE, no);
             if (t != ty::Obj)
-                checkType(x, ty::Obj, t && !(t & ~ty::Cell), no);
+                checkType(x, ty::Cell, t && !(t & ~ty::Cell), no);
             ld(At::LdrB, kT3, x, kHdrCls);
             cmpWI(kT3, std::int32_t(ObjClass::Generator));
             cond(NE, no);
@@ -2432,7 +2432,7 @@ struct GraphEmit
                 cmpXI(x, kNull);
                 cond(EQ, yes);
             }
-            checkType(x, ty::Obj, false, no);
+            checkType(x, which == 1 ? ty::Obj : ty::Cell, false, no);
             ld(At::LdrB, kT3, x, kHdrCls);
             cmpWI(kT3, int(ObjClass::Function));
             return which == 1 ? NE : EQ;
@@ -2879,21 +2879,22 @@ struct GraphEmit
         Label& other = labels.emplace_back();
         Label& end = labels.emplace_back();
         // An array of whatever kind, else a string.
-        ld(At::LdrB, kT3, o, kHdrKind);
-        cmpWI(kT3, kObjectKind);
-        cond(NE, other);
         ld(At::LdrB, kT3, o, kHdrCls);
         std::uint32_t f = 0;
         A64::rawLogical(0x3F, false, &f);
         a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT2);
         cmpWI(kT2, int(ObjClass::Array));
-        Label& typed = n.aux ? labels.emplace_back() : bad;
-        cond(NE, typed);
+        cond(NE, other);
         ld(At::LdrW, d, o, kArrayLength);
         cmpWI(d, 0);
         cond(LT, bad);
         a.bind(end);
-        later.push_back([this, o, d, shapes = std::array<std::uint32_t, 2>{n.aux, std::uint32_t(n.imm)}, &bad, &other, &typed, &end] {
+        later.push_back([this, o, d, shapes = std::array<std::uint32_t, 2>{n.aux, std::uint32_t(n.imm)}, &bad, &other, &end] {
+            Label typed;
+            a.bind(other);
+            checkType(o, ty::Str, true, shapes[0] ? typed : bad);
+            ld(At::LdrW, d, o, kStrLength);
+            a.rawBranch(end);
             if (shapes[0]) {
                 // A typed array of a shape with no names, whose prototype has the `length` made.
                 a.bind(typed);
@@ -2913,10 +2914,6 @@ struct GraphEmit
                 cond(LT, bad);
                 a.rawBranch(end);
             }
-            a.bind(other);
-            checkType(o, ty::Str, true, bad);
-            ld(At::LdrW, d, o, kStrLength);
-            a.rawBranch(end);
         });
     }
     /// An element of a plain array, whatever its kind; undefined where it has none.
@@ -3892,7 +3889,7 @@ struct GraphEmit
         const std::uint16_t t = nd(n.in[0]).type;
         Label &none = labels.emplace_back(), &end = labels.emplace_back();
         if (t != ty::Obj)
-            checkType(f, ty::Obj, t && !(t & ~ty::Cell), none);
+            checkType(f, ty::Cell, t && !(t & ~ty::Cell), none);
         ld(At::LdrB, kT3, f, kHdrCls);
         cmpWI(kT3, int(ObjClass::Function));
         cond(NE, none);
@@ -3915,7 +3912,7 @@ struct GraphEmit
         const std::uint16_t t = nd(n.in[0]).type;
         Label &none = labels.emplace_back(), &end = labels.emplace_back(), &ask = labels.emplace_back();
         if (t != ty::Obj)
-            checkType(o, ty::Obj, t && !(t & ~ty::Cell), none);
+            checkType(o, ty::Cell, t && !(t & ~ty::Cell), none);
         ld(At::LdrB, kT3, o, kHdrCls);
         cmpWI(kT3, std::int32_t(ObjClass::Proxy));
         cond(NE, none);

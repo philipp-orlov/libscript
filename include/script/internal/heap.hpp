@@ -317,26 +317,25 @@ public:
     void insert(StringCell* cell);
     void erase(StringCell* cell) noexcept;
     std::size_t size() const noexcept { return count_; }
-    /// Remove every cell for which `dead` holds, and hand it to `release`; the
-    /// table is sized down to what is left.
+    /// Remove every cell for which `dead` holds, and hand it to `release`. A few are taken out one by one; for many the
+    /// table is made again, sized down to what is left.
     template <class Dead, class Release>
     void sweep(Dead dead, Release release)
     {
-        std::size_t kept = 0;
-        for (std::uintptr_t& slot : slots_) {
-            if (!slot)
-                continue;
-            StringCell* cell = cellOf(slot);
-            if (dead(cell)) {
+        Vec<StringCell*> gone;
+        for (const std::uintptr_t slot : slots_)
+            if (slot && dead(cellOf(slot)))
+                gone.push_back(cellOf(slot));
+        if (gone.size() > count_ / 4) {
+            for (StringCell* cell : gone)
                 bigIndexNames_ -= bigIndexName(cell);
-                release(cell);
-                slot = 0;
-            } else {
-                ++kept;
-            }
+            rebuild(count_ - gone.size(), dead);
+        } else {
+            for (StringCell* cell : gone)
+                erase(cell);
         }
-        if (kept != count_)
-            rebuild(kept);
+        for (StringCell* cell : gone)
+            release(cell);
     }
     void clear() noexcept
     {
@@ -358,7 +357,9 @@ private:
     static std::uintptr_t slotFor(StringCell* cell) noexcept { return reinterpret_cast<std::uintptr_t>(cell) | tagOf(cell->hash_); }
     /// All digits, five or more of them, the first not 0: perhaps an index of 10000 or more (counted generously).
     static bool bigIndexName(const StringCell* cell) noexcept;
-    void rebuild(std::size_t liveCells);
+    /// A table with room for `liveCells`, of the cells for which `dead` does not hold.
+    template <class Dead>
+    void rebuild(std::size_t liveCells, Dead dead);
     Vec<std::uintptr_t> slots_;
     std::size_t count_ = 0;
     std::size_t bigIndexNames_ = 0;

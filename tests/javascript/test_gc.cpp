@@ -392,3 +392,19 @@ TEST(aBufferGoesBeforeItsViewsAtTheEnd)
                  .toDouble(),
              5000.0);
 }
+
+TEST(namesOutliveACollectionThatTakesAFewOrManyOthers)
+{
+    // Those that go leave the table of interned strings one by one, or it is made again: every other is found after.
+    js::Context ctx;
+    ctx.eval("var o = {}; for (let i = 0; i < 6000; i++) o['name' + i] = i;");
+    for (const int gone : {50, 20000}) {
+        ctx.eval(("for (let i = 0; i < " + std::to_string(gone) + "; i++) { const t = {}; t['other' + i] = i; t[String(70000 + i)] = i; }").c_str());
+        const std::uint64_t before = ctx.stats().strings;
+        ctx.collectGarbage();
+        CHECK(ctx.stats().strings + std::uint64_t(gone) / 2 < before);
+        CHECK_EQ(ctx.eval("var bad = 0; for (let i = 0; i < 6000; i++) if (o['na' + 'me' + i] !== i) bad++; Object.keys(o).length + ',' + bad").toString(),
+                 std::string("6000,0"));
+        CHECK_EQ(ctx.eval("var t = {}; for (let i = 0; i < 60; i++) t['other' + i] = i; t.other59 + ',' + ('other60' in t)").toString(), std::string("59,false"));
+    }
+}

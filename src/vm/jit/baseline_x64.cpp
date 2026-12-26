@@ -3196,6 +3196,11 @@ public:
         const bool readsThis = emitEntryUndefs();
         if (vm_.tier2Threshold > 0)
             emitCounter(0, -1);
+        std::vector<bool> joins(n_ + 1);  // jumped to
+        if (sites_)
+            for (std::uint32_t i = 0; i < n_; i += length(i))
+                if (const std::int64_t t = opt::jumpTarget(*code_, i); t >= 0)
+                    joins[std::size_t(t)] = true;
         for (std::uint32_t i = 0; i < n_;) {
             if (std::size_t(a_.here()) > kMaxFunctionCode) {
                 for (ValidityCell* v : validities_)
@@ -3203,10 +3208,25 @@ public:
                 validities_.clear();
                 return nullptr;  // too large to be worth its room (below): left to the interpreter
             }
-            a_.bind(at_[i]);
+            have_ = made_ != kNoReg && !joins[i] && takes(i, made_) ? made_ : kNoReg;
+            haveIn_ = madeIn_;
+            made_ = kNoReg;
+            if (have_ != kNoReg) {
+                // (Whoever comes here from elsewhere has it in the frame only.)
+                Label& on = coldLabels_.emplace_back();
+                a_.bind(on);
+                cold_.push_back([this, i, r = have_, v = haveIn_, &on] {
+                    a_.bind(at_[i]);
+                    a_.mov(v, R(r));
+                    a_.jmp(on);
+                });
+            } else {
+                a_.bind(at_[i]);
+            }
             emit(i);
             i += length(i);
         }
+        have_ = kNoReg;
         a_.bind(at_[n_]);
         a_.int3();  // the code never falls off its end
         for (std::size_t k = 0; k < resumeIndex_.size(); ++k) {
@@ -5805,6 +5825,18 @@ private:
     void returnCode(bool constructs, bool numberInRax);
     static bool siteOf(HelperFn helper, Site& s);
     bool shortSite(std::uint32_t i, const Ins& in);
+    static constexpr unsigned kNoReg = ~0u;
+    unsigned have_ = kNoReg, made_ = kNoReg;  ///< the frame register whose value is in `haveIn_` too; what this instruction leaves so
+    Reg haveIn_ = RAX, madeIn_ = RAX;
+    void operands(unsigned x, unsigned y = kNoReg, unsigned z = kNoReg);
+    void result(unsigned dst, Reg v = RAX);
+    /// Register `dst` was written from rax.
+    void makes(unsigned dst)
+    {
+        if (sites_)
+            made_ = dst, madeIn_ = RAX;
+    }
+    bool takes(std::uint32_t i, unsigned r) const;
     bool shortGet(std::uint32_t i, const Ins& in);
     bool shortPut(std::uint32_t i, const Ins& in);
     bool shortCompare(std::uint32_t i, const Ins& in);
@@ -6650,6 +6682,11 @@ void Baseline::emit(std::uint32_t i)
     case Op::Nop:
         return;
     case Op::Mov:
+        if (sites_) {
+            operands(in.b);
+            result(in.a);
+            return;
+        }
         a_.mov(RAX, R(in.b));
         writeCounting(in.a);
         return;
@@ -6657,11 +6694,13 @@ void Baseline::emit(std::uint32_t i)
         const JSValue k = code_->consts[in.kIndex()];
         a_.movImm(RAX, k.bits);
         write(in.a, RAX);
+        makes(in.a);
         return;
     }
     case Op::LoadInt:
         a_.movImm(RAX, kNumberTag | std::uint32_t(std::int32_t(in.imm())));
         write(in.a, RAX);
+        makes(in.a);
         return;
     case Op::LoadUndef:
     case Op::LoadNull:
@@ -7274,6 +7313,7 @@ void Baseline::emit(std::uint32_t i)
         a_.mov(RAX, R(in.b));
         a_.mov(RAX, mem(RAX, kBoxValue));
         deliver(i, in.a);
+        makes(in.a);
         return;
     case Op::ToNumeric: {
         // A number and a BigInt are themselves; anything else converts in the interpreter.
@@ -7370,6 +7410,7 @@ void Baseline::emit(std::uint32_t i)
         a_.mov(RAX, mem(RAX, kFnUpvals + std::int32_t(8 * in.b)));
         a_.mov(RAX, mem(RAX, kBoxValue));
         deliver(i, in.a);
+        makes(in.a);
         return;
     case Op::PutUpval:
         a_.mov(RAX, mem(R13, kFrameFn));
@@ -11956,11 +11997,14 @@ void Baseline::retDeferred(std::uint32_t i, const Ins& in, bool numberInRax, boo
 {
     (void)i;
     (void)dirty;
-    if (!numberInRax)
-        a_.mov(RAX, R(in.a));
     if (sites_) {
-        a_.jmpSite(unsigned(constructs ? Site::RetNew : Site::Ret));
-        return;
+        operands(in.a);
+        if (constructs) {
+            a_.jmpSite(unsigned(Site::RetNew));
+            return;
+        }
+    } else if (!numberInRax) {
+        a_.mov(RAX, R(in.a));
     }
     returnCode(constructs, numberInRax);
 }

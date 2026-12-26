@@ -89,6 +89,55 @@ bool Baseline::siteOf(HelperFn helper, Site& s)
     return at != std::end(kSiteHelpers);
 }
 
+/// The operands of an instruction, in rax, rcx and r8; one of them may be what the last instruction made (`have_`).
+void Baseline::operands(unsigned x, unsigned y, unsigned z)
+{
+    if (have_ != kNoReg && have_ == y)
+        a_.mov(RCX, haveIn_);
+    if (have_ != kNoReg && have_ == z)
+        a_.mov(R8, haveIn_);
+    if (have_ != x)
+        a_.mov(RAX, R(x));
+    else if (haveIn_ != RAX)
+        a_.mov(RAX, haveIn_);
+    if (y != kNoReg && have_ != y)
+        a_.mov(RCX, R(y));
+    if (z != kNoReg && have_ != z)
+        a_.mov(R8, R(z));
+}
+
+/// What instruction `i` made, in `v`: to its register, and the next instruction may find it where it is.
+void Baseline::result(unsigned dst, Reg v)
+{
+    a_.mov(R(dst), v);
+    made_ = dst;
+    madeIn_ = v;
+}
+
+/// Whether instruction `i` takes register `r` by `operands`.
+bool Baseline::takes(std::uint32_t i, unsigned r) const
+{
+    const Ins& in = code_->code[i];
+    switch (in.opcode()) {
+    case Op::GetProp: case Op::TypeOf: case Op::Not: case Op::Mov: case Op::Inc: case Op::Dec: case Op::AddI: case Op::SubI:
+    case Op::MulI: case Op::ModI: case Op::BitAndI: case Op::BitOrI: case Op::BitXorI: case Op::ShlI: case Op::ShrI: case Op::UShrI:
+        return in.b == r;
+    case Op::GetElem: case Op::InstanceOf: case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge: case Op::Eq: case Op::Ne:
+    case Op::StrictEq: case Op::StrictNe: case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod: case Op::BitAnd:
+    case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr: case Op::UShr:
+        return in.b == r || in.c == r;
+    case Op::PutElem: return in.a == r || in.b == r || in.c == r;
+    case Op::PutProp: return in.a == r || in.c == r;
+    case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
+    case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe:
+        return in.a == r || in.b == r;
+    case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI:
+    case Op::JNotGeI: case Op::JTrue: case Op::JFalse: case Op::Ret:
+        return in.a == r;
+    default: return false;
+    }
+}
+
 /// Instruction `i` with the common case in line at most and the rest in the shared code; false when the general templates
 /// are to make it.
 bool Baseline::shortSite(std::uint32_t i, const Ins& in)
@@ -98,12 +147,12 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
     case Op::Call:
         needCallTables();
         site(Site::Call, i);
-        write(in.a, RAX);
+        result(in.a);
         return true;
     case Op::New:
         needCallTables();
         site(Site::New, i);
-        write(in.a, RAX);
+        result(in.a);
         return true;
     case Op::GetElem: case Op::PutElem:
         if (code_->flags & CodeBlock::kPrivate)
@@ -114,13 +163,13 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
             code_->elemKinds.assign(code_->code.size(), 0);
         if (code_->prof.empty())  // (code that nobody has interpreted yet)
             code_->prof.assign(code_->code.size() + code_->nparams + 2, 0);
-        a_.mov(RAX, R(op == Op::GetElem ? in.b : in.a));
-        a_.mov(RCX, R(op == Op::GetElem ? in.c : in.b));
-        if (op == Op::PutElem)
-            a_.mov(R8, R(in.c));
+        if (op == Op::GetElem)
+            operands(in.b, in.c);
+        else
+            operands(in.a, in.b, in.c);
         site(op == Op::GetElem ? Site::GetElem : Site::PutElem, i);
         if (op == Op::GetElem)
-            write(in.a, RAX);
+            result(in.a);
         return true;
     case Op::GetGlobal: case Op::GetGlobalOrUndef:
         if (code_->globalRecs.empty())
@@ -128,46 +177,55 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
         // (Read often in code that runs little else: the place's record is given, and its register written here.)
         a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&code_->globalRecs[i]));
         site(Site::GetGlobal, i);
-        write(in.a, RAX);
+        result(in.a);
         return true;
     case Op::GetProp: return shortGet(i, in);
     case Op::PutProp: return shortPut(i, in);
     case Op::TypeOf:
-        a_.mov(RAX, R(in.b));
+        operands(in.b);
         site(Site::TypeOf, i);
-        write(in.a, RAX);
+        result(in.a);
         return true;
     case Op::InstanceOf:
-        a_.mov(RAX, R(in.b));
-        a_.mov(RCX, R(in.c));
+        operands(in.b, in.c);
         site(Site::InstanceOf, i);
-        write(in.a, RAX);
+        result(in.a);
         return true;
     case Op::Not: case Op::JTrue: case Op::JFalse: {
         // A boolean here; what is true of the rest there.
-        Label yes, no, done;
-        a_.mov(RAX, R(op == Op::Not ? in.b : in.a));
-        a_.cmpI(RAX, std::int32_t(kTrue));
-        a_.jcc(CE, yes);
-        a_.cmpI(RAX, std::int32_t(kFalse));
-        a_.jcc(CE, no);
-        siteCall(Site::Truth);
+        Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back(), &yes = coldLabels_.emplace_back();
+        operands(op == Op::Not ? in.b : in.a);
         if (op == Op::Not) {
-            a_.jz32(RAX, no);
-            a_.bind(yes);
-            a_.movImm(RAX, kFalse);
-            a_.jmp(done);
-            a_.bind(no);
-            a_.movImm(RAX, kTrue);
+            static_assert(kTrue == (kFalse ^ 1));
+            a_.lea(RDX, mem(RAX, -std::int32_t(kFalse)));
+            a_.cmpI(RDX, 1);
+            a_.jcc(CA, other);
+            a_.aluI(6, RAX, 1);
             a_.bind(done);
-            write(in.a, RAX);
-        } else {
-            const std::uint32_t target = i + 1 + std::uint32_t(in.jump());
-            a_.jz32(RAX, op == Op::JTrue ? no : yes, op != Op::JTrue);
-            a_.bind(op == Op::JTrue ? yes : no);
-            go(i, target);
-            a_.bind(op == Op::JTrue ? no : yes);
+            result(in.a);
+            cold_.push_back([this, &other, &done] {
+                a_.bind(other);
+                siteCall(Site::Truth);
+                a_.aluI32(5, RAX, -std::int32_t(kFalse));
+                a_.aluI(6, RAX, 1);
+                a_.jmp(done);
+            });
+            return true;
         }
+        const std::uint32_t target = i + 1 + std::uint32_t(in.jump());
+        a_.cmpI(RAX, std::int32_t(op == Op::JTrue ? kFalse : kTrue));
+        a_.jcc(CE, done);
+        a_.cmpI(RAX, std::int32_t(op == Op::JTrue ? kTrue : kFalse));
+        a_.jcc(CNE, other);
+        a_.bind(yes);
+        go(i, target);
+        a_.bind(done);
+        cold_.push_back([this, &other, &done, &yes, jumps = op == Op::JTrue] {
+            a_.bind(other);
+            siteCall(Site::Truth);
+            a_.jz32(RAX, yes, jumps);
+            a_.jmp(done);
+        });
         return true;
     }
     case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge: case Op::Eq: case Op::Ne: case Op::StrictEq: case Op::StrictNe:
@@ -203,13 +261,13 @@ bool Baseline::shortGet(std::uint32_t i, const Ins& in)
     const bool known = ic.shape != 0 && ic.next == 0 && !(ic.flags & InlineCache::kMegaSite) && (!ic.holder || ic.validity) &&
                        !(vm_.protos.string && ic.shape == vm_.protos.string->h.shape) &&
                        !(vm_.protos.number && ic.shape == vm_.protos.number->h.shape);
-    Label other, done;
-    a_.mov(RAX, R(in.b));
+    operands(in.b);
     if (!isLength && !known) {
         site(Site::GetProp, i);
-        write(in.a, RAX);
+        result(in.a);
         return true;
     }
+    Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
     needObject(RAX, other);
     if (isLength) {
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
@@ -232,11 +290,13 @@ bool Baseline::shortGet(std::uint32_t i, const Ins& in)
             a_.mov(RAX, slotMem(ic.shape, ic.index));
         }
     }
-    a_.jmp(done);
-    a_.bind(other);
-    site(Site::GetProp, i);
     a_.bind(done);
-    write(in.a, RAX);
+    result(in.a);
+    cold_.push_back([this, i, &other, &done] {
+        a_.bind(other);
+        site(Site::GetProp, i);
+        a_.jmp(done);
+    });
     return true;
 }
 
@@ -252,22 +312,23 @@ bool Baseline::shortPut(std::uint32_t i, const Ins& in)
         if (pc.n && (pc.e[0].kind == PolyEntry::OwnAccessor || pc.e[0].kind == PolyEntry::ProtoAccessor))
             return false;  // setters are called from here
     }
-    Label other, done;
-    a_.mov(RAX, R(in.a));
-    a_.mov(RCX, R(in.c));
+    operands(in.a, in.c);
     if (ic.shape == 0 || ic.holder || ic.next != 0 || (ic.flags & InlineCache::kMegaSite)) {
         site(Site::PutProp, i);
         return true;
     }
+    Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
     needObject(RAX, other);
     a_.cmpI32(mem(RAX, 0), std::int32_t(ic.shape));
     a_.jcc(CNE, other);
     slotAddress(ic.shape, ic.index);
     storeSlot();
-    a_.jmp(done);
-    a_.bind(other);
-    site(Site::PutProp, i);
     a_.bind(done);
+    cold_.push_back([this, i, &other, &done] {
+        a_.bind(other);
+        site(Site::PutProp, i);
+        a_.jmp(done);
+    });
     return true;
 }
 
@@ -291,21 +352,22 @@ bool Baseline::shortCompare(std::uint32_t i, const Ins& in)
         s = Site(unsigned(Site::Lt) + k % 4);
         negated = k >= 4;
     }
-    Label other, done, yes;
-    a_.mov(RAX, R(jump ? in.a : in.b));
+    Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
     if (imm) {
+        operands(in.a);
         needInt(RAX, other);
         a_.aluI32(7, RAX, std::int32_t(std::int16_t(in.b)));
     } else {
-        a_.mov(RCX, R(jump ? in.b : in.c));
+        operands(jump ? in.a : in.b, jump ? in.b : in.c);
         needInts(RAX, RCX, other);
         a_.alu32(7, RAX, RCX);
     }
     const Cond holds = relationOf(op).ic;
-    auto ask = [&] {
+    // The rest, whose answer is in eax.
+    auto ask = [this, i, s, imm, jump, &other, k = std::int16_t(in.b)] {
         a_.bind(other);
         if (imm)
-            a_.movImm(RCX, kNumberTag | std::uint32_t(std::int32_t(std::int16_t(in.b))));
+            a_.movImm(RCX, kNumberTag | std::uint32_t(std::int32_t(k)));
         siteCall(s);
         if (s != Site::Strict) {
             a_.aluI32(7, RAX, 1);
@@ -314,24 +376,33 @@ bool Baseline::shortCompare(std::uint32_t i, const Ins& in)
     };
     if (jump) {
         const std::uint32_t target = i + 1 + std::uint32_t(std::int32_t(in.jump16()));
-        a_.jcc(holds, yes);
-        a_.jmp(done);
-        ask();
-        a_.jz32(RAX, done, negated);
-        a_.bind(yes);
-        go(i, target);
+        Label& yes = target > i ? at_[target] : coldLabels_.emplace_back();
+        if (target > i) {
+            a_.jcc(holds, yes);
+        } else {
+            a_.jcc(Cond(holds ^ 1), done);
+            a_.bind(yes);
+            go(i, target);
+        }
         a_.bind(done);
+        cold_.push_back([this, ask, negated, &yes, &done] {
+            ask();
+            a_.jz32(RAX, yes, !negated);
+            a_.jmp(done);
+        });
         return true;
     }
     a_.setccZx(holds, RAX);
-    a_.jmp(done);
-    ask();
-    if (negated)
-        a_.aluI32(6, RAX, 1);
     a_.bind(done);
     static_assert(kTrue == kFalse + 1);
     a_.aluI32(0, RAX, std::int32_t(kFalse));
-    write(in.a, RAX);
+    result(in.a);
+    cold_.push_back([this, ask, negated, &done] {
+        ask();
+        if (negated)
+            a_.aluI32(6, RAX, 1);
+        a_.jmp(done);
+    });
     return true;
 }
 
@@ -345,11 +416,22 @@ bool Baseline::shortArith(std::uint32_t i, const Ins& in)
     const Op kind = kArithSites[arithKind(at)];
     if (kind == Op::Mod && imm && k <= 0)
         return false;
-    Label other, done;
-    a_.mov(RAX, R(in.b));
-    if (!imm)
-        a_.mov(RCX, R(in.c));
-    if (kind != Op::Div) {
+    if (imm)
+        operands(in.b);
+    else
+        operands(in.b, in.c);
+    auto rest = [this, i, imm, k, at] {
+        if (imm)
+            a_.movImm(RCX, kNumberTag | std::uint32_t(k));
+        site(Site(unsigned(Site::Arith) + at), i);
+    };
+    if (kind == Op::Div || (kind == Op::Mod && !(imm && (k & (k - 1)) == 0))) {
+        rest();
+        result(in.a);
+        return true;
+    }
+    Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
+    {
         if (imm)
             needInt(RAX, other);
         else
@@ -376,14 +458,10 @@ bool Baseline::shortArith(std::uint32_t i, const Ins& in)
             a_.jcc(CE, other);
             break;
         case Op::Mod:
-            if (imm && (k & (k - 1)) == 0) {
-                a_.test32(RAX, RAX);
-                a_.jcc(CS, other);  // (its remainder may be -0)
-                a_.mov32(RDX, RAX);
-                a_.aluI32(4, RDX, k - 1);
-                break;
-            }
-            a_.jmp(other);
+            a_.test32(RAX, RAX);
+            a_.jcc(CS, other);  // (its remainder may be -0)
+            a_.mov32(RDX, RAX);
+            a_.aluI32(4, RDX, k - 1);
             break;
         default: {
             const int alu = kind == Op::BitAnd ? 4 : kind == Op::BitOr ? 1 : kind == Op::BitXor ? 6 : 0;
@@ -408,15 +486,15 @@ bool Baseline::shortArith(std::uint32_t i, const Ins& in)
         }
         }
         a_.or_(RDX, R14);
-        write(in.a, RDX);
-        a_.jmp(done);
     }
-    a_.bind(other);
-    if (imm)
-        a_.movImm(RCX, kNumberTag | std::uint32_t(k));
-    site(Site(unsigned(Site::Arith) + at), i);
-    write(in.a, RAX);
     a_.bind(done);
+    result(in.a, RDX);
+    cold_.push_back([this, rest, &other, &done] {
+        a_.bind(other);
+        rest();
+        a_.mov(RDX, RAX);
+        a_.jmp(done);
+    });
     return true;
 }
 

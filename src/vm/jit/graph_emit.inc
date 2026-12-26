@@ -5122,11 +5122,12 @@ struct GraphJob
     bool begun = false;
     std::size_t since = 0;  ///< `VM::compileBegins`
     bool single = false;  ///< `CodeBlock::singleAssumed` as the graphs were made
+    std::atomic<bool> ready{false};  ///< `done` in a moment: the block's counter is being set
     std::atomic<bool> done{false};
     GraphJob* next = nullptr;  ///< in `dead`
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     /// GRAPH_TIMES: ms on the clock when the graphs were asked for, given to a helper, begun and ready there.
-    double asked = now(), given = 0, start = 0, ready = 0;
+    double asked = now(), given = 0, start = 0, made = 0;
     static double now()
     {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -5135,7 +5136,7 @@ struct GraphJob
     {
         static const bool on = std::getenv("GRAPH_TIMES") != nullptr;
         if (on && begun)
-            std::fprintf(stderr, "job at %.2f made %.2f queued %.2f worked %.2f waits %.2f %s %s:%u n %zu\n", asked, given - asked, start - given, ready - start, now() - ready, what, mapName(code).c_str(),
+            std::fprintf(stderr, "job at %.2f made %.2f queued %.2f worked %.2f waits %.2f %s %s:%u n %zu\n", asked, given - asked, start - given, made - start, now() - made, what, mapName(code).c_str(),
                          code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), code->code.size());
     }
 #endif
@@ -5214,6 +5215,30 @@ struct GraphJob
                 return;
         }
     }
+    /// Has the main thread come for the code: the next entry or round of the block's baseline code finds its counter at the end
+    /// (`scriptVmJitTier2`). That code counts down at the same time and may write over it, so it is looked at again.
+    void callFor() noexcept
+    {
+        ready.store(true, std::memory_order_seq_cst);
+        // (A frame of the block this one was copied from waits as well: `enterCopiedLoop`.)
+        for (CodeBlock* const c : {code, code->mergedFrom})
+            for (int k = 0; c && k < 4; ++k) {
+                __atomic_store_n(&c->tier2Counter, 1, __ATOMIC_SEQ_CST);
+                std::this_thread::yield();
+                if (__atomic_load_n(&c->tier2Counter, __ATOMIC_RELAXED) <= 1)
+                    break;
+            }
+    }
+    /// Whether a helper is done with it.
+    bool isDone() const noexcept
+    {
+        while (!done.load(std::memory_order_acquire)) {
+            if (!ready.load(std::memory_order_acquire))
+                return false;
+            std::this_thread::yield();
+        }
+        return true;
+    }
     static void run(void* job)
     {
         auto* const j = static_cast<GraphJob*>(job);
@@ -5230,8 +5255,10 @@ struct GraphJob
         }
         const bool helping = j->begun;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-        j->ready = now();
+        j->made = now();
 #endif
+        if (helping)
+            j->callFor();
         j->done.store(true, std::memory_order_release);  // (the job may be gone from here on)
         if (helping)
             sweep();
@@ -5268,7 +5295,7 @@ void dropGraphJob(void* job, VM* vm) noexcept
 void sweepGraphJobs() noexcept { GraphJob::sweep(); }
 
 /// Whether a helper is done with `job`.
-bool graphJobDone(const void* job) noexcept { return static_cast<const GraphJob*>(job)->done.load(std::memory_order_acquire); }
+bool graphJobDone(const void* job) noexcept { return static_cast<const GraphJob*>(job)->isDone(); }
 
 /// The graph tier's code of `code`: its entry, and a way in at each loop head asked for. Null when refused (`why`);
 /// `kCompileLater` while a helper is at it.
@@ -5276,7 +5303,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
 {
     *why = nullptr;
     if (auto* const j = static_cast<GraphJob*>(code->tier1->graphJob)) {
-        if (!j->done.load(std::memory_order_acquire))
+        if (!j->isDone())
             return kCompileLater;
         code->tier1->graphJob = nullptr;
         // (Its loops do not look at the host's flag: of no use once a handler is set, which changed only the code made by then.)

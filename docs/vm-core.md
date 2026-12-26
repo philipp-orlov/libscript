@@ -118,6 +118,24 @@ nothing waits on with a value that is not an object in line. On arm64 (Cortex-X9
 thrown in such a body has no frame for the executor and the constructor. A loop's fresh binding of a captured variable
 (`CopyBox`) is made in line too: a closure made in a loop 22 to 13 ns.
 
+**Shared code of the baseline sites** (`site_stubs.inc`). Calls, `new`, element accesses, property reads and stores, global
+reads, `typeof`, `instanceof`, comparisons, arithmetic on doubles and the helpers of the runtime are written once for all
+functions (`Site`, `VM::siteCode`). A place in a function has its common case in line at most (one shape, two int32s, a
+boolean) and a call of 24 to 40 bytes. Before, a call was 1.1 KB and an element access 1.5 KB. This is why:
+
+- Most places run a few times only, and the time of a baseline compile follows the bytes that it writes. Its share of the
+  first iterations of four large programs fell from 17.4% to 5.1%.
+- The first iteration takes 7% less time over 48 programs, and all iterations take 4% less.
+
+The rules of this code:
+
+- It is of no one VM and of no one function: it reads the VM through r12, the block through the frame, and the
+  instruction by the index in rsi.
+- The site loads the operands into registers and writes the result to its register. When the shared code decoded the
+  register and wrote it, the first iteration of mandreel was 25% slower.
+- The answer is in rdx: 0 done, 1 thrown, 2 the frame goes on elsewhere (`left_`).
+- The code that the graph tier takes from the general templates does not use it: its later iterations became 5% slower.
+
 ## What a compile costs
 
 Measured on 48 JetStream programs (2026-12-25), as a share of the time of an iteration:
@@ -133,6 +151,11 @@ Measured on 48 JetStream programs (2026-12-25), as a share of the time of an ite
 - **The assembler's buffer** (`CodeBuffer`) does not fill the bytes that it adds.
 - **The graph keeps the effects of each instruction** (`ssa::Graph::eff`).
 - **Short lists** (`opt::SmallList`) hold register sets and register lists in place.
+- **A helper thread writes the code of the graph tier** (`GraphEmit::write`), after the main thread has lowered the function
+  and has put what that code needs of the VM into `GraphSeen` (`GraphEmit::look`). The code of a node reads no cell, no
+  cache and no field of the VM: it takes them from `seen`, or it is put off to the main thread (`last`). The main thread
+  adds the general templates and the exits, and installs the code (`GraphEmit::finish`).
+- **A loop that one frame only entered gets no code again** when the function is compiled anew (`noteLoopEntered`).
 
 Two ways to compile on more threads were simulated:
 

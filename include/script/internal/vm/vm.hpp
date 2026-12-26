@@ -668,6 +668,9 @@ struct RealmState
 
 struct VM : EngineRuntime, RealmState
 {
+    /// The code that the baseline code of all functions shares (jit/site_stubs.inc), set with the first of it.
+    void* siteCode[104] = {};
+    void* siteHeap = nullptr;  ///< `ctx.traced`, for that code
     explicit VM(ContextImpl& context);
     ~VM() override;
     VM(const VM&) = delete;
@@ -785,6 +788,7 @@ struct VM : EngineRuntime, RealmState
     RootHit rootHits_[32];
     /// The table of shapes by id; it never moves, so compiled code can name it.
     Shape* const* shapeTable() const noexcept { return shapeTable_; }
+    const void* shapeTableAt() const noexcept { return &shapeTable_; }
     /// Whether `new` of `f` finds `prototype` as a data property in slot 2 (`Shape::kProtoAt2`).
     bool prototypeAt2(const JSObject* f) const noexcept;
     Shape* newShape();

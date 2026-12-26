@@ -1,0 +1,2009 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The calls and the element accesses of the baseline code, once for all functions (part of baseline_x64.cpp). The code of such
+// a site is more than a thousand bytes, which take longer to write than most sites run.
+
+/// What a place of the baseline code calls (`VM::siteCode`), with the index of its instruction in rsi. Each reads the
+/// instruction for what else it needs, does it, and answers in rdx: 0 when it is done, 1 when it threw, 2 when the interpreter
+/// ran it and the frame goes on elsewhere (rax as from `scriptVmJitStep`); rsi is the index still. The operands are in rax,
+/// rcx and r8 (a call's are not), and what the instruction makes comes back in rax: the site writes its register, which is
+/// much faster than to find the register from here. `Truth`, `Strict`, `Loose` and `Lt` to `Ge` answer in rax only: 0 or 1,
+/// or 2 for what the runtime is to do. The registers compiled code keeps fixed are kept; no other is.
+enum class Site : unsigned
+{
+    Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge,
+    Arith,                    // Add to UShr, then the same with an immediate, Inc and Dec (`arithSites`)
+    Helper = Arith + 24,      // the helpers of `siteHelpers`: rdx 0 or 1, or 2 for what the interpreter is to run
+    Count = Helper + 64
+};
+static_assert(unsigned(Site::Count) == sizeof(VM::siteCode) / sizeof(void*), "the VM has room for them");
+
+/// The operations of `Site::Arith`.
+constexpr Op kArithSites[] = {Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Mod, Op::BitAnd, Op::BitOr, Op::BitXor, Op::Shl, Op::Shr,
+                              Op::UShr, Op::AddI, Op::SubI, Op::MulI, Op::ModI, Op::BitAndI, Op::BitOrI, Op::BitXorI, Op::ShlI,
+                              Op::ShrI, Op::UShrI, Op::Inc, Op::Dec};
+static_assert(std::size(kArithSites) < 24);
+/// The first eleven of these as they are done, for each of them.
+constexpr unsigned arithKind(unsigned k) noexcept { return k < 11 ? k : k < 14 ? k - 11 : k < 21 ? k - 10 : 0; }
+
+constexpr HelperFn kSiteHelpers[] = {
+    &helperThunk<jitGetProp>, &helperThunk<jitPutProp>, &helperThunk<jitStartStopped>, &helperThunk<jitArith>,
+    &helperThunk<jitBinary>, &helperThunk<jitClosure>, &helperThunk<jitInitProp>, &helperThunk<jitGetGlobal>,
+    &helperThunk<jitPromiseNew>, &helperThunk<jitToConcat>, &helperThunk<jitPromiseSettle>, &helperThunk<jitIterPair>,
+    &helperThunk<jitDelegateCall>, &helperThunk<jitIterInit>, &helperThunk<jitGetSuperCtor>,
+    &helperThunk<jitNewArray>, &helperThunk<jitBinaryImm>, &helperThunk<jitIn>, &helperThunk<jitToString>,
+    &helperThunk<jitStrCat>, &helperThunk<jitAppendAll>, &helperThunk<jitToNumber>, &helperThunk<jitCopyBox>,
+    &helperThunk<jitRestSlice>, &helperThunk<jitSpreadObj>, &helperThunk<jitSpreadArr>, &helperThunk<jitNewTarget>,
+    &helperThunk<jitRestList>, &helperThunk<jitForInHas>, &helperThunk<jitAsyncEnd>, &helperThunk<jitIterNext>,
+    &helperThunk<jitGenStep>, &helperThunk<jitAsyncGenNext>, &helperThunk<jitDelegateDone>,
+    &helperThunk<jitGetIteratorObj>, &helperThunk<jitNewRegExp>, &helperThunk<jitSharedRegExp>,
+    &helperThunk<jitEnvHas>, &helperThunk<jitArgMap>, &helperThunk<jitArgLoad>, &helperThunk<jitArgStore>,
+    &helperThunk<jitDefPrivMethod>, &helperThunk<jitIterClose>, &helperThunk<jitUnary>,
+    &helperThunk<jitFreshThisIfBound>, &helperThunk<jitNewThis>, &helperThunk<jitProxyPart>,
+    &helperThunk<jitTrapResult>, &helperThunk<jitNewBox>, &helperThunk<jitNewObject>, &helperThunk<jitNewArrayFilled>,
+    &helperThunk<jitArrayPush>, &helperThunk<jitAppend>, &helperThunk<jitStepOne>, &helperThunk<jitInstanceOf>,
+    &helperThunk<jitKeysOf>, &helperThunk<jitGetSuperProp>, &helperThunk<jitGetElem>, &helperThunk<jitDefPrivate>,
+    &helperThunk<jitPutElem>, &helperThunk<jitPutGlobal>, &helperThunk<jitGenOp>,
+};
+static_assert(std::size(kSiteHelpers) <= unsigned(Site::Count) - unsigned(Site::Helper));
+
+/// The code of every `Site`, made once; null members where there is no room for it.
+void* const* siteTable(VM& vm, CodeBlock* code)
+{
+    static const auto table = [&] {
+        std::array<void*, unsigned(Site::Count)> t{};
+        Baseline(vm, code).writeSites(t.data());
+        return t;
+    }();
+    return table.data();
+}
+
+/// Whether the sites of the code made here call the shared code; with what that needs of the VM made.
+bool Baseline::sitesReady()
+{
+    if (!def_)
+        return false;
+    if (!vm_.siteCode[0]) {
+        void* const* t = siteTable(vm_, code_);
+        if (!t[0] || vmOffset(&vm_.siteCode[unsigned(Site::Count)]) > 32000)
+            return false;
+        std::copy_n(t, unsigned(Site::Count), vm_.siteCode);
+        for (unsigned k = 0; k < 8; ++k)
+            vm::release(vm_.typeofName(k));  // (kept by the VM)
+        megaTable();
+        vm_.siteHeap = vm_.ctx.traced;
+    }
+    if (!vm_.arrayRootShape)
+        vm_.arrayRootShape = vm_.rootShapeFor(vm_.protos.array, 0)->id;
+    vm_.holeStoreCell();
+    return true;
+}
+
+/// The call of `s` for instruction `i`: what it could not finish here goes to `left_`.
+void Baseline::site(Site s, std::uint32_t i)
+{
+    a_.movImm(RSI, i);
+    siteCall(s);
+    a_.test32(RDX, RDX);
+    a_.jcc(CNE, left_);
+}
+
+void Baseline::siteCall(Site s)
+{
+    a_.mov(R11, mem(R12, vmOffset(&vm_.siteCode[unsigned(s)])));
+    a_.callReg(R11);
+    Label after;
+    a_.bind(after);  // (what the assembler knew of the registers is gone)
+}
+
+/// The site of `helper` to `s`; false when it has none.
+bool Baseline::siteOf(HelperFn helper, Site& s)
+{
+    const auto at = std::find(std::begin(kSiteHelpers), std::end(kSiteHelpers), helper);
+    s = Site(unsigned(Site::Helper) + unsigned(at - std::begin(kSiteHelpers)));
+    return at != std::end(kSiteHelpers);
+}
+
+/// Instruction `i` with the common case in line at most and the rest in the shared code; false when the general templates
+/// are to make it.
+bool Baseline::shortSite(std::uint32_t i, const Ins& in)
+{
+    const Op op = in.opcode();
+    switch (op) {
+    case Op::Call:
+        needCallTables();
+        site(Site::Call, i);
+        write(in.a, RAX);
+        return true;
+    case Op::New:
+        needCallTables();
+        site(Site::New, i);
+        write(in.a, RAX);
+        return true;
+    case Op::GetElem: case Op::PutElem:
+        if (code_->flags & CodeBlock::kPrivate)
+            return false;
+        if (code_->elemProf.empty())
+            code_->elemProf.assign(code_->code.size(), 0);
+        if (code_->elemKinds.empty())
+            code_->elemKinds.assign(code_->code.size(), 0);
+        a_.mov(RAX, R(op == Op::GetElem ? in.b : in.a));
+        a_.mov(RCX, R(op == Op::GetElem ? in.c : in.b));
+        if (op == Op::PutElem)
+            a_.mov(R8, R(in.c));
+        site(op == Op::GetElem ? Site::GetElem : Site::PutElem, i);
+        if (op == Op::GetElem)
+            write(in.a, RAX);
+        return true;
+    case Op::GetGlobal: case Op::GetGlobalOrUndef:
+        if (code_->globalRecs.empty())
+            code_->globalRecs.assign(code_->code.size(), CodeBlock::GlobalRec{});
+        // (Read often in code that runs little else: the place's record is given, and its register written here.)
+        a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&code_->globalRecs[i]));
+        site(Site::GetGlobal, i);
+        write(in.a, RAX);
+        return true;
+    case Op::GetProp: return shortGet(i, in);
+    case Op::PutProp: return shortPut(i, in);
+    case Op::TypeOf:
+        a_.mov(RAX, R(in.b));
+        site(Site::TypeOf, i);
+        write(in.a, RAX);
+        return true;
+    case Op::InstanceOf:
+        a_.mov(RAX, R(in.b));
+        a_.mov(RCX, R(in.c));
+        site(Site::InstanceOf, i);
+        write(in.a, RAX);
+        return true;
+    case Op::Not: case Op::JTrue: case Op::JFalse: {
+        // A boolean here; what is true of the rest there.
+        Label yes, no, done;
+        a_.mov(RAX, R(op == Op::Not ? in.b : in.a));
+        a_.cmpI(RAX, std::int32_t(kTrue));
+        a_.jcc(CE, yes);
+        a_.cmpI(RAX, std::int32_t(kFalse));
+        a_.jcc(CE, no);
+        siteCall(Site::Truth);
+        a_.test32(RAX, RAX);
+        if (op == Op::Not) {
+            a_.jcc(CE, no);
+            a_.bind(yes);
+            a_.movImm(RAX, kFalse);
+            a_.jmp(done);
+            a_.bind(no);
+            a_.movImm(RAX, kTrue);
+            a_.bind(done);
+            write(in.a, RAX);
+        } else {
+            const std::uint32_t target = i + 1 + std::uint32_t(in.jump());
+            a_.jcc(op == Op::JTrue ? CE : CNE, op == Op::JTrue ? no : yes);
+            a_.bind(op == Op::JTrue ? yes : no);
+            go(i, target);
+            a_.bind(op == Op::JTrue ? no : yes);
+        }
+        return true;
+    }
+    case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge: case Op::Eq: case Op::Ne: case Op::StrictEq: case Op::StrictNe:
+        return !big_ && shortCompare(i, in);
+    case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
+    case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe:
+    case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI:
+    case Op::JNotGeI:
+        return !big_ && shortCompare(i, in);
+    case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod: case Op::BitAnd: case Op::BitOr: case Op::BitXor:
+    case Op::Shl: case Op::Shr: case Op::UShr: case Op::AddI: case Op::SubI: case Op::MulI: case Op::ModI: case Op::BitAndI:
+    case Op::BitOrI: case Op::BitXorI: case Op::ShlI: case Op::ShrI: case Op::UShrI: case Op::Inc: case Op::Dec:
+        return !big_ && shortArith(i, in);
+    default:
+        return false;
+    }
+}
+
+/// `R[a] = R[b].name`: an object of the shape the site has found first here.
+bool Baseline::shortGet(std::uint32_t i, const Ins& in)
+{
+    const std::uint16_t cacheId = code_->code[i + 1].a;
+    if (cacheId == kNoCache)
+        return false;
+    const InlineCache& ic = code_->caches[cacheId];
+    if (ic.shape == 0 && ic.pad && ic.pad <= code_->poly.size()) {
+        const PolyCache& pc = code_->poly[ic.pad - 1];
+        if (pc.n && (pc.e[0].kind == PolyEntry::OwnAccessor || pc.e[0].kind == PolyEntry::ProtoAccessor))
+            return false;  // getters are called from here
+    }
+    const bool isLength = ic.shape == 0 && code_->atoms[in.c] == vm_.atoms.length;
+    // (A method of a string or a number: the cache says where its prototype has it.)
+    const bool known = ic.shape != 0 && ic.next == 0 && !(ic.flags & InlineCache::kMegaSite) && (!ic.holder || ic.validity) &&
+                       !(vm_.protos.string && ic.shape == vm_.protos.string->h.shape) &&
+                       !(vm_.protos.number && ic.shape == vm_.protos.number->h.shape);
+    Label other, done;
+    a_.mov(RAX, R(in.b));
+    if (!isLength && !known) {
+        site(Site::GetProp, i);
+        write(in.a, RAX);
+        return true;
+    }
+    needObject(RAX, other);
+    if (isLength) {
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
+        a_.jcc(CNE, other);
+        a_.mov32(RDX, mem(RAX, kArrayLength));
+        a_.test32(RDX, RDX);
+        a_.jcc(CS, other);
+        a_.mov(RAX, RDX);
+        a_.or_(RAX, R14);
+    } else {
+        a_.cmpI32(mem(RAX, 0), std::int32_t(ic.shape));
+        a_.jcc(CNE, other);
+        if (ic.holder) {
+            hold(ic.validity);
+            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(ic.validity));
+            a_.cmpI32(mem(RCX, kValidityValid), 0);
+            a_.jcc(CE, other);
+            holderRead(ic.holder, ic.index);
+        } else {
+            a_.mov(RAX, slotMem(ic.shape, ic.index));
+        }
+    }
+    a_.jmp(done);
+    a_.bind(other);
+    site(Site::GetProp, i);
+    a_.bind(done);
+    write(in.a, RAX);
+    return true;
+}
+
+/// `R[a].name = R[c]`: a property the objects of the site's first shape have here.
+bool Baseline::shortPut(std::uint32_t i, const Ins& in)
+{
+    const std::uint16_t cacheId = code_->code[i + 1].a;
+    if (cacheId == kNoCache)
+        return false;
+    const InlineCache& ic = code_->caches[cacheId];
+    if (ic.shape == 0 && ic.pad && ic.pad <= code_->poly.size()) {
+        const PolyCache& pc = code_->poly[ic.pad - 1];
+        if (pc.n && (pc.e[0].kind == PolyEntry::OwnAccessor || pc.e[0].kind == PolyEntry::ProtoAccessor))
+            return false;  // setters are called from here
+    }
+    Label other, done;
+    a_.mov(RAX, R(in.a));
+    a_.mov(RCX, R(in.c));
+    if (ic.shape == 0 || ic.holder || ic.next != 0 || (ic.flags & InlineCache::kMegaSite)) {
+        site(Site::PutProp, i);
+        return true;
+    }
+    needObject(RAX, other);
+    a_.cmpI32(mem(RAX, 0), std::int32_t(ic.shape));
+    a_.jcc(CNE, other);
+    slotAddress(ic.shape, ic.index);
+    storeSlot();
+    a_.jmp(done);
+    a_.bind(other);
+    site(Site::PutProp, i);
+    a_.bind(done);
+    return true;
+}
+
+/// A compare, or a compare and jump: two int32s here.
+bool Baseline::shortCompare(std::uint32_t i, const Ins& in)
+{
+    const Op op = in.opcode();
+    const bool imm = op >= Op::JLtI && op <= Op::JNotGeI;
+    const bool jump = op >= Op::JLt;
+    const bool loose = op == Op::Eq || op == Op::Ne || op == Op::JEq || op == Op::JNe;
+    const bool strict = op == Op::StrictEq || op == Op::StrictNe || op == Op::JStrictEq || op == Op::JStrictNe;
+    // What is asked of the shared code, and whether its answer is turned around.
+    Site s;
+    bool negated;
+    if (loose || strict) {
+        s = loose ? Site::Loose : Site::Strict;
+        negated = op == Op::Ne || op == Op::JNe || op == Op::StrictNe || op == Op::JStrictNe;
+    } else {
+        const unsigned k = imm ? unsigned(op) - unsigned(Op::JLtI) : jump ? unsigned(op) - unsigned(Op::JLt) : unsigned(op) - unsigned(Op::Lt);
+        static_assert(int(Op::JNotLt) == int(Op::JLt) + 4 && int(Op::JNotLtI) == int(Op::JLtI) + 4 && int(Op::Ge) == int(Op::Lt) + 3);
+        s = Site(unsigned(Site::Lt) + k % 4);
+        negated = k >= 4;
+    }
+    Label other, done, yes;
+    a_.mov(RAX, R(jump ? in.a : in.b));
+    if (imm) {
+        needInt(RAX, other);
+        a_.aluI32(7, RAX, std::int32_t(std::int16_t(in.b)));
+    } else {
+        a_.mov(RCX, R(jump ? in.b : in.c));
+        needInts(RAX, RCX, other);
+        a_.alu32(7, RAX, RCX);
+    }
+    const Cond holds = relationOf(op).ic;
+    auto ask = [&] {
+        a_.bind(other);
+        if (imm)
+            a_.movImm(RCX, kNumberTag | std::uint32_t(std::int32_t(std::int16_t(in.b))));
+        siteCall(s);
+        if (s != Site::Strict) {
+            a_.aluI32(7, RAX, 1);
+            a_.jcc(CA, slow(i, jump ? nullptr : &helperThunk<jitBinary>));
+        }
+    };
+    if (jump) {
+        const std::uint32_t target = i + 1 + std::uint32_t(std::int32_t(in.jump16()));
+        a_.jcc(holds, yes);
+        a_.jmp(done);
+        ask();
+        a_.test32(RAX, RAX);
+        a_.jcc(negated ? CNE : CE, done);
+        a_.bind(yes);
+        go(i, target);
+        a_.bind(done);
+        return true;
+    }
+    a_.setccZx(holds, RAX);
+    a_.jmp(done);
+    ask();
+    if (negated)
+        a_.aluI32(6, RAX, 1);
+    a_.bind(done);
+    static_assert(kTrue == kFalse + 1);
+    a_.aluI32(0, RAX, std::int32_t(kFalse));
+    write(in.a, RAX);
+    return true;
+}
+
+/// Arithmetic: two int32s with an int32 answer here.
+bool Baseline::shortArith(std::uint32_t i, const Ins& in)
+{
+    const Op op = in.opcode();
+    const unsigned at = unsigned(std::find(std::begin(kArithSites), std::end(kArithSites), op) - std::begin(kArithSites));
+    const bool step = op == Op::Inc || op == Op::Dec, imm = at >= 11;
+    const std::int32_t k = step ? (op == Op::Inc ? 1 : -1) : imm ? std::int32_t(std::int16_t(in.c)) : 0;
+    const Op kind = kArithSites[arithKind(at)];
+    if (kind == Op::Mod && imm && k <= 0)
+        return false;
+    Label other, done;
+    a_.mov(RAX, R(in.b));
+    if (!imm)
+        a_.mov(RCX, R(in.c));
+    if (kind != Op::Div) {
+        if (imm)
+            needInt(RAX, other);
+        else
+            needInts(RAX, RCX, other);
+        // (`other` finds the operands as they were.)
+        switch (kind) {
+        case Op::Add: case Op::Sub:
+            a_.mov32(RDX, RAX);
+            if (imm)
+                a_.aluI32(kind == Op::Add ? 0 : 5, RDX, k);
+            else
+                a_.alu32(kind == Op::Add ? 0 : 5, RDX, RCX);
+            a_.jcc(CO, other);
+            break;
+        case Op::Mul:
+            if (imm) {
+                a_.imulI32(RDX, RAX, k);
+            } else {
+                a_.mov32(RDX, RAX);
+                a_.imul32(RDX, RCX);
+            }
+            a_.jcc(CO, other);
+            a_.test32(RDX, RDX);  // a zero may be a negative zero
+            a_.jcc(CE, other);
+            break;
+        case Op::Mod:
+            if (imm && (k & (k - 1)) == 0) {
+                a_.test32(RAX, RAX);
+                a_.jcc(CS, other);  // (its remainder may be -0)
+                a_.mov32(RDX, RAX);
+                a_.aluI32(4, RDX, k - 1);
+                break;
+            }
+            a_.jmp(other);
+            break;
+        default: {
+            const int alu = kind == Op::BitAnd ? 4 : kind == Op::BitOr ? 1 : kind == Op::BitXor ? 6 : 0;
+            const int shift = kind == Op::Shl ? 4 : kind == Op::Shr ? 7 : 5;
+            a_.mov32(RDX, RAX);
+            if (alu) {
+                if (imm)
+                    a_.aluI32(alu, RDX, k);
+                else
+                    a_.alu32(alu, RDX, RCX);
+            } else {
+                if (imm)
+                    a_.shiftI32(shift, RDX, k & 31);
+                else
+                    a_.shiftCl32(shift, RDX);
+                if (kind == Op::UShr) {  // a result past int32 is a double
+                    a_.test32(RDX, RDX);
+                    a_.jcc(CS, other);
+                }
+            }
+            break;
+        }
+        }
+        a_.or_(RDX, R14);
+        write(in.a, RDX);
+        a_.jmp(done);
+    }
+    a_.bind(other);
+    if (imm)
+        a_.movImm(RCX, kNumberTag | std::uint32_t(k));
+    site(Site(unsigned(Site::Arith) + at), i);
+    write(in.a, RAX);
+    a_.bind(done);
+    return true;
+}
+
+/// Where a shared piece of code did not finish an instruction (`Site`).
+void Baseline::emitLeft()
+{
+    if (left_.uses.empty())
+        return;
+    a_.bind(left_);
+    a_.aluI32(7, RDX, 1);
+    a_.jcc(CNE, tail_);
+    a_.mov(RDI, R12);
+    a_.call(throw_);
+    a_.jmp(tail_);
+}
+
+void Baseline::writeSites(void** table)
+{
+    Asm& a = a_;
+    sitesWritten_ = true;
+    std::int32_t at[unsigned(Site::Count)] = {};
+    auto begin = [&](Site s) {
+        a.align(16);
+        at[unsigned(s)] = a.here();
+    };
+    Label helper, step;  // the helper in rax, or the interpreter, for the instruction in rsi: how it ended to rdx
+    auto toHelper = [&](HelperFn f) {
+        a.movImm(RAX, reinterpret_cast<std::uint64_t>(f));
+        a.jmp(helper);
+    };
+    auto finished = [&] {
+        a.movImm(RDX, 0);
+        a.ret();
+    };
+    // The block in r10, and the address of the instruction in r11.
+    auto instruction = [&] {
+        a.mov(R10, mem(R13, kFrameCode));
+        a.mov(R11, mem(R10, kCbCode));
+        a.lea(R11, mem(R11, RSI, 8));
+    };
+    static_assert(offsetof(Ins, a) == 2 && offsetof(Ins, b) == 4 && offsetof(Ins, c) == 6 && sizeof(Ins) == 8);
+    auto operand = [&](Reg to, int field) {  // the register that field 1 (a), 2 (b) or 3 (c) names
+        a.movzx16(to, mem(R11, 2 * field));
+        a.mov(to, mem(RBX, to, 8));
+    };
+    // A helper that leaves its result in the instruction's register, for a site that writes it there itself: in rax.
+    Label helperRead, stepRead;
+    auto toHelperRead = [&](HelperFn f) {
+        a.movImm(RAX, reinterpret_cast<std::uint64_t>(f));
+        a.jmp(helperRead);
+    };
+    // Slot `index` of the object in `o`, read into rax. Clobbers rdx and `index`.
+    auto slotRead = [&](Reg o, Reg index) {
+        Label out, have;
+        a.movzx8(RDX, mem(o, kHdrAux));
+        a.alu32(7, index, RDX);
+        a.jcc(CAE, out);
+        a.mov(RAX, mem(o, index, 8, kObjInline));
+        a.jmp(have);
+        a.bind(out);
+        a.alu32(5, index, RDX);
+        a.mov(RDX, mem(o, kObjSlots));
+        a.mov(RAX, mem(RDX, index, 8));
+        a.bind(have);
+    };
+    // The site's `InlineCache` into rcx (its number is in the word after the instruction). Clobbers rdx.
+    auto cacheOf = [&](Label& none) {
+        a.movzx16(RDX, mem(R11, 8 + 2));
+        a.aluI32(7, RDX, std::int32_t(kNoCache));
+        a.jcc(CE, none);
+        a.imulI32(RDX, RDX, std::int32_t(sizeof(InlineCache)));
+        a.mov(RCX, mem(R10, std::int32_t(offsetof(CodeBlock, caches))));
+        a.add(RCX, RDX);
+    };
+    // The entries of its `PolyCache` into rdi, and their number into r8. Clobbers rdx.
+    auto polyOf = [&](Label& none) {
+        a.movzx16(RDX, mem(RCX, std::int32_t(offsetof(InlineCache, pad))));
+        a.test32(RDX, RDX);
+        a.jcc(CE, none);
+        a.aluI32(5, RDX, 1);
+        a.imulI32(RDX, RDX, std::int32_t(sizeof(PolyCache)));
+        a.mov(RDI, mem(R10, std::int32_t(offsetof(CodeBlock, poly))));
+        a.add(RDI, RDX);
+        a.movzx8(R8, mem(RDI, std::int32_t(offsetof(PolyCache, n))));
+        a.aluI32(7, R8, 0);
+        a.jcc(CE, none);
+    };
+    auto valid = [&](const Mem& cell, Label& no) {
+        a.mov(RDX, cell);
+        a.cmpI32(mem(RDX, kValidityValid), 0);
+        a.jcc(CE, no);
+    };
+    constexpr auto kEntry = [](std::size_t field) { return std::int32_t(field); };
+
+    writeCallSite(at, stepRead);
+    writeElemSites(at, helper, helperRead);
+
+    begin(Site::GetProp);
+    {
+        Label miss, poly, given, own, notObject, number, length, stringLength, table;
+        instruction();
+        needObject(RAX, notObject);
+        cacheOf(miss);
+        Label byCache;
+        a.bind(byCache);
+        a.mov32(RDX, mem(RCX, kIcShape));
+        a.alu32(7, RDX, mem(RAX, 0));
+        a.jcc(CNE, poly);
+        a.cmpI32(mem(RCX, kIcNext), 0);
+        a.jcc(CNE, miss);
+        a.mov32(R8, mem(RCX, kIcIndex));
+        a.mov(RDI, mem(RCX, kIcHolder));
+        a.test(RDI, RDI);
+        a.jcc(CE, own);
+        valid(mem(RCX, std::int32_t(offsetof(InlineCache, validity))), miss);
+        a.mov(RAX, RDI);
+        a.bind(own);
+        slotRead(RAX, R8);
+        a.bind(given);
+        finished();
+        // Another shape: an array's length, an entry of the `PolyCache`, or the megamorphic table of a site marked for it.
+        a.bind(poly);
+        a.movzx16(RDX, mem(R11, 6));
+        a.mov(RDI, mem(R10, std::int32_t(offsetof(CodeBlock, atoms))));
+        a.mov(R9, mem(RDI, RDX, 8));
+        a.cmp(R9, mem(R12, vmOffset(&vm_.atoms.length)));
+        a.jcc(CE, length);
+        a.testI8(mem(RCX, kIcFlags), InlineCache::kMegaSite);
+        a.jcc(CNE, table);
+        polyOf(miss);
+        {
+            Label next, found, prototype, absent;
+            a.mov32(RDX, mem(RAX, 0));
+            a.bind(next);
+            a.alu32(7, RDX, mem(RDI, kEntry(offsetof(PolyEntry, shape))));
+            a.jcc(CE, found);
+            a.aluI(0, RDI, std::int32_t(sizeof(PolyEntry)));
+            a.aluI32(5, R8, 1);
+            a.jcc(CNE, next);
+            a.jmp(miss);
+            a.bind(found);
+            a.mov32(R8, mem(RDI, kEntry(offsetof(PolyEntry, index))));
+            a.cmpI8(mem(RDI, kEntry(offsetof(PolyEntry, kind))), std::uint8_t(PolyEntry::OwnData));
+            a.jcc(CE, own);
+            a.cmpI8(mem(RDI, kEntry(offsetof(PolyEntry, kind))), std::uint8_t(PolyEntry::ProtoData));
+            a.jcc(CE, prototype);
+            a.cmpI8(mem(RDI, kEntry(offsetof(PolyEntry, kind))), std::uint8_t(PolyEntry::Absent));
+            a.jcc(CNE, miss);
+            a.mov(RDX, mem(RDI, kEntry(offsetof(PolyEntry, validity))));
+            a.test(RDX, RDX);
+            a.jcc(CE, absent);
+            a.cmpI32(mem(RDX, kValidityValid), 0);
+            a.jcc(CE, miss);
+            a.bind(absent);
+            a.movImm(RAX, kUndefined);
+            a.jmp(given);
+            a.bind(prototype);
+            a.mov(RDX, mem(RDI, kEntry(offsetof(PolyEntry, validity))));
+            a.test(RDX, RDX);
+            a.jcc(CE, miss);
+            a.cmpI32(mem(RDX, kValidityValid), 0);
+            a.jcc(CE, miss);
+            a.mov(RAX, mem(RDI, kEntry(offsetof(PolyEntry, holder))));
+            a.jmp(own);
+        }
+        a.bind(table);
+        if (readStubs().table) {
+            a.push(RSI);
+            a.mov(RDX, R9);
+            a.movImm(R8, reinterpret_cast<std::uint64_t>(readStubs().table));
+            a.callReg(R8);
+            a.pop(RSI);
+            a.test32(RDX, RDX);
+            a.jcc(CNE, given);
+        }
+        a.bind(miss);
+        toHelperRead(&helperThunk<jitGetProp>);
+        a.bind(length);
+        {
+            Label isLength;
+            a.movzx8(RDX, mem(RAX, kHdrCls));
+            a.aluI32(7, RDX, std::int32_t(ObjClass::Array));
+            a.jcc(CE, isLength);
+            a.aluI32(7, RDX, std::int32_t(ObjClass::Arguments));
+            a.jcc(CE, isLength);
+            static_assert(ObjClass::NumArray > ObjClass::IntArray && ObjClass::IntArray > ObjClass::TypedArray, "");
+            a.aluI32(7, RDX, std::int32_t(ObjClass::IntArray));
+            a.jcc(CB, miss);
+            a.bind(isLength);
+            a.mov32(RAX, mem(RAX, kArrayLength));
+            a.test32(RAX, RAX);
+            a.jcc(CS, miss);
+            a.or_(RAX, R14);
+            a.jmp(given);
+        }
+        // A string: its length, or a method where the cache says that `String.prototype` has it.
+        a.bind(notObject);
+        needString(RAX, miss);
+        a.movzx16(RDX, mem(R11, 6));
+        a.mov(RDI, mem(R10, std::int32_t(offsetof(CodeBlock, atoms))));
+        a.mov(R9, mem(RDI, RDX, 8));
+        a.cmp(R9, mem(R12, vmOffset(&vm_.atoms.length)));
+        a.jcc(CE, stringLength);
+        cacheOf(miss);
+        a.mov(RAX, mem(R12, vmOffset(&vm_.protos.string)));
+        a.mov32(RDX, mem(RCX, kIcShape));
+        a.alu32(7, RDX, mem(RAX, 0));
+        a.jcc(CNE, miss);
+        a.cmpI(mem(RCX, kIcHolder), 0);
+        a.jcc(CNE, miss);
+        a.cmpI32(mem(RCX, kIcNext), 0);
+        a.jcc(CNE, miss);
+        a.mov32(R8, mem(RCX, kIcIndex));
+        a.jmp(own);
+        a.bind(stringLength);
+        a.mov32(RAX, mem(RAX, kStrLength));
+        a.test32(RAX, RAX);
+        a.jcc(CS, miss);
+        a.or_(RAX, R14);
+        a.jmp(given);
+    }
+
+    begin(Site::PutProp);
+    {
+        Label miss, poly, write, add, notMega, found, next, done, room, chain, table;
+        instruction();
+        needObject(RAX, miss);
+        a.mov(RDI, RCX);
+        cacheOf(miss);
+        a.testI8(mem(RCX, kIcFlags), InlineCache::kMegaSite);
+        a.jcc(CNE, table);
+        a.mov(R11, RDI);  // the value
+        a.cmpI(mem(RCX, kIcHolder), 0);
+        a.jcc(CNE, miss);
+        a.mov32(RDX, mem(RCX, kIcShape));
+        a.alu32(7, RDX, mem(RAX, 0));
+        a.jcc(CNE, poly);
+        a.mov32(R8, mem(RCX, kIcIndex));
+        a.mov32(R9, mem(RCX, kIcNext));
+        a.mov(RDI, mem(RCX, std::int32_t(offsetof(InlineCache, validity))));
+        a.bind(found);  // r8 the slot, r9 the shape after an add (0: a write), rdi what an add's prototypes hang on
+        a.mov(RCX, R11);
+        a.test32(R9, R9);
+        a.jcc(CNE, add);
+        a.movzx8(RDX, mem(RAX, kHdrAux));
+        a.lea(RDI, mem(RAX, R8, 8, kObjInline));
+        a.alu32(7, R8, RDX);
+        a.jcc(CB, write);
+        a.alu32(5, R8, RDX);
+        a.mov(RDI, mem(RAX, kObjSlots));
+        a.lea(RDI, mem(RDI, R8, 8));
+        a.bind(write);
+        a.mov(mem(RDI, 0), RCX);
+        finished();
+        // An add: the prototypes as they were, an object that may grow, a slot it has.
+        a.bind(add);
+        a.test(RDI, RDI);
+        a.jcc(CE, chain);
+        a.cmpI32(mem(RDI, kValidityValid), 0);
+        a.jcc(CE, miss);
+        a.bind(chain);
+        a.testI8(mem(RAX, kHdrFlags), std::uint8_t(cellflags::kIsProto | cellflags::kNotExtensible));
+        a.jcc(CNE, miss);
+        a.movzx8(RDX, mem(RAX, kHdrAux));
+        a.lea(RDI, mem(RAX, R8, 8, kObjInline));
+        a.alu32(7, R8, RDX);
+        a.jcc(CB, room);
+        a.alu32(5, R8, RDX);
+        a.mov(RDI, mem(RAX, kObjSlots));
+        a.test(RDI, RDI);
+        a.jcc(CE, miss);
+        a.alu32(7, R8, mem(RDI, -8));
+        a.jcc(CAE, miss);
+        a.lea(RDI, mem(RDI, R8, 8));
+        a.bind(room);
+        a.mov(mem(RDI, 0), RCX);
+        a.mov32(mem(RAX, 0), R9);
+        finished();
+        a.bind(poly);
+        polyOf(miss);
+        a.mov32(RDX, mem(RAX, 0));
+        a.bind(next);
+        a.alu32(7, RDX, mem(RDI, kEntry(offsetof(PolyEntry, shape))));
+        a.jcc(CE, done);
+        a.aluI(0, RDI, std::int32_t(sizeof(PolyEntry)));
+        a.aluI32(5, R8, 1);
+        a.jcc(CNE, next);
+        a.jmp(miss);
+        a.bind(done);
+        {
+            Label isAdd;
+            a.mov32(R8, mem(RDI, kEntry(offsetof(PolyEntry, index))));
+            a.mov32(R9, mem(RDI, kEntry(offsetof(PolyEntry, next))));
+            a.cmpI8(mem(RDI, kEntry(offsetof(PolyEntry, kind))), std::uint8_t(PolyEntry::Add));
+            a.jcc(CE, isAdd);
+            a.cmpI8(mem(RDI, kEntry(offsetof(PolyEntry, kind))), std::uint8_t(PolyEntry::Write));
+            a.jcc(CNE, miss);
+            a.movImm(R9, 0);
+            a.bind(isAdd);
+            a.mov(RDI, mem(RDI, kEntry(offsetof(PolyEntry, validity))));
+            a.jmp(found);
+        }
+        a.bind(table);
+        if (void* const store = storeStub()) {
+            a.mov(RCX, RDI);
+            a.movzx16(RDX, mem(R11, 4));
+            a.mov(RDI, mem(R10, std::int32_t(offsetof(CodeBlock, atoms))));
+            a.mov(RDX, mem(RDI, RDX, 8));
+            a.push(RSI);
+            a.movImm(RDI, reinterpret_cast<std::uint64_t>(store));
+            a.callReg(RDI);
+            a.pop(RSI);
+            a.test32(RDX, RDX);
+            a.jcc(CE, miss);
+            finished();
+        }
+        a.bind(miss);
+        toHelper(&helperThunk<jitPutProp>);
+    }
+
+    begin(Site::GetGlobal);
+    {
+        // Where the property is now is kept in a record the helper rewrites (`globalRecSlot`).
+        Label miss;
+        a.mov32(RAX, mem(RCX, 0));
+        a.alu32(7, RAX, mem(R12, kVmGlobalEpoch));
+        a.jcc(CNE, miss);
+        a.mov32(R8, mem(RCX, 4));
+        a.mov(RDI, mem(R12, vmOffset(&vm_.global)));
+        slotRead(RDI, R8);
+        finished();
+        a.bind(miss);
+        toHelperRead(&helperThunk<jitGetGlobal>);
+    }
+
+    begin(Site::TypeOf);
+    {
+        Label number, fraction, undef, object, boolean, string, function, cell, notObject, given;
+        a.cmp(RAX, RBP);
+        a.jcc(CAE, number);
+        a.test(RAX, R15);
+        a.jcc(CE, cell);
+        a.cmpI(RAX, std::int32_t(kNull));
+        a.jcc(CE, object);
+        a.mov(RDX, RAX);
+        a.aluI(4, RDX, -2);
+        a.cmpI(RDX, std::int32_t(kFalse));
+        a.jcc(CE, boolean);
+        a.jmp(undef);  // undefined, a hole, uninitialized
+        a.bind(cell);
+        a.cmpI8(mem(RAX, kHdrKind), kObjectKind);
+        a.jcc(CNE, notObject);
+        a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
+        a.jcc(CE, function);
+        a.jmp(object);
+        a.bind(notObject);
+        a.testI8(mem(RAX, 7), 0x80);
+        a.jcc(CNE, stepRead);
+        a.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
+        a.jcc(CE, string);
+        a.jmp(stepRead);
+        // What the place was asked of goes to its profile (`profBit`), as the general template has it.
+        a.bind(number);
+        a.movImm(RDX, 1);
+        a.movImm(RDI, 3);
+        a.cmp(RAX, R14);
+        a.jcc(CAE, given);
+        a.movImm(RDX, 2);
+        a.jmp(given);
+        for (const auto& [l, k] : {std::pair{&undef, 0u}, {&object, 1u}, {&boolean, 2u}, {&string, 4u}, {&function, 7u}}) {
+            a.bind(*l);
+            a.movImm(RDI, k);
+            a.movImm(RDX, 8);
+            if (k != 7)
+                a.jmp(given);
+        }
+        a.bind(given);
+        a.lea(RCX, mem(R12, vmOffset(&vm_.typeofNames[0])));
+        a.mov(RAX, mem(RCX, RDI, 8));
+        Label unnoted;
+        a.mov(R10, mem(R13, kFrameCode));
+        a.mov(RCX, mem(R10, std::int32_t(offsetof(CodeBlock, prof))));
+        a.test(RCX, RCX);
+        a.jcc(CE, unnoted);
+        a.movzx8(RDI, mem(RCX, RSI, 1));
+        a.or_(RDI, RDX);
+        a.mov8(mem(RCX, RSI, 1), RDI);
+        a.bind(unnoted);
+        finished();
+    }
+
+    begin(Site::InstanceOf);
+    {
+        // As `instanceOfOp`.
+        Label miss, plain, prim, probe, no, store;
+        needObject(RCX, miss);
+        a.cmpI8(mem(RCX, kHdrCls), std::uint8_t(ObjClass::Function));
+        a.jcc(CNE, miss);
+        a.mov(R8, RSI);
+        a.mov32(RDX, mem(RCX, kFnFlags));
+        a.aluI32(4, RDX, std::int32_t(JSFunction::kNative | JSFunction::kLazyProps | JSFunction::kConstructor | JSFunction::kBound));
+        a.aluI32(7, RDX, std::int32_t(JSFunction::kConstructor));
+        a.jcc(CE, plain);
+        a.testI32(mem(RCX, kFnFlags), JSFunction::kBound);
+        a.jcc(CNE, miss);
+        a.mov32(R9, mem(RCX, 0));
+        a.aluI32(4, R9, std::int32_t(kShapeIndexMask));
+        a.mov(RDI, mem(R12, vmOffset(vm_.shapeTableAt())));
+        a.mov(R9, mem(RDI, R9, 8));
+        a.testI8(mem(R9, kShapeFlags), Shape::kProtoAt2);
+        a.jcc(CE, miss);
+        a.testI8(mem(R9, kShapeFlags), Shape::kDictionary);
+        a.jcc(CNE, miss);
+        a.bind(plain);
+        prototypeSlot();
+        a.test(RAX, R15);
+        a.jcc(CNE, prim);
+        a.cmpI8(mem(RAX, kHdrKind), kObjectKind);
+        a.jcc(CNE, prim);
+        a.mov32(RDI, mem(RAX, 0));
+        a.jmp(probe);
+        a.bind(prim);
+        a.movImm(RDI, 0);
+        a.bind(probe);
+        a.mov(RSI, RDX);
+        a.shiftI32(5, RSI, 4);
+        a.alu32(6, RSI, RDI);
+        a.aluI32(4, RSI, std::int32_t(VM::kInstanceEntries - 1));
+        a.shiftI32(4, RSI, 5);
+        a.lea(RAX, mem(R12, vmOffset(&vm_.instanceCache[0])));
+        a.lea(RAX, mem(RAX, RSI, 1, 0));
+        a.mov(RSI, R8);
+        a.cmp(RDX, mem(RAX, 8));
+        a.jcc(CNE, miss);
+        a.alu32(7, RDI, mem(RAX, 0));
+        a.jcc(CNE, miss);
+        a.mov32(RDX, mem(RCX, 0));
+        a.alu32(7, RDX, mem(RAX, 4));
+        a.jcc(CNE, miss);
+        a.mov(RDI, mem(RAX, 16));
+        a.test(RDI, RDI);
+        a.jcc(CE, miss);
+        a.cmpI32(mem(RDI, kValidityValid), 0);
+        a.jcc(CE, miss);
+        a.cmpI8(mem(RAX, 24), 0);
+        a.jcc(CE, no);
+        a.movImm(RAX, kTrue);
+        a.jmp(store);
+        a.bind(no);
+        a.movImm(RAX, kFalse);
+        a.bind(store);
+        finished();
+        a.bind(miss);
+        toHelperRead(&helperThunk<jitInstanceOf>);
+    }
+
+    auto answers = [&](Label& yes, Label& no) {
+        a.bind(yes);
+        a.movImm(RAX, 1);
+        a.ret();
+        a.bind(no);
+        a.movImm(RAX, 0);
+        a.ret();
+    };
+    begin(Site::Truth);
+    {
+        Label yes, no;
+        truth(RAX, yes, no);
+        answers(yes, no);
+    }
+    for (const bool loose : {false, true}) {
+        begin(loose ? Site::Loose : Site::Strict);
+        Label yes, no, bad, asked;
+        if (loose)
+            looseCore(yes, no, bad);
+        else
+            strictCore(yes, no, bad);
+        a.bind(bad);
+        if (loose) {
+            // Two strings: as `===` has them. Anything else may run the program's code.
+            needString(RAX, asked);
+            needString(RCX, asked);
+        }
+        a.push(RSI);
+        a.mov(RDI, RAX);
+        a.mov(RSI, RCX);
+        a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaStrictEquals));
+        a.callC(RAX);
+        a.pop(RSI);
+        a.ret();
+        a.bind(asked);
+        a.movImm(RAX, 2);
+        a.ret();
+        answers(yes, no);
+    }
+    for (unsigned k = 0; k < 4; ++k) {
+        // Two numbers, not both int32s.
+        begin(Site(unsigned(Site::Lt) + k));
+        const Relation rel = relationOf(Op(unsigned(Op::Lt) + k));
+        Label bad;
+        needNumber(RAX, bad);
+        needNumber(RCX, bad);
+        loadNumber(0, RAX, RDX);
+        loadNumber(1, RCX, RDX);
+        a.ucomisd(rel.swap ? 1 : 0, rel.swap ? 0 : 1);
+        a.setccZx(rel.dc, RAX);
+        a.ret();
+        a.bind(bad);
+        a.movImm(RAX, 2);
+        a.ret();
+    }
+    for (unsigned k = 0; k < std::size(kArithSites); ++k) {
+        begin(Site(unsigned(Site::Arith) + k));
+        const Op op = kArithSites[k], kind = kArithSites[arithKind(k)];
+        const bool step1 = op == Op::Inc || op == Op::Dec;
+        Label bad, notNumber, fraction, store;
+        const bool bitwise = unsigned(kind) >= unsigned(Op::BitAnd) && unsigned(kind) <= unsigned(Op::UShr);
+        if (bitwise) {
+            int32From(RAX, RAX, bad);
+            int32From(RCX, RCX, bad);
+            switch (kind) {
+            case Op::BitAnd: a.alu32(4, RAX, RCX); break;
+            case Op::BitOr: a.alu32(1, RAX, RCX); break;
+            case Op::BitXor: a.alu32(6, RAX, RCX); break;
+            case Op::Shl: a.shiftCl32(4, RAX); break;
+            case Op::Shr: a.shiftCl32(7, RAX); break;
+            default:
+                a.shiftCl32(5, RAX);
+                a.test32(RAX, RAX);
+                a.jcc(CS, bad);
+                break;
+            }
+            a.or_(RAX, R14);
+        } else {
+            needNumber(RAX, notNumber);
+            needNumber(RCX, notNumber);
+            if (kind == Op::Mod) {
+                Label general;
+                needInts(RAX, RCX, general);
+                a.test32(RAX, RAX);
+                a.jcc(CS, general);
+                a.aluI32(7, RCX, 0);
+                a.jcc(CLE, general);
+                a.mov32(RAX, RAX);
+                a.cdq();
+                a.idiv32(RCX);
+                a.mov32(RAX, RDX);
+                a.or_(RAX, R14);
+                a.jmp(store);
+                a.bind(general);
+            }
+            loadNumber(0, RAX, RDX);
+            loadNumber(1, RCX, RDX);
+            switch (kind) {
+            case Op::Add: a.addsd(0, 1); break;
+            case Op::Sub: a.subsd(0, 1); break;
+            case Op::Mul: a.mulsd(0, 1); break;
+            case Op::Div: a.divsd(0, 1); break;
+            default:
+                if (Asm::kModInline) {
+                    a.modsd(bad);
+                } else {
+                    a.push(RSI);
+                    a.callAbs(reinterpret_cast<const void*>(&scriptVmJitMod));
+                    a.pop(RSI);
+                }
+                break;
+            }
+            if (kind == Op::Div) {
+                a.mov(RDX, RAX);
+                a.and_(RDX, RCX);
+                a.cmp(RDX, R14);
+                a.jcc(CB, fraction);
+                exactInt32(RDX, 0, fraction);
+                a.mov32(RAX, RDX);
+                a.or_(RAX, R14);
+                a.jmp(store);
+            }
+            a.bind(fraction);
+            if (kind == Op::Mul || kind == Op::Mod)
+                boxNumber0();
+            else
+                boxDouble0();
+        }
+        a.bind(store);
+        finished();
+        a.bind(notNumber);
+        if (op == Op::Add) {
+            // Two strings: joined by the runtime, called with them.
+            Label threw;
+            needString(RAX, bad);
+            needString(RCX, bad);
+            a.push(RSI);
+            a.mov(RDX, RAX);
+            a.mov(RDI, R12);
+            a.callAbs(reinterpret_cast<const void*>(&scriptVmJitConcat));
+            a.pop(RSI);
+            a.test(RAX, RAX);
+            a.jcc(CNE, store);
+            a.movImm(RDX, 1);
+            a.ret();
+        }
+        a.bind(bad);
+        toHelperRead(step1 ? &helperThunk<jitStepOne> : k >= 11 ? &helperThunk<jitBinaryImm> : &helperThunk<jitArith>);
+    }
+
+    for (unsigned k = 0; k < std::size(kSiteHelpers); ++k) {
+        begin(Site(unsigned(Site::Helper) + k));
+        toHelper(kSiteHelpers[k]);
+    }
+    {
+        Label threw;
+        a.bind(helperRead);
+        a.push(RSI);
+        a.mov(RDI, R12);
+        a.callC(RAX);
+        a.pop(RSI);
+        a.movImm(RDX, 1);
+        a.aluI32(7, RAX, 1);
+        a.jcc(CNE, threw);
+        instruction();
+        operand(RAX, 1);
+        a.movImm(RDX, 0);
+        a.bind(threw);
+        a.ret();
+        a.bind(stepRead);
+        a.push(RSI);
+        a.mov(RDI, R12);
+        a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitStep));
+        a.callC(RAX);
+        a.pop(RSI);
+        a.movImm(RDX, 2);
+        a.cmpI(RAX, std::int32_t(kStepFall));
+        a.jcc(CNE, threw);
+        instruction();
+        operand(RAX, 1);
+        finished();
+    }
+    {
+        Label fine;
+        a.bind(helper);
+        a.push(RSI);  // (and the stack is aligned as at a site)
+        a.mov(RDI, R12);
+        a.callC(RAX);
+        a.pop(RSI);
+        a.aluI32(7, RAX, 1);
+        a.jcc(CE, fine);
+        a.aluI32(7, RAX, 2);
+        a.jcc(CE, step);
+        a.movImm(RDX, 1);
+        a.ret();
+        a.bind(fine);
+        finished();
+        a.bind(step);
+        a.push(RSI);
+        a.mov(RDI, R12);
+        a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitStep));
+        a.callC(RAX);
+        a.pop(RSI);
+        a.cmpI(RAX, std::int32_t(kStepFall));
+        a.jcc(CE, fine);
+        a.movImm(RDX, 2);
+        a.ret();
+    }
+    if (a.failed())
+        return;
+    const CodeSpan span = allocateCode(a.buf.size());
+    if (!span)
+        return;
+    commitCode(span, a.buf.data(), a.buf.size());
+    for (unsigned k = 0; k < unsigned(Site::Count); ++k)
+        table[k] = at[k] || k == 0 ? span.rx + at[k] : nullptr;
+}
+
+/// `Site::Call` and `Site::New`: the call run to its end, its callee and its result noted in the profile.
+void Baseline::writeCallSite(std::int32_t* at, Label& interpreter)
+{
+    Asm& a = a_;
+    Label notScript, step, done, threw;
+    // rax the callee, r9 its registers (its `this`; the function is in the register before), rdi the call's word (the number
+    // of arguments above the register the result goes to), r10 the block.
+    auto operands = [&] {
+        a.mov(R10, mem(R13, kFrameCode));
+        a.mov(R11, mem(R10, kCbCode));
+        a.lea(R11, mem(R11, RSI, 8));
+        a.movzx16(R9, mem(R11, 4));
+        a.lea(R9, mem(RBX, R9, 8, 8));
+        a.movzx16(RDI, mem(R11, 6));
+        a.shiftI(4, RDI, 32);
+        a.movzx16(RDX, mem(R11, 2));
+        a.or_(RDI, RDX);
+        a.mov(RAX, mem(R9, -8));
+    };
+    // Room for the callee's frame (its block in rcx), else `step`; the parameters there is no argument for become undefined;
+    // and this frame goes on after the call. Clobbers rsi, r8 (then the number of arguments) and r11.
+    auto roomForFrame = [&] {
+        // The frame and one past it filled: the stack is never filled closer than 8 to its end (`VM::fillStack`).
+        a.mov32(R8, mem(RCX, kCbNregs));
+        a.lea(R8, mem(R9, R8, 8, 8));
+        a.alu(7, R8, mem(R12, kVmStackInit));
+        a.jcc(CA, step);
+        topFrame();
+        a.alu(7, R11, mem(R12, kVmFrameLimit));
+        a.jcc(CAE, step);
+        a.cmpI32(mem(R12, kVmTicks), 1);
+        a.jcc(CBE, step);
+        a.alu(7, RSP, mem(R12, kVmStackFloor));
+        a.jcc(CB, step);
+        // The parameters there is no argument for become undefined (r8 the number of arguments).
+        a.mov(R8, RDI);
+        a.shiftI(5, R8, 32);
+        {
+            Label next, filled;
+            a.movzx16(RSI, mem(RCX, kCbNparams));
+            a.bind(next);
+            a.alu32(7, RSI, R8);
+            a.jcc(CBE, filled);
+            a.mov(mem(R9, RSI, 8), std::int32_t(kUndefined));
+            a.aluI32(5, RSI, 1);
+            a.jmp(next);
+            a.bind(filled);
+        }
+        // Where the frame goes on: the instruction after the call.
+        a.mov(RSI, mem(RSP, 0));
+        a.shiftI(4, RSI, 3);
+        a.alu(0, RSI, mem(R10, kCbCode));
+        a.aluI(0, RSI, 8);
+        a.mov(mem(R13, kFramePc), RSI);
+    };
+    // The callee's frame (function in rax, block in rcx), a construction's or not, and what its code is entered with.
+    auto pushFrame = [&](bool constructs) {
+        a.dec32(mem(R12, kVmTicks));
+        topFrame();
+        a.lea(RSI, mem(R11, std::int32_t(sizeof(Frame))));
+        a.mov(mem(R12, kVmFrameTop), RSI);
+        a.mov(mem(R11, kFrameCode), RCX);
+        a.mov(mem(R11, kFrameFn), RAX);
+        a.mov(mem(R11, kFramePc), 0);
+        a.mov(mem(R11, kFrameR), R9);
+        a.mov(mem(R11, kFrameRetDst), RDI);
+        a.mov(mem(R11, kFrameEntry - 1), constructs ? 0x101 : 0x100);
+        if (constructs)
+            a.mov(mem(R11, kFrameNewTarget), RAX);
+        else
+            a.mov(mem(R11, kFrameNewTarget), std::int32_t(kUndefined));
+        a.mov(mem(R11, kFrameGen), std::int32_t(kUndefined));
+        a.mov(RSI, R11);
+        a.mov(RDI, R9);
+    };
+    // The array of a callee that has one of its arguments, before its frame: from `cap`, and on at `back`.
+    auto capture = [&](Label& cap, Label& back) {
+        a.bind(cap);
+        a.push(R9);
+        a.push(RDI);
+        a.mov(RSI, RCX);
+        a.mov(RCX, RDI);
+        a.shiftI(5, RCX, 32);
+        a.mov(RDX, R9);
+        a.mov(RDI, R12);
+        a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitCaptureArgs));
+        a.callC(RAX);
+        a.pop(RDI);
+        a.pop(R9);
+        a.test(RAX, RAX);
+        a.jcc(CE, done);
+        a.mov(RAX, mem(R9, -8));
+        a.mov(RCX, mem(RAX, kFnCode));
+        a.mov(RDX, mem(RCX, kCbTier1));
+        a.jmp(back);
+    };
+    a.align(16);
+    at[unsigned(Site::Call)] = a.here();
+    operands();
+    a.push(RSI);  // (and the stack is aligned as at a site)
+    needObject(RAX, step);
+    a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
+    a.jcc(CNE, step);
+    a.mov32(RCX, mem(RAX, kFnFlags));
+    a.aluI32(4, RCX, std::int32_t(JSFunction::kNative | JSFunction::kRealmMask));
+    a.alu32(7, RCX, mem(R12, vmOffset(&vm_.realmBits)));
+    a.jcc(CNE, notScript);
+    {
+        Label same, first, cap, back;
+        a.mov(RCX, mem(RAX, kFnCode));
+        // The callee to the site's profile (`noteCalled`).
+        a.mov(R11, mem(R10, kCbCallProf));
+        a.mov(R8, mem(RCX, kCbUid));
+        a.lea(R11, mem(R11, RSI, 8));
+        a.cmp(R8, mem(R11, 0));
+        a.jcc(CE, same);
+        a.push(RDI);
+        a.push(RSI);
+        a.mov(RDI, R8);
+        a.mov(RSI, mem(R10, kCbTargetAt));
+        a.mov(RDX, mem(RSP, 0));
+        a.mov32(RDX, mem(RSI, RDX, 4));
+        a.mov(RSI, R11);
+        a.test32(RDX, RDX);
+        a.jcc(CE, first);
+        // (Places are counted from one.)
+        a.aluI32(5, RDX, 1);
+        a.movImm(R8, sizeof(CodeBlock::CallTargets));
+        a.imul64(RDX, R8);
+        a.alu(0, RDX, mem(R10, kCbTargets));
+        a.movImm(R8, reinterpret_cast<std::uint64_t>(stubs().noteCallee));
+        a.callReg(R8);
+        Label noted;
+        a.jmp(noted);
+        a.bind(first);
+        a.mov(mem(RSI, 0), RDI);
+        a.bind(noted);
+        a.pop(RSI);
+        a.pop(RDI);
+        a.bind(same);
+        a.mov(RDX, mem(RCX, kCbTier1));
+        a.test(RDX, RDX);
+        a.jcc(CE, step);
+        a.movI8(mem(RCX, kCbAge), 0);
+        a.testI32(mem(RCX, kCbFlags), CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen);
+        a.jcc(CNE, step);
+        roomForFrame();
+        {
+            // A sloppy function called with no `this` gets the global object; with a primitive one, an object of it, which the
+            // long way makes.
+            Label thisOk, someThis;
+            a.testI32(mem(RCX, kCbFlags), CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis);
+            a.jcc(CNE, thisOk);
+            a.mov(RSI, mem(R9, 0));
+            a.aluI(4, RSI, -9);
+            a.cmpI(RSI, std::int32_t(kNull));
+            a.jcc(CNE, someThis);
+            a.mov(RSI, mem(R12, vmOffset(&vm_.global)));
+            a.mov(mem(R9, 0), RSI);
+            a.jmp(thisOk);
+            a.bind(someThis);
+            a.mov(RSI, mem(R9, 0));
+            needObject(RSI, step);
+            a.bind(thisOk);
+        }
+        // A callee with an `arguments` array or a rest parameter: made before its frame is pushed.
+        a.testI32(mem(RCX, kCbFlags), std::int32_t(CodeBlock::kNeedsArgs | CodeBlock::kRestRegs));
+        a.jcc(CNE, cap);
+        a.bind(back);
+        pushFrame(false);
+        a.mov(RDX, mem(RDX, kTierEntry));
+        a.callReg(RDX);
+        a.jmp(done);
+        capture(cap, back);
+    }
+    // A native, not bound and not `Function.prototype.call`: called here.
+    a.bind(notScript);
+    {
+        Label trampoline, leaf;
+        a.testI32(mem(RAX, kFnFlags), JSFunction::kNative);
+        a.jcc(CE, step);
+        a.testI8(mem(RAX, kHdrFlags), cellflags::kHasRare);
+        a.jcc(CE, step);
+        a.mov(RCX, mem(RAX, kObjSlots));
+        a.mov(RCX, mem(RCX, -16));
+        a.cmpI(mem(RCX, kRareBoundTarget), std::int32_t(kUndefined));
+        a.jcc(CNE, step);
+        a.mov(RDX, mem(R12, vmOffset(&vm_.functionCallNative)));
+        a.cmp(RDX, mem(RCX, kRareNative));
+        a.jcc(CE, step);
+        // Those done in place.
+        a.mov(R8, mem(RCX, kRareNative));
+        auto when = [&](FastNative native, Label& to) {
+            a.movImm(RDX, reinterpret_cast<std::uint64_t>(native));
+            a.cmp(R8, RDX);
+            a.jcc(CE, to);
+        };
+        Label push, pop, charAt, fromChar, math, other;
+        when(arrayPushNative(), push);
+        when(arrayPopNative(), pop);
+        when(stringCharNative(), charAt);
+        when(stringFromCharCodeNative(), fromChar);
+        when(mathUnaryNative(), math);
+        a.bind(other);
+        // What the runtime reads of this frame while it runs: where it is, and how far its registers go.
+        a.shiftI(4, RSI, 3);
+        a.alu(0, RSI, mem(R10, kCbCode));
+        a.aluI(0, RSI, 8);
+        a.mov(mem(R13, kFramePc), RSI);
+        a.mov(RSI, mem(R13, kFrameCode));
+        a.mov32(RSI, mem(RSI, kCbNregs));
+        a.lea(RSI, mem(RBX, RSI, 8));
+        a.mov(mem(R12, kVmStackTop), RSI);
+        a.shiftI(5, RDI, 32);
+        a.mov(RDX, RDI);
+        a.testI32(mem(RAX, kFnFlags), std::int32_t(JSFunction::kRealmMask));
+        a.jcc(CNE, trampoline);
+        a.cmpI32(mem(R12, vmOffset(&vm_.realmBits)), 0);
+        a.jcc(CNE, trampoline);
+        a.mov(R8, mem(RCX, kRareDirect));
+        a.test(R8, R8);
+        a.jcc(CE, trampoline);
+        a.push(R9);
+        a.push(RDX);
+        a.mov(RDI, R12);
+        a.mov(RSI, R9);
+        a.callC(R8);
+        a.pop(RDX);
+        a.pop(R9);
+        a.test(RAX, RAX);
+        a.jcc(CNE, done);
+        a.mov(RAX, mem(R9, -8));
+        a.mov(RCX, mem(RAX, kObjSlots));
+        a.mov(RCX, mem(RCX, -16));
+        a.bind(trampoline);
+#if !defined(_WIN32)
+        a.testI32(mem(RAX, kFnFlags), JSFunction::kLeaf);
+        a.jcc(CE, leaf);
+        // A leaf (`JSFunction::kLeaf`): with what the trampoline would give it.
+        a.mov(R8, mem(RCX, kRareData));
+        a.mov(RAX, mem(RCX, kRareNative));
+        a.mov(RCX, RDX);
+        a.mov(RDI, R12);
+        a.mov(RSI, mem(R9, 0));
+        a.lea(RDX, mem(R9, 8));
+        a.callC(RAX);
+        a.jmp(done);
+        a.bind(leaf);
+#endif
+        a.mov(RCX, RDX);
+        a.mov(RDI, R12);
+        a.mov(RSI, RAX);
+        a.mov(RDX, R9);
+        a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitNative));
+        a.callC(RAX);
+        a.jmp(done);
+        // r8 the array of `push` or `pop`, rdx the number of arguments.
+        Label again;
+        for (const bool isPush : {true, false}) {
+            a.bind(isPush ? push : pop);
+            Label otherKind, stored, keep;
+            a.mov(RDX, RDI);
+            a.shiftI(5, RDX, 32);
+            a.aluI32(7, RDX, isPush ? 1 : 0);
+            a.jcc(CNE, again);
+            a.mov(R8, mem(R9, 0));
+            needObject(R8, again);
+            if (isPush) {
+                // A store behind the last element, which nothing of the prototypes intercepts (`VM::holeStoreCell`).
+                a.mov(RCX, RAX);
+                a.mov(RAX, R8);
+                Label no, yes;
+                plainHoles(RDX, no);
+                a.jmp(yes);
+                a.bind(no);
+                a.mov(RAX, RCX);
+                a.jmp(again);
+                a.bind(yes);
+                a.mov(RAX, RCX);
+            }
+            a.cmpI8(mem(R8, kHdrCls), std::uint8_t(ObjClass::Array));
+            a.jcc(CNE, otherKind);
+            a.testI8(mem(R8, kHdrFlags), std::uint8_t(cellflags::kFrozen | cellflags::kNotExtensible));
+            a.jcc(CNE, again);
+            a.mov32(RCX, mem(R8, kArrayLength));
+            a.mov(RDX, mem(R8, kArrayElems));
+            if (isPush) {
+                a.alu32(7, RCX, mem(R8, kArrayCapacity));
+                a.jcc(CAE, again);
+                a.aluI32(7, RCX, 0x7ffffffe);
+                a.jcc(CA, again);
+                a.mov(R11, mem(R9, 8));
+                a.test(R11, R14);
+                a.jcc(CE, stored);
+                packAt(R8, RCX);
+                a.bind(stored);
+                a.mov(mem(RDX, RCX, 8), R11);
+                a.aluI32(0, RCX, 1);
+                a.mov32(mem(R8, kArrayLength), RCX);
+                a.mov32(RAX, RCX);
+                a.or_(RAX, R14);
+            } else {
+                a.test32(RCX, RCX);
+                a.jcc(CE, again);
+                a.aluI32(5, RCX, 1);
+                // At a length that is a multiple of 64 with a buffer of 64 or more, a quarter or less of it in use: the
+                // native's way, which gives back what a burst left (`shrinkIfIdle`).
+                a.mov32(R11, RCX);
+                a.aluI32(4, R11, 63);
+                a.jcc(CNE, keep);
+                a.cmpI32(mem(R8, kArrayCapacity), 64);
+                a.jcc(CB, keep);
+                a.mov32(R11, RCX);
+                a.shiftI32(4, R11, 2);
+                a.alu32(7, R11, mem(R8, kArrayCapacity));
+                a.jcc(CBE, again);
+                a.bind(keep);
+                a.mov(R11, mem(RDX, RCX, 8));
+                a.cmpI(R11, std::int32_t(kHole));
+                a.jcc(CE, again);
+                a.mov(RAX, R11);
+                a.mov32(mem(R8, kArrayLength), RCX);
+                unpackAt(R8, RCX);
+            }
+            a.jmp(done);
+            // An array of int32s or of doubles (never frozen, always extensible) takes and gives what it holds (`KindStubs`).
+            a.bind(otherKind);
+            if (!Asm::kStubs || !kindStubs().push) {
+                a.jmp(again);
+                continue;
+            }
+            a.push(RDI);
+            a.push(R9);
+            a.mov(RSI, R8);
+            if (isPush)
+                a.mov(RAX, mem(R9, 8));
+            a.callStub(isPush ? kindStubs().push : kindStubs().pop);
+            a.pop(R9);
+            a.pop(RDI);
+            a.test32(RDX, RDX);
+            a.jcc(CNE, done);
+        }
+        // Not done after all: as any other native.
+        a.bind(again);
+        a.mov(R10, mem(R13, kFrameCode));
+        a.mov(RSI, mem(RSP, 0));
+        a.mov(RAX, mem(R9, -8));
+        a.mov(RCX, mem(RAX, kObjSlots));
+        a.mov(RCX, mem(RCX, -16));
+        a.jmp(other);
+        // One argument, in r8.
+        auto one = [&](Label& l) {
+            a.bind(l);
+            a.mov(RDX, RDI);
+            a.shiftI(5, RDX, 32);
+            a.aluI32(7, RDX, 1);
+            a.jcc(CNE, again);
+            a.mov(R8, mem(R9, 8));
+        };
+        one(charAt);
+        a.cmpI(mem(RCX, kRareData), 1);
+        a.jcc(CNE, again);
+        needInt(R8, again);
+        a.mov32(R8, R8);
+        a.mov(R11, mem(R9, 0));
+        needString(R11, again);
+        a.alu32(7, R8, mem(R11, kStrLength));
+        a.jcc(CAE, again);  // also a negative index
+        stringChars(R11, RCX, again);
+        a.movzx16(RAX, mem(RCX, R8, 2));
+        a.or_(RAX, R14);
+        a.jmp(done);
+        one(fromChar);
+        needInt(R8, again);
+        a.aluI32(4, R8, 0xFFFF);
+        a.aluI32(7, R8, 255);
+        a.jcc(CA, again);
+        a.lea(RCX, mem(R12, vmOffset(&vm_.smallStrings[0])));
+        a.mov(RAX, mem(RCX, R8, 8));
+        a.cmpI(RAX, std::int32_t(kUndefined));
+        a.jcc(CNE, done);
+        a.jmp(again);
+        one(math);
+        needNumber(R8, again);
+        loadNumber(0, R8, RDX);
+        a.mov(RAX, mem(RCX, kRareData));
+        a.callC(RAX);
+        boxNumber0();
+        a.jmp(done);
+    }
+    // The result to the profile (`noteMade`).
+    a.bind(done);
+    {
+        Label isInt, out;
+        a.pop(RSI);
+        a.test(RAX, RAX);
+        a.jcc(CE, threw);
+        a.mov(R10, mem(R13, kFrameCode));
+        a.mov(R10, mem(R10, std::int32_t(offsetof(CodeBlock, prof))));
+        a.test(R10, R10);
+        a.jcc(CE, out);
+        a.movImm(RCX, 1);
+        a.cmp(RAX, R14);
+        a.jcc(CAE, isInt);
+        a.movImm(RCX, 2);
+        a.test(RAX, R14);
+        a.jcc(CNE, isInt);
+        a.movImm(RCX, 8);
+        a.bind(isInt);
+        a.movzx8(RDX, mem(R10, RSI, 1));
+        a.or_(RDX, RCX);
+        a.mov8(mem(R10, RSI, 1), RDX);
+        a.bind(out);
+        a.movImm(RDX, 0);
+        a.ret();
+        a.bind(threw);
+        a.movImm(RDX, 1);
+        a.ret();
+    }
+    // The long way (`callPrepare`): it makes the call itself, or a frame that is entered here, or it leaves the instruction to
+    // the interpreter.
+    a.bind(step);
+    {
+        Label left;
+        a.mov(RDI, R12);
+        a.mov(RSI, mem(RSP, 0));
+        a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitCall));
+        a.callC(RAX);
+        a.cmpI(RDX, 1);
+        a.jcc(CE, done);
+        a.jcc(CB, left);
+        a.mov(RSI, RAX);
+        a.mov(RDI, mem(RAX, kFrameR));
+        a.callReg(RDX);
+        a.jmp(done);
+        a.bind(left);
+        a.pop(RSI);
+        a.jmp(interpreter);
+    }
+    // ---- `new`: of an ordinary compiled function here, `this` made in place when the function's `prototype` is one already ----
+    a.align(16);
+    at[unsigned(Site::New)] = a.here();
+    {
+        Label cap, back, viaRuntime, made;
+        operands();
+        a.push(RSI);
+        needObject(RAX, step);
+        a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
+        a.jcc(CNE, step);
+        a.mov32(RCX, mem(RAX, kFnFlags));
+        a.aluI32(4, RCX, std::int32_t(JSFunction::kNative | JSFunction::kRealmMask));
+        a.alu32(7, RCX, mem(R12, vmOffset(&vm_.realmBits)));
+        a.jcc(CNE, step);
+        // `prototype` in slot 2 (an ordinary function, or a class whatever its statics), by the shape's flag.
+        a.mov32(R8, mem(RAX, 0));
+        a.aluI32(4, R8, std::int32_t(kShapeIndexMask));
+        a.mov(RDX, mem(R12, vmOffset(vm_.shapeTableAt())));
+        a.mov(R8, mem(RDX, R8, 8));
+        a.testI8(mem(R8, kShapeFlags), Shape::kProtoAt2);
+        a.jcc(CE, step);
+        a.testI8(mem(R8, kShapeFlags), Shape::kDictionary);
+        a.jcc(CNE, step);
+        a.mov(RCX, mem(RAX, kFnCode));
+        a.cmpI8(mem(RCX, kCbConstructor), 0);
+        a.jcc(CE, step);
+        // The last one, for the merging inliner.
+        a.mov(R11, mem(R10, kCbCallProf));
+        a.mov(R8, mem(RCX, kCbUid));
+        a.mov(mem(R11, RSI, 8), R8);
+        a.mov(RDX, mem(RCX, kCbTier1));
+        a.test(RDX, RDX);
+        a.jcc(CE, step);
+        a.movI8(mem(RCX, kCbAge), 0);
+        // (A class with no constructor of its own takes the long way, which runs the constructor it inherits.)
+        a.testI32(mem(RCX, kCbFlags), CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kImplicit);
+        a.jcc(CNE, step);
+        roomForFrame();
+        a.push(RDI);
+        a.push(R9);
+        // The root of the objects with that prototype: the tree's hint (8, 16 or 24 slots) when objects of it have grown, else
+        // what the code stores (3 or 8).
+        a.mov(R8, mem(RAX, kObjSlots));
+        a.test(R8, R8);
+        a.jcc(CE, viaRuntime);
+        a.mov(R8, mem(R8, 16));
+        needObject(R8, viaRuntime);
+        a.testI8(mem(R8, kHdrFlags), cellflags::kHasRare);
+        a.jcc(CE, viaRuntime);
+        a.mov(R8, mem(R8, kObjSlots));
+        a.mov(R8, mem(R8, -16));
+        a.mov(R10, mem(R8, kRareChildRoot));
+        a.test(R10, R10);
+        a.jcc(CE, viaRuntime);
+        static constexpr std::uint8_t kInline[] = {3, 8, 16, 24};
+        Label sized[4];
+        for (unsigned k = 1; k < 4; ++k) {
+            a.cmpI8(mem(R10, kShapeSlotHint), kInline[k]);
+            a.jcc(CE, sized[k]);
+        }
+        a.cmpI8(mem(R10, kShapeSlotHint), 0);
+        a.jcc(CNE, viaRuntime);
+        a.cmpI8(mem(RCX, kCbThisSlots), 3);
+        a.jcc(CNE, sized[1]);
+        for (unsigned k = 0; k < 4; ++k) {
+            a.bind(sized[k]);
+            a.mov32(R8, mem(R10, kShapeAuxIds + std::int32_t(4 * k)));
+            a.test32(R8, R8);
+            a.jcc(CE, viaRuntime);
+            if (allocObject(0, kInline[k], viaRuntime, true))
+                a.jmp(made);
+            else
+                a.jmp(viaRuntime);
+        }
+        a.bind(viaRuntime);
+        a.mov(R9, mem(RSP, 0));
+        a.mov(RSI, mem(R9, -8));
+        a.mov(RDI, R12);
+        a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitNewThis));
+        a.callC(RAX);
+        a.bind(made);
+        a.pop(R9);
+        a.pop(RDI);
+        a.test(RAX, RAX);
+        a.jcc(CE, done);
+        a.mov(mem(R9, 0), RAX);
+        a.mov(RAX, mem(R9, -8));
+        a.mov(RCX, mem(RAX, kFnCode));
+        a.mov(RDX, mem(RCX, kCbTier1));
+        a.testI32(mem(RCX, kCbFlags), std::int32_t(CodeBlock::kNeedsArgs | CodeBlock::kRestRegs));
+        a.jcc(CNE, cap);
+        a.bind(back);
+        pushFrame(true);
+        a.mov(RDX, mem(RDX, kTierCtor));
+        a.callReg(RDX);
+        a.jmp(done);
+        capture(cap, back);
+    }
+}
+
+/// Of the array in rax: nothing is found at, or intercepts a store to, an index it has no element at (`VM::holeStoreCell`).
+void Baseline::plainHoles(Reg tmp, Label& bad)
+{
+    a_.mov32(tmp, mem(RAX, 0));
+    a_.alu32(7, tmp, mem(R12, vmOffset(&vm_.arrayRootShape)));
+    a_.jcc(CNE, bad);
+    a_.mov(tmp, mem(R12, vmOffset(&vm_.holeCell_)));
+    a_.test(tmp, tmp);
+    a_.jcc(CE, bad);
+    a_.cmpI32(mem(tmp, kValidityValid), 0);
+    a_.jcc(CE, bad);
+    a_.cmpI8(mem(R12, vmOffset(&vm_.holePlain_)), 0);
+    a_.jcc(CE, bad);
+    a_.mov(tmp, mem(R12, vmOffset(&vm_.protos.array)));
+    a_.cmpI32(mem(tmp, kArrayLength), 0);
+    a_.jcc(CNE, bad);
+}
+
+/// `Site::GetElem` and `Site::PutElem`: rax the object, rcx the key, r8 the value to store. Both note what they met in `elemProf`.
+void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead)
+{
+    using E = ElemKind;
+    using namespace elemprof;
+    Asm& a = a_;
+    // The bits in rdi to the site's `elemProf`; clobbers r10, r11.
+    auto note = [&] {
+        a.mov(R10, mem(R13, kFrameCode));
+        a.mov(R10, mem(R10, std::int32_t(offsetof(CodeBlock, elemProf))));
+        a.movzx16(R11, mem(R10, RSI, 2));
+        a.or_(R11, RDI);
+        a.mov16(mem(R10, RSI, 2), R11);
+    };
+    // The kind in rdx of a typed array that `kOtherTyped` stands for, to the site's `elemKinds`; clobbers rdi, r10, r11.
+    auto noteKindOf = [&](ElemKind k) {
+        a.mov(R10, mem(R13, kFrameCode));
+        a.mov(R10, mem(R10, std::int32_t(offsetof(CodeBlock, elemKinds))));
+        a.add(R10, RSI);
+        a.orI8(mem(R10, 0), std::uint8_t(1u << std::uint8_t(k)));
+        a.movImm(RDI, kOtherTyped);
+    };
+    auto runtime = [&](HelperFn f, Label& how) {
+        a.movImm(RAX, reinterpret_cast<std::uint64_t>(f));
+        a.jmp(how);
+    };
+    {
+        Label bad, notInt, typed, hole, given, notBare, otherClass, ints, args, doubles, isView, noObject, dict;
+        a.align(16);
+        at[unsigned(Site::GetElem)] = a.here();
+        needInt(RCX, notInt);
+        a.test32(RCX, RCX);
+        a.jcc(CS, bad);
+        a.mov32(RCX, RCX);
+        needObject(RAX, noObject);
+        a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
+        a.jcc(CNE, typed);
+        a.movImm(RDI, kArray);
+        Label element;
+        a.bind(element);
+        a.alu32(7, RCX, mem(RAX, kArrayLength));
+        a.jcc(CAE, hole);
+        a.mov(RDX, mem(RAX, kArrayElems));
+        a.mov(RDX, mem(RDX, RCX, 8));
+        a.cmpI(RDX, std::int32_t(kHole));
+        a.jcc(CE, hole);
+        a.bind(given);
+        note();
+        Label written;
+        a.bind(written);
+        a.mov(RAX, RDX);
+        a.movImm(RDX, 0);
+        a.ret();
+        a.bind(hole);
+        a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Arguments));
+        a.jcc(CE, bad);
+        plainHoles(RDX, bad);
+        a.movImm(RDX, kUndefined);
+        a.jmp(written);
+        a.bind(typed);
+        a.movzx8(RDX, mem(RAX, kHdrCls));
+        a.movImm(RDI, kIntArray);
+        a.aluI32(7, RDX, std::int32_t(ObjClass::IntArray));
+        a.jcc(CE, element);
+        a.movImm(RDI, kArguments);
+        a.aluI32(7, RDX, std::int32_t(ObjClass::Arguments));
+        a.jcc(CE, element);
+        a.aluI32(7, RDX, std::int32_t(ObjClass::NumArray));
+        a.jcc(CE, doubles);
+        a.aluI32(7, RDX, std::int32_t(ObjClass::TypedArray));
+        a.jcc(CNE, bad);
+        a.alu32(7, RCX, mem(RAX, kTypedLength));
+        a.jcc(CAE, bad);
+        a.movzx8(RDX, mem(RAX, kTypedKind));
+        a.mov(R8, mem(RAX, kTypedData));
+        Label i32, u8, f32, i8, i16, u16, clamped, anInt, aDouble;
+        for (const auto& [kind, to] : {std::pair{E::Int32, &i32}, {E::Uint8, &u8}, {E::Float32, &f32}, {E::Int8, &i8},
+                                       {E::Int16, &i16}, {E::Uint16, &u16}, {E::Uint8Clamped, &clamped}}) {
+            a.aluI32(7, RDX, int(kind));
+            a.jcc(CE, *to);
+        }
+        a.aluI32(7, RDX, int(E::Float64));
+        a.jcc(CNE, bad);
+        a.movsdLoad(0, mem(R8, RCX, 8));
+        a.movImm(RDI, kFloat64);
+        a.bind(aDouble);
+        boxDouble0();
+        a.mov(RDX, RAX);
+        a.jmp(given);
+        a.bind(f32);
+        noteKindOf(E::Float32);
+        a.movssLoad(0, mem(R8, RCX, 4));
+        a.cvtss2sd(0, 0);
+        a.jmp(aDouble);
+        a.bind(i32);
+        a.movImm(RDI, kInt32);
+        a.mov32(RDX, mem(R8, RCX, 4));
+        a.bind(anInt);
+        a.or_(RDX, R14);
+        a.jmp(given);
+        a.bind(u8);
+        a.movImm(RDI, kUint8);
+        a.movzx8(RDX, mem(R8, RCX, 1));
+        a.jmp(anInt);
+        a.bind(clamped);
+        noteKindOf(E::Uint8Clamped);
+        a.movzx8(RDX, mem(R8, RCX, 1));
+        a.jmp(anInt);
+        a.bind(i8);
+        noteKindOf(E::Int8);
+        a.movsx8(RDX, mem(R8, RCX, 1));
+        a.mov32(RDX, RDX);
+        a.jmp(anInt);
+        a.bind(i16);
+        noteKindOf(E::Int16);
+        a.movsx16(RDX, mem(R8, RCX, 2));
+        a.mov32(RDX, RDX);
+        a.jmp(anInt);
+        a.bind(u16);
+        noteKindOf(E::Uint16);
+        a.movzx16(RDX, mem(R8, RCX, 2));
+        a.jmp(anInt);
+        a.bind(doubles);
+        if (Asm::kStubs && kindStubs().get) {
+            a.push(RSI);
+            a.callStub(kindStubs().get);
+            a.pop(RSI);
+            a.aluI32(7, RDX, 1);
+            a.jcc(CB, hole);
+            a.jcc(CE, bad);
+            a.mov(RDI, RDX);
+            a.mov(RDX, RAX);
+            a.jmp(given);
+        } else {
+            a.jmp(bad);
+        }
+        // A character of a string, one the runtime keeps made.
+        a.bind(noObject);
+        needString(RAX, bad);
+        a.alu32(7, RCX, mem(RAX, kStrLength));
+        a.jcc(CAE, bad);
+        stringChars(RAX, RDX, bad);
+        a.movzx16(RCX, mem(RDX, RCX, 2));
+        a.aluI32(7, RCX, 255);
+        a.jcc(CA, bad);
+        a.lea(RDX, mem(R12, vmOffset(&vm_.smallStrings[0])));
+        a.mov(RDX, mem(RDX, RCX, 8));
+        a.cmpI(RDX, std::int32_t(kUndefined));
+        a.jcc(CE, bad);
+        a.movImm(RDI, kString);
+        a.jmp(given);
+        // By a name or a symbol: where the table says objects of the shape find it (its keys are atoms, compared by address).
+        a.bind(notInt);
+        {
+            Label isName;
+            needObject(RAX, bad);
+            a.cmpI(RCX, std::int32_t(kUndefined));
+            a.jcc(CA, isName);
+            a.lea(RDX, mem(R12, vmOffset(&vm_.wordNames[0])));
+            a.mov(RCX, mem(RDX, RCX, 8));
+            a.bind(isName);
+            a.mov(RDI, mem(R12, vmOffset(&vm_.megaRead)));
+            a.test(RDI, RDI);
+            a.jcc(CE, bad);
+            a.mov(R8, RSI);
+            megaFind(nullptr, dict, true);
+            megaLoad();
+            a.mov(RDX, RAX);
+            a.mov(RSI, R8);
+            a.jmp(written);
+        }
+        // Not there: an object of many names answers from its own table, before the general read.
+        a.bind(dict);
+        a.push(R8);
+        a.mov(RDI, R12);
+        a.mov(RSI, RAX);
+        a.mov(RDX, RCX);
+        a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitDictRead));
+        a.callC(RAX);
+        a.pop(RSI);
+        a.test(RAX, RAX);
+        a.jcc(CE, bad);
+        a.mov(RDX, RAX);
+        a.movImm(RDI, kOther);
+        a.jmp(given);
+        a.bind(bad);
+        runtime(&helperThunk<jitGetElem>, helperRead);
+    }
+    {
+        Label bad, isNumber, typed, hole, done, stored, append, ints, doubles, kinds;
+        a.align(16);
+        at[unsigned(Site::PutElem)] = a.here();
+        needInt(RCX, bad);
+        a.test32(RCX, RCX);
+        a.jcc(CS, bad);
+        a.mov32(RCX, RCX);
+        needObject(RAX, bad);
+        a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
+        a.jcc(CNE, typed);
+        a.testI8(mem(RAX, kHdrFlags), std::uint8_t(cellflags::kFrozen | cellflags::kNotExtensible));
+        a.jcc(CNE, bad);
+        a.alu32(7, RCX, mem(RAX, kArrayLength));
+        a.jcc(CAE, append);
+        a.mov(RDX, mem(RAX, kArrayElems));
+        a.lea(RDX, mem(RDX, RCX, 8));
+        a.cmpI(mem(RDX, 0), std::int32_t(kHole));
+        a.jcc(CE, hole);
+        a.test(R8, R14);
+        a.jcc(CNE, isNumber);
+        unpackAt(RAX, RCX);
+        a.jmp(stored);
+        a.bind(isNumber);
+        packAt(RAX, RCX);
+        a.bind(stored);
+        a.mov(mem(RDX, 0), R8);
+        a.movImm(RDI, kArray);
+        a.bind(done);
+        note();
+        a.movImm(RDX, 0);
+        a.ret();
+        a.bind(hole);
+        {
+            Label noNumber;
+            plainHoles(RDI, bad);
+            a.test(R8, R14);
+            a.jcc(CE, noNumber);
+            packAt(RAX, RCX);
+            a.bind(noNumber);
+            a.mov(mem(RDX, 0), R8);
+            a.movImm(RDI, kArray);
+            a.jmp(done);
+        }
+        a.bind(append);
+        {
+            Label noNumber;
+            a.jcc(CNE, bad);
+            a.alu32(7, RCX, mem(RAX, kArrayCapacity));
+            a.jcc(CAE, bad);
+            plainHoles(RDI, bad);
+            a.test(R8, R14);
+            a.jcc(CE, noNumber);
+            packAt(RAX, RCX);
+            a.bind(noNumber);
+            a.mov(RDX, mem(RAX, kArrayElems));
+            a.mov(mem(RDX, RCX, 8), R8);
+            a.inc32(mem(RAX, kArrayLength));
+            a.movImm(RDI, kArray);
+            a.jmp(done);
+        }
+        a.bind(typed);
+        a.movzx8(RDX, mem(RAX, kHdrCls));
+        a.aluI32(7, RDX, std::int32_t(ObjClass::IntArray));
+        a.jcc(CE, kinds);
+        a.aluI32(7, RDX, std::int32_t(ObjClass::NumArray));
+        a.jcc(CE, kinds);
+        a.aluI32(7, RDX, std::int32_t(ObjClass::TypedArray));
+        a.jcc(CNE, bad);
+        a.test(R8, R14);
+        a.jcc(CE, bad);
+        Label ignored;
+        a.alu32(7, RCX, mem(RAX, kTypedLength));
+        a.jcc(CAE, ignored);  // past its end
+        a.movzx8(R9, mem(RAX, kTypedKind));
+        Label f64, f32, i32, i8, i16;
+        for (const auto& [kind, to] : {std::pair{E::Float64, &f64}, {E::Float32, &f32}, {E::Int32, &i32}, {E::Uint32, &i32},
+                                       {E::Uint8, &i8}, {E::Int8, &i8}, {E::Int16, &i16}, {E::Uint16, &i16}}) {
+            a.aluI32(7, R9, int(kind));
+            a.jcc(CE, *to);
+        }
+        a.jmp(bad);
+        // The kind in r9 to the profile, and back.
+        Label kindDone;
+        a.bind(kindDone);
+        for (const auto& [kind, bit] : {std::pair{E::Float64, kFloat64}, {E::Int32, kInt32}, {E::Uint8, kUint8}}) {
+            Label next;
+            a.aluI32(7, R9, int(kind));
+            a.jcc(CNE, next);
+            a.movImm(RDI, bit);
+            a.jmp(done);
+            a.bind(next);
+        }
+        for (const E kind : {E::Float32, E::Uint32, E::Int8, E::Int16, E::Uint16}) {
+            if (std::uint8_t(kind) >= 8)
+                continue;
+            Label next;
+            a.aluI32(7, R9, int(kind));
+            a.jcc(CNE, next);
+            noteKindOf(kind);
+            a.jmp(done);
+            a.bind(next);
+        }
+        a.movImm(RDI, kOtherTyped);
+        a.jmp(done);
+        a.bind(ignored);
+        a.movImm(RDX, 0);
+        a.ret();
+        a.bind(f64);
+        a.mov(R10, mem(RAX, kTypedData));
+        loadNumber(0, R8, RDX);
+        a.movsdStore(mem(R10, RCX, 8), 0);
+        a.jmp(kindDone);
+        a.bind(f32);
+        a.mov(R10, mem(RAX, kTypedData));
+        loadNumber(0, R8, RDX);
+        a.cvtsd2ss(0, 0);
+        a.movssStore(mem(R10, RCX, 4), 0);
+        a.jmp(kindDone);
+        a.bind(i32);
+        a.mov(R10, mem(RAX, kTypedData));
+        int32From(RAX, R8, bad);
+        a.mov32(mem(R10, RCX, 4), RAX);
+        a.jmp(kindDone);
+        a.bind(i8);
+        a.mov(R10, mem(RAX, kTypedData));
+        int32From(RAX, R8, bad);
+        a.mov8(mem(R10, RCX, 1), RAX);
+        a.jmp(kindDone);
+        a.bind(i16);
+        a.mov(R10, mem(RAX, kTypedData));
+        int32From(RAX, R8, bad);
+        a.mov16(mem(R10, RCX, 2), RAX);
+        a.jmp(kindDone);
+        // An array of int32s or of doubles (never frozen, always extensible) takes what it holds (`KindStubs`).
+        a.bind(kinds);
+        if (Asm::kStubs && kindStubs().put) {
+            Label within;
+            a.alu32(7, RCX, mem(RAX, kArrayLength));
+            a.jcc(CB, within);
+            plainHoles(RDX, bad);
+            a.bind(within);
+            a.push(RSI);
+            a.mov(RSI, R8);
+            a.callStub(kindStubs().put);
+            a.pop(RSI);
+            a.test32(RDX, RDX);
+            a.jcc(CE, bad);
+            a.mov(RDI, RDX);
+            a.jmp(done);
+        }
+        a.bind(bad);
+        runtime(&helperThunk<jitPutElem>, helper);
+    }
+}

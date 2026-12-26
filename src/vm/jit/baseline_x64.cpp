@@ -2467,6 +2467,9 @@ constexpr std::int32_t kCbFlags = std::int32_t(offsetof(CodeBlock, flags));
 constexpr std::int32_t kCbNparams = std::int32_t(offsetof(CodeBlock, nparams));
 constexpr std::int32_t kCbCode = std::int32_t(offsetof(CodeBlock, code));  // (its first word: where the instructions are)
 constexpr std::int32_t kCbNregs = std::int32_t(offsetof(CodeBlock, nregs));
+constexpr std::int32_t kCbCallProf = std::int32_t(offsetof(CodeBlock, callProf));
+constexpr std::int32_t kCbTargetAt = std::int32_t(offsetof(CodeBlock, callTargetAt));
+constexpr std::int32_t kCbTargets = std::int32_t(offsetof(CodeBlock, callTargets));
 constexpr std::int32_t kTierEntry = std::int32_t(offsetof(Tier1Code, entry));
 constexpr std::int32_t kTierArgsEntry = std::int32_t(offsetof(Tier1Code, argsEntry));
 constexpr std::int32_t kTierCtor = std::int32_t(offsetof(Tier1Code, ctorEntry));  // of a frame `new` made
@@ -2578,6 +2581,7 @@ struct KindStubs
     void* pop = nullptr;
 };
 
+enum class Site : unsigned;
 const KindStubs& kindStubs()
 {
     static KindStubs result = [] {
@@ -2869,6 +2873,7 @@ public:
     static constexpr std::size_t kMaxFunctionCode = std::size_t(2) << 20;
     Tier1Code* compile()
     {
+        sites_ = sitesReady();
         if (code_->flags & CodeBlock::kGenerator)
             for (std::uint32_t i = 0; i < n_; i += length(i))
                 if (ssa::stops(code_->code[i].opcode()) && i + 1 < n_)
@@ -3573,7 +3578,12 @@ private:
     void allocCellHere(std::size_t bytes, const CellHeader& h, Label& slow, bool shapeInR8)
     {
         TraceHeap::Room& room = *vm_.ctx.traced->room(TraceHeap::Space::Cells, bytes);
-        a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&room));
+        if (sitesWritten_) {
+            a_.mov(RCX, mem(R12, vmOffset(&vm_.siteHeap)));
+            a_.aluI(0, RCX, std::int32_t(reinterpret_cast<char*>(&room) - reinterpret_cast<char*>(vm_.ctx.traced)));
+        } else {
+            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&room));
+        }
         a_.mov(RAX, mem(RCX, std::int32_t(offsetof(TraceHeap::Room, bump))));
         a_.cmp(RAX, mem(RCX, std::int32_t(offsetof(TraceHeap::Room, end))));
         a_.jcc(CE, slow);
@@ -4503,6 +4513,10 @@ private:
     void keysOf(std::uint32_t i, const Ins& in);
     void helperOp(std::uint32_t i, HelperFn fn)
     {
+        if (Site s; sites_ && siteOf(fn, s)) {
+            site(s, i);
+            return;
+        }
         sideDoor();
         savePool(i);
         a_.mov(RDI, R12);
@@ -4518,6 +4532,10 @@ private:
     /// `helperOp` for a helper that may answer 2: not taken, run the instruction in the interpreter instead.
     void helperOrStep(std::uint32_t i, HelperFn fn)
     {
+        if (Site s; sites_ && siteOf(fn, s)) {
+            site(s, i);
+            return;
+        }
         sideDoor();
         savePool(i);
         Label done;
@@ -5407,7 +5425,7 @@ private:
     void cachedRead(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& bad);
     void megaProbe(std::uint32_t i, const Ins& in, const InlineCache* ic, Key key, Label& bad, bool cached = false);
     MegaEntry* megaTable();
-    void megaFind(const std::uint32_t* mix, Label& bad);
+    void megaFind(const std::uint32_t* mix, Label& bad, bool tableInRdi = false);
     void wordName();
     void megaLoad();
     void cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& done, Label& bad);
@@ -5430,6 +5448,26 @@ private:
     void generatorTest(Reg gen, Reg next, JSValue uid, Label& no);
     void noteMade(std::uint32_t i);
     void noteCalled(std::uint32_t i);
+    void needCallTables();
+    // ---- code all functions share (site_stubs.inc) ----
+    bool sites_ = false;  ///< the baseline code of a block, whose sites call it
+    bool sitesWritten_ = false;  ///< the shared code itself, which is no one VM's
+    Label left_;
+    bool sitesReady();
+    void site(Site s, std::uint32_t i);
+    void siteCall(Site s);
+    static bool siteOf(HelperFn helper, Site& s);
+    bool shortSite(std::uint32_t i, const Ins& in);
+    bool shortGet(std::uint32_t i, const Ins& in);
+    bool shortPut(std::uint32_t i, const Ins& in);
+    bool shortCompare(std::uint32_t i, const Ins& in);
+    bool shortArith(std::uint32_t i, const Ins& in);
+    void emitLeft();
+    void plainHoles(Reg tmp, Label& bad);
+    void writeSites(void** table);
+    void writeCallSite(std::int32_t* at, Label& interpreter);
+    void writeElemSites(std::int32_t* at, Label& helper, Label& helperRead);
+    friend void* const* siteTable(VM& vm, CodeBlock* code);
     void ssaGenOp(std::uint32_t i);
     static Mem genField(Reg obj, std::int32_t field);
     void yieldInLine(std::uint32_t i, const Ins& in);
@@ -6104,6 +6142,11 @@ void Baseline::emitTails()
     for (std::size_t k = 0; k < slows_.size(); ++k) {
         Slow& s = slows_[k];
         a_.bind(s.label);
+        if (Site shared; sites_ && s.helper && siteOf(s.helper, shared)) {
+            site(shared, s.index);
+            a_.jmp(s.back ? *s.back : at_[s.index + length(s.index)]);
+            continue;
+        }
         if (!s.saved)
             savePool(s.index);
         // The runtime may run other code: the code leaves after it. Not a `new` made in place, whose long way only
@@ -6135,6 +6178,7 @@ void Baseline::emitTails()
         afterGeneric(s.index);
         a_.jmp(s.back ? *s.back : at_[s.index + length(s.index)]);
     }
+    emitLeft();
     if (optimizing())
         emitOptTails();
     if (ssa_)
@@ -6266,6 +6310,8 @@ void Baseline::emit(std::uint32_t i)
             return;
         }
     }
+    if (sites_ && shortSite(i, in))
+        return;
     switch (in.opcode()) {
     case Op::Nop:
         return;
@@ -8599,7 +8645,8 @@ MegaEntry* Baseline::megaTable()
 }
 
 /// The table's entry for the object in rax and the key whose mix is `mix` (or, without one, is made of the key in rcx), its
-/// address in rdx; one that does not hold goes to `bad`. The entry's holder in rdi (null: the object). Uses rsi.
+/// address in rdx; one that does not hold goes to `bad`. The entry's holder in rdi (null: the object). Uses rsi. With
+/// `tableInRdi` the table is the one in rdi, and r10 is used too.
 /// `KeysOf`: the key array the entry for the object's shape keeps (`forInKeys`), when the entry's chain of shapes is the
 /// object's; anything else is the runtime's (`jitKeysOf`).
 void Baseline::keysOf(std::uint32_t i, const Ins& in)
@@ -8670,9 +8717,11 @@ void Baseline::keysOf(std::uint32_t i, const Ins& in)
     write(in.c + 1u, RAX);
 }
 
-void Baseline::megaFind(const std::uint32_t* mix, Label& bad)
+void Baseline::megaFind(const std::uint32_t* mix, Label& bad, bool tableInRdi)
 {
     static_assert(sizeof(MegaEntry) == 64, "an entry is 64 bytes");
+    if (tableInRdi)
+        a_.mov(R10, RDI);
     a_.mov32(RSI, mem(RAX, 0));
     a_.imulI32(RDX, RSI, std::int32_t(0x9E3779B1u));
     if (mix) {
@@ -8685,8 +8734,9 @@ void Baseline::megaFind(const std::uint32_t* mix, Label& bad)
     }
     a_.shiftI32(5, RDX, 32 - int(VM::kMegaBits));
     a_.shiftI(4, RDX, 6);
-    a_.movImm(RDI, reinterpret_cast<std::uint64_t>(vm_.megaRead));
-    a_.add(RDX, RDI);
+    if (!tableInRdi)
+        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(vm_.megaRead));
+    a_.add(RDX, tableInRdi ? R10 : RDI);
     a_.alu32(7, RSI, mem(RDX, kMegaShape));
     a_.jcc(CNE, bad);
     a_.cmp(RCX, mem(RDX, kMegaKey));
@@ -10859,17 +10909,7 @@ void Baseline::awaitedValue(Reg v)
 /// The block in rcx, which instruction `i` is about to run, to its profile (`callProf`, `callTargets`). Clobbers rsi, rdi, rdx, r9.
 void Baseline::noteCalled(std::uint32_t i)
 {
-    if (code_->callProf.empty())
-        code_->callProf.assign(code_->code.size(), 0);
-    if (code_->callTargetAt.empty()) {
-        // One place for each call (made whole now: the code has their addresses).
-        code_->callTargetAt.assign(code_->code.size(), 0);
-        std::uint32_t calls = 0;
-        for (std::uint32_t j = 0; j < n_; j += length(j))
-            if (const Op op = code_->code[j].opcode(); op == Op::Call || op == Op::IterNext || op == Op::GenStep || op == Op::DelegateCall)
-                code_->callTargetAt[j] = ++calls;
-        code_->callTargets.resize(calls);
-    }
+    needCallTables();
     a_.mov(RDI, mem(RCX, kCbUid));
     a_.movImm(RSI, reinterpret_cast<std::uint64_t>(&code_->callProf[i]));
     Label same;
@@ -10883,6 +10923,22 @@ void Baseline::noteCalled(std::uint32_t i)
         a_.mov(mem(RSI, 0), RDI);
     }
     a_.bind(same);
+}
+
+/// `callProf` and `callTargets` of the block, made whole.
+void Baseline::needCallTables()
+{
+    if (code_->callProf.empty())
+        code_->callProf.assign(code_->code.size(), 0);
+    if (code_->callTargetAt.empty()) {
+        // One place for each call (made whole now: the code has their addresses).
+        code_->callTargetAt.assign(code_->code.size(), 0);
+        std::uint32_t calls = 0;
+        for (std::uint32_t j = 0; j < n_; j += length(j))
+            if (const Op op = code_->code[j].opcode(); op == Op::Call || op == Op::IterNext || op == Op::GenStep || op == Op::DelegateCall)
+                code_->callTargetAt[j] = ++calls;
+        code_->callTargets.resize(calls);
+    }
 }
 
 /// What instruction `i` made, in rax, to its profile (`profBit`). Clobbers rdx.
@@ -11318,6 +11374,7 @@ void Baseline::ret(std::uint32_t i, const Ins& in, bool numberInRax, const std::
 #include "opt_emit.inc"
 #include "opt_inline.inc"
 #include "ssa_emit.inc"
+#include "site_stubs.inc"
 #include "lir_build.inc"
 #if defined(__aarch64__)
 #include "graph_lower.inc"

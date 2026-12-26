@@ -284,6 +284,8 @@ enum : std::uint16_t {
     X(LdGen, Tag, nf::Effect)                                     \
     X(StGen, None, nf::Effect)                                    \
     X(CallC, Tag, nf::Effect | nf::Guard | nf::CCall)             \
+    /* The same of what neither reads nor writes anything the program can change. */ \
+    X(PureC, Tag, nf::Pure | nf::Guard | nf::CCall)               \
     X(NewObj, Tag, nf::Effect | nf::Cold)                         \
     X(NewArr, Tag, nf::Effect | nf::Cold)                         \
     X(NewClos, Tag, nf::Effect | nf::Cold)                        \

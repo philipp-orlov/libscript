@@ -191,6 +191,9 @@ that instruction (an "exit"), and the next compile does not guess there. What it
   (`trapStub`). It finds the trap in the `TrapSet` and pushes the frame, as a call of a getter does. The runtime checks the
   answer (`trapAnswered`) unless the target is known to limit none (`VM::openTargets`).
   Optimized code does both checks in place: the trap it knows (`Op::PxPart`) and the target of the answer (`Op::PxOpen`).
+- A method of strings or numbers that runs no script for values that are no objects (`JSFunction::kTame`: `toLowerCase`, `slice`,
+  `trim`, `toFixed`) reads nothing a program can change. Optimized code calls it from a node with no effect (`Op::PureC`): two
+  calls with the same values are one, and a call whose values a loop does not change goes before the loop.
 - A function run in place keeps its own mode, strict or not: `CodeBlock::strictAt` asks the innermost `InlineSite`.
 - Code of the host and code of the program do not run in one copy when the callee reads a global: the two may mean
   different things by one name (`CodeBlock::kHostScope`, `sameGlobals`).

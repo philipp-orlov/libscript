@@ -1652,6 +1652,13 @@ struct GraphLower
         ckBits(asTag(reg(in.b)), toJSValue(f).bits);
         for (unsigned k = 1; k < in.c + 2u && !leaf; ++k)
             prim(in.b + k);
+        if (!leaf && in.c <= 2) {
+            const auto arg = [&](unsigned k) { return k <= in.c ? asTag(reg(in.b + 1u + k)) : konst(JSValue::undefined()); };
+            static constexpr std::uint16_t kTypes[] = {ty::Prim, ty::Str, ty::Bool, ty::Num};
+            def(pureC(kTypes[tameAnswers(f)], reinterpret_cast<std::uint64_t>(&graphTame),
+                      {CCallee::kVm, 0, 1, 2, CCallee::kImm + std::int64_t(reinterpret_cast<std::uint64_t>(f)), CCallee::kImm + in.c}, arg(0), arg(1), arg(2)));
+            return true;
+        }
         quiet(ty::Prim);
         return true;
     }
@@ -1738,6 +1745,40 @@ struct GraphLower
         G.callees.push_back(CCallee{fn, std::move(args)});
         return v;
     }
+    /// The same of a function that reads and changes nothing a program can change (`Op::PureC`): one call for all that are given the same.
+    Id pureC(std::uint16_t type, std::uint64_t fn, std::vector<std::int64_t> args, Id a, Id b = kNo, Id c = kNo)
+    {
+        const Id v = make(graph::NOp::PureC, type, a, b, c);
+        const auto same = std::find_if(G.callees.begin(), G.callees.end(), [&](const graph::CCallee& x) { return x.fn == fn && x.args == args; });
+        at(v).aux = std::uint32_t(same - G.callees.begin());
+        if (same == G.callees.end())
+            G.callees.push_back(graph::CCallee{fn, std::move(args)});
+        return v;
+    }
+    /// A native that runs no script for what is no object (`JSFunction::kTame`) called with such values: 0 when it threw (the call
+    /// is then made again outside).
+    static std::uint64_t graphTame(VM* vm, std::uint64_t self, std::uint64_t a, std::uint64_t b, std::uint64_t f, std::uint64_t argc) noexcept
+    {
+        auto* const fn = reinterpret_cast<JSFunction*>(f);
+        const Rare* const r = fn->rare();
+        const JSValue all[3] = {JSValue::raw(self), JSValue::raw(a), JSValue::raw(b)};
+        if (r->direct)
+            if (const std::uint64_t answer = r->direct(vm, all, std::uint32_t(argc)))
+                return answer;
+        const JSValue saved = std::exchange(vm->newTarget, JSValue::undefined());
+        vm->nativeCallee = fn;
+        std::uint64_t answer = 0;
+        try {
+            const JSValue v = r->native(*vm, all[0], all + 1, std::uint32_t(argc), r->nativeData);
+            if (v.isException())
+                vm->clearException();
+            else
+                answer = v.bits;
+        } catch (...) {
+        }
+        vm->newTarget = saved;
+        return answer;
+    }
     /// The methods of the runtime done in place or by a plain C call.
     bool nativeCall()
     {
@@ -1789,7 +1830,7 @@ struct GraphLower
             const FastNative nat = f->rare()->native;
             if (nat == stringCompareNative()) {
                 callee(f);
-                def(callC(ty::Int, reinterpret_cast<std::uint64_t>(&graphLocaleCompare), {0, 1}, arg(0), arg(1)));
+                def(pureC(ty::Int, reinterpret_cast<std::uint64_t>(&graphLocaleCompare), {0, 1}, arg(0), arg(1)));
                 return true;
             }
             if (nat == stringCharNative()) {
@@ -1861,12 +1902,12 @@ struct GraphLower
         }
         if (nat == objectIsNative() && in.c == 2) {
             callee(f);
-            def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphObjectIs), {0, 1}, arg(1), arg(2)));
+            def(pureC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphObjectIs), {0, 1}, arg(1), arg(2)));
             return true;
         }
         if (nat == numberIsNative() && in.c == 1) {
             callee(f);
-            def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphNumberIs), {0, kImm + std::int64_t(data)}, arg(1)));
+            def(pureC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphNumberIs), {0, kImm + std::int64_t(data)}, arg(1)));
             return true;
         }
         if (nat == regexpTestNative()) {
@@ -1884,13 +1925,13 @@ struct GraphLower
             B.ssaSmallStrings();
             const Id s = arg(0);
             ckType(s, ty::Str);
-            def(callC(ty::Str, reinterpret_cast<std::uint64_t>(&graphCharAt), {kVm, 0, 1}, s, arg(1)));
+            def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphCharAt), {kVm, 0, 1}, s, arg(1)));
             return true;
         }
         if (nat == stringFromCharCodeNative()) {
             callee(f);
             B.ssaSmallStrings();
-            def(callC(ty::Str, reinterpret_cast<std::uint64_t>(&graphFromCharCode), {kVm, 0}, arg(1)));
+            def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphFromCharCode), {kVm, 0}, arg(1)));
             return true;
         }
         if (nat == stringIndexOfNative() || nat == arrayIndexOfNative()) {
@@ -1912,7 +1953,7 @@ struct GraphLower
             callee(f);
             const Id s = arg(1);
             ckType(s, ty::Str);
-            def(callC(ty::Num, reinterpret_cast<std::uint64_t>(&scriptVmSsaParseInt), {kVm, 0, 1}, s, in.c > 1 ? asTag(asI32(reg(in.b + 3u))) : konst(JSValue::undefined())));
+            def(pureC(ty::Num, reinterpret_cast<std::uint64_t>(&scriptVmSsaParseInt), {kVm, 0, 1}, s, in.c > 1 ? asTag(asI32(reg(in.b + 3u))) : konst(JSValue::undefined())));
             return true;
         }
         return false;

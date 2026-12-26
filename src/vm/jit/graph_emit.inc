@@ -253,7 +253,7 @@ struct GraphEmit
         case NOp::TypeOf: w.outEarly = true; break;
         case NOp::ArrCall: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0) | bit(32) | bit(33); w.outEarly = true; break;
         case NOp::TabFind: case NOp::RxExec: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; break;
-        case NOp::CallC: w.outEarly = true; w.regIn = 0; break;
+        case NOp::CallC: case NOp::PureC: w.outEarly = true; w.regIn = 0; break;
         case NOp::PxPart: w.outEarly = true; break;
         case NOp::IsTest: case NOp::BrTest: w.early = bit(8) | bit(2) | bit(0); break;
         case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
@@ -1624,7 +1624,7 @@ struct GraphEmit
         case NOp::ArrCall: arrCall(v); break;
         case NOp::TabFind: tabFind(v); break;
         case NOp::RxExec: rxExec(v); break;
-        case NOp::CallC: callC(v); break;
+        case NOp::CallC: case NOp::PureC: callC(v); break;
         case NOp::PxPart: proxyPartOf(v); break;
         case NOp::PxOpen: proxyOpen(v); return;
         case NOp::PutElem: putElem(v); return;

@@ -6175,6 +6175,14 @@ MathOp mathOp(FastNative native, const void* data) noexcept
                                    : MathOp::Unary;
 }
 
+int tameAnswers(JSFunction* f) noexcept
+{
+    const FastNative n = f->rare()->native;
+    if (n == stringCtor || n == stringSlice || n == stringCase || n == stringTrim || n == stringRepeat || n == stringPad || n == stringConcat ||
+        n == stringToString || n == numberToString || n == numberToFixed)
+        return 1;
+    return n == isNaNImpl || n == isFiniteImpl ? 2 : n == parseIntImpl || n == parseFloatImpl || n == numberCtor || n == stringLocaleCompare ? 3 : 0;
+}
 FastNative stringCharNative() noexcept
 {
     return stringCharAt;

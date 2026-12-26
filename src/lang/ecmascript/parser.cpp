@@ -1126,6 +1126,7 @@ NodePtr Parser::parseFunctionAt(std::uint32_t start, std::uint32_t line, bool is
     lexNext(false);
     seekLineStart_ = lexer_.knownLineStart(line);
     part_ = true;
+    partStart_ = start;
     return functionExpression(isDeclaration);
 }
 
@@ -1136,6 +1137,7 @@ NodePtr Parser::parseArrowAt(std::uint32_t start, std::uint32_t line, std::size_
     lexNext(false);
     seekLineStart_ = lexer_.knownLineStart(line);
     part_ = true;
+    partStart_ = start;
     NodePtr n = assignment();
     if (n->kind != NK::ArrowExpr)
         fail("an arrow function was expected");
@@ -2513,6 +2515,9 @@ NodePtr Parser::assignment()
         }
         return n;
     }
+    if (inner_ && (at(Tok::LParen) || identifierLike(cur_.type)))
+        if (const FunctionSummary* known = knownInner(true))
+            return stepOver(*known, NK::ArrowExpr);
     if (at(Tok::Async) && asyncArrowAhead()) {
         const std::uint32_t line = cur_.line;
         advance();
@@ -2970,6 +2975,7 @@ NodePtr Parser::arrowFromParams(std::vector<NodePtr> params, NodePtr returnType,
     const FunctionKind kind(*this, false, n->isAsync, true);
     if (at(Tok::LBrace)) {
         n->d = block();
+        n->nameCol = blockEndLine_ - line;
     } else {
         n->arrowExprBody = true;
         NodePtr body = makeNode(NK::Block, cur_.line);
@@ -3055,26 +3061,42 @@ std::vector<NodePtr> Parser::parameterList(bool allowModifiers)
     return params;
 }
 
+const FunctionSummary* Parser::knownInner(bool isArrow) const
+{
+    if (!inner_ || cur_.start == partStart_)
+        return nullptr;
+    const auto it = inner_->functions.find(cur_.start);
+    return it != inner_->functions.end() && it->second.isArrow == isArrow ? &it->second : nullptr;
+}
+
+NodePtr Parser::stepOver(const FunctionSummary& known, NK kind)
+{
+    const std::uint32_t start = cur_.start;
+    NodePtr n = makeNode(kind, cur_.line);
+    n->isAsync = known.isAsync;
+    n->isGenerator = known.isGenerator;
+    n->text = known.name;
+    n->namedExpr = known.namedExpr;
+    n->evalInside = 0;
+    n->nameCol = known.lines;
+    n->writeExtra().known = &known;
+    ++functions_;
+    lexer_.seek(start + known.size, n->line + known.lines);
+    prevEnd_ = start + known.size;
+    lexNext(false);
+    return withSource(std::move(n), start);
+}
+
 NodePtr Parser::functionExpression(bool isDeclaration)
 {
     const std::uint32_t start = cur_.start;
+    if (texts_ && !noSourceRanges_ && !typescript_ && !module_ && !jsx_.enabled)
+        if (const FunctionText* known = texts_->find(source_.substr(start), isDeclaration))
+            return stepOver(*known, NK::FunctionExpr);
+    if (const FunctionSummary* known = knownInner(false))
+        return stepOver(*known, NK::FunctionExpr);
     const std::uint32_t evalBefore = evalCalls_;
     NodePtr n = makeNode(NK::FunctionExpr, cur_.line);
-    if (texts_ && !noSourceRanges_ && !typescript_ && !module_ && !jsx_.enabled)
-        if (const FunctionText* known = texts_->find(source_.substr(start), isDeclaration)) {
-            n->isAsync = known->isAsync;
-            n->isGenerator = known->isGenerator;
-            n->text = known->name;
-            n->namedExpr = known->namedExpr;
-            n->evalInside = 0;
-            n->nameCol = known->lines;
-            n->writeExtra().known = known;
-            ++functions_;
-            lexer_.seek(start + known->size, n->line + known->lines);
-            prevEnd_ = start + known->size;
-            lexNext(false);
-            return withSource(std::move(n), start);
-        }
     n->isAsync = eat(Tok::Async);
     expect(Tok::Function, "'function'");
     n->isGenerator = eat(Tok::Star);

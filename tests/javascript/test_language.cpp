@@ -201,6 +201,51 @@ TEST(sloppyArgumentsMapTheirParameters)
              37507500.0);
 }
 
+TEST(functionsInsideAFunctionLeftToCompileAreSteppedOver)
+{
+    // The text of `all` is parsed again at its first call, and not that of the functions in it: what the code around a
+    // function takes from it is as if it had been read. Each `/*P*/` makes a function large enough to be left to compile.
+    std::string text = R"js(
+function all(a, b) {
+/*P*//*P*//*P*//*P*//*P*//*P*//*P*//*P*//*P*//*P*//*P*//*P*/
+  const out = [], t = (name, f) => { /*P*/ let r; try { r = f(); } catch (e) { r = e.name + ':' + e.message; } out.push(name + ' ' + r); };
+  let x = 1; const c = 5; var v = 'v';
+  t('write', function () { /*P*/ function inc(by) { /*P*/ x += by; return function () { /*P*/ return x++; }; } return inc(2)() + ',' + x; });
+  t('arrow', () => { /*P*/ const g = (q, w = 3, ...r) => { /*P*/ return [q, w, r.length, g.length, x].join(); }; return g(1) + g(1, 2, 3, 4); });
+  t('const', () => { /*P*/ const h = () => { /*P*/ c = 6; }; h(); return c; });
+  t('tdz', () => { /*P*/ const h = () => { /*P*/ return late; }; const r = []; try { h(); } catch (e) { r.push(e.name); } let late = 4; r.push(h()); return r.join(); });
+  t('this', function () { /*P*/ const h = () => { /*P*/ return typeof this; }; return h() + (() => { /*P*/ return this === undefined; })(); });
+  t('mapped', () => { /*P*/ function m(p, q) { /*P*/ const s = () => { /*P*/ p = 'n'; }; s(); (function () { /*P*/ q = 'o'; })(); return [].join.call(arguments); } return m(1, 2); });
+  t('own args', () => { /*P*/ function m() { /*P*/ const s = (z) => { /*P*/ return arguments.length + z; }; return s(10); } return m(1, 2); });
+  t('rest', () => { /*P*/ function m(p, ...q) { /*P*/ return function () { /*P*/ return p + q.join('-'); }; } return m(1, 2, 3)() + m.length; });
+  t('named', () => { /*P*/ const f = function fact(n) { /*P*/ return n < 2 ? 1 : n * fact(n - 1); }; return f(5) + f.name + typeof fact; });
+  t('generator', () => { /*P*/ function* g(n) { /*P*/ const h = function* () { /*P*/ yield n; yield* [x, v]; }; yield* h(); } return [...g(7)].join(); });
+  t('async', () => { /*P*/ const g = async (n) => { /*P*/ await n; }; async function h() { /*P*/ await 1; } return String(g(1)) + h() + g.length; });
+  t('class', () => { /*P*/ class K { #p = 2; m() { /*P*/ return () => { /*P*/ return this.#p + super.toString().length; }; } static s = () => { /*P*/ return this.name; }; } return new K().m()() + K.s(); });
+  t('object', () => { /*P*/ const o = { k: 3, m() { /*P*/ return function () { /*P*/ return o.k; }; }, get g() { /*P*/ return () => { /*P*/ return o.k + 1; }; }, f: function () { /*P*/ return this.k; } }; return [o.m()(), o.g(), o.f(), o.f.name].join(); });
+  t('with', () => { /*P*/ return new Function('o', 'with (o) { return (function () { /*P*/ return (() => { /*P*/ return k; })(); })(); }')({ k: 8 }); });
+  t('executor', () => { /*P*/ let got; new Promise((resolve, reject) => { /*P*/ got = [typeof resolve, typeof reject]; const l = () => { /*P*/ resolve(1); }; l(); }); return got.join(); });
+  t('defaults', () => { /*P*/ function m(p = function () { /*P*/ return x; }, { q = () => { /*P*/ return p() + 1; } } = {}) { /*P*/ return q(); } return m() + ',' + m.length; });
+  t('patterns', () => { /*P*/ let s, r; const w = () => { /*P*/ ({ s, z: [r = 4] = [] } = { s: 1 }); for (v of ['w']) ; }; w(); return [s, r, v].join(); });
+  t('text', () => { /*P*/ function  odd ( p , q ) { /*P*/ return /[/]}/.test('/}') + `${p}}`; } const k = odd.toString(); return k.length + k.slice(0, 22) + k.slice(-3) + odd(1); });
+  t('hoist', () => { /*P*/ const r = [typeof f1, typeof g1]; { function f1() { /*P*/ } } var g1 = () => { /*P*/ }; return r.concat(typeof f1).join(); });
+  t('lines', () => { /*P*/ const f = () => {
+      /*P*/ return new Error('e'); }, g = function () { /*P*/
+
+    return f(); }; return g().stack.split('\n').slice(0, 3).map(l => l.replace(/^.*?(:\d+:\d+).*$/, '$1')).join(); });
+  t('block', () => { /*P*/ const fs = []; for (let i = 0; i < 3; i++) fs.push(() => { /*P*/ return i * 10; }); return fs.map(f => f()).join(); });
+  return out.join('; ') + a + b;
+}
+all('A', 'B') + all(1, 2);
+)js";
+    const std::string mark = "/*P*/";
+    for (std::size_t at = 0; (at = text.find(mark, at)) != std::string::npos;)
+        text.replace(at, mark.size(), "/*" + std::string(200, '-') + "*/");
+    const std::string whole = run(text.c_str());  // a small program: every function compiled with it
+    CHECK(whole.find("write 3,4; ") != std::string::npos);
+    CHECK_EQ(run((text + "//" + std::string(70000, '-') + "\n").c_str()), whole);
+}
+
 TEST(parametersSurviveACapturedThis)
 {
     // The `this` box used by inner arrows must not take a parameter's slot.

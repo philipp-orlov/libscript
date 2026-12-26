@@ -9,6 +9,7 @@
 #include "script/internal/ecmascript/ast.hpp"
 
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <string_view>
 #include <unordered_map>
@@ -18,19 +19,43 @@ namespace script {
 namespace internal {
 namespace ecmascript {
 
-/// One `function` of a program in JavaScript, outside classes and with no direct `eval` inside.
-struct FunctionText
+/// A name that functions of a program mention: one for each text.
+struct MentionedName
 {
-    std::shared_ptr<const std::string_view> source;  ///< a program that has it, and where
-    std::uint32_t start = 0, size = 0;
-    std::uint32_t lines = 0;  ///< the line breaks in it
-    std::uint32_t used = 0;   ///< the last program that had it (`FunctionTexts::begin`)
+    const String text;
+    std::uint32_t mark = 0;  ///< the last list that took it (`CaptureCache::unique`)
+};
+using MentionedNames = std::vector<MentionedName*>;
+using NameTable = std::deque<MentionedName>;  ///< (a name stays where it is)
+
+/// What the code around a function needs to know of it, for a parser that steps over its text: a function of a program in
+/// JavaScript, outside classes and with no direct `eval` inside.
+struct FunctionSummary
+{
+    std::uint32_t start = 0, size = 0;  ///< where its text is
+    std::uint32_t lines = 0;            ///< the line breaks in it
     String name;
-    bool isDeclaration = false, namedExpr = false, isAsync = false, isGenerator = false;
+    bool isArrow = false, isDeclaration = false, namedExpr = false, isAsync = false, isGenerator = false;
     std::uint16_t nparams = 0;  ///< the parameters before a rest parameter
-    std::uint32_t length = 0;   ///< the function's `length`
+    std::uint16_t length = 0;   ///< the function's `length`
     /// The names it mentions and does not declare, and those that code in it binds or stores to.
-    std::vector<String> mentioned, stored;
+    MentionedNames mentioned, stored;
+};
+
+/// The functions inside the functions of a program that are left to compile, by where they start: the text of a function is
+/// parsed again when it is first called, and those inside it are not.
+struct InnerFunctions
+{
+    std::shared_ptr<NameTable> names;  ///< those of the summaries
+    std::unordered_map<std::uint32_t, FunctionSummary> functions;
+};
+
+/// A function that a later program may have too.
+struct FunctionText : FunctionSummary
+{
+    std::shared_ptr<const std::string_view> source;  ///< a program that has it
+    std::shared_ptr<NameTable> names;                ///< those of the summary
+    std::uint32_t used = 0;  ///< the last program that had it (`FunctionTexts::begin`)
 
     std::string_view text() const noexcept { return source->substr(start, size); }
 };

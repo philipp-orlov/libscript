@@ -68,6 +68,8 @@ struct ModuleSyntax
 };
 
 class FunctionTexts;
+struct FunctionSummary;
+struct InnerFunctions;
 
 class Parser
 {
@@ -107,6 +109,8 @@ public:
     void twoStepModule() noexcept { twoStep_ = true; }
     /// The functions that `texts` knows are stepped over (`NodeExtra::known`): for a script in JavaScript.
     void useTexts(FunctionTexts* texts) noexcept { texts_ = texts; }
+    /// Step over the functions of `inner` (those inside the one `parseFunctionAt` or `parseArrowAt` is about to read).
+    void useInner(const InnerFunctions* inner) noexcept { inner_ = inner; }
 
 private:
     bool checkRegExps_ = true;
@@ -115,6 +119,12 @@ private:
     bool legacyDecorators_ = false;  ///< TypeScript's old decorators: "/* @experimentalDecorators " is in the source
     bool twoStep_ = false;
     FunctionTexts* texts_ = nullptr;
+    const InnerFunctions* inner_ = nullptr;
+    std::uint32_t partStart_ = 0;  ///< where the function that is read again starts
+    /// The function that starts at the token, if it is one to step over.
+    const FunctionSummary* knownInner(bool isArrow) const;
+    /// Steps over it: the node that stands for it.
+    NodePtr stepOver(const FunctionSummary& known, NK kind);
     std::uint32_t blockEndLine_ = 0;  ///< the line of the last block's closing brace
     // ---- token plumbing ----
     void advance();

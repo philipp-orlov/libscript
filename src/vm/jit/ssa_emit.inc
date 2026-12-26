@@ -8384,7 +8384,7 @@ CodeBlock* Baseline::ssaDirectCallee(std::uint32_t i) const
         (code_->flags & CodeBlock::kBuiltin))
         return nullptr;
     CodeBlock* C = vm_.codeByUid(code_->callProf[i]);
-    if (!C || C->inlinedFrom || (!def_ && in.c > C->nparams) ||
+    if (!C || (!def_ && in.c > C->nparams) ||
         (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
                      CodeBlock::kClassConstructor | CodeBlock::kProgram)) || capturesArgs(C, in.c))
         return nullptr;

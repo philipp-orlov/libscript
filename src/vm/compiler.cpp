@@ -228,7 +228,8 @@ struct CaptureCache
     ecmascript::NameTable& names;
 };
 
-void capturedWalk(const Node& n, MentionedNames& out, bool nested, bool arrowChain, CaptureCache& cache, bool self);
+struct FunctionNames;
+void capturedWalk(const Node& n, MentionedNames& out, bool nested, bool arrowChain, CaptureCache& cache, bool self, FunctionNames* stores = nullptr);
 
 void collectPatternNames(const Node& n, std::vector<String>& out);
 void collectVars(const Node& n, std::vector<String>& out);
@@ -285,14 +286,47 @@ const MentionedNames& capturedBelow(const Node& n, bool arrowChain, CaptureCache
     return slot.emplace(&n, std::move(names)).first->second;  // references into an unordered_map survive rehashing
 }
 
-void capturedWalk(const Node& n, MentionedNames& out, bool nested, bool arrowChain, CaptureCache& cache, bool self)
+/// What `capturedWalk` finds besides for a function whose tree is to go: the names that code in it stores to (`storesToAny`).
+struct FunctionNames
+{
+    MentionedNames stored;
+    bool any = false;  ///< that may be any name
+    std::vector<String> bound;
+};
+
+bool storesHere(const Node& n, std::vector<String>& bound);
+
+void capturedWalk(const Node& n, MentionedNames& out, bool nested, bool arrowChain, CaptureCache& cache, bool self, FunctionNames* stores)
 {
     checkNativeStack();
+    if (stores) {
+        if (const ecmascript::FunctionSummary* known = n.hasExtra() ? n.extra().known : nullptr) {
+            const bool same = known->names == &cache.names;
+            for (MentionedName* name : known->mentioned)
+                out.push_back(same ? name : cache.name(name->text));
+            for (MentionedName* name : known->stored)
+                stores->stored.push_back(same ? name : cache.name(name->text));
+            return;
+        }
+        stores->any |= storesHere(n, stores->bound);
+        for (const String& name : stores->bound)
+            stores->stored.push_back(cache.name(name));
+        stores->bound.clear();
+    }
     const bool boundary = isFunctionNode(n) || n.kind == NK::FieldDef || n.kind == NK::StaticBlock;
     // (The decorators of a field are code of the function the class is in, not of the function that runs the field.)
     if (n.kind == NK::FieldDef && n.d && !self)
-        capturedWalk(*n.d, out, nested, arrowChain, cache, false);
+        capturedWalk(*n.d, out, nested, arrowChain, cache, false, stores);
     // A boundary node adds nothing itself and its children are nested either way, so the summary serves at any depth.
+    if (boundary && !self && stores) {
+        const std::size_t from = out.size();
+        capturedWalk(n, out, true, arrowChain, cache, true, stores);
+        std::vector<String> own;
+        if (isFunctionNode(n) && !declaredByFunction(n, own))
+            own.clear();
+        cache.names.unique(out, own, from);
+        return;
+    }
     if (boundary && !self) {
         const MentionedNames& names = capturedBelow(n, arrowChain, cache);
         out.insert(out.end(), names.begin(), names.end());
@@ -328,9 +362,9 @@ void capturedWalk(const Node& n, MentionedNames& out, bool nested, bool arrowCha
     }
     for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child)
-            capturedWalk(**child, out, childNested, childArrow, cache, false);
+            capturedWalk(**child, out, childNested, childArrow, cache, false, stores);
     for (const ecmascript::NodePtr& child : n.list)
-        capturedWalk(*child, out, childNested, childArrow, cache, false);
+        capturedWalk(*child, out, childNested, childArrow, cache, false, stores);
 }
 
 void collectCaptured(const Node& n, std::set<String>& out, CaptureCache& cache)
@@ -1179,29 +1213,6 @@ bool mayWait(const Node& n, const MentionedNames& names, std::size_t least)
     for (const MentionedName* name : names)
         if (!name->text.empty() && name->text[0] == u'%' && name->text != u"%newtarget")
             return false;  // `%all` (a direct `eval` inside), `%callee` and the hidden names of classes and derived constructors
-    return true;
-}
-
-/// The names that code in `n`, the functions inside it too, stores to (`storesToAny`). False when that may be any.
-bool storedNames(const Node& n, MentionedNames& out, CaptureCache& cache)
-{
-    checkNativeStack();
-    if (const ecmascript::FunctionSummary* known = n.extra().known) {
-        for (const MentionedName* name : known->stored)
-            out.push_back(cache.name(name->text));
-        return true;
-    }
-    std::vector<String> bound;
-    if (storesHere(n, bound))
-        return false;
-    for (const String& name : bound)
-        out.push_back(cache.name(name));
-    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
-        if (*child && !storedNames(**child, out, cache))
-            return false;
-    for (const ecmascript::NodePtr& child : n.list)
-        if (child && !storedNames(*child, out, cache))
-            return false;
     return true;
 }
 
@@ -7675,13 +7686,20 @@ const ecmascript::FunctionSummary* FunctionNotes::functionRead(const Node& n)
         return nullptr;  // (a name that some code around it cannot have is checked where the parser reads it)
     const bool arrow = n.kind == NK::ArrowExpr;
     CaptureCache cache(functions_->names);
-    const MentionedNames& names = capturedBelow(n, arrow, cache);
+    MentionedNames names;
+    FunctionNames stores;
+    capturedWalk(n, names, true, arrow, cache, true, &stores);
+    std::vector<String> own;
+    if (!declaredByFunction(n, own))
+        own.clear();
+    cache.names.unique(names, own);
     if (!mayWait(n, names, functions_->least) || (arrow && std::any_of(names.begin(), names.end(), [](const MentionedName* m) { return m->text == u"arguments"; })))
         return nullptr;
-    ecmascript::FunctionSummary s;
-    if (!storedNames(n, s.stored, cache))
+    if (stores.any)
         return nullptr;
-    cache.names.unique(s.stored, {});
+    ecmascript::FunctionSummary s;
+    cache.names.unique(stores.stored, {});
+    s.stored = std::move(stores.stored);
     s.names = &functions_->names;
     s.start = n.srcStart;
     s.size = n.srcEnd - n.srcStart;
@@ -7693,7 +7711,7 @@ const ecmascript::FunctionSummary* FunctionNotes::functionRead(const Node& n)
     s.isAsync = n.isAsync;
     s.isGenerator = n.isGenerator;
     std::tie(s.nparams, s.length) = parametersOf(n);
-    s.mentioned = names;
+    s.mentioned.assign(names.begin(), names.end());
     return &(functions_->functions[n.srcStart] = std::move(s));
 }
 

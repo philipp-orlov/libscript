@@ -160,7 +160,11 @@ struct ArrayIter : IteratorState
     int kind;  // 0 keys, 1 values, 2 entries
     bool finished = false;
 
-    ArrayIter(JSValue t, int k) : target(t), kind(k) { retain(target); }
+    ArrayIter(JSValue t, int k) : target(t), kind(k)
+    {
+        retain(target);
+        how = kind == 2 ? kPairs : kAny;
+    }
     ~ArrayIter() override { release(target); }
     std::size_t cellBytes() const override { return sizeof *this; }
     void values(Vec<JSValue>& out) const override { out.push_back(target); }
@@ -232,8 +236,6 @@ struct ArrayIter : IteratorState
     }
     int stepPair(VM& vm, JSValue* first, JSValue* second) override
     {
-        if (kind != 2)
-            return -2;
         // The element as the values' step gives it, with the index it is at.
         const std::uint32_t i = index;
         struct Kind
@@ -250,21 +252,6 @@ struct ArrayIter : IteratorState
 };
 
 }  // namespace
-
-int arrayPairStep(IteratorState* st, JSValue* out) noexcept
-{
-    auto* ai = static_cast<ArrayIter*>(st);
-    if (ai->kind != 2 || ai->finished || !isArray(ai->target))
-        return -2;
-    auto* a = static_cast<JSArray*>(asObject(ai->target));
-    const std::uint32_t i = ai->index;
-    if (i >= a->length || a->holeAt(i))
-        return -2;  // (the end, or a hole read through the prototypes: the general step)
-    ai->index = i + 1;
-    out[0] = JSValue::int32(std::int32_t(i));
-    out[1] = a->get(i);
-    return 1;
-}
 
 namespace {
 

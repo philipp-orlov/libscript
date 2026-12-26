@@ -2281,16 +2281,28 @@ bool asyncGeneratorPristine(VM& vm, JSObject* o)
     return true;
 }
 
-/// The state of a native iterator of `[key, value]` pairs with its own `next`, whose pairs `IterNextPair` may take apart
-/// without making them (arrays iterate as made); null for any other.
-bi::IteratorState* pairIterator(VM& vm, JSValue iterator, JSValue next)
+/// The state of a native iterator of `[key, value]` pairs with its own `next`, which `IterPair` steps without making them
+/// (arrays iterate as made); null for any other.
+bi::IteratorState* pairIterator(VM& vm, JSValue iterator, JSValue next) noexcept
 {
     if (!isFunction(next) || !isObject(iterator) || asObject(iterator)->cls() != ObjClass::Iterator)
         return nullptr;
     bi::IteratorState* st = bi::iteratorStateOf(asObject(iterator));
-    if (!st || st->family <= 0 || st->family >= 8 || next.bits != vm.origNativeNext[st->family].bits)
+    if (!st || st->how < bi::IteratorState::kTablePairs || next.bits != vm.origNativeNext[st->family].bits)
         return nullptr;
     return arrayIterationProtosIntact(vm) ? st : nullptr;
+}
+
+/// `IterPair`: false with an exception pending.
+bool iterPair(VM& vm, JSValue* R, const Ins& in)
+{
+    JSValue first = JSValue::undefined(), second = JSValue::undefined();
+    const int r = bi::iteratorStateOf(asObject(R[in.b]))->stepPair(vm, &first, &second);
+    if (r < 0)
+        return false;
+    setReg(vm, R[in.a], r ? first : JSValue::hole());
+    setReg(vm, R[in.a + 1], second);
+    return true;
 }
 
 /// GetIterator(src): the iterator and its `next`, owned; false with an exception pending.
@@ -4924,31 +4936,19 @@ L_NewThis: {
     setReg<Def>(vm, R[ins->a], made);
     NEXT();
 }
-L_IterNextPair: {
-    const std::uint32_t it = ins->b;
-    if (bi::IteratorState* st = pairIterator(vm, R[it], R[it + 1])) {
-        fr->pc = pc;
-        JSValue first = JSValue::undefined(), second = JSValue::undefined();
-        const int r = st->stepPair(vm, &first, &second);
-        if (r != -2) {
-            if (!code->prof.empty())
-                code->prof[std::size_t(pc - codeStart) - 1] |= opt::kProfFailed;  // pairs here: not the SSA tier's way
-            if (r <= 0) {
-                // Done, or the step failed: either way the iterator is not closed afterwards (as `IterNext`).
-                clearReg<Def>(R[it + 1]);
-                if (r < 0)
-                    FAIL();
-                COPY(ins->a, JSValue::hole());
-                NEXT();
-            }
-            SET(ins->a, first);
-            SET(ins->a + 1, second);
-            NEXT();
-        }
-    }
-    pc += ins->jump16();
+L_JNotPairs: {
+    const bool pairs = pairIterator(vm, R[ins->a], R[ins->a + 1]) != nullptr;
+    if (!code->prof.empty())
+        code->prof[std::size_t(pc - codeStart) - 1] |= pairs ? kPairsSeen : kOthersSeen;
+    if (!pairs)
+        pc += ins->jump();
     NEXT();
 }
+L_IterPair:
+    fr->pc = pc;
+    if (!iterPair(vm, R, *ins))
+        FAIL();
+    NEXT();
 L_IterNext: {
     const std::uint32_t it = ins->b;
     if (!R[it + 1].isInt32()) [[unlikely]] {
@@ -6379,17 +6379,14 @@ std::int64_t jitSpreadArgs(VM& vm, std::uint32_t index)
     return n;
 }
 
-int jitPairStep(VM* vm, JSValue iterator, JSValue next) noexcept
+int jitIsPairs(VM* vm, JSValue iterator, JSValue next) noexcept
 {
-    if (!isObject(iterator) || asObject(iterator)->cls() != ObjClass::Iterator)
-        return 0;
-    bi::IteratorState* st = bi::iteratorStateOf(asObject(iterator));
-    if (!st || st->family <= 0 || st->family >= 8 || next.bits != vm->origNativeNext[st->family].bits ||
-        !arrayIterationProtosIntact(*vm))
-        return 0;
-    if (st->family == bi::kMapIterator || st->family == bi::kSetIterator)
-        return bi::tablePairStep(st, vm->pairOut);
-    return st->family == bi::kArrayIterator ? bi::arrayPairStep(st, vm->pairOut) : 0;
+    return pairIterator(*vm, iterator, next) != nullptr;
+}
+
+int jitArraysIterate(VM* vm) noexcept
+{
+    return arrayIterationProtosIntact(*vm);
 }
 
 JSValue jitNewThisValue(VM& vm, JSValue callee)
@@ -6432,31 +6429,10 @@ int jitNewThis(VM& vm, std::uint32_t index)
     return 1;
 }
 
-int jitIterNextPair(VM& vm, std::uint32_t index)
+int jitIterPair(VM& vm, std::uint32_t index)
 {
-    JitCtx c = jitCtx(vm, index, true);
-    const Ins* ins = c.ins;
-    JSValue* R = c.R;
-    const std::uint32_t it = ins->b;
-    bi::IteratorState* st = pairIterator(vm, R[it], R[it + 1]);
-    if (!st)
-        return 2;
-    JSValue first = JSValue::undefined(), second = JSValue::undefined();
-    const int r = st->stepPair(vm, &first, &second);
-    if (r == -2)
-        return 2;
-    if (index < c.code->prof.size())
-        c.code->prof[index] |= opt::kProfFailed;
-    if (r <= 0) {
-        clearReg(vm, R[it + 1]);
-        if (r < 0)
-            return 0;
-        copyReg(vm, R[ins->a], JSValue::hole());
-        return 1;
-    }
-    setReg(vm, R[ins->a], first);
-    setReg(vm, R[ins->a + 1], second);
-    return 1;
+    JitCtx c = jitCtx(vm, index, false);
+    return iterPair(vm, c.R, *c.ins);
 }
 
 int jitCallSpread(VM& vm, std::uint32_t index)
@@ -6631,6 +6607,12 @@ int jitIterNext(VM& vm, std::uint32_t index)
             copyReg(vm, R[ins->a], ins->c ? JSValue::undefined() : JSValue::hole());
             return 1;
         }
+        if (c.code->elemProf.empty())
+            c.code->elemProf.assign(c.code->code.size(), 0);
+        const JSObject* o = isObject(R[it]) ? asObject(R[it]) : nullptr;
+        const bool table = o && o->cls() == ObjClass::Iterator && bi::iteratorStateOf(asObject(R[it])) &&
+                           bi::iteratorStateOf(asObject(R[it]))->how == bi::IteratorState::kTableValues;
+        c.code->elemProf[index] |= table ? elemprof::kTableIter : elemprof::kOtherIter;
         JSValue value;
         const int step = iteratorStep(vm, R[it], R[it + 1], &value);
         if (step <= 0) {

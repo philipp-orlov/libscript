@@ -1248,6 +1248,7 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h, bool stores) const
         case Op::JNotArrayIter:
         case Op::JNotGetter:  // (a test; the getter's body run in place is looked at as the loop's own code)
         case Op::JNotArgs:    // (likewise the list test of a call run in place)
+        case Op::JNotPairs:
             break;
         case Op::PutProp:
             // A store into a property the object has (`ssaPutFast`): its shape stays, and no other object's changes.
@@ -1935,6 +1936,14 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 if (op == Op::Jmp || ssaWay_[b] >= 0) {  // (a test decided before: its one way is the block's one way out)
                     if (op == Op::JNotArrayIter)
                         ssaEpochCheck(i);
+                    if (op == Op::JNotPairs) {
+                        // (Only the one way so far, `ssaDecide`: the other leaves the code.)
+                        Label no;
+                        ssaPairsTest(i, ssaWay_[b] ? no : ssaExit(i));
+                        if (ssaWay_[b])
+                            a_.jmp(ssaExit(i));
+                        a_.bind(no);
+                    }
                     ssaEdge(b, bl.succs[0], true);
                 }
                 else if (!native_[i])
@@ -2023,6 +2032,9 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 epochSeen_ = false;
                 break;
             }
+            case Op::IterPair:
+                ssaIterPair(i);
+                break;
             case Op::IterInit: case Op::IterNext: case Op::IterClose:
                 if (!native_[i])
                     ssaGeneric(i, liveAfter[b][k]);
@@ -2953,7 +2965,7 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
                         k.pop_back();
                     }
                 }
-            } else if (!quiet || op == Op::New || op == Op::IterInit || op == Op::IterNext || op == Op::IterClose ||
+            } else if (!quiet || op == Op::New || op == Op::IterInit || op == Op::IterNext || op == Op::IterPair || op == Op::IterClose ||
                 (!def_ && (op == Op::PutProp || op == Op::PutUpval || op == Op::PutBox || op == Op::PutElem)))
                 k.clear();
             // An element: of a plain array (`kElem`), of a typed array of a kind (`kElem` less one, less the kind). A store
@@ -3623,16 +3635,14 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         ssaCondEdges(b, CNE);
         return true;
     }
-    case Op::IterNextPair: {
-        // A site that has only iterated arrays (`ssa::effects`): an array's state is an index, and it goes the general
-        // way; anything else leaves for the baseline code.
-        if (failed)
-            return false;
-        Label& bad = ssaExit(i);
-        loadValue(name_[in.b + 1u], RAX);
-        a_.cmp(RAX, R14);
-        a_.jcc(CB, bad);
-        ssaCondEdges(b, CAE);
+    case Op::JNotPairs: {
+        Label no;
+        ssaPairsTest(i, no);
+        const std::vector<std::uint32_t> st = frame_;
+        ssaEdge(b, bl.succs[0], false);
+        a_.bind(no);
+        frame_ = st;
+        ssaEdge(b, bl.succs[1], true);
         return true;
     }
     case Op::ForInHas: {
@@ -9148,9 +9158,9 @@ bool Baseline::ssaNative(std::uint32_t i)
     case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined: case Op::JHole:
     case Op::JNotCode: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
         return true;
-    case Op::IterNextPair: case Op::ForInHas:
+    case Op::ForInHas:
         return !failed;
-    case Op::JNotGen:
+    case Op::JNotGen: case Op::JNotPairs: case Op::IterPair:
         return true;
     case Op::GenAt: case Op::GenGet: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw: case Op::GenEnd: case Op::GenFn:
         return true;
@@ -9158,7 +9168,10 @@ bool Baseline::ssaNative(std::uint32_t i)
         return false;  // (whatever runs before the generator goes on may change anything)
     case Op::IterInit:
         return !failed && ssaArrayIterPristine();
-    case Op::IterNext: case Op::IterClose:
+    case Op::IterNext:
+        // (A site that has met other iterators steps them by the baseline code, which calls a generator's step.)
+        return !failed || (i < code_->elemProf.size() && code_->elemProf[i] == elemprof::kTableIter);
+    case Op::IterClose:
         return !failed;
     case Op::JTrue: case Op::JFalse:
         return known(name_[in.a], kVBool) || !failed;
@@ -12062,6 +12075,135 @@ bool Baseline::ssaArrayIterPristine()
            vm_.validityOf(vm_.protos.array)->valid && vm_.validityOf(vm_.protos.iteratorFamilies[bi::kArrayIterator])->valid;
 }
 
+/// `iterator`, whose `next` is another register (kept): its state in its place when it is a native iterator with its own `next`
+/// that steps in the way `how` (`IterLayout`) or a later one; else to `other`. Clobbers rax, rdx.
+void Baseline::ssaTableIter(Reg iterator, Reg next, std::uint8_t how, Label& other)
+{
+    const IterLayout L = iterLayout();
+    a_.test(iterator, R15);
+    a_.jcc(CNE, other);
+    a_.cmpI8(mem(iterator, kHdrKind), kObjectKind);
+    a_.jcc(CNE, other);
+    a_.cmpI8(mem(iterator, kHdrCls), std::uint8_t(ObjClass::Iterator));
+    a_.jcc(CNE, other);
+    a_.aluI(0, iterator, std::int32_t(JSObject::kHeaderBytes));
+    a_.cmpI8(mem(iterator, L.how), how);
+    a_.jcc(how == L.tableValues ? CNE : CB, other);
+    a_.mov32(RAX, mem(iterator, L.family));
+    a_.mov(RAX, mem(R12, RAX, 8, kVmNativeNext));
+    a_.cmp(RAX, next);
+    a_.jcc(CNE, other);
+}
+
+/// One step of the Map or Set iterator whose state is in `state`: its entry in rdx. At the end, past a deleted entry or
+/// after the table moved its entries: to `cold`, with nothing done. Clobbers rax, rcx, rdi.
+void Baseline::ssaTableStep(Reg state, Label& cold)
+{
+    const IterLayout L = iterLayout();
+    const TableLayout T = tableLayout();
+    a_.mov(RAX, mem(state, L.table));
+    a_.test(RAX, R15);
+    a_.jcc(CNE, cold);  // (undefined: it came to its end)
+    a_.mov(RDI, mem(state, L.state));
+    a_.mov(RDX, mem(RDI, T.entries));
+    a_.mov32(RAX, mem(state, L.at));
+    // The entry it gave last, while it is where it was (at first, the one before all).
+    Label first;
+    a_.aluI32(7, RAX, -1);
+    a_.jcc(CE, first);
+    a_.mov(RCX, RAX);
+    a_.shiftI(4, RCX, 5);
+    a_.alu(0, RDX, RCX);
+    a_.cmp(RDX, mem(RDI, T.entries + 8));
+    a_.jcc(CAE, cold);
+    a_.mov(RCX, mem(RDX, L.seq));
+    a_.cmp(RCX, mem(state, L.last));
+    a_.jcc(CNE, cold);
+    a_.aluI(0, RDX, 32);
+    a_.bind(first);
+    a_.cmp(RDX, mem(RDI, T.entries + 8));
+    a_.jcc(CAE, cold);
+    a_.cmpI8(mem(RDX, T.live), 0);
+    a_.jcc(CE, cold);
+    a_.aluI32(0, RAX, 1);
+    a_.mov32(mem(state, L.at), RAX);
+    a_.mov(RCX, mem(RDX, L.seq));
+    a_.mov(mem(state, L.last), RCX);
+}
+
+/// `JNotPairs`: on when it does not jump, else to `no`.
+void Baseline::ssaPairsTest(std::uint32_t i, Label& no)
+{
+    const Ins& in = code_->code[i];
+    loadValue(name_[in.a], RSI);
+    loadValue(name_[in.a + 1u], RCX);
+    a_.cmp(RCX, R14);
+    a_.jcc(CAE, no);  // (the index in an array)
+    ssaTableIter(RSI, RCX, iterLayout().tablePairs, no);
+    // Whether arrays iterate as made is known for one state of the global objects; the runtime looks again in another.
+    Label& stale = coldLabels_.emplace_back();
+    Label& back = coldLabels_.emplace_back();
+    Label& other = coldLabels_.emplace_back();
+    a_.mov32(RAX, mem(R12, kVmGlobalEpoch));
+    a_.mov32(RDX, mem(R12, kVmArrayIterEpoch));
+    a_.cmp(RAX, RDX);
+    a_.jcc(CNE, stale);
+    a_.bind(back);
+    Label on;
+    a_.jmp(on);
+    a_.bind(other);
+    a_.jmp(no);
+    a_.bind(on);
+    const std::vector<int> keep = ssaLiveRegs();
+    ssaStubs_.push_back([this, keep, &stale, &back, &other] {
+        a_.bind(stale);
+        ssaSaveRegs(keep);
+        a_.mov(RDI, R12);
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&jitArraysIterate));
+        a_.callC(RAX);
+        ssaRestoreRegs(keep);
+        a_.test32(RAX, RAX);
+        a_.jcc(CE, other);
+        a_.jmp(back);
+    });
+}
+
+/// `IterPair`: an entry of a Map or a Set in place, another pair through the helper, out of line.
+void Baseline::ssaIterPair(std::uint32_t i)
+{
+    const Ins& in = code_->code[i];
+    const std::uint32_t def = ssa_->defBase[i];
+    if (sval_[def].rep != kRepTagged || sval_[def + 1].rep != kRepTagged) {
+        a_.jmp(ssaExit(i));
+        return;
+    }
+    Label& cold = coldLabels_.emplace_back();
+    Label& join = coldLabels_.emplace_back();
+    const std::vector<std::uint32_t> frameBefore = frame_;
+    ssaColdCall(i, &helperThunk<jitIterPair>, curLiveAfter_, cold, join);
+    if (ssaFailed_)
+        return;
+    const std::vector<std::uint32_t> frameAfter = frame_;
+    frame_ = frameBefore;
+    const IterLayout L = iterLayout();
+    loadValue(name_[in.b], RSI);
+    a_.aluI(0, RSI, std::int32_t(JSObject::kHeaderBytes));
+    a_.cmpI8(mem(RSI, L.how), L.tablePairs);
+    a_.jcc(CNE, cold);
+    ssaTableStep(RSI, cold);
+    a_.mov32(RCX, mem(RSI, L.second));
+    a_.mov(RCX, mem(RDX, RCX, 1));
+    a_.mov(RAX, mem(RDX, tableLayout().key));
+    vDef_[def] = vKnown_[def] = 0;
+    vDef_[def + 1] = vKnown_[def + 1] = 0;
+    name_[in.a] = def;
+    storeTagged(def, RAX);
+    name_[in.a + 1u] = def + 1;
+    storeTagged(def + 1, RCX);
+    a_.bind(join);
+    frame_ = frameAfter;
+}
+
 /// `IterInit`, `IterNext`, `IterClose` along a plain array (its state an index) in place, as the baseline code does them;
 /// another iterator through the helper, out of line (`IterClose` of one leaves).
 void Baseline::ssaIter(std::uint32_t i)
@@ -12173,11 +12315,11 @@ void Baseline::ssaIter(std::uint32_t i)
     } else {
         // The state an index: the element at it, and the next index; past the end, the end's mark.
         const std::uint32_t vs = name_[in.b + 1u];
-        Label end, done;
+        Label end, done, native;
         loadValue(vs, RCX);
-        a_.cmp(RCX, R14);
-        a_.jcc(CB, cold);
         loadValue(vb, RSI);
+        a_.cmp(RCX, R14);
+        a_.jcc(CB, strict ? cold : native);
         if (!known(vb, kVObj)) {
             a_.test(RSI, R15);
             a_.jcc(CNE, cold);
@@ -12198,6 +12340,16 @@ void Baseline::ssaIter(std::uint32_t i)
         a_.bind(end);
         a_.or_(RCX, R14);  // as it was
         a_.movImm(RAX, in.c ? kUndefined : kHole);
+        if (!strict) {
+            a_.jmp(done);
+            // The values or the keys of a Map or a Set, whose `next` stays the state.
+            a_.bind(native);
+            ssaTableIter(RSI, RCX, iterLayout().tableValues, cold);
+            ssaTableStep(RSI, cold);
+            a_.mov32(RCX, mem(RSI, iterLayout().first));
+            a_.mov(RAX, mem(RDX, RCX, 1));
+            loadValue(vs, RCX);
+        }
         a_.bind(done);
         name_[in.a] = def;
         storeTagged(def, RAX);
@@ -13032,15 +13184,28 @@ void Baseline::ssaGenOp(std::uint32_t i, const ssa::Bits& liveAfter)
         const std::vector<std::uint32_t> frameAfter = frame_;
         frame_ = frameBefore;
         loadValue(v, RSI);
-        // One count fewer for the cell in rdi, which something else holds; the last count is let go of by the runtime.
+        // One count fewer for the cell in rdi. One that has none left goes into the zero-count table, if it is not there and
+        // not young; the runtime does it when the table is full. Clobbers rax.
         const auto drop = [&](bool cell) {
-            Label none;
+            Label none, counted;
             if (!cell) {
                 a_.test(RDI, R15);
                 a_.jcc(CNE, none);
             }
             a_.cmpI32(mem(RDI, kHdrRc), 1);
-            a_.jcc(CBE, cold);
+            a_.jcc(CNE, counted);
+            a_.testI8(mem(RDI, kHdrKind), 0x80);
+            a_.jcc(CE, cold);
+            a_.cmpI32(mem(RDI, kHdrGc), 0);
+            a_.jcc(CNE, counted);
+            a_.mov(RAX, mem(R12, vmOffset(&vm_.zctTop_)));
+            a_.cmp(RAX, mem(R12, vmOffset(&vm_.zctEnd_)));
+            a_.jcc(CAE, cold);
+            a_.mov(mem(RAX, 0), RDI);
+            a_.aluI(0, RAX, 8);
+            a_.mov(mem(R12, vmOffset(&vm_.zctTop_)), RAX);
+            a_.mov32(mem(RDI, kHdrGc), std::int32_t(VM::kInZct));
+            a_.bind(counted);
             a_.dec32(mem(RDI, kHdrRc));
             a_.bind(none);
         };
@@ -13463,6 +13628,15 @@ bool Baseline::ssaDecide(const ssa::Graph& g)
             default: return true;
             }
         };
+        if (op == Op::JNotPairs) {
+            const std::uint8_t p = bl.last < code_->prof.size() ? code_->prof[bl.last] : 0;
+            if (p != kPairsSeen && p != kOthersSeen)
+                continue;
+            ssaWay_[b] = p == kPairsSeen ? 0 : 1;
+            ssaGuessed_[b] = 1;
+            any = true;
+            continue;
+        }
         if (op == Op::JNotArrayIter) {
             // (The slow way takes the same values: what it reads is kept for it.)
             if ((bl.last < code_->prof.size() && (code_->prof[bl.last] & opt::kProfFailed)) || !arrayIterationProtosIntact(vm_) ||

@@ -557,6 +557,24 @@ bool mentions(const Node& n, const String& name)
     return false;
 }
 
+/// Whether pattern `n` runs an expression while its names are given their values: a default, or a computed key.
+bool patternEvaluates(const Node& n)
+{
+    checkNativeStack();
+    if (n.kind == NK::AssignPattern)
+        return true;
+    if (n.kind == NK::RestElement)
+        return patternEvaluates(*n.a);
+    for (const ecmascript::NodePtr& e : n.list) {
+        if (n.kind == NK::ArrayPattern && e && patternEvaluates(*e))
+            return true;
+        if (n.kind == NK::ObjectPattern &&
+            (e->kind == NK::RestElement ? patternEvaluates(*e->a) : e->computed || (e->b && patternEvaluates(*e->b))))
+            return true;
+    }
+    return false;
+}
+
 /// Marks the names of `declAt` that statement `at` of a list mentions where they can be read before they are initialised.
 /// A nested function is looked at through the names it mentions (`capturedBelow`), which are kept for each one.
 void markEarlyReads(const Node& n, std::size_t at, bool hoisted,
@@ -1831,6 +1849,7 @@ private:
     void statements(const std::vector<ecmascript::NodePtr>& list);
     void blockScoped(const std::vector<ecmascript::NodePtr>& list, bool newScope);
     void declareLexical(const std::vector<ecmascript::NodePtr>& list);
+    void declareHead(const std::vector<String>& names, BKind kind, bool early);
     void hoistFunctions(const std::vector<ecmascript::NodePtr>& list);
     void annexBCopy(const Node& n);
     void branch(const Node& n);
@@ -5011,6 +5030,23 @@ void Compiler::declareLexical(const std::vector<ecmascript::NodePtr>& list)
     }
 }
 
+/// Declare the names a loop's head or a `catch` gives its values to next. `early`: what runs before may read them.
+void Compiler::declareHead(const std::vector<String>& names, BKind kind, bool early)
+{
+    for (const String& name : names) {
+        Binding& b = declare(name, kind);
+        b.tdz = early;
+        if (early) {
+            b.initialized = false;
+            emit(Op::LoadUninit, b.reg);
+        } else if (b.boxed) {
+            emit(Op::LoadUndef, b.reg);  // (`NewBox` reads the register: nothing an earlier use left there)
+        }
+        if (b.boxed)
+            emit(Op::NewBox, b.reg);
+    }
+}
+
 /// Function declarations are made when their scope is entered.
 void Compiler::hoistFunctions(const std::vector<ecmascript::NodePtr>& list)
 {
@@ -5672,12 +5708,11 @@ void Compiler::forStatement(const Node& n)
         for (const ecmascript::NodePtr& d : n.a->list)
             collectPatternNames(*d->a, names);
         checkLexicalNames(names, *n.a, n.d.get());
-        for (const String& name : names) {
-            Binding& b = declare(name, bindingKind(n.a->varKind));
-            b.tdz = false;
-            if (b.boxed)
-                emit(Op::NewBox, b.reg);
-        }
+        const bool early = std::any_of(n.a->list.begin(), n.a->list.end(), [&](const ecmascript::NodePtr& d) {
+            return patternEvaluates(*d->a) ||
+                   (d->b && std::any_of(names.begin(), names.end(), [&](const String& name) { return mentions(*d->b, name); }));
+        });
+        declareHead(names, bindingKind(n.a->varKind), early);
     }
     if (n.a) {
         if (n.a->kind == NK::VarDecl)
@@ -5785,7 +5820,7 @@ void Compiler::forInOf(const Node& n, bool isOf)
         emit(Op::LoadInt, it + 1u, 0);
     }
     // `for (const [k, v] of src)` (or `let`, or `var`) where `src` is a map, a set or what their `entries()` give
-    // (`IterNextPair`): each pair into the two registers, without the array that would hold it; anything else takes the
+    // (`JNotPairs`): each pair into the two registers, without the array that would hold it; anything else takes the
     // general way to them. (Both values are taken before either name is assigned, as the array would hold them.)
     const Node& head = *n.a;
     const bool pair = isOf && !n.isAsync && !noFuse_ &&
@@ -5797,7 +5832,8 @@ void Compiler::forInOf(const Node& n, bool isOf)
     const std::uint16_t v = pair ? temps(2) : temp();
     if (pair) {
         Label general;
-        emitFusedJump(Op::IterNextPair, v, it, general);
+        emitJump(Op::JNotPairs, it, general);
+        emit(Op::IterPair, v, it);
         emitJump(Op::JHole, v, end);
         jump(unpacked);
         bind(general);
@@ -5878,11 +5914,7 @@ void Compiler::forInOf(const Node& n, bool isOf)
             std::vector<String> names;
             collectPatternNames(left, names);
             checkLexicalNames(names, left, n.d.get());
-            for (const String& name : names) {
-                Binding& b = declare(name, bindingKind(n.varKind));
-                if (b.boxed)
-                    emit(Op::NewBox, b.reg);
-            }
+            declareHead(names, bindingKind(n.varKind), patternEvaluates(left));
         }
         if (pair) {
             bindTarget(*left.list[0], v, lexical, n.varKind);
@@ -6359,11 +6391,7 @@ void Compiler::tryStatement(const Node& n)
                 std::vector<String> names;
                 collectPatternNames(*n.b, names);
                 checkLexicalNames(names, *n.b, n.c.get());
-                for (const String& name : names) {
-                    Binding& b = declare(name, BKind::Let);
-                    if (b.boxed)
-                        emit(Op::NewBox, b.reg);
-                }
+                declareHead(names, BKind::Let, patternEvaluates(*n.b));
                 bindPattern(*n.b, catchReg, true, VarKind::Let);
             }
         }

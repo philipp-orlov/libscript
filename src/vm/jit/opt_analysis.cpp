@@ -21,7 +21,7 @@ bool isConditionalJump(Op op)
 {
     switch (op) {
     case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined:
-    case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::IterNextPair: case Op::ForInHas: case Op::JNotGen: case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
+    case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JNotPairs: case Op::ForInHas: case Op::JNotGen: case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
     case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI:
     case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI: case Op::JStrictEqI:
         return true;
@@ -35,12 +35,12 @@ std::int64_t jumpTarget(const CodeBlock& code, std::uint32_t i)
     const Ins& in = code.code[i];
     switch (in.opcode()) {
     case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
-    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise:
+    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotPairs:
         return std::int64_t(i) + 1 + in.jump();
     case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt: case Op::JNotGe:
     case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI:
     case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI: case Op::JStrictEqI: case Op::JNotCode:
-    case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::IterNextPair: case Op::ForInHas: case Op::JNotGen:
+    case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::ForInHas: case Op::JNotGen:
         return std::int64_t(i) + 1 + in.jump16();
     default:
         return -1;
@@ -89,7 +89,7 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     case Op::GetBox: case Op::NewThis: case Op::FnBox: case Op::ProxyPart:
         rd(in.b); wr(in.a);
         break;
-    case Op::JNotGen:
+    case Op::JNotGen: case Op::JNotPairs:
         rd(in.a); rd(in.a + 1u);
         break;
     case Op::TrapResult: case Op::GenRaw:
@@ -200,8 +200,8 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     case Op::IterNext:
         rd(in.b); rd(in.b + 1u); wr(in.a); wr(in.b + 1u);
         break;
-    case Op::IterNextPair:
-        rd(in.b); rd(in.b + 1u); wr(in.a); wr(in.a + 1u); wr(in.b + 1u);
+    case Op::IterPair:
+        rd(in.b); wr(in.a); wr(in.a + 1u);
         break;
     case Op::IterClose:
         rd(in.a); rd(in.a + 1u); wr(in.a + 1u);

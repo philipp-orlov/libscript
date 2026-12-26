@@ -1260,8 +1260,6 @@ struct VM : EngineRuntime, RealmState
     JSValue evalIndirect(std::string_view source, bool* compiled = nullptr);
     /// A direct `eval` of `source` from the function running now, which sees that function's variables.
     JSValue evalDirect(JSValue source);
-    /// The key and value a pair step in compiled code found (`jitPairStep`): not counted, held by the table's entry.
-    JSValue pairOut[2] = {};
     FastNative functionCallNative = nullptr;  ///< `Function.prototype.call`'s (`unwrapCall`)
     FastNative functionApplyNative = nullptr;  ///< `Function.prototype.apply`'s (`CodeBlock::CallTargets::viaApply`)
     static constexpr std::uint64_t kMinCellBudget = 16384;

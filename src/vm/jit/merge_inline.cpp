@@ -49,6 +49,7 @@ std::unordered_set<std::uint64_t>& refusedNoted()
 }
 #endif
 constexpr std::uint32_t kMergeMaxStep = 200;  ///< a generator's step taken in by the loop that steps it (`stepMergeable`)
+constexpr std::size_t kMergeMaxStepped = 200;  ///< a block that takes steps in (each loop of theirs is there twice)
 constexpr std::uint32_t kMergeLarge = 1000;
 constexpr std::uint32_t kMergeMaxListed = 8;  ///< parameters of a callee run in place of `f(...list)` or `f.apply(t, list)`
 
@@ -107,7 +108,7 @@ bool stepMergeable(const CodeBlock* C)
         }
         switch (op) {
         case Op::GenAt: case Op::GenGet: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw: case Op::GenEnd:
-        case Op::GenFn: case Op::GenStep: case Op::JNotGen: case Op::IterInit: case Op::IterNext: case Op::IterNextPair:
+        case Op::GenFn: case Op::GenStep: case Op::JNotGen: case Op::JHole: case Op::IterInit: case Op::IterNext: case Op::JNotPairs: case Op::IterPair:
         case Op::IterClose: case Op::JNotScriptFn: case Op::CheckObject: case Op::GetIteratorObj: case Op::CallSpread: case Op::CopyBox:
             continue;
         default:
@@ -1035,7 +1036,15 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
         }
         // The generator a `for...of` or a `yield*` steps: its step in place.
         if (ssaTier && (in.opcode() == Op::IterNext || in.opcode() == Op::GenStep)) {
-            for (CodeBlock* C : calleesAt(vm, *c, j)) {
+            std::vector<CodeBlock*> steps = calleesAt(vm, *c, j);
+            // (A generator's code from before its calls were taken in place serves only those that began then.)
+            if (steps.size() > 1)
+                steps.erase(std::remove_if(steps.begin(), steps.end(), [](const CodeBlock* C) { return C->gen && C->gen->of && C->gen->of->mergedInto; }),
+                            steps.end());
+            // One generator only: with several at each site, the copies at the next level multiply.
+            if (steps.size() != 1)
+                continue;
+            for (CodeBlock* C : steps) {
                 auto same = [&](const CodeBlock* b) { return b->source == C->source && b->srcStart == C->srcStart && b->srcEnd == C->srcEnd; };
                 if (!stepMergeable(C) || !sameGlobals(*c, *C) || same(c))
                     continue;
@@ -1050,7 +1059,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                         continue;
                 }
                 const std::uint32_t cost = std::uint32_t(C->code.size()) + 8;
-                if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded)
+                if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded || c->code.size() + added + cost > kMergeMaxStepped)
                     continue;
                 added += cost;
                 ++normal;

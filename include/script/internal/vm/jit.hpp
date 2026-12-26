@@ -173,6 +173,15 @@ struct TableLayout
     bool ok = false;
 };
 TableLayout tableLayout() noexcept;
+/// The state of a native iterator, in its cell after the header: its family and how it steps, and of a Map's or a Set's the
+/// table, the table's state, the sequence number and the position of the entry it gave last, and where in an entry a step
+/// finds what it gives. `seq`: an entry's number.
+struct IterLayout
+{
+    std::int32_t family, how, table, state, last, at, first, second, seq;
+    std::uint8_t tableValues, tablePairs;
+};
+IterLayout iterLayout() noexcept;
 /// `Array.prototype.push` and `pop`: compiled code does the usual case itself.
 FastNative arrayPushNative() noexcept;
 FastNative arrayPopNative() noexcept;
@@ -354,12 +363,13 @@ int jitGenOp(VM& vm, std::uint32_t index);  ///< `GenAt` to `GenFn`
 int jitGenStep(VM& vm, std::uint32_t index);
 int jitTrapResult(VM& vm, std::uint32_t index);
 int jitCallSpread(VM& vm, std::uint32_t index);
-/// `IterNextPair` from compiled code: 1 done (the pair's elements in their registers, or the hole), 2 when the
-/// interpreter is to run it (another iterator: it takes the jump), 0 with an exception pending.
-int jitIterNextPair(VM& vm, std::uint32_t index);
-/// `jitIterNextPair`'s common case, called by compiled code with the iterator and its `next`: 1 with the pair in
-/// `VM::pairOut` (not counted), anything else for the general step.
-int jitPairStep(VM* vm, JSValue iterator, JSValue next) noexcept;
+/// Which ways `JNotPairs` has gone, in its profile.
+constexpr std::uint8_t kPairsSeen = 1, kOthersSeen = 2;
+/// The test of `JNotPairs` on the iterator and its `next`.
+int jitIsPairs(VM* vm, JSValue iterator, JSValue next) noexcept;
+/// Whether arrays iterate as made, which moves `VM::arrayIterationEpoch` on.
+int jitArraysIterate(VM* vm) noexcept;
+int jitIterPair(VM& vm, std::uint32_t index);
 /// A spread call's arguments, from the array in its window's first register, over the window from there (`CallSpread`):
 /// their count, or -1 with nothing done when the window would not fit or the callee is not a function.
 /// A call is over and the caller's registers end at `end`: what a spread call's arguments left past them is let go of

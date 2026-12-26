@@ -129,11 +129,13 @@ inline JSFunction* constructor(VM& vm, const char* name, FastNative fn, std::uin
 struct IteratorState : NativeState
 {
     int family = 0;  ///< an `IteratorFamily`, set by `newNativeIterator`
+    /// What compiled code knows of its steps (`iterLayout`): nothing, or the values or the pairs of a table, or other pairs.
+    enum How : std::uint8_t { kAny, kTableValues, kTablePairs, kPairs };
+    How how = kAny;
     /// 1: `*out` is the next value; 0: finished; -1: an exception is pending.
     virtual int step(VM& vm, JSValue* out) = 0;
-    /// As `step` for an iterator of `[key, value]` pairs: the two elements, owned, with no pair made. -2 with nothing done
-    /// for an iterator of other values.
-    virtual int stepPair(VM&, JSValue*, JSValue*) { return -2; }
+    /// As `step` for an iterator of `[key, value]` pairs (`how` says so): the two elements, owned, with no pair made.
+    virtual int stepPair(VM&, JSValue*, JSValue*) { return 0; }
 };
 /// Which prototype a native iterator has: its own for each of these, `next` checking the receiver is of its kind.
 enum IteratorFamily : int { kPlainIterator = 0, kArrayIterator, kStringIterator, kMapIterator, kSetIterator, kRegExpStringIterator, kIteratorFamilies };
@@ -155,11 +157,6 @@ inline IteratorState* iteratorStateOf(JSObject* o) noexcept
 }
 /// See builtins_collections.cpp.
 bool tableIterate(VM& vm, JSValue src, JSValue* iterator, JSValue* next);
-/// The next pair of a Map's or a Set's entries iterator (`st`, of either family): 1 with the key and the value in `out`, not
-/// counted (the table's entry holds them); -2 at the end or for another iterator, with nothing done.
-int tablePairStep(IteratorState* st, JSValue* out) noexcept;
-/// `tablePairStep` for an array's entries iterator (`st`, of the array family) over a plain array of values.
-int arrayPairStep(IteratorState* st, JSValue* out) noexcept;
 /// `{ value, done }`, taking the count of `value`. Owned.
 JSValue iterResult(VM& vm, JSValue value, bool done);
 /// Install `Symbol`, the iterator prototypes and the generator prototype; the array and string iterators.

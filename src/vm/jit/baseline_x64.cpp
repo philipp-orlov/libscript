@@ -1353,8 +1353,9 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         if (code->mergedCopy) {
             // The block has a copy (above): its optimized code serves this loop, and its entry stays the baseline code's.
             code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
-            code->tier2Counter = 1;
-            return fr->construct && !code->tier2->ctor ? nullptr : code->tier2->osrAddress(header);
+            void* const to = fr->construct && !code->tier2->ctor ? nullptr : code->tier2->osrAddress(header);
+            code->tier2Counter = to ? 1 : 1000;  // (without a way into this loop, each round would come here)
+            return to;
         }
         // A frame `new` made stays in the baseline code, unless the optimized code was made for those too.
         void* const to = header == 0xFFFFFFFFu || (fr->construct && !code->tier2->ctor) ? nullptr : code->tier2->osrAddress(header);
@@ -2138,7 +2139,7 @@ constexpr std::int32_t kVmGlobalEpoch = std::int32_t(offsetof(VM, globalEpoch));
 constexpr std::int32_t kVmTypedLengthProto = std::int32_t(offsetof(VM, typedLengthProto));
 constexpr std::int32_t kVmTypedLengthEpoch = std::int32_t(offsetof(VM, typedLengthEpoch));
 constexpr std::int32_t kVmArrayIterEpoch = std::int32_t(offsetof(VM, arrayIterationEpoch));
-constexpr std::int32_t kVmPairOut = std::int32_t(offsetof(VM, pairOut));
+constexpr std::int32_t kVmNativeNext = std::int32_t(offsetof(VM, origNativeNext));
 constexpr std::int32_t kVmStackFloor = std::int32_t(offsetof(VM, jitStackFloor));
 constexpr std::int32_t kCbMade = std::int32_t(offsetof(CodeBlock, made));
 constexpr std::int32_t kCbMergedCopy = std::int32_t(offsetof(CodeBlock, mergedCopy));
@@ -5446,6 +5447,10 @@ private:
     };
     std::vector<std::uint8_t> elemNum_;  ///< per GetElem: the elements are taken as int32s (1) or numbers (2)
     std::deque<ColdPath> coldPaths_;
+    void ssaPairsTest(std::uint32_t i, Label& no);
+    void ssaTableIter(Reg iterator, Reg next, std::uint8_t how, Label& other);
+    void ssaTableStep(Reg state, Label& cold);
+    void ssaIterPair(std::uint32_t i);
     void ssaColdCall(std::uint32_t i, HelperFn helper, const ssa::Bits& liveAfter, Label& entry, Label& join);
     void emitColdPaths();
     void ssaGeneric(std::uint32_t i, const ssa::Bits& liveAfter);
@@ -5994,47 +5999,7 @@ void Baseline::emit(std::uint32_t i)
         a_.bind(fall);
         return;
     }
-    case Op::IterNextPair: {
-        // The runtime steps a map's or a set's iterator a pair at a time (`jitIterNextPair`); anything else jumps to the
-        // general way, here in compiled code.
-        const std::uint32_t target = i + 1 + std::uint32_t(std::int32_t(in.jump16()));
-        sideDoor();
-        savePool(i);
-        Label fall, general;
-        // A Map's or a Set's entries: the pair from the table (`jitPairStep`), counted and written here.
-        a_.mov(RDI, R12);
-        a_.mov(RSI, R(in.b));
-        a_.mov(RDX, R(in.b + 1u));
-        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&jitPairStep));
-        a_.callC(RAX);
-        a_.aluI32(7, RAX, 1);
-        a_.jcc(CNE, general);
-        if (i < code_->prof.size()) {
-            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
-            a_.orI8(mem(RCX, 0), opt::kProfFailed);  // (as `jitIterNextPair` notes it)
-        }
-        for (unsigned k = 0; k < 2; ++k) {
-            a_.mov(RAX, mem(R12, kVmPairOut + std::int32_t(8 * k)));
-            retainF(RAX);
-            write(in.a + k, RAX);
-        }
-        a_.jmp(fall);
-        a_.bind(general);
-        a_.mov(RDI, R12);
-        a_.movImm(RSI, i);
-        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&helperThunk<jitIterNextPair>));
-        a_.callC(RAX);
-        a_.aluI32(7, RAX, 1);
-        a_.jcc(CE, fall);
-        a_.aluI32(7, RAX, 2);
-        a_.jcc(CNE, exception(i));
-        restorePool(i);
-        go(i, target);
-        a_.bind(fall);
-        restorePool(i);
-        afterGeneric(i);
-        return;
-    }
+    case Op::IterPair: helperOrStep(i, &helperThunk<jitIterPair>); return;
     case Op::IterNext: {
         // Along an array (its state is an index): in line.
         Label& bad = slow(i, &helperThunk<jitIterNext>);
@@ -6278,7 +6243,7 @@ void Baseline::emit(std::uint32_t i)
         compare(i, in);
         return;
     case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
-    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JNotGen:
+    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JNotGen: case Op::JNotPairs:
     case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
     case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe:
     case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI:
@@ -7519,6 +7484,31 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         a_.jmp(yes);
         a_.bind(no);
         go(i, target);
+        a_.bind(yes);
+        return;
+    }
+    case Op::JNotPairs: {
+        Label no, yes;
+        const auto note = [&](std::uint8_t way) {
+            if (i < code_->prof.size()) {
+                a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+                a_.orI8(mem(RCX, 0), way);
+            }
+        };
+        savePool(i);
+        a_.mov(RDI, R12);
+        a_.mov(RSI, R(in.a));
+        a_.mov(RDX, R(in.a + 1u));
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&jitIsPairs));
+        a_.callC(RAX);
+        restorePool(i);
+        a_.test32(RAX, RAX);
+        a_.jcc(CE, no);
+        note(kPairsSeen);
+        a_.jmp(yes);
+        a_.bind(no);
+        note(kOthersSeen);
+        go(i, i + 1 + std::uint32_t(in.jump()));
         a_.bind(yes);
         return;
     }

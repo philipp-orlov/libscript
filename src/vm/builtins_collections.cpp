@@ -352,8 +352,15 @@ struct TableIter : IteratorState
     std::uint64_t last = 0;
     std::uint32_t at = ~0u;  ///< where the entry of `last` is (`TableState::after`)
     int kind;  // 0 keys, 1 values, 2 entries
+    std::uint32_t first, second;  ///< where in an entry a step finds its value, or a pair's two
 
-    TableIter(JSValue t, int k) : table(t), state(tableOf(asObject(t))), kind(k) { retain(table); }
+    TableIter(JSValue t, int k) : table(t), state(tableOf(asObject(t))), kind(k)
+    {
+        retain(table);
+        how = kind == 2 ? kTablePairs : kTableValues;
+        second = std::uint32_t(state->isMap ? offsetof(Entry_, value) : offsetof(Entry_, key));
+        first = kind == 1 ? second : std::uint32_t(offsetof(Entry_, key));
+    }
     ~TableIter() override { release(table); }
     std::size_t cellBytes() const override { return sizeof *this; }
     void values(Vec<JSValue>& out) const override { out.push_back(table); }
@@ -395,8 +402,6 @@ struct TableIter : IteratorState
     }
     int stepPair(VM&, JSValue* first, JSValue* second) override
     {
-        if (kind != 2)
-            return -2;
         if (!isObject(table))
             return 0;
         TableState* t = state;
@@ -417,21 +422,6 @@ struct TableIter : IteratorState
 };
 
 }  // namespace
-
-int tablePairStep(IteratorState* st, JSValue* out) noexcept
-{
-    auto* ti = static_cast<TableIter*>(st);
-    if (ti->kind != 2 || !isObject(ti->table))
-        return -2;
-    TableState* t = ti->state;
-    const Entry_* e = t->after(ti->last, &ti->at);
-    if (!e)
-        return -2;  // (the end: the general step lets the table go)
-    ti->last = e->seq;
-    out[0] = e->key;
-    out[1] = t->isMap ? e->value : e->key;
-    return 1;
-}
 
 namespace {
 
@@ -1429,6 +1419,19 @@ TableLayout tableLayout() noexcept
         l.ok = sizeof(bi::Entry_) == 32 && words[0] == t.entries.data() && words[1] == t.entries.data() + 1 &&
                slotWords[0] == t.index.slots.data() && slotWords[1] == t.index.slots.data() + 3 && sizeof(bool) == 1;
         return l;
+    }();
+    return layout;
+}
+
+IterLayout iterLayout() noexcept
+{
+    static const IterLayout layout = [] {
+        alignas(bi::TableIter) char room[sizeof(bi::TableIter)] = {};
+        auto* t = reinterpret_cast<bi::TableIter*>(room);
+        const char* base = reinterpret_cast<const char*>(static_cast<NativeState*>(t));
+        auto at = [&](const auto& field) { return std::int32_t(reinterpret_cast<const char*>(&field) - base); };
+        return IterLayout{at(t->family), at(t->how), at(t->table), at(t->state), at(t->last), at(t->at), at(t->first), at(t->second),
+                          std::int32_t(offsetof(bi::Entry_, seq)), bi::IteratorState::kTableValues, bi::IteratorState::kTablePairs};
     }();
     return layout;
 }

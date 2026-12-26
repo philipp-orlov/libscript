@@ -469,6 +469,7 @@ enum : std::uint16_t {
     X(CkFlags, None, nf::Load | nf::Guard)                        \
     X(CkI, None, nf::Pure | nf::Guard)                            \
     X(CkHoleF, None, nf::Pure | nf::Guard)                        \
+    X(CkFill, None, nf::Load | nf::Guard)                         \
     X(LdSlot, Tag, nf::Load)                                      \
     X(LdOut, Ptr, nf::Load)                                       \
     X(LdLen, I32, nf::Load)                                       \

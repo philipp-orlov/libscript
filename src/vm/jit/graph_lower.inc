@@ -2018,7 +2018,9 @@ struct GraphLower
                 const Id in1 = make(NOp::CkBound, 0, idx, make(NOp::LdLen, ty::Int, o, tok));
                 const Id els = make(NOp::LdElems, 0, o, tok);
                 const Id old = make(dbl ? NOp::LdElemF : NOp::LdElem, dbl ? ty::Num : ty::Int | ty::Hole, els, idx, in1);
-                if (dbl)
+                if (i_ < code.prof.size() && (code.prof[i_] & opt::kProfFills))
+                    make1(NOp::CkFill, 0, old, 0, dbl, o);
+                else if (dbl)
                     make(NOp::CkHoleF, 0, old);
                 else
                     ckNot(old, kHole);

@@ -798,7 +798,7 @@ struct GraphEmit
         case NOp::CkInt: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Call ? note::NotInt : note::Shape;
         case NOp::WholeTag: case NOp::WholeL: return note::Miss;
         case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
-        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: return note::Miss;
+        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::CkFill: case NOp::LdChar: case NOp::CharStr: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
         case NOp::PutElem: return n.aux & 2 ? note::Shape | note::Miss : note::Shape;
@@ -1839,6 +1839,27 @@ struct GraphEmit
             const int x = fpr(n.in[0]);
             fcmp(x, x);
             cond(VS, out(v));
+            return;
+        }
+        // The element a store is to replace: a hole may be filled if nothing intercepts the store.
+        case NOp::CkFill: {
+            const int o = gpr(n.in[1], kT0);
+            Label& hole = labels.emplace_back();
+            Label& back = labels.emplace_back();
+            if (n.aux) {
+                const int x = fpr(n.in[0]);
+                fcmp(x, x);
+                cond(VS, hole);
+            } else {
+                cmpXI(gpr(n.in[0], kT1), kHole);
+                cond(EQ, hole);
+            }
+            a.bind(back);
+            later.push_back([this, o, bc = n.bc, &bad = out(v), &hole, &back] {
+                a.bind(hole);
+                holes(o, bc, bad);
+                a.rawBranch(back);
+            });
             return;
         }
         case NOp::LdSlot: {

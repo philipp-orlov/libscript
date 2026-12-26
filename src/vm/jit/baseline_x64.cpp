@@ -272,7 +272,13 @@ int compareJump(VM& vm, Op op, JSValue a, JSValue b)
     double x = 0, y = 0;
     const bool numberA = number(a, &x), numberB = number(b, &y);
     bool holds;
-    if (numberA && numberB) {
+    if (!numberA && !numberB && isBigInt(a) && isBigInt(b)) {
+        const int c = bigintOrder(a, b);
+        holds = base == Op::Lt ? c < 0 : base == Op::Le ? c <= 0 : base == Op::Gt ? c > 0 : c >= 0;
+    } else if (!numberA && b.isInt32() && isBigInt(a)) {
+        const int c = bigintOrderInt(a, b.asInt32());
+        holds = base == Op::Lt ? c < 0 : base == Op::Le ? c <= 0 : base == Op::Gt ? c > 0 : c >= 0;
+    } else if (numberA && numberB) {
         holds = base == Op::Lt ? x < y : base == Op::Le ? x <= y : base == Op::Gt ? x > y : x >= y;
     } else if (isString(a) && isString(b)) {
         const int c = compareStrings(a, b);
@@ -2176,6 +2182,8 @@ constexpr std::int32_t kRareFieldInit = std::int32_t(offsetof(Rare, fieldInit));
 constexpr std::int32_t kGcKind = std::int32_t(offsetof(detail::GCObject, kind));
 constexpr std::int32_t kStrBits = std::int32_t(offsetof(StringCell, bits));
 constexpr std::int32_t kBigCount = std::int32_t(offsetof(ecmascript::BigIntCell, count));
+constexpr std::int32_t kBigNegative = std::int32_t(offsetof(ecmascript::BigIntCell, negative));
+constexpr std::int32_t kBigLimbs = std::int32_t(sizeof(ecmascript::BigIntCell));
 constexpr std::int32_t kStrLength = std::int32_t(offsetof(StringCell, length));
 constexpr std::int32_t kStrHash = std::int32_t(offsetof(StringCell, hash_));
 constexpr std::int32_t kStrInterned = std::int32_t(offsetof(StringCell, interned));
@@ -2485,6 +2493,8 @@ public:
         : vm_(vm), code_(code), n_(std::uint32_t(code->code.size())), at_(n_ + 1), offsets_(n_ + 1, ~0u)
     {
         def_ = vm.deferred;
+        for (const std::uint8_t p : code->prof)
+            big_ = big_ || (p & kProfBig);
     }
 
     /// The optimizing tier for the function this was made for, given the analysis of it; null when there is no room.
@@ -4942,6 +4952,11 @@ private:
     void arithImm(std::uint32_t i, const Ins& in);
     void compare(std::uint32_t i, const Ins& in);
     void jumps(std::uint32_t i, const Ins& in);
+    bool big_ = false;  ///< BigInts have been met in this function: code for them in line
+    bool bigCall(std::uint32_t i, const Ins& in, Label& bad, Label& done);
+    void needBigInts(Label& no);
+    void bigEqual(Label& eq, Label& neq, Label& bad);
+    void bigOrder(Op op, Label& yes, Label& no, Label& bad);
     void strictCore(Label& eq, Label& neq, Label& bad);
     void strictJump(std::uint32_t i, const Ins& in);
     void looseCore(Label& eq, Label& neq, Label& bad);
@@ -5847,8 +5862,10 @@ void Baseline::emit(std::uint32_t i)
     case Op::StrCat: helperOp(i, &helperThunk<jitStrCat>); return;
     case Op::ToNumber: helperOp(i, &helperThunk<jitToNumber>); return;
     case Op::Exp: {
-        Label& bad = slow(i, &helperThunk<jitBinary>);
+        Label& bad = slow(i, &helperThunk<jitArith>);
         Label general, done;
+        if (bigCall(i, in, bad, done))
+            return;
         a_.mov(RAX, R(in.b));
         a_.mov(RCX, R(in.c));
         needNumber(RAX, bad);
@@ -6160,6 +6177,9 @@ void Baseline::emit(std::uint32_t i)
         return;
     case Op::Neg: case Op::BitNot: {
         Label& bad = slow(i, &helperThunk<jitUnary>);
+        Label done;
+        if (bigCall(i, in, bad, done))
+            return;
         a_.mov(RAX, R(in.b));
         if (in.opcode() == Op::BitNot) {
             int32From(RAX, RAX, bad);
@@ -6168,7 +6188,7 @@ void Baseline::emit(std::uint32_t i)
             write(in.a, RAX, in.a == in.b);
             return;
         }
-        Label dbl, done;
+        Label dbl;
         a_.cmp(RAX, R14);
         a_.jcc(CB, dbl);
         a_.test32(RAX, RAX);
@@ -6195,6 +6215,8 @@ void Baseline::emit(std::uint32_t i)
         // Two int32s, the first not below zero (its remainder may be -0) and the second above.
         Label& bad = slow(i, &helperThunk<jitArith>);
         Label general, done;
+        if (bigCall(i, in, bad, done))
+            return;
         a_.mov(RAX, R(in.b));
         a_.mov(RCX, R(in.c));
         needInts(RAX, RCX, general);
@@ -6677,6 +6699,31 @@ void Baseline::append(std::uint32_t i, const Ins& in)
     a_.mov(mem(RAX, std::int32_t(offsetof(StringCell, hash_))), RCX);
 }
 
+/// Where BigInts were met: the runtime's entry for the operator, called with the operands (bigint_fast.cpp). It goes to
+/// `done` with the result, and on when it had none; true when that is all the code of the instruction.
+bool Baseline::bigCall(std::uint32_t i, const Ins& in, Label& bad, Label& done)
+{
+    const BigEntry entry = def_ && i < code_->prof.size() && (code_->prof[i] & kProfBig) ? bigEntry(in.opcode()) : nullptr;
+    if (!entry)
+        return false;
+    savePool(i);
+    a_.mov(RSI, R(in.b));
+    if (in.opcode() != Op::Inc && in.opcode() != Op::Dec && in.opcode() != Op::Neg)
+        a_.mov(RDX, R(in.c));
+    a_.lea(RCX, R(in.a));
+    a_.mov(RDI, R12);
+    a_.callAbs(reinterpret_cast<const void*>(entry));
+    restorePool(i);
+    a_.test32(RAX, RAX);
+    if (!(code_->prof[i] & 3)) {
+        a_.jcc(CE, bad);
+        a_.bind(done);
+        return true;
+    }
+    a_.jcc(CNE, done);
+    return false;
+}
+
 void Baseline::arith(std::uint32_t i, const Ins& in)
 {
     const Op op = in.opcode();
@@ -6685,6 +6732,8 @@ void Baseline::arith(std::uint32_t i, const Ins& in)
     Label dbl, done;
     const bool numeric = op == Op::Add || op == Op::Sub || op == Op::Mul;
     const bool bitwise = !numeric && op != Op::Div;
+    if (bigCall(i, in, bad, done))
+        return;
     a_.mov(RAX, R(in.b));
     a_.mov(RCX, R(in.c));
     if (bitwise) {
@@ -6808,6 +6857,8 @@ void Baseline::arithImm(std::uint32_t i, const Ins& in)
                          op == Op::UShrI;
     const bool dblOk = op == Op::AddI || op == Op::SubI || op == Op::MulI || (op == Op::ModI && Asm::kModInline);
     Label dbl, done;
+    if (isRR && bigCall(i, in, bad, done))
+        return;
     a_.mov(RAX, R(in.b));
     if (bitwise)
         int32From(RAX, RAX, bad);
@@ -6905,6 +6956,69 @@ Relation relationOf(Op op)
 
 }  // namespace
 
+/// rax and rcx (any values): to `no` unless both are BigInts.
+void Baseline::needBigInts(Label& no)
+{
+    a_.mov(RDX, RAX);
+    a_.or_(RDX, RCX);
+    a_.test(RDX, R15);
+    a_.jcc(CNE, no);
+    for (const Reg v : {RAX, RCX}) {
+        a_.testI8(mem(v, 7), 0x80);
+        a_.jcc(CNE, no);
+        a_.cmpI8(mem(v, kGcKind), std::uint8_t(detail::CellKind::BigInt));
+        a_.jcc(CNE, no);
+    }
+}
+
+/// The BigInts in rax and rcx: equal, not equal, or `bad` when that takes more than their first limbs. Clobbers rdx, rsi.
+void Baseline::bigEqual(Label& eq, Label& neq, Label& bad)
+{
+    a_.mov32(RSI, mem(RAX, kBigCount));
+    a_.alu32(7, RSI, mem(RCX, kBigCount));
+    a_.jcc(CNE, neq);
+    a_.test32(RSI, RSI);
+    a_.jcc(CE, eq);
+    a_.mov(RDX, mem(RAX, kBigLimbs));
+    a_.alu(7, RDX, mem(RCX, kBigLimbs));
+    a_.jcc(CNE, neq);
+    a_.aluI32(7, RSI, 1);
+    a_.jcc(CNE, bad);
+    a_.movzx8(RDX, mem(RAX, kBigNegative));
+    a_.movzx8(RSI, mem(RCX, kBigNegative));
+    a_.alu32(7, RDX, RSI);
+    a_.jcc(CE, eq);
+    a_.jmp(neq);
+}
+
+/// Whether relation `op` holds for the BigInts in rax and rcx: `bad` when one is below zero or their top limbs are equal
+/// and not all there is. Clobbers rdx, rsi.
+void Baseline::bigOrder(Op op, Label& yes, Label& no, Label& bad)
+{
+    const Relation rel = relationOf(op);
+    Label decide, same;
+    a_.movzx8(RDX, mem(RAX, kBigNegative));
+    a_.movzx8(RSI, mem(RCX, kBigNegative));
+    a_.alu32(1, RDX, RSI);
+    a_.test32(RDX, RDX);
+    a_.jcc(CNE, bad);
+    a_.mov32(RSI, mem(RAX, kBigCount));
+    a_.alu32(7, RSI, mem(RCX, kBigCount));
+    a_.jcc(CNE, decide);
+    a_.test32(RSI, RSI);
+    a_.jcc(CE, same);
+    a_.mov(RDX, mem(RAX, RSI, 8, kBigLimbs - 8));
+    a_.alu(7, RDX, mem(RCX, RSI, 8, kBigLimbs - 8));
+    a_.jcc(CNE, decide);
+    a_.aluI32(7, RSI, 1);
+    a_.jcc(CNE, bad);
+    a_.bind(same);
+    a_.jmp(rel.ic == CLE || rel.ic == CGE ? yes : no);
+    a_.bind(decide);
+    a_.jcc(rel.ic == CL ? CB : rel.ic == CLE ? CBE : rel.ic == CG ? CA : CAE, yes);
+    a_.jmp(no);
+}
+
 /// rax === rcx: go to `eq` or `neq`, or to `bad` when only the interpreter can tell (strings, doubles).
 /// `rax === rcx`: to `eq` or `neq`, or to `bad` for two strings of one length not both interned, or a bigint. Clobbers rdx
 /// and xmm0-1.
@@ -6955,10 +7069,13 @@ void Baseline::strictCore(Label& eq, Label& neq, Label& bad)
     a_.jmp(neq);  // two strings in the table are the same cell when they are equal
     a_.bind(notString);
     a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::BigInt));
-    a_.jcc(CE, bad);
+    a_.jcc(big_ ? CNE : CE, big_ ? neq : bad);
     a_.cmpI8(mem(RCX, kGcKind), std::uint8_t(detail::CellKind::BigInt));
-    a_.jcc(CE, bad);
-    a_.jmp(neq);
+    a_.jcc(big_ ? CNE : CE, big_ ? neq : bad);
+    if (big_)
+        bigEqual(eq, neq, bad);
+    else
+        a_.jmp(neq);
     a_.bind(aNumber);
     a_.cmp(RCX, RBP);
     a_.jcc(CB, neq);
@@ -7003,6 +7120,12 @@ void Baseline::looseCore(Label& eq, Label& neq, Label& bad)
     a_.jcc(CNE, notNullish);
     a_.test(RCX, R15);
     a_.jcc(CNE, bad);
+    if (big_) {
+        Label other;
+        needBigInts(other);
+        bigEqual(eq, neq, bad);
+        a_.bind(other);
+    }
     a_.cmpI8(mem(RAX, kHdrKind), kObjectKind);
     a_.jcc(CNE, bad);
     a_.cmpI8(mem(RCX, kHdrKind), kObjectKind);
@@ -7372,6 +7495,18 @@ void Baseline::compare(std::uint32_t i, const Ins& in)
     if (rel.doubles) {
         a_.jmp(done);
         a_.bind(dbl);
+        if (big_) {
+            Label other, yes, no;
+            needBigInts(other);
+            bigOrder(in.opcode(), yes, no, bad);
+            for (const bool holds : {true, false}) {
+                a_.bind(holds ? yes : no);
+                a_.movImm(RAX, holds ? kTrue : kFalse);
+                write(in.a, RAX, false);
+                a_.jmp(done);
+            }
+            a_.bind(other);
+        }
         needNumber(RAX, bad);
         needNumber(RCX, bad);
         loadNumber(0, RAX, RDX);
@@ -7593,6 +7728,14 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         if (rel.doubles) {
             a_.jmp(done);
             a_.bind(dbl);
+            if (big_) {
+                Label other, yes;
+                needBigInts(other);
+                bigOrder(op, yes, done, bad);
+                a_.bind(yes);
+                go(i, target);
+                a_.bind(other);
+            }
             needNumber(RAX, bad);
             needNumber(RCX, bad);
             loadNumber(0, RAX, RDX);

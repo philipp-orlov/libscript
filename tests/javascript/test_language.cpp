@@ -2022,6 +2022,44 @@ TEST(nativeCodeDoesBigIntArithmetic)
     }
 }
 
+TEST(bigIntsOfManySizesAgreeWithTheirDigits)
+{
+    // The runtime's entries that compiled code calls for BigInts (src/vm/bigint_fast.cpp) and the arithmetic behind them:
+    // every operator on random values, checked by remainders of the hexadecimal digits by small primes, or digit by digit.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"js(
+let st=88172645;function r32(){st^=st<<13;st^=st>>>17;st^=st<<5;return st>>>0}
+function mag(most){let x=0n;for(let i=r32()%(most+1);i>0;i--){const k=r32()%8;x=(x<<64n)|(k<2?0n:k<4?0xffffffffffffffffn:k===4?1n:(BigInt(r32())<<32n)|BigInt(r32()))}return r32()%4?x:x>>BigInt(r32()%64)}
+// an integer's remainder by small primes, from its text: what is checked is not used to check it
+const primes=[33554393,33554383,16777213];
+function rests(x){const s=x.toString(16),neg=s[0]==="-";return primes.map(p=>{let h=0;for(let i=neg?1:0;i<s.length;i++)h=(h*16+parseInt(s[i],16))%p;return neg&&h?p-h:h})}
+const F={add:(a,b)=>a+b,sub:(a,b)=>a-b,mul:(a,b)=>a*b,sq:(a,b)=>a**2n,inc:(a,b)=>{let x=a;x++;return x},dec:(a,b)=>{let x=a;x--;return x},neg:(a,b)=>-a,div:(a,b)=>a/b,mod:(a,b)=>a%b,
+ and:(a,b)=>a&b,or:(a,b)=>a|b,xor:(a,b)=>a^b,shl:(a,b)=>a<<(b&255n),shr:(a,b)=>a>>(b&255n),
+ order:(a,b)=>(a<b?1:0)+(a<=b?2:0)+(a>b?4:0)+(a>=b?8:0)+(a===b?16:0)+(a==b?32:0),jumps:(a,b)=>{let r=0;if(a<b)r+=1;if(a<=b)r+=2;if(a>b)r+=4;if(a>=b)r+=8;if(a===b)r+=16;if(a==b)r+=32;return r},
+ zero:(a,b)=>{let r=0;if(a<0)r+=1;if(a<=0n)r+=2;if(a>0)r+=4;if(a>=0n)r+=8;if(a===0n)r+=16;if(!a)r+=32;return r}};
+const P={add:(x,y,p)=>(x+y)%p,sub:(x,y,p)=>(x+p-y)%p,mul:(x,y,p)=>x*y%p,sq:(x,y,p)=>x*x%p,inc:(x,y,p)=>(x+1)%p,dec:(x,y,p)=>(x+p-1)%p,neg:(x,y,p)=>(p-x)%p};
+const bad=[];function check(ok,name,a,b){if(!ok&&bad.length<5)bad.push(name+" "+a.toString(16)+" "+b.toString(16))}
+function bits(x,n){return x.toString(16).padStart(n,"0")}
+function one(a,b){
+ const ra=rests(a),rb=rests(b);
+ for(const k in P){const r=rests(F[k](a,b));check(primes.every((p,i)=>r[i]===P[k](ra[i],rb[i],p)),k,a,b)}
+ if(b){const q=F.div(a,b),r=F.mod(a,b),rq=rests(q),rr=rests(r),neg=r<0n;check(primes.every((p,i)=>(rq[i]*rb[i]+rr[i])%p===ra[i]),"div",a,b);
+  const m=(neg?-r:r).toString(16),d=(b<0n?-b:b).toString(16);check(m.length<d.length||m.length===d.length&&m<d,"rest",a,b);check(!r||neg===a<0n,"sign",a,b)}
+ const x=a<0n?-a:a,y=b<0n?-b:b,s=Math.max(x.toString(16).length,y.toString(16).length),xs=bits(x,s),ys=bits(y,s);
+ for(const [k,f] of [["and",(u,v)=>u&v],["or",(u,v)=>u|v],["xor",(u,v)=>u^v]]){let t="";for(let i=0;i<s;i++)t+=f(parseInt(xs[i],16),parseInt(ys[i],16)).toString(16);check(bits(F[k](x,y),s)===t,k,x,y)}
+ const by=Number(BigInt.asUintN(8,y)),two=x.toString(2);check(F.shl(x,y).toString(2)===(x?two+"0".repeat(by):"0"),"shl",x,y);check(F.shr(x,y).toString(2)===(two.slice(0,-by||two.length)||"0"),"shr",x,y);
+ const c=(a<0n)!==(b<0n)?(a<0n?-1:1):xs===ys?0:(xs<ys)===(a<0n)?1:-1,w=c<0?3:c>0?12:58;check(F.order(a,b)===w&&F.jumps(a,b)===w,"order",a,b);
+ check(F.zero(a,b)===(!a?58:a<0n?3:12),"zero",a,b)}
+const mods=[(1n<<255n)-19n,(1n<<256n)-(1n<<32n)-977n,(1n<<128n)-1n,(1n<<130n)-5n,1n<<192n,(1n<<191n)+1n,10n,1n<<40n,(1n<<64n)-59n];for(let i=0;i<20;i++)mods.push(mag(20)+1n);
+for(let i=0;i<9000;i++){
+ let a=mag(i%40?6:70),b=mag(i%40?6:70);const k=i%8;
+ if(k===0)b=a;if(k===1)b=a+BigInt(r32()%3)-1n;if(k===2)b=a/(BigInt(r32()%50)+1n)+1n;
+ if(k>4){b=mods[r32()%(i<3000?6:mods.length)];const n=b.toString(16).length*4;a=k===5?b*(mag(20)%b)+BigInt(r32()%3)-1n:k===6?b*b-BigInt(r32()%5):BigInt.asUintN(2*n,mag(40))}
+ one(r32()%3?a:-a,r32()%4?b:-b)}
+bad.join("; ")||"ok"
+)js", "<test>").toString(), std::string("ok"));
+}
+
 TEST(aCoroutinesLoopsRunInNativeCodeInItsOwnFrame)
 {
     // A loop in a generator or an async function that does not suspend is compiled; native code hands the coroutine back

@@ -202,6 +202,16 @@ int bigintOrder(JSValue a, JSValue b) noexcept
     return x->negative ? -order : order;
 }
 
+int bigintOrderInt(JSValue a, std::int32_t b) noexcept
+{
+    const ecmascript::BigIntCell* x = bigCell(a);
+    if (x->count == 0 || x->negative != (b < 0))
+        return x->count ? (x->negative ? -1 : 1) : b > 0 ? -1 : b < 0 ? 1 : 0;
+    const std::uint64_t m = b < 0 ? 0 - std::uint64_t(std::int64_t(b)) : std::uint64_t(b);
+    const int order = x->count > 1 || x->digits()[0] > m ? 1 : x->digits()[0] < m ? -1 : 0;
+    return b < 0 ? -order : order;
+}
+
 JSValue bigintUnary(VM& vm, int kind, JSValue a)
 {
     if (const ecmascript::BigIntCell* x = bigCell(a); x->count <= 1 && kind != 1) {

@@ -1324,6 +1324,7 @@ struct VM : EngineRuntime, RealmState
     /// Image bytes that stubs read at their first call (`readImage` with `lazy`) and that the VM keeps; bytes the host
     /// keeps for as long as the VM lives are not here.
     std::vector<std::shared_ptr<const void>> imageBytes;
+    std::shared_ptr<struct BigModuli> bigModuli;  ///< made at the first remainder that wants it (bigint_fast.cpp)
     std::vector<struct ImageStrings*> imageStrings;  ///< of the images read with `lazy`; freed with the VM (`releaseImageStrings`)
     /// The built-in function `Op::JNotBuiltin` names by `which`.
     JSValue builtinFor(std::uint32_t which) const noexcept { return which == 0 ? promiseWithResolversFn : JSValue::undefined(); }

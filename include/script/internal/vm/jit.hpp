@@ -22,6 +22,7 @@ namespace script {
 namespace internal {
 namespace vm {
 
+enum class Op : std::uint16_t;
 struct CodeBlock;
 struct Ins;
 
@@ -311,6 +312,10 @@ bool numberLiteralPush(const CodeBlock& code, std::uint32_t i) noexcept;
 int jitNewArrayFilled(VM& vm, std::uint32_t index);
 int jitArrayPush(VM& vm, std::uint32_t index);
 int jitBinary(VM& vm, std::uint32_t index);
+/// `a op b` of two BigInts into the register `slot` of a deferred frame: 1, or 0 with nothing done when it is not for here
+/// (`jitArith` then). Null for an operator that has none. (bigint_fast.cpp)
+using BigEntry = std::uint64_t (SCRIPT_JIT_ABI*)(VM* vm, std::uint64_t a, std::uint64_t b, JSValue* slot);
+BigEntry bigEntry(Op op) noexcept;
 int jitArith(VM& vm, std::uint32_t index);  ///< `Add` to `UShr`: `jitBinary`, after two BigInts
 int jitBinaryImm(VM& vm, std::uint32_t index);
 int jitStepOne(VM& vm, std::uint32_t index);  ///< `Inc` and `Dec`

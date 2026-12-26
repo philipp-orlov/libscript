@@ -5927,8 +5927,11 @@ int jitArith(VM& vm, std::uint32_t index)
     JitCtx c = jitCtx(vm, index, false);
     const JSValue a = c.R[c.ins->b], b = c.R[c.ins->c];
     const Op op = c.ins->opcode();
-    if (isBigInt(a) && isBigInt(b) && op != Op::UShr)
+    if (isBigInt(a) && isBigInt(b) && op != Op::UShr) {
+        if (index < c.code->prof.size())
+            c.code->prof[index] |= 8 | kProfBig;
         return bigintBinaryInto(vm, op, a, b, c.R[c.ins->a]);
+    }
     return jitBinary(vm, index);
 }
 
@@ -6072,6 +6075,8 @@ int jitUnary(VM& vm, std::uint32_t index)
     if (isBigInt(n)) {
         JSValue r = bigintUnary(vm, neg ? 0 : 1, n);
         release(n);
+        if (index < c.code->prof.size())
+            c.code->prof[index] |= profBit(a);
         if (r.isException())
             return 0;
         setReg(vm, c.R[ins->a], r);

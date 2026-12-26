@@ -1410,12 +1410,24 @@ void Baseline::ssaStepJump(std::uint32_t b, std::uint32_t i)
             a_.mov(RDX, R(in.b));
         if (!strict) {
             // Two numbers, whatever kinds they have been here before.
-            Label taken, notNumbers;
+            Label taken, fall, notNumbers;
             const Relation rel = relationOf(in.opcode());
+            if (big_ && !imm) {
+                Label otherKinds, larger;
+                a_.mov(RAX, RSI);
+                a_.mov(RCX, RDX);
+                needBigInts(otherKinds);
+                bigOrder(in.opcode(), taken, fall, larger);
+                a_.bind(otherKinds);
+                a_.bind(larger);
+                a_.mov(RSI, R(in.a));
+                a_.mov(RDX, R(in.b));
+            }
             unboxDouble(0, RSI, RAX, &notNumbers);
             unboxDouble(1, RDX, RAX, &notNumbers);
             a_.ucomisd(rel.swap ? 1 : 0, rel.swap ? 0 : 1);
             a_.jcc(rel.dc, taken);
+            a_.bind(fall);
             a_.movImm(RAX, std::uint64_t(kStepFall));
             a_.jmp(decided);
             a_.bind(taken);
@@ -13206,6 +13218,12 @@ void Baseline::ssaEqualsCore(std::uint32_t i, bool loose, Label& bad, Label& eq,
         a_.jcc(CNE, slow);
         a_.cmpI8(mem(RCX, kHdrKind), kObjectKind);
         a_.jcc(CE, bad);
+        if (big_) {
+            Label other;
+            needBigInts(other);
+            bigEqual(eq, ne, slow);
+            a_.bind(other);
+        }
         a_.jmp(slow);
         a_.bind(objectA);
         Label cellB;
@@ -13236,6 +13254,12 @@ void Baseline::ssaEqualsCore(std::uint32_t i, bool loose, Label& bad, Label& eq,
         a_.jcc(CE, ne);
         a_.cmpI8(mem(RCX, kGcKind), std::uint8_t(detail::CellKind::Symbol));
         a_.jcc(CE, ne);
+        if (big_) {
+            Label other;
+            needBigInts(other);
+            bigEqual(eq, ne, slow);
+            a_.bind(other);
+        }
         a_.jmp(slow);  // two strings, two bigints
     }
     a_.bind(notCellA);

@@ -40,6 +40,7 @@ and Lua its own prelude (`src/vm/lua.cpp`).
 | `src/vm/interp.cpp` | the interpreter: computed-goto dispatch, calls without C++ recursion, inline caches |
 | `src/vm/jit/`, `include/script/internal/vm/jit.hpp` | the compilers (x86-64 and arm64, Linux): `asm_x64.hpp` and `asm_a64.hpp` (two macro assemblers with one interface), `code_region.cpp` (dual-mapped code memory), `baseline_x64.cpp` (templates, calls, entry stubs, written once for both), `ssa.hpp`, `ssa_build.cpp`, `ssa_emit.inc` (the SSA tier), `opt_*` (tier 2), `merge_inline.cpp`, `self_inline.cpp` (the inliners), `regexp_jit.cpp` (regular expressions) |
 | `src/vm/builtins.cpp`, `builtins_*.cpp` | the built-in objects: Object/Function/Array/String/Number/Math/Error/JSON (`builtins.cpp`), Symbol, iterator families and generator prototypes (`_symbol`), the rest of Object, Reflect, Array/String/Number/Math and BigInt (`_more`), the Array methods that call back (`_array`), Map/Set/Weak\*/WeakRef/FinalizationRegistry (`_collections`), RegExp (`_regexp`: the spec's `exec`/species paths, a fast path for an untouched RegExp, the legacy `RegExp.$1` statics, `RegExp.escape`), Promise with capabilities and the combinators, async functions and generators (`_promise`), Date (`_date`), ArrayBuffer (resizable, shared), typed arrays and DataView (`_typed`, `_typedarray`), Atomics, iterator helpers, Proxy (`_proxy`: callable proxies) |
+| `src/vm/bigint_fast.cpp`, `limbs.hpp` | what compiled code calls for the operators on BigInts, and the arithmetic on runs of 64-bit limbs |
 | `src/vm/json_fast.inc` | the short way of `JSON.parse` and `JSON.stringify` |
 | `src/vm/intl/`, `src/vm/builtins_intl.cpp` | Intl on the system's ICU: `intl.js` on natives; `relative.cpp` formats most numbers of a RelativeTimeFormat itself, from text and rules that ICU gives once |
 | `src/vm/objmodel.cpp` | the internal methods of an object -- [[GetOwnProperty]], [[DefineOwnProperty]], [[Set]], [[GetPrototypeOf]], [[OwnPropertyKeys]] and the rest -- for ordinary objects and proxies, with every invariant check a proxy's traps are held to; `Object` and `Reflect` are built on them |
@@ -749,6 +750,23 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
 - `String(i)` of an integer in [0, 65536) gives the existing atom of that index, when one exists.
 - `s += t` on a local that only strings reach appends in place (`Append`, `Unshare`; deferred frames, rule 8).
 - An atom cannot be appended in place, so a change that interns more strings must leave out strings that will grow.
+
+## BigInts
+
+A BigInt keeps its limbs in its cell. Where an operator has met BigInts (`kProfBig` in `CodeBlock::prof`), compiled code
+calls an entry of the runtime for that operator (`bigEntry`) with the two values and the address of the result's register. The
+entry writes a new cell straight into the zero-count table, with no buffer between. It runs nothing, throws nothing and
+collects nothing: for another type, a large value or a collection that is due it answers 0, and `jitArith` does the
+operation. Comparisons look at the sign, the number of limbs and the top limb in line (`bigOrder`, `bigEqual`).
+
+A program that computes in a field takes remainders by the same few moduli. The second time a modulus is met, `BigModuli`
+keeps what makes the next remainders quick:
+
+- `NearPower`: 2^(64 n) is less than 2^64 more than a multiple of the modulus: the upper limbs are multiplied by the difference.
+- `Fold`, for 2 to 10 limbs: the remainders of 2^(64 (n + i)) are kept, and each upper limb is multiplied by its own. The
+  products of a row stay in registers, and the last two quotients are estimated from the first 64 bits.
+- `Reciprocal`, for 11 to 32 limbs: Barrett's method with the upper half and the lower half of a product.
+- One limb: the reciprocal of the divisor (`BigModuli::One`).
 
 ## Regular expressions
 

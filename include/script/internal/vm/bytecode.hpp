@@ -86,9 +86,11 @@ inline constexpr std::uint16_t kNamed = 1024;  ///< an object without elements r
 /// `CodeBlock::thisSlots`, counted on first use from the properties the code stores into `this`.
 inline std::uint8_t thisSlotsOf(CodeBlock* c) noexcept;
 
+/// The bit a BigInt sets besides the 8.
+inline constexpr std::uint8_t kProfBig = 4;
 inline std::uint8_t profBit(JSValue v) noexcept
 {
-    return v.isInt32() ? 1 : v.isDouble() ? 2 : 8;
+    return v.isInt32() ? 1 : v.isDouble() ? 2 : v.isCell() && !isVmCell(v.asCell()) && v.asCell()->kind == detail::CellKind::BigInt ? 8 | kProfBig : 8;
 }
 /// The operand kinds of `op`, three characters (see opcodes.def).
 const char* opKinds(Op op) noexcept;

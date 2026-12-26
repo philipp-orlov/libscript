@@ -35,7 +35,7 @@ struct GraphExits
     CodeBlock* code = nullptr;
     std::vector<GraphExit> exits;
     std::vector<GraphSlot> slots;
-    std::vector<std::uint8_t> notes;  ///< `CodeBlock::graphNotes` as the code was made
+    std::vector<std::uint8_t> notes;  ///< `Tier1Code::graphNotes` as the code was made
     std::uint32_t total = 0;
     std::uint32_t news = 0;    ///< those that taught what the code was not made with
 };
@@ -92,9 +92,9 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
     try {
         bool fresh = false;  // it taught something
         if (note) {
-            if (code->graphNotes.empty())
-                code->graphNotes.assign(code->code.size() + code->nregs, 0);
-            std::uint8_t& n = code->graphNotes[x.teach];
+            if (code->tier1->graphNotes.empty())
+                code->tier1->graphNotes.assign(code->code.size() + code->nregs, 0);
+            std::uint8_t& n = code->tier1->graphNotes[x.teach];
             fresh = (note & ~n) != 0;
             n |= note;
         }
@@ -2816,9 +2816,9 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
                      int(frame.at), code->code.size());
     const bool dumps = std::getenv("GRAPH_DUMP") != nullptr;
 #endif
-    if (frame.at != ~0u && std::find(code->graphHeads.begin(), code->graphHeads.end(), frame.at) == code->graphHeads.end())
-        code->graphHeads.push_back(frame.at);
-    const std::vector<std::uint8_t> notes(code->graphNotes.begin(), code->graphNotes.end());
+    if (frame.at != ~0u && std::find(code->tier1->graphHeads.begin(), code->tier1->graphHeads.end(), frame.at) == code->tier1->graphHeads.end())
+        code->tier1->graphHeads.push_back(frame.at);
+    const std::vector<std::uint8_t> notes(code->tier1->graphNotes.begin(), code->tier1->graphNotes.end());
     Asm::longBranchDefault() = code->code.size() > 4000;
     Baseline B(vm, code);
     Asm::longBranchDefault() = false;
@@ -2846,7 +2846,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     };
     std::vector<std::unique_ptr<Piece>> pieces;
     std::vector<std::uint32_t> roots{0};
-    for (std::uint32_t h : code->graphHeads)
+    for (std::uint32_t h : code->tier1->graphHeads)
         if (h != 0)
             roots.push_back(h);
     auto table = std::make_unique<GraphExits>();

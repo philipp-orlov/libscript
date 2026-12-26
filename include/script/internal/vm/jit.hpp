@@ -32,6 +32,10 @@ struct CodeSpan;
 /// What `compileTier1` makes. Owned by its code block.
 struct Tier1Code
 {
+    /// What code of the graph tier found out as it left (graph.hpp, `note`): per instruction, then per register for what the
+    /// code was entered with. Empty until there is something.
+    LeanVec<std::uint8_t> graphNotes;
+    LeanVec<std::uint32_t> graphHeads;  ///< the loop heads that code is wanted from
     // One per compiled function, freed when its code is: from the payload pool, as are its tables (`Vec`).
     static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
     static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }

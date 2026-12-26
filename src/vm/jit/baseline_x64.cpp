@@ -452,6 +452,17 @@ void setResumes(CodeBlock* code) noexcept
             t1->resumes[k] = t2 && !t2->retired ? t2->osrAddress(t1->resumeIndex[k]) : nullptr;
 }
 
+/// Whether the frame on top is of `code` and no other frame is.
+bool onlyFrameOnTop(const VM& vm, const CodeBlock* code) noexcept
+{
+    if (vm.frameTop == vm.frameBase || (vm.frameTop - 1)->code != code)
+        return false;
+    for (const Frame* f = vm.frameBase; f + 1 < vm.frameTop; ++f)
+        if (f->code == code)
+            return false;
+    return true;
+}
+
 /// Take optimized code out of use for new calls and entries: what it was told is no longer true. Frames already in it
 /// finish there.
 void retireTier2(VM& vm, CodeBlock* code) noexcept
@@ -462,10 +473,7 @@ void retireTier2(VM& vm, CodeBlock* code) noexcept
         code->tier2->retired = true;
         // Retired on the way out of it (each caller is an exit of the frame on top): with no other frame of the block on
         // the stack, none is in it, nor can enter it again.
-        bool others = vm.frameTop == vm.frameBase || (vm.frameTop - 1)->code != code;
-        for (const Frame* f = vm.frameBase; f + 1 < vm.frameTop && !others; ++f)
-            others = f->code == code;
-        code->tier2->frameless = !others;
+        code->tier2->frameless = onlyFrameOnTop(vm, code);
         setResumes(code);
     }
     if (code->tier2 && code->tier2->borrow)
@@ -1170,6 +1178,9 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame)
         }
         t->pollListed = vm;
     }
+    // (The frame that waits runs the baseline code: with no other of the block, none is in the version replaced.)
+    if (code->tier2 && !code->tier2->retired && onlyFrameOnTop(*vm, code))
+        code->tier2->frameless = true;
     t->older = code->tier2;
     code->tier2 = t;
     if (t->older)

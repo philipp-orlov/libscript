@@ -97,7 +97,7 @@ struct Front
 /// `notes`: per instruction, what earlier code from this tier found out (`note`).
 Front buildFront(const CodeBlock& code, std::uint32_t root, const std::vector<std::uint8_t>& notes);
 
-/// What an exit teaches about an instruction (`CodeBlock::graphNotes`).
+/// What an exit teaches about an instruction (`Tier1Code::graphNotes`).
 namespace note {
 enum : std::uint8_t {
     NotInt = 1,    ///< a value taken for an int32 was another number

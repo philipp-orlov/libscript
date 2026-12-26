@@ -1407,7 +1407,7 @@ static void oddNaNs(Graph& g)
     bool any = false;
     each([&](Id v, const Node& n) {
         if (n.rep == Rep::F64 && (n.flag & kFDirty))
-            any = odd[v] = 1;
+            any = true, odd[v] = 1;
     });
     for (bool more = any; more;) {
         more = false;
@@ -1416,7 +1416,7 @@ static void oddNaNs(Graph& g)
                 return;
             g.eachIn(n, [&](Id x) {
                 if (g.nodes[x].rep == Rep::F64 && odd[x])
-                    more = odd[v] = 1;
+                    more = true, odd[v] = 1;
             });
         });
     }

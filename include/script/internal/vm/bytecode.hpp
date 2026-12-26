@@ -425,10 +425,6 @@ struct CodeBlock : CodeHead
     /// Which typed-array kinds below Float64 (`ElemKind` Int8 to Float32, which `elemprof::kOtherTyped` lumps together) each
     /// of those instructions has indexed: a bit per kind, so the optimizing compiler can take the one a site sees.
     LeanVec<std::uint8_t> elemKinds;
-    /// What code of the graph tier found out as it left (graph.hpp, `note`): per instruction, then per register for what the
-    /// code was entered with. Empty until there is something.
-    LeanVec<std::uint8_t> graphNotes;
-    LeanVec<std::uint32_t> graphHeads;  ///< the loop heads that code is wanted from
     /// The instructions that make a program's empty arrays, each with its number in `VM::arraySites_`, in their order.
     LeanVec<std::pair<std::uint32_t, std::uint32_t>> arraySites;
     /// The optimizing compiler's code for this function (jit.hpp), once the baseline code has run hot; owned.

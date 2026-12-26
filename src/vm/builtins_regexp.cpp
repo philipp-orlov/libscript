@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // RegExp over the shared matching engine (src/lang/ecmascript/regexp.cpp), and the String methods that hand over to it.
+
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 #include <algorithm>
 #include <map>
 #include <mutex>
@@ -1919,38 +1924,68 @@ int literalChar(StringView source, unsigned flags)
     }
 }
 
+/// How many units of `s` are `unit`. `last`: the place of the last one, when there is one.
+std::uint32_t countUnit(StringView s, Char unit, std::size_t* last) noexcept
+{
+    constexpr std::size_t kBlock = 4096;
+    std::uint32_t n = 0;
+    std::size_t from = 0, to = 0;  // the last block that has one
+    for (std::size_t k = 0; k < s.size(); k += kBlock) {
+        const std::size_t end = std::min(k + kBlock, s.size());
+        std::size_t i = k;
+        std::uint32_t here = 0;
+#if defined(__aarch64__)
+        uint16x8_t sum = vdupq_n_u16(0);
+        for (; i + 8 <= end; i += 8)
+            sum = vsubq_u16(sum, vceqq_u16(vld1q_u16(reinterpret_cast<const std::uint16_t*>(s.data() + i)), vdupq_n_u16(unit)));
+        here = vaddlvq_u16(sum);
+#endif
+        for (; i < end; ++i)
+            here += s[i] == unit;
+        if (here) {
+            n += here;
+            from = k;
+            to = end;
+        }
+    }
+    while (to > from && s[to - 1] != unit)
+        --to;
+    *last = to ? to - 1 : 0;
+    return n;
+}
+
 JSValue globalMatch(VM& vm, JSValue re, JSValue text)
 {
     RegExpData* d = dataOf(re);
     JSObject* o = asObject(re);
     const bool unicode = (d->flags() & (regex::kUnicode | regex::kUnicodeSets)) != 0;
     StringView s = asString(text)->text();
-    JSArray* out = vm.newArray(vm.protos.array);
-    Handle keep = Handle::adopt(toJSValue(out));
     const std::size_t groups = d->program().groups;
     std::size_t last = 0;
     bool any = false;
     Bounds lastMatch;  // a failing attempt at the end leaves the registers in no state to read
     if (const int c = groups == 1 ? literalChar(StringView(d->source()), d->flags()) : -1; c >= 0) {
-        // One character: each match is that character, found by a scan.
-        const Char one[1] = {Char(c)};
-        Handle piece = Handle::adopt(makeString(vm, StringView(one, 1)));
-        std::int32_t at = -1;
-        const std::int32_t size = std::int32_t(s.size());
-        for (std::int32_t k = regex::findUnit(s.data(), 0, size, Char(c)); k < size; k = regex::findUnit(s.data(), k + 1, size, Char(c))) {
-            retain(piece.get());
-            out->append(vm, piece.get());
-            at = k;
-        }
-        if (at >= 0) {
-            const std::int32_t bounds[2] = {at, at + 1};
+        // One character: each match is that character, so their number says it all.
+        std::size_t at = 0;
+        const std::uint32_t n = countUnit(s, Char(c), &at);
+        if (n) {
+            const std::int32_t bounds[2] = {std::int32_t(at), std::int32_t(at) + 1};
             lastMatch.assign(bounds, 2);
             noteLegacyBounds(vm, d, text, lastMatch.data(), groups);
         }
         if (!writeLastIndex(vm, o, 0))
             return JSValue::exception();
-        return at >= 0 ? keep.take() : JSValue::null();
+        if (!n)
+            return JSValue::null();
+        const Char one[1] = {Char(c)};
+        const JSValue piece = makeString(vm, StringView(one, 1));
+        JSArray* const all = vm.newArray(vm.protos.array, 0, n);  // (nothing is made from here on)
+        std::fill_n(all->store, n, piece);
+        all->length = n;
+        return toJSValue(all);
     }
+    JSArray* out = vm.newArray(vm.protos.array);
+    Handle keep = Handle::adopt(toJSValue(out));
     regex::Matcher& matcher = scratch();
     while (last <= s.size() && execNext(vm, d->program(), s, last, matcher)) {
         const std::int32_t from = matcher.registers[0], to = matcher.registers[1];

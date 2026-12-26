@@ -5802,6 +5802,46 @@ return out.join('; ') + '; ' + A.name;
                          "TypeError: Cannot call a class constructor K without |new|; Cannot call a class constructor K without |new|; A"));
 }
 
+TEST(aGlobalMatchOfOneCharacterGivesWhatTheGeneralWayGives)
+{
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"js(
+var out = [];
+// The same pattern as a class takes the general way.
+function same(text, one, general) {
+  one.lastIndex = 3; general.lastIndex = 3;
+  var a = text.match(one), left = [RegExp.lastMatch, RegExp.leftContext.length, RegExp.rightContext.length].join();
+  var b = text.match(general), want = [RegExp.lastMatch, RegExp.leftContext.length, RegExp.rightContext.length].join();
+  if (one.lastIndex !== 0 || general.lastIndex !== 0) return 'lastIndex';
+  if (a === null || b === null) return a === b ? 'null' : 'differ';
+  if (left !== want) return left + ' for ' + want;
+  if (a.length !== b.length || !Array.isArray(a) || 'index' in a) return 'length';
+  for (var i = 0; i < b.length; i++) if (a[i] !== b[i]) return 'element ' + i;
+  a.push('x'); a[0] = 1.5;
+  return a.length - 1;
+}
+var latin = '', wide = '', rope = '';
+for (var i = 0; i < 3000; i++) { latin += i % 7 ? 'ab\xe9' : 'a\n'; wide += i % 5 ? '\u0142b' : '\n\ud83d\ude00'; }
+for (var size of [0, 1, 7, 8, 9, 15, 16, 17, 100, 4095, 4096, 4097, 8000]) {
+  out.push(size + ':' + same(latin.slice(0, size), /\n/g, /[\n]/g) + ' ' + same(wide.slice(1, size), /\n/g, /[\n]/g) + ' ' + same(latin.slice(3, size), /a/g, /[a]/g));
+}
+out.push(same(latin, /z/g, /[z]/g), same('', /a/g, /[a]/g), same('Aa.a', /\./g, /[.]/g));
+out.push(same('AaAa', /a/gi, /[a]/gi), same('AaAa', /a/gu, /[a]/gu), same('AaAa', /a/gv, /[a]/gv), same('aaba', /a/gy, /[a]/gy), same('a\u0142\u0142', /\u0142/g, /[\u0142]/g));
+out.push(same('\ud83d\ude00', /\ud83d/g, /[\ud83d]/g), String('\ud83d\ude00'.match(/\ud83d/gu)));
+for (var n of [1, 2, 3, 4, 5, 1023, 1024, 1025, 40000]) out.push(same('q'.repeat(n) + '-'.repeat(5000), /q/g, /[q]/g));
+function joined(k) { rope = 'x'; for (var i = 0; i < k; i++) rope = (i & 1 ? 'n' : 'm\n') + rope + 'n'; return rope; }
+out.push(joined(400).match(/n/g).length, joined(400).match(/\n/g).length, same(joined(400), /n/g, /[n]/g));
+var bytes = JSON.stringify([latin]);  // (the engine keeps it as bytes)
+out.push(same(bytes, /n/g, /[n]/g), same(bytes, /\xe9/g, /[\xe9]/g));
+var frozen = /a/g; Object.defineProperty(frozen, 'lastIndex', { writable: false });
+try { 'aaa'.match(frozen); out.push('none'); } catch (e) { out.push(e.name); }
+var kept = []; for (var i = 0; i < 300; i++) kept.push('a,b,,c'.repeat(i).match(/,/g));
+out.push(kept[0], kept[299].length, kept.reduce(function (n, a) { return n + (a ? a.join('').length : 0); }, 0));
+out.join('|');
+)js").toString(),
+             std::string("0:null null null|1:null null null|7:1 null 1|8:1 null 1|9:1 null 2|15:1 1 4|16:1 1 4|17:1 1 4|100:5 9 33|4095:205 372 1432|4096:205 372 1432|4097:205 372 1432|8000:400 599 2798|null|null|1|4|2|2|2|2|1|null|1|2|3|4|5|1023|1024|1025|40000|600|200|600|429|2571|TypeError||897|134550"));
+}
+
 TEST(aRegExpLiteralIsCompiledWhenItIsFirstUsed)
 {
     js::Context ctx;

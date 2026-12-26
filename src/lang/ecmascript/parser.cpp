@@ -2203,6 +2203,8 @@ NodePtr Parser::bodyStatement(bool allowsFunction, bool labelBody)
 
 NodePtr Parser::bindingTarget()
 {
+    if (nativeStackLow())
+        fail("expression is nested too deeply");
     if (identifierLike(cur_.type))
         checkReference();
     if (at(Tok::LBracket))
@@ -3671,6 +3673,8 @@ NodePtr Parser::primary()
                     noteModuleError("new.target is for a function");
                 return makeNode(NK::NewTarget, line);
             }
+            if (nativeStackLow())
+                fail("expression is nested too deeply");
             NodePtr n = makeNode(NK::NewExpr, line);
             if (at(Tok::Identifier) && cur_.text == u"import" && !cur_.escaped) {
                 Token after = peek();

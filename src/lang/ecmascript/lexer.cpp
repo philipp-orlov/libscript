@@ -16,6 +16,7 @@
 #include "script/internal/ecmascript/lexer.hpp"
 #include "script/internal/ecmascript/numconv.hpp"
 #include "script/internal/ecmascript/unicode.hpp"
+#include "script/internal/stack_guard.hpp"
 
 namespace script {
 namespace internal {
@@ -480,6 +481,8 @@ void Lexer::readString(Token& t, char quote)
 
 void Lexer::skipSubstitution()
 {
+    if (nativeStackLow())
+        throwTooDeep("expression");
     const std::size_t start = pos_;
     // Scan to the matching brace, stepping over nested braces, strings, comments,
     // regular expressions and nested template literals (to any depth).

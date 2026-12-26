@@ -927,6 +927,9 @@ PreParser::Expr PreParser::binary(int least)
         }
         unaryLeft = false;
         advance();
+        NestingScope nest(exprDepth_);  // (`a ** b ** c ...` goes down at each)
+        if (nest.tooDeep())
+            fail();
         const Expr right = binary(op == Tok::StarStar ? prec : prec + 1);
         if (right.kind == Kind::Arrow)
             fail();
@@ -1138,6 +1141,9 @@ PreParser::Expr PreParser::primary()
                 mention(names_.newTarget);
                 return {};
             }
+            NestingScope nest(exprDepth_);
+            if (nest.tooDeep())
+                fail();
             const bool promise = at(Tok::Identifier) && cur_.text == u"Promise";
             const Expr callee = callOrMember(primary(), false);
             if (callee.kind == Kind::Chain || callee.kind == Kind::Arrow)

@@ -6631,6 +6631,25 @@ TEST(aDerivedConstructorDoesNotCatchTheErrorOfWhatItReturns)
     CHECK_EQ(ctx.eval("log.join()").toString(), std::string("a,b,1,2"));
 }
 
+TEST(sourceNestedTooDeeplyIsRefused)
+{
+    script::Context::Options options;
+    options.runtimeCode = true;
+    script::Context context(options);
+    // Each opens a level of the parser's recursion without parentheses or brackets of an expression. A little of it is a
+    // program, very much of it an error: with every function compiled at once, and in one that is read ahead only.
+    const char* const source =
+        "const kinds = [['2 ** ', '2', ''], ['`${', '1', '}`'], ['new ', 'Object', ''], ['let [', 'x', ']', ' = 1']];"
+        "const wrap = [s => '(function () { ' + s + ' })', s => 'function f() { ' + s + ' } /*' + 'x'.repeat(5000) + '*/'];"
+        "const r = []; for (const [a, b, c, d = ''] of kinds) for (const w of wrap) for (const n of [100, 200000]) {"
+        "  const text = a.startsWith('let') ? 'let ' + '['.repeat(n) + b + c.repeat(n) + d : a.repeat(n) + b + c.repeat(n);"
+        "  try { (0, eval)(w(text)); r.push('ok'); } catch (e) { r.push(e.name); } } r.join()";
+    std::string expected;
+    for (int i = 0; i < 8; ++i)
+        expected += i ? ",ok,SyntaxError" : "ok,SyntaxError";
+    CHECK_EQ(context.eval(source, "<test>.js", script::Language::JavaScript).toString(), expected);
+}
+
 TEST(deleteOfAnOptionalChainAndEvalThroughALocalName)
 {
     // A chain that stops at a `?.` deletes nothing and gives true.

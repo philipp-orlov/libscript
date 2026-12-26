@@ -1011,6 +1011,15 @@ double power(double x, double y) noexcept
         return std::nan("");
     if (y == 0.5 && !std::isinf(x))
         return std::sqrt(x + 0.0);  // (-0 gives 0)
+    // A base with a fraction to a small whole exponent: products, as JavaScriptCore has them. (Powers of whole numbers stay
+    // as exact as the C library makes them.)
+    if (y > 0 && y <= 1000 && y == double(int(y)) && std::fabs(x) < 4503599627370496.0 && x != std::trunc(x)) {
+        double r = 1;
+        for (unsigned n = unsigned(y); n; n >>= 1, x *= x)
+            if (n & 1)
+                r *= x;
+        return r;
+    }
     return std::pow(x, y);
 }
 

@@ -44,8 +44,8 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::CkPair: case NOp::CkMem: return mm::Slot | mm::Glob;
     case NOp::StPoly: return mm::Shape | mm::Glob;
     case NOp::IsTest: return mm::Shape | mm::Slot | mm::Glob | mm::Len | mm::Epoch;
-    case NOp::LdLenAny: return mm::Shape | mm::Len;
-    case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob;
+    case NOp::LdLenAny: return mm::Shape | mm::Len | (n.aux ? mm::TyHdr : 0);
+    case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob | (n.aux & ~0xC1u ? mm::Typed | mm::TyHdr : 0);
     case NOp::CkValid: return mm::Glob;
     case NOp::CkEpoch: return mm::Epoch;
     case NOp::CkTyped: return mm::TyHdr;
@@ -70,13 +70,16 @@ std::uint16_t writesOf(const Node& n) noexcept
     case NOp::StBox: return mm::Box;
     case NOp::StTyped: case NOp::StView: return mm::Typed;
     case NOp::StElemI: case NOp::StElemF: case NOp::StElemN: return mm::Elem;
-    case NOp::PutElem: return mm::Elem | mm::Len | (n.aux ? mm::Shape : 0);
+    case NOp::PutElem: return mm::Elem | mm::Len | (n.aux ? mm::Shape : 0) | (n.aux & 2 ? mm::Typed : 0);
+    case NOp::StLit: return mm::Elem | mm::Len;
     case NOp::ArrCall: return mm::Elem | mm::Len;
     case NOp::StFrame: return mm::Frame;
     case NOp::CallC: return n.cond ? mm::Slot : 0;  // (a regular expression's `lastIndex`)
     // (What a cold allocation runs is a scan at most: nothing the code has looked at changes.)
     case NOp::NewObj: case NOp::NewArr: case NOp::NewClos: case NOp::NewBox: return 0;
-    case NOp::Generic: case NOp::CallJs: case NOp::BrGen: return mm::All | mm::Frame;
+    // (`cond`: it runs no script, and changes what `imm` says.)
+    case NOp::Generic: case NOp::BrGen: return n.cond ? std::uint16_t(n.imm | mm::Frame) : std::uint16_t(mm::All | mm::Frame);
+    case NOp::CallJs: return mm::All | mm::Frame;
     default: return 0;
     }
 }
@@ -497,7 +500,8 @@ struct Pass
     };
     static Key keyOf(const Node& n)
     {
-        return {std::uint64_t(n.op) | std::uint64_t(n.rep) << 8 | std::uint64_t(n.cond) << 16 | std::uint64_t(n.flag & (kFImm | kFDirty)) << 24 |
+        // (A truth value and the whole number 1 are of one representation, and not one value.)
+        return {std::uint64_t(n.op) | std::uint64_t(n.rep) << 8 | std::uint64_t(n.type == ty::Bool) << 12 | std::uint64_t(n.cond) << 16 | std::uint64_t(n.flag & (kFImm | kFDirty)) << 24 |
                     std::uint64_t(n.aux) << 32,
                 std::uint64_t(n.in[0]) | std::uint64_t(n.in[1]) << 32, n.imm ^ (std::uint64_t(n.in[2]) << 32 | n.in[3])};
     }
@@ -927,6 +931,8 @@ struct Pass
                 gives({std::uint8_t(NOp::LdBox), n.in[0], n.in[2], 0}, n.in[1]);
             else if (n.op == NOp::StElemF)
                 gives({std::uint8_t(NOp::LdElemF), n.in[0], n.in[1], (std::uint64_t(n.flag & kFImm) << 40) | (n.flag & kFImm ? n.imm : 0) << 41}, n.in[2]);
+            else if (n.op == NOp::NewBox)
+                gives({std::uint8_t(NOp::LdBox), v, kNo, 0}, n.in[0]);
             else if (n.op == NOp::NewObj)
                 gives({std::uint8_t(NOp::CkShape), v, kNo, 0}, v);
             else if (v < placeAt.size() && placeAt[v] != kNo)

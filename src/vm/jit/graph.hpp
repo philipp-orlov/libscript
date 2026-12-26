@@ -38,6 +38,7 @@ enum class Rep : std::uint8_t { None, Tag, I32, F64, Ptr };
 namespace ty {
 enum : std::uint16_t {
     Int = 1, Dbl = 2, Bool = 4, Undef = 8, Null = 16, Str = 32, Obj = 64, Sym = 128, Big = 256, Hole = 512, Uninit = 1024, Box = 2048,
+    Prim = Int | Dbl | Bool | Undef | Null | Str | Sym | Big,
     Num = Int | Dbl, Cell = Str | Obj | Sym | Big | Box, Any = 0xFFF, None = 0,
 };
 }
@@ -229,7 +230,7 @@ enum : std::uint16_t {
     X(LdView, None, nf::Load)                                     \
     X(CkMem, None, nf::Load | nf::Guard)                          \
     X(LdLenAny, I32, nf::Load | nf::Guard)                        \
-    X(LdElemAny, Tag, nf::Load | nf::Guard)                       \
+    X(LdElemAny, Tag, nf::Load | nf::Guard | nf::CCall)           \
     X(IsFn, I32, nf::Load)                                        \
     X(IsTest, I32, nf::Load)                                      \
     X(LdStrLen, I32, nf::Pure)                                    \
@@ -240,7 +241,8 @@ enum : std::uint16_t {
     X(LdFn, Tag, nf::Pure)                                        \
     X(LdBox, Tag, nf::Load)                                       \
     X(LdPoly, Tag, nf::Load | nf::Guard | nf::CCall)              \
-    X(InstOf, I32, nf::Load)                                      \
+    X(InstOf, I32, nf::Load | nf::Guard)                          \
+    X(LdArgc, I32, nf::Pure)                                      \
     X(StSlot, None, nf::Effect | nf::Cold)                        \
     X(StPoly, None, nf::Effect | nf::Cold | nf::Guard | nf::CCall) \
     X(StOut, None, nf::Effect | nf::Cold)                         \
@@ -251,6 +253,7 @@ enum : std::uint16_t {
     X(StElemI, None, nf::Effect)                                  \
     X(StElemF, None, nf::Effect)                                  \
     X(StElemN, None, nf::Effect)                                  \
+    X(StLit, None, nf::Effect)                                    \
     X(PutElem, None, nf::Effect | nf::Cold)                       \
     X(ArrCall, Tag, nf::Effect | nf::Cold)                        \
     X(TabFind, Tag, nf::Effect | nf::Guard | nf::CCall)           \

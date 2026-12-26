@@ -73,7 +73,10 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
     std::uint8_t note = x.note;
     if (x.probe != ~0u) {
         const JSValue v = valueOf(table->slots[x.probe]);
-        note = v.isNumber() ? graph::note::NotInt : graph::note::NotNum;
+        if (note != graph::note::Miss)
+            note = v.isNumber() ? graph::note::NotInt : graph::note::NotNum;
+        else if (v.isInt32() && v.asInt32() < 0)
+            note |= graph::note::Overflow;  // (a negative index: a name, which no read of an element finds)
     }
     // (Those that are in another register's place first.)
     for (int round = 0; round < 2; ++round)
@@ -189,10 +192,11 @@ struct GraphEmit
         case NOp::CallC: w.outEarly = true; w.regIn = 0; break;
         case NOp::IsTest: w.early = bit(8) | bit(2) | bit(0); w.outEarly = true; break;
         case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
+        case NOp::NewBox: case NOp::NewArr: case NOp::NewClos: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.outEarly = true; w.regIn = n.op == NOp::NewArr ? 1 : 0; break;
         case NOp::PutElem: w.early = bit(1) | bit(2) | bit(3); break;
         case NOp::StPoly: w.early = bit(1); break;
         case NOp::LdElemAny: case NOp::LdPoly: case NOp::LdChar: case NOp::MinF: case NOp::MaxF: case NOp::RoundF: case NOp::Truth: case NOp::IsFn:
-        case NOp::LdLenAny: w.outEarly = true; break;
+        case NOp::LdLenAny: case NOp::InstOf: w.outEarly = true; break;
         case NOp::Ret: w.regIn = 0; break;
         default: break;
         }
@@ -348,7 +352,8 @@ struct GraphEmit
         case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: case NOp::StPoly: return note::Miss;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
-        case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: return 0;
+        case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
+        case NOp::LdLenAny: return n.aux ? note::Miss : note::Shape;
         case NOp::Leave: return std::uint8_t(n.aux);
         default: return note::Shape;
         }
@@ -388,7 +393,7 @@ struct GraphEmit
             slot(r, x, l);
         });
         e.count = std::uint32_t(X.slots.size()) - e.first;
-        if ((n.op == NOp::UnboxI32 || n.op == NOp::CkInt) && !(n.flag & graph::kFHoisted)) {
+        if ((n.op == NOp::UnboxI32 || n.op == NOp::CkInt || (n.op == NOp::CkBound && what == graph::note::Miss)) && !(n.flag & graph::kFHoisted)) {
             e.probe = std::uint32_t(X.slots.size());
             slot(0, n.in[0], A.at(n.in[0], 4 * place_ + 1), true);
         }
@@ -649,7 +654,19 @@ struct GraphEmit
             cond(NE, bad);
             return;
         }
-        if (set != ty::Obj && set != ty::Str && set != ty::Cell) {
+        if (set == ty::Prim) {
+            Label fine;
+            if (!cellKnown) {
+                tstX(r, kNotCell);
+                cond(NE, fine);
+            }
+            ld(At::LdrB, kT3, r, kHdrKind);
+            cmpWI(kT3, kObjectKind);
+            cond(EQ, bad);
+            a.bind(fine);
+            return;
+        }
+        if (set != ty::Obj && set != ty::Str && set != ty::Big && set != ty::Cell) {
             why = "a check of a type it has no code for";
             return;
         }
@@ -669,7 +686,7 @@ struct GraphEmit
         a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
         cond(NE, bad);
         ld(At::LdrB, kT3, r, kGcKind);
-        cmpWI(kT3, int(detail::CellKind::String));
+        cmpWI(kT3, int(set == ty::Str ? detail::CellKind::String : detail::CellKind::BigInt));
         cond(NE, bad);
     }
     /// The holes of the array in `arr` read as undefined, as far as the prototypes go; else `bad`.
@@ -1583,6 +1600,12 @@ struct GraphEmit
             return;
         }
         case NOp::NewObj: newObj(v); break;
+        case NOp::NewBox: newBox(v); break;
+        case NOp::NewArr: newArr(v); break;
+        case NOp::NewClos: newClos(v); break;
+        case NOp::StLit: stLit(v); return;
+        case NOp::InstOf: instOf(v); break;
+        case NOp::LdArgc: ld(At::LdrW, outG(v), kFr, kFrameArgc); break;
         case NOp::ArrCall: arrCall(v); break;
         case NOp::TabFind: tabFind(v); break;
         case NOp::CallC: callC(v); break;
@@ -2126,18 +2149,6 @@ struct GraphEmit
     {
         return isObject(JSValue::raw(cell)) && megaPut(*vm, asObject(JSValue::raw(cell)), key, JSValue::raw(v));
     }
-    /// What `key` reads on `cell`, by the megamorphic table, which learns it: borrowed; 0 when that is not a plain read.
-    static std::uint64_t graphReadAny(VM* vm, std::uint64_t cell, Key key) noexcept
-    {
-        if (!isObject(JSValue::raw(cell)))
-            return 0;
-        JSObject* const o = asObject(JSValue::raw(cell));
-        JSValue found;
-        if (megaGet(*vm, o, key, &found))
-            return found.bits;
-        megaLearnRead(*vm, o, key);
-        return megaGet(*vm, o, key, &found) ? found.bits : 0;
-    }
     void lengthAny(Id v)
     {
         using namespace graph;
@@ -2155,12 +2166,32 @@ struct GraphEmit
         A64::rawLogical(0x3F, false, &f);
         a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT2);
         cmpWI(kT2, int(ObjClass::Array));
-        cond(NE, bad);
+        Label& typed = n.aux ? labels.emplace_back() : bad;
+        cond(NE, typed);
         ld(At::LdrW, d, o, kArrayLength);
         cmpWI(d, 0);
         cond(LT, bad);
         a.bind(end);
-        later.push_back([this, o, d, &bad, &other, &end] {
+        later.push_back([this, o, d, shapes = std::array<std::uint32_t, 2>{n.aux, std::uint32_t(n.imm)}, &bad, &other, &typed, &end] {
+            if (shapes[0]) {
+                // A typed array of a shape with no names, whose prototype has the `length` made.
+                a.bind(typed);
+                Label found;
+                ld(At::LdrW, kT3, o, 0);
+                for (std::uint32_t s : shapes) {
+                    if (!s)
+                        continue;
+                    a.rawImm(kT2, s);
+                    cmpW(kT3, kT2);
+                    cond(EQ, found);
+                }
+                a.rawBranch(bad);
+                a.bind(found);
+                ld(At::LdrW, d, o, kTypedLength);
+                cmpWI(d, 0);
+                cond(LT, bad);
+                a.rawBranch(end);
+            }
             a.bind(other);
             checkType(o, ty::Str, true, bad);
             ld(At::LdrW, d, o, kStrLength);
@@ -2180,6 +2211,7 @@ struct GraphEmit
         ld(At::LdrB, kT3, o, kHdrCls);
         const std::uint32_t kinds = n.aux;
         const bool doubles = kinds & elemprof::kNumArray, others = kinds & (elemprof::kArray | elemprof::kIntArray);
+        Label& typed = kinds & ~(elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray) ? labels.emplace_back() : bad;
         Label dbl;
         if (others) {
             // (Of values, of int32s: one bit apart.)
@@ -2192,7 +2224,7 @@ struct GraphEmit
                 rrr(0x0A000000u, kT2, kT3, kT2);
             }
             cmpWI(kT2, int(ObjClass::Array));
-            cond(NE, doubles ? dbl : bad);
+            cond(NE, doubles ? dbl : typed);
             ld(At::LdrW, kT3, o, kArrayLength);
             cmpW(i, kT3);
             cond(HS, past);
@@ -2203,10 +2235,28 @@ struct GraphEmit
             if (doubles)
                 a.rawBranch(end);
         }
+        if (&typed != &bad) {
+            const std::vector<int> r = kept(keptFor(v));
+            later.push_back([this, o, i, d, r, &typed, &bad, &end] {
+                a.bind(typed);
+                cmpWI(kT3, int(ObjClass::TypedArray));
+                cond(NE, bad);
+                const std::int32_t room = save(r);
+                if (o != kT0)
+                    movX(kT0, o);
+                a.raw(0x2A0003E0u | unsigned(i) << 16 | 1u);
+                movX(0, kT0);
+                cCall(reinterpret_cast<std::uint64_t>(&graphTypedRead));
+                cAnswer(r, room);
+                a.rawZero(false, true, kT3, bad);
+                movX(d, kT3);
+                a.rawBranch(end);
+            });
+        }
         if (doubles) {
             a.bind(dbl);
             cmpWI(kT3, int(ObjClass::NumArray));
-            cond(NE, bad);
+            cond(NE, typed);
             ld(At::LdrW, kT3, o, kArrayLength);
             cmpW(i, kT3);
             cond(HS, past);
@@ -2265,10 +2315,253 @@ struct GraphEmit
     }
     /// Out of line: the frame made whole, the registers kept, `call` (its answer in x17; 0: it failed), then to `back` with
     /// the answer in `result`.
+    /// Out of line, from `entry`: the frame made whole and `fn` run for the node's instruction, whose register is left as it
+    /// was; to `back` with what it wrote there in `d`.
+    void coldHelper(Id v, Label& entry, std::uint64_t fn, Label& back, int d)
+    {
+        const std::uint64_t live = A.across[place_] & ~(1ull << d);
+        const std::uint32_t place = place_, bc = nd(v).bc;
+        later.push_back([this, v, live, place, bc, d, fn, &entry, &back] {
+            a.bind(entry);
+            const std::uint32_t was = place_;
+            place_ = place;
+            frameOf(v, true);
+            place_ = was;
+            const std::int32_t slot = 8 * code.code[bc].a;
+            const std::vector<int> r = kept(live);
+            const std::int32_t room = save(r);
+            a.reserveStack(16);
+            ld(At::LdrX, kT3, kRegs, slot);
+            a.rawMem(At::StrX, kT3, kSp, 0);
+            movX(0, kVm);
+            a.rawImm(1, bc);
+            cCall(fn);
+            ld(At::LdrX, kT2, kRegs, slot);
+            a.rawMem(At::LdrX, kT3, kSp, 0);
+            ld(At::StrX, kT3, kRegs, slot);
+            a.aluI(0, RSP, 16);
+            movX(kT3, 8);
+            movX(kT1, kT2);
+            restore(r, room);
+            cmpWI(kT3, 1);
+            cond(graph::NE, B.exception(bc));
+            movX(d, kT1);
+            a.rawBranch(back);
+        });
+    }
+    /// A variable's box, a function's cell, an array: made here, or by the runtime.
+    void newBox(Id v)
+    {
+        const Node& n = nd(v);
+        Label& slow = labels.emplace_back();
+        Label& back = labels.emplace_back();
+        CellHeader h{};
+        h.flags = cellflags::kYoung;
+        h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Box));
+        B.allocCellHere(sizeof(Box), h, slow, false, B.vm_.allocSiteFor(B.code_, n.bc));
+        const int x = value(n.in[0], kT0);
+        retainNew(8, x, n.in[0]);
+        ld(At::StrX, x, 8, kBoxValue);
+        const int d = outG(v);
+        movX(d, 8);
+        a.bind(back);
+        coldHelper(v, slow, reinterpret_cast<std::uint64_t>(&helperThunk<jitNewBox>), back, d);
+    }
+    /// One more count for `x`, about to go into the cell `cell` just made, unless that is young.
+    void retainNew(int cell, int x, Id v)
+    {
+        if (!(nd(v).type & graph::ty::Cell) || plain(v))
+            return;
+        Label no;
+        if (B.youngStores())
+            young(cell, no);
+        tstX(x, kNotCell);
+        cond(graph::NE, no);
+        ld(At::LdrW, kT3, x, kHdrRc);
+        a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);
+        ld(At::StrW, kT3, x, kHdrRc);
+        a.bind(no);
+    }
+    void young(int cell, Label& yes)
+    {
+        ld(At::LdrB, kT3, cell, kHdrGc);
+        std::uint32_t f = 0;
+        A64::rawLogical(VM::kYoungGc & 0xFF, false, &f);
+        a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
+        cond(graph::NE, yes);
+    }
+    void newArr(Id v)
+    {
+        const Node& n = nd(v);
+        const Ins& in = code.code[n.bc];
+        const ObjClass cls = ObjClass(n.aux);
+        const bool sized = n.in[0] != kNo, literal = in.opcode() == Op::NewArray;
+        Label& slow = labels.emplace_back();
+        Label& back = labels.emplace_back();
+        if (sized) {
+            cmpWI(gpr(n.in[0], kT0), int(JSArray::kSmall));
+            cond(graph::HI, slow);
+        }
+        const std::uint32_t site = cls == ObjClass::Array || cls == ObjClass::Arguments ? 0 : B.vm_.arraySiteOf(B.code_, n.bc);
+        B.allocArray(slow, cls, site, B.vm_.allocSiteFor(B.code_, n.bc));
+        if (sized) {
+            a.rawImm(kT3, cls == ObjClass::NumArray ? JSArray::kNumHole : kHole);
+            for (std::uint32_t k = 0; k < JSArray::kSmall; ++k)
+                ld(At::StrX, kT3, 8, std::int32_t(offsetof(JSArray, small) + 8 * k));
+            ld(At::StrW, gpr(n.in[0], kT0), 8, kArrayLength);
+        }
+        const int d = outG(v);
+        movX(d, 8);
+        a.bind(back);
+        if (literal) {
+            coldHelper(v, slow, reinterpret_cast<std::uint64_t>(&helperThunk<jitNewArray>), back, d);
+            return;
+        }
+        Label& done = labels.emplace_back();
+        coldWays(v, slow, [this, x = n.in[0], bc = n.bc](Label&) {
+            if (x != kNo)
+                a.raw(0x2A0003E0u | unsigned(gpr(x, kT0)) << 16 | 1u);  // mov w1, w
+            else
+                a.rawImm(1, 0);
+            Label fine;
+            a.rawImm(kT2, JSArray::kMaxDenseGap);
+            cmpW(1, kT2);
+            cond(graph::LS, fine);
+            a.rawImm(1, ~0ull);
+            a.bind(fine);
+            movX(0, kVm);
+            a.rawImm(2, reinterpret_cast<std::uint64_t>(B.code_));
+            a.rawImm(3, bc);
+            cCall(reinterpret_cast<std::uint64_t>(&graphNewArray));
+            movX(kT3, 8);
+        }, done, d);
+        a.bind(done);
+    }
+    static JSArray* graphNewArray(VM* vm, std::uint32_t n, CodeBlock* code, std::uint32_t index) noexcept
+    {
+        return n == ~0u ? nullptr : scriptVmSsaNewArray(vm, n, code, index);
+    }
+    void newClos(Id v)
+    {
+        const Node& n = nd(v);
+        const Ins& in = code.code[n.bc];
+        const CodeBlock* child = code.children[in.b];
+        const std::uint32_t count = std::uint32_t(child->upvals.size());
+        VM& vm = B.vm_;
+        Label& slow = labels.emplace_back();
+        Label& back = labels.emplace_back();
+        // (Read from the block's list: a whole block, or its copy with its calls in place, takes its place there.)
+        const auto block = [&](int r) {
+            Label own;
+            a.rawImm(kT3, reinterpret_cast<std::uint64_t>(&code.children[in.b]));
+            ld(At::LdrX, r, kT3, 0);
+            ld(At::LdrX, kT3, r, kCbMergedCopy);
+            a.rawZero(false, true, kT3, own);
+            movX(r, kT3);
+            a.bind(own);
+        };
+        block(3);
+        ld(At::LdrB, kT3, 3, kCbMade);
+        cmpWI(kT3, 2);
+        cond(graph::NE, slow);
+        CellHeader h{};
+        h.shape = vm.rootShapeFor(vm.protos.function, 0)->id;
+        h.cls = std::uint8_t(ObjClass::Function);
+        h.flags = cellflags::kYoung;
+        h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
+        B.allocCellHere(JSFunction::bytesFor(count), h, slow, false, vm.allocSiteFor(B.code_, n.bc));
+        ld(At::StrX, kZ, 8, kObjSlots);
+        block(3);
+        ld(At::StrX, 3, 8, kFnCode);
+        ld(At::LdrW, kT3, 3, kCbRefs);
+        a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);
+        ld(At::StrW, kT3, 3, kCbRefs);
+        a.rawImm(kT3, (JSFunction::kLazyProps | (child->constructor ? JSFunction::kConstructor : 0u) | vm.realmBits) | (std::uint64_t(count) << 32));
+        ld(At::StrX, kT3, 8, kFnFlags);
+        for (std::uint32_t k = 0; k < count; ++k) {
+            const int x = value(G.lists[n.ext][k], kT0);
+            retainNew(8, x, G.lists[n.ext][k]);
+            ld(At::StrX, x, 8, std::int32_t(sizeof(JSFunction) + 8 * k));
+        }
+        const int d = outG(v);
+        movX(d, 8);
+        a.bind(back);
+        coldHelper(v, slow, reinterpret_cast<std::uint64_t>(&helperThunk<jitClosure>), back, d);
+    }
+    /// Element `aux` of a literal being made: nobody else has the array, which has room.
+    void stLit(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int o = gpr(n.in[0], kT0), x = value(n.in[1], kT2);
+        const std::uint16_t t = nd(n.in[1]).type;
+        const std::uint32_t k = n.aux;
+        if ((t & ty::Cell) && !plain(n.in[1]))
+            retain(x);  // (arrays count what they hold, young or not)
+        if (t & ty::Num) {
+            // One more number when all before are numbers.
+            Label no;
+            if (t & ~ty::Num) {
+                cmpX(x, kOff);
+                cond(LO, no);
+            }
+            if (!n.cond) {
+                ld(At::LdrW, kT3, o, kArrayPacked);
+                cmpWI(kT3, int(k));
+                cond(NE, no);
+            }
+            a.rawImm(kT3, k + 1);
+            ld(At::StrW, kT3, o, kArrayPacked);
+            a.bind(no);
+        }
+        if (n.imm) {
+            ld(At::StrX, x, o, std::int32_t(offsetof(JSArray, small) + 8 * k));
+        } else {
+            ld(At::LdrX, kT1, o, kArrayElems);
+            ld(At::StrX, x, kT1, std::int32_t(8 * k));
+        }
+        a.rawImm(kT3, k + 1);
+        ld(At::StrW, kT3, o, kArrayLength);
+    }
+    /// Whether the prototype `imm` is on the chain of a value.
+    void instOf(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int o = gpr(n.in[0], kT0), d = outG(v);
+        const std::uint16_t t = nd(n.in[0]).type;
+        Label& bad = out(v);
+        Label no, walk, end;
+        if (t != ty::Obj)
+            checkType(o, ty::Obj, t && !(t & ~ty::Cell), no);
+        ld(At::LdrB, kT3, o, kHdrCls);
+        cmpWI(kT3, int(ObjClass::Proxy));
+        cond(EQ, bad);
+        cmpWI(kT3, int(ObjClass::Function));
+        cond(EQ, bad);
+        std::uint32_t f = 0;
+        A64::rawLogical(kShapeIndexMask, false, &f);
+        movX(kT1, o);
+        a.rawImm(kT2, reinterpret_cast<std::uint64_t>(B.vm_.shapeTable()));
+        a.bind(walk);
+        ld(At::LdrW, kT3, kT1, 0);
+        a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT3);
+        a.rawMemAt(At::LdrX, kT3, kT2, kT3);
+        ld(At::LdrX, kT1, kT3, kShapeProto);
+        a.rawZero(false, true, kT1, no);
+        a.rawImm(kT3, n.imm);
+        cmpX(kT1, kT3);
+        cond(NE, walk);
+        a.rawImm(d, 1);
+        a.rawBranch(end);
+        a.bind(no);
+        a.rawImm(d, 0);
+        a.bind(end);
+    }
     template <class F>
     void coldWays(Id v, Label& entry, F call, Label& back, int result)
     {
-        const std::uint64_t live = A.across[place_];
+        const std::uint64_t live = keptFor(v);
         const std::uint32_t place = place_;
         Label& bad = out(v);
         later.push_back([this, v, live, place, call, result, &entry, &back, &bad] {
@@ -2297,7 +2590,7 @@ struct GraphEmit
             const Loc l = A.at(x, 4 * place_ + 1);
             if (k.rep != Rep::Tag || !(k.type & ty::Cell) || plain(x)) {
                 const Ins& in = code.code[n.bc];
-                const bool read = in.opcode() == Op::Call ? r >= in.b && r <= in.b + 1u + in.c : r == in.a || r == in.b || r == in.c;
+                const bool read = !code.handlers.empty() || (in.opcode() == Op::Call ? r >= in.b && r <= in.b + 1u + in.c : r == in.a || r == in.b || r == in.c);
                 if (!reads || !read)
                     return;
                 if (k.op == NOp::KI32 || k.op == NOp::KF64) {
@@ -2407,6 +2700,26 @@ struct GraphEmit
         Label& hole = labels.emplace_back();
         Label& append = labels.emplace_back();
         Label& done = labels.emplace_back();
+        if (n.aux & 2) {
+            // The site stores into arrays of other classes too: the runtime does those.
+            Label& other = labels.emplace_back();
+            ld(At::LdrB, kT3, o, kHdrCls);
+            cmpWI(kT3, int(cls));
+            cond(NE, other);
+            later.push_back([this, type, &other, &cold, &bad] {
+                a.bind(other);
+                std::uint32_t f = 0;
+                A64::rawLogical(0x3F, false, &f);
+                a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT2);
+                cmpWI(kT2, int(ObjClass::Array));
+                cond(EQ, cold);
+                if (type && !(type & ~ty::Num)) {
+                    cmpWI(kT3, int(ObjClass::TypedArray));
+                    cond(EQ, cold);
+                }
+                a.rawBranch(bad);
+            });
+        }
         if (values) {
             std::uint32_t f = 0;
             ld(At::LdrB, kT3, o, kHdrFlags);
@@ -2648,9 +2961,71 @@ struct GraphEmit
         });
     }
 
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    /// GRAPH_COUNT: how often each template ran, by instruction, printed as the process ends.
+    struct Counted
+    {
+        std::string what;
+        std::uint64_t n = 0;
+    };
+    static std::deque<Counted>& counted()
+    {
+        static std::deque<Counted>& all = *[] {
+            std::atexit([] {
+                std::map<std::string, std::uint64_t> sum;
+                for (const Counted& c : counted())
+                    sum[c.what] += c.n;
+                for (const auto& [what, n] : sum)
+                    std::fprintf(stderr, "ran %llu %s\n", static_cast<unsigned long long>(n), what.c_str());
+            });
+            return new std::deque<Counted>;
+        }();
+        return all;
+    }
+    void countRun(std::uint32_t i, const char* how)
+    {
+        static const bool on = std::getenv("GRAPH_COUNT") != nullptr;
+        if (!on)
+            return;
+        const Ins& in = code.code[i];
+        std::string s = std::string(how) + opName(in.opcode());
+        const auto atom = [&](std::uint32_t k) {
+            const JSValue v = JSValue::cell(reinterpret_cast<CellPtr>(const_cast<void*>(static_cast<const void*>(code.atoms[k]))));
+            return isString(v) ? "." + toUtf8(static_cast<StringCell*>(v.asCell())->text()) : std::string("[symbol]");
+        };
+        if (in.opcode() == Op::GetProp)
+            s += atom(in.c);
+        if (in.opcode() == Op::PutProp || in.opcode() == Op::InitProp || in.opcode() == Op::FieldInit)
+            s += in.b < code.atoms.size() ? atom(in.b) : "";
+        if (in.opcode() == Op::GetElem || in.opcode() == Op::PutElem)
+            s += " prof " + std::to_string(i < code.elemProf.size() ? code.elemProf[i] : 0) + " notes " + std::to_string(i < X.notes.size() ? X.notes[i] : 0);
+        if (in.opcode() == Op::Call || in.opcode() == Op::New) {
+            const JSValue g = B.guessBefore(i, in.b);
+            if (isFunction(g)) {
+                const JSValue nm = getProperty(B.vm_, g, B.vm_.atoms.name);
+                s += std::string(static_cast<JSFunction*>(asObject(g))->flags & JSFunction::kNative ? " native " : " script ") + (isString(nm) ? toUtf8(asString(nm)->text()) : "?");
+            } else {
+                for (std::uint32_t j = i; j-- > 0;)
+                    if (code.code[j].a == in.b && code.code[j].opcode() != Op::Cache) {
+                        s += code.code[j].opcode() == Op::GetProp ? " " + atom(code.code[j].c) : std::string(" by ") + opName(code.code[j].opcode());
+                        break;
+                    }
+            }
+            s += " argc " + std::to_string(in.c);
+        }
+        counted().push_back({s + "  in " + mapName(&code) + "@" + std::to_string(i), 0});
+        a.rawImm(kT3, reinterpret_cast<std::uint64_t>(&counted().back().n));
+        ld(At::LdrX, kT2, kT3, 0);
+        addXI(kT2, kT2, 1);
+        ld(At::StrX, kT2, kT3, 0);
+    }
+#else
+    void countRun(std::uint32_t, const char*) {}
+#endif
     void generic(Id v)
     {
         const std::uint32_t i = nd(v).bc;
+        countRun(i, "");
         Label& back = labels.emplace_back();
         B.back_ = &back;
         B.emit(i);
@@ -2760,6 +3135,7 @@ struct GraphEmit
         a.bind(end);
         later.push_back([this, i, &slow, &end, dst = in.a] {
             a.bind(slow);
+            countRun(i, "slow ");
             Label& back = labels.emplace_back();
             B.back_ = &back;
             B.emit(i);
@@ -2831,6 +3207,7 @@ struct GraphEmit
         }
         case NOp::BrF: branchTo(compare(n), bl, next); return;
         case NOp::BrGen: {
+            countRun(n.bc, "");
             Label& back = labels.emplace_back();
             B.back_ = &back;
             B.way_ = &at_[bl.succs[0]];

@@ -46,6 +46,7 @@
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/host.hpp"
 #include "script/internal/vm/object.hpp"
+#include "script/internal/vm/typed.hpp"
 #include "script/internal/vm/operators.hpp"
 #include "opt_analysis.hpp"
 #include "lir.hpp"

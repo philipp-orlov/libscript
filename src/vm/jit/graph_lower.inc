@@ -10,6 +10,39 @@
 
 static double graphRemainder(double x, double y) noexcept { return remainderOf(x, y); }
 static double graphPower(double x, double y) noexcept { return power(x, y); }
+/// What `key` reads on `cell`, by the megamorphic table, which learns it: borrowed; 0 when that is not a plain read.
+static std::uint64_t graphReadAny(VM* vm, std::uint64_t cell, Key key) noexcept
+{
+    if (!isObject(JSValue::raw(cell)))
+        return 0;
+    JSObject* const o = asObject(JSValue::raw(cell));
+    JSValue found;
+    if (megaGet(*vm, o, key, &found))
+        return found.bits;
+    megaLearnRead(*vm, o, key);
+    return megaGet(*vm, o, key, &found) ? found.bits : 0;
+}
+/// Element `i` of the typed array `cell`: a number, or 0 for what is not that.
+static std::uint64_t graphTypedRead(std::uint64_t cell, std::uint32_t i) noexcept
+{
+    const auto* t = static_cast<const JSTypedArray*>(asObject(JSValue::raw(cell)));
+    if (i >= t->length || t->kind == ElemKind::BigInt64 || t->kind == ElemKind::BigUint64)
+        return 0;
+    return loadNumber(t->kind, t->data + std::size_t(i) * kElemSize[std::size_t(t->kind)]).bits;
+}
+/// What `cell[name]` reads, `name` a name the program made already: 0 when that is no plain read.
+static std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t name) noexcept
+{
+    const JSValue k = JSValue::raw(name);
+    if (!(isString(k) ? asString(k)->interned : isSymbol(k) && !static_cast<ecmascript::SymbolCell*>(k.asCell())->isPrivate))
+        return 0;
+    if (JSObject* const o = isObject(JSValue::raw(cell)) ? asObject(JSValue::raw(cell)) : nullptr; o && o->cls() == ObjClass::Plain && o->isDictionary(*vm)) {
+        std::uint8_t attrs = 0;
+        if (const JSValue* slot = o->findOwn(*vm, k.asCell(), &attrs); slot && !(attrs & attr::kAccessor))
+            return slot->bits;
+    }
+    return graphReadAny(vm, cell, k.asCell());
+}
 
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
 int graphCount = 0;  ///< compiles so far, for the switches that name one
@@ -625,12 +658,52 @@ struct GraphLower
         at(v).aux = c;
         results(0);
     }
+    /// The same for a template that runs no script here, and changes what `writes` says (`mm`); the first register it writes
+    /// is of `type`.
+    void quiet(std::uint16_t type = graph::ty::Any, std::uint16_t writes = 0)
+    {
+        const std::uint32_t c = callFrame(code.nregs);
+        const Id v = make(NOp::Generic, 0);
+        at(v).aux = c;
+        at(v).cond = 1;
+        at(v).imm = writes;
+        results(0, type);
+    }
+    /// Register `r` holds no object from here on; false when that has failed.
+    bool prim(unsigned r)
+    {
+        if (within(typeReg(r), graph::ty::Prim))
+            return true;
+        if (noted(i_, graph::note::Shape) || !(think(r) & graph::ty::Prim))
+            return false;
+        ckType(asTag(reg(r)), graph::ty::Prim);
+        return true;
+    }
+    /// An operator the templates do, of two registers (`rb` past the registers: of one): quiet between values that are no objects.
+    void operatorOf(Op op, unsigned ra, unsigned rb)
+    {
+        using namespace graph;
+        const bool one = rb >= code.nregs;
+        const std::uint16_t ta = think(ra), tb = one ? ta : think(rb);
+        const bool big = !noted(i_, note::Shape) && op != Op::UShr && op != Op::UShrI && (op == Op::Add ? within(ta, ty::Big) || within(tb, ty::Big) : prof(i_) == 8) &&
+                         (ta & ty::Big) && (tb & ty::Big);
+        if (big) {
+            ckType(asTag(reg(ra)), ty::Big);
+            if (!one)
+                ckType(asTag(reg(rb)), ty::Big);
+            return quiet(ty::Big);
+        }
+        if (!prim(ra) || (!one && !prim(rb)))
+            return generic();
+        const bool text = op == Op::Add && (within(typeReg(ra), ty::Str) || (!one && within(typeReg(rb), ty::Str)));
+        quiet(text ? ty::Str : ty::Prim);
+    }
     /// The registers the instruction wrote, from `k` on, read from the frame.
-    void results(std::size_t k)
+    void results(std::size_t k, std::uint16_t type = graph::ty::Any)
     {
         const auto& wr = F.eff[i_].wr;
         for (; k < wr.size(); ++k) {
-            const Id l = make(NOp::LdFrame, graph::ty::Any);
+            const Id l = make(NOp::LdFrame, k ? std::uint16_t(graph::ty::Any) : type);
             at(l).aux = wr[k];
             def(l, k);
         }
@@ -642,7 +715,7 @@ struct GraphLower
         const std::uint16_t ta = think(ra), tb = imm ? std::uint16_t(ty::Int) : think(rb);
         const Arith how = (op == Op::Add && (within(ta, ty::Str) || within(tb, ty::Str))) ? kGeneric : arith(i_, op, ta, tb);
         if (how == kGeneric)
-            return generic();
+            return operatorOf(op, ra, imm ? code.nregs : rb);
         const Id va = reg(ra), vb = imm ? kint(k) : reg(rb);
         if (how == kInt) {
             const Id a = asI32(va), b = asI32(vb);
@@ -863,9 +936,27 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
-        if (noted(i_, note::Shape | note::Miss))
+        if (noted(i_, note::Miss))
             return false;
         const Id o = asTag(reg(in.b));
+        const std::uint8_t met = baseKinds_[F.real(name_[in.b])];
+        const std::uint8_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
+        if (noted(i_, note::Shape) || (met & ~plain & ~elemprof::kOther)) {
+            // Typed arrays too, those whose prototype has the `length` made.
+            VM& vm = B.vm_;
+            std::uint32_t shapes[2] = {0, 0};
+            for (int k = 0; k < 2; ++k)
+                if (vm.typedLengthKnown(vm.typedLengthProto[k]))
+                    shapes[shapes[0] ? 1 : 0] = vm.rootShapeFor(vm.typedLengthProto[k], 0)->id;
+            if (!shapes[0])
+                return false;
+            ckEpoch();
+            const Id v = make(NOp::LdLenAny, ty::Int, o, ckType(o, ty::Cell));
+            at(v).aux = shapes[0];
+            at(v).imm = shapes[1];
+            def(v);
+            return true;
+        }
         if (within(at(o).type, ty::Str) || within(think(in.b), ty::Str) || isStrBase(name_[in.b])) {
             const Id s = ckType(o, ty::Str);
             def(make(NOp::LdStrLen, ty::Int, o, s));
@@ -1092,7 +1183,18 @@ struct GraphLower
             return true;
         }
         const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
-        if (ep & ~plain)
+        if (ep == elemprof::kNamed) {
+            if (noted(i_, note::Miss) || !(think(in.c) & (ty::Str | ty::Sym)))
+                return false;
+            ckObj(o);
+            const Id k = asTag(reg(in.c));
+            ckType(k, ty::Cell);
+            const Id v = callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadNamed), {CCallee::kVm, 0, 1}, o, k);
+            def(v);
+            return true;
+        }
+        const std::uint16_t numbers = elemprof::kFloat64 | elemprof::kInt32 | elemprof::kUint8 | elemprof::kOtherTyped;
+        if (ep & ~(plain | numbers))
             return false;
         ObjClass cls;
         if (!oneClass(ep, &cls) || noted(i_, note::Miss)) {
@@ -1100,7 +1202,7 @@ struct GraphLower
                 return false;
             // Of several classes, or with places nothing is at: one node looks at it all.
             const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, index(in.c), ckObj(o));
-            at(v).aux = ep ? ep & plain : std::uint32_t(elemprof::kArray);
+            at(v).aux = ep & plain ? std::uint32_t(ep) : ep | std::uint32_t(elemprof::kArray);
             def(v);
             return true;
         }
@@ -1151,9 +1253,24 @@ struct GraphLower
         }
         const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
         ObjClass cls;
-        if ((ep & ~plain) || !oneClass(ep, &cls))
+        const std::uint16_t numbers = elemprof::kFloat64 | elemprof::kInt32 | elemprof::kUint8 | elemprof::kOtherTyped;
+        if ((ep & ~(plain | numbers)) || (ep && !(ep & plain)))
             return false;
         const std::uint16_t tx = think(in.c);
+        if (!oneClass(ep, &cls)) {
+            // The most general of them in place (what arrays of whole numbers turn into), the others by the runtime.
+            if (noted(i_, note::Miss))
+                return false;
+            const Id idx = index(in.b);
+            const Id x = asTag(reg(in.c));
+            const Id tok = ckObj(o);
+            const Id v = make(NOp::PutElem, 0, o, idx, x);
+            at(v).in[3] = tok;
+            at(v).aux = 3;
+            at(v).cond = std::uint8_t(ep & elemprof::kArray ? ObjClass::Array : ep & elemprof::kNumArray ? ObjClass::NumArray : ObjClass::IntArray);
+            at(v).state = here();
+            return true;
+        }
         if (cls != ObjClass::Array && !noted(i_, note::Miss)) {
             // A number over a number: no more than the store.
             const bool dbl = cls == ObjClass::NumArray;
@@ -1647,6 +1764,62 @@ struct GraphLower
         return v;
     }
 
+    /// Whether cells are made in place here.
+    bool inPlace() const { return mem::LocalHeap::kCanPopInline && !B.vm_.ctx.options.memoryLimit; }
+    /// Array literals being made: the array, how many elements it has, whether all are numbers.
+    struct Literal
+    {
+        Id array;
+        std::uint32_t n;
+        bool numbers;
+        std::uint32_t end;
+    };
+    std::map<unsigned, Literal> literals_;
+    /// `new Array(n)`.
+    bool newNative()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const JSValue f = noted(i_, note::Shape | note::NotInt | note::NotNum) || !inPlace() ? JSValue::undefined() : B.ssaNewArrayPlan(i_);
+        if (f.isUndefined() || f.bits != B.vm_.arrayConstructor.bits)
+            return false;
+        ckBits(asTag(reg(in.b)), f.bits);
+        const Id n = in.c ? asI32(reg(in.b + 2u)) : kNo;
+        const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
+        const Id v = make(NOp::NewArr, ty::Obj, n);
+        at(v).aux = std::uint32_t(!B.vm_.arrayKinds || (ep & elemprof::kArray) ? ObjClass::Array : ep & elemprof::kNumArray ? ObjClass::NumArray : ObjClass::IntArray);
+        at(v).state = here();
+        def(v);
+        return true;
+    }
+    /// `v instanceof f` for a function whose `prototype` is where it is made: a walk along the shapes' prototypes.
+    bool instanceOf()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        VM& vm = B.vm_;
+        if (vm.proxyAsProto || noted(i_, note::Shape))
+            return false;
+        const Id fv = asTag(reg(in.c));
+        const JSValue g = at(fv).op == NOp::KTag ? JSValue::raw(at(fv).imm) : B.guessBefore(i_, in.c);
+        if (!isFunction(g))
+            return false;
+        auto* const f = static_cast<JSFunction*>(asObject(g));
+        if ((f->flags & (JSFunction::kLazyProps | JSFunction::kBound)) || !vm.prototypeAt2(f) || !isObject(*f->slotAt(2)) ||
+            (vm.hasInstanceSeen && vm.inheritsHasInstance(f)))
+            return false;
+        const JSValue want = *f->slotAt(2);
+        B.holdValue(g);
+        B.holdValue(want);
+        ckEpoch();
+        ckBits(fv, g.bits);
+        const Id k = konst(g);
+        const Id tok = ckShape(k, f->h.shape);
+        ckBits(ldSlot(k, f->h.shape, 2, f->h.aux, tok), want.bits);
+        def(make1(NOp::InstOf, ty::Bool, asTag(reg(in.b)), reinterpret_cast<std::uint64_t>(asObject(want))));
+        return true;
+    }
+
     // ---- the ends of blocks ----
     void branch(Id c, bool jumpWhen)
     {
@@ -1671,7 +1844,7 @@ struct GraphLower
         at(k).cond = graph::NE;
         at(k).flag |= graph::kFImm;
     }
-    void branchGeneric()
+    void branchGeneric(bool calm = false)
     {
         using namespace graph;
         GBlock& b = G.blocks[b_];
@@ -1680,6 +1853,7 @@ struct GraphLower
         const std::uint32_t c = callFrame(code.nregs);
         const Id v = make(NOp::BrGen, 0);
         at(v).aux = c;
+        at(v).cond = calm;
         std::swap(b.succs[0], b.succs[1]);  // (taken when the jump is)
         ended_ = true;
     }
@@ -1687,7 +1861,7 @@ struct GraphLower
     {
         const Id c = compare(op, ra, rb, imm, k);
         if (c == kNo)
-            branchGeneric();
+            branchGeneric(G.blocks[b_].succs.size() > 1 && prim(ra) && (imm || prim(rb)));
         else
             branch(c, jumpWhen);
     }
@@ -1844,7 +2018,7 @@ struct GraphLower
         case Op::Neg: {
             const Arith how = arith(i_, op, think(in.b), ty::Int);
             if (how == kGeneric)
-                return generic();
+                return operatorOf(op, in.b, code.nregs);
             if (how == kInt) {
                 const Id a = asI32(reg(in.b));
                 const Id z = make(NOp::CkI, 0, a);  // (zero makes a double)
@@ -1860,8 +2034,13 @@ struct GraphLower
             if (within(typeReg(in.b), ty::Num))
                 return def(reg(in.b));
             const Arith how = arith(i_, op, think(in.b), ty::Int);
-            if (how == kGeneric || typeReg(in.b) == ty::Bool)
-                return generic();
+            if (how == kGeneric || typeReg(in.b) == ty::Bool) {
+                if (op == Op::ToNumeric && !noted(i_, note::Shape) && (think(in.b) & ty::Big) && prof(i_) == 8) {
+                    ckType(asTag(reg(in.b)), ty::Big);
+                    return def(reg(in.b));
+                }
+                return operatorOf(Op::Sub, in.b, code.nregs);
+            }
             def(how == kInt ? asI32(reg(in.b), false) : asF64(reg(in.b)));
             return;
         }
@@ -1870,7 +2049,7 @@ struct GraphLower
             const bool imm = op != Op::BitAnd && op != Op::BitOr && op != Op::BitXor && op != Op::Shl && op != Op::Shr && op != Op::UShr;
             const std::uint16_t ta = think(in.b), tb = imm ? std::uint16_t(ty::Int) : think(in.c);
             if (noted(i_, note::NotNum) || (prof(i_) & 8) || !(ta & (ty::Num | ty::Bool)) || !(tb & (ty::Num | ty::Bool)))
-                return generic();
+                return operatorOf(op, in.b, imm ? code.nregs : in.c);
             const Id a = asBits(reg(in.b));
             const Id b = op == Op::BitNot ? kint(-1) : imm ? kint(imm16()) : asBits(reg(in.c));
             NOp what = NOp::XorI;
@@ -1891,11 +2070,11 @@ struct GraphLower
         }
         case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge: case Op::Eq: case Op::StrictEq: {
             const Id c = compare(op, in.b, in.c, false, 0);
-            return c == kNo ? generic() : def(c);
+            return c != kNo ? def(c) : prim(in.b) && prim(in.c) ? quiet(ty::Bool) : generic();
         }
         case Op::Ne: case Op::StrictNe: {
             const Id c = compare(op, in.b, in.c, false, 0);
-            return c == kNo ? generic() : def(make(NOp::NotB, ty::Bool, c));
+            return c != kNo ? def(make(NOp::NotB, ty::Bool, c)) : prim(in.b) && prim(in.c) ? quiet(ty::Bool) : generic();
         }
         case Op::Not: def(make(NOp::NotB, ty::Bool, asBool(reg(in.b)))); return;
         case Op::GetProp:
@@ -1930,6 +2109,125 @@ struct GraphLower
             if (!putElem())
                 generic();
             return;
+        case Op::NewObject:
+            if (!inPlace())
+                return quiet(ty::Obj);
+            newObject(B.vm_.rootShapeFor(B.vm_.protos.object, std::uint8_t(in.b))->id, in.b | 0xFFFFFFu << 8);
+            return;
+        case Op::NewBox: {
+            if (!inPlace())
+                return quiet(ty::Box);
+            const Id v = make(NOp::NewBox, ty::Box, asTag(reg(in.a)));
+            at(v).state = here();
+            def(v);
+            return;
+        }
+        case Op::Closure: {
+            const CodeBlock* child = code.children[in.b];
+            const std::uint32_t n = std::uint32_t(child->upvals.size());
+            if (!inPlace() || JSFunction::bytesFor(n) > 128 || JSFunction::outOfLine(n) || (child->flags & CodeBlock::kGenerator))
+                return quiet(ty::Obj);
+            std::vector<Id> boxes;
+            for (const UpvalDesc& d : child->upvals)
+                boxes.push_back(d.fromParentLocal ? asTag(reg(d.index + in.c)) : make1(NOp::LdUpBox, ty::Box, kNo, d.index));
+            const Id v = make(NOp::NewClos, ty::Obj);
+            at(v).state = here();
+            at(v).ext = std::uint32_t(G.lists.size());
+            G.lists.push_back(std::move(boxes));
+            def(v);
+            return;
+        }
+        case Op::NewArray: {
+            literals_.erase(in.a);
+            if (!inPlace() || in.b > JSArray::kSmall || numberLiteralAt(code, i_))
+                return quiet(ty::Obj);
+            const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
+            const bool grows = in.c == 1 && B.vm_.arrayKinds;
+            const ObjClass cls = in.c == 2                       ? ObjClass::Arguments
+                                 : !grows || (ep & elemprof::kArray) ? ObjClass::Array
+                                 : ep & elemprof::kNumArray      ? ObjClass::NumArray
+                                                                 : ObjClass::IntArray;
+            const Id v = make(NOp::NewArr, ty::Obj);
+            at(v).aux = std::uint32_t(cls);
+            at(v).state = here();
+            def(v);
+            if (in.c == 0 || in.c == 2) {
+                // (Up to the next loop: a spread pushes in one.)
+                std::uint32_t end = std::uint32_t(code.code.size());
+                for (const FBlock& f : F.blocks)
+                    if (f.header && f.start > i_)
+                        end = std::min(end, f.start);
+                literals_[in.a] = Literal{v, 0, true, end};
+            }
+            return;
+        }
+        case Op::ArrayPush: {
+            if (numberLiteralPush(code, i_))
+                return;
+            const auto it = literals_.find(in.a);
+            if (it == literals_.end() || it->second.array != reg(in.a) || i_ >= it->second.end || it->second.n >= JSArray::kSmall)
+                return quiet(ty::Any, mm::Elem | mm::Len);
+            Literal& l = it->second;
+            const Id x = asTag(reg(in.b));
+            const Id v = make(NOp::StLit, 0, l.array, x);
+            at(v).aux = l.n++;
+            at(v).cond = l.numbers;
+            at(v).imm = 1;
+            l.numbers = l.numbers && within(at(x).type, ty::Num);
+            return;
+        }
+        case Op::Append: case Op::Unshare:
+            // (`s += x` in place; or the array a spread goes into: a new one's, but what it takes may run script.)
+            literals_.erase(in.a);
+            return !noted(i_, note::Shape) && within(think(in.a), ty::Str) && prim(in.a) && (op == Op::Unshare || prim(in.b)) ? quiet() : generic();
+        case Op::ToString: case Op::ToConcat: return prim(in.b) ? quiet(op == Op::ToString ? ty::Str | ty::Num : ty::Any) : generic();
+        case Op::StrCat: return quiet(ty::Str);
+        case Op::NewRegExp: return quiet(ty::Obj);
+        case Op::InstanceOf:
+            if (!instanceOf())
+                generic();
+            return;
+        case Op::ArgCount: def(make(NOp::LdArgc, ty::Int)); return;
+        case Op::CheckBound: case Op::CheckUnbound: {
+            const Id v = asTag(reg(in.a));
+            if (noted(i_, note::Shape | note::Miss))
+                return generic();
+            if (op == Op::CheckBound)
+                ckBits(v, JSValue::boolean(true).bits);
+            else
+                ckNot(v, JSValue::boolean(true).bits);
+            return;
+        }
+        case Op::CheckDerivedRet: {
+            const Id v = asTag(reg(in.a));
+            if (at(v).type == ty::Obj)
+                return;
+            if (at(v).type != ty::Undef || noted(i_, note::Shape))
+                return generic();
+            ckBits(asTag(reg(in.b)), JSValue::boolean(true).bits);
+            return;
+        }
+        case Op::FreshThisIfBound: {
+            const Id v = asTag(reg(in.b));
+            if (at(v).op == NOp::KTag && at(v).imm != JSValue::boolean(true).bits)
+                return def(reg(in.a));
+            generic();
+            return;
+        }
+        case Op::FieldInit: {
+            // The function running is most often the only one of its code: what it has is a constant then.
+            const JSFunction* only = code.made == 1 && code.only && code.only->code == &code ? code.only : nullptr;
+            if (!only || noted(i_, note::Shape))
+                return quiet();
+            B.holdValue(toJSValue(only));
+            ckBits(make(NOp::LdFn, ty::Obj), toJSValue(only).bits);
+            const JSValue init = only->h.flags & cellflags::kHasRare ? const_cast<JSFunction*>(only)->rare()->fieldInit : JSValue::undefined();
+            const bool some = isFunction(init);
+            if (some)
+                B.holdValue(init);
+            def(konst(some ? init : JSValue::undefined()));
+            return;
+        }
         case Op::TypeOf: def(make(NOp::TypeOf, ty::Str, asTag(reg(in.b)))); return;
         case Op::GetUpval: case Op::GetBox: getBox(); return;
         case Op::PutUpval: case Op::PutBox: putBox(); return;
@@ -1952,7 +2250,7 @@ struct GraphLower
                 generic();
             return;
         case Op::New:
-            if (!newOf())
+            if (!newOf() && !newNative())
                 generic();
             return;
         // ---- jumps ----

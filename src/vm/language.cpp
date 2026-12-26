@@ -284,7 +284,7 @@ Value runProgram(ContextImpl& ctx, CompiledUnit& unit, const std::vector<Value>&
 }  // namespace
 
 /// While the script `source` is parsed and compiled: the functions that scripts before it had, when it is large enough to
-/// have functions left to compile. Its own are kept for the next one.
+/// have functions left to compile.
 struct ScriptTexts
 {
     ecmascript::FunctionTexts* texts = nullptr;
@@ -297,11 +297,6 @@ struct ScriptTexts
         texts = vm.functionTexts.get();
         texts->begin();
     }
-    ~ScriptTexts()
-    {
-        if (texts)
-            texts->end();
-    }
 };
 
 JSValue VM::evalSource(std::string_view source, std::string_view name)
@@ -313,7 +308,10 @@ JSValue VM::evalSource(std::string_view source, std::string_view name)
         parser.useTexts(known.texts);
         const FunctionNotes notes(parser, source, known.texts);
         ecmascript::NodePtr tree = parser.parseProgram();
-        code = compileProgram(*this, *tree, name, ownSource(source), /*lazy=*/true, false, false, notes.functions());
+        const std::shared_ptr<const std::string_view> own = ownSource(source);
+        code = compileProgram(*this, *tree, name, own, /*lazy=*/true, false, false, notes.functions());
+        if (known.texts)
+            known.texts->keep(own, notes.functions());
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
     } catch (const std::bad_alloc&) {
@@ -372,7 +370,10 @@ JSValue VM::evalIndirect(std::string_view source, bool* compiled)
         parser.useTexts(known.texts);
         const FunctionNotes notes(parser, source, known.texts);
         ecmascript::NodePtr tree = parser.parseProgram();
-        code = compileEval(*this, *tree, "<eval>", ownSource(source), {}, false, 0, {}, {}, {}, /*lazy=*/true, {}, notes.functions());
+        const std::shared_ptr<const std::string_view> own = ownSource(source);
+        code = compileEval(*this, *tree, "<eval>", own, {}, false, 0, {}, {}, {}, /*lazy=*/true, {}, notes.functions());
+        if (known.texts)
+            known.texts->keep(own, notes.functions());
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
     } catch (const std::bad_alloc&) {

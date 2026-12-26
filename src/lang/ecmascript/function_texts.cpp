@@ -61,52 +61,61 @@ std::uint64_t FunctionTexts::hashOf(std::string_view text) noexcept
 void FunctionTexts::begin()
 {
     ++program_;
-    open_ = true;
-    for (auto it = functions_.begin(); it != functions_.end();) {
-        auto& list = it->second;
-        const std::size_t before = list.size();
-        list.erase(std::remove_if(list.begin(), list.end(), [&](const auto& f) { return f->used + kKept < program_; }), list.end());
-        count_ -= before - list.size();
-        it = list.empty() ? functions_.erase(it) : std::next(it);
+    for (auto p = programs_.begin(); p != programs_.end();) {
+        if (p->used + kKept >= program_) {
+            ++p;
+            continue;
+        }
+        if (p->listed)
+            for (auto it = functions_.begin(); it != functions_.end();) {
+                auto& list = it->second;
+                const std::size_t before = list.size();
+                list.erase(std::remove_if(list.begin(), list.end(), [&](const Known& k) { return k.program == &*p; }), list.end());
+                count_ -= before - list.size();
+                it = list.empty() ? functions_.erase(it) : std::next(it);
+            }
+        p = programs_.erase(p);
     }
-    seenBefore_.swap(seen_);
-    seen_.assign(kSeenWords, 0);
+    for (Program& p : programs_)
+        if (!p.listed)
+            list(p);
 }
 
-const FunctionText* FunctionTexts::find(std::string_view rest, bool isDeclaration)
+void FunctionTexts::list(Program& program)
+{
+    program.listed = true;
+    for (const auto& [start, f] : program.functions->functions) {
+        if (f.isArrow || f.size < kKnownBytes || count_ >= kMost)
+            continue;
+        auto& list = functions_[hashOf(program.source->substr(start))];
+        if (list.size() < kAlike) {
+            list.push_back(Known{&f, &program});
+            ++count_;
+        }
+    }
+}
+
+const FunctionSummary* FunctionTexts::find(std::string_view rest, bool isDeclaration)
 {
     if (!count_ || rest.size() < kKnownBytes)
         return nullptr;
     const auto it = functions_.find(hashOf(rest));
     if (it == functions_.end())
         return nullptr;
-    for (const auto& f : it->second)
-        if (f->isDeclaration == isDeclaration && f->size <= rest.size() && std::memcmp(f->text().data(), rest.data(), f->size) == 0) {
-            f->used = program_;
-            return f.get();
+    for (const Known& k : it->second) {
+        const FunctionSummary& f = *k.function;
+        if (f.isDeclaration == isDeclaration && f.size <= rest.size() && std::memcmp(k.program->source->data() + f.start, rest.data(), f.size) == 0) {
+            k.program->used = lastFound_ = program_;
+            return &f;
         }
+    }
     return nullptr;
 }
 
-bool FunctionTexts::wanted(std::string_view text)
+void FunctionTexts::keep(std::shared_ptr<const std::string_view> source, std::shared_ptr<const ProgramFunctions> functions)
 {
-    if (!open_ || text.size() < kKnownBytes)
-        return false;
-    const std::uint64_t h = hashOf(text);
-    const std::size_t word = (h >> 6) % kSeenWords;
-    const std::uint64_t bit = std::uint64_t(1) << (h & 63);
-    seen_[word] |= bit;
-    if (seenBefore_.empty() || !(seenBefore_[word] & bit) || count_ >= kMost)
-        return false;
-    const auto it = functions_.find(h);
-    return it == functions_.end() || it->second.size() < kAlike;
-}
-
-void FunctionTexts::add(std::unique_ptr<FunctionText> function)
-{
-    function->used = program_;
-    functions_[hashOf(function->text())].push_back(std::move(function));
-    ++count_;
+    if (source && functions && !functions->functions.empty())
+        programs_.push_back(Program{std::move(source), std::move(functions), program_});
 }
 
 }  // namespace ecmascript

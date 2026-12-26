@@ -18,11 +18,11 @@ until then it is a stub that knows its header and the variables it captures. The
 when it has read it. A summary stands for it (`FunctionSummary`: place, name, parameters, the names it mentions). All
 stubs of one program share its summaries, so a stub that is parsed at its first call steps over the functions inside it.
 
-A large script often comes again with small changes. `FunctionTexts` keeps what a stub needs, by the function's text, once two
-scripts in a row had a function that starts alike. The parser then compares the text and steps over it
-(`NodeExtra::known` is its summary), with no tokens and no tree. A function that has to be compiled at once after all is parsed then
-(`Compiler::whole`). Once functions came again, smaller ones are left to compile too (`ProgramFunctions::least`). Only an indirect `eval` and `VM::evalSource` use it, and a function is forgotten after four large
-scripts without it.
+A large script often comes again with small changes. `FunctionTexts` keeps the summaries and the text of the last few large
+scripts. When the next one begins, it lists their functions by the start of the text. The parser then compares the text and steps
+over it (`NodeExtra::known` is its summary), with no tokens and no tree. A function that has to be compiled at once after all is parsed then
+(`Compiler::whole`). Once functions came again, smaller ones are left to compile too (`ProgramFunctions::least`). Only an indirect `eval` and `VM::evalSource` use it, and a script is forgotten after four large
+scripts that had nothing of it.
 
 ## Using it
 

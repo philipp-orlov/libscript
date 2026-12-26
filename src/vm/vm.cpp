@@ -32,6 +32,7 @@ VM::VM(ContextImpl& context) : ctx(context)
 {
     ctx.vmPointer_ = this;
     interruptSet = &ctx.interruptSet;
+    jsonNoKeys[1].clean = jsonNoKeys[1].bytewise = true;
     for (JSValue& v : smallStrings)
         v = JSValue::undefined();
     // 2^23 ids, eight bytes each, reserved once so that the table never moves.

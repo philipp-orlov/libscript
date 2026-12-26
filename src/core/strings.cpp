@@ -187,24 +187,13 @@ std::size_t formatNumber(double d, Char* out) noexcept
         decimal::writeDigits(p, whole, count);
         return std::size_t(p + count - out);
     }
-    // The usual fraction: its digits go to their place at once.
+    // The usual fraction.
     if (a >= 1e-6 && a < 9007199254740992.0) {
-        int exponent;
-        const std::uint64_t digits = decimal::shortest(a, &exponent);
-        const int count = decimal::length(digits), point = count + exponent;
-        if (point <= 0) {
-            *p++ = u'0';
-            *p++ = u'.';
-            for (int i = 0; i < -point; ++i)
-                *p++ = u'0';
-            decimal::writeDigits(p, digits, count);
-            return std::size_t(p + count - out);
-        }
-        decimal::writeDigits(p + 1, digits, count);
-        for (int i = 0; i < point; ++i)
-            p[i] = p[i + 1];
-        p[point] = u'.';
-        return std::size_t(p + count + 1 - out);
+        std::uint8_t bytes[decimal::kFractionRoom];
+        const std::size_t n = std::size_t(decimal::writeFraction(bytes, a, std::uint64_t(a)) - bytes);
+        for (std::size_t i = 0; i < n; ++i)
+            p[i] = Char(bytes[i]);
+        return std::size_t(p + n - out);
     }
 
     const base::ShortestDigits shortest = shortestDigits(a);

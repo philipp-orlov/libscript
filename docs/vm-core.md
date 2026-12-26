@@ -299,7 +299,7 @@ Elsewhere for speed: `&&`, `||` and `!` in a test are jumps, not values; arrays 
 cell; array literals of up to four elements are made in compiled code; `s += t` appends in place into a string only its
 register holds; `JSON.parse` and `JSON.stringify` have a short way (`json_fast.inc`) that runs no script: the reader
 follows known shape transitions and keeps the strings of a text once, the writer makes bytes with the quoted names of a
-shape kept, and what either does not take it leaves to the long way as a whole; decimals are read and written without the
+shape kept (`Shape::jsonKeys`) and marks a string that has nothing to escape (`StringCell::kPlainJson`), and what either does not take it leaves to the long way as a whole; decimals are read and written without the
 library when they are of usual size (`decimal.hpp`); a cycle collection that finds little to free
 waits until the cells have grown fourfold; `String.fromCharCode`, `Array.prototype.map`/`filter`/`forEach` and short
 decimals in `Number.prototype.toString` have fast paths; `MulI` wraps when its result only reaches `ToInt32`.

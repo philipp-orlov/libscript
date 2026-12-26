@@ -3894,7 +3894,7 @@ void clearShapeKeys(VM::JsonShapeKeys& k) noexcept
     k.written.clear();
     k.bytes.clear();
     k.shape = 0;
-    k.clean = false;
+    k.clean = k.bytewise = false;
 }
 
 /// Name `n` of `keys`, quoted, with its colon.
@@ -3907,8 +3907,10 @@ inline StringView jsonQuotedName(const VM::JsonShapeKeys& keys, std::size_t n) n
 /// The names of the plain objects of `shape`, if they are kept.
 inline VM::JsonShapeKeys* jsonKeysOf(VM& vm, std::uint32_t shape) noexcept
 {
-    VM::JsonShapeKeys* const pair = &vm.jsonShapes[shape % (VM::kJsonShapes / 2) * 2];
-    return pair[0].shape == shape ? &pair[0] : pair[1].shape == shape ? &pair[1] : nullptr;
+    const Shape* const s = vm.shapeById(shape);
+    if (s->flags & Shape::kRoot) [[unlikely]]
+        return &vm.jsonNoKeys[s->proto == vm.protos.object];
+    return static_cast<VM::JsonShapeKeys*>(s->jsonKeys);
 }
 
 /// The names of `o`, a plain object that is no dictionary, into `keys`. False, and `keys` empty, when one of them is an
@@ -3943,7 +3945,9 @@ bool jsonReadKeys(VM& vm, JSObject* o, Key toJson, VM::JsonShapeKeys& keys)
         narrow = narrow && c <= 0xFF;
     for (std::size_t i = 0; narrow && i < keys.slots.size(); ++i) {
         const StringView name = jsonQuotedName(keys, i);
-        keys.written.push_back({{}, std::uint32_t(name.size() + 1), keys.slots[i], std::uint32_t(keys.bytes.size())});
+        const std::uint32_t slot = keys.slots[i], inside = o->h.aux;
+        const std::int32_t at = slot < inside ? std::int32_t(JSObject::kHeaderBytes + 8 * slot) : ~std::int32_t(slot - inside);
+        keys.written.push_back({{}, std::uint32_t(name.size() + 1), at, std::uint32_t(keys.bytes.size())});
         keys.bytes.push_back(',');
         for (const char16_t c : name)
             keys.bytes.push_back(std::uint8_t(c));
@@ -3954,18 +3958,29 @@ bool jsonReadKeys(VM& vm, JSObject* o, Key toJson, VM::JsonShapeKeys& keys)
     keys.quoted.append(8, u' ');  // (a name is copied eight units at a time)
     keys.shape = o->h.shape;
     keys.clean = shape->proto == vm.protos.object && shape->indexOf(toJson) < 0;
+    keys.bytewise = keys.clean && narrow;
     return true;
 }
 
-/// The names of the plain objects of the shape of `o`, kept from now on in one of the shape's two entries: an empty one,
-/// or by turns one that no object being written uses. Null when they cannot be.
+/// The names of the plain objects of the shape of `o`, kept from now on. Null when they cannot be: also when they would
+/// take the place of names that an object being written uses.
 VM::JsonShapeKeys* jsonLearnKeys(VM& vm, JSObject* o, Key toJson)
 {
-    VM::JsonShapeKeys* const pair = &vm.jsonShapes[o->h.shape % (VM::kJsonShapes / 2) * 2];
-    VM::JsonShapeKeys* into = &pair[pair[0].shape == 0 ? 0 : pair[1].shape == 0 ? 1 : vm.jsonShapeTurn++ & 1];
-    if (into->busy)
-        into = &pair[into == pair];
-    return !into->busy && jsonReadKeys(vm, o, toJson, *into) ? into : nullptr;
+    const std::size_t place = vm.jsonShapeTurn % VM::kJsonShapes;
+    if (place == vm.jsonShapes.size())
+        vm.jsonShapes.push_back(std::make_unique<VM::JsonShapeKeys>());
+    VM::JsonShapeKeys* const into = vm.jsonShapes[place].get();
+    if (into->busy) {
+        ++vm.jsonShapeTurn;
+        return nullptr;
+    }
+    if (Shape* before = vm.shapeById(into->shape); before && before->jsonKeys == into)
+        before->jsonKeys = nullptr;
+    if (!jsonReadKeys(vm, o, toJson, *into))
+        return nullptr;
+    ++vm.jsonShapeTurn;
+    o->shapeOf(vm)->jsonKeys = into;
+    return into;
 }
 
 /// A value that is no object, where nothing looks at it first: 1 when it was written (after `before` when that is a

@@ -3666,11 +3666,15 @@ struct Pass
                 if (t.cond)
                     std::swap(b.succs[0], b.succs[1]);
                 const std::uint32_t block = t.block;
+                const Id was = t.in[0];
                 t = Node(c);
                 t.op = op;
                 t.rep = Rep::None;
                 t.type = 0;
                 t.block = block;
+                // (Its way out is the branch's now: `dead` would leave the test where it is for that.)
+                g.nodes[was] = Node{};
+                b.code.erase(std::find(b.code.begin(), b.code.end(), was));
                 continue;
             }
             if (c.op != NOp::CmpI && c.op != NOp::CmpF && c.op != NOp::CmpT)

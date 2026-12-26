@@ -3321,9 +3321,15 @@ struct GraphEmit
         const Node& n = nd(v);
         const std::uint16_t t = nd(n.in[0]).type;
         Label& bad = out(v);
-        Label walk;
+        Label walk, yes;
         if (t != ty::Obj)
             checkType(o, ty::Obj, t && !(t & ~ty::Cell), no);
+        if (n.aux) {
+            ld(At::LdrW, kT3, o, 0);
+            a.rawImm(kT2, n.aux);
+            cmpW(kT3, kT2);
+            cond(EQ, yes);
+        }
         ld(At::LdrB, kT3, o, kHdrCls);
         cmpWI(kT3, int(ObjClass::Proxy));
         cond(EQ, bad);
@@ -3342,6 +3348,7 @@ struct GraphEmit
         a.rawImm(kT3, n.imm);
         cmpX(kT1, kT3);
         cond(NE, walk);
+        a.bind(yes);
         return kAlways;
     }
     template <class F>

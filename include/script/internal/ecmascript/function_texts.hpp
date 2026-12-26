@@ -60,8 +60,10 @@ protected:
 class FunctionTexts
 {
 public:
-    static constexpr std::size_t kProgramBytes = 64 * 1024;  ///< a smaller program is compiled at once: its functions mostly run, and then a second look costs more
-    static constexpr std::size_t kLateBytes = 64 * 1024;     ///< one that reports some errors when the function that has them is called
+    static constexpr std::size_t kProgramBytes = 4 * 1024;   ///< a smaller program is compiled at once
+    /// So is a smaller one that the host loads: it comes once, and its functions mostly run. One from here on reports some errors
+    /// when the function that has them is called.
+    static constexpr std::size_t kLateBytes = 64 * 1024;
     static constexpr std::size_t kFunctionBytes = 32;        ///< likewise a smaller function
 
     /// A program of `bytes`, at least `kProgramBytes`, is about to be parsed: looks through the one before it. (Most programs

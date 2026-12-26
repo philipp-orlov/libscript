@@ -21,7 +21,7 @@ class FunctionNotes final : public ecmascript::FunctionSink
 {
 public:
     /// For `source`; there are none when it is too small to leave functions to compile.
-    explicit FunctionNotes(std::string_view source);
+    explicit FunctionNotes(std::string_view source, bool evaluated = false);
     explicit FunctionNotes(std::shared_ptr<ecmascript::ProgramFunctions> functions) : functions_(std::move(functions)) {}
     /// The table for the names of the program's tree (`TreeMemory`), as its functions are parsed again later. Null: any.
     ecmascript::NameTable* names() const noexcept { return functions_ ? &functions_->names : nullptr; }
@@ -32,7 +32,6 @@ public:
 
 private:
     std::shared_ptr<ecmascript::ProgramFunctions> functions_;  ///< null: there is nothing to note
-    const ecmascript::FunctionTexts* texts_ = nullptr;
 };
 
 /// Compile a whole program. The block has one count, which the caller owns. Throws `Error(SyntaxError)` for what the

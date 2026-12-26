@@ -1286,14 +1286,15 @@ std::size_t lazyProgramBytes() noexcept
 
 /// The bytes of a program whose functions are read without a tree (`ecmascript::PreParser`), and left to compile if that finds
 /// nothing wrong. So a program too small for `lazyProgramBytes` has each error reported when it always was.
-std::size_t skimProgramBytes() noexcept
+/// `evaluated`: `ecmascript::FunctionTexts` knows the functions of such a program when it comes again.
+std::size_t skimProgramBytes(bool evaluated) noexcept
 {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     // SCRIPT_VM_LAZY=2: every program, and every function in it.
     if (const char* t = std::getenv("SCRIPT_VM_LAZY"); t && *t >= '0' && *t <= '2')
         return *t == '0' ? ~std::size_t(0) : 0;
 #endif
-    return ecmascript::FunctionTexts::kProgramBytes;
+    return evaluated ? ecmascript::FunctionTexts::kProgramBytes : ecmascript::FunctionTexts::kLateBytes;
 }
 
 /// The table for the functions of a program.
@@ -7899,9 +7900,9 @@ CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_v
     return compiler.program(program);
 }
 
-FunctionNotes::FunctionNotes(std::string_view source)
+FunctionNotes::FunctionNotes(std::string_view source, bool evaluated)
 {
-    if (source.size() >= skimProgramBytes())
+    if (source.size() >= skimProgramBytes(evaluated))
         functions_ = programFunctions();
 }
 

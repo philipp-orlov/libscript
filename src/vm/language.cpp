@@ -302,7 +302,7 @@ JSValue VM::evalSource(std::string_view source, std::string_view name)
     CodeBlock* code = nullptr;
     try {
         const ScriptTexts known(*this, source);
-        FunctionNotes notes(source);
+        FunctionNotes notes(source, /*evaluated=*/true);
         ecmascript::TreeMemory memory(notes.names());
         ecmascript::Parser parser(source, std::string(name), /*typescript=*/false);
         parser.useTexts(known.texts);
@@ -367,7 +367,7 @@ JSValue VM::evalIndirect(std::string_view source, bool* compiled)
     CodeBlock* code = nullptr;
     try {
         const ScriptTexts known(*this, source);
-        FunctionNotes notes(source);
+        FunctionNotes notes(source, /*evaluated=*/true);
         ecmascript::TreeMemory memory(notes.names());
         ecmascript::Parser parser(source, "<eval>", /*typescript=*/false);
         parser.useTexts(known.texts);

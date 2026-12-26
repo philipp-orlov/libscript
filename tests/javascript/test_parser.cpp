@@ -29,6 +29,25 @@ void rejects(const char* source)
 
 }  // namespace
 
+TEST(checksTheLiteralsOfRegularExpressions)
+{
+    for (const char* good : {"/[a-z]/i", "/[\\u00c0-\\uffff]/i", "/[a--b]/iv", "/(?<n>a)\\k<n>/iu", "/[\\w-a]/i"})
+        accepts(good);
+    for (const char* bad : {"/[b-a]/i", "/[\\w-a]/iu", "/(?<n>a)(?<n>b)/i", "/\\k<x>/iu", "/(a/i", "/a/ii", "/[^\\p{RGI_Emoji}]/iv", "/a**/"})
+        rejects(bad);
+}
+
+TEST(readsWordsAndMarksInAnyCompany)
+{
+    accepts("var a\\u0062c = 1, \\u{61}b = abc, \xC3\xA9t\xC3\xA9 = ab, x\xC3\x9F = \xC3\xA9t\xC3\xA9;");
+    accepts("var a_name_that_goes_past_forty_eight_characters_in_all = 1, a23456789012345678901234567890123456789012345678 = 2;");
+    accepts("var a = 1\nvar b = a\n--> a comment after a line break\n++a\nb");
+    accepts("var instanceofx = 1, in1 = 2, iffy = instanceofx in {} ? in1 : 3;");
+    rejects("var a = 1 var b");
+    rejects("var i\\u0066 = 1; if (1) {} \\u0069f (1) {}");
+    rejects("a --> b --> ;");
+}
+
 TEST(literalsAndOperators)
 {
     accepts("1 + 2 * 3 ** 4 % 5");

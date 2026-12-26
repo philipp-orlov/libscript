@@ -395,6 +395,8 @@ struct ContextImpl
     static constexpr std::size_t kMaxStringLength = (std::size_t(1) << 29) - 24;
     /// The shortest part of a string that `substring` shares instead of copying.
     static constexpr std::size_t kSliceLength = 64;
+    /// A slice keeps the whole string: a smaller share of it than one in so many is copied.
+    static constexpr std::size_t kSliceShare = 32;
     /// The interned cell for `text`. Its initial reference is the table's own,
     /// so a string nothing else names has a count of exactly one and
     /// `sweepStrings` can recognise it.

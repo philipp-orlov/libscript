@@ -894,6 +894,20 @@ struct GraphLower
         auto b = [&]() { return imm ? kint(k) : reg(rb); };
         const bool order = op == Op::Lt || op == Op::Le || op == Op::Gt || op == Op::Ge;
         const bool failed = noted(i_, note::NotNum);
+        // A BigInt against zero (against the number only where something that is no number was met): its sign.
+        if (!noted(i_, note::Shape)) {
+            const auto zero = [&](Id v) {
+                const JSValue* const c = constant(v);
+                return c && (isBigInt(*c) ? bigintIsZero(*c) : failed && order && c->isInt32() && !c->asInt32());
+            };
+            const bool right = imm ? failed && order && !k : zero(reg(rb));
+            if ((right && (fa & ty::Big)) || (!imm && (fb & ty::Big) && zero(reg(ra)))) {
+                const Id x = right ? reg(ra) : reg(rb);
+                ckType(asTag(x), ty::Big);
+                const Id sign = make(NOp::BigSign, ty::Int, asTag(x)), none = kint(0);
+                return cmp(NOp::CmpI, !order ? EQ : op == Op::Lt ? LT : op == Op::Le ? LE : op == Op::Gt ? GT : GE, right ? sign : none, right ? none : sign);
+            }
+        }
         if (order) {
             const std::uint16_t easy = ty::Num | ty::Bool;
             const bool sure = within(fa, easy) && within(fb, easy);
@@ -1803,12 +1817,15 @@ struct GraphLower
     bool writesUpval(std::uint32_t k)
     {
         if (written_.empty()) {
-            written_.assign(0x10000, 0);
+            written_.assign(1, 0);
             for (std::uint32_t i = 0; i < code.code.size(); i = opt::nextOf(code, i))
-                if (code.code[i].opcode() == Op::PutUpval)
-                    written_[code.code[i].a & 0xFFFF] = 1;
+                if (code.code[i].opcode() == Op::PutUpval) {
+                    const std::size_t at = code.code[i].a & 0xFFFF;
+                    written_.resize(std::max(written_.size(), at + 1));
+                    written_[at] = 1;
+                }
         }
-        return written_[k & 0xFFFF] != 0;
+        return (k & 0xFFFF) < written_.size() && written_[k & 0xFFFF];
     }
     bool getBox()
     {
@@ -2270,6 +2287,8 @@ struct GraphLower
                 at(v).cond = 1;
                 if (kind)
                     regexpCall(v, kind, arg(kind == 3));
+                if (const Node re = at(arg(1)); kind == 3 && re.op == NOp::KTag)
+                    at(v).imm = reinterpret_cast<std::uint64_t>(matchCountOf(JSValue::raw(re.imm)));
                 def(v);
                 return true;
             }

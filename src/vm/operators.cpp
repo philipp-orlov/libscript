@@ -330,7 +330,7 @@ JSValue makeSubstring(VM& vm, JSValue whole, std::size_t start, std::size_t coun
 {
     StringCell* cell = asString(whole);
     const std::size_t length = cell->length;
-    if (count <= ContextImpl::kInternedLength || count < ContextImpl::kSliceLength || count * 4 < length) {
+    if (count <= ContextImpl::kInternedLength || count < ContextImpl::kSliceLength || count * ContextImpl::kSliceShare < length) {
         // (A view made here, not by `substr`: its throwing path cost every call a stack guard.)
         const StringView text = cell->text();
         const std::size_t at = start < text.size() ? start : text.size();

@@ -6188,12 +6188,7 @@ JSFunction* Baseline::ssaMathCallee(std::uint32_t i, std::uint32_t callee)
     // guess: the call compares the callee).
     std::uint16_t reg = in.b;
     int copies = 0;
-    for (std::uint32_t j = i; j-- > 0;) {
-        if (code_->code[j].opcode() == Op::Cache)
-            continue;
-        const opt::Effects e = opt::effectsOf(*code_, j);
-        if (std::find(e.wr.begin(), e.wr.end(), reg) == e.wr.end())
-            continue;
+    for (std::uint32_t j = i; (j = writerBefore(j, reg)) != ~0u;) {
         const Ins& r = code_->code[j];
         if (r.opcode() == Op::Mov && r.a == reg && r.b != reg && ++copies <= 4) {
             reg = r.b;
@@ -6424,12 +6419,7 @@ JSFunction* Baseline::ssaLeafCallee(std::uint32_t i, std::uint32_t callee)
     };
     JSFunction* held = inFrame();
     int copies = 0;
-    for (std::uint32_t j = i; j-- > 0;) {
-        if (code_->code[j].opcode() == Op::Cache)
-            continue;
-        const opt::Effects e = opt::effectsOf(*code_, j);
-        if (std::find(e.wr.begin(), e.wr.end(), reg) == e.wr.end())
-            continue;
+    for (std::uint32_t j = i; (j = writerBefore(j, reg)) != ~0u;) {
         const Ins& r = code_->code[j];
         if (r.opcode() == Op::Mov && r.a == reg && r.b != reg && ++copies <= 4) {
             reg = r.b;
@@ -6896,12 +6886,7 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
     if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c < 1 || in.c > 3 || !Asm::fpMath() ||
         (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
         return nullptr;
-    for (std::uint32_t j = i; j-- > 0;) {
-        if (code_->code[j].opcode() == Op::Cache)
-            continue;
-        const opt::Effects e = opt::effectsOf(*code_, j);
-        if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(in.b)) == e.wr.end())
-            continue;
+    for (std::uint32_t j = i; (j = writerBefore(j, in.b)) != ~0u;) {
         const Ins& r = code_->code[j];
         if (r.opcode() != Op::GetProp || r.a != in.b)
             return nullptr;
@@ -7323,12 +7308,7 @@ JSFunction* Baseline::ssaArrayCallee(std::uint32_t i)
     const Ins& in = code_->code[i];
     if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c > 1 || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
         return nullptr;
-    for (std::uint32_t j = i; j-- > 0;) {
-        if (code_->code[j].opcode() == Op::Cache)
-            continue;
-        const opt::Effects e = opt::effectsOf(*code_, j);
-        if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(in.b)) == e.wr.end())
-            continue;
+    for (std::uint32_t j = i; (j = writerBefore(j, in.b)) != ~0u;) {
         const Ins& r = code_->code[j];
         if (r.opcode() != Op::GetProp || r.a != in.b)
             return nullptr;
@@ -7974,12 +7954,7 @@ JSFunction* Baseline::ssaCharCodeCallee(std::uint32_t i)
     if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c != 1 || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)) ||
         !vm_.protos.string)
         return nullptr;
-    for (std::uint32_t j = i; j-- > 0;) {
-        if (code_->code[j].opcode() == Op::Cache)
-            continue;
-        const opt::Effects e = opt::effectsOf(*code_, j);
-        if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(in.b)) == e.wr.end())
-            continue;
+    for (std::uint32_t j = i; (j = writerBefore(j, in.b)) != ~0u;) {
         const Ins& r = code_->code[j];
         if (r.opcode() != Op::GetProp || r.a != in.b)
             return nullptr;
@@ -8084,12 +8059,7 @@ JSFunction* Baseline::ssaStrTestCallee(std::uint32_t i)
     if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c != 1 || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)) ||
         !vm_.protos.string)
         return nullptr;
-    for (std::uint32_t j = i; j-- > 0;) {
-        if (code_->code[j].opcode() == Op::Cache)
-            continue;
-        const opt::Effects e = opt::effectsOf(*code_, j);
-        if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(in.b)) == e.wr.end())
-            continue;
+    for (std::uint32_t j = i; (j = writerBefore(j, in.b)) != ~0u;) {
         const Ins& r = code_->code[j];
         if (r.opcode() != Op::GetProp || r.a != in.b)
             return nullptr;
@@ -8234,12 +8204,7 @@ JSFunction* Baseline::ssaSubEqCallee(std::uint32_t i)
     if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c != 2 || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)) ||
         !vm_.protos.string)
         return nullptr;
-    for (std::uint32_t j = i; j-- > 0;) {
-        if (code_->code[j].opcode() == Op::Cache)
-            continue;
-        const opt::Effects e = opt::effectsOf(*code_, j);
-        if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(in.b)) == e.wr.end())
-            continue;
+    for (std::uint32_t j = i; (j = writerBefore(j, in.b)) != ~0u;) {
         const Ins& r = code_->code[j];
         if (r.opcode() != Op::GetProp || r.a != in.b)
             return nullptr;

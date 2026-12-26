@@ -98,25 +98,23 @@ struct CaseTables
     std::vector<std::pair<char32_t, std::uint32_t>> groupOf;  ///< sorted
 };
 
-template <class Canon>
-CaseTables buildCase(Canon&& canon)
+/// `runs` has every character that `canon` changes.
+template <class Canon, std::size_t N>
+CaseTables buildCase(const CaseRun (&runs)[N], Canon&& canon)
 {
-    // Every character some table mentions, and what those map to, is all that can have company. Each with what it
-    // canonicalizes to, in the order of that: the characters of one group are next to each other.
+    // Those and what they map to are all that can have company. Each with what it canonicalizes to, in the order of that:
+    // the characters of one group are next to each other.
     std::vector<std::pair<char32_t, char32_t>> byCanon;
-    const auto note = [&](char32_t c) { byCanon.emplace_back(canon(c), c); };
-    const auto walk = [&](const auto& runs) {
-        for (const CaseRun& run : runs) {
-            for (std::uint32_t i = 0; i < run.count; ++i) {
-                const char32_t c = run.start + i * run.stride;
-                note(c);
-                note(char32_t(std::int64_t(c) + run.delta));
+    byCanon.reserve(4096);
+    for (const CaseRun& run : runs) {
+        for (std::uint32_t i = 0; i < run.count; ++i) {
+            const char32_t c = run.start + i * run.stride, to = canon(c);
+            if (to != c) {
+                byCanon.emplace_back(to, c);
+                byCanon.emplace_back(to, to);
             }
         }
-    };
-    walk(kUpperRuns);
-    walk(kLowerRuns);
-    walk(kFoldRuns);
+    }
     std::sort(byCanon.begin(), byCanon.end());
     byCanon.erase(std::unique(byCanon.begin(), byCanon.end()), byCanon.end());
     CaseTables out;
@@ -140,10 +138,10 @@ CaseTables buildCase(Canon&& canon)
 const CaseTables& caseTablesFor(bool foldMode)
 {
     if (foldMode) {
-        static const CaseTables folded = buildCase([](char32_t c) { return simpleFold(c); });
+        static const CaseTables folded = buildCase(kFoldRuns, [](char32_t c) { return simpleFold(c); });
         return folded;
     }
-    static const CaseTables legacy = buildCase([](char32_t c) { return c > 0xffff ? c : legacyCanonical(c); });
+    static const CaseTables legacy = buildCase(kUpperRuns, [](char32_t c) { return c > 0xffff ? c : legacyCanonical(c); });
     return legacy;
 }
 

@@ -1574,6 +1574,7 @@ bool substitute(VM& vm, String& out, StringView matched, StringView s, std::size
     return true;
 }
 
+template <bool Counts = false>
 JSValue globalMatch(VM& vm, JSValue re, JSValue text);
 
 /// Symbol.replace for a plain RegExp: the matches first, then what replaces them.
@@ -1963,6 +1964,15 @@ std::uint64_t wholeMatch(VM* vm, std::uint64_t s, std::uint64_t re, std::uint64_
     return wholeCall(vm, [&] { return dataOf(rx)->flags() & regex::kGlobal ? globalMatch(*vm, rx, text) : builtinExec(*vm, rx, text); });
 }
 
+/// How many matches `wholeMatch` would list, of a RegExp with `g`.
+std::uint64_t wholeCount(VM* vm, std::uint64_t s, std::uint64_t re, std::uint64_t) noexcept
+{
+    const JSValue rx = JSValue::raw(re), text = JSValue::raw(s);
+    if (!quietRegExp(*vm, rx) || !isString(text)) [[unlikely]]
+        return 0;
+    return wholeCall(vm, [&] { return globalMatch<true>(*vm, rx, text); });
+}
+
 std::uint64_t wholeReplace(VM* vm, std::uint64_t s, std::uint64_t what, std::uint64_t with) noexcept
 {
     const JSValue args[3] = {JSValue::raw(s), JSValue::raw(what), JSValue::raw(with)};
@@ -2183,6 +2193,8 @@ std::uint32_t countAgain(VM& vm, StringCell* cell, StringView s, Char unit, std:
     return seen.count;
 }
 
+/// The matches of a RegExp with `g`, or only how many (`Counts`: a number).
+template <bool Counts>
 JSValue globalMatch(VM& vm, JSValue re, JSValue text)
 {
     RegExpData* d = dataOf(re);
@@ -2204,6 +2216,8 @@ JSValue globalMatch(VM& vm, JSValue re, JSValue text)
         }
         if (!writeLastIndex(vm, o, 0))
             return JSValue::exception();
+        if (Counts)
+            return JSValue::int32(std::int32_t(n));
         if (!n)
             return JSValue::null();
         const Char one[1] = {Char(c)};
@@ -2213,12 +2227,16 @@ JSValue globalMatch(VM& vm, JSValue re, JSValue text)
         all->length = n;
         return toJSValue(all);
     }
-    JSArray* out = vm.newArray(vm.protos.array);
-    Handle keep = Handle::adopt(toJSValue(out));
+    JSArray* out = Counts ? nullptr : vm.newArray(vm.protos.array);
+    Handle keep = Counts ? Handle() : Handle::adopt(toJSValue(out));
+    std::int32_t count = 0;
     regex::Matcher& matcher = scratch();
     while (last <= s.size() && execNext(vm, d->program(), s, last, matcher)) {
         const std::int32_t from = matcher.registers[0], to = matcher.registers[1];
-        out->append(vm, partOnce(vm, text, s, std::size_t(from), std::size_t(to - from)));
+        if (Counts)
+            ++count;
+        else
+            out->append(vm, partOnce(vm, text, s, std::size_t(from), std::size_t(to - from)));
         lastMatch.assign(matcher.registers.data(), 2 * groups);
         any = true;
         last = to == from ? advance(s, std::size_t(to), unicode) : std::size_t(to);
@@ -2227,6 +2245,8 @@ JSValue globalMatch(VM& vm, JSValue re, JSValue text)
         noteLegacyBounds(vm, d, text, lastMatch.data(), groups);
     if (!writeLastIndex(vm, o, 0))
         return JSValue::exception();
+    if (Counts)
+        return JSValue::int32(count);
     return any ? keep.take() : JSValue::null();
 }
 
@@ -3037,6 +3057,12 @@ bool regexpKnown(JSValue re, RegExpKnown* out) noexcept
     out->starts = d->text->plain->oneStart ? d->text->plain->starts : nullptr;
     out->moves = d->text->moves;
     return true;
+}
+
+WholeCall matchCountOf(JSValue re) noexcept
+{
+    const bi::RegExpData* const d = bi::dataOf(re);
+    return d && d->flags() & ecmascript::regex::kGlobal ? bi::wholeCount : nullptr;
 }
 
 WholeCall regexpCallOf(JSFunction* f, std::uint32_t argc) noexcept

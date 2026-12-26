@@ -1819,6 +1819,15 @@ struct GraphEmit
             return;
         }
         case NOp::LdStrLen: ld(At::LdrW, outG(v), gpr(n.in[0], kT0), kStrLength); break;
+        case NOp::BigSign: {  // -1, 0 or 1
+            const int x = gpr(n.in[0], kT0), d = outG(v);
+            ld(At::LdrB, kT2, x, std::int32_t(offsetof(ecmascript::BigIntCell, negative)));
+            ld(At::LdrW, kT3, x, kBigCount);
+            cmpWI(kT3, 0);
+            a.raw(0x1A9F07E0u | unsigned(kT3));  // cset kT3, ne
+            a.raw(0x4B000400u | unsigned(kT2) << 16 | unsigned(kT3) << 5 | unsigned(d));  // sub d, kT3, kT2, lsl #1
+            break;
+        }
         case NOp::LdChar: loadChar(v); break;
         case NOp::CharStr: {
             const int c = gpr(n.in[0], kT0);

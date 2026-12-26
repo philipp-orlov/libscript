@@ -110,7 +110,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         if (s.loc >= 0)
             bits = saved[s.loc];
         else if (s.loc <= kGraphFrame)
-            return fr->R[kGraphFrame - s.loc];
+            return fr->R[kGraphFrame - s.loc].isDouble() ? JSValue::boxNumber(fr->R[kGraphFrame - s.loc].asDouble()) : fr->R[kGraphFrame - s.loc];
         else
             std::memcpy(&bits, sp + (-1 - s.loc), 8);
         if (graph::Rep(s.rep) == graph::Rep::Raw)
@@ -120,9 +120,8 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         if (graph::Rep(s.rep) == graph::Rep::F64 || graph::Rep(s.rep) == graph::Rep::I64) {
             double d;
             std::memcpy(&d, &bits, 8);
-            if (graph::Rep(s.rep) == graph::Rep::I64)
-                d = double(std::int64_t(bits)), std::memcpy(&bits, &d, 8);
-            return JSValue::raw((d != d ? kCanonicalNaN : bits) + kDoubleOffset);
+            // (A whole number as an int32: the code gone on in may have met no other.)
+            return JSValue::boxNumber(graph::Rep(s.rep) == graph::Rep::I64 ? double(std::int64_t(bits)) : d);
         }
         return JSValue::raw(bits);
     };
@@ -1038,9 +1037,7 @@ struct GraphEmit
         ld(At::LdrB, kT3, f, kHdrCls);
         cmpWI(kT3, int(ObjClass::Function));
         cond(graph::NE, no);
-        ld(At::LdrX, kT1, f, kFnCode);
-        a.rawZero(false, true, kT1, no);  // (a native function has no block)
-        ld(At::LdrX, kT1, kT1, kCbRootUid);
+        ld(At::LdrW, kT1, f, kFnRoot);
         a.rawImm(kT2, want);
         cmpX(kT1, kT2);
         cond(graph::NE, no);
@@ -1301,7 +1298,25 @@ struct GraphEmit
             a.raw(0xB2000000u | f | unsigned(d) << 5 | unsigned(d));                // orr x, x, 6
             break;
         }
-        case NOp::BoxF64: boxF64(outG(v), fpr(n.in[0]), n.flag & kFDirty); break;
+        case NOp::BoxF64: {
+            const int x = fpr(n.in[0]), d = outG(v);
+            if (!(n.flag & kFWhole)) {
+                boxF64(d, x, n.flag & kFDirty);
+                break;
+            }
+            Label& fraction = labels.emplace_back();
+            Label& end = labels.emplace_back();
+            a.raw(0x1E7E0000u | unsigned(x) << 5 | unsigned(kT3));  // fjcvtzs: equal when it is that int32
+            cond(NE, fraction);
+            a.raw(0x8B204000u | unsigned(kT3) << 16 | unsigned(kTag) << 5 | unsigned(d));  // add d, tag, w17, uxtw
+            a.bind(end);
+            later.push_back([this, d, x, dirty = (n.flag & kFDirty) != 0, &fraction, &end] {
+                a.bind(fraction);
+                boxF64(d, x, dirty);
+                a.rawBranch(end);
+            });
+            break;
+        }
         case NOp::CkInt:
             cmpX(gpr(n.in[0], kT0), kTag);
             cond(LO, out(v));
@@ -3431,12 +3446,13 @@ struct GraphEmit
         CellHeader h{};
         h.shape = seen.functionShape;
         h.cls = std::uint8_t(ObjClass::Function);
+        h.own16 = std::uint16_t(count);
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
         B.allocCellHere(JSFunction::bytesFor(count), h, slow, false);
         ld(At::StrX, kZ, 8, kObjSlots);
         block(3);
         ld(At::StrX, 3, 8, kFnCode);
-        a.rawImm(kT3, s.fnFlags | (std::uint64_t(count) << 32));
+        a.rawImm(kT3, s.fnFlags | (std::uint64_t(s.fnRoot) << 32));
         ld(At::StrX, kT3, 8, kFnFlags);
         for (std::uint32_t k = 0; k < count; ++k) {
             const int x = value(G.lists[n.ext][k], kT0);
@@ -3489,9 +3505,15 @@ struct GraphEmit
         const Node& n = nd(v);
         const std::uint16_t t = nd(n.in[0]).type;
         Label& bad = out(v);
-        Label walk;
+        Label walk, yes;
         if (t != ty::Obj)
             checkType(o, ty::Obj, t && !(t & ~ty::Cell), no);
+        if (n.aux) {
+            ld(At::LdrW, kT3, o, 0);
+            a.rawImm(kT2, n.aux);
+            cmpW(kT3, kT2);
+            cond(EQ, yes);
+        }
         ld(At::LdrB, kT3, o, kHdrCls);
         cmpWI(kT3, int(ObjClass::Proxy));
         cond(EQ, bad);
@@ -3510,6 +3532,7 @@ struct GraphEmit
         a.rawImm(kT3, n.imm);
         cmpX(kT1, kT3);
         cond(NE, walk);
+        a.bind(yes);
         return kAlways;
     }
     template <class F>
@@ -4230,9 +4253,7 @@ struct GraphEmit
         ld(At::LdrB, kT3, f, kHdrCls);
         cmpWI(kT3, int(ObjClass::Function));
         cond(NE, none);
-        ld(At::LdrX, kT1, f, kFnCode);
-        a.rawZero(false, true, kT1, none);
-        ld(At::LdrX, d, kT1, kCbRootUid);
+        ld(At::LdrW, d, f, kFnRoot);
         a.bind(end);
         later.push_back([this, d, &none, &end] {
             a.bind(none);
@@ -5412,12 +5433,12 @@ void GraphEmit::look(VM& vm, GraphJob& job)
             case NOp::CharStr: texts = true; break;
             case NOp::Join: case NOp::Append: case NOp::StrOrder: joins = true; break;
             case NOp::LdPoly: case NOp::StPoly: case NOp::TabFind: tables = true; break;
-            case NOp::ArrCall: s.sites.push_back({n.bc, vm.holeRecAt(code, n.bc), 0, 0, 0}); break;
-            case NOp::NewArr: s.sites.push_back({n.bc, nullptr, vm.arraySiteOf(code, n.bc), 0, 0}); break;
+            case NOp::ArrCall: s.sites.push_back({n.bc, vm.holeRecAt(code, n.bc), 0, 0, 0, 0}); break;
+            case NOp::NewArr: s.sites.push_back({n.bc, nullptr, vm.arraySiteOf(code, n.bc), 0, 0, 0}); break;
             case NOp::NewClos: {
                 const CodeBlock* child = code->children[code->code[n.bc].b];
                 s.sites.push_back({n.bc, nullptr, 0, std::uint32_t(child->upvals.size()),
-                                   JSFunction::kLazyProps | (child->constructor ? JSFunction::kConstructor : 0u) | vm.realmBits});
+                                   JSFunction::kLazyProps | (child->constructor ? JSFunction::kConstructor : 0u) | vm.realmBits, child->rootId()});
                 break;
             }
             case NOp::CallJs: {

@@ -352,14 +352,14 @@ JSFunction* resolverCell(VM& vm, int which, JSValue promise, std::uint32_t pair,
     auto* f = static_cast<JSFunction*>(vm.allocCell(JSFunction::bytesFor(1), Kind::Object, ObjClass::Function, 0));
     f->h.shape = shape;
     f->slots = nullptr;
-    f->code = nullptr;
+    f->setCode(nullptr);
     f->flags = JSFunction::kLazyProps | JSFunction::kNative | (pair << JSFunction::kPairShift) | vm.realmBits;
-    f->nUpvals = 0;
+    f->h.own16 = std::uint16_t(0);
     f->slots = reinterpret_cast<JSValue*>(static_cast<SlotsHeader*>(vm.resolverShared[which]) + 1);
     f->h.flags |= cellflags::kHasRare;
     retain(promise);
     f->upvals()[0] = reinterpret_cast<Box*>(promise.asCell());
-    f->nUpvals = 1;
+    f->h.own16 = std::uint16_t(1);
     return f;
 }
 

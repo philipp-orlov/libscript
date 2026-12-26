@@ -2814,7 +2814,7 @@ bool Baseline::ssaUpvalConst(std::uint32_t i, std::uint64_t* bits)
             return false;
     } else {
         JSFunction* f = code_->only;
-        if (code_->made != 1 || !f || f->code != code_ || in.b >= f->nUpvals)
+        if (code_->made != 1 || !f || f->code != code_ || in.b >= f->nUpvals())
             return false;
         box = f->upvals()[in.b];
     }
@@ -3973,7 +3973,7 @@ bool Baseline::ssaGetterRead(const PolyEntry& pe, std::uint32_t* index) const
     if (in[0].opcode() == Op::GetProp && in[0].b == 0 && in[1].opcode() == Op::Cache && in[2].opcode() == Op::Ret && in[2].a == in[0].a) {
         key = c->atoms[in[0].c];
     } else if (in[0].opcode() == Op::GetUpval && in[0].a != 0 && in[1].opcode() == Op::GetElem && in[1].b == 0 && in[1].c == in[0].a &&
-               in[2].opcode() == Op::Ret && in[2].a == in[1].a && (c->flags & CodeBlock::kPrivate) && in[0].b < f->nUpvals) {
+               in[2].opcode() == Op::Ret && in[2].a == in[1].a && (c->flags & CodeBlock::kPrivate) && in[0].b < f->nUpvals()) {
         box = f->upvals()[in[0].b];
         if (!isSymbol(box->value) || (box->h.aux & Box::kNotConstant) || (box->h.aux & Box::kWrites) == Box::kWrites)
             return false;
@@ -4623,7 +4623,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
             case Op::Nop:
                 break;
             case Op::GetUpval: {
-                if (fi.a == 0 || fi.a >= F->nregs || fi.b >= fieldFn->nUpvals)
+                if (fi.a == 0 || fi.a >= F->nregs || fi.b >= fieldFn->nUpvals())
                     return false;
                 const Box* box = reinterpret_cast<Box*>(fieldFn->upvals()[fi.b]);
                 if (!box->value.isCell())
@@ -4792,7 +4792,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
             }
             case Op::GetUpval: {
                 // The class itself (its own name in its methods), or a private name: the box checked to hold it.
-                if (ci.a == 0 || !reg(ci.a) || ci.b >= g->nUpvals)
+                if (ci.a == 0 || !reg(ci.a) || ci.b >= g->nUpvals())
                     return false;
                 const Box* box = reinterpret_cast<Box*>(g->upvals()[ci.b]);
                 r[ci.a] = RV{};

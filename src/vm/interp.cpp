@@ -5043,20 +5043,21 @@ L_Closure: {
 L_CallSpread:
 L_NewSpread:
 L_SuperSpread: {
-    // The arguments are in an array in the register after `this`: spread them over the window. (Count 1: what the register
-    // holds is the source of `f(...src)`, made into that array here unless it is a plain array.)
-    const std::uint32_t at = ins->b;
-    if ((ins->c & 1) && (!arrayIterationIntact(vm, R[at + 2]) ||
-                         spreadHoles(static_cast<JSArray*>(asObject(R[at + 2])), static_cast<JSArray*>(asObject(R[at + 2]))->length))) {
+    // The arguments are in an array in the register after `this`: spread them over the window. (An odd count: it comes
+    // after the arguments before it, half of the count, and is the source of `f(a, ...src)`, made into that array here unless
+    // it is a plain array.)
+    const std::uint32_t at = ins->b, from = at + 2 + (ins->c >> 1);
+    if ((ins->c & 1) && (!arrayIterationIntact(vm, R[from]) ||
+                         spreadHoles(static_cast<JSArray*>(asObject(R[from])), static_cast<JSArray*>(asObject(R[from]))->length))) {
         fr->pc = pc;
-        const JSValue made = spreadSource(vm, R[at + 2]);
+        const JSValue made = spreadSource(vm, R[from]);
         if (made.isException())
             FAIL();
-        SET(at + 2, made);
+        SET(from, made);
     }
-    auto* list = static_cast<JSArray*>(asObject(R[at + 2]));
+    auto* list = static_cast<JSArray*>(asObject(R[from]));
     const std::uint32_t n = list->length;
-    JSValue* window = R + at + 2;
+    JSValue* window = R + from;
     fr->pc = pc;
     if (window + n + 8 > vm.stackEnd || n > (1u << 20)) {
         vm.throwError(ErrorCode::RangeError, "Too many arguments");
@@ -5065,7 +5066,7 @@ L_SuperSpread: {
     spreadOverWindow(vm, window, list, n);
     vm.stackTop = std::max(vm.stackTop, window + n);  // the window may reach past this frame's registers
     callBase = at;
-    callArgc = n;
+    callArgc = (ins->c >> 1) + n;
     callMode = ins->opcode() == Op::NewSpread ? 1 : ins->opcode() == Op::SuperSpread ? 2 : 0;
     goto do_call;
 }
@@ -7253,24 +7254,26 @@ std::int64_t jitSpreadArgs(VM& vm, std::uint32_t index)
     const Ins* ins = fr->code->code.data() + index;
     JSValue* R = fr->R;
     const std::uint32_t at = ins->b;
-    if ((ins->c & 1) && !arrayIterationIntact(vm, R[at + 2])) {
+    JSValue* const window = R + at + 2 + (ins->c >> 1);  // the list's register: the arguments before it stay
+    if ((ins->c & 1) && !arrayIterationIntact(vm, *window)) {
         // A Map, a Set or an iterator of one: an array of what it gives, which the interpreter can still be left to iterate.
         // (It iterates anything else.)
-        JSArray* const items = isObject(R[at + 2]) && arrayIterationProtosIntact(vm) ? vm.newArray(vm.protos.array) : nullptr;
-        if (!items || !bi::appendTable(vm, items, R[at + 2]))
+        JSArray* const items = isObject(*window) && arrayIterationProtosIntact(vm) ? vm.newArray(vm.protos.array) : nullptr;
+        if (!items || !bi::appendTable(vm, items, *window))
             return -1;
-        setReg(vm, R[at + 2], toJSValue(items));
+        setReg(vm, *window, toJSValue(items));
     }
-    auto* list = static_cast<JSArray*>(asObject(R[at + 2]));
+    auto* list = static_cast<JSArray*>(asObject(*window));
     const std::uint32_t n = list->length;
     if (spreadHoles(list, n))
         return -1;
-    JSValue* window = R + at + 2;
     if (window + n + 8 > vm.stackEnd || n > (1u << 20) || !isFunction(R[at]))
         return -1;
     spreadOverWindow(vm, window, list, n);
     vm.stackTop = std::max(vm.stackTop, window + n);  // the window may reach past this frame's registers
-    return n;
+    if (index < fr->code->elemProf.size())
+        fr->code->elemProf[index] |= std::uint16_t(1u << std::min(n, 15u));
+    return (ins->c >> 1) + n;
 }
 
 int jitIsPairs(VM* vm, JSValue iterator, JSValue next) noexcept
@@ -7343,13 +7346,13 @@ int jitCallSpread(VM& vm, std::uint32_t index)
         return 2;
     JSValue* R = c.R;
     const std::uint32_t at = ins->b;
-    if ((ins->c & 1) && !arrayIterationIntact(vm, R[at + 2]))
+    JSValue* const window = R + at + 2 + (ins->c >> 1);
+    if ((ins->c & 1) && !arrayIterationIntact(vm, *window))
         return 2;  // (the interpreter iterates the source)
-    auto* list = static_cast<JSArray*>(asObject(R[at + 2]));
+    auto* list = static_cast<JSArray*>(asObject(*window));
     const std::uint32_t n = list->length;
     if (spreadHoles(list, n))
         return 2;
-    JSValue* window = R + at + 2;
     if (window + n + 8 > vm.stackEnd || n > (1u << 20))
         return 2;
     const JSValue callee = R[at];
@@ -7357,7 +7360,7 @@ int jitCallSpread(VM& vm, std::uint32_t index)
         return 2;
     spreadOverWindow(vm, window, list, n);
     vm.stackTop = std::max(vm.stackTop, window + n);
-    const JSValue res = vm.call(callee, R[at + 1], window, n);
+    const JSValue res = vm.call(callee, R[at + 1], R + at + 2, (ins->c >> 1) + n);
     argsDone(vm, R + c.code->nregs);
     if (res.isException())
         return 0;

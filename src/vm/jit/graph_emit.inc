@@ -160,9 +160,11 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
                     note = graph::note::Overflow;  // (known, and taken to be gone)
             } else
                 note = graph::note::Shape;
-        } else if (note != graph::note::Miss)
+        } else if (note != graph::note::Miss) {
             note = v.isNumber() ? graph::note::NotInt : graph::note::NotNum;
-        else if (v.isInt32() && v.asInt32() < 0)
+            if (isBigInt(v) && x.teach < code->prof.size())
+                code->prof[x.teach] |= profBit(v);
+        } else if (v.isInt32() && v.asInt32() < 0)
             note |= graph::note::Overflow;  // (a negative index: a name, which no read of an element finds)
     }
     // (Those that are in another register's place first.)
@@ -5310,6 +5312,7 @@ Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
     CodeSpan span = a.failed() ? CodeSpan{} : allocateCode(a.buf.size());
     if (!span)
         return fail("no room");
+    a.linkSites(span.rx, B.vm_.siteCode);
     commitCode(span, a.buf.data(), a.buf.size());
     auto* t = new Tier2Code;
     t->rx = span.rx;

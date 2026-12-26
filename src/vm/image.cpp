@@ -21,7 +21,7 @@ namespace vm {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x494A534Cu;  // "LSJI"
-constexpr std::uint32_t kFormat = 9;  // 9: the names of an iteration are in `atoms` (`writeAtom`); 7: a rest parameter that is only passed on has `kRestOnly` too; 6: a block's name is in its body; the heads of a block's functions, then their bodies;
+constexpr std::uint32_t kFormat = 10;  // 10: a spread call has the arguments before its list in registers; 9: the names of an iteration are in `atoms` (`writeAtom`); 7: a rest parameter that is only passed on has `kRestOnly` too; 6: a block's name is in its body; the heads of a block's functions, then their bodies;
                                       // 7: a stub's mapped parameters (`LazyInfo::upvalMapIndex`, `margsName`)
 
 /// A number that changes when the instruction set does: an image is for the build that wrote it.

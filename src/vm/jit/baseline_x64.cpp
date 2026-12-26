@@ -2855,7 +2855,7 @@ struct KindStubs
 /// every register. The registers compiled code keeps fixed are kept; no other is.
 enum class Site : unsigned
 {
-    Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge,
+    Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge, CallSpread,
     Arith,                    // Add to UShr, then the same with an immediate, Inc and Dec (`arithSites`)
     Helper = Arith + 24,      // the helpers of `siteHelpers`: rdx 0 or 1, or 2 for what the interpreter is to run
     Step = Helper + 72, Throw, Tier2, Tail, Ret, RetNew, BoxWritten,
@@ -3150,8 +3150,9 @@ public:
         : vm_(vm), code_(code), n_(std::uint32_t(code->code.size())), at_(n_ + 1)
     {
         def_ = vm.deferred;
-        for (const std::uint8_t p : code->prof)
-            big_ = big_ || (p & kProfBig);
+        // (Of a store of an element the bit says another thing: `opt::kProfAppends`.)
+        for (std::size_t i = 0; i < code->prof.size(); ++i)
+            big_ = big_ || ((code->prof[i] & kProfBig) && !(i < n_ && code->code[i].opcode() == Op::PutElem));
     }
 
     /// The optimizing tier for the function this was made for, given the analysis of it; null when there is no room.
@@ -5837,6 +5838,7 @@ private:
             made_ = dst, madeIn_ = RAX;
     }
     bool takes(std::uint32_t i, unsigned r) const;
+    bool spreadSite(std::uint32_t i, Label& exc);
     bool shortGet(std::uint32_t i, const Ins& in);
     bool shortPut(std::uint32_t i, const Ins& in);
     bool shortCompare(std::uint32_t i, const Ins& in);
@@ -5844,7 +5846,7 @@ private:
     void emitLeft();
     void plainHoles(Reg tmp, Label& bad);
     void writeSites(void** table);
-    void writeCallSite(std::int32_t* at, Label& interpreter);
+    void writeCallSite(std::int32_t* at, Label& interpreter, bool spread);
     void writeElemSites(std::int32_t* at, Label& helper, Label& helperRead);
     friend void* const* siteTable(VM& vm, CodeBlock* code);
     void ssaGenOp(std::uint32_t i);
@@ -9877,11 +9879,19 @@ void Baseline::callSpread(std::uint32_t i, const Ins& in)
     // (The runtime notes a script callee for the merging inliner, which runs it in place behind a test of the list.)
     if (code_->callProf.empty())
         code_->callProf.assign(code_->code.size(), 0);
+    if (code_->elemProf.empty())
+        code_->elemProf.assign(code_->code.size(), 0);
     sideDoor();
     throws_.emplace_back(i, Label{});
     Label& exc = throws_.back().second;
     Label stepIt, native, done;
     savePool(i);
+    if (in.opcode() == Op::CallSpread && spreadSite(i, exc)) {
+        write(in.a, RAX);
+        restorePool(i);
+        afterGeneric(i);
+        return;
+    }
     a_.mov(RDI, R12);
     a_.movImm(RSI, i);
     a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitCallSpread));

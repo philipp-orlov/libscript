@@ -2545,6 +2545,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
     CodeSpan span = a_.failed() ? CodeSpan{} : allocateCode(a_.buf.size());
     if (!span)
         return fail();
+    a_.linkSites(span.rx, vm_.siteCode);
     commitCode(span, a_.buf.data(), a_.buf.size());
     if (const char* mapFile = std::getenv("T2MAP")) {
         // One line per instruction: code address, function, line, opcode, offset, bytecode index, and n (native), g

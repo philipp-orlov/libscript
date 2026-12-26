@@ -1528,6 +1528,9 @@ struct VM : EngineRuntime, RealmState
     LazyLine lazyLines[8];
     /// The functions of large scripts compiled before, for the next one (made by the first large script).
     std::shared_ptr<ecmascript::FunctionTexts> functionTexts;
+    /// Empty arrays for the code of the functions being compiled, with the memory of those before them (`Compiler::beginCode`).
+    struct CodeArrays;
+    std::shared_ptr<std::vector<CodeArrays>> spareArrays;
     std::uint32_t lazyLineNext = 0;  ///< the entry of `lazyLines` written next
     /// Image bytes that stubs read at their first call (`readImage` with `lazy`) and that the VM keeps; bytes the host
     /// keeps for as long as the VM lives are not here.

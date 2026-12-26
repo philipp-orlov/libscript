@@ -35,6 +35,14 @@ namespace script {
 namespace internal {
 namespace vm {
 
+struct VM::CodeArrays
+{
+    LeanVec<Ins> code;
+    LeanVec<JSValue> consts;
+    LeanVec<Key> atoms;
+    LeanVec<std::uint32_t> lines;
+};
+
 namespace {
 
 using ecmascript::Node;
@@ -321,6 +329,7 @@ struct Fn
     /// The executors of `new Promise` being compiled in place in this function, innermost last: where a `return` of
     /// one goes, and how many `tries` it leaves alone (`Compiler::promiseInPlace`).
     std::vector<std::pair<Label*, std::size_t>> executorReturns;
+    std::uint32_t caches = 0;  ///< the caches its code names: made when it is complete (`Compiler::endCode`)
     IdMap<std::uint16_t> upvalIndex;
     std::unordered_map<Key, std::uint16_t> atomIndex;
     std::unordered_map<std::uint64_t, std::uint32_t> constIndex;
@@ -1385,12 +1394,50 @@ private:
     void emitCached(Op op, std::uint32_t a, std::uint32_t b, std::uint32_t c)
     {
         emit(op, a, b, c);
-        std::uint32_t id = kNoCache;
-        if (fn_->block->caches.size() < kNoCache) {
-            id = std::uint32_t(fn_->block->caches.size());
-            fn_->block->caches.emplace_back();
-        }
-        emit(Op::Cache, id);
+        emit(Op::Cache, fn_->caches < kNoCache ? fn_->caches++ : kNoCache);
+    }
+
+    /// Before the first instruction of `block`, and after the last one of `f`: the arrays that grow with the code are filled
+    /// in memory that was used before, and the block gets a copy of the right size.
+    void beginCode(CodeBlock* block)
+    {
+        if (!vm_.spareArrays)
+            vm_.spareArrays = std::make_shared<std::vector<VM::CodeArrays>>();
+        if (vm_.spareArrays->empty())
+            return;
+        swapArrays(block, vm_.spareArrays->back());
+        vm_.spareArrays->pop_back();
+    }
+    void endCode(Fn& f)
+    {
+        constexpr std::size_t kMost = 4, kLargest = 1 << 15;
+        VM::CodeArrays exact;
+        copyExact(exact.code, f.block->code);
+        copyExact(exact.consts, f.block->consts);
+        copyExact(exact.atoms, f.block->atoms);
+        copyExact(exact.lines, f.block->lines);
+        f.block->caches.resize(f.caches);
+        swapArrays(f.block, exact);
+        if (vm_.spareArrays->size() == kMost || exact.code.capacity() > kLargest)
+            return;
+        exact.code.clear();
+        exact.consts.clear();
+        exact.atoms.clear();
+        exact.lines.clear();
+        vm_.spareArrays->push_back(std::move(exact));
+    }
+    static void swapArrays(CodeBlock* block, VM::CodeArrays& a) noexcept
+    {
+        block->code.swap(a.code);
+        block->consts.swap(a.consts);
+        block->atoms.swap(a.atoms);
+        block->lines.swap(a.lines);
+    }
+    template <class T>
+    static void copyExact(LeanVec<T>& to, const LeanVec<T>& from)
+    {
+        to.resize(from.size());
+        std::copy(from.begin(), from.end(), to.begin());
     }
 
     /// `op a, b` and a jump to `label`, in one instruction: the distance has 16 bits, and a function with a jump that
@@ -3378,6 +3425,7 @@ CodeBlock* Compiler::compileInitOnce(const std::vector<const Node*>& items, bool
     fn_ = &child;
     try {
         fn_->top = 1;
+        beginCode(block);
         block->nregs = 1;
         pushScope();
         if (isCaptured(Id(u"this"))) {
@@ -3477,6 +3525,7 @@ CodeBlock* Compiler::compileInitOnce(const std::vector<const Node*>& items, bool
         emit(Op::LoadUndef, r);
         emit(Op::Ret, r);
         fn_->scopes.pop_back();
+        endCode(child);
     } catch (...) {
         fn_ = saved;
         line_ = savedLine;
@@ -6965,7 +7014,9 @@ void Compiler::functionCode(const Node& n, CodeBlock* block, std::uint32_t extra
     savedLabels.swap(pendingLabels_);
     fn_ = &child;
     try {
+        beginCode(block);
         functionBody(n, block);
+        endCode(child);
     } catch (...) {
         fn_ = saved;
         line_ = savedLine;
@@ -7649,6 +7700,7 @@ CodeBlock* Compiler::evalOnce(const Node& program, const Ids& names, bool strict
         // (Inside: it throws for a tree nested too deeply, and the block is let go below.)
         collectCaptured(program, top.captured, captures_);
         top.top = 1;
+        beginCode(block);
         block->nregs = 1;
         pushScope();
         top.resultReg = temp();
@@ -7706,6 +7758,7 @@ CodeBlock* Compiler::evalOnce(const Node& program, const Ids& names, bool strict
         statements(program.list);
         emit(Op::Ret, top.resultReg);
         popScope();
+        endCode(top);
     } catch (...) {
         fn_ = nullptr;
         vm_.releaseCode(block);
@@ -7746,6 +7799,7 @@ CodeBlock* Compiler::programOnce(const Node& program)
         // (Inside: it throws for a tree nested too deeply, and the block is let go below.)
         collectCaptured(program, top.captured, captures_);
         top.top = 1;
+        beginCode(block);
         block->nregs = 1;
         pushScope();
         top.resultReg = temp();
@@ -7817,6 +7871,7 @@ CodeBlock* Compiler::programOnce(const Node& program)
         statements(program.list);
         emit(Op::Ret, top.resultReg);
         popScope();
+        endCode(top);
     } catch (...) {
         fn_ = nullptr;
         vm_.releaseCode(block);

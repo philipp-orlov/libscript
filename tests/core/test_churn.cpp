@@ -138,7 +138,7 @@ TEST(churnCode)
 {
     churn("code", "var s = 0; for (var i = 0; i < 40; i++) { var f = new Function('a', 'var s=0; for (var i=0;i<3000;i++) s+=a+' +"
                   " (r * 1000 + i) + '; return s;'); s += f(1); } return s;",
-          80, 30, true);
+          110, 60, true);  // (freed code is not used again before there is 1 MiB of it: code_region.cpp)
 }
 
 TEST(churnCodeHoles)

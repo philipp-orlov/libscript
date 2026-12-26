@@ -36,6 +36,7 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <exception>
 #include <utility>
@@ -2402,12 +2403,6 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCall(VM* vm, std::uint32_t index
     }
 }
 
-/// A cell whose count reached zero in compiled code.
-extern "C" SCRIPT_JIT_ABI void scriptVmJitFree(CellPtr cell)
-{
-    detail::destroyUnreferenced(cell);
-}
-
 /// The SSA tier's `new` made in place, when the heap's current block has no room or a collection is due: the object as
 /// `VM::newObject` makes it, with the shape the constructor gives it (its slots are filled by the caller). Null when the
 /// runtime refused.
@@ -2774,7 +2769,23 @@ struct KindStubs
     void* pop = nullptr;
 };
 
-enum class Site : unsigned;
+/// What a place of the baseline code calls (`VM::siteCode`), with the index of its instruction in rsi. Each reads the
+/// instruction for what else it needs, does it, and answers in rdx: 0 when it is done, 1 when it threw, 2 when the interpreter
+/// ran it and the frame goes on elsewhere (rax as from `scriptVmJitStep`); rsi is the index still. The operands are in rax,
+/// rcx and r8 (a call's are not), and what the instruction makes comes back in rax: the site writes its register, which is
+/// much faster than to find the register from here. `Truth`, `Strict`, `Loose` and `Lt` to `Ge` answer in rax only: 0 or 1,
+/// or 2 for what the runtime is to do. `Step`, `Throw` and `Tier2` answer as the functions of the runtime they call, and
+/// `Tail`, `Ret` and `RetNew` are jumped to: the function's end. `BoxWritten` is asked with a watched box in rax and keeps
+/// every register. The registers compiled code keeps fixed are kept; no other is.
+enum class Site : unsigned
+{
+    Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge,
+    Arith,                    // Add to UShr, then the same with an immediate, Inc and Dec (`arithSites`)
+    Helper = Arith + 24,      // the helpers of `siteHelpers`: rdx 0 or 1, or 2 for what the interpreter is to run
+    Step = Helper + 72, Throw, Tier2, Tail, Ret, RetNew, BoxWritten,
+    Count
+};
+static_assert(unsigned(Site::Count) == sizeof(VM::siteCode) / sizeof(void*), "the VM has room for them");
 const KindStubs& kindStubs()
 {
     static KindStubs result = [] {
@@ -3029,11 +3040,38 @@ struct IVal
     std::uint32_t epoch = 0;               ///< Box: side effects before it was read (a later one may have let it go)
 };
 
+/// A std::deque that takes no memory before something goes in: most of those a compile has stay empty.
+template <class T>
+class LazyDeque
+{
+public:
+    template <class... A>
+    T& emplace_back(A&&... a)
+    {
+        return made().emplace_back(std::forward<A>(a)...);
+    }
+    void push_back(T v) { made().push_back(std::move(v)); }
+    void resize(std::size_t n)
+    {
+        if (n)
+            made().resize(n);
+    }
+    std::size_t size() const noexcept { return all_ ? all_->size() : 0; }
+    T& back() noexcept { return all_->back(); }
+    T& operator[](std::size_t i) noexcept { return (*all_)[i]; }
+    auto begin() noexcept { return all_ ? all_->begin() : typename std::deque<T>::iterator(); }
+    auto end() noexcept { return all_ ? all_->end() : typename std::deque<T>::iterator(); }
+
+private:
+    std::deque<T>& made() { return all_ ? *all_ : all_.emplace(); }
+    std::optional<std::deque<T>> all_;
+};
+
 class Baseline
 {
 public:
     Baseline(VM& vm, CodeBlock* code)
-        : vm_(vm), code_(code), n_(std::uint32_t(code->code.size())), at_(n_ + 1), offsets_(n_ + 1, ~0u)
+        : vm_(vm), code_(code), n_(std::uint32_t(code->code.size())), at_(n_ + 1)
     {
         def_ = vm.deferred;
         for (const std::uint8_t p : code->prof)
@@ -3051,12 +3089,15 @@ public:
     /// The first register that holds nothing of the caller's as the function begins.
     unsigned firstLocal() const noexcept { return 1u + code_->nparams + ((code_->flags & CodeBlock::kNeedsArgs) ? 1u : 0u); }
     /// A deferred frame's registers that may be read before they are written become undefined.
-    void emitEntryUndefs()
+    /// Whether an instruction may read `this`.
+    bool emitEntryUndefs()
     {
-        if (!def_)
-            return;
-        for (std::uint16_t r : entryUndefs(*code_))
-            a_.mov(R(r), std::int32_t(kUndefined));
+        bool readsThis = false;
+        const std::vector<std::uint16_t> undefs = entryUndefs(*code_, &readsThis);
+        for (std::uint16_t r : undefs)
+            if (def_)
+                a_.mov(R(r), std::int32_t(kUndefined));
+        return readsThis;
     }
     /// The most instructions of a function whose code may load constants from behind it (a load reaches a megabyte).
     static constexpr std::uint32_t kPoolCode = 4000;
@@ -3074,8 +3115,9 @@ public:
         Vec<void*> resumes(resumeIndex_.size(), nullptr);
         resumeStubs_.resize(resumeIndex_.size());
         std::vector<std::uint32_t> resumeStarts;
+        a_.buf.reserve(std::size_t(n_) * 40);
         emitPrologue(a_);
-        emitEntryUndefs();
+        const bool readsThis = emitEntryUndefs();
         if (vm_.tier2Threshold > 0)
             emitCounter(0, -1);
         for (std::uint32_t i = 0; i < n_;) {
@@ -3086,7 +3128,6 @@ public:
                 return nullptr;  // too large to be worth its room (below): left to the interpreter
             }
             a_.bind(at_[i]);
-            offsets_[i] = std::uint32_t(a_.here());
             emit(i);
             i += length(i);
         }
@@ -3114,14 +3155,19 @@ public:
                 vm_.releaseValidity(v);
             return nullptr;
         }
+        a_.linkSites(span.rx, vm_.siteCode);
         commitCode(span, a_.buf.data(), a_.buf.size());
+        if (!readsThis)
+            code_->flags |= CodeBlock::kNoThis;
         auto* t = new Tier1Code;
         vm_.ctx.hastenCollection(span.bytes);
         t->rx = span.rx;
         t->bytes = span.bytes;
         t->entry = t->ctorEntry = t->argsEntry = t->rx;
         t->validities.assign(validities_.begin(), validities_.end()); validities_.clear();
-        t->labels.assign(offsets_.begin(), offsets_.end()); offsets_.clear();
+        t->labels.assign(n_ + 1, ~0u);
+        for (std::uint32_t i = 0; i < n_; ++i)
+            t->labels[i] = std::uint32_t(at_[i].pos);
         t->startAt = t->labels.data();
         if (!resumeIndex_.empty()) {
             t->starts = t->labels;
@@ -3144,7 +3190,7 @@ private:
     Asm a_;
     std::vector<Label> at_;
     std::vector<std::uint32_t> resumeIndex_;  ///< the instruction after each stop of a generator
-    std::deque<Label> resumeStubs_;  ///< for each stop of a generator, where it goes on (`Tier1Code::starts`)
+    LazyDeque<Label> resumeStubs_;  ///< for each stop of a generator, where it goes on (`Tier1Code::starts`)
     std::vector<std::uint32_t> offsets_;
     std::vector<ValidityCell*> validities_;
     std::vector<JSValue> held_;  ///< values optimized code compares against, each counted (moved into its Tier2Code)
@@ -3850,8 +3896,8 @@ private:
         vm_.retainValidity(cell);
         validities_.push_back(cell);
     }
-    Label step_, tail_, dispatch_, exit_, free_, call_, throw_, tier2_, tick_;
-    std::deque<std::pair<std::uint32_t, Label>> throws_;
+    Label step_, tail_, dispatch_, exit_, call_, throw_, tier2_, tick_;
+    LazyDeque<std::pair<std::uint32_t, Label>> throws_;
     struct Slow
     {
         std::uint32_t index;
@@ -3861,7 +3907,7 @@ private:
         Label* back;  ///< where it goes on (null: at the next instruction)
         Label* way;   ///< where a jump goes (null: the interpreter has set where)
     };
-    std::deque<Slow> slows_;
+    LazyDeque<Slow> slows_;
 
     // ---- the optimizing compiler's side (opt_emit.inc); `plan_` is null when this is the baseline compiler ----
     const opt::Plan* plan_ = nullptr;
@@ -4163,7 +4209,7 @@ private:
     /// Code that seldom runs, emitted after the function's own (`emitTails`), so that the code that runs stays together.
     /// Each block is made with the variables' state as it was where it is entered.
     graph::Later cold_;
-    std::deque<Label> coldLabels_;
+    LazyDeque<Label> coldLabels_;
     template <class F>
     void deferCold(std::uint32_t i, F body)
     {
@@ -4317,11 +4363,11 @@ private:
         std::vector<std::size_t> promos;  ///< promoted slots to write back first (`loopPromos_`)
         bool preOwned = false;  ///< what the frame holds without a count was counted already (`scriptVmBorrowGate`)
     };
-    std::deque<ExitReq> exits_;
+    LazyDeque<ExitReq> exits_;
     std::map<std::uint64_t, Label*> exitIndex_;
-    std::deque<std::pair<std::uint32_t, Label>> osrEntries_;
-    std::deque<std::pair<std::uint32_t, Label>> tickStubs_;
-    std::deque<Label> tickBack_;
+    LazyDeque<std::pair<std::uint32_t, Label>> osrEntries_;
+    LazyDeque<std::pair<std::uint32_t, Label>> tickStubs_;
+    LazyDeque<Label> tickBack_;
     Label tailBase_, exitBase_, dispBase_, freeAll_, entryFail_;
     Label lazyExit_;                              ///< the SSA code's one routine for its ways out (`emitSsaTails`)
     Vec<std::uint64_t> exitBlock_;  ///< their records, the code's once it is made (moved: the buffer stays where it is)
@@ -4332,7 +4378,7 @@ private:
         Label stub;
         Label back;
     };
-    std::deque<CounterStub> counterStubs_;
+    LazyDeque<CounterStub> counterStubs_;
     bool optimizing() const noexcept { return plan_ != nullptr; }
     Tier2Code* compileOptimized();
     void emitOpt(std::uint32_t i);
@@ -4843,6 +4889,14 @@ private:
         Label plain;
         a_.testI8(mem(box, kHdrAux), Box::kWatched);
         a_.jcc(CE, plain);
+        if (sites_ && box == RAX)
+            siteCall(Site::BoxWritten);
+        else
+            watchedWrite(box);
+        a_.bind(plain);
+    }
+    void watchedWrite(Reg box)
+    {
         a_.andI8(mem(box, kHdrAux), std::uint8_t(~Box::kWatched));
         a_.orI8(mem(box, kHdrAux), Box::kNotConstant);
         if (Asm::kPatches) {
@@ -4850,7 +4904,6 @@ private:
             a_.callStub(stubs().boxMoved);
         } else
             a_.inc32(mem(R12, kVmGlobalEpoch));
-        a_.bind(plain);
     }
     void needInt(Reg v, Label& bad)
     {
@@ -5229,7 +5282,7 @@ private:
         int x;
         Reg v;
     };
-    std::deque<ColdInt> coldInts_;
+    LazyDeque<ColdInt> coldInts_;
     /// An int32 variable that overflowed when stepped in place: stepped back, then out by `bad`.
     struct ColdUndo
     {
@@ -5238,7 +5291,7 @@ private:
         std::int32_t step;
         Label* bad;
     };
-    std::deque<ColdUndo> coldUndos_;
+    LazyDeque<ColdUndo> coldUndos_;
     /// As `unboxDouble`, with `v` itself clobbered: an int32 is told from its bits first (the cold way converts them), then
     /// the offset taken off in place.
     void unboxDoubleInPlace(int x, Reg v, Label* bad)
@@ -5376,9 +5429,8 @@ private:
 
     void callStep(std::uint32_t i)
     {
-        a_.mov(RDI, R12);
         a_.movImm(RSI, i);
-        a_.call(step_);
+        callShared(Site::Step, step_);
     }
     void emitStep(std::uint32_t i)
     {
@@ -5672,6 +5724,9 @@ private:
     bool sitesReady();
     void site(Site s, std::uint32_t i);
     void siteCall(Site s);
+    void callShared(Site s, Label& own);
+    void tailCode();
+    void returnCode(bool constructs, bool numberInRax);
     static bool siteOf(HelperFn helper, Site& s);
     bool shortSite(std::uint32_t i, const Ins& in);
     bool shortGet(std::uint32_t i, const Ins& in);
@@ -5812,7 +5867,7 @@ private:
         int from;  ///< a register, or -1: `imm`
         std::int32_t imm;
     };
-    std::deque<Undo> undos_;
+    LazyDeque<Undo> undos_;
     void ssaDefI32(std::uint32_t i, Reg from = RAX);
     Reg defI32Reg(std::uint32_t i) const;
     int defF64Reg(std::uint32_t i) const;
@@ -5826,7 +5881,7 @@ private:
     std::uint8_t ssaElemKinds(std::uint32_t i) const;
     void ssaKindReads(std::uint32_t i, std::uint32_t vb, Reg o, Reg index, std::uint8_t kinds, Label& bad, Label& missing,
                       Label& other, Label& done);
-    std::deque<std::function<void()>> ssaStubs_;  ///< short ways that seldom run, emitted after the function's code
+    LazyDeque<std::function<void()>> ssaStubs_;  ///< short ways that seldom run, emitted after the function's code
     bool ssaGetElem(std::uint32_t i);
     bool ssaArrayIterPristine();
     void ssaIter(std::uint32_t i);
@@ -6146,7 +6201,7 @@ private:
         bool promBox = false;           ///< in the loop whose box is kept in a register (`promBox_`): read again after
     };
     std::vector<std::uint8_t> elemNum_;  ///< per GetElem: the elements are taken as int32s (1) or numbers (2)
-    std::deque<ColdPath> coldPaths_;
+    LazyDeque<ColdPath> coldPaths_;
     void ssaPairsTest(std::uint32_t i, Label& no);
     void ssaTableIter(Reg iterator, Reg next, std::uint8_t how, Label& other);
     void ssaTableStep(Reg state, Label& cold);
@@ -6211,7 +6266,7 @@ private:
         Label label;
         int kind = 0;  ///< 0: before instruction i (it runs in the interpreter); 1: after it (it has run); 2: the code makes way for a new compile; 3: on in the baseline code at i; 4: as 2, a value speculation failed; 7, 8: as 0 and 1, an array of another kind than a loop took as known
     };
-    std::deque<SsaExit> ssaExits_;
+    LazyDeque<SsaExit> ssaExits_;
     std::int64_t exitAt_ = -1;
     Label* exitLabel_ = nullptr;
     ssa::Bits liveBefore_;  ///< registers live before the instruction being emitted
@@ -6424,16 +6479,14 @@ void Baseline::emitTails()
             ownRegs(std::vector<unsigned>(fnBorrow_.begin(), fnBorrow_.end()));
             a_.bind(counted);
         }
-        a_.mov(RDI, R12);
         a_.movImm(RSI, t.first);
-        a_.call(throw_);
+        callShared(Site::Throw, throw_);
         a_.jmp(tail_);
     }
     for (CounterStub& c : counterStubs_) {
         a_.bind(c.stub);
-        a_.mov(RDI, R12);
         a_.movImm(RSI, c.target >= 0 ? std::uint64_t(c.target) : std::uint64_t(0xFFFFFFFFu));
-        a_.call(tier2_);
+        callShared(Site::Tier2, tier2_);
         if (c.target >= 0) {
             a_.test(RAX, RAX);
             a_.jcc(CE, c.back);
@@ -6442,48 +6495,19 @@ void Baseline::emitTails()
             a_.jmp(c.back);
         }
     }
-    a_.bind(step_);
-    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitStep));
-    a_.jmpC(RAX);
-    a_.bind(call_);
-    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitCall));
-    a_.jmpC(RAX);
-    a_.bind(throw_);
-    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitThrow));
-    a_.jmpC(RAX);
-    a_.bind(tier2_);
-    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitTier2));
-    a_.jmpC(RAX);
-    a_.bind(tick_);
-    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitTick));
-    a_.jmpC(RAX);
+    const auto shared = [&](Label& l, auto* fn) {
+        if (!l.waited())
+            return;
+        a_.bind(l);
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(fn));
+        a_.jmpC(RAX);
+    };
+    shared(step_, &scriptVmJitStep);
+    shared(call_, &scriptVmJitCall);
+    shared(throw_, &scriptVmJitThrow);
+    shared(tier2_, &scriptVmJitTier2);
+    shared(tick_, &scriptVmJitTick);
     if (optimizing() || ssa_ || graph_) {
-        // A cell let go of in optimized code: the variables in caller-saved registers survive the call.
-        a_.bind(free_);
-        a_.push(R8);
-        a_.push(R9);
-        a_.push(R10);
-        a_.push(R11);
-        for (int k = 0; k < Asm::kExtraGpr + int(Asm::kSsaGpr23); ++k)
-            a_.push(Reg(16 + k));
-        // (With the pushes and the return address, a multiple of sixteen bytes.)
-        const int doubles = 14 + Asm::kExtraXmm;
-        const std::int32_t room = 8 * doubles + (((doubles + 5 + Asm::kExtraGpr + int(Asm::kSsaGpr23)) & 1) ? 8 : 0);
-        a_.aluI(5, RSP, room);
-        for (int k = 0; k < doubles; ++k)
-            a_.movsdStore(mem(RSP, 8 * k), 2 + k);
-        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitFree));
-        a_.callC(RAX);
-        for (int k = 0; k < doubles; ++k)
-            a_.movsdLoad(2 + k, mem(RSP, 8 * k));
-        a_.aluI(0, RSP, room);
-        for (int k = Asm::kExtraGpr + int(Asm::kSsaGpr23); k-- > 0;)
-            a_.pop(Reg(16 + k));
-        a_.pop(R11);
-        a_.pop(R10);
-        a_.pop(R9);
-        a_.pop(R8);
-        a_.ret();
         // Leaving for the interpreter or the caller: back to the baseline frame first.
         a_.bind(tail_);
         ssaKeptRestore();
@@ -6504,10 +6528,25 @@ void Baseline::emitTails()
         a_.ret();
         return;
     }
-    a_.bind(free_);
-    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitFree));
-    a_.jmpC(RAX);
+    if (sites_) {
+        if (tail_.waited()) {
+            a_.bind(tail_);
+            a_.jmpSite(unsigned(Site::Tail));
+        }
+        if (exit_.waited()) {
+            a_.bind(exit_);
+            a_.leave(RBX, R13, 8);
+            a_.ret();
+        }
+        return;
+    }
     a_.bind(tail_);
+    tailCode();
+}
+
+/// What a frame does after an instruction the interpreter ran did not go on here: rax has where it goes on, or what it returns.
+void Baseline::tailCode()
+{
     a_.cmpI(RAX, std::int32_t(kStepJump));
     a_.jcc(CE, dispatch_);
     a_.bind(exit_);
@@ -11880,6 +11919,16 @@ void Baseline::retDeferred(std::uint32_t i, const Ins& in, bool numberInRax, boo
     (void)dirty;
     if (!numberInRax)
         a_.mov(RAX, R(in.a));
+    if (sites_) {
+        a_.jmpSite(unsigned(constructs ? Site::RetNew : Site::Ret));
+        return;
+    }
+    returnCode(constructs, numberInRax);
+}
+
+/// The end of a deferred frame, the result in rax.
+void Baseline::returnCode(bool constructs, bool numberInRax)
+{
     if (constructs) {
         // A constructor's result that is not an object is `this`.
         Label have, useThis;
@@ -12589,17 +12638,6 @@ void compileTier1(VM& vm, CodeBlock* code)
     }
     code->tier1 = t;
     thisSlotsOf(code);
-    {
-        bool reads = false;
-        for (std::uint32_t j = 0; j < code->code.size() && !reads; j = opt::nextOf(*code, j)) {
-            const opt::Effects e = ssa::effects(*code, j);
-            reads = !e.ok;
-            for (std::uint16_t r : e.rd)
-                reads = reads || r == 0;
-        }
-        if (!reads)
-            code->flags |= CodeBlock::kNoThis;
-    }
     code->tier1Failed = false;
     code->tier2Counter = vm.tier2Threshold > 0 ? vm.tier2Threshold : 0x40000000;
     SCRIPT_VM_CENSUS(Tier1Compiled);

@@ -2252,7 +2252,7 @@ const GenLayout& genLayout() noexcept
 
 namespace {
 
-GenState* genStateOf(JSObject* o) noexcept
+[[gnu::always_inline]] inline GenState* genStateOf(JSObject* o) noexcept
 {
     Rare* r = o->rare();
     return static_cast<GenState*>(r && r->ext ? r->ext : o->embeddedState());
@@ -8385,7 +8385,7 @@ std::size_t VM::runAwaits()
         const JSValue out = ran++ ? JSValue::raw(enterTier1Again(*this, frameTop - 1, step->tier1)) : enterTier1(*this, step->tier1, 0);
         jobFrame = keep.outer;
         stackTop = R;
-        atHost();
+        afterJob();
         if (g->state == GenState::Suspended && !isObject(out) && !out.isException()) {
             // It awaits a value that is fulfilled as it is: the counts of its generator and its promise go on into that job.
             jobs.push_back(MicroJob{4, 0, job.a, job.b, out});

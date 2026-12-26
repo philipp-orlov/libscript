@@ -743,9 +743,16 @@ struct VM : EngineRuntime, RealmState
             stackPeak_ = stackInit;
         if (stackInit > stackTop)
             stackInit = stackTop;
-        if (!retiredCode_.empty() || stackTrimDue_ || codeDropDue_ || shapeRecycleDue_ || copyDropDue_) [[unlikely]]
+        if (due()) [[unlikely]]
             dueAtHost();
     }
+    /// The same between two jobs: the registers stay as they are, and the frame of the next job sits on them.
+    void afterJob() noexcept
+    {
+        if (due()) [[unlikely]]
+            atHost();
+    }
+    bool due() const noexcept { return !retiredCode_.empty() || stackTrimDue_ || codeDropDue_ || shapeRecycleDue_ || copyDropDue_; }
     /// What `atHost` seldom has to do.
     void dueAtHost() noexcept;
     /// Worn-out shape indexes made new (generation 0) once everything that can hold a shape id has forgotten them
@@ -1023,10 +1030,12 @@ struct VM : EngineRuntime, RealmState
             commitStack(upTo);
         const std::uint64_t undefined = JSValue::undefined().bits;
 #if defined(__GNUC__)
-        // (Four at a time: the registers of a frame that a job makes are filled anew for each job, `scanAtHost`.)
-        typedef std::uint64_t Four __attribute__((vector_size(32), aligned(8), may_alias));
-        for (const Four four = {undefined, undefined, undefined, undefined}; upTo - p >= 4; p += 4)
-            *reinterpret_cast<volatile Four*>(p) = four;
+        // (Four at a time, in two halves: compilers make a volatile vector of 32 bytes word by word.)
+        typedef std::uint64_t Two __attribute__((vector_size(16), aligned(8), may_alias));
+        for (const Two two = {undefined, undefined}; upTo - p >= 4; p += 4) {
+            *reinterpret_cast<volatile Two*>(p) = two;
+            *reinterpret_cast<volatile Two*>(p + 2) = two;
+        }
 #endif
         for (; p < upTo; ++p)
             const_cast<volatile std::uint64_t&>(p->bits) = undefined;

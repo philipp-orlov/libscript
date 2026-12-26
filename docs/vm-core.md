@@ -702,7 +702,8 @@ reads the frame. The rules:
    those it may read before it writes them (`entryUndefs`). A caller makes undefined the parameters it has no argument for. No
    return and no call clears registers.
 2. A stale register can keep a dead cell until something writes the register. It never names a cell that is gone: a
-   collection writes undefined in the registers above `liveTop()`, up to `stackInit`.
+   collection writes undefined in the registers above `liveTop()`, up to `stackInit`. So nothing is cleared between two jobs
+   (`VM::afterJob`): the next job sits on what the last one left.
 3. Code that hands registers above the frame to C++ covers them with `stackTop` first.
 4. Compiled code does not write `Frame::newTarget` and `Frame::gen` for a function that reads neither. They may be of a frame
    that is gone, so the collector takes them for words, not for values.

@@ -2043,7 +2043,7 @@ std::size_t VM::runThens()
                 *frameTop++ = Frame{c, f, nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
                 result = ran ? JSValue::raw(enterTier1Again(*this, frameTop - 1, c->tier1)) : enterTier1(*this, c->tier1, 0);
                 stackTop = R;
-                atHost();
+                afterJob();
             }
             if (result.isException()) [[unlikely]] {
                 const JSValue e = bi::takeException(*this);

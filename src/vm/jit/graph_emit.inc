@@ -424,6 +424,7 @@ struct GraphEmit
         case NOp::CallJs: w.late = caller; w.regIn = 0; w.out = 8; break;
         case NOp::CallF1: case NOp::CallF2: w.regIn = 0; w.out = 32; break;
         case NOp::TypeOf: w.outEarly = true; break;
+        case NOp::LooseEq: w.outEarly = true; break;  // (its way out is taken after the call: what it was given is still there)
         case NOp::ArrCall: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0) | bit(32) | bit(33); w.outEarly = true; break;
         case NOp::TabFind: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; break;
         case NOp::CallC:

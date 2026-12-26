@@ -1872,7 +1872,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
         grew = argc != before;
     }
     const JSValue callee = R[base];
-    const bool isNew = ins->opcode() == Op::New;
+    const bool isNew = ins->opcode() == Op::New || ins->opcode() == Op::NewSpread;
     const bool isSuper = ins->opcode() == Op::SuperCall;  // the parent's constructor, on the `this` the derived one holds
     const bool construct = isNew || isSuper;
     if (!isFunction(callee))
@@ -2347,17 +2347,21 @@ bool callsThrough(const VM& vm, JSFunction* f)
     return !otherRealm(vm, f) && (r->native == vm.functionApplyNative || (r->native == reflectOpNative() && !r->nativeData));
 }
 
-/// A `CallSpread` from compiled code: its arguments spread over the window, then as `scriptVmJitCallWith` with their count.
+/// A `CallSpread`, or a `NewSpread` of a constructor in script, from compiled code: its arguments spread over the window, then as `scriptVmJitCallWith` with their count.
 /// {0, 0} with nothing done when it is not one to do here: the interpreter runs the instruction.
 extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCallSpread(VM* vm, std::uint32_t index)
 {
     try {
+        Frame* fr = vm->frameTop - 1;
+        const Ins* ins = fr->code->code.data() + index;
+        const bool isNew = ins->opcode() == Op::NewSpread;
+        if (isNew && (!isFunction(fr->R[ins->b]) || (static_cast<JSFunction*>(asObject(fr->R[ins->b]))->flags & JSFunction::kNative) ||
+                      !static_cast<JSFunction*>(asObject(fr->R[ins->b]))->code->constructor))
+            return {0, 0};
         const std::int64_t n = jitSpreadArgs(*vm, index);
         if (n < 0)
             return {0, 0};
         // (The list's register is the first argument's now: from here the call is made, one way or the other.)
-        Frame* fr = vm->frameTop - 1;
-        const Ins* ins = fr->code->code.data() + index;
         std::uint32_t base = ins->b, argc = std::uint32_t(n);
         JSValue* R = fr->R;
         // A script callee's frame is pushed here. A native's arguments may reach past this frame's registers, where the
@@ -2372,7 +2376,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCallSpread(VM* vm, std::uint32_t
         }
         fr->pc = ins + 1;
         vm->stackTop = std::max(R + fr->code->nregs, R + base + 2 + argc);
-        const JSValue res = vm->call(R[base], R[base + 1], &R[base + 2], argc);
+        const JSValue res = isNew ? vm->construct(R[base], &R[base + 2], argc) : vm->call(R[base], R[base + 1], &R[base + 2], argc);
         vm->stackTop = R + fr->code->nregs;
         argsDone(*vm, vm->stackTop);
         return {handOver(*vm, res.bits), 1};
@@ -6701,7 +6705,7 @@ void Baseline::emit(std::uint32_t i)
         deliver(i, in.a);
         return;
     case Op::NewTarget: helperOp(i, &helperThunk<jitNewTarget>); return;
-    case Op::CallSpread: callSpread(i, in); return;
+    case Op::CallSpread: case Op::NewSpread: callSpread(i, in); return;
     case Op::RestList: helperOp(i, &helperThunk<jitRestList>); return;
     case Op::ForInHas: {
         // The object's shape as `KeysOf` found it: it has every key still. Else the runtime looks (`jitForInHas`).
@@ -6987,6 +6991,8 @@ void Baseline::emit(std::uint32_t i)
     case Op::ArgMap: helperOp(i, &helperThunk<jitArgMap>); return;
     case Op::ArgLoad: helperOp(i, &helperThunk<jitArgLoad>); return;
     case Op::ArgStore: helperOp(i, &helperThunk<jitArgStore>); return;
+    case Op::NewClass: helperOp(i, &helperThunk<jitNewClass>); return;
+    case Op::DefMethod: case Op::DefGetter: case Op::DefSetter: helperOp(i, &helperThunk<jitDefMember>); return;
     case Op::DefPrivMethod: case Op::DefPrivGetter: case Op::DefPrivSetter:
         helperOp(i, &helperThunk<jitDefPrivMethod>);
         return;
@@ -9745,7 +9751,7 @@ void Baseline::accessorCall(std::uint32_t i, const Ins& in, const PolyCache& pc,
     restorePool(i);
 }
 
-/// `f(...list)`: the arguments spread over the window by the runtime, which pushes the frame of a compiled script callee
+/// `f(...list)`, `new F(...list)`: the arguments spread over the window by the runtime, which pushes the frame of a compiled script callee
 /// as a call's long way does; entered from here, not through the runtime.
 void Baseline::callSpread(std::uint32_t i, const Ins& in)
 {
@@ -12439,6 +12445,8 @@ bool VM::forgetShapeIds() noexcept
             if (h)
                 h->shape = 0;  // (the record stays where it is, with its cell)
         code->generatorShape = 0;
+        if (code->constructor)
+            code->firstTree = 0;
     });
     // The VM's tables.
     megaClear();

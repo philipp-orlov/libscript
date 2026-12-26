@@ -188,6 +188,31 @@ Shape* Shape::withLastAttrs(VM& vm, std::uint8_t newAttrs)
 
 // ------------------------------------------------------------------------ vm ---
 
+void* VM::ShapeBlocks::take()
+{
+    if (!head)
+        return PoolAlloc<Shape>().allocate(1);
+    --count;
+    return std::exchange(head, *static_cast<void**>(head));
+}
+
+void VM::ShapeBlocks::give(void* block) noexcept
+{
+    if (count == kMost) {
+        PoolAlloc<Shape>().deallocate(static_cast<Shape*>(block), 1);
+        return;
+    }
+    *static_cast<void**>(block) = head;
+    head = block;
+    ++count;
+}
+
+VM::ShapeBlocks::~ShapeBlocks()
+{
+    while (head)
+        PoolAlloc<Shape>().deallocate(static_cast<Shape*>(take()), 1);
+}
+
 Shape* VM::newShape()
 {
     std::uint32_t id;
@@ -220,7 +245,7 @@ Shape* VM::newShape()
     }
     Shape* s;
     try {
-        s = ::new (PoolAlloc<Shape>().allocate(1)) Shape();
+        s = ::new (shapeBlocks_.take()) Shape();
     } catch (...) {
         freeShapeIds_.push_back(id);
         throw;
@@ -297,7 +322,7 @@ void VM::destroyShape(Shape* shape) noexcept
     if ((shape->flags & Shape::kRoot) && shape->proto)
         detail::decRef(reinterpret_cast<CellPtr>(shape->proto));
     shape->~Shape();
-    PoolAlloc<Shape>().deallocate(shape, 1);
+    shapeBlocks_.give(shape);
 }
 
 void VM::retireShapeTree(Shape* root) noexcept
@@ -330,7 +355,7 @@ void VM::freeShape(Shape* shape) noexcept
     shapeTable_[id & kShapeIndexMask] = nullptr;
     // A dictionary's shape is private and holds nothing; a tree shape that fails to be made has no key yet.
     shape->~Shape();
-    PoolAlloc<Shape>().deallocate(shape, 1);
+    shapeBlocks_.give(shape);
     releaseShapeId(id);
 }
 

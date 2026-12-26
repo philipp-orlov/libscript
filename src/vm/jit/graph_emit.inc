@@ -4110,6 +4110,8 @@ struct GraphEmit
     }
     void countRun(std::uint32_t i, const char* how)
     {
+        if (maps())
+            marks.emplace_back(std::uint32_t(a.here()), std::string("T_") + opName(code.code[i].opcode()));
         static const bool on = std::getenv("GRAPH_COUNT") != nullptr;
         if (!on)
             return;

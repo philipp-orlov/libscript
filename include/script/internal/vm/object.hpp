@@ -671,6 +671,9 @@ bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept;
 /// `o.key = v` when that writes a data property of `o`'s own or adds one, with nothing of the program's run: by the megamorphic
 /// table, which learns it. False with nothing done otherwise.
 bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept;
+/// `o` gains the `n` properties `names`, from slot `first` on, all of them in place: the megamorphic store cache keeps the step
+/// under `key`. `v` is the value of the first; the caller stores the others next. False with nothing done when an add is no plain one.
+bool megaPutRun(VM& vm, JSObject* o, Key key, const Key* names, std::uint32_t n, std::uint32_t first, JSValue v) noexcept;
 void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept;
 /// The message of a read of a property of null or undefined, naming the property as V8 does: "Cannot read properties of
 /// undefined (reading 'x')". `key` is a property key or the value an element read was given.

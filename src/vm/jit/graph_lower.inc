@@ -1121,6 +1121,67 @@ struct GraphLower
         def(make(NOp::LdLenAny, ty::Int, o, ckType(o, ty::Cell)));
         return true;
     }
+    /// `this.a = x; this.b = 0; ...` where the first adds its name to objects of several shapes, `es`: one step for all the names,
+    /// up to the first instruction that does more than load a constant (`graph::PutRun`).
+    bool putRun(Id o, const std::vector<graph::PutEntry>& es)
+    {
+        using namespace graph;
+        const std::uint32_t base = code.code[i_].a, end = F.blocks[b_].end;
+        if (es.empty() || !es[0].next || noted(i_, note::Other))
+            return false;
+        std::vector<Key> names;
+        std::uint32_t last = i_;
+        for (std::uint32_t i = i_; i < end && names.size() < 64; i = opt::nextOf(code, i)) {
+            const Ins& in = code.code[i];
+            const Op op = in.opcode();
+            if (op == Op::PutProp && in.a == base) {
+                const Key key = code.atoms[in.b];
+                if (key == B.vm_.atoms.length || key == B.vm_.atoms.symHasInstance || std::find(names.begin(), names.end(), key) != names.end())
+                    break;
+                names.push_back(key);
+                last = i;
+            } else if (!((op == Op::Mov || op == Op::LoadK || op == Op::LoadInt || op == Op::LoadUndef || op == Op::LoadNull || op == Op::LoadTrue || op == Op::LoadFalse) &&
+                         in.a != base)) {
+                break;
+            }
+        }
+        if (names.size() < 2)
+            return false;
+        // Those of the shapes the place knows that go the whole way.
+        std::vector<PutEntry> all;
+        for (PutEntry e : es) {
+            const Shape* s = B.liveShape(e.shape);
+            if (!e.next || e.index != es[0].index || e.index + names.size() > e.aux)
+                continue;
+            for (std::size_t k = 0; k < names.size() && s; ++k)
+                s = s->findTransition(names[k], attr::kDefault);
+            if (s) {
+                e.next = s->id;
+                all.push_back(e);
+            }
+        }
+        if (all.empty())
+            return false;
+        auto run = std::make_unique<PutRun>();
+        run->key = B.vm_.ctx.newString(u"stores that give an object several names");  // (too long for an atom: a cell of its own)
+        B.holdValue(JSValue::cell(run->key));
+        run->first = es[0].index;
+        run->names = std::move(names);
+        const Id v = make(NOp::StPoly, 0, o, asTag(reg(code.code[i_].c)), ckType(o, ty::Cell));
+        at(v).aux = std::uint32_t(G.puts.size());
+        at(v).cond = 1;
+        at(v).flag = es.size() > 4 ? kFRun | kFMega : kFRun;
+        at(v).imm = reinterpret_cast<std::uint64_t>(run.get());
+        at(v).state = here();
+        runNext_ = opt::nextOf(code, i_);
+        runLast_ = last;
+        runSlot_ = run->first + 1;
+        G.puts.push_back(std::move(all));
+        G.runs.push_back(std::move(run));
+        return true;
+    }
+    std::uint32_t runNext_ = 1, runLast_ = 0;  ///< the instructions whose stores the last run has made plain ones
+    std::uint32_t runSlot_ = 0;                ///< the slot of the next of them
     /// A store that has met several shapes, some of which gain the property.
     bool putPoly(Id o)
     {
@@ -1154,9 +1215,12 @@ struct GraphLower
             const PolyEntry& e = code.poly[ic.pad - 1].e[k];
             take(e.shape, e.index, e.kind == PolyEntry::Add ? e.next : 0, e.validity);
         }
+        if (putRun(o, es))
+            return true;
         const Id v = make(NOp::StPoly, 0, o, asTag(reg(code.code[i_].c)), ckType(o, ty::Cell));
         at(v).aux = std::uint32_t(G.puts.size());
         at(v).cond = 1;  // (the shape may change: the table adds too)
+        at(v).flag = es.empty() || (ic.flags & InlineCache::kMegaSite) ? kFMega : 0;
         at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[code.code[i_].b]);
         at(v).state = here();
         G.puts.push_back(std::move(es));
@@ -1170,6 +1234,12 @@ struct GraphLower
         const Id o = asTag(reg(in.a));
         if (!(at(o).type & ty::Cell))
             return false;
+        if (i_ >= runNext_ && i_ <= runLast_) {
+            const Id v = make(NOp::StSlot, 0, o, asTag(reg(in.c)));
+            at(v).imm = runSlot_;
+            at(v).aux = ++runSlot_;  // (in the object)
+            return true;
+        }
         if (putPoly(o))
             return true;
         if (B.ssaPutFast(i_)) {

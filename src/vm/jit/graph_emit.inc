@@ -40,6 +40,7 @@ struct GraphExits
     std::vector<GraphExit> exits;
     std::vector<GraphSlot> slots;
     std::vector<std::uint8_t> notes;  ///< `Tier1Code::graphNotes` as the code was made
+    std::vector<std::unique_ptr<graph::PutRun>> runs;
     std::uint32_t total = 0;
     std::uint32_t news = 0;    ///< those that taught what the code was not made with
 };
@@ -561,7 +562,8 @@ struct GraphEmit
         }
         case NOp::UnboxNum: case NOp::TruncTag: return note::NotNum;
         case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
-        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: case NOp::StPoly: return note::Miss;
+        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: return note::Miss;
+        case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
@@ -1595,8 +1597,19 @@ struct GraphEmit
             const int o = gpr(n.in[0], kT0);
             const std::vector<graph::PutEntry>& es = G.puts[n.aux];
             Label found;
-            Label& other = labels.emplace_back();
             Label& end = labels.emplace_back();
+            if ((n.flag & (graph::kFMega | graph::kFAll)) == graph::kFMega) {
+                // The table at once.
+                Label& slow = labels.emplace_back();
+                movX(kT2, value(n.in[1], kT2));
+                movX(kT0, o);
+                a.rawImm(kT1, putKey(n));
+                tableCall(graphStubs().store, slow);
+                a.bind(end);
+                putSlow(v, slow, end);
+                return;
+            }
+            Label& other = labels.emplace_back();
             ld(At::LdrW, kT1, o, 0);
             for (std::size_t k = 0; k < es.size(); ++k) {
                 const graph::PutEntry& e = es[k];
@@ -1635,40 +1648,24 @@ struct GraphEmit
                     a.rawBranch(found);
                 a.bind(next);
             }
-            if (es.empty())
-                a.rawBranch(other);
             a.bind(found);
             const int x = value(n.in[1], kT2);
             ld(At::StrX, x, 1, 0);
             a.bind(end);
-            const std::vector<int> r = kept(keptFor(v));
-            Label& leave = out(v);
-            const std::uint64_t key = n.imm;
-            const Id in1 = n.in[1];
-            const std::uint32_t place = place_;
-            later.push_back([this, o, in1, r, key, place, &other, &end, &leave] {
+            Label& slow = labels.emplace_back();
+            later.push_back([this, o, in1 = n.in[1], key = putKey(n), place = place_, &other, &slow, &end] {
                 a.bind(other);
                 const std::uint32_t was = place_;
                 place_ = place;
                 const int from = value(in1, kT2);  // (before anything moves)
                 place_ = was;
-                Label slow;
                 movX(kT2, from);
                 movX(kT0, o);
                 a.rawImm(kT1, key);
                 tableCall(graphStubs().store, slow);
                 a.rawBranch(end);
-                a.bind(slow);
-                const std::int32_t room = save(r);
-                movX(0, kVm);
-                movX(1, kT0);
-                movX(2, kT1);
-                movX(3, kT2);
-                cCall(reinterpret_cast<std::uint64_t>(&graphPutAny));
-                cAnswer(r, room);
-                a.rawZero(false, false, kT3, leave);
-                a.rawBranch(end);
             });
+            putSlow(v, slow, end);
             return;
         }
         case NOp::StAdd: {
@@ -2380,6 +2377,39 @@ struct GraphEmit
         a.raw(0xD63F0000u | unsigned(kT3) << 5);  // blr
         a.raw(0xAA1B03FEu);  // mov x30, x27
         a.rawZero(false, true, kT3, no);
+    }
+    /// Under what the megamorphic table keeps what a `StPoly` does.
+    static std::uint64_t putKey(const Node& n)
+    {
+        return n.flag & graph::kFRun ? reinterpret_cast<std::uint64_t>(reinterpret_cast<const graph::PutRun*>(n.imm)->key) : n.imm;
+    }
+    /// A store the table did not do (the object in x14, the key in x15, the value in x16): the runtime's, which puts it there.
+    void putSlow(Id v, Label& slow, Label& end)
+    {
+        const std::vector<int> r = kept(keptFor(v));
+        const Node& n = nd(v);
+        Label& leave = out(v);
+        later.push_back([this, r, run = n.flag & graph::kFRun ? n.imm : 0, &slow, &end, &leave] {
+            a.bind(slow);
+            const std::int32_t room = save(r);
+            movX(0, kVm);
+            movX(1, kT0);
+            movX(2, kT1);
+            movX(3, kT2);
+            if (run) {
+                a.rawImm(2, run);
+                cCall(reinterpret_cast<std::uint64_t>(&graphPutRun));
+            } else {
+                cCall(reinterpret_cast<std::uint64_t>(&graphPutAny));
+            }
+            cAnswer(r, room);
+            a.rawZero(false, false, kT3, leave);
+            a.rawBranch(end);
+        });
+    }
+    static std::uint64_t graphPutRun(VM* vm, std::uint64_t cell, const graph::PutRun* run, std::uint64_t v) noexcept
+    {
+        return isObject(JSValue::raw(cell)) && megaPutRun(*vm, asObject(JSValue::raw(cell)), run->key, run->names.data(), std::uint32_t(run->names.size()), run->first, JSValue::raw(v));
     }
     /// `cell.key = v` where that is a plain store: 0 with nothing done when it is not.
     static std::uint64_t graphPutAny(VM* vm, std::uint64_t cell, Key key, std::uint64_t v) noexcept
@@ -3876,6 +3906,8 @@ Tier2Code* GraphEmit::finish(VM& vm, std::unique_ptr<GraphJob> job, const char**
     auto table = std::make_unique<GraphExits>();
     table->code = code;
     table->notes = job->notes;
+    for (auto& piece : job->pieces)
+        std::move(piece->lower->G.runs.begin(), piece->lower->G.runs.end(), std::back_inserter(table->runs));
     std::deque<GraphEmit::Out> outs;
     std::deque<std::function<void()>> later;
     std::deque<Label> labels;

@@ -841,6 +841,12 @@ struct VM : EngineRuntime, RealmState
     }
     /// The same for stores: what a store site that saw more shapes than its cache holds (`InlineCache::kMegaSite`) does.
     MegaStore* megaStores = nullptr;
+    MegaStore* storeTable() noexcept
+    {
+        if (!megaStores)
+            megaStores = static_cast<MegaStore*>(std::calloc(std::size_t(1) << kMegaBits, sizeof(MegaStore)));
+        return megaStores;
+    }
     /// `MegaEntry::index` of a key that no object of the shape has, nor its prototypes (`holder` is the first of them, or
     /// `Object.prototype` when there are none).
     static constexpr std::uint32_t kMegaAbsent = 0xFFFFFFFFu;

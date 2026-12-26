@@ -6057,12 +6057,11 @@ int jitPutProp(VM& vm, std::uint32_t index)
     Key key = c.atoms[ins->b];
     InlineCache scratch;
     InlineCache& ic = *c.ic(scratch);
-    const bool strict = c.code->strictAt(index);
     if (isObject(base)) {
         JSObject* o = asObject(base);
         if (o->cls() == ObjClass::Proxy) {
             const Handle hold = Handle::retained(base);
-            return proxySet(vm, o, key, R[ins->c], base, strict) || vm.exception.isUndefined();
+            return proxySet(vm, o, key, R[ins->c], base, c.code->strictAt(index)) || vm.exception.isUndefined();
         }
         if (o->h.shape == ic.shape) {
             if (ic.next == 0) {
@@ -6085,7 +6084,7 @@ int jitPutProp(VM& vm, std::uint32_t index)
         }
         const std::uint32_t before = o->h.shape;
         const bool setter = c.cacheId != kNoCache && learnSetter(vm, c.code, ic, o, key);
-        if (!setProperty(vm, base, key, R[ins->c], strict)) {
+        if (!setProperty(vm, base, key, R[ins->c], c.code->strictAt(index))) {
             if (!vm.exception.isUndefined())
                 return 0;
             return 1;
@@ -6098,7 +6097,7 @@ int jitPutProp(VM& vm, std::uint32_t index)
         }
         return 1;
     }
-    if (!setProperty(vm, base, key, R[ins->c], strict) && !vm.exception.isUndefined())
+    if (!setProperty(vm, base, key, R[ins->c], c.code->strictAt(index)) && !vm.exception.isUndefined())
         return 0;
     return 1;
 }

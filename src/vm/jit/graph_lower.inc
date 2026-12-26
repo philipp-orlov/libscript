@@ -1739,6 +1739,15 @@ struct GraphLower
         const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
         ObjClass cls;
         const std::uint16_t numbers = elemprof::kFloat64 | elemprof::kInt32 | elemprof::kUint8 | elemprof::kOtherTyped;
+        if (ep == (elemprof::kInt32 | elemprof::kUint8) && !noted(i_, note::Miss) && (think(in.c) & ty::Num)) {
+            const Id idx = index(in.b);
+            const Id x = asBits(reg(in.c));
+            const Id tok = ckObj(o);
+            const Id v = make(NOp::StTypedAny, 0, o, idx, x);
+            at(v).in[3] = tok;
+            at(v).state = here();
+            return true;
+        }
         if ((ep & ~(plain | numbers)) || (ep && !(ep & plain)))
             return false;
         const std::uint16_t tx = think(in.c);
@@ -2234,6 +2243,16 @@ struct GraphLower
                 const Id is = cmp(NOp::CmpF, EQ, d, mode == 1 ? x : kdbl(0));
                 def(mode == 1 ? make(NOp::NotB, ty::Bool, is) : is);
                 return true;
+            }
+            if (f->rare() && f->rare()->native == parseIntNative() && !otherRealm(B.vm_, f) && !noted(i_, note::NotInt | note::NotNum) &&
+                (think(in.b + 2u) & ty::Int) && (in.c == 1 || (constant(reg(in.b + 3u)) && constant(reg(in.b + 3u))->bits == JSValue::int32(10).bits))) {
+                // Of a whole number: that number.
+                const Id v = reg(in.b + 2u);
+                if (at(v).rep == Rep::I32 ? at(v).type != ty::Bool : at(v).rep == Rep::Tag) {
+                    callee(f);
+                    def(at(v).rep == Rep::I32 ? v : make(NOp::UntagI32, ty::Int, v, make(NOp::CkInt, 0, v)));
+                    return true;
+                }
             }
             const WholeCall whole = regexpCallOf(f, in.c);
             const std::uint16_t two = think(in.b + 1u) | think(in.b + 2u);  // (the text and the expression)

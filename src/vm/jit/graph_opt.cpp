@@ -40,7 +40,7 @@ std::uint16_t readsOf(const Node& n) noexcept
 {
     switch (n.op) {
     case NOp::CkShape: case NOp::CkShapes: case NOp::IsShape: case NOp::IsCls: case NOp::CkCls: case NOp::CkFlags: case NOp::LdOut: return mm::Shape;
-    case NOp::CkFn: case NOp::IsFn: case NOp::InstOf: case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob;
+    case NOp::CkFn: case NOp::IsFn: case NOp::LdFnId: case NOp::InstOf: case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob;
     case NOp::CkPair: case NOp::CkMem: return mm::Slot | mm::Glob;
     case NOp::StPoly: return mm::Shape | mm::Glob;
     case NOp::IsTest: return mm::Shape | mm::Slot | mm::Glob | mm::Len | mm::Epoch;
@@ -71,7 +71,7 @@ std::uint16_t writesOf(const Node& n) noexcept
     case NOp::StPoly: return n.cond ? mm::Slot | mm::Shape : mm::Slot;  // (`cond`: one of them gains the property)
     case NOp::StAdd: return mm::Slot | mm::Shape;
     case NOp::StBox: return mm::Box | mm::Epoch;  // (a variable taken for a constant is one no more)
-    case NOp::StTyped: case NOp::StView: return mm::Typed;
+    case NOp::StTyped: case NOp::StTypedAny: case NOp::StView: return mm::Typed;
     case NOp::StElemI: case NOp::StElemF: case NOp::StElemN: return mm::Elem;
     case NOp::PutElem: return mm::Elem | mm::Len | (n.aux ? mm::Shape : 0) | (n.aux & 2 ? mm::Typed : 0);
     case NOp::StLit: return mm::Elem | mm::Len;
@@ -3599,9 +3599,43 @@ struct Pass
         c = {t.in[0], k.imm, true, true, 0};
         return k.op == NOp::KTag && isString(JSValue::raw(k.imm)) && asString(JSValue::raw(k.imm))->interned;
     }
+    /// Blocks that only ask which function one value is, one after another: its number is read once and compared.
+    void functionTests()
+    {
+        const auto asks = [&](std::uint32_t b) {
+            const Node& t = g.nodes[g.blocks[b].code.back()];
+            return !g.blocks[b].gone && t.op == NOp::BrFn && t.imm < 0x80000000u;
+        };
+        for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
+            if (g.blocks[b].gone || !asks(b))
+                continue;
+            const Id x = g.nodes[g.blocks[b].code.back()].in[0];
+            Id id = kNo;
+            for (std::uint32_t at = b;;) {
+                const std::uint32_t miss = g.blocks[at].succs[1];
+                const GBlock& m = g.blocks[miss];
+                const bool more = m.preds.size() == 1 && !m.header && asks(miss) && g.nodes[m.code.back()].in[0] == x &&
+                                  std::all_of(m.code.begin(), m.code.end() - 1, [&](Id v) { return isConst(g.nodes[v].op); });
+                if (id == kNo) {
+                    if (!more)
+                        break;
+                    id = newNode(NOp::LdFnId, b, g.nodes[g.blocks[b].code.back()].bc);
+                    g.nodes[id].type = ty::Int;
+                    g.nodes[id].in[0] = x;
+                    g.blocks[b].code.insert(g.blocks[b].code.end() - 1, id);
+                }
+                Node& t = g.nodes[g.blocks[at].code.back()];
+                t.op = NOp::BrI, t.in[0] = id, t.cond = EQ, t.flag |= kFImm;
+                if (!more)
+                    break;
+                at = miss;
+            }
+        }
+    }
     /// Blocks that only compare one value with one constant after another become one that looks the value up.
     void switches()
     {
+        functionTests();
         bool any = false;
         std::vector<std::uint32_t> chain;
         for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {

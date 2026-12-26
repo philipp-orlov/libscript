@@ -1571,12 +1571,23 @@ struct GraphLower
     }
 
     // ---- variables of closures ----
+    std::vector<std::uint8_t> written_;  ///< per captured variable: the code writes it
+    bool writesUpval(std::uint32_t k)
+    {
+        if (written_.empty()) {
+            written_.assign(0x10000, 0);
+            for (std::uint32_t i = 0; i < code.code.size(); i = opt::nextOf(code, i))
+                if (code.code[i].opcode() == Op::PutUpval)
+                    written_[code.code[i].a & 0xFFFF] = 1;
+        }
+        return written_[k & 0xFFFF] != 0;
+    }
     bool getBox()
     {
         using namespace graph;
         const Ins& in = code.code[i_];
         std::uint64_t bits = 0;
-        if (B.ssaUpvalConst(i_, &bits)) {
+        if (!(in.opcode() == Op::GetUpval && writesUpval(in.b)) && B.ssaUpvalConst(i_, &bits)) {
             ckEpoch();
             def(konst(JSValue::raw(bits)));
             return true;

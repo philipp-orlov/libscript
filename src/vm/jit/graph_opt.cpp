@@ -67,7 +67,7 @@ std::uint16_t writesOf(const Node& n) noexcept
     case NOp::StSlot: case NOp::StOut: return mm::Slot;
     case NOp::StPoly: return n.cond ? mm::Slot | mm::Shape : mm::Slot;  // (`cond`: one of them gains the property)
     case NOp::StAdd: return mm::Slot | mm::Shape;
-    case NOp::StBox: return mm::Box;
+    case NOp::StBox: return mm::Box | mm::Epoch;  // (a variable taken for a constant is one no more)
     case NOp::StTyped: case NOp::StView: return mm::Typed;
     case NOp::StElemI: case NOp::StElemF: case NOp::StElemN: return mm::Elem;
     case NOp::PutElem: return mm::Elem | mm::Len | (n.aux ? mm::Shape : 0) | (n.aux & 2 ? mm::Typed : 0);
@@ -169,6 +169,9 @@ struct Pass
         g.nodes[v].alias = by;
         g.nodes[v].op = NOp::Dead;
     }
+    /// Whether `by` can stand for `v`, of the same bits: a truth value and a whole number share a register, and a way out makes
+    /// `false` of the one and 0 of the other.
+    bool standsFor(Id by, Id v) const { return (g.nodes[g.real(by)].type == ty::Bool) == (g.nodes[v].type == ty::Bool) || g.nodes[v].rep != Rep::I32; }
     /// Every input names the node that stands for it.
     void settle()
     {
@@ -717,7 +720,7 @@ struct Pass
                     for (Id& x : g.lists[g.nodes[v].ext])
                         x = g.real(x);
                 fresh.clear();
-                if (const Id by = fold(v); by != kNo) {
+                if (const Id by = fold(v); by != kNo && standsFor(by, v)) {
                     replace(v, g.real(by));
                     continue;
                 }
@@ -1371,6 +1374,7 @@ struct Pass
                     for (std::uint32_t p : boxes)
                         if (!distinct(places[p].base, n.in[0]))
                             takeAway(p);
+                    takeKinds(mm::Epoch);
                 } else {
                     takeKinds(w | (w & mm::Slot ? 1u << kMemSlots : 0) | (w & mm::Shape ? 1u << kMemShapes : 0));
                 }
@@ -2781,7 +2785,7 @@ struct Pass
                     break;
                 }
                 case NOp::NonNeg: case NOp::AbsIO:
-                    if (rangeAt(n.in[0], b).lo >= 0) {
+                    if (rangeAt(n.in[0], b).lo >= 0 && standsFor(n.in[0], v)) {
                         replace(v, n.in[0]);
                         keep = false;
                     }

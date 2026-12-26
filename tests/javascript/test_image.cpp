@@ -119,6 +119,7 @@ TEST(imageHoldsTaggedTemplatesAndEagerCode)
         const s1 = site(), s2 = site();
         out.tagged = [s1 === s2, Object.isFrozen(s1), Object.isFrozen(s1.raw), s1.length, s1[0], s1[1], s1[2],
             s1.raw.join('|'), tag`x` !== s1].join(',');
+        (async () => { let sum = 0; for await (const v of [1, 2]) for (const w of new Set([v])) sum += w; out.sum = sum; })();
         return out;
     )js" + "/*" + std::string(70 * 1024, '.') + "*/";  // past the size from which functions are left to compile
     script::ModuleInfo info;

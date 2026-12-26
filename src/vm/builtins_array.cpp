@@ -181,6 +181,8 @@ bool arraySpeciesPlainSlow(VM& vm, JSValue v)
     return isObject(v) && arraySpeciesPristine(vm, v);
 }
 
+JSValue arrayFromConstructor(VM& vm, JSValue constructor, double length);
+
 JSValue arraySpeciesCreate(VM& vm, JSValue original, double length)
 {
     if (isObject(original) && arraySpeciesPristine(vm, original))
@@ -194,9 +196,14 @@ JSValue arraySpeciesCreate(VM& vm, JSValue original, double length)
     }
     if (!isArrayExotic(probe))
         return arrayCreate(vm, length);
-    Handle ctor = Handle::adopt(getProperty(vm, original, vm.atoms.constructor));
-    if (ctor.get().isException())
-        return ctor.get();
+    const JSValue ctor = getProperty(vm, original, vm.atoms.constructor);
+    return ctor.isException() ? ctor : arrayFromConstructor(vm, ctor, length);
+}
+
+/// The rest of ArraySpeciesCreate for an array with the `constructor` given.
+JSValue arrayFromConstructor(VM& vm, JSValue constructor, double length)
+{
+    Handle ctor = Handle::adopt(constructor);
     if (vm.arrayConstructorElsewhere(ctor.get()))
         return arrayCreate(vm, length);  // (the Array of another realm: an array of this one)
     if (isObject(ctor.get())) {
@@ -462,6 +469,8 @@ bool finishLength(VM& vm, JSValue a, double n)
     return setProperty(vm, a, vm.atoms.length, JSValue::boxNumber(n), true);
 }
 
+/// Where in `kArrayCallbacks` the loops of a proxy and those of `Array.from` begin, and where `sort` is.
+constexpr std::size_t kOfProxy = 12, kFromIterable = 20, kSort = 22;
 JSValue scriptCallback(VM& vm, std::size_t index);
 bool worthScript(VM& vm, double length);
 
@@ -522,12 +531,30 @@ NATIVE(arrayFrom)
         if (appendTable(vm, static_cast<JSArray*>(asObject(out.get())), items))
             return out.take();
     }
+    const bool plain = !viaCtor && thisArg.isUndefined() && worthScript(vm, 8);
+    if (JSValue state; plain && !mapFn.isUndefined() && (arrayIterationIntact(vm, items) || tableWalk(vm, items, &state))) {
+        const JSValue given[2] = {items, mapFn};
+        return vm.call(scriptCallback(vm, kFromIterable), JSValue::undefined(), given, 2);
+    }
     Handle method = Handle::adopt(getProperty(vm, items, vm.atoms.symIterator));
     if (method.get().isException())
         return method.get();
     if (!method.get().isNullish()) {
         if (!isFunction(method.get()))
             return typeError(vm, "Symbol.iterator is not a function");
+        if (plain) {
+            JSValue given[3] = {vm.call(method.get(), items, nullptr, 0), JSValue::undefined(), mapFn};
+            if (given[0].isException())
+                return given[0];
+            if (!isObject(given[0]))
+                return typeError(vm, "Result of the Symbol.iterator method is not an object");
+            given[1] = getProperty(vm, given[0], vm.atoms.next);
+            if (given[1].isException())
+                return given[1];
+            if (!isFunction(given[1]))
+                return typeError(vm, "iterator.next is not a function");
+            return vm.call(scriptCallback(vm, kFromIterable + 1), JSValue::undefined(), given, 3);
+        }
         out = Handle::adopt(viaCtor ? vm.construct(self, nullptr, 0) : toJSValue(vm.newArray(vm.protos.array)));
         if (out.get().isException())
             return out.get();
@@ -1483,15 +1510,81 @@ JSValue sortPut(VM& vm, JSValue self, JSValue sorted)
     }
     return sortedBack(vm, self, Vec<JSValue>(from->store, from->store + from->length), 0, 0);
 }
-NATIVE(scriptPut)
+NATIVE(scriptWrite)
 {
     UNUSED();
     return sortPut(vm, args[0], args[1]);
 }
-SCRIPT_JIT_ABI std::uint64_t directPut(VM* vm, const JSValue* thisAndArgs, std::uint32_t) noexcept
+SCRIPT_JIT_ABI std::uint64_t directWrite(VM* vm, const JSValue* thisAndArgs, std::uint32_t) noexcept
 {
     try {
         return sortPut(*vm, thisAndArgs[1], thisAndArgs[2]).bits;
+    } catch (...) {
+        return 0;
+    }
+}
+
+/// Whether the value is a proxy.
+NATIVE(scriptIsProxy)
+{
+    UNUSED();
+    return JSValue::boolean(isObject(args[0]) && asObject(args[0])->cls() == ObjClass::Proxy);
+}
+
+/// IsArray, which throws for a revoked proxy.
+NATIVE(scriptIsList)
+{
+    UNUSED();
+    JSValue v = args[0];
+    while (const ProxyState* const ps = isObject(v) ? proxyOf(asObject(v)) : nullptr) {
+        if (!isObject(ps->handler))
+            return vm.throwError(ErrorCode::TypeError, "Cannot perform 'IsArray' on a proxy that has been revoked");
+        v = ps->target;
+    }
+    return JSValue::boolean(isArrayExotic(v));
+}
+
+/// ToLength of what is no int32 from 0 on.
+NATIVE(scriptToLength)
+{
+    UNUSED();
+    double d = 0;
+    if (!toNumber(vm, args[0], &d))
+        return JSValue::exception();
+    d = d != d ? 0 : std::trunc(d);
+    return JSValue::boxNumber(d <= 0 ? 0 : std::min(d, 9007199254740991.0));
+}
+
+/// ArraySpeciesCreate(O, `args[1]`) for an `O` with the constructor `args[0]`; of an `O` that is no array, undefined.
+NATIVE(scriptMade)
+{
+    UNUSED();
+    retain(args[0]);
+    return arrayFromConstructor(vm, args[0], args[1].asNumber());
+}
+
+/// CreateDataPropertyOrThrow(`args[0]`, `args[1]`, `args[2]`).
+NATIVE(scriptPut)
+{
+    UNUSED();
+    return createData(vm, args[0], args[1].asNumber(), args[2]) ? JSValue::undefined() : JSValue::exception();
+}
+/// The same for compiled code, of the next element of an array or one it has a place for.
+SCRIPT_JIT_ABI std::uint64_t directPut(VM* vm, const JSValue* thisAndArgs, std::uint32_t) noexcept
+{
+    const JSValue a = thisAndArgs[1], i = thisAndArgs[2];
+    if (!i.isInt32() || !isArray(a) || asObject(a)->h.shape != vm->arraySpeciesShape || (asObject(a)->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)))
+        return 0;
+    auto* const arr = static_cast<JSArray*>(asObject(a));
+    const std::uint32_t k = std::uint32_t(i.asInt32());
+    try {
+        if (k == arr->length)
+            arr->append(*vm, thisAndArgs[3]);
+        else if (k < arr->length)
+            arr->put(*vm, k, thisAndArgs[3]);
+        else
+            return 0;
+        return JSValue::undefined().bits;
     } catch (...) {
         return 0;
     }
@@ -1514,10 +1607,12 @@ NATIVE(scriptSortSlow)
 /// a hole. The names `own`, `filled`, `cut`, `slow`, `slowReduce` and `hole` are the natives above. `reduce` is there
 /// twice: with a start value (two arguments), and without one. (No `delete` and no `arguments`: the
 /// loops are run in place in their callers, merge_inline.cpp.)
+/// Those of a proxy ask it for all the language asks for, in its order, so compiled code calls the traps. `proxy`, `list`,
+/// `size`, `made` and `put` are natives above too.
 const struct
 {
     const char* name;
-    std::uint16_t helpers;  ///< a bit for each of own, filled, cut, slow, slowReduce, hole, zeros, taken, put, slowSort that the text names
+    std::uint16_t helpers;  ///< a bit for each of `kHelpers` that the text names
     std::string_view text;
 } kArrayCallbacks[] = {
     {"forEach", 9, R"JS(function (callback, thisArg = void 0) {
@@ -1651,9 +1746,129 @@ const struct
         out[k] = callback(items[k], k);
     return out;
 })JS"},
+    // (From here on: of a proxy, from `kOfProxy`. The bits: 8 slow, 16 slowReduce, 128 proxy, 256 list, 512 size, 1024 made, 2048 put.)
+    {"forEach", 648, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !proxy(this))
+        return slow(0, this, callback, thisArg);
+    let len = this.length;
+    if (typeof len !== 'number' || len !== (len | 0) || len < 0)
+        len = size(len);
+    for (let k = 0; k < len; k++) {
+        if (k in this)
+            callback(this[k], k, this);
+    }
+})JS"},
+    {"map", 3976, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !proxy(this))
+        return slow(1, this, callback, thisArg);
+    let len = this.length;
+    if (typeof len !== 'number' || len !== (len | 0) || len < 0)
+        len = size(len);
+    const out = made(list(this) ? this.constructor : void 0, len);
+    for (let k = 0; k < len; k++) {
+        if (k in this)
+            put(out, k, callback(this[k], k, this));
+    }
+    return out;
+})JS"},
+    {"filter", 3976, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !proxy(this))
+        return slow(2, this, callback, thisArg);
+    let len = this.length;
+    if (typeof len !== 'number' || len !== (len | 0) || len < 0)
+        len = size(len);
+    const out = made(list(this) ? this.constructor : void 0, 0);
+    let to = 0;
+    for (let k = 0; k < len; k++) {
+        if (k in this) {
+            const v = this[k];
+            if (callback(v, k, this))
+                put(out, to++, v);
+        }
+    }
+    return out;
+})JS"},
+    {"some", 648, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !proxy(this))
+        return slow(3, this, callback, thisArg);
+    let len = this.length;
+    if (typeof len !== 'number' || len !== (len | 0) || len < 0)
+        len = size(len);
+    for (let k = 0; k < len; k++) {
+        if (k in this && callback(this[k], k, this))
+            return true;
+    }
+    return false;
+})JS"},
+    {"every", 648, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !proxy(this))
+        return slow(4, this, callback, thisArg);
+    let len = this.length;
+    if (typeof len !== 'number' || len !== (len | 0) || len < 0)
+        len = size(len);
+    for (let k = 0; k < len; k++) {
+        if (k in this && !callback(this[k], k, this))
+            return false;
+    }
+    return true;
+})JS"},
+    {"find", 648, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !proxy(this))
+        return slow(5, this, callback, thisArg);
+    let len = this.length;
+    if (typeof len !== 'number' || len !== (len | 0) || len < 0)
+        len = size(len);
+    for (let k = 0; k < len; k++) {
+        const v = this[k];
+        if (callback(v, k, this))
+            return v;
+    }
+})JS"},
+    {"findIndex", 648, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !proxy(this))
+        return slow(6, this, callback, thisArg);
+    let len = this.length;
+    if (typeof len !== 'number' || len !== (len | 0) || len < 0)
+        len = size(len);
+    for (let k = 0; k < len; k++) {
+        if (callback(this[k], k, this))
+            return k;
+    }
+    return -1;
+})JS"},
+    {"reduce", 656, R"JS(function (callback, initial) {
+    if (typeof callback !== 'function' || !proxy(this))
+        return slowReduce(this, callback, initial);
+    let len = this.length;
+    if (typeof len !== 'number' || len !== (len | 0) || len < 0)
+        len = size(len);
+    let acc = initial;
+    for (let k = 0; k < len; k++) {
+        if (k in this)
+            acc = callback(acc, this[k], k, this);
+    }
+    return acc;
+})JS"},
+    // Of `Array.from`: of what iterates as made, and of an iterator with its `next`.
+    {"from", 2048, R"JS(function (items, callback) {
+    const out = [];
+    let k = 0;
+    for (const v of items)
+        put(out, k, callback(v, k++));
+    return out;
+})JS"},
+    {"from", 2048, R"JS(function (iterator, next, callback) {
+    const out = [];
+    let k = 0;
+    for (const v of given(iterator, next)) {
+        put(out, k, callback === void 0 ? v : callback(v, k));
+        k++;
+    }
+    return out;
+})JS"},
     // (`mergeSort` for one run, comparison for comparison: what the first calls sort in C++ and the later ones here is
     // the same for a comparison that contradicts itself too. In a copy: what it does to the array is lost.)
-    {"sort", 896, R"JS(function (compare) {
+    {"sort", 28672, R"JS(function (compare) {
     let a;
     if (typeof compare !== 'function' || (a = taken(this)) === void 0)
         return slowSort(this, compare);
@@ -1683,27 +1898,32 @@ const struct
             a[k] = a[k - 1];
         a[low] = v;
     }
-    return put(this, a);
+    return write(this, a);
 })JS"},
 };
+static_assert(std::size(kArrayCallbacks) == std::extent_v<decltype(VM::scriptCallbacks)>);
 
 /// Method `index` of `kArrayCallbacks` as a function the VM keeps. All are made at the first use of one, as stubs:
 /// nothing is parsed until a stub is called (`lazyBuiltin`).
 JSValue scriptCallback(VM& vm, std::size_t index)
 {
     if (vm.scriptCallbacks[index].isUndefined()) {
-        static constexpr const char16_t* kNames[] = {u"own",  u"filled", u"cut",   u"slow", u"slowReduce",
-                                                      u"hole", u"zeros",  u"taken", u"put",  u"slowSort"};
+        static constexpr const char16_t* kNames[] = {u"own",  u"filled", u"cut",  u"slow", u"slowReduce", u"hole",  u"zeros",   u"proxy",
+                                                     u"list", u"size",   u"made", u"put",  u"taken",      u"write", u"slowSort"};
         constexpr int kHelpers = int(std::size(kNames));
         const FastNative natives[kHelpers] = {scriptOwnElements, scriptFilledLike, scriptCutTo, scriptIterateSlow, scriptReduceSlow,
-                                              scriptHole,        scriptZeros,      scriptTaken, scriptPut,         scriptSortSlow};
-        const DirectNative directs[kHelpers] = {directOwnElements, directFilledLike, nullptr,     nullptr,   nullptr,
-                                                nullptr,           nullptr,          directTaken, directPut, nullptr};
+                                              scriptHole,        scriptZeros,      scriptIsProxy, scriptIsList,    scriptToLength,
+                                              scriptMade,        scriptPut,        scriptTaken, scriptWrite,       scriptSortSlow};
         Box* boxes[kHelpers];
         for (int i = 0; i < kHelpers; ++i)
         {
             JSFunction* const f = vm.newNativeFunction(vm.protos.function, natives[i], nullptr, nullptr, 0);
-            f->rare()->direct = directs[i];
+            f->rare()->direct = i == 0    ? directOwnElements
+                                : i == 1  ? directFilledLike
+                                : i == 11 ? directPut
+                                : i == 12 ? directTaken
+                                : i == 13 ? directWrite
+                                          : nullptr;
             boxes[i] = vm.newBox(toJSValue(f));
         }
         const auto file = std::make_shared<const String>(u"<array>");
@@ -1716,7 +1936,7 @@ JSValue scriptCallback(VM& vm, std::size_t index)
                     names.emplace_back(kNames[i]);
                     given[n++] = boxes[i];
                 }
-            const std::uint16_t params = m == 10 || m == 12 ? 1 : m == 11 ? 3 : 2;
+            const std::uint16_t params = m == 10 || m == kSort ? 1 : m == 11 || m == kFromIterable + 1 ? 3 : 2;
             CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, params, names);
             vm.scriptCallbacks[m] = toJSValue(vm.newFunction(vm.protos.function, code, given, n));
             vm.releaseCode(code);  // the function has its own count
@@ -1769,10 +1989,18 @@ bool takesScript(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, 
     return worthScript(vm, static_cast<JSArray*>(asObject(self))->length) && (!plainResult || arraySpeciesPristine(vm, self));
 }
 
+/// Whether the JavaScript loop for a proxy takes a call. (How long it is only its trap can say.)
+bool takesProxy(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc)
+{
+    return argc && isObject(self) && asObject(self)->cls() == ObjClass::Proxy && isFunction(args[0]) && worthScript(vm, 8);
+}
+
 /// forEach, map, filter, some, every, find, findIndex, findLast, findLastIndex: the kind is in `data`.
 NATIVE(arrayIterate)
 {
     const std::intptr_t kind = reinterpret_cast<std::intptr_t>(data);
+    if (kind <= 6 && (argc < 2 || args[1].isUndefined()) && takesProxy(vm, self, args, argc))
+        return vm.call(scriptCallback(vm, kOfProxy + std::size_t(kind)), self, args, 1);
     if (argc && isArray(self) && asObject(self)->cls() == ObjClass::Array && !static_cast<JSArray*>(asObject(self))->length && isFunction(args[0]) &&
         ((kind != 1 && kind != 2) || arraySpeciesPristine(vm, self))) {  // (no elements: often the list of what is seldom there)
         const JSValue none[9] = {JSValue::undefined(), JSValue::undefined(), JSValue::undefined(), JSValue::boolean(false), JSValue::boolean(true),
@@ -1787,6 +2015,8 @@ NATIVE(arrayIterate)
 /// reduce, and with `data` reduceRight.
 NATIVE(arrayReduce)
 {
+    if (!data && argc >= 2 && takesProxy(vm, self, args, argc))
+        return vm.call(scriptCallback(vm, kOfProxy + 7), self, args, 2);
     if (!data && takesScript(vm, self, args, argc, false))
         return argc >= 2 ? vm.call(scriptCallback(vm, 9), self, args, 2) : vm.call(scriptCallback(vm, 10), self, args, 1);
     return arrayReduceLoop(vm, self, args, argc, data);
@@ -1798,7 +2028,7 @@ NATIVE(arraySort)
 {
     if (argc && isFunction(args[0]) && scriptLoopMode() && sortsShort(self) && !numericComparator(args[0]) &&
         worthScript(vm, 8 * static_cast<JSArray*>(asObject(self))->length))
-        return vm.call(scriptCallback(vm, 12), self, args, 1);
+        return vm.call(scriptCallback(vm, kSort), self, args, 1);
     return arraySortLoop(vm, self, args, argc, data);
 }
 
@@ -1887,7 +2117,7 @@ JSFunction* arrayScriptLoop(VM& vm, JSValue method, unsigned argc)
     else if (r->native == bi::arrayReduce && !r->nativeData && (argc == 1 || argc == 2))
         index = argc == 2 ? 9 : 10;
     else if (r->native == bi::arraySort && argc == 1)
-        index = 12;
+        index = bi::kSort;
     return index < std::size(bi::kArrayCallbacks) ? static_cast<JSFunction*>(asObject(bi::scriptCallback(vm, index))) : nullptr;
 }
 

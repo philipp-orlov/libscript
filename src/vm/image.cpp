@@ -21,7 +21,7 @@ namespace vm {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x494A534Cu;  // "LSJI"
-constexpr std::uint32_t kFormat = 8;  // 7: a rest parameter that is only passed on has `kRestOnly` too; 6: a block's name is in its body; the heads of a block's functions, then their bodies;
+constexpr std::uint32_t kFormat = 9;  // 9: the names of an iteration are in `atoms` (`writeAtom`); 7: a rest parameter that is only passed on has `kRestOnly` too; 6: a block's name is in its body; the heads of a block's functions, then their bodies;
                                       // 7: a stub's mapped parameters (`LazyInfo::upvalMapIndex`, `margsName`)
 
 /// A number that changes when the instruction set does: an image is for the build that wrote it.
@@ -83,16 +83,32 @@ struct Writer
             out.push_back(std::uint8_t(c));
     }
     /// The number of a string in the image's table. The cell outlives the writer.
-    void string(const StringCell* s)
+    std::uint32_t number(const StringCell* s)
     {
         const auto at = strings.index.emplace(s->text(), std::uint32_t(strings.list.size()));
         if (at.second)
             strings.list.push_back(s->text());
-        var(at.first->second);
+        return at.first->second;
     }
+    void string(const StringCell* s) { var(number(s)); }
 };
 
 bool isStringKey(Key k) noexcept { return k && k->kind == detail::CellKind::String; }
+
+/// A name of `CodeBlock::atoms`: 0 for `Symbol.iterator` and 1 for `Symbol.asyncIterator`, which the code of an iteration
+/// reads, else 2 more than the number of the string. False for another symbol.
+bool writeAtom(Writer& w, Key k)
+{
+    const bool async = k == w.vm.atoms.symAsyncIterator;
+    if (async || k == w.vm.atoms.symIterator) {
+        w.var(async ? 1 : 0);
+        return true;
+    }
+    if (!isStringKey(k))
+        return false;
+    w.var(w.number(static_cast<StringCell*>(k)) + 2);
+    return true;
+}
 
 bool writeBody(Writer& w, const CodeBlock& b);
 
@@ -202,11 +218,9 @@ bool writeBody(Writer& w, const CodeBlock& b)
         }
     }
     w.var(std::uint32_t(b.atoms.size()));
-    for (const Key k : b.atoms) {
-        if (!isStringKey(k))
+    for (const Key k : b.atoms)
+        if (!writeAtom(w, k))
             return false;
-        w.string(static_cast<StringCell*>(k));
-    }
     w.var(std::uint32_t(b.handlers.size()));
     for (const Handler& h : b.handlers) {
         w.var(h.start);
@@ -480,11 +494,13 @@ bool readBody(VM& vm, Reader& r, CodeBlock* b, const std::shared_ptr<const Strin
     const std::uint32_t atoms = r.count(1);
     b->atoms.reserve(atoms);
     for (std::uint32_t i = 0; i < atoms; ++i) {
-        Key key = keyAt(vm, r, r.var());
+        const std::uint32_t n = r.var();
+        const Key key = n >= 2 ? keyAt(vm, r, n - 2) : n ? vm.atoms.symAsyncIterator : vm.atoms.symIterator;
         if (!key)
             return fail();
         detail::incRef(key);  // a count the block keeps
-        static_cast<StringCell*>(key)->markInSource();
+        if (n >= 2)
+            static_cast<StringCell*>(key)->markInSource();
         b->atoms.push_back(key);
     }
     const std::uint32_t handlers = r.count(4);

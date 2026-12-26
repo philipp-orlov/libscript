@@ -582,13 +582,40 @@ Facts factsOf(const CodeBlock& code, const std::vector<std::uint8_t>& notes, Are
             f.heldAt[i] = same;
         }
     }
+    // Where the ways out at tests for a callee go on (`guardExits`): not compiled, and what is read from there on is live at
+    // the test, which the callee run in place need not say (one that only throws).
+    std::uint32_t* const beside = arena.make<std::uint32_t>(nb);
+    std::uint8_t* const taken = arena.make<std::uint8_t>(nb, std::uint8_t(0));
+    std::uint32_t besides = 0;
+    auto exitOf = [&](std::uint32_t b) {
+        const std::uint32_t i = f.bbs[b].last;
+        return target[i] != kNo && ssa::guardExits(code, i) ? f.bbOf[target[i]] : kNo;
+    };
+    auto take = [&](std::uint32_t b) {
+        if (b != kNo && f.reached[b] == kNo && !taken[b]) {
+            taken[b] = 1;
+            beside[besides++] = b;
+        }
+    };
+    for (std::uint32_t b = 0; b < nb; ++b)
+        if (f.reached[b] != kNo)
+            take(exitOf(b));
+    for (std::uint32_t k = 0; k < besides; ++k) {
+        const std::uint32_t b = beside[k];
+        for (std::uint32_t s = 0; s < f.succs[b].n; ++s)
+            take(f.succs[b].to[s]);
+        take(exitOf(b));
+        for (std::uint32_t i = f.bbs[b].start; i < f.bbs[b].end; i = opt::nextOf(code, i))
+            if (unknown[i])
+                return refuse("op", i);
+    }
     f.wants = wantsOf(f, target, unknown, guarded, sums, arena);
     f.in = arena.make<std::uint64_t>(std::size_t(nb) * words, std::uint64_t(0));
     f.out = arena.make<std::uint64_t>(std::size_t(nb) * words, std::uint64_t(0));
     f.def = arena.make<std::uint64_t>(std::size_t(nb) * words, std::uint64_t(0));
     std::uint64_t* const use = arena.make<std::uint64_t>(std::size_t(nb) * words, std::uint64_t(0));
     for (std::uint32_t b = 0; b < nb; ++b) {
-        if (f.reached[b] == kNo)
+        if (f.reached[b] == kNo && !taken[b])
             continue;
         std::uint64_t *const u = use + std::size_t(b) * words, *const d = f.def + std::size_t(b) * words;
         for (std::uint32_t i = f.bbs[b].start; i < f.bbs[b].end; i = opt::nextOf(code, i)) {
@@ -604,10 +631,11 @@ Facts factsOf(const CodeBlock& code, const std::vector<std::uint8_t>& notes, Are
     }
     for (bool changed = true; changed;) {
         changed = false;
-        for (std::uint32_t p = whole.reached; p-- > 0;) {
-            const std::size_t b = whole.order[p], at = b * words;
+        for (std::uint32_t p = whole.reached + besides; p-- > 0;) {
+            const std::size_t b = p < whole.reached ? whole.order[p] : beside[p - whole.reached], at = b * words;
+            const std::uint32_t exit = exitOf(std::uint32_t(b));
             for (std::uint32_t k = 0; k < words; ++k) {
-                std::uint64_t out = 0;
+                std::uint64_t out = exit == kNo ? 0 : f.in[std::size_t(exit) * words + k];
                 for (std::uint32_t s = 0; s < f.succs[b].n; ++s)
                     out |= f.in[std::size_t(f.succs[b].to[s]) * words + k];
                 const std::uint64_t in = use[at + k] | (out & ~f.def[at + k]);

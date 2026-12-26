@@ -44,6 +44,7 @@ struct Tier1Code
     LeanVec<std::uint32_t> graphHeads;  ///< the loop heads that code is wanted from, the last asked for last (two at most)
     std::uint32_t graphUses[2] = {};    ///< how often a frame went in at each
     std::uint32_t graphWait = 0;        ///< rounds of loops it has no way into, since it was made
+    std::uint32_t waitHead = ~0u;  ///< the loop head most of those rounds were at
     void* graphJob = nullptr;           ///< a compile of the graph tier a helper is at (`GraphJob`)
     std::uint8_t graphDrops = 0;        ///< how many of them came too late: what they had taken for constant had moved
     // One per compiled function, freed when its code is: from the payload pool, as are its tables (`Vec`).
@@ -222,7 +223,9 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTablePut(VM* vm, std::uint64_t s
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t target, std::uint64_t key, std::uint32_t how) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflectSet(VM* vm, std::uint64_t target, std::uint64_t key, std::uint64_t value,
                                                            std::uint64_t receiver) noexcept;
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key);
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmHasOwnProperty(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept;
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmObjectToString(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept;
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key) noexcept;
 /// `o[k]` of a dictionary object and an atom or symbol key, for compiled code whose megamorphic table missed: the value's
 /// bits, or 0 (not that case, or no data property: the general read runs).
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept;
@@ -502,7 +505,6 @@ int jitStartStopped(VM& vm, std::uint32_t index);
 /// The test of `JNotAwaited` on what is awaited, where no job is between (`awaitedTest`).
 int jitAwaited(VM* vm, JSValue v) noexcept;
 /// Where in the cell of a promise its outcome is.
-std::int32_t promiseResultOffset() noexcept;
 /// A spread call's arguments, from the array in its window's first register, over the window from there (`CallSpread`):
 /// their count, or -1 with nothing done when the window would not fit or the callee is not a function.
 /// A call is over and the caller's registers end at `end`: what a spread call's arguments left past them is let go of
@@ -518,6 +520,7 @@ int jitIterInit(VM& vm, std::uint32_t index);
 int jitDelegateCall(VM& vm, std::uint32_t index);
 int jitDelegateDone(VM& vm, std::uint32_t index);
 int jitGetIteratorObj(VM& vm, std::uint32_t index);
+int jitIterBegin(VM& vm, std::uint32_t index);
 int jitNewRegExp(VM& vm, std::uint32_t index);
 int jitRestList(VM& vm, std::uint32_t index);
 int jitSharedRegExp(VM& vm, std::uint32_t index);

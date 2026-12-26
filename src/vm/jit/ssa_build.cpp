@@ -177,6 +177,7 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     case Op::ObjRest: e.rd = {in.b, in.c}; e.wr = {in.a}; break;
     case Op::IterRest: e.rd = {in.b, std::uint16_t(in.b + 1u)}; e.wr = {in.a, std::uint16_t(in.b + 1u)}; break;
     case Op::GetIteratorObj: e.rd = {in.b}; e.wr = {in.a, std::uint16_t(in.a + 1u)}; break;
+    case Op::IterBegin: e.rd = {in.b, std::uint16_t(in.b + 1u)}; e.wr = {in.a, std::uint16_t(in.a + 1u)}; break;
     // A step of `yield*`.
     case Op::DelegateCall: case Op::DelegateCallAsync:
         e.rd = {in.b, std::uint16_t(in.b + 1u), in.c, std::uint16_t(in.c + 1u)};
@@ -361,7 +362,9 @@ Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known, const 
                 if (way >= 0 && guessed && (*guessed)[b])
                     bl.guessedAway = g.blockOf[way == 1 ? std::size_t(bl.end) : std::size_t(t)];
             }
-            if (!guardExits(code, i) && way != 0)
+            if (guardExits(code, i))
+                bl.guessedAway = g.blockOf[std::size_t(t)];
+            else if (way != 0)
                 edge(g.blockOf[std::size_t(t)]);
         } else if (!isTerminator(op)) {
             if (bl.end >= n) {

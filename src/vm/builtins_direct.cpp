@@ -501,14 +501,7 @@ DIRECT(scriptVmHasOwnProperty)
             return 0;
         return at < a->length && !a->holeAt(at) ? JSValue::boolean(true).bits : 0;
     }
-    if (!((isString(name) && asString(name)->interned) || isSymbol(name)) || o->cls() == ObjClass::String ||
-        o->cls() == ObjClass::TypedArray || proxyOf(o))
-        return 0;
-    try {
-        return JSValue::boolean(o->findOwn(*vm, name.asCell()) != nullptr).bits;
-    } catch (...) {
-        return 0;
-    }
+    return scriptVmSsaHasOwn(vm, thisAndArgs[0].bits, name.bits);
 }
 
 /// `Object.prototype.toString` of an object whose `Symbol.toStringTag` the megamorphic table answers for.

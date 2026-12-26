@@ -690,8 +690,8 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
     for (std::uint32_t i = old; i < capacity; ++i)
         fresh[i] = JSValue::undefined();
     if (slots && slotsHeader()->pad) {
-        // A shared header (a promise's resolver): its `Rare` is shared too, and this function takes a copy of it. What a
-        // shared one holds: the native, its data, the length and the number of the kind.
+        // A shared header (a promise's resolver, a proxy): its `Rare` is shared too, and this object takes a copy of it. What a
+        // shared one holds: the native, its data, the length and the number of the kind, or an empty dictionary.
         const Rare* from = header->rare;
         Rare* own;
         try {
@@ -705,6 +705,10 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
         own->fnLength = from->fnLength;
         own->fnState = from->fnState;
         header->rare = own;
+        if (from->dict) {
+            own->dict = ::new (PoolAlloc<Dictionary>().allocate(1)) Dictionary();
+            vm.needsFinalizer(this);
+        }
     } else if (slots) {
         vm.freeStorage(slotsHeader(), sizeof(SlotsHeader) + 8u * old);
     }
@@ -1084,6 +1088,8 @@ void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
         vm.hasInstanceGained();  // (each time: a function that inherits from this object may have had none until now)
     Shape* s = shapeOf(vm);
     if (s->isDictionary()) {
+        if (slotsHeader()->pad)
+            growSlots(vm, 0);
         Dictionary& d = *rare()->dict;
         vm.dictionaryGains(d);
         const std::uint32_t index = std::uint32_t(d.entries.size());

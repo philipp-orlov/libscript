@@ -575,7 +575,7 @@ struct RealmState
     /// The array methods that call back, written in JavaScript (builtins_array.cpp): made at the first use, undefined
     /// before. `callbackElements`: the elements the native loops of those methods have done, up to where the
     /// JavaScript loops take over.
-    JSValue scriptCallbacks[13];
+    JSValue scriptCallbacks[23];
     /// The built-in functions written in JavaScript (builtins_script.cpp): made at the first use, undefined before.
     JSValue scriptBuiltins[16];
     /// What intl.js exports (builtins_intl.cpp): undefined before the first use of Intl, null with no ICU on the system.
@@ -1530,6 +1530,8 @@ struct VM : EngineRuntime, RealmState
     /// The slot header and `Rare` (one block each) that all resolve functions of promises share, and all reject functions
     /// (`SlotsHeader::pad` 1): such a function is one cell, its promise and its flag in its two variables. Freed with the VM.
     void* resolverShared[2] = {nullptr, nullptr};
+    /// The same of proxies (`JSProxy`), with an empty dictionary.
+    void* proxyShared = nullptr;
     /// The native function being called, set where each native is entered: the resolvers find their cell by it.
     JSFunction* nativeCallee = nullptr;
     /// Prototypes found to have no enumerable name, and the shape they had then (compared, not followed).

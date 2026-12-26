@@ -16,7 +16,7 @@ bool isConditionalJump(Op op)
 {
     switch (op) {
     case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined:
-    case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JNotPairs: case Op::JNotAwaited: case Op::ForInHas: case Op::JNotGen: case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
+    case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPlainIter: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JNotPairs: case Op::JNotAwaited: case Op::ForInHas: case Op::JNotGen: case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
     case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI:
     case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI: case Op::JStrictEqI:
         return true;
@@ -151,7 +151,7 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
         rd(in.b); wr(in.a);
         break;
     case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined:
-    case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI:
+    case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotScriptFn: case Op::JNotPlainIter: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI:
     case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI: case Op::JStrictEqI: case Op::Ret: case Op::Throw:
         rd(in.a);
         break;
@@ -268,9 +268,11 @@ bool liveBefore(const CodeBlock& c, Effects (*effects)(const CodeBlock&, std::ui
                 from(std::uint32_t(t));
             for (std::size_t x = 0; x < words; ++x)
                 w[x] = use[words * j + x] | (w[x] & keep[words * j + x]);
+            // (A handler's own register is written on the way there.)
             for (const Handler& h : c.handlers)
                 if (j >= h.start && j < h.end)
-                    from(h.target);
+                    for (std::size_t x = 0; h.target < n && x < words; ++x)
+                        w[x] |= live[words * h.target + x] & ~(x == h.reg / 64u ? std::uint64_t(1) << (h.reg % 64) : 0);
             for (std::size_t x = 0; x < words; ++x)
                 if (live[words * j + x] != w[x]) {
                     live[words * j + x] = w[x];
@@ -295,6 +297,10 @@ Effects suspendEffects(const CodeBlock& code, std::uint32_t i)
         e.rd = {in.b};
         if (in.c)
             e.rd.push_back(in.c);
+        e.wr = {in.a, std::uint16_t(in.a + 1u)};
+        break;
+    case Op::IterBegin:
+        e.rd = {in.b, std::uint16_t(in.b + 1u)};
         e.wr = {in.a, std::uint16_t(in.a + 1u)};
         break;
     case Op::GetIteratorObj:

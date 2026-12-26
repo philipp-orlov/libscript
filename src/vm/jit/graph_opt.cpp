@@ -554,7 +554,7 @@ struct Pass
         case NOp::CkType: learn(n.in[0], v, n.block, std::uint16_t(n.aux)); break;
         case NOp::UnboxI32: learn(n.in[0], v, n.block, ty::Int); break;
         case NOp::UnboxNum: learn(n.in[0], v, n.block, ty::Num); break;
-        case NOp::CkShape: case NOp::CkCls: case NOp::CkFn: learn(n.in[0], v, n.block, ty::Obj); break;
+        case NOp::LdPoly: case NOp::CkShape: case NOp::CkCls: case NOp::CkFn: learn(n.in[0], v, n.block, ty::Obj); break;
         case NOp::CkBits: learn(n.in[0], v, n.block, typeOf(JSValue::raw(n.imm))); break;
         default: break;
         }
@@ -1425,6 +1425,31 @@ struct Pass
         default: return NOp::Dead;
         }
     }
+    /// A store to a slot that the next one in the block writes again, with nothing between that could see it.
+    void stores()
+    {
+        std::vector<std::pair<Id, std::uint32_t>> over;
+        for (GBlock& b : g.blocks) {
+            over.clear();
+            bool some = false;
+            for (std::size_t k = b.code.size(); k-- > 0;) {
+                Node& n = g.nodes[b.code[k]];
+                if (n.op == NOp::StSlot) {
+                    const std::pair<Id, std::uint32_t> at{n.in[0], std::uint32_t(n.imm)};
+                    if (std::find(over.begin(), over.end(), at) != over.end()) {
+                        n = Node{};
+                        some = true;
+                    } else {
+                        over.push_back(at);
+                    }
+                } else if ((kOps[int(n.op)].flags & (nf::Guard | nf::Effect | nf::Term | nf::Call | nf::Cold | nf::CCall)) || (readsOf(n) & mm::Slot)) {
+                    over.clear();
+                }
+            }
+            if (some)
+                b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return g.nodes[v].op == NOp::Dead; }), b.code.end());
+        }
+    }
     /// A comparison only a branch wants is the branch's.
     void fuse()
     {
@@ -1767,6 +1792,8 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
     if (on('f'))
         p.frame();
     checked("frame");
+    p.stores();
+    p.dead();
     p.fuse();
     checked("fuse");
     oddNaNs(g);

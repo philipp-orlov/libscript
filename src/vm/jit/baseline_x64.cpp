@@ -3803,6 +3803,12 @@ private:
         /// A native getter, read here (`ssaViewGetter`): a DataView's 1 `byteLength`, 2 `byteOffset`; a typed array's
         /// 3 `byteLength`, 4 `byteOffset`, 8 `buffer`; 5 a Map's `size`, 6 a Set's; 7 an ArrayBuffer's `byteLength`.
         std::uint8_t view = 0;
+        std::uint64_t constant = 0;  ///< the function found on a prototype, good while the epoch stands (the graph tier's; 0: none)
+        bool operator==(const ReadEntry& o) const
+        {
+            return shape == o.shape && index == o.index && holder == o.holder && validity == o.validity && absent == o.absent &&
+                   watched == o.watched && view == o.view && constant == o.constant;
+        }
     };
     std::uint8_t ssaViewGetter(const PolyEntry& pe) const;
     /// Whether the accessor of `pe` is a function that only reads a data property of `this` (or a private field), which objects

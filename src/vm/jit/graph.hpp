@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <string>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 #include "opt_analysis.hpp"
@@ -243,10 +244,10 @@ enum : std::uint16_t {
     X(LdPoly, Tag, nf::Load | nf::Guard | nf::CCall)              \
     X(InstOf, I32, nf::Load | nf::Guard)                          \
     X(LdArgc, I32, nf::Pure)                                      \
-    X(StSlot, None, nf::Effect | nf::Cold)                        \
+    X(StSlot, None, nf::Effect)                                   \
     X(StPoly, None, nf::Effect | nf::Cold | nf::Guard | nf::CCall) \
     X(StOut, None, nf::Effect | nf::Cold)                         \
-    X(StAdd, None, nf::Effect | nf::Cold)                         \
+    X(StAdd, None, nf::Effect)                                    \
     X(StBox, None, nf::Effect | nf::Cold)                         \
     X(StTyped, None, nf::Effect)                                  \
     X(StView, None, nf::Effect)                                   \

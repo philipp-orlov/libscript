@@ -6222,6 +6222,8 @@ void VM::installBuiltins()
     installTemporal(*this);
 #endif
     returnMarker = toJSValue(newObject(static_cast<JSObject*>(nullptr)));
+    // (Compiled code takes the methods of strings for constants: watched before a cache has seen the prototype.)
+    watchMethod(protos.string, protos.string);
 }
 
 namespace bi {

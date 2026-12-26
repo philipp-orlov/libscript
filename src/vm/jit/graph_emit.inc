@@ -351,7 +351,7 @@ struct GraphEmit
         case NOp::LdElemAny: return note::Miss | note::Overflow;
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
-        case NOp::LdLenAny: return n.aux ? note::Miss : note::Shape;
+        case NOp::LdLenAny: return n.cond ? note::Miss : note::Shape;
         case NOp::Leave: return std::uint8_t(n.aux);
         default: return note::Shape;
         }
@@ -2039,6 +2039,8 @@ struct GraphEmit
                 a.rawZero(false, false, kT3, bad);
             }
             if (n.cond) {
+            } else if (e.constant) {
+                a.rawImm(d, e.constant);
             } else if (e.absent) {
                 a.rawImm(d, kUndefined);
             } else {

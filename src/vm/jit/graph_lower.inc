@@ -68,6 +68,7 @@ struct GraphLower
     std::vector<std::uint16_t> guess_;
     std::vector<Id> nodeOf_;            // per value of the front
     std::vector<Id> name_;              // per register: its value now
+    std::unordered_map<std::uint16_t, std::uint8_t> propKinds_;  // per name: the same of what is read under it
     std::vector<std::uint8_t> asked_;   // per value: whether an instruction asks for its kind (`typeof`, `===`, a truth test)
     std::vector<std::uint8_t> baseKinds_;  // per value: the kinds of array (`elemprof`, low byte) its element sites met
     std::vector<ssa::Bits> after_;
@@ -291,6 +292,8 @@ struct GraphLower
                         if (base != kNo) {
                             const std::uint16_t ep = code.elemProf[i];
                             baseKinds_[F.real(base)] |= ep ? (ep >= 256 ? std::uint8_t(elemprof::kOther) : std::uint8_t(ep)) : std::uint8_t(elemprof::kArray);
+                            if (const FVal& from = F.vals[F.real(base)]; from.kind == FVal::Def && code.code[from.at].opcode() == Op::GetProp)
+                                propKinds_[code.code[from.at].c] |= baseKinds_[F.real(base)];
                             if (ep == elemprof::kString)
                                 strBase_.push_back(F.real(base));
                         }
@@ -824,14 +827,63 @@ struct GraphLower
         return shapeLessons_ != 0;
     }
     int shapeLessons_ = -1;
+    /// The function a known object has under a name (a static method, `Math.floor`, a table of functions), taken for a
+    /// constant and watched. Not of an object that holds anything but functions: a write to any of it ends the watch.
+    bool constantRead()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const JSValue* const k = constant(asTag(reg(in.b)));
+        if (!k || !isObject(*k))
+            return false;
+        VM& vm = B.vm_;
+        JSObject* const o = asObject(*k);
+        const Key key = code.atoms[in.c];
+        JSObject* holder = o;
+        JSValue f;
+        for (; holder; holder = holder->proto(vm)) {
+            const ObjClass c = holder->cls();
+            if ((c != ObjClass::Plain && c != ObjClass::Function) || holder == vm.global ||
+                (c == ObjClass::Function && (static_cast<JSFunction*>(holder)->flags & JSFunction::kLazyProps)))
+                return false;
+            std::uint8_t attrs = 0;
+            if (const JSValue* slot = holder->findOwn(vm, key, &attrs)) {
+                if ((attrs & attr::kAccessor) || !isFunction(*slot))
+                    return false;
+                f = *slot;
+                break;
+            }
+        }
+        if (!holder)
+            return false;
+        for (JSObject* p = o;; p = p->proto(vm)) {
+            bool table = true;
+            if (!(p->rare() && p->rare()->watched))
+                p->forEachOwn(vm, [&](Key, std::uint8_t attrs, JSValue v) {
+                    table = table && ((attrs & attr::kAccessor) || !(attrs & attr::kWritable) || isFunction(v));
+                });
+            if (!table)
+                return false;
+            if (p == holder)
+                break;
+        }
+        if (!vm.watchMethod(o, holder))
+            return false;
+        B.holdValue(f);
+        ckEpoch();
+        def(konst(f));
+        return true;
+    }
     bool getProp()
     {
         using namespace graph;
         const Ins& in = code.code[i_];
         if (B.ssaLengthSite(i_))
             return length();
+        if (constantRead())
+            return true;
         std::uint64_t bits = 0;
-        const std::vector<Baseline::ReadEntry> es = B.ssaReadEntries(i_);
+        std::vector<Baseline::ReadEntry> es = B.ssaReadEntries(i_);
         if (es.empty())
             return stringMethod();
         for (const Baseline::ReadEntry& e : es)
@@ -898,7 +950,17 @@ struct GraphLower
         // One function whatever the shape.
         const bool one = B.ssaMethodConst(i_, &bits);
         bool watched = one;
-        for (const Baseline::ReadEntry& e : es) {
+        for (Baseline::ReadEntry& e : es) {
+            if (!one && e.holder && !e.absent) {
+                // A function on a prototype is a constant like a method of one shape.
+                const JSValue f = *e.holder->slotAt(e.index);
+                if (isFunction(f) && B.vm_.watchMethod(B.liveShape(e.shape)->proto, e.holder)) {
+                    B.holdValue(f);
+                    e.constant = f.bits;
+                    e.validity = nullptr;
+                    watched = true;
+                }
+            }
             watched = watched || e.watched;
             if (e.validity && !one)
                 B.hold(e.validity);
@@ -908,8 +970,10 @@ struct GraphLower
         if (watched)
             ckEpoch();
         const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, ckType(o, ty::Cell));
-        at(v).aux = std::uint32_t(polys.size());
-        polys.push_back(es);
+        const auto same = std::find(polys.begin(), polys.end(), es);
+        at(v).aux = std::uint32_t(same - polys.begin());
+        if (same == polys.end())
+            polys.push_back(es);
         if (one) {
             at(v).cond = 1;  // (the shapes only)
             def(konst(JSValue::raw(bits)));
@@ -937,6 +1001,13 @@ struct GraphLower
         if (!(at(o).type & want))
             return false;
         ckType(o, want);
+        if (sp->rare() && sp->rare()->watched) {
+            const JSValue f = *sp->slotAt(std::uint32_t(index));
+            B.holdValue(f);
+            ckEpoch();
+            def(konst(f));
+            return true;
+        }
         const Id p = konst(toJSValue(sp));
         const Id tok = ckShape(p, sp->h.shape);
         const Id f = ldSlot(p, sp->h.shape, std::uint32_t(index), sp->h.aux, tok);
@@ -955,7 +1026,11 @@ struct GraphLower
         if (noted(i_, note::Miss))
             return false;
         const Id o = asTag(reg(in.b));
-        const std::uint8_t met = baseKinds_[F.real(name_[in.b])];
+        std::uint8_t met = baseKinds_[F.real(name_[in.b])];
+        if (!met && at(o).bc < code.code.size() && code.code[at(o).bc].opcode() == Op::GetProp)
+            // (What element sites say of another read of the property.)
+            if (const auto it = propKinds_.find(code.code[at(o).bc].c); it != propKinds_.end())
+                met = it->second;
         const std::uint8_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
         if (noted(i_, note::Shape) || (met & ~plain & ~elemprof::kOther)) {
             // Typed arrays too, those whose prototype has the `length` made.
@@ -964,10 +1039,12 @@ struct GraphLower
             for (int k = 0; k < 2; ++k)
                 if (vm.typedLengthKnown(vm.typedLengthProto[k]))
                     shapes[shapes[0] ? 1 : 0] = vm.rootShapeFor(vm.typedLengthProto[k], 0)->id;
-            if (!shapes[0])
+            if (!shapes[0] && (met & ~plain & ~elemprof::kOther))
                 return false;
-            ckEpoch();
+            if (shapes[0])
+                ckEpoch();
             const Id v = make(NOp::LdLenAny, ty::Int, o, ckType(o, ty::Cell));
+            at(v).cond = 1;  // (the second try)
             at(v).aux = shapes[0];
             at(v).imm = shapes[1];
             def(v);
@@ -978,7 +1055,7 @@ struct GraphLower
             def(make(NOp::LdStrLen, ty::Int, o, s));
             return true;
         }
-        const std::uint8_t kinds = baseKinds_[F.real(name_[in.b])];
+        const std::uint8_t kinds = met;
         ObjClass cls = ObjClass::Array;
         if (kinds == elemprof::kArray || kinds == elemprof::kIntArray || kinds == elemprof::kNumArray) {
             cls = kinds == elemprof::kArray ? ObjClass::Array : kinds == elemprof::kIntArray ? ObjClass::IntArray : ObjClass::NumArray;
@@ -1054,7 +1131,6 @@ struct GraphLower
             at(v).in[3] = out;
             at(v).imm = std::uint64_t(ic.shape) << 32 | ic.index;
             at(v).aux = s->aux;
-            at(v).state = here();
             return true;
         }
         if (B.ssaAddFast(i_)) {
@@ -1071,7 +1147,6 @@ struct GraphLower
             const Id v = make(NOp::StAdd, 0, o, asTag(reg(in.c)), tok);
             at(v).imm = std::uint64_t(ic.shape) << 32 | ic.index;
             at(v).aux = ic.next;
-            at(v).state = here();
             return true;
         }
         return false;
@@ -1770,7 +1845,16 @@ struct GraphLower
         newObject(p.shape, p.aux);
         return true;
     }
-    /// `ssaNewGuards`; the constructor and the token of its shape.
+    /// A captured variable that holds `bits`, taken for a constant from now on; false when it is written too often.
+    bool watchBox(Box* box, std::uint64_t bits)
+    {
+        if ((box->h.aux & Box::kNotConstant) || (box->h.aux & Box::kWrites) == Box::kWrites || box->value.bits != bits)
+            return false;
+        box->h.aux |= Box::kWatched;
+        ckEpoch();
+        return true;
+    }
+    /// `ssaNewGuards`; the constructor and the token of its shape (kNo: not looked at).
     std::pair<Id, Id> newGuards(Id callee, Baseline::SsaNew& p)
     {
         using namespace graph;
@@ -1778,14 +1862,23 @@ struct GraphLower
         B.holdValue(p.proto);
         ckBits(callee, p.fn.bits);
         const Id f = konst(p.fn);
-        const Id tok = ckShape(f, p.fnShape);
-        ckBits(ldSlot(f, p.fnShape, 2, asObject(p.fn)->h.aux, tok), p.proto.bits);
+        // (A class's `prototype` is there to stay. What a derived one calls for `super` is in its shape.)
+        const Entry proto = asObject(p.fn)->shapeOf(B.vm_)->entryAt(2);
+        const bool fixed = proto.key == B.vm_.atoms.prototype && !(proto.attrs & (attr::kWritable | attr::kConfigurable)) &&
+                           !(static_cast<JSFunction*>(asObject(p.fn))->code->flags & CodeBlock::kDerived);
+        const bool own = std::any_of(p.stores.begin(), p.stores.end(), [](const auto& st) { return st.own != nullptr; });
+        const Id tok = fixed && !own ? kNo : ckShape(f, p.fnShape);
+        if (!fixed)
+            ckBits(ldSlot(f, p.fnShape, 2, asObject(p.fn)->h.aux, tok), p.proto.bits);
         std::sort(p.cells.begin(), p.cells.end());
         p.cells.erase(std::unique(p.cells.begin(), p.cells.end()), p.cells.end());
         for (ValidityCell* c : p.cells)
             ckValid(c);
-        const auto boxHolds = [&](const Box* box, std::uint64_t bits) {
-            const Id b = make1(NOp::KTag, ty::Box, kNo, JSValue::cell(reinterpret_cast<CellPtr>(const_cast<Box*>(box))).bits);
+        const auto boxHolds = [&](const Box* c, std::uint64_t bits) {
+            Box* const box = const_cast<Box*>(c);
+            if (watchBox(box, bits))
+                return;
+            const Id b = make1(NOp::KTag, ty::Box, kNo, JSValue::cell(reinterpret_cast<CellPtr>(box)).bits);
             ckBits(make(NOp::LdBox, ty::Any, b), bits);
         };
         for (const Box* box : p.selfBoxes)
@@ -1829,7 +1922,6 @@ struct GraphLower
             at(s).imm = std::uint64_t(p.shape) << 32 | p.stores[k].index;
             at(s).aux = p.aux;
             at(s).flag |= kFNum;
-            at(s).state = at(v).state;
         }
         return true;
     }
@@ -2024,6 +2116,32 @@ struct GraphLower
             if (same) {
                 if (!exits)
                     fork(kint(1));
+                return true;
+            }
+        }
+        // One of the functions known of the shapes read: it is that very one, or none of this code.
+        if (const Node& r = at(v); r.op == NOp::LdPoly && !r.cond) {
+            std::uint64_t found = 0;
+            bool plain = !(r.flag & kFTable);
+            for (const Baseline::ReadEntry& e : polys[r.aux]) {
+                if (!e.constant) {
+                    plain = plain && e.absent;
+                    continue;
+                }
+                const CodeBlock* now = static_cast<JSFunction*>(asObject(JSValue::raw(e.constant)))->code;
+                if (!now || (now != C && now->mergedFrom != C))
+                    continue;
+                plain = plain && (!found || found == e.constant);
+                found = e.constant;
+            }
+            if (plain) {
+                if (exits) {
+                    if (!found)
+                        return never(), true;
+                    ckBits(v, found);
+                    return true;
+                }
+                fork(found ? cmpBits(EQ, v, found) : kint(0));
                 return true;
             }
         }

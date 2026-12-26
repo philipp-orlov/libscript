@@ -87,12 +87,15 @@ struct PromiseData : NativeState
     /// Here rather than in the reaction: the cell has room, and the reaction stays small.
     JSValue reactionContext = JSValue::undefined();
 
-    void add(Reaction r)
+    /// `self`: the promise whose state this is.
+    void add(VM& vm, JSValue self, Reaction r)
     {
         r.set = true;
         if (first.set) {
-            if (!more)
+            if (!more) {
                 more = new MoreReactions();
+                vm.needsFinalizer(asObject(self));
+            }
             more->push_back(std::move(r));
         } else
             first = std::move(r);
@@ -466,7 +469,7 @@ void performThen(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRejecte
             d->first.job = 0;
             d->first.set = true;
         } else
-            d->add(Reaction{Handle::retained(derived), Handle::retained(f), Handle::retained(r)});
+            d->add(vm, promise, Reaction{Handle::retained(derived), Handle::retained(f), Handle::retained(r)});
         if (vm.asyncContextUsed)
             keepReactionContext(vm, derived);
     } else if (d->state == PromiseData::Fulfilled)
@@ -482,7 +485,7 @@ void performAwait(VM& vm, JSValue promise, JSValue generator, JSValue result, st
     PromiseData* d = dataOf(promise);
     d->handled = true;
     if (d->state == PromiseData::Pending) {
-        d->add(Reaction{Handle::retained(result), Handle::retained(generator), Handle(), job});
+        d->add(vm, promise, Reaction{Handle::retained(result), Handle::retained(generator), Handle(), job});
         if (vm.asyncContextUsed)
             keepReactionContext(vm, result);
     } else {
@@ -873,7 +876,7 @@ NATIVE(promiseFinally)
         PromiseData* d = dataOf(self);
         d->handled = true;
         if (d->state == PromiseData::Pending) {
-            d->add(Reaction{Handle::retained(derived), Handle::retained(args[0]), Handle(), 12});
+            d->add(vm, self, Reaction{Handle::retained(derived), Handle::retained(args[0]), Handle(), 12});
             if (vm.asyncContextUsed)
                 keepReactionContext(vm, derived);
         } else {
@@ -1235,7 +1238,7 @@ NATIVE(promiseCombinator)
             PromiseData* d = isObject(v) ? dataOf(v) : nullptr;
             if (d && d->state == PromiseData::Pending) {
                 d->handled = true;
-                d->add(Reaction{Handle::retained(bits), Handle::retained(recordKeep.get()), Handle(), 8});
+                d->add(vm, v, Reaction{Handle::retained(bits), Handle::retained(recordKeep.get()), Handle(), 8});
             } else if (d) {
                 d->handled = true;
                 vm.enqueueJob(d->state == PromiseData::Fulfilled ? 8 : 9, recordKeep.get(), bits, d->result);

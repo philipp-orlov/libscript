@@ -286,7 +286,7 @@ namespace {
 /// The pieces of a `StrCat` whose text is less than `kFlat` units: what each is, then their text in one place.
 struct Pieces
 {
-    static constexpr std::size_t kFlat = 256;
+    static constexpr std::size_t kFlat = StringCell::kFlatText;
     static constexpr std::uint32_t kMost = 16;
     // (Plain arrays, left unset: filling 16 views on every call cost more than the join.)
     const Char* data[kMost];

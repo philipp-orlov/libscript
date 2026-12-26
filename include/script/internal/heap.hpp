@@ -294,6 +294,7 @@ struct StringCell : GCObject
     /// The string a slice is part of; any other string is its own.
     StringCell* whole() noexcept { return bits & kSlice ? halves()[1] : this; }
     static constexpr std::size_t kRopeBytes = 2 * sizeof(void*);
+    static constexpr std::size_t kFlatText = 256;  ///< pieces of less text than this are joined at once (`vm::concatAll`)
     bool inSource() const noexcept { return bits & kInSource; }
     void markInSource() noexcept { bits |= kInSource; }
     /// A rope's halves are let go at teardown, before any cell is destroyed.

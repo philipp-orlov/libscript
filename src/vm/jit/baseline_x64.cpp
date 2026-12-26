@@ -3128,6 +3128,11 @@ struct IterStubs
 
 const IterStubs& iterStubs();
 
+/// `ropeStubs(vm)[n]` makes the string of the `n` strings at rsi as `concatAll` makes a rope: in rax, or 0 where that is not what it
+/// makes. In rdi where the profile of the place is, in r8 its `VM::arraySiteOf`. Null where there is none.
+constexpr std::uint32_t kMostRope = 5;
+void* const* ropeStubs(VM& vm);
+
 /// A std::deque that takes no memory before something goes in: most of those a compile has stay empty.
 template <class T>
 class LazyDeque
@@ -6743,7 +6748,27 @@ void Baseline::emit(std::uint32_t i)
         a_.bind(done);
         return;
     }
-    case Op::StrCat: helperOp(i, &helperThunk<jitStrCat>); return;
+    case Op::StrCat: {
+        if (!def_ || in.c > kMostRope || !ropeStubs(vm_)[in.c]) {
+            helperOp(i, &helperThunk<jitStrCat>);
+            return;
+        }
+        Label& other = slow(i, &helperThunk<jitStrCat>);
+        if (code_->elemProf.empty())
+            code_->elemProf.assign(code_->code.size(), 0);
+        vm_.siteHeap = vm_.ctx.traced;
+        a_.lea(RSI, R(in.b));
+        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->elemProf[i]));
+        a_.movImm(R8, vm_.arraySiteOf(code_, i));
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(ropeStubs(vm_)[in.c]));
+        a_.callReg(RAX);
+        Label after;
+        a_.bind(after);  // (what the assembler knew of the registers the routine uses is gone)
+        a_.test(RAX, RAX);
+        a_.jcc(CE, other);
+        write(in.a, RAX);
+        return;
+    }
     case Op::AppendAll: helperOp(i, &helperThunk<jitAppendAll>); return;
     case Op::ToNumber: helperOp(i, &helperThunk<jitToNumber>); return;
     case Op::Exp: {
@@ -9253,6 +9278,93 @@ const IterStubs& iterStubs()
         return st;
     }();
     return result;
+}
+
+void* const* ropeStubs(VM& vm)
+{
+    static const auto result = [&vm] {
+        std::array<void*, kMostRope + 1> st{};
+        // What a string cell has between its context and its length, as `ContextImpl::newTraced` leaves it for a rope.
+        static_assert(kGcKind % 4 == 1 && kStrBits == kGcKind + 2 && kStrLength == kGcKind + 3, "one word before the length");
+        alignas(StringCell) char like[sizeof(StringCell)];
+        StringCell* const sample = new (like) StringCell(StringView());
+        sample->traced = 1;
+        sample->young = 0;
+        sample->bits = StringCell::kRope;
+        std::uint32_t kinds;
+        std::memcpy(&kinds, like + kGcKind - 1, 4);
+        std::int32_t at[kMostRope + 2] = {};
+        Asm a;
+        for (std::uint32_t n = 2; n <= kMostRope; ++n) {
+            Label no;
+            a.align(16);
+            at[n] = a.here();
+            a.testI8(mem(RDI, 0), elemprof::kRead);
+            a.jcc(CNE, no);
+            a.alu32(6, R9, R9);
+            for (std::uint32_t k = 0; k < n; ++k) {
+                a.mov(RAX, mem(RSI, std::int32_t(8 * k)));
+                a.test(RAX, R15);
+                a.jcc(CNE, no);
+                a.testI8(mem(RAX, 7), 0x80);
+                a.jcc(CNE, no);
+                a.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
+                a.jcc(CNE, no);
+                a.mov32(RCX, mem(RAX, kStrLength));
+                a.test32(RCX, RCX);
+                a.jcc(CE, no);  // (the string beside it, perhaps)
+                a.add(R9, RCX);
+            }
+            const std::uint32_t least = std::max(std::uint32_t(ContextImpl::kInternedLength) + 1, 8 * n);
+            a.lea(RCX, mem(R9, -std::int32_t(least)));
+            a.aluI(7, RCX, std::int32_t(StringCell::kFlatText - least));
+            a.jcc(CAE, no);
+            // The cell, as `ContextImpl::newTraced` makes it: what all strings of the VM have in common is copied from the first.
+            const std::size_t bytes = sizeof(StringCell) + StringCell::ropeBytes(n);
+            TraceHeap& heap = *vm.ctx.traced;
+            const auto room = reinterpret_cast<char*>(heap.room(TraceHeap::Space::Links, bytes)) - reinterpret_cast<char*>(&heap);
+            a.mov(RCX, mem(R12, std::int32_t(offsetof(VM, siteHeap))));
+            a.aluI(0, RCX, std::int32_t(room));
+            a.mov(RAX, mem(RCX, std::int32_t(offsetof(TraceHeap::Room, bump))));
+            a.cmp(RAX, mem(RCX, std::int32_t(offsetof(TraceHeap::Room, end))));
+            a.jcc(CE, no);
+            a.lea(RDX, mem(RAX, std::int32_t(TraceHeap::usableSize(bytes))));
+            a.mov(mem(RCX, std::int32_t(offsetof(TraceHeap::Room, bump))), RDX);
+            a.mov(RCX, mem(RSI, 0));
+            a.mov(RDX, mem(RCX, 0));
+            a.mov(mem(RAX, 0), RDX);
+            a.mov(RDX, mem(RCX, std::int32_t(offsetof(detail::GCObject, rt))));
+            a.mov(mem(RAX, std::int32_t(offsetof(detail::GCObject, rt))), RDX);
+            a.mov(mem(RAX, 8), 0);
+            static_assert(offsetof(detail::GCObject, gcBytes) == offsetof(detail::GCObject, cellBytes) + 4, "both sizes in one store");
+            a.movImm(RDX, std::uint64_t(bytes) << 32 | bytes);
+            a.mov(mem(RAX, std::int32_t(offsetof(detail::GCObject, cellBytes))), RDX);
+            a.movImm(RDX, kinds);
+            a.mov32(mem(RAX, kGcKind - 1), RDX);
+            a.mov32(mem(RAX, kStrLength), R9);
+            a.mov(mem(RAX, std::int32_t(offsetof(StringCell, hash_))), 0);
+            for (std::uint32_t k = 0; k < n; ++k) {
+                a.mov(RDX, mem(RSI, std::int32_t(8 * k)));
+                a.mov(mem(RAX, kStrChars + std::int32_t(8 * k)), RDX);
+            }
+            a.mov32(mem(RAX, kStrChars + std::int32_t(8 * n)), R8);
+            a.ret();
+            a.bind(no);
+            a.movImm(RAX, 0);
+            a.ret();
+        }
+        CodeSpan span = allocateCode(a.buf.size());
+        if (!span)
+            return st;
+        commitCode(span, a.buf.data(), a.buf.size());
+        at[kMostRope + 1] = std::int32_t(a.buf.size());
+        for (std::uint32_t n = 2; n <= kMostRope; ++n) {
+            st[n] = span.rx + at[n];
+            perfMapStub(st[n], std::size_t(at[n + 1] - at[n]), "rope");
+        }
+        return st;
+    }();
+    return result.data();
 }
 
 void Baseline::nativeStep(void* stub, Label& no, Label& end)

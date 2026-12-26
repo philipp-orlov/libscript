@@ -2959,8 +2959,9 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
                     }
                 }
             } else if (!quiet || op == Op::New || op == Op::IterInit || op == Op::IterNext || op == Op::IterClose ||
+                (op == Op::Call && leafOf_[i] && !host::numberEntry(leafOf_[i]) && leafOf_[i]->rare()->native == regexpTestNative()) ||
                 (!def_ && (op == Op::PutProp || op == Op::PutUpval || op == Op::PutBox || op == Op::PutElem)))
-                k.clear();
+                k.clear();  // (a RegExp's `test` writes its `lastIndex`)
             // An element: of a plain array (`kElem`), of a typed array of a kind (`kElem` less one, less the kind). A store
             // into a typed array, or through a view, may change an element of any typed array (they share buffers); a new
             // `length` takes elements away.
@@ -6332,7 +6333,7 @@ JSFunction* Baseline::ssaLeafCallee(std::uint32_t i, std::uint32_t callee)
     std::uint16_t reg = in.b;
     // What the frame that waits for this code holds in `reg`, if it is live there (a dead register may hold anything).
     auto inFrame = [&]() -> JSFunction* {
-        if (!waiting_.R)
+        if (!waiting_.R || !ssa_)
             return nullptr;
         if (waiting_.at == ~0u)
             return reg >= 1 && reg <= std::min<std::uint32_t>(waiting_.args, code_->nparams) ? take(waiting_.R[reg]) : nullptr;
@@ -6950,27 +6951,10 @@ void Baseline::ssaTypedSetCall(std::uint32_t i, JSFunction* f)
     ssaDef(i, kVNotCell);
 }
 
-/// `map.get(key)`, `map.has(key)`, `set.has(key)` (`ssaViewCallee`): the callee checked, then a plain C call that looks the
-/// key up and makes nothing, with the live registers kept: no frame, no way through the runtime. A receiver of another
-/// class, a key it cannot hash as it is (`scriptVmSsaTableFind`): out, before anything has happened.
-void Baseline::ssaTableCall(std::uint32_t i, JSFunction* f)
+/// The probe of a Map or a Set in place: the object (known to be one) in rdi, the key in rsi, the answer in rax at `done`; what it cannot
+/// tell goes to `call`, or falls through to it. rcx, rdx and rdi are lost.
+void Baseline::tableProbe(bool has, ObjClass cls, Label& call, Label& done)
 {
-    const Ins& in = code_->code[i];
-    holdValue(toJSValue(f));
-    Label& bad = ssaExit(i);
-    const std::uint32_t vf = name_[in.b], vo = name_[in.b + 1u], vk = name_[in.b + 2u];
-    if (!(sval_[vf].isConst && sval_[vf].bits == toJSValue(f).bits)) {
-        loadValue(vf, RAX);
-        a_.movImm(RCX, toJSValue(f).bits);
-        a_.cmp(RAX, RCX);
-        a_.jcc(CNE, bad);
-    }
-    const bool has = f->rare()->native == tableHasNative();
-    const ObjClass cls = tableClassOf(f->rare()->nativeData);
-    loadValue(vo, RDI);
-    needObjV(vo, RDI, bad);
-    loadValue(vk, RSI);
-    Label call, done;
     if (const TableLayout l = tableLayout(); l.ok) {
         // An int32 key, or an atom (the usual string key): the probe here (`KeyIndex::find`). An entry whose key is a
         // double may be the same number, and one whose key is a string but no atom the same text: the call decides.
@@ -7076,6 +7060,30 @@ void Baseline::ssaTableCall(std::uint32_t i, JSFunction* f)
         a_.movImm(RAX, has ? kFalse : kUndefined);
         a_.jmp(done);
     }
+}
+
+/// `map.get(key)`, `map.has(key)`, `set.has(key)` (`ssaViewCallee`): the callee checked, then a plain C call that looks the
+/// key up and makes nothing, with the live registers kept: no frame, no way through the runtime. A receiver of another
+/// class, a key it cannot hash as it is (`scriptVmSsaTableFind`): out, before anything has happened.
+void Baseline::ssaTableCall(std::uint32_t i, JSFunction* f)
+{
+    const Ins& in = code_->code[i];
+    holdValue(toJSValue(f));
+    Label& bad = ssaExit(i);
+    const std::uint32_t vf = name_[in.b], vo = name_[in.b + 1u], vk = name_[in.b + 2u];
+    if (!(sval_[vf].isConst && sval_[vf].bits == toJSValue(f).bits)) {
+        loadValue(vf, RAX);
+        a_.movImm(RCX, toJSValue(f).bits);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, bad);
+    }
+    const bool has = f->rare()->native == tableHasNative();
+    const ObjClass cls = tableClassOf(f->rare()->nativeData);
+    loadValue(vo, RDI);
+    needObjV(vo, RDI, bad);
+    loadValue(vk, RSI);
+    Label call, done;
+    tableProbe(has, cls, call, done);
     a_.bind(call);
     loadValue(vo, RDI);
     loadValue(vk, RSI);
@@ -7158,40 +7166,17 @@ JSFunction* Baseline::ssaArrayCallee(std::uint32_t i)
     return nullptr;
 }
 
-/// `a.push(v)`, `a.pop()` (`ssaArrayCallee`): the callee checked, then done here on an array of values or of int32s with
-/// room (push) or an element there (pop), as the baseline template does; anything else (growth, another kind or class,
-/// a frozen array, a hole, a popped cell nothing else holds that is a string) calls the native out of line with the frame written (`jitArrayPushPop`).
-void Baseline::ssaArrayCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liveAfter)
+/// A push of the value in rdi onto the array in rsi (known to be an object), or a pop from it: the answer in rax. What it does not do goes
+/// to `cold` with nothing changed. rcx, rdx, rdi, xmm0 and xmm1 are lost.
+void Baseline::arrayPushPop(std::uint32_t i, bool push, Label& cold)
 {
-    const Ins& in = code_->code[i];
-    const bool push = in.c == 1;
-    holdValue(toJSValue(f));
-    Label& bad = ssaExit(i);
-    const std::uint32_t vf = name_[in.b], vo = name_[in.b + 1u];
-    const std::uint32_t vx = push ? name_[in.b + 2u] : ssa::kNone;
-    if (!(sval_[vf].isConst && sval_[vf].bits == toJSValue(f).bits)) {
-        loadValue(vf, RAX);
-        a_.movImm(RCX, toJSValue(f).bits);
-        a_.cmp(RAX, RCX);
-        a_.jcc(CNE, bad);
-    }
-    loadValue(vo, RSI);
-    needObjV(vo, RSI, bad);
-    Label& cold = coldLabels_.emplace_back();
-    Label& join = coldLabels_.emplace_back();
-    const std::vector<std::uint32_t> frameBefore = frame_;
-    ssaColdCall(i, &helperThunk<jitArrayPushPop>, liveAfter, cold, join);
-    if (ssaFailed_)
-        return;
-    const std::vector<std::uint32_t> frameAfter = frame_;
-    frame_ = frameBefore;
     // (rsi the array; nothing below calls out before the join, so the registers stay as they are.)
     Label ints, done;
     if (push) {
         // (A store behind the last element: a setter of a prototype at that index takes it.)
         if (!plainHoleGuard(RDX, cold, i, RSI))
             a_.jmp(cold);
-        loadValue(vx, RAX);
+        a_.mov(RAX, RDI);
         a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::IntArray));
         a_.jcc(CE, ints);
         {
@@ -7333,6 +7318,38 @@ void Baseline::ssaArrayCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liv
         a_.mov32(mem(RSI, kArrayLength), RCX);
         a_.bind(done);
     }
+}
+
+/// `a.push(v)`, `a.pop()` (`ssaArrayCallee`): the callee checked, then done here on an array of values or of int32s with
+/// room (push) or an element there (pop), as the baseline template does; anything else (growth, another kind or class,
+/// a frozen array, a hole, a popped cell nothing else holds that is a string) calls the native out of line with the frame written (`jitArrayPushPop`).
+void Baseline::ssaArrayCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liveAfter)
+{
+    const Ins& in = code_->code[i];
+    const bool push = in.c == 1;
+    holdValue(toJSValue(f));
+    Label& bad = ssaExit(i);
+    const std::uint32_t vf = name_[in.b], vo = name_[in.b + 1u];
+    const std::uint32_t vx = push ? name_[in.b + 2u] : ssa::kNone;
+    if (!(sval_[vf].isConst && sval_[vf].bits == toJSValue(f).bits)) {
+        loadValue(vf, RAX);
+        a_.movImm(RCX, toJSValue(f).bits);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, bad);
+    }
+    loadValue(vo, RSI);
+    needObjV(vo, RSI, bad);
+    Label& cold = coldLabels_.emplace_back();
+    Label& join = coldLabels_.emplace_back();
+    const std::vector<std::uint32_t> frameBefore = frame_;
+    ssaColdCall(i, &helperThunk<jitArrayPushPop>, liveAfter, cold, join);
+    if (ssaFailed_)
+        return;
+    const std::vector<std::uint32_t> frameAfter = frame_;
+    frame_ = frameBefore;
+    if (push)
+        loadValue(vx, RDI);
+    arrayPushPop(i, push, cold);
     // (What the value is known to be holds on both ways: the native's push answers a number, its pop anything.)
     ssaDef(i, push ? std::uint8_t(kVNotCell) : std::uint8_t(0));
     a_.bind(join);

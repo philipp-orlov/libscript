@@ -5857,38 +5857,40 @@ void VM::installBuiltins()
     setIntrinsic(&protos.string, sp);
     release(toJSValue(sp));
     JSFunction* stringCtorFn = constructor(*this, "String", stringCtor, 1, sp);
+    stringCtorFn->flags |= JSFunction::kTame;
     method(*this, stringCtorFn, "fromCharCode", stringFromCharCode, 1);
-    method(*this, sp, "charAt", stringCharAt, 1);
-    method(*this, sp, "charCodeAt", stringCharAt, 1, reinterpret_cast<void*>(1));
-    method(*this, sp, "indexOf", stringIndexOf, 1, reinterpret_cast<void*>(0));
-    method(*this, sp, "lastIndexOf", stringIndexOf, 1, reinterpret_cast<void*>(1));
-    method(*this, sp, "includes", stringIndexOf, 1, reinterpret_cast<void*>(2));
-    method(*this, sp, "startsWith", stringIndexOf, 1, reinterpret_cast<void*>(3));
-    method(*this, sp, "endsWith", stringIndexOf, 1, reinterpret_cast<void*>(4));
-    method(*this, sp, "slice", stringSlice, 2, reinterpret_cast<void*>(0));
-    method(*this, sp, "substring", stringSlice, 2, reinterpret_cast<void*>(1));
-    method(*this, sp, "substr", stringSlice, 2, reinterpret_cast<void*>(2));
-    method(*this, sp, "toLowerCase", stringCase, 0, nullptr);
-    method(*this, sp, "toUpperCase", stringCase, 0, reinterpret_cast<void*>(1));
-    method(*this, sp, "trim", stringTrim, 0, reinterpret_cast<void*>(0));
-    method(*this, sp, "trimStart", stringTrim, 0, reinterpret_cast<void*>(1));
-    method(*this, sp, "trimEnd", stringTrim, 0, reinterpret_cast<void*>(2));
+    method(*this, sp, "charAt", stringCharAt, 1)->flags |= JSFunction::kTame;
+    method(*this, sp, "charCodeAt", stringCharAt, 1, reinterpret_cast<void*>(1))->flags |= JSFunction::kTame;
+    method(*this, sp, "indexOf", stringIndexOf, 1, reinterpret_cast<void*>(0))->flags |= JSFunction::kTame;
+    method(*this, sp, "lastIndexOf", stringIndexOf, 1, reinterpret_cast<void*>(1))->flags |= JSFunction::kTame;
+    method(*this, sp, "includes", stringIndexOf, 1, reinterpret_cast<void*>(2))->flags |= JSFunction::kTame;
+    method(*this, sp, "startsWith", stringIndexOf, 1, reinterpret_cast<void*>(3))->flags |= JSFunction::kTame;
+    method(*this, sp, "endsWith", stringIndexOf, 1, reinterpret_cast<void*>(4))->flags |= JSFunction::kTame;
+    method(*this, sp, "slice", stringSlice, 2, reinterpret_cast<void*>(0))->flags |= JSFunction::kTame;
+    method(*this, sp, "substring", stringSlice, 2, reinterpret_cast<void*>(1))->flags |= JSFunction::kTame;
+    method(*this, sp, "substr", stringSlice, 2, reinterpret_cast<void*>(2))->flags |= JSFunction::kTame;
+    method(*this, sp, "toLowerCase", stringCase, 0, nullptr)->flags |= JSFunction::kTame;
+    method(*this, sp, "toUpperCase", stringCase, 0, reinterpret_cast<void*>(1))->flags |= JSFunction::kTame;
+    method(*this, sp, "trim", stringTrim, 0, reinterpret_cast<void*>(0))->flags |= JSFunction::kTame;
+    method(*this, sp, "trimStart", stringTrim, 0, reinterpret_cast<void*>(1))->flags |= JSFunction::kTame;
+    method(*this, sp, "trimEnd", stringTrim, 0, reinterpret_cast<void*>(2))->flags |= JSFunction::kTame;
     method(*this, sp, "split", stringSplit, 2);
-    method(*this, sp, "repeat", stringRepeat, 1);
-    method(*this, sp, "padStart", stringPad, 1, reinterpret_cast<void*>(1));
-    method(*this, sp, "padEnd", stringPad, 1, nullptr);
+    method(*this, sp, "repeat", stringRepeat, 1)->flags |= JSFunction::kTame;
+    method(*this, sp, "padStart", stringPad, 1, reinterpret_cast<void*>(1))->flags |= JSFunction::kTame;
+    method(*this, sp, "padEnd", stringPad, 1, nullptr)->flags |= JSFunction::kTame;
     method(*this, sp, "replace", stringReplace, 2, nullptr);
     method(*this, sp, "replaceAll", stringReplace, 2, reinterpret_cast<void*>(1));
-    method(*this, sp, "concat", stringConcat, 1);
-    method(*this, sp, "localeCompare", stringLocaleCompare, 1);
-    method(*this, sp, "toString", stringToString, 0);
-    method(*this, sp, "valueOf", stringToString, 0);
+    method(*this, sp, "concat", stringConcat, 1)->flags |= JSFunction::kTame;
+    method(*this, sp, "localeCompare", stringLocaleCompare, 1)->flags |= JSFunction::kTame;
+    method(*this, sp, "toString", stringToString, 0)->flags |= JSFunction::kTame;
+    method(*this, sp, "valueOf", stringToString, 0)->flags |= JSFunction::kTame;
 
     // Number and Boolean.
     JSObject* np = newObject(objectProto);
     setIntrinsic(&protos.number, np);
     release(toJSValue(np));
     JSFunction* numberCtorFn = constructor(*this, "Number", numberCtor, 1, np);
+    numberCtorFn->flags |= JSFunction::kTame;
     method(*this, numberCtorFn, "isInteger", numberIs, 1, reinterpret_cast<void*>(0))->flags |= JSFunction::kLeaf;
     method(*this, numberCtorFn, "isNaN", numberIs, 1, reinterpret_cast<void*>(1))->flags |= JSFunction::kLeaf;
     method(*this, numberCtorFn, "isFinite", numberIs, 1, reinterpret_cast<void*>(2))->flags |= JSFunction::kLeaf;
@@ -5901,9 +5903,9 @@ void VM::installBuiltins()
     value(*this, numberCtorFn, "POSITIVE_INFINITY", JSValue::boxDouble(std::numeric_limits<double>::infinity()), 0);
     value(*this, numberCtorFn, "NEGATIVE_INFINITY", JSValue::boxDouble(-std::numeric_limits<double>::infinity()), 0);
     value(*this, numberCtorFn, "NaN", JSValue::boxDouble(std::nan("")), 0);
-    method(*this, np, "toString", numberToString, 1);
+    method(*this, np, "toString", numberToString, 1)->flags |= JSFunction::kTame;
     method(*this, np, "toLocaleString", numberToLocaleString, 0);
-    method(*this, np, "toFixed", numberToFixed, 1);
+    method(*this, np, "toFixed", numberToFixed, 1)->flags |= JSFunction::kTame;
     method(*this, np, "valueOf", numberValueOf, 0);
     JSObject* bp = newObject(objectProto);
     setIntrinsic(&protos.boolean, bp);
@@ -5988,8 +5990,10 @@ void VM::installBuiltins()
     }
     JSFunction* pi = method(*this, globalObject, "parseInt", parseIntImpl, 2);
     JSFunction* pf = method(*this, globalObject, "parseFloat", parseFloatImpl, 1);
-    method(*this, globalObject, "isNaN", isNaNImpl, 1);
-    method(*this, globalObject, "isFinite", isFiniteImpl, 1);
+    method(*this, globalObject, "isNaN", isNaNImpl, 1)->flags |= JSFunction::kTame;
+    method(*this, globalObject, "isFinite", isFiniteImpl, 1)->flags |= JSFunction::kTame;
+    pi->flags |= JSFunction::kTame;
+    pf->flags |= JSFunction::kTame;
     value(*this, numberCtorFn, "parseInt", (retain(toJSValue(pi)), toJSValue(pi)));
     value(*this, numberCtorFn, "parseFloat", (retain(toJSValue(pf)), toJSValue(pf)));
     installSymbolAndIterators(*this);
@@ -6019,6 +6023,8 @@ void VM::installBuiltins()
     installTemporal(*this);
 #endif
     returnMarker = toJSValue(newObject(static_cast<JSObject*>(nullptr)));
+    // (Compiled code takes the methods of strings for constants: watched before a cache has seen the prototype.)
+    watchMethod(protos.string, protos.string);
 }
 
 namespace bi {

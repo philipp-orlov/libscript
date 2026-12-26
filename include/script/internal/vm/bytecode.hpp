@@ -350,7 +350,7 @@ struct CodeHead
     // (The one-byte members are next to each other in the gaps of the wider ones: a block is 48 bytes smaller.)
     bool constructor = false;
     bool selfInlineTried = false;  ///< see `selfInlined`
-    bool mergeTried = false;       ///< see `mergedFrom`
+    std::uint8_t mergeTries = 0;   ///< 0 until `mergeInline` looked at this block; how many copies it is the last of
     bool constructed = false;      ///< a frame `new` made of it has turned hot
     std::uint32_t flags = 0;
     std::uint16_t nparams = 0;
@@ -478,6 +478,10 @@ struct CodeBlock : CodeHead
     /// from (`mergedFrom`) and where that loop head is in this one, so that a frame running a loop of the other moves here
     /// (`enterCopiedLoop`).
     LeanVec<std::uint32_t> suspendAt;
+    /// The copy of the same block that this copy took the place of, when a loop of it turned hot whose calls had not run before
+    /// (holds a count); and in a block that made way for its `mergedCopy`, where its loop heads are there, in pairs.
+    CodeBlock* mergedBefore = nullptr;
+    LeanVec<std::uint32_t> movedHeads;
     LeanVec<std::uint16_t> suspendRegs;
     std::uint32_t suspendMax = 0;
     std::uint32_t generatorShape = 0;  ///< the root shape of its generators' prototype, when last made (`VM::rootShapeIdFor`)

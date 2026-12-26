@@ -161,7 +161,7 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe:
         rd(in.a); rd(in.b);
         break;
-    case Op::PutProp: case Op::InitProp: case Op::InitGetter: case Op::InitSetter:
+    case Op::PutProp: case Op::InitProp: case Op::InitGetter: case Op::InitSetter: case Op::DefMethod:
         rd(in.a); rd(in.c);
         break;
     case Op::PutElem: case Op::InitElem: case Op::InitGetterElem: case Op::InitSetterElem: case Op::DefPrivate:

@@ -151,6 +151,11 @@ struct VM::Tracer
             for (const Tier2Code* made = c->tier2; made; made = made->older)
                 for (JSValue v : made->held)
                     value(v);
+#if defined(__aarch64__)
+            if (c->tier1 && c->tier1->graphJob)
+                for (JSValue v : graphJobHeld(c->tier1->graphJob))
+                    value(v);
+#endif
             heldBy(c, [this](CodeBlock* other) { code(other); });
         }
 
@@ -165,6 +170,8 @@ struct VM::Tracer
                     visit(s.callee);
             if (c->mergedFrom)
                 visit(c->mergedFrom);
+            if (c->mergedBefore)
+                visit(c->mergedBefore);
             if (c->inlinedFrom)
                 visit(c->inlinedFrom);
         }

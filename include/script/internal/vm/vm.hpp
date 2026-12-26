@@ -982,14 +982,18 @@ struct VM : EngineRuntime, RealmState
     struct Moved
     {
         std::uint32_t compiles = 0;  ///< compiles that have begun and are not installed; the list is empty at 0
-        bool all = false;            ///< a change that names nothing
-        Vec<const void*> what;
+        bool full = false;           ///< there was no memory for one of them
+        Vec<const void*> what;       ///< in the order they moved; null: a change that names nothing
     };
     Moved moved;
-    void compileBegins() noexcept { ++moved.compiles; }
-    /// The compile is over. `rests`, sorted, are what its code rests on. False when one of them has moved meanwhile. With
-    /// several compiles in flight a change before this one began counts too: its code is thrown away for nothing.
-    bool compileEnds(const Vec<const void*>& rests) noexcept;
+    /// What has moved by now: `since` of `compileEnds`.
+    std::size_t compileBegins() noexcept
+    {
+        ++moved.compiles;
+        return moved.what.size();
+    }
+    /// The compile is over. `rests`, sorted, are what its code rests on. False when one of them has moved since it began.
+    bool compileEnds(const Vec<const void*>& rests, std::size_t since) noexcept;
     void noteMoved(const void* what) noexcept;
     void restOn(const void* what)
     {
@@ -1260,6 +1264,14 @@ struct VM : EngineRuntime, RealmState
     /// The key and value a pair step in compiled code found (`jitPairStep`): not counted, held by the table's entry.
     JSValue pairOut[2] = {};
     FastNative functionCallNative = nullptr;  ///< `Function.prototype.call`'s (`unwrapCall`)
+    /// Names of properties that held a fraction where optimized code had only seen whole numbers: a bit for each, by a hash
+    /// (two names may share one). Code made later takes no read of such a name for a whole number.
+    std::uint64_t fractionNames[64] = {};
+    static std::uint32_t nameBit(const void* key) noexcept
+    {
+        return std::uint32_t((reinterpret_cast<std::uintptr_t>(key) >> 4) * 0x9E3779B97F4A7C15ull >> 52);
+    }
+    bool holdsFractions(const void* key) const noexcept { return fractionNames[nameBit(key) >> 6] >> (nameBit(key) & 63) & 1; }
     FastNative functionApplyNative = nullptr;  ///< `Function.prototype.apply`'s (`CodeBlock::CallTargets::viaApply`)
     static constexpr std::uint64_t kMinCellBudget = 16384;
     std::uint64_t cellBudget_ = 8 * kMinCellBudget;  ///< collect cycles when this many cells are alive

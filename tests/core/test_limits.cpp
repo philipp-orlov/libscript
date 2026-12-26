@@ -366,6 +366,25 @@ TEST(loopsOfGetterAndSetterCallsStillStop)
 #endif
 
 #if SCRIPT_LANG_JAVASCRIPT
+TEST(aHandlerSetWhileALoopIsCompiledStillStopsIt)
+{
+    // A helper thread may be at a loop's code when the host sets a handler: that code does not look at the flag and is not
+    // used. (A long body, so that the helper takes a while; the calls before the handler end at another point each time.)
+    std::string body;
+    for (int k = 0; k < 400; k++)
+        body += "s = (s ^ (i + " + std::to_string(k) + ")) & 1023; ";
+    for (int warm = 90; warm < 210; warm += 8) {
+        Context ctx;
+        ctx.eval("function spin(n) { var s = 0; for (var i = 0; i != n; i = (i + 1) & 1023) { " + body + "} return s; }", "defs.js");
+        ctx.eval("for (var k = 0; k < " + std::to_string(warm) + "; k++) spin(20);", "warm.js");
+        const auto begin = std::chrono::steady_clock::now();
+        ctx.setInterruptHandler([&] { return std::chrono::steady_clock::now() - begin > std::chrono::milliseconds(30); });
+        CHECK(outcome(ctx, "spin(-1)", "forever.js") == ErrorCode::Interrupted);
+    }
+}
+#endif
+
+#if SCRIPT_LANG_JAVASCRIPT
 TEST(aHandlerSetAfterALoopWasCompiledStillStopsIt)
 {
     // Optimized loops made while the host has no handler do not look at its flag: setting one makes them leave.

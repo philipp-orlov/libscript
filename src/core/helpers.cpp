@@ -5,6 +5,7 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <mutex>
 #include <thread>
 
@@ -30,13 +31,25 @@ struct Pool
     void (*work)(void*, bool) = nullptr;
     void* context = nullptr;
     void (*asked)() = nullptr;  ///< `askHelper`: not started yet
+    std::deque<std::pair<void (*)(void*), void*>> given;  ///< `giveHelper`: not started yet
+    unsigned atGiven = 0;                                 ///< helpers at one of those
 };
 
 void helper(Pool& p) noexcept
 {
     std::unique_lock<std::mutex> lock(p.mutex);
     for (std::uint64_t seen = 0;;) {
-        p.wake.wait(lock, [&] { return (p.places && p.job != seen) || p.asked; });
+        p.wake.wait(lock, [&] { return (p.places && p.job != seen) || p.asked || !p.given.empty(); });
+        if ((!p.places || p.job == seen) && !p.asked) {
+            const auto [work, context] = p.given.front();
+            p.given.pop_front();
+            ++p.atGiven;
+            lock.unlock();
+            work(context);
+            lock.lock();
+            --p.atGiven;
+            continue;
+        }
         if (!p.places || p.job == seen) {
             auto* const asked = p.asked;
             p.asked = nullptr;
@@ -109,6 +122,41 @@ bool askHelper(void (*work)()) noexcept
     }
     p.wake.notify_one();
     return true;
+}
+
+bool giveHelper(void (*work)(void* context), void* context) noexcept
+{
+    // (Two at most are at such work: a full collection wants the others.)
+    const unsigned at = most() < 2 ? most() : 2;
+    if (!at)
+        return false;
+    Pool& p = pool();
+    {
+        std::lock_guard<std::mutex> lock(p.mutex);
+        while (p.threads < at && p.threads <= p.given.size() + p.atGiven && startHelper(p))
+            ++p.threads;
+        if (!p.threads)
+            return false;
+        try {
+            p.given.emplace_back(work, context);
+        } catch (...) {
+            return false;
+        }
+    }
+    p.wake.notify_one();
+    return true;
+}
+
+bool takeBack(void* context) noexcept
+{
+    Pool& p = pool();
+    std::lock_guard<std::mutex> lock(p.mutex);
+    for (auto it = p.given.begin(); it != p.given.end(); ++it)
+        if (it->second == context) {
+            p.given.erase(it);
+            return true;
+        }
+    return false;
 }
 
 void runWithHelpers(unsigned helpers, void (*work)(void* context, bool first), void* context) noexcept

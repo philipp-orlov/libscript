@@ -30,9 +30,21 @@ namespace jit {
 struct CodeSpan;
 }
 
+/// The values that the code of a `Tier1Code::graphJob` will compare against: they live until it is dropped or its code is.
+const std::vector<JSValue>& graphJobHeld(const void* job) noexcept;
+/// The compile a helper has of the block of `code` (may be null) ends, or never begins.
+void dropGraphJobOf(Tier1Code* code, VM* vm) noexcept;
+
 /// What `compileTier1` makes. Owned by its code block.
 struct Tier1Code
 {
+    /// What code of the graph tier found out as it left (graph.hpp, `note`): per instruction, then per register for what the
+    /// code was entered with. Empty until there is something.
+    LeanVec<std::uint8_t> graphNotes;
+    LeanVec<std::uint32_t> graphHeads;  ///< the loop heads that code is wanted from, the last asked for last
+    std::uint32_t graphWait = 0;        ///< rounds of loops it has no way into, since it was made
+    void* graphJob = nullptr;           ///< a compile of the graph tier a helper is at (`GraphJob`)
+    std::uint8_t graphDrops = 0;        ///< how many of them came too late: what they had taken for constant had moved
     // One per compiled function, freed when its code is: from the payload pool, as are its tables (`Vec`).
     static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
     static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }
@@ -164,6 +176,8 @@ FastNative arrayBufferGetterNative() noexcept;
 /// The getter of `size` of `Map.prototype` and `Set.prototype`, and the class its data says.
 FastNative tableSizeNative() noexcept;
 ObjClass tableSizeClass(void* data) noexcept;
+/// How many entries a Map or a Set has.
+std::uint32_t tableSizeOf(JSObject* table) noexcept;
 /// Where compiled code reads the size of a Map or Set in its state: the first and the last entry (`entries` and the
 /// word after it), 32 bytes each, and how many of them are deleted. Not `ok` when the entries are not kept so.
 /// Also where optimized code probes the key index (`slots`, its begin and end) and an entry's `key`, `value` and `live`.
@@ -229,6 +243,7 @@ struct Tier2Code
     std::uint16_t leaving = 0;  ///< exits of it that run an instruction: the way out goes back through it (`scriptVmOptExit`)
     Tier2Code* older = nullptr;                                   ///< a version it replaced, kept while frames may be in it
     Vec<std::uint64_t> exitRecs;                                  ///< the SSA tier's ways out of it (`scriptVmSsaExit`)
+    void* graph = nullptr;                                        ///< the graph tier's ways out of it (`GraphExits`), owned
     void* osrAddress(std::uint32_t header) const noexcept
     {
         for (const auto& e : osr)

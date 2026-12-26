@@ -186,28 +186,34 @@ TEST(aCompileInFlightIsRefusedWhenWhatItRestsOnMoves)
     std::sort(rests.begin(), rests.end(), std::less<const void*>());
     CHECK_EQ(rests.size(), std::size_t(3));
 
-    vm.compileBegins();
-    CHECK(vm.compileEnds(rests));  // nothing moved
-    vm.compileBegins();
+    std::size_t since = vm.compileBegins();
+    CHECK(vm.compileEnds(rests, since));  // nothing moved
+    since = vm.compileBegins();
     int other = 0;
     vm.epochMoved(&other);
-    CHECK(vm.compileEnds(rests));  // something else moved
-    vm.compileBegins();
+    CHECK(vm.compileEnds(rests, since));  // something else moved
+    since = vm.compileBegins();
     vm.epochMoved();
-    CHECK(!vm.compileEnds(rests));  // a change that names nothing
-    vm.compileBegins();
+    CHECK(!vm.compileEnds(rests, since));  // a change that names nothing
+    since = vm.compileBegins();
     vm.boxWritten(&box);
-    CHECK(!vm.compileEnds(rests));
-    vm.compileBegins();
+    CHECK(!vm.compileEnds(rests, since));
+    since = vm.compileBegins();
     t.a->putOwn(vm, t.f.key("m"), num(2));
-    CHECK(!vm.compileEnds(rests));
+    CHECK(!vm.compileEnds(rests, since));
 
-    // Two in flight: the change counts for both, and is forgotten with the last.
-    vm.compileBegins();
-    vm.compileBegins();
+    // Two in flight: a change counts for those begun before it, and is forgotten with the last.
+    since = vm.compileBegins();
     vm.epochMoved(rests[0]);
-    CHECK(!vm.compileEnds(rests));
-    CHECK(!vm.compileEnds(rests));
-    vm.compileBegins();
-    CHECK(vm.compileEnds(rests));
+    const std::size_t later = vm.compileBegins();  // (not for one begun after it)
+    vm.epochMoved(rests[1]);
+    CHECK(!vm.compileEnds(rests, since));
+    CHECK(!vm.compileEnds(rests, later));
+    since = vm.compileBegins();
+    CHECK(vm.compileEnds(rests, since));
+    since = vm.compileBegins();
+    vm.epochMoved(rests[0]);
+    const std::size_t last = vm.compileBegins();
+    CHECK(vm.compileEnds(rests, last));
+    CHECK(!vm.compileEnds(rests, since));
 }

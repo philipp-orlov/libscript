@@ -26,6 +26,7 @@
 #endif
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <functional>
 #include <map>
@@ -33,20 +34,25 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <memory>
+#include <thread>
 #include <exception>
 #include <utility>
 #include <initializer_list>
 #include <tuple>
 
+#include "script/internal/helpers.hpp"
 #include "script/internal/stack_guard.hpp"
 #include "script/internal/vm/bytecode.hpp"
 #include "script/internal/vm/census.hpp"
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/host.hpp"
 #include "script/internal/vm/object.hpp"
+#include "script/internal/vm/typed.hpp"
 #include "script/internal/vm/operators.hpp"
 #include "opt_analysis.hpp"
 #include "lir.hpp"
+#include "graph.hpp"
 #include "ssa.hpp"
 #include "../builtins_util.hpp"
 
@@ -457,6 +463,17 @@ void setResumes(CodeBlock* code) noexcept
             t1->resumes[k] = t2 && !t2->retired ? t2->osrAddress(t1->resumeIndex[k]) : nullptr;
 }
 
+/// Whether the frame on top is of `code` and no other frame is.
+bool onlyFrameOnTop(const VM& vm, const CodeBlock* code) noexcept
+{
+    if (vm.frameTop == vm.frameBase || (vm.frameTop - 1)->code != code)
+        return false;
+    for (const Frame* f = vm.frameBase; f + 1 < vm.frameTop; ++f)
+        if (f->code == code)
+            return false;
+    return true;
+}
+
 /// Take optimized code out of use for new calls and entries: what it was told is no longer true. Frames already in it
 /// finish there.
 void retireTier2(VM& vm, CodeBlock* code) noexcept
@@ -471,10 +488,7 @@ void retireTier2(VM& vm, CodeBlock* code) noexcept
         code->tier2->retired = true;
         // Retired on the way out of it (each caller is an exit of the frame on top): with no other frame of the block on
         // the stack, none is in it, nor can enter it again.
-        bool others = vm.frameTop == vm.frameBase || (vm.frameTop - 1)->code != code;
-        for (const Frame* f = vm.frameBase; f + 1 < vm.frameTop && !others; ++f)
-            others = f->code == code;
-        code->tier2->frameless = !others;
+        code->tier2->frameless = onlyFrameOnTop(vm, code);
         setResumes(code);
     }
     if (code->tier2 && code->tier2->borrow)
@@ -1173,6 +1187,9 @@ struct WaitingFrame
     std::uint32_t args = 0;
 };
 Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& frame);
+/// What `compileOptimizedCode` gives while a helper is at the code: asked again in a while.
+Tier2Code* const kCompileLater = reinterpret_cast<Tier2Code*>(std::uintptr_t(1));
+void dropGraphJob(void* job, VM* vm) noexcept;
 
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
 /// SCRIPT_VM_PERFMAP=1: name the code for `perf report` in /tmp/perf-<pid>.map (`tier` is js for the baseline code,
@@ -1226,8 +1243,8 @@ struct CompileTime
 };
 #endif
 
-/// Compile `code`'s optimized code and make it the function's entry; false when it could not be made.
-bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame)
+/// Compile `code`'s optimized code and make it the function's entry; false when it could not be made, or (`later`) is not made yet.
+bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame, bool* later)
 {
     const VM::CodeWork busy(*vm);
     const std::uint32_t epoch = vm->globalEpoch;
@@ -1239,21 +1256,22 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame)
 #endif
     Vec<const void*> rests;
     rests.push_back(code);  // (it has one function, or none of its variables is a constant)
-    vm->compileBegins();
+    const std::size_t since = vm->compileBegins();
     vm->compileRests = &rests;
     Tier2Code* t = nullptr;
     try {
         t = compileOptimizedCode(*vm, code, frame);
     } catch (...) {
         vm->compileRests = nullptr;
-        vm->compileEnds(rests);
+        vm->compileEnds(rests, since);
         throw;
     }
     vm->compileRests = nullptr;
     std::sort(rests.begin(), rests.end(), std::less<const void*>());
     rests.erase(std::unique(rests.begin(), rests.end()), rests.end());
-    const bool holds = vm->compileEnds(rests);
-    if (!t)
+    const bool holds = vm->compileEnds(rests, since);
+    *later = t == kCompileLater;
+    if (!t || *later)
         return false;
     if (!holds) {
         releaseTier2(t, vm);
@@ -1279,6 +1297,9 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame)
         }
         t->pollListed = vm;
     }
+    // (The frame that waits runs the baseline code: with no other of the block, none is in the version replaced.)
+    if (code->tier2 && !code->tier2->retired && onlyFrameOnTop(*vm, code))
+        code->tier2->frameless = true;
     t->older = code->tier2;
     code->tier2 = t;
     if (t->older)
@@ -1316,7 +1337,7 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame)
 /// `scriptVmJitTier2` at loop head `header` of `code`, which frame `fr` runs while its function runs `code`'s copy
 /// (`mergedCopy`): the frame made the copy's (its registers past `code`'s undefined, as they are past a frame's own), the
 /// copy's optimized code made if it is not there; the way into it at that loop head, or null to stay.
-void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header)
+void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header, bool* later)
 {
     CodeBlock* const d = code->mergedCopy;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -1329,14 +1350,15 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header)
         d->nregs < code->nregs || (code->flags & CodeBlock::kGenerator))
         return nullptr;
     std::uint32_t at = ~0u;
-    for (std::size_t k = 0; k + 1 < d->suspendAt.size(); k += 2)
-        if (d->suspendAt[k] == header)
-            at = d->suspendAt[k + 1];
+    const LeanVec<std::uint32_t>& heads = d->mergedBefore == code ? code->movedHeads : d->suspendAt;
+    for (std::size_t k = 0; k + 1 < heads.size(); k += 2)
+        if (heads[k] == header)
+            at = heads[k + 1];
     if (at == ~0u || fr->R + d->nregs + 16 > vm->stackEnd)
         return nullptr;
     if (!d->tier2 || d->tier2->retired) {
-        if (d->tier2Tries >= 16 || !installTier2(vm, d, {fr->R, at})) {
-            if (d->tier2Tries < 255)
+        if (d->tier2Tries >= 16 || !installTier2(vm, d, {fr->R, at}, later)) {
+            if (d->tier2Tries < 255 && !*later)
                 ++d->tier2Tries;
             return nullptr;
         }
@@ -1396,7 +1418,18 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
                 return nullptr;
             }
         }
-        const bool active = code->tier2 && !code->tier2->retired && (copied || code->tier1->entry == code->tier2->entry);
+        // (Code of the graph tier has a way in at the loops asked for: one more is made for a loop that turns out hot.)
+        const bool wanted = code->tier2 && code->tier2->graph && header != 0xFFFFFFFFu && !code->tier2->osrAddress(header);
+        // It has to have run for as long as a compile takes, more so with each made.
+        if (wanted && !code->tier2->retired) {
+            constexpr std::uint32_t kRounds = 300;
+            code->tier1->graphWait += kRounds;
+            if (code->tier1->graphWait < 4 * code->code.size() * (code->tier1->graphHeads.size() + 1)) {
+                code->tier2Counter = kRounds;
+                return nullptr;
+            }
+        }
+        const bool active = code->tier2 && !code->tier2->retired && !wanted && (copied || code->tier1->entry == code->tier2->entry);
         code->constructed = code->constructed || fr->construct;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (!active && std::getenv("T2MAX") && tier2Compiles >= std::atoi(std::getenv("T2MAX"))) {
@@ -1414,18 +1447,20 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         // A function turning hot for the first time takes in the code of the functions its calls reached; its function runs
         // the new block from its next call on. Entered hot, this call finishes in the baseline code it is in; a loop that
         // turned hot is compiled below for this call as usual.
-        if (!active && vm->mergeInlining && !code->mergeTried && !code->tier2 && !fr->construct && fr->fn &&
-            fr->fn->code == code) {
+        if (!active && vm->mergeInlining && (code->mergeTries ? header != 0xFFFFFFFFu && !code->mergedCopy : !code->tier2) &&
+            !fr->construct && fr->fn && fr->fn->code == code) {
             if (CodeBlock* d = mergeInline(*vm, code, header)) {
                 compileTier1(*vm, d);
                 if (d->tier1) {
                     if (code->only == fr->fn)
                         code->only = nullptr;
                     vm->functionMade(d, fr->fn);
-                    code->mergedInto = d->uid;
-                    code->mergedCopy = d;
+                    code->mergedInto = d->mergedFrom->mergedInto = d->uid;
+                    code->mergedCopy = d->mergedFrom->mergedCopy = d;
                     fr->fn->code = d;
-                    ++code->refs;  // `d->mergedFrom`
+                    ++code->refs;  // `d->mergedFrom`, or `d->mergedBefore`
+                    if (d->mergedBefore)
+                        ++d->mergedFrom->refs;
                     vm->releaseCode(d);  // (its functions have it)
                     // A small one, with the profile of what was hot already, is optimized soon.
                     if (vm->tier2Threshold > 0 && d->code.size() <= 200)
@@ -1435,7 +1470,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
                         return nullptr;
                     }
                 } else {
-                    d->mergedFrom = nullptr;
+                    d->mergedFrom = d->mergedBefore = nullptr;
                     vm->releaseCode(d);
                 }
             }
@@ -1443,10 +1478,16 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         // A loop of a block whose function runs a copy with its calls in place by now: this frame moves to the copy and
         // goes on in the copy's optimized code at the same loop head, so that a loop that runs long (a program's main
         // loop) runs the calls in place too.
+        bool later = false;
         if (header != 0xFFFFFFFFu)
-            if (void* to = enterCopiedLoop(vm, fr, code, header))
+            if (void* to = enterCopiedLoop(vm, fr, code, header, &later))
                 return to;
-        if (!active && !installTier2(vm, code, {fr->R, header, fr->argc})) {
+        const bool failed = !later && !active && !installTier2(vm, code, {fr->R, header, fr->argc}, &later);
+        if (later) {
+            code->tier2Counter = std::max(1, vm->tier2Threshold / 8);
+            return nullptr;
+        }
+        if (failed) {
             // No room now, or a branch out of reach, or something it does not model: not for good, but each time later.
             if (code->tier2Tries < 255)
                 ++code->tier2Tries;
@@ -1462,7 +1503,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         // A frame `new` made stays in the baseline code, unless the optimized code was made for those too.
         void* const to = header == 0xFFFFFFFFu || (fr->construct && !code->tier2->ctor) ? nullptr : code->tier2->osrAddress(header);
         // A generator may go on in the baseline code (a guard failed, or it threw): a loop is entered again after a few rounds.
-        code->tier2Counter = !(code->flags & CodeBlock::kGenerator) ? 0x40000000 : to ? 3 : 1000;
+        code->tier2Counter = code->tier2->graph ? 300 : !(code->flags & CodeBlock::kGenerator) ? 0x40000000 : to ? 3 : 1000;
         return to;
     } catch (...) {
         return nullptr;
@@ -3165,6 +3206,8 @@ private:
         Label label;
         HelperFn helper;
         bool saved;  ///< the template has already saved the variables (and a C call since has clobbered the registers)
+        Label* back;  ///< where it goes on (null: at the next instruction)
+        Label* way;   ///< where a jump goes (null: the interpreter has set where)
     };
     std::deque<Slow> slows_;
 
@@ -3881,6 +3924,12 @@ private:
         /// A native getter, read here (`ssaViewGetter`): a DataView's 1 `byteLength`, 2 `byteOffset`; a typed array's
         /// 3 `byteLength`, 4 `byteOffset`, 8 `buffer`; 5 a Map's `size`, 6 a Set's; 7 an ArrayBuffer's `byteLength`.
         std::uint8_t view = 0;
+        std::uint64_t constant = 0;  ///< the function found on a prototype, good while the epoch stands (the graph tier's; 0: none)
+        bool operator==(const ReadEntry& o) const
+        {
+            return shape == o.shape && index == o.index && holder == o.holder && validity == o.validity && absent == o.absent &&
+                   watched == o.watched && view == o.view && constant == o.constant;
+        }
     };
     std::uint8_t ssaViewGetter(const PolyEntry& pe) const;
     /// Whether the accessor of `pe` is a function that only reads a data property of `this` (or a private field), which objects
@@ -3959,7 +4008,7 @@ private:
     Label& slow(std::uint32_t i, HelperFn helper = nullptr, bool saved = false)
     {
         sideDoor();
-        slows_.push_back(Slow{i, Label{}, helper, saved});
+        slows_.push_back(Slow{i, Label{}, helper, saved, back_, way_});
         slowNext_.insert(i + length(i));
         return slows_.back().label;
     }
@@ -4702,6 +4751,10 @@ private:
     }
     void go(std::uint32_t i, std::uint32_t target)
     {
+        if (way_) {
+            a_.jmp(*way_);
+            return;
+        }
         snapFacts(i, target);
         if (target <= i) {
             tick(i);
@@ -4713,6 +4766,10 @@ private:
     /// Jump to `target` if `cond` holds.
     void goIf(Cond cond, std::uint32_t i, std::uint32_t target)
     {
+        if (way_) {
+            a_.jcc(cond, *way_);
+            return;
+        }
         if (target > i) {
             snapFacts(i, target);
             a_.jcc(cond, at_[target]);
@@ -4939,6 +4996,14 @@ public:
 
 private:
     const ssa::Graph* ssa_ = nullptr;
+    /// The graph tier (graph_emit.inc): a template that runs in its code, and where its long way comes back (an instruction
+    /// may be there more than once).
+    friend struct GraphLower;
+    friend struct GraphEmit;
+    friend struct GraphJob;
+    bool graph_ = false;
+    Label* back_ = nullptr;
+    Label* way_ = nullptr;  ///< where the jump being emitted goes, for the graph tier (null: `at_` of its target)
     bool ssaCtor_ = false;  ///< made for frames `new` makes too
     /// Registers from the frame's first to past the largest frame a direct call pushes (`ssaDirectCall`); 0 for none.
     /// The ways in check the stack limits for that once, and the calls do not.
@@ -5467,6 +5532,8 @@ private:
     JSFunction* ssaViewCallee(std::uint32_t i);
     void ssaViewCall(std::uint32_t i, JSFunction* f);
     void ssaTableCall(std::uint32_t i, JSFunction* f);
+    void tableProbe(bool has, ObjClass cls, Label& call, Label& done);
+    void arrayPushPop(std::uint32_t i, bool push, Label& cold);
     void ssaHasOwnCall(std::uint32_t i, JSFunction* f);
     JSFunction* ssaArrayCallee(std::uint32_t i);
     void ssaArrayCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liveAfter);
@@ -5558,6 +5625,10 @@ void Baseline::emitTails()
             a_.jcc(CNE, exception(s.index));
         } else {
             callStep(s.index);
+            if (s.way) {
+                a_.cmpI(RAX, std::int32_t(kStepJump));
+                a_.jcc(CE, *s.way);
+            }
             a_.cmpI(RAX, std::int32_t(kStepFall));
             a_.jcc(CNE, tail_);
         }
@@ -5567,7 +5638,7 @@ void Baseline::emitTails()
             continue;
         }
         afterGeneric(s.index);
-        a_.jmp(at_[s.index + length(s.index)]);
+        a_.jmp(s.back ? *s.back : at_[s.index + length(s.index)]);
     }
     if (optimizing())
         emitOptTails();
@@ -5628,7 +5699,7 @@ void Baseline::emitTails()
     a_.bind(tick_);
     a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitTick));
     a_.jmpC(RAX);
-    if (optimizing() || ssa_) {
+    if (optimizing() || ssa_ || graph_) {
         // A cell let go of in optimized code: the variables in caller-saved registers survive the call.
         a_.bind(free_);
         a_.push(R8);
@@ -9400,7 +9471,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.movImm(R8, reinterpret_cast<std::uint64_t>(fn));
         a_.callC(R8);
     };
-    if (in.opcode() == Op::Call && (optimizing() || ssa_)) {
+    if (in.opcode() == Op::Call && (optimizing() || ssa_ || graph_)) {
         // The native function the callee most likely is (a constant, or the method of that name of a built-in
         // prototype), when nothing is done in place for it: one compare, then its call. Any other callee goes on below.
         // (What a register most likely holds, read back through the instructions: wrong is harmless, the callee is compared.)
@@ -9556,6 +9627,14 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.mov(RCX, mem(RAX, kFnCode));
         a_.cmpI8(mem(RCX, kCbConstructor), 0);
         a_.jcc(CE, helper);
+        if (!optimizing()) {
+            // The last one, for the merging inliner.
+            if (code_->callProf.empty())
+                code_->callProf.assign(code_->code.size(), 0);
+            a_.mov(RDI, mem(RCX, kCbUid));
+            a_.movImm(RSI, reinterpret_cast<std::uint64_t>(&code_->callProf[i]));
+            a_.mov(mem(RSI, 0), RDI);
+        }
         a_.mov(RDX, mem(RCX, kCbTier1));
         a_.test(RDX, RDX);
         a_.jcc(CE, helper);
@@ -10054,7 +10133,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     a_.bind(native);
     a_.test(RAX, RAX);
     a_.jcc(CE, exc);
-    if (!optimizing() && !ssa_ && in.opcode() == Op::Call && i < code_->prof.size()) {
+    if (!optimizing() && !ssa_ && !graph_ && in.opcode() == Op::Call && i < code_->prof.size()) {
         // What the call made goes to its profile (`profBit`), as the interpreter notes it: the optimized code takes a
         // result that has been numbers only for one, and a loop that runs here for long would else never say that a
         // result has turned from an int32 into a double.
@@ -10083,7 +10162,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
 /// value (`GenState::unboxed`) and not an inner result object. Anything else goes on to what follows.
 void Baseline::yieldInLine(std::uint32_t i, const Ins& in)
 {
-    if (!def_ || optimizing() || ssa_ || i + 1 >= code_->suspendAt.size())
+    if (!def_ || optimizing() || ssa_ || graph_ || i + 1 >= code_->suspendAt.size())
         return;
     const std::uint16_t* live = code_->suspendRegs.data() + code_->suspendAt[i + 1];
     const std::uint32_t n = *live++;
@@ -10524,11 +10603,16 @@ void Baseline::ret(std::uint32_t i, const Ins& in, bool numberInRax, const std::
 #include "opt_inline.inc"
 #include "ssa_emit.inc"
 #include "lir_build.inc"
+#if defined(__aarch64__)
+#include "graph_lower.inc"
+#include "graph_emit.inc"
+#endif
 
 Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& frame)
 {
     if (!code->tier1)
         return nullptr;
+    const VM::NoCollect noCollect(vm.ctx);  // (the values its code will compare against are in lists of the compilers)
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (const char* f = std::getenv("T2FAIL")) {
         // Testing: treat these instructions as having failed a guard.
@@ -10545,16 +10629,29 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& fra
 #endif
     if ((code->flags & CodeBlock::kGenerator) && !code->suspendMax)
         opt::planSuspends(*code);  // (an async function that has not waited yet)
-    // A read that has filled its cache will meet yet another shape: the runtime reads that one, and nothing leaves there.
-    for (std::uint32_t j = 0, out[5]; j < code->code.size() && j < code->prof.size(); j = opt::nextOf(*code, j))
-        if (fullReadShapes(*code, j, out))
-            code->prof[j] |= opt::kProfFailed;
     // The SSA tier first; tier 2 compiles what it refuses (`ssaTierMode`).
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool noPrefer = std::getenv("SSA_NOPREFER") != nullptr;
 #else
     static const bool noPrefer = false;
 #endif
+#if defined(__aarch64__)
+    if (graphTierOn()) {
+        const char* why = nullptr;
+        if (Tier2Code* t = GraphEmit::compile(vm, code, frame, &why))
+            return t;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (std::getenv("GRAPH_REFUSED"))
+            std::fprintf(stderr, "graph refused %s line %u: %s\n", mapName(code).c_str(),
+                         code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), why ? why : "?");
+#endif
+    }
+#endif
+    // A read that has filled its cache will meet yet another shape: the runtime reads that one, and nothing leaves there.
+    // (The graph tier has the table for those.)
+    for (std::uint32_t j = 0, out[5]; j < code->code.size() && j < code->prof.size(); j = opt::nextOf(*code, j))
+        if (fullReadShapes(*code, j, out))
+            code->prof[j] |= opt::kProfFailed;
     const char* preferWhy = "";
     if (ssaTierMode() != 0 && !noPrefer && !(code->flags & CodeBlock::kGenerator) && ssa::preferTier2(*code, vm, &preferWhy)) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -10922,6 +11019,9 @@ void releaseTier2(Tier2Code* code, VM* vm) noexcept
         releaseCode(span);
         Tier2Code* older = code->older;
         delete code->borrow;
+#if defined(__aarch64__)
+        delete static_cast<GraphExits*>(code->graph);
+#endif
         delete code;
         code = older;
     }
@@ -11035,10 +11135,23 @@ void compileTier1(VM& vm, CodeBlock* code)
 #endif
 }
 
+#if defined(__aarch64__)
+const std::vector<JSValue>& graphJobHeld(const void* job) noexcept { return static_cast<const GraphJob*>(job)->held(); }
+#endif
+
+void dropGraphJobOf([[maybe_unused]] Tier1Code* code, [[maybe_unused]] VM* vm) noexcept
+{
+#if defined(__aarch64__)
+    if (code && code->graphJob)
+        dropGraphJob(std::exchange(code->graphJob, nullptr), vm);
+#endif
+}
+
 void releaseTier1(Tier1Code* code, VM* vm) noexcept
 {
     if (!code)
         return;
+    dropGraphJobOf(code, vm);
     if (vm)
         for (ValidityCell* v : code->validities)
             vm->releaseValidity(v);
@@ -11096,6 +11209,7 @@ std::uint64_t enterTier1Again(VM&, Frame*, const Tier1Code*) { return 0; }
 bool tier1Available() noexcept { return false; }
 void compileTier1(VM&, CodeBlock* code) { code->tier1Failed = true; }
 void releaseTier1(Tier1Code*, VM*) noexcept {}
+void dropGraphJobOf(Tier1Code*, VM*) noexcept {}
 void releaseTier2(Tier2Code*, VM*) noexcept {}
 // (No optimized code is made without the baseline compiler: nothing is ever retired.)
 void VM::noteRetiredCode(CodeBlock*) noexcept {}

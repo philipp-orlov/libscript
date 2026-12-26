@@ -1,0 +1,2177 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The graph tier's passes (graph.hpp). In their order:
+//
+//   values     one node for the same pure computation (or guard) where one dominates the other; constants folded; guards
+//              dropped that the type of their input answers
+//   memory     loads and checks whose answer an earlier node or a store has on every way here, with a phi where the ways
+//              bring different ones (so a property a loop reads and writes lives in a register)
+//   hoist      what a loop does not change, in front of it, with the guards it needs
+//   frame      stores to frame registers that hold the value already, or that nothing reads
+//   dead       what nothing uses
+
+#include "graph.hpp"
+#include "script/internal/vm/convert.hpp"
+#include "script/internal/vm/object.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <tuple>
+#include <unordered_map>
+
+namespace script {
+namespace internal {
+namespace vm {
+namespace graph {
+
+const OpInfo kOps[std::size_t(NOp::Count)] = {
+#define X(name, rep, flags) {#name, Rep::rep, std::uint16_t(flags)},
+    GRAPH_OPS(X)
+#undef X
+};
+
+std::uint16_t readsOf(const Node& n) noexcept
+{
+    switch (n.op) {
+    case NOp::CkShape: case NOp::CkCls: case NOp::CkFlags: case NOp::LdOut: return mm::Shape;
+    case NOp::CkFn: case NOp::IsFn: case NOp::InstOf: case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob;
+    case NOp::CkPair: case NOp::CkMem: return mm::Slot | mm::Glob;
+    case NOp::StPoly: return mm::Shape | mm::Glob;
+    case NOp::IsTest: return mm::Shape | mm::Slot | mm::Glob | mm::Len | mm::Epoch;
+    case NOp::LdLenAny: return mm::Shape | mm::Len | (n.aux ? mm::TyHdr : 0);
+    case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob | (n.aux & ~0xC1u ? mm::Typed | mm::TyHdr : 0);
+    case NOp::CkValid: return mm::Glob;
+    case NOp::CkEpoch: return mm::Epoch;
+    case NOp::CkTyped: return mm::TyHdr;
+    case NOp::LdSlot: return mm::Slot;
+    case NOp::LdLen: case NOp::LdElems: case NOp::LdPacked: return mm::Len;
+    case NOp::LdElem: case NOp::LdElemF: return mm::Elem;
+    case NOp::LdTyLen: case NOp::LdTyData: return mm::TyHdr;
+    case NOp::CkView: case NOp::LdViewLen: case NOp::LdViewData: return mm::TyHdr;
+    case NOp::LdTyped: case NOp::LdView: return mm::Typed;
+    case NOp::LdBox: return mm::Box;
+    case NOp::LdFrame: return mm::Frame;
+    default: return 0;
+    }
+}
+
+std::uint16_t writesOf(const Node& n) noexcept
+{
+    switch (n.op) {
+    case NOp::StSlot: case NOp::StOut: return mm::Slot;
+    case NOp::StPoly: return n.cond ? mm::Slot | mm::Shape : mm::Slot;  // (`cond`: one of them gains the property)
+    case NOp::StAdd: return mm::Slot | mm::Shape;
+    case NOp::StBox: return mm::Box;
+    case NOp::StTyped: case NOp::StView: return mm::Typed;
+    case NOp::StElemI: case NOp::StElemF: case NOp::StElemN: return mm::Elem;
+    case NOp::PutElem: return mm::Elem | mm::Len | (n.aux ? mm::Shape : 0) | (n.aux & 2 ? mm::Typed : 0);
+    case NOp::StLit: return mm::Elem | mm::Len;
+    case NOp::ArrCall: return mm::Elem | mm::Len;
+    case NOp::StFrame: return mm::Frame;
+    case NOp::CallC: return n.cond ? mm::Slot : 0;  // (a regular expression's `lastIndex`)
+    // (What a cold allocation runs is a scan at most: nothing the code has looked at changes.)
+    case NOp::NewObj: case NOp::NewArr: case NOp::NewClos: case NOp::NewBox: return 0;
+    // (`cond`: it runs no script, and changes what `imm` says.)
+    case NOp::Generic: case NOp::BrGen: return n.cond ? std::uint16_t(n.imm | mm::Frame) : std::uint16_t(mm::All | mm::Frame);
+    case NOp::CallJs: return mm::All | mm::Frame;
+    default: return 0;
+    }
+}
+
+std::string Graph::dump() const
+{
+    std::string out;
+    char buf[256];
+    static const char* reps[] = {"", ":t", ":i", ":f", ":p"};
+    for (std::uint32_t b = 0; b < blocks.size(); ++b) {
+        const GBlock& bl = blocks[b];
+        if (bl.gone)
+            continue;
+        std::snprintf(buf, sizeof buf, "B%u @%u depth %u loop %d%s <-", b, bl.bc, bl.depth, int(bl.loop), bl.header ? " head" : "");
+        out += buf;
+        for (std::uint32_t p : bl.preds)
+            out += " B" + std::to_string(p);
+        out += "\n";
+        for (Id v : bl.code) {
+            const Node& n = nodes[v];
+            std::snprintf(buf, sizeof buf, "  v%u%s = %s", v, reps[int(n.rep)], kOps[int(n.op)].name);
+            out += buf;
+            for (Id x : n.in)
+                if (x != kNo)
+                    out += " v" + std::to_string(real(x));
+            if (n.ext != kNo) {
+                out += " (";
+                for (Id x : lists[n.ext])
+                    out += " v" + std::to_string(x == kNo ? x : real(x));
+                out += " )";
+            }
+            if (n.imm) {
+                std::snprintf(buf, sizeof buf, " #%llx", (unsigned long long)n.imm);
+                out += buf;
+            }
+            std::snprintf(buf, sizeof buf, " a%u c%u f%u t%x @%u", n.aux, n.cond, n.flag, n.type, n.bc);
+            out += buf;
+            if (n.state != kNo) {
+                const State& s = states[n.state];
+                std::snprintf(buf, sizeof buf, " -> @%u/%u {", s.bc, s.kind);
+                out += buf;
+                eachState(n, [&](std::uint16_t r, Id x) { out += " r" + std::to_string(r) + "=v" + std::to_string(real(x)); });
+                out += " }";
+            }
+            out += "\n";
+        }
+        out += "   ->";
+        for (std::uint32_t s : bl.succs)
+            out += " B" + std::to_string(s);
+        out += "\n";
+    }
+    return out;
+}
+
+namespace {
+
+bool isConst(NOp op) { return op == NOp::KTag || op == NOp::KI32 || op == NOp::KF64 || op == NOp::KPtr; }
+
+struct Pass
+{
+    Graph& g;
+    const std::vector<std::uint8_t>& notes;
+    bool noted(std::uint32_t bc, std::uint8_t bit) const { return bc < notes.size() && (notes[bc] & bit); }
+
+    bool dominates(std::uint32_t a, std::uint32_t b) const
+    {
+        while (b != kNo && b > a)
+            b = g.blocks[b].idom;
+        return a == b;
+    }
+    bool inLoop(std::uint32_t b, std::uint32_t head) const
+    {
+        for (std::uint32_t h = g.blocks[b].loop; h != kNo; h = outerOf(h))
+            if (h == head)
+                return true;
+        return false;
+    }
+    std::uint32_t outerOf(std::uint32_t head) const
+    {
+        const std::uint32_t d = g.blocks[head].idom;
+        return d == kNo ? kNo : g.blocks[d].loop;
+    }
+    std::uint32_t preheader(std::uint32_t head) const { return g.blocks[head].idom; }
+
+    void replace(Id v, Id by)
+    {
+        g.nodes[v].alias = by;
+        g.nodes[v].op = NOp::Dead;
+    }
+    /// Every input names the node that stands for it.
+    void settle()
+    {
+        for (Node& n : g.nodes)
+            for (Id& v : n.in) {
+                v = g.real(v);
+                // (A check that is always so needs no node to say it.)
+                if (v != kNo && g.nodes[v].op == NOp::Dead && g.nodes[v].rep == Rep::None)
+                    v = kNo;
+            }
+        for (auto& l : g.lists)
+            for (Id& v : l)
+                v = g.real(v);
+        for (auto& r : g.regs)
+            if (!unmade(r.second))
+                r.second = g.real(r.second);
+        for (GBlock& b : g.blocks)
+            b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return g.nodes[v].op == NOp::Dead; }), b.code.end());
+    }
+
+    // ---- values ----
+    static double dbl(std::uint64_t b)
+    {
+        double d;
+        std::memcpy(&d, &b, sizeof d);
+        return d;
+    }
+    static std::uint64_t bitsOf(double d)
+    {
+        std::uint64_t b;
+        std::memcpy(&b, &d, sizeof b);
+        return b;
+    }
+    bool toConst(Node& n, NOp op, std::uint64_t imm, std::uint16_t type)
+    {
+        const std::uint32_t bc = n.bc, block = n.block;
+        n = Node{};
+        n.op = op;
+        n.rep = kOps[int(op)].rep;
+        n.imm = imm;
+        n.type = type;
+        n.bc = bc;
+        n.block = block;
+        return true;
+    }
+    bool toInt(Node& n, std::int64_t v) { return toConst(n, NOp::KI32, std::uint32_t(std::int32_t(v)), ty::Int); }
+    bool toBool(Node& n, bool v) { return toConst(n, NOp::KI32, v, ty::Bool); }
+    bool toDbl(Node& n, double v) { return toConst(n, NOp::KF64, bitsOf(v != v ? std::nan("") : v), ty::Dbl); }
+    static bool compare(std::uint8_t cc, std::int64_t a, std::int64_t b)
+    {
+        switch (cc) {
+        case EQ: return a == b;
+        case NE: return a != b;
+        case LT: return a < b;
+        case LE: return a <= b;
+        case GT: return a > b;
+        case GE: return a >= b;
+        case LO: return std::uint32_t(a) < std::uint32_t(b);
+        case HS: return std::uint32_t(a) >= std::uint32_t(b);
+        case HI: return std::uint32_t(a) > std::uint32_t(b);
+        case LS: return std::uint32_t(a) <= std::uint32_t(b);
+        default: return false;
+        }
+    }
+    /// A bound of the whole number that double `v` is (sums and differences of int32s and of constants); infinity: not one.
+    double wholeBelow(Id v, unsigned depth) const
+    {
+        const Node& n = g.nodes[v];
+        switch (n.op) {
+        case NOp::I2F: return 2147483648.0;
+        case NOp::U2F: return 4294967296.0;
+        case NOp::KF64: return std::floor(dbl(n.imm)) == dbl(n.imm) ? std::fabs(dbl(n.imm)) : INFINITY;
+        case NOp::AddF: case NOp::SubF: return depth > 6 ? INFINITY : wholeBelow(n.in[0], depth + 1) + wholeBelow(n.in[1], depth + 1);
+        default: return INFINITY;
+        }
+    }
+    /// The int32 that number is modulo 2^32, made where `at` is.
+    Id wrapped(Id v, const Node& at)
+    {
+        const std::uint32_t block = at.block, bc = at.bc;
+        const Node n = g.nodes[v];
+        if (n.op == NOp::I2F || n.op == NOp::U2F)
+            return n.in[0];
+        const bool sum = n.op != NOp::KF64;
+        const Id p = sum ? wrapped(n.in[0], g.nodes[v]) : kNo, q = sum ? wrapped(n.in[1], g.nodes[v]) : kNo;
+        const Id r = newNode(!sum ? NOp::KI32 : n.op == NOp::AddF ? NOp::AddI : NOp::SubI, block, bc);
+        Node& m = g.nodes[r];
+        m.type = ty::Int;
+        m.in[0] = p;
+        m.in[1] = q;
+        if (!sum)
+            m.imm = std::uint32_t(std::int64_t(dbl(n.imm)));
+        fresh.push_back(r);
+        return r;
+    }
+    /// Folded in place, or the node that `v` is (kNo: itself).
+    Id fold(Id v)
+    {
+        Node& n = g.nodes[v];
+        const Id a = n.in[0], b = n.in[1];
+        const Node* x = a != kNo ? &g.nodes[a] : nullptr;
+        const Node* y = b != kNo ? &g.nodes[b] : nullptr;
+        // What the first input can be, with what the checks and the branches before say of it.
+        const std::uint16_t tx = x ? known(a) : 0;
+        // A constant on the right becomes an immediate; one on the left of what commutes goes right.
+        switch (n.op) {
+        case NOp::AddI: case NOp::MulI: case NOp::AndI: case NOp::OrI: case NOp::XorI: case NOp::AddIO: case NOp::MulIO: case NOp::MinI: case NOp::MaxI:
+            if (y && x->op == NOp::KI32 && y->op != NOp::KI32) {
+                std::swap(n.in[0], n.in[1]);
+                return fold(v);
+            }
+            [[fallthrough]];
+        case NOp::SubI: case NOp::ShlI: case NOp::ShrI: case NOp::UShrI: case NOp::SubIO: case NOp::DivIO: case NOp::ModIO: case NOp::CmpI: case NOp::CkI:
+            if (y && y->op == NOp::KI32) {
+                n.imm = y->imm;
+                n.flag |= kFImm;
+                n.in[1] = kNo;
+            }
+            break;
+        case NOp::CmpT: case NOp::StrictEq: case NOp::LooseEq:
+            if (y && x->op == NOp::KTag && y->op != NOp::KTag) {
+                std::swap(n.in[0], n.in[1]);
+                return fold(v);
+            }
+            if (n.op == NOp::CmpT && y && y->op == NOp::KTag) {
+                n.imm = y->imm;
+                n.flag |= kFImm;
+                n.in[1] = kNo;
+            }
+            break;
+        default: break;
+        }
+        const bool ki = x && x->op == NOp::KI32 && (n.flag & kFImm);
+        const std::int32_t i = x && x->op == NOp::KI32 ? std::int32_t(x->imm) : 0, k = std::int32_t(n.imm);
+        const bool imm = (n.flag & kFImm) != 0;
+        switch (n.op) {
+        case NOp::BoxI32:
+            if (x->op == NOp::KI32) { toConst(n, NOp::KTag, JSValue::int32(i).bits, ty::Int); break; }
+            if (x->op == NOp::UntagI32 || x->op == NOp::UnboxI32) return x->in[0];
+            break;
+        case NOp::BoxBool:
+            if (x->op == NOp::KI32) { toConst(n, NOp::KTag, JSValue::boolean(i != 0).bits, ty::Bool); break; }
+            if (x->op == NOp::UntagBool) return x->in[0];
+            break;
+        case NOp::BoxF64:
+            if (x->op == NOp::KF64) { toConst(n, NOp::KTag, JSValue::boxDouble(dbl(x->imm)).bits, ty::Dbl); break; }
+            if (x->op == NOp::UnboxNum) return x->in[0];
+            break;
+        case NOp::UntagBool:
+            if (x->op == NOp::BoxBool) return x->in[0];
+            if (x->op == NOp::KTag) toBool(n, x->imm == kTrue);
+            break;
+        case NOp::UntagI32:
+            if (x->op == NOp::BoxI32) return x->in[0];
+            if (x->op == NOp::KTag) toInt(n, JSValue::raw(x->imm).asInt32());
+            break;
+        case NOp::UnboxI32:
+            if (x->op == NOp::BoxI32) return x->in[0];
+            if (x->op == NOp::KTag && JSValue::raw(x->imm).isInt32()) { toInt(n, JSValue::raw(x->imm).asInt32()); break; }
+            if (tx == ty::Int) {
+                n.op = NOp::UntagI32;
+                n.state = kNo;
+            }
+            break;
+        case NOp::UnboxNum:
+            if (x->op == NOp::BoxF64) return x->in[0];
+            if (x->op == NOp::KTag && JSValue::raw(x->imm).isNumber()) { toDbl(n, JSValue::raw(x->imm).asNumber()); break; }
+            if (x->op == NOp::BoxI32) {
+                n.op = NOp::I2F;
+                n.in[0] = x->in[0];
+                n.state = kNo;
+                break;
+            }
+            break;
+        case NOp::I2F:
+            if (x->op == NOp::KI32) toDbl(n, i);
+            break;
+        case NOp::U2F:
+            if (x->op == NOp::KI32) toDbl(n, double(std::uint32_t(i)));
+            break;
+        case NOp::F2I:
+            if (x->op == NOp::I2F) return x->in[0];
+            if (x->op == NOp::KF64) {
+                const double d = dbl(x->imm);
+                if (d >= -2147483648.0 && d <= 2147483647.0 && double(std::int32_t(d)) == d && !(d == 0 && std::signbit(d) && !(n.flag & kFDirty)))
+                    toInt(n, std::int32_t(d));
+            }
+            break;
+        case NOp::TruncF:
+            if (x->op == NOp::I2F || x->op == NOp::U2F) return x->in[0];
+            // ToInt32 of a sum of whole numbers that went through doubles is the int32 sum, while no sum is rounded.
+            if ((x->op == NOp::AddF || x->op == NOp::SubF) && wholeBelow(a, 0) <= 9007199254740992.0) {
+                const Id sum = wrapped(a, n);
+                g.nodes[v] = Node(g.nodes[sum]);
+                return fold(v);
+            }
+            break;
+        case NOp::TruncTag:
+            if (x->op == NOp::BoxI32) return x->in[0];
+            if (x->type == ty::Int) {
+                n.op = NOp::UntagI32;
+                n.state = kNo;
+                return fold(v);
+            }
+            if (x->op == NOp::BoxF64) {
+                n.op = NOp::TruncF;
+                n.in[0] = x->in[0];
+                n.state = kNo;
+                return fold(v);
+            }
+            break;
+        case NOp::AddI: if (ki) toInt(n, std::int32_t(std::uint32_t(i) + std::uint32_t(k))); else if (imm && !k) return a; break;
+        case NOp::SubI: if (ki) toInt(n, std::int32_t(std::uint32_t(i) - std::uint32_t(k))); else if (imm && !k) return a; break;
+        case NOp::MulI: if (ki) toInt(n, std::int32_t(std::uint32_t(i) * std::uint32_t(k))); else if (imm && k == 1) return a; break;
+        case NOp::AndI: if (ki) toInt(n, i & k); else if (imm && k == -1) return a; else if (imm && k == 1 && x->type == ty::Bool) return a; else if (imm && !k) toInt(n, 0); break;
+        case NOp::OrI: if (ki) toInt(n, i | k); else if (imm && !k) return a; break;
+        case NOp::XorI: if (ki) toInt(n, i ^ k); else if (imm && !k) return a; break;
+        case NOp::ShlI: if (ki) toInt(n, std::int32_t(std::uint32_t(i) << (k & 31))); else if (imm && !(k & 31)) return a; break;
+        case NOp::ShrI: if (ki) toInt(n, i >> (k & 31)); else if (imm && !(k & 31)) return a; break;
+        case NOp::UShrI: if (ki) toInt(n, std::int32_t(std::uint32_t(i) >> (k & 31))); else if (imm && !(k & 31)) return a; break;
+        case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: {
+            if (imm && !k && n.op != NOp::MulIO) return a;
+            if (imm && k == 1 && n.op == NOp::MulIO) return a;
+            if (ki) {
+                const std::int64_t r = n.op == NOp::AddIO ? std::int64_t(i) + k : n.op == NOp::SubIO ? std::int64_t(i) - k : std::int64_t(i) * k;
+                if (r == std::int32_t(r) && !(n.op == NOp::MulIO && r == 0))
+                    toInt(n, r);
+            }
+            break;
+        }
+        case NOp::NonNeg:
+            if (x->op == NOp::KI32 && i >= 0) return a;
+            if (x->op == NOp::UShrI && (x->flag & kFImm) && (x->imm & 31)) return a;
+            if (x->op == NOp::AndI && (x->flag & kFImm) && std::int32_t(x->imm) >= 0) return a;
+            break;
+        case NOp::CmpI:
+            if (ki) toBool(n, compare(n.cond, i, k));
+            else if (!imm && a == b) toBool(n, compare(n.cond, 0, 0));
+            break;
+        case NOp::CkI:
+            if (ki && compare(n.cond, i, k)) n.op = NOp::Dead;
+            break;
+        case NOp::NotB:
+            if (x->op == NOp::KI32) { toBool(n, !i); break; }
+            if (x->op == NOp::NotB) return x->in[0];
+            if (x->op == NOp::CmpI || x->op == NOp::CmpT) {
+                const Node c = *x;
+                const std::uint32_t block = n.block;
+                n = c;
+                n.block = block;
+                n.cond ^= 1;
+            }
+            break;
+        case NOp::CmpT:
+            if (x->op == NOp::KTag && imm) toBool(n, (x->imm == n.imm) == (n.cond == EQ));
+            else if (!imm && a == b) toBool(n, n.cond == EQ);
+            else if (imm && tx && !(tx & typeOf(JSValue::raw(n.imm)))) toBool(n, n.cond == NE);
+            break;
+        case NOp::Nullish:
+            if (x->op == NOp::KTag) toBool(n, JSValue::raw(x->imm).isNullish());
+            else if (tx && !(tx & (ty::Undef | ty::Null))) toBool(n, false);
+            else if (tx && !(tx & ~(ty::Undef | ty::Null))) toBool(n, true);
+            break;
+        case NOp::StrictEq: {
+            // `typeof v === "number"`: a look at v. (The names, by `VM::typeofName`'s numbers; symbols and BigInts are left.)
+            if (!y || x->op != NOp::TypeOf || y->op != NOp::KTag || !isString(JSValue::raw(y->imm))) {
+                // Of two that share no kind (a number is one kind, whatever holds it).
+                const std::uint16_t ta = std::uint16_t(tx & ty::Num ? tx | ty::Num : tx), tb = y ? known(b) : std::uint16_t(ty::Any);
+                if (y && ta && tb && !(ta & (tb & ty::Num ? tb | ty::Num : tb)))
+                    toBool(n, false);
+                break;
+            }
+            static constexpr const char16_t* names[8] = {u"undefined", u"object", u"boolean", u"number", u"string", nullptr, nullptr, u"function"};
+            const StringView want = asString(JSValue::raw(y->imm))->text();
+            for (std::uint32_t which = 0; which < 8; ++which)
+                if (names[which] && want == StringView(names[which])) {
+                    n.op = NOp::IsTypeOf;
+                    n.aux = which;
+                    n.in[0] = x->in[0];
+                    n.in[1] = kNo;
+                    return fold(v);
+                }
+            break;
+        }
+        case NOp::IsTypeOf: {
+            static constexpr std::uint16_t of[8] = {ty::Undef | ty::Hole | ty::Uninit, ty::Null | ty::Obj, ty::Bool, ty::Num, ty::Str, 0, 0, ty::Obj};
+            if (tx && !(tx & of[n.aux])) toBool(n, false);
+            else if (tx && !(tx & ~of[n.aux]) && !(tx & ty::Obj)) toBool(n, true);
+            break;
+        }
+        case NOp::IsType:
+            if (tx && !(tx & n.aux)) toBool(n, false);
+            else if (tx && !(tx & ~n.aux)) toBool(n, true);
+            break;
+        case NOp::Truth:
+            if (x->op == NOp::BoxBool) return x->in[0];
+            if (tx == ty::Bool) { n.op = NOp::UntagBool; break; }
+            if (tx && !(tx & ~(ty::Obj | ty::Sym))) { toBool(n, true); break; }
+            if (tx && !(tx & ~(ty::Undef | ty::Null))) { toBool(n, false); break; }
+            // (What it may be, for the test: true only behind what says so.)
+            n.aux = tx;
+            if (tx != x->type) n.flag |= kFPin;
+            if (x->op == NOp::BoxI32) {
+                n.op = NOp::CmpI;
+                n.cond = NE;
+                n.in[0] = x->in[0];
+                n.imm = 0;
+                n.flag |= kFImm;
+                return fold(v);
+            }
+            break;
+        case NOp::CkType:
+            if (x->type && !(x->type & ~n.aux)) n.op = NOp::Dead;
+            break;
+        case NOp::CkBits:
+            if (x->op == NOp::KTag && x->imm == n.imm) n.op = NOp::Dead;
+            break;
+        case NOp::CkNotBits:
+            if (tx && !(tx & typeOf(JSValue::raw(n.imm)))) n.op = NOp::Dead;
+            break;
+        case NOp::NegF: if (x->op == NOp::KF64) toDbl(n, -dbl(x->imm)); break;
+        case NOp::AddF: if (x->op == NOp::KF64 && y->op == NOp::KF64) toDbl(n, dbl(x->imm) + dbl(y->imm)); break;
+        case NOp::SubF: if (x->op == NOp::KF64 && y->op == NOp::KF64) toDbl(n, dbl(x->imm) - dbl(y->imm)); break;
+        case NOp::MulF: if (x->op == NOp::KF64 && y->op == NOp::KF64) toDbl(n, dbl(x->imm) * dbl(y->imm)); break;
+        case NOp::DivF:
+            if (x->op == NOp::KF64 && y->op == NOp::KF64) { toDbl(n, dbl(x->imm) / dbl(y->imm)); break; }
+            // Division by a power of two is a multiplication.
+            if (y->op == NOp::KF64) {
+                int e = 0;
+                const double d = dbl(y->imm);
+                if (std::isfinite(d) && d != 0 && std::fabs(std::frexp(d, &e)) == 0.5 && e > -1000 && e < 1000) {
+                    const Id r = newNode(NOp::KF64, n.block, n.bc);
+                    g.nodes[r].imm = bitsOf(1.0 / d);
+                    g.nodes[r].type = ty::Dbl;
+                    fresh.push_back(r);
+                    g.nodes[v].op = NOp::MulF;
+                    g.nodes[v].in[1] = r;
+                }
+            }
+            break;
+        default: break;
+        }
+        return kNo;
+    }
+    std::vector<Id> fresh;  ///< nodes `fold` made, which go in front of the one it folds
+    Id newNode(NOp op, std::uint32_t block, std::uint32_t bc)
+    {
+        Node n;
+        n.op = op;
+        n.rep = kOps[int(op)].rep;
+        n.block = block;
+        n.bc = bc;
+        g.nodes.push_back(n);
+        return Id(g.nodes.size() - 1);
+    }
+
+    struct Key
+    {
+        std::uint64_t a, b, c;
+        bool operator==(const Key& o) const { return a == o.a && b == o.b && c == o.c; }
+    };
+    struct KeyHash
+    {
+        std::size_t operator()(const Key& k) const
+        {
+            std::uint64_t h = k.a * 0x9E3779B97F4A7C15ull ^ k.b;
+            h = (h ^ (h >> 29)) * 0xBF58476D1CE4E5B9ull ^ k.c;
+            return std::size_t(h ^ (h >> 32));
+        }
+    };
+    static Key keyOf(const Node& n)
+    {
+        // (A truth value and the whole number 1 are of one representation, and not one value.)
+        return {std::uint64_t(n.op) | std::uint64_t(n.rep) << 8 | std::uint64_t(n.type == ty::Bool) << 12 | std::uint64_t(n.cond) << 16 | std::uint64_t(n.flag & (kFImm | kFDirty)) << 24 |
+                    std::uint64_t(n.aux) << 32,
+                std::uint64_t(n.in[0]) | std::uint64_t(n.in[1]) << 32, n.imm ^ (std::uint64_t(n.in[2]) << 32 | n.in[3])};
+    }
+    // ---- facts of types ----
+    /// What a check, or the way a branch went, says of a value from there on.
+    struct Fact
+    {
+        Id node;  ///< the check; kNo: the way into `block`
+        std::uint32_t block;
+        std::uint16_t type;
+    };
+    std::unordered_map<Id, std::vector<Fact>> facts;
+    std::vector<std::pair<std::uint32_t, Id>> proofs;  ///< nodes to be put at the start of their blocks
+    std::uint32_t cur = 0;                             ///< the block in hand
+    /// What `x` can be in the block in hand (0: not known).
+    std::uint16_t known(Id x) const
+    {
+        const Node& n = g.nodes[x];
+        if (n.rep != Rep::Tag || !n.type)
+            return n.type;
+        std::uint16_t t = n.type;
+        if (const auto it = facts.find(x); it != facts.end())
+            for (const Fact& f : it->second)
+                if (dominates(f.block, cur))
+                    t &= f.type;
+        return t ? t : n.type;  // (nothing left: a way nothing takes)
+    }
+    void learn(Id x, Id node, std::uint32_t block, std::uint16_t type)
+    {
+        if (g.nodes[x].rep == Rep::Tag && type)
+            facts[x].push_back({node, block, type});
+    }
+    /// The check `v`, which holds: what the blocks after it know.
+    void learnCheck(Id v)
+    {
+        const Node& n = g.nodes[v];
+        switch (n.op) {
+        case NOp::CkType: learn(n.in[0], v, n.block, std::uint16_t(n.aux)); break;
+        case NOp::UnboxI32: learn(n.in[0], v, n.block, ty::Int); break;
+        case NOp::UnboxNum: learn(n.in[0], v, n.block, ty::Num); break;
+        case NOp::LdPoly: case NOp::CkShape: case NOp::CkCls: case NOp::CkFn: learn(n.in[0], v, n.block, ty::Obj); break;
+        case NOp::CkBits: learn(n.in[0], v, n.block, typeOf(JSValue::raw(n.imm))); break;
+        default: break;
+        }
+    }
+    /// The truth value `c` is `is` in the block `s`, which has one way in.
+    void learnTruth(Id c, bool is, std::uint32_t s)
+    {
+        const Node& n = g.nodes[c];
+        constexpr std::uint16_t all = ty::Any, nil = ty::Undef | ty::Null, odd = ty::Hole | ty::Uninit;
+        const auto say = [&](std::uint16_t yes, std::uint16_t no) { learn(n.in[0], kNo, s, is ? yes : no); };
+        const auto same = [&](std::uint64_t bits) {
+            const std::uint16_t t = typeOf(JSValue::raw(bits));
+            const bool only = !(t & ~(nil | odd));
+            say(t & ty::Num ? std::uint16_t(ty::Num) : t, only ? std::uint16_t(all & ~t) : all);
+        };
+        switch (n.op) {
+        case NOp::NotB: learnTruth(n.in[0], !is, s); break;
+        case NOp::AndI:
+            if (is && n.type == ty::Bool && n.in[1] != kNo) {
+                learnTruth(n.in[0], true, s);
+                learnTruth(n.in[1], true, s);
+            }
+            break;
+        case NOp::Nullish: say(nil, all & ~nil); break;
+        case NOp::CmpT:
+            if (n.flag & kFImm) {
+                is = is == (n.cond == EQ);
+                same(n.imm);
+            }
+            break;
+        case NOp::StrictEq:
+            if (n.in[1] != kNo && g.nodes[n.in[1]].op == NOp::KTag)
+                same(g.nodes[n.in[1]].imm);
+            break;
+        case NOp::Truth: say(all & ~(nil | odd), all & ~(ty::Obj | ty::Sym | ty::Box)); break;
+        case NOp::IsType: say(std::uint16_t(n.aux), std::uint16_t(all & ~n.aux)); break;
+        case NOp::IsTypeOf:
+            switch (n.aux) {
+            case 0: say(ty::Undef, all & ~ty::Undef); break;
+            case 1: say(ty::Null | ty::Obj, all & ~ty::Null); break;
+            case 2: say(ty::Bool, all & ~ty::Bool); break;
+            case 3: say(ty::Num, all & ~ty::Num); break;
+            case 4: say(ty::Str, all & ~ty::Str); break;
+            default: say(ty::Obj, all); break;
+            }
+            break;
+        case NOp::IsFn: case NOp::InstOf: say(ty::Obj, all); break;
+        default: break;
+        }
+    }
+    /// A node that stands for what is known: `v`, a check of a type, holds. kNo: it does not follow.
+    Id proofOf(Id v)
+    {
+        const Node n = g.nodes[v];
+        if (known(n.in[0]) & ~n.aux)
+            return kNo;
+        const std::uint16_t type = g.nodes[n.in[0]].type;
+        Fact* way = nullptr;
+        for (Fact& f : facts[n.in[0]]) {
+            if ((type & f.type & ~n.aux) || !dominates(f.block, cur))
+                continue;
+            if (f.node != kNo)
+                return f.node;
+            way = way ? way : &f;
+        }
+        // (What reads the cell stays behind the branch: it names a node there.)
+        if (way) {
+            const std::uint32_t block = way->block;
+            const Id p = newNode(NOp::Proof, block, g.blocks[block].bc);
+            proofs.emplace_back(block, p);
+            for (Fact& f : facts[n.in[0]])
+                if (f.node == kNo && f.block == block)
+                    f.node = p;
+            return p;
+        }
+        Node& c = g.nodes[v];
+        c = Node{};
+        c.op = NOp::Proof;
+        c.bc = n.bc;
+        c.block = n.block;
+        return v;
+    }
+    void values()
+    {
+        facts.clear();
+        std::unordered_map<Key, std::vector<Id>, KeyHash> table;
+        table.reserve(g.nodes.size());
+        std::vector<Id> out;
+        for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
+            GBlock& bl = g.blocks[b];
+            if (bl.gone)
+                continue;
+            cur = b;
+            out.clear();
+            for (std::size_t at = 0; at < bl.code.size(); ++at) {
+                const Id v = bl.code[at];
+                if (g.nodes[v].op == NOp::Dead)
+                    continue;
+                for (Id& x : g.nodes[v].in)
+                    x = g.real(x);
+                if (g.nodes[v].ext != kNo && g.nodes[v].op != NOp::Phi)
+                    for (Id& x : g.lists[g.nodes[v].ext])
+                        x = g.real(x);
+                fresh.clear();
+                if (const Id by = fold(v); by != kNo) {
+                    replace(v, g.real(by));
+                    continue;
+                }
+                out.insert(out.end(), fresh.begin(), fresh.end());
+                Node& n = g.nodes[v];
+                if (n.op == NOp::Dead)
+                    continue;
+                if (n.op == NOp::Br && g.nodes[n.in[0]].op == NOp::NotB && bl.succs.size() == 2) {
+                    n.in[0] = g.nodes[n.in[0]].in[0];
+                    std::swap(bl.succs[0], bl.succs[1]);
+                }
+                if (n.op == NOp::Br && g.nodes[n.in[0]].op == NOp::KI32 && bl.succs.size() == 2) {
+                    const int keep = g.nodes[n.in[0]].imm ? 0 : 1;
+                    cutEdge(b, bl.succs[std::size_t(1 - keep)]);
+                    bl.succs = {bl.succs[std::size_t(keep)]};
+                    n.op = NOp::Jump;
+                    n.in[0] = kNo;
+                }
+                if (n.op == NOp::Br && bl.succs.size() == 2)
+                    for (int k = 0; k < 2; ++k)
+                        if (g.blocks[bl.succs[std::size_t(k)]].preds.size() == 1)
+                            learnTruth(n.in[0], k == 0, bl.succs[std::size_t(k)]);
+                if (n.op == NOp::CkType) {
+                    const Id by = proofOf(v);
+                    if (by == v) {
+                        out.push_back(v);
+                        continue;
+                    }
+                    if (by != kNo) {
+                        replace(v, by);
+                        continue;
+                    }
+                }
+                Node& n2 = g.nodes[v];  // (`proofOf` makes nodes)
+                const std::uint16_t fl = kOps[int(n2.op)].flags;
+                if (fl & nf::Pure) {
+                    std::vector<Id>& same = table[keyOf(n2)];
+                    Id by = kNo;
+                    for (Id x : same)
+                        if (dominates(g.nodes[x].block, b)) {
+                            by = x;
+                            break;
+                        }
+                    if (by != kNo) {
+                        g.nodes[by].type &= n2.type ? n2.type : std::uint16_t(0xFFFF);
+                        replace(v, by);
+                        continue;
+                    }
+                    same.push_back(v);
+                }
+                learnCheck(v);
+                out.push_back(v);
+            }
+            bl.code = out;
+        }
+        for (const auto& [b, p] : proofs) {
+            auto& code = g.blocks[b].code;
+            code.insert(std::find_if_not(code.begin(), code.end(), [&](Id v) { return g.nodes[v].op == NOp::Phi; }), p);
+        }
+        proofs.clear();
+        settle();
+        sweep();
+    }
+
+    // ---- blocks no way leads to ----
+    void cutEdge(std::uint32_t from, std::uint32_t to)
+    {
+        GBlock& t = g.blocks[to];
+        const auto it = std::find(t.preds.begin(), t.preds.end(), from);
+        const std::size_t k = std::size_t(it - t.preds.begin());
+        t.preds.erase(it);
+        for (Id v : t.code)
+            if (g.nodes[v].op == NOp::Phi) {
+                auto& l = g.lists[g.nodes[v].ext];
+                l.erase(l.begin() + std::ptrdiff_t(k));
+            }
+    }
+    void sweep()
+    {
+        std::vector<std::uint8_t> seen(g.blocks.size(), 0);
+        std::vector<std::uint32_t> work{0};
+        seen[0] = 1;
+        while (!work.empty()) {
+            const std::uint32_t b = work.back();
+            work.pop_back();
+            for (std::uint32_t s : g.blocks[b].succs)
+                if (!seen[s]) {
+                    seen[s] = 1;
+                    work.push_back(s);
+                }
+        }
+        bool any = false;
+        for (std::uint32_t b = 0; b < g.blocks.size(); ++b)
+            if (!seen[b] && !g.blocks[b].gone) {
+                any = true;
+                for (std::uint32_t s : g.blocks[b].succs)
+                    if (seen[s])
+                        cutEdge(b, s);
+                g.blocks[b].succs.clear();
+                g.blocks[b].gone = true;
+                for (Id v : g.blocks[b].code)
+                    g.nodes[v].op = NOp::Dead;
+                g.blocks[b].code.clear();
+            }
+        if (any)
+            shape();
+        phis();
+    }
+    /// A phi of one value is that value.
+    void phis()
+    {
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (GBlock& b : g.blocks)
+                for (Id v : b.code) {
+                    Node& n = g.nodes[v];
+                    if (n.op != NOp::Phi || n.alias != kNo)
+                        continue;
+                    Id one = kNo;
+                    bool many = false;
+                    for (Id x : g.lists[n.ext]) {
+                        x = g.real(x);
+                        if (x == v || x == one)
+                            continue;
+                        if (one != kNo)
+                            many = true;
+                        one = x;
+                    }
+                    if (!many && one != kNo) {
+                        replace(v, one);
+                        changed = true;
+                    }
+                }
+        }
+        settle();
+    }
+    /// Dominators, loops and depths again (blocks stay in order; ways only go away).
+    void shape()
+    {
+        const std::uint32_t nb = std::uint32_t(g.blocks.size());
+        for (GBlock& b : g.blocks) {
+            b.idom = kNo;
+            b.loop = kNo;
+            b.depth = 0;
+            b.header = false;
+        }
+        for (std::uint32_t b = 1; b < nb; ++b) {
+            GBlock& bl = g.blocks[b];
+            if (bl.gone)
+                continue;
+            std::uint32_t d = kNo;
+            for (std::uint32_t p : bl.preds) {
+                if (p >= b)
+                    continue;  // (a way back: its source is dominated by this)
+                if (d == kNo) {
+                    d = p;
+                    continue;
+                }
+                std::uint32_t x = p;
+                while (x != d) {
+                    while (x > d)
+                        x = g.blocks[x].idom;
+                    while (d > x)
+                        d = g.blocks[d].idom;
+                }
+            }
+            bl.idom = d;
+        }
+        for (std::uint32_t h = 0; h < nb; ++h) {
+            std::vector<std::uint32_t> work;
+            std::vector<std::uint8_t> in;
+            for (std::uint32_t p : g.blocks[h].preds)
+                if (p >= h) {
+                    if (in.empty()) {
+                        in.assign(nb, 0);
+                        in[h] = 1;
+                    }
+                    if (!in[p]) {
+                        in[p] = 1;
+                        work.push_back(p);
+                    }
+                }
+            if (in.empty())
+                continue;
+            while (!work.empty()) {
+                const std::uint32_t b = work.back();
+                work.pop_back();
+                for (std::uint32_t p : g.blocks[b].preds)
+                    if (!in[p]) {
+                        in[p] = 1;
+                        work.push_back(p);
+                    }
+            }
+            g.blocks[h].header = true;
+            for (std::uint32_t b = h; b < nb; ++b)
+                if (in[b]) {
+                    g.blocks[b].loop = h;
+                    ++g.blocks[b].depth;
+                }
+        }
+    }
+
+    // ---- memory ----
+    // A place a load names, or a fact a check states. What each instruction does to each: gives it a value, or takes it away.
+    struct Place
+    {
+        std::uint8_t kind;  // NOp of the load or check
+        Id base, index;
+        std::uint64_t more;  // the slot's number; the shape, the class
+        bool operator<(const Place& o) const
+        {
+            return std::tie(kind, base, index, more) < std::tie(o.kind, o.base, o.index, o.more);
+        }
+    };
+    struct PlaceInfo
+    {
+        std::uint16_t reads;
+        std::uint64_t shape;  ///< LdSlot: of the object, as it was checked
+        Rep rep;
+        bool check;
+    };
+    static std::uint64_t slotShape(const Node& n) { return n.imm >> 32; }
+    static std::uint32_t slotIndex(const Node& n) { return std::uint32_t(n.imm); }
+    Place placeOf(const Node& n) const
+    {
+        switch (n.op) {
+        case NOp::LdSlot: return {std::uint8_t(NOp::LdSlot), n.in[0], kNo, slotIndex(n)};
+        case NOp::LdElem: case NOp::LdElemF: case NOp::LdTyped:
+            return {std::uint8_t(n.op), n.in[0], n.in[1], n.aux | (std::uint64_t(n.flag & kFImm) << 40) | (n.flag & kFImm ? n.imm : 0) << 41};
+        case NOp::CkShape: return {std::uint8_t(NOp::CkShape), n.in[0], kNo, 0};
+        default: return {std::uint8_t(n.op), n.in[0], n.in[1], n.imm ^ (std::uint64_t(n.aux) << 48)};
+        }
+    }
+    bool fresh1(Id v) const { return g.nodes[v].op == NOp::NewObj || g.nodes[v].op == NOp::NewArr || g.nodes[v].op == NOp::NewClos || g.nodes[v].op == NOp::NewBox; }
+    /// Per node: an object that only the code here sees (`findOwn`).
+    std::vector<std::uint8_t> own;
+    bool isOwn(Id v) const { return v < own.size() && own[v]; }
+    /// The objects made here that go nowhere: their slots are read and written, and ways out name them. With `stored`, they
+    /// may be in slots of each other, and nothing reads them.
+    void findOwn(bool stored)
+    {
+        own.assign(g.nodes.size(), 0);
+        bool any = false;
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code)
+                if (g.nodes[v].op == NOp::NewObj)
+                    own[v] = 1, any = true;
+        const auto inside = [&](Id o, std::uint32_t slot) { return slot < (g.nodes[o].aux & 0xFF); };
+        for (bool changed = any; changed;) {
+            changed = false;
+            const auto away = [&](Id x) {
+                if (own[x])
+                    changed = true, own[x] = 0;
+            };
+            for (const GBlock& b : g.blocks)
+                for (Id v : b.code) {
+                    const Node& n = g.nodes[v];
+                    if (const Id o = n.in[0]; o != kNo && own[o]) {
+                        const bool put = n.op == NOp::StSlot || n.op == NOp::StAdd;
+                        if (put ? !inside(o, n.op == NOp::StAdd ? std::uint32_t(n.imm & 0xFFFF) : slotIndex(n)) : stored || (n.op != NOp::LdSlot && n.op != NOp::CkShape))
+                            away(o);
+                    }
+                    if (const Id x = n.in[1]; x != kNo && own[x] && !(stored && (n.op == NOp::StSlot || n.op == NOp::StAdd) && own[n.in[0]]))
+                        away(x);
+                    for (int k = 2; k < 4; ++k)
+                        if (n.in[k] != kNo)
+                            away(n.in[k]);
+                    if (n.ext != kNo)
+                        for (Id x : g.lists[n.ext])
+                            if (x != kNo)
+                                away(x);
+                }
+        }
+    }
+    /// Objects nothing but ways out want are not made: each such way makes them, from what their slots would hold.
+    void objects()
+    {
+        if (!g.code->handlers.empty())
+            return;  // (a handler finds them in the frame)
+        for (GBlock& b : g.blocks)
+            b.state = kNo;  // (nothing moves any more)
+        const std::uint32_t nb = std::uint32_t(g.blocks.size());
+        constexpr std::uint32_t kShape = 0xFF;  // the place of its shape beside those of its slots
+        const auto key = [](Id o, std::uint32_t slot) { return std::uint64_t(o) << 8 | slot; };
+        findOwn(true);
+        std::vector<std::uint8_t> bad(g.nodes.size(), 0);
+        struct Way { Id node; std::uint32_t first, count, made, makes; };
+        for (bool again = true; again;) {
+            again = false;
+            if (std::find(own.begin(), own.end(), 1) == own.end())
+                return;
+            const std::size_t nodes = g.nodes.size(), lists = g.lists.size(), regs = g.regs.size(), made = g.unmade.size();
+            Id undef = kNo;
+            std::vector<std::map<std::uint64_t, std::uint64_t>> end(nb);  // what is stored last, or the shape
+            std::unordered_map<std::uint64_t, std::uint64_t> start[2];
+            std::vector<std::vector<Id>> newPhis(nb);
+            std::vector<Way> ways;
+            const auto drop = [&](Id o) {
+                if (!bad[o])
+                    again = true, bad[o] = 1;
+            };
+            const auto nothing = [&] {
+                if (undef == kNo) {
+                    undef = newNode(NOp::KTag, 0, 0);
+                    g.nodes[undef].imm = JSValue::undefined().bits;
+                    g.nodes[undef].type = ty::Undef;
+                }
+                return undef;
+            };
+            const auto step = [&](std::map<std::uint64_t, std::uint64_t>& cur, Id v) {
+                const Node n = g.nodes[v];
+                if (n.op == NOp::NewObj && own[v]) {
+                    for (std::uint32_t s = 0; s < (n.aux & 0xFF); ++s)
+                        cur[key(v, s)] = nothing();
+                    cur[key(v, kShape)] = std::uint32_t(n.imm);
+                } else if ((n.op == NOp::StSlot || n.op == NOp::StAdd) && own[n.in[0]]) {
+                    cur[key(n.in[0], n.op == NOp::StAdd ? std::uint32_t(n.imm & 0xFFFF) : slotIndex(n))] = n.in[1];
+                    if (n.op == NOp::StAdd)
+                        cur[key(n.in[0], kShape)] = n.aux;
+                }
+            };
+            for (std::uint32_t b = 0; b < nb; ++b)
+                for (Id v : g.blocks[b].code)
+                    step(end[b], v);
+            std::function<std::uint64_t(std::uint32_t, std::uint64_t)> atStart, atEnd;
+            atEnd = [&](std::uint32_t b, std::uint64_t k) {
+                const auto it = end[b].find(k);
+                return it != end[b].end() ? it->second : atStart(b, k);
+            };
+            const auto real = [&](std::uint64_t k, std::uint64_t x) { return (k & 0xFF) == kShape ? x : std::uint64_t(g.real(Id(x))); };
+            atStart = [&](std::uint32_t b, std::uint64_t k) -> std::uint64_t {
+                auto& memo = start[(k & 0xFF) == kShape];
+                const std::uint64_t at = std::uint64_t(b) << 40 | k;
+                if (const auto it = memo.find(at); it != memo.end())
+                    return real(k, it->second);
+                const std::vector<std::uint32_t>& from = g.blocks[b].preds;
+                const Id o = Id(k >> 8);
+                if (from.empty()) {
+                    drop(o);  // (it is made before all its uses: never here)
+                    return memo[at] = (k & 0xFF) == kShape ? 0 : nothing();
+                }
+                constexpr std::uint64_t kOpen = ~std::uint64_t(0);
+                if (from.size() == 1) {
+                    const std::uint64_t x = atEnd(from[0], k);
+                    if (x != kOpen)
+                        memo[at] = x;
+                    return x;
+                }
+                if ((k & 0xFF) == kShape) {
+                    memo[at] = kOpen;  // (a loop: as it came in)
+                    std::uint64_t s = kOpen;
+                    for (std::uint32_t q : from) {
+                        const std::uint64_t t = atEnd(q, k);
+                        if (t != kOpen && s != kOpen && t != s)
+                            drop(o);
+                        s = s == kOpen ? t : s;
+                    }
+                    if (s == kOpen)
+                        memo.erase(at);
+                    else
+                        memo[at] = s;
+                    return s;
+                }
+                const Id phi = newNode(NOp::Phi, b, g.blocks[b].bc);
+                g.nodes[phi].rep = Rep::Tag;
+                g.nodes[phi].type = ty::Any | ty::Hole | ty::Uninit;
+                memo[at] = phi;
+                std::vector<Id> in;
+                for (std::uint32_t q : from)
+                    in.push_back(Id(atEnd(q, k)));
+                Id one = kNo;
+                bool same = true;
+                for (Id x : in)
+                    if (g.real(x) != phi) {
+                        same = same && (one == kNo || one == g.real(x));
+                        one = g.real(x);
+                    }
+                if (same && one != kNo) {
+                    replace(phi, one);
+                    return memo[at] = one;
+                }
+                for (Id x : in)
+                    if (const Id y = g.real(x); y < own.size() && own[y])
+                        drop(y);
+                g.nodes[phi].ext = std::uint32_t(g.lists.size());
+                g.lists.push_back(std::move(in));
+                newPhis[b].push_back(phi);
+                return phi;
+            };
+            // What each way out has to make.
+            for (std::uint32_t b = 0; b < nb; ++b) {
+                std::map<std::uint64_t, std::uint64_t> cur;
+                for (Id v : g.blocks[b].code) {
+                    if (const std::uint32_t s = g.nodes[v].state; s != kNo) {
+                        const State st = g.states[s];
+                        bool some = false;
+                        for (std::uint32_t k = st.first; k < st.first + st.count; ++k)
+                            some = some || own[g.regs[k].second];
+                        if (some) {
+                            Way w{v, std::uint32_t(g.regs.size()), 0, std::uint32_t(g.unmade.size()), 0};
+                            std::vector<Id> list;
+                            const auto put = [&](std::uint16_t r, Id x) {
+                                if (x < own.size() && own[x]) {
+                                    const std::size_t at = std::size_t(std::find(list.begin(), list.end(), x) - list.begin());
+                                    if (at == list.size())
+                                        list.push_back(x);
+                                    x = kUnmade + Id(at);
+                                } else if (r == kSlotReg && (g.nodes[x].op == NOp::BoxF64 || g.nodes[x].op == NOp::BoxI32)) {
+                                    x = g.nodes[x].in[0];
+                                }
+                                g.regs.emplace_back(r, x);
+                            };
+                            for (std::uint32_t k = st.first; k < st.first + st.count; ++k)
+                                put(g.regs[k].first, g.regs[k].second);
+                            const auto get = [&](std::uint64_t k) {
+                                const auto it = cur.find(k);
+                                return it != cur.end() ? real(k, it->second) : atStart(b, k);
+                            };
+                            for (std::size_t j = 0; j < list.size(); ++j) {
+                                const Id o = list[j];
+                                Unmade u{std::uint32_t(get(key(o, kShape))), g.nodes[o].aux & 0xFF, std::uint32_t(g.regs.size()), 0};
+                                u.count = u.aux;
+                                for (std::uint32_t i = 0; i < u.aux; ++i)
+                                    put(kSlotReg, g.real(Id(get(key(o, i)))));
+                                while (u.count && !unmade(g.regs.back().second) && g.nodes[g.regs.back().second].op == NOp::KTag &&
+                                       g.nodes[g.regs.back().second].imm == JSValue::undefined().bits)
+                                    --u.count, g.regs.pop_back();
+                                g.unmade.push_back(u);
+                            }
+                            if (list.size() > kMostUnmade)
+                                drop(list[0]);
+                            w.makes = std::uint32_t(list.size());
+                            w.count = std::uint32_t(g.regs.size()) - w.first;
+                            ways.push_back(w);
+                        }
+                    }
+                    step(cur, v);
+                }
+            }
+            if (again) {
+                // (One of them has to be made: once more without it.)
+                g.nodes.resize(nodes);
+                g.lists.resize(lists);
+                g.regs.resize(regs);
+                g.unmade.resize(made);
+                findOwn(true);
+                for (std::size_t v = 0; v < own.size(); ++v)
+                    if (bad[v])
+                        own[v] = 0;
+                for (bool more = true; more;) {  // what is stored in one that is made
+                    more = false;
+                    for (const GBlock& b : g.blocks)
+                        for (Id v : b.code) {
+                            const Node& n = g.nodes[v];
+                            if ((n.op == NOp::StSlot || n.op == NOp::StAdd) && !own[n.in[0]] && own[n.in[1]])
+                                more = true, own[n.in[1]] = 0;
+                        }
+                }
+                continue;
+            }
+            for (const Way& w : ways) {
+                State s = g.states[g.nodes[w.node].state];
+                s.first = w.first, s.count = w.count, s.made = w.made, s.makes = w.makes;
+                g.nodes[w.node].state = std::uint32_t(g.states.size());
+                g.states.push_back(s);
+            }
+            for (GBlock& b : g.blocks) {
+                const std::size_t at = std::size_t(&b - g.blocks.data());
+                b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) {
+                    Node& n = g.nodes[v];
+                    if (!(own[v] || ((n.op == NOp::StSlot || n.op == NOp::StAdd) && own[n.in[0]])))
+                        return false;
+                    n = Node{};
+                    return true;
+                }), b.code.end());
+                for (Id p : newPhis[at])
+                    if (g.nodes[p].op == NOp::Phi)
+                        b.code.insert(b.code.begin(), p);
+            }
+            if (undef != kNo)
+                g.blocks[0].code.insert(std::find_if_not(g.blocks[0].code.begin(), g.blocks[0].code.end(), [&](Id v) { return g.nodes[v].op == NOp::Phi || g.nodes[v].op == NOp::Param; }), undef);
+        }
+        settle();
+        phis();
+        dead();
+    }
+    static constexpr std::size_t kMostUnmade = 16;  ///< `scriptVmGraphExit` has room for so many
+    /// Whether two values surely are different cells.
+    bool distinct(Id a, Id b) const
+    {
+        if (a == b)
+            return false;
+        if (isOwn(a) || isOwn(b))
+            return true;
+        const Node &x = g.nodes[a], &y = g.nodes[b];
+        if (x.op == NOp::KTag && y.op == NOp::KTag)
+            return true;
+        auto older = [&](const Node& o, const Node& made) {  // o was there before `made` was
+            return o.op == NOp::KTag || o.op == NOp::Param || (o.op != NOp::Phi && o.op != NOp::LdSlot && o.op != NOp::LdElem && o.op != NOp::LdBox && o.op != NOp::LdPoly &&
+                                                             o.op != NOp::LdFrame && o.op != NOp::CallJs && dominates(o.block, made.block) && o.block != made.block);
+        };
+        if (fresh1(a) && (fresh1(b) || older(y, x)))
+            return true;
+        return fresh1(b) && older(x, y);
+    }
+    /// How a store takes places away: by the kind of memory they read (`mm`), of which the slots by shape and the facts of
+    /// shapes are apart, as most stores leave most of those.
+    static constexpr int kMemSlots = 9, kMemShapes = 10, kMems = 11;
+    static std::uint32_t memsOfPlace(NOp op, std::uint16_t reads)
+    {
+        if (op == NOp::LdSlot)
+            return 1u << kMemSlots;
+        if (op == NOp::CkShape || op == NOp::CkCls || op == NOp::CkFlags || op == NOp::LdOut)
+            return 1u << kMemShapes;
+        return reads & mm::All;
+    }
+    bool memory()
+    {
+        findOwn(false);
+        // The places loads and checks name.
+        std::vector<Place> places;
+        std::vector<PlaceInfo> info;
+        std::vector<std::uint32_t> mems;
+        std::vector<std::uint64_t> from;  // shapes some store here takes an object away from
+        std::size_t loads = 0;
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code)
+                loads += (g.flags(v) & nf::Load) != 0;
+        std::size_t cap = 16;
+        while (cap < 2 * loads)
+            cap *= 2;
+        std::vector<std::uint32_t> table(cap, kNo);
+        auto cell = [&](const Place& p) {
+            std::uint64_t h = (std::uint64_t(p.base) << 32 | p.index) * 0x9E3779B97F4A7C15ull ^ (p.more + p.kind) * 0xC2B2AE3D27D4EB4Full;
+            for (std::size_t k = (h ^ h >> 32) & (cap - 1);; k = (k + 1) & (cap - 1)) {
+                if (table[k] == kNo)
+                    return k;
+                const Place& q = places[table[k]];
+                if (q.kind == p.kind && q.base == p.base && q.index == p.index && q.more == p.more)
+                    return k;
+            }
+        };
+        std::vector<std::uint32_t> placeAt(g.nodes.size(), kNo);  // of each load
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> bySlot;  // slots by number
+        std::vector<std::uint32_t> facts, boxes;  // facts of shapes, but for classes; boxes
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code) {
+                const Node& n = g.nodes[v];
+                if (n.op == NOp::StAdd)
+                    from.push_back(n.imm >> 32);
+                if (!(g.flags(v) & nf::Load) || n.op == NOp::LdPoly)
+                    continue;
+                const Place p = placeOf(n);
+                std::uint32_t& at = table[cell(p)];
+                if (at == kNo) {
+                    at = std::uint32_t(places.size());
+                    places.push_back(p);
+                    info.push_back({readsOf(n), n.op == NOp::LdSlot ? slotShape(n) : 0, n.rep, (g.flags(v) & nf::Guard) != 0 && n.rep == Rep::None});
+                    // (What nothing else sees, no call changes.)
+                    mems.push_back(isOwn(n.in[0]) && (n.op == NOp::LdSlot || n.op == NOp::CkShape) ? 0 : memsOfPlace(n.op, readsOf(n)));
+                    if (n.op == NOp::LdSlot)
+                        bySlot.emplace_back(slotIndex(n), at);
+                    else if (n.op == NOp::CkShape || n.op == NOp::CkFlags || n.op == NOp::LdOut)
+                        facts.push_back(at);
+                    else if (n.op == NOp::LdBox)
+                        boxes.push_back(at);
+                } else if (n.op == NOp::LdSlot && info[at].shape != slotShape(n)) {
+                    info[at].shape = 0;
+                }
+                placeAt[v] = at;
+            }
+        if (places.empty())
+            return false;
+        std::sort(bySlot.begin(), bySlot.end());
+        std::sort(from.begin(), from.end());
+        const std::uint32_t np = std::uint32_t(places.size()), nb = std::uint32_t(g.blocks.size());
+        const std::size_t words = (np + 63) / 64;
+        if (std::uint64_t(words) * nb > 4000000)
+            return false;
+        auto steady = [&](std::uint64_t s) { return s && !std::binary_search(from.begin(), from.end(), s); };
+        std::vector<std::uint64_t> placesOf(kMems * words, 0);
+        for (std::uint32_t p = 0; p < np; ++p)
+            for (int m = 0; m < kMems; ++m)
+                if (mems[p] >> m & 1)
+                    placesOf[m * words + p / 64] |= 1ull << (p & 63);
+        // Along a block: when each place got its value last, and when each kind of memory or place was taken away.
+        constexpr Id kUp = kNo - 1;  // as at the block's start (kNo: gone)
+        std::uint32_t now = 1, start = 1, killedMems = 0;
+        std::uint32_t memGone[kMems] = {};
+        std::vector<std::uint32_t> setAt(np, 0), goneAt(np, 0), seenAt(np, 0), touched;
+        std::vector<Id> value(np, kNo);
+        auto begin = [&] {
+            start = ++now;
+            killedMems = 0;
+            touched.clear();
+        };
+        auto touch = [&](std::uint32_t p) {
+            if (seenAt[p] != start) {
+                seenAt[p] = start;
+                touched.push_back(p);
+            }
+        };
+        auto cur = [&](std::uint32_t p) -> Id {
+            std::uint32_t gone = goneAt[p];
+            for (std::uint32_t m = mems[p]; m; m &= m - 1)
+                gone = std::max(gone, memGone[__builtin_ctz(m)]);
+            if (setAt[p] > start && setAt[p] > gone)
+                return value[p];
+            return gone > start ? kNo : kUp;
+        };
+        auto set = [&](std::uint32_t p, Id v) {
+            setAt[p] = now;
+            value[p] = v;
+            touch(p);
+        };
+        auto takeAway = [&](std::uint32_t p) {
+            goneAt[p] = now;
+            touch(p);
+        };
+        auto takeKinds = [&](std::uint32_t kinds) {
+            killedMems |= kinds;
+            for (; kinds; kinds &= kinds - 1)
+                memGone[__builtin_ctz(kinds)] = now;
+        };
+        auto step = [&](Id v) {
+            const Node& n = g.nodes[v];
+            const std::uint16_t w = writesOf(n) & mm::All;
+            ++now;
+            if (w) {
+                if (n.op == NOp::StSlot || n.op == NOp::StAdd) {
+                    const std::uint32_t slot = n.op == NOp::StAdd ? std::uint32_t(n.imm & 0xFFFF) : slotIndex(n);
+                    for (auto it = std::lower_bound(bySlot.begin(), bySlot.end(), std::make_pair(slot, 0u)); it != bySlot.end() && it->first == slot; ++it) {
+                        const std::uint32_t p = it->second;
+                        if (!distinct(places[p].base, n.in[0]) &&
+                            !(n.op == NOp::StSlot && info[p].shape != slotShape(n) && steady(info[p].shape) && steady(slotShape(n))))
+                            takeAway(p);
+                    }
+                    if (n.op == NOp::StAdd) {
+                        // Only an object of the shape it leaves changes; the classes stay.
+                        for (std::uint32_t p : facts) {
+                            if (distinct(places[p].base, n.in[0]))
+                                continue;
+                            if (NOp(places[p].kind) == NOp::CkShape && places[p].base != n.in[0])
+                                if (const Id c = cur(p); c < kUp && shapeOf(c) != (n.imm >> 32))
+                                    continue;
+                            takeAway(p);
+                        }
+                    }
+                    takeKinds(w);
+                } else if (n.op == NOp::StBox) {
+                    for (std::uint32_t p : boxes)
+                        if (!distinct(places[p].base, n.in[0]))
+                            takeAway(p);
+                } else {
+                    takeKinds(w | (w & mm::Slot ? 1u << kMemSlots : 0) | (w & mm::Shape ? 1u << kMemShapes : 0));
+                }
+            }
+            ++now;
+            auto gives = [&](const Place& p, Id x) {
+                if (const std::uint32_t at = table[cell(p)]; at != kNo && (g.nodes[x].rep == info[at].rep || g.nodes[x].op == NOp::NewObj))
+                    set(at, x);
+            };
+            if (n.op == NOp::StSlot)
+                gives({std::uint8_t(NOp::LdSlot), n.in[0], kNo, slotIndex(n)}, n.in[1]);
+            else if (n.op == NOp::StAdd) {
+                gives({std::uint8_t(NOp::LdSlot), n.in[0], kNo, n.imm & 0xFFFF}, n.in[1]);
+                gives({std::uint8_t(NOp::CkShape), n.in[0], kNo, 0}, v);
+            } else if (n.op == NOp::StBox)
+                gives({std::uint8_t(NOp::LdBox), n.in[0], n.in[2], 0}, n.in[1]);
+            else if (n.op == NOp::StElemF)
+                gives({std::uint8_t(NOp::LdElemF), n.in[0], n.in[1], (std::uint64_t(n.flag & kFImm) << 40) | (n.flag & kFImm ? n.imm : 0) << 41}, n.in[2]);
+            else if (n.op == NOp::NewBox)
+                gives({std::uint8_t(NOp::LdBox), v, kNo, 0}, n.in[0]);
+            else if (n.op == NOp::NewObj)
+                gives({std::uint8_t(NOp::CkShape), v, kNo, 0}, v);
+            else if (v < placeAt.size() && placeAt[v] != kNo)
+                set(placeAt[v], v);
+        };
+        auto sameCheck = [&](std::uint32_t p, Id a, Id b) {  // two nodes state the same fact
+            return NOp(places[p].kind) != NOp::CkShape || shapeOf(a) == shapeOf(b);
+        };
+        // What each block does, then: at which starts a place has a value on every way.
+        std::vector<std::vector<std::pair<std::uint32_t, Id>>> effect(nb);  // the values it leaves, by place
+        std::vector<std::uint64_t> gone(nb * words, 0), made(nb * words, 0), in(nb * words, 0), outA(nb * words, ~0ull);
+        for (std::uint32_t b = 0; b < nb; ++b) {
+            if (g.blocks[b].gone)
+                continue;
+            begin();
+            for (Id v : g.blocks[b].code)
+                step(v);
+            std::uint64_t* const gb = &gone[b * words];
+            for (std::uint32_t m = killedMems; m; m &= m - 1)
+                for (std::size_t w = 0; w < words; ++w)
+                    gb[w] |= placesOf[std::size_t(__builtin_ctz(m)) * words + w];
+            for (std::uint32_t p : touched) {
+                const Id c = cur(p);
+                gb[p / 64] |= 1ull << (p & 63);
+                if (c < kUp) {
+                    made[b * words + p / 64] |= 1ull << (p & 63);
+                    effect[b].emplace_back(p, c);
+                }
+            }
+            std::sort(effect[b].begin(), effect[b].end());
+        }
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (std::uint32_t b = 0; b < nb; ++b) {
+                if (g.blocks[b].gone)
+                    continue;
+                for (std::size_t w = 0; w < words; ++w) {
+                    std::uint64_t a = b != 0 ? ~0ull : 0;
+                    for (std::uint32_t q : g.blocks[b].preds)
+                        a &= outA[q * words + w];
+                    const std::uint64_t o = (a & ~gone[b * words + w]) | made[b * words + w];
+                    in[b * words + w] = a;
+                    if (o != outA[b * words + w]) {
+                        outA[b * words + w] = o;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        // The value at a block's start, made on demand; a check's fact is a `Proof` where the ways bring different ones.
+        std::unordered_map<std::uint64_t, Id> at;
+        std::vector<std::vector<Id>> newPhis(nb);
+        std::vector<std::uint32_t> badPlace(np, 0);
+        std::function<Id(std::uint32_t, std::uint32_t)> atStart, atEnd;
+        atEnd = [&](std::uint32_t b, std::uint32_t p) {
+            if (!(made[b * words + p / 64] >> (p & 63) & 1))
+                return atStart(b, p);
+            return g.real(std::lower_bound(effect[b].begin(), effect[b].end(), std::make_pair(p, Id(0)))->second);
+        };
+        atStart = [&](std::uint32_t b, std::uint32_t p) -> Id {
+            const std::uint64_t key = std::uint64_t(b) << 32 | p;
+            if (auto it = at.find(key); it != at.end())
+                return g.real(it->second);
+            const GBlock& bl = g.blocks[b];
+            if (bl.preds.size() == 1)
+                return at[key] = atEnd(bl.preds[0], p);
+            const Id phi = newNode(info[p].rep == Rep::None ? NOp::Proof : NOp::Phi, b, bl.bc);
+            g.nodes[phi].rep = info[p].rep;
+            at[key] = phi;
+            std::vector<Id> from2;
+            for (std::uint32_t q : bl.preds)
+                from2.push_back(atEnd(q, p));
+            bool one = true, agree = true;
+            Id first = kNo;
+            std::uint16_t type = 0;
+            for (Id x : from2) {
+                if (g.real(x) == phi)
+                    continue;
+                if (first == kNo)
+                    first = g.real(x);
+                one = one && g.real(x) == first;
+                agree = agree && sameCheck(p, g.real(x), first);
+                type |= g.nodes[g.real(x)].type;
+            }
+            if (one && first != kNo) {
+                replace(phi, first);
+                return at[key] = first;
+            }
+            if (!agree)
+                badPlace[p] = 1;
+            Node& n = g.nodes[phi];
+            n.type = ty::Any | ty::Hole | ty::Uninit;
+            (void)type;
+            if (n.op == NOp::Proof) {
+                n.imm = first == kNo ? 0 : shapeOf(first);
+            } else {
+                n.ext = std::uint32_t(g.lists.size());
+                g.lists.push_back(from2);
+            }
+            newPhis[b].push_back(phi);
+            return phi;
+        };
+        // The loads whose place has a value already.
+        bool any = false;
+        for (std::uint32_t b = 0; b < nb; ++b) {
+            if (g.blocks[b].gone)
+                continue;
+            begin();
+            const std::vector<Id> code = g.blocks[b].code;
+            for (Id v : code) {
+                const Node n = g.nodes[v];  // (a copy: `atStart` makes nodes)
+                if (n.op == NOp::Dead)
+                    continue;
+                if (v < placeAt.size() && placeAt[v] != kNo) {
+                    const std::uint32_t p = placeAt[v];
+                    Id have = cur(p);
+                    if (have == kUp)
+                        have = in[b * words + p / 64] >> (p & 63) & 1 ? atStart(b, p) : kNo;
+                    if (have != kNo)
+                        have = g.real(have);
+                    if (have != kNo && n.op == NOp::CkShape && g.nodes[have].op == NOp::NewObj && !badPlace[p] && shapeOf(have) == n.imm) {
+                        // (The object says it itself.)
+                        g.nodes[v].op = NOp::Dead;
+                        any = true;
+                        ++now;
+                        set(p, have);
+                        continue;
+                    }
+                    if (have != kNo && have != v && !badPlace[p] && g.nodes[have].rep == n.rep &&
+                        (n.op != NOp::CkShape || shapeOf(have) == n.imm)) {
+                        if (g.nodes[have].type && n.type && g.nodes[have].op != NOp::Phi)
+                            g.nodes[have].type &= n.type;
+                        replace(v, have);
+                        any = true;
+                        ++now;
+                        set(p, have);
+                        continue;
+                    }
+                }
+                step(v);
+            }
+        }
+        for (std::uint32_t b = 0; b < nb; ++b)
+            if (!newPhis[b].empty())
+            {
+                // (The phis of a block stay together at its start: what looks at them stops at the first other node.)
+                auto& code = g.blocks[b].code;
+                const auto isPhi = [&](Id v) { return g.nodes[v].op == NOp::Phi; };
+                const auto mid = std::stable_partition(newPhis[b].begin(), newPhis[b].end(), isPhi);
+                code.insert(std::find_if_not(code.begin(), code.end(), isPhi), mid, newPhis[b].end());
+                code.insert(code.begin(), newPhis[b].begin(), mid);
+            }
+        settle();
+        phis();
+        if (any)
+            dead();
+        return any;
+    }
+    /// The shape a node proves of its object (0: not known).
+    std::uint64_t shapeOf(Id v) const
+    {
+        const Node& n = g.nodes[v];
+        switch (n.op) {
+        case NOp::CkShape: case NOp::Proof: return n.imm;
+        case NOp::StAdd: return n.aux;
+        case NOp::NewObj: return n.imm & 0xFFFFFFFFu;
+        default: return 0;
+        }
+    }
+    // ---- dead ----
+    /// A guard that only its value needs: its input is a number (a string) already, so nothing would have run at it.
+    static bool onlyValue(NOp op)
+    {
+        switch (op) {
+        case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO:
+        case NOp::F2I: case NOp::LdChar: case NOp::CharStr: return true;
+        default: return false;
+        }
+    }
+    void dead()
+    {
+        std::vector<std::uint8_t> live(g.nodes.size(), 0);
+        std::vector<Id> work;
+        auto use = [&](Id v) {
+            if (v != kNo && !live[v]) {
+                live[v] = 1;
+                work.push_back(v);
+            }
+        };
+        for (const GBlock& b : g.blocks) {
+            for (Id v : b.code) {
+                const std::uint16_t f = g.flags(v);
+                if ((f & (nf::Effect | nf::Term)) || ((f & nf::Guard) && !onlyValue(g.nodes[v].op)))
+                    use(v);
+            }
+            if (b.state != kNo && !b.gone)
+                for (std::uint32_t k = g.states[b.state].first, e = k + g.states[b.state].count; k < e; ++k)
+                    use(g.regs[k].second);
+        }
+        while (!work.empty()) {
+            const Node& n = g.nodes[work.back()];
+            work.pop_back();
+            g.eachIn(n, use);
+            g.eachState(n, [&](std::uint16_t, Id v) { use(v); });
+        }
+        for (GBlock& b : g.blocks) {
+            for (Id v : b.code)
+                if (!live[v])
+                    g.nodes[v].op = NOp::Dead;
+            b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return !live[v]; }), b.code.end());
+        }
+    }
+
+    // ---- hoist ----
+    void hoist()
+    {
+        const std::uint32_t nb = std::uint32_t(g.blocks.size());
+        std::vector<std::uint32_t> heads;
+        for (std::uint32_t b = 0; b < nb; ++b)
+            if (g.blocks[b].header && !g.blocks[b].gone)
+                heads.push_back(b);
+        std::stable_sort(heads.begin(), heads.end(), [&](std::uint32_t a, std::uint32_t b) { return g.blocks[a].depth > g.blocks[b].depth; });
+        for (std::uint32_t h : heads) {
+            const std::uint32_t pre = preheader(h);
+            GBlock& pb = g.blocks[pre];
+            std::vector<std::uint32_t> body;
+            for (std::uint32_t b = h; b < nb; ++b)
+                if (!g.blocks[b].gone && inLoop(b, h))
+                    body.push_back(b);
+            std::uint16_t clobbers = 0;
+            std::vector<Id> stores;
+            std::vector<std::uint64_t> from;
+            for (std::uint32_t b : body)
+                for (Id v : g.blocks[b].code) {
+                    const Node& n = g.nodes[v];
+                    const std::uint16_t w = writesOf(n) & mm::All;
+                    if (n.op == NOp::StSlot || n.op == NOp::StAdd || n.op == NOp::StBox)
+                        stores.push_back(v);
+                    else
+                        clobbers |= w;
+                    if (n.op == NOp::StAdd)
+                        from.push_back(n.imm >> 32);
+                }
+            const bool guards = pb.state != kNo && !noted(g.blocks[h].bc, note::NoHoist);
+            std::vector<std::uint32_t> latches;
+            for (std::uint32_t p : g.blocks[h].preds)
+                if (p >= h)
+                    latches.push_back(p);
+            auto outside = [&](Id x) { return x == kNo || !inLoop(g.nodes[x].block, h); };
+            auto steady = [&](std::uint64_t s) { return s && std::find(from.begin(), from.end(), s) == from.end(); };
+            auto untouched = [&](const Node& n) {
+                const std::uint16_t r = readsOf(n);
+                if (r & clobbers)
+                    return false;
+                for (Id s : stores) {
+                    const Node& t = g.nodes[s];
+                    if (!(writesOf(t) & r))
+                        continue;
+                    if (n.op == NOp::LdSlot && t.op == NOp::StSlot &&
+                        (slotIndex(n) != slotIndex(t) || distinct(n.in[0], t.in[0]) || (slotShape(n) != slotShape(t) && steady(slotShape(n)) && steady(slotShape(t)))))
+                        continue;
+                    if (n.op == NOp::LdSlot && t.op == NOp::StAdd && (slotIndex(n) != (t.imm & 0xFFFF) || distinct(n.in[0], t.in[0])))
+                        continue;
+                    if (n.op == NOp::CkShape && t.op == NOp::StAdd && ((t.imm >> 32) != n.imm || distinct(n.in[0], t.in[0])))
+                        continue;
+                    if (n.op == NOp::CkCls && t.op == NOp::StAdd)
+                        continue;
+                    if (n.op == NOp::LdBox && t.op == NOp::StBox && distinct(n.in[0], t.in[0]))
+                        continue;
+                    return false;
+                }
+                return true;
+            };
+            for (std::uint32_t b : body) {
+                bool always = true;  // the block runs in each round that goes round
+                for (std::uint32_t l : latches)
+                    always = always && dominates(b, l);
+                std::vector<Id>& code = g.blocks[b].code;
+                bool effects = false;  // something before in the block (or a way to it) that an exit must not come before
+                (void)effects;
+                for (std::size_t k = 0; k < code.size(); ++k) {
+                    const Id v = code[k];
+                    Node& n = g.nodes[v];
+                    const std::uint16_t f = kOps[int(n.op)].flags;
+                    if (!(f & (nf::Pure | nf::Load)) || isConst(n.op) || (n.flag & kFPin) || n.op == NOp::LdPoly)
+                        continue;
+                    bool ok = true;
+                    for (Id x : n.in)
+                        ok = ok && outside(x);
+                    if (!ok || ((f & nf::Load) && !untouched(n)))
+                        continue;
+                    if (f & nf::Guard) {
+                        if (!guards || !always)
+                            continue;
+                        n.state = pb.state;
+                        n.bc = g.blocks[h].bc;
+                        n.flag |= kFHoisted;
+                    }
+                    n.block = pre;
+                    pb.code.insert(pb.code.end() - 1, v);
+                    code[k] = kNo;
+                }
+                code.erase(std::remove(code.begin(), code.end(), kNo), code.end());
+            }
+        }
+    }
+
+    // ---- frame ----
+    // `StFrame` writes a register's slot before something that reads the frame. The slots a call reads are listed in its
+    // `lists` entry `aux`; one it writes, or that it may use for what it calls, holds nothing known after.
+    // ---- types ----
+    /// What each phi of values can be: the union of what comes in.
+    void types()
+    {
+        for (Node& n : g.nodes)
+            if (n.rep == Rep::Tag && n.op != NOp::Dead) {
+                if (n.op == NOp::Phi)
+                    n.type = 0;
+                else if (!n.type)
+                    n.type = ty::Any;
+            }
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const GBlock& b : g.blocks)
+                for (Id v : b.code) {
+                    Node& n = g.nodes[v];
+                    if (n.op != NOp::Phi)
+                        break;
+                    if (n.rep != Rep::Tag)
+                        continue;
+                    std::uint16_t t = n.type;
+                    for (Id x : g.lists[n.ext])
+                        t |= g.nodes[g.real(x)].type;
+                    if (t != n.type) {
+                        n.type = t;
+                        changed = true;
+                    }
+                }
+        }
+    }
+
+    // ---- branches ----
+    static NOp branchOf(NOp op)
+    {
+        switch (op) {
+        case NOp::Nullish: return NOp::BrNull;
+        case NOp::Truth: return NOp::BrTruth;
+        case NOp::IsType: return NOp::BrType;
+        case NOp::IsTypeOf: return NOp::BrTypeOf;
+        case NOp::IsFn: return NOp::BrFn;
+        case NOp::IsTest: return NOp::BrTest;
+        case NOp::InstOf: return NOp::BrInst;
+        case NOp::StrictEq: return NOp::BrStrict;
+        case NOp::LooseEq: return NOp::BrLoose;
+        default: return NOp::Dead;
+        }
+    }
+    /// A store to a slot that the next one in the block writes again, with nothing between that could see it.
+    void stores()
+    {
+        std::vector<std::pair<Id, std::uint32_t>> over;
+        for (GBlock& b : g.blocks) {
+            over.clear();
+            bool some = false;
+            for (std::size_t k = b.code.size(); k-- > 0;) {
+                Node& n = g.nodes[b.code[k]];
+                if (n.op == NOp::StSlot || n.op == NOp::StBox) {
+                    const std::pair<Id, std::uint32_t> at{n.in[0], n.op == NOp::StBox ? ~0u : std::uint32_t(n.imm)};
+                    if (std::find(over.begin(), over.end(), at) != over.end()) {
+                        n = Node{};
+                        some = true;
+                    } else {
+                        over.push_back(at);
+                    }
+                } else if ((kOps[int(n.op)].flags & (nf::Guard | nf::Effect | nf::Term | nf::Call | nf::Cold | nf::CCall)) || (readsOf(n) & (mm::Slot | mm::Box))) {
+                    over.clear();
+                }
+            }
+            if (some)
+                b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return g.nodes[v].op == NOp::Dead; }), b.code.end());
+        }
+    }
+    /// A comparison only a branch wants is the branch's.
+    void fuse()
+    {
+        for (Node& n : g.nodes)
+            n.uses = 0;
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code) {
+                g.eachIn(g.nodes[v], [&](Id x) { g.nodes[x].uses = std::uint16_t(std::min(0xFFFF, g.nodes[x].uses + 1)); });
+                g.eachState(g.nodes[v], [&](std::uint16_t, Id x) { g.nodes[x].uses = std::uint16_t(std::min(0xFFFF, g.nodes[x].uses + 1)); });
+            }
+        for (GBlock& b : g.blocks) {
+            if (b.code.empty())
+                continue;
+            Node& t = g.nodes[b.code.back()];
+            if (t.op != NOp::Br)
+                continue;
+            const Node& c = g.nodes[t.in[0]];
+            if (c.uses != 1)
+                continue;
+            if (const NOp op = branchOf(c.op); op != NOp::Dead) {
+                // Made at the end of the block: nothing in between may change what it reads, nor come before its way out.
+                bool ok = c.block == t.block;
+                const std::uint16_t f = kOps[int(c.op)].flags, reads = readsOf(c);
+                for (std::size_t k = b.code.size() - 1; ok && k-- > 0 && b.code[k] != t.in[0];) {
+                    const Node& m = g.nodes[b.code[k]];
+                    ok = !(writesOf(m) & reads) && !((f & nf::Guard) && (kOps[int(m.op)].flags & nf::Effect));
+                }
+                if (!ok)
+                    continue;
+                if (t.cond)
+                    std::swap(b.succs[0], b.succs[1]);
+                const std::uint32_t block = t.block;
+                t = Node(c);
+                t.op = op;
+                t.rep = Rep::None;
+                t.type = 0;
+                t.block = block;
+                continue;
+            }
+            if (c.op != NOp::CmpI && c.op != NOp::CmpF && c.op != NOp::CmpT)
+                continue;
+            if (const Node& m = g.nodes[c.in[0]]; c.op == NOp::CmpI && (c.flag & kFImm) && !c.imm && (c.cond == EQ || c.cond == NE) &&
+                                                  m.op == NOp::AndI && (m.flag & kFImm) && m.uses == 1) {
+                t.op = NOp::BrBits;
+                t.cond = std::uint8_t(c.cond ^ t.cond);
+                t.imm = m.imm;
+                t.in[0] = m.in[0];
+                continue;
+            }
+            t.op = c.op == NOp::CmpI ? NOp::BrI : c.op == NOp::CmpF ? NOp::BrF : NOp::BrT;
+            t.cond = std::uint8_t(c.cond ^ t.cond);
+            t.flag |= c.flag & kFImm;
+            t.imm = c.imm;
+            t.in[1] = c.in[1];
+            t.in[0] = c.in[0];
+        }
+        dead();
+    }
+
+    static bool runs(const Node& n) { return runsCode(n.op); }
+    void frame()
+    {
+        const std::uint32_t nb = std::uint32_t(g.blocks.size()), nr = g.code->nregs;
+        // A value a loop does not change, stored in a slot nothing else in the loop writes: once, before it.
+        for (std::uint32_t h = nb; h-- > 0;) {
+            if (!g.blocks[h].header || g.blocks[h].gone)
+                continue;
+            const std::uint32_t pre = preheader(h);
+            std::map<std::uint32_t, Id> want;  // slot -> value (kNo: several)
+            std::vector<std::pair<std::uint16_t, Id>> others;  // what may be written there besides
+            std::uint32_t wiped = nr;
+            for (std::uint32_t b = h; b < nb; ++b) {
+                if (g.blocks[b].gone || !inLoop(b, h))
+                    continue;
+                for (Id v : g.blocks[b].code) {
+                    const Node& n = g.nodes[v];
+                    if (n.op == NOp::StFrame) {
+                        auto [it, isNew] = want.emplace(n.aux, n.in[0]);
+                        if (!isNew && it->second != n.in[0])
+                            it->second = kNo;
+                    } else if (runs(n)) {
+                        const CallFrame& c = g.calls[n.aux];
+                        wiped = std::min(wiped, c.wipes);
+                        for (std::uint16_t r : c.writes)
+                            want[r] = kNo;
+                    } else if (writesFrame(n.op)) {
+                        g.eachState(n, [&](std::uint16_t r, Id x) { if (r != kSlotReg) others.emplace_back(r, x); });
+                    }
+                }
+            }
+            for (const auto& [r, x] : others)
+                if (auto it = want.find(r); it != want.end() && it->second != x)
+                    it->second = kNo;
+            std::vector<Id> made;
+            for (const auto& [r, v] : want) {
+                if (v == kNo || r >= wiped || inLoop(g.nodes[v].block, h))
+                    continue;
+                const Id s = newNode(NOp::StFrame, pre, g.blocks[h].bc);
+                g.nodes[s].aux = r;
+                g.nodes[s].in[0] = v;
+                made.push_back(s);
+            }
+            auto& code = g.blocks[pre].code;
+            code.insert(code.end() - 1, made.begin(), made.end());
+        }
+        // What each slot holds: a value on every way (kNo: not known; kAll: no way here yet).
+        constexpr Id kAll = kNo - 1;
+        std::vector<std::vector<Id>> out(nb, std::vector<Id>(nr, kAll));
+        std::vector<Id> cur(nr);
+        auto start = [&](std::uint32_t b) {
+            if (b == 0) {
+                std::fill(cur.begin(), cur.end(), kNo);
+                return;
+            }
+            std::fill(cur.begin(), cur.end(), kAll);
+            for (std::uint32_t p : g.blocks[b].preds)
+                for (std::uint32_t r = 0; r < nr; ++r)
+                    cur[r] = cur[r] == kAll ? out[p][r] : out[p][r] == kAll || out[p][r] == cur[r] ? cur[r] : kNo;
+        };
+        auto step = [&](const Node& n, Id v) {
+            if (n.op == NOp::StFrame) {
+                cur[n.aux] = n.in[0];
+            } else if (n.op == NOp::LdFrame || n.op == NOp::Param) {
+                cur[n.aux] = v;
+            } else if (runs(n)) {
+                const CallFrame& c = g.calls[n.aux];
+                for (std::uint32_t r = c.wipes; r < nr; ++r)
+                    cur[r] = kNo;
+                for (std::uint16_t r : c.writes)
+                    cur[r] = kNo;
+            } else if (writesFrame(n.op)) {
+                g.eachState(n, [&](std::uint16_t r, Id x) {
+                    if (r != kSlotReg && cur[r] != x)
+                        cur[r] = kNo;
+                });
+            }
+        };
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (std::uint32_t b = 0; b < nb; ++b) {
+                if (g.blocks[b].gone)
+                    continue;
+                start(b);
+                for (Id v : g.blocks[b].code)
+                    step(g.nodes[v], v);
+                if (cur != out[b]) {
+                    out[b] = cur;
+                    changed = true;
+                }
+            }
+        }
+        for (std::uint32_t b = 0; b < nb; ++b) {
+            if (g.blocks[b].gone)
+                continue;
+            start(b);
+            for (Id v : g.blocks[b].code) {
+                Node& n = g.nodes[v];
+                if (n.op == NOp::StFrame && cur[n.aux] == n.in[0]) {
+                    n.op = NOp::Dead;
+                    continue;
+                }
+                step(n, v);
+            }
+        }
+        // Stores no call reads.
+        std::vector<std::vector<std::uint8_t>> need(nb, std::vector<std::uint8_t>(nr, 0));
+        std::vector<std::uint8_t> now(nr);
+        for (int round = 0; round < 2; ++round)
+            for (bool changed = true; changed;) {
+                changed = false;
+                for (std::uint32_t b = nb; b-- > 0;) {
+                    if (g.blocks[b].gone)
+                        continue;
+                    std::fill(now.begin(), now.end(), 0);
+                    for (std::uint32_t s : g.blocks[b].succs)
+                        for (std::uint32_t r = 0; r < nr; ++r)
+                            now[r] |= need[s][r];
+                    for (std::size_t k = g.blocks[b].code.size(); k-- > 0;) {
+                        Node& n = g.nodes[g.blocks[b].code[k]];
+                        if (n.op == NOp::StFrame) {
+                            if (round == 1 && !now[n.aux])
+                                n.op = NOp::Dead;
+                            now[n.aux] = 0;
+                        } else if (n.op == NOp::LdFrame || n.op == NOp::Param) {
+                            now[n.aux] = 1;
+                        } else if (runs(n)) {
+                            const CallFrame& c = g.calls[n.aux];
+                            for (std::uint16_t r : c.writes)
+                                now[r] = 0;
+                            for (std::uint16_t r : c.reads)
+                                now[r] = 1;
+                        }
+                    }
+                    if (now != need[b]) {
+                        need[b] = now;
+                        changed = round == 0;
+                    }
+                }
+            }
+        settle();
+        dead();
+    }
+};
+
+}  // namespace
+
+const char* verify(const Graph& g)
+{
+    static thread_local char why[160];
+    auto dominates = [&](std::uint32_t a, std::uint32_t b) {
+        while (b != kNo && b > a)
+            b = g.blocks[b].idom;
+        return a == b;
+    };
+    std::vector<std::uint32_t> placed(g.nodes.size(), kNo);
+    for (std::uint32_t b = 0; b < g.blocks.size(); ++b)
+        for (std::uint32_t k = 0; k < g.blocks[b].code.size(); ++k)
+            placed[g.blocks[b].code[k]] = k;
+    for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
+        const GBlock& bl = g.blocks[b];
+        if (bl.gone)
+            continue;
+        if (bl.code.empty() || !(g.flags(bl.code.back()) & nf::Term)) {
+            std::snprintf(why, sizeof why, "block %u has no end", b);
+            return why;
+        }
+        for (std::uint32_t k = 0; k < bl.code.size(); ++k) {
+            const Id v = bl.code[k];
+            const Node& n = g.nodes[v];
+            const char* bad = nullptr;
+            Id which = kNo;
+            auto check = [&](Id x, std::uint32_t at, std::uint32_t place) {
+                const Node& d = g.nodes[x];
+                if (d.op == NOp::Dead || placed[x] == kNo)
+                    bad = "uses what is gone", which = x;
+                else if (d.block == at ? placed[x] >= place : !dominates(d.block, at))
+                    bad = "uses what is not there yet", which = x;
+            };
+            if (n.block != b)
+                bad = "is in another block";
+            if (n.op == NOp::Phi) {
+                if (g.lists[n.ext].size() != bl.preds.size())
+                    bad = "has another number of inputs than ways";
+                else
+                    for (std::size_t p = 0; p < bl.preds.size(); ++p) {
+                        check(g.lists[n.ext][p], bl.preds[p], kNo);
+                        if (g.nodes[g.lists[n.ext][p]].rep != n.rep)
+                            bad = "has an input held otherwise";
+                    }
+            } else {
+                g.eachIn(n, [&](Id x) { check(x, b, k); });
+                g.eachState(n, [&](std::uint16_t, Id x) { check(x, b, k); });
+            }
+            if (bad) {
+                std::snprintf(why, sizeof why, "v%u (%s) in B%u %s (v%u)", v, kOps[int(n.op)].name, b, bad, which);
+                return why;
+            }
+        }
+    }
+    return nullptr;
+}
+
+/// Which doubles may be a NaN of another kind than the canonical one: those a typed array gave, and what is made of them.
+static void oddNaNs(Graph& g)
+{
+    std::vector<char> odd(g.nodes.size(), 0);
+    auto each = [&](auto f) {
+        for (const GBlock& b : g.blocks)
+            if (!b.gone)
+                for (Id v : b.code)
+                    f(v, g.nodes[v]);
+    };
+    bool any = false;
+    each([&](Id v, const Node& n) {
+        if (n.rep == Rep::F64 && (n.flag & kFDirty))
+            any = true, odd[v] = 1;
+    });
+    for (bool more = any; more;) {
+        more = false;
+        each([&](Id v, const Node& n) {
+            if (n.rep != Rep::F64 || odd[v] || (g.flags(v) & nf::Load) || n.op == NOp::UnboxNum)
+                return;
+            g.eachIn(n, [&](Id x) {
+                if (g.nodes[x].rep == Rep::F64 && odd[x])
+                    more = true, odd[v] = 1;
+            });
+        });
+    }
+    each([&](Id, const Node& c) {
+        Node& n = const_cast<Node&>(c);
+        const Id x = n.op == NOp::BoxF64 ? n.in[0] : n.op == NOp::StElemF ? n.in[2] : kNo;
+        if (x != kNo)
+            n.flag = std::uint8_t(odd[x] ? n.flag | kFDirty : n.flag & ~kFDirty);
+    });
+}
+
+void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
+{
+    Pass p{g, notes, {}};
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    static const char* const off = std::getenv("GRAPH_OFF");  // letters of passes left out
+    auto on = [&](char c) { return !off || !std::strchr(off, c); };
+    static const bool check = std::getenv("GRAPH_CHECK") != nullptr;
+    auto checked = [&](const char* pass) {
+        if (const char* bad = check ? verify(g) : nullptr) {
+            std::fprintf(stderr, "graph: after %s: %s\n%s", pass, bad, g.dump().c_str());
+            std::abort();
+        }
+    };
+#else
+    auto on = [](char) { return true; };
+    auto checked = [](const char*) {};
+#endif
+    p.settle();
+    p.shape();
+    p.phis();
+    p.dead();
+    checked("build");
+    for (int round = 0; round < 3; ++round) {
+        p.types();
+        if (on('v'))
+            p.values();
+        checked("values");
+        if (!on('m') || !p.memory())
+            break;
+        checked("memory");
+    }
+    if (on('h')) {
+        p.hoist();
+        checked("hoist");
+        p.types();
+        if (on('v'))
+            p.values();
+        checked("values after hoist");
+        if (on('m') && p.memory())
+            p.values();
+        checked("memory after hoist");
+    }
+    p.dead();
+    if (on('f'))
+        p.frame();
+    checked("frame");
+    if (on('o'))
+        p.objects();
+    checked("objects");
+    p.stores();
+    p.dead();
+    p.fuse();
+    checked("fuse");
+    oddNaNs(g);
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    if (std::getenv("ESC")) {
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code)
+                if (g.nodes[v].op == NOp::NewObj || g.nodes[v].op == NOp::NewArr || g.nodes[v].op == NOp::NewBox || g.nodes[v].op == NOp::NewClos) {
+                    std::map<std::string, int> uses;
+                    for (const GBlock& c : g.blocks)
+                        for (Id w : c.code) {
+                            const Node& n = g.nodes[w];
+                            for (int k = 0; k < 4; ++k)
+                                if (n.in[k] == v)
+                                    ++uses[std::string(kOps[int(n.op)].name) + (n.op == NOp::Generic ? ":" + std::to_string(n.bc) : "") + (k ? "." + std::to_string(k) : "")];
+                            if (n.ext != kNo)
+                                for (Id x : g.lists[n.ext])
+                                    if (x == v)
+                                        ++uses[std::string(kOps[int(n.op)].name) + ".l"];
+                            g.eachState(n, [&](std::uint16_t, Id x) { if (x == v) ++uses["state"]; });
+                        }
+                    std::string t;
+                    for (auto& [k, c] : uses) t += " " + k + "x" + std::to_string(c);
+                    std::fprintf(stderr, "ESC %s @%u%s\n", kOps[int(g.nodes[v].op)].name, g.nodes[v].bc, t.c_str());
+                }
+    }
+#endif
+}
+
+void prepare(Graph& g)
+{
+    std::vector<Id> is(g.nodes.size(), kNo);
+    for (GBlock& b : g.blocks) {
+        if (b.gone)
+            continue;
+        std::size_t keep = 0;
+        for (Id v : b.code) {
+            Node& n = g.nodes[v];
+            if (n.op == NOp::UntagI32) {
+                is[v] = n.in[0];
+                n.op = NOp::Dead;
+                continue;
+            }
+            if (n.op == NOp::UnboxI32) {
+                is[v] = n.in[0];
+                n.op = NOp::CkInt;
+                n.rep = Rep::None;
+            }
+            b.code[keep++] = v;
+        }
+        b.code.resize(keep);
+        std::stable_partition(b.code.begin(), b.code.end(), [&](Id v) { return g.nodes[v].op == NOp::Phi; });
+    }
+    auto real = [&](Id v) {
+        while (v != kNo && is[v] != kNo)
+            v = is[v];
+        return v;
+    };
+    for (GBlock& b : g.blocks) {
+        if (b.gone)
+            continue;
+        for (Id v : b.code) {
+            Node& n = g.nodes[v];
+            for (std::size_t k = 0; k < 4; ++k)
+                if (n.in[k] != kNo && is[n.in[k]] != kNo) {
+                    // (Named for the order alone: nothing to hold a register for.)
+                    n.in[k] = real(n.in[k]);
+                }
+            if (n.ext != kNo)
+                for (Id& x : g.lists[n.ext])
+                    x = real(x);
+        }
+    }
+    for (auto& r : g.regs)
+        if (!unmade(r.second))
+            r.second = real(r.second);
+    auto& c = g.blocks[0].code;
+    std::stable_partition(c.begin(), c.end(), [&](Id v) { return g.nodes[v].op == NOp::Param; });
+}
+
+}  // namespace graph
+}  // namespace vm
+}  // namespace internal
+}  // namespace script

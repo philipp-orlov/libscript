@@ -536,7 +536,9 @@ void VM::shrinkIdleBuffers() noexcept
     shrinkIfIdle(arraySitesFree_, 64);
     shrinkIfIdle(epochCodes, 64);
     shrinkIfIdle(pollCodes, 64);
-    shrinkIfIdle(stackSeen, 64);
+    for (StackSeen& s : stacksSeen)
+        release(s.text);
+    Vec<StackSeen>().swap(stacksSeen);
     shrinkIfIdle(boxScratch, 64);
     shrinkIfIdle(rejectedUnhandled, 64);
     jobs.shrinkIfIdle(256);

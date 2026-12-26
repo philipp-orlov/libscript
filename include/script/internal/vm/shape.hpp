@@ -204,17 +204,16 @@ struct Shape
     /// next one of that prototype.
     bool hintTried = false;  ///< a first root's: `newSlotsOf` has looked at the text
     /// A first root's: how many slots objects `new` makes need has been seen (`VM::settleSlots`). Before, the first of them get
-    /// the most there are, in a tree of their own (`firstMade`), and `slotHint` is `kUnsettled`.
+    /// the most there are, in a tree of their own (`VM::settling_`), and `slotHint` is `kUnsettled`.
     bool settled = false;
     static constexpr std::uint8_t kUnsettled = 1;
     struct FirstMade
     {
         static constexpr unsigned kMost = 8;
-        Shape* root;                ///< their tree
+        Shape* root = nullptr;      ///< their tree
         JSObject* made[kMost] = {}; ///< (null: gone)
         unsigned n = 0;
     };
-    FirstMade* firstMade = nullptr;  ///< a first root's (`VM::settling_` lists those that have it)
     /// One of its properties limits what a proxy's `get` or `set` trap may answer: not configurable, and an accessor or not
     /// writable.
     bool pinned = false;

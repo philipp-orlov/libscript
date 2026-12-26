@@ -582,7 +582,7 @@ struct Pass
         switch (n.op) {
         case NOp::CkType: learn(n.in[0], v, n.block, std::uint16_t(n.aux)); break;
         case NOp::UnboxI32: learn(n.in[0], v, n.block, ty::Int); break;
-        case NOp::UnboxNum: learn(n.in[0], v, n.block, ty::Num); break;
+        case NOp::UnboxNum: case NOp::WholeTag: case NOp::WholeL: learn(n.in[0], v, n.block, ty::Num); break;
         case NOp::LdPoly: case NOp::CkShape: case NOp::CkShapes: case NOp::CkCls: case NOp::CkFn: learn(n.in[0], v, n.block, ty::Obj); break;
         case NOp::CkBits: learn(n.in[0], v, n.block, typeOf(JSValue::raw(n.imm))); break;
         default: break;
@@ -2152,7 +2152,8 @@ struct Pass
             for (std::uint32_t p : g.blocks[h].preds)
                 if (p >= h)
                     latches.push_back(p);
-            auto outside = [&](Id x) { return x == kNo || !inLoop(g.nodes[x].block, h); };
+            // (A constant goes along with what needs it.)
+            auto outside = [&](Id x) { return x == kNo || isConst(g.nodes[x].op) || !inLoop(g.nodes[x].block, h); };
             auto steady = [&](std::uint64_t s) { return s && std::find(from.begin(), from.end(), s) == from.end(); };
             auto untouched = [&](const Node& n) {
                 const std::uint16_t r = readsOf(n);
@@ -2188,6 +2189,8 @@ struct Pass
                 (void)effects;
                 for (std::size_t k = 0; k < code.size(); ++k) {
                     const Id v = code[k];
+                    if (v == kNo)
+                        continue;
                     Node& n = g.nodes[v];
                     const std::uint16_t f = kOps[int(n.op)].flags;
                     if (!(f & (nf::Pure | nf::Load)) || isConst(n.op) || (n.flag & kFPin))
@@ -2201,15 +2204,24 @@ struct Pass
                         if (!guards || !always)
                             continue;
                         n.state = pb.state;
-                        n.bc = g.blocks[h].bc;
+                        if (n.op != NOp::CkCls && n.op != NOp::CkTyped)  // (their exit tells the site what array it was)
+                            n.bc = g.blocks[h].bc;
                         n.flag |= kFHoisted;
                     }
+                    for (Id x : n.in)
+                        if (x != kNo && isConst(g.nodes[x].op) && inLoop(g.nodes[x].block, h)) {
+                            std::vector<Id>& at = g.blocks[g.nodes[x].block].code;
+                            *std::find(at.begin(), at.end(), x) = kNo;
+                            g.nodes[x].block = pre;
+                            pb.code.insert(pb.code.end() - 1, x);
+                        }
                     n.block = pre;
                     pb.code.insert(pb.code.end() - 1, v);
                     code[k] = kNo;
                 }
-                code.erase(std::remove(code.begin(), code.end(), kNo), code.end());
             }
+            for (std::uint32_t b : body)
+                g.blocks[b].code.erase(std::remove(g.blocks[b].code.begin(), g.blocks[b].code.end(), kNo), g.blocks[b].code.end());
         }
     }
 
@@ -2517,6 +2529,182 @@ struct Pass
         // (Not settled: nothing is known.)
         for (Id v = 0; v < range_.size(); ++v)
             range_[v] = kAll;
+    }
+    /// Sums of doubles of which only the low 32 bits are wanted, of whole numbers: they are sums of int32s. What comes out of
+    /// memory is taken for whole until the code finds otherwise (`WholeTag`; noted Miss at what wanted the bits). A phi of
+    /// such parts is one.
+    void wholeSums()
+    {
+        const auto isSum = [](NOp op) { return op == NOp::AddF || op == NOp::SubF; };
+        std::vector<Id> sums, unboxed;  // (in an order in which the parts of a sum are before it)
+        bool any = false;
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code) {
+                any = any || isSum(g.nodes[v].op);
+                if (isSum(g.nodes[v].op) || (g.nodes[v].op == NOp::Phi && g.nodes[v].rep == Rep::F64))
+                    sums.push_back(v);
+            }
+        if (!any)
+            return;
+        const auto isPart = [&](const Node& n) { return isSum(n.op) || (n.op == NOp::Phi && n.rep == Rep::F64); };
+        constexpr double kLimit = 9007199254740992.0;
+        std::vector<double> most(g.nodes.size(), 0);  // per sum: what it is no larger than; 0: not one of those
+        std::vector<std::uint32_t> root(g.nodes.size(), kNo);  // where the bits are wanted
+        for (Id v : sums)
+            most[v] = 1;
+        const auto part = [&](Id x) {  // (0: no whole number)
+            const Node& n = g.nodes[x];
+            switch (n.op) {
+            case NOp::I2F: case NOp::U2F: return 4294967296.0;
+            case NOp::UnboxNum: return most[x] < 0 || n.state == kNo ? 0 : 140737488355328.0;  // (2^47)
+            case NOp::KF64: {
+                double d;
+                std::memcpy(&d, &n.imm, 8);
+                return std::fabs(d) < 2147483648.0 && d == std::floor(d) && !(d == 0 && std::signbit(d)) ? std::fabs(d) + 1 : 0;
+            }
+            default: return isPart(n) ? most[x] : 0;
+            }
+        };
+        const auto drop = [&](Id x) {
+            if (x != kNo && (g.nodes[x].op == NOp::UnboxNum ? most[x] >= 0 : isPart(g.nodes[x]) && most[x] > 0)) {
+                most[x] = g.nodes[x].op == NOp::UnboxNum ? -1 : 0;
+                return true;
+            }
+            return false;
+        };
+        int rounds = 0;
+        for (bool changed = true, first = true; changed; first = false) {
+            changed = false;
+            ++rounds;
+            for (Id v : sums) {
+                if (most[v] <= 0)
+                    continue;
+                double all = 0;
+                if (g.nodes[v].op == NOp::Phi) {
+                    for (Id x : g.lists[g.nodes[v].ext]) {
+                        const double p = part(x);
+                        all = p > 0 && all >= 0 ? std::max(all, p) : -1;
+                    }
+                    if (all > most[v] && rounds > 4)
+                        all = -1;  // (it grows on each round of its loop)
+                } else {
+                    const double a = part(g.nodes[v].in[0]), b = part(g.nodes[v].in[1]);
+                    all = a > 0 && b > 0 ? a + b : -1;
+                }
+                all = all > 0 && all <= kLimit ? all : 0;
+                changed = changed || all != most[v];
+                most[v] = all;
+            }
+            for (std::size_t k = g.blocks.size(); k-- > 0;) {
+                const GBlock& b = g.blocks[k];
+                if (first && b.state != kNo && !b.gone)
+                    for (std::uint32_t r = g.states[b.state].first, e = r + g.states[b.state].count; r < e; ++r)
+                        if (const Id x = g.regs[r].second; !unmade(x) && g.nodes[x].op == NOp::UnboxNum)
+                            drop(x);
+                for (std::size_t j = b.code.size(); j-- > 0;) {
+                    const Node& n = g.nodes[b.code[j]];
+                    if (first)
+                        g.eachState(n, [&](std::uint16_t, Id x) { if (g.nodes[x].op == NOp::UnboxNum) drop(x); });
+                    if (n.op == NOp::TruncF) {
+                        if (n.in[0] != kNo && (noted(n.bc, note::Miss) || g.nodes[n.in[0]].op == NOp::UnboxNum))
+                            changed |= drop(n.in[0]);
+                    } else if (!isPart(n) || !(most[b.code[j]] > 0)) {
+                        g.eachIn(n, [&](Id x) { changed |= drop(x); });
+                    }
+                }
+            }
+        }
+        for (int pass = 0; pass < 3; ++pass)
+            for (std::size_t k = g.blocks.size(); k-- > 0;)
+                for (std::size_t j = g.blocks[k].code.size(); j-- > 0;) {
+                    const Id v = g.blocks[k].code[j];
+                    const Node& n = g.nodes[v];
+                    if (n.op == NOp::TruncF)
+                        root[n.in[0]] = n.bc;
+                    else if (isPart(n) && most[v] > 0)
+                        g.eachIn(n, [&](Id x) { root[x] = root[v] != kNo ? root[v] : n.bc; });
+                }
+        // Those a state holds, and all they are made of or into, are 64 bits wide: a way out makes a double of them.
+        std::vector<std::uint8_t> wide(g.nodes.size(), 0);
+        const auto held = [&](Id x) {
+            if (!unmade(x) && isPart(g.nodes[x]) && most[x] > 0)
+                wide[x] = 1;
+        };
+        for (const GBlock& b : g.blocks) {
+            if (b.state != kNo && !b.gone)
+                for (std::uint32_t r = g.states[b.state].first, e = r + g.states[b.state].count; r < e; ++r)
+                    held(g.regs[r].second);
+            for (Id v : b.code)
+                g.eachState(g.nodes[v], [&](std::uint16_t, Id x) { held(x); });
+        }
+        for (bool more = true; more;) {
+            more = false;
+            for (Id v : sums)
+                if (most[v] > 0)
+                    g.eachIn(g.nodes[v], [&](Id x) {
+                        if (wide[v] != wide[x] && (g.nodes[x].op == NOp::UnboxNum || isPart(g.nodes[x])))
+                            wide[v] = wide[x] = 1, more = true;
+                    });
+        }
+        // The same part as an int32, or as an int64 (`big`), for a reader at the end of `out`.
+        const auto bits = [&](Id x, bool big, std::uint32_t b, std::vector<Id>& out, std::size_t at) {
+            const Node p = g.nodes[x];
+            const auto put = [&](NOp op, Id in, std::uint64_t imm) {
+                const Id c = newNode(op, b, p.bc);
+                g.nodes[c].type = ty::Int, g.nodes[c].in[0] = in, g.nodes[c].imm = imm;
+                out.insert(out.end() - std::ptrdiff_t(at), c);
+                return c;
+            };
+            if (p.op == NOp::KF64) {
+                double d;
+                std::memcpy(&d, &p.imm, 8);
+                x = put(NOp::KI32, kNo, std::uint32_t(std::int32_t(d)));
+            } else if (p.op == NOp::I2F || p.op == NOp::U2F) {
+                x = p.in[0];
+            } else {
+                return x;
+            }
+            return big ? put(p.op == NOp::U2F ? NOp::UxL : NOp::SxL, x, 0) : x;
+        };
+        std::vector<Id> out;
+        for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
+            out.clear();
+            for (std::size_t at = 0; at < g.blocks[b].code.size(); ++at) {
+                const Id v = g.blocks[b].code[at];
+                const NOp op = g.nodes[v].op;
+                if (op == NOp::UnboxNum && most[v] >= 0 && root[v] != kNo) {
+                    Node& n = g.nodes[v];
+                    n.op = wide[v] ? NOp::WholeL : NOp::WholeTag, n.rep = wide[v] ? Rep::I64 : Rep::I32, n.type = ty::Int, n.bc = root[v], n.flag = 0;
+                } else if (isSum(op) && most[v] > 0) {
+                    for (int k = 0; k < 2; ++k) {
+                        const Id x = bits(g.nodes[v].in[k], wide[v], b, out, 0);
+                        g.nodes[v].in[k] = x;
+                    }
+                    Node& n = g.nodes[v];
+                    n.op = op == NOp::AddF ? wide[v] ? NOp::AddL : NOp::AddI : wide[v] ? NOp::SubL : NOp::SubI;
+                    n.rep = wide[v] ? Rep::I64 : Rep::I32, n.type = ty::Int, n.flag = 0;
+                } else if (op == NOp::Phi && v < most.size() && most[v] > 0) {
+                    g.nodes[v].rep = wide[v] ? Rep::I64 : Rep::I32, g.nodes[v].type = ty::Int;
+                } else if (op == NOp::TruncF && most[g.nodes[v].in[0]] > 0) {
+                    if (!wide[g.nodes[v].in[0]]) {
+                        replace(v, g.nodes[v].in[0]);
+                        continue;
+                    }
+                    g.nodes[v].op = NOp::TruncL;
+                }
+                out.push_back(v);
+            }
+            g.blocks[b].code = out;
+        }
+        // (What comes into a phi may be further down.)
+        for (Id v : sums)
+            if (g.nodes[v].op == NOp::Phi && most[v] > 0)
+                for (std::size_t k = 0; k < g.lists[g.nodes[v].ext].size(); ++k) {
+                    const std::uint32_t from = g.blocks[g.nodes[v].block].preds[k];
+                    const Id x = bits(g.lists[g.nodes[v].ext][k], wide[v], from, g.blocks[from].code, 1);
+                    g.lists[g.nodes[v].ext][k] = x;
+                }
+        settle();
     }
     void narrow()
     {
@@ -2996,6 +3184,10 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
         if ((!on('m') || !p.memory()) && !more)
             break;
         checked("memory");
+    }
+    if (on('w')) {
+        p.wholeSums();
+        checked("whole sums");
     }
     if (on('r')) {
         p.narrow();

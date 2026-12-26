@@ -588,16 +588,10 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
     Shape* const base = root->base;
     if (base->settled) [[likely]]
         return newObject(root, newSlotsOf(*this, f, root));
-    if (!base->firstMade) {
-        settling_.push_back(base);
-        Shape* t = nullptr;
-        try {
-            t = newShape();
-            base->firstMade = new Shape::FirstMade{t};
-        } catch (...) {
-            settling_.pop_back();
-            throw;
-        }
+    Shape::FirstMade& first = settling_[base];
+    if (!first.root) {
+        Shape* const t = newShape();
+        first.root = t;
         t->root = t;
         t->flags = Shape::kRoot | Shape::kOwnRoot;
         t->aux = 24;
@@ -609,7 +603,6 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
         t->nextAux = base->nextAux;
         base->nextAux = t;
     }
-    Shape::FirstMade& first = *base->firstMade;
     if (first.n == Shape::FirstMade::kMost) {
         settleSlots(f, base);
         return newThis(f, rootShapeFor(base->proto, 3));
@@ -624,9 +617,10 @@ void VM::settleSlots(JSFunction* f, Shape* base)
     if (base->settled)
         return;
     // (All shapes of the first objects' tree: one is made when an object gets there.)
-    Shape::FirstMade* const first = base->firstMade;
+    const auto at = settling_.find(base);
+    Shape::FirstMade* const first = at == settling_.end() ? nullptr : &at->second;
     Vec<Shape*> all;
-    if (first)
+    if (first && first->root)
         all.push_back(first->root);
     std::uint32_t most = 0;
     for (std::size_t k = 0; k < all.size(); ++k) {
@@ -638,10 +632,8 @@ void VM::settleSlots(JSFunction* f, Shape* base)
     if (base->slotHint == Shape::kUnsettled)
         base->slotHint = 0;
     std::uint8_t aux = newSlotsOf(*this, f, base);
-    if (!first)
+    if (all.empty())
         return;
-    base->firstMade = nullptr;
-    settling_.erase(std::find(settling_.begin(), settling_.end(), base));
     const std::uint8_t used = most <= 3 ? 3 : most <= 8 ? 8 : most <= 16 ? 16 : 24;
     aux = std::max(aux, used);
     for (Shape* s : all)
@@ -654,7 +646,7 @@ void VM::settleSlots(JSFunction* f, Shape* base)
     if (aux > 3)
         base->slotHint = aux;
     std::fill(std::begin(rootHits_), std::end(rootHits_), RootHit{});
-    delete first;
+    settling_.erase(at);
 }
 
 JSFunction* VM::newNativeFunction(JSObject* proto, FastNative fn, void* data, Key name, std::uint32_t length)

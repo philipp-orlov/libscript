@@ -314,8 +314,6 @@ void VM::releaseRoots() noexcept
         finalize(*this, reinterpret_cast<JSObject*>(c));
     finalizable_.clear();
     deadRoots_.clear();
-    for (Shape* base : settling_)
-        delete std::exchange(base->firstMade, nullptr);
     settling_.clear();
     releaseDeadStates();
     freeOrphanCode(true);

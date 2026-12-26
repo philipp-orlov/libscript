@@ -33,7 +33,7 @@ using Id = std::uint32_t;
 inline constexpr Id kNo = ~0u;
 
 /// How a value is held: a boxed value, an int32 (a truth value too: 0 or 1), a double, an address that is no cell.
-enum class Rep : std::uint8_t { None, Tag, I32, F64, Ptr };
+enum class Rep : std::uint8_t { None, Tag, I32, F64, Ptr, I64 };  // (I64: a whole number a double holds)
 
 /// What a value can be: a set of these.
 namespace ty {
@@ -165,6 +165,13 @@ enum : std::uint16_t {
     X(F2I, I32, nf::Pure | nf::Guard)                             \
     X(TruncF, I32, nf::Pure)                                      \
     X(TruncTag, I32, nf::Pure | nf::Guard)                        \
+    X(WholeTag, I32, nf::Pure | nf::Guard)                        \
+    X(WholeL, I64, nf::Pure | nf::Guard)                          \
+    X(SxL, I64, nf::Pure)                                         \
+    X(UxL, I64, nf::Pure)                                         \
+    X(TruncL, I32, nf::Pure)                                      \
+    X(AddL, I64, nf::Pure)                                        \
+    X(SubL, I64, nf::Pure)                                        \
     X(AddI, I32, nf::Pure)                                        \
     X(SubI, I32, nf::Pure)                                        \
     X(MulI, I32, nf::Pure)                                        \

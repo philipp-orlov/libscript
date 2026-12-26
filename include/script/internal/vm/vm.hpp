@@ -1617,7 +1617,7 @@ private:
 
     GcList finalizable_;  ///< `needsFinalizer`
     GcList foreign_;      ///< `holdForeign`
-    internal::Vec<Shape*> settling_;          ///< first roots with a `firstMade`
+    std::unordered_map<Shape*, Shape::FirstMade> settling_;  ///< by first root
     internal::Vec<Shape*> deadRoots_;         ///< of prototypes that a collection found dead: their trees go at its end
     internal::Vec<NativeState*> deadStates_;  ///< of objects found dead: deleted at the end of the collection, as a host's may call back
     void releaseDeadStates() noexcept;

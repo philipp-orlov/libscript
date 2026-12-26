@@ -9624,6 +9624,14 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.mov(RCX, mem(RAX, kFnCode));
         a_.cmpI8(mem(RCX, kCbConstructor), 0);
         a_.jcc(CE, helper);
+        if (!optimizing()) {
+            // The last one, for the merging inliner.
+            if (code_->callProf.empty())
+                code_->callProf.assign(code_->code.size(), 0);
+            a_.mov(RDI, mem(RCX, kCbUid));
+            a_.movImm(RSI, reinterpret_cast<std::uint64_t>(&code_->callProf[i]));
+            a_.mov(mem(RSI, 0), RDI);
+        }
         a_.mov(RDX, mem(RCX, kCbTier1));
         a_.test(RDX, RDX);
         a_.jcc(CE, helper);

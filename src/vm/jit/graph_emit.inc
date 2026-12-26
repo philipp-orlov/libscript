@@ -52,6 +52,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
     GraphExit& x = table->exits[at];
     Frame* fr = vm->frameTop - 1;
     CodeBlock* const code = table->code;
+    const LeavingTier2 leaving(code);  // (a collection in the step below frees no code this goes back into)
     const char* const sp = reinterpret_cast<const char*>(saved) + kGraphSave;
     if (x.undo)
         saved[x.undoReg] = JSValue::int32(std::int32_t(std::uint32_t(saved[x.undoReg]) - std::uint32_t(x.undoBy))).bits;  // (tagged: the state may have it as a value)

@@ -4293,6 +4293,11 @@ L_DefSetter: {
     JSObject* target = asObject(R[ins->a]);
     Key key = atoms[ins->b];
     JSValue fnv = R[ins->c];
+    if (target->h.cls == std::uint8_t(ObjClass::Arguments)) {  // (its `callee`, made by the merging inliner: no method of it)
+        retain(fnv);
+        target->putOwn(vm, key, fnv, attr::kWritable | attr::kConfigurable);
+        NEXT();
+    }
     auto* method = static_cast<JSFunction*>(asObject(fnv));
     Rare& rr = method->rareOf(vm);
     release(rr.home);

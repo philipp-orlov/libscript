@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -224,6 +225,19 @@ public:
     /// The same, with `slash` turned into the literal.
     void rescanAsRegex(Token& slash);
 
+    /// Whether the next token may start with `c` (certainly not, when false), from a look at the characters only.
+    bool mayStart(char c) const noexcept
+    {
+        std::size_t at = pos_;
+        while (at < src_.size() && (src_[at] == ' ' || src_[at] == '\t' || src_[at] == '\n' || src_[at] == '\r'))
+            ++at;
+        const char next = at < src_.size() ? src_[at] : '\0';
+        // What a comment (`<!--` and `-->` too) or a blank beyond ASCII hides is not known.
+        const char second = at + 1 < src_.size() ? src_[at + 1] : '\0';
+        return next == c || next == '/' || static_cast<unsigned char>(next) > 0x7F || (next == '<' && second == '!') ||
+               (next == '-' && second == '-');
+    }
+
     /// The byte reading goes on at.
     std::size_t offset() const noexcept { return pos_; }
     /// Go on reading at byte `pos`, which is on line `line`: where a function's text starts, to read it again.
@@ -269,7 +283,7 @@ private:
 
     bool unicodeSpace(bool& sawNewline);
     std::string_view src_;
-    std::string name_;
+    std::shared_ptr<const std::string> name_;  ///< shared: a look ahead copies the lexer
     std::size_t pos_ = 0;
     std::uint32_t line_ = 1;
     /// Columns: where line `colLine_` starts. Only a token on another line than the token before looks back for the line

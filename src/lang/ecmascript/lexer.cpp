@@ -225,11 +225,11 @@ Tok keywordOf(StringView word) noexcept
     return Tok::Identifier;
 }
 
-Lexer::Lexer(std::string_view source, std::string name) : src_(source), name_(std::move(name)) {}
+Lexer::Lexer(std::string_view source, std::string name) : src_(source), name_(std::make_shared<const std::string>(std::move(name))) {}
 
 void Lexer::fail(const std::string& message) const
 {
-    fail(name_, line_, message);
+    fail(*name_, line_, message);
 }
 
 void Lexer::fail(const std::string& sourceName, std::uint32_t line, const std::string& message)

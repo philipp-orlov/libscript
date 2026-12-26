@@ -1192,8 +1192,7 @@ NodePtr Parser::statement()
             return varStatement(VarKind::Let);
         }
         case Tok::Const: {
-            Lexer probe = lexer_;
-            if (typescript_ && probe.next(false).type == Tok::Enum) {
+            if (typescript_ && Lexer(lexer_).next(false).type == Tok::Enum) {
                 advance();
                 return enumDeclaration(true);
             }
@@ -1318,7 +1317,7 @@ NodePtr Parser::statement()
     }
 
     // A labelled statement is an identifier followed by ':'.
-    if (identifierLike(cur_.type)) {
+    if (identifierLike(cur_.type) && lexer_.mayStart(':')) {
         Lexer probe = lexer_;
         const Token after = probe.next(false);
         if (after.type == Tok::Colon) {
@@ -1367,14 +1366,14 @@ VarKind Parser::usingAhead(bool forHead)
 {
     if (!at(Tok::Identifier) && !(at(Tok::Await) && inAsync_))
         return VarKind::None;
-    Lexer probe = lexer_;
     const bool awaited = at(Tok::Await);
+    if (!awaited && (cur_.text != u"using" || cur_.escapedKeyword))
+        return VarKind::None;
+    Lexer probe = lexer_;
     if (awaited) {
         const Token word = probe.next(false);
         if (word.newlineBefore || word.type != Tok::Identifier || word.text != u"using" || word.escapedKeyword)
             return VarKind::None;
-    } else if (cur_.text != u"using" || cur_.escapedKeyword) {
-        return VarKind::None;
     }
     const Token name = probe.next(false);
     if (name.newlineBefore || !identifierLike(name.type))
@@ -2538,7 +2537,7 @@ NodePtr Parser::assignment()
     }
 
     // `x => ...` and `(a, b) => ...`
-    if (identifierLike(cur_.type)) {
+    if (identifierLike(cur_.type) && lexer_.mayStart('=')) {
         Lexer probe = lexer_;
         if (const Token arrow = probe.next(false); arrow.type == Tok::Arrow) {
             if (arrow.newlineBefore)

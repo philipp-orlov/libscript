@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <set>
 #include <string_view>
@@ -212,15 +213,66 @@ bool isFunctionNode(const Node& n) noexcept
 /// live in boxes. A name used by any nested function counts, whichever scope declares it, which over-approximates.
 ///
 /// Every function's compile asks this of its body, so what a nested function contributes is kept (`CaptureCache`, by node,
-/// as views of the tree's own names) and a function nested d deep is walked a few times, not d times.
-using NameViews = std::vector<std::u16string_view>;
+/// as names of one table) and a function nested d deep is walked a few times, not d times.
+struct MentionedName
+{
+    const String text;
+    std::uint32_t mark = 0;  ///< the last list that took it (`CaptureCache::unique`)
+};
+using MentionedNames = std::vector<MentionedName*>;
 
 struct CaptureCache
 {
-    std::unordered_map<const Node*, NameViews> below[2];  ///< by the arrow chain the node is reached with
+    std::unordered_map<const Node*, MentionedNames> below[2];  ///< by the arrow chain the node is reached with
+
+    /// The one `MentionedName` of this text.
+    MentionedName* name(std::u16string_view text)
+    {
+        if (count_ * 2 >= slots_.size())
+            grow();
+        const std::size_t mask = slots_.size() - 1;
+        for (std::size_t i = std::hash<std::u16string_view>()(text);; ++i) {
+            MentionedName*& slot = slots_[i & mask];
+            if (!slot) {
+                names_.push_back(MentionedName{String(text)});
+                ++count_;
+                return slot = &names_.back();
+            }
+            if (slot->text == text)
+                return slot;
+        }
+    }
+    /// Leaves each name of `names` once, and none of `gone`.
+    void unique(MentionedNames& names, const std::vector<String>& gone)
+    {
+        ++mark_;
+        for (const String& text : gone)
+            name(text)->mark = mark_;
+        names.erase(std::remove_if(names.begin(), names.end(), [&](MentionedName* n) { return std::exchange(n->mark, mark_) == mark_; }),
+                    names.end());
+    }
+
+private:
+    void grow()
+    {
+        std::vector<MentionedName*> old(slots_.empty() ? 64 : slots_.size() * 4);
+        old.swap(slots_);
+        for (MentionedName* n : old)
+            if (n) {
+                std::size_t i = std::hash<std::u16string_view>()(n->text);
+                while (slots_[i & (slots_.size() - 1)])
+                    ++i;
+                slots_[i & (slots_.size() - 1)] = n;
+            }
+    }
+
+    std::deque<MentionedName> names_;
+    std::vector<MentionedName*> slots_;  ///< a power of two of them
+    std::size_t count_ = 0;
+    std::uint32_t mark_ = 0;
 };
 
-void capturedWalk(const Node& n, NameViews& out, bool nested, bool arrowChain, CaptureCache& cache, bool self);
+void capturedWalk(const Node& n, MentionedNames& out, bool nested, bool arrowChain, CaptureCache& cache, bool self);
 
 void collectPatternNames(const Node& n, std::vector<String>& out);
 void collectVars(const Node& n, std::vector<String>& out);
@@ -253,43 +305,29 @@ bool declaredByFunction(const Node& n, std::vector<String>& out)
 }
 
 /// The names a node at nested depth contributes, with everything inside it.
-const NameViews& capturedBelow(const Node& n, bool arrowChain, CaptureCache& cache)
+const MentionedNames& capturedBelow(const Node& n, bool arrowChain, CaptureCache& cache)
 {
     // Only an arrow passes the arrow chain on to its body: any other boundary has one summary.
     auto& slot = cache.below[arrowChain && n.kind == NK::ArrowExpr ? 1 : 0];
     if (const auto it = slot.find(&n); it != slot.end())
         return it->second;
-    NameViews names;
+    MentionedNames names;
     if (const ecmascript::FunctionText* known = n.extra().known) {
         for (const String& name : known->mentioned)
-            names.emplace_back(name.data(), name.size());
+            names.push_back(cache.name(name));
         return slot.emplace(&n, std::move(names)).first->second;
     }
     capturedWalk(n, names, true, arrowChain, cache, true);
-    // Only which names there are matters, so any order: the length, then the bytes (the traits' `<` takes a unit at a time).
-    const auto before = [](std::u16string_view a, std::u16string_view b) {
-        return a.size() != b.size() ? a.size() < b.size() : std::memcmp(a.data(), b.data(), a.size() * sizeof(char16_t)) < 0;
-    };
-    std::sort(names.begin(), names.end(), before);
-    names.erase(std::unique(names.begin(), names.end()), names.end());
     // What the function declares for itself is not captured from outside, whichever scope of its body mentions it.
-    if (isFunctionNode(n)) {
-        std::vector<String> own;
-        if (declaredByFunction(n, own) && !own.empty()) {
-            std::vector<std::u16string_view> gone;
-            for (const String& name : own)
-                gone.emplace_back(name.data(), name.size());
-            std::sort(gone.begin(), gone.end(), before);
-            names.erase(std::remove_if(names.begin(), names.end(),
-                                       [&](std::u16string_view name) { return std::binary_search(gone.begin(), gone.end(), name, before); }),
-                        names.end());
-        }
-    }
+    std::vector<String> own;
+    if (isFunctionNode(n) && !declaredByFunction(n, own))
+        own.clear();
+    cache.unique(names, own);
     names.shrink_to_fit();
     return slot.emplace(&n, std::move(names)).first->second;  // references into an unordered_map survive rehashing
 }
 
-void capturedWalk(const Node& n, NameViews& out, bool nested, bool arrowChain, CaptureCache& cache, bool self)
+void capturedWalk(const Node& n, MentionedNames& out, bool nested, bool arrowChain, CaptureCache& cache, bool self)
 {
     checkNativeStack();
     const bool boundary = isFunctionNode(n) || n.kind == NK::FieldDef || n.kind == NK::StaticBlock;
@@ -298,28 +336,28 @@ void capturedWalk(const Node& n, NameViews& out, bool nested, bool arrowChain, C
         capturedWalk(*n.d, out, nested, arrowChain, cache, false);
     // A boundary node adds nothing itself and its children are nested either way, so the summary serves at any depth.
     if (boundary && !self) {
-        const NameViews& names = capturedBelow(n, arrowChain, cache);
+        const MentionedNames& names = capturedBelow(n, arrowChain, cache);
         out.insert(out.end(), names.begin(), names.end());
         return;
     }
     if (n.kind == NK::Identifier && nested)
-        out.push_back(n.text);
+        out.push_back(cache.name(n.text));
     if ((n.kind == NK::ThisExpr || n.kind == NK::SuperExpr) && nested && arrowChain) {
-        out.push_back(u"this");
-        out.push_back(u"%bound");
+        out.push_back(cache.name(u"this"));
+        out.push_back(cache.name(u"%bound"));
     }
     if (n.kind == NK::NewTarget && nested && arrowChain)
-        out.push_back(u"%newtarget");
+        out.push_back(cache.name(u"%newtarget"));
     // A direct `eval` can name any variable around it, so none of them may live in a bare register.
     if (n.kind == NK::Call && n.a && n.a->kind == NK::Identifier && n.a->text == u"eval") {
-        out.push_back(u"%all");
-        out.push_back(u"%newtarget");
-        out.push_back(u"%callee");  // (for a `super()` in the eval code of a derived constructor)
+        out.push_back(cache.name(u"%all"));
+        out.push_back(cache.name(u"%newtarget"));
+        out.push_back(cache.name(u"%callee"));  // (for a `super()` in the eval code of a derived constructor)
     }
     // `super()` in an arrow function needs the constructor around it and its new.target.
     if (n.kind == NK::Call && n.a && n.a->kind == NK::SuperExpr && nested && arrowChain) {
-        out.push_back(u"%callee");
-        out.push_back(u"%newtarget");
+        out.push_back(cache.name(u"%callee"));
+        out.push_back(cache.name(u"%newtarget"));
     }
     bool childNested = nested, childArrow = arrowChain;
     if (isFunctionNode(n)) {
@@ -339,10 +377,11 @@ void capturedWalk(const Node& n, NameViews& out, bool nested, bool arrowChain, C
 
 void collectCaptured(const Node& n, std::set<String>& out, CaptureCache& cache)
 {
-    NameViews names;
+    MentionedNames names;
     capturedWalk(n, names, false, true, cache, false);
-    for (std::u16string_view name : names)
-        out.emplace_hint(out.end(), name);
+    cache.unique(names, {});
+    for (const MentionedName* name : names)
+        out.insert(name->text);
 }
 
 /// The names `var` declares in a statement list, looking through blocks but not into functions.
@@ -610,8 +649,8 @@ void markEarlyReads(const Node& n, std::size_t at, bool hoisted,
             early.insert(it->first);
     };
     if (isFunctionNode(n) || n.kind == NK::FieldDef || n.kind == NK::StaticBlock) {
-        for (std::u16string_view name : capturedBelow(n, true, cache))
-            mark(name);
+        for (const MentionedName* name : capturedBelow(n, true, cache))
+            mark(name->text);
         return;
     }
     if (n.kind == NK::Identifier)
@@ -1773,10 +1812,10 @@ private:
                 emit(Op::DefEnv, env, atom(name), src);
                 fn_->top = mark;
             } else if (init && fn_->isProgram && globalLexicals_.count(name)) {
-                emit(Op::InitLexical, atom(name), src, globalConsts_.count(name) ? 1 : 0);
+                emit(Op::InitLexical, atom(name), src, has(globalConsts_, name) ? 1 : 0);
             } else if (init) {
                 emit(Op::DefGlobal, atom(name), src, fn_->dynamicVars ? 1 : 0);
-            } else if (envs.empty() && globalConsts_.count(name)) {
+            } else if (envs.empty() && has(globalConsts_, name)) {
                 emit(Op::ThrowError, std::uint32_t(ErrorCode::TypeError), constant(fromValue(vm_, ctx_.str("Assignment to constant variable."))));
             } else {
                 Label done;
@@ -2054,13 +2093,12 @@ private:
                 return &manyPrivates_[i];
         return nullptr;
     }
-    std::unordered_set<String> globalConsts_;
+    static bool has(const std::shared_ptr<const std::unordered_set<String>>& names, const String& name) { return names && names->count(name); }
+    std::shared_ptr<const std::unordered_set<String>> globalConsts_;  ///< shared with lazy stubs; null when there are none
     std::unordered_set<String> globalLexicals_;  ///< the `let`, `const` and `class` names of the program's top level
-    std::shared_ptr<const std::vector<std::u16string>> globalConstList_;  ///< the same, for lazy stubs
     /// Every name the program's top level declares (`var`, function, `let`, `const`, `class`): a binding of the global
-    /// scope that cannot go away. And the same for lazy stubs.
-    std::unordered_set<String> globalDeclared_;
-    std::shared_ptr<const std::vector<std::u16string>> globalDeclaredList_;
+    /// scope that cannot go away. Shared with lazy stubs; null when there are none.
+    std::shared_ptr<const std::unordered_set<String>> globalDeclared_;
     int classDepth_ = 0;  ///< inside a class body, all of which is strict
     /// While a parameter's default is worked out: the parameters not yet initialised, which may not be read.
     struct ParamTdz
@@ -2076,8 +2114,8 @@ private:
     CodeBlock* compileFunctionOnce(const Node& n, const String& name, std::uint32_t extraFlags);
     CodeBlock* functionHeader(const Node& n, const String& name, std::uint32_t extraFlags);
     void functionCode(const Node& n, CodeBlock* block, std::uint32_t extraFlags, const LazyInfo* resuming = nullptr);
-    bool lazyEligible(const Node& n, const NameViews& names) const;
-    void keepText(const Node& n, const NameViews& names, const CodeBlock& stub);
+    bool lazyEligible(const Node& n, const MentionedNames& names) const;
+    void keepText(const Node& n, const MentionedNames& names, const CodeBlock& stub);
     /// `n`, or what the parser makes of its text when it stepped over it (`NodeExtra::known`).
     const Node& whole(const Node& n);
     std::vector<ecmascript::NodePtr> parsedAgain_;
@@ -4381,7 +4419,7 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
             // ReferenceError after it, also when the right side made one. (A name the program declares is always one; a
             // literal or a function makes none.)
             int had = -1;
-            if (fn_->strict && r.kind == Ref::Global && !globalDeclared_.count(target.text) && n.b->kind != NK::NumberLit &&
+            if (fn_->strict && r.kind == Ref::Global && !has(globalDeclared_, target.text) && n.b->kind != NK::NumberLit &&
                 n.b->kind != NK::StringLit && n.b->kind != NK::BoolLit && n.b->kind != NK::NullLit && !isFunctionNode(*n.b) &&
                 evalEnvRefs().empty()) {
                 had = temp();
@@ -6624,7 +6662,7 @@ void Compiler::functionCode(const Node& n, CodeBlock* block, std::uint32_t extra
 /// function in a big program, whose names mean the same then as now. Nothing in a class, which brings private names and
 /// `super`, and nothing near a direct `eval`. Compiling later also reports what the language forbids later, so a small
 /// function (and every program of the conformance suites) is compiled at once.
-bool Compiler::lazyEligible(const Node& n, const NameViews& names) const
+bool Compiler::lazyEligible(const Node& n, const MentionedNames& names) const
 {
     std::size_t kProgramBytes = 64 * 1024, kFunctionBytes = 128;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -6650,8 +6688,8 @@ bool Compiler::lazyEligible(const Node& n, const NameViews& names) const
     for (const Fn* f = fn_; f; f = f->parent)
         if (f->isEval ? arrow && inEvalThroughArrows() : (!f->evalOuter && (f->dynamicVars || !f->evalEnvName.empty())))
             return false;
-    for (std::u16string_view name : names)
-        if (!name.empty() && name[0] == u'%' && name != u"%newtarget")
+    for (const MentionedName* name : names)
+        if (!name->text.empty() && name->text[0] == u'%' && name->text != u"%newtarget")
             return false;  // `%all` (a direct `eval` inside), `%callee` and the hidden names of classes and derived constructors
     return true;
 }
@@ -6663,13 +6701,15 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
     if (!lazy_)
         return nullptr;
     // An arrow's `this`, `arguments` and `new.target` are those of the function around it.
-    const NameViews& names = capturedBelow(n, n.kind == NK::ArrowExpr, captures_);
+    const MentionedNames& names = capturedBelow(n, n.kind == NK::ArrowExpr, captures_);
     if (!lazyEligible(n, names))
         return nullptr;
     std::vector<UpvalDesc> descs;
     auto info = std::make_unique<LazyInfo>();
     const String* margs = nullptr;  // the arguments object of the mapped parameters it captures, if any
-    std::vector<std::u16string_view> all(names.begin(), names.end());
+    std::vector<std::u16string_view> all;
+    for (const MentionedName* name : names)
+        all.push_back(name->text);
     for (std::size_t k = 0; k < all.size(); ++k) {
         const std::u16string_view view = all[k];
         const String key(view.data(), view.size());
@@ -6716,8 +6756,8 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
     info->isArrow = n.kind == NK::ArrowExpr;
     info->strictOuter = fn_->strict;
     info->typescript = typescript_;
-    info->globalConsts = globalConstList_;
-    info->globalDeclared = globalDeclaredList_;
+    info->globalConsts = globalConsts_;
+    info->globalDeclared = globalDeclared_;
     CodeBlock* block = functionHeader(n, name, 0);
     for (const UpvalDesc& d : descs)
         block->upvals.push_back(d);
@@ -6728,7 +6768,7 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
 }
 
 /// Keeps what this compile found out about `n`, a function left to compile, for the next program that has its text.
-void Compiler::keepText(const Node& n, const NameViews& names, const CodeBlock& stub)
+void Compiler::keepText(const Node& n, const MentionedNames& names, const CodeBlock& stub)
 {
     // (A name that some code around it cannot have is checked where the parser reads it.)
     if (!vm_.functionTexts || typescript_ || n.kind != NK::FunctionExpr || n.extra().known || n.text == u"yield" || n.text == u"await" ||
@@ -6754,8 +6794,8 @@ void Compiler::keepText(const Node& n, const NameViews& names, const CodeBlock& 
     f->isGenerator = n.isGenerator;
     f->nparams = stub.nparams;
     f->length = stub.length;
-    for (std::u16string_view name : names)
-        f->mentioned.emplace_back(name.data(), name.size());
+    for (const MentionedName* name : names)
+        f->mentioned.push_back(name->text);
     f->stored.assign(stored.begin(), stored.end());
     vm_.functionTexts->add(std::move(f));
 }
@@ -6772,16 +6812,8 @@ const Node& Compiler::whole(const Node& n)
 void Compiler::resume(const Node& n, CodeBlock* stub)
 {
     const LazyInfo& info = *stub->lazy;
-    if (info.globalConsts) {
-        globalConstList_ = info.globalConsts;
-        for (const std::u16string& name : *info.globalConsts)
-            globalConsts_.insert(String(name.data(), name.size()));
-    }
-    if (info.globalDeclared) {
-        globalDeclaredList_ = info.globalDeclared;
-        for (const std::u16string& name : *info.globalDeclared)
-            globalDeclared_.insert(String(name.data(), name.size()));
-    }
+    globalConsts_ = info.globalConsts;
+    globalDeclared_ = info.globalDeclared;
     // The function around it, as the stub saw it: one box for each name it captured.
     Fn outer;
     outer.isProgram = true;
@@ -7446,20 +7478,16 @@ CodeBlock* Compiler::programOnce(const Node& program)
                 emit(Op::NewBox, b.reg);
         }
         checkDeclarations(program.list, true);
+        std::unordered_set<String> consts;
         for (const ecmascript::NodePtr& s : program.list)
             if (s->kind == NK::VarDecl && s->varKind == VarKind::Const) {
                 std::vector<String> names;
                 for (const ecmascript::NodePtr& d : s->list)
                     collectPatternNames(*d->a, names);
-                globalConsts_.insert(names.begin(), names.end());
+                consts.insert(names.begin(), names.end());
             }
-        if (!globalConsts_.empty())
-        {
-            auto list = std::make_shared<std::vector<std::u16string>>();
-            for (const String& name : globalConsts_)
-                list->emplace_back(name.data(), name.size());
-            globalConstList_ = std::move(list);
-        }
+        if (!consts.empty())
+            globalConsts_ = std::make_shared<const std::unordered_set<String>>(std::move(consts));
         // Declarations of the top level are properties of the global object.
         std::vector<String> vars;
         collectVars(program, vars);
@@ -7480,17 +7508,13 @@ CodeBlock* Compiler::programOnce(const Node& program)
                     collectPatternNames(*d->a, lexical);
         }
         globalLexicals_.insert(lexical.begin(), lexical.end());
-        globalDeclared_.insert(lexical.begin(), lexical.end());
-        globalDeclared_.insert(vars.begin(), vars.end());
+        std::unordered_set<String> declared(lexical.begin(), lexical.end());
+        declared.insert(vars.begin(), vars.end());
         for (const ecmascript::NodePtr& s : program.list)
             if (s->kind == NK::FunctionDecl)
-                globalDeclared_.insert(s->text);
-        if (!globalDeclared_.empty()) {
-            auto list = std::make_shared<std::vector<std::u16string>>();
-            for (const String& name : globalDeclared_)
-                list->emplace_back(name.data(), name.size());
-            globalDeclaredList_ = std::move(list);
-        }
+                declared.insert(s->text);
+        if (!declared.empty())
+            globalDeclared_ = std::make_shared<const std::unordered_set<String>>(std::move(declared));
         // Every name is checked before one is declared: a script that cannot declare all of its names declares none.
         for (const String& v : lexical)
             emit(Op::CheckGlobal, atom(v), 0);

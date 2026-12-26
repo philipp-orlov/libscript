@@ -6955,6 +6955,8 @@ void Baseline::emit(std::uint32_t i)
     case Op::ArgMap: helperOp(i, &helperThunk<jitArgMap>); return;
     case Op::ArgLoad: helperOp(i, &helperThunk<jitArgLoad>); return;
     case Op::ArgStore: helperOp(i, &helperThunk<jitArgStore>); return;
+    case Op::NewClass: helperOp(i, &helperThunk<jitNewClass>); return;
+    case Op::DefMethod: case Op::DefGetter: case Op::DefSetter: helperOp(i, &helperThunk<jitDefMember>); return;
     case Op::DefPrivMethod: case Op::DefPrivGetter: case Op::DefPrivSetter:
         helperOp(i, &helperThunk<jitDefPrivMethod>);
         return;
@@ -12376,7 +12378,7 @@ bool VM::forgetShapeIds() noexcept
         for (HoleRec* h : code->holeRecs)
             if (h)
                 h->shape = 0;  // (the record stays where it is, with its cell)
-        code->generatorShape = 0;
+        code->generatorShape = code->firstTree = code->classShape = 0;
     });
     // The VM's tables.
     megaClear();

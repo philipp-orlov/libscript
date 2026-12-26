@@ -532,6 +532,8 @@ int jitGetElem(VM& vm, std::uint32_t index);
 int jitGetSuperProp(VM& vm, std::uint32_t index);
 int jitPutElem(VM& vm, std::uint32_t index);
 int jitClosure(VM& vm, std::uint32_t index);
+int jitNewClass(VM& vm, std::uint32_t index);
+int jitDefMember(VM& vm, std::uint32_t index);  ///< `DefMethod`, `DefGetter`, `DefSetter`
 int jitNewBox(VM& vm, std::uint32_t index);
 
 }  // namespace vm

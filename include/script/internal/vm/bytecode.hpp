@@ -517,6 +517,11 @@ struct CodeBlock : CodeHead
     /// Of a constructor: the slots in place its objects take, once a class or function made from the block has shown it (0:
     /// not yet), and the id of the tree the first objects of the one made first are in (`VM::newThis`).
     std::uint8_t kinSlots = 0;
+    /// Of the constructor of a class: the slots in place of the class's prototype, and the shape of the constructor with its
+    /// `length`, `name` and `prototype`, once a class has been made from it (`makeClass`).
+    std::uint8_t protoSlots = 0;
+    std::uint8_t homeUse = 0;  ///< whether a method's code looks at its home object: 1 no, 2 yes, 0 not asked (`usesHome`)
+    std::uint32_t classShape = 0;
     std::uint32_t firstTree = 0;
     /// The function run in place, the innermost, that instruction `index` is of; null for the block's own.
     const InlineSite* siteAt(std::size_t index) const noexcept

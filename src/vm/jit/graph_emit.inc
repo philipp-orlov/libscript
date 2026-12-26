@@ -2487,13 +2487,18 @@ struct GraphEmit
                 return;
             }
             if (loose) {
-                // Two strings of different lengths, or both in the table of names: they differ.
+                // Two strings of different lengths, or both in the table of names: they differ. So does a symbol from every other
+                // cell that is no object.
                 Label call;
                 rrr(0xAA000000u, kT3, x, y);
                 tstX(kT3, kNotCell);
                 cond(NE, call);
                 ld(At::LdrB, kT3, x, kGcKind);
                 ld(At::LdrB, kT2, y, kGcKind);
+                cmpWI(kT3, int(detail::CellKind::Symbol));
+                cond(EQ, no);
+                cmpWI(kT2, int(detail::CellKind::Symbol));
+                cond(EQ, no);
                 cmpWI(kT3, int(detail::CellKind::String));
                 cond(NE, call);
                 cmpWI(kT2, int(detail::CellKind::String));

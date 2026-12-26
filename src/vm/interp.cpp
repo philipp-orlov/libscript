@@ -326,6 +326,165 @@ bool initAccessor(VM& vm, JSObject* object, Key key, JSValue fn, bool isGetter,
     return ok;
 }
 
+/// Whether a function looks at its home object (for `super`, its own or that of an arrow or an `eval` in it): asked of code
+/// that is made, so not before its first call.
+bool usesHome(const JSFunction* f) noexcept
+{
+    if (f->flags & JSFunction::kNative)
+        return true;
+    CodeBlock* c = f->code;
+    while (!(c->flags & CodeBlock::kSmall) && (c->mergedFrom || c->inlinedFrom))
+        c = c->mergedFrom ? c->mergedFrom : c->inlinedFrom;  // (what it goes back to)
+    if ((c->flags & (CodeBlock::kSmall | CodeBlock::kLazy)) || (kindFlags(c) & (CodeBlock::kGenerator | CodeBlock::kAsync)) || c->gen || !c->evalScopes.empty())
+        return true;
+    if (!c->homeUse) {
+        c->homeUse = 1;
+        for (std::size_t i = 0; i < c->code.size(); ++i) {
+            const Op op = c->code[i].opcode();
+            if (op == Op::GetSuperProp || op == Op::GetSuperElem || op == Op::PutSuperElem || op == Op::GetHome)
+                c->homeUse = 2;
+        }
+    }
+    return c->homeUse == 2;
+}
+
+void setHome(VM& vm, JSFunction* f, JSValue home)
+{
+    if (!usesHome(f))
+        return;
+    Rare& r = f->leafRareOf(vm);
+    release(r.home);
+    r.home = home;
+    retain(home);
+}
+
+/// Give `o` the property `key`, which it mostly lacks: its value's count is taken over. A shape that has been this way before
+/// lacks the key, so nothing is looked up.
+void addOwn(VM& vm, JSObject* o, Key key, JSValue v, std::uint8_t attrs)
+{
+    Shape* const s = o->shapeOf(vm);
+    const bool plain = !o->isProto() && !s->isDictionary() && !(o->h.flags & cellflags::kNotExtensible) &&
+                       (o->cls() == ObjClass::Plain || (o->cls() == ObjClass::Function && !(static_cast<JSFunction*>(o)->flags & JSFunction::kLazyProps)));
+    const Shape* const next = plain ? s->findTransition(key, attrs) : nullptr;
+    if (!next || key == vm.atoms.symHasInstance) {
+        o->putOwn(vm, key, v, attrs);
+        return;
+    }
+    o->reserveSlot(vm, s->count);
+    *o->slotAt(s->count) = v;
+    o->h.shape = next->id;
+}
+
+/// `DefMethod`, `DefGetter` and `DefSetter`: a member of a class, or a method of an object literal that uses `super`.
+void defineMember(VM& vm, JSObject* target, Key key, JSValue fnv, Op op)
+{
+    constexpr std::uint8_t kMethod = attr::kWritable | attr::kConfigurable;
+    if (target->h.cls == std::uint8_t(ObjClass::Arguments)) {  // (its `callee`, made by the merging inliner: no method of it)
+        retain(fnv);
+        target->putOwn(vm, key, fnv, kMethod);
+        return;
+    }
+    setHome(vm, static_cast<JSFunction*>(asObject(fnv)), toJSValue(target));
+    if (op == Op::DefMethod) {
+        retain(fnv);
+        addOwn(vm, target, key, fnv, kMethod);
+        return;
+    }
+    const bool getter = op == Op::DefGetter;
+    if (target->isProto() || target->isDictionary(vm) || !target->shapeOf(vm)->findTransition(key, attr::kConfigurable | attr::kAccessor)) {
+        initAccessor(vm, target, key, fnv, getter, attr::kConfigurable);
+        return;
+    }
+    retain(fnv);
+    GetterSetter* const pair = vm.newGetterSetter(getter ? fnv : JSValue::undefined(), getter ? JSValue::undefined() : fnv);
+    addOwn(vm, target, key, JSValue::cell(reinterpret_cast<CellPtr>(pair)), attr::kConfigurable | attr::kAccessor);
+}
+
+/// `NewClass`: the constructor and the prototype of a class. False with an exception.
+bool makeClass(VM& vm, CodeBlock* code, JSFunction* fn, JSValue* R, const Ins* ins)
+{
+    CodeBlock* const ctor = code->children[ins->b];
+    JSObject* parent = nullptr;
+    JSObject* parentProto = vm.protos.object;
+    if (ins->c) {
+        const JSValue sup = R[ins->c - 1];
+        if (sup.isNull()) {
+            parentProto = nullptr;
+        } else if (!isFunction(sup) || !isConstructorFn(static_cast<JSFunction*>(asObject(sup)))) {
+            vm.throwError(ErrorCode::TypeError, "Class extends value " + describe(vm, sup) + " is not a constructor or null");
+            return false;
+        } else {
+            parent = asObject(sup);
+            const JSValue pp = getProperty(vm, sup, vm.atoms.prototype);
+            if (pp.isException())
+                return false;
+            if (!isObject(pp) && !pp.isNull()) {
+                release(pp);
+                vm.throwError(ErrorCode::TypeError, "Class extends value does not have valid prototype property");
+                return false;
+            }
+            parentProto = isObject(pp) ? asObject(pp) : nullptr;
+            release(pp);
+        }
+    }
+    const std::uint32_t nUp = std::uint32_t(ctor->upvals.size());
+    Box* upSmall[16];
+    Box** upBoxes = upSmall;
+    if (nUp > 16) {
+        vm.boxScratch.resize(nUp);
+        upBoxes = vm.boxScratch.data();
+    }
+    for (std::uint32_t i = 0; i < nUp; ++i) {
+        const UpvalDesc& d = ctor->upvals[i];
+        upBoxes[i] = d.fromParentLocal ? reinterpret_cast<Box*>(R[d.index].asCell()) : fn->upvals()[d.index];
+    }
+    JSObject* const above = parent ? parent : vm.protos.function;
+    JSFunction* const f = vm.newFunction(above, ctor, upBoxes, nUp);
+    const Handle keep = Handle::adopt(toJSValue(f));
+    f->flags |= JSFunction::kConstructor;
+    constexpr std::uint8_t kCtorAttrs = attr::kWritable | attr::kConfigurable;
+    const bool whole = !(ctor->flags & CodeBlock::kSmall);
+    const Shape* const as = whole && ctor->classShape ? vm.shapeById(ctor->classShape) : nullptr;
+    if (as && as->id == ctor->classShape && as->proto == above && !otherRealm(vm, f)) {
+        // As the class made from it before: `length`, `name` and `prototype` at once.
+        JSObject* const proto = vm.newObject(parentProto, ctor->protoSlots);
+        const Handle protoKeep = Handle::retained(toJSValue(proto));
+        readImageName(vm, f->code);
+        const Key name = f->code->name ? f->code->name : vm.internKey(StringView());
+        if (f->code->name)
+            detail::incRef(name);
+        f->reserveSlot(vm, 2);
+        *f->slotAt(0) = JSValue::int32(std::int32_t(f->code->length));
+        *f->slotAt(1) = JSValue::cell(name);
+        *f->slotAt(2) = toJSValue(proto);
+        f->h.shape = ctor->classShape;
+        f->flags &= ~JSFunction::kLazyProps;
+        retain(keep.get());
+        addOwn(vm, proto, vm.atoms.constructor, keep.get(), kCtorAttrs);
+        setHome(vm, f, toJSValue(proto));
+    } else {
+        f->materialize(vm);  // length and name now, so that they come before `prototype`
+        JSObject* const proto = vm.newObject(parentProto);
+        const Handle protoKeep = Handle::adopt(toJSValue(proto));
+        retain(protoKeep.get());
+        f->putOwn(vm, vm.atoms.prototype, protoKeep.get(), 0);
+        retain(keep.get());
+        proto->putOwn(vm, vm.atoms.constructor, keep.get(), kCtorAttrs);
+        setHome(vm, f, protoKeep.get());
+        if (const Shape* const s = f->shapeOf(vm); whole && !s->isDictionary() && s->count == 3) {
+            // (`constructor`, and at most every member up to the next class: the slots of the next prototype.)
+            std::size_t n = 1;
+            for (const Ins* i = ins + 1; i != code->code.data() + code->code.size() && i->opcode() != Op::NewClass; ++i)
+                n += i->opcode() == Op::DefMethod || i->opcode() == Op::DefGetter || i->opcode() == Op::DefSetter;
+            ctor->classShape = s->id;
+            ctor->protoSlots = n <= 3 ? 3 : n <= 8 ? 8 : n <= 16 ? 16 : 24;
+        }
+    }
+    setReg(vm, R[ins->a], keep.get());
+    retain(keep.get());
+    return true;
+}
+
 /// Whether the object has the private method, or the half of the private accessor, that `which` (DefPrivMethod,
 /// DefPrivGetter or DefPrivSetter) is about to define: a constructor that returned the same object before. A getter and
 /// a setter of one name are two definitions, so the other half alone is no repeat.
@@ -4586,95 +4745,16 @@ L_IterRest: {
     R[it + 1] = JSValue::int32(index);
     NEXT();
 }
-L_NewClass: {
-    CodeBlock* ctor = code->children[ins->b];
-    JSObject* parent = nullptr;
-    JSObject* parentProto = vm.protos.object;
-    if (ins->c) {
-        const JSValue sup = R[ins->c - 1];
-        if (sup.isNull()) {
-            parentProto = nullptr;
-        } else if (!isFunction(sup) || !isConstructorFn(static_cast<JSFunction*>(asObject(sup)))) {
-            fr->pc = pc;
-            vm.throwError(ErrorCode::TypeError, "Class extends value " + describe(vm, sup) + " is not a constructor or null");
-            FAIL();
-        } else {
-            parent = asObject(sup);
-            fr->pc = pc;
-            JSValue pp = getProperty(vm, sup, vm.atoms.prototype);
-            if (pp.isException())
-                FAIL();
-            if (isObject(pp)) {
-                parentProto = asObject(pp);
-            } else if (pp.isNull()) {
-                parentProto = nullptr;
-            } else {
-                release(pp);
-                vm.throwError(ErrorCode::TypeError, "Class extends value does not have valid prototype property");
-                FAIL();
-            }
-            release(pp);
-        }
-    }
-    const std::uint32_t nUp = std::uint32_t(ctor->upvals.size());
-    Box* upSmall[16];
-    Box** upBoxes = upSmall;
-    if (nUp > 16) {
-        vm.boxScratch.resize(nUp);
-        upBoxes = vm.boxScratch.data();
-    }
-    for (std::uint32_t i = 0; i < nUp; ++i) {
-        const UpvalDesc& d = ctor->upvals[i];
-        upBoxes[i] = d.fromParentLocal ? reinterpret_cast<Box*>(R[d.index].asCell()) : fn->upvals()[d.index];
-    }
-    JSFunction* f = vm.newFunction(parent ? parent : vm.protos.function, ctor, upBoxes, nUp);
-    {
-        // Its own scope too: a computed goto may not leave a Handle's scope (clang-cl refuses it).
-        Handle fKeep = Handle::adopt(toJSValue(f));
-        f->materialize(vm);  // length and name now, so that they come before `prototype`
-        f->flags |= JSFunction::kConstructor;
-        {
-            // Its own scope: NEXT() leaves by a computed goto, which does not run the destructors of the scopes it leaves,
-            // so a Handle still alive there would keep its count for good.
-            JSObject* proto = vm.newObject(parentProto);
-            Handle protoKeep = Handle::adopt(toJSValue(proto));
-            retain(toJSValue(proto));
-            f->putOwn(vm, vm.atoms.prototype, toJSValue(proto), 0);
-            retain(toJSValue(f));
-            proto->putOwn(vm, vm.atoms.constructor, toJSValue(f), attr::kWritable | attr::kConfigurable);
-            // The constructor is its own home: `super.x` in a static method looks at the class's prototype.
-            Rare& rare = f->leafRareOf(vm);
-            rare.home = toJSValue(proto);
-            retain(rare.home);
-        }
-        SET(ins->a, fKeep.take());
-    }
+L_NewClass:
+    fr->pc = pc;
+    if (!makeClass(vm, code, fn, R, ins))
+        FAIL();
     NEXT();
-}
 L_DefMethod:
 L_DefGetter:
-L_DefSetter: {
-    JSObject* target = asObject(R[ins->a]);
-    Key key = atoms[ins->b];
-    JSValue fnv = R[ins->c];
-    if (target->h.cls == std::uint8_t(ObjClass::Arguments)) {  // (its `callee`, made by the merging inliner: no method of it)
-        retain(fnv);
-        target->putOwn(vm, key, fnv, attr::kWritable | attr::kConfigurable);
-        NEXT();
-    }
-    auto* method = static_cast<JSFunction*>(asObject(fnv));
-    Rare& rr = method->leafRareOf(vm);
-    release(rr.home);
-    rr.home = R[ins->a];
-    retain(rr.home);
-    if (ins->opcode() == Op::DefMethod) {
-        retain(fnv);
-        target->putOwn(vm, key, fnv, attr::kWritable | attr::kConfigurable);
-    } else {
-        initAccessor(vm, target, key, fnv, ins->opcode() == Op::DefGetter, attr::kConfigurable);
-    }
+L_DefSetter:
+    defineMember(vm, asObject(R[ins->a]), atoms[ins->b], R[ins->c], ins->opcode());
     NEXT();
-}
 L_DefMethodElem:
 L_DefGetterElem:
 L_DefSetterElem: {
@@ -8107,6 +8187,19 @@ int jitPutElem(VM& vm, std::uint32_t index)
     release(JSValue::cell(key));
     if (!ok && !vm.exception.isUndefined())
         return 0;
+    return 1;
+}
+
+int jitNewClass(VM& vm, std::uint32_t index)
+{
+    const JitCtx c = jitCtx(vm, index, false);
+    return makeClass(vm, c.code, c.fr->fn, c.R, c.ins);
+}
+
+int jitDefMember(VM& vm, std::uint32_t index)
+{
+    const JitCtx c = jitCtx(vm, index, false);
+    defineMember(vm, asObject(c.R[c.ins->a]), c.atoms[c.ins->b], c.R[c.ins->c], c.ins->opcode());
     return 1;
 }
 

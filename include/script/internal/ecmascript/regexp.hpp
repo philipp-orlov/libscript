@@ -45,6 +45,24 @@ bool literalError(std::u16string_view pattern, std::u16string_view flags, std::s
 std::uint32_t groupCount(const Program& program);  ///< with the whole match as group 0
 const std::vector<NamedGroup>& namedGroups(const Program& program);
 
+struct Matcher;
+
+/// What a native matcher runs in (vm/jit/regexp_jit.cpp): where the registers and the stack are, and what a call out of it
+/// finds and leaves.
+struct NativeFrame
+{
+    std::int32_t* regs = nullptr;
+    std::uint32_t* base = nullptr;   ///< the stack's top when an attempt has pushed nothing: past its first entry
+    std::uint32_t* limit = nullptr;  ///< above it there is no room for certain
+    std::uint32_t* stack = nullptr;
+    const char16_t* s = nullptr;
+    std::uint64_t length = 0;
+    std::uint32_t* sp = nullptr;
+    std::uint32_t pos = 0, at = 0;
+    std::uint64_t spill[3] = {};
+    Matcher* matcher = nullptr;
+};
+
 /// What a match needs and can use again. `poll`, when set, is told every so often how much the match holds, and may
 /// throw to end it.
 struct Matcher
@@ -53,6 +71,10 @@ struct Matcher
     std::vector<std::uint32_t> stack;
     void (*poll)(void* context, std::size_t bytes) = nullptr;
     void* pollContext = nullptr;
+    NativeFrame frame;
+    /// How many registers a native matcher may count on in `frame`. 0: the frame is to be set up first (`exec` ran, or
+    /// the stack has grown).
+    std::uint32_t room = 0;
 };
 
 /// Looks for a match at or after `start` (at it only, when sticky). The groups' bounds are then the first registers, two

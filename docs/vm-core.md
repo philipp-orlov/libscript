@@ -749,11 +749,17 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
 ## Regular expressions
 
 - Programs come from the shared regular-expression compiler (`ecmascript::regex::Program`); `regex::exec` runs them by backtracking.
-- On arm64 a program that has run hot (`kHot`, weighted by the input's length) gets a native matcher (`regexp_jit.cpp`).
-  It pushes no choice that cannot succeed: a choice whose first branch cannot begin with the next unit, a `^` past the
-  start, a greedy loop followed by what its own units cannot begin.
-- `planClean` finds places reached with only the next-start entry on the stack. A `Save` there writes with no undo
-  entry, and a failure there goes on at the next start position. Only for programs of plain instructions.
+- A program that has run hot (`kHot`, weighted by the input's length) gets a native matcher (`regexp_jit.cpp`). C++ calls
+  it directly (`NativeMatcher::run`), in the frame that the `Matcher` keeps between matches (`NativeFrame`). On arm64 it
+  uses only registers that a call does not keep, so it saves nothing on entry.
+- The Splits that follow each other are one chain (`Chain`): a table by the next unit has a bit for each way that can
+  begin with it. Ways of code points with one lead surrogate have a table by the trail. The matcher goes to the first way
+  and keeps a choice only when a later way can begin too. A greedy loop followed by what its own units cannot begin keeps
+  no choice.
+- `planClean` finds places reached with only the first entry on the stack. A write to a register there has no undo entry,
+  and a failure there goes on at the next start position.
+- A lookaround whose inside only tests runs in place, with a position register of its own (`peekEnd`).
+- With `SCRIPT_JIT_ENV_OVERRIDE`, `SCRIPT_VM_REGEXDUMP=<dir>` writes the code of each matcher to a file.
 - Start search: the first unit by a SIMD scan; without one, a unit that every match has at a fixed distance from its
   start is looked for first.
 - Each regular-expression literal site keeps its compiled program in a table of 512 entries (`VM::regexpLiterals`). A literal
@@ -762,7 +768,6 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
   (`Op::SharedRegExp`, `sharedRegExpLiteral`), while `RegExp.prototype` has its original methods. Such a call neither changes
   the object nor hands it to the program. `regexpTest` lets go of all shared objects before a replaced `exec` gets one as
   `this`, so the program sees such an object once only.
-- Not done: a dispatch on the code point for Unicode alternations whose branches all begin with the same lead surrogate.
 
 ## Realms
 

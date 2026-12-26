@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "script/internal/common.hpp"
 #include "script/internal/ecmascript/regexp.hpp"
 
 namespace script {
@@ -109,6 +110,9 @@ struct CodeSet
 struct NativeMatcher
 {
     virtual ~NativeMatcher() = default;
+    /// Looks for a match in the `length` units at `s`, at `at` or after it: 1 with the bounds in the frame's registers,
+    /// 0 for none, 2 when there is no memory for its stack.
+    std::uint32_t (SCRIPT_JIT_ABI* run)(NativeFrame* frame, const char16_t* s, std::uint32_t length, std::uint32_t at) = nullptr;
 };
 
 /// What the first units of every match are, for a search of many places at a time (`findLead`): up to eight ways to begin

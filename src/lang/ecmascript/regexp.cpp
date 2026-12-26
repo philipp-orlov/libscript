@@ -2523,7 +2523,9 @@ std::shared_ptr<const Program> compile(std::u16string_view pattern, unsigned fla
         Node* root = parser.parse();
         program->groups = parser.groupsSeen() + 1;
         Generator(*program, flags & (kUnicode | kUnicodeSets)).run(root);
+#if !defined(SCRIPT_JIT_ENV_OVERRIDE)  // (such a build names the native matchers by their patterns)
         if (program->leadWorth)
+#endif
             program->source = pattern;
     } catch (const BadPattern& failure) {
         error = failure.message;
@@ -2565,6 +2567,7 @@ bool exec(const Program& program, std::u16string_view input, std::size_t start, 
     if (matcher.stack.size() < 256)
         matcher.stack.resize(256);
     matcher.registers.resize(program.registers);
+    matcher.room = 0;
     std::int32_t* const regs = matcher.registers.data();
     Run run{program, matcher, s, length, pairs, matcher.stack.data(), matcher.stack.size()};
     // `^` without `m` can only match where it starts: one try, with no scan ahead for a likely first character, which

@@ -1076,15 +1076,21 @@ bool appendTable(VM& vm, JSArray* to, JSValue src)
         // Its `Symbol.iterator` and `next`, where the runtime put them.
         JSObject* const proto = vm.protos.iteratorFamilies[state->family];
         std::uint8_t attrs = 0;
-        if (o->isDictionary(vm) || o->shapeOf(vm)->count != 0 || o->proto(vm) != proto || proto->proto(vm) != vm.protos.iterator ||
-            proto->findOwn(vm, vm.atoms.symIterator))
+        if (o->isDictionary(vm) || o->shapeOf(vm)->count != 0 || o->proto(vm) != proto || proto->proto(vm) != vm.protos.iterator)
             return false;
-        const JSValue* slot = proto->findOwn(vm, vm.atoms.next, &attrs);
-        if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origNativeNext[state->family].bits)
-            return false;
-        slot = vm.protos.iterator->findOwn(vm, vm.atoms.symIterator, &attrs);
-        if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origIteratorSelf.bits)
-            return false;
+        std::uint32_t& epoch = vm.tableNextEpoch[state->family == kMapIterator];
+        if (epoch != vm.globalEpoch) {
+            if (proto->findOwn(vm, vm.atoms.symIterator))
+                return false;
+            const JSValue* slot = proto->findOwn(vm, vm.atoms.next, &attrs);
+            if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origNativeNext[state->family].bits)
+                return false;
+            slot = vm.protos.iterator->findOwn(vm, vm.atoms.symIterator, &attrs);
+            if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origIteratorSelf.bits)
+                return false;
+            if (vm.watchMethod(proto, proto) && vm.watchMethod(vm.protos.iterator, vm.protos.iterator))
+                epoch = vm.globalEpoch;
+        }
         it = static_cast<TableIter*>(state);
         table = it->table;
         if (!isObject(table))

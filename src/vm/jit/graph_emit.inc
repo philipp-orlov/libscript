@@ -28,11 +28,15 @@ struct GraphExit
     std::uint32_t teach = 0;   ///< whose note
     std::uint32_t probe = ~0u; ///< the slot whose value says which note (an int32 was wanted)
     std::uint32_t first = 0, count = 0;
+    std::uint32_t made = 0, makes = 0;  ///< in `GraphExits::unmade`
     std::uint32_t taken = 0;
 };
+/// What `GraphSlot::rep` says of one that holds an object the exit makes: `bits` is its number there.
+constexpr std::uint8_t kGraphMade = 0xFF;
 struct GraphExits
 {
     CodeBlock* code = nullptr;
+    std::vector<graph::Unmade> unmade;  ///< (`first`: in `slots`)
     std::vector<GraphExit> exits;
     std::vector<GraphSlot> slots;
     std::vector<std::uint8_t> notes;  ///< `Tier1Code::graphNotes` as the code was made
@@ -70,6 +74,27 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         }
         return JSValue::raw(bits);
     };
+    // The objects the code did not make, then what is in them.
+    JSValue made[16];
+    if (x.makes) {
+        const VM::NoCollect noCollect(vm->ctx);
+        for (std::uint32_t k = 0; k < x.makes; ++k) {
+            const graph::Unmade& u = table->unmade[x.made + k];
+            JSObject* const o = scriptVmSsaNewObject(vm, u.shape, u.aux);
+            if (!o) {
+                fr->pc = code->code.data() + x.bc;
+                return CallResult{0, 0};
+            }
+            made[k] = toJSValue(o);
+        }
+        for (std::uint32_t k = 0; k < x.makes; ++k) {
+            const graph::Unmade& u = table->unmade[x.made + k];
+            for (std::uint32_t i = 0; i < u.count; ++i) {
+                const GraphSlot& s = table->slots[u.first + i];
+                asObject(made[k])->inl()[i] = s.rep == kGraphMade ? made[s.bits] : valueOf(s);
+            }
+        }
+    }
     std::uint8_t note = x.note;
     if (x.probe != ~0u) {
         const JSValue v = valueOf(table->slots[x.probe]);
@@ -81,8 +106,8 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
     // (Those that are in another register's place first.)
     for (int round = 0; round < 2; ++round)
         for (std::uint32_t k = x.first; k < x.first + x.count; ++k)
-            if ((table->slots[k].loc <= kGraphFrame) == (round == 0))
-                fr->R[table->slots[k].reg] = valueOf(table->slots[k]);
+            if (table->slots[k].reg != graph::kSlotReg && (table->slots[k].loc <= kGraphFrame) == (round == 0))
+                fr->R[table->slots[k].reg] = table->slots[k].rep == kGraphMade ? made[table->slots[k].bits] : valueOf(table->slots[k]);
     fr->pc = code->code.data() + x.bc;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool trace = std::getenv("GRAPH_EXITS") != nullptr;
@@ -377,7 +402,7 @@ struct GraphEmit
         e.first = std::uint32_t(X.slots.size());
         const bool late = w.stateLate;
         const Loc made = late ? A.out(v) : graph::kNowhere;
-        G.eachState(n, [&](std::uint16_t r, Id x) {
+        slotsOf(s, e, [&](std::uint16_t r, Id x) {
             Loc l;
             if (late && (n.flag & graph::kFImm) && x == n.in[0]) {
                 l = A.at(x, 4 * place_ + 1);
@@ -399,6 +424,29 @@ struct GraphEmit
         X.exits.push_back(e);
         outs.push_back(Out{std::uint32_t(X.exits.size() - 1), {}});
         return outs.back().label;
+    }
+    /// `f` for each register of `s` and each slot of the objects the way out makes, in their order; those that hold such an
+    /// object go in here.
+    template <class F>
+    void slotsOf(const graph::State& s, GraphExit& e, F&& f)
+    {
+        e.made = std::uint32_t(X.unmade.size());
+        e.makes = s.makes;
+        std::vector<std::uint32_t> at(s.count + 1);
+        for (std::uint32_t k = 0; k < s.count; ++k) {
+            at[k] = std::uint32_t(X.slots.size());
+            const auto [r, x] = G.regs[s.first + k];
+            if (graph::unmade(x))
+                X.slots.push_back(GraphSlot{r, kGraphMade, 0, 0, x - graph::kUnmade});
+            else
+                f(r, x);
+        }
+        at[s.count] = std::uint32_t(X.slots.size());
+        for (std::uint32_t k = 0; k < s.makes; ++k) {
+            graph::Unmade u = G.unmade[s.made + k];
+            u.first = at[u.first - s.first];
+            X.unmade.push_back(u);
+        }
     }
     void slot(std::uint16_t r, Id x, Loc l, bool always = false)
     {
@@ -2491,6 +2539,8 @@ struct GraphEmit
         using namespace graph;
         const Node& n = nd(v);
         G.eachState(n, [&](std::uint16_t r, Id x) {
+            if (r == graph::kSlotReg)
+                return;
             const Node& k = nd(x);
             const Loc l = A.at(x, 4 * place_ + 1);
             if (k.rep != Rep::Tag || !(k.type & ty::Cell) || plain(x)) {
@@ -3182,7 +3232,7 @@ struct GraphEmit
         e.undoBy = 1;
         e.teach = s.bc;
         e.first = std::uint32_t(X.slots.size());
-        G.eachState(n, [&](std::uint16_t r, Id x) {
+        slotsOf(s, e, [&](std::uint16_t r, Id x) {
             Loc l = graph::kNowhere;
             if (!isK(nd(x).op)) {
                 for (Id p : G.blocks[head].code) {
@@ -3231,6 +3281,31 @@ struct GraphEmit
         std::fprintf(stderr, "%6x B%u v%u @%u%s\n", unsigned(a.here()), b, v, n.bc, t.c_str());
     }
 #endif
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    /// GRAPH_MAP=directory: which node each piece of code was written for, one file per compile (kit/ops.py).
+    static inline std::vector<std::pair<std::uint32_t, std::string>> marks;
+    static inline std::deque<std::string> lateMarks;
+    static bool maps()
+    {
+        static const bool on = std::getenv("GRAPH_MAP") != nullptr;
+        return on;
+    }
+    void mark(const char* what) const
+    {
+        if (maps())
+            marks.emplace_back(std::uint32_t(a.here()), what);
+    }
+    void mark(Id v) const
+    {
+        if (maps())
+            marks.emplace_back(std::uint32_t(a.here()), nodeName(v));
+    }
+    std::string nodeName(Id v) const
+    {
+        const Node& n = nd(v);
+        return std::string(graph::kOps[std::size_t(n.op)].name) + (n.op == NOp::Generic || n.op == NOp::BrGen ? std::string(":") + opName(code.code[n.bc].opcode()) : std::string());
+    }
+#endif
     void blocks()
     {
         using namespace graph;
@@ -3246,6 +3321,9 @@ struct GraphEmit
             const std::uint32_t b = order_[k], next = k + 1 < order_.size() ? order_[k + 1] : kNo;
             const GBlock& bl = G.blocks[b];
             a.bind(at_[b]);
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+            mark("moves");
+#endif
             if (!A.atStart[b].empty())
                 moves(A.atStart[b]);
             for (std::size_t j = 0; j < bl.code.size() && !why; ++j) {
@@ -3264,12 +3342,22 @@ struct GraphEmit
                 if (where)
                     trace(b, v);
 #endif
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+                mark("moves");
+#endif
                 if (!A.before[place_].empty())
                     moves(A.before[place_]);
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+                mark(v);
+#endif
                 if (G.flags(v) & nf::Term)
                     terminator(b, v, next);
                 else
                     node(v);
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+                while (maps() && lateMarks.size() < later.size())
+                    lateMarks.push_back("late " + nodeName(v));
+#endif
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
                 if (stackMark && n.op != NOp::Param && !(G.flags(v) & nf::Term)) {
                     // GRAPH_CHECK: the stack is where it was and the frame's mark is whole.
@@ -3578,6 +3666,13 @@ Tier2Code* GraphEmit::finish(VM& vm, std::unique_ptr<GraphJob> job, const char**
         GraphEmit& e = *p->emit;
         e.stackMark = stackMark;
         Label& toBase = bads.emplace_back();
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (&p == &pieces.front()) {
+            GraphEmit::marks.clear();
+            GraphEmit::lateMarks.clear();
+        }
+        e.mark("entry");
+#endif
         if (p->root == 0) {
             // The function's entry, and the one with `this` and two arguments in registers: all of them in x0, x1, x2 first.
             std::vector<unsigned> wanted;
@@ -3622,10 +3717,19 @@ Tier2Code* GraphEmit::finish(VM& vm, std::unique_ptr<GraphJob> job, const char**
         while (!later.empty() && !e.why) {
             std::function<void()> f = std::move(later.front());
             later.pop_front();
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+            if (GraphEmit::maps() && !GraphEmit::lateMarks.empty()) {
+                e.mark(GraphEmit::lateMarks.front().c_str());
+                GraphEmit::lateMarks.pop_front();
+            }
+#endif
             f();
         }
         if (e.why)
             return fail(e.why);
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        e.mark("exits");
+#endif
         // Where the limits are met: the baseline code, which checks at each call.
         a.bind(toBase);
         if (p->root != 0) {
@@ -3696,6 +3800,16 @@ Tier2Code* GraphEmit::finish(VM& vm, std::unique_ptr<GraphJob> job, const char**
     t->graph = table.release();
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     perfMapNote(t->rx, t->bytes, code, "js4");
+    if (GraphEmit::maps()) {
+        char name[32];
+        std::snprintf(name, sizeof name, "/g-%p", static_cast<void*>(t->rx));
+        if (std::FILE* f = std::fopen((std::getenv("GRAPH_MAP") + std::string(name)).c_str(), "w")) {
+            std::fprintf(f, "%s %zu\n", mapName(code).c_str(), t->bytes);
+            for (const auto& [at, what] : GraphEmit::marks)
+                std::fprintf(f, "%u %s\n", at, what.c_str());
+            std::fclose(f);
+        }
+    }
 #endif
     return t;
 }

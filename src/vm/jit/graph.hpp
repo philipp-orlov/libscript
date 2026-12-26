@@ -350,6 +350,18 @@ struct State
     std::uint32_t bc = 0;     ///< where the baseline code goes on
     std::uint8_t kind = 0;    ///< 0: runs `bc` again; 1: goes on there as it is (nothing failed at `bc` itself)
     std::uint32_t first = 0, count = 0;  ///< in `Graph::regs`
+    std::uint32_t made = 0, makes = 0;   ///< in `Graph::unmade`: the objects to make on the way out
+};
+/// A register, or a slot of an object, holds the object `v - kUnmade` of the state's.
+inline constexpr Id kUnmade = 0x80000000u;
+inline bool unmade(Id v) noexcept { return v >= kUnmade && v != kNo; }
+/// Not a register: a slot of an object a way out makes.
+inline constexpr std::uint16_t kSlotReg = 0xFFFF;
+/// An object the code does not make (`Pass::objects`): a way out where it is wanted does.
+struct Unmade
+{
+    std::uint32_t shape, aux;    ///< as `NewObj` has them
+    std::uint32_t first, count;  ///< its slots, in `Graph::regs` (the others are undefined)
 };
 
 struct GBlock
@@ -397,6 +409,7 @@ struct Graph
     std::vector<State> states;
     std::vector<CallFrame> calls;  ///< of the nodes that run something (`runsCode`), by their `aux`
     std::vector<std::pair<std::uint16_t, Id>> regs;  ///< register and value, of all states
+    std::vector<Unmade> unmade;
     const char* why = nullptr;
 
     Id real(Id v) const
@@ -419,12 +432,14 @@ struct Graph
                 if (v != kNo)
                     f(v);
     }
+    /// (The slots of objects not made too, as `kSlotReg`.)
     template <class F>
     void eachState(const Node& n, F&& f) const
     {
         if (n.state != kNo)
             for (std::uint32_t k = states[n.state].first, e = k + states[n.state].count; k < e; ++k)
-                f(regs[k].first, regs[k].second);
+                if (!graph::unmade(regs[k].second))
+                    f(regs[k].first, regs[k].second);
     }
     std::string dump() const;
 };

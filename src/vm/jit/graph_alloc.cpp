@@ -192,7 +192,7 @@ struct Scan
                         bad[r] = 1;
                 } else if (writesFrame(n.op)) {
                     g.eachState(n, [&](std::uint16_t r, Id x) {
-                        if (holds[r] != x)
+                        if (r != kSlotReg && holds[r] != x)
                             bad[r] = 1;
                     });
                 }

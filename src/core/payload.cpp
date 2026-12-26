@@ -4,11 +4,17 @@
 #include "script/internal/common.hpp"
 
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <new>
 
 namespace script {
 namespace internal {
+
+namespace {
+/// The largest block of `payloadPool` that is cut from a slab.
+constexpr std::size_t kSmallLimit = std::size_t{128} << 10;
+}  // namespace
 
 mem::SizeClassPool& payloadPool()
 {
@@ -19,7 +25,7 @@ mem::SizeClassPool& payloadPool()
         // takes 32 bytes and a vector of 4 pointers 48, not 256. (The tree of a source of 9 MB held 55 MB of such names.)
         options.classes = mem::ClassTable::quarterSteps(16, std::size_t{1} << 30);
         // A string built by appending passes through sizes up to this, and a mapping for each is a system call and fresh pages.
-        options.smallLimit = std::size_t{128} << 10;
+        options.smallLimit = kSmallLimit;
         options.slabBytes = std::size_t{2} << 20;
         options.maxSlabsPerClass = std::size_t{1} << 16;
         options.maxLargeBlocks = std::size_t{1} << 16;
@@ -275,8 +281,30 @@ void flushThisThread() noexcept
     flush(t_cache);
 }
 
+namespace {
+
+/// For each class of large blocks, how many the pool may hold idle (it unmaps some on its own account).
+std::atomic<std::uint32_t> idleBlocks[mem::ClassTable::kMaxClasses];
+
+/// The place of `bytes` in that table, or null for a block of a slab or one past the classes.
+std::atomic<std::uint32_t>* idleOf(std::size_t bytes) noexcept
+{
+    const mem::ClassTable& classes = payloadPool().classes();
+    return bytes > kSmallLimit && bytes <= classes.maxBytes() ? &idleBlocks[classes.classOf(bytes)] : nullptr;
+}
+
+bool takeIdle(std::atomic<std::uint32_t>* idle) noexcept
+{
+    std::uint32_t n = idle ? idle->load(std::memory_order_relaxed) : 0;
+    while (n && !idle->compare_exchange_weak(n, n - 1, std::memory_order_relaxed)) {}
+    return n != 0;
+}
+
+}  // namespace
+
 void* takeLarge(std::size_t bytes)
 {
+    takeIdle(idleOf(bytes));
     return mem::PoolAllocator<char, &payloadPool>().allocate(bytes);
 }
 
@@ -288,6 +316,8 @@ std::size_t blockBytes(std::size_t bytes) noexcept
 
 void giveLarge(void* p, std::size_t bytes) noexcept
 {
+    if (std::atomic<std::uint32_t>* const idle = idleOf(bytes))
+        idle->fetch_add(1, std::memory_order_relaxed);
     mem::PoolAllocator<char, &payloadPool>().deallocate(static_cast<char*>(p), bytes);
 }
 
@@ -303,6 +333,13 @@ void* regrow(void* p, std::size_t oldBytes, std::size_t newBytes) noexcept
     const mem::ClassTable& classes = pool.classes();
     if (oldBytes > classes.maxBytes() || newBytes > classes.maxBytes())
         return nullptr;  // (mapped on their own, past the classes)
+    // A block that was in use has its pages: the copy takes less than the faults of a remapped block's new ones.
+    if (newBytes > oldBytes && classes.classOf(newBytes) != classes.classOf(oldBytes) && takeIdle(idleOf(newBytes)))
+        if (void* const to = pool.tryAcquire(newBytes).data) {
+            std::memcpy(to, p, oldBytes);
+            giveLarge(p, oldBytes);
+            return to;
+        }
     return pool.tryResize({p, classes.bytesOf(classes.classOf(oldBytes))}, newBytes).data;
 }
 

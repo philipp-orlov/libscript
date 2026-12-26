@@ -10618,10 +10618,6 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& fra
 #endif
     if ((code->flags & CodeBlock::kGenerator) && !code->suspendMax)
         opt::planSuspends(*code);  // (an async function that has not waited yet)
-    // A read that has filled its cache will meet yet another shape: the runtime reads that one, and nothing leaves there.
-    for (std::uint32_t j = 0, out[5]; j < code->code.size() && j < code->prof.size(); j = opt::nextOf(*code, j))
-        if (fullReadShapes(*code, j, out))
-            code->prof[j] |= opt::kProfFailed;
     // The SSA tier first; tier 2 compiles what it refuses (`ssaTierMode`).
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool noPrefer = std::getenv("SSA_NOPREFER") != nullptr;
@@ -10640,6 +10636,11 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& fra
 #endif
     }
 #endif
+    // A read that has filled its cache will meet yet another shape: the runtime reads that one, and nothing leaves there.
+    // (The graph tier has the table for those.)
+    for (std::uint32_t j = 0, out[5]; j < code->code.size() && j < code->prof.size(); j = opt::nextOf(*code, j))
+        if (fullReadShapes(*code, j, out))
+            code->prof[j] |= opt::kProfFailed;
     const char* preferWhy = "";
     if (ssaTierMode() != 0 && !noPrefer && !(code->flags & CodeBlock::kGenerator) && ssa::preferTier2(*code, vm, &preferWhy)) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)

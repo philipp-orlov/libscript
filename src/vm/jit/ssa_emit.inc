@@ -13471,7 +13471,7 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
             Label none;
             loadValue(name_[in.b], RDX);
             a_.movImm(RAX, kUndefined);
-            needObjV(name_[in.b], RDX, none);
+            needObject(RDX, none);  // (what comes after hears of nothing: both ways go on there)
             a_.cmpI8(mem(RDX, kHdrCls), std::uint8_t(ObjClass::Proxy));
             a_.jcc(CNE, none);
             a_.mov(RDX, mem(RDX, kObjSlots));
@@ -13488,7 +13488,7 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
             Label ask, ok;
             loadValue(name_[in.b], RDX);
             a_.movImm(RAX, kUndefined);
-            needObjV(name_[in.b], RDX, have);
+            needObject(RDX, have);
             a_.cmpI8(mem(RDX, kHdrCls), std::uint8_t(ObjClass::Proxy));
             a_.jcc(CNE, have);
             a_.mov(RDX, mem(RDX, kObjSlots));

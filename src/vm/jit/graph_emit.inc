@@ -1809,7 +1809,7 @@ struct GraphEmit
     void newObj(Id v)
     {
         const Node& n = nd(v);
-        const std::uint32_t shape = std::uint32_t(n.imm), aux = n.aux, site = B.vm_.allocSiteFor(B.code_, n.bc);
+        const std::uint32_t shape = std::uint32_t(n.imm), aux = n.aux & 0xFF, stored = n.aux >> 8, site = B.vm_.allocSiteFor(B.code_, n.bc);
         Label& slow = labels.emplace_back();
         Label& made = labels.emplace_back();
         if (!B.allocObject(shape, std::uint8_t(aux), slow, false, site)) {
@@ -1819,7 +1819,8 @@ struct GraphEmit
         a.bind(made);
         a.rawImm(kT3, kUndefined);
         for (std::uint32_t k = 0; k < aux; ++k)
-            ld(At::StrX, kT3, 8, kObjInline + std::int32_t(8 * k));
+            if (k >= 24 || !(stored >> k & 1))
+                ld(At::StrX, kT3, 8, kObjInline + std::int32_t(8 * k));
         const int d = outG(v);
         coldWays(v, slow, [this, shape, aux, site](Label& bad) {
             movX(0, kVm);

@@ -1190,23 +1190,82 @@ struct GraphLower
         const Ins& in = code.code[i_];
         if (noted(i_, note::Shape) || !B.ssaNewPlan(i_, &p))
             return false;
-        const JSValue fn = p.fn;
-        B.holdValue(fn);
-        B.holdValue(p.proto);
-        ckBits(asTag(reg(in.b)), fn.bits);
-        const Id f = konst(fn);
-        const Id tok = ckShape(f, p.fnShape);
-        ckBits(ldSlot(f, p.fnShape, 2, asObject(fn)->h.aux, tok), p.proto.bits);
+        newGuards(asTag(reg(in.b)), p);
         newObject(p.shape, p.aux);
         return true;
     }
-    void newObject(std::uint32_t shape, std::uint32_t aux)
+    /// `ssaNewGuards`; the constructor and the token of its shape.
+    std::pair<Id, Id> newGuards(Id callee, Baseline::SsaNew& p)
+    {
+        using namespace graph;
+        B.holdValue(p.fn);
+        B.holdValue(p.proto);
+        ckBits(callee, p.fn.bits);
+        const Id f = konst(p.fn);
+        const Id tok = ckShape(f, p.fnShape);
+        ckBits(ldSlot(f, p.fnShape, 2, asObject(p.fn)->h.aux, tok), p.proto.bits);
+        std::sort(p.cells.begin(), p.cells.end());
+        p.cells.erase(std::unique(p.cells.begin(), p.cells.end()), p.cells.end());
+        for (ValidityCell* c : p.cells)
+            ckValid(c);
+        const auto boxHolds = [&](const Box* box, std::uint64_t bits) {
+            const Id b = make1(NOp::KTag, ty::Box, kNo, JSValue::cell(reinterpret_cast<CellPtr>(const_cast<Box*>(box))).bits);
+            ckBits(make(NOp::LdBox, ty::Any, b), bits);
+        };
+        for (const Box* box : p.selfBoxes)
+            boxHolds(box, p.fn.bits);
+        for (const auto& [box, bits] : p.keyBoxes) {
+            B.holdValue(JSValue::raw(bits));
+            boxHolds(box, bits);
+        }
+        return {f, tok};
+    }
+    /// `new` of a constructor that only stores (`ssaNewPlan`): the object, then its slots.
+    bool newOf()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        Baseline::SsaNew p;
+        if (noted(i_, note::Shape) || !B.ssaNewPlan(i_, &p))
+            return false;
+        const auto [f, tok] = newGuards(asTag(reg(in.b)), p);
+        auto* const fn = static_cast<JSFunction*>(asObject(p.fn));
+        std::vector<Id> xs;
+        std::uint32_t mask = 0;  // the slots stored just after: not made undefined first
+        for (const Baseline::SsaNew::Store& st : p.stores) {
+            if (st.index < 24)
+                mask |= 1u << st.index;
+            if (st.own) {
+                JSValue* const inl = fn->inl();
+                const bool inside = st.own >= inl && st.own < inl + fn->h.aux;
+                xs.push_back(ldSlot(f, p.fnShape, inside ? std::uint32_t(st.own - inl) : fn->h.aux + std::uint32_t(st.own - fn->slots), fn->h.aux, tok));
+            } else if (st.arg < 0) {
+                if (st.c.isCell())
+                    B.holdValue(st.c);
+                xs.push_back(konst(st.c));
+            } else {
+                xs.push_back(asTag(reg(in.b + 2u + unsigned(st.arg))));
+            }
+        }
+        const Id v = newObject(p.shape, p.aux | mask << 8);
+        for (std::size_t k = 0; k < xs.size(); ++k) {
+            const Id s = make(NOp::StSlot, 0, v, xs[k]);
+            at(s).imm = std::uint64_t(p.shape) << 32 | p.stores[k].index;
+            at(s).aux = p.aux;
+            at(s).flag |= kFNum;
+            at(s).state = at(v).state;
+        }
+        return true;
+    }
+    /// `aux`: the slots in the object, and from bit 8 on a bit for each that is stored just after.
+    Id newObject(std::uint32_t shape, std::uint32_t aux)
     {
         const Id v = make(NOp::NewObj, graph::ty::Obj);
         at(v).imm = shape;
         at(v).aux = aux;
         at(v).state = here();
         def(v);
+        return v;
     }
 
     // ---- the ends of blocks ----
@@ -1471,6 +1530,10 @@ struct GraphLower
             return;
         case Op::NewThis:
             if (!newThis())
+                generic();
+            return;
+        case Op::New:
+            if (!newOf())
                 generic();
             return;
         // ---- jumps ----

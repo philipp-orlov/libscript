@@ -161,7 +161,7 @@ TEST(churnRegExpLiteral)
     // The texts of literals made anew: each RegExp of one holds a count of it.
     churn("regexpliteral", "var s = 0; for (var i = 0; i < 40; i++) s += new Function('var s = 0; for (var k = 0; k < 20; k++) s += /q' +"
                            " (r * 1000 + i) + 'z?/.test(\"q' + (r * 1000 + i) + '\") ? 1 : 0; return s;')(); return s;",
-          60, 20, true);
+          300, 200, true);  // (the caches of programs are full by round 200)
 }
 
 TEST(churnPendingPromises)

@@ -1322,6 +1322,15 @@ TEST(aShadowRealmRunsSourceTextBehindACallableBoundary)
     CHECK_EQ(closed.eval("try { new ShadowRealm().evaluate('1'); 'none'; } catch (e) { e.name; }").toString(), std::string("EvalError"));
 }
 
+/// Writes zeros over the machine stack below the caller: a word that a finished `eval` left there keeps a cell alive when a
+/// later frame covers it and does not write it (docs/vm-core.md, "What the collector sees").
+[[gnu::noinline]] static void clearDeadStack()
+{
+    volatile char room[256 * 1024];
+    for (std::size_t i = 0; i < sizeof room; ++i)
+        room[i] = 0;
+}
+
 TEST(aShadowRealmThatNothingHoldsIsLetGoOf)
 {
     js::Context::Options options;
@@ -1348,6 +1357,7 @@ TEST(aShadowRealmThatNothingHoldsIsLetGoOf)
     CHECK_EQ(ctx.eval("got.join()").toString(), std::string("7"));
     // All at once there is room for 255.
     ctx.eval("keep = []; outer = null;");
+    clearDeadStack();
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
     // (The scan of the machine stack takes old words in the large frames of a sanitizer for realms still in use.)
     CHECK(ctx.eval("var all = []; try { for (;;) all.push(new ShadowRealm()); } catch (e) { e.name === 'RangeError' ? all.length : 0; }").toDouble() >= 245.0);

@@ -437,6 +437,7 @@ enum : std::uint16_t {
     X(FroundF, F64, nf::Pure)                                     \
     X(MinF, F64, nf::Pure)                                        \
     X(MaxF, F64, nf::Pure)                                        \
+    X(ModF, F64, nf::Pure | nf::CCall)                            \
     X(MathFn, Ptr, nf::Pure | nf::Guard)                          \
     X(CallF1, F64, nf::Pure | nf::CCall)                          \
     X(CallF2, F64, nf::Pure | nf::CCall)                          \
@@ -484,7 +485,8 @@ enum : std::uint16_t {
     X(LdLenAny, I32, nf::Load | nf::Guard)                        \
     X(LdElemAny, Tag, nf::Load | nf::Guard | nf::CCall)           \
     X(IsFn, I32, nf::Load)                                        \
-    X(LdFnId, I32, nf::Load)                                      \
+    X(LdFnId, I32, nf::Pure)                                      \
+    X(FnUid, Ptr, nf::Pure)                                       \
     X(IsShape, I32, nf::Load)                                     \
     X(IsCls, I32, nf::Load)                                       \
     X(IsTest, I32, nf::Load)                                      \

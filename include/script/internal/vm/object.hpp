@@ -89,12 +89,8 @@ struct JSObject
 
     static constexpr std::size_t kHeaderBytes = 24;
     static std::size_t bytesFor(std::uint8_t inlineSlots) noexcept { return kHeaderBytes + 8u * inlineSlots; }
-    /// Bytes after the slots in place of a promise, for its state (`embeddedState`).
-    static constexpr std::size_t kPromiseStateBytes = 72;
-    /// A promise has no slots in place: a property of its own is rare, and goes to its slot buffer.
-    static constexpr std::uint8_t kPromiseSlots = 0;
     static constexpr std::size_t kRegExpStateBytes = 24;
-    /// The native state an object keeps in its own cell, after its slots in place (a promise's, a RegExp's), or null.
+    /// The native state an object keeps in its own cell, after its slots in place (a RegExp's), or null.
     [[gnu::always_inline]] NativeState* embeddedState() noexcept
     {
         if (cls() == ObjClass::Generator || cls() == ObjClass::AsyncGenerator || cls() == ObjClass::Iterator || cls() == ObjClass::Map || cls() == ObjClass::Set ||
@@ -104,7 +100,7 @@ struct JSObject
             Rare* r = rare();
             return r && r->ext ? nullptr : reinterpret_cast<NativeState*>(reinterpret_cast<char*>(this) + bytesFor(h.aux));
         }
-        return cls() == ObjClass::Promise || cls() == ObjClass::RegExpCell ? reinterpret_cast<NativeState*>(reinterpret_cast<char*>(this) + bytesFor(h.aux))
+        return cls() == ObjClass::RegExpCell ? reinterpret_cast<NativeState*>(reinterpret_cast<char*>(this) + bytesFor(h.aux))
                                           : nullptr;
     }
 
@@ -420,6 +416,33 @@ static_assert(sizeof(JSTypedArray) == 64, "a typed array's cell stays in its siz
 inline bool immutableView(const JSObject* o) noexcept { return o->h.cls == std::uint8_t(ObjClass::FixedTypedArray); }
 
 /// What the wrapper object of a primitive (`new Number(1)`, `Object('x')`) keeps: the primitive.
+/// A promise. It has no slots in place: a property of its own is rare, and goes to its slot buffer. A settled one holds its
+/// result; a pending one its first reaction, where it has one (most have no more; the ones after it are in `PromiseMore`).
+struct JSPromise : JSObject
+{
+    enum State : std::uint8_t { Pending, Fulfilled, Rejected };
+    JSValue first;                ///< the result, or the promise `then` made (`Reaction::derived`); undefined before that
+    JSValue onFulfilled, onRejected;  ///< of a reaction, else undefined
+
+    // `own8`: the state in bits 0 and 1, then these; `own16` is the last pair of resolve and reject functions that ran (each
+    // pair has the next number, from 1). A pair is made only after the one before it ran (the constructor's, then one for
+    // each thenable it is resolved with), so a pair whose number is this or below has run: the "already resolved" record of
+    // the specification, with no cell.
+    static constexpr std::uint8_t kHandled = 4;
+    static constexpr std::uint8_t kReaction = 8;    ///< pending, with a reaction in the cell
+    static constexpr unsigned kJobShift = 4;        ///< its `Reaction::job`
+    State state() const noexcept { return State(h.own8 & 3); }
+    bool handled() const noexcept { return (h.own8 & kHandled) != 0; }
+    JSValue result() const noexcept { return state() == Pending ? JSValue::undefined() : first; }
+    void settled(State s, JSValue v) noexcept
+    {
+        first = v;
+        onFulfilled = onRejected = JSValue::undefined();
+        h.own8 = std::uint8_t((h.own8 & kHandled) | s);
+    }
+};
+static_assert(sizeof(JSPromise) == 48, "a promise is as small as a size class");
+
 struct PrimitiveBox : NativeState
 {
     JSValue value = JSValue::undefined();
@@ -433,35 +456,36 @@ struct PrimitiveBox : NativeState
 };
 
 /// What a proxy's object keeps: where its operations go when its handler has no trap, and the handler (null once revoked).
-struct ProxyState : NativeState
+struct ProxyState
 {
     JSValue target = JSValue::undefined();
     JSValue handler = JSValue::undefined();
     /// Where the handler has its traps, good while the handler has the shape it names. Null: not known. (Owned by the VM.)
     const TrapSet* traps = nullptr;
-    ~ProxyState() override
-    {
-        release(target);
-        release(handler);
-    }
-    void clear(VM&) noexcept override
-    {
-        release(target);
-        release(handler);
-        target = handler = JSValue::undefined();
-        traps = nullptr;
-    }
+};
+/// A proxy that is no function. It has no slots in place, and until it gets a property of its own (a private name) its
+/// `Rare`, with an empty dictionary, is the one all of them share (`VM::proxyShared`).
+struct JSProxy : JSObject
+{
+    ProxyState state;
+};
+static_assert(sizeof(JSProxy) == 48, "a proxy is as small as a size class");
+/// What a proxy that is a function has as `Rare::ext`.
+struct FunctionProxy : NativeState
+{
+    ProxyState state;
+    void clear(VM&) noexcept override { state = ProxyState(); }
     void values(Vec<JSValue>& out) const override
     {
-        out.push_back(target);
-        out.push_back(handler);
+        out.push_back(state.target);
+        out.push_back(state.handler);
     }
 };
 /// (Asked of every object a property is looked for in.)
 inline ProxyState* proxyOf(JSObject* o) noexcept
 {
     if (o->cls() == ObjClass::Proxy)
-        return static_cast<ProxyState*>(o->rare()->ext);
+        return &static_cast<JSProxy*>(o)->state;
     if (o->cls() == ObjClass::Function && (o->h.flags & cellflags::kHasRare))
         return proxyOfRare(o);
     return nullptr;
@@ -590,7 +614,7 @@ struct JSFunction : JSObject
         /// can have one makes no native code (`Context::Options::htmlDDA`).
         kHtmlDDA = 128,
     };
-    /// A promise's resolve or reject function has the number of its pair in the bits from here (`PromiseData::pairsUsed`).
+    /// A promise's resolve or reject function has the number of its pair in the bits from here (`JSPromise`).
     static constexpr unsigned kPairShift = 8;
     static constexpr std::uint32_t kPairMask = 0x7FFF;
     /// The number of the function's realm is in the bits from here: the realm whose global object and built-in objects
@@ -766,6 +790,12 @@ bool argumentsWriteGoesSlow(VM& vm, const JSArray* a, Key key) noexcept;
 bool defineAccessor(VM& vm, JSObject* object, Key key, JSValue getter, JSValue setter, std::uint8_t attrs);
 /// The canonical array index a property name spells, if it does.
 bool arrayIndexOf(Key key, std::uint32_t* index) noexcept;
+/// Whether a string starts with a digit, as every array index does.
+inline bool startsAsIndex(Key key) noexcept
+{
+    const auto* const s = static_cast<const StringCell*>(key);
+    return s->length != 0 && !s->isRope() && s->text()[0] >= u'0' && s->text()[0] <= u'9';
+}
 /// CanonicalNumericIndexString: a property name that is what the number it spells prints as (or "-0").
 bool canonicalNumericIndex(Key key, double* out) noexcept;
 /// Whether `n` is an integer index of the typed array as it is now.

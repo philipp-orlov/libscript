@@ -148,8 +148,15 @@ OP(Await, "RRN")  // c: what b holds is used by nothing else
 // AsyncIterInit a b c: b's async iterator into a and its `next` into a+1, or its sync one wrapped to look async; what
 // `b[Symbol.asyncIterator]` gave is in c already when c is not 0.
 OP(AsyncIterInit, "RRR")
-// CheckObject a b: a TypeError unless a holds an object, of what b says (0: an iterator's result, 1: an async iterator).
+// CheckObject a b: a TypeError unless a holds an object, of what b says (0: an iterator's result, 1: an async iterator,
+// 2: an iterator, 3: what an iterator's `return` gave).
 OP(CheckObject, "RN-")
+// The start of an iteration spelled out (`Compiler::iterBegin`). JNotPlainIter a ->native: jumps unless the register holds an
+// ordinary object or a proxy: what IterInit does by itself it does not need the program's functions for. IterBegin a b c: the
+// iterator into a and its `next` into a+1. c 0: from the method in b, called on what is in b+1; c 1: from the iterator in b and
+// what its `next` gave, in b+1; c 2: as 0, for a `yield*`, which keeps `next` as it is.
+OP(JNotPlainIter, "RJ")
+OP(IterBegin, "RRN")
 OP(IterClose, "RN-")
 OP(NewRegExp, "RKK")
 OP(NewPrivateName, "RA-")

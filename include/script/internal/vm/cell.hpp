@@ -95,13 +95,15 @@ struct CellHeader
     std::uint8_t aux;     ///<  6  objects: the number of inline slots
     std::uint8_t kind;    ///<  7  0x80 | Kind. Never zero.
     std::uint32_t rc;     ///<  8  how many holders there are that the collector does not see (`script::Value`)
-    std::uint32_t gc;     ///< 12  `kHeldGc`, or 0
+    std::uint8_t gc;      ///< 12  `kHeldGc`, or 0
+    std::uint8_t own8;    ///< 13  of the class: a promise's state (`JSPromise`), else 0
+    std::uint16_t own16;  ///< 14  of the class: how many pairs of a promise's functions ran, else 0
 };
 static_assert(sizeof(CellHeader) == 16, "a cell header is sixteen bytes");
 static_assert(offsetof(CellHeader, rc) == detail::kCellCountOffset, "the count sits where script::Value counts");
 
 /// `CellHeader::gc` of a cell in `ContextImpl::held`.
-inline constexpr std::uint32_t kHeldGc = 1;
+inline constexpr std::uint8_t kHeldGc = 1;
 
 /// Whether a cell belongs to the new family.
 inline bool isVmCell(const detail::GCObject* cell) noexcept

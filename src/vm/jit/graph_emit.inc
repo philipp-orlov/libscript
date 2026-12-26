@@ -181,6 +181,9 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
 #endif
     try {
         bool fresh = kind;  // it taught something
+        if (const Ins& in = code->code[x.bc]; note == graph::note::Shape && x.teach == x.bc && in.opcode() == Op::GetProp && !isObject(fr->R[in.b]))
+            if ((&in)[1].opcode() == Op::Cache && !fr->R[in.b].isNullish())
+                code->caches[(&in)[1].a].flags |= InlineCache::kPrimitive;
         if (note) {
             if (code->tier1->graphNotes.empty())
                 code->tier1->graphNotes.assign(code->code.size() + code->nregs, 0);
@@ -445,6 +448,11 @@ struct GraphEmit
         *k = std::uint32_t(l.imm);
         return l.op == NOp::KI32 && *k > 1 && (!(*k & (*k - 1)) || *k < 4096 || (!(*k & 4095) && *k >> 24 == 0));
     }
+    /// Its index is a constant such a comparison takes.
+    static bool indexImm(const graph::Graph& g, const Node& n)
+    {
+        return g.nodes[n.in[0]].op == NOp::KI32 && g.nodes[n.in[0]].imm < 4096;
+    }
     static graph::Wants wants(const graph::Graph& g, const Node& n)
     {
         using namespace graph;
@@ -460,6 +468,8 @@ struct GraphEmit
             std::uint32_t k;
             if (boundImm(g, n, &k))
                 w.regIn &= ~2u;
+            else if (indexImm(g, n))
+                w.regIn &= ~1u;
             break;
         }
         case NOp::Generic: case NOp::BrGen: w.early = caller; w.regIn = 0; break;
@@ -1645,6 +1655,11 @@ struct GraphEmit
                 }
                 return;
             }
+            if (indexImm(G, n)) {
+                cmpWI(gpr(n.in[1], kT1), std::int32_t(nd(n.in[0]).imm));
+                cond(LS, out(v));
+                return;
+            }
             cmpW(gpr(n.in[0], kT0), gpr(n.in[1], kT1));
             cond(HS, out(v));
             return;
@@ -2212,7 +2227,7 @@ struct GraphEmit
             return kAlways;
         case NOp::IsFn:
             if (t != ty::Obj)
-                checkType(x, ty::Obj, t && !(t & ~ty::Cell), no);
+                checkType(x, ty::Cell, t && !(t & ~ty::Cell), no);
             checkFn(x, n.imm, no);
             return kAlways;
         case NOp::IsShape: return oneOf(x, G.sets[n.aux], yes);
@@ -2224,7 +2239,7 @@ struct GraphEmit
             cmpX(value(n.in[1], kT1), kT2);
             cond(NE, no);
             if (t != ty::Obj)
-                checkType(x, ty::Obj, t && !(t & ~ty::Cell), no);
+                checkType(x, ty::Cell, t && !(t & ~ty::Cell), no);
             ld(At::LdrB, kT3, x, kHdrCls);
             cmpWI(kT3, std::int32_t(ObjClass::Generator));
             cond(NE, no);
@@ -2432,7 +2447,7 @@ struct GraphEmit
                 cmpXI(x, kNull);
                 cond(EQ, yes);
             }
-            checkType(x, ty::Obj, false, no);
+            checkType(x, which == 1 ? ty::Obj : ty::Cell, false, no);
             ld(At::LdrB, kT3, x, kHdrCls);
             cmpWI(kT3, int(ObjClass::Function));
             return which == 1 ? NE : EQ;
@@ -2525,13 +2540,20 @@ struct GraphEmit
                 return;
             }
             if (loose) {
-                // Two strings of different lengths, or both in the table of names: they differ.
+                // True and false differ, and a symbol is itself. Two strings of different lengths, or both in the table of names:
+                // they differ.
                 Label call;
                 rrr(0xAA000000u, kT3, x, y);
+                cmpXI(kT3, kTrue);
+                cond(EQ, no);
                 tstX(kT3, kNotCell);
                 cond(NE, call);
                 ld(At::LdrB, kT3, x, kGcKind);
                 ld(At::LdrB, kT2, y, kGcKind);
+                cmpWI(kT3, int(detail::CellKind::Symbol));
+                cond(EQ, no);
+                cmpWI(kT2, int(detail::CellKind::Symbol));
+                cond(EQ, no);
                 cmpWI(kT3, int(detail::CellKind::String));
                 cond(NE, call);
                 cmpWI(kT2, int(detail::CellKind::String));
@@ -2879,21 +2901,26 @@ struct GraphEmit
         Label& other = labels.emplace_back();
         Label& end = labels.emplace_back();
         // An array of whatever kind, else a string.
-        ld(At::LdrB, kT3, o, kHdrKind);
-        cmpWI(kT3, kObjectKind);
-        cond(NE, other);
         ld(At::LdrB, kT3, o, kHdrCls);
         std::uint32_t f = 0;
         A64::rawLogical(0x3F, false, &f);
         a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT2);
         cmpWI(kT2, int(ObjClass::Array));
-        Label& typed = n.aux ? labels.emplace_back() : bad;
-        cond(NE, typed);
+        cond(NE, other);
+        Label& array = labels.emplace_back();
+        a.bind(array);
         ld(At::LdrW, d, o, kArrayLength);
         cmpWI(d, 0);
         cond(LT, bad);
         a.bind(end);
-        later.push_back([this, o, d, shapes = std::array<std::uint32_t, 2>{n.aux, std::uint32_t(n.imm)}, &bad, &other, &typed, &end] {
+        later.push_back([this, o, d, shapes = std::array<std::uint32_t, 2>{n.aux, std::uint32_t(n.imm)}, &bad, &other, &array, &end] {
+            Label typed;
+            a.bind(other);
+            cmpWI(kT2, int(ObjClass::Arguments));
+            cond(EQ, array);
+            checkType(o, ty::Str, true, shapes[0] ? typed : bad);
+            ld(At::LdrW, d, o, kStrLength);
+            a.rawBranch(end);
             if (shapes[0]) {
                 // A typed array of a shape with no names, whose prototype has the `length` made.
                 a.bind(typed);
@@ -2913,10 +2940,6 @@ struct GraphEmit
                 cond(LT, bad);
                 a.rawBranch(end);
             }
-            a.bind(other);
-            checkType(o, ty::Str, true, bad);
-            ld(At::LdrW, d, o, kStrLength);
-            a.rawBranch(end);
         });
     }
     /// An element of a plain array, whatever its kind; undefined where it has none.
@@ -3892,7 +3915,7 @@ struct GraphEmit
         const std::uint16_t t = nd(n.in[0]).type;
         Label &none = labels.emplace_back(), &end = labels.emplace_back();
         if (t != ty::Obj)
-            checkType(f, ty::Obj, t && !(t & ~ty::Cell), none);
+            checkType(f, ty::Cell, t && !(t & ~ty::Cell), none);
         ld(At::LdrB, kT3, f, kHdrCls);
         cmpWI(kT3, int(ObjClass::Function));
         cond(NE, none);
@@ -3915,7 +3938,7 @@ struct GraphEmit
         const std::uint16_t t = nd(n.in[0]).type;
         Label &none = labels.emplace_back(), &end = labels.emplace_back(), &ask = labels.emplace_back();
         if (t != ty::Obj)
-            checkType(o, ty::Obj, t && !(t & ~ty::Cell), none);
+            checkType(o, ty::Cell, t && !(t & ~ty::Cell), none);
         ld(At::LdrB, kT3, o, kHdrCls);
         cmpWI(kT3, std::int32_t(ObjClass::Proxy));
         cond(NE, none);
@@ -4312,7 +4335,7 @@ struct GraphEmit
     void jumpTable(const graph::List<Label*>& ways, int tmp)
     {
         Label table;
-        table.uses.push_back(std::int32_t(a.here()));
+        a.waitHere(table);
         a.raw(0x10000000u | unsigned(tmp));                                            // adr
         a.raw(0x8B204800u | unsigned(kT3) << 16 | unsigned(tmp) << 5 | unsigned(tmp));  // add tmp, tmp, w17, uxtw 2
         a.raw(0xD61F0000u | unsigned(tmp) << 5);                                       // br

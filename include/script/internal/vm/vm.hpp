@@ -76,7 +76,7 @@ struct MegaEntry
     ValidityCell* absent;  ///< a dictionary receiver's (`Dictionary::absent`): it has not gained a key since
     JSValue value;         ///< what a read finds where `index` is no slot (`VM::kMegaValue`, `kMegaAbsent`)
     std::uint64_t getter;  ///< a getter of the prototypes answers so (a slot of the receiver, or `value`): no property of the object's own
-    std::uint64_t spare;
+    std::uint64_t missed;  ///< the last read that did not find itself here (`VM::megaMiss`): one that comes again is learned
 };
 
 /// Where objects of shape `shape` have an accessor `key` (`VM::accessors`): in slot `index` of themselves, or (`holder`) of a
@@ -114,7 +114,7 @@ struct MegaStore
     std::uint32_t index;
     Key key;
     std::uint32_t next;
-    std::uint32_t pad;
+    std::uint32_t missed;  ///< the shape of the last store that did not find itself here: one that comes again is learned
     ValidityCell* validity;
 };
 
@@ -689,7 +689,7 @@ struct RealmState
 struct VM : EngineRuntime, RealmState
 {
     /// The code that the baseline code of all functions shares (jit/site_stubs.inc), set with the first of it.
-    void* siteCode[104] = {};
+    void* siteCode[119] = {};
     void* siteHeap = nullptr;  ///< `ctx.traced`, for that code
     internal::ContextImpl* siteContext = nullptr;  ///< `&ctx`
     explicit VM(ContextImpl& context);
@@ -726,7 +726,7 @@ struct VM : EngineRuntime, RealmState
         void* memory = ctx.traced->tryAllocate(TraceHeap::Space::Cells, bytes);
         if (!memory) [[unlikely]]
             memory = allocCellSlow(bytes);
-        *static_cast<CellHeader*>(memory) = CellHeader{kNoShape, std::uint8_t(cls), 0, aux, std::uint8_t(0x80 | std::uint8_t(kind)), 0, 0};
+        *static_cast<CellHeader*>(memory) = CellHeader{kNoShape, aux, 0, std::uint8_t(cls), std::uint8_t(0x80 | std::uint8_t(kind)), 0, 0};
         SCRIPT_VM_CENSUS(OldCells);
         return memory;
     }
@@ -874,6 +874,7 @@ struct VM : EngineRuntime, RealmState
     JSObject* newThis(JSFunction* f, Shape* root);
     /// Give the first objects made under the prototype of the first root `base`, and all to come, the slots those had use for.
     void settleSlots(JSFunction* f, Shape* base);
+    std::uint8_t slotsOfKin(JSFunction* f, Shape* base);
     JSArray* newArray(JSObject* proto, std::uint32_t length = 0, std::uint32_t capacity = 0);
     /// An array a program makes with nothing in it (`[]`, `new Array(n)`) at instruction `index` of `code` (null: not
     /// known). When `arrayKinds`: one of int32s to start with, unless arrays made at that place turned into doubles or
@@ -1360,8 +1361,14 @@ struct VM : EngineRuntime, RealmState
         s.shape = shape;
         return &s;
     }
-    /// The accessors `accessorOf` found last, by shape and key.
-    AccessorEntry accessors[64];
+    /// The accessors `accessorOf` found last, by shape and key: forgotten at each collection, which would keep the prototypes.
+    AccessorEntry accessors[256];
+    void forgetAccessors() noexcept;
+    /// The classes whose `super()` was found to do nothing (`doesNothing`), by the place of the call (`superSlot`): not counted,
+    /// forgotten when a function gets another prototype or a class its fields, and at each collection.
+    JSObject* emptySupers[64] = {};
+    static std::uint32_t superSlot(std::uint64_t uid, std::uint32_t at) noexcept { return std::uint32_t(uid * 7 + at) % 64; }
+    void forgetSupers() noexcept { std::fill(std::begin(emptySupers), std::end(emptySupers), nullptr); }
     /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
     /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).
     std::uint64_t openTargets[64] = {};
@@ -1483,10 +1490,15 @@ struct VM : EngineRuntime, RealmState
     /// `makeString`'s strings of one character below 256 (and, last, the empty one), each counted; undefined until made.
     JSValue smallStrings[257];
     std::uint32_t callbackElements = 0;
-    /// The frames `attachStack` described last (the limit, then the uid of the code and the place in it for each) and
-    /// the text for them: an error made again in the same place takes that text, joined to its own first line.
-    Vec<std::uint64_t> stackSeen;
-    JSValue stackSeenText = JSValue::undefined();
+    /// The frames `attachStack` described (the limit, then the uid of the code and the place in it for each) and the text
+    /// for them: an error made again in the same place takes that text, joined to its own first line.
+    struct StackSeen
+    {
+        Vec<std::uint64_t> frames;
+        JSValue text = JSValue::undefined();
+    };
+    static constexpr std::size_t kStacksSeen = 64;
+    Vec<StackSeen> stacksSeen;  ///< by a hash of the frames: none until there is an error, then `kStacksSeen`
     bool typedLengthKnown(const JSObject* proto) const noexcept
     {
         return typedLengthEpoch == globalEpoch && proto && (proto == typedLengthProto[0] || proto == typedLengthProto[1]);
@@ -1729,6 +1741,16 @@ private:
     /// every other free one has been, so the ids of an index (`kShapeIndexBits` past it) wear out as late as they can.
     Vec<std::uint32_t> freeShapeIds_;
     std::size_t freeShapeHead_ = 0;
+    /// The memory of shapes that are gone, for the next ones: a collection frees those of many classes at once.
+    struct ShapeBlocks
+    {
+        static constexpr std::uint32_t kMost = 4096;
+        void* head = nullptr;
+        std::uint32_t count = 0;
+        void* take();
+        void give(void* block) noexcept;
+        ~ShapeBlocks();
+    } shapeBlocks_;
     /// Indexes worn out since the last `recycleShapeIds`, and whether enough of them are to recycle at the next `atHost`.
     Vec<std::uint32_t> retiredShapeIndexes_;
     bool shapeRecycleDue_ = false;

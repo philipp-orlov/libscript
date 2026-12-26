@@ -32,6 +32,7 @@ public:
 
 private:
     std::shared_ptr<ecmascript::ProgramFunctions> functions_;  ///< null: there is nothing to note
+    const ecmascript::FunctionTexts* texts_ = nullptr;
 };
 
 /// Compile a whole program. The block has one count, which the caller owns. Throws `Error(SyntaxError)` for what the

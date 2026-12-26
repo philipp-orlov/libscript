@@ -184,7 +184,7 @@ std::size_t PreParser::enter(Function& f)
 const FunctionSummary* PreParser::function(std::uint32_t start, std::uint32_t line, bool isDeclaration, bool atTop)
 {
     if (texts_ && !atTop && !pieces_)
-        if (const FunctionText* known = texts_->find(lexer_.source().substr(start), isDeclaration); known && known->checked)
+        if (const FunctionSummary* known = texts_->find(lexer_.source().substr(start), isDeclaration); known && known->checked)
             return stepOver(*known, start, line);
     Function f{fn_, false, false, false};
     f.async = eat(Tok::Async);
@@ -214,10 +214,11 @@ const FunctionSummary* PreParser::function(std::uint32_t start, std::uint32_t li
 }
 
 /// A function that an earlier program had too.
-const FunctionSummary* PreParser::stepOver(const FunctionText& known, std::uint32_t start, std::uint32_t line)
+const FunctionSummary* PreParser::stepOver(const FunctionSummary& known, std::uint32_t start, std::uint32_t line)
 {
     FunctionSummary s = known;
     s.names = &names_;
+    s.known = true;
     s.start = start;
     if (s.name)
         s.name = names_.name(s.name->text);

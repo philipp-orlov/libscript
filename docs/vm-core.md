@@ -18,11 +18,11 @@ until then it is a stub that knows its header and the variables it captures. The
 when it has read it. A summary stands for it (`FunctionSummary`: place, name, parameters, the names it mentions). All
 stubs of one program share its summaries, so a stub that is parsed at its first call steps over the functions inside it.
 
-A large script often comes again with small changes. `FunctionTexts` keeps what a stub needs, by the function's text, once two
-scripts in a row had a function that starts alike. The parser then compares the text and steps over it
-(`NodeExtra::known` is its summary), with no tokens and no tree. A function that has to be compiled at once after all is parsed then
-(`Compiler::whole`). Once functions came again, smaller ones are left to compile too (`ProgramFunctions::least`). Only an indirect `eval` and `VM::evalSource` use it, and a function is forgotten after four large
-scripts without it.
+A large script often comes again with small changes. `FunctionTexts` keeps the summaries and the text of the last few large
+scripts. When the next one begins, it lists their functions by the start of the text. The parser then compares the text and steps
+over it (`NodeExtra::known` is its summary), with no tokens and no tree. A function that has to be compiled at once after all is parsed then
+(`Compiler::whole`). Once functions came again, smaller ones are left to compile too (`ProgramFunctions::least`). Only an indirect `eval` and `VM::evalSource` use it, and a script is forgotten after four large
+scripts that had nothing of it.
 
 ## Using it
 
@@ -134,6 +134,9 @@ The rules of this code:
 - The site loads the operands into registers and writes the result to its register. When the shared code decoded the
   register and wrote it, the first iteration of mandreel was 25% slower.
 - The answer is in rdx: 0 done, 1 thrown, 2 the frame goes on elsewhere (`left_`).
+- The end of a function is shared too: `Tail`, `Ret` and `RetNew` are jumped to. A function has a jump for each.
+- The code region is 128 MiB, so one branch instruction reaches the shared code. `linkSites` writes the distances when the
+  place of the function's code is known.
 - The code that the graph tier takes from the general templates does not use it: its later iterations became 5% slower.
 
 ## What a compile costs
@@ -148,6 +151,10 @@ Measured on 48 JetStream programs (2026-12-25), as a share of the time of an ite
 - **The pages of new code.** The system clears a page at its first touch and maps it twice. This was a quarter of the
   baseline compiler's time. A helper thread touches the pages before the code gets there (`prepareCode`): as much again
   as the region holds, from 64 KiB to 512 KiB. `Options::helperThreads` = 0 turns this off.
+- **The time follows the bytes.** The baseline compiler writes 24 to 32 bytes for an instruction. The instruction cache is
+  told of each line of 64 bytes, which costs 30 ns for a line on a Cortex-X925.
+- **Which registers a function may read before it writes them** is found in one pass over the code in its order
+  (`entryUndefs`). A liveness analysis took 8% of the compile. The same pass finds whether the function reads `this`.
 - **The assembler's buffer** (`CodeBuffer`) does not fill the bytes that it adds.
 - **The graph keeps the effects of each instruction** (`ssa::Graph::eff`).
 - **Short lists** (`opt::SmallList`) hold register sets and register lists in place.
@@ -868,7 +875,14 @@ an object it inherits from, or nowhere. It also answers for an inherited getter 
 (`plainGetter`): `MegaEntry::getter` marks it, because the answer is not the same for another receiver
 (`Reflect.get(o, k, receiver)`, `megaByGetter`). An entry with a validity cell holds while the cell is valid. A new getter
 on a prototype ends the validity of its chain.
-Where other accessors are is kept apart, for `Reflect.get` and `Reflect.has` (`VM::accessors`, `accessorOf`). A call of
+The table learns a read that needs a validity cell when it misses for the second time (`MegaEntry::missed`): the shapes of a
+class made for one object are read once and get no entry. The first miss is answered by a lookup (`megaReadPlain`). A data
+property of the object itself needs no cell, and is learned at once. A read that the table cannot hold is not tried again
+until another read has missed in its place. Stores are learned at the second miss too (`MegaStore::missed`).
+Where other accessors are is kept apart (`VM::accessors`, `accessorOf`): for `Reflect.get`, `Reflect.has`, and the getters that
+a marked site calls. When all objects at a site have the same getter, optimized code runs it in place, also for several shapes
+(`getterAt`, `JNotGetter`). `super()` that reaches a constructor with nothing to do gives `this` with no call
+(`doesNothing`, `VM::emptySupers`). A call of
 `Reflect.get` that a getter in script answers, or of `f.apply(that, list)`, becomes the call of that function: the runtime puts
 it into the window of the native (`scriptVmJitCallThrough`), and compiled code enters it with no C++ frame below it.
 In optimized code, a read (`LdPoly`) or a store (`StPoly`) of more shapes than its cases goes on in the tables. A marked site
@@ -879,6 +893,13 @@ arrays and other objects under names call `graphReadKeyed`, which the optimizer 
 A store site is marked in the same way and stores through a table of its own (`VM::megaStores`): a write to an own slot, or
 an add with the shape after it and the validity cell of the chain. Compiled code calls one routine for it (`storeStub`),
 which leaves the last count of an old value to the runtime. A constructor that many classes extend is such a site.
+
+The first eight objects of a class are made with 24 inline slots, in a tree of shapes of their own, which shows how many slots
+the class takes (`VM::newThis`, `settleSlots`). A class or function made again from the same code takes the slots of the one
+made first (`VM::slotsOfKin`, `CodeHead::kin`) and has no such tree. A class made again also gives its constructor the shape
+with `length`, `name` and `prototype` at once (`makeClass`, `CodeBlock::classShape`). `NewClass`, `DefMethod`, `DefGetter` and
+`DefSetter` have helpers of their own for compiled code. A method keeps its home object only when its code reads it (`usesHome`).
+Up to 4,096 blocks of shapes that are gone are kept for the next shapes (`VM::ShapeBlocks`).
 
 `o[k]` with a key that is no index has an element cache of four ways (`ElemCache`): key, shape, slot, holder, validity
 cell, and whether the slot is an accessor. A getter entry calls the getter (`jitGetElem` through `VM::callHook`).

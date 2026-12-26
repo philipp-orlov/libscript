@@ -136,7 +136,7 @@ struct JSObject
     JSValue* findOwn(VM& vm, Key key, std::uint8_t* attrs = nullptr);
     /// This object, of shape `s`, gains a property: past the slots in place, `new` gives the next objects of this tree more
     /// (an add then stays a cached one).
-    void wantsRoom(Shape* s) noexcept;
+    void wantsRoom(VM& vm, Shape* s) noexcept;
     /// Define an own data property, taking the count `value` carries: adds it, or replaces the value and attributes.
     void putOwn(VM& vm, Key key, JSValue value, std::uint8_t attrs = attr::kDefault);
     /// Remove an own property. False when it is not configurable; true when it is gone or was never there.
@@ -723,6 +723,8 @@ JSTypedArray* typedViewOfInts(VM& vm, JSObject* proto, ElemKind kind, JSValue bu
 JSValue getPropertyMega(VM& vm, JSValue base, Key key);
 /// The value `key` reads on `o` by the megamorphic table, when it says (borrowed); and after a read, the table told of it.
 bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept;
+/// The same, and where the table does not know: by looking, when it is a plain read; one that comes again is learned.
+bool megaReadPlain(VM& vm, JSObject* o, Key key, JSValue* out) noexcept;
 /// `o.key = v` when that writes a data property of `o`'s own or adds one, with nothing of the program's run: by the megamorphic
 /// table, which learns it. False with nothing done otherwise.
 bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept;
@@ -731,6 +733,8 @@ bool megaByGetter(const VM& vm, const JSObject* o, Key key) noexcept;
 /// The accessor (a `GetterSetter`) that `key` is on `o`, its own or a prototype's, as far as a cache can say
 /// (`VM::accessors`); null otherwise.
 GetterSetter* accessorOf(VM& vm, JSObject* o, Key key) noexcept;
+/// Calls the getter or setter `fn`, held while it runs: it may delete or replace the property that holds it.
+JSValue callAccessor(VM& vm, JSValue fn, JSValue self, const JSValue* args, std::uint32_t argc);
 /// Whether the accessor `pair` has a getter the table can answer for: `get x() { return this.name; }` (`name`), or one constant (`value`).
 bool plainGetter(VM& vm, JSValue pair, Key* name, JSValue* value) noexcept;
 /// `o` gains the `n` properties `names`, from slot `first` on, all of them in place: the megamorphic store cache keeps the step

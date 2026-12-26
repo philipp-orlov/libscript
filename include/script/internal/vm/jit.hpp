@@ -358,8 +358,9 @@ CodeBlock* generatorCode(JSObject* generator) noexcept;
 /// instructions a path from the entry reaches.
 std::vector<bool> readBeforeWritten(const CodeBlock& c, std::vector<bool>& reached);
 /// The registers above the parameters of any function that an instruction may read before one has written them: compiled
-/// code of a deferred frame makes them undefined on its way in (what a frame sits on is whatever was there).
-std::vector<std::uint16_t> entryUndefs(const CodeBlock& c);
+/// code of a deferred frame makes them undefined on its way in (what a frame sits on is whatever was there). `readsThis`
+/// becomes true when an instruction may read register 0.
+std::vector<std::uint16_t> entryUndefs(const CodeBlock& c, bool* readsThis);
 /// A copy of `code` with the code of the functions its calls have reached (by the uid each `Call` last saw) in place, each
 /// behind a guard on that uid, the call the long way after it. Null when no call qualifies. The copy has the profile of
 /// what it was made from, and no count of its own. See merge_inline.cpp.
@@ -535,6 +536,8 @@ int jitGetElem(VM& vm, std::uint32_t index);
 int jitGetSuperProp(VM& vm, std::uint32_t index);
 int jitPutElem(VM& vm, std::uint32_t index);
 int jitClosure(VM& vm, std::uint32_t index);
+int jitNewClass(VM& vm, std::uint32_t index);
+int jitDefMember(VM& vm, std::uint32_t index);  ///< `DefMethod`, `DefGetter`, `DefSetter`
 int jitNewBox(VM& vm, std::uint32_t index);
 
 }  // namespace vm

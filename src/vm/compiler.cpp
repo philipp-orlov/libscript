@@ -2352,7 +2352,6 @@ private:
     CodeBlock* functionHeader(const Node& n, const String& name, std::uint32_t extraFlags, bool stub = false);
     void functionCode(const Node& n, CodeBlock* block, std::uint32_t extraFlags, const LazyInfo* resuming = nullptr);
     bool lazyEligible(const Node& n, const Names& names) const;
-    void keepText(const Node& n);
     /// `n`, or what the parser makes of its text when it stepped over it (`NodeExtra::known`).
     const Node& whole(const Node& n);
     ecmascript::NodeList parsedAgain_;
@@ -7064,22 +7063,7 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
     if (!typescript_)
         info->functions = functions_;
     block->lazy = info.release();
-    keepText(n);
     return block;
-}
-
-/// Keeps what is known of `n`, a function left to compile, for the next program that has its text.
-void Compiler::keepText(const Node& n)
-{
-    const ecmascript::FunctionSummary* known = n.extra().known;
-    if (!vm_.functionTexts || !known || known->names != &captures_.names || known->isArrow ||
-        !vm_.functionTexts->wanted(source_->substr(n.srcStart, n.srcEnd - n.srcStart)))
-        return;
-    auto f = std::make_unique<ecmascript::FunctionText>();
-    static_cast<ecmascript::FunctionSummary&>(*f) = *known;
-    f->source = source_;
-    f->program = functions_;
-    vm_.functionTexts->add(std::move(f));
 }
 
 const Node& Compiler::whole(const Node& n)

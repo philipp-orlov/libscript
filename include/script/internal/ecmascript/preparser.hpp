@@ -121,7 +121,7 @@ private:
 
     std::size_t enter(Function& f);
     const FunctionSummary* function(std::uint32_t start, std::uint32_t line, bool isDeclaration, bool atTop);
-    const FunctionSummary* stepOver(const FunctionText& known, std::uint32_t start, std::uint32_t line);
+    const FunctionSummary* stepOver(const FunctionSummary& known, std::uint32_t start, std::uint32_t line);
     const FunctionSummary* arrow(std::uint32_t start, std::uint32_t line, bool atTop);
     const FunctionSummary* finish(Function& f, Name* name, bool namedExpr, bool isDeclaration, bool isMethod, std::uint32_t start, std::uint32_t line);
     void method(bool async, bool generator, int accessor);

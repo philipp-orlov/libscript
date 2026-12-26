@@ -744,7 +744,17 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
 - `String.prototype.repeat` writes the result once into its own cell (the text, then what is written so far again).
 - `String(i)` of an integer in [0, 65536) gives the existing atom of that index, when one exists.
 - `s += t` on a local that only strings reach appends in place (`Append`, `Unshare`; deferred frames, rule 8).
+- `s += a + b + c` with a string among the pieces is one instruction (`AppendAll`): it writes the pieces at the end of
+  `s`, and makes no string of them first. A chain of `+` keeps its numbers as numbers until the text is written
+  (`ToConcat`, `concatAll`).
 - An atom cannot be appended in place, so a change that interns more strings must leave out strings that will grow.
+- `sort` with a comparison is a merge sort of the runs that are there (`mergeSort`: powersort, with galloping). The
+  comparison is called through `VM::callRepeated`, which keeps what its checks found. A comparison that is only
+  `a - b` or `b - a` is not called; many numbers are then sorted by their digits (`sortWords`), as typed arrays are.
+- A comparison that only compares one part of each side (`a.x - b.x`, `a.name < b.name ? -1 : 1`), or a second one when
+  the first are the same, is not called either (`sort_keys.cpp`). Its bytecode is run on imagined pairs, one for each
+  order of the parts, and the sort compares the parts, read once. An item without that part as a plain property of its
+  own makes the sort call it.
 
 ## Regular expressions
 
@@ -758,6 +768,12 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
   no choice.
 - `planClean` finds places reached with only the first entry on the stack. A write to a register there has no undo entry,
   and a failure there goes on at the next start position.
+- When every match has the same text at a known distance from its start, the search looks for the whole text
+  (`textAhead`, `findUnits`), and the matcher runs only where the text is.
+- A search that can match only where it starts tests the first unit before it calls the matcher (`Program::refuses`).
+- When every match begins with a unit of a set, or at the start or the end of the input (`^\s+|\s+$`), the search goes
+  from one such place to the next (`Program::edges`, `edgeSet`).
+- `s.replace(re, text)` with no `$` in the text makes no match object (`replaceQuick`), while the RegExp is as it was made.
 - A lookaround whose inside only tests runs in place, with a position register of its own (`peekEnd`).
 - With `SCRIPT_JIT_ENV_OVERRIDE`, `SCRIPT_VM_REGEXDUMP=<dir>` writes the code of each matcher to a file.
 - Start search: the first unit by a SIMD scan; without one, a unit that every match has at a fixed distance from its

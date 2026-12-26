@@ -92,6 +92,11 @@ bool createData(VM& vm, JSValue a, double i, JSValue v)
 {
     if (isArray(a) && !(asObject(a)->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible))) {
         auto* arr = static_cast<JSArray*>(asObject(a));
+        if (i == double(arr->length) && i < 2147483647.0) [[likely]] {
+            retain(v);
+            arr->append(vm, v);
+            return true;
+        }
         // Appending, or replacing an element that is there: nothing kept by name can be in the way.
         const bool plain = arr->proto(vm) == vm.protos.array && !arr->isDictionary(vm) && arr->shapeOf(vm)->count == 0 &&
                            vm.protos.array->proto(vm) == vm.protos.object;
@@ -677,6 +682,25 @@ NATIVE(arrayToSplicedGeneric)
     return out.take();
 }
 
+/// The elements of `inner` at the end of `target`, both of them arrays: false, with nothing done, when a hole or anything
+/// else of either asks for the language's own steps.
+bool appendFlat(VM& vm, JSValue target, JSValue inner, double* targetIndex)
+{
+    if (!hasElems(inner) || !isArray(target) || (asObject(target)->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)))
+        return false;
+    auto* const from = static_cast<const JSArray*>(asObject(inner));
+    auto* const to = static_cast<JSArray*>(asObject(target));
+    const std::uint32_t n = from->length;
+    if (from == to || *targetIndex != double(to->length) || std::uint64_t(to->length) + n > 0x7FFFFFFFu)
+        return false;
+    for (std::uint32_t i = from->boxed() ? from->packed : 0; i < n; ++i)
+        if (from->at(i).isHole())
+            return false;
+    to->appendRange(vm, from, 0, n);
+    *targetIndex += n;
+    return true;
+}
+
 NATIVE(arrayToSortedGeneric)
 {
     UNUSED();
@@ -687,10 +711,16 @@ NATIVE(arrayToSortedGeneric)
     double len = 0;
     if (!thisAndLength(vm, self, &o, &len))
         return JSValue::exception();
-    Handle out = Handle::adopt(arrayCreate(vm, len));
+    const bool dense = hasElems(o.get());
+    Handle out = Handle::adopt(arrayCreate(vm, dense ? 0 : len));
     if (out.get().isException())
         return out.get();
     auto* a = static_cast<JSArray*>(asObject(out.get()));
+    double copied = 0;
+    if (dense && appendFlat(vm, out.get(), o.get(), &copied))
+        len = 0;
+    else if (dense)
+        a->resize(vm, std::uint32_t(len));
     for (double k = 0; k < len; ++k) {
         Handle e;
         if (readIndex(vm, o.get(), k, &e, false) < 0)
@@ -705,8 +735,8 @@ NATIVE(arrayToSortedGeneric)
     return out.take();
 }
 
-/// FlattenIntoArray; false with an exception pending.
-bool flatten(VM& vm, JSValue target, JSValue source, double sourceLen, double* targetIndex, double depth, JSValue mapper, JSValue thisArg)
+/// FlattenIntoArray; false with an exception pending. `mapper`: null for none.
+bool flatten(VM& vm, JSValue target, JSValue source, double sourceLen, double* targetIndex, double depth, const VM::RepeatedCall* mapper)
 {
     if (nativeStackLow()) {
         vm.throwError(ErrorCode::StackOverflow, "Maximum call stack size exceeded");
@@ -719,9 +749,9 @@ bool flatten(VM& vm, JSValue target, JSValue source, double sourceLen, double* t
             return false;
         if (!found)
             continue;
-        if (!mapper.isUndefined()) {
+        if (mapper) {
             JSValue call[3] = {element.get(), JSValue::boxNumber(i), source};
-            JSValue r = vm.call(mapper, thisArg, call, 3);
+            JSValue r = vm.callRepeated(*mapper, call, 3);
             if (r.isException())
                 return false;
             element = Handle::adopt(r);
@@ -740,8 +770,10 @@ bool flatten(VM& vm, JSValue target, JSValue source, double sourceLen, double* t
             flat = isArrayExotic(probe);
         }
         if (flat) {
+            if (depth == 1 && appendFlat(vm, target, element.get(), targetIndex))
+                continue;
             double inner = 0;
-            if (!lengthOf(vm, element.get(), &inner) || !flatten(vm, target, element.get(), inner, targetIndex, depth - 1, JSValue::undefined(), JSValue::undefined()))
+            if (!lengthOf(vm, element.get(), &inner) || !flatten(vm, target, element.get(), inner, targetIndex, depth - 1, nullptr))
                 return false;
         } else {
             if (*targetIndex >= 9007199254740991.0) {
@@ -780,7 +812,8 @@ NATIVE(arrayFlatGeneric)
     if (out.get().isException())
         return out.get();
     double at = 0;
-    if (!flatten(vm, out.get(), o.get(), len, &at, depth, mapper, arg(args, argc, 1)))
+    const VM::RepeatedCall call = vm.prepareCall(mapper, arg(args, argc, 1));
+    if (!flatten(vm, out.get(), o.get(), len, &at, depth, map ? &call : nullptr))
         return JSValue::exception();
     return out.take();
 }
@@ -841,18 +874,27 @@ std::uint32_t findWord(const std::uint64_t* p, std::uint32_t from, std::uint32_t
         if (_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(pair(i), pair(i + 2)), _mm_or_si128(pair(i + 4), pair(i + 6)))))
             break;
 #elif defined(__aarch64__)
-    auto pair = [&](std::uint32_t at) {
+    uint64x2_t wide[N];
+    for (std::size_t k = 0; k < N; ++k)
+        wide[k] = vdupq_n_u64(x[k]);
+    const auto pair = [p, wide](std::uint32_t at) {
         const uint64x2_t a = vld1q_u64(p + at);
-        uint64x2_t hit = vceqq_u64(a, vdupq_n_u64(x[0]));
+        uint64x2_t hit = vceqq_u64(a, wide[0]);
         for (std::size_t k = 1; k < N; ++k)
-            hit = vorrq_u64(hit, vceqq_u64(a, vdupq_n_u64(x[k])));
+            hit = vorrq_u64(hit, vceqq_u64(a, wide[k]));
         return hit;
     };
-    for (; i + 8 <= end; i += 8) {
-        const uint64x2_t hit = vorrq_u64(vorrq_u64(pair(i), pair(i + 2)), vorrq_u64(pair(i + 4), pair(i + 6)));
-        if (vmaxvq_u32(vreinterpretq_u32_u64(hit)))
+    const auto eight = [pair](std::uint32_t at) {
+        return vorrq_u64(vorrq_u64(pair(at), pair(at + 2)), vorrq_u64(pair(at + 4), pair(at + 6)));
+    };
+    const auto any = [](uint64x2_t hit) { return vgetq_lane_u64(vreinterpretq_u64_u32(vpmaxq_u32(vreinterpretq_u32_u64(hit), vreinterpretq_u32_u64(hit))), 0) != 0; };
+    // (Sixteen a step while none is one: as fast as the memory gives them.)
+    for (; i + 16 <= end; i += 16)
+        if (any(vorrq_u64(eight(i), eight(i + 8))))
             break;
-    }
+    for (; i + 8 <= end; i += 8)
+        if (any(eight(i)))
+            break;
 #endif
     for (; i < end; ++i)
         for (std::uint64_t w : x)
@@ -860,25 +902,28 @@ std::uint32_t findWord(const std::uint64_t* p, std::uint32_t from, std::uint32_t
                 return i;
     return end;
 }
-std::uint32_t findWord(const std::uint64_t* p, std::uint32_t from, std::uint32_t end, std::uint64_t x, std::uint64_t hole) noexcept
-{
-    const std::uint64_t either[2] = {x, hole};
-    return findWord(p, from, end, either);
-}
-
 /// The first element of `a` from `at` on (below its length) that is equal to `needle`, which is no string, BigInt or symbol,
-/// or a hole; else the length. `-0` is `0`; a NaN is found only with `nan`.
-std::uint32_t findPlain(const JSArray* a, std::uint32_t at, JSValue needle, bool nan) noexcept
+/// or a hole, unless `past` holes (and it is not undefined); else the length. `-0` is `0`; a NaN is found only with `nan`.
+std::uint32_t findPlain(const JSArray* a, std::uint32_t at, JSValue needle, bool nan, bool past = false) noexcept
 {
     const auto* p = reinterpret_cast<const std::uint64_t*>(a->store);
     const std::uint32_t n = a->length;
     const std::uint64_t hole = a->nums() ? JSArray::kNumHole : kHole;
+    // One of the words `x`, or a hole.
+    const auto look = [&](auto... x) {
+        if (past) {
+            const std::uint64_t words[] = {x...};
+            return findWord(p, at, n, words);
+        }
+        const std::uint64_t words[] = {x..., hole};
+        return findWord(p, at, n, words);
+    };
     if (!needle.isNumber())
-        return findWord(p, at, n, a->boxed() ? needle.bits : hole, hole);
+        return look(a->boxed() ? needle.bits : hole);
     const double d = needle.asNumber();
     const bool whole = d >= -2147483648.0 && d <= 2147483647.0 && double(std::int32_t(d)) == d;
     if (a->ints() || (d != d && !nan))
-        return findWord(p, at, n, whole ? JSValue::int32(std::int32_t(d)).bits : hole, hole);
+        return look(whole ? JSValue::int32(std::int32_t(d)).bits : hole);
     if (d != d && a->boxed()) {
         while (at < n && p[at] != hole && !(a->store[at].isDouble() && std::isnan(a->store[at].asNumber())))
             ++at;
@@ -886,15 +931,11 @@ std::uint32_t findPlain(const JSArray* a, std::uint32_t at, JSValue needle, bool
     }
     // A double has one form, a whole number among values two, and zero one more.
     auto form = [&](double v) { return a->nums() ? JSArray::rawOf(JSValue::boxDouble(v)).bits : JSValue::boxDouble(v).bits; };
-    if (d == 0) {
-        const std::uint64_t zeros[4] = {form(0.0), form(-0.0), JSValue::int32(0).bits, hole};
-        return findWord(p, at, n, zeros);
-    }
-    if (whole && a->boxed()) {
-        const std::uint64_t both[3] = {form(d), JSValue::int32(std::int32_t(d)).bits, hole};
-        return findWord(p, at, n, both);
-    }
-    return findWord(p, at, n, form(d), hole);
+    if (d == 0)
+        return look(form(0.0), form(-0.0), JSValue::int32(0).bits);
+    if (whole && a->boxed())
+        return look(form(d), JSValue::int32(std::int32_t(d)).bits);
+    return look(form(d));
 }
 
 /// includes, indexOf and lastIndexOf (data 0, 1, 2) over anything with a length.
@@ -1635,7 +1676,7 @@ void installArrayCallbacks(VM& vm)
 
 FastNative arrayIndexOfNative() noexcept { return bi::arrayIndexOfGeneric; }
 
-bool arraySearchQuick(JSValue self, JSValue needle, JSValue from, bool includes, JSValue* out) noexcept
+bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool includes, JSValue* out) noexcept
 {
     if (!isObject(self) || !(from.isUndefined() || from.isInt32()))
         return false;
@@ -1660,7 +1701,10 @@ bool arraySearchQuick(JSValue self, JSValue needle, JSValue from, bool includes,
                 break;
         }
     } else if (at < n) {
-        at = bi::findPlain(a, std::uint32_t(at), needle, includes);
+        // (Holes that nothing on the prototypes fills are no match but of undefined.)
+        const bool past = !needle.isUndefined() && a->h.shape == vm.arraySpeciesShape && vm.arraySpeciesEpoch == vm.globalEpoch &&
+                          vm.holeCellPlain() && !static_cast<const JSArray*>(vm.protos.array)->length;
+        at = bi::findPlain(a, std::uint32_t(at), needle, includes, past);
         if (at < n && a->holeAt(std::uint32_t(at)))
             return false;
     }

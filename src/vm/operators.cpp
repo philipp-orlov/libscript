@@ -907,16 +907,6 @@ JSValue add(VM& vm, JSValue a, JSValue b)
 
 namespace {
 
-/// Where a string that more than one may hold starts to grow in a shared buffer: short of it, a copy costs less.
-constexpr std::size_t kSharedLength = 256;
-
-/// The room of an append buffer for `length` units: twice that while small, half again above 64 KiB, so that a string
-/// kept after it is built holds less slack and the pool's freed blocks can be used again (2x never fits the next one).
-inline std::size_t appendRoom(std::size_t length) noexcept
-{
-    return length < (std::size_t(32) << 10) ? length * 2 : length + length / 2;
-}
-
 /// `s += tail` in a deferred frame, which cannot tell whether one register holds `s`: the characters go into a buffer
 /// that only slices show, past the slice that ends where the buffer's written part does (`StringCell::kAppendable`).
 /// The register gets a new slice; `s` stays what it was.

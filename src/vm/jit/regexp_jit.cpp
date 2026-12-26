@@ -40,6 +40,7 @@
 #include "base/utf16.hpp"
 #include "script/internal/common.hpp"
 #include "script/internal/ecmascript/regexp_program.hpp"
+#include "../builtins_util.hpp"
 
 // An interpreter-only build (SCRIPT_VM_TIERS=0) makes no native matchers either: `regexExec` runs the matcher.
 #include "script/config.hpp"
@@ -123,14 +124,21 @@ extern "C" SCRIPT_JIT_ABI std::uint32_t scriptRegexFind(Ctx* c, std::uint32_t at
     return std::uint32_t(findUnit(c->s, std::int32_t(at), std::int32_t(c->length), char16_t(unit)));
 }
 
-extern "C" SCRIPT_JIT_ABI std::uint32_t scriptRegexFindPair(Ctx* c, std::uint32_t at, std::uint32_t units) noexcept
+/// `text`: the number of units (32 bits), and the units.
+extern "C" SCRIPT_JIT_ABI std::uint32_t scriptRegexFindText(Ctx* c, std::uint32_t at, const std::uint8_t* text) noexcept
 {
-    return std::uint32_t(findPair(c->s, std::int32_t(at), std::int32_t(c->length), char16_t(units), char16_t(units >> 16)));
+    std::uint32_t n;
+    std::memcpy(&n, text, 4);
+    if (at > c->length)
+        return c->length;
+    return std::uint32_t(std::min<std::size_t>(bi::findUnits({c->s, c->length}, {reinterpret_cast<const char16_t*>(text + 4), n}, at), c->length));
 }
 
-extern "C" SCRIPT_JIT_ABI std::uint32_t scriptRegexFindInRows(Ctx* c, std::uint32_t at, const std::uint8_t* rows) noexcept
+extern "C" SCRIPT_JIT_ABI std::uint32_t scriptRegexFindInSet(Ctx* c, std::uint32_t at, const void* scan) noexcept
 {
-    return std::uint32_t(findInRows(c->s, std::int32_t(at), std::int32_t(c->length), rows));
+    SetScan own;
+    std::memcpy(&own, scan, sizeof own);  // (it stands between instructions, aligned to nothing)
+    return std::uint32_t(findInSet(c->s, std::int32_t(at), std::int32_t(c->length), own));
 }
 
 extern "C" SCRIPT_JIT_ABI std::uint32_t scriptRegexFindLead(Ctx* c, std::uint32_t at, const LeadScan* lead) noexcept
@@ -505,10 +513,10 @@ private:
     }
 
     // ---- what every match has ----
-    /// Whether every match has `unit` (then `unit2`, when a string gives it one) at `lo` to `hi` units from where it
-    /// begins: the program begins with pieces of a fixed width (a unit, a string, a capture, an assertion, or a Split of
-    /// two such ways that meet), then a literal.
-    bool unitAhead(std::uint32_t* lo, std::uint32_t* hi, std::uint32_t* unit, std::uint32_t* unit2) const
+    /// Whether every match has `text` at `lo` to `hi` units from where it begins: the program begins with pieces of a fixed
+    /// width (a unit, a string, a capture, an assertion, or a Split of two such ways that meet), and `text` is the longest
+    /// literal among them.
+    bool textAhead(std::uint32_t* lo, std::uint32_t* hi, std::u16string* text) const
     {
         // The width of the way from `pc` to where it meets `join` (a Jump to it, or arriving at it); false if not fixed.
         const auto width = [&](std::uint32_t pc, std::uint32_t* join, std::uint32_t* w) {
@@ -531,32 +539,37 @@ private:
             }
             return false;
         };
-        std::uint32_t pc = 0;
-        *lo = *hi = 0;
-        for (int k = 0; k < 16 && pc < n_ && *hi <= 8; ++k) {
+        std::uint32_t pc = 0, from = 0, to = 0;  // (the distance of `pc`)
+        text->clear();
+        const auto take = [&](const std::u16string& s) {
+            if (s.size() > text->size() && to - from <= (s.size() == 1 ? 3u : 8u)) {
+                *text = s;
+                *lo = from;
+                *hi = to;
+            }
+            from += std::uint32_t(s.size());
+            to += std::uint32_t(s.size());
+        };
+        for (int k = 0; k < 32 && pc < n_; ++k) {
             switch (code_[pc]) {
-                case OpLit: *unit = code_[pc + 1]; return *hi - *lo <= 3;
-                case OpStr:
-                    *unit = p_.literals[code_[pc + 1]];
-                    if (code_[pc + 2] >= 2)
-                        *unit2 = p_.literals[code_[pc + 1] + 1];
-                    return *hi - *lo <= 3;
+                case OpLit: take(std::u16string(1, char16_t(code_[pc + 1]))); break;
+                case OpStr: take(p_.literals.substr(code_[pc + 1], code_[pc + 2])); break;
                 case OpSave: case OpLineStart: case OpLineStartM: case OpLineEnd: case OpLineEndM: case OpWord: break;
-                case OpLit2: case OpSet: ++*lo; ++*hi; break;
+                case OpLit2: case OpSet: ++from; ++to; break;
                 case OpSplit: {
                     std::uint32_t join = ~0u, a = 0, b = 0;
                     if (!width(pc + 2, &join, &a) || join == ~0u || !width(code_[pc + 1], &join, &b))
-                        return false;
-                    *lo += std::min(a, b);
-                    *hi += std::max(a, b);
+                        return !text->empty();
+                    from += std::min(a, b);
+                    to += std::max(a, b);
                     pc = join;
                     continue;
                 }
-                default: return false;
+                default: return !text->empty();
             }
             pc += size(pc);
         }
-        return false;
+        return !text->empty();
     }
 
     // ---- where nothing is pushed yet ----
@@ -838,22 +851,18 @@ private:
             t[c] = f.has(c);
         return t;
     }
-    /// The rows `findInRows` reads for a set whose units are all below 128; empty for another set.
-    static Bytes rowsOf(const CodeSet& set)
+    /// What `findInSet` reads for a set of this program.
+    static Bytes scanOf(const CodeSet& set)
     {
-        if (!set.high.empty())
-            return {};
-        Bytes t(16);
-        bool any = false;
-        for (std::uint32_t c = 0; c < 256; ++c) {
-            if (!(set.low[c >> 5] >> (c & 31) & 1))
-                continue;
-            if (c >= 128)
-                return {};
-            t[c & 15] = std::uint8_t(t[c & 15] | (1u << (c >> 4)));
-            any = true;
-        }
-        return any ? t : Bytes{};
+        SetScan scan;
+        for (std::uint32_t c = 0; c < 128; ++c)
+            if (set.low[c >> 5] >> (c & 31) & 1)
+                scan.rows[c & 15] = std::uint8_t(scan.rows[c & 15] | (1u << (c >> 4)));
+        if (!set.high.empty() || (set.low[4] | set.low[5] | set.low[6] | set.low[7]))
+            scan.set = &set;
+        Bytes t(sizeof scan);
+        std::memcpy(t.data(), &scan, sizeof scan);
+        return t;
     }
     static Ranges rangesOf(const CodeSet& set)
     {
@@ -1228,108 +1237,93 @@ private:
         a_.aluI32(7, RAX, 0x3ff);
         a_.jcc(CA, no);
     }
-    /// A helper that looks for the next place from the position on, with `rdx` its third argument; none left is no match.
-    void find(const void* fn)
+    /// A helper that looks for the next place from the position on, with `rdx` its third argument; none left is no match,
+    /// or the end of the input (`end`).
+    void find(const void* fn, bool end = false)
     {
         a_.mov(RDI, kCtx);
         a_.mov(RSI, kPos);
         callOut(fn);
         a_.mov32(kPos, RAX);
+        if (end)
+            return;
         a_.alu32(7, kPos, kLen);
+        a_.jcc(CAE, none_);
+    }
+    /// The next place at `ahead` units from the position or after it that has `text`, in rax; none left is no match.
+    void findText(const std::u16string& text, std::uint32_t ahead)
+    {
+        Bytes b(4 + 2 * text.size());
+        const std::uint32_t n = std::uint32_t(text.size());
+        std::memcpy(b.data(), &n, 4);
+        std::memcpy(b.data() + 4, text.data(), 2 * n);
+        a_.mov(RDI, kCtx);
+        a_.op32I(0, RSI, kPos, std::int32_t(ahead));
+        table(RDX, std::move(b));
+        callOut(reinterpret_cast<const void*>(&scriptRegexFindText));
+        a_.alu32(7, RAX, kLen);
         a_.jcc(CAE, none_);
     }
     /// The next place from the position on where a match can begin.
     void search()
     {
-        std::uint32_t lo = 0, hi = 0, unit = 0, unit2 = ~0u;
+        std::uint32_t lo = 0, hi = 0;
+        std::u16string text;
         bool halves = pairs_;  // it may be between the halves of a pair
-        if (p_.firstUnit < 0 && unitAhead(&lo, &hi, &unit, &unit2) && hi > 0) {
-            // A unit every match has at `lo` to `hi` units from its start, when none is known to begin it (that is found
-            // faster below): places without it there are passed over.
-            Label next, scan, found;
-            if (lo == hi && unit2 != ~0u) {
-                // At one place, with the unit after it known: the two are looked for together, as a string's are below.
-                a_.mov(RDI, kCtx);
-                a_.op32I(0, RSI, kPos, std::int32_t(lo));
-                a_.movImm(RDX, std::uint64_t(unit | unit2 << 16));
-                callOut(reinterpret_cast<const void*>(&scriptRegexFindPair));
-                a_.alu32(7, RAX, kLen);
-                a_.jcc(CAE, none_);
-                a_.op32I(5, kPos, RAX, std::int32_t(lo));
-                a_.jmp(found);
+        if (textAhead(&lo, &hi, &text) && hi > 0 && (p_.firstUnit < 0 || text.size() > 2)) {
+            // Text every match has at `lo` to `hi` units from its start: the first place from here on that has it says where
+            // a match can begin at the earliest.
+            Label here;
+            findText(text, lo);
+            a_.aluI32(5, RAX, std::int32_t(hi));
+            if (lo != hi) {
+                a_.alu32(7, RAX, kPos);
+                a_.jcc(CLE, here);
             }
-            a_.jmp(scan);
-            a_.bind(next);
-            a_.aluI32(0, kPos, 1);
-            a_.bind(scan);
-            a_.op32I(0, RAX, kPos, std::int32_t(lo));
-            a_.alu32(7, RAX, kLen);
-            a_.jcc(CAE, none_);
-            for (std::uint32_t d = lo; d <= hi; ++d) {
-                Label other;
-                a_.op32I(0, RAX, kPos, std::int32_t(d));
-                a_.alu32(7, RAX, kLen);
-                a_.jcc(CAE, next);
-                a_.movzx16(RCX, mem(kIn, RAX, 2));
-                a_.aluI32(7, RCX, std::int32_t(unit));
-                if (unit2 == ~0u) {
-                    a_.jcc(CE, found);
-                    continue;
-                }
-                // And the unit after it, when the literal has one.
-                a_.jcc(CNE, other);
-                a_.aluI32(0, RAX, 1);
-                a_.alu32(7, RAX, kLen);
-                a_.jcc(CAE, other);
-                a_.movzx16(RCX, mem(kIn, RAX, 2));
-                a_.aluI32(7, RCX, std::int32_t(unit2));
+            a_.mov32(kPos, RAX);
+            a_.bind(here);
+        } else if (p_.firstSet >= 0 || p_.edges) {
+            const CodeSet& first = p_.sets[std::size_t(p_.edges ? p_.edgeSet : p_.firstSet)];
+            Label found;
+            Label& end = p_.edges & 2 ? found : none_;  // (at the end of the input)
+            if (p_.edges & 1) {
+                a_.test32(kPos, kPos);
                 a_.jcc(CE, found);
-                a_.bind(other);
             }
-            a_.jmp(next);
-            a_.bind(found);
-        } else if (p_.firstSet >= 0) {
-            const CodeSet& first = p_.sets[std::size_t(p_.firstSet)];
             const Ranges lows = {{base::kFirstLowSurrogate, base::kLastSurrogate}};
             halves = pairs_ && std::any_of(first.high.begin(), first.high.end(), [&](const auto& r) {
                          return r.first <= lows[0].second && r.second >= lows[0].first;
                      });
-            std::uint32_t lo0 = 0, hi0 = 0, one = 0, second = ~0u;
-            if (p_.firstUnit >= 0 && unitAhead(&lo0, &hi0, &one, &second) && hi0 == 0 && one == std::uint32_t(p_.firstUnit) &&
-                second != ~0u) {
-                // The program begins with a string: the place where its first two units are.
-                a_.movImm(RDX, std::uint64_t(one | second << 16));
-                find(reinterpret_cast<const void*>(&scriptRegexFindPair));
+            if (p_.firstUnit >= 0 && hi == 0 && text.size() >= 2 && text[0] == p_.firstUnit) {
+                // The program begins with a string.
+                findText(text, 0);
+                a_.mov32(kPos, RAX);
             } else if (p_.firstUnit >= 0) {
-                Label found;
                 needUnit(none_);
                 a_.aluI32(7, RAX, p_.firstUnit);
                 a_.jcc(CE, found);
                 a_.movImm(RDX, std::uint64_t(p_.firstUnit));
                 find(reinterpret_cast<const void*>(&scriptRegexFind));
-                a_.bind(found);
 #if defined(__ARM_NEON)
             } else if (p_.lead.units) {
                 // Several units of each way a match can begin: the next place that has those of one way.
                 a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&p_.lead));
                 find(reinterpret_cast<const void*>(&scriptRegexFindLead));
-            } else if (Bytes rows = rowsOf(first); !rows.empty()) {
-                // A set of units below 128: the place here when it has one of them, else the next that has, found
-                // sixteen units at a time.
+            } else {
+                // The place here when it has a unit of the set, else the next that has, found sixteen units at a time.
                 // (The first places one by one: after a match the next is often near.)
-                Label found;
                 for (int probe = 0; probe < 3; ++probe) {
                     Label& miss = newLabel();
-                    needUnit(none_);
+                    needUnit(end);
                     needIn(first, miss);
                     a_.jmp(found);
                     a_.bind(miss);
                     a_.aluI32(0, kPos, 1);
                 }
-                table(RDX, std::move(rows));
-                find(reinterpret_cast<const void*>(&scriptRegexFindInRows));
-                a_.bind(found);
-#endif
+                table(RDX, scanOf(first));
+                find(reinterpret_cast<const void*>(&scriptRegexFindInSet), (p_.edges & 2) != 0);
+            }
+#else
             } else {
                 Label& next = newLabel();
                 Label look;
@@ -1337,9 +1331,11 @@ private:
                 a_.bind(next);
                 a_.aluI32(0, kPos, 1);
                 a_.bind(look);
-                needUnit(none_);
+                needUnit(end);
                 needIn(first, next);
             }
+#endif
+            a_.bind(found);
         }
         if (halves) {
             Label fine;

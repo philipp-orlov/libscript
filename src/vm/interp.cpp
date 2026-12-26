@@ -194,6 +194,17 @@ inline void clearRegs(VM& vm, JSValue* R, std::uint32_t from, std::uint32_t to) 
     vm.deferred ? clearRegs<true>(R, from, to) : clearRegs<false>(R, from, to);
 }
 
+/// `Op::ToConcat`: `v` as `+` with a string beside it takes it, a string, or a number whose text `StrCat` writes. Owned.
+inline JSValue pieceOf(VM& vm, JSValue v)
+{
+    const JSValue p = toPrimitiveHint(vm, v, 0);
+    if (p.isException() || p.isNumber() || isString(p))
+        return p;
+    const JSValue r = toStringValue(vm, p);
+    release(p);
+    return r;
+}
+
 /// A sloppy function's `this` as its frame gets it (OrdinaryCallBindThis): the global object for none, and for a primitive
 /// an object made of it, which `boxed` holds until the frame has a count of its own. An object as it is.
 inline JSValue sloppyThis(VM& vm, JSValue self, Handle& boxed)
@@ -488,6 +499,10 @@ inline JSValue forInMark(const CodeBlock* code, JSValue value, bool own) noexcep
 /// descriptors) when they were listed: no trap is asked again here, as other engines ask none.
 int forInStill(VM& vm, JSValue value, JSValue key)
 {
+    std::uint32_t at;
+    if (isObject(value) && hasElems(asObject(value)) && isString(key) && arrayIndexOf(key.asCell(), &at) &&
+        at < static_cast<JSArray*>(asObject(value))->length && !static_cast<JSArray*>(asObject(value))->holeAt(at))
+        return 1;  // (an element of its own)
     if (!isObject(value) || proxyOf(asObject(value)))
         return 1;
     return bi::objHasProperty(vm, asObject(value), static_cast<Key>(key.asCell()));
@@ -597,7 +612,8 @@ JSValue forInKeysNow(VM& vm, JSValue value, bool* own)
             else
                 named.push_back(k);
         });
-        std::sort(indexes.begin(), indexes.end());
+        if (!std::is_sorted(indexes.begin(), indexes.end()))  // (elements are; names may lie anywhere)
+            std::sort(indexes.begin(), indexes.end());
         indexes.erase(std::unique(indexes.begin(), indexes.end()), indexes.end());
         const bool first = earlier.empty();
         for (std::uint32_t index : indexes) {
@@ -3031,14 +3047,10 @@ L_Append: {
 }
 L_ToConcat: {
     const JSValue a = R[ins->b];
-    if (isString(a) && ins->a == ins->b)
+    if ((isString(a) || a.isNumber()) && ins->a == ins->b)
         NEXT();
     fr->pc = pc;
-    const JSValue p = toPrimitiveHint(vm, a, 0);
-    if (p.isException())
-        FAIL();
-    const JSValue r = toStringValue(vm, p);
-    release(p);
+    const JSValue r = pieceOf(vm, a);
     if (r.isException())
         FAIL();
     SET(ins->a, r);
@@ -3050,6 +3062,15 @@ L_StrCat: {
     if (r.isException())
         FAIL();
     SET(ins->a, r);
+    NEXT();
+}
+L_AppendAll: {
+    fr->pc = pc;
+    const JSValue r = appendAll(vm, R[ins->a], &R[ins->b], ins->c);
+    if (r.isException())
+        FAIL();
+    if (!r.isUndefined())
+        SET(ins->a, r);
     NEXT();
 }
 L_Unshare:
@@ -6020,11 +6041,7 @@ int jitToString(VM& vm, std::uint32_t index)
 int jitToConcat(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    const JSValue p = toPrimitiveHint(vm, c.R[c.ins->b], 0);
-    if (p.isException())
-        return 0;
-    const JSValue r = toStringValue(vm, p);
-    release(p);
+    const JSValue r = pieceOf(vm, c.R[c.ins->b]);
     if (r.isException())
         return 0;
     setReg(vm, c.R[c.ins->a], r);
@@ -6038,6 +6055,37 @@ int jitStrCat(VM& vm, std::uint32_t index)
     if (r.isException())
         return 0;
     setReg(vm, c.R[c.ins->a], r);
+    return 1;
+}
+
+int jitAppend(VM& vm, std::uint32_t index)
+{
+    Frame* const fr = vm.frameTop - 1;
+    const Ins& in = fr->code->code[index];
+    const JSValue to = fr->R[in.a], tail = fr->R[in.b];
+    if (vm.deferred && isString(to) && isString(tail) && to != tail) {
+        // The register's own string, with room for a text that is there already: nothing to allocate.
+        StringCell *const s = asString(to), *const t = asString(tail);
+        const std::size_t length = std::size_t(s->length) + t->length;
+        if ((s->bits & StringCell::kSole) && s->rc == 0 && !s->interned && s->capacity() >= length &&
+            !(t->bits & (StringCell::kRope | StringCell::kLatin1))) {
+            std::memcpy(s->mutableChars() + s->length, t->text().data(), t->length * sizeof(Char));
+            s->length = std::uint32_t(length);
+            s->hash_ = 0;
+            return 1;
+        }
+    }
+    return jitBinary(vm, index);
+}
+
+int jitAppendAll(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    const JSValue r = appendAll(vm, c.R[c.ins->a], &c.R[c.ins->b], c.ins->c);
+    if (r.isException())
+        return 0;
+    if (!r.isUndefined())
+        setReg(vm, c.R[c.ins->a], r);
     return 1;
 }
 
@@ -6764,6 +6812,16 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_
     return o->slotAt(std::uint32_t(i))->bits;
 }
 
+/// A key that is the text of an index, of something that has elements (`for (i in a) a[i]`): the index as an int32, which
+/// names the same property. Any other key as it is.
+static inline JSValue indexOfElems(JSValue base, JSValue k) noexcept
+{
+    std::uint32_t at;
+    return isString(k) && isObject(base) && (hasElems(asObject(base)) || asObject(base)->cls() == ObjClass::TypedArray) &&
+                   !asString(k)->isRope() && arrayIndexOf(k.asCell(), &at) && at <= 0x7FFFFFFFu
+               ? JSValue::int32(std::int32_t(at)) : k;
+}
+
 int jitGetElem(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -6780,6 +6838,8 @@ int jitGetElem(VM& vm, std::uint32_t index)
         const double d = k.asDouble();
         if (d >= 0 && d < 2147483648.0 && double(std::int32_t(d)) == d)
             k = JSValue::int32(std::int32_t(d));
+    } else {
+        k = indexOfElems(base, k);
     }
     if (k.isInt32() && k.asInt32() >= 0) {
         if (isObject(base) && hasElems(asObject(base))) {
@@ -6949,7 +7009,7 @@ int jitPutElem(VM& vm, std::uint32_t index)
     const Ins* ins = c.ins;
     JSValue* R = c.R;
     const JSValue base = R[ins->a];
-    JSValue k = R[ins->b];
+    JSValue k = indexOfElems(base, R[ins->b]);
     // A symbol or a name as the key: the site's cache, as a named store's.
     const bool named = isObject(base) && k.isCell() && (isSymbol(k) || (isString(k) && asString(k)->interned));
     if (named && elemStore(vm, c.code, index, asObject(base), k.asCell(), R[ins->c]))
@@ -7142,6 +7202,27 @@ JSValue VM::callRepeated(const RepeatedCall& rc, const JSValue* args, std::uint3
 {
     // What may change between calls: the code compiled or thrown away, and (a stub's, once compiled) its flags.
     CodeBlock* c = rc.fn ? rc.fn->code : nullptr;
+    if (c && rc.fit && rc.fit == c->tier1 && stackTop + c->nregs + 8 <= stackEnd && stackTop + c->nregs + 1 <= stackInit) [[likely]] {
+        // As below, by what the call before found.
+        JSValue* const R = stackTop;
+        const std::uint32_t np = c->nparams, n = argc < np ? argc : np;
+        R[0] = rc.bound;
+        for (std::uint32_t i = 0; i < n; ++i)
+            R[1 + i] = args[i];
+        for (std::uint32_t i = n; i < np; ++i)
+            R[1 + i] = JSValue::undefined();
+        Frame* const fr = frameTop++;
+        *fr = Frame{c, rc.fn, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
+        const JSValue result = JSValue::raw(enterTier1Again(*this, fr, rc.fit));
+        if (result.bits)
+            retain(result);
+        stackTop = R;
+        for (std::uint32_t i = 0; i <= n; ++i)
+            R[i] = JSValue::undefined();
+        if (frameTop == frameBase)
+            atHost();
+        return result;
+    }
     if (!c || !c->tier1 || stackTop + c->nregs + 8 > stackEnd ||
         (c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
                      CodeBlock::kNeedsArgs))) [[unlikely]]
@@ -7167,6 +7248,10 @@ JSValue VM::callRepeated(const RepeatedCall& rc, const JSValue* args, std::uint3
     const JSValue result = enterTier1(*this, c->tier1, 0);
     stackTop = R;
     clearRegs(*this, R, 0, 1 + n);
+    if (deferred && !isObject(boxed.get())) {
+        rc.bound = self;
+        rc.fit = c->tier1;
+    }
     if (frameTop == frameBase)
         atHost();
     return result;

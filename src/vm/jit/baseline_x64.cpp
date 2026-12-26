@@ -290,6 +290,15 @@ int compareJump(VM& vm, Op op, JSValue a, JSValue b)
 /// The same for the SSA tier: `kStepJump`, `kStepFall`, or 0.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCompareJump(VM* vm, std::uint64_t a, std::uint64_t b, std::uint32_t op)
 {
+    if (isString(JSValue::raw(a)) && isString(JSValue::raw(b)) && Op(op) >= Op::JLt && Op(op) <= Op::JNotGe) {
+        // By how the texts compare (bit 0 less, 1 the same, 2 greater): JLt, JLe, JGt, JGe, then those negated.
+        static_assert(int(Op::JLe) == int(Op::JLt) + 1 && int(Op::JGt) == int(Op::JLt) + 2 && int(Op::JGe) == int(Op::JLt) + 3 &&
+                      int(Op::JNotLt) == int(Op::JLt) + 4 && int(Op::JNotGe) == int(Op::JLt) + 7);
+        static constexpr std::uint8_t kTaken[8] = {1, 3, 4, 6, 6, 4, 3, 1};
+        const int c = compareStrings(JSValue::raw(a), JSValue::raw(b));
+        const std::uint64_t taken = kTaken[op - std::uint32_t(Op::JLt)] >> (c + 1) & 1u;  // (`c` is -1, 0 or 1)
+        return kStepFall ^ ((kStepFall ^ kStepJump) & (0 - taken));
+    }
     const int taken = compareJump(*vm, Op(op), JSValue::raw(a), JSValue::raw(b));
     return taken < 0 ? 0 : taken ? kStepJump : kStepFall;
 }
@@ -1758,6 +1767,14 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNative(VM* vm, JSFunction* f,
         return 0;
     }
 }
+/// The same for `f.call(that, ...)`: the direct way first, when `f` has one.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNativeOf(VM* vm, JSFunction* f, JSValue* thisAndArgs, std::uint32_t argc)
+{
+    if (const DirectNative direct = otherRealm(*vm, f) ? nullptr : f->rare()->direct)
+        if (const std::uint64_t answer = direct(vm, thisAndArgs, argc))
+            return answer;
+    return scriptVmJitNative(vm, f, thisAndArgs, argc);
+}
 
 /// `new Uint8Array(n)` (or another kind's constructor `f`) from compiled code, as `callPrepare` makes it, the frame's
 /// `pc` and the stack top already set. Owned result handed over, or 0 with the exception pending.
@@ -1936,7 +1953,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaParseInt(VM* vm, std::uint64_
 
 /// `s.includes(k, from)` and its family (`how`: their data) for the SSA tier, of strings and a `from` that is an int32 or
 /// undefined, or `a.includes(v, from)` and `a.indexOf` (`how` 16 and 17): the answer, no cell, or 0 when it is not that case.
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaSearch(VM*, std::uint64_t self, std::uint64_t needle, std::uint64_t from,
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaSearch(VM* vm, std::uint64_t self, std::uint64_t needle, std::uint64_t from,
                                                           std::uintptr_t how) noexcept
 {
     const JSValue args[2] = {JSValue::raw(needle), JSValue::raw(from)};
@@ -1946,7 +1963,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaSearch(VM*, std::uint64_t sel
     try {
         if (how >= 16) {
             JSValue out;
-            return arraySearchQuick(in, args[0], args[1], how == 16, &out) ? out.bits : 0;
+            return arraySearchQuick(*vm, in, args[0], args[1], how == 16, &out) ? out.bits : 0;
         }
         return isString(in) && isString(args[0]) ? stringSearchQuick(in, args[0], args[1], int(how)).bits : 0;
     } catch (...) {
@@ -5835,17 +5852,22 @@ void Baseline::emit(std::uint32_t i)
         return;
     }
     case Op::ToConcat: {
-        // A string already, most often: nothing to do when it stays in its register.
+        // A string already, most often, or a number: nothing to do when it stays in its register.
         if (in.a != in.b) {
             helperOp(i, &helperThunk<jitToConcat>);
             return;
         }
         Label& other = slow(i, &helperThunk<jitToConcat>);
+        Label done;
         a_.mov(RAX, R(in.b));
+        a_.test(RAX, R14);
+        a_.jcc(CNE, done);
         needString(RAX, other);
+        a_.bind(done);
         return;
     }
     case Op::StrCat: helperOp(i, &helperThunk<jitStrCat>); return;
+    case Op::AppendAll: helperOp(i, &helperThunk<jitAppendAll>); return;
     case Op::ToNumber: helperOp(i, &helperThunk<jitToNumber>); return;
     case Op::Exp: {
         Label& bad = slow(i, &helperThunk<jitBinary>);
@@ -6692,7 +6714,7 @@ bool Baseline::truncatedUse(std::uint32_t i)
 /// `s += t` where `s` builds a string: one character to a string that is this register's own and has room, in line.
 void Baseline::append(std::uint32_t i, const Ins& in)
 {
-    Label& bad = slow(i, &helperThunk<jitBinary>);
+    Label& bad = slow(i, &helperThunk<jitAppend>);
     a_.mov(RAX, R(in.a));
     needString(RAX, bad);
     if (def_) {
@@ -6775,7 +6797,7 @@ void Baseline::arith(std::uint32_t i, const Ins& in)
         if (op != Op::Div)
             a_.jmp(done);
         a_.bind(dbl);
-        if (op == Op::Add && in.a == in.b) {
+        if (op == Op::Add && in.a == in.b && !def_) {
             // `s += t` into a string only this register holds, with room: the characters copied in place.
             Label notCell;
             needString(RAX, notCell);  // (a BigInt, an object: not a string to append to)
@@ -9796,7 +9818,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.mov(RSI, RAX);
             a_.lea(RDX, R(base + 2));
             a_.movImm(RCX, argc - 1);
-            a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitNative));
+            a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitNativeOf));
             a_.callC(RAX);
             a_.jmp(native);
             a_.bind(notCall);
@@ -10921,8 +10943,17 @@ JSValue enterTier1(VM& vm, Tier1Code* code, std::uint32_t index)
     return JSValue::raw(bits);
 }
 
+std::uint64_t enterTier1Again(VM& vm, Frame* fr, const Tier1Code* code)
+{
+    const std::uint64_t bits = stubsMade.load(std::memory_order_relaxed)->run(&vm, fr, nullptr, code->entry);
+    if (bits == 0 && pendingException) [[unlikely]]
+        std::rethrow_exception(std::exchange(pendingException, nullptr));
+    return bits;
+}
+
 #else
 
+std::uint64_t enterTier1Again(VM&, Frame*, const Tier1Code*) { return 0; }
 bool tier1Available() noexcept { return false; }
 void compileTier1(VM&, CodeBlock* code) { code->tier1Failed = true; }
 void releaseTier1(Tier1Code*, VM*) noexcept {}

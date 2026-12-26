@@ -96,6 +96,20 @@ Key toPropertyKey(VM& vm, JSValue v)
     return s;
 }
 
+namespace {
+
+/// The text of `x`, then `y`'s, in a new string.
+inline JSValue joined(VM& vm, StringCell* x, StringCell* y)
+{
+    const StringView head = x->text(), tail = y->text();  // (either may ask for memory)
+    StringCell* const cell = vm.ctx.newStringUnset(head.size() + tail.size());
+    copyUnits(cell->mutableChars(), head.data(), head.size());
+    copyUnits(cell->mutableChars() + head.size(), tail.data(), tail.size());
+    return JSValue::cell(cell);
+}
+
+}  // namespace
+
 JSValue concatStrings(VM& vm, JSValue a, JSValue b)
 {
     StringCell* x = asString(a);
@@ -118,9 +132,9 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b)
                 vm.joinsSeen[((reinterpret_cast<std::uintptr_t>(x) >> 4) * 31 + (reinterpret_cast<std::uintptr_t>(y) >> 4)) %
                              VM::kJoinsSeen];
             if (seen.head == x && seen.tail == y && seen.joined) {
-                const JSValue joined = JSValue::cell(seen.joined);
-                retain(joined);
-                return joined;
+                const JSValue atom = JSValue::cell(seen.joined);
+                retain(atom);
+                return atom;
             }
             if (seen.head != x || seen.tail != y) {
                 // Met once: noted, and made as any other join (which may yet be appended to in place).
@@ -130,22 +144,24 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b)
                     detail::decRef(seen.joined);
                 }
                 seen = VM::JoinSeen{x, y, nullptr};
-                return fromValue(vm, vm.ctx.fresh(x->text(), y->text()));
+                return joined(vm, x, y);
             }
-            const JSValue joined = fromValue(vm, vm.ctx.concat(x->text(), y->text()));  // interned, being short
-            seen.joined = asString(joined);
+            const JSValue atom = fromValue(vm, vm.ctx.concat(x->text(), y->text()));  // interned, being short
+            seen.joined = asString(atom);
             detail::incRef(x);
             detail::incRef(y);
             detail::incRef(seen.joined);
-            return joined;
+            return atom;
         }
-        return fromValue(vm, vm.ctx.fresh(x->text(), y->text()));  // not interned: what is made is rarely asked for again
+        return joined(vm, x, y);  // not interned: what is made is rarely asked for again
     }
     if (y->length <= 64 && !y->isRope()) {
         const JSValue appended = appendShort(vm, x, y->text());
         if (!appended.isHole())
             return appended;
     }
+    if (total < ContextImpl::kRopeLength)
+        return joined(vm, x, y);
     return fromValue(vm, vm.ctx.concat(x, y));
 }
 
@@ -260,82 +276,70 @@ std::size_t numberTextLength(JSValue v) noexcept
 
 namespace {
 
-/// `n` units from `from` to `to`: short pieces (most of a template's) without a call.
-inline void copyUnits(Char* to, const Char* from, std::size_t n) noexcept
+/// The pieces of a `StrCat` whose text is less than `kFlat` units: what each is, then their text in one place.
+struct Pieces
 {
-    if (n <= 8) {
-        for (std::size_t k = 0; k < n; ++k)
-            to[k] = from[k];
-        return;
-    }
-    std::memcpy(to, from, n * sizeof(Char));
-}
-
-}  // namespace
-
-JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n)
-{
-    // Up to this many units in one new string; more, and the pieces are joined in pairs as `+` joins them.
     static constexpr std::size_t kFlat = 256;
-    static constexpr std::uint32_t kPieces = 16;
+    static constexpr std::uint32_t kMost = 16;
     // (Plain arrays, left unset: filling 16 views on every call cost more than the join.)
-    const Char* data[kPieces];
-    std::uint32_t size[kPieces];
+    const Char* data[kMost];
+    std::uint32_t size[kMost];
     // A number among the pieces (a template's `${i}`: `ToString` leaves numbers for this) is not made a string of its own
     // first: an integer is written straight into the new string (its length is a count of digits), any other number here
     // and then copied.
-    Char numbers[kPieces][kMaxNumberText];
-    std::int64_t integers[kPieces];
-    std::uint32_t written = 0;  // (a bit for each piece of `integers`)
-    std::uint32_t later = 0;    // (a bit for each string whose units are not in reach yet: a rope, a Latin-1 string)
-    std::size_t total = 0;
-    bool flat = n >= 2 && n <= kPieces;
-    bool anyNumber = false;
-    for (std::uint32_t i = 0; i < n && flat; ++i) {
-        if (v[i].isNumber()) {
-            if (integerOf(v[i], integers[i])) {
-                written |= 1u << i;
-                const std::int64_t k = integers[i];
-                size[i] = std::uint32_t(k >= 0 ? digitCount(std::uint64_t(k)) : 1 + digitCount(0 - std::uint64_t(k)));
+    Char numbers[kMost][kMaxNumberText];
+    std::int64_t integers[kMost];
+    std::uint32_t written;  // (a bit for each piece of `integers`)
+    std::uint32_t later;    // (a bit for each string whose units are not in reach yet: a rope, a Latin-1 string)
+    std::uint32_t n;
+    std::size_t total;
+    bool anyNumber;
+
+    /// Looks at the `count` pieces: false when one is neither a string nor a number, or there is too much of them.
+    [[gnu::always_inline]] bool look(const JSValue* v, std::uint32_t count)
+    {
+        n = count;
+        written = later = 0;
+        total = 0;
+        anyNumber = false;
+        if (n < 2 || n > kMost)
+            return false;
+        for (std::uint32_t i = 0; i < n; ++i) {
+            if (v[i].isNumber()) {
+                if (integerOf(v[i], integers[i])) {
+                    written |= 1u << i;
+                    const std::int64_t k = integers[i];
+                    size[i] = std::uint32_t(k >= 0 ? digitCount(std::uint64_t(k)) : 1 + digitCount(0 - std::uint64_t(k)));
+                } else {
+                    data[i] = numbers[i];
+                    size[i] = std::uint32_t(formatNumber(v[i].asNumber(), numbers[i]));
+                }
+                anyNumber = true;
+            } else if (isString(v[i])) {
+                const StringCell* c = asString(v[i]);
+                if (!(c->bits & (StringCell::kRope | StringCell::kLatin1)))
+                    data[i] = c->text().data();  // (in line: the units after the cell or in its buffer)
+                else
+                    later |= 1u << i;
+                size[i] = c->length;
             } else {
-                data[i] = numbers[i];
-                size[i] = std::uint32_t(formatNumber(v[i].asNumber(), numbers[i]));
+                return false;
             }
-            anyNumber = true;
-            flat = (total += size[i]) < kFlat;
-        } else if (isString(v[i])) {
-            const StringCell* c = asString(v[i]);
-            if (!(c->bits & (StringCell::kRope | StringCell::kLatin1))) {
-                const StringView t = c->text();  // (in line: the units after the cell or in its buffer)
-                data[i] = t.data();
-            } else {
-                later |= 1u << i;
-            }
-            size[i] = c->length;
-            flat = (total += c->length) < kFlat;
-        } else {
-            flat = false;
+            if ((total += size[i]) >= kFlat)
+                return false;
         }
+        return true;
     }
-    if (flat && total > 0) {
-        // (One string piece with text in it, as in `\`${x}\``: that string.)
-        if (!anyNumber) {
-            std::uint32_t only = n;
-            for (std::uint32_t i = 0; i < n; ++i)
-                if (size[i])
-                    only = only == n ? i : n + 1;
-            if (only < n) {
-                retain(v[only]);
-                return v[only];
-            }
-        }
-        // (A rope is made flat here, a Latin-1 string wide: either may ask for memory, before the cell.)
+    /// Makes a rope flat and a Latin-1 string wide: either may ask for memory, so before the place they go to is made.
+    void reach(const JSValue* v)
+    {
         for (std::uint32_t rest = later; rest; rest &= rest - 1) {
             const unsigned i = unsigned(__builtin_ctz(rest));
             data[i] = asString(v[i])->text().data();
         }
-        StringCell* cell = vm.ctx.newStringRoom(StringView(), StringView(), total);
-        Char* out = cell->mutableChars();
+    }
+    [[gnu::always_inline]] void write(Char* out) const noexcept
+    {
         for (std::uint32_t i = 0; i < n; ++i) {
             if (!(written >> i & 1)) {
                 copyUnits(out, data[i], size[i]);
@@ -347,7 +351,30 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n)
             }
             out += size[i];
         }
-        cell->length = std::uint32_t(total);
+    }
+};
+
+}  // namespace
+
+JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n)
+{
+    // Up to `kFlat` units in one new string; more, and the pieces are joined in pairs as `+` joins them.
+    Pieces pieces;
+    if (pieces.look(v, n) && pieces.total > 0) {
+        // (One string piece with text in it, as in `\`${x}\``: that string.)
+        if (!pieces.anyNumber) {
+            std::uint32_t only = n;
+            for (std::uint32_t i = 0; i < n; ++i)
+                if (pieces.size[i])
+                    only = only == n ? i : n + 1;
+            if (only < n) {
+                retain(v[only]);
+                return v[only];
+            }
+        }
+        pieces.reach(v);
+        StringCell* cell = vm.ctx.newStringUnset(pieces.total);
+        pieces.write(cell->mutableChars());
         return JSValue::cell(cell);
     }
     JSValue sum = n ? v[0] : makeString(vm, StringView());
@@ -363,23 +390,73 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n)
     return sum;
 }
 
+JSValue appendAll(VM& vm, JSValue& slot, const JSValue* v, std::uint32_t n)
+{
+    Pieces pieces;
+    if (vm.deferred && isString(slot) && pieces.look(v, n)) {
+        // As `appendInPlace` with a register that owns its string: written after its text, or after a copy with room.
+        StringCell* s = asString(slot);
+        const std::size_t length = std::size_t(s->length) + pieces.total;
+        const bool sole = (s->bits & StringCell::kSole) && s->rc == 0 && !s->interned;
+        const bool fits = sole && s->capacity() >= length;
+        if (fits || (length >= 32 && length <= 0xFFFFFFF0u && (sole || length < kSharedLength) && !s->isRope())) {
+            pieces.reach(v);
+            if (!fits) {
+                vm.ctx.reserve(appendRoom(length) * sizeof(Char));
+                StringCell* const old = s;
+                s = vm.ctx.newStringRoom(old->text(), StringView(), appendRoom(length));
+                s->bits |= StringCell::kSole;
+                slot = JSValue::cell(s);
+                vm.releaseDeferred(slot);  // a register holds it without a count
+            }
+            pieces.write(s->mutableChars() + (length - pieces.total));
+            s->length = std::uint32_t(length);
+            s->hash_ = 0;
+            return JSValue::undefined();
+        }
+    }
+    const JSValue tail = concatAll(vm, v, n);
+    if (tail.isException())
+        return tail;
+    if (isString(slot) && appendInPlace(vm, slot, tail, true)) {
+        release(tail);
+        return JSValue::undefined();
+    }
+    const JSValue sum = add(vm, slot, tail);
+    release(tail);
+    return sum;
+}
+
 int compareStrings(JSValue a, JSValue b) noexcept
 {
     const StringView x = asString(a)->text();
     const StringView y = asString(b)->text();
-    // One pass to the first unit that differs, four at a time while they agree.
+    // One pass to the first unit that differs, four at a time: the lowest that does in the four decides, with no branch.
     const std::size_t n = x.size() < y.size() ? x.size() : y.size();
     std::size_t i = 0;
+    const auto apart = [](std::uint64_t p, std::uint64_t q) {
+        const unsigned shift = unsigned(__builtin_ctzll(p ^ q)) & 48u;
+        return (p >> shift & 0xFFFF) < (q >> shift & 0xFFFF) ? -1 : 1;
+    };
     for (; i + 4 <= n; i += 4) {
         std::uint64_t p, q;
         std::memcpy(&p, x.data() + i, 8);
         std::memcpy(&q, y.data() + i, 8);
         if (p != q)
-            break;
+            return apart(p, q);
     }
-    for (; i < n; ++i)
-        if (x[i] != y[i])
-            return x[i] < y[i] ? -1 : 1;
+    if (n >= 4 && i < n) {
+        // The last four of what both have, some of them seen.
+        std::uint64_t p, q;
+        std::memcpy(&p, x.data() + n - 4, 8);
+        std::memcpy(&q, y.data() + n - 4, 8);
+        if (p != q)
+            return apart(p, q);
+    } else {
+        for (; i < n; ++i)
+            if (x[i] != y[i])
+                return x[i] < y[i] ? -1 : 1;
+    }
     return x.size() < y.size() ? -1 : x.size() > y.size() ? 1 : 0;
 }
 

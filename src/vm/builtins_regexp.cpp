@@ -446,7 +446,7 @@ template <bool Direct = false>
 JSValue matchArrayPlain(VM& vm, JSValue input, StringView s, const std::int32_t* bounds, std::size_t groups)
 {
     constexpr std::uint32_t kProperties = 4;  // (`JSObject::growSlots` gives no fewer)
-    if (groups > JSArray::kSmall || !vm.matchRoot) [[unlikely]] {
+    if (!vm.matchRoot) [[unlikely]] {
         JSArray* a = vm.newArray(vm.protos.array, 0, std::uint32_t(groups));
         Handle keep = Handle::adopt(toJSValue(a));
         for (std::size_t g = 0; g < groups; ++g)
@@ -457,8 +457,8 @@ JSValue matchArrayPlain(VM& vm, JSValue input, StringView s, const std::int32_t*
             return JSValue::raw(directResult(vm, keep.take()));
         return keep.take();
     }
-    // `VM::newArray` for an array of the usual prototype with its elements in the cell (its shape is `matchRoot`), and the
-    // three properties in the order that made `matchShape`.
+    // `VM::newArray` for an array of the usual prototype (its shape is `matchRoot`), and the three properties in the order
+    // that made `matchShape`.
     const std::uint32_t site = Direct ? vm.nativeSite(VM::kMatchSite) : 0;
     auto* a = static_cast<JSArray*>(vm.allocCell(sizeof(JSArray), Kind::Object, ObjClass::Array, 0));
     a->h.shape = vm.matchRoot;
@@ -469,10 +469,19 @@ JSValue matchArrayPlain(VM& vm, JSValue input, StringView s, const std::int32_t*
     a->site = 0;
     a->capacity = JSArray::kSmall;
     try {
+        if (groups > JSArray::kSmall)
+            a->reserve(vm, std::uint32_t(groups));
         for (std::size_t g = 0; g < groups; ++g) {
             const std::int32_t from = bounds[2 * g], to = bounds[2 * g + 1];
             // (The length goes up with each element: the array is whole whenever the next string is made.)
-            a->store[g] = from < 0 ? JSValue::undefined() : partOf(vm, input, s, std::size_t(from), std::size_t(to - from));
+            if (from < 0) {
+                a->store[g] = JSValue::undefined();
+            } else if (g && from == bounds[0] && to == bounds[1]) {
+                a->store[g] = a->store[0];  // (`/^([0-9]+)/`: the same text)
+                retain(a->store[0]);
+            } else {
+                a->store[g] = partOf(vm, input, s, std::size_t(from), std::size_t(to - from));
+            }
             a->length = std::uint32_t(g + 1);
         }
         auto* const header = static_cast<SlotsHeader*>(vm.allocPayload(sizeof(SlotsHeader) + 8u * kProperties));
@@ -490,7 +499,8 @@ JSValue matchArrayPlain(VM& vm, JSValue input, StringView s, const std::int32_t*
     a->h.shape = vm.matchShape;
     if (Direct && vm.youngAllowed() && vm.addYoung(reinterpret_cast<CellPtr>(a), site)) {
         // (Its properties count nothing while it is young.)
-        vm.noteYoungStore(reinterpret_cast<CellPtr>(a), sizeof(SlotsHeader) + 8u * kProperties);
+        vm.noteYoungStore(reinterpret_cast<CellPtr>(a), sizeof(SlotsHeader) + 8u * kProperties +
+                                                            (groups > JSArray::kSmall ? 8u * std::size_t(a->capacity) : 0));
         return toJSValue(a);
     }
     retain(input);
@@ -1140,7 +1150,8 @@ NATIVE(regexpExec)
 
 /// `re.exec(s)`, `s.match(re)` or (`TestOnly`) `re.test(s)` of a RegExp as a literal makes it and a string, once the pattern
 /// has a native matcher: the steps of `builtinExec` with nothing between them. 0: not that case.
-template <bool TestOnly>
+/// `Match`: for `match`, whose steps are other ones with the flag g.
+template <bool TestOnly, bool Match = false>
 [[gnu::always_inline]] inline std::uint64_t execDirect(VM& vm, JSValue re, JSValue input) noexcept
 {
     if (!isObject(re) || !isString(input)) [[unlikely]]
@@ -1153,7 +1164,8 @@ template <bool TestOnly>
     const regex::Program* const program = d->text->program.get();
     JSValue* const lastIndex = o->slotAt(0);
     const unsigned flags = d->flags();
-    if (!program || !lastIndex->isInt32() || (!TestOnly && ((flags & regex::kHasIndices) || !program->names.empty()))) [[unlikely]]
+    if (!program || !lastIndex->isInt32() || (Match && (flags & regex::kGlobal)) ||
+        (!TestOnly && ((flags & regex::kHasIndices) || !program->names.empty()))) [[unlikely]]
         return 0;
     const bool useIndex = (flags & (regex::kGlobal | regex::kSticky)) != 0;
     StringCell* const text = asString(input);
@@ -1235,10 +1247,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmRegexpTest(VM* vm, const JSValue
 
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmStringMatch(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
 {
-    if (!argc || vm->regexpEpoch != vm->globalEpoch || !isObject(thisAndArgs[1]) || asObject(thisAndArgs[1])->cls() != ObjClass::RegExpCell)
-        return 0;
-    const auto* const d = static_cast<const RegExpData*>(asObject(thisAndArgs[1])->embeddedState());
-    return d->flags() & regex::kGlobal ? 0 : execDirect<false>(*vm, thisAndArgs[1], thisAndArgs[0]);
+    return argc && vm->regexpEpoch == vm->globalEpoch ? execDirect<false, true>(*vm, thisAndArgs[1], thisAndArgs[0]) : 0;
 }
 
 NATIVE(regexpTest)
@@ -1460,13 +1469,6 @@ bool substitute(VM& vm, String& out, StringView matched, StringView s, std::size
     return true;
 }
 
-/// A string of units that are in no string yet: a short one is not looked up among the interned.
-inline JSValue textOfUnits(VM& vm, StringView units)
-{
-    return units.size() > 1 && units.size() <= ContextImpl::kInternedLength && !vm.tearingDown ? shortPart(vm, units.data(), units.size())
-                                                                                               : makeString(vm, units);
-}
-
 /// Symbol.replace for a plain RegExp: the matches first, then what replaces them.
 JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSValue replacement, bool functional, JSValue templValue)
 {
@@ -1537,7 +1539,7 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
             copied = spans[i].to;
         }
         std::memcpy(out, s.data() + copied, (s.size() - copied) * sizeof(Char));
-        return cell ? fromValue(vm, detail::Access::adopt(Type::String, cell)) : textOfUnits(vm, StringView(small, total));
+        return cell ? fromValue(vm, detail::Access::adopt(Type::String, cell)) : makeString(vm, StringView(small, total));
     }
     // The bounds of every match, one match after another: a few of them without an allocation.
     const std::size_t groups = d->program().groups, width = 2 * groups;
@@ -1629,15 +1631,131 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
     }
     if (copied < s.size())
         out += s.substr(copied);
-    return textOfUnits(vm, StringView(out));
+    return makeString(vm, StringView(out));
+}
+
+/// `input.replace(re, with)` handed over (`directResult`), for a RegExp as a literal makes it (`asMade`) that is not sticky
+/// and has a native matcher, and a text with no `$`. 0: not that case, with nothing done that a second try would not do.
+std::uint64_t replaceQuick(VM& vm, JSValue re, JSValue input, JSValue with)
+{
+    JSObject* const o = asObject(re);
+    const RegExpData* const d = reinterpret_cast<RegExpData*>(reinterpret_cast<char*>(o) + JSObject::bytesFor(o->h.aux));
+    const regex::Program* const program = d->text->program.get();
+    const unsigned flags = d->flags();
+    if (!program || !scratchNow || (flags & regex::kSticky))
+        return 0;
+    const StringView s = asString(input)->text(), w = asString(with)->text();
+    regex::Matcher& matcher = *scratchNow;
+    int found = jit::regexRun(*program, s, 0, matcher);
+    if (found < 0 || (found && w.find(u'$') != StringView::npos))
+        return 0;
+    const bool global = flags & regex::kGlobal;
+    if (global)
+        *o->slotAt(0) = JSValue::int32(0);
+    const auto same = [&] {
+        if (!vm.deferred)
+            retain(input);
+        return input.bits;
+    };
+    if (!found)
+        return same();
+    // What stays: the pieces between the matches. Each is noted, then all are written at once.
+    struct Piece
+    {
+        std::uint32_t from, size;
+    };
+    constexpr std::size_t kFew = 24;
+    Piece few[kFew];
+    Vec<Piece> more;
+    std::int32_t last[2 * 10];  // (as many as `RegExp.$1` to `$9` read)
+    static_assert(sizeof last == sizeof vm.legacyBounds);
+    std::size_t count = 0, kept = 0, stays = 0;  // (`stays`: the pieces that have something)
+    std::uint32_t from = 0;
+    const auto note = [&](std::uint32_t to) {
+        const Piece piece{from, to - from};
+        if (count == kFew && more.empty())
+            more.assign(few, few + kFew);
+        if (count < kFew)
+            few[count] = piece;
+        else
+            more.push_back(piece);
+        ++count;
+        kept += piece.size;
+        stays += piece.size != 0;
+    };
+    do {
+        std::memcpy(last, matcher.registers.data(), sizeof last);
+        note(std::uint32_t(last[0]));
+        from = std::uint32_t(last[1]);
+        if (!global)
+            break;
+        const std::size_t at = last[0] == last[1] ? advance(s, from, flags & (regex::kUnicode | regex::kUnicodeSets)) : from;
+        found = at > s.size() ? 0 : jit::regexRun(*program, s, std::uint32_t(at), matcher);
+        if (found < 0)
+            return 0;
+    } while (found);
+    noteLegacyRegisters(vm, d, input, last, program->groups);
+    note(std::uint32_t(s.size()));
+    if (w.empty()) {
+        if (kept == s.size())
+            return same();
+        if (stays <= 1) {
+            // One piece is left (a trimmed text), or none.
+            const Piece* const all = more.empty() ? few : more.data();
+            std::size_t k = 0;
+            while (k + 1 < count && !all[k].size)
+                ++k;
+            return directResult(vm, partOf(vm, input, s, all[k].from, all[k].size));
+        }
+    }
+    const std::size_t total = kept + (count - 1) * w.size();
+    if (total > ContextImpl::kMaxStringLength)
+        return 0;
+    Char small[ContextImpl::kInternedLength];
+    StringCell* const cell = total > std::size(small) ? vm.ctx.newStringUnset(total) : nullptr;
+    Char* to = cell ? cell->mutableChars() : small;
+    const Piece* const all = more.empty() ? few : more.data();
+    for (std::size_t k = 0; k < count; ++k) {
+        if (k) {
+            copyUnits(to, w.data(), w.size());
+            to += w.size();
+        }
+        copyUnits(to, s.data() + all[k].from, all[k].size);
+        to += all[k].size;
+    }
+    return directResult(vm, cell ? JSValue::cell(cell) : makeString(vm, StringView(small, total)));
 }
 
 /// `s.replace(re, text)` of strings and a RegExp as a literal makes it.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmStringReplace(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
 {
-    if (argc != 2 || !isString(thisAndArgs[0]) || !isString(thisAndArgs[2]) || !asMade(*vm, thisAndArgs[1]))
+    if (argc != 2 || !isString(thisAndArgs[0]) || !isString(thisAndArgs[2]))
         return 0;
     try {
+        if (isString(thisAndArgs[1])) {
+            // The first place that has a text, by one with no `$`.
+            const StringView s = asString(thisAndArgs[0])->text(), sub = asString(thisAndArgs[1])->text(),
+                             with = asString(thisAndArgs[2])->text();
+            const std::size_t at = findUnits(s, sub, 0);
+            if (at == StringView::npos) {
+                if (!vm->deferred)
+                    retain(thisAndArgs[0]);
+                return thisAndArgs[0].bits;
+            }
+            const std::size_t rest = at + sub.size(), total = s.size() - sub.size() + with.size();
+            if (total > ContextImpl::kMaxStringLength || with.find(u'$') != StringView::npos)
+                return 0;
+            StringCell* const cell = vm->ctx.newStringUnset(total);
+            Char* const to = cell->mutableChars();
+            std::memcpy(to, s.data(), at * sizeof(Char));
+            std::memcpy(to + at, with.data(), with.size() * sizeof(Char));
+            std::memcpy(to + at + with.size(), s.data() + rest, (s.size() - rest) * sizeof(Char));
+            return directResult(*vm, JSValue::cell(cell));
+        }
+        if (!asMade(*vm, thisAndArgs[1]))
+            return 0;
+        if (const std::uint64_t quick = replaceQuick(*vm, thisAndArgs[1], thisAndArgs[0], thisAndArgs[2])) [[likely]]
+            return quick;
         const JSValue r = fastReplace(*vm, thisAndArgs[1], dataOf(thisAndArgs[1]), thisAndArgs[0], thisAndArgs[2], false, thisAndArgs[2]);
         if (!r.isException())
             return directResult(*vm, r);

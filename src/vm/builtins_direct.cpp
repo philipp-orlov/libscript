@@ -147,7 +147,7 @@ template <Char Lo>
     try {
         if (s.size() == 1)
             return directResult(vm, partOf(vm, a[0], StringView(to, 2), 0, 1));
-        return directResult(vm, shortPart(vm, to, s.size()));
+        return directResult(vm, makeString(vm, StringView(to, s.size())));
     } catch (...) {
         return 0;
     }
@@ -189,7 +189,7 @@ DIRECT(scriptVmFromCharCode)
         std::memcpy(units, &both, sizeof both);
     }
     try {
-        return directResult(*vm, shortPart(*vm, units, argc));
+        return directResult(*vm, makeString(*vm, StringView(units, argc)));
     } catch (...) {
         return 0;
     }
@@ -337,6 +337,7 @@ DIRECT(scriptVmArraySplice)
     }
     // Nothing fails from here. The removed elements move, with their counts.
     JSValue* const at = a->store + start;
+    std::uint32_t packed = 0;
     std::memcpy(out->store, at, 8u * std::size_t(count));
     out->h.cls = a->h.cls;
     out->length = count;
@@ -345,7 +346,10 @@ DIRECT(scriptVmArraySplice)
             out->packed = count;
         else
             out->repack();
-        a->packed = std::min(a->packed, start);
+        // What was known to be numbers is so after the change, moved with its elements.
+        packed = a->packed >= start + std::uint64_t(count) && std::all_of(given, given + inserted, [](JSValue v) { return v.isNumber(); })
+                     ? a->packed - count + inserted
+                     : std::min(a->packed, start);
     }
     for (std::uint32_t i = 0; i < std::min(count, inserted); ++i)
         at[i] = stored(a, given[i]);
@@ -356,8 +360,10 @@ DIRECT(scriptVmArraySplice)
         for (std::uint32_t i = count; i < inserted; ++i)
             a->store[start + i] = stored(a, given[i]);
     }
-    if (a->boxed())
-        a->repack(start);
+    if (a->boxed()) {
+        a->packed = packed;
+        a->repack(packed);
+    }
     if (inserted < count)
         a->shrinkIfIdle(*vm, std::uint32_t(n));
     try {
@@ -449,8 +455,11 @@ DIRECT(scriptVmArrayFill)
         return 0;
     const JSValue v = thisAndArgs[1];
     const std::uint32_t n = a->length;
-    if (a->boxed() && a->packed < n)
-        return 0;
+    if (a->boxed() && a->packed < n) {
+        a->repack(a->packed);
+        if (a->packed < n)
+            return 0;
+    }
     if (!n)
         return sameValue(*vm, thisAndArgs[0]);
     if (!fits(a, v)) {
@@ -460,11 +469,59 @@ DIRECT(scriptVmArrayFill)
     if (v.isCell())
         detail::cellCount(v.asCell()) += n;
     std::fill_n(a->store, n, a->nums() ? JSArray::rawOf(v) : v);
-    if (a->boxed()) {
-        a->packed = 0;
-        a->repack();
-    }
+    if (a->boxed())
+        a->packed = v.isNumber() ? n : 0;
     return sameValue(*vm, thisAndArgs[0]);
+}
+
+// ----------------------------------------------------------------- functions ---
+
+/// `f.apply(that, list)` of a native `f` with a direct way in and a short plain list.
+DIRECT(scriptVmFunctionApply)
+{
+    static constexpr std::uint32_t kMost = 8;
+    if (argc != 2 || !isFunction(thisAndArgs[0]) || !(static_cast<JSFunction*>(asObject(thisAndArgs[0]))->flags & JSFunction::kNative))
+        return 0;
+    auto* const f = static_cast<JSFunction*>(asObject(thisAndArgs[0]));
+    const DirectNative direct = f->rare() && !otherRealm(*vm, f) ? f->rare()->direct : nullptr;
+    if (!direct)
+        return 0;
+    const JSArray* const list = plainArray(*vm, thisAndArgs[2]);
+    if (!list || list->length > kMost || thisAndArgs[1] == thisAndArgs[2])
+        return 0;
+    // (The list holds the arguments: nothing runs that could change it.)
+    JSValue window[1 + kMost];
+    window[0] = thisAndArgs[1];
+    for (std::uint32_t i = 0; i < list->length; ++i) {
+        window[1 + i] = list->get(i);
+        if (window[1 + i].isHole())
+            return 0;
+    }
+    return direct(vm, window, list->length);
+}
+
+/// `o.hasOwnProperty(name)` where the names of `o` are all in its shape or its dictionary, or `name` is an array's index.
+DIRECT(scriptVmHasOwnProperty)
+{
+    if (!argc || !isObject(thisAndArgs[0]))
+        return 0;
+    JSObject* const o = asObject(thisAndArgs[0]);
+    const JSValue name = thisAndArgs[1];
+    if (hasElems(o)) {
+        const auto* const a = static_cast<const JSArray*>(o);
+        std::uint32_t at = name.isInt32() ? std::uint32_t(name.asInt32()) : ~0u;
+        if (isString(name) && (asString(name)->isRope() || !arrayIndexOf(name.asCell(), &at)))
+            return 0;
+        return at < a->length && !a->holeAt(at) ? JSValue::boolean(true).bits : 0;
+    }
+    if (!((isString(name) && asString(name)->interned) || isSymbol(name)) || o->cls() == ObjClass::String ||
+        o->cls() == ObjClass::TypedArray || proxyOf(o))
+        return 0;
+    try {
+        return JSValue::boolean(o->findOwn(*vm, name.asCell()) != nullptr).bits;
+    } catch (...) {
+        return 0;
+    }
 }
 
 }  // namespace
@@ -497,6 +554,8 @@ void installDirect(VM& vm)
     give(ap, "push", scriptVmArrayPush);
     give(ap, "reverse", scriptVmArrayReverse);
     give(ap, "fill", scriptVmArrayFill);
+    give(vm.protos.object, "hasOwnProperty", scriptVmHasOwnProperty);
+    give(vm.protos.function, "apply", scriptVmFunctionApply);
     const JSValue* const ctor = sp->findOwn(vm, vm.atoms.constructor);
     if (ctor && isObject(*ctor))
         give(asObject(*ctor), "fromCharCode", scriptVmFromCharCode);

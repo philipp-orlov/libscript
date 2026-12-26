@@ -785,6 +785,15 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
         }
         vm.unmapArgument(a, index);
     }
+    // An array whose `length` is not writable gets no element past it.
+    if (indexKey && o->cls() == ObjClass::Array && (o->h.flags & cellflags::kFrozen) && index >= static_cast<JSArray*>(o)->length)
+        return reject();
+    if (indexKey && o->cls() == ObjClass::SparseArray) {
+        std::uint8_t attrs = 0;
+        o->findOwn(vm, vm.atoms.length, &attrs);
+        if (!(attrs & attr::kWritable) && index >= sparseLength(vm, o))
+            return reject();
+    }
     // An element of an array with attributes to be changed becomes a property of its own, which the generic steps below handle.
     if (hasElems(o) && indexKey && !demoteIndexElement(vm, static_cast<JSArray*>(o), index, key))
         return reject();
@@ -2182,41 +2191,66 @@ NATIVE(arrayFillImpl)
     std::int64_t from, to;
     if (!relativeIndex(vm, arg(args, argc, 1), a->length, 0, &from) || !relativeIndex(vm, arg(args, argc, 2), a->length, a->length, &to))
         return JSValue::exception();
+    const JSValue v = arg(args, argc, 0);
+    if (a->boxed() ? !v.isCell() && to <= a->packed : a->ints() ? v.isInt32() : v.isNumber()) {
+        // Over elements that hold no cells, a value the array keeps as it is.
+        if (from < to)
+            std::fill(a->store + from, a->store + to, a->nums() ? JSArray::rawOf(v) : v);
+        if (a->boxed() && !v.isNumber() && from < a->packed)
+            a->packed = std::uint32_t(from);
+        retain(self);
+        return self;
+    }
     for (std::int64_t i = from; i < to; ++i)
-        a->setAt(vm, std::uint32_t(i), (retain(arg(args, argc, 0)), arg(args, argc, 0)));
+        a->setAt(vm, std::uint32_t(i), (retain(v), v));
     retain(self);
     return self;
 }
 
-/// 1 for a comparator that is `(a, b) => a - b` in effect, -1 for `b - a`, else 0: on numbers it is pure arithmetic, which the
-/// sort can do itself with the same results.
-int numericComparator(JSValue compare)
+/// Sorts numbers by value, or backwards, by their digits (`sortWords`): false, with nothing changed, when there are so few
+/// that comparing is faster, or the value is not all there is to it (a NaN, which a comparison calls equal to all, or a
+/// zero of each sign, which keep their order).
+bool sortNumbers(Vec<JSValue>& items, bool backwards)
 {
-    if (!isFunction(compare))
-        return 0;
-    auto* f = static_cast<JSFunction*>(asObject(compare));
-    if ((f->flags & JSFunction::kNative) || !f->code)
-        return 0;
-    const CodeBlock* c = f->code;
-    if (c->nparams != 2 || (c->flags & (CodeBlock::kNeedsArgs | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kLazy |
-                                        CodeBlock::kAsyncGen | CodeBlock::kClassConstructor)))
-        return 0;  // (one not compiled or read yet has no code to look at)
-    if (c->code.size() < 2)
-        return 0;
-    const Ins& sub = c->code[0];
-    const Ins& ret = c->code[1];
-    if (sub.opcode() != Op::Sub || ret.opcode() != Op::Ret || ret.a != sub.a)
-        return 0;
-    for (std::size_t j = 2; j < c->code.size(); ++j) {
-        const Op op = c->code[j].opcode();
-        if (op != Op::LoadUndef && op != Op::Ret && op != Op::Nop)
-            return 0;
+    const std::size_t n = items.size();
+    const auto at = [&](std::size_t i) { return backwards ? n - 1 - i : i; };
+    if (n < 128)
+        return false;
+    Vec<std::uint32_t> ints(n);  // (without a sign in the same order)
+    std::size_t i = 0;
+    for (; i < n && items[i].isInt32(); ++i)
+        ints[i] = std::uint32_t(items[i].asInt32()) ^ 0x80000000u;
+    if (i == n) {
+        sortWords(ints);
+        for (std::size_t k = 0; k < n; ++k)
+            items[k] = JSValue::int32(std::int32_t(ints[at(k)] ^ 0x80000000u));
+        return true;
     }
-    if (sub.b == 1 && sub.c == 2)
-        return 1;
-    if (sub.b == 2 && sub.c == 1)
-        return -1;
-    return 0;
+    if (n < 512)
+        return false;
+    constexpr std::uint64_t kTop = std::uint64_t(1) << 63;
+    Vec<std::uint64_t> keys(n);
+    unsigned zeros = 0;
+    for (std::size_t k = 0; k < n; ++k) {
+        const double d = items[k].asNumber();
+        std::uint64_t bits;
+        std::memcpy(&bits, &d, sizeof bits);
+        if (d != d)
+            return false;
+        if (d == 0)
+            zeros |= bits ? 1u : 2u;
+        keys[k] = bits ^ ((0 - (bits >> 63)) | kTop);
+    }
+    if (zeros == 3)
+        return false;
+    sortWords(keys);
+    for (std::size_t k = 0; k < n; ++k) {
+        const std::uint64_t key = keys[at(k)], bits = key ^ ((0 - (key >> 63 ^ 1)) | kTop);
+        double d;
+        std::memcpy(&d, &bits, sizeof d);
+        items[k] = JSValue::boxNumber(d);
+    }
+    return true;
 }
 
 NATIVE(arraySortImpl)
@@ -2268,13 +2302,6 @@ NATIVE(arraySortImpl)
             }
             return d < 0;
         }
-        if (x.isInt32() && y.isInt32() && x.asInt32() >= 0 && y.asInt32() >= 0) {
-            // Digits compare as text: 10 sorts before 9.
-            char bx[16], by[16];
-            std::snprintf(bx, sizeof bx, "%d", x.asInt32());
-            std::snprintf(by, sizeof by, "%d", y.asInt32());
-            return std::strcmp(bx, by) < 0;
-        }
         JSValue sx = toStringValue(vm, x);
         if (sx.isException()) {
             failed = true;
@@ -2296,11 +2323,13 @@ NATIVE(arraySortImpl)
     bool numbers = numeric != 0;
     for (std::size_t k = 0; k < items.size() && numbers; ++k)
         numbers = items[k].isNumber();
-    if (numbers && numeric > 0)
+    if (numbers && sortNumbers(items, numeric < 0))
+        ;  // (done)
+    else if (numbers && numeric > 0)
         mergeSort(items.data(), items.data() + items.size(), [](JSValue x, JSValue y) { return x.asNumber() - y.asNumber() < 0; });
     else if (numbers)
         mergeSort(items.data(), items.data() + items.size(), [](JSValue x, JSValue y) { return y.asNumber() - x.asNumber() < 0; });
-    else
+    else if (compare.isUndefined() ? !sortAsTexts(vm, items) : !sortByParts(vm, items, compare))
         mergeSort(items.data(), items.data() + items.size(), less);
     if (failed) {
         for (JSValue v : items)
@@ -2342,6 +2371,14 @@ NATIVE(arraySortImpl)
         }
     }
     const std::uint32_t n = a->length;
+    if (!a->boxed() && items.size() == n &&
+        std::all_of(items.begin(), items.end(), [&](JSValue v) { return a->ints() ? v.isInt32() : v.isNumber(); })) {
+        // An array of int32s or doubles stays one.
+        for (std::uint32_t i = 0; i < n; ++i)
+            a->store[i] = a->ints() ? items[i] : JSArray::rawOf(items[i]);
+        retain(self);
+        return self;
+    }
     a->vals();
     a->packed = 0;
     for (std::uint32_t i = 0; i < n; ++i) {
@@ -2623,7 +2660,9 @@ __attribute__((target("avx2"))) static const Char* findUnitsWide(const Char* p, 
 }
 #endif
 
-static std::size_t findUnits(StringView text, StringView sub, std::size_t start) noexcept
+}  // namespace
+
+std::size_t bi::findUnits(StringView text, StringView sub, std::size_t start) noexcept
 {
     if (sub.empty())
         return start;
@@ -2709,6 +2748,8 @@ static std::size_t findUnits(StringView text, StringView sub, std::size_t start)
             return StringView::npos;
     }
 }
+
+namespace {
 
 static bool sameUnits(StringView a, StringView b) noexcept
 {

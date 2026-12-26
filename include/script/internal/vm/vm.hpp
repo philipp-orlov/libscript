@@ -999,6 +999,9 @@ struct VM : EngineRuntime, RealmState
         JSValue callee = JSValue::undefined();
         JSValue self = JSValue::undefined();
         JSFunction* fn = nullptr;
+        /// After a call in a deferred frame: the compiled code whose function was found fit, and `this` as it gets it.
+        mutable const struct Tier1Code* fit = nullptr;
+        mutable JSValue bound = JSValue::undefined();
     };
     RepeatedCall prepareCall(JSValue callee, JSValue thisValue);
     /// One call of what `prepareCall` set up, from the same native frame.
@@ -1298,14 +1301,6 @@ struct VM : EngineRuntime, RealmState
     /// the text for them: an error made again in the same place takes that text, joined to its own first line.
     Vec<std::uint64_t> stackSeen;
     JSValue stackSeenText = JSValue::undefined();
-    /// Short strings a match cut out of a text twice running (`bi::partOf`), each where a hash of its units puts it,
-    /// so that the same text cut again is the same cell: no cell made, and one text held once. `recentTags` has the
-    /// hash of the last part that came to each place, kept or not: a part is kept when it comes a second time, so
-    /// parts that are all different (ids) cost a compare and make no traffic here. Each kept string holds a count; let
-    /// go of with the roots.
-    static constexpr std::size_t kRecentParts = 1024;
-    JSValue recentParts[kRecentParts];
-    std::uint32_t recentTags[kRecentParts] = {};
     bool typedLengthKnown(const JSObject* proto) const noexcept
     {
         return typedLengthEpoch == globalEpoch && proto && (proto == typedLengthProto[0] || proto == typedLengthProto[1]);

@@ -172,6 +172,7 @@ struct Fn
     CodeBlock* block = nullptr;
     std::set<String> captured;
     std::set<String> appended;  ///< the variables that build a string piece by piece (`appendedNames`)
+    std::uint32_t bound = ~0u;  ///< the last place a label was bound at
     std::vector<Scope> scopes;
     std::uint16_t top = 1;
     bool isArrow = false;
@@ -1135,9 +1136,19 @@ private:
         return at;
     }
     void jump(Label& label) { emitJump(Op::Jmp, 0, label); }
+    /// `reg += v`, for a variable that builds a string (`Op::Append`); the temporaries from `mark` on are the value's. Pieces
+    /// joined just now into one of those (`StrCat`) are appended themselves.
+    void append(std::uint16_t reg, std::uint16_t v, std::uint16_t mark)
+    {
+        Ins& last = fn_->block->code.back();
+        if (last.opcode() == Op::StrCat && last.a == v && v >= mark && fn_->bound != pc())
+            last = Ins::make(Op::AppendAll, reg, last.b, last.c);
+        else
+            emit(Op::Append, reg, v);
+    }
     void bind(Label& label)
     {
-        label.target = pc();
+        label.target = fn_->bound = pc();
         for (std::uint32_t at : label.patches)
             fn_->block->code[at].setJump(std::int32_t(label.target - (at + 1)));
         label.patches.clear();
@@ -3961,7 +3972,7 @@ std::uint16_t Compiler::binaryStep(const Node& n, int dst, int left)
         if (r.kind == Ref::Local && !r.binding->boxed && !r.checked && !r.isConst && r.binding->reg == dst && !viaWith(n.a->text)) {
             const std::uint16_t v = exprAny(*n.b);
             fn_->top = mark;
-            emit(Op::Append, std::uint16_t(dst), v);
+            append(std::uint16_t(dst), v, mark);
             return std::uint16_t(dst);
         }
     }
@@ -4351,9 +4362,10 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
                 else if (smallInt(*n.b) && immediateOp(op) != Op::Nop)
                     emit(immediateOp(op), reg, reg, std::uint16_t(std::int16_t(n.b->number)));
                 else {
+                    const std::uint16_t first = fn_->top;
                     const std::uint16_t v = exprAny(*n.b);
                     if (op == Op::Add && fn_->appended.count(target.text)) {
-                        emit(Op::Append, reg, v);
+                        append(reg, v, first);
                         if (!(unused && dst < 0))
                             emit(Op::Unshare, reg);
                     } else {

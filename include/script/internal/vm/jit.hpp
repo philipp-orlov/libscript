@@ -116,7 +116,7 @@ FastNative regexpTestNative() noexcept;
 /// `Array.prototype.includes` (data 0), `indexOf` (1) and `lastIndexOf` (2), and for the first two what they answer with no
 /// script run: `self` an array with no hole on the way, `from` an int32 or undefined; false for the rest.
 FastNative arrayIndexOfNative() noexcept;
-bool arraySearchQuick(JSValue self, JSValue needle, JSValue from, bool includes, JSValue* out) noexcept;
+bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool includes, JSValue* out) noexcept;
 int regexpTestQuick(VM& vm, JSValue self, JSValue str);
 /// The usual cases of `parseInt` (a number, a short decimal string), without a call: false for the rest.
 bool parseIntQuick(JSValue v, JSValue r, JSValue* out) noexcept;
@@ -257,6 +257,9 @@ CodeBlock* mergeInline(VM& vm, CodeBlock* code, std::uint32_t loop = ~0u);
 CodeBlock* tierUpBlock(VM& vm, struct JSFunction* f, CodeBlock* code);
 /// Run the top frame, which belongs to a compiled function, from the instruction at `index`. Returns what `run` would.
 JSValue enterTier1(VM& vm, Tier1Code* code, std::uint32_t index);
+/// The same from the start of `fr`, the top frame, after an `enterTier1` of this native frame: what the code returns, as a
+/// deferred frame holds it. 0 for an exception; one of C++ is thrown.
+std::uint64_t enterTier1Again(VM& vm, Frame* fr, const Tier1Code* code);
 
 /// The interpreter, restricted to one instruction of the top frame: used by compiled code for every instruction it does
 /// not translate itself. Returns the raw bits of `kStepFall` (went on to the next instruction), `kStepJump` (the frame's
@@ -324,6 +327,8 @@ JSArray* jitCaptureArguments(VM& vm, const CodeBlock* c, const JSValue* args, st
 int jitIn(VM& vm, std::uint32_t index);
 int jitToString(VM& vm, std::uint32_t index);
 int jitToConcat(VM& vm, std::uint32_t index);
+int jitAppendAll(VM& vm, std::uint32_t index);
+int jitAppend(VM& vm, std::uint32_t index);
 int jitStrCat(VM& vm, std::uint32_t index);
 int jitToNumber(VM& vm, std::uint32_t index);
 int jitUnary(VM& vm, std::uint32_t index);

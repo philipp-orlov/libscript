@@ -21,6 +21,8 @@ bool regexExec(const ecmascript::regex::Program& program, std::u16string_view in
 /// matcher (yet) or no memory for its stack. `at` is no more than the length.
 inline int regexRun(const ecmascript::regex::Program& program, std::u16string_view input, std::uint32_t at, ecmascript::regex::Matcher& matcher)
 {
+    if (program.refuses(input, at))
+        return 0;
     const ecmascript::regex::NativeMatcher* const m = program.native.load(std::memory_order_acquire);
     if (!m || matcher.poll || matcher.room < program.registers) [[unlikely]]
         return -1;

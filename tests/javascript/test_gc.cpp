@@ -350,6 +350,36 @@ TEST(garbageHeldThroughAnArrayGoes)
     CHECK(ctx.stats().liveObjects < before.liveObjects + 2000);  // of 480,000 made; 60 of the owners are kept
 }
 
+#if defined(__aarch64__)
+// Optimized code takes the value of a global that does not change for a constant. (x86-64 code is not told of a change: it
+// finds out at its next run.)
+TEST(whatAReplacedGlobalHeldGoesThoughItsReadersDoNotRunAgain)
+{
+    script::Context::Options options;
+    options.language = script::Language::JavaScript;
+    script::Context ctx(options);
+    ctx.global().set("collect", ctx.function("collect", [&](script::CallInfo&) {
+        ctx.collectGarbage();
+        return script::Value::undefined();
+    }));
+    ctx.eval("var cache; function make(k) { return Array.from({ length: 20000 }, (_, i) => ({ v: i + k })); } "
+             "function read(i) { return cache[i % 20000].v; } "
+             "function run(n) { let s = 0; for (let i = 0; i < n; i++) s += read(i); return s; } "
+             "function replaced(n) { const old = cache; let s = 0; "
+             "  for (let i = 0; i < n; i++) { if (i === 150000) { cache = make(1); collect(); collect(); collect(); } "
+             "    s += old[i % 20000].v + cache[i % 20000].v; } return s; } "
+             "cache = make(0); run(300000);");
+    const auto full = ctx.stats().liveObjects;
+    ctx.eval("cache = []");
+    ctx.collectGarbage();
+    ctx.collectGarbage();
+    CHECK(ctx.stats().liveObjects + 19000 < full);
+    // A frame that is in such code keeps what it has read.
+    ctx.eval("cache = make(0)");
+    CHECK_EQ(ctx.eval("run(300000); replaced(100000); replaced(200000)").toString(), std::string("3999850000"));
+}
+#endif
+
 // Compiled code pushes a frame without `new.target` when the function does not read it: what an earlier frame in the same
 // place left there may be a function that a collection freed, with its memory given back.
 TEST(whatAnOldFrameLeftIsNotTakenForACell)

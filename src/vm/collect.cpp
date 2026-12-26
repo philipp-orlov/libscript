@@ -735,6 +735,11 @@ void VM::collect(bool paced) noexcept
     // of calls that are over would keep garbage.
     const bool stack = paced || !ctx.askedByHost || frameTop != frameBase || ctx.callDepth || runningJobs_ ||
                        ctx.activeEngine != EngineKind::None;
+    // Code taken out of use goes first: it would keep the values it was made with.
+    if (stack)
+        releaseRetiredCodeOffStack();
+    else
+        releaseRetiredCode();
     {
         Tracer t(*this);
         // The registers of this function's callers that a call keeps, on the stack. (Cleared first: `setjmp` leaves parts of it

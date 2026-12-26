@@ -1761,12 +1761,12 @@ private:
     /// Uids of blocks with optimized code no longer in use (`noteRetiredCode`); a block that dies first is not found.
     Vec<std::uint64_t> retiredCode_;
     void releaseRetiredCode() noexcept;
-    /// The retired code of blocks with no frame on the stack, while script runs (after a collection).
+    /// The retired code of blocks with no frame on the stack, while script runs (before a collection).
     void releaseRetiredCodeOffStack() noexcept;
     /// No frame is left and compiled code fills most of its limit: the compiled code of functions not entered over the
     /// last `kColdAge` full collections goes; they run in the interpreter and are compiled again when hot again.
     void dropColdCode() noexcept;
-    /// Raise every compiled block's `codeAge` (a full collection).
+    /// Raise every compiled block's `codeAge` (a full collection), and take outdated optimized code out of use.
     void ageCode() noexcept;
     void dropCopies() noexcept;
     static constexpr std::uint8_t kColdAge = 8;

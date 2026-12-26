@@ -751,7 +751,9 @@ reads the frame. The rules:
 Compiled code and code blocks still count: a closure, a frame and other code hold them. The counts between code blocks are
 taken away before a collection chooses its roots, so the code of a dead program does not keep itself. Code that a collection
 finds dead goes at once (`freeOrphanCode`), unless a frame runs it. Optimized code that is replaced waits until no frame is in
-it (`retiredCode_`). While such code is on its way out through `scriptVmOptExit`, it does not go (`Tier2Code::leaving`).
+it (`retiredCode_`). A collection takes optimized code out of use when a value that the code took for constant has changed
+and no frame is in its block (`ageCode`). The next collection frees that code before it marks, and so the old value too. (On
+x86-64 the code stays until it runs again.) While such code is on its way out through `scriptVmOptExit`, it does not go (`Tier2Code::leaving`).
 
 ### Testing
 

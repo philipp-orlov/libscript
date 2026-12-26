@@ -1479,7 +1479,7 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header, 
 /// and each time is worth more of them.
 std::int32_t lookAgain(const VM& vm, const CodeBlock& code) noexcept
 {
-    return std::min(std::max(1, vm.tier2Threshold / 8), std::max(25, 8000 / std::int32_t(code.code.size() + 1)));
+    return std::min(std::max(1, vm.tier2Threshold / 8), std::max(3, 8000 / std::int32_t(code.code.size() + 1)));
 }
 
 /// The baseline code's counter ran out at the function's entry (`header` is ~0u) or a loop's back edge: compile the
@@ -1567,7 +1567,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             return nullptr;
         }
 #endif
-        const bool active = code->tier2 && !code->tier2->retired && !wanted && (copied || code->tier1->entry == code->tier2->entry);
+        const bool active = code->tier2 && !code->tier2->retired && !wanted && !code->tier1->graphJob && (copied || code->tier1->entry == code->tier2->entry);
         code->constructed = code->constructed || fr->construct;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (!active && std::getenv("T2MAX") && tier2Compiles >= std::atoi(std::getenv("T2MAX"))) {
@@ -12147,6 +12147,11 @@ void VM::ageCode() noexcept
     codeByUid_.forEach([this](std::uint64_t, CodeBlock* code) {
         if (code->tier1 && code->codeAge < 255)
             ++code->codeAge;
+        // Optimized code that took for constant what has changed would leave at its next run: out of use now, so that the
+        // next collection frees it with the old value, whether it runs again or not. A frame in it leaves it itself.
+        if (const Tier2Code* t = code->tier2; t && t->patched && !t->retired && t->outdated(globalEpoch) &&
+                                              std::none_of(frameBase, frameTop, [&](const Frame& f) { return f.code == code; }))
+            retireTier2(*this, code);
 #if defined(__aarch64__)
         // (Code that nothing came back for: the block is compiled again when it is hot again.)
         if (code->tier1 && code->codeAge > 2 && code->tier1->graphJob && graphJobDone(code->tier1->graphJob))

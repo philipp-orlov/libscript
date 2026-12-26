@@ -61,6 +61,7 @@ class Arena
 {
 public:
     Arena() = default;
+    ~Arena();
     Arena(const Arena&) = delete;
     Arena& operator=(const Arena&) = delete;
     template <class T>
@@ -122,16 +123,14 @@ private:
             return unsigned(bytes ? (bytes - 1) / 16 : 0);
         return bytes <= 2048 ? kSmall : kSmall + 64 - unsigned(__builtin_clzll(bytes - 1)) - kLeastLog;
     }
-    void more(std::size_t bytes)
-    {
-        const std::size_t size = std::max(bytes, kPiece);
-        pieces_.emplace_back(new char[size]);
-        at_ = pieces_.back().get();
-        end_ = at_ + size;
-    }
+    void more(std::size_t bytes);
     Free* free_[kSmall + 40] = {};
-    static constexpr std::size_t kPiece = 60 * 1024;
-    std::vector<std::unique_ptr<char[]>> pieces_;
+    static constexpr std::size_t kPiece = std::size_t(64) << 10;
+    struct Piece { Piece* next; };
+    struct Pool;
+    static Pool& pool();
+    Piece* taken_ = nullptr;                      ///< pieces of the pool
+    std::vector<std::unique_ptr<char[]>> large_;  ///< buffers no piece has room for (with a sanitizer, all)
     char* at_ = nullptr;
     char* end_ = nullptr;
 };

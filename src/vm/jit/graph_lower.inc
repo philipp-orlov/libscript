@@ -1309,7 +1309,7 @@ struct GraphLower
     {
         using namespace graph;
         const std::uint32_t base = code.code[i_].a, end = F.blocks[b_].end;
-        if (es.empty() || !es[0].next || noted(i_, note::Other))
+        if (es.empty() || i_ <= noRun_ || std::any_of(es.begin(), es.end(), [](const PutEntry& e) { return !e.next; }))
             return false;
         std::vector<Key> names;
         std::uint32_t last = i_;
@@ -1329,6 +1329,11 @@ struct GraphLower
         }
         if (names.size() < 2)
             return false;
+        if (noted(i_, note::Other)) {
+            // Objects of other shapes came, and will for the names behind this one too.
+            noRun_ = last;
+            return false;
+        }
         // Those of the shapes the place knows that go the whole way.
         List<PutEntry> all;
         for (PutEntry e : es) {
@@ -1364,6 +1369,7 @@ struct GraphLower
     }
     std::uint32_t runNext_ = 1, runLast_ = 0;  ///< the instructions whose stores the last run has made plain ones
     std::uint32_t runSlot_ = 0;                ///< the slot of the next of them
+    std::uint32_t noRun_ = 0;                  ///< up to this instruction no run begins
     /// A store that has met several shapes, some of which gain the property.
     bool putPoly(Id o)
     {

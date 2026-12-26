@@ -4083,12 +4083,13 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
     p.phis();
     p.dead();
     checked("build");
-    for (int round = 0; round < 3; ++round) {
+    // (A third round finds next to nothing, nor do the kinds in the second: a tenth of what a compile takes.)
+    for (int round = 0; round < 2; ++round) {
         p.types();
         if (on('v'))
             p.values();
         checked("values");
-        const bool more = on('k') && p.kinds();
+        const bool more = on('k') && round == 0 && p.kinds();
         checked("shapes known");
         if ((!on('m') || !p.memory()) && !more)
             break;

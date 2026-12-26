@@ -216,6 +216,30 @@ struct Pass
     }
     bool toInt(Node& n, std::int64_t v) { return toConst(n, NOp::KI32, std::uint32_t(std::int32_t(v)), ty::Int); }
     bool toBool(Node& n, bool v) { return toConst(n, NOp::KI32, v, ty::Bool); }
+    std::vector<std::uint8_t> held_;  ///< per node: 1: seen by `hold`, 2: a guard that stays though nothing reads it
+    /// What is known of `v` decides something, which no longer reads `v`: the guards that make it so are to stay.
+    void hold(Id v)
+    {
+        if (v == kNo)
+            return;
+        held_.resize(g.nodes.size(), 0);
+        std::vector<Id> work{v};
+        while (!work.empty()) {
+            const Id x = g.real(work.back());
+            work.pop_back();
+            if (x == kNo || held_[x])
+                continue;
+            held_[x] = (g.flags(x) & nf::Guard) && onlyValue(g.nodes[x].op) ? 2 : 1;
+            g.eachIn(g.nodes[x], [&](Id y) { work.push_back(y); });
+        }
+    }
+    /// The truth value `n`, by what is known of its operands.
+    bool decided(Node& n, bool v)
+    {
+        hold(n.in[0]);
+        hold(n.in[1]);
+        return toBool(n, v);
+    }
     bool toDbl(Node& n, double v) { return toConst(n, NOp::KF64, bitsOf(v != v ? std::nan("") : v), ty::Dbl); }
     static bool compare(std::uint8_t cc, std::int64_t a, std::int64_t b)
     {
@@ -406,7 +430,7 @@ struct Pass
             break;
         case NOp::CmpI:
             if (ki) toBool(n, compare(n.cond, i, k));
-            else if (!imm && a == b) toBool(n, compare(n.cond, 0, 0));
+            else if (!imm && a == b) decided(n, compare(n.cond, 0, 0));
             break;
         case NOp::CkI:
             if (ki && compare(n.cond, i, k)) n.op = NOp::Dead;
@@ -424,13 +448,13 @@ struct Pass
             break;
         case NOp::CmpT:
             if (x->op == NOp::KTag && imm) toBool(n, (x->imm == n.imm) == (n.cond == EQ));
-            else if (!imm && a == b) toBool(n, n.cond == EQ);
-            else if (imm && tx && !(tx & typeOf(JSValue::raw(n.imm)))) toBool(n, n.cond == NE);
+            else if (!imm && a == b) decided(n, n.cond == EQ);
+            else if (imm && tx && !(tx & typeOf(JSValue::raw(n.imm)))) decided(n, n.cond == NE);
             break;
         case NOp::Nullish:
             if (x->op == NOp::KTag) toBool(n, JSValue::raw(x->imm).isNullish());
-            else if (tx && !(tx & (ty::Undef | ty::Null))) toBool(n, false);
-            else if (tx && !(tx & ~(ty::Undef | ty::Null))) toBool(n, true);
+            else if (tx && !(tx & (ty::Undef | ty::Null))) decided(n, false);
+            else if (tx && !(tx & ~(ty::Undef | ty::Null))) decided(n, true);
             break;
         case NOp::StrictEq: {
             // `typeof v === "number"`: a look at v. (The names, by `VM::typeofName`'s numbers; symbols and BigInts are left.)
@@ -438,7 +462,7 @@ struct Pass
                 // Of two that share no kind (a number is one kind, whatever holds it).
                 const std::uint16_t ta = std::uint16_t(tx & ty::Num ? tx | ty::Num : tx), tb = y ? known(b) : std::uint16_t(ty::Any);
                 if (y && ta && tb && !(ta & (tb & ty::Num ? tb | ty::Num : tb))) {
-                    toBool(n, false);
+                    decided(n, false);
                 } else if (y && y->op == NOp::KTag && !(tb & ~(ty::Sym | ty::Obj | ty::Bool | ty::Undef | ty::Null))) {
                     // (These are only themselves.)
                     n.op = NOp::CmpT, n.cond = EQ;
@@ -460,19 +484,19 @@ struct Pass
         }
         case NOp::IsTypeOf: {
             static constexpr std::uint16_t of[8] = {ty::Undef | ty::Hole | ty::Uninit, ty::Null | ty::Obj, ty::Bool, ty::Num, ty::Str, 0, 0, ty::Obj};
-            if (tx && !(tx & of[n.aux])) toBool(n, false);
-            else if (tx && !(tx & ~of[n.aux]) && !(tx & ty::Obj)) toBool(n, true);
+            if (tx && !(tx & of[n.aux])) decided(n, false);
+            else if (tx && !(tx & ~of[n.aux]) && !(tx & ty::Obj)) decided(n, true);
             break;
         }
         case NOp::IsType:
-            if (tx && !(tx & n.aux)) toBool(n, false);
-            else if (tx && !(tx & ~n.aux)) toBool(n, true);
+            if (tx && !(tx & n.aux)) decided(n, false);
+            else if (tx && !(tx & ~n.aux)) decided(n, true);
             break;
         case NOp::Truth:
             if (x->op == NOp::BoxBool) return x->in[0];
             if (tx == ty::Bool) { n.op = NOp::UntagBool; break; }
-            if (tx && !(tx & ~(ty::Obj | ty::Sym))) { toBool(n, true); break; }
-            if (tx && !(tx & ~(ty::Undef | ty::Null))) { toBool(n, false); break; }
+            if (tx && !(tx & ~(ty::Obj | ty::Sym))) { decided(n, true); break; }
+            if (tx && !(tx & ~(ty::Undef | ty::Null))) { decided(n, false); break; }
             // (What it may be, for the test: true only behind what says so.)
             n.aux = tx;
             if (tx != x->type) n.flag |= kFPin;
@@ -486,13 +510,13 @@ struct Pass
             }
             break;
         case NOp::CkType:
-            if (x->type && !(x->type & ~n.aux)) n.op = NOp::Dead;
+            if (x->type && !(x->type & ~n.aux)) hold(a), n.op = NOp::Dead;
             break;
         case NOp::CkBits:
             if (x->op == NOp::KTag && x->imm == n.imm) n.op = NOp::Dead;
             break;
         case NOp::CkNotBits:
-            if (tx && !(tx & typeOf(JSValue::raw(n.imm)))) n.op = NOp::Dead;
+            if (tx && !(tx & typeOf(JSValue::raw(n.imm)))) hold(a), n.op = NOp::Dead;
             break;
         case NOp::NegF: if (x->op == NOp::KF64) toDbl(n, -dbl(x->imm)); break;
         case NOp::AddF: if (x->op == NOp::KF64 && y->op == NOp::KF64) toDbl(n, dbl(x->imm) + dbl(y->imm)); break;
@@ -1859,7 +1883,7 @@ struct Pass
     bool shapesOfFn(const Node& n, const Node& read, Set& to, std::uint64_t& fn) const
     {
         const bool code = n.op == NOp::IsFn || n.op == NOp::CkFn;
-        if ((read.flag & kFTable) && n.op != NOp::IsFn)
+        if (((read.flag & kFTable) && n.op != NOp::IsFn) || g.gets[read.aux].empty())
             return false;  // (by the table too another shape's may be it)
         fn = 0;
         bool one = true;
@@ -2108,6 +2132,9 @@ struct Pass
                 for (std::uint32_t k = g.states[b.state].first, e = k + g.states[b.state].count; k < e; ++k)
                     use(g.regs[k].second);
         }
+        for (Id v = 0; v < held_.size(); ++v)
+            if (const Id x = held_[v] == 2 ? g.real(v) : kNo; x != kNo && g.nodes[x].op != NOp::Dead)
+                use(x);
         while (!work.empty()) {
             const Node& n = g.nodes[work.back()];
             work.pop_back();
@@ -2797,11 +2824,11 @@ struct Pass
                     const bool yes = never(std::uint8_t(n.cond ^ 1));
                     if (n.op == NOp::CkI) {
                         if (yes)
-                            n.op = NOp::Dead, keep = false;
+                            hold(n.in[0]), hold(n.in[1]), n.op = NOp::Dead, keep = false;
                         else
                             addBound(way, n, n.cond), holds(way, b);
                     } else if (yes || never(n.cond)) {
-                        toBool(n, yes);
+                        decided(n, yes);
                     }
                     break;
                 }

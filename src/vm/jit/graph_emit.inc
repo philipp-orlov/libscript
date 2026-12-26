@@ -203,7 +203,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         if (current && x.kind != 2 && code->tier1->graphJob) {
             // What replaces it is being made, or ready.
             if (!graphJobDone(code->tier1->graphJob))
-                code->tier2Counter = std::min(code->tier2Counter, 300);
+                code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
             else if (!replaceTier2(*vm, code, fr))
                 retireTier2(*vm, code);
         } else if (current && (x.kind == 2 || enough || table->total > 40 + 4 * pay)) {
@@ -217,9 +217,9 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
                 retireTier2(*vm, code);
             if ((news || x.kind == 2) && code->tier2Tries)
                 --code->tier2Tries;
-            code->tier2Counter = std::min(code->tier2Counter, 300);
-        } else if (code->tier2Counter > 60) {
-            code->tier2Counter = 60;  // a loop goes back in soon
+            code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
+        } else if (code->tier2Counter > kBackAfter) {
+            code->tier2Counter = kBackAfter;  // a loop goes back in soon
         }
         if (x.kind == 0 || (x.kind == 2 && x.undoBy == 0)) {
             const std::uint64_t step = handOverStep(*vm, stepInstruction(*vm, x.bc));

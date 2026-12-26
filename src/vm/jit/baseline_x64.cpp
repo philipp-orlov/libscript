@@ -1483,6 +1483,10 @@ std::int32_t lookAgain(const VM& vm, const CodeBlock& code) noexcept
     return std::min(std::max(1, vm.tier2Threshold / 8), std::max(3, 8000 / std::int32_t(code.code.size() + 1)));
 }
 
+/// The rounds of a loop in the baseline code, after optimized code was left there, until it is looked at again for a way in: a
+/// frame often comes to a loop that has none.
+constexpr std::int32_t kBackAfter = 60;
+
 /// The baseline code's counter ran out at the function's entry (`header` is ~0u) or a loop's back edge: compile the
 /// optimizing tier if it is not there, and return the way into it from the loop, if there is one.
 extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
@@ -1531,7 +1535,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         const bool wanted = code->tier2 && code->tier2->graph && header != 0xFFFFFFFFu && !code->tier2->osrAddress(header);
         // It has to have run for as long as a compile takes, more so with each made.
         if (wanted && !code->tier2->retired) {
-            constexpr std::uint32_t kRounds = 300;
+            constexpr std::uint32_t kRounds = kBackAfter;
             // (The rounds of one loop, which those of others take from, so that it has to have a fifth of them all: a call goes
             // round many short loops once.)
             constexpr std::uint32_t kOthers = kRounds / 4;
@@ -1546,6 +1550,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             }
             if (t.waitHead != header || t.graphWait < 4 * code->code.size() * (t.graphHeads.size() + 1)) {
                 code->tier2Counter = kRounds;
+                code->hotness = std::min(code->hotness, 0x10000000u) + kRounds;  // (`Entered`)
                 return nullptr;
             }
         }
@@ -1557,11 +1562,12 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
 #else
         constexpr bool brief = false;  // (no graph tier)
 #endif
-        struct Entered  // (what is left of this call counts from here on)
+        struct Entered  // (`hotness` at the next time here: the rounds of this call, with those before now)
         {
             CodeBlock* code;
-            ~Entered() { code->hotness = std::uint32_t(std::max(0, code->tier2Counter)); }
-        } const entered{code};
+            std::uint32_t before;
+            ~Entered() { code->hotness = before + std::uint32_t(std::max(0, code->tier2Counter)); }
+        } const entered{code, header == 0xFFFFFFFFu ? 0 : std::min(code->hotness, 0x10000000u)};
 #if defined(__aarch64__)
         if (!copied && code->tier1->graphJob && !graphJobDone(code->tier1->graphJob)) {
             code->tier2Counter = lookAgain(*vm, *code);
@@ -1648,7 +1654,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         if (to)
             noteLoopEntered(*code->tier1, header);
         // A generator may go on in the baseline code (a guard failed, or it threw): a loop is entered again after a few rounds.
-        code->tier2Counter = code->tier2->graph ? 300 : !(code->flags & CodeBlock::kGenerator) ? 0x40000000 : to ? 3 : 1000;
+        code->tier2Counter = code->tier2->graph ? kBackAfter : !(code->flags & CodeBlock::kGenerator) ? 0x40000000 : to ? 3 : 1000;
         return to;
     } catch (...) {
         return nullptr;

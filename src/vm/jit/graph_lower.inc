@@ -968,8 +968,21 @@ struct GraphLower
         return shapeLessons_ != 0;
     }
     int shapeLessons_ = -1;
-    /// The function a known object has under a name (a static method, `Math.floor`, a table of functions), taken for a
-    /// constant and watched. Not of an object that holds anything but functions: a write to any of it ends the watch.
+    /// Whether `v`, which `holder` has under the name `atom` and which is no function, is likely to stay. (The watch gives the
+    /// holder a shape of its own: not an object of a class, which others of the class are read together with.)
+    bool constantValue(const JSObject* holder, JSValue v, std::uint32_t atom) const
+    {
+        if (v.isCell() && !isObject(v) && !isString(v))
+            return false;
+        if (holder->cls() != ObjClass::Function && const_cast<JSObject*>(holder)->proto(B.vm_) != B.vm_.protos.object)
+            return false;
+        for (std::uint32_t i = 0; i < code.code.size(); i = opt::nextOf(code, i))
+            if (code.code[i].opcode() == Op::PutProp && code.code[i].b == atom)
+                return false;
+        return true;
+    }
+    /// What a known object has under a name (a static method, `Math.floor`, `Color.RED`), taken for a constant and watched. A
+    /// write to any of the object ends the watch: one that holds more than functions gets no second one.
     bool constantRead()
     {
         using namespace graph;
@@ -989,7 +1002,7 @@ struct GraphLower
                 return false;
             std::uint8_t attrs = 0;
             if (const JSValue* slot = holder->findOwn(vm, key, &attrs)) {
-                if ((attrs & attr::kAccessor) || !isFunction(*slot))
+                if ((attrs & attr::kAccessor) || (!isFunction(*slot) && !constantValue(holder, *slot, in.c)))
                     return false;
                 f = *slot;
                 break;
@@ -1003,14 +1016,15 @@ struct GraphLower
                 p->forEachOwn(vm, [&](Key, std::uint8_t attrs, JSValue v) {
                     table = table && ((attrs & attr::kAccessor) || !(attrs & attr::kWritable) || isFunction(v));
                 });
-            if (!table)
+            if ((!table || !isFunction(f)) && p->rare() && p->rare()->watchBroken)
                 return false;
             if (p == holder)
                 break;
         }
         if (!vm.watchMethod(o, holder))
             return false;
-        B.holdValue(f);
+        if (f.isCell())
+            B.holdValue(f);
         ckEpoch();
         def(konst(f));
         return true;
@@ -2617,9 +2631,14 @@ struct GraphLower
         const bool fixed = proto.key == B.vm_.atoms.prototype && !(proto.attrs & (attr::kWritable | attr::kConfigurable)) &&
                            !(static_cast<JSFunction*>(asObject(p.fn))->code->flags & CodeBlock::kDerived);
         const bool own = std::any_of(p.stores.begin(), p.stores.end(), [](const auto& st) { return st.own != nullptr; });
-        const Id tok = fixed && !own ? kNo : ckShape(f, p.fnShape);
-        if (!fixed)
-            ckBits(ldSlot(f, p.fnShape, 2, asObject(p.fn)->h.aux, tok), p.proto.bits);
+        // (Another function's is watched, while nobody has written to a property of the function.)
+        JSObject* const fn = asObject(p.fn);
+        const bool watched = !fixed && !own && !fn->rareOf(B.vm_).watchBroken && B.vm_.watchMethod(fn, fn);
+        if (watched)
+            ckEpoch();
+        const Id tok = (fixed || watched) && !own ? kNo : ckShape(f, p.fnShape);
+        if (!fixed && !watched)
+            ckBits(ldSlot(f, p.fnShape, 2, fn->h.aux, tok), p.proto.bits);
         std::sort(p.cells.begin(), p.cells.end());
         p.cells.erase(std::unique(p.cells.begin(), p.cells.end()), p.cells.end());
         for (ValidityCell* c : p.cells)

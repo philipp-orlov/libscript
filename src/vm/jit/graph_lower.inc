@@ -59,7 +59,7 @@ struct GraphLower
     Baseline& B;
     const CodeBlock& code;
     const graph::Front& F;
-    const std::vector<std::uint8_t>& notes;
+    std::vector<std::uint8_t>& notes;
     const WaitingFrame& waiting;
     graph::Graph G;
     /// The shapes of a read of several (`LdPoly`), by `aux`.
@@ -77,7 +77,7 @@ struct GraphLower
     std::uint32_t defAt_ = 0;           // the front's next value
     bool ended_ = false;
 
-    GraphLower(Baseline& base, const graph::Front& f, const std::vector<std::uint8_t>& n, const WaitingFrame& w)
+    GraphLower(Baseline& base, const graph::Front& f, std::vector<std::uint8_t>& n, const WaitingFrame& w)
         : B(base), code(*f.code), F(f), notes(n), waiting(w)
     {
         G.code = f.code;
@@ -228,6 +228,22 @@ struct GraphLower
         default: return false;
         }
     }
+    /// What computes with numbers or compares them, whole ones or not.
+    static bool takesNumbers(Op op)
+    {
+        switch (op) {
+        case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::AddI: case Op::SubI: case Op::MulI: case Op::Neg:
+        case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge: case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe:
+        case Op::JNotLt: case Op::JNotLe: case Op::JNotGt: case Op::JNotGe: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI:
+        case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI: return true;
+        default: return false;
+        }
+    }
+    /// Whether `x` was read from a property whose name holds fractions somewhere (`VM::fractionNames`).
+    bool fromFractions(const graph::FVal& x) const
+    {
+        return x.kind == graph::FVal::Def && code.code[x.at].opcode() == Op::GetProp && B.vm_.holdsFractions(code.atoms[code.code[x.at].c]);
+    }
     void guess()
     {
         using namespace graph;
@@ -298,6 +314,13 @@ struct GraphLower
                                 strBase_.push_back(F.real(base));
                         }
                     }
+                    if (round == 0 && takesNumbers(in.opcode()) && !noted(i, note::NotInt))
+                        for (std::uint16_t r : F.eff[i].rd)
+                            if (name[r] != kNo && fromFractions(F.vals[F.real(name[r])])) {
+                                if (notes.empty())
+                                    notes.assign(code.code.size() + nregs, 0);
+                                notes[i] |= note::NotInt;
+                            }
                     const auto& wr = F.eff[i].wr;
                     for (std::size_t k = 0; k < wr.size(); ++k)
                         join(def + Id(k), predict(i, k, name));

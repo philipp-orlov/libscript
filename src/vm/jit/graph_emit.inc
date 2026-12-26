@@ -47,6 +47,35 @@ struct GraphExits
 /// Bytes the exit routine saves below the stack pointer: x0-x30 and v0-v30 by number.
 constexpr std::int32_t kGraphSave = 8 * 64;
 
+/// The instruction at `i` was given a fraction in place of a whole number: when it came from a property, its name holds
+/// fractions (`VM::fractionNames`); when it came from an array, the other reads of what that register holds are told too.
+void noteFractions(VM& vm, const CodeBlock& code, const JSValue* R, std::uint32_t i)
+{
+    for (std::uint16_t r : opt::effectsOf(code, i).rd) {
+        if (!R[r].isDouble())
+            continue;
+        for (std::uint32_t k = i, left = 200; k-- > 0 && left--;) {
+            const Ins& in = code.code[k];
+            const opt::Effects e = opt::effectsOf(code, k);
+            if (std::find(e.wr.begin(), e.wr.end(), r) == e.wr.end())
+                continue;
+            if (in.opcode() == Op::Mov) {
+                r = in.b;
+                continue;
+            }
+            if (in.opcode() == Op::GetProp) {
+                const std::uint32_t bit = VM::nameBit(code.atoms[in.c]);
+                vm.fractionNames[bit >> 6] |= std::uint64_t(1) << (bit & 63);
+            } else if (in.opcode() == Op::GetElem) {
+                for (std::uint32_t j = 0; j < code.code.size(); j = opt::nextOf(code, j))
+                    if (code.code[j].opcode() == Op::GetElem && code.code[j].b == in.b)
+                        code.tier1->graphNotes[j] |= graph::note::NotInt;
+            }
+            break;
+        }
+    }
+}
+
 extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table, std::uint32_t at, std::uint64_t* saved)
 {
     GraphExit& x = table->exits[at];
@@ -126,6 +155,8 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
             std::uint8_t& n = code->tier1->graphNotes[x.teach];
             fresh = (note & ~n) != 0;
             n |= note;
+            if (fresh && note == graph::note::NotInt && x.teach < code->code.size())
+                noteFractions(*vm, *code, fr->R, x.teach);
         }
         ++x.taken;
         ++table->total;
@@ -3410,7 +3441,7 @@ struct GraphJob
         std::unique_ptr<GraphEmit> emit;
     };
     CodeBlock* code;
-    const std::vector<std::uint8_t> notes;
+    std::vector<std::uint8_t> notes;
     Vec<const void*> rests;  ///< the watched things that the graphs rest on (`VM::compileRests`)
     Baseline B;
     std::vector<std::unique_ptr<Piece>> pieces;

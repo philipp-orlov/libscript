@@ -1535,6 +1535,40 @@ struct GraphLower
         ObjClass cls;
         return !(ep & ~(elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray)) && !oneClass(ep, &cls);
     }
+    /// What the place in hand found last under a private name, while objects of that shape live; null for no such place.
+    const PrivateCache* privateSite()
+    {
+        if (!(code.flags & CodeBlock::kPrivate) || i_ >= code.privCaches.size())
+            return nullptr;
+        const PrivateCache& pc = code.privCaches[i_];
+        return pc.key && pc.shape && B.liveShape(pc.shape) ? &pc : nullptr;
+    }
+    /// The object of a private name's place, its name and shape looked at; the check of the shape goes to `tok`.
+    Id privateBase(const PrivateCache& pc, unsigned object, unsigned name, Id* tok)
+    {
+        const JSValue key = JSValue::cell(reinterpret_cast<CellPtr>(const_cast<void*>(pc.key)));
+        B.holdValue(key);
+        ckBits(asTag(reg(name)), key.bits);
+        const Id o = asTag(reg(object));
+        *tok = ckShape(o, pc.shape);
+        return o;
+    }
+    /// `#x = v` of a class body, and a private method: the field added the way the place added it last.
+    bool defPrivate()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const PrivateCache* pc = noted(i_, note::Shape | note::Other | note::Miss) ? nullptr : privateSite();
+        if (!pc || !pc->next || !B.liveShape(pc->next) || pc->index >= B.liveShape(pc->shape)->aux)
+            return false;
+        Id tok;
+        const Id o = privateBase(*pc, in.a, in.b, &tok);
+        make1(NOp::CkFlags, 0, o, 0, cellflags::kIsProto | cellflags::kNotExtensible, tok);
+        const Id v = make(NOp::StAdd, 0, o, asTag(reg(in.c)), tok);
+        at(v).imm = std::uint64_t(pc->shape) << 32 | pc->index;
+        at(v).aux = pc->next;
+        return true;
+    }
     bool getElem()
     {
         using namespace graph;
@@ -1546,20 +1580,20 @@ struct GraphLower
             def(callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadKeyed), {CCallee::kVm, 0, 1}, asTag(reg(in.b)), asTag(reg(in.c))));
             return true;
         }
-        if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses()))
-            return false;
-        if (B.ssaPrivateSite(i_)) {
-            const PrivateCache& pc = code.privCaches[i_];
-            const Shape* s = B.liveShape(pc.shape);
-            if (!s || noted(i_, note::Shape))
-                return false;
-            const JSValue key = JSValue::cell(reinterpret_cast<CellPtr>(const_cast<void*>(pc.key)));
-            B.holdValue(key);
-            ckBits(asTag(reg(in.c)), key.bits);
-            const Id o = asTag(reg(in.b));
-            def(ldSlot(o, pc.shape, pc.index, s->aux, ckShape(o, pc.shape)));
+        if (const PrivateCache* pc = noted(i_, note::Other | note::Miss) ? nullptr : privateSite()) {
+            if (noted(i_, note::Shape)) {
+                // Objects of several shapes (of classes that extend the one with the name): by the table.
+                const Id o = asTag(reg(in.b));
+                def(readTable(o, asTag(reg(in.c)), ckObj(o), 0));
+                return true;
+            }
+            Id tok;
+            const Id o = privateBase(*pc, in.b, in.c, &tok);
+            def(ldSlot(o, pc->shape, pc->index, B.liveShape(pc->shape)->aux, tok));
             return true;
         }
+        if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses()))
+            return false;
         const Id o = asTag(reg(in.b));
         if (ep == elemprof::kString) {
             if (noted(i_, note::Miss))
@@ -1642,6 +1676,20 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
+        if (const PrivateCache* pc = noted(i_, note::Other | note::Miss) ? nullptr : privateSite()) {
+            if (noted(i_, note::Shape))
+                return false;
+            Id tok;
+            const Id o = privateBase(*pc, in.a, in.b, &tok);
+            const std::uint32_t inside = B.liveShape(pc->shape)->aux;
+            const Id x = asTag(reg(in.c));
+            const Id out = pc->index >= inside ? make(NOp::LdOut, 0, o, tok) : kNo;
+            const Id v = make(NOp::StSlot, 0, o, x, tok);
+            at(v).in[3] = out;
+            at(v).imm = std::uint64_t(pc->shape) << 32 | pc->index;
+            at(v).aux = inside;
+            return true;
+        }
         if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses()))
             return false;
         const std::uint16_t ep = elemKinds();
@@ -2933,6 +2981,10 @@ struct GraphLower
 #endif
                 generic();
             }
+            return;
+        case Op::DefPrivate: case Op::DefPrivMethod:
+            if (!defPrivate())
+                generic();
             return;
         case Op::PutProp: case Op::InitProp:
             if (!putProp()) {

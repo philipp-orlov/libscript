@@ -186,6 +186,12 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         if (const Ins& in = code->code[x.bc]; note == graph::note::Shape && x.teach == x.bc && in.opcode() == Op::GetProp && !isObject(fr->R[in.b]))
             if ((&in)[1].opcode() == Op::Cache && !fr->R[in.b].isNullish())
                 code->caches[(&in)[1].a].flags |= InlineCache::kPrimitive;
+        if (const Ins& in = code->code[x.bc]; (note & graph::note::Miss) && x.teach == x.bc && (in.opcode() == Op::GetElem || in.opcode() == Op::PutElem)) {
+            // A hole in an array of a class, or one with properties: the code made next knows its shape (`GraphSeen::holes`).
+            const JSValue v = fr->R[in.opcode() == Op::GetElem ? in.b : in.a];
+            if (isObject(v) && asObject(v)->cls() == ObjClass::Array && vm->plainHoles(static_cast<JSArray*>(asObject(v))))
+                vm->noteHoleShape(code, x.bc, static_cast<JSArray*>(asObject(v)));
+        }
         if (note) {
             if (code->tier1->graphNotes.empty())
                 code->tier1->graphNotes.assign(code->code.size() + code->nregs, 0);

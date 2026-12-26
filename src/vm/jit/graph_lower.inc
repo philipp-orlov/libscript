@@ -1979,7 +1979,8 @@ struct GraphLower
         const std::uint16_t tx = think(in.c);
         if (!oneClass(ep, &cls)) {
             // The most general of them in place (what arrays of whole numbers turn into), the others by the runtime.
-            if (noted(i_, note::Miss))
+            // (A way out of this very node notes both; a hole met by the node for one class is stored into here.)
+            if (noted(i_, note::Miss) && noted(i_, note::Shape))
                 return false;
             const Id idx = index(in.b);
             const Id x = asTag(reg(in.c));

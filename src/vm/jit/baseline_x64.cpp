@@ -1968,7 +1968,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
             // `super(n)` of a class of arrays: the array at once, with the prototype `this` was made with.
             vm.stackTop = R + code->nregs;
             JSObject* proto = asObject(R[base + 1])->proto(vm);
-            JSArray* a = vm.newFreshArray(nullptr, 0, argc ? std::uint32_t(R[base + 2].asInt32()) : 0);
+            JSArray* a = vm.newFreshArray(code, index, argc ? std::uint32_t(R[base + 2].asInt32()) : 0);
             if (proto && proto != vm.protos.array)
                 a->h.shape = vm.rootShapeFor(proto, 0)->id;
             return {handOver(vm, toJSValue(a).bits), 1};

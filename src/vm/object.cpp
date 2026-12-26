@@ -348,11 +348,15 @@ void freeStub(CodeHead* head) noexcept
 
 }  // namespace
 
-CodeBlock* VM::newCodeStub()
+CodeBlock* VM::newCodeStub(Key name, bool constructor)
 {
     static_assert(sizeof(CodeHead) % alignof(CodeBlock) == 0 && sizeof(CodeHead) <= 192, "a stub is one block of 192 bytes");
     auto* head = ::new (allocStub()) CodeHead();
     head->flags = CodeBlock::kSmall;
+    head->constructor = constructor;
+    head->name = name;
+    if (name)
+        detail::incRef(name);
     head->rootUid = head->uid = nextCodeUid_++;
     return static_cast<CodeBlock*>(head);
 }
@@ -374,6 +378,8 @@ CodeBlock* VM::fullCode(CodeBlock* code)
         *std::find(orphanCode_.begin(), orphanCode_.end(), code) = full;
     head.~CodeHead();
     freeStub(&head);
+    if (full->lazy)
+        listCode(full);  // (one from an image is listed once its body is read)
     return full;
 }
 
@@ -420,6 +426,7 @@ void VM::destroyCode(CodeBlock* code) noexcept
         if (code->name)
             detail::decRef(code->name);
         release(code->sourceText);
+        delete code->lazy;
         CodeHead* head = code;
         head->~CodeHead();
         freeStub(head);

@@ -2348,7 +2348,8 @@ private:
 
     CodeBlock* compileFunction(const Node& n, const String& name);
     CodeBlock* compileFunctionOnce(const Node& n, const String& name, std::uint32_t extraFlags);
-    CodeBlock* functionHeader(const Node& n, const String& name, std::uint32_t extraFlags);
+    /// `stub`: a head only (`VM::newCodeStub`), for whoever gives it a place in a list of children.
+    CodeBlock* functionHeader(const Node& n, const String& name, std::uint32_t extraFlags, bool stub = false);
     void functionCode(const Node& n, CodeBlock* block, std::uint32_t extraFlags, const LazyInfo* resuming = nullptr);
     bool lazyEligible(const Node& n, const Names& names) const;
     void keepText(const Node& n);
@@ -2991,6 +2992,10 @@ std::uint16_t Compiler::function(const Node& n, const String& inferredName, int 
         child = compileFunction(whole(n), childName);
     const std::size_t index = fn_->block->children.size();
     fn_->block->children.push_back(child);
+    if (child->flags & CodeBlock::kSmall) {
+        child->stubParent = fn_->block;
+        child->stubIndex = std::uint32_t(index);
+    }
     const std::uint16_t d = dest(dst);
     emit(Op::Closure, d, std::uint32_t(index));
     if (n.kind == NK::ArrowExpr && functionUsesSuper(n)) {
@@ -6888,11 +6893,12 @@ CodeBlock* Compiler::compileFunction(const Node& n, const String& name)
     }
 }
 
-CodeBlock* Compiler::functionHeader(const Node& n, const String& name, std::uint32_t extraFlags)
+CodeBlock* Compiler::functionHeader(const Node& n, const String& name, std::uint32_t extraFlags, bool stub)
 {
     const bool arrow = n.kind == NK::ArrowExpr;
     Key nameKey = name.empty() ? nullptr : vm_.internKey(StringView(name));
-    CodeBlock* block = vm_.newCodeBlock(nameKey, 0, !arrow && !n.isGenerator && !n.isAsync && (!n.isMethod || (extraFlags & CodeBlock::kClassConstructor)));
+    const bool constructor = !arrow && !n.isGenerator && !n.isAsync && (!n.isMethod || (extraFlags & CodeBlock::kClassConstructor));
+    CodeBlock* block = stub ? vm_.newCodeStub(nameKey, constructor) : vm_.newCodeBlock(nameKey, 0, constructor);
     if (n.isGenerator || n.isAsync)
         block->flags |= CodeBlock::kGenerator;
     if (n.isAsync)
@@ -6903,7 +6909,7 @@ CodeBlock* Compiler::functionHeader(const Node& n, const String& name, std::uint
     if (fn_ && fn_->block)
         block->flags |= fn_->block->flags & (CodeBlock::kBuiltin | CodeBlock::kHostScope);
     if (nameKey)
-        detail::decRef(nameKey);  // `newCodeBlock` took its own count
+        detail::decRef(nameKey);  // the block took its own count
     block->flags |= extraFlags;
     block->file = file_;
     block->source = source_;
@@ -7049,7 +7055,7 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
     info->typescript = typescript_;
     info->globalConsts = globalConsts_;
     info->globalDeclared = globalDeclared_;
-    CodeBlock* block = functionHeader(n, name, 0);
+    CodeBlock* block = functionHeader(n, name, 0, /*stub=*/true);
     for (const UpvalDesc& d : descs)
         block->upvals.push_back(d);
     block->flags |= CodeBlock::kLazy;
@@ -7146,6 +7152,9 @@ void Compiler::resume(const Node& n, CodeBlock* stub)
         stub->consts.swap(made->consts);
         stub->atoms.swap(made->atoms);
         stub->children.swap(made->children);
+        for (CodeBlock* child : stub->children)
+            if (child->flags & CodeBlock::kSmall)
+                child->stubParent = stub;
         stub->evalScopes.swap(made->evalScopes);
         stub->evalHome.swap(made->evalHome);
         stub->handlers.swap(made->handlers);

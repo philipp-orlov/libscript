@@ -923,9 +923,9 @@ struct VM : EngineRuntime, RealmState
     /// `listed` false: `codeByUid` does not find the block until `listCode` (a stub of an image, before it first runs).
     CodeBlock* newCodeBlock(Key name, std::uint32_t length, bool constructor, bool listed = true);
     void listCode(CodeBlock* code);
-    /// A stub of an image: a `CodeHead` and no more (`CodeBlock::kSmall`), not in the list of blocks by number. It has one
+    /// A stub, of an image or left to compile: a `CodeHead` and no more (`CodeBlock::kSmall`), not in the list of blocks by number. It has one
     /// function at most; `fullCode` puts a whole block in its place before a second one or the first call.
-    CodeBlock* newCodeStub();
+    CodeBlock* newCodeStub(Key name = nullptr, bool constructor = false);
     /// The whole block for `code`: itself, or for a `kSmall` stub a new block with what the stub had, which takes the stub's
     /// place in its parent's `children` and in its one function. The stub is gone: no other pointer to it may be kept.
     CodeBlock* fullCode(CodeBlock* code);

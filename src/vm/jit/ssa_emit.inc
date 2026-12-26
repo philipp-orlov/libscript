@@ -13482,7 +13482,7 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
         Label have;
         if (part) {
             // Its trap, where the handler's `TrapSet` says it is (`quickTrap`; what is no function goes no further).
-            Label ask, ok;
+            Label ask, ok, some;
             loadValue(name_[in.b], RDX);
             a_.movImm(RAX, kUndefined);
             needObject(RDX, have);
@@ -13504,6 +13504,11 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
             a_.cmpI32(mem(RSI, kValidityValid), 0);
             a_.jcc(CE, ask);
             a_.bind(ok);
+            a_.cmpI32(mem(RDX, std::int32_t(offsetof(TrapSet::Slot, index))), std::int32_t(VM::kMegaAbsent));
+            a_.jcc(CNE, some);
+            a_.movImm(RAX, kUndefined);
+            a_.jmp(have);
+            a_.bind(some);
             a_.mov(RDI, mem(RDX, kTrapHolder));
             megaLoad();
             a_.jmp(have);

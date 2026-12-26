@@ -48,7 +48,9 @@ struct NativeState
     virtual HostKind hostKind() const noexcept { return kNoHost; }
 };
 
-/// Per-object state few objects have. Made on first need; its presence is `kHasRare`.
+/// Per-object state few objects have. Made on first need; its presence is `kHasRare`. It is storage of the object
+/// (`VM::allocStorage`), and what it owns outside the traced heap (`dict`, `validity`, `protoUsers`, `ext`, a shape tree) is
+/// for the object's finalizer.
 struct Rare
 {
     Shape* childRoot = nullptr;           ///< the root of the shape tree whose prototype this object is
@@ -112,7 +114,13 @@ struct JSObject
     SlotsHeader* slotsHeader() noexcept { return reinterpret_cast<SlotsHeader*>(reinterpret_cast<std::uintptr_t>(slots) - sizeof(SlotsHeader)); }
     std::uint32_t slotCapacity() noexcept { return slots ? slotsHeader()->capacity : 0; }
     Rare* rare() noexcept { return (h.flags & cellflags::kHasRare) ? slotsHeader()->rare : nullptr; }
-    Rare& rareOf(VM& vm);
+    Rare& rareOf(VM& vm)
+    {
+        vm.needsFinalizer(this);
+        return leafRareOf(vm);
+    }
+    /// The same for a caller that puts nothing there that needs the finalizer.
+    Rare& leafRareOf(VM& vm);
     /// The class a program can tell: an array is an `Array` however its elements are stored (`JSArray`).
     ObjClass cls() const noexcept { return ObjClass(h.cls & kClassMask); }
     bool isProto() const noexcept { return (h.flags & cellflags::kIsProto) != 0; }
@@ -180,8 +188,8 @@ static_assert(sizeof(JSObject) == JSObject::kHeaderBytes, "");
 
 struct JSArray : JSObject
 {
-    /// The elements, `capacity` of them: `small` until there are more than the cell has room for. What a place holds goes by the
-    /// header's class byte. `Array` (and `Arguments`): a value or a hole. `IntArray`: an int32 value or a hole, so no
+    /// The elements, `capacity` of them: `small` until there are more than the cell has room for. What a place holds goes
+    /// by the header's class byte. `Array` (and `Arguments`): a value or a hole. `IntArray`: an int32 value or a hole, so no
     /// cell. `NumArray`: a double as it is, and `kNumHole` for a hole. A program sees no difference: a whole number
     /// read from a `NumArray` is an int32 again (`get`). An array a program makes starts with int32s, changes to
     /// doubles at the first number that is not an int32, and to values at the first store of anything else or when

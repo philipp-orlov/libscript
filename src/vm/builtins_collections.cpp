@@ -99,6 +99,74 @@ inline JSValue storedKey(VM& vm, JSValue key)
     return key;
 }
 
+/// A vector of a table: storage of its object (`VM::allocStorage`), so a small table that dies costs the collector nothing.
+/// Its first two words are its begin and its end (`tableLayout`).
+template <class T>
+class TableVec
+{
+public:
+    std::size_t size() const noexcept { return std::size_t(end_ - begin_); }
+    std::size_t capacity() const noexcept { return room_; }
+    bool empty() const noexcept { return begin_ == end_; }
+    T* begin() noexcept { return begin_; }
+    T* end() noexcept { return end_; }
+    const T* begin() const noexcept { return begin_; }
+    const T* end() const noexcept { return end_; }
+    T& operator[](std::size_t i) noexcept { return begin_[i]; }
+    const T& operator[](std::size_t i) const noexcept { return begin_[i]; }
+
+    void push_back(JSObject* owner, const T& v)
+    {
+        if (size() == room_)
+            move(owner, room_ ? room_ * 2 : 2);
+        *end_++ = v;
+    }
+    /// Room for `n` or more; `n` places and no more when it is less than there is.
+    void move(JSObject* owner, std::size_t n)
+    {
+        VM& vm = vmOf(owner);
+        auto* fresh = static_cast<T*>(vm.allocStorage(owner, n * sizeof(T)));
+        const std::size_t used = size();
+        if (used)
+            std::memcpy(static_cast<void*>(fresh), begin_, used * sizeof(T));
+        if (begin_)
+            vm.freeStorage(begin_, room_ * sizeof(T));
+        begin_ = fresh;
+        end_ = fresh + used;
+        room_ = n;
+    }
+    /// The first `n`, no more than there are.
+    void cut(std::size_t n) noexcept { end_ = begin_ + n; }
+    /// `n` zeros.
+    void zeros(JSObject* owner, std::size_t n)
+    {
+        cut(0);
+        if (n > room_ || (room_ > 64 && room_ > n * 4))  // (it had been grown by a burst: back to its size)
+            move(owner, n);
+        std::memset(static_cast<void*>(begin_), 0, n * sizeof(T));
+        end_ = begin_ + n;
+    }
+    /// Of an object that is dead or about to be: what the traced heap does not free goes back.
+    void drop(VM& vm) noexcept
+    {
+        if (room_ * sizeof(T) > TraceHeap::kMaxSmall)
+            vm.freeStorage(begin_, room_ * sizeof(T));
+        begin_ = end_ = nullptr;
+        room_ = 0;
+    }
+    template <class M>
+    void storage(M&& mark) const
+    {
+        if (begin_)
+            mark(begin_, room_ * sizeof(T));
+    }
+
+private:
+    T* begin_ = nullptr;
+    T* end_ = nullptr;
+    std::size_t room_ = 0;
+};
+
 /// Where the entries of a table are, by key: open addressing over the entries' positions (0 empty, else position + 1). An entry
 /// that was deleted stays in its slot until the table is rebuilt, so a probe goes past it.
 struct KeyIndex
@@ -118,7 +186,7 @@ struct KeyIndex
         h *= base::kGoldenRatio64;
         return std::size_t(h ^ (h >> 29));
     }
-    Vec<std::uint32_t> slots;
+    TableVec<std::uint32_t> slots;
     std::size_t used = 0;  ///< slots that are not empty
 
     template <class Entries>
@@ -154,15 +222,15 @@ struct KeyIndex
     }
     /// The entry at `position` has just been added.
     template <class Entries>
-    void add(const Entries& entries, std::uint32_t position)
+    void add(JSObject* owner, const Entries& entries, std::uint32_t position)
     {
         if ((used + 1) * 2 > slots.size())
-            rebuild(entries);
+            rebuild(owner, entries);
         else
             place(entries[position].key, position);
     }
     template <class Entries>
-    void rebuild(const Entries& entries)
+    void rebuild(JSObject* owner, const Entries& entries)
     {
         std::size_t live = 0;
         for (const auto& e : entries)
@@ -170,21 +238,11 @@ struct KeyIndex
         std::size_t cap = 8;
         while (cap < (live + 1) * 4)
             cap *= 2;
-        if (slots.capacity() > cap * 4 && slots.capacity() > 64) {
-            Vec<std::uint32_t> smaller(cap, 0);  // (the table had been grown by a burst: back to its size)
-            slots.swap(smaller);
-        } else {
-            slots.assign(cap, 0);
-        }
+        slots.zeros(owner, cap);
         used = 0;
         for (std::uint32_t i = 0; i < entries.size(); ++i)
             if (entries[i].live)
                 place(entries[i].key, i);
-    }
-    void clear() noexcept
-    {
-        Vec<std::uint32_t>().swap(slots);
-        used = 0;
     }
 
 private:
@@ -201,7 +259,8 @@ private:
 
 struct TableState : NativeState
 {
-    Vec<Entry_> entries;
+    JSObject* const owner;
+    TableVec<Entry_> entries;
     KeyIndex index;
     std::uint64_t nextSeq = 1;
     std::uint32_t dead = 0;
@@ -209,23 +268,20 @@ struct TableState : NativeState
     bool isMap;
     bool weak;
 
-    TableState(bool map, bool w) : isMap(map), weak(w) {}
-    std::size_t cellBytes() const override { return sizeof *this; }  // (in its object's cell: `newTableObject`)
+    TableState(JSObject* o, bool map, bool w) : owner(o), isMap(map), weak(w) {}
+    std::size_t cellBytes() const override { return sizeof *this; }  // (in its object's cell: `newTable`)
     // Made and dropped by the payload pool, so a table that comes and goes makes no call to the general allocator.
     static void* operator new(std::size_t n) { return PoolAlloc<char>().allocate(n); }
     static void operator delete(void* p, std::size_t n) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), n); }
-    ~TableState() override { clear_(); }
-    void clear(VM&) noexcept override { clear_(); }
-    void clear_() noexcept
+    ~TableState() override
     {
-        for (Entry_& e : entries) {
-            if (e.live) {
-                release(e.key);
-                release(e.value);
-            }
-        }
-        Vec<Entry_>().swap(entries);
-        index.clear();
+        if (owner)
+            clear(vmOf(owner));
+    }
+    void clear(VM& vm) noexcept override
+    {
+        entries.drop(vm);
+        index.slots.drop(vm);
         dead = 0;
     }
     void values(Vec<JSValue>& out) const override
@@ -291,8 +347,8 @@ struct TableState : NativeState
             compact();
         retain(key);
         retain(value);
-        entries.push_back(Entry_{key, value, nextSeq++, true});
-        index.add(entries, std::uint32_t(entries.size() - 1));
+        entries.push_back(owner, Entry_{key, value, nextSeq++, true});
+        index.add(owner, entries, std::uint32_t(entries.size() - 1));
     }
     bool remove(JSValue key)
     {
@@ -320,7 +376,6 @@ struct TableState : NativeState
                 e.key = e.value = JSValue::undefined();
                 ++dead;
             }
-        index.clear();
         compact();
     }
     // Sequence numbers stay in order, which is all an iterator in the middle of the table relies on.
@@ -330,12 +385,12 @@ struct TableState : NativeState
         for (std::size_t i = 0; i < entries.size(); ++i)
             if (entries[i].live)
                 entries[to++] = entries[i];
-        entries.resize(to);
+        entries.cut(to);
         // A table that held many more once (a burst) gives the room back: a quarter or less in use.
         if (entries.capacity() > 16 && to * 4 <= entries.capacity())
-            entries.shrink_to_fit();
+            entries.move(owner, std::max<std::size_t>(to, 2));
         dead = 0;
-        index.rebuild(entries);
+        index.rebuild(owner, entries);
     }
     /// The first live entry after sequence `after`. `hint`: where the entry of `seq` was last (an iterator's), kept up.
     const Entry_* after(std::uint64_t seq, std::uint32_t* hint = nullptr) const
@@ -352,8 +407,8 @@ struct TableState : NativeState
     }
 };
 
-/// The state of a Map or Set object (its class checked by the caller): on the side when its constructor made it, in its cell
-/// when compiled code did (`newTableObject`).
+/// The state of a Map or Set object (its class checked by the caller): in its cell (`newTable`), or on the side for an
+/// instance of a subclass.
 [[gnu::always_inline]] inline TableState* tableOf(JSObject* o) noexcept
 {
     Rare* r = o->rare();
@@ -500,9 +555,14 @@ NATIVE(tableCtor)
     if (vm.newTarget.isUndefined() || !isObject(self))
         return typeError(vm, std::string("Constructor ") + k.name + " requires 'new'");
     JSObject* o = asObject(self);
-    auto* t = new TableState(k.isMap, k.weak);
-    o->rareOf(vm).ext = t;
-    o->h.cls = std::uint8_t(k.cls);  // (after the state is there: the class says where to find it)
+    TableState* t;
+    if (o->cls() == k.cls) {
+        t = tableOf(o);  // (`newNativeThis`)
+    } else {
+        t = new TableState(o, k.isMap, k.weak);
+        o->rareOf(vm).ext = t;
+        o->h.cls = std::uint8_t(k.cls);  // (after the state is there: the class says where to find it)
+    }
     const JSValue init = arg(args, argc, 0);
     if (!init.isNullish()) {
         // The entries go in through the `set` or `add` the new object has, which a subclass may have replaced.
@@ -786,11 +846,9 @@ NATIVE(setOperation)
     Handle result;
     TableState* r = nullptr;
     if (makesSet) {
-        JSObject* o = vm.newObject(vm.protos.set);
+        JSObject* o = newMapOrSet(vm, false);
         result = Handle::adopt(toJSValue(o));
-        r = new TableState(false, false);
-        o->rareOf(vm).ext = r;
-        o->h.cls = std::uint8_t(ObjClass::Set);
+        r = tableOf(o);
     }
     const auto copyOwn = [&] {
         for (const Entry_& e : t->entries)
@@ -1318,19 +1376,18 @@ namespace {
 /// A new, empty table of the kind `k`: a Map or Set keeps its state in its own cell.
 JSObject* newTable(VM& vm, Shape* root, const Kind& k)
 {
-    const std::size_t bytes = JSObject::bytesFor(3) + sizeof(TableState);
-    if (k.weak || bytes > mem::LocalHeap::kMaxSmall) {
+    if (k.weak) {
         JSObject* o = vm.newObject(root, 3);
         Handle keep = Handle::adopt(toJSValue(o));
-        auto* t = new TableState(k.isMap, k.weak);
+        auto* t = new TableState(o, k.isMap, k.weak);
         o->rareOf(vm).ext = t;
         o->h.cls = std::uint8_t(k.cls);
         return asObject(keep.take());
     }
-    auto* o = static_cast<JSObject*>(vm.allocCell(bytes, vm::Kind::Object, k.cls, 3));
+    auto* o = static_cast<JSObject*>(vm.allocCell(JSObject::bytesFor(3) + sizeof(TableState), vm::Kind::Object, k.cls, 3));
     o->h.shape = root->id;
     o->slots = nullptr;
-    ::new (static_cast<void*>(o->embeddedState())) TableState(k.isMap, false);
+    ::new (static_cast<void*>(o->embeddedState())) TableState(o, k.isMap, false);
     return o;
 }
 
@@ -1345,7 +1402,8 @@ bool cloneEntries(JSObject* from, JSObject* to, JSValue (*copy)(void* context, J
 {
     const TableState& source = *tableOf(from);
     TableState& t = *tableOf(to);
-    t.entries.reserve(source.size());
+    if (source.size() > t.entries.capacity())
+        t.entries.move(to, source.size());
     // (`copy` runs no script: the source stays as it is. The keys stay different, so none is looked up.)
     for (const Entry_& e : source.entries) {
         if (!e.live)
@@ -1356,10 +1414,10 @@ bool cloneEntries(JSObject* from, JSObject* to, JSValue (*copy)(void* context, J
         Handle value = Handle::adopt(copy(context, e.value));
         if (value.get().isHole())
             return false;
-        t.entries.push_back(Entry_{key.take(), value.take(), t.nextSeq++, true});
+        t.entries.push_back(to, Entry_{key.take(), value.take(), t.nextSeq++, true});
     }
     if (!t.entries.empty())
-        t.index.rebuild(t.entries);
+        t.index.rebuild(to, t.entries);
     return true;
 }
 
@@ -1399,12 +1457,21 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self,
     return e ? e->value.bits : JSValue::undefined().bits;  // (borrowed: the table holds it)
 }
 
-JSObject* newTableObject(VM& vm, JSFunction* f)
+void tableStorage(NativeState* table, void (*visit)(void* context, const void* at, std::size_t bytes), void* context) noexcept
+{
+    const auto* t = static_cast<const bi::TableState*>(table);
+    const auto each = [&](const void* at, std::size_t bytes) { visit(context, at, bytes); };
+    t->entries.storage(each);
+    t->index.slots.storage(each);
+}
+
+JSObject* newTableObject(VM& vm, JSFunction* f, Shape* root)
 {
     const bi::Kind& k = bi::kindOf(f->rare()->nativeData);
+    if (root)
+        return bi::newTable(vm, root, k);
     const JSValue pv = *f->slotAt(2);
-    Shape* root = vm.rootShapeFor(isObject(pv) ? asObject(pv) : vm.protos.object, 3);
-    return bi::newTable(vm, root, k);
+    return bi::newTable(vm, vm.rootShapeFor(isObject(pv) ? asObject(pv) : vm.protos.object, 3), k);
 }
 
 FastNative tableCtorNative() noexcept
@@ -1431,25 +1498,16 @@ std::uint32_t tableSizeOf(JSObject* table) noexcept
 TableLayout tableLayout() noexcept
 {
     static const TableLayout layout = [] {
-        // A table with one entry shows whether the vector keeps its begin and its end in its first two words.
-        bi::TableState t(true, false);
-        t.entries.push_back(bi::Entry_{});
-        const char* base = reinterpret_cast<const char*>(static_cast<NativeState*>(&t));
-        const char* entries = reinterpret_cast<const char*>(&t.entries);
-        const bi::Entry_* words[2];
-        std::memcpy(words, entries, sizeof words);
+        const bi::TableState t(nullptr, true, false);
+        const char* const base = reinterpret_cast<const char*>(static_cast<const NativeState*>(&t));
         TableLayout l;
-        l.entries = std::int32_t(entries - base);
+        l.entries = std::int32_t(reinterpret_cast<const char*>(&t.entries) - base);
         l.dead = std::int32_t(reinterpret_cast<const char*>(&t.dead) - base);
         l.slots = std::int32_t(reinterpret_cast<const char*>(&t.index.slots) - base);
         l.key = std::int32_t(offsetof(bi::Entry_, key));
         l.value = std::int32_t(offsetof(bi::Entry_, value));
         l.live = std::int32_t(offsetof(bi::Entry_, live));
-        t.index.slots.assign(3, 0);
-        const std::uint32_t* slotWords[2];
-        std::memcpy(slotWords, &t.index.slots, sizeof slotWords);
-        l.ok = sizeof(bi::Entry_) == 32 && words[0] == t.entries.data() && words[1] == t.entries.data() + 1 &&
-               slotWords[0] == t.index.slots.data() && slotWords[1] == t.index.slots.data() + 3 && sizeof(bool) == 1;
+        l.ok = sizeof(bi::Entry_) == 32 && sizeof(bool) == 1;
         return l;
     }();
     return layout;

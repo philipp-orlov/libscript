@@ -69,7 +69,7 @@ void setFunctionName(VM& vm, JSValue fnv, Key key, const char* prefix)
         text = fromUtf8(prefix) + text;
     Key name = vm.internKey(StringView(text));
     if (f->flags & JSFunction::kLazyProps) {
-        Rare& r = f->rareOf(vm);
+        Rare& r = f->leafRareOf(vm);
         if (r.fnName)
             detail::decRef(r.fnName);
         r.fnName = name;
@@ -4279,7 +4279,7 @@ L_NewClass: {
             retain(toJSValue(f));
             proto->putOwn(vm, vm.atoms.constructor, toJSValue(f), attr::kWritable | attr::kConfigurable);
             // The constructor is its own home: `super.x` in a static method looks at the class's prototype.
-            Rare& rare = f->rareOf(vm);
+            Rare& rare = f->leafRareOf(vm);
             rare.home = toJSValue(proto);
             retain(rare.home);
         }
@@ -4299,7 +4299,7 @@ L_DefSetter: {
         NEXT();
     }
     auto* method = static_cast<JSFunction*>(asObject(fnv));
-    Rare& rr = method->rareOf(vm);
+    Rare& rr = method->leafRareOf(vm);
     release(rr.home);
     rr.home = R[ins->a];
     retain(rr.home);
@@ -4330,7 +4330,7 @@ L_DefSetterElem: {
     JSValue fnv = R[ins->c];
     auto* method = static_cast<JSFunction*>(asObject(fnv));
     setFunctionName(vm, fnv, key, ins->opcode() == Op::DefMethodElem ? "" : ins->opcode() == Op::DefGetterElem ? "get " : "set ");
-    Rare& rr = method->rareOf(vm);
+    Rare& rr = method->leafRareOf(vm);
     release(rr.home);
     rr.home = R[ins->a];
     retain(rr.home);
@@ -4344,7 +4344,7 @@ L_DefSetterElem: {
     NEXT();
 }
 L_SetFieldInit: {
-    Rare& rr = asObject(R[ins->a])->rareOf(vm);
+    Rare& rr = asObject(R[ins->a])->leafRareOf(vm);
     release(rr.fieldInit);
     rr.fieldInit = R[ins->b];
     retain(rr.fieldInit);
@@ -5142,7 +5142,7 @@ L_GetHome: {
 }
 L_SetHome: {
     auto* f = static_cast<JSFunction*>(asObject(R[ins->a]));
-    Rare& rr = f->rareOf(vm);
+    Rare& rr = f->leafRareOf(vm);
     release(rr.home);
     rr.home = R[ins->b];
     retain(rr.home);

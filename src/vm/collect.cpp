@@ -178,6 +178,8 @@ struct VM::Tracer
 
         void state(JSObject* o, NativeState* s)
         {
+            if (o->cls() >= ObjClass::Map && o->cls() <= ObjClass::WeakSet)
+                tableStorage(s, [](void* m, const void* at, std::size_t bytes) { static_cast<Marker*>(m)->storage(at, bytes); }, this);
             if (s->ephemeron()) {
                 found.push_back(reinterpret_cast<detail::GCObject*>(o));
                 return;
@@ -192,6 +194,8 @@ struct VM::Tracer
         {
             SlotsHeader* const h = o->slotsHeader();
             Rare* const r = h->rare;
+            if (!h->pad)
+                storage(r, sizeof(Rare));
             pointer(r->fnName);
             value(r->boundTarget);
             value(r->boundThis);

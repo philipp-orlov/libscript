@@ -30,8 +30,8 @@ for huge pages.
 takes the start of the run: a load, a compare and a store, which compiled code
 does itself. Only a used-up run calls C++, and only there can a collection start.
 
-**Buffers.** Property slots, array elements and the characters of built strings
-are in the traced heap up to 8 KiB. The collector marks them from their owner,
+**Buffers.** Property slots, array elements, the tables of Maps and Sets and the
+characters of built strings are in the traced heap up to 8 KiB. The collector marks them from their owner,
 and nobody frees them. Larger ones come from the payload pool. The collector
 gives them back when it finds the owner dead.
 

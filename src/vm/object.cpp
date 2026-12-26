@@ -582,7 +582,7 @@ JSFunction* VM::newNativeFunction(JSObject* proto, FastNative fn, void* data, Ke
     f->flags = JSFunction::kLazyProps | JSFunction::kNative | realmBits;
     f->nUpvals = 0;
     try {
-        Rare& r = f->rareOf(*this);
+        Rare& r = f->leafRareOf(*this);
         r.native = fn;
         r.nativeData = data;
         r.fnLength = length;
@@ -616,7 +616,7 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
         const Rare* from = header->rare;
         Rare* own;
         try {
-            own = ::new (vm.allocPayload(sizeof(Rare))) Rare();
+            own = ::new (vm.allocStorage(this, sizeof(Rare))) Rare();
         } catch (...) {
             vm.freeStorage(header, sizeof(SlotsHeader) + 8u * capacity);
             throw;
@@ -626,7 +626,6 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
         own->fnLength = from->fnLength;
         own->fnState = from->fnState;
         header->rare = own;
-        vm.needsFinalizer(this);
     } else if (slots) {
         vm.freeStorage(slotsHeader(), sizeof(SlotsHeader) + 8u * old);
     }
@@ -646,7 +645,7 @@ void JSObject::reserveSlot(VM& vm, std::uint32_t index)
     growSlots(vm, have == 0 ? (needed < 4 ? 4 : needed) : (needed > have * 2 ? needed : have * 2));
 }
 
-Rare& JSObject::rareOf(VM& vm)
+Rare& JSObject::leafRareOf(VM& vm)
 {
     if (h.flags & cellflags::kHasRare) {
         if (slotsHeader()->pad) [[unlikely]]
@@ -655,8 +654,7 @@ Rare& JSObject::rareOf(VM& vm)
     }
     if (!slots)
         growSlots(vm, 0);
-    vm.needsFinalizer(this);
-    auto* r = ::new (vm.allocPayload(sizeof(Rare))) Rare();
+    auto* r = ::new (vm.allocStorage(this, sizeof(Rare))) Rare();
     slotsHeader()->rare = r;
     h.flags |= cellflags::kHasRare;
     return *r;

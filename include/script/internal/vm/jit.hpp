@@ -135,8 +135,11 @@ int regexpTestQuick(VM& vm, JSValue self, JSValue str);
 bool parseIntQuick(JSValue v, JSValue r, JSValue* out) noexcept;
 /// The constructor of `Map`, `Set`, `WeakMap` and `WeakSet` (data says which): with no argument it runs no script.
 FastNative tableCtorNative() noexcept;
-/// `new f()` of such a constructor `f`, owned: a Map or Set keeps its state in its own cell.
-JSObject* newTableObject(VM& vm, JSFunction* f);
+/// `new f()` of such a constructor `f`, owned: a Map or Set keeps its state in its own cell. `root`: the root shape of its
+/// prototype, when the caller has it.
+JSObject* newTableObject(VM& vm, JSFunction* f, Shape* root = nullptr);
+/// Calls `visit` with the storage of the Map, Set, WeakMap or WeakSet that `table` is the state of, for the collector.
+void tableStorage(NativeState* table, void (*visit)(void* context, const void* at, std::size_t bytes), void* context) noexcept;
 /// `this` for `new f(...)` of a native constructor `f` whose prototype's root shape (of three slots in place) is `root`,
 /// owned: a plain object, but for `Date` one with the state in its own cell.
 JSObject* newNativeThis(VM& vm, JSFunction* f, Shape* root);

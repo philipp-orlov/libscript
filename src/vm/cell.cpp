@@ -222,7 +222,6 @@ void finalize(VM& vm, JSObject* o) noexcept
                 vm.freeShape(s);  // a cached dictionary's own (the shared one goes with its root)
         }
         r->~Rare();
-        vm.freePayload(r, sizeof(Rare));
     }
     if (o->slots)
         if (const std::size_t bytes = sizeof(SlotsHeader) + 8u * std::size_t(o->slotsHeader()->capacity); bytes > TraceHeap::kMaxSmall)

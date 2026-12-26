@@ -6706,6 +6706,10 @@ int jitIn(VM& vm, std::uint32_t index)
     if (vm.ticks <= 1 && !refillTicks(vm)) [[unlikely]]
         return 0;
     const JSValue key = c.R[c.ins->b], o = c.R[c.ins->c];
+    if (const std::uint64_t has = isSymbol(key) && static_cast<ecmascript::SymbolCell*>(key.asCell())->isPrivate ? 0 : scriptVmReflect(&vm, o.bits, key.bits, 2)) {
+        setReg(vm, c.R[c.ins->a], JSValue::raw(has));
+        return 1;
+    }
     const int r = inOperator(vm, key, o);
     if (r < 0)
         return 0;

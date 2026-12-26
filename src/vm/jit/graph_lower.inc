@@ -50,7 +50,8 @@ static std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t na
     if (isString(k) ? asString(k)->interned : isSymbol(k) && !static_cast<ecmascript::SymbolCell*>(k.asCell())->isPrivate) {
         if (const std::uint64_t found = scriptVmJitDictRead(vm, cell, name))
             return found;
-        if (const std::uint64_t found = graphReadAny(vm, cell, k.asCell()))
+        // (The table learns no name that is an index.)
+        if (const std::uint64_t found = isString(k) && startsAsIndex(k.asCell()) ? 0 : graphReadAny(vm, cell, k.asCell()))
             return found;
     }
     return scriptVmJitKeyedRead(vm, cell, name);

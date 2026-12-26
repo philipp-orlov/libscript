@@ -766,6 +766,12 @@ bool argumentsWriteGoesSlow(VM& vm, const JSArray* a, Key key) noexcept;
 bool defineAccessor(VM& vm, JSObject* object, Key key, JSValue getter, JSValue setter, std::uint8_t attrs);
 /// The canonical array index a property name spells, if it does.
 bool arrayIndexOf(Key key, std::uint32_t* index) noexcept;
+/// Whether a string starts with a digit, as every array index does.
+inline bool startsAsIndex(Key key) noexcept
+{
+    const auto* const s = static_cast<const StringCell*>(key);
+    return s->length != 0 && !s->isRope() && s->text()[0] >= u'0' && s->text()[0] <= u'9';
+}
 /// CanonicalNumericIndexString: a property name that is what the number it spells prints as (or "-0").
 bool canonicalNumericIndex(Key key, double* out) noexcept;
 /// Whether `n` is an integer index of the typed array as it is now.

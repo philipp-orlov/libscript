@@ -6183,8 +6183,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t 
     JSObject* obj = asObject(o);
     if (hasElems(obj) || obj->cls() == ObjClass::String || obj->cls() == ObjClass::TypedArray || proxyOf(obj))
         return JSValue::exception().bits;
-    // (What reads of the name have learned says where objects of this shape have it.)
-    if (vm->megaRead) {
+    // (What reads of the name have learned says where objects of this shape have it. It learns no name that is an index.)
+    if (vm->megaRead && !(isString(k) && startsAsIndex(k.asCell()))) {
         const MegaEntry& e = vm->megaRead[VM::megaSlot(obj->h.shape, k.asCell())];
         if (e.shape == obj->h.shape && e.key == k.asCell() && (!e.absent || e.absent->valid)) {
             if (e.holder || (e.index < VM::kMegaValue && !e.getter))

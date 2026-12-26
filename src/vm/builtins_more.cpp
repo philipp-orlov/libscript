@@ -857,10 +857,10 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t ta
     if (!isSymbol(k) && !(isString(k) && asString(k)->interned))
         return 0;
     try {
-        if (how && o->cls() == ObjClass::Plain && o->findOwn(*vm, k.asCell()))
-            return JSValue::boolean(true).bits;
         JSValue found;
         if (!megaGet(*vm, o, k.asCell(), &found)) {
+            if ((how && o->cls() == ObjClass::Plain && o->findOwn(*vm, k.asCell())) || accessorOf(*vm, o, k.asCell()))
+                return how ? JSValue::boolean(true).bits : 0;
             (void)vm->megaTable();
             megaLearnRead(*vm, o, k.asCell());
             if (!megaGet(*vm, o, k.asCell(), &found))

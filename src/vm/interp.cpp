@@ -6042,6 +6042,42 @@ bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept
     return true;
 }
 
+GetterSetter* accessorOf(VM& vm, JSObject* o, Key key) noexcept
+{
+    AccessorEntry& e = vm.accessors[VM::megaSlot(o->h.shape, key) % std::size(vm.accessors)];
+    if (e.shape == o->h.shape && e.key == key && (!e.validity || e.validity->valid))
+        return reinterpret_cast<GetterSetter*>((e.holder ? e.holder : o)->slotAt(e.index)->asCell());
+    JSObject* holder = nullptr;
+    std::uint8_t attrs = 0;
+    std::int32_t index = -1;
+    for (JSObject* p = o; p && index < 0; p = p->proto(vm)) {
+        if (!cacheable(vm, p) || answersFor(vm, p, key))
+            return nullptr;
+        index = p->shapeOf(vm)->indexOf(key, &attrs);
+        holder = p == o ? nullptr : p;
+    }
+    if (index < 0 || !(attrs & attr::kAccessor))
+        return nullptr;
+    ValidityCell* cell = nullptr;
+    if (holder) {
+        try {
+            cell = vm.validityOf(o->proto(vm));
+        } catch (...) {
+            return nullptr;
+        }
+        if (!cell->valid)
+            return nullptr;
+        vm.retainValidity(cell);
+    }
+    if (e.validity)
+        vm.releaseValidity(e.validity);
+    detail::incRef(key);
+    if (e.key)
+        detail::decRef(e.key);
+    e = AccessorEntry{o->h.shape, std::uint32_t(index), key, holder, cell};
+    return reinterpret_cast<GetterSetter*>((holder ? holder : o)->slotAt(e.index)->asCell());
+}
+
 /// Whether objects of `o`'s shape gain `key` by a store, as far as `o` and what is above it have to say.
 static bool plainAdd(VM& vm, JSObject* o, Key key)
 {

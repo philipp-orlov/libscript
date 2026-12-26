@@ -123,6 +123,7 @@ JSValue stringSearchQuick(JSValue self, JSValue needle, JSValue from, int how);
 FastNative stringSliceNative() noexcept;
 /// `parseInt`: of a string (and a radix that is a number or absent) it runs no script, so compiled code calls it straight.
 FastNative parseIntNative() noexcept;
+void noteApply(VM& vm, JSValue self) noexcept;  ///< `f.apply` of script function `self`, told to the profile of its call
 FastNative reflectOpNative() noexcept;     ///< `Reflect.get` (native data 0), `set` (1), `has` (2) and others
 FastNative reflectProtoNative() noexcept;  ///< `Reflect.getPrototypeOf` (native data 0)
 /// `RegExp.prototype.test`, and its usual case without a call that may run script (`regexpTestQuick`: 1 or 0, -1 when

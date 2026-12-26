@@ -704,6 +704,9 @@ bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept;
 bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept;
 /// Whether the table's answer for `key` on `o` is that of a getter: with another receiver it may be another.
 bool megaByGetter(const VM& vm, const JSObject* o, Key key) noexcept;
+/// The accessor (a `GetterSetter`) that `key` is on `o`, its own or a prototype's, as far as a cache can say
+/// (`VM::accessors`); null otherwise.
+GetterSetter* accessorOf(VM& vm, JSObject* o, Key key) noexcept;
 /// Whether the accessor `pair` has a getter the table can answer for: `get x() { return this.name; }` (`name`), or one constant (`value`).
 bool plainGetter(VM& vm, JSValue pair, Key* name, JSValue* value) noexcept;
 /// `o` gains the `n` properties `names`, from slot `first` on, all of them in place: the megamorphic store cache keeps the step

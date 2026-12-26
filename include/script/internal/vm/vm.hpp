@@ -79,6 +79,17 @@ struct MegaEntry
     std::uint64_t spare;
 };
 
+/// Where objects of shape `shape` have an accessor `key` (`VM::accessors`): in slot `index` of themselves, or (`holder`) of a
+/// prototype while `validity` holds. Holds a count of `key` and of `validity`.
+struct AccessorEntry
+{
+    std::uint32_t shape = 0;
+    std::uint32_t index = 0;
+    Key key = nullptr;
+    JSObject* holder = nullptr;
+    ValidityCell* validity = nullptr;
+};
+
 /// Where the handlers of one shape have the traps most asked for (`VM::trapSets`).
 struct TrapSet
 {
@@ -1328,6 +1339,8 @@ struct VM : EngineRuntime, RealmState
         s.shape = shape;
         return &s;
     }
+    /// The accessors `accessorOf` found last, by shape and key.
+    AccessorEntry accessors[64];
     /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
     /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).
     std::uint64_t openTargets[64] = {};

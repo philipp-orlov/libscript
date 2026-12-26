@@ -1653,7 +1653,7 @@ CodeBlock* mergedBlock(VM& vm, JSFunction* f) noexcept
 /// {result, 1}: a native function ran; the result is owned, or 0 for an exception. {frame, code}: a script function,
 /// its frame pushed and ready; enter `code` with it.
 namespace {
-CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::uint32_t& argc, bool& grew);
+CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::uint32_t& argc, bool& grew, bool other = false);
 }
 
 CallResult callPrepare(VM& vm, std::uint32_t index)
@@ -1676,7 +1676,8 @@ CallResult callPrepare(VM& vm, std::uint32_t index)
 }
 
 namespace {
-CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::uint32_t& argc, bool& grew)
+/// `other`: the window holds another call than the program wrote there (`scriptVmJitCallThrough`), of which the profiles hear nothing.
+CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::uint32_t& argc, bool& grew, bool other)
 {
     Frame* fr = vm.frameTop - 1;
     CodeBlock* code = fr->code;
@@ -1727,7 +1728,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
 #endif
     // (A native callee only: `Function.prototype.call`, a bound function.)
     bool shifted = false;
-    if (ins->opcode() == Op::Call && isFunction(R[base]) && (static_cast<JSFunction*>(asObject(R[base]))->flags & JSFunction::kNative)) {
+    if (!other && ins->opcode() == Op::Call && isFunction(R[base]) && (static_cast<JSFunction*>(asObject(R[base]))->flags & JSFunction::kNative)) {
         shifted = jitUnwrapCall(vm, R, &base, &argc);
         if (shifted && index < code->callTargetAt.size() && code->callTargetAt[index])
             code->callTargets[code->callTargetAt[index] - 1].viaCall = 1;
@@ -1769,7 +1770,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
     // (A block whose only calls are `new` has no profile yet: one is made here, which no compiled code names yet.)
     if (isNew && code->callProf.empty() && !(f->flags & JSFunction::kNative))
         code->callProf.assign(code->code.size(), 0);
-    if (!(f->flags & JSFunction::kNative) && index < code->callProf.size() && !shifted)
+    if (!(f->flags & JSFunction::kNative) && index < code->callProf.size() && !shifted && !other)
         noteCallee(code, index, f->code->uid);
     if (shifted && !(f->flags & JSFunction::kNative) && index < code->callTargetAt.size() && code->callTargetAt[index]) {
         std::uint64_t& via = code->callTargets[code->callTargetAt[index] - 1].viaUid;
@@ -2100,6 +2101,79 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCallWith(VM* vm, std::uint32_t i
         pendingException = std::current_exception();
         return {0, 1};
     }
+}
+
+/// `Reflect.get(o, k, receiver)` where a getter answers, and `f.apply(that, list)`: natives (`callsThrough`) that end in one call
+/// of a function in script. That call is put into the window of theirs and prepared as compiled code's own, so the function runs
+/// with no C++ frame below it. Answers as `callPrepare`, and {0, 0} with nothing done when it is not that case.
+extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCallThrough(VM* vm, std::uint32_t index, JSValue* thisAndArgs, std::uint32_t argc)
+{
+    try {
+        JSValue* const w = thisAndArgs;
+        Frame* const fr = vm->frameTop - 1;
+        JSValue callee, self;
+        std::uint32_t n = 0;
+        if (static_cast<JSFunction*>(asObject(w[-1]))->rare()->native == reflectOpNative()) {
+            if (argc < 2)
+                return {0, 0};
+            if (const std::uint64_t v = scriptVmReflect(vm, w[1].bits, w[2].bits, 0))
+                return {v, 1};
+            if (!isObject(w[1]) || !(isSymbol(w[2]) || (isString(w[2]) && asString(w[2])->interned)))
+                return {0, 0};
+            const GetterSetter* const pair = accessorOf(*vm, asObject(w[1]), w[2].asCell());
+            if (!pair)
+                return {0, 0};
+            callee = pair->getter;
+            self = w[argc > 2 ? 3 : 1];
+            if (!isFunction(callee))
+                return {JSValue::undefined().bits, 1};
+            if (const Rare* r = static_cast<JSFunction*>(asObject(callee))->rare(); r && r->native == tableSizeNative() && isObject(self) &&
+                                                                                    asObject(self)->cls() == tableSizeClass(r->nativeData))
+                return {JSValue::boxNumber(double(tableSizeOf(asObject(self)))).bits, 1};
+        } else {
+            if (argc != 2 || !hasElems(w[2]))
+                return {0, 0};
+            const auto* const list = static_cast<const JSArray*>(asObject(w[2]));
+            n = list->length;
+            if (w + 1 + n > fr->R + fr->code->nregs)
+                return {0, 0};
+            for (std::uint32_t k = 0; k < n; ++k)
+                if (list->holeAt(k))
+                    return {0, 0};
+            callee = w[0];
+            self = w[1];
+        }
+        if (!isFunction(callee) || (static_cast<JSFunction*>(asObject(callee))->flags & JSFunction::kNative) ||
+            otherRealm(*vm, static_cast<JSFunction*>(asObject(callee))))
+            return {0, 0};
+        const Ins* const ins = fr->code->code.data() + index;
+        if (n)
+            noteApply(*vm, callee);
+        const JSValue list = w[2];
+        for (std::uint32_t k = 0; k < n; ++k)
+            w[1 + k] = static_cast<const JSArray*>(asObject(list))->get(k);
+        for (std::uint32_t k = n; k < argc; ++k)
+            w[1 + k] = JSValue::undefined();
+        w[-1] = callee;
+        w[0] = self;
+        std::uint32_t base = ins->b;
+        bool grew = false;
+        const CallResult r = callPrepareIn(*vm, index, base, n, grew, true);
+        if (r.a != 0 || r.b != 0)
+            return r;
+        fr->pc = ins + 1;
+        vm->stackTop = fr->R + fr->code->nregs;
+        return {handOver(*vm, vm->call(callee, self, w + 1, n).bits), 1};
+    } catch (...) {
+        pendingException = std::current_exception();
+        return {0, 1};
+    }
+}
+/// Whether a call of native `f` is one of those.
+bool callsThrough(const VM& vm, JSFunction* f)
+{
+    const Rare* const r = f->rare();
+    return !otherRealm(vm, f) && (r->native == vm.functionApplyNative || (r->native == reflectOpNative() && !r->nativeData));
 }
 
 /// A `CallSpread` from compiled code: its arguments spread over the window, then as `scriptVmJitCallWith` with their count.
@@ -10255,7 +10329,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             }
     
     };
-    Label nativeBody, viaTrampoline;
+    Label nativeBody, viaTrampoline, prepared;
     // What the runtime reads of this frame while it runs: where it is, and how far its registers go.
     auto tellFrame = [&] {
         a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
@@ -10347,6 +10421,23 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                 continue;
             }
 #endif
+            if (callsThrough(vm_, f)) {
+                Label other;
+                a_.jcc(CNE, other);
+                tellFrame();
+                a_.mov(RDI, R12);
+                a_.movImm(RSI, i);
+                a_.lea(RDX, R(base + 1));
+                a_.movImm(RCX, argc);
+                a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitCallThrough));
+                a_.callC(RAX);
+                a_.test(RDX, RDX);
+                a_.jcc(CNE, prepared);
+                a_.mov(RAX, R(base));
+                a_.jmp(viaTrampoline);
+                a_.bind(other);
+                continue;
+            }
             if (const DirectNative direct = otherRealm(vm_, f) ? nullptr : f->rare()->direct) {
                 Label other;
                 a_.jcc(CNE, other);
@@ -10925,6 +11016,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     a_.call(call_);
     a_.test(RDX, RDX);
     a_.jcc(CE, bad);
+    a_.bind(prepared);
     a_.cmpI(RDX, 1);
     a_.jcc(CE, native);
     a_.mov(RSI, RAX);

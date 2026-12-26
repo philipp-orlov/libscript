@@ -644,7 +644,7 @@ bool readPropDesc(VM& vm, JSObject* d, PropDesc* out)
                 known = megaGet(vm, d, key, &v);
             }
             if (known) {
-                *has = vm.megaRead[VM::megaSlot(d->h.shape, key)].index != VM::kMegaAbsent;
+                *has = vm.megaOf(d->h.shape, key)->index != VM::kMegaAbsent;
                 *keep = Handle::retained(v);
                 return true;
             }
@@ -6232,10 +6232,9 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t 
         return JSValue::exception().bits;
     // (What reads of the name have learned says where objects of this shape have it. It learns no name that is an index.)
     if (vm->megaRead && !(isString(k) && startsAsIndex(k.asCell()))) {
-        const MegaEntry& e = vm->megaRead[VM::megaSlot(obj->h.shape, k.asCell())];
-        if (e.shape == obj->h.shape && e.key == k.asCell() && (!e.absent || e.absent->valid)) {
-            if (e.holder || (e.index < VM::kMegaValue && !e.getter))
-                return JSValue::boolean(!e.holder).bits;
+        if (const MegaEntry* const e = vm->megaOf(obj->h.shape, k.asCell())) {
+            if (e->holder || (e->index < VM::kMegaValue && !e->getter))
+                return JSValue::boolean(!e->holder).bits;
         } else {
             megaLearnRead(*vm, obj, k.asCell());
         }

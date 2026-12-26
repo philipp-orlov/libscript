@@ -199,7 +199,7 @@ void finalize(VM& vm, JSObject* o) noexcept
         // (which may live on: `Object.prototype`, a generator prototype's own) drop its cell at their next growth.
         vm.invalidateChain(o);
         if (r->validity) {
-            r->validity->valid = 0;
+            vm.endValidity(r->validity);
             vm.releaseValidity(r->validity);
         }
         for (ValidityCell* c : r->protoUsers)

@@ -52,12 +52,11 @@ bool Baseline::sitesReady()
         return false;
     if (!vm_.siteCode[0]) {
         void* const* t = siteTable(vm_, code_);
-        if (!t[0] || vmOffset(&vm_.siteCode[unsigned(Site::Count)]) > 32000)
+        if (!t[0] || vmOffset(&vm_.siteCode[unsigned(Site::Count)]) > 32000 || !megaTable())
             return false;
         std::copy_n(t, unsigned(Site::Count), vm_.siteCode);
         for (unsigned k = 0; k < 8; ++k)
             vm::release(vm_.typeofName(k));  // (kept by the VM)
-        megaTable();
         vm_.siteHeap = vm_.ctx.traced;
         vm_.siteContext = &vm_.ctx;
     }
@@ -1873,12 +1872,9 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
             a.lea(RDX, mem(R12, vmOffset(&vm_.wordNames[0])));
             a.mov(RCX, mem(RDX, RCX, 8));
             a.bind(isName);
-            a.mov(RDI, mem(R12, vmOffset(&vm_.megaRead)));
-            a.test(RDI, RDI);
-            a.jcc(CE, bad);
             a.mov(R8, RSI);
-            megaFind(nullptr, dict, true);
-            megaLoad();
+            megaFind(dict);
+            megaLoad(a_);
             a.mov(RDX, RAX);
             a.mov(RSI, R8);
             a.movImm(RDI, kNamed);

@@ -1262,6 +1262,19 @@ void perfMapNote(const void* rx, std::size_t bytes, const CodeBlock* code, const
 }
 #endif
 
+/// The same for code that all functions share.
+void perfMapStub([[maybe_unused]] const void* rx, [[maybe_unused]] std::size_t bytes, [[maybe_unused]] const char* name)
+{
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    if (!std::getenv("SCRIPT_VM_PERFMAP"))
+        return;
+    if (std::FILE* const map = std::fopen(("/tmp/perf-" + std::to_string(getpid()) + ".map").c_str(), "a")) {
+        std::fprintf(map, "%llx %zx site:%s\n", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(rx)), bytes, name);
+        std::fclose(map);
+    }
+#endif
+}
+
 /// The name of `code` for the instruction maps (T1MAP, T2MAP): no spaces.
 std::string mapName(const CodeBlock* code)
 {
@@ -2691,7 +2704,7 @@ constexpr std::int32_t kVmRealmBits = std::int32_t(offsetof(VM, realmBits));
 constexpr std::int32_t kTrapKnown = std::int32_t(offsetof(TrapSet::Slot, known));
 constexpr std::int32_t kTrapHolder = std::int32_t(offsetof(TrapSet::Slot, holder));
 constexpr std::int32_t kTrapValidity = std::int32_t(offsetof(TrapSet::Slot, validity));
-static_assert(offsetof(TrapSet::Slot, index) == offsetof(MegaEntry, index), "Baseline::megaLoad");
+static_assert(offsetof(TrapSet::Slot, index) == offsetof(MegaEntry, index), "Baseline::slotLoad");
 constexpr std::int32_t kRareBoundTarget = std::int32_t(offsetof(Rare, boundTarget));
 constexpr std::int32_t kRareBoundThis = std::int32_t(offsetof(Rare, boundThis));
 constexpr std::int32_t kRareBoundArgs = std::int32_t(offsetof(Rare, boundArgs));
@@ -2729,10 +2742,9 @@ constexpr std::int32_t kGsGetter = std::int32_t(offsetof(GetterSetter, getter));
 constexpr std::int32_t kGsSetter = std::int32_t(offsetof(GetterSetter, setter));
 constexpr std::int32_t kSuperHome = std::int32_t(offsetof(SuperCache, home));
 constexpr std::int32_t kSuperSlot = std::int32_t(offsetof(SuperCache, slot));
-constexpr std::int32_t kMegaShape = std::int32_t(offsetof(MegaEntry, shape)), kMegaIndex = std::int32_t(offsetof(MegaEntry, index)),
-                       kMegaKey = std::int32_t(offsetof(MegaEntry, key)), kMegaHolder = std::int32_t(offsetof(MegaEntry, holder)),
-                       kMegaValid = std::int32_t(offsetof(MegaEntry, validity)),
-                       kMegaNoKey = std::int32_t(offsetof(MegaEntry, absent)), kMegaVal = std::int32_t(offsetof(MegaEntry, value)), kMegaGetter = std::int32_t(offsetof(MegaEntry, getter));
+constexpr std::int32_t kMegaIndex = std::int32_t(offsetof(MegaEntry, index)), kMegaGetter = std::int32_t(offsetof(MegaEntry, getter));
+constexpr std::int32_t kMegaEntries = std::int32_t(offsetof(VM::MegaTable, entry)), kMegaWhere = std::int32_t(offsetof(MegaPlace, where));
+static_assert(sizeof(MegaPlace) == 16 && sizeof(MegaEntry) == 64, "a place in one of the two is found from that in the other");
 constexpr std::int32_t kIcShape = std::int32_t(offsetof(InlineCache, shape));
 constexpr std::int32_t kIcIndex = std::int32_t(offsetof(InlineCache, index));
 constexpr std::int32_t kIcNext = std::int32_t(offsetof(InlineCache, next));
@@ -5691,10 +5703,10 @@ private:
     void defPrivate(std::uint32_t i, const Ins& in);
     void cachedRead(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& bad);
     void megaProbe(std::uint32_t i, const Ins& in, const InlineCache* ic, Key key, Label& bad, bool cached = false);
-    MegaEntry* megaTable();
-    void megaFind(const std::uint32_t* mix, Label& bad, bool tableInRdi = false);
+    bool megaTable();
+    void megaFind(Label& bad);
     void wordName();
-    void megaLoad();
+    void slotLoad();
     void cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& done, Label& bad);
     void megaPut(const Ins& in, Label& bad);
     void trapCall(std::uint32_t i, Label& join);
@@ -6611,11 +6623,12 @@ void Baseline::emit(std::uint32_t i)
         a_.mov(RCX, R(in.b));
         a_.mov(RAX, R(in.c));
         needObject(RAX, bad);
-        megaFind(nullptr, bad);
+        megaFind(bad);
         a_.movImm(RAX, kTrue);
-        a_.test(RDI, RDI);
-        a_.jcc(CE, done);
-        a_.cmpI32(mem(RDX, kMegaIndex), std::int32_t(VM::kMegaAbsent));
+        a_.sub(RDX, RDI);
+        a_.shiftI(4, RDX, 2);
+        a_.add(RDX, RDI);
+        a_.cmpI32(mem(RDX, kMegaEntries + kMegaIndex), std::int32_t(VM::kMegaAbsent));
         a_.jcc(CNE, done);
         a_.movImm(RAX, kFalse);
         a_.bind(done);
@@ -8914,14 +8927,11 @@ void Baseline::getProp(std::uint32_t i, const Ins& in)
 }
 
 /// The megamorphic table, made on first use; null without memory for it.
-MegaEntry* Baseline::megaTable()
+bool Baseline::megaTable()
 {
-    return vm_.megaTable();
+    return vm_.megaTable() != nullptr;
 }
 
-/// The table's entry for the object in rax and the key whose mix is `mix` (or, without one, is made of the key in rcx), its
-/// address in rdx; one that does not hold goes to `bad`. The entry's holder in rdi (null: the object). Uses rsi. With
-/// `tableInRdi` the table is the one in rdi, and r10 is used too.
 /// `KeysOf`: the key array the entry for the object's shape keeps (`forInKeys`), when the entry's chain of shapes is the
 /// object's; anything else is the runtime's (`jitKeysOf`).
 void Baseline::keysOf(std::uint32_t i, const Ins& in)
@@ -8992,46 +9002,58 @@ void Baseline::keysOf(std::uint32_t i, const Ins& in)
     write(in.c + 1u, RAX);
 }
 
-void Baseline::megaFind(const std::uint32_t* mix, Label& bad, bool tableInRdi)
+/// The place in the megamorphic table (of the VM in r12) of the object in rax and the key in rcx: into rdx, the table into rdi,
+/// and into rsi the tag to be found there.
+static void megaAt(Asm& a)
 {
-    static_assert(sizeof(MegaEntry) == 64, "an entry is 64 bytes");
-    if (tableInRdi)
-        a_.mov(R10, RDI);
-    a_.mov32(RSI, mem(RAX, 0));
-    a_.imulI32(RDX, RSI, std::int32_t(0x9E3779B1u));
-    if (mix) {
-        a_.aluI32(6, RDX, std::int32_t(*mix));
-    } else {
-        a_.mov(RDI, RCX);
-        a_.shiftI(5, RDI, 4);
-        a_.imulI32(RDI, RDI, std::int32_t(0x85EBCA6Bu));
-        a_.alu32(6, RDX, RDI);
-    }
-    a_.shiftI32(5, RDX, 32 - int(VM::kMegaBits));
-    a_.shiftI(4, RDX, 6);
-    if (!tableInRdi)
-        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(vm_.megaRead));
-    a_.add(RDX, tableInRdi ? R10 : RDI);
-    a_.alu32(7, RSI, mem(RDX, kMegaShape));
+    a.mov32(RDX, mem(RAX, 0));
+    a.mov(RSI, RCX);
+    a.shiftI(4, RSI, 28);  // (`VM::megaTag`)
+    a.or_(RSI, RDX);
+    a.mov(RDI, RCX);
+    a.shiftI(5, RDI, 4);  // (`VM::megaKeyPart`)
+    a.add(RDX, RDI);
+    a.shiftI(4, RDI, 6);
+    a.add(RDX, RDI);
+    a.mov(RDI, RCX);
+    a.shiftI(5, RDI, 36);
+    a.add(RDX, RDI);
+    a.aluI32(4, RDX, (1 << VM::kMegaBits) - 1);
+    a.shiftI(4, RDX, 4);
+    a.mov(RDI, mem(R12, std::int32_t(offsetof(VM, megaRead))));
+    a.add(RDX, RDI);
+}
+
+/// The value at the place in rdx, of the object in rax: into rax. Uses rdx.
+static void megaLoad(Asm& a)
+{
+    Label other, out, have;
+    a.mov(RDX, mem(RDX, kMegaWhere));
+    a.cmpI(RDX, MegaPlace::kInPlace);
+    a.jcc(CA, other);
+    a.mov(RAX, mem(RAX, RDX, 1));
+    a.jmp(have);
+    a.bind(other);
+    a.test(RDX, RDX);
+    a.jcc(CS, out);
+    a.mov(RAX, mem(RDX, 0));
+    a.jmp(have);
+    a.bind(out);
+    a.mov(RAX, mem(RAX, kObjSlots));
+    a.sub(RAX, RDX);
+    a.mov(RAX, mem(RAX, -8));
+    a.bind(have);
+}
+
+/// The place in the megamorphic table that says what the object in rax reads under the key in rcx, in rdx; none: `bad`. Uses
+/// rsi, rdi.
+void Baseline::megaFind(Label& bad)
+{
+    a_.test(RCX, R15);  // (a tag says which cell the key is, not that it is one)
     a_.jcc(CNE, bad);
-    a_.cmp(RCX, mem(RDX, kMegaKey));
+    megaAt(a_);
+    a_.cmp(RSI, mem(RDX, 0));
     a_.jcc(CNE, bad);
-    Label own, same;
-    a_.mov(RSI, mem(RDX, kMegaValid));  // (none for what the shape alone says)
-    a_.test(RSI, RSI);
-    a_.jcc(CE, same);
-    a_.cmpI32(mem(RSI, kValidityValid), 0);
-    a_.jcc(CE, bad);
-    a_.bind(same);
-    a_.mov(RDI, mem(RDX, kMegaHolder));
-    a_.test(RDI, RDI);
-    a_.jcc(CE, own);
-    a_.mov(RSI, mem(RDX, kMegaNoKey));
-    a_.test(RSI, RSI);
-    a_.jcc(CE, own);
-    a_.cmpI32(mem(RSI, kValidityValid), 0);
-    a_.jcc(CE, bad);
-    a_.bind(own);
 }
 
 /// The key in rcx, when it is `null`, `undefined`, `true` or `false`: its name (`VM::wordNames`). Uses rdx.
@@ -9045,15 +9067,13 @@ void Baseline::wordName()
     a_.bind(not_);
 }
 
-/// What the entry `megaFind` found says the object in rax has, into rax. Uses rcx, rdx, rsi, rdi.
-void Baseline::megaLoad()
+/// What the slot of a trap in rdx, with its holder in rdi (null: the object in rax), has: into rax. Uses rdx, rsi, rdi.
+void Baseline::slotLoad()
 {
-    Label own, out, have, absent;
+    Label own, out, have;
     a_.mov32(RSI, mem(RDX, kMegaIndex));
     a_.test(RDI, RDI);
     a_.jcc(CE, own);
-    a_.aluI32(7, RSI, std::int32_t(VM::kMegaValue));
-    a_.jcc(CAE, absent);
     a_.mov(RAX, RDI);
     a_.bind(own);
     a_.movzx8(RDI, mem(RAX, kHdrAux));
@@ -9065,9 +9085,6 @@ void Baseline::megaLoad()
     a_.alu32(5, RSI, RDI);
     a_.mov(RDX, mem(RAX, kObjSlots));
     a_.mov(RAX, mem(RDX, RSI, 8));
-    a_.jmp(have);
-    a_.bind(absent);
-    a_.mov(RAX, mem(RDX, kMegaVal));
     a_.bind(have);
 }
 
@@ -9112,67 +9129,23 @@ const ReadStubs& readStubs()
         a.ret();
         // The entry for the object's shape and the key; `own`: none that says what a getter answers for the object itself.
         const auto probe = [&a](bool own, Label& miss) {
-            Label far, direct, held, slots, absent, same;
-            // (`Baseline::megaFind`, the key's mix made here.)
             a.mov(RCX, RDX);
-            a.mov32(RSI, mem(RAX, 0));
-            a.imulI32(RDX, RSI, std::int32_t(0x9E3779B1u));
-            a.mov(RDI, RCX);
-            a.shiftI(5, RDI, 4);
-            a.imulI32(RDI, RDI, std::int32_t(0x85EBCA6Bu));
-            a.alu32(6, RDX, RDI);
-            a.shiftI32(5, RDX, 32 - int(VM::kMegaBits));
-            a.shiftI(4, RDX, 6);
-            a.mov(RDI, mem(R12, std::int32_t(offsetof(VM, megaRead))));
-            a.test(RDI, RDI);
-            a.jcc(CE, miss);
-            a.add(RDX, RDI);
-            a.alu32(7, RSI, mem(RDX, kMegaShape));
-            a.jcc(CNE, miss);
-            a.cmp(RCX, mem(RDX, kMegaKey));
-            a.jcc(CNE, miss);
-            a.mov(RSI, mem(RDX, kMegaValid));  // (none for what the shape alone says)
-            a.test(RSI, RSI);
-            a.jcc(CE, same);
-            a.cmpI32(mem(RSI, kValidityValid), 0);
-            a.jcc(CE, miss);
-            a.bind(same);
             if (own) {
-                a.cmpI(mem(RDX, kMegaGetter), 0);
+                a.test(RCX, R15);  // (any value can come here)
                 a.jcc(CNE, miss);
             }
-            a.mov(RDI, mem(RDX, kMegaHolder));
-            a.test(RDI, RDI);
-            a.jcc(CE, direct);
-            a.mov(RSI, mem(RDX, kMegaNoKey));
-            a.test(RSI, RSI);
-            a.jcc(CE, held);
-            a.cmpI32(mem(RSI, kValidityValid), 0);
-            a.jcc(CE, miss);
-            // What the entry says the object has (`Baseline::megaLoad`).
-            a.bind(held);
-            a.mov32(RSI, mem(RDX, kMegaIndex));
-            a.aluI32(7, RSI, std::int32_t(VM::kMegaValue));
-            a.jcc(CAE, absent);
-            a.mov(RAX, RDI);
-            a.jmp(slots);
-            a.bind(direct);
-            a.mov32(RSI, mem(RDX, kMegaIndex));
-            a.bind(slots);
-            a.movzx8(RDI, mem(RAX, kHdrAux));
-            a.alu32(7, RSI, RDI);
-            a.jcc(CAE, far);
-            a.mov(RAX, mem(RAX, RSI, 8, kObjInline));
-            a.movImm(RDX, 1);
-            a.ret();
-            a.bind(absent);
-            a.mov(RAX, mem(RDX, kMegaVal));
-            a.movImm(RDX, 1);
-            a.ret();
-            a.bind(far);
-            a.alu32(5, RSI, RDI);
-            a.mov(RDX, mem(RAX, kObjSlots));
-            a.mov(RAX, mem(RDX, RSI, 8));
+            megaAt(a);
+            a.cmp(RSI, mem(RDX, 0));
+            a.jcc(CNE, miss);
+            if (own) {
+                a.mov(RSI, RDX);
+                a.sub(RSI, RDI);
+                a.shiftI(4, RSI, 2);
+                a.add(RSI, RDI);
+                a.cmpI32(mem(RSI, kMegaEntries + kMegaGetter), 0);
+                a.jcc(CNE, miss);
+            }
+            megaLoad(a);
             a.movImm(RDX, 1);
             a.ret();
             a.bind(miss);
@@ -9193,6 +9166,7 @@ const ReadStubs& readStubs()
             return st;
         commitCode(span, a.buf.data(), a.buf.size());
         st.full = span.rx;
+        perfMapStub(span.rx, a.buf.size(), "megaRead1");
         st.table = span.rx + tableAt;
         st.plain = span.rx + plainAt;
         return st;
@@ -9273,6 +9247,7 @@ void* storeStub()
         if (!span)
             return nullptr;
         commitCode(span, a.buf.data(), a.buf.size());
+        perfMapStub(span.rx, a.buf.size(), "megaStore1");
         return span.rx;
     }();
     return result;
@@ -10154,8 +10129,8 @@ void Baseline::getElem(std::uint32_t i, const Ins& in)
         needObject(RAX, bad);
         Label dict;
         wordName();
-        megaFind(nullptr, dict);
-        megaLoad();
+        megaFind(dict);
+        megaLoad(a_);
         noteElem(i, elemprof::kNamed, RDX);
         deliver(i, in.a);
         a_.jmp(done);

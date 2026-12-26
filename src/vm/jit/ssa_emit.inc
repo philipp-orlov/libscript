@@ -12692,8 +12692,8 @@ bool Baseline::ssaGetElem(std::uint32_t i)
             a_.jcc(CNE, cold);
         }
         wordName();
-        megaFind(nullptr, cold);
-        megaLoad();
+        megaFind(cold);
+        megaLoad(a_);
         if (sval_[def].rep == kRepI32) {
             needInt(RAX, ssaExit(i));
             ssaDefI32(i);
@@ -13475,7 +13475,7 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
             a_.jmp(have);
             a_.bind(some);
             a_.mov(RDI, mem(RDX, kTrapHolder));
-            megaLoad();
+            slotLoad();
             a_.jmp(have);
             a_.bind(ask);
         }

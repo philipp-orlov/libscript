@@ -431,7 +431,9 @@ void VM::megaClear() noexcept
     if (!megaRead)
         return;
     for (std::uint32_t i = 0; i < (1u << kMegaBits); ++i) {
-        MegaEntry& e = megaRead[i];
+        MegaEntry& e = megaRead->entry[i];
+        megaUnlink(i);
+        megaRead->place[i].tag = 0;
         if (e.validity)
             releaseValidity(e.validity);
         if (e.absent)

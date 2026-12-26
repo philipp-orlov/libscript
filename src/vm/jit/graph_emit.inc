@@ -406,6 +406,7 @@ struct GraphEmit
         case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: case NOp::StPoly: return note::Miss;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
+        case NOp::CkShapes: return note::Shape | (n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::PutProp ? note::Other : note::Miss);
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
         case NOp::LdLenAny: return n.cond ? note::Miss : note::Shape;

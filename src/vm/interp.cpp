@@ -4678,7 +4678,7 @@ do_call: {
             // Every ordinary function once its `prototype` is made, and every class: `length`, `name`, `prototype`, ...
             const JSValue pv = *f->slotAt(2);
             Shape* root = vm.rootShapeFor(isObject(pv) ? asObject(pv) : vm.protos.object, 3);
-            made = (f->flags & JSFunction::kNative) ? newNativeThis(vm, f, root) : vm.newObject(root, newSlotsOf(vm, f, root));
+            made = (f->flags & JSFunction::kNative) ? newNativeThis(vm, f, root) : vm.newThis(f, root);
         } else if (proxyOf(f)) {
             // A proxy makes no object: its trap or its target does, and that reads the `prototype`.
             made = nullptr;
@@ -4687,7 +4687,7 @@ do_call: {
             if (protoValue.isException())
                 FAIL();
             Shape* root = vm.rootShapeFor(isObject(protoValue) ? asObject(protoValue) : vm.protos.object, 3);
-            made = (f->flags & JSFunction::kNative) ? newNativeThis(vm, f, root) : vm.newObject(root, newSlotsOf(vm, f, root));
+            made = (f->flags & JSFunction::kNative) ? newNativeThis(vm, f, root) : vm.newThis(f, root);
             release(protoValue);
         }
         setReg<Def>(vm, R[base + 1], made ? toJSValue(made) : JSValue::undefined());
@@ -6512,7 +6512,7 @@ JSValue jitNewThisValue(VM& vm, JSValue callee)
         root = vm.rootShapeFor(isObject(pv) ? asObject(pv) : vm.protos.object, 3);
         release(pv);
     }
-    return toJSValue(vm.newObject(root, newSlotsOf(vm, f, root)));
+    return toJSValue(vm.newThis(f, root));
 }
 
 int jitProxyPart(VM& vm, std::uint32_t index)

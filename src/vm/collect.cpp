@@ -634,6 +634,19 @@ struct VM::Tracer
         for (CodeBlock* c : vm.orphanCode_)
             forget(c);
 
+        std::size_t left = 0;
+        for (Shape* base : vm.settling_) {
+            if (base->proto && !TraceHeap::marked(base->proto)) {  // (its trees go too)
+                delete std::exchange(base->firstMade, nullptr);
+                continue;
+            }
+            vm.settling_[left++] = base;
+            for (JSObject*& o : base->firstMade->made)
+                if (o && !TraceHeap::marked(o))
+                    o = nullptr;
+        }
+        vm.settling_.resize(left);
+
         // A view of a buffer that lives leaves the buffer's list; one of a buffer that goes too does not look at it.
         std::size_t kept = 0;
         GcList gone;

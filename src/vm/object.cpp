@@ -571,6 +571,84 @@ std::uint8_t newSlotsOf(VM& vm, JSFunction* f, Shape* root) noexcept
     return newSlotsOf(f->code, root);
 }
 
+// The first objects of a class are made with 24 slots, in a tree of shapes of their own, as nothing tells yet how many it takes
+// (what a constructor calls may add most of them). When some are made, the tree is one of objects with the 3, 8, 16 or 24 slots
+// they had use for: a slot in place stays where it is, and none past those was used. So one class has one tree; with a guess
+// that grows, every cache would meet the objects made before under another shape.
+JSObject* VM::newThis(JSFunction* f, Shape* root)
+{
+    Shape* const base = root->base;
+    if (base->settled) [[likely]]
+        return newObject(root, newSlotsOf(*this, f, root));
+    if (!base->firstMade) {
+        settling_.push_back(base);
+        Shape* t = nullptr;
+        try {
+            t = newShape();
+            base->firstMade = new Shape::FirstMade{t};
+        } catch (...) {
+            settling_.pop_back();
+            throw;
+        }
+        t->root = t;
+        t->flags = Shape::kRoot | Shape::kOwnRoot;
+        t->aux = 24;
+        if (base->proto) {
+            t->proto = base->proto;
+            detail::incRef(reinterpret_cast<CellPtr>(base->proto));
+        }
+        t->base = base;
+        t->nextAux = base->nextAux;
+        base->nextAux = t;
+    }
+    Shape::FirstMade& first = *base->firstMade;
+    if (first.n == Shape::FirstMade::kMost) {
+        settleSlots(f, base);
+        return newThis(f, rootShapeFor(base->proto, 3));
+    }
+    JSObject* o = newObject(first.root, 24);
+    first.made[first.n++] = o;
+    return o;
+}
+
+void VM::settleSlots(JSFunction* f, Shape* base)
+{
+    if (base->settled)
+        return;
+    // (All shapes of the first objects' tree: one is made when an object gets there.)
+    Shape::FirstMade* const first = base->firstMade;
+    Vec<Shape*> all;
+    if (first)
+        all.push_back(first->root);
+    std::uint32_t most = 0;
+    for (std::size_t k = 0; k < all.size(); ++k) {
+        most = std::max(most, all[k]->count);
+        for (const Transition& t : all[k]->transitions)
+            all.push_back(t.next);
+    }
+    base->settled = true;
+    if (base->slotHint == Shape::kUnsettled)
+        base->slotHint = 0;
+    std::uint8_t aux = newSlotsOf(*this, f, base);
+    if (!first)
+        return;
+    base->firstMade = nullptr;
+    settling_.erase(std::find(settling_.begin(), settling_.end(), base));
+    const std::uint8_t used = most <= 3 ? 3 : most <= 8 ? 8 : most <= 16 ? 16 : 24;
+    aux = std::max(aux, used);
+    for (Shape* s : all)
+        s->aux = aux;
+    for (JSObject* o : first->made)
+        if (o && o->shapeOf(*this)->root == first->root)
+            o->h.aux = aux;
+    first->root->flags &= std::uint8_t(~Shape::kOwnRoot);
+    base->auxIds[Shape::auxIndex(aux)] = first->root->id;
+    if (aux > 3)
+        base->slotHint = aux;
+    std::fill(std::begin(rootHits_), std::end(rootHits_), RootHit{});
+    delete first;
+}
+
 JSFunction* VM::newNativeFunction(JSObject* proto, FastNative fn, void* data, Key name, std::uint32_t length)
 {
     Shape* root = rootShapeFor(proto, 0);

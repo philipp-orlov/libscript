@@ -1201,7 +1201,7 @@ struct Pass
     {
         if (op == NOp::LdSlot)
             return 1u << kMemSlots;
-        if (op == NOp::CkShape || op == NOp::CkCls || op == NOp::CkFlags || op == NOp::LdOut)
+        if (op == NOp::CkShape || op == NOp::CkShapes || op == NOp::CkCls || op == NOp::CkFlags || op == NOp::LdOut)
             return 1u << kMemShapes;
         return reads & mm::All;
     }
@@ -1239,7 +1239,7 @@ struct Pass
                 const Node& n = g.nodes[v];
                 if (n.op == NOp::StAdd)
                     from.push_back(n.imm >> 32);
-                if (!(g.flags(v) & nf::Load) || n.op == NOp::LdPoly)
+                if (!(g.flags(v) & nf::Load))
                     continue;
                 const Place p = placeOf(n);
                 std::uint32_t& at = table[cell(p)];
@@ -1251,7 +1251,7 @@ struct Pass
                     mems.push_back(isOwn(n.in[0]) && (n.op == NOp::LdSlot || n.op == NOp::CkShape) ? 0 : memsOfPlace(n.op, readsOf(n)));
                     if (n.op == NOp::LdSlot)
                         bySlot.emplace_back(slotIndex(n), at);
-                    else if (n.op == NOp::CkShape || n.op == NOp::CkFlags || n.op == NOp::LdOut)
+                    else if (n.op == NOp::CkShape || n.op == NOp::CkShapes || n.op == NOp::CkFlags || n.op == NOp::LdOut)
                         facts.push_back(at);
                     else if (n.op == NOp::LdBox)
                         boxes.push_back(at);
@@ -1558,31 +1558,46 @@ struct Pass
     using Set = std::vector<std::uint32_t>;
     struct Shapes
     {
-        std::vector<std::pair<Id, Set>> sets;  // by object
+        struct Of
+        {
+            Id first;
+            Set second;
+            Id by;  // the check that says so on every way here (kNo: none alone does)
+            bool operator==(const Of& o) const { return first == o.first && second == o.second && by == o.by; }
+        };
+        std::vector<Of> sets;  // by object
         std::vector<Id> reads;                 // the `LdPoly` whose object has the shape still under which it was read
         bool operator==(const Shapes& o) const { return sets == o.sets && reads == o.reads; }
-        Set* of(Id x)
+        Of* at(Id x)
         {
-            for (auto& s : sets)
+            for (Of& s : sets)
                 if (s.first == x)
-                    return &s.second;
+                    return &s;
             return nullptr;
         }
-        const Set* of(Id x) const { return const_cast<Shapes*>(this)->of(x); }
-        bool read(Id v) const { return std::find(reads.begin(), reads.end(), v) != reads.end(); }
-        void put(Id x, Set s)
+        const Set* of(Id x) const
         {
-            if (Set* have = of(x))
-                *have = std::move(s);
-            else
-                sets.insert(std::upper_bound(sets.begin(), sets.end(), x, [](Id a, const auto& b) { return a < b.first; }), {x, std::move(s)});
+            const Of* s = const_cast<Shapes*>(this)->at(x);
+            return s ? &s->second : nullptr;
         }
-        void only(Id x, const Set& s)  // it is one of `s`, too
+        bool read(Id v) const { return std::find(reads.begin(), reads.end(), v) != reads.end(); }
+        void put(Id x, Set s, Id by)
+        {
+            if (Of* have = at(x))
+                *have = {x, std::move(s), by};
+            else
+                sets.insert(std::upper_bound(sets.begin(), sets.end(), x, [](Id a, const Of& b) { return a < b.first; }), {x, std::move(s), by});
+        }
+        void only(Id x, const Set& s, Id by)  // it is one of `s`, too, as `by` says
         {
             Set both;
-            if (const Set* have = of(x))
+            if (const Set* have = of(x)) {
                 std::set_intersection(have->begin(), have->end(), s.begin(), s.end(), std::back_inserter(both));
-            put(x, both.empty() ? s : std::move(both));
+                if (both == *have && at(x)->by != kNo)
+                    return;
+                by = both.size() < s.size() && !both.empty() ? kNo : by;
+            }
+            put(x, both.empty() ? s : std::move(both), by);
         }
     };
     static constexpr std::size_t kMostShapes = 16;
@@ -1624,7 +1639,7 @@ struct Pass
                     left.sets.push_back(s);
             f.sets = std::move(left.sets);
             if (several_[o])
-                f.put(o, {n.aux});
+                f.put(o, {n.aux}, v);
             return;
         }
         if (writesOf(n) & mm::Shape) {
@@ -1633,17 +1648,17 @@ struct Pass
             return;
         }
         if (n.op == NOp::NewObj && several_[v])
-            f.put(v, {std::uint32_t(n.imm)});
+            f.put(v, {std::uint32_t(n.imm)}, kNo);
         if (o == kNo || !several_[o])
             return;
         if (n.op == NOp::CkShape) {
-            f.put(o, {std::uint32_t(n.imm)});
+            f.only(o, {std::uint32_t(n.imm)}, v);
         } else if (n.op == NOp::CkShapes) {
-            f.only(o, g.sets[n.aux]);
+            f.only(o, g.sets[n.aux], v);
         } else if (n.op == NOp::LdPoly) {
             f.reads.push_back(v);
             if (!(n.flag & kFTable))
-                f.only(o, shapesOf(g.gets[n.aux]));
+                f.only(o, shapesOf(g.gets[n.aux]), kNo);
         }
     }
     /// The test of the shape that ends `b`, if nothing after it changes one.
@@ -1797,12 +1812,12 @@ struct Pass
                     if (const Node* t = shapeTest(p)) {
                         const Set& s = g.sets[t->aux];
                         if (b == wayOf(p, true)) {
-                            w.only(t->in[0], s);
+                            w.only(t->in[0], s, kNo);
                         } else if (const Set* have = w.of(t->in[0])) {
                             Set left;
                             std::set_difference(have->begin(), have->end(), s.begin(), s.end(), std::back_inserter(left));
                             if (!left.empty())
-                                w.put(t->in[0], std::move(left));
+                                w.put(t->in[0], std::move(left), left.size() == have->size() ? w.at(t->in[0])->by : kNo);
                         }
                     }
                     if (first) {
@@ -1811,12 +1826,12 @@ struct Pass
                         continue;
                     }
                     Shapes both;
-                    for (auto& [x, s] : f.sets)
-                        if (const Set* o = w.of(x)) {
+                    for (const Shapes::Of& s : f.sets)
+                        if (const Shapes::Of* o = w.at(s.first)) {
                             Set u;
-                            std::set_union(s.begin(), s.end(), o->begin(), o->end(), std::back_inserter(u));
+                            std::set_union(s.second.begin(), s.second.end(), o->second.begin(), o->second.end(), std::back_inserter(u));
                             if (u.size() <= kMostShapes)
-                                both.sets.emplace_back(x, std::move(u));
+                                both.sets.push_back({s.first, std::move(u), s.by == o->by ? s.by : kNo});
                         }
                     for (Id r : f.reads)
                         if (w.read(r))
@@ -1944,6 +1959,7 @@ struct Pass
             for (Id v : code) {
                 const Node n = g.nodes[v];
                 const Set* const s = n.in[0] == kNo ? nullptr : f.of(n.in[0]);
+                const Id by = s ? f.at(n.in[0])->by : kNo;
                 auto proof = [&](Id at) {
                     Node& m = g.nodes[at];
                     m = Node{};
@@ -1953,6 +1969,8 @@ struct Pass
                     m.block = b;
                 };
                 auto proved = [&] {
+                    if (by != kNo)
+                        return by;
                     const Id p = newNode(NOp::Proof, b, n.bc);
                     several_.push_back(0);
                     proof(p);
@@ -1982,7 +2000,10 @@ struct Pass
                 };
                 if (!s) {
                 } else if ((n.op == NOp::CkShape && s->size() == 1 && s->front() == n.imm) || (n.op == NOp::CkShapes && within(*s, g.sets[n.aux]))) {
-                    proof(v);
+                    if (by == kNo || (n.op == NOp::CkShape && !shapeOf(by)))
+                        proof(v);
+                    else
+                        replace(v, by);
                     any = true;
                 } else if (n.op == NOp::IsShape) {
                     Set both;
@@ -2148,6 +2169,8 @@ struct Pass
                     if (n.op == NOp::LdSlot && t.op == NOp::StAdd && (slotIndex(n) != (t.imm & 0xFFFF) || distinct(n.in[0], t.in[0])))
                         continue;
                     if (n.op == NOp::CkShape && t.op == NOp::StAdd && ((t.imm >> 32) != n.imm || distinct(n.in[0], t.in[0])))
+                        continue;
+                    if (n.op == NOp::CkShapes && t.op == NOp::StAdd && (!has(g.sets[n.aux], std::uint32_t(t.imm >> 32)) || distinct(n.in[0], t.in[0])))
                         continue;
                     if (n.op == NOp::CkCls && t.op == NOp::StAdd)
                         continue;

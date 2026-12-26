@@ -203,6 +203,18 @@ struct Shape
     /// A root's: the first root made for its prototype (`Rare::childRoot`, which has the hint and the ids for all), and the
     /// next one of that prototype.
     bool hintTried = false;  ///< a first root's: `newSlotsOf` has looked at the text
+    /// A first root's: how many slots objects `new` makes need has been seen (`VM::settleSlots`). Before, the first of them get
+    /// the most there are, in a tree of their own (`firstMade`), and `slotHint` is `kUnsettled`.
+    bool settled = false;
+    static constexpr std::uint8_t kUnsettled = 1;
+    struct FirstMade
+    {
+        static constexpr unsigned kMost = 8;
+        Shape* root;                ///< their tree
+        JSObject* made[kMost] = {}; ///< (null: gone)
+        unsigned n = 0;
+    };
+    FirstMade* firstMade = nullptr;  ///< a first root's (`VM::settling_` lists those that have it)
     Shape* base = nullptr;
     Shape* nextAux = nullptr;
     /// A first root's: the ids of the roots for 3, 8, 16 and 24 inline slots (0: none yet), where `new` finds them.

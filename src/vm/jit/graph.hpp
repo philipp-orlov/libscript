@@ -252,6 +252,7 @@ enum : std::uint16_t {
     X(LdElemAny, Tag, nf::Load | nf::Guard | nf::CCall)           \
     X(IsFn, I32, nf::Load)                                        \
     X(IsShape, I32, nf::Load)                                     \
+    X(IsCls, I32, nf::Load)                                       \
     X(IsTest, I32, nf::Load)                                      \
     X(LdStrLen, I32, nf::Pure)                                    \
     X(LdChar, I32, nf::Pure | nf::Guard)                          \

@@ -1357,6 +1357,11 @@ struct GraphEmit
             cset(outG(v), c);
             break;
         }
+        case NOp::IsCls:
+            ld(At::LdrB, kT3, gpr(n.in[0], kT0), kHdrCls);
+            cmpWI(kT3, std::int32_t(n.aux));
+            cset(outG(v), EQ);
+            break;
         case NOp::NotB: a.raw(0x52000000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;  // eor w, w, 1
         case NOp::Nullish: case NOp::Truth: case NOp::IsType: case NOp::StrictEq: case NOp::LooseEq: case NOp::IsTypeOf: case NOp::IsTest:
         case NOp::IsFn: case NOp::InstOf: case NOp::IsShape: case NOp::IsGen: testValue(v); break;

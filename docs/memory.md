@@ -39,7 +39,8 @@ gives them back when it finds the owner dead.
 
 1. Traced cells that something outside holds: a `script::Value`, a C# object, a
    state of the runtime in C++. Only these holders count (`rc`), and a cell that
-   gets its first count goes on a list (`ContextImpl::held`).
+   gets its first count goes on a list (`ContextImpl::held`). Cells whose count
+   went back to 0 leave the list when it is full, and at a collection.
 2. The fields and tables of the VM and its realms, and the queue of jobs.
 3. The registers of all frames.
 4. The machine stack and the saved registers. A word there that points into a
@@ -173,7 +174,8 @@ with a cache per thread, shared by the contexts of a process. Those buffers are
 single contiguous blocks: property tables, `Dictionary<K,V>` and `Map`/`Set`
 indexes are flat, open-addressed arrays whose tombstones are compacted once they
 outnumber the living, so a table used as a queue does not grow for ever.
-An array of numbers takes 8 bytes an element, and one of up to a few elements keeps them in its own cell.
+An array of numbers takes 8 bytes an element. An array made for up to 58 elements
+has them in its own cell, and gets a buffer when it grows past them.
 Containers that shrink well below their capacity hand it back. Buffers above
 128 KiB, and cells above 8 KiB, are mappings of their own whose idle pages go back
 to the OS; a collection ages them out.

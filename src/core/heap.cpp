@@ -861,6 +861,10 @@ StringCell* ContextImpl::newStringLatin1(std::size_t length)
     }
 }
 
+StringCell* ContextImpl::adoptLatin1(std::uint8_t* bytes, std::size_t length)
+{
+    return newCellSized<StringCell>(StringCell::kRopeBytes, StringCell::Latin1{}, bytes, std::uint32_t(length));
+}
 
 void ContextImpl::trimString(StringCell* s) noexcept
 {

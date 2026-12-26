@@ -10644,6 +10644,8 @@ bool VM::forgetShapeIds() noexcept
             release(JSValue::cell(step.key));
         step = JsonStep{};
     }
+    for (JsonFinal& f : jsonFinals)
+        f = JsonFinal{};
     for (RootHit& h : rootHits_)
         h = RootHit{};
     takenFrom = takenRoot = takenTo = 0;

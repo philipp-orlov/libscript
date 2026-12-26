@@ -1597,7 +1597,19 @@ function dateToLocaleString(t, locales, options, required, defaults) {
 // ---- RelativeTimeFormat ----
 
 const rtfSlots = new WeakMap();
-const relativeUnits = { second: 7, minute: 6, hour: 5, day: 4, week: 3, month: 2, quarter: 1, year: 0 };
+const relativeUnits = ['second', 'minute', 'hour', 'day', 'week', 'month', 'quarter', 'year'];
+/// The formatters made, by locale and style: they are slow to make, and have no state that a program sees.
+const relativeFormatters = new Map();
+
+function relativeFormatter(locale, style) {
+    const key = style + ' ' + locale;
+    let f = relativeFormatters.get(key);
+    if (f === undefined) {
+        if (relativeFormatters.size >= 100) relativeFormatters.clear();
+        relativeFormatters.set(key, f = N.rtf(locale, style));
+    }
+    return f;
+}
 
 function RelativeTimeFormat(locales, options) {
     needNew(new.target, 'RelativeTimeFormat');
@@ -1613,36 +1625,30 @@ function RelativeTimeFormat(locales, options) {
         numeric: getOption(options, 'numeric', 'string', ['always', 'auto'], 'always'),
         numberingSystem: r.nu,
     });
-    s.handle = N.rtf(icuLocaleOf(r.dataLocale, s.numberingSystem), s.style);
+    s.handle = relativeFormatter(icuLocaleOf(r.dataLocale, s.numberingSystem), s.style);
     rtfSlots.set(rtf, s);
     return rtf;
 }
 finishClass(RelativeTimeFormat, 0);
 
-function relativeArgs(value, unit) {
+function formatRelative(self, value, unit, method, parts) {
+    const s = slotsOf(rtfSlots, self, 'RelativeTimeFormat', method);
+    const always = s.numeric === 'always';
+    const r = N.rtfFormat(s.handle, value, unit, always, parts);
+    if (r !== undefined) return r;
     const v = Number(value);
-    let u = `${unit}`;
+    const u = `${unit}`;
     if (!Number.isFinite(v)) throw new RangeError('number argument must be finite');
-    if (u.endsWith('s')) u = u.slice(0, -1);
-    if (!Object.prototype.hasOwnProperty.call(relativeUnits, u)) throw new RangeError('unit argument is not a recognized unit type');
-    return [v, u];
+    if (!relativeUnits.includes(u.endsWith('s') ? u.slice(0, -1) : u)) throw new RangeError('unit argument is not a recognized unit type');
+    return N.rtfFormat(s.handle, v, u, always, parts);
 }
 
 methods(RelativeTimeFormat, {
     supportedLocalesOf(locales, options = undefined) { return supportedLocales('relative', canonicalizeLocaleList(locales), options); },
 });
 methods(RelativeTimeFormat.prototype, {
-    format(value, unit) {
-        const s = slotsOf(rtfSlots, this, 'RelativeTimeFormat', 'format');
-        const [v, u] = relativeArgs(value, unit);
-        return N.rtfFormat(s.handle, v, relativeUnits[u], s.numeric === 'always', false);
-    },
-    formatToParts(value, unit) {
-        const s = slotsOf(rtfSlots, this, 'RelativeTimeFormat', 'formatToParts');
-        const [v, u] = relativeArgs(value, unit);
-        const [text, fields] = N.rtfFormat(s.handle, v, relativeUnits[u], s.numeric === 'always', true);
-        return numberParts(text, fields, v, false, u);
-    },
+    format(value, unit) { return formatRelative(this, value, unit, 'format', false); },
+    formatToParts(value, unit) { return formatRelative(this, value, unit, 'formatToParts', true); },
     resolvedOptions() {
         const s = slotsOf(rtfSlots, this, 'RelativeTimeFormat', 'resolvedOptions');
         return { locale: s.locale, style: s.style, numeric: s.numeric, numberingSystem: s.numberingSystem };

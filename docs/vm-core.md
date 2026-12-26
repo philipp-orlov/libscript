@@ -40,6 +40,8 @@ and Lua its own prelude (`src/vm/lua.cpp`).
 | `src/vm/interp.cpp` | the interpreter: computed-goto dispatch, calls without C++ recursion, inline caches |
 | `src/vm/jit/`, `include/script/internal/vm/jit.hpp` | the compilers (x86-64 and arm64, Linux): `asm_x64.hpp` and `asm_a64.hpp` (two macro assemblers with one interface), `code_region.cpp` (dual-mapped code memory), `baseline_x64.cpp` (templates, calls, entry stubs, written once for both), `ssa.hpp`, `ssa_build.cpp`, `ssa_emit.inc` (the SSA tier), `opt_*` (tier 2), `merge_inline.cpp`, `self_inline.cpp` (the inliners), `regexp_jit.cpp` (regular expressions) |
 | `src/vm/builtins.cpp`, `builtins_*.cpp` | the built-in objects: Object/Function/Array/String/Number/Math/Error/JSON (`builtins.cpp`), Symbol, iterator families and generator prototypes (`_symbol`), the rest of Object, Reflect, Array/String/Number/Math and BigInt (`_more`), the Array methods that call back (`_array`), Map/Set/Weak\*/WeakRef/FinalizationRegistry (`_collections`), RegExp (`_regexp`: the spec's `exec`/species paths, a fast path for an untouched RegExp, the legacy `RegExp.$1` statics, `RegExp.escape`), Promise with capabilities and the combinators, async functions and generators (`_promise`), Date (`_date`), ArrayBuffer (resizable, shared), typed arrays and DataView (`_typed`, `_typedarray`), Atomics, iterator helpers, Proxy (`_proxy`: callable proxies) |
+| `src/vm/json_fast.inc` | the short way of `JSON.parse` and `JSON.stringify` |
+| `src/vm/intl/`, `src/vm/builtins_intl.cpp` | Intl on the system's ICU: `intl.js` on natives; `relative.cpp` formats most numbers of a RelativeTimeFormat itself, from text and rules that ICU gives once |
 | `src/vm/objmodel.cpp` | the internal methods of an object -- [[GetOwnProperty]], [[DefineOwnProperty]], [[Set]], [[GetPrototypeOf]], [[OwnPropertyKeys]] and the rest -- for ordinary objects and proxies, with every invariant check a proxy's traps are held to; `Object` and `Reflect` are built on them |
 | `src/vm/python.cpp`, `src/vm/language.cpp` | Python and TypeScript on the vm core |
 | `tests/vm`, `tests/vm/snippets.inc` | unit tests; programs with the value each must give, interpreted and compiled |
@@ -278,8 +280,10 @@ place (0: not at all).
 
 Elsewhere for speed: `&&`, `||` and `!` in a test are jumps, not values; arrays keep their first four elements in the
 cell; array literals of up to four elements are made in compiled code; `s += t` appends in place into a string only its
-register holds; `JSON.parse` follows known shape transitions and reads short decimals without the library, and
-`JSON.stringify` keeps the quoted names of a shape while no script runs; a cycle collection that finds little to free
+register holds; `JSON.parse` and `JSON.stringify` have a short way (`json_fast.inc`) that runs no script: the reader
+follows known shape transitions and keeps the strings of a text once, the writer makes bytes with the quoted names of a
+shape kept, and what either does not take it leaves to the long way as a whole; decimals are read and written without the
+library when they are of usual size (`decimal.hpp`); a cycle collection that finds little to free
 waits until the cells have grown fourfold; `String.fromCharCode`, `Array.prototype.map`/`filter`/`forEach` and short
 decimals in `Number.prototype.toString` have fast paths; `MulI` wraps when its result only reaches `ToInt32`.
 

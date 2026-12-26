@@ -2159,3 +2159,103 @@ TEST(bindDeleteSpliceAndLooseDates)
              "r.join('|')"),
              std::string("true|7||true|proto|false|false|true|true|TypeError|TypeError|none|TypeError|1,2,3|2|2|2|true|true|true|NaN|true|NaN|NaN|2032|2032|1950|2007|1999|NaN|NaN"));
 }
+
+TEST(jsonShortWayAndLongWayAgree)
+{
+    // JSON.parse and JSON.stringify have a short way and a long one (src/vm/json_fast.inc). Values made at random: what
+    // each writes and reads is compared with a replacer's way, with the parser of the language, and with Number().
+    script::Context::Options options;
+    options.runtimeCode = true;
+    js::Context ctx(options);
+    CHECK_EQ(ctx.eval(R"js(
+let seed = 12345; function rnd(){seed=(seed*1103515245+12345)&0x7fffffff;return seed/0x7fffffff}
+function ri(n){return Math.floor(rnd()*n)}
+const dv=new DataView(new ArrayBuffer(8));
+function num(){switch(ri(9)){case 0:return ri(10);case 1:return -ri(100000);case 2:return rnd();case 3:return rnd()*1e6;case 4:return ri(1000)/100;case 5:return rnd()*Math.pow(10,ri(40)-20);case 6:{for(;;){dv.setUint32(0,(rnd()*4294967296)>>>0);dv.setUint32(4,(rnd()*4294967296)>>>0);const d=dv.getFloat64(0);if(isFinite(d))return d}}case 7:return Math.pow(2,ri(120)-60)*(ri(2)?1:-1);default:return ri(2)?ri(1e9)*ri(1e6):-0+ri(3)}}
+const pieces=["a","b","xyz","hello world","\n","\"","\\","\u0001","é","ÿ","\x7f","\t","https://example.com/a/b?c=d&e=f","0","1","  "];
+const wide=["€","\u{1F600}","\ud800","\udc00","中"];
+function str(w){let s="";const n=ri(6);for(let i=0;i<n;i++)s+= (w&&ri(8)==0)?wide[ri(wide.length)]:pieces[ri(pieces.length)];return s}
+const names=["id","name","value","type","lineNumber","columnNumber","averyveryverylongpropertyname","x","y","__proto__x","0","17","a b","é","k\"q","children","url"];
+function val(d,w){const k=ri(d>0?9:5);switch(k){case 0:case 1:return num();case 2:case 3:return str(w);case 4:return [true,false,null][ri(3)];case 5:case 6:{const a=[];for(let n=ri(9);n>0;n--)a.push(val(d-1,w));return a}
+ default:{const o={};for(let n=ri(12);n>0;n--){let nm=names[ri(names.length)];if(ri(10)==0)nm+=ri(50);if(w&&ri(20)==0)nm+="€";o[nm]=val(d-1,w)}return o}}}
+function ws(){return ri(6)?"":[" ","\n","\t","\r\n  ","   "][ri(5)]}
+// an independent writer with blanks, repeated names and odd escapes
+function text(v,blanks){const W=blanks?ws:()=>"";if(v===null||typeof v==="boolean")return String(v);if(typeof v==="number"){return Object.is(v,-0)?"-0":isFinite(v)?String(v):"null"}
+ if(typeof v==="string"){let s='"';for(let i=0;i<v.length;i++){const c=v.charCodeAt(i);if(c<32||c===34||c===92||(blanks&&ri(20)===0)||(c>=0xd800&&c<0xe000))s+="\\u"+c.toString(16).padStart(4,"0");else s+=v[i]}return s+'"'}
+ if(Array.isArray(v))return "["+W()+v.map(x=>text(x,blanks)+W()).join(","+W())+"]";
+ let e=Object.entries(v).map(([k,x])=>text(k,false)+W()+":"+W()+text(x,blanks)+W());if(blanks&&e.length&&ri(5)===0){e.push(e[ri(e.length)])}return "{"+W()+e.join(","+W())+"}"}
+function same(a,b,p){if(Object.is(a,b)||p[0]==='z'&&a===0&&b===0)return;if(typeof a!==typeof b||a===null||b===null||typeof a!=="object")throw new Error("differ at "+p+": "+String(a)+" / "+String(b));
+ if(Array.isArray(a)!==Array.isArray(b))throw new Error("array at "+p);const x=Object.keys(a),y=Object.keys(b);if(x.length!==y.length||x.some((k,i)=>k!==y[i]))throw new Error("keys at "+p+": "+x+" / "+y);
+ if(Object.getPrototypeOf(a)!==Object.getPrototypeOf(b))throw new Error("proto");for(const k of x)same(a[k],b[k],p+"."+k)}
+const T = 250;
+for(let t=0;t<T;t++){
+ const w=ri(4)===0;const v=ri(20)===0?Array.from({length:ri(400)},()=>val(3,w)):val(5,w);
+ const s=JSON.stringify(v), long=JSON.stringify(v,(k,x)=>x);
+ if(s!==long)throw new Error("stringify "+s.slice(0,300)+"\n"+long.slice(0,300));
+ {const z=[v,text(v,true)+' '.repeat(1100),num()];const zs=JSON.stringify(z);same(JSON.parse(zs),z.map(q=>typeof q==='number'&&Object.is(q,-0)?0:q),'z');same(JSON.parse(JSON.parse(JSON.stringify(z[1]))),JSON.parse(z[1]),'zz');}
+ for(const b of [false,true]){const src=text(v,b);const ref=new Function("return ("+src+")")();
+  let got=JSON.parse(src);same(got,ref,"$");if(b)got=JSON.parse(src+" ");
+  if(got&&typeof got==="object"){for(const k of Object.keys(got).slice(0,3)){delete got[k]}got.zz=1;got.yy=2;if(JSON.stringify(got)!==JSON.stringify(got,(k,x)=>x))throw new Error("after")}
+  // broken text: the same error by both ways, or the same value
+  if(src.length>2){const at=ri(src.length);const bad=src.slice(0,at)+["","x",",","}","]","\"","1","\n"][ri(8)]+src.slice(at+1);let r1,r2,e1=null;try{r1=JSON.parse(bad)}catch(e){e1=e}
+   let ok=true;try{r2=JSON.parse(bad,(k,x)=>x)}catch(e){ok=false;if(!e1||e1.message!==e.message)throw new Error("errors "+bad)}if(ok&&e1)throw new Error("no error")}
+ }
+ const d=num();if(isFinite(d)&&d!==0){const p=JSON.parse("["+String(d)+"]")[0];if(!Object.is(p,d))throw new Error("number "+d+" "+p);if(JSON.stringify([d])!=="["+String(d)+"]")throw new Error("print "+d)}
+ {let q=String(ri(1e9))+(ri(2)?"."+String(ri(1e9))+String(ri(1e9)):"")+(ri(3)?"":"e"+(ri(60)-30));const p=JSON.parse("["+q+"]")[0];if(!Object.is(p,Number(q)))throw new Error("read "+q+" "+p+" "+Number(q))}
+}
+"agree"
+)js", "<test>").toString(),
+             std::string("agree"));
+    // Objects of one shape and then others; blanks around everything; a name written twice; a cycle; a deep text.
+    CHECK_EQ(run(R"js(
+        const r = [];
+        const rows = JSON.parse('[' + '{"a":1,"b":[{"c":2},{"d":3}]} , '.repeat(40) + ' { "b" : 1 , "a" : 2 , "b" : 3 } ]');
+        r.push(rows.length, JSON.stringify(rows[39]), JSON.stringify(rows[40]));
+        const o = { a: [1] }; o.a.push({ o });
+        try { JSON.stringify(o); } catch (e) { r.push(e.name); }
+        const deep = '['.repeat(1500) + ']'.repeat(1500);
+        let d = JSON.parse(deep), n = 0;
+        while (d.length) { d = d[0]; n++; }
+        r.push(n);
+        for (const bad of ['[', '[1', '[1,', '{"a"', '{"a":', '{"a":1', '{"a":1,}', '[1]]', '[01]', '[1.]', '[-]', '["\\x"]', '[tru]', '[1 2]', '{a:1}', '["\n"]']) {
+            try { JSON.parse(bad); r.push('taken ' + bad); } catch (e) { r.push(e.name === 'SyntaxError' ? '' : e.name); }
+        }
+        // Texts longer than the room there is, as the first thing in an object and in an array; escapes in them.
+        for (const n of [47, 48, 49, 200, 5000]) {
+            const long = 'x'.repeat(n), quoted = '"' + long + '"', tabs = '\\t'.repeat(n);
+            const v = [{ [long]: { a: long } }, [[long]], { a: '\t'.repeat(n), b: [{}, [], {}] }];
+            const text = '[{' + quoted + ':{"a":' + quoted + '}},[[' + quoted + ']],{"a":"' + tabs + '","b":[{},[],{}]}]';
+            if (JSON.stringify(v) !== text || JSON.stringify(JSON.parse(text)) !== text) r.push('long ' + n);
+        }
+        r.join('|'))js"),
+             std::string("41|{\"a\":1,\"b\":[{\"c\":2},{\"d\":3}]}|{\"b\":3,\"a\":2}|TypeError|1499||||||||||||||||"));
+}
+
+TEST(intlRelativeTimeFormat)
+{
+    if (run("typeof Intl") != "object")
+        return;
+    // The first number of a kind goes through ICU and the ones after it do not: each is formatted twice. Plural categories,
+    // sizes of groups, digits, rounding, a pattern with no number, words, numbers that only ICU does.
+    CHECK_EQ(run(R"js(
+        const r = [];
+        const f = (locale, value, unit, options) => {
+            const g = new Intl.RelativeTimeFormat(locale, options);
+            const first = g.format(value, unit), parts = g.formatToParts(value, unit);
+            if (g.format(value, unit) !== first || parts.map(p => p.value).join('') !== first) r.push('differs');
+            r.push(first);
+        };
+        f('ru', 1, 'day'); f('ru', 21, 'day'); f('ru', 3, 'day'); f('ru', 5, 'days'); f('ru', 11, 'day'); f('ru', 1.5, 'day');
+        f('es', -1234, 'hour'); f('es', 12345, 'hour'); f('hi', 1234567.5, 'second'); f('ar-EG', 2, 'day'); f('ar-EG', -12.25, 'day');
+        f('en', -0, 'week'); f('en', 0, 'week'); f('en', 0.0005, 'week'); f('en', 0.0015, 'week'); f('en', 0.9996, 'week'); f('en', -1e17, 'year');
+        f('en', -1, 'day', { numeric: 'auto' }); f('en', 0, 'quarter', { numeric: 'auto', style: 'short' }); f('en', 3, 'day', { numeric: 'auto' });
+        f('en', '4', { toString() { return 'months'; } });
+        const g = new Intl.RelativeTimeFormat('de');
+        r.push(JSON.stringify(g.formatToParts(-1234.56, 'days')), JSON.stringify(new Intl.RelativeTimeFormat('de', { numeric: 'auto' }).formatToParts(1, 'day')));
+        for (const [v, u] of [[NaN, 'day'], [Infinity, 'day'], [1, 'daily'], [1, 'sday'], [1, '']])
+            try { g.format(v, u); r.push('taken'); } catch (e) { r.push(e.name); }
+        try { g.format(1, Symbol()); } catch (e) { r.push(e.name); }
+        try { g.format.call({}, 1, 'day'); } catch (e) { r.push(e.name); }
+        r.join('|').replace(/\s/g, ' '))js"),
+             std::string(R"js(через 1 день|через 21 день|через 3 дня|через 5 дней|через 11 дней|через 1,5 дня|hace 1234 horas|dentro de 12.345 horas|12,34,567.5 सेकंड में|خلال يومين|قبل ١٢٫٢٥ يوم|0 weeks ago|in 0 weeks|in 0 weeks|in 0.002 weeks|in 1 week|100,000,000,000,000,000 years ago|yesterday|this qtr.|in 3 days|in 4 months|[{"type":"literal","value":"vor "},{"type":"integer","value":"1","unit":"day"},{"type":"group","value":".","unit":"day"},{"type":"integer","value":"234","unit":"day"},{"type":"decimal","value":",","unit":"day"},{"type":"fraction","value":"56","unit":"day"},{"type":"literal","value":" Tagen"}]|[{"type":"literal","value":"morgen"}]|RangeError|RangeError|RangeError|RangeError|RangeError|TypeError|TypeError)js"));
+}

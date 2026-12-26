@@ -12,6 +12,7 @@
 #include "base/utf16.hpp"
 #include "json/escape.hpp"
 #include "script/internal/common.hpp"
+#include "script/internal/decimal.hpp"
 
 namespace script {
 namespace internal {
@@ -148,6 +149,20 @@ void appendPlainDecimal(const char* digits, int count, int pointPosition, String
     }
 }
 
+base::ShortestDigits shortestDigits(double value) noexcept
+{
+    int exponent;
+    std::uint64_t n = decimal::shortest(value, &exponent);
+    if (!n)
+        return base::shortestDigits(value);
+    base::ShortestDigits out;
+    out.count = decimal::length(n);
+    out.pointPosition = out.count + exponent;
+    for (int i = out.count; i-- > 0; n /= 10)
+        out.digits[i] = char('0' + n % 10);
+    return out;
+}
+
 std::size_t formatNumber(double d, Char* out) noexcept
 {
     Char* p = out;
@@ -198,7 +213,7 @@ std::size_t formatNumber(double d, Char* out) noexcept
         }
     }
 
-    const base::ShortestDigits shortest = base::shortestDigits(a);
+    const base::ShortestDigits shortest = shortestDigits(a);
     const int n = shortest.pointPosition;
     const int k = shortest.count;
     const auto put = [&](const char* s, int count) {

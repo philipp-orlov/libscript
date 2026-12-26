@@ -1389,26 +1389,47 @@ struct VM : EngineRuntime, RealmState
         Vec<std::uint32_t> slots;
         String quoted;  ///< the names one after the other, each in quotes with its colon; eight units of room after them
         Vec<std::uint32_t> ends;  ///< where each ends in `quoted`
+        /// A name as bytes, for JSON.stringify's short way (json_fast.inc): a comma, the name in quotes, a colon.
+        struct Name
+        {
+            std::uint8_t start[16];  ///< the first 16 of its bytes
+            std::uint32_t length;
+            std::uint32_t slot;
+            std::uint32_t from;      ///< where all of them are in `bytes`
+        };
+        Vec<Name> written;        ///< empty when a unit of a name is past 255 (or there is none)
+        Vec<std::uint8_t> bytes;  ///< with 16 bytes of room at the end
     };
-    static constexpr std::size_t kJsonShapes = 64;  ///< two for a shape
+    static constexpr std::size_t kJsonShapes = 128;  ///< two for a shape
     JsonShapeKeys jsonShapes[kJsonShapes];
     std::uint32_t jsonShapeTurn = 0;  ///< which of two taken entries the next shape replaces
-    /// JSON.parse's steps from the shape of a plain object to the next: the name added (counted), its slot and the shape
-    /// after it, kept from call to call (shape ids are not used twice), two for a shape. An object like one read before
+    /// JSON.parse's steps from the shape of a plain object to the next: the name added (counted) and the shape after
+    /// it, kept from call to call (shape ids are not used twice), two for a shape and the start of a name. An object like one read before
     /// is built with no lookup of a name.
     struct JsonStep
     {
         std::uint32_t from = 0, to = 0;
-        std::uint16_t slot = 0, length = 0;  ///< of the name
+        std::uint32_t length = 0;  ///< of the name
+        bool ascii = false;        ///< the name is
+        /// Places in `jsonSteps`, good or not: the step that came after this one the last time, and the one that an object
+        /// began with that was the value of the name (or an element of that value).
+        std::uint16_t next = 0, child = 0;
+        std::uint32_t close = 0;  ///< `from`, when `text` and `mask` are set
         Key key = nullptr;
+        std::uint64_t text[2] = {}, mask[2] = {};  ///< the bytes of a short name, a quote and a colon, and which ones count
     };
-    static constexpr std::size_t kJsonStepBits = 7;  ///< two steps in each of 2^bits buckets
+    static constexpr std::size_t kJsonStepBits = 8;  ///< two steps in each of 2^bits buckets
     static constexpr std::size_t kJsonSteps = std::size_t{2} << kJsonStepBits;
-    /// The first of the two steps of shape `id`: ids a multiple of the table apart (a document's shapes, made at different
-    /// times) still land apart.
-    static std::size_t jsonStepAt(std::uint32_t id) noexcept { return std::size_t(id * 0x9E3779B1u >> (32 - kJsonStepBits)) * 2; }
     JsonStep jsonSteps[kJsonSteps];
-    std::uint8_t jsonObjectSlots = 3;  ///< inline slots for JSON.parse's next object: as many as the last one had properties
+    /// A shape of JSON.parse's steps, and the shape of the same names whose objects have room in place for all of them.
+    /// (An id of a shape that is gone is no shape's: the reader looks.)
+    struct JsonFinal
+    {
+        std::uint32_t from = 0, to = 0;
+    };
+    static constexpr std::size_t kJsonFinals = 128;
+    JsonFinal jsonFinals[kJsonFinals];
+    std::uint32_t jsonFastSkip = 0, jsonFastWait = 0;  ///< calls of JSON.stringify that go the long way at once (`jsonStringify`)
     Key jsonToJson = nullptr;  ///< "toJSON" (counted), from the first JSON.stringify on
     /// The strings of the numbers converted last (`toStringValue`), by the bits of the number: a program that writes
     /// the same numbers again makes no new string for them. Each entry holds a count of its string, so the table is

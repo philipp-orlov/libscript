@@ -274,7 +274,8 @@ if(SCRIPT_VM)
             COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/vm/intl/intl.js -DINPUT_NAME=src/vm/intl/intl.js
                     -DOUTPUT=${SCRIPT_INTL_JS} -DNAME=kIntlJs -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedText.cmake
             DEPENDS src/vm/intl/intl.js cmake/EmbedText.cmake VERBATIM)
-        list(APPEND SCRIPT_CORE_SOURCES src/vm/builtins_intl.cpp src/vm/intl/natives.cpp ${SCRIPT_INTL_JS})
+        list(APPEND SCRIPT_CORE_SOURCES src/vm/builtins_intl.cpp src/vm/intl/natives.cpp
+            src/vm/intl/relative.cpp ${SCRIPT_INTL_JS})
     endif()
     # Temporal: the text of its files goes into the library the same way.
     if(SCRIPT_TEMPORAL)

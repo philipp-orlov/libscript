@@ -1233,7 +1233,7 @@ struct GraphSeen
         HoleRec* hole;            ///< of a `push` (`VM::holeRecAt`)
         std::uint32_t array;      ///< of an array made (`VM::arraySiteOf`)
         std::uint32_t upvals;     ///< of a function made: how many variables it takes
-        std::uint32_t fnFlags;
+        std::uint32_t fnFlags, fnRoot;
     };
     struct Callee
     {
@@ -1570,7 +1570,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             if (!fr->construct && fr->fn && fr->fn->code == code) {
                 if (code->only == fr->fn)
                     code->only = nullptr;
-                fr->fn->code = copy;
+                fr->fn->setCode(copy);
                 vm->functionMade(copy, fr->fn);
                 taken = true;
             }
@@ -1679,7 +1679,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             *owner == code) {
             const bool atStop = header != 0xFFFFFFFFu && (code->flags & CodeBlock::kGenerator) && header > 0 &&
                                 ssa::stops(code->code[header - 1].opcode());
-            if (CodeBlock* d = mergeInline(*vm, code, atStop ? 0xFFFFFFFFu : header)) {
+            if (CodeBlock* d = mergeInline(*vm, code, atStop || brief ? 0xFFFFFFFFu : header)) {
                 if (runCopy(*vm, fr, code, owner, d) && header == 0xFFFFFFFFu) {
                     code->tier2Counter = vm->tier2Threshold > 0 ? vm->tier2Threshold : 0x40000000;
                     return nullptr;
@@ -1839,7 +1839,7 @@ CodeBlock* mergedBlock(VM& vm, JSFunction* f) noexcept
         return c;
     if (c->only == f)
         c->only = nullptr;
-    f->code = d;
+    f->setCode(d);
     vm.functionMade(d, f);
     return d;
 }
@@ -2488,10 +2488,12 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCall(VM* vm, std::uint32_t index
 /// The SSA tier's `new` made in place, when the heap's current block has no room or a collection is due: the object as
 /// `VM::newObject` makes it, with the shape the constructor gives it (its slots are filled by the caller). Null when the
 /// runtime refused.
-/// -1, 0 or 1 (as an int32 in the low half) for two strings (a rope is joined for it).
+/// -1, 0 or 1 (as an int32 in the low half) for two strings by `localeCompare` (a rope is joined for it); 2 when a collator has
+/// to say.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCompareStrings(std::uint64_t a, std::uint64_t b)
 {
-    return std::uint32_t(compareStrings(JSValue::raw(a), JSValue::raw(b)));
+    int order;
+    return localeOrder(JSValue::raw(a), JSValue::raw(b), &order) ? std::uint32_t(order) : 2;
 }
 
 /// A rope's characters joined into a buffer of its own (`StringCell::text`), for the SSA tier: nothing is collected.
@@ -2723,6 +2725,7 @@ constexpr std::int32_t kVmStackFloor = std::int32_t(offsetof(VM, jitStackFloor))
 constexpr std::int32_t kCbMade = std::int32_t(offsetof(CodeBlock, made));
 constexpr std::int32_t kCbMergedCopy = std::int32_t(offsetof(CodeBlock, mergedCopy));
 constexpr std::int32_t kFnCode = std::int32_t(offsetof(JSFunction, code));
+constexpr std::int32_t kFnRoot = std::int32_t(offsetof(JSFunction, root));
 constexpr std::int32_t kFnFlags = std::int32_t(offsetof(JSFunction, flags));
 constexpr std::int32_t kCbTier1 = std::int32_t(offsetof(CodeBlock, tier1));
 constexpr std::int32_t kCbAge = std::int32_t(offsetof(CodeBlock, codeAge));  // 0 on each call (`VM::dropColdCode`)
@@ -3133,6 +3136,11 @@ struct IterStubs
 
 const IterStubs& iterStubs();
 
+/// `ropeStubs(vm)[n]` makes the string of the `n` strings at rsi as `concatAll` makes a rope: in rax, or 0 where that is not what it
+/// makes. In rdi where the profile of the place is, in r8 its `VM::arraySiteOf`. Null where there is none.
+constexpr std::uint32_t kMostRope = 5;
+void* const* ropeStubs(VM& vm);
+
 /// A std::deque that takes no memory before something goes in: most of those a compile has stay empty.
 template <class T>
 class LazyDeque
@@ -3359,6 +3367,20 @@ private:
         }
         return guess_;
     }
+    /// The same where a `JNotCode` before has looked at the register: the only function of that code, if there is one only.
+    JSValue checkedBefore(std::uint32_t i, unsigned reg) const
+    {
+        const std::uint32_t written = writerBefore(i, reg);
+        for (std::uint32_t j = i; j-- > 0 && j != written;) {
+            const Ins& in = code_->code[j];
+            if (in.opcode() != Op::JNotCode || in.a != reg)
+                continue;
+            const JSValue want = code_->consts[in.b];
+            JSFunction* const f = onlyFunctionOf(want.isInt32() ? vm_.codeByUid(std::uint64_t(want.asInt32())) : static_cast<JSFunction*>(asObject(want))->code);
+            return f ? toJSValue(f) : JSValue::undefined();
+        }
+        return JSValue::undefined();
+    }
     mutable std::uint32_t guessAt_ = ~0u, guessReg_ = 0;
     mutable JSValue guess_;
     JSValue guessedBefore(std::uint32_t i, unsigned reg) const
@@ -3374,7 +3396,7 @@ private:
             if (in.opcode() == Op::GetUpval && in.a == reg) {
                 // What the upvalue holds for a closure of this code running now (the code compares before it relies).
                 for (const Frame* fr = vm_.frameTop; fr-- > vm_.frameBase;)
-                    if (fr->code == code_ && fr->fn && in.b < fr->fn->nUpvals)
+                    if (fr->code == code_ && fr->fn && in.b < fr->fn->nUpvals())
                         return reinterpret_cast<Box*>(fr->fn->upvals()[in.b])->value;
             }
             if (in.opcode() == Op::GetBox && in.a == reg)
@@ -3387,7 +3409,7 @@ private:
                 if (c && c->gen && c->gen->of)  // a step: the function runs the generator's block, or what starts it
                     c = c->gen->of->gen->start ? c->gen->of->gen->start : c->gen->of;
                 JSFunction* const f = onlyFunctionOf(c);
-                if (f && code_->code[j - 1].c < f->nUpvals)
+                if (f && code_->code[j - 1].c < f->nUpvals())
                     return reinterpret_cast<Box*>(f->upvals()[code_->code[j - 1].c])->value;
             }
             return JSValue::undefined();
@@ -3840,14 +3862,14 @@ private:
             f.shape = bi::resolverCellImage(vm_, which, &shared);
             f.cls = std::uint8_t(ObjClass::Function);
             f.flags = cellflags::kHasRare;
+            f.own16 = 1;
             f.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
             allocCellHere(JSFunction::bytesFor(1), f, bad, false);
             a_.movImm(RCX, reinterpret_cast<std::uint64_t>(shared));
             a_.mov(mem(RAX, kObjSlots), RCX);
             a_.mov(mem(RAX, std::int32_t(offsetof(JSFunction, code))), 0);
-            static_assert(offsetof(JSFunction, nUpvals) == offsetof(JSFunction, flags) + 4, "flags and the count in one store");
-            a_.movImm(RCX, std::uint64_t(JSFunction::kLazyProps | JSFunction::kNative | (1u << JSFunction::kPairShift) | vm_.realmBits) |
-                               (std::uint64_t(1) << 32));
+            static_assert(offsetof(JSFunction, root) == offsetof(JSFunction, flags) + 4, "written together");
+            a_.movImm(RCX, std::uint64_t(JSFunction::kLazyProps | JSFunction::kNative | (1u << JSFunction::kPairShift) | vm_.realmBits));
             a_.mov(mem(RAX, std::int32_t(offsetof(JSFunction, flags))), RCX);
             a_.mov(RCX, R(in.a));
             a_.mov(mem(RAX, std::int32_t(sizeof(JSFunction))), RCX);
@@ -3948,7 +3970,13 @@ private:
         if (shapeInR8)
             a_.or_(RSI, R8);
         a_.mov(mem(RAX, 0), RSI);
-        a_.mov(mem(RAX, 8), 0);
+        std::memcpy(&word, reinterpret_cast<const char*>(&h) + sizeof word, sizeof word);
+        if (word) {
+            a_.movImm(RSI, word);
+            a_.mov(mem(RAX, 8), RSI);
+        } else {
+            a_.mov(mem(RAX, 8), 0);
+        }
     }
     /// The value in `v` is a string (a cell of the core's own kind String), else `bad`.
     void needString(Reg v, Label& bad)
@@ -6790,7 +6818,27 @@ void Baseline::emit(std::uint32_t i)
         a_.bind(done);
         return;
     }
-    case Op::StrCat: helperOp(i, &helperThunk<jitStrCat>); return;
+    case Op::StrCat: {
+        if (!def_ || in.c > kMostRope || !ropeStubs(vm_)[in.c]) {
+            helperOp(i, &helperThunk<jitStrCat>);
+            return;
+        }
+        Label& other = slow(i, &helperThunk<jitStrCat>);
+        if (code_->elemProf.empty())
+            code_->elemProf.assign(code_->code.size(), 0);
+        vm_.siteHeap = vm_.ctx.traced;
+        a_.lea(RSI, R(in.b));
+        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->elemProf[i]));
+        a_.movImm(R8, vm_.arraySiteOf(code_, i));
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(ropeStubs(vm_)[in.c]));
+        a_.callReg(RAX);
+        Label after;
+        a_.bind(after);  // (what the assembler knew of the registers the routine uses is gone)
+        a_.test(RAX, RAX);
+        a_.jcc(CE, other);
+        write(in.a, RAX);
+        return;
+    }
     case Op::AppendAll: helperOp(i, &helperThunk<jitAppendAll>); return;
     case Op::ToNumber: helperOp(i, &helperThunk<jitToNumber>); return;
     case Op::Exp: {
@@ -7586,13 +7634,14 @@ void Baseline::emit(std::uint32_t i)
         CellHeader h{};
         h.shape = vm_.rootShapeFor(vm_.protos.function, 0)->id;
         h.cls = std::uint8_t(ObjClass::Function);
+        h.own16 = std::uint16_t(n);
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
         allocCellHere(bytes, h, slow(i, &helperThunk<jitClosure>), false);
         a_.mov(mem(RAX, kObjSlots), 0);
         childOrCopy();
         a_.mov(mem(RAX, kFnCode), RCX);
-        a_.movImm(RCX, (JSFunction::kLazyProps | (child->constructor ? JSFunction::kConstructor : 0u) | vm_.realmBits) | (std::uint64_t(n) << 32));
-        static_assert(offsetof(JSFunction, nUpvals) == offsetof(JSFunction, flags) + 4, "written together");
+        a_.movImm(RCX, (JSFunction::kLazyProps | (child->constructor ? JSFunction::kConstructor : 0u) | vm_.realmBits) | (std::uint64_t(child->rootId()) << 32));
+        static_assert(offsetof(JSFunction, root) == offsetof(JSFunction, flags) + 4, "written together");
         a_.mov(mem(RAX, kFnFlags), RCX);
         bool outer = false;
         for (std::uint32_t k = 0; k < n; ++k) {
@@ -8655,10 +8704,9 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         a_.mov(RCX, mem(RAX, kFnCode));
         if (callee) {
             // That block, or a copy of it with calls run in place that its function runs now (`mergeInline`).
-            a_.test(RCX, RCX);  // (a native function has no block)
-            a_.jcc(CE, no);
-            a_.movImm(RDX, callee->rootUid);
-            a_.cmp(RDX, mem(RCX, kCbRootUid));
+            if (!callee->rootId())
+                a_.jmp(no);  // (0 is a native function's too)
+            a_.cmpI32(mem(RAX, kFnRoot), std::int32_t(callee->rootId()));
         } else {
             a_.test(RCX, RCX);
             a_.jcc(CE, no);
@@ -9302,6 +9350,93 @@ const IterStubs& iterStubs()
         return st;
     }();
     return result;
+}
+
+void* const* ropeStubs(VM& vm)
+{
+    static const auto result = [&vm] {
+        std::array<void*, kMostRope + 1> st{};
+        // What a string cell has between its context and its length, as `ContextImpl::newTraced` leaves it for a rope.
+        static_assert(kGcKind % 4 == 1 && kStrBits == kGcKind + 2 && kStrLength == kGcKind + 3, "one word before the length");
+        alignas(StringCell) char like[sizeof(StringCell)];
+        StringCell* const sample = new (like) StringCell(StringView());
+        sample->traced = 1;
+        sample->young = 0;
+        sample->bits = StringCell::kRope;
+        std::uint32_t kinds;
+        std::memcpy(&kinds, like + kGcKind - 1, 4);
+        std::int32_t at[kMostRope + 2] = {};
+        Asm a;
+        for (std::uint32_t n = 2; n <= kMostRope; ++n) {
+            Label no;
+            a.align(16);
+            at[n] = a.here();
+            a.testI8(mem(RDI, 0), elemprof::kRead);
+            a.jcc(CNE, no);
+            a.alu32(6, R9, R9);
+            for (std::uint32_t k = 0; k < n; ++k) {
+                a.mov(RAX, mem(RSI, std::int32_t(8 * k)));
+                a.test(RAX, R15);
+                a.jcc(CNE, no);
+                a.testI8(mem(RAX, 7), 0x80);
+                a.jcc(CNE, no);
+                a.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
+                a.jcc(CNE, no);
+                a.mov32(RCX, mem(RAX, kStrLength));
+                a.test32(RCX, RCX);
+                a.jcc(CE, no);  // (the string beside it, perhaps)
+                a.add(R9, RCX);
+            }
+            const std::uint32_t least = std::max(std::uint32_t(ContextImpl::kInternedLength) + 1, 8 * n);
+            a.lea(RCX, mem(R9, -std::int32_t(least)));
+            a.aluI(7, RCX, std::int32_t(StringCell::kFlatText - least));
+            a.jcc(CAE, no);
+            // The cell, as `ContextImpl::newTraced` makes it: what all strings of the VM have in common is copied from the first.
+            const std::size_t bytes = sizeof(StringCell) + StringCell::ropeBytes(n);
+            TraceHeap& heap = *vm.ctx.traced;
+            const auto room = reinterpret_cast<char*>(heap.room(TraceHeap::Space::Links, bytes)) - reinterpret_cast<char*>(&heap);
+            a.mov(RCX, mem(R12, std::int32_t(offsetof(VM, siteHeap))));
+            a.aluI(0, RCX, std::int32_t(room));
+            a.mov(RAX, mem(RCX, std::int32_t(offsetof(TraceHeap::Room, bump))));
+            a.cmp(RAX, mem(RCX, std::int32_t(offsetof(TraceHeap::Room, end))));
+            a.jcc(CE, no);
+            a.lea(RDX, mem(RAX, std::int32_t(TraceHeap::usableSize(bytes))));
+            a.mov(mem(RCX, std::int32_t(offsetof(TraceHeap::Room, bump))), RDX);
+            a.mov(RCX, mem(RSI, 0));
+            a.mov(RDX, mem(RCX, 0));
+            a.mov(mem(RAX, 0), RDX);
+            a.mov(RDX, mem(RCX, std::int32_t(offsetof(detail::GCObject, rt))));
+            a.mov(mem(RAX, std::int32_t(offsetof(detail::GCObject, rt))), RDX);
+            a.mov(mem(RAX, 8), 0);
+            static_assert(offsetof(detail::GCObject, gcBytes) == offsetof(detail::GCObject, cellBytes) + 4, "both sizes in one store");
+            a.movImm(RDX, std::uint64_t(bytes) << 32 | bytes);
+            a.mov(mem(RAX, std::int32_t(offsetof(detail::GCObject, cellBytes))), RDX);
+            a.movImm(RDX, kinds);
+            a.mov32(mem(RAX, kGcKind - 1), RDX);
+            a.mov32(mem(RAX, kStrLength), R9);
+            a.mov(mem(RAX, std::int32_t(offsetof(StringCell, hash_))), 0);
+            for (std::uint32_t k = 0; k < n; ++k) {
+                a.mov(RDX, mem(RSI, std::int32_t(8 * k)));
+                a.mov(mem(RAX, kStrChars + std::int32_t(8 * k)), RDX);
+            }
+            a.mov32(mem(RAX, kStrChars + std::int32_t(8 * n)), R8);
+            a.ret();
+            a.bind(no);
+            a.movImm(RAX, 0);
+            a.ret();
+        }
+        CodeSpan span = allocateCode(a.buf.size());
+        if (!span)
+            return st;
+        commitCode(span, a.buf.data(), a.buf.size());
+        at[kMostRope + 1] = std::int32_t(a.buf.size());
+        for (std::uint32_t n = 2; n <= kMostRope; ++n) {
+            st[n] = span.rx + at[n];
+            perfMapStub(st[n], std::size_t(at[n + 1] - at[n]), "rope");
+        }
+        return st;
+    }();
+    return result.data();
 }
 
 void Baseline::nativeStep(void* stub, Label& no, Label& end)

@@ -653,7 +653,10 @@ bool intlImage(VM& vm, std::vector<std::uint8_t>& out);
 /// the system has no ICU.
 #if SCRIPT_INTL
 bool intlCall(VM& vm, const char* name, const JSValue* args, std::uint32_t argc, JSValue* out);
+/// Whether the system has ICU, which this loads.
+bool intlLoaded() noexcept;
 #else
+inline bool intlLoaded() noexcept { return false; }
 inline bool intlCall(VM&, const char*, const JSValue*, std::uint32_t, JSValue*) { return false; }
 #endif
 /// The global `Temporal`, made at its first read (builtins_temporal.cpp).

@@ -30,9 +30,28 @@ static std::uint64_t graphReadValue(VM* vm, std::uint64_t value, Key key) noexce
 static std::uint64_t graphTypedRead(std::uint64_t cell, std::uint32_t i) noexcept
 {
     const auto* t = static_cast<const JSTypedArray*>(asObject(JSValue::raw(cell)));
-    if (i >= t->length || t->kind == ElemKind::BigInt64 || t->kind == ElemKind::BigUint64)
+    if (t->kind == ElemKind::BigInt64 || t->kind == ElemKind::BigUint64)
         return 0;
+    if (i >= t->length)  // (no name that is a number is looked for on the prototypes)
+        return JSValue::undefined().bits;
     return loadNumber(t->kind, t->data + std::size_t(i) * kElemSize[std::size_t(t->kind)]).bits;
+}
+/// What the plain array `cell` has under the negative number `i`, a name: undefined, or 0 when it may have something.
+static std::uint64_t graphReadBelow(VM* vm, std::uint64_t cell, std::int32_t i) noexcept
+{
+    Char text[11];
+    Char* p = text + 11;
+    for (std::uint32_t n = 0u - std::uint32_t(i); n; n /= 10)
+        *--p = Char(u'0' + n % 10);
+    *--p = u'-';
+    StringCell* const name = vm->ctx.findInterned(StringView(p, std::size_t(text + 11 - p)));
+    if (!name)
+        return JSValue::undefined().bits;  // (no object has a property of that name)
+    for (JSObject* o = asObject(JSValue::raw(cell)); o; o = o->proto(*vm))
+        if ((o->cls() != ObjClass::Array && o->cls() != ObjClass::IntArray && o->cls() != ObjClass::NumArray && o->cls() != ObjClass::Plain) ||
+            o->findOwn(*vm, name))
+            return 0;
+    return JSValue::undefined().bits;
 }
 /// The string of the table of names that has the characters of `cell`, or 0.
 static std::uint64_t graphNameOf(std::uint64_t cell, VM* vm) noexcept
@@ -883,12 +902,6 @@ struct GraphLower
         def(v);
     }
 
-    /// How two strings compare: -1, 0 or 1.
-    static std::uint64_t graphStringOrder(std::uint64_t a, std::uint64_t b) noexcept
-    {
-        const int c = compareStrings(JSValue::raw(a), JSValue::raw(b));
-        return JSValue::int32((c > 0) - (c < 0)).bits;
-    }
     /// What `v` is as a number, if no string has to be read and no script run for it; else 0.
     static std::uint64_t graphPlainNumber(std::uint64_t v) noexcept
     {
@@ -929,7 +942,7 @@ struct GraphLower
             if (!imm && (within(ta, ty::Str) || within(tb, ty::Str))) {
                 ckType(asTag(a()), ty::Str);
                 ckType(asTag(b()), ty::Str);
-                return cmp(NOp::CmpI, cc, asI32(pureC(ty::Int, reinterpret_cast<std::uint64_t>(&graphStringOrder), {0, 1}, asTag(a()), asTag(b()))), kint(0));
+                return cmp(NOp::CmpI, cc, make(NOp::StrOrder, ty::Int, asTag(a()), asTag(b())), kint(0));
             }
             if (!big && within(fa, ty::Num) != within(fb, ty::Num)) {
                 const auto number = [&](Id v) {
@@ -1848,8 +1861,8 @@ struct GraphLower
             return true;
         }
         ElemKind kind;
-        if (B.typedSiteKind(i_, false, &kind)) {
-            if (noted(i_, note::Miss) || kind >= ElemKind::BigInt64)
+        if (B.typedSiteKind(i_, false, &kind) && (kind >= ElemKind::BigInt64 || !noted(i_, note::Miss))) {
+            if (kind >= ElemKind::BigInt64)
                 return false;
             const Id idx = index(in.c);
             Id data;
@@ -2487,7 +2500,9 @@ struct GraphLower
             const FastNative nat = f->rare()->native;
             if (nat == stringCompareNative()) {
                 callee(f);
-                def(pureC(ty::Int, reinterpret_cast<std::uint64_t>(&graphLocaleCompare), {0, 1}, arg(0), arg(1)));
+                const Id v = make(NOp::StrOrder, ty::Int, arg(0), arg(1));
+                at(v).aux = !localeByUnits();
+                def(v);
                 return true;
             }
             if (nat == stringCharNative()) {
@@ -2515,9 +2530,10 @@ struct GraphLower
                 const bool has = nat == tableHasNative();
                 const Id o = arg(0);
                 const Id tok = ckObj(o);
-                const Id v = make(NOp::TabFind, has ? std::uint16_t(ty::Bool) : std::uint16_t(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)), o, arg(1), tok);
-                at(v).aux = std::uint32_t(tableClassOf(f->rare()->nativeData)) << 1 | (has ? 1u : 0u);
-                def(v);
+                const Id e = make(NOp::TabFind, 0, o, arg(1), tok);
+                at(e).aux = std::uint32_t(tableClassOf(f->rare()->nativeData));
+                // (The value takes the key too: a weak table keeps an entry only while its key lives.)
+                def(has ? cmpBits(NE, e, 0) : make(NOp::TabVal, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), e, o, arg(1)));
                 return true;
             }
             if (nat == hasOwnPropertyNative() || nat == objectHasOwnNative()) {
@@ -2532,6 +2548,7 @@ struct GraphLower
                 const Id v = callC(nat == tableSetNative() ? ty::Obj : ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmTablePut),
                                    {kVm, 0, 1, pair ? 2 : kImm, kImm + (std::int64_t(tableClassOf(f->rare()->nativeData)) << 1 | (nat == tableDeleteNative()))},
                                    arg(0), arg(1), pair ? arg(2) : kNo);
+                at(v).cond = 3;
                 def(v);
                 return true;
             }
@@ -2786,16 +2803,6 @@ struct GraphLower
                                                  : mode == 2 ? std::isfinite(d)
                                                              : std::isfinite(d) && std::trunc(d) == d && (!mode || std::fabs(d) <= 9007199254740991.0)))
             .bits;
-    }
-    static std::uint64_t graphLocaleCompare(std::uint64_t a, std::uint64_t b) noexcept
-    {
-        if (!isString(JSValue::raw(a)) || !isString(JSValue::raw(b)))
-            return 0;
-        try {
-            return JSValue::int32(compareStrings(JSValue::raw(a), JSValue::raw(b))).bits;
-        } catch (...) {
-            return 0;
-        }
     }
     static std::uint64_t graphCharAt(VM* vm, std::uint64_t s, std::uint64_t at) noexcept
     {
@@ -3082,7 +3089,15 @@ struct GraphLower
         const Id k = konst(g);
         const Id tok = ckShape(k, f->h.shape);
         ckBits(ldSlot(k, f->h.shape, 2, f->h.aux, tok), want.bits);
-        def(make1(NOp::InstOf, ty::Bool, asTag(reg(in.b)), reinterpret_cast<std::uint64_t>(asObject(want))));
+        const Id v = make1(NOp::InstOf, ty::Bool, asTag(reg(in.b)), reinterpret_cast<std::uint64_t>(asObject(want)));
+        // A shape of its objects that the code meets, the next one if it can be: compared first.
+        for (std::size_t k = 0, n = code.code.size(); k < n && !at(v).aux; ++k) {
+            const Ins& c = code.code[(i_ + k) % n];
+            if (c.opcode() == Op::Cache && std::size_t(c.a) < code.caches.size() && code.caches[c.a].shape)
+                if (const Shape* const s = B.liveShape(code.caches[c.a].shape); s && s->proto == asObject(want))
+                    at(v).aux = s->id;
+        }
+        def(v);
         return true;
     }
 

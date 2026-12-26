@@ -10,7 +10,22 @@ struct TextStubs
 {
     void* join = nullptr;    ///< `x14 + x15`
     void* append = nullptr;  ///< the same for a register that builds a string (`Op::Append`): its own string may grow in place
+    void* order = nullptr;   ///< 1, 2 or 3 as `x14` comes before, is or comes behind `x15`
+    void* locale = nullptr;  ///< the same by `localeCompare` with ICU (`compareLetters`)
 };
+
+/// What `TextStubs::order` says of two strings, one of which is not in one piece of units.
+static std::uint64_t graphTextOrder(std::uint64_t x, std::uint64_t y) noexcept
+{
+    return std::uint64_t(2 + compareStrings(JSValue::raw(x), JSValue::raw(y)));
+}
+
+/// The same by `localeCompare`; 0 when a collator has to say.
+static std::uint64_t graphLocaleOrder(std::uint64_t x, std::uint64_t y) noexcept
+{
+    int order;
+    return localeOrder(JSValue::raw(x), JSValue::raw(y), &order) ? std::uint64_t(2 + order) : 0;
+}
 
 /// `x + y` of two that are no objects; 0 when it throws (the baseline code does it again).
 static std::uint64_t graphJoin(VM* vm, std::uint64_t x, std::uint64_t y) noexcept
@@ -49,7 +64,7 @@ const TextStubs& textStubs(VM& vm)
         A64 a;
         using At = A64::At;
         constexpr int kX = 14, kY = 15, kT = 16, kOut = 17, kVm = 21;
-        constexpr int EQ = 0, NE = 1, HS = 2, LO = 3, HI = 8;
+        constexpr int EQ = 0, NE = 1, HS = 2, LO = 3, HI = 8, LS = 9;
         const auto rrr = [&a](std::uint32_t op, int d, int n, int m) { a.raw(op | unsigned(m) << 16 | unsigned(n) << 5 | unsigned(d)); };
         const auto any = [&a](int r, std::uint32_t bits) {  // tst (`bits`: ones side by side)
             std::uint32_t f = 0;
@@ -283,10 +298,95 @@ const TextStubs& textStubs(VM& vm)
             a.raw(0xAA0003E0u | unsigned(kY) << 16 | unsigned(kOut));
             a.ret();
         }
+        std::int32_t orders[2];
+        for (const bool locale : {false, true}) {
+            a.align(16);
+            orders[locale] = a.here();
+            Label slow, four, last, one, apart, lengths, given;
+            a.rawMem(At::LdrW, 0, kX, 36);
+            a.rawMem(At::LdrW, 1, kY, 36);
+            a.rawMem(At::LdrB, 2, kX, kBits);
+            a.rawMem(At::LdrB, 3, kY, kBits);
+            notFlat(2, slow);
+            notFlat(3, slow);
+            units(8, kX, 2);
+            units(kT, kY, 3);
+            cmpX(0, 1);
+            const auto select = [&](std::uint32_t op, int d, int n, int m, int cc) { rrr(op | unsigned(cc) << 12, d, n, m); };
+            select(0x1A800000u, 2, 0, 1, LO);  // csel: how many units both have
+            a.bind(four);
+            a.raw(0x71001000u | 2u << 5 | 2u);  // subs w2, w2, #4
+            a.rawCond(LO, last);
+            a.raw(0xF8408400u | 8u << 5 | 3u);  // ldr x3, [x8], #8
+            a.raw(0xF8408400u | unsigned(kT) << 5 | unsigned(kOut));
+            cmpX(3, kOut);
+            a.rawCond(EQ, four);
+            // The first unit that differs is the lowest one.
+            rrr(0xCA000000u, 0, 3, kOut);
+            a.raw(0xDAC00000u);  // rbit x0, x0
+            a.raw(0xDAC01000u);  // clz x0, x0
+            a.raw(0x927C0400u);  // and x0, x0, #48
+            rrr(0x9AC02400u, 3, 3, 0);
+            rrr(0x9AC02400u, kOut, kOut, 0);
+            a.raw(0x53003C00u | 3u << 5 | 3u);  // uxth
+            a.raw(0x53003C00u | unsigned(kOut) << 5 | unsigned(kOut));
+            a.rawBranch(apart);
+            a.bind(last);
+            a.raw(0x11001000u | 2u << 5 | 2u);  // add w2, w2, #4
+            a.bind(one);
+            a.rawZero(false, false, 2, lengths);
+            a.raw(0x78402400u | 8u << 5 | 3u);  // ldrh w3, [x8], #2
+            a.raw(0x78402400u | unsigned(kT) << 5 | unsigned(kOut));
+            a.raw(0x51000400u | 2u << 5 | 2u);  // sub w2, w2, #1
+            cmpX(3, kOut);
+            a.rawCond(EQ, one);
+            a.bind(apart);
+            if (locale) {
+                a.raw(0x321B0000u | 3u << 5 | 0u);  // orr w0, w3, #32
+                a.raw(0x321B0000u | unsigned(kOut) << 5 | 1u);
+                for (const bool second : {false, true}) {
+                    Label letter;
+                    a.rawAdd(2, second, -u'a');
+                    cmpWI(2, 26);
+                    a.rawCond(LO, letter);
+                    a.rawAdd(2, second ? kOut : 3, -u'0');
+                    cmpWI(2, 10);
+                    a.rawCond(HS, slow);
+                    a.bind(letter);
+                }
+                cmpX(0, 1);
+                a.rawCond(EQ, slow);
+            } else {
+                cmpX(3, kOut);
+            }
+            a.rawBranch(given);
+            a.bind(lengths);
+            cmpX(0, 1);
+            if (locale) {
+                a.rawCond(EQ, given);
+                select(0x9A800000u, 3, 8, kT, HI);  // (the longer one's next unit)
+                a.rawMem(At::LdrH, 3, 3, 0);
+                a.rawAdd(3, 3, -0x20);
+                cmpWI(3, 0x5F);
+                a.rawCond(HS, slow);
+                cmpX(0, 1);
+            }
+            a.bind(given);
+            a.rawImm(kOut, 2);
+            a.rawImm(2, 1);
+            select(0x1A800400u, kOut, kOut, kOut, LS);  // csinc
+            select(0x1A800000u, kOut, 2, kOut, LO);
+            a.ret();
+            a.bind(slow);
+            a.rawImm(kOut, 0);
+            a.ret();
+        }
         const CodeSpan span = allocateCode(a.buf.size());
         if (!span)
             return st;
         commitCode(span, a.buf.data(), a.buf.size());
+        st.order = span.rx + orders[0];
+        st.locale = span.rx + orders[1];
         st.join = span.rx + starts[0];
         st.append = span.rx + starts[1];
         return st;

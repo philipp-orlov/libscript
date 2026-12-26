@@ -1600,6 +1600,19 @@ ObjClass tableClassOf(void* data) noexcept
 }
 
 
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableEntry(std::uint64_t self, std::uint64_t key, std::uint64_t cls) noexcept
+{
+    const JSValue o = JSValue::raw(self), k = JSValue::raw(key);
+    if (asObject(o)->cls() != ObjClass(cls))
+        return 1;
+    bi::TableState* t = bi::tableOf(asObject(o));
+    if (!t || (isString(k) && !asString(k)->hash_ && (asString(k)->bits & (StringCell::kRope | StringCell::kLatin1))) ||
+        (k.isDouble() && k.asDouble() == 0))
+        return 1;
+    const bi::Entry_* e = t->find(k);
+    return e ? reinterpret_cast<std::uint64_t>(e + 1) : 0;
+}
+
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self, std::uint64_t key, std::uint64_t clsAndHas)
 {
     const JSValue o = JSValue::raw(self), k = JSValue::raw(key);

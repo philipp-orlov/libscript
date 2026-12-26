@@ -113,6 +113,10 @@ FastNative stringCharNative() noexcept;
 FastNative stringCodePointNative() noexcept;
 /// `String.prototype.localeCompare`: compiled code compares two flat strings itself.
 FastNative stringCompareNative() noexcept;
+/// The order `localeCompare` gives two strings, where no collator has to be asked: false when one has to.
+bool localeOrder(JSValue a, JSValue b, int* order) noexcept;
+/// Whether that is always the order of their units (a system without ICU).
+bool localeByUnits() noexcept;
 /// What a native that is `JSFunction::kTame` answers when it does not throw: 1 a string, 2 a truth value, 3 a number, 0 some primitive.
 int tameAnswers(JSFunction* f) noexcept;
 /// `String.prototype.indexOf` and its family (`startsWith` is data 3, `endsWith` 4): compiled code compares a short constant
@@ -211,6 +215,8 @@ ObjClass tableClassOf(void* data) noexcept;
 /// true or false) where self is a Map or Set of class `clsAndHas >> 1`; the value is borrowed from the table. Nothing is
 /// made or let go of. The bits of `JSValue::exception()` when that cannot be answered so.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self, std::uint64_t key, std::uint64_t clsAndHas);
+/// Where the entry of `key` ends in the table `self`, an object: 0 for none, 1 where the native has to look (`scriptVmSsaTableFind`).
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableEntry(std::uint64_t self, std::uint64_t key, std::uint64_t cls) noexcept;
 /// The same for `self.set(key, value)` or `self.add(key)` (what it returns: self), and with bit 0 of `clsAndDelete` for
 /// `self.delete(key)`. No script runs and no cell is made; a key or a table for which one would be is not answered.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTablePut(std::uint64_t self, std::uint64_t key, std::uint64_t value,

@@ -595,6 +595,8 @@ CodeBlock* readHead(VM& vm, Reader& r, const std::shared_ptr<const String>& file
     if (!r.ok || (source && (b->srcEnd > source->size() || b->srcStart > b->srcEnd)))
         return fail();
     const std::uint32_t upvals = r.count(1);
+    if (upvals > 0xFFFF)
+        return fail();
     b->upvals.reserve(upvals);
     for (std::uint32_t i = 0; i < upvals; ++i) {
         const std::uint32_t v = r.var();

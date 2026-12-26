@@ -363,6 +363,12 @@ CodeBlock* VM::newCodeStub(Key name, bool constructor)
     return static_cast<CodeBlock*>(head);
 }
 
+void JSFunction::setCode(CodeBlock* c) noexcept
+{
+    code = c;
+    root = c ? c->rootId() : 0;
+}
+
 CodeBlock* VM::fullCode(CodeBlock* code)
 {
     if (!(code->flags & CodeBlock::kSmall)) [[likely]]
@@ -375,7 +381,7 @@ CodeBlock* VM::fullCode(CodeBlock* code)
     if (head.stubParent)
         head.stubParent->children[head.stubIndex] = full;
     if (full->only)
-        full->only->code = full;
+        full->only->setCode(full);
     if (full->flags & CodeBlock::kOrphan)
         *std::find(orphanCode_.begin(), orphanCode_.end(), code) = full;
     head.~CodeHead();
@@ -566,14 +572,14 @@ JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalu
     while (code->mergedCopy) [[unlikely]]
         code = code->mergedCopy;
     f->slots = nullptr;
-    f->code = code;
+    f->setCode(code);
     f->flags = JSFunction::kLazyProps | (code->constructor ? JSFunction::kConstructor : 0u) | realmBits;
     if (outside) {
         *reinterpret_cast<Box***>(f + 1) = outside;
         if (8u * std::size_t(n) > TraceHeap::kMaxSmall)
             needsFinalizer(f);
     }
-    f->nUpvals = n;
+    f->h.own16 = std::uint16_t(n);
     functionMade(code, f);
     for (std::uint32_t i = 0; i < n; ++i) {
         f->upvals()[i] = upvalues[i];
@@ -721,9 +727,9 @@ JSFunction* VM::newNativeFunction(JSObject* proto, FastNative fn, void* data, Ke
     auto* f = static_cast<JSFunction*>(allocCell(sizeof(JSFunction), Kind::Object, ObjClass::Function, 0));
     f->h.shape = root->id;
     f->slots = nullptr;
-    f->code = nullptr;
+    f->setCode(nullptr);
     f->flags = JSFunction::kLazyProps | JSFunction::kNative | realmBits;
-    f->nUpvals = 0;
+    f->h.own16 = std::uint16_t(0);
     try {
         Rare& r = f->leafRareOf(*this);
         r.native = fn;

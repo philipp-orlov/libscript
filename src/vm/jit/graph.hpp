@@ -497,6 +497,7 @@ enum : std::uint16_t {
     X(LdChar, I32, nf::Pure | nf::Guard)                          \
     X(CharStr, Tag, nf::Pure | nf::Guard)                         \
     X(Join, Tag, nf::Pure | nf::Guard | nf::Cold)                 \
+    X(StrOrder, I32, nf::Pure | nf::Guard | nf::Cold)             \
     X(Append, Tag, nf::Effect | nf::Guard | nf::Cold)             \
     X(Unshare, None, nf::Effect | nf::Cold)                       \
     X(LdUpBox, Tag, nf::Pure)                                     \
@@ -521,7 +522,8 @@ enum : std::uint16_t {
     X(StLit, None, nf::Effect)                                    \
     X(PutElem, None, nf::Effect | nf::Cold)                       \
     X(ArrCall, Tag, nf::Effect | nf::Cold)                        \
-    X(TabFind, Tag, nf::Effect | nf::Guard | nf::CCall)           \
+    X(TabFind, Ptr, nf::Load | nf::Guard | nf::CCall)             \
+    X(TabVal, Tag, nf::Load)                                      \
     X(PxPart, Tag, nf::Load | nf::CCall)                          \
     X(PxOpen, None, nf::Load | nf::Guard | nf::CCall)             \
     X(IsGen, I32, nf::Effect)                                     \

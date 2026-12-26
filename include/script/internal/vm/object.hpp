@@ -621,19 +621,24 @@ struct JSFunction : JSObject
     /// its code sees (`VM::realmBits` has the bits of the realm that runs).
     static constexpr unsigned kRealmShift = 24;
     static constexpr std::uint32_t kRealmMask = 0xFFu << kRealmShift;
-    CodeBlock* code;
+    CodeBlock* code;  ///< (set by `setCode`)
     std::uint32_t flags;
-    std::uint32_t nUpvals;
+    /// What function this is, whichever copy of its block it runs (`CodeBlock::rootUid`): what compiled code compares. 0 for a
+    /// native function, and past 2^32 blocks.
+    std::uint32_t root;
 
     /// The most variables a closure keeps in its cell (a cell is a small slot of the heap). A closure of more keeps them
     /// in an array of their own, and the cell has the pointer to it: no compiled code runs or takes in the code of such a
     /// function, as compiled code reads the variables in the cell.
     static constexpr std::uint32_t kInlineUpvals = std::uint32_t((mem::LocalHeap::kMaxSmall - 40) / 8);
+    /// How many variables of the functions around it a closure has (`CellHeader::own16`).
+    std::uint32_t nUpvals() const noexcept { return h.own16; }
+    void setCode(CodeBlock* c) noexcept;
     static bool outOfLine(std::size_t upvals) noexcept { return upvals > kInlineUpvals; }
     Box** upvals() noexcept
     {
         Box** at = reinterpret_cast<Box**>(reinterpret_cast<char*>(this) + sizeof(JSFunction));
-        return outOfLine(nUpvals) ? *reinterpret_cast<Box***>(at) : at;
+        return outOfLine(nUpvals()) ? *reinterpret_cast<Box***>(at) : at;
     }
     static std::size_t bytesFor(std::uint32_t upvals) noexcept { return sizeof(JSFunction) + 8u * (outOfLine(upvals) ? 1u : upvals); }
 };

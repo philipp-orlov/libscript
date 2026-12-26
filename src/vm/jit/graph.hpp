@@ -613,6 +613,7 @@ struct Node
 inline constexpr std::uint8_t kFImm = 1;      ///< the second operand is `imm`
 inline constexpr std::uint8_t kFKnown = 2;    ///< the input is known to be a cell (an object): no test of it
 inline constexpr std::uint8_t kFDirty = 4;    ///< BoxF64: may be a NaN of another kind than the canonical one; MulIO: a zero may be negative
+inline constexpr std::uint8_t kFWhole = 128;  ///< BoxF64: of a place that has made no fraction: a whole number as an int32
 inline constexpr std::uint8_t kFTable = 128;  ///< LdPoly: another shape asks the megamorphic table (`imm`: the name)
 inline constexpr std::uint8_t kFRun = 128;    ///< StPoly: `imm` is a `PutRun`
 inline constexpr std::uint8_t kFAll = 16;     ///< LdPoly, StPoly: the shape is surely one of those listed

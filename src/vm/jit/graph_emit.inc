@@ -110,7 +110,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         if (s.loc >= 0)
             bits = saved[s.loc];
         else if (s.loc <= kGraphFrame)
-            return fr->R[kGraphFrame - s.loc];
+            return fr->R[kGraphFrame - s.loc].isDouble() ? JSValue::boxNumber(fr->R[kGraphFrame - s.loc].asDouble()) : fr->R[kGraphFrame - s.loc];
         else
             std::memcpy(&bits, sp + (-1 - s.loc), 8);
         if (graph::Rep(s.rep) == graph::Rep::Raw)
@@ -120,9 +120,8 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         if (graph::Rep(s.rep) == graph::Rep::F64 || graph::Rep(s.rep) == graph::Rep::I64) {
             double d;
             std::memcpy(&d, &bits, 8);
-            if (graph::Rep(s.rep) == graph::Rep::I64)
-                d = double(std::int64_t(bits)), std::memcpy(&bits, &d, 8);
-            return JSValue::raw((d != d ? kCanonicalNaN : bits) + kDoubleOffset);
+            // (A whole number as an int32: the code gone on in may have met no other.)
+            return JSValue::boxNumber(graph::Rep(s.rep) == graph::Rep::I64 ? double(std::int64_t(bits)) : d);
         }
         return JSValue::raw(bits);
     };
@@ -1132,7 +1131,25 @@ struct GraphEmit
             a.raw(0xB2000000u | f | unsigned(d) << 5 | unsigned(d));                // orr x, x, 6
             break;
         }
-        case NOp::BoxF64: boxF64(outG(v), fpr(n.in[0]), n.flag & kFDirty); break;
+        case NOp::BoxF64: {
+            const int x = fpr(n.in[0]), d = outG(v);
+            if (!(n.flag & kFWhole)) {
+                boxF64(d, x, n.flag & kFDirty);
+                break;
+            }
+            Label& fraction = labels.emplace_back();
+            Label& end = labels.emplace_back();
+            a.raw(0x1E7E0000u | unsigned(x) << 5 | unsigned(kT3));  // fjcvtzs: equal when it is that int32
+            cond(NE, fraction);
+            a.raw(0x8B204000u | unsigned(kT3) << 16 | unsigned(kTag) << 5 | unsigned(d));  // add d, tag, w17, uxtw
+            a.bind(end);
+            later.push_back([this, d, x, dirty = (n.flag & kFDirty) != 0, &fraction, &end] {
+                a.bind(fraction);
+                boxF64(d, x, dirty);
+                a.rawBranch(end);
+            });
+            break;
+        }
         case NOp::CkInt:
             cmpX(gpr(n.in[0], kT0), kTag);
             cond(LO, out(v));

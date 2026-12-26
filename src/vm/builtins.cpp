@@ -6175,15 +6175,29 @@ FastNative hasOwnPropertyNative() noexcept
 /// `o.hasOwnProperty(k)` from the optimizing tier, as the native's own first test answers it: an object whose own
 /// properties are all in its shape or dictionary, and a name that is a key already. Anything else is the exception
 /// marker, and the code leaves for the native before anything has happened. Makes nothing, runs no script.
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key)
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key) noexcept
 {
     const JSValue o = JSValue::raw(self), k = JSValue::raw(key);
     if (!isObject(o) || !((isString(k) && asString(k)->interned) || isSymbol(k)))
         return JSValue::exception().bits;
     JSObject* obj = asObject(o);
-    if (hasElems(obj) || obj->cls() == ObjClass::String || proxyOf(obj))
+    if (hasElems(obj) || obj->cls() == ObjClass::String || obj->cls() == ObjClass::TypedArray || proxyOf(obj))
         return JSValue::exception().bits;
-    return JSValue::boolean(obj->findOwn(*vm, k.asCell()) != nullptr).bits;
+    // (What reads of the name have learned says where objects of this shape have it.)
+    if (vm->megaRead) {
+        const MegaEntry& e = vm->megaRead[VM::megaSlot(obj->h.shape, k.asCell())];
+        if (e.shape == obj->h.shape && e.key == k.asCell() && (!e.absent || e.absent->valid)) {
+            if (e.holder || (e.index < VM::kMegaValue && !e.getter))
+                return JSValue::boolean(!e.holder).bits;
+        } else {
+            megaLearnRead(*vm, obj, k.asCell());
+        }
+    }
+    try {
+        return JSValue::boolean(obj->findOwn(*vm, k.asCell()) != nullptr).bits;
+    } catch (...) {
+        return JSValue::exception().bits;
+    }
 }
 
 FastNative numberIsNative() noexcept

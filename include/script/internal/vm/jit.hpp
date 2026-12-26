@@ -217,7 +217,9 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTablePut(VM* vm, std::uint64_t s
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t target, std::uint64_t key, std::uint32_t how) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflectSet(VM* vm, std::uint64_t target, std::uint64_t key, std::uint64_t value,
                                                            std::uint64_t receiver) noexcept;
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key);
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmHasOwnProperty(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept;
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmObjectToString(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept;
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key) noexcept;
 /// `o[k]` of a dictionary object and an atom or symbol key, for compiled code whose megamorphic table missed: the value's
 /// bits, or 0 (not that case, or no data property: the general read runs).
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept;

@@ -1860,6 +1860,37 @@ struct GraphLower
         auto* f = static_cast<JSFunction*>(asObject(g));
         return (f->flags & JSFunction::kNative) && !otherRealm(B.vm_, f) && f->rare() && f->rare()->boundTarget.isUndefined() ? f : nullptr;
     }
+    static std::uint64_t graphObjectToString(VM* vm, std::uint64_t self) noexcept
+    {
+        const JSValue w[1] = {JSValue::raw(self)};
+        return scriptVmObjectToString(vm, w, 0);
+    }
+    /// `f.call(that, ...)` of a native `f` that is asked in place: `hasOwnProperty` and `toString` of `Object.prototype`.
+    bool viaCall()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if (noted(i_, note::Shape | note::Miss) || in.c < 1 || in.c > 2 || !B.vm_.protos.function)
+            return false;
+        const JSValue g = B.guessBefore(i_, in.b + 1u);
+        if (!isFunction(g) || !(static_cast<JSFunction*>(asObject(g))->flags & JSFunction::kNative) || otherRealm(B.vm_, static_cast<JSFunction*>(asObject(g))))
+            return false;
+        const Rare* const r = static_cast<JSFunction*>(asObject(g))->rare();
+        const bool own = r && r->direct == scriptVmHasOwnProperty && in.c == 2;
+        if (!own && !(r && r->direct == scriptVmObjectToString && in.c == 1))
+            return false;
+        const JSValue* const call = B.vm_.protos.function->findOwn(B.vm_, B.vm_.ctx.intern(StringView(u"call")));
+        if (!call || !isFunction(*call) || !asObject(*call)->rare() || asObject(*call)->rare()->native != B.vm_.functionCallNative)
+            return false;
+        B.holdValue(*call);
+        B.holdValue(g);
+        ckBits(asTag(reg(in.b)), call->bits);
+        ckBits(asTag(reg(in.b + 1u)), g.bits);
+        const Id self = asTag(reg(in.b + 2u));
+        def(own ? callC(ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaHasOwn), {CCallee::kVm, 0, 1}, self, asTag(reg(in.b + 3u)))
+                : callC(ty::Str, reinterpret_cast<std::uint64_t>(&graphObjectToString), {CCallee::kVm, 0}, self));
+        return true;
+    }
     /// A native that runs no script here: what is known of memory stays.
     bool tameCall()
     {
@@ -2389,7 +2420,7 @@ struct GraphLower
     bool call()
     {
         using namespace graph;
-        if (mathCall() || nativeCall() || tameCall())
+        if (mathCall() || nativeCall() || tameCall() || viaCall())
             return true;
         const Ins& in = code.code[i_];
         CodeBlock* C = B.ssaDirectCallee(i_);

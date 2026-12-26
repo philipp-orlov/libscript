@@ -2167,15 +2167,19 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitCaptureArgs(VM* vm, const Cod
 }
 
 /// A `Call` whose window compiled code has rewritten as the call of a bound function's target, with `argc` arguments now
-/// (`Baseline::boundIntoWindow`): run from here, as `callPrepare` runs the one it rewrote itself.
+/// (`Baseline::boundIntoWindow`): run from here, as `callPrepare` runs the one it rewrote itself. With `kOtherCall` in `argc`
+/// the profiles do not hear of it.
+constexpr std::uint32_t kOtherCall = 0x80000000u;
 extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCallWith(VM* vm, std::uint32_t index, std::uint32_t argc)
 {
     try {
+        const bool other = (argc & kOtherCall) != 0;
+        argc &= ~kOtherCall;
         Frame* fr = vm->frameTop - 1;
         const Ins* ins = fr->code->code.data() + index;
         std::uint32_t base = ins->b;
         bool grew = false;
-        const CallResult r = callPrepareIn(*vm, index, base, argc, grew);
+        const CallResult r = callPrepareIn(*vm, index, base, argc, grew, other);
         if (r.a != 0 || r.b != 0)
             return r;
         JSValue* R = fr->R;
@@ -2187,6 +2191,27 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCallWith(VM* vm, std::uint32_t i
         pendingException = std::current_exception();
         return {0, 1};
     }
+}
+
+/// `Reflect.get(o, k, receiver)`: {the value, 1}, {the getter to call on the receiver, 2}, or {0, 0} where it is not one of these.
+extern "C" SCRIPT_JIT_ABI CallResult scriptVmReflectGet(VM* vm, JSValue target, JSValue key, JSValue receiver) noexcept
+{
+    if (const std::uint64_t v = scriptVmReflect(vm, target.bits, key.bits, 0))
+        return {v, 1};
+    if (!isObject(target) || !(isSymbol(key) || (isString(key) && asString(key)->interned)))
+        return {0, 0};
+    const GetterSetter* const pair = accessorOf(*vm, asObject(target), key.asCell());
+    if (!pair)
+        return {0, 0};
+    const JSValue getter = pair->getter;
+    if (!isFunction(getter))
+        return {JSValue::undefined().bits, 1};
+    auto* const f = static_cast<JSFunction*>(asObject(getter));
+    if (const Rare* r = f->rare(); r && r->native == tableSizeNative() && isObject(receiver) && asObject(receiver)->cls() == tableSizeClass(r->nativeData))
+        return {JSValue::boxNumber(double(tableSizeOf(asObject(receiver)))).bits, 1};
+    if ((f->flags & JSFunction::kNative) || otherRealm(*vm, f))
+        return {0, 0};
+    return {getter.bits, 2};
 }
 
 /// `Reflect.get(o, k, receiver)` where a getter answers, and `f.apply(that, list)`: natives (`callsThrough`) that end in one call
@@ -2202,20 +2227,11 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCallThrough(VM* vm, std::uint32_
         if (static_cast<JSFunction*>(asObject(w[-1]))->rare()->native == reflectOpNative()) {
             if (argc < 2)
                 return {0, 0};
-            if (const std::uint64_t v = scriptVmReflect(vm, w[1].bits, w[2].bits, 0))
-                return {v, 1};
-            if (!isObject(w[1]) || !(isSymbol(w[2]) || (isString(w[2]) && asString(w[2])->interned)))
-                return {0, 0};
-            const GetterSetter* const pair = accessorOf(*vm, asObject(w[1]), w[2].asCell());
-            if (!pair)
-                return {0, 0};
-            callee = pair->getter;
             self = w[argc > 2 ? 3 : 1];
-            if (!isFunction(callee))
-                return {JSValue::undefined().bits, 1};
-            if (const Rare* r = static_cast<JSFunction*>(asObject(callee))->rare(); r && r->native == tableSizeNative() && isObject(self) &&
-                                                                                    asObject(self)->cls() == tableSizeClass(r->nativeData))
-                return {JSValue::boxNumber(double(tableSizeOf(asObject(self)))).bits, 1};
+            const CallResult r = scriptVmReflectGet(vm, w[1], w[2], self);
+            if (r.b != 2)
+                return r;
+            callee = JSValue::raw(r.a);
         } else {
             if (argc != 2 || !hasElems(w[2]))
                 return {0, 0};
@@ -2648,7 +2664,7 @@ constexpr std::int32_t kSuperSlot = std::int32_t(offsetof(SuperCache, slot));
 constexpr std::int32_t kMegaShape = std::int32_t(offsetof(MegaEntry, shape)), kMegaIndex = std::int32_t(offsetof(MegaEntry, index)),
                        kMegaKey = std::int32_t(offsetof(MegaEntry, key)), kMegaHolder = std::int32_t(offsetof(MegaEntry, holder)),
                        kMegaValid = std::int32_t(offsetof(MegaEntry, validity)),
-                       kMegaNoKey = std::int32_t(offsetof(MegaEntry, absent)), kMegaVal = std::int32_t(offsetof(MegaEntry, value));
+                       kMegaNoKey = std::int32_t(offsetof(MegaEntry, absent)), kMegaVal = std::int32_t(offsetof(MegaEntry, value)), kMegaGetter = std::int32_t(offsetof(MegaEntry, getter));
 constexpr std::int32_t kIcShape = std::int32_t(offsetof(InlineCache, shape));
 constexpr std::int32_t kIcIndex = std::int32_t(offsetof(InlineCache, index));
 constexpr std::int32_t kIcNext = std::int32_t(offsetof(InlineCache, next));
@@ -8937,6 +8953,7 @@ struct ReadStubs
 {
     void* full = nullptr;
     void* table = nullptr;
+    void* plain = nullptr;  ///< as `table`, asked with no cache, and 0 where a getter answers
 };
 
 const ReadStubs& readStubs()
@@ -8944,7 +8961,7 @@ const ReadStubs& readStubs()
     static ReadStubs result = [] {
         ReadStubs st;
         Asm a;
-        Label table, miss, out, own, held, slots, absent, same;
+        Label table, miss, none, out;
         a.mov32(RSI, mem(RCX, kIcShape));
         a.alu32(7, RSI, mem(RAX, 0));
         a.jcc(CNE, table);
@@ -8967,72 +8984,91 @@ const ReadStubs& readStubs()
         a.mov(RAX, mem(RDX, RSI, 8));
         a.movImm(RDX, 1);
         a.ret();
+        // The entry for the object's shape and the key; `own`: none that says what a getter answers for the object itself.
+        const auto probe = [&a](bool own, Label& miss) {
+            Label far, direct, held, slots, absent, same;
+            // (`Baseline::megaFind`, the key's mix made here.)
+            a.mov(RCX, RDX);
+            a.mov32(RSI, mem(RAX, 0));
+            a.imulI32(RDX, RSI, std::int32_t(0x9E3779B1u));
+            a.mov(RDI, RCX);
+            a.shiftI(5, RDI, 4);
+            a.imulI32(RDI, RDI, std::int32_t(0x85EBCA6Bu));
+            a.alu32(6, RDX, RDI);
+            a.shiftI32(5, RDX, 32 - int(VM::kMegaBits));
+            a.shiftI(4, RDX, 6);
+            a.mov(RDI, mem(R12, std::int32_t(offsetof(VM, megaRead))));
+            a.test(RDI, RDI);
+            a.jcc(CE, miss);
+            a.add(RDX, RDI);
+            a.alu32(7, RSI, mem(RDX, kMegaShape));
+            a.jcc(CNE, miss);
+            a.cmp(RCX, mem(RDX, kMegaKey));
+            a.jcc(CNE, miss);
+            a.mov(RSI, mem(RDX, kMegaValid));  // (none for what the shape alone says)
+            a.test(RSI, RSI);
+            a.jcc(CE, same);
+            a.cmpI32(mem(RSI, kValidityValid), 0);
+            a.jcc(CE, miss);
+            a.bind(same);
+            if (own) {
+                a.cmpI(mem(RDX, kMegaGetter), 0);
+                a.jcc(CNE, miss);
+            }
+            a.mov(RDI, mem(RDX, kMegaHolder));
+            a.test(RDI, RDI);
+            a.jcc(CE, direct);
+            a.mov(RSI, mem(RDX, kMegaNoKey));
+            a.test(RSI, RSI);
+            a.jcc(CE, held);
+            a.cmpI32(mem(RSI, kValidityValid), 0);
+            a.jcc(CE, miss);
+            // What the entry says the object has (`Baseline::megaLoad`).
+            a.bind(held);
+            a.mov32(RSI, mem(RDX, kMegaIndex));
+            a.aluI32(7, RSI, std::int32_t(VM::kMegaValue));
+            a.jcc(CAE, absent);
+            a.mov(RAX, RDI);
+            a.jmp(slots);
+            a.bind(direct);
+            a.mov32(RSI, mem(RDX, kMegaIndex));
+            a.bind(slots);
+            a.movzx8(RDI, mem(RAX, kHdrAux));
+            a.alu32(7, RSI, RDI);
+            a.jcc(CAE, far);
+            a.mov(RAX, mem(RAX, RSI, 8, kObjInline));
+            a.movImm(RDX, 1);
+            a.ret();
+            a.bind(absent);
+            a.mov(RAX, mem(RDX, kMegaVal));
+            a.movImm(RDX, 1);
+            a.ret();
+            a.bind(far);
+            a.alu32(5, RSI, RDI);
+            a.mov(RDX, mem(RAX, kObjSlots));
+            a.mov(RAX, mem(RDX, RSI, 8));
+            a.movImm(RDX, 1);
+            a.ret();
+            a.bind(miss);
+            a.movImm(RDX, 0);
+            a.ret();
+        };
         a.align(16);
         const std::int32_t tableAt = a.here();
         a.bind(table);
         a.testI8(mem(RCX, kIcFlags), InlineCache::kMegaSite);
         a.jcc(CE, miss);
-        // The entry for the object's shape and the key (`Baseline::megaFind`, the key's mix made here).
-        a.mov(RCX, RDX);
-        a.mov32(RSI, mem(RAX, 0));
-        a.imulI32(RDX, RSI, std::int32_t(0x9E3779B1u));
-        a.mov(RDI, RCX);
-        a.shiftI(5, RDI, 4);
-        a.imulI32(RDI, RDI, std::int32_t(0x85EBCA6Bu));
-        a.alu32(6, RDX, RDI);
-        a.shiftI32(5, RDX, 32 - int(VM::kMegaBits));
-        a.shiftI(4, RDX, 6);
-        a.mov(RDI, mem(R12, std::int32_t(offsetof(VM, megaRead))));
-        a.test(RDI, RDI);
-        a.jcc(CE, miss);
-        a.add(RDX, RDI);
-        a.alu32(7, RSI, mem(RDX, kMegaShape));
-        a.jcc(CNE, miss);
-        a.cmp(RCX, mem(RDX, kMegaKey));
-        a.jcc(CNE, miss);
-        a.mov(RSI, mem(RDX, kMegaValid));  // (none for what the shape alone says)
-        a.test(RSI, RSI);
-        a.jcc(CE, same);
-        a.cmpI32(mem(RSI, kValidityValid), 0);
-        a.jcc(CE, miss);
-        a.bind(same);
-        a.mov(RDI, mem(RDX, kMegaHolder));
-        a.test(RDI, RDI);
-        a.jcc(CE, own);
-        a.mov(RSI, mem(RDX, kMegaNoKey));
-        a.test(RSI, RSI);
-        a.jcc(CE, held);
-        a.cmpI32(mem(RSI, kValidityValid), 0);
-        a.jcc(CE, miss);
-        // What the entry says the object has (`Baseline::megaLoad`).
-        a.bind(held);
-        a.mov32(RSI, mem(RDX, kMegaIndex));
-        a.aluI32(7, RSI, std::int32_t(VM::kMegaValue));
-        a.jcc(CAE, absent);
-        a.mov(RAX, RDI);
-        a.jmp(slots);
-        a.bind(own);
-        a.mov32(RSI, mem(RDX, kMegaIndex));
-        a.bind(slots);
-        a.movzx8(RDI, mem(RAX, kHdrAux));
-        a.alu32(7, RSI, RDI);
-        a.jcc(CAE, out);
-        a.mov(RAX, mem(RAX, RSI, 8, kObjInline));
-        a.movImm(RDX, 1);
-        a.ret();
-        a.bind(absent);
-        a.mov(RAX, mem(RDX, kMegaVal));
-        a.movImm(RDX, 1);
-        a.ret();
-        a.bind(miss);
-        a.movImm(RDX, 0);
-        a.ret();
+        probe(false, miss);
+        a.align(16);
+        const std::int32_t plainAt = a.here();
+        probe(true, none);
         CodeSpan span = allocateCode(a.buf.size());
         if (!span)
             return st;
         commitCode(span, a.buf.data(), a.buf.size());
         st.full = span.rx;
         st.table = span.rx + tableAt;
+        st.plain = span.rx + plainAt;
         return st;
     }();
     return result;
@@ -10649,6 +10685,52 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                 continue;
             }
 #endif
+            if (nat == reflectOpNative() && callsThrough(vm_, f) && argc >= 2) {
+                // The getter goes into the window as the call's callee, on the receiver and with no arguments.
+                Label other, slow, miss, ask;
+                a_.jcc(CNE, other);
+                if (vm_.megaTable() && readStubs().plain) {
+                    a_.mov(RAX, R(base + 2));
+                    needObject(RAX, ask);
+                    a_.mov(RDX, R(base + 3));
+                    a_.movImm(RDI, reinterpret_cast<std::uint64_t>(readStubs().plain));
+                    a_.callReg(RDI);
+                    Label after;
+                    a_.bind(after);  // (what the assembler knew of the registers the routine uses is gone)
+                    a_.test(RDX, RDX);
+                    a_.jcc(CNE, native);
+                }
+                a_.bind(ask);
+                tellFrame();
+                a_.mov(RDI, R12);
+                a_.mov(RSI, R(base + 2));
+                a_.mov(RDX, R(base + 3));
+                a_.mov(RCX, R(base + (argc > 2 ? 4 : 2)));
+                a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmReflectGet));
+                a_.callC(RAX);
+                a_.cmpI(RDX, 1);
+                a_.jcc(CE, native);
+                a_.jcc(CB, slow);
+                a_.mov(R(base), RAX);
+                a_.mov(RCX, R(base + (argc > 2 ? 4 : 2)));
+                a_.mov(R(base + 1), RCX);
+                a_.movImm(RCX, kUndefined);
+                for (unsigned k = 0; k < argc; ++k)
+                    a_.mov(R(base + 2 + k), RCX);
+                fastCall(base, 0, false, miss, miss);
+                a_.bind(miss);
+                a_.mov(RDI, R12);
+                a_.movImm(RSI, i);
+                a_.movImm(RDX, kOtherCall);
+                a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitCallWith));
+                a_.callC(RAX);
+                a_.jmp(prepared);
+                a_.bind(slow);
+                a_.mov(RAX, R(base));
+                a_.jmp(viaTrampoline);
+                a_.bind(other);
+                continue;
+            }
             if (callsThrough(vm_, f)) {
                 Label other;
                 a_.jcc(CNE, other);

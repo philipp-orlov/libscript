@@ -832,7 +832,8 @@ struct GraphLower
         if (!prim(ra) || (!one && !prim(rb)))
             return generic();
         const bool text = op == Op::Add && (within(typeReg(ra), ty::Str) || (!one && within(typeReg(rb), ty::Str)));
-        if (op == Op::Add && !one && !noted(i_, note::Shape))
+        // (BigInts have an entry of their own in the template.)
+        if (op == Op::Add && !one && !noted(i_, note::Shape) && (text || i_ >= code.prof.size() || !(code.prof[i_] & kProfBig)))
             return def(make(NOp::Join, text ? ty::Str : ty::Prim, asTag(reg(ra)), asTag(reg(rb))));
         quiet(text ? ty::Str : ty::Prim);
     }

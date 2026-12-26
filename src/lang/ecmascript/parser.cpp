@@ -15,6 +15,8 @@
 #include "script/internal/ecmascript/function_texts.hpp"
 #include "script/internal/ecmascript/bigint.hpp"
 #include "script/internal/ecmascript/numconv.hpp"
+#include "script/internal/ecmascript/operators.hpp"
+#include "script/internal/ecmascript/preparser.hpp"
 #include "script/internal/ecmascript/regexp.hpp"
 #include "script/internal/stack_guard.hpp"
 
@@ -49,52 +51,8 @@ bool operandJustEnded(Tok t) noexcept
     }
 }
 
-/// Binding power of a binary operator, or 0 when it is not one.
-int precedenceOf(Tok t) noexcept
-{
-    switch (t) {
-        case Tok::QuestionQuestion: return 1;
-        case Tok::OrOr: return 2;
-        case Tok::AndAnd: return 3;
-        case Tok::Pipe: return 4;
-        case Tok::Caret: return 5;
-        case Tok::Amp: return 6;
-        case Tok::EqEq:
-        case Tok::NotEq:
-        case Tok::EqEqEq:
-        case Tok::NotEqEq: return 7;
-        case Tok::Lt:
-        case Tok::Gt:
-        case Tok::Le:
-        case Tok::Ge:
-        case Tok::In:
-        case Tok::InstanceOf: return 8;
-        case Tok::Shl:
-        case Tok::Shr:
-        case Tok::UShr: return 9;
-        case Tok::Plus:
-        case Tok::Minus: return 10;
-        case Tok::Star:
-        case Tok::Slash:
-        case Tok::Percent: return 11;
-        case Tok::StarStar: return 12;
-        default: return 0;
-    }
-}
-
 /// Where `as` and `satisfies` sit: with the relational operators.
 constexpr int kRelationalPrecedence = 8;
-
-/// Clears a parser flag for the lifetime of a nested construct and puts it
-/// back afterwards. Used to let `in` mean the operator again inside brackets
-/// while a `for (... in ...)` head is being parsed.
-struct FlagReset
-{
-    bool& flag;
-    bool saved;
-    explicit FlagReset(bool& f) noexcept : flag(f), saved(f) { flag = false; }
-    ~FlagReset() { flag = saved; }
-};
 
 /// Tokens that can never appear inside a type argument list. Meeting one means
 /// the `<` that started the scan was a less-than after all.
@@ -218,33 +176,10 @@ Tok scanPastType(Lexer& probe)
     return Tok::Eof;
 }
 
-bool isAssignOp(Tok t) noexcept
-{
-    switch (t) {
-        case Tok::Assign:
-        case Tok::PlusAssign:
-        case Tok::MinusAssign:
-        case Tok::StarAssign:
-        case Tok::SlashAssign:
-        case Tok::PercentAssign:
-        case Tok::StarStarAssign:
-        case Tok::ShlAssign:
-        case Tok::ShrAssign:
-        case Tok::UShrAssign:
-        case Tok::AmpAssign:
-        case Tok::PipeAssign:
-        case Tok::CaretAssign:
-        case Tok::AndAssign:
-        case Tok::OrAssign:
-        case Tok::NullishAssign: return true;
-        default: return false;
-    }
-}
-
 }  // namespace
 
 Parser::Parser(std::string_view source, std::string sourceName, bool typescript)
-    : name_(std::move(sourceName)), lexer_(source, name_), ahead_(source, name_), source_(source),
+    : TokenReader(Lexer(source, name_)), name_(std::move(sourceName)), source_(source),
       typescript_(typescript)
 {
     dropUnread_ = typescript;
@@ -2546,6 +2481,8 @@ NodePtr Parser::assignment()
         }
     }
     if ((at(Tok::LParen) && looksLikeArrow()) || (at(Tok::Lt) && looksLikeGenericArrow())) {
+        if (NodePtr n = skimmed(NK::ArrowExpr, false))
+            return n;
         const std::uint32_t line = cur_.line;
         NodeList generics;
         if (at(Tok::Lt))
@@ -2683,6 +2620,7 @@ NodePtr Parser::unary()
             NodePtr n = makeNode(NK::Unary, line);
             n->op = cur_.type;
             advance();
+            groupStart_ = cur_.start;
             n->a = unary();
             return n;
         }
@@ -2962,6 +2900,7 @@ NodePtr Parser::arrowFromParams(NodeList params, NodePtr returnType, std::uint32
     arrowIsAsync_ = false;
     const FunctionKind kind(*this, false, n->isAsync, true);
     if (at(Tok::LBrace)) {
+        FlagReset allowIn(noIn_);
         n->d = block();
         n->nameCol = blockEndLine_ - line;
     } else {
@@ -3099,6 +3038,32 @@ NodePtr Parser::functionDone(NodePtr n, const BeforeFunction& before)
     return n;
 }
 
+Parser::~Parser() = default;
+
+void Parser::skim(ProgramFunctions& functions)
+{
+    if (typescript_ || jsx_.enabled)
+        return;
+    known_ = &functions;
+    skim_ = std::make_unique<PreParser>(static_cast<const TokenReader&>(*this), functions, texts_, checkRegExps_);
+}
+
+NodePtr Parser::skimmed(NK kind, bool isDeclaration)
+{
+    if (!skim_ || inClass_ || cur_.start < skim_->settled() || cur_.start == keepAt_ || cur_.start == groupStart_)
+        return nullptr;
+    TreeMemory& tree = TreeMemory::current();
+    const TreeMemory::Mark before = tree.mark();
+    const FunctionSummary* const known = skim_->read(*this, kind == NK::ArrowExpr, isDeclaration, depth_, exprDepth_);
+    tree.rewind(before);
+    if (!known)
+        return nullptr;
+    if (scriptNames_)
+        for (const Name* name : known->mentioned)
+            noteName(name->text);
+    return stepOver(*known, kind);
+}
+
 NodePtr Parser::stepOver(const FunctionSummary& known, NK kind)
 {
     const std::uint32_t start = cur_.start;
@@ -3118,6 +3083,8 @@ NodePtr Parser::functionExpression(bool isDeclaration)
             return stepOver(*known, NK::FunctionExpr);
     if (const FunctionSummary* known = knownInner(false))
         return stepOver(*known, NK::FunctionExpr);
+    if (NodePtr n = skimmed(NK::FunctionExpr, isDeclaration))
+        return n;
     const BeforeFunction before = beforeFunction();
     const std::uint32_t evalBefore = evalCalls_;
     NodePtr n = makeNode(NK::FunctionExpr, cur_.line);
@@ -3584,7 +3551,7 @@ NodePtr Parser::templateLiteral(bool tagged)
         throw Error(ErrorCode::SyntaxError, text.badEscape);
     NodePtr n = makeNode(NK::TemplateLit, cur_.line);
     n->writeExtra().strs = text.parts;
-    for (const std::string& raw : text.exprs) {
+    for (const std::string_view raw : text.exprs) {
         Parser sub(raw, name_);
         sub.noSourceRanges_ = true;
         sub.inGenerator_ = inGenerator_;
@@ -3729,6 +3696,7 @@ NodePtr Parser::primary()
         }
         case Tok::LParen: {
             advance();
+            groupStart_ = cur_.start;
             NodePtr inner = expression();
             expect(Tok::RParen, "')'");
             // (A member or a call for the optional chain it ends; a name because it then gives no name to a function

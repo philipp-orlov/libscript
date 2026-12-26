@@ -4,6 +4,7 @@
 // Recursive-descent parser with operator-precedence expression parsing.
 #pragma once
 
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -71,11 +72,13 @@ class FunctionTexts;
 struct FunctionSummary;
 struct ProgramFunctions;
 class FunctionSink;
+class PreParser;
 
-class Parser
+class Parser : private TokenReader
 {
 public:
     Parser(std::string_view source, std::string sourceName, bool typescript = true);
+    ~Parser();
 
     /// Read JSX, whatever the name of the source ends with.
     void readJsx() { configureJsx(true); }
@@ -89,6 +92,7 @@ public:
     /// name to `%module.<name>` and runs the module's own code in an inner function, where the module may declare the
     /// same name itself.
     NodePtr parseModule(ModuleSyntax& out, const std::vector<String>& scriptParams);
+    std::size_t sourceBytes() const noexcept { return source_.size(); }
     /// The function whose text starts at byte `start`, on line `line`, parsed again on its own: a plain function needs
     /// nothing of what is around it. `lineStart`, when known, is where the line starts (`Lexer::seek`).
     NodePtr parseFunctionAt(std::uint32_t start, std::uint32_t line, bool isDeclaration, std::size_t lineStart = std::size_t(-1));
@@ -116,6 +120,9 @@ public:
     /// Tell `sink` of the functions read, for a source in JavaScript; a node of one it summarizes stands for it
     /// (`NodeExtra::known`) as if it had been stepped over.
     void useSink(FunctionSink* sink) noexcept { sink_ = sink; }
+    /// Leave functions of a source in JavaScript to compile, into `functions` (whose table has the names of the tree), without
+    /// making their trees, where that can be done (`PreParser`).
+    void skim(ProgramFunctions& functions);
 
 private:
     bool checkRegExps_ = true;
@@ -129,6 +136,10 @@ private:
     std::uint32_t inClass_ = 0;       ///< the classes around the token
     std::uint32_t keepAt_ = ~0u;      ///< where a function starts whose tree is wanted: a promise's executor, a default export
     std::uint32_t partStart_ = 0;  ///< where the function that is read again starts
+    std::unique_ptr<PreParser> skim_;
+    std::uint32_t groupStart_ = ~0u;  ///< where an operand starts that is probably called where it stands, if it is a function
+    /// The function at the cursor, read without a tree and stepped over; null when it has to be read.
+    NodePtr skimmed(NK kind, bool isDeclaration);
     /// The function that starts at the token, if it is one to step over.
     const FunctionSummary* knownInner(bool isArrow) const;
     /// Steps over it: the node that stands for it.
@@ -276,38 +287,11 @@ private:
     bool looksLikeArrow();
 
     std::string name_;
-    Lexer lexer_;
-    Token cur_;
-    /// The token after `cur_`, once `peek` has read it, and the lexer after that.
-    Token next_;
-    Lexer ahead_;
-    bool peeked_ = false;
-    /// The token after `cur_`, read as `lexNext(false)` will.
-    const Token& peek()
-    {
-        if (!peeked_) {
-            ahead_ = lexer_;
-            ahead_.next(next_, false);
-            peeked_ = true;
-        }
-        return next_;
-    }
-    void seek(std::size_t pos, std::uint32_t line, std::size_t lineStart = std::size_t(-1))
-    {
-        lexer_.seek(pos, line, lineStart);
-        peeked_ = false;
-    }
     std::size_t seekLineStart_ = std::size_t(-1);
     /// The next token into `cur_`; nodes made from now on take its column.
     void lexNext(bool regexAllowed)
     {
-        if (peeked_) {
-            cur_ = next_;
-            lexer_ = ahead_;
-            peeked_ = false;
-        } else {
-            lexer_.next(cur_, regexAllowed);
-        }
+        read(regexAllowed);
         TreeMemory& tree = TreeMemory::current();
         tree.column = cur_.col;
         argumentsNames_ += cur_.text.is(tree.names().arguments);

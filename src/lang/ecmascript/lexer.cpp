@@ -444,6 +444,10 @@ void Lexer::readString(Token& t, char quote)
     const std::size_t first = pos_;
     while (pos_ < src_.size() && (kPlain[static_cast<unsigned char>(src_[pos_])] || (src_[pos_] != quote && (src_[pos_] == '"' || src_[pos_] == '\''))))
         ++pos_;
+    if (skim_ && pos_ < src_.size() && src_[pos_] == quote) {
+        ++pos_;
+        return;
+    }
     String text(src_.data() + first, src_.data() + pos_);
     for (;;) {
         if (pos_ >= src_.size())
@@ -556,6 +560,8 @@ void Lexer::readTemplate(Token& t)
     String chunk;
     std::size_t rawStart = pos_;
     const auto keepRaw = [&](std::size_t end) {
+        if (skim_)
+            return;
         std::string raw(src_.substr(rawStart, end - rawStart));
         // Line endings come out as one, whatever they were in the file.
         std::string plain;
@@ -629,6 +635,8 @@ void Lexer::readTemplate(Token& t)
         }
         // The cooked text too has one line ending for CR LF and for CR alone, as the raw text does.
         const std::string_view piece = src_.substr(start, pos_ - start);
+        if (skim_)
+            continue;
         if (piece.find('\r') == std::string_view::npos) {
             chunk += fromUtf8(piece);
         } else {

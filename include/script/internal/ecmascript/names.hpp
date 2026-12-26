@@ -28,6 +28,7 @@ struct Name
     std::uint64_t head = 0;      ///< the first eight characters, a byte each, of a name in ASCII
     std::uint32_t hash = 0;
     std::uint32_t mark = 0;      ///< the last list that took it (`NameTable::unique`)
+    std::uint32_t decl = 0;      ///< for `PreParser`: its innermost declaration
     Tok keyword{};               ///< of a name in a table: the word it is, `Tok::Identifier` for no keyword
     bool ascii = false;
     bool only = false;           ///< in a `NameTable`: no other name there has this text
@@ -59,6 +60,7 @@ public:
     }
     /// Leaves each name of `list` from `from` on once, and none of `gone`.
     void unique(Names& list, const Names& gone, std::size_t from = 0);
+    std::uint32_t newMark() noexcept { return ++mark_; }
 
 private:
     struct Slot
@@ -106,6 +108,9 @@ private:
 public:
     Name* const arguments = name(StringView(u"arguments"));
     Name* const eval = name(StringView(u"eval"));
+    Name* const self = name(StringView(u"this"));
+    Name* const newTarget = name(StringView(u"%newtarget"));
+    Name* const proto = name(StringView(u"__proto__"));
 };
 
 }  // namespace ecmascript

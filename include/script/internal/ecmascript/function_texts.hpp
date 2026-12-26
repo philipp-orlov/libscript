@@ -27,6 +27,7 @@ struct FunctionSummary
     std::uint32_t lines = 0;            ///< the line breaks in it
     Name* name = nullptr;
     bool isArrow = false, isDeclaration = false, namedExpr = false, isAsync = false, isGenerator = false;
+    bool checked = false;       ///< it has no error that compiling it would find
     std::uint16_t nparams = 0;  ///< the parameters before a rest parameter
     std::uint16_t length = 0;   ///< the function's `length`
     /// The names it mentions and does not declare, and those that code in it binds or stores to.
@@ -66,19 +67,20 @@ struct FunctionText : FunctionSummary
 class FunctionTexts
 {
 public:
-    static constexpr std::size_t kProgramBytes = 64 * 1024;  ///< a smaller program is compiled at once
+    static constexpr std::size_t kProgramBytes = 4 * 1024;   ///< a smaller program is compiled at once
+    static constexpr std::size_t kLateBytes = 64 * 1024;     ///< one that reports some errors when the function that has them is called
     static constexpr std::size_t kFunctionBytes = 128;       ///< likewise a smaller function
     static constexpr std::size_t kKnownBytes = 32;           ///< but this when programs come again: reading it costs more than a look
 
-    /// A program of at least `kProgramBytes` is about to be parsed. Forgets what the last few programs did not have.
-    void begin();
+    /// A program of `bytes`, at least `kProgramBytes`, is about to be parsed. Forgets what the last few programs did not have.
+    void begin(std::size_t bytes);
     /// Whether functions of the last few programs came again.
     bool repeats() const noexcept { return count_ != 0; }
     /// It is compiled: other programs (another language, a part of one) are not to be kept.
     void end() noexcept { open_ = false; }
     /// The function that `rest`, the text from a `function` or `async function` on, starts with, if it is known.
     const FunctionText* find(std::string_view rest, bool isDeclaration);
-    /// Whether to keep the function of `text`: the program before this one had one that starts like it. (Most programs
+    /// Whether to keep the function of `text`: one of the last programs had one that starts like it. (Most programs
     /// come once: those cost a bit for each function.)
     bool wanted(std::string_view text);
     void add(std::unique_ptr<FunctionText> function);
@@ -95,9 +97,10 @@ private:
     std::unordered_map<std::uint64_t, std::vector<std::unique_ptr<FunctionText>>> functions_;
     std::size_t count_ = 0;
     std::uint32_t program_ = 0;
-    bool open_ = false;
-    /// A bit for each start of a function in this program and in the one before.
-    std::vector<std::uint64_t> seen_, seenBefore_;
+    bool open_ = false, late_ = false;
+    /// A bit for each start of a function: in this program, at `program_ % kSeen`, and in those before.
+    static constexpr std::size_t kSeen = 3;
+    std::vector<std::uint64_t> seen_[kSeen];
 };
 
 }  // namespace ecmascript

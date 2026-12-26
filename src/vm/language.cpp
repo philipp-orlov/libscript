@@ -293,7 +293,7 @@ struct ScriptTexts
         if (!vm.functionTexts)
             vm.functionTexts = std::make_shared<ecmascript::FunctionTexts>();
         texts = vm.functionTexts.get();
-        texts->begin();
+        texts->begin(source.size());
     }
     ~ScriptTexts()
     {

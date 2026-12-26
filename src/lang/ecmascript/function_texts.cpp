@@ -24,10 +24,11 @@ std::uint64_t FunctionTexts::hashOf(std::string_view text) noexcept
     return h;
 }
 
-void FunctionTexts::begin()
+void FunctionTexts::begin(std::size_t bytes)
 {
     ++program_;
     open_ = true;
+    late_ = bytes >= kLateBytes;
     for (auto it = functions_.begin(); it != functions_.end();) {
         auto& list = it->second;
         const std::size_t before = list.size();
@@ -35,8 +36,7 @@ void FunctionTexts::begin()
         count_ -= before - list.size();
         it = list.empty() ? functions_.erase(it) : std::next(it);
     }
-    seenBefore_.swap(seen_);
-    seen_.assign(kSeenWords, 0);
+    seen_[program_ % kSeen].assign(kSeenWords, 0);
 }
 
 const FunctionText* FunctionTexts::find(std::string_view rest, bool isDeclaration)
@@ -47,7 +47,7 @@ const FunctionText* FunctionTexts::find(std::string_view rest, bool isDeclaratio
     if (it == functions_.end())
         return nullptr;
     for (const auto& f : it->second)
-        if (f->isDeclaration == isDeclaration && f->size <= rest.size() && std::memcmp(f->text().data(), rest.data(), f->size) == 0) {
+        if (f->isDeclaration == isDeclaration && (late_ || f->checked) && f->size <= rest.size() && std::memcmp(f->text().data(), rest.data(), f->size) == 0) {
             f->used = program_;
             return f.get();
         }
@@ -61,8 +61,11 @@ bool FunctionTexts::wanted(std::string_view text)
     const std::uint64_t h = hashOf(text);
     const std::size_t word = (h >> 6) % kSeenWords;
     const std::uint64_t bit = std::uint64_t(1) << (h & 63);
-    seen_[word] |= bit;
-    if (seenBefore_.empty() || !(seenBefore_[word] & bit) || count_ >= kMost)
+    bool before = false;
+    for (std::size_t i = 0; i < kSeen; ++i)
+        before = before || (i != program_ % kSeen && !seen_[i].empty() && (seen_[i][word] & bit));
+    seen_[program_ % kSeen][word] |= bit;
+    if (!before || count_ >= kMost)
         return false;
     const auto it = functions_.find(h);
     return it == functions_.end() || it->second.size() < kAlike;

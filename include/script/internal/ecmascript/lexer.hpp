@@ -159,7 +159,7 @@ const char* tokenName(Tok t) noexcept;
 struct TemplateText
 {
     std::vector<String> parts;
-    std::vector<std::string> exprs;
+    std::vector<std::string_view> exprs;  ///< in the source
     /// Each chunk as written, for a tag to see.
     std::vector<String> raws;
     /// A template with an escape that is none (`\xg`, `\1`): 1 for each such chunk of `parts`, and what is wrong with the
@@ -211,6 +211,8 @@ public:
         return t;
     }
     void next(Token& out, bool regexAllowed = true);
+    /// Leaves out the values of the tokens that nobody will ask for: of strings and templates (those with an escape may have one).
+    void skim() noexcept { skim_ = true; }
     /// `slash` was the last token read: back up and read it again as a regular expression literal.
     void rescanAsRegex(Token& slash);
 
@@ -227,6 +229,16 @@ public:
                (next == '-' && second == '-');
     }
 
+    std::string_view source() const noexcept { return src_; }
+    /// Read `source` from its start instead.
+    void restart(std::string_view source) noexcept
+    {
+        src_ = source;
+        pos_ = lineStart_ = 0;
+        line_ = 1;
+        colLine_ = 0;
+        anyToken_ = false;
+    }
     /// The byte reading goes on at.
     std::size_t offset() const noexcept { return pos_; }
     /// Go on reading at byte `pos`, which is on line `line`: where a function's text starts, to read it again.
@@ -274,6 +286,7 @@ private:
     std::string_view src_;
     const std::string* name_;
     TreeMemory* tree_;
+    bool skim_ = false;
     std::size_t pos_ = 0;
     std::uint32_t line_ = 1;
     /// Columns: where line `colLine_` starts. Only a token on another line than the token before looks back for the line
@@ -281,6 +294,44 @@ private:
     std::uint32_t colLine_ = 0;
     std::size_t lineStart_ = 0;
     std::uint32_t columnAt(std::size_t at);
+};
+
+/// The token at the cursor, and the one after it once somebody asks: they are the same whoever reads them, as `/` is read as a
+/// division until the parser says that an operand is wanted (`Lexer::rescanAsRegex`).
+struct TokenReader
+{
+    explicit TokenReader(const Lexer& lexer) : lexer_(lexer), ahead_(lexer) {}
+
+    void read(bool regexAllowed = false)
+    {
+        if (peeked_) {
+            cur_ = next_;
+            lexer_ = ahead_;
+            peeked_ = false;
+        } else {
+            lexer_.next(cur_, regexAllowed);
+        }
+    }
+    const Token& peek()
+    {
+        if (!peeked_) {
+            ahead_ = lexer_;
+            ahead_.next(next_, false);
+            peeked_ = true;
+        }
+        return next_;
+    }
+    void seek(std::size_t pos, std::uint32_t line, std::size_t lineStart = std::size_t(-1))
+    {
+        lexer_.seek(pos, line, lineStart);
+        peeked_ = false;
+    }
+
+    Lexer lexer_;
+    Token cur_;
+    Lexer ahead_;   ///< after `next_`
+    Token next_;
+    bool peeked_ = false;
 };
 
 }  // namespace ecmascript

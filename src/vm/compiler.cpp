@@ -1200,7 +1200,19 @@ std::size_t lazyProgramBytes() noexcept
     if (const char* t = std::getenv("SCRIPT_VM_LAZY"); t && (*t == '1' || *t == '0'))
         return *t == '1' ? 0 : ~std::size_t(0);
 #endif
-    return 64 * 1024;
+    return ecmascript::FunctionTexts::kLateBytes;
+}
+
+/// The bytes of a program whose functions are read without a tree (`ecmascript::PreParser`), and left to compile if that finds
+/// nothing wrong. So a program too small for `lazyProgramBytes` has each error reported when it always was.
+std::size_t skimProgramBytes() noexcept
+{
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    // SCRIPT_VM_LAZY=2: every program, and every function in it.
+    if (const char* t = std::getenv("SCRIPT_VM_LAZY"); t && *t >= '0' && *t <= '2')
+        return *t == '0' ? ~std::size_t(0) : 0;
+#endif
+    return ecmascript::FunctionTexts::kProgramBytes;
 }
 
 /// The table for the functions of a program. `again`: programs come again, and most of its functions are known.
@@ -1209,7 +1221,7 @@ std::shared_ptr<ecmascript::ProgramFunctions> programFunctions(bool again = fals
     auto functions = std::make_shared<ecmascript::ProgramFunctions>();
     functions->least = again ? ecmascript::FunctionTexts::kKnownBytes : ecmascript::FunctionTexts::kFunctionBytes;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    if (const char* t = std::getenv("SCRIPT_VM_LAZY"); t && *t == '1')
+    if (const char* t = std::getenv("SCRIPT_VM_LAZY"); t && (*t == '1' || *t == '2'))
         functions->least = 0;
 #endif
     return functions;
@@ -6895,7 +6907,7 @@ bool Compiler::lazyEligible(const Node& n, const Names& names) const
 {
     if (!lazy_ || classDepth_ != 0 || pendingFlags_ != 0)
         return false;
-    if (!source_ || source_->size() < lazyProgramBytes() || n.srcEnd > source_->size() || calledAtOnce_.count(&n) || openWiths_)
+    if (!source_ || (source_->size() < lazyProgramBytes() && !n.extra().known) || n.srcEnd > source_->size() || calledAtOnce_.count(&n) || openWiths_)
         return false;
     // (The code of an indirect `eval` has no caller: a function of it is as a program's, but an arrow of its top level.)
     for (const Fn* f = fn_; f; f = f->parent)
@@ -6918,8 +6930,8 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
     auto info = std::make_unique<LazyInfo>();
     const String* margs = nullptr;  // the arguments object of the mapped parameters it captures, if any
     std::vector<std::u16string_view> all;
-    for (const Name* name : names)
-        all.push_back(name->text);
+    for (const Name* m : names)
+        all.push_back(m->text);
     for (std::size_t k = 0; k < all.size(); ++k) {
         const std::u16string_view view = all[k];
         const String key(view.data(), view.size());
@@ -7766,13 +7778,16 @@ CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_v
 
 FunctionNotes::FunctionNotes(std::string_view source, const ecmascript::FunctionTexts* texts)
 {
-    if (source.size() >= lazyProgramBytes())
+    if (source.size() >= skimProgramBytes())
         functions_ = programFunctions(texts && texts->repeats());
 }
 
 void FunctionNotes::watch(ecmascript::Parser& parser)
 {
-    if (functions_)
+    if (!functions_)
+        return;
+    parser.skim(*functions_);
+    if (parser.sourceBytes() >= lazyProgramBytes())
         parser.useSink(this);
 }
 

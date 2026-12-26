@@ -321,8 +321,8 @@ int ssaTierMode() noexcept;
 /// From a loop that turned hot (`loop`, its header): only when a call in that loop is one to take in.
 CodeBlock* mergeInline(VM& vm, CodeBlock* code, std::uint32_t loop = ~0u);
 /// The same in a block looked at already, which may be a copy: for the callees found hot since (`noteHot`), or for the calls of
-/// the loop at `loop`, when it is not ~0u.
-CodeBlock* mergeAgain(VM& vm, CodeBlock* code, std::uint32_t loop);
+/// the loop at `loop`, when it is not ~0u. `all`: for every call that has run by now.
+CodeBlock* mergeAgain(VM& vm, CodeBlock* code, std::uint32_t loop, bool all = false);
 void noteHot(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t uid);
 /// The block `f` (whose block is `code`, turning hot) runs from now on: `selfInline`'s copy when there is one, which `f` then
 /// holds in place of `code`. The copy starts cold, in the interpreter, which learns what its instructions make.

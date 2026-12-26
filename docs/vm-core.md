@@ -426,6 +426,10 @@ the head of the loop and its last back edge that are in no function run in place
 a look that finds nothing does not. The frame goes on in the copy at the same loop (`enterCopiedLoop`): `CodeBlock::loopHeads`
 of a copy names each loop by where its head is in the first block.
 
+The step of an async function turns hot in its first section, while the sections after it have not run: thousands of calls may
+wait at the first `await`. So when a step is to be optimized again from its start, `mergeAgain` looks at all of the block that
+is in no function run in place already, at most 12 times for one step (`kMergeSteps`). A look that finds nothing makes no copy.
+
 **What keeps a copy, a step and a start.** Each is a block made from another block. It holds a count of that block
 (`mergedFrom`; `GenPlan::of` and `starts` in the plan of a step and of a start). The other block names it (`mergedCopy`,
 `GenPlan::step`, `GenPlan::start`) and holds no count, but the collector marks it from there. So it lives as long as the block

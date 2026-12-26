@@ -1364,6 +1364,7 @@ bool runCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d
 }
 
 constexpr unsigned kMergeAgain = 3;  // how often a block takes in calls found worth it later (`mergeAgain`)
+constexpr unsigned kMergeSteps = 12;  // the same of a generator's step
 
 /// `scriptVmJitTier2` at loop head `header` of `code`, which frame `fr` runs while its function runs `code`'s copy
 /// (`mergedCopy`): the frame made the copy's (its registers past `code`'s undefined, as they are past a frame's own), the
@@ -1501,6 +1502,16 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             ssaTierMode() >= 2 && !fr->construct && owner && *owner == code && !(code->flags & CodeBlock::kGenerator))
             if (CodeBlock* d = mergeAgain(*vm, code, header))
                 runCopy(*vm, fr, code, owner, d);
+        // An async function that many calls run at once turns hot from one `await` to the next: the step of its generator takes
+        // in the calls that have run since, each time its code is made again.
+        if (!active && vm->mergeInlining && header == 0xFFFFFFFFu && code->mergeTried && !code->mergedCopy && code->tier2Matured &&
+            code->gen && code->gen->of && code->remerged < kMergeSteps && ssaTierMode() >= 2 && owner && *owner == code)
+            if (CodeBlock* d = mergeAgain(*vm, code, ~0u, true); d && runCopy(*vm, fr, code, owner, d)) {
+                if (vm->tier2Threshold > 0)
+                    d->tier2Counter = vm->tier2Threshold / 8 + 1;
+                code->tier2Counter = vm->tier2Threshold > 0 ? vm->tier2Threshold : 0x40000000;
+                return nullptr;
+            }
         // A loop of a block whose function runs a copy with its calls in place by now: this frame moves to the copy and
         // goes on in the copy's optimized code at the same loop head, so that a loop that runs long (a program's main
         // loop) runs the calls in place too.

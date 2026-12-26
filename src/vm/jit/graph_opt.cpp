@@ -42,7 +42,7 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::CkShape: case NOp::CkCls: case NOp::CkFlags: case NOp::LdOut: return mm::Shape;
     case NOp::CkFn: case NOp::IsFn: case NOp::InstOf: case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob;
     case NOp::CkPair: case NOp::CkMem: return mm::Slot | mm::Glob;
-    case NOp::StPoly: return mm::Shape;
+    case NOp::StPoly: return mm::Shape | mm::Glob;
     case NOp::IsTest: return mm::Shape | mm::Slot | mm::Glob | mm::Len | mm::Epoch;
     case NOp::LdLenAny: return mm::Shape | mm::Len;
     case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob;
@@ -63,7 +63,8 @@ std::uint16_t readsOf(const Node& n) noexcept
 std::uint16_t writesOf(const Node& n) noexcept
 {
     switch (n.op) {
-    case NOp::StSlot: case NOp::StOut: case NOp::StPoly: return mm::Slot;
+    case NOp::StSlot: case NOp::StOut: return mm::Slot;
+    case NOp::StPoly: return n.cond ? mm::Slot | mm::Shape : mm::Slot;  // (`cond`: one of them gains the property)
     case NOp::StAdd: return mm::Slot | mm::Shape;
     case NOp::StBox: return mm::Box;
     case NOp::StTyped: return mm::Typed;

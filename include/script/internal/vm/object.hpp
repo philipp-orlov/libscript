@@ -665,6 +665,9 @@ JSTypedArray* typedViewOfInts(VM& vm, JSObject* proto, ElemKind kind, JSValue bu
 JSValue getPropertyMega(VM& vm, JSValue base, Key key);
 /// The value `key` reads on `o` by the megamorphic table, when it says (borrowed); and after a read, the table told of it.
 bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept;
+/// `o.key = v` when that writes a data property of `o`'s own or adds one, with nothing of the program's run: by the megamorphic
+/// table, which learns it. False with nothing done otherwise.
+bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept;
 void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept;
 /// The message of a read of a property of null or undefined, naming the property as V8 does: "Cannot read properties of
 /// undefined (reading 'x')". `key` is a property key or the value an element read was given.

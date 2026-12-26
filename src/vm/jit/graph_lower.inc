@@ -863,6 +863,47 @@ struct GraphLower
         def(make(NOp::LdLenAny, ty::Int, o, ckType(o, ty::Cell)));
         return true;
     }
+    /// A store that has met several shapes, some of which gain the property.
+    bool putPoly(Id o)
+    {
+        using namespace graph;
+        const std::uint16_t id = code.code[i_ + 1].opcode() == Op::Cache ? code.code[i_ + 1].a : kNoCache;
+        if (code.code[i_].opcode() != Op::PutProp || id == kNoCache || noted(i_, note::Miss))
+            return false;
+        const InlineCache& ic = code.caches[id];
+        if (ic.pad > code.poly.size() || ic.shape == 0 || ic.holder)
+            return false;
+        const Shape* only = ic.pad ? nullptr : B.liveShape(ic.shape);
+        // (One shape: only what the plain nodes do not do, an add outside the object, or more shapes than the place remembers.)
+        if (!ic.pad && !(only && ic.next && ic.index >= only->aux) && !noted(i_, note::Shape) &&
+            !(i_ < code.prof.size() && (code.prof[i_] & opt::kProfFailed)))
+            return false;
+        std::vector<PutEntry> es;
+        auto take = [&](std::uint32_t shape, std::uint32_t index, std::uint32_t next, ValidityCell* valid) {
+            const Shape* s = B.liveShape(shape);
+            // (What is not taken goes by the table: `megaPut`.)
+            if (!s || (next && (index >= s->aux || !B.liveShape(next))) || (valid && !valid->valid))
+                return;
+            if (next && valid)
+                B.hold(valid);
+            es.push_back({shape, index, s->aux, next, next ? valid : nullptr});
+        };
+        for (std::uint8_t k = 0; ic.pad && k < code.poly[ic.pad - 1].n; ++k)
+            if (const std::uint8_t kind = code.poly[ic.pad - 1].e[k].kind; kind != PolyEntry::Write && kind != PolyEntry::Add)
+                return false;
+        take(ic.shape, ic.index, ic.next, ic.validity);
+        for (std::uint8_t k = 0; ic.pad && k < code.poly[ic.pad - 1].n; ++k) {
+            const PolyEntry& e = code.poly[ic.pad - 1].e[k];
+            take(e.shape, e.index, e.kind == PolyEntry::Add ? e.next : 0, e.validity);
+        }
+        const Id v = make(NOp::StPoly, 0, o, asTag(reg(code.code[i_].c)), ckType(o, ty::Cell));
+        at(v).aux = std::uint32_t(G.puts.size());
+        at(v).cond = 1;  // (the shape may change: the table adds too)
+        at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[code.code[i_].b]);
+        at(v).state = here();
+        G.puts.push_back(std::move(es));
+        return true;
+    }
     bool putProp()
     {
         using namespace graph;
@@ -871,25 +912,13 @@ struct GraphLower
         const Id o = asTag(reg(in.a));
         if (!(at(o).type & ty::Cell))
             return false;
+        if (putPoly(o))
+            return true;
         if (B.ssaPutFast(i_)) {
             const InlineCache& ic = code.caches[code.code[i_ + 1].a];
             const Shape* s = B.liveShape(ic.shape);
-            if (!s)
+            if (!s || ic.pad)
                 return false;
-            if (ic.pad) {
-                std::vector<Baseline::ReadEntry> es{{ic.shape, ic.index, nullptr, nullptr, false}};
-                const PolyCache& pc = code.poly[ic.pad - 1];
-                for (std::uint8_t k = 0; k < pc.n; ++k)
-                    es.push_back({pc.e[k].shape, pc.e[k].index, nullptr, nullptr, false});
-                for (const Baseline::ReadEntry& e : es)
-                    if (!B.liveShape(e.shape))
-                        return false;
-                const Id v = make(NOp::StPoly, 0, o, asTag(reg(in.c)), ckType(o, ty::Cell));
-                at(v).aux = std::uint32_t(polys.size());
-                at(v).state = here();
-                polys.push_back(std::move(es));
-                return true;
-            }
             const Id tok = ckShape(o, ic.shape);
             const Id x = asTag(reg(in.c));
             const Id out = ic.index >= s->aux ? make(NOp::LdOut, 0, o, tok) : kNo;
@@ -1778,8 +1807,24 @@ struct GraphLower
                 generic();
             return;
         case Op::PutProp: case Op::InitProp:
-            if (!putProp())
+            if (!putProp()) {
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+                static const bool puts = std::getenv("GRAPH_PUTS") != nullptr;
+                if (puts) {
+                    const std::uint16_t id = code.code[i_ + 1].a;
+                    const InlineCache* ic = id == kNoCache ? nullptr : &code.caches[id];
+                    std::fprintf(stderr, "generic put %s of %s depth %u prof %u notes %u: %s", mapName(&code).c_str(), toUtf8(static_cast<StringCell*>(code.atoms[in.b])->text()).c_str(),
+                                 G.blocks[b_].depth, unsigned(i_ < code.prof.size() ? code.prof[i_] : 0), unsigned(i_ < notes.size() ? notes[i_] : 0), ic ? "" : "no cache");
+                    if (ic) {
+                        std::fprintf(stderr, "shape %u next %u holder %d flags %u", ic->shape, ic->next, ic->holder != nullptr, unsigned(ic->flags));
+                        for (unsigned k = 0; ic->pad && k < code.poly[ic->pad - 1].n; ++k)
+                            std::fprintf(stderr, " kind%d", int(code.poly[ic->pad - 1].e[k].kind));
+                    }
+                    std::fprintf(stderr, "\n");
+                }
+#endif
                 generic();
+            }
             return;
         case Op::GetElem:
             if (!getElem())

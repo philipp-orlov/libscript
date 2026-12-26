@@ -238,7 +238,7 @@ enum : std::uint16_t {
     X(LdPoly, Tag, nf::Load | nf::Guard | nf::CCall)              \
     X(InstOf, I32, nf::Load)                                      \
     X(StSlot, None, nf::Effect | nf::Cold)                        \
-    X(StPoly, None, nf::Effect | nf::Cold | nf::Guard)            \
+    X(StPoly, None, nf::Effect | nf::Cold | nf::Guard | nf::CCall) \
     X(StOut, None, nf::Effect | nf::Cold)                         \
     X(StAdd, None, nf::Effect | nf::Cold)                         \
     X(StBox, None, nf::Effect | nf::Cold)                         \
@@ -354,6 +354,13 @@ struct CallFrame
 };
 
 /// A C function `CallC` calls: it runs no script and makes no cell, and answers 0 for what it leaves to the baseline code.
+/// What a store under several shapes does to an object of one of them (`StPoly`): the slot, of `aux` in the object itself; `next`: the
+/// shape it goes to where it gains the property (0: it has it), while `valid` is.
+struct PutEntry
+{
+    std::uint32_t shape, index, aux, next;
+    const void* valid;
+};
 struct CCallee
 {
     std::uint64_t fn = 0;
@@ -364,6 +371,7 @@ struct CCallee
 struct Graph
 {
     std::vector<CCallee> callees;  ///< of `CallC`, by their `aux`
+    std::vector<std::vector<PutEntry>> puts;
     const CodeBlock* code = nullptr;
     std::vector<Node> nodes;
     std::vector<GBlock> blocks;  ///< in layout order, each after its dominator

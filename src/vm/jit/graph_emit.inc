@@ -343,7 +343,7 @@ struct GraphEmit
         }
         case NOp::UnboxNum: case NOp::TruncTag: return note::NotNum;
         case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
-        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: return note::Miss;
+        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: case NOp::StPoly: return note::Miss;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: return 0;
@@ -1368,29 +1368,75 @@ struct GraphEmit
         case NOp::StPoly: {
             // The slot's address by the shape, in x1; one store.
             const int o = gpr(n.in[0], kT0);
-            const std::vector<Baseline::ReadEntry>& es = polys[n.aux];
+            const std::vector<graph::PutEntry>& es = G.puts[n.aux];
             Label found;
+            Label& other = labels.emplace_back();
+            Label& end = labels.emplace_back();
             ld(At::LdrW, kT1, o, 0);
             for (std::size_t k = 0; k < es.size(); ++k) {
-                const std::uint32_t aux = B.liveShape(es[k].shape)->aux, index = es[k].index;
+                const graph::PutEntry& e = es[k];
                 Label next;
-                a.rawImm(kT2, es[k].shape);
+                a.rawImm(kT2, e.shape);
                 cmpW(kT1, kT2);
-                cond(NE, k + 1 == es.size() ? out(v) : next);
-                if (index < aux) {
-                    addXI(1, o, kObjInline + std::int32_t(8 * index));
+                cond(NE, k + 1 == es.size() ? other : next);
+                if (e.next) {
+                    // It gains the property: no setter on the way, an object that may grow and is no prototype.
+                    if (e.valid) {
+                        a.rawImm(kT2, reinterpret_cast<std::uint64_t>(e.valid));
+                        ld(At::LdrW, kT3, kT2, kValidityValid);
+                        a.rawZero(false, false, kT3, other);
+                    }
+                    ld(At::LdrB, kT3, o, kHdrFlags);
+                    a.rawImm(kT2, cellflags::kIsProto | cellflags::kNotExtensible);
+                    rrr(0x6A000000u, kZ, kT3, kT2);
+                    cond(NE, other);
+                }
+                if (e.index < e.aux) {
+                    addXI(1, o, kObjInline + std::int32_t(8 * e.index));
                 } else {
                     ld(At::LdrX, 1, o, kObjSlots);
-                    if (index > aux)
-                        addXI(1, 1, std::int32_t(8 * (index - aux)));
+                    if (e.index > e.aux)
+                        addXI(1, 1, std::int32_t(8 * (e.index - e.aux)));
+                }
+                if (e.next) {
+                    a.rawImm(kT2, e.next);
+                    ld(At::StrW, kT2, o, 0);
+                    a.rawImm(kT2, kUndefined);  // (nothing was in the slot)
+                    ld(At::StrX, kT2, 1, 0);
                 }
                 if (k + 1 < es.size())
                     a.rawBranch(found);
                 a.bind(next);
             }
+            if (es.empty())
+                a.rawBranch(other);
             a.bind(found);
             const int x = value(n.in[1], kT2);
             countedStore(o, 1, 0, x, (nd(n.in[1]).type & ty::Cell) != 0 && !plain(n.in[1]), false);
+            a.bind(end);
+            const std::vector<int> r = kept(keptFor(v));
+            Label& leave = out(v);
+            const std::uint64_t key = n.imm;
+            const Id in1 = n.in[1];
+            const std::uint32_t place = place_;
+            later.push_back([this, o, in1, r, key, place, &other, &end, &leave] {
+                a.bind(other);
+                const std::uint32_t was = place_;
+                place_ = place;
+                const int from = value(in1, kT2);  // (before anything moves)
+                place_ = was;
+                movX(kT0, o);
+                movX(kT1, from);
+                const std::int32_t room = save(r);
+                movX(0, kVm);
+                movX(1, kT0);
+                a.rawImm(2, key);
+                movX(3, kT1);
+                cCall(reinterpret_cast<std::uint64_t>(&graphPutAny));
+                cAnswer(r, room);
+                a.rawZero(false, false, kT3, leave);
+                a.rawBranch(end);
+            });
             return;
         }
         case NOp::StAdd: {
@@ -1951,6 +1997,11 @@ struct GraphEmit
             movX(d, kT3);
             a.rawBranch(end);
         });
+    }
+    /// `cell.key = v` where that is a plain store: 0 with nothing done when it is not.
+    static std::uint64_t graphPutAny(VM* vm, std::uint64_t cell, Key key, std::uint64_t v) noexcept
+    {
+        return isObject(JSValue::raw(cell)) && megaPut(*vm, asObject(JSValue::raw(cell)), key, JSValue::raw(v));
     }
     /// What `key` reads on `cell`, by the megamorphic table, which learns it: borrowed; 0 when that is not a plain read.
     static std::uint64_t graphReadAny(VM* vm, std::uint64_t cell, Key key) noexcept

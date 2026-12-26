@@ -72,6 +72,18 @@ struct MegaEntry
     std::uint64_t spare[3];
 };
 
+/// An entry of the megamorphic write cache (`VM::megaWrite`): a store of `key` to an object of shape `shape` writes slot `index`;
+/// with `next`, it adds the property and gives the object that shape, while `validity` holds. Holds a count of `key` and of
+/// `validity`.
+struct MegaPut
+{
+    std::uint32_t shape;
+    std::uint32_t index;
+    Key key;
+    ValidityCell* validity;
+    std::uint32_t next;
+};
+
 /// A call into script from the runtime: the interpreter installs it; accessors and native callbacks go through it.
 /// Returns an owned value, or the exception sentinel with `VM::exception` set.
 using CallHook = JSValue (*)(struct VM&, JSValue callee, JSValue thisValue, const JSValue* args, std::uint32_t argc,
@@ -869,6 +881,8 @@ struct VM : EngineRuntime, RealmState
     /// shapes it was made for do not match (`megaSlot` places an entry). Filled by the runtime after a read it could cache.
     static constexpr unsigned kMegaBits = 11;
     MegaEntry* megaRead = nullptr;
+    /// The same for stores, looked at by the runtime (`megaPut`).
+    MegaPut* megaWrite = nullptr;
     /// The same, made if there is none yet. Null when there is no memory for it.
     MegaEntry* megaTable() noexcept
     {

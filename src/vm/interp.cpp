@@ -5532,6 +5532,72 @@ bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept
     return true;
 }
 
+/// The entry of `megaWrite` for a store of `key` to objects of `o`'s shape, when such a store is a plain one.
+static bool megaLearnPut(VM& vm, JSObject* o, Key key, MegaPut& e)
+{
+    if (key == vm.atoms.length || key == vm.atoms.symHasInstance || answersForKeys(o) || o->isProto() || o->cls() == ObjClass::Global || vm.isGlobal(o))
+        return false;
+    std::uint8_t attrs = 0;
+    const std::int32_t index = cachedOwnIndex(vm, o, key, &attrs);
+    ValidityCell* cell = nullptr;
+    std::uint32_t next = 0;
+    if (index >= 0) {
+        if (!(attrs & attr::kWritable) || (attrs & attr::kAccessor))
+            return false;
+    } else {
+        // An add: nothing above it has the key, and the shape goes on in its tree.
+        Shape* const s = cacheable(vm, o) ? o->shapeOf(vm) : nullptr;
+        if (!s || s->count >= kMaxFastProperties || (o->h.flags & cellflags::kNotExtensible))
+            return false;
+        for (JSObject* p = o->proto(vm); p; p = p->proto(vm)) {
+            if (answersForKeys(p) || proxyOf(p) || (p->cls() == ObjClass::Function && (static_cast<JSFunction*>(p)->flags & JSFunction::kLazyProps)) ||
+                p->findOwn(vm, key))
+                return false;
+        }
+        JSObject* const first = o->proto(vm);
+        cell = first ? vm.validityOf(first) : nullptr;
+        if (cell && !cell->valid)
+            return false;
+        Shape* const after = s->after(vm, key, attr::kDefault);
+        if (!after)
+            return false;
+        next = after->id;
+    }
+    if (cell)
+        vm.retainValidity(cell);
+    detail::incRef(key);
+    if (e.validity)
+        vm.releaseValidity(e.validity);
+    if (e.key)
+        detail::decRef(e.key);
+    e = MegaPut{o->h.shape, next ? o->shapeOf(vm)->count : std::uint32_t(index), key, cell, next};
+    return true;
+}
+
+bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept
+{
+    try {
+        if (!vm.megaWrite && !(vm.megaWrite = static_cast<MegaPut*>(std::calloc(std::size_t(1) << VM::kMegaBits, sizeof(MegaPut)))))
+            return false;
+        MegaPut& e = vm.megaWrite[VM::megaSlot(o->h.shape, key)];
+        if ((e.shape != o->h.shape || e.key != key || (e.validity && !e.validity->valid)) && !megaLearnPut(vm, o, key, e))
+            return false;
+        if (!e.next) {
+            if (o->isProto())
+                return false;  // (a store there may be watched)
+            storeSlot(o, o->slotAt(e.index), v);
+            return true;
+        }
+        if (o->h.flags & (cellflags::kIsProto | cellflags::kNotExtensible))
+            return false;
+        storeNewSlot(o, roomForAdd(vm, o, e.index), v);
+        o->h.shape = e.next;
+        return true;
+    } catch (...) {
+        return false;  // (no memory: nothing was stored)
+    }
+}
+
 JSFunction* constructorToRun(VM& vm, JSFunction* f)
 {
     while (!(f->flags & JSFunction::kNative) && (f->code->flags & CodeBlock::kImplicit)) {

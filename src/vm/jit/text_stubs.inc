@@ -36,6 +36,9 @@ static std::uint64_t graphAppend(VM* vm, std::uint64_t x, std::uint64_t y) noexc
     return graphJoin(vm, x, y);
 }
 
+/// A large string that grew in its register, and is held by more now (`Op::Unshare`).
+static void graphTrim(VM* vm, std::uint64_t s) noexcept { vm->ctx.trimString(asString(JSValue::raw(s))); }
+
 const TextStubs& textStubs(VM& vm)
 {
     static const TextStubs result = [&vm] {

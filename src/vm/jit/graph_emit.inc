@@ -1667,12 +1667,28 @@ struct GraphEmit
             ld(At::LdrB, kT3, s, kStrBits);
             std::uint32_t f = 0;
             A64::rawLogical(~std::uint32_t(StringCell::kSole), false, &f);
-            Label shared;
+            Label& end = labels.emplace_back();
+            Label& large = labels.emplace_back();
             a.raw(0x12000000u | f | unsigned(kT3) << 5 | unsigned(kT2));
             cmpW(kT3, kT2);
-            cond(EQ, shared);
+            cond(EQ, end);
             ld(At::StrB, kT2, s, kStrBits);
-            a.bind(shared);
+            ld(At::LdrW, kT3, s, std::int32_t(offsetof(detail::GCObject, cellBytes)));
+            a.rawImm(kT2, TraceHeap::kMaxSmall);
+            cmpW(kT3, kT2);
+            cond(HI, large);
+            a.bind(end);
+            later.push_back([this, s, r = kept(keptFor(v)), &end, &large] {
+                // (The room it had to grow goes back.)
+                a.bind(large);
+                movX(kT0, s);
+                const std::int32_t room = save(r);
+                movX(0, kVm);
+                movX(1, kT0);
+                cCall(reinterpret_cast<std::uint64_t>(&graphTrim));
+                restore(r, room);
+                a.rawBranch(end);
+            });
             return;
         }
         case NOp::LdUpBox:

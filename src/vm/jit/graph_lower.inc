@@ -1801,7 +1801,7 @@ struct GraphLower
             at(v).state = here();
             return true;
         }
-        if (cls != ObjClass::Array && !noted(i_, note::Miss)) {
+        if (cls != ObjClass::Array && !noted(i_, note::Miss) && !(i_ < code.prof.size() && (code.prof[i_] & opt::kProfAppends))) {
             // A number over a number: no more than the store.
             const bool dbl = cls == ObjClass::NumArray;
             if (within(tx, dbl ? ty::Num : ty::Int)) {

@@ -7978,6 +7978,10 @@ int jitPutElem(VM& vm, std::uint32_t index)
     if (named && elemStore(vm, c.code, index, asObject(base), k.asCell(), R[ins->c]))
         return 1;
     noteElem(c.code, index, base);
+    if (k.isInt32() && isObject(base) && index < c.code->prof.size() &&
+        (asObject(base)->h.cls == std::uint8_t(ObjClass::IntArray) || asObject(base)->h.cls == std::uint8_t(ObjClass::NumArray)) &&
+        std::uint32_t(k.asInt32()) >= static_cast<JSArray*>(asObject(base))->length)
+        c.code->prof[index] |= opt::kProfAppends;
     if (named && elemStoreFull(c.code, index) && scriptVmJitKeyedPut(&vm, base.bits, k.bits, R[ins->c].bits))
         return 1;
     if (k.isDouble()) {

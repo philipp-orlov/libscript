@@ -129,6 +129,8 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
             code_->elemProf.assign(code_->code.size(), 0);
         if (code_->elemKinds.empty())
             code_->elemKinds.assign(code_->code.size(), 0);
+        if (code_->prof.empty())  // (code that nobody has interpreted yet)
+            code_->prof.assign(code_->code.size() + code_->nparams + 2, 0);
         a_.mov(RAX, R(op == Op::GetElem ? in.b : in.a));
         a_.mov(RCX, R(op == Op::GetElem ? in.c : in.b));
         if (op == Op::PutElem)
@@ -2019,6 +2021,10 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
             a.alu32(7, RCX, mem(RAX, kArrayLength));
             a.jcc(CB, within);
             plainHoles(RDX, bad);
+            a.mov(R10, mem(R13, kFrameCode));
+            a.mov(R10, mem(R10, std::int32_t(offsetof(CodeBlock, prof))));
+            a.add(R10, RSI);
+            a.orI8(mem(R10, 0), opt::kProfAppends);
             a.bind(within);
             a.push(RSI);
             a.mov(RSI, R8);

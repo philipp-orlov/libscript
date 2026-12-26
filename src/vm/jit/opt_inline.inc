@@ -3761,7 +3761,7 @@ void Baseline::emitLoopGuards(std::uint32_t h, bool covered)
         std::uint32_t h;
         ~Out()
         {
-            if (bad.uses.empty())
+            if (!bad.waited())
                 return;
             Label over;
             b.a_.jmp(over);

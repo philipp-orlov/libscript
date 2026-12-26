@@ -431,7 +431,9 @@ void VM::megaClear() noexcept
     if (!megaRead)
         return;
     for (std::uint32_t i = 0; i < (1u << kMegaBits); ++i) {
-        MegaEntry& e = megaRead[i];
+        MegaEntry& e = megaRead->entry[i];
+        megaUnlink(i);
+        megaRead->place[i].tag = 0;
         if (e.validity)
             releaseValidity(e.validity);
         if (e.absent)
@@ -658,7 +660,9 @@ void VM::appendStack(std::string& out, std::size_t limit, const JSFunction* skip
                 // A function of another block run in place has its own name and file.
                 const CodeBlock* owner = s->callee ? s->callee : c;
                 // (A method of the engine written in JavaScript, `kBuiltin`, has no line here, as a native has none.)
-                if (!(owner->flags & CodeBlock::kBuiltin)) {
+                // (Nor has the constructor a class did not write, unless it sets fields: a call never runs it, `constructorToRun`.)
+                if (!(owner->flags & CodeBlock::kBuiltin) &&
+                    !((owner->flags & CodeBlock::kImplicit) && owner->only && !(owner->only->rare() && isFunction(owner->only->rare()->fieldInit)))) {
                     appendFrame(out, owner, "<anonymous>", line);
                     ++shown;
                 }

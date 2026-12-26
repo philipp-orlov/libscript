@@ -51,6 +51,7 @@ struct ValidityCell
     alignas(8) std::uint32_t refs;
     std::uint32_t valid;
     std::uint32_t holes = 0;  ///< of a prototype chain (`VM::plainHoles`): 1 no element can be met on it, 2 perhaps one
+    std::uint32_t reads = 0;  ///< the first of the entries of the megamorphic read table that hold while it is valid (`VM::megaLink`)
 };
 
 /// An element site's array shape whose prototypes have no element, other than a plain array's (`CodeBlock::holeRecs`), with
@@ -64,19 +65,29 @@ struct HoleRec
     ValidityCell* cell = nullptr;
 };
 
-/// An entry of the megamorphic read cache (`VM::megaRead`): objects of shape `shape` read `key` from slot `index` of
+/// An entry of the megamorphic read cache (`MegaTable`): objects of one shape read `key` from slot `index` of
 /// themselves, or (`holder`) of a prototype while `validity` holds. Holds a count of `key` and of `validity`.
 struct MegaEntry
 {
-    std::uint32_t shape;
+    std::uint32_t getter;  ///< a getter of the prototypes answers so (a slot of the receiver, or `value`): no property of the object's own
     std::uint32_t index;
     Key key;
     JSObject* holder;
     ValidityCell* validity;
     ValidityCell* absent;  ///< a dictionary receiver's (`Dictionary::absent`): it has not gained a key since
     JSValue value;         ///< what a read finds where `index` is no slot (`VM::kMegaValue`, `kMegaAbsent`)
-    std::uint64_t getter;  ///< a getter of the prototypes answers so (a slot of the receiver, or `value`): no property of the object's own
     std::uint64_t missed;  ///< the last read that did not find itself here (`VM::megaMiss`): one that comes again is learned
+    std::uint16_t before[2], after[2];  ///< of the same `validity` (0) or `absent` (1): its other entries (`VM::megaLink`)
+};
+
+/// What compiled code reads of an entry: one load of both words, one comparison, and it knows where the value is.
+struct MegaPlace
+{
+    std::uint64_t tag;    ///< `VM::megaTag`; 0: no entry, or one whose validity cell has ended
+    /// Up to `kInPlace`, the offset of the slot in the object; negative, `-8 - offset` in its slots out of line; else the
+    /// address of the value, in a prototype or in the entry.
+    std::int64_t where;
+    static constexpr std::int32_t kInPlace = 4095;
 };
 
 /// Where objects of shape `shape` have an accessor `key` (`VM::accessors`): in slot `index` of themselves, or (`holder`) of a
@@ -689,7 +700,7 @@ struct RealmState
 struct VM : EngineRuntime, RealmState
 {
     /// The code that the baseline code of all functions shares (jit/site_stubs.inc), set with the first of it.
-    void* siteCode[113] = {};
+    void* siteCode[120] = {};
     void* siteHeap = nullptr;  ///< `ctx.traced`, for that code
     internal::ContextImpl* siteContext = nullptr;  ///< `&ctx`
     explicit VM(ContextImpl& context);
@@ -962,16 +973,50 @@ struct VM : EngineRuntime, RealmState
     bool plainHoles(JSArray* a);
     void retainValidity(ValidityCell* cell) noexcept { ++cell->refs; }
     /// The megamorphic read cache: one table for every read site, by shape and key, that compiled code probes when the
-    /// shapes it was made for do not match (`megaSlot` places an entry). Filled by the runtime after a read it could cache.
+    /// shapes it was made for do not match (`megaReadSlot` places an entry). Filled by the runtime after a read it could cache.
     static constexpr unsigned kMegaBits = 12;
-    MegaEntry* megaRead = nullptr;
+    struct MegaTable
+    {
+        MegaPlace place[1u << kMegaBits];
+        MegaEntry entry[1u << kMegaBits];
+    };
+    MegaTable* megaRead = nullptr;
     /// The same, made if there is none yet. Null when there is no memory for it.
-    MegaEntry* megaTable() noexcept
+    MegaTable* megaTable() noexcept
     {
         if (!megaRead)
-            megaRead = static_cast<MegaEntry*>(std::calloc(std::size_t(1) << kMegaBits, sizeof(MegaEntry)));
+            megaRead = static_cast<MegaTable*>(std::calloc(1, sizeof(MegaTable)));
         return megaRead;
     }
+    /// The shape, and 32 bits of the key's address above it. The address has 47 bits, the low four of them 0: the other 11 go
+    /// into the place in the table, so a tag at its place belongs to one key.
+    static std::uint64_t megaTag(std::uint32_t shape, const void* key) noexcept
+    {
+        return shape | std::uint64_t(reinterpret_cast<std::uintptr_t>(key) >> 4) << 32;
+    }
+    /// What the key adds to the shape for the place in the table.
+    static std::uint32_t megaKeyPart(const void* key) noexcept
+    {
+        const std::uint64_t k = reinterpret_cast<std::uintptr_t>(key) >> 4;
+        return std::uint32_t(k * 65 + (k >> 32)) & ((1u << kMegaBits) - 1);
+    }
+    static std::uint32_t megaReadSlot(std::uint32_t shape, const void* key) noexcept
+    {
+        return (shape + megaKeyPart(key)) & ((1u << kMegaBits) - 1);
+    }
+    /// The entry that says what `key` reads on objects of shape `shape`, or null.
+    MegaEntry* megaOf(std::uint32_t shape, const void* key) const noexcept
+    {
+        if (!megaRead)
+            return nullptr;
+        const std::uint32_t i = megaReadSlot(shape, key);
+        return megaRead->place[i].tag == megaTag(shape, key) ? &megaRead->entry[i] : nullptr;
+    }
+    /// Entry `i` holds while its cells are valid: puts it into their lists, or takes it out of them.
+    void megaLink(std::uint32_t i) noexcept;
+    void megaUnlink(std::uint32_t i) noexcept;
+    /// `cell` is valid no longer, and the entries that hold while it is are gone.
+    void endValidity(ValidityCell* cell) noexcept;
     /// The same for stores: what a store site that saw more shapes than its cache holds (`InlineCache::kMegaSite`) does.
     MegaStore* megaStores = nullptr;
     MegaStore* storeTable() noexcept

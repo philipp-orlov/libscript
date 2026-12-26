@@ -6123,13 +6123,21 @@ static bool megaFindRead(VM& vm, JSObject* o, Key key, bool lasting, MegaEntry* 
             holder = nullptr;
         }
     }
-    *out = MegaEntry{o->h.shape, std::uint32_t(index), key, holder, cell, absent, value, getter, 0};
+    *out = MegaEntry{getter, std::uint32_t(index), key, holder, cell, absent, value, 0, {}, {}};
     return true;
 }
 
-static void megaKeepRead(VM& vm, const MegaEntry& now) noexcept
+/// The value `e` says objects read, and `o` is one of.
+static JSValue megaValue(const MegaEntry& e, JSObject* o) noexcept
 {
-    MegaEntry& e = vm.megaRead[VM::megaSlot(now.shape, now.key)];
+    return e.index >= VM::kMegaValue ? e.value : *(e.holder ? e.holder : o)->slotAt(e.index);
+}
+
+static void megaKeepRead(VM& vm, JSObject* o, const MegaEntry& now) noexcept
+{
+    const std::uint32_t i = VM::megaReadSlot(o->h.shape, now.key);
+    MegaEntry& e = vm.megaRead->entry[i];
+    vm.megaUnlink(i);
     if (now.validity)
         vm.retainValidity(now.validity);
     if (now.absent)
@@ -6142,20 +6150,28 @@ static void megaKeepRead(VM& vm, const MegaEntry& now) noexcept
     if (e.key)
         detail::decRef(e.key);
     e = now;
+    vm.megaLink(i);
+    // (Objects of a shape have as many slots in place: each number has its tree. What moves a prototype's others ends the
+    // validity of its chain.)
+    std::int64_t where;
+    if (e.index >= VM::kMegaValue)
+        where = reinterpret_cast<std::int64_t>(&e.value);
+    else if (e.holder)
+        where = reinterpret_cast<std::int64_t>(e.holder->slotAt(e.index));
+    else if (e.index < o->h.aux)
+        where = std::int64_t(JSObject::kHeaderBytes + 8 * e.index);
+    else
+        where = -8 - 8 * std::int64_t(e.index - o->h.aux);
+    vm.megaRead->place[i] = MegaPlace{VM::megaTag(o->h.shape, e.key), where};
 }
 
 /// After a read of `key` on `o` found a data property where a cache may say so: remember it in the megamorphic table.
 void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
 {
-    if (!vm.megaRead)
-        return;
-    MegaEntry& e = vm.megaRead[VM::megaSlot(o->h.shape, key)];
-    if (e.shape == o->h.shape && e.key == key && (!e.validity || e.validity->valid) && (!e.absent || e.absent->valid))
-        return;  // there already
     MegaEntry now;
-    if (!megaFindRead(vm, o, key, true, &now))
+    if (!vm.megaRead || vm.megaOf(o->h.shape, key) || !megaFindRead(vm, o, key, true, &now))
         return;
-    megaKeepRead(vm, now);
+    megaKeepRead(vm, o, now);
 }
 
 static std::uint64_t megaReadOf(const JSObject* o, Key key) noexcept
@@ -6168,7 +6184,7 @@ static std::uint64_t megaReadOf(const JSObject* o, Key key) noexcept
 static bool megaMissedAgain(VM& vm, const JSObject* o, Key key) noexcept
 {
     const std::uint64_t now = megaReadOf(o, key);
-    return std::exchange(vm.megaRead[VM::megaSlot(o->h.shape, key)].missed, now) == now;
+    return std::exchange(vm.megaRead->entry[VM::megaReadSlot(o->h.shape, key)].missed, now) == now;
 }
 
 /// `megaLearnRead` once the read has come twice; not again when the table cannot hold it (a getter that does more than read a
@@ -6177,11 +6193,11 @@ static void megaLearnAgain(VM& vm, JSObject* o, Key key) noexcept
 {
     if (!vm.megaRead)
         return;
-    MegaEntry& e = vm.megaRead[VM::megaSlot(o->h.shape, key)];
+    MegaEntry& e = vm.megaRead->entry[VM::megaReadSlot(o->h.shape, key)];
     if (e.missed == ~megaReadOf(o, key) || !megaMissedAgain(vm, o, key))
         return;
     megaLearnRead(vm, o, key);
-    if (e.shape != o->h.shape || e.key != key)
+    if (!vm.megaOf(o->h.shape, key))
         e.missed = ~megaReadOf(o, key);
 }
 
@@ -6199,8 +6215,8 @@ bool megaReadPlain(VM& vm, JSObject* o, Key key, JSValue* out) noexcept
     if (!megaFindRead(vm, o, key, false, &e))
         return false;
     if (!e.holder && !e.getter)  // its own: no cell to make
-        megaKeepRead(vm, e);
-    *out = e.index >= VM::kMegaValue ? e.value : *(e.holder ? e.holder : o)->slotAt(e.index);
+        megaKeepRead(vm, o, e);
+    *out = megaValue(e, o);
     return true;
 }
 
@@ -6233,19 +6249,17 @@ bool plainGetter(VM& vm, JSValue pair, Key* name, JSValue* value) noexcept
 
 bool megaByGetter(const VM& vm, const JSObject* o, Key key) noexcept
 {
-    const MegaEntry* const e = vm.megaRead ? &vm.megaRead[VM::megaSlot(o->h.shape, key)] : nullptr;
-    return e && e->shape == o->h.shape && e->key == key && e->getter;
+    const MegaEntry* const e = vm.megaOf(o->h.shape, key);
+    return e && e->getter;
 }
 
 /// The value `key` reads on `o` by the megamorphic table, when it says.
 bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept
 {
-    if (!vm.megaRead)
+    const MegaEntry* const e = vm.megaOf(o->h.shape, key);
+    if (!e)
         return false;
-    const MegaEntry& e = vm.megaRead[VM::megaSlot(o->h.shape, key)];
-    if (e.shape != o->h.shape || e.key != key || (e.validity && !e.validity->valid) || (e.absent && !e.absent->valid))
-        return false;
-    *out = e.index >= VM::kMegaValue ? e.value : *(e.holder ? e.holder : o)->slotAt(e.index);
+    *out = megaValue(*e, o);
     return true;
 }
 

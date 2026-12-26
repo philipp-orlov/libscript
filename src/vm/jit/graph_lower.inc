@@ -461,39 +461,35 @@ struct GraphLower
     }
 
     // ---- ways out ----
-    std::uint32_t addState(std::uint32_t bc, std::uint8_t kind, const graph::List<std::pair<std::uint16_t, Id>>& regs)
-    {
-        graph::State s;
-        s.bc = bc;
-        s.kind = kind;
-        s.first = std::uint32_t(G.regs.size());
-        s.count = std::uint32_t(regs.size());
-        G.regs.insert(G.regs.end(), regs.begin(), regs.end());
-        G.states.push_back(s);
-        return std::uint32_t(G.states.size() - 1);
-    }
     /// The registers live after instruction `k` of the block.
     const std::uint64_t* afterOf(std::uint32_t k) const
     {
         const std::size_t at = std::size_t(k) * words_;
         return at < after_.size() ? &after_[at] : F.blocks[b_].liveOut;
     }
-    /// Into `regs`: each register of the set `live` that has a value in `name`, with that value.
-    void eachLive(const std::uint64_t* live, const Id* name, graph::List<std::pair<std::uint16_t, Id>>& regs)
+    /// A state of each register of the set `live` that has a value in `name`, with that value.
+    std::uint32_t liveState(std::uint32_t bc, std::uint8_t kind, const std::uint64_t* live, const Id* name)
     {
+        const std::size_t first = G.regs.size();
         for (std::uint32_t w = 0; w < words_; ++w)
             for (std::uint64_t bits = live[w]; bits; bits &= bits - 1) {
                 const std::uint32_t r = w * 64 + std::uint32_t(__builtin_ctzll(bits));
                 if (name[r] != kNo)
-                    regs.emplace_back(std::uint16_t(r), val(name[r]));
+                    G.regs.emplace_back(std::uint16_t(r), val(name[r]));
             }
+        graph::State s;
+        s.bc = bc;
+        s.kind = kind;
+        s.first = std::uint32_t(first);
+        s.count = std::uint32_t(G.regs.size() - first);
+        G.states.push_back(s);
+        return std::uint32_t(G.states.size() - 1);
     }
     /// The registers as they are before the instruction in hand.
     std::uint32_t here()
     {
         if (state_ != kNo)
             return state_;
-        graph::List<std::pair<std::uint16_t, Id>> regs;
         const std::uint64_t* const after = afterOf(k_);
         live_.assign(after, after + words_);
         for (std::uint16_t r : F.eff[i_].wr)
@@ -502,23 +498,20 @@ struct GraphLower
             ssa::bitSet(live_.data(), r);
         for (std::uint16_t r : F.held(i_))
             ssa::bitSet(live_.data(), r);
-        eachLive(live_.data(), name_.data(), regs);
-        return state_ = addState(i_, 0, regs);
+        return state_ = liveState(i_, 0, live_.data(), name_.data());
     }
     /// The registers at the start of block `s`, come from block `p`: `with` stands for the phis' own.
     std::uint32_t edgeState(std::uint32_t s, std::uint32_t p, const graph::List<std::pair<std::uint16_t, Id>>& with)
     {
-        graph::List<std::pair<std::uint16_t, Id>> regs;
-        for (std::uint32_t r = 0; r < code.nregs; ++r) {
-            if (!ssa::bitTest(F.blocks[s].liveIn, r) || F.blocks[p].nameOut[r] == kNo)
-                continue;
-            Id v = kNo;
-            for (const auto& w : with)
-                if (w.first == r)
-                    v = w.second;
-            regs.emplace_back(std::uint16_t(r), v != kNo ? v : val(F.blocks[p].nameOut[r]));
+        const std::uint32_t state = liveState(F.blocks[s].start, 1, F.blocks[s].liveIn, F.blocks[p].nameOut);
+        // (Both are in the order of the registers.)
+        std::size_t k = G.states[state].first;
+        for (const auto& w : with) {
+            while (G.regs[k].first != w.first)
+                ++k;
+            G.regs[k].second = w.second;
         }
-        return addState(F.blocks[s].start, 1, regs);
+        return state;
     }
 
     // ---- values ----
@@ -1056,6 +1049,13 @@ struct GraphLower
                 return false;
             std::uint8_t attrs = 0;
             if (const JSValue* slot = holder->findOwn(vm, key, &attrs)) {
+                if (holder == o && !(attrs & (attr::kAccessor | attr::kWritable | attr::kConfigurable))) {
+                    // (`Symbol.iterator`: it never changes.)
+                    if (slot->isCell())
+                        B.holdValue(*slot);
+                    def(konst(*slot));
+                    return true;
+                }
                 if ((attrs & attr::kAccessor) || (!isFunction(*slot) && !constantValue(holder, *slot, in.c)))
                     return false;
                 f = *slot;
@@ -1065,13 +1065,15 @@ struct GraphLower
         if (!holder)
             return false;
         for (JSObject* p = o;; p = p->proto(vm)) {
-            bool table = true;
-            if (!(p->rare() && p->rare()->watched))
-                p->forEachOwn(vm, [&](Key, std::uint8_t attrs, JSValue v) {
-                    table = table && ((attrs & attr::kAccessor) || !(attrs & attr::kWritable) || isFunction(v));
-                });
-            if ((!table || !isFunction(f)) && p->rare() && p->rare()->watchBroken)
-                return false;
+            if (p->rare() && p->rare()->watchBroken) {
+                bool table = isFunction(f);
+                if (!p->rare()->watched)
+                    p->forEachOwn(vm, [&](Key, std::uint8_t attrs, JSValue v) {
+                        table = table && ((attrs & attr::kAccessor) || !(attrs & attr::kWritable) || isFunction(v));
+                    });
+                if (!table)
+                    return false;
+            }
             if (p == holder)
                 break;
         }
@@ -1127,6 +1129,15 @@ struct GraphLower
             return length();
         if (constantRead())
             return true;
+        if (const Shape* const s = B.liveShape(shapeMade(in.b)); s && !s->isDictionary()) {
+            std::uint8_t attrs = 0;
+            const std::int32_t index = const_cast<Shape*>(s)->indexOf(code.atoms[in.c], &attrs);
+            if (index >= 0 && !(attrs & attr::kAccessor)) {
+                const Id o = asTag(reg(in.b));
+                def(ldSlot(o, s->id, std::uint32_t(index), s->aux, ckShape(o, s->id)));
+                return true;
+            }
+        }
         std::uint64_t bits = 0;
         std::vector<Baseline::ReadEntry> es = B.ssaReadEntries(i_);
         if (es.empty() && stringMethod())
@@ -1444,6 +1455,76 @@ struct GraphLower
     std::uint32_t runSlot_ = 0;                ///< the slot of the next of them
     std::uint32_t noRun_ = 0;                  ///< up to this instruction no run begins
     /// A store that has met several shapes, some of which gain the property.
+    /// The shape an object made here has by what this code has stored in it, as far as that is followed (0: no such object). It is a
+    /// guess, better than what the place has met, which other callers of an inherited constructor share: it is checked.
+    std::uint32_t shapeMade(unsigned r) const { return noted(i_, graph::note::Shape) || made_.empty() || name_[r] == kNo ? 0 : madeAs(name_[r], 0); }
+    std::uint32_t madeAs(Id v, unsigned deep) const
+    {
+        v = F.real(v);
+        for (std::size_t k = made_.size(); k-- > 0;)
+            if (made_[k].first == v)
+                return made_[k].second;
+        if (F.vals[v].kind == graph::FVal::Phi && deep < 3)
+            for (Id x : F.in(v))
+                if (const std::uint32_t s = x == kNo ? 0 : madeAs(x, deep + 1))
+                    return s;
+        return 0;
+    }
+    graph::List<std::pair<Id, std::uint32_t>> made_;  ///< the front's values, with their shapes
+    void madeNow(unsigned r, std::uint32_t shape)
+    {
+        if (name_[r] != kNo)
+            made_.push_back({F.real(name_[r]), shape});
+    }
+    /// What the instruction makes is what register `r` holds.
+    void defAs(unsigned r)
+    {
+        if (const std::uint32_t s = shapeMade(r))
+            made_.push_back({F.real(defAt_), s});
+        def(reg(r));
+    }
+    /// `o.name = v` of an object made here: over a property it has, or as the one its shape has been seen to gain.
+    bool putMade(Id o)
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        Shape* const s = const_cast<Shape*>(B.liveShape(shapeMade(in.a)));
+        if (!s || s->isDictionary() || in.opcode() != Op::PutProp)
+            return false;
+        const Key key = code.atoms[in.b];
+        std::uint8_t attrs = 0;
+        const std::int32_t index = s->indexOf(key, &attrs);
+        const Shape* next = nullptr;
+        if (index < 0) {
+            next = s->findTransition(key, attr::kDefault);
+            if (!next || !B.liveShape(next->id) || s->count >= s->aux)
+                return false;
+            // No prototype has a say in it.
+            for (JSObject* p = s->proto; p; p = p->proto(B.vm_))
+                if (p->cls() != ObjClass::Plain || p->findOwn(B.vm_, key))
+                    return false;
+        } else if (!(attrs & attr::kWritable) || (attrs & attr::kAccessor)) {
+            return false;
+        }
+        const Id tok = ckShape(o, s->id);
+        if (next) {
+            if (s->proto)
+                ckValid(B.vm_.validityOf(s->proto));
+            make1(NOp::CkFlags, 0, o, 0, cellflags::kIsProto | cellflags::kNotExtensible, tok);
+        }
+        const Id v = make(next ? NOp::StAdd : NOp::StSlot, 0, o, asTag(reg(in.c)), tok);
+        if (next) {
+            at(v).imm = std::uint64_t(s->id) << 32 | s->count;
+            at(v).aux = next->id;
+            madeNow(in.a, next->id);
+            return true;
+        }
+        const Id out = std::uint32_t(index) >= s->aux ? ldOut(o, tok, v) : kNo;
+        at(v).in[3] = out;
+        at(v).imm = std::uint64_t(s->id) << 32 | std::uint32_t(index);
+        at(v).aux = s->aux;
+        return true;
+    }
     bool putPoly(Id o)
     {
         using namespace graph;
@@ -1516,7 +1597,7 @@ struct GraphLower
             at(v).aux = ++runSlot_;  // (in the object)
             return true;
         }
-        if (putPoly(o))
+        if (putMade(o) || putPoly(o))
             return true;
         if (B.ssaPutFast(i_)) {
             const InlineCache& ic = code.caches[code.code[i_ + 1].a];
@@ -1546,6 +1627,7 @@ struct GraphLower
             const Id v = make(NOp::StAdd, 0, o, asTag(reg(in.c)), tok);
             at(v).imm = std::uint64_t(ic.shape) << 32 | ic.index;
             at(v).aux = ic.next;
+            madeNow(in.a, ic.next);
             return true;
         }
         return false;
@@ -1673,10 +1755,65 @@ struct GraphLower
         at(v).aux = pc->next;
         return true;
     }
+    /// Whether the getter `f` gives its `this` and does nothing else (`static get [Symbol.species]() { return this; }`).
+    static bool givesThis(JSValue f)
+    {
+        if (!isFunction(f) || (static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative))
+            return false;
+        const CodeBlock* const c = static_cast<JSFunction*>(asObject(f))->code;
+        return (c->flags & CodeBlock::kStrict) && !(c->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync)) && c->code.size() >= 2 &&
+               c->code[0].opcode() == Op::Mov && c->code[0].b == 0 && c->code[1].opcode() == Op::Ret && c->code[1].a == c->code[0].a;
+    }
+    /// `f[key]` of a function and a symbol, both known here: a data property, or a getter that gives `f`.
+    bool symbolRead()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const Id o = asTag(reg(in.b)), k = asTag(reg(in.c));
+        if (at(o).op != NOp::KTag || at(k).op != NOp::KTag || !isSymbol(JSValue::raw(at(k).imm)) || !isFunction(JSValue::raw(at(o).imm)) ||
+            noted(i_, note::Shape))
+            return false;
+        VM& vm = B.vm_;
+        JSObject* const f = asObject(JSValue::raw(at(o).imm));
+        const Key key = JSValue::raw(at(k).imm).asCell();
+        JSObject* holder = f;
+        std::uint8_t attrs = 0;
+        const JSValue* slot = nullptr;
+        for (; holder; holder = holder->proto(vm)) {
+            if (holder->cls() != ObjClass::Function || holder->isDictionary(vm) || (static_cast<JSFunction*>(holder)->flags & JSFunction::kLazyProps))
+                return false;
+            if ((slot = holder->findOwn(vm, key, &attrs)))
+                break;
+        }
+        if (!slot)
+            return false;
+        const JSValue got = (attrs & attr::kAccessor) ? reinterpret_cast<const GetterSetter*>(slot->asCell())->getter : *slot;
+        if ((attrs & attr::kAccessor) && !givesThis(got))
+            return false;
+        const Id tok = ckShape(o, f->h.shape);
+        const std::uint32_t index = std::uint32_t(holder->shapeOf(vm)->indexOf(key));
+        Id v;
+        if (holder == f) {
+            v = ldSlot(o, f->h.shape, index, f->h.aux, tok);
+        } else {
+            const Id ok = ckValid(vm.validityOf(f->proto(vm)));
+            B.holdValue(toJSValue(holder));
+            v = ldSlot(konst(toJSValue(holder)), 0, index, holder->h.aux, ok);
+        }
+        if (attrs & attr::kAccessor) {
+            B.holdValue(got);
+            make1(NOp::CkPair, 0, v, got.bits, std::uint32_t(kGsGetter));
+            v = o;
+        }
+        def(v);
+        return true;
+    }
     bool getElem()
     {
         using namespace graph;
         const Ins& in = code.code[i_];
+        if (symbolRead())
+            return true;
         const std::uint16_t ep = elemKinds();
         const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
         if (noted(i_, note::NotNum) && !noted(i_, note::Miss | note::Other) && ep && !(ep & ~plain) && (think(in.c) & ty::Str)) {
@@ -1685,7 +1822,7 @@ struct GraphLower
             return true;
         }
         if (const PrivateCache* pc = noted(i_, note::Other | note::Miss) ? nullptr : privateSite()) {
-            if (noted(i_, note::Shape) || pc->several) {
+            if ((noted(i_, note::Shape) || pc->several) && B.megaTable()) {
                 // Objects of several shapes (of classes that extend the one with the name): by the table.
                 const Id o = asTag(reg(in.b));
                 def(readTable(o, asTag(reg(in.c)), ckObj(o), 0));
@@ -1735,7 +1872,7 @@ struct GraphLower
             return true;
         }
         if (ep && !(ep & ~named)) {
-            if (noted(i_, note::Miss))
+            if (noted(i_, note::Miss) || !B.megaTable())
                 return false;
             const Id tok = ckObj(o);
             def(readTable(o, asTag(reg(in.c)), tok, 0));
@@ -1977,6 +2114,32 @@ struct GraphLower
         const std::uint32_t index = slot >= inl && slot < inl + g->h.aux ? std::uint32_t(slot - inl) : std::uint32_t(slot - g->slots) + g->h.aux;
         const Id tok = ckEpoch();
         def(ldSlot(konst(toJSValue(g)), 0, index, g->h.aux, tok));
+        return true;
+    }
+
+    /// Whether the object that holds what a direct `eval` declares, or the global scope (null), has a variable.
+    bool envHas()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        VM& vm = B.vm_;
+        const Key name = code.atoms[in.c];
+        const Id env = asTag(reg(in.b));
+        if (noted(i_, note::Shape))
+            return false;
+        if (at(env).op == NOp::KTag && JSValue::raw(at(env).imm).isNull()) {
+            if (!vm.globalVar(code, name))
+                return false;
+            ckEpoch();
+            def(konst(JSValue::boolean(true)));
+            return true;
+        }
+        // What `eval` declares in a function: most often nothing. Its shape says so.
+        const JSValue now = at(env).op == NOp::KTag ? JSValue::raw(at(env).imm) : B.guessBefore(i_, in.b);
+        if (!isObject(now) || asObject(now)->isDictionary(vm))
+            return false;
+        ckShape(env, asObject(now)->h.shape);
+        def(konst(JSValue::boolean(asObject(now)->findOwn(vm, name) != nullptr)));
         return true;
     }
 
@@ -2787,6 +2950,7 @@ struct GraphLower
         at(v).aux = aux;
         at(v).state = here();
         def(v);
+        made_.push_back({F.real(defAt_), shape});
         return v;
     }
 
@@ -3354,6 +3518,30 @@ struct GraphLower
                 ckNot(v, JSValue::boolean(true).bits);
             return;
         }
+        case Op::GetSuperCtorOf: {
+            // The parent is in the shape of the class.
+            const Id v = asTag(reg(in.b));
+            const JSValue f = at(v).op == NOp::KTag ? JSValue::raw(at(v).imm) : B.guessBefore(i_, in.b);
+            JSObject* const up = isFunction(f) && !noted(i_, note::Shape) && !asObject(f)->isDictionary(B.vm_) ? asObject(f)->proto(B.vm_) : nullptr;
+            if (!up || up->cls() != ObjClass::Function || !constructorFunction(static_cast<JSFunction*>(up)))
+                return generic();
+            B.holdValue(f);
+            B.holdValue(toJSValue(up));
+            ckBits(v, f.bits);
+            ckShape(konst(f), asObject(f)->h.shape);
+            def(konst(toJSValue(up)));
+            return;
+        }
+        case Op::SuperCall: {
+            // `Object` leaves the object as it is.
+            const Id v = asTag(reg(in.b));
+            const JSValue f = at(v).op == NOp::KTag ? JSValue::raw(at(v).imm) : JSValue::undefined();
+            if (isFunction(f) && (static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative) &&
+                asObject(f)->rare()->native == objectCtorNative())
+                return defAs(in.b + 1u);
+            generic();
+            return;
+        }
         case Op::CheckDerivedRet: {
             const Id v = asTag(reg(in.a));
             if (at(v).type == ty::Obj)
@@ -3366,7 +3554,7 @@ struct GraphLower
         case Op::FreshThisIfBound: {
             const Id v = asTag(reg(in.b));
             if (at(v).op == NOp::KTag && at(v).imm != JSValue::boolean(true).bits)
-                return def(reg(in.a));
+                return defAs(in.a);
             generic();
             return;
         }
@@ -3417,6 +3605,10 @@ struct GraphLower
         case Op::LoadCallee: def(make(NOp::LdFn, ty::Obj)); return;
         case Op::GetGlobal:
             if (!getGlobal())
+                generic();
+            return;
+        case Op::EnvHas:
+            if (!envHas())
                 generic();
             return;
         case Op::PutGlobal:
@@ -3563,9 +3755,7 @@ struct GraphLower
                 Node n;
                 n.op = NOp::Leave;
                 n.aux = note::Ran;
-                graph::List<std::pair<std::uint16_t, Id>> regs;
-                eachLive(f.liveIn, f.nameIn, regs);
-                n.state = addState(f.start, 1, regs);
+                n.state = liveState(f.start, 1, f.liveIn, f.nameIn);
                 put(n);
                 G.blocks[b].succs.clear();
                 continue;
@@ -3584,11 +3774,8 @@ struct GraphLower
                 const Id made = defAt_;
                 for (std::uint16_t r : F.eff[i].wr)
                     name_[r] = defAt_++;
-                if (!ended_ && defAt_ != made && asked_[F.real(made)] && within(guessOf(made), ty::Num)) {
-                    graph::List<std::pair<std::uint16_t, Id>> regs;
-                    eachLive(afterOf(k_), name_.data(), regs);
-                    settleKind(made, i, addState(opt::nextOf(code, i), 1, regs));
-                }
+                if (!ended_ && defAt_ != made && asked_[F.real(made)] && within(guessOf(made), ty::Num))
+                    settleKind(made, i, liveState(opt::nextOf(code, i), 1, afterOf(k_), name_.data()));
             }
             if (ended_)
                 continue;

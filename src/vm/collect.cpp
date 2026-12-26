@@ -541,7 +541,7 @@ struct VM::Tracer
                 m.pointer(k);
         if (vm.megaRead)
             for (std::uint32_t i = 0; i < (1u << kMegaBits); ++i)
-                m.pointer(vm.megaRead[i].key);
+                m.pointer(vm.megaRead->entry[i].key);
         if (vm.megaStores)
             for (std::uint32_t i = 0; i < (1u << kMegaBits); ++i)
                 m.pointer(vm.megaStores[i].key);

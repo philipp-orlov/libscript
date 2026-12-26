@@ -2557,6 +2557,7 @@ Tier2Code* Baseline::compileOptimized()
 
     }
 
+    offsets_.assign(n_ + 1, ~0u);
     for (std::uint32_t i = 0; i < n_;) {
         for (const Borrow& b : borrows_)
             if (b.from == i) {
@@ -2629,7 +2630,7 @@ Tier2Code* Baseline::compileOptimized()
             a_.jmp(at_[h]);
         Label blamed;
         for (auto& [r, l] : blames) {
-            if (l->uses.empty())
+            if (!l->waited())
                 continue;
             a_.bind(*l);
             a_.movImm(RAX, std::uint64_t(r) + 1);
@@ -2665,6 +2666,7 @@ Tier2Code* Baseline::compileOptimized()
         borrowInfo_ = nullptr;
         return nullptr;
     }
+    a_.linkSites(span.rx, vm_.siteCode);
     commitCode(span, a_.buf.data(), a_.buf.size());
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (const char* dumpFile = std::getenv("T2DUMP")) {

@@ -134,6 +134,9 @@ The rules of this code:
 - The site loads the operands into registers and writes the result to its register. When the shared code decoded the
   register and wrote it, the first iteration of mandreel was 25% slower.
 - The answer is in rdx: 0 done, 1 thrown, 2 the frame goes on elsewhere (`left_`).
+- The end of a function is shared too: `Tail`, `Ret` and `RetNew` are jumped to. A function has a jump for each.
+- The code region is 128 MiB, so one branch instruction reaches the shared code. `linkSites` writes the distances when the
+  place of the function's code is known.
 - The code that the graph tier takes from the general templates does not use it: its later iterations became 5% slower.
 
 ## What a compile costs
@@ -148,6 +151,11 @@ Measured on 48 JetStream programs (2026-12-25), as a share of the time of an ite
 - **The pages of new code.** The system clears a page at its first touch and maps it twice. This was a quarter of the
   baseline compiler's time. A helper thread touches the pages before the code gets there (`prepareCode`): as much again
   as the region holds, from 64 KiB to 512 KiB. `Options::helperThreads` = 0 turns this off.
+- **The time follows the bytes.** The baseline compiler writes 24 to 32 bytes for an instruction. The instruction cache is
+  told of each line of 64 bytes, which costs 30 ns for a line on a Cortex-X925.
+- **Which registers a function may read before it writes them** is found in one pass over the code in its order
+  (`entryUndefs`). A liveness analysis took 8% of the compile. The same pass finds whether the function reads `this`.
+  Merging uses it too, for the registers that the copy must set and the instructions that no path reaches (`readBeforeWritten`).
 - **The assembler's buffer** (`CodeBuffer`) does not fill the bytes that it adds.
 - **The graph keeps the effects of each instruction** (`ssa::Graph::eff`).
 - **Short lists** (`opt::SmallList`) hold register sets and register lists in place.
@@ -163,7 +171,13 @@ Two ways to compile on more threads were simulated:
   raytrace-private-class-fields took 50% longer. The profiles of those functions are not complete, so their code is worse.
 - **The program goes on while a helper compiles.** With one helper, first iterations took 15% less time, the worst four
   5% less, later ones 1.6% less and the whole run 4% less. The compilers read caches, shapes, prototypes and profiles
-  as they emit, and take counts that are not atomic, so this needs a copy of all they read. It is not built.
+  as they emit, and take counts that are not atomic, so this needs a copy of all they read. The graph tier works this way.
+
+**Baseline compiles on a helper were built, measured and left out** (2026-12-26). The main thread copied what the templates
+read, gave the job, and installed the code at a later call. For functions of 100 instructions or more, first iterations
+took up to 5% longer. For those of 600 or more, the mean over 9 programs did not change: delta-blue took 5% less time,
+pdfjs up to 6% more. The helper starts 10 to 120 microseconds after it is woken, or later when a graph job has the core. The
+compile takes 20 to 100. All that time the function stays in the interpreter.
 
 ## arm64
 
@@ -874,7 +888,12 @@ A site that sees more shapes than that is marked megamorphic (`InlineCache::flag
 an object it inherits from, or nowhere. It also answers for an inherited getter that returns one field or one constant
 (`plainGetter`): `MegaEntry::getter` marks it, because the answer is not the same for another receiver
 (`Reflect.get(o, k, receiver)`, `megaByGetter`). An entry with a validity cell holds while the cell is valid. A new getter
-on a prototype ends the validity of its chain.
+on a prototype ends the validity of its chain. The cell keeps a list of its entries (`VM::megaLink`), and its end clears them
+(`VM::endValidity`), so a read that hits asks no cell.
+Compiled code reads the first part of the table only (`MegaPlace`, 16 bytes an entry). `tag` has the shape and 32 bits of the
+name's address, and the other bits of the address are in the place of the entry: one comparison tells both. `where` says
+where the value is: an offset in the object, an offset in its slots out of line, or an address (a slot of a prototype, or the
+value in the entry). A hit takes 13 to 17 instructions, which the graph tier has in place.
 The table learns a read that needs a validity cell when it misses for the second time (`MegaEntry::missed`): the shapes of a
 class made for one object are read once and get no entry. The first miss is answered by a lookup (`megaReadPlain`). A data
 property of the object itself needs no cell, and is learned at once. A read that the table cannot hold is not tried again

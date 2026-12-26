@@ -1547,6 +1547,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
     ssa_ = &g;
     base_ = base;
     ssaCtor_ = ssa::constructs(*code_);
+    offsets_.assign(n_ + 1, ~0u);
     // (Where a read that has left its code counts its misses, `ssaColdRead`: made whole now, the code has its addresses.)
     if (code_->callProf.empty())
         for (std::uint32_t i = 0; i < n_ && code_->callProf.empty(); i += length(i))
@@ -2500,7 +2501,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         a_.jmp(blockLabel_[b]);
         Label blamed;
         for (auto& [r, l] : blames) {
-            if (l->uses.empty())
+            if (!l->waited())
                 continue;
             a_.bind(*l);
             a_.movImm(RAX, std::uint64_t(r) + 1);
@@ -2544,6 +2545,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
     CodeSpan span = a_.failed() ? CodeSpan{} : allocateCode(a_.buf.size());
     if (!span)
         return fail();
+    a_.linkSites(span.rx, vm_.siteCode);
     commitCode(span, a_.buf.data(), a_.buf.size());
     if (const char* mapFile = std::getenv("T2MAP")) {
         // One line per instruction: code address, function, line, opcode, offset, bytecode index, and n (native), g
@@ -4511,8 +4513,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
     CodeBlock* C = f->code;
     if (!C || !C->constructor ||
         (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
-                     (thisOnly ? CodeBlock::kDerived | CodeBlock::kImplicit
-                               : (C->flags & CodeBlock::kImplicit) ? 0 : CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kRestRegs))))
+                     (thisOnly || (C->flags & CodeBlock::kImplicit) ? 0 : CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kRestRegs))))
         return false;
     // A base class's constructor, or a derived one whose parent is such. A class's field initialiser is fixed when the class
     // is made: undefined (the call of it jumped over), or one that only defines fields as constants, which is taken in too.
@@ -12692,8 +12693,8 @@ bool Baseline::ssaGetElem(std::uint32_t i)
             a_.jcc(CNE, cold);
         }
         wordName();
-        megaFind(nullptr, cold);
-        megaLoad();
+        megaFind(cold);
+        megaLoad(a_);
         if (sval_[def].rep == kRepI32) {
             needInt(RAX, ssaExit(i));
             ssaDefI32(i);
@@ -13475,7 +13476,7 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
             a_.jmp(have);
             a_.bind(some);
             a_.mov(RDI, mem(RDX, kTrapHolder));
-            megaLoad();
+            slotLoad();
             a_.jmp(have);
             a_.bind(ask);
         }

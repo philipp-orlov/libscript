@@ -69,89 +69,12 @@ struct Mem
 inline Mem mem(Reg base, std::int32_t disp = 0) { return Mem{base, disp, -1, 1}; }
 inline Mem mem(Reg base, Reg index, std::uint8_t scale, std::int32_t disp = 0) { return Mem{base, disp, index, scale}; }
 
-/// The branches that wait for a label: the first three in place (most labels have one or two), more on the heap. A
-/// vector here was a call of the general allocator for nearly every forward branch of a compile.
-class LabelUses
-{
-public:
-    LabelUses() noexcept = default;
-    LabelUses(const LabelUses& o) { copy(o); }
-    LabelUses(LabelUses&& o) noexcept { take(o); }
-    LabelUses& operator=(const LabelUses& o)
-    {
-        if (this != &o) {
-            release();
-            copy(o);
-        }
-        return *this;
-    }
-    LabelUses& operator=(LabelUses&& o) noexcept
-    {
-        if (this != &o) {
-            release();
-            take(o);
-        }
-        return *this;
-    }
-    ~LabelUses() { release(); }
-    void push_back(std::int32_t at)
-    {
-        if (size_ == cap_) {
-            auto* next = new std::int32_t[cap_ * 2];
-            for (std::uint32_t i = 0; i < size_; ++i)
-                next[i] = data_[i];
-            if (data_ != inline_)
-                delete[] data_;
-            data_ = next;
-            cap_ *= 2;
-        }
-        data_[size_++] = at;
-    }
-    void clear() noexcept { size_ = 0; }
-    bool empty() const noexcept { return size_ == 0; }
-    std::size_t size() const noexcept { return size_; }
-    const std::int32_t* begin() const noexcept { return data_; }
-    const std::int32_t* end() const noexcept { return data_ + size_; }
-
-private:
-    void release() noexcept
-    {
-        if (data_ != inline_)
-            delete[] data_;
-        data_ = inline_;
-        cap_ = kInline;
-        size_ = 0;
-    }
-    void copy(const LabelUses& o)
-    {
-        for (std::int32_t at : o)
-            push_back(at);
-    }
-    void take(LabelUses& o) noexcept
-    {
-        size_ = o.size_;
-        if (o.data_ == o.inline_) {
-            for (std::uint32_t i = 0; i < size_; ++i)
-                inline_[i] = o.inline_[i];
-        } else {
-            data_ = o.data_;
-            cap_ = o.cap_;
-            o.data_ = o.inline_;
-            o.cap_ = kInline;
-        }
-        o.size_ = 0;
-    }
-    static constexpr std::uint32_t kInline = 3;
-    std::int32_t* data_ = inline_;
-    std::uint32_t size_ = 0, cap_ = kInline;
-    std::int32_t inline_[kInline];
-};
-
 struct Label
 {
-    std::int32_t pos = -1;  ///< where it is bound, or -1
-    LabelUses uses;         ///< offsets of the branch instructions waiting for it
+    std::int32_t pos = -1;   ///< where it is bound, or -1
+    std::int32_t last = -1;  ///< the last branch emitted that waits for it, by its place in `A64::uses_`, or -1
     bool bound() const noexcept { return pos >= 0; }
+    bool waited() const noexcept { return last >= 0; }
 };
 
 /// The code as it is made: bytes that `resize` adds are not filled (each instruction is four of them, written at once).
@@ -163,7 +86,7 @@ public:
     std::uint8_t& operator[](std::size_t i) noexcept { return data_[i]; }
     void add(std::uint32_t v)
     {
-        if (size_ + 4 > room_)
+        if (size_ + 4 > room_) [[unlikely]]
             grow(size_ + 4);
         std::memcpy(&data_[size_], &v, 4);
         size_ += 4;
@@ -174,9 +97,14 @@ public:
             grow(n);
         size_ = n;
     }
+    void reserve(std::size_t n)
+    {
+        if (n > room_)
+            grow(n);
+    }
 
 private:
-    void grow(std::size_t n)
+    [[gnu::noinline]] void grow(std::size_t n)
     {
         const std::size_t room = std::max<std::size_t>(n, room_ ? room_ * 2 : 4096);
         std::unique_ptr<std::uint8_t[]> p(new std::uint8_t[room]);
@@ -236,7 +164,18 @@ private:
     bool failed_ = false;
     bool outOfReach_ = false;
     std::uint32_t condOrdinal_ = 0;  ///< forward conditional branches so far
-    std::vector<std::pair<std::int32_t, std::uint32_t>> forward_;  ///< offset and ordinal of those left short
+    /// A branch that waits for its label, and the one before it that waits for the same.
+    struct Use
+    {
+        std::int32_t at, before;
+        std::uint32_t ordinal;  ///< of a conditional branch left short, else `~0u`
+    };
+    std::vector<Use> uses_;
+    void wait(Label& l, std::int32_t at, std::uint32_t ordinal = ~0u)
+    {
+        uses_.push_back(Use{at, l.last, ordinal});
+        l.last = std::int32_t(uses_.size()) - 1;
+    }
     Flags flags_ = Flags::None;
     // An instruction that leaves its result's zero and sign in the flags on x86-64 and sets none here: the test is made
     // only if the next thing emitted reads them.
@@ -637,7 +576,7 @@ private:
         if (l.bound()) {
             ins(op | ((std::uint32_t(l.pos - at) >> 2) & 0x03FFFFFFu));
         } else {
-            l.uses.push_back(at);
+            wait(l, at);
             ins(op);
         }
     }
@@ -672,8 +611,7 @@ private:
         } else if (l.bound()) {
             ins(0x54000000u | (((std::uint32_t(l.pos - at) >> 2) & 0x7FFFFu) << 5) | std::uint32_t(cond));
         } else {
-            l.uses.push_back(at);
-            forward_.emplace_back(at, ordinal);
+            wait(l, at, ordinal);
             ins(0x54000000u | std::uint32_t(cond));
         }
     }
@@ -819,14 +757,17 @@ public:
         if (literals_.empty())
             return;
         align(8);
-        std::unordered_map<std::uint64_t, std::size_t> places;
-        for (const auto& [at, v] : literals_) {
-            auto [it, fresh] = places.emplace(v, buf.size());
-            if (fresh) {
-                buf.resize(buf.size() + 8);
-                std::memcpy(&buf[it->second], &v, 8);
+        // (By their value: each is there once.)
+        std::sort(literals_.begin(), literals_.end(), [](const auto& x, const auto& y) { return x.second < y.second; });
+        std::size_t place = 0;
+        for (std::size_t k = 0; k < literals_.size(); ++k) {
+            const auto [at, v] = literals_[k];
+            if (!k || v != literals_[k - 1].second) {
+                place = buf.size();
+                buf.resize(place + 8);
+                std::memcpy(&buf[place], &v, 8);
             }
-            const std::size_t delta = (it->second - at) >> 2;
+            const std::size_t delta = (place - at) >> 2;
             if (delta >= (std::size_t(1) << 18)) {
                 failed_ = true;
                 return;
@@ -859,7 +800,8 @@ public:
         stored_ = ~std::size_t(0);
         zeroed_ = ~std::size_t(0);
         l.pos = here();
-        for (std::int32_t at : l.uses) {
+        for (std::int32_t k = l.last; k >= 0; k = uses_[std::size_t(k)].before) {
+            const std::int32_t at = uses_[std::size_t(k)].at;
             std::uint32_t v;
             std::memcpy(&v, &buf[std::size_t(at)], 4);
             const std::int32_t delta = (l.pos - at) >> 2;
@@ -870,17 +812,17 @@ public:
                     outOfReach_ = true;
                     failed_ = true;
                     reachFailed() = true;
-                    // `forward_` is in order of offset.
-                    const auto f = std::lower_bound(forward_.begin(), forward_.end(), std::make_pair(at, std::uint32_t(0)));
-                    if (f != forward_.end() && f->first == at)
-                        newLong().push_back(f->second);
+                    if (uses_[std::size_t(k)].ordinal != ~0u)
+                        newLong().push_back(uses_[std::size_t(k)].ordinal);
                 }
                 v |= (std::uint32_t(delta) & 0x7FFFFu) << 5;
             }
             std::memcpy(&buf[std::size_t(at)], &v, 4);
         }
-        l.uses.clear();
+        l.last = -1;
     }
+    /// The next instruction, an `adr`, waits for `l`.
+    void waitHere(Label& l) { wait(l, here()); }
     // ---- for code that names arm64's registers itself (graph_emit.inc): no flags are remembered, nothing is folded ----
     void raw(std::uint32_t v)
     {
@@ -940,12 +882,17 @@ public:
         } else if (l.bound()) {
             ins(op | (nz ? 0x01000000u : 0u) | (((std::uint32_t(l.pos - at) >> 2) & 0x7FFFFu) << 5));
         } else {
-            l.uses.push_back(at);
-            forward_.emplace_back(at, ordinal);
+            wait(l, at, ordinal);
             ins(op | (nz ? 0x01000000u : 0u));
         }
     }
     static int number(Reg r) noexcept { return X(r); }
+    /// To `l` if the 32 bits of `r` are zero (`nz`: if they are not). No flags after it.
+    void jz32(Reg r, Label& l, bool nz = false)
+    {
+        rawZero(nz, false, X(r), l);
+        flags_ = Flags::None;
+    }
 
     void jmp(Label& l) { branch(0x14000000u, l); }
     void jcc(Cond c, Label& l)
@@ -1453,6 +1400,39 @@ public:
         ins(0xD63F0000u | (std::uint32_t(X(r)) << 5));
         popX(30);
     }
+    // A shared piece of code (`Site`), of which the code region holds one: the call keeps x30 in x16, and the piece keeps
+    // that on the stack, so that a place that calls it is two instructions.
+    std::vector<std::pair<std::int32_t, std::uint32_t>> siteCalls;  ///< where they are, and which they call
+    void callSite(std::uint32_t which)
+    {
+        ins(0xAA1E03F0u);  // mov x16, x30
+        siteCalls.emplace_back(std::int32_t(buf.size()), which);
+        ins(0x94000000u);
+        flags_ = Flags::None;
+    }
+    /// A jump to one, which leaves the function.
+    void jmpSite(std::uint32_t which)
+    {
+        siteCalls.emplace_back(std::int32_t(buf.size()), which);
+        ins(0x14000000u);
+    }
+    void siteEnter() { pushX(kAddr); }
+    void siteRet()
+    {
+        ins(0xAA1E03F0u);  // mov x16, x30
+        popX(30);
+        ins(0xD65F0200u);  // ret x16
+    }
+    /// The calls and jumps to them in code that will run from `rx`, `table` with the address of each piece.
+    void linkSites(const std::uint8_t* rx, void* const* table) noexcept
+    {
+        for (const auto& [at, which] : siteCalls) {
+            std::uint32_t v;
+            std::memcpy(&v, &buf[std::size_t(at)], 4);
+            v |= std::uint32_t((static_cast<const std::uint8_t*>(table[which]) - (rx + at)) >> 2) & 0x03FFFFFFu;
+            std::memcpy(&buf[std::size_t(at)], &v, 4);
+        }
+    }
     /// Whether code made before may be changed (`patchCode`): a jump over an instruction.
     static constexpr bool kPatches = true;
     static constexpr bool kPatchesPoll = true;
@@ -1519,7 +1499,7 @@ public:
         if (l.bound()) {
             ins(0x10000000u | ((std::uint32_t((l.pos - at) >> 2) & 0x7FFFFu) << 5) | std::uint32_t(X(d)));
         } else {
-            l.uses.push_back(at);  // (`bind` fills in the distance where a conditional branch has it)
+            wait(l, at);  // (`bind` fills in the distance where a conditional branch has it)
             ins(0x10000000u | std::uint32_t(X(d)));
         }
     }

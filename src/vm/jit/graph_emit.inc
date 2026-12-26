@@ -77,6 +77,23 @@ void noteFractions(VM& vm, const CodeBlock& code, const JSValue* R, std::uint32_
     }
 }
 
+/// New optimized code for `code`, whose frame `fr` has just left the code in use, which stays in use until then. False when there will be none.
+bool replaceTier2(VM& vm, CodeBlock* code, const Frame* fr)
+{
+    const auto& heads = code->tier1->graphHeads;
+    // (The first was made when little had run: the baseline code runs a while and learns before the next.)
+    if (!code->tier1->graphJob && code->tier2Matured < 2)
+        return false;
+    // (A loop that turns hot in the baseline code takes in its calls first: `mergeAgain`.)
+    if (!code->tier1->graphJob && !heads.empty() && vm.mergeInlining && code->mergeTried && !code->mergedCopy && code->remerged < kMergeAgain)
+        return false;
+    bool later = false;
+    const bool done = installTier2(&vm, code, {nullptr, heads.empty() ? ~0u : heads.back(), fr->argc, false}, &later);
+    if (done && code->mergedCopy)
+        code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;  // (`scriptVmJitTier2`)
+    return done || later;
+}
+
 extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table, std::uint32_t at, std::uint64_t* saved)
 {
     GraphExit& x = table->exits[at];
@@ -183,12 +200,21 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         const std::uint32_t pay = std::uint32_t(code->code.size() / (note & graph::note::Ran ? 64 : 8));
         table->news += news;
         const bool enough = news ? table->news >= std::max<std::uint32_t>(fresh ? 2 : 1, pay) : x.taken >= std::max<std::uint32_t>(8, pay);
-        if (current && (x.kind == 2 || enough || table->total > 40 + 4 * pay)) {
+        if (current && x.kind != 2 && code->tier1->graphJob) {
+            // What replaces it is being made, or ready.
+            if (!graphJobDone(code->tier1->graphJob))
+                code->tier2Counter = std::min(code->tier2Counter, 300);
+            else if (!replaceTier2(*vm, code, fr))
+                retireTier2(*vm, code);
+        } else if (current && (x.kind == 2 || enough || table->total > 40 + 4 * pay)) {
             // A site that goes on failing after it has been heard: its caches have nothing more to say.
             // (A test for a callee hears of it in no other way, `guardExits`.)
             if ((!news || code->code[x.bc].opcode() == Op::JNotCode) && note && x.teach < code->prof.size())
                 code->prof[x.teach] |= opt::kProfFailed;
-            retireTier2(*vm, code);
+            if (x.kind != 2 && code->tier2Tries < 15 && replaceTier2(*vm, code, fr))
+                ++code->tier2Tries;
+            else
+                retireTier2(*vm, code);
             if ((news || x.kind == 2) && code->tier2Tries)
                 --code->tier2Tries;
             code->tier2Counter = std::min(code->tier2Counter, 300);

@@ -158,13 +158,8 @@ struct ContextImpl
     struct NoCollectScope
     {
         ContextImpl& ctx;
-        const std::uint64_t lookAt;  ///< a look at the time meanwhile could not collect: the next allocation looks again
-        explicit NoCollectScope(ContextImpl& c) noexcept : ctx(c), lookAt(c.timeCheckAt_) { ++ctx.noCollect; }
-        ~NoCollectScope()
-        {
-            --ctx.noCollect;
-            ctx.timeCheckAt_ = lookAt;
-        }
+        explicit NoCollectScope(ContextImpl& c) noexcept : ctx(c) { ++ctx.noCollect; }
+        ~NoCollectScope() { --ctx.noCollect; }
         NoCollectScope(const NoCollectScope&) = delete;
         NoCollectScope& operator=(const NoCollectScope&) = delete;
     };

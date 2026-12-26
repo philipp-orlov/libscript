@@ -168,9 +168,43 @@ Effects suspendEffects(const CodeBlock& code, std::uint32_t i);
 /// Makes the `GenPlan` of a generator's block: which registers each suspension has to keep.
 void planSuspends(CodeBlock& code);
 /// Instruction index after `i` (skips the cache word).
-std::uint32_t nextOf(const CodeBlock& code, std::uint32_t i);
+inline std::uint32_t nextOf(const CodeBlock& code, std::uint32_t i)
+{
+    return i + ((i + 1 < code.code.size() && code.code[i + 1].opcode() == Op::Cache) ? 2 : 1);
+}
+/// How an instruction names where it jumps: 0: it does not jump; 1: 24 bits; 2: 16 bits.
+constexpr std::uint8_t jumpKind(Op op)
+{
+    switch (op) {
+    case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
+    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotPairs:
+        return 1;
+    case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt: case Op::JNotGe:
+    case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI:
+    case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI: case Op::JStrictEqI: case Op::JNotCode:
+    case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::ForInHas: case Op::JNotGen: case Op::JNotAwaited:
+        return 2;
+    default:
+        return 0;
+    }
+}
+struct JumpKinds
+{
+    std::uint8_t of[512] = {};
+    constexpr JumpKinds()
+    {
+        for (unsigned k = 0; k < 512; ++k)
+            of[k] = jumpKind(Op(k));
+    }
+};
+inline constexpr JumpKinds kJumpKinds;
 /// Where the jump instruction at `i` goes, or -1 when `i` is not a jump.
-std::int64_t jumpTarget(const CodeBlock& code, std::uint32_t i);
+inline std::int64_t jumpTarget(const CodeBlock& code, std::uint32_t i)
+{
+    const Ins& in = code.code[i];
+    const std::uint8_t kind = kJumpKinds.of[std::size_t(in.opcode())];
+    return kind == 0 ? -1 : std::int64_t(i) + 1 + (kind == 1 ? in.jump() : std::int32_t(in.jump16()));
+}
 bool isConditionalJump(Op op);
 
 struct Loc

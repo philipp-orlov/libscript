@@ -90,18 +90,20 @@ struct GraphLower
     const WaitingFrame& waiting;
     graph::Graph G;
 
-    std::vector<std::uint16_t> guess_;
-    std::vector<Id> nodeOf_;            // per value of the front
-    std::vector<Id> name_;              // per register: its value now
+    graph::List<std::uint16_t> guess_;
+    graph::List<Id> nodeOf_;            // per value of the front
+    graph::List<Id> name_;              // per register: its value now
     std::unordered_map<std::uint16_t, std::uint8_t> propKinds_;  // per name: the same of what is read under it
-    std::vector<std::uint8_t> asked_;   // per value: whether an instruction asks for its kind (`typeof`, `===`, a truth test)
-    std::vector<std::uint8_t> baseKinds_;  // per value: the kinds of array (`elemprof`, low byte) its element sites met
-    std::vector<ssa::Bits> after_;
+    graph::List<std::uint8_t> asked_;   // per value: whether an instruction asks for its kind (`typeof`, `===`, a truth test)
+    graph::List<std::uint8_t> baseKinds_;  // per value: the kinds of array (`elemprof`, low byte) its element sites met
+    graph::List<std::uint64_t> after_;  // per instruction of the block: the registers live after it (`words_` each)
+    graph::List<std::uint64_t> live_;
+    std::uint32_t words_ = 0;
     std::uint32_t b_ = 0, i_ = 0, k_ = 0;
     std::uint32_t state_ = kNo;
     std::uint32_t defAt_ = 0;           // the front's next value
     bool ended_ = false;
-    std::vector<Id> fnChecks_;          // the checks of `JNotCode`
+    graph::List<Id> fnChecks_;          // the checks of `JNotCode`
 
     GraphLower(Baseline& base, const graph::Front& f, std::vector<std::uint8_t>& n, const WaitingFrame& w)
         : B(base), code(*f.code), F(f), notes(n), waiting(w)
@@ -169,7 +171,7 @@ struct GraphLower
     std::uint16_t guessOf(Id v) const { return guess_[F.real(v)]; }
 
     /// What instruction `i` makes, by what goes in. `k`: which of the registers it writes.
-    std::uint16_t predict(std::uint32_t i, std::size_t k, const std::vector<Id>& name) const
+    std::uint16_t predict(std::uint32_t i, std::size_t k, const graph::List<Id>& name) const
     {
         using namespace graph;
         const Ins& in = code.code[i];
@@ -310,7 +312,7 @@ struct GraphLower
                 t = ty::Num;
             guess_[v] = t;
         }
-        std::vector<Id> name;
+        graph::List<Id> name;
         for (int round = 0;; ++round) {
             bool changed = false;
             auto join = [&](Id v, std::uint16_t t) {
@@ -322,11 +324,11 @@ struct GraphLower
             for (const FBlock& b : F.blocks) {
                 for (Id v : b.phis)
                     if (F.vals[v].alias == kNo)
-                        for (Id in : F.vals[v].in)
+                        for (Id in : F.in(v))
                             join(v, guessOf(in));
                 if (b.cold)
                     continue;
-                name = b.nameIn;
+                name.assign(b.nameIn, b.nameIn + nregs);
                 Id def = b.defs;
                 for (std::uint32_t i = b.start; i < b.end; i = opt::nextOf(code, i)) {
                     const Ins& in = code.code[i];
@@ -372,7 +374,7 @@ struct GraphLower
                 t = ty::Any;
         (void)nregs;
     }
-    std::vector<Id> strBase_;
+    graph::List<Id> strBase_;
 
     // ---- nodes ----
     Id put(Node n)
@@ -452,7 +454,7 @@ struct GraphLower
     }
 
     // ---- ways out ----
-    std::uint32_t addState(std::uint32_t bc, std::uint8_t kind, const std::vector<std::pair<std::uint16_t, Id>>& regs)
+    std::uint32_t addState(std::uint32_t bc, std::uint8_t kind, const graph::List<std::pair<std::uint16_t, Id>>& regs)
     {
         graph::State s;
         s.bc = bc;
@@ -463,28 +465,43 @@ struct GraphLower
         G.states.push_back(s);
         return std::uint32_t(G.states.size() - 1);
     }
+    /// The registers live after instruction `k` of the block.
+    const std::uint64_t* afterOf(std::uint32_t k) const
+    {
+        const std::size_t at = std::size_t(k) * words_;
+        return at < after_.size() ? &after_[at] : F.blocks[b_].liveOut;
+    }
+    /// Into `regs`: each register of the set `live` that has a value in `name`, with that value.
+    void eachLive(const std::uint64_t* live, const Id* name, graph::List<std::pair<std::uint16_t, Id>>& regs)
+    {
+        for (std::uint32_t w = 0; w < words_; ++w)
+            for (std::uint64_t bits = live[w]; bits; bits &= bits - 1) {
+                const std::uint32_t r = w * 64 + std::uint32_t(__builtin_ctzll(bits));
+                if (name[r] != kNo)
+                    regs.emplace_back(std::uint16_t(r), val(name[r]));
+            }
+    }
     /// The registers as they are before the instruction in hand.
     std::uint32_t here()
     {
         if (state_ != kNo)
             return state_;
-        std::vector<std::pair<std::uint16_t, Id>> regs;
-        ssa::Bits live = k_ < after_.size() ? after_[k_] : F.blocks[b_].liveOut;
+        graph::List<std::pair<std::uint16_t, Id>> regs;
+        const std::uint64_t* const after = afterOf(k_);
+        live_.assign(after, after + words_);
         for (std::uint16_t r : F.eff[i_].wr)
-            ssa::bitClear(live, r);
+            ssa::bitClear(live_.data(), r);
         for (std::uint16_t r : F.eff[i_].rd)
-            ssa::bitSet(live, r);
+            ssa::bitSet(live_.data(), r);
         for (std::uint16_t r : F.held(i_))
-            ssa::bitSet(live, r);
-        for (std::uint32_t r = 0; r < code.nregs; ++r)
-            if (ssa::bitTest(live, r) && name_[r] != kNo)
-                regs.emplace_back(std::uint16_t(r), val(name_[r]));
+            ssa::bitSet(live_.data(), r);
+        eachLive(live_.data(), name_.data(), regs);
         return state_ = addState(i_, 0, regs);
     }
     /// The registers at the start of block `s`, come from block `p`: `with` stands for the phis' own.
-    std::uint32_t edgeState(std::uint32_t s, std::uint32_t p, const std::vector<std::pair<std::uint16_t, Id>>& with)
+    std::uint32_t edgeState(std::uint32_t s, std::uint32_t p, const graph::List<std::pair<std::uint16_t, Id>>& with)
     {
-        std::vector<std::pair<std::uint16_t, Id>> regs;
+        graph::List<std::pair<std::uint16_t, Id>> regs;
         for (std::uint32_t r = 0; r < code.nregs; ++r) {
             if (!ssa::bitTest(F.blocks[s].liveIn, r) || F.blocks[p].nameOut[r] == kNo)
                 continue;
@@ -653,11 +670,11 @@ struct GraphLower
     Id ckType(Id o, std::uint16_t set) { return make1(NOp::CkType, 0, o, 0, set); }
     Id ckObj(Id o) { return ckType(o, graph::ty::Obj); }
     Id ckShape(Id o, std::uint32_t shape) { return make1(NOp::CkShape, 0, o, shape, 0, ckType(o, graph::ty::Cell)); }
-    template <class E>
-    Id ckShapes(Id o, const std::vector<E>& es)
+    template <class Es>
+    Id ckShapes(Id o, const Es& es)
     {
-        std::vector<std::uint32_t> shapes;
-        for (const E& e : es)
+        graph::List<std::uint32_t> shapes;
+        for (const auto& e : es)
             shapes.push_back(e.shape);
         std::sort(shapes.begin(), shapes.end());
         shapes.erase(std::unique(shapes.begin(), shapes.end()), shapes.end());
@@ -669,7 +686,7 @@ struct GraphLower
     }
     /// Leave out the shapes of objects with fewer slots in them than `new` gives under their prototype now. Whether there were some.
     template <class E>
-    bool dropOutgrown(std::vector<E>& es) const
+    bool dropOutgrown(graph::List<E>& es) const
     {
         const auto rest = std::remove_if(es.begin(), es.end(), [&](const E& e) {
             const Shape* s = B.liveShape(e.shape);
@@ -728,20 +745,20 @@ struct GraphLower
     {
         using namespace graph;
         CallFrame f;
-        const opt::Effects& e = F.eff[i_];
-        std::vector<std::uint8_t> want(code.nregs, 0);
+        const graph::Eff& e = F.eff[i_];
+        graph::List<std::uint8_t> want(code.nregs, 0);
         for (std::uint16_t r : e.rd)
             want[r] = 1;
         for (std::uint16_t r : F.held(i_))
             want[r] = 1;
-        ssa::Bits live = after_[k_];
+        live_.assign(afterOf(k_), afterOf(k_) + words_);
         for (std::uint16_t r : e.wr)
-            ssa::bitClear(live, r);
+            ssa::bitClear(live_.data(), r);
         for (std::uint32_t r = 0; r < code.nregs; ++r) {
             if (name_[r] == kNo)
                 continue;
             if (!want[r]) {
-                if (!ssa::bitTest(live, r))
+                if (!ssa::bitTest(live_.data(), r))
                     continue;
                 const Node& n = at(reg(r));
                 // (Not a cell: nothing a scan looks for.)
@@ -976,7 +993,7 @@ struct GraphLower
     {
         using namespace graph;
         const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, k, tok);
-        const auto none = std::find_if(G.gets.begin(), G.gets.end(), [](const std::vector<GetEntry>& e) { return e.empty(); });
+        const auto none = std::find_if(G.gets.begin(), G.gets.end(), [](const List<GetEntry>& e) { return e.empty(); });
         at(v).aux = std::uint32_t(none - G.gets.begin());
         if (none == G.gets.end())
             G.gets.emplace_back();
@@ -1123,7 +1140,7 @@ struct GraphLower
             def(konst(JSValue::raw(bits)));
             return true;
         }
-        std::vector<GetEntry> gets;
+        graph::List<GetEntry> gets;
         for (const Baseline::ReadEntry& e : es) {
             GetEntry t{e.shape, e.index, e.holder ? e.holder->h.aux : B.liveShape(e.shape)->aux,
                        e.holder ? toJSValue(e.holder).bits : 0, e.validity, e.absent ? JSValue::undefined().bits : e.constant, 0};
@@ -1142,7 +1159,7 @@ struct GraphLower
             return true;
         }
         // Objects made before their class had grown are taken to be gone.
-        if (std::vector<GetEntry> now = gets; !noted(i_, note::Miss) && !cacheFull(i_) && dropOutgrown(now)) {
+        if (graph::List<GetEntry> now = gets; !noted(i_, note::Miss) && !cacheFull(i_) && dropOutgrown(now)) {
             const Id tok = ckShapes(o, now);
             if (const GetEntry& e = now[0]; now.size() == 1 && !e.valid && !e.holder) {
                 def(e.constant ? konst(JSValue::raw(e.constant)) : ldSlot(o, e.shape, e.index, e.aux, tok));
@@ -1263,7 +1280,7 @@ struct GraphLower
     }
     /// `this.a = x; this.b = 0; ...` where the first adds its name to objects of several shapes, `es`: one step for all the names,
     /// up to the first instruction that does more than load a constant (`graph::PutRun`).
-    bool putRun(Id o, const std::vector<graph::PutEntry>& es)
+    bool putRun(Id o, const graph::List<graph::PutEntry>& es)
     {
         using namespace graph;
         const std::uint32_t base = code.code[i_].a, end = F.blocks[b_].end;
@@ -1288,7 +1305,7 @@ struct GraphLower
         if (names.size() < 2)
             return false;
         // Those of the shapes the place knows that go the whole way.
-        std::vector<PutEntry> all;
+        List<PutEntry> all;
         for (PutEntry e : es) {
             const Shape* s = B.liveShape(e.shape);
             if (!e.next || e.index != es[0].index || e.index + names.size() > e.aux)
@@ -1337,7 +1354,7 @@ struct GraphLower
         if (!ic.pad && !(only && ic.next && ic.index >= only->aux) && !noted(i_, note::Shape) &&
             !(i_ < code.prof.size() && (code.prof[i_] & opt::kProfFailed)))
             return false;
-        std::vector<PutEntry> es;
+        graph::List<PutEntry> es;
         auto take = [&](std::uint32_t shape, std::uint32_t index, std::uint32_t next, ValidityCell* valid) {
             const Shape* s = B.liveShape(shape);
             // (What is not taken goes by the table: `megaPut`.)
@@ -1991,7 +2008,7 @@ struct GraphLower
         def(konst(site));
         return true;
     }
-    Id callC(std::uint16_t type, std::uint64_t fn, std::vector<std::int64_t> args, Id a, Id b = kNo, Id c = kNo)
+    Id callC(std::uint16_t type, std::uint64_t fn, graph::List<std::int64_t> args, Id a, Id b = kNo, Id c = kNo)
     {
         using namespace graph;
         const Id v = make(NOp::CallC, type, a, b, c);
@@ -2000,7 +2017,7 @@ struct GraphLower
         return v;
     }
     /// The same of a function that reads and changes nothing a program can change (`Op::PureC`): one call for all that are given the same.
-    Id pureC(std::uint16_t type, std::uint64_t fn, std::vector<std::int64_t> args, Id a, Id b = kNo, Id c = kNo)
+    Id pureC(std::uint16_t type, std::uint64_t fn, graph::List<std::int64_t> args, Id a, Id b = kNo, Id c = kNo)
     {
         const Id v = make(graph::NOp::PureC, type, a, b, c);
         const auto same = std::find_if(G.callees.begin(), G.callees.end(), [&](const graph::CCallee& x) { return x.fn == fn && x.args == args; });
@@ -2124,6 +2141,25 @@ struct GraphLower
             return false;
         }
         if (JSFunction* f = in.c == 1 || in.c == 2 ? nativeGuess() : nullptr) {
+            if (f->rare() && f->rare()->native == numberIsNative() && in.c == 1 && !otherRealm(B.vm_, f)) {
+                // `Number.isInteger(x)` (0), `isNaN` (1), `isFinite` (2) of a number: a whole one says all.
+                const int mode = int(reinterpret_cast<std::intptr_t>(f->rare()->nativeData));
+                const std::uint16_t tx = think(in.b + 2u);
+                const bool whole = within(tx, ty::Int) && !noted(i_, note::NotInt);
+                if (mode > 2 || (!whole && !within(tx, ty::Num)) || noted(i_, note::NotNum))
+                    return false;
+                callee(f);
+                if (whole) {
+                    asI32(reg(in.b + 2u), false);
+                    def(konst(JSValue::boolean(mode != 1)));
+                    return true;
+                }
+                const Id x = asF64(reg(in.b + 2u));
+                const Id d = mode == 1 ? x : make(NOp::SubF, ty::Num, mode ? x : make(NOp::TruncFF, ty::Num, x), x);  // (0; an infinity: NaN)
+                const Id is = cmp(NOp::CmpF, EQ, d, mode == 1 ? x : kdbl(0));
+                def(mode == 1 ? make(NOp::NotB, ty::Bool, is) : is);
+                return true;
+            }
             const WholeCall whole = regexpCallOf(f, in.c);
             const std::uint16_t two = think(in.b + 1u) | think(in.b + 2u);  // (the text and the expression)
             if (whole && (two & ty::Str) && (in.c == 1 ? two & ty::Obj : think(in.b + 3u) & ty::Str)) {
@@ -2136,7 +2172,7 @@ struct GraphLower
                     ckType(arg(kind != 3), ty::Str);
                 }
                 const Id v = callC(kind == 2 ? ty::Bool : kind ? ty::Obj | ty::Null : ty::Str, reinterpret_cast<std::uint64_t>(whole),
-                                   kind ? std::vector<std::int64_t>{kVm, 0, 1} : std::vector<std::int64_t>{kVm, 0, 1, 2}, arg(0), arg(1), kind ? kNo : arg(2));
+                                   kind ? graph::List<std::int64_t>{kVm, 0, 1} : graph::List<std::int64_t>{kVm, 0, 1, 2}, arg(0), arg(1), kind ? kNo : arg(2));
                 at(v).cond = 1;
                 if (kind)
                     regexpCall(v, kind, arg(kind == 3));
@@ -2458,7 +2494,7 @@ struct GraphLower
             return false;
         const auto [f, tok] = newGuards(asTag(reg(in.b)), p);
         auto* const fn = static_cast<JSFunction*>(asObject(p.fn));
-        std::vector<Id> xs;
+        graph::List<Id> xs;
         std::uint32_t mask = 0;  // the slots stored just after: not made undefined first
         for (const Baseline::SsaNew::Store& st : p.stores) {
             if (st.index < 24)
@@ -2928,7 +2964,7 @@ struct GraphLower
             const std::uint32_t n = std::uint32_t(child->upvals.size());
             if (!inPlace() || JSFunction::bytesFor(n) > 128 || JSFunction::outOfLine(n) || (child->flags & CodeBlock::kGenerator))
                 return quiet(ty::Obj);
-            std::vector<Id> boxes;
+            graph::List<Id> boxes;
             for (const UpvalDesc& d : child->upvals)
                 boxes.push_back(d.fromParentLocal ? asTag(reg(d.index + in.c)) : make1(NOp::LdUpBox, ty::Box, kNo, d.index));
             const Id v = make(NOp::NewClos, ty::Obj);
@@ -3166,6 +3202,7 @@ struct GraphLower
     const char* run()
     {
         using namespace graph;
+        words_ = F.facts->words;
         guess();
         const std::uint32_t nb = std::uint32_t(F.blocks.size());
         G.blocks.resize(nb);
@@ -3173,15 +3210,15 @@ struct GraphLower
         for (std::uint32_t b = 0; b < nb; ++b) {
             const FBlock& f = F.blocks[b];
             GBlock& g = G.blocks[b];
-            g.preds = f.preds;
-            g.succs = f.succs;
+            g.preds.assign(f.preds.begin(), f.preds.end());
+            g.succs.assign(f.succs.begin(), f.succs.end());
             g.idom = f.idom;
             g.loop = f.loop;
             g.depth = f.depth;
             g.header = f.header;
             g.bc = f.start;
         }
-        std::vector<Id> phiNode(F.vals.size(), kNo);
+        graph::List<Id> phiNode(F.vals.size(), kNo);
         for (std::uint32_t b = 0; b < nb; ++b) {
             const FBlock& f = F.blocks[b];
             b_ = b;
@@ -3189,7 +3226,7 @@ struct GraphLower
             k_ = 0;
             state_ = kNo;
             ended_ = false;
-            name_ = f.nameIn;
+            name_.assign(f.nameIn, f.nameIn + code.nregs);
             for (Id v : f.phis) {
                 if (F.vals[v].alias != kNo)
                     continue;
@@ -3208,16 +3245,14 @@ struct GraphLower
                 Node n;
                 n.op = NOp::Leave;
                 n.aux = note::Ran;
-                std::vector<std::pair<std::uint16_t, Id>> regs;
-                for (std::uint32_t r = 0; r < code.nregs; ++r)
-                    if (ssa::bitTest(f.liveIn, r) && f.nameIn[r] != kNo)
-                        regs.emplace_back(std::uint16_t(r), val(f.nameIn[r]));
+                graph::List<std::pair<std::uint16_t, Id>> regs;
+                eachLive(f.liveIn, f.nameIn, regs);
                 n.state = addState(f.start, 1, regs);
                 put(n);
                 G.blocks[b].succs.clear();
                 continue;
             }
-            after_ = F.liveAfter(b);
+            F.liveAfter(b, after_);
             defAt_ = f.defs;
             for (std::uint32_t i = f.start; i < f.end && !ended_; i = opt::nextOf(code, i), ++k_) {
                 i_ = i;
@@ -3232,10 +3267,8 @@ struct GraphLower
                 for (std::uint16_t r : F.eff[i].wr)
                     name_[r] = defAt_++;
                 if (!ended_ && defAt_ != made && asked_[F.real(made)] && within(guessOf(made), ty::Num)) {
-                    std::vector<std::pair<std::uint16_t, Id>> regs;
-                    for (std::uint32_t r = 0; r < code.nregs; ++r)
-                        if (ssa::bitTest(after_[k_], r) && name_[r] != kNo)
-                            regs.emplace_back(std::uint16_t(r), val(name_[r]));
+                    graph::List<std::pair<std::uint16_t, Id>> regs;
+                    eachLive(afterOf(k_), name_.data(), regs);
                     settleKind(made, i, addState(opt::nextOf(code, i), 1, regs));
                 }
             }
@@ -3253,11 +3286,11 @@ struct GraphLower
                     if (const Id v = f.nameOut[r]; v != kNo && F.vals[F.real(v)].kind == FVal::Entry && ssa::bitTest(to.liveIn, r))
                         settleKind(v, std::uint32_t(code.code.size() + F.vals[F.real(v)].reg), state_);
             const std::size_t way = std::size_t(std::find(to.preds.begin(), to.preds.end(), b) - to.preds.begin());
-            std::vector<std::pair<std::uint16_t, Id>> fixed;
+            graph::List<std::pair<std::uint16_t, Id>> fixed;
             for (Id v : to.phis) {
                 if (F.vals[v].alias != kNo)
                     continue;
-                const Id in = F.real(F.vals[v].in[way]);
+                const Id in = F.real(F.in(v)[way]);
                 const FVal& from = F.vals[in];
                 const std::uint32_t teach = from.kind == FVal::Def ? from.at : from.kind == FVal::Entry ? std::uint32_t(code.code.size() + from.reg) : to.start;
                 const std::uint16_t t = guess_[v];
@@ -3290,5 +3323,5 @@ struct GraphLower
         return G.why;
     }
     struct Input { Id phi; std::size_t way; Id value; };
-    std::vector<Input> inputs_;
+    graph::List<Input> inputs_;
 };

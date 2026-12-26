@@ -5712,6 +5712,12 @@ void VM::installBuiltins()
     functionCallNative = functionCall;
     functionApplyNative = functionApply;
     method(*this, functionProto, "apply", functionApply, 2);
+    {
+        Key key = internKey(std::string_view("apply"));
+        functionApplyFn = *functionProto->findOwn(*this, key);
+        retain(functionApplyFn);
+        detail::decRef(key);
+    }
     method(*this, functionProto, "toString", functionToString, 0);
     method(*this, functionProto, "bind", functionBind, 1);
     {

@@ -30,8 +30,8 @@ struct Use { std::uint32_t pos; bool reg; bool again = false; };  // `again`: a 
 struct Interval
 {
     Id v = kNo;
-    std::vector<Range> ranges;  // in order
-    std::vector<Use> uses;      // in order
+    List<Range> ranges;  // in order
+    List<Use> uses;      // in order
     Loc loc = kNowhere;
     bool first = false;         // starts where the value is made
     std::uint32_t from() const { return ranges.front().from; }
@@ -60,7 +60,7 @@ struct Interval
     }
 };
 
-std::uint32_t meets(const std::vector<Range>& a, const std::vector<Range>& b)
+std::uint32_t meets(const List<Range>& a, const List<Range>& b)
 {
     std::size_t i = 0, k = 0;
     if (!a.empty() && b.size() > 16) {  // (a machine register's: one per call)
@@ -84,13 +84,13 @@ struct Scan
     WantsFn wantsOf;
     std::uint64_t registers;
     Allocation out;
-    std::vector<std::uint32_t> blockFrom, blockTo, live;  // positions; `live`: the blocks that are there, in order
-    std::vector<std::vector<Id>> liveIn;
-    std::vector<std::vector<Range>> fixed{64};
-    std::vector<Interval> all;
-    std::vector<Loc> home;     // per value: where it is stored when it has no register
-    std::vector<std::uint8_t> stored;  // per value: it needs that
-    std::vector<Wants> wants;
+    List<std::uint32_t> blockFrom, blockTo, live;  // positions; `live`: the blocks that are there, in order
+    List<List<Id>> liveIn;
+    List<List<Range>> fixed{64};
+    List<Interval> all;
+    List<Loc> home;     // per value: where it is stored when it has no register
+    List<std::uint8_t> stored;  // per value: it needs that
+    List<Wants> wants;
 
     bool constant(Id v) const { return isConst(g.nodes[v].op); }
     bool dbl(Id v) const { return g.nodes[v].rep == Rep::F64; }
@@ -109,15 +109,15 @@ struct Scan
             }
             return a;
         };
-        std::vector<std::uint8_t> calls(nb, 0);  // per head: the loop runs something
+        List<std::uint8_t> calls(nb, 0);  // per head: the loop runs something
         for (std::uint32_t b = 0; b < nb; ++b)
             for (Id v : g.blocks[b].code)
                 if (g.flags(v) & nf::Call)
                     for (std::uint32_t h = g.blocks[b].loop; h != kNo; h = g.blocks[g.blocks[h].idom].loop)
                         calls[h] = 1;
-        std::map<std::pair<std::uint8_t, std::uint64_t>, Id> one;
-        std::vector<std::uint32_t> target(g.nodes.size(), kNo);
-        std::vector<Id> found;
+        Map<std::pair<std::uint8_t, std::uint64_t>, Id> one;
+        List<std::uint32_t> target(g.nodes.size(), kNo);
+        List<Id> found;
         for (std::uint32_t b = 0; b < nb; ++b) {
             for (Id v : g.blocks[b].code) {
                 Node& n = g.nodes[v];
@@ -143,7 +143,7 @@ struct Scan
         }
         for (GBlock& b : g.blocks)
             b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return constant(v); }), b.code.end());
-        std::vector<std::vector<Id>> put(nb);
+        List<List<Id>> put(nb);
         for (Id v : found) {
             std::uint32_t b = target[v];
             bool moved = false;
@@ -156,7 +156,7 @@ struct Scan
             put[b].push_back(v);
         }
         for (std::uint32_t b = 0; b < nb; ++b) {
-            std::vector<Id>& code = g.blocks[b].code;
+            List<Id>& code = g.blocks[b].code;
             for (Id v : put[b]) {
                 std::size_t at = code.size() - 1;
                 if (!g.nodes[v].uses) {  // right before its first use here, when there is one
@@ -177,8 +177,8 @@ struct Scan
     void homes()
     {
         const std::uint32_t nr = g.code->nregs;
-        std::vector<Id> holds(nr, kNo);  // kNo: nothing yet; else the one value stored there
-        std::vector<std::uint8_t> bad(nr, 0);
+        List<Id> holds(nr, kNo);  // kNo: nothing yet; else the one value stored there
+        List<std::uint8_t> bad(nr, 0);
         std::uint32_t wipes = nr;
         for (const GBlock& b : g.blocks)
             for (Id v : b.code) {
@@ -230,11 +230,11 @@ struct Scan
     }
 
     // Ranges, last first while they are made.
-    std::vector<std::vector<Range>> back;
-    std::vector<std::vector<Use>> backUses;
+    List<List<Range>> back;
+    List<List<Use>> backUses;
     void addRange(Id v, std::uint32_t from, std::uint32_t to)
     {
-        std::vector<Range>& r = back[v];
+        List<Range>& r = back[v];
         while (!r.empty() && r.back().from <= to) {
             to = std::max(to, r.back().to);
             from = std::min(from, r.back().from);
@@ -248,7 +248,7 @@ struct Scan
         back.resize(nn);
         backUses.resize(nn);
         liveIn.resize(g.blocks.size());
-        std::vector<std::uint32_t> mark(nn, kNo), inThere(nn, kNo);
+        List<std::uint32_t> mark(nn, kNo), inThere(nn, kNo);
         // The last block of each loop, in layout order.
         loopEnd.assign(g.blocks.size(), 0);
         for (std::uint32_t b : live)
@@ -261,7 +261,7 @@ struct Scan
         for (std::size_t lk = live.size(); lk-- > 0;) {
             const std::uint32_t b = live[lk];
             const GBlock& bl = g.blocks[b];
-            std::vector<Id> now;
+            List<Id> now;
             auto add = [&](Id v) {
                 if (mark[v] != b) {
                     mark[v] = b;
@@ -339,7 +339,7 @@ struct Scan
                 }
                 // (Live in every block of the loop, those after its last use there too.)
                 for (std::size_t k = lk + 1; k < live.size() && live[k] <= loopEnd[b]; ++k) {
-                    std::vector<Id>& in = liveIn[live[k]];
+                    List<Id>& in = liveIn[live[k]];
                     for (Id v : in)
                         inThere[v] = live[k];
                     for (Id v : liveIn[b])
@@ -414,15 +414,15 @@ struct Scan
 
     struct Later
     {
-        const std::vector<Interval>* all;
+        const List<Interval>* all;
         bool operator()(std::uint32_t a, std::uint32_t b) const
         {
             const std::uint32_t x = (*all)[a].from(), y = (*all)[b].from();
             return x != y ? x > y : a > b;
         }
     };
-    std::vector<std::uint32_t> queue;  // a heap of intervals, the first start on top
-    std::vector<std::uint32_t> active, inactive;
+    List<std::uint32_t> queue;  // a heap of intervals, the first start on top
+    List<std::uint32_t> active, inactive;
     void push(std::uint32_t i)
     {
         queue.push_back(i);
@@ -434,7 +434,7 @@ struct Scan
         Interval rest;
         Interval& a = all[i];
         rest.v = a.v;
-        std::vector<Range> keep;
+        List<Range> keep;
         for (const Range& r : a.ranges) {
             if (r.to <= pos)
                 keep.push_back(r);
@@ -445,7 +445,7 @@ struct Scan
                 rest.ranges.push_back({pos, r.to});
             }
         }
-        std::vector<Use> uses;
+        List<Use> uses;
         for (const Use& u : a.uses)
             (u.pos < pos ? uses : rest.uses).push_back(u);
         a.ranges = std::move(keep);
@@ -485,7 +485,7 @@ struct Scan
             return hint[i.v];
         return kNowhere;
     }
-    std::vector<Loc> hint;
+    List<Loc> hint;
 
     void walk()
     {
@@ -562,8 +562,8 @@ struct Scan
             if (hint[p] == kNowhere)
                 hint[p] = r;
     }
-    std::vector<std::vector<Id>> phisOf;
-    std::vector<std::uint32_t> loopEnd;  // per head: the last block of its loop
+    List<List<Id>> phisOf;
+    List<std::uint32_t> loopEnd;  // per head: the last block of its loop
 
     bool free(std::uint32_t cur)
     {
@@ -712,18 +712,18 @@ struct Scan
     {
         const std::size_t nn = g.nodes.size();
         // Places on the stack: one is free again when its value is dead.
-        std::vector<std::pair<std::uint32_t, std::uint32_t>> span(nn, {kNo, 0});
+        List<std::pair<std::uint32_t, std::uint32_t>> span(nn, {kNo, 0});
         for (const Interval& i : all)
             if (!i.ranges.empty()) {
                 span[i.v].first = std::min(span[i.v].first, i.from());
                 span[i.v].second = std::max(span[i.v].second, i.to());
             }
-        std::vector<Id> need;
+        List<Id> need;
         for (Id v = 0; v < nn; ++v)
             if (stored[v] && home[v] == kNowhere)
                 need.push_back(v);
         std::sort(need.begin(), need.end(), [&](Id a, Id b) { return span[a].first != span[b].first ? span[a].first < span[b].first : a < b; });
-        std::vector<std::uint32_t> freeAt;  // per slot: until when it is taken
+        List<std::uint32_t> freeAt;  // per slot: until when it is taken
         for (Id v : need) {
             std::size_t s = 0;
             while (s < freeAt.size() && freeAt[s] > span[v].first)
@@ -745,7 +745,7 @@ struct Scan
             std::sort(p.begin(), p.end(), [](const Allocation::Piece& a, const Allocation::Piece& b) { return a.from < b.from; });
         // Moves where a value changes its place inside a block.
         out.before.resize(out.order.size());
-        std::vector<std::uint8_t> starts(out.order.size() + 1, 0);
+        List<std::uint8_t> starts(out.order.size() + 1, 0);
         for (std::uint32_t b : live)
             starts[blockFrom[b] / 4] = 1;
         for (Id v = 0; v < nn; ++v)
@@ -765,7 +765,7 @@ struct Scan
         out.atEnd.resize(g.blocks.size());
         for (std::uint32_t b : live)
             for (std::uint32_t s : g.blocks[b].succs) {
-                std::vector<Move> moves;
+                List<Move> moves;
                 for (Id v : liveIn[s]) {
                     const Loc from = out.at(v, blockTo[b] - 1), to = out.at(v, blockFrom[s]);
                     if (from != to && isReg(to))
@@ -794,7 +794,7 @@ struct Scan
             }
         // The registers that live on over a node with a call out of line.
         out.across.assign(out.order.size(), 0);
-        std::vector<std::uint32_t> cold;
+        List<std::uint32_t> cold;
         for (std::uint32_t k = 0; k < out.order.size(); ++k)
             if (g.flags(out.order[k]) & (nf::Cold | nf::CCall))
                 cold.push_back(k);
@@ -838,7 +838,7 @@ struct Scan
 
 Allocation allocate(Graph& g, WantsFn wants, std::uint64_t registers)
 {
-    Scan s{g, wants, registers, {}, {}, {}, {}, {}, std::vector<std::vector<Range>>(64), {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}};
+    Scan s{g, wants, registers, {}, {}, {}, {}, {}, List<List<Range>>(64), {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}};
     s.run();
     return std::move(s.out);
 }
@@ -847,7 +847,7 @@ const char* verify(const Graph& g, const Allocation& a, WantsFn wants)
 {
     static thread_local char why[160];
     struct In { std::uint32_t from, to; Id v; };
-    std::map<Loc, std::vector<In>> at;
+    Map<Loc, List<In>> at;
     for (Id v = 0; v < a.pieces.size(); ++v)
         for (const Allocation::Piece& p : a.pieces[v])
             if (p.loc != kNowhere && p.loc > kFrameLoc)

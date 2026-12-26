@@ -14,10 +14,14 @@
 // registers it reads and each live cell, which a scan must find.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <string>
-#include <utility>
+#include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "opt_analysis.hpp"
@@ -48,29 +52,212 @@ std::uint16_t typeOf(JSValue v) noexcept;
 // ---------------------------------------------------------------------------------------------------------------------
 // The front: SSA names over the bytecode.
 
+/// Memory for what one compile makes and drops as a whole: taken from the front of large pieces, given back with them.
+/// Nothing in it is destroyed.
+class Arena
+{
+public:
+    Arena() = default;
+    Arena(const Arena&) = delete;
+    Arena& operator=(const Arena&) = delete;
+    template <class T>
+    T* make(std::size_t n)
+    {
+        static_assert(std::is_trivially_destructible<T>::value && alignof(T) <= 8, "");
+        const std::size_t bytes = (n * sizeof(T) + 7) & ~std::size_t(7);
+        if (bytes > std::size_t(end_ - at_))
+            more(bytes);
+        T* const p = reinterpret_cast<T*>(at_);
+        at_ += bytes;
+        return p;
+    }
+    template <class T>
+    T* make(std::size_t n, T v)
+    {
+        T* const p = make<T>(n);
+        std::uninitialized_fill_n(p, n, v);
+        return p;
+    }
+
+    /// A buffer for a `List`, one that was given back if there is any of its size.
+    void* take(std::size_t bytes)
+    {
+        const unsigned c = classOf(bytes);
+        if (Free* const f = free_[c]) {
+            free_[c] = f->next;
+            return f;
+        }
+        return make<char>(c < kSmall ? (std::size_t(c) + 1) * 16 : std::size_t(1) << (c - kSmall + kLeastLog));
+    }
+    void give(void* p, std::size_t bytes) noexcept
+    {
+        const unsigned c = classOf(bytes);
+        free_[c] = ::new (p) Free{free_[c]};
+    }
+    /// The one the lists of this thread are in: that of the job it is at. Null: buffers given back are left to their arena.
+    static Arena*& current() noexcept
+    {
+        static thread_local Arena* a = nullptr;
+        return a;
+    }
+    struct Use
+    {
+        Arena* const before = current();
+        explicit Use(Arena* a) noexcept { current() = a; }
+        ~Use() { current() = before; }
+        Use(const Use&) = delete;
+        Use& operator=(const Use&) = delete;
+    };
+
+private:
+    struct Free { Free* next; };
+    // Buffers come in sizes: by 16 bytes to a kilobyte, then each twice the last.
+    static constexpr unsigned kSmall = 64, kLeastLog = 11;
+    static unsigned classOf(std::size_t bytes) noexcept
+    {
+        if (bytes <= 1024)
+            return unsigned(bytes ? (bytes - 1) / 16 : 0);
+        return bytes <= 2048 ? kSmall : kSmall + 64 - unsigned(__builtin_clzll(bytes - 1)) - kLeastLog;
+    }
+    void more(std::size_t bytes)
+    {
+        const std::size_t size = std::max(bytes, kPiece);
+        pieces_.emplace_back(new char[size]);
+        at_ = pieces_.back().get();
+        end_ = at_ + size;
+    }
+    Free* free_[kSmall + 40] = {};
+    static constexpr std::size_t kPiece = 60 * 1024;
+    std::vector<std::unique_ptr<char[]>> pieces_;
+    char* at_ = nullptr;
+    char* end_ = nullptr;
+};
+
+template <class T>
+struct ListAlloc
+{
+    using value_type = T;
+    using is_always_equal = std::true_type;
+    ListAlloc() noexcept = default;
+    template <class U>
+    ListAlloc(const ListAlloc<U>&) noexcept
+    {}
+#if defined(__SANITIZE_ADDRESS__)
+    // (Each a buffer of its own, for the sanitizer to watch.)
+    T* allocate(std::size_t n) { return std::allocator<T>().allocate(n); }
+    void deallocate(T* p, std::size_t n) noexcept { std::allocator<T>().deallocate(p, n); }
+#else
+    T* allocate(std::size_t n) { return static_cast<T*>(Arena::current()->take(n * sizeof(T))); }
+    void deallocate(T* p, std::size_t n) noexcept
+    {
+        if (Arena* const a = Arena::current())
+            a->give(p, n * sizeof(T));
+    }
+#endif
+    friend bool operator==(const ListAlloc&, const ListAlloc&) noexcept { return true; }
+    friend bool operator!=(const ListAlloc&, const ListAlloc&) noexcept { return false; }
+};
+/// A vector in the arena of the job in hand: made, grown and freed without a lock, and gone with the job.
+template <class T>
+using List = std::vector<T, ListAlloc<T>>;
+template <class K, class V>
+using Map = std::map<K, V, std::less<K>, ListAlloc<std::pair<const K, V>>>;
+template <class K, class V, class H = std::hash<K>>
+using HashMap = std::unordered_map<K, V, H, std::equal_to<K>, ListAlloc<std::pair<const K, V>>>;
+
+/// Pieces of code to be made later: calls kept in buffers of its own, made in their order. One may add more.
+class Later
+{
+public:
+    Later() = default;
+    Later(const Later&) = delete;
+    Later& operator=(const Later&) = delete;
+    ~Later()
+    {
+        for (const Call& c : calls_)
+            c.end(c.f);
+    }
+    template <class F>
+    void push_back(F f)
+    {
+        static_assert(alignof(F) <= 8, "");
+        calls_.push_back({::new (room_.make<char>(sizeof(F))) F(std::move(f)), [](void* p) { (*static_cast<F*>(p))(); },
+                          [](void* p) { static_cast<F*>(p)->~F(); }});
+    }
+    std::size_t size() const noexcept { return calls_.size() - next_; }
+    bool empty() const noexcept { return size() == 0; }
+    void run()
+    {
+        const Call c = calls_[next_++];
+        c.run(c.f);
+    }
+
+private:
+    struct Call
+    {
+        void* f;
+        void (*run)(void*);
+        void (*end)(void*);
+    };
+    Arena room_;
+    std::vector<Call> calls_;
+    std::size_t next_ = 0;
+};
+
+/// A list in an `Arena` that does not grow.
+template <class T>
+struct Span
+{
+    T* data = nullptr;
+    std::uint32_t n = 0;
+    T* begin() const noexcept { return data; }
+    T* end() const noexcept { return data + n; }
+    std::uint32_t size() const noexcept { return n; }
+    bool empty() const noexcept { return n == 0; }
+    T& operator[](std::size_t i) const noexcept { return data[i]; }
+    void add(T v) noexcept { data[n++] = v; }  // (into room that was made)
+};
+
 struct FVal
 {
     enum Kind : std::uint8_t { Entry, Def, Phi, Undef } kind = Def;
     std::uint16_t reg = 0;
     std::uint32_t at = 0;  ///< Def: the instruction; Phi: the block
-    std::vector<Id> in;    ///< Phi: per predecessor
     Id alias = kNo;        ///< a phi of one value only: that value
+    Id* in = nullptr;      ///< Phi: per predecessor of the block
+};
+
+/// Values named one after the other.
+struct IdRange
+{
+    Id from = 0, to = 0;
+    struct At
+    {
+        Id v;
+        Id operator*() const noexcept { return v; }
+        At& operator++() noexcept { ++v; return *this; }
+        bool operator!=(At o) const noexcept { return v != o.v; }
+    };
+    At begin() const noexcept { return {from}; }
+    At end() const noexcept { return {to}; }
 };
 
 struct FBlock
 {
     std::uint32_t start = 0, end = 0;  ///< instructions [start, end); none for the root and for a block an edge got
     std::uint32_t last = kNo;          ///< its last instruction
-    std::vector<std::uint32_t> preds, succs;  ///< succs[0]: the way on, succs[1]: the jump's
+    Span<std::uint32_t> preds, succs;  ///< succs[0]: the way on, succs[1]: the jump's
     std::uint32_t idom = kNo;
     std::uint32_t loop = kNo;    ///< the head of the innermost loop it is in (itself, for a head)
     std::uint32_t depth = 0;
     bool header = false;
     bool cold = false;           ///< never run as far as the caches say: the code leaves where it starts
     Id defs = 0;                 ///< the values its instructions make: from this on, in order
-    std::vector<Id> phis;
-    std::vector<Id> nameIn, nameOut;  ///< per register: its value (kNo: not live)
-    ssa::Bits liveIn, liveOut;
+    IdRange phis;
+    Id* nameIn = nullptr;        ///< per register: its value (kNo: not live)
+    Id* nameOut = nullptr;
+    const std::uint64_t* liveIn = nullptr;  ///< registers, 64 to a word
+    const std::uint64_t* liveOut = nullptr;
 };
 
 /// What the code after an instruction wants of the number it makes (`Front::wants`).
@@ -82,6 +269,44 @@ enum : std::uint8_t {
 };
 }
 
+/// The registers an instruction reads and writes (`ssa::effects`).
+struct Eff
+{
+    Span<const std::uint16_t> rd, wr;
+};
+
+/// What the code from every root of a block takes from its bytecode: the blocks, their loops, what is live, what is wanted.
+/// It looks at the block, its caches and its profile, and at no cell.
+struct Facts
+{
+    const CodeBlock* code = nullptr;
+    const char* why = nullptr;  ///< refused: why
+    std::uint32_t whyAt = kNo;
+    std::uint32_t n = 0, nregs = 0, words = 0;
+    struct Block { std::uint32_t start, end, last; };
+    Span<Block> bbs;
+    std::uint32_t* bbOf = nullptr;       ///< per instruction: its block
+    struct Ways { std::uint32_t n, to[2]; };
+    Ways* succs = nullptr;               ///< per block
+    std::uint8_t* header = nullptr;      ///< per block
+    std::uint32_t* reached = nullptr;    ///< per block: `kNo` when no way from the entry leads there
+    std::uint8_t* never = nullptr;       ///< per block: has an instruction that has not run, by the notes nor by its traces
+    std::uint32_t* loop = nullptr;       ///< per block: the head of the innermost loop
+    std::uint32_t* outer = nullptr;      ///< per head: the head around it
+    const Eff* eff = nullptr;            ///< per instruction
+    std::uint8_t* wants = nullptr;       ///< per instruction that computes a number: `want`
+    std::uint64_t* in = nullptr;         ///< per block, `words` each: the registers live before and after it
+    std::uint64_t* out = nullptr;
+    std::uint64_t* def = nullptr;        ///< the registers it writes
+    std::uint64_t* scratch = nullptr;    ///< room for one such set
+    std::vector<std::vector<std::uint16_t>> heldSets;
+    std::vector<std::uint32_t> heldAt;   ///< as `ssa::Graph::heldAt`
+
+    const std::vector<std::uint16_t>& held(std::uint32_t i) const { return heldSets[heldAt.empty() ? 0 : heldAt[i]]; }
+};
+/// `notes`: per instruction, what earlier code from this tier found out (`note`).
+Facts factsOf(const CodeBlock& code, const std::vector<std::uint8_t>& notes, Arena& arena);
+
 struct Front
 {
     const CodeBlock* code = nullptr;
@@ -90,11 +315,9 @@ struct Front
     std::uint32_t whyAt = kNo;
     std::vector<FBlock> blocks;  ///< in the order the code is laid out: a block after its dominator
     std::vector<FVal> vals;
-    std::vector<opt::Effects> eff;       ///< per instruction
-    std::vector<std::uint8_t> wants;     ///< per instruction that computes a number: `want`
-    std::vector<Id> defOf;               ///< per instruction: the value of the first register it writes
-    std::vector<std::vector<std::uint16_t>> heldSets;
-    std::vector<std::uint32_t> heldAt;   ///< as `ssa::Graph::heldAt`
+    const Eff* eff = nullptr;             ///< per instruction
+    const std::uint8_t* wants = nullptr;  ///< per instruction that computes a number: `want`
+    const Facts* facts = nullptr;
 
     Id real(Id v) const
     {
@@ -102,12 +325,14 @@ struct Front
             v = vals[v].alias;
         return v;
     }
-    const std::vector<std::uint16_t>& held(std::uint32_t i) const { return heldSets[heldAt.empty() ? 0 : heldAt[i]]; }
-    std::vector<ssa::Bits> liveAfter(std::uint32_t b) const;
+    Span<Id> in(Id v) const { return {vals[v].in, blocks[vals[v].at].preds.n}; }  ///< a phi's
+    const std::vector<std::uint16_t>& held(std::uint32_t i) const { return facts->held(i); }
+    /// Into `out`, `Facts::words` for each instruction of block `b`: the registers live after it.
+    void liveAfter(std::uint32_t b, List<std::uint64_t>& out) const;
 };
 
-/// `notes`: per instruction, what earlier code from this tier found out (`note`).
-Front buildFront(const CodeBlock& code, std::uint32_t root, const std::vector<std::uint8_t>& notes);
+/// The code from `root` on. It names what `facts` and `arena` hold.
+Front buildFront(const Facts& facts, std::uint32_t root, Arena& arena);
 
 /// What an exit teaches about an instruction (`Tier1Code::graphNotes`).
 namespace note {
@@ -252,6 +477,7 @@ enum : std::uint16_t {
     X(LdElemAny, Tag, nf::Load | nf::Guard | nf::CCall)           \
     X(IsFn, I32, nf::Load)                                        \
     X(IsShape, I32, nf::Load)                                     \
+    X(IsCls, I32, nf::Load)                                       \
     X(IsTest, I32, nf::Load)                                      \
     X(LdStrLen, I32, nf::Pure)                                    \
     X(LdChar, I32, nf::Pure | nf::Guard)                          \
@@ -398,8 +624,8 @@ struct Unmade
 
 struct GBlock
 {
-    std::vector<Id> code;                     ///< phis first, the terminator last
-    std::vector<std::uint32_t> preds, succs;  ///< succs[0]: taken when the condition holds
+    List<Id> code;                     ///< phis first, the terminator last
+    List<std::uint32_t> preds, succs;  ///< succs[0]: taken when the condition holds
     std::uint32_t idom = kNo, loop = kNo, depth = 0;
     std::uint32_t bc = 0;
     bool header = false;
@@ -410,8 +636,8 @@ struct GBlock
 /// What a node that runs a template or a call does with the frame.
 struct CallFrame
 {
-    std::vector<std::uint16_t> reads;   ///< slots it reads, those of live cells (a scan looks there) with them
-    std::vector<std::uint16_t> writes;
+    List<std::uint16_t> reads;   ///< slots it reads, those of live cells (a scan looks there) with them
+    List<std::uint16_t> writes;
     std::uint32_t wipes = 0;            ///< the first slot that what it calls may use (the registers' number: none)
 };
 
@@ -435,7 +661,7 @@ struct PutRun
 struct CCallee
 {
     std::uint64_t fn = 0;
-    std::vector<std::int64_t> args;  ///< 0 to 3: that input; `kVm`: the VM; `kImm` and up: a number
+    List<std::int64_t> args;  ///< 0 to 3: that input; `kVm`: the VM; `kImm` and up: a number
     /// `exec` (1), `test` (2) or `match` (3) of a RegExp and a string: no call when the first unit refuses, and the callee
     /// gets as its last argument whether the call's own checks held.
     std::uint8_t regexp = 0;
@@ -466,26 +692,26 @@ struct GetEntry
 /// Int32s, or the addresses of cells; among those `strings`: one not in the table of names is looked up there.
 struct SwitchTable
 {
-    std::vector<std::uint64_t> keys;
+    List<std::uint64_t> keys;
     bool cells = false, strings = false;
 };
 
 struct Graph
 {
-    std::vector<SwitchTable> switches;  ///< by the `aux` of a `Switch`
-    std::vector<CCallee> callees;  ///< of `CallC`, by their `aux`
-    std::vector<std::vector<PutEntry>> puts;
-    std::vector<std::vector<GetEntry>> gets;
-    std::vector<std::vector<std::uint32_t>> sets;  ///< of shapes, in order: `CkShapes`, `IsShape` by their `aux`
+    List<SwitchTable> switches;  ///< by the `aux` of a `Switch`
+    List<CCallee> callees;  ///< of `CallC`, by their `aux`
+    List<List<PutEntry>> puts;
+    List<List<GetEntry>> gets;
+    List<List<std::uint32_t>> sets;  ///< of shapes, in order: `CkShapes`, `IsShape` by their `aux`
     std::vector<std::unique_ptr<PutRun>> runs;
     const CodeBlock* code = nullptr;
-    std::vector<Node> nodes;
-    std::vector<GBlock> blocks;  ///< in layout order, each after its dominator
-    std::vector<std::vector<Id>> lists;
-    std::vector<State> states;
-    std::vector<CallFrame> calls;  ///< of the nodes that run something (`runsCode`), by their `aux`
-    std::vector<std::pair<std::uint16_t, Id>> regs;  ///< register and value, of all states
-    std::vector<Unmade> unmade;
+    List<Node> nodes;
+    List<GBlock> blocks;  ///< in layout order, each after its dominator
+    List<List<Id>> lists;
+    List<State> states;
+    List<CallFrame> calls;  ///< of the nodes that run something (`runsCode`), by their `aux`
+    List<std::pair<std::uint16_t, Id>> regs;  ///< register and value, of all states
+    List<Unmade> unmade;
     const char* why = nullptr;
 
     Id real(Id v) const
@@ -586,14 +812,14 @@ struct Allocation
 {
     const char* why = nullptr;             ///< failed: why
     std::uint32_t slots = 0;               ///< stack slots of eight bytes
-    std::vector<Id> order;                 ///< the nodes as laid out
-    std::vector<std::uint32_t> placeOf;    ///< per node: its place in `order`
+    List<Id> order;                 ///< the nodes as laid out
+    List<std::uint32_t> placeOf;    ///< per node: its place in `order`
     struct Piece { std::uint32_t from, to; Loc loc; };
-    std::vector<std::vector<Piece>> pieces;  ///< per node: where its value is, by position (four to a place)
-    std::vector<std::vector<Move>> before;   ///< per place: moves made before the node, in parallel
-    std::vector<std::vector<Move>> atStart, atEnd;  ///< per block: the moves of its one way in, or of its one way out
-    std::vector<Loc> spill;                  ///< per node: where it is stored too as it is made, or `kNowhere`
-    std::vector<std::uint64_t> across;       ///< per place of a node with a call out of line: registers that live on over it
+    List<List<Piece>> pieces;  ///< per node: where its value is, by position (four to a place)
+    List<List<Move>> before;   ///< per place: moves made before the node, in parallel
+    List<List<Move>> atStart, atEnd;  ///< per block: the moves of its one way in, or of its one way out
+    List<Loc> spill;                  ///< per node: where it is stored too as it is made, or `kNowhere`
+    List<std::uint64_t> across;       ///< per place of a node with a call out of line: registers that live on over it
     std::uint64_t used = 0;                  ///< registers used at all
 
     Loc at(Id v, std::uint32_t pos) const

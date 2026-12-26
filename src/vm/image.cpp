@@ -21,7 +21,7 @@ namespace vm {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x494A534Cu;  // "LSJI"
-constexpr std::uint32_t kFormat = 7;  // 6: a block's name is in its body; the heads of a block's functions, then their bodies;
+constexpr std::uint32_t kFormat = 8;  // 7: a rest parameter that is only passed on has `kRestOnly` too; 6: a block's name is in its body; the heads of a block's functions, then their bodies;
                                       // 7: a stub's mapped parameters (`LazyInfo::upvalMapIndex`, `margsName`)
 
 /// A number that changes when the instruction set does: an image is for the build that wrote it.

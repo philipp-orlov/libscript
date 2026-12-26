@@ -1,0 +1,451 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The graph tier: the optimizing compiler for code that stays hot. Four steps, each in a file of its own:
+//
+//   graph_front.cpp  `Front`: SSA over the bytecode from one root (the function's entry, or one loop's head)
+//   graph_emit.inc   `Graph` made from it: typed low-level nodes, with what the profile says as guards; and at the end
+//                    the machine code
+//   graph_opt.cpp    value numbering, loads and checks that are known already, hoisting, stores to the frame
+//   graph_alloc.cpp  registers: a linear scan with splitting
+//
+// A guard leaves the code with a `State`: the bytecode instruction to go on at in the baseline code, and the value of each
+// register live there. Nothing is in the frame unless a node puts it there (`StFrame`): before a call or a template, the
+// registers it reads and each live cell, which a scan must find.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "opt_analysis.hpp"
+#include "script/internal/vm/bytecode.hpp"
+#include "ssa.hpp"
+
+namespace script {
+namespace internal {
+namespace vm {
+namespace graph {
+
+using Id = std::uint32_t;
+inline constexpr Id kNo = ~0u;
+
+/// How a value is held: a boxed value, an int32 (a truth value too: 0 or 1), a double, an address that is no cell.
+enum class Rep : std::uint8_t { None, Tag, I32, F64, Ptr };
+
+/// What a value can be: a set of these.
+namespace ty {
+enum : std::uint16_t {
+    Int = 1, Dbl = 2, Bool = 4, Undef = 8, Null = 16, Str = 32, Obj = 64, Sym = 128, Big = 256, Hole = 512, Uninit = 1024, Box = 2048,
+    Num = Int | Dbl, Cell = Str | Obj | Sym | Big | Box, Any = 0xFFF, None = 0,
+};
+}
+std::uint16_t typeOf(JSValue v) noexcept;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The front: SSA names over the bytecode.
+
+struct FVal
+{
+    enum Kind : std::uint8_t { Entry, Def, Phi, Undef } kind = Def;
+    std::uint16_t reg = 0;
+    std::uint32_t at = 0;  ///< Def: the instruction; Phi: the block
+    std::vector<Id> in;    ///< Phi: per predecessor
+    Id alias = kNo;        ///< a phi of one value only: that value
+};
+
+struct FBlock
+{
+    std::uint32_t start = 0, end = 0;  ///< instructions [start, end); none for the root and for a block an edge got
+    std::uint32_t last = kNo;          ///< its last instruction
+    std::vector<std::uint32_t> preds, succs;  ///< succs[0]: the way on, succs[1]: the jump's
+    std::uint32_t idom = kNo;
+    std::uint32_t loop = kNo;    ///< the head of the innermost loop it is in (itself, for a head)
+    std::uint32_t depth = 0;
+    bool header = false;
+    bool cold = false;           ///< never run as far as the caches say: the code leaves where it starts
+    std::vector<Id> phis;
+    std::vector<Id> nameIn, nameOut;  ///< per register: its value (kNo: not live)
+    ssa::Bits liveIn, liveOut;
+};
+
+struct Front
+{
+    const CodeBlock* code = nullptr;
+    std::uint32_t root = 0;      ///< the instruction the code starts at
+    const char* why = nullptr;   ///< refused: why
+    std::uint32_t whyAt = kNo;
+    std::vector<FBlock> blocks;  ///< in the order the code is laid out: a block after its dominator
+    std::vector<FVal> vals;
+    std::vector<opt::Effects> eff;       ///< per instruction
+    std::vector<Id> defOf;               ///< per instruction: the value of the first register it writes
+    std::vector<std::vector<std::uint16_t>> heldSets;
+    std::vector<std::uint32_t> heldAt;   ///< as `ssa::Graph::heldAt`
+
+    Id real(Id v) const
+    {
+        while (v != kNo && vals[v].alias != kNo)
+            v = vals[v].alias;
+        return v;
+    }
+    const std::vector<std::uint16_t>& held(std::uint32_t i) const { return heldSets[heldAt.empty() ? 0 : heldAt[i]]; }
+    std::vector<ssa::Bits> liveAfter(std::uint32_t b) const;
+};
+
+/// `notes`: per instruction, what earlier code from this tier found out (`note`).
+Front buildFront(const CodeBlock& code, std::uint32_t root, const std::vector<std::uint8_t>& notes);
+
+/// What an exit teaches about an instruction (`CodeBlock::graphNotes`).
+namespace note {
+enum : std::uint8_t {
+    NotInt = 1,    ///< a value taken for an int32 was another number
+    NotNum = 2,    ///< a value taken for a number was something else
+    Shape = 4,     ///< a receiver, an array's kind or a function was another
+    Ran = 8,       ///< the path the caches called cold has run
+    NoHoist = 16,  ///< a check made before the loop at this head has failed
+    Overflow = 32, ///< an int32 result did not fit
+    Miss = 64,     ///< an index out of bounds, a hole
+    Other = 128,
+};
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The graph.
+
+namespace nf {
+enum : std::uint16_t {
+    Pure = 1,       ///< the same inputs give the same value; no effect: may be shared and moved
+    Guard = 2,      ///< leaves the code with `state` when it fails
+    Load = 4,       ///< reads memory (`reads`)
+    Effect = 8,     ///< writes memory or runs something: stays where it is
+    Term = 16,      ///< ends a block
+    Call = 32,      ///< machine registers a call does not keep are gone after it
+    Cold = 64,      ///< may call the runtime out of line, with the registers kept (`state`: the frame it needs)
+    JsCall = 128,   ///< runs script: no register but those of `kKeptJs` lives across it
+    CCall = 256,    ///< calls a C function in line that makes no cell and runs no script
+};
+}
+
+// name, representation of the value, flags
+#define GRAPH_OPS(X)                                              \
+    X(Dead, None, 0)                                              \
+    X(KTag, Tag, nf::Pure)                                        \
+    X(KI32, I32, nf::Pure)                                        \
+    X(KF64, F64, nf::Pure)                                        \
+    X(KPtr, Ptr, nf::Pure)                                        \
+    X(Param, Tag, 0)                                              \
+    X(Phi, None, 0)                                               \
+    X(Proof, None, 0)                                             \
+    X(LdFrame, Tag, nf::Effect)                                   \
+    X(StFrame, None, nf::Effect)                                  \
+    X(BoxI32, Tag, nf::Pure)                                      \
+    X(BoxF64, Tag, nf::Pure)                                      \
+    X(BoxBool, Tag, nf::Pure)                                     \
+    X(UnboxI32, I32, nf::Pure | nf::Guard)                        \
+    X(UnboxNum, F64, nf::Pure | nf::Guard)                        \
+    X(UntagI32, I32, nf::Pure)                                    \
+    X(UntagBool, I32, nf::Pure)                                   \
+    X(I2F, F64, nf::Pure)                                         \
+    X(U2F, F64, nf::Pure)                                         \
+    X(F2I, I32, nf::Pure | nf::Guard)                             \
+    X(TruncF, I32, nf::Pure)                                      \
+    X(TruncTag, I32, nf::Pure | nf::Guard)                        \
+    X(AddI, I32, nf::Pure)                                        \
+    X(SubI, I32, nf::Pure)                                        \
+    X(MulI, I32, nf::Pure)                                        \
+    X(AndI, I32, nf::Pure)                                        \
+    X(OrI, I32, nf::Pure)                                         \
+    X(XorI, I32, nf::Pure)                                        \
+    X(ShlI, I32, nf::Pure)                                        \
+    X(ShrI, I32, nf::Pure)                                        \
+    X(UShrI, I32, nf::Pure)                                       \
+    X(AddIO, I32, nf::Pure | nf::Guard)                           \
+    X(SubIO, I32, nf::Pure | nf::Guard)                           \
+    X(MulIO, I32, nf::Pure | nf::Guard)                           \
+    X(DivIO, I32, nf::Pure | nf::Guard)                           \
+    X(ModIO, I32, nf::Pure | nf::Guard)                           \
+    X(NonNeg, I32, nf::Pure | nf::Guard)                          \
+    X(AbsIO, I32, nf::Pure | nf::Guard)                           \
+    X(MinI, I32, nf::Pure)                                        \
+    X(MaxI, I32, nf::Pure)                                        \
+    X(ClzI, I32, nf::Pure)                                        \
+    X(AddF, F64, nf::Pure)                                        \
+    X(SubF, F64, nf::Pure)                                        \
+    X(MulF, F64, nf::Pure)                                        \
+    X(DivF, F64, nf::Pure)                                        \
+    X(NegF, F64, nf::Pure)                                        \
+    X(AbsF, F64, nf::Pure)                                        \
+    X(SqrtF, F64, nf::Pure)                                       \
+    X(FloorF, F64, nf::Pure)                                      \
+    X(CeilF, F64, nf::Pure)                                       \
+    X(TruncFF, F64, nf::Pure)                                     \
+    X(RoundF, F64, nf::Pure)                                      \
+    X(FroundF, F64, nf::Pure)                                     \
+    X(MinF, F64, nf::Pure)                                        \
+    X(MaxF, F64, nf::Pure)                                        \
+    X(CallF1, F64, nf::Pure | nf::CCall)                          \
+    X(CallF2, F64, nf::Pure | nf::CCall)                          \
+    X(CmpI, I32, nf::Pure)                                        \
+    X(CmpF, I32, nf::Pure)                                        \
+    X(CmpT, I32, nf::Pure)                                        \
+    X(NotB, I32, nf::Pure)                                        \
+    X(Nullish, I32, nf::Pure)                                     \
+    X(Truth, I32, nf::Pure)                                       \
+    X(IsType, I32, nf::Pure)                                      \
+    X(StrictEq, I32, nf::Pure | nf::CCall)                        \
+    X(CkType, None, nf::Pure | nf::Guard)                         \
+    X(CkShape, None, nf::Load | nf::Guard)                        \
+    X(CkCls, None, nf::Load | nf::Guard)                          \
+    X(CkBits, None, nf::Pure | nf::Guard)                         \
+    X(CkNotBits, None, nf::Pure | nf::Guard)                      \
+    X(CkFn, None, nf::Load | nf::Guard)                           \
+    X(CkValid, None, nf::Load | nf::Guard)                        \
+    X(CkEpoch, None, nf::Load | nf::Guard)                        \
+    X(CkBound, None, nf::Pure | nf::Guard)                        \
+    X(CkTyped, None, nf::Load | nf::Guard)                        \
+    X(CkFlags, None, nf::Load | nf::Guard)                        \
+    X(CkI, None, nf::Pure | nf::Guard)                            \
+    X(CkHoleF, None, nf::Pure | nf::Guard)                        \
+    X(LdSlot, Tag, nf::Load)                                      \
+    X(LdOut, Ptr, nf::Load)                                       \
+    X(LdLen, I32, nf::Load)                                       \
+    X(LdPacked, I32, nf::Load)                                    \
+    X(LdElems, Ptr, nf::Load)                                     \
+    X(LdElem, Tag, nf::Load)                                      \
+    X(LdElemF, F64, nf::Load)                                     \
+    X(LdTyLen, I32, nf::Load)                                     \
+    X(LdTyData, Ptr, nf::Load)                                    \
+    X(LdTyped, None, nf::Load)                                    \
+    X(LdStrLen, I32, nf::Pure)                                    \
+    X(LdChar, I32, nf::Pure | nf::Guard)                          \
+    X(CharStr, Tag, nf::Pure | nf::Guard)                         \
+    X(LdUpBox, Tag, nf::Pure)                                     \
+    X(LdFnBox, Tag, nf::Pure)                                     \
+    X(LdFn, Tag, nf::Pure)                                        \
+    X(LdBox, Tag, nf::Load)                                       \
+    X(LdPoly, Tag, nf::Load | nf::Guard)                          \
+    X(InstOf, I32, nf::Load)                                      \
+    X(StSlot, None, nf::Effect | nf::Cold)                        \
+    X(StOut, None, nf::Effect | nf::Cold)                         \
+    X(StAdd, None, nf::Effect | nf::Cold)                         \
+    X(StBox, None, nf::Effect | nf::Cold)                         \
+    X(StTyped, None, nf::Effect)                                  \
+    X(StElemI, None, nf::Effect)                                  \
+    X(StElemF, None, nf::Effect)                                  \
+    X(StElemN, None, nf::Effect)                                  \
+    X(PutElem, None, nf::Effect | nf::Cold)                       \
+    X(ArrPush, I32, nf::Effect | nf::Cold)                        \
+    X(NewObj, Tag, nf::Effect | nf::Cold)                         \
+    X(NewArr, Tag, nf::Effect | nf::Cold)                         \
+    X(NewClos, Tag, nf::Effect | nf::Cold)                        \
+    X(NewBox, Tag, nf::Effect | nf::Cold)                         \
+    X(Generic, None, nf::Effect | nf::Call | nf::JsCall)          \
+    X(CallJs, Tag, nf::Effect | nf::Call | nf::JsCall)            \
+    X(Jump, None, nf::Term)                                       \
+    X(Br, None, nf::Term)                                         \
+    X(BrI, None, nf::Term)                                        \
+    X(BrF, None, nf::Term)                                        \
+    X(BrT, None, nf::Term)                                        \
+    X(BrGen, None, nf::Term | nf::Effect | nf::Call | nf::JsCall) \
+    X(Ret, None, nf::Term)                                        \
+    X(Leave, None, nf::Term | nf::Guard)                          \
+    X(Stop, None, nf::Term)
+
+enum class NOp : std::uint8_t {
+#define X(name, rep, flags) name,
+    GRAPH_OPS(X)
+#undef X
+    Count
+};
+
+struct OpInfo
+{
+    const char* name;
+    Rep rep;
+    std::uint16_t flags;
+};
+extern const OpInfo kOps[std::size_t(NOp::Count)];
+
+/// Kinds of memory, for what a load depends on and a store changes.
+namespace mm {
+enum : std::uint16_t {
+    Shape = 1,   ///< shapes, classes, where the slots outside a cell are
+    Slot = 2,    ///< the values of properties
+    Elem = 4,    ///< the elements of plain arrays
+    Len = 8,     ///< their length and where they are
+    Typed = 16,  ///< the elements of typed arrays
+    TyHdr = 32,  ///< their length and where they are
+    Box = 64,
+    Glob = 128,  ///< slots read by address, and validity cells
+    Epoch = 256,
+    Frame = 512, ///< the frame's registers
+    All = 511,
+};
+}
+
+/// Conditions, by arm64's numbers.
+enum Cc : std::uint8_t { EQ = 0, NE = 1, HS = 2, LO = 3, MI = 4, PL = 5, VS = 6, VC = 7, HI = 8, LS = 9, GE = 10, LT = 11, GT = 12, LE = 13 };
+
+struct Node
+{
+    NOp op = NOp::Dead;
+    Rep rep = Rep::None;
+    std::uint8_t cond = 0;      ///< a comparison's `Cc`; other small things
+    std::uint8_t flag = 0;      ///< `kF...`
+    std::uint16_t type = 0;     ///< `ty`: what the value can be
+    std::uint16_t uses = 0;     ///< counted when wanted (`countUses`), at most 0xFFFF
+    Id in[4] = {kNo, kNo, kNo, kNo};
+    std::uint32_t ext = kNo;    ///< more inputs: `Graph::lists` (a phi's, a call's)
+    std::uint32_t state = kNo;  ///< a guard's way out, a cold call's frame: `Graph::states`
+    std::uint32_t aux = 0;
+    std::uint64_t imm = 0;
+    std::uint32_t bc = 0;       ///< the instruction it is of, which an exit teaches something about
+    std::uint32_t block = 0;
+    Id alias = kNo;             ///< taken over by that node
+};
+inline constexpr std::uint8_t kFImm = 1;      ///< the second operand is `imm`
+inline constexpr std::uint8_t kFKnown = 2;    ///< the input is known to be a cell (an object): no test of it
+inline constexpr std::uint8_t kFDirty = 4;    ///< BoxF64: may be a NaN of another kind than the canonical one; MulIO: a zero may be negative
+inline constexpr std::uint8_t kFNum = 8;      ///< a store: the old value is a number (nothing to let go of)
+inline constexpr std::uint8_t kFYoung = 16;   ///< a store into an object made here with no scan since: young, or in the table
+inline constexpr std::uint8_t kFHoisted = 32; ///< a guard made before the loop it was in
+inline constexpr std::uint8_t kFPin = 64;     ///< stays in its block
+
+struct State
+{
+    std::uint32_t bc = 0;     ///< where the baseline code goes on
+    std::uint8_t kind = 0;    ///< 0: runs `bc` again; 1: goes on there as it is (nothing failed at `bc` itself)
+    std::uint32_t first = 0, count = 0;  ///< in `Graph::regs`
+};
+
+struct GBlock
+{
+    std::vector<Id> code;                     ///< phis first, the terminator last
+    std::vector<std::uint32_t> preds, succs;  ///< succs[0]: taken when the condition holds
+    std::uint32_t idom = kNo, loop = kNo, depth = 0;
+    std::uint32_t bc = 0;
+    bool header = false;
+    bool gone = false;
+    std::uint32_t state = kNo;  ///< what holds at its end, for what is moved there: before a loop, the way out to its head
+};
+
+/// What a node that runs a template or a call does with the frame.
+struct CallFrame
+{
+    std::vector<std::uint16_t> reads;   ///< slots it reads, those of live cells (a scan looks there) with them
+    std::vector<std::uint16_t> writes;
+    std::uint32_t wipes = 0;            ///< the first slot that what it calls may use (the registers' number: none)
+};
+
+struct Graph
+{
+    const CodeBlock* code = nullptr;
+    std::vector<Node> nodes;
+    std::vector<GBlock> blocks;  ///< in layout order, each after its dominator
+    std::vector<std::vector<Id>> lists;
+    std::vector<State> states;
+    std::vector<CallFrame> calls;  ///< of the nodes that run something (`runsCode`), by their `aux`
+    std::vector<std::pair<std::uint16_t, Id>> regs;  ///< register and value, of all states
+    const char* why = nullptr;
+
+    Id real(Id v) const
+    {
+        while (v != kNo && nodes[v].alias != kNo)
+            v = nodes[v].alias;
+        return v;
+    }
+    Node& at(Id v) { return nodes[v]; }
+    const Node& at(Id v) const { return nodes[v]; }
+    std::uint16_t flags(Id v) const { return kOps[std::size_t(nodes[v].op)].flags; }
+    template <class F>
+    void eachIn(const Node& n, F&& f) const
+    {
+        for (Id v : n.in)
+            if (v != kNo)
+                f(v);
+        if (n.ext != kNo)
+            for (Id v : lists[n.ext])
+                if (v != kNo)
+                    f(v);
+    }
+    template <class F>
+    void eachState(const Node& n, F&& f) const
+    {
+        if (n.state != kNo)
+            for (std::uint32_t k = states[n.state].first, e = k + states[n.state].count; k < e; ++k)
+                f(regs[k].first, regs[k].second);
+    }
+    std::string dump() const;
+};
+
+inline bool runsCode(NOp op) noexcept { return op == NOp::Generic || op == NOp::CallJs || op == NOp::BrGen; }
+/// The memory a node reads (a load, a check) and writes.
+std::uint16_t readsOf(const Node& n) noexcept;
+std::uint16_t writesOf(const Node& n) noexcept;
+
+/// The passes, in their order. `trace`: a name printed with each pass (debug builds).
+void optimize(Graph& g, const std::vector<std::uint8_t>& notes);
+/// Every use names a node that dominates it, every phi has an input per way in...: null when so, else what is wrong.
+const char* verify(const Graph& g);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Registers.
+
+/// Where a value is: a machine register (arm64's number; 32 more for a double one), a place on the stack (-1 - slot), a
+/// register of the frame (kFrameLoc - r), or nowhere (a constant, made where it is wanted).
+using Loc = std::int32_t;
+inline constexpr Loc kNowhere = INT32_MIN;
+inline constexpr Loc kFrameLoc = -100000;
+inline constexpr bool isReg(Loc l) { return l >= 0; }
+
+/// What a node wants of registers, asked of the emitter (graph_emit.inc).
+struct Wants
+{
+    std::uint64_t early = 0;  ///< written while the inputs are still wanted: no input is there, nothing lives across there
+    std::uint64_t late = 0;   ///< written after the inputs are read
+    std::uint8_t regIn = 15;  ///< which of `in` must be in registers (the others may be anywhere)
+    bool outEarly = false;    ///< the result is written while the inputs are still wanted
+    bool stateLate = false;   ///< the way out is taken after the result is written
+    Loc out = kNowhere;       ///< the register the result should be in
+};
+
+struct Move
+{
+    Loc from, to;
+    Id value;  ///< what moves: a constant when `from` is `kNowhere`
+};
+
+struct Allocation
+{
+    const char* why = nullptr;             ///< failed: why
+    std::uint32_t slots = 0;               ///< stack slots of eight bytes
+    std::vector<Id> order;                 ///< the nodes as laid out
+    std::vector<std::uint32_t> placeOf;    ///< per node: its place in `order`
+    struct Piece { std::uint32_t from, to; Loc loc; };
+    std::vector<std::vector<Piece>> pieces;  ///< per node: where its value is, by position (four to a place)
+    std::vector<std::vector<Move>> before;   ///< per place: moves made before the node, in parallel
+    std::vector<std::vector<Move>> atStart, atEnd;  ///< per block: the moves of its one way in, or of its one way out
+    std::vector<Loc> spill;                  ///< per node: where it is stored too as it is made, or `kNowhere`
+    std::vector<std::uint64_t> across;       ///< per place of a node with a call out of line: registers that live on over it
+    std::uint64_t used = 0;                  ///< registers used at all
+
+    Loc at(Id v, std::uint32_t pos) const
+    {
+        for (const Piece& p : pieces[v])
+            if (p.from <= pos && pos < p.to)
+                return p.loc;
+        return kNowhere;
+    }
+    /// Where an input of the node at `place` is; where its result goes.
+    Loc in(Id v, std::uint32_t place) const { return at(v, 4 * place + 1); }
+    Loc out(Id v) const { return pieces[v].empty() ? kNowhere : pieces[v].front().loc; }
+};
+
+using WantsFn = Wants (*)(const Graph& g, const Node& n);
+Allocation allocate(Graph& g, WantsFn wants, std::uint64_t registers);
+
+}  // namespace graph
+}  // namespace vm
+}  // namespace internal
+}  // namespace script

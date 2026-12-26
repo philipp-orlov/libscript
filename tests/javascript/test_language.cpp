@@ -6649,7 +6649,7 @@ TEST(deleteOfAnOptionalChainAndEvalThroughALocalName)
 #if !defined(__SANITIZE_ADDRESS__)
     // A source that the parser has no memory for is a RangeError that the program can catch. (Under the address
     // sanitizer a node is an allocation of its own, as `Node::operator new` has it, so the pool of the parser does not fill.)
-    CHECK_EQ(js("var s = '{}'; for (var i = 0; i < 22; i++) s += s; var r; try { eval(s); r = 'no'; } catch (e) { r = e.name; } r"),
+    CHECK_EQ(js("var s = '{}'; for (var i = 0; i < 24; i++) s += s; var r; try { eval(s); r = 'no'; } catch (e) { r = e.name; } r"),
              std::string("RangeError"));
 #endif
 }

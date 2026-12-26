@@ -1027,6 +1027,12 @@ struct VM : EngineRuntime, RealmState
     const std::uint32_t* interruptSet = nullptr;
     /// Calls (and loop back edges) of a function before the baseline compiler translates it; 0 keeps everything interpreted.
     std::uint32_t tier1Threshold = 0;
+    /// Counts a call of code that has no compiled code: whether it is time to make it. Long code waits longer: the time to
+    /// compile grows with its length, and code that runs straight through gains little from each call.
+    bool callsMature(CodeBlock* c) const noexcept
+    {
+        return tier1Threshold && ++c->hotness >= tier1Threshold + (tier1Threshold > 1 ? std::uint32_t(c->code.size() / 64) : 0);
+    }
     /// Entries and loop back edges of baseline code before the optimizing compiler is asked; 0 leaves it off.
     std::int32_t tier2Threshold = 0;
     /// Whether an array a program makes empty (`[]`, `new Array(n)`) starts as one of int32s (`JSArray`).

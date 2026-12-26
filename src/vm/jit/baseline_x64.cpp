@@ -1886,7 +1886,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
         return {handOver(vm, vm.makeGenerator(f, R[base + 1], &R[base + 2], argc, awaitsResult(fr->pc, ins->a)).bits), 1};
     }
     if (!c->tier1) {
-        if (c->tier1Failed || !vm.tier1Threshold || ++c->hotness < vm.tier1Threshold)
+        if (c->tier1Failed || !vm.callsMature(c))
             return {0, 0};
         if (tierUpBlock(vm, runs, c) != c)
             return {0, 0};

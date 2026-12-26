@@ -9205,8 +9205,8 @@ void* makeTrapStub(TrapSet::Which which, bool any)
     a.push(R9);
     a.push(R9);
     if (any) {
-        // A string that is an atom, or a symbol; for a small integer the name the VM keeps for it.
-        Label text;
+        // A string that is an atom, or a symbol; for a small integer the name the VM keeps for it. (No trap sees a private name.)
+        Label text, string;
         a.cmp(RDX, R14);
         a.jcc(CB, text);
         a.mov32(RDX, RDX);
@@ -9221,7 +9221,11 @@ void* makeTrapStub(TrapSet::Which which, bool any)
         a.test(RDX, R15);
         a.jcc(CNE, no);
         a.cmpI8(mem(RDX, kGcKind), std::uint8_t(detail::CellKind::Symbol));
+        a.jcc(CNE, string);
+        a.cmpI8(mem(RDX, std::int32_t(offsetof(ecmascript::SymbolCell, isPrivate))), 0);
         a.jcc(CE, known);
+        a.jmp(no);
+        a.bind(string);
         a.cmpI8(mem(RDX, kGcKind), std::uint8_t(detail::CellKind::String));
         a.jcc(CNE, no);
         a.cmpI8(mem(RDX, kStrInterned), 0);

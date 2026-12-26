@@ -92,7 +92,7 @@ struct JSObject
     static constexpr std::uint8_t kPromiseSlots = 0;
     static constexpr std::size_t kRegExpStateBytes = 24;
     /// The native state an object keeps in its own cell, after its slots in place (a promise's, a RegExp's), or null.
-    NativeState* embeddedState() noexcept
+    [[gnu::always_inline]] NativeState* embeddedState() noexcept
     {
         if (cls() == ObjClass::Generator || cls() == ObjClass::AsyncGenerator || cls() == ObjClass::Iterator || cls() == ObjClass::Map || cls() == ObjClass::Set ||
             cls() == ObjClass::Date) {

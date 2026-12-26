@@ -1064,6 +1064,16 @@ JSValue* JSObject::findOwn(VM& vm, Key key, std::uint8_t* attrs)
     return i < 0 ? nullptr : slotAt(std::uint32_t(i));
 }
 
+void JSObject::wantsRoom(Shape* s) noexcept
+{
+    if (s->count >= h.aux && !isProto() && cls() == ObjClass::Plain) {
+        const std::uint32_t want = s->count + 1;
+        const std::uint8_t hint = want <= 8 ? 8 : want <= 16 ? 16 : 24;
+        if (s->root && s->root->base && s->root->base->slotHint < hint)
+            s->root->base->slotHint = hint;
+    }
+}
+
 void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
 {
     if (key == vm.atoms.symHasInstance) [[unlikely]]
@@ -1084,13 +1094,7 @@ void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
             addProperty(vm, key, value, attrs);
             return;
         }
-        if (s->count >= h.aux && !isProto() && cls() == ObjClass::Plain) {
-            // Past the slots in place: `new` gives the next objects of this tree more (an add then stays a cached one).
-            const std::uint32_t want = s->count + 1;
-            const std::uint8_t hint = want <= 8 ? 8 : want <= 16 ? 16 : 24;
-            if (s->root && s->root->base && s->root->base->slotHint < hint)
-                s->root->base->slotHint = hint;
-        }
+        wantsRoom(s);
         reserveSlot(vm, s->count);
         *slotAt(s->count) = value;
         h.shape = next->id;

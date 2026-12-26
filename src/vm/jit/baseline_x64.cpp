@@ -2232,7 +2232,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaReflect(VM* vm, std::uint64_t
         const MegaEntry& e = vm->megaRead[VM::megaSlot(asObject(o)->h.shape, k.asCell())];
         return megaGet(*vm, asObject(o), k.asCell(), &found) ? JSValue::boolean(e.index != VM::kMegaAbsent).bits : 0;
     }
-    return megaGet(*vm, asObject(o), k.asCell(), &found) ? found.bits : 0;
+    return !megaByGetter(*vm, asObject(o), k.asCell()) && megaGet(*vm, asObject(o), k.asCell(), &found) ? found.bits : 0;
 }
 
 /// `s.charAt(i)` for the SSA tier: the string the VM keeps for a unit below 256 (borrowed), or 0 when it is not that case.
@@ -2477,7 +2477,7 @@ constexpr std::int32_t kSuperSlot = std::int32_t(offsetof(SuperCache, slot));
 constexpr std::int32_t kMegaShape = std::int32_t(offsetof(MegaEntry, shape)), kMegaIndex = std::int32_t(offsetof(MegaEntry, index)),
                        kMegaKey = std::int32_t(offsetof(MegaEntry, key)), kMegaHolder = std::int32_t(offsetof(MegaEntry, holder)),
                        kMegaValid = std::int32_t(offsetof(MegaEntry, validity)),
-                       kMegaNoKey = std::int32_t(offsetof(MegaEntry, absent));
+                       kMegaNoKey = std::int32_t(offsetof(MegaEntry, absent)), kMegaVal = std::int32_t(offsetof(MegaEntry, value));
 constexpr std::int32_t kIcShape = std::int32_t(offsetof(InlineCache, shape));
 constexpr std::int32_t kIcIndex = std::int32_t(offsetof(InlineCache, index));
 constexpr std::int32_t kIcNext = std::int32_t(offsetof(InlineCache, next));
@@ -8606,13 +8606,16 @@ void Baseline::megaFind(const std::uint32_t* mix, Label& bad)
     a_.jcc(CNE, bad);
     a_.cmp(RCX, mem(RDX, kMegaKey));
     a_.jcc(CNE, bad);
-    Label own;
+    Label own, same;
+    a_.mov(RSI, mem(RDX, kMegaValid));  // (none for what the shape alone says)
+    a_.test(RSI, RSI);
+    a_.jcc(CE, same);
+    a_.cmpI32(mem(RSI, kValidityValid), 0);
+    a_.jcc(CE, bad);
+    a_.bind(same);
     a_.mov(RDI, mem(RDX, kMegaHolder));
     a_.test(RDI, RDI);
     a_.jcc(CE, own);
-    a_.mov(RSI, mem(RDX, kMegaValid));
-    a_.cmpI32(mem(RSI, kValidityValid), 0);
-    a_.jcc(CE, bad);
     a_.mov(RSI, mem(RDX, kMegaNoKey));
     a_.test(RSI, RSI);
     a_.jcc(CE, own);
@@ -8639,8 +8642,8 @@ void Baseline::megaLoad()
     a_.mov32(RSI, mem(RDX, kMegaIndex));
     a_.test(RDI, RDI);
     a_.jcc(CE, own);
-    a_.aluI32(7, RSI, std::int32_t(VM::kMegaAbsent));
-    a_.jcc(CE, absent);
+    a_.aluI32(7, RSI, std::int32_t(VM::kMegaValue));
+    a_.jcc(CAE, absent);
     a_.mov(RAX, RDI);
     a_.bind(own);
     a_.movzx8(RDI, mem(RAX, kHdrAux));
@@ -8654,7 +8657,7 @@ void Baseline::megaLoad()
     a_.mov(RAX, mem(RDX, RSI, 8));
     a_.jmp(have);
     a_.bind(absent);
-    a_.movImm(RAX, kUndefined);
+    a_.mov(RAX, mem(RDX, kMegaVal));
     a_.bind(have);
 }
 
@@ -8673,7 +8676,7 @@ const ReadStubs& readStubs()
     static ReadStubs result = [] {
         ReadStubs st;
         Asm a;
-        Label table, miss, out, own, held, slots, absent;
+        Label table, miss, out, own, held, slots, absent, same;
         a.mov32(RSI, mem(RCX, kIcShape));
         a.alu32(7, RSI, mem(RAX, 0));
         a.jcc(CNE, table);
@@ -8719,12 +8722,15 @@ const ReadStubs& readStubs()
         a.jcc(CNE, miss);
         a.cmp(RCX, mem(RDX, kMegaKey));
         a.jcc(CNE, miss);
+        a.mov(RSI, mem(RDX, kMegaValid));  // (none for what the shape alone says)
+        a.test(RSI, RSI);
+        a.jcc(CE, same);
+        a.cmpI32(mem(RSI, kValidityValid), 0);
+        a.jcc(CE, miss);
+        a.bind(same);
         a.mov(RDI, mem(RDX, kMegaHolder));
         a.test(RDI, RDI);
         a.jcc(CE, own);
-        a.mov(RSI, mem(RDX, kMegaValid));
-        a.cmpI32(mem(RSI, kValidityValid), 0);
-        a.jcc(CE, miss);
         a.mov(RSI, mem(RDX, kMegaNoKey));
         a.test(RSI, RSI);
         a.jcc(CE, held);
@@ -8733,8 +8739,8 @@ const ReadStubs& readStubs()
         // What the entry says the object has (`Baseline::megaLoad`).
         a.bind(held);
         a.mov32(RSI, mem(RDX, kMegaIndex));
-        a.aluI32(7, RSI, std::int32_t(VM::kMegaAbsent));
-        a.jcc(CE, absent);
+        a.aluI32(7, RSI, std::int32_t(VM::kMegaValue));
+        a.jcc(CAE, absent);
         a.mov(RAX, RDI);
         a.jmp(slots);
         a.bind(own);
@@ -8747,7 +8753,7 @@ const ReadStubs& readStubs()
         a.movImm(RDX, 1);
         a.ret();
         a.bind(absent);
-        a.movImm(RAX, kUndefined);
+        a.mov(RAX, mem(RDX, kMegaVal));
         a.movImm(RDX, 1);
         a.ret();
         a.bind(miss);

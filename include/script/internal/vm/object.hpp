@@ -138,6 +138,9 @@ struct JSObject
     std::uint32_t propertyCount(VM& vm) noexcept;
     /// The slot of an own property, or null; `attrs` receives its attributes.
     JSValue* findOwn(VM& vm, Key key, std::uint8_t* attrs = nullptr);
+    /// This object, of shape `s`, gains a property: past the slots in place, `new` gives the next objects of this tree more
+    /// (an add then stays a cached one).
+    void wantsRoom(Shape* s) noexcept;
     /// Define an own data property, taking the count `value` carries: adds it, or replaces the value and attributes.
     void putOwn(VM& vm, Key key, JSValue value, std::uint8_t attrs = attr::kDefault);
     /// Remove an own property. False when it is not configurable; true when it is gone or was never there.
@@ -693,6 +696,13 @@ bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept;
 /// `o.key = v` when that writes a data property of `o`'s own or adds one, with nothing of the program's run: by the megamorphic
 /// table, which learns it. False with nothing done otherwise.
 bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept;
+/// Whether the table's answer for `key` on `o` is that of a getter: with another receiver it may be another.
+bool megaByGetter(const VM& vm, const JSObject* o, Key key) noexcept;
+/// Whether the accessor `pair` has a getter the table can answer for: `get x() { return this.name; }` (`name`), or one constant (`value`).
+bool plainGetter(VM& vm, JSValue pair, Key* name, JSValue* value) noexcept;
+/// `o` gains the `n` properties `names`, from slot `first` on, all of them in place: the megamorphic store cache keeps the step
+/// under `key`. `v` is the value of the first; the caller stores the others next. False with nothing done when an add is no plain one.
+bool megaPutRun(VM& vm, JSObject* o, Key key, const Key* names, std::uint32_t n, std::uint32_t first, JSValue v) noexcept;
 void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept;
 /// The message of a read of a property of null or undefined, naming the property as V8 does: "Cannot read properties of
 /// undefined (reading 'x')". `key` is a property key or the value an element read was given.

@@ -74,7 +74,9 @@ struct MegaEntry
     JSObject* holder;
     ValidityCell* validity;
     ValidityCell* absent;  ///< a dictionary receiver's (`Dictionary::absent`): it has not gained a key since
-    std::uint64_t spare[3];
+    JSValue value;         ///< what a read finds where `index` is no slot (`VM::kMegaValue`, `kMegaAbsent`)
+    std::uint64_t getter;  ///< a getter of the prototypes answers so (a slot of the receiver, or `value`): no property of the object's own
+    std::uint64_t spare;
 };
 
 /// Where the handlers of one shape have the traps most asked for (`VM::trapSets`).
@@ -918,7 +920,7 @@ struct VM : EngineRuntime, RealmState
     void retainValidity(ValidityCell* cell) noexcept { ++cell->refs; }
     /// The megamorphic read cache: one table for every read site, by shape and key, that compiled code probes when the
     /// shapes it was made for do not match (`megaSlot` places an entry). Filled by the runtime after a read it could cache.
-    static constexpr unsigned kMegaBits = 11;
+    static constexpr unsigned kMegaBits = 12;
     MegaEntry* megaRead = nullptr;
     /// The same, made if there is none yet. Null when there is no memory for it.
     MegaEntry* megaTable() noexcept
@@ -929,9 +931,17 @@ struct VM : EngineRuntime, RealmState
     }
     /// The same for stores: what a store site that saw more shapes than its cache holds (`InlineCache::kMegaSite`) does.
     MegaStore* megaStores = nullptr;
+    MegaStore* storeTable() noexcept
+    {
+        if (!megaStores)
+            megaStores = static_cast<MegaStore*>(std::calloc(std::size_t(1) << kMegaBits, sizeof(MegaStore)));
+        return megaStores;
+    }
     /// `MegaEntry::index` of a key that no object of the shape has, nor its prototypes (`holder` is the first of them, or
     /// `Object.prototype` when there are none).
     static constexpr std::uint32_t kMegaAbsent = 0xFFFFFFFFu;
+    /// The same of a getter that has one answer.
+    static constexpr std::uint32_t kMegaValue = 0xFFFFFFFEu;
     static std::uint32_t megaKeyMix(const void* key) noexcept
     {
         return std::uint32_t((reinterpret_cast<std::uintptr_t>(key) >> 4) * 0x85EBCA6Bu);

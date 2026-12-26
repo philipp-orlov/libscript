@@ -813,7 +813,16 @@ stay cached. A program that makes more than 512 new shapes in this way gets dict
 objects do.
 
 A site that sees more shapes than that is marked megamorphic (`InlineCache::flags`) and reads through one table for the VM
-(2,048 entries, `VM::kMegaBits`), keyed by shape and name. Only marked sites use the table.
+(4,096 entries, `VM::kMegaBits`), keyed by shape and name. An entry says where the value is: a slot of the object, a slot of
+an object it inherits from, or nowhere. It also answers for an inherited getter that returns one field or one constant
+(`plainGetter`): `MegaEntry::getter` marks it, because the answer is not the same for another receiver
+(`Reflect.get(o, k, receiver)`, `megaByGetter`). An entry with a validity cell holds while the cell is valid. A new getter
+on a prototype ends the validity of its chain.
+In optimized code, a read (`LdPoly`) or a store (`StPoly`) of more shapes than its cases goes on in the tables. A marked site
+goes to the table at once (`kFMega`). `o[k]` under names uses the same nodes, with the key from a register.
+Stores one after another that give an object new names are one step (`megaPutRun`).
+`LdPoly` never answers for elements or the length of an array, because it does not say that it reads them. Sites that see
+arrays and other objects under names call `graphReadKeyed`, which the optimizer does not move.
 A store site is marked in the same way and stores through a table of its own (`VM::megaStores`): a write to an own slot, or
 an add with the shape after it and the validity cell of the chain. Compiled code calls one routine for it (`storeStub`),
 which leaves the last count of an old value to the runtime. A constructor that many classes extend is such a site.

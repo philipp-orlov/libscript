@@ -22,6 +22,13 @@ static std::uint64_t graphReadAny(VM* vm, std::uint64_t cell, Key key) noexcept
     megaLearnRead(*vm, o, key);
     return megaGet(*vm, o, key, &found) ? found.bits : 0;
 }
+/// What `key` reads on `value`, a number or a truth value too: 0 when that is not a plain read.
+static std::uint64_t graphReadValue(VM* vm, std::uint64_t value, Key key) noexcept
+{
+    const JSValue v = JSValue::raw(value);
+    JSObject* const proto = v.isNumber() ? vm->protos.number : v.isBool() ? vm->protos.boolean : nullptr;
+    return proto ? graphReadAny(vm, toJSValue(proto).bits, key) : graphReadAny(vm, value, key);
+}
 /// Element `i` of the typed array `cell`: a number, or 0 for what is not that.
 static std::uint64_t graphTypedRead(std::uint64_t cell, std::uint32_t i) noexcept
 {
@@ -36,18 +43,59 @@ static std::uint64_t graphNameOf(std::uint64_t cell, VM* vm) noexcept
     StringCell* const s = vm->ctx.findInterned(asString(JSValue::raw(cell))->text());
     return s ? JSValue::cell(s).bits : 0;
 }
-/// What `cell[name]` reads, `name` a name the program made already: 0 when that is no plain read.
+/// What `cell[name]` reads, `name` anything but an object: 0 when that is no plain read.
 static std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t name) noexcept
 {
     const JSValue k = JSValue::raw(name);
-    if (!(isString(k) ? asString(k)->interned : isSymbol(k) && !static_cast<ecmascript::SymbolCell*>(k.asCell())->isPrivate))
-        return 0;
-    if (JSObject* const o = isObject(JSValue::raw(cell)) ? asObject(JSValue::raw(cell)) : nullptr; o && o->cls() == ObjClass::Plain && o->isDictionary(*vm)) {
-        std::uint8_t attrs = 0;
-        if (const JSValue* slot = o->findOwn(*vm, k.asCell(), &attrs); slot && !(attrs & attr::kAccessor))
-            return slot->bits;
+    if (isString(k) ? asString(k)->interned : isSymbol(k) && !static_cast<ecmascript::SymbolCell*>(k.asCell())->isPrivate) {
+        if (const std::uint64_t found = scriptVmJitDictRead(vm, cell, name))
+            return found;
+        if (const std::uint64_t found = graphReadAny(vm, cell, k.asCell()))
+            return found;
     }
-    return graphReadAny(vm, cell, k.asCell());
+    return scriptVmJitKeyedRead(vm, cell, name);
+}
+
+/// The same of an array too, whose elements and length it reads: for a step that is not moved.
+static std::uint64_t graphReadKeyed(VM* vm, std::uint64_t cell, std::uint64_t name) noexcept
+{
+    const JSValue base = JSValue::raw(cell), k = JSValue::raw(name);
+    if (!isObject(base) || asObject(base)->cls() != ObjClass::Array)
+        return graphReadNamed(vm, cell, name);
+    const auto* const a = static_cast<const JSArray*>(asObject(base));
+    std::uint32_t at = 0;
+    if (k.isInt32() ? k.asInt32() >= 0 : isString(k) && !asString(k)->isRope() && arrayIndexOf(k.asCell(), &at)) {
+        at = k.isInt32() ? std::uint32_t(k.asInt32()) : at;
+        return at < a->length && !a->holeAt(at) ? a->get(at).bits : 0;
+    }
+    return isString(k) && k.asCell() == vm->atoms.length ? JSValue::boxNumber(double(a->length)).bits : graphReadNamed(vm, cell, name);
+}
+/// `Reflect.get(o, k, receiver)`, which a getter answers for the receiver.
+static std::uint64_t graphReflectGet(VM* vm, std::uint64_t o, std::uint64_t key) noexcept
+{
+    const std::uint64_t found = graphReadKeyed(vm, o, key);
+    return found && JSValue::raw(key).isCell() && megaByGetter(*vm, asObject(JSValue::raw(o)), JSValue::raw(key).asCell()) ? 0 : found;
+}
+/// `Reflect.has(o, k)` of a name: true or false, or 0 for what the native has to say.
+static std::uint64_t graphReflectHas(VM* vm, std::uint64_t o, std::uint64_t key) noexcept
+{
+    const JSValue k = JSValue::raw(key);
+    if (const std::uint64_t known = scriptVmSsaReflect(vm, o, key, 2); known || !isObject(JSValue::raw(o)) || !k.isCell() || !(isSymbol(k) || (isString(k) && asString(k)->interned)))
+        return known;
+    megaLearnRead(*vm, asObject(JSValue::raw(o)), k.asCell());
+    return scriptVmSsaReflect(vm, o, key, 2);
+}
+/// `Array.isArray(v)`: true or false, or 0 for a proxy that has been revoked.
+static std::uint64_t graphIsArray(std::uint64_t value) noexcept
+{
+    JSValue v = JSValue::raw(value);
+    while (isObject(v) && proxyOf(asObject(v))) {
+        const ProxyState* const p = proxyOf(asObject(v));
+        if (!isObject(p->handler))
+            return 0;
+        v = p->target;
+    }
+    return JSValue::boolean(isArrayExotic(v)).bits;
 }
 
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -950,6 +998,42 @@ struct GraphLower
         def(konst(f));
         return true;
     }
+    /// What `o` reads by the megamorphic table: under `name`, or (0) under the key `k`.
+    Id readTable(Id o, Id k, Id tok, std::uint64_t name)
+    {
+        using namespace graph;
+        const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, k, tok);
+        const auto none = std::find_if(G.gets.begin(), G.gets.end(), [](const std::vector<GetEntry>& e) { return e.empty(); });
+        at(v).aux = std::uint32_t(none - G.gets.begin());
+        if (none == G.gets.end())
+            G.gets.emplace_back();
+        at(v).flag |= kFTable | kFMega;
+        at(v).imm = name;
+        return v;
+    }
+    /// Whether the table can hold what a place with the cache `ic` reads: no getter that runs.
+    bool tableAnswers(const InlineCache& ic) const
+    {
+        for (std::uint8_t k = 0; ic.pad && k < code.poly[ic.pad - 1].n; ++k) {
+            const PolyEntry& e = code.poly[ic.pad - 1].e[k];
+            Key name;
+            JSValue value;
+            if (e.kind == PolyEntry::OwnAccessor ||
+                (e.kind == PolyEntry::ProtoAccessor && (!B.liveShape(e.shape) || !e.validity || !e.validity->valid || !plainGetter(B.vm_, *e.holder->slotAt(e.index), &name, &value))))
+                return false;
+        }
+        return true;
+    }
+    bool metData(std::uint16_t id) const
+    {
+        const InlineCache* const ic = id == kNoCache ? nullptr : &code.caches[id];
+        if (!ic || ic->next || code.atoms[code.code[i_].c] == B.vm_.atoms.length)
+            return false;
+        const PolyCache* const pc = ic->pad ? &code.poly[ic->pad - 1] : nullptr;
+        return (ic->shape || (pc && pc->n)) && (!pc || std::all_of(pc->e, pc->e + pc->n, [](const PolyEntry& e) {
+                   return e.kind == PolyEntry::OwnData || e.kind == PolyEntry::ProtoData || e.kind == PolyEntry::Absent;
+               }));
+    }
     bool getProp()
     {
         using namespace graph;
@@ -960,16 +1044,31 @@ struct GraphLower
             return true;
         std::uint64_t bits = 0;
         std::vector<Baseline::ReadEntry> es = B.ssaReadEntries(i_);
-        if (es.empty())
-            return stringMethod() || readByTable();
-        for (const Baseline::ReadEntry& e : es)
-            if (!B.liveShape(e.shape))
-                return readByTable();
+        if (es.empty() && stringMethod())
+            return true;
+        const std::uint16_t id = code.code[i_ + 1].opcode() == Op::Cache ? code.code[i_ + 1].a : kNoCache;
+        if (id != kNoCache && (code.caches[id].flags & InlineCache::kPrimitive) && noted(i_, note::Shape) && !noted(i_, note::Miss) && B.megaTable()) {
+            // Numbers come here too: the table, by a call.
+            def(callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadValue),
+                      {CCallee::kVm, 0, CCallee::kImm + std::int64_t(reinterpret_cast<std::uint64_t>(code.atoms[in.c]))}, asTag(reg(in.b))));
+            return true;
+        }
         const Id o = asTag(reg(in.b));
         if (!(at(o).type & ty::Cell))
             return false;
+        const bool mega = id != kNoCache && (code.caches[id].flags & InlineCache::kMegaSite) && B.megaTable();
+        if (mega && noted(i_, note::Miss))
+            return false;  // (the table could not say either)
+        es.erase(std::remove_if(es.begin(), es.end(), [&](const Baseline::ReadEntry& e) { return !B.liveShape(e.shape); }), es.end());
+        if (es.empty()) {
+            // (Not a place of many shapes, but one whose shapes are gone or whose prototypes have changed: data properties alone.)
+            if (mega ? !tableAnswers(code.caches[id]) : !B.megaTable() || noted(i_, note::Miss) || !metData(id))
+                return false;
+            def(readTable(o, kNo, ckType(o, ty::Cell), reinterpret_cast<std::uint64_t>(code.atoms[in.c])));
+            return true;
+        }
         // Where checks of shapes go on failing, a read of one shape that failed takes others too.
-        if (es.size() == 1 && !(noted(i_, note::Shape) && shapeLessons() && !es[0].view && !es[0].absent && !es[0].watched && !B.ssaMethodConst(i_, &bits))) {
+        if (es.size() == 1 && !mega && !(noted(i_, note::Shape) && shapeLessons() && !es[0].view && !es[0].absent && !es[0].watched && !B.ssaMethodConst(i_, &bits))) {
             const Baseline::ReadEntry& e = es[0];
             const std::uint32_t aux = B.liveShape(e.shape)->aux;
             if (e.view) {
@@ -1025,7 +1124,7 @@ struct GraphLower
             if (e.view)
                 return false;
         // One function whatever the shape.
-        const bool one = B.ssaMethodConst(i_, &bits);
+        const bool one = !(mega && noted(i_, note::Shape)) && B.ssaMethodConst(i_, &bits);
         bool watched = one;
         for (Baseline::ReadEntry& e : es) {
             if (!one && e.holder && !e.absent) {
@@ -1079,7 +1178,6 @@ struct GraphLower
             gets = std::move(now);
         }
         const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, ckType(o, ty::Cell));
-        const bool table = B.megaTable() && !noted(i_, note::Other);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (std::getenv("GRAPH_GETS")) {
             auto text = [](Key k) { return k && k->kind == script::detail::CellKind::String ? toUtf8(static_cast<StringCell*>(k)->text()) : std::string("$"); };
@@ -1098,37 +1196,10 @@ struct GraphLower
         at(v).aux = std::uint32_t(same - G.gets.begin());
         if (same == G.gets.end())
             G.gets.push_back(std::move(gets));
-        if (table) {
-            at(v).flag |= kFTable;
+        if (B.megaTable()) {
+            at(v).flag |= mega ? kFTable | kFMega : kFTable;
             at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[in.c]);
         }
-        def(v);
-        return true;
-    }
-    /// A read that met data properties alone, of shapes that are gone or on prototypes that have changed since: by the megamorphic
-    /// table only, until that finds something else (noted Other).
-    bool readByTable()
-    {
-        using namespace graph;
-        const Ins& in = code.code[i_];
-        const std::uint16_t id = code.code[i_ + 1].opcode() == Op::Cache ? code.code[i_ + 1].a : kNoCache;
-        if (id == kNoCache || noted(i_, note::Other) || !B.megaTable())
-            return false;
-        const InlineCache& ic = code.caches[id];
-        const PolyCache* pc = ic.pad && ic.pad <= code.poly.size() ? &code.poly[ic.pad - 1] : nullptr;
-        if (ic.next || (!ic.shape && !(pc && pc->n)) || code.atoms[in.c] == B.vm_.atoms.length)
-            return false;
-        for (unsigned k = 0; pc && k < pc->n; ++k)
-            if (pc->e[k].kind != PolyEntry::OwnData && pc->e[k].kind != PolyEntry::ProtoData && pc->e[k].kind != PolyEntry::Absent)
-                return false;
-        const Id o = asTag(reg(in.b));
-        if (!(at(o).type & ty::Obj))
-            return false;
-        const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, ckType(o, ty::Cell));
-        at(v).aux = std::uint32_t(G.gets.size());
-        G.gets.emplace_back();
-        at(v).flag |= kFTable;
-        at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[in.c]);
         def(v);
         return true;
     }
@@ -1217,6 +1288,67 @@ struct GraphLower
         def(make(NOp::LdLenAny, ty::Int, o, ckType(o, ty::Cell)));
         return true;
     }
+    /// `this.a = x; this.b = 0; ...` where the first adds its name to objects of several shapes, `es`: one step for all the names,
+    /// up to the first instruction that does more than load a constant (`graph::PutRun`).
+    bool putRun(Id o, const std::vector<graph::PutEntry>& es)
+    {
+        using namespace graph;
+        const std::uint32_t base = code.code[i_].a, end = F.blocks[b_].end;
+        if (es.empty() || !es[0].next || noted(i_, note::Other))
+            return false;
+        std::vector<Key> names;
+        std::uint32_t last = i_;
+        for (std::uint32_t i = i_; i < end && names.size() < 64; i = opt::nextOf(code, i)) {
+            const Ins& in = code.code[i];
+            const Op op = in.opcode();
+            if (op == Op::PutProp && in.a == base) {
+                const Key key = code.atoms[in.b];
+                if (key == B.vm_.atoms.length || key == B.vm_.atoms.symHasInstance || std::find(names.begin(), names.end(), key) != names.end())
+                    break;
+                names.push_back(key);
+                last = i;
+            } else if (!((op == Op::Mov || op == Op::LoadK || op == Op::LoadInt || op == Op::LoadUndef || op == Op::LoadNull || op == Op::LoadTrue || op == Op::LoadFalse) &&
+                         in.a != base)) {
+                break;
+            }
+        }
+        if (names.size() < 2)
+            return false;
+        // Those of the shapes the place knows that go the whole way.
+        std::vector<PutEntry> all;
+        for (PutEntry e : es) {
+            const Shape* s = B.liveShape(e.shape);
+            if (!e.next || e.index != es[0].index || e.index + names.size() > e.aux)
+                continue;
+            for (std::size_t k = 0; k < names.size() && s; ++k)
+                s = s->findTransition(names[k], attr::kDefault);
+            if (s) {
+                e.next = s->id;
+                all.push_back(e);
+            }
+        }
+        if (all.empty())
+            return false;
+        auto run = std::make_unique<PutRun>();
+        run->key = B.vm_.ctx.newString(u"stores that give an object several names");  // (too long for an atom: a cell of its own)
+        B.holdValue(JSValue::cell(run->key));
+        run->first = es[0].index;
+        run->names = std::move(names);
+        const Id v = make(NOp::StPoly, 0, o, asTag(reg(code.code[i_].c)), ckType(o, ty::Cell));
+        at(v).aux = std::uint32_t(G.puts.size());
+        at(v).cond = 1;
+        at(v).flag = es.size() > 4 ? kFRun | kFMega : kFRun;
+        at(v).imm = reinterpret_cast<std::uint64_t>(run.get());
+        at(v).state = here();
+        runNext_ = opt::nextOf(code, i_);
+        runLast_ = last;
+        runSlot_ = run->first + 1;
+        G.puts.push_back(std::move(all));
+        G.runs.push_back(std::move(run));
+        return true;
+    }
+    std::uint32_t runNext_ = 1, runLast_ = 0;  ///< the instructions whose stores the last run has made plain ones
+    std::uint32_t runSlot_ = 0;                ///< the slot of the next of them
     /// A store that has met several shapes, some of which gain the property.
     bool putPoly(Id o)
     {
@@ -1253,6 +1385,8 @@ struct GraphLower
         const bool many = es.size() > 1;
         if (many && !noted(i_, note::Other) && !cacheFull(i_))
             dropOutgrown(es);
+        if (putRun(o, es))
+            return true;
         if (many && !noted(i_, note::Other) && !cacheFull(i_) && std::all_of(es.begin(), es.end(), [&](const PutEntry& e) {
                 return !e.next && e.index == es[0].index && (e.index < e.aux ? es[0].index < es[0].aux : e.aux == es[0].aux);
             })) {
@@ -1268,6 +1402,7 @@ struct GraphLower
         const Id v = make(NOp::StPoly, 0, o, asTag(reg(code.code[i_].c)), ckType(o, ty::Cell));
         at(v).aux = std::uint32_t(G.puts.size());
         at(v).cond = 1;  // (the shape may change: the table adds too)
+        at(v).flag = es.empty() || (ic.flags & InlineCache::kMegaSite) ? kFMega : 0;
         at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[code.code[i_].b]);
         at(v).state = here();
         G.puts.push_back(std::move(es));
@@ -1281,6 +1416,12 @@ struct GraphLower
         const Id o = asTag(reg(in.a));
         if (!(at(o).type & ty::Cell))
             return false;
+        if (i_ >= runNext_ && i_ <= runLast_) {
+            const Id v = make(NOp::StSlot, 0, o, asTag(reg(in.c)));
+            at(v).imm = runSlot_;
+            at(v).aux = ++runSlot_;  // (in the object)
+            return true;
+        }
         if (putPoly(o))
             return true;
         if (B.ssaPutFast(i_)) {
@@ -1397,13 +1538,26 @@ struct GraphLower
         *cls = ep == elemprof::kIntArray ? ObjClass::IntArray : ep == elemprof::kNumArray ? ObjClass::NumArray : ObjClass::Array;
         return ep == 0 || ep == elemprof::kArray || ep == elemprof::kIntArray || ep == elemprof::kNumArray;
     }
+    /// Whether an element's place has seen arrays of several classes and nothing else: a check that failed for one of them is learned from.
+    bool severalClasses() const
+    {
+        const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
+        ObjClass cls;
+        return !(ep & ~(elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray)) && !oneClass(ep, &cls);
+    }
     bool getElem()
     {
         using namespace graph;
         const Ins& in = code.code[i_];
-        if (noted(i_, note::Shape | note::NotNum | note::Other))
-            return false;
         const std::uint16_t ep = elemKinds();
+        const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
+        if (noted(i_, note::NotNum) && !noted(i_, note::Miss | note::Other) && ep && !(ep & ~plain) && (think(in.c) & ty::Str)) {
+            // Arrays by names that are numbers (`for (i in a) a[i]`).
+            def(callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadKeyed), {CCallee::kVm, 0, 1}, asTag(reg(in.b)), asTag(reg(in.c))));
+            return true;
+        }
+        if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses()))
+            return false;
         if (B.ssaPrivateSite(i_)) {
             const PrivateCache& pc = code.privCaches[i_];
             const Shape* s = B.liveShape(pc.shape);
@@ -1448,15 +1602,17 @@ struct GraphLower
             def(kind == ElemKind::Uint32 ? make(NOp::U2F, ty::Num, v) : v);
             return true;
         }
-        const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
-        if (ep == elemprof::kNamed) {
-            if (noted(i_, note::Miss) || !(think(in.c) & (ty::Str | ty::Sym)))
+        const std::uint16_t named = elemprof::kNamed | elemprof::kOther;
+        if ((ep & named) && (ep & plain) && !(ep & ~(named | plain)) && (think(in.c) & (ty::Str | ty::Sym)) && !noted(i_, note::Miss)) {
+            // Arrays and other objects by their names (`for (k in o) o[k]`).
+            def(callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadKeyed), {CCallee::kVm, 0, 1}, o, asTag(reg(in.c))));
+            return true;
+        }
+        if (ep && !(ep & ~named)) {
+            if (noted(i_, note::Miss))
                 return false;
-            ckObj(o);
-            const Id k = asTag(reg(in.c));
-            ckType(k, ty::Cell);
-            const Id v = callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadNamed), {CCallee::kVm, 0, 1}, o, k);
-            def(v);
+            const Id tok = ckObj(o);
+            def(readTable(o, asTag(reg(in.c)), tok, 0));
             return true;
         }
         const std::uint16_t numbers = elemprof::kFloat64 | elemprof::kInt32 | elemprof::kUint8 | elemprof::kOtherTyped;
@@ -1496,7 +1652,7 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
-        if (noted(i_, note::Shape | note::NotNum | note::Other))
+        if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses()))
             return false;
         const std::uint16_t ep = elemKinds();
         const Id o = asTag(reg(in.a));
@@ -1515,6 +1671,20 @@ struct GraphLower
             const Id data = make(NOp::LdTyData, 0, o, tok);
             const Id v = make(NOp::StTyped, 0, data, idx, x);
             at(v).aux = std::uint32_t(kind);
+            return true;
+        }
+        if (ep == elemprof::kOther) {
+            // Objects without elements: by the table under the key, or the runtime.
+            if (noted(i_, note::Miss))
+                return false;
+            const Id k = asTag(reg(in.b)), x = asTag(reg(in.c));
+            const Id v = make(NOp::StPoly, 0, o, x, ckObj(o));
+            at(v).in[3] = k;
+            at(v).aux = std::uint32_t(G.puts.size());
+            at(v).cond = 1;
+            at(v).flag = kFMega;  // (`imm` 0: by the key)
+            at(v).state = here();
+            G.puts.emplace_back();
             return true;
         }
         const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
@@ -1905,6 +2075,18 @@ struct GraphLower
             ckObj(o);
             def(callC(ty::Num, nat == dateGetterNative() ? reinterpret_cast<std::uint64_t>(&scriptVmSsaDatePart) : reinterpret_cast<std::uint64_t>(&scriptVmSsaDateTime),
                       {0, kImm + std::int64_t(data)}, o));
+            return true;
+        }
+        if (nat == arrayIsArrayNative() && in.c >= 1) {
+            callee(f);
+            def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphIsArray), {0}, arg(1)));
+            return true;
+        }
+        if (nat == reflectOpNative()) {
+            // (A data property is the same whatever the receiver of `Reflect.get(o, k, receiver)` is; anything else leaves.)
+            callee(f);
+            def(callC(data ? std::uint16_t(ty::Bool) : std::uint16_t(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)),
+                      data ? reinterpret_cast<std::uint64_t>(&graphReflectHas) : reinterpret_cast<std::uint64_t>(&graphReflectGet), {kVm, 0, 1}, arg(1), arg(2)));
             return true;
         }
         if (nat == parseIntNative()) {

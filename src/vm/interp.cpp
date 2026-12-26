@@ -936,6 +936,12 @@ inline bool answersForKeys(JSObject* o) noexcept
 {
     return o->cls() == ObjClass::TypedArray || o->cls() == ObjClass::String || hasElems(o);
 }
+/// Whether `o` can have `key` without a word of it in its shape. An array has its elements and its length so.
+inline bool answersFor(VM& vm, JSObject* o, Key key) noexcept
+{
+    double numeric;
+    return answersForKeys(o) && (o->cls() != ObjClass::Array || key == vm.atoms.length || canonicalNumericIndex(key, &numeric));
+}
 
 /// A read of `key` on `o` found it nowhere: remember that for objects of this shape while the chain stays as it is. A prototype
 /// that gains the key invalidates the chain (`invalidateChain`), and the receiver's shape fixes its own keys and its prototype.
@@ -944,7 +950,7 @@ bool learnAbsent(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, Key key,
     if (numericKey || !cacheableKey(vm, o, key))
         return false;
     for (JSObject* p = o; p; p = p->proto(vm)) {
-        if (!cacheableKey(vm, p, key) || answersForKeys(p))
+        if (!cacheableKey(vm, p, key) || answersFor(vm, p, key))
             return false;
     }
     PolyEntry entry;
@@ -1537,9 +1543,7 @@ void learnStore(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, std::uint
         mega = pc.n == 4;
         for (const PolyEntry& e : pc.e)
             mega = mega && e.shape != before && (e.kind == PolyEntry::Write || e.kind == PolyEntry::Add);
-        if (mega && !vm.megaStores)
-            vm.megaStores = static_cast<MegaStore*>(std::calloc(std::size_t(1) << VM::kMegaBits, sizeof(MegaStore)));
-        mega = mega && vm.megaStores;
+        mega = mega && vm.storeTable();
     }
     InlineCache found;
     InlineCache& to = mega ? found : ic;
@@ -1587,6 +1591,15 @@ inline bool elemStore(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, Cell
         return false;
     }
     return false;
+}
+
+/// Whether the site has met more keys and shapes than `elemStore` remembers, or what it cannot remember.
+static bool elemStoreFull(const CodeBlock* code, std::size_t at)
+{
+    if (at >= code->elemSite.size() || !code->elemSite[at])
+        return false;
+    const ElemCache* ways = &code->elemCaches[code->elemSite[at] - 1];
+    return ways[0].misses >= 24 || std::all_of(ways, ways + ElemCache::kWays, [](const ElemCache& ec) { return ec.key != nullptr; });
 }
 
 /// After a store by `key` to `o`, whose shape was `before`: remember it for `elemStore`.
@@ -5880,7 +5893,7 @@ int jitGetSuperProp(VM& vm, std::uint32_t index)
 /// After a read of `key` on `o` found a data property where a cache may say so: remember it in the megamorphic table.
 void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
 {
-    if (!vm.megaRead || key == vm.atoms.length || hasElems(o))
+    if (!vm.megaRead || key == vm.atoms.length || o->cls() == ObjClass::Arguments)
         return;
     // (A name that is an index, or a typed array's, is answered by elements on objects of the same shape.)
     double numeric;
@@ -5926,7 +5939,7 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
         if (!holder) {
             // Nowhere: undefined, as long as the prototypes stay as they are.
             for (JSObject* p = o; p; p = p->proto(vm))
-                if (answersForKeys(p))
+                if (answersFor(vm, p, key))
                     return;
             // (An object without a prototype: its shape alone says so. The compiled code asks for a holder, which it does not
             // read, and a cell.)
@@ -5951,8 +5964,21 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
             }
         }
     }
-    if (attrs & attr::kAccessor)
-        return;
+    JSValue value = JSValue::undefined();
+    const bool getter = (attrs & attr::kAccessor) != 0;
+    if (getter) {
+        // (An own one may be replaced with no word to the shape; what replaces an inherited one ends the validity of the chain.)
+        Key name = nullptr;
+        if (!holder || !cacheable(vm, o) || !plainGetter(vm, *holder->slotAt(std::uint32_t(index)), &name, &value))
+            return;
+        index = std::int32_t(VM::kMegaValue);
+        if (name) {
+            index = o->shapeOf(vm)->indexOf(name, &attrs);
+            if (index < 0 || (attrs & attr::kAccessor))
+                return;
+            holder = nullptr;
+        }
+    }
     MegaEntry& e = vm.megaRead[VM::megaSlot(o->h.shape, key)];
     if (cell)
         vm.retainValidity(cell);
@@ -5965,7 +5991,40 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
     detail::incRef(key);
     if (e.key)
         detail::decRef(e.key);
-    e = MegaEntry{o->h.shape, std::uint32_t(index), key, holder, cell, absent, {}};
+    e = MegaEntry{o->h.shape, std::uint32_t(index), key, holder, cell, absent, value, getter, 0};
+}
+
+bool plainGetter(VM& vm, JSValue pair, Key* name, JSValue* value) noexcept
+{
+    const JSValue g = reinterpret_cast<const GetterSetter*>(pair.asCell())->getter;
+    if (!isFunction(g))
+        return false;
+    const auto* const f = static_cast<const JSFunction*>(asObject(g));
+    const CodeBlock* const c = f->code;
+    if ((f->flags & JSFunction::kNative) || otherRealm(vm, f) || !c || (c->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync)))
+        return false;
+    const Ins* const in = c->code.data();
+    if (c->code.size() >= 3 && in[0].opcode() == Op::GetProp && in[0].b == 0 && in[1].opcode() == Op::Cache && in[2].opcode() == Op::Ret &&
+        in[2].a == in[0].a) {
+        *name = c->atoms[in[0].c];
+        return true;
+    }
+    if (c->code.size() < 2 || in[1].opcode() != Op::Ret || in[1].a != in[0].a)
+        return false;
+    switch (in[0].opcode()) {
+    case Op::LoadInt: *value = JSValue::int32(in[0].imm()); return true;
+    case Op::LoadUndef: *value = JSValue::undefined(); return true;
+    case Op::LoadNull: *value = JSValue::null(); return true;
+    case Op::LoadTrue: *value = JSValue::boolean(true); return true;
+    case Op::LoadFalse: *value = JSValue::boolean(false); return true;
+    default: return false;
+    }
+}
+
+bool megaByGetter(const VM& vm, const JSObject* o, Key key) noexcept
+{
+    const MegaEntry* const e = vm.megaRead ? &vm.megaRead[VM::megaSlot(o->h.shape, key)] : nullptr;
+    return e && e->shape == o->h.shape && e->key == key && e->getter;
 }
 
 /// The value `key` reads on `o` by the megamorphic table, when it says.
@@ -5976,14 +6035,44 @@ bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept
     const MegaEntry& e = vm.megaRead[VM::megaSlot(o->h.shape, key)];
     if (e.shape != o->h.shape || e.key != key || (e.validity && !e.validity->valid) || (e.absent && !e.absent->valid))
         return false;
-    *out = e.index == VM::kMegaAbsent ? JSValue::undefined() : *(e.holder ? e.holder : o)->slotAt(e.index);
+    *out = e.index >= VM::kMegaValue ? e.value : *(e.holder ? e.holder : o)->slotAt(e.index);
     return true;
+}
+
+/// Whether objects of `o`'s shape gain `key` by a store, as far as `o` and what is above it have to say.
+static bool plainAdd(VM& vm, JSObject* o, Key key)
+{
+    if (key == vm.atoms.length || key == vm.atoms.symHasInstance || (o->h.flags & cellflags::kNotExtensible))
+        return false;
+    for (JSObject* p = o->proto(vm); p; p = p->proto(vm)) {
+        if (answersFor(vm, p, key) || proxyOf(p) || (p->cls() == ObjClass::Function && (static_cast<JSFunction*>(p)->flags & JSFunction::kLazyProps)))
+            return false;
+        // (One it could write there does not stop it: that becomes something else only with a word to the chain.)
+        std::uint8_t attrs = 0;
+        if (p->findOwn(vm, key, &attrs))
+            return (attrs & (attr::kWritable | attr::kAccessor)) == attr::kWritable;
+    }
+    return true;
+}
+
+static void megaKeepPut(VM& vm, MegaStore& e, const MegaStore& now)
+{
+    if (now.validity)
+        vm.retainValidity(now.validity);
+    detail::incRef(now.key);
+    if (e.validity)
+        vm.releaseValidity(e.validity);
+    if (e.key)
+        detail::decRef(e.key);
+    e = now;
 }
 
 /// The entry of `megaStores` for a store of `key` to objects of `o`'s shape, when such a store is a plain one.
 static bool megaLearnPut(VM& vm, JSObject* o, Key key, MegaStore& e)
 {
-    if (key == vm.atoms.length || key == vm.atoms.symHasInstance || answersForKeys(o) || o->isProto() || o->cls() == ObjClass::Global || vm.isGlobal(o))
+    double numeric;
+    // (An index names an element on an array of the same shape.)
+    if (key == vm.atoms.length || key == vm.atoms.symHasInstance || canonicalNumericIndex(key, &numeric) || answersFor(vm, o, key) || o->isProto() || o->cls() == ObjClass::Global || vm.isGlobal(o))
         return false;
     std::uint8_t attrs = 0;
     const std::int32_t index = cachedOwnIndex(vm, o, key, &attrs);
@@ -5995,13 +6084,8 @@ static bool megaLearnPut(VM& vm, JSObject* o, Key key, MegaStore& e)
     } else {
         // An add: nothing above it has the key, and the shape goes on in its tree.
         Shape* const s = cacheable(vm, o) ? o->shapeOf(vm) : nullptr;
-        if (!s || s->count >= kMaxFastProperties || (o->h.flags & cellflags::kNotExtensible))
+        if (!s || s->count >= kMaxFastProperties || !plainAdd(vm, o, key))
             return false;
-        for (JSObject* p = o->proto(vm); p; p = p->proto(vm)) {
-            if (answersForKeys(p) || proxyOf(p) || (p->cls() == ObjClass::Function && (static_cast<JSFunction*>(p)->flags & JSFunction::kLazyProps)) ||
-                p->findOwn(vm, key))
-                return false;
-        }
         JSObject* const first = o->proto(vm);
         cell = first ? vm.validityOf(first) : nullptr;
         if (cell && !cell->valid)
@@ -6010,22 +6094,42 @@ static bool megaLearnPut(VM& vm, JSObject* o, Key key, MegaStore& e)
         if (!after)
             return false;
         next = after->id;
+        o->wantsRoom(s);
     }
-    if (cell)
-        vm.retainValidity(cell);
-    detail::incRef(key);
-    if (e.validity)
-        vm.releaseValidity(e.validity);
-    if (e.key)
-        detail::decRef(e.key);
-    e = MegaStore{o->h.shape, next ? o->shapeOf(vm)->count : std::uint32_t(index), key, next, 0, cell};
+    megaKeepPut(vm, e, MegaStore{o->h.shape, next ? o->shapeOf(vm)->count : std::uint32_t(index), key, next, 0, cell});
     return true;
+}
+
+bool megaPutRun(VM& vm, JSObject* o, Key key, const Key* names, std::uint32_t n, std::uint32_t first, JSValue v) noexcept
+{
+    try {
+        Shape* s = o->cls() == ObjClass::Plain && !o->isProto() && cacheable(vm, o) ? o->shapeOf(vm) : nullptr;
+        if (!vm.storeTable() || !s || s->count != first || first + n > o->h.aux)
+            return false;
+        for (std::uint32_t k = 0; k < n; ++k)
+            if (s->indexOf(names[k]) >= 0 || !plainAdd(vm, o, names[k]))
+                return false;
+        JSObject* const proto = o->proto(vm);
+        ValidityCell* const cell = proto ? vm.validityOf(proto) : nullptr;
+        if (cell && !cell->valid)
+            return false;
+        for (std::uint32_t k = 0; k < n && s; ++k)
+            s = s->after(vm, names[k], attr::kDefault);
+        if (!s)
+            return false;
+        megaKeepPut(vm, vm.megaStores[VM::megaSlot(o->h.shape, key)], MegaStore{o->h.shape, first, key, s->id, 0, cell});
+        o->inl()[first] = v;
+        o->h.shape = s->id;
+        return true;
+    } catch (...) {
+        return false;  // (no memory: nothing was stored)
+    }
 }
 
 bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept
 {
     try {
-        if (!vm.megaStores && !(vm.megaStores = static_cast<MegaStore*>(std::calloc(std::size_t(1) << VM::kMegaBits, sizeof(MegaStore)))))
+        if (!vm.storeTable())
             return false;
         MegaStore& e = vm.megaStores[VM::megaSlot(o->h.shape, key)];
         if ((e.shape != o->h.shape || e.key != key || (e.validity && !e.validity->valid)) && !megaLearnPut(vm, o, key, e))
@@ -6215,6 +6319,8 @@ int jitGetProp(VM& vm, std::uint32_t index)
             return 1;
         }
     }
+    if (base.isNumber() || base.isBool())
+        ic.flags |= InlineCache::kPrimitive;
     const JSValue v = getProperty(vm, base, key);
     if (v.isException())
         return 0;
@@ -7367,8 +7473,8 @@ int jitBinaryImm(VM& vm, std::uint32_t index)
 }
 
 /// `o[k]` from compiled code where the megamorphic table missed: a plain object of many names (a dictionary) and an atom
-/// or a symbol for a key, read from the dictionary itself without the interpreter's way in. 0 when it is not that case or
-/// the object has no data property of the name (the general read then runs).
+/// or a symbol for a key, read from the dictionary itself without the interpreter's way in, or from the plain objects it
+/// inherits from. 0 when it is not that case or the property is no data property (the general read then runs).
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept
 {
     const JSValue base = JSValue::raw(objectBits), k = JSValue::raw(keyBits);
@@ -7379,10 +7485,95 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_
         return 0;
     // (A dictionary has its rare part, so it is never a young cell: its slots are where `slotAt` says.)
     const Dictionary& d = *o->rare()->dict;
-    const std::int32_t i = d.find(k.asCell());
-    if (i < 0 || (d.entries[std::uint32_t(i)].attrs & attr::kAccessor))
+    if (const std::int32_t i = d.find(k.asCell()); i >= 0)
+        return (d.entries[std::uint32_t(i)].attrs & attr::kAccessor) ? 0 : o->slotAt(std::uint32_t(i))->bits;
+    if (isSymbol(k) && static_cast<ecmascript::SymbolCell*>(k.asCell())->isPrivate)
         return 0;
-    return o->slotAt(std::uint32_t(i))->bits;
+    while ((o = o->proto(*vm))) {
+        std::uint8_t attrs = 0;
+        if (o->cls() != ObjClass::Plain || answersForKeys(o))
+            return 0;
+        if (const JSValue* slot = o->findOwn(*vm, k.asCell(), &attrs))
+            return (attrs & attr::kAccessor) ? 0 : slot->bits;
+    }
+    return JSValue::undefined().bits;
+}
+
+/// The property a value names, with a count of its own: null for an object, a BigInt, a private name and where there is no memory.
+static Key nameOf(VM& vm, JSValue k) noexcept
+{
+    if (isObject(k) || isBigInt(k) || (isSymbol(k) && static_cast<ecmascript::SymbolCell*>(k.asCell())->isPrivate))
+        return nullptr;
+    try {
+        ContextImpl::NoCollectScope none(vm.ctx);  // (the caller's values are in registers)
+        return toPropertyKey(vm, k);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept
+{
+    const JSValue base = JSValue::raw(objectBits), k = JSValue::raw(keyBits);
+    if (!isObject(base) || asObject(base)->cls() != ObjClass::Plain)
+        return 0;
+    if (k.isInt32() && k.asInt32() >= 0) {
+        // An index no object has by name: no name is made for it.
+        bool plain = true;
+        for (JSObject* o = asObject(base); o && plain; o = o->proto(*vm))
+            plain = o->cls() == ObjClass::Plain && !answersForKeys(o);
+        JSValue none;
+        if (plain && readAbsentIndex(*vm, asObject(base), std::uint32_t(k.asInt32()), &none))
+            return none.bits;
+    }
+    const Key key = nameOf(*vm, k);
+    if (!key)
+        return 0;
+    std::uint64_t found = JSValue::undefined().bits;
+    for (JSObject* o = asObject(base); o; o = o->proto(*vm)) {
+        std::uint8_t attrs = 0;
+        if (o->cls() != ObjClass::Plain || answersForKeys(o)) {
+            found = 0;
+            break;
+        }
+        if (const JSValue* slot = o->findOwn(*vm, key, &attrs)) {
+            found = (attrs & attr::kAccessor) ? 0 : slot->bits;
+            break;
+        }
+    }
+    detail::decRef(key);
+    return found;
+}
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits, std::uint64_t v) noexcept
+{
+    const JSValue base = JSValue::raw(objectBits);
+    // (Not the global object or a prototype, whose writes the runtime watches.)
+    if (!isObject(base) || asObject(base)->cls() != ObjClass::Plain || asObject(base) == vm->global || asObject(base)->isProto())
+        return 0;
+    JSObject* const o = asObject(base);
+    const Key key = nameOf(*vm, JSValue::raw(keyBits));
+    if (!key)
+        return 0;
+    bool done = !o->isDictionary(*vm) && megaPut(*vm, o, key, JSValue::raw(v));
+    if (!done) {
+        std::uint8_t attrs = 0;
+        if (JSValue* slot = o->findOwn(*vm, key, &attrs)) {
+            done = (attrs & (attr::kWritable | attr::kAccessor)) == attr::kWritable;
+            if (done)
+                storeSlot(o, slot, JSValue::raw(v));
+        } else if (plainAdd(*vm, o, key)) {
+            try {
+                ContextImpl::NoCollectScope none(vm->ctx);
+                o->putOwn(*vm, key, JSValue::raw(v), attr::kDefault);
+                retain(JSValue::raw(v));
+                done = true;
+            } catch (...) {  // (no memory: nothing was stored)
+            }
+        }
+    }
+    detail::decRef(key);
+    return done;
 }
 
 /// The name `k` reads and writes on the plain object `o`, held by the VM, where finding it at once is worth it: of `true`,
@@ -7620,18 +7811,9 @@ int jitPutElem(VM& vm, std::uint32_t index)
     const bool named = isObject(base) && k.isCell() && (isSymbol(k) || (isString(k) && asString(k)->interned));
     if (named && elemStore(vm, c.code, index, asObject(base), k.asCell(), R[ins->c]))
         return 1;
-    // A dictionary's own writable data property: its slot at once (as the read in `jitGetElem`). Not the global object
-    // or a prototype, whose writes the runtime watches.
-    if (named) {
-        if (JSObject* o = asObject(base); o->cls() == ObjClass::Plain && o != vm.global && !o->isProto() && o->isDictionary(vm)) {
-            std::uint8_t attrs = 0;
-            if (JSValue* slot = o->findOwn(vm, k.asCell(), &attrs); slot && (attrs & (attr::kWritable | attr::kAccessor)) == attr::kWritable) {
-                storeSlot(o, slot, R[ins->c]);
-                return 1;
-            }
-        }
-    }
     noteElem(c.code, index, base);
+    if (named && elemStoreFull(c.code, index) && scriptVmJitKeyedPut(&vm, base.bits, k.bits, R[ins->c].bits))
+        return 1;
     if (k.isDouble()) {
         const double d = k.asDouble();
         if (d >= 0 && d < 2147483648.0 && double(std::int32_t(d)) == d)

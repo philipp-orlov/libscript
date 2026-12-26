@@ -88,6 +88,13 @@ Key toPropertyKey(VM& vm, JSValue v)
         s = vm.atoms.null_;
     } else if (v.isUndefined()) {
         s = vm.atoms.undefined_;
+    } else if (isBigInt(v)) {
+        const JSValue text = toStringValue(vm, v);
+        if (text.isException())
+            return nullptr;
+        s = toPropertyKey(vm, text);
+        release(text);
+        return s;
     } else {
         vm.throwError(ErrorCode::TypeError, "Cannot convert an object to a property key without converting it first");
         return nullptr;

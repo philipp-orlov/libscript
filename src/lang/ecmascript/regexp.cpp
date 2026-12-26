@@ -1690,6 +1690,29 @@ private:
         }
         return true;
     }
+    /// The fewest units a match of `n` can have, or a smaller number.
+    std::uint32_t shortestOf(const Node& n)
+    {
+        constexpr std::uint64_t kMost = 1u << 20;
+        std::uint64_t units = 0;
+        switch (n.kind) {
+            case Kind::Char: return 1;
+            case Kind::Set: return n.set.empty() || n.set[0].first <= 0xffff ? 1 : 2;
+            case Kind::Capture: return shortestOf(*n.kids[0]);
+            case Kind::Seq:
+                for (const Node* kid : n.kids)
+                    units += shortestOf(*kid);
+                break;
+            case Kind::Alt:
+                units = kMost;
+                for (const Node* kid : n.kids)
+                    units = std::min<std::uint64_t>(units, shortestOf(*kid));
+                break;
+            case Kind::Repeat: units = std::uint64_t(n.min) * shortestOf(*n.kids[0]); break;
+            default: break;
+        }
+        return std::uint32_t(std::min(units, kMost));
+    }
     /// A way for a match to begin: the units its first places can have, each 256 bits (255: that unit or any past it), and
     /// whether what follows them is what follows the node.
     struct Lead
@@ -1824,6 +1847,7 @@ private:
     void findStart(const Node& root)
     {
         p_.anchored = startsAtStart(root);
+        p_.shortest = shortestOf(root);
         Ranges first;
         bool open = false;
         if (firstOf(root, first, open) || open) {
@@ -2612,6 +2636,8 @@ bool exec(const Program& program, std::u16string_view input, std::size_t start, 
     const bool once = (program.flags & kSticky) != 0 || (program.anchored && !(program.flags & kMultiline));
     const CodeSet* first = !once && program.firstSet >= 0 ? &program.sets[std::size_t(program.firstSet)] : nullptr;
     for (;;) {
+        if (std::uint32_t(length - at) < program.shortest)
+            return false;
         if (first) {
             if (program.firstUnit >= 0 && (!pairs || !isSurrogate(char32_t(program.firstUnit)))) {
                 at = findUnit(s, at, length, char16_t(program.firstUnit));

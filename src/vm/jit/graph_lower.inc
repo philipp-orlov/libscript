@@ -978,6 +978,26 @@ struct GraphLower
                 return false;
         return true;
     }
+    /// The check that `idx` is in the typed array `o` of kind `kind`, and where its elements are. Of a known array both are
+    /// constants while the epoch stands: what resizes or detaches a buffer moves it.
+    Id inTyped(Id o, ElemKind kind, Id idx, Id* data)
+    {
+        using namespace graph;
+        if (const JSValue* const k = constant(o); k && isObject(*k) && asObject(*k)->cls() == ObjClass::TypedArray) {
+            const auto* const t = static_cast<const JSTypedArray*>(asObject(*k));
+            const BufferState* const b = isObject(t->buffer) ? static_cast<const BufferState*>(asObject(t->buffer)->rare()->ext) : nullptr;
+            if (t->kind == kind && t->length && t->length <= 0x7FFFFFFF && t->data && !t->tracking && (!b || !b->resizable)) {
+                B.holdValue(*k);
+                *data = make1(NOp::TyBase, 0, kNo, reinterpret_cast<std::uint64_t>(t->data), 0, ckEpoch());
+                return make(NOp::CkBound, 0, idx, kint(std::int32_t(t->length)));
+            }
+        }
+        const Id tok = make1(NOp::CkTyped, 0, o, 0, std::uint32_t(kind), ckObj(o));
+        const Id len = make(NOp::LdTyLen, ty::Int, o, tok);
+        const Id in = make(NOp::CkBound, 0, idx, len);
+        *data = make(NOp::LdTyData, 0, o, tok);
+        return in;
+    }
     /// What a known object has under a name (a static method, `Math.floor`, `Color.RED`), taken for a constant and watched. A
     /// write to any of the object ends the watch: one that holds more than functions gets no second one.
     bool constantRead()
@@ -1652,10 +1672,8 @@ struct GraphLower
             if (noted(i_, note::Miss) || kind >= ElemKind::BigInt64)
                 return false;
             const Id idx = index(in.c);
-            const Id tok = make1(NOp::CkTyped, 0, o, 0, std::uint32_t(kind), ckObj(o));
-            const Id len = make(NOp::LdTyLen, ty::Int, o, tok);
-            const Id in1 = make(NOp::CkBound, 0, idx, len);
-            const Id data = make(NOp::LdTyData, 0, o, tok);
+            Id data;
+            const Id in1 = inTyped(o, kind, idx, &data);
             Node n;
             n.op = NOp::LdTyped;
             n.aux = std::uint32_t(kind);
@@ -1747,10 +1765,8 @@ struct GraphLower
                 return false;
             const Id idx = index(in.b);
             const Id x = flt ? asF64(reg(in.c)) : asBits(reg(in.c));
-            const Id tok = make1(NOp::CkTyped, 0, o, 0, std::uint32_t(kind), ckObj(o));
-            const Id len = make(NOp::LdTyLen, ty::Int, o, tok);
-            make(NOp::CkBound, 0, idx, len);
-            const Id data = make(NOp::LdTyData, 0, o, tok);
+            Id data;
+            inTyped(o, kind, idx, &data);
             const Id v = make(NOp::StTyped, 0, data, idx, x);
             at(v).aux = std::uint32_t(kind);
             return true;
@@ -2009,6 +2025,10 @@ struct GraphLower
                 return false;
         B.holdValue(toJSValue(f));
         ckBits(asTag(reg(in.b)), toJSValue(f).bits);
+        if (f->rare()->native == mathRandomNative()) {
+            def(make(NOp::RandomF, ty::Num));
+            return true;
+        }
         for (unsigned k = 1; k < in.c + 2u && !leaf; ++k)
             prim(in.b + k);
         if (!leaf && in.c <= 2) {
@@ -2033,6 +2053,7 @@ struct GraphLower
                 f = nullptr;
         }
         if (!f && in.c == 1 && !noted(i_, note::Shape | note::NotNum) && !nativeGuess() && i_ < code.callProf.size() && !code.callProf[i_] &&
+            (prof(i_) & 3) &&  // (it has given a number)
             (think(in.b) & ty::Obj) && (think(in.b + 2u) & ty::Num)) {
             // A variable's, never a script function so far: the functions of `Math` are the ones worth a guess.
             const Id fn = make(NOp::MathFn, 0, asTag(reg(in.b)));

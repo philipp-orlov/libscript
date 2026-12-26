@@ -33,6 +33,7 @@ namespace {
 
 constexpr std::uint32_t kMergeMaxCallee = 80;
 constexpr std::uint32_t kMergeMaxAdded = 600;
+constexpr std::uint32_t kMergeMaxLoop = 160;  ///< the loop of an array method (`arrayLoopAt`), whether it has run yet or not
 constexpr unsigned kMergeMaxSites = 8;
 constexpr unsigned kMergeMaxLevels = 3;  ///< with the SSA tier: calls in functions run in place, run in place
 constexpr std::size_t kMergeMaxTotal = 1500;
@@ -377,15 +378,16 @@ bool plainConstructor(const CodeBlock& C)
 /// any number: the copy makes the array of those past its parameters (`restArray`), as its frame would have.
 /// `upvals`: its variables are read and written through the boxes the caller's `Closure` took (`closureOf`), so a function
 /// made anew for each call is run in place all the same; 2: through the function in the call's register (`FnBox`), so
-/// one of several functions of the code is.
-bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false, bool forNew = false, int upvals = 0)
+/// one of several functions of the code is. `most`: the most instructions it may have, or have run.
+bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false, bool forNew = false, int upvals = 0,
+               std::uint32_t most = kMergeMaxCallee)
 {
     const std::uint32_t n = std::uint32_t(C->code.size());
     if (forNew && !C->constructor)
         return false;
     const bool rest = anyRest(C);
     extraArgs = extraArgs || rest || argc <= C->nparams + 8u;
-    if (!n || (copySize(C) > kMergeMaxCallee && runSize(C) > kMergeMaxCallee) || (!C->handlers.empty() && !startsOther(C)) || !C->evalScopes.empty() || C->lines.size() != n ||
+    if (!n || (copySize(C) > most && runSize(C) > most) || (!C->handlers.empty() && !startsOther(C)) || !C->evalScopes.empty() || C->lines.size() != n ||
         (C->prof.empty() && !(C->flags & CodeBlock::kBuiltin)) || (argc > C->nparams && !extraArgs) || C->uid > 0x7fffffffu ||
         C->inlinedFrom || JSFunction::outOfLine(C->upvals.size()))
         return false;
@@ -1259,7 +1261,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             JSValue native = JSValue::undefined();
             CodeBlock* C = ssaTier && !deeper && !hot ? arrayLoopAt(vm, *c, j, &native) : nullptr;
             const std::uint32_t cost = C ? std::uint32_t(C->code.size()) + C->nregs + 4 : 0;
-            if (C && sameGlobals(*c, *C) && mergeable(vm, C, in.c) && normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
+            if (C && sameGlobals(*c, *C) && mergeable(vm, C, in.c, false, false, 0, kMergeMaxLoop) && normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
                 added += cost;
                 ++normal;
                 sites.push_back(Site{j, C, native});

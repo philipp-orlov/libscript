@@ -557,6 +557,22 @@ struct Scan
             stored[all[i].v] = 1;
     }
 
+    /// Interval `i` loses its register at its end. Where it came into a loop in it and nothing of the loop wanted it there, it
+    /// was in memory from the loop's head on: the end of the loop does not bring it back for each round.
+    void leaveEarly(std::uint32_t i)
+    {
+        const std::uint32_t end = all[i].to();
+        std::uint32_t before = end;
+        for (std::uint32_t h = g.blocks[blockAt(end - 1)].loop; h != kNo; h = g.blocks[g.blocks[h].idom].loop) {
+            if (all[i].from() >= blockFrom[h] || all[i].nextReg(blockFrom[h]) != kNo)
+                break;
+            before = blockFrom[h];
+        }
+        if (before != end)
+            if (const std::uint32_t rest = split(i, before); !all[rest].ranges.empty())
+                toMemory(rest);
+    }
+
     Loc hintOf(const Interval& i) const
     {
         const Node& n = g.nodes[i.v];
@@ -702,6 +718,7 @@ struct Scan
             const std::uint32_t rest = split(cur, cut);
             if (!all[rest].ranges.empty())
                 push(rest);
+            leaveEarly(cur);
         }
         take(cur, best);
         return true;
@@ -774,6 +791,7 @@ struct Scan
             }
             if (!all[rest].ranges.empty())
                 push(rest);
+            leaveEarly(a);
         }
         for (std::size_t k = 0; k < inactive.size();) {
             const std::uint32_t a = inactive[k];
@@ -795,6 +813,7 @@ struct Scan
             const std::uint32_t rest = split(cur, cut);
             if (!all[rest].ranges.empty())
                 push(rest);
+            leaveEarly(cur);
         }
         take(cur, best);
     }

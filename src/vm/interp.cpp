@@ -5830,6 +5830,24 @@ std::uint64_t stepInstruction(VM& vm, std::uint32_t index)
         fr->pc = holds == negated ? at + 1 : at + 1 + at->jump16();
         return holds == negated ? kStepFall : kStepJump;
     }
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    // STEPS=n: after n steps in all, the places that take most of them.
+    if (static const char* const e = std::getenv("STEPS"); e) {
+        static std::map<std::pair<CodeBlock*, std::uint32_t>, std::uint32_t> all;
+        static const std::uint32_t from = std::uint32_t(std::atoi(e));
+        static std::uint32_t n = 0;
+        if (++n > from)
+            ++all[{fr->code, index}];
+        if (n == 2 * from) {
+            std::vector<std::pair<std::uint32_t, std::pair<CodeBlock*, std::uint32_t>>> top;
+            for (const auto& [k, v] : all)
+                top.push_back({v, k});
+            std::sort(top.rbegin(), top.rend());
+            for (std::size_t i = 0; i < top.size() && i < 40; ++i)
+                std::fprintf(stderr, "STEP %5.1f%% %s:%u @%u %s\n", 100. * top[i].first / from, top[i].second.first->name ? toUtf8(static_cast<StringCell*>(top[i].second.first->name)->text()).c_str() : "-", std::uint32_t(top[i].second.first->code.size()), top[i].second.second, opName(top[i].second.first->code[top[i].second.second].opcode()));
+        }
+    }
+#endif
     fr->pc = at;
     return runImpl<true, true>(vm, fall).bits;
 }

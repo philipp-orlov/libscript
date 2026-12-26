@@ -2391,9 +2391,19 @@ NATIVE(arraySortImpl)
             release(v);
         return JSValue::exception();
     }
+    return bi::sortedBack(vm, self, items, undefinedCount, holes);
+}
+
+}  // namespace
+
+JSValue bi::sortedBack(VM& vm, JSValue self, const Vec<JSValue>& items, std::uint32_t undefinedCount, std::uint32_t holes)
+{
+    JSArray* const a = thisMutableArray(vm, self);  // (the comparison may have frozen it)
+    if (!a)
+        return JSValue::exception();
     // Write back: sorted values, then undefined, then holes. Each slot gets the count the item carries. A comparator that
-    // shortened the array does not shorten what is written: the array is as long as that again (and its buffer too).
-    const std::uint64_t total = std::uint64_t(items.size()) + undefinedCount + holes;
+    // shortened the array does not shorten what is written: the array is as long as the values again (and its buffer too).
+    const std::uint64_t written = std::uint64_t(items.size()) + undefinedCount, total = written + holes;
     if (holes && !vm.plainHoles(a)) {
         // The comparison gave the array an index property with attributes of its own. Each place is set or deleted as
         // the language does it: a hole that is now a property that cannot go is a TypeError.
@@ -2404,8 +2414,7 @@ NATIVE(arraySortImpl)
                 ok = false;
                 break;
             }
-            const std::uint64_t values = items.size() + undefinedCount;
-            ok = i < values ? setProperty(vm, self, k, i < items.size() ? items[std::size_t(i)] : JSValue::undefined(), true)
+            ok = i < written ? setProperty(vm, self, k, i < items.size() ? items[std::size_t(i)] : JSValue::undefined(), true)
                             : deleteProperty(vm, self, k, true);
             detail::decRef(k);
         }
@@ -2416,9 +2425,9 @@ NATIVE(arraySortImpl)
         retain(self);
         return self;
     }
-    if (a->length < total) {
+    if (a->length < written) {
         try {
-            a->resize(vm, std::uint32_t(total));
+            a->resize(vm, std::uint32_t(written));
         } catch (...) {
             for (JSValue v : items)
                 release(v);
@@ -2436,7 +2445,8 @@ NATIVE(arraySortImpl)
     }
     a->vals();
     a->packed = 0;
-    for (std::uint32_t i = 0; i < n; ++i) {
+    const std::uint32_t end = std::uint32_t(std::min<std::uint64_t>(total, n));  // (what the comparison pushed stays)
+    for (std::uint32_t i = 0; i < end; ++i) {
         const JSValue old = a->get(i);
         a->vals()[i] = JSValue::undefined();
         release(old);
@@ -2446,12 +2456,14 @@ NATIVE(arraySortImpl)
         a->vals()[at++] = v;
     for (std::uint32_t i = 0; i < undefinedCount; ++i)
         a->vals()[at++] = JSValue::undefined();
-    for (std::uint32_t i = 0; i < holes; ++i)
+    while (at < end)
         a->vals()[at++] = JSValue::hole();
     a->repack();
     retain(self);
     return self;
 }
+
+namespace {
 
 /// A mutating method of Array.prototype on an array-like that is not an array: it works on a copy of the elements, which
 /// are then written back (and the length) to the object.
@@ -2600,12 +2612,16 @@ NATIVE(arrayCopyWithin)
     return mutateGeneric(vm, self, args, argc, data, arrayCopyWithinImpl);
 }
 
-NATIVE(arraySort)
+}  // namespace
+
+NATIVE(bi::arraySortLoop)
 {
     if (!hasElems(self) || (asObject(self)->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) || protoElements(vm, self))
         return arraySortGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arraySortImpl);
 }
+
+namespace {
 
 
 
@@ -5507,10 +5523,12 @@ NATIVE(mathAtan2)
     return JSValue::boxNumber(std::atan2(y, x));
 }
 
+std::uint64_t randomState = base::kGoldenRatio64;
+
 NATIVE(mathRandom)
 {
     UNUSED();
-    static std::uint64_t state = base::kGoldenRatio64;
+    std::uint64_t& state = randomState;
     state ^= state << 13;
     state ^= state >> 7;
     state ^= state << 17;
@@ -6223,6 +6241,16 @@ FastNative numberIsNative() noexcept
 FastNative mathUnaryNative() noexcept
 {
     return mathUnary;
+}
+
+FastNative mathRandomNative() noexcept
+{
+    return mathRandom;
+}
+
+std::uint64_t* mathRandomState() noexcept
+{
+    return &randomState;
 }
 
 MathOp mathOp(FastNative native, const void* data) noexcept

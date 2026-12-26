@@ -3,7 +3,9 @@
 
 // A tracing collector frees what nothing reaches. These tests watch the heap counters rather than the wall clock.
 
+#include <chrono>
 #include <string>
+#include <thread>
 
 #include "lang.hpp"
 #include "tests/test_util.hpp"
@@ -355,28 +357,36 @@ TEST(garbageHeldThroughAnArrayGoes)
 // finds out at its next run.)
 TEST(whatAReplacedGlobalHeldGoesThoughItsReadersDoNotRunAgain)
 {
-    script::Context::Options options;
-    options.language = script::Language::JavaScript;
-    script::Context ctx(options);
-    ctx.global().set("collect", ctx.function("collect", [&](script::CallInfo&) {
+    for (unsigned helpers : {0u, 4u}) {
+        script::Context::Options options;
+        options.language = script::Language::JavaScript;
+        options.helperThreads = helpers;
+        script::Context ctx(options);
+        ctx.global().set("collect", ctx.function("collect", [&](script::CallInfo&) {
+            ctx.collectGarbage();
+            return script::Value::undefined();
+        }));
+        ctx.eval("var cache; function make(k) { return Array.from({ length: 20000 }, (_, i) => ({ v: i + k })); } "
+                 "function read(i) { return cache[i % 20000].v; } "
+                 "function run(n) { let s = 0; for (let i = 0; i < n; i++) s += read(i); return s; } "
+                 "function replaced(n) { const old = cache; let s = 0; "
+                 "  for (let i = 0; i < n; i++) { if (i === 150000) { cache = make(1); collect(); collect(); collect(); } "
+                 "    s += old[i % 20000].v + cache[i % 20000].v; } return s; } "
+                 "cache = make(0); run(300000);");
+        const auto full = ctx.stats().liveObjects;
+        ctx.eval("cache = []");
         ctx.collectGarbage();
-        return script::Value::undefined();
-    }));
-    ctx.eval("var cache; function make(k) { return Array.from({ length: 20000 }, (_, i) => ({ v: i + k })); } "
-             "function read(i) { return cache[i % 20000].v; } "
-             "function run(n) { let s = 0; for (let i = 0; i < n; i++) s += read(i); return s; } "
-             "function replaced(n) { const old = cache; let s = 0; "
-             "  for (let i = 0; i < n; i++) { if (i === 150000) { cache = make(1); collect(); collect(); collect(); } "
-             "    s += old[i % 20000].v + cache[i % 20000].v; } return s; } "
-             "cache = make(0); run(300000);");
-    const auto full = ctx.stats().liveObjects;
-    ctx.eval("cache = []");
-    ctx.collectGarbage();
-    ctx.collectGarbage();
-    CHECK(ctx.stats().liveObjects + 19000 < full);
-    // A frame that is in such code keeps what it has read.
-    ctx.eval("cache = make(0)");
-    CHECK_EQ(ctx.eval("run(300000); replaced(100000); replaced(200000)").toString(), std::string("3999850000"));
+        ctx.collectGarbage();
+        // A compile that a helper is at holds the value too: it goes some collections after that is done.
+        for (int k = 0; helpers && k < 500 && ctx.stats().liveObjects + 19000 >= full; ++k) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            ctx.collectGarbage();
+        }
+        CHECK(ctx.stats().liveObjects + 19000 < full);
+        // A frame that is in such code keeps what it has read.
+        ctx.eval("cache = make(0)");
+        CHECK_EQ(ctx.eval("run(300000); replaced(100000); replaced(200000)").toString(), std::string("3999850000"));
+    }
 }
 #endif
 

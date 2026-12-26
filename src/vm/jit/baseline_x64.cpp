@@ -1524,11 +1524,11 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header, 
     return to;
 }
 
-/// How many calls and rounds until `code` looks whether a helper is done with its optimized code. A long block gets there seldom,
-/// and each time is worth more of them.
+/// How many calls and rounds until `code` looks whether a helper is done with its optimized code, if the helper's own word was lost
+/// (`GraphJob::callFor`). A long block gets there seldom, and each time is worth more of them.
 std::int32_t lookAgain(const VM& vm, const CodeBlock& code) noexcept
 {
-    return std::min(std::max(1, vm.tier2Threshold / 4), std::max(3, 32000 / std::int32_t(code.code.size() + 1)));
+    return std::min(std::max(1, vm.tier2Threshold), std::max(3, 256000 / std::int32_t(code.code.size() + 1)));
 }
 
 /// The rounds of a loop in the baseline code, after optimized code was left there, until it is looked at again for a way in: a
@@ -1585,8 +1585,13 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         }
         // (Code of the graph tier has a way in at the loops asked for: one more is made for a loop that turns out hot.)
         const bool wanted = code->tier2 && code->tier2->graph && header != 0xFFFFFFFFu && !code->tier2->osrAddress(header);
+#if defined(__aarch64__)
+        const bool madeReady = !copied && code->tier1->graphJob && graphJobDone(code->tier1->graphJob);
+#else
+        constexpr bool madeReady = false;
+#endif
         // It has to have run for as long as a compile takes, more so with each made.
-        if (wanted && !code->tier2->retired) {
+        if (wanted && !code->tier2->retired && !madeReady) {
             constexpr std::uint32_t kRounds = kBackAfter;
             // (The rounds of one loop, which those of others take from, so that it has to have a fifth of them all: a call goes
             // round many short loops once.)
@@ -1621,7 +1626,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             ~Entered() { code->hotness = before + std::uint32_t(std::max(0, code->tier2Counter)); }
         } const entered{code, header == 0xFFFFFFFFu ? 0 : std::min(code->hotness, 0x10000000u)};
 #if defined(__aarch64__)
-        if (!copied && code->tier1->graphJob && !graphJobDone(code->tier1->graphJob)) {
+        if (!copied && code->tier1->graphJob && !madeReady) {
             code->tier2Counter = lookAgain(*vm, *code);
             return nullptr;
         }

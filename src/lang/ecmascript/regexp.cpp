@@ -40,7 +40,8 @@ void normalize(Ranges& r)
 {
     if (r.size() < 2)
         return;
-    std::sort(r.begin(), r.end());
+    if (!std::is_sorted(r.begin(), r.end()))
+        std::sort(r.begin(), r.end());
     std::size_t out = 0;
     for (std::size_t i = 1; i < r.size(); ++i) {
         if (r[i].first <= r[out].second || r[i].first == r[out].second + 1)
@@ -99,13 +100,14 @@ void closeOverCase(Ranges& r, bool foldMode)
     normalize(r);
     if (r.size() == 1 && r[0].first == 0 && r[0].second >= 0xffff)
         return;
+    // Without folding, no character from 128 on has the case of one below: a set that has all of those closes as ASCII does.
     bool ascii = !foldMode;
     for (const auto& range : r)
-        ascii = ascii && range.second < 128;
+        ascii = ascii && (range.second < 128 || (range.first <= 128 && range.second >= 0xffff));
     if (ascii) {
         Ranges more;
         for (const auto& [lo, hi] : r) {
-            for (char32_t c = lo; c <= hi; ++c) {
+            for (char32_t c = lo; c <= std::min<char32_t>(hi, 127); ++c) {
                 if (c >= 'a' && c <= 'z')
                     more.emplace_back(c - 32, c - 32);
                 else if (c >= 'A' && c <= 'Z')
@@ -230,7 +232,7 @@ struct BadPattern
 class PatternParser
 {
 public:
-    /// `onlyChecks`: the tree is not used, and its sets are left without the other case.
+    /// `onlyChecks`: the tree is not used, and its sets are left as they come.
     PatternParser(std::u16string_view source, unsigned flags, std::vector<NamedGroup>& names, bool onlyChecks = false)
         : s_(source), flags_(flags), names_(names), unicode_(flags & (kUnicode | kUnicodeSets)), sets_(flags & kUnicodeSets),
           onlyChecks_(onlyChecks && !sets_)
@@ -357,6 +359,10 @@ private:
             const std::int32_t c = peek();
             if (c == '|' || c == ')')
                 break;
+            if (onlyChecks_ && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) && !quantifierAt(p_ + 1)) {
+                ++p_;
+                continue;
+            }
             seq->kids.push_back(term());
         }
         if (seq->kids.size() == 1)
@@ -433,6 +439,11 @@ private:
         return quantifier(atom, quantifiable, groupsBefore);
     }
 
+    bool quantifierAt(std::size_t at) const noexcept
+    {
+        const std::int32_t c = unitAt(at);
+        return c == '*' || c == '+' || c == '?' || c == '{';
+    }
     Node* quantifier(Node* atom, bool quantifiable, std::uint32_t groupsBefore)
     {
         std::uint32_t lo, hi;
@@ -964,7 +975,9 @@ private:
 
     void finishSet(Node& n)
     {
-        if ((flags_ & kIgnoreCase) && !onlyChecks_)
+        if (onlyChecks_)
+            return;
+        if (flags_ & kIgnoreCase)
             closeOverCase(n.set, foldMode());
         normalize(n.set);
     }
@@ -1004,10 +1017,12 @@ private:
                 addMember(set, a, aSet);
             }
         }
-        if ((flags_ & kIgnoreCase) && !onlyChecks_)
+        Node* n = node(Kind::Set);
+        if (onlyChecks_)
+            return n;
+        if (flags_ & kIgnoreCase)
             closeOverCase(set, foldMode());
         normalize(set);
-        Node* n = node(Kind::Set);
         n->set = negated ? complementOf(set, topCode()) : std::move(set);
         return n;
     }

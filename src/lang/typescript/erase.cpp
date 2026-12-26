@@ -165,7 +165,7 @@ class Eraser
 {
 public:
     /// `inBlock`: the list is that of a block, not of a function or a program.
-    void statements(std::vector<NodePtr>& list, bool inBlock = false);
+    void statements(NodeList& list, bool inBlock = false);
     void expression(NodePtr& slot);
     void statement(NodePtr& slot);
 
@@ -175,10 +175,10 @@ private:
 
     Constant evaluate(const Node& n, const std::map<String, Constant>& members) const;
     static void nameMembers(NodePtr& slot, const String& enumName, const std::map<String, Constant>& members);
-    void lowerEnum(const Node& n, std::vector<NodePtr>& out);
-    void lowerNamespace(Node& n, std::vector<NodePtr>& out);
+    void lowerEnum(const Node& n, NodeList& out);
+    void lowerNamespace(Node& n, NodeList& out);
     void lowerClass(Node& cls);
-    void legacyDecorators(Node& cls, const String& name, std::vector<NodePtr>& before, std::vector<NodePtr>& after);
+    void legacyDecorators(Node& cls, const String& name, NodeList& before, NodeList& after);
     std::uint32_t keys_ = 0;  ///< how many computed keys of decorated members have a name
     void stripTypes(Node& n);
 };
@@ -190,10 +190,9 @@ void Eraser::stripTypes(Node& n)
         n.writeExtra().typeParams.clear();
 }
 
-void Eraser::statements(std::vector<NodePtr>& list, bool inBlock)
+void Eraser::statements(NodeList& list, bool inBlock)
 {
-    std::vector<NodePtr> out;
-    out.reserve(list.size());
+    NodeList out;
     // An enum or a namespace goes on with what has its name already: an enum, a namespace, a function or a class.
     std::vector<String> objects;
     const auto object = [&](const Node& n) {
@@ -234,7 +233,7 @@ void Eraser::statements(std::vector<NodePtr>& list, bool inBlock)
         if (s->declared &&
             (s->kind == NK::FunctionDecl || s->kind == NK::ClassDecl || s->kind == NK::VarDecl))
             continue;
-        std::vector<NodePtr> after;
+        NodeList after;
         if (s->kind == NK::ClassDecl)
             legacyDecorators(*s->a, s->text, out, after);
         statement(s);
@@ -328,7 +327,7 @@ void Eraser::nameMembers(NodePtr& slot, const String& enumName, const std::map<S
         nameMembers(child, enumName, members);
 }
 
-void Eraser::lowerEnum(const Node& n, std::vector<NodePtr>& out)
+void Eraser::lowerEnum(const Node& n, NodeList& out)
 {
     const std::uint32_t line = n.line;
     std::map<String, Constant>& members = enums_[n.text];
@@ -363,7 +362,7 @@ void Eraser::lowerEnum(const Node& n, std::vector<NodePtr>& out)
 }
 
 /// `(function (%ns) { <the body, with %ns.x = x for what it exports> })(Name);`
-void Eraser::lowerNamespace(Node& n, std::vector<NodePtr>& out)
+void Eraser::lowerNamespace(Node& n, NodeList& out)
 {
     const std::uint32_t line = n.line;
     const auto exportName = [&](const String& name) {
@@ -411,10 +410,10 @@ void Eraser::lowerNamespace(Node& n, std::vector<NodePtr>& out)
 
 /// TypeScript's old decorators, as Bun does them: calls of `__legacyDecorateClassTS` after the class. A decorated field is
 /// no field: its value is assigned, after the other fields, so that an accessor its decorator put there gets it.
-void Eraser::legacyDecorators(Node& cls, const String& name, std::vector<NodePtr>& before, std::vector<NodePtr>& after)
+void Eraser::legacyDecorators(Node& cls, const String& name, NodeList& before, NodeList& after)
 {
     const std::uint32_t line = cls.line;
-    const auto call = [&](const char* function, std::vector<NodePtr> arguments) {
+    const auto call = [&](const char* function, NodeList arguments) {
         NodePtr n = makeNode(NK::Call, line);
         n->a = identifier(latin(function), line);
         n->list = std::move(arguments);
@@ -431,15 +430,15 @@ void Eraser::legacyDecorators(Node& cls, const String& name, std::vector<NodePtr
         const auto isMetadata = [](const NodePtr& d) {
             return d->kind == NK::Call && d->a->kind == NK::Identifier && d->a->text == latin("__legacyMetadataTS");
         };
-        std::vector<NodePtr> none;
-        std::vector<NodePtr>& mine = own ? own->list : none;
+        NodeList none;
+        NodeList& mine = own ? own->list : none;
         const auto metadata = std::find_if(mine.begin(), mine.end(), isMetadata);
         std::move(mine.begin(), metadata, std::back_inserter(all->list));
         for (std::size_t i = 0; fn && i < fn->list.size(); ++i) {
             if (!fn->list[i]->d)
                 continue;
             for (NodePtr& d : fn->list[i]->d->list) {
-                std::vector<NodePtr> arguments;
+                NodeList arguments;
                 arguments.push_back(makeNode(NK::NumberLit, line));
                 arguments[0]->number = double(i);
                 arguments.push_back(std::move(d));
@@ -455,7 +454,7 @@ void Eraser::legacyDecorators(Node& cls, const String& name, std::vector<NodePtr
     if (cls.d && !cls.d->prefix)
         return;
     Node* constructor = nullptr;
-    std::vector<NodePtr> members, statics, values, staticValues;
+    NodeList members, statics, values, staticValues;
     for (NodePtr& m : cls.list) {
         if (m->kind == NK::MethodDef && m->propKind == PropKind::Constructor && m->b->d)
             constructor = m->b.get();
@@ -483,7 +482,7 @@ void Eraser::legacyDecorators(Node& cls, const String& name, std::vector<NodePtr
             n->number = m->a->number;
             return n;
         };
-        std::vector<NodePtr> arguments;
+        NodeList arguments;
         arguments.push_back(std::move(all));
         arguments.push_back(identifier(name, line));
         if (!m->isStatic) {
@@ -538,7 +537,7 @@ void Eraser::legacyDecorators(Node& cls, const String& name, std::vector<NodePtr
     }
     std::move(statics.begin(), statics.end(), std::back_inserter(after));
     if (NodePtr all = decorators(cls.d, constructor)) {
-        std::vector<NodePtr> arguments;
+        NodeList arguments;
         arguments.push_back(std::move(all));
         arguments.push_back(identifier(name, line));
         after.push_back(assignment(identifier(name, line), call("__legacyDecorateClassTS", std::move(arguments)), line));
@@ -548,8 +547,7 @@ void Eraser::legacyDecorators(Node& cls, const String& name, std::vector<NodePtr
 void Eraser::lowerClass(Node& cls)
 {
     cls.c.reset();  // the `implements` clause
-    std::vector<NodePtr> members;
-    members.reserve(cls.list.size());
+    NodeList members;
     for (NodePtr& member : cls.list) {
         if (member->kind == NK::TypeMember || member->declared || member->isAbstract)
             continue;
@@ -562,7 +560,7 @@ void Eraser::lowerClass(Node& cls)
         cls.d.reset();  // of a class expression, where they mean nothing
     expression(cls.d);
 
-    std::vector<NodePtr> fields;  // of the parameter properties: they come before the others
+    NodeList fields;  // of the parameter properties: they come before the others
     for (NodePtr& member : cls.list) {
         stripTypes(*member);
         if (member->computed)
@@ -583,7 +581,7 @@ void Eraser::lowerClass(Node& cls)
         if (member->propKind == PropKind::Constructor) {
             // `constructor(private x: T)` assigns the parameter to a field. The
             // assignments go after any `super(...)`, which has to run first.
-            std::vector<NodePtr> prologue;
+            NodeList prologue;
             for (NodePtr& param : fn.list) {
                 if (!param->isParamProp)
                     continue;
@@ -607,16 +605,14 @@ void Eraser::lowerClass(Node& cls)
                     if (st.kind == NK::ExprStatement && st.a && st.a->kind == NK::Call && st.a->a && st.a->a->kind == NK::SuperExpr)
                         at = i + 1;
                 }
-                fn.d->list.insert(fn.d->list.begin() + std::ptrdiff_t(at),
-                                  std::make_move_iterator(prologue.begin()),
-                                  std::make_move_iterator(prologue.end()));
+                fn.d->list.insert(fn.d->list.begin() + std::ptrdiff_t(at), std::move(prologue));
             }
         }
         NodePtr held(member->b.release());
         expression(held);
         member->b = std::move(held);
     }
-    cls.list.insert(cls.list.begin(), std::make_move_iterator(fields.begin()), std::make_move_iterator(fields.end()));
+    cls.list.insert(cls.list.begin(), std::move(fields));
     if (cls.a)
         expression(cls.a);
     stripTypes(cls);

@@ -12,7 +12,6 @@ namespace script {
 namespace internal {
 namespace ecmascript {
 class Parser;
-class FunctionTexts;
 }
 namespace vm {
 
@@ -21,16 +20,18 @@ namespace vm {
 class FunctionNotes final : public ecmascript::FunctionSink
 {
 public:
-    /// Watches `parser`, about to read `source`; not when the source is too small to leave functions to compile. `texts`: the
-    /// functions of the programs before it, if they are kept.
-    FunctionNotes(ecmascript::Parser& parser, std::string_view source, const ecmascript::FunctionTexts* texts = nullptr);
+    /// For `source`; there are none when it is too small to leave functions to compile.
+    explicit FunctionNotes(std::string_view source, bool evaluated = false);
     explicit FunctionNotes(std::shared_ptr<ecmascript::ProgramFunctions> functions) : functions_(std::move(functions)) {}
+    /// The table for the names of the program's tree (`TreeMemory`), as its functions are parsed again later. Null: any.
+    ecmascript::NameTable* names() const noexcept { return functions_ ? &functions_->names : nullptr; }
+    /// Watches `parser`, about to read the source.
+    void watch(ecmascript::Parser& parser);
     const ecmascript::FunctionSummary* functionRead(const ecmascript::Node& n) override;
     const std::shared_ptr<ecmascript::ProgramFunctions>& functions() const noexcept { return functions_; }
 
 private:
     std::shared_ptr<ecmascript::ProgramFunctions> functions_;  ///< null: there is nothing to note
-    const ecmascript::FunctionTexts* texts_ = nullptr;
 };
 
 /// Compile a whole program. The block has one count, which the caller owns. Throws `Error(SyntaxError)` for what the

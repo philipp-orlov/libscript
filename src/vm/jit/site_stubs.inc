@@ -1124,6 +1124,13 @@ void Baseline::writeSites(void** table)
     for (unsigned k = 0; k < unsigned(Site::Count); ++k)
         table[k] = at[k] || k == 0 ? span.rx + at[k] : nullptr;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    if (const char* dir = std::getenv("SCRIPT_VM_CODEDUMP")) {
+        char at2[32]; std::snprintf(at2, sizeof at2, "%p", static_cast<void*>(span.rx));
+        if (std::FILE* f = std::fopen((std::string(dir) + "/sites@" + at2 + ".bin").c_str(), "wb")) {
+            std::fwrite(span.rx, 1, a.buf.size(), f);
+            std::fclose(f);
+        }
+    }
     if (std::getenv("SCRIPT_VM_PERFMAP")) {
         std::FILE* const map = std::fopen(("/tmp/perf-" + std::to_string(getpid()) + ".map").c_str(), "a");
         static constexpr const char* kNames[] = {"Call", "New", "GetElem", "PutElem", "GetProp", "PutProp", "GetGlobal", "TypeOf",

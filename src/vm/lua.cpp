@@ -99,6 +99,8 @@ std::shared_ptr<CompiledUnit> compileLua(ContextImpl& ctx, std::string_view sour
     VM& vm = ctx.vm();
     host::syncHostClasses(ctx);
     installPrelude(vm);
+    ecmascript::TreeMemory memory;
+    memory.column = 1;  // (these trees know lines only)
     ecmascript::NodePtr tree = lua::compile(source, std::string(name));
     auto unit = std::make_shared<Program>();
     unit->language = Language::Lua;

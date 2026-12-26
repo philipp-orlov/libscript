@@ -216,8 +216,8 @@ private:
     }
 
     // ---- the pieces, in the order a program meets them ----
-    void collect(const std::vector<NodePtr>& statements, bool ambient);
-    void checkStatements(const std::vector<NodePtr>& statements, bool ownScope);
+    void collect(const NodeList& statements, bool ambient);
+    void checkStatements(const NodeList& statements, bool ownScope);
     void checkStatement(const Node& n);
     const Ty* checkExpr(const Node& n, const Ty* contextual = nullptr);
 
@@ -832,7 +832,7 @@ const Ty* Checker::literalOf(const Node& n)
 
 // ---------------------------------------------------------- hoisting ---
 
-void Checker::collect(const std::vector<NodePtr>& statements, bool ambient)
+void Checker::collect(const NodeList& statements, bool ambient)
 {
     if (ambient)
         ++ambientDepth_;
@@ -1380,7 +1380,7 @@ void Checker::bindPattern(const Node& target, const Ty* type, bool isConst)
 
 // ---------------------------------------------------------- statements ---
 
-void Checker::checkStatements(const std::vector<NodePtr>& statements, bool ownScope)
+void Checker::checkStatements(const NodeList& statements, bool ownScope)
 {
     if (ownScope)
         push();

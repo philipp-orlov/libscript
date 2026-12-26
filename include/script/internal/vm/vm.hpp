@@ -937,9 +937,9 @@ struct VM : EngineRuntime, RealmState
     /// `listed` false: `codeByUid` does not find the block until `listCode` (a stub of an image, before it first runs).
     CodeBlock* newCodeBlock(Key name, std::uint32_t length, bool constructor, bool listed = true);
     void listCode(CodeBlock* code);
-    /// A stub of an image: a `CodeHead` and no more (`CodeBlock::kSmall`), not in the list of blocks by number. It has one
+    /// A stub, of an image or left to compile: a `CodeHead` and no more (`CodeBlock::kSmall`), not in the list of blocks by number. It has one
     /// function at most; `fullCode` puts a whole block in its place before a second one or the first call.
-    CodeBlock* newCodeStub();
+    CodeBlock* newCodeStub(Key name = nullptr, bool constructor = false);
     /// The whole block for `code`: itself, or for a `kSmall` stub a new block with what the stub had, which takes the stub's
     /// place in its parent's `children` and in its one function. The stub is gone: no other pointer to it may be kept.
     CodeBlock* fullCode(CodeBlock* code);
@@ -1575,6 +1575,9 @@ struct VM : EngineRuntime, RealmState
     LazyLine lazyLines[8];
     /// The functions of large scripts compiled before, for the next one (made by the first large script).
     std::shared_ptr<ecmascript::FunctionTexts> functionTexts;
+    /// Empty arrays for the code of the functions being compiled, with the memory of those before them (`Compiler::beginCode`).
+    struct CodeArrays;
+    std::shared_ptr<std::vector<CodeArrays>> spareArrays;
     std::uint32_t lazyLineNext = 0;  ///< the entry of `lazyLines` written next
     /// Image bytes that stubs read at their first call (`readImage` with `lazy`) and that the VM keeps; bytes the host
     /// keeps for as long as the VM lives are not here.
@@ -1817,7 +1820,13 @@ private:
     internal::Vec<CodeBlock*> orphanCode_;
     void freeOrphanCode(bool all) noexcept;
     std::uint16_t nextMarkEpoch() noexcept;
-    void destroyCode(CodeBlock* code) noexcept;
+    /// What a collection has cut off (`cutCode`) and not freed: a program that brings its code again and again leaves tens of
+    /// thousands of blocks to one collection. Each new block frees a few, the next collection what is left.
+    internal::Vec<CodeBlock*> deadCode_;
+    static constexpr std::size_t kDeadPerNew = 2;
+    void freeDeadCode(std::size_t most) noexcept;
+    void cutCode(CodeBlock* code) noexcept;
+    void freeCode(CodeBlock* code) noexcept;
     friend void finalize(VM& vm, JSObject* o) noexcept;
     /// Uids of blocks with optimized code no longer in use (`noteRetiredCode`); a block that dies first is not found.
     Vec<std::uint64_t> retiredCode_;

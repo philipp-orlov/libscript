@@ -142,6 +142,7 @@ struct Program
     std::uint32_t registers = 2;
     std::vector<NamedGroup> names;
     unsigned flags = 0;
+    std::uint32_t shortest = 0;  ///< no match has fewer units
     bool anchored = false;       ///< only the start of the input can begin a match
     std::int32_t firstSet = -1;  ///< every match begins with one of these units
     std::int32_t firstUnit = -1; ///< when that is one unit, the unit

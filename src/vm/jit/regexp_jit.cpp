@@ -1217,8 +1217,14 @@ private:
                 a_.mov(reg(2 * g), RAX);
         }
         a_.bind(begin_);
-        if (!once_)
+        if (!once_) {
+            if (p_.shortest > 1) {
+                a_.op32I(0, RAX, kPos, std::int32_t(p_.shortest));
+                a_.alu32(7, RAX, kLen);
+                a_.jcc(CA, none_);
+            }
             search();
+        }
         a_.mov32(kAt, kPos);
     }
     /// To `no` unless the position is between the halves of a pair.

@@ -2012,6 +2012,10 @@ struct GraphLower
                 return false;
         B.holdValue(toJSValue(f));
         ckBits(asTag(reg(in.b)), toJSValue(f).bits);
+        if (f->rare()->native == mathRandomNative()) {
+            def(make(NOp::RandomF, ty::Num));
+            return true;
+        }
         for (unsigned k = 1; k < in.c + 2u && !leaf; ++k)
             prim(in.b + k);
         if (!leaf && in.c <= 2) {

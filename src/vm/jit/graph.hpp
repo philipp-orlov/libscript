@@ -437,6 +437,7 @@ enum : std::uint16_t {
     X(FroundF, F64, nf::Pure)                                     \
     X(MinF, F64, nf::Pure)                                        \
     X(MaxF, F64, nf::Pure)                                        \
+    X(RandomF, F64, nf::Effect)                                   \
     X(ModF, F64, nf::Pure | nf::CCall)                            \
     X(MathFn, Ptr, nf::Pure | nf::Guard)                          \
     X(CallF1, F64, nf::Pure | nf::CCall)                          \

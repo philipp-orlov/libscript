@@ -181,6 +181,9 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
 #endif
     try {
         bool fresh = kind;  // it taught something
+        if (const Ins& in = code->code[x.bc]; note == graph::note::Shape && x.teach == x.bc && in.opcode() == Op::GetProp && !isObject(fr->R[in.b]))
+            if ((&in)[1].opcode() == Op::Cache && !fr->R[in.b].isNullish())
+                code->caches[(&in)[1].a].flags |= InlineCache::kPrimitive;
         if (note) {
             if (code->tier1->graphNotes.empty())
                 code->tier1->graphNotes.assign(code->code.size() + code->nregs, 0);
@@ -2860,16 +2863,22 @@ struct GraphEmit
         A64::rawLogical(0x3F, false, &f);
         a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT2);
         cmpWI(kT2, int(ObjClass::Array));
-        Label& typed = n.aux ? labels.emplace_back() : bad;
-        cond(NE, typed);
+        Label& rest = labels.emplace_back();
+        cond(NE, rest);
+        Label& array = labels.emplace_back();
+        a.bind(array);
         ld(At::LdrW, d, o, kArrayLength);
         cmpWI(d, 0);
         cond(LT, bad);
         a.bind(end);
-        later.push_back([this, o, d, shapes = std::array<std::uint32_t, 2>{n.aux, std::uint32_t(n.imm)}, &bad, &other, &typed, &end] {
-            if (shapes[0]) {
+        later.push_back([this, o, d, shapes = std::array<std::uint32_t, 2>{n.aux, std::uint32_t(n.imm)}, &bad, &other, &rest, &array, &end] {
+            a.bind(rest);
+            cmpWI(kT2, int(ObjClass::Arguments));
+            cond(EQ, array);
+            if (!shapes[0]) {
+                a.rawBranch(bad);
+            } else {
                 // A typed array of a shape with no names, whose prototype has the `length` made.
-                a.bind(typed);
                 Label found;
                 ld(At::LdrW, kT3, o, 0);
                 for (std::uint32_t s : shapes) {

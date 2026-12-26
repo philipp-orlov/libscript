@@ -1839,7 +1839,8 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
             megaLoad();
             a.mov(RDX, RAX);
             a.mov(RSI, R8);
-            a.jmp(written);
+            a.movImm(RDI, kNamed);
+            a.jmp(given);
         }
         // Not there: an object of many names answers from its own table, before the general read.
         a.bind(dict);

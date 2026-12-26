@@ -7145,6 +7145,10 @@ void Baseline::emit(std::uint32_t i)
         a_.jcc(CNE, bad);
         a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::BigInt));
         a_.jcc(CNE, bad);
+        if (i < code_->prof.size()) {
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+            a_.orI8(mem(RDX, 0), std::uint8_t(8 | kProfBig));
+        }
         a_.bind(numeric);
         write(in.a, RAX, false);
         return;
@@ -10012,6 +10016,7 @@ void Baseline::getElem(std::uint32_t i, const Ins& in)
         wordName();
         megaFind(nullptr, dict);
         megaLoad();
+        noteElem(i, elemprof::kNamed, RDX);
         deliver(i, in.a);
         a_.jmp(done);
         // Not there: an object of many names answers from its own table (a loop over thousands of names misses the

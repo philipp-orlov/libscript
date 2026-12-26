@@ -22,11 +22,11 @@ static std::uint64_t graphReadAny(VM* vm, std::uint64_t cell, Key key) noexcept
     megaLearnRead(*vm, o, key);
     return megaGet(*vm, o, key, &found) ? found.bits : 0;
 }
-/// What `key` reads on `value`, a number or a truth value too: 0 when that is not a plain read.
+/// What `key` reads on `value`, a number, a string or a truth value too: 0 when that is not a plain read.
 static std::uint64_t graphReadValue(VM* vm, std::uint64_t value, Key key) noexcept
 {
     const JSValue v = JSValue::raw(value);
-    JSObject* const proto = v.isNumber() ? vm->protos.number : v.isBool() ? vm->protos.boolean : nullptr;
+    JSObject* const proto = v.isNumber() ? vm->protos.number : isString(v) ? vm->protos.string : v.isBool() ? vm->protos.boolean : nullptr;
     return proto ? graphReadAny(vm, toJSValue(proto).bits, key) : graphReadAny(vm, value, key);
 }
 /// Element `i` of the typed array `cell`: a number, or 0 for what is not that.
@@ -383,6 +383,7 @@ struct GraphLower
         (void)nregs;
     }
     graph::List<Id> strBase_;
+    graph::List<Id> primitives_;  ///< values whose properties are read and that have been numbers, strings and the like
 
     // ---- nodes ----
     Id put(Node n)
@@ -1062,8 +1063,11 @@ struct GraphLower
         if (es.empty() && stringMethod())
             return true;
         const std::uint16_t id = code.code[i_ + 1].opcode() == Op::Cache ? code.code[i_ + 1].a : kNoCache;
-        if (id != kNoCache && (code.caches[id].flags & InlineCache::kPrimitive) && noted(i_, note::Shape) && !noted(i_, note::Miss) && B.megaTable()) {
-            // Numbers come here too: the table, by a call.
+        // Numbers come here too: the table, by a call. (All reads of a value that was one where the code left: they do not leave
+        // for it one after another.)
+        if (id != kNoCache && (code.caches[id].flags & InlineCache::kPrimitive) && !noted(i_, note::Miss) && B.megaTable() &&
+            (noted(i_, note::Shape) || std::find(primitives_.begin(), primitives_.end(), reg(in.b)) != primitives_.end())) {
+            primitives_.push_back(reg(in.b));
             def(callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadValue),
                       {CCallee::kVm, 0, CCallee::kImm + std::int64_t(reinterpret_cast<std::uint64_t>(code.atoms[in.c]))}, asTag(reg(in.b))));
             return true;
@@ -1139,7 +1143,7 @@ struct GraphLower
             if (e.view)
                 return false;
         // One function whatever the shape.
-        const bool one = !(mega && noted(i_, note::Shape)) && B.ssaMethodConst(i_, &bits);
+        const bool one = !mega && !cacheFull(i_) && B.ssaMethodConst(i_, &bits);
         bool watched = one;
         for (Baseline::ReadEntry& e : es) {
             if (!one && e.holder && !e.absent) {
@@ -1612,7 +1616,7 @@ struct GraphLower
             return true;
         }
         if (const PrivateCache* pc = noted(i_, note::Other | note::Miss) ? nullptr : privateSite()) {
-            if (noted(i_, note::Shape)) {
+            if (noted(i_, note::Shape) || pc->several) {
                 // Objects of several shapes (of classes that extend the one with the name): by the table.
                 const Id o = asTag(reg(in.b));
                 def(readTable(o, asTag(reg(in.c)), ckObj(o), 0));
@@ -1708,7 +1712,7 @@ struct GraphLower
         using namespace graph;
         const Ins& in = code.code[i_];
         if (const PrivateCache* pc = noted(i_, note::Other | note::Miss) ? nullptr : privateSite()) {
-            if (noted(i_, note::Shape))
+            if (noted(i_, note::Shape) || pc->several)
                 return false;
             Id tok;
             const Id o = privateBase(*pc, in.a, in.b, &tok);

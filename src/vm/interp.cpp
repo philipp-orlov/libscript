@@ -381,7 +381,8 @@ void learnPrivate(VM& vm, PrivateCache* pc, JSValue base, JSValue symbol, bool s
     const std::int32_t index = o->shapeOf(vm)->indexOf(symbol.asCell(), &attrs);
     if (index < 0 || (attrs & attr::kAccessor) || (store && !(attrs & attr::kWritable)))
         return;
-    *pc = PrivateCache{symbol.asCell(), o->h.shape, std::uint32_t(index)};
+    const bool several = pc->key == symbol.asCell() && (pc->several || pc->shape != o->h.shape);
+    *pc = PrivateCache{symbol.asCell(), o->h.shape, std::uint32_t(index), 0, several};
 }
 
 /// The slot `pc` names for `base[symbol]`, or null when it does not apply.
@@ -6373,7 +6374,7 @@ int jitGetProp(VM& vm, std::uint32_t index)
             return 1;
         }
     }
-    if (base.isNumber() || base.isBool())
+    if (base.isNumber() || base.isBool() || isString(base))
         ic.flags |= InlineCache::kPrimitive;
     const JSValue v = getProperty(vm, base, key);
     if (v.isException())

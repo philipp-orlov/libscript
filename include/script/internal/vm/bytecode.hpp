@@ -183,7 +183,7 @@ struct InlineCache
     std::uint16_t pad = 0;     ///< index + 1 of the site's `PolyCache`, 0 for none
     std::uint8_t aux = 0;      ///< the inline slot count of the receiver it learned on, + 1 (0: not known)
     std::uint8_t flags = 0;    ///< kMegaSite: reads or stores here go to the megamorphic table (they outgrow or escape this cache);
-                               ///< kPrimitive: a read here was of a number or a truth value
+                               ///< kPrimitive: a read here was of a number, a truth value or a string (of no method)
     JSObject* holder = nullptr;
     ValidityCell* validity = nullptr;  ///< holds a count
 };
@@ -219,6 +219,8 @@ struct PrivateCache
     std::uint32_t shape = 0;
     std::uint32_t index = 0;
     std::uint32_t next = 0;  ///< a definition's (`#x = v` in a class body): the shape after it adds the field at `index`
+    /// The name was found in objects of another shape before. (The first miss is the only one: then the megamorphic table answers.)
+    bool several = false;
 };
 /// What a `base[key]` read found last, where `key` is a string atom or a symbol: a data property or a getter (own, or of a prototype while
 /// `validity` holds) of objects of one shape. The key is held (a count), compared by address. `misses` counts the times

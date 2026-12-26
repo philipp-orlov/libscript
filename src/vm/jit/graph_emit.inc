@@ -163,8 +163,8 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
             note = v.isNumber() ? graph::note::NotInt : graph::note::NotNum;
             if (isBigInt(v) && x.teach < code->prof.size())
                 code->prof[x.teach] |= profBit(v);
-        } else if (v.isInt32() && v.asInt32() < 0)
-            note |= graph::note::Overflow;  // (a negative index: a name, which no read of an element finds)
+        } else if (v.isInt32() && v.asInt32() < 0 && code->code[x.teach].opcode() != Op::GetElem)
+            note |= graph::note::Overflow;  // (a negative index: a name, which no write of an element adds)
     }
     // (Those that are in another register's place first.)
     for (int round = 0; round < 2; ++round)
@@ -3279,13 +3279,27 @@ struct GraphEmit
                 a.rawImm(d, mark);
                 a.rawBranch(end);
             });
-        later.push_back([this, o, i, d, bc, &none, &end, &bad] {
+        const graph::List<int> r = kept(keptFor(v));
+        later.push_back([this, o, i, d, bc, r, &none, &end, &bad] {
             a.bind(none);
-            // (A negative index names a property.)
+            Label& below = labels.emplace_back();
             cmpWI(i, 0);
-            cond(LT, bad);
+            cond(LT, below);
             holes(o, bc, bad);
             a.rawImm(d, kUndefined);
+            a.rawBranch(end);
+            // A negative index names a property.
+            a.bind(below);
+            const std::int32_t room = save(r);
+            if (o != kT0)
+                movX(kT0, o);
+            a.raw(0x2A0003E0u | unsigned(i) << 16 | 2u);
+            movX(1, kT0);
+            movX(0, kVm);
+            cCall(reinterpret_cast<std::uint64_t>(&graphReadBelow));
+            cAnswer(r, room);
+            a.rawZero(false, true, kT3, bad);
+            movX(d, kT3);
             a.rawBranch(end);
         });
     }

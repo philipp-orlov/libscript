@@ -30,9 +30,28 @@ static std::uint64_t graphReadValue(VM* vm, std::uint64_t value, Key key) noexce
 static std::uint64_t graphTypedRead(std::uint64_t cell, std::uint32_t i) noexcept
 {
     const auto* t = static_cast<const JSTypedArray*>(asObject(JSValue::raw(cell)));
-    if (i >= t->length || t->kind == ElemKind::BigInt64 || t->kind == ElemKind::BigUint64)
+    if (t->kind == ElemKind::BigInt64 || t->kind == ElemKind::BigUint64)
         return 0;
+    if (i >= t->length)  // (no name that is a number is looked for on the prototypes)
+        return JSValue::undefined().bits;
     return loadNumber(t->kind, t->data + std::size_t(i) * kElemSize[std::size_t(t->kind)]).bits;
+}
+/// What the plain array `cell` has under the negative number `i`, a name: undefined, or 0 when it may have something.
+static std::uint64_t graphReadBelow(VM* vm, std::uint64_t cell, std::int32_t i) noexcept
+{
+    Char text[11];
+    Char* p = text + 11;
+    for (std::uint32_t n = 0u - std::uint32_t(i); n; n /= 10)
+        *--p = Char(u'0' + n % 10);
+    *--p = u'-';
+    StringCell* const name = vm->ctx.findInterned(StringView(p, std::size_t(text + 11 - p)));
+    if (!name)
+        return JSValue::undefined().bits;  // (no object has a property of that name)
+    for (JSObject* o = asObject(JSValue::raw(cell)); o; o = o->proto(*vm))
+        if ((o->cls() != ObjClass::Array && o->cls() != ObjClass::IntArray && o->cls() != ObjClass::NumArray && o->cls() != ObjClass::Plain) ||
+            o->findOwn(*vm, name))
+            return 0;
+    return JSValue::undefined().bits;
 }
 /// The string of the table of names that has the characters of `cell`, or 0.
 static std::uint64_t graphNameOf(std::uint64_t cell, VM* vm) noexcept
@@ -1842,8 +1861,8 @@ struct GraphLower
             return true;
         }
         ElemKind kind;
-        if (B.typedSiteKind(i_, false, &kind)) {
-            if (noted(i_, note::Miss) || kind >= ElemKind::BigInt64)
+        if (B.typedSiteKind(i_, false, &kind) && (kind >= ElemKind::BigInt64 || !noted(i_, note::Miss))) {
+            if (kind >= ElemKind::BigInt64)
                 return false;
             const Id idx = index(in.c);
             Id data;

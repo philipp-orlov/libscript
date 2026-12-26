@@ -223,7 +223,6 @@ struct GraphEmit
     const CodeBlock& code;
     graph::Graph& G;
     GraphExits& X;
-    const std::vector<std::vector<Baseline::ReadEntry>>& polys;
     std::uint32_t root;
     graph::Allocation A;
     std::vector<Label> at_;
@@ -1144,7 +1143,7 @@ struct GraphEmit
         }
         case NOp::NotB: a.raw(0x52000000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;  // eor w, w, 1
         case NOp::Nullish: case NOp::Truth: case NOp::IsType: case NOp::StrictEq: case NOp::LooseEq: case NOp::IsTypeOf: case NOp::IsTest:
-        case NOp::IsFn: case NOp::InstOf: testValue(v); break;
+        case NOp::IsFn: case NOp::InstOf: case NOp::IsShape: testValue(v); break;
         case NOp::TypeOf: typeOfValue(v); break;
         case NOp::CkType: {
             const std::uint16_t t = nd(n.in[0]).type;
@@ -1161,6 +1160,12 @@ struct GraphEmit
                 cmpW(kT3, kT2);
             }
             cond(NE, out(v));
+            return;
+        }
+        case NOp::CkShapes: {
+            Label found;
+            cond(oneOf(gpr(n.in[0], kT0), G.sets[n.aux], found) ^ 1, out(v));
+            a.bind(found);
             return;
         }
         case NOp::CkCls:
@@ -1446,9 +1451,11 @@ struct GraphEmit
             for (std::size_t k = 0; k < es.size(); ++k) {
                 const graph::PutEntry& e = es[k];
                 Label next;
-                a.rawImm(kT2, e.shape);
-                cmpW(kT1, kT2);
-                cond(NE, k + 1 == es.size() ? other : next);
+                if (k + 1 < es.size() || !(n.flag & graph::kFAll)) {
+                    a.rawImm(kT2, e.shape);
+                    cmpW(kT1, kT2);
+                    cond(NE, k + 1 == es.size() ? other : next);
+                }
                 if (e.next) {
                     // It gains the property: no setter on the way, an object that may grow and is no prototype.
                     if (e.valid) {
@@ -1650,9 +1657,22 @@ struct GraphEmit
                 checkType(x, ty::Obj, t && !(t & ~ty::Cell), no);
             checkFn(x, n.imm, no);
             return kAlways;
+        case NOp::IsShape: return oneOf(x, G.sets[n.aux], yes);
         case NOp::InstOf: return instOf(v, x, no);
         default: return equal(v, op == NOp::LooseEq, x, yes, no);
         }
+    }
+    /// Whether the shape of the cell in `x` is one of `set`: off to `yes`, or the condition left.
+    int oneOf(int x, const std::vector<std::uint32_t>& set, Label& yes)
+    {
+        ld(At::LdrW, kT1, x, 0);
+        for (std::size_t k = 0; k < set.size(); ++k) {
+            if (k)
+                cond(graph::EQ, yes);
+            a.rawImm(kT2, set[k]);
+            cmpW(kT1, kT2);
+        }
+        return graph::EQ;
     }
     /// A test whose answer is wanted as a value: 1 or 0.
     void testValue(Id v)
@@ -2109,43 +2129,39 @@ struct GraphEmit
     {
         using namespace graph;
         const Node& n = nd(v);
-        const std::vector<Baseline::ReadEntry>& es = polys[n.aux];
+        const std::vector<graph::GetEntry>& es = G.gets[n.aux];
         const int o = gpr(n.in[0], kT0), d = outG(v);
         const bool table = n.flag & kFTable;
         Label& bad = table ? labels.emplace_back() : out(v);
         Label& end = labels.emplace_back();
         ld(At::LdrW, kT1, o, 0);
         for (std::size_t k = 0; k < es.size(); ++k) {
-            const Baseline::ReadEntry& e = es[k];
+            const graph::GetEntry& e = es[k];
             const bool last = k + 1 == es.size();
             Label next;
-            a.rawImm(kT2, e.shape);
-            cmpW(kT1, kT2);
-            cond(NE, last ? bad : next);
-            if (e.validity && !n.cond) {
-                a.rawImm(kT2, reinterpret_cast<std::uint64_t>(e.validity));
+            if (!last || !(n.flag & graph::kFAll)) {
+                a.rawImm(kT2, e.shape);
+                cmpW(kT1, kT2);
+                cond(NE, last ? bad : next);
+            }
+            if (e.valid) {
+                a.rawImm(kT2, reinterpret_cast<std::uint64_t>(e.valid));
                 ld(At::LdrW, kT3, kT2, kValidityValid);
                 a.rawZero(false, false, kT3, bad);
             }
-            if (n.cond) {
-            } else if (e.constant) {
+            if (e.constant) {
                 a.rawImm(d, e.constant);
-            } else if (e.absent) {
-                a.rawImm(d, kUndefined);
             } else {
                 int base = o;
-                const Shape* const shape = B.liveShape(e.shape);  // (gone since the graph was made: no object has it)
-                std::uint32_t aux = shape ? shape->aux : 0;
                 if (e.holder) {
-                    a.rawImm(kT2, reinterpret_cast<std::uint64_t>(e.holder));
+                    a.rawImm(kT2, e.holder);
                     base = kT2;
-                    aux = e.holder->h.aux;
                 }
-                if (e.index < aux) {
+                if (e.index < e.aux) {
                     ld(At::LdrX, d, base, kObjInline + std::int32_t(8 * e.index));
                 } else {
                     ld(At::LdrX, kT2, base, kObjSlots);
-                    ld(At::LdrX, d, kT2, std::int32_t(8 * (e.index - aux)));
+                    ld(At::LdrX, d, kT2, std::int32_t(8 * (e.index - e.aux)));
                 }
             }
             if (!last)
@@ -2153,8 +2169,6 @@ struct GraphEmit
             a.bind(next);
         }
         a.bind(end);
-        if (n.cond)
-            a.rawImm(d, kUndefined);
         if (!table)
             return;
         const std::vector<int> r = kept(keptFor(v));
@@ -3197,7 +3211,7 @@ struct GraphEmit
             branchTo(n.cond, bl, next);
             return;
         }
-        case NOp::BrNull: case NOp::BrTruth: case NOp::BrType: case NOp::BrTypeOf: case NOp::BrFn: case NOp::BrTest: case NOp::BrInst:
+        case NOp::BrNull: case NOp::BrTruth: case NOp::BrType: case NOp::BrTypeOf: case NOp::BrFn: case NOp::BrShape: case NOp::BrTest: case NOp::BrInst:
         case NOp::BrStrict: case NOp::BrLoose: {
             const int c = test(v, way(bl.succs[0]), way(bl.succs[1]));
             if (c == kAlways)
@@ -3715,7 +3729,7 @@ Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
     auto& pieces = job->pieces;
     for (auto& p : pieces) {
         graph::Graph& g = p->lower->G;
-        p->emit.reset(new GraphEmit{B, B.a_, *code, g, *table, p->lower->polys, p->root, std::move(p->regs), {}, 0,
+        p->emit.reset(new GraphEmit{B, B.a_, *code, g, *table, p->root, std::move(p->regs), {}, 0,
                                     nullptr, outs, later, labels, exit, false, {}});
         p->emit->at_ = std::vector<Label>(g.blocks.size());
         slots = std::max(slots, p->emit->A.slots);

@@ -2410,6 +2410,8 @@ constexpr std::int32_t kRareNative = std::int32_t(offsetof(Rare, native));
 constexpr std::int32_t kProxyTarget = std::int32_t(offsetof(ProxyState, target));
 constexpr std::int32_t kProxyHandler = std::int32_t(offsetof(ProxyState, handler));
 constexpr std::int32_t kProxyTraps = std::int32_t(offsetof(ProxyState, traps));
+constexpr std::int32_t kVmOpenTargets = std::int32_t(offsetof(VM, openTargets));
+constexpr std::int32_t kVmRealmBits = std::int32_t(offsetof(VM, realmBits));
 constexpr std::int32_t kTrapKnown = std::int32_t(offsetof(TrapSet::Slot, known));
 constexpr std::int32_t kTrapHolder = std::int32_t(offsetof(TrapSet::Slot, holder));
 constexpr std::int32_t kTrapValidity = std::int32_t(offsetof(TrapSet::Slot, validity));
@@ -5305,6 +5307,7 @@ private:
     void megaLoad();
     void cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& done, Label& bad);
     void megaPut(const Ins& in, Label& bad);
+    void trapCall(std::uint32_t i, Label& join);
     void putPropKnown(const Ins& in, std::uint32_t shape, std::uint32_t index, std::uint32_t next, ValidityCell* validity, Label& bad);
     void addSlot(std::uint32_t shape, std::uint32_t index, Label& bad);
     void ret(std::uint32_t i, const Ins& in, bool numberInRax = false, const std::vector<std::uint64_t>* dirty = nullptr);
@@ -6003,7 +6006,9 @@ void Baseline::emitTails()
         const bool gated = optimizing() && borrowInfo_ && !newInline_.count(s.index);
         if (gated)
             borrowGate(true);
+        Label join;
         if (s.helper) {
+            trapCall(s.index, join);
             a_.mov(RDI, R12);
             a_.movImm(RSI, s.index);
             a_.movImm(RAX, reinterpret_cast<std::uint64_t>(s.helper));
@@ -6019,6 +6024,7 @@ void Baseline::emitTails()
             a_.cmpI(RAX, std::int32_t(kStepFall));
             a_.jcc(CNE, tail_);
         }
+        a_.bind(join);
         restorePool(s.index);
         if (gated) {
             a_.jmp(exitOwnedAfter(s.index));
@@ -8819,6 +8825,264 @@ void* storeStub()
     return result;
 }
 
+/// `trapAnswered` for `trapStub`: the bits of what the operation gives, or 0 with the exception pending.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTrapAnswered(VM* vm, std::uint64_t proxy, CellPtr key, std::uint64_t answer, std::uint64_t value,
+                                                             std::uint32_t which) noexcept
+{
+    try {
+        const JSValue v = trapAnswered(*vm, asObject(JSValue::raw(proxy)), key, JSValue::raw(answer), JSValue::raw(value), TrapSet::Which(which));
+        return v.isException() ? 0 : v.bits;
+    } catch (...) {
+        pendingException = std::current_exception();
+        return 0;
+    }
+}
+
+/// An operation on a proxy (rax) whose handler has a trap in script for it, called from here as a getter is
+/// (`Baseline::accessorCall`): the key in rdx, for a store the value in rcx, the trap's registers at r9 (undefined up to
+/// `VM::stackInit`), the caller's `pc` told. 1 into rdx and into rax what the operation gives (a store: whether it was done), or
+/// 0 with an exception pending; or 0 into rdx where nothing has happened and the runtime has to do it. `any`: the key may be
+/// any value. Uses every register a call may.
+void* makeTrapStub(TrapSet::Which which, bool any)
+{
+    Asm a;
+    Label miss, no, known, slots, have, args, done, other;
+    const unsigned argc = which == TrapSet::kGet ? 3 : which == TrapSet::kSet ? 4 : 2;
+    static_assert(CodeBlock::kRestRoom >= 4, "a trap's arguments go in as parameters");
+    const auto object = [&](Reg r, ObjClass cls) {
+        a.test(r, R15);
+        a.jcc(CNE, no);
+        a.cmpI8(mem(r, kHdrKind), kObjectKind);
+        a.jcc(CNE, no);
+        a.cmpI8(mem(r, kHdrCls), std::uint8_t(cls));
+        a.jcc(CNE, no);
+    };
+    // (Five words: the stack is as compiled code has it where it calls.)
+    a.push(RAX);
+    a.push(RDX);
+    a.push(RCX);
+    a.push(R9);
+    a.push(R9);
+    if (any) {
+        // A string that is an atom, or a symbol.
+        a.test(RDX, R15);
+        a.jcc(CNE, no);
+        a.cmpI8(mem(RDX, kGcKind), std::uint8_t(detail::CellKind::Symbol));
+        a.jcc(CE, known);
+        a.cmpI8(mem(RDX, kGcKind), std::uint8_t(detail::CellKind::String));
+        a.jcc(CNE, no);
+        a.cmpI8(mem(RDX, kStrInterned), 0);
+        a.jcc(CE, no);
+        a.bind(known);
+    }
+    object(RAX, ObjClass::Proxy);
+    // The trap, where the handler's `TrapSet` says it is (`quickTrap`).
+    Label valid, own;
+    a.mov(RSI, mem(RAX, kObjSlots));
+    a.mov(RSI, mem(RSI, -16));
+    a.mov(RSI, mem(RSI, kRareExt));
+    a.mov(RDI, mem(RSI, kProxyTraps));
+    a.test(RDI, RDI);
+    a.jcc(CE, no);
+    a.mov(R8, mem(RSI, kProxyHandler));
+    a.mov32(R10, mem(R8, 0));
+    a.alu32(7, R10, mem(RDI, std::int32_t(offsetof(TrapSet, shape))));
+    a.jcc(CNE, no);
+    a.lea(RDI, mem(RDI, std::int32_t(offsetof(TrapSet, slot) + which * sizeof(TrapSet::Slot))));
+    a.cmpI8(mem(RDI, kTrapKnown), 0);
+    a.jcc(CE, no);
+    a.mov(R10, mem(RDI, kTrapValidity));
+    a.test(R10, R10);
+    a.jcc(CE, valid);
+    a.cmpI32(mem(R10, kValidityValid), 0);
+    a.jcc(CE, no);
+    a.bind(valid);
+    a.mov32(R10, mem(RDI, std::int32_t(offsetof(TrapSet::Slot, index))));
+    a.aluI32(7, R10, std::int32_t(VM::kMegaAbsent));
+    a.jcc(CE, no);
+    a.mov(RAX, mem(RDI, kTrapHolder));
+    a.test(RAX, RAX);
+    a.jcc(CNE, own);
+    a.mov(RAX, R8);
+    a.bind(own);
+    a.movzx8(RDI, mem(RAX, kHdrAux));
+    a.alu32(7, R10, RDI);
+    a.jcc(CAE, slots);
+    a.mov(RAX, mem(RAX, R10, 8, kObjInline));
+    a.jmp(have);
+    a.bind(slots);
+    a.alu32(5, R10, RDI);
+    a.mov(RAX, mem(RAX, kObjSlots));
+    a.mov(RAX, mem(RAX, R10, 8));
+    a.bind(have);
+    // A compiled script function of this realm whose frame has room.
+    object(RAX, ObjClass::Function);
+    a.mov32(RDI, mem(RAX, kFnFlags));
+    a.aluI32(4, RDI, std::int32_t(JSFunction::kNative | JSFunction::kRealmMask));
+    a.alu32(7, RDI, mem(R12, kVmRealmBits));
+    a.jcc(CNE, no);
+    a.mov(RCX, mem(RAX, kFnCode));
+    a.mov(R10, mem(RCX, kCbTier1));
+    a.test(R10, R10);
+    a.jcc(CE, no);
+    a.testI32(mem(RCX, kCbFlags), CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
+                                      CodeBlock::kNeedsArgs);  // (`kRestRegs`: up to `kRestRoom` arguments go in as parameters)
+    a.jcc(CNE, no);
+    a.mov32(RDI, mem(RCX, kCbNregs));
+    a.lea(RDI, mem(R9, RDI, 8, 8));
+    a.alu(7, RDI, mem(R12, kVmStackInit));
+    a.jcc(CA, no);
+    a.lea(R11, mem(R13, std::int32_t(sizeof(Frame))));
+    a.alu(7, R11, mem(R12, kVmFrameLimit));
+    a.jcc(CAE, no);
+    a.cmpI32(mem(R12, kVmTicks), 1);
+    a.jcc(CBE, no);
+    a.alu(7, RSP, mem(R12, kVmStackFloor));
+    a.jcc(CB, no);
+    a.movI8(mem(RCX, kCbAge), 0);
+    // The handler as `this`, and as many arguments as it has parameters.
+    a.mov(mem(R9, 0), R8);
+    a.movzx16(RDI, mem(RCX, kCbNparams));
+    a.aluI32(7, RDI, 1);
+    a.jcc(CB, args);
+    a.mov(R8, mem(RSI, kProxyTarget));
+    a.mov(mem(R9, 8), R8);
+    a.aluI32(7, RDI, 2);
+    a.jcc(CB, args);
+    a.mov(mem(R9, 16), RDX);
+    for (unsigned k = 3; k <= argc; ++k) {
+        a.aluI32(7, RDI, std::int32_t(k));
+        a.jcc(CB, args);
+        a.mov(R8, mem(RSP, k == argc ? 32 : 16));  // (the receiver last; before it the value)
+        a.mov(mem(R9, std::int32_t(8 * k)), R8);
+    }
+    a.bind(args);
+    a.dec32(mem(R12, kVmTicks));
+    a.lea(RDI, mem(R11, std::int32_t(sizeof(Frame))));
+    a.mov(mem(R12, kVmFrameTop), RDI);
+    a.mov(mem(R11, kFrameCode), RCX);
+    a.mov(mem(R11, kFrameFn), RAX);
+    a.mov(mem(R11, kFramePc), 0);
+    a.mov(mem(R11, kFrameR), R9);
+    a.movImm(RDI, std::uint64_t(argc) << 32);
+    a.mov(mem(R11, kFrameRetDst), RDI);
+    a.mov(mem(R11, kFrameEntry - 1), std::int32_t(0x100));
+    a.mov(mem(R11, kFrameNewTarget), std::int32_t(kUndefined));
+    a.mov(mem(R11, kFrameGen), std::int32_t(kUndefined));
+    a.mov(RSI, R11);
+    a.mov(RDI, R9);
+    a.mov(RDX, mem(R10, kTierEntry));
+    a.callReg(RDX);
+    a.pop(R9);
+    a.pop(R9);
+    a.pop(R8);
+    a.pop(RDX);
+    a.pop(RSI);
+    for (unsigned k = 0; k <= argc; ++k)
+        a.mov(mem(R9, std::int32_t(8 * k)), std::int32_t(kUndefined));
+    a.test(RAX, RAX);
+    a.jcc(CE, done);
+    if (which != TrapSet::kGet) {
+        a.cmpI(RAX, std::int32_t(kTrue));
+        a.jcc(CNE, other);
+    }
+    if (which != TrapSet::kHas) {
+        // A target known to limit no answer.
+        a.mov(RDI, mem(RSI, kObjSlots));
+        a.mov(RDI, mem(RDI, -16));
+        a.mov(RDI, mem(RDI, kRareExt));
+        a.mov(RDI, mem(RDI, kProxyTarget));
+        a.mov(RDI, mem(RDI, 0));
+        a.mov32(RCX, RDI);
+        a.aluI32(4, RCX, std::int32_t(std::size(static_cast<VM*>(nullptr)->openTargets) - 1));
+        a.cmp(RDI, mem(R12, RCX, 8, kVmOpenTargets));
+        a.jcc(CNE, other);
+    }
+    a.bind(done);
+    a.movImm(RDX, 1);
+    a.ret();
+    a.bind(other);
+    a.push(RSI);  // (one word, as above)
+    a.mov(RDI, R12);
+    a.mov(RCX, RAX);
+    a.movImm(R9, which);
+    a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmTrapAnswered));
+    a.callC(RAX);
+    a.pop(RSI);
+    a.movImm(RDX, 1);
+    a.ret();
+    a.bind(no);
+    a.pop(R9);
+    a.pop(R9);
+    a.pop(RCX);
+    a.pop(RDX);
+    a.pop(RAX);
+    a.movImm(RDX, 0);
+    a.ret();
+    const CodeSpan span = allocateCode(a.buf.size());
+    if (!span)
+        return nullptr;
+    commitCode(span, a.buf.data(), a.buf.size());
+    return span.rx;
+}
+void* trapStub(TrapSet::Which which, bool any)
+{
+    static void* const stubs[TrapSet::kCount][2] = {{makeTrapStub(TrapSet::kGet, false), makeTrapStub(TrapSet::kGet, true)},
+                                                    {makeTrapStub(TrapSet::kSet, false), makeTrapStub(TrapSet::kSet, true)},
+                                                    {nullptr, makeTrapStub(TrapSet::kHas, true)}};
+    return stubs[which][any];
+}
+
+/// Before the runtime is asked for instruction `i`: the operation of a proxy with a trap (`trapStub`), then on at `join`.
+void Baseline::trapCall(std::uint32_t i, Label& join)
+{
+    const Ins& in = code_->code[i];
+    const Op op = in.opcode();
+    const bool set = op == Op::PutProp || op == Op::PutElem, elem = op == Op::GetElem || op == Op::PutElem, has = op == Op::In;
+    if (!def_ || !(optimizing() || ssa_ || graph_) || !(set || elem || has || op == Op::GetProp))
+        return;
+    void* const stub = trapStub(set ? TrapSet::kSet : has ? TrapSet::kHas : TrapSet::kGet, elem || has);
+    if (!stub)
+        return;
+    Label no;
+    a_.mov(RAX, R(set ? in.a : has ? in.c : in.b));
+    needObject(RAX, no);
+    a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Proxy));
+    a_.jcc(CNE, no);
+    if (elem || has)
+        a_.mov(RDX, R(op == Op::GetElem ? in.c : in.b));
+    else
+        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(code_->atoms[set ? in.b : in.c]));
+    if (set)
+        a_.mov(RCX, R(in.c));
+    a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + length(i)]));
+    a_.mov(mem(R13, kFramePc), RDI);
+    a_.lea(R9, R(code_->nregs));
+    a_.movImm(RDI, reinterpret_cast<std::uint64_t>(stub));
+    a_.callReg(RDI);
+    Label after;
+    a_.bind(after);  // (what the assembler knew of the registers the routine uses is gone)
+    a_.test(RDX, RDX);
+    a_.jcc(CE, no);
+    a_.test(RAX, RAX);
+    a_.jcc(CE, exception(i));
+    if (!set) {
+        write(in.a, RAX);
+        a_.jmp(join);
+    } else if (code_->strictAt(i)) {
+        a_.cmpI(RAX, std::int32_t(kTrue));
+        a_.jcc(CE, join);
+        a_.mov(RDI, R12);
+        a_.movImm(RSI, i);
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&helperThunk<jitTrapRefused>));
+        a_.callC(RAX);
+        a_.jmp(exception(i));
+    } else {
+        a_.jmp(join);
+    }
+    a_.bind(no);
+}
+
 /// `R[in.a].key = R[in.c]`, the object in rax, as `storeStub` does it, else `bad`.
 void Baseline::megaPut(const Ins& in, Label& bad)
 {
@@ -11593,6 +11857,7 @@ bool VM::forgetShapeIds() noexcept
     clearInstanceCache();
     for (TrapSet& s : trapSets)
         clearTrapSet(s);
+    std::fill(std::begin(openTargets), std::end(openTargets), 0);
     for (PlainIndexRead& r : plainIndexReads)
         r = PlainIndexRead{};
     for (std::uint32_t& id : noThenShapes)

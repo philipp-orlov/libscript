@@ -412,6 +412,28 @@ int proxyDefineOwnProperty(VM& vm, JSObject* proxy, Key key, const PropDesc& des
     return 1;
 }
 
+/// What `in` says once a `has` trap has answered false: 0, or -1 with the TypeError where `target` does not let it.
+int lacksChecked(VM& vm, JSObject* target, Key key)
+{
+    bool own;
+    if (openProperty(vm, target, key, &own) && (!own || isExtensible(target)))
+        return 0;
+    PropDesc targetDesc;
+    const int hasTarget = objGetOwnProperty(vm, target, key, &targetDesc);
+    if (hasTarget < 0)
+        return -1;
+    if (hasTarget) {
+        if (!targetDesc.configurable)
+            return fail(vm, "'has' on proxy: trap returned falsish for a non-configurable property of the target"), -1;
+        const int extensible = objIsExtensible(vm, target);
+        if (extensible < 0)
+            return -1;
+        if (!extensible)
+            return fail(vm, "'has' on proxy: trap returned falsish for a property of a non-extensible target"), -1;
+    }
+    return 0;
+}
+
 int proxyHasProperty(VM& vm, JSObject* proxy, Key key)
 {
     ProxyState* ps = proxyOf(proxy);
@@ -427,25 +449,7 @@ int proxyHasProperty(VM& vm, JSObject* proxy, Key key)
         return -1;
     const bool result = toBoolean(r);
     release(r);
-    if (!result) {
-        bool own;
-        if (openProperty(vm, targetOf(ps), key, &own) && (!own || isExtensible(targetOf(ps))))
-            return 0;
-        PropDesc targetDesc;
-        const int hasTarget = objGetOwnProperty(vm, targetOf(ps), key, &targetDesc);
-        if (hasTarget < 0)
-            return -1;
-        if (hasTarget) {
-            if (!targetDesc.configurable)
-                return fail(vm, "'has' on proxy: trap returned falsish for a non-configurable property of the target"), -1;
-            const int extensible = objIsExtensible(vm, targetOf(ps));
-            if (extensible < 0)
-                return -1;
-            if (!extensible)
-                return fail(vm, "'has' on proxy: trap returned falsish for a property of a non-extensible target"), -1;
-        }
-    }
-    return result;
+    return result ? 1 : lacksChecked(vm, targetOf(ps), key);
 }
 
 int proxyDeleteProperty(VM& vm, JSObject* proxy, Key key)
@@ -484,6 +488,8 @@ int proxyDeleteProperty(VM& vm, JSObject* proxy, Key key)
     return 1;
 }
 
+int setChecked(VM& vm, JSObject* target, Key key, JSValue value);
+
 int proxySetProperty(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver)
 {
     ProxyState* ps = proxyOf(proxy);
@@ -499,13 +505,17 @@ int proxySetProperty(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue re
         return -1;
     const bool ok = toBoolean(r);
     release(r);
-    if (!ok)
-        return 0;
+    return ok ? setChecked(vm, targetOf(ps), key, value) : 0;
+}
+
+/// What a store says once a `set` trap has answered true: 1, or -1 with the TypeError where `target` does not let it.
+int setChecked(VM& vm, JSObject* target, Key key, JSValue value)
+{
     bool own;
-    if (unpinned(vm, targetOf(ps)) || openProperty(vm, targetOf(ps), key, &own))
+    if (unpinned(vm, target) || openProperty(vm, target, key, &own))
         return 1;
     PropDesc targetDesc;
-    const int hasTarget = objGetOwnProperty(vm, targetOf(ps), key, &targetDesc);
+    const int hasTarget = objGetOwnProperty(vm, target, key, &targetDesc);
     if (hasTarget < 0)
         return -1;
     if (hasTarget && !targetDesc.configurable) {
@@ -1055,6 +1065,18 @@ bool checkGetTrap(VM& vm, JSObject* proxy, Key key, JSValue result)
             return fail(vm, "'get' on proxy: property is a non-configurable accessor property on the proxy target and does not have a getter function, but the trap did not return 'undefined'"), false;
     }
     return true;
+}
+
+JSValue trapAnswered(VM& vm, JSObject* proxy, Key key, JSValue answer, JSValue value, TrapSet::Which which)
+{
+    JSObject* const target = targetOf(proxyOf(proxy));
+    if (unpinned(vm, target))
+        std::memcpy(&vm.openTargets[target->h.shape % std::size(vm.openTargets)], &target->h, sizeof vm.openTargets[0]);
+    if (which == TrapSet::kGet)
+        return checkGetTrap(vm, proxy, key, answer) ? answer : JSValue::exception();
+    const bool yes = toBoolean(answer);
+    const int r = which == TrapSet::kSet ? (yes ? setChecked(vm, target, key, value) : 0) : yes ? 1 : lacksChecked(vm, target, key);
+    return r < 0 ? JSValue::exception() : JSValue::boolean(r != 0);
 }
 
 JSValue proxyPart(VM& vm, JSValue v, unsigned which) noexcept

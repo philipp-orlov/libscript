@@ -6518,6 +6518,13 @@ int jitIn(VM& vm, std::uint32_t index)
     return 1;
 }
 
+int jitTrapRefused(VM& vm, std::uint32_t index)
+{
+    (void)jitCtx(vm, index, false);
+    vm.throwError(ErrorCode::TypeError, "'set' on proxy: trap returned falsish");
+    return 0;
+}
+
 int jitToString(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);

@@ -354,6 +354,9 @@ JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver, CodeBlock* 
 /// function's code it has met, or ~0 once there were several.
 void noteTrap(CodeBlock* code, std::uint32_t index, JSValue trap);
 bool proxySet(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver, bool strict);
+/// What `p.key` (`which` is `TrapSet::kGet`), `p.key = value` (`kSet`: whether it was stored) or `key in p` gives once the trap
+/// has answered `answer`: the exception marker where the target does not let it.
+JSValue trapAnswered(VM& vm, JSObject* proxy, Key key, JSValue answer, JSValue value, TrapSet::Which which);
 /// `Op::ProxyPart`: of the proxy `v` its `get` trap (`which` 0), handler (1) or target (2), borrowed; else undefined.
 JSValue proxyPart(VM& vm, JSValue v, unsigned which) noexcept;
 /// `Op::TrapResult`: whether the target of `proxy` lets a `get` trap answer anything for `key`, found with nothing run or made;

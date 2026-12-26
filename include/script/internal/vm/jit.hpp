@@ -409,6 +409,7 @@ bool jitUnwrapCall(VM& vm, JSValue* R, std::uint32_t* base, std::uint32_t* argc)
 JSArray* jitCaptureArguments(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc);
 void learnRest(CodeBlock* c, std::uint32_t argc) noexcept;
 int jitIn(VM& vm, std::uint32_t index);
+int jitTrapRefused(VM& vm, std::uint32_t index);  ///< throws what a store in strict code does when a `set` trap refused it
 int jitToString(VM& vm, std::uint32_t index);
 int jitToConcat(VM& vm, std::uint32_t index);
 int jitAppendAll(VM& vm, std::uint32_t index);

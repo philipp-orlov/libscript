@@ -1270,6 +1270,9 @@ struct VM : EngineRuntime, RealmState
     /// By the low bits of the handler's shape. A set is made over when a shape with the same bits needs it: proxies point to
     /// it, and look at its shape.
     TrapSet trapSets[32];
+    /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
+    /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).
+    std::uint64_t openTargets[64] = {};
     void clearTrapSet(TrapSet& s) noexcept
     {
         for (TrapSet::Slot& t : s.slot)

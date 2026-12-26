@@ -290,16 +290,18 @@ int compareJump(VM& vm, Op op, JSValue a, JSValue b)
     }
     return holds != negated;
 }
-/// The same for the SSA tier: `kStepJump`, `kStepFall`, or 0.
+/// Which comparing jumps are taken by how the two compare (bit 0 less, 1 the same, 2 greater): JLt, JLe, JGt, JGe, then those
+/// negated. `JLtI` to `JNotGeI` lie in the same order.
+constexpr std::uint8_t kTakenByOrder[8] = {1, 3, 4, 6, 6, 4, 3, 1};
+static_assert(int(Op::JLe) == int(Op::JLt) + 1 && int(Op::JGt) == int(Op::JLt) + 2 && int(Op::JGe) == int(Op::JLt) + 3 &&
+              int(Op::JNotLt) == int(Op::JLt) + 4 && int(Op::JNotGe) == int(Op::JLt) + 7 && int(Op::JNotGeI) == int(Op::JLtI) + 7 &&
+              int(Op::JNotGe) < int(Op::JStrictEq) && int(Op::JNotGe) < int(Op::JStrictNe));
+/// `compareJump` for the SSA tier: `kStepJump`, `kStepFall`, or 0.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCompareJump(VM* vm, std::uint64_t a, std::uint64_t b, std::uint32_t op)
 {
     if (isString(JSValue::raw(a)) && isString(JSValue::raw(b)) && Op(op) >= Op::JLt && Op(op) <= Op::JNotGe) {
-        // By how the texts compare (bit 0 less, 1 the same, 2 greater): JLt, JLe, JGt, JGe, then those negated.
-        static_assert(int(Op::JLe) == int(Op::JLt) + 1 && int(Op::JGt) == int(Op::JLt) + 2 && int(Op::JGe) == int(Op::JLt) + 3 &&
-                      int(Op::JNotLt) == int(Op::JLt) + 4 && int(Op::JNotGe) == int(Op::JLt) + 7);
-        static constexpr std::uint8_t kTaken[8] = {1, 3, 4, 6, 6, 4, 3, 1};
         const int c = compareStrings(JSValue::raw(a), JSValue::raw(b));
-        const std::uint64_t taken = kTaken[op - std::uint32_t(Op::JLt)] >> (c + 1) & 1u;  // (`c` is -1, 0 or 1)
+        const std::uint64_t taken = kTakenByOrder[op - std::uint32_t(Op::JLt)] >> (c + 1) & 1u;  // (`c` is -1, 0 or 1)
         return kStepFall ^ ((kStepFall ^ kStepJump) & (0 - taken));
     }
     const int taken = compareJump(*vm, Op(op), JSValue::raw(a), JSValue::raw(b));
@@ -326,7 +328,12 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitStep(VM* vm, std::uint32_t in
         const bool back = in.jump16() < 0;
         if (op >= Op::JLt && op <= Op::JNotGeI && (!back || (vm->ticks > 1 && code->tier2Counter > 1))) {
             const bool imm = op >= Op::JLtI;
-            const int taken = compareJump(*vm, op, fr->R[in.a], imm ? JSValue::int32(std::int16_t(in.b)) : fr->R[in.b]);
+            const JSValue a = fr->R[in.a], b = imm ? JSValue::int32(std::int16_t(in.b)) : fr->R[in.b];
+            int taken;
+            if (isBigInt(a) && (imm || (op <= Op::JNotGe && isBigInt(b))))
+                taken = kTakenByOrder[int(op) - int(imm ? Op::JLtI : Op::JLt)] >> ((b.isInt32() ? bigintOrderInt(a, b.asInt32()) : bigintOrder(a, b)) + 1) & 1;
+            else
+                taken = compareJump(*vm, op, a, b);
             if (taken >= 0) {
                 if (back && taken) {
                     --vm->ticks;

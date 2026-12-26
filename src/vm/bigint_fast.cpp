@@ -225,13 +225,6 @@ SCRIPT_JIT_ABI std::uint64_t bigMul(VM* vm, std::uint64_t aBits, std::uint64_t b
     return 1;
 }
 
-/// The square only.
-SCRIPT_JIT_ABI std::uint64_t bigPow(VM* vm, std::uint64_t aBits, std::uint64_t bBits, JSValue* slot) noexcept
-{
-    const BigIntCell* const b = bigIn(JSValue::raw(bBits));
-    return b && b->count == 1 && limbsOf(b)[0] == 2 && !b->negative ? bigMul(vm, aBits, aBits, slot) : 0;
-}
-
 /// What is known of a modulus `m` of `n` limbs that remainders are taken by again and again.
 struct Modulus
 {
@@ -388,6 +381,14 @@ struct BigModuli
         Limb inverse = 0;  ///< floor((2^128 - 1) / (`by` << `shift`)) - 2^64
         int shift = 0;
     } ones[kCount];
+    /// Powers of one limb: `by` to the `to`, of `count` limbs.
+    struct Power
+    {
+        Limb by = 0;
+        std::uint32_t to = 0;
+        std::uint32_t count = 0;
+        Limb limbs[4] = {};
+    } powers[kCount];
 };
 
 namespace {
@@ -427,6 +428,59 @@ template <bool quotient>
             out[i] = q;
     }
     return rest >> k.shift;
+}
+
+/// A square, or a power of one limb that has room in `BigModuli::Power`: programs take those of ten again and again.
+SCRIPT_JIT_ABI std::uint64_t bigPow(VM* vm, std::uint64_t aBits, std::uint64_t bBits, JSValue* slot) noexcept
+{
+    const BigIntCell *a = bigIn(JSValue::raw(aBits)), *b = bigIn(JSValue::raw(bBits));
+    if (!a || !b || b->count > 1 || b->negative) [[unlikely]]
+        return 0;
+    const Limb to = b->count ? limbsOf(b)[0] : 0;
+    if (to == 2)
+        return bigMul(vm, aBits, aBits, slot);
+    if (a->count != 1 || to >= 256 || !moduliThere(*vm))
+        return 0;
+    const Limb by = limbsOf(a)[0];
+    BigModuli::Power& k = vm->bigModuli->powers[(by * 0x9E3779B97F4A7C15u + to) & 15];
+    if (k.by != by || k.to != to) [[unlikely]] {
+        Limb p[5] = {1};
+        std::uint32_t n = 1;
+        for (Limb i = 0; i < to; ++i) {
+            const Limb carry = limbs::mulRow<false>(p, p, n, by);
+            if (carry)
+                p[n++] = carry;
+            if (n > 4)
+                return 0;
+        }
+        k.by = by;
+        k.to = std::uint32_t(to);
+        k.count = n;
+        copy(k.limbs, p, n);
+    }
+    BigIntCell* const cell = make(*vm, k.count);
+    if (!cell) [[unlikely]]
+        return 0;
+    copy(cell->limbs(), k.limbs, k.count);
+    cell->count = k.count;
+    cell->negative = a->negative && (to & 1);
+    *slot = JSValue::cell(cell);
+    return 1;
+}
+
+/// A quotient or a remainder that takes a long division.
+SCRIPT_KERNEL std::uint64_t divideLarge(VM& vm, ecmascript::bigint::BinaryOp op, const BigIntCell* a, const BigIntCell* b, JSValue* slot) noexcept
+{
+    Limb out[ecmascript::bigint::kQuickOut];
+    bool negative;
+    const std::size_t n = ecmascript::bigint::quick(op, a, b, out, &negative);
+    if (n >= ecmascript::bigint::kSameAsFirst) [[unlikely]]
+        return 0;
+    BigIntCell* const cell = make(vm, std::uint32_t(n));
+    if (!cell) [[unlikely]]
+        return 0;
+    copy(cell->limbs(), out, std::uint32_t(n));
+    return done(cell, std::uint32_t(n), n ? out[n - 1] : 0, negative, slot);
 }
 
 const BigModuli::One* oneOf(VM& vm, Limb d) noexcept
@@ -601,7 +655,7 @@ SCRIPT_JIT_ABI std::uint64_t bigMod(VM* vm, std::uint64_t aBits, std::uint64_t b
         return 1;
     }
     if (n > kMaxModulus || len > 2 * n)
-        return 0;
+        return divideLarge(*vm, ecmascript::bigint::BinaryOp::Mod, a, b, slot);
     if (len == n) {
         BigIntCell* const cell = make(*vm, n);
         if (!cell) [[unlikely]]
@@ -637,8 +691,8 @@ SCRIPT_JIT_ABI std::uint64_t bigDiv(VM* vm, std::uint64_t aBits, std::uint64_t b
         return 0;
     if (n > 1) {
         Limb q = 0, rest[kMaxModulus];
-        if (len > n || n > kMaxModulus || (len == n && !smallQuotient(x, y, n, rest, &q)))
-            return 0;
+        if (len > n || (len == n && (n > kMaxModulus || !smallQuotient(x, y, n, rest, &q))))
+            return divideLarge(*vm, ecmascript::bigint::BinaryOp::Div, a, b, slot);
         BigIntCell* const cell = make(*vm, 1);
         if (!cell) [[unlikely]]
             return 0;

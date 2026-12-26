@@ -126,7 +126,7 @@ std::size_t cellBytesOf(const detail::GCObject* cell) noexcept
                 case ObjClass::SlowArguments:
                 case ObjClass::SparseArray: return TraceHeap::slotBytesAt(cell);
                 case ObjClass::TypedArray: return sizeof(JSTypedArray);
-                case ObjClass::Function: return JSFunction::bytesFor(static_cast<const JSFunction*>(o)->nUpvals);
+                case ObjClass::Function: return JSFunction::bytesFor(static_cast<const JSFunction*>(o)->nUpvals());
                 case ObjClass::Promise: return sizeof(JSPromise);
                 case ObjClass::Proxy: return sizeof(JSProxy);
                 case ObjClass::RegExpCell: return JSObject::bytesFor(o->h.aux) + JSObject::kRegExpStateBytes;
@@ -186,8 +186,8 @@ void finalize(VM& vm, JSObject* o) noexcept
         }
         case ObjClass::Function: {
             auto* f = static_cast<JSFunction*>(o);
-            if (8u * std::size_t(f->nUpvals) > TraceHeap::kMaxSmall)
-                vm.freePayload(f->upvals(), 8u * f->nUpvals);
+            if (8u * std::size_t(f->nUpvals()) > TraceHeap::kMaxSmall)
+                vm.freePayload(f->upvals(), 8u * f->nUpvals());
             break;
         }
         default: break;

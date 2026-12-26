@@ -902,7 +902,7 @@ std::uint64_t callbackGiven(VM& vm, const CodeBlock& c, std::uint32_t at)
         const JSValue* slot = vm.globalVar(c, c.atoms[made->b], &attrs);
         if (slot && !(attrs & attr::kAccessor))
             held = *slot;
-    } else if (made->opcode() == Op::GetUpval && c.made == 1 && c.only && made->b < c.only->nUpvals) {
+    } else if (made->opcode() == Op::GetUpval && c.made == 1 && c.only && made->b < c.only->nUpvals()) {
         held = c.only->upvals()[made->b]->value;
     }
     if (isFunction(held)) {

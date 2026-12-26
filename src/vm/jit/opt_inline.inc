@@ -1066,7 +1066,7 @@ void Baseline::planDirectCalls()
                 // it with the function the frame runs. The one function made of this code so far says it does now.
                 JSFunction* only = code_->only;
                 const unsigned ub = code_->code[std::size_t(d)].b;
-                if (code_->made != 1 || !only || only->code != code_ || ub >= only->nUpvals)
+                if (code_->made != 1 || !only || only->code != code_ || ub >= only->nUpvals())
                     continue;
                 f = reinterpret_cast<const Box*>(only->upvals()[ub])->value;
                 if (!isFunction(f) || asObject(f) != only)
@@ -1127,7 +1127,7 @@ void Baseline::planDirectCalls()
                 const std::uint32_t j = starts[m];
                 if (writes(j, base)) {
                     const Ins& r = code_->code[j];
-                    if (r.opcode() == Op::GetUpval && plan_->defWeb[j] < 0 && r.b < only->nUpvals) {
+                    if (r.opcode() == Op::GetUpval && plan_->defWeb[j] < 0 && r.b < only->nUpvals()) {
                         const JSValue v = reinterpret_cast<const Box*>(only->upvals()[r.b])->value;
                         if (isFunction(v) && asObject(v) == only) {
                             upval = true;
@@ -2385,7 +2385,7 @@ bool Baseline::inlineNew(std::uint32_t i, bool decideOnly)
             const Ins& fi = F->code[j];
             switch (fi.opcode()) {
             case Op::GetUpval: {
-                if (fi.a == 0 || fi.b >= fieldFn->nUpvals)
+                if (fi.a == 0 || fi.b >= fieldFn->nUpvals())
                     return false;
                 const Box* box = reinterpret_cast<Box*>(fieldFn->upvals()[fi.b]);
                 if (!box->value.isCell())
@@ -2470,7 +2470,7 @@ bool Baseline::inlineNew(std::uint32_t i, bool decideOnly)
         const Ins& ci = C->code[j];
         switch (ci.opcode()) {
         case Op::GetUpval: {
-            if (ci.a == 0 || ci.a <= C->nparams || ci.b >= f->nUpvals)
+            if (ci.a == 0 || ci.a <= C->nparams || ci.b >= f->nUpvals())
                 return false;
             if (const Box* box = reinterpret_cast<Box*>(f->upvals()[ci.b]); box->value.bits != known.bits) {
                 // A private name, checked to be the one the sites found when the code runs.

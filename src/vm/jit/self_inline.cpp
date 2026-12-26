@@ -373,7 +373,7 @@ CodeBlock* tierUpBlock(VM& vm, JSFunction* f, CodeBlock* c)
     if (c->only == f)
         c->only = nullptr;
     vm.functionMade(d, f);
-    f->code = d;
+    f->setCode(d);
     return d;
 }
 

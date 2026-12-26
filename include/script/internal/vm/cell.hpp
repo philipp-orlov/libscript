@@ -99,7 +99,7 @@ struct CellHeader
     std::uint32_t rc;     ///<  8  how many holders there are that the collector does not see (`script::Value`)
     std::uint8_t gc;      ///< 12  `kHeldGc`, or 0
     std::uint8_t own8;    ///< 13  of the class: a promise's state (`JSPromise`), else 0
-    std::uint16_t own16;  ///< 14  of the class: how many pairs of a promise's functions ran, else 0
+    std::uint16_t own16;  ///< 14  of the class: how many pairs of a promise's functions ran, a function's `nUpvals`, else 0
 };
 static_assert(sizeof(CellHeader) == 16, "a cell header is sixteen bytes");
 static_assert(offsetof(CellHeader, rc) == detail::kCellCountOffset, "the count sits where script::Value counts");

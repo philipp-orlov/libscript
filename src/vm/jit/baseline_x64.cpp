@@ -1233,7 +1233,7 @@ struct GraphSeen
         HoleRec* hole;            ///< of a `push` (`VM::holeRecAt`)
         std::uint32_t array;      ///< of an array made (`VM::arraySiteOf`)
         std::uint32_t upvals;     ///< of a function made: how many variables it takes
-        std::uint32_t fnFlags;
+        std::uint32_t fnFlags, fnRoot;
     };
     struct Callee
     {
@@ -1570,7 +1570,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             if (!fr->construct && fr->fn && fr->fn->code == code) {
                 if (code->only == fr->fn)
                     code->only = nullptr;
-                fr->fn->code = copy;
+                fr->fn->setCode(copy);
                 vm->functionMade(copy, fr->fn);
                 taken = true;
             }
@@ -1834,7 +1834,7 @@ CodeBlock* mergedBlock(VM& vm, JSFunction* f) noexcept
         return c;
     if (c->only == f)
         c->only = nullptr;
-    f->code = d;
+    f->setCode(d);
     vm.functionMade(d, f);
     return d;
 }
@@ -2720,6 +2720,7 @@ constexpr std::int32_t kVmStackFloor = std::int32_t(offsetof(VM, jitStackFloor))
 constexpr std::int32_t kCbMade = std::int32_t(offsetof(CodeBlock, made));
 constexpr std::int32_t kCbMergedCopy = std::int32_t(offsetof(CodeBlock, mergedCopy));
 constexpr std::int32_t kFnCode = std::int32_t(offsetof(JSFunction, code));
+constexpr std::int32_t kFnRoot = std::int32_t(offsetof(JSFunction, root));
 constexpr std::int32_t kFnFlags = std::int32_t(offsetof(JSFunction, flags));
 constexpr std::int32_t kCbTier1 = std::int32_t(offsetof(CodeBlock, tier1));
 constexpr std::int32_t kCbAge = std::int32_t(offsetof(CodeBlock, codeAge));  // 0 on each call (`VM::dropColdCode`)
@@ -3376,7 +3377,7 @@ private:
             if (in.opcode() == Op::GetUpval && in.a == reg) {
                 // What the upvalue holds for a closure of this code running now (the code compares before it relies).
                 for (const Frame* fr = vm_.frameTop; fr-- > vm_.frameBase;)
-                    if (fr->code == code_ && fr->fn && in.b < fr->fn->nUpvals)
+                    if (fr->code == code_ && fr->fn && in.b < fr->fn->nUpvals())
                         return reinterpret_cast<Box*>(fr->fn->upvals()[in.b])->value;
             }
             if (in.opcode() == Op::GetBox && in.a == reg)
@@ -3389,7 +3390,7 @@ private:
                 if (c && c->gen && c->gen->of)  // a step: the function runs the generator's block, or what starts it
                     c = c->gen->of->gen->start ? c->gen->of->gen->start : c->gen->of;
                 JSFunction* const f = onlyFunctionOf(c);
-                if (f && code_->code[j - 1].c < f->nUpvals)
+                if (f && code_->code[j - 1].c < f->nUpvals())
                     return reinterpret_cast<Box*>(f->upvals()[code_->code[j - 1].c])->value;
             }
             return JSValue::undefined();
@@ -3842,14 +3843,14 @@ private:
             f.shape = bi::resolverCellImage(vm_, which, &shared);
             f.cls = std::uint8_t(ObjClass::Function);
             f.flags = cellflags::kHasRare;
+            f.own16 = 1;
             f.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
             allocCellHere(JSFunction::bytesFor(1), f, bad, false);
             a_.movImm(RCX, reinterpret_cast<std::uint64_t>(shared));
             a_.mov(mem(RAX, kObjSlots), RCX);
             a_.mov(mem(RAX, std::int32_t(offsetof(JSFunction, code))), 0);
-            static_assert(offsetof(JSFunction, nUpvals) == offsetof(JSFunction, flags) + 4, "flags and the count in one store");
-            a_.movImm(RCX, std::uint64_t(JSFunction::kLazyProps | JSFunction::kNative | (1u << JSFunction::kPairShift) | vm_.realmBits) |
-                               (std::uint64_t(1) << 32));
+            static_assert(offsetof(JSFunction, root) == offsetof(JSFunction, flags) + 4, "written together");
+            a_.movImm(RCX, std::uint64_t(JSFunction::kLazyProps | JSFunction::kNative | (1u << JSFunction::kPairShift) | vm_.realmBits));
             a_.mov(mem(RAX, std::int32_t(offsetof(JSFunction, flags))), RCX);
             a_.mov(RCX, R(in.a));
             a_.mov(mem(RAX, std::int32_t(sizeof(JSFunction))), RCX);
@@ -3950,7 +3951,13 @@ private:
         if (shapeInR8)
             a_.or_(RSI, R8);
         a_.mov(mem(RAX, 0), RSI);
-        a_.mov(mem(RAX, 8), 0);
+        std::memcpy(&word, reinterpret_cast<const char*>(&h) + sizeof word, sizeof word);
+        if (word) {
+            a_.movImm(RSI, word);
+            a_.mov(mem(RAX, 8), RSI);
+        } else {
+            a_.mov(mem(RAX, 8), 0);
+        }
     }
     /// The value in `v` is a string (a cell of the core's own kind String), else `bad`.
     void needString(Reg v, Label& bad)
@@ -7608,13 +7615,14 @@ void Baseline::emit(std::uint32_t i)
         CellHeader h{};
         h.shape = vm_.rootShapeFor(vm_.protos.function, 0)->id;
         h.cls = std::uint8_t(ObjClass::Function);
+        h.own16 = std::uint16_t(n);
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
         allocCellHere(bytes, h, slow(i, &helperThunk<jitClosure>), false);
         a_.mov(mem(RAX, kObjSlots), 0);
         childOrCopy();
         a_.mov(mem(RAX, kFnCode), RCX);
-        a_.movImm(RCX, (JSFunction::kLazyProps | (child->constructor ? JSFunction::kConstructor : 0u) | vm_.realmBits) | (std::uint64_t(n) << 32));
-        static_assert(offsetof(JSFunction, nUpvals) == offsetof(JSFunction, flags) + 4, "written together");
+        a_.movImm(RCX, (JSFunction::kLazyProps | (child->constructor ? JSFunction::kConstructor : 0u) | vm_.realmBits) | (std::uint64_t(child->rootId()) << 32));
+        static_assert(offsetof(JSFunction, root) == offsetof(JSFunction, flags) + 4, "written together");
         a_.mov(mem(RAX, kFnFlags), RCX);
         bool outer = false;
         for (std::uint32_t k = 0; k < n; ++k) {
@@ -8677,10 +8685,9 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         a_.mov(RCX, mem(RAX, kFnCode));
         if (callee) {
             // That block, or a copy of it with calls run in place that its function runs now (`mergeInline`).
-            a_.test(RCX, RCX);  // (a native function has no block)
-            a_.jcc(CE, no);
-            a_.movImm(RDX, callee->rootUid);
-            a_.cmp(RDX, mem(RCX, kCbRootUid));
+            if (!callee->rootId())
+                a_.jmp(no);  // (0 is a native function's too)
+            a_.cmpI32(mem(RAX, kFnRoot), std::int32_t(callee->rootId()));
         } else {
             a_.test(RCX, RCX);
             a_.jcc(CE, no);

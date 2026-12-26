@@ -277,6 +277,7 @@ enum : std::uint16_t {
     X(PutElem, None, nf::Effect | nf::Cold)                       \
     X(ArrCall, Tag, nf::Effect | nf::Cold)                        \
     X(TabFind, Tag, nf::Effect | nf::Guard | nf::CCall)           \
+    X(RxExec, Tag, nf::Effect | nf::Guard | nf::CCall)            \
     X(PxPart, Tag, nf::Load | nf::CCall)                          \
     X(PxOpen, None, nf::Load | nf::Guard | nf::CCall)             \
     X(IsGen, I32, nf::Effect)                                     \

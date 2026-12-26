@@ -1612,7 +1612,8 @@ struct GraphLower
         const Ins& in = code.code[i_];
         if (in.opcode() != Op::Call)
             return nullptr;
-        JSValue g = B.guessBefore(i_, in.b);
+        const Id fv = reg(in.b);  // (a method the shape of its object settles)
+        JSValue g = at(fv).op == NOp::KTag ? JSValue::raw(at(fv).imm) : B.guessBefore(i_, in.b);
         for (std::uint32_t j = i_; !isFunction(g) && j-- > 0;) {
             if (code.code[j].opcode() == Op::Cache)
                 continue;
@@ -1761,6 +1762,19 @@ struct GraphLower
             }
         if (in.c > 3)
             return false;
+        if (RegExpLayout layout; in.c == 1 && B.vm_.regexpLiteralShape)
+            if (JSFunction* f = nativeGuess(); f && (f->rare()->native == regexpExecNative() || f->rare()->native == regexpTestNative()) &&
+                                               regexpLayout(&layout)) {
+                callee(f);
+                const bool test = f->rare()->native == regexpTestNative();
+                const Id o = arg(0), s = arg(1);
+                ckObj(o);
+                const Id v = make(NOp::RxExec, test ? std::uint16_t(ty::Bool) : std::uint16_t(ty::Obj | ty::Null), o, s, ckType(s, ty::Str));
+                at(v).aux = test;
+                at(v).imm = B.vm_.regexpLiteralShape->id;
+                def(v);
+                return true;
+            }
         if (JSFunction* f = B.ssaArrayCallee(i_)) {
             callee(f);
             const Id o = arg(0);

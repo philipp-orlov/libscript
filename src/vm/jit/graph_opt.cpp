@@ -48,6 +48,7 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob | (n.aux & ~0xC1u ? mm::Typed | mm::TyHdr : 0);
     case NOp::CkValid: return mm::Glob;
     // (A proxy's state changes in calls only. What limits a trap's answer are the attributes of the target's properties.)
+    case NOp::RxExec: return mm::Shape | mm::Slot | mm::Glob;
     case NOp::PxPart: return mm::Shape | mm::Slot | mm::Glob;
     case NOp::PxOpen: return mm::Shape | mm::Slot;
     case NOp::CkEpoch: return mm::Epoch;
@@ -67,7 +68,7 @@ std::uint16_t readsOf(const Node& n) noexcept
 std::uint16_t writesOf(const Node& n) noexcept
 {
     switch (n.op) {
-    case NOp::StSlot: case NOp::StOut: return mm::Slot;
+    case NOp::StSlot: case NOp::StOut: case NOp::RxExec: return mm::Slot;
     case NOp::StPoly: return n.cond ? mm::Slot | mm::Shape : mm::Slot;  // (`cond`: one of them gains the property)
     case NOp::StAdd: return mm::Slot | mm::Shape;
     case NOp::StBox: return mm::Box;

@@ -889,6 +889,7 @@ keeps what makes the next remainders quick:
 - When every match has the same text at a known distance from its start, the search looks for the whole text
   (`textAhead`, `findUnits`), and the matcher runs only where the text is.
 - A search that can match only where it starts tests the first unit before it calls the matcher (`Program::refuses`).
+  Optimized code does the test in place for `exec` and `test` of a sticky literal with an int32 `lastIndex` (`Op::RxExec`).
 - When every match begins with a unit of a set, or at the start or the end of the input (`^\s+|\s+$`), the search goes
   from one such place to the next (`Program::edges`, `edgeSet`).
 - `s.replace(re, text)` with no `$` in the text makes no match object (`replaceQuick`), while the RegExp is as it was made.

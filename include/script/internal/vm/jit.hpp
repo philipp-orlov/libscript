@@ -126,6 +126,17 @@ FastNative reflectProtoNative() noexcept;  ///< `Reflect.getPrototypeOf` (native
 /// `RegExp.prototype.test`, and its usual case without a call that may run script (`regexpTestQuick`: 1 or 0, -1 when
 /// it is not that case).
 FastNative regexpTestNative() noexcept;
+FastNative regexpExecNative() noexcept;
+/// Where a RegExp made by a literal has what says that it cannot match at a place (`regex::Program::refuses`): from the
+/// object its text, from there its program and its flags, from the program the rest.
+struct RegExpLayout
+{
+    std::int32_t text, program, flags, oneStart, starts;
+};
+/// False when this build has it otherwise.
+bool regexpLayout(RegExpLayout* out) noexcept;
+/// `re.exec(s)` of such a RegExp whose `lastIndex` is an int32, and a string: no script runs. 0 when it is no such one, or it threw.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaRegexpExec(VM* vm, std::uint64_t self, std::uint64_t s) noexcept;
 /// `Array.prototype.includes` (data 0), `indexOf` (1) and `lastIndexOf` (2), and for the first two what they answer with no
 /// script run: `self` an array with no hole on the way, `from` an int32 or undefined; false for the rest.
 FastNative arrayIndexOfNative() noexcept;

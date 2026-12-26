@@ -13,6 +13,7 @@
 
 #include "script/internal/ecmascript/regexp.hpp"
 #include "script/internal/ecmascript/regexp_program.hpp"
+#include "script/internal/vm/jit.hpp"
 #include <cstring>
 
 #include "base/hash.hpp"
@@ -1250,6 +1251,23 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmRegexpExec(VM* vm, const JSValue
     return argc ? execDirect<false>(*vm, thisAndArgs[0], thisAndArgs[1]) : 0;
 }
 
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaRegexpExec(VM* vm, std::uint64_t self, std::uint64_t s) noexcept
+{
+    const JSValue re = JSValue::raw(self);
+    if (const std::uint64_t quick = execDirect<false>(*vm, re, JSValue::raw(s))) [[likely]]
+        return quick;
+    // (With no native matcher yet, or with names or indices.)
+    if (!isObject(re) || !vm->regexpLiteralShape || asObject(re)->h.shape != vm->regexpLiteralShape->id ||
+        asObject(re)->cls() != ObjClass::RegExpCell || !asObject(re)->slotAt(0)->isInt32())
+        return 0;
+    try {
+        const JSValue r = builtinExec(*vm, re, JSValue::raw(s));
+        return r.isException() ? 0 : r.bits;
+    } catch (...) {
+        return 0;
+    }
+}
+
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmRegexpTest(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
 {
     return argc && vm->regexpEpoch == vm->globalEpoch ? execDirect<true>(*vm, thisAndArgs[0], thisAndArgs[1]) : 0;
@@ -1267,7 +1285,7 @@ NATIVE(regexpTest)
         return typeError(vm, "RegExp.prototype.test requires that 'this' be an Object");
     if (argc) {
         // The usual call, while `exec` is the original.
-        if (const int quick = regexpTestQuick(vm, self, args[0]); quick >= 0) [[likely]]
+        if (const int quick = bi::regexpTestQuick(vm, self, args[0]); quick >= 0) [[likely]]
             return JSValue::boolean(quick != 0);
     }
     Handle text = Handle::adopt(toStringValue(vm, arg(args, argc, 0)));
@@ -2746,6 +2764,20 @@ void recordRegExpOriginals(VM& vm)
 
 }  // namespace bi
 
+FastNative regexpExecNative() noexcept { return bi::regexpExec; }
+bool regexpLayout(RegExpLayout* out) noexcept
+{
+    using bi::RegExpData;
+    using bi::RegExpText;
+    *out = {std::int32_t(JSObject::bytesFor(3) + offsetof(RegExpData, text)), std::int32_t(offsetof(RegExpText, program)),
+            std::int32_t(offsetof(RegExpText, flags)), std::int32_t(offsetof(ecmascript::regex::Program, oneStart)), std::int32_t(offsetof(ecmascript::regex::Program, starts))};
+    // (Whether a shared pointer begins with the pointer.)
+    static const char mark = 0;
+    const std::shared_ptr<const char> p(std::shared_ptr<void>(), &mark);
+    const void* first;
+    std::memcpy(&first, static_cast<const void*>(&p), sizeof first);
+    return first == &mark;
+}
 FastNative regexpTestNative() noexcept
 {
     return bi::regexpTest;

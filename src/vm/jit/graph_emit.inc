@@ -192,8 +192,8 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
             if ((news || x.kind == 2) && code->tier2Tries)
                 --code->tier2Tries;
             code->tier2Counter = std::min(code->tier2Counter, 300);
-        } else if (code->tier2Counter > 300) {
-            code->tier2Counter = 300;  // a loop goes back in soon
+        } else if (code->tier2Counter > 60) {
+            code->tier2Counter = 60;  // a loop goes back in soon
         }
         if (x.kind == 0 || (x.kind == 2 && x.undoBy == 0)) {
             const std::uint64_t step = handOverStep(*vm, stepInstruction(*vm, x.bc));

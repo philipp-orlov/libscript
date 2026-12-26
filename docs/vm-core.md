@@ -155,6 +155,7 @@ Measured on 48 JetStream programs (2026-12-25), as a share of the time of an ite
   told of each line of 64 bytes, which costs 30 ns for a line on a Cortex-X925.
 - **Which registers a function may read before it writes them** is found in one pass over the code in its order
   (`entryUndefs`). A liveness analysis took 8% of the compile. The same pass finds whether the function reads `this`.
+  Merging uses it too, for the registers that the copy must set and the instructions that no path reaches (`readBeforeWritten`).
 - **The assembler's buffer** (`CodeBuffer`) does not fill the bytes that it adds.
 - **The graph keeps the effects of each instruction** (`ssa::Graph::eff`).
 - **Short lists** (`opt::SmallList`) hold register sets and register lists in place.
@@ -170,7 +171,13 @@ Two ways to compile on more threads were simulated:
   raytrace-private-class-fields took 50% longer. The profiles of those functions are not complete, so their code is worse.
 - **The program goes on while a helper compiles.** With one helper, first iterations took 15% less time, the worst four
   5% less, later ones 1.6% less and the whole run 4% less. The compilers read caches, shapes, prototypes and profiles
-  as they emit, and take counts that are not atomic, so this needs a copy of all they read. It is not built.
+  as they emit, and take counts that are not atomic, so this needs a copy of all they read. The graph tier works this way.
+
+**Baseline compiles on a helper were built, measured and left out** (2026-12-26). The main thread copied what the templates
+read, gave the job, and installed the code at a later call. For functions of 100 instructions or more, first iterations
+took up to 5% longer. For those of 600 or more, the mean over 9 programs did not change: delta-blue took 5% less time,
+pdfjs up to 6% more. The helper starts 10 to 120 microseconds after it is woken, or later when a graph job has the core. The
+compile takes 20 to 100. All that time the function stays in the interpreter.
 
 ## arm64
 

@@ -1218,6 +1218,7 @@ struct GraphSeen
     std::vector<Site> sites;  ///< by `bc`
     std::vector<Holes> holes;
     std::vector<Callee> callees;
+    std::vector<std::uint32_t> counted;  ///< the calls that count `VM::ticks` down (`mayMergeLater`)
     std::array<std::uint64_t, 8> typeNames{};
     ValidityCell* holeCell = nullptr;  ///< `VM::holeStoreCell`
     bool protoIsArray = false;

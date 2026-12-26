@@ -3264,6 +3264,46 @@ struct Pass
                 b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return g.nodes[v].op == NOp::Dead; }), b.code.end());
         }
     }
+    /// Several tests of what code one function runs become comparisons of the uid of that code, which is read once: a function
+    /// changes its block only for a copy of it (`CodeBlock::rootUid` stays).
+    void functionTests()
+    {
+        struct First { Id x, test, uid; };
+        List<First> firsts;
+        auto compares = [&](Id v, Id uid) {
+            Node& n = g.nodes[v];
+            const bool check = n.op == NOp::CkFn;
+            n.op = check ? NOp::CkBits : NOp::CmpT;
+            n.cond = check ? n.cond : std::uint8_t(EQ);
+            n.flag |= check ? 0 : kFImm;
+            n.aux = 0;
+            n.in[0] = uid;
+        };
+        for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
+            if (g.blocks[b].gone)
+                continue;
+            const List<Id> code = g.blocks[b].code;
+            for (Id v : code) {
+                const Node n = g.nodes[v];
+                if (n.op != NOp::IsFn && n.op != NOp::CkFn)
+                    continue;
+                const auto f = std::find_if(firsts.begin(), firsts.end(), [&](const First& p) { return p.x == n.in[0] && dominates(g.nodes[p.test].block, b); });
+                if (f == firsts.end()) {
+                    firsts.push_back({n.in[0], v, kNo});
+                    continue;
+                }
+                if (f->uid == kNo) {
+                    const std::uint32_t at = g.nodes[f->test].block;
+                    f->uid = newNode(NOp::FnUid, at, g.nodes[f->test].bc);
+                    g.nodes[f->uid].in[0] = f->x;
+                    auto& there = g.blocks[at].code;
+                    there.insert(std::find(there.begin(), there.end(), f->test), f->uid);
+                    compares(f->test, f->uid);
+                }
+                compares(v, f->uid);
+            }
+        }
+    }
     /// A comparison only a branch wants is the branch's.
     void countUses()
     {
@@ -3591,7 +3631,7 @@ struct Pass
         const Node& t = g.nodes[g.blocks[b].code.back()];
         if ((t.op == NOp::BrI || t.op == NOp::BrT) && (t.flag & kFImm) && (t.cond == EQ || t.cond == NE)) {
             c = {t.in[0], t.op == NOp::BrI ? std::uint32_t(t.imm) : t.imm, t.op == NOp::BrT, false, t.cond == EQ ? 0 : 1};
-            return t.op == NOp::BrI || JSValue::raw(t.imm).isCell();
+            return t.op == NOp::BrI || (g.nodes[t.in[0]].rep == Rep::Tag && JSValue::raw(t.imm).isCell());
         }
         if (t.op != NOp::BrStrict)
             return false;
@@ -4056,6 +4096,8 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
         p.doublesAround();
         checked("doubles around loops");
     }
+    p.functionTests();
+    checked("function tests");
     p.fuse();
     checked("fuse");
     if (on('i')) {

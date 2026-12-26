@@ -2009,6 +2009,7 @@ struct GraphEmit
         case NOp::ArrCall: arrCall(v); break;
         case NOp::TabFind: tabFind(v); break;
         case NOp::CallC: case NOp::PureC: callC(v); break;
+        case NOp::FnUid: functionUid(v); break;
         case NOp::PxPart: proxyPartOf(v); break;
         case NOp::PxOpen: proxyOpen(v); return;
         case NOp::PutElem: putElem(v); return;
@@ -3736,6 +3737,29 @@ struct GraphEmit
         a.bind(done);
         movX(d, 8);
     }
+    /// The root uid of the code the value runs when it is called, 0 for what is no script function.
+    void functionUid(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int f = gpr(n.in[0], kT0), d = outG(v);
+        const std::uint16_t t = nd(n.in[0]).type;
+        Label &none = labels.emplace_back(), &end = labels.emplace_back();
+        if (t != ty::Obj)
+            checkType(f, ty::Obj, t && !(t & ~ty::Cell), none);
+        ld(At::LdrB, kT3, f, kHdrCls);
+        cmpWI(kT3, int(ObjClass::Function));
+        cond(NE, none);
+        ld(At::LdrX, kT1, f, kFnCode);
+        a.rawZero(false, true, kT1, none);
+        ld(At::LdrX, d, kT1, kCbRootUid);
+        a.bind(end);
+        later.push_back([this, d, &none, &end] {
+            a.bind(none);
+            a.rawImm(d, 0);
+            a.rawBranch(end);
+        });
+    }
     /// `Op::ProxyPart`: `aux` 0 the `get` trap, where the handler's `TrapSet` says it is, 1 the handler, 2 the target.
     void proxyPartOf(Id v)
     {
@@ -3998,6 +4022,7 @@ struct GraphEmit
         Label& end = labels.emplace_back();
         B.pollSites_.emplace_back(a.patchSite(), &outWith(v, 0, 2));
         a.nop();
+        const bool counts = std::find(seen.counted.begin(), seen.counted.end(), i) != seen.counted.end();
         // The function in x8, `this` in x4, two arguments in x5 and x10.
         const Node& f = nd(n.in[0]);
         const bool sure = f.op == NOp::KTag && isFunction(JSValue::raw(f.imm)) &&
@@ -4028,6 +4053,13 @@ struct GraphEmit
             a.movImm(RDX, c.uid);
             a.cmp(RDX, mem(RCX, kCbUid));
             a.jcc(CNE, slow);
+        }
+        if (counts) {
+            // (One call in 4096 goes the long way, which may find the callee worth taking in.)
+            a.mov32(RDX, mem(R12, kVmTicks));
+            a.aluI32(5, RDX, 1);
+            a.jcc(CBE, slow);
+            a.mov32(mem(R12, kVmTicks), RDX);
         }
         a.mov(RDX, mem(RCX, kCbTier1));
         a.test(RDX, RDX);
@@ -4911,6 +4943,8 @@ void GraphEmit::look(VM& vm, GraphJob& job)
             }
             case NOp::CallJs: {
                 CodeBlock* const C = vm.codeByUid(n.imm);
+                if (mayMergeLater(code, n.bc, n.imm))
+                    s.counted.push_back(n.bc);
                 if (!C || std::any_of(s.callees.begin(), s.callees.end(), [&](const GraphSeen::Callee& c) { return c.uid == n.imm; }))
                     break;
                 s.callees.push_back({n.imm, C, C->nparams, !(C->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)),

@@ -150,7 +150,9 @@ bool openProperty(VM& vm, JSObject* o, Key key, bool* has)
 /// array that is not frozen is writable.)
 [[gnu::always_inline]] inline bool unpinned(VM& vm, JSObject* o) noexcept
 {
-    if ((o->cls() != ObjClass::Plain && o->cls() != ObjClass::Array) || (o->h.flags & cellflags::kFrozen) || o == vm.global)
+    const ObjClass c = o->cls();
+    const bool plain = c == ObjClass::Plain || c == ObjClass::Array || c == ObjClass::Map || c == ObjClass::Set || c == ObjClass::WeakMap || c == ObjClass::WeakSet;
+    if (!plain || (o->h.flags & cellflags::kFrozen) || o == vm.global)
         return false;
     const Shape* s = o->shapeOf(vm);
     return !s->isDictionary() && !s->pinned;

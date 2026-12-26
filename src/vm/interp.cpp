@@ -940,7 +940,9 @@ inline bool answersForKeys(JSObject* o) noexcept
 inline bool answersFor(VM& vm, JSObject* o, Key key) noexcept
 {
     double numeric;
-    return answersForKeys(o) && (o->cls() != ObjClass::Array || key == vm.atoms.length || canonicalNumericIndex(key, &numeric));
+    const ObjClass c = o->cls();
+    return answersForKeys(o) && ((c != ObjClass::Array && c != ObjClass::String && c != ObjClass::TypedArray) || key == vm.atoms.length ||
+                                 canonicalNumericIndex(key, &numeric));
 }
 
 /// A read of `key` on `o` found it nowhere: remember that for objects of this shape while the chain stays as it is. A prototype
@@ -6357,6 +6359,9 @@ int jitGetProp(VM& vm, std::uint32_t index)
             copyReg(vm, R[ins->a], *slot);
             return 1;
         }
+        // (A site of strings and objects, or a name that no string has: the table answers compiled code from now on.)
+        if (double numeric; vm.megaTable() && !canonicalNumericIndex(key, &numeric))
+            megaLearnRead(vm, vm.protos.string, key);
     } else if (JSValue found; base.isNumber() && megaGet(vm, vm.protos.number, key, &found)) {
         copyReg(vm, R[ins->a], found);
         return 1;

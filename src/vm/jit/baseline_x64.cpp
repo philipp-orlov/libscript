@@ -9325,9 +9325,13 @@ void Baseline::trapCall(std::uint32_t i, Label& join)
     void* const stub = trapStub(set ? TrapSet::kSet : has ? TrapSet::kHas : TrapSet::kGet, elem || has);
     if (!stub)
         return;
-    Label no;
+    Label no, primitive;
+    // A name read on a string or a number: what the prototype has by the table. (Not what a string has itself.)
+    double numeric;
+    const bool named = op == Op::GetProp && megaTable() && readStubs().table && code_->atoms[in.c] != vm_.atoms.length &&
+                       !canonicalNumericIndex(code_->atoms[in.c], &numeric);
     a_.mov(RAX, R(set ? in.a : has ? in.c : in.b));
-    needObject(RAX, no);
+    needObject(RAX, named ? primitive : no);
     a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Proxy));
     a_.jcc(CNE, no);
     if (elem || has)
@@ -9359,6 +9363,37 @@ void Baseline::trapCall(std::uint32_t i, Label& join)
         a_.callC(RAX);
         a_.jmp(exception(i));
     } else {
+        a_.jmp(join);
+    }
+    if (named) {
+        static constexpr InlineCache kTableOnly = [] {
+            InlineCache ic{};
+            ic.flags = InlineCache::kMegaSite;
+            return ic;
+        }();
+        Label number, proto;
+        a_.jmp(no);
+        a_.bind(primitive);
+        a_.test(RAX, R14);
+        a_.jcc(CNE, number);
+        a_.test(RAX, R15);
+        a_.jcc(CNE, no);
+        a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
+        a_.jcc(CNE, no);
+        a_.mov(RAX, mem(R12, vmOffset(&vm_.protos.string)));
+        a_.jmp(proto);
+        a_.bind(number);
+        a_.mov(RAX, mem(R12, vmOffset(&vm_.protos.number)));
+        a_.bind(proto);
+        a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&kTableOnly));
+        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(code_->atoms[in.c]));
+        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(readStubs().table));
+        a_.callReg(RDI);
+        Label back;
+        a_.bind(back);
+        a_.test(RDX, RDX);
+        a_.jcc(CE, no);
+        write(in.a, RAX);
         a_.jmp(join);
     }
     a_.bind(no);

@@ -402,6 +402,8 @@ const GraphStubs& graphStubs()
         commitCode(span, a.buf.data(), a.buf.size());
         st.read = span.rx;
         st.store = span.rx + storeAt;
+        perfMapStub(st.read, std::size_t(storeAt), "megaRead");
+        perfMapStub(st.store, a.buf.size() - std::size_t(storeAt), "megaStore");
         return st;
     }();
     return result;

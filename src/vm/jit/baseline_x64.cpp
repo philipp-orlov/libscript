@@ -1261,6 +1261,19 @@ void perfMapNote(const void* rx, std::size_t bytes, const CodeBlock* code, const
 }
 #endif
 
+/// The same for code that all functions share.
+void perfMapStub([[maybe_unused]] const void* rx, [[maybe_unused]] std::size_t bytes, [[maybe_unused]] const char* name)
+{
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    if (!std::getenv("SCRIPT_VM_PERFMAP"))
+        return;
+    if (std::FILE* const map = std::fopen(("/tmp/perf-" + std::to_string(getpid()) + ".map").c_str(), "a")) {
+        std::fprintf(map, "%llx %zx site:%s\n", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(rx)), bytes, name);
+        std::fclose(map);
+    }
+#endif
+}
+
 /// The name of `code` for the instruction maps (T1MAP, T2MAP): no spaces.
 std::string mapName(const CodeBlock* code)
 {
@@ -9154,6 +9167,7 @@ const ReadStubs& readStubs()
             return st;
         commitCode(span, a.buf.data(), a.buf.size());
         st.full = span.rx;
+        perfMapStub(span.rx, a.buf.size(), "megaRead1");
         st.table = span.rx + tableAt;
         st.plain = span.rx + plainAt;
         return st;
@@ -9234,6 +9248,7 @@ void* storeStub()
         if (!span)
             return nullptr;
         commitCode(span, a.buf.data(), a.buf.size());
+        perfMapStub(span.rx, a.buf.size(), "megaStore1");
         return span.rx;
     }();
     return result;

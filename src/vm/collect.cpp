@@ -519,8 +519,8 @@ struct VM::Tracer
         for (const ForInNames& e : vm.forInNames)
             for (Key k : e.names)
                 m.pointer(k);
-        for (const JsonShapeKeys& e : vm.jsonShapes)
-            for (Key k : e.names)
+        for (const auto& e : vm.jsonShapes)
+            for (Key k : e->names)
                 m.pointer(k);
         for (Key* chunk : vm.indexKeyChunks)
             if (chunk)

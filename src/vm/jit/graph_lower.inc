@@ -1446,9 +1446,15 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
+        const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
+        const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
+        if (noted(i_, note::NotNum) && !noted(i_, note::Miss | note::Other) && ep && !(ep & ~plain) && (think(in.c) & ty::Str)) {
+            // Arrays by names that are numbers (`for (i in a) a[i]`).
+            def(callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadKeyed), {CCallee::kVm, 0, 1}, asTag(reg(in.b)), asTag(reg(in.c))));
+            return true;
+        }
         if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses()))
             return false;
-        const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
         if (B.ssaPrivateSite(i_)) {
             const PrivateCache& pc = code.privCaches[i_];
             const Shape* s = B.liveShape(pc.shape);
@@ -1493,7 +1499,6 @@ struct GraphLower
             def(kind == ElemKind::Uint32 ? make(NOp::U2F, ty::Num, v) : v);
             return true;
         }
-        const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
         const std::uint16_t named = elemprof::kNamed | elemprof::kOther;
         if ((ep & named) && (ep & plain) && !(ep & ~(named | plain)) && (think(in.c) & (ty::Str | ty::Sym)) && !noted(i_, note::Miss)) {
             // Arrays and other objects by their names (`for (k in o) o[k]`).

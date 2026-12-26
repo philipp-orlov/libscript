@@ -361,7 +361,9 @@ Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known, const 
                 if (way >= 0 && guessed && (*guessed)[b])
                     bl.guessedAway = g.blockOf[way == 1 ? std::size_t(bl.end) : std::size_t(t)];
             }
-            if (!guardExits(code, i) && way != 0)
+            if (guardExits(code, i))
+                bl.guessedAway = g.blockOf[std::size_t(t)];
+            else if (way != 0)
                 edge(g.blockOf[std::size_t(t)]);
         } else if (!isTerminator(op)) {
             if (bl.end >= n) {

@@ -76,7 +76,7 @@ struct MegaEntry
     ValidityCell* absent;  ///< a dictionary receiver's (`Dictionary::absent`): it has not gained a key since
     JSValue value;         ///< what a read finds where `index` is no slot (`VM::kMegaValue`, `kMegaAbsent`)
     std::uint64_t getter;  ///< a getter of the prototypes answers so (a slot of the receiver, or `value`): no property of the object's own
-    std::uint64_t spare;
+    std::uint64_t missed;  ///< the last read that did not find itself here (`VM::megaMiss`): one that comes again is learned
 };
 
 /// Where objects of shape `shape` have an accessor `key` (`VM::accessors`): in slot `index` of themselves, or (`holder`) of a
@@ -114,7 +114,7 @@ struct MegaStore
     std::uint32_t index;
     Key key;
     std::uint32_t next;
-    std::uint32_t pad;
+    std::uint32_t missed;  ///< the shape of the last store that did not find itself here: one that comes again is learned
     ValidityCell* validity;
 };
 
@@ -874,6 +874,7 @@ struct VM : EngineRuntime, RealmState
     JSObject* newThis(JSFunction* f, Shape* root);
     /// Give the first objects made under the prototype of the first root `base`, and all to come, the slots those had use for.
     void settleSlots(JSFunction* f, Shape* base);
+    std::uint8_t slotsOfKin(JSFunction* f, Shape* base);
     JSArray* newArray(JSObject* proto, std::uint32_t length = 0, std::uint32_t capacity = 0);
     /// An array a program makes with nothing in it (`[]`, `new Array(n)`) at instruction `index` of `code` (null: not
     /// known). When `arrayKinds`: one of int32s to start with, unless arrays made at that place turned into doubles or
@@ -1729,6 +1730,16 @@ private:
     /// every other free one has been, so the ids of an index (`kShapeIndexBits` past it) wear out as late as they can.
     Vec<std::uint32_t> freeShapeIds_;
     std::size_t freeShapeHead_ = 0;
+    /// The memory of shapes that are gone, for the next ones: a collection frees those of many classes at once.
+    struct ShapeBlocks
+    {
+        static constexpr std::uint32_t kMost = 4096;
+        void* head = nullptr;
+        std::uint32_t count = 0;
+        void* take();
+        void give(void* block) noexcept;
+        ~ShapeBlocks();
+    } shapeBlocks_;
     /// Indexes worn out since the last `recycleShapeIds`, and whether enough of them are to recycle at the next `atHost`.
     Vec<std::uint32_t> retiredShapeIndexes_;
     bool shapeRecycleDue_ = false;

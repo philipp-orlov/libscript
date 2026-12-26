@@ -5934,22 +5934,20 @@ int jitGetSuperProp(VM& vm, std::uint32_t index)
     return 1;
 }
 
-/// After a read of `key` on `o` found a data property where a cache may say so: remember it in the megamorphic table.
-void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
+/// What the megamorphic table would say of `key` on `o`, when it can say it: without the cells that tell how long that holds
+/// where only the answer now is asked for (`!lasting`).
+static bool megaFindRead(VM& vm, JSObject* o, Key key, bool lasting, MegaEntry* out) noexcept
 {
     if (!vm.megaRead || key == vm.atoms.length || o->cls() == ObjClass::Arguments)
-        return;
+        return false;
     // (A name that is an index, or a typed array's, is answered by elements on objects of the same shape.)
     double numeric;
     if (key->kind == detail::CellKind::String && canonicalNumericIndex(key, &numeric))
-        return;
-    if (const MegaEntry& was = vm.megaRead[VM::megaSlot(o->h.shape, key)];
-        was.shape == o->h.shape && was.key == key && (!was.validity || was.validity->valid) && (!was.absent || was.absent->valid))
-        return;  // there already
+        return false;
     // A dictionary only once a site's cache took it (the table does not count its reads: a dictionary marked cached gives
     // up its shape for a new one on every delete).
     if (o->isDictionary(vm) && !(o->shapeOf(vm)->flags & Shape::kCachedDict))
-        return;
+        return false;
     std::uint8_t attrs = 0;
     std::int32_t index = cachedOwnIndex(vm, o, key, &attrs);
     JSObject* holder = nullptr;
@@ -5959,14 +5957,14 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
         // A dictionary receiver (one a site's cache took) that lacks the key: while it gains none, the prototypes answer.
         const bool dict = o->isDictionary(vm);
         if (!cacheable(vm, o) && !dict)
-            return;
+            return false;
         for (JSObject* p = o->proto(vm); p; p = p->proto(vm)) {
             // A prototype that is a dictionary (one with very many methods) keeps a key's slot while the chain's
             // validity holds: its changes invalidate it.
             const bool dictProto = p->isDictionary(vm) && !proxyOf(p) &&
                                    !(p->cls() == ObjClass::Function && (static_cast<JSFunction*>(p)->flags & JSFunction::kLazyProps));
             if (!cacheable(vm, p) && !dictProto)
-                return;
+                return false;
             if (dictProto) {
                 const Dictionary& d = *p->rare()->dict;
                 index = d.find(key);
@@ -5984,27 +5982,27 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
             // Nowhere: undefined, as long as the prototypes stay as they are.
             for (JSObject* p = o; p; p = p->proto(vm))
                 if (answersFor(vm, p, key))
-                    return;
+                    return false;
             // (An object without a prototype: its shape alone says so. The compiled code asks for a holder, which it does not
             // read, and a cell.)
             if (!(holder = o->proto(vm)) && !(holder = vm.protos.object))
-                return;
+                return false;
             index = std::int32_t(VM::kMegaAbsent);
             attrs = 0;
         }
         try {
             JSObject* const first = o->proto(vm);
-            cell = first ? vm.validityOf(first) : vm.noProtoCell();
+            cell = !lasting ? nullptr : first ? vm.validityOf(first) : vm.noProtoCell();
         } catch (...) {
-            return;
+            return false;
         }
-        if (!cell->valid)
-            return;
-        if (dict) {
+        if (cell && !cell->valid)
+            return false;
+        if (dict && lasting) {
             try {
                 absent = vm.absenceOf(o);
             } catch (...) {
-                return;
+                return false;
             }
         }
     }
@@ -6014,20 +6012,34 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
         // (An own one may be replaced with no word to the shape; what replaces an inherited one ends the validity of the chain.)
         Key name = nullptr;
         if (!holder || !cacheable(vm, o) || !plainGetter(vm, *holder->slotAt(std::uint32_t(index)), &name, &value))
-            return;
+            return false;
         index = std::int32_t(VM::kMegaValue);
         if (name) {
             index = o->shapeOf(vm)->indexOf(name, &attrs);
             if (index < 0 || (attrs & attr::kAccessor))
-                return;
+                return false;
             holder = nullptr;
         }
     }
+    *out = MegaEntry{o->h.shape, std::uint32_t(index), key, holder, cell, absent, value, getter, 0};
+    return true;
+}
+
+/// After a read of `key` on `o` found a data property where a cache may say so: remember it in the megamorphic table.
+void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
+{
+    if (!vm.megaRead)
+        return;
     MegaEntry& e = vm.megaRead[VM::megaSlot(o->h.shape, key)];
-    if (cell)
-        vm.retainValidity(cell);
-    if (absent)
-        vm.retainValidity(absent);
+    if (e.shape == o->h.shape && e.key == key && (!e.validity || e.validity->valid) && (!e.absent || e.absent->valid))
+        return;  // there already
+    MegaEntry now;
+    if (!megaFindRead(vm, o, key, true, &now))
+        return;
+    if (now.validity)
+        vm.retainValidity(now.validity);
+    if (now.absent)
+        vm.retainValidity(now.absent);
     if (e.validity)
         vm.releaseValidity(e.validity);
     if (e.absent)
@@ -6035,7 +6047,40 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
     detail::incRef(key);
     if (e.key)
         detail::decRef(e.key);
-    e = MegaEntry{o->h.shape, std::uint32_t(index), key, holder, cell, absent, value, getter, 0};
+    e = now;
+}
+
+/// Whether the read the table did not know missed there before, with no other in its place since. A shape that is read once
+/// (of a class made for one object) is not worth an entry.
+static bool megaMissedAgain(VM& vm, const JSObject* o, Key key) noexcept
+{
+    MegaEntry& e = vm.megaRead[VM::megaSlot(o->h.shape, key)];
+    const std::uint64_t now = std::uint64_t(o->h.shape) << 32 | std::uint32_t(reinterpret_cast<std::uintptr_t>(key));
+    return std::exchange(e.missed, now) == now;
+}
+
+/// `megaLearnRead` once the read has come twice.
+static void megaLearnAgain(VM& vm, JSObject* o, Key key) noexcept
+{
+    if (vm.megaRead && megaMissedAgain(vm, o, key))
+        megaLearnRead(vm, o, key);
+}
+
+bool megaReadPlain(VM& vm, JSObject* o, Key key, JSValue* out) noexcept
+{
+    if (megaGet(vm, o, key, out))
+        return true;
+    if (!vm.megaRead)
+        return false;
+    if (megaMissedAgain(vm, o, key)) {
+        megaLearnRead(vm, o, key);
+        return megaGet(vm, o, key, out);
+    }
+    MegaEntry e;
+    if (!megaFindRead(vm, o, key, false, &e))
+        return false;
+    *out = e.index >= VM::kMegaValue ? e.value : *(e.holder ? e.holder : o)->slotAt(e.index);
+    return true;
 }
 
 bool plainGetter(VM& vm, JSValue pair, Key* name, JSValue* value) noexcept
@@ -6147,8 +6192,9 @@ static void megaKeepPut(VM& vm, MegaStore& e, const MegaStore& now)
     e = now;
 }
 
-/// The entry of `megaStores` for a store of `key` to objects of `o`'s shape, when such a store is a plain one.
-static bool megaLearnPut(VM& vm, JSObject* o, Key key, MegaStore& e)
+/// The entry of `megaStores` for a store of `key` to objects of `o`'s shape, when such a store is a plain one: without the cell
+/// that tells how long that holds where the entry serves this store only (`!lasting`).
+static bool megaFindPut(VM& vm, JSObject* o, Key key, bool lasting, MegaStore* out)
 {
     double numeric;
     // (An index names an element on an array of the same shape.)
@@ -6167,16 +6213,16 @@ static bool megaLearnPut(VM& vm, JSObject* o, Key key, MegaStore& e)
         if (!s || s->count >= kMaxFastProperties || !plainAdd(vm, o, key))
             return false;
         JSObject* const first = o->proto(vm);
-        cell = first ? vm.validityOf(first) : nullptr;
+        cell = first && lasting ? vm.validityOf(first) : nullptr;
         if (cell && !cell->valid)
             return false;
         Shape* const after = s->after(vm, key, attr::kDefault);
         if (!after)
             return false;
         next = after->id;
-        o->wantsRoom(s);
+        o->wantsRoom(vm, s);
     }
-    megaKeepPut(vm, e, MegaStore{o->h.shape, next ? o->shapeOf(vm)->count : std::uint32_t(index), key, next, 0, cell});
+    *out = MegaStore{o->h.shape, next ? o->shapeOf(vm)->count : std::uint32_t(index), key, next, 0, cell};
     return true;
 }
 
@@ -6211,9 +6257,16 @@ bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept
     try {
         if (!vm.storeTable())
             return false;
-        MegaStore& e = vm.megaStores[VM::megaSlot(o->h.shape, key)];
-        if ((e.shape != o->h.shape || e.key != key || (e.validity && !e.validity->valid)) && !megaLearnPut(vm, o, key, e))
-            return false;
+        MegaStore& known = vm.megaStores[VM::megaSlot(o->h.shape, key)];
+        MegaStore e = known;
+        if (e.shape != o->h.shape || e.key != key || (e.validity && !e.validity->valid)) {
+            // (Learned when it comes again: `megaMissedAgain`.)
+            const bool again = std::exchange(known.missed, o->h.shape) == o->h.shape;
+            if (!megaFindPut(vm, o, key, again, &e))
+                return false;
+            if (again)
+                megaKeepPut(vm, known, e);
+        }
         if (!e.next) {
             if (o->isProto())
                 return false;  // (a store there may be watched)
@@ -6279,7 +6332,7 @@ JSValue getPropertyMega(VM& vm, JSValue base, Key key)
     const Handle keep = Handle::retained(base);
     v = getProperty(vm, base, key);
     if (!v.isException())
-        megaLearnRead(vm, asObject(base), key);
+        megaLearnAgain(vm, asObject(base), key);
     return v;
 }
 
@@ -6368,7 +6421,7 @@ int jitGetProp(VM& vm, std::uint32_t index)
                 setReg(vm, R[ins->a], got);
                 if (full) {
                     ic.flags |= InlineCache::kMegaSite;
-                    megaLearnRead(vm, o, key);
+                    megaLearnAgain(vm, o, key);
                 }
                 return 1;
             }
@@ -6379,7 +6432,7 @@ int jitGetProp(VM& vm, std::uint32_t index)
             return 0;
         setReg(vm, R[ins->a], v);
         if (ic.flags & InlineCache::kMegaSite)
-            megaLearnRead(vm, o, key);
+            megaLearnAgain(vm, o, key);
         return 1;
     } else if (isString(base) && key == vm.atoms.length) {
         setReg(vm, R[ins->a], JSValue::int32(std::int32_t(asString(base)->length)));

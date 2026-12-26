@@ -17,10 +17,7 @@ static std::uint64_t graphReadAny(VM* vm, std::uint64_t cell, Key key) noexcept
         return 0;
     JSObject* const o = asObject(JSValue::raw(cell));
     JSValue found;
-    if (megaGet(*vm, o, key, &found))
-        return found.bits;
-    megaLearnRead(*vm, o, key);
-    return megaGet(*vm, o, key, &found) ? found.bits : 0;
+    return megaReadPlain(*vm, o, key, &found) ? found.bits : 0;
 }
 /// What `key` reads on `value`, a number or a truth value too: 0 when that is not a plain read.
 static std::uint64_t graphReadValue(VM* vm, std::uint64_t value, Key key) noexcept

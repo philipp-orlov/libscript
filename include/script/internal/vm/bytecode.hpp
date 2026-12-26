@@ -514,6 +514,10 @@ struct CodeBlock : CodeHead
     CodeBlock* inlinedFrom = nullptr;
     CodeBlock* selfInlined = nullptr;  ///< the block `selfInline` made from this one, while it lives
     LeanVec<InlineSite> inlineSites;
+    /// Of a constructor: the slots in place its objects take, once a class or function made from the block has shown it (0:
+    /// not yet), and the id of the tree the first objects of the one made first are in (`VM::newThis`).
+    std::uint8_t kinSlots = 0;
+    std::uint32_t firstTree = 0;
     /// The function run in place, the innermost, that instruction `index` is of; null for the block's own.
     const InlineSite* siteAt(std::size_t index) const noexcept
     {

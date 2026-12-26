@@ -337,28 +337,35 @@ struct ContextImpl
     /// with one compare instead of the full hash and a probe. Cleared whenever the table lets atoms go.
     static constexpr std::size_t kRecentAtoms = 256;
     StringCell* recentAtoms_[kRecentAtoms] = {};
-    /// Where a short text goes in `recentAtoms_`: its length and its first and last four units, mixed.
-    static std::size_t recentAtomSlot(StringView text) noexcept
+    /// The hash that says where a short text goes in `recentAtoms_`: all of it, four units at a time, the last four
+    /// overlapping.
+    static std::uint64_t recentAtomHash(StringView text) noexcept
     {
         const std::size_t n = text.size();
-        std::uint64_t head = 0, tail = 0;
+        std::uint64_t h = n, w = 0;
         if (n >= 4) {
-            std::memcpy(&head, text.data(), 8);
-            std::memcpy(&tail, text.data() + n - 4, 8);
+            for (std::size_t k = 0; k + 4 < n; k += 4) {
+                std::memcpy(&w, text.data() + k, 8);
+                h = (h ^ w) * base::kGoldenRatio64;
+            }
+            std::memcpy(&w, text.data() + n - 4, 8);
         } else {
             for (std::size_t k = 0; k < n; ++k)
-                head = head << 16 | text[k];
+                w = w << 16 | text[k];
         }
-        const std::uint64_t h = (head * base::kGoldenRatio64) ^ (tail * 0xC2B2AE3D27D4EB4Full) ^ (n * 0x165667B19E3779F9ull);
-        return std::size_t(h >> 56);
+        return (h ^ w) * base::kGoldenRatio64;
     }
+    static std::size_t recentAtomSlot(StringView text) noexcept { return std::size_t(recentAtomHash(text) >> 56); }
+    /// Per slot, more of the hash of the text last made with it (`textOnce` of the regular expressions).
+    std::uint32_t cutOnce_[kRecentAtoms] = {};
     /// The atom of `text` (1 to `kInternedLength` units) when `recentAtoms_` has it, else null: `intern` without the
     /// table, in line for the callers that make many short strings. (At most 64 bytes: compared a word at a time, the last
     /// word overlapping, rather than by a call.)
-    StringCell* recentAtom(StringView text) const noexcept
+    StringCell* recentAtom(StringView text) const noexcept { return recentAtom(text, recentAtomSlot(text)); }
+    StringCell* recentAtom(StringView text, std::size_t slot) const noexcept
     {
         const std::size_t n = text.size();
-        StringCell* r = recentAtoms_[recentAtomSlot(text)];
+        StringCell* r = recentAtoms_[slot];
         if (!r || r->length != n)
             return nullptr;
         const char* x = reinterpret_cast<const char*>(r->text().data());

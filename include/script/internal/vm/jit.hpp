@@ -127,11 +127,39 @@ FastNative reflectProtoNative() noexcept;  ///< `Reflect.getPrototypeOf` (native
 /// `RegExp.prototype.test`, and its usual case without a call that may run script (`regexpTestQuick`: 1 or 0, -1 when
 /// it is not that case).
 FastNative regexpTestNative() noexcept;
+FastNative regexpExecNative() noexcept;
 /// `Array.prototype.includes` (data 0), `indexOf` (1) and `lastIndexOf` (2), and for the first two what they answer with no
 /// script run: `self` an array with no hole on the way, `from` an int32 or undefined; false for the rest.
 FastNative arrayIndexOfNative() noexcept;
 bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool includes, JSValue* out) noexcept;
 int regexpTestQuick(VM& vm, JSValue self, JSValue str);
+/// `(vm, this, first argument, second argument)`: the result of a call that runs no script, or 0: nothing was done that a
+/// second try would not do.
+using WholeCall = std::uint64_t (*)(VM*, std::uint64_t, std::uint64_t, std::uint64_t) noexcept;
+/// The function that does the usual calls of `f` with `argc` arguments, for `RegExp.prototype.exec` and `test` and `match` and
+/// `replace` of strings; null for any other native. (With one argument, the last parameter says that compiled code has looked
+/// at both: see `GraphEmit::refuses`.)
+WholeCall regexpCallOf(JSFunction* f, std::uint32_t argc) noexcept;
+/// The first eight bytes, but for its flags, of a RegExp as a literal makes it; 0 while none was made.
+std::uint64_t regexpHeader(VM& vm) noexcept;
+/// Where compiled code finds what `Program::refuses` reads, from such an object. `text`, `plain`: pointers, one from the other; `moves`: a byte of the text,
+/// whether its `lastIndex` counts; the rest are of the program.
+struct RegExpPlaces
+{
+    std::int32_t lastIndex, text, moves, plain, oneStart, starts;
+};
+RegExpPlaces regexpPlaces() noexcept;
+/// The one RegExp of a literal's site (`bi::sharedRegExpLiteral`) for a constant of the code that is compiled, which then
+/// rests on `RegExp.prototype` as made (`VM::compileRests`): false when there is none, or it may not be one.
+bool regexpOfSite(VM& vm, JSValue pattern, JSValue flags, JSValue* out);
+/// Such a RegExp with a `plain` program: the units a match begins with, where it only looks at the start of the text (as
+/// `Program::starts`; null: it looks further), and whether its `lastIndex` counts. False for any other object.
+struct RegExpKnown
+{
+    const std::uint32_t* starts;
+    bool moves;
+};
+bool regexpKnown(JSValue re, RegExpKnown* out) noexcept;
 /// The usual cases of `parseInt` (a number, a short decimal string), without a call: false for the rest.
 bool parseIntQuick(JSValue v, JSValue r, JSValue* out) noexcept;
 /// The constructor of `Map`, `Set`, `WeakMap` and `WeakSet` (data says which): with no argument it runs no script.

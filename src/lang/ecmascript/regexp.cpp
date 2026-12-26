@@ -1316,17 +1316,23 @@ public:
             units = std::min(units, l.at.size());
         if (units < 2)
             return;
-        // Worth it where the first unit alone passes many places and the others few of those.
-        double first = 0, all = 0;
-        for (const Lead& l : leads) {
-            double both = 1;
-            for (std::size_t d = 0; d < units; ++d)
-                both *= shareOf(l.at[d]);
-            first += shareOf(l.at[0]);
-            all += both;
-        }
-        if (first < kOften || all > first / 4)
+        // Worth it where the first unit alone passes many places and the others few of those: as few of them as do.
+        const auto passes = [&](std::size_t count) {
+            double all = 0;
+            for (const Lead& l : leads) {
+                double both = 1;
+                for (std::size_t d = 0; d < count; ++d)
+                    both *= shareOf(l.at[d]);
+                all += both;
+            }
+            return all;
+        };
+        const double first = passes(1);
+        if (first < kOften || passes(units) > first / 4)
             return;
+        for (std::size_t fewer = 2; fewer < units; ++fewer)
+            if (passes(fewer) < 1.0 / 1024)
+                units = fewer;
         p_.lead.units = unsigned(units);
         for (std::size_t w = 0; w < leads.size(); ++w)
             for (std::size_t d = 0; d < units; ++d)

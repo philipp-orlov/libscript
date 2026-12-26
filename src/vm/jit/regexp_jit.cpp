@@ -572,51 +572,6 @@ private:
         return !text->empty();
     }
 
-    /// The fewest units that a match of set `k` by code points takes.
-    std::uint32_t fewestOf(std::uint32_t k) const
-    {
-        const CodeSet& set = p_.sets[k];
-        return set.highLo > 0xffff && std::all_of(std::begin(set.low), std::end(set.low), [](std::uint32_t w) { return !w; }) ? 2 : 1;
-    }
-    /// No match takes fewer units than this: the shortest way through the program, where what a lookaround sees and a counted
-    /// loop does count for nothing.
-    std::uint32_t fewest() const
-    {
-        constexpr std::uint32_t kMost = 1u << 20;
-        std::vector<std::uint32_t> units(n_ + 1, kMost);
-        units[0] = 0;
-        std::uint32_t result = kMost;
-        for (bool changed = true; changed;) {
-            changed = false;
-            const auto into = [&](std::uint32_t to, std::uint64_t n) {
-                if (to <= n_ && n < units[to]) {
-                    units[to] = std::uint32_t(n);
-                    changed = true;
-                }
-            };
-            for (std::uint32_t pc = 0; pc < n_; pc += size(pc)) {
-                const std::uint64_t at = units[pc];
-                if (at >= kMost)
-                    continue;
-                switch (code_[pc]) {
-                    case OpMatch: result = std::min(result, std::uint32_t(at)); break;
-                    case OpJump: into(code_[pc + 1], at); break;
-                    case OpSplit: case OpSplitLazy: into(pc + 2, at); into(code_[pc + 1], at); break;
-                    case OpLoopEnter: into(pc + 6, at); into(code_[pc + 5], at); break;
-                    case OpLookBegin: into(lookEnd(pc), at); break;
-                    case OpNegBegin: into(code_[pc + 2], at); break;
-                    case OpLit: case OpLit2: case OpSet: into(pc + size(pc), at + 1); break;
-                    case OpStr: into(pc + size(pc), at + code_[pc + 2]); break;
-                    case OpSetU: into(pc + size(pc), at + fewestOf(code_[pc + 1])); break;
-                    case OpGreedy: into(pc + size(pc), at + code_[pc + 2]); break;
-                    case OpGreedyU: into(pc + size(pc), at + std::uint64_t(code_[pc + 2]) * fewestOf(code_[pc + 1])); break;
-                    default: into(pc + size(pc), at); break;
-                }
-            }
-        }
-        return result;
-    }
-
     // ---- where nothing is pushed yet ----
     /// `clean_`: the places that every way in reaches with nothing pushed since the attempt began (only the first entry on
     /// the stack). A register written there has nothing to undo; the captures so written (`noUndo_`) are set back where the
@@ -1262,14 +1217,14 @@ private:
                 a_.mov(reg(2 * g), RAX);
         }
         a_.bind(begin_);
-        if (const std::uint32_t least = fewest(); least > 1) {
-            // With less than that left there is no match, here or later.
-            a_.op32I(0, RAX, kPos, std::int32_t(least));
-            a_.alu32(7, RAX, kLen);
-            a_.jcc(CA, none_);
-        }
-        if (!once_)
+        if (!once_) {
+            if (p_.shortest > 1) {
+                a_.op32I(0, RAX, kPos, std::int32_t(p_.shortest));
+                a_.alu32(7, RAX, kLen);
+                a_.jcc(CA, none_);
+            }
             search();
+        }
         a_.mov32(kAt, kPos);
     }
     /// To `no` unless the position is between the halves of a pair.

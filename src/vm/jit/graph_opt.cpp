@@ -275,15 +275,14 @@ struct Pass
         default: return INFINITY;
         }
     }
-    /// The int32 that number is modulo 2^32, made where `at` is.
-    Id wrapped(Id v, const Node& at)
+    /// The int32 that number is modulo 2^32, made in `block`.
+    Id wrapped(Id v, std::uint32_t block, std::uint32_t bc)
     {
-        const std::uint32_t block = at.block, bc = at.bc;
         const Node n = g.nodes[v];
         if (n.op == NOp::I2F || n.op == NOp::U2F)
             return n.in[0];
         const bool sum = n.op != NOp::KF64;
-        const Id p = sum ? wrapped(n.in[0], g.nodes[v]) : kNo, q = sum ? wrapped(n.in[1], g.nodes[v]) : kNo;
+        const Id p = sum ? wrapped(n.in[0], block, bc) : kNo, q = sum ? wrapped(n.in[1], block, bc) : kNo;
         const Id r = newNode(!sum ? NOp::KI32 : n.op == NOp::AddF ? NOp::AddI : NOp::SubI, block, bc);
         Node& m = g.nodes[r];
         m.type = ty::Int;
@@ -391,7 +390,7 @@ struct Pass
             if (x->op == NOp::I2F || x->op == NOp::U2F) return x->in[0];
             // ToInt32 of a sum of whole numbers that went through doubles is the int32 sum, while no sum is rounded.
             if ((x->op == NOp::AddF || x->op == NOp::SubF) && wholeBelow(a, 0) <= 9007199254740992.0) {
-                const Id sum = wrapped(a, n);
+                const Id sum = wrapped(a, n.block, n.bc);
                 g.nodes[v] = Node(g.nodes[sum]);
                 return fold(v);
             }
@@ -438,6 +437,35 @@ struct Pass
             if (ki) toBool(n, compare(n.cond, i, k));
             else if (!imm && a == b) decided(n, compare(n.cond, 0, 0));
             break;
+        case NOp::CmpF: {
+            // Of two whole numbers, one of which may be a constant.
+            const auto whole = [&](const Node& m) {
+                return m.op == NOp::I2F || (m.op == NOp::KF64 && dbl(m.imm) >= -2147483648.0 && dbl(m.imm) <= 2147483647.0 && std::floor(dbl(m.imm)) == dbl(m.imm));
+            };
+            const bool wide = x->op == NOp::U2F && y->op == NOp::U2F;
+            if (n.cond == VS || n.cond == VC || (!wide && !(whole(*x) && whole(*y) && (x->op == NOp::I2F || y->op == NOp::I2F))))
+                break;
+            // (By the flags of a comparison of doubles: MI, LS and their opposites are its "less" and "less or the same".)
+            static constexpr std::uint8_t is[14] = {EQ, NE, HS, LO, LT, GE, VS, VC, GT, LE, GE, LT, GT, LE}, un[14] = {EQ, NE, HS, LO, LO, HS, VS, VC, HI, LS, HS, LO, HI, LS};
+            const auto of = [&](const Node& m) {
+                if (m.op != NOp::KF64)
+                    return m.in[0];
+                const std::int32_t c = std::int32_t(dbl(m.imm));
+                const Id r = newNode(NOp::KI32, g.nodes[v].block, g.nodes[v].bc);
+                g.nodes[r].type = ty::Int;
+                g.nodes[r].imm = std::uint32_t(c);
+                fresh.push_back(r);
+                return r;
+            };
+            const Node mx = *x, my = *y;
+            const Id p = of(mx), q = of(my);
+            Node& m = g.nodes[v];
+            m.op = NOp::CmpI;
+            m.cond = wide ? un[m.cond] : is[m.cond];
+            m.in[0] = p;
+            m.in[1] = q;
+            return fold(v);
+        }
         case NOp::CkI:
             if (ki && compare(n.cond, i, k)) n.op = NOp::Dead;
             break;
@@ -954,6 +982,9 @@ struct Pass
         case NOp::LdElem: case NOp::LdElemF: case NOp::LdTyped:
             return {std::uint8_t(n.op), n.in[0], n.in[1], n.aux | (std::uint64_t(n.flag & kFImm) << 40) | (n.flag & kFImm ? n.imm : 0) << 41};
         case NOp::CkShape: return {std::uint8_t(NOp::CkShape), n.in[0], kNo, 0};
+        // (The other input is the check before it, no part of the place.)
+        case NOp::LdOut: case NOp::LdLen: case NOp::LdElems: case NOp::LdPacked: case NOp::LdTyLen: case NOp::LdTyData:
+            return {std::uint8_t(n.op), n.in[0], kNo, n.imm ^ (std::uint64_t(n.aux) << 48)};
         default: return {std::uint8_t(n.op), n.in[0], n.in[1], n.imm ^ (std::uint64_t(n.aux) << 48)};
         }
     }

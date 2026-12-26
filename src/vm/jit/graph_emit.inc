@@ -441,6 +441,13 @@ struct GraphEmit
     std::deque<Label>& labels;
     Label& exit;
 
+    /// The constant length a bounds check compares with in one instruction.
+    static bool boundImm(const graph::Graph& g, const Node& n, std::uint32_t* k)
+    {
+        const Node& l = g.nodes[n.in[1]];
+        *k = std::uint32_t(l.imm);
+        return l.op == NOp::KI32 && *k > 1 && (!(*k & (*k - 1)) || *k < 4096 || (!(*k & 4095) && *k >> 24 == 0));
+    }
     static graph::Wants wants(const graph::Graph& g, const Node& n)
     {
         using namespace graph;
@@ -452,6 +459,12 @@ struct GraphEmit
         case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::AbsIO: w.outEarly = true; break;
         case NOp::TruncTag: case NOp::WholeTag: case NOp::WholeL: w.outEarly = true; break;
         case NOp::StFrame: w.regIn = 3; break;
+        case NOp::CkBound: {
+            std::uint32_t k;
+            if (boundImm(g, n, &k))
+                w.regIn &= ~2u;
+            break;
+        }
         case NOp::Generic: case NOp::BrGen: w.early = caller; w.regIn = 0; break;
         case NOp::CallJs: w.late = caller; w.regIn = 0; w.out = 8; break;
         case NOp::CallF1: case NOp::CallF2: w.regIn = 0; w.out = 32; break;
@@ -1101,7 +1114,7 @@ struct GraphEmit
         auto f3 = [&](std::uint32_t op) { rrr(op, outF(v), fpr(n.in[0], 31), fpr(n.in[1], 31)); };
         auto f1 = [&](std::uint32_t op) { a.raw(op | unsigned(fpr(n.in[0])) << 5 | unsigned(outF(v))); };
         switch (n.op) {
-        case NOp::KTag: case NOp::KI32: case NOp::KPtr: a.rawImm(outG(v), n.imm); break;
+        case NOp::KTag: case NOp::KI32: case NOp::KPtr: case NOp::TyBase: a.rawImm(outG(v), n.imm); break;
         case NOp::KF64: constDbl(outF(v), n.imm); break;
         case NOp::Param: {
             const Loc l = A.out(v);
@@ -1464,6 +1477,18 @@ struct GraphEmit
             a.raw(0x1E22C000u | unsigned(d) << 5 | unsigned(d));
             break;
         }
+        case NOp::RandomF: {
+            // As `mathRandom` does it.
+            a.rawImm(kT0, reinterpret_cast<std::uint64_t>(mathRandomState()));
+            ld(At::LdrX, kT1, kT0, 0);
+            rrr(0xCA000000u | 13u << 10, kT1, kT1, kT1);              // eor t1, t1, t1, lsl #13
+            rrr(0xCA400000u | 7u << 10, kT1, kT1, kT1);               // eor t1, t1, t1, lsr #7
+            rrr(0xCA000000u | 17u << 10, kT1, kT1, kT1);              // eor t1, t1, t1, lsl #17
+            a.rawMem(At::StrX, kT1, kT0, 0);
+            a.raw(0xD34BFC00u | unsigned(kT1) << 5 | unsigned(kT1));  // lsr t1, t1, #11
+            a.raw(0x9E432C00u | unsigned(kT1) << 5 | unsigned(outF(v)));  // ucvtf d, t1, #53
+            break;
+        }
         case NOp::MathFn: {
             // Of a function of `Math` that takes a number (`mathUnaryNative`): the C function behind it.
             const int f = gpr(n.in[0], kT0);
@@ -1610,6 +1635,19 @@ struct GraphEmit
             a.nop();
             return;
         case NOp::CkBound:
+            if (std::uint32_t k; boundImm(G, n, &k)) {
+                const int x = gpr(n.in[0], kT0);
+                std::uint32_t f = 0;
+                if (k & (k - 1)) {
+                    a.raw(0x71000000u | (k < 4096 ? k << 10 : 1u << 22 | k >> 12 << 10) | unsigned(x) << 5 | kZ);
+                    cond(HS, out(v));
+                } else {
+                    (void)A64::rawLogical(~(k - 1), false, &f);
+                    a.raw(0x72000000u | f | unsigned(x) << 5 | kZ);  // tst w, the bits past it
+                    cond(NE, out(v));
+                }
+                return;
+            }
             cmpW(gpr(n.in[0], kT0), gpr(n.in[1], kT1));
             cond(HS, out(v));
             return;

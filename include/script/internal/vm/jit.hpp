@@ -135,6 +135,9 @@ FastNative regexpExecNative() noexcept;
 /// `Array.prototype.includes` (data 0), `indexOf` (1) and `lastIndexOf` (2), and for the first two what they answer with no
 /// script run: `self` an array with no hole on the way, `from` an int32 or undefined; false for the rest.
 FastNative arrayIndexOfNative() noexcept;
+/// `Math.random`, and the state it steps, which compiled code steps in line as it does.
+FastNative mathRandomNative() noexcept;
+std::uint64_t* mathRandomState() noexcept;
 bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool includes, JSValue* out) noexcept;
 int regexpTestQuick(VM& vm, JSValue self, JSValue str);
 /// `(vm, this, first argument, second argument)`: the result of a call that runs no script, or 0: nothing was done that a

@@ -2938,14 +2938,25 @@ struct GraphLower
                         ckShape(v, e->shape);
                     else
                         ckShapes(v, es);
+                    bool watched = false;
                     for (std::size_t k = 0; k < es.size(); ++k) {
                         const auto same = [&](const PolyEntry& x) { return x.validity == es[k].validity && x.holder == es[k].holder && x.index == es[k].index; };
                         if (std::any_of(es.begin(), es.begin() + std::ptrdiff_t(k), same))
                             continue;
+                        // On a prototype that is watched it is a constant, as a method is.
+                        const auto* const now = reinterpret_cast<const GetterSetter*>(es[k].holder->slotAt(es[k].index)->asCell());
+                        const Shape* const from = B.liveShape(es[k].shape);
+                        if (from && es[k].validity->valid && (in.opcode() == Op::JNotSetter ? now->setter : now->getter).bits == code.consts[in.b].bits &&
+                            B.vm_.watchMethod(from->proto, es[k].holder)) {
+                            watched = true;
+                            continue;
+                        }
                         const Id tok = ckValid(es[k].validity);
                         B.holdValue(toJSValue(es[k].holder));
                         pairIs(ldSlot(konst(toJSValue(es[k].holder)), es[k].holder->h.shape, es[k].index, es[k].holder->h.aux, tok));
                     }
+                    if (watched)
+                        ckEpoch();
                 }
                 if (G.blocks[b_].succs.size() >= 2)
                     branch(kint(1), false);

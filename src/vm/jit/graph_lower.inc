@@ -30,6 +30,12 @@ static std::uint64_t graphTypedRead(std::uint64_t cell, std::uint32_t i) noexcep
         return 0;
     return loadNumber(t->kind, t->data + std::size_t(i) * kElemSize[std::size_t(t->kind)]).bits;
 }
+/// The string of the table of names that has the characters of `cell`, or 0.
+static std::uint64_t graphNameOf(std::uint64_t cell, VM* vm) noexcept
+{
+    StringCell* const s = vm->ctx.findInterned(asString(JSValue::raw(cell))->text());
+    return s ? JSValue::cell(s).bits : 0;
+}
 /// What `cell[name]` reads, `name` a name the program made already: 0 when that is no plain read.
 static std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t name) noexcept
 {
@@ -1346,6 +1352,17 @@ struct GraphLower
         const bool dbl = noted(i_, graph::note::NotInt) && !within(typeReg(r), graph::ty::Int);
         return asI32(dbl ? asF64(reg(r)) : reg(r), false, true);
     }
+    /// What the element access in hand is taken to meet. An array goes from int32s to doubles to values and never back, and where
+    /// such are made the next start as those (`VM::arraySites_`): of several kinds of plain arrays it is the last, until a way
+    /// out finds another (noted Overflow alone).
+    std::uint16_t elemKinds() const
+    {
+        using namespace elemprof;
+        const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
+        if ((ep & ~(kArray | kIntArray | kNumArray)) || noted(i_, graph::note::Miss | graph::note::Overflow))
+            return ep;
+        return ep & kArray ? kArray : ep & kNumArray ? kNumArray : ep;
+    }
     /// The kinds of plain array the site has met: one class of them, or none for several.
     static bool oneClass(std::uint16_t ep, ObjClass* cls)
     {
@@ -1358,7 +1375,7 @@ struct GraphLower
         const Ins& in = code.code[i_];
         if (noted(i_, note::Shape | note::NotNum | note::Other))
             return false;
-        const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
+        const std::uint16_t ep = elemKinds();
         if (B.ssaPrivateSite(i_)) {
             const PrivateCache& pc = code.privCaches[i_];
             const Shape* s = B.liveShape(pc.shape);
@@ -1453,7 +1470,7 @@ struct GraphLower
         const Ins& in = code.code[i_];
         if (noted(i_, note::Shape | note::NotNum | note::Other))
             return false;
-        const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
+        const std::uint16_t ep = elemKinds();
         const Id o = asTag(reg(in.a));
         ElemKind kind;
         if (B.typedSiteKind(i_, true, &kind)) {

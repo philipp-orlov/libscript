@@ -402,7 +402,7 @@ std::uint16_t typeOf(JSValue v) noexcept
         return ty::Str;
     if (isObject(v))
         return ty::Obj;
-    return ty::Sym | ty::Big | ty::Box;
+    return isSymbol(v) ? ty::Sym : ty::Sym | ty::Big | ty::Box;
 }
 
 std::vector<ssa::Bits> Front::liveAfter(std::uint32_t b) const

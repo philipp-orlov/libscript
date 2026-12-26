@@ -293,6 +293,7 @@ enum : std::uint16_t {
     X(BrF, None, nf::Term)                                        \
     X(BrT, None, nf::Term)                                        \
     X(BrBits, None, nf::Term)                                     \
+    X(Switch, None, nf::Term | nf::CCall)                                     \
     X(BrNull, None, nf::Term)                                     \
     X(BrTruth, None, nf::Term)                                    \
     X(BrType, None, nf::Term)                                     \
@@ -446,8 +447,17 @@ struct GetEntry
     }
 };
 
+/// Which way a value goes that is compared with one constant after another (`Switch`): `keys[k]` to `succs[k]`, others to the last.
+/// Int32s, or the addresses of cells; among those `strings`: one not in the table of names is looked up there.
+struct SwitchTable
+{
+    std::vector<std::uint64_t> keys;
+    bool cells = false, strings = false;
+};
+
 struct Graph
 {
+    std::vector<SwitchTable> switches;  ///< by the `aux` of a `Switch`
     std::vector<CCallee> callees;  ///< of `CallC`, by their `aux`
     std::vector<std::vector<PutEntry>> puts;
     std::vector<std::vector<GetEntry>> gets;

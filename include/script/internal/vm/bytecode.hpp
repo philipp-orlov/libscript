@@ -394,6 +394,7 @@ struct CodeHead
     /// The block `mergeInline` made this one from, taking the place of it in the function that was running it; holds a count.
     CodeBlock* mergedFrom = nullptr;
     std::uint64_t rootUid = 0;  ///< the uid of the first block this one was made from by merging, its own when there is none
+    std::uint32_t rootId() const noexcept { return rootUid >> 32 ? 0 : std::uint32_t(rootUid); }  ///< (`JSFunction::root`)
     std::uint64_t uid = 0;  ///< never reused; `VM::codeByUid` finds the block while it lives
     std::shared_ptr<const String> file;  ///< the name of the program's file, shared by the functions of it
     /// The program text, shared by every function of it, and where this function's own text lies in it (bytes).

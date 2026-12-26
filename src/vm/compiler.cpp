@@ -1759,6 +1759,8 @@ private:
                 d.index = outer.upval;
                 d.fromParentLocal = false;
             }
+            if (fn.block->upvals.size() == 0xFFFF)
+                throw Error(ErrorCode::NotSupported, "vm core: too many captured variables in one function");
             index = std::uint16_t(fn.block->upvals.size());
             fn.block->upvals.push_back(d);
             fn.upvalIndex.put(name, index);

@@ -2814,7 +2814,7 @@ bool Baseline::ssaUpvalConst(std::uint32_t i, std::uint64_t* bits)
             return false;
     } else {
         JSFunction* f = code_->only;
-        if (code_->made != 1 || !f || f->code != code_ || in.b >= f->nUpvals)
+        if (code_->made != 1 || !f || f->code != code_ || in.b >= f->nUpvals())
             return false;
         box = f->upvals()[in.b];
     }
@@ -3973,7 +3973,7 @@ bool Baseline::ssaGetterRead(const PolyEntry& pe, std::uint32_t* index) const
     if (in[0].opcode() == Op::GetProp && in[0].b == 0 && in[1].opcode() == Op::Cache && in[2].opcode() == Op::Ret && in[2].a == in[0].a) {
         key = c->atoms[in[0].c];
     } else if (in[0].opcode() == Op::GetUpval && in[0].a != 0 && in[1].opcode() == Op::GetElem && in[1].b == 0 && in[1].c == in[0].a &&
-               in[2].opcode() == Op::Ret && in[2].a == in[1].a && (c->flags & CodeBlock::kPrivate) && in[0].b < f->nUpvals) {
+               in[2].opcode() == Op::Ret && in[2].a == in[1].a && (c->flags & CodeBlock::kPrivate) && in[0].b < f->nUpvals()) {
         box = f->upvals()[in[0].b];
         if (!isSymbol(box->value) || (box->h.aux & Box::kNotConstant) || (box->h.aux & Box::kWrites) == Box::kWrites)
             return false;
@@ -4505,7 +4505,9 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out, JSFunction* of)
     if (noNew)
         return false;
 #endif
-    const JSValue known = of ? toJSValue(of) : guessBefore(i, in.b);
+    JSValue known = of ? toJSValue(of) : guessBefore(i, in.b);
+    if (!isFunction(known) && thisOnly)
+        known = checkedBefore(i, in.b);
     if (!isFunction(known))
         return false;
     auto* f = static_cast<JSFunction*>(asObject(known));
@@ -4546,8 +4548,9 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out, JSFunction* of)
         const void* key = nullptr;         ///< Key: a private name
         JSFunction* fn = nullptr;          ///< Super: the parent constructor
     };
-    auto constOf = [](const Ins& x) {
-        return x.opcode() == Op::LoadUndef ? JSValue::undefined() : x.opcode() == Op::LoadNull ? JSValue::null()
+    auto constOf = [](const CodeBlock* of, const Ins& x) {
+        return x.opcode() == Op::LoadK     ? of->consts[x.kIndex()]
+             : x.opcode() == Op::LoadUndef ? JSValue::undefined() : x.opcode() == Op::LoadNull ? JSValue::null()
              : x.opcode() == Op::LoadInt   ? JSValue::int32(x.imm()) : JSValue::boolean(x.opcode() == Op::LoadTrue);
     };
     // `this.#x = v` (`define`: the initialiser's `#x = v`) at the index the site found, the shape as it was.
@@ -4622,7 +4625,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out, JSFunction* of)
             case Op::Nop:
                 break;
             case Op::GetUpval: {
-                if (fi.a == 0 || fi.a >= F->nregs || fi.b >= fieldFn->nUpvals)
+                if (fi.a == 0 || fi.a >= F->nregs || fi.b >= fieldFn->nUpvals())
                     return false;
                 const Box* box = reinterpret_cast<Box*>(fieldFn->upvals()[fi.b]);
                 if (!box->value.isCell())
@@ -4656,12 +4659,12 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out, JSFunction* of)
                 fr[fi.a].own = slot;
                 break;
             }
-            case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse: case Op::LoadInt:
+            case Op::LoadK: case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse: case Op::LoadInt:
                 if (fi.a == 0 || fi.a >= F->nregs)
                     return false;
                 fr[fi.a] = RV{};
                 fr[fi.a].k = RV::Const;
-                fr[fi.a].c = constOf(fi);
+                fr[fi.a].c = constOf(F, fi);
                 break;
             case Op::DefPrivate: case Op::DefPrivMethod: {
                 // A constant, or (a private method) the function an upvalue holds, checked to hold it when the code runs.
@@ -4791,7 +4794,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out, JSFunction* of)
             }
             case Op::GetUpval: {
                 // The class itself (its own name in its methods), or a private name: the box checked to hold it.
-                if (ci.a == 0 || !reg(ci.a) || ci.b >= g->nUpvals)
+                if (ci.a == 0 || !reg(ci.a) || ci.b >= g->nUpvals())
                     return false;
                 const Box* box = reinterpret_cast<Box*>(g->upvals()[ci.b]);
                 r[ci.a] = RV{};
@@ -4820,12 +4823,12 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out, JSFunction* of)
                 r[ci.a].own = slot;
                 break;
             }
-            case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse: case Op::LoadInt:
+            case Op::LoadK: case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse: case Op::LoadInt:
                 if (ci.a == 0 || !reg(ci.a))
                     return false;
                 r[ci.a] = RV{};
                 r[ci.a].k = RV::Const;
-                r[ci.a].c = constOf(ci);
+                r[ci.a].c = constOf(B, ci);
                 break;
             case Op::PutProp: {
                 // An add, or (after a field initialiser) a store over a field the object has.
@@ -8382,7 +8385,7 @@ CodeBlock* Baseline::ssaDirectCallee(std::uint32_t i) const
         (code_->flags & CodeBlock::kBuiltin))
         return nullptr;
     CodeBlock* C = vm_.codeByUid(code_->callProf[i]);
-    if (!C || C->inlinedFrom || (!def_ && in.c > C->nparams) ||
+    if (!C || (!def_ && in.c > C->nparams) ||
         (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
                      CodeBlock::kClassConstructor | CodeBlock::kProgram)) || capturesArgs(C, in.c))
         return nullptr;

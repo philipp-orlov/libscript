@@ -48,6 +48,7 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::LdLenAny: return mm::Shape | mm::Len | (n.aux ? mm::TyHdr : 0);
     case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob | (n.aux & ~0xC1u ? mm::Typed | mm::TyHdr : 0);
     case NOp::CkValid: return mm::Glob;
+    case NOp::TabFind: case NOp::TabVal: return mm::Glob;  // (the entries of a Map or a Set change in calls only)
     // (A proxy's state changes in calls only. What limits a trap's answer are the attributes of the target's properties.)
     case NOp::PxPart: return mm::Shape | mm::Slot | mm::Glob;
     case NOp::PxOpen: return mm::Shape | mm::Slot;
@@ -78,7 +79,7 @@ std::uint16_t writesOf(const Node& n) noexcept
     case NOp::StLit: return mm::Elem | mm::Len;
     case NOp::ArrCall: return mm::Elem | mm::Len;
     case NOp::StFrame: return mm::Frame;
-    case NOp::CallC: return n.cond == 1 ? mm::Slot : n.cond ? mm::All : 0;  // (1: a regular expression's `lastIndex`)
+    case NOp::CallC: return n.cond == 1 ? mm::Slot : n.cond == 3 ? mm::Glob : n.cond ? mm::All : 0;  // (1: a regular expression's `lastIndex`; 3: a table)
     // (What a cold allocation runs is a scan at most: nothing the code has looked at changes.)
     case NOp::NewObj: case NOp::NewArr: case NOp::NewClos: case NOp::NewBox: return 0;
     // (`cond`: it runs no script, and changes what `imm` says.)
@@ -3668,11 +3669,15 @@ struct Pass
                 if (t.cond)
                     std::swap(b.succs[0], b.succs[1]);
                 const std::uint32_t block = t.block;
+                const Id was = t.in[0];
                 t = Node(c);
                 t.op = op;
                 t.rep = Rep::None;
                 t.type = 0;
                 t.block = block;
+                // (Its way out is the branch's now: `dead` would leave the test where it is for that.)
+                g.nodes[was] = Node{};
+                b.code.erase(std::find(b.code.begin(), b.code.end(), was));
                 continue;
             }
             if (c.op != NOp::CmpI && c.op != NOp::CmpF && c.op != NOp::CmpT)
@@ -4355,7 +4360,7 @@ static void floats(Graph& g)
             } else if (op == NOp::StSlot || op == NOp::StBox || op == NOp::StFrame) {
                 const int at = op == NOp::StFrame ? 0 : 1;
                 const Id x = g.nodes[v].in[at];
-                if (g.nodes[x].op == NOp::BoxF64 && !(g.nodes[x].flag & kFDirty)) {
+                if (g.nodes[x].op == NOp::BoxF64 && !(g.nodes[x].flag & (kFDirty | kFWhole))) {
                     const Id k = offset();
                     g.nodes[v].in[at] = g.nodes[x].in[0];
                     g.nodes[v].in[at + 1] = k;

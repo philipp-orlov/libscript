@@ -523,7 +523,8 @@ enum : std::uint16_t {
     X(StLit, None, nf::Effect)                                    \
     X(PutElem, None, nf::Effect | nf::Cold)                       \
     X(ArrCall, Tag, nf::Effect | nf::Cold)                        \
-    X(TabFind, Tag, nf::Effect | nf::Guard | nf::CCall)           \
+    X(TabFind, Ptr, nf::Load | nf::Guard | nf::CCall)             \
+    X(TabVal, Tag, nf::Load)                                      \
     X(PxPart, Tag, nf::Load | nf::CCall)                          \
     X(PxOpen, None, nf::Load | nf::Guard | nf::CCall)             \
     X(IsGen, I32, nf::Effect)                                     \
@@ -615,6 +616,7 @@ struct Node
 inline constexpr std::uint8_t kFImm = 1;      ///< the second operand is `imm`
 inline constexpr std::uint8_t kFKnown = 2;    ///< the input is known to be a cell (an object): no test of it
 inline constexpr std::uint8_t kFDirty = 4;    ///< BoxF64: may be a NaN of another kind than the canonical one; MulIO: a zero may be negative
+inline constexpr std::uint8_t kFWhole = 128;  ///< BoxF64: of a place that has made no fraction: a whole number as an int32
 inline constexpr std::uint8_t kFTable = 128;  ///< LdPoly: another shape asks the megamorphic table (`imm`: the name)
 inline constexpr std::uint8_t kReflects = 1;  ///< LdPoly's `cond`: `Reflect.get` of the object `in[0]`, where no getter answers
 inline constexpr std::uint8_t kAnyValue = 2;  ///< LdPoly's `cond`: a number, a string or a truth value is read too

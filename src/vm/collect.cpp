@@ -266,10 +266,10 @@ struct VM::Tracer
                 }
                 case ObjClass::Function: {
                     auto* f = static_cast<JSFunction*>(o);
-                    if (JSFunction::outOfLine(f->nUpvals))
-                        storage(f->upvals(), 8u * std::size_t(f->nUpvals));
+                    if (JSFunction::outOfLine(f->nUpvals()))
+                        storage(f->upvals(), 8u * std::size_t(f->nUpvals()));
                     Box** const boxes = f->upvals();
-                    for (std::uint32_t i = 0; i < f->nUpvals; ++i)
+                    for (std::uint32_t i = 0; i < f->nUpvals(); ++i)
                         pointer(boxes[i]);
                     if (f->code)
                         code(f->code);

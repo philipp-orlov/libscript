@@ -1233,7 +1233,7 @@ struct GraphSeen
         HoleRec* hole;            ///< of a `push` (`VM::holeRecAt`)
         std::uint32_t array;      ///< of an array made (`VM::arraySiteOf`)
         std::uint32_t upvals;     ///< of a function made: how many variables it takes
-        std::uint32_t fnFlags;
+        std::uint32_t fnFlags, fnRoot;
     };
     struct Callee
     {
@@ -1525,11 +1525,11 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header, 
     return to;
 }
 
-/// How many calls and rounds until `code` looks whether a helper is done with its optimized code. A long block gets there seldom,
-/// and each time is worth more of them.
+/// How many calls and rounds until `code` looks whether a helper is done with its optimized code, if the helper's own word was lost
+/// (`GraphJob::callFor`). A long block gets there seldom, and each time is worth more of them.
 std::int32_t lookAgain(const VM& vm, const CodeBlock& code) noexcept
 {
-    return std::min(std::max(1, vm.tier2Threshold / 4), std::max(3, 32000 / std::int32_t(code.code.size() + 1)));
+    return std::min(std::max(1, vm.tier2Threshold), std::max(3, 256000 / std::int32_t(code.code.size() + 1)));
 }
 
 /// The rounds of a loop in the baseline code, after optimized code was left there, until it is looked at again for a way in: a
@@ -1571,7 +1571,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             if (!fr->construct && fr->fn && fr->fn->code == code) {
                 if (code->only == fr->fn)
                     code->only = nullptr;
-                fr->fn->code = copy;
+                fr->fn->setCode(copy);
                 vm->functionMade(copy, fr->fn);
                 taken = true;
             }
@@ -1586,8 +1586,13 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         }
         // (Code of the graph tier has a way in at the loops asked for: one more is made for a loop that turns out hot.)
         const bool wanted = code->tier2 && code->tier2->graph && header != 0xFFFFFFFFu && !code->tier2->osrAddress(header);
+#if defined(__aarch64__)
+        const bool madeReady = !copied && code->tier1->graphJob && graphJobDone(code->tier1->graphJob);
+#else
+        constexpr bool madeReady = false;
+#endif
         // It has to have run for as long as a compile takes, more so with each made.
-        if (wanted && !code->tier2->retired) {
+        if (wanted && !code->tier2->retired && !madeReady) {
             constexpr std::uint32_t kRounds = kBackAfter;
             // (The rounds of one loop, which those of others take from, so that it has to have a fifth of them all: a call goes
             // round many short loops once.)
@@ -1622,7 +1627,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             ~Entered() { code->hotness = before + std::uint32_t(std::max(0, code->tier2Counter)); }
         } const entered{code, header == 0xFFFFFFFFu ? 0 : std::min(code->hotness, 0x10000000u)};
 #if defined(__aarch64__)
-        if (!copied && code->tier1->graphJob && !graphJobDone(code->tier1->graphJob)) {
+        if (!copied && code->tier1->graphJob && !madeReady) {
             code->tier2Counter = lookAgain(*vm, *code);
             return nullptr;
         }
@@ -1675,7 +1680,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             *owner == code) {
             const bool atStop = header != 0xFFFFFFFFu && (code->flags & CodeBlock::kGenerator) && header > 0 &&
                                 ssa::stops(code->code[header - 1].opcode());
-            if (CodeBlock* d = mergeInline(*vm, code, atStop ? 0xFFFFFFFFu : header)) {
+            if (CodeBlock* d = mergeInline(*vm, code, atStop || brief ? 0xFFFFFFFFu : header)) {
                 if (runCopy(*vm, fr, code, owner, d) && header == 0xFFFFFFFFu) {
                     code->tier2Counter = vm->tier2Threshold > 0 ? vm->tier2Threshold : 0x40000000;
                     return nullptr;
@@ -1835,7 +1840,7 @@ CodeBlock* mergedBlock(VM& vm, JSFunction* f) noexcept
         return c;
     if (c->only == f)
         c->only = nullptr;
-    f->code = d;
+    f->setCode(d);
     vm.functionMade(d, f);
     return d;
 }
@@ -2721,6 +2726,7 @@ constexpr std::int32_t kVmStackFloor = std::int32_t(offsetof(VM, jitStackFloor))
 constexpr std::int32_t kCbMade = std::int32_t(offsetof(CodeBlock, made));
 constexpr std::int32_t kCbMergedCopy = std::int32_t(offsetof(CodeBlock, mergedCopy));
 constexpr std::int32_t kFnCode = std::int32_t(offsetof(JSFunction, code));
+constexpr std::int32_t kFnRoot = std::int32_t(offsetof(JSFunction, root));
 constexpr std::int32_t kFnFlags = std::int32_t(offsetof(JSFunction, flags));
 constexpr std::int32_t kCbTier1 = std::int32_t(offsetof(CodeBlock, tier1));
 constexpr std::int32_t kCbAge = std::int32_t(offsetof(CodeBlock, codeAge));  // 0 on each call (`VM::dropColdCode`)
@@ -3362,6 +3368,20 @@ private:
         }
         return guess_;
     }
+    /// The same where a `JNotCode` before has looked at the register: the only function of that code, if there is one only.
+    JSValue checkedBefore(std::uint32_t i, unsigned reg) const
+    {
+        const std::uint32_t written = writerBefore(i, reg);
+        for (std::uint32_t j = i; j-- > 0 && j != written;) {
+            const Ins& in = code_->code[j];
+            if (in.opcode() != Op::JNotCode || in.a != reg)
+                continue;
+            const JSValue want = code_->consts[in.b];
+            JSFunction* const f = onlyFunctionOf(want.isInt32() ? vm_.codeByUid(std::uint64_t(want.asInt32())) : static_cast<JSFunction*>(asObject(want))->code);
+            return f ? toJSValue(f) : JSValue::undefined();
+        }
+        return JSValue::undefined();
+    }
     mutable std::uint32_t guessAt_ = ~0u, guessReg_ = 0;
     mutable JSValue guess_;
     JSValue guessedBefore(std::uint32_t i, unsigned reg) const
@@ -3377,7 +3397,7 @@ private:
             if (in.opcode() == Op::GetUpval && in.a == reg) {
                 // What the upvalue holds for a closure of this code running now (the code compares before it relies).
                 for (const Frame* fr = vm_.frameTop; fr-- > vm_.frameBase;)
-                    if (fr->code == code_ && fr->fn && in.b < fr->fn->nUpvals)
+                    if (fr->code == code_ && fr->fn && in.b < fr->fn->nUpvals())
                         return reinterpret_cast<Box*>(fr->fn->upvals()[in.b])->value;
             }
             if (in.opcode() == Op::GetBox && in.a == reg)
@@ -3390,7 +3410,7 @@ private:
                 if (c && c->gen && c->gen->of)  // a step: the function runs the generator's block, or what starts it
                     c = c->gen->of->gen->start ? c->gen->of->gen->start : c->gen->of;
                 JSFunction* const f = onlyFunctionOf(c);
-                if (f && code_->code[j - 1].c < f->nUpvals)
+                if (f && code_->code[j - 1].c < f->nUpvals())
                     return reinterpret_cast<Box*>(f->upvals()[code_->code[j - 1].c])->value;
             }
             return JSValue::undefined();
@@ -3843,14 +3863,14 @@ private:
             f.shape = bi::resolverCellImage(vm_, which, &shared);
             f.cls = std::uint8_t(ObjClass::Function);
             f.flags = cellflags::kHasRare;
+            f.own16 = 1;
             f.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
             allocCellHere(JSFunction::bytesFor(1), f, bad, false);
             a_.movImm(RCX, reinterpret_cast<std::uint64_t>(shared));
             a_.mov(mem(RAX, kObjSlots), RCX);
             a_.mov(mem(RAX, std::int32_t(offsetof(JSFunction, code))), 0);
-            static_assert(offsetof(JSFunction, nUpvals) == offsetof(JSFunction, flags) + 4, "flags and the count in one store");
-            a_.movImm(RCX, std::uint64_t(JSFunction::kLazyProps | JSFunction::kNative | (1u << JSFunction::kPairShift) | vm_.realmBits) |
-                               (std::uint64_t(1) << 32));
+            static_assert(offsetof(JSFunction, root) == offsetof(JSFunction, flags) + 4, "written together");
+            a_.movImm(RCX, std::uint64_t(JSFunction::kLazyProps | JSFunction::kNative | (1u << JSFunction::kPairShift) | vm_.realmBits));
             a_.mov(mem(RAX, std::int32_t(offsetof(JSFunction, flags))), RCX);
             a_.mov(RCX, R(in.a));
             a_.mov(mem(RAX, std::int32_t(sizeof(JSFunction))), RCX);
@@ -3954,7 +3974,13 @@ private:
         if (shapeInR8)
             a_.or_(RSI, R8);
         a_.mov(mem(RAX, 0), RSI);
-        a_.mov(mem(RAX, 8), 0);
+        std::memcpy(&word, reinterpret_cast<const char*>(&h) + sizeof word, sizeof word);
+        if (word) {
+            a_.movImm(RSI, word);
+            a_.mov(mem(RAX, 8), RSI);
+        } else {
+            a_.mov(mem(RAX, 8), 0);
+        }
     }
     /// The value in `v` is a string (a cell of the core's own kind String), else `bad`.
     void needString(Reg v, Label& bad)
@@ -7612,13 +7638,14 @@ void Baseline::emit(std::uint32_t i)
         CellHeader h{};
         h.shape = vm_.rootShapeFor(vm_.protos.function, 0)->id;
         h.cls = std::uint8_t(ObjClass::Function);
+        h.own16 = std::uint16_t(n);
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
         allocCellHere(bytes, h, slow(i, &helperThunk<jitClosure>), false);
         a_.mov(mem(RAX, kObjSlots), 0);
         childOrCopy();
         a_.mov(mem(RAX, kFnCode), RCX);
-        a_.movImm(RCX, (JSFunction::kLazyProps | (child->constructor ? JSFunction::kConstructor : 0u) | vm_.realmBits) | (std::uint64_t(n) << 32));
-        static_assert(offsetof(JSFunction, nUpvals) == offsetof(JSFunction, flags) + 4, "written together");
+        a_.movImm(RCX, (JSFunction::kLazyProps | (child->constructor ? JSFunction::kConstructor : 0u) | vm_.realmBits) | (std::uint64_t(child->rootId()) << 32));
+        static_assert(offsetof(JSFunction, root) == offsetof(JSFunction, flags) + 4, "written together");
         a_.mov(mem(RAX, kFnFlags), RCX);
         bool outer = false;
         for (std::uint32_t k = 0; k < n; ++k) {
@@ -8681,10 +8708,9 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         a_.mov(RCX, mem(RAX, kFnCode));
         if (callee) {
             // That block, or a copy of it with calls run in place that its function runs now (`mergeInline`).
-            a_.test(RCX, RCX);  // (a native function has no block)
-            a_.jcc(CE, no);
-            a_.movImm(RDX, callee->rootUid);
-            a_.cmp(RDX, mem(RCX, kCbRootUid));
+            if (!callee->rootId())
+                a_.jmp(no);  // (0 is a native function's too)
+            a_.cmpI32(mem(RAX, kFnRoot), std::int32_t(callee->rootId()));
         } else {
             a_.test(RCX, RCX);
             a_.jcc(CE, no);

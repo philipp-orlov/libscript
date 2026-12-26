@@ -39,7 +39,7 @@ TEST(closuresHoldTheirBoxes)
             boxes.push_back(f.vm.newBox(num(std::int32_t(i))));
         JSFunction* fn = f.vm.newFunction(nullptr, code, boxes.data(), n);
         f.vm.releaseCode(code);
-        CHECK_EQ(fn->nUpvals, n);
+        CHECK_EQ(fn->nUpvals(), n);
         CHECK_EQ(cellBytesOf(reinterpret_cast<CellPtr>(fn)), sizeof(JSFunction) + 8u * n);
         for (std::uint32_t i = 0; i < n; ++i) {
             CHECK(fn->upvals()[i] == boxes[i]);

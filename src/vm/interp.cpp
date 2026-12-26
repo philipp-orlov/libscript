@@ -8574,7 +8574,7 @@ bool VM::ensureCompiled(JSFunction* f)
         return true;
     if (c->flags & CodeBlock::kSmall) {
         c = fullCode(c);
-        f->code = c;
+        f->setCode(c);
     }
     if (c->imageBody) {
         if (readImageBody(*this, c))
@@ -8683,7 +8683,7 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
             // Its functions run the block that starts it from now on, as an ordinary function.
             if (c->only == f)
                 c->only = nullptr;
-            f->code = d;
+            f->setCode(d);
             functionMade(d, f);
             return call(toJSValue(f), thisValue, args, argc);
         }

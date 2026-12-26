@@ -12,6 +12,9 @@
 #if !defined(_WIN32)
 #include <pthread.h>
 #include <signal.h>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 #endif
 
 namespace script {
@@ -101,7 +104,15 @@ Pool& pool()
 /// As many helpers as may run next to the caller on the processors this process may use.
 unsigned most() noexcept
 {
-    static const unsigned n = std::thread::hardware_concurrency();
+    static const unsigned n = [] {
+#if defined(__linux__)
+        // (`hardware_concurrency` counts the processors of the machine, whatever `taskset` or a container left to the process.)
+        cpu_set_t mine;
+        if (::sched_getaffinity(0, sizeof mine, &mine) == 0)
+            return unsigned(CPU_COUNT(&mine));
+#endif
+        return std::thread::hardware_concurrency();
+    }();
     return n > 1 ? n - 1 : 0;
 }
 
